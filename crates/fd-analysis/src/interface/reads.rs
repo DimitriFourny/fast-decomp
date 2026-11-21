@@ -197,6 +197,11 @@ impl Relevance {
             let data = *func.inst(value);
             let op = data.op;
             if op == Op::Param {
+                // A `likely` argument that is a merge proves nothing about what reaches it on
+                // each path (leftovers in argument registers: `sqlite3MutexInit`).
+                if bit == LIKELY {
+                    continue;
+                }
                 let Some(block) = func.inst_block(value) else { continue };
                 let Some(index) = func.block_params(block).position(|p| p == value) else { continue };
                 for i in 0..cfg.pred_edges(block).len() {

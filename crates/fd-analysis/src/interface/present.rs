@@ -323,7 +323,15 @@ fn call_args(
                 if shape.likely & (1 << k) == 0 {
                     semantic.insert(reg);
                 } else {
-                    likely_slots.insert(reg);
+                    match snapshot_value(func, inst, reg) {
+                        Some(v) if !unprepared(func, cfg, v, reg, untouched, &mut s.walk) => {
+                            likely_slots.insert(reg);
+                        }
+                        Some(v) if func.op(v) == Op::EntryReg && func.inst(v).reg() == reg => {
+                            forwarded_params.insert(reg);
+                        }
+                        _ => {}
+                    }
                 }
             }
             for k in 0..u32::from(shape.stack_slots) {
@@ -890,7 +898,7 @@ fn params(
 ) {
     let slots = abi.int_args.len() + abi.vec_args.len();
     let mut used = 0u16;
-    let likely = 0u16;
+    let mut likely = 0u16;
     let mut maybe = 0u16;
     let mut entry_values = [None; 16];
     for inst in func.block_insts(func.entry()) {
@@ -905,13 +913,14 @@ fn params(
         entry_values[k] = Some(inst);
         if marks.marked(inst, SEMANTIC) || marks.marked(inst, RESULT) {
             used |= 1 << k;
-        } else if marks.marked(inst, LIKELY)
-            || forwarded.contains(data.reg())
-            || likely_from_callees.contains(data.reg())
-        {
-            // Only passed on as a `likely` argument (the prepared-prefix rule): measured on
-            // SQLite, such parameters were wrong 9 times in 10, so they are not printed; the list
-            // is marked incomplete instead.
+        } else if marks.marked(inst, LIKELY) {
+            // Passed (moved, or computed into) a `likely` argument of another call.
+            used |= 1 << k;
+            likely |= 1 << k;
+        } else if forwarded.contains(data.reg()) || likely_from_callees.contains(data.reg()) {
+            // Only left untouched in its own register inside a call's prepared prefix: measured
+            // on SQLite, wrong 9 times in 10 as a parameter; not printed, the list is marked
+            // incomplete.
             maybe |= 1 << k;
         }
     }
@@ -923,6 +932,7 @@ fn params(
         // saves the vector registers whole: one whose only use is that save is no parameter.
         for k in start..ints {
             used &= !(1 << k);
+            likely &= !(1 << k);
             maybe &= !(1 << k);
         }
         out.variadic = true;
