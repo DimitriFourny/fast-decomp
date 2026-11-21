@@ -40,6 +40,10 @@ version = "0.1.0"
 [[package]]
 name = "fd-cli"
 version = "0.1.0"
+dependencies = [
+ "fd-pipeline",
+ "fd-testkit",
+]
 
 [[package]]
 name = "fd-core"
@@ -95,6 +99,19 @@ dependencies = [
 [[package]]
 name = "fd-pipeline"
 version = "0.1.0"
+dependencies = [
+ "fd-core",
+ "fd-discover",
+ "fd-image",
+ "fd-ir",
+ "fd-libdata",
+ "fd-opt",
+ "fd-structure",
+ "fd-testkit",
+ "fd-x86",
+ "iced-x86",
+ "rayon",
+]
 
 [[package]]
 name = "fd-structure"
