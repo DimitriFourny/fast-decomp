@@ -95,6 +95,8 @@ pub struct FuncStats {
     pub opt_blocks: u32,
     /// Live IR instructions after the analysis.
     pub analyzed_insts: u32,
+    /// The premises the stack analysis relied on (printed in the header).
+    pub premises: fd_analysis::stack::Premises,
     pub structure: Metrics,
     /// Direct callees outside the function's call-graph component whose summary was
     /// available, and those whose summary was missing (a scheduling bug: always 0 in a run).

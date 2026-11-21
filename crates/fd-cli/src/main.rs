@@ -421,7 +421,9 @@ fn cmd_ir(args: &Args) -> Result<ExitCode, Failure> {
         "opt" => IrStage::Optimized,
         "analyzed" => IrStage::Analyzed,
         other => {
-            return Err(usage_error(format!("--stage: expected lifted, ssa, opt or analyzed, found `{other}`")));
+            return Err(usage_error(format!(
+                "--stage: expected lifted, ssa, opt or analyzed, found `{other}`"
+            )));
         }
     };
     let session = open_session(args)?;

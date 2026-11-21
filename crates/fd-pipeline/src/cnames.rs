@@ -20,6 +20,7 @@
 //! Rewrites are computed once per session ([`Spellings::new`]); a lookup of a name that needs
 //! none costs one scan of its bytes.
 
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::fmt::Write as _;
 
@@ -106,26 +107,135 @@ fn is_identifier(name: &str) -> bool {
 fn is_reserved(name: &str) -> bool {
     const WORDS: &[&str] = &[
         // C17 keywords and what <stdbool.h>, <stdint.h> and the prelude add.
-        "auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum",
-        "extern", "float", "for", "goto", "if", "inline", "int", "long", "register", "restrict", "return",
-        "short", "signed", "sizeof", "static", "struct", "switch", "typedef", "union", "unsigned", "void",
-        "volatile", "while", "bool", "true", "false", "NULL", "int8_t", "int16_t", "int32_t", "int64_t",
-        "int128_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t", "uint128_t", "v128_t", "v256_t", "v512_t",
-        "fn_t", "INT8_MIN", "INT16_MIN", "INT32_MIN", "INT64_MIN", "INT8_MAX", "INT16_MAX", "INT32_MAX",
-        "INT64_MAX", "UINT8_MAX", "UINT16_MAX", "UINT32_MAX", "UINT64_MAX",
+        "auto",
+        "break",
+        "case",
+        "char",
+        "const",
+        "continue",
+        "default",
+        "do",
+        "double",
+        "else",
+        "enum",
+        "extern",
+        "float",
+        "for",
+        "goto",
+        "if",
+        "inline",
+        "int",
+        "long",
+        "register",
+        "restrict",
+        "return",
+        "short",
+        "signed",
+        "sizeof",
+        "static",
+        "struct",
+        "switch",
+        "typedef",
+        "union",
+        "unsigned",
+        "void",
+        "volatile",
+        "while",
+        "bool",
+        "true",
+        "false",
+        "NULL",
+        "int8_t",
+        "int16_t",
+        "int32_t",
+        "int64_t",
+        "int128_t",
+        "uint8_t",
+        "uint16_t",
+        "uint32_t",
+        "uint64_t",
+        "uint128_t",
+        "v128_t",
+        "v256_t",
+        "v512_t",
+        "fn_t",
+        "INT8_MIN",
+        "INT16_MIN",
+        "INT32_MIN",
+        "INT64_MIN",
+        "INT8_MAX",
+        "INT16_MAX",
+        "INT32_MAX",
+        "INT64_MAX",
+        "UINT8_MAX",
+        "UINT16_MAX",
+        "UINT32_MAX",
+        "UINT64_MAX",
         // Frame objects, markers and helpers of the emitter and the prelude.
-        "ret_addr", "sext", "u128", "insert128", "store_w", "as_f32", "as_f64", "as_u32", "as_u64",
-        "__unknown", "__indirect_jump", "__trap", "__unreachable", "__regs", "__regs_t", "__tailcall",
+        "ret_addr",
+        "sext",
+        "u128",
+        "insert128",
+        "store_w",
+        "as_f32",
+        "as_f64",
+        "as_u32",
+        "as_u64",
+        "__unknown",
+        "__indirect_jump",
+        "__trap",
+        "__unreachable",
+        "__regs",
+        "__regs_t",
+        "__tailcall",
     ];
     /// Helper families of the prelude: `<stem><width>` and `<stem>_w`.
     const FAMILIES: &[&str] = &[
-        "shl", "lshr", "ashr", "rol", "ror", "umin", "umax", "smin", "smax", "addsat_u", "subsat_u",
-        "addsat_s", "subsat_s", "truncsat_u", "truncsat_s", "truncsat_su", "clz", "ctz", "popcnt", "bswap",
-        "parity", "mulhi_u", "mulhi_s", "add_carry_u", "adc_carry_u", "sub_borrow_u", "sbb_borrow_u",
-        "add_overflow_s", "adc_overflow_s", "sub_overflow_s", "sbb_overflow_s",
+        "shl",
+        "lshr",
+        "ashr",
+        "rol",
+        "ror",
+        "umin",
+        "umax",
+        "smin",
+        "smax",
+        "addsat_u",
+        "subsat_u",
+        "addsat_s",
+        "subsat_s",
+        "truncsat_u",
+        "truncsat_s",
+        "truncsat_su",
+        "clz",
+        "ctz",
+        "popcnt",
+        "bswap",
+        "parity",
+        "mulhi_u",
+        "mulhi_s",
+        "add_carry_u",
+        "adc_carry_u",
+        "sub_borrow_u",
+        "sbb_borrow_u",
+        "add_overflow_s",
+        "adc_overflow_s",
+        "sub_overflow_s",
+        "sbb_overflow_s",
     ];
-    const PREFIXES: &[&str] =
-        &["local_", "stack_arg_", "shadow_", "__undef", "__clobbered_", "__fd_", "fd_", "FD_", "v_", "f32_", "f64_"];
+    const PREFIXES: &[&str] = &[
+        "local_",
+        "stack_arg_",
+        "shadow_",
+        "__undef",
+        "__clobbered_",
+        "__fd_",
+        "fd_",
+        "FD_",
+        "v_",
+        "f32_",
+        "f64_",
+    ];
     let numbered = |prefix: &str, digits: fn(u8) -> bool| {
         name.strip_prefix(prefix).is_some_and(|rest| !rest.is_empty() && rest.bytes().all(digits))
     };
@@ -141,6 +251,12 @@ fn is_reserved(name: &str) -> bool {
         || fd_x86::ISA.regs.iter().any(|reg| reg.name == name)
 }
 
+thread_local! {
+    /// One formatter per thread, made on first use (`IntelFormatter` is not `Send`, so a
+    /// worker cannot own one; pool threads live for the whole run).
+    static FORMATTER: RefCell<Option<IntelFormatter>> = const { RefCell::new(None) };
+}
+
 /// The mnemonics of the unknown effects of one function, formatted by iced (prefixes included:
 /// `rep stosb`). Owned by a worker and refilled per function.
 #[derive(Debug, Default)]
@@ -154,7 +270,6 @@ impl Mnemonics {
     pub(crate) fn fill(&mut self, func: &Function, image: &Image) {
         self.text.clear();
         self.sites.clear();
-        let mut formatter: Option<IntelFormatter> = None;
         let mut instruction = iced_x86::Instruction::default();
         for block in func.blocks() {
             for inst in func.block_insts(block) {
@@ -178,7 +293,12 @@ impl Mnemonics {
                     continue;
                 }
                 let start = self.text.len() as u32;
-                formatter.get_or_insert_with(IntelFormatter::new).format_mnemonic(&instruction, &mut self.text);
+                FORMATTER.with(|formatter| {
+                    let mut formatter = formatter.borrow_mut();
+                    formatter
+                        .get_or_insert_with(IntelFormatter::new)
+                        .format_mnemonic(&instruction, &mut self.text);
+                });
                 self.sites.push((va, start, self.text.len() as u32));
             }
         }
@@ -253,13 +373,36 @@ mod tests {
 
     #[test]
     fn identifiers_and_reserved_names() {
-        for name in ["main", "_ZN4core3fmt5write17h", "__libc_start_main", "sqlite3_open", "value", "subtract"] {
+        for name in
+            ["main", "_ZN4core3fmt5write17h", "__libc_start_main", "sqlite3_open", "value", "subtract"]
+        {
             assert!(usable(name), "{name}");
         }
         for name in [
-            "foo.cold", "memcpy@plt", "3d", "", "v1", "a12", "rdi", "xmm0", "local_18", "stack_arg_8", "ret_addr",
-            "sub_401000", "g_14000a0c0", "int", "uint64_t", "shl32", "clz_w", "parity8", "sext", "__undef64",
-            "__clobbered_rax", "__trap", "v_add32x4", "f64_to_i32_trunc",
+            "foo.cold",
+            "memcpy@plt",
+            "3d",
+            "",
+            "v1",
+            "a12",
+            "rdi",
+            "xmm0",
+            "local_18",
+            "stack_arg_8",
+            "ret_addr",
+            "sub_401000",
+            "g_14000a0c0",
+            "int",
+            "uint64_t",
+            "shl32",
+            "clz_w",
+            "parity8",
+            "sext",
+            "__undef64",
+            "__clobbered_rax",
+            "__trap",
+            "v_add32x4",
+            "f64_to_i32_trunc",
         ] {
             assert!(!usable(name), "{name}");
         }

@@ -353,16 +353,7 @@ impl Worker {
             self.lap(&mut clock, Stage::Verify);
         }
 
-        text::write_header(
-            &mut self.text,
-            session,
-            id,
-            state,
-            &self.graph,
-            &self.stats,
-            &self.facts.frame.premises,
-            &self.diagnostics,
-        );
+        text::write_header(&mut self.text, session, id, state, &self.graph, &self.stats, &self.diagnostics);
         self.emit_function(session, function.code_size(), text_options);
         self.lap(&mut clock, Stage::Emit);
         (state, summary)
@@ -374,6 +365,7 @@ impl Worker {
         let ctx = facts.context(&is_check);
         let stats = analyze(&mut self.func, session.abi(), &ctx, &mut self.facts, &mut self.analysis);
         self.stats.analyzed_insts = stats.output_insts;
+        self.stats.premises = self.facts.frame.premises;
         self.diagnostics.extend(self.facts.frame.diagnostics.iter().cloned());
     }
 
@@ -419,9 +411,10 @@ impl Worker {
     fn check_ast(&mut self, session: &Session, entry: Va, options: &VerifyOptions) -> bool {
         self.seeds.clear();
         self.seeds.extend((0..u64::from(options.equiv_runs)).map(|i| entry.0.wrapping_add(i)));
-        let result = self.with_emit_input(session, 0, TextOptions::default(), |input, scratch, checker, seeds, _| {
-            checker.check(input, scratch, seeds)
-        });
+        let result =
+            self.with_emit_input(session, 0, TextOptions::default(), |input, scratch, checker, seeds, _| {
+                checker.check(input, scratch, seeds)
+            });
         match result {
             Ok(()) => true,
             Err(error) => {

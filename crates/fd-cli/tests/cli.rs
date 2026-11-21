@@ -102,7 +102,7 @@ fn disasm_ir_and_decompile_one_function() {
     let Some(file) = fixture() else { return };
     let disasm = ok(&["disasm", s(&file), "--function", "classify"]);
     assert!(disasm.starts_with("; classify @ 0x") && disasm.contains("end: "), "{disasm}");
-    for stage in ["lifted", "ssa", "opt"] {
+    for stage in ["lifted", "ssa", "opt", "analyzed"] {
         let ir = ok(&["ir", s(&file), "--function", "fact", "--stage", stage]);
         assert!(ir.starts_with("func @"), "{ir}");
     }
@@ -112,6 +112,7 @@ fn disasm_ir_and_decompile_one_function() {
     );
     let text = ok(&["decompile", s(&file), "--function", "main", "--verify"]);
     assert!(text.starts_with("/* main @ 0x") && text.contains("state ok"), "{text}");
+    assert!(text.contains("\n */\n// 0x") && text.contains(" main(") && text.ends_with("}\n"), "{text}");
     let entry = text.split_whitespace().nth(3).expect("address");
     assert_eq!(
         ok(&["decompile", s(&file), "--address", entry]),
@@ -148,6 +149,7 @@ fn export_is_identical_for_any_thread_count() {
         }
         files.sort();
         assert!(files.iter().any(|(p, _)| p == Path::new("index.tsv")));
+        assert!(files.iter().any(|(p, _)| p == Path::new("fd_prelude.h")));
         assert!(files.len() > 20);
         if let Some(previous) = &previous {
             assert!(previous == &files, "export with {jobs} jobs differs");
@@ -172,6 +174,8 @@ fn export_is_identical_for_any_thread_count() {
     ok(&["export", s(&file), "--out", s(&single), "--single-file"]);
     let text = std::fs::read_to_string(&single).expect("single file");
     assert!(text.starts_with("/* fast-decomp output: ") && text.contains("/* main @ "));
+    assert!(text.contains("\n#include \"fd_prelude.h\"\n"), "{}", &text[..200]);
+    assert!(single.with_file_name("fd_prelude.h").is_file());
 }
 
 #[test]

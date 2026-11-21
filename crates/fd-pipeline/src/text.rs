@@ -3,7 +3,6 @@
 
 use std::fmt::Write;
 
-use fd_analysis::stack::Premises;
 use fd_core::{BlockEnd, Diagnostic, EdgeKind, FuncGraph, FuncGraphBuilder, Va};
 use fd_discover::FuncId;
 use fd_image::{Bytes, Image, SectionKind};
@@ -103,7 +102,6 @@ pub(crate) fn write_header(
     state: State,
     graph: &FuncGraph,
     stats: &FuncStats,
-    premises: &Premises,
     diags: &[Diagnostic],
 ) {
     title(out, session, id, state);
@@ -165,6 +163,7 @@ pub(crate) fn write_header(
         m.c_gotos(),
         m.labels
     );
+    let premises = &stats.premises;
     let used = [
         (premises.call_frame, "P4/P8(a) calls keep the frame"),
         (premises.compiler_slots, "P8(b) saved-register slots are private"),
