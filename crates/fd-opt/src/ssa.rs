@@ -5,7 +5,7 @@
 //! complete before construction starts and to block parameters instead of phi functions.
 //! `docs/OPT.md` describes it; `docs/IR.md` section 4 is the specification of the result.
 
-use fd_ir::{Block, Cfg, Form, Function, Inst, InstData, Op, RegId, SYNTHETIC, Sub, Ty};
+use fd_ir::{Block, Cfg, Form, Function, Inst, InstData, Op, RegId, RegSet, SYNTHETIC, Sub, Ty};
 
 use crate::params::{Forward, ParamScratch};
 
@@ -63,6 +63,12 @@ pub struct SsaScratch {
     operands: Vec<Inst>,
     /// Per block: its last parameter.
     last_param: Vec<Inst>,
+    /// Per block: its terminator is in `fixups`.
+    terminator_listed: Vec<bool>,
+    /// The registers some instruction of the function writes.
+    written: RegSet,
+    /// Per register nothing writes: its entry value, once read.
+    entry_values: Vec<Inst>,
     /// For each instruction the construction created, in order: whether it is a parameter.
     is_param: Vec<bool>,
     dead: Vec<Inst>,
@@ -158,6 +164,26 @@ impl Build<'_> {
         self.s.waiting.clear();
         self.s.last_param.clear();
         self.s.last_param.resize(blocks, Inst::NONE);
+        self.s.terminator_listed.clear();
+        self.s.terminator_listed.resize(blocks, false);
+        self.s.entry_values.clear();
+        self.s.entry_values.resize(self.s.stride, Inst::NONE);
+        // A register no instruction writes has its entry value everywhere: reading it needs no
+        // walk over the control-flow graph (callee-saved registers, unused vector registers).
+        let mut written = RegSet::EMPTY;
+        for i in 0..self.s.cfg.rpo().len() {
+            for inst in self.func.block_insts(self.s.cfg.rpo()[i]) {
+                let data = self.func.inst(inst);
+                match data.op {
+                    Op::SetReg => {
+                        written.insert(data.reg());
+                    }
+                    Op::Call | Op::Unknown => written = written.union(self.func.site(data.site()).writes),
+                    _ => {}
+                }
+            }
+        }
+        self.s.written = written;
         self.s.is_param.clear();
         self.s.last_entry_reg = None;
         self.s.created = self.func.num_insts() as u32;
@@ -224,14 +250,14 @@ impl Build<'_> {
                 }
                 op if op.has_site() => self.site_inst(block, inst, data),
                 _ => {
+                    // Register form has no edge arguments: the operands are all there is.
                     let (forward, created, is_param) =
                         (&mut self.s.forward, self.s.created, &self.s.is_param);
                     let mut provisional = false;
-                    self.func.map_uses(inst, |value| {
-                        let value = forward.resolve_mut(value);
-                        provisional |= Self::is_param(is_param, created, value);
-                        value
-                    });
+                    for operand in self.func.args_mut(inst) {
+                        *operand = forward.resolve_mut(*operand);
+                        provisional |= Self::is_param(is_param, created, *operand);
+                    }
                     if provisional {
                         self.s.fixups.push(inst);
                     }
@@ -306,6 +332,13 @@ impl Build<'_> {
     /// the pending ones are kept on an explicit stack: control-flow graphs are deep.
     fn read(&mut self, block: Block, reg: RegId) -> Inst {
         debug_assert!(self.s.frames.is_empty() && self.s.walk.is_empty());
+        if !self.s.written.contains(reg) {
+            assert!(reg.index() < self.s.stride, "register outside the ISA's table");
+            if self.s.entry_values[reg.index()].is_none() {
+                self.s.entry_values[reg.index()] = self.entry_reg(self.func.entry(), reg);
+            }
+            return self.s.entry_values[reg.index()];
+        }
         let mut at = block;
         let mut walk_base = 0;
         loop {
@@ -450,8 +483,10 @@ impl Build<'_> {
                 self.s.params.add_candidate(param, &self.s.incoming[base..]);
             }
             for i in 0..self.s.cfg.preds(block).len() {
-                let terminator = self.func.terminator(self.s.cfg.preds(block)[i]);
-                self.s.fixups.extend(terminator);
+                let pred = self.s.cfg.preds(block)[i];
+                if !core::mem::replace(&mut self.s.terminator_listed[pred.index()], true) {
+                    self.s.fixups.extend(self.func.terminator(pred));
+                }
             }
         }
     }

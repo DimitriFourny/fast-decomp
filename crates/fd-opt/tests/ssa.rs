@@ -123,8 +123,8 @@ fn loops_carry_only_what_changes() {
     // r0 is updated in the loop; r1 is only read there.
     ssa(
         "b0:; jump b1; b1:; v0:64 = getreg r0; v1:64 = getreg r1; v2:64 = add v0, v1; setreg r0, v2; v3:1 = ult v2, v1; branch v3, b1, b2; b2:; return [r0, r1]",
-        "b0:; v0:64 = entryreg r0; v1:64 = entryreg r1; jump b1(v0); b1(v2:64):; v3:64 = add v2, v1; v4:1 = ult v3, v1; branch v4, b1(v3), b2; \
-         b2:; return [r0=v3, r1=v1]",
+        "b0:; v0:64 = entryreg r1; v1:64 = entryreg r0; jump b1(v1); b1(v2:64):; v3:64 = add v2, v0; v4:1 = ult v3, v0; branch v4, b1(v3), b2; \
+         b2:; return [r0=v3, r1=v0]",
     );
 }
 
