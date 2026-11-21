@@ -89,16 +89,33 @@ impl Lower<'_, '_> {
         }
     }
 
-    /// Pass A: the instructions the text needs, as a worklist from the roots: a needed value
-    /// needs its operands, a needed parameter the argument of every edge into its block. So a
-    /// value that only feeds a dead parameter, or a cycle of parameters nothing reads, is not
-    /// emitted. Code the entry does not reach is never executed and kept as it is.
-    fn mark_needed(&mut self) {
+    /// Records that the needed instruction `user` (in `block`) reads `value`, which is needed
+    /// therefore. A value used from a block the entry does not reach must be a variable.
+    fn read(&mut self, value: Inst, user: Inst, block: Option<fd_ir::Block>) {
+        self.t.uses[value] += 1;
+        self.t.user[value] = user;
+        if block.is_some_and(|block| !self.cfg.is_reachable(block)) && self.func.inst_block(value) != block {
+            self.t.flags[value] |= FORCE_VAR;
+        }
+        self.mark(value);
+    }
+
+    /// Pass A: the instructions the text needs, as a worklist from the roots, and the use count
+    /// and user of every value. A needed value needs its operands, a needed parameter the
+    /// argument of every edge into its block (read by that edge's terminator). So a value that
+    /// only feeds a dead parameter, or a cycle of parameters nothing reads, is not emitted.
+    /// Code the entry does not reach is never executed and kept as it is. The reads are those
+    /// of [`for_each_read`](Self::for_each_read).
+    fn count_uses(&mut self) {
         let func = self.func;
         let cfg = self.cfg;
         self.t.work.clear();
         for block in func.blocks() {
             let reachable = cfg.is_reachable(block);
+            // `num` holds the index of each parameter until positions are numbered.
+            for (index, param) in func.block_params(block).enumerate() {
+                self.t.num[param] = index as u32;
+            }
             for inst in func.block_insts(block) {
                 if !reachable || self.is_root(inst) {
                     self.mark(inst);
@@ -106,49 +123,34 @@ impl Lower<'_, '_> {
             }
         }
         while let Some(inst) = self.t.work.pop() {
-            let fact_args = match func.op(inst) {
-                Op::Call | Op::TailCall => self.facts.call(inst).map_or(&[][..], |fact| fact.args),
-                _ => &[],
-            };
-            for &arg in func.args(inst).iter().chain(fact_args) {
-                self.mark(arg);
+            let block = func.inst_block(inst);
+            for &arg in func.args(inst) {
+                self.read(arg, inst, block);
             }
-            if func.op(inst) == Op::Param {
-                let Some(block) = func.inst_block(inst) else { continue };
-                let Some(index) = func.block_params(block).position(|param| param == inst) else { continue };
-                for &edge in cfg.pred_edges(block) {
-                    if let Some(&arg) = func.edge_args(edge).get(index) {
-                        self.mark(arg);
+            match func.op(inst) {
+                Op::Call | Op::TailCall if !self.facts.calls.is_empty() => {
+                    let Some(fact) = self.facts.call(inst) else { continue };
+                    let snapshot = func.args(inst).get(1..).unwrap_or(&[]);
+                    for &arg in fact.args {
+                        if !snapshot.contains(&arg) {
+                            self.read(arg, inst, block);
+                        }
                     }
                 }
-            }
-        }
-    }
-
-    /// Use counts and the user of every value, over the needed instructions. A value used from
-    /// a block the entry does not reach must be a variable.
-    fn count_uses(&mut self) {
-        self.mark_needed();
-        let func = self.func;
-        let mut values = core::mem::take(&mut self.t.block_stack_insts);
-        for block in func.blocks() {
-            let reachable = self.reachable(block);
-            for inst in func.block_insts(block) {
-                if self.t.flags[inst] & NEEDED == 0 {
-                    continue;
-                }
-                values.clear();
-                self.for_each_read(inst, |value| values.push(value));
-                for &value in &values {
-                    self.t.uses[value] += 1;
-                    self.t.user[value] = inst;
-                    if !reachable && func.inst_block(value) != Some(block) {
-                        self.t.flags[value] |= FORCE_VAR;
+                Op::Param => {
+                    let Some(block) = block else { continue };
+                    let index = self.t.num[inst] as usize;
+                    for (&edge, &pred) in cfg.pred_edges(block).iter().zip(cfg.preds(block)) {
+                        let (Some(&arg), Some(term)) = (func.edge_args(edge).get(index), func.terminator(pred))
+                        else {
+                            continue;
+                        };
+                        self.read(arg, term, Some(pred));
                     }
                 }
+                _ => {}
             }
         }
-        self.t.block_stack_insts = values;
     }
 
     /// Depth, sensitivity and flags that the inlined operands of `inst` pass on to it, and

@@ -20,7 +20,7 @@ use super::{Class, LiveEntry, Lower, NO_CAND};
 const NONE: u32 = u32::MAX;
 
 /// Classes larger than this are not merged further: every attempt walks both classes.
-const MAX_CLASS: u32 = 512;
+const MAX_CLASS: u32 = 256;
 
 impl Lower<'_, '_> {
     pub(crate) fn coalesce(&mut self) {
@@ -48,17 +48,32 @@ impl Lower<'_, '_> {
     }
 
     /// Preorder numbers of the dominator tree.
+    /// Preorder numbers of the dominator tree, and per block the last number of its subtree,
+    /// so that dominance is an interval test.
     fn number_dominators(&mut self) {
         let t = &mut *self.t;
         t.dom_pre.reset(self.func.num_blocks(), 0);
+        t.dom_last.reset(self.func.num_blocks(), 0);
         t.block_stack.clear();
+        t.dom_order.clear();
         let Some(entry) = self.func.entry().expand() else { return };
         t.block_stack.push(entry);
-        let mut next = 0;
         while let Some(block) = t.block_stack.pop() {
-            t.dom_pre[block] = next;
-            next += 1;
+            t.dom_pre[block] = t.dom_order.len() as u32;
+            t.dom_order.push(block);
             t.block_stack.extend(self.dom.children(block).iter().rev());
+        }
+        // Children come after their parent in preorder: sizes bottom-up, in reverse.
+        for &block in t.dom_order.iter().rev() {
+            t.dom_last[block] += 1;
+            if let Some(parent) = self.dom.idom(block) {
+                if parent != block {
+                    t.dom_last[parent] += t.dom_last[block];
+                }
+            }
+        }
+        for &block in &t.dom_order {
+            t.dom_last[block] = t.dom_pre[block] + t.dom_last[block] - 1;
         }
     }
 
@@ -76,12 +91,15 @@ impl Lower<'_, '_> {
     /// register input is defined before every instruction of the entry block.
     fn candidate_keys(&mut self) {
         self.t.cand_key.clear();
+        self.t.cand_dom.clear();
         for cand in 0..self.t.cand_value.len() as u32 {
             let value = self.t.cand_value[cand as usize];
             let block = self.def_block(cand);
             let position = if self.t.class[value] == Class::Input { 0 } else { self.t.num[value] };
             let pre = self.t.dom_pre.get(block).copied().unwrap_or(0);
+            let last = self.t.dom_last.get(block).copied().unwrap_or(0);
             self.t.cand_key.push(u64::from(pre) << 32 | u64::from(position));
+            self.t.cand_dom.push((pre, last));
         }
     }
 
@@ -190,8 +208,8 @@ impl Lower<'_, '_> {
     /// Whether the definition of candidate `a` dominates that of `b`, given that `a` sorts
     /// before `b`.
     fn def_dominates(&self, a: u32, b: u32) -> bool {
-        let (block_a, block_b) = (self.def_block(a), self.def_block(b));
-        block_a == block_b || self.dom.dominates(block_a, block_b, self.cfg)
+        let ((pre_a, last_a), (pre_b, _)) = (self.t.cand_dom[a as usize], self.t.cand_dom[b as usize]);
+        pre_a <= pre_b && pre_b <= last_a
     }
 
     fn find(&mut self, mut cand: u32) -> u32 {
@@ -220,11 +238,15 @@ impl Lower<'_, '_> {
             return;
         }
         // Walk the union in dominance order, keeping the chain of dominating members on a
-        // stack. It is enough to test each member against the nearest dominating member of the
-        // other class: a farther one that is live here is live there too.
+        // stack. It is enough to test each member against the nearest dominating member when
+        // that one belongs to the other class: a farther member of the other class that is live
+        // here is live at the definition of every member in between as well, and so was found
+        // there (members of one class do not interfere with each other).
         let (mut i, mut j) = (self.t.class_head[root_a as usize], self.t.class_head[root_b as usize]);
         let mut stack = core::mem::take(&mut self.t.walk_stack);
+        let mut merged = core::mem::take(&mut self.t.merged);
         stack.clear();
+        merged.clear();
         let mut clash = false;
         while i != NONE || j != NONE {
             let from_a = j == NONE || (i != NONE && self.sorts_before(i, j));
@@ -247,34 +269,23 @@ impl Lower<'_, '_> {
                 }
             }
             stack.push((cand, from_a));
+            merged.push(cand);
+        }
+        if !clash {
+            // The merged members, still in dominance order.
+            for pair in merged.windows(2) {
+                self.t.class_next[pair[0] as usize] = pair[1];
+            }
+            if let Some(&last) = merged.last() {
+                self.t.class_next[last as usize] = NONE;
+            }
+            self.t.uf_parent[root_b as usize] = root_a;
+            self.t.class_head[root_a as usize] = merged[0];
+            self.t.class_size[root_a as usize] += self.t.class_size[root_b as usize];
+            self.stats.coalesced += 1;
         }
         self.t.walk_stack = stack;
-        if clash {
-            return;
-        }
-        // Merge the two sorted member lists.
-        let (mut i, mut j) = (self.t.class_head[root_a as usize], self.t.class_head[root_b as usize]);
-        let mut head = NONE;
-        let mut tail = NONE;
-        while i != NONE || j != NONE {
-            let from_a = j == NONE || (i != NONE && self.sorts_before(i, j));
-            let cand = if from_a { i } else { j };
-            if from_a {
-                i = self.t.class_next[i as usize];
-            } else {
-                j = self.t.class_next[j as usize];
-            }
-            if tail == NONE {
-                head = cand;
-            } else {
-                self.t.class_next[tail as usize] = cand;
-            }
-            tail = cand;
-        }
-        self.t.uf_parent[root_b as usize] = root_a;
-        self.t.class_head[root_a as usize] = head;
-        self.t.class_size[root_a as usize] += self.t.class_size[root_b as usize];
-        self.stats.coalesced += 1;
+        self.t.merged = merged;
     }
 
     /// Tries every (parameter, argument) pair: the edges that close loops first, because those

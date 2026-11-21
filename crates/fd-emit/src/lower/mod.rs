@@ -123,12 +123,16 @@ pub struct LowerScratch {
     pub(crate) block_slot: Vec<u32>,
     pub(crate) block_stack: Vec<Block>,
     pub(crate) dom_pre: IdxVec<Block, u32>,
+    pub(crate) dom_last: IdxVec<Block, u32>,
+    pub(crate) dom_order: Vec<Block>,
+    pub(crate) cand_dom: Vec<(u32, u32)>,
     pub(crate) uf_parent: Vec<u32>,
     pub(crate) class_next: Vec<u32>,
     pub(crate) class_head: Vec<u32>,
     pub(crate) class_size: Vec<u32>,
     pub(crate) class_var: Vec<VarId>,
     pub(crate) walk_stack: Vec<(u32, bool)>,
+    pub(crate) merged: Vec<u32>,
     // -- building --
     pub(crate) break_count: IdxVec<NodeId, u32>,
     pub(crate) extra_label: BitSet<Block>,
@@ -242,10 +246,6 @@ impl Lower<'_, '_> {
         frame_offset(self.func, self.abi, value, 3)
     }
 
-    #[inline]
-    pub(crate) fn reachable(&self, block: Block) -> bool {
-        self.cfg.is_reachable(block)
-    }
 }
 
 fn frame_offset(func: &Function, abi: &AbiDesc, value: Inst, fuel: u32) -> Option<i64> {
@@ -269,3 +269,4 @@ fn frame_offset(func: &Function, abi: &AbiDesc, value: Inst, fuel: u32) -> Optio
         _ => None,
     }
 }
+
