@@ -534,11 +534,10 @@ fn hostile_tables_are_cut_off_by_their_budgets() {
         r.u64(0x8000_0000_0000_0001); // import by ordinal 1, never a terminator
     }
     r.cstr("X.dll");
-    let mut pe = Pe::default();
-    pe.sections = vec![
+    let mut pe = Pe::new(vec![
         PeSection::new(".text", 0x1000, SCN_CODE, vec![0xc3; 16]),
         PeSection::new(".rdata", 0x2000, SCN_RDATA, r.0),
-    ];
+    ]);
     pe.dirs[1] = (0x2000, 60_000);
     let bytes = pe.build();
     let len = bytes.len();

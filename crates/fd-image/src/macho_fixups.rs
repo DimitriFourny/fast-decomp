@@ -18,22 +18,27 @@ const BIND_SYMBOL_FLAGS_WEAK_IMPORT: u8 = 1;
 /// Where an opcode stream currently points.
 struct Position<'a> {
     segments: &'a [Segment],
-    /// End of the current segment; a fixup must lie below it.
-    segment_end: u64,
+    /// Bounds of the current segment; a fixup must lie inside them.
+    segment: (u64, u64),
     addr: u64,
 }
 
-impl Position<'_> {
+impl<'a> Position<'a> {
+    fn new(segments: &'a [Segment]) -> Position<'a> {
+        Position { segments, segment: (0, 0), addr: 0 }
+    }
+
     fn set(&mut self, segment: u8, offset: u64) -> Option<()> {
         let seg = self.segments.get(segment as usize).filter(|s| s.mapped)?;
-        self.segment_end = seg.vmaddr.checked_add(seg.vmsize)?;
+        self.segment = (seg.vmaddr, seg.vmaddr.checked_add(seg.vmsize)?);
         self.addr = seg.vmaddr.wrapping_add(offset);
         Some(())
     }
 
-    /// The current slot address, if a pointer fits there.
+    /// The current slot address, if a pointer there lies inside the segment.
     fn slot(&self) -> Option<u64> {
-        (self.addr.checked_add(8)? <= self.segment_end).then_some(self.addr)
+        let (start, end) = self.segment;
+        (self.addr >= start && self.addr.checked_add(8)? <= end).then_some(self.addr)
     }
 
     fn advance(&mut self, by: u64) {
@@ -50,7 +55,7 @@ fn fixup_budget(b: &Builder<'_>) -> usize {
 pub(crate) fn rebase_opcodes(b: &mut Builder<'_>, segments: &[Segment], ops: &[u8]) -> Parsed {
     let mut budget = fixup_budget(b);
     let mut c = Cursor::new(ops);
-    let mut pos = Position { segments, segment_end: 0, addr: 0 };
+    let mut pos = Position::new(segments);
     let mut kind = 0u8;
     while let Some(byte) = c.u8() {
         let at = c.pos() as u64 - 1;
@@ -112,7 +117,7 @@ pub(crate) fn bind_opcodes(
     let stream_file_off = slice.file_off + blob.off as u64;
     let mut budget = fixup_budget(b);
     let mut c = Cursor::new(ops);
-    let mut pos = Position { segments, segment_end: 0, addr: 0 };
+    let mut pos = Position::new(segments);
     let (mut kind, mut ordinal, mut addend) = (BIND_TYPE_POINTER, 0i64, 0i64);
     let (mut name, mut weak) = (Name::EMPTY, false);
     while let Some(byte) = c.u8() {
@@ -367,5 +372,98 @@ pub(crate) fn chained(b: &mut Builder<'_>, slice: Slice<'_>, blob: Blob, librari
     match import_error {
         Some(error) => Err(error),
         None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BASE: u64 = 0x1_0000_0000;
+
+    fn rebase(raw: u64, format: u16) -> (u64, u64) {
+        match decode(raw, format, BASE) {
+            (Fixup::Rebase { target }, next) => (target, next),
+            (Fixup::Bind { .. }, _) => panic!("{raw:#x} decoded as a bind"),
+        }
+    }
+
+    fn bind(raw: u64, format: u16) -> (u32, i64, u64) {
+        match decode(raw, format, BASE) {
+            (Fixup::Bind { ordinal, addend }, next) => (ordinal, addend, next),
+            (Fixup::Rebase { .. }, _) => panic!("{raw:#x} decoded as a rebase"),
+        }
+    }
+
+    #[test]
+    fn generic_64_bit_pointers() {
+        // target:36, high8:8, reserved:7, next:12, bind:1
+        let raw = 0x1_0000_4010 | 0xab << 36 | 5 << 51;
+        assert_eq!(rebase(raw, DYLD_CHAINED_PTR_64), (0x1_0000_4010 | 0xab << 56, 5), "an absolute address");
+        let raw = 0x4010 | 0xab << 36 | 0xfff << 51;
+        assert_eq!(
+            rebase(raw, DYLD_CHAINED_PTR_64_OFFSET),
+            ((BASE + 0x4010) | 0xab << 56, 0xfff),
+            "an offset from the base"
+        );
+        // ordinal:24, addend:8, reserved:19, next:12, bind:1
+        let raw = 1 << 63 | 0x12_3456 | 0x7f << 24 | 2 << 51;
+        assert_eq!(bind(raw, DYLD_CHAINED_PTR_64), (0x12_3456, 0x7f, 2));
+        assert_eq!(bind(raw, DYLD_CHAINED_PTR_64_OFFSET), (0x12_3456, 0x7f, 2));
+    }
+
+    #[test]
+    fn arm64e_pointers() {
+        // Plain rebase: target:43, high8:8, next:11, bind:0, auth:0.
+        let raw = 0x1_0000_8000 | 0x80 << 43 | 0x7ff << 51;
+        assert_eq!(
+            rebase(raw, DYLD_CHAINED_PTR_ARM64E),
+            (0x1_0000_8000 | 0x80 << 56, 0x7ff),
+            "a virtual address"
+        );
+        assert_eq!(
+            rebase(0x8000 | 3 << 51, DYLD_CHAINED_PTR_ARM64E_USERLAND),
+            (BASE + 0x8000, 3),
+            "an offset"
+        );
+        // Authenticated rebase: target:32 (always an offset), diversity:16, addrDiv:1, key:2, next:11.
+        let raw = 1 << 63 | 0x8010 | 0xbeef << 32 | 1 << 48 | 2 << 49 | 1 << 51;
+        for format in
+            [DYLD_CHAINED_PTR_ARM64E, DYLD_CHAINED_PTR_ARM64E_USERLAND, DYLD_CHAINED_PTR_ARM64E_USERLAND24]
+        {
+            assert_eq!(rebase(raw, format), (BASE + 0x8010, 1));
+        }
+        // Plain bind: ordinal:16, zero:16, addend:19 (signed), next:11, bind:1.
+        let raw = 1 << 62 | 0x1234 | 0x7_ffff << 32 | 4 << 51;
+        assert_eq!(bind(raw, DYLD_CHAINED_PTR_ARM64E), (0x1234, -1, 4));
+        assert_eq!(bind(1 << 62 | 7 | 0x100 << 32, DYLD_CHAINED_PTR_ARM64E_USERLAND), (7, 0x100, 0));
+        // Authenticated bind: no addend; the diversity bits are not an addend.
+        let raw = 1 << 63 | 1 << 62 | 0x42 | 0xffff << 32 | 1 << 51;
+        assert_eq!(bind(raw, DYLD_CHAINED_PTR_ARM64E_USERLAND), (0x42, 0, 1));
+        // The 24-bit ordinal format.
+        let raw = 1 << 62 | 0xab_cdef;
+        assert_eq!(bind(raw, DYLD_CHAINED_PTR_ARM64E_USERLAND24).0, 0xab_cdef);
+        assert_eq!(bind(raw, DYLD_CHAINED_PTR_ARM64E_USERLAND).0, 0xcdef);
+    }
+
+    #[test]
+    fn opcode_position_stays_inside_its_segment() {
+        let segments = [
+            Segment { vmaddr: 0, vmsize: BASE, mapped: false },
+            Segment { vmaddr: BASE, vmsize: 0x1000, mapped: true },
+        ];
+        let mut pos = Position::new(&segments);
+        assert_eq!(pos.slot(), None, "no segment selected yet");
+        assert_eq!(pos.set(0, 0), None, "__PAGEZERO holds no fixups");
+        assert_eq!(pos.set(2, 0), None);
+        assert_eq!(pos.set(1, 0xff8), Some(()));
+        assert_eq!(pos.slot(), Some(BASE + 0xff8));
+        pos.advance(8);
+        assert_eq!(pos.slot(), None, "a pointer no longer fits");
+        // An addend that wraps the address to below the segment.
+        pos.advance(u64::MAX - 0x2000);
+        assert_eq!(pos.slot(), None);
+        pos.advance(0x2001 - 0x1000);
+        assert_eq!(pos.slot(), Some(BASE));
     }
 }

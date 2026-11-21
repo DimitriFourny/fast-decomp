@@ -82,6 +82,9 @@ impl Pe {
 /// A table error: the table is dropped (or cut short) with this warning.
 type Parsed = Result<(), (&'static str, u64)>;
 
+/// Parser of one optional table.
+type TableLoader = fn(&mut Builder<'_>, &Pe) -> Parsed;
+
 pub(crate) fn load(data: &[u8]) -> Result<Builder<'_>, LoadError> {
     let malformed = |what, at| LoadError::Malformed { what, at };
     let unsupported = |found: String| LoadError::Unsupported { found };
@@ -138,7 +141,7 @@ pub(crate) fn load(data: &[u8]) -> Result<Builder<'_>, LoadError> {
         }
     }
 
-    let tables: [(Table, fn(&mut Builder<'_>, &Pe) -> Parsed); 9] = [
+    let tables: [(Table, TableLoader); 9] = [
         (Table::Relocations, load_relocations),
         (Table::Imports, load_imports),
         (Table::Imports, load_delay_imports),
@@ -309,7 +312,7 @@ fn load_relocations(b: &mut Builder<'_>, pe: &Pe) -> Parsed {
         let entries = block
             .get(8..block_size)
             .ok_or(("base relocation block leaves its directory", start + pos as u64))?;
-        for entry in entries.chunks_exact(2).map(|e| le16(e, 0)) {
+        for entry in entries.as_chunks::<2>().0.iter().map(|&e| u16::from_le_bytes(e)) {
             if entry >> 12 != REL_BASED_DIR64 {
                 continue; // ABSOLUTE padding; other types do not occur in x86-64 images
             }
@@ -487,7 +490,7 @@ fn load_exports(b: &mut Builder<'_>, pe: &Pe) -> Parsed {
         let ordinals = b.va_slice(ordinals_va, name_count as u64 * 2);
         match (names, ordinals) {
             (Some(names), Some(ordinals)) => {
-                for (name_rva, index) in names.chunks_exact(4).zip(ordinals.chunks_exact(2)) {
+                for (name_rva, index) in names.as_chunks::<4>().0.iter().zip(ordinals.as_chunks::<2>().0) {
                     let (name_va, index) = (pe.va(le32(name_rva, 0)), le16(index, 0) as usize);
                     let (Some(name), Some(rva)) = (b.cstr_va(name_va), function_rva(index)) else {
                         result = Err(("export with an unreadable name or ordinal skipped", name_va));
@@ -570,7 +573,7 @@ fn load_pdata(b: &mut Builder<'_>, pe: &Pe) -> Parsed {
     b.t.unwind.reserve(table.len() / 12);
 
     let (mut bad_ranges, mut bad_unwind) = (0u32, 0u32);
-    for entry in table.chunks_exact(12) {
+    for entry in table.as_chunks::<12>().0 {
         let (begin, end, mut unwind_rva) = (le32(entry, 0), le32(entry, 4), le32(entry, 8));
         if begin == 0 && end == 0 {
             continue; // padding
@@ -715,7 +718,7 @@ fn load_debug(b: &mut Builder<'_>, pe: &Pe) -> Parsed {
     let Some(dir) = pe.dir(DIR_DEBUG) else { return Ok(()) };
     let va = pe.va(dir.rva);
     let table = b.va_slice(va, dir.size as u64).ok_or(("debug directory is not file-backed", va))?;
-    for entry in table.chunks_exact(28) {
+    for entry in table.as_chunks::<28>().0 {
         let (kind, size, rva, file_off) =
             (le32(entry, 12), le32(entry, 16), le32(entry, 20), le32(entry, 24));
         if kind != DEBUG_TYPE_CODEVIEW {

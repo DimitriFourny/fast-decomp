@@ -248,7 +248,7 @@ pub(crate) fn load(data: &[u8]) -> Result<Builder<'_>, LoadError> {
         load_function_starts(&mut b, starts);
     }
     if let Some(entries) = cmds.data_in_code.bytes(slice) {
-        for entry in entries.chunks_exact(8) {
+        for entry in entries.as_chunks::<8>().0 {
             let kind = match le16(entry, 6) {
                 2 => DataKind::JumpTable8,
                 3 => DataKind::JumpTable16,
@@ -532,7 +532,7 @@ impl Nlist {
 fn load_symbols(b: &mut Builder<'_>, table: &SymbolTable<'_>, code: &[(u64, u64)], export: bool) {
     b.t.symbols.reserve(table.symbols.len() / 16);
     let mut bad_names = 0u32;
-    for rec in table.symbols.chunks_exact(16) {
+    for rec in table.symbols.as_chunks::<16>().0 {
         let sym = Nlist::parse(rec);
         // Debug (stab) entries, undefined, absolute and indirect symbols have no address here.
         if sym.kind & N_STAB != 0 || sym.kind & N_TYPE != N_SECT {
@@ -827,5 +827,53 @@ fn load_function_starts(b: &mut Builder<'_>, starts: &[u8]) {
     }
     if outside > 0 {
         b.warn(Table::FunctionStarts, "function starts outside executable memory skipped", 0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(insns: &[u32]) -> Vec<u8> {
+        insns.iter().flat_map(|i| i.to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn stub_slots_are_decoded_from_the_stub_code() {
+        // adrp x16, +3 pages; ldr x16, [x16, #0x18]; br x16
+        let stub = words(&[0x9000_0010 | 3 << 29, 0xf940_0210 | 3 << 10, 0xd61f_0200]);
+        assert_eq!(stub_slot(&stub, 0x1_0000_1ff4), Some(0x1_0000_4018));
+        // A negative page delta: adrp x16, -1 page (immhi and immlo all ones).
+        let stub = words(&[0x9000_0010 | 3 << 29 | 0x7_ffff << 5, 0xf940_0210, 0xd61f_0200]);
+        assert_eq!(stub_slot(&stub, 0x1_0000_8008), Some(0x1_0000_7000));
+        // arm64e: adrp x17, +1 page; add x17, x17, #0x28; ldr x16, [x17]; braa x16, x17
+        let stub = words(&[0x9000_0011 | 1 << 29, 0x9100_0231 | 0x28 << 10, 0xf940_0230, 0xd71f_0a11]);
+        assert_eq!(stub_slot(&stub, 0x1_0000_2000), Some(0x1_0000_3028));
+        // The load must go through the register adrp set, and a branch is not a stub.
+        let stub = words(&[0x9000_0010, 0xf940_0230, 0xd61f_0200]);
+        assert_eq!(stub_slot(&stub, 0x1000), None);
+        assert_eq!(stub_slot(&words(&[0x1400_0010, 0xf940_0210, 0xd61f_0200]), 0x1000), None);
+        assert_eq!(stub_slot(&words(&[0x9000_0010]), 0x1000), None);
+        assert_eq!(stub_slot(&[], 0x1000), None);
+    }
+
+    #[test]
+    fn code_ranges_and_library_ordinals() {
+        let code = [(0x1000, 0x2000), (0x3000, 0x3010)];
+        for (va, expected) in
+            [(0xfff, false), (0x1000, true), (0x1fff, true), (0x2000, false), (0x3008, true), (0x3010, false)]
+        {
+            assert_eq!(in_code(&code, va), expected, "{va:#x}");
+        }
+        assert!(!in_code(&[], 0x1000));
+
+        let libraries = Libraries { names: vec![Name::EMPTY; 2] };
+        let named = |ordinal| libraries.names.len() as i64 >= ordinal && ordinal >= 1;
+        // Ordinal 0 is the image itself; negative ordinals are the special lookups.
+        for ordinal in [-3, -2, -1, 0, 3, i64::MIN, i64::MAX] {
+            assert!(!named(ordinal));
+            assert!(libraries.name(ordinal).is_empty());
+        }
+        assert!(is_macho_magic(0xfeed_facf) && is_macho_magic(0xbeba_feca) && !is_macho_magic(0x464c_457f));
     }
 }

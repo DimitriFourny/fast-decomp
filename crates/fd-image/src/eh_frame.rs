@@ -247,3 +247,225 @@ fn fde(
     }
     Some(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{Abi, Arch, Format, Mapping, Perm};
+
+    const TABLE_VA: u64 = 0x2000;
+
+    /// One mapping: `data` at `TABLE_VA`, plus executable memory at 0x1000..0x2000 behind the
+    /// same bytes (FDE targets only need to be executable).
+    fn builder(data: &[u8]) -> Builder<'_> {
+        let mut b = Builder::new(data, Format::Elf, Arch::X86_64, Abi::SysV);
+        let len = data.len() as u64;
+        b.set_mappings(vec![
+            Mapping {
+                va: 0x1000,
+                mem_size: 0x1000,
+                file_off: 0,
+                file_size: len.min(0x1000),
+                perm: Perm::R.union(Perm::X),
+            },
+            Mapping { va: TABLE_VA, mem_size: len, file_off: 0, file_size: len, perm: Perm::R },
+        ]);
+        b
+    }
+
+    fn record(out: &mut Vec<u8>, body: &[u8]) -> usize {
+        let at = out.len();
+        let padded = (body.len() + 4).next_multiple_of(8) - 4;
+        out.extend((padded as u32).to_le_bytes());
+        out.extend(body);
+        out.resize(at + 4 + padded, 0);
+        at
+    }
+
+    /// A version-1 CIE with the given augmentation string and augmentation data.
+    fn cie(out: &mut Vec<u8>, augmentation: &str, data: &[u8]) -> usize {
+        let mut body = vec![0, 0, 0, 0, 1];
+        body.extend(augmentation.as_bytes());
+        body.extend([0, 1, 0x78, 16]); // NUL, code align 1, data align -8, return column 16
+        if augmentation.starts_with('z') {
+            body.push(data.len() as u8);
+            body.extend(data);
+        }
+        record(out, &body)
+    }
+
+    /// An FDE for `cie` whose fields (after the CIE pointer) are `fields`.
+    fn fde(out: &mut Vec<u8>, cie: usize, fields: &[u8]) -> usize {
+        let pointer = (out.len() + 4 - cie) as u32;
+        let mut body = pointer.to_le_bytes().to_vec();
+        body.extend(fields);
+        record(out, &body)
+    }
+
+    /// A pc-relative 32-bit field at `field_off` of the table that resolves to `target`.
+    fn pcrel(field_off: usize, target: u64) -> [u8; 4] {
+        (target.wrapping_sub(TABLE_VA + field_off as u64) as u32).to_le_bytes()
+    }
+
+    fn hints(table: &[u8], bounded: bool) -> (Vec<(u64, u64, HintFlags, u64)>, Vec<&'static str>) {
+        let mut b = builder(table);
+        parse(&mut b, table, TABLE_VA, 0x3000, bounded);
+        let hints = (b.t.hints.iter())
+            .map(|h| (h.start, h.end, h.flags, b.t.unwind.get(h.unwind as usize).map_or(0, |u| u.lsda)))
+            .collect();
+        (hints, b.t.warnings.iter().map(|w| w.what).collect())
+    }
+
+    #[test]
+    fn pcrel_sdata4_fdes_with_and_without_lsda() {
+        let mut t = Vec::new();
+        let plain = cie(&mut t, "zR", &[0x1b]);
+        let at = t.len() + 8;
+        let mut fields = pcrel(at, 0x1100).to_vec();
+        fields.extend([0x40, 0, 0, 0, 0]); // range, empty augmentation
+        fde(&mut t, plain, &fields);
+        // Personality (indirect pcrel sdata4, never dereferenced), LSDA and FDE encodings.
+        let with_lsda = cie(&mut t, "zPLR", &[0x9b, 1, 2, 3, 4, 0x1b, 0x1b]);
+        let at = t.len() + 8;
+        let mut fields = pcrel(at, 0x1200).to_vec();
+        fields.extend([0x10, 0, 0, 0, 4]);
+        fields.extend(pcrel(at + 9, 0x2468));
+        fde(&mut t, with_lsda, &fields);
+        // The same CIE, LSDA field 0: no LSDA.
+        let at = t.len() + 8;
+        let mut fields = pcrel(at, 0x1300).to_vec();
+        fields.extend([0x10, 0, 0, 0, 4, 0, 0, 0, 0]);
+        fde(&mut t, with_lsda, &fields);
+        t.extend([0; 4]);
+
+        let (hints, warnings) = hints(&t, true);
+        assert_eq!(
+            hints,
+            [
+                (0x1100, 0x1140, HintFlags::NONE, 0),
+                (0x1200, 0x1210, HintFlags::LSDA, 0x2468),
+                (0x1300, 0x1310, HintFlags::NONE, 0),
+            ]
+        );
+        assert_eq!(warnings, [] as [&str; 0]);
+    }
+
+    #[test]
+    fn other_encodings_and_cie_layouts() {
+        let mut t = Vec::new();
+        // No augmentation: absolute 8-byte pointers.
+        let absolute = cie(&mut t, "", &[]);
+        let mut fields = 0x1400u64.to_le_bytes().to_vec();
+        fields.extend(0x20u64.to_le_bytes());
+        fde(&mut t, absolute, &fields);
+        // ULEB128 start and range.
+        let leb = cie(&mut t, "zR", &[0x01]);
+        fde(&mut t, leb, &[0x80, 0x2a, 0x30, 0]); // 0x1500, 0x30
+        // Data-relative sdata4 (base 0x3000 here), pointing back into the code.
+        let datarel = cie(&mut t, "zR", &[0x3b]);
+        let mut fields = (0x1600u32.wrapping_sub(0x3000)).to_le_bytes().to_vec();
+        fields.extend([0x08, 0, 0, 0, 0]);
+        fde(&mut t, datarel, &fields);
+        // The obsolete "eh" augmentation carries an extra pointer-sized word.
+        let mut body = vec![0, 0, 0, 0, 1, b'e', b'h', 0];
+        body.extend([0xee; 8]);
+        body.extend([1, 0x78, 16]);
+        let eh = record(&mut t, &body);
+        let mut fields = 0x1700u64.to_le_bytes().to_vec();
+        fields.extend(0x10u64.to_le_bytes());
+        fde(&mut t, eh, &fields);
+        // Version 3: the return column is a ULEB128. Signal frame flag.
+        let v3 = record(&mut t, &[0, 0, 0, 0, 3, b'z', b'R', b'S', 0, 1, 0x78, 0x90, 0x01, 1, 0x1b]);
+        let at = t.len() + 8;
+        let mut fields = pcrel(at, 0x1800).to_vec();
+        fields.extend([0x10, 0, 0, 0, 0]);
+        fde(&mut t, v3, &fields);
+        // Version 4: address and segment sizes follow the augmentation string.
+        let v4 = record(&mut t, &[0, 0, 0, 0, 4, b'z', b'R', 0, 8, 0, 1, 0x78, 16, 1, 0x1b]);
+        let at = t.len() + 8;
+        let mut fields = pcrel(at, 0x1900).to_vec();
+        fields.extend([0x10, 0, 0, 0, 0]);
+        fde(&mut t, v4, &fields);
+        // 64-bit record length.
+        let at = t.len();
+        t.extend([0xff; 4]);
+        t.extend(20u64.to_le_bytes());
+        t.extend(((at + 12 - absolute) as u32).to_le_bytes());
+        t.extend(0x1a00u64.to_le_bytes());
+        t.extend(0x10u64.to_le_bytes());
+
+        let (hints, warnings) = hints(&t, true);
+        let starts: Vec<_> = hints.iter().map(|h| (h.0, h.1 - h.0)).collect();
+        assert_eq!(
+            starts,
+            [
+                (0x1400, 0x20),
+                (0x1500, 0x30),
+                (0x1600, 8),
+                (0x1700, 0x10),
+                (0x1800, 0x10),
+                (0x1900, 0x10),
+                (0x1a00, 0x10)
+            ]
+        );
+        assert_eq!(warnings, [] as [&str; 0]);
+    }
+
+    #[test]
+    fn terminators_empty_ranges_and_damage() {
+        let mut t = Vec::new();
+        let plain = cie(&mut t, "", &[]);
+        let one = |t: &mut Vec<u8>, start: u64, size: u64| {
+            let mut fields = start.to_le_bytes().to_vec();
+            fields.extend(size.to_le_bytes());
+            fde(t, plain, &fields);
+        };
+        one(&mut t, 0x1100, 0x10);
+        one(&mut t, 0x1200, 0); // discarded function: empty range
+        one(&mut t, 0x9000, 0x10); // not executable
+        let terminator = t.len();
+        t.extend([0; 4]);
+        one(&mut t, 0x1300, 0x10);
+
+        // A section-bounded table continues after a zero terminator; an unbounded one stops.
+        let ranges = |table: &[u8], bounded| hints(table, bounded).0.iter().map(|h| h.0).collect::<Vec<_>>();
+        assert_eq!(ranges(&t, true), [0x1100, 0x1300]);
+        assert_eq!(ranges(&t, false), [0x1100]);
+        assert_eq!(hints(&t, true).1, [] as [&str; 0]);
+
+        // A record longer than the table.
+        let mut cut = t[..terminator].to_vec();
+        cut.extend(0x1000u32.to_le_bytes());
+        cut.extend([0; 8]);
+        let (found, warnings) = hints(&cut, true);
+        assert_eq!(found.len(), 1);
+        assert_eq!(warnings, [".eh_frame record leaves the table"]);
+
+        // An FDE whose CIE pointer leads nowhere, and one that names another FDE as its CIE.
+        let mut bad = t[..terminator].to_vec();
+        record(&mut bad, &[0xff, 0xff, 0xff, 0x7f, 0, 0, 0, 0, 0, 0, 0, 0]);
+        let first_fde = cie(&mut Vec::new(), "", &[]) + 24;
+        fde(&mut bad, first_fde, &[0; 16]);
+        let (found, warnings) = hints(&bad, true);
+        assert_eq!(found.len(), 1);
+        assert_eq!(warnings, ["unreadable .eh_frame FDEs skipped"]);
+        // A table cut in the middle of a record header.
+        assert_eq!(hints(&t[..terminator + 2], true).0.len(), 1);
+        assert_eq!(hints(&[], true).0.len(), 0);
+    }
+
+    #[test]
+    fn eh_frame_hdr_locates_the_table() {
+        // version 1, eh_frame_ptr pcrel sdata4, then the pointer: .eh_frame at 0x2100.
+        let mut hdr = vec![1, 0x1b, 0x03, 0x3b];
+        hdr.extend((0x2100u32 - 0x2004).to_le_bytes());
+        hdr.resize(16, 0);
+        let b = builder(&hdr);
+        assert_eq!(start_from_hdr(&b, TABLE_VA), Some(0x2100));
+        let mut v2 = hdr.clone();
+        v2[0] = 2;
+        assert_eq!(start_from_hdr(&builder(&v2), TABLE_VA), None);
+        assert_eq!(start_from_hdr(&builder(&hdr[..6]), TABLE_VA), None);
+        assert_eq!(start_from_hdr(&b, 0x5000), None);
+    }
+}

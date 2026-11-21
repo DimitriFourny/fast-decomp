@@ -1015,3 +1015,275 @@ fn find_build_id(data: &[u8], span: Span) -> Option<(u64, u64)> {
     }
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn builder(data: &[u8], mappings: Vec<Mapping>) -> Builder<'_> {
+        let mut b = Builder::new(data, Format::Elf, Arch::X86_64, Abi::SysV);
+        b.set_mappings(mappings);
+        b
+    }
+
+    fn map(va: u64, mem_size: u64, file_off: u64, file_size: u64, perm: Perm) -> Mapping {
+        Mapping { va, mem_size, file_off, file_size, perm }
+    }
+
+    #[test]
+    fn relro_splits_writable_mappings_only() {
+        let rw = Perm::R.union(Perm::W);
+        let raw = vec![map(0x1000, 0x1000, 0x1000, 0x1000, Perm::R), map(0x3d00, 0x1400, 0x2d00, 0x400, rw)];
+        // RELRO 0x3d00..0x4000: the first 0x300 bytes of the data segment.
+        let split = split_relro(raw.clone(), 0x3d00, 0x4000);
+        let relro = Perm::R.union(Perm::RELRO);
+        assert_eq!(
+            split,
+            [
+                map(0x1000, 0x1000, 0x1000, 0x1000, Perm::R),
+                map(0x3d00, 0x300, 0x2d00, 0x300, relro),
+                map(0x4000, 0x1100, 0x3000, 0x100, rw),
+            ]
+        );
+        // A range in the middle gives three pieces; file bytes and zero-fill stay where they were.
+        let split = split_relro(raw.clone(), 0x3e00, 0x4200);
+        assert_eq!(
+            split[1..],
+            [
+                map(0x3d00, 0x100, 0x2d00, 0x100, rw),
+                map(0x3e00, 0x400, 0x2e00, 0x300, relro),
+                map(0x4200, 0xf00, 0x3200, 0, rw)
+            ]
+        );
+        // Outside every writable mapping: nothing changes.
+        assert_eq!(split_relro(raw.clone(), 0x1000, 0x2000), raw);
+        assert_eq!(split_relro(raw.clone(), 0x8000, 0x9000), raw);
+        assert_eq!(split_relro(raw.clone(), 0x4000, 0x4000), raw);
+    }
+
+    #[test]
+    fn build_id_among_notes() {
+        let mut notes = Vec::new();
+        let mut note = |name: &[u8], kind: u32, desc: &[u8]| {
+            notes.extend((name.len() as u32).to_le_bytes());
+            notes.extend((desc.len() as u32).to_le_bytes());
+            notes.extend(kind.to_le_bytes());
+            notes.extend(name);
+            notes.resize(notes.len().next_multiple_of(4), 0);
+            notes.extend(desc);
+            notes.resize(notes.len().next_multiple_of(4), 0);
+        };
+        note(b"GNU\0", 1, &[0; 16]); // ABI tag
+        note(b"Go\0\0", 3, b"not gnu"); // same type, other owner
+        note(b"GNU\0", 3, &[0xaa, 0xbb, 0xcc]);
+        let span = Span { off: 0, size: notes.len() as u64 };
+        let (off, len) = find_build_id(&notes, span).expect("build id");
+        assert_eq!(&notes[off as usize..(off + len) as usize], [0xaa, 0xbb, 0xcc]);
+        // Shifted in the file, truncated, and absent.
+        let mut shifted = vec![0u8; 5];
+        shifted.extend(&notes);
+        assert_eq!(find_build_id(&shifted, Span { off: 5, size: notes.len() as u64 }), Some((off + 5, len)));
+        assert_eq!(find_build_id(&notes, Span { off: 0, size: notes.len() as u64 - 4 }), None);
+        assert_eq!(find_build_id(&notes, Span { off: 0, size: u64::MAX }), None);
+        assert_eq!(find_build_id(&notes[..32], Span { off: 0, size: 32 }), None);
+    }
+
+    /// A PLT image at 0x1000 with imports whose slots are at 0x4000, 0x4008, ...
+    fn plt_stubs(code: &[u8], slots: u64) -> Vec<(u64, u32)> {
+        let mut b =
+            builder(code, vec![map(0x1000, code.len() as u64, 0, code.len() as u64, Perm::R.union(Perm::X))]);
+        for i in 0..slots {
+            b.t.imports.push(ImportRow::new(Name::EMPTY, Name::EMPTY, 0x4000 + 8 * i));
+        }
+        b.index_import_slots();
+        scan_plt(&mut b, VaRange { va: 0x1000, size: code.len() as u64 });
+        b.t.import_stubs.clone()
+    }
+
+    /// `jmp [rip + disp]` reaching `slot` from an instruction that ends at `end`.
+    fn jmp(end: u64, slot: u64) -> Vec<u8> {
+        let mut insn = vec![0xff, 0x25];
+        insn.extend((slot.wrapping_sub(end) as u32).to_le_bytes());
+        insn
+    }
+
+    #[test]
+    fn plt_flavours() {
+        // Classic lazy PLT: PLT0 (push GOT+8; jmp [GOT+16]), then `jmp [slot]; push n; jmp PLT0`.
+        let mut classic = vec![0xff, 0x35, 0, 0, 0, 0];
+        classic.extend(jmp(0x100c, 0x3ff8));
+        classic.extend([0x0f, 0x1f, 0x40, 0x00]);
+        for i in 0..2u64 {
+            classic.extend(jmp(0x1016 + 16 * i, 0x4000 + 8 * i));
+            classic.extend([0x68, i as u8, 0, 0, 0, 0xe9, 0, 0, 0, 0]);
+        }
+        assert_eq!(plt_stubs(&classic, 2), [(0x1010, 0), (0x1020, 1)]);
+
+        // IBT `.plt`: `endbr64; push n; bnd jmp PLT0`: nothing jumps through a slot.
+        let ibt_lazy = [0xf3, 0x0f, 0x1e, 0xfa, 0x68, 0, 0, 0, 0, 0xf2, 0xe9, 0xe1, 0xff, 0xff, 0xff, 0x90];
+        assert_eq!(plt_stubs(&ibt_lazy, 2), []);
+
+        // IBT `.plt.sec`: `endbr64; bnd jmp [slot]; nop` and the form without `bnd`.
+        let mut sec = vec![0xf3, 0x0f, 0x1e, 0xfa, 0xf2];
+        sec.extend(jmp(0x100b, 0x4000));
+        sec.extend([0x0f, 0x1f, 0x44, 0x00, 0x00]);
+        sec.extend([0xf3, 0x0f, 0x1e, 0xfa]);
+        sec.extend(jmp(0x101a, 0x4008));
+        sec.extend([0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00]);
+        assert_eq!(plt_stubs(&sec, 2), [(0x1000, 0), (0x1010, 1)]);
+
+        // `.plt.got`: 8-byte entries `jmp [slot]; xchg ax, ax`.
+        let mut got = jmp(0x1006, 0x4008);
+        got.extend([0x66, 0x90]);
+        got.extend(jmp(0x100e, 0x4000));
+        got.extend([0x66, 0x90]);
+        assert_eq!(plt_stubs(&got, 2), [(0x1000, 1), (0x1008, 0)]);
+
+        // MPX `.plt.bnd`: `bnd jmp [slot]`.
+        let mut bnd = vec![0xf2];
+        bnd.extend(jmp(0x1007, 0x4000));
+        bnd.push(0x90);
+        assert_eq!(plt_stubs(&bnd, 1), [(0x1000, 0)]);
+
+        // A jump through something that is not an import slot (an IRELATIVE entry), a jump that
+        // is not at the start of an entry, and a truncated entry are not stubs.
+        let mut other = jmp(0x1006, 0x4010);
+        other.extend([0x66, 0x90, 0x90]);
+        other.extend(jmp(0x100f, 0x4000));
+        other.extend([0x90, 0xff, 0x25, 0x00]);
+        assert_eq!(plt_stubs(&other, 2), []);
+        assert_eq!(plt_stubs(&[], 1), []);
+    }
+
+    #[test]
+    fn relr_addresses_and_bitmaps() {
+        // Memory 0x1000..0x1400 backed by the file after the 4 RELR words.
+        let mut data = Vec::new();
+        // An address, a bitmap covering the next 63 words (bits 1 and 3 -> words 0 and 2), a
+        // second bitmap for the 63 words after those (bit 1 -> word 63), a new address.
+        for word in [0x1000u64, 0b1011, 0b11, 0x1300] {
+            data.extend(word.to_le_bytes());
+        }
+        for i in 0..0x80u64 {
+            data.extend((0x7000 + i).to_le_bytes());
+        }
+        let mut b = builder(&data, vec![map(0x1000, 0x400, 32, 0x400, Perm::R.union(Perm::W))]);
+        load_relr(&mut b, Span { off: 0, size: 32 });
+        let slots: Vec<_> = b.t.pointer_slots.iter().map(|p| (p.slot, p.target)).collect();
+        let word = |slot: u64| (slot, 0x7000 + (slot - 0x1000) / 8);
+        assert_eq!(slots, [word(0x1000), word(0x1008), word(0x1018), word(0x1008 + 63 * 8), word(0x1300)]);
+        assert!(b.t.warnings.is_empty());
+
+        // A table running past the file, and an entry outside file-backed memory.
+        let mut b = builder(&data, vec![map(0x1000, 0x400, 32, 0x400, Perm::R)]);
+        load_relr(&mut b, Span { off: (data.len() - 16) as u64, size: 64 });
+        let warnings: Vec<_> = b.t.warnings.iter().map(|w| w.what).collect();
+        assert_eq!(warnings, ["RELR table truncated", "RELR entry outside file-backed memory"]);
+    }
+
+    #[test]
+    fn dynamic_symbol_count_from_hash_tables() {
+        // GNU hash: nbuckets 2, symoffset 3, bloom size 1; buckets [3, 5]; chains for symbols
+        // 3..=6 with the end-of-chain bit on 4 and 6.
+        let mut data = Vec::new();
+        for word in [2u32, 3, 1, 0] {
+            data.extend(word.to_le_bytes());
+        }
+        data.extend(0u64.to_le_bytes());
+        for word in [3u32, 5, 0x10, 0x11, 0x20, 0x21] {
+            data.extend(word.to_le_bytes());
+        }
+        let len = data.len() as u64;
+        let b = builder(&data, vec![map(0x1000, len, 0, len, Perm::R)]);
+        assert_eq!(gnu_hash_symbol_count(&b, 0x1000), Some(7));
+        assert_eq!(gnu_hash_symbol_count(&b, 0), None);
+        assert_eq!(gnu_hash_symbol_count(&b, 0x5000), None);
+        // All buckets empty: only the symbols below symoffset exist.
+        let mut empty = data.clone();
+        empty[24..32].fill(0);
+        assert_eq!(
+            gnu_hash_symbol_count(&builder(&empty, vec![map(0x1000, len, 0, len, Perm::R)]), 0x1000),
+            Some(3)
+        );
+        // A chain without an end bit runs off the table.
+        let mut endless = data.clone();
+        endless[len as usize - 4] = 0x20;
+        assert_eq!(
+            gnu_hash_symbol_count(&builder(&endless, vec![map(0x1000, len, 0, len, Perm::R)]), 0x1000),
+            None
+        );
+        // A bucket count larger than the table.
+        let mut huge = data.clone();
+        huge[..4].fill(0xff);
+        assert_eq!(
+            gnu_hash_symbol_count(&builder(&huge, vec![map(0x1000, len, 0, len, Perm::R)]), 0x1000),
+            None
+        );
+        // SysV hash: nbucket, nchain.
+        let sysv = [1u32.to_le_bytes(), 9u32.to_le_bytes()].concat();
+        assert_eq!(
+            sysv_hash_symbol_count(&builder(&sysv, vec![map(0x1000, 8, 0, 8, Perm::R)]), 0x1000),
+            Some(9)
+        );
+    }
+
+    #[test]
+    fn version_need_chains() {
+        // Strings: "\0libc.so.6\0GLIBC_2.2.5\0GLIBC_2.34\0libm.so.6\0GLIBC_2.29\0"
+        let strings = b"\0libc.so.6\0GLIBC_2.2.5\0GLIBC_2.34\0libm.so.6\0GLIBC_2.29\0";
+        let mut data = strings.to_vec();
+        data.resize(0x80, 0);
+        let need = |data: &mut Vec<u8>, count: u16, file: u32, next: u32| {
+            for field in [1u16, count] {
+                data.extend(field.to_le_bytes());
+            }
+            for field in [file, 16, next] {
+                data.extend(field.to_le_bytes());
+            }
+        };
+        let aux = |data: &mut Vec<u8>, index: u16, name: u32, next: u32| {
+            data.extend(0u32.to_le_bytes());
+            data.extend(0u16.to_le_bytes());
+            data.extend(index.to_le_bytes());
+            data.extend(name.to_le_bytes());
+            data.extend(next.to_le_bytes());
+        };
+        need(&mut data, 2, 1, 48);
+        aux(&mut data, 2, 11, 16);
+        aux(&mut data, 0x8003, 23, 0); // hidden bit set on the index
+        need(&mut data, 1, 34, 0);
+        aux(&mut data, 4, 44, 0);
+        // Version table: symbol 1 -> 2, symbol 2 -> 4, symbol 3 -> 1 (global), symbol 4 -> 0x8003.
+        let versym = data.len() as u64;
+        for entry in [0u16, 2, 4, 1, 0x8003] {
+            data.extend(entry.to_le_bytes());
+        }
+        let len = data.len() as u64;
+        let d = Dynamic { versym: 0x1000 + versym, verneed: 0x1080, verneednum: 2, ..Dynamic::default() };
+        let dynsym = SymTab { syms: Span::default(), strs: Span { off: 0, size: strings.len() as u64 } };
+        let mut b = builder(&data, vec![map(0x1000, len, 0, len, Perm::R)]);
+        let versions = parse_versions(&mut b, &d, dynsym);
+        assert!(b.t.warnings.is_empty(), "{:?}", b.t.warnings);
+        let of = |symbol: u64| {
+            versions.of_symbol(&data, symbol).map(|(library, version)| {
+                let text = |name| String::from_utf8_lossy(b.name_bytes(name)).into_owned();
+                (text(library), text(version))
+            })
+        };
+        let pair = |library: &str, version: &str| Some((library.to_string(), version.to_string()));
+        assert_eq!(of(1), pair("libc.so.6", "GLIBC_2.2.5"));
+        assert_eq!(of(2), pair("libm.so.6", "GLIBC_2.29"));
+        assert_eq!(of(3), None, "index 1 is the unversioned global");
+        assert_eq!(of(4), pair("libc.so.6", "GLIBC_2.34"));
+        assert_eq!(of(0), None);
+        assert_eq!(of(5), None, "past the version table");
+
+        // A chain whose links leave the table: what was read before the break is kept.
+        let mut broken = data.clone();
+        broken[0x80 + 12..0x80 + 16].copy_from_slice(&0x7000u32.to_le_bytes());
+        let mut b = builder(&broken, vec![map(0x1000, len, 0, len, Perm::R)]);
+        let versions = parse_versions(&mut b, &d, dynsym);
+        assert_eq!(b.t.warnings.iter().map(|w| w.what).collect::<Vec<_>>(), ["invalid version-need chain"]);
+        assert_eq!(versions.needs.len(), 2);
+    }
+}

@@ -255,8 +255,7 @@ fn exports_with_forwarder_and_ordinal_only_entry() {
         .cstr("alpha")
         .pad_to(0x98)
         .cstr("beta");
-    let mut pe = Pe::default();
-    pe.sections = vec![text(), PeSection::new(".edata", 0x3000, SCN_RDATA, e.0)];
+    let mut pe = Pe::new(vec![text(), PeSection::new(".edata", 0x3000, SCN_RDATA, e.0)]);
     pe.dirs[0] = (0x3000, 0xa0);
     let image = parse(&pe);
     assert_eq!(image.warnings(), []);
@@ -348,12 +347,11 @@ fn unwind_chain_loops_end() {
     let mut xdata = synth::Bytes::new();
     xdata.u8(1 | 4 << 3).u8(0).u8(0).u8(0).u32(0x1010).u32(0x1020).u32(0x5020).pad_to(0x20);
     xdata.u8(1 | 4 << 3).u8(0).u8(0).u8(0).u32(0x1000).u32(0x1010).u32(0x5000);
-    let mut pe = Pe::default();
-    pe.sections = vec![
+    let mut pe = Pe::new(vec![
         text(),
         PeSection::new(".pdata", 0x4000, SCN_RDATA, pdata.0),
         PeSection::new(".xdata", 0x5000, SCN_RDATA, xdata.0),
-    ];
+    ]);
     pe.dirs[3] = (0x4000, 24);
     let image = parse(&pe);
     let hints = image.function_hints();
@@ -373,12 +371,11 @@ fn control_flow_guard_table_and_security_cookie() {
     for (rva, metadata) in [(0x1000u32, 0u8), (0x1020, 1), (0x1040, 2), (0x8000, 0)] {
         r.u32(rva).u8(metadata);
     }
-    let mut pe = Pe::default();
-    pe.sections = vec![
+    let mut pe = Pe::new(vec![
         text(),
         PeSection::new(".rdata", 0x2000, SCN_RDATA, r.0),
         PeSection::new(".data", 0x6000, SCN_DATA, vec![0; 16]),
-    ];
+    ]);
     pe.dirs[10] = (0x2000, 0x100);
     let image = parse(&pe);
     assert_eq!(image.warnings(), []);
@@ -480,12 +477,11 @@ fn coff_symbols_and_long_section_names() {
 #[test]
 fn odd_section_layouts_load() {
     // Overlapping: the second section lies inside the first.
-    let mut pe = Pe::default();
-    pe.sections = vec![
+    let pe = Pe::new(vec![
         PeSection { virtual_size: 0x2000, ..PeSection::new(".a", 0x1000, SCN_CODE, vec![0x90; 0x200]) },
         PeSection::new(".b", 0x2000, SCN_DATA, vec![0x11; 0x200]),
         PeSection::new(".c", 0x2800, SCN_DATA, vec![0x22; 0x1000]),
-    ];
+    ]);
     let image = parse(&pe);
     assert!(warned(&image, Table::Mappings));
     assert_eq!(image.sections().len(), 3, "sections are reported as the file has them");
@@ -496,11 +492,10 @@ fn odd_section_layouts_load() {
     assert_eq!(image.va_to_file_offset(BASE + 0x3000), Some(0x800 + 0x800));
 
     // Out of order in the section table.
-    let mut pe = Pe::default();
-    pe.sections = vec![
+    let pe = Pe::new(vec![
         PeSection::new(".late", 0x3000, SCN_DATA, vec![3; 0x10]),
         PeSection::new(".early", 0x1000, SCN_CODE, vec![1; 0x10]),
-    ];
+    ]);
     let image = parse(&pe);
     assert_eq!(image.warnings(), []);
     assert_eq!(image.mappings().iter().map(|m| m.va - BASE).collect::<Vec<_>>(), [0, 0x1000, 0x3000]);
@@ -509,11 +504,10 @@ fn odd_section_layouts_load() {
     assert_eq!(image.section_at(BASE + 0x3008).map(|s| s.name), Some(".late"));
 
     // Raw data past the end of the file: mapped, but its bytes do not exist.
-    let mut pe = Pe::default();
-    pe.sections = vec![
+    let pe = Pe::new(vec![
         text(),
         PeSection { raw_ptr: Some(0x10_0000), ..PeSection::new(".gone", 0x2000, SCN_DATA, vec![0; 0x200]) },
-    ];
+    ]);
     let image = parse(&pe);
     assert_eq!(image.bytes_at(BASE + 0x2000, 4), Bytes::Truncated);
     assert_eq!(image.read_u32(BASE + 0x2000), None);
@@ -521,22 +515,20 @@ fn odd_section_layouts_load() {
     assert_eq!(image.bytes_at(BASE + 0x1000, 1), Bytes::Mapped(&[0xc3]));
 
     // SizeOfRawData larger than VirtualSize: only VirtualSize bytes are mapped.
-    let mut pe = Pe::default();
-    pe.sections = vec![PeSection {
+    let pe = Pe::new(vec![PeSection {
         virtual_size: 0x10,
         ..PeSection::new(".text", 0x1000, SCN_CODE, vec![0xcc; 0x200])
-    }];
+    }]);
     let image = parse(&pe);
     assert_eq!(image.bytes_at(BASE + 0x1000, 0x10), Bytes::Mapped(&[0xcc; 0x10]));
     assert_eq!(image.bytes_at(BASE + 0x1000, 0x11), Bytes::Unmapped);
     assert_eq!(image.executable_ranges().map(|r| r.bytes.len()).collect::<Vec<_>>(), [0x10]);
 
     // VirtualSize larger than SizeOfRawData: the rest is zero-fill.
-    let mut pe = Pe::default();
-    pe.sections = vec![PeSection {
+    let pe = Pe::new(vec![PeSection {
         virtual_size: 0x3000,
         ..PeSection::new(".data", 0x1000, SCN_DATA, vec![0xab; 0x200])
-    }];
+    }]);
     let image = parse(&pe);
     assert_eq!(image.bytes_at(BASE + 0x11fe, 4), Bytes::MappedThenZero(&[0xab, 0xab]));
     assert_eq!(image.read_u32(BASE + 0x11fe), Some(0xabab));
@@ -546,27 +538,26 @@ fn odd_section_layouts_load() {
     assert_eq!(image.bytes_from(BASE + 0x1200), None);
 
     // VirtualSize 0: the loader uses the raw size.
-    let mut pe = Pe::default();
-    pe.sections =
-        vec![PeSection { virtual_size: 0, ..PeSection::new(".text", 0x1000, SCN_CODE, vec![0x90; 0x200]) }];
+    let pe = Pe::new(vec![PeSection {
+        virtual_size: 0,
+        ..PeSection::new(".text", 0x1000, SCN_CODE, vec![0x90; 0x200])
+    }]);
     let image = parse(&pe);
     assert_eq!(image.mapping_at(BASE + 0x1000).map(|m| m.mem_size), Some(0x200));
 
     // A raw pointer that is not sector-aligned is rounded down, as the loader does.
-    let mut pe = Pe::default();
-    pe.sections = vec![PeSection {
+    let pe = Pe::new(vec![PeSection {
         raw_ptr: Some(0x400 + 0x1f0),
         ..PeSection::new(".text", 0x1000, SCN_CODE, vec![0x90; 0x200])
-    }];
+    }]);
     let image = parse(&pe);
     assert_eq!(image.va_to_file_offset(BASE + 0x1000), Some(0x400));
 
     // A bss section: no file bytes at all.
-    let mut pe = Pe::default();
-    pe.sections = vec![
+    let pe = Pe::new(vec![
         text(),
         PeSection { virtual_size: 0x500, ..PeSection::new(".bss", 0x2000, SCN_BSS, Vec::new()) },
-    ];
+    ]);
     let image = parse(&pe);
     assert_eq!(image.section_by_name(".bss").map(|s| (s.kind, s.file_size)), Some((SectionKind::Bss, 0)));
     assert_eq!(image.bytes_at(BASE + 0x2000, 0x500), Bytes::ZeroFill);

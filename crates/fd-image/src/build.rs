@@ -17,7 +17,7 @@ const MAX_WARNINGS: usize = 64;
 
 /// A string reference: `len` bytes at `off` in the file, or in the arena when the top bit of `len`
 /// is set.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Name {
     off: u32,
     len: u32,
@@ -417,5 +417,156 @@ impl<'d> Builder<'d> {
         t.data_ranges.sort_by_key(|r| (r.va, r.size));
         t.data_ranges.dedup();
         self.t
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn builder(data: &[u8]) -> Builder<'_> {
+        Builder::new(data, Format::Elf, Arch::X86_64, Abi::SysV)
+    }
+
+    #[test]
+    fn names_reference_the_file_or_the_arena() {
+        let data = b"\0main\0caf\xc3\xa9\0bad\xff\xfename\0unterminated";
+        let mut b = builder(data);
+        let main = b.cstr_in(1, u64::MAX).unwrap();
+        let cafe = b.cstr_in(6, u64::MAX).unwrap();
+        let bad = b.cstr_in(12, u64::MAX).unwrap();
+        let built = b.arena_name("assembled");
+        assert_eq!(b.cstr_in(0, u64::MAX), Some(Name::EMPTY));
+        assert_eq!(b.cstr_in(22, u64::MAX), None, "no terminator");
+        assert_eq!(b.cstr_in(1, 4), None, "the terminator is outside the table");
+        assert_eq!(b.cstr_in(1, 6), Some(main));
+        assert_eq!(b.cstr_in(99, u64::MAX), None);
+        let fixed = b.fixed_name(1, 8);
+        let t = b.finish();
+        assert_eq!(t.name(data, main), "main");
+        assert_eq!(t.name(data, fixed), "main", "cut at the first NUL");
+        assert_eq!(t.name(data, cafe), "café");
+        // Not UTF-8: the text stops at the first invalid byte; the bytes are all there.
+        assert_eq!(t.name(data, bad), "bad");
+        assert_eq!(t.name_bytes(data, bad), b"bad\xff\xfename");
+        assert_eq!(t.name(data, built), "assembled");
+        assert_eq!(t.name(data, Name::EMPTY), "");
+        assert!(Name::EMPTY.is_empty() && !main.is_empty() && !built.is_empty());
+    }
+
+    #[test]
+    fn string_scanning_has_a_budget() {
+        // 100 KB without a terminator until the very end: a table naming it again and again
+        // must not rescan it each time.
+        let mut data = vec![b'x'; 100_000];
+        data.push(0);
+        let mut b = builder(&data);
+        let mut scans = 0;
+        while b.cstr_in(0, u64::MAX).is_some() {
+            scans += 1;
+            assert!(scans < 100, "the budget never ran out");
+        }
+        assert!(scans >= 4, "legitimate strings are never refused: {scans}");
+        // What is left of the budget still serves short strings: it counts bytes, not calls.
+        assert!(b.cstr_in(99_999, u64::MAX).is_some());
+    }
+
+    #[test]
+    fn warnings_are_counted_and_capped() {
+        let data = [];
+        let mut b = builder(&data);
+        for at in 0..1000 {
+            b.warn(Table::Symbols, "bad symbol", at);
+        }
+        b.warn(Table::Imports, "bad symbol", 7);
+        assert_eq!(
+            b.t.warnings,
+            [
+                LoadWarning { table: Table::Symbols, what: "bad symbol", at: 0, count: 1000 },
+                LoadWarning { table: Table::Imports, what: "bad symbol", at: 7, count: 1 },
+            ]
+        );
+        assert_eq!(b.t.warnings[0].to_string(), "Symbols: bad symbol (at 0x0, 1000 records)");
+        assert_eq!(b.t.warnings[1].to_string(), "Imports: bad symbol (at 0x7)");
+        // Distinct warnings stop being stored at the cap.
+        static TEXTS: [&str; 80] = ["w"; 80];
+        let tables = [Table::Headers, Table::Mappings, Table::Sections, Table::Dynamic, Table::Exports];
+        for (i, text) in TEXTS.iter().enumerate() {
+            // The same text under different tables and distinct texts are distinct warnings.
+            b.warn(tables[i % tables.len()], if i < 40 { text } else { "v" }, i as u64);
+        }
+        assert!(b.t.warnings.len() <= MAX_WARNINGS);
+    }
+
+    #[test]
+    fn finish_sorts_and_indexes() {
+        let data = b"\0a\0b\0c\0";
+        let mut b = builder(data);
+        b.set_mappings(vec![Mapping {
+            va: 0x1000,
+            mem_size: 0x1000,
+            file_off: 0,
+            file_size: 7,
+            perm: Perm::R.union(Perm::X),
+        }]);
+        let names: Vec<Name> = [1, 3, 5].iter().map(|&off| b.cstr_in(off, u64::MAX).unwrap()).collect();
+        let symbol = |va, name, kind, binding, source| SymbolRow { va, size: 4, name, kind, binding, source };
+        let (f, o) = (SymbolKind::Function, SymbolKind::Object);
+        b.t.symbols.push(symbol(0x1010, names[0], o, Binding::Global, SymbolSource::ElfSymtab));
+        b.t.symbols.push(symbol(0x1010, names[1], f, Binding::Local, SymbolSource::ElfSymtab));
+        b.t.symbols.push(symbol(0x1010, names[2], f, Binding::Global, SymbolSource::ElfDynsym));
+        b.t.symbols.push(symbol(0x1000, names[2], f, Binding::Weak, SymbolSource::ElfSymtab));
+        b.t.symbols.push(symbol(0x5000, names[0], f, Binding::Global, SymbolSource::ElfSymtab));
+        for (slot, target) in [(0x30, 3), (0x10, 1), (0x10, 9), (0x20, 2)] {
+            b.t.pointer_slots.push(PointerSlot { slot, target });
+        }
+        b.t.imports.push(ImportRow::new(Name::EMPTY, names[0], 0x2008));
+        b.t.imports.push(ImportRow::new(Name::EMPTY, names[1], 0x2000));
+        b.t.imports.push(ImportRow::new(Name::EMPTY, names[2], 0x2008));
+        b.stub(0x1100, 1);
+        b.stub(0x1080, 1);
+        b.stub(0x1080, 0);
+        b.stub(0x1200, 99);
+        for (va, kind) in
+            [(0x1010, EntryKind::InitArray), (0x1000, EntryKind::Main), (0x1010, EntryKind::InitArray)]
+        {
+            b.entry(va, kind);
+        }
+        b.hint(0x1010, 0, HintSource::FunctionStarts, HintFlags::NONE);
+        b.data_in_code(0x1020, 8, DataKind::Data);
+        b.data_in_code(0x1020, 8, DataKind::Data);
+        b.data_in_code(0x9000, 8, DataKind::Data);
+        b.data_in_code(0x1030, 0, DataKind::Data);
+        let t = b.finish();
+
+        // Symbols: by address; at one address functions first, then global before local.
+        let order: Vec<_> = t.symbols.iter().map(|s| (s.va, t.name(data, s.name))).collect();
+        assert_eq!(order, [(0x1000, "c"), (0x1010, "c"), (0x1010, "b"), (0x1010, "a"), (0x5000, "a")]);
+        // Pointer slots: sorted, the first record of a slot wins.
+        assert_eq!(
+            t.pointer_slots.iter().map(|p| (p.slot, p.target)).collect::<Vec<_>>(),
+            [(0x10, 1), (0x20, 2), (0x30, 3)]
+        );
+        assert_eq!((t.pointer_slot(0x20), t.pointer_slot(0x28)), (Some(2), None));
+        // Import slots: one entry per slot, the first import of a slot wins.
+        assert_eq!(t.import_slots, [(0x2000, 1), (0x2008, 0)]);
+        assert_eq!((t.import_index_by_slot(0x2008), t.import_index_by_slot(0x2004)), (Some(0), None));
+        // Stubs: sorted; an import keeps its first stub; a stub for no import is ignored.
+        assert_eq!(t.import_stubs, [(0x1080, 0), (0x1100, 1)]);
+        assert_eq!((t.imports[0].stub, t.imports[1].stub, t.imports[2].stub), (0x1080, 0x1100, NO_ADDR));
+        // Entry points keep their order without repeats.
+        assert_eq!(t.entries.iter().map(|e| e.va).collect::<Vec<_>>(), [0x1010, 0x1000]);
+        // Hints: executable function symbols are added; sorted by start, then source.
+        let hints: Vec<_> = t.hints.iter().map(|h| (h.start, h.end, h.source)).collect();
+        assert_eq!(
+            hints,
+            [
+                (0x1000, 0x1004, HintSource::Symbol),
+                (0x1010, 0, HintSource::FunctionStarts),
+                (0x1010, 0x1014, HintSource::Symbol)
+            ],
+            "the function symbol outside executable memory is not a hint; equal hints are merged"
+        );
+        assert_eq!(t.data_ranges, [DataRange { va: 0x1020, size: 8, kind: DataKind::Data }]);
     }
 }

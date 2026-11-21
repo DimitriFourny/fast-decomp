@@ -165,6 +165,10 @@ impl Default for Pe {
 }
 
 impl Pe {
+    pub fn new(sections: Vec<PeSection>) -> Pe {
+        Pe { sections, ..Pe::default() }
+    }
+
     pub fn build(&self) -> Vec<u8> {
         let mut out = Bytes::new();
         out.bytes(b"MZ").pad_to(0x3c).u32(0x40);
