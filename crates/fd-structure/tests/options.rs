@@ -112,10 +112,11 @@ fn depth_limit_moves_bodies_out() {
     let full = structure_checked(&func, &Options::DEFAULT);
     assert_eq!(full.metrics.max_depth, 3);
     let shallow = structure_checked(&func, &Options { max_depth: 1, ..Options::DEFAULT });
-    // The body of the second `if` does not fit: it ends the function, entered by a goto.
+    // The body of the second `if` does not fit: it ends the function, entered by a goto, with
+    // its own copy of the return.
     assert_eq!(
         shallow.text,
-        "if (b0) {\n  if (b1) goto b2\n}\nb4:\nb4 return\nb2:\nif (b2) {} else goto b4\nb3 goto b4\n"
+        "if (b0) {\n  if (b1) goto b2\n}\nb4 return\nb2:\nif (b2) {\n  b3\n}\nb4 return (copy)\n"
     );
     assert_eq!(shallow.metrics.max_depth, 1);
     // No nesting at all: no loop is formed either.

@@ -1,0 +1,696 @@
+//! Why do gotos remain on real code? Structures every function of a binary (the pipeline's
+//! optimized IR, printed and parsed back) and classifies every jump that C has to print as
+//! `goto`: a `Goto`, or a `Break`/`Continue` of a construct that is not the innermost one.
+//!
+//! ```sh
+//! cargo run --release -p fd-structure --example goto_census -- FILE [--sample N] [--list]
+//!     [--function NAME|0xADDR] [--top N] [--jobs N]
+//! ```
+//!
+//! `--list` prints every classified jump; `--function` dumps one function's blocks and tree.
+//! The classes are documented at [`Class`] and in `docs/STRUCTURE.md`.
+
+use std::fmt::Write as _;
+use std::process::ExitCode;
+
+use fd_ir::{Block, Cfg, DomTree, Edge, Function, Op};
+use fd_pipeline::{FuncId, IrStage, Options, Selector, Session, TextOptions, Va};
+use fd_structure::{
+    CondExit, LoopForest, Metrics, Node, NodeId, Regions, StructureScratch, Transfer, condition_blocks, dump,
+    structure, verify_regions,
+};
+
+/// Why a jump is a `goto`, by the shape of the CFG around it. The first class that applies.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Class {
+    /// The source is not reachable from the entry (the unreachable list).
+    Unreachable,
+    /// The function was not structured (size cut-off).
+    Flat,
+    /// A retreating edge that is no back edge, or an edge into a block such an edge enters:
+    /// a cycle with several entries.
+    Irreducible,
+    /// The source node is nested at the `max_depth` limit.
+    Depth,
+    /// A back edge (to the header of a loop around the source) that is not a plain
+    /// `continue`: a continue of an outer loop, or of a loop whose tail is the continue target.
+    Continue,
+    /// The target ends the function (return, tail call, trap, unreachable, unresolved jump)
+    /// and has at most `SMALL` instructions besides parameters and terminator.
+    ExitSmall,
+    /// As `ExitSmall`, but larger.
+    ExitLarge,
+    /// The target reaches an exit block through at most four jump blocks.
+    ExitChain,
+    /// A `break` of a loop or switch that is not the innermost one.
+    MultiBreak,
+    /// An `&&`/`||` that did not form: the source or its predecessor tests what the
+    /// predecessor's test shares a target with, and the jump goes to that shared target or past it.
+    CondShape,
+    /// The source is a switch head (a case edge) or sits in a case body.
+    Switch,
+    /// The edge leaves a loop (the target is outside the innermost forest loop of the source).
+    LoopExit,
+    /// Any other forward edge: a join that the source cannot fall into.
+    Join,
+}
+
+const CLASSES: [Class; 13] = [
+    Class::Unreachable,
+    Class::Flat,
+    Class::Irreducible,
+    Class::Depth,
+    Class::Continue,
+    Class::ExitSmall,
+    Class::ExitLarge,
+    Class::ExitChain,
+    Class::MultiBreak,
+    Class::CondShape,
+    Class::Switch,
+    Class::LoopExit,
+    Class::Join,
+];
+
+/// Largest exit block counted as small: instructions other than parameters and terminator.
+const SMALL: usize = 8;
+
+/// Why the second test of a would-be `&&`/`||` stayed out of the condition.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum CondWhy {
+    Params,
+    Preds,
+    Effect,
+    Escapes,
+    Args,
+    Other,
+}
+
+const COND_WHYS: [CondWhy; 6] =
+    [CondWhy::Params, CondWhy::Preds, CondWhy::Effect, CondWhy::Escapes, CondWhy::Args, CondWhy::Other];
+
+/// Where the target's node is, seen from the jump's node, in the tree.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Rel {
+    /// Later in the body of an ancestor (or of the node itself), skipping this many nodes.
+    Skip1,
+    Skip2,
+    Skip4,
+    SkipMore,
+    /// Earlier in the body of an ancestor.
+    Earlier,
+    /// Not in the body of an ancestor: inside another construct.
+    Into,
+    /// In the unreachable list or not placed.
+    Elsewhere,
+}
+
+const RELS: [Rel; 7] = [Rel::Skip1, Rel::Skip2, Rel::Skip4, Rel::SkipMore, Rel::Earlier, Rel::Into, Rel::Elsewhere];
+
+struct Site {
+    class: Class,
+    rel: Rel,
+    cond_why: Option<CondWhy>,
+    source: Block,
+    target: Block,
+    /// Instructions of the target besides parameters and terminator.
+    target_size: usize,
+    target_va: u64,
+    source_va: u64,
+    /// Address of the source block's terminator.
+    jump_va: u64,
+}
+
+struct Args {
+    file: String,
+    sample: Option<usize>,
+    list: bool,
+    function: Option<String>,
+    top: usize,
+    jobs: usize,
+}
+
+fn parse_args() -> Result<Args, String> {
+    let mut args = Args { file: String::new(), sample: None, list: false, function: None, top: 15, jobs: 3 };
+    let mut it = std::env::args().skip(1);
+    while let Some(arg) = it.next() {
+        let mut value = || it.next().ok_or_else(|| format!("{arg} needs a value"));
+        match arg.as_str() {
+            "--sample" => args.sample = Some(value()?.parse().map_err(|e| format!("{e}"))?),
+            "--top" => args.top = value()?.parse().map_err(|e| format!("{e}"))?,
+            "--jobs" => args.jobs = value()?.parse().map_err(|e| format!("{e}"))?,
+            "--function" => args.function = Some(value()?),
+            "--list" => args.list = true,
+            _ if args.file.is_empty() => args.file = arg,
+            _ => return Err(format!("unexpected argument {arg}")),
+        }
+    }
+    if args.file.is_empty() {
+        return Err("usage: goto_census FILE [--sample N] [--list] [--function NAME|0xADDR] [--top N]".into());
+    }
+    Ok(args)
+}
+
+/// The functions with the smallest hash of their address (the `selfcheck --sample` rule).
+fn sample(session: &Session, count: usize) -> Vec<FuncId> {
+    let mix = |mut x: u64| {
+        x ^= x >> 33;
+        x = x.wrapping_mul(0xff51_afd7_ed55_8ccd);
+        x ^= x >> 33;
+        x = x.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+        x ^ (x >> 33)
+    };
+    let mut all: Vec<(u64, FuncId)> = session.functions().map(|f| (mix(f.entry.0), f.id)).collect();
+    all.sort_unstable();
+    all.truncate(count);
+    let mut ids: Vec<FuncId> = all.into_iter().map(|(_, id)| id).collect();
+    ids.sort_unstable();
+    ids
+}
+
+struct FuncResult {
+    id: FuncId,
+    metrics: Metrics,
+    error: Option<String>,
+    blocks: usize,
+    insts: usize,
+    sites: Vec<Site>,
+}
+
+fn analyse(session: &Session, ids: &[FuncId], show: bool) -> Vec<FuncResult> {
+    let mut worker = session.new_worker();
+    let mut text = String::new();
+    let (mut cfg, mut dom) = (Cfg::new(), DomTree::new());
+    let (mut regions, mut scratch) = (Regions::new(), StructureScratch::new());
+    let mut func = Function::new(&fd_x86::ISA);
+    let mut results = Vec::with_capacity(ids.len());
+    for &id in ids {
+        text.clear();
+        let mut result =
+            FuncResult { id, metrics: Metrics::default(), error: None, blocks: 0, insts: 0, sites: Vec::new() };
+        let options = TextOptions { addresses: true };
+        if let Err(error) = session.ir_text(id, IrStage::Optimized, options, &mut worker, &mut text) {
+            result.error = Some(error);
+            results.push(result);
+            continue;
+        }
+        if let Err(error) = fd_ir::parse_into(&text, &fd_x86::ISA, &mut func) {
+            result.error = Some(format!("parse: {error}"));
+            results.push(result);
+            continue;
+        }
+        cfg.compute(&func);
+        dom.compute(&func, &cfg);
+        structure(&func, &cfg, &dom, &mut regions, &mut scratch);
+        if let Err(error) = verify_regions(&func, &cfg, &regions) {
+            result.error = Some(format!("verify: {error}"));
+        }
+        result.metrics = Metrics::of(&func, &regions);
+        result.blocks = func.num_live_blocks();
+        result.insts = func.num_live_insts();
+        let mut classifier = Classifier::new(&func, &cfg, &dom, &regions, scratch.loops());
+        classifier.run();
+        result.sites = classifier.sites;
+        if show {
+            print_function(&func, &regions, &result.sites);
+        }
+        results.push(result);
+    }
+    results
+}
+
+fn block_va(func: &Function, block: Block) -> u64 {
+    func.block_insts(block).map(|i| func.inst_va(i).0).find(|&va| va != u64::MAX).unwrap_or(0)
+}
+
+/// Instructions of `block` other than its parameters and its terminator.
+fn body_size(func: &Function, block: Block) -> usize {
+    func.block_insts(block).count().saturating_sub(func.num_params(block) + 1)
+}
+
+fn print_function(func: &Function, regions: &Regions, sites: &[Site]) {
+    let mut out = String::new();
+    for block in func.blocks() {
+        let term = func.terminator(block).map(|t| func.op(t));
+        let _ = writeln!(
+            out,
+            "{block} @{:#x} body={} params={} {term:?} -> {:?}",
+            block_va(func, block),
+            body_size(func, block),
+            func.num_params(block),
+            func.block_succs(block).map(|e| func.edge_target(e)).collect::<Vec<_>>()
+        );
+    }
+    out.push_str(&dump(func, regions));
+    for site in sites {
+        let _ = writeln!(out, "  {} -> {}: {:?} {:?}", site.source, site.target, site.class, site.cond_why);
+    }
+    println!("{out}");
+}
+
+#[derive(Clone, Copy)]
+struct Scope {
+    depth: u32,
+    breakable: NodeId,
+    loop_: NodeId,
+    in_case: bool,
+}
+
+struct Classifier<'a> {
+    func: &'a Function,
+    cfg: &'a Cfg,
+    dom: &'a DomTree,
+    r: &'a Regions,
+    loops: &'a LoopForest,
+    cond_blocks: fd_core::BitSet<Block>,
+    irreducible_target: Vec<bool>,
+    /// Per node: its parent node, the first node of its body, its position in that body.
+    parent: Vec<NodeId>,
+    body_of: Vec<NodeId>,
+    pos: Vec<u32>,
+    sites: Vec<Site>,
+}
+
+impl<'a> Classifier<'a> {
+    fn new(func: &'a Function, cfg: &'a Cfg, dom: &'a DomTree, r: &'a Regions, loops: &'a LoopForest) -> Self {
+        let mut cond_blocks = fd_core::BitSet::new();
+        condition_blocks(func, &mut cond_blocks);
+        let mut irreducible_target = vec![false; func.num_blocks()];
+        for &edge in loops.irreducible_edges() {
+            irreducible_target[func.edge_target(edge).index()] = true;
+        }
+        let n = r.num_nodes();
+        let mut classifier = Classifier {
+            func,
+            cfg,
+            dom,
+            r,
+            loops,
+            cond_blocks,
+            irreducible_target,
+            parent: vec![NodeId::NONE; n],
+            body_of: vec![NodeId::NONE; n],
+            pos: vec![0; n],
+            sites: Vec::new(),
+        };
+        classifier.index(r.root(), NodeId::NONE);
+        classifier.index(r.unreachable_root(), NodeId::NONE);
+        classifier
+    }
+
+    fn index(&mut self, first: NodeId, parent: NodeId) {
+        for (pos, node) in self.r.body(first).enumerate() {
+            self.parent[node.index()] = parent;
+            self.body_of[node.index()] = first;
+            self.pos[node.index()] = pos as u32;
+            match self.r.node(node) {
+                Node::If { then_body, else_body, .. } => {
+                    self.index(then_body, node);
+                    self.index(else_body, node);
+                }
+                Node::Switch { .. } => {
+                    for case in self.r.cases(node) {
+                        self.index(case.body, node);
+                    }
+                }
+                Node::Loop { body, .. } => self.index(body, node),
+                Node::Block { .. } => {}
+            }
+        }
+    }
+
+    fn relation(&self, at: NodeId, target: Block) -> Rel {
+        let Some(goal) = self.r.node_of(target) else { return Rel::Elsewhere };
+        if !self.cfg.is_reachable(target) {
+            return Rel::Elsewhere;
+        }
+        let mut node = at;
+        while node.is_some() {
+            if self.body_of[node.index()] == self.body_of[goal.index()] {
+                let (a, b) = (self.pos[node.index()], self.pos[goal.index()]);
+                return match b.checked_sub(a + 1) {
+                    None => Rel::Earlier,
+                    Some(0) => Rel::Into,
+                    Some(1) => Rel::Skip1,
+                    Some(2..=3) => Rel::Skip2,
+                    Some(4..=7) => Rel::Skip4,
+                    Some(_) => Rel::SkipMore,
+                };
+            }
+            node = self.parent[node.index()];
+        }
+        Rel::Into
+    }
+
+    fn run(&mut self) {
+        let top = Scope { depth: 0, breakable: NodeId::NONE, loop_: NodeId::NONE, in_case: false };
+        self.body(self.r.root(), top);
+        self.body(self.r.unreachable_root(), top);
+    }
+
+    fn body(&mut self, first: NodeId, scope: Scope) {
+        let inner = Scope { depth: scope.depth + 1, ..scope };
+        let nodes: Vec<NodeId> = self.r.body(first).collect();
+        for node in nodes {
+            match self.r.node(node) {
+                Node::Block { block } => {
+                    if let Some(edge) = self.func.block_succs(block).next() {
+                        self.site(node, block, edge, scope);
+                    }
+                }
+                Node::If { cond, then_body, else_body, .. } => {
+                    let mut arm_edge = [None, None];
+                    self.r.for_each_cond_exit(self.func, cond, &mut |edge, exit| match exit {
+                        CondExit::Then => arm_edge[0] = arm_edge[0].or(Some(edge)),
+                        CondExit::Else => arm_edge[1] = arm_edge[1].or(Some(edge)),
+                        CondExit::Operand(_) => {}
+                    });
+                    for (edge, body) in arm_edge.into_iter().zip([then_body, else_body]) {
+                        if let Some(edge) = edge.filter(|_| body.is_none()) {
+                            let source = self.edge_source(edge);
+                            self.site(node, source, edge, scope);
+                        }
+                    }
+                    self.body(then_body, inner);
+                    self.body(else_body, inner);
+                }
+                Node::Switch { head, .. } => {
+                    let in_switch = Scope { breakable: node, in_case: true, ..scope };
+                    let in_case = Scope { breakable: node, in_case: true, ..inner };
+                    for case in self.r.cases(node) {
+                        match self.r.case_edges(case).first() {
+                            Some(&edge) if case.body.is_none() => self.site(node, head, edge, in_switch),
+                            _ => self.body(case.body, in_case),
+                        }
+                    }
+                }
+                Node::Loop { body, .. } => {
+                    self.body(body, Scope { breakable: node, loop_: node, in_case: false, ..inner });
+                }
+            }
+        }
+    }
+
+    fn edge_source(&self, edge: Edge) -> Block {
+        let target = self.func.edge_target(edge);
+        self.cfg
+            .preds(target)
+            .iter()
+            .zip(self.cfg.pred_edges(target))
+            .find(|(_, e)| **e == edge)
+            .map_or(Block::NONE, |(b, _)| *b)
+    }
+
+    fn site(&mut self, at: NodeId, source: Block, edge: Edge, scope: Scope) {
+        let is_c_goto = match self.r.transfer(edge) {
+            Transfer::Goto => true,
+            Transfer::Break(node) => node != scope.breakable,
+            Transfer::Continue(node) => node != scope.loop_,
+            _ => false,
+        };
+        if !is_c_goto {
+            return;
+        }
+        let target = self.func.edge_target(edge);
+        let (class, cond_why) = self.classify(source, edge, target, scope);
+        let rel = self.relation(at, target);
+        self.sites.push(Site {
+            class,
+            rel,
+            cond_why,
+            source,
+            target,
+            target_size: body_size(self.func, target),
+            target_va: block_va(self.func, target),
+            source_va: block_va(self.func, source),
+            jump_va: self.func.terminator(source).map_or(0, |t| self.func.inst_va(t).0),
+        });
+    }
+
+    fn term(&self, block: Block) -> Option<Op> {
+        self.func.terminator(block).map(|t| self.func.op(t))
+    }
+
+    fn is_exit(&self, block: Block) -> bool {
+        matches!(self.term(block), Some(Op::Return | Op::TailCall | Op::Trap | Op::Unreachable | Op::IndirectJump))
+    }
+
+    fn succs(&self, block: Block) -> impl Iterator<Item = Block> + '_ {
+        self.func.block_succs(block).map(|e| self.func.edge_target(e))
+    }
+
+    fn classify(&self, source: Block, edge: Edge, target: Block, scope: Scope) -> (Class, Option<CondWhy>) {
+        if !self.cfg.is_reachable(source) {
+            return (Class::Unreachable, None);
+        }
+        if self.r.is_flat() {
+            return (Class::Flat, None);
+        }
+        let (rs, rt) = (self.cfg.rpo_index(source), self.cfg.rpo_index(target));
+        let retreating = rt <= rs;
+        if self.irreducible_target[target.index()] || (retreating && !self.dom.dominates(target, source, self.cfg)) {
+            return (Class::Irreducible, None);
+        }
+        if scope.depth + 1 >= fd_structure::Options::DEFAULT.max_depth {
+            return (Class::Depth, None);
+        }
+        if retreating {
+            return (Class::Continue, None);
+        }
+        if self.is_exit(target) {
+            let class = if body_size(self.func, target) <= SMALL { Class::ExitSmall } else { Class::ExitLarge };
+            return (class, None);
+        }
+        let mut at = target;
+        for _ in 0..4 {
+            match self.term(at) {
+                Some(Op::Jump) => at = self.succs(at).next().unwrap_or(at),
+                _ => break,
+            }
+            if self.is_exit(at) {
+                return (Class::ExitChain, None);
+            }
+        }
+        if matches!(self.r.transfer(edge), Transfer::Break(_)) {
+            return (Class::MultiBreak, None);
+        }
+        if let Some(why) = self.cond_shape(source, target) {
+            return (Class::CondShape, Some(why));
+        }
+        if scope.in_case || self.term(source) == Some(Op::Switch) {
+            return (Class::Switch, None);
+        }
+        if let Some(inner) = self.loops.innermost(source)
+            && !self.loops.contains(inner, target)
+        {
+            return (Class::LoopExit, None);
+        }
+        (Class::Join, None)
+    }
+
+    /// For a jump from `source` to `target`: a test `q` (the source or its only predecessor)
+    /// whose only predecessor `p` also tests, where `p` and `q` share a successor `m` and the
+    /// jump goes to `m` or to a successor of `m`; then why `q` is not an operand of `p`.
+    fn cond_shape(&self, source: Block, target: Block) -> Option<CondWhy> {
+        let mut candidates = vec![source];
+        if let [pred] = self.cfg.preds(source) {
+            candidates.push(*pred);
+        }
+        for q in candidates {
+            if self.term(q) != Some(Op::Branch) {
+                continue;
+            }
+            let preds = self.cfg.preds(q);
+            let Some(&p) = preds.first() else { continue };
+            if self.term(p) != Some(Op::Branch) || self.r.node_of(q) == self.r.node_of(p) {
+                continue;
+            }
+            let p_succs: Vec<Block> = self.succs(p).collect();
+            if !p_succs.contains(&q) {
+                continue;
+            }
+            for m in self.succs(q).filter(|m| p_succs.contains(m) && *m != q) {
+                if m != target && !self.succs(m).any(|s| s == target) {
+                    continue;
+                }
+                return Some(self.why_not_operand(p, q, m));
+            }
+        }
+        None
+    }
+
+    fn why_not_operand(&self, p: Block, q: Block, m: Block) -> CondWhy {
+        if self.func.num_params(q) != 0 {
+            return CondWhy::Params;
+        }
+        if self.cfg.preds(q).len() != 1 {
+            return CondWhy::Preds;
+        }
+        let impure = self.func.block_insts(q).any(|inst| {
+            let op = self.func.op(inst);
+            !(op == Op::Param || op == Op::Load || op.is_terminator() || self.func.is_removable_when_unused(inst))
+        });
+        if impure {
+            return CondWhy::Effect;
+        }
+        if !self.cond_blocks.contains(q) {
+            return CondWhy::Escapes;
+        }
+        let args = |from: Block| {
+            self.func.block_succs(from).find(|&e| self.func.edge_target(e) == m).map(|e| self.func.edge_args(e))
+        };
+        if args(p) != args(q) {
+            return CondWhy::Args;
+        }
+        CondWhy::Other
+    }
+}
+
+fn main() -> ExitCode {
+    let args = match parse_args() {
+        Ok(args) => args,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::from(2);
+        }
+    };
+    let session = match fd_pipeline::open(&args.file, &Options { jobs: args.jobs, ..Options::default() }) {
+        Ok(session) => session,
+        Err(error) => {
+            eprintln!("{}: {error}", args.file);
+            return ExitCode::from(2);
+        }
+    };
+    if let Some(name) = &args.function {
+        let selector = match name.strip_prefix("0x").map(|hex| u64::from_str_radix(hex, 16)) {
+            Some(Ok(va)) => Selector::Address(Va(va)),
+            _ => Selector::Name(name),
+        };
+        let Ok(id) = session.select(selector) else {
+            eprintln!("no single function {name}");
+            return ExitCode::from(2);
+        };
+        analyse(&session, &[id], true);
+        return ExitCode::SUCCESS;
+    }
+    let ids: Vec<FuncId> = match args.sample {
+        Some(count) => sample(&session, count),
+        None => session.functions().map(|f| f.id).collect(),
+    };
+    let chunk = ids.len().div_ceil(args.jobs.max(1)).max(1);
+    let results: Vec<FuncResult> = std::thread::scope(|scope| {
+        let handles: Vec<_> =
+            ids.chunks(chunk).map(|part| scope.spawn(|| analyse(&session, part, false))).collect();
+        handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
+    });
+    report(&session, &args, &results);
+    ExitCode::SUCCESS
+}
+
+fn report(session: &Session, args: &Args, results: &[FuncResult]) {
+    let names = session.names();
+    let mut total = Metrics::default();
+    let mut errors = 0;
+    for result in results {
+        total.add(&result.metrics);
+        if let Some(error) = &result.error {
+            errors += 1;
+            eprintln!("{}: {error}", names.function(result.id));
+        }
+    }
+    let blocks: usize = results.iter().map(|r| r.blocks).sum();
+    let insts: usize = results.iter().map(|r| r.insts).sum();
+    println!("{}: {} functions ({blocks} blocks, {insts} IR instructions), {errors} errors", args.file, results.len());
+    println!(
+        "{} gotos + {} labelled breaks + {} labelled continues = {} C gotos; {} labels",
+        total.gotos,
+        total.labeled_breaks,
+        total.labeled_continues,
+        total.c_gotos(),
+        total.labels
+    );
+    println!(
+        "{} ifs, {} switches, {} loops ({} while, {} do-while, {} endless), {} short-circuit conditions, max depth {}",
+        total.ifs,
+        total.switches,
+        total.loops(),
+        total.loops_while,
+        total.loops_do_while,
+        total.loops_endless,
+        total.short_circuit_conditions,
+        total.max_depth
+    );
+
+    let sites: Vec<&Site> = results.iter().flat_map(|r| &r.sites).collect();
+    let count = sites.len().max(1);
+    println!("\nclass          jumps   share");
+    for class in CLASSES {
+        let n = sites.iter().filter(|s| s.class == class).count();
+        println!("{:<13} {n:>6} {:>6.1}%", format!("{class:?}"), 100.0 * n as f64 / count as f64);
+        if n > 0 && matches!(class, Class::Join | Class::Switch | Class::ExitSmall | Class::ExitChain) {
+            let mut line = String::from("   ");
+            for rel in RELS {
+                let m = sites.iter().filter(|s| s.class == class && s.rel == rel).count();
+                let _ = write!(line, " {rel:?}={m}");
+            }
+            println!("{line}");
+        }
+        if class == Class::CondShape && n > 0 {
+            for why in COND_WHYS {
+                let m = sites.iter().filter(|s| s.cond_why == Some(why)).count();
+                println!("  {:<11} {m:>6}", format!("{why:?}"));
+            }
+        }
+    }
+    let exits: Vec<usize> =
+        sites.iter().filter(|s| matches!(s.class, Class::ExitSmall | Class::ExitLarge)).map(|s| s.target_size).collect();
+    if !exits.is_empty() {
+        let mut line = String::from("exit target body sizes:");
+        for (lo, hi) in [(0, 0), (1, 2), (3, 4), (5, 8), (9, 16), (17, 32), (33, usize::MAX)] {
+            let n = exits.iter().filter(|&&s| s >= lo && s <= hi).count();
+            let _ = write!(line, " {lo}-{}: {n}", if hi == usize::MAX { "".into() } else { hi.to_string() });
+        }
+        println!("{line}");
+    }
+
+    // Distribution over functions.
+    let mut per_func: Vec<(usize, &FuncResult)> = results.iter().map(|r| (r.sites.len(), r)).collect();
+    per_func.sort_by_key(|&(n, r)| (std::cmp::Reverse(n), r.id));
+    let with = per_func.iter().filter(|(n, _)| *n > 0).count();
+    let mut line = format!("\n{with} of {} functions have a C goto;", results.len());
+    for share in [0.01, 0.05, 0.10, 0.25] {
+        let k = ((results.len() as f64 * share).ceil() as usize).max(1);
+        let held: usize = per_func.iter().take(k).map(|(n, _)| n).sum();
+        let _ = write!(line, " top {:.0}% hold {:.1}%", share * 100.0, 100.0 * held as f64 / count as f64);
+    }
+    println!("{line}");
+    for (n, r) in per_func.iter().take(args.top).filter(|(n, _)| *n > 0) {
+        let mut classes = String::new();
+        for class in CLASSES {
+            let k = r.sites.iter().filter(|s| s.class == class).count();
+            if k > 0 {
+                let _ = write!(classes, " {class:?}={k}");
+            }
+        }
+        println!("{n:>5} {:>6} blocks  {}:{classes}", r.blocks, names.function(r.id));
+    }
+    if args.list {
+        println!("\nevery jump: function, source, target, class");
+        for r in results {
+            for s in &r.sites {
+                println!(
+                    "{} {}@{:#x}/{:#x} -> {}@{:#x} (body {}) {:?} {:?}{}",
+                    names.function(r.id),
+                    s.source,
+                    s.source_va,
+                    s.jump_va,
+                    s.target,
+                    s.target_va,
+                    s.target_size,
+                    s.rel,
+                    s.class,
+                    s.cond_why.map_or(String::new(), |w| format!(" {w:?}"))
+                );
+            }
+        }
+    }
+}

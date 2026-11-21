@@ -6,6 +6,7 @@
 //!                             break switch(b5))
 //! b4 return                   a block without successor (return, tailcall, trap,
 //!                             unreachable, ijump)
+//! b4 return (copy)            a copy of a block that also occurs elsewhere
 //! b7:                         b7 needs a label (`Regions::has_label`)
 //! if (b1 && !b2) {            the condition names blocks: `b1` is true when b1's branch is
 //!   b3                        taken
@@ -126,8 +127,10 @@ impl Dumper<'_> {
 
     fn body(&mut self, first: NodeId, depth: usize) {
         for node in self.r.body(first) {
+            // A label stands in front of the original only.
             let entry = match self.r.node(node) {
                 Node::Loop { .. } => None,
+                _ if self.r.is_copy(node) => None,
                 _ => Some(self.r.entry_block(node)),
             };
             if let Some(block) = entry.filter(|&b| self.r.has_label(b)) {
@@ -157,6 +160,9 @@ impl Dumper<'_> {
                             };
                             write!(self.out, " {name}").unwrap_or(());
                         }
+                    }
+                    if self.r.is_copy(node) {
+                        self.out.push_str(" (copy)");
                     }
                 }
                 Node::If { cond, then_body, else_body, .. } => {

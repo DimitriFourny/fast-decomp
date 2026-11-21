@@ -30,13 +30,22 @@ const CASE_CLIMB_LIMIT: u32 = 256;
 
 const UNREACHABLE: u32 = u32::MAX;
 
-/// How good a loop-exit candidate is as the loop's follow: gain in plain `break`s, exit of the
-/// loop's test, join of its dominator's arms, leads on (a block that only returns can stay
-/// inside the loop), size, position.
-type FollowKey = (i32, bool, bool, bool, u32, u32);
+/// How good a loop-exit candidate is as the loop's follow: gain in plain `break`s (first for a
+/// block that is not a copyable tail, then for one that is: jumps to a copyable tail become
+/// copies anyway), exit of the loop's test, join of its dominator's arms, leads on (a block
+/// that only returns can stay inside the loop), size, position.
+type FollowKey = (i32, i32, bool, bool, bool, u32, u32);
 
 /// A case body whose node is not emitted yet.
 const PENDING: NodeId = NodeId::from_u32(u32::MAX - 1);
+
+/// Bounds of a *tail*: a block that ends the function, or a chain of jump blocks leading to
+/// one, small enough to be copied to every place that enters it (see `find_tails`).
+const TAIL_BLOCKS: u32 = 4;
+/// Instructions with an effect (stores, calls, unknown effects, possible traps) in a tail.
+const TAIL_EFFECTS: u32 = 4;
+/// Instructions of a tail, parameters and terminators not counted.
+const TAIL_INSTS: u32 = 40;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Place {
@@ -56,6 +65,9 @@ enum Place {
     Operand,
     /// The last node of its loop's body: the only block that jumps back to the header.
     LoopTail,
+    /// A copyable tail that has no place of its own: every way into it gets a copy, the first
+    /// of which is the original.
+    Copy,
 }
 
 /// The targets of the edges at the end of a fragment: where control may go when the fragment
@@ -134,6 +146,16 @@ struct Info {
     falls_in: bool,
     /// A loop-exit candidate with an edge into another candidate of the same loop.
     leads_on: bool,
+    /// As the start of a tail (see `find_tails`): its blocks, effects and instructions; 0
+    /// blocks when it is none.
+    tail_blocks: u8,
+    tail_effects: u8,
+    tail_insts: u16,
+    /// A tail entered by several edges: a place that would jump to it gets a copy instead.
+    copyable: bool,
+    /// A copyable tail, or a block of a tail that only a block in a copy jumps to: a block
+    /// that may occur more than once.
+    in_copy: bool,
 }
 
 impl Info {
@@ -160,6 +182,11 @@ impl Info {
         natural: false,
         falls_in: false,
         leads_on: false,
+        tail_blocks: 0,
+        tail_effects: 0,
+        tail_insts: 0,
+        copyable: false,
+        in_copy: false,
     };
 
     fn is_sink(&self) -> bool {
@@ -266,8 +293,12 @@ pub struct StructureScratch {
     // Emission.
     work: Vec<(Block, bool)>,
     deferred: Vec<Block>,
+    /// Blocks that copies of tails may still add.
+    copy_budget: u32,
     /// Where a `continue` of the innermost loop being emitted goes: its tail or its header.
     loop_continue: Option<Block>,
+    /// Where a `break` of the innermost loop or switch being emitted goes.
+    break_to: Option<Block>,
     group_of: IdxVec<Block, u32>,
     groups: Vec<Group>,
     edge_group: Vec<u32>,
@@ -355,6 +386,7 @@ impl Builder<'_> {
         }
         self.place_blocks();
         self.s.loop_continue = None;
+        self.s.break_to = None;
         self.out.root = self.emit_scope(entry, Scope::Root, 0, Block::NONE);
     }
 
@@ -427,14 +459,21 @@ impl Builder<'_> {
             info.fwd_in = (entering - back) as u32;
             info.depth = depth;
         }
+        if self.opts.tail_copies {
+            self.find_tails();
+        }
+        let s = &mut *self.s;
         for &block in cfg.rpo().iter().rev() {
             let mut own = u32::MAX;
             for edge in s.term[block].edges() {
                 let target = func.edge_target(edge);
                 // The deepest dominator of `block` that also dominates the target: the target
-                // itself for a back edge (only an edge that goes backwards can be one).
+                // itself for a back edge (only an edge that goes backwards can be one), the
+                // block itself for a tail it gets its own copy of.
                 let backwards = s.info[target].rpo <= s.info[block].rpo;
-                let meet = if backwards && dom.dominates(target, block, cfg) {
+                let meet = if s.info[target].copyable {
+                    Some(block)
+                } else if backwards && dom.dominates(target, block, cfg) {
                     Some(target)
                 } else {
                     dom.idom(target)
@@ -445,7 +484,7 @@ impl Builder<'_> {
                 s.loop_low[loop_] = s.loop_low[loop_].min(own);
                 for edge in s.term[block].edges() {
                     let target = func.edge_target(edge);
-                    if !s.loops.contains(loop_, target) {
+                    if !s.loops.contains(loop_, target) && !s.info[target].copyable {
                         s.loop_exits[loop_].add(target);
                     }
                 }
@@ -472,6 +511,95 @@ impl Builder<'_> {
                 }
             }
         }
+    }
+
+    /// Finds the copyable tails. A *tail* is a block that ends the function (`Return`,
+    /// `TailCall`, `Trap`, `Unreachable`, `IndirectJump`), or a block that jumps to a tail,
+    /// within `TAIL_BLOCKS`, `TAIL_EFFECTS` and `TAIL_INSTS`. A tail entered by two or more
+    /// edges is *copyable*: a place that cannot fall into it gets a copy of it (emission
+    /// decides, within a budget) instead of a jump. Nothing a tail executes leads anywhere but
+    /// to the end of the function, so its copies change no other block's dominators, and the
+    /// analyses treat an edge into it as entering a copy of the source's own.
+    fn find_tails(&mut self) {
+        let (func, cfg) = (self.func, self.cfg);
+        let s = &mut *self.s;
+        // Successors first: a jump block's tail continues its target's.
+        for &block in cfg.rpo().iter().rev() {
+            let term = s.term[block];
+            let next = match term.op {
+                Some(Op::Return | Op::TailCall | Op::Trap | Op::Unreachable | Op::IndirectJump) => None,
+                Some(Op::Jump) => match term.jump_edge() {
+                    Some(edge) => Some(func.edge_target(edge)),
+                    None => continue,
+                },
+                _ => continue,
+            };
+            let (mut blocks, mut effects, mut insts) = (1, 0, 0);
+            if let Some(next) = next {
+                let after = s.info[next];
+                // The jump that ends a copy must lead to the same place in every copy: to the
+                // block copied with it (its only way in) or to a copy of that block's own.
+                if after.tail_blocks == 0 || after.rpo <= s.info[block].rpo || !(after.fwd_in == 1 || after.copyable)
+                {
+                    continue;
+                }
+                blocks += u32::from(after.tail_blocks);
+                effects += u32::from(after.tail_effects);
+                insts += u32::from(after.tail_insts);
+            }
+            for inst in func.block_insts(block) {
+                let op = func.op(inst);
+                if op == Op::Param || op.is_terminator() {
+                    continue;
+                }
+                insts += 1;
+                effects += u32::from(op != Op::Load && !func.is_removable_when_unused(inst));
+            }
+            if blocks <= TAIL_BLOCKS && effects <= TAIL_EFFECTS && insts <= TAIL_INSTS {
+                let info = &mut s.info[block];
+                info.tail_blocks = blocks as u8;
+                info.tail_effects = effects as u8;
+                info.tail_insts = insts as u16;
+                info.copyable = info.fwd_in >= 2;
+            }
+        }
+        // Predecessors first: a block entered only from a block that may be copied is copied
+        // with it.
+        for &block in cfg.rpo() {
+            let info = &mut s.info[block];
+            info.in_copy |= info.copyable;
+            if !info.in_copy {
+                continue;
+            }
+            if let Some(edge) = s.term[block].jump_edge() {
+                let next = &mut s.info[func.edge_target(edge)];
+                next.in_copy |= next.tail_blocks != 0 && next.fwd_in == 1;
+            }
+        }
+        s.copy_budget = cfg.rpo().len() as u32;
+    }
+
+    fn is_copyable(&self, block: Block) -> bool {
+        self.s.info.get(block).is_some_and(|info| info.copyable)
+    }
+
+    /// Whether a place that would otherwise jump to `block` gets a copy of it: a copyable tail,
+    /// within the function's budget (a tail that has no place of its own gets its first
+    /// occurrence for free). Takes the copy from the budget.
+    fn take_copy(&mut self, block: Block) -> bool {
+        let Some(info) = self.s.info.get(block) else { return false };
+        if !info.copyable {
+            return false;
+        }
+        if info.place == Place::Copy && self.out.block_node[block].is_none() {
+            return true;
+        }
+        let cost = u32::from(info.tail_blocks);
+        if cost > self.s.copy_budget {
+            return false;
+        }
+        self.s.copy_budget -= cost;
+        true
     }
 
     // ---- 2. short-circuit conditions ----
@@ -783,6 +911,10 @@ impl Builder<'_> {
     fn arm_tails(&self, head: Block, target: Block) -> TailSet {
         let info = &self.s.info[target];
         let mut tails = TailSet::EMPTY;
+        if info.place == Place::Copy {
+            // The arm's own copy of a tail, which ends the function.
+            return tails;
+        }
         let forward = info.rpo != UNREACHABLE && info.rpo > self.s.info[head].rpo;
         if forward && matches!(info.place, Place::Arm | Place::CaseFall) {
             return info.tails;
@@ -801,7 +933,10 @@ impl Builder<'_> {
         match term {
             Some(Op::Jump) => {
                 for edge in self.s.term[head].edges() {
-                    tails.add(self.func.edge_target(edge));
+                    let target = self.func.edge_target(edge);
+                    if self.s.info[target].place != Place::Copy {
+                        tails.add(target);
+                    }
                 }
             }
             Some(Op::Branch) => {
@@ -842,7 +977,11 @@ impl Builder<'_> {
         let mut member = head;
         let mut members = 0;
         loop {
-            kids.extend(self.dom.children(member).iter().filter(|&&c| self.s.info[c].operand_of.is_none()));
+            // A copied tail is placed where it is entered, not by its dominator.
+            kids.extend(self.dom.children(member).iter().filter(|&&c| {
+                let info = &self.s.info[c];
+                info.operand_of.is_none() && info.place != Place::Copy
+            }));
             members += 1;
             let next = if member == head { self.s.cs[head].op_first } else { self.s.info[member].op_next };
             match next.expand() {
@@ -904,6 +1043,9 @@ impl Builder<'_> {
                 info.place = Place::Follower;
                 self.s.fol_pool.push(child);
                 last = child;
+            } else if info.copyable {
+                // Rather than at the end of the function, behind a label: where it is entered.
+                info.place = Place::Copy;
             } else {
                 info.place = Place::Deferred;
                 self.s.sinks.push(child);
@@ -980,7 +1122,7 @@ impl Builder<'_> {
             let info = &self.s.info[target];
             let is_case = info.rpo != UNREACHABLE
                 && info.rpo > head_rpo
-                && (info.place == Place::Arm
+                && (matches!(info.place, Place::Arm | Place::Copy)
                     || (info.place == Place::Unset && info.ownable)
                     || info.case_from.is_some());
             let leads = if is_case { info.tails } else { TailSet::EMPTY };
@@ -989,7 +1131,7 @@ impl Builder<'_> {
             for to in leads.blocks.into_iter().chain([direct]) {
                 let Some(info) = self.s.info.get(to) else { continue };
                 let is_other_case = self.s.switch_pred[to] == head
-                    && (info.place == Place::Arm
+                    && (matches!(info.place, Place::Arm | Place::Copy)
                         || (info.place == Place::Unset && info.ownable)
                         || info.case_from.is_some());
                 let is_continue = info.rpo <= head_rpo || info.place == Place::LoopTail;
@@ -1132,7 +1274,8 @@ impl Builder<'_> {
             }
             let gain = if info.ownable || info.natural { plain - info.fwd_in as i32 } else { plain };
             let test_exit = self.is_test_exit(loop_, header, cand);
-            let key = (gain, test_exit, info.natural, !info.is_sink(), info.size, info.rpo);
+            let gains = if info.copyable { (gain.min(0), gain) } else { (gain, 0) };
+            let key = (gains.0, gains.1, test_exit, info.natural, !info.is_sink(), info.size, info.rpo);
             if best.is_none_or(|(best_key, _)| key > best_key) {
                 best = Some((key, cand));
             }
@@ -1141,8 +1284,9 @@ impl Builder<'_> {
         // not when the loop also leaves to a block its header does not dominate: only a loop
         // with nothing after it can reach that block by `break`.
         let outer_exit = self.s.loop_low[loop_] < self.s.info[header].depth;
-        let follow = best.and_then(|((gain, test_exit, natural, ..), cand)| {
+        let follow = best.and_then(|((gain, copy_gain, test_exit, natural, ..), cand)| {
             let reads_as_exit = test_exit || natural || !self.s.info[cand].is_sink();
+            let gain = gain.max(copy_gain);
             (gain > 0 || (gain == 0 && !outer_exit && reads_as_exit)).then_some(cand)
         });
 
@@ -1165,6 +1309,8 @@ impl Builder<'_> {
             let info = &mut self.s.info[cand];
             if info.ownable {
                 info.place = if info.falls_in { Place::CaseFall } else { Place::Arm };
+            } else if info.copyable {
+                info.place = Place::Copy;
             } else if info.is_sink() {
                 info.place = Place::Deferred;
                 self.s.sinks.push(cand);
@@ -1258,8 +1404,11 @@ impl Builder<'_> {
                 list.push(self.out, node);
                 let continue_to = loop_tail.expand().unwrap_or(block);
                 let outer = self.s.loop_continue.replace(continue_to);
+                let follow = self.next_in_scope(base, cont_after);
+                let outer_break = self.s.break_to.replace(follow);
                 let body = self.emit_scope_with_tail(block, Scope::LoopBody, depth + 1, block, loop_tail);
                 self.s.loop_continue = outer;
+                self.s.break_to = outer_break;
                 self.out.nodes[node] = Node::Loop { index, body };
             }
             if !sinks_done {
@@ -1272,7 +1421,11 @@ impl Builder<'_> {
             // Bodies that were too deep to nest end the enclosing loop body or the function.
             if scope != Scope::Arm && self.s.deferred.len() > deferred_base {
                 for i in (deferred_base..self.s.deferred.len()).rev() {
-                    self.s.work.push((self.s.deferred[i], false));
+                    let block = self.s.deferred[i];
+                    // A copied tail needs one occurrence for the jumps to it, no more.
+                    if !(self.s.info[block].place == Place::Copy && self.out.block_node[block].is_some()) {
+                        self.s.work.push((block, false));
+                    }
                 }
                 self.s.deferred.truncate(deferred_base);
                 continue;
@@ -1311,9 +1464,40 @@ impl Builder<'_> {
             Some(Op::Switch) => self.emit_switch(block, depth, cont, false, list),
             _ => {
                 let node = self.out.push_node(Node::Block { block });
-                self.out.block_node[block] = node;
+                if self.out.block_node[block].is_some() {
+                    // Another occurrence of a copied tail (or of a block it leads to).
+                    self.out.copy[node] = true;
+                } else {
+                    self.out.block_node[block] = node;
+                }
                 list.push(self.out, node);
+                // A jump to a copyable tail that does not come next: its copy comes next. Within
+                // a tail this is part of the copy being made, and the same in every copy.
+                if let Some(edge) = self.s.term[block].jump_edge() {
+                    let target = self.func.edge_target(edge);
+                    let within = info.in_copy && self.is_copyable(target);
+                    // Within a tail the jump must be the same in every copy: only a fallthrough.
+                    let copy = if within { target != cont } else { !self.reached_plainly(target, cont) };
+                    if copy && (within || self.take_copy(target)) {
+                        self.s.work.push((target, false));
+                    }
+                }
             }
+        }
+    }
+
+    /// Whether a jump to `target` from where emission is needs no copy of it: control gets there
+    /// by falling through (`cont`), or by a plain `break` or `continue`.
+    fn reached_plainly(&self, target: Block, cont: Block) -> bool {
+        target == cont || Some(target) == self.s.break_to || Some(target) == self.s.loop_continue
+    }
+
+    /// Makes sure that a copyable tail that has no place of its own occurs somewhere, for a
+    /// jump to it from a place too deep for a copy: at the end of the enclosing loop body or of
+    /// the function.
+    fn defer_copy(&mut self, target: Block) {
+        if self.s.info[target].place == Place::Copy {
+            self.s.deferred.push(target);
         }
     }
 
@@ -1330,6 +1514,23 @@ impl Builder<'_> {
         let state = self.s.cs[head];
         let distinct = state.out[0] != state.out[1];
         let mut body = [0, 1].map(|side| distinct && self.owns(head, state.out[side], &[Place::Arm]));
+        // An arm that would jump to a copyable tail gets a copy as its body.
+        for side in 0..2 {
+            let target = state.out[side];
+            if body[side] || self.reached_plainly(target, cont) || !self.is_copyable(target) {
+                continue;
+            }
+            if depth >= self.opts.max_depth {
+                self.defer_copy(target);
+            } else if !distinct {
+                if self.take_copy(target) {
+                    self.s.work.push((target, false));
+                }
+                break;
+            } else {
+                body[side] = self.take_copy(target);
+            }
+        }
         if depth >= self.opts.max_depth {
             for side in 0..2 {
                 if core::mem::take(&mut body[side]) {
@@ -1492,6 +1693,23 @@ impl Builder<'_> {
             }
         }
 
+        // A case that would jump to a copyable tail gets a copy as its body.
+        if !flat {
+            for index in 0..self.s.groups.len() {
+                let group = self.s.groups[index];
+                // A `break` here leaves the switch: what follows it, not what follows a loop.
+                let plain = group.target == cont_inside || Some(group.target) == self.s.loop_continue;
+                if group.body || plain || !self.is_copyable(group.target) {
+                    continue;
+                }
+                if !nest {
+                    self.defer_copy(group.target);
+                } else if self.take_copy(group.target) {
+                    self.s.groups[index].body = true;
+                }
+            }
+        }
+
         // Case order: edge order, except that a case another one falls into comes right after it.
         self.s.order.clear();
         for index in 0..self.s.groups.len() {
@@ -1561,6 +1779,7 @@ impl Builder<'_> {
         self.out.block_node[head] = node;
         list.push(self.out, node);
         // Bodies last: emitting them reuses the group buffers.
+        let outer_break = self.s.break_to.replace(cont_inside);
         for position in 0..num_cases {
             let case = self.out.cases[first_case + position];
             if case.body != PENDING {
@@ -1576,6 +1795,7 @@ impl Builder<'_> {
             let body = self.emit_scope(target, Scope::Arm, depth + 1, after);
             self.out.cases[first_case + position].body = body;
         }
+        self.s.break_to = outer_break;
     }
 
     /// A node for `block` that owns nothing: every successor is reached by a transfer.
