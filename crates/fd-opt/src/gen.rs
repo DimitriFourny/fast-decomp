@@ -282,8 +282,27 @@ impl Emit<'_, '_> {
         }
     }
 
-    /// One of the sixteen x86 conditions, computed from the flag registers.
+    /// A condition: one of the x86 conditions computed from the flag registers, or (as a lifter
+    /// does when the compare is in the same block) a direct comparison of two operands,
+    /// sometimes combined with a second one of the same pair.
     fn condition(&mut self) -> Inst {
+        if self.rng.chance(30) {
+            let bits = self.width();
+            let reg = self.gpr();
+            let a = self.read(reg, bits);
+            let b = self.operand(bits);
+            let first = self.b.icmp(self.rng.pick(IntCC::ALL), a, b);
+            if !self.rng.chance(35) {
+                return first;
+            }
+            let (x, y) = if self.rng.chance(50) { (a, b) } else { (b, a) };
+            let second = self.b.icmp(self.rng.pick(IntCC::ALL), x, y);
+            return match self.rng.below(3) {
+                0 => self.b.and(first, second),
+                1 => self.b.or(first, second),
+                _ => self.b.xor(first, second),
+            };
+        }
         let which = self.rng.below(14);
         let (zf, cf, sf, of) = (self.flag(0), self.flag(1), self.flag(2), self.flag(3));
         let b = &mut self.b;
@@ -397,6 +416,7 @@ impl Emit<'_, '_> {
                 95 => self.undef(),
                 96 => self.plain_division(),
                 97 => self.carry_chain(),
+                98 => self.division_pair(),
                 _ => self.high_byte(),
             },
         }
@@ -637,9 +657,47 @@ impl Emit<'_, '_> {
         let a = self.read(a_reg, bits);
         let b = self.operand(bits);
         let op = self.rng.pick(&[Op::UDiv, Op::SDiv, Op::URem, Op::SRem]);
-        let result = self.b.binary(op, a, b);
+        let result = if self.rng.chance(30) {
+            // At double width on extended operands, without an overflow check: for a signed
+            // division this differs from the narrow one on MIN / -1.
+            let wide = Self::ty(bits * 2);
+            let signed = matches!(op, Op::SDiv | Op::SRem) != self.rng.chance(10);
+            let (wide_a, wide_b) = if signed {
+                (self.b.sext(wide, a), self.b.sext(wide, b))
+            } else {
+                (self.b.zext(wide, a), self.b.zext(wide, b))
+            };
+            let wide_result = self.b.binary(op, wide_a, wide_b);
+            self.b.trunc(Self::ty(bits), wide_result)
+        } else {
+            self.b.binary(op, a, b)
+        };
         if self.rng.chance(80) {
             self.write(dst, result);
+        }
+    }
+
+    /// A quotient and a remainder of the same operands, in either order, sometimes with a store
+    /// between them and sometimes with one of the two results unused.
+    fn division_pair(&mut self) {
+        let bits = self.rng.pick(&[32, 64]);
+        let (a_reg, b_reg) = (self.gpr(), self.gpr());
+        let a = self.read(a_reg, bits);
+        let b = if self.rng.chance(25) { self.imm(bits) } else { self.read(b_reg, bits) };
+        let (div, rem) = if self.rng.chance(50) { (Op::UDiv, Op::URem) } else { (Op::SDiv, Op::SRem) };
+        let (first_op, second_op) = if self.rng.chance(50) { (div, rem) } else { (rem, div) };
+        let first = self.b.binary(first_op, a, b);
+        if self.rng.chance(40) {
+            let addr = self.address();
+            self.b.store(addr, a);
+        }
+        let second = self.b.binary(second_op, a, b);
+        let (first_dst, second_dst) = (self.gpr(), self.gpr());
+        if self.rng.chance(60) {
+            self.write(first_dst, first);
+        }
+        if self.rng.chance(60) {
+            self.write(second_dst, second);
         }
     }
 

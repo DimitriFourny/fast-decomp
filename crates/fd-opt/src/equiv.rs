@@ -90,8 +90,24 @@ impl Rng {
 /// A register state for run `seed`: each register an edge-biased value, and with some
 /// probability the value of an earlier register of the same width, so that comparisons of two
 /// registers come out equal more often than chance.
+///
+/// One state in six draws every register from a handful of extreme values only (0, 1, -1 and
+/// the signed minimum and maximum, as 64- and 32-bit numbers), which makes rare pairs such as
+/// "minimum divided by -1" or "divisor is zero" common.
 pub fn edge_biased_state(isa: &IsaDesc, seed: u64) -> RegState {
+    const EXTREMES: [u64; 9] = [
+        0,
+        1,
+        u64::MAX,
+        1 << 63,
+        (1 << 63) - 1,
+        0xffff_ffff,
+        0x8000_0000,
+        0x7fff_ffff,
+        0xffff_ffff_8000_0000,
+    ];
     let mut rng = Rng(seed ^ 0x5bd1_e995_9d2c_4f1b);
+    let extremes_only = rng.below(6) == 0;
     let mut state = RegState::zeroed(isa);
     for (index, desc) in isa.regs.iter().enumerate() {
         let reg = RegId(index as u16);
@@ -104,7 +120,7 @@ pub fn edge_biased_state(isa: &IsaDesc, seed: u64) -> RegState {
         }
         let mut limbs = [0u64; 8];
         for limb in limbs.iter_mut().take(usize::from(desc.bits).div_ceil(64)) {
-            *limb = rng.edge_u64();
+            *limb = if extremes_only { rng.pick(&EXTREMES) } else { rng.edge_u64() };
         }
         state.set(reg, Value::from_limbs(Ty::I512, &limbs));
     }

@@ -392,10 +392,140 @@ impl Simplifier<'_> {
                         }
                     }
                 }
+                if data.op == Op::Sub
+                    && let Some(rewrite) = self.signed_power_of_two_remainder(inst, data, a, b)
+                {
+                    return rewrite;
+                }
                 self.unsigned_quotient(inst, data)
             }
+            Op::AShr => match self.signed_power_of_two_quotient(inst, data, args[0], args[1]) {
+                Some(rewrite) => rewrite,
+                None => self.unsigned_quotient(inst, data),
+            },
             _ => self.unsigned_quotient(inst, data),
         }
+    }
+
+    /// Whether `value` is the rounding bias of a signed division of `x` by `2^k`: `2^k - 1`
+    /// when `x` is negative and 0 otherwise, spelled `(x >>s w-1) >>u (w-k)`,
+    /// `(x >>s w-1) & (2^k - 1)` or, for `k = 1`, `x >>u w-1`.
+    fn is_sign_bias(&self, value: Inst, x: Inst, k: u32) -> bool {
+        let w = self.bits(x);
+        let sign_mask = |v: Inst| self.binary_const(v, Op::AShr) == Some((x, u64::from(w) - 1));
+        if let Some((inner, count)) = self.binary_const(value, Op::LShr) {
+            return (count == u64::from(w - k) && sign_mask(inner))
+                || (k == 1 && inner == x && count == u64::from(w) - 1);
+        }
+        matches!(self.binary_const(value, Op::And), Some((inner, low)) if low == mask(k) && sign_mask(inner))
+    }
+
+    /// `x + bias` for the bias of a signed division by `2^k`, in one of its spellings, including
+    /// `x <s 0 ? x + (2^k - 1) : x`.
+    fn is_biased(&self, value: Inst, x: Inst, k: u32) -> bool {
+        if let Some((a, b)) = self.binary(value, Op::Add) {
+            return (a == x && self.is_sign_bias(b, x, k)) || (b == x && self.is_sign_bias(a, x, k));
+        }
+        if !self.is(value, Op::Select) {
+            return false;
+        }
+        let args = self.func.args(value);
+        let (cond, if_true, if_false) = (args[0], args[1], args[2]);
+        let w = self.bits(x);
+        let plus_bias = |v: Inst| self.binary_const(v, Op::Add) == Some((x, mask(k)));
+        let Some((left, right)) = self.binary(cond, Op::ICmp) else { return false };
+        if left != x {
+            return false;
+        }
+        match (self.func.inst(cond).int_cc(), self.konst(right)) {
+            // x <s 0
+            (fd_ir::IntCC::Slt, Some(0)) => plus_bias(if_true) && if_false == x,
+            // x >s -1
+            (fd_ir::IntCC::Sgt, Some(c)) if c == mask(w) => if_true == x && plus_bias(if_false),
+            _ => false,
+        }
+    }
+
+    /// The quotient of a signed division by `2^k`: `(x + bias) >>s k`. The bias makes the
+    /// arithmetic shift round toward zero; it cannot overflow, since it is added to negative
+    /// values only.
+    fn signed_power_of_two_quotient(
+        &mut self,
+        inst: Inst,
+        data: &InstData,
+        biased: Inst,
+        count: Inst,
+    ) -> Option<Rewrite> {
+        let w = data.ty.bits();
+        let k = u32::try_from(self.konst(count)?).ok()?;
+        if k == 0 || k + 2 > w {
+            return None;
+        }
+        let x = self.biased_operand(biased)?;
+        if !self.is_biased(biased, x, k) {
+            return None;
+        }
+        let divisor = self.make_const(inst, data.ty, 1 << k);
+        Some(Self::bin(Op::SDiv, data.ty, x, divisor))
+    }
+
+    /// The `x` a biased value `x + bias` could be about.
+    fn biased_operand(&self, biased: Inst) -> Option<Inst> {
+        if let Some((a, b)) = self.binary(biased, Op::Add) {
+            // The operand that is not a shift or mask of the other.
+            let from = |v: Inst| matches!(self.op(v), Op::LShr | Op::And);
+            return if from(b) {
+                Some(a)
+            } else if from(a) {
+                Some(b)
+            } else {
+                None
+            };
+        }
+        let cond = self.is(biased, Op::Select).then(|| self.func.args(biased)[0])?;
+        self.binary(cond, Op::ICmp).map(|(x, _)| x)
+    }
+
+    /// The remainder of a signed division by `2^k`: `((x + bias) & (2^k - 1)) - bias`, or
+    /// `x - ((x + bias) & -2^k)`.
+    fn signed_power_of_two_remainder(
+        &mut self,
+        inst: Inst,
+        data: &InstData,
+        a: Inst,
+        b: Inst,
+    ) -> Option<Rewrite> {
+        let w = data.ty.bits();
+        let m = mask(w);
+        let (x, k) = if let Some((biased, low)) = self.binary_const(a, Op::And) {
+            // ((x + bias) & (2^k - 1)) - bias, with the very same bias value.
+            let k = (low.wrapping_add(1)).trailing_zeros();
+            if low != mask(k) {
+                return None;
+            }
+            let (p, q) = self.binary(biased, Op::Add)?;
+            let x = if p == b {
+                q
+            } else if q == b {
+                p
+            } else {
+                return None;
+            };
+            if k == 0 || k + 2 > w || !self.is_sign_bias(b, x, k) {
+                return None;
+            }
+            (x, k)
+        } else {
+            // x - ((x + bias) & -2^k)
+            let (biased, high) = self.binary_const(b, Op::And)?;
+            let k = high.trailing_zeros();
+            if k == 0 || k + 2 > w || high != m & !mask(k) || !self.is_biased(biased, a, k) {
+                return None;
+            }
+            (a, k)
+        };
+        let divisor = self.make_const(inst, data.ty, 1 << k);
+        Some(Self::bin(Op::SRem, data.ty, x, divisor))
     }
 
     /// `x + (x / c) * (-c)`.

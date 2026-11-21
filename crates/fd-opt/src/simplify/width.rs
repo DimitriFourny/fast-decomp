@@ -57,6 +57,9 @@ impl Simplifier<'_> {
             },
             Op::Extract => {
                 let lo = data.aux();
+                if let Some(rewrite) = self.high_half_of_product(inst, a, lo, ty) {
+                    return rewrite;
+                }
                 match self.slice(inst, a, lo, w) {
                     // The top bit as a value of its own is the sign test.
                     Keep if w == 1 && lo + 1 == self.bits(a) && lo > 0 => {
@@ -179,6 +182,35 @@ impl Simplifier<'_> {
         } else {
             Rewrite::Data(InstData::unary(Op::Extract, Sub::NONE, ty, src, at))
         }
+    }
+
+    /// The high half of a double-width product of two extended values is a multiply-high:
+    /// `extract(zext(x) * zext(y), n)` is `mulhiu x, y`, and with sign extensions `mulhis`.
+    /// One factor may be a constant the extension can produce.
+    fn high_half_of_product(&mut self, inst: Inst, product: Inst, lo: u32, ty: Ty) -> Option<Rewrite> {
+        let n = ty.bits();
+        let (a, b) = self.binary(product, Op::Mul)?;
+        if lo != n || self.bits(product) != 2 * n {
+            return None;
+        }
+        for (extension, op) in [(Op::ZExt, Op::MulHiU), (Op::SExt, Op::MulHiS)] {
+            let Some(x) = self.unary(a, extension).filter(|&x| self.func.ty(x) == ty) else { continue };
+            if let Some(y) = self.unary(b, extension).filter(|&y| self.func.ty(y) == ty) {
+                return Some(Self::bin(op, ty, x, y));
+            }
+            // A constant factor: its value must be what extending its low half gives.
+            let constant = self.func.const_value(b)?;
+            let low = constant.trunc(ty);
+            let extended =
+                if extension == Op::ZExt { low.zext(constant.ty()) } else { low.sext(constant.ty()) };
+            if extended != constant {
+                return None;
+            }
+            let data = self.func.const_data(&low);
+            let y = self.make(inst, data);
+            return Some(Self::bin(op, ty, x, y));
+        }
+        None
     }
 
     /// `trunc(a op b)` computed at the narrow width when both operands are available there

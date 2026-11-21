@@ -431,7 +431,7 @@ impl Simplifier<'_> {
                 return;
             }
         }
-        if matches!(data.op, Op::Add | Op::Sub | Op::LShr | Op::AShr | Op::Trunc | Op::Extract | Op::And) {
+        if matches!(data.op, Op::Add | Op::Sub | Op::LShr | Op::AShr | Op::Trunc | Op::Extract | Op::MulHiU) {
             let rewrite = self.division_idiom(inst, &data);
             self.apply(inst, rewrite, RuleKind::Division);
         }
