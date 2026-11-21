@@ -229,7 +229,7 @@ pub(crate) fn load(data: &[u8]) -> Result<Builder<'_>, LoadError> {
     if let Some(symbols) = &symbols {
         load_symbols(&mut b, symbols, &cmds, cmds.export_trie.size == 0);
         let by_symbol = imports_from_indirect_symbols(&mut b, slice, symbols, &cmds, &libraries);
-        load_stubs(&mut b, slice, &cmds, &by_symbol);
+        load_stubs(&mut b, slice, &cmds, symbols, &by_symbol);
     }
     if let Some(trie) = cmds.export_trie.bytes(slice)
         && let Err((what, at)) = load_export_trie(&mut b, trie)
@@ -628,7 +628,20 @@ fn stub_slot(stub: &[u8], stub_va: u64) -> Option<u64> {
     None
 }
 
-fn load_stubs(b: &mut Builder<'_>, slice: Slice<'_>, cmds: &Commands, by_symbol: &[(u32, u32)]) {
+/// Gives every entry of the stub sections its import.
+///
+/// The code of a stub says which slot it jumps through; the indirect symbol table says which
+/// symbol the linker made it for. A stub for an undefined symbol is matched to the import bound
+/// to that slot (or, failing that, to that symbol). A stub for a symbol the image defines itself
+/// (a weak definition such as `operator new`, which another image may override) has no bind: it
+/// gets an import that names the local definition.
+fn load_stubs(
+    b: &mut Builder<'_>,
+    slice: Slice<'_>,
+    cmds: &Commands,
+    symbols: &SymbolTable<'_>,
+    by_symbol: &[(u32, u32)],
+) {
     let indirect = cmds.indirect.bytes(slice).unwrap_or(&[]);
     let mut unmatched = 0u32;
     for sect in cmds.sections.iter().filter(|s| s.kind == S_SYMBOL_STUBS && s.reserved2 != 0) {
@@ -637,13 +650,21 @@ fn load_stubs(b: &mut Builder<'_>, slice: Slice<'_>, cmds: &Commands, by_symbol:
         let len = usize::try_from(sect.size).map_or(bytes.len(), |n| n.min(bytes.len()));
         for (i, stub) in bytes.get(..len).unwrap_or(bytes).chunks_exact(stub_size as usize).enumerate() {
             let stub_va = sect.addr.wrapping_add(i as u64 * stub_size);
-            // The code says which slot the stub jumps through; the indirect symbol table says
-            // which symbol the linker made it for. Either identifies the import.
-            let by_code = stub_slot(stub, stub_va).and_then(|slot| b.t.import_index_by_slot(slot));
+            let slot = stub_slot(stub, stub_va);
+            let symbol = read::u32(indirect, (sect.reserved1 as u64 + i as u64) * 4)
+                .filter(|s| s & (INDIRECT_SYMBOL_LOCAL | INDIRECT_SYMBOL_ABS) == 0);
+            let by_code = slot.and_then(|slot| b.t.import_index_by_slot(slot));
             let import = by_code.or_else(|| {
-                let symbol = read::u32(indirect, (sect.reserved1 as u64 + i as u64) * 4)?;
-                let at = by_symbol.binary_search_by_key(&symbol, |&(s, _)| s).ok()?;
+                let at = by_symbol.binary_search_by_key(&symbol?, |&(s, _)| s).ok()?;
                 by_symbol.get(at).map(|&(_, import)| import)
+            });
+            let import = import.or_else(|| {
+                let sym =
+                    symbols.get(symbol?).filter(|s| s.kind & N_STAB == 0 && s.kind & N_TYPE == N_SECT)?;
+                let mut row = ImportRow::new(Name::EMPTY, symbols.name(b, sym.strx)?, slot?);
+                row.defined_at = sym.value;
+                b.t.imports.push(row);
+                u32::try_from(b.t.imports.len() - 1).ok()
             });
             match import {
                 Some(import) => b.stub(stub_va, import),

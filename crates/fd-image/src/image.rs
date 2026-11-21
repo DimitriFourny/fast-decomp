@@ -155,13 +155,12 @@ impl Image {
     /// value exists only at run time, see [`Image::import_by_slot`]. Any other mapped address
     /// yields its raw 8 bytes.
     pub fn read_pointer(&self, va: u64) -> Option<u64> {
-        if let Some(target) = self.t.pointer_slot(va) {
-            return Some(target);
-        }
+        // The import test comes first: a lazily bound slot is also rebased (it starts out
+        // pointing at the binding helper), but what it holds when code reads it is the import.
         if self.t.import_index_by_slot(va).is_some() {
             return None;
         }
-        self.read_u64(va)
+        self.t.pointer_slot(va).or_else(|| self.read_u64(va))
     }
 
     /// The file-backed parts of the executable mappings, in address order.
