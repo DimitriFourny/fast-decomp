@@ -197,6 +197,8 @@ pub(crate) fn classify(
     }
     out.returning = scratch.exits.len() as u32;
 
+    // A register the function never writes holds its entry value at a return, listed or not.
+    let unwritten = ctx.written.map_or(RegSet::EMPTY, |w| tracked.difference(w));
     // Per register: seen at some exit as each kind; `Entry` at every exit.
     let mut seen = Seen { all_entry: tracked, value_everywhere: tracked, ..Seen::default() };
     for exit in &scratch.exits {
@@ -217,7 +219,7 @@ pub(crate) fn classify(
                 Kind::Clobber
             } else if let Some(i) = reads.iter().position(|&r| r == reg) {
                 kind_of(func, cfg, args[head + i], reg, &mut scratch.walk, &mut forwarded)
-            } else if preserved_by_stack.contains(reg) {
+            } else if preserved_by_stack.contains(reg) || unwritten.contains(reg) {
                 Kind::Entry
             } else {
                 Kind::Unknown
@@ -234,24 +236,29 @@ pub(crate) fn classify(
         out.clobbers = dflt_clobbers;
         return out;
     }
+    // The ABI's defaults (premise P1), refined only by what the exits prove: a register holding
+    // its entry value at every exit is preserved; a result register that holds no value at any
+    // exit is clobbered; a callee-saved register not proven preserved is written (whatever it
+    // holds, it is not claimed to be the caller's value). A volatile register that is not a
+    // result is clobbered as for any callee: the code after a call does not depend on it.
     let mut writes = RegSet::EMPTY;
     let mut clobbers = RegSet::EMPTY;
     for reg in tracked.iter() {
-        if any_value.contains(reg) {
-            writes.insert(reg);
-        } else if any_unknown.contains(reg) {
-            if dflt_writes.contains(reg) {
-                writes.insert(reg);
-            } else if abi.callee_saved.contains(reg) && !any_clobber.contains(reg) {
-                // Entry at every visible exit, and preserved by premise P1 where the continuation
-                // is unknown (an unresolved jump), as for an unknown callee.
-            } else if dflt_clobbers.contains(reg) || abi.callee_saved.contains(reg) {
-                clobbers.insert(reg);
-            } else {
+        if all_entry.contains(reg) {
+            continue;
+        }
+        if abi.callee_saved.contains(reg) {
+            if any_value.contains(reg) || any_clobber.contains(reg) {
                 writes.insert(reg);
             }
-        } else if all_entry.contains(reg) {
-            // Proven preserved.
+            // Otherwise `Entry` at every visible exit and unknown only after an unresolved jump:
+            // preserved by P1 there, as for an unknown callee.
+        } else if dflt_writes.contains(reg) {
+            if any_value.contains(reg) || any_unknown.contains(reg) {
+                writes.insert(reg);
+            } else {
+                clobbers.insert(reg);
+            }
         } else {
             clobbers.insert(reg);
         }

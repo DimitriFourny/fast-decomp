@@ -12,7 +12,6 @@ use fd_ir::AbiDesc;
 use fd_libdata::Library;
 
 use fd_analysis::stack::CanarySource;
-use fd_ir::RegId;
 
 use crate::names::{FuncName, Names};
 use crate::resolver::ImportSpecs;
@@ -103,8 +102,6 @@ pub struct Session {
     /// Stack-protector facts: the canary sources and the entries of the check functions (sorted).
     pub(crate) canary_sources: Vec<CanarySource>,
     pub(crate) canary_checks: Vec<Va>,
-    /// The `Return` read list the lifter uses (`fd_x86::interface_return_reads`).
-    pub(crate) return_reads: Vec<RegId>,
 }
 
 /// The stack-protector facts of an image: where canary values come from (System V: `fs:0x28`;
@@ -191,8 +188,6 @@ impl Session {
         let mut imports = ImportSpecs::build(&image, library, abi);
         let own_protos = imports.own_prototypes(&program, &image, library, abi);
         let (canary_sources, canary_checks) = canary_facts(&image, &program, abi);
-        let mut return_reads = Vec::new();
-        fd_x86::interface_return_reads(abi, &mut return_reads);
         Ok(Session {
             image,
             program,
@@ -206,7 +201,6 @@ impl Session {
             own_protos,
             canary_sources,
             canary_checks,
-            return_reads,
         })
     }
 

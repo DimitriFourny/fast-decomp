@@ -256,6 +256,32 @@ pub struct InterfaceContext<'a> {
     /// The write and clobber sets the lifter gives a call to an unknown callee (`None`:
     /// `abi.call_site_sets()`).
     pub unknown_call: Option<(RegSet, RegSet)>,
+    /// The registers the function's register-form IR may write ([`written_registers`]); a
+    /// register outside it holds its entry value everywhere. `None`: not known.
+    pub written: Option<RegSet>,
+}
+
+/// The registers a register-form function may change: every `SetReg` target and every register a
+/// call or unknown effect writes or clobbers. A register outside this set is never changed by the
+/// function itself (its tail callees and unresolved continuations aside).
+pub fn written_registers(func: &Function) -> RegSet {
+    let mut set = RegSet::EMPTY;
+    for block in func.blocks() {
+        for inst in func.block_insts(block) {
+            let data = func.inst(inst);
+            match data.op {
+                fd_ir::Op::SetReg => {
+                    set.insert(data.reg());
+                }
+                fd_ir::Op::Call | fd_ir::Op::Unknown => {
+                    let site = func.site(data.site());
+                    set = set.union(site.writes).union(site.clobbers);
+                }
+                _ => {}
+            }
+        }
+    }
+    set
 }
 
 /// One parameter of the function.

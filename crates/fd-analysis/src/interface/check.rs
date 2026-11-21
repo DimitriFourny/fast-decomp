@@ -24,6 +24,9 @@ pub fn check_summary(
     let name = |reg| func.isa().reg(reg).map_or("?", |d| d.name);
     let tracked = abi.call_clobbers.union(abi.callee_saved);
     let preserved = summary.preserved(tracked);
+    // Result registers: a value at a return is a result, never a clobber. (Other volatile
+    // registers are clobbered whatever they hold: premise P1, as for any callee.)
+    let results = super::exits::unknown_sets(abi, ctx).0;
     let mut has_ijump = false;
     for block in func.blocks() {
         for inst in func.block_insts(block) {
@@ -88,7 +91,7 @@ pub fn check_summary(
                         let meaningful = !matches!(value.op, Op::EntryReg | Op::Param | Op::Undef)
                             || (value.op == Op::Undef && value.undef_reason() != UndefReason::Clobber)
                             || (value.op == Op::EntryReg && value.reg() != reg);
-                        if reg != abi.sp && meaningful && summary.clobbers.contains(reg) {
+                        if reg != abi.sp && meaningful && summary.clobbers.contains(reg) && results.contains(reg) {
                             return Err(format!(
                                 "{} called clobbered but returned with a value at {}",
                                 name(reg),

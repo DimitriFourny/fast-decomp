@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 use fd_analysis::check::{FrameCheckOptions, FrameChecker};
-use fd_analysis::interface::{Evidence, InterfaceContext, check_summary};
+use fd_analysis::interface::{Evidence, InterfaceContext, check_summary, written_registers};
 use fd_analysis::stack::{CanaryFacts, EscapeRule, StackContext};
 use fd_analysis::{AnalysisScratch, Context, Facts, analyze_interface_stage, analyze_stack_stage};
 use fd_core::{BlockEnd, DiagCode, Diagnostic, FuncGraph, FuncGraphBuilder, Severity, Va};
@@ -112,6 +112,8 @@ pub struct Worker {
     /// The optimized function, kept for the frame checker in verify mode.
     optimized: Function,
     resolver: ResolverBuffers,
+    /// The registers the lifted function may write (`fd_analysis::interface::written_registers`).
+    written: RegSet,
     analysis: AnalysisScratch,
     facts: Facts,
     frame_checker: FrameChecker,
@@ -147,6 +149,7 @@ impl Worker {
             opt: OptScratch::new(),
             optimized: Function::new(&fd_x86::ISA),
             resolver: ResolverBuffers::default(),
+            written: RegSet::EMPTY,
             analysis: AnalysisScratch::new(),
             facts: Facts::default(),
             frame_checker: FrameChecker::new(),
@@ -371,8 +374,8 @@ impl Worker {
         Ok(())
     }
 
-    /// Lifts the graph with the call resolver (callee summaries, import prototypes) and the
-    /// interface stage's `Return` read list. `prepare` must have run on `self.resolver`.
+    /// Lifts the graph with the call resolver (callee summaries, import prototypes), and records
+    /// the registers the lifted code may write. `prepare` must have run on `self.resolver`.
     fn lift_function(&mut self, session: &Session, callees: Option<Callees<'_>>, component: Option<u32>) {
         let image = session.image();
         let code = |va: Va, len: usize| match image.bytes_at(va.0, len as u64) {
@@ -387,13 +390,10 @@ impl Worker {
             component,
             &self.resolver,
         );
-        let options = LiftOptions {
-            all_flags: false,
-            resolver: Some(&resolver),
-            return_reads: Some(&session.return_reads),
-        };
+        let options = LiftOptions { all_flags: false, resolver: Some(&resolver) };
         self.stats.lift =
             fd_x86::lift_with(&self.graph, &code, session.abi(), &options, &mut self.func, &mut self.lift);
+        self.written = written_registers(&self.func);
         self.diagnostics.extend(self.lift.diagnostics.iter().cloned());
     }
 
@@ -431,6 +431,7 @@ impl Worker {
                 noreturn: session.program().function(id).is_noreturn(),
                 strings: Some(&strings),
                 unknown_call: Some(fd_x86::call_sets(session.abi())),
+                written: Some(self.written),
             },
         };
         let abi = session.abi();
