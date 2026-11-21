@@ -45,16 +45,23 @@ impl Spellings {
         let functions = program.functions().filter_map(|f| f.name());
         let imports = image.imports().map(|import| import.name);
         let data = image.symbols().filter(|s| s.kind == SymbolKind::Object).map(|s| s.name);
-        let all = functions.chain(imports).chain(data).filter(|name| !name.is_empty());
+        Spellings::of(functions.chain(imports).chain(data))
+    }
+
+    /// The spellings for this set of raw names (any order, repeats allowed).
+    fn of<'a>(names: impl Iterator<Item = &'a str> + Clone) -> Spellings {
+        let all = names.filter(|name| !name.is_empty());
         let mut raw: Vec<&str> = all.clone().filter(|name| !usable(name)).collect();
         if raw.is_empty() {
             return Spellings::default();
         }
         raw.sort_unstable();
         raw.dedup();
-        let mut taken: HashSet<String> = all.filter(|name| usable(name)).map(str::to_string).collect();
-        let mut rewrites = Vec::with_capacity(raw.len());
+        let taken: HashSet<&str> = all.filter(|name| usable(name)).collect();
+        let mut rewrites: Vec<(Box<str>, Box<str>)> = Vec::with_capacity(raw.len());
         let mut base = String::new();
+        let mut spelling = String::new();
+        let mut assigned: HashSet<Box<str>> = HashSet::with_capacity(raw.len());
         for name in raw {
             base.clear();
             if name.starts_with(|c: char| c.is_ascii_digit()) {
@@ -64,15 +71,15 @@ impl Spellings {
             if is_reserved(&base) {
                 base.push('_');
             }
-            let mut spelling = base.clone();
+            spelling.clone_from(&base);
             let mut n = 2u32;
-            while taken.contains(&spelling) {
+            while taken.contains(spelling.as_str()) || assigned.contains(spelling.as_str()) {
                 spelling.clear();
                 let _ = write!(spelling, "{base}_{n}");
                 n += 1;
             }
-            taken.insert(spelling.clone());
-            rewrites.push((Box::from(name), spelling.into_boxed_str()));
+            assigned.insert(Box::from(spelling.as_str()));
+            rewrites.push((Box::from(name), Box::from(spelling.as_str())));
         }
         Spellings { rewrites }
     }
@@ -370,6 +377,29 @@ impl fd_emit::Names for EmitNames<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spellings_are_identifiers_and_distinct() {
+        let names = ["foo.cold", "foo_cold", "v1", "memcpy@plt", "3d", "main", "x.y", "x@y", "", "caf\u{e9}"];
+        let spellings = Spellings::of(names.iter().copied());
+        let spell = |name| spellings.spell(name);
+        assert_eq!(spell("main"), Some("main"));
+        assert_eq!(spell("foo_cold"), Some("foo_cold"));
+        assert_eq!(spell("foo.cold"), Some("foo_cold_2"), "an existing name is not reused");
+        assert_eq!(spell("v1"), Some("v1_"));
+        assert_eq!(spell("memcpy@plt"), Some("memcpy_plt"));
+        assert_eq!(spell("3d"), Some("_3d"));
+        assert_eq!(spell("x.y"), Some("x_y"));
+        assert_eq!(spell("x@y"), Some("x_y_2"), "nor an earlier rewrite (raw names in byte order)");
+        assert_eq!(spell("caf\u{e9}"), Some("caf_"));
+        assert_eq!(spell(""), None);
+        assert_eq!(spell("not.collected"), None, "only names of the image are rewritten");
+        // Deterministic: the order of the input does not matter.
+        let reversed = Spellings::of(names.iter().rev().copied());
+        for name in names {
+            assert_eq!(reversed.spell(name), spell(name));
+        }
+    }
 
     #[test]
     fn identifiers_and_reserved_names() {
