@@ -212,6 +212,17 @@ impl Simplifier<'_> {
         if n > 64 {
             return Keep;
         }
+        // A signed division by a zero-extended value of fewer bits: the divisor is not negative,
+        // so it is also the sign extension of its zero extension to the narrow width, and it
+        // is not -1 (`idiv r64` by a register written as 32 bits).
+        if !unsigned
+            && let Some(y) = self.unary(b, Op::ZExt)
+            && self.bits(y) < n
+        {
+            let y = self.make(inst, InstData::unary(Op::ZExt, Sub::NONE, narrow, y, 0));
+            let result = self.make(inst, InstData::binary(op, Sub::NONE, narrow, x, y, 0));
+            return Self::un(extension, ty, result);
+        }
         // The divisor at the narrow width: the same extension (possibly from fewer bits still,
         // `idiv r64` after `movsxd`), or a constant in range.
         let y = if let Some(y) = self.unary(b, extension) {

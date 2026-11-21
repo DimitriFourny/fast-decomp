@@ -1254,6 +1254,12 @@ fn wide_signed_division_narrows() {
          v6:64 = trunc v5; v7:128 = sext v6; v8:1 = ne v7, v5; trapif.de v8; return [r0=v6]",
         "v0:64 = entryreg r0; v1:64 = entryreg r1; v2:32 = trunc v1; v3:64 = sext v2; v4:64 = sdiv v0, v3; return [r0=v4]",
     );
+    // By a zero-extended divisor of fewer bits: never -1, so the check is dead as well.
+    rule(
+        "v0:64 = entryreg r0; v1:64 = entryreg r1; v2:32 = trunc v1; v3:128 = sext v0; v4:128 = zext v2; v5:128 = sdiv v3, v4; \
+         v6:64 = trunc v5; v7:128 = sext v6; v8:1 = ne v7, v5; trapif.de v8; return [r0=v6]",
+        "v0:64 = entryreg r0; v1:64 = entryreg r1; v2:32 = trunc v1; v3:64 = zext v2; v4:64 = sdiv v0, v3; return [r0=v4]",
+    );
     // By a constant other than -1 there is no overflow case at all.
     rule(
         "v0:64 = entryreg r0; v1:128 = sext v0; v2:128 = const 7; v3:128 = sdiv v1, v2; v4:64 = trunc v3; return [r0=v4]",
