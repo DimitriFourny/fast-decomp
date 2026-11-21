@@ -29,6 +29,9 @@ version = "0.1.0"
 [[package]]
 name = "fd-ir"
 version = "0.1.0"
+dependencies = [
+ "fd-core",
+]
 
 [[package]]
 name = "fd-opt"
