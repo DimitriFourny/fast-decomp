@@ -352,7 +352,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
         let Some(range_index) = ctx.space.range_index(start) else { return };
         let range = &ctx.space.ranges[range_index];
         let range_end = range.end();
-        let foreign = start != self.entry && ctx.entries.get(start) || ctx.foreign_part(start, self.entry);
+        let foreign = (start != self.entry && ctx.entries.get(start)) || ctx.foreign_part(start, self.entry);
         if foreign || self.owned(start) || ctx.data_boundary(start, start + 1).is_some() {
             return;
         }
@@ -974,12 +974,8 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
             .blocks
             .iter()
             .zip(&self.depths.at_end)
-            .filter(|(b, _)| {
-                matches!(
-                    b.kind(),
-                    Kind::TailCall | Kind::CondTail | Kind::FallInto | Kind::CondFallOut | Kind::IndirectJump
-                ) && !(b.kind() == Kind::TailCall && b.payload & IMPORT_TAG != 0 && b.payload != NONE)
-            })
+            .filter(|(b, _)| b.exit_target().is_some() || matches!(b.kind(), Kind::IndirectJump | Kind::TailCall))
+            .filter(|(b, _)| !b.is_import_jump())
             .map(|(b, &depth)| (b.start, depth))
             .collect();
         let mut data = FuncData {
@@ -1100,7 +1096,7 @@ impl<I: Isa> TargetCheck for Checker<'_, '_, '_, I> {
         let ctx = self.ctx;
         let Some(rva) = ctx.space.code_rva(va) else { return false };
         let owned = self.candidate && (ctx.frozen.get(rva) || self.overlay.get(rva));
-        if owned || ctx.data_boundary(rva, rva + 1).is_some() {
+        if owned || ctx.foreign_part(rva, self.entry) || ctx.data_boundary(rva, rva + 1).is_some() {
             return false;
         }
         if strict {

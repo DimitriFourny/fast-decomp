@@ -968,6 +968,9 @@ impl<'a, I: Isa> Driver<'a, I> {
                     Source::CodeRef
                 };
                 self.add_function(rva, source, Evidence::Weak);
+                // A stored address is not always entered by a call (the targets of a label
+                // array run on the frame of the code that jumps to them).
+                self.ctx.entry_depth.insert(rva, depth::UNKNOWN);
             }
             self.settle();
         }

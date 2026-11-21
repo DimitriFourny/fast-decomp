@@ -95,6 +95,11 @@ impl Block {
         self.len_kind = (self.len_kind & MAX_BLOCK_LEN) | (kind as u32) << 24;
     }
 
+    /// A tail call through an import slot.
+    pub fn is_import_jump(&self) -> bool {
+        self.kind() == Kind::TailCall && self.payload != NONE && self.payload & IMPORT_TAG != 0
+    }
+
     /// The address a direct jump, tail call or fall-in of this block leads to outside the
     /// function, if it has one.
     pub fn exit_target(&self) -> Option<u32> {
