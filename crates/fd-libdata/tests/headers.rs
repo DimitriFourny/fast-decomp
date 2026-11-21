@@ -420,6 +420,40 @@ fn run(suite: &Suite) -> Option<Report> {
     Some(report)
 }
 
+/// Whether the headers on this machine are the release the checked tables were generated from
+/// (or, for open-decomp's Darwin tables, measured with): the version in the tables' provenance
+/// line against `getconf GNU_LIBC_VERSION` or `zig version`. With another release the differences
+/// are printed but not asserted: they may be the headers', not the data's.
+fn same_toolchain(suite: &Suite) -> bool {
+    let library = Library::for_abi(suite.abi);
+    let family = suite.families.first().copied().unwrap_or("");
+    let provenance = match suite.abi {
+        Abi::DarwinArm64 => library.records().first().map(|record| library.record_provenance(record)),
+        _ => library
+            .prototypes()
+            .find(|prototype| library.family(prototype) == family)
+            .map(|p| library.provenance(p)),
+    };
+    let (program, args, prefix): (String, &[&str], &str) = match suite.abi {
+        Abi::SysV => ("getconf".to_owned(), &["GNU_LIBC_VERSION"], "glibc "),
+        _ => (zig(), &["version"], "zig "),
+    };
+    let output = Command::new(program).args(args).output().ok();
+    let version =
+        output.map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned()).unwrap_or_default();
+    let version = version.strip_prefix(prefix).unwrap_or(&version);
+    let same =
+        !version.is_empty() && provenance.is_some_and(|text| text.contains(&format!("{prefix}{version} ")));
+    if !same {
+        println!(
+            "NOTE {}: this machine has {prefix}{version}, the tables say `{}`: not asserted",
+            suite.name,
+            provenance.unwrap_or("")
+        );
+    }
+    same
+}
+
 /// The function names data/noreturn.txt declares noreturn although their header does not.
 fn judged_noreturn() -> impl Iterator<Item = &'static str> {
     let text = include_str!("../data/noreturn.txt");
@@ -510,6 +544,9 @@ fn glibc_tables_agree_with_usr_include() {
         constants: true,
     };
     let Some(report) = run(&suite) else { return };
+    if !same_toolchain(&suite) {
+        return;
+    }
     assert_only_known(
         &report,
         &[
@@ -550,6 +587,9 @@ fn windows_crt_table_agrees_with_mingw_headers() {
         constants: false,
     };
     let Some(report) = run(&suite) else { return };
+    if !same_toolchain(&suite) {
+        return;
+    }
     assert_only_known(&report, &[]);
     assert!(report.checked > 1500, "only {} declarations were checked", report.checked);
 }
@@ -569,6 +609,9 @@ fn windows_api_tables_agree_with_mingw_headers() {
         constants: true,
     };
     let Some(report) = run(&suite) else { return };
+    if !same_toolchain(&suite) {
+        return;
+    }
     assert_only_known(
         &report,
         &[
@@ -608,6 +651,9 @@ fn darwin_tables_agree_with_zig_darwin_headers() {
         constants: true,
     };
     let Some(report) = run(&suite) else { return };
+    if !same_toolchain(&suite) {
+        return;
+    }
     // open-decomp's tables model some types more coarsely than C does. None of these changes
     // where a value is passed (the types have the same size and register class).
     assert_only_known(
