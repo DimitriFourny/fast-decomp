@@ -21,7 +21,7 @@ mod reads;
 pub use check::check_summary;
 
 use fd_core::Va;
-use fd_ir::{AbiDesc, Cfg, Function, Inst, RegId, RegSet};
+use fd_ir::{AbiDesc, Cfg, Function, Inst, Op, RegId, RegSet};
 
 use crate::stack::FrameInfo;
 
@@ -403,6 +403,10 @@ pub struct Interface {
     pub notes: Vec<&'static str>,
     /// With `InterfaceContext::verify`: the first violation [`check_summary`] found.
     pub check: Option<String>,
+    /// Constants of pointer width used as values (stored, passed, returned, compared), not as
+    /// a call target or a memory address: sorted, distinct. The pipeline takes those that are
+    /// function entries as address-taken functions (their callers are not all known).
+    pub addresses: Vec<u64>,
 }
 
 impl Interface {
@@ -416,6 +420,7 @@ impl Interface {
         self.args.clear();
         self.notes.clear();
         self.check = None;
+        self.addresses.clear();
     }
 
     pub fn call_args(&self, call: &CallArgs) -> &[Arg] {
@@ -525,6 +530,38 @@ pub fn analyze_interface(
         narrow::narrow_returns(func, &s.exits.exits, summary.writes, abi.sp, &mut s.narrow);
     stats.changed = stats.return_operands_removed + stats.variadic_operands_removed > 0;
     stats
+}
+
+/// See [`Interface::addresses`].
+fn value_addresses(func: &Function, out: &mut Vec<u64>) {
+    let ptr = func.isa().ptr_ty();
+    for block in func.blocks() {
+        for inst in func.block_insts(block) {
+            let op = func.op(inst);
+            let mut note = |i: usize, arg: Inst| {
+                let as_target = matches!(op, Op::Call | Op::TailCall | Op::IndirectJump) && i == 0;
+                let as_address = op == Op::Load || (op == Op::Store && i == 0);
+                if as_target || as_address || func.ty(arg) != ptr {
+                    return;
+                }
+                if let Some(c) = func.const_u64(arg)
+                    && c != 0
+                {
+                    out.push(c);
+                }
+            };
+            for (i, &arg) in func.args(inst).iter().enumerate() {
+                note(i, arg);
+            }
+            for edge in func.block_succs(block).filter(|_| func.terminator(block) == Some(inst)) {
+                for &arg in func.edge_args(edge) {
+                    note(usize::MAX, arg);
+                }
+            }
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
 }
 
 /// Bytes of incoming stack arguments read: from the first argument position to the end of the
