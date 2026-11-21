@@ -668,3 +668,12 @@ fn clobber_clause_errors() {
     expect(line_error("  v1:64 = undef.clobber"), 24, "expected a register name, found end of line");
     no_mismatches();
 }
+
+/// Instruction set names may contain `-` (x86's is `x86-64`): the printed header parses back.
+#[test]
+fn isa_names_with_a_dash_round_trip() {
+    static DASHED: IsaDesc = IsaDesc { name: "test-64", ..test_isa::ISA };
+    let func = parse("func @0x10 isa=test-64 form=ssa {\nb0:\n  return []\n}\n", &DASHED).unwrap();
+    assert_eq!(func.isa().name, "test-64");
+    assert_eq!(parse(&func.to_string(), &DASHED).map(|f| f.isa().name), Ok("test-64"));
+}

@@ -444,6 +444,20 @@ impl<'t> Cursor<'t> {
         Some(&rest[..len])
     }
 
+    /// An instruction set name: an identifier that may also contain `-` (`x86-64`).
+    fn isa_name(&mut self) -> Option<&'t str> {
+        self.skip_ws();
+        let rest = self.rest();
+        let len = rest
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '-'))
+            .unwrap_or(rest.len());
+        if len == 0 || rest.as_bytes()[0].is_ascii_digit() {
+            return None;
+        }
+        self.pos += len;
+        Some(&rest[..len])
+    }
+
     /// Consumes `word` when it is the next identifier.
     fn eat_word(&mut self, word: &str) -> bool {
         let saved = self.pos;
@@ -615,7 +629,7 @@ impl<'t, 'f> Parser<'t, 'f> {
             }
             cur.expect("=")?;
             let at = cur;
-            match cur.ident() {
+            match cur.isa_name() {
                 Some(name) if name == self.isa.name => {}
                 Some(name) => {
                     return at.error(format!(
