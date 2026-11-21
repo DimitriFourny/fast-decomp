@@ -199,6 +199,8 @@ struct FuncResult {
     nanos: u64,
     /// Nodes nested 4 levels deep or more, and all nodes.
     deep: usize,
+    /// Do-while loops guarded by a test that leads where the loop exits to.
+    rotated: usize,
     nodes: usize,
     metrics: Metrics,
     error: Option<String>,
@@ -219,6 +221,7 @@ fn analyse(session: &Session, ids: &[FuncId], show: bool) -> Vec<FuncResult> {
         let mut result = FuncResult {
             id,
             nanos: 0,
+            rotated: 0,
             deep: 0,
             nodes: 0,
             metrics: Metrics::default(),
@@ -256,6 +259,7 @@ fn analyse(session: &Session, ids: &[FuncId], show: bool) -> Vec<FuncResult> {
         classifier.run();
         result.sites = classifier.sites;
         result.deep = classifier.deep;
+        result.rotated = classifier.rotated;
         result.nodes = regions.num_nodes();
         if show {
             print_function(&func, &regions, &result.sites);
@@ -328,6 +332,7 @@ struct Classifier<'a> {
     pre: Vec<u32>,
     sites: Vec<Site>,
     deep: usize,
+    rotated: usize,
 }
 
 impl<'a> Classifier<'a> {
@@ -359,6 +364,7 @@ impl<'a> Classifier<'a> {
             pre: vec![0; n],
             sites: Vec::new(),
             deep: 0,
+            rotated: 0,
         };
         classifier.index(r.root(), NodeId::NONE);
         classifier.index(r.unreachable_root(), NodeId::NONE);
@@ -454,6 +460,35 @@ impl<'a> Classifier<'a> {
                             let source = self.edge_source(edge);
                             self.site(node, source, edge, scope);
                         }
+                    }
+                    // A rotated loop: one arm starts with a do-while (or falls into one) whose exit
+                    // is where the other arm goes.
+                    for (side, body) in [then_body, else_body].into_iter().enumerate() {
+                        let Some(other) = arm_edge[1 - side] else { continue };
+                        let first = match (body.expand(), self.r.next(node), arm_edge[side]) {
+                            (Some(first), _, _) => Some(first),
+                            (None, Some(next), Some(edge))
+                                if self.r.entry_block(next) == self.func.edge_target(edge) =>
+                            {
+                                Some(next)
+                            }
+                            _ => None,
+                        };
+                        let Some(first) = first else { continue };
+                        let Some(info) = self.r.loop_info(first) else { continue };
+                        if info.form != fd_structure::LoopForm::DoWhile {
+                            continue;
+                        }
+                        let Node::Loop { body: inner_body, .. } = self.r.node(first) else { continue };
+                        let Some(last) = self.r.body(inner_body).last() else { continue };
+                        let Node::If { cond: test, .. } = self.r.node(last) else { continue };
+                        let mut exit = Block::NONE;
+                        self.r.for_each_cond_exit(self.func, test, &mut |edge, _| {
+                            if self.r.transfer(edge) == Transfer::Break(first) {
+                                exit = self.func.edge_target(edge);
+                            }
+                        });
+                        self.rotated += usize::from(exit.is_some() && exit == self.func.edge_target(other));
                     }
                     self.body(then_body, inner);
                     self.body(else_body, inner);
@@ -823,6 +858,7 @@ fn report(session: &Session, args: &Args, results: &[FuncResult]) {
     let blocks: usize = results.iter().map(|r| r.blocks).sum();
     let deep: usize = results.iter().map(|r| r.deep).sum();
     let nodes: usize = results.iter().map(|r| r.nodes).sum();
+    let rotated: usize = results.iter().map(|r| r.rotated).sum();
     let insts: usize = results.iter().map(|r| r.insts).sum();
     let nanos: u64 = results.iter().map(|r| r.nanos).sum();
     println!(
@@ -856,6 +892,7 @@ fn report(session: &Session, args: &Args, results: &[FuncResult]) {
         total.copied_insts
     );
 
+    println!("{rotated} do-while loops guarded by a test that leads where they exit to (rotated loops)");
     let sites: Vec<&Site> = results.iter().flat_map(|r| &r.sites).collect();
     let count = sites.len().max(1);
     println!("\nclass          jumps   share");
