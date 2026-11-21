@@ -254,6 +254,8 @@ impl Worker {
 
         self.lift_function(session);
         self.lap(&mut clock, Stage::Lift);
+        #[cfg(test)]
+        crate::tests::maybe_panic(entry);
         let mut state = State::Ok;
         if let Some(options) = verify {
             if !self.check_ir("lift", entry, false) {

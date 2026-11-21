@@ -14,6 +14,9 @@ mod sys;
 mod text;
 mod worker;
 
+#[cfg(test)]
+mod tests;
+
 pub use json::{JsonWriter, escape as json_escape};
 pub use names::{FuncName, ImportName, MAX_STRING_LEN, MIN_STRING_LEN, Names};
 pub use run::RunOptions;

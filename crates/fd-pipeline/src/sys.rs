@@ -7,7 +7,7 @@ use std::fs;
 ///
 /// Sums `/proc/self/task/*/schedstat` (nanosecond resolution). The driver's thread pool lives as
 /// long as its session, so the difference of two readings around a run is the CPU time of the
-/// run.
+/// run (an underestimate if other threads of the process exit in between).
 pub fn process_cpu_nanos() -> Option<u64> {
     let mut total = 0u64;
     let mut seen = false;

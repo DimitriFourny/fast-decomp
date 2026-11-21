@@ -104,7 +104,7 @@ impl Session {
             durations[id.index()].store(elapsed.as_nanos() as u64, Ordering::Relaxed);
         });
         let wall = clock.elapsed();
-        let cpu = sys::process_cpu_nanos().zip(cpu_before).map(|(after, before)| Duration::from_nanos(after - before));
+        let cpu = sys::process_cpu_nanos().zip(cpu_before).map(|(after, before)| Duration::from_nanos(after.saturating_sub(before)));
         if let Some(error) = failure.into_inner().unwrap_or_else(|e| e.into_inner()) {
             return Err(error);
         }
