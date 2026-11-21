@@ -667,6 +667,8 @@ fn variadic_definition_sysv() {
           store v30, v28
           v31:64 = const 0xffffffffffffff00
           v32:64 = add v1, v31
+          v38:8 = load v0
+          store v0, v38
           v33:64 = const 0x3000
           v34 = call v33 direct=0x3000 [rdi=v0, rsi=v30, rsp=v32] -> {rax} clobbers {rcx, rdx, rsi, rdi, r8, r9, r10, r11, xmm0, xmm1, zf}
           v35:64 = calldef v34, rax
@@ -702,6 +704,8 @@ fn variadic_definition_win64() {
           store v10, v4
           v11:64 = const 0xffffffffffffffd8
           v12:64 = add v1, v11
+          v18:8 = load v0
+          store v0, v18
           v13:64 = const 0x3000
           v14 = call v13 direct=0x3000 [rcx=v0, rdx=v6, rsp=v12] -> {rax} clobbers {rcx, rdx, r8, r9, r10, r11, zf}
           v15:64 = calldef v14, rax
