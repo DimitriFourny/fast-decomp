@@ -949,9 +949,8 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
     /// on the stack. When nothing but padding follows the block's last call, that call does not
     /// return (gcc's SEH code marks such calls with a `nop`; a callee whose noreturn the unwind
     /// tables keep from being proven); the block ends with it.
-    fn cut_impossible_fall_ins(&mut self) -> u32 {
+    fn cut_impossible_fall_ins(&mut self) {
         let ctx = self.ctx;
-        let mut count = 0;
         for index in 0..self.blocks.len() {
             let block = self.blocks[index];
             let depth = self.depths.at_end[index];
@@ -971,14 +970,8 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
                 continue;
             }
             self.blocks[index] = Block::new(block.start, call_end, Kind::NoReturnCall, NONE, block.calls_end);
-            count += 1;
-            self.diag(
-                DiagCode::Heuristic,
-                call.va,
-                "call taken not to return: after it the code runs into another function with a frame on the stack",
-            );
+            self.diag(DiagCode::Heuristic, call.va, CALL_CUT);
         }
-        count
     }
 
     fn finish(&mut self) -> FuncData {
@@ -986,7 +979,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
         self.fix_edges(true);
         self.compute_depths();
         let indirect_tail_calls = self.classify_indirect_tail_calls();
-        let calls_cut = self.cut_impossible_fall_ins();
+        self.cut_impossible_fall_ins();
         if self.depths.underflow {
             self.flags |= flag::UNDERFLOW;
         }
@@ -1016,7 +1009,6 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
             unresolved_table_like: 0,
             unresolved_other: 0,
             indirect_tail_calls,
-            calls_cut,
             exits,
             exits_depth_unknown: unknown,
             exits_on_frame: on_frame,
@@ -1075,6 +1067,10 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
         data
     }
 }
+
+/// The diagnostic of a call that [`Explorer::cut_impossible_fall_ins`] took not to return.
+pub(crate) const CALL_CUT: &str =
+    "call taken not to return: after it the code runs into another function with a frame on the stack";
 
 /// Whether `bytes` are padding from start to end (an empty range is).
 fn only_padding<I: Isa>(bytes: Option<&[u8]>) -> bool {

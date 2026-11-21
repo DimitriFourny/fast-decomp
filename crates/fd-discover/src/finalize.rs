@@ -11,6 +11,7 @@ use crate::data::{Diag, IMPORT_TAG, Kind, flag};
 use std::time::Instant;
 
 use crate::driver::{Driver, Evidence, Func, Timings};
+use crate::explore::CALL_CUT;
 use crate::isa::Isa;
 use crate::program::{CallEdge, FuncRec, Program, Source, Stats, fflag};
 
@@ -177,7 +178,6 @@ impl<I: Isa> Driver<'_, I> {
             stats.unresolved_other += u64::from(data.unresolved_other);
             stats.import_tail_jumps += data.import_jumps.len() as u64;
             stats.indirect_tail_calls += u64::from(data.indirect_tail_calls);
-            stats.calls_cut += u64::from(data.calls_cut);
             stats.exits_depth_unknown += u64::from(data.exits_depth_unknown);
             stats.exits_on_frame += u64::from(data.exits_on_frame);
             for block in &data.blocks {
@@ -185,6 +185,14 @@ impl<I: Isa> Driver<'_, I> {
                 stats.unknown_blocks += u64::from(block.kind() == Kind::Unknown);
             }
             for d in &data.diags {
+                if d.code == DiagCode::Heuristic && d.what == CALL_CUT {
+                    // A callee proven noreturn later needs no heuristic.
+                    let call = data.calls.binary_search_by_key(&d.at, |c| c.va).ok().map(|i| data.calls[i]);
+                    if call.and_then(|c| c.direct()).is_some_and(|t| ctx.noreturn.contains(&t)) {
+                        continue;
+                    }
+                    stats.calls_cut += 1;
+                }
                 program.diagnostics.push(diagnostic(d.code, Some(ctx.space.va(d.at)), d.what));
             }
         }

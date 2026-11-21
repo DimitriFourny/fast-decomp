@@ -193,7 +193,7 @@ pub struct Stats {
     pub exits_depth_unknown: u64,
     pub exits_on_frame: u64,
     /// Calls taken not to return because what follows them runs into another function with a
-    /// frame on the stack.
+    /// frame on the stack (`heuristic` diagnostic), not counting callees proven noreturn.
     pub calls_cut: u64,
     pub invalid_blocks: u64,
     pub unknown_blocks: u64,
