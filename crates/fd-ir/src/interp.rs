@@ -214,8 +214,17 @@ pub trait Oracle {
     /// `id` and `args` only.
     fn intrinsic(&mut self, isa: &IsaDesc, id: u32, index: u64, args: &[Value], results: &mut [Value]);
 
-    /// The value an `Undef` of type `ty` with provenance `va` evaluates to.
+    /// The value an `Undef` of type `ty` with provenance `va` evaluates to (except
+    /// `undef.clobber`, see [`clobbered`](Self::clobbered)).
     fn undef(&mut self, va: Va, reason: UndefReason, ty: Ty) -> Value;
+
+    /// The value of `undef.clobber reg`, which is also what `reg` holds after every call or
+    /// unknown effect that clobbers it. Within one run the answer must depend on `reg` only.
+    /// The default asks [`undef`](Self::undef) with a synthetic provenance.
+    fn clobbered(&mut self, reg: RegId, ty: Ty) -> Value {
+        let _ = reg;
+        self.undef(crate::SYNTHETIC, UndefReason::Clobber, ty)
+    }
 }
 
 /// The default oracle: every answer is a hash of a seed and of the question, so that two versions
@@ -237,6 +246,18 @@ impl HashOracle {
     pub fn new(seed: u64) -> HashOracle {
         HashOracle { seed, scribble: false, scribble_skip: RegSet::EMPTY, current: 0 }
     }
+
+    /// What [`Oracle::clobbered`] answers for `reg` under `seed`.
+    pub fn clobber_value(seed: u64, reg: RegId, ty: Ty) -> Value {
+        hashed_value(ty, combine(combine(seed, 0x4000), u64::from(reg.0)))
+    }
+
+    /// Whether a snapshot entry of a call is the clobbered value of its register: such entries
+    /// do not influence the answers, so that dropping them from a call's snapshot (`fd-opt`'s
+    /// rule under premise P1) leaves the oracle's behaviour unchanged.
+    fn is_clobbered(&self, kind: EffectKind, reg: RegId, value: &Value) -> bool {
+        kind == EffectKind::Call && *value == Self::clobber_value(self.seed, reg, value.ty())
+    }
 }
 
 fn hash_values(mut hash: u64, values: &[Value]) -> u64 {
@@ -252,10 +273,16 @@ impl Oracle for HashOracle {
     fn begin_effect(&mut self, effect: &Effect<'_>, memory: &mut Memory) {
         let mut hash = combine(self.seed, effect.index);
         hash = combine(hash, effect.target);
-        self.current = hash_values(hash, effect.values);
+        for (&reg, value) in effect.regs.iter().zip(effect.values) {
+            if !self.is_clobbered(effect.kind, reg, value) {
+                hash = hash_values(hash, core::slice::from_ref(value));
+            }
+        }
+        self.current = hash;
         if self.scribble && effect.mem == MemEffect::ReadWrite {
             for (&reg, value) in effect.regs.iter().zip(effect.values) {
-                if value.bits() == 64 && !self.scribble_skip.contains(reg) {
+                let skip = self.scribble_skip.contains(reg) || self.is_clobbered(effect.kind, reg, value);
+                if value.bits() == 64 && !skip {
                     let bytes = combine(self.current, u64::from(reg.0)).to_le_bytes();
                     memory.write(value.low_u64(), &bytes);
                 }
@@ -276,6 +303,10 @@ impl Oracle for HashOracle {
 
     fn undef(&mut self, va: Va, _reason: UndefReason, ty: Ty) -> Value {
         hashed_value(ty, combine(combine(self.seed, 0x3000 + u64::from(ty.bits())), va.0))
+    }
+
+    fn clobbered(&mut self, reg: RegId, ty: Ty) -> Value {
+        Self::clobber_value(self.seed, reg, ty)
     }
 }
 
@@ -363,6 +394,11 @@ pub struct TraceCompare {
     /// Ignore stores that start inside this address range. Needed across a pass that removes
     /// stores to stack slots it promoted.
     pub ignore_stores: Option<Range<u64>>,
+    /// The seed of the [`HashOracle`] both runs used, when a register of a `Call`/`TailCall`
+    /// snapshot that only the left trace lists is accepted if it holds that oracle's clobbered
+    /// value ([`HashOracle::clobber_value`]). Needed across `fd-opt`'s rule that drops clobbered
+    /// registers from call snapshots (premise P1).
+    pub dropped_clobbers: Option<u64>,
 }
 
 impl Trace {
@@ -506,7 +542,10 @@ impl Trace {
         isa: &IsaDesc,
     ) -> Option<String> {
         use EventKind as K;
-        let lists = |x: ListRef, y: ListRef| self.list_difference(x, other, y, options, isa);
+        let lists = |x: ListRef, y: ListRef| self.list_difference(x, other, y, options, None, isa);
+        let call_lists = |x: ListRef, y: ListRef| {
+            self.list_difference(x, other, y, options, options.dropped_clobbers, isa)
+        };
         match (a.kind, b.kind) {
             (K::Store { addr: a1, value: v1 }, K::Store { addr: a2, value: v2 }) => {
                 if a1 != a2 {
@@ -530,7 +569,7 @@ impl Trace {
                 if t1 != t2 || matches!((d1, d2), (Some(x), Some(y)) if x != y) {
                     Some("different targets".to_owned())
                 } else {
-                    lists(s1, s2)
+                    call_lists(s1, s2)
                 }
             }
             (K::IndirectJump { target: t1, snapshot: s1 }, K::IndirectJump { target: t2, snapshot: s2 }) => {
@@ -556,17 +595,35 @@ impl Trace {
         }
     }
 
+    /// Compares two snapshots. With `dropped_clobbers`, a register only `x` lists is accepted
+    /// when it holds the clobbered value of that oracle seed.
     fn list_difference(
         &self,
         x: ListRef,
         other: &Trace,
         y: ListRef,
         options: &TraceCompare,
+        dropped_clobbers: Option<u64>,
         isa: &IsaDesc,
     ) -> Option<String> {
         let (regs_x, regs_y) = (self.regs(x), other.regs(y));
         if !options.common_registers_only && regs_x != regs_y {
-            return Some("snapshots list different registers".to_owned());
+            // `y` must be `x` without some entries that hold their clobbered value.
+            let dropped = |reg: RegId, value: &Value| {
+                dropped_clobbers
+                    .is_some_and(|seed| *value == HashOracle::clobber_value(seed, reg, value.ty()))
+            };
+            let mut next = 0;
+            for (&reg, value) in regs_x.iter().zip(self.values(x)) {
+                if regs_y.get(next) == Some(&reg) {
+                    next += 1;
+                } else if !dropped(reg, value) {
+                    return Some("snapshots list different registers".to_owned());
+                }
+            }
+            if next != regs_y.len() {
+                return Some("snapshots list different registers".to_owned());
+            }
         }
         for (reg, value) in regs_x.iter().zip(self.values(x)) {
             let Some(position) = regs_y.iter().position(|r| r == reg) else { continue };
@@ -835,7 +892,10 @@ impl Interp {
                 return Flow::Next;
             }
             Op::Undef => {
-                let value = run.oracle.undef(func.inst_va(inst), data.undef_reason(), ty);
+                let value = match data.undef_reason() {
+                    UndefReason::Clobber => run.oracle.clobbered(data.reg(), ty).zext(ty),
+                    reason => run.oracle.undef(func.inst_va(inst), reason, ty),
+                };
                 self.set(inst, value);
                 return Flow::Next;
             }
@@ -943,6 +1003,13 @@ impl Interp {
                 self.defs.push((reg, value));
             } else {
                 self.regs[reg.index()] = value;
+            }
+        }
+        // In SSA form a clobbered register is read through the function's `undef.clobber`.
+        if func.form == Form::Register {
+            for reg in site.clobbers.iter() {
+                let Some(ty) = func.isa().reg_ty(reg) else { return Flow::End(EventKind::Malformed) };
+                self.regs[reg.index()] = run.oracle.clobbered(reg, ty).zext(ty);
             }
         }
         Flow::Next

@@ -433,6 +433,10 @@ kind_enum! {
         /// State that was never initialised.
         Uninit = "uninit",
         Other = "other",
+        /// A register after a call or unknown effect that clobbers it (`SiteData::clobbers`):
+        /// the register is the aux word. Within one execution of the function the value
+        /// depends only on the register, so two of them for one register are interchangeable.
+        Clobber = "clobber",
     }
 }
 
