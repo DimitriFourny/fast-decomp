@@ -77,6 +77,11 @@ impl Relevance {
             || (bit == self.current && self.masks.get(i).is_some_and(|&m| m != 0))
     }
 
+    /// The demanded bits of `value` in the last marking (until the next one starts).
+    pub(crate) fn mask(&self, value: Inst) -> u128 {
+        self.masks.get(value.index()).copied().unwrap_or(0) & low(128)
+    }
+
     /// Starts marking `bit` when another marking is in progress (whose marks are kept).
     fn select(&mut self, bit: u8) {
         if self.current != bit {

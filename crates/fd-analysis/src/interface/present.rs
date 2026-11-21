@@ -22,6 +22,8 @@ pub(crate) struct PresentScratch {
     /// semantic, and those that are only `likely` arguments (the prepared-prefix rule).
     semantic_slots: Vec<(RegSet, RegSet)>,
     likely_roots: Vec<Inst>,
+    /// Per argument slot: the bits of the entry value the semantic and result markings demand.
+    entry_bits: [u128; 16],
     /// The `va_start` register save area: first saved integer slot, and the area's entry offset.
     variadic: Option<(usize, i64)>,
     order: Vec<usize>,
@@ -113,11 +115,13 @@ pub(crate) fn present(
         }
     }
     marks.propagate(func, cfg, SEMANTIC);
+    record_entry_bits(func, abi, marks, &mut s.entry_bits, true);
     // Separately: a work list holds the roots of one marking at a time.
     for i in 0..s.likely_roots.len() {
         marks.push(s.likely_roots[i], LIKELY);
     }
     marks.propagate(func, cfg, LIKELY);
+    record_entry_bits(func, abi, marks, &mut s.entry_bits, false);
     let own = decide_result(func, cfg, abi, ctx, exits, out, &mut s.walk);
     for exit in cfg.rpo().iter().filter_map(|&b| func.terminator(b)) {
         if func.op(exit) != Op::Return {
@@ -131,6 +135,7 @@ pub(crate) fn present(
         }
     }
     marks.propagate(func, cfg, RESULT);
+    record_entry_bits(func, abi, marks, &mut s.entry_bits, false);
 
     call_results(func, abi, ctx, out, marks);
     params(func, cfg, abi, ctx, frame, out, marks, forwarded_params, RegSet::EMPTY, s);
@@ -950,7 +955,7 @@ fn params(
     }
     let shape = ParamShape { present, likely: present_likely, ..ParamShape::default() };
     shape.ordered(abi, &mut s.order);
-    let widths = widths(func, abi, marks);
+    let widths = widths(func, abi, &s.entry_bits);
     for &k in &s.order {
         let Some(reg) = ParamShape::slot_reg(abi, k) else { continue };
         let is_vec = k >= ints;
@@ -993,40 +998,45 @@ fn params(
     }
 }
 
-/// Parameter widths from the direct uses of each entry value: a value used only through `trunc`
-/// (or an `extract` of its low bits) is as wide as the widest such use.
-fn widths(func: &Function, abi: &AbiDesc, marks: &Relevance) -> [Width; 16] {
-    let mut out = [Width::default(); 16];
-    let ints = abi.int_args.len();
-    for block in func.blocks() {
-        for inst in func.block_insts(block) {
-            let op = func.op(inst);
-            // Only uses that count: by an instruction that is itself relevant, or has an effect.
-            if op.is_pure() && !marks.marked(inst, SEMANTIC | RESULT | LIKELY) {
-                continue;
-            }
-            for (i, &arg) in func.args(inst).iter().enumerate() {
-                let data = func.inst(arg);
-                if data.op != Op::EntryReg {
-                    continue;
-                }
-                let Some(k) = ParamShape::slot_of(abi, data.reg()).filter(|&k| k < 16) else { continue };
-                let full = func.ty(arg).bits();
-                let bits = match op {
-                    Op::Trunc => func.ty(inst).bits(),
-                    Op::Extract if data_aux_zero(func, inst) && i == 0 => func.ty(inst).bits(),
-                    _ => full,
-                };
-                let bits = if k < ints { bits.max(8) } else { bits };
-                out[k].max = out[k].max.max(bits as u16);
-            }
+/// Records the demanded bits of each argument register's entry value in the marking just
+/// finished (`first`: start afresh).
+fn record_entry_bits(func: &Function, abi: &AbiDesc, marks: &Relevance, out: &mut [u128; 16], first: bool) {
+    if first {
+        *out = [0; 16];
+    }
+    for inst in func.block_insts(func.entry()) {
+        let data = func.inst(inst);
+        if data.op != Op::EntryReg {
+            continue;
+        }
+        if let Some(k) = ParamShape::slot_of(abi, data.reg()).filter(|&k| k < 16) {
+            let bits = func.ty(inst).bits();
+            let own = if bits >= 128 { u128::MAX } else { (1u128 << bits) - 1 };
+            out[k] |= marks.mask(inst) & own;
         }
     }
-    out
 }
 
-fn data_aux_zero(func: &Function, inst: Inst) -> bool {
-    func.inst(inst).aux() == 0
+/// Parameter widths from the bits of each entry value that matter: the highest one, rounded up
+/// to 8, 16, 32 or 64 (a vector register: 32 is a `float`, 64 a `double`, more a vector).
+fn widths(_func: &Function, abi: &AbiDesc, bits: &[u128; 16]) -> [Width; 16] {
+    let mut out = [Width::default(); 16];
+    let ints = abi.int_args.len();
+    for k in 0..16 {
+        let top = 128 - bits[k].leading_zeros();
+        if top == 0 {
+            continue;
+        }
+        let rounded = match top {
+            0..=8 if k < ints => 8,
+            0..=16 if k < ints => 16,
+            0..=32 => 32,
+            33..=64 => 64,
+            _ => 128,
+        };
+        out[k].max = rounded;
+    }
+    out
 }
 
 /// Whether the entry vector registers are used only by stores that execute when `al` (the low
