@@ -161,7 +161,12 @@ One IR, used in two forms. The same data structure serves both; a flag says whic
   class, result registers, callee-saved set, stack pointer, shadow space and red zone, registers
   clobbered by an unknown call. `fd-x86` provides the SysV and Win64 instances.
 
-The normative description is `docs/IR.md`, written with the crate.
+The normative description is `docs/IR.md` (and `docs/CORE.md` for `FuncGraph`); where this overview
+and those pages differ, they win. Notable refinements made there: site-carrying instructions keep
+their snapshot register list in a *site* that the lifter fills (so the SSA builder needs no ABI),
+projections (`CallDef`, `EffectDef`, `Result`) directly follow their instruction, vector operations
+are a lane-width field on the scalar ops, and `FuncGraph` has `Fallthrough` and `CondTailCall` block
+ends.
 
 ### fd-image
 
@@ -266,6 +271,8 @@ reported by the CLI; a function whose code visibly violates one (e.g. writes MXC
 - **P5 Static code.** Code is not self-modifying; bytes in read-only mappings do not change.
 - **P6 Stack discipline.** Memory accesses through pointers not derived from the stack pointer do not
   touch the function's non-escaped stack slots.
+- **P7 Dead reads.** A memory read whose value is never used may be dropped: the output does not
+  preserve the faults of unused loads.
 
 ## Validity checks
 
