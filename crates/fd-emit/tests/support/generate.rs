@@ -22,8 +22,10 @@ pub struct GenOptions {
     pub effects: bool,
     /// Divisions that may trap and `trapif`.
     pub traps: bool,
-    /// 128-bit values, lane-wise operations and floats.
+    /// 128-bit values.
     pub wide: bool,
+    /// Lane-wise operations, shuffles and floats.
+    pub vector: bool,
     /// Widths C has no type for (9, 17, 33 bits).
     pub odd: bool,
     /// Deepest generated expression.
@@ -31,9 +33,18 @@ pub struct GenOptions {
 }
 
 impl GenOptions {
-    pub const FULL: GenOptions = GenOptions { effects: true, traps: true, wide: true, odd: true, depth: 3 };
+    pub const FULL: GenOptions =
+        GenOptions { effects: true, traps: true, wide: true, vector: true, odd: true, depth: 3 };
     /// Integer computation only: no memory, no calls, nothing that traps.
-    pub const PURE: GenOptions = GenOptions { effects: false, traps: false, wide: false, odd: false, depth: 4 };
+    pub const PURE: GenOptions =
+        GenOptions { effects: false, traps: false, wide: false, vector: false, odd: false, depth: 4 };
+    /// Scalar integers of every width, 128 bits and odd widths included, without effects:
+    /// what the compiled-C test runs.
+    pub const PURE_INT: GenOptions =
+        GenOptions { effects: false, traps: false, wide: true, vector: false, odd: true, depth: 4 };
+    /// Scalar integers with memory, calls and traps: what the C syntax check compiles.
+    pub const INT: GenOptions =
+        GenOptions { effects: true, traps: true, wide: true, vector: false, odd: true, depth: 3 };
 }
 
 struct Gen<'f> {
@@ -457,7 +468,7 @@ impl Gen<'_> {
                 self.b.load(ty, addr)
             }
             34 if self.opts.effects => self.b.undef(ty, UndefReason::Value),
-            35 if self.opts.wide && matches!(bits, 32 | 64) => self.float_value(ty, depth),
+            35 if self.opts.vector && matches!(bits, 32 | 64) => self.float_value(ty, depth),
             _ => {
                 let (a, c) = (self.value(ty, depth), self.value(ty, depth));
                 self.b.binary(Op::Add, a, c)
@@ -490,7 +501,9 @@ impl Gen<'_> {
 
     fn wide_value(&mut self, depth: u32) -> Inst {
         let ty = Ty::I128;
-        match self.rng.below(9) {
+        // The last three choices are lane-wise.
+        let choices = if self.opts.vector { 9 } else { 6 };
+        match self.rng.below(choices) {
             0 => {
                 let (high, low) = (self.value(Ty::I64, depth), self.value(Ty::I64, depth));
                 self.b.concat(high, low)
@@ -511,18 +524,18 @@ impl Gen<'_> {
                 self.b.binary(op, a, count)
             }
             5 => {
+                let (a, part) = (self.value(ty, depth), self.value(Ty::I32, depth));
+                self.b.insert(a, part, 32 * self.rng.below(4) as u32)
+            }
+            6 => {
                 let (a, c) = (self.value(ty, depth), self.value(ty, depth));
                 let lane = [Lane::X8, Lane::X32, Lane::X64][self.rng.below(3)];
                 let op = [Op::Add, Op::Sub, Op::UMin, Op::Xor][self.rng.below(4)];
                 self.b.vbinary(op, lane, a, c)
             }
-            6 => {
+            7 => {
                 let (a, c) = (self.value(ty, depth), self.value(ty, depth));
                 self.b.shuffle(Lane::X32, a, c, &[0, 5, 0xff, 2])
-            }
-            7 => {
-                let (a, part) = (self.value(ty, depth), self.value(Ty::I32, depth));
-                self.b.insert(a, part, 32 * self.rng.below(4) as u32)
             }
             _ => {
                 let (a, c) = (self.value(ty, depth), self.value(ty, depth));

@@ -208,7 +208,7 @@ impl Printer<'_> {
                 Conv::Mask
             }
             (Want::Z, Repr::S | Repr::D) | (Want::Arg, Repr::D) => Conv::Cast(unsigned_cast()),
-            (Want::Z, Repr::P) | (Want::Low, Repr::P) => Conv::Cast("uint64_t"),
+            (Want::Z | Want::Low | Want::Int, Repr::P) => Conv::Cast("uint64_t"),
             (Want::S, Repr::Z | Repr::D) if !standard => Conv::Sext,
             (Want::S, Repr::Z | Repr::D) => Conv::Cast(signed_type(bits)),
             (Want::S, Repr::P) => Conv::Cast("int64_t"),
@@ -264,6 +264,14 @@ impl Printer<'_> {
         }
     }
 
+    /// After a unary `-` written just before `at`: an operand that starts with `-` too must not
+    /// make `--`.
+    fn separate_minus(&mut self, at: usize) {
+        if self.out[at..].starts_with('-') {
+            self.out.insert(at, ' ');
+        }
+    }
+
     /// A 1-bit expression as a C condition.
     pub(crate) fn condition(&mut self, id: ExprId, ctx: Ctx) {
         self.expr(id, Want::Z, ctx);
@@ -292,6 +300,8 @@ impl Printer<'_> {
         }
         match want {
             Want::F => self.float_literal(imm, bits),
+            // Above 64 bits the immediate is the low limb of a non-negative value.
+            Want::S if bits > 64 => text::unsigned(self.out, imm, self.bitwise),
             Want::S => {
                 let value = sext64(imm, bits);
                 let parens = value < 0 && ctx.prec >= P_UNARY;
@@ -631,7 +641,9 @@ impl Printer<'_> {
                 let parens = ctx.prec > P_UNARY;
                 self.open(parens);
                 self.out.push(if op == Op::Not { '~' } else { '-' });
+                let at = self.out.len();
                 self.typed(a, want, Ctx::UNARY);
+                self.separate_minus(at);
                 self.close(parens);
             }
             Op::ICmp => self.icmp(IntCC::from_raw(kind).unwrap_or(IntCC::Eq), a, b, ctx),
@@ -774,10 +786,20 @@ impl Printer<'_> {
             Op::Parity => self.helper("parity", 8, &[a]),
             Op::TruncSatU => self.helper("truncsat_u", bits, &[a]),
             Op::TruncSatS | Op::TruncSatSU => {
+                // The operand is read as a signed number.
                 self.out.push_str(if op == Op::TruncSatS { "truncsat_s" } else { "truncsat_su" });
-                text::dec(self.out, u64::from(bits));
+                let standard = is_standard(bits);
+                if standard {
+                    text::dec(self.out, u64::from(bits));
+                } else {
+                    self.out.push_str("_w");
+                }
                 self.out.push('(');
                 self.expr(a, Want::S, Ctx::NONE);
+                if !standard {
+                    self.out.push_str(", ");
+                    text::dec(self.out, u64::from(bits));
+                }
                 self.out.push(')');
             }
             Op::AddCarry | Op::AddOverflow | Op::SubBorrow | Op::SubOverflow => {
@@ -882,7 +904,9 @@ impl Printer<'_> {
                 let parens = ctx.prec > P_UNARY;
                 self.open(parens);
                 self.out.push('-');
+                let at = self.out.len();
                 self.expr(a, Want::F, Ctx::UNARY);
+                self.separate_minus(at);
                 self.close(parens);
             }
             Op::FAbs => call(self, "fabs", suffix(bits), &[a]),

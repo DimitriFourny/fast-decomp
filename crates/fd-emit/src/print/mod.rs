@@ -925,7 +925,7 @@ impl Printer<'_> {
                             self.out.push_str(", ");
                         }
                         write_reg_comment(self.out, "", isa.reg_name(arg.reg));
-                        self.expr(arg.value, Want::Arg, Ctx::NONE);
+                        self.expr(arg.value, Want::Int, Ctx::NONE);
                     }
                     self.out.push_str(");");
                 }
@@ -934,6 +934,10 @@ impl Printer<'_> {
                 if self.returns == Returns::Nothing {
                     self.call(effect);
                     self.out.push_str("; return;");
+                } else if self.returns == Returns::Several {
+                    self.out.push_str("return __tailcall(");
+                    self.call(effect);
+                    self.out.push_str(");");
                 } else {
                     self.out.push_str("return ");
                     self.call(effect);
