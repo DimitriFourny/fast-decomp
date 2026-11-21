@@ -109,6 +109,7 @@ fn mask(bits: u32) -> u64 {
     if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 }
 }
 
+/// `value` (a constant of `bits` <= 64 bits) read as signed.
 fn sext64(value: u64, bits: u32) -> i64 {
     if bits == 0 || bits >= 64 {
         return value as i64;
@@ -244,6 +245,20 @@ impl Printer<'_> {
                     bits,
                     true,
                 );
+                self.close(parens);
+            }
+            // A bit read as signed is 0 or -1.
+            Conv::Sext if bits == 1 => {
+                let parens = ctx.prec > P_UNARY;
+                self.open(parens);
+                self.out.push_str("-(int32_t)");
+                if repr == Repr::D {
+                    self.out.push('(');
+                    self.natural(id, Ctx::of(P_BAND, false));
+                    self.out.push_str(" & 1)");
+                } else {
+                    self.natural(id, Ctx::UNARY);
+                }
                 self.close(parens);
             }
             Conv::Sext => {
@@ -610,7 +625,9 @@ impl Printer<'_> {
                 let mut symbol = if op == Op::Add { " + " } else { " - " };
                 if let Expr::Const(imm) = ast.expr(b) {
                     let value = sext64(imm, bits);
-                    if (-0x10000..0).contains(&value) && bits >= 8 && self.repr(a) != Repr::Lit {
+                    // Above 64 bits an immediate is never negative.
+                    if (-0x10000..0).contains(&value) && (8..=64).contains(&bits) && self.repr(a) != Repr::Lit
+                    {
                         symbol = if op == Op::Add { " - " } else { " + " };
                         let parens = needs_parens(ctx, P_ADD, Op::Nop);
                         self.open(parens);

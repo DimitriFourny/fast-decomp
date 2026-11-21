@@ -152,7 +152,7 @@ fn run_compiled(name: &str, funcs: &[Function]) {
 
 /// `return [r0 = zext(op(a, b))]` for every scalar integer op and width, the operands being
 /// truncated inputs or constants.
-fn single_op_functions() -> Vec<Function> {
+fn single_op_functions(derived: bool) -> Vec<Function> {
     use Op::*;
     let binary = [
         Add, Sub, Mul, MulHiU, MulHiS, UDiv, URem, SDiv, SRem, And, Or, Xor, Shl, LShr, AShr, Rol, Ror, UMin,
@@ -214,6 +214,18 @@ fn single_op_functions() -> Vec<Function> {
             b.zext(Ty::bits_of(bits), v)
         }
     };
+    // The first operand: a plain input, or (`derived`) the sum of two inputs, whose natural
+    // form in C holds more than `bits` bits when `bits` is narrow.
+    let first = |b: &mut Builder<'_>, wide: fd_ir::Inst, bits: u32| {
+        let a = truncate(b, wide, bits);
+        if !derived {
+            return a;
+        }
+        let k = b.const_value(&fd_ir::Value::new(Ty::bits_of(bits), 0x5a5a_5a5a_5a5a_5a5a & mask(bits)));
+        let c = b.const_value(&fd_ir::Value::new(Ty::bits_of(bits), 0xffff_ffff_ffff_fff3 & mask(bits)));
+        let shifted = b.emit(fd_ir::InstData::binary(Op::Mul, fd_ir::Sub::NONE, Ty::bits_of(bits), a, k, 0));
+        b.emit(fd_ir::InstData::binary(Op::Add, fd_ir::Sub::NONE, Ty::bits_of(bits), shifted, c, 0))
+    };
     for &bits in &widths {
         for &op in &binary {
             if matches!(op, UDiv | URem | SDiv | SRem | MulHiU | MulHiS) && bits > 64 && bits != 128 {
@@ -225,7 +237,7 @@ fn single_op_functions() -> Vec<Function> {
                 let constant = rng.next();
                 let shift = rng.next() % (2 * u64::from(bits)).max(2);
                 let built = make(&mut |b, wide, other, _| {
-                    let a = truncate(b, wide, bits);
+                    let a = first(b, wide, bits);
                     let c = match (form, op) {
                         (0, _) => truncate(b, other, bits),
                         (_, Shl | LShr | AShr | Rol | Ror) => {
@@ -265,7 +277,7 @@ fn single_op_functions() -> Vec<Function> {
                 continue;
             }
             funcs.extend(make(&mut |b, wide, _, _| {
-                let a = truncate(b, wide, bits);
+                let a = first(b, wide, bits);
                 Some(b.emit(fd_ir::InstData::unary(op, fd_ir::Sub::NONE, Ty::bits_of(bits), a, 0)))
             }));
         }
@@ -273,7 +285,7 @@ fn single_op_functions() -> Vec<Function> {
             for form in 0..2 {
                 let constant = rng.next() & mask(bits);
                 funcs.extend(make(&mut |b, wide, other, _| {
-                    let a = truncate(b, wide, bits);
+                    let a = first(b, wide, bits);
                     let c = if form == 0 {
                         truncate(b, other, bits)
                     } else {
@@ -285,7 +297,7 @@ fn single_op_functions() -> Vec<Function> {
         }
         // Width changes from this width to every other.
         for &to in &widths {
-            if to == bits || bits == 1 {
+            if to == bits {
                 continue;
             }
             for op in [ZExt, SExt, Trunc, TruncSatU, TruncSatS, TruncSatSU] {
@@ -294,26 +306,26 @@ fn single_op_functions() -> Vec<Function> {
                     continue;
                 }
                 funcs.extend(make(&mut |b, wide, _, _| {
-                    let a = truncate(b, wide, bits);
+                    let a = first(b, wide, bits);
                     Some(b.emit(fd_ir::InstData::unary(op, fd_ir::Sub::NONE, Ty::bits_of(to), a, 0)))
                 }));
             }
             if to < bits {
                 let lo = (rng.next() % u64::from(bits - to + 1)) as u32;
                 funcs.extend(make(&mut |b, wide, _, _| {
-                    let a = truncate(b, wide, bits);
+                    let a = first(b, wide, bits);
                     Some(b.extract(Ty::bits_of(to), a, lo))
                 }));
                 let lo = (rng.next() % u64::from(bits - to + 1)) as u32;
                 funcs.extend(make(&mut |b, wide, other, _| {
-                    let a = truncate(b, wide, bits);
+                    let a = first(b, wide, bits);
                     let part = truncate(b, other, to);
                     Some(b.insert(a, part, lo))
                 }));
             }
             if to + bits <= 128 {
                 funcs.extend(make(&mut |b, wide, other, _| {
-                    let a = truncate(b, wide, bits);
+                    let a = first(b, wide, bits);
                     let c = truncate(b, other, to);
                     Some(b.concat(a, c))
                 }));
@@ -323,7 +335,7 @@ fn single_op_functions() -> Vec<Function> {
             for op in [AddCarry, AddOverflow, SubBorrow, SubOverflow] {
                 for carry_form in 0..2 {
                     funcs.extend(make(&mut |b, wide, other, extra| {
-                        let a = truncate(b, wide, bits);
+                        let a = first(b, wide, bits);
                         let c = truncate(b, other, bits);
                         let carry =
                             if carry_form == 0 { b.iconst(Ty::I1, 0) } else { b.trunc(Ty::I1, extra) };
@@ -332,12 +344,12 @@ fn single_op_functions() -> Vec<Function> {
                 }
             }
             funcs.extend(make(&mut |b, wide, _, _| {
-                let a = truncate(b, wide, bits);
+                let a = first(b, wide, bits);
                 Some(b.parity(a))
             }));
         }
         funcs.extend(make(&mut |b, wide, other, extra| {
-            let a = truncate(b, wide, bits);
+            let a = first(b, wide, bits);
             let c = truncate(b, other, bits);
             let cond = b.trunc(Ty::I1, extra);
             Some(b.select(cond, a, c))
@@ -352,9 +364,15 @@ fn mask(bits: u32) -> u64 {
 
 #[test]
 fn every_scalar_integer_op_computes_what_the_ir_computes() {
-    let funcs = single_op_functions();
-    assert!(funcs.len() > 500, "{}", funcs.len());
+    let funcs = single_op_functions(false);
+    assert!(funcs.len() > 1000, "{}", funcs.len());
     run_compiled("single_ops", &funcs);
+}
+
+/// The same with a first operand computed at its width (a narrow sum holds more bits in C).
+#[test]
+fn every_scalar_integer_op_on_computed_operands() {
+    run_compiled("single_ops_derived", &single_op_functions(true));
 }
 
 fn random_functions(count: u64, opts: &GenOptions, base: u64) -> Vec<Function> {
