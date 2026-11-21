@@ -1,5 +1,5 @@
 /* Small Mach-O arm64 fixture: libSystem imports through stubs and the GOT, a weak import,
-   a rebased function-pointer table, a constructor, exported and local symbols. */
+   a rebased function-pointer table, a constructor and a destructor, exported and local symbols. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,7 +14,8 @@ __attribute__((noinline)) static int negate(int x) { return -x; }
 __attribute__((noinline)) int exported_sum(int a, int b) { return a + b + local_values[a & 3]; }
 static int (*const table[])(int) = {square, negate};
 
-__attribute__((constructor)) static void at_startup(void) { exported_counter += 1; }
+__attribute__((constructor)) void at_startup(void) { exported_counter += 1; }
+__attribute__((destructor)) void at_shutdown(void) { exported_counter -= 1; }
 
 int main(int argc, char **argv) {
   char buf[16];

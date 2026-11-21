@@ -173,14 +173,16 @@ pub(crate) fn load(data: &[u8]) -> Result<Builder<'_>, LoadError> {
     let slice = select_slice(data)?;
     let malformed = |what, at| LoadError::Malformed { what, at };
     let unsupported = |found: String| LoadError::Unsupported { found };
-    let header =
-        read::slice(slice.bytes, 0, 32).ok_or(malformed("Mach-O header truncated", slice.file_off))?;
-    match le32(header, 0) {
-        MH_MAGIC_64 => {}
-        MH_MAGIC_32 => return Err(unsupported(format!("32-bit Mach-O ({})", cpu_name(le32(header, 4))))),
-        MH_CIGAM_64 | MH_CIGAM_32 => return Err(unsupported("big-endian Mach-O".to_string())),
+    // The magic and CPU type decide what the file is before its size is questioned.
+    let cpu = read::u32(slice.bytes, 4).unwrap_or(0);
+    match read::u32(slice.bytes, 0) {
+        Some(MH_MAGIC_64) => {}
+        Some(MH_MAGIC_32) => return Err(unsupported(format!("32-bit Mach-O ({})", cpu_name(cpu)))),
+        Some(MH_CIGAM_64 | MH_CIGAM_32) => return Err(unsupported("big-endian Mach-O".to_string())),
         _ => return Err(malformed("fat slice is not a Mach-O", slice.file_off)),
     }
+    let header =
+        read::slice(slice.bytes, 0, 32).ok_or(malformed("Mach-O header truncated", slice.file_off))?;
     let (cpu, filetype, ncmds, sizeofcmds) =
         (le32(header, 4), le32(header, 12), le32(header, 16), le32(header, 20));
     if cpu != CPU_TYPE_ARM64 {
@@ -225,14 +227,19 @@ pub(crate) fn load(data: &[u8]) -> Result<Builder<'_>, LoadError> {
     b.sort_pointer_slots();
     b.index_import_slots();
 
+    // The sections of instructions, sorted: what tells a function symbol from a data symbol.
+    let mut code: Vec<(u64, u64)> =
+        cmds.sections.iter().filter(|s| s.code).map(|s| (s.addr, s.addr.saturating_add(s.size))).collect();
+    code.sort_unstable();
+
     let symbols = cmds.symtab.map(|(syms, strs)| SymbolTable::new(slice, syms, strs));
     if let Some(symbols) = &symbols {
-        load_symbols(&mut b, symbols, &cmds, cmds.export_trie.size == 0);
+        load_symbols(&mut b, symbols, &code, cmds.export_trie.size == 0);
         let by_symbol = imports_from_indirect_symbols(&mut b, slice, symbols, &cmds, &libraries);
         load_stubs(&mut b, slice, &cmds, symbols, &by_symbol);
     }
     if let Some(trie) = cmds.export_trie.bytes(slice)
-        && let Err((what, at)) = load_export_trie(&mut b, trie)
+        && let Err((what, at)) = load_export_trie(&mut b, trie, &code)
     {
         b.warn(Table::Exports, what, slice.file_off + cmds.export_trie.off as u64 + at);
     }
@@ -355,16 +362,21 @@ fn load_commands(
                 let mapped = initprot != 0 && vmsize != 0;
                 cmds.segments.push(Segment { vmaddr, vmsize, mapped });
                 if mapped {
-                    // File bytes past the slice belong to another architecture.
+                    // In a fat file the bytes after the slice belong to another architecture:
+                    // a segment reaching past its slice is cut there. A slice that ends with
+                    // the file needs no cut; its missing bytes read as truncated.
+                    let mut file_size = filesize.min(vmsize);
                     let in_slice = (slice.bytes.len() as u64).saturating_sub(fileoff);
-                    if filesize.min(vmsize) > in_slice {
+                    let slice_end = slice.file_off + slice.bytes.len() as u64;
+                    if file_size > in_slice && slice_end < b.data.len() as u64 {
                         b.warn(Table::Mappings, "segment extends past its slice", slice.file_off + off);
+                        file_size = in_slice;
                     }
                     raw.push(Mapping {
                         va: vmaddr,
                         mem_size: vmsize,
                         file_off: slice.file_off.saturating_add(fileoff),
-                        file_size: filesize.min(vmsize).min(in_slice),
+                        file_size,
                         perm,
                     });
                     if fileoff == 0 && filesize != 0 && header_segment.is_none() {
@@ -478,7 +490,6 @@ struct SymbolTable<'d> {
 struct Nlist {
     strx: u32,
     kind: u8,
-    sect: u8,
     desc: u16,
     value: u64,
 }
@@ -502,7 +513,7 @@ impl<'d> SymbolTable<'d> {
 
 impl Nlist {
     fn parse(rec: &[u8]) -> Nlist {
-        Nlist { strx: le32(rec, 0), kind: rec[4], sect: rec[5], desc: le16(rec, 6), value: le64(rec, 8) }
+        Nlist { strx: le32(rec, 0), kind: rec[4], desc: le16(rec, 6), value: le64(rec, 8) }
     }
 
     fn is_undefined(&self) -> bool {
@@ -518,7 +529,7 @@ impl Nlist {
     }
 }
 
-fn load_symbols(b: &mut Builder<'_>, table: &SymbolTable<'_>, cmds: &Commands, export: bool) {
+fn load_symbols(b: &mut Builder<'_>, table: &SymbolTable<'_>, code: &[(u64, u64)], export: bool) {
     b.t.symbols.reserve(table.symbols.len() / 16);
     let mut bad_names = 0u32;
     for rec in table.symbols.chunks_exact(16) {
@@ -534,10 +545,10 @@ fn load_symbols(b: &mut Builder<'_>, table: &SymbolTable<'_>, cmds: &Commands, e
         if name.is_empty() {
             continue;
         }
-        // Mach-O symbols are untyped: a symbol is a function when its section holds instructions.
-        let in_code =
-            (sym.sect as usize).checked_sub(1).and_then(|i| cmds.sections.get(i)).is_some_and(|s| s.code);
-        let kind = if in_code { SymbolKind::Function } else { SymbolKind::Object };
+        // Mach-O symbols are untyped: a symbol is a function when it lies in a section of
+        // instructions. The address decides, not the section number: the linker gives
+        // `__mh_execute_header` the number of `__text` although it names the header.
+        let kind = if in_code(code, sym.value) { SymbolKind::Function } else { SymbolKind::Object };
         let external = sym.kind & N_EXT != 0 && sym.kind & N_PEXT == 0;
         let binding = match (external, sym.desc & N_WEAK_DEF != 0) {
             (false, _) => Binding::Local,
@@ -681,12 +692,7 @@ fn load_stubs(
 
 /// Walks the export trie. Export names are spread over the edges of the trie, so they are the one
 /// kind of name that has to be assembled (into the arena) instead of referenced.
-fn load_export_trie(b: &mut Builder<'_>, trie: &[u8]) -> Parsed {
-    let mut code: Vec<(u64, u64)> = (b.t.sections.iter())
-        .filter(|s| s.kind == SectionKind::Code)
-        .map(|s| (s.va, s.va.saturating_add(s.size)))
-        .collect();
-    code.sort_unstable();
+fn load_export_trie(b: &mut Builder<'_>, trie: &[u8], code: &[(u64, u64)]) -> Parsed {
     // A node is expanded once: a real trie is a tree, and this bounds a crafted graph.
     let mut visited = vec![false; trie.len()];
     let mut prefix: Vec<u8> = Vec::new();
@@ -711,7 +717,7 @@ fn load_export_trie(b: &mut Builder<'_>, trie: &[u8]) -> Parsed {
                 return Err(("export names exceed the size the trie can encode", node as u64));
             }
             let name = b.arena_name(&String::from_utf8_lossy(&prefix));
-            export_terminal(b, &mut c, name, &code).ok_or(("export trie entry truncated", node as u64))?;
+            export_terminal(b, &mut c, name, code).ok_or(("export trie entry truncated", node as u64))?;
         }
         let mut c = Cursor::at(trie, children_at);
         let count = c.u8().ok_or(("export trie truncated", node as u64))?;
@@ -783,7 +789,7 @@ fn load_entries(b: &mut Builder<'_>, cmds: &Commands) {
             S_INIT_FUNC_OFFSETS => (EntryKind::InitArray, 4),
             _ => continue,
         };
-        for i in 0..sect.size / width {
+        for i in 0..(sect.size / width).min(b.max_pointers()) {
             let at = sect.addr.wrapping_add(i * width);
             let target = if width == 8 {
                 b.va_pointer(at)

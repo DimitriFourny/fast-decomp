@@ -313,9 +313,14 @@ impl<'d> Builder<'d> {
     // ---- rows --------------------------------------------------------------------------------
 
     pub(crate) fn entry(&mut self, va: u64, kind: EntryKind) {
-        if !self.t.entries.contains(&EntryPoint { va, kind }) {
-            self.t.entries.push(EntryPoint { va, kind });
-        }
+        self.t.entries.push(EntryPoint { va, kind });
+    }
+
+    /// Most elements an array of pointers stored in the file can have. Loops over arrays whose
+    /// length comes from a header use it: the array may lie in zero-fill, where every read
+    /// succeeds and the claimed length is the only bound.
+    pub(crate) fn max_pointers(&self) -> u64 {
+        self.data.len() as u64 / 8 + 1
     }
 
     pub(crate) fn hint(&mut self, start: u64, end: u64, source: HintSource, flags: HintFlags) {
@@ -370,6 +375,14 @@ impl<'d> Builder<'d> {
         self.sort_pointer_slots();
         self.index_import_slots();
         let t = &mut self.t;
+
+        // Entry points keep their order; an address listed twice for the same reason counts once.
+        let mut order: Vec<u32> = (0..t.entries.len() as u32).collect();
+        let key = |&i: &u32| t.entries.get(i as usize).map(|e| (e.va, e.kind));
+        order.sort_by_key(key);
+        order.dedup_by_key(|i| key(i));
+        order.sort_unstable();
+        t.entries = order.iter().filter_map(|&i| t.entries.get(i as usize).copied()).collect();
 
         t.import_stubs.sort_unstable();
         t.import_stubs.dedup_by_key(|&mut (stub, _)| stub);

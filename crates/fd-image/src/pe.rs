@@ -5,6 +5,8 @@
 //! directories) costs a warning and that table, nothing else. All directory contents are read
 //! through the address map, the way the Windows loader finds them.
 
+use std::cell::Cell;
+
 use crate::build::{
     Builder, ExportRow, IMPORT_DELAY, ImportRow, NO_ADDR, NO_INDEX, Name, SectionRow, SymbolRow,
 };
@@ -58,6 +60,10 @@ struct Dir {
 struct Pe {
     base: u64,
     dirs: [Dir; DIR_COUNT],
+    /// Import thunks that may still be read. Thunk tables of a well-formed file are disjoint,
+    /// so all of them together are smaller than the file; descriptors crafted to share one
+    /// long table would otherwise cost descriptors x thunks.
+    thunk_budget: Cell<u64>,
     /// `(VirtualAddress, executable)` per section, for COFF symbols.
     sections: Vec<(u32, bool)>,
 }
@@ -107,7 +113,8 @@ pub(crate) fn load(data: &[u8]) -> Result<Builder<'_>, LoadError> {
 
     let mut b = Builder::new(data, Format::Pe, Arch::X86_64, Abi::Win64);
     b.t.image_base = base;
-    let mut pe = Pe { base, dirs: [Dir::default(); DIR_COUNT], sections: Vec::new() };
+    let thunk_budget = Cell::new(data.len() as u64 / 8 + 16);
+    let mut pe = Pe { base, dirs: [Dir::default(); DIR_COUNT], thunk_budget, sections: Vec::new() };
     let (dir_entries, _) = read::records(data, opt_off + 112, (dir_count as u64).min(DIR_COUNT as u64), 8);
     for (dir, entry) in pe.dirs.iter_mut().zip(dir_entries) {
         *dir = Dir { rva: le32(entry, 0), size: le32(entry, 4) };
@@ -117,10 +124,17 @@ pub(crate) fn load(data: &[u8]) -> Result<Builder<'_>, LoadError> {
     load_sections(&mut b, &mut pe, section_table, section_count, section_align, headers_size);
 
     if entry_rva != 0 {
-        if b.t.map.is_executable(pe.va(entry_rva)) {
-            b.entry(pe.va(entry_rva), EntryKind::Main);
-        } else {
-            b.warn(Table::Entries, "entry point is not in executable memory", pe.va(entry_rva));
+        // The loader jumps there whatever the section flags say (packers rely on it), so a
+        // mapped entry point is kept and only flagged.
+        let entry = pe.va(entry_rva);
+        match b.t.map.find(entry).map(|m| m.perm.executable()) {
+            Some(executable) => {
+                b.entry(entry, EntryKind::Main);
+                if !executable {
+                    b.warn(Table::Entries, "entry point is not in executable memory", entry);
+                }
+            }
+            None => b.warn(Table::Entries, "entry point is not mapped", entry),
         }
     }
 
@@ -319,11 +333,11 @@ fn load_relocations(b: &mut Builder<'_>, pe: &Pe) -> Parsed {
 /// Reads one thunk array (import lookup table) and pushes an import per entry; the slots are the
 /// entries of the address table at `iat`.
 fn load_thunks(b: &mut Builder<'_>, pe: &Pe, library: Name, lookup: u64, iat: u64, flags: u8) -> Parsed {
-    let budget = b.data.len() / 8 + 1;
     let mut index = 0u64;
     loop {
-        if b.t.imports.len() > budget {
-            return Err(("more imports than the file can hold", lookup));
+        match pe.thunk_budget.get().checked_sub(1) {
+            Some(left) => pe.thunk_budget.set(left),
+            None => return Err(("more import thunks than the file can hold", lookup)),
         }
         let thunk_va = lookup.wrapping_add(index * 8);
         let thunk = b.va_u64(thunk_va).ok_or(("import lookup table leaves the image", thunk_va))?;

@@ -927,7 +927,7 @@ fn load_entries(b: &mut Builder<'_>, entry: u64, d: &Dynamic, sections: &Section
     ];
     for (array, kind) in arrays {
         let mut va = array.va;
-        for _ in 0..array.size / 8 {
+        for _ in 0..(array.size / 8).min(b.max_pointers()) {
             // Unreadable means the array left the image: no later element is readable either.
             let Some(target) = b.va_pointer(va) else {
                 b.warn(Table::Entries, "initialiser array outside the image", va);
