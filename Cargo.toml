@@ -23,6 +23,7 @@ fd-pipeline = { path = "crates/fd-pipeline" }
 fd-testkit = { path = "crates/fd-testkit" }
 iced-x86 = { version = "=1.22.0", default-features = false, features = ["std"] }
 libc = "=0.2.191"
+memmap2 = "=0.9.12"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

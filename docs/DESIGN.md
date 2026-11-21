@@ -77,12 +77,12 @@ crates/
 ```
 
 Dependency direction (no cycles): `fd-core` ← `fd-ir` ← {`fd-x86`, `fd-opt`, `fd-analysis`,
-`fd-structure`, `fd-emit`}; `fd-core` ← `fd-image` ← `fd-discover`; `fd-pipeline` depends on all of
-them; `fd-cli` only on `fd-pipeline`. `fd-x86` does not depend on `fd-discover` (it consumes
+`fd-structure`, `fd-emit`}; `fd-image` (standalone, plain `u64` addresses) and `fd-core` ← `fd-discover`;
+`fd-pipeline` depends on all of them; `fd-cli` only on `fd-pipeline`. `fd-x86` does not depend on `fd-discover` (it consumes
 `fd_core::FuncGraph` and code bytes). A later `fd-arm64` mirrors `fd-x86`.
 
 External crates (pinned in the root `Cargo.toml`): `iced-x86` (decoder, instruction info, formatter),
-`object` (low-level container structs only), `memmap2`, `rayon`, `rustc-hash`, `smallvec`. A new
+`memmap2`, `rayon`, `rustc-hash`, `smallvec`, and `libc` (only for `fd-testkit`'s native executor). A new
 dependency must be pure Rust, permissively licensed, and justified in the commit that adds it.
 
 ## Data flow
@@ -167,8 +167,8 @@ The normative description is `docs/IR.md`, written with the crate.
 
 Parses PE (x86-64), ELF (x86-64) and Mach-O (arm64, including fat files) into one `Image`:
 memory-mapped bytes, mappings (VA range → file range, permissions, zero-fill tail), sections, symbols,
-imports (with the address of their slot *and* of their callable stub: PLT entry, IAT thunk, Mach-O
-stub), exports, relocations that matter (relative relocs for pointer tables, GOT), function-start and
+imports (with the address of their slot *and* of their callable stub when the format defines one: ELF
+PLT entry, Mach-O stub; PE `jmp [rip+IAT]` thunks are found by discovery through `import_by_slot`), exports, relocations that matter (relative relocs for pointer tables, GOT), function-start and
 function-range hints (PE `.pdata` + unwind info, ELF `.eh_frame` FDEs and symbols, Mach-O
 `LC_FUNCTION_STARTS`), entry points, debug-file pointers (PDB path/GUID, build id), TLS. Address
 translation distinguishes mapped bytes, zero-fill and unmapped. Malformed input never panics: loaders
@@ -272,6 +272,10 @@ reported by the CLI; a function whose code visibly violates one (e.g. writes MXC
 - **V1 Lifter vs CPU.** On an x86-64 host, `fd-testkit` executes single instructions natively on
   random states and compares registers, flags (minus architecturally undefined ones) and memory with
   the IR interpreter run on the lifted instruction. Every lifted mnemonic and operand form is covered.
+  Memory is compared as the set of bytes whose value changed; `rep` instructions are compared after
+  running to completion with a bounded count. Results the CPU leaves undefined are explicit `Undef`
+  in the IR and skipped by the comparison (measured on the host: `bsf`/`bsr` with a zero source leave
+  the whole 64-bit destination unchanged, even in the 32-bit form).
 - **V2 Verifier.** Every test runs the IR verifier after every pass; `--verify` does it in the CLI.
 - **V3 Pass equivalence.** For corpus functions, the interpreter runs the IR before and after each
   pass on random inputs with a shared memory model; observable traces must match.
@@ -315,6 +319,7 @@ Measured on SQLite, Lua and zlib builds during open-decomp's quality rounds:
 7. Division by constants, 128-bit division helpers and switch selectors (rebased cases) need dedicated
    expression rules.
 8. Conditional tail calls, `.cold` fragments and noreturn fallthrough need first-class CFG handling.
-9. Stripped ELF needs `.eh_frame`, PE needs `.pdata`, for function starts.
+9. Stripped ELF needs `.eh_frame`, PE needs `.pdata`, for function starts. Some real binaries have
+   neither (`bun`: 551 symbol hints for 56 MB of code), so discovery must also work from code alone.
 10. The orchestration (store, schemas, hashing, verifier, callee re-preparation) cost more than the
     decompiler proper. Keep the driver thin.
