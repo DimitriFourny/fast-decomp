@@ -82,8 +82,8 @@ pub(crate) enum ChainExit {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum RegFact {
     Unknown,
-    /// The upper 32 bits are zero.
-    Zext32,
+    /// Only the low `n` bits can be set (`n` < 64).
+    Zext(u8),
     Const(u64),
 }
 

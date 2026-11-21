@@ -7,8 +7,10 @@ use fd_image::SymbolKind;
 use rayon::prelude::*;
 
 use crate::code::NONE;
-use crate::data::{IMPORT_TAG, Kind, flag};
-use crate::driver::{Driver, Func};
+use crate::data::{Diag, IMPORT_TAG, Kind, flag};
+use std::time::Instant;
+
+use crate::driver::{Driver, Evidence, Func, Timings};
 use crate::isa::Isa;
 use crate::program::{CallEdge, FuncRec, Program, Source, Stats, fflag};
 
@@ -25,12 +27,27 @@ fn thunk_import(func: &Func) -> u32 {
 }
 
 impl<I: Isa> Driver<'_, I> {
-    pub fn finish(mut self) -> Program {
-        let (in_functions, padding, data_bytes, unexplained) = self.coverage();
+    pub fn finish(mut self) -> (Program, Timings) {
+        let start = Instant::now();
+        let [in_functions, padding, data_bytes, unreached, unreachable, unexplained] = self.coverage();
+        self.timings.add("coverage", start.elapsed().as_secs_f64());
+        let start = Instant::now();
+        let mut timings = std::mem::take(&mut self.timings);
         let ctx = &self.ctx;
         let image = ctx.image;
-        let mut order: Vec<u32> =
-            (0..self.funcs.len() as u32).filter(|&id| self.funcs[id as usize].alive).collect();
+        // An entry where nothing decodes is no function: it is reported and left out.
+        let mut order = Vec::new();
+        for (id, func) in self.funcs.iter().enumerate().filter(|(_, f)| f.alive) {
+            if func.data.blocks.is_empty() {
+                self.diags.push(Diag {
+                    code: DiagCode::InvalidInstruction,
+                    at: func.entry,
+                    what: "nothing decodes at an address that evidence says starts a function",
+                });
+            } else {
+                order.push(id as u32);
+            }
+        }
         order.sort_unstable_by_key(|&id| self.funcs[id as usize].entry);
         let funcs: Vec<&Func> = order.iter().map(|&id| &self.funcs[id as usize]).collect();
         let entries: Vec<u32> = funcs.iter().map(|f| f.entry).collect();
@@ -48,9 +65,13 @@ impl<I: Isa> Driver<'_, I> {
             bytes_in_functions: in_functions,
             bytes_padding: padding,
             bytes_data: data_bytes,
+            bytes_unreached: unreached,
+            bytes_unreachable: unreachable,
             bytes_unexplained: unexplained,
             ..Stats::default()
         };
+        let explained = in_functions + padding + data_bytes + unreached + unreachable + unexplained;
+        stats.bytes_linker_stubs = stats.code_bytes.saturating_sub(explained);
 
         // Per function, in parallel: outgoing call-graph edges and import sites.
         let per_func: Vec<(Vec<CallEdge>, Vec<(u32, u32)>)> = funcs
@@ -118,7 +139,7 @@ impl<I: Isa> Driver<'_, I> {
             set(data.flags & flag::DANGLING != 0, fflag::DANGLING);
             set(data.flags & flag::TRUNCATED_TABLE != 0, fflag::TRUNCATED_TABLE);
             set(f.overlap, fflag::OVERLAP);
-            set(f.strong, fflag::STRONG);
+            set(f.evidence == Evidence::Strong, fflag::STRONG);
             program.funcs.push(FuncRec {
                 entry: f.entry,
                 blocks: program.blocks.len() as u32,
@@ -198,7 +219,8 @@ impl<I: Isa> Driver<'_, I> {
         }
         program.diagnostics.sort_by_key(|d| (d.va, d.code));
         program.stats = stats;
-        program
+        timings.add("build program", start.elapsed().as_secs_f64());
+        (program, timings)
     }
 }
 

@@ -163,7 +163,16 @@ pub struct Stats {
     pub bytes_padding: u64,
     /// Known data inside executable ranges (image data ranges, recovered jump tables).
     pub bytes_data: u64,
-    /// Unclaimed bytes that are neither: undecodable, or code that was rejected.
+    /// Unclaimed code inside the address range an unwind record or sized symbol gives to a
+    /// known function: part of that function, but reached by none of its static paths
+    /// (exception landing pads, code after calls that do not return, cases of an unresolved
+    /// jump table). No function is made of it.
+    pub bytes_unreached: u64,
+    /// Unclaimed code outside such ranges that directly follows a call proven not to return.
+    pub bytes_unreachable: u64,
+    /// Unclaimed bytes of linker stub sections (the lazy-binding part of an ELF PLT).
+    pub bytes_linker_stubs: u64,
+    /// Unclaimed bytes that are none of these: undecodable, or code that was rejected.
     pub bytes_unexplained: u64,
     pub jump_tables: u64,
     /// Tables cut at the first implausible entry (heuristic, diagnosed).

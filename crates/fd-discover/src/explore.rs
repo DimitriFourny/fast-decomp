@@ -822,16 +822,17 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
     }
 }
 
-/// The greatest fact implied by both.
+/// The strongest fact implied by both.
 fn meet(a: RegFact, b: RegFact) -> RegFact {
-    let narrow = |f: RegFact| match f {
-        RegFact::Const(c) => c <= u64::from(u32::MAX),
-        RegFact::Zext32 => true,
-        RegFact::Unknown => false,
+    // The number of low bits a fact confines the value to.
+    let bits = |f: RegFact| match f {
+        RegFact::Const(c) => 64 - c.leading_zeros() as u8,
+        RegFact::Zext(n) => n,
+        RegFact::Unknown => 64,
     };
-    match (a, b) {
+    match bits(a).max(bits(b)) {
         _ if a == b => a,
-        _ if narrow(a) && narrow(b) => RegFact::Zext32,
+        n if n < 64 => RegFact::Zext(n),
         _ => RegFact::Unknown,
     }
 }
@@ -881,11 +882,14 @@ mod tests {
     fn meet_of_facts() {
         use RegFact::*;
         assert_eq!(meet(Const(5), Const(5)), Const(5));
-        assert_eq!(meet(Const(5), Const(6)), Zext32);
-        assert_eq!(meet(Const(5), Zext32), Zext32);
-        assert_eq!(meet(Const(1 << 40), Zext32), Unknown);
+        assert_eq!(meet(Const(5), Const(6)), Zext(3));
+        assert_eq!(meet(Const(5), Zext(32)), Zext(32));
+        assert_eq!(meet(Zext(8), Zext(32)), Zext(32));
+        assert_eq!(meet(Const(0x1ff), Zext(8)), Zext(9));
+        assert_eq!(meet(Const(1 << 40), Zext(32)), Zext(41));
+        assert_eq!(meet(Const(u64::MAX), Zext(32)), Unknown);
         assert_eq!(meet(Const(1 << 40), Const(1 << 40)), Const(1 << 40));
         assert_eq!(meet(Unknown, Const(1)), Unknown);
-        assert_eq!(meet(Zext32, Zext32), Zext32);
+        assert_eq!(meet(Zext(32), Zext(32)), Zext(32));
     }
 }

@@ -19,11 +19,11 @@ use fd_core::{EntryEncoding, Va};
 use fd_image::{Abi, Bytes, Image};
 use iced_x86::{
     ConditionCode, Decoder, DecoderOptions, FlowControl, Instruction, InstructionInfoFactory, Mnemonic,
-    OpKind, Register,
+    OpAccess, OpKind, Register,
 };
 
 use crate::isa::{ChainBlock, ChainExit, JumpProof, RegFact, TableProof, TargetCheck};
-use crate::x86::{call_preserves, gpr_number};
+use crate::x86::{call_preserves, gpr_number, written_fact};
 
 /// Largest table accepted. Above it the jump stays unresolved.
 const MAX_ENTRIES: u64 = 1 << 16;
@@ -276,7 +276,7 @@ impl Machine<'_> {
             self.initial[slot] = symbol;
             self.regs[slot] = match (self.reg_facts)(number) {
                 RegFact::Const(c) => self.constant(c),
-                RegFact::Zext32 => self.zext(32, symbol),
+                RegFact::Zext(bits) => self.zext(u32::from(bits), symbol),
                 RegFact::Unknown => symbol,
             };
         }
@@ -352,12 +352,18 @@ impl Machine<'_> {
             self.slots.clear();
             return;
         };
-        // Two locations are known to be distinct only when they differ by a constant.
+        // Two locations are known to be distinct when they differ by a constant, or (premise P6,
+        // applied without an escape check) when one is a frame slot at a constant offset from the
+        // stack pointer and the other is addressed without the stack pointer.
+        let sp = self.initial[4];
+        let frame_slot = |a: &Affine| sp != NO_VALUE && a.terms() == [(sp, 0)];
+        let uses_sp = |a: &Affine| a.terms().iter().any(|&(term, _)| term == sp);
         self.slots.retain(|s| {
-            s.addr.terms() == affine.terms() && {
+            let apart = s.addr.terms() == affine.terms() && {
                 let distance = s.addr.c.wrapping_sub(affine.c) as i64;
                 distance >= size as i64 || -distance >= i64::from(s.size)
-            }
+            };
+            apart || (frame_slot(&affine) && !uses_sp(&s.addr)) || (frame_slot(&s.addr) && !uses_sp(&affine))
         });
         if matches!(size, 1 | 2 | 4 | 8) {
             let value = self.zext(size as u32 * 8, value);
@@ -533,26 +539,35 @@ impl Machine<'_> {
             return;
         }
         let info = self.info.info(instr);
-        let mut written = [false; 16];
+        // Per register: written, and written on every execution.
+        let mut written = [(false, true); 16];
         for used in info.used_registers() {
             let access = used.access();
-            let writes = !matches!(access, iced_x86::OpAccess::None | iced_x86::OpAccess::Read)
-                && !matches!(access, iced_x86::OpAccess::CondRead | iced_x86::OpAccess::NoMemAccess);
+            let writes = !matches!(
+                access,
+                OpAccess::None | OpAccess::Read | OpAccess::CondRead | OpAccess::NoMemAccess
+            );
             if let (true, Some(number)) = (writes, gpr_number(used.register())) {
-                written[usize::from(number)] = true;
+                let always = matches!(access, OpAccess::Write | OpAccess::ReadWrite);
+                let entry = &mut written[usize::from(number)];
+                *entry = (true, entry.1 && always);
             }
         }
         let memory_written = info.used_memory().iter().any(|m| {
             !matches!(
                 m.access(),
-                iced_x86::OpAccess::None
-                    | iced_x86::OpAccess::Read
-                    | iced_x86::OpAccess::CondRead
-                    | iced_x86::OpAccess::NoMemAccess
+                OpAccess::None | OpAccess::Read | OpAccess::CondRead | OpAccess::NoMemAccess
             )
         });
-        for (number, _) in written.iter().enumerate().filter(|(_, w)| **w) {
-            self.kill(number as u8);
+        for (number, &(_, always)) in written.iter().enumerate().filter(|(_, w)| w.0) {
+            // The value is unknown, but what is known about its width survives.
+            let fresh = self.fresh();
+            let fact = if always { written_fact(instr, number as u8) } else { RegFact::Unknown };
+            self.regs[number] = match fact {
+                RegFact::Const(c) => self.constant(c),
+                RegFact::Zext(bits) => self.zext(u32::from(bits), fresh),
+                RegFact::Unknown => fresh,
+            };
         }
         if memory_written {
             self.slots.clear();
@@ -822,7 +837,10 @@ fn classify(m: &Machine<'_>, image: &Image, target: V, check: &mut dyn TargetChe
         match target {
             Some(va) => targets.push(va),
             // A guard proves every entry is used: one bad entry refutes our reading of the code.
-            None if guarded => return unresolved,
+            // Without a guard only a table of absolute pointers may end early (a computed-goto
+            // label array indexed by a masked value): what follows such an array is no code
+            // address, whereas what follows a table of offsets is usually the next table.
+            None if guarded || encoding.size != 8 => return unresolved,
             None => break,
         }
     }

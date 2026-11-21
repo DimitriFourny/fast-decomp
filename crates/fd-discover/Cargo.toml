@@ -15,6 +15,7 @@ iced-x86 = { workspace = true, features = ["decoder", "instr_info"] }
 rayon.workspace = true
 
 [dev-dependencies]
+rayon.workspace = true
 fd-core.workspace = true
 fd-libdata.workspace = true
 fd-testkit.workspace = true

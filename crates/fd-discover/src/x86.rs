@@ -225,43 +225,53 @@ impl Isa for X86 {
             let mut written = None;
             for used in info.used_registers() {
                 if writes(used.access()) && gpr_number(used.register()) == Some(reg) {
-                    // A conditional or partial write leaves the value unknown.
-                    let whole = matches!(used.access(), OpAccess::Write | OpAccess::ReadWrite);
-                    written = Some((used.register(), whole));
+                    // A conditional write leaves the value unknown.
+                    let always = matches!(used.access(), OpAccess::Write | OpAccess::ReadWrite);
+                    written = Some(always && written.unwrap_or(true));
                 }
             }
-            if let Some((register, whole)) = written {
-                effect = RegEffect::Set(written_fact(&instr, register, whole));
+            if let Some(always) = written {
+                effect = RegEffect::Set(if always { written_fact(&instr, reg) } else { RegFact::Unknown });
             }
         }
         effect
     }
 }
 
-/// What is known about a register after `instr` wrote `register` (a part of it, or all of it).
-fn written_fact(instr: &Instruction, register: Register, whole: bool) -> RegFact {
-    let dest_is = |r: Register| instr.op0_kind() == OpKind::Register && instr.op0_register() == r;
-    if whole && dest_is(register) {
-        match instr.mnemonic() {
-            Mnemonic::Lea if instr.is_ip_rel_memory_operand() && register.is_gpr64() => {
-                return RegFact::Const(instr.ip_rel_memory_address());
-            }
-            Mnemonic::Mov if register.is_gpr64() || register.is_gpr32() => match instr.op1_kind() {
-                OpKind::Immediate64 | OpKind::Immediate32to64 | OpKind::Immediate32 => {
-                    return RegFact::Const(instr.immediate(1));
-                }
-                _ => {}
-            },
-            Mnemonic::Xor if instr.op1_kind() == OpKind::Register && instr.op1_register() == register => {
-                if register.is_gpr64() || register.is_gpr32() {
-                    return RegFact::Const(0);
-                }
-            }
-            _ => {}
-        }
+/// What is known about general register `reg` after `instr` wrote it unconditionally.
+pub(crate) fn written_fact(instr: &Instruction, reg: u8) -> RegFact {
+    // Only a write through the destination operand of the whole 32- or 64-bit register is
+    // understood; an implicit or partial write leaves the value unknown.
+    let dest = instr.op0_register();
+    let explicit = instr.op0_kind() == OpKind::Register && gpr_number(dest) == Some(reg);
+    if !explicit || !(dest.is_gpr64() || dest.is_gpr32()) {
+        return RegFact::Unknown;
     }
-    // Any write of a 32-bit register clears the upper half.
-    if whole && register.is_gpr32() { RegFact::Zext32 } else { RegFact::Unknown }
+    match instr.mnemonic() {
+        Mnemonic::Lea if instr.is_ip_rel_memory_operand() && dest.is_gpr64() => {
+            RegFact::Const(instr.ip_rel_memory_address())
+        }
+        Mnemonic::Mov
+            if matches!(
+                instr.op1_kind(),
+                OpKind::Immediate64 | OpKind::Immediate32to64 | OpKind::Immediate32
+            ) =>
+        {
+            RegFact::Const(instr.immediate(1))
+        }
+        Mnemonic::Xor if instr.op1_kind() == OpKind::Register && instr.op1_register() == dest => {
+            RegFact::Const(0)
+        }
+        Mnemonic::Movzx => RegFact::Zext(match instr.op1_kind() {
+            OpKind::Register => instr.op1_register().size() as u8 * 8,
+            _ => instr.memory_size().size() as u8 * 8,
+        }),
+        // `bsf`/`bsr` with a zero source leave the whole register as it was.
+        Mnemonic::Bsf | Mnemonic::Bsr => RegFact::Unknown,
+        // Any other write of a 32-bit register clears the upper half.
+        _ if dest.is_gpr32() => RegFact::Zext(32),
+        _ => RegFact::Unknown,
+    }
 }
 
 #[cfg(test)]
@@ -387,7 +397,7 @@ mod tests {
         assert_eq!(effect(&lea, 13, false), RegEffect::Set(RegFact::Const(0x1107)));
         assert_eq!(effect(&lea, 12, false), RegEffect::Keep);
         // mov eax, ebx: zero-extends rax
-        assert_eq!(effect(&[0x89, 0xD8], 0, false), RegEffect::Set(RegFact::Zext32));
+        assert_eq!(effect(&[0x89, 0xD8], 0, false), RegEffect::Set(RegFact::Zext(32)));
         // mov al, bl: partial
         assert_eq!(effect(&[0x88, 0xD8], 0, false), RegEffect::Set(RegFact::Unknown));
         // mov ecx, 7 ; xor edx, edx
@@ -400,8 +410,14 @@ mod tests {
         // pop r13 writes it; mul rcx writes rax and rdx implicitly
         assert_eq!(effect(&[0x41, 0x5D], 13, false), RegEffect::Set(RegFact::Unknown));
         assert_eq!(effect(&[0x48, 0xF7, 0xE1], 2, false), RegEffect::Set(RegFact::Unknown));
-        // cmovne eax, ebx: conditional
-        assert_eq!(effect(&[0x0F, 0x45, 0xC3], 0, false), RegEffect::Set(RegFact::Unknown));
+        // cmovne eax, ebx clears the upper half whether it moves or not; cmovne rax, rbx may
+        // leave any value
+        assert_eq!(effect(&[0x0F, 0x45, 0xC3], 0, false), RegEffect::Set(RegFact::Zext(32)));
+        assert_eq!(effect(&[0x48, 0x0F, 0x45, 0xC3], 0, false), RegEffect::Set(RegFact::Unknown));
+        // movzx r12d, byte ptr [rdi]; dec edi; bsf eax, ecx
+        assert_eq!(effect(&[0x44, 0x0F, 0xB6, 0x27], 12, false), RegEffect::Set(RegFact::Zext(8)));
+        assert_eq!(effect(&[0xFF, 0xCF], 7, false), RegEffect::Set(RegFact::Zext(32)));
+        assert_eq!(effect(&[0x0F, 0xBC, 0xC1], 0, false), RegEffect::Set(RegFact::Unknown));
         // a later instruction overrides an earlier one: mov ecx,7 ; add rcx, 1
         assert_eq!(
             effect(&[0xB9, 7, 0, 0, 0, 0x48, 0x83, 0xC1, 0x01], 1, false),

@@ -7,7 +7,7 @@
 
 use std::time::Instant;
 
-use fd_discover::{Options, Program, Source, discover};
+use fd_discover::{Options, Program, Source, Timings, discover_timed};
 use fd_image::Image;
 
 fn usage() -> ! {
@@ -88,7 +88,7 @@ fn main() {
     let mut program = None;
     for _ in 0..repeat {
         let (cpu_before, start) = (cpu_seconds(), Instant::now());
-        let result = pool.install(|| discover(&image, &options));
+        let result = pool.install(|| discover_timed(&image, &options));
         let wall = start.elapsed().as_secs_f64();
         if wall < best {
             best = wall;
@@ -102,8 +102,9 @@ fn main() {
             }
         }
     }
-    let program = program.expect("at least one run");
+    let (program, timings) = program.expect("at least one run");
     report(&file, &program, pool.current_num_threads(), load.as_secs_f64(), best, cpu);
+    phases(&timings);
     if list {
         for f in program.functions() {
             println!(
@@ -162,6 +163,9 @@ fn report(file: &str, program: &Program, threads: usize, load: f64, wall: f64, c
     println!("  in functions           {} ({:.2}%)", s.bytes_in_functions, percent(s.bytes_in_functions));
     println!("  padding                {} ({:.2}%)", s.bytes_padding, percent(s.bytes_padding));
     println!("  data                   {} ({:.2}%)", s.bytes_data, percent(s.bytes_data));
+    println!("  unreached in functions {} ({:.2}%)", s.bytes_unreached, percent(s.bytes_unreached));
+    println!("  after noreturn calls   {} ({:.2}%)", s.bytes_unreachable, percent(s.bytes_unreachable));
+    println!("  linker stubs           {} ({:.2}%)", s.bytes_linker_stubs, percent(s.bytes_linker_stubs));
     println!("  unexplained            {} ({:.2}%)", s.bytes_unexplained, percent(s.bytes_unexplained));
     println!("jump tables              {} ({} truncated)", s.jump_tables, s.jump_tables_truncated);
     println!("unresolved indirect jmp  {} table-like, {} other", s.unresolved_table_like, s.unresolved_other);
@@ -172,6 +176,13 @@ fn report(file: &str, program: &Program, threads: usize, load: f64, wall: f64, c
     println!("interior calls           {}", s.interior_calls);
     println!("rejected candidates      {}", s.rejected_candidates);
     println!("diagnostics              {}", program.diagnostics().len());
+}
+
+fn phases(timings: &Timings) {
+    println!("phases (last run)");
+    for (name, seconds, runs) in &timings.phases {
+        println!("  {name:<22} {:>9.3} ms in {runs} runs", seconds * 1e3);
+    }
 }
 
 fn ratio(a: u64, b: u64) -> f64 {

@@ -8,9 +8,10 @@
 
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
+use std::time::Instant;
 
 use fd_core::DiagCode;
-use fd_image::{HintFlags, HintSource, Image, SymbolKind, Table};
+use fd_image::{Format, HintFlags, HintSource, Image, SymbolKind, Table};
 use rayon::prelude::*;
 
 use crate::Options;
@@ -29,18 +30,50 @@ const MAX_CANDIDATE_ROUNDS: usize = 8;
 /// Marks a weak entry that more than one function jumps to.
 const MANY: u32 = u32::MAX - 1;
 
+/// How firmly the evidence says that an entry starts a function of its own.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(crate) enum Evidence {
+    /// A fragment unless the jump structure says otherwise: merged into the one function that
+    /// jumps to it when it is never called and its address is not taken.
+    Weak,
+    /// An unwind record that starts with the frame of a function entry: a function, unless a
+    /// proven jump table of exactly one function targets it.
+    Hinted,
+    /// A function start whatever leads to it: named by the image or the target of a call.
+    Strong,
+}
+
 pub(crate) struct Func {
     pub entry: u32,
     pub source: Source,
-    /// The evidence makes this a function start whatever jumps lead to it.
-    pub strong: bool,
+    pub evidence: Evidence,
     pub stage: u8,
     /// False once the function was merged into another one.
     pub alive: bool,
     pub explored: bool,
     /// Its instructions overlap another function's at different boundaries; accepted as is.
     pub overlap: bool,
+    /// Its blocks are marked in the driver's `owned` bitmap.
+    claimed: bool,
     pub data: FuncData,
+}
+
+/// Wall-clock time per phase of one run, in first-use order: `(name, seconds, times run)`.
+#[derive(Clone, Default, Debug)]
+pub struct Timings {
+    pub phases: Vec<(&'static str, f64, u32)>,
+}
+
+impl Timings {
+    pub(crate) fn add(&mut self, phase: &'static str, seconds: f64) {
+        match self.phases.iter_mut().find(|(name, ..)| *name == phase) {
+            Some(entry) => {
+                entry.1 += seconds;
+                entry.2 += 1;
+            }
+            None => self.phases.push((phase, seconds, 1)),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -57,6 +90,7 @@ pub(crate) struct Driver<'a, I: Isa> {
     pub funcs: Vec<Func>,
     pub by_entry: AddrMap<u32>,
     pub work: Work,
+    pub timings: Timings,
     pub diags: Vec<Diag>,
     stage: u8,
     dirty: Vec<u32>,
@@ -67,11 +101,36 @@ pub(crate) struct Driver<'a, I: Isa> {
     /// Ranges whose unwind record names a handler: code there can be entered by the unwinder.
     handler_ranges: Vec<(u32, u32)>,
     unwind_unreliable: bool,
+    /// Linker-generated stub sections (ELF PLT): their entries are functions when the image
+    /// declares them as import stubs; the rest (the lazy-binding code) is not scanned.
+    stub_ranges: Vec<(u32, u32)>,
+    /// The address ranges that sized unwind records and symbols give to known functions
+    /// (merged). Unclaimed code inside them belongs to a known function without being reached
+    /// by its static control flow (exception landing pads, cases of an unresolved jump table):
+    /// no function is made of it.
+    hint_ranges: Vec<(u32, u32)>,
+    /// Entries whose evidence is `Weak`.
+    fragile: Bits,
     /// Candidate bytes that were tried and rejected.
     junk: Bits,
-    entries_changed: bool,
+    /// Code that directly follows a call proven not to return and that nothing else reaches:
+    /// unreachable, so no function is made of it.
+    dead: Bits,
+    /// The addresses right after such calls (as of the last freeze).
+    noreturn_ends: Bits,
+    /// Entries added since the last check for functions that run over one.
+    new_entries: Vec<u32>,
     weak_dirty: bool,
     shared_dirty: bool,
+    /// The bytes of the blocks of every function whose `claimed` flag is set.
+    owned: AtomicBits,
+    /// Every explored function is claimed, except the ones in `unclaimed`.
+    owned_complete: bool,
+    /// Functions with overlapping instructions exist: releasing one's bytes may clear the
+    /// other's, so `owned` is rebuilt whenever it is needed.
+    owned_inexact: bool,
+    /// Functions explored since they were last claimed.
+    unclaimed: Vec<u32>,
     /// Functions explored since the last noreturn inference.
     unchecked: Vec<u32>,
     _isa: PhantomData<I>,
@@ -87,11 +146,31 @@ impl<'a, I: Isa> Driver<'a, I> {
             .filter_map(|h| Some((ctx.space.rva(h.start)?, ctx.space.rva(h.end()?)?)))
             .collect();
         normalize_ranges(&mut handler_ranges);
+        let stub_hints = image.function_hints().iter().filter(|h| h.flags.contains(HintFlags::STUBS));
+        let stub_sections = image
+            .sections()
+            .filter(|s| image.format() == Format::Elf && (s.name == ".iplt" || s.name.starts_with(".plt")))
+            .map(|s| (s.va, s.va.checked_add(s.size)));
+        let mut stub_ranges: Vec<(u32, u32)> = stub_hints
+            .map(|h| (h.start, h.end()))
+            .chain(stub_sections)
+            .filter_map(|(start, end)| Some((ctx.space.rva(start)?, ctx.space.rva(end?)?)))
+            .collect();
+        normalize_ranges(&mut stub_ranges);
+        let mut hint_ranges: Vec<(u32, u32)> = image
+            .function_hints()
+            .iter()
+            .filter(|h| options.use_hints && !h.flags.contains(HintFlags::STUBS))
+            .filter_map(|h| Some((ctx.space.code_rva(h.start)?, ctx.space.rva(h.end()?)?)))
+            .collect();
+        normalize_ranges(&mut hint_ranges);
         let junk = Bits::new(&ctx.space);
+        let (dead, noreturn_ends, fragile) = (junk.clone(), junk.clone(), junk.clone());
         Driver {
             funcs: Vec::new(),
             by_entry: AddrMap::default(),
             work: Work::default(),
+            timings: Timings::default(),
             diags: Vec::new(),
             stage: 1,
             dirty: Vec::new(),
@@ -99,10 +178,19 @@ impl<'a, I: Isa> Driver<'a, I> {
             code_refs: AddrSet::default(),
             handler_ranges,
             unwind_unreliable: image.warnings().iter().any(|w| w.table == Table::Unwind),
+            stub_ranges,
+            hint_ranges,
+            fragile,
             junk,
-            entries_changed: false,
+            dead,
+            noreturn_ends,
+            new_entries: Vec::new(),
             weak_dirty: false,
             shared_dirty: false,
+            owned: AtomicBits::new(&ctx.space),
+            owned_complete: false,
+            owned_inexact: false,
+            unclaimed: Vec::new(),
             unchecked: Vec::new(),
             ctx,
             _isa: PhantomData,
@@ -117,9 +205,9 @@ impl<'a, I: Isa> Driver<'a, I> {
                 what: "executable memory beyond 2 GiB from the image base was ignored",
             });
         }
-        self.find_noreturn_thunks();
-        self.find_pointer_targets();
-        self.seed(options);
+        self.timed("scan thunks", Self::find_noreturn_thunks);
+        self.timed("scan pointers", Self::find_pointer_targets);
+        self.timed("seed", |d| d.seed(options));
         self.settle();
         if options.pointer_scan {
             self.stage = 2;
@@ -131,16 +219,29 @@ impl<'a, I: Isa> Driver<'a, I> {
         }
     }
 
+    /// Runs `f` and adds its wall time to `phase`.
+    pub fn timed<T>(&mut self, phase: &'static str, f: impl FnOnce(&mut Self) -> T) -> T {
+        let start = Instant::now();
+        let result = f(self);
+        self.timings.add(phase, start.elapsed().as_secs_f64());
+        result
+    }
+
     // ---- seeds -----------------------------------------------------------------------------
 
     /// Records the function at `entry`. Returns whether it is new (or was revived).
-    fn add_function(&mut self, entry: u32, source: Source, strong: bool) -> bool {
+    fn add_function(&mut self, entry: u32, source: Source, evidence: Evidence) -> bool {
+        if evidence == Evidence::Strong {
+            self.ctx.strong.set(entry);
+        }
         if let Some(&id) = self.by_entry.get(&entry) {
             let func = &mut self.funcs[id as usize];
             func.source = func.source.min(source);
-            if strong && !func.strong {
-                func.strong = true;
-                self.ctx.strong.set(entry);
+            func.evidence = func.evidence.max(evidence);
+            if func.evidence == Evidence::Weak {
+                self.fragile.set(entry);
+            } else {
+                self.fragile.clear(entry);
             }
             if func.alive {
                 return false;
@@ -154,21 +255,22 @@ impl<'a, I: Isa> Driver<'a, I> {
             self.funcs.push(Func {
                 entry,
                 source,
-                strong,
+                evidence,
                 stage: self.stage,
                 alive: true,
                 explored: false,
                 overlap: false,
+                claimed: false,
                 data: FuncData::default(),
             });
             self.by_entry.insert(entry, id);
-            if strong {
-                self.ctx.strong.set(entry);
+            if evidence == Evidence::Weak {
+                self.fragile.set(entry);
             }
             self.dirty.push(id);
         }
         self.ctx.entries.set(entry);
-        self.entries_changed = true;
+        self.new_entries.push(entry);
         true
     }
 
@@ -177,46 +279,58 @@ impl<'a, I: Isa> Driver<'a, I> {
         let code = |d: &Self, va: u64| d.ctx.space.code_rva(va);
         for entry in image.entry_points() {
             if let Some(rva) = code(self, entry.va) {
-                self.add_function(rva, Source::EntryPoint, true);
+                self.add_function(rva, Source::EntryPoint, Evidence::Strong);
             }
         }
         for &va in options.extra_entries {
             if let Some(rva) = code(self, va) {
-                self.add_function(rva, Source::User, true);
+                self.add_function(rva, Source::User, Evidence::Strong);
             }
         }
         for export in image.exports() {
             if let Some(rva) = export.va.and_then(|va| code(self, va)) {
-                self.add_function(rva, Source::Export, true);
+                self.add_function(rva, Source::Export, Evidence::Strong);
             }
         }
         let stubs: Vec<u32> = self.ctx.imports.stubs.iter().map(|s| s.0).collect();
         for rva in stubs {
-            self.add_function(rva, Source::ImportStub, true);
+            self.add_function(rva, Source::ImportStub, Evidence::Strong);
         }
         if !options.use_hints {
             return;
         }
+        // Addresses whose only symbols are gcc's names for split-off cold parts: the name says
+        // what an unwind record there describes.
+        let mut cold = AddrSet::default();
         for symbol in image.symbols().filter(|s| s.kind == SymbolKind::Function) {
             let Some(rva) = code(self, symbol.va) else { continue };
-            self.add_function(rva, Source::Symbol, !is_cold_name(symbol.name));
+            if is_cold_name(symbol.name) {
+                cold.insert(rva);
+                self.add_function(rva, Source::Symbol, Evidence::Weak);
+            } else {
+                self.add_function(rva, Source::Symbol, Evidence::Strong);
+            }
             if options.noreturn_symbol.is_some_and(|known| known(symbol.name)) {
                 self.ctx.noreturn.insert(rva);
             }
         }
         for hint in image.function_hints() {
-            let strong = match hint.source {
-                // A `.pdata` entry that continues another one is a fragment, like an FDE: it is a
-                // function only if the jump structure does not say otherwise.
-                HintSource::Pdata => !hint.flags.contains(HintFlags::CHAINED),
+            let Some(rva) = code(self, hint.start) else { continue };
+            // A record whose frame exists before its first instruction (gcc's `.cold` parts) or
+            // that continues another record describes a fragment.
+            let fragment = hint.flags.contains(HintFlags::FRAME_AT_START)
+                || hint.flags.contains(HintFlags::CHAINED)
+                || cold.contains(&rva);
+            let evidence = match hint.source {
                 HintSource::EhFrame if hint.flags.contains(HintFlags::STUBS) => continue,
-                HintSource::EhFrame => false,
-                HintSource::FunctionStarts | HintSource::CfGuard | HintSource::IfuncResolver => true,
+                HintSource::Pdata | HintSource::EhFrame if fragment => Evidence::Weak,
+                HintSource::Pdata | HintSource::EhFrame => Evidence::Hinted,
+                HintSource::FunctionStarts | HintSource::CfGuard | HintSource::IfuncResolver => {
+                    Evidence::Strong
+                }
                 HintSource::Symbol => continue,
             };
-            if let Some(rva) = code(self, hint.start) {
-                self.add_function(rva, Source::UnwindHint, strong);
-            }
+            self.add_function(rva, Source::UnwindHint, evidence);
         }
     }
 
@@ -318,9 +432,11 @@ impl<'a, I: Isa> Driver<'a, I> {
             called
                 .extend(data.calls.iter().filter_map(|c| c.direct()).filter(|&t| self.ctx.space.is_code(t)));
             self.code_refs.extend(data.refs.iter().copied());
+            self.release(id);
             let func = &mut self.funcs[id as usize];
             func.data = data;
             func.explored = true;
+            self.unclaimed.push(id);
             self.unchecked.push(id);
         }
         called.sort_unstable();
@@ -328,15 +444,23 @@ impl<'a, I: Isa> Driver<'a, I> {
         for target in called {
             if self.ctx.entries.get(target) {
                 // A direct call makes a weakly evidenced fragment a function.
-                self.add_function(target, Source::CallTarget, true);
+                self.add_function(target, Source::CallTarget, Evidence::Strong);
             } else if self.stage > 1 && self.ctx.frozen.get(target) {
                 self.work.interior_calls += 1;
             } else if !self.junk.get(target) || self.stage == 1 {
-                self.add_function(target, Source::CallTarget, true);
+                self.add_function(target, Source::CallTarget, Evidence::Strong);
             }
         }
         self.weak_dirty = true;
         self.shared_dirty = true;
+    }
+
+    /// Takes the blocks of function `id` out of `owned` (before they change or go away).
+    fn release(&mut self, id: u32) {
+        let func = &mut self.funcs[id as usize];
+        if std::mem::take(&mut func.claimed) {
+            func.data.blocks.iter().for_each(|b| self.owned.release(b.start, b.end()));
+        }
     }
 
     /// Brings the function set to a state where no pass has anything left to do.
@@ -344,7 +468,7 @@ impl<'a, I: Isa> Driver<'a, I> {
         let mut iterations = 0;
         loop {
             if !self.dirty.is_empty() {
-                self.explore_dirty();
+                self.timed("explore", Self::explore_dirty);
                 continue;
             }
             iterations += 1;
@@ -356,7 +480,11 @@ impl<'a, I: Isa> Driver<'a, I> {
                 });
                 break;
             }
-            if self.requeue_stale() || self.merge_weak() || self.split_shared() || self.infer_noreturn() {
+            if self.timed("stale entries", Self::requeue_stale)
+                || self.timed("merge fragments", Self::merge_weak)
+                || self.timed("shared code", Self::split_shared)
+                || self.timed("noreturn", Self::infer_noreturn)
+            {
                 continue;
             }
             break;
@@ -370,17 +498,25 @@ impl<'a, I: Isa> Driver<'a, I> {
     /// A function explored before one of the entries inside it was known is explored again: it
     /// now stops there.
     fn requeue_stale(&mut self) -> bool {
-        if !std::mem::take(&mut self.entries_changed) {
+        let mut added = std::mem::take(&mut self.new_entries);
+        if added.is_empty() {
             return false;
         }
+        added.sort_unstable();
         let entries = &self.ctx.entries;
         let stale: Vec<u32> = self
             .live()
             .filter(|(_, f)| {
-                f.data.blocks.iter().any(|b| {
-                    let from = if b.start == f.entry { b.start + 1 } else { b.start };
-                    entries.any(from, b.end())
-                })
+                // Cheap test first: a new entry within the function's address span.
+                let (Some(first), Some(last)) = (f.data.blocks.first(), f.data.blocks.last()) else {
+                    return false;
+                };
+                let next = added.partition_point(|&e| e < first.start);
+                added.get(next).is_some_and(|&e| e < last.end())
+                    && f.data.blocks.iter().any(|b| {
+                        let from = if b.start == f.entry { b.start + 1 } else { b.start };
+                        entries.any(from, b.end())
+                    })
             })
             .map(|(id, _)| id)
             .collect();
@@ -391,7 +527,9 @@ impl<'a, I: Isa> Driver<'a, I> {
     /// Boundary rule for weak entries: a fragment that is never called, whose address is not
     /// taken, and that exactly one other function jumps to belongs to that function.
     fn merge_weak(&mut self) -> bool {
-        if !std::mem::take(&mut self.weak_dirty) || !self.funcs.iter().any(|f| f.alive && !f.strong) {
+        if !std::mem::take(&mut self.weak_dirty)
+            || !self.funcs.iter().any(|f| f.alive && f.evidence != Evidence::Strong)
+        {
             return false;
         }
         #[derive(Clone, Copy)]
@@ -404,29 +542,46 @@ impl<'a, I: Isa> Driver<'a, I> {
             table: bool,
         }
         let ctx = &self.ctx;
-        let weak = |rva: u32| ctx.entries.get(rva) && !ctx.strong.get(rva);
+        // Fragments that block a jump table, whatever their evidence short of `Strong`.
+        let blocking: AddrSet = self
+            .funcs
+            .iter()
+            .filter(|f| f.alive && f.explored)
+            .flat_map(|f| f.data.blocked.iter().copied())
+            .filter(|&t| ctx.entries.get(t) && !ctx.strong.get(t))
+            .collect();
+        let fragile = &self.fragile;
+        let wanted = |rva: u32| fragile.get(rva) || (!blocking.is_empty() && blocking.contains(&rva));
+        // (target, function, by a jump rather than a blocked table), in function order.
+        let references: Vec<(u32, u32, bool)> = self
+            .live()
+            .flat_map_iter(|(id, func)| {
+                let jumps = func.data.blocks.iter().filter_map(|b| b.exit_target()).map(|t| (t, true));
+                let tables = func.data.blocked.iter().map(|&t| (t, false));
+                jumps
+                    .chain(tables)
+                    .filter(|&(target, _)| target != func.entry && wanted(target))
+                    .map(move |(target, direct)| (target, id, direct))
+            })
+            .collect();
         let mut incoming: AddrMap<Incoming> = AddrMap::default();
-        for (id, func) in self.funcs.iter().enumerate().filter(|(_, f)| f.alive && f.explored) {
-            let mut note = |target: u32, direct: bool| {
-                if target == func.entry || !weak(target) {
-                    return;
-                }
-                let fresh = Incoming { jumper: id as u32, direct: false, table: false };
-                let entry = incoming.entry(target).or_insert(fresh);
-                entry.direct |= direct;
-                entry.table |= !direct;
-                if entry.jumper != id as u32 {
-                    entry.jumper = MANY;
-                }
-            };
-            func.data.blocks.iter().filter_map(|b| b.exit_target()).for_each(|t| note(t, true));
-            func.data.blocked.iter().for_each(|&t| note(t, false));
+        for (target, id, direct) in references {
+            let entry =
+                incoming.entry(target).or_insert(Incoming { jumper: id, direct: false, table: false });
+            entry.direct |= direct;
+            entry.table |= !direct;
+            if entry.jumper != id {
+                entry.jumper = MANY;
+            }
         }
         let merges = |id: usize, fragment: &Func| -> Option<u32> {
-            if !fragment.alive || fragment.strong {
+            if !fragment.alive || fragment.evidence == Evidence::Strong {
                 return None;
             }
             let reference = incoming.get(&fragment.entry)?;
+            if fragment.evidence == Evidence::Hinted && !reference.table {
+                return None;
+            }
             let jumper = self.funcs.get(reference.jumper as usize)?;
             let ok = reference.jumper != id as u32
                 && jumper.stage <= fragment.stage
@@ -447,98 +602,116 @@ impl<'a, I: Isa> Driver<'a, I> {
             !by_table_only || self.funcs[jumper as usize].data.blocked.iter().all(|t| merged.contains(t))
         });
         for &(id, jumper) in &demote {
+            self.release(id);
             let fragment = &mut self.funcs[id as usize];
             fragment.alive = false;
             self.ctx.entries.clear(fragment.entry);
+            self.fragile.clear(fragment.entry);
             self.dirty.push(jumper);
             self.work.merged_fragments += 1;
         }
         !demote.is_empty()
     }
 
-    /// Marks every byte of every block; `twice` gets the bytes two functions cover.
-    fn claims(&self) -> (Bits, Bits) {
-        let (claimed, twice) = (AtomicBits::new(&self.ctx.space), AtomicBits::new(&self.ctx.space));
-        self.live().for_each(|(_, f)| {
-            for block in &f.data.blocks {
-                claimed.claim(block.start, block.end(), &twice);
-            }
+    /// Marks the bytes of every function from scratch; returns the bytes two functions cover.
+    fn claim_all(&mut self) -> AtomicBits {
+        self.owned = AtomicBits::new(&self.ctx.space);
+        let twice = AtomicBits::new(&self.ctx.space);
+        let owned = &self.owned;
+        self.funcs.par_iter_mut().filter(|f| f.alive && f.explored).for_each(|f| {
+            f.claimed = true;
+            f.data.blocks.iter().for_each(|b| owned.claim(b.start, b.end(), &twice));
         });
-        (claimed.into_bits(), twice.into_bits())
+        self.unclaimed.clear();
+        self.owned_complete = true;
+        twice
     }
 
-    /// Ownership rule: code that two functions reach becomes a function of its own, entered at
-    /// the first shared address of each shared stretch.
+    /// The bytes owned by functions, as a bitmap.
+    fn owned_bytes(&mut self) -> Bits {
+        if !self.owned_complete || self.owned_inexact || !self.unclaimed.is_empty() {
+            self.claim_all();
+        }
+        self.owned.to_bits()
+    }
+
+    /// Ownership rule: code that two functions reach becomes a function of its own. Its entries
+    /// ("heads") are the addresses where a function's own code enters the shared bytes: by a
+    /// jump from an instruction that is not shared, or by running straight into them.
     fn split_shared(&mut self) -> bool {
         if !std::mem::take(&mut self.shared_dirty) {
             return false;
         }
-        let (_, twice) = self.claims();
-        if twice.count() == 0 {
+        if self.owned_complete && !self.owned_inexact {
+            // Only the functions explored since the last check can have brought new overlaps.
+            let mut ids = std::mem::take(&mut self.unclaimed);
+            ids.sort_unstable();
+            ids.dedup();
+            let twice = AtomicBits::new(&self.ctx.space);
+            let owned = &self.owned;
+            let funcs = &self.funcs;
+            ids.par_iter().map(|&id| &funcs[id as usize]).filter(|f| f.alive && !f.claimed).for_each(|f| {
+                f.data.blocks.iter().for_each(|b| owned.claim(b.start, b.end(), &twice));
+            });
+            for &id in &ids {
+                let func = &mut self.funcs[id as usize];
+                func.claimed = func.alive;
+            }
+            if !twice.overlapped() {
+                return false;
+            }
+        }
+        // Something overlaps: look at all functions.
+        let twice = self.claim_all();
+        if !twice.overlapped() {
             return false;
         }
+        let twice = twice.to_bits();
         let ctx = &self.ctx;
-        struct Shared {
-            id: u32,
-            heads: Vec<u32>,
-            /// A shared stretch starts inside one of this function's instructions.
-            misaligned: bool,
-        }
-        let shared: Vec<Shared> = self
+        let sharers: Vec<(u32, Vec<u32>)> = self
             .live()
-            .filter(|(_, f)| !f.overlap)
-            .filter_map(|(id, f)| {
-                let mut out = Shared { id, heads: Vec::new(), misaligned: false };
-                for block in &f.data.blocks {
-                    let mut from = block.start;
-                    while let Some(start) = twice.next_set(from, block.end()) {
-                        if start != f.entry {
-                            if start == block.start || is_boundary::<I>(ctx, block.start, start) {
-                                out.heads.push(start);
-                            } else {
-                                out.misaligned = true;
-                            }
-                        }
-                        from = twice.next_clear(start, block.end()).unwrap_or(block.end());
-                    }
-                }
-                (!out.heads.is_empty() || out.misaligned).then_some(out)
-            })
+            .filter(|(_, f)| !f.overlap && f.data.blocks.iter().any(|b| twice.any(b.start, b.end())))
+            .map(|(id, f)| (id, shared_heads(f, &twice)))
             .collect();
-        // Functions whose instructions overlap at different boundaries cannot be reconciled:
-        // they are flagged and left alone, and so is whoever shares bytes with them.
-        let mut vetoed = Bits::new(&ctx.space);
-        for s in shared.iter().filter(|s| s.misaligned) {
-            for block in &self.funcs[s.id as usize].data.blocks {
-                vetoed.set_range(block.start, block.end());
-            }
-        }
-        let mut heads = Vec::new();
-        let mut redo = Vec::new();
-        for s in &shared {
-            let conflict = s.misaligned || s.heads.iter().any(|&h| vetoed.get(h));
-            if conflict {
-                let func = &mut self.funcs[s.id as usize];
-                func.overlap = true;
-                self.diags.push(Diag {
-                    code: DiagCode::FunctionBoundary,
-                    at: func.entry,
-                    what: "instructions overlap those of another function at different boundaries",
-                });
-            } else {
-                heads.extend(&s.heads);
-                redo.push(s.id);
-            }
-        }
+        let mut heads: Vec<u32> = sharers.iter().flat_map(|(_, heads)| heads.iter().copied()).collect();
         heads.sort_unstable();
         heads.dedup();
+        // A head must be an instruction boundary for every function that contains it. Where two
+        // functions decode the same bytes at different boundaries nothing can be reconciled:
+        // they are flagged and left as they are.
+        let misaligned: Vec<u32> = sharers
+            .par_iter()
+            .filter(|(id, _)| {
+                self.funcs[*id as usize].data.blocks.iter().any(|block| {
+                    let first = heads.partition_point(|&h| h <= block.start);
+                    heads[first..]
+                        .iter()
+                        .take_while(|&&h| h < block.end())
+                        .any(|&h| !is_boundary::<I>(ctx, block.start, h))
+                })
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        let mut vetoed = Bits::new(&ctx.space);
+        for &id in &misaligned {
+            let func = &mut self.funcs[id as usize];
+            func.overlap = true;
+            func.data.blocks.iter().for_each(|b| vetoed.set_range(b.start, b.end()));
+            self.owned_inexact = true;
+            self.diags.push(Diag {
+                code: DiagCode::FunctionBoundary,
+                at: func.entry,
+                what: "instructions overlap those of another function at different boundaries",
+            });
+        }
+        heads.retain(|&h| !vetoed.get(h));
         if heads.is_empty() {
             return false;
         }
         for head in heads {
-            self.add_function(head, Source::SharedTail, false);
+            self.add_function(head, Source::SharedTail, Evidence::Weak);
         }
-        self.dirty.extend(redo);
+        self.dirty.extend(sharers.iter().map(|(id, _)| *id).filter(|id| !misaligned.contains(id)));
         true
     }
 
@@ -551,6 +724,8 @@ impl<'a, I: Isa> Driver<'a, I> {
         candidates.sort_unstable();
         candidates.dedup();
         let mut proven: Vec<u32> = Vec::new();
+        // (callee entry, calling or jumping function), sorted; built when first needed.
+        let mut reached_from: Option<Vec<(u32, u32)>> = None;
         loop {
             let ctx = &self.ctx;
             let funcs = &self.funcs;
@@ -566,27 +741,43 @@ impl<'a, I: Isa> Driver<'a, I> {
                 break;
             }
             self.ctx.noreturn.extend(round.iter().copied());
-            let fresh: AddrSet = round.iter().copied().collect();
-            proven.extend(round);
+            let index = reached_from.get_or_insert_with(|| {
+                let mut pairs: Vec<(u32, u32)> = self
+                    .live()
+                    .flat_map_iter(|(id, f)| {
+                        let calls = f.data.calls.iter().filter_map(|c| c.direct());
+                        let exits = f.data.blocks.iter().filter_map(|b| b.exit_target());
+                        calls.chain(exits).map(move |target| (target, id))
+                    })
+                    .collect();
+                pairs.par_sort_unstable();
+                pairs.dedup();
+                pairs
+            });
             // Only functions that reach a newly proven one can change.
-            let ctx = &self.ctx;
-            candidates = self
-                .live()
-                .filter(|(_, f)| !ctx.noreturn.contains(&f.entry))
-                .filter(|(_, f)| {
-                    f.data.calls.iter().filter_map(|c| c.direct()).any(|t| fresh.contains(&t))
-                        || f.data.blocks.iter().filter_map(|b| b.exit_target()).any(|t| fresh.contains(&t))
-                })
-                .map(|(id, _)| id)
-                .collect();
+            candidates.clear();
+            for &entry in &round {
+                let from = index.partition_point(|p| p.0 < entry);
+                candidates.extend(index[from..].iter().take_while(|p| p.0 == entry).map(|p| p.1));
+            }
+            candidates.sort_unstable();
+            candidates.dedup();
+            proven.extend(round);
         }
-        if proven.is_empty() {
-            return false;
+        let Some(index) = reached_from else { return false };
+        let mut callers = Vec::new();
+        for &entry in &proven {
+            let from = index.partition_point(|p| p.0 < entry);
+            callers.extend(index[from..].iter().take_while(|p| p.0 == entry).map(|p| p.1));
         }
+        callers.sort_unstable();
+        callers.dedup();
         let proven: AddrSet = proven.into_iter().collect();
-        let affected: Vec<u32> = self
-            .live()
-            .filter(|(_, f)| {
+        let funcs = &self.funcs;
+        let affected: Vec<u32> = callers
+            .into_par_iter()
+            .filter(|&id| {
+                let f = &funcs[id as usize];
                 (0..f.data.blocks.len()).any(|index| {
                     let calls = f.data.calls_of(index);
                     let ends = f.data.blocks[index].kind() == Kind::NoReturnCall;
@@ -594,7 +785,6 @@ impl<'a, I: Isa> Driver<'a, I> {
                     checked.iter().filter_map(|c| c.direct()).any(|t| proven.contains(&t))
                 })
             })
-            .map(|(id, _)| id)
             .collect();
         self.dirty.extend(&affected);
         !affected.is_empty()
@@ -605,8 +795,16 @@ impl<'a, I: Isa> Driver<'a, I> {
     /// Freezes the bytes of every current function and turns recovered jump tables that lie in
     /// executable memory into data ranges.
     fn freeze(&mut self) {
-        let (claimed, _) = self.claims();
-        self.ctx.frozen = claimed;
+        self.ctx.frozen = self.owned_bytes();
+        let ends: Vec<u32> = self
+            .live()
+            .flat_map_iter(|(_, f)| {
+                f.data.blocks.iter().filter(|b| b.kind() == Kind::NoReturnCall).map(|b| b.end())
+            })
+            .collect();
+        let mut noreturn_ends = Bits::new(&self.ctx.space);
+        ends.into_iter().for_each(|end| noreturn_ends.set(end));
+        self.noreturn_ends = noreturn_ends;
         let ctx = &self.ctx;
         let mut data = ctx.data.clone();
         for func in self.funcs.iter().filter(|f| f.alive) {
@@ -669,7 +867,7 @@ impl<'a, I: Isa> Driver<'a, I> {
     /// are unclaimed and decode cleanly.
     fn pointer_stage(&mut self) {
         for _ in 0..MAX_CANDIDATE_ROUNDS {
-            self.freeze();
+            self.timed("freeze", Self::freeze);
             let ctx = &self.ctx;
             let open = |rva: &u32| {
                 ctx.space.is_code(*rva)
@@ -683,10 +881,11 @@ impl<'a, I: Isa> Driver<'a, I> {
             candidates.dedup();
             candidates.retain(|&rva| {
                 ctx.data_boundary(rva, rva + 1).is_none()
+                    && range_containing(&self.hint_ranges, rva).is_none()
                     && self.plausible_start(rva)
                     && ctx.space.bytes_from(rva).is_some_and(|bytes| I::padding_len(bytes) == 0)
             });
-            let accepted = self.validate(&candidates);
+            let accepted = self.timed("pointer candidates", |d| d.validate(&candidates));
             if accepted.is_empty() {
                 break;
             }
@@ -696,13 +895,13 @@ impl<'a, I: Isa> Driver<'a, I> {
                 } else {
                     Source::CodeRef
                 };
-                self.add_function(rva, source, false);
+                self.add_function(rva, source, Evidence::Weak);
             }
             self.settle();
         }
     }
 
-    /// The maximal runs of executable bytes no function owns.
+    /// The maximal runs of executable bytes no function owns, outside linker stub sections.
     fn gaps(&self) -> Vec<(u32, u32)> {
         let frozen = &self.ctx.frozen;
         let mut gaps = Vec::new();
@@ -710,7 +909,18 @@ impl<'a, I: Isa> Driver<'a, I> {
             let mut from = range.rva;
             while let Some(start) = frozen.next_clear(from, range.end()) {
                 let end = frozen.next_set(start, range.end()).unwrap_or(range.end());
-                gaps.push((start, end));
+                // Cut the stub ranges out of [start, end).
+                let mut at = start;
+                let first = self.stub_ranges.partition_point(|r| r.1 <= start);
+                for &(stub_start, stub_end) in self.stub_ranges[first..].iter().take_while(|r| r.0 < end) {
+                    if stub_start > at {
+                        gaps.push((at, stub_start));
+                    }
+                    at = at.max(stub_end);
+                }
+                if at < end {
+                    gaps.push((at, end));
+                }
                 from = end;
             }
         }
@@ -720,13 +930,19 @@ impl<'a, I: Isa> Driver<'a, I> {
     /// Stage 3: unclaimed executable bytes that are not padding and decode cleanly.
     fn gap_stage(&mut self) {
         for _ in 0..MAX_CANDIDATE_ROUNDS {
-            self.freeze();
+            self.timed("freeze", Self::freeze);
+            let scan_start = Instant::now();
             let gaps = self.gaps();
             let ctx = &self.ctx;
-            let junk = &self.junk;
+            let marks = GapMarks {
+                junk: &self.junk,
+                dead: &self.dead,
+                noreturn_ends: &self.noreturn_ends,
+                hint_ranges: &self.hint_ranges,
+            };
             let found: Vec<GapScan> = gaps
                 .par_iter()
-                .map_init(|| Explorer::<I>::new(ctx), |explorer, &gap| scan_gap(explorer, ctx, junk, gap))
+                .map_init(|| Explorer::<I>::new(ctx), |explorer, &gap| scan_gap(explorer, ctx, &marks, gap))
                 .collect();
             let mut accepted = Vec::new();
             for scan in found {
@@ -736,56 +952,71 @@ impl<'a, I: Isa> Driver<'a, I> {
                 for (start, end) in scan.rejected {
                     self.junk.set_range(start, end);
                 }
+                for (start, end) in scan.dead {
+                    self.dead.set_range(start, end);
+                }
                 accepted.extend(scan.accepted);
             }
+            self.timings.add("gap scan", scan_start.elapsed().as_secs_f64());
             if accepted.is_empty() {
                 break;
             }
             for rva in accepted {
-                self.add_function(rva, Source::GapScan, false);
+                self.add_function(rva, Source::GapScan, Evidence::Weak);
             }
             self.settle();
         }
     }
 
-    /// Coverage of the executable bytes by the final function set:
-    /// `(in functions, padding, data, unexplained)`.
-    pub fn coverage(&mut self) -> (u64, u64, u64, u64) {
+    /// Coverage of the executable bytes by the final function set: `[in functions, padding,
+    /// data, unreached inside known function ranges, unreachable after noreturn calls,
+    /// unexplained]`. Unclaimed bytes of linker stub sections are in none of them.
+    pub fn coverage(&mut self) -> [u64; 6] {
         self.freeze();
         let ctx = &self.ctx;
         let in_functions = ctx.frozen.count();
         let gaps = self.gaps();
-        let (padding, data, other) = gaps
+        let (dead_bits, hint_ranges) = (&self.dead, &self.hint_ranges);
+        let counts = gaps
             .par_iter()
             .map(|&(start, end)| {
-                let (mut padding, mut data, mut other) = (0u64, 0u64, 0u64);
+                // padding, data, unreached, dead, other
+                let mut counts = [0u64; 5];
                 let mut at = start;
                 while at < end {
-                    if let Some(index) = ctx.data.get(ctx.data.partition_point(|r| r.1 <= at))
-                        && index.0 <= at
-                    {
-                        let stop = index.1.min(end);
-                        data += u64::from(stop - at);
+                    if let Some(range) = range_containing(&ctx.data, at) {
+                        let stop = range.1.min(end);
+                        counts[1] += u64::from(stop - at);
                         at = stop;
                         continue;
                     }
                     let bytes = ctx.space.bytes_from(at).unwrap_or(&[]);
                     let bytes = bytes.get(..(end - at) as usize).unwrap_or(bytes);
-                    match I::padding_len(bytes) {
-                        0 => {
-                            other += 1;
-                            at += 1;
-                        }
-                        n => {
-                            padding += n as u64;
-                            at += n as u32;
-                        }
+                    let padding = I::padding_len(bytes) as u32;
+                    if padding > 0 {
+                        counts[0] += u64::from(padding);
+                        at += padding;
+                        continue;
                     }
+                    // One instruction (or one undecodable byte) at a time.
+                    let len = match I::cursor(bytes, ctx.space.va(at)).step() {
+                        step if step.flow == Flow::Invalid => 1,
+                        step => step.len,
+                    };
+                    let kind = if range_containing(hint_ranges, at).is_some() {
+                        2
+                    } else if dead_bits.get(at) {
+                        3
+                    } else {
+                        4
+                    };
+                    counts[kind] += u64::from(len);
+                    at += len;
                 }
-                (padding, data, other)
+                counts
             })
-            .reduce(|| (0, 0, 0), |a, b| (a.0 + b.0, a.1 + b.1, a.2 + b.2));
-        (in_functions, padding, data, other)
+            .reduce(|| [0; 5], |a, b| std::array::from_fn(|i| a[i] + b[i]));
+        [in_functions, counts[0], counts[1], counts[2], counts[3], counts[4]]
     }
 }
 
@@ -806,6 +1037,42 @@ fn unwinder_may_enter(func: &Func, handlers: &[(u32, u32)], unreliable: bool) ->
 fn is_clean(data: &FuncData) -> bool {
     let bad = flag::INVALID | flag::UNKNOWN | flag::SUSPICIOUS | flag::TABLES_OFF;
     !data.blocks.is_empty() && data.flags & bad == 0
+}
+
+/// The addresses where `func` enters bytes that another function covers too (`twice`).
+fn shared_heads(func: &Func, twice: &Bits) -> Vec<u32> {
+    let data = &func.data;
+    let mut heads = Vec::new();
+    let mut enter = |target: u32| {
+        if target != func.entry && twice.get(target) {
+            heads.push(target);
+        }
+    };
+    for block in &data.blocks {
+        // Straight-line entry: a shared stretch that begins inside the block.
+        let mut from = block.start;
+        while let Some(start) = twice.next_set(from, block.end()) {
+            if start > block.start && !twice.get(start - 1) {
+                enter(start);
+            }
+            from = twice.next_clear(start, block.end()).unwrap_or(block.end());
+        }
+        // Entry by a control transfer from an instruction that is not shared.
+        if twice.get(block.end() - 1) {
+            continue;
+        }
+        match block.kind() {
+            Kind::Fallthrough | Kind::CondTail => enter(block.end()),
+            Kind::Jump => enter(block.payload),
+            Kind::CondJump => {
+                enter(block.payload);
+                enter(block.end());
+            }
+            Kind::Switch => data.table_targets_of(block.payload).iter().for_each(|&t| enter(t)),
+            _ => {}
+        }
+    }
+    heads
 }
 
 /// Whether decoding from `start` reaches `target` exactly.
@@ -882,9 +1149,24 @@ fn may_return(func: &Func, ctx: &Ctx<'_>) -> bool {
     false
 }
 
+/// What the gap scan knows about unclaimed bytes from earlier rounds.
+struct GapMarks<'m> {
+    junk: &'m Bits,
+    dead: &'m Bits,
+    noreturn_ends: &'m Bits,
+    hint_ranges: &'m [(u32, u32)],
+}
+
+/// The range of the sorted, disjoint `ranges` that contains `rva`.
+fn range_containing(ranges: &[(u32, u32)], rva: u32) -> Option<(u32, u32)> {
+    ranges.get(ranges.partition_point(|r| r.1 <= rva)).copied().filter(|r| r.0 <= rva)
+}
+
 struct GapScan {
     accepted: Vec<u32>,
     rejected: Vec<(u32, u32)>,
+    /// Clean code right after a call that does not return.
+    dead: Vec<(u32, u32)>,
     explorations: u64,
     decoded: u64,
 }
@@ -894,10 +1176,11 @@ struct GapScan {
 fn scan_gap<I: Isa>(
     explorer: &mut Explorer<'_, '_, I>,
     ctx: &Ctx<'_>,
-    junk: &Bits,
+    marks: &GapMarks<'_>,
     gap: (u32, u32),
 ) -> GapScan {
-    let mut out = GapScan { accepted: Vec::new(), rejected: Vec::new(), explorations: 0, decoded: 0 };
+    let mut out =
+        GapScan { accepted: Vec::new(), rejected: Vec::new(), dead: Vec::new(), explorations: 0, decoded: 0 };
     // Blocks of the functions accepted in this gap: start -> end.
     let mut local: BTreeMap<u32, u32> = BTreeMap::new();
     explorer.overlay_reset();
@@ -907,11 +1190,12 @@ fn scan_gap<I: Isa>(
             at = end;
             continue;
         }
-        if let Some(range) = ctx.data.get(ctx.data.partition_point(|r| r.1 <= at)).filter(|r| r.0 <= at) {
+        let skip = range_containing(&ctx.data, at).or_else(|| range_containing(marks.hint_ranges, at));
+        if let Some(range) = skip {
             at = range.1;
             continue;
         }
-        if junk.get(at) {
+        if marks.junk.get(at) || marks.dead.get(at) {
             at += 1;
             continue;
         }
@@ -926,9 +1210,17 @@ fn scan_gap<I: Isa>(
         out.explorations += 1;
         out.decoded += u64::from(data.insns);
         if is_clean(&data) {
-            out.accepted.push(at);
+            // Code that only a returning call could have reached, after a call that does not
+            // return, is unreachable: it bounds later candidates but is no function.
+            let dead = marks.noreturn_ends.get(at);
             for block in &data.blocks {
                 local.insert(block.start, block.end());
+                if dead {
+                    out.dead.push((block.start, block.end()));
+                }
+            }
+            if !dead {
+                out.accepted.push(at);
             }
             explorer.overlay_claim(&data);
         } else {

@@ -20,6 +20,7 @@ use std::fmt;
 
 use fd_image::{Arch, Image};
 
+pub use driver::Timings;
 pub use program::{CallEdge, Confidence, FuncId, Function, Program, Source, Stats};
 
 /// What the caller knows and wants.
@@ -136,6 +137,11 @@ impl std::error::Error for DiscoverError {}
 /// the graphs (`Invalid`, `Unknown`, `IndirectJump`) and reported in
 /// [`Program::diagnostics`].
 pub fn discover(image: &Image, options: &Options<'_>) -> Result<Program, DiscoverError> {
+    discover_timed(image, options).map(|(program, _)| program)
+}
+
+/// [`discover`], also returning how long each phase took.
+pub fn discover_timed(image: &Image, options: &Options<'_>) -> Result<(Program, Timings), DiscoverError> {
     match image.arch() {
         Arch::X86_64 => {
             let mut driver = driver::Driver::<x86::X86>::new(image, options);

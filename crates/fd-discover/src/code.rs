@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use fd_image::Image;
 
@@ -215,37 +215,61 @@ impl Bits {
     }
 }
 
-/// A bitmap written by many threads at once. Every operation is a `fetch_or`, so the final
-/// content does not depend on the order of the writers.
+/// A bitmap written by many threads at once. Every write is a `fetch_or` or `fetch_and`, so the
+/// final content does not depend on the order of the writers (as long as no bit is set by one
+/// and cleared by another in the same phase).
 pub(crate) struct AtomicBits {
     lo: u32,
     len: u32,
     words: Vec<AtomicU64>,
+    /// Some `claim` found a bit already set.
+    overlapped: AtomicBool,
 }
 
 impl AtomicBits {
     pub fn new(space: &CodeSpace<'_>) -> Self {
         let len = space.hi - space.lo;
         let words = (0..(len as usize).div_ceil(64)).map(|_| AtomicU64::new(0)).collect();
-        AtomicBits { lo: space.lo, len, words }
+        AtomicBits { lo: space.lo, len, words, overlapped: AtomicBool::new(false) }
+    }
+
+    fn clamp(&self, from: u32, to: u32) -> (usize, usize) {
+        let from = from.max(self.lo) - self.lo;
+        let to = to.clamp(self.lo, self.lo + self.len) - self.lo;
+        (from as usize, to as usize)
     }
 
     /// Sets `[from, to)` and records in `twice` every bit that was already set. A bit ends up in
     /// `twice` exactly when two calls covered it, whatever their order.
     pub fn claim(&self, from: u32, to: u32, twice: &AtomicBits) {
-        let from = from.max(self.lo) - self.lo;
-        let to = to.clamp(self.lo, self.lo + self.len) - self.lo;
-        for_word_masks(from as usize, to as usize, |word, mask| {
+        let (from, to) = self.clamp(from, to);
+        for_word_masks(from, to, |word, mask| {
             let before = self.words[word].fetch_or(mask, Ordering::Relaxed);
             if before & mask != 0 {
                 twice.words[word].fetch_or(before & mask, Ordering::Relaxed);
+                twice.overlapped.store(true, Ordering::Relaxed);
             }
             true
         });
     }
 
-    pub fn into_bits(self) -> Bits {
-        let words = self.words.into_iter().map(AtomicU64::into_inner).collect();
+    /// Clears `[from, to)`.
+    pub fn release(&self, from: u32, to: u32) {
+        let (from, to) = self.clamp(from, to);
+        for_word_masks(from, to, |word, mask| {
+            self.words[word].fetch_and(!mask, Ordering::Relaxed);
+            true
+        });
+    }
+
+    /// Whether any `claim` that named this bitmap as `twice` found an overlap.
+    pub fn overlapped(&self) -> bool {
+        self.overlapped.load(Ordering::Relaxed)
+    }
+
+    /// A snapshot. Call it between parallel phases.
+    pub fn to_bits(&self) -> Bits {
+        let words = self.words.iter().map(|w| w.load(Ordering::Relaxed)).collect();
         Bits { lo: self.lo, len: self.len, words }
     }
 }
@@ -412,8 +436,14 @@ mod tests {
         let (claimed, twice) = (AtomicBits::new(&space), AtomicBits::new(&space));
         claimed.claim(0x100, 0x180, &twice);
         claimed.claim(0x200, 0x210, &twice);
+        assert!(!twice.overlapped());
         claimed.claim(0x170, 0x205, &twice);
-        let (claimed, twice) = (claimed.into_bits(), twice.into_bits());
+        assert!(twice.overlapped());
+        let (released, twice) = (claimed.to_bits(), twice.to_bits());
+        claimed.release(0x178, 0x202);
+        let after = claimed.to_bits();
+        assert!(after.get(0x177) && !after.get(0x178) && !after.get(0x201) && after.get(0x202));
+        let claimed = released;
         assert_eq!(claimed.count(), 0x110);
         assert_eq!(twice.count(), 0x10 + 5);
         assert!(twice.get(0x170) && twice.get(0x17f) && !twice.get(0x180) && twice.get(0x204));
