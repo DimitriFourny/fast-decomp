@@ -3,11 +3,12 @@
 //! A [`Builder`] borrows a [`Function`] and keeps a current block and a current provenance
 //! address. Every helper appends one instruction to the current block and returns it. Result
 //! types are inferred where the op determines them. In debug builds each emitted instruction is
-//! checked with [`check_inst`]; release builds trust the caller.
+//! checked with [`check_inst`](crate::check_inst); release builds trust the caller.
 
 use fd_core::Va;
 
 use crate::ops::{FToIMode, FloatCC, IntCC, MinMaxKind, Op, RoundMode, TrapKind, UndefReason};
+#[cfg(debug_assertions)]
 use crate::verify::check_inst;
 use crate::{Block, Function, Inst, InstData, Lane, RegId, SYNTHETIC, SiteData, Sub, Ty, Value};
 

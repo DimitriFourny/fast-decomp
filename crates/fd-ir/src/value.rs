@@ -339,21 +339,19 @@ impl Value {
             let (a, b) = (self.low_u128(), divisor.low_u128());
             return Some((Value::from_u128(self.ty, a / b), Value::from_u128(self.ty, a % b)));
         }
-        // Restoring long division, one bit per step. `rem < divisor` holds between steps, so the
-        // shifted remainder needs at most one bit more than the type has: `carry` is that bit.
+        // Restoring long division, one bit per step. Between steps `rem < divisor`, and `rem` is
+        // at most the prefix of the dividend consumed so far, so shifting it never overflows.
         let mut quotient = Value::zero(self.ty);
-        let mut rem = Value { limbs: [0; LIMBS], ty: Ty::I512 };
-        let wide_divisor = Value { limbs: divisor.limbs, ty: Ty::I512 };
+        let mut rem = Value::zero(self.ty);
         for i in (0..self.bits()).rev() {
-            let carry = rem.limbs[LIMBS - 1] >> 63 != 0;
             rem = rem.shl(1);
             rem.limbs[0] |= u64::from(self.bit(i));
-            if carry || rem.ucmp(&wide_divisor) != Ordering::Less {
-                rem = rem.sub(&wide_divisor);
+            if rem.ucmp(divisor) != Ordering::Less {
+                rem = rem.sub(divisor);
                 quotient.limbs[(i / 64) as usize] |= 1 << (i % 64);
             }
         }
-        Some((quotient, Value { limbs: rem.limbs, ty: self.ty }))
+        Some((quotient, rem))
     }
 
     /// Signed quotient (truncated toward zero) and remainder (sign of the dividend); `None` for a
@@ -574,7 +572,7 @@ mod tests {
         let (q, r) = n.udiv_rem(&d).unwrap();
         assert_eq!(q.mul(&d).add(&r), n);
         assert_eq!(r.ucmp(&d), Ordering::Less);
-        // A divisor with the top bit set exercises the carry out of the remainder shift.
+        // A divisor with the top bit set: the remainder register is used to its full width.
         let big = Value::ones(ty);
         let (q, r) = big.udiv_rem(&big.lshr(1).add(&one)).unwrap();
         assert_eq!(q.to_u64(), Some(1));

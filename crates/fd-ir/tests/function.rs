@@ -169,6 +169,43 @@ fn sites_constants_and_tables() {
 }
 
 #[test]
+fn removability_is_decided_in_one_place() {
+    let func = parsed(
+        "b0:
+  v0:64 = entryreg r0
+  v1:64 = add v0, v0
+  v2:64 = udiv v0, v1
+  v3:64 = load v0
+  v4:64 = undef.value
+  v5:32 = trunc v0
+  v6:8 = trunc v0
+  v7 = intrinsic crc32(v5, v6)
+  v8:32 = result v7, 0
+  v9 = intrinsic rdtsc()
+  v10 = call v0 [] -> {r0}
+  v11:64 = calldef v10, r0
+  v12 = unknown other mem=none [] -> {zf}
+  v13:1 = effectdef v12, zf
+  store v0, v0
+  trapif.de v13
+  jump b1(v0)
+b1(v17:64):
+  return []
+",
+        "ssa",
+    );
+    assert_eq!(verify(&func), Ok(()));
+    let removable: Vec<usize> = func
+        .blocks()
+        .flat_map(|block| func.block_insts(block).collect::<Vec<_>>())
+        .filter(|&inst| func.is_removable_when_unused(inst))
+        .map(|inst| inst.index())
+        .collect();
+    // entryreg, add, undef, both truncs, the pure intrinsic and its result, calldef, effectdef.
+    assert_eq!(removable, [0, 1, 4, 5, 6, 7, 8, 11, 13]);
+}
+
+#[test]
 fn compaction_drops_garbage_and_renumbers() {
     let mut func = parsed(
         "b0:

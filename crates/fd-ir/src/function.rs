@@ -476,6 +476,19 @@ impl Function {
         self.nodes[inst].prev.expand()
     }
 
+    /// Whether deleting `inst` when nothing uses it leaves the function's behaviour unchanged:
+    /// pure ops that cannot trap, projections, and intrinsics the ISA declares pure. Everything
+    /// else has an effect of its own (state, memory, traps, control flow) or, like `Param` and a
+    /// possibly trapping division, needs more than a look at the instruction.
+    pub fn is_removable_when_unused(&self, inst: Inst) -> bool {
+        let data = &self.insts[inst];
+        match data.op {
+            Op::CallDef | Op::EffectDef | Op::Result => true,
+            Op::Intrinsic => self.isa.intrinsics.get(data.aux() as usize).is_some_and(|desc| desc.pure),
+            op => op.is_pure() && !op.may_trap(),
+        }
+    }
+
     /// The direct value operands of `inst` (block arguments on its edges are not included; see
     /// [`for_each_use`](Self::for_each_use)).
     #[inline]
