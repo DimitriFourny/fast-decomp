@@ -12,7 +12,7 @@ use std::process::Command;
 use fd_emit::{EmitOptions, EmitScratch, Facts, NoNames, PRELUDE};
 use fd_ir::test_isa::{ABI, ISA, R0};
 use fd_ir::{
-    Builder, EventKind, Form, Function, HashOracle, Interp, IntCC, Memory, Op, RegState, Trace, Ty, Va,
+    Builder, EventKind, Form, Function, HashOracle, IntCC, Interp, Memory, Op, RegState, Trace, Ty, Va,
 };
 use support::generate::{GenOptions, Rng, build_function};
 use support::structure_generate::{ProgramOptions, random_program};
@@ -117,8 +117,12 @@ fn run_compiled(name: &str, funcs: &[Function]) {
             let Some(result) = ir_result(func, &regs, &mut interp, &mut trace) else { continue };
             let args: Vec<String> =
                 params.iter().map(|&reg| format!("0x{:x}ull", regs.get(reg).low_u64())).collect();
-            writeln!(main, "    printf(\"{index} {seed} %016llx\\n\", (unsigned long long){callee}({}));", args.join(", "))
-                .unwrap();
+            writeln!(
+                main,
+                "    printf(\"{index} {seed} %016llx\\n\", (unsigned long long){callee}({}));",
+                args.join(", ")
+            )
+            .unwrap();
             writeln!(expected, "{index} {seed} {result:016x}").unwrap();
         }
     }
@@ -151,15 +155,20 @@ fn run_compiled(name: &str, funcs: &[Function]) {
 fn single_op_functions() -> Vec<Function> {
     use Op::*;
     let binary = [
-        Add, Sub, Mul, MulHiU, MulHiS, UDiv, URem, SDiv, SRem, And, Or, Xor, Shl, LShr, AShr, Rol, Ror, UMin, UMax,
-        SMin, SMax, AddSatU, SubSatU, AddSatS, SubSatS,
+        Add, Sub, Mul, MulHiU, MulHiS, UDiv, URem, SDiv, SRem, And, Or, Xor, Shl, LShr, AShr, Rol, Ror, UMin,
+        UMax, SMin, SMax, AddSatU, SubSatU, AddSatS, SubSatS,
     ];
     let unary = [Not, Neg, Clz, Ctz, Popcnt, Bswap];
     let widths = [1, 8, 9, 16, 17, 32, 33, 64, 127, 128];
     let mut funcs = Vec::new();
     let mut rng = Rng::new(77);
     let mut va = 0x10_0000u64;
-    let mut make = |build: &mut dyn FnMut(&mut Builder<'_>, fd_ir::Inst, fd_ir::Inst, fd_ir::Inst) -> Option<fd_ir::Inst>| {
+    let mut make = |build: &mut dyn FnMut(
+        &mut Builder<'_>,
+        fd_ir::Inst,
+        fd_ir::Inst,
+        fd_ir::Inst,
+    ) -> Option<fd_ir::Inst>| {
         let mut func = Function::new(&ISA);
         func.form = Form::Ssa;
         va += 0x10;
@@ -167,7 +176,11 @@ fn single_op_functions() -> Vec<Function> {
         let mut b = Builder::new(&mut func);
         let block = b.new_block();
         b.switch_to(block);
-        let (r1, r2, r3) = (b.entry_reg(fd_ir::test_isa::R1), b.entry_reg(fd_ir::test_isa::R2), b.entry_reg(fd_ir::test_isa::R3));
+        let (r1, r2, r3) = (
+            b.entry_reg(fd_ir::test_isa::R1),
+            b.entry_reg(fd_ir::test_isa::R2),
+            b.entry_reg(fd_ir::test_isa::R3),
+        );
         let wide = {
             let high = b.zext(Ty::I128, r2);
             let low = b.zext(Ty::I128, r1);
@@ -217,11 +230,7 @@ fn single_op_functions() -> Vec<Function> {
                         (0, _) => truncate(b, other, bits),
                         (_, Shl | LShr | AShr | Rol | Ror) => {
                             let ty = if form == 1 { Ty::I8 } else { Ty::bits_of(bits) };
-                            if form == 1 {
-                                b.iconst(ty, shift & 0xff)
-                            } else {
-                                truncate(b, other, bits)
-                            }
+                            if form == 1 { b.iconst(ty, shift & 0xff) } else { truncate(b, other, bits) }
                         }
                         _ => {
                             let value = fd_ir::Value::new(Ty::bits_of(bits), constant & mask(bits));
@@ -316,7 +325,8 @@ fn single_op_functions() -> Vec<Function> {
                     funcs.extend(make(&mut |b, wide, other, extra| {
                         let a = truncate(b, wide, bits);
                         let c = truncate(b, other, bits);
-                        let carry = if carry_form == 0 { b.iconst(Ty::I1, 0) } else { b.trunc(Ty::I1, extra) };
+                        let carry =
+                            if carry_form == 0 { b.iconst(Ty::I1, 0) } else { b.trunc(Ty::I1, extra) };
                         Some(b.emit(fd_ir::InstData::ternary(op, fd_ir::Sub::NONE, Ty::I1, a, c, carry)))
                     }));
                 }
@@ -384,7 +394,8 @@ fn integer_programs_compile() {
         let text = emit_text(&prepared, &mut scratch);
         let own = format!("sub_{:x}", prepared.func.va.0);
         for (at, _) in text.match_indices("sub_") {
-            let name: String = text[at..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+            let name: String =
+                text[at..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
             let is_address = name[4..].bytes().all(|byte| byte.is_ascii_hexdigit());
             if is_address && name != own {
                 callees.insert(name);

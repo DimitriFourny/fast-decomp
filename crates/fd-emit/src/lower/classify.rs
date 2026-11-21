@@ -141,7 +141,8 @@ impl Lower<'_, '_> {
                     let Some(block) = block else { continue };
                     let index = self.t.num[inst] as usize;
                     for (&edge, &pred) in cfg.pred_edges(block).iter().zip(cfg.preds(block)) {
-                        let (Some(&arg), Some(term)) = (func.edge_args(edge).get(index), func.terminator(pred))
+                        let (Some(&arg), Some(term)) =
+                            (func.edge_args(edge).get(index), func.terminator(pred))
                         else {
                             continue;
                         };
@@ -299,20 +300,28 @@ impl Lower<'_, '_> {
         }
     }
 
-    fn class_of(&mut self, inst: Inst, block: Block, reachable: bool, pending: &mut Inst, epoch: u32) -> Class {
+    fn class_of(
+        &mut self,
+        inst: Inst,
+        block: Block,
+        reachable: bool,
+        pending: &mut Inst,
+        epoch: u32,
+    ) -> Class {
         let func = self.func;
         let data = *func.inst(inst);
         let (mut depth, mut sens, mut flags, calls, other_sens) = self.operand_summary(inst);
 
         // An inlined call must be alone in its statement: no second call, and no load or
         // division whose order relative to it C would leave open.
-        if calls > 0 && (calls > 1 || other_sens) {
-            if let Some(calldef) = pending.expand() {
-                self.flip_call(calldef);
-                *pending = Inst::NONE;
-            }
-            // The flags inherited from the operands are now stale but conservative.
+        if calls > 0
+            && (calls > 1 || other_sens)
+            && let Some(calldef) = pending.expand()
+        {
+            self.flip_call(calldef);
+            *pending = Inst::NONE;
         }
+        // The flags inherited from the operands are now stale but conservative.
         let holds_pending = calls > 0 && pending.is_some();
 
         let class = match data.op {
@@ -343,11 +352,9 @@ impl Lower<'_, '_> {
                         self.t.uses[def] == 1 && Some(func.inst(def).reg()) == self.primary_reg(inst)
                     });
                 if inlinable {
-                    if !holds_pending {
-                        if let Some(calldef) = pending.expand() {
-                            self.flip_call(calldef);
-                            *pending = Inst::NONE;
-                        }
+                    if !holds_pending && let Some(calldef) = pending.expand() {
+                        self.flip_call(calldef);
+                        *pending = Inst::NONE;
                     }
                     self.t.depth[inst] = depth.saturating_add(1);
                     self.t.sens[inst] = sens;
@@ -436,13 +443,13 @@ impl Lower<'_, '_> {
 
         // A statement ends the wait of a pending call: either the call is in it, or the call
         // could not be moved past it.
-        if matches!(class, Class::Var | Class::Stmt) {
-            if let Some(calldef) = pending.expand() {
-                if !holds_pending {
-                    self.flip_call(calldef);
-                }
-                *pending = Inst::NONE;
+        if matches!(class, Class::Var | Class::Stmt)
+            && let Some(calldef) = pending.expand()
+        {
+            if !holds_pending {
+                self.flip_call(calldef);
             }
+            *pending = Inst::NONE;
         }
         class
     }
@@ -456,7 +463,15 @@ impl Lower<'_, '_> {
         }
     }
 
-    fn value_class(&mut self, inst: Inst, block: Block, reachable: bool, depth: u8, sens: u32, flags: u8) -> Class {
+    fn value_class(
+        &mut self,
+        inst: Inst,
+        block: Block,
+        reachable: bool,
+        depth: u8,
+        sens: u32,
+        flags: u8,
+    ) -> Class {
         if self.can_inline(inst, block, reachable, depth, sens, flags) {
             self.t.depth[inst] = depth;
             self.t.sens[inst] = sens;

@@ -24,7 +24,12 @@ impl AstChecker {
     /// Lowers the function of `input` into `scratch.ast` and runs it and the IR on one random
     /// register state, memory and oracle per seed (odd seeds let calls scribble over memory).
     /// Returns the first difference between the two traces.
-    pub fn check(&mut self, input: &EmitInput<'_>, scratch: &mut EmitScratch, seeds: &[u64]) -> Result<(), String> {
+    pub fn check(
+        &mut self,
+        input: &EmitInput<'_>,
+        scratch: &mut EmitScratch,
+        seeds: &[u64],
+    ) -> Result<(), String> {
         crate::lower(input, scratch);
         let isa = input.func.isa();
         for &seed in seeds {
@@ -36,7 +41,14 @@ impl AstChecker {
                 oracle
             };
             let mut memory = Memory::new(seed);
-            self.interp.run(input.func, &regs, &mut memory, &mut oracle(), self.step_limit, &mut self.ir_trace);
+            self.interp.run(
+                input.func,
+                &regs,
+                &mut memory,
+                &mut oracle(),
+                self.step_limit,
+                &mut self.ir_trace,
+            );
             memory.reset(seed);
             // The AST executes fewer, larger steps than the IR: the same budget is ample.
             self.ast_interp.run(
@@ -50,7 +62,8 @@ impl AstChecker {
                 &mut self.ast_trace,
             );
             // A run cut off by the step limit is compared on the events both produced.
-            let cut = |trace: &Trace| matches!(trace.events.last().map(|e| e.kind), Some(EventKind::StepLimit));
+            let cut =
+                |trace: &Trace| matches!(trace.events.last().map(|e| e.kind), Some(EventKind::StepLimit));
             if cut(&self.ir_trace) || cut(&self.ast_trace) {
                 if cut(&self.ir_trace) {
                     self.ir_trace.events.pop();

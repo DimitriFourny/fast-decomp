@@ -205,7 +205,16 @@ fn main() {
         }
         let facts = Facts::default();
         let options = EmitOptions { raw, ..EmitOptions::default() };
-        let input = EmitInput { func: &func, cfg: &cfg, dom: &dom, regions: &regions, abi, facts: &facts, names: &names, options };
+        let input = EmitInput {
+            func: &func,
+            cfg: &cfg,
+            dom: &dom,
+            regions: &regions,
+            abi,
+            facts: &facts,
+            names: &names,
+            options,
+        };
         text.clear();
         let clock = Instant::now();
         let stats = fd_emit::emit(&input, &mut text, &mut scratch);

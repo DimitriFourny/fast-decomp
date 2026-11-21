@@ -628,8 +628,12 @@ fn facts_and_names() {
         CallFact { call: first, args: &[string, Inst::from_u32(0)], results: &[R0], likely: false },
         CallFact { call: second, args: &[sum], results: &[R0], likely: true },
     ];
-    let values =
-        [ValueFact { value: call_value, ty: Some(TypeHint::Ptr { pointee: Some(0) }), name: Some("found"), likely: false }];
+    let values = [ValueFact {
+        value: call_value,
+        ty: Some(TypeHint::Ptr { pointee: Some(0) }),
+        name: Some("found"),
+        likely: false,
+    }];
     let facts = Facts {
         params: Some(&params),
         result: Some(ResultFact { regs: &[R0], ty: None, likely: false }),
@@ -672,4 +676,65 @@ __regs_t main_loop(uint64_t r1, uint64_t r2)
 "#,
         "\n--- got:\n{text}"
     );
+}
+
+/// Every parallel copy of four variables onto themselves (all 256 maps, permutations with
+/// cycles and duplicated sources among them) on a loop's back edge behaves like the IR, and a
+/// permutation with a cycle costs exactly one temporary per cycle.
+#[test]
+fn every_parallel_copy_of_four_variables() {
+    for map in 0..256u32 {
+        let source = |k: u32| (map >> (2 * k)) & 3;
+        let args: Vec<String> = (0..4).map(|k| format!("v{}", 10 + source(k))).collect();
+        let ir = format!(
+            "func @0x1000 isa=test form=ssa {{
+             b0:
+               v0:64 = entryreg r1
+               v1:64 = entryreg r2
+               v2:64 = entryreg r3
+               v3:64 = const 0
+               jump b1(v0, v1, v2, v3, v3)
+             b1(v10:64, v11:64, v12:64, v13:64, v14:64):
+               v15:64 = const 1
+               v16:64 = add v14, v15
+               v17:64 = const 4
+               v18:64 = mul v10, v17
+               v19:64 = add v18, v11
+               v20:64 = mul v19, v17
+               v21:64 = add v20, v12
+               v22:64 = mul v21, v17
+               v23:64 = add v22, v13
+               store v0, v23
+               v24:64 = const 5
+               v25:1 = ult v16, v24
+               branch v25, b1({}, v16), b2
+             b2:
+               return [r0=v23]
+             }}",
+            args.join(", ")
+        );
+        let text = support::emit(&ir);
+        let is_permutation = (0..4).map(source).collect::<std::collections::BTreeSet<_>>().len() == 4;
+        if is_permutation {
+            let mut cycles = 0;
+            let mut seen = [false; 4];
+            for start in 0..4 {
+                if seen[start as usize] || source(start) == start {
+                    continue;
+                }
+                cycles += 1;
+                let mut at = start;
+                while !seen[at as usize] {
+                    seen[at as usize] = true;
+                    at = source(at);
+                }
+            }
+            let prepared = support::prepare(support::parse(&ir));
+            let facts = Facts::default();
+            let input =
+                prepared.input(&fd_ir::test_isa::ABI, &facts, &fd_emit::NoNames, EmitOptions::default());
+            let stats = fd_emit::lower(&input, &mut fd_emit::EmitScratch::new());
+            assert_eq!(stats.temps, cycles, "map {map:#x}:\n{text}");
+        }
+    }
 }

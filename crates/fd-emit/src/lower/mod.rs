@@ -247,7 +247,6 @@ impl Lower<'_, '_> {
     pub(crate) fn frame_offset(&self, value: Inst) -> Option<i64> {
         frame_offset(self.func, self.abi, value, 3)
     }
-
 }
 
 fn frame_offset(func: &Function, abi: &AbiDesc, value: Inst, fuel: u32) -> Option<i64> {
@@ -271,4 +270,3 @@ fn frame_offset(func: &Function, abi: &AbiDesc, value: Inst, fuel: u32) -> Optio
         _ => None,
     }
 }
-

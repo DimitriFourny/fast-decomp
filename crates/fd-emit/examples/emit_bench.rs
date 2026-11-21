@@ -138,7 +138,8 @@ fn main() {
         format!("{corpus}/bin/sqlite-gcc-O2")
     });
     let mut structure_scratch = StructureScratch::new();
-    let prepared: Vec<Prepared> = load(&file).into_iter().map(|f| prepare(f, &mut structure_scratch)).collect();
+    let prepared: Vec<Prepared> =
+        load(&file).into_iter().map(|f| prepare(f, &mut structure_scratch)).collect();
     let insts: u64 = prepared.iter().map(|p| p.func.num_live_insts() as u64).sum();
     let facts = Facts::default();
     let inputs: Vec<EmitInput<'_>> = prepared

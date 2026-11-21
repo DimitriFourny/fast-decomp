@@ -162,9 +162,10 @@ impl AstInterp {
                     child(self, 0, then_body);
                     child(self, 1, else_body);
                 }
-                Stmt::Loop { body } | Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::For { body, .. } => {
-                    child(self, 0, body)
-                }
+                Stmt::Loop { body }
+                | Stmt::While { body, .. }
+                | Stmt::DoWhile { body, .. }
+                | Stmt::For { body, .. } => child(self, 0, body),
                 Stmt::Switch { cases, .. } => {
                     for (index, case) in ast.case_list(cases).iter().enumerate() {
                         child(self, index as u32, case.body);
@@ -341,8 +342,9 @@ impl Exec<'_> {
                     Some(slot) => Some(slot as usize),
                     None => {
                         let selector = value!(self.eval(value)).low_u64();
-                        let matching =
-                            cases.iter().position(|case| ast.case_value_list(case.values).contains(&selector));
+                        let matching = cases
+                            .iter()
+                            .position(|case| ast.case_value_list(case.values).contains(&selector));
                         matching.or_else(|| cases.iter().position(|case| case.default))
                     }
                 };
@@ -491,7 +493,11 @@ impl Exec<'_> {
         }
         let question = fd_ir::Effect {
             index: self.effects,
-            kind: if effect.kind == EffectKind::Call { OracleEffectKind::Call } else { OracleEffectKind::Unknown },
+            kind: if effect.kind == EffectKind::Call {
+                OracleEffectKind::Call
+            } else {
+                OracleEffectKind::Unknown
+            },
             va: effect.va,
             target,
             direct,

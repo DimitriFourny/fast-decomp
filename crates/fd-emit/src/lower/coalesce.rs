@@ -66,10 +66,10 @@ impl Lower<'_, '_> {
         // Children come after their parent in preorder: sizes bottom-up, in reverse.
         for &block in t.dom_order.iter().rev() {
             t.dom_last[block] += 1;
-            if let Some(parent) = self.dom.idom(block) {
-                if parent != block {
-                    t.dom_last[parent] += t.dom_last[block];
-                }
+            if let Some(parent) = self.dom.idom(block)
+                && parent != block
+            {
+                t.dom_last[parent] += t.dom_last[block];
             }
         }
         for &block in &t.dom_order {
@@ -130,9 +130,7 @@ impl Lower<'_, '_> {
             t.sorted_uses[*slot as usize] = (block, position);
             *slot += 1;
         }
-        for size in &mut t.class_size {
-            *size = 1;
-        }
+        t.class_size.fill(1);
 
         t.live.clear();
         t.live_start.clear();
@@ -262,11 +260,12 @@ impl Lower<'_, '_> {
                 }
                 stack.pop();
             }
-            if let Some(&(top, top_from_a)) = stack.last() {
-                if top_from_a != from_a && self.interferes(top, cand) {
-                    clash = true;
-                    break;
-                }
+            if let Some(&(top, top_from_a)) = stack.last()
+                && top_from_a != from_a
+                && self.interferes(top, cand)
+            {
+                clash = true;
+                break;
             }
             stack.push((cand, from_a));
             merged.push(cand);

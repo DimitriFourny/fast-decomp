@@ -47,13 +47,21 @@ pub enum Expr {
     /// A pure IR operation on `op.shape()` operands (unused slots are `NONE`), evaluated by
     /// `fd_ir::eval`. `aux` is the bit offset of `Extract`/`Insert`, or the start of the lane
     /// table of a `Shuffle` in [`Ast::tables`]. `Select` evaluates only the chosen arm.
-    Op { op: Op, sub: Sub, aux: u32, args: [ExprId; 3] },
+    Op {
+        op: Op,
+        sub: Sub,
+        aux: u32,
+        args: [ExprId; 3],
+    },
     /// Little-endian read of the node's type at an address.
     Load(ExprId),
     /// Some value: architecturally undefined or unmodelled. `site` indexes [`Ast::undefs`].
     Undef(u32),
     /// A pure intrinsic of the ISA with one result.
-    Intrinsic { id: u32, args: ListRef },
+    Intrinsic {
+        id: u32,
+        args: ListRef,
+    },
     /// The call `effect`, executed here; its value is the call's primary output.
     Call(EffectId),
     /// Logical negation of a 1-bit value.
@@ -63,7 +71,10 @@ pub enum Expr {
     Or(ExprId, ExprId),
     /// `(v1 = e1, v2 = e2, .., value)`: the assignments in [`Ast::seq_assigns`], in order, then
     /// the value. Used where a block is evaluated inside a condition.
-    Seq { assigns: ListRef, value: ExprId },
+    Seq {
+        assigns: ListRef,
+        value: ExprId,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -76,27 +87,60 @@ pub struct ExprNode {
 /// ([`StmtId::NONE`] when empty) and continues through [`StmtNode::next`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Stmt {
-    Assign { var: VarId, value: ExprId },
+    Assign {
+        var: VarId,
+        value: ExprId,
+    },
     /// Little-endian write of `value` (its type gives the width) at `addr`.
-    Store { addr: ExprId, value: ExprId },
+    Store {
+        addr: ExprId,
+        value: ExprId,
+    },
     /// A call or an unknown effect, with the variables it defines.
     Effect(EffectId),
     /// An intrinsic that is impure or has several results. `outs` are (result index, variable)
     /// pairs in [`Ast::outs`], the index stored as a register id.
-    Intrinsic { id: u32, args: ListRef, outs: ListRef },
+    Intrinsic {
+        id: u32,
+        args: ListRef,
+        outs: ListRef,
+    },
     /// An expression evaluated for its trap alone (a division whose result is unused).
     Eval(ExprId),
-    TrapIf { cond: ExprId, kind: TrapKind },
-    If { cond: ExprId, then_body: StmtId, else_body: StmtId },
+    TrapIf {
+        cond: ExprId,
+        kind: TrapKind,
+    },
+    If {
+        cond: ExprId,
+        then_body: StmtId,
+        else_body: StmtId,
+    },
     /// `for (;;) { body }`.
-    Loop { body: StmtId },
-    While { cond: ExprId, body: StmtId },
-    DoWhile { body: StmtId, cond: ExprId },
+    Loop {
+        body: StmtId,
+    },
+    While {
+        cond: ExprId,
+        body: StmtId,
+    },
+    DoWhile {
+        body: StmtId,
+        cond: ExprId,
+    },
     /// `for (init; cond; step) { body }`; `init` and `step` are lists of assignments.
-    For { init: StmtId, cond: ExprId, step: StmtId, body: StmtId },
+    For {
+        init: StmtId,
+        cond: ExprId,
+        step: StmtId,
+        body: StmtId,
+    },
     /// `cases` is a range of [`Ast::cases`]. A case body that completes continues into the next
     /// case, as in C; a `Break` leaves the switch.
-    Switch { value: ExprId, cases: ListRef },
+    Switch {
+        value: ExprId,
+        cases: ListRef,
+    },
     Break,
     Continue,
     Goto(Block),

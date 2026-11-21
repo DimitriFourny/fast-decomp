@@ -109,12 +109,12 @@ impl Lower<'_, '_> {
             }
         }
         for id in ast.stmts.ids() {
-            if let Stmt::Assign { var, value } = ast.stmt(id) {
-                if let Expr::Op { op, sub, .. } = ast.expr(value) {
-                    if sub.lane().is_scalar() && produces_float(op) {
-                        votes[var.index()] |= FLOAT_USE;
-                    }
-                }
+            if let Stmt::Assign { var, value } = ast.stmt(id)
+                && let Expr::Op { op, sub, .. } = ast.expr(value)
+                && sub.lane().is_scalar()
+                && produces_float(op)
+            {
+                votes[var.index()] |= FLOAT_USE;
             }
         }
         for (var, &vote) in ast.vars.iter_mut().zip(votes.iter()) {
@@ -238,10 +238,10 @@ impl Lower<'_, '_> {
         }
         if let Some(params) = self.facts.params {
             for (index, param) in params.iter().enumerate() {
-                if let ParamLoc::Stack(offset) = param.loc {
-                    if let Ok(found) = frame.binary_search_by_key(&offset, |object| object.offset) {
-                        frame[found].param = Some(index as u32);
-                    }
+                if let ParamLoc::Stack(offset) = param.loc
+                    && let Ok(found) = frame.binary_search_by_key(&offset, |object| object.offset)
+                {
+                    frame[found].param = Some(index as u32);
                 }
             }
         }

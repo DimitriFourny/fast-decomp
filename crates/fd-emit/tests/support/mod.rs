@@ -55,7 +55,16 @@ impl Prepared {
         names: &'a dyn Names,
         options: EmitOptions,
     ) -> EmitInput<'a> {
-        EmitInput { func: &self.func, cfg: &self.cfg, dom: &self.dom, regions: &self.regions, abi, facts, names, options }
+        EmitInput {
+            func: &self.func,
+            cfg: &self.cfg,
+            dom: &self.dom,
+            regions: &self.regions,
+            abi,
+            facts,
+            names,
+            options,
+        }
     }
 }
 
@@ -128,7 +137,13 @@ pub fn balanced(text: &str) -> Result<(), String> {
             '(' | '[' | '{' => stack.push(c),
             ')' | ']' | '}' => {
                 let open = stack.pop();
-                if open != Some(match c { ')' => '(', ']' => '[', _ => '{' }) {
+                if open
+                    != Some(match c {
+                        ')' => '(',
+                        ']' => '[',
+                        _ => '{',
+                    })
+                {
                     return Err(format!("unbalanced `{c}`"));
                 }
             }

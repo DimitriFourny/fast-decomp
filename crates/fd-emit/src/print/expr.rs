@@ -208,7 +208,9 @@ impl Printer<'_> {
             (Want::F, Repr::Z) => Conv::Func(if bits == 32 { "as_f32" } else { "as_f64" }, None),
             (Want::F, _) => Conv::Func(if bits == 32 { "as_f32" } else { "as_f64" }, Some(Want::Z)),
             (Want::Z, Repr::Z | Repr::Lit) | (Want::S, Repr::S | Repr::Lit) => Conv::None,
-            (Want::Z, Repr::S | Repr::D) | (Want::Arg, Repr::D) | (Want::Int, Repr::D | Repr::S) if !standard => {
+            (Want::Z, Repr::S | Repr::D) | (Want::Arg, Repr::D) | (Want::Int, Repr::D | Repr::S)
+                if !standard =>
+            {
                 Conv::Mask
             }
             (Want::Z, Repr::S | Repr::D) | (Want::Arg, Repr::D) => Conv::Cast(unsigned_cast()),
@@ -236,7 +238,12 @@ impl Printer<'_> {
                 self.open(parens);
                 self.natural(id, Ctx::of(P_BAND, false));
                 self.out.push_str(" & ");
-                self.wide_literal(mask(bits.min(64)), if bits > 64 { mask(bits - 64) } else { 0 }, bits, true);
+                self.wide_literal(
+                    mask(bits.min(64)),
+                    if bits > 64 { mask(bits - 64) } else { 0 },
+                    bits,
+                    true,
+                );
                 self.close(parens);
             }
             Conv::Sext => {
@@ -451,7 +458,9 @@ impl Printer<'_> {
             Expr::FrameAddr(offset) => self.frame_address(offset, ctx),
             Expr::Load(addr) => self.load(addr, bits, Want::Z, ctx),
             Expr::Undef(site) => {
-                if let Some(undef) = ast.undefs.get(site as usize).filter(|u| u.reason == UndefReason::Clobber) {
+                if let Some(undef) =
+                    ast.undefs.get(site as usize).filter(|u| u.reason == UndefReason::Clobber)
+                {
                     // Whatever a call or unknown effect left in the register.
                     self.out.push_str("__clobbered_");
                     self.out.push_str(self.input.func.isa().reg_name(undef.reg));
@@ -462,7 +471,8 @@ impl Printer<'_> {
                 self.out.push_str("()");
             }
             Expr::Intrinsic { id: intrinsic, args } => {
-                let name = self.input.func.isa().intrinsics.get(intrinsic as usize).map_or("intrinsic", |d| d.name);
+                let name =
+                    self.input.func.isa().intrinsics.get(intrinsic as usize).map_or("intrinsic", |d| d.name);
                 self.out.push_str(name);
                 self.out.push('(');
                 for (index, &arg) in ast.expr_list(args).iter().enumerate() {
@@ -696,7 +706,12 @@ impl Printer<'_> {
                 self.open(parens);
                 self.expr(a, Want::Z, Ctx::of(P_BAND, false));
                 self.out.push_str(" & ");
-                self.wide_literal(mask(bits.min(64)), if bits > 64 { mask(bits - 64) } else { 0 }, bits, true);
+                self.wide_literal(
+                    mask(bits.min(64)),
+                    if bits > 64 { mask(bits - 64) } else { 0 },
+                    bits,
+                    true,
+                );
                 self.close(parens);
             }
             Op::Extract => {
@@ -727,7 +742,12 @@ impl Printer<'_> {
                         self.out.push(')');
                     }
                     self.out.push_str(" & ");
-                    self.wide_literal(mask(bits.min(64)), if bits > 64 { mask(bits - 64) } else { 0 }, bits, true);
+                    self.wide_literal(
+                        mask(bits.min(64)),
+                        if bits > 64 { mask(bits - 64) } else { 0 },
+                        bits,
+                        true,
+                    );
                     self.close(parens);
                 }
             }
@@ -852,17 +872,18 @@ impl Printer<'_> {
         let ast = self.ast;
         let bits = ast.ty(a).bits();
         // Tests of a flag against a constant are the flag or its negation.
-        if bits == 1 && matches!(cc, IntCC::Eq | IntCC::Ne) {
-            if let Expr::Const(bit) = ast.expr(b) {
-                if (bit == 1) == (cc == IntCC::Eq) {
-                    return self.condition(a, ctx);
-                }
-                let parens = ctx.prec > P_UNARY;
-                self.open(parens);
-                self.out.push('!');
-                self.condition(a, Ctx::UNARY);
-                return self.close(parens);
+        if bits == 1
+            && matches!(cc, IntCC::Eq | IntCC::Ne)
+            && let Expr::Const(bit) = ast.expr(b)
+        {
+            if (bit == 1) == (cc == IntCC::Eq) {
+                return self.condition(a, ctx);
             }
+            let parens = ctx.prec > P_UNARY;
+            self.open(parens);
+            self.out.push('!');
+            self.condition(a, Ctx::UNARY);
+            return self.close(parens);
         }
         let (symbol, prec) = match cc {
             IntCC::Eq => (" == ", P_EQ),
@@ -872,9 +893,8 @@ impl Printer<'_> {
             IntCC::Ugt | IntCC::Sgt => (" > ", P_REL),
             IntCC::Uge | IntCC::Sge => (" >= ", P_REL),
         };
-        let both_signed = |x: Repr, y: Repr| {
-            matches!((x, y), (Repr::S, Repr::S | Repr::Lit) | (Repr::Lit, Repr::S))
-        };
+        let both_signed =
+            |x: Repr, y: Repr| matches!((x, y), (Repr::S, Repr::S | Repr::Lit) | (Repr::Lit, Repr::S));
         let want = match cc {
             IntCC::Slt | IntCC::Sle | IntCC::Sgt | IntCC::Sge => Want::S,
             IntCC::Eq | IntCC::Ne if both_signed(self.repr(a), self.repr(b)) => Want::S,
@@ -980,7 +1000,8 @@ impl Printer<'_> {
                 self.close(parens);
             }
             Op::FToSI | Op::FToUI => {
-                let mode = fd_ir::FToIMode::from_raw(kind).unwrap_or(fd_ir::FToIMode::new(RoundMode::TowardZero, false));
+                let mode = fd_ir::FToIMode::from_raw(kind)
+                    .unwrap_or(fd_ir::FToIMode::new(RoundMode::TowardZero, false));
                 self.out.push_str(if source_bits == 32 { "f32_to_" } else { "f64_to_" });
                 self.out.push(if op == Op::FToSI { 'i' } else { 'u' });
                 text::dec(self.out, u64::from(bits));
@@ -1288,10 +1309,10 @@ impl Printer<'_> {
             }
             // A call through an import slot is a call of the import.
             Expr::Load(slot) => {
-                if let Expr::Const(imm) = ast.expr(slot) {
-                    if let Some(name) = names.import_name(Va(imm)) {
-                        return self.out.push_str(name);
-                    }
+                if let Expr::Const(imm) = ast.expr(slot)
+                    && let Some(name) = names.import_name(Va(imm))
+                {
+                    return self.out.push_str(name);
                 }
             }
             _ => {}

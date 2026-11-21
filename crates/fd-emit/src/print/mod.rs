@@ -122,7 +122,6 @@ fn fact_name<'a>(facts: &Facts<'a>, var: &Var) -> Option<&'a str> {
 impl Printer<'_> {
     // ---- names ----
 
-
     pub(crate) fn var_name(&mut self, id: VarId) {
         let var = self.ast.vars[id];
         let first_use = self.s.number[id.index()] == 0;
@@ -236,11 +235,11 @@ impl Printer<'_> {
         let func = self.input.func;
         self.s.labels.clear();
         for node in ast.stmts.iter() {
-            if let Stmt::Label(block) = node.stmt {
-                if ast.label_is_used(block) {
-                    let va = func.first_inst(block).map_or(SYNTHETIC, |inst| func.inst_va(inst));
-                    self.s.labels.push((va.0, block.as_u32()));
-                }
+            if let Stmt::Label(block) = node.stmt
+                && ast.label_is_used(block)
+            {
+                let va = func.first_inst(block).map_or(SYNTHETIC, |inst| func.inst_va(inst));
+                self.s.labels.push((va.0, block.as_u32()));
             }
         }
         self.s.labels.sort_unstable();
@@ -284,10 +283,10 @@ impl Printer<'_> {
                 EffectKind::Return => {
                     let args = ast.effect_args(effect);
                     for &index in ast.effect_shown(effect) {
-                        if let Some(arg) = args.get(index as usize).filter(|arg| arg.reg != NO_REG) {
-                            if arg.reg.index() < RegSet::CAPACITY {
-                                shown.insert(arg.reg);
-                            }
+                        if let Some(arg) = args.get(index as usize).filter(|arg| arg.reg != NO_REG)
+                            && arg.reg.index() < RegSet::CAPACITY
+                        {
+                            shown.insert(arg.reg);
                         }
                     }
                 }
@@ -392,7 +391,8 @@ impl Printer<'_> {
                     if core::mem::replace(&mut any, true) {
                         self.out.push_str(", ");
                     }
-                    let input = ast.inputs.iter().copied().find(|&var| ast.vars[var].param == Some(index as u32));
+                    let input =
+                        ast.inputs.iter().copied().find(|&var| ast.vars[var].param == Some(index as u32));
                     let object = ast.frame.iter().find(|object| object.param == Some(index as u32)).copied();
                     match (input, object, param.loc) {
                         (Some(var), _, _) => {
@@ -598,13 +598,13 @@ impl Printer<'_> {
         self.var_name(var);
         self.out.push_str(" = ");
         // A pointer variable takes a pointer.
-        if let VarClass::Pointer(pointee) = self.ast.vars[var].class {
-            if self.s.reprs.get(value.index()) != Some(&Repr::P) {
-                self.out.push('(');
-                self.pointer_type(pointee);
-                self.out.push(')');
-                return self.expr(value, Want::Z, Ctx::UNARY);
-            }
+        if let VarClass::Pointer(pointee) = self.ast.vars[var].class
+            && self.s.reprs.get(value.index()) != Some(&Repr::P)
+        {
+            self.out.push('(');
+            self.pointer_type(pointee);
+            self.out.push(')');
+            return self.expr(value, Want::Z, Ctx::UNARY);
         }
         let want = self.assign_want(var);
         self.expr(value, want, Ctx::NONE);
@@ -625,8 +625,7 @@ impl Printer<'_> {
             at = node.next;
             // The point after a call that does not return prints as a remark on the call.
             let skip = after_noreturn && node.stmt == Stmt::Unreachable;
-            after_noreturn =
-                matches!(node.stmt, Stmt::Effect(effect) if ast.effects[effect].noreturn);
+            after_noreturn = matches!(node.stmt, Stmt::Effect(effect) if ast.effects[effect].noreturn);
             if !skip {
                 self.stmt(id, at.is_none());
             }
@@ -872,7 +871,9 @@ impl Printer<'_> {
             self.out.push_str(effect.reason.name());
             if let Some(mnemonic) = self.input.names.mnemonic(effect.va) {
                 self.out.push(' ');
-                for byte in mnemonic.bytes().filter(|byte| byte.is_ascii_graphic() && !matches!(byte, b'"' | b'\\')) {
+                for byte in
+                    mnemonic.bytes().filter(|byte| byte.is_ascii_graphic() && !matches!(byte, b'"' | b'\\'))
+                {
                     self.out.push(byte as char);
                 }
             }
@@ -888,15 +889,15 @@ impl Printer<'_> {
             self.out.push_str(");");
             return;
         }
-        if let Some(out) = effect.primary.and_then(|index| ast.effect_outs(effect).get(index as usize)) {
-            if out.var.is_some() {
-                self.var_name(out.var);
-                self.out.push_str(" = ");
-                if let VarClass::Pointer(pointee) = ast.vars[out.var].class {
-                    self.out.push('(');
-                    self.pointer_type(pointee);
-                    self.out.push(')');
-                }
+        if let Some(out) = effect.primary.and_then(|index| ast.effect_outs(effect).get(index as usize))
+            && out.var.is_some()
+        {
+            self.var_name(out.var);
+            self.out.push_str(" = ");
+            if let VarClass::Pointer(pointee) = ast.vars[out.var].class {
+                self.out.push('(');
+                self.pointer_type(pointee);
+                self.out.push(')');
             }
         }
         self.call(effect);

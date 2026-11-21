@@ -161,7 +161,11 @@ impl Gen<'_> {
             let inst = Inst::from_u32(raw as u32);
             let func = self.b.func();
             let ty = func.ty(inst);
-            if func.inst_block(inst) == Some(block) && !ty.is_void() && ty.bits() <= 128 && self.rng.chance(25) {
+            if func.inst_block(inst) == Some(block)
+                && !ty.is_void()
+                && ty.bits() <= 128
+                && self.rng.chance(25)
+            {
                 exported.push(inst);
             }
         }
@@ -207,7 +211,8 @@ impl Gen<'_> {
         if ty.bits() <= 64 {
             self.b.iconst(ty, value)
         } else {
-            let wide = fd_ir::Value::from_u128(ty, u128::from(value) | (u128::from(value.rotate_left(17)) << 64));
+            let wide =
+                fd_ir::Value::from_u128(ty, u128::from(value) | (u128::from(value.rotate_left(17)) << 64));
             let wide = if self.rng.chance(50) { fd_ir::Value::new(ty, value) } else { wide };
             self.b.const_value(&wide)
         }
@@ -401,7 +406,8 @@ impl Gen<'_> {
                 if self.rng.chance(50) { self.b.zext(ty, a) } else { self.b.sext(ty, a) }
             }
             26..=28 => {
-                let mut wider: Vec<Ty> = [Ty::I16, Ty::I32, Ty::I64].into_iter().filter(|t| t.bits() > bits).collect();
+                let mut wider: Vec<Ty> =
+                    [Ty::I16, Ty::I32, Ty::I64].into_iter().filter(|t| t.bits() > bits).collect();
                 if self.opts.wide {
                     wider.push(Ty::I128);
                 }
@@ -672,10 +678,11 @@ impl Gen<'_> {
             self.cur[k] = vector;
         }
         // What the call left in a clobbered register (premise P1).
-        if clobbers && self.rng.chance(40) {
-            if let Some(k) = self.random_var(|ty| ty == Ty::I64) {
-                self.cur[k] = self.b.clobbered(R3);
-            }
+        if clobbers
+            && self.rng.chance(40)
+            && let Some(k) = self.random_var(|ty| ty == Ty::I64)
+        {
+            self.cur[k] = self.b.clobbered(R3);
         }
     }
 
@@ -818,8 +825,11 @@ impl Gen<'_> {
                     .enumerate()
                     .map(|(value, &target)| {
                         let value = value as u64;
-                        let value =
-                            if negative && value % 2 == 1 { value.wrapping_neg() & low_mask(selector_ty) } else { value };
+                        let value = if negative && value % 2 == 1 {
+                            value.wrapping_neg() & low_mask(selector_ty)
+                        } else {
+                            value
+                        };
                         (value, blocks[target])
                     })
                     .collect();

@@ -7,8 +7,8 @@ use fd_structure::{Cond, CondExit, CondId, LoopForm, LoopInfo, Node, NodeId, Tra
 
 use super::{CALL, Class, FrameUse, Lower, Move, ONCE};
 use crate::ast::{
-    Arg, Body, Case, Effect, EffectId, EffectKind, Expr, ExprId, NO_REG, Out, Stmt, StmtId, UndefSite,
-    VarId, VarKind, op_arity,
+    Arg, Body, Case, Effect, EffectId, EffectKind, Expr, ExprId, NO_REG, Out, Stmt, StmtId, UndefSite, VarId,
+    VarKind, op_arity,
 };
 
 /// What `break` and `continue` mean at the current place of the text.
@@ -45,10 +45,10 @@ impl Lower<'_, '_> {
         self.ast.label_refs.resize(func.num_blocks(), 0);
         for block in func.blocks() {
             for edge in func.block_succs(block) {
-                if let Transfer::Break(node) = regions.transfer(edge) {
-                    if let Some(count) = self.t.break_count.get_mut(node) {
-                        *count += 1;
-                    }
+                if let Transfer::Break(node) = regions.transfer(edge)
+                    && let Some(count) = self.t.break_count.get_mut(node)
+                {
+                    *count += 1;
                 }
             }
         }
@@ -77,12 +77,12 @@ impl Lower<'_, '_> {
     /// Records that `addr` is accessed with the width of `ty` when it is a frame address (the
     /// leaf was just built and recorded as an address).
     fn note_frame_access(&mut self, addr: ExprId, ty: Ty) {
-        if let Expr::FrameAddr(offset) = self.ast.expr(addr) {
-            if let (Some(last), Some(bytes)) = (self.t.frame_uses.last_mut(), ty.bytes()) {
-                if last.offset == offset && last.size == 0 {
-                    last.size = bytes;
-                }
-            }
+        if let Expr::FrameAddr(offset) = self.ast.expr(addr)
+            && let (Some(last), Some(bytes)) = (self.t.frame_uses.last_mut(), ty.bytes())
+            && last.offset == offset
+            && last.size == 0
+        {
+            last.size = bytes;
         }
     }
 
@@ -162,10 +162,10 @@ impl Lower<'_, '_> {
                 self.ast.push_expr(ty, Expr::Load(addr))
             }
             op if op.is_pure() => {
-                if matches!(op, Op::Add | Op::Sub) {
-                    if let Some(offset) = self.frame_offset(value) {
-                        return self.frame_addr(offset);
-                    }
+                if matches!(op, Op::Add | Op::Sub)
+                    && let Some(offset) = self.frame_offset(value)
+                {
+                    return self.frame_addr(offset);
                 }
                 self.op_expr(value)
             }
@@ -353,11 +353,14 @@ impl Lower<'_, '_> {
                 self.t.shown_stack.push(index as u32);
             }
         }
-        let args = ListRef { start: self.ast.args.len() as u32, len: (self.t.arg_stack.len() - arg_base) as u32 };
+        let args =
+            ListRef { start: self.ast.args.len() as u32, len: (self.t.arg_stack.len() - arg_base) as u32 };
         self.ast.args.extend_from_slice(&self.t.arg_stack[arg_base..]);
         self.t.arg_stack.truncate(arg_base);
-        let shown =
-            ListRef { start: self.ast.shown.len() as u32, len: (self.t.shown_stack.len() - shown_base) as u32 };
+        let shown = ListRef {
+            start: self.ast.shown.len() as u32,
+            len: (self.t.shown_stack.len() - shown_base) as u32,
+        };
         self.ast.shown.extend_from_slice(&self.t.shown_stack[shown_base..]);
         self.t.shown_stack.truncate(shown_base);
 
@@ -498,7 +501,9 @@ impl Lower<'_, '_> {
     /// once (a duplicated exit) gets its label at the first place only: a jump to it reaches
     /// one copy, which behaves like any other.
     fn label(&mut self, block: Block, out: &mut Body) {
-        if (self.regions.has_label(block) || self.t.extra_label.contains(block)) && self.t.labelled.insert(block) {
+        if (self.regions.has_label(block) || self.t.extra_label.contains(block))
+            && self.t.labelled.insert(block)
+        {
             self.push(out, Stmt::Label(block), SYNTHETIC);
         }
     }
@@ -610,7 +615,8 @@ impl Lower<'_, '_> {
             }
             // Every pending destination is still read: a cycle. Evaluate one source now.
             // (A source already in a temporary reads nothing and blocks nobody.)
-            let unsaved = |pending_move: &Move| !pending_move.done && pending_move.reads.0 != pending_move.reads.1;
+            let unsaved =
+                |pending_move: &Move| !pending_move.done && pending_move.reads.0 != pending_move.reads.1;
             let Some(index) = self.t.moves.iter().position(unsaved) else { break };
             let Move { src, reads: (start, end), .. } = self.t.moves[index];
             let ty = self.ast.ty(src);
@@ -808,7 +814,15 @@ impl Lower<'_, '_> {
     }
 
     /// The `if` itself; the statements of `head` are already emitted.
-    fn gen_if(&mut self, head: Block, cond: CondId, then_body: NodeId, else_body: NodeId, ctx: Ctx, out: &mut Body) {
+    fn gen_if(
+        &mut self,
+        head: Block,
+        cond: CondId,
+        then_body: NodeId,
+        else_body: NodeId,
+        ctx: Ctx,
+        out: &mut Body,
+    ) {
         let va = self.terminator_va(head);
         let (edges, _) = self.arm_edges(cond);
         let test = self.cond_expr(cond, head);
@@ -914,9 +928,12 @@ impl Lower<'_, '_> {
     fn ends_in_jump(&self, body: &Body) -> bool {
         let Some(last) = body.last() else { return false };
         match self.ast.stmt(last) {
-            Stmt::Break | Stmt::Continue | Stmt::Goto(_) | Stmt::Exit(_) | Stmt::Trap(_) | Stmt::Unreachable => {
-                true
-            }
+            Stmt::Break
+            | Stmt::Continue
+            | Stmt::Goto(_)
+            | Stmt::Exit(_)
+            | Stmt::Trap(_)
+            | Stmt::Unreachable => true,
             Stmt::Effect(effect) => self.ast.effects[effect].noreturn,
             _ => false,
         }
@@ -950,8 +967,10 @@ impl Lower<'_, '_> {
     /// it is then the same as starting the next iteration.
     fn silent_tail(&self, block: Block) -> bool {
         let func = self.func;
-        let is_block_node =
-            self.regions.node_of(block).is_some_and(|node| matches!(self.regions.node(node), Node::Block { .. }));
+        let is_block_node = self
+            .regions
+            .node_of(block)
+            .is_some_and(|node| matches!(self.regions.node(node), Node::Block { .. }));
         let jump = func.terminator(block).filter(|&term| func.op(term) == Op::Jump);
         is_block_node
             && !self.regions.has_label(block)
