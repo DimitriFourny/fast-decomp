@@ -1,0 +1,587 @@
+//! What every instruction becomes: use counts, classes, and the statement an inlined value is
+//! evaluated in.
+
+use fd_ir::{Block, Inst, Op};
+
+use super::{CALL, Class, FORCE_VAR, Lower, MAX_EXPR_DEPTH, NEEDED, NO_CAND, NO_SENS, ONCE};
+
+/// An instruction no load or trapping operation may be moved across: it changes memory or is an
+/// event of its own.
+fn is_barrier(lower: &Lower<'_, '_>, inst: Inst) -> bool {
+    let data = lower.func.inst(inst);
+    match data.op {
+        Op::Store | Op::Call | Op::Unknown | Op::TrapIf => true,
+        Op::Intrinsic => !lower.func.isa().intrinsics.get(data.aux() as usize).is_some_and(|d| d.pure),
+        _ => false,
+    }
+}
+
+/// Casts that are cheaper to repeat at every use than to name.
+fn is_cast(op: Op) -> bool {
+    matches!(op, Op::Trunc | Op::ZExt | Op::SExt | Op::Extract)
+}
+
+impl Lower<'_, '_> {
+    pub(crate) fn classify(&mut self) {
+        let n = self.func.num_insts();
+        let t = &mut *self.t;
+        t.uses.reset(n, 0);
+        t.user.reset(n, Inst::NONE);
+        t.class.reset(n, Class::None);
+        t.flags.reset(n, 0);
+        t.num.reset(n, 0);
+        t.epoch.reset(n, 0);
+        t.sens.reset(n, NO_SENS);
+        t.depth.reset(n, 0);
+        t.root.reset(n, Inst::NONE);
+        t.cand.reset(n, NO_CAND);
+        t.first_entry.clear();
+        t.first_entry.resize(self.func.isa().regs.len(), Inst::NONE);
+        self.count_uses();
+        self.assign_classes();
+    }
+
+    /// Calls `f` with every value the emitted form of `inst` reads: its operands, the arguments
+    /// on its edges for the parameters that are needed (the others get no copy), and the
+    /// arguments a call fact names beyond the snapshot. Valid once `mark_needed` has run.
+    fn for_each_read(&self, inst: Inst, mut f: impl FnMut(Inst)) {
+        let func = self.func;
+        for &arg in func.args(inst) {
+            f(arg);
+        }
+        for edge in func.succ_edges(inst) {
+            let params = func.block_params(func.edge_target(edge));
+            for (param, &arg) in params.zip(func.edge_args(edge)) {
+                if self.t.flags[param] & NEEDED != 0 {
+                    f(arg);
+                }
+            }
+        }
+        if self.facts.calls.is_empty() || !matches!(func.op(inst), Op::Call | Op::TailCall) {
+            return;
+        }
+        let Some(fact) = self.facts.call(inst) else { return };
+        let snapshot = func.args(inst).get(1..).unwrap_or(&[]);
+        for &arg in fact.args {
+            if !snapshot.contains(&arg) {
+                f(arg);
+            }
+        }
+    }
+
+    /// Whether `inst` is emitted whatever uses its value: it has an effect, can trap, or ends
+    /// its block.
+    fn is_root(&self, inst: Inst) -> bool {
+        let func = self.func;
+        let data = func.inst(inst);
+        match data.op {
+            Op::Param | Op::Load | Op::CallDef | Op::EffectDef | Op::Result => false,
+            Op::Intrinsic => !func.isa().intrinsics.get(data.aux() as usize).is_some_and(|desc| desc.pure),
+            op if op.is_pure() => op.may_trap(),
+            _ => true,
+        }
+    }
+
+    fn mark(&mut self, inst: Inst) {
+        if self.t.flags[inst] & NEEDED == 0 {
+            self.t.flags[inst] |= NEEDED;
+            self.t.work.push(inst);
+        }
+    }
+
+    /// Records that the needed instruction `user` (in `block`) reads `value`, which is needed
+    /// therefore. A value used from a block the entry does not reach must be a variable.
+    fn read(&mut self, value: Inst, user: Inst, block: Option<fd_ir::Block>) {
+        self.t.uses[value] += 1;
+        self.t.user[value] = user;
+        if block.is_some_and(|block| !self.cfg.is_reachable(block)) && self.func.inst_block(value) != block {
+            self.t.flags[value] |= FORCE_VAR;
+        }
+        self.mark(value);
+    }
+
+    /// Pass A: the instructions the text needs, as a worklist from the roots, and the use count
+    /// and user of every value. A needed value needs its operands, a needed parameter the
+    /// argument of every edge into its block (read by that edge's terminator). So a value that
+    /// only feeds a dead parameter, or a cycle of parameters nothing reads, is not emitted.
+    /// Code the entry does not reach is never executed and kept as it is. The reads are those
+    /// of [`for_each_read`](Self::for_each_read).
+    fn count_uses(&mut self) {
+        let func = self.func;
+        let cfg = self.cfg;
+        self.t.work.clear();
+        for block in func.blocks() {
+            let reachable = cfg.is_reachable(block);
+            // `num` holds the index of each parameter until positions are numbered.
+            for (index, param) in func.block_params(block).enumerate() {
+                self.t.num[param] = index as u32;
+            }
+            for inst in func.block_insts(block) {
+                if !reachable || self.is_root(inst) {
+                    self.mark(inst);
+                }
+            }
+        }
+        while let Some(inst) = self.t.work.pop() {
+            let block = func.inst_block(inst);
+            for &arg in func.args(inst) {
+                self.read(arg, inst, block);
+            }
+            match func.op(inst) {
+                Op::Call | Op::TailCall if !self.facts.calls.is_empty() => {
+                    let Some(fact) = self.facts.call(inst) else { continue };
+                    let snapshot = func.args(inst).get(1..).unwrap_or(&[]);
+                    for &arg in fact.args {
+                        if !snapshot.contains(&arg) {
+                            self.read(arg, inst, block);
+                        }
+                    }
+                }
+                Op::Param => {
+                    let Some(block) = block else { continue };
+                    let index = self.t.num[inst] as usize;
+                    for (&edge, &pred) in cfg.pred_edges(block).iter().zip(cfg.preds(block)) {
+                        let (Some(&arg), Some(term)) =
+                            (func.edge_args(edge).get(index), func.terminator(pred))
+                        else {
+                            continue;
+                        };
+                        self.read(arg, term, Some(pred));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Depth, sensitivity and flags that the inlined operands of `inst` pass on to it, and
+    /// whether one of them holds a call.
+    fn operand_summary(&self, inst: Inst) -> (u8, u32, u8, u32, bool) {
+        let (mut depth, mut sens, mut flags, mut calls, mut other_sens) = (0u8, NO_SENS, 0u8, 0u32, false);
+        for &arg in self.func.args(inst) {
+            if self.t.class[arg] != Class::Inline {
+                continue;
+            }
+            depth = depth.max(self.t.depth[arg]);
+            sens = sens.min(self.t.sens[arg]);
+            let arg_flags = self.t.flags[arg];
+            flags |= arg_flags & (ONCE | CALL);
+            if arg_flags & CALL != 0 {
+                calls += 1;
+            } else if self.t.sens[arg] != NO_SENS {
+                other_sens = true;
+            }
+        }
+        (depth, sens, flags, calls, other_sens)
+    }
+
+    /// Whether the single-use value `inst` (with the given summary of its own expression) may be
+    /// evaluated inside its user instead of where it stands.
+    fn can_inline(&self, inst: Inst, block: Block, reachable: bool, depth: u8, sens: u32, flags: u8) -> bool {
+        let t = &*self.t;
+        if t.uses[inst] != 1 || t.flags[inst] & FORCE_VAR != 0 || depth > MAX_EXPR_DEPTH {
+            return false;
+        }
+        let user = t.user[inst];
+        let same_block = self.func.inst_block(user) == Some(block);
+        if !reachable && !same_block {
+            return false;
+        }
+        // A load or a trapping operation is only moved within its block, and not across
+        // anything that changes memory or is an event.
+        if sens != NO_SENS && (!same_block || t.epoch[user] != sens) {
+            return false;
+        }
+        if flags & ONCE != 0 {
+            let position = self.func.args(user).iter().position(|&arg| arg == inst);
+            let user_op = self.func.op(user);
+            match position {
+                // A block argument: its copy runs only when the edge is taken, and not at all
+                // when the parameter is dead.
+                None => return false,
+                Some(index) => {
+                    // C evaluates only the chosen arm of `?:`.
+                    if user_op == Op::Select && index > 0 && self.func.inst(user).lane().is_scalar() {
+                        return false;
+                    }
+                    if self.operand_hidden_by_fact(user, index) {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// Whether operand `index` of the site instruction `user` is left out of the text because a
+    /// fact says it is no argument or result.
+    pub(crate) fn operand_hidden_by_fact(&self, user: Inst, index: usize) -> bool {
+        let func = self.func;
+        match func.op(user) {
+            Op::Call | Op::TailCall if index > 0 => match self.facts.call(user) {
+                Some(fact) => !fact.args.contains(&func.args(user)[index]),
+                None => false,
+            },
+            Op::Return => match self.facts.result {
+                Some(result) => {
+                    let reads = func.site_reads(func.inst(user).site());
+                    !reads.get(index).is_some_and(|reg| result.regs.contains(reg))
+                }
+                None => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// The only needed projection of `call`, if there is exactly one.
+    fn single_projection(&self, call: Inst) -> Option<Inst> {
+        let func = self.func;
+        let mut found = None;
+        let mut cursor = func.next_inst(call);
+        while let Some(inst) = cursor {
+            if !func.op(inst).is_projection() || func.args(inst).first() != Some(&call) {
+                break;
+            }
+            if self.t.flags[inst] & NEEDED != 0 {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(inst);
+            }
+            cursor = func.next_inst(inst);
+        }
+        found
+    }
+
+    /// Makes the pending inlined call an ordinary statement again.
+    fn flip_call(&mut self, calldef: Inst) {
+        let call = self.func.args(calldef)[0];
+        self.t.class[calldef] = Class::Out;
+        self.t.class[call] = Class::Stmt;
+        self.t.flags[calldef] &= !(ONCE | CALL);
+        self.t.sens[calldef] = NO_SENS;
+        self.t.depth[calldef] = 0;
+    }
+
+    /// Pass B, forward: position numbers, barrier epochs and the class of every instruction.
+    fn assign_classes(&mut self) {
+        let func = self.func;
+        let mut num = 1u32;
+        let all_reachable = func.num_live_blocks() == self.cfg.rpo().len();
+        let reachable_blocks = self.cfg.rpo().iter().copied().map(|block| (block, true));
+        let unreachable_blocks = func
+            .blocks()
+            .filter(|&block| !all_reachable && !self.cfg.is_reachable(block))
+            .map(|block| (block, false));
+        for (block, reachable) in reachable_blocks.chain(unreachable_blocks) {
+            // Positions and epochs first: deciding whether a value may move to its user needs
+            // the epoch of the user, which comes later in the block.
+            let mut epoch = 0u32;
+            for inst in func.block_insts(block) {
+                self.t.num[inst] = num;
+                num += 1;
+                self.t.epoch[inst] = epoch;
+                if self.t.flags[inst] & NEEDED != 0 && is_barrier(self, inst) {
+                    epoch += 1;
+                }
+            }
+            // The `CallDef` of a call that is being inlined into the statement after it.
+            let mut pending = Inst::NONE;
+            for inst in func.block_insts(block) {
+                if self.t.flags[inst] & NEEDED == 0 {
+                    continue;
+                }
+                // Barriers up to and including this instruction.
+                let epoch = self.t.epoch[inst] + u32::from(is_barrier(self, inst));
+                let class = self.class_of(inst, block, reachable, &mut pending, epoch);
+                self.t.class[inst] = class;
+            }
+            debug_assert!(pending.is_none());
+        }
+    }
+
+    fn class_of(
+        &mut self,
+        inst: Inst,
+        block: Block,
+        reachable: bool,
+        pending: &mut Inst,
+        epoch: u32,
+    ) -> Class {
+        let func = self.func;
+        let data = *func.inst(inst);
+        let (mut depth, mut sens, mut flags, calls, other_sens) = self.operand_summary(inst);
+
+        // An inlined call must be alone in its statement: no second call, and no load or
+        // division whose order relative to it C would leave open.
+        if calls > 0
+            && (calls > 1 || other_sens)
+            && let Some(calldef) = pending.expand()
+        {
+            self.flip_call(calldef);
+            *pending = Inst::NONE;
+        }
+        // The flags inherited from the operands are now stale but conservative.
+        let holds_pending = calls > 0 && pending.is_some();
+
+        let class = match data.op {
+            Op::Param => Class::Param,
+            // One value per register and run: rebuilt at every use like a constant.
+            Op::Const | Op::ConstWide => Class::Leaf,
+            Op::Undef if data.undef_reason() == fd_ir::UndefReason::Clobber => Class::Leaf,
+            Op::EntryReg => {
+                let reg = data.reg();
+                if reg == self.abi.sp {
+                    Class::Leaf
+                } else {
+                    match self.t.first_entry.get_mut(reg.index()) {
+                        Some(first) if first.is_none() => {
+                            *first = inst;
+                            Class::Input
+                        }
+                        Some(_) => Class::Alias,
+                        None => Class::Var,
+                    }
+                }
+            }
+            Op::Call => {
+                let site = func.site(data.site());
+                let inlinable = !site.noreturn
+                    && reachable
+                    && self.single_projection(inst).is_some_and(|def| {
+                        self.t.uses[def] == 1 && Some(func.inst(def).reg()) == self.primary_reg(inst)
+                    });
+                if inlinable {
+                    if !holds_pending && let Some(calldef) = pending.expand() {
+                        self.flip_call(calldef);
+                        *pending = Inst::NONE;
+                    }
+                    self.t.depth[inst] = depth.saturating_add(1);
+                    self.t.sens[inst] = sens;
+                    self.t.flags[inst] |= flags;
+                    // Decided for good when the `CallDef` is classified, right after this.
+                    Class::Inline
+                } else {
+                    Class::Stmt
+                }
+            }
+            Op::CallDef => {
+                let call = func.args(inst)[0];
+                if self.t.class[call] == Class::Inline {
+                    // The call is evaluated where its result is used: sensitive from here on.
+                    let depth = self.t.depth[call];
+                    let flags = ONCE | CALL;
+                    self.t.depth[inst] = depth;
+                    self.t.sens[inst] = epoch;
+                    self.t.flags[inst] |= flags;
+                    if self.can_inline(inst, block, reachable, depth, epoch, flags) {
+                        // A call inside the arguments stays pending through this one.
+                        *pending = inst;
+                        return Class::Inline;
+                    }
+                    self.flip_call(inst);
+                    // Whatever call its arguments hold is evaluated in this statement.
+                    *pending = Inst::NONE;
+                }
+                return Class::Out;
+            }
+            Op::EffectDef => return Class::Out,
+            Op::Intrinsic => {
+                let pure_single = func
+                    .isa()
+                    .intrinsics
+                    .get(data.aux() as usize)
+                    .is_some_and(|desc| desc.pure && desc.results.len() == 1);
+                if pure_single && self.t.uses[inst] == 1 {
+                    self.t.depth[inst] = depth.saturating_add(1);
+                    self.t.sens[inst] = sens;
+                    self.t.flags[inst] |= flags;
+                    return Class::Inline;
+                }
+                Class::Stmt
+            }
+            Op::Result => {
+                let parent = func.args(inst)[0];
+                if self.t.class[parent] != Class::Inline {
+                    return Class::Out;
+                }
+                depth = self.t.depth[parent];
+                sens = self.t.sens[parent];
+                flags = self.t.flags[parent] & (ONCE | CALL);
+                self.value_class(inst, block, reachable, depth, sens, flags)
+            }
+            Op::Load => {
+                depth = depth.saturating_add(1);
+                sens = sens.min(epoch);
+                self.value_class(inst, block, reachable, depth, sens, flags)
+            }
+            op if op.is_pure() => {
+                if matches!(op, Op::Add | Op::Sub) && self.frame_offset(inst).is_some() {
+                    return Class::Leaf;
+                }
+                depth = depth.saturating_add(1);
+                if op.may_trap() {
+                    sens = sens.min(epoch);
+                    flags |= ONCE;
+                }
+                if self.t.uses[inst] == 0 {
+                    // Kept for its trap alone.
+                    Class::Stmt
+                } else if is_cast(op)
+                    && data.lane().is_scalar()
+                    && self.t.uses[inst] >= 2
+                    && self.cast_operand_is_variable(func.args(inst)[0])
+                    && reachable
+                {
+                    Class::Cast
+                } else {
+                    self.value_class(inst, block, reachable, depth, sens, flags)
+                }
+            }
+            _ => Class::Stmt,
+        };
+
+        // A statement ends the wait of a pending call: either the call is in it, or the call
+        // could not be moved past it.
+        if matches!(class, Class::Var | Class::Stmt)
+            && let Some(calldef) = pending.expand()
+        {
+            if !holds_pending {
+                self.flip_call(calldef);
+            }
+            *pending = Inst::NONE;
+        }
+        class
+    }
+
+    /// Whether the operand of a cast is a variable (directly, or as a repeated `EntryReg`), so
+    /// that repeating the cast repeats nothing else.
+    fn cast_operand_is_variable(&self, value: Inst) -> bool {
+        match self.t.class[value] {
+            Class::Alias => self.t.class[self.through(value)].is_variable(),
+            class => class.is_variable(),
+        }
+    }
+
+    fn value_class(
+        &mut self,
+        inst: Inst,
+        block: Block,
+        reachable: bool,
+        depth: u8,
+        sens: u32,
+        flags: u8,
+    ) -> Class {
+        if self.can_inline(inst, block, reachable, depth, sens, flags) {
+            self.t.depth[inst] = depth;
+            self.t.sens[inst] = sens;
+            self.t.flags[inst] |= flags;
+            Class::Inline
+        } else {
+            Class::Var
+        }
+    }
+
+    /// The statement the needed instruction `inst` is evaluated in. Valid once the users of
+    /// `inst` have been visited by [`roots_and_uses`](Self::roots_and_uses).
+    #[inline]
+    fn root_of(&self, inst: Inst) -> Inst {
+        if self.t.class[inst] == Class::Inline {
+            let user = self.t.user[inst];
+            let root = self.t.root[user];
+            if root.is_some() { root } else { user }
+        } else {
+            inst
+        }
+    }
+
+    /// Marks the values that block parameters connect (the candidates of coalescing), then
+    /// records, for every candidate, the statements that read it: an inlined instruction reads
+    /// its operands where the statement it is part of stands, not where it stands itself.
+    pub(crate) fn roots_and_uses(&mut self) {
+        let func = self.func;
+        let t = &mut *self.t;
+        t.cand_value.clear();
+        t.eff_uses.clear();
+        // A register input is assigned once, before the body runs, not where its `EntryReg`
+        // stands: when the entry block is entered again, the input is live around that cycle,
+        // which the liveness below does not model. Such inputs keep their own variable.
+        let entry = func.entry();
+        let entry_repeats = self.cfg.preds(entry).iter().any(|&pred| self.cfg.is_reachable(pred));
+        // Candidates.
+        for &block in self.cfg.rpo() {
+            if func.num_params(block) == 0 {
+                continue;
+            }
+            for (index, param) in func.block_params(block).enumerate() {
+                if t.class[param] != Class::Param {
+                    continue;
+                }
+                if t.cand[param] == NO_CAND {
+                    t.cand[param] = t.cand_value.len() as u32;
+                    t.cand_value.push(param);
+                }
+                for &edge in self.cfg.pred_edges(block) {
+                    let Some(&arg) = func.edge_args(edge).get(index) else { continue };
+                    if t.class[arg] == Class::Alias {
+                        continue;
+                    }
+                    if t.class[arg].is_variable()
+                        && !(entry_repeats && t.class[arg] == Class::Input)
+                        && t.cand[arg] == NO_CAND
+                        && func.inst_block(arg).is_some_and(|b| self.cfg.is_reachable(b))
+                    {
+                        t.cand[arg] = t.cand_value.len() as u32;
+                        t.cand_value.push(arg);
+                    }
+                }
+            }
+        }
+        // Roots and effective uses.
+        if self.t.cand_value.is_empty() {
+            return;
+        }
+        let with_facts = !self.facts.calls.is_empty();
+        for &block in self.cfg.rpo().iter().rev() {
+            let mut cursor = func.last_inst(block);
+            while let Some(inst) = cursor {
+                cursor = func.prev_inst(inst);
+                if self.t.flags[inst] & NEEDED == 0 {
+                    continue;
+                }
+                let root = self.root_of(inst);
+                self.t.root[inst] = root;
+                let Some(root_block) = func.inst_block(root) else { continue };
+                let (root_block, position) = (root_block.as_u32(), self.t.num[root]);
+                let record = |lower: &mut Self, value: Inst| {
+                    // A repeated cast reads its operand wherever it is repeated.
+                    let cand = lower.t.cand[lower.through(value)];
+                    if cand != NO_CAND {
+                        lower.t.eff_uses.push((cand, root_block, position));
+                    }
+                };
+                if with_facts && matches!(func.op(inst), Op::Call | Op::TailCall) {
+                    let mut values = core::mem::take(&mut self.t.block_stack_insts);
+                    values.clear();
+                    self.for_each_read(inst, |value| values.push(value));
+                    for &value in &values {
+                        record(self, value);
+                    }
+                    self.t.block_stack_insts = values;
+                    continue;
+                }
+                for &value in func.args(inst) {
+                    record(self, value);
+                }
+                for edge in func.succ_edges(inst) {
+                    let params = func.block_params(func.edge_target(edge));
+                    for (param, &value) in params.zip(func.edge_args(edge)) {
+                        if self.t.flags[param] & NEEDED != 0 {
+                            record(self, value);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

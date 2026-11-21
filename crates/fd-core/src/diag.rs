@@ -40,6 +40,9 @@ pub enum DiagCode {
     SizeCutoff,
     /// A heuristic fact was used (it is marked `likely` in the output).
     Heuristic,
+    /// A stack fact could not be proven (an exit's stack pointer, a frame offset); the IR keeps it
+    /// explicit.
+    UnprovenStack,
     /// A function graph contradicts the code bytes (a block continues after an instruction that
     /// leaves it, a conditional jump inside a block, a block end that does not match its last
     /// instruction): the lifter follows the bytes and ends the block with an unresolved jump.
@@ -62,6 +65,7 @@ impl DiagCode {
             DiagCode::PremiseViolated => "premise-violated",
             DiagCode::SizeCutoff => "size-cutoff",
             DiagCode::Heuristic => "heuristic",
+            DiagCode::UnprovenStack => "unproven-stack",
             DiagCode::GraphMismatch => "graph-mismatch",
             DiagCode::Internal => "internal",
         }

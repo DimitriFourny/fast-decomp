@@ -286,6 +286,15 @@ reported by the CLI; a function whose code visibly violates one (e.g. writes MXC
   touch the function's non-escaped stack slots.
 - **P7 Dead reads.** A memory read whose value is never used may be dropped: the output does not
   preserve the faults of unused loads.
+- **P8 Frame ownership.** (a) A callee reads and writes only its own stack arguments (one contiguous
+  range starting at the stack pointer of the call, after the shadow space) and, on Win64, the shadow
+  space; the caller does not re-read those bytes after the call before writing them. (b) The slots where
+  a function saves callee-saved registers, and its stack-protector slot, are accessed only by the
+  function's own loads and stores. (c) A pointer to a frame object that escapes may reach every other
+  slot of the frame except those of (b): after an escape nothing else in the frame is treated as
+  private. (d) A stack pointer moved by a run-time amount moves down. `docs/STACK.md` has the argument.
+- **P9 Stack protector.** The stack-protector check passes; its store, test and failing branch are
+  removed and the function is marked as protected.
 
 ## Validity checks
 
