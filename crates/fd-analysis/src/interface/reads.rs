@@ -17,11 +17,24 @@ pub(crate) const RESULT: u8 = 4;
 /// The value is passed as a `likely` argument (the prepared-prefix rule) and has no semantic use.
 pub(crate) const LIKELY: u8 = 8;
 
+/// The markings are bit-precise: each value carries the mask of its low 128 bits that matter (a
+/// wider value: all of them), so that `setne r9b` (an `insert` of one byte into the old `r9`)
+/// followed by a use of the low byte does not make the old `r9`, the caller's, matter.
 #[derive(Default)]
 pub(crate) struct Relevance {
     marks: Vec<u8>,
+    /// Demanded bits of the marking in progress (`current`).
+    masks: Vec<u128>,
+    current: u8,
     work: Vec<Inst>,
     pending: Vec<Inst>,
+}
+
+const ALL: u128 = u128::MAX;
+
+/// The mask of the low `bits` bits (all for 128 and more).
+fn low(bits: u32) -> u128 {
+    if bits >= 128 { ALL } else { (1u128 << bits) - 1 }
 }
 
 /// The registers a tail call's callee reads, those it preserves, and whether it returns.
@@ -51,20 +64,55 @@ impl Relevance {
     pub(crate) fn reset(&mut self, func: &Function) {
         self.marks.clear();
         self.marks.resize(func.num_insts(), 0);
+        self.masks.clear();
+        self.masks.resize(func.num_insts(), 0);
+        self.current = 0;
         self.work.clear();
     }
 
+    /// Whether `value` has the mark `bit` (a finished marking, or the one in progress).
     pub(crate) fn marked(&self, value: Inst, bit: u8) -> bool {
-        self.marks.get(value.index()).is_some_and(|m| m & bit != 0)
+        let i = value.index();
+        self.marks.get(i).is_some_and(|m| m & bit != 0)
+            || (bit == self.current && self.masks.get(i).is_some_and(|&m| m != 0))
     }
 
-    pub(crate) fn push(&mut self, value: Inst, bit: u8) {
-        if let Some(m) = self.marks.get_mut(value.index())
-            && *m & bit == 0
-        {
-            *m |= bit;
-            self.work.push(value);
+    /// Starts marking `bit` when another marking is in progress (whose marks are kept).
+    fn select(&mut self, bit: u8) {
+        if self.current != bit {
+            self.finish();
+            self.masks.iter_mut().for_each(|m| *m = 0);
+            self.current = bit;
         }
+    }
+
+    /// Records the marking in progress in `marks`.
+    fn finish(&mut self) {
+        let bit = self.current;
+        for (mark, &mask) in self.marks.iter_mut().zip(&self.masks) {
+            if mask != 0 {
+                *mark |= bit;
+            }
+        }
+    }
+
+    fn demand(&mut self, value: Inst, mask: u128) {
+        if mask == 0 {
+            return;
+        }
+        if let Some(m) = self.masks.get_mut(value.index()) {
+            let new = *m | mask;
+            if new != *m {
+                *m = new;
+                self.work.push(value);
+            }
+        }
+    }
+
+    /// Marks `value` (all its bits) for `bit`.
+    pub(crate) fn push(&mut self, value: Inst, bit: u8) {
+        self.select(bit);
+        self.demand(value, ALL);
     }
 
     /// Marks every operand of `inst` (not its edges' arguments).
@@ -114,6 +162,7 @@ impl Relevance {
                 continue;
             }
             if data.op == Op::Param && walked < 64 && !self.marked(v, SOUND) {
+                self.select(SOUND);
                 walked += 1;
                 // Not marked: the parameter's own value matters only through its arguments here.
                 let Some(block) = func.inst_block(v) else { continue };
@@ -132,23 +181,92 @@ impl Relevance {
         self.pending = pending;
     }
 
-    /// Follows marked values back through pure operations and block parameters.
+    /// Follows marked values back through pure operations and block parameters, bit by bit
+    /// where the operation says which operand bits a result bit depends on; then records the
+    /// marking as `bit`.
     pub(crate) fn propagate(&mut self, func: &Function, cfg: &Cfg, bit: u8) {
+        self.select(bit);
         while let Some(value) = self.work.pop() {
-            let op = func.op(value);
+            // Only the value's own bits (a root demands "all").
+            let mask = self.masks.get(value.index()).copied().unwrap_or(ALL) & low(func.ty(value).bits());
+            let data = *func.inst(value);
+            let op = data.op;
             if op == Op::Param {
                 let Some(block) = func.inst_block(value) else { continue };
                 let Some(index) = func.block_params(block).position(|p| p == value) else { continue };
                 for i in 0..cfg.pred_edges(block).len() {
                     let edge = cfg.pred_edges(block)[i];
                     if let Some(&arg) = func.edge_args(edge).get(index) {
-                        self.push(arg, bit);
+                        self.demand(arg, mask);
                     }
                 }
-            } else if op.is_pure() {
-                self.push_args(func, value, bit);
+                continue;
+            }
+            if !op.is_pure() {
+                continue;
+            }
+            let args = func.args(value);
+            let width = |v: Inst| func.ty(v).bits();
+            let scalar = data.lane().is_scalar();
+            match op {
+                Op::Trunc if scalar => self.demand(args[0], mask),
+                Op::Extract => {
+                    let lo = data.aux();
+                    let shifted = if lo >= 128 || mask == ALL { ALL } else { mask << lo };
+                    self.demand(args[0], shifted & low(width(args[0])));
+                }
+                Op::ZExt if scalar => self.demand(args[0], mask & low(width(args[0]))),
+                Op::SExt if scalar => {
+                    let w = width(args[0]);
+                    let sign = if mask & !low(w) != 0 && w > 0 && w <= 128 { 1u128 << (w - 1) } else { 0 };
+                    self.demand(args[0], (mask & low(w)) | sign);
+                }
+                Op::Insert => {
+                    let (base, part) = (args[0], args[1]);
+                    let lo = data.aux();
+                    let wp = width(part);
+                    if lo + wp <= 128 && width(value) <= 128 {
+                        let field = low(wp) << lo;
+                        self.demand(base, mask & !field);
+                        self.demand(part, (mask & field) >> lo);
+                    } else {
+                        self.demand(base, ALL);
+                        self.demand(part, ALL);
+                    }
+                }
+                Op::Concat => {
+                    let (hi, lo_part) = (args[0], args[1]);
+                    let wl = width(lo_part);
+                    self.demand(lo_part, mask & low(wl));
+                    self.demand(hi, if wl >= 128 { 0 } else { mask >> wl });
+                    if wl >= 128 {
+                        self.demand(hi, ALL);
+                    }
+                }
+                Op::And | Op::Or | Op::Xor | Op::Not if scalar => {
+                    for i in 0..args.len() {
+                        self.demand(func.args(value)[i], mask);
+                    }
+                }
+                Op::Add | Op::Sub | Op::Mul | Op::Neg | Op::Shl if scalar => {
+                    // A result bit depends on the operand bits at and below it.
+                    let top = 128 - mask.leading_zeros();
+                    let below = low(top);
+                    let n = args.len();
+                    for i in 0..n {
+                        let operand = func.args(value)[i];
+                        let m = if op == Op::Shl && i == 1 { ALL } else { below };
+                        self.demand(operand, m);
+                    }
+                }
+                _ => {
+                    for i in 0..args.len() {
+                        self.demand(func.args(value)[i], ALL);
+                    }
+                }
             }
         }
+        self.finish();
     }
 
     /// The sound marking: a value is relevant when the function's effects or a register in

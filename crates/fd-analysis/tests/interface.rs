@@ -1015,3 +1015,40 @@ fn leftovers_make_only_likely_parameters() {
     let params = &run.facts.interface.params;
     assert!(params.iter().all(|p| p.evidence == Evidence::Likely), "{params:?}");
 }
+
+/// clang's `setne r9b` in a loop, then only `r9b` used: the bits of the caller's `r9` the byte
+/// write leaves in place are never used, so `r9` is no parameter and no read.
+#[test]
+fn a_byte_write_does_not_read_the_old_register() {
+    let run = run_sysv(
+        "
+        b0:
+          v0:64 = entryreg rdi
+          v1:64 = entryreg rsp
+          v6:64 = entryreg r9
+          v40:64 = const 0
+          jump b4(v40, v6)
+        b4(v44:64, v45:64):
+          v46:64 = add v0, v44
+          v47:8 = load v46
+          v48:8 = const 0x0
+          v49:1 = ne v47, v48
+          v50:8 = zext v49
+          v51:64 = insert v45, v50, 0
+          v52:64 = const 1
+          v54:64 = add v44, v52
+          branch v49, b4(v54, v51), b5
+        b5:
+          v60:8 = trunc v51
+          v64:8 = const 1
+          v65:8 = or v60, v64
+          v66:1 = eq v65, v64
+          v61:64 = zext v66
+          v62:64 = const 8
+          v63:64 = add v1, v62
+          return [rax=v61, rsp=v63]
+        ",
+    );
+    assert_eq!(run.param_regs(), [RDI]);
+    assert!(!run.facts.summary.reads.contains(R9), "{:?}", run.facts.summary.reads);
+}
