@@ -395,6 +395,7 @@ fn integer_programs_compile() {
     }
     // The intrinsics of the test ISA.
     source.push_str("void cpuid();\nuint64_t rdtsc(void);\nuint32_t crc32(uint32_t, uint8_t);\n");
+    source.push_str("extern const uint64_t __clobbered_r0, __clobbered_r2, __clobbered_r3;\n");
     for callee in &callees {
         writeln!(source, "uint64_t {callee}();").unwrap();
     }

@@ -235,6 +235,9 @@ pub struct FrameObject {
 pub struct UndefSite {
     pub va: Va,
     pub reason: UndefReason,
+    /// The register of an `undef.clobber`: the value it holds after a call or unknown effect
+    /// that clobbers it.
+    pub reg: RegId,
 }
 
 /// The lowered function. See the module documentation.

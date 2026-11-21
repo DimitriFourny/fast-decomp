@@ -428,7 +428,11 @@ impl Printer<'_> {
             None => {
                 // Raw: the ABI's argument registers that are read, in argument order.
                 for &reg in abi.int_args.iter().chain(abi.vec_args) {
-                    let found = ast.inputs.iter().copied().find(|&var| ast.vars[var].kind == VarKind::Input(reg));
+                    // An input the text never names (it only reaches an exit unchanged) is no
+                    // parameter.
+                    let found = ast.inputs.iter().copied().find(|&var| {
+                        ast.vars[var].kind == VarKind::Input(reg) && self.s.number[var.index()] != 0
+                    });
                     let Some(var) = found else { continue };
                     if core::mem::replace(&mut any, true) {
                         self.out.push_str(", ");
@@ -451,7 +455,7 @@ impl Printer<'_> {
         for &var in &ast.inputs {
             let data = ast.vars[var];
             let VarKind::Input(reg) = data.kind else { continue };
-            if data.param.is_some() || in_signature.contains(reg) {
+            if data.param.is_some() || in_signature.contains(reg) || self.s.number[var.index()] == 0 {
                 continue;
             }
             self.out.push_str(INDENT);
@@ -949,7 +953,7 @@ impl Printer<'_> {
             }
             _ => {
                 self.out.push_str("__indirect_jump(");
-                self.expr(effect.target, Want::Arg, Ctx::NONE);
+                self.expr(effect.target, Want::Int, Ctx::NONE);
                 if !ast.effect_shown(effect).is_empty() {
                     self.out.push_str(", ");
                 }

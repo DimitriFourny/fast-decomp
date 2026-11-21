@@ -13,7 +13,7 @@
 //! - `F`: a `float` or `double`; `P`: a pointer; `Lit`: an integer literal, printed as asked.
 
 use fd_core::Va;
-use fd_ir::{FloatCC, IntCC, MinMaxKind, Op, RoundMode, Ty};
+use fd_ir::{FloatCC, IntCC, MinMaxKind, Op, RoundMode, Ty, UndefReason};
 
 use super::text::{self, container, float_type, is_standard, signed_type, unsigned_type};
 use super::{Printer, write_reg_comment};
@@ -86,6 +86,10 @@ fn needs_parens(ctx: Ctx, prec: u8, op: Op) -> bool {
         return false;
     }
     if prec < ctx.prec {
+        return true;
+    }
+    // `a < b == c` is legal C and never what a reader expects.
+    if matches!(ctx.prec, P_EQ | P_REL) && matches!(prec, P_EQ | P_REL) {
         return true;
     }
     if prec == ctx.prec {
@@ -433,7 +437,13 @@ impl Printer<'_> {
             Expr::Var(var) => self.var_name(var),
             Expr::FrameAddr(offset) => self.frame_address(offset, ctx),
             Expr::Load(addr) => self.load(addr, bits, Want::Z, ctx),
-            Expr::Undef(_) => {
+            Expr::Undef(site) => {
+                if let Some(undef) = ast.undefs.get(site as usize).filter(|u| u.reason == UndefReason::Clobber) {
+                    // Whatever a call or unknown effect left in the register.
+                    self.out.push_str("__clobbered_");
+                    self.out.push_str(self.input.func.isa().reg_name(undef.reg));
+                    return;
+                }
                 self.out.push_str("__undef");
                 text::dec(self.out, u64::from(container(bits)));
                 self.out.push_str("()");

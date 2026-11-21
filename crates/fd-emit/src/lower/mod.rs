@@ -109,6 +109,8 @@ pub struct LowerScratch {
     pub(crate) first_entry: Vec<Inst>,
     /// Scratch list of the values one instruction reads.
     pub(crate) block_stack_insts: Vec<Inst>,
+    /// Worklist of the needed-instruction marking.
+    pub(crate) work: Vec<Inst>,
     // -- liveness and coalescing (indexed by candidate) --
     pub(crate) cand_value: Vec<Inst>,
     pub(crate) cand_key: Vec<u64>,

@@ -646,6 +646,10 @@ impl Gen<'_> {
         let snapshot = self.snapshot();
         let writes = RegSet::from_regs(&[R0, R1, ZF, V0]);
         let mut site = SiteData::call(direct, false, writes);
+        let clobbers = self.rng.chance(50);
+        if clobbers {
+            site = site.with_clobbers(RegSet::from_regs(&[R2, R3, CF]));
+        }
         if self.rng.chance(15) {
             site.mem = MemEffect::Read;
         }
@@ -666,6 +670,12 @@ impl Gen<'_> {
         }
         if let (Some(vector), Some(k)) = (vector, self.random_var(|ty| ty == Ty::I128)) {
             self.cur[k] = vector;
+        }
+        // What the call left in a clobbered register (premise P1).
+        if clobbers && self.rng.chance(40) {
+            if let Some(k) = self.random_var(|ty| ty == Ty::I64) {
+                self.cur[k] = self.b.clobbered(R3);
+            }
         }
     }
 
@@ -736,7 +746,12 @@ impl Gen<'_> {
     }
 
     fn exit(&mut self) {
-        let result = self.value(Ty::I64, 1);
+        let result = if self.opts.effects && self.rng.chance(10) {
+            // A function that returns nothing meaningful after a call.
+            self.b.clobbered(R0)
+        } else {
+            self.value(Ty::I64, 1)
+        };
         match self.rng.below(if self.opts.effects { 12 } else { 1 }) {
             0..=7 => {
                 let saved = if self.rng.chance(50) { self.saved } else { self.value(Ty::I64, 0) };

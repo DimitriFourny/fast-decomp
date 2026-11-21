@@ -106,8 +106,12 @@ impl Lower<'_, '_> {
     }
 
     fn undef_expr(&mut self, ty: Ty, reason: UndefReason, va: Va) -> ExprId {
+        self.undef_site(ty, UndefSite { va, reason, reg: NO_REG })
+    }
+
+    fn undef_site(&mut self, ty: Ty, undef: UndefSite) -> ExprId {
         let site = self.ast.undefs.len() as u32;
-        self.ast.undefs.push(UndefSite { va, reason });
+        self.ast.undefs.push(undef);
         self.stats.undefs += 1;
         self.ast.push_expr(ty, Expr::Undef(site))
     }
@@ -136,7 +140,11 @@ impl Lower<'_, '_> {
                     self.var_expr(first)
                 }
             }
-            Op::Undef => self.undef_expr(ty, data.undef_reason(), func.inst_va(value)),
+            Op::Undef => {
+                let (va, reason) = (func.inst_va(value), data.undef_reason());
+                let reg = if reason == UndefReason::Clobber { data.reg() } else { NO_REG };
+                self.undef_site(ty, UndefSite { va, reason, reg })
+            }
             Op::CallDef if self.t.class[value] == Class::Inline => {
                 let effect = self.gen_effect(func.args(value)[0]);
                 self.ast.push_expr(ty, Expr::Call(effect))
@@ -249,10 +257,11 @@ impl Lower<'_, '_> {
 
     // ---- effects ----
 
-    /// Whether the text shows the snapshot entry `reg = value` of the site instruction `inst`.
-    /// Registers that provably carry nothing new are left out of the readable presentation: a
-    /// register that still holds its own value at entry, and the stack pointer where it is where
-    /// the call model expects it.
+    /// Whether the text shows the snapshot entry `reg = value` of the site instruction `inst`
+    /// (operand `index`). The readable presentation leaves out entries that provably carry
+    /// nothing: what a call left in the register (premise P1), the stack pointer where the
+    /// call model expects it, and at exits a register that still holds its value at entry when
+    /// the caller expects it preserved (any register at a `Return`).
     fn snapshot_shown(&self, inst: Inst, index: usize, value: Inst) -> bool {
         if self.opts.raw {
             return true;
@@ -266,6 +275,13 @@ impl Lower<'_, '_> {
         let Some(&reg) = func.site_reads(func.inst(inst).site()).get(index.wrapping_sub(fixed)) else {
             return true;
         };
+        let data = func.inst(self.through(value));
+        if data.op == Op::Undef && data.undef_reason() == UndefReason::Clobber && data.reg() == reg {
+            return false;
+        }
+        if op == Op::Unknown {
+            return true;
+        }
         if reg == self.abi.sp {
             return match (self.frame_offset(value), op) {
                 (Some(offset), Op::Return) => offset != i64::from(self.abi.return_address_bytes),
@@ -274,8 +290,13 @@ impl Lower<'_, '_> {
                 (None, _) => true,
             };
         }
-        let source = self.through(value);
-        !(func.op(source) == Op::EntryReg && func.inst(source).reg() == reg)
+        let unchanged = data.op == Op::EntryReg && data.reg() == reg;
+        let preserved = match op {
+            Op::Return => true,
+            Op::TailCall | Op::IndirectJump => self.abi.callee_saved.contains(reg),
+            _ => false,
+        };
+        !(unchanged && preserved)
     }
 
     /// Builds the [`Effect`] of a call, unknown effect or exit instruction.
@@ -303,9 +324,17 @@ impl Lower<'_, '_> {
         for index in 0..count {
             let value = func.args(inst)[fixed + index];
             let reg = func.site_reads(data.site())[index];
+            let frame_uses = self.t.frame_uses.len();
             let expr = self.use_expr(value);
             self.t.arg_stack.push(Arg { reg, value: expr });
-            if fact.is_none() && self.snapshot_shown(inst, fixed + index, value) {
+            let shown = match fact {
+                Some(fact) => fact.args.contains(&value),
+                None => self.snapshot_shown(inst, fixed + index, value),
+            };
+            if !shown {
+                // Not printed: its frame addresses name nothing.
+                self.t.frame_uses.truncate(frame_uses);
+            } else if fact.is_none() {
                 self.t.shown_stack.push(index as u32);
             }
         }

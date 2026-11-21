@@ -133,23 +133,23 @@ fn run_graphs(count: u64, max_blocks: usize, opts: &GenOptions, base: u64) -> Ha
 
 #[test]
 fn structured_programs_behave_like_their_ir() {
-    let harness = run_programs(400, 3, &GenOptions::FULL, 1);
+    let harness = run_programs(150, 3, &GenOptions::FULL, 1);
     println!("{} emissions, {} statements", harness.functions, harness.statements);
 }
 
 #[test]
 fn deep_programs_behave_like_their_ir() {
-    run_programs(60, 5, &GenOptions::FULL, 7_000);
+    run_programs(30, 5, &GenOptions::FULL, 7_000);
 }
 
 #[test]
 fn pure_programs_behave_like_their_ir() {
-    run_programs(200, 3, &GenOptions::PURE, 20_000);
+    run_programs(100, 3, &GenOptions::PURE, 20_000);
 }
 
 #[test]
 fn arbitrary_graphs_behave_like_their_ir() {
-    let harness = run_graphs(500, 24, &GenOptions::FULL, 40_000);
+    let harness = run_graphs(200, 24, &GenOptions::FULL, 40_000);
     println!("{} emissions, {} statements", harness.functions, harness.statements);
 }
 

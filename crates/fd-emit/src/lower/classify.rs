@@ -42,10 +42,21 @@ impl Lower<'_, '_> {
     }
 
     /// Calls `f` with every value the emitted form of `inst` reads: its operands, the arguments
-    /// on its edges, and the arguments a call fact names beyond the snapshot.
+    /// on its edges for the parameters that are needed (the others get no copy), and the
+    /// arguments a call fact names beyond the snapshot. Valid once `mark_needed` has run.
     fn for_each_read(&self, inst: Inst, mut f: impl FnMut(Inst)) {
         let func = self.func;
-        func.for_each_use(inst, &mut f);
+        for &arg in func.args(inst) {
+            f(arg);
+        }
+        for edge in func.succ_edges(inst) {
+            let params = func.block_params(func.edge_target(edge));
+            for (param, &arg) in params.zip(func.edge_args(edge)) {
+                if self.t.flags[param] & NEEDED != 0 {
+                    f(arg);
+                }
+            }
+        }
         if self.facts.calls.is_empty() || !matches!(func.op(inst), Op::Call | Op::TailCall) {
             return;
         }
@@ -58,63 +69,86 @@ impl Lower<'_, '_> {
         }
     }
 
-    /// Pass A. Blocks in reverse of reverse postorder, instructions backwards: every user of a
-    /// value is seen before the value, so an instruction whose value nobody needs is known to be
-    /// dead when it is reached and its own operands are not counted.
-    fn count_uses(&mut self) {
+    /// Whether `inst` is emitted whatever uses its value: it has an effect, can trap, or ends
+    /// its block.
+    fn is_root(&self, inst: Inst) -> bool {
         let func = self.func;
-        // Code the entry does not reach is never executed: everything in it is kept as it is,
-        // and whatever it uses from another block must be a variable.
-        if func.num_live_blocks() != self.cfg.rpo().len() {
-            for block in func.blocks() {
-                if self.reachable(block) {
-                    continue;
-                }
-                for inst in func.block_insts(block) {
-                    self.t.flags[inst] |= NEEDED;
-                    let mut values = core::mem::take(&mut self.t.block_stack_insts);
-                    values.clear();
-                    self.for_each_read(inst, |value| values.push(value));
-                    for &value in &values {
-                        self.t.uses[value] += 1;
-                        self.t.user[value] = inst;
-                        if func.inst_block(value) != Some(block) {
-                            self.t.flags[value] |= FORCE_VAR;
-                        }
-                    }
-                    self.t.block_stack_insts = values;
+        let data = func.inst(inst);
+        match data.op {
+            Op::Param | Op::Load | Op::CallDef | Op::EffectDef | Op::Result => false,
+            Op::Intrinsic => !func.isa().intrinsics.get(data.aux() as usize).is_some_and(|desc| desc.pure),
+            op if op.is_pure() => op.may_trap(),
+            _ => true,
+        }
+    }
+
+    fn mark(&mut self, inst: Inst) {
+        if self.t.flags[inst] & NEEDED == 0 {
+            self.t.flags[inst] |= NEEDED;
+            self.t.work.push(inst);
+        }
+    }
+
+    /// Pass A: the instructions the text needs, as a worklist from the roots: a needed value
+    /// needs its operands, a needed parameter the argument of every edge into its block. So a
+    /// value that only feeds a dead parameter, or a cycle of parameters nothing reads, is not
+    /// emitted. Code the entry does not reach is never executed and kept as it is.
+    fn mark_needed(&mut self) {
+        let func = self.func;
+        let cfg = self.cfg;
+        self.t.work.clear();
+        for block in func.blocks() {
+            let reachable = cfg.is_reachable(block);
+            for inst in func.block_insts(block) {
+                if !reachable || self.is_root(inst) {
+                    self.mark(inst);
                 }
             }
         }
-        for &block in self.cfg.rpo().iter().rev() {
-            let mut cursor = func.last_inst(block);
-            while let Some(inst) = cursor {
-                cursor = func.prev_inst(inst);
-                let data = func.inst(inst);
-                let used = self.t.uses[inst] > 0;
-                let needed = match data.op {
-                    Op::Param | Op::Load | Op::CallDef | Op::EffectDef | Op::Result => used,
-                    // A needed `Result` has marked its intrinsic by using it.
-                    Op::Intrinsic => {
-                        used || !func.isa().intrinsics.get(data.aux() as usize).is_some_and(|d| d.pure)
+        while let Some(inst) = self.t.work.pop() {
+            let fact_args = match func.op(inst) {
+                Op::Call | Op::TailCall => self.facts.call(inst).map_or(&[][..], |fact| fact.args),
+                _ => &[],
+            };
+            for &arg in func.args(inst).iter().chain(fact_args) {
+                self.mark(arg);
+            }
+            if func.op(inst) == Op::Param {
+                let Some(block) = func.inst_block(inst) else { continue };
+                let Some(index) = func.block_params(block).position(|param| param == inst) else { continue };
+                for &edge in cfg.pred_edges(block) {
+                    if let Some(&arg) = func.edge_args(edge).get(index) {
+                        self.mark(arg);
                     }
-                    op if op.is_pure() => used || op.may_trap(),
-                    _ => true,
-                };
-                if !needed {
+                }
+            }
+        }
+    }
+
+    /// Use counts and the user of every value, over the needed instructions. A value used from
+    /// a block the entry does not reach must be a variable.
+    fn count_uses(&mut self) {
+        self.mark_needed();
+        let func = self.func;
+        let mut values = core::mem::take(&mut self.t.block_stack_insts);
+        for block in func.blocks() {
+            let reachable = self.reachable(block);
+            for inst in func.block_insts(block) {
+                if self.t.flags[inst] & NEEDED == 0 {
                     continue;
                 }
-                self.t.flags[inst] |= NEEDED;
-                let mut values = core::mem::take(&mut self.t.block_stack_insts);
                 values.clear();
                 self.for_each_read(inst, |value| values.push(value));
                 for &value in &values {
                     self.t.uses[value] += 1;
                     self.t.user[value] = inst;
+                    if !reachable && func.inst_block(value) != Some(block) {
+                        self.t.flags[value] |= FORCE_VAR;
+                    }
                 }
-                self.t.block_stack_insts = values;
             }
         }
+        self.t.block_stack_insts = values;
     }
 
     /// Depth, sensitivity and flags that the inlined operands of `inst` pass on to it, and
@@ -281,7 +315,9 @@ impl Lower<'_, '_> {
 
         let class = match data.op {
             Op::Param => Class::Param,
+            // One value per register and run: rebuilt at every use like a constant.
             Op::Const | Op::ConstWide => Class::Leaf,
+            Op::Undef if data.undef_reason() == fd_ir::UndefReason::Clobber => Class::Leaf,
             Op::EntryReg => {
                 let reg = data.reg();
                 if reg == self.abi.sp {

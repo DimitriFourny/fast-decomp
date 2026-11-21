@@ -10,7 +10,7 @@
 use fd_core::Va;
 use fd_ir::{
     Block, EffectKind as OracleEffectKind, Event, EventKind, IsaDesc, Memory, Op, Oracle, RegId, RegState,
-    Trace, Ty, Value,
+    Trace, Ty, UndefReason, Value,
 };
 
 use crate::ast::{Ast, Effect, EffectId, EffectKind, Expr, ExprId, NO_REG, Stmt, StmtId, VarKind, op_arity};
@@ -405,7 +405,10 @@ impl Exec<'_> {
             }
             Expr::Undef(site) => {
                 let site = ast.undefs.get(site as usize).ok_or(EventKind::Malformed)?;
-                self.oracle.undef(site.va, site.reason, ty).zext(ty)
+                match site.reason {
+                    UndefReason::Clobber => self.oracle.clobbered(site.reg, ty).zext(ty),
+                    reason => self.oracle.undef(site.va, reason, ty).zext(ty),
+                }
             }
             Expr::Intrinsic { id, args } => {
                 let args = self.intrinsic_args(args)?;

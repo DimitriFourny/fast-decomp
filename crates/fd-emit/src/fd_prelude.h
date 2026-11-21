@@ -46,6 +46,20 @@ _Noreturn void __fd_trap(const char *kind);
 /* A tail call from a function that returns several registers: whatever the callee returns. */
 #define __tailcall(call) ((__regs_t){ { (call) } })
 
+/* What a call or unknown effect left in a register it clobbers (premise P1): a value nothing
+ * meaningful depends on, named after the register. The x86-64 ones; another ISA declares its own. */
+#define FD_CLOBBERED(T, R) extern const T __clobbered_##R;
+#define FD_CLOBBERED_GPRS(X) X(uint64_t, rax) X(uint64_t, rcx) X(uint64_t, rdx) X(uint64_t, rbx) \
+    X(uint64_t, rsp) X(uint64_t, rbp) X(uint64_t, rsi) X(uint64_t, rdi) X(uint64_t, r8) X(uint64_t, r9) \
+    X(uint64_t, r10) X(uint64_t, r11) X(uint64_t, r12) X(uint64_t, r13) X(uint64_t, r14) X(uint64_t, r15) \
+    X(bool, cf) X(bool, pf) X(bool, af) X(bool, zf) X(bool, sf) X(bool, of)
+FD_CLOBBERED_GPRS(FD_CLOBBERED)
+#define FD_CLOBBERED_XMM(X) X(uint128_t, xmm0) X(uint128_t, xmm1) X(uint128_t, xmm2) X(uint128_t, xmm3) \
+    X(uint128_t, xmm4) X(uint128_t, xmm5) X(uint128_t, xmm6) X(uint128_t, xmm7) X(uint128_t, xmm8) \
+    X(uint128_t, xmm9) X(uint128_t, xmm10) X(uint128_t, xmm11) X(uint128_t, xmm12) X(uint128_t, xmm13) \
+    X(uint128_t, xmm14) X(uint128_t, xmm15)
+FD_CLOBBERED_XMM(FD_CLOBBERED)
+
 /* Some value: architecturally undefined or not modelled (an `undef` of the IR). */
 uint8_t __undef8(void);
 uint16_t __undef16(void);
@@ -142,7 +156,7 @@ FD_INLINE uint128_t insert128(uint128_t a, uint128_t b, unsigned lo, unsigned bi
     FD_INLINE bool sub_overflow_s##W(U a, U b) { return sbb_overflow_s##W(a, b, 0); }           \
     FD_INLINE U truncsat_u##W(uint128_t a) { return a > (U)~(U)0 ? (U)~(U)0 : (U)a; }          \
     FD_INLINE U truncsat_s##W(int128_t a) {                                                      \
-        int128_t lo = -((int128_t)1 << (W - 1)), hi = ((int128_t)1 << (W - 1)) - 1;              \
+        int128_t hi = (int128_t)fd_mask(W - 1), lo = -hi - 1;                                     \
         return (U)(a < lo ? lo : a > hi ? hi : a);                                               \
     }                                                                                            \
     FD_INLINE U truncsat_su##W(int128_t a) { return a < 0 ? 0 : a > (U)~(U)0 ? (U)~(U)0 : (U)a; }
@@ -189,7 +203,7 @@ FD_INLINE uint128_t subsat_u_w(uint128_t a, uint128_t b, unsigned bits) {
     return a > b ? a - b : 0;
 }
 FD_INLINE uint128_t fd_clamp_s(int128_t v, unsigned bits) {
-    int128_t lo = -((int128_t)1 << (bits - 1)), hi = ((int128_t)1 << (bits - 1)) - 1;
+    int128_t hi = (int128_t)fd_mask(bits - 1), lo = -hi - 1;
     return (uint128_t)(v < lo ? lo : v > hi ? hi : v) & fd_mask(bits);
 }
 FD_INLINE uint128_t addsat_s_w(uint128_t a, uint128_t b, unsigned bits) { return fd_clamp_s(sext(a, bits) + sext(b, bits), bits); }
