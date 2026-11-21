@@ -5,17 +5,18 @@
 //! status flags, 16 vector registers with their upper halves, control state) and a SysV-like
 //! ABI, because the number of registers and the size of a call's clobber set are what SSA
 //! construction pays for. Sizes run from 20 to 50,000 IR instructions, plus one function of
-//! 10,000 blocks. For each size the example reports input instructions per second for
-//! `build_ssa` alone and for the whole `optimize`, checks that a second pass over the same
-//! functions with the same scratch state allocates nothing, and prints memory in use.
+//! 10,000 blocks. For each size the example reports input instructions per second of CPU time
+//! for `build_ssa` alone and for the whole `optimize` (the best of five passes), checks that a
+//! pass over the same functions with warmed-up scratch state allocates nothing, and prints
+//! memory in use.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use fd_ir::{AbiDesc, Function, IsaDesc, RegClass, RegDesc, RegId, RegSet, verify};
+use fd_ir::{AbiDesc, Cfg, Function, IsaDesc, RegClass, RegDesc, RegId, RegSet, verify};
 use fd_opt::r#gen::{GenConfig, Generator};
-use fd_opt::{OptScratch, OptStats, RuleKind, SsaScratch, build_ssa, optimize, simplify};
+use fd_opt::{OptScratch, OptStats, RuleKind, SsaScratch, build_ssa, optimize};
 
 struct Counting;
 
@@ -109,39 +110,56 @@ static ABI: AbiDesc = AbiDesc {
     link: None,
 };
 
+/// CPU time this thread has used, in nanoseconds: the machine is shared, so wall-clock time
+/// would count the time other processes ran. Falls back to wall-clock time where the kernel
+/// does not expose it.
+fn cpu_time(start: Instant) -> Duration {
+    use std::io::Read;
+    // Read into a fixed buffer: the measurement itself must not allocate.
+    let mut buffer = [0u8; 64];
+    let nanoseconds = std::fs::File::open("/proc/thread-self/schedstat")
+        .and_then(|mut file| file.read(&mut buffer))
+        .ok()
+        .and_then(|length| {
+            std::str::from_utf8(&buffer[..length]).ok()?.split_whitespace().next()?.parse().ok()
+        });
+    nanoseconds.map_or_else(|| start.elapsed(), Duration::from_nanos)
+}
+
 struct Measured {
     input: u64,
+    /// The cost of copying the inputs into the work function, which every pass below pays too.
+    copy: Duration,
     ssa: Duration,
-    simplify: Duration,
     total: Duration,
     stats: OptStats,
     fired: [u64; RuleKind::COUNT],
 }
 
-/// Runs `build_ssa`, then `simplify`, then the whole `optimize`, over copies of `funcs`.
+/// Runs `build_ssa` alone, then the whole `optimize`, over copies of `funcs`.
 fn measure(funcs: &[Function], scratch: &mut OptScratch, work: &mut Function) -> Measured {
     let mut measured = Measured {
-        input: 0,
+        input: funcs.iter().map(|func| func.num_live_insts() as u64).sum(),
+        copy: Duration::ZERO,
         ssa: Duration::ZERO,
-        simplify: Duration::ZERO,
         total: Duration::ZERO,
         stats: OptStats::default(),
         fired: [0; RuleKind::COUNT],
     };
+    let clock = Instant::now();
+    let start = cpu_time(clock);
     for func in funcs {
-        measured.input += func.num_live_insts() as u64;
         func.compact_into(work);
-        let start = Instant::now();
+    }
+    let copied = cpu_time(clock);
+    for func in funcs {
+        func.compact_into(work);
         build_ssa(work, &mut scratch.ssa);
-        measured.ssa += start.elapsed();
-        let start = Instant::now();
-        simplify(work, &mut scratch.simplify);
-        measured.simplify += start.elapsed();
-
+    }
+    let built = cpu_time(clock);
+    for func in funcs {
         func.compact_into(work);
-        let start = Instant::now();
         let stats = optimize(work, scratch);
-        measured.total += start.elapsed();
         measured.stats.ssa_insts += stats.ssa_insts;
         measured.stats.output_insts += stats.output_insts;
         measured.stats.simplify.rounds += stats.simplify.rounds;
@@ -150,6 +168,10 @@ fn measure(funcs: &[Function], scratch: &mut OptScratch, work: &mut Function) ->
             *total += u64::from(fired);
         }
     }
+    let optimized = cpu_time(clock);
+    measured.copy = copied - start;
+    measured.ssa = (built - copied).saturating_sub(measured.copy);
+    measured.total = (optimized - built).saturating_sub(measured.copy);
     measured
 }
 
@@ -177,12 +199,12 @@ fn main() {
     // (label, blocks, machine instructions per block, total instructions to generate)
     let sizes: [(&str, usize, usize, u64); 8] = [
         ("20", 1, 3, 400_000),
-        ("100", 3, 5, 1_000_000),
-        ("500", 13, 6, 2_000_000),
-        ("2,000", 52, 6, 2_000_000),
-        ("10,000", 260, 6, 2_000_000),
-        ("50,000", 1300, 6, 1_000_000),
-        ("10,000 blocks", 10_000, 1, 500_000),
+        ("100", 5, 5, 1_000_000),
+        ("500", 24, 6, 2_000_000),
+        ("2,000", 95, 6, 2_000_000),
+        ("10,000", 470, 6, 2_000_000),
+        ("50,000", 2350, 6, 1_000_000),
+        ("10,000 blocks", 18_000, 6, 1_000_000),
         ("one block of 50,000", 1, 6000, 500_000),
     ];
     let mut fired = [0u64; RuleKind::COUNT];
@@ -200,12 +222,21 @@ fn main() {
         if let Err(violations) = verify(&funcs[0]) {
             panic!("generated function does not verify: {}", violations[0]);
         }
-        // Warm-up sizes every buffer; the second pass must not allocate.
-        measure(&funcs, &mut scratch, &mut work);
+        // Warm up until a pass allocates nothing (the two functions `optimize` alternates
+        // between each have to reach full size), then measure.
+        let mut allocations = u64::MAX;
+        for _ in 0..6 {
+            let before = ALLOCATIONS.load(Ordering::Relaxed);
+            measure(&funcs, &mut scratch, &mut work);
+            allocations = ALLOCATIONS.load(Ordering::Relaxed) - before;
+            if allocations == 0 {
+                break;
+            }
+        }
         let before = ALLOCATIONS.load(Ordering::Relaxed);
         let mut best = measure(&funcs, &mut scratch, &mut work);
-        let allocations = ALLOCATIONS.load(Ordering::Relaxed) - before;
-        for _ in 0..2 {
+        let allocations = allocations.max(ALLOCATIONS.load(Ordering::Relaxed) - before);
+        for _ in 0..4 {
             let again = measure(&funcs, &mut scratch, &mut work);
             if again.total < best.total {
                 best = again;
@@ -214,13 +245,20 @@ fn main() {
         for (total, &count) in fired.iter_mut().zip(&best.fired) {
             *total += count;
         }
+        let mut cfg = Cfg::new();
+        let mut blocks = 0;
+        for func in &funcs {
+            cfg.compute(func);
+            blocks += cfg.rpo().len();
+        }
+        let blocks = blocks / funcs.len();
         println!(
-            "{:>22} {:>6} {:>9} | {:>8.1} {:>9.1} {:>9.1} | {:>6.2} {:>6.2} {:>6.2} | {:>6}",
+            "{:>22} {:>6} {:>9} {:>7} | {:>8.1} {:>9.1} | {:>6.2} {:>6.2} {:>6.2} | {:>6}",
             label,
             funcs.len(),
             best.input,
+            blocks,
             rate(best.input, best.ssa),
-            rate(best.input, best.simplify),
             rate(best.input, best.total),
             f64::from(best.stats.ssa_insts) / best.input as f64,
             f64::from(best.stats.output_insts) / best.input as f64,
@@ -234,7 +272,7 @@ fn main() {
 
     // Memory: one 50,000-instruction function and the scratch state that processed it.
     let mut func = Function::new(&ISA);
-    generator.generate(&mut func, 7, &GenConfig::lifted(1300, 6));
+    generator.generate(&mut func, 7, &GenConfig::lifted(2350, 6));
     let input = func.num_live_insts();
     let mut ssa = SsaScratch::new();
     build_ssa(&mut func, &mut ssa);

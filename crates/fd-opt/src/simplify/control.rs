@@ -104,6 +104,7 @@ impl Simplifier<'_> {
         self.remove_unreachable();
         self.s.cfg_dirty = true;
         self.s.dom_valid = false;
+        self.s.params_dirty = true;
     }
 
     fn same_edge(func: &Function, a: Edge, b: Edge) -> bool {
@@ -114,6 +115,7 @@ impl Simplifier<'_> {
         self.replace_with_data(inst, Function::jump_data(edge));
         self.s.cfg_dirty = true;
         self.s.dom_valid = false;
+        self.s.params_dirty = true;
         self.count(RuleKind::ControlFlow);
     }
 
@@ -141,6 +143,7 @@ impl Simplifier<'_> {
             self.replace_with_data(inst, Function::branch_data(inverse, first));
             self.s.cfg_dirty = true;
             self.s.dom_valid = false;
+            self.s.params_dirty = true;
             self.count(RuleKind::ControlFlow);
         }
     }

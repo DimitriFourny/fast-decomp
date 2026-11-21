@@ -334,8 +334,10 @@ impl Simplifier<'_> {
         }
         s.epoch[inst.index()] = s.edits;
         s.work.push(inst);
-        // An edge argument may have changed.
-        if self.func.op(inst).is_terminator() {
+        // An edge argument may have changed (the instruction is touched before it changes).
+        if self.func.op(inst).is_terminator()
+            && self.func.succ_edges(inst).any(|edge| !self.func.edge_args(edge).is_empty())
+        {
             s.params_dirty = true;
         }
     }
@@ -443,18 +445,24 @@ impl Simplifier<'_> {
     /// skipped here would be kept as it is by a visit.
     fn seed(&mut self, everything: bool) {
         let s = &mut *self.s;
+        s.epoch.resize(self.func.num_insts(), 0);
+        s.stamp.resize(self.func.num_insts(), 0);
+        if everything {
+            for &block in s.cfg.rpo().iter().rev() {
+                let mut cursor = self.func.last_inst(block);
+                while let Some(inst) = cursor {
+                    s.work.push(inst);
+                    cursor = self.func.prev_inst(inst);
+                }
+            }
+            return;
+        }
         let mut queue = core::mem::take(&mut s.insts);
         queue.clear();
         s.cone.clear();
         s.cone.resize(self.func.num_insts(), 0);
-        s.epoch.resize(self.func.num_insts(), 0);
-        s.stamp.resize(self.func.num_insts(), 0);
         for &block in s.cfg.rpo() {
             for inst in self.func.block_insts(block) {
-                if everything {
-                    queue.push(inst);
-                    continue;
-                }
                 // Operands are defined in dominating positions, which come earlier in this walk.
                 let mut latest = s.epoch[inst.index()];
                 self.func.for_each_use(inst, |value| latest = latest.max(s.cone[value.index()]));
@@ -582,20 +590,10 @@ impl Simplifier<'_> {
                 Err(_) => Keep,
             };
         }
-        // Every bit known without every operand being a constant (`x & 0`, `(x << 8) & 0xff`).
-        let masks = matches!(
-            data.op,
-            Op::And
-                | Op::Or
-                | Op::Xor
-                | Op::Shl
-                | Op::LShr
-                | Op::AShr
-                | Op::Trunc
-                | Op::Extract
-                | Op::ZExt
-                | Op::Mul
-        );
+        // Every bit known without every operand being a constant (`x & 0`, `(x << 8) & 0xff`):
+        // looked for where a constant operand makes it plausible.
+        let masks = matches!(data.op, Op::And | Op::Or | Op::Xor | Op::Shl | Op::LShr | Op::AShr | Op::Mul)
+            && args.iter().any(|&arg| self.is_const(arg));
         if masks
             && data.lane().is_scalar()
             && data.ty.bits() <= 64

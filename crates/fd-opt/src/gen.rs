@@ -55,6 +55,103 @@ struct Regs {
     sp: RegId,
 }
 
+/// How a block of a structured function ends: indices into the block list.
+#[derive(Clone, Debug)]
+enum Plan {
+    Jump(usize),
+    /// Taken target, then the target when the condition is false.
+    Branch(usize, usize),
+    /// Case targets, then the default.
+    Switch(Vec<usize>, usize),
+    Exit,
+    /// The block was absorbed into its only predecessor and is not part of the function.
+    Absorbed,
+}
+
+/// Plans structured control flow over `count` blocks in layout order: sequences, `if`,
+/// `if`/`else`, loops with the test at the top or at the bottom, switches, and early exits to
+/// the last block (the epilogue). The result is reducible and every block is reachable, like
+/// the control flow of compiled code.
+fn plan_structured(count: usize, rng: &mut Rng, plan: &mut Vec<Plan>) {
+    plan.clear();
+    plan.resize(count, Plan::Exit);
+    if count < 2 {
+        return;
+    }
+    let epilogue = count - 1;
+    // Regions to plan: blocks `lo..hi`, entered at `lo`, leaving to block `exit`.
+    let mut work = vec![(0, epilogue, epilogue)];
+    while let Some((lo, hi, exit)) = work.pop() {
+        let n = hi - lo;
+        if n == 1 {
+            plan[lo] = Plan::Jump(exit);
+            continue;
+        }
+        let roll = rng.below(100);
+        let sequence = if n > 6 { 55 } else { 30 };
+        if roll < sequence {
+            let mid = lo + 1 + rng.below(n - 1);
+            work.push((lo, mid, mid));
+            work.push((mid, hi, exit));
+        } else if roll < sequence + 15 {
+            // if (c) { body }; one time in six the other way is an early exit.
+            let skip = if rng.chance(16) { epilogue } else { exit };
+            plan[lo] = Plan::Branch(skip, lo + 1);
+            work.push((lo + 1, hi, exit));
+        } else if roll < sequence + 27 && n >= 3 {
+            let mid = lo + 2 + rng.below(n - 2);
+            plan[lo] = Plan::Branch(mid, lo + 1);
+            work.push((lo + 1, mid, exit));
+            work.push((mid, hi, exit));
+        } else if roll < sequence + 35 {
+            // while (c) { body }
+            plan[lo] = Plan::Branch(exit, lo + 1);
+            work.push((lo + 1, hi, lo));
+        } else if n >= 5 {
+            let arms = 2 + rng.below((n - 1).min(6) - 1);
+            let mut starts: Vec<usize> = (0..arms - 1).map(|_| lo + 2 + rng.below(n - 2)).collect();
+            starts.push(lo + 1);
+            starts.sort_unstable();
+            starts.dedup();
+            for (i, &start) in starts.iter().enumerate() {
+                let end = starts.get(i + 1).copied().unwrap_or(hi);
+                work.push((start, end, exit));
+            }
+            plan[lo] = Plan::Switch(starts, exit);
+        } else {
+            let mid = lo + 1 + rng.below(n - 1);
+            work.push((lo, mid, mid));
+            work.push((mid, hi, exit));
+        }
+    }
+    // A block that only jumps to a block nothing else enters would not be a block of its own
+    // in compiled code: it absorbs that block's ending (and the absorbed block is left out).
+    let mut preds = vec![0u32; count];
+    for ending in plan.iter() {
+        match ending {
+            Plan::Jump(target) => preds[*target] += 1,
+            Plan::Branch(taken, other) => {
+                preds[*taken] += 1;
+                preds[*other] += 1;
+            }
+            Plan::Switch(targets, default) => {
+                targets.iter().for_each(|&target| preds[target] += 1);
+                preds[*default] += 1;
+            }
+            Plan::Exit | Plan::Absorbed => {}
+        }
+    }
+    for block in 0..count {
+        while let Plan::Jump(target) = plan[block]
+            && preds[target] == 1
+            && target != block
+            && target != 0
+        {
+            plan[block] = core::mem::replace(&mut plan[target], Plan::Absorbed);
+        }
+    }
+}
+
 /// A reusable generator of random functions for one ISA and ABI.
 pub struct Generator {
     isa: &'static IsaDesc,
@@ -64,6 +161,7 @@ pub struct Generator {
     return_reads: Vec<RegId>,
     tail_reads: Vec<RegId>,
     blocks: Vec<Block>,
+    plan: Vec<Plan>,
 }
 
 /// Unsigned multiply-high magic for dividing an `n`-bit value by `d`: the multiplier (which may
@@ -120,7 +218,16 @@ impl Generator {
         abi.call_reads(&mut call_reads);
         abi.return_reads(&mut return_reads);
         abi.tail_call_reads(&mut tail_reads);
-        Generator { isa, abi: *abi, regs, call_reads, return_reads, tail_reads, blocks: Vec::new() }
+        Generator {
+            isa,
+            abi: *abi,
+            regs,
+            call_reads,
+            return_reads,
+            tail_reads,
+            blocks: Vec::new(),
+            plan: Vec::new(),
+        }
     }
 
     /// Fills `func` (cleared first) with a random register-form function. The same `seed` and
@@ -132,15 +239,24 @@ impl Generator {
         blocks.clear();
         let count = config.blocks.max(1);
         blocks.extend((0..count).map(|_| func.add_block()));
+        let mut rng = Rng(seed.wrapping_mul(0x2545_f491_4f6c_dd1d) ^ 0x1234_5678);
+        let mut plan = core::mem::take(&mut self.plan);
+        if config.shape == Shape::Lifted {
+            plan_structured(count, &mut rng, &mut plan);
+        }
         let mut emit = Emit {
             g: self,
             b: Builder::new(func),
-            rng: Rng(seed.wrapping_mul(0x2545_f491_4f6c_dd1d) ^ 0x1234_5678),
+            rng,
             shape: config.shape,
             va: 0x40_0000 + (seed & 0xffff) * 0x100,
         };
         for (index, &block) in blocks.iter().enumerate() {
             emit.b.switch_to(block);
+            if matches!(plan.get(index), Some(Plan::Absorbed)) {
+                emit.b.trap(TrapKind::InvalidOpcode);
+                continue;
+            }
             let insts = match config.shape {
                 Shape::Stress => emit.rng.below(config.insts_per_block * 2 + 1),
                 Shape::Lifted => config.insts_per_block / 2 + emit.rng.below(config.insts_per_block + 1),
@@ -154,10 +270,14 @@ impl Generator {
             }
             if !emit.b.is_terminated() {
                 emit.next_va();
-                emit.terminator(&blocks, index);
+                match config.shape {
+                    Shape::Stress => emit.terminator(&blocks, index),
+                    Shape::Lifted => emit.planned_terminator(&blocks, &plan[index]),
+                }
             }
         }
         self.blocks = blocks;
+        self.plan = plan;
     }
 }
 
@@ -1009,23 +1129,41 @@ impl Emit<'_, '_> {
         self.b.set_reg(a_reg, result);
     }
 
+    fn planned_terminator(&mut self, blocks: &[Block], plan: &Plan) {
+        match plan {
+            Plan::Jump(target) => {
+                self.b.jump(blocks[*target]);
+            }
+            Plan::Branch(taken, other) => {
+                let cond = self.condition();
+                self.b.branch(cond, blocks[*taken], blocks[*other]);
+            }
+            Plan::Switch(targets, default) => {
+                let reg = self.gpr();
+                let selector = self.read(reg, 32);
+                let table: Vec<(u64, Block)> =
+                    targets.iter().enumerate().map(|(case, &target)| (case as u64, blocks[target])).collect();
+                self.b.switch(selector, &table, blocks[*default]);
+            }
+            Plan::Exit | Plan::Absorbed => self.exit(),
+        }
+    }
+
+    /// An arbitrary terminator: mostly forward targets, a backward one now and then (to any
+    /// block, which gives irreducible loops and jumps back to the entry), exits anywhere.
     fn terminator(&mut self, blocks: &[Block], index: usize) {
         let count = blocks.len();
         let next = blocks[(index + 1) % count];
         let last = index + 1 == count;
-        // Mostly forward targets; a backward one now and then makes loops (and, because the
-        // target is arbitrary, irreducible ones and jumps back to the entry).
-        let backward = if self.shape == Shape::Lifted { 8 } else { 18 };
         let target = |rng: &mut Rng| {
-            if index + 1 < count && !rng.chance(backward) {
+            if index + 1 < count && !rng.chance(18) {
                 blocks[index + 1 + rng.below((count - index - 1).min(6))]
             } else {
                 blocks[rng.below(count)]
             }
         };
         let roll = self.rng.below(100);
-        let exit = last || roll >= if self.shape == Shape::Lifted { 96 } else { 88 };
-        if exit {
+        if last || roll >= 88 {
             return self.exit();
         }
         match roll {

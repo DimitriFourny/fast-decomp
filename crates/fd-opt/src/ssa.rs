@@ -48,7 +48,13 @@ pub struct SsaScratch {
     dead: Vec<Inst>,
     params: ParamScratch,
     last_entry_reg: Option<Inst>,
-    /// Whether an operand written earlier may name a parameter that was removed since.
+    /// Instruction ids from here on were created by the construction (parameters, projections,
+    /// entry values).
+    created: u32,
+    /// Instructions with an operand or edge argument created by the construction: the only
+    /// ones that can name a parameter removed after they were written.
+    fixups: Vec<Inst>,
+    /// Whether a parameter was removed after it may have been used as an operand.
     stale_operands: bool,
 }
 
@@ -134,6 +140,9 @@ impl Build<'_> {
         self.s.waiting.clear();
         self.s.queue.clear();
         self.s.last_entry_reg = None;
+        self.s.created = self.func.num_insts() as u32;
+        self.s.fixups.clear();
+        self.s.params.begin();
         self.s.stale_operands = false;
         assert!(self.func.num_insts() < (PENDING as usize) / 2, "function too large for SSA construction");
     }
@@ -170,8 +179,16 @@ impl Build<'_> {
                 }
                 op if op.has_site() => self.site_inst(block, inst, data),
                 _ => {
-                    let forward = &mut self.s.forward;
-                    self.func.map_uses(inst, |value| forward.resolve_mut(value));
+                    let (forward, created) = (&mut self.s.forward, self.s.created);
+                    let mut provisional = false;
+                    self.func.map_uses(inst, |value| {
+                        let value = forward.resolve_mut(value);
+                        provisional |= value.as_u32() >= created;
+                        value
+                    });
+                    if provisional {
+                        self.s.fixups.push(inst);
+                    }
                 }
             }
         }
@@ -206,6 +223,9 @@ impl Build<'_> {
         }
         let rewritten = self.func.variadic(data.op, data.sub, data.ty, &operands, &[], data.aux());
         self.func.replace(inst, rewritten);
+        if operands.iter().any(|value| value.as_u32() >= self.s.created) {
+            self.s.fixups.push(inst);
+        }
         self.s.operands = operands;
         if matches!(data.op, Op::Call | Op::Unknown) {
             for reg in self.func.site(site).writes.iter() {
@@ -313,9 +333,32 @@ impl Build<'_> {
                 self.func.remove_param(param);
                 self.s.stale_operands = true;
             } else {
+                // What the parameter receives decides whether it can still turn out redundant:
+                // not with two different values that are not parameters; otherwise only through
+                // a parameter it receives.
+                let (mut plain, mut several_plain, mut other_param) = (Inst::NONE, false, false);
                 for (i, &value) in operands.iter().enumerate() {
                     let edge = self.s.cfg.pred_edges(block)[i];
                     self.func.edge_push_arg(edge, value);
+                    if value == param {
+                        continue;
+                    }
+                    if self.func.op(value) == Op::Param {
+                        other_param = true;
+                    } else if plain.is_none() {
+                        plain = value;
+                    } else if plain != value {
+                        several_plain = true;
+                    }
+                }
+                if other_param {
+                    if !several_plain {
+                        self.s.params.add_candidate(param, &operands);
+                    }
+                    for i in 0..self.s.cfg.preds(block).len() {
+                        let terminator = self.func.terminator(self.s.cfg.preds(block)[i]);
+                        self.s.fixups.extend(terminator);
+                    }
                 }
             }
             self.s.operands = operands;
@@ -326,7 +369,7 @@ impl Build<'_> {
     /// every operand that still names a removed parameter.
     fn finish(&mut self) {
         debug_assert!(self.s.queue.is_empty());
-        self.s.params.find_redundant(self.func, &self.s.cfg, &mut self.s.forward);
+        self.s.params.search_candidates(&mut self.s.forward);
         if !self.s.params.replaced().is_empty() {
             self.s.dead.clear();
             self.s.dead.extend(self.s.params.replaced().iter().map(|&(param, _)| param));
@@ -334,14 +377,9 @@ impl Build<'_> {
             self.s.stale_operands = true;
         }
         if self.s.stale_operands {
-            for i in 0..self.s.cfg.rpo().len() {
-                let block = self.s.cfg.rpo()[i];
-                let mut cursor = self.func.first_inst(block);
-                while let Some(inst) = cursor {
-                    cursor = self.func.next_inst(inst);
-                    let forward = &self.s.forward;
-                    self.func.map_uses(inst, |value| forward.resolve(value));
-                }
+            let forward = &self.s.forward;
+            for &inst in &self.s.fixups {
+                self.func.map_uses(inst, |value| forward.resolve(value));
             }
         }
     }

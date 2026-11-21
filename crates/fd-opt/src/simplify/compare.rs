@@ -11,7 +11,7 @@
 
 use fd_ir::{FloatCC, Inst, InstData, IntCC, Op, Sub, Ty};
 
-use super::known::mask;
+use super::known::{Bits, mask};
 use super::{Keep, Rewrite, Simplifier};
 
 fn sign_extend(value: u64, bits: u32) -> i64 {
@@ -314,7 +314,13 @@ impl Simplifier<'_> {
 
     /// Decides a comparison from the known bits of its operands.
     fn comparison_by_range(&mut self, cc: IntCC, a: Inst, b: Inst, w: u32) -> Rewrite {
-        let (ka, kb) = (self.known(a), self.known(b));
+        let ka = self.known(a);
+        if ka == Bits::unknown(w) && self.konst(b).is_none() {
+            // Nothing is known about one side and the other is not a constant: the extremes a
+            // constant could decide are handled before this.
+            return Keep;
+        }
+        let kb = self.known(b);
         if matches!(cc, IntCC::Eq | IntCC::Ne) {
             // A bit known to differ.
             return if (ka.zero & kb.one) | (ka.one & kb.zero) != 0 {

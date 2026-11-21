@@ -6,7 +6,7 @@
 //! value `v`: every member then equals `v`. A single parameter fed by `v` and itself is the common
 //! case; irreducible loops produce larger sets that no local rule sees.
 
-use fd_ir::{Cfg, Function, Inst};
+use fd_ir::{Cfg, Function, Inst, Op};
 
 const NONE: u32 = u32::MAX;
 
@@ -112,8 +112,36 @@ impl ParamScratch {
     /// lists them in [`replaced`](Self::replaced). Nothing is removed. `cfg` must be current and
     /// every block reachable.
     pub(crate) fn find_redundant(&mut self, func: &Function, cfg: &Cfg, forward: &mut Forward) {
-        self.replaced.clear();
+        self.begin();
         self.collect(func, cfg, forward);
+        self.search_candidates(forward);
+    }
+
+    /// Starts a search whose candidates the caller supplies with
+    /// [`add_candidate`](Self::add_candidate).
+    pub(crate) fn begin(&mut self) {
+        self.replaced.clear();
+        self.nodes.clear();
+        self.ops.clear();
+        self.ops_start.clear();
+    }
+
+    /// Adds a parameter that could be redundant, with the values it receives: it receives other
+    /// parameters and at most one value that is not a parameter (anything else is settled
+    /// without a search).
+    pub(crate) fn add_candidate(&mut self, param: Inst, incoming: &[Inst]) {
+        if self.node_of.len() <= param.index() {
+            self.node_of.resize(param.index() + 1, NONE);
+        }
+        self.node_of[param.index()] = self.nodes.len() as u32;
+        self.nodes.push(param);
+        self.ops_start.push(self.ops.len() as u32);
+        self.ops.extend_from_slice(incoming);
+    }
+
+    /// Searches the candidates for sets that only receive each other and one outside value.
+    pub(crate) fn search_candidates(&mut self, forward: &mut Forward) {
+        self.ops_start.push(self.ops.len() as u32);
         let count = self.nodes.len();
         if count == 0 {
             return;
@@ -160,7 +188,7 @@ impl ParamScratch {
                 let mut inner = true;
                 for &op in self.operands(node) {
                     let value = forward.resolve(op);
-                    let op_node = self.node_of[value.index()];
+                    let op_node = self.node_of.get(value.index()).copied().unwrap_or(NONE);
                     if op_node != NONE && self.member[op_node as usize] == stamp {
                         continue;
                     }
@@ -201,14 +229,16 @@ impl ParamScratch {
         &self.ops[self.ops_start[node as usize] as usize..self.ops_start[node as usize + 1] as usize]
     }
 
-    /// Lists the parameters of every block and what each receives on every incoming edge.
-    fn collect(&mut self, func: &Function, cfg: &Cfg, forward: &Forward) {
-        self.nodes.clear();
-        self.ops.clear();
-        self.ops_start.clear();
-        if self.node_of.len() < func.num_insts() {
-            self.node_of.resize(func.num_insts(), NONE);
-        }
+    /// Looks at what every parameter receives on its incoming edges and sorts it into one of
+    /// three kinds:
+    ///
+    /// - it receives two different values that are not parameters: it is needed whatever
+    ///   happens to other parameters, and is treated as an ordinary value from here on;
+    /// - it receives one value that is not a parameter, and otherwise only itself: it is that
+    ///   value (recorded as replaced at once);
+    /// - it receives other parameters and at most one other value: a node of the search, with
+    ///   its incoming values listed.
+    fn collect(&mut self, func: &Function, cfg: &Cfg, forward: &mut Forward) {
         for block in func.blocks() {
             let count = func.num_params(block);
             let edges = cfg.pred_edges(block);
@@ -216,13 +246,41 @@ impl ParamScratch {
                 continue;
             }
             for (position, param) in func.block_params(block).enumerate() {
+                let start = self.ops.len();
+                let mut plain = Inst::NONE;
+                let mut several_plain = false;
+                let mut other_param = false;
+                for &edge in edges {
+                    let value = forward.resolve(func.edge_args(edge)[position]);
+                    if value == param {
+                        continue;
+                    }
+                    self.ops.push(value);
+                    if func.op(value) == Op::Param {
+                        other_param = true;
+                    } else if plain.is_none() {
+                        plain = value;
+                    } else if plain != value {
+                        several_plain = true;
+                        break;
+                    }
+                }
+                if several_plain || !other_param {
+                    self.ops.truncate(start);
+                    if !several_plain && plain.is_some() {
+                        forward.set(param, plain);
+                        self.replaced.push((param, plain));
+                    }
+                    continue;
+                }
+                if self.node_of.len() <= param.index() {
+                    self.node_of.resize(func.num_insts(), NONE);
+                }
                 self.node_of[param.index()] = self.nodes.len() as u32;
                 self.nodes.push(param);
-                self.ops_start.push(self.ops.len() as u32);
-                self.ops.extend(edges.iter().map(|&edge| forward.resolve(func.edge_args(edge)[position])));
+                self.ops_start.push(start as u32);
             }
         }
-        self.ops_start.push(self.ops.len() as u32);
     }
 
     /// Finds the strongly connected components of the nodes in `set_nodes` (all of set `set`),
@@ -246,7 +304,7 @@ impl ParamScratch {
                 if position < self.ops_start[node as usize + 1] {
                     *cursor += 1;
                     let value = forward.resolve(self.ops[position as usize]);
-                    let next = self.node_of[value.index()];
+                    let next = self.node_of.get(value.index()).copied().unwrap_or(NONE);
                     if next == NONE || self.set_of[next as usize] != set {
                         continue;
                     }
