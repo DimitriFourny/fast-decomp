@@ -646,3 +646,35 @@ fn clobbered_registers_at_the_exit() {
     let exit = run.frame.exits[0];
     assert!(exit.clobbered.contains(RDX) && !exit.clobbered.contains(RAX));
 }
+
+/// gcc's `mov [rbp + rdx*4 - 0x10], ecx` with `rbp` the saved frame pointer's own slot address:
+/// the indexed address escapes at its constant part (the array), not inside the save slot, so the
+/// save stays promoted.
+#[test]
+fn indexed_through_the_frame_pointer() {
+    let run = analyze_sysv(
+        "
+        b0:
+          v0:64 = entryreg rsp
+          v1:64 = entryreg rbp
+          v2:64 = entryreg rdi
+          v3:64 = const 0xfffffffffffffff8
+          v4:64 = add v0, v3
+          store v4, v1
+          v5:8 = const 2
+          v6:64 = shl v2, v5
+          v7:64 = add v4, v6
+          v8:64 = const 0xfffffffffffffff0
+          v9:64 = add v7, v8
+          v10:32 = trunc v2
+          store v9, v10
+          v11:64 = load v4
+          v12:64 = const 8
+          v13:64 = add v0, v12
+          return [rbp=v11, rsp=v13]
+        ",
+    );
+    assert_eq!(run.slot(-8).kind, SlotKind::Saved(RBP));
+    assert!(run.frame.preserved.contains(RBP));
+    assert_eq!(run.frame.unclassified_accesses, 1);
+}

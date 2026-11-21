@@ -164,13 +164,17 @@ impl Scan {
             for inst in func.block_insts(block) {
                 let data = func.inst(inst);
                 let args = func.args(inst);
+                // `floor`: `Some(None)` makes the escape unbounded; `None` is the value's own floor.
                 let escape = |at: Inst, floor: Option<Option<i64>>, me: &mut Self| {
-                    if let Val::Frame { base, off } = val(at) {
-                        let (lo, hi) = range(base, off);
-                        let floor = floor.unwrap_or(Some(lo));
-                        let designates = !matches!(val(inst), Val::Below { .. });
-                        me.escapes.push(Escape { inst, at: Some((lo, hi)), floor, designates });
-                    }
+                    let (base, off, own) = match val(at) {
+                        Val::Frame { base, off } => (base, off, true),
+                        Val::Indexed { base, off, nonneg } => (base, off, nonneg),
+                        _ => return,
+                    };
+                    let (lo, hi) = range(base, off);
+                    let floor = floor.unwrap_or(if own { Some(lo) } else { None });
+                    let designates = !matches!(val(inst), Val::Below { .. });
+                    me.escapes.push(Escape { inst, at: Some((lo, hi)), floor, designates });
                 };
                 match data.op {
                     Op::Load | Op::Store => {
@@ -192,6 +196,10 @@ impl Scan {
                                     hi: hi + i64::from(size),
                                     slot: 0,
                                 });
+                            }
+                            Val::Indexed { .. } => {
+                                self.unclassified += 1;
+                                escape(args[0], None, self);
                             }
                             Val::Derived | Val::Below { .. } => self.unclassified += 1,
                             _ => {}
@@ -255,17 +263,15 @@ impl Scan {
                         }
                     }
                     op if op.is_pure() => {
+                        // A constant offset or an index added: a derivation, the escape (if any) is
+                        // where the result is used.
                         let result = val(inst);
-                        if matches!(result, Val::Frame { .. }) {
+                        if matches!(result, Val::Frame { .. } | Val::Indexed { .. }) {
                             continue;
                         }
-                        // Arithmetic that is not a constant offset: an unbounded escape unless it
-                        // adds a non-negative index to a frame address.
-                        let derived = result != Val::None;
-                        for (i, &arg) in args.iter().enumerate() {
-                            let indexed = op == Op::Add
-                                && args.get(1 - i.min(1)).is_some_and(|&x| non_negative(func, x));
-                            let floor = if derived && !indexed { Some(None) } else { None };
+                        // Other arithmetic yielding a stack-derived value: an unbounded escape.
+                        let floor = if result != Val::None { Some(None) } else { None };
+                        for &arg in args {
                             escape(arg, floor, self);
                         }
                     }
@@ -332,24 +338,5 @@ impl Scan {
     pub(crate) fn slot_at(&self, offset: i64) -> Option<u32> {
         let index = self.slots.partition_point(|s| s.hi <= offset);
         self.slots.get(index).filter(|s| s.lo <= offset).map(|_| index as u32)
-    }
-}
-
-/// Whether `value` is provably non-negative as a signed 64-bit number.
-fn non_negative(func: &Function, value: Inst) -> bool {
-    let args = func.args(value);
-    let bits = func.ty(value).bits();
-    match func.op(value) {
-        Op::ZExt => true,
-        Op::And => args.iter().any(|&a| func.const_u64(a).is_some_and(|c| c >> (bits - 1) == 0)),
-        Op::LShr => args.get(1).and_then(|&a| func.const_u64(a)).is_some_and(|c| c >= 1),
-        Op::Shl => match (args.first(), args.get(1).and_then(|&a| func.const_u64(a))) {
-            (Some(&x), Some(k)) if func.op(x) == Op::ZExt => {
-                let narrow = func.args(x).first().map_or(64, |&y| func.ty(y).bits());
-                u64::from(narrow) + k < u64::from(bits)
-            }
-            _ => false,
-        },
-        _ => false,
     }
 }

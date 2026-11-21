@@ -17,6 +17,13 @@ pub(crate) enum Val {
         base: u8,
         off: i64,
     },
+    /// `base + off + x` for a run-time index `x` (an indexed local array); `nonneg`: `x` is provably
+    /// non-negative.
+    Indexed {
+        base: u8,
+        off: i64,
+        nonneg: bool,
+    },
     /// Derived from the stack pointer, at or below `base + off`: a stack pointer moved down by a
     /// run-time amount (dynamic allocation, premise P8(d)).
     Below {
@@ -29,7 +36,7 @@ pub(crate) enum Val {
 
 impl Val {
     pub(crate) fn is_stack(self) -> bool {
-        matches!(self, Val::Frame { .. } | Val::Below { .. } | Val::Derived)
+        matches!(self, Val::Frame { .. } | Val::Indexed { .. } | Val::Below { .. } | Val::Derived)
     }
 
     fn meet(self, other: Val) -> Val {
@@ -149,8 +156,25 @@ impl Classifier {
         // A narrower result cannot be an address; the use is recorded as an escape all the same.
         match (data.op, val(0), val(1)) {
             _ if !wide => Val::None,
-            (Op::Add, Val::Frame { base, off }, Val::None) => offset(base, off, konst(1)),
-            (Op::Add, Val::None, Val::Frame { base, off }) => offset(base, off, konst(0)),
+            (Op::Add, Val::Frame { base, off }, Val::None) if konst(1).is_some() => {
+                offset(base, off, konst(1))
+            }
+            (Op::Add, Val::None, Val::Frame { base, off }) if konst(0).is_some() => {
+                offset(base, off, konst(0))
+            }
+            (Op::Add, Val::Frame { base, off }, Val::None) => {
+                Val::Indexed { base, off, nonneg: non_negative(func, args[1]) }
+            }
+            (Op::Add, Val::None, Val::Frame { base, off }) => {
+                Val::Indexed { base, off, nonneg: non_negative(func, args[0]) }
+            }
+            (Op::Add | Op::Sub, Val::Indexed { base, off, nonneg }, Val::None) if konst(1).is_some() => {
+                let delta = konst(1).map(|c| if data.op == Op::Sub { c.wrapping_neg() } else { c });
+                match delta.and_then(|d| off.checked_add(d)) {
+                    Some(off) if off.abs() <= MAX_OFFSET => Val::Indexed { base, off, nonneg },
+                    _ => Val::Derived,
+                }
+            }
             (Op::Sub, Val::Frame { base, off }, Val::None) if konst(1).is_some() => {
                 offset(base, off, konst(1).map(i64::wrapping_neg))
             }
@@ -190,4 +214,23 @@ fn align(inst: Inst, off: i64, mask: i64, aligned: &mut Vec<AlignedBase>) -> Val
         None => return Val::Derived,
     };
     Val::Frame { base: index as u8 + 1, off: 0 }
+}
+
+/// Whether `value` is provably non-negative as a signed number of its width.
+pub(crate) fn non_negative(func: &Function, value: Inst) -> bool {
+    let args = func.args(value);
+    let bits = func.ty(value).bits();
+    match func.op(value) {
+        Op::ZExt => true,
+        Op::And => args.iter().any(|&a| func.const_u64(a).is_some_and(|c| c >> (bits - 1) == 0)),
+        Op::LShr => args.get(1).and_then(|&a| func.const_u64(a)).is_some_and(|c| c >= 1),
+        Op::Shl => match (args.first(), args.get(1).and_then(|&a| func.const_u64(a))) {
+            (Some(&x), Some(k)) if func.op(x) == Op::ZExt => {
+                let narrow = func.args(x).first().map_or(64, |&y| func.ty(y).bits());
+                u64::from(narrow) + k < u64::from(bits)
+            }
+            _ => false,
+        },
+        _ => false,
+    }
 }
