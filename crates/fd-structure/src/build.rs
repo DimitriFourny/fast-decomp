@@ -1284,7 +1284,7 @@ impl Builder<'_> {
             }
             let gain = if info.ownable || info.natural { plain - info.fwd_in as i32 } else { plain };
             let test_exit = self.is_test_exit(loop_, header, cand);
-            let gains = if info.copyable { (gain.min(0), gain) } else { (gain, 0) };
+            let gains = if info.copyable { (0, gain) } else { (gain, 0) };
             let key = (gains.0, gains.1, test_exit, info.natural, !info.is_sink(), info.size, info.rpo);
             if best.is_none_or(|(best_key, _)| key > best_key) {
                 best = Some((key, cand));
@@ -1296,7 +1296,7 @@ impl Builder<'_> {
         let outer_exit = self.s.loop_low[loop_] < self.s.info[header].depth;
         let follow = best.and_then(|((gain, copy_gain, test_exit, natural, ..), cand)| {
             let reads_as_exit = test_exit || natural || !self.s.info[cand].is_sink();
-            let gain = gain.max(copy_gain);
+            let gain = if self.s.info[cand].copyable { copy_gain } else { gain };
             (gain > 0 || (gain == 0 && !outer_exit && reads_as_exit)).then_some(cand)
         });
 
