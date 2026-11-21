@@ -699,7 +699,9 @@ impl Interp {
         }
     }
 
-    /// Runs `func` from its entry block.
+    /// Runs `func` from its entry block. The function must be one the verifier accepts: the
+    /// evaluator relies on the typing rules. (Structural damage the interpreter happens to notice
+    /// ends the run with `Malformed`; ill-typed instructions may panic.)
     ///
     /// `regs` are the register values at entry. Execution stops at a terminating event or after
     /// `step_limit` instructions. `trace` is cleared first and receives the events; the last one
@@ -1001,9 +1003,13 @@ impl Interp {
             return Flow::End(EventKind::Malformed);
         }
         if !args.is_empty() {
+            // Read every argument before writing any parameter: the assignment is simultaneous.
             self.edge_small.clear();
             self.edge_wide.clear();
-            for &arg in args {
+            for (&arg, param) in args.iter().zip(func.block_params(target)) {
+                if func.ty(arg) != func.ty(param) {
+                    return Flow::End(EventKind::Malformed);
+                }
                 if func.ty(arg).bits() <= 64 {
                     self.edge_small.push(self.slots[arg.index()]);
                 } else {

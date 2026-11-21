@@ -432,7 +432,7 @@ The parser checks syntax and names only; types and forms are the verifier's busi
 | `NopInBlock`, `BadOperand` | no tombstone in a block; operands are instructions that are in a block |
 | `VoidOperand` | operands have a value (a projection's operand is its void parent) |
 | `BadResultType`, `OperandType`, `BadOperandCount` | the typing rules of section 3 and 4 |
-| `BadLane`, `BadSubKind`, `BadAux` | lane only on L ops, dividing `T` into ≥ 2 lanes; a valid kind; offsets in range |
+| `BadLane`, `BadSubKind`, `BadAux` | lane only on L ops, dividing `T` into ≥ 2 lanes; a valid kind (0 when the op has none); offsets in range, and an aux word of 0 when the op has none (one encoding per instruction) |
 | `BadRegister`, `BadSite`, `BadIntrinsic`, `BadConstant`, `BadShuffleTable` | registers exist with the right width; site, intrinsic, constant and table exist and are in range |
 | `WrongForm` | `GetReg`/`SetReg` only in register form; `Param`, `EntryReg`, `CallDef`, `EffectDef` only in SSA form |
 | `UseBeforeDef`, `DefDoesNotDominate` | a used value is defined earlier in the same block, or in a block that strictly dominates the use. A block argument is used at the end of the edge's source block. Uses inside unreachable blocks are only checked within their block |
@@ -446,7 +446,8 @@ Unreachable blocks are legal. Critical edges are legal.
 ## 7. Interpreter
 
 `Interp::run(func, &RegState, &mut Memory, &mut dyn Oracle, step_limit, &mut Trace) -> RunStats` executes
-either form from the entry block. It is the reference semantics: pure ops go through `eval` / `eval_small`,
+either form from the entry block. The function must pass the verifier (the evaluator relies on the typing
+rules; ill-typed IR may panic). It is the reference semantics: pure ops go through `eval` / `eval_small`,
 the single definition that constant folding must also call (`eval(op, sub, ty, aux, &[Value], table)`,
 or `eval_small` with `u64` operands when every width is at most 64 bits and the op is scalar).
 
@@ -555,18 +556,19 @@ Lane-wise helpers: `vunary`, `vbinary`, `vbinary_kind` (comparisons, `fmin`/`fma
 ## 10. Cost and layout
 
 Measured with `cargo run --release -p fd-ir --example ir_bench` on the 6-core x86-64 development VM
-(single thread; other builds were running, so figures vary by about 15 % between runs).
+(single thread; other builds were running on the machine, and figures varied by up to 25 % between
+runs; the tables show one typical run).
 
 | | |
 | --- | --- |
-| Building through `Builder` into a reused `Function` (1.0 M instructions, 343 functions of 2,916) | 104 M instructions/s; no allocation after the first function |
+| Building through `Builder` into a reused `Function` (1.0 M instructions, 343 functions of 2,916) | 109 M instructions/s; no allocation after the first function |
 | Memory in use | 36.9 bytes/instruction (16 + 12 + 8 per instruction, the rest pools, edges, sites, blocks) |
-| Interpreter | 52 M steps/s register form, 44 M steps/s SSA form (a loop with a load and a traced store per iteration) |
-| Text | print 5.2 M instructions/s (189 MB/s), parse 0.8 M instructions/s (30 MB/s) |
+| Interpreter | 51 M steps/s register form, 42 M steps/s SSA form (a loop with a load and a traced store per iteration) |
+| Text | print 4.7 M instructions/s (172 MB/s), parse 0.8 M instructions/s (29 MB/s) |
 | Verifier (CFG, dominators and all rules) | 27 M instructions/s |
 | CFG + dominator tree | 10 M blocks/s |
-| `Uses::compute` | 93 M instructions/s |
-| `compact_into` | 41 M instructions/s |
+| `Uses::compute` | 92 M instructions/s |
+| `compact_into` | 42 M instructions/s |
 
 **Why a linked instruction order.** Candidates: (a) a doubly linked list threaded through arrays indexed by
 instruction id (chosen); (b) a vector of ids per block; (c) one order vector with tombstones, rebuilt to
@@ -576,12 +578,13 @@ insert. Measured on 300,000 instructions with a simplifier-like edit mix (about 
 | Block size | Iterate, ns/instruction: linked / per-block | Edit, ns/edit: linked / per-block |
 | --- | --- | --- |
 | 16 | 1.3 / 0.7 | 36 / 85 |
-| 64 | 2.2 / 0.7 | 37 / 103 |
-| 256 | 2.2 / 0.6 | 31 / 126 |
-| 4096 | 2.0 / 0.5 | 25 / 990 |
+| 64 | 2.1 / 0.7 | 29 / 84 |
+| 256 | 2.0 / 0.5 | 27 / 133 |
+| 4096 | 2.0 / 0.6 | 22 / 958 |
 
-The linked order costs about 1.5 ns more per instruction to walk and nothing extra to build, and its edits
-are constant time whatever the block size, because a pass holds an instruction id and needs no search for
+The linked order costs about 1.5 ns more per instruction to walk and 0 to 4 ns more to append (two link
+words instead of one id; the build figures are noisy), and its edits are constant time whatever the block
+size, because a pass holds an instruction id and needs no search for
 its position. Per-block vectors lose on edits from small blocks up and degrade linearly (large unrolled
 blocks exist in real code); they also cost one heap allocation per block. Option (c) cannot insert without
 a rebuild that costs as much as `compact_into` (24 ns per instruction of the function). Since the lifter

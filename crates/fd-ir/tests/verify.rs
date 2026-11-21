@@ -214,6 +214,10 @@ fn raw_instruction_rules() {
         with(&|_, a, _| InstData::binary(Op::Add, Sub::NONE, Ty::VOID, a, a, 0)),
         [Rule::BadResultType]
     );
+    // An aux word on an op that has none: two encodings of one instruction are not allowed.
+    assert_eq!(with(&|_, a, _| InstData::binary(Op::Add, Sub::NONE, Ty::I64, a, a, 5)), [Rule::BadAux]);
+    assert_eq!(with(&|_, a, _| InstData::unary(Op::Not, Sub::NONE, Ty::I64, a, 1)), [Rule::BadAux]);
+    assert_eq!(with(&|_, _, _| InstData::nullary(Op::Undef, Sub::NONE, Ty::I64, 3)), [Rule::BadAux]);
     assert_eq!(
         with(&|_, a, _| InstData::binary(Op::Store, Sub::NONE, Ty::I64, a, a, 0)),
         [Rule::BadResultType]

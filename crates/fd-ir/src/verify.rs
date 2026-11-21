@@ -10,7 +10,9 @@ use core::fmt;
 use fd_core::IdxVec;
 
 use crate::cfg::{Cfg, DomTree};
-use crate::ops::{FToIMode, FloatCC, IntCC, MinMaxKind, Op, RoundMode, SubKind, TrapKind, UndefReason};
+use crate::ops::{
+    FToIMode, FloatCC, IntCC, MinMaxKind, Op, RoundMode, Shape, SubKind, TrapKind, UndefReason,
+};
 use crate::{Block, Form, Function, Inst, Ty};
 
 /// A rule of the IR. The text of each is its `Display`.
@@ -65,7 +67,7 @@ impl fmt::Display for Rule {
             Rule::OperandType => "an operand type does not fit the op and result type",
             Rule::BadLane => "the lane width does not fit the op or does not divide the type",
             Rule::BadSubKind => "the sub-kind is not valid for the op",
-            Rule::BadAux => "the bit offset or index is out of range",
+            Rule::BadAux => "the bit offset or index is out of range, or the op takes none",
             Rule::BadRegister => "unknown register, or its width differs from the value's type",
             Rule::BadSite => "the site is missing or names an unknown register",
             Rule::BadIntrinsic => "unknown intrinsic or result index",
@@ -151,6 +153,25 @@ pub fn check_inst(func: &Function, inst: Inst) -> Result<(), Rule> {
         SubKind::Undef => UndefReason::from_raw(kind).is_some(),
     };
     check(kind_ok, Rule::BadSubKind)?;
+    // One encoding per instruction: an aux word the op does not use is zero.
+    let has_aux = match op.shape() {
+        Shape::Nullary => matches!(op, Op::ConstWide | Op::GetReg | Op::EntryReg),
+        Shape::Fixed(3) | Shape::Variadic | Shape::Jump | Shape::Switch => true,
+        Shape::Fixed(_) => {
+            matches!(
+                op,
+                Op::Extract
+                    | Op::Insert
+                    | Op::Shuffle
+                    | Op::SetReg
+                    | Op::CallDef
+                    | Op::EffectDef
+                    | Op::Result
+            )
+        }
+        Shape::Branch => false,
+    };
+    check(has_aux || data.aux() == 0, Rule::BadAux)?;
 
     let form_ok = match op {
         Op::GetReg | Op::SetReg => func.form == Form::Register,
