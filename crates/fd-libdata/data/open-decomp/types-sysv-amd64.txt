@@ -1,0 +1,383 @@
+!fd-libdata 1
+!provenance zig 0.17.1 (clang 22.1.8) glibc headers, x86_64-linux-gnu
+!origin open-decomp 6fe89614d755 src/metadata/library-contracts/generated/types/sysv-amd64.ts
+!headers elf.h bits/atomic_wide_counter.h bits/types.h bits/types/__mbstate_t.h bits/types/__sigset_t.h sys/select.h bits/fenv.h glob.h bits/types/sigevent_t.h bits/pthreadtypes.h regex.h bits/types/siginfo_t.h bits/types/stack_t.h bits/types/__fpos_t.h bits/types/struct_FILE.h bits/thread-shared-types.h bits/struct_mutex.h bits/struct_rwlock.h netdb.h aio.h bits/socket.h bits/dirent.h link.h sys/epoll.h bits/fcntl.h grp.h net/if.h ifaddrs.h netinet/in.h sys/inotify.h bits/types/struct_iovec.h bits/ipc-perm.h sys/time.h locale.h bits/types/struct_msqid_ds.h bits/netdb.h bits/getopt_ext.h pwd.h sys/poll.h bits/resource.h bits/types/struct_rusage.h bits/types/struct_sched_param.h sys/sem.h bits/types/struct_shmid_ds.h bits/sigaction.h sys/un.h bits/struct_stat.h bits/statfs.h bits/statvfs.h linux/sysinfo.h bits/termios-struct.h bits/types/struct_timespec.h bits/types/struct_timeval.h bits/types/struct_tm.h sys/times.h utime.h sys/utsname.h bits/ioctl-types.h bits/types/__sigval_t.h wordexp.h
+!records sysv-amd64
+=FILE|struct _IO_FILE
+=__darwin_pthread_attr_t|pthread_attr_t
+=__darwin_pthread_cond_t|pthread_cond_t
+=__darwin_pthread_condattr_t|pthread_condattr_t
+=__darwin_pthread_mutex_t|pthread_mutex_t
+=__darwin_pthread_mutexattr_t|pthread_mutexattr_t
+=__darwin_pthread_rwlock_t|pthread_rwlock_t
+=__darwin_pthread_rwlockattr_t|pthread_rwlockattr_t
+=fpos_t|struct _G_fpos_t
+=regex_t|struct re_pattern_buffer
+=sigset_t|__sigset_t
+Elf64_Dyn|16|8|s|0|d_tag:0:j,d_un:8:@Elf64_Dyn.d_un;
+Elf64_Dyn.d_un|0|0|u|0|d_val:0:k,d_ptr:0:k
+Elf64_Ehdr|64|8|s|0|e_ident:0:[16]h,e_type:16:t,e_machine:18:t,e_version:20:u,e_entry:24:k,e_phoff:32:k,e_shoff:40:k,e_flags:48:u,e_ehsize:52:t,e_phentsize:54:t,e_phnum:56:t,e_shentsize:58:t,e_shnum:60:t,e_shstrndx:62:t
+Elf64_Phdr|56|8|s|0|p_type:0:u,p_flags:4:u,p_offset:8:k,p_vaddr:16:k,p_paddr:24:k,p_filesz:32:k,p_memsz:40:k,p_align:48:k
+Elf64_Rela|24|8|s|0|r_offset:0:k,r_info:8:k,r_addend:16:j
+Elf64_Shdr|64|8|s|0|sh_name:0:u,sh_type:4:u,sh_flags:8:k,sh_addr:16:k,sh_offset:24:k,sh_size:32:k,sh_link:40:u,sh_info:44:u,sh_addralign:48:k,sh_entsize:56:k
+Elf64_Sym|24|8|s|0|st_name:0:u,st_info:4:h,st_other:5:h,st_shndx:6:t,st_value:8:k,st_size:16:k
+__atomic_wide_counter|8|8|u|1|__value64:0:r,__value32:0:@__atomic_wide_counter.__value32;
+__atomic_wide_counter.__value32|0|0|s|1|__low:0:u,__high:4:u
+__fsid_t|8|4|s|2|__val:0:[2]i
+__mbstate_t|8|4|s|3|__count:0:i,__value:4:@__mbstate_t.__value;
+__mbstate_t.__value|0|0|u|3|__wch:0:u,__wchb:0:[4]c
+__sigset_t|128|8|s|4|__val:0:[16]m
+fd_set|128|8|s|5|fds_bits:0:[16]l
+fenv_t|32|4|s|6|__control_word:0:t,__glibc_reserved1:2:t,__status_word:4:t,__glibc_reserved2:6:t,__tags:8:t,__glibc_reserved3:10:t,__eip:12:u,__cs_selector:16:t,__data_offset:20:u,__data_selector:24:t,__glibc_reserved5:26:t,__mxcsr:28:u
+glob_t|72|8|s|7|gl_pathc:0:m,gl_pathv:8:**c,gl_offs:16:m,gl_flags:24:i,gl_closedir:32:p,gl_readdir:40:p,gl_opendir:48:p,gl_lstat:56:p,gl_stat:64:p
+pthread_attr_t|56|8|u|8|__size:0:[56]c,__align:0:l
+pthread_cond_t|48|8|u|9|__data:0:@struct __pthread_cond_s;,__size:0:[48]c,__align:0:q
+pthread_condattr_t|4|4|u|9|__size:0:[4]c,__align:0:i
+pthread_mutex_t|40|8|u|9|__data:0:@struct __pthread_mutex_s;,__size:0:[40]c,__align:0:l
+pthread_mutexattr_t|4|4|u|9|__size:0:[4]c,__align:0:i
+pthread_rwlock_t|56|8|u|9|__data:0:@struct __pthread_rwlock_arch_t;,__size:0:[56]c,__align:0:l
+pthread_rwlockattr_t|8|8|u|9|__size:0:[8]c,__align:0:l
+regmatch_t|8|4|s|a|rm_so:0:i,rm_eo:4:i
+siginfo_t|128|8|s|b|si_signo:0:i,si_errno:4:i,si_code:8:i,__pad0:12:i,_sifields:16:@siginfo_t._sifields;
+siginfo_t._sifields|0|0|u|b|_pad:0:[28]i,_kill:0:@siginfo_t._sifields._kill;,_timer:0:@siginfo_t._sifields._timer;,_rt:0:@siginfo_t._sifields._rt;,_sigchld:0:@siginfo_t._sifields._sigchld;,_sigfault:0:@siginfo_t._sifields._sigfault;,_sigpoll:0:@siginfo_t._sifields._sigpoll;,_sigsys:0:@siginfo_t._sifields._sigsys;
+siginfo_t._sifields._kill|0|0|s|b|si_pid:0:i,si_uid:4:u
+siginfo_t._sifields._rt|0|0|s|b|si_pid:0:i,si_uid:4:u,si_sigval:8:@union sigval;
+siginfo_t._sifields._sigchld|0|0|s|b|si_pid:0:i,si_uid:4:u,si_status:8:i,si_utime:16:l,si_stime:24:l
+siginfo_t._sifields._sigfault|0|0|s|b|si_addr:0:*v,si_addr_lsb:8:s,_bounds:16:@siginfo_t._sifields._sigfault._bounds;
+siginfo_t._sifields._sigfault._bounds|0|0|u|b|_addr_bnd:0:@siginfo_t._sifields._sigfault._bounds._addr_bnd;,_pkey:0:u
+siginfo_t._sifields._sigfault._bounds._addr_bnd|0|0|s|b|_lower:0:*v,_upper:8:*v
+siginfo_t._sifields._sigpoll|0|0|s|b|si_band:0:l,si_fd:8:i
+siginfo_t._sifields._sigsys|0|0|s|b|_call_addr:0:*v,_syscall:8:i,_arch:12:u
+siginfo_t._sifields._timer|0|0|s|b|si_tid:0:i,si_overrun:4:i,si_sigval:8:@union sigval;
+stack_t|24|8|s|c|ss_sp:0:*v,ss_flags:8:i,ss_size:16:z
+struct _G_fpos_t|16|8|s|d|__pos:0:l,__state:8:@__mbstate_t;
+struct _IO_FILE|216|8|s|e|_flags:0:i,_IO_read_ptr:8:*c,_IO_read_end:16:*c,_IO_read_base:24:*c,_IO_write_base:32:*c,_IO_write_ptr:40:*c,_IO_write_end:48:*c,_IO_buf_base:56:*c,_IO_buf_end:64:*c,_IO_save_base:72:*c,_IO_backup_base:80:*c,_IO_save_end:88:*c,_markers:96:*@struct _IO_marker;,_chain:104:*@struct _IO_FILE;,_fileno:112:i,_short_backupbuf:119:[1]c,_old_offset:120:l,_cur_column:128:t,_vtable_offset:130:a,_shortbuf:131:[1]c,_lock:136:*v,_offset:144:l,_codecvt:152:*@struct _IO_codecvt;,_wide_data:160:*@struct _IO_wide_data;,_freeres_list:168:*@struct _IO_FILE;,_freeres_buf:176:*v,_prevchain:184:**@struct _IO_FILE;,_mode:192:i,_unused3:196:i,_total_written:200:k,_unused2:208:[8]c
+struct __pthread_cond_s|48|8|s|f|__wseq:0:@__atomic_wide_counter;,__g1_start:8:@__atomic_wide_counter;,__g_size:16:[2]u,__g1_orig_size:24:u,__wrefs:28:u,__g_signals:32:[2]u,__unused_initialized_1:40:u,__unused_initialized_2:44:u
+struct __pthread_internal_list|16|8|s|f|__prev:0:*@struct __pthread_internal_list;,__next:8:*@struct __pthread_internal_list;
+struct __pthread_mutex_s|40|8|s|g|__lock:0:i,__count:4:u,__owner:8:i,__nusers:12:u,__kind:16:i,__spins:20:s,__glibc_reserved:22:s,__list:24:@struct __pthread_internal_list;
+struct __pthread_rwlock_arch_t|56|8|s|h|__readers:0:u,__writers:4:u,__wrphase_futex:8:u,__writers_futex:12:u,__pad3:16:u,__pad4:20:u,__cur_writer:24:i,__shared:28:i,__pad1:32:m,__pad2:40:m,__flags:48:u
+struct addrinfo|48|8|s|i|ai_flags:0:i,ai_family:4:i,ai_socktype:8:i,ai_protocol:12:i,ai_addrlen:16:u,ai_addr:24:*@struct sockaddr;,ai_canonname:32:*c,ai_next:40:*@struct addrinfo;
+struct aiocb|168|8|s|j|aio_fildes:0:i,aio_lio_opcode:4:i,aio_reqprio:8:i,aio_buf:16:*v,aio_nbytes:24:z,aio_sigevent:32:@struct sigevent;,__next_prio:96:*@struct aiocb;,__abs_prio:104:i,__policy:108:i,__error_code:112:i,__return_value:120:l,aio_offset:128:l,__pad:136:[0]c,__glibc_reserved:136:[32]c
+struct cmsghdr|16|8|s|k|cmsg_len:0:z,cmsg_level:8:i,cmsg_type:12:i,__cmsg_data:16:[]h
+struct dirent|280|8|s|l|d_ino:0:m,d_off:8:l,d_reclen:16:t,d_type:18:h,d_name:19:[256]c
+struct dl_phdr_info|64|8|s|m|dlpi_addr:0:k,dlpi_name:8:^c,dlpi_phdr:16:^@Elf64_Phdr;,dlpi_phnum:24:t,dlpi_adds:32:r,dlpi_subs:40:r,dlpi_tls_modid:48:z,dlpi_tls_data:56:*v
+struct epoll_event|16|8|s|n|events:0:u,data:8:@union epoll_data;
+struct flock|32|8|s|o|l_type:0:s,l_whence:2:s,l_start:8:l,l_len:16:l,l_pid:24:i
+struct group|32|8|s|p|gr_name:0:*c,gr_passwd:8:*c,gr_gid:16:u,gr_mem:24:**c
+struct hostent|32|8|s|i|h_name:0:*c,h_aliases:8:**c,h_addrtype:16:i,h_length:20:i,h_addr_list:24:**c
+struct if_nameindex|16|8|s|q|if_index:0:u,if_name:8:*c
+struct ifaddrs|56|8|s|r|ifa_next:0:*@struct ifaddrs;,ifa_name:8:*c,ifa_flags:16:u,ifa_addr:24:*@struct sockaddr;,ifa_netmask:32:*@struct sockaddr;,ifa_ifu:40:@struct ifaddrs.ifa_ifu;,ifa_data:48:*v
+struct ifaddrs.ifa_ifu|0|0|u|r|ifu_broadaddr:0:*@struct sockaddr;,ifu_dstaddr:0:*@struct sockaddr;
+struct in6_addr|16|4|s|s|__in6_u:0:@struct in6_addr.__in6_u;
+struct in6_addr.__in6_u|0|0|u|s|__u6_addr8:0:[16]h,__u6_addr16:0:[8]t,__u6_addr32:0:[4]u
+struct in_addr|4|4|s|s|s_addr:0:u
+struct inotify_event|16|4|s|t|wd:0:i,mask:4:u,cookie:8:u,len:12:u,name:16:[]c
+struct iovec|16|8|s|u|iov_base:0:*v,iov_len:8:z
+struct ip_mreq|8|4|s|s|imr_multiaddr:0:@struct in_addr;,imr_interface:4:@struct in_addr;
+struct ipc_perm|48|8|s|v|__key:0:i,uid:4:u,gid:8:u,cuid:12:u,cgid:16:u,mode:20:u,__seq:24:t,__pad2:26:t,__glibc_reserved1:32:m,__glibc_reserved2:40:m
+struct itimerval|32|8|s|w|it_interval:0:@struct timeval;,it_value:16:@struct timeval;
+struct lconv|96|8|s|x|decimal_point:0:*c,thousands_sep:8:*c,grouping:16:*c,int_curr_symbol:24:*c,currency_symbol:32:*c,mon_decimal_point:40:*c,mon_thousands_sep:48:*c,mon_grouping:56:*c,positive_sign:64:*c,negative_sign:72:*c,int_frac_digits:80:c,frac_digits:81:c,p_cs_precedes:82:c,p_sep_by_space:83:c,n_cs_precedes:84:c,n_sep_by_space:85:c,p_sign_posn:86:c,n_sign_posn:87:c,int_p_cs_precedes:88:c,int_p_sep_by_space:89:c,int_n_cs_precedes:90:c,int_n_sep_by_space:91:c,int_p_sign_posn:92:c,int_n_sign_posn:93:c
+struct linger|8|4|s|k|l_onoff:0:i,l_linger:4:i
+struct msghdr|56|8|s|k|msg_name:0:*v,msg_namelen:8:u,msg_iov:16:*@struct iovec;,msg_iovlen:24:z,msg_control:32:*v,msg_controllen:40:z,msg_flags:48:i
+struct msqid_ds|120|8|s|y|msg_perm:0:@struct ipc_perm;,msg_stime:48:l,msg_rtime:56:l,msg_ctime:64:l,__msg_cbytes:72:m,msg_qnum:80:m,msg_qbytes:88:m,msg_lspid:96:i,msg_lrpid:100:i,__glibc_reserved4:104:m,__glibc_reserved5:112:m
+struct netent|24|8|s|z|n_name:0:*c,n_aliases:8:**c,n_addrtype:16:i,n_net:20:u
+struct option|32|8|s|10|name:0:^c,has_arg:8:i,flag:16:*i,val:24:i
+struct passwd|48|8|s|11|pw_name:0:*c,pw_passwd:8:*c,pw_uid:16:u,pw_gid:20:u,pw_gecos:24:*c,pw_dir:32:*c,pw_shell:40:*c
+struct pollfd|8|4|s|12|fd:0:i,events:4:s,revents:6:s
+struct protoent|24|8|s|i|p_name:0:*c,p_aliases:8:**c,p_proto:16:i
+struct re_pattern_buffer|64|8|s|a|buffer:0:*@struct re_dfa_t;,allocated:8:m,used:16:m,syntax:24:m,fastmap:32:*c,translate:40:*h,re_nsub:48:z
+struct rlimit|16|8|s|13|rlim_cur:0:m,rlim_max:8:m
+struct rusage|144|8|s|14|ru_utime:0:@struct timeval;,ru_stime:16:@struct timeval;,ru_maxrss:32:l,__ru_maxrss_word:32:l,ru_ixrss:40:l,__ru_ixrss_word:40:l,ru_idrss:48:l,__ru_idrss_word:48:l,ru_isrss:56:l,__ru_isrss_word:56:l,ru_minflt:64:l,__ru_minflt_word:64:l,ru_majflt:72:l,__ru_majflt_word:72:l,ru_nswap:80:l,__ru_nswap_word:80:l,ru_inblock:88:l,__ru_inblock_word:88:l,ru_oublock:96:l,__ru_oublock_word:96:l,ru_msgsnd:104:l,__ru_msgsnd_word:104:l,ru_msgrcv:112:l,__ru_msgrcv_word:112:l,ru_nsignals:120:l,__ru_nsignals_word:120:l,ru_nvcsw:128:l,__ru_nvcsw_word:128:l,ru_nivcsw:136:l,__ru_nivcsw_word:136:l
+struct sched_param|4|4|s|15|sched_priority:0:i
+struct sembuf|6|2|s|16|sem_num:0:t,sem_op:2:s,sem_flg:4:s
+struct servent|32|8|s|i|s_name:0:*c,s_aliases:8:**c,s_port:16:i,s_proto:24:*c
+struct shmid_ds|112|8|s|17|shm_perm:0:@struct ipc_perm;,shm_segsz:48:z,shm_atime:56:l,shm_dtime:64:l,shm_ctime:72:l,shm_cpid:80:i,shm_lpid:84:i,shm_nattch:88:m,__glibc_reserved5:96:m,__glibc_reserved6:104:m
+struct sigaction|152|8|s|18|__sigaction_handler:0:@struct sigaction.__sigaction_handler;,sa_mask:8:@__sigset_t;,sa_flags:136:i,sa_restorer:144:p
+struct sigaction.__sigaction_handler|0|0|u|18|sa_handler:0:p,sa_sigaction:0:p
+struct sigevent|64|8|s|8|sigev_value:0:@union sigval;,sigev_signo:8:i,sigev_notify:12:i,_sigev_un:16:@struct sigevent._sigev_un;
+struct sigevent._sigev_un|0|0|u|8|_pad:0:[12]i,_tid:0:i,_sigev_thread:0:@struct sigevent._sigev_un._sigev_thread;
+struct sigevent._sigev_un._sigev_thread|0|0|s|8|_function:0:p,_attribute:8:*@pthread_attr_t;
+struct sockaddr|16|2|s|k|sa_family:0:t,sa_data:2:[14]c
+struct sockaddr_in|16|4|s|s|sin_family:0:t,sin_port:2:t,sin_addr:4:@struct in_addr;,sin_zero:8:[8]h
+struct sockaddr_in6|28|4|s|s|sin6_family:0:t,sin6_port:2:t,sin6_flowinfo:4:u,sin6_addr:8:@struct in6_addr;,sin6_scope_id:24:u
+struct sockaddr_storage|128|8|s|k|ss_family:0:t,__ss_padding:2:[118]c,__ss_align:120:m
+struct sockaddr_un|110|2|s|19|sun_family:0:t,sun_path:2:[108]c
+struct stat|144|8|s|1a|st_dev:0:m,st_ino:8:m,st_nlink:16:m,st_mode:24:u,st_uid:28:u,st_gid:32:u,__pad0:36:i,st_rdev:40:m,st_size:48:l,st_blksize:56:l,st_blocks:64:l,st_atim:72:@struct timespec;,st_mtim:88:@struct timespec;,st_ctim:104:@struct timespec;,__glibc_reserved:120:[3]l
+struct statfs|120|8|s|1b|f_type:0:l,f_bsize:8:l,f_blocks:16:m,f_bfree:24:m,f_bavail:32:m,f_files:40:m,f_ffree:48:m,f_fsid:56:@__fsid_t;,f_namelen:64:l,f_frsize:72:l,f_flags:80:l,f_spare:88:[4]l
+struct statvfs|112|8|s|1c|f_bsize:0:m,f_frsize:8:m,f_blocks:16:m,f_bfree:24:m,f_bavail:32:m,f_files:40:m,f_ffree:48:m,f_favail:56:m,f_fsid:64:m,f_flag:72:m,f_namemax:80:m,f_type:88:u,__f_spare:92:[5]i
+struct sysinfo|112|8|s|1d|uptime:0:l,loads:8:[3]m,totalram:32:m,freeram:40:m,sharedram:48:m,bufferram:56:m,totalswap:64:m,freeswap:72:m,procs:80:t,pad:82:t,totalhigh:88:m,freehigh:96:m,mem_unit:104:u,_f:108:[0]c
+struct termios|60|4|s|1e|c_iflag:0:u,c_oflag:4:u,c_cflag:8:u,c_lflag:12:u,c_line:16:h,c_cc:17:[32]h,__ispeed:52:u,c_ispeed:52:u,__ospeed:56:u,c_ospeed:56:u
+struct timespec|16|8|s|1f|tv_sec:0:l,tv_nsec:8:l
+struct timeval|16|8|s|1g|tv_sec:0:l,tv_usec:8:l
+struct timezone|8|4|s|w|tz_minuteswest:0:i,tz_dsttime:4:i
+struct tm|56|8|s|1h|tm_sec:0:i,tm_min:4:i,tm_hour:8:i,tm_mday:12:i,tm_mon:16:i,tm_year:20:i,tm_wday:24:i,tm_yday:28:i,tm_isdst:32:i,tm_gmtoff:40:l,tm_zone:48:^c
+struct tms|32|8|s|1i|tms_utime:0:l,tms_stime:8:l,tms_cutime:16:l,tms_cstime:24:l
+struct utimbuf|16|8|s|1j|actime:0:l,modtime:8:l
+struct utsname|390|1|s|1k|sysname:0:[65]c,nodename:65:[65]c,release:130:[65]c,version:195:[65]c,machine:260:[65]c,domainname:325:[65]c
+struct winsize|8|2|s|1l|ws_row:0:t,ws_col:2:t,ws_xpixel:4:t,ws_ypixel:6:t
+union epoll_data|8|8|u|n|ptr:0:*v,fd:0:i,u32:0:u,u64:0:k
+union sigval|8|8|u|1m|sival_int:0:i,sival_ptr:0:*v
+wordexp_t|24|8|s|1n|we_wordc:0:z,we_wordv:8:**c,we_offs:16:z
+!constants sysv-amd64
+O_CREAT=40
+O_EXCL=80
+O_NOCTTY=100
+O_TRUNC=200
+O_APPEND=400
+O_NONBLOCK=800
+O_SYNC=101000
+O_DSYNC=1000
+O_DIRECTORY=10000
+O_NOFOLLOW=20000
+O_CLOEXEC=80000
+O_DIRECT=4000
+O_NOATIME=40000
+O_PATH=200000
+O_TMPFILE=410000
+O_ASYNC=2000
+O_ACCMODE=3
+O_RDONLY=0
+O_WRONLY=1
+O_RDWR=2
+F_OK=0
+R_OK=4
+W_OK=2
+X_OK=1
+SEEK_SET=0
+SEEK_CUR=1
+SEEK_END=2
+SEEK_DATA=3
+SEEK_HOLE=4
+F_DUPFD=0
+F_GETFD=1
+F_SETFD=2
+F_GETFL=3
+F_SETFL=4
+F_GETLK=5
+F_SETLK=6
+F_SETLKW=7
+F_GETOWN=9
+F_SETOWN=8
+F_DUPFD_CLOEXEC=406
+F_SETPIPE_SZ=407
+F_GETPIPE_SZ=408
+PROT_NONE=0
+PROT_READ=1
+PROT_WRITE=2
+PROT_EXEC=4
+MAP_FIXED=10
+MAP_ANONYMOUS=20
+MAP_ANON=20
+MAP_NORESERVE=4000
+MAP_POPULATE=8000
+MAP_GROWSDOWN=100
+MAP_STACK=20000
+MAP_HUGETLB=40000
+MAP_LOCKED=2000
+MAP_NONBLOCK=10000
+MAP_FIXED_NOREPLACE=100000
+MAP_32BIT=40
+MAP_TYPE=f
+MAP_SHARED=1
+MAP_PRIVATE=2
+MAP_SHARED_VALIDATE=3
+MS_ASYNC=1
+MS_SYNC=4
+MS_INVALIDATE=2
+MADV_NORMAL=0
+MADV_RANDOM=1
+MADV_SEQUENTIAL=2
+MADV_WILLNEED=3
+MADV_DONTNEED=4
+MADV_FREE=8
+MADV_REMOVE=9
+MADV_DONTFORK=a
+MADV_DOFORK=b
+MADV_HUGEPAGE=e
+MADV_NOHUGEPAGE=f
+AF_UNSPEC=0
+AF_UNIX=1
+AF_INET=2
+AF_INET6=a
+AF_NETLINK=10
+AF_PACKET=11
+AF_ROUTE=10
+AF_BLUETOOTH=1f
+SOCK_NONBLOCK=800
+SOCK_CLOEXEC=80000
+SOCK_STREAM=1
+SOCK_DGRAM=2
+SOCK_RAW=3
+SOCK_RDM=4
+SOCK_SEQPACKET=5
+IPPROTO_ICMP=1
+IPPROTO_IGMP=2
+IPPROTO_TCP=6
+IPPROTO_UDP=11
+IPPROTO_IPV6=29
+IPPROTO_ICMPV6=3a
+IPPROTO_RAW=ff
+IPPROTO_SCTP=84
+SOL_SOCKET=1
+IPPROTO_IP=0
+MSG_OOB=1
+MSG_PEEK=2
+MSG_DONTROUTE=4
+MSG_WAITALL=100
+MSG_DONTWAIT=40
+MSG_NOSIGNAL=4000
+MSG_TRUNC=20
+MSG_CTRUNC=8
+MSG_EOR=80
+MSG_MORE=8000
+MSG_CMSG_CLOEXEC=40000000
+SHUT_RD=0
+SHUT_WR=1
+SHUT_RDWR=2
+SIGHUP=1
+SIGINT=2
+SIGQUIT=3
+SIGILL=4
+SIGTRAP=5
+SIGABRT=6
+SIGBUS=7
+SIGFPE=8
+SIGKILL=9
+SIGUSR1=a
+SIGSEGV=b
+SIGUSR2=c
+SIGPIPE=d
+SIGALRM=e
+SIGTERM=f
+SIGSTKFLT=10
+SIGCHLD=11
+SIGCONT=12
+SIGSTOP=13
+SIGTSTP=14
+SIGTTIN=15
+SIGTTOU=16
+SIGURG=17
+SIGXCPU=18
+SIGXFSZ=19
+SIGVTALRM=1a
+SIGPROF=1b
+SIGWINCH=1c
+SIGIO=1d
+SIGPWR=1e
+SIGSYS=1f
+SIG_DFL=0
+SIG_IGN=1
+SIG_ERR=-1
+SIG_BLOCK=0
+SIG_UNBLOCK=1
+SIG_SETMASK=2
+WNOHANG=1
+WUNTRACED=2
+WCONTINUED=8
+WEXITED=4
+WSTOPPED=2
+WNOWAIT=1000000
+RTLD_GLOBAL=100
+RTLD_LOCAL=0
+RTLD_NODELETE=1000
+RTLD_NOLOAD=4
+RTLD_DEEPBIND=8
+RTLD_BINDING_MASK=3
+RTLD_LAZY=1
+RTLD_NOW=2
+RTLD_DEFAULT=0
+RTLD_NEXT=-1
+LOCK_SH=1
+LOCK_EX=2
+LOCK_NB=4
+LOCK_UN=8
+CLOCK_REALTIME=0
+CLOCK_MONOTONIC=1
+CLOCK_PROCESS_CPUTIME_ID=2
+CLOCK_THREAD_CPUTIME_ID=3
+CLOCK_MONOTONIC_RAW=4
+CLOCK_REALTIME_COARSE=5
+CLOCK_MONOTONIC_COARSE=6
+CLOCK_BOOTTIME=7
+LC_ALL=6
+LC_COLLATE=3
+LC_CTYPE=0
+LC_MONETARY=4
+LC_NUMERIC=1
+LC_TIME=2
+LC_MESSAGES=5
+RLIMIT_CPU=0
+RLIMIT_FSIZE=1
+RLIMIT_DATA=2
+RLIMIT_STACK=3
+RLIMIT_CORE=4
+RLIMIT_RSS=5
+RLIMIT_NPROC=6
+RLIMIT_NOFILE=7
+RLIMIT_MEMLOCK=8
+RLIMIT_AS=9
+_IOFBF=0
+_IOLBF=1
+_IONBF=2
+_SC_ARG_MAX=0
+_SC_CHILD_MAX=1
+_SC_CLK_TCK=2
+_SC_NGROUPS_MAX=3
+_SC_OPEN_MAX=4
+_SC_PAGESIZE=1e
+_SC_NPROCESSORS_CONF=53
+_SC_NPROCESSORS_ONLN=54
+_SC_PHYS_PAGES=55
+_SC_LINE_MAX=2b
+_SC_HOST_NAME_MAX=b4
+_SC_GETPW_R_SIZE_MAX=46
+_SC_GETGR_R_SIZE_MAX=45
+EPOLL_CTL_ADD=1
+EPOLL_CTL_DEL=2
+EPOLL_CTL_MOD=3
+EPOLL_CLOEXEC=80000
+EFD_NONBLOCK=800
+EFD_SEMAPHORE=1
+PTHREAD_MUTEX_NORMAL=0
+PTHREAD_MUTEX_RECURSIVE=1
+PTHREAD_MUTEX_ERRORCHECK=2
+PTHREAD_MUTEX_DEFAULT=0
+PTRACE_TRACEME=0
+PTRACE_PEEKTEXT=1
+PTRACE_PEEKDATA=2
+PTRACE_POKETEXT=4
+PTRACE_POKEDATA=5
+PTRACE_CONT=7
+PTRACE_KILL=8
+PTRACE_SINGLESTEP=9
+PTRACE_GETREGS=c
+PTRACE_SETREGS=d
+PTRACE_ATTACH=10
+PTRACE_DETACH=11
+PTRACE_SYSCALL=18
+PTRACE_SEIZE=4206
+PT_TRACE_ME=0
+PT_ATTACH=10
+PT_DETACH=11
+PT_CONTINUE=7
+PR_SET_PDEATHSIG=1
+PR_GET_PDEATHSIG=2
+PR_SET_DUMPABLE=4
+PR_GET_DUMPABLE=3
+PR_SET_NAME=f
+PR_GET_NAME=10
+PR_SET_SECCOMP=16
+PR_SET_NO_NEW_PRIVS=26
+PR_SET_PTRACER=59616d61
+TCGETS=5401
+TCSETS=5402
+TIOCGWINSZ=5413
+TIOCSWINSZ=5414
+TIOCSCTTY=540e
+TIOCGPGRP=540f
+TIOCSPGRP=5410
+FIONREAD=541b
+FIONBIO=5421
+FIOCLEX=5451
+FIONCLEX=5450
+FILE_WRITE_ATTRIBUTES=92
