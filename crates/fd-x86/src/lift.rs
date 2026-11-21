@@ -1,8 +1,8 @@
 //! The lifter driver: decodes the blocks of a `FuncGraph`, computes flag liveness, lifts every
 //! instruction through the semantics modules and turns each block end into an IR terminator.
 
-use fd_core::{BlockEnd, CallSite, DiagCode, Diagnostic, FgBlock, FgTable, FuncGraph, Va};
-use fd_ir::{AbiDesc, Block, Builder, Function, Inst, MemEffect, RegId, SiteData, TrapKind, Ty, UndefReason};
+use fd_core::{BlockEnd, CallSite, DiagCode, Diagnostic, FgBlock, FuncGraph, Va};
+use fd_ir::{AbiDesc, Block, Builder, Function, Inst, RegId, SiteData, TrapKind, Ty, UndefReason};
 use iced_x86::{
     Code, Decoder, DecoderOptions, FlowControl, Instruction, InstructionInfoFactory, Mnemonic, OpKind,
 };
@@ -82,6 +82,7 @@ pub struct LiftScratch {
     /// [`clear_unlifted`](Self::clear_unlifted); sorted by mnemonic.
     unlifted: Vec<(Mnemonic, u32)>,
     insts: Vec<Instruction>,
+    infos: Vec<flags::FlagInfo>,
     live: Vec<u8>,
     blocks: Vec<BlockFlags>,
     /// Per graph block: the address where decoding stopped early, if it did.
@@ -106,6 +107,7 @@ impl LiftScratch {
             diagnostics: Vec::new(),
             unlifted: Vec::new(),
             insts: Vec::new(),
+            infos: Vec::new(),
             live: Vec::new(),
             blocks: Vec::new(),
             stops: Vec::new(),
@@ -183,21 +185,22 @@ pub fn lift_with<'c>(
         scratch.live.clear();
         scratch.live.resize(scratch.insts.len(), flags::ALL);
     } else {
-        flags::liveness(graph, &scratch.insts, &mut scratch.blocks, &mut scratch.live);
+        flags::liveness(graph, &scratch.infos, &mut scratch.blocks, &mut scratch.live);
     }
     abi.call_reads(&mut scratch.call_reads);
     abi.return_reads(&mut scratch.return_reads);
     abi.tail_call_reads(&mut scratch.tail_reads);
 
     let mut stats = LiftStats::default();
-    let mut lifter = Lifter::new(Builder::new(out), abi, scratch);
-    for _ in graph.blocks().ids() {
-        lifter.b.new_block();
+    {
+        let mut lifter = Lifter::new(Builder::new(out), abi, scratch);
+        for _ in graph.blocks().ids() {
+            lifter.b.new_block();
+        }
+        for id in graph.blocks().ids() {
+            lift_block(&mut lifter, graph, id, &mut stats);
+        }
     }
-    for id in graph.blocks().ids() {
-        lift_block(&mut lifter, graph, id, &mut stats);
-    }
-    drop(lifter);
     if let Some(entry) = graph.entry_block() {
         out.set_entry(ir_block(entry));
     }
@@ -213,35 +216,79 @@ fn ir_block(block: FgBlock) -> Block {
 }
 
 /// Decodes every block into `scratch.insts`, recording where a block's bytes are missing, do not
-/// decode, or decode past the block's end.
+/// decode, or decode past the block's end. A run of adjacent blocks shares one decoder.
 fn decode<'c>(graph: &FuncGraph, code: &impl CodeSource<'c>, scratch: &mut LiftScratch) {
     scratch.insts.clear();
+    scratch.infos.clear();
     scratch.blocks.clear();
     scratch.stops.clear();
-    let mut ins = Instruction::default();
-    for block in graph.blocks().iter() {
-        let first = scratch.insts.len() as u32;
-        let len = usize::try_from(block.end.0.saturating_sub(block.start.0)).unwrap_or(usize::MAX);
-        let mut stop = None;
-        match code.code(block.start, len) {
-            None => stop = Some((block.start, DiagCode::Truncated)),
+    let blocks = graph.blocks().as_slice();
+    let mut first = 0;
+    while first < blocks.len() {
+        let mut end = first + 1;
+        while end < blocks.len() && blocks[end].start == blocks[end - 1].end {
+            end += 1;
+        }
+        let run = &blocks[first..end];
+        let base = run[0].start;
+        let length = |from: Va, to: Va| usize::try_from(to.0.saturating_sub(from.0)).unwrap_or(usize::MAX);
+        match code.code(base, length(base, run[run.len() - 1].end)) {
             Some(bytes) => {
-                let mut decoder = Decoder::with_ip(64, bytes, block.start.0, DecoderOptions::NONE);
-                while decoder.can_decode() {
+                let mut decoder = Decoder::with_ip(64, bytes, base.0, DecoderOptions::NONE);
+                for block in run {
+                    decode_block(Some((&mut decoder, base)), block.start, block.end, scratch);
+                }
+            }
+            // The run is not available in one piece: block by block.
+            None => {
+                for block in run {
+                    match code.code(block.start, length(block.start, block.end)) {
+                        Some(bytes) => {
+                            let mut decoder =
+                                Decoder::with_ip(64, bytes, block.start.0, DecoderOptions::NONE);
+                            decode_block(Some((&mut decoder, block.start)), block.start, block.end, scratch);
+                        }
+                        None => decode_block(None, block.start, block.end, scratch),
+                    }
+                }
+            }
+        }
+        first = end;
+    }
+}
+
+/// Decodes the block `[start, end)` with a decoder whose first byte is at the given address.
+fn decode_block(decoder: Option<(&mut Decoder<'_>, Va)>, start: Va, end: Va, scratch: &mut LiftScratch) {
+    let first = scratch.insts.len() as u32;
+    let mut stop = None;
+    match decoder {
+        None => stop = Some((start, DiagCode::Truncated)),
+        Some((decoder, base)) => {
+            let offset = |va: Va| usize::try_from(va.0.wrapping_sub(base.0)).unwrap_or(usize::MAX);
+            let limit = offset(end);
+            if decoder.try_set_position(offset(start)).is_err() {
+                stop = Some((start, DiagCode::Truncated));
+            } else {
+                decoder.set_ip(start.0);
+                let mut ins = Instruction::default();
+                while decoder.position() < limit {
                     let at = Va(decoder.ip());
                     decoder.decode_out(&mut ins);
-                    if ins.is_invalid() {
+                    // An instruction that runs past the end of its block is not one the graph
+                    // knows.
+                    if ins.is_invalid() || decoder.position() > limit {
                         stop = Some((at, DiagCode::InvalidInstruction));
                         break;
                     }
                     scratch.insts.push(ins);
+                    scratch.infos.push(flags::FlagInfo::of(&ins));
                 }
             }
         }
-        scratch.stops.push(stop);
-        let count = scratch.insts.len() as u32 - first;
-        scratch.blocks.push(BlockFlags { first, count, ..BlockFlags::default() });
     }
+    scratch.stops.push(stop);
+    let count = scratch.insts.len() as u32 - first;
+    scratch.blocks.push(BlockFlags { first, count, ..BlockFlags::default() });
 }
 
 fn lift_block(lifter: &mut Lifter<'_, '_>, graph: &FuncGraph, id: FgBlock, stats: &mut LiftStats) {
@@ -249,6 +296,7 @@ fn lift_block(lifter: &mut Lifter<'_, '_>, graph: &FuncGraph, id: FgBlock, stats
     let info = lifter.scratch.blocks[id.index()];
     let stop = lifter.scratch.stops[id.index()];
     lifter.start_block(ir_block(id));
+    lifter.flag_src = FlagSrc::None;
     lifter.selector = None;
     let load_va = match data.end_kind {
         BlockEnd::Switch { table } => Some(graph.table(table).load_va),
@@ -263,7 +311,9 @@ fn lift_block(lifter: &mut Lifter<'_, '_>, graph: &FuncGraph, id: FgBlock, stats
         lifter.begin(ins, live);
         stats.machine_insts += 1;
         if load_va == Some(Va(ins.ip())) {
+            // Captured outside what a rollback of this instruction would remove.
             lifter.capture_selector();
+            lifter.inst_mark = lifter.mark();
         }
         let call = if flags::is_real_call(&ins) {
             calls.clone().find(|site| site.va == Va(ins.ip())).inspect(|_| {
@@ -459,7 +509,7 @@ fn lift_last(
                 }
             }
         }
-        BlockEnd::Switch { table } if is_near_jmp(&ins) => lift_switch(lifter, graph, id, table),
+        BlockEnd::Switch { .. } if is_near_jmp(&ins) => lift_switch(lifter, graph, id),
         BlockEnd::Return if is_near_ret(&ins) => lift_ret(lifter),
         BlockEnd::TailCall { target } if is_near_jmp(&ins) => match lifter.branch_target() {
             Ok(value) => {
@@ -552,7 +602,6 @@ fn lift_call(lifter: &mut Lifter<'_, '_>, site: Option<&CallSite>, last_noreturn
     lifter.b.call(target, SiteData::call(direct, noreturn, abi.call_clobbers), &reads, &[]);
     lifter.scratch.call_reads = reads;
     lifter.forget_registers();
-    lifter.flag_src = FlagSrc::None;
     if noreturn {
         lifter.b.unreachable();
         Outcome::Terminated
@@ -588,7 +637,7 @@ fn lift_jump_out(lifter: &mut Lifter<'_, '_>) -> Outcome {
     Outcome::Terminated
 }
 
-fn lift_switch(lifter: &mut Lifter<'_, '_>, graph: &FuncGraph, id: FgBlock, table: FgTable) -> Outcome {
+fn lift_switch(lifter: &mut Lifter<'_, '_>, graph: &FuncGraph, id: FgBlock) -> Outcome {
     let ins = lifter.ins;
     let succs = graph.succs(id);
     let Some(selector) = lifter.selector.filter(|_| !succs.is_empty()) else {
@@ -598,7 +647,6 @@ fn lift_switch(lifter: &mut Lifter<'_, '_>, graph: &FuncGraph, id: FgBlock, tabl
             Diagnostic::warning(DiagCode::UnresolvedIndirectJump, Some(Va(ins.ip())))
                 .with_message("jump table without a selector in the block"),
         );
-        let _ = table;
         return lift_jump_out(lifter);
     };
     let mut cases = core::mem::take(&mut lifter.scratch.cases);
@@ -617,9 +665,8 @@ impl Lifter<'_, '_> {
     /// Lifts the current instruction as an ordinary effect: exact semantics, or a bounded
     /// `Unknown` when it has none.
     fn lift_plain(&mut self) {
-        let mark = self.mark();
         if self.exec().is_err() {
-            self.rollback(mark);
+            self.rollback(self.inst_mark);
             self.unknown_effect();
         } else {
             debug_assert!(
@@ -684,10 +731,5 @@ impl Lifter<'_, '_> {
             }
             _ => None,
         };
-    }
-
-    /// The effect of the current `Unknown` on memory, for the driver's benefit.
-    pub(crate) fn note_unknown(&mut self, _mem: MemEffect) {
-        self.class_of_last = Class::Unknown;
     }
 }

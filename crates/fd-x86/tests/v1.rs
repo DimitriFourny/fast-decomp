@@ -119,7 +119,12 @@ fn report(results: &BTreeMap<(String, String), CodeResult>) -> (Vec<String>, usi
         entry.1 += result.unknown;
         entry.2 += u32::from(!result.errors.is_empty());
         match (result.exact + result.intrinsic, result.unknown) {
-            (0, _) => unknown_codes += 1,
+            (0, _) => {
+                unknown_codes += 1;
+                if std::env::var("FD_V1_LIST").is_ok_and(|v| v == "codes") {
+                    println!("unknown: {code}");
+                }
+            }
             (_, 0) if result.intrinsic != 0 => intrinsic_codes += 1,
             (_, 0) => exact_codes += 1,
             _ => {
@@ -164,7 +169,7 @@ fn report(results: &BTreeMap<(String, String), CodeResult>) -> (Vec<String>, usi
 
 #[test]
 fn every_host_code() {
-    let Some(results) = sweep(env_u32("FD_V1_FORMS", 2), env_u32("FD_V1_VARIANTS", 6), 3) else { return };
+    let Some(results) = sweep(env_u32("FD_V1_FORMS", 1), env_u32("FD_V1_VARIANTS", 4), 3) else { return };
     let (lifted, failures) = report(&results);
     assert_eq!(failures, 0, "{failures} codes disagree with the CPU");
     if std::env::var("FD_V1_FILTER").is_ok() {

@@ -7,7 +7,7 @@
 
 use fd_core::{DiagCode, Diagnostic, Va};
 use fd_ir::{FToIMode, FloatCC, Inst, IntCC, Lane, MinMaxKind, Op, RoundMode, Ty, UndefReason, Value};
-use iced_x86::{EncodingKind, Mnemonic as M, OpKind, Register};
+use iced_x86::{EncodingKind, Mnemonic as M, OpKind};
 
 use crate::cx::{Bail, FlagSrc, Lifter, R};
 use crate::flags::{AF, CF, OF, PF, SF, ZF};
@@ -654,6 +654,8 @@ impl Lifter<'_, '_> {
             M::Pmuludq | M::Vpmuludq => self.multiply_even(false),
             M::Pmuldq | M::Vpmuldq => self.multiply_even(true),
             M::Pmaddwd | M::Vpmaddwd => self.multiply_add(),
+            M::Pmaddubsw | M::Vpmaddubsw => self.multiply_add_bytes(),
+            M::Pmulhrsw | M::Vpmulhrsw => self.multiply_round(),
             M::Psadbw | M::Vpsadbw => self.sum_abs_diff(),
             M::Phaddw | M::Vphaddw => self.horizontal(Add, 16),
             M::Phaddd | M::Vphaddd => self.horizontal(Add, 32),
@@ -1155,6 +1157,44 @@ impl Lifter<'_, '_> {
         self.vwrite(0, r)
     }
 
+    /// `pmaddubsw`: each 16-bit lane is the saturated sum of two products of an unsigned byte of
+    /// the first source and the signed byte of the second at the same position.
+    fn multiply_add_bytes(&mut self) -> R {
+        let (a, b) = self.vsrc2()?;
+        let eight = self.c(Ty::I8, 8);
+        let low_bytes = self.splat(self.b.ty(a), 16, 0xff);
+        let a_even = self.b.and(a, low_bytes);
+        let a_odd = self.b.vbinary(Op::LShr, Lane::X16, a, eight);
+        let b_up = self.b.vbinary(Op::Shl, Lane::X16, b, eight);
+        let b_even = self.b.vbinary(Op::AShr, Lane::X16, b_up, eight);
+        let b_odd = self.b.vbinary(Op::AShr, Lane::X16, b, eight);
+        // Each product fits 16 bits (at most 255 * 128 in magnitude).
+        let even = self.b.vbinary(Op::Mul, Lane::X16, a_even, b_even);
+        let odd = self.b.vbinary(Op::Mul, Lane::X16, a_odd, b_odd);
+        let r = self.b.vbinary(Op::AddSatS, Lane::X16, even, odd);
+        self.vwrite(0, r)
+    }
+
+    /// `pmulhrsw`: the signed 32-bit product of each pair of 16-bit lanes, rounded and scaled:
+    /// bits 15..31 of `product + 0x4000`.
+    fn multiply_round(&mut self) -> R {
+        let (a, b) = self.vsrc2()?;
+        let ty = self.b.ty(a);
+        let low = self.b.vbinary(Op::Mul, Lane::X16, a, b);
+        let high = self.b.vbinary(Op::MulHiS, Lane::X16, a, b);
+        let rounding = self.splat(ty, 16, 0x4000);
+        let low = self.b.vbinary(Op::Add, Lane::X16, low, rounding);
+        // The addition carried into the high half exactly when the sum wrapped below 0x4000;
+        // a true lane is all ones, so subtracting it adds the carry.
+        let carried = self.b.vbinary_kind(Op::ICmp, IntCC::Ult as u8, Lane::X16, low, rounding);
+        let high = self.b.vbinary(Op::Sub, Lane::X16, high, carried);
+        let (one, fifteen) = (self.c(Ty::I8, 1), self.c(Ty::I8, 15));
+        let upper = self.b.vbinary(Op::Shl, Lane::X16, high, one);
+        let lower = self.b.vbinary(Op::LShr, Lane::X16, low, fifteen);
+        let r = self.b.or(upper, lower);
+        self.vwrite(0, r)
+    }
+
     /// `psadbw`: per 64-bit lane, the sum of the absolute differences of its eight bytes.
     fn sum_abs_diff(&mut self) -> R {
         let (a, b) = self.vsrc2()?;
@@ -1346,6 +1386,3 @@ impl Lifter<'_, '_> {
         self.vwrite(0, r)
     }
 }
-
-#[allow(dead_code)]
-fn _registers(_: Register) {}

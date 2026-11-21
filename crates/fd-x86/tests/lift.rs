@@ -43,7 +43,11 @@ fn lift_graph_with(graph: &FuncGraph, bytes: &[u8], abi: &fd_ir::AbiDesc, option
     let code = CodeSlice { base: Va(BASE), bytes };
     let stats = lift_with(graph, &code, abi, options, &mut func, &mut scratch);
     if let Err(violations) = fd_ir::verify(&func) {
-        panic!("{}\n{}", violations.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("\n"), text(&func));
+        panic!(
+            "{}\n{}",
+            violations.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("\n"),
+            text(&func)
+        );
     }
     Lifted { func, scratch, stats }
 }
@@ -52,7 +56,10 @@ fn lift_graph_with(graph: &FuncGraph, bytes: &[u8], abi: &fd_ir::AbiDesc, option
 fn text(func: &Function) -> String {
     let mut out = String::new();
     fd_ir::print_canonical(func, &mut out);
-    out.lines().map(|line| line.split(" ; @").next().unwrap_or(line).trim_end()).collect::<Vec<_>>().join("\n")
+    out.lines()
+        .map(|line| line.split(" ; @").next().unwrap_or(line).trim_end())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The body of the canonical text: the lines between the header and the closing brace.
@@ -145,6 +152,29 @@ b2:
             assert_eq!(after[RSP.index()].low_u64(), 0x7008);
         }
     }
+}
+
+/// Code bytes can come from any function of an address and a length, for instance a loaded
+/// image's mapping lookup.
+#[test]
+fn code_from_a_closure() {
+    let bytes = asm(&[(&[0x48, 0x89, 0xF8], "mov rax, rdi"), (&[0xC3], "ret")]);
+    let mut b = FuncGraphBuilder::new();
+    let mut graph = FuncGraph::new();
+    b.begin(Va(BASE));
+    b.block(Va(BASE), Va(BASE + 4), BlockEnd::Return);
+    b.finish(&mut graph).unwrap();
+    let source = |va: Va, len: usize| {
+        let start = usize::try_from(va.0.checked_sub(BASE)?).ok()?;
+        bytes.get(start..start.checked_add(len)?)
+    };
+    let mut func = Function::new(&fd_ir::test_isa::ISA);
+    let mut scratch = LiftScratch::new();
+    let stats = lift(&graph, &source, &SYSV, &mut func, &mut scratch);
+    assert_eq!((stats.machine_insts, stats.exact, stats.ir_blocks), (2, 2, 1));
+    assert_eq!(func.va, Va(BASE));
+    assert!(std::ptr::eq(func.isa(), &ISA), "the function is reset to the x86-64 ISA");
+    assert!(fd_ir::verify(&func).is_ok());
 }
 
 /// Flags read in another block are computed; flags nobody reads are not.
@@ -244,8 +274,14 @@ fn calls_follow_the_abi() {
     // Windows: four argument positions, XMM6..15 preserved.
     let win = lift_graph_with(&graph, &bytes, &WIN64, &LiftOptions::default());
     let text = body(&win.func);
-    assert!(text.contains("call v3 direct=0x402000 [rcx, rdx, r8, r9, xmm0, xmm1, xmm2, xmm3, rsp]"), "{text}");
-    assert!(text.contains("return [rax, xmm0, rbx, rbp, rsi, rdi, r12, r13, r14, r15, xmm6, xmm7,"), "{text}");
+    assert!(
+        text.contains("call v3 direct=0x402000 [rcx, rdx, r8, r9, xmm0, xmm1, xmm2, xmm3, rsp]"),
+        "{text}"
+    );
+    assert!(
+        text.contains("return [rax, xmm0, rbx, rbp, rsi, rdi, r12, r13, r14, r15, xmm6, xmm7,"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -262,7 +298,11 @@ fn a_noreturn_call_ends_the_block() {
 /// `call $+5; pop rbx` is how position-independent code reads RIP: a push, not a call.
 #[test]
 fn call_to_the_next_instruction_is_a_push() {
-    let bytes = asm(&[(&[0xE8, 0x00, 0x00, 0x00, 0x00], "call 0x0000000000401005"), (&[0x5B], "pop rbx"), (&[0xC3], "ret")]);
+    let bytes = asm(&[
+        (&[0xE8, 0x00, 0x00, 0x00, 0x00], "call 0x0000000000401005"),
+        (&[0x5B], "pop rbx"),
+        (&[0xC3], "ret"),
+    ]);
     let mut b = FuncGraphBuilder::new();
     let mut graph = FuncGraph::new();
     b.begin(Va(BASE));
@@ -416,8 +456,7 @@ fn rep_stos_is_a_loop() {
                 _ => None,
             })
             .collect();
-        let expected: Vec<u64> =
-            (0..count).map(|i| if backward { 0x9000 - i } else { 0x9000 + i }).collect();
+        let expected: Vec<u64> = (0..count).map(|i| if backward { 0x9000 - i } else { 0x9000 + i }).collect();
         assert_eq!(stores, expected);
         assert_eq!(after[RCX.index()].low_u64(), 0);
         let end = if backward { 0x9000 - count } else { 0x9000 + count };
@@ -449,7 +488,10 @@ fn unlifted_instructions_are_bounded() {
     assert_eq!(lines[2], format!("  v1 = unknown unlifted mem=none [{x87}] -> s0"));
     assert_eq!(lines[3], format!("  v2 = unknown unlifted mem=rw [rsi, {x87}] -> s0"));
     // A system call: the registers either kernel ABI passes arguments in.
-    assert!(lines[4].starts_with("  v3 = unknown syscall mem=rw [rax, rdx, rsp, rsi, rdi, r8, r9, r10, "), "{text}");
+    assert!(
+        lines[4].starts_with("  v3 = unknown syscall mem=rw [rax, rdx, rsp, rsi, rdi, r8, r9, r10, "),
+        "{text}"
+    );
     let unknowns: Vec<_> = lifted
         .func
         .block_insts(lifted.func.entry())
@@ -493,7 +535,12 @@ fn traps() {
 /// IR that claims more than the bytes do.
 #[test]
 fn graphs_that_disagree_with_the_bytes() {
-    let bytes = asm(&[(&[0x31, 0xC0], "xor eax, eax"), (&[0xC3], "ret"), (&[0xFF, 0xC0], "inc eax"), (&[0xC3], "ret")]);
+    let bytes = asm(&[
+        (&[0x31, 0xC0], "xor eax, eax"),
+        (&[0xC3], "ret"),
+        (&[0xFF, 0xC0], "inc eax"),
+        (&[0xC3], "ret"),
+    ]);
     let build = |blocks: &[(u64, u64, BlockEnd)], edges: &[(usize, EdgeKind, u64)]| {
         let mut b = FuncGraphBuilder::new();
         let mut graph = FuncGraph::new();
@@ -514,7 +561,8 @@ fn graphs_that_disagree_with_the_bytes() {
     assert_eq!(lifted.scratch.diagnostics[0].code, DiagCode::Internal);
 
     // The graph says "falls through" where the bytes return.
-    let graph = build(&[(0, 3, BlockEnd::Fallthrough), (3, 6, BlockEnd::Return)], &[(0, EdgeKind::Fallthrough, 3)]);
+    let graph =
+        build(&[(0, 3, BlockEnd::Fallthrough), (3, 6, BlockEnd::Return)], &[(0, EdgeKind::Fallthrough, 3)]);
     let lifted = lift_graph(&graph, &bytes);
     assert_eq!(count(&lifted.func, Op::Return), 2);
     assert_eq!(count(&lifted.func, Op::Jump), 0);
@@ -540,14 +588,20 @@ fn graphs_that_disagree_with_the_bytes() {
     // Bytes that are not available at all.
     let graph = build(&[(0, 3, BlockEnd::Return)], &[]);
     let lifted = lift_graph(&graph, &bytes[..2]);
-    assert_eq!(body(&lifted.func), "b0:\n  v0:64 = const 0x401000\n  ijump v0 [rax, rcx, rdx, rbx, rbp, rsi, rdi, r8, r9, r10, r11, r12, r13, r14, r15, rsp]");
+    assert_eq!(
+        body(&lifted.func),
+        "b0:\n  v0:64 = const 0x401000\n  ijump v0 [rax, rcx, rdx, rbx, rbp, rsi, rdi, r8, r9, r10, r11, r12, r13, r14, r15, rsp]"
+    );
     assert_eq!(lifted.scratch.diagnostics[0].code, DiagCode::Truncated);
 
     // An `Invalid` end: the address of the undecodable bytes is the explicit continuation.
     let junk = [0x90, 0x06];
     let graph = build(&[(0, 1, BlockEnd::Invalid)], &[]);
     let lifted = lift_graph(&graph, &junk);
-    assert_eq!(body(&lifted.func), "b0:\n  v0:64 = const 0x401001\n  ijump v0 [rax, rcx, rdx, rbx, rbp, rsi, rdi, r8, r9, r10, r11, r12, r13, r14, r15, rsp]");
+    assert_eq!(
+        body(&lifted.func),
+        "b0:\n  v0:64 = const 0x401001\n  ijump v0 [rax, rcx, rdx, rbx, rbp, rsi, rdi, r8, r9, r10, r11, r12, r13, r14, r15, rsp]"
+    );
     assert_eq!(lifted.scratch.diagnostics[0].code, DiagCode::InvalidInstruction);
 }
 
@@ -567,7 +621,8 @@ fn random_bytes_lift_to_valid_ir() {
         // Half the buffers get more plausible code: common opcode bytes and ModRM-heavy filler.
         if round % 2 == 0 {
             for byte in bytes.iter_mut().step_by(3) {
-                *byte = rng.pick(&[0x48, 0x0F, 0x66, 0x89, 0x8B, 0xE8, 0x74, 0xEB, 0xC3, 0xF3, 0xC5, 0x01, 0xFF]);
+                *byte =
+                    rng.pick(&[0x48, 0x0F, 0x66, 0x89, 0x8B, 0xE8, 0x74, 0xEB, 0xC3, 0xF3, 0xC5, 0x01, 0xFF]);
             }
         }
         if sweep.build(BASE, &bytes, &mut graph).is_none() {
@@ -588,4 +643,82 @@ fn random_bytes_lift_to_valid_ir() {
     }
     println!("{functions} random functions, {instructions} instructions, {unknown} unknown");
     assert!(functions > 3000 && instructions > 20_000);
+}
+
+/// Instructions the test harness cannot execute natively (their result depends on the host):
+/// their operands and results are wired to the right registers.
+#[test]
+fn host_dependent_instructions_are_intrinsics() {
+    let bytes = asm(&[
+        (&[0x0F, 0xA2], "cpuid"),
+        (&[0x0F, 0x31], "rdtsc"),
+        (&[0x0F, 0x01, 0xF9], "rdtscp"),
+        (&[0x0F, 0x01, 0xD0], "xgetbv"),
+        (&[0x66, 0x0F, 0xC7, 0xF3], "rdrand bx"),
+        (&[0x48, 0x0F, 0xC7, 0xFE], "rdseed rsi"),
+        (&[0xF3, 0x90], "pause"),
+        (&[0xC3], "ret"),
+    ]);
+    let mut b = FuncGraphBuilder::new();
+    let mut graph = FuncGraph::new();
+    b.begin(Va(BASE));
+    b.block(Va(BASE), Va(BASE + bytes.len() as u64), BlockEnd::Return);
+    b.finish(&mut graph).unwrap();
+    let lifted = lift_graph_with(&graph, &bytes, &SYSV, &LiftOptions { all_flags: true });
+    assert_eq!((lifted.stats.exact, lifted.stats.intrinsic, lifted.stats.unknown), (1, 7, 0));
+    let text = body(&lifted.func);
+    let expected = "b0:
+  v0:64 = getreg rax
+  v1:32 = trunc v0
+  v2:64 = getreg rcx
+  v3:32 = trunc v2
+  v4 = intrinsic cpuid(v1, v3)
+  v5:32 = result v4, 0
+  v6:32 = result v4, 1
+  v7:32 = result v4, 2
+  v8:32 = result v4, 3
+  v9:64 = zext v5
+  setreg rax, v9
+  v11:64 = zext v6
+  setreg rbx, v11
+  v13:64 = zext v7
+  setreg rcx, v13
+  v15:64 = zext v8
+  setreg rdx, v15
+  v17 = intrinsic rdtsc()
+  v18:32 = result v17, 0
+  v19:32 = result v17, 1
+  v20:64 = zext v18
+  setreg rax, v20
+  v22:64 = zext v19
+  setreg rdx, v22
+  v24 = intrinsic rdtscp()
+  v25:32 = result v24, 0
+  v26:32 = result v24, 1
+  v27:32 = result v24, 2
+  v28:64 = zext v25
+  setreg rax, v28
+  v30:64 = zext v26
+  setreg rdx, v30
+  v32:64 = zext v27
+  setreg rcx, v32
+  v34 = intrinsic xgetbv(v27)
+  v35:32 = result v34, 0
+  v36:32 = result v34, 1
+  v37:64 = zext v35
+  setreg rax, v37
+  v39:64 = zext v36
+  setreg rdx, v39
+  v41 = intrinsic rdrand()
+  v42:64 = result v41, 0
+  v43:1 = result v41, 1
+  v44:16 = trunc v42
+  v45:64 = insert v11, v44, 0
+  setreg rbx, v45
+  setreg cf, v43";
+    assert!(text.starts_with(expected), "{text}");
+    // `rdrand` and `rdseed` clear the five other flags; `rdseed rsi` writes the whole register.
+    assert!(text.contains("  v58 = intrinsic rdseed()\n  v59:64 = result v58, 0\n  v60:1 = result v58, 1\n  setreg rsi, v59\n  setreg cf, v60"), "{text}");
+    assert!(text.contains("intrinsic pause()"), "{text}");
+    assert_eq!(text.matches("setreg zf").count(), 2);
 }

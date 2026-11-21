@@ -103,7 +103,8 @@ fn sequences_match_the_cpu() {
         let mut native = Outcome::Stepped { state, mem: scenario.mem.changes_to(&memory) };
 
         assert_eq!(v1.lift_sequence(&bytes), length + 1);
-        let has_unknown = v1.func.blocks().any(|b| v1.func.block_insts(b).any(|i| v1.func.op(i) == Op::Unknown));
+        let has_unknown =
+            v1.func.blocks().any(|b| v1.func.block_insts(b).any(|i| v1.func.op(i) == Op::Unknown));
         assert!(!has_unknown);
         let listing: Vec<String> = picks.iter().map(|p| p.to_string()).collect();
         let mut model = v1.run_model(picks[0], &scenario).unwrap_or_else(|e| {

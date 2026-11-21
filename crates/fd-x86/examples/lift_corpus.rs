@@ -1,7 +1,8 @@
 //! Lifts every function range of the given binaries and prints coverage and throughput.
 //!
 //! ```sh
-//! cargo run --release -p fd-x86 --example lift_corpus -- [--verify] FILE...
+//! cargo run --release -p fd-x86 --example lift_corpus -- [--verify] [--repeat N] FILE...
+//! cargo run -p fd-x86 --example lift_corpus -- --dump 0x401230 FILE     # the IR of one function
 //! ```
 //!
 //! Function ranges come from the image's hints (ELF symbols and `.eh_frame`, PE `.pdata`); each
@@ -17,23 +18,6 @@ use fd_image::{Abi, Bytes, Image};
 use fd_ir::Function;
 use fd_x86::{CodeSlice, ISA, LiftOptions, LiftScratch, LiftStats, SYSV, WIN64, lift_with};
 
-/// The ranges to lift: one per distinct start, sorted, without overlaps.
-fn ranges(image: &Image) -> Vec<(u64, u64)> {
-    let mut ranges: Vec<(u64, u64)> =
-        image.function_hints().iter().filter_map(|h| Some((h.start, h.end()?))).filter(|r| r.1 > r.0).collect();
-    ranges.sort_unstable();
-    ranges.dedup_by_key(|r| r.0);
-    let mut end = 0;
-    ranges.retain(|r| {
-        let keep = r.0 >= end;
-        if keep {
-            end = r.1;
-        }
-        keep
-    });
-    ranges
-}
-
 struct Totals {
     functions: u64,
     stats: LiftStats,
@@ -41,12 +25,19 @@ struct Totals {
     violations: u64,
 }
 
-fn run(image: &Image, ranges: &[(u64, u64)], options: &LiftOptions, verify: bool, scratch: &mut LiftScratch) -> Totals {
+fn run(
+    image: &Image,
+    ranges: &[(u64, u64)],
+    options: &LiftOptions,
+    verify: bool,
+    scratch: &mut LiftScratch,
+) -> Totals {
     let abi = if image.abi() == Abi::Win64 { &WIN64 } else { &SYSV };
     let mut sweep = sweep::Sweep::new();
     let mut graph = FuncGraph::new();
     let mut func = Function::new(&ISA);
-    let mut totals = Totals { functions: 0, stats: LiftStats::default(), time: Duration::ZERO, violations: 0 };
+    let mut totals =
+        Totals { functions: 0, stats: LiftStats::default(), time: Duration::ZERO, violations: 0 };
     scratch.clear_unlifted();
     for &(start, end) in ranges {
         let Bytes::Mapped(bytes) = image.bytes_at(start, end - start) else { continue };
@@ -69,12 +60,44 @@ fn run(image: &Image, ranges: &[(u64, u64)], options: &LiftOptions, verify: bool
     totals
 }
 
+/// Prints the IR of the function range that contains `va`, and its diagnostics.
+fn dump_function(image: &Image, ranges: &[(u64, u64)], va: u64, scratch: &mut LiftScratch) {
+    let Some(&(start, end)) = ranges.iter().find(|r| r.0 <= va && va < r.1) else {
+        eprintln!("no function range contains {va:#x}");
+        return;
+    };
+    let Bytes::Mapped(bytes) = image.bytes_at(start, end - start) else { return };
+    let mut graph = FuncGraph::new();
+    if sweep::Sweep::new().build(start, bytes, &mut graph).is_none() {
+        return;
+    }
+    let abi = if image.abi() == Abi::Win64 { &WIN64 } else { &SYSV };
+    let mut func = Function::new(&ISA);
+    let code = CodeSlice { base: Va(start), bytes };
+    lift_with(&graph, &code, abi, &LiftOptions::default(), &mut func, scratch);
+    let mut text = String::new();
+    fd_ir::print(&func, &mut text);
+    println!("{text}");
+    for diagnostic in &scratch.diagnostics {
+        println!("{diagnostic}");
+    }
+}
+
 fn main() {
     let mut verify = false;
+    let mut repeat = 1;
+    let mut dump = None;
     let mut files = Vec::new();
-    for arg in std::env::args().skip(1) {
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
         match arg.as_str() {
             "--verify" => verify = true,
+            // The machine is shared: the throughput reported is the best of N runs.
+            "--repeat" => repeat = args.next().and_then(|n| n.parse().ok()).unwrap_or(1),
+            "--dump" => {
+                let text = args.next().unwrap_or_default();
+                dump = u64::from_str_radix(text.trim_start_matches("0x"), 16).ok();
+            }
             _ => files.push(arg),
         }
     }
@@ -87,11 +110,20 @@ fn main() {
                 continue;
             }
         };
-        let ranges = ranges(&image);
-        let name = std::path::Path::new(file).file_name().map_or(file.clone(), |n| n.to_string_lossy().into_owned());
+        let ranges = sweep::function_ranges(&image);
+        if let Some(va) = dump {
+            dump_function(&image, &ranges, va, &mut scratch);
+            continue;
+        }
+        let name =
+            std::path::Path::new(file).file_name().map_or(file.clone(), |n| n.to_string_lossy().into_owned());
         // Flags forced live first, to measure what liveness saves; then the real configuration.
         let eager = run(&image, &ranges, &LiftOptions { all_flags: true }, false, &mut scratch);
-        let totals = run(&image, &ranges, &LiftOptions::default(), verify, &mut scratch);
+        let mut totals = run(&image, &ranges, &LiftOptions::default(), verify, &mut scratch);
+        for _ in 1..repeat {
+            let again = run(&image, &ranges, &LiftOptions::default(), false, &mut scratch);
+            totals.time = totals.time.min(again.time);
+        }
         let s = totals.stats;
         let n = f64::from(s.machine_insts.max(1));
         let percent = |x: u32| 100.0 * f64::from(x) / n;
@@ -117,7 +149,8 @@ fn main() {
         );
         let mut unlifted: Vec<_> = scratch.unlifted().to_vec();
         unlifted.sort_by_key(|&(m, count)| (std::cmp::Reverse(count), m as u32));
-        let top: Vec<String> = unlifted.iter().take(30).map(|(m, c)| format!("{m:?} {c}").to_lowercase()).collect();
+        let top: Vec<String> =
+            unlifted.iter().take(30).map(|(m, c)| format!("{m:?} {c}").to_lowercase()).collect();
         println!("  unlifted ({} mnemonics): {}", unlifted.len(), top.join(", "));
     }
 }

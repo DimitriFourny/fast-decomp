@@ -201,6 +201,14 @@ impl Lifter<'_, '_> {
             | M::Prefetcht0
             | M::Prefetcht1
             | M::Prefetcht2 => Ok(()),
+            // Cache-line flushes change no modelled state (the fault of a bad address is not
+            // modelled, like that of any unused read).
+            M::Clflush | M::Clflushopt => Ok(()),
+            M::Xlatb => {
+                let addr = self.xlat_address()?;
+                let v = self.b.load(Ty::I8, addr);
+                self.write_gpr(Register::AL, v)
+            }
             M::Pause => self.plain_intrinsic(intrinsics::PAUSE),
             M::Lfence => self.plain_intrinsic(intrinsics::LFENCE),
             M::Mfence => self.plain_intrinsic(intrinsics::MFENCE),

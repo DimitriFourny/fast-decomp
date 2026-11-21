@@ -11,7 +11,7 @@ use fd_ir::{
     RegState, Trace, TrapKind, Ty, UndefReason, Value,
 };
 use fd_testkit::generate::{Generator, Instance, Scenario};
-use fd_testkit::iced_x86::{Code, FlowControl, Instruction, Mnemonic, OpKind, Register};
+use fd_testkit::iced_x86::{Code, FlowControl, Instruction, Mnemonic, OpKind};
 use fd_testkit::state::{Loc, flag};
 use fd_testkit::{CpuState, Fault, Layout, NativeRunner, Outcome, Signal, flags};
 use fd_x86::regs::{self, gpr, xmm, ymm_hi};
@@ -363,7 +363,11 @@ impl V1 {
         fd_x86::lift(&self.graph, &code, &self.abi, &mut self.func, &mut self.scratch);
         if let Err(violations) = fd_ir::verify(&self.func) {
             let list: Vec<String> = violations.iter().map(|v| v.to_string()).collect();
-            panic!("{bytes:02x?}: the lifted IR does not verify:\n{}\n{}", list.join("\n"), print_ir(&self.func));
+            panic!(
+                "{bytes:02x?}: the lifted IR does not verify:\n{}\n{}",
+                list.join("\n"),
+                print_ir(&self.func)
+            );
         }
         count
     }
@@ -684,10 +688,7 @@ pub fn skip_undefined_result(ins: &Instruction, before: &CpuState) -> bool {
     }
 }
 
-/// The register a mnemonic name is printed with in reports.
+/// A mnemonic's name as reports print it.
 pub fn mnemonic_name(mnemonic: Mnemonic) -> String {
     format!("{mnemonic:?}").to_lowercase()
 }
-
-#[allow(unused)]
-fn unused(_: Register) {}

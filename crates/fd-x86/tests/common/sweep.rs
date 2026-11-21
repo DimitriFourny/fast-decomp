@@ -33,7 +33,9 @@ fn flow_of(ins: &Instruction) -> Flow {
     let near = ins.op0_kind() == OpKind::NearBranch64;
     match ins.flow_control() {
         FlowControl::ConditionalBranch if near => Flow::Cond(ins.near_branch_target()),
-        _ if matches!(ins.code(), Code::Jmp_rel8_64 | Code::Jmp_rel32_64) => Flow::Jump(ins.near_branch_target()),
+        _ if matches!(ins.code(), Code::Jmp_rel8_64 | Code::Jmp_rel32_64) => {
+            Flow::Jump(ins.near_branch_target())
+        }
         _ if ins.code() == Code::Jmp_rm64 => Flow::IndirectJump,
         _ if matches!(ins.code(), Code::Retnq | Code::Retnq_imm16) => Flow::Return,
         _ if ins.code() == Code::Call_rel32_64 && ins.near_branch_target() != ins.next_ip() => {
@@ -50,6 +52,25 @@ fn flow_of(ins: &Instruction) -> Flow {
         FlowControl::UnconditionalBranch | FlowControl::IndirectBranch | FlowControl::Return => Flow::Other,
         _ => Flow::Next,
     }
+}
+
+/// The byte ranges to treat as functions: one per distinct start among the image's hints that
+/// have an end (ELF function symbols and `.eh_frame`, PE `.pdata`), sorted, without overlaps.
+pub fn function_ranges(image: &fd_image::Image) -> Vec<(u64, u64)> {
+    let hints = image.function_hints().iter();
+    let mut ranges: Vec<(u64, u64)> =
+        hints.filter_map(|h| Some((h.start, h.end()?))).filter(|r| r.1 > r.0).collect();
+    ranges.sort_unstable();
+    ranges.dedup_by_key(|r| r.0);
+    let mut end = 0;
+    ranges.retain(|r| {
+        let keep = r.0 >= end;
+        if keep {
+            end = r.1;
+        }
+        keep
+    });
+    ranges
 }
 
 #[derive(Default)]
@@ -113,11 +134,14 @@ impl Sweep {
                     BlockEnd::CondJump,
                     [Some((EdgeKind::CondTaken, target)), Some((EdgeKind::CondNotTaken, d.next))],
                 ),
-                Flow::Cond(target) if has_next => {
-                    (BlockEnd::CondTailCall { target: Va(target) }, [Some((EdgeKind::CondNotTaken, d.next)), None])
-                }
+                Flow::Cond(target) if has_next => (
+                    BlockEnd::CondTailCall { target: Va(target) },
+                    [Some((EdgeKind::CondNotTaken, d.next)), None],
+                ),
                 Flow::Cond(_) => (BlockEnd::Unknown, [None, None]),
-                Flow::Jump(target) if inside(target) => (BlockEnd::Jump, [Some((EdgeKind::Jump, target)), None]),
+                Flow::Jump(target) if inside(target) => {
+                    (BlockEnd::Jump, [Some((EdgeKind::Jump, target)), None])
+                }
                 Flow::Jump(target) => (BlockEnd::TailCall { target: Some(Va(target)) }, [None, None]),
                 Flow::IndirectJump => (BlockEnd::IndirectJump, [None, None]),
                 Flow::Return => (BlockEnd::Return, [None, None]),

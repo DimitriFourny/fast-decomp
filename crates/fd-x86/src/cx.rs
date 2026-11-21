@@ -73,6 +73,9 @@ pub(crate) struct Lifter<'a, 'f> {
     /// It is a condition reader fused with `flag_src`.
     fused: bool,
     pub flag_src: FlagSrc,
+    /// `flag_src` when the current instruction started, restored if it is rolled back: an
+    /// instruction that becomes `Unknown` without touching flags leaves the source valid.
+    flag_src_before: FlagSrc,
     /// Current value of each register in the current IR block, when known.
     cache: [Inst; NUM_REGS],
     /// For each general-purpose root: a value known to equal its low bits, and how many (0 when
@@ -97,6 +100,7 @@ impl<'a, 'f> Lifter<'a, 'f> {
             live: 0,
             fused: false,
             flag_src: FlagSrc::None,
+            flag_src_before: FlagSrc::None,
             cache: [Inst::NONE; NUM_REGS],
             low: [(0, Inst::NONE); 16],
             ea: Inst::NONE,
@@ -106,11 +110,12 @@ impl<'a, 'f> Lifter<'a, 'f> {
         }
     }
 
-    /// Makes `block` current. Register values are only reused inside one IR block.
+    /// Makes `block` current. Register values are only reused inside one IR block. The flag
+    /// source survives: a synthetic block of an instruction is dominated by what came before it
+    /// in the same graph block, and the liveness pass fuses across such an instruction.
     pub(crate) fn start_block(&mut self, block: Block) {
         self.b.switch_to(block);
         self.forget_registers();
-        self.flag_src = FlagSrc::None;
     }
 
     pub(crate) fn forget_registers(&mut self) {
@@ -135,11 +140,10 @@ impl<'a, 'f> Lifter<'a, 'f> {
         self.inst_mark = self.mark();
         self.class_of_last = Class::Exact;
         self.b.set_va(Va(ins.ip()));
-        if flags::condition_of(&ins).is_none()
-            && (ins.rflags_modified() != 0 || ins.mnemonic() == Mnemonic::Call)
-        {
+        if live & flags::RESETS != 0 {
             self.flag_src = FlagSrc::None;
         }
+        self.flag_src_before = self.flag_src;
     }
 
     pub(crate) fn mark(&self) -> usize {
@@ -156,7 +160,7 @@ impl<'a, 'f> Lifter<'a, 'f> {
             }
         }
         self.forget_registers();
-        self.flag_src = FlagSrc::None;
+        self.flag_src = self.flag_src_before;
         self.ea = Inst::NONE;
     }
 
@@ -365,6 +369,19 @@ impl<'a, 'f> Lifter<'a, 'f> {
         Ok(self.finish_address(sum))
     }
 
+    /// The address `xlat` reads: `rbx + zero-extended al`, in the instruction's address size.
+    pub(crate) fn xlat_address(&mut self) -> R<Inst> {
+        let base = regs::gpr_loc(self.ins.memory_base()).filter(|loc| loc.bits >= 32).ok_or(Bail)?;
+        if self.ins.memory_index() != Register::AL {
+            return Err(Bail);
+        }
+        let table = self.get(base.root);
+        let al = self.read_gpr(Register::AL)?;
+        let index = self.b.zext(Ty::I64, al);
+        let sum = self.b.add(table, index);
+        Ok(self.finish_address(sum))
+    }
+
     /// The type of the memory operand.
     pub(crate) fn mem_ty(&self) -> R<Ty> {
         Ty::new(self.ins.memory_size().size() as u32 * 8).ok_or(Bail)
@@ -461,7 +478,7 @@ impl<'a, 'f> Lifter<'a, 'f> {
     pub(crate) fn undef_flags(&mut self, mask: u8) {
         let mut rest = mask & self.live;
         while rest != 0 {
-            let flag = rest & rest.wrapping_neg();
+            let flag = rest.isolate_lowest_one();
             rest &= !flag;
             let value = self.b.undef(Ty::I1, UndefReason::Flag);
             self.set(flag_reg(flag), value);
@@ -678,8 +695,7 @@ impl<'a, 'f> Lifter<'a, 'f> {
         for reg in writes.iter() {
             self.forget(reg);
         }
-        self.flag_src = FlagSrc::None;
-        self.note_unknown(mem);
+        self.class_of_last = Class::Unknown;
         self.scratch.count_unlifted(ins.mnemonic());
         self.scratch.diagnostics.push(Diagnostic::warning(DiagCode::UnliftedInstruction, Some(Va(ins.ip()))));
     }
@@ -707,7 +723,7 @@ fn flag_reg(flag: u8) -> RegId {
 fn add_flags(iced_bits: u32, set: &mut RegSet) {
     let mut rest = flags::mask(iced_bits);
     while rest != 0 {
-        let flag = rest & rest.wrapping_neg();
+        let flag = rest.isolate_lowest_one();
         rest &= !flag;
         set.insert(flag_reg(flag));
     }

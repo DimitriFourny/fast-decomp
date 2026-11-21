@@ -88,16 +88,6 @@ pub(crate) fn flag_class(mnemonic: Mnemonic) -> Option<FlagClass> {
     })
 }
 
-/// Whether condition `cc` can be computed from a flag source of `class` alone.
-pub(crate) fn fuses(class: FlagClass, cc: ConditionCode) -> bool {
-    use ConditionCode as C;
-    match class {
-        FlagClass::Sub | FlagClass::Logic | FlagClass::FCmp => cc != C::None,
-        FlagClass::Result => matches!(cc, C::e | C::ne | C::s | C::ns | C::p | C::np),
-        FlagClass::Carry => matches!(cc, C::b | C::ae),
-    }
-}
-
 /// The condition a `jcc`, `setcc` or `cmovcc` tests; `None` for everything else (the `loop`
 /// family and `jrcxz` included: they are not pure flag tests).
 #[inline]
@@ -167,6 +157,60 @@ pub(crate) fn effect(ins: &Instruction) -> (u8, u8) {
     (read, kill)
 }
 
+/// What liveness needs to know about one instruction, computed once when it is decoded.
+#[derive(Clone, Copy, Default, Debug)]
+pub(crate) struct FlagInfo {
+    /// Flags read.
+    read: u8,
+    /// Flags certainly overwritten.
+    kill: u8,
+    /// [`READER`] and the condition code of a `jcc` / `setcc` / `cmovcc`; or [`WRITER`] and the
+    /// fusion class (0 for none) of an instruction that changes flags; or 0.
+    role: u8,
+}
+
+const READER: u8 = 0x80;
+const WRITER: u8 = 0x40;
+
+impl FlagInfo {
+    pub(crate) fn of(ins: &Instruction) -> FlagInfo {
+        let (read, kill) = effect(ins);
+        let role = if let Some(cc) = condition_of(ins) {
+            READER | cc as u8
+        } else if ins.rflags_modified() != 0 || ins.mnemonic() == Mnemonic::Call {
+            WRITER
+                | match flag_class(ins.mnemonic()) {
+                    None => 0,
+                    Some(FlagClass::Sub) => 1,
+                    Some(FlagClass::Logic) => 2,
+                    Some(FlagClass::Result) => 3,
+                    Some(FlagClass::Carry) => 4,
+                    Some(FlagClass::FCmp) => 5,
+                }
+        } else {
+            0
+        };
+        FlagInfo { read, kill, role }
+    }
+
+    /// Whether a reader with this info can be fused with a writer of role `writer`.
+    fn fuses_with(self, writer: u8) -> bool {
+        let cc = self.role & 0x1f;
+        match writer & 0x1f {
+            1 | 2 | 5 => true,
+            // e ne s ns p np
+            3 => matches!(cc, 5 | 6 | 9 | 10 | 11 | 12),
+            // b ae
+            4 => matches!(cc, 3 | 4),
+            _ => false,
+        }
+    }
+}
+
+/// Set in an instruction's liveness byte when it changes flags, so that the flag source
+/// recorded by an earlier instruction is no longer current.
+pub(crate) const RESETS: u8 = 128;
+
 /// Per graph block: where its instructions are in the decoded list, and its flag summary.
 #[derive(Clone, Copy, Default, Debug)]
 pub(crate) struct BlockFlags {
@@ -179,36 +223,33 @@ pub(crate) struct BlockFlags {
     pub live_in: u8,
 }
 
-/// Fills `live[i]` with the flags live after instruction `i` (plus [`FUSED`] for fused readers),
-/// given the decoded instructions of every block.
-pub(crate) fn liveness(
-    graph: &FuncGraph,
-    insts: &[Instruction],
-    blocks: &mut [BlockFlags],
-    live: &mut Vec<u8>,
-) {
+/// Fills `live[i]` with the flags live after instruction `i`, plus [`FUSED`] for fused readers
+/// and [`RESETS`] for flag writers.
+pub(crate) fn liveness(graph: &FuncGraph, infos: &[FlagInfo], blocks: &mut [BlockFlags], live: &mut Vec<u8>) {
     live.clear();
-    live.resize(insts.len(), 0);
+    live.resize(infos.len(), 0);
 
     // Fusion first: it removes flag reads. Then the local summaries.
     for block in blocks.iter_mut() {
         let range = block.first as usize..(block.first + block.count) as usize;
-        let mut class = None;
+        let mut writer = 0;
         for i in range.clone() {
-            let ins = &insts[i];
-            if let Some(cc) = condition_of(ins) {
-                if class.is_some_and(|class| fuses(class, cc)) {
+            let info = infos[i];
+            if info.role & READER != 0 {
+                if info.fuses_with(writer) {
                     live[i] = FUSED;
                 }
-            } else if ins.rflags_modified() != 0 || ins.mnemonic() == Mnemonic::Call {
-                class = flag_class(ins.mnemonic());
+            } else if info.role & WRITER != 0 {
+                writer = info.role;
+                live[i] = RESETS;
             }
         }
         let (mut used, mut killed) = (0, 0);
         for i in range.rev() {
-            let (read, kill) = if live[i] == FUSED { (0, 0) } else { effect(&insts[i]) };
-            used = read | (used & !kill);
-            killed |= kill;
+            if live[i] != FUSED {
+                used = infos[i].read | (used & !infos[i].kill);
+                killed |= infos[i].kill;
+            }
         }
         block.used = used;
         block.killed = killed;
@@ -243,8 +284,7 @@ pub(crate) fn liveness(
             let fused = live[i] == FUSED;
             live[i] |= current;
             if !fused {
-                let (read, kill) = effect(&insts[i]);
-                current = read | (current & !kill);
+                current = infos[i].read | (current & !infos[i].kill);
             }
         }
     }
