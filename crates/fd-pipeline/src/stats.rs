@@ -135,6 +135,9 @@ pub struct RunStats {
     /// Thread time spent in the driver around the stages: catching panics, publishing results,
     /// the sink, the ready queue.
     pub driver_nanos: u64,
+    /// Thread time of the longest chain of call-graph components (each counted with all of
+    /// its work): a lower bound of the parallel phase whatever the number of threads.
+    pub critical_path: u64,
     /// Writing the index files and merging the output at the end, wall time.
     pub finish: Duration,
     /// Wall time of the parallel phase.
@@ -267,6 +270,7 @@ impl RunStats {
             self.driver_nanos as f64 / 1e6,
             100.0 * self.driver_nanos as f64 / 1e9 / total.max(1e-9)
         );
+        let _ = writeln!(s, "critical path {:.1} ms (longest call chain, each function with all its stages)", self.critical_path as f64 / 1e6);
         if let Some(cpu) = self.cpu {
             let _ = writeln!(s, "process CPU time during the function phase: {:.1} ms", ms(cpu));
         }
@@ -361,6 +365,7 @@ impl RunStats {
             j.f64_field(stage.name(), self.stage_nanos[stage as usize] as f64 / 1e9, 6);
         }
         j.f64_field("driver", self.driver_nanos as f64 / 1e9, 6);
+        j.f64_field("critical_path", self.critical_path as f64 / 1e9, 6);
         j.end_object();
         match self.cpu {
             Some(cpu) => j.f64_field("cpu_seconds", secs(cpu), 6),

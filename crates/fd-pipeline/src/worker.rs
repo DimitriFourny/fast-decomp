@@ -160,14 +160,31 @@ impl Worker {
     /// Runs `work` on function `id`, isolating panics: a panic is recorded as an internal error
     /// with its message, the worker is rebuilt (its unlifted counts are carried over) and the
     /// result says so.
+    ///
+    /// `publish` receives the function's summary exactly once, as soon as it is known (before
+    /// structuring and text, so that the driver can release the callers early); a function that
+    /// fails before that point publishes the empty summary.
     pub(crate) fn run<'w>(
         &'w mut self,
         session: &Session,
         id: FuncId,
         work: Work,
         callees: Option<Callees<'_>>,
+        publish: &mut dyn FnMut(Summary),
     ) -> FuncOutput<'w> {
-        let outcome = catch_unwind(AssertUnwindSafe(|| self.process(session, id, work, callees)));
+        let mut published = false;
+        let outcome = {
+            let mut once = |summary: Summary| {
+                if !published {
+                    published = true;
+                    publish(summary);
+                }
+            };
+            catch_unwind(AssertUnwindSafe(|| self.process(session, id, work, callees, &mut once)))
+        };
+        if !published {
+            publish(Summary::default());
+        }
         let (state, summary) = match outcome {
             Ok(result) => result,
             Err(payload) => {
@@ -198,6 +215,7 @@ impl Worker {
         id: FuncId,
         work: Work,
         callees: Option<Callees<'_>>,
+        publish: &mut dyn FnMut(Summary),
     ) -> (State, Summary) {
         self.text.clear();
         self.diagnostics.clear();
@@ -206,6 +224,7 @@ impl Worker {
             self.count_callee_summaries(session, id, callees);
         }
         let Work::Full { verify, text: text_options } = work else {
+            publish(Summary::default());
             return (State::Ok, Summary::default());
         };
         let function = session.program().function(id);
@@ -262,7 +281,9 @@ impl Worker {
             self.lap(&mut clock, Stage::Optimize);
         }
 
-        // [fd-analysis slots in here, before structuring.]
+        // [fd-analysis slots in here and computes the summary.]
+        let summary = Summary::default();
+        publish(summary);
 
         self.cfg.compute(&self.func);
         self.dom.compute(&self.func, &self.cfg);
@@ -284,7 +305,7 @@ impl Worker {
             text::strip_provenance(&mut self.text, start);
         }
         self.lap(&mut clock, Stage::Emit);
-        (state, Summary::default())
+        (state, summary)
     }
 
     fn lap(&mut self, clock: &mut Instant, stage: Stage) {

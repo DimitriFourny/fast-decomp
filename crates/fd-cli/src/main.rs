@@ -1,4 +1,572 @@
-fn main() {
-    eprintln!("fast-decomp: not implemented yet (see docs/DESIGN.md)");
-    std::process::exit(2);
+//! `fast-decomp`: the command-line tool. See `docs/CLI.md`.
+//!
+//! Arguments are parsed by hand: eight commands with a handful of flags each do not justify a
+//! dependency.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{self, Write};
+use std::path::Path;
+use std::process::ExitCode;
+use std::time::Instant;
+
+use fd_pipeline::{
+    Diagnostic, DirSink, Entry, FileSink, FuncId, FuncOptions, IrStage, JsonWriter, NullSink, Options, RunOptions,
+    RunStats, SelectError, Selector, Session, Sink, State, TextOptions, Va, VerifyOptions,
+};
+
+/// The command ran and found problems (internal errors, verification failures).
+const EXIT_FAILURES: u8 = 1;
+/// Bad usage or an input that cannot be processed.
+const EXIT_USAGE: u8 = 2;
+
+struct Command {
+    name: &'static str,
+    usage: &'static str,
+    about: &'static str,
+    /// Flags and whether they take a value.
+    flags: &'static [(&'static str, bool)],
+    run: fn(&Args) -> Result<ExitCode, Failure>,
+}
+
+const JOBS: (&str, bool) = ("--jobs", true);
+
+const COMMANDS: &[Command] = &[
+    Command {
+        name: "info",
+        usage: "info FILE",
+        about: "Format, architecture, sections, imports, function hints, debug pointers; and the\n\
+                discovery counters when the image is x86-64.",
+        flags: &[JOBS],
+        run: cmd_info,
+    },
+    Command {
+        name: "functions",
+        usage: "functions FILE [--name SUBSTR] [--json] [--jobs N]",
+        about: "Lists the discovered functions: address, size in bytes, instructions, name, flags.\n\
+                --name keeps the functions whose name contains SUBSTR (case-insensitive).",
+        flags: &[("--name", true), ("--json", false), JOBS],
+        run: cmd_functions,
+    },
+    Command {
+        name: "disasm",
+        usage: "disasm FILE (--function NAME | --address VA) [--jobs N]",
+        about: "Disassembly of one function, block by block, with each block's end and edges.",
+        flags: &[("--function", true), ("--address", true), JOBS],
+        run: cmd_disasm,
+    },
+    Command {
+        name: "ir",
+        usage: "ir FILE (--function NAME | --address VA) [--stage lifted|ssa|opt] [--addresses] [--jobs N]",
+        about: "The IR of one function at a stage (default: opt, after simplification).\n\
+                --addresses keeps the machine address of every instruction.",
+        flags: &[("--function", true), ("--address", true), ("--stage", true), ("--addresses", false), JOBS],
+        run: cmd_ir,
+    },
+    Command {
+        name: "decompile",
+        usage: "decompile FILE (--function NAME | --address VA) [--verify] [--seeds N] [--addresses] [--jobs N]",
+        about: "Decompiles one function to standard output. --verify runs every checker after\n\
+                every stage (--seeds N random states for the equivalence check, default 4).",
+        flags: &[
+            ("--function", true),
+            ("--address", true),
+            ("--verify", false),
+            ("--seeds", true),
+            ("--addresses", false),
+            JOBS,
+        ],
+        run: cmd_decompile,
+    },
+    Command {
+        name: "export",
+        usage: "export FILE --out PATH [--single-file] [--name SUBSTR] [--verify] [--seeds N] [--addresses] [--jobs N]",
+        about: "Decompiles every function. PATH is a directory receiving functions/<bucket>/<address>_<name>.c,\n\
+                index.tsv and diagnostics.tsv; with --single-file PATH is one .c file holding every\n\
+                function in address order. --name restricts to names containing SUBSTR.",
+        flags: &[
+            ("--out", true),
+            ("--single-file", false),
+            ("--name", true),
+            ("--verify", false),
+            ("--seeds", true),
+            ("--addresses", false),
+            JOBS,
+        ],
+        run: cmd_export,
+    },
+    Command {
+        name: "bench",
+        usage: "bench FILE [--jobs N] [--repeat N] [--json]",
+        about: "Runs the whole pipeline (load, discovery, every function) into a null sink and prints\n\
+                the time per stage, functions/s, machine instructions/s, peak RSS and the counters of\n\
+                what was not understood. --repeat N reports the fastest of N complete runs.",
+        flags: &[("--repeat", true), ("--json", false), JOBS],
+        run: cmd_bench,
+    },
+    Command {
+        name: "selfcheck",
+        usage: "selfcheck FILE [--sample N] [--seeds N] [--jobs N]",
+        about: "Runs every checker (IR verifier after lift, SSA and simplification; equivalence of\n\
+                lifted and optimized IR on --seeds random states, default 4; region verifier) over\n\
+                all functions, or a deterministic sample of N. Exit code 1 on any failure.",
+        flags: &[("--sample", true), ("--seeds", true), JOBS],
+        run: cmd_selfcheck,
+    },
+];
+
+struct Args {
+    command: &'static Command,
+    file: String,
+    flags: BTreeMap<&'static str, String>,
+}
+
+/// A command's failure: message and exit code.
+struct Failure {
+    message: String,
+    code: u8,
+}
+
+fn usage_error(message: impl Into<String>) -> Failure {
+    Failure { message: message.into(), code: EXIT_USAGE }
+}
+
+impl Args {
+    fn has(&self, flag: &str) -> bool {
+        self.flags.contains_key(flag)
+    }
+
+    fn value(&self, flag: &str) -> Option<&str> {
+        self.flags.get(flag).map(String::as_str)
+    }
+
+    fn number(&self, flag: &str, default: u64) -> Result<u64, Failure> {
+        match self.value(flag) {
+            None => Ok(default),
+            Some(text) => parse_number(text).ok_or_else(|| usage_error(format!("{flag}: not a number: {text}"))),
+        }
+    }
+
+    fn options(&self) -> Result<Options, Failure> {
+        Ok(Options { jobs: self.number("--jobs", 0)? as usize, ..Options::default() })
+    }
+
+    fn func_options(&self) -> Result<FuncOptions, Failure> {
+        let verify = if self.has("--verify") || self.command.name == "selfcheck" {
+            Some(VerifyOptions { equiv_runs: self.number("--seeds", 4)? as u32, ..VerifyOptions::default() })
+        } else {
+            None
+        };
+        Ok(FuncOptions { verify, text: TextOptions { addresses: self.has("--addresses") } })
+    }
+}
+
+fn parse_number(text: &str) -> Option<u64> {
+    match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        Some(hex) => u64::from_str_radix(hex, 16).ok(),
+        None => text.parse().ok(),
+    }
+}
+
+fn general_help() -> String {
+    let mut s = String::from(
+        "fast-decomp: a fast static decompiler for x86-64 PE and ELF images\n\nusage: fast-decomp COMMAND FILE [OPTIONS]\n\ncommands:\n",
+    );
+    for c in COMMANDS {
+        s.push_str(&format!("  {}\n", c.usage));
+    }
+    s.push_str(
+        "\n`fast-decomp COMMAND --help` describes a command. Exit codes: 0 success, 1 the command\n\
+         found problems (internal errors, verification failures), 2 bad usage or input.\n",
+    );
+    s
+}
+
+fn command_help(c: &Command) -> String {
+    format!("usage: fast-decomp {}\n\n{}\n", c.usage, c.about)
+}
+
+enum Parsed {
+    Run(Args),
+    Help(String),
+}
+
+fn parse(argv: &[String]) -> Result<Parsed, Failure> {
+    let Some(name) = argv.first() else { return Err(usage_error(general_help())) };
+    if matches!(name.as_str(), "help" | "--help" | "-h") {
+        return Ok(Parsed::Help(general_help()));
+    }
+    let Some(command) = COMMANDS.iter().find(|c| c.name == name) else {
+        return Err(usage_error(format!("unknown command `{name}`\n\n{}", general_help())));
+    };
+    let mut file = None;
+    let mut flags = BTreeMap::new();
+    let mut rest = argv[1..].iter();
+    while let Some(arg) = rest.next() {
+        if arg == "--help" || arg == "-h" {
+            return Ok(Parsed::Help(command_help(command)));
+        }
+        if arg.starts_with("--") {
+            let (key, inline) = match arg.split_once('=') {
+                Some((key, value)) => (key, Some(value.to_string())),
+                None => (arg.as_str(), None),
+            };
+            let Some(&(flag, takes_value)) = command.flags.iter().find(|(f, _)| *f == key) else {
+                return Err(usage_error(format!("{name}: unknown option `{key}`\n\n{}", command_help(command))));
+            };
+            let value = if takes_value {
+                match inline.or_else(|| rest.next().cloned()) {
+                    Some(value) => value,
+                    None => return Err(usage_error(format!("{name}: `{flag}` needs a value"))),
+                }
+            } else if inline.is_some() {
+                return Err(usage_error(format!("{name}: `{flag}` takes no value")));
+            } else {
+                String::new()
+            };
+            flags.insert(flag, value);
+        } else if file.is_none() {
+            file = Some(arg.clone());
+        } else {
+            return Err(usage_error(format!("{name}: unexpected argument `{arg}`\n\n{}", command_help(command))));
+        }
+    }
+    let Some(file) = file else {
+        return Err(usage_error(format!("{name}: no FILE given\n\n{}", command_help(command))));
+    };
+    Ok(Parsed::Run(Args { command, file, flags }))
+}
+
+fn main() -> ExitCode {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    match parse(&argv) {
+        Ok(Parsed::Help(text)) => {
+            print!("{text}");
+            ExitCode::SUCCESS
+        }
+        Ok(Parsed::Run(args)) => match (args.command.run)(&args) {
+            Ok(code) => code,
+            Err(failure) => {
+                eprintln!("fast-decomp: {}", failure.message.trim_end());
+                ExitCode::from(failure.code)
+            }
+        },
+        Err(failure) => {
+            eprintln!("fast-decomp: {}", failure.message.trim_end());
+            ExitCode::from(failure.code)
+        }
+    }
+}
+
+fn open_session(args: &Args) -> Result<Session, Failure> {
+    fd_pipeline::open(&args.file, &args.options()?).map_err(|e| usage_error(format!("{}: {e}", args.file)))
+}
+
+/// Writes to standard output; a closed pipe (`| head`) ends the program quietly.
+fn out(text: &str) -> Result<(), Failure> {
+    let mut stdout = io::stdout().lock();
+    match stdout.write_all(text.as_bytes()).and_then(|_| stdout.flush()) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => std::process::exit(0),
+        Err(e) => Err(Failure { message: format!("cannot write the output: {e}"), code: EXIT_FAILURES }),
+    }
+}
+
+fn select(session: &Session, args: &Args) -> Result<FuncId, Failure> {
+    match (args.value("--function"), args.value("--address")) {
+        (Some(name), None) => session.select(Selector::Name(name)).map_err(|e| match e {
+            SelectError::NotFound => {
+                let lower = name.to_lowercase();
+                let similar: Vec<String> = session
+                    .functions()
+                    .filter(|f| f.name.to_string().to_lowercase().contains(&lower))
+                    .take(10)
+                    .map(|f| format!("  {} {}", f.entry, f.name))
+                    .collect();
+                let hint = if similar.is_empty() {
+                    String::new()
+                } else {
+                    format!("; names containing it:\n{}", similar.join("\n"))
+                };
+                usage_error(format!("no function is named `{name}`{hint}"))
+            }
+            SelectError::Ambiguous(ids) => {
+                let list: Vec<String> =
+                    ids.iter().map(|&id| format!("  {}", session.program().function(id).entry())).collect();
+                usage_error(format!(
+                    "{} functions are named `{name}`; choose one with --address:\n{}",
+                    ids.len(),
+                    list.join("\n")
+                ))
+            }
+        }),
+        (None, Some(text)) => {
+            let va = parse_number(text).ok_or_else(|| usage_error(format!("--address: not an address: {text}")))?;
+            session
+                .select(Selector::Address(Va(va)))
+                .map_err(|_| usage_error(format!("no function starts at or contains {va:#x}")))
+        }
+        _ => Err(usage_error(format!(
+            "{}: give exactly one of --function NAME and --address VA",
+            args.command.name
+        ))),
+    }
+}
+
+fn cmd_info(args: &Args) -> Result<ExitCode, Failure> {
+    let image = fd_pipeline::load_image(&args.file).map_err(|e| usage_error(format!("{}: {e}", args.file)))?;
+    let mut text = String::new();
+    fd_pipeline::image_info(&image, &mut text);
+    if image.arch() == fd_pipeline::Arch::X86_64 {
+        let session = Session::from_image(image, &args.options()?, Default::default())
+            .map_err(|e| usage_error(format!("{}: {e}", args.file)))?;
+        let s = session.program().stats();
+        text.push_str(&format!(
+            "\nfunctions    {} ({} noreturn, {} import thunks), {} blocks, {} instructions\n\
+             jump tables  {} ({} with a heuristic bound); unresolved indirect jumps {}\n\
+             discovery    {:.1} ms\n",
+            s.functions,
+            s.noreturn_functions,
+            s.import_thunks,
+            s.blocks,
+            s.instructions,
+            s.jump_tables,
+            s.jump_tables_unproven,
+            s.unresolved_table_like + s.unresolved_other,
+            session.discover_time().as_secs_f64() * 1e3
+        ));
+    } else {
+        text.push_str("\nfunctions    not discovered: only x86-64 images are decompiled so far\n");
+    }
+    out(&text)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn name_filter(args: &Args) -> Option<String> {
+    args.value("--name").map(str::to_lowercase)
+}
+
+fn cmd_functions(args: &Args) -> Result<ExitCode, Failure> {
+    let session = open_session(args)?;
+    let filter = name_filter(args);
+    let functions = session
+        .functions()
+        .filter(|f| filter.as_ref().is_none_or(|sub| f.name.to_string().to_lowercase().contains(sub.as_str())));
+    let mut text = String::new();
+    if args.has("--json") {
+        let mut j = JsonWriter::new();
+        j.begin_array();
+        for f in functions {
+            j.begin_object();
+            j.str_field("address", &f.entry.to_string());
+            j.u64_field("size", f.size);
+            j.u64_field("instructions", u64::from(f.instructions));
+            j.str_field("name", &f.name.to_string());
+            j.array_field("flags");
+            for flag in session.flags(f.id) {
+                j.str_element(flag);
+            }
+            j.end_array();
+            j.end_object();
+        }
+        j.end_array();
+        text = j.finish();
+    } else {
+        text.push_str("address\tsize\tinstructions\tname\tflags\n");
+        for f in functions {
+            let flags: Vec<&str> = session.flags(f.id).collect();
+            text.push_str(&format!("{}\t{}\t{}\t{}\t{}\n", f.entry, f.size, f.instructions, f.name, flags.join(",")));
+        }
+    }
+    out(&text)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_disasm(args: &Args) -> Result<ExitCode, Failure> {
+    let session = open_session(args)?;
+    let id = select(&session, args)?;
+    let mut text = String::new();
+    session.disassemble(id, &mut text).map_err(|e| Failure { message: e, code: EXIT_FAILURES })?;
+    out(&text)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_ir(args: &Args) -> Result<ExitCode, Failure> {
+    let stage = match args.value("--stage").unwrap_or("opt") {
+        "lifted" => IrStage::Lifted,
+        "ssa" => IrStage::Ssa,
+        "opt" => IrStage::Optimized,
+        other => return Err(usage_error(format!("--stage: expected lifted, ssa or opt, found `{other}`"))),
+    };
+    let session = open_session(args)?;
+    let id = select(&session, args)?;
+    let mut worker = session.new_worker();
+    let mut text = String::new();
+    let options = TextOptions { addresses: args.has("--addresses") };
+    session
+        .ir_text(id, stage, options, &mut worker, &mut text)
+        .map_err(|e| Failure { message: e, code: EXIT_FAILURES })?;
+    out(&text)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_decompile(args: &Args) -> Result<ExitCode, Failure> {
+    let session = open_session(args)?;
+    let id = select(&session, args)?;
+    let mut worker = session.new_worker();
+    let output = session.decompile_one(id, &mut worker, &args.func_options()?);
+    out(output.text)?;
+    Ok(if output.state == State::Ok || output.state == State::SizeCutoff {
+        ExitCode::SUCCESS
+    } else {
+        eprintln!("fast-decomp: {}: {}", session.program().function(id).entry(), output.state.name());
+        ExitCode::from(EXIT_FAILURES)
+    })
+}
+
+/// The functions selected by `--name`, or `None` for all.
+fn selection(session: &Session, args: &Args) -> Option<Vec<FuncId>> {
+    let filter = name_filter(args)?;
+    Some(session.functions().filter(|f| f.name.to_string().to_lowercase().contains(&filter)).map(|f| f.id).collect())
+}
+
+/// One line on standard error summing up a run, and the exit code it deserves.
+fn run_summary(stats: &RunStats) -> ExitCode {
+    eprintln!(
+        "fast-decomp: {} functions in {:.2} s ({:.0} functions/s); {} internal errors, {} verify failures, {} size cut-offs",
+        stats.functions,
+        (stats.load + stats.discover + stats.schedule + stats.wall + stats.finish).as_secs_f64(),
+        stats.functions_per_second(),
+        stats.internal_errors(),
+        stats.verify_failures(),
+        stats.states[State::SizeCutoff as usize]
+    );
+    if stats.internal_errors() + stats.verify_failures() > 0 { ExitCode::from(EXIT_FAILURES) } else { ExitCode::SUCCESS }
+}
+
+fn cmd_export(args: &Args) -> Result<ExitCode, Failure> {
+    let Some(target) = args.value("--out") else { return Err(usage_error("export: --out PATH is required")) };
+    let target = Path::new(target);
+    let single = args.has("--single-file");
+    if !single && target.exists() {
+        let empty = fs::read_dir(target).map(|mut d| d.next().is_none()).unwrap_or(false);
+        if fd_pipeline::looks_like_export(target) {
+            // An earlier export: replace its function files so that none is left stale.
+            let functions = target.join("functions");
+            if functions.exists() {
+                fs::remove_dir_all(&functions)
+                    .map_err(|e| usage_error(format!("cannot remove {}: {e}", functions.display())))?;
+            }
+        } else if !empty {
+            return Err(usage_error(format!(
+                "{} exists and is not an earlier export (no index.tsv): refusing to write into it",
+                target.display()
+            )));
+        }
+    }
+    let session = open_session(args)?;
+    let options = RunOptions { func: args.func_options()?, select: selection(&session, args) };
+    let mut sink: Box<dyn Sink> =
+        if single { Box::new(FileSink::new(target)) } else { Box::new(DirSink::new(target)) };
+    let stats = session
+        .run(&options, sink.as_mut())
+        .map_err(|e| Failure { message: format!("cannot write {}: {e}", target.display()), code: EXIT_FAILURES })?;
+    Ok(run_summary(&stats))
+}
+
+fn cmd_bench(args: &Args) -> Result<ExitCode, Failure> {
+    let repeat = args.number("--repeat", 1)?.max(1);
+    let mut best: Option<RunStats> = None;
+    for _ in 0..repeat {
+        let clock = Instant::now();
+        let session = open_session(args)?;
+        let stats = session
+            .run(&RunOptions::default(), &mut NullSink::default())
+            .map_err(|e| Failure { message: e.to_string(), code: EXIT_FAILURES })?;
+        let total = clock.elapsed();
+        if best.as_ref().is_none_or(|b| total < b.load + b.discover + b.schedule + b.wall + b.finish) {
+            best = Some(stats);
+        }
+    }
+    let Some(stats) = best else { return Ok(ExitCode::SUCCESS) };
+    if args.has("--json") {
+        out(&stats.json(&args.file))?;
+    } else {
+        out(&format!("{}\n{}", args.file, stats.table()))?;
+    }
+    Ok(if stats.internal_errors() > 0 { ExitCode::from(EXIT_FAILURES) } else { ExitCode::SUCCESS })
+}
+
+/// Keeps the functions that failed, with their diagnostics.
+#[derive(Default)]
+struct FailureSink {
+    failed: Vec<(Va, String, State, Vec<Diagnostic>)>,
+}
+
+impl Sink for FailureSink {
+    fn start(&mut self, _: &Session, _: &[FuncId], _: usize) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn function(&self, _: usize, _: &Entry<'_>, _: &str) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn finish(&mut self, _: &Session, functions: &[Entry<'_>], diagnostics: &[(FuncId, Diagnostic)]) -> io::Result<u64> {
+        for f in functions.iter().filter(|f| f.state != State::Ok) {
+            let diags = diagnostics.iter().filter(|(id, _)| *id == f.id).map(|(_, d)| d.clone()).collect();
+            self.failed.push((f.entry, f.name.to_string(), f.state, diags));
+        }
+        Ok(0)
+    }
+}
+
+/// A deterministic sample of `count` functions: those with the smallest hash of their address.
+fn sample(session: &Session, count: usize) -> Vec<FuncId> {
+    let mix = |mut x: u64| {
+        x ^= x >> 33;
+        x = x.wrapping_mul(0xff51_afd7_ed55_8ccd);
+        x ^= x >> 33;
+        x = x.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+        x ^ (x >> 33)
+    };
+    let mut all: Vec<(u64, FuncId)> = session.functions().map(|f| (mix(f.entry.0), f.id)).collect();
+    all.sort_unstable();
+    all.truncate(count);
+    let mut ids: Vec<FuncId> = all.into_iter().map(|(_, id)| id).collect();
+    ids.sort_unstable();
+    ids
+}
+
+fn cmd_selfcheck(args: &Args) -> Result<ExitCode, Failure> {
+    let session = open_session(args)?;
+    let select = match args.value("--sample") {
+        Some(_) => Some(sample(&session, args.number("--sample", 0)? as usize)),
+        None => None,
+    };
+    let options = RunOptions { func: args.func_options()?, select };
+    let mut sink = FailureSink::default();
+    let stats = session.run(&options, &mut sink).map_err(|e| Failure { message: e.to_string(), code: EXIT_FAILURES })?;
+    let mut text = String::new();
+    for (va, name, state, diags) in &sink.failed {
+        text.push_str(&format!("FAIL {va} {name}: {}\n", state.name()));
+        for d in diags {
+            text.push_str(&format!("    {d}\n"));
+        }
+    }
+    let failures = stats.internal_errors() + stats.verify_failures();
+    text.push_str(&format!(
+        "selfcheck {}: {} functions checked ({} machine instructions), {} passed, {} verify failures, {} internal errors, {} size cut-offs; {:.2} s\n",
+        args.file,
+        stats.functions,
+        stats.machine_insts,
+        stats.states[State::Ok as usize],
+        stats.verify_failures(),
+        stats.internal_errors(),
+        stats.states[State::SizeCutoff as usize],
+        (stats.wall + stats.finish).as_secs_f64(),
+    ));
+    text.push_str(if failures == 0 { "PASS\n" } else { "FAIL\n" });
+    out(&text)?;
+    Ok(if failures == 0 { ExitCode::SUCCESS } else { ExitCode::from(EXIT_FAILURES) })
 }

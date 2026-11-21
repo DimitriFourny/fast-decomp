@@ -128,40 +128,88 @@ impl Schedule {
         &self.dependents[self.dependent_start[c] as usize..self.dependent_start[c + 1] as usize]
     }
 
-    /// Runs `work` once per component, each after every component it calls, in parallel on
-    /// `pool`. Returns when all are done.
+    /// The longest chain of components through the call graph, component `c` weighing
+    /// `cost(c)`: the least time a run can take with unlimited threads when a component holds
+    /// up its callers for all of its cost.
+    pub fn critical_path(&self, cost: impl Fn(u32) -> u64) -> u64 {
+        // Components are numbered callees first, so one pass in number order suffices.
+        let mut start = vec![0u64; self.num_components()];
+        let mut longest = 0;
+        for c in 0..self.num_components() as u32 {
+            let end = start[c as usize] + cost(c);
+            longest = longest.max(end);
+            for &dependent in self.dependents(c) {
+                start[dependent as usize] = start[dependent as usize].max(end);
+            }
+        }
+        longest
+    }
+
+    /// Runs `work(f, publish)` once per function `f` of the schedule, in parallel on `pool`.
+    /// A function starts once every component its component calls is *released*; `work` calls
+    /// `publish` when `f`'s summary is out (structuring and text do not hold up the callers),
+    /// or `publish` happens when `work` returns. A component is released when all its members
+    /// have published. The members of one component (a call-graph cycle) run in parallel: they
+    /// see each other's summaries as unknown, so none waits for another. Returns when all are
+    /// done.
     pub fn execute<F>(&self, pool: &rayon::ThreadPool, work: F)
     where
-        F: Fn(u32) + Sync,
+        F: Fn(FuncId, &mut dyn FnMut()) + Sync,
     {
-        let remaining: Vec<AtomicU32> = self.dependencies.iter().map(|&d| AtomicU32::new(d)).collect();
-        let run = Run { schedule: self, remaining: &remaining, work: &work };
+        let waiting: Vec<AtomicU32> = self.dependencies.iter().map(|&d| AtomicU32::new(d)).collect();
+        let unpublished: Vec<AtomicU32> =
+            (0..self.num_components() as u32).map(|c| AtomicU32::new(self.members(c).len() as u32)).collect();
+        let run = Run { schedule: self, waiting: &waiting, unpublished: &unpublished, work: &work };
         pool.scope(|scope| {
             for (c, &d) in self.dependencies.iter().enumerate() {
                 if d == 0 {
-                    let run = &run;
-                    scope.spawn(move |scope| run.component(scope, c as u32));
+                    run.start(scope, c as u32);
                 }
             }
         });
-        debug_assert!(remaining.iter().all(|r| r.load(Ordering::Relaxed) == 0));
+        debug_assert!(waiting.iter().all(|r| r.load(Ordering::Relaxed) == 0));
+        debug_assert!(unpublished.iter().all(|r| r.load(Ordering::Relaxed) == 0));
     }
 }
 
 struct Run<'a, F> {
     schedule: &'a Schedule,
-    remaining: &'a [AtomicU32],
+    /// Per component: dependencies not released yet.
+    waiting: &'a [AtomicU32],
+    /// Per component: members whose summary is not published yet.
+    unpublished: &'a [AtomicU32],
     work: &'a F,
 }
 
-impl<'a, F: Fn(u32) + Sync> Run<'a, F> {
-    fn component<'s>(&'s self, scope: &rayon::Scope<'s>, c: u32) {
-        (self.work)(c);
+impl<'a, F: Fn(FuncId, &mut dyn FnMut()) + Sync> Run<'a, F> {
+    /// Spawns one task per member of the ready component `c`.
+    fn start<'s>(&'s self, scope: &rayon::Scope<'s>, c: u32) {
+        for &member in self.schedule.members(c) {
+            scope.spawn(move |scope| self.function(scope, c, member));
+        }
+    }
+
+    fn function<'s>(&'s self, scope: &rayon::Scope<'s>, c: u32, f: FuncId) {
+        let mut published = false;
+        let mut publish = || {
+            if !published {
+                published = true;
+                self.published(scope, c);
+            }
+        };
+        (self.work)(f, &mut publish);
+        publish();
+    }
+
+    fn published<'s>(&'s self, scope: &rayon::Scope<'s>, c: u32) {
+        // `AcqRel` on both counters orders every published summary of `c` before the reads of
+        // the functions it makes ready.
+        if self.unpublished[c as usize].fetch_sub(1, Ordering::AcqRel) != 1 {
+            return;
+        }
         for &dependent in self.schedule.dependents(c) {
-            // The last finished dependency makes the dependent ready. `AcqRel` orders this
-            // component's published results before the dependent's reads.
-            if self.remaining[dependent as usize].fetch_sub(1, Ordering::AcqRel) == 1 {
-                scope.spawn(move |scope| self.component(scope, dependent));
+            if self.waiting[dependent as usize].fetch_sub(1, Ordering::AcqRel) == 1 {
+                self.start(scope, dependent);
             }
         }
     }

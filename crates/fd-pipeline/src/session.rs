@@ -247,19 +247,19 @@ impl Session {
         let callees = Callees { schedule: &schedule, summaries: &summaries };
         let last = schedule.num_components() as u32 - 1;
         // Components are numbered callees first; the selected function's component is the last.
-        for component in 0..last {
-            for &member in schedule.members(component) {
-                let summary = worker.run(self, member, Work::SummaryOnly, Some(callees)).summary;
+        let summaries = &summaries;
+        let publish = |member: FuncId| {
+            move |summary| {
                 let _ = summaries[member.index()].set(summary);
             }
-        }
-        for &member in schedule.members(last) {
-            if member != id {
-                let summary = worker.run(self, member, Work::SummaryOnly, Some(callees)).summary;
-                let _ = summaries[member.index()].set(summary);
+        };
+        for component in 0..=last {
+            for &member in schedule.members(component).iter().filter(|&&m| m != id) {
+                worker.run(self, member, Work::SummaryOnly, Some(callees), &mut publish(member));
             }
         }
-        worker.run(self, id, Work::Full { verify: options.verify, text: options.text }, Some(callees))
+        let work = Work::Full { verify: options.verify, text: options.text };
+        worker.run(self, id, work, Some(callees), &mut publish(id))
     }
 
     /// Appends the IR of function `id` at `stage` to `out`.

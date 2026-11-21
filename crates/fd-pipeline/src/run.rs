@@ -2,6 +2,7 @@
 //! parallel, text to a sink, statistics out.
 
 use std::io;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -65,23 +66,24 @@ impl Session {
         let callees = Callees { schedule: &schedule, summaries: &summaries };
         let full = Work::Full { verify: options.func.verify, text: options.func.text };
 
+        let durations: Vec<AtomicU64> = (0..n).map(|_| AtomicU64::new(0)).collect();
         let cpu_before = sys::process_cpu_nanos();
         let clock = Instant::now();
-        schedule.execute(self.pool(), |component| {
+        schedule.execute(self.pool(), |id, release| {
             let start = Instant::now();
             let index = rayon::current_thread_index().unwrap_or(0).min(workers - 1);
             // Each pool thread has its own slot: the lock is never contended (no stage uses
-            // rayon, so a thread never starts another component while it holds its slot).
+            // rayon, so a thread never starts another function while it holds its slot).
             let mut slot = slots[index].lock().unwrap_or_else(|e| e.into_inner());
             let slot = &mut *slot;
-            for &id in schedule.members(component) {
-                let wanted = wanted[id.index()];
-                let work = if wanted { full } else { Work::SummaryOnly };
-                let output = slot.worker.run(self, id, work, Some(callees));
-                let _ = summaries[id.index()].set(output.summary);
-                if !wanted {
-                    continue;
-                }
+            let wanted = wanted[id.index()];
+            let work = if wanted { full } else { Work::SummaryOnly };
+            let mut publish = |summary| {
+                let _ = summaries[id.index()].set(summary);
+                release();
+            };
+            let output = slot.worker.run(self, id, work, Some(callees), &mut publish);
+            if wanted {
                 let _ = records[id.index()].set((output.state, output.stats));
                 slot.diagnostics.extend(output.diagnostics.iter().map(|d| (id, d.clone())));
                 let function = self.program().function(id);
@@ -97,7 +99,9 @@ impl Session {
                     failure.get_or_insert(error);
                 }
             }
-            slot.busy += start.elapsed();
+            let elapsed = start.elapsed();
+            slot.busy += elapsed;
+            durations[id.index()].store(elapsed.as_nanos() as u64, Ordering::Relaxed);
         });
         let wall = clock.elapsed();
         let cpu = sys::process_cpu_nanos().zip(cpu_before).map(|(after, before)| Duration::from_nanos(after - before));
@@ -125,6 +129,10 @@ impl Session {
             busy += slot.busy;
         }
         stats.set_unlifted(&unlifted);
+        // Members of a component run in parallel: a component costs its slowest member.
+        stats.critical_path = schedule.critical_path(|c| {
+            schedule.members(c).iter().map(|f| durations[f.index()].load(Ordering::Relaxed)).max().unwrap_or(0)
+        });
         // One function's diagnostics come from one worker, in order: a stable sort by function
         // keeps that order.
         diagnostics.sort_by_key(|&(id, _)| id);
