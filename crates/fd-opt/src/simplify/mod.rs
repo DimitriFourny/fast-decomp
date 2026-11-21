@@ -362,26 +362,40 @@ impl Simplifier<'_> {
     }
 
     /// Runs `edit`, which makes `inst` stop using its operands (or some of them), and then
-    /// touches what that affects: an operand left with no use may be dead, and one left with a
-    /// single use enables the rules of that user that ask for it.
+    /// revisits what that affects ([`lost_use`](Self::lost_use)).
     pub(crate) fn releasing_operands(&mut self, inst: Inst, edit: impl FnOnce(&mut Self)) {
         let mut operands = core::mem::take(&mut self.s.released);
         operands.clear();
         self.func.for_each_use(inst, |value| operands.push(value));
         edit(self);
         for &operand in &operands {
-            let count = self.s.uses.count(operand);
-            if count > 1 {
-                continue;
-            }
-            self.touch(operand);
-            if count == 1 {
-                self.touch_users(operand);
-            } else if self.func.op(operand) == Op::Param {
-                self.s.params_dirty = true;
-            }
+            self.lost_use(operand);
         }
         self.s.released = operands;
+    }
+
+    /// `value` has just lost a use. Whatever depends on its use count is revisited: the value
+    /// itself when it is dead; the remaining user when it is the only one left and `value` is
+    /// an operation some rule wants single-use (the complements of De Morgan, the wide operation
+    /// under a truncation); the parameter phase for 1-bit values, whose conditions over
+    /// parameters depend on use counts. A constant with thousands of former users is not worth
+    /// a walk over its user list every time it is down to one.
+    fn lost_use(&mut self, value: Inst) {
+        let count = self.s.uses.count(value);
+        let data = self.func.inst(value);
+        let op = data.op;
+        if data.ty == Ty::I1 && (op == Op::Param || count <= 1) {
+            self.s.params_dirty = true;
+        }
+        if count == 0 {
+            self.touch(value);
+            self.s.params_dirty |= op == Op::Param;
+        } else if count == 1
+            && matches!(op, Op::Not | Op::Add | Op::Sub | Op::Mul | Op::And | Op::Or | Op::Xor | Op::Shl)
+        {
+            self.touch(value);
+            self.touch_users(value);
+        }
     }
 
     /// A block that holds nothing but a jump without arguments can be skipped.
@@ -720,10 +734,7 @@ impl Simplifier<'_> {
                 }
             }
             for &arg in &released {
-                self.touch(arg);
-                if self.s.uses.count(arg) == 1 {
-                    self.touch_users(arg);
-                }
+                self.lost_use(arg);
             }
             core::mem::swap(&mut dead, &mut next);
         }
