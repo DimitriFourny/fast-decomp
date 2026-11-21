@@ -65,7 +65,9 @@ with a frame address (section 7). An escape has a location (the offset, or the c
 `Indexed` address) and a *floor*: the lowest entry offset the escaping value can take: its offset for a
 `Frame` or a non-negatively indexed address, unbounded otherwise (a signed index, arithmetic yielding
 `Below`/`Derived`, an unknown effect that sees a stack value or writes the stack pointer, a call that
-writes the stack pointer). A `Below` escape does not point into the fixed frame (P8(d)).
+writes the stack pointer). A `Below` escape does not point into the fixed frame (P8(d)), and a
+comparison accesses nothing: neither counts as located inside a slot for saved-register and canary
+slots.
 
 **Slots.** Accesses are grouped into *slots*: maximal sets of accesses whose entry-offset ranges overlap
 transitively. A slot has a range (the hull), its accesses and a decision (section 3).
@@ -361,7 +363,7 @@ states). One thread, CPU time; the machine was shared.
 | `small/m-gcc-O0` | 36 | 35 (97.2 %) | 75.7 / 24.3 / 0.0 % | 89.5 % | 3 | 2,048 → 1,382 (−32.5 %) | too small to time | 0 / 0 / 144 |
 | `small/m-clang-O2` | 29 | 28 (96.6 %) | 78.0 / 22.0 / 0.0 % | – | 3 | 1,860 → 1,365 (−26.6 %) | too small to time | 0 / 0 / 116 |
 | `small/m-pe-O2.exe` | 561 | 548 (97.7 %) | 48.0 / 40.1 / 11.9 % | – | 131 | 102,479 → 86,107 (−16.0 %) | 1.71 (37 %) | 0 / 0 / 2,244 |
-| `bin/sqlite-gcc-O2` | 1,646 | 1,595 (96.9 %) | 39.8 / 59.4 / 0.8 % | 57.5 % | 415 | 497,113 → 459,945 (−7.5 %) | 1.35 (57 %) | 0 / 0 / 6,436 |
+| `bin/sqlite-gcc-O2` | 1,646 | 1,596 (97.0 %) | 39.8 / 59.4 / 0.8 % | 57.5 % | 415 | 497,113 → 459,945 (−7.5 %) | 1.35 (57 %) | 0 / 0 / 6,436 |
 | `bin/sqlite-gcc-O0` | 2,678 | 2,676 (99.9 %) | 55.6 / 44.2 / 0.2 % | 67.5 % | 516 | 441,352 → 361,371 (−18.1 %) | 1.77 (56 %) | 0 / 0 / 10,584 |
 | `bin/sqlite-clang-O2` | 1,640 | 1,576 (96.1 %) | 46.7 / 52.4 / 0.9 % | 49.2 % | 401 | 589,721 → 546,376 (−7.4 %) | 1.36 (48 %) | 0 / 0 / 6,468 |
 | `bin/sqlite-pe-O2.exe` | 2,188 | 2,111 (96.5 %) | 50.7 / 46.7 / 2.6 % | 53.7 % | 528 | 641,471 → 561,448 (−12.5 %) | 1.45 (59 %) | 0 / 0 / 8,604 |
@@ -381,7 +383,7 @@ first reason:
 | Binary | noreturn (no exit) | unresolved indirect jump | exit stack pointer unknown (dynamic) | exit at another offset | callee-saved not proven |
 | --- | --- | --- | --- | --- | --- |
 | `m-*` (each) | 1 (`_start`) | 0 | 0 (`m-pe`: 10) | 0 | 0 |
-| `sqlite-gcc-O2` | 10 | 40 | 0 | 0 | 1 |
+| `sqlite-gcc-O2` | 10 | 40 | 0 | 0 | 0 |
 | `sqlite-gcc-O0` | 2 | 0 | 0 | 0 | 0 |
 | `sqlite-clang-O2` | 9 | 52 | 0 | 0 | 3 |
 | `sqlite-pe-O2.exe` | 13 | 52 | 10 | 0 | 2 |
@@ -393,8 +395,8 @@ first reason:
 `sqlite3GlobalConfig.mutex`), which discovery leaves unresolved; no register can be claimed preserved.
 *Exit stack pointer unknown*: Win64 functions with a stack probe (`call ___chkstk_ms; sub rsp, rax`, 10
 in each mingw binary) until the pipeline's resolver says the probe preserves `rax`, and `alloca`. *Not
-proven*: a save slot also accessed otherwise (`lock or [rsp], 0` on the saved `rbp` in mingw code;
-sort functions whose `aSlot[]` index reaches the save area's offset through `rsp`).
+proven*: a save slot also accessed otherwise (`lock or [rsp], 0` on the saved `rbp` in mingw code);
+the 3 clang functions (`balance`, `vdbeSorterSort`, `rowSetEntrySort`) were not investigated further.
 
 Canaries: `sqlite-gcc-O2-distro` (`-fstack-protector-strong`) has 528 functions calling
 `__stack_chk_fail`; 526 protectors were recognised and removed, the 2 others take the canary slot's

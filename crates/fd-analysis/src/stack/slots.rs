@@ -29,8 +29,9 @@ pub(crate) struct Escape {
     pub(crate) at: Option<(i64, i64)>,
     /// Lowest entry offset the escaping value can take; `None`: unbounded.
     pub(crate) floor: Option<i64>,
-    /// The escaping value may point at the escape's offset. Not for a stack pointer moved down by a
-    /// run-time amount (P8(d)): that one points below the fixed frame.
+    /// The escaping value may be used to access the escape's offset. Not when it is only compared,
+    /// nor for a stack pointer moved down by a run-time amount (P8(d)), which points below the fixed
+    /// frame.
     pub(crate) designates: bool,
 }
 
@@ -173,7 +174,10 @@ impl Scan {
                     };
                     let (lo, hi) = range(base, off);
                     let floor = floor.unwrap_or(if own { Some(lo) } else { None });
-                    let designates = !matches!(val(inst), Val::Below { .. });
+                    // A comparison accesses nothing (a loop's end pointer one past an array may
+                    // be the address of the slot above it); a stack pointer moved down by a
+                    // run-time amount points below the fixed frame (P8(d)).
+                    let designates = !matches!(val(inst), Val::Below { .. }) && data.op != Op::ICmp;
                     me.escapes.push(Escape { inst, at: Some((lo, hi)), floor, designates });
                 };
                 match data.op {

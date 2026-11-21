@@ -678,3 +678,28 @@ fn indexed_through_the_frame_pointer() {
     assert!(run.frame.preserved.contains(RBP));
     assert_eq!(run.frame.unclassified_accesses, 1);
 }
+
+/// A loop bound one past a local array that is the address of the saved `rbp` (gcc's
+/// `lea rbp, [rsp+0x200]` in `vdbeSorterSort`): only compared, so the save stays promoted.
+#[test]
+fn end_pointer_compared_with_a_save_slot_address() {
+    let run = analyze_sysv(
+        "
+        b0:
+          v0:64 = entryreg rsp
+          v1:64 = entryreg rbp
+          v2:64 = entryreg rdi
+          v3:64 = const 0xfffffffffffffff8
+          v4:64 = add v0, v3
+          store v4, v1
+          v5:1 = eq v2, v4
+          v6:64 = zext v5
+          v7:64 = load v4
+          v8:64 = const 8
+          v9:64 = add v0, v8
+          return [rax=v6, rbp=v7, rsp=v9]
+        ",
+    );
+    assert_eq!(run.slot(-8).kind, SlotKind::Saved(RBP));
+    assert!(run.frame.escaped);
+}
