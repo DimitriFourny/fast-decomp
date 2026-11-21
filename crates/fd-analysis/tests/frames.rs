@@ -703,3 +703,31 @@ fn end_pointer_compared_with_a_save_slot_address() {
     assert_eq!(run.slot(-8).kind, SlotKind::Saved(RBP));
     assert!(run.frame.escaped);
 }
+
+/// An inlined `memcpy` steps a pointer into a local array back by a run-time amount: an unbounded
+/// escape, but the stack pointer itself is never lost, so the save's store goes.
+#[test]
+fn array_pointer_stepped_back() {
+    let run = analyze_sysv(
+        "
+        b0:
+          v0:64 = entryreg rsp
+          v1:64 = entryreg rbx
+          v2:64 = entryreg rdi
+          v3:64 = const 0xfffffffffffffff8
+          v4:64 = add v0, v3
+          store v4, v1
+          v5:64 = const 0xffffffffffffffb8
+          v6:64 = add v0, v5
+          v7:64 = sub v6, v2
+          v8:64 = load v7
+          v9:64 = load v4
+          v10:64 = const 8
+          v11:64 = add v0, v10
+          return [rax=v8, rbx=v9, rsp=v11]
+        ",
+    );
+    assert_eq!(run.slot(-8).kind, SlotKind::Saved(RBX));
+    assert_eq!((run.stats.stack.stores_kept, run.stats.stack.stores_removed), (0, 1));
+    assert_eq!(run.frame.escape_floor, None);
+}

@@ -72,7 +72,7 @@ pub(crate) struct Inputs<'a> {
     pub(crate) abi: &'a AbiDesc,
     pub(crate) scan: &'a Scan,
     pub(crate) live: &'a Liveness,
-    /// Stores of saved-register slots stay (an unbounded escape exists).
+    /// Stores of saved-register slots stay (the stack pointer is lost somewhere).
     pub(crate) keep_saved_stores: bool,
 }
 

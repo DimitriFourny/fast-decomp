@@ -186,9 +186,12 @@ reaches, with no store of the slot in between:
 Nothing else can read the bytes: other slots' loads are disjoint; unclassified and foreign loads and
 unknown effects are excluded by the same arguments as for writes; after a `Return` the frame below
 `entry_sp` is dead and the incoming area is the caller's outgoing area, which the caller does not read
-again (P8(a) for our caller). When the function has an unbounded escape (dynamic allocation, an unknown
-effect on the stack) the stores of saved-register slots are kept: their reloads might also happen through
-an unclassified address, which then reads the kept store.
+again (P8(a) for our caller). When the stack pointer itself is lost somewhere (a site whose stack pointer is
+not a frame offset: dynamic allocation; an unknown effect on the stack; a call that writes the stack
+pointer) the stores of saved-register slots are kept: their reloads might then happen through an
+unclassified address, which reads the kept store. (`Below` also arises from pointer arithmetic on a local
+array, an inlined `memcpy` stepping back; that is an unbounded escape, but the stack pointer is not
+lost.)
 
 ### Liveness (`live.rs`)
 

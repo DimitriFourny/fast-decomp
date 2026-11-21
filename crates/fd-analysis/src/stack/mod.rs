@@ -118,13 +118,19 @@ pub fn analyze_stack(
     stats.cut_off = s.live.cut_off;
     let entry_loop = !s.cfg.preds(func.entry()).is_empty();
     decide(func, abi, ctx.escape_rule, entry_loop, &mut s.scan, &s.live);
-    let unbounded = s.scan.escapes.iter().any(|e| e.floor.is_none());
+    // Restores through an unclassified address are possible only when the stack pointer itself is
+    // lost somewhere: a site whose stack pointer is not a frame offset, an unknown effect on the
+    // stack, a call writing the stack pointer. Then the saved-register stores stay.
+    let sp_lost = s.scan.escapes.iter().any(|e| e.at.is_none())
+        || s.scan.sites.iter().any(|site| {
+            site.kind != slots::SiteKind::IndirectJump && !matches!(site.sp, slots::SpAt::Known { .. })
+        });
     let promoting =
         s.scan.slots.iter().any(|slot| matches!(slot.decision, Decision::Promote | Decision::Saved(_)));
     if promoting {
         s.live.run_with_sites(func, &s.cfg, &s.scan, shadow, i64::from(abi.return_address_bytes));
         s.dom.compute(func, &s.cfg);
-        let inputs = promote::Inputs { abi, scan: &s.scan, live: &s.live, keep_saved_stores: unbounded };
+        let inputs = promote::Inputs { abi, scan: &s.scan, live: &s.live, keep_saved_stores: sp_lost };
         let outcome = s.promoter.run(func, &s.cfg, &s.dom, &inputs, &mut out.inputs);
         stats.loads_replaced = outcome.loads_replaced;
         stats.stores_removed = outcome.stores_removed;
