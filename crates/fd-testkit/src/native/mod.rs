@@ -12,7 +12,9 @@ use std::fmt;
 use crate::mem::{MapError, MemChange, Memory};
 use crate::state::CpuState;
 
+// The one place in the crate that needs `unsafe`: ptrace, fork and raw memory mappings.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[allow(unsafe_code)]
 mod linux;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use linux as imp;
