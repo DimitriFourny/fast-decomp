@@ -944,17 +944,24 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
         count
     }
 
-    /// A block that runs into the entry of another function with the stack not at its entry
-    /// depth cannot be a path: a function entry is entered with nothing but the return address
-    /// on the stack. When nothing but padding follows the block's last call, that call does not
-    /// return (gcc's SEH code marks such calls with a `nop`; a callee whose noreturn the unwind
-    /// tables keep from being proven); the block ends with it.
+    /// A block that runs into the entry of another function at a depth other than the one that
+    /// entry is entered with (0 for a function entry, what the unwind record of a fragment
+    /// says) cannot be a path: when nothing but padding follows the block's last call, that
+    /// call does not return, and the block ends with it. A fall-in into a fragment at the depth
+    /// it expects, with a frame on the stack, is cut only when at least one padding
+    /// instruction follows the call: gcc's SEH code ends a function or section part that ends
+    /// in a call with a `nop`, and a fragment of a function is never entered by running on from
+    /// a call. Where either depth is unknown nothing is concluded.
     fn cut_impossible_fall_ins(&mut self) {
         let ctx = self.ctx;
         for index in 0..self.blocks.len() {
             let block = self.blocks[index];
             let depth = self.depths.at_end[index];
-            if block.kind() != Kind::FallInto || depth == 0 || depth == crate::depth::UNKNOWN {
+            if block.kind() != Kind::FallInto || depth == crate::depth::UNKNOWN || depth == 0 {
+                continue;
+            }
+            let expected = ctx.entry_depth.get(&block.payload).copied().unwrap_or(0);
+            if expected == crate::depth::UNKNOWN {
                 continue;
             }
             let first_call = index.checked_sub(1).map_or(0, |prev| self.blocks[prev].calls_end) as usize;
@@ -965,8 +972,8 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
             };
             let Some(bytes) = ctx.space.bytes_from(call.va) else { continue };
             let call_end = call.va + I::cursor(bytes, ctx.space.va(call.va)).step().len;
-            if !only_padding::<I>(bytes.get((call_end - call.va) as usize..(block.end() - call.va) as usize))
-            {
+            let after = bytes.get((call_end - call.va) as usize..(block.end() - call.va) as usize);
+            if !only_padding::<I>(after) || (expected == depth && after.is_none_or(<[u8]>::is_empty)) {
                 continue;
             }
             self.blocks[index] = Block::new(block.start, call_end, Kind::NoReturnCall, NONE, block.calls_end);

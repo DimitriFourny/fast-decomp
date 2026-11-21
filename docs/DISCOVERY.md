@@ -60,17 +60,24 @@ image without them takes anyway), `unproven_tables`, `pointer_scan`, `gap_scan`.
   `bytes_unreached` (inside the range an unwind record or sized symbol gives a known function, but on none
   of its static paths: landing pads, code after noreturn calls, cases of an unresolved table),
   `bytes_unreachable` (after a noreturn call, outside such ranges), `bytes_linker_stubs` (the lazy-binding
-  half of an ELF PLT), `bytes_unexplained`.
+  half of an ELF PLT), `bytes_unexplained`; from the stack depth (*Stack depth* below): `tail_exits`,
+  `indirect_tail_calls`, `exits_on_frame` and `exits_depth_unknown` (exits at a known non-zero and at an
+  unknown depth), `calls_cut` (calls taken not to return, not counting callees proven noreturn).
 
 What the graph says, beyond docs/CORE.md:
 
 - `TailCall { target: Some(t) }`, `CondTailCall`, `FallOut`, `CondFallOut` name an address that is
   normally a function entry. When the function has `has_dangling_exit`, some such address is not: it
-  lies in the middle of an instruction, in undecodable bytes, or (for a stage 2/3 function) inside a
-  function found earlier, which later functions never split. No call-graph edge exists for it.
-- `TailCall { target: None }` is only used for a jump through an import slot. Every other indirect jump
-  that is not a proven table is `IndirectJump`; most are tail calls through function pointers, which
-  discovery does not try to prove (it would need the stack depth).
+  lies in the middle of an instruction, in undecodable bytes, (for a stage 2/3 function) inside a
+  function found earlier, which later functions never split, or at a part merged into another function
+  (only while the driver has not made that part a function again). No call-graph edge exists for it.
+- `TailCall { target: None }` is a jump through an import slot (`import_at` names the import) or an
+  indirect jump classified as a tail call through a code pointer: taken with the stack at its entry depth
+  and through a target that has the shape of a pointer only (*Stack depth*). Every other indirect jump
+  that is not a proven table is `IndirectJump`.
+- A `NoReturnCall` block ends in a call of a function proven noreturn, of a noreturn import, or in a
+  call that discovery *takes* not to return because what follows it runs into another function with a
+  frame on the stack; the last case is a `heuristic` diagnostic unless the callee is proven noreturn too.
 - A jump table with `bound_proven == false` is a heuristic (see *Jump tables*).
 - `Trap` covers `ud2`-like traps and `int3`/`hlt`; only the former make a function `noreturn`.
 
@@ -118,9 +125,10 @@ explorer decodes (iced-x86), compares the end address with a precomputed boundar
 dispatches on the flow kind; nothing is allocated.
 
 - **Boundaries of a run**: an instruction of this function already decoded there (→ `Fallthrough`),
-  the entry of another function (→ `FallOut`), a data range (→ `Unknown`, diagnostic), the end of the
-  executable range (→ `Unknown`), and for stage 2/3 functions a byte owned by an earlier function
-  (→ `FallOut`, dangling). An instruction that would *overlap* a boundary is not part of the function:
+  the entry of another function (→ `FallOut`), the start of a *part* merged into another function
+  (→ `FallOut`, dangling; see *Function boundaries* 2), a data range (→ `Unknown`, diagnostic), the end
+  of the executable range (→ `Unknown`), and for stage 2/3 functions a byte owned by an earlier function
+  (→ `FallOut`, dangling). A part merged into this function is no boundary: decoding continues into it. An instruction that would *overlap* a boundary is not part of the function:
   the block ends before it as `Unknown` with a diagnostic. Instructions never overlap inside a function.
 - **Direct jump** to the entry of another function → `TailCall` / `CondTailCall`; to anything else in
   executable memory → an edge inside the function; outside executable memory → `Unknown`.
@@ -141,6 +149,78 @@ dispatches on the flow kind; nothing is allocated.
   `syscall` and other `int n` continue.
 - **Cut-offs** (with a `size-cutoff` diagnostic): 16 M instructions per function; a run longer than 8 MiB
   is split into `Fallthrough` blocks.
+- Every instruction that moves the stack pointer or sets the frame register is recorded with its effect
+  (*Stack depth*); when the blocks are final, the depth analysis runs and three rules use it.
+
+### Stack depth
+
+`depth.rs` (ISA-neutral) and `x86.rs::stack_op`. The *depth* at an instruction is how many bytes the
+stack has grown since the function was entered, the return address not counted; it is known or unknown.
+A call or tail call enters a function with depth 0 (only the return address on the stack), and leaves
+for another function's entry with depth 0 again (everything pushed popped, the frame released). So an
+exit taken at a known non-zero depth cannot enter a function entry, and code that releases stack it did
+not allocate (`add rsp, N`, `pop`, `leave` at depth 0) was not entered by a call.
+
+**Facts.** While a run is decoded, each instruction's effect on `rsp` and `rbp` is recorded
+(`StackOp`, `(address, op)` per instruction, about one in thirteen instructions): `push`/`pop`/`pushf`/
+`popf` (their operand size), `sub`/`add rsp, imm`, `lea rsp, [rsp+d]`, `lea rsp, [rbp+d]`/`mov rsp, rbp`
+(the stack pointer from the frame register), `mov rbp, rsp`/`lea rbp, [rsp+d]` (the frame register from
+the stack pointer), `leave`, `enter n, 0`, `pop rbp`. Any other write of `rsp` (`and rsp, -16`,
+`sub rsp, rax` after a stack probe, `pop rsp`, 32-bit forms, `xchg`) makes the depth unknown; any other
+write of `rbp` the frame register unknown. A call does not change the depth (premise P4). Nothing is
+decoded again: the analysis reads the recorded effects.
+
+**Analysis.** A forward analysis over the function's final blocks with the state *(depth of rsp, depth of
+the address in rbp)*, each known or unknown, the meet keeping a value only where both agree. The state
+of a block's start changes at most twice, so the analysis is linear in blocks plus effects. It yields the
+depth at the end of every block and whether some instruction leaves a known negative depth
+(*underflow*). It is not run when the entry is `Strong` and no block leaves the function other than by a
+return: nothing would use it.
+
+**Depth at the entry** follows the evidence for the entry: 0 for named and called entries and for an
+unwind record that describes an entry (an ordinary `.pdata` record, an FDE whose frame at its start is the
+CIE's); for a PE record with `FRAME_AT_START` (a part split off a function, its unwind codes describing the
+parent's frame), the size of the frame its unwind codes describe (`UWOP_PUSH_NONVOL`, `ALLOC_SMALL`,
+`ALLOC_LARGE`, the save codes; gcc writes `SAVE_NONVOL rbx; ALLOC_SMALL 0x28` for a part of a function
+with `push rbx; sub rsp, 0x20`); **unknown** for a frame register or a machine frame in those codes,
+for chained records, for ELF `.cold` symbols and `FRAME_AT_START` FDEs (the CFA offset is not read), for
+shared tails (shared code may run on several frames), and for stage 2 and 3 candidates (a stored address
+is not always entered by a call: the targets of a label array run on their jumper's frame). A direct call
+of an entry makes its depth 0.
+
+Where a depth is unknown, nothing below applies and discovery does what it does without depths.
+
+**Rule D1, indirect tail calls.** An unresolved indirect jump is `TailCall { target: None }` when (a) the
+depth at the jump is known and 0, and (b) the jump prover saw a target that has the shape of a code
+pointer and of nothing a switch is made of: the value a register other than `rsp` had at the start of
+the chain; eight bytes loaded from a constant address (a writable global, an import slot); eight bytes
+loaded from a register plus a displacement (a field of an object, a stack slot) where the displacement
+does not hold a code address inside a code or data section (it would be a table of code pointers indexed
+by a pre-scaled register; the ELF header of a PIE, whose bytes at small offsets hold the entry address,
+is no such section); or entry `i` of an array of eight-byte entries whose first eight entries are null or
+entries of functions (not fragments), at least one of them. How a switch whose table is not recognised
+is excluded: a switch target is computed from a table entry (`base + extend(entry)`, an absolute entry
+of a table whose entries are code inside the function), never one of these shapes; a target that is a
+sum, an extension, an indexed load of fewer than eight bytes or anything the prover does not model is
+not classified. A jump at a non-zero depth stays `IndirectJump` whatever its shape (switches of
+functions with a frame, and code that jumps with stack arguments in place).
+
+**Rule D2, fall-ins that cannot happen.** A block that runs into the entry of another function (or into
+a part of another function) at a known non-zero depth is no path. When nothing but padding (no-ops, zero
+bytes; an `int3` would have ended the block as a trap) follows its last call, that call does not return: the block ends after
+the call as `NoReturnCall`, with a `heuristic` diagnostic "call taken not to return" (dropped when the
+callee is proven noreturn later). This is gcc's SEH pattern (`call __throw_*; nop`, the `nop` keeps the
+return address inside the unwind range) and LLVM's (`call panic` directly followed by the next function)
+for callees whose noreturn discovery cannot prove (functions under exception handlers, callees through
+pointers, imports without a catalogue entry). The decision is per call site: it says nothing about the
+callee. The cut calls feed the noreturn inference like any other noreturn call. Not covered: a fall-in at
+a non-zero depth with code after the last call (left as `FallOut`).
+
+**Rule D3, code on its jumper's frame** (used by *Function boundaries* 2): a jump or fall-in into an entry
+at a known non-zero depth, or an entry whose code underflows, says that the entry is no function entry.
+
+*Cost:* recording is a match on the decoded instruction; the analysis visits each block a bounded number
+of times without decoding. godot: 1.6 M effects recorded, 0.19 s of 3.7 s single-thread CPU.
 
 ### Function boundaries
 
@@ -153,11 +233,21 @@ Applied in this order whenever functions changed, each pass re-exploring only th
 2. **Fragments.** A `Weak` entry that is never called, whose address is not taken (it is the target of
    no pointer in data and of no `lea`/immediate in explored code), and that exactly one *other* function
    jumps to (jump, conditional jump, fall-in, or a jump table blocked by it) is removed as an entry; the
-   jumping function is explored again and absorbs it. A `Hinted` entry is merged only through a jump
-   table: if a table of function F is sound except that some targets are entries, and each of those
-   fragments is referenced by F alone, they are part of F (the default case gcc moved to a frameless
-   `.cold` part). All fragments blocking one table merge together or not at all. A direct call makes any
+   jumping function is explored again and absorbs it. A `Hinted` entry is merged through a jump table:
+   if a table of function F is sound except that some targets are entries, and each of those fragments is
+   referenced by F alone, they are part of F (the default case gcc moved to a frameless `.cold` part).
+   All fragments blocking one table merge together or not at all. A `Hinted` entry is also merged when
+   the stack depth says it is no function entry (rule D3: its one jumper enters it with a frame on the
+   stack, or its code underflows), under the same conditions as a `Weak` one. A direct call makes any
    entry `Strong`, permanently.
+
+   A merged fragment stays a **part**: its start is a boundary for every function but its owner (the
+   function it was merged into, followed through parts merged into parts). Another function that runs
+   straight into a part gets a dangling `FallOut` there, which rule D2 usually cuts (the part is the cold
+   code of another function that follows a call that does not return); a jump or fall-in from another
+   function that remains makes the part a function again (`SharedTail`, `Hinted`) before any merge of
+   that round, and the owner is explored again. Without parts, the owner's code would run on into the
+   next fragment and share it, and the shared-code rule would split it out again.
 3. **Shared code.** All blocks are marked in a bitmap; a byte marked twice is shared by two functions.
    For each sharer the *heads* are the addresses where its own code enters shared bytes: the target of a
    jump from an instruction that is not shared, or the first shared byte it runs into. Heads become
@@ -189,7 +279,8 @@ Inference: a function is noreturn when no path from its entry reaches a `Return`
 where a call of a known noreturn function (or **of the function itself**) ends its path. Proven
 functions are added and the functions that call or jump to them are evaluated again, to a fixpoint. The
 self-call rule is sound: the first activation to return would need a path that does not pass an inner
-activation's return. Mutually recursive noreturn functions are not proven.
+activation's return. Mutually recursive noreturn functions are not proven. A call cut by rule D2 ends its
+path like the call of a proven function.
 
 A function with code in a range whose unwind record names a handler (PE `HANDLER`, ELF `LSDA`) is never
 *inferred* noreturn: the unwinder can enter it at a landing pad that no static edge reaches. If the

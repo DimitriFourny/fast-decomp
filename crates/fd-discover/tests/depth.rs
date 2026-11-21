@@ -359,3 +359,79 @@ fn a_fragment_ending_in_a_call_does_not_run_into_the_next_fragment() {
     let next = program.function_at(Va(at[4])).expect("the next function stays");
     assert!(program.callers(next).is_empty());
 }
+
+#[test]
+fn a_fall_in_at_the_depth_the_next_entry_expects_is_cut_only_after_the_seh_marker() {
+    let (text, at) = asm_at(PE_TEXT, |a| -> R {
+        let mut l: Vec<CodeLabel> = (0..12).map(|_| a.create_label()).collect();
+        // 0, 1, 2 jump to their fragments 3, 5, 7
+        for (i, fragment) in [(0, 3), (1, 5), (2, 7)] {
+            a.set_label(&mut l[i])?;
+            prologue(a)?;
+            a.test(ecx, ecx)?;
+            a.jne(l[fragment])?;
+            epilogue(a)?;
+            a.ret()?;
+        }
+        // 3 runs into 4 right after a call: 4 expects the same frame, nothing is concluded
+        a.set_label(&mut l[3])?;
+        a.call(l[10])?;
+        a.set_label(&mut l[4])?;
+        a.xor(eax, eax)?;
+        epilogue(a)?;
+        a.ret()?;
+        // 5 runs into 6 after a call, whose record has a frame register: depth unknown
+        a.set_label(&mut l[5])?;
+        a.call(l[10])?;
+        a.nop()?;
+        a.set_label(&mut l[6])?;
+        a.xor(eax, eax)?;
+        epilogue(a)?;
+        a.ret()?;
+        // 7 runs into the function 8 right after a call: 8 expects an empty frame
+        a.set_label(&mut l[7])?;
+        a.call(l[10])?;
+        a.set_label(&mut l[8])?;
+        a.xor(eax, eax)?;
+        a.ret()?;
+        a.set_label(&mut l[9])?;
+        a.int3()?;
+        // 10: may return as far as discovery can tell
+        a.set_label(&mut l[10])?;
+        a.jmp(qword_ptr(rcx))?;
+        a.set_label(&mut l[11])?;
+        a.int3()?;
+        Ok(l)
+    });
+    let framed = |start: u64, end: u64| Unwind { start, end, prolog: 5, codes: &PROLOGUE };
+    let cold = |start: u64, end: u64| Unwind { start, end, prolog: 0, codes: &COLD };
+    let with_fp: [u16; 4] = [code(0, SET_FPREG, 0), COLD[0], COLD[1], COLD[2]];
+    let records = [
+        framed(at[0], at[1]),
+        framed(at[1], at[2]),
+        framed(at[2], at[3]),
+        cold(at[3], at[4]),
+        cold(at[4], at[5]),
+        cold(at[5], at[6]),
+        Unwind { start: at[6], end: at[7], prolog: 0, codes: &with_fp },
+        cold(at[7], at[8]),
+        Unwind { start: at[8], end: at[9], prolog: 0, codes: &[] },
+        Unwind { start: at[10], end: at[11], prolog: 0, codes: &[] },
+    ];
+    let image = mini_pe(&text, &records, at[0]);
+    let program = run(&image);
+    check_graphs(&image, &program);
+    let end_of = |parent: usize, fragment: usize| {
+        let graph = graph_at(&program, at[parent]);
+        let block = graph.block_at(Va(at[fragment])).expect("the fragment is part of its parent");
+        graph.block(block).end_kind
+    };
+    // 3 and 5 run on into 4 and 6, which nothing else reaches: the calls are taken to return,
+    // and 4 and 6 become parts of 0 and 1 as well. 7's call does not return.
+    assert_eq!(end_of(0, 3), BlockEnd::Fallthrough);
+    assert_eq!(end_of(0, 4), BlockEnd::Return);
+    assert_eq!(end_of(1, 5), BlockEnd::Fallthrough);
+    assert_eq!(end_of(1, 6), BlockEnd::Return);
+    assert_eq!(end_of(2, 7), BlockEnd::NoReturnCall);
+    assert!(program.callers(program.function_at(Va(at[8])).unwrap()).is_empty());
+}

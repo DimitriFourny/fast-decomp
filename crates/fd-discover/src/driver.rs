@@ -653,11 +653,15 @@ impl<'a, I: Isa> Driver<'a, I> {
         });
         for &(id, jumper) in &demote {
             self.release(id);
+            let owner = self.funcs[jumper as usize].entry;
             let fragment = &mut self.funcs[id as usize];
             fragment.alive = false;
-            self.ctx.entries.clear(fragment.entry);
-            self.ctx.parts.set(fragment.entry);
-            self.ctx.part_owner.insert(fragment.entry, self.funcs[jumper as usize].entry);
+            let entry = fragment.entry;
+            self.ctx.entries.clear(entry);
+            self.ctx.parts.set(entry);
+            self.ctx.part_owner.insert(entry, owner);
+            // It runs on its owner's frame: at a depth its unwind record may give, else unknown.
+            self.ctx.entry_depth.entry(entry).or_insert(depth::UNKNOWN);
             self.dirty.push(jumper);
             self.work.merged_fragments += 1;
         }
