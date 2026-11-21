@@ -1,0 +1,19 @@
+!fd-libdata 1
+!provenance open-decomp ENVIRONMENT_WRITERS: C names of library functions that change the FP control state (fenv.h, MSVC CRT, BSD fpset*)
+!origin open-decomp 6fe89614d755 src/service/analysis/calls.ts
+!names fp-env-writers
+fesetround
+fesetenv
+feupdateenv
+feholdexcept
+fesetexceptflag
+feenableexcept
+fedisableexcept
+_controlfp
+_control87
+_controlfp_s
+__control87_2
+_set_controlfp
+_fpreset
+fpsetround
+fpsetmask

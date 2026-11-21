@@ -1,0 +1,352 @@
+!fd-libdata 1
+!provenance mingw-w64 unknown include
+!origin open-decomp 6fe89614d755 src/metadata/library-contracts/generated/data/windows-advapi.ts
+!headers winreg.h securitybaseapi.h winbase.h winsvc.h processthreadsapi.h wincrypt.h timezoneapi.h namedpipeapi.h
+#HANDLE=*v
+#HKEY=*@struct HKEY__;
+!family advapi32 win64 dll
+AbortSystemShutdownA|i|lpMachineName:*c||0
+AbortSystemShutdownW|i|lpMachineName:*w||0
+AccessCheck|i|pSecurityDescriptor:*v,ClientToken:#HANDLE;,DesiredAccess:m,GenericMapping:*@GENERIC_MAPPING;,PrivilegeSet:*@struct _PRIVILEGE_SET;,PrivilegeSetLength:*m,GrantedAccess:*m,AccessStatus:*i||1
+AccessCheckAndAuditAlarmA|i|SubsystemName:^c,HandleId:*v,ObjectTypeName:*c,ObjectName:*c,SecurityDescriptor:*v,DesiredAccess:m,GenericMapping:*@GENERIC_MAPPING;,ObjectCreation:i,GrantedAccess:*m,AccessStatus:*i,pfGenerateOnClose:*i||2
+AccessCheckAndAuditAlarmW|i|SubsystemName:^w,HandleId:*v,ObjectTypeName:*w,ObjectName:*w,SecurityDescriptor:*v,DesiredAccess:m,GenericMapping:*@GENERIC_MAPPING;,ObjectCreation:i,GrantedAccess:*m,AccessStatus:*i,pfGenerateOnClose:*i||1
+AccessCheckByType|i|pSecurityDescriptor:*v,PrincipalSelfSid:*v,ClientToken:#HANDLE;,DesiredAccess:m,ObjectTypeList:*@struct _OBJECT_TYPE_LIST;,ObjectTypeListLength:m,GenericMapping:*@GENERIC_MAPPING;,PrivilegeSet:*@struct _PRIVILEGE_SET;,PrivilegeSetLength:*m,GrantedAccess:*m,AccessStatus:*i||1
+AccessCheckByTypeAndAuditAlarmA|i|SubsystemName:^c,HandleId:*v,ObjectTypeName:^c,ObjectName:^c,SecurityDescriptor:*v,PrincipalSelfSid:*v,DesiredAccess:m,AuditType:u,Flags:m,ObjectTypeList:*@struct _OBJECT_TYPE_LIST;,ObjectTypeListLength:m,GenericMapping:*@GENERIC_MAPPING;,ObjectCreation:i,GrantedAccess:*m,AccessStatus:*i,pfGenerateOnClose:*i||2
+AccessCheckByTypeAndAuditAlarmW|i|SubsystemName:^w,HandleId:*v,ObjectTypeName:^w,ObjectName:^w,SecurityDescriptor:*v,PrincipalSelfSid:*v,DesiredAccess:m,AuditType:u,Flags:m,ObjectTypeList:*@struct _OBJECT_TYPE_LIST;,ObjectTypeListLength:m,GenericMapping:*@GENERIC_MAPPING;,ObjectCreation:i,GrantedAccess:*m,AccessStatus:*i,pfGenerateOnClose:*i||1
+AccessCheckByTypeResultList|i|pSecurityDescriptor:*v,PrincipalSelfSid:*v,ClientToken:#HANDLE;,DesiredAccess:m,ObjectTypeList:*@struct _OBJECT_TYPE_LIST;,ObjectTypeListLength:m,GenericMapping:*@GENERIC_MAPPING;,PrivilegeSet:*@struct _PRIVILEGE_SET;,PrivilegeSetLength:*m,GrantedAccessList:*m,AccessStatusList:*m||1
+AccessCheckByTypeResultListAndAuditAlarmA|i|SubsystemName:^c,HandleId:*v,ObjectTypeName:^c,ObjectName:^c,SecurityDescriptor:*v,PrincipalSelfSid:*v,DesiredAccess:m,AuditType:u,Flags:m,ObjectTypeList:*@struct _OBJECT_TYPE_LIST;,ObjectTypeListLength:m,GenericMapping:*@GENERIC_MAPPING;,ObjectCreation:i,GrantedAccess:*m,AccessStatusList:*m,pfGenerateOnClose:*i||2
+AccessCheckByTypeResultListAndAuditAlarmByHandleA|i|SubsystemName:^c,HandleId:*v,ClientToken:#HANDLE;,ObjectTypeName:^c,ObjectName:^c,SecurityDescriptor:*v,PrincipalSelfSid:*v,DesiredAccess:m,AuditType:u,Flags:m,ObjectTypeList:*@struct _OBJECT_TYPE_LIST;,ObjectTypeListLength:m,GenericMapping:*@GENERIC_MAPPING;,ObjectCreation:i,GrantedAccess:*m,AccessStatusList:*m,pfGenerateOnClose:*i||2
+AccessCheckByTypeResultListAndAuditAlarmByHandleW|i|SubsystemName:^w,HandleId:*v,ClientToken:#HANDLE;,ObjectTypeName:^w,ObjectName:^w,SecurityDescriptor:*v,PrincipalSelfSid:*v,DesiredAccess:m,AuditType:u,Flags:m,ObjectTypeList:*@struct _OBJECT_TYPE_LIST;,ObjectTypeListLength:m,GenericMapping:*@GENERIC_MAPPING;,ObjectCreation:i,GrantedAccessList:*m,AccessStatusList:*m,pfGenerateOnClose:*i||1
+AccessCheckByTypeResultListAndAuditAlarmW|i|SubsystemName:^w,HandleId:*v,ObjectTypeName:^w,ObjectName:^w,SecurityDescriptor:*v,PrincipalSelfSid:*v,DesiredAccess:m,AuditType:u,Flags:m,ObjectTypeList:*@struct _OBJECT_TYPE_LIST;,ObjectTypeListLength:m,GenericMapping:*@GENERIC_MAPPING;,ObjectCreation:i,GrantedAccessList:*m,AccessStatusList:*m,pfGenerateOnClose:*i||1
+AddAccessAllowedAce|i|pAcl:*@ACL;,dwAceRevision:m,AccessMask:m,pSid:*v||1
+AddAccessAllowedAceEx|i|pAcl:*@ACL;,dwAceRevision:m,AceFlags:m,AccessMask:m,pSid:*v||1
+AddAccessAllowedObjectAce|i|pAcl:*@ACL;,dwAceRevision:m,AceFlags:m,AccessMask:m,ObjectTypeGuid:*@GUID;,InheritedObjectTypeGuid:*@GUID;,pSid:*v||1
+AddAccessDeniedAce|i|pAcl:*@ACL;,dwAceRevision:m,AccessMask:m,pSid:*v||1
+AddAccessDeniedAceEx|i|pAcl:*@ACL;,dwAceRevision:m,AceFlags:m,AccessMask:m,pSid:*v||1
+AddAccessDeniedObjectAce|i|pAcl:*@ACL;,dwAceRevision:m,AceFlags:m,AccessMask:m,ObjectTypeGuid:*@GUID;,InheritedObjectTypeGuid:*@GUID;,pSid:*v||1
+AddAce|i|pAcl:*@ACL;,dwAceRevision:m,dwStartingAceIndex:m,pAceList:*v,nAceListLength:m||1
+AddAuditAccessAce|i|pAcl:*@ACL;,dwAceRevision:m,dwAccessMask:m,pSid:*v,bAuditSuccess:i,bAuditFailure:i||1
+AddAuditAccessAceEx|i|pAcl:*@ACL;,dwAceRevision:m,AceFlags:m,dwAccessMask:m,pSid:*v,bAuditSuccess:i,bAuditFailure:i||1
+AddAuditAccessObjectAce|i|pAcl:*@ACL;,dwAceRevision:m,AceFlags:m,AccessMask:m,ObjectTypeGuid:*@GUID;,InheritedObjectTypeGuid:*@GUID;,pSid:*v,bAuditSuccess:i,bAuditFailure:i||1
+AddConditionalAce|i|pAcl:*@ACL;,dwAceRevision:m,AceFlags:m,AceType:h,AccessMask:m,pSid:*v,ConditionStr:*w,ReturnLength:*m||2
+AddMandatoryAce|i|pAcl:*@ACL;,dwAceRevision:m,AceFlags:m,MandatoryPolicy:m,pLabelSid:*v||1
+AdjustTokenGroups|i|TokenHandle:#HANDLE;,ResetToDefault:i,NewState:*@struct _TOKEN_GROUPS;,BufferLength:m,PreviousState:*@struct _TOKEN_GROUPS;,ReturnLength:*m||1
+AdjustTokenPrivileges|i|TokenHandle:#HANDLE;,DisableAllPrivileges:i,NewState:*@struct _TOKEN_PRIVILEGES;,BufferLength:m,PreviousState:*@struct _TOKEN_PRIVILEGES;,ReturnLength:*m||1
+AllocateAndInitializeSid|i|pIdentifierAuthority:*@struct _SID_IDENTIFIER_AUTHORITY;,nSubAuthorityCount:h,nSubAuthority0:m,nSubAuthority1:m,nSubAuthority2:m,nSubAuthority3:m,nSubAuthority4:m,nSubAuthority5:m,nSubAuthority6:m,nSubAuthority7:m,pSid:**v||1
+AllocateLocallyUniqueId|i|Luid:*@struct _LUID;||1
+AreAllAccessesGranted|i|GrantedAccess:m,DesiredAccess:m||1
+AreAnyAccessesGranted|i|GrantedAccess:m,DesiredAccess:m||1
+BackupEventLogA|i|hEventLog:#HANDLE;,lpBackupFileName:^c||2
+BackupEventLogW|i|hEventLog:#HANDLE;,lpBackupFileName:^w||2
+ChangeServiceConfig2A|i|hService:*@struct SC_HANDLE__;,dwInfoLevel:m,lpInfo:*v||3
+ChangeServiceConfig2W|i|hService:*@struct SC_HANDLE__;,dwInfoLevel:m,lpInfo:*v||3
+ChangeServiceConfigA|i|hService:*@struct SC_HANDLE__;,dwServiceType:m,dwStartType:m,dwErrorControl:m,lpBinaryPathName:^c,lpLoadOrderGroup:^c,lpdwTagId:*m,lpDependencies:^c,lpServiceStartName:^c,lpPassword:^c,lpDisplayName:^c||3
+ChangeServiceConfigW|i|hService:*@struct SC_HANDLE__;,dwServiceType:m,dwStartType:m,dwErrorControl:m,lpBinaryPathName:^w,lpLoadOrderGroup:^w,lpdwTagId:*m,lpDependencies:^w,lpServiceStartName:^w,lpPassword:^w,lpDisplayName:^w||3
+CheckForHiberboot|m|pHiberboot:*h,bClearFlag:h||0
+CheckTokenMembership|i|TokenHandle:#HANDLE;,SidToCheck:*v,IsMember:*i||1
+ClearEventLogA|i|hEventLog:#HANDLE;,lpBackupFileName:^c||2
+ClearEventLogW|i|hEventLog:#HANDLE;,lpBackupFileName:^w||2
+CloseEncryptedFileRaw|v|pvContext:*v||2
+CloseEventLog|i|hEventLog:#HANDLE;||2
+CloseServiceHandle|i|hSCObject:*@struct SC_HANDLE__;||3
+ControlService|i|hService:*@struct SC_HANDLE__;,dwControl:m,lpServiceStatus:*@struct _SERVICE_STATUS;||3
+ControlServiceExA|i|hService:*@struct SC_HANDLE__;,dwControl:m,dwInfoLevel:m,pControlParams:*v||3
+ControlServiceExW|i|hService:*@struct SC_HANDLE__;,dwControl:m,dwInfoLevel:m,pControlParams:*v||3
+ConvertToAutoInheritPrivateObjectSecurity|i|ParentDescriptor:*v,CurrentSecurityDescriptor:*v,NewSecurityDescriptor:**v,ObjectType:*@GUID;,IsDirectoryObject:h,GenericMapping:*@GENERIC_MAPPING;||1
+CopySid|i|nDestinationSidLength:m,pDestinationSid:*v,pSourceSid:*v||1
+CreatePrivateObjectSecurity|i|ParentDescriptor:*v,CreatorDescriptor:*v,NewDescriptor:**v,IsDirectoryObject:i,Token:#HANDLE;,GenericMapping:*@GENERIC_MAPPING;||1
+CreatePrivateObjectSecurityEx|i|ParentDescriptor:*v,CreatorDescriptor:*v,NewDescriptor:**v,ObjectType:*@GUID;,IsContainerObject:i,AutoInheritFlags:m,Token:#HANDLE;,GenericMapping:*@GENERIC_MAPPING;||1
+CreatePrivateObjectSecurityWithMultipleInheritance|i|ParentDescriptor:*v,CreatorDescriptor:*v,NewDescriptor:**v,ObjectTypes:**@GUID;,GuidCount:m,IsContainerObject:i,AutoInheritFlags:m,Token:#HANDLE;,GenericMapping:*@GENERIC_MAPPING;||1
+CreateProcessAsUserA|i|hToken:#HANDLE;,lpApplicationName:^c,lpCommandLine:*c,lpProcessAttributes:*@struct _SECURITY_ATTRIBUTES;,lpThreadAttributes:*@struct _SECURITY_ATTRIBUTES;,bInheritHandles:i,dwCreationFlags:m,lpEnvironment:*v,lpCurrentDirectory:^c,lpStartupInfo:*@struct _STARTUPINFOA;,lpProcessInformation:*@struct _PROCESS_INFORMATION;||2
+CreateProcessAsUserW|i|hToken:#HANDLE;,lpApplicationName:^w,lpCommandLine:*w,lpProcessAttributes:*@struct _SECURITY_ATTRIBUTES;,lpThreadAttributes:*@struct _SECURITY_ATTRIBUTES;,bInheritHandles:i,dwCreationFlags:m,lpEnvironment:*v,lpCurrentDirectory:^w,lpStartupInfo:*@struct _STARTUPINFOW;,lpProcessInformation:*@struct _PROCESS_INFORMATION;||4
+CreateProcessWithLogonW|i|lpUsername:^w,lpDomain:^w,lpPassword:^w,dwLogonFlags:m,lpApplicationName:^w,lpCommandLine:*w,dwCreationFlags:m,lpEnvironment:*v,lpCurrentDirectory:^w,lpStartupInfo:*@struct _STARTUPINFOW;,lpProcessInformation:*@struct _PROCESS_INFORMATION;||2
+CreateProcessWithTokenW|i|hToken:#HANDLE;,dwLogonFlags:m,lpApplicationName:^w,lpCommandLine:*w,dwCreationFlags:m,lpEnvironment:*v,lpCurrentDirectory:^w,lpStartupInfo:*@struct _STARTUPINFOW;,lpProcessInformation:*@struct _PROCESS_INFORMATION;||2
+CreateRestrictedToken|i|ExistingTokenHandle:#HANDLE;,Flags:m,DisableSidCount:m,SidsToDisable:*@struct _SID_AND_ATTRIBUTES;,DeletePrivilegeCount:m,PrivilegesToDelete:*@struct _LUID_AND_ATTRIBUTES;,RestrictedSidCount:m,SidsToRestrict:*@struct _SID_AND_ATTRIBUTES;,NewTokenHandle:*#HANDLE;||1
+CreateServiceA|*@struct SC_HANDLE__;|hSCManager:*@struct SC_HANDLE__;,lpServiceName:^c,lpDisplayName:^c,dwDesiredAccess:m,dwServiceType:m,dwStartType:m,dwErrorControl:m,lpBinaryPathName:^c,lpLoadOrderGroup:^c,lpdwTagId:*m,lpDependencies:^c,lpServiceStartName:^c,lpPassword:^c||3
+CreateServiceW|*@struct SC_HANDLE__;|hSCManager:*@struct SC_HANDLE__;,lpServiceName:^w,lpDisplayName:^w,dwDesiredAccess:m,dwServiceType:m,dwStartType:m,dwErrorControl:m,lpBinaryPathName:^w,lpLoadOrderGroup:^w,lpdwTagId:*m,lpDependencies:^w,lpServiceStartName:^w,lpPassword:^w||3
+CryptAcquireContextA|i|phProv:*r,szContainer:^c,szProvider:^c,dwProvType:m,dwFlags:m||5
+CryptAcquireContextW|i|phProv:*r,szContainer:^w,szProvider:^w,dwProvType:m,dwFlags:m||5
+CryptContextAddRef|i|hProv:r,pdwReserved:*m,dwFlags:m||5
+CryptCreateHash|i|hProv:r,Algid:u,hKey:r,dwFlags:m,phHash:*r||5
+CryptDecrypt|i|hKey:r,hHash:r,Final:i,dwFlags:m,pbData:*h,pdwDataLen:*m||5
+CryptDeriveKey|i|hProv:r,Algid:u,hBaseData:r,dwFlags:m,phKey:*r||5
+CryptDestroyHash|i|hHash:r||5
+CryptDestroyKey|i|hKey:r||5
+CryptDuplicateHash|i|hHash:r,pdwReserved:*m,dwFlags:m,phHash:*r||5
+CryptDuplicateKey|i|hKey:r,pdwReserved:*m,dwFlags:m,phKey:*r||5
+CryptEncrypt|i|hKey:r,hHash:r,Final:i,dwFlags:m,pbData:*h,pdwDataLen:*m,dwBufLen:m||5
+CryptEnumProviderTypesA|i|dwIndex:m,pdwReserved:*m,dwFlags:m,pdwProvType:*m,szTypeName:*c,pcbTypeName:*m||5
+CryptEnumProviderTypesW|i|dwIndex:m,pdwReserved:*m,dwFlags:m,pdwProvType:*m,szTypeName:*w,pcbTypeName:*m||5
+CryptEnumProvidersA|i|dwIndex:m,pdwReserved:*m,dwFlags:m,pdwProvType:*m,szProvName:*c,pcbProvName:*m||5
+CryptEnumProvidersW|i|dwIndex:m,pdwReserved:*m,dwFlags:m,pdwProvType:*m,szProvName:*w,pcbProvName:*m||5
+CryptExportKey|i|hKey:r,hExpKey:r,dwBlobType:m,dwFlags:m,pbData:*h,pdwDataLen:*m||5
+CryptGenKey|i|hProv:r,Algid:u,dwFlags:m,phKey:*r||5
+CryptGenRandom|i|hProv:r,dwLen:m,pbBuffer:*h||5
+CryptGetDefaultProviderA|i|dwProvType:m,pdwReserved:*m,dwFlags:m,pszProvName:*c,pcbProvName:*m||5
+CryptGetDefaultProviderW|i|dwProvType:m,pdwReserved:*m,dwFlags:m,pszProvName:*w,pcbProvName:*m||5
+CryptGetHashParam|i|hHash:r,dwParam:m,pbData:*h,pdwDataLen:*m,dwFlags:m||5
+CryptGetKeyParam|i|hKey:r,dwParam:m,pbData:*h,pdwDataLen:*m,dwFlags:m||5
+CryptGetProvParam|i|hProv:r,dwParam:m,pbData:*h,pdwDataLen:*m,dwFlags:m||5
+CryptGetUserKey|i|hProv:r,dwKeySpec:m,phUserKey:*r||5
+CryptHashData|i|hHash:r,pbData:^h,dwDataLen:m,dwFlags:m||5
+CryptHashSessionKey|i|hHash:r,hKey:r,dwFlags:m||5
+CryptImportKey|i|hProv:r,pbData:^h,dwDataLen:m,hPubKey:r,dwFlags:m,phKey:*r||5
+CryptReleaseContext|i|hProv:r,dwFlags:m||5
+CryptSetHashParam|i|hHash:r,dwParam:m,pbData:^h,dwFlags:m||5
+CryptSetKeyParam|i|hKey:r,dwParam:m,pbData:^h,dwFlags:m||5
+CryptSetProvParam|i|hProv:r,dwParam:m,pbData:^h,dwFlags:m||5
+CryptSetProviderA|i|pszProvName:^c,dwProvType:m||5
+CryptSetProviderExA|i|pszProvName:^c,dwProvType:m,pdwReserved:*m,dwFlags:m||5
+CryptSetProviderExW|i|pszProvName:^w,dwProvType:m,pdwReserved:*m,dwFlags:m||5
+CryptSetProviderW|i|pszProvName:^w,dwProvType:m||5
+CryptSignHashA|i|hHash:r,dwKeySpec:m,szDescription:^c,dwFlags:m,pbSignature:*h,pdwSigLen:*m||5
+CryptSignHashW|i|hHash:r,dwKeySpec:m,szDescription:^w,dwFlags:m,pbSignature:*h,pdwSigLen:*m||5
+CryptVerifySignatureA|i|hHash:r,pbSignature:^h,dwSigLen:m,hPubKey:r,szDescription:^c,dwFlags:m||5
+CryptVerifySignatureW|i|hHash:r,pbSignature:^h,dwSigLen:m,hPubKey:r,szDescription:^w,dwFlags:m||5
+CveEventWrite|l|CveId:^w,AdditionalDetails:^w||1
+DecryptFileA|i|lpFileName:^c,dwReserved:m||2
+DecryptFileW|i|lpFileName:^w,dwReserved:m||2
+DeleteAce|i|pAcl:*@ACL;,dwAceIndex:m||1
+DeleteService|i|hService:*@struct SC_HANDLE__;||3
+DeregisterEventSource|i|hEventLog:#HANDLE;||2
+DestroyPrivateObjectSecurity|i|ObjectDescriptor:**v||1
+DuplicateToken|i|ExistingTokenHandle:#HANDLE;,ImpersonationLevel:u,DuplicateTokenHandle:*#HANDLE;||1
+DuplicateTokenEx|i|hExistingToken:#HANDLE;,dwDesiredAccess:m,lpTokenAttributes:*@struct _SECURITY_ATTRIBUTES;,ImpersonationLevel:u,TokenType:u,phNewToken:*#HANDLE;||1
+EncryptFileA|i|lpFileName:^c||2
+EncryptFileW|i|lpFileName:^w||2
+EnumDependentServicesA|i|hService:*@struct SC_HANDLE__;,dwServiceState:m,lpServices:*@struct _ENUM_SERVICE_STATUSA;,cbBufSize:m,pcbBytesNeeded:*m,lpServicesReturned:*m||3
+EnumDependentServicesW|i|hService:*@struct SC_HANDLE__;,dwServiceState:m,lpServices:*@struct _ENUM_SERVICE_STATUSW;,cbBufSize:m,pcbBytesNeeded:*m,lpServicesReturned:*m||3
+EnumDynamicTimeZoneInformation|m|dwIndex:m,lpTimeZoneInformation:*@struct _TIME_DYNAMIC_ZONE_INFORMATION;||6
+EnumServicesStatusA|i|hSCManager:*@struct SC_HANDLE__;,dwServiceType:m,dwServiceState:m,lpServices:*@struct _ENUM_SERVICE_STATUSA;,cbBufSize:m,pcbBytesNeeded:*m,lpServicesReturned:*m,lpResumeHandle:*m||3
+EnumServicesStatusExA|i|hSCManager:*@struct SC_HANDLE__;,InfoLevel:u,dwServiceType:m,dwServiceState:m,lpServices:*h,cbBufSize:m,pcbBytesNeeded:*m,lpServicesReturned:*m,lpResumeHandle:*m,pszGroupName:^c||3
+EnumServicesStatusExW|i|hSCManager:*@struct SC_HANDLE__;,InfoLevel:u,dwServiceType:m,dwServiceState:m,lpServices:*h,cbBufSize:m,pcbBytesNeeded:*m,lpServicesReturned:*m,lpResumeHandle:*m,pszGroupName:^w||3
+EnumServicesStatusW|i|hSCManager:*@struct SC_HANDLE__;,dwServiceType:m,dwServiceState:m,lpServices:*@struct _ENUM_SERVICE_STATUSW;,cbBufSize:m,pcbBytesNeeded:*m,lpServicesReturned:*m,lpResumeHandle:*m||3
+EqualDomainSid|i|pSid1:*v,pSid2:*v,pfEqual:*i||1
+EqualPrefixSid|i|pSid1:*v,pSid2:*v||1
+EqualSid|i|pSid1:*v,pSid2:*v||1
+FileEncryptionStatusA|i|lpFileName:^c,lpStatus:*m||2
+FileEncryptionStatusW|i|lpFileName:^w,lpStatus:*m||2
+FindFirstFreeAce|i|pAcl:*@ACL;,pAce:**v||1
+FreeSid|*v|pSid:*v||1
+GetAce|i|pAcl:*@ACL;,dwAceIndex:m,pAce:**v||1
+GetAclInformation|i|pAcl:*@ACL;,pAclInformation:*v,nAclInformationLength:m,dwAclInformationClass:u||1
+GetCurrentHwProfileA|i|lpHwProfileInfo:*@struct tagHW_PROFILE_INFOA;||2
+GetCurrentHwProfileW|i|lpHwProfileInfo:*@struct tagHW_PROFILE_INFOW;||2
+GetDynamicTimeZoneInformationEffectiveYears|m|lpTimeZoneInformation:*@struct _TIME_DYNAMIC_ZONE_INFORMATION;,FirstYear:*m,LastYear:*m||6
+GetEventLogInformation|i|hEventLog:#HANDLE;,dwInfoLevel:m,lpBuffer:*v,cbBufSize:m,pcbBytesNeeded:*m||2
+GetFileSecurityA|i|lpFileName:^c,RequestedInformation:m,pSecurityDescriptor:*v,nLength:m,lpnLengthNeeded:*m||2
+GetFileSecurityW|i|lpFileName:^w,RequestedInformation:m,pSecurityDescriptor:*v,nLength:m,lpnLengthNeeded:*m||1
+GetKernelObjectSecurity|i|Handle:#HANDLE;,RequestedInformation:m,pSecurityDescriptor:*v,nLength:m,lpnLengthNeeded:*m||1
+GetLengthSid|m|pSid:*v||1
+GetNumberOfEventLogRecords|i|hEventLog:#HANDLE;,NumberOfRecords:*m||2
+GetOldestEventLogRecord|i|hEventLog:#HANDLE;,OldestRecord:*m||2
+GetPrivateObjectSecurity|i|ObjectDescriptor:*v,SecurityInformation:m,ResultantDescriptor:*v,DescriptorLength:m,ReturnLength:*m||1
+GetSecurityDescriptorControl|i|pSecurityDescriptor:*v,pControl:*t,lpdwRevision:*m||1
+GetSecurityDescriptorDacl|i|pSecurityDescriptor:*v,lpbDaclPresent:*i,pDacl:**@ACL;,lpbDaclDefaulted:*i||1
+GetSecurityDescriptorGroup|i|pSecurityDescriptor:*v,pGroup:**v,lpbGroupDefaulted:*i||1
+GetSecurityDescriptorLength|m|pSecurityDescriptor:*v||1
+GetSecurityDescriptorOwner|i|pSecurityDescriptor:*v,pOwner:**v,lpbOwnerDefaulted:*i||1
+GetSecurityDescriptorRMControl|m|SecurityDescriptor:*v,RMControl:*h||1
+GetSecurityDescriptorSacl|i|pSecurityDescriptor:*v,lpbSaclPresent:*i,pSacl:**@ACL;,lpbSaclDefaulted:*i||1
+GetServiceDisplayNameA|i|hSCManager:*@struct SC_HANDLE__;,lpServiceName:^c,lpDisplayName:*c,lpcchBuffer:*m||3
+GetServiceDisplayNameW|i|hSCManager:*@struct SC_HANDLE__;,lpServiceName:^w,lpDisplayName:*w,lpcchBuffer:*m||3
+GetServiceKeyNameA|i|hSCManager:*@struct SC_HANDLE__;,lpDisplayName:^c,lpServiceName:*c,lpcchBuffer:*m||3
+GetServiceKeyNameW|i|hSCManager:*@struct SC_HANDLE__;,lpDisplayName:^w,lpServiceName:*w,lpcchBuffer:*m||3
+GetSidIdentifierAuthority|*@struct _SID_IDENTIFIER_AUTHORITY;|pSid:*v||1
+GetSidLengthRequired|m|nSubAuthorityCount:h||1
+GetSidSubAuthority|*m|pSid:*v,nSubAuthority:m||1
+GetSidSubAuthorityCount|*h|pSid:*v||1
+GetTokenInformation|i|TokenHandle:#HANDLE;,TokenInformationClass:u,TokenInformation:*v,TokenInformationLength:m,ReturnLength:*m||1
+GetUserNameA|i|lpBuffer:*c,pcbBuffer:*m||2
+GetUserNameW|i|lpBuffer:*w,pcbBuffer:*m||2
+GetWindowsAccountDomainSid|i|pSid:*v,pDomainSid:*v,cbDomainSid:*m||1
+ImpersonateAnonymousToken|i|ThreadHandle:#HANDLE;||1
+ImpersonateLoggedOnUser|i|hToken:#HANDLE;||1
+ImpersonateNamedPipeClient|i|hNamedPipe:#HANDLE;||7
+ImpersonateSelf|i|ImpersonationLevel:u||1
+InitializeAcl|i|pAcl:*@ACL;,nAclLength:m,dwAclRevision:m||1
+InitializeSecurityDescriptor|i|pSecurityDescriptor:*v,dwRevision:m||1
+InitializeSid|i|Sid:*v,pIdentifierAuthority:*@struct _SID_IDENTIFIER_AUTHORITY;,nSubAuthorityCount:h||1
+InitiateShutdownA|m|lpMachineName:*c,lpMessage:*c,dwGracePeriod:m,dwShutdownFlags:m,dwReason:m||0
+InitiateShutdownW|m|lpMachineName:*w,lpMessage:*w,dwGracePeriod:m,dwShutdownFlags:m,dwReason:m||0
+InitiateSystemShutdownA|i|lpMachineName:*c,lpMessage:*c,dwTimeout:m,bForceAppsClosed:i,bRebootAfterShutdown:i||0
+InitiateSystemShutdownExA|i|lpMachineName:*c,lpMessage:*c,dwTimeout:m,bForceAppsClosed:i,bRebootAfterShutdown:i,dwReason:m||0
+InitiateSystemShutdownExW|i|lpMachineName:*w,lpMessage:*w,dwTimeout:m,bForceAppsClosed:i,bRebootAfterShutdown:i,dwReason:m||0
+InitiateSystemShutdownW|i|lpMachineName:*w,lpMessage:*w,dwTimeout:m,bForceAppsClosed:i,bRebootAfterShutdown:i||0
+IsTextUnicode|i|lpv:^v,iSize:i,lpiResult:*i||2
+IsTokenRestricted|i|TokenHandle:#HANDLE;||1
+IsTokenUntrusted|i|TokenHandle:#HANDLE;||2
+IsValidAcl|i|pAcl:*@ACL;||1
+IsValidSecurityDescriptor|i|pSecurityDescriptor:*v||1
+IsValidSid|i|pSid:*v||1
+LockServiceDatabase|*v|hSCManager:*@struct SC_HANDLE__;||3
+LogonUserA|i|lpszUsername:^c,lpszDomain:^c,lpszPassword:^c,dwLogonType:m,dwLogonProvider:m,phToken:*#HANDLE;||2
+LogonUserExA|i|lpszUsername:^c,lpszDomain:^c,lpszPassword:^c,dwLogonType:m,dwLogonProvider:m,phToken:*#HANDLE;,ppLogonSid:**v,ppProfileBuffer:**v,pdwProfileLength:*m,pQuotaLimits:*@struct _QUOTA_LIMITS;||2
+LogonUserExW|i|lpszUsername:^w,lpszDomain:^w,lpszPassword:^w,dwLogonType:m,dwLogonProvider:m,phToken:*#HANDLE;,ppLogonSid:**v,ppProfileBuffer:**v,pdwProfileLength:*m,pQuotaLimits:*@struct _QUOTA_LIMITS;||2
+LogonUserW|i|lpszUsername:^w,lpszDomain:^w,lpszPassword:^w,dwLogonType:m,dwLogonProvider:m,phToken:*#HANDLE;||2
+LookupPrivilegeDisplayNameA|i|lpSystemName:^c,lpName:^c,lpDisplayName:*c,cchDisplayName:*m,lpLanguageId:*m||2
+LookupPrivilegeDisplayNameW|i|lpSystemName:^w,lpName:^w,lpDisplayName:*w,cchDisplayName:*m,lpLanguageId:*m||2
+LookupPrivilegeNameA|i|lpSystemName:^c,lpLuid:*@struct _LUID;,lpName:*c,cchName:*m||2
+LookupPrivilegeNameW|i|lpSystemName:^w,lpLuid:*@struct _LUID;,lpName:*w,cchName:*m||2
+LookupPrivilegeValueA|i|lpSystemName:^c,lpName:^c,lpLuid:*@struct _LUID;||2
+LookupPrivilegeValueW|i|lpSystemName:^w,lpName:^w,lpLuid:*@struct _LUID;||2
+MakeAbsoluteSD|i|pSelfRelativeSecurityDescriptor:*v,pAbsoluteSecurityDescriptor:*v,lpdwAbsoluteSecurityDescriptorSize:*m,pDacl:*@ACL;,lpdwDaclSize:*m,pSacl:*@ACL;,lpdwSaclSize:*m,pOwner:*v,lpdwOwnerSize:*m,pPrimaryGroup:*v,lpdwPrimaryGroupSize:*m||1
+MakeSelfRelativeSD|i|pAbsoluteSecurityDescriptor:*v,pSelfRelativeSecurityDescriptor:*v,lpdwBufferLength:*m||1
+MapGenericMask|v|AccessMask:*m,GenericMapping:*@GENERIC_MAPPING;||1
+NotifyBootConfigStatus|i|BootAcceptable:i||3
+NotifyChangeEventLog|i|hEventLog:#HANDLE;,hEvent:#HANDLE;||2
+NotifyServiceStatusChangeA|m|hService:*@struct SC_HANDLE__;,dwNotifyMask:m,pNotifyBuffer:*@struct _SERVICE_NOTIFYA;||3
+NotifyServiceStatusChangeW|m|hService:*@struct SC_HANDLE__;,dwNotifyMask:m,pNotifyBuffer:*@struct _SERVICE_NOTIFYW;||3
+ObjectCloseAuditAlarmA|i|SubsystemName:^c,HandleId:*v,GenerateOnClose:i||2
+ObjectCloseAuditAlarmW|i|SubsystemName:^w,HandleId:*v,GenerateOnClose:i||1
+ObjectDeleteAuditAlarmA|i|SubsystemName:^c,HandleId:*v,GenerateOnClose:i||2
+ObjectDeleteAuditAlarmW|i|SubsystemName:^w,HandleId:*v,GenerateOnClose:i||1
+ObjectOpenAuditAlarmA|i|SubsystemName:^c,HandleId:*v,ObjectTypeName:*c,ObjectName:*c,pSecurityDescriptor:*v,ClientToken:#HANDLE;,DesiredAccess:m,GrantedAccess:m,Privileges:*@struct _PRIVILEGE_SET;,ObjectCreation:i,AccessGranted:i,GenerateOnClose:*i||2
+ObjectOpenAuditAlarmW|i|SubsystemName:^w,HandleId:*v,ObjectTypeName:*w,ObjectName:*w,pSecurityDescriptor:*v,ClientToken:#HANDLE;,DesiredAccess:m,GrantedAccess:m,Privileges:*@struct _PRIVILEGE_SET;,ObjectCreation:i,AccessGranted:i,GenerateOnClose:*i||1
+ObjectPrivilegeAuditAlarmA|i|SubsystemName:^c,HandleId:*v,ClientToken:#HANDLE;,DesiredAccess:m,Privileges:*@struct _PRIVILEGE_SET;,AccessGranted:i||2
+ObjectPrivilegeAuditAlarmW|i|SubsystemName:^w,HandleId:*v,ClientToken:#HANDLE;,DesiredAccess:m,Privileges:*@struct _PRIVILEGE_SET;,AccessGranted:i||1
+OpenBackupEventLogA|#HANDLE;|lpUNCServerName:^c,lpFileName:^c||2
+OpenBackupEventLogW|#HANDLE;|lpUNCServerName:^w,lpFileName:^w||2
+OpenEncryptedFileRawA|m|lpFileName:^c,ulFlags:m,pvContext:**v||2
+OpenEncryptedFileRawW|m|lpFileName:^w,ulFlags:m,pvContext:**v||2
+OpenEventLogA|#HANDLE;|lpUNCServerName:^c,lpSourceName:^c||2
+OpenEventLogW|#HANDLE;|lpUNCServerName:^w,lpSourceName:^w||2
+OpenProcessToken|i|ProcessHandle:#HANDLE;,DesiredAccess:m,TokenHandle:*#HANDLE;||4
+OpenSCManagerA|*@struct SC_HANDLE__;|lpMachineName:^c,lpDatabaseName:^c,dwDesiredAccess:m||3
+OpenSCManagerW|*@struct SC_HANDLE__;|lpMachineName:^w,lpDatabaseName:^w,dwDesiredAccess:m||3
+OpenServiceA|*@struct SC_HANDLE__;|hSCManager:*@struct SC_HANDLE__;,lpServiceName:^c,dwDesiredAccess:m||3
+OpenServiceW|*@struct SC_HANDLE__;|hSCManager:*@struct SC_HANDLE__;,lpServiceName:^w,dwDesiredAccess:m||3
+OpenThreadToken|i|ThreadHandle:#HANDLE;,DesiredAccess:m,OpenAsSelf:i,TokenHandle:*#HANDLE;||4
+OperationEnd|i|OperationEndParams:*@OPERATION_END_PARAMETERS;||2
+OperationStart|i|OperationStartParams:*@OPERATION_START_PARAMETERS;||2
+PrivilegeCheck|i|ClientToken:#HANDLE;,RequiredPrivileges:*@struct _PRIVILEGE_SET;,pfResult:*i||1
+PrivilegedServiceAuditAlarmA|i|SubsystemName:^c,ServiceName:^c,ClientToken:#HANDLE;,Privileges:*@struct _PRIVILEGE_SET;,AccessGranted:i||2
+PrivilegedServiceAuditAlarmW|i|SubsystemName:^w,ServiceName:^w,ClientToken:#HANDLE;,Privileges:*@struct _PRIVILEGE_SET;,AccessGranted:i||1
+QuerySecurityAccessMask|v|SecurityInformation:m,DesiredAccess:*m||1
+QueryServiceConfig2A|i|hService:*@struct SC_HANDLE__;,dwInfoLevel:m,lpBuffer:*h,cbBufSize:m,pcbBytesNeeded:*m||3
+QueryServiceConfig2W|i|hService:*@struct SC_HANDLE__;,dwInfoLevel:m,lpBuffer:*h,cbBufSize:m,pcbBytesNeeded:*m||3
+QueryServiceConfigA|i|hService:*@struct SC_HANDLE__;,lpServiceConfig:*@struct _QUERY_SERVICE_CONFIGA;,cbBufSize:m,pcbBytesNeeded:*m||3
+QueryServiceConfigW|i|hService:*@struct SC_HANDLE__;,lpServiceConfig:*@struct _QUERY_SERVICE_CONFIGW;,cbBufSize:m,pcbBytesNeeded:*m||3
+QueryServiceLockStatusA|i|hSCManager:*@struct SC_HANDLE__;,lpLockStatus:*@struct _QUERY_SERVICE_LOCK_STATUSA;,cbBufSize:m,pcbBytesNeeded:*m||3
+QueryServiceLockStatusW|i|hSCManager:*@struct SC_HANDLE__;,lpLockStatus:*@struct _QUERY_SERVICE_LOCK_STATUSW;,cbBufSize:m,pcbBytesNeeded:*m||3
+QueryServiceObjectSecurity|i|hService:*@struct SC_HANDLE__;,dwSecurityInformation:m,lpSecurityDescriptor:*v,cbBufSize:m,pcbBytesNeeded:*m||3
+QueryServiceStatus|i|hService:*@struct SC_HANDLE__;,lpServiceStatus:*@struct _SERVICE_STATUS;||3
+QueryServiceStatusEx|i|hService:*@struct SC_HANDLE__;,InfoLevel:u,lpBuffer:*h,cbBufSize:m,pcbBytesNeeded:*m||3
+ReadEncryptedFileRaw|m|pfExportCallback:p,pvCallbackContext:*v,pvContext:*v||2
+ReadEventLogA|i|hEventLog:#HANDLE;,dwReadFlags:m,dwRecordOffset:m,lpBuffer:*v,nNumberOfBytesToRead:m,pnBytesRead:*m,pnMinNumberOfBytesNeeded:*m||2
+ReadEventLogW|i|hEventLog:#HANDLE;,dwReadFlags:m,dwRecordOffset:m,lpBuffer:*v,nNumberOfBytesToRead:m,pnBytesRead:*m,pnMinNumberOfBytesNeeded:*m||2
+RegCloseKey|l|hKey:#HKEY;||0
+RegConnectRegistryA|l|lpMachineName:^c,hKey:#HKEY;,phkResult:*#HKEY;||0
+RegConnectRegistryExA|l|lpMachineName:^c,hKey:#HKEY;,Flags:m,phkResult:*#HKEY;||0
+RegConnectRegistryExW|l|lpMachineName:^w,hKey:#HKEY;,Flags:m,phkResult:*#HKEY;||0
+RegConnectRegistryW|l|lpMachineName:^w,hKey:#HKEY;,phkResult:*#HKEY;||0
+RegCopyTreeA|l|hKeySrc:#HKEY;,lpSubKey:^c,hKeyDest:#HKEY;||0
+RegCopyTreeW|l|hKeySrc:#HKEY;,lpSubKey:^w,hKeyDest:#HKEY;||0
+RegCreateKeyA|l|hKey:#HKEY;,lpSubKey:^c,phkResult:*#HKEY;||0
+RegCreateKeyExA|l|hKey:#HKEY;,lpSubKey:^c,Reserved:m,lpClass:*c,dwOptions:m,samDesired:m,lpSecurityAttributes:*@struct _SECURITY_ATTRIBUTES;,phkResult:*#HKEY;,lpdwDisposition:*m||0
+RegCreateKeyExW|l|hKey:#HKEY;,lpSubKey:^w,Reserved:m,lpClass:*w,dwOptions:m,samDesired:m,lpSecurityAttributes:*@struct _SECURITY_ATTRIBUTES;,phkResult:*#HKEY;,lpdwDisposition:*m||0
+RegCreateKeyTransactedA|l|hKey:#HKEY;,lpSubKey:^c,Reserved:m,lpClass:*c,dwOptions:m,samDesired:m,lpSecurityAttributes:*@struct _SECURITY_ATTRIBUTES;,phkResult:*#HKEY;,lpdwDisposition:*m,hTransaction:#HANDLE;,pExtendedParemeter:*v||0
+RegCreateKeyTransactedW|l|hKey:#HKEY;,lpSubKey:^w,Reserved:m,lpClass:*w,dwOptions:m,samDesired:m,lpSecurityAttributes:*@struct _SECURITY_ATTRIBUTES;,phkResult:*#HKEY;,lpdwDisposition:*m,hTransaction:#HANDLE;,pExtendedParemeter:*v||0
+RegCreateKeyW|l|hKey:#HKEY;,lpSubKey:^w,phkResult:*#HKEY;||0
+RegDeleteKeyA|l|hKey:#HKEY;,lpSubKey:^c||0
+RegDeleteKeyExA|l|hKey:#HKEY;,lpSubKey:^c,samDesired:m,Reserved:m||0
+RegDeleteKeyExW|l|hKey:#HKEY;,lpSubKey:^w,samDesired:m,Reserved:m||0
+RegDeleteKeyTransactedA|l|hKey:#HKEY;,lpSubKey:^c,samDesired:m,Reserved:m,hTransaction:#HANDLE;,pExtendedParameter:*v||0
+RegDeleteKeyTransactedW|l|hKey:#HKEY;,lpSubKey:^w,samDesired:m,Reserved:m,hTransaction:#HANDLE;,pExtendedParameter:*v||0
+RegDeleteKeyValueA|l|hKey:#HKEY;,lpSubKey:^c,lpValueName:^c||0
+RegDeleteKeyValueW|l|hKey:#HKEY;,lpSubKey:^w,lpValueName:^w||0
+RegDeleteKeyW|l|hKey:#HKEY;,lpSubKey:^w||0
+RegDeleteTreeA|l|hKey:#HKEY;,lpSubKey:^c||0
+RegDeleteTreeW|l|hKey:#HKEY;,lpSubKey:^w||0
+RegDeleteValueA|l|hKey:#HKEY;,lpValueName:^c||0
+RegDeleteValueW|l|hKey:#HKEY;,lpValueName:^w||0
+RegDisablePredefinedCache|l|||0
+RegDisablePredefinedCacheEx|l|||0
+RegDisableReflectionKey|l|hBase:#HKEY;||0
+RegEnableReflectionKey|l|hBase:#HKEY;||0
+RegEnumKeyA|l|hKey:#HKEY;,dwIndex:m,lpName:*c,cchName:m||0
+RegEnumKeyExA|l|hKey:#HKEY;,dwIndex:m,lpName:*c,lpcchName:*m,lpReserved:*m,lpClass:*c,lpcchClass:*m,lpftLastWriteTime:*@struct _FILETIME;||0
+RegEnumKeyExW|l|hKey:#HKEY;,dwIndex:m,lpName:*w,lpcchName:*m,lpReserved:*m,lpClass:*w,lpcchClass:*m,lpftLastWriteTime:*@struct _FILETIME;||0
+RegEnumKeyW|l|hKey:#HKEY;,dwIndex:m,lpName:*w,cchName:m||0
+RegEnumValueA|l|hKey:#HKEY;,dwIndex:m,lpValueName:*c,lpcchValueName:*m,lpReserved:*m,lpType:*m,lpData:*h,lpcbData:*m||0
+RegEnumValueW|l|hKey:#HKEY;,dwIndex:m,lpValueName:*w,lpcchValueName:*m,lpReserved:*m,lpType:*m,lpData:*h,lpcbData:*m||0
+RegFlushKey|l|hKey:#HKEY;||0
+RegGetKeySecurity|l|hKey:#HKEY;,SecurityInformation:m,pSecurityDescriptor:*v,lpcbSecurityDescriptor:*m||0
+RegGetValueA|l|hkey:#HKEY;,lpSubKey:^c,lpValue:^c,dwFlags:m,pdwType:*m,pvData:*v,pcbData:*m||0
+RegGetValueW|l|hkey:#HKEY;,lpSubKey:^w,lpValue:^w,dwFlags:m,pdwType:*m,pvData:*v,pcbData:*m||0
+RegLoadAppKeyA|l|lpFile:^c,phkResult:*#HKEY;,samDesired:m,dwOptions:m,Reserved:m||0
+RegLoadAppKeyW|l|lpFile:^w,phkResult:*#HKEY;,samDesired:m,dwOptions:m,Reserved:m||0
+RegLoadKeyA|l|hKey:#HKEY;,lpSubKey:^c,lpFile:^c||0
+RegLoadKeyW|l|hKey:#HKEY;,lpSubKey:^w,lpFile:^w||0
+RegLoadMUIStringA|l|hKey:#HKEY;,pszValue:^c,pszOutBuf:*c,cbOutBuf:m,pcbData:*m,Flags:m,pszDirectory:^c||0
+RegLoadMUIStringW|l|hKey:#HKEY;,pszValue:^w,pszOutBuf:*w,cbOutBuf:m,pcbData:*m,Flags:m,pszDirectory:^w||0
+RegNotifyChangeKeyValue|l|hKey:#HKEY;,bWatchSubtree:i,dwNotifyFilter:m,hEvent:#HANDLE;,fAsynchronous:i||0
+RegOpenCurrentUser|l|samDesired:m,phkResult:*#HKEY;||0
+RegOpenKeyA|l|hKey:#HKEY;,lpSubKey:^c,phkResult:*#HKEY;||0
+RegOpenKeyExA|l|hKey:#HKEY;,lpSubKey:^c,ulOptions:m,samDesired:m,phkResult:*#HKEY;||0
+RegOpenKeyExW|l|hKey:#HKEY;,lpSubKey:^w,ulOptions:m,samDesired:m,phkResult:*#HKEY;||0
+RegOpenKeyTransactedA|l|hKey:#HKEY;,lpSubKey:^c,ulOptions:m,samDesired:m,phkResult:*#HKEY;,hTransaction:#HANDLE;,pExtendedParameter:*v||0
+RegOpenKeyTransactedW|l|hKey:#HKEY;,lpSubKey:^w,ulOptions:m,samDesired:m,phkResult:*#HKEY;,hTransaction:#HANDLE;,pExtendedParameter:*v||0
+RegOpenKeyW|l|hKey:#HKEY;,lpSubKey:^w,phkResult:*#HKEY;||0
+RegOpenUserClassesRoot|l|hToken:#HANDLE;,dwOptions:m,samDesired:m,phkResult:*#HKEY;||0
+RegOverridePredefKey|l|hKey:#HKEY;,hNewHKey:#HKEY;||0
+RegQueryInfoKeyA|l|hKey:#HKEY;,lpClass:*c,lpcchClass:*m,lpReserved:*m,lpcSubKeys:*m,lpcbMaxSubKeyLen:*m,lpcbMaxClassLen:*m,lpcValues:*m,lpcbMaxValueNameLen:*m,lpcbMaxValueLen:*m,lpcbSecurityDescriptor:*m,lpftLastWriteTime:*@struct _FILETIME;||0
+RegQueryInfoKeyW|l|hKey:#HKEY;,lpClass:*w,lpcchClass:*m,lpReserved:*m,lpcSubKeys:*m,lpcbMaxSubKeyLen:*m,lpcbMaxClassLen:*m,lpcValues:*m,lpcbMaxValueNameLen:*m,lpcbMaxValueLen:*m,lpcbSecurityDescriptor:*m,lpftLastWriteTime:*@struct _FILETIME;||0
+RegQueryMultipleValuesA|l|hKey:#HKEY;,val_list:*@struct value_entA;,num_vals:m,lpValueBuf:*c,ldwTotsize:*m||0
+RegQueryMultipleValuesW|l|hKey:#HKEY;,val_list:*@struct value_entW;,num_vals:m,lpValueBuf:*w,ldwTotsize:*m||0
+RegQueryReflectionKey|l|hBase:#HKEY;,bIsReflectionDisabled:*i||0
+RegQueryValueA|l|hKey:#HKEY;,lpSubKey:^c,lpData:*c,lpcbData:*l||0
+RegQueryValueExA|l|hKey:#HKEY;,lpValueName:^c,lpReserved:*m,lpType:*m,lpData:*h,lpcbData:*m||0
+RegQueryValueExW|l|hKey:#HKEY;,lpValueName:^w,lpReserved:*m,lpType:*m,lpData:*h,lpcbData:*m||0
+RegQueryValueW|l|hKey:#HKEY;,lpSubKey:^w,lpData:*w,lpcbData:*l||0
+RegRenameKey|l|hKey:#HKEY;,lpSubKeyName:^w,lpNewKeyName:^w||0
+RegReplaceKeyA|l|hKey:#HKEY;,lpSubKey:^c,lpNewFile:^c,lpOldFile:^c||0
+RegReplaceKeyW|l|hKey:#HKEY;,lpSubKey:^w,lpNewFile:^w,lpOldFile:^w||0
+RegRestoreKeyA|l|hKey:#HKEY;,lpFile:^c,dwFlags:m||0
+RegRestoreKeyW|l|hKey:#HKEY;,lpFile:^w,dwFlags:m||0
+RegSaveKeyA|l|hKey:#HKEY;,lpFile:^c,lpSecurityAttributes:*@struct _SECURITY_ATTRIBUTES;||0
+RegSaveKeyExA|l|hKey:#HKEY;,lpFile:^c,lpSecurityAttributes:*@struct _SECURITY_ATTRIBUTES;,Flags:m||0
+RegSaveKeyExW|l|hKey:#HKEY;,lpFile:^w,lpSecurityAttributes:*@struct _SECURITY_ATTRIBUTES;,Flags:m||0
+RegSaveKeyW|l|hKey:#HKEY;,lpFile:^w,lpSecurityAttributes:*@struct _SECURITY_ATTRIBUTES;||0
+RegSetKeySecurity|l|hKey:#HKEY;,SecurityInformation:m,pSecurityDescriptor:*v||0
+RegSetKeyValueA|l|hKey:#HKEY;,lpSubKey:^c,lpValueName:^c,dwType:m,lpData:^v,cbData:m||0
+RegSetKeyValueW|l|hKey:#HKEY;,lpSubKey:^w,lpValueName:^w,dwType:m,lpData:^v,cbData:m||0
+RegSetValueA|l|hKey:#HKEY;,lpSubKey:^c,dwType:m,lpData:^c,cbData:m||0
+RegSetValueExA|l|hKey:#HKEY;,lpValueName:^c,Reserved:m,dwType:m,lpData:^h,cbData:m||0
+RegSetValueExW|l|hKey:#HKEY;,lpValueName:^w,Reserved:m,dwType:m,lpData:^h,cbData:m||0
+RegSetValueW|l|hKey:#HKEY;,lpSubKey:^w,dwType:m,lpData:^w,cbData:m||0
+RegUnLoadKeyA|l|hKey:#HKEY;,lpSubKey:^c||0
+RegUnLoadKeyW|l|hKey:#HKEY;,lpSubKey:^w||0
+RegisterEventSourceA|#HANDLE;|lpUNCServerName:^c,lpSourceName:^c||2
+RegisterEventSourceW|#HANDLE;|lpUNCServerName:^w,lpSourceName:^w||2
+RegisterServiceCtrlHandlerA|*@struct SERVICE_STATUS_HANDLE__;|lpServiceName:^c,lpHandlerProc:p||3
+RegisterServiceCtrlHandlerExA|*@struct SERVICE_STATUS_HANDLE__;|lpServiceName:^c,lpHandlerProc:p,lpContext:*v||3
+RegisterServiceCtrlHandlerExW|*@struct SERVICE_STATUS_HANDLE__;|lpServiceName:^w,lpHandlerProc:p,lpContext:*v||3
+RegisterServiceCtrlHandlerW|*@struct SERVICE_STATUS_HANDLE__;|lpServiceName:^w,lpHandlerProc:p||3
+ReportEventA|i|hEventLog:#HANDLE;,wType:t,wCategory:t,dwEventID:m,lpUserSid:*v,wNumStrings:t,dwDataSize:m,lpStrings:*^c,lpRawData:*v||2
+ReportEventW|i|hEventLog:#HANDLE;,wType:t,wCategory:t,dwEventID:m,lpUserSid:*v,wNumStrings:t,dwDataSize:m,lpStrings:*^w,lpRawData:*v||2
+RevertToSelf|i|||1
+SetAclInformation|i|pAcl:*@ACL;,pAclInformation:*v,nAclInformationLength:m,dwAclInformationClass:u||1
+SetFileSecurityA|i|lpFileName:^c,SecurityInformation:m,pSecurityDescriptor:*v||2
+SetFileSecurityW|i|lpFileName:^w,SecurityInformation:m,pSecurityDescriptor:*v||1
+SetKernelObjectSecurity|i|Handle:#HANDLE;,SecurityInformation:m,SecurityDescriptor:*v||1
+SetPrivateObjectSecurity|i|SecurityInformation:m,ModificationDescriptor:*v,ObjectsSecurityDescriptor:**v,GenericMapping:*@GENERIC_MAPPING;,Token:#HANDLE;||1
+SetPrivateObjectSecurityEx|i|SecurityInformation:m,ModificationDescriptor:*v,ObjectsSecurityDescriptor:**v,AutoInheritFlags:m,GenericMapping:*@GENERIC_MAPPING;,Token:#HANDLE;||1
+SetSecurityAccessMask|v|SecurityInformation:m,DesiredAccess:*m||1
+SetSecurityDescriptorControl|i|pSecurityDescriptor:*v,ControlBitsOfInterest:t,ControlBitsToSet:t||1
+SetSecurityDescriptorDacl|i|pSecurityDescriptor:*v,bDaclPresent:i,pDacl:*@ACL;,bDaclDefaulted:i||1
+SetSecurityDescriptorGroup|i|pSecurityDescriptor:*v,pGroup:*v,bGroupDefaulted:i||1
+SetSecurityDescriptorOwner|i|pSecurityDescriptor:*v,pOwner:*v,bOwnerDefaulted:i||1
+SetSecurityDescriptorRMControl|m|SecurityDescriptor:*v,RMControl:*h||1
+SetSecurityDescriptorSacl|i|pSecurityDescriptor:*v,bSaclPresent:i,pSacl:*@ACL;,bSaclDefaulted:i||1
+SetServiceObjectSecurity|i|hService:*@struct SC_HANDLE__;,dwSecurityInformation:m,lpSecurityDescriptor:*v||3
+SetServiceStatus|i|hServiceStatus:*@struct SERVICE_STATUS_HANDLE__;,lpServiceStatus:*@struct _SERVICE_STATUS;||3
+SetThreadToken|i|Thread:*#HANDLE;,Token:#HANDLE;||4
+SetTokenInformation|i|TokenHandle:#HANDLE;,TokenInformationClass:u,TokenInformation:*v,TokenInformationLength:m||1
+StartServiceA|i|hService:*@struct SC_HANDLE__;,dwNumServiceArgs:m,lpServiceArgVectors:*^c||3
+StartServiceCtrlDispatcherA|i|lpServiceStartTable:^@SERVICE_TABLE_ENTRYA;||3
+StartServiceCtrlDispatcherW|i|lpServiceStartTable:^@SERVICE_TABLE_ENTRYW;||3
+StartServiceW|i|hService:*@struct SC_HANDLE__;,dwNumServiceArgs:m,lpServiceArgVectors:*^w||3
+UnlockServiceDatabase|i|ScLock:*v||3
+Wow64Win32ApiEntry|l|dwFuncNumber:m,dwFlag:m,dwRes:m||0
+WriteEncryptedFileRaw|m|pfImportCallback:p,pvCallbackContext:*v,pvContext:*v||2

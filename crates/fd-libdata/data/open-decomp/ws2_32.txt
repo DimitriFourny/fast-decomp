@@ -1,0 +1,149 @@
+!fd-libdata 1
+!provenance mingw-w64 unknown include
+!origin open-decomp 6fe89614d755 src/metadata/library-contracts/generated/data/windows-winsock.ts
+!headers ws2tcpip.h winsock2.h ws2ipdef.h psdk_inc/_fd_types.h
+#HANDLE=*v
+#HWND=*@struct HWND__;
+!family ws2_32 win64 dll
+FreeAddrInfoEx|v|pAddrInfo:*@struct addrinfoexA;||0
+FreeAddrInfoExW|v|pAddrInfo:*@struct addrinfoexW;||0
+FreeAddrInfoW|v|pAddrInfo:*@struct addrinfoW;||0
+GetAddrInfoExA|i|pName:^c,pServiceName:^c,dwNameSpace:m,lpNspId:*@GUID;,pHints:^@ADDRINFOEXA;,ppResult:**@struct addrinfoexA;,timeout:*@struct timeval;,lpOverlapped:*@struct _OVERLAPPED;,lpCompletionRoutine:p,lpNameHandle:*#HANDLE;||0
+GetAddrInfoExW|i|pName:^w,pServiceName:^w,dwNameSpace:m,lpNspId:*@GUID;,pHints:^@ADDRINFOEXW;,ppResult:**@struct addrinfoexW;,timeout:*@struct timeval;,lpOverlapped:*@struct _OVERLAPPED;,lpCompletionRoutine:p,lpNameHandle:*#HANDLE;||0
+GetAddrInfoW|i|pNodeName:^w,pServiceName:^w,pHints:^@ADDRINFOW;,ppResult:**@struct addrinfoW;||0
+GetHostNameW|i|name:*w,namelen:i||1
+GetNameInfoW|i|pSockaddr:^@SOCKADDR;,SockaddrLength:i,pNodeBuffer:*w,NodeBufferSize:m,pServiceBuffer:*w,ServiceBufferSize:m,Flags:i||0
+IN6ADDR_ISANY|i|a:^@struct sockaddr_in6;||0
+IN6ADDR_ISLOOPBACK|i|a:^@struct sockaddr_in6;||0
+IN6ADDR_SETANY|v|a:*@struct sockaddr_in6;||0
+IN6ADDR_SETLOOPBACK|v|a:*@struct sockaddr_in6;||0
+IN6_ADDR_EQUAL|i|a:^@struct in6_addr;,b:^@struct in6_addr;||2
+IN6_IS_ADDR_LINKLOCAL|i|a:^@struct in6_addr;||0
+IN6_IS_ADDR_LOOPBACK|i|a:^@struct in6_addr;||0
+IN6_IS_ADDR_MC_GLOBAL|i|a:^@struct in6_addr;||0
+IN6_IS_ADDR_MC_LINKLOCAL|i|a:^@struct in6_addr;||0
+IN6_IS_ADDR_MC_NODELOCAL|i|a:^@struct in6_addr;||0
+IN6_IS_ADDR_MC_ORGLOCAL|i|a:^@struct in6_addr;||0
+IN6_IS_ADDR_MC_SITELOCAL|i|a:^@struct in6_addr;||0
+IN6_IS_ADDR_MULTICAST|i|a:^@struct in6_addr;||0
+IN6_IS_ADDR_SITELOCAL|i|a:^@struct in6_addr;||0
+IN6_IS_ADDR_UNSPECIFIED|i|a:^@struct in6_addr;||0
+IN6_IS_ADDR_V4COMPAT|i|a:^@struct in6_addr;||0
+IN6_IS_ADDR_V4MAPPED|i|a:^@struct in6_addr;||0
+IN6_SET_ADDR_LOOPBACK|v|a:*@struct in6_addr;||0
+IN6_SET_ADDR_UNSPECIFIED|v|a:*@struct in6_addr;||0
+InetNtopW|^w|Family:i,pAddr:^v,pStringBuf:*w,StringBufSIze:z||0
+InetPtonW|i|Family:i,pStringBuf:^w,pAddr:*v||0
+SetAddrInfoExA|i|pName:^c,pServiceName:^c,pAddresses:*@SOCKET_ADDRESS;,dwAddressCount:m,lpBlob:*@struct _BLOB;,dwFlags:m,dwNameSpace:m,lpNspId:*@GUID;,timeout:*@struct timeval;,lpOverlapped:*@struct _OVERLAPPED;,lpCompletionRoutine:p,lpNameHandle:*#HANDLE;||0
+SetAddrInfoExW|i|pName:^w,pServiceName:^w,pAddresses:*@SOCKET_ADDRESS;,dwAddressCount:m,lpBlob:*@struct _BLOB;,dwFlags:m,dwNameSpace:m,lpNspId:*@GUID;,timeout:*@struct timeval;,lpOverlapped:*@struct _OVERLAPPED;,lpCompletionRoutine:p,lpNameHandle:*#HANDLE;||0
+WSAAccept|r|s:r,addr:*@struct sockaddr;,addrlen:*i,lpfnCondition:p,dwCallbackData:r||1
+WSAAddressToStringA|i|lpsaAddress:*@struct sockaddr;,dwAddressLength:m,lpProtocolInfo:*@struct _WSAPROTOCOL_INFOA;,lpszAddressString:*c,lpdwAddressStringLength:*m||1
+WSAAddressToStringW|i|lpsaAddress:*@struct sockaddr;,dwAddressLength:m,lpProtocolInfo:*@struct _WSAPROTOCOL_INFOW;,lpszAddressString:*w,lpdwAddressStringLength:*m||1
+WSAAsyncGetHostByAddr|#HANDLE;|hWnd:#HWND;,wMsg:u,addr:^c,len:i,type:i,buf:*c,buflen:i||1
+WSAAsyncGetHostByName|#HANDLE;|hWnd:#HWND;,wMsg:u,name:^c,buf:*c,buflen:i||1
+WSAAsyncGetProtoByName|#HANDLE;|hWnd:#HWND;,wMsg:u,name:^c,buf:*c,buflen:i||1
+WSAAsyncGetProtoByNumber|#HANDLE;|hWnd:#HWND;,wMsg:u,number:i,buf:*c,buflen:i||1
+WSAAsyncGetServByName|#HANDLE;|hWnd:#HWND;,wMsg:u,name:^c,proto:^c,buf:*c,buflen:i||1
+WSAAsyncGetServByPort|#HANDLE;|hWnd:#HWND;,wMsg:u,port:i,proto:^c,buf:*c,buflen:i||1
+WSAAsyncSelect|i|s:r,hWnd:#HWND;,wMsg:u,lEvent:l||1
+WSACancelAsyncRequest|i|hAsyncTaskHandle:#HANDLE;||1
+WSACancelBlockingCall|i|||1
+WSACleanup|i|||1
+WSACloseEvent|i|hEvent:#HANDLE;||1
+WSAConnect|i|s:r,name:^@struct sockaddr;,namelen:i,lpCallerData:*@struct _WSABUF;,lpCalleeData:*@struct _WSABUF;,lpSQOS:*@struct _QualityOfService;,lpGQOS:*@struct _QualityOfService;||1
+WSAConnectByList|i|s:r,SocketAddressList:*@struct _SOCKET_ADDRESS_LIST;,LocalAddressLength:*m,LocalAddress:*@struct sockaddr;,RemoteAddressLength:*m,RemoteAddress:*@struct sockaddr;,timeout:^@TIMEVAL;,Reserved:*@struct _OVERLAPPED;||1
+WSAConnectByNameA|i|s:r,nodename:*c,servicename:*c,LocalAddressLength:*m,LocalAddress:*@struct sockaddr;,RemoteAddressLength:*m,RemoteAddress:*@struct sockaddr;,timeout:^@TIMEVAL;,Reserved:*@struct _OVERLAPPED;||1
+WSAConnectByNameW|i|s:r,nodename:*w,servicename:*w,LocalAddressLength:*m,LocalAddress:*@struct sockaddr;,RemoteAddressLength:*m,RemoteAddress:*@struct sockaddr;,timeout:^@TIMEVAL;,Reserved:*@struct _OVERLAPPED;||1
+WSACreateEvent|#HANDLE;|||1
+WSADuplicateSocketA|i|s:r,dwProcessId:m,lpProtocolInfo:*@struct _WSAPROTOCOL_INFOA;||1
+WSADuplicateSocketW|i|s:r,dwProcessId:m,lpProtocolInfo:*@struct _WSAPROTOCOL_INFOW;||1
+WSAEnumNameSpaceProvidersA|i|lpdwBufferLength:*m,lpnspBuffer:*@struct _WSANAMESPACE_INFOA;||1
+WSAEnumNameSpaceProvidersExA|i|lpdwBufferLength:*m,lpnspBuffer:*@struct _WSANAMESPACE_INFOEXA;||1
+WSAEnumNameSpaceProvidersExW|i|lpdwBufferLength:*m,lpnspBuffer:*@struct _WSANAMESPACE_INFOEXW;||1
+WSAEnumNameSpaceProvidersW|i|lpdwBufferLength:*m,lpnspBuffer:*@struct _WSANAMESPACE_INFOW;||1
+WSAEnumNetworkEvents|i|s:r,hEventObject:#HANDLE;,lpNetworkEvents:*@struct _WSANETWORKEVENTS;||1
+WSAEnumProtocolsA|i|lpiProtocols:*i,lpProtocolBuffer:*@struct _WSAPROTOCOL_INFOA;,lpdwBufferLength:*m||1
+WSAEnumProtocolsW|i|lpiProtocols:*i,lpProtocolBuffer:*@struct _WSAPROTOCOL_INFOW;,lpdwBufferLength:*m||1
+WSAEventSelect|i|s:r,hEventObject:#HANDLE;,lNetworkEvents:l||1
+WSAGetLastError|i|||1
+WSAGetOverlappedResult|i|s:r,lpOverlapped:*@struct _OVERLAPPED;,lpcbTransfer:*m,fWait:i,lpdwFlags:*m||1
+WSAGetQOSByName|i|s:r,lpQOSName:*@struct _WSABUF;,lpQOS:*@struct _QualityOfService;||1
+WSAGetServiceClassInfoA|i|lpProviderId:*@GUID;,lpServiceClassId:*@GUID;,lpdwBufSize:*m,lpServiceClassInfo:*@struct _WSAServiceClassInfoA;||1
+WSAGetServiceClassInfoW|i|lpProviderId:*@GUID;,lpServiceClassId:*@GUID;,lpdwBufSize:*m,lpServiceClassInfo:*@struct _WSAServiceClassInfoW;||1
+WSAGetServiceClassNameByClassIdA|i|lpServiceClassId:*@GUID;,lpszServiceClassName:*c,lpdwBufferLength:*m||1
+WSAGetServiceClassNameByClassIdW|i|lpServiceClassId:*@GUID;,lpszServiceClassName:*w,lpdwBufferLength:*m||1
+WSAHtonl|i|s:r,hostlong:m,lpnetlong:*m||1
+WSAHtons|i|s:r,hostshort:t,lpnetshort:*t||1
+WSAInstallServiceClassA|i|lpServiceClassInfo:*@struct _WSAServiceClassInfoA;||1
+WSAInstallServiceClassW|i|lpServiceClassInfo:*@struct _WSAServiceClassInfoW;||1
+WSAIoctl|i|s:r,dwIoControlCode:m,lpvInBuffer:*v,cbInBuffer:m,lpvOutBuffer:*v,cbOutBuffer:m,lpcbBytesReturned:*m,lpOverlapped:*@struct _OVERLAPPED;,lpCompletionRoutine:p||1
+WSAIsBlocking|i|||1
+WSAJoinLeaf|r|s:r,name:^@struct sockaddr;,namelen:i,lpCallerData:*@struct _WSABUF;,lpCalleeData:*@struct _WSABUF;,lpSQOS:*@struct _QualityOfService;,lpGQOS:*@struct _QualityOfService;,dwFlags:m||1
+WSALookupServiceBeginA|i|lpqsRestrictions:*@struct _WSAQuerySetA;,dwControlFlags:m,lphLookup:*#HANDLE;||1
+WSALookupServiceBeginW|i|lpqsRestrictions:*@struct _WSAQuerySetW;,dwControlFlags:m,lphLookup:*#HANDLE;||1
+WSALookupServiceEnd|i|hLookup:#HANDLE;||1
+WSALookupServiceNextA|i|hLookup:#HANDLE;,dwControlFlags:m,lpdwBufferLength:*m,lpqsResults:*@struct _WSAQuerySetA;||1
+WSALookupServiceNextW|i|hLookup:#HANDLE;,dwControlFlags:m,lpdwBufferLength:*m,lpqsResults:*@struct _WSAQuerySetW;||1
+WSANSPIoctl|i|hLookup:#HANDLE;,dwControlCode:m,lpvInBuffer:*v,cbInBuffer:m,lpvOutBuffer:*v,cbOutBuffer:m,lpcbBytesReturned:*m,lpCompletion:*@struct _WSACOMPLETION;||1
+WSANtohl|i|s:r,netlong:m,lphostlong:*m||1
+WSANtohs|i|s:r,netshort:t,lphostshort:*t||1
+WSAPoll|i|fdarray:*@WSAPOLLFD;,nfds:m,timeout:i||1
+WSAProviderConfigChange|i|lpNotificationHandle:*#HANDLE;,lpOverlapped:*@struct _OVERLAPPED;,lpCompletionRoutine:p||1
+WSARecv|i|s:r,lpBuffers:*@struct _WSABUF;,dwBufferCount:m,lpNumberOfBytesRecvd:*m,lpFlags:*m,lpOverlapped:*@struct _OVERLAPPED;,lpCompletionRoutine:p||1
+WSARecvDisconnect|i|s:r,lpInboundDisconnectData:*@struct _WSABUF;||1
+WSARecvFrom|i|s:r,lpBuffers:*@struct _WSABUF;,dwBufferCount:m,lpNumberOfBytesRecvd:*m,lpFlags:*m,lpFrom:*@struct sockaddr;,lpFromlen:*i,lpOverlapped:*@struct _OVERLAPPED;,lpCompletionRoutine:p||1
+WSARemoveServiceClass|i|lpServiceClassId:*@GUID;||1
+WSAResetEvent|i|hEvent:#HANDLE;||1
+WSASend|i|s:r,lpBuffers:*@struct _WSABUF;,dwBufferCount:m,lpNumberOfBytesSent:*m,dwFlags:m,lpOverlapped:*@struct _OVERLAPPED;,lpCompletionRoutine:p||1
+WSASendDisconnect|i|s:r,lpOutboundDisconnectData:*@struct _WSABUF;||1
+WSASendMsg|i|s:r,lpMsg:*@struct _WSAMSG;,dwFlags:m,lpNumberOfBytesSent:*m,lpOverlapped:*@struct _OVERLAPPED;,lpCompletionRoutine:p||1
+WSASendTo|i|s:r,lpBuffers:*@struct _WSABUF;,dwBufferCount:m,lpNumberOfBytesSent:*m,dwFlags:m,lpTo:^@struct sockaddr;,iTolen:i,lpOverlapped:*@struct _OVERLAPPED;,lpCompletionRoutine:p||1
+WSASetBlockingHook|p|lpBlockFunc:p||1
+WSASetEvent|i|hEvent:#HANDLE;||1
+WSASetLastError|v|iError:i||1
+WSASetServiceA|i|lpqsRegInfo:*@struct _WSAQuerySetA;,essoperation:u,dwControlFlags:m||1
+WSASetServiceW|i|lpqsRegInfo:*@struct _WSAQuerySetW;,essoperation:u,dwControlFlags:m||1
+WSASocketA|r|af:i,type:i,protocol:i,lpProtocolInfo:*@struct _WSAPROTOCOL_INFOA;,g:u,dwFlags:m||1
+WSASocketW|r|af:i,type:i,protocol:i,lpProtocolInfo:*@struct _WSAPROTOCOL_INFOW;,g:u,dwFlags:m||1
+WSAStartup|i|wVersionRequested:t,lpWSAData:*@struct WSAData;||1
+WSAStringToAddressA|i|AddressString:*c,AddressFamily:i,lpProtocolInfo:*@struct _WSAPROTOCOL_INFOA;,lpAddress:*@struct sockaddr;,lpAddressLength:*i||1
+WSAStringToAddressW|i|AddressString:*w,AddressFamily:i,lpProtocolInfo:*@struct _WSAPROTOCOL_INFOW;,lpAddress:*@struct sockaddr;,lpAddressLength:*i||1
+WSAUnhookBlockingHook|i|||1
+WSAWaitForMultipleEvents|m|cEvents:m,lphEvents:^#HANDLE;,fWaitAll:i,dwTimeout:m,fAlertable:i||1
+__WSAFDIsSet|i|a1:r,a2:*@fd_set;||3
+accept|r|s:r,addr:*@struct sockaddr;,addrlen:*i||1
+bind|i|s:r,name:^@struct sockaddr;,namelen:i||1
+closesocket|i|s:r||1
+connect|i|s:r,name:^@struct sockaddr;,namelen:i||1
+freeaddrinfo|v|pAddrInfo:*@ADDRINFOA;||0
+gai_strerrorA|*c|a1:i||0
+gai_strerrorW|*w|a1:i||0
+getaddrinfo|i|nodename:^c,servname:^c,hints:^@struct addrinfo;,res:**@struct addrinfo;||0
+gethostbyaddr|*@struct hostent;|addr:^c,len:i,type:i||1
+gethostbyname|*@struct hostent;|name:^c||1
+gethostname|i|name:*c,namelen:i||1
+getnameinfo|i|sa:^@struct sockaddr;,salen:i,host:*c,hostlen:m,serv:*c,servlen:m,flags:i||0
+getpeername|i|s:r,name:*@struct sockaddr;,namelen:*i||1
+getprotobyname|*@struct protoent;|name:^c||1
+getprotobynumber|*@struct protoent;|number:i||1
+getservbyname|*@struct servent;|name:^c,proto:^c||1
+getservbyport|*@struct servent;|port:i,proto:^c||1
+getsockname|i|s:r,name:*@struct sockaddr;,namelen:*i||1
+getsockopt|i|s:r,level:i,optname:i,optval:*c,optlen:*i||1
+htonl|m|hostlong:m||1
+htons|t|hostshort:t||1
+inet_addr|m|cp:^c||1
+inet_ntop|^c|Family:i,pAddr:^v,pStringBuf:*c,StringBufSize:z||0
+inet_pton|i|Family:i,pStringBuf:^c,pAddr:*v||0
+ioctlsocket|i|s:r,cmd:l,argp:*m||1
+listen|i|s:r,backlog:i||1
+ntohl|m|netlong:m||1
+ntohs|t|netshort:t||1
+recv|i|s:r,buf:*c,len:i,flags:i||1
+recvfrom|i|s:r,buf:*c,len:i,flags:i,from:*@struct sockaddr;,fromlen:*i||1
+select|i|nfds:i,readfds:*@fd_set;,writefds:*@fd_set;,exceptfds:*@fd_set;,timeout:^@TIMEVAL;||1
+send|i|s:r,buf:^c,len:i,flags:i||1
+sendto|i|s:r,buf:^c,len:i,flags:i,to:^@struct sockaddr;,tolen:i||1
+setsockopt|i|s:r,level:i,optname:i,optval:^c,optlen:i||1
+shutdown|i|s:r,how:i||1
+socket|r|af:i,type:i,protocol:i||1

@@ -1,0 +1,25 @@
+!fd-libdata 1
+!provenance open-decomp ABI_TYPEDEFS: scalar behind a typedef whose width or signedness differs between the ABIs
+!origin open-decomp 6fe89614d755 src/metadata/library-contracts/spec.ts
+!abi-typedefs darwin-arm64,sysv-amd64,win64
+mode_t|t|u|t
+dev_t|i|m|u
+ino_t|k|m|t
+nlink_t|t|m|t
+clock_t|m|l|l
+time_t|l|l|j
+suseconds_t|i|l|l
+useconds_t|u|u|u
+off_t|j|l|l
+blksize_t|i|l|i
+blkcnt_t|j|l|j
+wint_t|i|u|t
+wctype_t|u|m|t
+nfds_t|u|m|m
+speed_t|m|u|m
+tcflag_t|m|u|m
+pthread_key_t|m|u|u
+rlim_t|k|m|k
+fsblkcnt_t|u|m|u
+fsfilcnt_t|u|m|u
+sa_family_t|h|t|t

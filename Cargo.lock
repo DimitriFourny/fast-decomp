@@ -37,6 +37,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "fd-libdata"
+version = "0.1.0"
+
+[[package]]
 name = "fd-opt"
 version = "0.1.0"
 
@@ -59,6 +63,13 @@ dependencies = [
 [[package]]
 name = "fd-x86"
 version = "0.1.0"
+dependencies = [
+ "fd-core",
+ "fd-image",
+ "fd-ir",
+ "fd-testkit",
+ "iced-x86",
+]
 
 [[package]]
 name = "iced-x86"

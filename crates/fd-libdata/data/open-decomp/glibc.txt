@@ -1,0 +1,129 @@
+!fd-libdata 1
+!provenance scripts/library-prototypes/glibc.h (glibc 2.39 ABI)
+!origin open-decomp 6fe89614d755 src/metadata/library-contracts/generated/data/glibc.ts
+!headers glibc.h
+!family glibc sysv-amd64 libc
+__asprintf_chk|i|result:**c,flag:i,format:^c|vf2|0
+__assert_fail|v|assertion:^c,file:^c,line:u,function:^c|n|0
+__assert_perror_fail|v|errnum:i,file:^c,line:u,function:^c|n|0
+__chk_fail|v||n|0
+__ctype_b_loc|*^t|||0
+__ctype_get_mb_cur_max|z|||0
+__ctype_tolower_loc|*^i|||0
+__ctype_toupper_loc|*^i|||0
+__dprintf_chk|i|fd:i,flag:i,format:^c|vf2|0
+__errno_location|*i|||0
+__explicit_bzero_chk|v|dest:*v,len:z,destlen:z||0
+__fdelt_chk|l|d:l||0
+__fgets_chk|*c|s:*c,size:z,n:i,stream:*@FILE;||0
+__fprintf_chk|i|stream:*@FILE;,flag:i,format:^c|vf2|0
+__fread_chk|z|ptr:*v,ptrlen:z,size:z,n:z,stream:*@FILE;||0
+__getcwd_chk|*c|buf:*c,size:z,buflen:z||0
+__h_errno_location|*i|||0
+__isoc23_fscanf|i|stream:*@FILE;,format:^c|vs1|0
+__isoc23_scanf|i|format:^c|vs0|0
+__isoc23_sscanf|i|s:^c,format:^c|vs1|0
+__isoc23_strtol|l|nptr:^c,endptr:**c,base:i||0
+__isoc23_strtoll|q|nptr:^c,endptr:**c,base:i||0
+__isoc23_strtoul|m|nptr:^c,endptr:**c,base:i||0
+__isoc23_strtoull|r|nptr:^c,endptr:**c,base:i||0
+__isoc99_fscanf|i|stream:*@FILE;,format:^c|vs1|0
+__isoc99_scanf|i|format:^c|vs0|0
+__isoc99_sscanf|i|s:^c,format:^c|vs1|0
+__libc_current_sigrtmax|i|||0
+__libc_current_sigrtmin|i|||0
+__libc_start_main|i|main:p,argc:i,argv:**c,init:p,fini:p,rtld_fini:p,stack_end:*v||0
+__longjmp_chk|v|env:*v,val:i|n|0
+__memcpy_chk|*v|dest:*v,src:^v,len:z,destlen:z||0
+__memmove_chk|*v|dest:*v,src:^v,len:z,destlen:z||0
+__mempcpy_chk|*v|dest:*v,src:^v,len:z,destlen:z||0
+__memset_chk|*v|dest:*v,c:i,len:z,destlen:z||0
+__pread_chk|y|fd:i,buf:*v,nbytes:z,offset:$off_t;,buflen:z||0
+__printf_chk|i|flag:i,format:^c|vf1|0
+__read_chk|y|fd:i,buf:*v,nbytes:z,buflen:z||0
+__readlink_chk|y|path:^c,buf:*c,len:z,buflen:z||0
+__realpath_chk|*c|name:^c,resolved:*c,resolvedlen:z||0
+__recv_chk|y|fd:i,buf:*v,n:z,buflen:z,flags:i||0
+__register_atfork|i|prepare:p,parent:p,child:p,dso_handle:*v||0
+__sigsetjmp|i|env:*v,savemask:i||0
+__snprintf_chk|i|s:*c,maxlen:z,flag:i,slen:z,format:^c|vf4|0
+__sprintf_chk|i|s:*c,flag:i,slen:z,format:^c|vf3|0
+__stack_chk_fail|v||n|0
+__stpcpy_chk|*c|dest:*c,src:^c,destlen:z||0
+__stpncpy_chk|*c|dest:*c,src:^c,len:z,destlen:z||0
+__strcat_chk|*c|dest:*c,src:^c,destlen:z||0
+__strcpy_chk|*c|dest:*c,src:^c,destlen:z||0
+__strncat_chk|*c|dest:*c,src:^c,len:z,destlen:z||0
+__strncpy_chk|*c|dest:*c,src:^c,len:z,destlen:z||0
+__syslog_chk|v|priority:i,flag:i,format:^c|vf2|0
+__tls_get_addr|*v|ti:*v||0
+__vasprintf_chk|i|result:**c,flag:i,format:^c,ap:*@struct __va_list_tag;||0
+__vdprintf_chk|i|fd:i,flag:i,format:^c,ap:*@struct __va_list_tag;||0
+__vfprintf_chk|i|stream:*@FILE;,flag:i,format:^c,ap:*@struct __va_list_tag;||0
+__vprintf_chk|i|flag:i,format:^c,ap:*@struct __va_list_tag;||0
+__vsnprintf_chk|i|s:*c,maxlen:z,flag:i,slen:z,format:^c,ap:*@struct __va_list_tag;||0
+__vsprintf_chk|i|s:*c,flag:i,slen:z,format:^c,ap:*@struct __va_list_tag;||0
+__vsyslog_chk|v|priority:i,flag:i,format:^c,ap:*@struct __va_list_tag;||0
+accept4|i|sockfd:i,addr:*v,addrlen:*u,flags:i||0
+backtrace|i|buffer:**v,size:i||0
+backtrace_symbols|**c|buffer:^*v,size:i||0
+backtrace_symbols_fd|v|buffer:^*v,size:i,fd:i||0
+canonicalize_file_name|*c|path:^c||0
+dl_iterate_phdr|i|callback:p,data:*v||0
+dlvsym|*v|handle:*v,name:^c,version:^c||0
+dup3|i|oldfd:i,newfd:i,flags:i||0
+epoll_create|i|size:i||0
+epoll_create1|i|flags:i||0
+epoll_ctl|i|epfd:i,op:i,fd:i,event:*v||0
+epoll_pwait|i|epfd:i,events:*v,maxevents:i,timeout:i,sigmask:^v||0
+epoll_wait|i|epfd:i,events:*v,maxevents:i,timeout:i||0
+error|v|status:i,errnum:i,format:^c|vf2|0
+error_at_line|v|status:i,errnum:i,filename:^c,linenum:u,format:^c|vf4|0
+eventfd|i|initval:u,flags:i||0
+fallocate|i|fd:i,mode:i,offset:$off_t;,len:$off_t;||0
+get_current_dir_name|*c|||0
+getauxval|m|type:m||0
+getrandom|y|buf:*v,buflen:z,flags:u||0
+gettid|l|||0
+gnu_get_libc_version|^c|||0
+inotify_add_watch|i|fd:i,pathname:^c,mask:u||0
+inotify_init|i|||0
+inotify_init1|i|flags:i||0
+inotify_rm_watch|i|fd:i,wd:i||0
+memfd_create|i|name:^c,flags:u||0
+mempcpy|*v|dest:*v,src:^v,n:z||0
+memrchr|*v|s:^v,c:i,n:z||0
+pipe2|i|pipefd:*i,flags:i||0
+posix_fadvise|i|fd:i,offset:$off_t;,len:$off_t;,advice:i||0
+ppoll|i|fds:*v,nfds:$nfds_t;,tmo_p:^v,sigmask:^v||0
+prctl|i|option:i|v|0
+pthread_getattr_np|i|thread:m,attr:*v||0
+pthread_getname_np|i|thread:m,name:*c,len:z||0
+pthread_setname_np|i|thread:m,name:^c||0
+pthread_timedjoin_np|i|thread:m,retval:**v,abstime:^v||0
+pthread_tryjoin_np|i|thread:m,retval:**v||0
+pthread_yield|i|||0
+sched_getaffinity|i|pid:i,cpusetsize:z,mask:*v||0
+sched_getcpu|i|||0
+sched_setaffinity|i|pid:i,cpusetsize:z,mask:^v||0
+secure_getenv|*c|name:^c||0
+sendfile|y|out_fd:i,in_fd:i,offset:*$off_t;,count:z||0
+signalfd|i|fd:i,mask:^v,flags:i||0
+strcasestr|*c|haystack:^c,needle:^c||0
+strchrnul|*c|s:^c,c:i||0
+syscall|l|number:l|v|0
+timerfd_create|i|clockid:i,flags:i||0
+timerfd_gettime|i|fd:i,curr_value:*v||0
+timerfd_settime|i|fd:i,flags:i,new_value:^v,old_value:*v||0
+=daylight|i||0
+=environ|**c||0
+=optarg|*c||0
+=opterr|i||0
+=optind|i||0
+=optopt|i||0
+=program_invocation_name|*c||0
+=program_invocation_short_name|*c||0
+=stderr|*@FILE;||0
+=stdin|*@FILE;||0
+=stdout|*@FILE;||0
+=timezone|l||0
