@@ -134,6 +134,49 @@ fn memory_is_sparse_deterministic_and_byte_granular() {
     // Reset forgets the writes.
     a.reset(7);
     assert_eq!(a.load(0x2000, Ty::I8).low_u64(), u64::from(Memory::background(7, 0x2000)));
+
+    // The access record: every read and write in order, only while recording.
+    assert_eq!(a.accesses(), []);
+    a.record_accesses(true);
+    a.store(0x3000, &Value::new(Ty::I16, 7));
+    a.load(0x3001, Ty::I64);
+    let mut one = [0u8; 1];
+    a.read(u64::MAX, &mut one);
+    let access = |addr, len, write| Access { addr, len, write };
+    assert_eq!(a.accesses(), [access(0x3000, 2, true), access(0x3001, 8, false), access(u64::MAX, 1, false)]);
+    a.reset(7);
+    assert_eq!(a.accesses(), []);
+    a.load(0, Ty::I8);
+    assert_eq!(a.accesses().len(), 1);
+    a.record_accesses(false);
+    a.load(0, Ty::I8);
+    assert_eq!(a.accesses(), []);
+}
+
+#[test]
+fn recorded_accesses_show_what_a_run_touched() {
+    // A load that feeds nothing and a store, in program order: what a harness needs to decide
+    // whether the machine would have faulted.
+    let func = parsed(
+        "b0:\n  v0:64 = getreg r1\n  v1:32 = load v0\n  v2:64 = getreg r2\n  store v2, v1\n  return []\n",
+        "reg",
+    );
+    let mut memory = Memory::new(1);
+    memory.write(0x1000, &[1, 2, 3, 4]);
+    memory.record_accesses(true);
+    let mut trace = Trace::new();
+    Interp::new().run(
+        &func,
+        &regs(&[(R1, 0x1000), (R2, 0x9000)]),
+        &mut memory,
+        &mut HashOracle::new(1),
+        10,
+        &mut trace,
+    );
+    let expected =
+        [Access { addr: 0x1000, len: 4, write: false }, Access { addr: 0x9000, len: 4, write: true }];
+    assert_eq!(memory.accesses(), expected);
+    assert_eq!(memory.load(0x9000, Ty::I32).low_u64(), 0x0403_0201);
 }
 
 #[test]

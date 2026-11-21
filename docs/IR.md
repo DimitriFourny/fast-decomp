@@ -456,7 +456,10 @@ After a run `interp.regs()` is the final register state (register form; in SSA f
 **Memory.** `Memory::new(seed)`: sparse, byte-granular, all 2^64 addresses readable and writable, nothing
 faults. A byte never written reads as `Memory::background(seed, address)`, a fixed pseudo-random function,
 so two runs with the same seed see the same unknown memory whatever they touch. `read`/`write` bytes,
-`load`/`store` values (little-endian), `reset`.
+`load`/`store` values (little-endian), `reset`. `record_accesses(true)` makes the memory log every access
+(`Access { addr, len, write }`, in order): a harness comparing with a real CPU preloads its mapped bytes
+with `write`, starts recording, runs, and decides from `accesses()` whether the machine would have faulted
+(the IR itself has no notion of an unmapped address).
 
 **Oracle.** Everything the IR leaves open is asked of the `Oracle`:
 

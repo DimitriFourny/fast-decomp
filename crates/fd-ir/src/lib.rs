@@ -21,8 +21,8 @@ pub use function::{
     Block, Edge, EdgeData, Form, Function, Inst, InstData, InstIter, SYNTHETIC, Site, SiteData,
 };
 pub use interp::{
-    Effect, EffectKind, Event, EventKind, HashOracle, Interp, Memory, Oracle, RegState, RunStats, Trace,
-    TraceCompare,
+    Access, Effect, EffectKind, Event, EventKind, HashOracle, Interp, Memory, Oracle, RegState, RunStats,
+    Trace, TraceCompare,
 };
 pub use isa::{AbiDesc, IntrinsicDesc, IsaDesc, RegClass, RegDesc, RegId, RegSet, test_isa};
 pub use ops::{

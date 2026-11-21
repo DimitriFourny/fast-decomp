@@ -57,28 +57,54 @@ impl Hasher for PageHasher {
     }
 }
 
+/// One memory access, as recorded by [`Memory::record_accesses`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Access {
+    pub addr: u64,
+    /// Number of bytes.
+    pub len: u32,
+    pub write: bool,
+}
+
 /// Sparse byte-granular memory over the whole 64-bit address space.
 ///
 /// A byte that was never written reads as a pseudo-random byte that depends only on the seed and
-/// the address, so two runs with the same seed see the same "unknown" memory. Nothing faults.
+/// the address, so two runs with the same seed see the same "unknown" memory. Nothing faults;
+/// a harness that needs to know whether the machine would have faulted records the accesses and
+/// checks them against its own memory map.
 pub struct Memory {
     seed: u64,
     pages: HashMap<u64, Box<[u8; PAGE as usize]>, BuildHasherDefault<PageHasher>>,
+    log: Option<Vec<Access>>,
 }
 
 impl Memory {
     pub fn new(seed: u64) -> Memory {
-        Memory { seed, pages: HashMap::default() }
+        Memory { seed, pages: HashMap::default(), log: None }
+    }
+
+    /// Starts (`true`) or stops (`false`) recording every `read`/`write` (and so every load and
+    /// store) in order. Starting clears the previous record.
+    pub fn record_accesses(&mut self, on: bool) {
+        self.log = on.then(Vec::new);
+    }
+
+    /// The accesses recorded since recording started; empty when it is off.
+    pub fn accesses(&self) -> &[Access] {
+        self.log.as_deref().unwrap_or(&[])
     }
 
     pub fn seed(&self) -> u64 {
         self.seed
     }
 
-    /// Forgets every write (and optionally changes the seed).
+    /// Forgets every write and recorded access, and sets the seed.
     pub fn reset(&mut self, seed: u64) {
         self.seed = seed;
         self.pages.clear();
+        if let Some(log) = &mut self.log {
+            log.clear();
+        }
     }
 
     /// The content of the byte at `addr` before any write.
@@ -100,6 +126,9 @@ impl Memory {
 
     /// Reads `out.len()` bytes starting at `addr` (wrapping at the end of the address space).
     pub fn read(&mut self, addr: u64, out: &mut [u8]) {
+        if let Some(log) = &mut self.log {
+            log.push(Access { addr, len: out.len() as u32, write: false });
+        }
         let offset = (addr % PAGE) as usize;
         if offset + out.len() <= PAGE as usize {
             out.copy_from_slice(&self.page(addr / PAGE)[offset..offset + out.len()]);
@@ -113,6 +142,9 @@ impl Memory {
 
     /// Writes `bytes` starting at `addr` (wrapping at the end of the address space).
     pub fn write(&mut self, addr: u64, bytes: &[u8]) {
+        if let Some(log) = &mut self.log {
+            log.push(Access { addr, len: bytes.len() as u32, write: true });
+        }
         let offset = (addr % PAGE) as usize;
         if offset + bytes.len() <= PAGE as usize {
             self.page(addr / PAGE)[offset..offset + bytes.len()].copy_from_slice(bytes);
