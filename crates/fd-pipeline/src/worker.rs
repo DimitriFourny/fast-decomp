@@ -418,7 +418,7 @@ impl Worker {
             Resolver::new(session.program(), session.abi(), &session.imports, callees, component, &buffers);
         let is_check = |va: Va| session.canary_checks.binary_search(&va).is_ok();
         let names = session.names();
-        let strings = |va: u64| names.string_literal(Va(va));
+        let strings = ImageStrings(&names);
         let own = session.own_proto(id).and_then(|i| session.imports.own(i)).map(|p| (p, Evidence::Likely));
         let ctx = Context {
             stack: StackContext {
@@ -563,6 +563,15 @@ impl Worker {
             text::strip_provenance(out, start);
         }
         Ok(())
+    }
+}
+
+/// The image's string literals, for the interface stage's format rules.
+struct ImageStrings<'a, 's>(&'a crate::names::Names<'s>);
+
+impl fd_analysis::interface::Strings for ImageStrings<'_, '_> {
+    fn string_at(&self, va: u64) -> Option<&[u8]> {
+        self.0.string_literal(Va(va))
     }
 }
 

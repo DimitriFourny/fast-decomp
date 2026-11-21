@@ -157,6 +157,7 @@ fn run_file(
             canary: CanaryFacts { sources: &sources, is_check: Some(&is_check) },
             escape_rule: rule,
         },
+        interface: Default::default(),
     };
 
     let code = |va: Va, len: usize| image.bytes_from(va.0).and_then(|bytes| bytes.get(..len));

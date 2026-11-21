@@ -45,7 +45,13 @@ pub fn analyze_with(body: &str, abi: &AbiDesc, ctx: &StackContext) -> Run {
     let mut work = before.clone();
     let mut facts = Facts::default();
     let mut scratch = AnalysisScratch::new();
-    let stats = analyze(&mut work, abi, &Context { stack: *ctx }, &mut facts, &mut scratch);
+    let stats = analyze(
+        &mut work,
+        abi,
+        &Context { stack: *ctx, interface: Default::default() },
+        &mut facts,
+        &mut scratch,
+    );
     if let Err(violations) = verify(&work) {
         panic!("the result does not verify: {}\n{}", violations[0], canonical(&work));
     }

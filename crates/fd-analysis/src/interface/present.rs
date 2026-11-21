@@ -480,7 +480,7 @@ fn variadic_count(
         }
         return Some(s.classes.len());
     }
-    let bytes = (ctx.strings?)(constant)?;
+    let bytes = ctx.strings?.string_at(constant)?;
     let ok = if kind == 0 { printf_args(bytes, &mut s.classes) } else { scanf_args(bytes, &mut s.classes) };
     ok.then_some(s.classes.len())
 }

@@ -250,6 +250,13 @@ pub trait CalleeFacts {
     fn callee(&self, site: Va, target: Option<Va>) -> Callee<'_>;
 }
 
+/// String literals of the image.
+pub trait Strings {
+    /// The bytes (without the terminator) of a NUL-terminated string literal in read-only memory
+    /// at `va`.
+    fn string_at(&self, va: u64) -> Option<&[u8]>;
+}
+
 /// What the interface stage is told about the image and the function.
 #[derive(Clone, Copy, Default)]
 pub struct InterfaceContext<'a> {
@@ -259,7 +266,7 @@ pub struct InterfaceContext<'a> {
     /// Discovery proved that the function does not return.
     pub noreturn: bool,
     /// The bytes of a NUL-terminated string literal in read-only memory at an address.
-    pub strings: Option<&'a dyn Fn(u64) -> Option<&'a [u8]>>,
+    pub strings: Option<&'a dyn Strings>,
     /// The write and clobber sets the lifter gives a call to an unknown callee (`None`:
     /// `abi.call_site_sets()`).
     pub unknown_call: Option<(RegSet, RegSet)>,

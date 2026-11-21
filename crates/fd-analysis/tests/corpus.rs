@@ -35,7 +35,7 @@ fn check_binary(path: &str, rule: EscapeRule) -> (u32, u32) {
     let sources: &[CanarySource] = if image.abi() == Abi::SysV { &sources } else { &[] };
     let ctx = Context {
         stack: StackContext { canary: CanaryFacts { sources, is_check: Some(&is_check) }, escape_rule: rule },
-        independent_answers: false,
+        interface: Default::default(),
     };
     let code = |va: Va, len: usize| image.bytes_from(va.0).and_then(|bytes| bytes.get(..len));
     let (mut builder, mut graph) = (FuncGraphBuilder::new(), FuncGraph::new());

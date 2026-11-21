@@ -443,9 +443,9 @@ pub(crate) fn write_interface(
         (ResultKind::Value, Some(reg)) => {
             let class =
                 if isa.reg(reg).is_some_and(|d| d.bits > 64) { ValueClass::Float } else { ValueClass::Int };
-            let _ = write!(out, "{} /*{}*/", ty(class, result.bits), reg_name(reg));
+            let _ = write!(out, "{}@{}", ty(class, result.bits), reg_name(reg));
         }
-        _ => out.push_str("? /*result undecided*/"),
+        _ => out.push_str("?"),
     }
     out.push(' ');
     comment(
@@ -466,19 +466,18 @@ pub(crate) fn write_interface(
         }
         match p.loc {
             Loc::Reg(reg) => {
-                let _ = write!(out, " /*{}", reg_name(reg));
+                let _ = write!(out, "@{}", reg_name(reg));
             }
             Loc::Stack(off) => {
-                let _ = write!(out, " /*stack+{off:#x}");
+                let _ = write!(out, "@stack+{off:#x}");
             }
         }
-        if !p.used {
-            out.push_str(", unused");
+        match (p.used, p.evidence) {
+            (false, Evidence::Likely) => out.push_str(" (unused, likely)"),
+            (false, Evidence::Proven) => out.push_str(" (unused)"),
+            (true, Evidence::Likely) => out.push_str(" (likely)"),
+            (true, Evidence::Proven) => {}
         }
-        if p.evidence == Evidence::Likely {
-            out.push_str(", likely");
-        }
-        out.push_str("*/");
     }
     if i.variadic {
         out.push_str(if i.params.is_empty() { "..." } else { ", ..." });
