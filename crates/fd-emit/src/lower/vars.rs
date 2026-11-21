@@ -1,0 +1,299 @@
+//! Variables: one per coalescing class or lone value, their declared type class, and the layout
+//! of the frame locations the text names.
+
+use fd_ir::{Inst, Op, Ty};
+
+use super::{Class, FrameUse, Lower};
+use crate::ast::{Expr, FrameObject, Stmt, Var, VarClass, VarId, VarKind};
+use crate::facts::{ParamLoc, TypeHint};
+
+const SIGNED_USE: u8 = 1;
+const UNSIGNED_USE: u8 = 2;
+const FLOAT_USE: u8 = 4;
+
+impl Lower<'_, '_> {
+    /// Gives every variable-like value its variable, in position order (so that numbering is
+    /// stable), one per coalescing class.
+    pub(crate) fn assign_vars(&mut self) {
+        let func = self.func;
+        self.t.var.reset(func.num_insts(), VarId::NONE);
+        self.t.class_var.clear();
+        self.t.class_var.resize(self.t.cand_value.len(), VarId::NONE);
+        let all_reachable = func.num_live_blocks() == self.cfg.rpo().len();
+        let cfg = self.cfg;
+        let unreachable = func.blocks().filter(|&block| !all_reachable && !cfg.is_reachable(block));
+        for block in cfg.rpo().iter().copied().chain(unreachable) {
+            for inst in func.block_insts(block) {
+                let class = self.t.class[inst];
+                if !class.is_variable() {
+                    continue;
+                }
+                let var = match self.class_root(inst) {
+                    Some(root) => {
+                        let existing = self.t.class_var[root as usize];
+                        if existing.is_some() {
+                            existing
+                        } else {
+                            let var = self.new_var(func.ty(inst), VarKind::Local);
+                            self.t.class_var[root as usize] = var;
+                            var
+                        }
+                    }
+                    None => self.new_var(func.ty(inst), VarKind::Local),
+                };
+                self.t.var[inst] = var;
+                if class == Class::Input {
+                    self.make_input(var, inst);
+                }
+                if self.ast.vars[var].fact.is_none() && !self.facts.values.is_empty() {
+                    self.ast.vars[var].fact = self.facts.value_index(inst);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn new_var(&mut self, ty: Ty, kind: VarKind) -> VarId {
+        self.ast.vars.push(Var { ty, kind, class: VarClass::Unsigned, fact: None, param: None })
+    }
+
+    fn make_input(&mut self, var: VarId, entry_reg: Inst) {
+        let reg = self.func.inst(entry_reg).reg();
+        let slot = &mut self.ast.vars[var];
+        if !matches!(slot.kind, VarKind::Input(_)) {
+            slot.kind = VarKind::Input(reg);
+            slot.param = self.facts.params.and_then(|params| {
+                params.iter().position(|param| param.loc == ParamLoc::Reg(reg)).map(|index| index as u32)
+            });
+            self.ast.inputs.push(var);
+        }
+    }
+
+    /// After the tree is built: type classes from the uses in the tree, then from facts; and the
+    /// frame objects.
+    pub(crate) fn finish_vars(&mut self) {
+        self.vote_classes();
+        self.apply_type_facts();
+        self.layout_frame();
+        self.stats.vars = self.ast.vars.len() as u32;
+        self.stats.statements = self.ast.stmts.len() as u32;
+    }
+
+    /// A variable only ever read as a signed number is declared signed; one only ever read or
+    /// produced as a float is declared `float`/`double`. Everything else is unsigned.
+    fn vote_classes(&mut self) {
+        let ast = &mut *self.ast;
+        let votes = &mut self.t.var_votes;
+        votes.clear();
+        votes.resize(ast.vars.len(), 0);
+        let var_of = |ast: &crate::Ast, id: crate::ExprId| match ast.expr(id) {
+            Expr::Var(var) => Some(var),
+            _ => None,
+        };
+        for id in ast.exprs.ids() {
+            match ast.expr(id) {
+                Expr::Op { op, sub, args, .. } if sub.lane().is_scalar() => {
+                    for (index, &arg) in args.iter().enumerate() {
+                        if arg.is_none() {
+                            break;
+                        }
+                        let Some(var) = var_of(ast, arg) else { continue };
+                        votes[var.index()] |= operand_vote(op, sub.kind(), index);
+                    }
+                }
+                Expr::Load(addr) => {
+                    if let Some(var) = var_of(ast, addr) {
+                        votes[var.index()] |= UNSIGNED_USE;
+                    }
+                }
+                _ => {}
+            }
+        }
+        for id in ast.stmts.ids() {
+            if let Stmt::Assign { var, value } = ast.stmt(id) {
+                if let Expr::Op { op, sub, .. } = ast.expr(value) {
+                    if sub.lane().is_scalar() && produces_float(op) {
+                        votes[var.index()] |= FLOAT_USE;
+                    }
+                }
+            }
+        }
+        for (var, &vote) in ast.vars.iter_mut().zip(votes.iter()) {
+            let bits = var.ty.bits();
+            var.class = if vote == SIGNED_USE && matches!(bits, 8 | 16 | 32 | 64) {
+                VarClass::Signed
+            } else if vote == FLOAT_USE && matches!(bits, 32 | 64) {
+                VarClass::Float
+            } else {
+                VarClass::Unsigned
+            };
+        }
+    }
+
+    fn apply_type_facts(&mut self) {
+        let facts = self.facts;
+        for var in self.ast.vars.iter_mut() {
+            let hint = match (var.param, var.fact) {
+                (Some(param), _) => facts.params.and_then(|params| params.get(param as usize)?.ty),
+                (None, Some(fact)) => facts.values.get(fact as usize).and_then(|fact| fact.ty),
+                (None, None) => None,
+            };
+            let Some(hint) = hint else { continue };
+            let bits = var.ty.bits();
+            match hint {
+                TypeHint::Int { bits: hint_bits, signed } if u32::from(hint_bits) == bits => {
+                    var.class = if signed && matches!(bits, 8 | 16 | 32 | 64) {
+                        VarClass::Signed
+                    } else {
+                        VarClass::Unsigned
+                    };
+                }
+                TypeHint::Bool if bits == 1 => var.class = VarClass::Unsigned,
+                TypeHint::Float if matches!(bits, 32 | 64) => var.class = VarClass::Float,
+                TypeHint::Ptr { pointee } if bits == u32::from(self.func.isa().ptr_bits) => {
+                    let pointee = pointee.filter(|&index| (index as usize) < facts.structs.len());
+                    var.class = VarClass::Pointer(pointee.unwrap_or(u32::MAX));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Turns the recorded frame uses into disjoint objects: overlapping accesses form one
+    /// object; an address that is only taken starts an object that reaches to the next one.
+    fn layout_frame(&mut self) {
+        let uses = &mut self.t.frame_uses;
+        if let Some(params) = self.facts.params {
+            for param in params {
+                if let ParamLoc::Stack(offset) = param.loc {
+                    // The parameter is an object even when only part of it is read.
+                    let size = match param.ty {
+                        Some(TypeHint::Int { bits, .. }) => u32::from(bits).div_ceil(8).max(1),
+                        Some(TypeHint::Bool) => 1,
+                        _ => u32::from(self.func.isa().ptr_bits) / 8,
+                    };
+                    uses.push(FrameUse { offset, size });
+                }
+            }
+        }
+        if uses.is_empty() {
+            return;
+        }
+        uses.sort_unstable();
+        uses.dedup();
+        let frame = &mut self.ast.frame;
+        // Accesses first: merge the ones that overlap.
+        for item in uses.iter().filter(|item| item.size != 0) {
+            let end = item.offset.saturating_add(i64::from(item.size));
+            match frame.last_mut() {
+                Some(last) if item.offset < last.offset + i64::from(last.size) => {
+                    let last_end = last.offset + i64::from(last.size);
+                    // A second access that differs from the first makes the object a byte array.
+                    last.scalar = false;
+                    if end > last_end {
+                        last.size = (end - last.offset).min(i64::from(u32::MAX)) as u32;
+                    }
+                }
+                _ => frame.push(FrameObject { offset: item.offset, size: item.size, scalar: true, param: None }),
+            }
+        }
+        // Addresses that fall into no accessed object get an object of their own.
+        let accessed = frame.len();
+        for item in uses.iter().filter(|item| item.size == 0) {
+            let index = frame[..accessed].partition_point(|object| object.offset <= item.offset);
+            let inside = index
+                .checked_sub(1)
+                .is_some_and(|i| item.offset < frame[i].offset + i64::from(frame[i].size));
+            if inside {
+                // An address into the middle of an object: it is not one scalar.
+                if frame[index - 1].offset != item.offset {
+                    frame[index - 1].scalar = false;
+                }
+                continue;
+            }
+            frame.push(FrameObject { offset: item.offset, size: 0, scalar: false, param: None });
+        }
+        frame.sort_unstable_by_key(|object| object.offset);
+        frame.dedup_by_key(|object| object.offset);
+        // Size the address-only objects: up to the next object, and not across the stack pointer
+        // at entry.
+        let word = i64::from(self.func.isa().ptr_bits / 8).max(1);
+        for index in 0..frame.len() {
+            if frame[index].size != 0 {
+                continue;
+            }
+            let offset = frame[index].offset;
+            let mut end = match frame.get(index + 1) {
+                Some(next) => next.offset,
+                None if offset < 0 => 0,
+                None => offset + word,
+            };
+            if offset < 0 && end > 0 {
+                end = 0;
+            }
+            frame[index].size = (end - offset).clamp(1, 1 << 20) as u32;
+        }
+        if let Some(params) = self.facts.params {
+            for (index, param) in params.iter().enumerate() {
+                if let ParamLoc::Stack(offset) = param.loc {
+                    if let Ok(found) = frame.binary_search_by_key(&offset, |object| object.offset) {
+                        frame[found].param = Some(index as u32);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// How operand `index` of `op` reads its bits.
+fn operand_vote(op: Op, kind: u8, index: usize) -> u8 {
+    use fd_ir::IntCC;
+    match op {
+        Op::ICmp => match IntCC::from_raw(kind) {
+            Some(IntCC::Slt | IntCC::Sle | IntCC::Sgt | IntCC::Sge) => SIGNED_USE,
+            Some(IntCC::Ult | IntCC::Ule | IntCC::Ugt | IntCC::Uge) => UNSIGNED_USE,
+            _ => 0,
+        },
+        Op::SDiv | Op::SRem | Op::MulHiS | Op::SMin | Op::SMax | Op::AddSatS | Op::SubSatS => SIGNED_USE,
+        Op::UDiv | Op::URem | Op::MulHiU | Op::UMin | Op::UMax | Op::AddSatU | Op::SubSatU => UNSIGNED_USE,
+        Op::AShr if index == 0 => SIGNED_USE,
+        Op::LShr | Op::Rol | Op::Ror if index == 0 => UNSIGNED_USE,
+        Op::SExt | Op::TruncSatS | Op::TruncSatSU | Op::SIToF => SIGNED_USE,
+        Op::ZExt | Op::TruncSatU | Op::UIToF | Op::Extract | Op::Concat => UNSIGNED_USE,
+        Op::FAdd
+        | Op::FSub
+        | Op::FMul
+        | Op::FDiv
+        | Op::FMin
+        | Op::FMax
+        | Op::FSqrt
+        | Op::FNeg
+        | Op::FAbs
+        | Op::FRound
+        | Op::FMulAdd
+        | Op::FCmp
+        | Op::FConvert
+        | Op::FToSI
+        | Op::FToUI => FLOAT_USE,
+        _ => 0,
+    }
+}
+
+fn produces_float(op: Op) -> bool {
+    matches!(
+        op,
+        Op::FAdd
+            | Op::FSub
+            | Op::FMul
+            | Op::FDiv
+            | Op::FMin
+            | Op::FMax
+            | Op::FSqrt
+            | Op::FNeg
+            | Op::FAbs
+            | Op::FRound
+            | Op::FMulAdd
+            | Op::FConvert
+            | Op::SIToF
+            | Op::UIToF
+    )
+}

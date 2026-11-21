@@ -1,0 +1,175 @@
+//! What the emitter is told about a function beyond its IR: analysis facts and names.
+//!
+//! Everything here is optional. With `Facts::default()` and [`NoNames`] the emitter prints the
+//! *raw presentation*: registers as inputs, register snapshots at calls and returns, numbers for
+//! addresses. `docs/EMIT.md` documents every field.
+
+use fd_core::Va;
+use fd_ir::{Inst, RegId};
+
+/// A type the analysis proposes for a value, a parameter or a result. The IR gives the width;
+/// a hint whose width disagrees with the value it is attached to is ignored.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TypeHint {
+    Int {
+        bits: u16,
+        signed: bool,
+    },
+    Bool,
+    /// `float` for 32 bits, `double` for 64.
+    Float,
+    /// A pointer. `pointee` indexes [`Facts::structs`]; `None` is `void *`.
+    Ptr {
+        pointee: Option<u32>,
+    },
+}
+
+/// A record layout for `p->field` printing.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct StructFact<'a> {
+    pub name: &'a str,
+    /// Sorted by offset.
+    pub fields: &'a [FieldFact<'a>],
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct FieldFact<'a> {
+    pub offset: u32,
+    pub bits: u16,
+    /// `None` prints `field_0x<offset>`.
+    pub name: Option<&'a str>,
+}
+
+/// Where a parameter arrives.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ParamLoc {
+    /// In a register: the function's `EntryReg` of it.
+    Reg(RegId),
+    /// On the stack, at this byte offset from the stack pointer at entry.
+    Stack(i64),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ParamFact<'a> {
+    pub loc: ParamLoc,
+    pub ty: Option<TypeHint>,
+    /// `None` prints `a<position>`.
+    pub name: Option<&'a str>,
+    /// The parameter is a heuristic: it prints with a `/* likely */` mark.
+    pub likely: bool,
+}
+
+/// The function's result: which registers of the `Return` snapshot carry it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ResultFact<'a> {
+    /// Empty: the function returns nothing (`void`).
+    pub regs: &'a [RegId],
+    pub ty: Option<TypeHint>,
+    pub likely: bool,
+}
+
+/// The arguments and results of one call.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct CallFact<'a> {
+    /// The `Call` or `TailCall` instruction.
+    pub call: Inst,
+    /// The argument values, in order. They may be operands of the snapshot or any other value
+    /// that dominates the call (a stack argument).
+    pub args: &'a [Inst],
+    /// The registers that carry results, the primary one first. A `CallDef` of another register
+    /// that is used still prints, as an explicit output.
+    pub results: &'a [RegId],
+    pub likely: bool,
+}
+
+/// A type and a name for the variable that holds a value.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ValueFact<'a> {
+    pub value: Inst,
+    pub ty: Option<TypeHint>,
+    pub name: Option<&'a str>,
+    pub likely: bool,
+}
+
+/// Analysis results for one function. All slices may be empty and both options `None`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Facts<'a> {
+    /// The parameter list in order. `None`: every register read at entry is an input named after
+    /// the register.
+    pub params: Option<&'a [ParamFact<'a>]>,
+    /// `None`: every `Return` prints the candidate result registers of its snapshot.
+    pub result: Option<ResultFact<'a>>,
+    /// Sorted by `call`.
+    pub calls: &'a [CallFact<'a>],
+    /// Sorted by `value`.
+    pub values: &'a [ValueFact<'a>],
+    pub structs: &'a [StructFact<'a>],
+    /// Lines for the header comment: diagnostics, premise notes.
+    pub notes: &'a [&'a str],
+    /// The function's size in bytes, for the header comment.
+    pub size: Option<u64>,
+}
+
+impl<'a> Facts<'a> {
+    pub fn call(&self, call: Inst) -> Option<&CallFact<'a>> {
+        let index = self.calls.binary_search_by_key(&call, |fact| fact.call).ok()?;
+        self.calls.get(index)
+    }
+
+    pub fn value_index(&self, value: Inst) -> Option<u32> {
+        self.values.binary_search_by_key(&value, |fact| fact.value).ok().map(|index| index as u32)
+    }
+}
+
+/// What kind of thing lives at an address that has no name.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AddressKind {
+    /// Not known to be an address: a constant with this value prints as a number.
+    Unknown,
+    /// Code: prints `sub_<hex>`.
+    Code,
+    /// Data: prints `&g_<hex>`.
+    Data,
+}
+
+/// Resolves addresses to names. Every method has a default, so a resolver implements what it
+/// knows. Returned names are printed as they are: they must be C identifiers.
+pub trait Names {
+    /// The name of the function that starts at `va`.
+    fn function_name(&self, _va: Va) -> Option<&str> {
+        None
+    }
+
+    /// The name of the import whose slot (IAT entry, GOT entry) or stub is at `va`. A call
+    /// through the slot prints as a call of the name.
+    fn import_name(&self, _va: Va) -> Option<&str> {
+        None
+    }
+
+    /// The name of the data object at `va`.
+    fn data_name(&self, _va: Va) -> Option<&str> {
+        None
+    }
+
+    /// The bytes of the string that starts at `va` (without terminator), when the address is
+    /// known to hold one. A constant with this value prints as a C string literal.
+    fn string_literal(&self, _va: Va) -> Option<&[u8]> {
+        None
+    }
+
+    /// What an unnamed address is.
+    fn address_kind(&self, _va: Va) -> AddressKind {
+        AddressKind::Unknown
+    }
+
+    /// The mnemonic of the machine instruction at `va`, for the marker of an unknown effect.
+    fn mnemonic(&self, _va: Va) -> Option<&str> {
+        None
+    }
+}
+
+/// The resolver that knows nothing.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoNames;
+
+impl Names for NoNames {}
