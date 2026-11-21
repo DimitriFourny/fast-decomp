@@ -3,7 +3,8 @@
 //!
 //! ```sh
 //! cargo run --release -p fd-opt --example opt_corpus -- [--check RUNS] [--repeat N] [--slowest K] FILE...
-//! cargo run -p fd-opt --example opt_corpus -- --dump 0x401230 FILE    # one function, before and after
+//! cargo run -p fd-opt --example opt_corpus -- --dump 0x401230 FILE    # one function after `optimize`
+//! cargo run -p fd-opt --example opt_corpus -- --find trapif FILE      # functions whose result has the op
 //! ```
 //!
 //! `--check RUNS` verifies every result and compares it with the lifted function on `RUNS`
@@ -52,6 +53,8 @@ struct Totals {
     step_limited: u64,
     /// (time of `optimize`, start address, machine instructions)
     slowest: Vec<(Duration, u64, u32)>,
+    /// Instructions of the results, by operation.
+    ops: Vec<u64>,
 }
 
 struct Workspace {
@@ -81,6 +84,7 @@ fn run(
     mode: Mode,
     check: u32,
     keep: usize,
+    find: Option<&str>,
     w: &mut Workspace,
 ) -> (Totals, Duration) {
     let abi = if image.abi() == Abi::Win64 { &WIN64 } else { &SYSV };
@@ -122,7 +126,25 @@ fn run(
         for (total, &fired) in totals.fired.iter_mut().zip(&opt.simplify.fired) {
             *total += u64::from(fired);
         }
+        if let Some(name) = find {
+            let optimized: &Function = if check > 0 { &w.work } else { &w.lifted };
+            let count = optimized
+                .blocks()
+                .flat_map(|block| optimized.block_insts(block))
+                .filter(|&inst| optimized.op(inst).name() == name)
+                .count();
+            if count > 0 {
+                println!("{start:#x}: {count} {name} in {} machine instructions", stats.machine_insts);
+            }
+        }
         if keep > 0 {
+            let optimized: &Function = if check > 0 { &w.work } else { &w.lifted };
+            totals.ops.resize(fd_ir::Op::ALL.len(), 0);
+            for block in optimized.blocks() {
+                for inst in optimized.block_insts(block) {
+                    totals.ops[optimized.op(inst) as usize] += 1;
+                }
+            }
             totals.slowest.push((elapsed, start, stats.machine_insts));
             if totals.slowest.len() > 4 * keep {
                 totals.slowest.sort_unstable_by(|a, b| b.cmp(a));
@@ -192,6 +214,7 @@ fn dump_function(image: &Image, ranges: &[(u64, u64)], va: u64, w: &mut Workspac
 
 fn main() {
     let (mut check, mut repeat, mut keep, mut dump) = (0, 1, 0, None);
+    let mut find: Option<String> = None;
     let mut files = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -200,6 +223,7 @@ fn main() {
             "--check" => check = number(),
             "--repeat" => repeat = number(),
             "--slowest" => keep = number() as usize,
+            "--find" => find = args.next(),
             "--dump" => {
                 let text = args.next().unwrap_or_default();
                 dump = u64::from_str_radix(text.trim_start_matches("0x"), 16).ok();
@@ -233,9 +257,9 @@ fn main() {
         let name =
             std::path::Path::new(file).file_name().map_or(file.clone(), |n| n.to_string_lossy().into_owned());
         // Validation and statistics first; then the timings, each the best of `repeat` passes.
-        let (totals, _) = run(&image, &ranges, Mode::Optimize, check, keep, &mut w);
+        let (totals, _) = run(&image, &ranges, Mode::Optimize, check, keep, find.as_deref(), &mut w);
         let best = |mode: Mode, w: &mut Workspace| {
-            (0..repeat).map(|_| run(&image, &ranges, mode, 0, 0, w).1).min().unwrap_or_default()
+            (0..repeat).map(|_| run(&image, &ranges, mode, 0, 0, None, w).1).min().unwrap_or_default()
         };
         let lift_time = best(Mode::Lift, &mut w);
         let ssa_time = best(Mode::Ssa, &mut w).saturating_sub(lift_time);
@@ -272,6 +296,16 @@ fn main() {
                 "  verifier violations: {}; V3 differences: {} ({} runs compared, {} of them cut at the step limit)",
                 totals.violations, totals.differences, totals.compared_runs, totals.step_limited
             );
+        }
+        if !totals.ops.is_empty() {
+            let mut ops: Vec<(u64, &str)> = fd_ir::Op::ALL
+                .iter()
+                .map(|&op| (totals.ops[op as usize], op.name()))
+                .filter(|&(n, _)| n > 0)
+                .collect();
+            ops.sort_unstable_by(|a, b| b.cmp(a));
+            let ops: Vec<String> = ops.iter().map(|(n, name)| format!("{name} {n}")).collect();
+            println!("  result by operation: {}", ops.join(", "));
         }
         for (time, start, insts) in &totals.slowest {
             println!("  slow: {start:#x}, {insts} machine instructions, {:.2} ms", time.as_secs_f64() * 1e3);

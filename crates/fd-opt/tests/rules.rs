@@ -240,6 +240,11 @@ fn negation_and_complement() {
         "v0:64 = entryreg r1; v1:64 = entryreg r2; v2:64 = sub v0, v1; v3:64 = neg v2; return [r0=v3]",
         "v0:64 = entryreg r1; v1:64 = entryreg r2; v2:64 = sub v1, v0; return [r0=v2]",
     );
+    // neg rsi; sbb eax, eax: -(zext bit) is the bit replicated.
+    rule(
+        "v0:1 = entryreg zf; v1:64 = zext v0; v2:64 = neg v1; return [r0=v2]",
+        "v0:1 = entryreg zf; v1:64 = sext v0; return [r0=v1]",
+    );
     // -(x * c)
     rule(
         "v0:64 = entryreg r1; v1:64 = const 3; v2:64 = mul v0, v1; v3:64 = neg v2; return [r0=v3]",
@@ -1243,6 +1248,12 @@ fn wide_signed_division_narrows() {
          v5:64 = trunc v4; v6:128 = sext v5; v7:1 = ne v6, v4; trapif.de v7; v8:128 = srem v2, v3; v9:64 = trunc v8; return [r2=v9]",
         "v0:64 = entryreg r0; v1:64 = entryreg r1; v2:64 = srem v0, v1; return [r2=v2]",
     );
+    // movsxd rsi, esi; cqo; idiv rsi: the divisor is extended from fewer bits than the dividend.
+    rule(
+        "v0:64 = entryreg r0; v1:64 = entryreg r1; v2:32 = trunc v1; v3:128 = sext v0; v4:128 = sext v2; v5:128 = sdiv v3, v4; \
+         v6:64 = trunc v5; v7:128 = sext v6; v8:1 = ne v7, v5; trapif.de v8; return [r0=v6]",
+        "v0:64 = entryreg r0; v1:64 = entryreg r1; v2:32 = trunc v1; v3:64 = sext v2; v4:64 = sdiv v0, v3; return [r0=v4]",
+    );
     // By a constant other than -1 there is no overflow case at all.
     rule(
         "v0:64 = entryreg r0; v1:128 = sext v0; v2:128 = const 7; v3:128 = sdiv v1, v2; v4:64 = trunc v3; return [r0=v4]",
@@ -1663,5 +1674,49 @@ fn redundant_parameters_in_an_irreducible_loop() {
          b1:; v2:64 = load v0; v3:64 = const 0; v4:1 = eq v2, v3; branch v4, b2, b3; \
          b2:; v5:64 = load v0; v6:64 = const 1; v7:1 = eq v5, v6; branch v7, b1, b3; \
          b3:; return [r0=v0]",
+    );
+}
+
+// ---- flags passed through block parameters ----
+
+/// `cmp a, b` on two paths, then `jle` in the block they join: the flags arrive as parameters.
+/// The condition is computed in each predecessor, where it becomes a comparison.
+#[test]
+fn conditions_over_flag_parameters_move_into_the_predecessors() {
+    let flags = |a: &str, b: &str, n: u32| {
+        format!(
+            "v{0}:64 = sub {a}, {b}; v{1}:64 = const 0; v{2}:1 = const 0; v{3}:1 = eq v{0}, v{1}; v{4}:1 = slt v{0}, v{1}; v{5}:1 = suboverflow {a}, {b}, v{2}",
+            n,
+            n + 1,
+            n + 2,
+            n + 3,
+            n + 4,
+            n + 5
+        )
+    };
+    rule(
+        &format!(
+            "b0:; v0:64 = entryreg r1; v1:64 = entryreg r2; v2:64 = entryreg r3; v3:1 = entryreg cf; branch v3, b1, b2; \
+             b1:; {}; jump b3(v13, v14, v15); \
+             b2:; {}; jump b3(v23, v24, v25); \
+             b3(v30:1, v31:1, v32:1):; v33:1 = xor v31, v32; v34:1 = or v30, v33; branch v34, b4, b5; \
+             b4:; trap.ud; b5:; trap.bp",
+            flags("v0", "v1", 10),
+            flags("v0", "v2", 20)
+        ),
+        "b0:; v0:64 = entryreg r1; v1:64 = entryreg r2; v2:64 = entryreg r3; v3:1 = entryreg cf; branch v3, b1, b2; \
+         b1:; v4:1 = sle v0, v1; jump b3(v4); \
+         b2:; v5:1 = sle v0, v2; jump b3(v5); \
+         b3(v6:1):; branch v6, b4, b5; \
+         b4:; trap.ud; b5:; trap.bp",
+    );
+    // A flag that is also used on its own stays a parameter, and so does the formula.
+    kept(
+        "b0:; v0:1 = entryreg zf; v1:1 = entryreg sf; v2:1 = entryreg cf; branch v2, b1(v0, v1), b1(v1, v0); \
+         b1(v3:1, v4:1):; v5:1 = or v3, v4; return [zf=v5, sf=v3]",
+    );
+    // One parameter: nothing would be gained.
+    kept(
+        "b0:; v0:1 = entryreg zf; v1:1 = entryreg sf; v2:1 = entryreg cf; branch v2, b1(v0), b1(v1); b1(v3:1):; v4:1 = not v3; return [zf=v4]",
     );
 }

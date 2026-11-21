@@ -60,7 +60,7 @@ impl Simplifier<'_> {
                 continue;
             };
             let narrow = self.func.ty(low);
-            if self.func.ty(a) != narrow || self.func.ty(b) != narrow {
+            if self.func.ty(a) != narrow || self.bits(b) > narrow.bits() {
                 continue;
             }
             // Walk back over what a trap may move across, to the earliest wide division or
@@ -81,6 +81,11 @@ impl Simplifier<'_> {
                 cursor = self.func.prev_inst(earlier);
             }
             let Some(first) = first.filter(|_| seen_quotient) else { continue };
+            let b = if self.func.ty(b) == narrow {
+                b
+            } else {
+                self.make(first, InstData::unary(Op::SExt, Sub::NONE, narrow, b, 0))
+            };
             self.make(first, InstData::binary(Op::SDiv, Sub::NONE, narrow, a, b, 0));
             self.remove(inst);
             // The wide operations can now be narrowed.

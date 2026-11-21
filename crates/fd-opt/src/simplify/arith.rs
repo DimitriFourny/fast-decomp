@@ -192,6 +192,12 @@ impl Simplifier<'_> {
             if let Some((x, y)) = self.binary(a, Op::Sub) {
                 return Self::bin(Op::Sub, ty, y, x);
             }
+            // -(zext b) for a 1-bit b is 0 or -1: the sign extension (`sbb eax, eax`).
+            if let Some(bit) = self.unary(a, Op::ZExt)
+                && self.func.ty(bit) == Ty::I1
+            {
+                return Self::un(Op::SExt, ty, bit);
+            }
             if w <= 64
                 && let Some((x, c)) = self.binary_const(a, Op::Mul)
             {

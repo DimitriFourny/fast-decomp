@@ -3,7 +3,7 @@
 //! The driver is here; the rules live in one module per family of operations:
 //! [`arith`] (integer arithmetic, bitwise operations, shifts), [`width`] (extensions,
 //! truncations, `extract`/`insert`/`concat`), [`compare`] (comparisons, flag formulas,
-//! `select`), [`divide`] (divisions, their narrowing and their recovery from multiply-high
+//! `select`), [`sink`] (conditions over flags passed as block parameters), [`divide`] (divisions, their narrowing and their recovery from multiply-high
 //! sequences), [`control`] (terminators, traps, the control-flow graph), [`cse`] (common
 //! subexpressions). `docs/OPT.md` lists every rule with its side condition.
 //!
@@ -17,6 +17,7 @@ mod control;
 mod cse;
 mod divide;
 mod known;
+mod sink;
 mod width;
 
 use fd_core::Worklist;
@@ -203,6 +204,7 @@ pub fn simplify(func: &mut Function, scratch: &mut SimplifyScratch) -> SimplifyS
             }
             if simplifier.s.params_dirty {
                 simplifier.parameters();
+                simplifier.sink_conditions();
             }
             if simplifier.s.cse_at != simplifier.s.edits {
                 simplifier.common_subexpressions();
@@ -534,9 +536,42 @@ impl Simplifier<'_> {
                 return;
             }
         }
-        if matches!(data.op, Op::Add | Op::Sub | Op::LShr | Op::AShr | Op::Trunc | Op::Extract | Op::MulHiU) {
+        if self.may_end_division_idiom(inst, &data) {
             let rewrite = self.division_idiom(inst, &data);
             self.apply(inst, rewrite, RuleKind::Division);
+        }
+    }
+
+    /// A cheap filter in front of the division-idiom rules: the last step of a division by a
+    /// constant is a shift, a slice, an addition or a subtraction of something that can come
+    /// out of the multiplication (or, for the power-of-two forms, of a shift or mask).
+    fn may_end_division_idiom(&self, inst: Inst, data: &InstData) -> bool {
+        let args = self.func.args(inst);
+        let from_product = |value: Inst| {
+            matches!(
+                self.op(value),
+                Op::MulHiU
+                    | Op::MulHiS
+                    | Op::Mul
+                    | Op::LShr
+                    | Op::AShr
+                    | Op::Trunc
+                    | Op::Extract
+                    | Op::Add
+                    | Op::Select
+            )
+        };
+        match data.op {
+            Op::MulHiU => self.is_const(args[1]),
+            Op::LShr | Op::AShr => self.is_const(args[1]) && from_product(args[0]),
+            Op::Trunc | Op::Extract => from_product(args[0]),
+            Op::Add | Op::Sub => args.iter().any(|&arg| {
+                matches!(
+                    self.op(arg),
+                    Op::LShr | Op::AShr | Op::Mul | Op::And | Op::Shl | Op::MulHiU | Op::MulHiS
+                )
+            }),
+            _ => false,
         }
     }
 

@@ -212,9 +212,10 @@ impl Simplifier<'_> {
         if n > 64 {
             return Keep;
         }
-        // The divisor at the narrow width: the same extension, or a constant in range.
+        // The divisor at the narrow width: the same extension (possibly from fewer bits still,
+        // `idiv r64` after `movsxd`), or a constant in range.
         let y = if let Some(y) = self.unary(b, extension) {
-            if self.func.ty(y) != narrow {
+            if self.bits(y) > n {
                 return Keep;
             }
             Some(y)
@@ -250,7 +251,8 @@ impl Simplifier<'_> {
             }
         }
         let y = match (y, constant) {
-            (Some(y), _) => y,
+            (Some(y), _) if self.func.ty(y) == narrow => y,
+            (Some(y), _) => self.make(inst, InstData::unary(extension, Sub::NONE, narrow, y, 0)),
             (None, Some(c)) => self.make_const(inst, narrow, c),
             (None, None) => return Keep,
         };
@@ -258,26 +260,30 @@ impl Simplifier<'_> {
         Self::un(extension, ty, result)
     }
 
-    /// Whether known bits exclude `x == MIN` or `y == -1`.
+    /// Whether known bits exclude `x == MIN` or `y == -1`, for `y` of the width of `x` or
+    /// sign-extended to it from fewer bits (it is -1 exactly when the narrow value is).
     fn not_min_over_minus_one(&mut self, x: Inst, y: Inst) -> bool {
-        let n = self.bits(x);
-        if n > 64 {
+        let (n, m) = (self.bits(x), self.bits(y));
+        if n > 64 || m > n {
             return false;
         }
         let (kx, ky) = (self.known(x), self.known(y));
         let min = 1u64 << (n - 1);
         // MIN has only the top bit set; -1 has every bit set.
-        kx.zero & min != 0 || kx.one & (mask(n) & !min) != 0 || ky.zero & mask(n) != 0
+        kx.zero & min != 0 || kx.one & (mask(n) & !min) != 0 || ky.zero & mask(m) != 0
     }
 
-    /// Whether a signed division or remainder of exactly `x` by `y` comes earlier in the block
-    /// of `inst`.
+    /// Whether a signed division or remainder of exactly `x` by `y` (or by the sign extension
+    /// of `y` to the width of `x`) comes earlier in the block of `inst`.
     fn narrow_division_precedes(&self, inst: Inst, x: Inst, y: Inst) -> bool {
         let mut cursor = self.func.prev_inst(inst);
         for _ in 0..SCAN {
             let Some(earlier) = cursor else { return false };
-            if matches!(self.op(earlier), Op::SDiv | Op::SRem) && self.func.args(earlier) == [x, y] {
-                return true;
+            if matches!(self.op(earlier), Op::SDiv | Op::SRem) {
+                let args = self.func.args(earlier);
+                if args[0] == x && (args[1] == y || self.unary(args[1], Op::SExt) == Some(y)) {
+                    return true;
+                }
             }
             cursor = self.func.prev_inst(earlier);
         }
