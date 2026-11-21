@@ -392,7 +392,10 @@ impl Trace {
         self.events.last().map(|event| &event.kind).filter(|kind| kind.is_end())
     }
 
-    fn push_list(&mut self, regs: &[RegId], values: &[Value]) -> ListRef {
+    /// Stores a snapshot (or, with `regs` empty, an intrinsic's argument list) and returns the
+    /// range an [`EventKind`] refers to it by. For code that records traces of its own, like an
+    /// interpreter of a later program representation.
+    pub fn push_list(&mut self, regs: &[RegId], values: &[Value]) -> ListRef {
         // The two pools are kept the same length so that one range addresses both.
         let start = self.values.len() as u32;
         self.values.extend_from_slice(values);
