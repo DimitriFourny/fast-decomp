@@ -1,15 +1,17 @@
 //! The lifter driver: decodes the blocks of a `FuncGraph`, computes flag liveness, lifts every
 //! instruction through the semantics modules and turns each block end into an IR terminator.
 
+use core::fmt;
+
 use fd_core::{BlockEnd, CallSite, DiagCode, Diagnostic, FgBlock, FuncGraph, Va};
-use fd_ir::{AbiDesc, Block, Builder, Function, Inst, RegId, SiteData, TrapKind, Ty, UndefReason};
+use fd_ir::{AbiDesc, Block, Builder, Function, Inst, RegId, RegSet, SiteData, TrapKind, Ty, UndefReason};
 use iced_x86::{
     Code, Decoder, DecoderOptions, FlowControl, Instruction, InstructionInfoFactory, Mnemonic, OpKind,
 };
 
 use crate::cx::{Bail, FlagSrc, Lifter};
 use crate::flags::{self, BlockFlags};
-use crate::regs::{self, ALL_GPRS, ISA, RSP};
+use crate::regs::{self, ALL_GPRS, ISA, RSP, STATUS_FLAG_SET};
 
 /// Where the lifter reads code bytes from.
 pub trait CodeSource<'c> {
@@ -37,13 +39,52 @@ impl<'c> CodeSource<'c> for CodeSlice<'c> {
     }
 }
 
+/// What is known about one call or tail call, replacing the ABI's defaults (see
+/// [`CallResolver`]).
+#[derive(Clone, Copy, Debug)]
+pub struct CallSpec<'a> {
+    /// The registers the callee may read, in snapshot order. The stack pointer is added at the
+    /// end when it is missing; a tail call also lists the callee-saved registers.
+    pub reads: &'a [RegId],
+    /// Registers the callee gives a meaningful value (its results).
+    pub writes: RegSet,
+    /// Registers the callee may change without leaving anything meaningful in them. A register
+    /// in neither set is preserved across the call. The status flags are always clobbered (no
+    /// convention preserves them, and flag liveness assumes it).
+    pub clobbers: RegSet,
+    /// The callee does not return.
+    pub noreturn: bool,
+}
+
+/// Supplies better facts than the ABI for the calls of a function, for instance from the
+/// summaries of callees processed earlier (DESIGN.md lesson 5: compilers keep values in
+/// caller-saved registers across calls to local functions that do not touch them).
+pub trait CallResolver {
+    /// Asked once per `call` and per tail call: `site` is the address of the instruction that
+    /// calls or leaves the function (for a fall-through into the next function, the block's
+    /// last instruction), `target` the static callee when known, `tail` whether it is a tail
+    /// call. `None` keeps the ABI's defaults.
+    fn resolve(&self, site: Va, target: Option<Va>, tail: bool) -> Option<CallSpec<'_>>;
+}
+
 /// Lifting options.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct LiftOptions {
+#[derive(Clone, Copy, Default)]
+pub struct LiftOptions<'r> {
     /// Compute every flag every instruction defines, whether or not it is read later, and never
     /// fuse a condition with the instruction that set its flags. Used by the tests that compare
     /// each flag formula with the CPU, and to measure what flag liveness saves.
     pub all_flags: bool,
+    /// Facts about call sites; without one, every call gets the ABI's defaults.
+    pub resolver: Option<&'r dyn CallResolver>,
+}
+
+impl fmt::Debug for LiftOptions<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LiftOptions")
+            .field("all_flags", &self.all_flags)
+            .field("resolver", &self.resolver.is_some())
+            .finish()
+    }
 }
 
 /// What one call of [`lift`] did.
@@ -91,6 +132,11 @@ pub struct LiftScratch {
     pub(crate) call_reads: Vec<RegId>,
     pub(crate) return_reads: Vec<RegId>,
     pub(crate) tail_reads: Vec<RegId>,
+    /// The ABI's write and clobber sets of a call to an unknown callee.
+    call_writes: RegSet,
+    call_clobbers: RegSet,
+    /// The read list of a call site the resolver described.
+    site_reads: Vec<RegId>,
     pub(crate) regs: Vec<RegId>,
     cases: Vec<(u64, Block)>,
 }
@@ -115,6 +161,9 @@ impl LiftScratch {
             call_reads: Vec::new(),
             return_reads: Vec::new(),
             tail_reads: Vec::new(),
+            call_writes: RegSet::EMPTY,
+            call_clobbers: RegSet::EMPTY,
+            site_reads: Vec::new(),
             regs: Vec::new(),
             cases: Vec::new(),
         }
@@ -190,10 +239,12 @@ pub fn lift_with<'c>(
     abi.call_reads(&mut scratch.call_reads);
     abi.return_reads(&mut scratch.return_reads);
     abi.tail_call_reads(&mut scratch.tail_reads);
+    (scratch.call_writes, scratch.call_clobbers) = crate::abi::call_sets(abi);
 
     let mut stats = LiftStats::default();
     {
         let mut lifter = Lifter::new(Builder::new(out), abi, scratch);
+        lifter.resolver = options.resolver;
         for _ in graph.blocks().ids() {
             lifter.b.new_block();
         }
@@ -329,7 +380,7 @@ fn lift_block(lifter: &mut Lifter<'_, '_>, graph: &FuncGraph, id: FgBlock, stats
         if outcome == Outcome::Terminated {
             terminated = true;
             if !last {
-                lifter.diag(Diagnostic::error(DiagCode::Internal, Some(Va(ins.ip()))).with_message(
+                lifter.diag(Diagnostic::error(DiagCode::GraphMismatch, Some(Va(ins.ip()))).with_message(
                     "the block continues after an instruction that leaves it; the rest is not lifted",
                 ));
             }
@@ -431,7 +482,7 @@ fn lift_inner(lifter: &mut Lifter<'_, '_>, call: Option<&CallSite>) -> Outcome {
             // A conditional jump the graph does not end the block with: its target is outside
             // what the graph describes, so the taken side is an explicit unresolved jump.
             lifter.diag(
-                Diagnostic::error(DiagCode::Internal, Some(Va(ins.ip())))
+                Diagnostic::error(DiagCode::GraphMismatch, Some(Va(ins.ip())))
                     .with_message("conditional jump inside a block"),
             );
             match lifter.jump_condition() {
@@ -475,7 +526,7 @@ fn lift_last(
     let ins = lifter.ins;
     let succs = graph.succs(id);
     let mismatch = |lifter: &mut Lifter<'_, '_>, what: &'static str| {
-        lifter.diag(Diagnostic::error(DiagCode::Internal, Some(Va(ins.ip()))).with_message(what));
+        lifter.diag(Diagnostic::error(DiagCode::GraphMismatch, Some(Va(ins.ip()))).with_message(what));
     };
     match end {
         BlockEnd::Jump if is_near_jmp(&ins) && succs.len() == 1 => {
@@ -615,11 +666,26 @@ fn lift_call(lifter: &mut Lifter<'_, '_>, site: Option<&CallSite>, last_noreturn
     let direct = site
         .and_then(|site| site.target)
         .or_else(|| (ins.op0_kind() == OpKind::NearBranch64).then(|| Va(ins.near_branch_target())));
-    let noreturn = site.is_some_and(|site| site.noreturn) || last_noreturn;
-    let abi = lifter.abi;
-    let reads = core::mem::take(&mut lifter.scratch.call_reads);
-    lifter.b.call(target, SiteData::call(direct, noreturn, abi.call_clobbers), &reads, &[]);
-    lifter.scratch.call_reads = reads;
+    let mut noreturn = site.is_some_and(|site| site.noreturn) || last_noreturn;
+    let spec = lifter.resolver.and_then(|resolver| resolver.resolve(Va(ins.ip()), direct, false));
+    match spec {
+        None => {
+            let (writes, clobbers) = (lifter.scratch.call_writes, lifter.scratch.call_clobbers);
+            let site = SiteData::call(direct, noreturn, writes).with_clobbers(clobbers);
+            let reads = core::mem::take(&mut lifter.scratch.call_reads);
+            lifter.b.call(target, site, &reads, &[]);
+            lifter.scratch.call_reads = reads;
+        }
+        Some(spec) => {
+            noreturn |= spec.noreturn;
+            let flags = STATUS_FLAG_SET.difference(spec.writes);
+            let site = SiteData::call(direct, noreturn, spec.writes)
+                .with_clobbers(spec.clobbers.difference(spec.writes).union(flags));
+            let reads = lifter.spec_reads(spec.reads, false);
+            lifter.b.call(target, site, &reads, &[]);
+            lifter.scratch.site_reads = reads;
+        }
+    }
     lifter.forget_registers();
     if noreturn {
         lifter.b.unreachable();
@@ -730,9 +796,36 @@ impl Lifter<'_, '_> {
     }
 
     fn tail_call(&mut self, target: Inst, direct: Option<Va>) {
-        let reads = core::mem::take(&mut self.scratch.tail_reads);
-        self.b.tail_call(target, direct, &reads, &[]);
-        self.scratch.tail_reads = reads;
+        let spec = self.resolver.and_then(|resolver| resolver.resolve(Va(self.ins.ip()), direct, true));
+        match spec {
+            None => {
+                let reads = core::mem::take(&mut self.scratch.tail_reads);
+                self.b.tail_call(target, direct, &reads, &[]);
+                self.scratch.tail_reads = reads;
+            }
+            Some(spec) => {
+                let reads = self.spec_reads(spec.reads, true);
+                self.b.tail_call(target, direct, &reads, &[]);
+                self.scratch.site_reads = reads;
+            }
+        }
+    }
+
+    /// The read list of a call site the resolver described: its reads without repetitions, the
+    /// callee-saved registers for a tail call (the caller's caller sees them), the stack pointer.
+    fn spec_reads(&mut self, reads: &[RegId], tail: bool) -> Vec<RegId> {
+        let mut list = core::mem::take(&mut self.scratch.site_reads);
+        list.clear();
+        let mut seen = RegSet::EMPTY;
+        let callee_saved = if tail { self.abi.callee_saved } else { RegSet::EMPTY };
+        let sp = self.abi.sp;
+        for reg in reads.iter().copied().chain(callee_saved.iter()).chain([sp]) {
+            if ISA.reg(reg).is_some() && reg != sp && seen.insert(reg) {
+                list.push(reg);
+            }
+        }
+        list.push(sp);
+        list
     }
 
     /// The destination of the current `jmp` or `call`: a constant, or the value of its operand.

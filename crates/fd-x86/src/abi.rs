@@ -57,6 +57,26 @@ pub static WIN64: AbiDesc = AbiDesc {
     link: None,
 };
 
+/// The write and clobber sets of a call to a callee nothing is known about.
+///
+/// The writes are the ABI's result registers plus the rest of the state a result can be returned
+/// in: the upper halves of the vector result registers (a 256-bit vector), and the x87 data
+/// registers with the status and tag words (`long double`, returned in `st(0)` by System V and
+/// by mingw on Windows). Everything else the ABI lets a callee change is clobbered (premise P1).
+pub const fn call_sets(abi: &AbiDesc) -> (RegSet, RegSet) {
+    let mut writes = abi.call_results().union(FPR_ALL).union(RegSet::from_regs(&[FPSW, FPTW]));
+    let mut i = 0;
+    while i < abi.vec_results.len() {
+        let reg = abi.vec_results[i];
+        if reg.0 >= XMM0.0 && reg.0 < XMM0.0 + 16 {
+            writes = writes.union(RegSet::from_regs(&[ymm_hi((reg.0 - XMM0.0) as u32)]));
+        }
+        i += 1;
+    }
+    let writes = writes.intersection(abi.call_clobbers);
+    (writes, abi.call_clobbers.difference(writes))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -77,6 +97,21 @@ mod tests {
             assert!(YMM_HI_ALL.is_subset(&abi.call_clobbers));
             assert_eq!(abi.return_address_bytes, 8);
         }
+    }
+
+    #[test]
+    fn unknown_callees_write_their_results_and_clobber_the_rest() {
+        let (writes, clobbers) = call_sets(&SYSV);
+        let results = RegSet::from_regs(&[RAX, RDX, XMM0, XMM1, ymm_hi(0), ymm_hi(1), FPSW, FPTW]);
+        assert_eq!(writes, results.union(FPR_ALL));
+        assert!(clobbers.contains(RCX) && clobbers.contains(XMM2) && clobbers.contains(ymm_hi(2)));
+        assert!(clobbers.contains(ZF) && !clobbers.contains(RAX) && !clobbers.contains(RBX));
+        assert_eq!(writes.union(clobbers), SYSV.call_clobbers);
+        assert!(writes.intersection(clobbers).is_empty());
+        let (writes, clobbers) = call_sets(&WIN64);
+        assert_eq!(writes, RegSet::from_regs(&[RAX, XMM0, ymm_hi(0), FPSW, FPTW]).union(FPR_ALL));
+        assert!(clobbers.contains(RDX) && clobbers.contains(R11) && !clobbers.contains(RSI));
+        assert_eq!(writes.union(clobbers), WIN64.call_clobbers);
     }
 
     #[test]

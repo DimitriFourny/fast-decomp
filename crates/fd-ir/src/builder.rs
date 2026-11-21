@@ -143,6 +143,12 @@ impl<'f> Builder<'f> {
         self.emit(InstData::nullary(Op::Undef, Sub::kind_only(reason as u8), ty, 0))
     }
 
+    /// `undef.clobber reg`: what `reg` holds after a call or unknown effect that clobbers it.
+    pub fn clobbered(&mut self, reg: RegId) -> Inst {
+        let ty = self.func.isa().reg_ty(reg).unwrap_or(Ty::VOID);
+        self.emit(InstData::clobbered(reg, ty))
+    }
+
     /// Appends a parameter of type `ty` to `block` (SSA form).
     pub fn param(&mut self, block: Block, ty: Ty) -> Inst {
         self.func.add_param(block, ty)

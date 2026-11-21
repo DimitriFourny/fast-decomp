@@ -423,6 +423,38 @@ fn dominator_tree_on_known_graphs() {
     assert_eq!(idoms(&Function::new(&ISA), &mut cfg, &mut dom), [None; 0]);
 }
 
+#[test]
+fn dominator_tree_of_deep_shapes() {
+    // Nested `if`s sharing one exit and nested loops: depth 20,000 (quadratic for the iterative
+    // algorithm, a few milliseconds here).
+    let n = 20_000;
+    let ifs: Vec<Vec<usize>> =
+        (0..=n).map(|i| if i < n { vec![i + 1, n + 1] } else { vec![n + 1] }).chain([vec![]]).collect();
+    let slices: Vec<&[usize]> = ifs.iter().map(Vec::as_slice).collect();
+    let func = graph(&slices);
+    let (mut cfg, mut dom) = (Cfg::new(), DomTree::new());
+    cfg.compute(&func);
+    dom.compute(&func, &cfg);
+    assert_eq!(dom.idom(block(n + 1)), Some(block(0)));
+    assert_eq!(dom.idom(block(n)), Some(block(n - 1)));
+    assert!(dom.dominates(block(17), block(n), &cfg) && !dom.dominates(block(n), block(n + 1), &cfg));
+    // Heads 0..n, latches n..2n: latch i repeats head i or goes on to latch i - 1, then the exit.
+    let mut loops: Vec<Vec<usize>> =
+        (0..n).map(|i| vec![if i + 1 < n { i + 1 } else { 2 * n - 1 }]).collect();
+    for i in 0..n {
+        loops.push(vec![i, if i == 0 { 2 * n } else { n + i - 1 }]);
+    }
+    loops.push(vec![]);
+    let slices: Vec<&[usize]> = loops.iter().map(Vec::as_slice).collect();
+    let func = graph(&slices);
+    cfg.compute(&func);
+    dom.compute(&func, &cfg);
+    assert_eq!(dom.idom(block(2 * n - 1)), Some(block(n - 1)));
+    assert_eq!(dom.idom(block(n)), Some(block(n + 1)));
+    assert_eq!(dom.idom(block(2 * n)), Some(block(n)));
+    assert_eq!(dom.idom(block(5)), Some(block(4)));
+}
+
 struct Rng(u64);
 
 impl Rng {
@@ -440,8 +472,8 @@ fn dominators_match_the_set_based_definition_on_random_graphs() {
     let mut rng = Rng(1);
     let mut cfg = Cfg::new();
     let mut dom = DomTree::new();
-    for _ in 0..300 {
-        let n = 1 + rng.below(24);
+    for _ in 0..2_000 {
+        let n = 1 + rng.below(32);
         let succs: Vec<Vec<usize>> =
             (0..n).map(|_| (0..rng.below(4)).map(|_| rng.below(n)).collect()).collect();
         let slices: Vec<&[usize]> = succs.iter().map(Vec::as_slice).collect();

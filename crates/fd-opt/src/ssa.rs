@@ -18,6 +18,9 @@ const PENDING: u32 = 1 << 31;
 /// A definition-table entry of a merge block whose predecessors are being read for the
 /// register: reaching it again means the value flows around a loop.
 const IN_PROGRESS: u32 = u32::MAX - 1;
+/// A definition-table entry: a call or unknown effect clobbered the register, whose value is
+/// then the function's one `undef.clobber` of it.
+const CLOBBERED: u32 = u32::MAX - 2;
 
 /// A merge block whose predecessors are being read for one register.
 #[derive(Clone, Copy, Debug)]
@@ -69,6 +72,8 @@ pub struct SsaScratch {
     written: RegSet,
     /// Per register nothing writes: its entry value, once read.
     entry_values: Vec<Inst>,
+    /// Per register: its `undef.clobber`, once read.
+    clobber_values: Vec<Inst>,
     /// For each instruction the construction created, in order: whether it is a parameter.
     is_param: Vec<bool>,
     dead: Vec<Inst>,
@@ -168,6 +173,8 @@ impl Build<'_> {
         self.s.terminator_listed.resize(blocks, false);
         self.s.entry_values.clear();
         self.s.entry_values.resize(self.s.stride, Inst::NONE);
+        self.s.clobber_values.clear();
+        self.s.clobber_values.resize(self.s.stride, Inst::NONE);
         // A register no instruction writes has its entry value everywhere: reading it needs no
         // walk over the control-flow graph (callee-saved registers, unused vector registers).
         let mut written = RegSet::EMPTY;
@@ -178,7 +185,10 @@ impl Build<'_> {
                     Op::SetReg => {
                         written.insert(data.reg());
                     }
-                    Op::Call | Op::Unknown => written = written.union(self.func.site(data.site()).writes),
+                    Op::Call | Op::Unknown => {
+                        let site = self.func.site(data.site());
+                        written = written.union(site.writes).union(site.clobbers);
+                    }
                     _ => {}
                 }
             }
@@ -320,6 +330,12 @@ impl Build<'_> {
                 let cell = self.cell(block, reg);
                 self.s.defs[cell] = PENDING | inst.as_u32();
             }
+            // No projection: every clobbering effect leaves the same value, so paths that both
+            // clobbered a register agree at a merge.
+            for reg in self.func.site(site).clobbers.iter() {
+                let cell = self.cell(block, reg);
+                self.s.defs[cell] = CLOBBERED;
+            }
         }
     }
 
@@ -358,7 +374,9 @@ impl Build<'_> {
                     };
                     break param;
                 }
-                let found = if entry != NONE {
+                let found = if entry == CLOBBERED {
+                    self.clobbered(reg)
+                } else if entry != NONE {
                     if entry & PENDING != 0 {
                         self.projection(Inst::from_u32(entry & !PENDING), reg)
                     } else {
@@ -501,9 +519,24 @@ impl Build<'_> {
         projection
     }
 
+    /// The function's `undef.clobber reg`, created in the entry block when first asked for.
+    fn clobbered(&mut self, reg: RegId) -> Inst {
+        if self.s.clobber_values[reg.index()].is_none() {
+            let data = InstData::clobbered(reg, self.reg_ty(reg));
+            self.s.clobber_values[reg.index()] = self.entry_value(self.func.entry(), data);
+        }
+        self.s.clobber_values[reg.index()]
+    }
+
     /// Creates `EntryReg reg` in the entry block, after the ones created before.
     fn entry_reg(&mut self, entry: Block, reg: RegId) -> Inst {
         let data = InstData::nullary(Op::EntryReg, Sub::NONE, self.reg_ty(reg), u32::from(reg.0));
+        self.entry_value(entry, data)
+    }
+
+    /// Creates a value without operands at the start of the entry block, after the ones created
+    /// before (entry values and clobbered values).
+    fn entry_value(&mut self, entry: Block, data: InstData) -> Inst {
         let inst = self.func.create_inst(data, SYNTHETIC);
         match (self.s.last_entry_reg, self.func.first_inst(entry)) {
             (Some(last), _) => self.func.insert_after(inst, last),

@@ -139,7 +139,9 @@ pub struct EquivOptions {
     /// the events both sides produced are compared (the two versions take different numbers of
     /// steps for the same work).
     pub step_limit: u64,
-    /// Relaxations for passes that narrow snapshots or remove stack stores.
+    /// Relaxations for passes that narrow snapshots or remove stack stores. Whatever is set
+    /// here, a register of a call's snapshot that only `before` lists is accepted when it holds
+    /// its clobbered value (`TraceCompare::dropped_clobbers`, the simplifier's P1 rule).
     pub compare: TraceCompare,
     /// Registers whose snapshot value a scribbling oracle must not write through (the stack
     /// pointer).
@@ -261,7 +263,9 @@ impl EquivChecker {
             self.before.events.truncate(common);
             self.after.events.truncate(common);
         }
-        match self.before.first_difference(&self.after, &options.compare, isa) {
+        // Premise P1: a clobbered register dropped from a call's snapshot is no difference.
+        let compare = TraceCompare { dropped_clobbers: Some(seed), ..options.compare.clone() };
+        match self.before.first_difference(&self.after, &compare, isa) {
             Some(difference) => Err(difference),
             None => Ok((self.before.events.len() as u64, step_limited)),
         }

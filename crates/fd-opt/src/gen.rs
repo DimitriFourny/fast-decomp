@@ -709,7 +709,26 @@ impl Emit<'_, '_> {
             self.b.get_reg(reg)
         };
         let noreturn = self.shape == Shape::Stress && self.rng.chance(6);
-        let mut site = SiteData::call(direct.then_some(Va(address)), noreturn, self.g.abi.call_clobbers);
+        // Mostly the ABI's defaults; sometimes what a callee summary would say: each volatile
+        // register written, clobbered or preserved; sometimes everything written.
+        let (mut writes, mut clobbers) = self.g.abi.call_site_sets();
+        match self.rng.below(10) {
+            0 | 1 => {
+                let volatile = self.g.abi.call_clobbers;
+                (writes, clobbers) = (RegSet::EMPTY, RegSet::EMPTY);
+                for reg in volatile.iter() {
+                    match self.rng.below(3) {
+                        0 => writes.insert(reg),
+                        1 => clobbers.insert(reg),
+                        _ => false,
+                    };
+                }
+            }
+            2 => (writes, clobbers) = (self.g.abi.call_clobbers, RegSet::EMPTY),
+            _ => {}
+        }
+        let site = SiteData::call(direct.then_some(Va(address)), noreturn, writes).with_clobbers(clobbers);
+        let mut site = site;
         if self.rng.chance(15) {
             site.mem = self.rng.pick(&[MemEffect::None, MemEffect::Read]);
         }
@@ -730,9 +749,17 @@ impl Emit<'_, '_> {
             let reg = if self.rng.chance(30) { self.flag(which) } else { self.gpr() };
             writes.insert(reg);
         }
+        let mut clobbers = RegSet::EMPTY;
+        if self.rng.chance(30) {
+            for _ in 0..1 + self.rng.below(3) {
+                let which = self.rng.below(4);
+                clobbers.insert(if self.rng.chance(50) { self.flag(which) } else { self.gpr() });
+            }
+        }
         let mem = self.rng.pick(&[MemEffect::None, MemEffect::Read, MemEffect::ReadWrite]);
         let reason = self.rng.pick(&[UnknownReason::Unlifted, UnknownReason::Syscall]);
-        self.b.unknown(SiteData::unknown(reason, mem, writes), &reads, &[]);
+        let site = SiteData::unknown(reason, mem, writes).with_clobbers(clobbers);
+        self.b.unknown(site, &reads, &[]);
     }
 
     fn intrinsic(&mut self) {
@@ -766,7 +793,13 @@ impl Emit<'_, '_> {
     }
 
     fn undef(&mut self) {
-        if self.rng.chance(50) {
+        if self.rng.chance(20) {
+            // What a clobbering call leaves, written explicitly (usually into its own register).
+            let reg = self.gpr();
+            let value = self.b.clobbered(reg);
+            let dst = if self.rng.chance(80) { reg } else { self.gpr() };
+            self.b.set_reg(dst, value);
+        } else if self.rng.chance(50) {
             let value = self.b.undef(Ty::I1, UndefReason::Flag);
             let which = self.rng.below(4);
             self.b.set_reg(self.flag(which), value);

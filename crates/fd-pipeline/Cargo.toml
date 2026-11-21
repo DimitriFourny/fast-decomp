@@ -9,3 +9,17 @@ publish = false
 workspace = true
 
 [dependencies]
+fd-core.workspace = true
+fd-ir.workspace = true
+fd-image.workspace = true
+fd-libdata.workspace = true
+fd-discover.workspace = true
+fd-x86.workspace = true
+fd-opt.workspace = true
+fd-structure.workspace = true
+# The decoder and the Intel-syntax formatter, for `Session::disassemble`.
+iced-x86 = { workspace = true, features = ["decoder", "intel"] }
+rayon.workspace = true
+
+[dev-dependencies]
+fd-testkit.workspace = true

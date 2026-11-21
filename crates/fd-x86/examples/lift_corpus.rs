@@ -1,22 +1,31 @@
-//! Lifts every function range of the given binaries and prints coverage and throughput.
+//! Lifts every function `fd-discover` finds in the given binaries and prints coverage and
+//! throughput.
 //!
 //! ```sh
-//! cargo run --release -p fd-x86 --example lift_corpus -- [--verify] [--repeat N] FILE...
+//! cargo run --release -p fd-x86 --example lift_corpus -- [--verify] [--repeat N] [--resolver] FILE...
 //! cargo run -p fd-x86 --example lift_corpus -- --dump 0x401230 FILE     # the IR of one function
 //! ```
 //!
-//! Function ranges come from the image's hints (ELF symbols and `.eh_frame`, PE `.pdata`); each
-//! range becomes a graph by a linear sweep (`tests/common/sweep.rs`), a stand-in for discovery.
-
-#[path = "../tests/common/sweep.rs"]
-mod sweep;
+//! Functions and their graphs come from `fd_discover::discover` with its default options.
+//! `--resolver` also times lifting with a `CallResolver` that is asked about every call and
+//! keeps the ABI's defaults: the cost of the hook itself.
 
 use std::time::{Duration, Instant};
 
-use fd_core::{FuncGraph, Va};
-use fd_image::{Abi, Bytes, Image};
+use fd_core::{FuncGraph, FuncGraphBuilder, Va};
+use fd_discover::Program;
+use fd_image::{Abi, Image};
 use fd_ir::Function;
-use fd_x86::{CodeSlice, ISA, LiftOptions, LiftScratch, LiftStats, SYSV, WIN64, lift_with};
+use fd_x86::{CallResolver, CallSpec, ISA, LiftOptions, LiftScratch, LiftStats, SYSV, WIN64, lift_with};
+
+/// Asked about every call, knows nothing.
+struct Defaults;
+
+impl CallResolver for Defaults {
+    fn resolve(&self, _site: Va, _target: Option<Va>, _tail: bool) -> Option<CallSpec<'_>> {
+        None
+    }
+}
 
 struct Totals {
     functions: u64,
@@ -27,24 +36,23 @@ struct Totals {
 
 fn run(
     image: &Image,
-    ranges: &[(u64, u64)],
+    program: &Program,
     options: &LiftOptions,
     verify: bool,
     scratch: &mut LiftScratch,
 ) -> Totals {
     let abi = if image.abi() == Abi::Win64 { &WIN64 } else { &SYSV };
-    let mut sweep = sweep::Sweep::new();
+    let mut builder = FuncGraphBuilder::new();
     let mut graph = FuncGraph::new();
+    let code = |va: Va, len: usize| image.bytes_from(va.0).and_then(|bytes| bytes.get(..len));
     let mut func = Function::new(&ISA);
     let mut totals =
         Totals { functions: 0, stats: LiftStats::default(), time: Duration::ZERO, violations: 0 };
     scratch.clear_unlifted();
-    for &(start, end) in ranges {
-        let Bytes::Mapped(bytes) = image.bytes_at(start, end - start) else { continue };
-        if sweep.build(start, bytes, &mut graph).is_none() {
+    for function in program.functions() {
+        if function.graph(&mut builder, &mut graph).is_err() {
             continue;
         }
-        let code = CodeSlice { base: Va(start), bytes };
         let begin = Instant::now();
         let stats = lift_with(&graph, &code, abi, options, &mut func, scratch);
         totals.time += begin.elapsed();
@@ -53,27 +61,28 @@ fn run(
         if verify && fd_ir::verify(&func).is_err() {
             totals.violations += 1;
             if totals.violations <= 3 {
-                eprintln!("function {start:#x} does not verify");
+                eprintln!("function {} does not verify", function.entry());
             }
         }
     }
     totals
 }
 
-/// Prints the IR of the function range that contains `va`, and its diagnostics.
-fn dump_function(image: &Image, ranges: &[(u64, u64)], va: u64, scratch: &mut LiftScratch) {
-    let Some(&(start, end)) = ranges.iter().find(|r| r.0 <= va && va < r.1) else {
-        eprintln!("no function range contains {va:#x}");
+/// Prints the IR of the function that contains `va`, and its diagnostics.
+fn dump_function(image: &Image, program: &Program, va: u64, scratch: &mut LiftScratch) {
+    let contains =
+        |f: &fd_discover::Function<'_>| f.block_ranges().any(|(start, end)| start.0 <= va && va < end.0);
+    let Some(function) = program.functions().find(contains) else {
+        eprintln!("no function contains {va:#x}");
         return;
     };
-    let Bytes::Mapped(bytes) = image.bytes_at(start, end - start) else { return };
     let mut graph = FuncGraph::new();
-    if sweep::Sweep::new().build(start, bytes, &mut graph).is_none() {
+    if function.graph(&mut FuncGraphBuilder::new(), &mut graph).is_err() {
         return;
     }
     let abi = if image.abi() == Abi::Win64 { &WIN64 } else { &SYSV };
     let mut func = Function::new(&ISA);
-    let code = CodeSlice { base: Va(start), bytes };
+    let code = |va: Va, len: usize| image.bytes_from(va.0).and_then(|bytes| bytes.get(..len));
     lift_with(&graph, &code, abi, &LiftOptions::default(), &mut func, scratch);
     let mut text = String::new();
     fd_ir::print(&func, &mut text);
@@ -85,6 +94,7 @@ fn dump_function(image: &Image, ranges: &[(u64, u64)], va: u64, scratch: &mut Li
 
 fn main() {
     let mut verify = false;
+    let mut resolver = false;
     let mut repeat = 1;
     let mut dump = None;
     let mut files = Vec::new();
@@ -92,6 +102,7 @@ fn main() {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--verify" => verify = true,
+            "--resolver" => resolver = true,
             // The machine is shared: the throughput reported is the best of N runs.
             "--repeat" => repeat = args.next().and_then(|n| n.parse().ok()).unwrap_or(1),
             "--dump" => {
@@ -110,18 +121,30 @@ fn main() {
                 continue;
             }
         };
-        let ranges = sweep::function_ranges(&image);
+        let program = match fd_discover::discover(&image, &fd_discover::Options::default()) {
+            Ok(program) => program,
+            Err(e) => {
+                eprintln!("{file}: {e}");
+                continue;
+            }
+        };
         if let Some(va) = dump {
-            dump_function(&image, &ranges, va, &mut scratch);
+            dump_function(&image, &program, va, &mut scratch);
             continue;
         }
         let name =
             std::path::Path::new(file).file_name().map_or(file.clone(), |n| n.to_string_lossy().into_owned());
         // Flags forced live first, to measure what liveness saves; then the real configuration.
-        let eager = run(&image, &ranges, &LiftOptions { all_flags: true }, false, &mut scratch);
-        let mut totals = run(&image, &ranges, &LiftOptions::default(), verify, &mut scratch);
+        let eager = run(
+            &image,
+            &program,
+            &LiftOptions { all_flags: true, ..LiftOptions::default() },
+            false,
+            &mut scratch,
+        );
+        let mut totals = run(&image, &program, &LiftOptions::default(), verify, &mut scratch);
         for _ in 1..repeat {
-            let again = run(&image, &ranges, &LiftOptions::default(), false, &mut scratch);
+            let again = run(&image, &program, &LiftOptions::default(), false, &mut scratch);
             totals.time = totals.time.min(again.time);
         }
         let s = totals.stats;
@@ -147,6 +170,17 @@ fn main() {
             n / totals.time.as_secs_f64() / 1e6,
             if verify { format!("; verifier violations: {}", totals.violations) } else { String::new() }
         );
+        if resolver {
+            let options = LiftOptions { resolver: Some(&Defaults), ..LiftOptions::default() };
+            let mut time = Duration::MAX;
+            for _ in 0..repeat {
+                time = time.min(run(&image, &program, &options, false, &mut scratch).time);
+            }
+            println!(
+                "  with a resolver asked about every call: {:.2} M instructions/s",
+                n / time.as_secs_f64() / 1e6
+            );
+        }
         let mut unlifted: Vec<_> = scratch.unlifted().to_vec();
         unlifted.sort_by_key(|&(m, count)| (std::cmp::Reverse(count), m as u32));
         let top: Vec<String> =

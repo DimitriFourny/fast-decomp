@@ -16,7 +16,7 @@ let stats: OptStats = fd_opt::optimize(&mut func, &mut scratch);   // SSA form, 
 
 `OptStats` has the instruction and block counts before and after, and `SimplifyStats`: rounds, visits,
 runs of each phase, rewrites applied by `RuleKind` (`const-fold algebra width compare select division cse
-dce param control-flow trap`). In steady state nothing is allocated (measured, see below).
+dce param control-flow trap call`). In steady state nothing is allocated (measured, see below).
 
 ## 1. SSA construction (`build_ssa`)
 
@@ -26,7 +26,7 @@ block parameters. It works in place and produces exactly what IR.md section 4 as
 
 1. **Prepare.** Compute the CFG; remove unreachable blocks; if the entry has predecessors, put a new
    entry block in front (entry values cannot live in a merge block). Collect the set of registers any
-   instruction writes (`SetReg`, the write sets of calls and unknown effects).
+   instruction writes (`SetReg`, the write and clobber sets of calls and unknown effects).
 2. **Fill** the blocks in reverse postorder. A table holds, per block, the current definition of each
    register (`blocks × registers` 32-bit entries, a row reset when its block is filled; no hashing).
    - `SetReg r, v`: the row entry becomes `v`; the instruction is removed.
@@ -35,10 +35,13 @@ block parameters. It works in place and produces exactly what IR.md section 4 as
    - A site instruction (`Call`, `Unknown`, `Return`, `TailCall`, `IndirectJump`) gets `read(block, r)`
      for each register of its read list appended to its operands. For `Call`/`Unknown`, every register
      of the write set then gets a *pending projection* entry in the row: the `CallDef`/`EffectDef` is
-     created only when something reads it, directly after the instruction.
+     created only when something reads it, directly after the instruction. Every register of the clobber
+     set gets a *clobbered* entry: reading it gives the function's one `undef.clobber r`, created in the
+     entry block when first read. So a register clobbered by several calls has one value, and a merge of
+     paths that both clobbered it needs no parameter.
 3. **`read(block, r)`**, without recursion (pending merges are kept on an explicit stack):
-   - a register nothing writes is its `EntryReg`, wherever it is read (callee-saved registers, unused
-     vector registers: no walk at all);
+   - a register nothing writes or clobbers is its `EntryReg`, wherever it is read (callee-saved
+     registers, unused vector registers: no walk at all);
    - defined in the block's row: that value (materialising a pending projection);
    - block not *sealed* (a predecessor is not filled yet: a loop header): a new parameter, completed when
      the block is sealed;
@@ -248,8 +251,18 @@ component search of section 1 for sets of parameters; an unused parameter is rem
 **Common subexpressions** (`cse`): one walk of the dominator tree with a hash table of pure instructions;
 an instruction equal to a dominating one is replaced by it. Operands of commutative *integer* operations
 match in either order; float operands never do (NaN results depend on operand order); `Undef`s are never
-merged; nothing that reads state takes part. A division merges into an identical dominating one (which
-has not trapped).
+merged, except `undef.clobber` of one register (one value per execution, IR.md section 8); nothing that
+reads state takes part. A division merges into an identical dominating one (which has not trapped).
+
+**Call snapshots** (`call`), under premise P1:
+
+| Rule | Side condition |
+| --- | --- |
+| a register of a `Call` or `TailCall` read list whose snapshot value is `undef.clobber` of that register leaves the read list and the operand list | that register's own clobbered value (another register's is a value like any other here); `Return`, `IndirectJump` and `Unknown` snapshots are left alone (analysis decides about them) |
+
+A compiler never passes a register a callee was allowed to destroy, so such a register is not an argument.
+The trace changes (the call's snapshot is shorter), which is why the equivalence checker accepts exactly
+this difference (section 3).
 
 **Control flow** (`control-flow`, `trap`)
 
@@ -285,7 +298,10 @@ checker.check(&before, &after, &options)?;       // Err(Mismatch { run, seed, sc
 
 Each run executes both functions (either form) in `fd_ir::Interp` on the same register state, the same
 unknown memory (`Memory::new(seed)`) and the same `HashOracle`, and compares the traces with
-`Trace::first_difference`. Odd runs use a scribbling oracle (calls write through their pointer-sized
+`Trace::first_difference`. Every comparison accepts what the `call` rule does: a `Call`/`TailCall` snapshot
+of the second function may lack entries of the first that hold their register's clobbered value
+(`TraceCompare::dropped_clobbers` with the run's seed; `HashOracle` leaves such entries out of its answers,
+so the oracle behaves the same on both sides). Nothing else about snapshots is relaxed by default. Odd runs use a scribbling oracle (calls write through their pointer-sized
 snapshot values; put the stack pointer in `scribble_skip`). Register states are biased
 (`edge_biased_state`): 0, ±1, sign bits and maxima of the 8/16/32/64-bit types, small numbers, powers of
 two, copies of other registers, and one state in six draws from the extremes only, which makes pairs such
@@ -295,7 +311,9 @@ produced are compared. `EquivOptions::compare` takes the `TraceCompare` relaxati
 
 `fd_opt::gen::Generator` produces random register-form functions for any ISA with four general registers
 and four flags: sub-register reads and writes, flag formulas and fused comparisons feeding branches and
-`setcc`/`cmov`, loads and stores, calls with sites, unknown effects, intrinsics, `Undef`s, trapping
+`setcc`/`cmov`, loads and stores, calls with sites (the ABI's write and clobber sets; one in five with each
+volatile register written, clobbered or preserved at random; one in ten with everything written), unknown
+effects (some with a clobber set), intrinsics, `Undef`s (`undef.clobber` among them), trapping
 divisions, wide divisions with and without their overflow check, multiply-high divisions (one in eight
 with a wrong multiplier), carry chains, float and lane-wise operations; arbitrary control flow
 (irreducible loops, unreachable blocks, jumps to the entry) in `Shape::Stress`, structured control flow in
@@ -306,10 +324,10 @@ Tests (`cargo test -p fd-opt`):
 | Test | What |
 | --- | --- |
 | `tests/rules.rs` | every rule: text before, text expected after, and a case where its side condition fails; each case is also verified, compared on 64 states and checked to be a fixpoint |
-| `tests/ssa.rs` | construction on text cases (entry values, snapshots, projections, merges, loops, an entry with predecessors, an irreducible loop) and 1,500 random programs |
+| `tests/ssa.rs` | construction on text cases (entry values, snapshots, projections, clobbered registers and merges of paths that clobber them, merges, loops, an entry with predecessors, an irreducible loop) and 1,500 random programs |
 | `tests/random.rs` | 3,600 random programs through `optimize`: verifier, V3 on 8 to 10 states, idempotence; every rule family must have fired |
-| `tests/random.rs deep_sweep` (`--ignored`, release, `tools/heavy`) | `FD_OPT_SWEEP` programs (default 200,000), 24 states each. Last run: 200,000 programs, 4,800,000 runs (286,574 cut at the step limit), no violation, no difference, all idempotent; 201 s. `one_seed` with `FD_OPT_SEED` reproduces one program |
-| `tests/corpus.rs` (`FD_CORPUS`) | every function range of six corpus binaries lifted with `fd-x86`: verifier, V3, idempotence |
+| `tests/random.rs deep_sweep` (`--ignored`, release, `tools/heavy`) | `FD_OPT_SWEEP` programs (default 200,000), 24 states each. Last run (with clobber sets): 200,000 programs, 4,800,000 runs (310,764 cut at the step limit), no violation, no difference, all idempotent; the `call` rule fired 154,321 times; 190 s. `one_seed` with `FD_OPT_SEED` reproduces one program |
+| `tests/corpus.rs` (`FD_CORPUS`) | every function `fd-discover` finds in six corpus binaries (1,505), lifted with `fd-x86`: verifier, V3, idempotence |
 
 Six deliberate mutations of the rules (a slice through shifted-in bits, a wrong predicate table, signed
 narrowing without its check, accepting any multiplier, a trap moved across a store, common subexpressions
@@ -323,35 +341,74 @@ figures moved by up to 30 % between runs).
 ### Lifted x86-64 functions
 
 `cargo run --release -p fd-opt --example opt_corpus -- --check 8 --repeat 5 --slowest 5 FILE...` lifts
-every function range (image hints, linear sweep) with `fd-x86`, optimizes, verifies, and compares with
-the lifted function on 8 states (2 for godot).
+every function `fd_discover::discover` finds (real graphs, jump tables included) with `fd-x86`,
+optimizes, verifies, and compares with the lifted function on 8 states (2 for godot, through
+`tools/heavy`). Before: calls wrote every volatile register (one `calldef` per register read after each
+call); after: calls write their results and clobber the rest (section 1, IR.md section 4), plus the
+`call` rule.
 
-| Binary | Functions | Machine instructions | IR per machine instruction: lifted / SSA / simplified | Construction, M machine instructions/s (M IR/s) | `optimize`, M machine instructions/s (M IR/s) | Verifier violations | V3 differences |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `sqlite-gcc-O2` | 1,633 | 220,945 | 3.43 / 3.11 / 2.40 | 4.29 (14.7) | 1.07 (3.6) | 0 | 0 in 13,064 runs |
-| `sqlite-clang-O2` | 1,595 | 256,385 | 3.53 / 3.08 / 2.36 | 3.77 (13.3) | 1.04 (3.7) | 0 | 0 in 12,760 runs |
-| `sqlite-pe-O2.exe` | 2,087 | 294,894 | 3.51 / 2.83 / 2.11 | 4.91 (17.2) | 1.10 (3.9) | 0 | 0 in 16,696 runs |
-| `lua-gcc-O2` | 699 | 47,038 | 3.20 / 2.90 / 2.40 | 3.92 (12.5) | 1.18 (3.8) | 0 | 0 in 5,592 runs |
-| `big/godot-win64.exe` (`tools/heavy`) | 140,998 | 19,788,553 | 3.18 / 3.03 / 2.27 | 5.11 (16.2) | 1.13 (3.6) | 0 | 0 in 281,996 runs |
+| Binary | Functions | Machine instructions | IR per machine instruction: lifted / SSA / simplified, before → after | Construction, M machine instructions/s, before → after | `optimize`, M machine instructions/s, before → after | Verifier violations, V3 differences (after) |
+| --- | --- | --- | --- | --- | --- | --- |
+| `sqlite-gcc-O2` | 1,646 | 214,508 | 3.50 / 3.70 / 2.86 → 3.50 / 3.17 / 2.32 | 3.15 → 3.16–3.46 | 0.84–0.87 → 0.87 | 0, 0 in 13,168 runs |
+| `sqlite-clang-O2` | 1,640 | 254,272 | 3.55 / 3.66 / 2.79 → 3.55 / 3.19 / 2.32 | 3.23 → 3.35 | 0.82 → 0.87 | 0, 0 in 13,120 runs |
+| `sqlite-pe-O2.exe` | 2,188 | 292,787 | 3.53 / 3.28 / 2.44 → 3.53 / 3.03 / 2.19 | 4.07 → 3.86 | 0.98 → 0.95 | 0, 0 in 17,504 runs |
+| `lua-gcc-O2` | 778 | 44,998 | 3.29 / 3.70 / 3.03 → 3.29 / 3.10 / 2.36 | 3.75 → 3.75 | 1.02 → 0.94 | 0, 0 in 6,224 runs |
+| `big/godot-win64.exe` | 138,419 | 19,386,021 | 3.22 / 3.24 / 2.42 → 3.22 / 2.65 / 1.83 | 4.74 → 5.46 | 1.16 → 1.19 | 0, 0 in 276,838 runs |
 
-About one run in eight stops at the step limit (4,000 instructions) and is compared up to there. A
-function is simplified in 1.9 to 2.0 rounds on average. The slowest functions of godot: 49,974 machine
-instructions in 102 ms, 87,567 in 100 ms, 49,097 in 91 ms, 57,429 in 73 ms, 41,433 in 63 ms; that is 1.1
-to 2.0 µs per machine instruction against 0.9 on average, so large functions stay near-linear. (Before
-`Simplifier::lost_use` got its present form the 87,567-instruction function took 497 ms: a
-shared constant's ever-growing user list was walked each time it was down to one use.) The whole of
-godot is 17.5 s of `optimize` on one core.
+What the result consists of, before → after (share of the simplified IR; snapshot operands per call in the
+result, after):
 
-What the optimized IR consists of (sqlite-gcc-O2, 531,329 instructions): `calldef` 19 %, `param` 19 %,
-`const` 13 %, `add` 9 %, `load` 9 %, `entryreg` 6 %, `store` 4 %, `icmp` 4 %, `branch` 4 %, `zext` 3 %,
-`jump` 3 %, `trunc` 2 %, `call` 2 %, everything else 3 %. Call plumbing (`calldef`, `param`, `entryreg`)
-is 44 % of the result: each call's snapshot reads fourteen candidate argument registers, which the
-previous call clobbered, so they are that call's projections, and merges of paths with different calls
-need a parameter for each. `fd-analysis` narrows snapshots; until then this is the volume, and it is
-where construction and simplification spend most of their time on real code. Sub-register and flag
-noise is small after simplification: on sqlite-gcc-O2, 300 `insert`, 219 `extract`, 564 `select`, 9
-`trapif`, 1 `suboverflow`, 1 `addcarry` remain (real byte writes, `cmov`s, 128-bit divisions whose high
-half is a real value).
+| Binary | `calldef` | `param` | `entryreg` | `undef` | call snapshot operands |
+| --- | --- | --- | --- | --- | --- |
+| `sqlite-gcc-O2` | 19.2 → 6.8 % | 18.5 → 15.0 % | 5.2 → 6.4 % | 0.0 → 1.3 % | 9.64 |
+| `sqlite-clang-O2` | 17.7 → 6.2 % | 18.3 → 15.5 % | 4.5 → 5.5 % | 0.0 → 1.3 % | |
+| `sqlite-pe-O2.exe` | 10.4 → 2.9 % | 11.0 → 9.0 % | 7.9 → 8.8 % | 0.0 → 0.7 % | |
+| `lua-gcc-O2` | 26.6 → 10.3 % | 13.2 → 11.2 % | 11.0 → 14.2 % | 0.0 → 0.9 % | |
+| `big/godot-win64.exe` | 24.6 → 6.4 % | 10.0 → 6.5 % | 7.6 → 10.0 % | 0.0 → 0.7 % | 4.68 |
+
+(The shares of `entryreg` and `undef` grow because the total shrinks: their counts barely change, and
+`undef` is the one `undef.clobber` per register and function.) The result is 19 to 24 % smaller; the
+`call` rule removes about 5.5 registers from each System V call snapshot (60,309 on sqlite-gcc-O2, 8.6 M on
+godot). What is left of the plumbing on System V comes from the result registers that are also argument
+registers: `rdx`, `xmm0` and `xmm1` (results of the previous call) are read by the next call's snapshot and by
+every return snapshot, so they keep a `calldef` per call and a parameter at merges of paths with
+different calls. Narrowing writes to what a callee really writes (analysis) removes them.
+
+**Time did not follow the volume.** Construction and `optimize` run at the same speed per machine
+instruction as before on the SQLite builds (within the 10 % the shared machine moves between runs), and
+5 to 15 % faster on godot. Projections and parameters were cheap instructions: a phase timing of
+`optimize` on sqlite-gcc-O2 after the change (one pass over the binary, 250 ms) gives SSA construction
+78 ms (filling the blocks 59, preparing 9, redundant parameters 10), rule visits 77, common subexpressions
+45, block parameters 17, seeding the later rounds 14, `Uses::compute` 14, control flow 11, flag sinking 2.
+That is the work per instruction and per block of the IR that remains, not call plumbing; the `call` rule
+itself costs 7 ms.
+
+The slowest functions of godot: 34,876 machine instructions in 105 ms, 86,556 in 100 ms, 57,366 in 89 ms,
+49,825 in 83 ms, 48,955 in 74 ms (1 to 3 µs per machine instruction against 0.85 on average).
+
+**Measured targets** (what the next change is compared with): construction 3.2 to 5.5 M machine
+instructions/s (11 to 18 M IR instructions/s); `optimize` 0.85 to 1.2 M machine instructions/s (2.9 to 3.8 M
+IR instructions/s) on one core, about a fifth of the lifter's 6 M; about 2.3 IR instructions per machine
+instruction after simplification on ELF, 1.8 to 2.2 on PE.
+
+### Call summaries: the headroom
+
+`opt_corpus --crude-summaries` and `--optimistic-summaries` lift direct calls through
+`fd_x86::CallResolver` with read lists computed from the binary itself (see the example's documentation;
+writes and clobbers stay the ABI's). On sqlite-gcc-O2:
+
+| | Read lists | IR per machine instruction after simplification | Call snapshot operands | V3 |
+| --- | --- | --- | --- | --- |
+| ABI defaults | | 2.32 | 9.64 | 0 differences |
+| crude (a register passed on to a callee counts when the callee reads it; three rounds) | 13.8 registers each | 2.32 | 10.13 | 0 differences, 0 violations |
+| optimistic (what callees read is ignored) | 7.1 registers each | 2.17 | 6.70 | 0 differences, 0 violations |
+
+Crude summaries gain nothing: most SQLite functions pass their arguments on to imports (`memcpy`, `malloc`,
+...), whose PLT stubs are indirect jumps that read everything, so they keep every candidate argument; the
+read lists also gain registers the ABI does not list (`rax`, `r10`), which then stay in the snapshots. Even
+the optimistic bound saves only 7 % of the IR: what remains is the result registers above and the return
+snapshots (11 operands each). Library prototypes for imports and narrowed write sets are where the next
+reduction is.
 
 ### Generated functions
 
@@ -360,19 +417,20 @@ an x86-64-like register table (59 registers, System V-like ABI).
 
 | Size (IR instructions) | Blocks | Construction, M input instructions/s | `optimize`, M input instructions/s | SSA / input | Output / input | Rounds | Visits per SSA instruction | Runs: control flow / parameters / CSE | Allocations |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 20 | 1 | 33.4 | 5.6 | 1.17 | 0.90 | 1.8 | 1.2 | 1.0 / 1.0 / 1.0 | 0 |
-| 100 | 3 | 20.8 | 4.9 | 0.84 | 0.51 | 2.0 | 1.4 | 1.2 / 1.2 / 1.5 | 0 |
-| 500 | 16 | 18.5 | 4.4 | 0.77 | 0.38 | 2.1 | 1.6 | 2.0 / 2.0 / 2.5 | 0 |
-| 2,000 | 66 | 20.0 | 4.2 | 0.76 | 0.33 | 2.3 | 1.6 | 2.6 / 2.6 / 3.2 | 0 |
-| 10,000 | 329 | 15.2 | 3.6 | 0.77 | 0.27 | 3.0 | 1.6 | 3.1 / 3.5 / 4.6 | 0 |
-| 50,000 | 1,646 | 27.7 | 3.4 | 0.77 | 0.19 | 3.4 | 1.6 | 3.7 / 4.5 / 5.6 | 0 |
-| 550,000 in 12,611 blocks | 12,611 | 13.2 | 2.3 | 0.77 | 0.20 | 4.0 | 1.6 | 5.0 / 7.0 / 7.5 | 0 |
-| 42,000 in one block | 1 | 27.0 | 4.9 | 0.67 | 0.23 | 3.7 | 2.1 | 1.1 / 1.0 / 3.8 | 0 |
+| 20 | 1 | 21.5 | 5.4 | 1.17 | 0.90 | 1.8 | 1.2 | 1.0 / 1.0 / 1.0 | 0 |
+| 100 | 3 | 19.6 | 4.9 | 0.83 | 0.50 | 2.0 | 1.4 | 1.2 / 1.2 / 1.5 | 0 |
+| 500 | 16 | 17.8 | 4.4 | 0.73 | 0.35 | 2.1 | 1.6 | 2.0 / 2.0 / 2.5 | 0 |
+| 2,000 | 66 | 17.3 | 4.2 | 0.70 | 0.28 | 2.3 | 1.6 | 2.7 / 2.6 / 3.3 | 0 |
+| 10,000 | 329 | 16.7 | 4.0 | 0.69 | 0.23 | 3.0 | 1.6 | 3.1 / 3.5 / 4.5 | 0 |
+| 50,000 | 1,646 | 14.2 | 3.1 | 0.69 | 0.19 | 3.6 | 1.6 | 3.2 / 4.5 / 5.8 | 0 |
+| 554,000 in 12,611 blocks | 12,611 | 13.4 | 2.5 | 0.69 | 0.14 | 4.0 | 1.4 | 5.0 / 6.0 / 7.5 | 0 |
+| 43,000 in one block | 1 | 69.7 | 4.8 | 0.61 | 0.17 | 3.7 | 2.1 | 1.1 / 1.0 / 3.8 | 0 |
 
-(One run; the construction column in particular moved between 13 and 50 M/s from run to run for the
-multi-block sizes, and reached 138 M/s for the single block on a quiet machine.) The generated code is
+(One run, with the generator's calls carrying clobber sets; the construction column in particular moved
+between 13 and 50 M/s from run to run for the multi-block sizes in earlier runs, and reached 138 M/s for the
+single block on a quiet machine.) The generated code is
 deader than lifted code (a random register write is often overwritten unread), which is why the output
-is a fifth to a half of the input here and 70 % on real functions. The number of phase runs grows with
+is a seventh to a half of the input here and 55 to 70 % on real functions. The number of phase runs grows with
 the size of the function: each run is a wave of rewrites that enabled further ones.
 
 The second pass over the same functions with the same `OptScratch` performs no allocation (counted with
@@ -380,23 +438,13 @@ a wrapping global allocator; column `allocs`). Memory: the function itself (IR.m
 instruction plus pools) and for construction `4 × blocks × registers` bytes of definition table plus
 4 bytes per instruction.
 
-### Against the targets
-
-The targets were 20 M instructions/s for construction and 5 M input instructions/s for `optimize`.
-Construction reaches them only on straight-line code and small functions; on lifted functions it runs
-at 12 to 17 M IR instructions/s and `optimize` at 3.6 to 3.9 M (1.0 to 1.2 M machine instructions/s; the
-lifter itself does about 6 M machine instructions/s). Per-block and per-call work dominates real code (14 IR
-instructions per block; a parameter or projection for every fourth instruction of the result). Levers not
-used yet, with what profiling suggests they are worth: common subexpressions restricted to what changed
-(the full pass runs about twice per function, 8 % of the time); the final compaction (7 %); `Uses::compute`
-(5 %); and above all less plumbing in the input (a lifter-side liveness of call-clobbered registers, or
-narrowing before simplification).
-
 ## 5. Limits
 
 - Nothing here knows about the stack, calls or types: stack slots are not promoted (a `push`/`pop` pair
-  stays a store and a load), snapshots are not narrowed, `rsp` arithmetic is only folded to
-  `entry_rsp + c`, and a call's clobber set is taken as given. That is `fd-analysis`.
+  stays a store and a load), snapshots are narrowed only by the P1 `call` rule, `rsp` arithmetic is only
+  folded to `entry_rsp + c`, and a call's write and clobber sets are taken as given. That is `fd-analysis`.
+- The `call` rule drops a clobbered register only when its value is that register's own `undef.clobber`:
+  a copy into another register, or a merge with a real value, stays in the snapshot.
 - Memory is never forwarded: two loads of one address are two values; only an unused load is removed (P7).
 - Common subexpressions do not cross sibling blocks (no hoisting), so a constant used in two arms of a
   branch exists twice.
