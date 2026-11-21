@@ -405,6 +405,25 @@ impl Function {
         inst
     }
 
+    /// [`add_param`](Self::add_param) in constant time, for a caller that keeps track of the
+    /// block's last parameter: `last` is that parameter, or `None` when the block has none.
+    pub fn add_param_after(&mut self, block: Block, ty: Ty, last: Option<Inst>) -> Inst {
+        let inst = self.create_inst(InstData::nullary(Op::Param, Sub::NONE, ty, 0), SYNTHETIC);
+        match (last, self.blocks[block].first.expand()) {
+            (Some(last), _) => {
+                debug_assert!(self.insts[last].op == Op::Param && self.nodes[last].block == block);
+                self.insert_after(inst, last);
+            }
+            (None, Some(first)) => {
+                debug_assert_eq!(self.blocks[block].params, 0);
+                self.insert_before(inst, first);
+            }
+            (None, None) => self.append(block, inst),
+        }
+        self.blocks[block].params += 1;
+        inst
+    }
+
     /// Removes the parameter `param` from its block. The caller removes the matching argument
     /// from every incoming edge ([`edge_remove_arg`](Self::edge_remove_arg)).
     pub fn remove_param(&mut self, param: Inst) {

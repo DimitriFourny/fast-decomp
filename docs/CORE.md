@@ -60,14 +60,19 @@ decoded instructions (the lifter decodes the ranges again).
 | `Jump` | `Jump` | direct jump inside the function |
 | `CondJump` | `CondTaken`, `CondNotTaken` (to the block at `end`) | conditional jump inside the function |
 | `CondTailCall { target }` | `CondNotTaken` (to the block at `end`) | conditional jump to another function |
+| `CondFallOut { target }` | `CondTaken` | conditional jump inside the function; when not taken, control runs on into the function that starts at `target` (= the block's `end`) |
 | `Switch { table }` | `SwitchCase(i)` for every table entry `i`, to the block at entry `i`'s target | indirect jump through a recovered table |
+| `FallOut { target }` | none | the next address is the entry `target` (= `end`) of another function: control runs on into it; the block's last instruction is not a jump |
 | `Return`, `TailCall { target: Option<Va> }`, `IndirectJump`, `Trap`, `NoReturnCall`, `Invalid`, `Unknown` | none | `IndirectJump`: targets not proven; `Invalid`: the bytes at `end` do not decode; `Unknown`: could not be followed |
 
   A call that returns does not end a block.
 - **Call sites**: `calls(block) -> &[CallSite { va, target: Option<Va>, noreturn }]` by increasing address
   (`all_calls()` for the function). A `noreturn` call is the last call of a `NoReturnCall` block.
-- **Jump tables**: `table(id) -> &JumpTable { table_va, entry: EntryEncoding, load_va }` and
+- **Jump tables**: `table(id) -> &JumpTable { table_va, entry: EntryEncoding, load_va, bound_proven }` and
   `table_targets(id) -> &[Va]`, one target per selector value; its length is the proven selector bound.
+  When `bound_proven` is false the code indexes the table without a check that discovery could find, the
+  extent is a heuristic (where plausible entries end), and a selector at or beyond the length has an
+  unknown destination (`FuncGraphBuilder::bound_not_proven(table)` records it).
   `load_va` is the instruction that reads the table entry: the selector is that instruction's index
   operand. `EntryEncoding { size, signed, shift, base }` decodes an entry as
   `base + (extend(entry) << shift)` (`absolute(size)`, `relative(size, base)`, `decode(raw)`).

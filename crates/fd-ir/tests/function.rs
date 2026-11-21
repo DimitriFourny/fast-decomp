@@ -94,8 +94,15 @@ fn parameters_and_edge_arguments() {
     }
     assert_eq!(func.edge_args(edges[0]), [entry[0], entry[1]]);
     assert_eq!(verify(&func), Ok(()));
+    let mut last = p1;
     for i in 0..40 {
-        func.add_param(b1, Ty::I64);
+        // With the last parameter known the insertion does not walk the parameter list.
+        last = if i % 2 == 0 {
+            func.add_param(b1, Ty::I64)
+        } else {
+            func.add_param_after(b1, Ty::I64, Some(last))
+        };
+        assert_eq!(func.block_params(b1).last(), Some(last));
         func.edge_push_arg(edges[0], entry[0]);
         func.edge_push_arg(edges[1], if i % 2 == 0 { entry[0] } else { p0 });
     }

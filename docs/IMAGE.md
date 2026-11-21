@@ -193,8 +193,11 @@ different sources for one function are separate records.
 
 Flags: `CHAINED` (PE `UNW_FLAG_CHAININFO`: the range is a fragment of the function at
 `UnwindInfo::chain_root`, not a function start), `HANDLER` (PE exception handler present), `LSDA` (ELF),
-`STUBS` (the FDE covers a PLT section: an array of stubs, not a function). `is_function_start()` is false
-for `CHAINED` and `STUBS`.
+`STUBS` (the FDE covers a PLT section: an array of stubs, not a function), `FRAME_AT_START` (the
+record describes a frame that exists before the first instruction of the range runs: an FDE whose first
+call-frame instruction is a `DW_CFA_def_cfa*`, a PE entry with unwind codes and `SizeOfProlog` 0; such a
+range is a part split off another function, like gcc's `.cold` sections, never the target of a call).
+`is_function_start()` is false for `CHAINED` and `STUBS`.
 
 `UnwindInfo { record, handler, lsda, chain_root, prolog_size, frame_reg, frame_offset, version }`:
 

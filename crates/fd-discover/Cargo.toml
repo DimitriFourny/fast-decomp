@@ -9,3 +9,16 @@ publish = false
 workspace = true
 
 [dependencies]
+fd-core.workspace = true
+fd-image.workspace = true
+iced-x86 = { workspace = true, features = ["decoder", "instr_info"] }
+rayon.workspace = true
+
+[dev-dependencies]
+fd-ir.workspace = true
+fd-x86.workspace = true
+rayon.workspace = true
+fd-core.workspace = true
+fd-libdata.workspace = true
+fd-testkit.workspace = true
+iced-x86 = { workspace = true, features = ["decoder", "instr_info", "code_asm"] }

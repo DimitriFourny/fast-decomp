@@ -189,8 +189,12 @@ direct call graph, import stubs classified and named, data/code cross references
 per-function `noreturn` facts propagated to a fixpoint (a `noreturn` callee ends the caller's block).
 Seeds: entry points, exports, symbols, unwind/function-start hints, then call targets found while
 exploring, then prologue-free gap scanning only for bytes still unclaimed (marked lower confidence).
-Jump tables are recovered only when the bound and the table are proven from the code (bounded selector,
-table in read-only data); otherwise the jump stays `IndirectJump`. ISA specifics sit behind one small
+Jump tables are recovered when the bound and the table are proven from the code (bounded selector,
+table in read-only data). A table the code does not bound (computed `goto`, e.g. an interpreter's
+dispatch) is recovered heuristically up to its first implausible entry and marked
+(`JumpTable::bound_proven == false`, a `heuristic` diagnostic, an unresolved default); everything else
+stays `IndirectJump`. Unwind records whose frame already exists at their start are fragments (cold
+parts) of the function that jumps to them, not functions. ISA specifics sit behind one small
 trait so AArch64 can be added; the x86 implementation uses `iced-x86` directly.
 
 ### fd-x86
@@ -264,8 +268,10 @@ Facts the output relies on without proving them per function. They are few, fixe
 reported by the CLI; a function whose code visibly violates one (e.g. writes MXCSR) is flagged.
 
 - **P1 ABI conformance.** An unknown, imported or indirect callee preserves the callee-saved registers
-  of the platform ABI and returns with the stack pointer where the ABI says. Direct callees are checked
-  instead (their summary proves or refutes it).
+  of the platform ABI and returns with the stack pointer where the ABI says; after such a call the
+  registers the ABI lets it clobber, other than its result registers, hold no meaningful value (the
+  code does not depend on them). Direct callees are checked instead (their summary proves or refutes
+  it and replaces the ABI sets).
 - **P2 Default FP environment.** MXCSR (and FPCR on AArch64) hold the ABI default at entry: round to
   nearest, exceptions masked, no DAZ/FTZ.
 - **P3 Direction flag clear** at function entry and at calls, as both x86-64 ABIs require.
