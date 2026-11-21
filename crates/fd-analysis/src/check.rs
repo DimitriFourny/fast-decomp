@@ -181,7 +181,9 @@ impl Oracle for FrameOracle<'_> {
         }
         let size = u64::from(self.options.object_bytes);
         for (i, (&reg, value)) in effect.regs.iter().zip(effect.values).enumerate() {
-            if reg == self.options.sp || value.bits() != 64 {
+            // A clobbered register holds no pointer (P1), and the simplifier may drop it.
+            let clobbered = HashOracle::clobber_value(self.inner.seed, reg, Ty::I64) == *value;
+            if reg == self.options.sp || value.bits() != 64 || clobbered {
                 continue;
             }
             let p = value.low_u64();
@@ -206,6 +208,10 @@ impl Oracle for FrameOracle<'_> {
     fn undef(&mut self, va: Va, reason: UndefReason, ty: Ty) -> Value {
         self.uninit |= reason == UndefReason::Uninit;
         self.inner.undef(va, reason, ty)
+    }
+
+    fn clobbered(&mut self, reg: RegId, ty: Ty) -> Value {
+        self.inner.clobbered(reg, ty)
     }
 }
 
@@ -345,7 +351,8 @@ impl FrameChecker {
             left.truncate(logs);
             right.truncate(logs);
         }
-        let compare = TraceCompare { common_registers_only: true, ignore_stores: None };
+        let compare =
+            TraceCompare { common_registers_only: true, ignore_stores: None, dropped_clobbers: Some(seed) };
         if let Some(difference) = self.before.first_difference(&self.after, &compare, isa) {
             return Err(difference);
         }
