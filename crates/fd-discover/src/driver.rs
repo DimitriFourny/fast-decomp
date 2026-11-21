@@ -651,18 +651,7 @@ impl<'a, I: Isa> Driver<'a, I> {
             let by_table_only = incoming.get(&entry).is_some_and(|r| !r.direct);
             !by_table_only || self.funcs[jumper as usize].data.blocked.iter().all(|t| merged.contains(t))
         });
-        let dump = std::env::var_os("FD_DEPTH_DUMP").is_some();
         for &(id, jumper) in &demote {
-            if dump {
-                let f = &self.funcs[id as usize];
-                eprintln!(
-                    "merge\t{:x}\t{:x}\t{:?}\t{:?}",
-                    self.ctx.space.va(f.entry),
-                    self.ctx.space.va(self.funcs[jumper as usize].entry),
-                    f.evidence,
-                    f.source
-                );
-            }
             self.release(id);
             let fragment = &mut self.funcs[id as usize];
             fragment.alive = false;
@@ -769,11 +758,6 @@ impl<'a, I: Isa> Driver<'a, I> {
         heads.retain(|&h| !vetoed.get(h));
         if heads.is_empty() {
             return false;
-        }
-        if std::env::var_os("FD_DEPTH_DUMP").is_some() {
-            for &h in &heads {
-                eprintln!("head\t{:x}", self.ctx.space.va(h));
-            }
         }
         for head in heads {
             // Not `Weak`: a head that later has one function jumping to it (because another
