@@ -1,0 +1,400 @@
+//! Text the pipeline writes itself: the comment header of a function, the disassembly listing,
+//! the image summary.
+
+use std::fmt::Write;
+
+use fd_core::{BlockEnd, Diagnostic, EdgeKind, FuncGraph, FuncGraphBuilder, Va};
+use fd_discover::FuncId;
+use fd_image::{Bytes, Image, SectionKind};
+use iced_x86::{Decoder, DecoderOptions, Formatter, Instruction, IntelFormatter};
+
+use crate::session::Session;
+use crate::stats::{FuncStats, State};
+
+/// Appends `value` with every `*/` broken (`* /`), so that it cannot end the comment it is
+/// written in.
+fn comment(out: &mut String, value: impl std::fmt::Display) {
+    let _ = write!(CommentWriter { out, star: false }, "{value}");
+}
+
+/// A writer that breaks `*/`, also across pieces.
+struct CommentWriter<'a> {
+    out: &'a mut String,
+    /// The last character written was `*`.
+    star: bool,
+}
+
+impl std::fmt::Write for CommentWriter<'_> {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        for c in text.chars() {
+            if c == '/' && self.star {
+                self.out.push(' ');
+            }
+            self.out.push(c);
+            self.star = c == '*';
+        }
+        Ok(())
+    }
+}
+
+/// `/* name @ 0xaddr` and the size line shared by every header.
+fn title(out: &mut String, session: &Session, id: FuncId, state: State) {
+    let function = session.program().function(id);
+    out.push_str("/* ");
+    let name = session.names().function(id);
+    comment(out, name);
+    let _ = writeln!(out, " @ {}", function.entry());
+    let _ = writeln!(
+        out,
+        " * {} bytes, {} blocks, {} instructions; found by {:?} ({:?} confidence); state {}",
+        function.code_size(),
+        function.num_blocks(),
+        function.num_instructions(),
+        function.source(),
+        function.confidence(),
+        state.name()
+    );
+    let mut flags = flag_names(session, id).peekable();
+    if flags.peek().is_some() {
+        out.push_str(" * flags:");
+        for flag in flags {
+            out.push(' ');
+            out.push_str(flag);
+        }
+        out.push('\n');
+    }
+}
+
+/// The names of the discovery flags function `id` has.
+pub fn flag_names(session: &Session, id: FuncId) -> impl Iterator<Item = &'static str> {
+    let f = session.program().function(id);
+    let all = [
+        (f.is_noreturn(), "noreturn"),
+        (f.thunk_import().is_some(), "import-thunk"),
+        (f.has_invalid_code(), "invalid-code"),
+        (f.has_unknown_flow(), "unknown-flow"),
+        (f.has_unresolved_jump(), "unresolved-jump"),
+        (f.has_dangling_exit(), "dangling-exit"),
+        (f.has_unproven_table(), "unproven-table"),
+        (f.overlaps_other(), "overlaps-other"),
+    ];
+    all.into_iter().filter(|(on, _)| *on).map(|(_, name)| name)
+}
+
+fn diagnostics(out: &mut String, diagnostics: &[Diagnostic]) {
+    if diagnostics.is_empty() {
+        return;
+    }
+    out.push_str(" * diagnostics:\n");
+    for d in diagnostics {
+        out.push_str(" *   ");
+        comment(out, d);
+        out.push('\n');
+    }
+}
+
+/// The header of a function whose stages ran: identity, call sites with their targets,
+/// structure counters, diagnostics.
+pub(crate) fn write_header(
+    out: &mut String,
+    session: &Session,
+    id: FuncId,
+    state: State,
+    graph: &FuncGraph,
+    stats: &FuncStats,
+    diags: &[Diagnostic],
+) {
+    title(out, session, id, state);
+    let names = session.names();
+    let calls = graph.all_calls();
+    if !calls.is_empty() {
+        out.push_str(" * calls:\n");
+        for call in calls {
+            let _ = write!(out, " *   {} ", call.va);
+            if let Some(import) = names.import_at(call.va) {
+                comment(out, import);
+                out.push_str(" (import)");
+            } else if let Some(target) = call.target {
+                match names.function_at(target) {
+                    Some(name) => comment(out, name),
+                    None => {
+                        let _ = write!(out, "{target}");
+                    }
+                }
+            } else {
+                out.push_str("(indirect)");
+            }
+            if call.noreturn {
+                out.push_str(" noreturn");
+            }
+            out.push('\n');
+        }
+    }
+    let mut tail_header = false;
+    for block in graph.blocks().iter() {
+        let target = match block.end_kind {
+            BlockEnd::TailCall { target } => target,
+            BlockEnd::CondTailCall { target } => Some(target),
+            _ => continue,
+        };
+        if !tail_header {
+            out.push_str(" * tail calls:\n");
+            tail_header = true;
+        }
+        out.push_str(" *   ");
+        match target {
+            Some(target) => match names.function_at(target) {
+                Some(name) => comment(out, name),
+                None => {
+                    let _ = write!(out, "{target}");
+                }
+            },
+            None => out.push_str("(through an import slot)"),
+        }
+        out.push('\n');
+    }
+    let m = &stats.structure;
+    let _ = writeln!(
+        out,
+        " * structure: {} ifs, {} switches, {} loops, {} gotos, {} labels",
+        m.ifs,
+        m.switches,
+        m.loops_endless + m.loops_while + m.loops_do_while,
+        m.c_gotos(),
+        m.labels
+    );
+    diagnostics(out, diags);
+    out.push_str(" * body: optimized IR (SSA form)\n */\n");
+}
+
+/// The header of a function whose stages did not all run: identity, state and why.
+pub(crate) fn write_failed_header(
+    out: &mut String,
+    session: &Session,
+    id: FuncId,
+    state: State,
+    diags: &[Diagnostic],
+) {
+    title(out, session, id, state);
+    diagnostics(out, diags);
+    out.push_str(" */\n");
+}
+
+/// Removes the ` ; @0x…` provenance comments the IR printer puts at the end of lines, in
+/// `text[start..]`.
+pub(crate) fn strip_provenance(text: &mut String, start: usize) {
+    const MARK: &str = " ; @0x";
+    let Some(first) = text[start..].find(MARK).map(|at| at + start) else { return };
+    // Compact in place: bytes are only ever moved to lower positions.
+    let mut bytes = std::mem::take(text).into_bytes();
+    let (mut read, mut write) = (first, first);
+    while read < bytes.len() {
+        if bytes[read..].starts_with(MARK.as_bytes()) {
+            read += MARK.len();
+            while read < bytes.len() && bytes[read].is_ascii_hexdigit() {
+                read += 1;
+            }
+            continue;
+        }
+        bytes[write] = bytes[read];
+        write += 1;
+        read += 1;
+    }
+    bytes.truncate(write);
+    // Only ASCII sequences were removed whole, so the rest is still UTF-8.
+    *text = String::from_utf8(bytes).unwrap_or_default();
+}
+
+/// Appends the disassembly of function `id`: one paragraph per block with its instructions
+/// (Intel syntax), its end and its successor edges; call targets are named.
+pub fn disassemble(session: &Session, id: FuncId, out: &mut String) -> Result<(), String> {
+    let mut graph = FuncGraph::new();
+    session
+        .program()
+        .function(id)
+        .graph(&mut FuncGraphBuilder::new(), &mut graph)
+        .map_err(|e| format!("discovery produced an invalid graph: {e}"))?;
+    let names = session.names();
+    let image = session.image();
+    let mut formatter = IntelFormatter::new();
+    formatter.options_mut().set_first_operand_char_index(8);
+    let mut instruction = Instruction::default();
+    let mut line = String::new();
+    let _ = writeln!(out, "; {} @ {}", names.function(id), graph.entry());
+    for (index, block) in graph.blocks().iter().enumerate() {
+        let _ = writeln!(out, "\nblock {} .. {}:", block.start, block.end);
+        let len = block.end.0.saturating_sub(block.start.0);
+        let bytes = match image.bytes_at(block.start.0, len) {
+            Bytes::Mapped(bytes) => bytes,
+            _ => {
+                out.push_str("    (bytes not in the file)\n");
+                &[]
+            }
+        };
+        let mut decoder = Decoder::with_ip(64, bytes, block.start.0, DecoderOptions::NONE);
+        while decoder.can_decode() {
+            decoder.decode_out(&mut instruction);
+            line.clear();
+            formatter.format(&instruction, &mut line);
+            let at = (instruction.ip() - block.start.0) as usize;
+            let raw = bytes.get(at..at + instruction.len()).unwrap_or(&[]);
+            let _ = write!(out, "  {:#x}  ", instruction.ip());
+            for b in raw {
+                let _ = write!(out, "{b:02x}");
+            }
+            let pad = 24usize.saturating_sub(raw.len() * 2);
+            let _ = write!(out, "{:pad$}{line}", "");
+            let va = Va(instruction.ip());
+            if let Some(import) = names.import_at(va) {
+                let _ = write!(out, "    ; {import}");
+            } else if let Some(name) = graph
+                .all_calls()
+                .iter()
+                .find(|c| c.va == va)
+                .and_then(|call| call.target.and_then(|t| names.function_at(t)))
+            {
+                let _ = write!(out, "    ; {name}");
+            }
+            out.push('\n');
+        }
+        let block_id = fd_core::FgBlock::from_u32(index as u32);
+        let _ = write!(out, "  end: {}", end_name(&block.end_kind));
+        match block.end_kind {
+            BlockEnd::TailCall { target: Some(t) }
+            | BlockEnd::CondTailCall { target: t }
+            | BlockEnd::FallOut { target: t }
+            | BlockEnd::CondFallOut { target: t } => match names.function_at(t) {
+                Some(name) => {
+                    let _ = write!(out, " {t} {name}");
+                }
+                None => {
+                    let _ = write!(out, " {t}");
+                }
+            },
+            _ => {}
+        }
+        out.push('\n');
+        let succs = graph.succs(block_id);
+        if !succs.is_empty() {
+            out.push_str("  ->");
+            for edge in succs {
+                let target = graph.block(edge.target).start;
+                let kind = match edge.kind {
+                    EdgeKind::Fallthrough => "fallthrough".to_string(),
+                    EdgeKind::Jump => "jump".to_string(),
+                    EdgeKind::CondTaken => "taken".to_string(),
+                    EdgeKind::CondNotTaken => "not-taken".to_string(),
+                    EdgeKind::SwitchCase(i) => format!("case {i}"),
+                };
+                let _ = write!(out, " {target} ({kind})");
+            }
+            out.push('\n');
+        }
+    }
+    Ok(())
+}
+
+fn end_name(end: &BlockEnd) -> &'static str {
+    match end {
+        BlockEnd::Fallthrough => "fallthrough",
+        BlockEnd::Jump => "jump",
+        BlockEnd::CondJump => "conditional jump",
+        BlockEnd::CondTailCall { .. } => "conditional tail call",
+        BlockEnd::CondFallOut { .. } => "conditional jump, else falls into",
+        BlockEnd::Switch { .. } => "switch",
+        BlockEnd::Return => "return",
+        BlockEnd::TailCall { target: Some(_) } => "tail call",
+        BlockEnd::TailCall { target: None } => "tail call through an import slot",
+        BlockEnd::FallOut { .. } => "falls into",
+        BlockEnd::IndirectJump => "unresolved indirect jump",
+        BlockEnd::Trap => "trap",
+        BlockEnd::NoReturnCall => "call that does not return",
+        BlockEnd::Invalid => "invalid instruction bytes",
+        BlockEnd::Unknown => "unknown (not followed)",
+    }
+}
+
+/// Appends a summary of the image: format, sections, imports, hints, debug pointers.
+pub fn image_info(image: &Image, out: &mut String) {
+    let _ = writeln!(out, "format       {:?}, {:?}, ABI {:?}", image.format(), image.arch(), image.abi());
+    let _ = writeln!(out, "image base   {:#x}", image.image_base());
+    let _ = writeln!(out, "file size    {} bytes", image.data().len());
+    for entry in image.entry_points() {
+        let _ = writeln!(out, "entry        {:#x} ({:?})", entry.va, entry.kind);
+    }
+    let _ = writeln!(out, "\nsections ({}):", image.sections().len());
+    let _ = writeln!(out, "  {:<24} {:>18} {:>12} {:<13} perm", "name", "address", "size", "kind");
+    for s in image.sections() {
+        let kind = match s.kind {
+            SectionKind::Code => "code",
+            SectionKind::ReadOnlyData => "read-only",
+            SectionKind::Data => "data",
+            SectionKind::Bss => "bss",
+            SectionKind::Other => "other",
+        };
+        let name = if s.segment.is_empty() { s.name.to_string() } else { format!("{},{}", s.segment, s.name) };
+        let _ = writeln!(out, "  {:<24} {:>#18x} {:>12} {:<13} {:?}", name, s.va, s.size, kind, s.perm);
+    }
+    let imports = image.imports();
+    let _ = writeln!(out, "\nimports      {} from {} libraries", imports.len(), image.libraries().len());
+    for library in image.libraries() {
+        let count = image.imports().filter(|i| i.library == library).count();
+        let _ = writeln!(out, "  {library}: {count}");
+    }
+    let unbound = image.imports().filter(|i| i.library.is_empty()).count();
+    if unbound > 0 {
+        let _ = writeln!(out, "  (no library recorded): {unbound}");
+    }
+    let _ = writeln!(out, "exports      {}", image.exports().len());
+    let _ = writeln!(out, "symbols      {}", image.symbols().len());
+    let mut hints: Vec<(String, usize)> = Vec::new();
+    for hint in image.function_hints() {
+        let source = format!("{:?}", hint.source);
+        match hints.iter_mut().find(|(s, _)| *s == source) {
+            Some((_, n)) => *n += 1,
+            None => hints.push((source, 1)),
+        }
+    }
+    let hints: Vec<String> = hints.iter().map(|(s, n)| format!("{s} {n}")).collect();
+    let _ = writeln!(out, "hints        {}", if hints.is_empty() { "none".to_string() } else { hints.join(", ") });
+    let debug = image.debug_info();
+    if let Some(cv) = debug.codeview {
+        let guid: String = cv.guid.iter().map(|b| format!("{b:02x}")).collect();
+        let _ = writeln!(out, "pdb          {} (guid {guid}, age {})", cv.pdb_path, cv.age);
+    }
+    if let Some(id) = debug.build_id {
+        let id: String = id.iter().map(|b| format!("{b:02x}")).collect();
+        let _ = writeln!(out, "build id     {id}");
+    }
+    if let Some(link) = debug.debuglink {
+        let _ = writeln!(out, "debuglink    {} (crc {:#010x})", link.file, link.crc32);
+    }
+    if let Some(uuid) = debug.uuid {
+        let uuid: String = uuid.iter().map(|b| format!("{b:02x}")).collect();
+        let _ = writeln!(out, "uuid         {uuid}");
+    }
+    let _ = writeln!(out, "dwarf        {}", if debug.has_dwarf { "yes" } else { "no" });
+    for warning in image.warnings() {
+        let _ = writeln!(out, "warning      {warning}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provenance_is_stripped() {
+        let mut text = String::from("keep ; @0x1\n  v1:64 = add v0, v0 ; @0x401abc\n  return [] ; @0x401abf\nend");
+        strip_provenance(&mut text, 10);
+        assert_eq!(text, "keep ; @0x1\n  v1:64 = add v0, v0\n  return []\nend");
+    }
+
+    #[test]
+    fn comments_cannot_close() {
+        let mut out = String::new();
+        comment(&mut out, "a*/b*/");
+        comment(&mut out, format_args!("{}{}", "*", "/"));
+        assert_eq!(out, "a* /b* /* /");
+    }
+}

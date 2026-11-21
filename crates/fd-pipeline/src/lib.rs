@@ -1,1 +1,31 @@
-//! See docs/DESIGN.md for this crate's role.
+//! The whole-program driver of fast-decomp: loads an image, discovers its functions, runs every
+//! function through the per-function pipeline (lift, optimize, structure, text) bottom-up over
+//! the call graph and in parallel, and delivers the results in address order.
+//! See `docs/PIPELINE.md`.
+
+mod json;
+mod names;
+mod run;
+mod schedule;
+mod session;
+mod sink;
+mod stats;
+mod sys;
+mod text;
+mod worker;
+
+pub use json::{JsonWriter, escape as json_escape};
+pub use names::{FuncName, ImportName, MAX_STRING_LEN, MIN_STRING_LEN, Names};
+pub use run::RunOptions;
+pub use schedule::Schedule;
+pub use session::{Error, FuncInfo, FuncOptions, Options, SelectError, Selector, Session, load_image, open};
+pub use sink::{DirSink, Entry, FileSink, MemorySink, NullSink, Sink, function_file, looks_like_export};
+pub use stats::{FuncStats, RunStats, Stage, State};
+pub use sys::{peak_rss_bytes, process_cpu_nanos};
+pub use text::image_info;
+pub use worker::{FuncOutput, IrStage, Summary, TextOptions, VerifyOptions, Worker};
+
+// What the command-line tool needs from the lower crates.
+pub use fd_core::{Diagnostic, Va};
+pub use fd_discover::FuncId;
+pub use fd_image::{Arch, Format, Image};
