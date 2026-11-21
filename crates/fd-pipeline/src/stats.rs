@@ -135,8 +135,9 @@ pub struct RunStats {
     /// Thread time spent in the driver around the stages: catching panics, publishing results,
     /// the sink, the ready queue.
     pub driver_nanos: u64,
-    /// Thread time of the longest chain of call-graph components (each counted with all of
-    /// its work): a lower bound of the parallel phase whatever the number of threads.
+    /// Thread time of the longest chain of call-graph components, each counted as its slowest
+    /// member with all its stages: about the least time the parallel phase can take with any
+    /// number of threads.
     pub critical_path: u64,
     /// Writing the index files and merging the output at the end, wall time.
     pub finish: Duration,

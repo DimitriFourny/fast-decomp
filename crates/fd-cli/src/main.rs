@@ -433,10 +433,12 @@ fn selection(session: &Session, args: &Args) -> Option<Vec<FuncId>> {
 /// One line on standard error summing up a run, and the exit code it deserves.
 fn run_summary(stats: &RunStats) -> ExitCode {
     eprintln!(
-        "fast-decomp: {} functions in {:.2} s ({:.0} functions/s); {} internal errors, {} verify failures, {} size cut-offs",
+        "fast-decomp: {} functions in {:.2} s ({:.0} functions/s), {} bytes written, peak RSS {}; {} internal errors, {} verify failures, {} size cut-offs",
         stats.functions,
         (stats.load + stats.discover + stats.schedule + stats.wall + stats.finish).as_secs_f64(),
         stats.functions_per_second(),
+        stats.output_bytes,
+        stats.peak_rss.map_or_else(|| "unknown".to_string(), |rss| format!("{:.0} MB", rss as f64 / 1e6)),
         stats.internal_errors(),
         stats.verify_failures(),
         stats.states[State::SizeCutoff as usize]
