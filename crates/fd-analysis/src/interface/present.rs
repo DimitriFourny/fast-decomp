@@ -723,11 +723,29 @@ fn result_bits(func: &Function, cfg: &Cfg, ctx: &InterfaceContext, reg: RegId, w
     walk.stack.clear();
     for &block in cfg.rpo() {
         let Some(term) = func.terminator(block) else { continue };
-        if func.op(term) != Op::Return {
-            continue;
-        }
-        if let Some(value) = snapshot_value(func, term, reg) {
-            walk.stack.push(value);
+        match func.op(term) {
+            Op::Return => {
+                if let Some(value) = snapshot_value(func, term, reg) {
+                    walk.stack.push(value);
+                }
+            }
+            // A tail call returns what its callee does.
+            Op::TailCall => {
+                let target = func.site(func.inst(term).site()).target;
+                let callee = ctx.callees.map_or(Callee::Unknown, |c| c.callee(func.inst_va(term), target));
+                let tail_bits = match callee {
+                    Callee::Summary(s, _) if s.known && s.noreturn => continue,
+                    Callee::Summary(s, _) if s.known && s.result.reg == Some(reg) => s.result.bits,
+                    Callee::Proto(p, _) if p.noreturn => continue,
+                    Callee::Proto(p, _) => p.result.filter(|r| r.0 == reg).map_or(0, |r| r.1),
+                    _ => 0,
+                };
+                if tail_bits == 0 || tail_bits >= full {
+                    return full;
+                }
+                bits = bits.max(tail_bits);
+            }
+            _ => {}
         }
     }
     // Through block parameters (at most 64 values): the widest leaf.
