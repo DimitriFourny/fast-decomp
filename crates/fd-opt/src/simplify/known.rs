@@ -1,11 +1,10 @@
 //! Known bits: for a value of at most 64 bits, which bits are 0 and which are 1 in every
-//! execution. Computed on demand from the operands and memoised per instruction.
+//! execution.
 //!
-//! The analysis looks through pure scalar operations only; parameters, loads, register values
-//! and everything wider than 64 bits are unknown. A memoised fact stays true when the
-//! instruction is later rewritten, because every rewrite of the simplifier preserves the value
-//! an instruction computes; it may only be less precise than a fresh computation, so the
-//! simplifier clears the memo at the start of each round.
+//! The analysis looks through pure scalar operations only, to a fixed depth; parameters, loads,
+//! register values and everything wider than 64 bits are unknown. It keeps no state: the answer
+//! is a function of the instructions within that depth, which is what lets the simplifier decide
+//! from "nothing an instruction depends on has changed" that visiting it again is pointless.
 
 use fd_ir::{Function, Inst, Op};
 
@@ -72,84 +71,38 @@ impl Bits {
     }
 }
 
-/// The memo. [`Known::clear`] forgets everything in constant time.
-#[derive(Default, Debug)]
-pub(crate) struct Known {
-    memo: Vec<Bits>,
-    stamp: Vec<u32>,
-    generation: u32,
-    stack: Vec<Inst>,
+/// How many operations deep the analysis looks.
+const DEPTH: u32 = 6;
+
+/// The known bits of `value`, which must be at most 64 bits wide.
+pub(crate) fn known_bits(func: &Function, value: Inst) -> Bits {
+    walk(func, value, DEPTH)
 }
 
-impl Known {
-    pub(crate) fn clear(&mut self) {
-        self.generation = self.generation.wrapping_add(1);
-        if self.generation == 0 {
-            self.stamp.fill(0);
-            self.generation = 1;
-        }
+fn walk(func: &Function, value: Inst, depth: u32) -> Bits {
+    let data = func.inst(value);
+    let w = data.ty.bits();
+    if w > 64 {
+        return Bits::unknown(64);
     }
-
-    /// The known bits of `value`, which must be at most 64 bits wide.
-    pub(crate) fn get(&mut self, func: &Function, value: Inst) -> Bits {
-        if let Some(bits) = self.cached(func, value) {
-            return bits;
-        }
-        if self.stamp.len() < func.num_insts() {
-            self.stamp.resize(func.num_insts(), 0);
-            self.memo.resize(func.num_insts(), Bits::unknown(0));
-        }
-        // Post-order over the operands with an explicit stack: expressions can be deep.
-        self.stack.clear();
-        self.stack.push(value);
-        while let Some(&inst) = self.stack.last() {
-            let mut ready = true;
-            if transparent(func, inst) {
-                for &operand in func.args(inst) {
-                    if self.cached(func, operand).is_none() {
-                        self.stack.push(operand);
-                        ready = false;
-                    }
-                }
-            }
-            if ready {
-                self.stack.pop();
-                let bits = self.compute(func, inst);
-                self.memo[inst.index()] = bits;
-                self.stamp[inst.index()] = self.generation;
-            }
-        }
-        self.memo[value.index()]
+    if data.op == Op::Const {
+        return Bits::constant(data.imm());
     }
-
-    #[inline]
-    fn cached(&self, func: &Function, value: Inst) -> Option<Bits> {
-        let data = func.inst(value);
-        if data.op == Op::Const {
-            return Some(if data.ty.bits() <= 64 { Bits::constant(data.imm()) } else { Bits::unknown(64) });
-        }
-        (self.stamp.get(value.index()) == Some(&self.generation)).then(|| self.memo[value.index()])
+    if depth == 0 || !transparent(func, value) {
+        return Bits::unknown(w);
     }
+    compute(func, value, depth - 1)
+}
 
-    fn of(&self, func: &Function, value: Inst) -> Bits {
-        self.cached(func, value).unwrap_or(Bits::unknown(func.ty(value).bits().min(64)))
-    }
-
-    /// The transfer function of one instruction, from the (already computed) facts of its
-    /// operands.
-    fn compute(&self, func: &Function, inst: Inst) -> Bits {
+/// The transfer function of one transparent instruction; its operands are analysed `depth` deep.
+fn compute(func: &Function, inst: Inst, depth: u32) -> Bits {
+    {
         let data = func.inst(inst);
         let w = data.ty.bits();
-        if w > 64 {
-            return Bits::unknown(64);
-        }
         let m = mask(w);
         let unknown = Bits::unknown(w);
-        if !transparent(func, inst) {
-            return unknown;
-        }
         let args = func.args(inst);
-        let arg = |i: usize| self.of(func, args[i]);
+        let arg = |i: usize| walk(func, args[i], depth);
         let arg_bits = |i: usize| func.ty(args[i]).bits();
         // The count of a shift when it is a known constant.
         let count = || func.const_u64(args[1]);

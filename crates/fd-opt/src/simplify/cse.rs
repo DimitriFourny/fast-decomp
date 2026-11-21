@@ -104,7 +104,10 @@ impl Simplifier<'_> {
     }
 
     pub(super) fn common_subexpressions(&mut self) {
-        self.s.dom.compute(self.func, &self.s.cfg);
+        if !self.s.dom_valid {
+            self.s.dom.compute(self.func, &self.s.cfg);
+            self.s.dom_valid = true;
+        }
         let capacity = (self.func.num_live_insts() * 2).next_power_of_two().max(64);
         let mut table = core::mem::take(&mut self.s.cse);
         table.slots.clear();

@@ -84,7 +84,7 @@ impl Simplifier<'_> {
             self.make(first, InstData::binary(Op::SDiv, Sub::NONE, narrow, a, b, 0));
             self.remove(inst);
             // The wide operations can now be narrowed.
-            self.push_users(dividend);
+            self.touch_users(dividend);
             return true;
         }
         false
@@ -95,14 +95,15 @@ impl Simplifier<'_> {
     /// that were just deleted.
     fn end_block_with(&mut self, inst: Inst, data: InstData) {
         let Some(block) = self.func.inst_block(inst) else { return };
+        self.s.edits += 1;
         while let Some(last) = self.func.last_inst(block).filter(|&last| last != inst) {
-            self.push_operands(last);
-            self.s.uses.remove_inst(self.func, last);
+            self.releasing_operands(last, |this| this.s.uses.remove_inst(this.func, last));
         }
         self.replace_with_data(inst, data);
         self.s.cfg.compute(self.func);
         self.remove_unreachable();
         self.s.cfg_dirty = true;
+        self.s.dom_valid = false;
     }
 
     fn same_edge(func: &Function, a: Edge, b: Edge) -> bool {
@@ -112,6 +113,7 @@ impl Simplifier<'_> {
     fn jump_along(&mut self, inst: Inst, edge: Edge) {
         self.replace_with_data(inst, Function::jump_data(edge));
         self.s.cfg_dirty = true;
+        self.s.dom_valid = false;
         self.count(RuleKind::ControlFlow);
     }
 
@@ -138,6 +140,7 @@ impl Simplifier<'_> {
             self.s.insts = args;
             self.replace_with_data(inst, Function::branch_data(inverse, first));
             self.s.cfg_dirty = true;
+            self.s.dom_valid = false;
             self.count(RuleKind::ControlFlow);
         }
     }
@@ -162,6 +165,8 @@ impl Simplifier<'_> {
         loop {
             self.s.cfg.compute(self.func);
             if self.remove_unreachable() || self.merge_blocks() || self.skip_forwarders() {
+                self.s.dom_valid = false;
+                self.s.params_dirty = true;
                 continue;
             }
             break;
@@ -177,16 +182,17 @@ impl Simplifier<'_> {
             if !self.func.is_block_live(block) || self.s.cfg.is_reachable(block) {
                 continue;
             }
-            let s = &mut *self.s;
-            for inst in self.func.block_insts(block) {
-                self.func.for_each_use(inst, |value| {
-                    s.uses.remove_use(value);
-                    s.work.push(value);
+            self.s.edits += 1;
+            let mut cursor = self.func.first_inst(block);
+            while let Some(inst) = cursor {
+                cursor = self.func.next_inst(inst);
+                self.releasing_operands(inst, |this| {
+                    let uses = &mut this.s.uses;
+                    this.func.for_each_use(inst, |value| uses.remove_use(value));
                 });
             }
             self.func.remove_block(block);
             changed = true;
-            self.s.edits += 1;
             self.count(RuleKind::ControlFlow);
         }
         changed
@@ -210,21 +216,21 @@ impl Simplifier<'_> {
                 let mut params = core::mem::take(&mut self.s.insts);
                 params.clear();
                 params.extend(self.func.block_params(next));
+                self.s.edits += 1;
                 for (position, &param) in params.iter().enumerate() {
                     let arg = self.func.edge_args(edge)[position];
-                    self.push_users(param);
+                    self.touch_users(param);
                     self.s.uses.replace_all_uses(self.func, param, arg);
                     self.func.remove_param(param);
                 }
                 self.s.insts = params;
-                self.s.uses.remove_inst(self.func, jump);
+                self.releasing_operands(jump, |this| this.s.uses.remove_inst(this.func, jump));
                 while let Some(inst) = self.func.first_inst(next) {
                     self.func.detach(inst);
                     self.func.append(block, inst);
                 }
                 self.func.remove_block(next);
                 changed = true;
-                self.s.edits += 1;
                 self.count(RuleKind::ControlFlow);
             }
         }
@@ -248,11 +254,11 @@ impl Simplifier<'_> {
             for j in 0..self.s.cfg.preds(block).len() {
                 let (pred, incoming) = (self.s.cfg.preds(block)[j], self.s.cfg.pred_edges(block)[j]);
                 self.func.set_edge_target(incoming, target);
+                self.s.edits += 1;
                 if let Some(terminator) = self.func.terminator(pred) {
-                    self.s.work.push(terminator);
+                    self.touch(terminator);
                 }
                 changed = true;
-                self.s.edits += 1;
                 self.count(RuleKind::ControlFlow);
             }
         }

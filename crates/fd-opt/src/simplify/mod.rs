@@ -23,7 +23,7 @@ use fd_core::Worklist;
 use fd_ir::{Cfg, DomTree, Form, Function, Inst, InstData, Op, Sub, Ty, Uses, Value, eval, eval_small};
 
 use crate::params::{Forward, ParamScratch};
-use known::{Bits, Known};
+use known::Bits;
 
 /// The families rules are counted by.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -114,19 +114,34 @@ pub struct SimplifyScratch {
     cfg: Cfg,
     dom: DomTree,
     work: Worklist<Inst>,
-    known: Known,
     cse: cse::Table,
     params: ParamScratch,
     forward: Forward,
     insts: Vec<Inst>,
     more_insts: Vec<Inst>,
+    released: Vec<Inst>,
+    dead: Vec<Inst>,
+    more_dead: Vec<Inst>,
+    blocks: Vec<fd_ir::Block>,
     stats: SimplifyStats,
-    /// Counts every change made to the function; phases compare it with the value they last
-    /// finished at to know whether anything happened since.
-    edits: u64,
+    /// Counts every change made to the function: the clock of `epoch` and `stamp`, and what
+    /// phases compare with the value they last finished at.
+    edits: u32,
+    /// Per instruction: the clock when it last changed (its contents, an operand, or its use
+    /// count dropping to one or zero).
+    epoch: Vec<u32>,
+    /// Per instruction: the clock when it was last visited.
+    stamp: Vec<u32>,
+    /// Per instruction, valid during seeding: the latest epoch among it and everything it is
+    /// computed from.
+    cone: Vec<u32>,
+    /// The control-flow phase has something to do (an edge changed, a block emptied).
     cfg_dirty: bool,
-    params_at: u64,
-    cse_at: u64,
+    /// An edge argument changed or a parameter lost its last use since the parameter phase.
+    params_dirty: bool,
+    /// The dominator tree matches the current control-flow graph.
+    dom_valid: bool,
+    cse_at: u32,
 }
 
 impl SimplifyScratch {
@@ -158,18 +173,22 @@ pub fn simplify(func: &mut Function, scratch: &mut SimplifyScratch) -> SimplifyS
         return scratch.stats;
     }
     scratch.edits = 1;
-    scratch.params_at = 0;
     scratch.cse_at = 0;
     scratch.cfg_dirty = true;
+    scratch.params_dirty = true;
+    scratch.dom_valid = false;
     scratch.work.clear();
+    scratch.epoch.clear();
+    scratch.epoch.resize(func.num_insts(), 0);
+    scratch.stamp.clear();
+    scratch.stamp.resize(func.num_insts(), 0);
     scratch.uses.compute(func);
     let mut simplifier = Simplifier { func, s: scratch };
     simplifier.control_flow();
     loop {
         simplifier.s.stats.rounds += 1;
         let before = simplifier.s.edits;
-        simplifier.s.known.clear();
-        simplifier.seed();
+        simplifier.seed(simplifier.s.stats.rounds == 1);
         loop {
             while let Some(inst) = simplifier.s.work.pop() {
                 simplifier.visit(inst);
@@ -177,13 +196,13 @@ pub fn simplify(func: &mut Function, scratch: &mut SimplifyScratch) -> SimplifyS
             if simplifier.s.cfg_dirty {
                 simplifier.control_flow();
             }
-            if simplifier.s.params_at != simplifier.s.edits {
+            if simplifier.s.params_dirty {
                 simplifier.parameters();
             }
             if simplifier.s.cse_at != simplifier.s.edits {
                 simplifier.common_subexpressions();
             }
-            if simplifier.s.work.is_empty() && !simplifier.s.cfg_dirty {
+            if simplifier.s.work.is_empty() && !simplifier.s.cfg_dirty && !simplifier.s.params_dirty {
                 break;
             }
         }
@@ -267,9 +286,9 @@ impl Simplifier<'_> {
     }
 
     /// Known bits of a value of at most 64 bits.
-    pub(crate) fn known(&mut self, value: Inst) -> Bits {
+    pub(crate) fn known(&self, value: Inst) -> Bits {
         debug_assert!(self.bits(value) <= 64);
-        self.s.known.get(self.func, value)
+        known::known_bits(self.func, value)
     }
 
     // ---- building ----
@@ -280,8 +299,8 @@ impl Simplifier<'_> {
         let inst = self.func.create_inst(data, self.func.inst_va(at));
         self.func.insert_before(inst, at);
         self.s.uses.add_uses_of(self.func, inst);
-        self.s.work.push(inst);
         self.s.edits += 1;
+        self.touch(inst);
         inst
     }
 
@@ -306,32 +325,74 @@ impl Simplifier<'_> {
 
     // ---- editing ----
 
-    fn push_users(&mut self, value: Inst) {
+    /// Records that `inst` changed (now, on the edit clock) and queues it for a visit.
+    pub(crate) fn touch(&mut self, inst: Inst) {
         let s = &mut *self.s;
-        for user in s.uses.users(value) {
-            s.work.push(user);
+        if s.epoch.len() <= inst.index() {
+            s.epoch.resize(self.func.num_insts(), 0);
+            s.stamp.resize(self.func.num_insts(), 0);
+        }
+        s.epoch[inst.index()] = s.edits;
+        s.work.push(inst);
+        // An edge argument may have changed.
+        if self.func.op(inst).is_terminator() {
+            s.params_dirty = true;
         }
     }
 
-    fn push_operands(&mut self, inst: Inst) {
-        let work = &mut self.s.work;
-        self.func.for_each_use(inst, |value| {
-            work.push(value);
-        });
+    /// Touches every user of `value`: an operand of theirs is about to change.
+    pub(crate) fn touch_users(&mut self, value: Inst) {
+        // Collect first: touching needs the function, the user list borrows the use table.
+        let mut users = core::mem::take(&mut self.s.more_insts);
+        users.clear();
+        users.extend(self.s.uses.users(value));
+        for &user in &users {
+            self.touch(user);
+        }
+        self.s.more_insts = users;
     }
 
-    /// Removes `inst`, which must have no use left. Its operands are revisited: they may be dead.
-    pub(crate) fn remove(&mut self, inst: Inst) {
-        debug_assert_eq!(self.s.uses.count(inst), 0);
-        self.push_operands(inst);
-        let block = self.func.inst_block(inst);
-        self.s.uses.remove_inst(self.func, inst);
-        self.s.edits += 1;
-        // A block left with nothing but a jump can be skipped.
-        if let Some(block) = block
-            && self.func.first_inst(block) == self.func.last_inst(block)
+    /// Runs `edit`, which makes `inst` stop using its operands (or some of them), and then
+    /// touches what that affects: an operand left with no use may be dead, and one left with a
+    /// single use enables the rules of that user that ask for it.
+    pub(crate) fn releasing_operands(&mut self, inst: Inst, edit: impl FnOnce(&mut Self)) {
+        let mut operands = core::mem::take(&mut self.s.released);
+        operands.clear();
+        self.func.for_each_use(inst, |value| operands.push(value));
+        edit(self);
+        for &operand in &operands {
+            let count = self.s.uses.count(operand);
+            if count > 1 {
+                continue;
+            }
+            self.touch(operand);
+            if count == 1 {
+                self.touch_users(operand);
+            } else if self.func.op(operand) == Op::Param {
+                self.s.params_dirty = true;
+            }
+        }
+        self.s.released = operands;
+    }
+
+    /// A block that holds nothing but a jump without arguments can be skipped.
+    fn note_shrunk(&mut self, block: fd_ir::Block) {
+        if let Some(first) = self.func.first_inst(block)
+            && self.func.op(first) == Op::Jump
+            && self.func.succ_edges(first).all(|edge| self.func.edge_args(edge).is_empty())
         {
             self.s.cfg_dirty = true;
+        }
+    }
+
+    /// Removes `inst`, which must have no use left.
+    pub(crate) fn remove(&mut self, inst: Inst) {
+        debug_assert_eq!(self.s.uses.count(inst), 0);
+        self.s.edits += 1;
+        let block = self.func.inst_block(inst);
+        self.releasing_operands(inst, |this| this.s.uses.remove_inst(this.func, inst));
+        if let Some(block) = block {
+            self.note_shrunk(block);
         }
     }
 
@@ -341,18 +402,18 @@ impl Simplifier<'_> {
         if inst == value {
             return;
         }
-        self.push_users(inst);
+        self.s.edits += 1;
+        self.touch_users(inst);
         self.s.uses.replace_all_uses(self.func, inst, value);
         self.remove(inst);
     }
 
-    /// Overwrites `inst` with `data` and revisits it, its users and its former operands.
+    /// Overwrites `inst` with `data` and revisits it and its users.
     pub(crate) fn replace_with_data(&mut self, inst: Inst, data: InstData) {
-        self.push_operands(inst);
-        self.push_users(inst);
-        self.s.uses.replace_inst(self.func, inst, data);
-        self.s.work.push(inst);
         self.s.edits += 1;
+        self.touch_users(inst);
+        self.releasing_operands(inst, |this| this.s.uses.replace_inst(this.func, inst, data));
+        self.touch(inst);
     }
 
     fn apply(&mut self, inst: Inst, rewrite: Rewrite, kind: RuleKind) -> bool {
@@ -371,16 +432,44 @@ impl Simplifier<'_> {
 
     // ---- the worklist ----
 
-    /// Queues every instruction, so that the first one of the function is visited first.
-    fn seed(&mut self) {
-        for i in (0..self.s.cfg.rpo().len()).rev() {
-            let block = self.s.cfg.rpo()[i];
-            let mut cursor = self.func.last_inst(block);
-            while let Some(inst) = cursor {
-                self.s.work.push(inst);
-                cursor = self.func.prev_inst(inst);
+    /// Queues the instructions to visit in this round, so that the first one of the function is
+    /// visited first. The first round visits everything. A later round visits what may behave
+    /// differently than at its last visit: an instruction for which something it is computed from
+    /// (itself, an operand, an operand of an operand, ...) changed since, and the few
+    /// instructions whose rules also look at their neighbours in the block.
+    ///
+    /// A visit is a function of exactly that: the instruction, the instructions it is computed
+    /// from, and their use counts as far as they are one or zero. So an instruction that is
+    /// skipped here would be kept as it is by a visit.
+    fn seed(&mut self, everything: bool) {
+        let s = &mut *self.s;
+        let mut queue = core::mem::take(&mut s.insts);
+        queue.clear();
+        s.cone.clear();
+        s.cone.resize(self.func.num_insts(), 0);
+        s.epoch.resize(self.func.num_insts(), 0);
+        s.stamp.resize(self.func.num_insts(), 0);
+        for &block in s.cfg.rpo() {
+            for inst in self.func.block_insts(block) {
+                if everything {
+                    queue.push(inst);
+                    continue;
+                }
+                // Operands are defined in dominating positions, which come earlier in this walk.
+                let mut latest = s.epoch[inst.index()];
+                self.func.for_each_use(inst, |value| latest = latest.max(s.cone[value.index()]));
+                s.cone[inst.index()] = latest;
+                let neighbours =
+                    matches!(self.func.op(inst), Op::UDiv | Op::SDiv | Op::URem | Op::SRem | Op::TrapIf);
+                if neighbours || latest > s.stamp[inst.index()] {
+                    queue.push(inst);
+                }
             }
         }
+        for &inst in queue.iter().rev() {
+            s.work.push(inst);
+        }
+        s.insts = queue;
     }
 
     fn visit(&mut self, inst: Inst) {
@@ -388,6 +477,7 @@ impl Simplifier<'_> {
             return;
         }
         self.s.stats.visits += 1;
+        self.s.stamp[inst.index()] = self.s.edits;
         let data = *self.func.inst(inst);
         if self.s.uses.count(inst) == 0 && self.removable_when_unused(inst, &data) {
             self.remove(inst);
@@ -456,38 +546,34 @@ impl Simplifier<'_> {
         if args.is_empty() {
             return Keep;
         }
-        let small = data.lane().is_scalar()
-            && data.op != Op::Shuffle
-            && data.ty.bits() <= 64
-            && args.iter().all(|&arg| self.func.op(arg) == Op::Const && self.func.ty(arg).bits() <= 64);
-        if small {
-            let value = |i: usize| args.get(i).map_or(0, |&arg| self.func.inst(arg).imm());
-            let ty = |i: usize| args.get(i).map_or(Ty::I1, |&arg| self.func.ty(arg));
-            let result = eval_small(
-                data.op,
-                data.sub,
-                data.ty,
-                data.aux(),
-                value(0),
-                value(1),
-                value(2),
-                ty(0),
-                ty(1),
-            );
-            return match result {
-                Ok(value) => Rewrite::Data(InstData::konst(data.ty, value)),
-                Err(_) => Keep,
-            };
-        }
-        let mut values = [Value::zero(Ty::I1); 3];
-        let mut constant = true;
-        for (slot, &arg) in values.iter_mut().zip(args) {
-            match self.func.const_value(arg) {
-                Some(value) => *slot = value,
-                None => constant = false,
+        if args.iter().all(|&arg| self.is_const(arg)) {
+            let small = data.lane().is_scalar()
+                && data.op != Op::Shuffle
+                && data.ty.bits() <= 64
+                && args.iter().all(|&arg| self.func.op(arg) == Op::Const && self.func.ty(arg).bits() <= 64);
+            if small {
+                let value = |i: usize| args.get(i).map_or(0, |&arg| self.func.inst(arg).imm());
+                let ty = |i: usize| args.get(i).map_or(Ty::I1, |&arg| self.func.ty(arg));
+                let result = eval_small(
+                    data.op,
+                    data.sub,
+                    data.ty,
+                    data.aux(),
+                    value(0),
+                    value(1),
+                    value(2),
+                    ty(0),
+                    ty(1),
+                );
+                return match result {
+                    Ok(value) => Rewrite::Data(InstData::konst(data.ty, value)),
+                    Err(_) => Keep,
+                };
             }
-        }
-        if constant {
+            let mut values = [Value::zero(Ty::I1); 3];
+            for (slot, &arg) in values.iter_mut().zip(args) {
+                *slot = self.func.const_value(arg).unwrap_or(*slot);
+            }
             let count = args.len().min(3);
             let result =
                 eval(data.op, data.sub, data.ty, data.aux(), &values[..count], self.func.shuffle_table(inst));
@@ -533,15 +619,19 @@ impl Simplifier<'_> {
     /// The redundant and the unused block parameters.
     fn parameters(&mut self) {
         debug_assert!(!self.s.cfg_dirty);
+        self.s.params_dirty = false;
         self.s.forward.reset(0);
         self.s.params.find_redundant(self.func, &self.s.cfg, &mut self.s.forward);
-        let mut dead = core::mem::take(&mut self.s.insts);
+        let mut dead = core::mem::take(&mut self.s.dead);
         dead.clear();
+        if !self.s.params.replaced().is_empty() {
+            self.s.edits += 1;
+        }
         for i in 0..self.s.params.replaced().len() {
             let (param, _) = self.s.params.replaced()[i];
             // A replacement found early may itself have been replaced since.
             let value = self.s.forward.resolve(self.s.params.replaced()[i].1);
-            self.push_users(param);
+            self.touch_users(param);
             self.s.uses.replace_all_uses(self.func, param, value);
             dead.push(param);
         }
@@ -553,26 +643,59 @@ impl Simplifier<'_> {
                 }
             }
         }
-        let mut next = core::mem::take(&mut self.s.more_insts);
+        let mut next = core::mem::take(&mut self.s.more_dead);
+        let mut released = core::mem::take(&mut self.s.insts);
+        let mut blocks = core::mem::take(&mut self.s.blocks);
         while !dead.is_empty() {
             next.clear();
+            released.clear();
+            self.s.edits += 1;
+            // The terminators whose edges lose an argument change.
+            blocks.clear();
+            for &param in &dead {
+                if let Some(block) = self.func.inst_block(param) {
+                    blocks.push(block);
+                    for i in 0..self.s.cfg.preds(block).len() {
+                        if let Some(terminator) = self.func.terminator(self.s.cfg.preds(block)[i]) {
+                            self.touch(terminator);
+                        }
+                    }
+                }
+            }
             let s = &mut *self.s;
             s.params.remove_params(self.func, &s.cfg, &dead, |func, arg| {
                 s.uses.remove_use(arg);
                 if s.uses.count(arg) == 0 && func.op(arg) == Op::Param {
                     next.push(arg);
-                } else {
-                    s.work.push(arg);
+                } else if s.uses.count(arg) <= 1 {
+                    released.push(arg);
                 }
             });
             s.stats.fired[RuleKind::Param as usize] += dead.len() as u32;
-            s.edits += 1;
-            // A block left with nothing but a jump can be skipped.
-            s.cfg_dirty = true;
+            // The block, or a predecessor whose jump lost its last argument, may now be
+            // nothing but a jump.
+            for &block in &blocks {
+                self.note_shrunk(block);
+                for i in 0..self.s.cfg.preds(block).len() {
+                    self.note_shrunk(self.s.cfg.preds(block)[i]);
+                }
+            }
+            for i in 0..released.len() {
+                let arg = released[i];
+                self.touch(arg);
+                if self.s.uses.count(arg) == 1 {
+                    self.touch_users(arg);
+                }
+            }
             core::mem::swap(&mut dead, &mut next);
         }
-        self.s.insts = dead;
-        self.s.more_insts = next;
-        self.s.params_at = self.s.edits;
+        self.s.dead = dead;
+        self.s.more_dead = next;
+        self.s.insts = released;
+        self.s.blocks = blocks;
+        // Removing parameters does not make others redundant: the search already saw through
+        // the ones it replaced. Arguments it touched raise the flag again only through a
+        // terminator, which the removal itself accounts for.
+        self.s.params_dirty = false;
     }
 }
