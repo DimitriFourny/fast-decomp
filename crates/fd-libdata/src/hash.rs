@@ -17,19 +17,27 @@ impl FxHasher {
 }
 
 impl Hasher for FxHasher {
+    /// Names and type codes are short: the tail is read as one (overlapping) word instead of
+    /// byte by byte, and the length keeps "ab" and "ab\0" apart.
     #[inline]
     fn write(&mut self, bytes: &[u8]) {
-        let (chunks, rest) = bytes.as_chunks::<8>();
-        for chunk in chunks {
-            self.add(u64::from_le_bytes(*chunk));
-        }
-        if !rest.is_empty() {
-            let mut word = [0u8; 8];
-            for (to, from) in word.iter_mut().zip(rest) {
-                *to = *from;
+        let length = bytes.len() as u64;
+        if let Some(last) = bytes.last_chunk::<8>() {
+            let (chunks, rest) = bytes.as_chunks::<8>();
+            for chunk in chunks {
+                self.add(u64::from_le_bytes(*chunk));
             }
-            // The length keeps "ab" and "ab\0" apart.
-            self.add(u64::from_le_bytes(word) ^ ((rest.len() as u64) << 56));
+            if !rest.is_empty() {
+                self.add(u64::from_le_bytes(*last));
+            }
+            self.add(length);
+        } else if let (Some(first), Some(last)) = (bytes.first_chunk::<4>(), bytes.last_chunk::<4>()) {
+            let (low, high) = (u32::from_le_bytes(*first), u32::from_le_bytes(*last));
+            self.add(u64::from(low) | u64::from(high) << 32);
+            self.add(length);
+        } else if let (Some(&first), Some(&last)) = (bytes.first(), bytes.last()) {
+            let middle = bytes.get(bytes.len() / 2).copied().unwrap_or(0);
+            self.add(u64::from(first) | u64::from(middle) << 8 | u64::from(last) << 16 | length << 24);
         }
     }
     #[inline]
@@ -48,9 +56,12 @@ impl Hasher for FxHasher {
     fn write_usize(&mut self, value: usize) {
         self.add(value as u64);
     }
+    /// The multiplication leaves the low bits weak (they depend only on the low bits of the last
+    /// word), and `HashMap` picks its bucket from the low bits: move the well-mixed high bits
+    /// down, as rustc-hash 2 does.
     #[inline]
     fn finish(&self) -> u64 {
-        self.0
+        self.0.rotate_left(26)
     }
 }
 
@@ -60,7 +71,8 @@ pub(crate) type FxMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
 fn hash_str(text: &str) -> u64 {
     let mut hasher = FxHasher::default();
     hasher.write(text.as_bytes());
-    hasher.finish()
+    // Unrotated: `StrIndex` takes its slot from the high bits.
+    hasher.0
 }
 
 const EMPTY: u32 = u32::MAX;
@@ -124,7 +136,8 @@ impl<'a> StrIndex<'a> {
 
     fn grow(&mut self) {
         let old = std::mem::take(&mut self.slots);
-        self.slots = vec![("", EMPTY); old.len() * 2];
+        // Quadrupling: a table that outgrew its estimate once is likely to be much larger.
+        self.slots = vec![("", EMPTY); old.len() * 4];
         self.len = 0;
         for (name, value) in old {
             if value != EMPTY {

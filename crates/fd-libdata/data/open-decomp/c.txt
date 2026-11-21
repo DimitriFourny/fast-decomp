@@ -2,8 +2,8 @@
 !provenance macOS SDK 27.0 usr/include
 !origin open-decomp 6fe89614d755 src/metadata/library-contracts/generated/data/c.ts
 !headers c-extras.h _abort.h _stdlib.h math.h malloc/_malloc.h _time.h _wchar.h _stdio.h _locale_posix2008.h fenv.h _inttypes.h _ctype.h ___wctype.h _wctype.h _locale.h setjmp.h _string.h _printf.h signal.h locale.h sys/signal.h runetype.h
-!family c darwin-arm64,sysv-amd64,win64 libc
 #locale_t=*@struct _xlocale;
+!family c darwin-arm64 libc
 __cxa_atexit|i|function:p,argument:*v,dso_handle:*v||0
 __cxa_finalize|v|dso_handle:*v||0
 __cxa_thread_atexit_impl|i|function:p,argument:*v,dso_handle:*v||0

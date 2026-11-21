@@ -2,7 +2,6 @@
 !provenance scripts/library-prototypes (Darwin libSystem checked builtins)
 !origin open-decomp 6fe89614d755 src/metadata/library-contracts/generated/data/darwin.ts
 !headers CommonCrypto/CommonKeyDerivation.h CommonCrypto/CommonCryptor.h CommonCrypto/CommonHMAC.h CommonCrypto/CommonSymmetricKeywrap.h CommonCrypto/CommonDigest.h mach-o/dyld.h libkern/OSAtomicDeprecated.h libkern/OSAtomicQueue.h libkern/OSSpinLockDeprecated.h _ctype.h math.h sys/_types/_fd_def.h sys/errno.h iconv.h darwin-extras.h dirent.h signal.h _stdio.h mach/mach_host.h mach/mach_traps.h mach/mach_vm.h os/log.h os/trace.h unistd.h mach/thread_act.h arpa/inet.h sys/time.h alloca.h _stdlib.h bsm/audit.h execinfo.h libgen.h _strings.h netinet/in.h sys/termios.h sys/stat.h mach/mach.h _time.h mach/clock_priv.h sys/socket.h copyfile.h dispatch/queue.h dispatch/block.h dispatch/object.h dispatch/data.h dispatch/group.h dispatch/io.h dispatch/once.h dispatch/semaphore.h dispatch/source.h dispatch/time.h dispatch/workloop.h dlfcn.h netdb.h _wchar.h sys/mount.h sys/fcntl.h sys/unistd.h ifaddrs.h fts_compat.h sys/random.h grp.h gethostuuid.h sys/resource.h getopt.h pwd.h mach/host_priv.h mach/mach_init.h netinet6/in6.h sys/ioctl.h sys/event.h launch.h mach/task.h setjmp.h mach/mach_time.h mach/mach_error.h mach/vm_map.h mach/message.h mach/mach_port.h sys/mman.h malloc/malloc.h malloc/_malloc_type.h _string.h mach/mig.h sys/msg.h _wctype.h os/object.h os/lock.h os/workgroup_object.h os/workgroup_interval.h os/workgroup_parallel.h spawn.h sys/uio.h libproc.h mach/processor.h mach/processor_set.h pthread/qos.h pthread.h sys/ptrace.h sys/qos.h malloc/_malloc.h _regex.h sys/stdio.h mach/semaphore.h sys/sem.h sys/shm.h sys/sysctl.h uuid/uuid.h sys/syslog.h sys/wait.h xpc/activity.h xpc/xpc.h xpc/connection.h xpc/debug.h xpc/endpoint.h xpc/listener.h xpc/peer_requirement.h xpc/rich_error.h xpc/session.h mach/vm_page_size.h
-!family darwin darwin-arm64 libc
 #CCCryptorRef=*@struct _CCCryptor;
 #NSModule=*@struct __NSModule;
 #NSObjectFileImage=*@struct __NSObjectFileImage;
@@ -49,6 +48,7 @@
 #xpc_rich_error_t=*@struct _xpc_rich_error_s;
 #xpc_session_t=*@struct xpc_session_s;
 #xpc_type_t=*@struct _xpc_type_s;
+!family darwin darwin-arm64 libc
 CCCalibratePBKDF|u|algorithm:u,passwordLen:z,saltLen:z,prf:u,derivedKeyLen:z,msec:u||0
 CCCrypt|i|op:u,alg:u,options:u,key:^v,keyLength:z,iv:^v,dataIn:^v,dataInLength:z,dataOut:*v,dataOutAvailable:z,dataOutMoved:*z||1
 CCCryptorCreate|i|op:u,alg:u,options:u,key:^v,keyLength:z,iv:^v,cryptorRef:*#CCCryptorRef;||1

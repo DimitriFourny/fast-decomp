@@ -2,11 +2,11 @@
 !provenance mingw-w64 unknown include
 !origin open-decomp 6fe89614d755 src/metadata/library-contracts/generated/data/windows-kernel.ts
 !headers synchapi.h winbase.h consoleapi3.h libloaderapi.h securitybaseapi.h namespaceapi.h errhandlingapi.h consoleapi.h memoryapi.h fileapi.h utilapiset.h threadpoolapiset.h ioapiset.h threadpoollegacyapiset.h debugapi.h handleapi.h winnls.h stringapiset.h namedpipeapi.h consoleapi2.h processthreadsapi.h tlhelp32.h sysinfoapi.h processenv.h timezoneapi.h fibersapi.h securityappcontainer.h datetimeapi.h systemtopologyapi.h processtopologyapi.h heapapi.h wow64apiset.h interlockedapi.h psdk_inc/intrin-impl.h jobapi.h psapi.h winnt.h realtimeapiset.h profileapi.h winver.h excpt.h stralign.h
-!family kernel32 win64 dll
 #HANDLE=*v
 #HINSTANCE=*@struct HINSTANCE__;
 #HRSRC=*@struct HRSRC__;
 #HWND=*@struct HWND__;
+!family kernel32 win64 dll
 AcquireSRWLockExclusive|v|SRWLock:*@RTL_SRWLOCK;||0
 AcquireSRWLockShared|v|SRWLock:*@RTL_SRWLOCK;||0
 ActivateActCtx|i|hActCtx:#HANDLE;,lpCookie:*r||1

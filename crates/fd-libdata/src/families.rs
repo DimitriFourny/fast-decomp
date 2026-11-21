@@ -67,9 +67,9 @@ pub(crate) fn classify_version(version: &str) -> LibClass<'static> {
 }
 
 /// The class of `library` as an import names it: a DLL name (any case, with or without a path),
-/// an ELF soname or path, a Mach-O install path. `is_dll_family` tells whether a Windows family
-/// of that base name exists.
-pub(crate) fn classify<'a>(abi: Abi, library: &'a str, is_dll_family: impl Fn(&str) -> bool) -> LibClass<'a> {
+/// an ELF soname or path, a Mach-O install path. `is_system_dll` tells whether a base name is a
+/// Windows system DLL the data knows.
+pub(crate) fn classify<'a>(abi: Abi, library: &'a str, is_system_dll: impl Fn(&str) -> bool) -> LibClass<'a> {
     match abi {
         Abi::Win64 => {
             let base = library.rsplit(['/', '\\']).next().unwrap_or(library);
@@ -80,7 +80,7 @@ pub(crate) fn classify<'a>(abi: Abi, library: &'a str, is_dll_family: impl Fn(&s
                 LibClass::WinSystem { stem, crt: true }
             } else if WINDOWS_CXX.iter().any(|name| stem.eq_ignore_ascii_case(name)) {
                 LibClass::Rule(Rule::Cxx)
-            } else if is_dll_family(stem)
+            } else if is_system_dll(stem)
                 || stem.eq_ignore_ascii_case("kernelbase")
                 || stem.eq_ignore_ascii_case("ntdll")
                 || starts_with_ignore_case(stem, "api-ms-win-")

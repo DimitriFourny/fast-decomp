@@ -31,6 +31,10 @@ name = "fd-ir"
 version = "0.1.0"
 
 [[package]]
+name = "fd-libdata"
+version = "0.1.0"
+
+[[package]]
 name = "fd-opt"
 version = "0.1.0"
 

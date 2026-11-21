@@ -27,10 +27,14 @@ const commit = execFileSync('git', ['-C', ROOT, 'rev-parse', '--short=12', 'HEAD
 mkdirSync(OUT, { recursive: true });
 
 const ALL = 'darwin-arm64,sysv-amd64,win64';
-/** open-decomp library kind -> [family, ABIs it is declared for, library-identity rule]. */
+/** open-decomp library kind -> [family, ABIs it is declared for, library-identity rule].
+ * open-decomp serves its macOS-SDK-derived `c` and `posix` tables to every ABI. Here they
+ * apply to Darwin only: glibc and the Windows CRT have tables generated from their own headers
+ * (tools/gen-prototypes.py), and the macOS declarations differ from those in places
+ * (`strerror_r` returns `char *` in glibc). */
 const FAMILIES: Record<string, readonly [string, string, string]> = {
-  c: ['c', ALL, 'libc'],
-  posix: ['posix', 'darwin-arm64,sysv-amd64', 'libc'],
+  c: ['c', 'darwin-arm64', 'libc'],
+  posix: ['posix', 'darwin-arm64', 'libc'],
   darwin: ['darwin', 'darwin-arm64', 'libc'],
   glibc: ['glibc', 'sysv-amd64', 'libc'],
   cxx: ['cxx', ALL, 'cxx'],
@@ -84,9 +88,25 @@ for (const kind of Object.keys(FAMILIES)) {
     `!provenance ${module.provenance}`,
     origin(path),
     headerList(module.headers),
+    // Typedef definitions precede the first section.
+    ...body.filter((line) => line.startsWith('#')),
     familyLine(kind),
-    ...body,
+    ...body.filter((line) => !line.startsWith('#')),
   ]);
+  // The `c` table also holds open-decomp's hand-declared runtime-support symbols "present in
+  // both glibc and Darwin libSystem" (`__cxa_atexit`...): glibc keeps those.
+  const extras = module.headers.indexOf('c-extras.h');
+  if (kind === 'c' && extras >= 0)
+    write('c-extras.txt', [
+      '!fd-libdata 1',
+      '!provenance scripts/library-prototypes/c-extras.h (libc runtime support)',
+      origin(path),
+      '!headers c-extras.h',
+      '!family glibc sysv-amd64 libc',
+      ...body
+        .filter((line) => line.endsWith(`|${extras.toString(36)}`))
+        .map((line) => line.replace(/\|[^|]*$/, '|0')),
+    ]);
 }
 
 /* -------------------------------------------------------- curated catalog */

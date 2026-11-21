@@ -2,9 +2,9 @@
 !provenance mingw-w64 unknown include
 !origin open-decomp 6fe89614d755 src/metadata/library-contracts/generated/data/windows-advapi.ts
 !headers winreg.h securitybaseapi.h winbase.h winsvc.h processthreadsapi.h wincrypt.h timezoneapi.h namedpipeapi.h
-!family advapi32 win64 dll
 #HANDLE=*v
 #HKEY=*@struct HKEY__;
+!family advapi32 win64 dll
 AbortSystemShutdownA|i|lpMachineName:*c||0
 AbortSystemShutdownW|i|lpMachineName:*w||0
 AccessCheck|i|pSecurityDescriptor:*v,ClientToken:#HANDLE;,DesiredAccess:m,GenericMapping:*@GENERIC_MAPPING;,PrivilegeSet:*@struct _PRIVILEGE_SET;,PrivilegeSetLength:*m,GrantedAccess:*m,AccessStatus:*i||1

@@ -1,6 +1,7 @@
 //! Inspect the embedded library data.
 //!
 //!   cargo run --release -p fd-libdata --example libdata -- stats
+//!   cargo run --release -p fd-libdata --example libdata -- cold win64
 //!   cargo run -p fd-libdata --example libdata -- lookup win64 CreateFileW KERNEL32.dll
 //!   cargo run -p fd-libdata --example libdata -- record sysv-amd64 "struct stat"
 
@@ -13,10 +14,19 @@ fn main() {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
         ["stats"] => stats(),
+        ["cold", abi_name] => {
+            // Run in a fresh process: the first build pays for untouched memory.
+            let start = Instant::now();
+            let library = Library::build(abi(abi_name), sources());
+            let elapsed = start.elapsed().as_secs_f64() * 1e3;
+            println!("{abi_name}: first index build {elapsed:.2} ms, {} functions", library.function_count());
+        }
         ["lookup", abi, name] => lookup(abi, name, None),
         ["lookup", abi, name, library] => lookup(abi, name, Some(library)),
         ["record", abi, name] => record(abi, name),
-        _ => eprintln!("usage: libdata stats | lookup <abi> <import name> [library] | record <abi> <name>"),
+        _ => eprintln!(
+            "usage: libdata stats | cold <abi> | lookup <abi> <import name> [library] | record <abi> <name>"
+        ),
     }
 }
 
@@ -27,37 +37,43 @@ fn abi(name: &str) -> Abi {
     })
 }
 
-/// Table sizes and the time to build each ABI's library from the embedded text.
+/// Table sizes, the time to build each ABI's index from the embedded text, and the time to
+/// decode every table of the ABI (lookups decode only the families they touch).
 fn stats() {
     let bytes: usize = sources().iter().map(|source| source.text.len()).sum();
     println!("{} data files, {} KiB of text", sources().len(), bytes / 1024);
     for abi in Abi::ALL {
-        let mut times: Vec<f64> = (0..21)
-            .map(|_| {
-                let start = Instant::now();
-                let library = Library::build(abi, sources());
-                let elapsed = start.elapsed().as_secs_f64() * 1e3;
-                std::hint::black_box(library);
-                elapsed
-            })
-            .collect();
-        times.sort_by(f64::total_cmp);
+        let median = |mut times: Vec<f64>| {
+            times.sort_by(f64::total_cmp);
+            (times[times.len() / 2], times[0])
+        };
+        let mut build = Vec::new();
+        let mut decode = Vec::new();
+        for _ in 0..21 {
+            let start = Instant::now();
+            let library = Library::build(abi, sources());
+            build.push(start.elapsed().as_secs_f64() * 1e3);
+            let start = Instant::now();
+            let errors = library.validate();
+            decode.push(start.elapsed().as_secs_f64() * 1e3);
+            std::hint::black_box((library, errors));
+        }
         let library = Library::build(abi, sources());
-        let noreturn = library.prototypes().iter().filter(|prototype| prototype.noreturn).count();
+        let errors = library.validate();
+        let (build, build_min) = median(build);
+        let (decode, decode_min) = median(decode);
         println!(
-            "{:13} build {:.2} ms (median of 21, min {:.2}): {} prototypes ({} noreturn), {} variables, \
-             {} records, {} types, {} data errors",
+            "{:13} index {build:.2} ms (min {build_min:.2}), decode everything {decode:.2} ms (min {decode_min:.2}): \
+             {} families, {} prototypes ({} noreturn), {} variables, {} records, {} data errors",
             abi.name(),
-            times[times.len() / 2],
-            times[0],
-            library.prototypes().len(),
-            noreturn,
-            library.variables().len(),
+            library.families().count(),
+            library.prototypes().count(),
+            library.prototypes().filter(|prototype| prototype.noreturn).count(),
+            library.variables().count(),
             library.records().len(),
-            library.types().len(),
-            library.data_errors().len(),
+            errors.len(),
         );
-        for error in library.data_errors().iter().take(10) {
+        for error in errors.iter().take(10) {
             println!("  {}:{}: {}", error.file, error.line, error.message);
         }
     }
@@ -86,7 +102,7 @@ fn lookup(abi_name: &str, name: &str, library_name: Option<&str>) {
         None => match library.variable(name, library_name) {
             Some(variable) => println!(
                 "extern {};  // {} {}",
-                library.types().display_named(variable.ty, variable.name),
+                library.variable_types(variable).display_named(variable.ty, variable.name),
                 library.variable_family(variable),
                 library.variable_header(variable)
             ),
@@ -110,6 +126,6 @@ fn record(abi_name: &str, name: &str) {
         library.record_header(record)
     );
     for field in library.fields(record) {
-        println!("  {:#06x} {};", field.offset, library.types().display_named(field.ty, field.name));
+        println!("  {:#06x} {};", field.offset, library.record_types().display_named(field.ty, field.name));
     }
 }

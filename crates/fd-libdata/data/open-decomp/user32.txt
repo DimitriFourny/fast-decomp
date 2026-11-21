@@ -2,7 +2,6 @@
 !provenance mingw-w64 unknown include
 !origin open-decomp 6fe89614d755 src/metadata/library-contracts/generated/data/windows-user.ts
 !headers winuser.h libloaderapi.h
-!family user32 win64 dll
 #HACCEL=*@struct HACCEL__;
 #HANDLE=*v
 #HBITMAP=*@struct HBITMAP__;
@@ -23,6 +22,7 @@
 #HWINEVENTHOOK=*@struct HWINEVENTHOOK__;
 #HWINSTA=*@struct HWINSTA__;
 #HWND=*@struct HWND__;
+!family user32 win64 dll
 ActivateKeyboardLayout|#HKL;|hkl:#HKL;,Flags:u||0
 AddClipboardFormatListener|i|hwnd:#HWND;||0
 AdjustWindowRect|i|lpRect:*@struct tagRECT;,dwStyle:m,bMenu:i||0

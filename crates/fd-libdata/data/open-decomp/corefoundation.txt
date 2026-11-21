@@ -2,7 +2,6 @@
 !provenance macOS SDK 27.0 CoreFoundation.framework
 !origin open-decomp 6fe89614d755 src/metadata/library-contracts/generated/data/corefoundation.ts
 !headers Headers/CFDate.h Headers/CFBase.h Headers/CFArray.h Headers/CFAttributedString.h Headers/CFBag.h Headers/CFBinaryHeap.h Headers/CFBitVector.h Headers/CFNumber.h Headers/CFBundle.h Headers/CFCalendar.h Headers/CFCharacterSet.h Headers/CFUtilities.h Headers/CFData.h Headers/CFDateFormatter.h Headers/CFDictionary.h Headers/CFError.h Headers/CFFileDescriptor.h Headers/CFFileSecurity.h Headers/CFLocale.h Headers/CFMachPort.h Headers/CFMessagePort.h Headers/CFNotificationCenter.h Headers/CFNumberFormatter.h Headers/CFPlugIn.h Headers/CFPreferences.h Headers/CFPropertyList.h Headers/CFStream.h Headers/CFRunLoop.h Headers/CFSet.h Headers/CFString.h Headers/CFSocket.h Headers/CFStringTokenizer.h Headers/CFTimeZone.h Headers/CFTree.h Headers/CFURL.h Headers/CFURLAccess.h Headers/CFURLEnumerator.h Headers/CFUUID.h Headers/CFUserNotification.h Headers/CFXMLParser.h Headers/CFXMLNode.h
-!family corefoundation darwin-arm64 corefoundation
 #CFAllocatorRef=*@struct __CFAllocator;
 #CFArrayRef=*@struct __CFArray;
 #CFAttributedStringRef=*@struct __CFAttributedString;
@@ -59,6 +58,7 @@
 #CFXMLParserRef=*@struct __CFXMLParser;
 #acl_t=*@struct _acl;
 #dispatch_queue_t=*@struct dispatch_queue_s;
+!family corefoundation darwin-arm64 corefoundation
 CFAbsoluteTimeGetCurrent|d|||0
 CFAbsoluteTimeGetDayOfWeek|i|at:d,tz:#CFTimeZoneRef;||0
 CFAbsoluteTimeGetDayOfYear|i|at:d,tz:#CFTimeZoneRef;||0

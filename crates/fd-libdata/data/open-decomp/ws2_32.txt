@@ -2,9 +2,9 @@
 !provenance mingw-w64 unknown include
 !origin open-decomp 6fe89614d755 src/metadata/library-contracts/generated/data/windows-winsock.ts
 !headers ws2tcpip.h winsock2.h ws2ipdef.h psdk_inc/_fd_types.h
-!family ws2_32 win64 dll
 #HANDLE=*v
 #HWND=*@struct HWND__;
+!family ws2_32 win64 dll
 FreeAddrInfoEx|v|pAddrInfo:*@struct addrinfoexA;||0
 FreeAddrInfoExW|v|pAddrInfo:*@struct addrinfoexW;||0
 FreeAddrInfoW|v|pAddrInfo:*@struct addrinfoW;||0

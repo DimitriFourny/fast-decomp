@@ -2,7 +2,6 @@
 !provenance mingw-w64 unknown include
 !origin open-decomp 6fe89614d755 src/metadata/library-contracts/generated/data/windows-shell.ts
 !headers shellapi.h shlobj.h shobjidl.h
-!family shell32 win64 dll
 #HANDLE=*v
 #HDROP=*@struct HDROP__;
 #HICON=*@struct HICON__;
@@ -12,6 +11,7 @@
 #HMENU=*@struct HMENU__;
 #HPSXA=*@struct HPSXA__;
 #HWND=*@struct HWND__;
+!family shell32 win64 dll
 AssocCreateForClasses|l|rgClasses:^@ASSOCIATIONELEMENT;,cClasses:m,riid:^@GUID;,ppv:**v||0
 AssocGetDetailsOfPropKey|l|psf:*@IShellFolder;,pidl:^@ITEMIDLIST;,pkey:^@PROPERTYKEY;,pv:*@VARIANT;,pfFoundPropKey:*i||1
 CDefFolderMenu_Create2|l|pidlFolder:^@ITEMIDLIST;,hwnd:#HWND;,cidl:u,apidl:*^@ITEMIDLIST;,psf:*@IShellFolder;,pfn:p,nKeys:u,ahkeys:^#HKEY;,ppcm:**@IContextMenu;||1

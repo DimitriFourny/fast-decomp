@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 
 use crate::abi::{Abi, FloatKind, IntKind};
 use crate::ctype::{Type, TypeId, TypeTable};
-use crate::hash::FxMap;
+use crate::hash::{FxMap, StrIndex};
 
 /// How a library named in an import identifies a family of declarations (see `families.rs`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -120,10 +120,11 @@ pub enum Item<'r> {
     /// `!headers ...`: the header paths rows refer to by index.
     Headers(&'r [&'static str]),
     Section(Section),
-    /// `#name=type`.
+    /// `#name=type`. The type is `None` unless the reader decodes every typedef
+    /// ([`Reader::decode_all_typedefs`]): by default one is decoded when a row first uses it.
     Typedef {
         name: &'static str,
-        ty: TypeId,
+        ty: Option<TypeId>,
     },
     /// `name|return|name:type,...|flags|header`.
     Proto {
@@ -186,7 +187,10 @@ pub enum Item<'r> {
 /// A line the reader could not decode.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct LineError {
+    /// 1-based, counted from where the reader started.
     pub line: u32,
+    /// Where the line starts in the text.
+    pub offset: usize,
     pub message: String,
 }
 
@@ -210,10 +214,39 @@ impl AbiTypedefs {
     }
 }
 
-enum TypedefState {
-    Pending(&'static str),
-    Resolving,
-    Done(TypeId),
+/// The `#name=type` definitions of one file: typedef name to the code of its target.
+#[derive(Default)]
+pub struct TypedefDefs {
+    codes: FxMap<&'static str, &'static str>,
+}
+
+impl TypedefDefs {
+    /// Collects the definitions of a file. They precede its first section: the scan stops at
+    /// the first row.
+    pub fn scan(text: &'static str) -> Self {
+        let mut defs = TypedefDefs::default();
+        for line in text.lines() {
+            match line.as_bytes().first() {
+                Some(b'#') => {
+                    if let Some((name, code)) = line.get(1..).and_then(|rest| rest.split_once('=')) {
+                        defs.codes.insert(name, code);
+                    }
+                }
+                Some(b'!') => {}
+                _ => break,
+            }
+        }
+        defs
+    }
+}
+
+/// Where a reader finds typedef definitions: its own scan of the file (made when a type code
+/// first names a typedef, since definitions may follow their uses) or a scan shared by the
+/// readers of several sections of one file.
+enum Defs<'c> {
+    Unscanned,
+    Own(TypedefDefs),
+    Shared(&'c TypedefDefs),
 }
 
 /// Reads one data file line by line: [`Reader::read`] decodes the next line, [`Reader::item`]
@@ -226,25 +259,25 @@ pub struct Reader<'c> {
     abi_typedefs: &'c AbiTypedefs,
     section: Section,
     headers: Vec<&'static str>,
-    typedefs: FxMap<&'static str, TypedefState>,
-    decoded: FxMap<&'static str, TypeId>,
+    defs: Defs<'c>,
+    /// Typedefs this reader resolved; `None` while one is being resolved (a cycle guard).
+    resolved: FxMap<&'static str, Option<TypeId>>,
+    decode_all_typedefs: bool,
+    /// Stop at the first directive: the reader was created for the rows of one section.
+    one_section: bool,
+    decoded: StrIndex<'static>,
+    decoded_types: Vec<TypeId>,
     /// The last decoded item, its slices left empty: `item` points them at the vectors below.
     current: Option<Item<'static>>,
     params: Vec<Param>,
     fields: Vec<Field>,
 }
 
-type Decoded<T> = Result<T, String>;
+/// A decoded value, or why its line does not decode.
+pub type Decoded<T> = Result<T, String>;
 
 impl<'c> Reader<'c> {
     pub fn new(text: &'static str, abi_typedefs: &'c AbiTypedefs) -> Self {
-        // Typedef definitions may follow their uses, so they are collected first.
-        let mut typedefs = FxMap::default();
-        for line in text.lines() {
-            if let Some((name, code)) = line.strip_prefix('#').and_then(|rest| rest.split_once('=')) {
-                typedefs.insert(name, TypedefState::Pending(code));
-            }
-        }
         Reader {
             text,
             at: 0,
@@ -252,11 +285,54 @@ impl<'c> Reader<'c> {
             abi_typedefs,
             section: Section::Preamble,
             headers: Vec::new(),
-            typedefs,
-            decoded: FxMap::default(),
+            defs: Defs::Unscanned,
+            resolved: FxMap::default(),
+            decode_all_typedefs: false,
+            one_section: false,
+            decoded: StrIndex::with_capacity(64),
+            decoded_types: Vec::new(),
             current: None,
             params: Vec::new(),
             fields: Vec::new(),
+        }
+    }
+
+    /// A reader of the rows of one section: `start` is the offset in `text` of the line after the
+    /// section's directive, `headers` and `defs` are the file's header list and typedef
+    /// definitions. [`Reader::read`] ends at the next directive.
+    pub fn for_section(
+        text: &'static str,
+        section: Section,
+        start: usize,
+        headers: &[&'static str],
+        defs: &'c TypedefDefs,
+        abi_typedefs: &'c AbiTypedefs,
+    ) -> Self {
+        let mut reader = Reader::new(text, abi_typedefs);
+        reader.at = start;
+        reader.section = section;
+        reader.headers.extend_from_slice(headers);
+        reader.defs = Defs::Shared(defs);
+        reader.one_section = true;
+        reader
+    }
+
+    /// Makes the reader decode every typedef definition as its line is read, used or not, so
+    /// that the line can be written back from the type.
+    pub fn decode_all_typedefs(mut self) -> Self {
+        self.decode_all_typedefs = true;
+        self
+    }
+
+    /// The code a `#name=` line of the file gives `name`.
+    fn typedef_code(&mut self, name: &str) -> Option<&'static str> {
+        if matches!(self.defs, Defs::Unscanned) {
+            self.defs = Defs::Own(TypedefDefs::scan(self.text));
+        }
+        match &self.defs {
+            Defs::Own(defs) => defs.codes.get(name).copied(),
+            Defs::Shared(defs) => defs.codes.get(name).copied(),
+            Defs::Unscanned => None,
         }
     }
 
@@ -267,7 +343,7 @@ impl<'c> Reader<'c> {
 
     /// Whether the file defines `name` with a `#name=` line (else a typedef is an ABI typedef).
     pub fn defines_typedef(&self, name: &str) -> bool {
-        self.typedefs.contains_key(name)
+        self.resolved.contains_key(name)
     }
 
     fn next_line(&mut self) -> Option<&'static str> {
@@ -289,13 +365,17 @@ impl<'c> Reader<'c> {
     /// positioned on the following line and [`Reader::item`] is `None`.
     pub fn read(&mut self, types: &mut TypeTable) -> Result<bool, LineError> {
         self.current = None;
+        if self.one_section && self.text.as_bytes().get(self.at) == Some(&b'!') {
+            return Ok(false);
+        }
+        let offset = self.at;
         let Some(line) = self.next_line() else { return Ok(false) };
         match self.decode_line(types, line) {
             Ok(item) => {
                 self.current = Some(item);
                 Ok(true)
             }
-            Err(message) => Err(LineError { line: self.line, message }),
+            Err(message) => Err(LineError { line: self.line, offset, message }),
         }
     }
 
@@ -319,7 +399,11 @@ impl<'c> Reader<'c> {
         }
         if let Some(definition) = line.strip_prefix('#') {
             let (name, _) = definition.split_once('=').ok_or("typedef line without `=`")?;
-            return Ok(Item::Typedef { name, ty: self.typedef(types, name, 0)? });
+            if self.section != Section::Preamble {
+                return Err("typedef definition after the first section".into());
+            }
+            let ty = if self.decode_all_typedefs { Some(self.typedef(types, name, 0)?) } else { None };
+            return Ok(Item::Typedef { name, ty });
         }
         match self.section {
             Section::Preamble => Err("row before the first section directive".into()),
@@ -335,23 +419,11 @@ impl<'c> Reader<'c> {
                 None => self.record(types, line),
             },
             Section::Constants(_) => {
-                let (name, value) = line.split_once('=').ok_or("constant without `=`")?;
-                let (negative, digits) = match value.strip_prefix('-') {
-                    Some(digits) => (true, digits),
-                    None => (false, value),
-                };
-                let magnitude =
-                    i128::from_str_radix(digits, 16).map_err(|_| "constant is not hexadecimal")?;
-                Ok(Item::Constant { name, value: if negative { -magnitude } else { magnitude } })
+                let (name, value) = parse_constant(line)?;
+                Ok(Item::Constant { name, value })
             }
             Section::ConstantSets => {
-                let [name, kind, names, fields] = split(line)?;
-                let kind = match kind {
-                    "values" => ConstantKind::Values,
-                    "flags" => ConstantKind::Flags,
-                    "octal" => ConstantKind::Octal,
-                    _ => return Err(format!("unknown constant set kind `{kind}`")),
-                };
+                let (name, kind, names, fields) = parse_constant_set(line)?;
                 Ok(Item::ConstantSet { name, kind, names, fields })
             }
             Section::ConstantArgs => {
@@ -370,54 +442,18 @@ impl<'c> Reader<'c> {
     }
 
     fn directive(&mut self, directive: &'static str) -> Decoded<Item<'static>> {
-        let (key, value) = directive.split_once(' ').unwrap_or((directive, ""));
-        let abi = |name: &str| Abi::from_name(name).ok_or_else(|| format!("unknown ABI `{name}`"));
-        let section = match key {
-            "headers" => {
+        Ok(match parse_directive(directive)? {
+            Directive::Meta { key, value } => Item::Meta { key, value },
+            Directive::Headers(list) => {
                 self.headers.clear();
-                // An empty entry (a declaration without a known header) keeps its index.
-                if !value.is_empty() {
-                    self.headers.extend(value.split(' '));
-                }
-                return Ok(Item::Headers(&[]));
+                self.headers.extend(header_list(list));
+                Item::Headers(&[])
             }
-            "family" => {
-                let mut words = value.split(' ');
-                let (Some(name), Some(abi_list), Some(rule), None) =
-                    (words.next(), words.next(), words.next(), words.next())
-                else {
-                    return Err("expected `!family name abis rule`".into());
-                };
-                let mut abis = [false; 3];
-                for name in abi_list.split(',') {
-                    abis[abi(name)?.index()] = true;
-                }
-                let rule = RULES
-                    .iter()
-                    .find(|(text, _)| *text == rule)
-                    .map(|(_, rule)| *rule)
-                    .ok_or_else(|| format!("unknown library rule `{rule}`"))?;
-                Section::Family { name, abis, rule }
+            Directive::Section(section) => {
+                self.section = section;
+                Item::Section(section)
             }
-            "noreturn" => Section::NoReturn { family: value },
-            "records" => Section::Records(abi(value)?),
-            "constants" => Section::Constants(abi(value)?),
-            "constant-sets" => Section::ConstantSets,
-            "constant-args" => Section::ConstantArgs,
-            "abi-typedefs" => {
-                let mut names = value.split(',');
-                let (Some(a), Some(b), Some(c), None) =
-                    (names.next(), names.next(), names.next(), names.next())
-                else {
-                    return Err("expected three ABIs".into());
-                };
-                Section::AbiTypedefs([abi(a)?, abi(b)?, abi(c)?])
-            }
-            "names" => Section::Names(value),
-            _ => return Ok(Item::Meta { key, value }),
-        };
-        self.section = section;
-        Ok(Item::Section(section))
+        })
     }
 
     fn header(&self, text: &str) -> Decoded<u32> {
@@ -429,20 +465,44 @@ impl<'c> Reader<'c> {
         }
     }
 
+    /// `name|return|name:type,...|flags|header`. This is nearly every line of the data, so the
+    /// row is cut in one pass over its bytes instead of with the generic splitters.
     fn prototype(&mut self, types: &mut TypeTable, line: &'static str) -> Decoded<Item<'static>> {
-        let [name, ret, params, flags, header] = split(line)?;
-        let ret = self.decode(types, ret)?;
+        let bytes = line.as_bytes();
+        let cell = |from: usize| -> Decoded<usize> {
+            let rest = bytes.get(from..).unwrap_or(&[]);
+            rest.iter()
+                .position(|&byte| byte == b'|')
+                .map(|at| from + at)
+                .ok_or_else(|| "expected 5 cells".into())
+        };
+        let text = |from: usize, to: usize| line.get(from..to).unwrap_or("");
+        let name_end = cell(0)?;
+        let ret_end = cell(name_end + 1)?;
+        let ret = self.decode(types, text(name_end + 1, ret_end))?;
         self.params.clear();
-        if !params.is_empty() {
-            for param in params.split(',') {
-                let (name, code) = param.split_once(':').ok_or("parameter without `:`")?;
-                let ty = self.decode(types, code)?;
-                self.params.push(Param { name, ty });
+        let mut at = ret_end + 1;
+        while bytes.get(at) != Some(&b'|') {
+            let rest = bytes.get(at..).unwrap_or(&[]);
+            let colon = at + rest.iter().position(|&byte| byte == b':').ok_or("parameter without `:`")?;
+            let rest = bytes.get(colon..).unwrap_or(&[]);
+            let end = colon
+                + rest.iter().position(|&byte| byte == b',' || byte == b'|').ok_or("expected 5 cells")?;
+            let ty = self.decode(types, text(colon + 1, end))?;
+            self.params.push(Param { name: text(at, colon), ty });
+            at = if bytes.get(end) == Some(&b',') { end + 1 } else { end };
+            if at > end && matches!(bytes.get(at), Some(b'|') | None) {
+                return Err("parameter without `:`".into());
             }
         }
-        let flags = proto_flags(flags)?;
+        let flags_end = cell(at + 1)?;
+        let flags = proto_flags(text(at + 1, flags_end))?;
+        let header = text(flags_end + 1, line.len());
+        if header.contains('|') {
+            return Err("expected 5 cells".into());
+        }
         let header = self.header(header)?;
-        Ok(Item::Proto { name, ret, params: &[], flags, header })
+        Ok(Item::Proto { name: text(0, name_end), ret, params: &[], flags, header })
     }
 
     fn variable(&mut self, types: &mut TypeTable, line: &'static str) -> Decoded<Item<'static>> {
@@ -487,7 +547,7 @@ impl<'c> Reader<'c> {
 
     /// Decodes one complete type code.
     fn decode(&mut self, types: &mut TypeTable, code: &'static str) -> Decoded<TypeId> {
-        if let Some(&ty) = self.decoded.get(code) {
+        if let Some(&ty) = self.decoded.get(code).and_then(|at| self.decoded_types.get(at as usize)) {
             return Ok(ty);
         }
         let mut at = 0;
@@ -495,21 +555,21 @@ impl<'c> Reader<'c> {
         if at != code.len() {
             return Err(format!("trailing text in type code `{code}`"));
         }
-        self.decoded.insert(code, ty);
+        self.decoded.insert(code, self.decoded_types.len() as u32);
+        self.decoded_types.push(ty);
         Ok(ty)
     }
 
     fn typedef(&mut self, types: &mut TypeTable, name: &'static str, depth: u32) -> Decoded<TypeId> {
-        let code = match self.typedefs.get_mut(name) {
-            None => return Err(format!("typedef `{name}` is not defined in this file")),
-            Some(TypedefState::Done(ty)) => return Ok(*ty),
-            Some(TypedefState::Resolving) => return Err(format!("typedef `{name}` refers to itself")),
-            Some(state @ TypedefState::Pending(_)) => match std::mem::replace(state, TypedefState::Resolving)
-            {
-                TypedefState::Pending(code) => code,
-                _ => return Err("typedef state".into()),
-            },
+        match self.resolved.get(name) {
+            Some(Some(ty)) => return Ok(*ty),
+            Some(None) => return Err(format!("typedef `{name}` refers to itself")),
+            None => {}
+        }
+        let Some(code) = self.typedef_code(name) else {
+            return Err(format!("typedef `{name}` is not defined in this file"));
         };
+        self.resolved.insert(name, None);
         let mut at = 0;
         let to = self.parse(types, code, &mut at, depth + 1)?;
         if at != code.len() {
@@ -517,7 +577,7 @@ impl<'c> Reader<'c> {
         }
         let name_symbol = types.symbol_static(name);
         let ty = types.intern(Type::Typedef { name: name_symbol, to });
-        self.typedefs.insert(name, TypedefState::Done(ty));
+        self.resolved.insert(name, Some(ty));
         Ok(ty)
     }
 
@@ -602,6 +662,90 @@ impl<'c> Reader<'c> {
     }
 }
 
+/// `NAME=hex` or `NAME=-hex`.
+pub fn parse_constant(line: &'static str) -> Decoded<(&'static str, i128)> {
+    let (name, value) = line.split_once('=').ok_or("constant without `=`")?;
+    let (negative, digits) = match value.strip_prefix('-') {
+        Some(digits) => (true, digits),
+        None => (false, value),
+    };
+    let magnitude = i128::from_str_radix(digits, 16).map_err(|_| "constant is not hexadecimal")?;
+    Ok((name, if negative { -magnitude } else { magnitude }))
+}
+
+/// `set|kind|name,...|mask:name,...;...`.
+pub fn parse_constant_set(
+    line: &'static str,
+) -> Decoded<(&'static str, ConstantKind, &'static str, &'static str)> {
+    let [name, kind, names, fields] = split(line)?;
+    let kind = match kind {
+        "values" => ConstantKind::Values,
+        "flags" => ConstantKind::Flags,
+        "octal" => ConstantKind::Octal,
+        _ => return Err(format!("unknown constant set kind `{kind}`")),
+    };
+    Ok((name, kind, names, fields))
+}
+
+/// A `!` line, without the `!`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Directive {
+    Meta {
+        key: &'static str,
+        value: &'static str,
+    },
+    /// The space-separated header list; see [`header_list`].
+    Headers(&'static str),
+    Section(Section),
+}
+
+/// The entries of a `!headers` line. An empty entry (a declaration without a known header)
+/// keeps its index.
+pub fn header_list(list: &'static str) -> impl Iterator<Item = &'static str> {
+    list.split(' ').filter(move |_| !list.is_empty())
+}
+
+pub fn parse_directive(directive: &'static str) -> Result<Directive, String> {
+    let (key, value) = directive.split_once(' ').unwrap_or((directive, ""));
+    let abi = |name: &str| Abi::from_name(name).ok_or_else(|| format!("unknown ABI `{name}`"));
+    Ok(Directive::Section(match key {
+        "headers" => return Ok(Directive::Headers(value)),
+        "family" => {
+            let mut words = value.split(' ');
+            let (Some(name), Some(abi_list), Some(rule), None) =
+                (words.next(), words.next(), words.next(), words.next())
+            else {
+                return Err("expected `!family name abis rule`".into());
+            };
+            let mut abis = [false; 3];
+            for name in abi_list.split(',') {
+                abis[abi(name)?.index()] = true;
+            }
+            let rule = RULES
+                .iter()
+                .find(|(text, _)| *text == rule)
+                .map(|(_, rule)| *rule)
+                .ok_or_else(|| format!("unknown library rule `{rule}`"))?;
+            Section::Family { name, abis, rule }
+        }
+        "noreturn" => Section::NoReturn { family: value },
+        "records" => Section::Records(abi(value)?),
+        "constants" => Section::Constants(abi(value)?),
+        "constant-sets" => Section::ConstantSets,
+        "constant-args" => Section::ConstantArgs,
+        "abi-typedefs" => {
+            let mut names = value.split(',');
+            let (Some(a), Some(b), Some(c), None) = (names.next(), names.next(), names.next(), names.next())
+            else {
+                return Err("expected three ABIs".into());
+            };
+            Section::AbiTypedefs([abi(a)?, abi(b)?, abi(c)?])
+        }
+        "names" => Section::Names(value),
+        _ => return Ok(Directive::Meta { key, value }),
+    }))
+}
+
 /// Splits a row into exactly `N` `|`-separated cells.
 fn split<const N: usize>(line: &'static str) -> Decoded<[&'static str; N]> {
     let mut cells = [""; N];
@@ -661,6 +805,9 @@ fn int_code(text: &str) -> Decoded<IntKind> {
 
 fn proto_flags(text: &str) -> Decoded<ProtoFlags> {
     let mut flags = ProtoFlags::default();
+    if text.is_empty() {
+        return Ok(flags);
+    }
     let mut bytes = text.bytes().peekable();
     while let Some(byte) = bytes.next() {
         let mut index = || -> Decoded<u8> {
@@ -842,7 +989,7 @@ pub fn write_item(out: &mut String, item: &Item<'_>, types: &TypeTable, reader: 
         },
         Item::Typedef { name, ty } => {
             let _ = write!(out, "#{name}=");
-            if let Type::Typedef { to, .. } = types.get(ty) {
+            if let Some(Type::Typedef { to, .. }) = ty.map(|ty| types.get(ty)) {
                 write_type(out, types, to, reader);
             }
         }
@@ -968,7 +1115,7 @@ f|why
         let typedefs = abi_typedefs();
         for abi in Abi::ALL {
             let mut types = TypeTable::new(abi);
-            let mut reader = Reader::new(SAMPLE, &typedefs);
+            let mut reader = Reader::new(SAMPLE, &typedefs).decode_all_typedefs();
             let mut out = String::new();
             while reader.read(&mut types).unwrap_or_else(|error| panic!("{error:?}")) {
                 let item = reader.item().expect("an item after a successful read");
