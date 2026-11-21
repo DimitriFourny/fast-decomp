@@ -1,9 +1,73 @@
 //! SSA construction and simplification. `docs/OPT.md` describes the algorithms and lists every
 //! rewrite rule with its side condition; `docs/DESIGN.md` gives this crate's role.
+//!
+//! - [`build_ssa`]: register form to SSA form.
+//! - [`simplify`]: SSA form to a fixpoint of the rewrite rules.
+//! - [`optimize`]: both, then compaction; what the pipeline calls per function.
+//! - [`equiv`]: equivalence checking by execution (validity check V3), for this crate's tests
+//!   and for every other crate with a pass.
+//! - [`gen`](mod@r#gen): random lifter-shaped functions, for tests and benchmarks.
 
 pub mod equiv;
 pub mod r#gen;
 mod params;
+mod simplify;
 mod ssa;
 
+use fd_ir::Function;
+
+pub use simplify::{RuleKind, SimplifyScratch, SimplifyStats, simplify};
 pub use ssa::{SsaScratch, build_ssa};
+
+/// Reusable state of [`optimize`]: one per worker thread serves every function, and in steady
+/// state nothing is allocated.
+#[derive(Default)]
+pub struct OptScratch {
+    pub ssa: SsaScratch,
+    pub simplify: SimplifyScratch,
+    /// The function compaction writes into before it is swapped with the caller's.
+    spare: Option<Function>,
+}
+
+impl OptScratch {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+/// What [`optimize`] did to one function.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct OptStats {
+    /// Instructions and blocks of the register-form input.
+    pub input_insts: u32,
+    pub input_blocks: u32,
+    /// Instructions after SSA construction, before simplification.
+    pub ssa_insts: u32,
+    /// Instructions and blocks of the result.
+    pub output_insts: u32,
+    pub output_blocks: u32,
+    pub simplify: SimplifyStats,
+}
+
+/// Builds SSA form, simplifies to a fixpoint and compacts: afterwards `func` has no tombstones
+/// and its ids are dense in layout order.
+pub fn optimize(func: &mut Function, scratch: &mut OptScratch) -> OptStats {
+    let mut stats = OptStats {
+        input_insts: func.num_live_insts() as u32,
+        input_blocks: func.num_live_blocks() as u32,
+        ..OptStats::default()
+    };
+    build_ssa(func, &mut scratch.ssa);
+    stats.ssa_insts = func.num_live_insts() as u32;
+    stats.simplify = simplify(func, &mut scratch.simplify);
+    stats.output_insts = func.num_live_insts() as u32;
+    stats.output_blocks = func.num_live_blocks() as u32;
+    // Construction and simplification leave tombstones for more than a third of the ids of any
+    // real function; a copy is cheaper than what every later pass would pay for the holes.
+    if func.num_live_insts() < func.num_insts() || func.num_live_blocks() < func.num_blocks() {
+        let spare = scratch.spare.get_or_insert_with(|| Function::new(func.isa()));
+        func.compact_into(spare);
+        core::mem::swap(func, spare);
+    }
+    stats
+}

@@ -1,4 +1,5 @@
-//! Prints a generated function before and after `optimize`-style passes (a debugging aid).
+//! Prints a generated function before and after `optimize` (a debugging aid):
+//! `cargo run -p fd-opt --example show -- SEED BLOCKS INSTS_PER_BLOCK`.
 use fd_ir::{Function, print, test_isa};
 use fd_opt::r#gen::{GenConfig, Generator};
 
@@ -13,10 +14,9 @@ fn main() {
     let mut text = String::new();
     print(&func, &mut text);
     println!("{text}");
-    fd_opt::build_ssa(&mut func, &mut fd_opt::SsaScratch::new());
-    let mut out = Function::new(&test_isa::ISA);
-    func.compact_into(&mut out);
+    let stats = fd_opt::optimize(&mut func, &mut fd_opt::OptScratch::new());
     text.clear();
-    print(&out, &mut text);
+    print(&func, &mut text);
     println!("{text}");
+    println!("{stats:?}");
 }

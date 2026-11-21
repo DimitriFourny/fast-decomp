@@ -80,12 +80,13 @@ pub fn unsigned_magic(d: u64, n: u32) -> (u128, u32) {
 }
 
 /// Signed multiply-high magic for dividing an `n`-bit value by `d >= 2`: the multiplier (which
-/// may need `n` bits, i.e. be negative as an `n`-bit signed number) and the shift.
+/// may need `n` bits, i.e. be negative as an `n`-bit signed number) and the arithmetic shift
+/// applied to the high half of the product.
 pub fn signed_magic(d: u64, n: u32) -> (u128, u32) {
     for s in 0..n {
-        let p = 1u128 << (n - 1 + s);
+        let p = 1u128 << (n + s);
         let m = p / u128::from(d) + 1;
-        if m * u128::from(d) - p <= 1 << s {
+        if m * u128::from(d) - p <= 1 << (s + 1) {
             return (m, s);
         }
     }
@@ -606,7 +607,8 @@ impl Emit<'_, '_> {
         }
         let call = self.b.intrinsic(id as u32, &args);
         // Projections directly follow their instruction; the register writes come after all of them.
-        let results: Vec<Inst> = (0..desc.results.len()).map(|index| self.b.result(call, index as u32)).collect();
+        let results: Vec<Inst> =
+            (0..desc.results.len()).map(|index| self.b.result(call, index as u32)).collect();
         for (result, &ty) in results.into_iter().zip(desc.results) {
             if self.rng.chance(70) && ty.bits() <= 64 {
                 let dst = self.gpr();

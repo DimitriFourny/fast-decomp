@@ -1,0 +1,578 @@
+//! Simplification of SSA-form functions to a fixpoint.
+//!
+//! The driver is here; the rules live in one module per family of operations:
+//! [`arith`] (integer arithmetic, bitwise operations, shifts), [`width`] (extensions,
+//! truncations, `extract`/`insert`/`concat`), [`compare`] (comparisons, flag formulas,
+//! `select`), [`divide`] (divisions, their narrowing and their recovery from multiply-high
+//! sequences), [`control`] (terminators, traps, the control-flow graph), [`cse`] (common
+//! subexpressions). `docs/OPT.md` lists every rule with its side condition.
+//!
+//! A rule looks at one instruction and its operands' definitions and answers with a [`Rewrite`].
+//! Every rewrite preserves the value the instruction computes in every execution that reaches
+//! it, and the trace of the function (`docs/IR.md` section 8).
+
+mod arith;
+mod compare;
+mod control;
+mod cse;
+mod divide;
+mod known;
+mod width;
+
+use fd_core::Worklist;
+use fd_ir::{Cfg, DomTree, Form, Function, Inst, InstData, Op, Sub, Ty, Uses, Value, eval, eval_small};
+
+use crate::params::{Forward, ParamScratch};
+use known::{Bits, Known};
+
+/// The families rules are counted by.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum RuleKind {
+    /// An operation on constants (or with every result bit known) replaced by its value.
+    ConstFold,
+    /// Algebraic identities and canonical forms of arithmetic, bitwise operations and shifts.
+    Algebra,
+    /// Extensions, truncations, `extract`/`insert`/`concat` chains.
+    Width,
+    /// Comparisons and flag formulas.
+    Compare,
+    /// `select` and boolean logic.
+    Select,
+    /// Division: narrowing, recovery from multiply-high sequences, remainders.
+    Division,
+    /// An instruction replaced by an identical dominating one.
+    Cse,
+    /// A dead instruction removed.
+    Dce,
+    /// A redundant or unused block parameter removed.
+    Param,
+    /// A terminator folded, a block merged, skipped or removed.
+    ControlFlow,
+    /// A `TrapIf` removed or turned into a trap.
+    Trap,
+}
+
+impl RuleKind {
+    pub const COUNT: usize = 11;
+    pub const ALL: [RuleKind; Self::COUNT] = [
+        RuleKind::ConstFold,
+        RuleKind::Algebra,
+        RuleKind::Width,
+        RuleKind::Compare,
+        RuleKind::Select,
+        RuleKind::Division,
+        RuleKind::Cse,
+        RuleKind::Dce,
+        RuleKind::Param,
+        RuleKind::ControlFlow,
+        RuleKind::Trap,
+    ];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            RuleKind::ConstFold => "const-fold",
+            RuleKind::Algebra => "algebra",
+            RuleKind::Width => "width",
+            RuleKind::Compare => "compare",
+            RuleKind::Select => "select",
+            RuleKind::Division => "division",
+            RuleKind::Cse => "cse",
+            RuleKind::Dce => "dce",
+            RuleKind::Param => "param",
+            RuleKind::ControlFlow => "control-flow",
+            RuleKind::Trap => "trap",
+        }
+    }
+}
+
+/// What one [`simplify`] call did.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct SimplifyStats {
+    /// Full rounds over the function; the last one changed nothing.
+    pub rounds: u32,
+    /// Instructions visited.
+    pub visits: u64,
+    /// Rewrites applied, by [`RuleKind`].
+    pub fired: [u32; RuleKind::COUNT],
+}
+
+impl SimplifyStats {
+    pub fn fired(&self, kind: RuleKind) -> u32 {
+        self.fired[kind as usize]
+    }
+
+    pub fn total_fired(&self) -> u64 {
+        self.fired.iter().map(|&n| u64::from(n)).sum()
+    }
+}
+
+/// Reusable buffers of [`simplify`]. One per worker thread serves every function.
+#[derive(Default)]
+pub struct SimplifyScratch {
+    uses: Uses,
+    cfg: Cfg,
+    dom: DomTree,
+    work: Worklist<Inst>,
+    known: Known,
+    cse: cse::Table,
+    params: ParamScratch,
+    forward: Forward,
+    insts: Vec<Inst>,
+    more_insts: Vec<Inst>,
+    stats: SimplifyStats,
+    /// Counts every change made to the function; phases compare it with the value they last
+    /// finished at to know whether anything happened since.
+    edits: u64,
+    cfg_dirty: bool,
+    params_at: u64,
+    cse_at: u64,
+}
+
+impl SimplifyScratch {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+/// What a rule wants done with the instruction it looked at.
+pub(crate) enum Rewrite {
+    /// Nothing applies.
+    Keep,
+    /// Every use is replaced by this existing value (which dominates the instruction) and the
+    /// instruction is removed.
+    Value(Inst),
+    /// The instruction is overwritten in place: same id, position and provenance.
+    Data(InstData),
+}
+
+use Rewrite::Keep;
+
+/// Simplifies the SSA-form function `func` until no rule applies: running it again changes
+/// nothing. Unreachable blocks are removed. Tombstones are left behind; see
+/// [`optimize`](crate::optimize) for compaction.
+pub fn simplify(func: &mut Function, scratch: &mut SimplifyScratch) -> SimplifyStats {
+    assert_eq!(func.form, Form::Ssa, "simplify works on SSA form");
+    scratch.stats = SimplifyStats::default();
+    if func.entry().is_none() {
+        return scratch.stats;
+    }
+    scratch.edits = 1;
+    scratch.params_at = 0;
+    scratch.cse_at = 0;
+    scratch.cfg_dirty = true;
+    scratch.work.clear();
+    scratch.uses.compute(func);
+    let mut simplifier = Simplifier { func, s: scratch };
+    simplifier.control_flow();
+    loop {
+        simplifier.s.stats.rounds += 1;
+        let before = simplifier.s.edits;
+        simplifier.s.known.clear();
+        simplifier.seed();
+        loop {
+            while let Some(inst) = simplifier.s.work.pop() {
+                simplifier.visit(inst);
+            }
+            if simplifier.s.cfg_dirty {
+                simplifier.control_flow();
+            }
+            if simplifier.s.params_at != simplifier.s.edits {
+                simplifier.parameters();
+            }
+            if simplifier.s.cse_at != simplifier.s.edits {
+                simplifier.common_subexpressions();
+            }
+            if simplifier.s.work.is_empty() && !simplifier.s.cfg_dirty {
+                break;
+            }
+        }
+        if simplifier.s.edits == before {
+            break;
+        }
+    }
+    scratch.stats
+}
+
+pub(crate) struct Simplifier<'a> {
+    pub(crate) func: &'a mut Function,
+    pub(crate) s: &'a mut SimplifyScratch,
+}
+
+impl Simplifier<'_> {
+    // ---- reading ----
+
+    #[inline]
+    pub(crate) fn op(&self, value: Inst) -> Op {
+        self.func.op(value)
+    }
+
+    #[inline]
+    pub(crate) fn bits(&self, value: Inst) -> u32 {
+        self.func.ty(value).bits()
+    }
+
+    /// Whether `value` is the result of the scalar (not lane-wise) operation `op`.
+    #[inline]
+    pub(crate) fn is(&self, value: Inst, op: Op) -> bool {
+        let data = self.func.inst(value);
+        data.op == op && data.lane().is_scalar()
+    }
+
+    /// The two operands of a scalar binary operation `op`.
+    #[inline]
+    pub(crate) fn binary(&self, value: Inst, op: Op) -> Option<(Inst, Inst)> {
+        self.is(value, op).then(|| {
+            let args = self.func.args(value);
+            (args[0], args[1])
+        })
+    }
+
+    /// The operand of a scalar unary operation `op`.
+    #[inline]
+    pub(crate) fn unary(&self, value: Inst, op: Op) -> Option<Inst> {
+        self.is(value, op).then(|| self.func.args(value)[0])
+    }
+
+    /// The value of a constant that fits 64 bits (whatever its type's width).
+    #[inline]
+    pub(crate) fn konst(&self, value: Inst) -> Option<u64> {
+        self.func.const_u64(value)
+    }
+
+    /// `op(x, constant)` for a scalar binary operation: `x` and the constant.
+    pub(crate) fn binary_const(&self, value: Inst, op: Op) -> Option<(Inst, u64)> {
+        let (a, b) = self.binary(value, op)?;
+        Some((a, self.konst(b)?))
+    }
+
+    pub(crate) fn is_const(&self, value: Inst) -> bool {
+        matches!(self.op(value), Op::Const | Op::ConstWide)
+    }
+
+    pub(crate) fn is_zero(&self, value: Inst) -> bool {
+        self.konst(value) == Some(0)
+    }
+
+    /// Whether `value` is the constant with every bit set.
+    pub(crate) fn is_ones(&self, value: Inst) -> bool {
+        match self.func.const_value(value) {
+            Some(constant) => constant == Value::ones(constant.ty()),
+            None => false,
+        }
+    }
+
+    pub(crate) fn single_use(&self, value: Inst) -> bool {
+        self.s.uses.count(value) == 1
+    }
+
+    /// Known bits of a value of at most 64 bits.
+    pub(crate) fn known(&mut self, value: Inst) -> Bits {
+        debug_assert!(self.bits(value) <= 64);
+        self.s.known.get(self.func, value)
+    }
+
+    // ---- building ----
+
+    /// Creates an instruction just before `at`, with `at`'s provenance. Its operands must
+    /// dominate `at`.
+    pub(crate) fn make(&mut self, at: Inst, data: InstData) -> Inst {
+        let inst = self.func.create_inst(data, self.func.inst_va(at));
+        self.func.insert_before(inst, at);
+        self.s.uses.add_uses_of(self.func, inst);
+        self.s.work.push(inst);
+        self.s.edits += 1;
+        inst
+    }
+
+    /// A constant of at most 64 bits, created before `at`.
+    pub(crate) fn make_const(&mut self, at: Inst, ty: Ty, value: u64) -> Inst {
+        self.make(at, InstData::konst(ty, value))
+    }
+
+    /// The constant a shift or rotate of a `width`-bit value by `count` uses.
+    pub(crate) fn make_count(&mut self, at: Inst, width: u32, count: u32) -> Inst {
+        let ty = if width <= 256 { Ty::I8 } else { Ty::I16 };
+        self.make_const(at, ty, u64::from(count))
+    }
+
+    pub(crate) fn zero_of(&mut self, ty: Ty) -> Rewrite {
+        Rewrite::Data(self.func.const_data(&Value::zero(ty)))
+    }
+
+    pub(crate) fn ones_of(&mut self, ty: Ty) -> Rewrite {
+        Rewrite::Data(self.func.const_data(&Value::ones(ty)))
+    }
+
+    // ---- editing ----
+
+    fn push_users(&mut self, value: Inst) {
+        let s = &mut *self.s;
+        for user in s.uses.users(value) {
+            s.work.push(user);
+        }
+    }
+
+    fn push_operands(&mut self, inst: Inst) {
+        let work = &mut self.s.work;
+        self.func.for_each_use(inst, |value| {
+            work.push(value);
+        });
+    }
+
+    /// Removes `inst`, which must have no use left. Its operands are revisited: they may be dead.
+    pub(crate) fn remove(&mut self, inst: Inst) {
+        debug_assert_eq!(self.s.uses.count(inst), 0);
+        self.push_operands(inst);
+        let block = self.func.inst_block(inst);
+        self.s.uses.remove_inst(self.func, inst);
+        self.s.edits += 1;
+        // A block left with nothing but a jump can be skipped.
+        if let Some(block) = block
+            && self.func.first_inst(block) == self.func.last_inst(block)
+        {
+            self.s.cfg_dirty = true;
+        }
+    }
+
+    /// Makes every user of `inst` use `value` instead and removes `inst`.
+    pub(crate) fn replace_with_value(&mut self, inst: Inst, value: Inst) {
+        debug_assert_eq!(self.func.ty(inst), self.func.ty(value));
+        if inst == value {
+            return;
+        }
+        self.push_users(inst);
+        self.s.uses.replace_all_uses(self.func, inst, value);
+        self.remove(inst);
+    }
+
+    /// Overwrites `inst` with `data` and revisits it, its users and its former operands.
+    pub(crate) fn replace_with_data(&mut self, inst: Inst, data: InstData) {
+        self.push_operands(inst);
+        self.push_users(inst);
+        self.s.uses.replace_inst(self.func, inst, data);
+        self.s.work.push(inst);
+        self.s.edits += 1;
+    }
+
+    fn apply(&mut self, inst: Inst, rewrite: Rewrite, kind: RuleKind) -> bool {
+        match rewrite {
+            Keep => return false,
+            Rewrite::Value(value) => self.replace_with_value(inst, value),
+            Rewrite::Data(data) => self.replace_with_data(inst, data),
+        }
+        self.s.stats.fired[kind as usize] += 1;
+        true
+    }
+
+    pub(crate) fn count(&mut self, kind: RuleKind) {
+        self.s.stats.fired[kind as usize] += 1;
+    }
+
+    // ---- the worklist ----
+
+    /// Queues every instruction, so that the first one of the function is visited first.
+    fn seed(&mut self) {
+        for i in (0..self.s.cfg.rpo().len()).rev() {
+            let block = self.s.cfg.rpo()[i];
+            let mut cursor = self.func.last_inst(block);
+            while let Some(inst) = cursor {
+                self.s.work.push(inst);
+                cursor = self.func.prev_inst(inst);
+            }
+        }
+    }
+
+    fn visit(&mut self, inst: Inst) {
+        if self.func.inst_block(inst).is_none() {
+            return;
+        }
+        self.s.stats.visits += 1;
+        let data = *self.func.inst(inst);
+        if self.s.uses.count(inst) == 0 && self.removable_when_unused(inst, &data) {
+            self.remove(inst);
+            self.count(RuleKind::Dce);
+            return;
+        }
+        if !data.op.is_pure() {
+            return self.visit_ordered(inst, &data);
+        }
+        if matches!(data.op, Op::Const | Op::ConstWide | Op::Undef | Op::EntryReg) {
+            return;
+        }
+        let rewrite = self.fold_constants(inst, &data);
+        if self.apply(inst, rewrite, RuleKind::ConstFold) {
+            return;
+        }
+        let (rewrite, kind) = match data.op {
+            Op::Add | Op::Sub | Op::Mul | Op::Neg | Op::Not | Op::And | Op::Or | Op::Xor => {
+                (self.arithmetic(inst, &data), RuleKind::Algebra)
+            }
+            Op::Shl | Op::LShr | Op::AShr | Op::Rol | Op::Ror | Op::Bswap => {
+                (self.shift(inst, &data), RuleKind::Algebra)
+            }
+            Op::ZExt | Op::SExt | Op::Trunc | Op::Extract | Op::Insert | Op::Concat => {
+                (self.width(inst, &data), RuleKind::Width)
+            }
+            Op::ICmp | Op::AddCarry | Op::SubBorrow | Op::AddOverflow | Op::SubOverflow => {
+                (self.comparison(inst, &data), RuleKind::Compare)
+            }
+            Op::Select => (self.select(inst, &data), RuleKind::Select),
+            Op::UDiv | Op::SDiv | Op::URem | Op::SRem => (self.division(inst, &data), RuleKind::Division),
+            _ => (Keep, RuleKind::Algebra),
+        };
+        if self.apply(inst, rewrite, kind) {
+            return;
+        }
+        // Rules that look at a whole expression rather than one operation.
+        if data.ty == Ty::I1 && data.lane().is_scalar() {
+            let rewrite = self.condition(inst, &data);
+            if self.apply(inst, rewrite, RuleKind::Compare) {
+                return;
+            }
+        }
+        if matches!(data.op, Op::Add | Op::Sub | Op::LShr | Op::AShr | Op::Trunc | Op::Extract | Op::And) {
+            let rewrite = self.division_idiom(inst, &data);
+            self.apply(inst, rewrite, RuleKind::Division);
+        }
+    }
+
+    /// Whether `inst`, which nothing uses, can be deleted.
+    fn removable_when_unused(&mut self, inst: Inst, data: &InstData) -> bool {
+        match data.op {
+            // Premise P7: the fault of a load whose value is unused is not preserved.
+            Op::Load => true,
+            Op::UDiv | Op::SDiv | Op::URem | Op::SRem => {
+                self.division_cannot_trap(inst) || self.trap_is_repeated(inst)
+            }
+            _ => self.func.is_removable_when_unused(inst),
+        }
+    }
+
+    /// Folds a pure operation whose operands are all constants, or whose result bits are all
+    /// known. `Undef` operands are never constants, so nothing is concluded from them.
+    fn fold_constants(&mut self, inst: Inst, data: &InstData) -> Rewrite {
+        let args = self.func.args(inst);
+        if args.is_empty() {
+            return Keep;
+        }
+        let small = data.lane().is_scalar()
+            && data.op != Op::Shuffle
+            && data.ty.bits() <= 64
+            && args.iter().all(|&arg| self.func.op(arg) == Op::Const && self.func.ty(arg).bits() <= 64);
+        if small {
+            let value = |i: usize| args.get(i).map_or(0, |&arg| self.func.inst(arg).imm());
+            let ty = |i: usize| args.get(i).map_or(Ty::I1, |&arg| self.func.ty(arg));
+            let result = eval_small(
+                data.op,
+                data.sub,
+                data.ty,
+                data.aux(),
+                value(0),
+                value(1),
+                value(2),
+                ty(0),
+                ty(1),
+            );
+            return match result {
+                Ok(value) => Rewrite::Data(InstData::konst(data.ty, value)),
+                Err(_) => Keep,
+            };
+        }
+        let mut values = [Value::zero(Ty::I1); 3];
+        let mut constant = true;
+        for (slot, &arg) in values.iter_mut().zip(args) {
+            match self.func.const_value(arg) {
+                Some(value) => *slot = value,
+                None => constant = false,
+            }
+        }
+        if constant {
+            let count = args.len().min(3);
+            let result =
+                eval(data.op, data.sub, data.ty, data.aux(), &values[..count], self.func.shuffle_table(inst));
+            return match result {
+                Ok(value) => Rewrite::Data(self.func.const_data(&value)),
+                Err(_) => Keep,
+            };
+        }
+        // Every bit known without every operand being a constant (`x & 0`, `(x << 8) & 0xff`).
+        let masks = matches!(
+            data.op,
+            Op::And
+                | Op::Or
+                | Op::Xor
+                | Op::Shl
+                | Op::LShr
+                | Op::AShr
+                | Op::Trunc
+                | Op::Extract
+                | Op::ZExt
+                | Op::Mul
+        );
+        if masks
+            && data.lane().is_scalar()
+            && data.ty.bits() <= 64
+            && let Some(value) = self.known(inst).as_constant()
+        {
+            return Rewrite::Data(InstData::konst(data.ty, value));
+        }
+        Keep
+    }
+
+    /// `InstData` of a scalar unary operation.
+    pub(crate) fn un(op: Op, ty: Ty, a: Inst) -> Rewrite {
+        Rewrite::Data(InstData::unary(op, Sub::NONE, ty, a, 0))
+    }
+
+    /// `InstData` of a scalar binary operation.
+    pub(crate) fn bin(op: Op, ty: Ty, a: Inst, b: Inst) -> Rewrite {
+        Rewrite::Data(InstData::binary(op, Sub::NONE, ty, a, b, 0))
+    }
+
+    /// The redundant and the unused block parameters.
+    fn parameters(&mut self) {
+        debug_assert!(!self.s.cfg_dirty);
+        self.s.forward.reset(0);
+        self.s.params.find_redundant(self.func, &self.s.cfg, &mut self.s.forward);
+        let mut dead = core::mem::take(&mut self.s.insts);
+        dead.clear();
+        for i in 0..self.s.params.replaced().len() {
+            let (param, _) = self.s.params.replaced()[i];
+            // A replacement found early may itself have been replaced since.
+            let value = self.s.forward.resolve(self.s.params.replaced()[i].1);
+            self.push_users(param);
+            self.s.uses.replace_all_uses(self.func, param, value);
+            dead.push(param);
+        }
+        // Parameters nothing uses, including the ones that only fed parameters removed here.
+        for block in self.func.blocks() {
+            for param in self.func.block_params(block) {
+                if self.s.uses.count(param) == 0 && self.s.forward.resolve(param) == param {
+                    dead.push(param);
+                }
+            }
+        }
+        let mut next = core::mem::take(&mut self.s.more_insts);
+        while !dead.is_empty() {
+            next.clear();
+            let s = &mut *self.s;
+            s.params.remove_params(self.func, &s.cfg, &dead, |func, arg| {
+                s.uses.remove_use(arg);
+                if s.uses.count(arg) == 0 && func.op(arg) == Op::Param {
+                    next.push(arg);
+                } else {
+                    s.work.push(arg);
+                }
+            });
+            s.stats.fired[RuleKind::Param as usize] += dead.len() as u32;
+            s.edits += 1;
+            // A block left with nothing but a jump can be skipped.
+            s.cfg_dirty = true;
+            core::mem::swap(&mut dead, &mut next);
+        }
+        self.s.insts = dead;
+        self.s.more_insts = next;
+        self.s.params_at = self.s.edits;
+    }
+}

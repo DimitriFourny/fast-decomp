@@ -1,0 +1,307 @@
+//! Width changes: `zext`, `sext`, `trunc`, `extract`, `insert`, `concat`.
+//!
+//! A lifter expands sub-register accesses into these in bulk (`insert(old, x, 0)` to write a low
+//! byte, `trunc` to read 32 bits, `zext` to write them), so most of what it emits is a chain
+//! that selects bits which are available more directly. The central routine is [`slice`]: "bits
+//! `lo..lo + w` of this value", looked up through every operation that only moves bits.
+//!
+//! Canonical forms: `extract x, 0` is `trunc x`. `zext(trunc x)` stays as it is (it is how a
+//! 32-bit register write reads) unless the bits it clears are known to be zero.
+//!
+//! [`slice`]: Simplifier::slice
+
+use fd_ir::{Inst, InstData, Op, Sub, Ty};
+
+use super::known::mask;
+use super::{Keep, Rewrite, Simplifier};
+
+impl Simplifier<'_> {
+    pub(super) fn width(&mut self, inst: Inst, data: &InstData) -> Rewrite {
+        if !data.lane().is_scalar() {
+            return Keep;
+        }
+        let ty = data.ty;
+        let w = ty.bits();
+        let a = self.func.args(inst)[0];
+        match data.op {
+            Op::ZExt => {
+                if let Some(x) = self.unary(a, Op::ZExt) {
+                    return Self::un(Op::ZExt, ty, x);
+                }
+                // Truncated and extended back, but the bits cut off were zero anyway.
+                if let Some(x) = self.unary(a, Op::Trunc)
+                    && self.func.ty(x) == ty
+                    && w <= 64
+                    && self.known(x).zero | mask(self.bits(a)) == u64::MAX
+                {
+                    return Rewrite::Value(x);
+                }
+                Keep
+            }
+            Op::SExt => {
+                if let Some(x) = self.unary(a, Op::SExt) {
+                    return Self::un(Op::SExt, ty, x);
+                }
+                if let Some(x) = self.unary(a, Op::ZExt) {
+                    return Self::un(Op::ZExt, ty, x);
+                }
+                let from = self.bits(a);
+                if from <= 64 && self.known(a).zero & (1 << (from - 1)) != 0 {
+                    return Self::un(Op::ZExt, ty, a);
+                }
+                Keep
+            }
+            Op::Trunc => match self.slice(inst, a, 0, w) {
+                Keep => self.narrow_arithmetic(inst, a, ty),
+                found => found,
+            },
+            Op::Extract => {
+                let lo = data.aux();
+                match self.slice(inst, a, lo, w) {
+                    // The top bit as a value of its own is the sign test.
+                    Keep if w == 1 && lo + 1 == self.bits(a) && lo > 0 => {
+                        let zero = self.make_const(inst, self.func.ty(a), 0);
+                        Self::icmp(fd_ir::IntCC::Slt, a, zero)
+                    }
+                    found => found,
+                }
+            }
+            Op::Insert => self.insert(inst, data, a),
+            _ => self.concat(inst, data, a),
+        }
+    }
+
+    /// Bits `lo..lo + w` of `source`, as a rewrite of `inst` (an `extract` or `trunc` of
+    /// `source`): the same bits of a value further up the chain, a constant, or the canonical
+    /// spelling of the slice itself.
+    pub(super) fn slice(&mut self, inst: Inst, source: Inst, lo: u32, w: u32) -> Rewrite {
+        let (mut src, mut at) = (source, lo);
+        let ty = Ty::bits_of(w);
+        loop {
+            let data = *self.func.inst(src);
+            if !data.lane().is_scalar() {
+                break;
+            }
+            let args = self.func.args(src);
+            let end = at + w;
+            match data.op {
+                Op::Trunc => src = args[0],
+                Op::Extract => {
+                    at += data.aux();
+                    src = args[0];
+                }
+                Op::ZExt | Op::SExt => {
+                    let inner = self.bits(args[0]);
+                    if end <= inner {
+                        src = args[0];
+                    } else if at >= inner && data.op == Op::ZExt {
+                        return self.zero_of(ty);
+                    } else if at == 0 {
+                        // The low part reaches into the extension: a narrower extension.
+                        return Self::un(data.op, ty, args[0]);
+                    } else {
+                        break;
+                    }
+                }
+                Op::Concat => {
+                    let split = self.bits(args[1]);
+                    if end <= split {
+                        src = args[1];
+                    } else if at >= split {
+                        at -= split;
+                        src = args[0];
+                    } else {
+                        break;
+                    }
+                }
+                Op::Insert => {
+                    let (start, len) = (data.aux(), self.bits(args[1]));
+                    if at >= start && end <= start + len {
+                        at -= start;
+                        src = args[1];
+                    } else if end <= start || at >= start + len {
+                        src = args[0];
+                    } else {
+                        break;
+                    }
+                }
+                Op::LShr | Op::AShr | Op::Shl => {
+                    let Some(count) = self.konst(args[1]) else { break };
+                    let total = self.bits(src);
+                    let Ok(count) = u32::try_from(count) else { break };
+                    if data.op == Op::Shl {
+                        if at >= count {
+                            at -= count;
+                            src = args[0];
+                        } else if end <= count {
+                            return self.zero_of(ty);
+                        } else {
+                            break;
+                        }
+                    } else if count <= total && end <= total - count {
+                        // Only bits of the operand, none of the fill.
+                        at += count;
+                        src = args[0];
+                    } else if data.op == Op::LShr && at.saturating_add(count) >= total {
+                        return self.zero_of(ty);
+                    } else {
+                        break;
+                    }
+                }
+                Op::And | Op::Or | Op::Xor if self.bits(src) <= 64 => {
+                    let Some(constant) = self.konst(args[1]) else { break };
+                    let field = (constant >> at) & mask(w);
+                    if field == 0 && data.op == Op::And {
+                        return self.zero_of(ty);
+                    }
+                    let transparent = if data.op == Op::And { field == mask(w) } else { field == 0 };
+                    if !transparent {
+                        break;
+                    }
+                    src = args[0];
+                }
+                _ => break,
+            }
+        }
+        let whole = self.bits(src);
+        if (src, at) == (source, lo) {
+            // Nothing above to take the bits from; only the spelling may change.
+            return match self.op(inst) {
+                Op::Extract if lo == 0 && w == whole => Rewrite::Value(src),
+                Op::Extract if lo == 0 => Self::un(Op::Trunc, ty, src),
+                _ => Keep,
+            };
+        }
+        if at == 0 && w == whole {
+            Rewrite::Value(src)
+        } else if at == 0 {
+            Self::un(Op::Trunc, ty, src)
+        } else {
+            Rewrite::Data(InstData::unary(Op::Extract, Sub::NONE, ty, src, at))
+        }
+    }
+
+    /// `trunc(a op b)` computed at the narrow width when both operands are available there
+    /// without new instructions (an extension from exactly that width, or a constant) and the
+    /// wide operation has no other use. The low bits of `add sub mul and or xor` depend only on
+    /// the low bits of the operands.
+    fn narrow_arithmetic(&mut self, inst: Inst, a: Inst, ty: Ty) -> Rewrite {
+        let inner = *self.func.inst(a);
+        let low_bits_only = matches!(inner.op, Op::Add | Op::Sub | Op::Mul | Op::And | Op::Or | Op::Xor);
+        if !low_bits_only || !inner.lane().is_scalar() || !self.single_use(a) || ty.bits() > 64 {
+            return Keep;
+        }
+        let args = self.func.args(a);
+        let (x, y) = (args[0], args[1]);
+        let narrow = |this: &Self, value: Inst| -> Option<Option<Inst>> {
+            // `Some(Some(v))`: `v` is the narrow value; `Some(None)`: a constant to truncate.
+            if this.konst(value).is_some() {
+                return Some(None);
+            }
+            let data = this.func.inst(value);
+            let extension = matches!(data.op, Op::ZExt | Op::SExt) && data.lane().is_scalar();
+            let source = this.func.args(value).first().copied()?;
+            (extension && this.func.ty(source) == ty).then_some(Some(source))
+        };
+        let (Some(nx), Some(ny)) = (narrow(self, x), narrow(self, y)) else { return Keep };
+        if nx.is_none() && ny.is_none() {
+            return Keep;
+        }
+        let operand = |this: &mut Self, value: Inst, narrowed: Option<Inst>| match narrowed {
+            Some(narrow) => narrow,
+            None => {
+                let constant = this.konst(value).unwrap_or(0) & mask(ty.bits());
+                this.make_const(inst, ty, constant)
+            }
+        };
+        let (nx, ny) = (operand(self, x, nx), operand(self, y, ny));
+        Self::bin(inner.op, ty, nx, ny)
+    }
+
+    fn insert(&mut self, inst: Inst, data: &InstData, base: Inst) -> Rewrite {
+        let ty = data.ty;
+        let w = ty.bits();
+        let part = self.func.args(inst)[1];
+        let (lo, len) = (data.aux(), self.bits(part));
+        if len == w {
+            return Rewrite::Value(part);
+        }
+        // Putting back the bits that are already there.
+        let part_data = *self.func.inst(part);
+        let same_slice = match part_data.op {
+            Op::Extract => part_data.aux() == lo,
+            Op::Trunc => lo == 0,
+            _ => false,
+        };
+        if same_slice && part_data.lane().is_scalar() && self.func.args(part)[0] == base {
+            return Rewrite::Value(base);
+        }
+        // An earlier insert whose field this one overwrites entirely.
+        if let Some((below, earlier)) = self.binary(base, Op::Insert) {
+            let (start, earlier_len) = (self.func.inst(base).aux(), self.bits(earlier));
+            if start >= lo && start + earlier_len <= lo + len {
+                return Rewrite::Data(InstData::binary(Op::Insert, Sub::NONE, ty, below, part, lo));
+            }
+        }
+        if lo == 0 {
+            // Every bit above the field is zero: the insert is a zero extension.
+            let zero_above = match self.unary(base, Op::ZExt) {
+                Some(inner) => self.bits(inner) <= len,
+                None => self.is_zero(base) || (w <= 64 && self.known(base).zero | mask(len) == u64::MAX),
+            };
+            if zero_above {
+                return Self::un(Op::ZExt, ty, part);
+            }
+        } else if let Some(low) = self.unary(base, Op::ZExt)
+            && self.bits(low) == lo
+            && lo + len == w
+        {
+            // The two halves of a value: `insert(zext l, h, bits(l))`.
+            return Self::bin(Op::Concat, ty, part, low);
+        }
+        Keep
+    }
+
+    fn concat(&mut self, inst: Inst, data: &InstData, high: Inst) -> Rewrite {
+        let ty = data.ty;
+        let low = self.func.args(inst)[1];
+        let (high_bits, low_bits) = (self.bits(high), self.bits(low));
+        if self.is_zero(high) {
+            return Self::un(Op::ZExt, ty, low);
+        }
+        // The high half is the sign of the low half, replicated (`cqo`, `cdq`).
+        if high_bits == low_bits
+            && let Some((x, count)) = self.binary_const(high, Op::AShr)
+            && x == low
+            && count >= u64::from(low_bits) - 1
+        {
+            return Self::un(Op::SExt, ty, low);
+        }
+        // Two adjacent slices of one value.
+        let slice_of = |this: &Self, value: Inst| -> Option<(Inst, u32)> {
+            let data = this.func.inst(value);
+            if !data.lane().is_scalar() {
+                return None;
+            }
+            match data.op {
+                Op::Trunc => Some((this.func.args(value)[0], 0)),
+                Op::Extract => Some((this.func.args(value)[0], data.aux())),
+                _ => None,
+            }
+        };
+        if let (Some((x, high_at)), Some((y, low_at))) = (slice_of(self, high), slice_of(self, low))
+            && x == y
+            && high_at == low_at + low_bits
+        {
+            let whole = self.bits(x);
+            return if low_at == 0 && high_bits + low_bits == whole {
+                Rewrite::Value(x)
+            } else if low_at == 0 {
+                Self::un(Op::Trunc, ty, x)
+            } else {
+                Rewrite::Data(InstData::unary(Op::Extract, Sub::NONE, ty, x, low_at))
+            };
+        }
+        Keep
+    }
+}
