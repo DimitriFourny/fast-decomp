@@ -317,6 +317,19 @@ impl Printer<'_> {
         }
     }
 
+    /// Whether a constant of `bits` bits prints as a name (and carries its own cast).
+    fn is_symbol(&self, imm: u64, bits: u32) -> bool {
+        let names = self.input.names;
+        let va = Va(imm);
+        bits == u32::from(self.input.func.isa().ptr_bits)
+            && imm >= 0x100
+            && (names.string_literal(va).is_some()
+                || names.function_name(va).is_some()
+                || names.import_name(va).is_some()
+                || names.data_name(va).is_some()
+                || names.address_kind(va) != AddressKind::Unknown)
+    }
+
     /// Prints the constant `imm` symbolically when it is a known address. Returns whether it did.
     fn address(&mut self, imm: u64, want: Want, ctx: Ctx) -> bool {
         let names = self.input.names;
@@ -520,7 +533,8 @@ impl Printer<'_> {
     /// a shift, an operand of a unary operator, both operands of a binary one).
     fn typed(&mut self, id: ExprId, want: Want, ctx: Ctx) {
         let bits = self.ast.ty(id).bits();
-        if self.repr(id) != Repr::Lit || bits < 32 {
+        let symbol = matches!(self.ast.expr(id), Expr::Const(imm) if self.is_symbol(imm, bits));
+        if self.repr(id) != Repr::Lit || bits < 32 || symbol {
             return self.expr(id, want, ctx);
         }
         let parens = ctx.prec > P_UNARY;
@@ -1239,6 +1253,10 @@ impl Printer<'_> {
         self.out.push('(');
         self.effect_args(effect, true);
         self.out.push(')');
+        // The argument list is a heuristic of the analysis.
+        if effect.likely {
+            self.out.push_str(" /* likely */");
+        }
     }
 
     fn callee(&mut self, effect: &Effect) {

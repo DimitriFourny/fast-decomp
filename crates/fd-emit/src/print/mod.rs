@@ -163,7 +163,12 @@ impl Printer<'_> {
                 }
                 None => {
                     self.s.number[id.index()] = NAMED;
-                    self.out.push_str(self.input.func.isa().reg_name(reg));
+                    let name = self.input.func.isa().reg_name(reg);
+                    self.out.push_str(name);
+                    // A register named like a generated name (`v1`) must not meet it.
+                    if text::is_reserved_name(name) {
+                        self.out.push('_');
+                    }
                 }
             },
             VarKind::Local | VarKind::Temp => {
@@ -483,7 +488,13 @@ impl Printer<'_> {
                 text::dec(self.out, u64::from(object.size));
                 self.out.push(']');
             }
-            self.out.push_str(";\n");
+            self.out.push(';');
+            // Above the stack pointer at entry: the caller's memory, not a local.
+            if object.offset >= 0 {
+                self.out.push_str(" // in the caller's frame: entry sp + ");
+                text::dec(self.out, object.offset as u64);
+            }
+            self.out.push('\n');
             declared = true;
         }
         if declared {
@@ -893,9 +904,6 @@ impl Printer<'_> {
         if effect.noreturn {
             self.out.push_str(" /* does not return */");
         }
-        if effect.likely {
-            self.out.push_str(" /* likely */");
-        }
     }
 
     /// `return`, a tail call or an unresolved indirect jump.
@@ -946,9 +954,6 @@ impl Printer<'_> {
                     self.out.push_str("return ");
                     self.call(effect);
                     self.out.push(';');
-                }
-                if effect.likely {
-                    self.out.push_str(" /* likely */");
                 }
             }
             _ => {

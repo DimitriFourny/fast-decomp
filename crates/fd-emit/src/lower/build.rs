@@ -31,6 +31,7 @@ impl Lower<'_, '_> {
         let regions = self.regions;
         let t = &mut *self.t;
         t.extra_label.reset(func.num_blocks());
+        t.labelled.reset(func.num_blocks());
         t.break_count.reset(regions.num_nodes(), 0);
         t.node_stack.clear();
         t.arg_stack.clear();
@@ -493,8 +494,11 @@ impl Lower<'_, '_> {
         self.func.terminator(block).map_or(SYNTHETIC, |inst| self.func.inst_va(inst))
     }
 
+    /// The label of `block` in front of its instructions. A block the tree holds more than
+    /// once (a duplicated exit) gets its label at the first place only: a jump to it reaches
+    /// one copy, which behaves like any other.
     fn label(&mut self, block: Block, out: &mut Body) {
-        if self.regions.has_label(block) || self.t.extra_label.contains(block) {
+        if (self.regions.has_label(block) || self.t.extra_label.contains(block)) && self.t.labelled.insert(block) {
             self.push(out, Stmt::Label(block), SYNTHETIC);
         }
     }

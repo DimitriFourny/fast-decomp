@@ -136,6 +136,8 @@ pub struct LowerScratch {
     // -- building --
     pub(crate) break_count: IdxVec<NodeId, u32>,
     pub(crate) extra_label: BitSet<Block>,
+    /// Blocks whose label is placed.
+    pub(crate) labelled: BitSet<Block>,
     pub(crate) node_stack: Vec<NodeId>,
     pub(crate) arg_stack: Vec<Arg>,
     pub(crate) shown_stack: Vec<u32>,

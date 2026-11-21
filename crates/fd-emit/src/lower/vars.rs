@@ -193,7 +193,11 @@ impl Lower<'_, '_> {
                         last.size = (end - last.offset).min(i64::from(u32::MAX)) as u32;
                     }
                 }
-                _ => frame.push(FrameObject { offset: item.offset, size: item.size, scalar: true, param: None }),
+                // Only the sizes of C integer types are scalars.
+                _ => {
+                    let scalar = matches!(item.size, 1 | 2 | 4 | 8 | 16);
+                    frame.push(FrameObject { offset: item.offset, size: item.size, scalar, param: None })
+                }
             }
         }
         // Addresses that fall into no accessed object get an object of their own.
