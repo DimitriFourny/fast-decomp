@@ -162,7 +162,7 @@ fn function_symbols_are_covered() {
         let stats = program.stats();
         println!(
             "{:<22} symbols {:>4}  function {:>4}  cold merged {:>3}  missed {:>2}  bytes {:>7}  own {:>7}  \
-             other fn {:>6}  padding {:>5}  uncovered {:>5} (unreachable {} / unexplained {})",
+             other fn {:>6}  padding {:>5}  uncovered {:>5} (run: unreached {} / after noreturn {} / unexplained {})",
             binary.name,
             c.symbols,
             c.with_function,
@@ -173,14 +173,16 @@ fn function_symbols_are_covered() {
             c.other_function,
             c.padding,
             c.uncovered,
+            stats.bytes_unreached,
             stats.bytes_unreachable,
             stats.bytes_unexplained,
         );
         assert!(c.missed.is_empty(), "{}: function symbols without a function: {:?}", binary.name, c.missed);
-        // Every uncovered byte is code after a call that does not return (counted by the run
-        // itself) or one of the few unexplained bytes.
+        // Every uncovered byte is code the run itself reports as not reached by static control
+        // flow: exception landing pads and code after calls that do not return.
+        assert_eq!(stats.bytes_unexplained, 0, "{}: unexplained executable bytes", binary.name);
         assert!(
-            c.uncovered <= stats.bytes_unreachable + stats.bytes_unexplained,
+            c.uncovered <= stats.bytes_unreached + stats.bytes_unreachable,
             "{}: {} uncovered symbol bytes, first at {:#x?}",
             binary.name,
             c.uncovered,
@@ -201,7 +203,7 @@ fn stripped_sqlite_matches_its_symbols() {
         .map(|s| (s.va, s.name))
         .collect();
     for (label, hints) in [("with .eh_frame", true), ("code only", false)] {
-        let program = support::run_with(&stripped, |o| o.use_hints = hints);
+        let program = support::run_setup(&stripped, support::Setup { hints, ..Default::default() });
         support::check_graphs(&stripped, &program);
         let entries: BTreeSet<u64> = program.functions().map(|f| f.entry().0).collect();
         let missed: Vec<_> = symbols.iter().filter(|(va, _)| !entries.contains(va)).collect();
@@ -298,7 +300,9 @@ fn deterministic_across_thread_counts() {
         for threads in [1, 2, 5] {
             let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().expect("pool");
             programs.push(pool.install(|| support::run(&image)));
-            programs.push(pool.install(|| support::run_with(&image, |o| o.use_hints = false)));
+            programs.push(pool.install(|| {
+                support::run_setup(&image, support::Setup { hints: false, ..Default::default() })
+            }));
         }
         for pair in programs.chunks(2).skip(1) {
             assert!(pair[0] == programs[0], "{name}: result depends on the thread count");

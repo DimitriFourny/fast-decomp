@@ -203,16 +203,6 @@ impl Bits {
     pub fn count(&self) -> u64 {
         self.words.iter().map(|w| u64::from(w.count_ones())).sum()
     }
-
-    pub fn count_range(&self, from: u32, to: u32) -> u64 {
-        let (from, to) = self.clamp(from, to);
-        let mut n = 0;
-        for_word_masks(from, to, |word, mask| {
-            n += u64::from((self.words[word] & mask).count_ones());
-            true
-        });
-        n
-    }
 }
 
 /// A bitmap written by many threads at once. Every write is a `fetch_or` or `fetch_and`, so the
@@ -421,13 +411,12 @@ mod tests {
         assert_eq!(b.next_set(0x1006, 0x2000), Some(0x103e));
         assert_eq!(b.next_clear(0x103e, 0x2000), Some(0x1083));
         assert_eq!(b.next_clear(0x1040, 0x1080), None);
-        assert_eq!(b.count_range(0x1000, 0x1040), 3);
         assert!(b.any(0, 0x1006) && !b.any(0x1100, u32::MAX));
         b.clear(0x1005);
         assert!(!b.get(0x1005));
         b.set(0x5000); // out of range: ignored
         b.set_range(0x112b, 0x9000); // clamped
-        assert!(b.get(0x112b) && b.count_range(0, u32::MAX) == 0x45 + 1);
+        assert!(b.get(0x112b) && b.count() == 0x45 + 1);
     }
 
     #[test]

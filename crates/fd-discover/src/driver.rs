@@ -387,10 +387,13 @@ impl<'a, I: Isa> Driver<'a, I> {
                 .flat_map_iter(|m| {
                     let bytes = image.bytes_from(m.va).unwrap_or(&[]);
                     let skew = (m.va.wrapping_neg() & 7) as usize;
-                    bytes.get(skew..).unwrap_or(&[]).chunks_exact(8).filter_map(|word| {
-                        let value = u64::from_le_bytes(word.try_into().ok()?);
-                        ctx.space.code_rva(value)
-                    })
+                    bytes
+                        .get(skew..)
+                        .unwrap_or(&[])
+                        .as_chunks::<8>()
+                        .0
+                        .iter()
+                        .filter_map(|word| ctx.space.code_rva(u64::from_le_bytes(*word)))
                 })
                 .collect()
         } else {
@@ -827,7 +830,7 @@ impl<'a, I: Isa> Driver<'a, I> {
     /// sign that a function starts there.
     fn plausible_start(&self, rva: u32) -> bool {
         let ctx = &self.ctx;
-        if !ctx.absolute || rva % 16 == 0 {
+        if !ctx.absolute || rva.is_multiple_of(16) {
             return true;
         }
         let Some(before) = rva.checked_sub(1).filter(|&b| ctx.space.is_code(b)) else { return true };

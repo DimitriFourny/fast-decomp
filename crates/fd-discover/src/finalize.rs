@@ -74,7 +74,8 @@ impl<I: Isa> Driver<'_, I> {
         stats.bytes_linker_stubs = stats.code_bytes.saturating_sub(explained);
 
         // Per function, in parallel: outgoing call-graph edges and import sites.
-        let per_func: Vec<(Vec<CallEdge>, Vec<(u32, u32)>)> = funcs
+        type Outgoing = (Vec<CallEdge>, Vec<(u32, u32)>);
+        let per_func: Vec<Outgoing> = funcs
             .par_iter()
             .map(|f| {
                 let mut edges = Vec::new();

@@ -74,8 +74,12 @@ pub(crate) struct Explorer<'c, 'a, I: Isa> {
     splits: Vec<u32>,
     /// Runs ending in an indirect jump that is not resolved (yet).
     pending: Vec<usize>,
-    /// Jumps whose table proof did not survive on the final graph.
-    banned: Vec<u32>,
+    /// Indirect jumps whose proof on the final blocks of an earlier attempt differed from the
+    /// one that attempt had used: `(jump, proof on those final blocks)`. The next attempt uses
+    /// it from the start. `Unresolved` leaves the jump alone.
+    forced: Vec<(u32, JumpProof)>,
+    /// Indirect jumps this attempt resolved to one constant target: `(jump, target)`.
+    constants: Vec<(u32, u64)>,
     tables: Vec<TableRec>,
     table_targets: Vec<u32>,
     refs: Vec<u32>,
@@ -112,7 +116,8 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
             calls: Vec::new(),
             splits: Vec::new(),
             pending: Vec::new(),
-            banned: Vec::new(),
+            forced: Vec::new(),
+            constants: Vec::new(),
             tables: Vec::new(),
             table_targets: Vec::new(),
             refs: Vec::new(),
@@ -136,7 +141,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
     pub fn explore(&mut self, entry: u32, candidate: bool) -> FuncData {
         self.entry = entry;
         self.candidate = candidate;
-        self.banned.clear();
+        self.forced.clear();
         for attempt in 0..=MAX_RESTARTS {
             self.reset();
             self.tables_off = attempt == MAX_RESTARTS;
@@ -177,6 +182,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
         self.calls.clear();
         self.splits.clear();
         self.pending.clear();
+        self.constants.clear();
         self.tables.clear();
         self.table_targets.clear();
         self.refs.clear();
@@ -656,6 +662,19 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
         I::resolve_jump(ctx.image, &code, chain, &|reg| facts[usize::from(reg & 15)], &mut check)
     }
 
+    /// Proves the jump at `va` and turns a table whose targets include starts of weakly
+    /// evidenced fragments into "unresolved", remembering the fragments: the driver decides
+    /// whether they belong to this function, and the table resolves when they do.
+    fn settled_proof(&mut self, va: u32) -> JumpProof {
+        match self.prove(va) {
+            JumpProof::Table(_) if !self.weak_hits.is_empty() => {
+                self.blocked.extend_from_slice(&self.weak_hits);
+                JumpProof::Unresolved { table_like: true, needs: 0 }
+            }
+            proof => proof,
+        }
+    }
+
     /// Tries to resolve the pending indirect jumps. Returns whether new code was queued.
     fn resolve_pending(&mut self) -> bool {
         self.build_blocks();
@@ -666,12 +685,9 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
         let mut progress = false;
         for &index in &pending {
             let run = self.runs[index];
-            if self.banned.contains(&run.last) {
-                self.runs[index].payload = 1;
-                continue;
-            }
-            match self.prove(run.last) {
-                JumpProof::Table(table) if self.weak_hits.is_empty() => {
+            let forced = self.forced.iter().find(|(va, _)| *va == run.last).map(|(_, proof)| proof.clone());
+            match forced.unwrap_or_else(|| self.settled_proof(run.last)) {
+                JumpProof::Table(table) => {
                     let targets_start = self.table_targets.len() as u32;
                     for &va in &table.targets {
                         // Targets passed `plausible_target`, so they are executable RVAs.
@@ -695,17 +711,11 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
                     });
                     progress = true;
                 }
-                JumpProof::Table(_) => {
-                    // The table is sound but some targets start fragments that are (weakly)
-                    // marked as other functions. The driver decides whether they are ours.
-                    self.blocked.extend_from_slice(&self.weak_hits);
-                    self.runs[index].payload = 1;
-                    self.pending.push(index);
-                }
                 JumpProof::Constant(target) => {
                     let (kind, payload) = self.direct_jump(run.last, target);
                     self.runs[index].kind = kind;
                     self.runs[index].payload = payload;
+                    self.constants.push((run.last, target));
                     progress = true;
                 }
                 JumpProof::Unresolved { table_like, .. } => {
@@ -717,41 +727,51 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
         progress
     }
 
-    /// Checks every recovered table against the final blocks. A table whose proof no longer
-    /// gives the same targets is banned and `false` is returned: the function must be explored
-    /// again without it.
+    /// Checks every resolved indirect jump against the final blocks: a proof made while the
+    /// function was still being explored may rest on a chain of blocks that later got another
+    /// predecessor. Returns `false` when some proof differs; it is then recorded in `forced`
+    /// and the function must be explored again.
     fn tables_hold(&mut self) -> bool {
-        if self.tables.is_empty() {
+        if self.tables.is_empty() && self.constants.is_empty() {
             return true;
         }
         self.build_blocks();
         self.fix_edges(false);
         self.compute_preds();
         self.fact_cache.clear();
-        let before = self.banned.len();
+        let mut changed = Vec::new();
         for index in 0..self.tables.len() {
             let table = self.tables[index];
             let (start, len) = (table.targets_start as usize, table.targets_len as usize);
             let all_blocks =
                 self.table_targets[start..start + len].iter().all(|&t| self.block_at(t).is_some());
+            let proof = self.settled_proof(table.jump);
             let same = all_blocks
-                && match self.prove(table.jump) {
-                    JumpProof::Table(proof) if self.weak_hits.is_empty() => {
-                        proof.table_va == table.table_va
-                            && proof.targets.len() == len
-                            && proof
-                                .targets
-                                .iter()
-                                .zip(&self.table_targets[start..start + len])
-                                .all(|(&va, &rva)| self.ctx.space.code_rva(va) == Some(rva))
-                    }
-                    _ => false,
-                };
+                && matches!(&proof, JumpProof::Table(now) if now.table_va == table.table_va
+                    && now.truncated == table.truncated
+                    && now.targets.len() == len
+                    && now.targets.iter().zip(&self.table_targets[start..start + len])
+                        .all(|(&va, &rva)| self.ctx.space.code_rva(va) == Some(rva)));
             if !same {
-                self.banned.push(table.jump);
+                // Targets that turned out not to be blocks refute the table itself.
+                let proof =
+                    if all_blocks { proof } else { JumpProof::Unresolved { table_like: true, needs: 0 } };
+                changed.push((table.jump, proof));
             }
         }
-        self.banned.len() == before
+        for index in 0..self.constants.len() {
+            let (jump, target) = self.constants[index];
+            let proof = self.settled_proof(jump);
+            if proof != JumpProof::Constant(target) {
+                changed.push((jump, proof));
+            }
+        }
+        let hold = changed.is_empty();
+        for (jump, proof) in changed {
+            self.forced.retain(|(va, _)| *va != jump);
+            self.forced.push((jump, proof));
+        }
+        hold
     }
 
     fn finish(&mut self) -> FuncData {

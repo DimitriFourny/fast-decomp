@@ -693,6 +693,23 @@ impl Machine<'_> {
     }
 }
 
+impl Machine<'_> {
+    /// The value of `v` when it is an (extended) load of fewer than 8 bytes from a constant
+    /// address in non-writable memory.
+    fn constant_entry(&self, image: &Image, v: V) -> Option<u64> {
+        let (inner, bits, signed) = match self.node(v) {
+            Node::SExt(bits, x) => (x, u32::from(bits), true),
+            Node::ZExt(bits, x) => (x, u32::from(bits), false),
+            _ => (v, 64, false),
+        };
+        let Node::Load { addr, size, .. } = self.node(inner) else { return None };
+        let affine = self.affine(addr).filter(|a| a.len == 0 && size < 8)?;
+        let raw = read_entry(image, affine.c, size, 0)?;
+        let unused = 64 - bits.min(u32::from(size) * 8);
+        Some(if signed { ((raw << unused) as i64 >> unused) as u64 } else { raw << unused >> unused })
+    }
+}
+
 /// Reads entry `i` of a table of unsigned `size`-byte values in non-writable memory.
 fn read_entry(image: &Image, table: u64, size: u8, i: u64) -> Option<u64> {
     let at = table.checked_add(i.checked_mul(u64::from(size))?)?;
@@ -796,7 +813,14 @@ fn classify(m: &Machine<'_>, image: &Image, target: V, check: &mut dyn TargetChe
         _ => {
             let Some(affine) = m.affine(target) else { return unresolved };
             let &[(entry, shift)] = affine.terms() else { return unresolved };
-            let Some((load, signed)) = m.extended_load(entry) else { return unresolved };
+            let Some((load, signed)) = m.extended_load(entry) else {
+                // An entry read at a constant address: on this path the index is a constant, and
+                // so is the target.
+                return match m.constant_entry(image, entry) {
+                    Some(value) => JumpProof::Constant(affine.c.wrapping_add(value << shift)),
+                    None => unresolved,
+                };
+            };
             if load.size == 8 {
                 return unresolved;
             }

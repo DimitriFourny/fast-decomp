@@ -199,8 +199,4 @@ impl FuncData {
         let (start, len) = (rec.targets_start as usize, rec.targets_len as usize);
         self.table_targets.get(start..start + len).unwrap_or(&[])
     }
-
-    pub fn code_bytes(&self) -> u64 {
-        self.blocks.iter().map(|b| u64::from(b.end() - b.start)).sum()
-    }
 }
