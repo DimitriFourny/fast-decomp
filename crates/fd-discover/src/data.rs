@@ -24,9 +24,11 @@ pub(crate) enum Kind {
     Return,
     /// Payload: target, `NONE`, or `IMPORT_TAG | import` for a jump through an import slot.
     TailCall,
-    /// The next address belongs to another function. Payload: that address. Becomes
-    /// `BlockEnd::TailCall`.
+    /// The next address belongs to another function. Payload: that address.
     FallInto,
+    /// Conditional jump inside the function (payload: taken target) whose not-taken successor,
+    /// the block's end, belongs to another function.
+    CondFallOut,
     IndirectJump,
     /// `ud2` and other traps execution never continues after.
     TrapUndefined,
@@ -39,7 +41,7 @@ pub(crate) enum Kind {
 
 impl Kind {
     fn from_u8(raw: u8) -> Kind {
-        const ALL: [Kind; 14] = [
+        const ALL: [Kind; 15] = [
             Kind::Fallthrough,
             Kind::Jump,
             Kind::CondJump,
@@ -48,6 +50,7 @@ impl Kind {
             Kind::Return,
             Kind::TailCall,
             Kind::FallInto,
+            Kind::CondFallOut,
             Kind::IndirectJump,
             Kind::TrapUndefined,
             Kind::TrapBreak,
@@ -95,8 +98,13 @@ impl Block {
     /// The address a direct jump, tail call or fall-in of this block leads to outside the
     /// function, if it has one.
     pub fn exit_target(&self) -> Option<u32> {
-        let external = matches!(self.kind(), Kind::CondTail | Kind::TailCall | Kind::FallInto);
-        (external && self.payload != NONE && self.payload & IMPORT_TAG == 0).then_some(self.payload)
+        match self.kind() {
+            Kind::CondFallOut => Some(self.end()),
+            Kind::CondTail | Kind::TailCall | Kind::FallInto => {
+                (self.payload != NONE && self.payload & IMPORT_TAG == 0).then_some(self.payload)
+            }
+            _ => None,
+        }
     }
 }
 
@@ -184,6 +192,13 @@ pub(crate) struct FuncData {
 }
 
 impl FuncData {
+    /// Whether the function decoded without anything that speaks against it being code: what
+    /// a low-confidence candidate must satisfy.
+    pub fn is_clean(&self) -> bool {
+        let bad = flag::INVALID | flag::UNKNOWN | flag::SUSPICIOUS | flag::TABLES_OFF;
+        !self.blocks.is_empty() && self.flags & bad == 0
+    }
+
     pub fn block_at(&self, start: u32) -> Option<usize> {
         self.blocks.binary_search_by_key(&start, |b| b.start).ok()
     }

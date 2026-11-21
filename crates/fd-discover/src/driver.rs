@@ -17,11 +17,15 @@ use rayon::prelude::*;
 use crate::Options;
 use crate::code::{AddrMap, AddrSet, AtomicBits, Bits, NONE};
 use crate::ctx::{Ctx, normalize_ranges};
-use crate::data::{Diag, FuncData, IMPORT_TAG, Kind, flag};
+use crate::data::{Diag, FuncData, IMPORT_TAG, Kind};
 use crate::explore::Explorer;
 use crate::isa::{Cursor, Flow, Isa};
 use crate::program::Source;
 
+/// Instructions a pointer or code-reference candidate is followed for before it is accepted
+/// as code. (Targets of an unresolved jump table come by the hundred and each reaches the same
+/// large function; the accepted ones are explored in full afterwards, bounded by each other.)
+const CANDIDATE_BUDGET: u32 = 2048;
 /// Consistency iterations of one `settle` before it gives up with a diagnostic. Each iteration
 /// adds entries or noreturn facts, so real inputs need a handful.
 const MAX_SETTLE_ITERATIONS: usize = 256;
@@ -851,8 +855,8 @@ impl<'a, I: Isa> Driver<'a, I> {
             .map_init(
                 || Explorer::<I>::new(ctx),
                 |explorer, &rva| {
-                    let data = explorer.explore(rva, true);
-                    (is_clean(&data), data.insns)
+                    let clean = explorer.looks_like_code(rva, CANDIDATE_BUDGET);
+                    (clean, explorer.decoded())
                 },
             )
             .collect();
@@ -1040,12 +1044,6 @@ fn unwinder_may_enter(func: &Func, handlers: &[(u32, u32)], unreliable: bool) ->
     })
 }
 
-/// Whether a candidate function decoded without anything that speaks against it being code.
-fn is_clean(data: &FuncData) -> bool {
-    let bad = flag::INVALID | flag::UNKNOWN | flag::SUSPICIOUS | flag::TABLES_OFF;
-    !data.blocks.is_empty() && data.flags & bad == 0
-}
-
 /// The addresses where `func` enters bytes that another function covers too (`twice`).
 fn shared_heads(func: &Func, twice: &Bits) -> Vec<u32> {
     let data = &func.data;
@@ -1070,7 +1068,7 @@ fn shared_heads(func: &Func, twice: &Bits) -> Vec<u32> {
         }
         match block.kind() {
             Kind::Fallthrough | Kind::CondTail => enter(block.end()),
-            Kind::Jump => enter(block.payload),
+            Kind::Jump | Kind::CondFallOut => enter(block.payload),
             Kind::CondJump => {
                 enter(block.payload);
                 enter(block.end());
@@ -1144,6 +1142,12 @@ fn may_return(func: &Func, ctx: &Ctx<'_>) -> bool {
                 }
                 follow(block.end());
             }
+            Kind::CondFallOut => {
+                if !never(block.end()) {
+                    return true;
+                }
+                follow(block.payload);
+            }
             Kind::Fallthrough => follow(block.end()),
             Kind::Jump => follow(block.payload),
             Kind::CondJump => {
@@ -1213,31 +1217,30 @@ fn scan_gap<I: Isa>(
             at += padding as u32;
             continue;
         }
-        let data = explorer.explore(at, true);
+        let probe = explorer.probe(at);
         out.explorations += 1;
-        out.decoded += u64::from(data.insns);
-        if is_clean(&data) {
-            // Code that only a returning call could have reached, after a call that does not
-            // return, is unreachable: it bounds later candidates but is no function.
-            let dead = marks.noreturn_ends.get(at);
-            for block in &data.blocks {
-                local.insert(block.start, block.end());
-                if dead {
-                    out.dead.push((block.start, block.end()));
+        out.decoded += u64::from(explorer.decoded());
+        match probe {
+            Ok(data) => {
+                // Code that only a returning call could have reached, after a call that does
+                // not return, is unreachable: it bounds later candidates but is no function.
+                let dead = marks.noreturn_ends.get(at);
+                for block in &data.blocks {
+                    local.insert(block.start, block.end());
+                    if dead {
+                        out.dead.push((block.start, block.end()));
+                    }
                 }
+                if !dead {
+                    out.accepted.push(at);
+                }
+                explorer.overlay_claim(&data);
             }
-            if !dead {
-                out.accepted.push(at);
+            Err(skip) => {
+                let skip = skip.clamp(at + 1, gap.1);
+                out.rejected.push((at, skip));
+                at = skip;
             }
-            explorer.overlay_claim(&data);
-        } else {
-            // Resynchronise at the next instruction when the first one decodes.
-            let len = match I::cursor(bytes, ctx.space.va(at)).step() {
-                step if step.flow == Flow::Invalid => 1,
-                step => step.len,
-            };
-            out.rejected.push((at, at + len));
-            at += len;
         }
     }
     out

@@ -100,7 +100,7 @@ fn every_block_end_kind() {
     assert_eq!(kinds(8), [BlockEnd::Invalid]);
     assert_eq!(kinds(9), [BlockEnd::Unknown]);
     assert_eq!(kinds(10), [BlockEnd::NoReturnCall]);
-    assert_eq!(kinds(11), [BlockEnd::TailCall { target: Some(Va(at[12])) }]);
+    assert_eq!(kinds(11), [BlockEnd::FallOut { target: Va(at[12]) }]);
     assert_eq!(kinds(12), [BlockEnd::Return]);
     assert_eq!(kinds(13), [BlockEnd::Unknown]);
 
@@ -192,7 +192,7 @@ fn code_jumped_to_from_two_functions_is_a_function() {
         [BlockEnd::CondTailCall { target: Va(at[3]) }, BlockEnd::TailCall { target: Some(Va(at[2])) }]
     );
     // `tail` runs into `inner`, which is another function: an exit, not a fallthrough.
-    assert_eq!(ends(&graph_at(&program, at[2])), [(at[2], BlockEnd::TailCall { target: Some(Va(at[3])) })]);
+    assert_eq!(ends(&graph_at(&program, at[2])), [(at[2], BlockEnd::FallOut { target: Va(at[3]) })]);
     // The call graph has the tail transfers.
     let callers: Vec<_> = program
         .callers(tail.id())
@@ -224,12 +224,57 @@ fn a_call_target_inside_a_function_splits_it() {
     let program = run_entries(&image, &[at[0], at[2]]);
     check_graphs(&image, &program);
     assert_eq!(program.num_functions(), 3);
-    assert_eq!(ends(&graph_at(&program, at[0])), [(at[0], BlockEnd::TailCall { target: Some(Va(at[1])) })]);
+    assert_eq!(ends(&graph_at(&program, at[0])), [(at[0], BlockEnd::FallOut { target: Va(at[1]) })]);
     let middle = program.function(program.function_at(Va(at[1])).unwrap());
     assert_eq!(middle.source(), Source::CallTarget);
     assert!(middle.is_strong());
     let callers: Vec<_> = program.callers(middle.id()).iter().map(|e| e.is_tail()).collect();
     assert_eq!(callers, [true, false]);
+}
+
+#[test]
+fn a_conditional_jump_before_another_function() {
+    // A checking entry in front of the real one, as hand-written library code has them:
+    // `chk` either jumps to its failure path or runs on into `body`.
+    let (text, at) = asm(|a| -> R {
+        let (mut chk, mut body, mut fail, mut both) =
+            (a.create_label(), a.create_label(), a.create_label(), a.create_label());
+        a.set_label(&mut fail)?;
+        a.ud2()?;
+        a.set_label(&mut chk)?;
+        let mut bad = a.create_label();
+        a.cmp(rdx, rcx)?;
+        a.jb(bad)?;
+        a.set_label(&mut body)?;
+        a.mov(rax, rdi)?;
+        a.ret()?;
+        a.set_label(&mut bad)?;
+        a.jmp(fail)?;
+        // Both ways of the conditional jump leave the function: that has no block end.
+        a.set_label(&mut both)?;
+        a.test(edi, edi)?;
+        a.je(body)?;
+        Ok(vec![fail, chk, body, bad, both])
+    });
+    // `bad` is reached from `chk` only; it gets its own entry here to stand right after `both`.
+    let image = mini_elf(&text, &[], &[], at[1]);
+    let program = run_entries(&image, &[at[0], at[1], at[2], at[4]]);
+    check_graphs(&image, &program);
+    let chk = graph_at(&program, at[1]);
+    assert_eq!(
+        ends(&chk),
+        [(at[1], BlockEnd::CondFallOut { target: Va(at[2]) }), (at[3], BlockEnd::TailCall { target: Some(Va(at[0])) })]
+    );
+    let head = chk.entry_block().unwrap();
+    assert_eq!(chk.succs(head).iter().map(|e| e.kind).collect::<Vec<_>>(), [EdgeKind::CondTaken]);
+    // The call graph has both exits as tail transfers.
+    let id = program.function_at(Va(at[1])).unwrap();
+    let callees: Vec<_> =
+        program.callees(id).iter().map(|e| (program.function(e.function()).entry().0, e.is_tail())).collect();
+    assert_eq!(callees, [(at[0], true), (at[2], true)]);
+    assert!(!program.function(id).is_noreturn());
+    // `both`: nothing can represent it; the block is `Unknown` and says so.
+    assert_eq!(ends(&graph_at(&program, at[4])), [(at[4], BlockEnd::Unknown)]);
 }
 
 #[test]

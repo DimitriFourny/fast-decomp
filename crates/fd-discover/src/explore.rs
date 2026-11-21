@@ -4,6 +4,7 @@
 //! shares nothing with other explorations, which is what makes whole-image discovery parallel
 //! and deterministic. The explorer itself is per-thread scratch state, reused across functions.
 
+use std::collections::HashMap;
 use std::marker::PhantomData;
 
 use fd_core::DiagCode;
@@ -26,7 +27,7 @@ const MAX_FACT_BLOCKS: usize = 200_000;
 /// after that it is explored once more without tables.
 const MAX_RESTARTS: usize = 4;
 /// How far from the function entry a target of a table without a proven bound may lie.
-const STRICT_REACH: u32 = 1 << 24;
+const STRICT_REACH: u32 = 1 << 22;
 /// Instructions decoded for one function before exploration stops (cut-off).
 const MAX_FUNC_INSNS: u32 = 16 << 20;
 
@@ -68,6 +69,11 @@ pub(crate) struct Explorer<'c, 'a, I: Isa> {
     overlay: PagedBits,
     entry: u32,
     candidate: bool,
+    /// Stop at the first sign that the candidate is not code (see [`Explorer::probe`]).
+    probing: bool,
+    failed: bool,
+    /// Instructions after which a probe stops.
+    budget: u32,
     tables_off: bool,
     stack: Vec<u32>,
     runs: Vec<Run>,
@@ -96,7 +102,9 @@ pub(crate) struct Explorer<'c, 'a, I: Isa> {
     block_calls: Vec<Call>,
     preds: Vec<(u32, u32)>,
     fact_cache: Vec<(u8, Vec<Option<RegFact>>)>,
+    effect_cache: HashMap<(u32, u32, u8), RegEffect>,
     weak_hits: Vec<u32>,
+    reach: Option<u32>,
     _isa: PhantomData<I>,
 }
 
@@ -112,6 +120,9 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
             overlay: PagedBits::new(&ctx.space),
             entry: 0,
             candidate: false,
+            probing: false,
+            failed: false,
+            budget: u32::MAX,
             tables_off: false,
             stack: Vec::new(),
             runs: Vec::new(),
@@ -133,7 +144,9 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
             block_calls: Vec::new(),
             preds: Vec::new(),
             fact_cache: Vec::new(),
+            effect_cache: HashMap::new(),
             weak_hits: Vec::new(),
+            reach: None,
             _isa: PhantomData,
         }
     }
@@ -141,22 +154,66 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
     /// Explores the function at `entry`. With `candidate`, bytes owned by earlier-stage
     /// functions (`ctx.frozen`) are boundaries too.
     pub fn explore(&mut self, entry: u32, candidate: bool) -> FuncData {
+        self.probing = false;
+        self.walk(entry, candidate);
+        self.finish()
+    }
+
+    /// Explores a low-confidence candidate, giving up at the first sign that it is not code.
+    /// Returns the function when it decodes cleanly. Otherwise returns the end of its first
+    /// straight-line run: a candidate starting at any instruction of that run would reach the
+    /// same code and fail the same way.
+    pub fn probe(&mut self, entry: u32) -> Result<FuncData, u32> {
+        self.probing = true;
+        self.walk(entry, true);
+        self.probing = false;
+        let first_run = self.runs.iter().find(|r| r.start == entry).map_or(entry + 1, |r| r.end);
+        if self.failed {
+            return Err(first_run);
+        }
+        let data = self.finish();
+        if data.is_clean() { Ok(data) } else { Err(first_run) }
+    }
+
+    /// Whether the code at `entry` decodes cleanly along its paths, as far as `budget`
+    /// instructions reach.
+    pub fn looks_like_code(&mut self, entry: u32, budget: u32) -> bool {
+        self.probing = true;
+        self.budget = budget;
+        self.walk(entry, true);
+        self.probing = false;
+        self.budget = u32::MAX;
+        if self.failed {
+            return false;
+        }
+        // Stopped by the budget: clean so far. Otherwise the finished function decides.
+        self.insns >= budget || self.finish().is_clean()
+    }
+
+    /// Instructions decoded by the last `explore` or `probe`.
+    pub fn decoded(&self) -> u32 {
+        self.insns
+    }
+
+    fn walk(&mut self, entry: u32, candidate: bool) {
         self.entry = entry;
         self.candidate = candidate;
+        self.reach = None;
+        self.effect_cache.clear();
         self.forced.clear();
         for attempt in 0..=MAX_RESTARTS {
             self.reset();
             self.tables_off = attempt == MAX_RESTARTS;
             self.stack.push(entry);
             self.drain();
-            while !self.tables_off && !self.pending.is_empty() && self.resolve_pending() {
+            let stopped = |e: &Self| e.failed || e.insns >= e.budget;
+            while !stopped(self) && !self.tables_off && !self.pending.is_empty() && self.resolve_pending() {
                 self.drain();
             }
-            if self.tables_hold() {
+            if stopped(self) || self.tables_hold() {
                 break;
             }
         }
-        self.finish()
     }
 
     /// Forgets the functions added with [`Explorer::overlay_claim`].
@@ -193,6 +250,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
         self.diags.clear();
         self.insns = 0;
         self.flags = 0;
+        self.failed = false;
     }
 
     fn diag(&mut self, code: DiagCode, at: u32, what: &'static str) {
@@ -311,6 +369,11 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
                     }
                 };
             }
+            if self.insns >= self.budget {
+                // A bounded probe has seen enough.
+                self.stack.clear();
+                break (Kind::Fallthrough, NONE);
+            }
             if ip - start >= MAX_BLOCK_LEN / 2 || self.insns >= MAX_FUNC_INSNS {
                 if self.insns >= MAX_FUNC_INSNS {
                     self.diag(DiagCode::SizeCutoff, ip, "function too large: exploration stopped");
@@ -418,6 +481,10 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
             }
             ip = next;
         };
+        if self.probing && (matches!(kind, Kind::Invalid | Kind::Unknown) || self.flags & flag::SUSPICIOUS != 0) {
+            self.failed = true;
+            self.stack.clear();
+        }
         if ip == start {
             // Nothing decoded: no block. Call sites cannot have been added.
             return;
@@ -475,30 +542,31 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
     }
 
     /// Rewrites block ends whose successor has no block: a jump to such an address becomes an
-    /// exit to it, a missing fallthrough makes the end `Unknown`. With `report`, diagnostics are
-    /// recorded.
+    /// exit to it; a conditional jump whose next address starts another function runs on into
+    /// that function; any other missing fallthrough makes the end `Unknown`. With `report`,
+    /// diagnostics are recorded.
     fn fix_edges(&mut self, report: bool) {
+        const NO_BLOCK: &str = "jump into the middle of an instruction or to undecodable bytes";
         for i in 0..self.blocks.len() {
             let block = self.blocks[i];
             let has = |start: u32| self.block_at(start).is_some();
+            let end = block.end();
+            let other_function = (end != self.entry && self.ctx.entries.get(end)) || self.owned(end);
             let (kind, what) = match block.kind() {
-                Kind::Jump if !has(block.payload) => {
-                    (Kind::TailCall, "jump into the middle of an instruction or to undecodable bytes")
+                Kind::Jump if !has(block.payload) => (Kind::TailCall, NO_BLOCK),
+                Kind::CondJump if !has(end) && other_function && has(block.payload) => (Kind::CondFallOut, ""),
+                Kind::CondJump | Kind::CondTail | Kind::Fallthrough if !has(end) => {
+                    (Kind::Unknown, "the next instruction does not decode, or both ways of a conditional jump leave the function")
                 }
-                Kind::CondJump | Kind::CondTail | Kind::Fallthrough if !has(block.end()) => {
-                    (Kind::Unknown, "the next instruction belongs to another function or does not decode")
-                }
-                Kind::CondJump if !has(block.payload) => {
-                    (Kind::CondTail, "jump into the middle of an instruction or to undecodable bytes")
-                }
+                Kind::CondJump if !has(block.payload) => (Kind::CondTail, NO_BLOCK),
                 _ => continue,
             };
             self.blocks[i].set_kind(kind);
-            if kind != Kind::Unknown {
+            if matches!(kind, Kind::TailCall | Kind::CondTail) || (kind == Kind::CondFallOut && self.owned(end)) {
                 self.flags |= flag::DANGLING;
             }
-            if report {
-                self.diag(DiagCode::FunctionBoundary, block.end(), what);
+            if report && !what.is_empty() {
+                self.diag(DiagCode::FunctionBoundary, end, what);
             }
         }
     }
@@ -511,7 +579,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
         };
         match block.kind() {
             Kind::Fallthrough | Kind::CondTail => edge(block.end()),
-            Kind::Jump => edge(block.payload),
+            Kind::Jump | Kind::CondFallOut => edge(block.payload),
             Kind::CondJump => {
                 edge(block.payload);
                 edge(block.end());
@@ -563,7 +631,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
             }
             let exit = match block.kind() {
                 Kind::CondJump if block.payload == to && block.end() == to => ChainExit::Plain,
-                Kind::CondJump if block.payload == to => ChainExit::Taken,
+                Kind::CondJump | Kind::CondFallOut if block.payload == to => ChainExit::Taken,
                 Kind::CondJump | Kind::CondTail => ChainExit::NotTaken,
                 _ => ChainExit::Plain,
             };
@@ -580,18 +648,20 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
             return at;
         }
         let ctx = self.ctx;
+        // A block's effect depends on its bytes only: it is computed once per exploration, even
+        // though the facts are recomputed every time the function has grown.
+        let effect_cache = &mut self.effect_cache;
         let effects: Vec<RegEffect> = self
             .blocks
             .iter()
             .map(|b| {
-                match ctx
-                    .space
-                    .bytes_from(b.start)
-                    .and_then(|bytes| bytes.get(..(b.end() - b.start) as usize))
-                {
-                    Some(bytes) => I::block_effect(bytes, ctx.space.va(b.start), reg, ctx.win64),
-                    None => RegEffect::Set(RegFact::Unknown),
-                }
+                *effect_cache.entry((b.start, b.end(), reg)).or_insert_with(|| {
+                    let len = (b.end() - b.start) as usize;
+                    match ctx.space.bytes_from(b.start).and_then(|bytes| bytes.get(..len)) {
+                        Some(bytes) => I::block_effect(bytes, ctx.space.va(b.start), reg, ctx.win64),
+                        None => RegEffect::Set(RegFact::Unknown),
+                    }
+                })
             })
             .collect();
         let mut states: Vec<Option<RegFact>> = vec![None; self.blocks.len()];
@@ -625,9 +695,17 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
     fn prove(&mut self, va: u32) -> JumpProof {
         let chain = self.chain(va);
         let Some(first) = chain.first().and_then(|c| self.block_at(c.start)) else {
-            return JumpProof::Unresolved { table_like: false, needs: 0 };
+            return JumpProof::Unresolved { table_like: false, needs: 0, settled: false };
         };
-        let mut proof = self.prove_with(&chain, &[RegFact::Unknown; 16]);
+        // The jump's own block first: most indirect jumps are tail calls through a pointer, which
+        // it shows without replaying the whole chain. (A table is always proven on the whole
+        // chain: a guard further up gives the exact bound.)
+        let own = &chain[chain.len() - 1..];
+        let quick = self.prove_with(own, &[RegFact::Unknown; 16]);
+        if matches!(quick, JumpProof::Constant(_) | JumpProof::Unresolved { settled: true, .. }) {
+            return quick;
+        }
+        let mut proof = if chain.len() == 1 { quick } else { self.prove_with(&chain, &[RegFact::Unknown; 16]) };
         if let JumpProof::Unresolved { needs, .. } = proof
             && needs != 0
             && self.blocks.len() <= MAX_FACT_BLOCKS
@@ -659,6 +737,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
             tables: &self.tables,
             entry: self.entry,
             candidate: self.candidate,
+            reach: &mut self.reach,
             weak_hits: &mut self.weak_hits,
             _isa: PhantomData,
         };
@@ -672,7 +751,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
         match self.prove(va) {
             JumpProof::Table(_) if !self.weak_hits.is_empty() => {
                 self.blocked.extend_from_slice(&self.weak_hits);
-                JumpProof::Unresolved { table_like: true, needs: 0 }
+                JumpProof::Unresolved { table_like: true, needs: 0, settled: false }
             }
             proof => proof,
         }
@@ -758,7 +837,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
             if !same {
                 // Targets that turned out not to be blocks refute the table itself.
                 let proof =
-                    if all_blocks { proof } else { JumpProof::Unresolved { table_like: true, needs: 0 } };
+                    if all_blocks { proof } else { JumpProof::Unresolved { table_like: true, needs: 0, settled: false } };
                 changed.push((table.jump, proof));
             }
         }
@@ -868,6 +947,8 @@ struct Checker<'s, 'c, 'a, I: Isa> {
     tables: &'s [TableRec],
     entry: u32,
     candidate: bool,
+    /// Where the function's own stretch of code ends, once it was looked up.
+    reach: &'s mut Option<u32>,
     weak_hits: &'s mut Vec<u32>,
     _isa: PhantomData<I>,
 }
@@ -884,8 +965,11 @@ impl<I: Isa> TargetCheck for Checker<'_, '_, '_, I> {
             // A table without a proven bound may only lead into the function's own stretch of
             // code: from its entry to the next function. What lies beyond an array of code
             // pointers is often the next array, of another function.
-            let next = ctx.entries.next_set(self.entry + 1, self.entry.saturating_add(STRICT_REACH));
-            if rva < self.entry || next.is_some_and(|next| rva >= next) || rva - self.entry >= STRICT_REACH {
+            let reach = *self.reach.get_or_insert_with(|| {
+                let limit = self.entry.saturating_add(STRICT_REACH);
+                ctx.entries.next_set(self.entry + 1, limit).unwrap_or(limit)
+            });
+            if rva < self.entry || rva >= reach {
                 return false;
             }
         }

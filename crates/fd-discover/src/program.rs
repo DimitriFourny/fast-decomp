@@ -514,7 +514,9 @@ impl<'p> Function<'p> {
                 Kind::CondTail => BlockEnd::CondTailCall { target: va(block.payload) },
                 Kind::Switch => BlockEnd::Switch { table: FgTable::from_u32(block.payload) },
                 Kind::Return => BlockEnd::Return,
-                Kind::TailCall | Kind::FallInto => BlockEnd::TailCall { target: exit(block.payload) },
+                Kind::TailCall => BlockEnd::TailCall { target: exit(block.payload) },
+                Kind::FallInto => BlockEnd::FallOut { target: va(block.end()) },
+                Kind::CondFallOut => BlockEnd::CondFallOut { target: va(block.end()) },
                 Kind::IndirectJump => BlockEnd::IndirectJump,
                 Kind::TrapUndefined | Kind::TrapBreak => BlockEnd::Trap,
                 Kind::NoReturnCall => BlockEnd::NoReturnCall,
@@ -530,6 +532,7 @@ impl<'p> Function<'p> {
                     builder.edge(pending, EdgeKind::CondNotTaken, va(block.end()));
                 }
                 Kind::CondTail => builder.edge(pending, EdgeKind::CondNotTaken, va(block.end())),
+                Kind::CondFallOut => builder.edge(pending, EdgeKind::CondTaken, va(block.payload)),
                 Kind::Switch => {
                     if let Some(table) = self.tables().get(block.payload as usize) {
                         for (i, &target) in self.table_targets(table).iter().enumerate() {

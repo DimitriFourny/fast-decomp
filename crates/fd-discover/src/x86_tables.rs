@@ -760,7 +760,7 @@ pub(crate) fn resolve<'a>(
     facts: &dyn Fn(u8) -> RegFact,
     check: &mut dyn TargetCheck,
 ) -> JumpProof {
-    let unresolved = JumpProof::Unresolved { table_like: false, needs: 0 };
+    let unresolved = JumpProof::Unresolved { table_like: false, needs: 0, settled: false };
     let mut m = Machine {
         nodes: vec![Node::Sym(0)],
         regs: [NO_VALUE; 16],
@@ -812,7 +812,16 @@ pub(crate) fn resolve<'a>(
 fn classify(m: &Machine<'_>, image: &Image, target: V, check: &mut dyn TargetCheck) -> JumpProof {
     let mut needs = 0;
     m.needs(target, &mut needs, 0);
-    let unresolved = JumpProof::Unresolved { table_like: m.table_like(image, target, 0), needs };
+    // A pointer read through a register, without an index register, from a place that is no
+    // table: no knowledge about that register turns it into one of the shapes recognised here.
+    let settled = match m.node(target) {
+        Node::Load { addr, size: 8, view, .. } => {
+            view.is_none_or(|(table, ..)| image.mapping_at(table).is_none())
+                && m.affine(addr).is_some_and(|a| a.len == 1 && a.terms().iter().all(|&(_, shift)| shift == 0))
+        }
+        _ => false,
+    };
+    let unresolved = JumpProof::Unresolved { table_like: m.table_like(image, target, 0), needs, settled };
 
     // The entry load and how its value becomes an address.
     let (load, encoding) = match m.node(target) {

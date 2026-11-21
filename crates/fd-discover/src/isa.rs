@@ -100,13 +100,11 @@ pub(crate) enum JumpProof {
     Table(TableProof),
     /// The target is one constant read from non-writable memory.
     Constant(u64),
-    /// Not proven. `table_like` says an indexed memory load feeds the target; `needs` is the set
-    /// of registers (ISA numbering, bit per register) whose value at the chain start the proof
-    /// was missing.
-    Unresolved {
-        table_like: bool,
-        needs: u32,
-    },
+    /// Not proven. `table_like` says a load from a table at a constant address feeds the target;
+    /// `needs` is the set of registers (ISA numbering, bit per register) whose value at the
+    /// chain start the proof was missing; `settled` says that no knowledge about earlier code
+    /// can change the answer (the target is a pointer read from a location that is no table).
+    Unresolved { table_like: bool, needs: u32, settled: bool },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
