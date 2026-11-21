@@ -1,0 +1,271 @@
+//! The emitter's name resolver (`fd_emit::Names`) on top of the pipeline's [`Names`]: every
+//! name it returns is a C identifier that cannot be mistaken for a name the emitter generates.
+//!
+//! Spelling of a symbol, import or function name (`docs/PIPELINE.md`, "C names"):
+//!
+//! 1. no name, a `sub_<hex>` function, an import by ordinal only: `None` (the emitter prints
+//!    its own `sub_<hex>` / `&g_<hex>` form);
+//! 2. a C identifier that is not reserved: the name itself (C++ mangled names are identifiers);
+//! 3. anything else is *rewritten*: every character outside `[A-Za-z0-9_]` becomes `_`
+//!    (`foo.cold` → `foo_cold`, `memcpy@plt` → `memcpy_plt`), a leading digit gets a `_`
+//!    in front, a reserved result gets a trailing `_` (`v1` → `v1_`, `rdi` → `rdi_`); when the
+//!    result is the name of another symbol of the image or of an earlier rewrite (raw names in
+//!    byte order), `_2`, `_3`, … is appended.
+//!
+//! Reserved: C keywords and the type names of the dialect; the names of the emitter's locals,
+//! inputs and frame objects (`v<n>`, `a<n>`, registers, `local_*`, `stack_arg_*`, `shadow_*`,
+//! `ret_addr`), its address forms (`sub_<hex>`, `g_<hex>`); the markers and helpers of
+//! `fd_prelude.h` (see [`is_reserved`]).
+//!
+//! Rewrites are computed once per session ([`Spellings::new`]); a lookup of a name that needs
+//! none costs one scan of its bytes.
+
+use std::collections::HashSet;
+use std::fmt::Write as _;
+
+use fd_core::Va;
+use fd_discover::Program;
+use fd_image::{Bytes, Image, SymbolKind};
+use fd_ir::{Function, Op};
+use iced_x86::{Decoder, DecoderOptions, Formatter, IntelFormatter};
+
+use crate::names::{FuncName, Names};
+
+/// The rewritten spellings of the names that need one (rule 3), sorted by raw name.
+#[derive(Debug, Default)]
+pub(crate) struct Spellings {
+    rewrites: Vec<(Box<str>, Box<str>)>,
+}
+
+impl Spellings {
+    /// Collects every name the resolver can return (function, import and data symbol names)
+    /// and spells the ones that are not usable as they are.
+    pub(crate) fn new(image: &Image, program: &Program) -> Spellings {
+        let functions = program.functions().filter_map(|f| f.name());
+        let imports = image.imports().map(|import| import.name);
+        let data = image.symbols().filter(|s| s.kind == SymbolKind::Object).map(|s| s.name);
+        let all = functions.chain(imports).chain(data).filter(|name| !name.is_empty());
+        let mut raw: Vec<&str> = all.clone().filter(|name| !usable(name)).collect();
+        if raw.is_empty() {
+            return Spellings::default();
+        }
+        raw.sort_unstable();
+        raw.dedup();
+        let mut taken: HashSet<String> = all.filter(|name| usable(name)).map(str::to_string).collect();
+        let mut rewrites = Vec::with_capacity(raw.len());
+        let mut base = String::new();
+        for name in raw {
+            base.clear();
+            if name.starts_with(|c: char| c.is_ascii_digit()) {
+                base.push('_');
+            }
+            base.extend(name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }));
+            if is_reserved(&base) {
+                base.push('_');
+            }
+            let mut spelling = base.clone();
+            let mut n = 2u32;
+            while taken.contains(&spelling) {
+                spelling.clear();
+                let _ = write!(spelling, "{base}_{n}");
+                n += 1;
+            }
+            taken.insert(spelling.clone());
+            rewrites.push((Box::from(name), spelling.into_boxed_str()));
+        }
+        Spellings { rewrites }
+    }
+
+    /// The C spelling of a raw name (rules 2 and 3).
+    pub(crate) fn spell<'a>(&'a self, name: &'a str) -> Option<&'a str> {
+        if name.is_empty() {
+            return None;
+        }
+        if usable(name) {
+            return Some(name);
+        }
+        let index = self.rewrites.binary_search_by(|(raw, _)| (**raw).cmp(name)).ok()?;
+        self.rewrites.get(index).map(|(_, spelling)| &**spelling)
+    }
+}
+
+/// A C identifier that is not reserved.
+fn usable(name: &str) -> bool {
+    is_identifier(name) && !is_reserved(name)
+}
+
+fn is_identifier(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes.next().is_some_and(|first| first == b'_' || first.is_ascii_alphabetic())
+        && bytes.all(|byte| byte == b'_' || byte.is_ascii_alphanumeric())
+}
+
+/// Whether `name` (an identifier) could be read as something the emitter or the prelude
+/// defines: a keyword or type, a local, input or frame object name, an address form, a marker,
+/// a helper.
+fn is_reserved(name: &str) -> bool {
+    const WORDS: &[&str] = &[
+        // C17 keywords and what <stdbool.h>, <stdint.h> and the prelude add.
+        "auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum",
+        "extern", "float", "for", "goto", "if", "inline", "int", "long", "register", "restrict", "return",
+        "short", "signed", "sizeof", "static", "struct", "switch", "typedef", "union", "unsigned", "void",
+        "volatile", "while", "bool", "true", "false", "NULL", "int8_t", "int16_t", "int32_t", "int64_t",
+        "int128_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t", "uint128_t", "v128_t", "v256_t", "v512_t",
+        "fn_t", "INT8_MIN", "INT16_MIN", "INT32_MIN", "INT64_MIN", "INT8_MAX", "INT16_MAX", "INT32_MAX",
+        "INT64_MAX", "UINT8_MAX", "UINT16_MAX", "UINT32_MAX", "UINT64_MAX",
+        // Frame objects, markers and helpers of the emitter and the prelude.
+        "ret_addr", "sext", "u128", "insert128", "store_w", "as_f32", "as_f64", "as_u32", "as_u64",
+        "__unknown", "__indirect_jump", "__trap", "__unreachable", "__regs", "__regs_t", "__tailcall",
+    ];
+    /// Helper families of the prelude: `<stem><width>` and `<stem>_w`.
+    const FAMILIES: &[&str] = &[
+        "shl", "lshr", "ashr", "rol", "ror", "umin", "umax", "smin", "smax", "addsat_u", "subsat_u",
+        "addsat_s", "subsat_s", "truncsat_u", "truncsat_s", "truncsat_su", "clz", "ctz", "popcnt", "bswap",
+        "parity", "mulhi_u", "mulhi_s", "add_carry_u", "adc_carry_u", "sub_borrow_u", "sbb_borrow_u",
+        "add_overflow_s", "adc_overflow_s", "sub_overflow_s", "sbb_overflow_s",
+    ];
+    const PREFIXES: &[&str] =
+        &["local_", "stack_arg_", "shadow_", "__undef", "__clobbered_", "__fd_", "fd_", "FD_", "v_", "f32_", "f64_"];
+    let numbered = |prefix: &str, digits: fn(u8) -> bool| {
+        name.strip_prefix(prefix).is_some_and(|rest| !rest.is_empty() && rest.bytes().all(digits))
+    };
+    let decimal = |b: u8| b.is_ascii_digit();
+    let hex = |b: u8| b.is_ascii_hexdigit();
+    WORDS.contains(&name)
+        || PREFIXES.iter().any(|prefix| name.starts_with(prefix))
+        || numbered("v", decimal)
+        || numbered("a", decimal)
+        || numbered("sub_", hex)
+        || numbered("g_", hex)
+        || FAMILIES.iter().any(|stem| numbered(stem, decimal) || name.strip_prefix(stem) == Some("_w"))
+        || fd_x86::ISA.regs.iter().any(|reg| reg.name == name)
+}
+
+/// The mnemonics of the unknown effects of one function, formatted by iced (prefixes included:
+/// `rep stosb`). Owned by a worker and refilled per function.
+#[derive(Debug, Default)]
+pub(crate) struct Mnemonics {
+    text: String,
+    /// Sorted by address: (address, start, end) in `text`.
+    sites: Vec<(Va, u32, u32)>,
+}
+
+impl Mnemonics {
+    pub(crate) fn fill(&mut self, func: &Function, image: &Image) {
+        self.text.clear();
+        self.sites.clear();
+        let mut formatter: Option<IntelFormatter> = None;
+        let mut instruction = iced_x86::Instruction::default();
+        for block in func.blocks() {
+            for inst in func.block_insts(block) {
+                if func.op(inst) != Op::Unknown {
+                    continue;
+                }
+                let va = func.inst_va(inst);
+                let bytes = match image.bytes_at(va.0, 15) {
+                    Bytes::Mapped(bytes) => bytes,
+                    _ => match image.bytes_from(va.0) {
+                        Some(bytes) => &bytes[..bytes.len().min(15)],
+                        None => continue,
+                    },
+                };
+                let mut decoder = Decoder::with_ip(64, bytes, va.0, DecoderOptions::NONE);
+                if !decoder.can_decode() {
+                    continue;
+                }
+                decoder.decode_out(&mut instruction);
+                if instruction.is_invalid() {
+                    continue;
+                }
+                let start = self.text.len() as u32;
+                formatter.get_or_insert_with(IntelFormatter::new).format_mnemonic(&instruction, &mut self.text);
+                self.sites.push((va, start, self.text.len() as u32));
+            }
+        }
+        self.sites.sort_unstable_by_key(|&(va, ..)| va);
+    }
+
+    fn get(&self, va: Va) -> Option<&str> {
+        let index = self.sites.binary_search_by_key(&va, |&(site, ..)| site).ok()?;
+        let &(_, start, end) = self.sites.get(index)?;
+        self.text.get(start as usize..end as usize)
+    }
+}
+
+/// `fd_emit::Names` for one function.
+pub(crate) struct EmitNames<'a> {
+    pub names: Names<'a>,
+    pub image: &'a Image,
+    pub program: &'a Program,
+    pub spellings: &'a Spellings,
+    pub mnemonics: &'a Mnemonics,
+}
+
+impl fd_emit::Names for EmitNames<'_> {
+    fn function_name(&self, va: Va) -> Option<&str> {
+        match self.names.function_at(va)? {
+            FuncName::Symbol(name) => self.spellings.spell(name),
+            FuncName::Import(import) => self.spellings.spell(import.name),
+            FuncName::Sub(_) => None,
+        }
+    }
+
+    fn import_name(&self, va: Va) -> Option<&str> {
+        let name = match self.names.import_slot(va) {
+            Some(import) => import.name,
+            None => self.image.import_by_stub(va.0)?.name,
+        };
+        self.spellings.spell(name)
+    }
+
+    fn import_at(&self, site: Va) -> Option<&str> {
+        self.spellings.spell(self.names.import_at(site)?.name)
+    }
+
+    fn data_name(&self, va: Va) -> Option<&str> {
+        self.spellings.spell(self.names.data(va)?)
+    }
+
+    fn string_literal(&self, va: Va) -> Option<&[u8]> {
+        // Not in code: bytes of a function that happen to look like text are not a string.
+        let mapping = self.image.mapping_at(va.0)?;
+        if mapping.perm.executable() || self.program.function_at(va).is_some() {
+            return None;
+        }
+        self.names.string_literal(va)
+    }
+
+    fn address_kind(&self, va: Va) -> fd_emit::AddressKind {
+        match self.program.function_at(va) {
+            Some(_) => fd_emit::AddressKind::Code,
+            None => fd_emit::AddressKind::Unknown,
+        }
+    }
+
+    fn mnemonic(&self, va: Va) -> Option<&str> {
+        self.mnemonics.get(va)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identifiers_and_reserved_names() {
+        for name in ["main", "_ZN4core3fmt5write17h", "__libc_start_main", "sqlite3_open", "value", "subtract"] {
+            assert!(usable(name), "{name}");
+        }
+        for name in [
+            "foo.cold", "memcpy@plt", "3d", "", "v1", "a12", "rdi", "xmm0", "local_18", "stack_arg_8", "ret_addr",
+            "sub_401000", "g_14000a0c0", "int", "uint64_t", "shl32", "clz_w", "parity8", "sext", "__undef64",
+            "__clobbered_rax", "__trap", "v_add32x4", "f64_to_i32_trunc",
+        ] {
+            assert!(!usable(name), "{name}");
+        }
+        // Not the emitter's forms: no digits, or not hex.
+        for name in ["v", "a1b", "sub_main", "g_xyz", "shl", "shlx"] {
+            assert!(usable(name), "{name}");
+        }
+    }
+}

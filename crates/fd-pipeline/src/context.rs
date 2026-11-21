@@ -1,0 +1,79 @@
+//! What the per-function analysis is told about the image, gathered once per session: the
+//! stack-protector canary sources and the check functions (`docs/STACK.md` section 7).
+
+use fd_analysis::Context;
+use fd_analysis::stack::{CanaryFacts, CanarySource, EscapeRule, StackContext};
+use fd_core::Va;
+use fd_discover::Program;
+use fd_image::{Abi, Image};
+
+/// Functions a failed stack-protector check calls (gcc, clang, mingw: `__stack_chk_fail`; MSVC:
+/// `__security_check_cookie`, which ends in `__report_gsfailure`).
+const CHECK_FUNCTIONS: [&str; 4] =
+    ["__stack_chk_fail", "__stack_chk_fail_local", "__security_check_cookie", "__report_gsfailure"];
+
+/// The image facts of [`fd_analysis::Context`], owned.
+#[derive(Debug, Default)]
+pub(crate) struct AnalysisFacts {
+    sources: Vec<CanarySource>,
+    /// Entries of check functions and of import stubs of them, sorted.
+    checks: Vec<Va>,
+}
+
+impl AnalysisFacts {
+    pub(crate) fn new(image: &Image, program: &Program) -> AnalysisFacts {
+        let mut sources = Vec::new();
+        // System V: the canary is `fs:0x28` (the thread control block's `stack_guard`).
+        if image.abi() == Abi::SysV {
+            sources.push(CanarySource::Tls { base: fd_x86::regs::FS_BASE, offset: 0x28 });
+        }
+        if let Some(cookie) = image.security_cookie() {
+            sources.push(CanarySource::Global(cookie));
+        }
+        for symbol in image.symbols() {
+            let source = match symbol.name {
+                "__security_cookie" | "__stack_chk_guard" => CanarySource::Global(symbol.va),
+                ".refptr.__stack_chk_guard" => CanarySource::Indirect(symbol.va),
+                _ => continue,
+            };
+            if !sources.contains(&source) {
+                sources.push(source);
+            }
+        }
+        let mut checks: Vec<Va> = image
+            .import_stubs()
+            .filter(|(_, import)| CHECK_FUNCTIONS.contains(&import.name))
+            .map(|(stub, _)| Va(stub))
+            .collect();
+        for function in program.functions() {
+            let thunk = function.thunk_import().and_then(|index| image.import_by_index(index));
+            if function.name().is_some_and(|name| CHECK_FUNCTIONS.contains(&name))
+                || thunk.is_some_and(|import| CHECK_FUNCTIONS.contains(&import.name))
+            {
+                checks.push(function.entry());
+            }
+        }
+        checks.sort_unstable();
+        checks.dedup();
+        AnalysisFacts { sources, checks }
+    }
+
+    pub(crate) fn sources(&self) -> &[CanarySource] {
+        &self.sources
+    }
+
+    /// Whether a static call target is a stack-protector check function.
+    pub(crate) fn is_check(&self, va: Va) -> bool {
+        self.checks.binary_search(&va).is_ok()
+    }
+
+    /// The analysis context, borrowing `is_check` (a closure over [`Self::is_check`]).
+    pub(crate) fn context<'a>(&'a self, is_check: &'a dyn Fn(Va) -> bool) -> Context<'a> {
+        Context {
+            stack: StackContext {
+                canary: CanaryFacts { sources: &self.sources, is_check: Some(is_check) },
+                escape_rule: EscapeRule::WholeFrame,
+            },
+        }
+    }
+}

@@ -16,17 +16,26 @@ pub enum Stage {
     Lift,
     /// SSA construction and simplification (`fd_opt::optimize`).
     Optimize,
+    /// `fd_analysis::analyze`: the stack frame and re-simplification.
+    Analyze,
     /// `Cfg`, `DomTree` and `structure`.
     Structure,
-    /// Writing the text.
+    /// Writing the text: the header and `fd_emit::emit`.
     Emit,
     /// The checkers of `--verify` (all of them together).
     Verify,
 }
 
 impl Stage {
-    pub const ALL: [Stage; 6] =
-        [Stage::Graph, Stage::Lift, Stage::Optimize, Stage::Structure, Stage::Emit, Stage::Verify];
+    pub const ALL: [Stage; 7] = [
+        Stage::Graph,
+        Stage::Lift,
+        Stage::Optimize,
+        Stage::Analyze,
+        Stage::Structure,
+        Stage::Emit,
+        Stage::Verify,
+    ];
     pub const COUNT: usize = Stage::ALL.len();
 
     pub fn name(self) -> &'static str {
@@ -34,6 +43,7 @@ impl Stage {
             Stage::Graph => "graph",
             Stage::Lift => "lift",
             Stage::Optimize => "optimize",
+            Stage::Analyze => "analyze",
             Stage::Structure => "structure",
             Stage::Emit => "emit",
             Stage::Verify => "verify",
@@ -83,6 +93,8 @@ pub struct FuncStats {
     pub ssa_insts: u32,
     pub opt_insts: u32,
     pub opt_blocks: u32,
+    /// Live IR instructions after the analysis.
+    pub analyzed_insts: u32,
     pub structure: Metrics,
     /// Direct callees outside the function's call-graph component whose summary was
     /// available, and those whose summary was missing (a scheduling bug: always 0 in a run).
@@ -116,6 +128,7 @@ pub struct RunStats {
     pub lifted_insts: u64,
     pub ssa_insts: u64,
     pub opt_insts: u64,
+    pub analyzed_insts: u64,
     pub unresolved_jumps: u64,
     pub unknown_ends: u64,
     pub unproven_tables: u64,
@@ -165,6 +178,7 @@ impl RunStats {
         self.lifted_insts += u64::from(stats.lift.ir_insts);
         self.ssa_insts += u64::from(stats.ssa_insts);
         self.opt_insts += u64::from(stats.opt_insts);
+        self.analyzed_insts += u64::from(stats.analyzed_insts);
         self.unresolved_jumps += u64::from(stats.unresolved_jumps);
         self.unknown_ends += u64::from(stats.unknown_ends);
         self.unproven_tables += u64::from(stats.unproven_tables);
@@ -238,13 +252,15 @@ impl RunStats {
         let per = |n: u64| n as f64 / self.machine_insts.max(1) as f64;
         let _ = writeln!(
             s,
-            "IR instructions: {} lifted ({:.2}/insn), {} SSA ({:.2}), {} optimized ({:.2})",
+            "IR instructions: {} lifted ({:.2}/insn), {} SSA ({:.2}), {} optimized ({:.2}), {} analyzed ({:.2})",
             self.lifted_insts,
             per(self.lifted_insts),
             self.ssa_insts,
             per(self.ssa_insts),
             self.opt_insts,
-            per(self.opt_insts)
+            per(self.opt_insts),
+            self.analyzed_insts,
+            per(self.analyzed_insts)
         );
         let _ = writeln!(s, "\nphase                 wall ms");
         let _ = writeln!(s, "load               {:>10.1}", ms(self.load));
@@ -352,6 +368,7 @@ impl RunStats {
         j.u64_field("lifted_insts", self.lifted_insts);
         j.u64_field("ssa_insts", self.ssa_insts);
         j.u64_field("opt_insts", self.opt_insts);
+        j.u64_field("analyzed_insts", self.analyzed_insts);
         j.u64_field("threads", self.threads as u64);
         j.object_field("wall_seconds");
         j.f64_field("load", secs(self.load), 6);
