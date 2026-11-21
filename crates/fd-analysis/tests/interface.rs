@@ -632,6 +632,12 @@ fn variadic_definition_sysv() {
           v7:64 = entryreg rax
           v8:128 = entryreg xmm0
           v9:128 = entryreg xmm1
+          v100:128 = entryreg xmm2
+          v103:128 = entryreg xmm3
+          v106:128 = entryreg xmm4
+          v109:128 = entryreg xmm5
+          v112:128 = entryreg xmm6
+          v115:128 = entryreg xmm7
           v10:64 = const 0xffffffffffffff28
           v11:64 = add v1, v10
           store v11, v2
@@ -658,6 +664,24 @@ fn variadic_definition_sysv() {
           v25:64 = const 0xffffffffffffff60
           v26:64 = add v1, v25
           store v26, v9
+          v101:64 = const 0xffffffffffffff70
+          v102:64 = add v1, v101
+          store v102, v100
+          v104:64 = const 0xffffffffffffff80
+          v105:64 = add v1, v104
+          store v105, v103
+          v107:64 = const 0xffffffffffffff90
+          v108:64 = add v1, v107
+          store v108, v106
+          v110:64 = const 0xffffffffffffffa0
+          v111:64 = add v1, v110
+          store v111, v109
+          v113:64 = const 0xffffffffffffffb0
+          v114:64 = add v1, v113
+          store v114, v112
+          v116:64 = const 0xffffffffffffffc0
+          v117:64 = add v1, v116
+          store v117, v115
           jump b2
         b2:
           v27:64 = const 0xffffffffffffff20

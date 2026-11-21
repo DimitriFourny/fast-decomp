@@ -1119,6 +1119,7 @@ fn variadic_start(func: &Function, abi: &AbiDesc) -> Option<(usize, i64)> {
         func.const_u64(func.args(addr)[1]).map(|c| c as i64)
     };
     let mut stored: [Option<i64>; 8] = [None; 8];
+    let mut vec_stored: [Option<i64>; 8] = [None; 8];
     for block in func.blocks() {
         for inst in func.block_insts(block) {
             if func.op(inst) != Op::Store {
@@ -1126,11 +1127,14 @@ fn variadic_start(func: &Function, abi: &AbiDesc) -> Option<(usize, i64)> {
             }
             let (addr, value) = (func.args(inst)[0], func.args(inst)[1]);
             let data = func.inst(value);
-            if data.op == Op::EntryReg
-                && let Some(k) = abi.int_args.iter().position(|&r| r == data.reg())
-                && let Some(off) = frame_offset(addr)
-            {
+            if data.op != Op::EntryReg {
+                continue;
+            }
+            let Some(off) = frame_offset(addr) else { continue };
+            if let Some(k) = abi.int_args.iter().position(|&r| r == data.reg()) {
                 stored[k] = Some(off);
+            } else if let Some(k) = abi.vec_args.iter().position(|&r| r == data.reg()).filter(|&k| k < 8) {
+                vec_stored[k] = Some(off);
             }
         }
     }
@@ -1143,6 +1147,30 @@ fn variadic_start(func: &Function, abi: &AbiDesc) -> Option<(usize, i64)> {
     let base = last - 8 * (ints - 1) as i64;
     if abi.args_share_positions && base != i64::from(abi.return_address_bytes) {
         return None;
+    }
+    // System V: either the vector registers follow in the same area, 16 bytes each (gcc and
+    // clang save all eight when a float may be read), or the address of the incoming stack area
+    // (the `va_list`'s overflow area) is used as a value. Without either, consecutive stores of
+    // the integer registers are more likely a structure built from the arguments.
+    let rab = i64::from(abi.return_address_bytes);
+    let value_use = |wanted: &dyn Fn(i64) -> bool| {
+        func.blocks().any(|block| {
+            func.block_insts(block).any(|inst| {
+                let op = func.op(inst);
+                func.args(inst).iter().enumerate().any(|(i, &arg)| {
+                    let as_address = op == Op::Load || (op == Op::Store && i == 0);
+                    !as_address && frame_offset(arg).is_some_and(wanted)
+                })
+            })
+        })
+    };
+    if !abi.args_share_positions {
+        let vec_base = base + 8 * ints as i64;
+        let all = abi.vec_args.len().min(8);
+        let vectors = (0..all).all(|k| vec_stored[k] == Some(vec_base + 16 * k as i64));
+        if !vectors && !value_use(&|off| off >= rab && off % 8 == 0) {
+            return None;
+        }
     }
     // The area's address is used as a value (not only as the address of a load or store).
     let first_saved = base + 8 * start as i64;
