@@ -313,8 +313,8 @@ impl Sink for FileSink {
     }
 }
 
-/// Whether `path` is an existing non-empty directory (the CLI refuses to export into one that
-/// holds something else than an earlier export).
+/// Whether the directory `path` holds an earlier export (it has an `index.tsv`). The CLI
+/// replaces an earlier export and refuses to write into any other non-empty directory.
 pub fn looks_like_export(path: &Path) -> bool {
     path.join("index.tsv").is_file()
 }

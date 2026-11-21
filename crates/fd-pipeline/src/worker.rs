@@ -257,20 +257,24 @@ impl Worker {
         crate::tests::maybe_panic(entry);
         let mut state = State::Ok;
         if let Some(options) = verify {
-            if !self.check_ir("lift", entry, false) {
+            let ok = self.check_ir("lift", entry, false);
+            self.lap(&mut clock, Stage::Verify);
+            if !ok {
                 return self.verify_failed(session, id);
             }
             self.func.compact_into(&mut self.lifted);
             // SSA construction alone, on a copy, so that the checked pipeline is the real one.
             self.func.compact_into(&mut self.spare);
             build_ssa(&mut self.spare, &mut self.opt.ssa);
+            let ok = self.check_ir("ssa", entry, true);
             self.lap(&mut clock, Stage::Verify);
-            if !self.check_ir("ssa", entry, true) {
+            if !ok {
                 return self.verify_failed(session, id);
             }
             self.optimize_function();
             self.lap(&mut clock, Stage::Optimize);
             if !self.check_ir("optimize", entry, false) {
+                self.lap(&mut clock, Stage::Verify);
                 return self.verify_failed(session, id);
             }
             if !self.check_equiv(session, entry, &options) {
@@ -293,7 +297,7 @@ impl Worker {
         self.lap(&mut clock, Stage::Structure);
         if verify.is_some() {
             if let Err(error) = verify_regions(&self.func, &self.cfg, &self.regions) {
-                self.diagnostics.push(verify_error(entry, format!("verify(structure): {error}")));
+                self.diagnostics.push(internal(entry, format!("verify(structure): {error}")));
                 state = State::VerifyFailed;
             }
             self.lap(&mut clock, Stage::Verify);
@@ -364,24 +368,17 @@ impl Worker {
     /// Runs the IR verifier on the working function (or the SSA copy); records the first
     /// violation as a diagnostic.
     fn check_ir(&mut self, stage: &str, entry: Va, spare: bool) -> bool {
-        let clock = Instant::now();
         self.violations.clear();
         let func = if spare { &self.spare } else { &self.func };
         self.verifier.verify(func, &mut self.violations);
-        let ok = match self.violations.first() {
-            None => true,
-            Some(first) => {
-                let more = self.violations.len() - 1;
-                let mut message = format!("verify({stage}): {first}");
-                if more > 0 {
-                    let _ = write!(message, " (and {more} more)");
-                }
-                self.diagnostics.push(verify_error(entry, message));
-                false
-            }
-        };
-        self.stats.add_time(Stage::Verify, clock.elapsed());
-        ok
+        let Some(first) = self.violations.first() else { return true };
+        let more = self.violations.len() - 1;
+        let mut message = format!("verify({stage}): {first}");
+        if more > 0 {
+            let _ = write!(message, " (and {more} more)");
+        }
+        self.diagnostics.push(internal(entry, message));
+        false
     }
 
     fn check_equiv(&mut self, session: &Session, entry: Va, options: &VerifyOptions) -> bool {
@@ -397,7 +394,7 @@ impl Worker {
         match self.equiv.check(&self.lifted, &self.func, &equiv) {
             Ok(_) => true,
             Err(mismatch) => {
-                self.diagnostics.push(verify_error(entry, format!("verify(equiv): {mismatch}")));
+                self.diagnostics.push(internal(entry, format!("verify(equiv): {mismatch}")));
                 false
             }
         }
@@ -441,10 +438,6 @@ fn internal(va: Va, message: String) -> Diagnostic {
         va: Some(va),
         message: Cow::Owned(message),
     }
-}
-
-fn verify_error(va: Va, message: String) -> Diagnostic {
-    internal(va, message)
 }
 
 fn panic_message(payload: &(dyn Any + Send)) -> &str {
