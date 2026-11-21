@@ -412,6 +412,70 @@ fn jump_table_becomes_a_switch() {
     }
 }
 
+/// A table whose bound discovery did not prove: a selector beyond the entries goes somewhere
+/// unknown, not nowhere.
+#[test]
+fn jump_table_without_a_proven_bound_keeps_an_unknown_default() {
+    let bytes = switch_code();
+    let mut b = FuncGraphBuilder::new();
+    let mut graph = FuncGraph::new();
+    b.begin(Va(BASE));
+    let head = b.block(Va(BASE), Va(BASE + 5), BlockEnd::CondJump);
+    let targets = [Va(BASE + 23), Va(BASE + 29), Va(BASE + 23)];
+    let table =
+        b.jump_table(Va(0x40_2000), EntryEncoding::relative(4, Va(0x40_2000)), Va(BASE + 14), &targets);
+    b.bound_not_proven(table);
+    let dispatch = b.block(Va(BASE + 5), Va(BASE + 23), BlockEnd::Switch { table });
+    b.block(Va(BASE + 23), Va(BASE + 29), BlockEnd::Return);
+    b.block(Va(BASE + 29), Va(BASE + 32), BlockEnd::Return);
+    b.edge(head, EdgeKind::CondTaken, Va(BASE + 29));
+    b.edge(head, EdgeKind::CondNotTaken, Va(BASE + 5));
+    for (i, target) in targets.into_iter().enumerate() {
+        b.edge(dispatch, EdgeKind::SwitchCase(i as u32), target);
+    }
+    b.finish(&mut graph).unwrap();
+    let lifted = lift_graph(&graph, &bytes);
+    let text = body(&lifted.func);
+    assert!(text.contains("switch v7, 0 => b2, 1 => b3, 2 => b2, default => b4"), "{text}");
+    let default = text.split("b4:\n").nth(1).expect("the default block");
+    assert!(default.contains("ijump") && !default.contains("unreachable"), "{text}");
+    assert!(lifted.scratch.diagnostics.is_empty());
+}
+
+/// Code that runs on into another function: the block's instructions, then a tail call of the
+/// function at the next address. With a conditional jump in front, the not-taken edge is that
+/// tail call.
+#[test]
+fn running_on_into_another_function() {
+    let bytes = asm(&[
+        (&[0x85, 0xFF], "test edi, edi"),
+        (&[0x74, 0x02], "je short 0x0000000000401006"),
+        (&[0xFF, 0xC0], "inc eax"),
+        (&[0xFF, 0xC8], "dec eax"),
+    ]);
+    let mut b = FuncGraphBuilder::new();
+    let mut graph = FuncGraph::new();
+    b.begin(Va(BASE));
+    // The function is `test; je +2` and `dec eax`; `inc eax` at BASE+4 and whatever follows
+    // BASE+8 belong to other functions.
+    let head = b.block(Va(BASE), Va(BASE + 4), BlockEnd::CondFallOut { target: Va(BASE + 4) });
+    b.block(Va(BASE + 6), Va(BASE + 8), BlockEnd::FallOut { target: Va(BASE + 8) });
+    b.edge(head, EdgeKind::CondTaken, Va(BASE + 6));
+    b.finish(&mut graph).unwrap();
+    let lifted = lift_graph(&graph, &bytes);
+    let text = body(&lifted.func);
+    assert!(lifted.scratch.diagnostics.is_empty(), "{:?}", lifted.scratch.diagnostics);
+    assert!(text.contains("branch v4, b1, b2"), "{text}");
+    // b1: `dec eax`, then on into the function at BASE+8. b2: on into the function at BASE+4.
+    let b1 = text.split("b1:\n").nth(1).unwrap().split("b2:\n").next().unwrap();
+    assert!(b1.contains("setreg rax") && b1.contains("direct=0x401008"), "{text}");
+    let b2 = text.split("b2:\n").nth(1).unwrap();
+    assert!(
+        b2.contains("tailcall") && b2.contains("direct=0x401004") && !b2.contains("setreg rax"),
+        "{text}"
+    );
+}
+
 /// When the table load is not in the block, the selector cannot be named: the jump stays
 /// unresolved and says so.
 #[test]

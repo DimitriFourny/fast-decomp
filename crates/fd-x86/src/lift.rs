@@ -371,6 +371,11 @@ fn lift_block(lifter: &mut Lifter<'_, '_>, graph: &FuncGraph, id: FgBlock, stats
         (BlockEnd::Trap, _) => {
             lifter.b.trap(TrapKind::Other);
         }
+        (BlockEnd::FallOut { target }, _) => {
+            // Control runs on into the function that starts at the next address.
+            let callee = lifter.c(Ty::I64, target.0);
+            lifter.tail_call(callee, Some(target));
+        }
         _ => lifter.unresolved_jump_to(data.end.0),
     }
 }
@@ -505,6 +510,24 @@ fn lift_last(
                 }
             }
         }
+        BlockEnd::CondFallOut { target } if is_cond_jump(&ins) && succs.len() == 1 => {
+            match lifter.jump_condition() {
+                Ok(cond) => {
+                    // Taken: inside the function. Not taken: on into the next function.
+                    let not_taken = lifter.b.new_block();
+                    lifter.b.branch(cond, ir_block(succs[0].target), not_taken);
+                    lifter.start_block(not_taken);
+                    let callee = lifter.c(Ty::I64, target.0);
+                    lifter.tail_call(callee, Some(target));
+                    Outcome::Terminated
+                }
+                Err(Bail) => {
+                    lifter.rollback_to_unknown();
+                    lifter.unresolved_jump_undef();
+                    Outcome::Terminated
+                }
+            }
+        }
         BlockEnd::Switch { .. } if is_near_jmp(&ins) => lift_switch(lifter, graph, id),
         BlockEnd::Return if is_near_ret(&ins) => lift_ret(lifter),
         BlockEnd::TailCall { target } if is_near_jmp(&ins) => match lifter.branch_target() {
@@ -550,7 +573,7 @@ fn lift_last(
             }
         }
         BlockEnd::NoReturnCall if flags::is_real_call(&ins) => lift_call(lifter, call, true),
-        BlockEnd::Fallthrough | BlockEnd::Invalid | BlockEnd::Unknown => {
+        BlockEnd::Fallthrough | BlockEnd::FallOut { .. } | BlockEnd::Invalid | BlockEnd::Unknown => {
             let outcome = lift_inner(lifter, call);
             if outcome == Outcome::Continues && ends_flow(&ins) {
                 // A far transfer or the like: nothing is known about where control goes.
@@ -648,12 +671,21 @@ fn lift_switch(lifter: &mut Lifter<'_, '_>, graph: &FuncGraph, id: FgBlock) -> O
     let mut cases = core::mem::take(&mut lifter.scratch.cases);
     cases.clear();
     cases.extend(succs.iter().enumerate().map(|(i, edge)| (i as u64, ir_block(edge.target))));
-    // Discovery proved the selector below the number of entries.
+    let bound_proven = match graph.block(id).end_kind {
+        BlockEnd::Switch { table } => graph.table(table).bound_proven,
+        _ => false,
+    };
     let default = lifter.b.new_block();
     lifter.b.switch(selector, &cases, default);
     lifter.scratch.cases = cases;
     lifter.start_block(default);
-    lifter.b.unreachable();
+    if bound_proven {
+        // Discovery proved the selector below the number of entries.
+        lifter.b.unreachable();
+    } else {
+        // The table's extent is a heuristic: a selector beyond it leads somewhere unknown.
+        lifter.unresolved_jump_undef();
+    }
     Outcome::Terminated
 }
 
