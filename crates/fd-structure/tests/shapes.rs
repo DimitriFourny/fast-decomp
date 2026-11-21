@@ -171,11 +171,11 @@ b3 return
 }
 
 /// `if (a && (store, b)) { A } else { B }`: without `&&` one of the two ways into B is a goto.
-/// (The code after it has five stores: too much to copy in place of the goto.)
+/// (The code after it has seven stores: too much to copy in place of the goto.)
 #[test]
 fn impure_operand_with_else() {
     check(
-        "b0: if b1 b3\nb1: S; if b2 b3\nb2: S; jump b4\nb3: S; jump b4\nb4: S; S; S; S; S; ret",
+        "b0: if b1 b3\nb1: S; if b2 b3\nb2: S; jump b4\nb3: S; jump b4\nb4: S; S; S; S; S; S; S; ret",
         r"
 if (b0) {
   if (b1) {

@@ -41,9 +41,9 @@ const PENDING: NodeId = NodeId::from_u32(u32::MAX - 1);
 
 /// Bounds of a *tail*: a block that ends the function, or a chain of jump blocks leading to
 /// one, small enough to be copied to every place that enters it (see `find_tails`).
-const TAIL_BLOCKS: u32 = 4;
+const TAIL_BLOCKS: u32 = 6;
 /// Instructions with an effect (stores, calls, unknown effects, possible traps) in a tail.
-const TAIL_EFFECTS: u32 = 4;
+const TAIL_EFFECTS: u32 = 6;
 /// Instructions of a tail, parameters and terminators not counted.
 const TAIL_INSTS: u32 = 40;
 /// Blocks of the body that a guard (`if (c) return; body`) keeps from nesting.
@@ -297,6 +297,11 @@ pub struct StructureScratch {
     deferred: Vec<Block>,
     /// Blocks that copies of tails may still add.
     copy_budget: u32,
+    /// Tails are chains of jump blocks only, not tests (a second attempt after a test that may
+    /// be copied had to be laid out too deep to nest its arms).
+    pub(crate) no_branching: bool,
+    /// A test that may be copied was too deep to nest its arms: its copies would differ.
+    pub(crate) copy_failed: bool,
     /// Where a `continue` of the innermost loop being emitted goes: its tail or its header.
     loop_continue: Option<Block>,
     /// Where a `break` of the innermost loop or switch being emitted goes.
@@ -376,6 +381,7 @@ impl Builder<'_> {
 
     /// Builds the tree of the reachable blocks (no transfers yet).
     pub fn run(&mut self) {
+        self.s.copy_failed = false;
         let Some(&entry) = self.cfg.rpo().first() else { return };
         let term = &self.s.term;
         self.s.loops.compute_with(self.func, self.cfg, self.dom, |block| term[block].edges());
@@ -383,6 +389,10 @@ impl Builder<'_> {
         crate::purity::condition_blocks_with(self.func, &mut self.s.cond_blocks, &mut self.s.escaped);
         self.s.cond_blocks_valid = true;
         self.merge_conditions();
+        if self.opts.tail_copies {
+            self.find_tails();
+        }
+        self.analyse_subtrees();
         self.loop_tails();
         self.exit_levels();
         if !self.s.loops.is_empty() {
@@ -464,9 +474,13 @@ impl Builder<'_> {
             info.fwd_in = (entering - back) as u32;
             info.depth = depth;
         }
-        if self.opts.tail_copies {
-            self.find_tails();
-        }
+    }
+
+    /// Per-block facts over the dominator tree (subtree sizes and the edges that leave
+    /// subtrees) and per loop (its exits). After `find_tails`: an edge into a copyable tail
+    /// enters the source's own copy.
+    fn analyse_subtrees(&mut self) {
+        let (func, cfg, dom) = (self.func, self.cfg, self.dom);
         let s = &mut *self.s;
         for &block in cfg.rpo().iter().rev() {
             let mut own = u32::MAX;
@@ -528,39 +542,64 @@ impl Builder<'_> {
     fn find_tails(&mut self) {
         let (func, cfg) = (self.func, self.cfg);
         let s = &mut *self.s;
-        // Successors first: a jump block's tail continues its target's.
+        // Successors first: a jump block's tail continues its target's, a test's both of its
+        // outcomes'.
         for &block in cfg.rpo().iter().rev() {
             let term = s.term[block];
-            let next = match term.op {
-                Some(Op::Return | Op::TailCall | Op::Trap | Op::Unreachable | Op::IndirectJump) => None,
+            let info = s.info[block];
+            let mut next = [Block::NONE; 2];
+            match term.op {
+                Some(Op::Return | Op::TailCall | Op::Trap | Op::Unreachable | Op::IndirectJump) => {}
                 Some(Op::Jump) => match term.jump_edge() {
-                    Some(edge) => Some(func.edge_target(edge)),
+                    Some(edge) => next[0] = func.edge_target(edge),
                     None => continue,
                 },
-                _ => continue,
-            };
-            let (mut blocks, mut effects, mut insts) = (1, 0, 0);
-            if let Some(next) = next {
-                let after = s.info[next];
-                // The jump that ends a copy must lead to the same place in every copy: to the
-                // block copied with it (its only way in) or to a copy of that block's own.
-                if after.tail_blocks == 0
-                    || after.rpo <= s.info[block].rpo
-                    || !(after.fwd_in == 1 || after.copyable)
-                {
-                    continue;
+                Some(Op::Branch) if !s.no_branching && info.operand_of.is_none() => {
+                    let state = s.cs[block];
+                    if state.out[0] == state.out[1] {
+                        continue;
+                    }
+                    next = state.out;
                 }
+                _ => continue,
+            }
+            let (mut blocks, mut effects, mut insts) = (1, 0, 0);
+            let mut fits = true;
+            for (side, &after) in next.iter().enumerate() {
+                let Some(after) = after.expand() else { continue };
+                let after = s.info[after];
+                // Where a copy leads must be the same in every copy: to the blocks copied with it
+                // (entered only from it) or to copies of their own.
+                let entered = if term.op == Some(Op::Branch) { s.cs[block].n[side] } else { 1 };
+                fits &= after.tail_blocks != 0
+                    && after.rpo > info.rpo
+                    && (after.fwd_in == entered || after.copyable);
                 blocks += u32::from(after.tail_blocks);
                 effects += u32::from(after.tail_effects);
                 insts += u32::from(after.tail_insts);
             }
-            for inst in func.block_insts(block) {
-                let op = func.op(inst);
-                if op == Op::Param || op.is_terminator() {
-                    continue;
+            if !fits {
+                continue;
+            }
+            // The block and the operands of its condition.
+            let mut member = block;
+            loop {
+                for inst in func.block_insts(member) {
+                    let op = func.op(inst);
+                    if op == Op::Param || op.is_terminator() {
+                        continue;
+                    }
+                    insts += 1;
+                    effects += u32::from(op != Op::Load && !func.is_removable_when_unused(inst));
                 }
-                insts += 1;
-                effects += u32::from(op != Op::Load && !func.is_removable_when_unused(inst));
+                let operand = if member == block { s.cs[block].op_first } else { s.info[member].op_next };
+                match operand.expand() {
+                    Some(operand) => {
+                        member = operand;
+                        blocks += 1;
+                    }
+                    None => break,
+                }
             }
             if blocks <= TAIL_BLOCKS && effects <= TAIL_EFFECTS && insts <= TAIL_INSTS {
                 let info = &mut s.info[block];
@@ -581,6 +620,12 @@ impl Builder<'_> {
             if let Some(edge) = s.term[block].jump_edge() {
                 let next = &mut s.info[func.edge_target(edge)];
                 next.in_copy |= next.tail_blocks != 0 && next.fwd_in == 1;
+            } else if s.term[block].op == Some(Op::Branch) && s.info[block].tail_blocks != 0 {
+                let state = s.cs[block];
+                for side in 0..2 {
+                    let next = &mut s.info[state.out[side]];
+                    next.in_copy |= next.fwd_in == state.n[side];
+                }
             }
         }
         s.copy_budget = cfg.rpo().len() as u32;
@@ -1587,21 +1632,28 @@ impl Builder<'_> {
         let state = self.s.cs[head];
         let distinct = state.out[0] != state.out[1];
         let mut body = [0, 1].map(|side| distinct && self.owns(head, state.out[side], &[Place::Arm]));
+        // In a test that may be copied every arm must lead the same way in every copy: only a
+        // fallthrough or a body, so a copy of what it jumps to otherwise, whatever the budget.
+        let within = self.s.info[head].in_copy;
+        if within && depth >= self.opts.max_depth {
+            self.s.copy_failed = true;
+        }
         // An arm that would jump to a copyable tail gets a copy as its body.
         for side in 0..2 {
             let target = state.out[side];
-            if body[side] || self.reached_plainly(target, cont) || !self.is_copyable(target) {
+            let plain = if within { target == cont } else { self.reached_plainly(target, cont) };
+            if body[side] || plain || !self.is_copyable(target) {
                 continue;
             }
             if depth >= self.opts.max_depth {
                 self.defer_copy(target);
             } else if !distinct {
-                if self.take_copy(target) {
+                if within || self.take_copy(target) {
                     self.s.work.push((target, false));
                 }
                 break;
             } else {
-                body[side] = self.take_copy(target);
+                body[side] = within || self.take_copy(target);
             }
         }
         // A guard: an arm that goes on to a copyable tail, which is what follows the `if`,
@@ -1664,11 +1716,15 @@ impl Builder<'_> {
             then_body: NodeId::NONE,
             else_body: NodeId::NONE,
         });
-        self.out.block_node[head] = node;
-        let mut operand = state.op_first;
-        while let Some(block) = operand.expand() {
-            self.out.block_node[block] = node;
-            operand = self.s.info[block].op_next;
+        // Another occurrence of a test that is copied with a tail: a copy, condition included.
+        let copy = self.out.block_node[head].is_some();
+        self.out.copy[node] = copy;
+        let mut member = head;
+        while let Some(block) = member.expand() {
+            if !copy {
+                self.out.block_node[block] = node;
+            }
+            member = if block == head { state.op_first } else { self.s.info[block].op_next };
         }
         list.push(self.out, node);
         let mut bodies = [NodeId::NONE; 2];

@@ -116,6 +116,15 @@ impl Counter<'_> {
         }
     }
 
+    /// The instructions of the blocks a condition evaluates.
+    fn cond_insts(&self, cond: CondId) -> u32 {
+        match self.r.cond(cond) {
+            Cond::Leaf { block, .. } => self.func.block_insts(block).count() as u32,
+            Cond::Not(inner) => self.cond_insts(inner),
+            Cond::And(a, b) | Cond::Or(a, b) => self.cond_insts(a) + self.cond_insts(b),
+        }
+    }
+
     fn body(&mut self, first: NodeId, scope: Scope) {
         let inner = Scope { depth: scope.depth + 1, ..scope };
         for node in self.r.body(first) {
@@ -136,7 +145,12 @@ impl Counter<'_> {
                 Node::If { cond, then_body, else_body, .. } => {
                     self.m.ifs += 1;
                     let operators = self.operators(cond);
-                    self.m.blocks += operators + 1;
+                    if self.r.is_copy(node) {
+                        self.m.copies += operators + 1;
+                        self.m.copied_insts += self.cond_insts(cond);
+                    } else {
+                        self.m.blocks += operators + 1;
+                    }
                     self.m.condition_operators += operators;
                     self.m.short_circuit_conditions += u32::from(operators > 0);
                     // One site per arm without a body.

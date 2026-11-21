@@ -31,7 +31,7 @@ pub enum RegionErrorKind {
     BadNode,
     /// A block that occurs twice other than as a copy, is not live, is in the wrong list
     /// (reachable blocks belong to the body, the others to the unreachable list), or whose
-    /// `node_of` is not its occurrence; or a copy that is not a `Block` node.
+    /// `node_of` is not its occurrence; or a copy that is not a `Block` or `If` node.
     BadBlock,
     /// A live block that occurs nowhere.
     MissingBlock,
@@ -193,7 +193,7 @@ impl Verifier<'_> {
         let copy = self.r.is_copy(node);
         if !self.func.is_block_live(block)
             || self.cfg.is_reachable(block) != reachable
-            || (copy && !matches!(self.r.node(node), Node::Block { .. }))
+            || (copy && !matches!(self.r.node(node), Node::Block { .. } | Node::If { .. }))
             || (!copy
                 && (core::mem::replace(&mut self.block_seen[block.index()], true)
                     || self.r.node_of(block) != Some(node)))
@@ -265,6 +265,10 @@ impl Verifier<'_> {
                     {
                         return Err(error(BadOperand, node, block, edge));
                     }
+                }
+                // A copy of this `if` counts its operand entries afresh.
+                for &(block, _, _) in exits.iter().step_by(2) {
+                    self.operand_in[block.index()] = 0;
                 }
                 self.exits = exits;
                 stack.push((then_body, node, follow));
@@ -824,10 +828,7 @@ mod tests {
                 if rng.below(2) == 0 {
                     damaged.copy[copy] = false;
                 } else {
-                    let Node::Block { block } = regions.nodes[copy] else {
-                        panic!("a copy that is no block")
-                    };
-                    let original = regions.node_of(block).expect("an original");
+                    let original = regions.node_of(regions.entry_block(copy)).expect("an original");
                     damaged.copy[original] = true;
                 }
                 check(4, damaged);

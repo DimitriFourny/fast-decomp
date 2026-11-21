@@ -118,7 +118,14 @@ pub fn structure_with(
     if cfg.rpo().len() > options.max_blocks {
         builder.run_flat();
     } else {
+        builder.s.no_branching = false;
         builder.run();
+        if builder.s.copy_failed {
+            // A test copied with a tail sits too deep to nest its arms; copy chains only.
+            builder.out.reset(func);
+            builder.s.no_branching = true;
+            builder.run();
+        }
     }
     builder.emit_unreachable();
     resolve::Resolver { func, out, s: scratch, breakable: NodeId::NONE, loop_: NodeId::NONE }.run();

@@ -144,11 +144,11 @@ b8 return (copy)
     );
 }
 
-/// Too large to copy: five stores.
+/// Too large to copy: seven stores.
 #[test]
 fn large_exits_keep_their_goto() {
     let spec = "b0: S; if b1 b3\nb1: S; if b6 b2\nb2: S; jump b5\nb3: S; if b6 b4\nb4: S; jump b5\n\
-                b5: S; if b6 b7\nb6: S; S; S; S; S; ret\nb7: S; ret";
+                b5: S; if b6 b7\nb6: S; S; S; S; S; S; S; ret\nb7: S; ret";
     let structured = structure_spec(spec);
     assert_eq!((structured.metrics.c_gotos(), structured.metrics.copies), (2, 0), "{}", structured.text);
 }
@@ -227,5 +227,43 @@ b3 return
 ",
         0,
         0,
+    );
+}
+
+/// A tail that tests: `if (c) return a; return b;` entered from two places that cannot fall
+/// into it. Each gets a copy of the whole `if`, condition included.
+#[test]
+fn branching_tails_are_copied() {
+    check(
+        "b0: S; if b1 b3\nb1: S; if b5 b2\nb2: S; jump b8\nb3: S; if b5 b4\nb4: S; jump b8\n\
+         b5: S; if b6 b7\nb6: S; ret\nb7: S; ret\nb8: S; if b5 b9\nb9: S; ret",
+        r"
+if (b0) {
+  if (b1) {
+    if (b5) {
+      b6 return
+    }
+    b7 return
+  }
+  b2
+} else {
+  if (b3) {
+    if (b5) (copy) {
+      b6 return (copy)
+    }
+    b7 return (copy)
+  }
+  b4
+}
+if (b8) {} else {
+  b9 return
+}
+if (b5) (copy) {
+  b6 return (copy)
+}
+b7 return (copy)
+",
+        0,
+        6,
     );
 }

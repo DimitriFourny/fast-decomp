@@ -7,6 +7,7 @@
 //! b4 return                   a block without successor (return, tailcall, trap,
 //!                             unreachable, ijump)
 //! b4 return (copy)            a copy of a block that also occurs elsewhere
+//! if (b5) (copy) {             a copy of an `if` (its condition's blocks occur elsewhere)
 //! b7:                         b7 needs a label (`Regions::has_label`)
 //! if (b1 && !b2) {            the condition names blocks: `b1` is true when b1's branch is
 //!   b3                        taken
@@ -174,7 +175,7 @@ impl Dumper<'_> {
                     });
                     self.out.push_str("if (");
                     self.cond(cond, true);
-                    self.out.push_str(") ");
+                    self.out.push_str(if self.r.is_copy(node) { ") (copy) " } else { ") " });
                     self.arm(arm_edge[0], then_body, depth);
                     let at = self.out.len();
                     self.out.push_str(" else ");

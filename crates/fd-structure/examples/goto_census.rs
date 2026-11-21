@@ -879,6 +879,15 @@ fn report(session: &Session, args: &Args, results: &[FuncResult]) {
         println!("{line}");
     }
 
+    let mut line = String::from("targets that end the function, by blocks and effects:");
+    for (blocks, effects) in [(3, 4), (5, 6), (8, 8)] {
+        let n = sites
+            .iter()
+            .filter(|s| s.target_region.is_some_and(|(b, e)| b <= blocks && e <= effects))
+            .count();
+        let _ = write!(line, " <= {blocks}/{effects}: {n}");
+    }
+    println!("{line}");
     for class in [Class::Join, Class::Switch] {
         let of: Vec<&&Site> = sites.iter().filter(|s| s.class == class).collect();
         let mut line = format!("{class:?} targets: effects");
