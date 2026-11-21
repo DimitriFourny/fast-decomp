@@ -1,0 +1,687 @@
+//! The lifter driver: decodes the blocks of a `FuncGraph`, computes flag liveness, lifts every
+//! instruction through the semantics modules and turns each block end into an IR terminator.
+
+use fd_core::{BlockEnd, CallSite, DiagCode, Diagnostic, FgBlock, FgTable, FuncGraph, Va};
+use fd_ir::{AbiDesc, Block, Builder, Function, Inst, MemEffect, RegId, SiteData, TrapKind, Ty, UndefReason};
+use iced_x86::{
+    Code, Decoder, DecoderOptions, FlowControl, Instruction, InstructionInfoFactory, Mnemonic, OpKind,
+};
+
+use crate::cx::{Bail, FlagSrc, Lifter};
+use crate::flags::{self, BlockFlags};
+use crate::regs::{self, ALL_GPRS, ISA, RSP};
+
+/// Where the lifter reads code bytes from.
+pub trait CodeSource<'c> {
+    /// The `len` bytes at `va`, or `None` when they are not all available.
+    fn code(&self, va: Va, len: usize) -> Option<&'c [u8]>;
+}
+
+impl<'c, F: Fn(Va, usize) -> Option<&'c [u8]>> CodeSource<'c> for F {
+    fn code(&self, va: Va, len: usize) -> Option<&'c [u8]> {
+        self(va, len)
+    }
+}
+
+/// A contiguous piece of code at a known address.
+#[derive(Clone, Copy, Debug)]
+pub struct CodeSlice<'a> {
+    pub base: Va,
+    pub bytes: &'a [u8],
+}
+
+impl<'c> CodeSource<'c> for CodeSlice<'c> {
+    fn code(&self, va: Va, len: usize) -> Option<&'c [u8]> {
+        let start = usize::try_from(va.checked_offset_from(self.base)?).ok()?;
+        self.bytes.get(start..start.checked_add(len)?)
+    }
+}
+
+/// Lifting options.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LiftOptions {
+    /// Compute every flag every instruction defines, whether or not it is read later, and never
+    /// fuse a condition with the instruction that set its flags. Used by the tests that compare
+    /// each flag formula with the CPU, and to measure what flag liveness saves.
+    pub all_flags: bool,
+}
+
+/// What one call of [`lift`] did.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct LiftStats {
+    /// Machine instructions decoded and lifted.
+    pub machine_insts: u32,
+    /// Of those: lifted to exact IR.
+    pub exact: u32,
+    /// Lifted with a named intrinsic.
+    pub intrinsic: u32,
+    /// Became an `Unknown` effect.
+    pub unknown: u32,
+    /// IR instructions emitted.
+    pub ir_insts: u32,
+    /// IR blocks (graph blocks plus synthetic ones).
+    pub ir_blocks: u32,
+}
+
+impl LiftStats {
+    pub fn add(&mut self, other: &LiftStats) {
+        self.machine_insts += other.machine_insts;
+        self.exact += other.exact;
+        self.intrinsic += other.intrinsic;
+        self.unknown += other.unknown;
+        self.ir_insts += other.ir_insts;
+        self.ir_blocks += other.ir_blocks;
+    }
+}
+
+/// Reusable buffers of the lifter, and what it reports besides the IR.
+pub struct LiftScratch {
+    /// Diagnostics of the last [`lift`] call.
+    pub diagnostics: Vec<Diagnostic>,
+    /// Instructions that became `Unknown`, counted per mnemonic over every call since the last
+    /// [`clear_unlifted`](Self::clear_unlifted); sorted by mnemonic.
+    unlifted: Vec<(Mnemonic, u32)>,
+    insts: Vec<Instruction>,
+    live: Vec<u8>,
+    blocks: Vec<BlockFlags>,
+    /// Per graph block: the address where decoding stopped early, if it did.
+    stops: Vec<Option<(Va, DiagCode)>>,
+    pub(crate) info: InstructionInfoFactory,
+    pub(crate) call_reads: Vec<RegId>,
+    pub(crate) return_reads: Vec<RegId>,
+    pub(crate) tail_reads: Vec<RegId>,
+    pub(crate) regs: Vec<RegId>,
+    cases: Vec<(u64, Block)>,
+}
+
+impl Default for LiftScratch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LiftScratch {
+    pub fn new() -> Self {
+        LiftScratch {
+            diagnostics: Vec::new(),
+            unlifted: Vec::new(),
+            insts: Vec::new(),
+            live: Vec::new(),
+            blocks: Vec::new(),
+            stops: Vec::new(),
+            info: InstructionInfoFactory::new(),
+            call_reads: Vec::new(),
+            return_reads: Vec::new(),
+            tail_reads: Vec::new(),
+            regs: Vec::new(),
+            cases: Vec::new(),
+        }
+    }
+
+    /// Instructions that became `Unknown` since the last `clear_unlifted`, by mnemonic.
+    pub fn unlifted(&self) -> &[(Mnemonic, u32)] {
+        &self.unlifted
+    }
+
+    pub fn clear_unlifted(&mut self) {
+        self.unlifted.clear();
+    }
+
+    pub(crate) fn count_unlifted(&mut self, mnemonic: Mnemonic) {
+        match self.unlifted.binary_search_by_key(&(mnemonic as u32), |&(m, _)| m as u32) {
+            Ok(at) => self.unlifted[at].1 += 1,
+            Err(at) => self.unlifted.insert(at, (mnemonic, 1)),
+        }
+    }
+}
+
+/// The registers an unresolved indirect jump's continuation may read: every general-purpose
+/// register, the stack pointer last.
+const INDIRECT_JUMP_READS: [RegId; 16] = {
+    let mut regs = [RSP; 16];
+    let (mut i, mut n) = (0, 0);
+    while i < 16 {
+        if ALL_GPRS[i].0 != RSP.0 {
+            regs[n] = ALL_GPRS[i];
+            n += 1;
+        }
+        i += 1;
+    }
+    regs
+};
+
+/// Lifts `graph` to register-form IR in `out` (which is reset first).
+///
+/// `code` supplies the bytes of the graph's blocks; `abi` gives the snapshot lists and clobbers of
+/// calls and exits. The graph is trusted for control flow. Where the bytes disagree with it, or
+/// are missing, the block ends in an explicit unresolved jump and a diagnostic is recorded in
+/// `scratch.diagnostics`; nothing panics.
+pub fn lift<'c>(
+    graph: &FuncGraph,
+    code: &impl CodeSource<'c>,
+    abi: &AbiDesc,
+    out: &mut Function,
+    scratch: &mut LiftScratch,
+) -> LiftStats {
+    lift_with(graph, code, abi, &LiftOptions::default(), out, scratch)
+}
+
+/// [`lift`] with explicit options.
+pub fn lift_with<'c>(
+    graph: &FuncGraph,
+    code: &impl CodeSource<'c>,
+    abi: &AbiDesc,
+    options: &LiftOptions,
+    out: &mut Function,
+    scratch: &mut LiftScratch,
+) -> LiftStats {
+    out.reset(&ISA);
+    out.va = graph.entry();
+    scratch.diagnostics.clear();
+    decode(graph, code, scratch);
+    if options.all_flags {
+        scratch.live.clear();
+        scratch.live.resize(scratch.insts.len(), flags::ALL);
+    } else {
+        flags::liveness(graph, &scratch.insts, &mut scratch.blocks, &mut scratch.live);
+    }
+    abi.call_reads(&mut scratch.call_reads);
+    abi.return_reads(&mut scratch.return_reads);
+    abi.tail_call_reads(&mut scratch.tail_reads);
+
+    let mut stats = LiftStats::default();
+    let mut lifter = Lifter::new(Builder::new(out), abi, scratch);
+    for _ in graph.blocks().ids() {
+        lifter.b.new_block();
+    }
+    for id in graph.blocks().ids() {
+        lift_block(&mut lifter, graph, id, &mut stats);
+    }
+    drop(lifter);
+    if let Some(entry) = graph.entry_block() {
+        out.set_entry(ir_block(entry));
+    }
+    stats.ir_insts = out.num_live_insts() as u32;
+    stats.ir_blocks = out.num_live_blocks() as u32;
+    stats
+}
+
+/// The IR block of a graph block: they share their index.
+#[inline]
+fn ir_block(block: FgBlock) -> Block {
+    Block::from_u32(block.as_u32())
+}
+
+/// Decodes every block into `scratch.insts`, recording where a block's bytes are missing, do not
+/// decode, or decode past the block's end.
+fn decode<'c>(graph: &FuncGraph, code: &impl CodeSource<'c>, scratch: &mut LiftScratch) {
+    scratch.insts.clear();
+    scratch.blocks.clear();
+    scratch.stops.clear();
+    let mut ins = Instruction::default();
+    for block in graph.blocks().iter() {
+        let first = scratch.insts.len() as u32;
+        let len = usize::try_from(block.end.0.saturating_sub(block.start.0)).unwrap_or(usize::MAX);
+        let mut stop = None;
+        match code.code(block.start, len) {
+            None => stop = Some((block.start, DiagCode::Truncated)),
+            Some(bytes) => {
+                let mut decoder = Decoder::with_ip(64, bytes, block.start.0, DecoderOptions::NONE);
+                while decoder.can_decode() {
+                    let at = Va(decoder.ip());
+                    decoder.decode_out(&mut ins);
+                    if ins.is_invalid() {
+                        stop = Some((at, DiagCode::InvalidInstruction));
+                        break;
+                    }
+                    scratch.insts.push(ins);
+                }
+            }
+        }
+        scratch.stops.push(stop);
+        let count = scratch.insts.len() as u32 - first;
+        scratch.blocks.push(BlockFlags { first, count, ..BlockFlags::default() });
+    }
+}
+
+fn lift_block(lifter: &mut Lifter<'_, '_>, graph: &FuncGraph, id: FgBlock, stats: &mut LiftStats) {
+    let data = *graph.block(id);
+    let info = lifter.scratch.blocks[id.index()];
+    let stop = lifter.scratch.stops[id.index()];
+    lifter.start_block(ir_block(id));
+    lifter.selector = None;
+    let load_va = match data.end_kind {
+        BlockEnd::Switch { table } => Some(graph.table(table).load_va),
+        _ => None,
+    };
+    let mut calls = graph.calls(id).iter();
+    let mut terminated = false;
+    for offset in 0..info.count {
+        let index = (info.first + offset) as usize;
+        let ins = lifter.scratch.insts[index];
+        let live = lifter.scratch.live[index];
+        lifter.begin(ins, live);
+        stats.machine_insts += 1;
+        if load_va == Some(Va(ins.ip())) {
+            lifter.capture_selector();
+        }
+        let call = if flags::is_real_call(&ins) {
+            calls.clone().find(|site| site.va == Va(ins.ip())).inspect(|_| {
+                calls.next();
+            })
+        } else {
+            None
+        };
+        let last = offset + 1 == info.count && stop.is_none();
+        let outcome =
+            if last { lift_last(lifter, graph, id, data.end_kind, call) } else { lift_inner(lifter, call) };
+        match lifter.class_of_last {
+            Class::Exact => stats.exact += 1,
+            Class::Intrinsic => stats.intrinsic += 1,
+            Class::Unknown => stats.unknown += 1,
+        }
+        if outcome == Outcome::Terminated {
+            terminated = true;
+            if !last {
+                lifter.diag(Diagnostic::error(DiagCode::Internal, Some(Va(ins.ip()))).with_message(
+                    "the block continues after an instruction that leaves it; the rest is not lifted",
+                ));
+            }
+            break;
+        }
+    }
+    if terminated {
+        return;
+    }
+    // The block's instructions fall off its end.
+    if let Some((at, code)) = stop {
+        if data.end_kind != BlockEnd::Invalid || code != DiagCode::InvalidInstruction {
+            lifter.diag(Diagnostic::error(code, Some(at)));
+        }
+        lifter.b.set_va(at);
+        lifter.unresolved_jump_to(at.0);
+        return;
+    }
+    lifter.b.set_va(Va(data.end.0.wrapping_sub(1)));
+    match (data.end_kind, graph.succs(id).first()) {
+        (BlockEnd::Fallthrough, Some(edge)) => {
+            lifter.b.jump(ir_block(edge.target));
+        }
+        (BlockEnd::CondJump | BlockEnd::CondTailCall { .. }, Some(_)) => {
+            // Reached only when the last instruction was not a conditional jump: continue at the
+            // next address, which is the not-taken edge.
+            let next = graph.succs(id).iter().find(|e| e.kind == fd_core::EdgeKind::CondNotTaken);
+            match next {
+                Some(edge) => {
+                    lifter.b.jump(ir_block(edge.target));
+                }
+                None => lifter.unresolved_jump_to(data.end.0),
+            }
+        }
+        (BlockEnd::Invalid, _) => {
+            lifter.diag(Diagnostic::warning(DiagCode::InvalidInstruction, Some(data.end)));
+            lifter.unresolved_jump_to(data.end.0);
+        }
+        (BlockEnd::Trap, _) => {
+            lifter.b.trap(TrapKind::Other);
+        }
+        _ => lifter.unresolved_jump_to(data.end.0),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Outcome {
+    /// The instruction was lifted and control continues after it.
+    Continues,
+    /// The instruction ended the IR block with a terminator.
+    Terminated,
+}
+
+/// How the last lifted instruction counts in the statistics.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Class {
+    Exact,
+    Intrinsic,
+    Unknown,
+}
+
+/// A near `jmp` in any form.
+fn is_near_jmp(ins: &Instruction) -> bool {
+    matches!(ins.code(), Code::Jmp_rel8_64 | Code::Jmp_rel32_64 | Code::Jmp_rm64)
+}
+
+fn is_near_ret(ins: &Instruction) -> bool {
+    matches!(ins.code(), Code::Retnq | Code::Retnq_imm16)
+}
+
+/// An instruction that jumps when a condition holds: `jcc`, `jrcxz`, `jecxz`, `loop*`.
+fn is_cond_jump(ins: &Instruction) -> bool {
+    ins.flow_control() == FlowControl::ConditionalBranch && ins.op0_kind() == OpKind::NearBranch64
+}
+
+/// Lifts an instruction that is not the last of its block.
+fn lift_inner(lifter: &mut Lifter<'_, '_>, call: Option<&CallSite>) -> Outcome {
+    let ins = lifter.ins;
+    match ins.flow_control() {
+        FlowControl::Next => {
+            lifter.lift_plain();
+            Outcome::Continues
+        }
+        FlowControl::Call | FlowControl::IndirectCall if ins.mnemonic() == Mnemonic::Call => {
+            lift_call(lifter, call, false)
+        }
+        _ if is_cond_jump(&ins) => {
+            // A conditional jump the graph does not end the block with: its target is outside
+            // what the graph describes, so the taken side is an explicit unresolved jump.
+            lifter.diag(
+                Diagnostic::error(DiagCode::Internal, Some(Va(ins.ip())))
+                    .with_message("conditional jump inside a block"),
+            );
+            match lifter.jump_condition() {
+                Ok(cond) => {
+                    let taken = lifter.b.new_block();
+                    let next = lifter.b.new_block();
+                    lifter.b.branch(cond, taken, next);
+                    lifter.start_block(taken);
+                    lifter.unresolved_jump_to(ins.near_branch_target());
+                    lifter.start_block(next);
+                    Outcome::Continues
+                }
+                Err(Bail) => {
+                    lifter.rollback_to_unknown();
+                    Outcome::Continues
+                }
+            }
+        }
+        _ if is_near_jmp(&ins) => {
+            lifter.diag(Diagnostic::warning(DiagCode::UnresolvedIndirectJump, Some(Va(ins.ip()))));
+            lift_jump_out(lifter)
+        }
+        _ if is_near_ret(&ins) => lift_ret(lifter),
+        // Interrupts, far transfers, `syscall`, `ud2` and the like inside a block: the graph says
+        // control continues, so they are effects.
+        _ => {
+            lifter.lift_plain();
+            Outcome::Continues
+        }
+    }
+}
+
+/// Lifts the last instruction of a block according to how the graph says the block ends.
+fn lift_last(
+    lifter: &mut Lifter<'_, '_>,
+    graph: &FuncGraph,
+    id: FgBlock,
+    end: BlockEnd,
+    call: Option<&CallSite>,
+) -> Outcome {
+    let ins = lifter.ins;
+    let succs = graph.succs(id);
+    let mismatch = |lifter: &mut Lifter<'_, '_>, what: &'static str| {
+        lifter.diag(Diagnostic::error(DiagCode::Internal, Some(Va(ins.ip()))).with_message(what));
+    };
+    match end {
+        BlockEnd::Jump if is_near_jmp(&ins) && succs.len() == 1 => {
+            lifter.b.jump(ir_block(succs[0].target));
+            Outcome::Terminated
+        }
+        BlockEnd::CondJump if is_cond_jump(&ins) && succs.len() == 2 => match lifter.jump_condition() {
+            Ok(cond) => {
+                lifter.b.branch(cond, ir_block(succs[0].target), ir_block(succs[1].target));
+                Outcome::Terminated
+            }
+            Err(Bail) => {
+                lifter.rollback_to_unknown();
+                lifter.unresolved_jump_undef();
+                Outcome::Terminated
+            }
+        },
+        BlockEnd::CondTailCall { target } if is_cond_jump(&ins) && succs.len() == 1 => {
+            match lifter.jump_condition() {
+                Ok(cond) => {
+                    let taken = lifter.b.new_block();
+                    lifter.b.branch(cond, taken, ir_block(succs[0].target));
+                    lifter.start_block(taken);
+                    let callee = lifter.c(Ty::I64, target.0);
+                    lifter.tail_call(callee, Some(target));
+                    Outcome::Terminated
+                }
+                Err(Bail) => {
+                    lifter.rollback_to_unknown();
+                    lifter.unresolved_jump_undef();
+                    Outcome::Terminated
+                }
+            }
+        }
+        BlockEnd::Switch { table } if is_near_jmp(&ins) => lift_switch(lifter, graph, id, table),
+        BlockEnd::Return if is_near_ret(&ins) => lift_ret(lifter),
+        BlockEnd::TailCall { target } if is_near_jmp(&ins) => match lifter.branch_target() {
+            Ok(value) => {
+                let direct = target.or_else(|| {
+                    (ins.op0_kind() == OpKind::NearBranch64).then(|| Va(ins.near_branch_target()))
+                });
+                lifter.tail_call(value, direct);
+                Outcome::Terminated
+            }
+            Err(Bail) => {
+                lifter.rollback_to_unknown();
+                lifter.unresolved_jump_undef();
+                Outcome::Terminated
+            }
+        },
+        BlockEnd::IndirectJump if is_near_jmp(&ins) => {
+            lifter.diag(Diagnostic::warning(DiagCode::UnresolvedIndirectJump, Some(Va(ins.ip()))));
+            lift_jump_out(lifter)
+        }
+        BlockEnd::Trap => {
+            let kind = match ins.mnemonic() {
+                Mnemonic::Ud0 | Mnemonic::Ud1 | Mnemonic::Ud2 => Some(TrapKind::InvalidOpcode),
+                Mnemonic::Int3 => Some(TrapKind::Breakpoint),
+                Mnemonic::Hlt => Some(TrapKind::Halt),
+                Mnemonic::Int1 => Some(TrapKind::Other),
+                Mnemonic::Into => Some(TrapKind::Overflow),
+                Mnemonic::Int => Some(match ins.immediate8() {
+                    3 => TrapKind::Breakpoint,
+                    // Windows fast-fail.
+                    0x29 => TrapKind::Abort,
+                    _ => TrapKind::Other,
+                }),
+                _ => None,
+            };
+            match kind {
+                Some(kind) => {
+                    lifter.b.trap(kind);
+                    Outcome::Terminated
+                }
+                // Something else the graph knows to trap: its effect, then the trap.
+                None => lift_inner(lifter, call),
+            }
+        }
+        BlockEnd::NoReturnCall if flags::is_real_call(&ins) => lift_call(lifter, call, true),
+        BlockEnd::Fallthrough | BlockEnd::Invalid | BlockEnd::Unknown => {
+            let outcome = lift_inner(lifter, call);
+            if outcome == Outcome::Continues && ends_flow(&ins) {
+                // A far transfer or the like: nothing is known about where control goes.
+                lifter.unresolved_jump_undef();
+                return Outcome::Terminated;
+            }
+            outcome
+        }
+        _ => {
+            mismatch(lifter, "the block's last instruction does not match how the graph says it ends");
+            let outcome = lift_inner(lifter, call);
+            if outcome == Outcome::Continues && matches!(end, BlockEnd::Jump) && succs.len() == 1 {
+                lifter.b.jump(ir_block(succs[0].target));
+                return Outcome::Terminated;
+            }
+            outcome
+        }
+    }
+}
+
+/// Instructions after which control does not continue at the next address, although they are
+/// lifted as effects (far jumps and returns, `iret`, `sysret`, ...).
+fn ends_flow(ins: &Instruction) -> bool {
+    matches!(
+        ins.flow_control(),
+        FlowControl::UnconditionalBranch | FlowControl::IndirectBranch | FlowControl::Return
+    )
+}
+
+fn lift_call(lifter: &mut Lifter<'_, '_>, site: Option<&CallSite>, last_noreturn: bool) -> Outcome {
+    let ins = lifter.ins;
+    let target = match lifter.branch_target() {
+        Ok(target) => target,
+        Err(Bail) => {
+            lifter.rollback_to_unknown();
+            return Outcome::Continues;
+        }
+    };
+    let direct = site
+        .and_then(|site| site.target)
+        .or_else(|| (ins.op0_kind() == OpKind::NearBranch64).then(|| Va(ins.near_branch_target())));
+    let noreturn = site.is_some_and(|site| site.noreturn) || last_noreturn;
+    let abi = lifter.abi;
+    let reads = core::mem::take(&mut lifter.scratch.call_reads);
+    lifter.b.call(target, SiteData::call(direct, noreturn, abi.call_clobbers), &reads, &[]);
+    lifter.scratch.call_reads = reads;
+    lifter.forget_registers();
+    lifter.flag_src = FlagSrc::None;
+    if noreturn {
+        lifter.b.unreachable();
+        Outcome::Terminated
+    } else {
+        Outcome::Continues
+    }
+}
+
+/// `ret` / `ret n`: the instruction's own stack adjustment, then `Return`.
+fn lift_ret(lifter: &mut Lifter<'_, '_>) -> Outcome {
+    let extra = if lifter.ins.code() == Code::Retnq_imm16 { u64::from(lifter.ins.immediate16()) } else { 0 };
+    let sp = lifter.get(RSP);
+    let amount = lifter.c(Ty::I64, 8 + extra);
+    let sp = lifter.b.add(sp, amount);
+    lifter.set(RSP, sp);
+    let reads = core::mem::take(&mut lifter.scratch.return_reads);
+    lifter.b.ret(&reads, &[]);
+    lifter.scratch.return_reads = reads;
+    Outcome::Terminated
+}
+
+/// A `jmp` whose destination the graph does not describe: an unresolved indirect jump.
+fn lift_jump_out(lifter: &mut Lifter<'_, '_>) -> Outcome {
+    match lifter.branch_target() {
+        Ok(target) => {
+            lifter.b.indirect_jump(target, &INDIRECT_JUMP_READS, &[]);
+        }
+        Err(Bail) => {
+            lifter.rollback_to_unknown();
+            lifter.unresolved_jump_undef();
+        }
+    }
+    Outcome::Terminated
+}
+
+fn lift_switch(lifter: &mut Lifter<'_, '_>, graph: &FuncGraph, id: FgBlock, table: FgTable) -> Outcome {
+    let ins = lifter.ins;
+    let succs = graph.succs(id);
+    let Some(selector) = lifter.selector.filter(|_| !succs.is_empty()) else {
+        // The load the table was recovered from is not in this block (or has no index register):
+        // the selector cannot be named, so the jump stays unresolved.
+        lifter.diag(
+            Diagnostic::warning(DiagCode::UnresolvedIndirectJump, Some(Va(ins.ip())))
+                .with_message("jump table without a selector in the block"),
+        );
+        let _ = table;
+        return lift_jump_out(lifter);
+    };
+    let mut cases = core::mem::take(&mut lifter.scratch.cases);
+    cases.clear();
+    cases.extend(succs.iter().enumerate().map(|(i, edge)| (i as u64, ir_block(edge.target))));
+    // Discovery proved the selector below the number of entries.
+    let default = lifter.b.new_block();
+    lifter.b.switch(selector, &cases, default);
+    lifter.scratch.cases = cases;
+    lifter.start_block(default);
+    lifter.b.unreachable();
+    Outcome::Terminated
+}
+
+impl Lifter<'_, '_> {
+    /// Lifts the current instruction as an ordinary effect: exact semantics, or a bounded
+    /// `Unknown` when it has none.
+    fn lift_plain(&mut self) {
+        let mark = self.mark();
+        if self.exec().is_err() {
+            self.rollback(mark);
+            self.unknown_effect();
+        } else {
+            debug_assert!(
+                flags::flag_class(self.ins.mnemonic()).is_none() || self.flag_src.class().is_some(),
+                "{:?} lifted without recording its flag source",
+                self.ins.code()
+            );
+        }
+    }
+
+    /// Replaces whatever the current instruction emitted so far by its bounded `Unknown`.
+    fn rollback_to_unknown(&mut self) {
+        let mark = self.inst_mark;
+        self.rollback(mark);
+        self.unknown_effect();
+    }
+
+    pub(crate) fn diag(&mut self, diagnostic: Diagnostic) {
+        self.scratch.diagnostics.push(diagnostic);
+    }
+
+    /// An unresolved jump to a known address: control continues there, outside what the graph
+    /// describes.
+    fn unresolved_jump_to(&mut self, target: u64) {
+        let target = self.c(Ty::I64, target);
+        self.b.indirect_jump(target, &INDIRECT_JUMP_READS, &[]);
+    }
+
+    /// An unresolved jump to an address nothing is known about.
+    fn unresolved_jump_undef(&mut self) {
+        let target = self.b.undef(Ty::I64, UndefReason::Other);
+        self.b.indirect_jump(target, &INDIRECT_JUMP_READS, &[]);
+    }
+
+    fn tail_call(&mut self, target: Inst, direct: Option<Va>) {
+        let reads = core::mem::take(&mut self.scratch.tail_reads);
+        self.b.tail_call(target, direct, &reads, &[]);
+        self.scratch.tail_reads = reads;
+    }
+
+    /// The destination of the current `jmp` or `call`: a constant, or the value of its operand.
+    fn branch_target(&mut self) -> Result<Inst, Bail> {
+        match self.ins.op0_kind() {
+            OpKind::NearBranch64 => Ok(self.c(Ty::I64, self.ins.near_branch_target())),
+            OpKind::Register | OpKind::Memory if self.ins.code() != Code::INVALID => {
+                let value = self.read(0)?;
+                if self.b.ty(value) == Ty::I64 { Ok(value) } else { Err(Bail) }
+            }
+            _ => Err(Bail),
+        }
+    }
+
+    /// Remembers the index register of the current instruction's memory operand: the selector of
+    /// the block's jump table.
+    fn capture_selector(&mut self) {
+        let index = self.ins.memory_index();
+        let has_memory = (0..self.ins.op_count()).any(|i| self.ins.op_kind(i) == OpKind::Memory);
+        self.selector = match regs::gpr_loc(index) {
+            Some(loc) if has_memory && loc.bits >= 32 => {
+                let root = self.get(loc.root);
+                Some(if loc.bits == 64 { root } else { self.b.trunc(Ty::I32, root) })
+            }
+            _ => None,
+        };
+    }
+
+    /// The effect of the current `Unknown` on memory, for the driver's benefit.
+    pub(crate) fn note_unknown(&mut self, _mem: MemEffect) {
+        self.class_of_last = Class::Unknown;
+    }
+}

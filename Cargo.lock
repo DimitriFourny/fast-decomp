@@ -59,6 +59,12 @@ dependencies = [
 [[package]]
 name = "fd-x86"
 version = "0.1.0"
+dependencies = [
+ "fd-core",
+ "fd-ir",
+ "fd-testkit",
+ "iced-x86",
+]
 
 [[package]]
 name = "iced-x86"
