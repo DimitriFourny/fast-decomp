@@ -122,7 +122,13 @@ fn main() {
         let name =
             std::path::Path::new(file).file_name().map_or(file.clone(), |n| n.to_string_lossy().into_owned());
         // Flags forced live first, to measure what liveness saves; then the real configuration.
-        let eager = run(&image, &program, &LiftOptions { all_flags: true }, false, &mut scratch);
+        let eager = run(
+            &image,
+            &program,
+            &LiftOptions { all_flags: true, ..LiftOptions::default() },
+            false,
+            &mut scratch,
+        );
         let mut totals = run(&image, &program, &LiftOptions::default(), verify, &mut scratch);
         for _ in 1..repeat {
             let again = run(&image, &program, &LiftOptions::default(), false, &mut scratch);
