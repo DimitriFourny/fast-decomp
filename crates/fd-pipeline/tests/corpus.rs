@@ -7,11 +7,18 @@ use std::path::Path;
 use fd_pipeline::{FuncOptions, MemorySink, Options, RunOptions, Session, VerifyOptions};
 use fd_testkit::corpus::{self, Target, Tier};
 
-const BINARIES: &[&str] =
-    &["sqlite-gcc-O2", "sqlite-clang-O2", "sqlite-pe-O2.exe", "lua-gcc-O2", "lua-pe-O2.exe", "minigzip-gcc-O2"];
+const BINARIES: &[&str] = &[
+    "sqlite-gcc-O2",
+    "sqlite-clang-O2",
+    "sqlite-pe-O2.exe",
+    "lua-gcc-O2",
+    "lua-pe-O2.exe",
+    "minigzip-gcc-O2",
+];
 
 fn open(path: &Path, jobs: usize) -> Session {
-    fd_pipeline::open(path, &Options { jobs, ..Options::default() }).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    fd_pipeline::open(path, &Options { jobs, ..Options::default() })
+        .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
 #[test]
@@ -25,7 +32,10 @@ fn selfcheck_passes_on_the_corpus() {
     files.sort_by(|a, b| a.name.cmp(&b.name));
     assert!(files.len() >= BINARIES.len() + 5, "corpus incomplete: {} binaries", files.len());
     let options = RunOptions {
-        func: FuncOptions { verify: Some(VerifyOptions { equiv_runs: 2, ..VerifyOptions::default() }), ..Default::default() },
+        func: FuncOptions {
+            verify: Some(VerifyOptions { equiv_runs: 2, ..VerifyOptions::default() }),
+            ..Default::default()
+        },
         select: None,
     };
     let mut failures = Vec::new();
@@ -45,7 +55,10 @@ fn selfcheck_passes_on_the_corpus() {
             failures.push(binary.name.clone());
         }
     }
-    assert!(failures.is_empty(), "failures in {failures:?} (run `fast-decomp selfcheck` on them for details)");
+    assert!(
+        failures.is_empty(),
+        "failures in {failures:?} (run `fast-decomp selfcheck` on them for details)"
+    );
 }
 
 #[test]

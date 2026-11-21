@@ -58,7 +58,9 @@ impl Session {
         sink.start(self, &selected, workers)?;
         let shared: &dyn Sink = &*sink;
         let slots: Vec<Mutex<Slot>> = (0..workers)
-            .map(|_| Mutex::new(Slot { worker: Worker::new(), diagnostics: Vec::new(), busy: Duration::ZERO }))
+            .map(|_| {
+                Mutex::new(Slot { worker: Worker::new(), diagnostics: Vec::new(), busy: Duration::ZERO })
+            })
             .collect();
         let summaries: Vec<OnceLock<Summary>> = (0..n).map(|_| OnceLock::new()).collect();
         let records: Vec<OnceLock<(State, FuncStats)>> = (0..n).map(|_| OnceLock::new()).collect();
@@ -104,7 +106,9 @@ impl Session {
             durations[id.index()].store(elapsed.as_nanos() as u64, Ordering::Relaxed);
         });
         let wall = clock.elapsed();
-        let cpu = sys::process_cpu_nanos().zip(cpu_before).map(|(after, before)| Duration::from_nanos(after.saturating_sub(before)));
+        let cpu = sys::process_cpu_nanos()
+            .zip(cpu_before)
+            .map(|(after, before)| Duration::from_nanos(after.saturating_sub(before)));
         if let Some(error) = failure.into_inner().unwrap_or_else(|e| e.into_inner()) {
             return Err(error);
         }
@@ -131,7 +135,12 @@ impl Session {
         stats.set_unlifted(&unlifted);
         // Members of a component run in parallel: a component costs its slowest member.
         stats.critical_path = schedule.critical_path(|c| {
-            schedule.members(c).iter().map(|f| durations[f.index()].load(Ordering::Relaxed)).max().unwrap_or(0)
+            schedule
+                .members(c)
+                .iter()
+                .map(|f| durations[f.index()].load(Ordering::Relaxed))
+                .max()
+                .unwrap_or(0)
         });
         // One function's diagnostics come from one worker, in order: a stable sort by function
         // keeps that order.

@@ -46,7 +46,13 @@ fn help_and_usage_errors() {
         let text = ok(&[command, "--help"]);
         assert!(text.starts_with(&format!("usage: fast-decomp {command} FILE")), "{text}");
     }
-    for args in [&[][..], &["frobnicate", "x"], &["functions"], &["functions", "x", "--bogus"], &["functions", "a", "b"]] {
+    for args in [
+        &[][..],
+        &["frobnicate", "x"],
+        &["functions"],
+        &["functions", "x", "--bogus"],
+        &["functions", "a", "b"],
+    ] {
         let output = fast_decomp(args);
         assert_eq!(output.status.code(), Some(2), "{args:?}");
         assert!(!output.stderr.is_empty());
@@ -62,7 +68,10 @@ fn bad_input_says_what_was_found() {
     let output = fast_decomp(&["functions", s(&text)]);
     assert_eq!(output.status.code(), Some(2));
     let message = String::from_utf8_lossy(&output.stderr);
-    assert!(message.contains("notes.txt") && (message.contains("unsupported") || message.contains("malformed")), "{message}");
+    assert!(
+        message.contains("notes.txt") && (message.contains("unsupported") || message.contains("malformed")),
+        "{message}"
+    );
     let output = fast_decomp(&["info", s(&dir.join("missing"))]);
     assert_eq!(output.status.code(), Some(2));
 }
@@ -97,11 +106,17 @@ fn disasm_ir_and_decompile_one_function() {
         let ir = ok(&["ir", s(&file), "--function", "fact", "--stage", stage]);
         assert!(ir.starts_with("func @"), "{ir}");
     }
-    assert_eq!(fast_decomp(&["ir", s(&file), "--function", "fact", "--stage", "nope"]).status.code(), Some(2));
+    assert_eq!(
+        fast_decomp(&["ir", s(&file), "--function", "fact", "--stage", "nope"]).status.code(),
+        Some(2)
+    );
     let text = ok(&["decompile", s(&file), "--function", "main", "--verify"]);
     assert!(text.starts_with("/* main @ 0x") && text.contains("state ok"), "{text}");
     let entry = text.split_whitespace().nth(3).expect("address");
-    assert_eq!(ok(&["decompile", s(&file), "--address", entry]), ok(&["decompile", s(&file), "--function", "main"]));
+    assert_eq!(
+        ok(&["decompile", s(&file), "--address", entry]),
+        ok(&["decompile", s(&file), "--function", "main"])
+    );
     let missing = fast_decomp(&["decompile", s(&file), "--function", "rin"]);
     assert_eq!(missing.status.code(), Some(2));
     let message = String::from_utf8_lossy(&missing.stderr);
@@ -167,7 +182,13 @@ fn bench_and_selfcheck() {
         assert!(table.contains(part), "{part} missing: {table}");
     }
     let json = ok(&["bench", s(&file), "--json"]);
-    for key in ["\"functions\":", "\"wall_seconds\":", "\"thread_seconds\":", "\"not_understood\":", "\"internal_errors\": 0"] {
+    for key in [
+        "\"functions\":",
+        "\"wall_seconds\":",
+        "\"thread_seconds\":",
+        "\"not_understood\":",
+        "\"internal_errors\": 0",
+    ] {
         assert!(json.contains(key), "{key} missing: {json}");
     }
     let check = ok(&["selfcheck", s(&file), "--seeds", "2"]);

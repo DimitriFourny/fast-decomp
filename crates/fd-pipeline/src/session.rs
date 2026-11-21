@@ -125,7 +125,8 @@ impl Session {
             Some(library) => library.is_noreturn(name, lib),
             None => fd_discover::default_noreturn_import(name, lib),
         };
-        let discover_options = fd_discover::Options { noreturn_import: &noreturn, ..fd_discover::Options::default() };
+        let discover_options =
+            fd_discover::Options { noreturn_import: &noreturn, ..fd_discover::Options::default() };
         let program =
             pool.install(|| fd_discover::discover(&image, &discover_options)).map_err(Error::Discover)?;
         Ok(Session {
@@ -241,9 +242,15 @@ impl Session {
     /// Decompiles one function. Its callees are processed first (bottom-up, only as far as
     /// their summaries need), so the result is the one a whole-program [`run`](Session::run)
     /// gives for this function.
-    pub fn decompile_one<'w>(&self, id: FuncId, worker: &'w mut Worker, options: &FuncOptions) -> FuncOutput<'w> {
+    pub fn decompile_one<'w>(
+        &self,
+        id: FuncId,
+        worker: &'w mut Worker,
+        options: &FuncOptions,
+    ) -> FuncOutput<'w> {
         let schedule = Schedule::closure(&self.program, &[id]);
-        let summaries: Vec<OnceLock<Summary>> = (0..self.program.num_functions()).map(|_| OnceLock::new()).collect();
+        let summaries: Vec<OnceLock<Summary>> =
+            (0..self.program.num_functions()).map(|_| OnceLock::new()).collect();
         let callees = Callees { schedule: &schedule, summaries: &summaries };
         let last = schedule.num_components() as u32 - 1;
         // Components are numbered callees first; the selected function's component is the last.

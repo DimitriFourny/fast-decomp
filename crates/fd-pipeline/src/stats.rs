@@ -271,7 +271,11 @@ impl RunStats {
             self.driver_nanos as f64 / 1e6,
             100.0 * self.driver_nanos as f64 / 1e9 / total.max(1e-9)
         );
-        let _ = writeln!(s, "critical path {:.1} ms (longest call chain, each function with all its stages)", self.critical_path as f64 / 1e6);
+        let _ = writeln!(
+            s,
+            "critical path {:.1} ms (longest call chain, each function with all its stages)",
+            self.critical_path as f64 / 1e6
+        );
         if let Some(cpu) = self.cpu {
             let _ = writeln!(s, "process CPU time during the function phase: {:.1} ms", ms(cpu));
         }
@@ -355,11 +359,7 @@ impl RunStats {
         j.f64_field("schedule", secs(self.schedule), 6);
         j.f64_field("functions", secs(self.wall), 6);
         j.f64_field("finish", secs(self.finish), 6);
-        j.f64_field(
-            "total",
-            secs(self.load + self.discover + self.schedule + self.wall + self.finish),
-            6,
-        );
+        j.f64_field("total", secs(self.load + self.discover + self.schedule + self.wall + self.finish), 6);
         j.end_object();
         j.object_field("thread_seconds");
         for stage in Stage::ALL {

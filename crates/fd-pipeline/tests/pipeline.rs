@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use fd_pipeline::{
-    DirSink, FileSink, FuncId, FuncOptions, MemorySink, Options, RunOptions, Schedule, Selector, Session, State,
-    VerifyOptions,
+    DirSink, FileSink, FuncId, FuncOptions, MemorySink, Options, RunOptions, Schedule, Selector, Session,
+    State, VerifyOptions,
 };
 
 fn fixture(flags: &[&str]) -> Option<PathBuf> {
@@ -35,7 +35,9 @@ fn run_text(session: &Session, options: &RunOptions) -> (String, fd_pipeline::Ru
 fn the_fixture_functions_are_found() {
     let Some(path) = fixture(&["-O2"]) else { return };
     let session = open(&path, 2);
-    for name in ["main", "fact", "is_even", "is_odd", "ring_a", "classify", "checksum", "die", "apply", "sum_matrix"] {
+    for name in
+        ["main", "fact", "is_even", "is_odd", "ring_a", "classify", "checksum", "die", "apply", "sum_matrix"]
+    {
         id(&session, name);
     }
     assert!(session.flags(id(&session, "die")).any(|f| f == "noreturn"));
@@ -51,7 +53,12 @@ fn check_schedule(session: &Session, schedule: &Schedule) {
         let Some(c) = schedule.component_of(f.id()) else { continue };
         for edge in program.callees(f.id()) {
             let d = schedule.component_of(edge.function()).expect("the schedule is callee-closed");
-            assert!(d <= c, "{} calls {} of a later component", f.entry(), program.function(edge.function()).entry());
+            assert!(
+                d <= c,
+                "{} calls {} of a later component",
+                f.entry(),
+                program.function(edge.function()).entry()
+            );
         }
     }
     for c in 0..schedule.num_components() as u32 {
@@ -162,7 +169,10 @@ fn verify_mode_passes_and_changes_nothing() {
         let session = open(&path, 2);
         let (plain, _) = run_text(&session, &RunOptions::default());
         let verify = RunOptions {
-            func: FuncOptions { verify: Some(VerifyOptions { equiv_runs: 8, ..VerifyOptions::default() }), ..Default::default() },
+            func: FuncOptions {
+                verify: Some(VerifyOptions { equiv_runs: 8, ..VerifyOptions::default() }),
+                ..Default::default()
+            },
             select: None,
         };
         let (checked, stats) = run_text(&session, &verify);
@@ -179,7 +189,9 @@ fn a_selection_outputs_only_the_selected_functions() {
     let session = open(&path, 2);
     let wanted = vec![id(&session, "checksum"), id(&session, "main")];
     let mut sink = MemorySink::default();
-    let stats = session.run(&RunOptions { select: Some(wanted.clone()), ..Default::default() }, &mut sink).expect("run");
+    let stats = session
+        .run(&RunOptions { select: Some(wanted.clone()), ..Default::default() }, &mut sink)
+        .expect("run");
     assert_eq!(stats.functions, 2);
     let got: Vec<FuncId> = sink.texts().map(|(id, _)| id).collect();
     let mut expected = wanted;
@@ -266,7 +278,10 @@ fn names_resolve_functions_imports_and_string_literals() {
     assert_eq!(names.string_literal(fd_pipeline::Va(va + needle.len() as u64 - 3)), None, "too short");
     assert_eq!(names.data(fd_pipeline::Va(va)), Some("banner"));
     let main = id(&session, "main");
-    assert_eq!(names.function_at(session.program().function(main).entry()).map(|n| n.to_string()), Some("main".into()));
+    assert_eq!(
+        names.function_at(session.program().function(main).entry()).map(|n| n.to_string()),
+        Some("main".into())
+    );
     let printf_sites = session
         .program()
         .function(main)
@@ -283,10 +298,18 @@ fn selection_by_address_and_ambiguity() {
     let fact = id(&session, "fact");
     let entry = session.program().function(fact).entry();
     assert_eq!(session.select(Selector::Address(entry)), Ok(fact));
-    assert_eq!(session.select(Selector::Address(fd_pipeline::Va(entry.0 + 1))), Ok(fact), "inside the function");
+    assert_eq!(
+        session.select(Selector::Address(fd_pipeline::Va(entry.0 + 1))),
+        Ok(fact),
+        "inside the function"
+    );
     assert_eq!(session.select(Selector::Name("no_such_function")), Err(fd_pipeline::SelectError::NotFound));
     let sub = format!("sub_{:x}", entry.0);
-    assert_eq!(session.select(Selector::Name(&sub)), Err(fd_pipeline::SelectError::NotFound), "fact has a name");
+    assert_eq!(
+        session.select(Selector::Name(&sub)),
+        Err(fd_pipeline::SelectError::NotFound),
+        "fact has a name"
+    );
 }
 
 #[test]
@@ -300,7 +323,8 @@ fn bad_input_is_refused_with_what_was_found() {
     let empty = dir.join("empty");
     std::fs::write(&empty, "").expect("write");
     assert!(fd_pipeline::open(&empty, &Options::default()).is_err());
-    let missing = fd_pipeline::open(dir.join("missing"), &Options::default()).err().expect("refused").to_string();
+    let missing =
+        fd_pipeline::open(dir.join("missing"), &Options::default()).err().expect("refused").to_string();
     assert!(missing.contains("cannot read"), "{missing}");
 }
 

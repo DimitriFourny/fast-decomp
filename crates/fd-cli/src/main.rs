@@ -11,8 +11,8 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use fd_pipeline::{
-    Diagnostic, DirSink, Entry, FileSink, FuncId, FuncOptions, IrStage, JsonWriter, NullSink, Options, RunOptions,
-    RunStats, SelectError, Selector, Session, Sink, State, TextOptions, Va, VerifyOptions,
+    Diagnostic, DirSink, Entry, FileSink, FuncId, FuncOptions, IrStage, JsonWriter, NullSink, Options,
+    RunOptions, RunStats, SelectError, Selector, Session, Sink, State, TextOptions, Va, VerifyOptions,
 };
 
 /// The command ran and found problems (internal errors, verification failures).
@@ -143,7 +143,9 @@ impl Args {
     fn number(&self, flag: &str, default: u64) -> Result<u64, Failure> {
         match self.value(flag) {
             None => Ok(default),
-            Some(text) => parse_number(text).ok_or_else(|| usage_error(format!("{flag}: not a number: {text}"))),
+            Some(text) => {
+                parse_number(text).ok_or_else(|| usage_error(format!("{flag}: not a number: {text}")))
+            }
         }
     }
 
@@ -212,7 +214,10 @@ fn parse(argv: &[String]) -> Result<Parsed, Failure> {
                 None => (arg.as_str(), None),
             };
             let Some(&(flag, takes_value)) = command.flags.iter().find(|(f, _)| *f == key) else {
-                return Err(usage_error(format!("{name}: unknown option `{key}`\n\n{}", command_help(command))));
+                return Err(usage_error(format!(
+                    "{name}: unknown option `{key}`\n\n{}",
+                    command_help(command)
+                )));
             };
             let value = if takes_value {
                 match inline.or_else(|| rest.next().cloned()) {
@@ -228,7 +233,10 @@ fn parse(argv: &[String]) -> Result<Parsed, Failure> {
         } else if file.is_none() {
             file = Some(arg.clone());
         } else {
-            return Err(usage_error(format!("{name}: unexpected argument `{arg}`\n\n{}", command_help(command))));
+            return Err(usage_error(format!(
+                "{name}: unexpected argument `{arg}`\n\n{}",
+                command_help(command)
+            )));
         }
     }
     let Some(file) = file else {
@@ -301,7 +309,8 @@ fn select(session: &Session, args: &Args) -> Result<FuncId, Failure> {
             }
         }),
         (None, Some(text)) => {
-            let va = parse_number(text).ok_or_else(|| usage_error(format!("--address: not an address: {text}")))?;
+            let va = parse_number(text)
+                .ok_or_else(|| usage_error(format!("--address: not an address: {text}")))?;
             session
                 .select(Selector::Address(Va(va)))
                 .map_err(|_| usage_error(format!("no function starts at or contains {va:#x}")))
@@ -314,7 +323,8 @@ fn select(session: &Session, args: &Args) -> Result<FuncId, Failure> {
 }
 
 fn cmd_info(args: &Args) -> Result<ExitCode, Failure> {
-    let image = fd_pipeline::load_image(&args.file).map_err(|e| usage_error(format!("{}: {e}", args.file)))?;
+    let image =
+        fd_pipeline::load_image(&args.file).map_err(|e| usage_error(format!("{}: {e}", args.file)))?;
     let mut text = String::new();
     fd_pipeline::image_info(&image, &mut text);
     if image.arch() == fd_pipeline::Arch::X86_64 {
@@ -349,9 +359,9 @@ fn name_filter(args: &Args) -> Option<String> {
 fn cmd_functions(args: &Args) -> Result<ExitCode, Failure> {
     let session = open_session(args)?;
     let filter = name_filter(args);
-    let functions = session
-        .functions()
-        .filter(|f| filter.as_ref().is_none_or(|sub| f.name.to_string().to_lowercase().contains(sub.as_str())));
+    let functions = session.functions().filter(|f| {
+        filter.as_ref().is_none_or(|sub| f.name.to_string().to_lowercase().contains(sub.as_str()))
+    });
     let mut text = String::new();
     if args.has("--json") {
         let mut j = JsonWriter::new();
@@ -375,7 +385,14 @@ fn cmd_functions(args: &Args) -> Result<ExitCode, Failure> {
         text.push_str("address\tsize\tinstructions\tname\tflags\n");
         for f in functions {
             let flags: Vec<&str> = session.flags(f.id).collect();
-            text.push_str(&format!("{}\t{}\t{}\t{}\t{}\n", f.entry, f.size, f.instructions, f.name, flags.join(",")));
+            text.push_str(&format!(
+                "{}\t{}\t{}\t{}\t{}\n",
+                f.entry,
+                f.size,
+                f.instructions,
+                f.name,
+                flags.join(",")
+            ));
         }
     }
     out(&text)?;
@@ -427,7 +444,13 @@ fn cmd_decompile(args: &Args) -> Result<ExitCode, Failure> {
 /// The functions selected by `--name`, or `None` for all.
 fn selection(session: &Session, args: &Args) -> Option<Vec<FuncId>> {
     let filter = name_filter(args)?;
-    Some(session.functions().filter(|f| f.name.to_string().to_lowercase().contains(&filter)).map(|f| f.id).collect())
+    Some(
+        session
+            .functions()
+            .filter(|f| f.name.to_string().to_lowercase().contains(&filter))
+            .map(|f| f.id)
+            .collect(),
+    )
 }
 
 /// One line on standard error summing up a run, and the exit code it deserves.
@@ -443,7 +466,11 @@ fn run_summary(stats: &RunStats) -> ExitCode {
         stats.verify_failures(),
         stats.states[State::SizeCutoff as usize]
     );
-    if stats.internal_errors() + stats.verify_failures() > 0 { ExitCode::from(EXIT_FAILURES) } else { ExitCode::SUCCESS }
+    if stats.internal_errors() + stats.verify_failures() > 0 {
+        ExitCode::from(EXIT_FAILURES)
+    } else {
+        ExitCode::SUCCESS
+    }
 }
 
 fn cmd_export(args: &Args) -> Result<ExitCode, Failure> {
@@ -470,9 +497,10 @@ fn cmd_export(args: &Args) -> Result<ExitCode, Failure> {
     let options = RunOptions { func: args.func_options()?, select: selection(&session, args) };
     let mut sink: Box<dyn Sink> =
         if single { Box::new(FileSink::new(target)) } else { Box::new(DirSink::new(target)) };
-    let stats = session
-        .run(&options, sink.as_mut())
-        .map_err(|e| Failure { message: format!("cannot write {}: {e}", target.display()), code: EXIT_FAILURES })?;
+    let stats = session.run(&options, sink.as_mut()).map_err(|e| Failure {
+        message: format!("cannot write {}: {e}", target.display()),
+        code: EXIT_FAILURES,
+    })?;
     Ok(run_summary(&stats))
 }
 
@@ -514,7 +542,12 @@ impl Sink for FailureSink {
         Ok(())
     }
 
-    fn finish(&mut self, _: &Session, functions: &[Entry<'_>], diagnostics: &[(FuncId, Diagnostic)]) -> io::Result<u64> {
+    fn finish(
+        &mut self,
+        _: &Session,
+        functions: &[Entry<'_>],
+        diagnostics: &[(FuncId, Diagnostic)],
+    ) -> io::Result<u64> {
         for f in functions.iter().filter(|f| f.state != State::Ok) {
             let diags = diagnostics.iter().filter(|(id, _)| *id == f.id).map(|(_, d)| d.clone()).collect();
             self.failed.push((f.entry, f.name.to_string(), f.state, diags));
@@ -548,7 +581,9 @@ fn cmd_selfcheck(args: &Args) -> Result<ExitCode, Failure> {
     };
     let options = RunOptions { func: args.func_options()?, select };
     let mut sink = FailureSink::default();
-    let stats = session.run(&options, &mut sink).map_err(|e| Failure { message: e.to_string(), code: EXIT_FAILURES })?;
+    let stats = session
+        .run(&options, &mut sink)
+        .map_err(|e| Failure { message: e.to_string(), code: EXIT_FAILURES })?;
     let mut text = String::new();
     for (va, name, state, diags) in &sink.failed {
         text.push_str(&format!("FAIL {va} {name}: {}\n", state.name()));

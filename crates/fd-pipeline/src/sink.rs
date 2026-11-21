@@ -39,8 +39,12 @@ pub trait Sink: Sync {
 
     /// Called once after the run, with every delivered function in address order and the
     /// diagnostics of the run (per function, in address order). Returns the bytes written.
-    fn finish(&mut self, session: &Session, functions: &[Entry<'_>], diagnostics: &[(FuncId, Diagnostic)])
-    -> io::Result<u64>;
+    fn finish(
+        &mut self,
+        session: &Session,
+        functions: &[Entry<'_>],
+        diagnostics: &[(FuncId, Diagnostic)],
+    ) -> io::Result<u64>;
 }
 
 /// Discards the text (for benchmarking); counts its bytes.
@@ -186,7 +190,11 @@ impl Sink for DirSink {
 
 /// `function`, `address`, `severity`, `code`, `message` rows: discovery's first (function
 /// `-`), then the run's per function.
-fn write_diagnostics(out: &mut impl Write, session: &Session, diagnostics: &[(FuncId, Diagnostic)]) -> io::Result<()> {
+fn write_diagnostics(
+    out: &mut impl Write,
+    session: &Session,
+    diagnostics: &[(FuncId, Diagnostic)],
+) -> io::Result<()> {
     writeln!(out, "function\taddress\tseverity\tcode\tmessage")?;
     let row = |out: &mut dyn Write, function: &str, d: &Diagnostic| {
         let va = d.va.map_or_else(|| "-".to_string(), |va| va.to_string());
@@ -259,7 +267,12 @@ impl Sink for FileSink {
         Ok(())
     }
 
-    fn finish(&mut self, session: &Session, functions: &[Entry<'_>], _: &[(FuncId, Diagnostic)]) -> io::Result<u64> {
+    fn finish(
+        &mut self,
+        session: &Session,
+        functions: &[Entry<'_>],
+        _: &[(FuncId, Diagnostic)],
+    ) -> io::Result<u64> {
         let mut readers: Vec<Option<File>> = Vec::with_capacity(self.spools.len());
         for spool in &self.spools {
             let mut spool = spool.lock().unwrap_or_else(|e| e.into_inner());
@@ -312,7 +325,10 @@ mod tests {
 
     #[test]
     fn file_names_are_bucketed_and_sanitized() {
-        assert_eq!(function_file(Va(0x140012340), FuncName::Sub(Va(0x140012340))), "functions/14001/140012340_sub_140012340.c");
+        assert_eq!(
+            function_file(Va(0x140012340), FuncName::Sub(Va(0x140012340))),
+            "functions/14001/140012340_sub_140012340.c"
+        );
         assert_eq!(
             function_file(Va(0x401000), FuncName::Symbol("operator new(unsigned long)")),
             "functions/40/401000_operator_new_unsigned_long_.c"

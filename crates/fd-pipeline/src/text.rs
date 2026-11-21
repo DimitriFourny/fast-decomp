@@ -332,7 +332,8 @@ pub fn image_info(image: &Image, out: &mut String) {
             SectionKind::Bss => "bss",
             SectionKind::Other => "other",
         };
-        let name = if s.segment.is_empty() { s.name.to_string() } else { format!("{},{}", s.segment, s.name) };
+        let name =
+            if s.segment.is_empty() { s.name.to_string() } else { format!("{},{}", s.segment, s.name) };
         let _ = writeln!(out, "  {:<24} {:>#18x} {:>12} {:<13} {:?}", name, s.va, s.size, kind, s.perm);
     }
     let imports = image.imports();
@@ -356,7 +357,11 @@ pub fn image_info(image: &Image, out: &mut String) {
         }
     }
     let hints: Vec<String> = hints.iter().map(|(s, n)| format!("{s} {n}")).collect();
-    let _ = writeln!(out, "hints        {}", if hints.is_empty() { "none".to_string() } else { hints.join(", ") });
+    let _ = writeln!(
+        out,
+        "hints        {}",
+        if hints.is_empty() { "none".to_string() } else { hints.join(", ") }
+    );
     let debug = image.debug_info();
     if let Some(cv) = debug.codeview {
         let guid: String = cv.guid.iter().map(|b| format!("{b:02x}")).collect();
@@ -385,7 +390,8 @@ mod tests {
 
     #[test]
     fn provenance_is_stripped() {
-        let mut text = String::from("keep ; @0x1\n  v1:64 = add v0, v0 ; @0x401abc\n  return [] ; @0x401abf\nend");
+        let mut text =
+            String::from("keep ; @0x1\n  v1:64 = add v0, v0 ; @0x401abc\n  return [] ; @0x401abf\nend");
         strip_provenance(&mut text, 10);
         assert_eq!(text, "keep ; @0x1\n  v1:64 = add v0, v0\n  return []\nend");
     }

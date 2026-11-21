@@ -195,18 +195,17 @@ impl Worker {
                 let message = format!("panic: {}", panic_message(&*payload));
                 self.diagnostics.push(internal(session.program().function(id).entry(), message));
                 self.text.clear();
-                text::write_failed_header(&mut self.text, session, id, State::InternalError, &self.diagnostics);
+                text::write_failed_header(
+                    &mut self.text,
+                    session,
+                    id,
+                    State::InternalError,
+                    &self.diagnostics,
+                );
                 (State::InternalError, Summary::default())
             }
         };
-        FuncOutput {
-            id,
-            state,
-            text: &self.text,
-            summary,
-            diagnostics: &self.diagnostics,
-            stats: self.stats,
-        }
+        FuncOutput { id, state, text: &self.text, summary, diagnostics: &self.diagnostics, stats: self.stats }
     }
 
     fn process(
@@ -436,7 +435,12 @@ impl Worker {
 }
 
 fn internal(va: Va, message: String) -> Diagnostic {
-    Diagnostic { severity: Severity::Error, code: DiagCode::Internal, va: Some(va), message: Cow::Owned(message) }
+    Diagnostic {
+        severity: Severity::Error,
+        code: DiagCode::Internal,
+        va: Some(va),
+        message: Cow::Owned(message),
+    }
 }
 
 fn verify_error(va: Va, message: String) -> Diagnostic {

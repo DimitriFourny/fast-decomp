@@ -68,7 +68,8 @@ fn fixture_session(jobs: usize) -> Option<Session> {
         eprintln!("skipped: no host cc");
         return None;
     }
-    let path = fd_testkit::cc::compile_c(include_str!("../tests/fixture.c"), &["-O2"]).expect("compile the fixture");
+    let path =
+        fd_testkit::cc::compile_c(include_str!("../tests/fixture.c"), &["-O2"]).expect("compile the fixture");
     Some(crate::open(path, &Options { jobs, ..Options::default() }).expect("open the fixture"))
 }
 
@@ -120,5 +121,8 @@ fn a_worker_allocates_nothing_in_steady_state() {
     // which builds a fresh table of named register sets per function (at most one allocation);
     // it is the stand-in output until `fd-emit` is integrated.
     let functions = session.program().num_functions() as u64;
-    assert!(allocations <= functions, "{allocations} allocations in a steady-state pass over {functions} functions");
+    assert!(
+        allocations <= functions,
+        "{allocations} allocations in a steady-state pass over {functions} functions"
+    );
 }
