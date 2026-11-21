@@ -8,7 +8,8 @@
 //!    `Function` that is `clear()`ed between functions;
 //! 2. interpreter: a register-form and an SSA-form loop;
 //! 3. text: print and parse;
-//! 4. verifier, CFG and dominators, use lists, compaction;
+//! 4. verifier, CFG and dominators, use lists, compaction; dominators on deep and wide shapes
+//!    (a chain, nested `if`s that share their exit, nested loops, a wide switch);
 //! 5. layout: the linked instruction order against per-block vectors on build, iteration and a
 //!    simplifier-like edit mix, for several block sizes.
 
@@ -303,6 +304,81 @@ fn bench_analyses(func: &Function) {
     println!("compaction   {}", rate(insts, start.elapsed().as_secs_f64()));
 }
 
+/// A function of `n` blocks of the given control-flow shape, every block a lone terminator.
+fn shape(kind: &str, n: usize) -> Function {
+    let mut func = Function::new(&ISA);
+    let mut b = Builder::new(&mut func);
+    let blocks: Vec<Block> = (0..n).map(|_| b.new_block()).collect();
+    let exit = b.new_block();
+    let cond = |b: &mut Builder<'_>| b.get_reg(ZF);
+    match kind {
+        // b0 -> b1 -> ... -> exit
+        "chain" => {
+            for i in 0..n {
+                b.switch_to(blocks[i]);
+                b.jump(blocks.get(i + 1).copied().unwrap_or(exit));
+            }
+        }
+        // if (c) { if (c) { ... } }: every block branches inwards or to the shared exit.
+        "nested ifs" => {
+            for i in 0..n {
+                b.switch_to(blocks[i]);
+                let c = cond(&mut b);
+                b.branch(c, blocks.get(i + 1).copied().unwrap_or(exit), exit);
+            }
+        }
+        // Heads h0 -> h1 -> ...; each latch repeats its loop or goes on to the latch outside it.
+        "nested loops" => {
+            let half = n / 2;
+            for i in 0..half {
+                b.switch_to(blocks[i]);
+                b.jump(blocks[if i + 1 < half { i + 1 } else { half + i }]);
+                b.switch_to(blocks[half + i]);
+                let c = cond(&mut b);
+                b.branch(c, blocks[i], if i == 0 { exit } else { blocks[half + i - 1] });
+            }
+        }
+        // One switch over every other block, each of which jumps to the exit.
+        _ => {
+            b.switch_to(blocks[0]);
+            let selector = b.get_reg(R1);
+            let cases: Vec<(u64, Block)> = (1..n).map(|i| (i as u64, blocks[i])).collect();
+            b.switch(selector, &cases, exit);
+            for &block in &blocks[1..] {
+                b.switch_to(block);
+                b.jump(exit);
+            }
+        }
+    }
+    b.switch_to(exit);
+    b.ret(&[SP], &[]);
+    func
+}
+
+/// Dominator trees of deep and wide shapes: the time per block must not grow with `n`.
+fn bench_dominator_shapes() {
+    let (mut cfg, mut dom) = (Cfg::new(), DomTree::new());
+    for kind in ["chain", "nested ifs", "nested loops", "wide switch"] {
+        let mut line = format!("doms {kind:<13}");
+        for n in [100, 1_000, 10_000, 100_000] {
+            let func = shape(kind, n);
+            cfg.compute(&func);
+            // At least a million blocks or a second, whichever comes first.
+            let (start, mut rounds) = (Instant::now(), 0);
+            while rounds * n < 1_000_000 && (rounds == 0 || start.elapsed().as_secs_f64() < 1.0) {
+                dom.compute(&func, &cfg);
+                rounds += 1;
+            }
+            let seconds = start.elapsed().as_secs_f64();
+            line.push_str(&format!("  {n}: {:.2} M blocks/s", (n * rounds) as f64 / seconds / 1e6));
+            if seconds > 2.0 {
+                break; // the larger sizes would take too long
+            }
+        }
+        println!("{line}");
+    }
+}
+
 // ---- layout experiment ----
 
 /// A cheap deterministic generator for the edit positions.
@@ -522,5 +598,6 @@ fn main() {
     bench_interpreter();
     bench_text(&func);
     bench_analyses(&func);
+    bench_dominator_shapes();
     layout_experiment();
 }
