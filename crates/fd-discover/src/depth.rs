@@ -69,12 +69,15 @@ pub(crate) struct Depths {
     pub underflow: bool,
     states: Vec<Option<State>>,
     work: Vec<usize>,
+    /// Per block, the index of its first operation in `ops`, and one past the last block's.
+    first_op: Vec<u32>,
 }
 
 impl Depths {
-    /// Runs the analysis. `ops` are the stack operations of the function's instructions,
-    /// sorted by address; `blocks` are sorted and disjoint; `succs(b, f)` calls `f` with every
-    /// successor of block `b` inside the function.
+    /// Runs the analysis from the entry block (`None`: every depth is unknown). `ops` are the
+    /// stack operations of the function's instructions, sorted by address; `blocks` are sorted
+    /// and disjoint; `succs(b, f)` calls `f` with every successor of block `b` inside the
+    /// function.
     pub fn analyze(
         &mut self,
         blocks: &[Block],
@@ -90,18 +93,27 @@ impl Depths {
         self.states.resize(blocks.len(), None);
         self.work.clear();
         let Some(entry) = entry else { return };
+        // Blocks and operations are both sorted by address, and every operation is in a block.
+        self.first_op.clear();
+        let mut at = 0;
+        for block in blocks {
+            while ops.get(at).is_some_and(|op| op.0 < block.start) {
+                at += 1;
+            }
+            self.first_op.push(at as u32);
+        }
+        self.first_op.push(ops.len() as u32);
+        let first_op = &self.first_op;
+        let ops_of = |index: usize| {
+            let (from, to) = (first_op[index] as usize, first_op[index + 1] as usize);
+            let end = blocks[index].end();
+            ops[from..to].iter().take_while(move |op| op.0 < end).map(|op| op.1)
+        };
         self.states[entry] = Some(State { sp: entry_depth, fp: UNKNOWN });
         self.work.push(entry);
-        let ops_of = |block: &Block| {
-            let from = ops.partition_point(|op| op.0 < block.start);
-            let to = ops.partition_point(|op| op.0 < block.end());
-            &ops[from..to]
-        };
         while let Some(index) = self.work.pop() {
             let Some(mut state) = self.states[index] else { continue };
-            for &(_, op) in ops_of(&blocks[index]) {
-                state.apply(op);
-            }
+            ops_of(index).for_each(|op| state.apply(op));
             let (states, work) = (&mut self.states, &mut self.work);
             succs(index, &mut |succ| {
                 let merged = states[succ].map_or(state, |old| old.meet(state));
@@ -111,9 +123,9 @@ impl Depths {
                 }
             });
         }
-        for (index, block) in blocks.iter().enumerate() {
+        for index in 0..blocks.len() {
             let Some(mut state) = self.states[index] else { continue };
-            for &(_, op) in ops_of(block) {
+            for op in ops_of(index) {
                 state.apply(op);
                 self.underflow |= state.sp < 0 && state.sp != UNKNOWN;
             }

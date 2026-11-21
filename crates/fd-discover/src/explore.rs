@@ -606,18 +606,23 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
         }
     }
 
-    fn for_successors(&self, block: &Block, mut f: impl FnMut(usize)) {
+    /// Calls `f` with the index of every successor of block `index` inside the function.
+    fn for_successors(&self, index: usize, mut f: impl FnMut(usize)) {
+        let block = &self.blocks[index];
         let mut edge = |target: u32| {
             if let Some(index) = self.block_at(target) {
                 f(index);
             }
         };
+        // The block at the end, if any, is the next one.
+        let next =
+            || (self.blocks.get(index + 1).is_some_and(|b| b.start == block.end())).then_some(index + 1);
         match block.kind() {
-            Kind::Fallthrough | Kind::CondTail => edge(block.end()),
+            Kind::Fallthrough | Kind::CondTail => next().into_iter().for_each(&mut f),
             Kind::Jump | Kind::CondFallOut => edge(block.payload),
             Kind::CondJump => {
                 edge(block.payload);
-                edge(block.end());
+                next().into_iter().for_each(&mut f);
             }
             Kind::Switch => {
                 if let Some(table) = self.tables.get(block.payload as usize) {
@@ -634,8 +639,8 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
         let mut preds = std::mem::take(&mut self.preds);
         preds.clear();
         preds.resize(self.blocks.len(), (0, 0));
-        for (index, block) in self.blocks.iter().enumerate() {
-            self.for_successors(block, |succ| {
+        for index in 0..self.blocks.len() {
+            self.for_successors(index, |succ| {
                 preds[succ].0 += 1;
                 preds[succ].1 = index as u32;
             });
@@ -711,7 +716,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
                 RegEffect::Set(fact) => Some(fact),
             };
             let Some(out) = out else { continue };
-            self.for_successors(&self.blocks[index], |succ| {
+            self.for_successors(index, |succ| {
                 let merged = match states[succ] {
                     None => out,
                     Some(old) => meet(old, out),
@@ -896,13 +901,28 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
         hold
     }
 
-    /// The stack depth at the end of every block (see `crate::depth`).
+    /// The stack depth at the end of every block (see `crate::depth`). Not computed when no
+    /// block leaves the function other than by a return and nothing can make the entry a
+    /// fragment (it is `Strong`): the depths are then of no use.
     fn compute_depths(&mut self) {
-        self.stack_ops.sort_unstable_by_key(|op| op.0);
         let mut depths = std::mem::take(&mut self.depths);
-        let succs = |index: usize, f: &mut dyn FnMut(usize)| self.for_successors(&self.blocks[index], f);
+        let leaves = |b: &Block| {
+            matches!(
+                b.kind(),
+                Kind::TailCall | Kind::CondTail | Kind::FallInto | Kind::CondFallOut | Kind::IndirectJump
+            )
+        };
+        let entry = if self.ctx.strong.get(self.entry) && !self.blocks.iter().any(leaves) {
+            None
+        } else {
+            self.block_at(self.entry)
+        };
+        if entry.is_some() {
+            self.stack_ops.sort_unstable_by_key(|op| op.0);
+        }
+        let succs = |index: usize, f: &mut dyn FnMut(usize)| self.for_successors(index, f);
         let entry_depth = self.ctx.entry_depth.get(&self.entry).copied().unwrap_or(0);
-        depths.analyze(&self.blocks, self.block_at(self.entry), entry_depth, &self.stack_ops, &succs);
+        depths.analyze(&self.blocks, entry, entry_depth, &self.stack_ops, &succs);
         self.depths = depths;
     }
 
@@ -974,7 +994,9 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
             .blocks
             .iter()
             .zip(&self.depths.at_end)
-            .filter(|(b, _)| b.exit_target().is_some() || matches!(b.kind(), Kind::IndirectJump | Kind::TailCall))
+            .filter(|(b, _)| {
+                b.exit_target().is_some() || matches!(b.kind(), Kind::IndirectJump | Kind::TailCall)
+            })
             .filter(|(b, _)| !b.is_import_jump())
             .map(|(b, &depth)| (b.start, depth))
             .collect();
