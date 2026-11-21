@@ -33,12 +33,6 @@ impl Resolver<'_> {
         self.body(self.out.root, Block::NONE, 1);
         self.body(self.out.unreachable, Block::NONE, 1);
         self.loop_forms();
-        // Edge ids that belong to no live terminator have no transfer.
-        for (edge, &transfer) in self.out.transfers.iter_enumerated() {
-            if transfer == Transfer::Goto {
-                self.out.labels.insert(self.func.edge_target(edge));
-            }
-        }
     }
 
     fn classify(&mut self, edge: Edge, cont: Block) -> Transfer {
@@ -48,7 +42,7 @@ impl Resolver<'_> {
         }
         let (brk, brk_depth) = self.s.brk[target];
         let (cnt, cnt_depth) = self.s.cnt[target];
-        match (brk.expand(), cnt.expand()) {
+        let transfer = match (brk.expand(), cnt.expand()) {
             (Some(node), None) => Transfer::Break(node),
             (None, Some(node)) => Transfer::Continue(node),
             // Both lead there. Prefer what C prints without a label: a `break` of the innermost
@@ -61,7 +55,17 @@ impl Resolver<'_> {
                 }
             }
             (None, None) => Transfer::Goto,
+        };
+        // What C can only write as a `goto` needs a label on its target.
+        let plain = match transfer {
+            Transfer::Break(node) => node == self.breakable,
+            Transfer::Continue(node) => node == self.loop_,
+            _ => false,
+        };
+        if !plain {
+            self.out.labels.insert(target);
         }
+        transfer
     }
 
     /// Resolves the edges of an arm: into its body when it has one, else a transfer.

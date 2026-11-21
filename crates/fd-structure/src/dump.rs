@@ -6,7 +6,7 @@
 //!                             break switch(b5))
 //! b4 return                   a block without successor (return, tailcall, trap,
 //!                             unreachable, ijump)
-//! b7:                         b7 is the target of a goto
+//! b7:                         b7 needs a label (`Regions::has_label`)
 //! if (b1 && !b2) {            the condition names blocks: `b1` is true when b1's branch is
 //!   b3                        taken
 //! } else goto b9              an arm is a body, a jump, or nothing (falls through)
@@ -17,7 +17,7 @@
 //!   case 1, 2: {              case values; `default` for the default edge
 //!     b6
 //!   } fallthrough             the end of this body continues into the next case
-//!   default: break switch(b5)
+//!   default: goto b9          a case without body: the jump of its edges, `{}` for none
 //! }
 //! unreachable:                the blocks the entry does not reach follow this line
 //! ```

@@ -46,6 +46,7 @@ mod metrics;
 mod purity;
 mod regions;
 mod resolve;
+mod tails;
 mod verify;
 
 use fd_ir::{Cfg, DomTree, Function};
@@ -56,6 +57,7 @@ pub use loops::{LoopForest, LoopId};
 pub use metrics::Metrics;
 pub use purity::condition_blocks;
 pub use regions::{Case, Cond, CondExit, CondId, LoopForm, LoopInfo, Node, NodeId, Regions, Transfer};
+pub use tails::{TailLimits, duplicate_exit_tails};
 pub use verify::{RegionError, RegionErrorKind, verify_regions};
 
 /// Knobs of [`structure_with`].

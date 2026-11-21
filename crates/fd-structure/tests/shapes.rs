@@ -335,6 +335,7 @@ loop L0 continue=b5 {
     }
   }
   b6 return
+  b5:
   b5
 }
 ",

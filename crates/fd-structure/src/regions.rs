@@ -27,7 +27,8 @@ pub enum Node {
     /// The instructions of `head`, then the test `cond`; `then_body` runs when it is true.
     /// A missing body means the arm consists of the transfer of its edges alone.
     If { head: Block, cond: CondId, then_body: NodeId, else_body: NodeId },
-    /// The instructions of `head`, then its `Switch`. Cases are in [`Regions::cases`].
+    /// The instructions of `head`, then its `Switch`. Cases are in [`Regions::cases`]. A case
+    /// that completes leaves the switch, unless it is marked [`Case::falls_through`].
     Switch { head: Block, first_case: u32, num_cases: u32 },
     /// `for (;;) { body }`: reaching the end of the body starts it again. `index` names the
     /// loop's [`LoopInfo`].
@@ -69,7 +70,8 @@ pub struct Case {
     pub(crate) num_edges: u32,
     /// The case body, or [`NodeId::NONE`] when the case is the transfer of its edges alone.
     pub body: NodeId,
-    /// Some edge at the end of this case's body continues into the body of the next case.
+    /// The end of this case's body continues into the body of the next case instead of leaving
+    /// the switch. Both cases then have a body, and the next one's block takes no parameters.
     pub falls_through: bool,
 }
 
@@ -79,12 +81,14 @@ pub struct Case {
 pub enum Transfer {
     /// No transfer recorded: an edge id that belongs to no live terminator.
     Unset,
-    /// The target is where control continues anyway: the next node, the body the arm or case
-    /// owns, the next case, or the start of the enclosing loop body. Nothing is printed.
+    /// The target is where control continues anyway: the body the arm or case owns, the next
+    /// node, what follows the enclosing `if` or switch, the next case after a case that falls
+    /// through, or the start of the enclosing loop body. No jump is needed.
     Next,
     /// Leave the loop or switch `node`: continue with whatever follows it.
     Break(NodeId),
-    /// Go to the continue target of the loop `node` ([`LoopInfo::continue_target`]).
+    /// Go to the continue target of the loop `node` ([`LoopInfo::continue_target`]): its header,
+    /// or the tail its back edges leave from.
     Continue(NodeId),
     /// Jump to the label of the target block.
     Goto,
@@ -101,7 +105,7 @@ pub enum LoopForm {
     /// the loop and going on, and the header is a condition block: `while (c) { rest }`.
     While,
     /// The last node of the body is an `if` that only chooses between repeating and leaving,
-    /// and no other edge repeats the loop: `do { rest; head } while (c)`.
+    /// and no other edge repeats the loop: `do { rest; head's instructions } while (c)`.
     DoWhile,
 }
 
@@ -112,8 +116,8 @@ pub struct LoopInfo {
     /// The first block of the body.
     pub header: Block,
     pub form: LoopForm,
-    /// Where `Transfer::Continue` of this loop goes: the header, or the block heading the last
-    /// node of the body when every repetition passes through it.
+    /// Where `Transfer::Continue` of this loop goes. When every back edge leaves from the last
+    /// node of the body (the loop's *tail*), it is the block heading that node; else the header.
     pub continue_target: Block,
     /// For a `While` loop: the block that ends the body with the only jump back to the header
     /// (the `step` of a `for`), or [`Block::NONE`].
@@ -261,8 +265,9 @@ impl Regions {
         self.transfers.get(edge).copied().unwrap_or(Transfer::Unset)
     }
 
-    /// Whether some `Goto` transfer targets `block`, which then needs a label in front of its
-    /// own instructions.
+    /// Whether `block` needs a label in front of its own instructions: it is the target of a
+    /// `Goto`, or of a `Break` or `Continue` that C cannot write without one (not of the
+    /// innermost enclosing loop or switch, respectively loop).
     pub fn has_label(&self, block: Block) -> bool {
         self.labels.contains(block)
     }

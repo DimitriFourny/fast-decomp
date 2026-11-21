@@ -3,13 +3,13 @@
 //! The steps, each linear in blocks plus edges (see `docs/STRUCTURE.md`):
 //!
 //! 1. per-block facts over the dominator tree: forward in-degree, depth, subtree size, and
-//!    whether a subtree has an edge leaving it;
+//!    whether a subtree has an edge leaving it; per loop, where it exits to;
 //! 2. short-circuit conditions: a block that is only a condition is folded into the `if` of
 //!    its single predecessor;
-//! 3. placement, bottom-up: each block becomes an arm of its dominator, a node that follows it,
-//!    the follow of a loop, or a deferred tail;
-//! 4. emission, top-down: the tree is written out, flattening `if`/`else` whose arm cannot
-//!    complete.
+//! 3. placement, bottom-up: each block becomes an arm or case of its dominator, a node that
+//!    follows it, the tail of its loop, the follow of a loop, or a deferred tail;
+//! 4. emission, top-down: the tree is written out; an `if`/`else` whose arm cannot complete
+//!    gives up the `else`, a switch with one live case gives up that case's continuation.
 //!
 //! This module only chooses a *shape*. Which edge is a fallthrough, `break`, `continue` or `goto`
 //! is derived afterwards from the finished tree (`resolve`), so no choice made here can produce a
@@ -31,15 +31,16 @@ const CASE_CLIMB_LIMIT: u32 = 256;
 const UNREACHABLE: u32 = u32::MAX;
 
 /// How good a loop-exit candidate is as the loop's follow: gain in plain `break`s, exit of the
-/// loop's test, join of its dominator's arms, size, position.
-type FollowKey = (i32, bool, bool, u32, u32);
+/// loop's test, join of its dominator's arms, leads on (a block that only returns can stay
+/// inside the loop), size, position.
+type FollowKey = (i32, bool, bool, bool, u32, u32);
 
 /// A case body whose node is not emitted yet.
 const PENDING: NodeId = NodeId::from_u32(u32::MAX - 1);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Place {
-    /// Not decided (yet): ends up in the function body when nothing claims it.
+    /// Not decided yet. Only the entry block keeps this.
     Unset,
     /// The body of an `if` arm or switch case of the block that dominates it.
     Arm,
@@ -677,7 +678,11 @@ impl Builder<'_> {
             let Some(dominator) = self.dom.idom(block) else { continue };
             let is_switch = self.s.term[dominator].op == Some(Op::Switch);
             let from_switch = || self.cfg.preds(block).iter().filter(|&&p| p == dominator).count() as u32;
-            let in_case = is_switch && from_switch() == self.s.info[block].fwd_in;
+            // A switch whose edges all go to one block is not expected to keep it as a case.
+            let entries = if is_switch { from_switch() } else { 0 };
+            let in_case = entries != 0
+                && entries == self.s.info[block].fwd_in
+                && (entries as usize) < self.s.term[dominator].edges().len();
             self.s.info[block].switch = if in_case { dominator } else { self.s.info[dominator].switch };
         }
     }
@@ -1127,7 +1132,7 @@ impl Builder<'_> {
             }
             let gain = if info.ownable || info.natural { plain - info.fwd_in as i32 } else { plain };
             let test_exit = self.is_test_exit(loop_, header, cand);
-            let key = (gain, test_exit, info.natural, info.size, info.rpo);
+            let key = (gain, test_exit, info.natural, !info.is_sink(), info.size, info.rpo);
             if best.is_none_or(|(best_key, _)| key > best_key) {
                 best = Some((key, cand));
             }
@@ -1136,7 +1141,7 @@ impl Builder<'_> {
         // not when the loop also leaves to a block its header does not dominate: only a loop
         // with nothing after it can reach that block by `break`.
         let outer_exit = self.s.loop_low[loop_] < self.s.info[header].depth;
-        let follow = best.and_then(|((gain, test_exit, natural, _, _), cand)| {
+        let follow = best.and_then(|((gain, test_exit, natural, ..), cand)| {
             let reads_as_exit = test_exit || natural || !self.s.info[cand].is_sink();
             (gain > 0 || (gain == 0 && !outer_exit && reads_as_exit)).then_some(cand)
         });

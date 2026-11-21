@@ -53,7 +53,8 @@ pub enum RegionErrorKind {
     BadCases,
     /// A `Break`/`Continue` naming a node that does not enclose the edge or has the wrong kind.
     BadJumpScope,
-    /// A `Goto` to a block without a label, or a label no `Goto` uses.
+    /// A jump that C writes as `goto` (a `Goto`, or a `Break`/`Continue` of a construct that is
+    /// not the innermost one) to a block without a label, or a label no such jump uses.
     BadLabel,
     /// A loop record that does not describe its node (header, form, continue target, step).
     BadLoopInfo,
@@ -372,6 +373,7 @@ impl Verifier<'_> {
                 if !is_self && !self.encloses(scope, node) {
                     return Err(error(BadJumpScope, node, block, edge));
                 }
+                self.goto_target[target.index()] |= scope != self.innermost(node, in_switch, false);
                 match self.r.node(scope) {
                     Node::Loop { .. } | Node::Switch { .. } => self.follow[scope.index()],
                     _ => return Err(error(BadJumpScope, node, block, edge)),
@@ -381,6 +383,7 @@ impl Verifier<'_> {
                 if !self.encloses(scope, node) {
                     return Err(error(BadJumpScope, node, block, edge));
                 }
+                self.goto_target[target.index()] |= scope != self.innermost(node, false, true);
                 match self.r.loop_info(scope) {
                     Some(info) => info.continue_target,
                     None => return Err(error(BadJumpScope, node, block, edge)),
@@ -393,6 +396,24 @@ impl Verifier<'_> {
             Transfer::Operand | Transfer::Unset => return Err(error(BadTransfer, node, block, edge)),
         };
         if reached == target { Ok(()) } else { Err(error(WrongTarget, node, block, edge)) }
+    }
+
+    /// The innermost loop (or, unless `loops_only`, loop or switch) around an edge at `node`:
+    /// what a plain `continue` or `break` there refers to. The case edges of a switch are inside
+    /// it (`in_switch`).
+    fn innermost(&self, node: NodeId, in_switch: bool, loops_only: bool) -> NodeId {
+        if in_switch && !loops_only {
+            return node;
+        }
+        let mut at = self.parent[node.index()];
+        while let Some(ancestor) = at.expand() {
+            match self.r.node(ancestor) {
+                Node::Loop { .. } => return ancestor,
+                Node::Switch { .. } if !loops_only => return ancestor,
+                _ => at = self.parent[ancestor.index()],
+            }
+        }
+        NodeId::NONE
     }
 
     /// Whether `scope` is a proper ancestor of `node`.

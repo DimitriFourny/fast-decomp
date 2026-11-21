@@ -227,3 +227,24 @@ fn stress_shapes() {
     assert_eq!(ladder.metrics.loops(), 0);
     assert!(ladder.metrics.gotos >= 500);
 }
+
+/// Functions the IR verifier would reject still structure without panicking: no blocks at all,
+/// and a block without terminator (it is a block with no successor).
+#[test]
+fn malformed_functions_do_not_panic() {
+    use fd_ir::{Cfg, DomTree, Function, test_isa::ISA};
+    use fd_structure::{Regions, StructureScratch, dump, structure, verify_regions};
+    let empty = Function::new(&ISA);
+    let open =
+        fd_ir::parse("func @0x0 isa=test form=ssa {\nb0:\n  v0:64 = const 1\nb1:\n  jump b0\n}\n", &ISA)
+            .unwrap();
+    for func in [&empty, &open] {
+        let (mut cfg, mut dom) = (Cfg::new(), DomTree::new());
+        cfg.compute(func);
+        dom.compute(func, &cfg);
+        let (mut regions, mut scratch) = (Regions::new(), StructureScratch::new());
+        structure(func, &cfg, &dom, &mut regions, &mut scratch);
+        assert_eq!(verify_regions(func, &cfg, &regions), Ok(()));
+        let _ = dump(func, &regions);
+    }
+}
