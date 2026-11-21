@@ -1,0 +1,48 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+# Versions are pinned once here; crates use `name.workspace = true`.
+# Adding a dependency: pure Rust, permissive license, justified in the commit message.
+[workspace.dependencies]
+fd-core = { path = "crates/fd-core" }
+fd-ir = { path = "crates/fd-ir" }
+fd-image = { path = "crates/fd-image" }
+fd-discover = { path = "crates/fd-discover" }
+fd-x86 = { path = "crates/fd-x86" }
+fd-opt = { path = "crates/fd-opt" }
+fd-analysis = { path = "crates/fd-analysis" }
+fd-structure = { path = "crates/fd-structure" }
+fd-emit = { path = "crates/fd-emit" }
+fd-pipeline = { path = "crates/fd-pipeline" }
+fd-testkit = { path = "crates/fd-testkit" }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 16
+debug = "line-tables-only"
+
+# Maximum-speed build used for published numbers.
+[profile.bench-max]
+inherits = "release"
+lto = "fat"
+codegen-units = 1

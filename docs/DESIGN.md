@@ -1,0 +1,320 @@
+# fast-decomp: design
+
+fast-decomp is a static decompiler written in Rust. It continues the work of
+[open-decomp](https://github.com/DimitriFourny/open-decomp) (TypeScript) with a different goal: decompile
+**whole programs the size of a game** (tens to hundreds of MB of code, 10^5 to 10^6 functions) in minutes,
+so that people can read them and write mods. Two properties decide every trade-off, in this order:
+
+1. **Valid.** The output never states something the machine code does not do. Anything not understood is
+   printed as an explicit unknown, never dropped and never guessed silently.
+2. **Fast.** Whole-program throughput is a feature. Speed replaces open-decomp's caching, budgets and
+   on-demand machinery: if everything is recomputed in seconds, none of that is needed.
+
+This file is the contract between the people (and agents) working on the crates. It states decisions and
+interfaces between crates. Each crate documents its own internals in `docs/<topic>.md`.
+
+## What we keep from open-decomp, and what we change
+
+Kept (these worked):
+
+- The pipeline shape: load → discover functions and CFGs → lift to a typed IR → SSA → simplify → stack,
+  calls and types → structure control flow → emit C-like pseudocode.
+- Explicit unknowns: an unsupported instruction becomes an `unknown` effect with the *smallest proven*
+  clobber set (the decoder's access sets bound it), never the whole machine state when avoidable.
+- Refuse rather than guess: invalid bytes are not a trap, an unresolved indirect jump gets no invented
+  edge, a call gets no invented prototype. Heuristic facts are allowed only when marked as such in the
+  output (`likely`), and never feed a transformation that could change meaning.
+- Determinism: same input and same version give byte-identical output, for any thread count.
+- Its measured lessons (see `Lessons` at the end): each one is a requirement here.
+
+Changed (these were the cost):
+
+| open-decomp | fast-decomp |
+| --- | --- |
+| Per-function, on demand, cached in SQLite, callee units recomputed per request | One whole-program pass, bottom-up over the call graph, each function processed once, in parallel |
+| Work budgets and partial states everywhere | No budgets. Algorithms are near-linear; a pathological function gets a size cut-off with an explicit diagnostic |
+| Content-hash (SHA-256) identities, zod-validated JSON records, evidence graph | Dense `u32` indices into arenas, plain structs, addresses as provenance |
+| IR verifier on every pass in production | Verifier in tests, debug builds and `--verify`; release trusts tested passes |
+| A runtime guard block around every FP instruction and every division | Documented *premises* (below) and trap semantics inside the IR ops |
+| Eager x86 flags (6 writes per ALU instruction) | Flags written only when a later instruction may read them (flag liveness from the decoder's flag sets) |
+| Three complete targets, refuse the rest | Same three, staged: **x86-64 PE and ELF first** (games), AArch64 Mach-O after the x86 pipeline is solid |
+
+## Targets and milestones
+
+- **M0 foundation.** IR (model, builder, text form, verifier, interpreter), image loaders (PE, ELF,
+  Mach-O), native-execution test harness, test corpus.
+- **M1 end to end on x86-64.** Discovery → lift → SSA → simplification → stack → structuring → C-like
+  text, for ELF and PE. CLI: `info`, `functions`, `disasm`, `ir`, `decompile`, `export`, `bench`.
+  Gates: validity checks V1–V4 below pass; every corpus binary exports with zero internal errors.
+- **M2 quality.** Call arguments and results from callee summaries and library prototypes, strings and
+  globals, switch recovery, callee-saved/prologue/canary noise removed, types and struct fields,
+  expression clean-up, symbol names (PDB, DWARF, demangling).
+- **M3 scale.** 100 MB+ binaries (real game executables and engines), memory bounds, C++ (vtables, EH),
+  packed or odd PE files degrade gracefully.
+- **M4.** AArch64 Mach-O; a project file with user names/types/comments that survives re-runs; an agent
+  surface (MCP); output that recompiles.
+
+Speed targets (hypotheses to measure against, on a 6-core x86-64 VM): SQLite 3.54 `-O2` (1,644
+functions) fully exported in under 0.5 s wall; a 120 MB C++ ELF fully exported in under 2 minutes with
+peak RSS under 4 GB. open-decomp needs about 10 minutes and 5 GB of cache for SQLite.
+
+## Workspace
+
+```
+crates/
+  fd-core       ids, addresses, arenas, bitsets, diagnostics, the decoded function graph (FuncGraph)
+  fd-ir         IR data model, builder, text printer/parser, verifier, interpreter, register/ABI descriptors
+  fd-image      PE / ELF / Mach-O  ->  Image (zero-copy view: mappings, sections, symbols, imports, hints)
+  fd-discover   function discovery, CFG recovery, jump tables, noreturn, call graph  ->  Program
+  fd-x86        x86-64 register model, ABIs (SysV, Win64), lifter: FuncGraph -> IR (register form)
+  fd-opt        SSA construction and simplification passes
+  fd-analysis   stack frame, calls and summaries, types
+  fd-structure  CFG -> region tree (loops, ifs, switches, labels)
+  fd-emit       region tree + SSA -> C-like text
+  fd-pipeline   whole-program driver: scheduling, parallelism, results; the library API
+  fd-cli        the `fast-decomp` binary
+  fd-testkit    dev-only: native execution harness, corpus helpers, differential test drivers
+```
+
+Dependency direction (no cycles): `fd-core` ← `fd-ir` ← {`fd-x86`, `fd-opt`, `fd-analysis`,
+`fd-structure`, `fd-emit`}; `fd-core` ← `fd-image` ← `fd-discover`; `fd-pipeline` depends on all of
+them; `fd-cli` only on `fd-pipeline`. `fd-x86` does not depend on `fd-discover` (it consumes
+`fd_core::FuncGraph` and code bytes). A later `fd-arm64` mirrors `fd-x86`.
+
+External crates (pinned in the root `Cargo.toml`): `iced-x86` (decoder, instruction info, formatter),
+`object` (low-level container structs only), `memmap2`, `rayon`, `rustc-hash`, `smallvec`. A new
+dependency must be pure Rust, permissively licensed, and justified in the commit that adds it.
+
+## Data flow
+
+```
+file ──fd-image──▶ Image ──fd-discover──▶ Program { functions: [FuncGraph], call graph, imports, xrefs }
+                                             │
+            for each function, bottom-up over call-graph SCCs, in parallel (fd-pipeline):
+                                             ▼
+   FuncGraph ─fd-x86─▶ IR (register form) ─fd-opt─▶ SSA, simplified ─fd-analysis─▶ + frame, calls, types
+        ─fd-structure─▶ region tree ─fd-emit─▶ text      and a Summary published for the callers
+```
+
+### fd-core
+
+- `Va(u64)` virtual address, `Rva(u32)`. Dense id newtypes via one macro (`u32`, `Idx`-style, with a
+  typed `IdxVec<I, T>`), a fixed and a growable bitset, a bump arena or reusable-buffer helpers,
+  `Diagnostic { severity, code, va, message }`.
+- `FuncGraph`: one discovered function, the interface between discovery and lifters:
+  entry `Va`; basic blocks as contiguous address ranges sorted by address (a function may be
+  non-contiguous: `.cold` parts, shared tails); per block its successor edges with kinds
+  (`Fallthrough`, `Jump`, `CondTaken`, `CondNotTaken`, `SwitchCase(i)`), and how it ends
+  (`Jump`, `CondJump`, `Switch { table }`, `Call`-then-fallthrough is *not* a block end, `Return`,
+  `TailCall { target }`, `IndirectJump` unresolved, `Trap`, `NoReturnCall`, `Invalid`/`Unknown`);
+  recovered jump tables (target list, selector bound, table address, entry encoding); call sites with
+  their direct target when known. It stores no decoded instructions: lifters re-decode the byte ranges
+  (decoding is cheap and keeps the graph small).
+
+### fd-ir
+
+One IR, used in two forms. The same data structure serves both; a flag says which form a function is in.
+
+- **Layout.** Function-local and data-oriented: instructions in one `IdxVec`, operands in a shared
+  pool, blocks as ordered instruction lists. Every id is a `u32`. No `Rc`, no `Box` per node, no
+  `String` in instruction data. A `Function` can be `clear()`ed and reused for the next function so the
+  per-thread allocations are recycled.
+- **Types.** A type is a bit width (`1, 8, 16, 32, 64, 128, 256`, any width up to 512 is legal).
+  No signedness and no float types: operations carry the interpretation (`SDiv` vs `UDiv`,
+  `FAdd` on 32 or 64 bits). Vector operations name their lane width.
+- **Values.** An SSA value is the result of an instruction. Constants are instructions with an inline
+  64-bit immediate (wider constants live in a side pool).
+- **Register form** (lifter output): machine registers are accessed with `GetReg` / `SetReg` on
+  *root* registers described by the ISA's `RegDesc` table (x86: 16 GPRs of 64 bits, each flag as a
+  1-bit register, 16 XMM roots of 128 bits and their upper YMM halves as separate 128-bit roots, MXCSR,
+  FS/GS base, x87 state as coarse roots). Sub-register semantics (EAX zero-extends, AL preserves) are
+  expanded by the lifter into extract/insert on the root. Instruction order inside a block is the
+  effect order.
+- **SSA form** (after `fd-opt`): no `GetReg`/`SetReg` remain. Blocks take parameters, branches pass
+  arguments (no phi nodes). Function inputs are `EntryReg(reg)` values. A call takes the SSA values of
+  the ABI's candidate argument registers and the stack pointer as its *snapshot*, and defines one
+  `CallDef(call, reg)` value per register it clobbers; analysis later narrows the snapshot to real
+  arguments and results. `Return` likewise carries a snapshot (candidate result registers, callee-saved
+  registers, stack pointer), which is how preserved registers and stack balance are proven.
+- **Operations** (closed enum):
+  - pure: constants, integer arithmetic and bitwise ops, shifts and rotates, comparisons (1-bit result),
+    `ZExt`/`SExt`/`Trunc`, `Extract`/`Insert`/`Concat`, `Select`, bit counts and byte swap, carry /
+    overflow / parity helpers for flags, float arithmetic, comparisons and conversions, lane-wise vector
+    ops, `Undef(reason)`;
+  - ordered: `Load`, `Store` (little-endian, width from the type), `Call`, `Unknown` (an effect with an
+    explicit read set, write set and memory behaviour, plus a reason), `Intrinsic` (a named opaque
+    operation with explicit operands and results, e.g. `cpuid`), `TrapIf(cond, kind)`;
+  - terminators: `Jump`, `Branch`, `Switch`, `Return`, `TailCall`, `IndirectJump` (unresolved),
+    `Trap(kind)`, `Unreachable` (after a call proven not to return).
+- **Trap semantics live in the ops.** Integer division traps on a zero divisor and on signed overflow,
+  as x86 does; wider-than-result x86 divisions add a `TrapIf` for quotient overflow. An ISA whose
+  division does not trap (AArch64) lifts to a `Select`. No guard blocks.
+- **Provenance.** Every instruction records the address of the machine instruction it came from (or a
+  synthetic marker). That is the whole provenance model.
+- **Text form.** A printer and a parser for a readable textual IR. Pass tests are written in it.
+- **Verifier.** Types, operand counts, dominance of definitions, terminator placement, form rules.
+- **Interpreter.** Concrete evaluation of a function on a given register and memory state, with a
+  recorded trace of observable events (stores, calls with their snapshots, the return snapshot, traps).
+  It is the reference semantics of the IR, used only by tests and by `--verify`-style self checks, and
+  it is the basis of validity checks V1 and V3.
+- **`AbiDesc`.** Plain data describing a calling convention over `RegDesc` ids: argument registers by
+  class, result registers, callee-saved set, stack pointer, shadow space and red zone, registers
+  clobbered by an unknown call. `fd-x86` provides the SysV and Win64 instances.
+
+The normative description is `docs/IR.md`, written with the crate.
+
+### fd-image
+
+Parses PE (x86-64), ELF (x86-64) and Mach-O (arm64, including fat files) into one `Image`:
+memory-mapped bytes, mappings (VA range → file range, permissions, zero-fill tail), sections, symbols,
+imports (with the address of their slot *and* of their callable stub: PLT entry, IAT thunk, Mach-O
+stub), exports, relocations that matter (relative relocs for pointer tables, GOT), function-start and
+function-range hints (PE `.pdata` + unwind info, ELF `.eh_frame` FDEs and symbols, Mach-O
+`LC_FUNCTION_STARTS`), entry points, debug-file pointers (PDB path/GUID, build id), TLS. Address
+translation distinguishes mapped bytes, zero-fill and unmapped. Malformed input never panics: loaders
+return an error or degrade with a diagnostic (games ship packed and odd PE files).
+
+### fd-discover
+
+Whole-image function discovery and CFG recovery, producing `Program`: functions (`FuncGraph`), the
+direct call graph, import stubs classified and named, data/code cross references, strings, and
+per-function `noreturn` facts propagated to a fixpoint (a `noreturn` callee ends the caller's block).
+Seeds: entry points, exports, symbols, unwind/function-start hints, then call targets found while
+exploring, then prologue-free gap scanning only for bytes still unclaimed (marked lower confidence).
+Jump tables are recovered only when the bound and the table are proven from the code (bounded selector,
+table in read-only data); otherwise the jump stays `IndirectJump`. ISA specifics sit behind one small
+trait so AArch64 can be added; the x86 implementation uses `iced-x86` directly.
+
+### fd-x86
+
+`lift(graph, code bytes, abi, &mut Function)`: re-decodes each block with `iced-x86` and emits
+register-form IR. Hand-written semantics per mnemonic, exact for every operand form accepted,
+including flags. Requirements carried over from open-decomp's findings:
+
+- an instruction without semantics becomes `Unknown` bounded by iced's `InstructionInfo` (registers
+  and flags written, memory read/written), and lifting continues;
+- `call` pushes no visible return address (the call op models the transfer; RSP is unchanged after it
+  under premise P4); `ret` is `Return`; a jump to another function is `TailCall`, including
+  conditional ones;
+- flags are only materialised when live (backward flag liveness over the function from iced's
+  RFLAGS read/written sets), and compare-and-branch patterns should lift to a direct comparison;
+- common game-code families are first class: SSE/SSE2 scalar and packed float and integer, `cmov`,
+  `setcc`, `bt*`, `bsf/bsr/tzcnt/lzcnt/popcnt`, `shld/shrd`, `rep movs/stos`, `xchg`, `cmpxchg`,
+  `lock` prefixes, `imul/mul/div/idiv` in all forms. AVX (VEX) next. x87 and AVX-512 may stay bounded
+  unknowns at first.
+
+### fd-opt
+
+- SSA construction in one pass (Braun et al., sealed blocks, trivial-parameter removal) directly from
+  register form.
+- Simplification to a fixpoint with a worklist: constant folding (through the interpreter's evaluation
+  function, one definition of semantics), algebraic identities, extract/insert/extend chains, flag
+  expressions back to comparisons, copy propagation, dead code elimination (pure ops and unread
+  register definitions; `Load` is removable only if the address is provably valid or under a
+  documented premise), branch folding, block merging, `TrapIf` removal when the condition is proven
+  false.
+- Every rewrite must be an equivalence of the IR semantics. Each rule has a test; the whole pass is
+  checked by V3.
+
+### fd-analysis
+
+- **Stack.** Express the stack pointer as `entry_sp + constant`; classify stack accesses into slots;
+  promote slots whose address does not escape to SSA values (so callee-saved pushes, spills and
+  argument homes disappear); keep escaped ranges as frame objects.
+- **Calls.** Direct calls use the callee's `Summary` (computed earlier, bottom-up): parameters really
+  read, result registers really written, preserved registers, `noreturn`, stack behaviour. Imports use
+  library prototypes. Indirect and unknown calls keep an open argument list; a *prepared-register*
+  heuristic may propose arguments, marked `likely`.
+- **Summary** of the current function for its callers: used argument registers (in ABI order, with
+  widths), written result registers and their width, proven-preserved registers, `noreturn`,
+  variadic evidence.
+- **Types.** Widths and signedness from operations, pointers from address use, struct field accesses
+  grouped per base pointer. Later: propagation across calls.
+
+### fd-structure and fd-emit
+
+Structuring turns the SSA CFG into a region tree (sequence, if/else, loops with break/continue,
+switch, and labelled gotos as the fallback), following the collapse rules documented in open-decomp's
+`docs/internals/structuring-emission.md`. Emission builds expression trees from single-use SSA values,
+assigns variables to the remaining values (coalescing block parameters), and prints C-like text with
+one address comment per statement when asked. Every construct that is not proven (unknown effects,
+unresolved jumps, likely arguments) prints visibly.
+
+### fd-pipeline and fd-cli
+
+`Program` in, results out. Call-graph SCCs are processed bottom-up; independent SCCs run in parallel on
+a `rayon` pool; each worker owns reusable scratch state (`Function`, analysis buffers, output buffer).
+A function's result is its text, its `Summary` and its diagnostics. A panic in one function is caught,
+recorded as an internal error for that function (a bug to fix, never an accepted state) and does not
+stop the run. Output is ordered by address, so it does not depend on scheduling. The CLI writes
+either one file per function (bucketed directories, greppable by agents) or one file per image, plus an
+index (address, size, name, state).
+
+## Premises
+
+Facts the output relies on without proving them per function. They are few, fixed, listed here and
+reported by the CLI; a function whose code visibly violates one (e.g. writes MXCSR) is flagged.
+
+- **P1 ABI conformance.** An unknown, imported or indirect callee preserves the callee-saved registers
+  of the platform ABI and returns with the stack pointer where the ABI says. Direct callees are checked
+  instead (their summary proves or refutes it).
+- **P2 Default FP environment.** MXCSR (and FPCR on AArch64) hold the ABI default at entry: round to
+  nearest, exceptions masked, no DAZ/FTZ.
+- **P3 Direction flag clear** at function entry and at calls, as both x86-64 ABIs require.
+- **P4 Calls return.** A call that is not proven `noreturn` returns to the next instruction with the
+  caller's frame intact; the return address slot is not read or written by the function body.
+- **P5 Static code.** Code is not self-modifying; bytes in read-only mappings do not change.
+- **P6 Stack discipline.** Memory accesses through pointers not derived from the stack pointer do not
+  touch the function's non-escaped stack slots.
+
+## Validity checks
+
+- **V1 Lifter vs CPU.** On an x86-64 host, `fd-testkit` executes single instructions natively on
+  random states and compares registers, flags (minus architecturally undefined ones) and memory with
+  the IR interpreter run on the lifted instruction. Every lifted mnemonic and operand form is covered.
+- **V2 Verifier.** Every test runs the IR verifier after every pass; `--verify` does it in the CLI.
+- **V3 Pass equivalence.** For corpus functions, the interpreter runs the IR before and after each
+  pass on random inputs with a shared memory model; observable traces must match.
+- **V4 Corpus.** Every corpus binary (SQLite, Lua, zlib at several optimisation levels and compilers,
+  ELF and PE; later large C++ binaries) exports with zero internal errors; counters (unknown effects,
+  unresolved jumps, gotos, likely facts) are tracked over time in `docs/STATUS.md`.
+- **V5 Recompile (later).** Emitted C for pure corpus functions is compiled and run against the
+  original on random inputs.
+
+## Performance rules
+
+- No per-instruction heap allocation on hot paths: reuse buffers (`clear()`, not `new`), index-based
+  data, `SmallVec` for short operand lists.
+- Dense maps (vectors indexed by id) and bitsets before hash maps; `rustc-hash` when hashing is needed.
+- No formatting (`format!`, `String`) in analysis code; text is written once, into a reused buffer.
+- No locks on the per-function path. Program-wide data is read-only during the parallel phase;
+  summaries are published through write-once cells.
+- Near-linear algorithms. Anything super-linear in function size needs a cut-off and a diagnostic.
+- Measure before optimising: `fast-decomp bench` reports time per stage and functions per second;
+  numbers go in `docs/STATUS.md`.
+- `unsafe` is denied workspace-wide. A crate that needs it (`fd-image` for the memory map,
+  `fd-testkit` for native execution) allows it locally with a comment on each block.
+- No `unwrap`/indexing panics on data derived from the input file. Internal invariants may assert.
+
+## Lessons from open-decomp (requirements here)
+
+Measured on SQLite, Lua and zlib builds during open-decomp's quality rounds:
+
+1. Import stubs (PLT, IAT thunks) must be recognised, named and given the import's prototype and
+   `noreturn`; otherwise calls print as `sub_…`, fallthrough after `abort` corrupts CFGs, and the next
+   function gets absorbed.
+2. An unknown instruction must not clobber `rsp` or unrelated state (it produced fake parameters and
+   broken frames).
+3. Prologue pushes, the return address and the stack canary must not appear as statements.
+4. Result register and width come from what the function writes at its exits, joined over all exits;
+   integer vs float result is decided by which register is written, never by leftover state.
+5. Compilers (gcc IPA-RA) keep values in caller-saved registers across calls to local functions that
+   do not write them: the callee's proven written-register set, not the ABI set, defines the clobbers
+   of a direct call.
+6. Variadic functions must not print 14 parameters: detect the register save area pattern.
+7. Division by constants, 128-bit division helpers and switch selectors (rebased cases) need dedicated
+   expression rules.
+8. Conditional tail calls, `.cold` fragments and noreturn fallthrough need first-class CFG handling.
+9. Stripped ELF needs `.eh_frame`, PE needs `.pdata`, for function starts.
+10. The orchestration (store, schemas, hashing, verifier, callee re-preparation) cost more than the
+    decompiler proper. Keep the driver thin.
