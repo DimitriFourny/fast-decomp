@@ -445,6 +445,12 @@ fn header_errors() {
         16,
         "the function is for isa `x86`, the parser was given `test`",
     );
+    // Isa names may contain `-` (`x86-64`, the name the printer writes for fd-x86).
+    expect(
+        error("func @0x10 isa=x86-64 form=reg {\n}\n"),
+        16,
+        "the function is for isa `x86-64`, the parser was given `test`",
+    );
     expect(error("func @0x10 isa=test {\n}\n"), 21, "expected `form=reg` or `form=ssa`, found `{`");
     expect(error("func @0x10 isa=test form=cfg {\n}\n"), 26, "expected `reg` or `ssa`, found `cfg`");
     expect(error("func @0x10 isa=test form=reg\nb0:\n}\n"), 29, "expected `{`, found end of line");
