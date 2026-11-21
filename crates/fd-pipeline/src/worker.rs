@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 use fd_analysis::check::{FrameCheckOptions, FrameChecker};
-use fd_analysis::interface::{Evidence, InterfaceContext, check_summary, written_registers};
+use fd_analysis::interface::{Evidence, InterfaceContext, written_registers};
 use fd_analysis::stack::{CanaryFacts, EscapeRule, StackContext};
 use fd_analysis::{AnalysisScratch, Context, Facts, analyze_interface_stage, analyze_stack_stage};
 use fd_core::{BlockEnd, DiagCode, Diagnostic, FuncGraph, FuncGraphBuilder, Severity, Va};
@@ -432,6 +432,7 @@ impl Worker {
                 strings: Some(&strings),
                 unknown_call: Some(fd_x86::call_sets(session.abi())),
                 written: Some(self.written),
+                verify: verify.is_some(),
             },
         };
         let abi = session.abi();
@@ -452,7 +453,7 @@ impl Worker {
             if !well_formed {
                 *state = State::VerifyFailed;
             } else {
-                let frame_options = FrameCheckOptions {
+                let mut frame_options = FrameCheckOptions {
                     runs: options.equiv_runs,
                     seed: entry.0,
                     step_limit: options.step_limit,
@@ -463,14 +464,21 @@ impl Worker {
                     frame: &self.facts.frame,
                     is_check: Some(&is_check),
                     canary: &session.canary_sources,
+                    independent_answers: false,
                 };
-                if let Err(mismatch) = self.frame_checker.check(&self.optimized, &self.func, &frame_options) {
+                // The stack stage, then the interface stage (which narrows call snapshots: callees
+                // answer independently of them there).
+                if let Err(mismatch) = self.frame_checker.check(&self.optimized, &self.spare, &frame_options)
+                {
                     self.diagnostics.push(internal(entry, format!("verify(stack): {mismatch}")));
                     *state = State::VerifyFailed;
                 }
-                if let Err(problem) =
-                    check_summary(&self.spare, abi, &ctx.interface, &self.facts.frame, &self.facts.summary)
-                {
+                frame_options.independent_answers = true;
+                if let Err(mismatch) = self.frame_checker.check(&self.spare, &self.func, &frame_options) {
+                    self.diagnostics.push(internal(entry, format!("verify(interface): {mismatch}")));
+                    *state = State::VerifyFailed;
+                }
+                if let Some(problem) = self.facts.interface.check.take() {
                     self.diagnostics.push(internal(entry, format!("verify(summary): {problem}")));
                     *state = State::VerifyFailed;
                 }

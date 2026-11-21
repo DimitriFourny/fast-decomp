@@ -267,18 +267,27 @@ impl ImportSpecs {
         let Some(library) = library else { return Vec::new() };
         let mut out = Vec::new();
         let dflt = fd_x86::call_sets(abi);
+        let mut exports: Vec<u64> = image.exports().filter_map(|e| e.va).collect();
+        exports.sort_unstable();
         for f in program.functions() {
             if f.thunk_import().is_some() {
                 continue;
             }
             let Some(name) = f.name() else { continue };
             let Some(proto) = library.lookup_c_name(name) else { continue };
+            // A file-local symbol is the program's own function whatever its name.
+            let global = exports.binary_search(&f.entry().0).is_ok()
+                || image
+                    .symbols_at(f.entry().0)
+                    .any(|s| s.name == name && s.binding != fd_image::Binding::Local);
+            if !global {
+                continue;
+            }
             if let Some(spec) = self.place(library, proto, abi, false, dflt) {
                 out.push((f.id(), self.own.len() as u32));
                 self.own.push(spec);
             }
         }
-        let _ = image;
         out
     }
 

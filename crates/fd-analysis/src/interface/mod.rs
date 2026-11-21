@@ -266,6 +266,9 @@ pub struct InterfaceContext<'a> {
     /// The registers the function's register-form IR may write ([`written_registers`]); a
     /// register outside it holds its entry value everywhere. `None`: not known.
     pub written: Option<RegSet>,
+    /// Run [`check_summary`] on the function as the summary describes it (after the call
+    /// snapshots are narrowed, before the returns are); the result is `Interface::check`.
+    pub verify: bool,
 }
 
 /// The registers a register-form function may change: every `SetReg` target and every register a
@@ -369,6 +372,8 @@ pub struct Interface {
     pub args: Vec<Arg>,
     /// Notes for the header (rule decisions worth showing).
     pub notes: Vec<&'static str>,
+    /// With `InterfaceContext::verify`: the first violation [`check_summary`] found.
+    pub check: Option<String>,
 }
 
 impl Interface {
@@ -381,6 +386,7 @@ impl Interface {
         self.calls.clear();
         self.args.clear();
         self.notes.clear();
+        self.check = None;
     }
 
     pub fn call_args(&self, call: &CallArgs) -> &[Arg] {

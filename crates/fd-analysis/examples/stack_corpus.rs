@@ -248,6 +248,7 @@ fn run_file(
                 frame,
                 is_check: Some(&is_check),
                 canary: &sources,
+                independent_answers: false,
             };
             if dump.is_some() {
                 let result = checker.check_run(&optimized, &lifted, function.entry().0, false, &options);

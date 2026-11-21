@@ -56,6 +56,7 @@ fn random_programs() {
                 frame: &facts.frame,
                 is_check: None,
                 canary: &[],
+                independent_answers: false,
             };
             match checker.check(&optimized, &func, &options) {
                 Ok(stats) => compared += u64::from(stats.runs),
