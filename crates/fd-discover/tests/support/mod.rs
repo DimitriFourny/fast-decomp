@@ -27,11 +27,12 @@ pub struct Setup<'e> {
     pub hints: bool,
     pub pointers: bool,
     pub gaps: bool,
+    pub unproven_tables: bool,
 }
 
 impl Default for Setup<'_> {
     fn default() -> Self {
-        Setup { entries: &[], hints: true, pointers: true, gaps: true }
+        Setup { entries: &[], hints: true, pointers: true, gaps: true, unproven_tables: true }
     }
 }
 
@@ -45,6 +46,7 @@ pub fn run_setup(image: &Image, setup: Setup<'_>) -> Program {
         noreturn_symbol: Some(&noreturn_symbol),
         extra_entries: setup.entries,
         use_hints: setup.hints,
+        unproven_tables: setup.unproven_tables,
         pointer_scan: setup.pointers,
         gap_scan: setup.gaps,
     };

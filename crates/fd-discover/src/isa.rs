@@ -104,7 +104,11 @@ pub(crate) enum JumpProof {
     /// `needs` is the set of registers (ISA numbering, bit per register) whose value at the
     /// chain start the proof was missing; `settled` says that no knowledge about earlier code
     /// can change the answer (the target is a pointer read from a location that is no table).
-    Unresolved { table_like: bool, needs: u32, settled: bool },
+    Unresolved {
+        table_like: bool,
+        needs: u32,
+        settled: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,20 +117,29 @@ pub(crate) struct TableProof {
     pub entry: EntryEncoding,
     pub load_va: u64,
     pub targets: Vec<u64>,
-    /// The selector bound came from a mask or a zero extension and exceeds the entries that are
-    /// plausible targets; the table was cut at the first implausible entry. Heuristic.
+    /// The code does not prove how many entries the table has: the selector is not checked (or
+    /// only confined by a mask or a zero extension to more values than there are plausible
+    /// entries), and the table was taken to end before the first implausible entry. Heuristic.
     pub truncated: bool,
 }
 
 /// What the prover may ask about the function it works on.
 pub(crate) trait TargetCheck {
     /// Whether a jump-table target is acceptable: executable, decodable, not the start of
-    /// another function. `strict` is set for a table whose bound is not proven by a guard.
+    /// another function. `strict` is set for a table whose bound is not proven by a guard: the
+    /// target must then lie in the function's own stretch of code, on an instruction boundary
+    /// of the straight decode from its entry.
+    ///
+    /// Whether tables without a proven bound are wanted at all is [`TargetCheck::unproven_tables`].
     fn plausible_target(&mut self, va: u64, strict: bool) -> bool;
 
     /// Where another jump table of the function is known to start after `table_va`: a table
     /// without a proven bound ends there at the latest.
     fn next_table(&self, table_va: u64) -> Option<u64>;
+
+    /// Whether a table whose bound the code does not prove may be recovered from where its
+    /// plausible entries end.
+    fn unproven_tables(&self) -> bool;
 }
 
 pub(crate) trait Isa {

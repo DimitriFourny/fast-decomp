@@ -172,7 +172,7 @@ impl<I: Isa> Driver<'_, I> {
             stats.instructions += u64::from(data.insns);
             stats.call_sites += data.calls.len() as u64;
             stats.jump_tables += data.tables.len() as u64;
-            stats.jump_tables_truncated += data.tables.iter().filter(|t| t.truncated).count() as u64;
+            stats.jump_tables_unproven += data.tables.iter().filter(|t| t.truncated).count() as u64;
             stats.unresolved_table_like += u64::from(data.unresolved_table_like);
             stats.unresolved_other += u64::from(data.unresolved_other);
             stats.import_tail_jumps += data.import_jumps.len() as u64;

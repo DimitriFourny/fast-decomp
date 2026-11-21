@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! cargo run --release -p fd-discover --example discover_stats -- FILE [--threads N] [--repeat N]
-//!     [--no-hints] [--no-pointers] [--no-gaps] [--functions] [--diagnostics] [--unresolved]
+//!     [--no-hints] [--no-pointers] [--no-gaps] [--proven-tables-only] [--functions] [--diagnostics] [--unresolved]
 //! ```
 
 use std::time::Instant;
@@ -38,7 +38,7 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let mut file = None;
     let (mut threads, mut repeat) = (None, 1usize);
-    let (mut hints, mut pointers, mut gaps) = (true, true, true);
+    let (mut hints, mut pointers, mut gaps, mut unproven) = (true, true, true, true);
     let (mut list, mut diagnostics, mut unresolved) = (false, false, false);
     while let Some(arg) = args.next() {
         let mut number = || args.next().and_then(|v| v.parse::<usize>().ok()).unwrap_or_else(|| usage());
@@ -48,6 +48,7 @@ fn main() {
             "--no-hints" => hints = false,
             "--no-pointers" => pointers = false,
             "--no-gaps" => gaps = false,
+            "--proven-tables-only" => unproven = false,
             "--functions" => list = true,
             "--diagnostics" => diagnostics = true,
             "--unresolved" => unresolved = true,
@@ -77,6 +78,7 @@ fn main() {
         noreturn_import: &noreturn_import,
         noreturn_symbol: Some(&noreturn_symbol),
         use_hints: hints,
+        unproven_tables: unproven,
         pointer_scan: pointers,
         gap_scan: gaps,
         ..Options::default()
@@ -167,7 +169,7 @@ fn report(file: &str, program: &Program, threads: usize, load: f64, wall: f64, c
     println!("  after noreturn calls   {} ({:.2}%)", s.bytes_unreachable, percent(s.bytes_unreachable));
     println!("  linker stubs           {} ({:.2}%)", s.bytes_linker_stubs, percent(s.bytes_linker_stubs));
     println!("  unexplained            {} ({:.2}%)", s.bytes_unexplained, percent(s.bytes_unexplained));
-    println!("jump tables              {} ({} truncated)", s.jump_tables, s.jump_tables_truncated);
+    println!("jump tables              {} ({} with unproven bound)", s.jump_tables, s.jump_tables_unproven);
     println!("unresolved indirect jmp  {} table-like, {} other", s.unresolved_table_like, s.unresolved_other);
     println!("import tail jumps        {}", s.import_tail_jumps);
     println!("invalid blocks           {}", s.invalid_blocks);

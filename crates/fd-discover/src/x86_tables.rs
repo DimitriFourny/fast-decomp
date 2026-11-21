@@ -27,10 +27,19 @@ use crate::x86::{call_preserves, gpr_number, written_fact};
 
 /// Largest table accepted. Above it the jump stays unresolved.
 const MAX_ENTRIES: u64 = 1 << 16;
+/// Most entries read from a table whose selector has no bound at all, and fewest entries such
+/// a table must have to be believed.
+const MAX_UNPROVEN_ENTRIES: u64 = 1024;
+const MIN_UNPROVEN_ENTRIES: usize = 3;
 /// Nodes one replay may create before every new value degrades to a symbol.
 const MAX_NODES: usize = 4096;
 
 type V = u16;
+/// An address read as "entry `index` of the table at a constant address": `(table, index, log2
+/// of the entry distance)`.
+type TableView = (u64, V, u8);
+/// The value of a memory operand's address, and its table view when it has one.
+type Address = (V, Option<TableView>);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Node {
@@ -48,7 +57,13 @@ enum Node {
     /// The `size` bytes at address `addr`, zero-extended, read by the instruction at `va`.
     /// `view` is the address read as "entry `index` of the table at a constant address, entries
     /// `1 << shift` bytes apart", when the memory operand has that form.
-    Load { addr: V, size: u8, va: u64, serial: u16, view: Option<(u64, V, u8)> },
+    Load {
+        addr: V,
+        size: u8,
+        va: u64,
+        serial: u16,
+        view: Option<(u64, V, u8)>,
+    },
 }
 
 /// A constant plus up to two shifted terms.
@@ -306,7 +321,7 @@ impl Machine<'_> {
 
     /// The address of the instruction's memory operand, and that address as an entry of a table
     /// at a constant address (see [`Node::Load`]).
-    fn address(&mut self, instr: &Instruction) -> Option<(V, Option<(u64, V, u8)>)> {
+    fn address(&mut self, instr: &Instruction) -> Option<Address> {
         if matches!(instr.segment_prefix(), Register::FS | Register::GS) {
             return None;
         }
@@ -347,16 +362,20 @@ impl Machine<'_> {
             (None, Some((index, _))) => Some((displacement, index, shift as u8)),
             (Some((base, _)), Some((index, _))) => match (constant(self, base), constant(self, index)) {
                 (Some(table), _) => Some((table.wrapping_add(displacement), index, shift as u8)),
-                (None, Some(table)) if shift == 0 => Some(unscaled(self, table.wrapping_add(displacement), base)),
+                (None, Some(table)) if shift == 0 => {
+                    Some(unscaled(self, table.wrapping_add(displacement), base))
+                }
                 _ => None,
             },
-            (Some((base, _)), None) if constant(self, base).is_none() => Some(unscaled(self, displacement, base)),
+            (Some((base, _)), None) if constant(self, base).is_none() => {
+                Some(unscaled(self, displacement, base))
+            }
             _ => None,
         };
         Some((sum, view))
     }
 
-    fn load(&mut self, address: Option<(V, Option<(u64, V, u8)>)>, size: usize, va: u64) -> V {
+    fn load(&mut self, address: Option<Address>, size: usize, va: u64) -> V {
         let (Some((addr, view)), 1 | 2 | 4 | 8) = (address, size) else { return self.fresh() };
         let Some(affine) = self.affine(addr) else { return self.fresh() };
         if let Some(slot) = self.slots.iter().find(|s| s.addr == affine && usize::from(s.size) == size) {
@@ -662,9 +681,11 @@ impl Machine<'_> {
                 self.table_like(image, x, depth + 1)
             }
             Node::Sum(a, b) => self.table_like(image, a, depth + 1) || self.table_like(image, b, depth + 1),
-            Node::Load { view, .. } => view.is_some_and(|(table, index, _)| {
-                image.mapping_at(table).is_some() || self.table_like(image, index, depth + 1)
-            }),
+            Node::Load { view, .. } => {
+                let mapped = |table: u64| image.mapping_at(table).is_some();
+                self.table_load(v).is_some_and(|load| mapped(load.table))
+                    || view.is_some_and(|(_, index, _)| self.table_like(image, index, depth + 1))
+            }
         }
     }
 }
@@ -696,7 +717,9 @@ impl Machine<'_> {
     /// `v` as a load of entry `index` of a constant table whose entries are as far apart as
     /// they are wide.
     fn table_load(&self, v: V) -> Option<TableLoad> {
-        let Node::Load { size, va, view: Some((table, index, shift)), .. } = self.node(v) else { return None };
+        let Node::Load { size, va, view: Some((table, index, shift)), .. } = self.node(v) else {
+            return None;
+        };
         (1u32 << shift == u32::from(size)).then_some(TableLoad { table, size, index, va })
     }
 
@@ -815,9 +838,9 @@ fn classify(m: &Machine<'_>, image: &Image, target: V, check: &mut dyn TargetChe
     // A pointer read through a register, without an index register, from a place that is no
     // table: no knowledge about that register turns it into one of the shapes recognised here.
     let settled = match m.node(target) {
-        Node::Load { addr, size: 8, view, .. } => {
-            view.is_none_or(|(table, ..)| image.mapping_at(table).is_none())
-                && m.affine(addr).is_some_and(|a| a.len == 1 && a.terms().iter().all(|&(_, shift)| shift == 0))
+        Node::Load { addr, size: 8, .. } => {
+            m.table_load(target).is_none()
+                && m.affine(addr).is_some_and(|a| a.len == 1 && a.terms()[0].1 == 0)
         }
         _ => false,
     };
@@ -869,9 +892,27 @@ fn classify(m: &Machine<'_>, image: &Image, target: V, check: &mut dyn TargetChe
             && image.mapping_at(first.table).is_some_and(|map| !map.perm.writable())
     });
     let selector = first_level.map_or(load.index, |first| first.index);
-    let Some((max, guarded)) = m.bound(selector) else { return unresolved };
-    if max >= MAX_ENTRIES {
-        return unresolved;
+    // Without any bound on the selector the table can still be read up to where its entries
+    // stop being plausible (heuristic, see `TableProof::truncated`).
+    let (max, guarded) = match m.bound(selector) {
+        Some((max, guarded)) if max < MAX_ENTRIES => (max, guarded),
+        Some((_, true)) => return unresolved,
+        _ if first_level.is_none() && check.unproven_tables() => (MAX_UNPROVEN_ENTRIES - 1, false),
+        _ => return unresolved,
+    };
+    if !guarded && !check.unproven_tables() {
+        // Still exact when every value the mask or zero extension allows has a plausible entry.
+        let complete = (0..=max).all(|i| {
+            let raw = if encoding.size == 8 {
+                read_pointer_entry(image, load.table, i)
+            } else {
+                read_entry(image, load.table, encoding.size, i)
+            };
+            raw.is_some_and(|raw| check.plausible_target(encoding.decode(raw).0, false))
+        });
+        if !complete {
+            return unresolved;
+        }
     }
 
     let end = if guarded { None } else { check.next_table(load.table) };
@@ -896,15 +937,12 @@ fn classify(m: &Machine<'_>, image: &Image, target: V, check: &mut dyn TargetChe
         match target {
             Some(va) => targets.push(va),
             // A guard proves every entry is used: one bad entry refutes our reading of the code.
-            // Without a guard only a table of absolute pointers may end early (a computed-goto
-            // label array indexed by a masked value): what follows such an array is no code
-            // address, whereas what follows a table of offsets is usually the next table.
-            None if guarded || encoding.size != 8 => return unresolved,
+            None if guarded => return unresolved,
             None => break,
         }
     }
     let truncated = targets.len() as u64 != max + 1;
-    if targets.len() < 2 && truncated {
+    if truncated && targets.len() < MIN_UNPROVEN_ENTRIES {
         return unresolved;
     }
     JumpProof::Table(TableProof {

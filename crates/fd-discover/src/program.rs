@@ -175,8 +175,9 @@ pub struct Stats {
     /// Unclaimed bytes that are none of these: undecodable, or code that was rejected.
     pub bytes_unexplained: u64,
     pub jump_tables: u64,
-    /// Tables cut at the first implausible entry (heuristic, diagnosed).
-    pub jump_tables_truncated: u64,
+    /// Tables whose selector bound the code does not prove: their extent is where plausible
+    /// entries end (heuristic, flagged and diagnosed).
+    pub jump_tables_unproven: u64,
     /// Indirect jumps left unresolved although an indexed load feeds them (missed tables).
     pub unresolved_table_like: u64,
     /// Other unresolved indirect jumps (through a register or a non-indexed memory operand;
@@ -448,8 +449,9 @@ impl<'p> Function<'p> {
         self.has(fflag::DANGLING)
     }
 
-    /// A jump table was cut at the first implausible entry: its selector bound is not proven.
-    pub fn has_truncated_table(&self) -> bool {
+    /// A jump table of the function has a selector bound that the code does not prove; its
+    /// extent is a heuristic (`JumpTable::bound_proven` is false in the graph).
+    pub fn has_unproven_table(&self) -> bool {
         self.has(fflag::TRUNCATED_TABLE)
     }
 
@@ -501,7 +503,10 @@ impl<'p> Function<'p> {
         builder.begin(self.entry());
         for table in self.tables() {
             let targets: Vec<Va> = self.table_targets(table).iter().map(|&t| va(t)).collect();
-            builder.jump_table(Va(table.table_va), table.entry, va(table.load_va), &targets);
+            let id = builder.jump_table(Va(table.table_va), table.entry, va(table.load_va), &targets);
+            if table.truncated {
+                builder.bound_not_proven(id);
+            }
         }
         let calls = self.calls();
         let mut call = 0;

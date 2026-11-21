@@ -73,10 +73,16 @@ pub(crate) struct Ctx<'a> {
     pub win64: bool,
     /// The image has no relocations: an absolute address in code or data is its raw bytes.
     pub absolute: bool,
+    /// Recover jump tables whose bound the code does not prove (`Options::unproven_tables`).
+    pub unproven_tables: bool,
 }
 
 impl<'a> Ctx<'a> {
-    pub fn new(image: &'a Image, noreturn: &dyn Fn(&str, Option<&str>) -> bool) -> Self {
+    pub fn new(
+        image: &'a Image,
+        noreturn: &dyn Fn(&str, Option<&str>) -> bool,
+        unproven_tables: bool,
+    ) -> Self {
         let space = CodeSpace::new(image);
         let imports = ImportIndex::new(image, &space, noreturn);
         let mut data: Vec<(u32, u32)> = image
@@ -98,6 +104,7 @@ impl<'a> Ctx<'a> {
             data,
             win64: image.abi() == Abi::Win64,
             absolute: image.pointer_slots().is_empty(),
+            unproven_tables,
             space,
             image,
         }

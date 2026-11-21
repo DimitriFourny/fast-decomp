@@ -143,7 +143,7 @@ pub(crate) struct Driver<'a, I: Isa> {
 
 impl<'a, I: Isa> Driver<'a, I> {
     pub fn new(image: &'a Image, options: &Options<'_>) -> Self {
-        let ctx = Ctx::new(image, options.noreturn_import);
+        let ctx = Ctx::new(image, options.noreturn_import, options.unproven_tables);
         let mut handler_ranges: Vec<(u32, u32)> = image
             .function_hints()
             .iter()

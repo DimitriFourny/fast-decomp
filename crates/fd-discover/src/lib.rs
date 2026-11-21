@@ -41,6 +41,12 @@ pub struct Options<'a> {
     /// entry points, exports, import stubs and `extra_entries` seed discovery (the "code only"
     /// path every image without such records takes anyway).
     pub use_hints: bool,
+    /// Recover jump tables whose selector the code does not check (a computed goto over a label
+    /// array, a switch whose default the compiler knew to be unreachable) from where their
+    /// plausible entries end. Heuristic: such a table is marked (`JumpTable::bound_proven` is
+    /// false, the function reports `has_unproven_table`, a `heuristic` diagnostic names the
+    /// jump). Without it these jumps stay `IndirectJump` and the code behind them is not reached.
+    pub unproven_tables: bool,
     /// Stage 2: make functions of unclaimed addresses stored in data or materialised by code.
     pub pointer_scan: bool,
     /// Stage 3: make functions of unclaimed executable bytes that decode cleanly.
@@ -54,6 +60,7 @@ impl Default for Options<'_> {
             noreturn_symbol: None,
             extra_entries: &[],
             use_hints: true,
+            unproven_tables: true,
             pointer_scan: true,
             gap_scan: true,
         }

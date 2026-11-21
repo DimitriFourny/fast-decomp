@@ -263,7 +263,10 @@ fn a_conditional_jump_before_another_function() {
     let chk = graph_at(&program, at[1]);
     assert_eq!(
         ends(&chk),
-        [(at[1], BlockEnd::CondFallOut { target: Va(at[2]) }), (at[3], BlockEnd::TailCall { target: Some(Va(at[0])) })]
+        [
+            (at[1], BlockEnd::CondFallOut { target: Va(at[2]) }),
+            (at[3], BlockEnd::TailCall { target: Some(Va(at[0])) })
+        ]
     );
     let head = chk.entry_block().unwrap();
     assert_eq!(chk.succs(head).iter().map(|e| e.kind).collect::<Vec<_>>(), [EdgeKind::CondTaken]);
@@ -353,8 +356,17 @@ fn assert_switch(image: &fd_image::Image, at: &[u64], targets: &[u64], table_va:
     assert!(!program.function(program.function_at(Va(at[0])).unwrap()).has_unresolved_jump());
 }
 
-fn assert_unresolved(image: &fd_image::Image, at: &[u64]) {
-    let program = run_entries(image, &at[..1]);
+/// Asserts that the dispatch of the function at `at[0]` stays an unresolved indirect jump when
+/// only proven tables are wanted. Returns the result with the heuristic for unproven tables on.
+fn assert_unresolved(image: &fd_image::Image, at: &[u64]) -> fd_discover::Program {
+    let proven_only = support::Setup {
+        entries: &at[..1],
+        pointers: false,
+        gaps: false,
+        unproven_tables: false,
+        ..Default::default()
+    };
+    let program = run_setup(image, proven_only);
     check_graphs(image, &program);
     let graph = graph_at(&program, at[0]);
     assert!(graph.tables().is_empty());
@@ -362,6 +374,22 @@ fn assert_unresolved(image: &fd_image::Image, at: &[u64]) {
     assert_eq!(graph.block(block).end_kind, BlockEnd::IndirectJump);
     assert_eq!(program.stats().unresolved_table_like, 1);
     assert!(program.diagnostics().iter().any(|d| d.code == DiagCode::UnresolvedIndirectJump));
+    let program = run_entries(image, &at[..1]);
+    check_graphs(image, &program);
+    program
+}
+
+/// Asserts that `program` recovered the table of the function at `at[0]` with these targets,
+/// marked as having no proven bound.
+fn assert_unproven(program: &fd_discover::Program, at: &[u64], targets: &[u64]) {
+    let graph = graph_at(program, at[0]);
+    let id = graph.tables().ids().next().unwrap_or_else(|| panic!("no table: {:?}", program.diagnostics()));
+    assert_eq!(graph.table_targets(id).iter().map(|t| t.0).collect::<Vec<_>>(), targets);
+    assert!(!graph.table(id).bound_proven);
+    let f = program.function(program.function_at(Va(at[0])).unwrap());
+    assert!(f.has_unproven_table() && !f.has_unresolved_jump());
+    assert_eq!(program.stats().jump_tables_unproven, 1);
+    assert!(program.diagnostics().iter().any(|d| d.code == DiagCode::Heuristic && d.va == Some(Va(at[6]))));
 }
 
 /// gcc / clang position-independent code: 4-byte offsets from the table.
@@ -531,8 +559,10 @@ fn selector_kept_in_a_stack_slot() {
         a.set_label(jump)?;
         a.jmp(qword_ptr(rax * 8 + RODATA))
     });
-    let image = mini_elf(&text, &le64(&at[1..5]), &[], at[0]);
-    assert_unresolved(&image, &at);
+    let mut rodata = le64(&at[1..5]);
+    rodata.extend_from_slice(&[0; 8]);
+    let image = mini_elf(&text, &rodata, &[], at[0]);
+    assert_unproven(&assert_unresolved(&image, &at), &at, &at[1..5]);
 }
 
 #[test]
@@ -605,6 +635,30 @@ fn a_constant_selector_on_the_first_path_does_not_hide_the_table() {
 
 #[test]
 fn what_is_not_proven_stays_an_indirect_jump() {
+    // The table is in writable memory.
+    let (text, at) = switch(|a, default, jump| {
+        a.cmp(edi, 3)?;
+        a.ja(default)?;
+        a.mov(eax, edi)?;
+        a.set_label(jump)?;
+        a.jmp(qword_ptr(rax * 8 + DATA))
+    });
+    let image = mini_elf(&text, &[], &le64(&at[1..5]), at[0]);
+    let program = assert_unresolved(&image, &at);
+    assert!(graph_at(&program, at[0]).tables().is_empty());
+
+    // A guarded table with an entry that is no code address: the code says four entries are
+    // used, so our reading of it must be wrong.
+    let (text, at) = switch(pic_dispatch);
+    let mut entries = at[1..5].to_vec();
+    entries[2] = DATA;
+    let image = mini_elf(&text, &le32(&entries, RODATA), &[], at[0]);
+    let program = assert_unresolved(&image, &at);
+    assert!(graph_at(&program, at[0]).tables().is_empty());
+}
+
+#[test]
+fn tables_the_code_does_not_bound_are_recovered_and_marked() {
     // The guard is skipped by a second path into the dispatch block.
     let (text, at) = switch(|a, default, jump| {
         let mut dispatch = a.create_label();
@@ -617,26 +671,10 @@ fn what_is_not_proven_stays_an_indirect_jump() {
         a.set_label(jump)?;
         a.jmp(qword_ptr(rax * 8 + RODATA))
     });
-    let image = mini_elf(&text, &le64(&at[1..5]), &[], at[0]);
-    assert_unresolved(&image, &at);
-
-    // The table is in writable memory.
-    let (text, at) = switch(|a, default, jump| {
-        a.cmp(edi, 3)?;
-        a.ja(default)?;
-        a.mov(eax, edi)?;
-        a.set_label(jump)?;
-        a.jmp(qword_ptr(rax * 8 + DATA))
-    });
-    let image = mini_elf(&text, &[], &le64(&at[1..5]), at[0]);
-    assert_unresolved(&image, &at);
-
-    // A guarded table with an entry that is no code address.
-    let (text, at) = switch(pic_dispatch);
-    let mut entries = at[1..5].to_vec();
-    entries[2] = DATA;
-    let image = mini_elf(&text, &le32(&entries, RODATA), &[], at[0]);
-    assert_unresolved(&image, &at);
+    let mut rodata = le64(&at[1..5]);
+    rodata.extend_from_slice(&[0; 16]);
+    let image = mini_elf(&text, &rodata, &[], at[0]);
+    assert_unproven(&assert_unresolved(&image, &at), &at, &at[1..5]);
 
     // A signed guard does not bound an index that may be negative.
     let (text, at) = switch(|a, default, jump| {
@@ -646,20 +684,31 @@ fn what_is_not_proven_stays_an_indirect_jump() {
         a.set_label(jump)?;
         a.jmp(qword_ptr(rax * 8 + RODATA))
     });
-    let image = mini_elf(&text, &le64(&at[1..5]), &[], at[0]);
-    assert_unresolved(&image, &at);
+    let mut rodata = le64(&at[1..5]);
+    rodata.extend_from_slice(&[0; 16]);
+    let image = mini_elf(&text, &rodata, &[], at[0]);
+    assert_unproven(&assert_unresolved(&image, &at), &at, &at[1..5]);
 
-    // A table of offsets whose bound is only the width of its index is not guessed at.
+    // No check at all (the compiler knew the default to be unreachable). The table of offsets
+    // is followed by the table of another switch: read with this table's base its entries are
+    // addresses near the cases, but not instruction boundaries, and the table ends there.
     let (text, at) = switch(|a, _default, jump| {
-        a.movzx(eax, dil)?;
+        a.mov(eax, edi)?;
         lea_rip(a, iced_x86::Register::RDX, RODATA)?;
         a.movsxd(rax, dword_ptr(rdx + rax * 4))?;
         a.add(rax, rdx)?;
         a.set_label(jump)?;
         a.jmp(rax)
     });
-    let image = mini_elf(&text, &le32(&at[1..5], RODATA), &[], at[0]);
-    assert_unresolved(&image, &at);
+    let mut rodata = le32(&at[1..5], RODATA);
+    rodata.extend(le32(&at[1..5], RODATA + 16 - 2));
+    let image = mini_elf(&text, &rodata, &[], at[0]);
+    assert_unproven(&assert_unresolved(&image, &at), &at, &at[1..5]);
+
+    // Fewer than three plausible entries are not believed.
+    let image = mini_elf(&text, &le32(&[at[1], at[2], DATA], RODATA), &[], at[0]);
+    let program = assert_unresolved(&image, &at);
+    assert!(graph_at(&program, at[0]).tables().is_empty());
 }
 
 #[test]
@@ -675,13 +724,7 @@ fn a_label_array_indexed_by_a_masked_value_is_cut_at_its_end() {
     let image = mini_elf(&text, &rodata, &[], at[0]);
     let program = run_entries(&image, &at[..1]);
     check_graphs(&image, &program);
-    let graph = graph_at(&program, at[0]);
-    let id = graph.tables().ids().next().expect("a table");
-    assert_eq!(graph.table_targets(id).iter().map(|t| t.0).collect::<Vec<_>>(), &at[1..4]);
-    let f = program.function(program.function_at(Va(at[0])).unwrap());
-    assert!(f.has_truncated_table());
-    assert_eq!(program.stats().jump_tables_truncated, 1);
-    assert!(program.diagnostics().iter().any(|d| d.code == DiagCode::Heuristic && d.va == Some(Va(at[6]))));
+    assert_unproven(&program, &at, &at[1..4]);
 }
 
 #[test]

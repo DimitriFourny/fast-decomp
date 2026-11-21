@@ -262,10 +262,10 @@ fn jump_tables() {
         support::check_graphs(&image, &program);
         let s = program.stats();
         println!(
-            "{:<26} tables {:>3} ({} truncated)  unresolved: {:>2} table-like, {:>3} other  import tail jumps {:>3}",
+            "{:<26} tables {:>3} ({} with unproven bound)  unresolved: {:>2} table-like, {:>3} other  import tail jumps {:>3}",
             binary.name,
             s.jump_tables,
-            s.jump_tables_truncated,
+            s.jump_tables_unproven,
             s.unresolved_table_like,
             s.unresolved_other,
             s.import_tail_jumps
@@ -282,7 +282,7 @@ fn jump_tables() {
             let dispatch: Vec<_> =
                 graph.tables().ids().filter(|&t| graph.table_targets(t).len() == 83).collect();
             assert!(dispatch.len() >= 3, "the Lua VM dispatch tables were not recovered");
-            assert!(execute.has_truncated_table());
+            assert!(execute.has_unproven_table());
             assert!(!execute.has_unresolved_jump());
             assert!(graph.num_blocks() > 500);
         }

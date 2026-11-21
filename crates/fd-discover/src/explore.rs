@@ -105,6 +105,7 @@ pub(crate) struct Explorer<'c, 'a, I: Isa> {
     effect_cache: HashMap<(u32, u32, u8), RegEffect>,
     weak_hits: Vec<u32>,
     reach: Option<u32>,
+    sweep: Sweep,
     _isa: PhantomData<I>,
 }
 
@@ -147,6 +148,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
             effect_cache: HashMap::new(),
             weak_hits: Vec::new(),
             reach: None,
+            sweep: Sweep { starts: PagedBits::new(&ctx.space), from: NONE, to: NONE, stuck: false },
             _isa: PhantomData,
         }
     }
@@ -199,6 +201,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
         self.entry = entry;
         self.candidate = candidate;
         self.reach = None;
+        self.sweep.reset();
         self.effect_cache.clear();
         self.forced.clear();
         for attempt in 0..=MAX_RESTARTS {
@@ -481,7 +484,9 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
             }
             ip = next;
         };
-        if self.probing && (matches!(kind, Kind::Invalid | Kind::Unknown) || self.flags & flag::SUSPICIOUS != 0) {
+        if self.probing
+            && (matches!(kind, Kind::Invalid | Kind::Unknown) || self.flags & flag::SUSPICIOUS != 0)
+        {
             self.failed = true;
             self.stack.clear();
         }
@@ -554,15 +559,20 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
             let other_function = (end != self.entry && self.ctx.entries.get(end)) || self.owned(end);
             let (kind, what) = match block.kind() {
                 Kind::Jump if !has(block.payload) => (Kind::TailCall, NO_BLOCK),
-                Kind::CondJump if !has(end) && other_function && has(block.payload) => (Kind::CondFallOut, ""),
-                Kind::CondJump | Kind::CondTail | Kind::Fallthrough if !has(end) => {
-                    (Kind::Unknown, "the next instruction does not decode, or both ways of a conditional jump leave the function")
+                Kind::CondJump if !has(end) && other_function && has(block.payload) => {
+                    (Kind::CondFallOut, "")
                 }
+                Kind::CondJump | Kind::CondTail | Kind::Fallthrough if !has(end) => (
+                    Kind::Unknown,
+                    "the next instruction does not decode, or both ways of a conditional jump leave the function",
+                ),
                 Kind::CondJump if !has(block.payload) => (Kind::CondTail, NO_BLOCK),
                 _ => continue,
             };
             self.blocks[i].set_kind(kind);
-            if matches!(kind, Kind::TailCall | Kind::CondTail) || (kind == Kind::CondFallOut && self.owned(end)) {
+            if matches!(kind, Kind::TailCall | Kind::CondTail)
+                || (kind == Kind::CondFallOut && self.owned(end))
+            {
                 self.flags |= flag::DANGLING;
             }
             if report && !what.is_empty() {
@@ -705,7 +715,8 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
         if matches!(quick, JumpProof::Constant(_) | JumpProof::Unresolved { settled: true, .. }) {
             return quick;
         }
-        let mut proof = if chain.len() == 1 { quick } else { self.prove_with(&chain, &[RegFact::Unknown; 16]) };
+        let mut proof =
+            if chain.len() == 1 { quick } else { self.prove_with(&chain, &[RegFact::Unknown; 16]) };
         if let JumpProof::Unresolved { needs, .. } = proof
             && needs != 0
             && self.blocks.len() <= MAX_FACT_BLOCKS
@@ -738,6 +749,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
             entry: self.entry,
             candidate: self.candidate,
             reach: &mut self.reach,
+            sweep: &mut self.sweep,
             weak_hits: &mut self.weak_hits,
             _isa: PhantomData,
         };
@@ -836,8 +848,11 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
                         .all(|(&va, &rva)| self.ctx.space.code_rva(va) == Some(rva)));
             if !same {
                 // Targets that turned out not to be blocks refute the table itself.
-                let proof =
-                    if all_blocks { proof } else { JumpProof::Unresolved { table_like: true, needs: 0, settled: false } };
+                let proof = if all_blocks {
+                    proof
+                } else {
+                    JumpProof::Unresolved { table_like: true, needs: 0, settled: false }
+                };
                 changed.push((table.jump, proof));
             }
         }
@@ -891,7 +906,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
                 self.diags.push(Diag {
                     code: DiagCode::Heuristic,
                     at: table.jump,
-                    what: "jump table cut at the first implausible entry: the selector bound is not proven",
+                    what: "jump table without a proven selector bound: taken to end where plausible entries end",
                 });
             }
         }
@@ -949,6 +964,7 @@ struct Checker<'s, 'c, 'a, I: Isa> {
     candidate: bool,
     /// Where the function's own stretch of code ends, once it was looked up.
     reach: &'s mut Option<u32>,
+    sweep: &'s mut Sweep,
     weak_hits: &'s mut Vec<u32>,
     _isa: PhantomData<I>,
 }
@@ -969,7 +985,7 @@ impl<I: Isa> TargetCheck for Checker<'_, '_, '_, I> {
                 let limit = self.entry.saturating_add(STRICT_REACH);
                 ctx.entries.next_set(self.entry + 1, limit).unwrap_or(limit)
             });
-            if rva < self.entry || rva >= reach {
+            if rva < self.entry || rva >= reach || !self.sweep.is_boundary::<I>(ctx, self.entry, rva) {
                 return false;
             }
         }
@@ -992,6 +1008,54 @@ impl<I: Isa> TargetCheck for Checker<'_, '_, '_, I> {
 
     fn next_table(&self, table_va: u64) -> Option<u64> {
         self.tables.iter().map(|t| t.table_va).filter(|&va| va > table_va).min()
+    }
+
+    fn unproven_tables(&self) -> bool {
+        self.ctx.unproven_tables
+    }
+}
+
+/// The instruction boundaries of the straight decode from a function's entry, computed as far
+/// as they are asked for. Entries of a table without a proven bound must be among them: an
+/// entry read past the real end of such a table (from the next table, with the wrong base) is
+/// an arbitrary address near the function's code and rarely one of its boundaries.
+struct Sweep {
+    starts: PagedBits,
+    /// The sweep covers `[from, to)`; `NONE` before it began.
+    from: u32,
+    to: u32,
+    /// The sweep met bytes that do not decode and cannot go further.
+    stuck: bool,
+}
+
+/// How far past its current end one query may extend the sweep.
+const SWEEP_STEP: u32 = 1 << 20;
+
+impl Sweep {
+    fn reset(&mut self) {
+        self.starts.reset();
+        (self.from, self.to, self.stuck) = (NONE, NONE, false);
+    }
+
+    fn is_boundary<I: Isa>(&mut self, ctx: &Ctx<'_>, entry: u32, rva: u32) -> bool {
+        if self.from == NONE {
+            (self.from, self.to) = (entry, entry);
+        }
+        if rva >= self.to && !self.stuck && rva - self.to < SWEEP_STEP {
+            let Some(bytes) = ctx.space.bytes_from(self.to) else { return false };
+            let mut cursor = I::cursor(bytes, ctx.space.va(self.to));
+            while self.to <= rva {
+                self.starts.set(self.to);
+                match cursor.step() {
+                    step if step.flow == Flow::Invalid => {
+                        self.stuck = true;
+                        break;
+                    }
+                    step => self.to += step.len,
+                }
+            }
+        }
+        rva < self.to && self.starts.get(rva)
     }
 }
 
