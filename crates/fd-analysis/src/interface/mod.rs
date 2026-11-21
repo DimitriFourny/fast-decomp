@@ -1,0 +1,505 @@
+//! Function interfaces: what a function's callers may assume about it (the sound [`Summary`]) and
+//! what to print (the [`Interface`]: parameters, per-call arguments, results). `docs/INTERFACE.md`
+//! is the description; it states which facts are proven and which are heuristics (`likely`).
+//!
+//! The two parts have different standards:
+//!
+//! - the **summary** over-approximates: `reads` contains every register whose entry value the
+//!   function may use, a register outside `writes ∪ clobbers` is proven to hold its entry value at
+//!   every return. Callers are lifted with it (through the pipeline's call resolver), so it changes
+//!   their IR and must be true;
+//! - the **interface** is presentation: it changes no IR and no summary set. Each list says whether
+//!   it is proven or `likely`.
+
+mod check;
+mod exits;
+mod format;
+mod present;
+mod reads;
+
+pub use check::check_summary;
+
+use fd_core::Va;
+use fd_ir::{AbiDesc, Cfg, Function, Inst, RegId, RegSet};
+
+use crate::stack::FrameInfo;
+
+/// How a presentation fact is known.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Evidence {
+    /// From the code (or from a library prototype bound by the import's identity).
+    #[default]
+    Proven,
+    /// A heuristic, or name-only evidence: printed with a `likely` mark, never used to change IR.
+    Likely,
+}
+
+impl Evidence {
+    pub fn and(self, other: Evidence) -> Evidence {
+        if self == Evidence::Proven && other == Evidence::Proven {
+            Evidence::Proven
+        } else {
+            Evidence::Likely
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Evidence::Proven => "proven",
+            Evidence::Likely => "likely",
+        }
+    }
+}
+
+/// The parameter registers of a function in a compact form, over the ABI's *argument slots*: slot
+/// `k` is `abi.int_args[k]` for `k < int_args.len()`, then `abi.vec_args[k - int_args.len()]`.
+/// (System V: 6 integer and 8 vector slots; Win64: 4 and 4, sharing positions.)
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct ParamShape {
+    /// Slots that are parameters (including unused ones before a used one of the same sequence).
+    pub present: u16,
+    /// Present slots that are only `likely` parameters.
+    pub likely: u16,
+    /// Present slots whose value is used only through its low 32 bits (integer), or as a `float`
+    /// (vector).
+    pub narrow: u16,
+    /// Vector slots used as a `double`.
+    pub double: u16,
+    /// Incoming stack argument slots of 8 bytes (positions after the register arguments).
+    pub stack_slots: u8,
+    /// The function is variadic: the present slots are its fixed parameters, followed by `...`.
+    pub variadic: bool,
+}
+
+impl ParamShape {
+    /// The register of slot `k`.
+    pub fn slot_reg(abi: &AbiDesc, k: usize) -> Option<RegId> {
+        let ints = abi.int_args.len();
+        if k < ints { abi.int_args.get(k).copied() } else { abi.vec_args.get(k - ints).copied() }
+    }
+
+    /// The slot of register `reg`, if it is an argument register.
+    pub fn slot_of(abi: &AbiDesc, reg: RegId) -> Option<usize> {
+        if let Some(k) = abi.int_args.iter().position(|&r| r == reg) {
+            return Some(k);
+        }
+        abi.vec_args.iter().position(|&r| r == reg).map(|k| k + abi.int_args.len())
+    }
+
+    /// The present slots in parameter order: System V integer slots then vector slots; Win64 by
+    /// position (the integer register of a position before its vector register).
+    pub fn ordered(&self, abi: &AbiDesc, out: &mut Vec<usize>) {
+        out.clear();
+        let ints = abi.int_args.len();
+        let has = |k: usize| self.present & (1 << k) != 0;
+        if abi.args_share_positions {
+            for pos in 0..ints.max(abi.vec_args.len()) {
+                if has(pos) {
+                    out.push(pos);
+                } else if has(ints + pos) {
+                    out.push(ints + pos);
+                }
+            }
+        } else {
+            out.extend((0..ints + abi.vec_args.len()).filter(|&k| has(k)));
+        }
+    }
+
+    pub fn count(&self) -> u32 {
+        self.present.count_ones() + u32::from(self.stack_slots)
+    }
+}
+
+/// What the function returns, in compact form (for its callers' presentation).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ResultKind {
+    /// Not decided (no returning exit, or the exits disagree in a way no rule settles).
+    #[default]
+    Unknown,
+    /// Returns nothing: the primary result registers hold their entry value or a clobbered value
+    /// at some returning exit (proven), or a prototype says `void`.
+    Void,
+    /// Returns the value of `reg`.
+    Value,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct ResultShape {
+    pub kind: ResultKind,
+    /// The result register (`Value`).
+    pub reg: Option<RegId>,
+    /// Width in bits of the returned value (8, 16, 32, 64; 32/64 for a float in a vector register;
+    /// the register's width when not narrower).
+    pub bits: u16,
+    pub evidence: Evidence,
+    /// At some exit the result register holds a value another call returned (`return g()`, or a
+    /// tail call): a value the callers may not use, the classic false result. Return demand
+    /// decides these.
+    pub forwarded: bool,
+}
+
+/// What a caller may assume about one function. `Summary::default()` (not `known`) means nothing:
+/// callers use the ABI's defaults. Kept small (half a million live at once on a game binary).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Summary {
+    pub known: bool,
+    /// Registers whose entry value the function may use (the stack pointer is always read and not
+    /// listed). Sound: a superset.
+    pub reads: RegSet,
+    /// Registers that may hold a meaningful new value at a return (results, and anything not
+    /// provably preserved or clobbered).
+    pub writes: RegSet,
+    /// Registers left holding nothing meaningful at every return (premise P1 made a fact).
+    pub clobbers: RegSet,
+    pub noreturn: bool,
+    /// Every returning exit is proven balanced.
+    pub balanced: bool,
+    /// Bytes of incoming stack arguments the function reads, from the first argument position
+    /// (above the return address and the shadow space).
+    pub stack_bytes: u32,
+    /// Presentation: the parameter list (`proven` unless marked in `likely`).
+    pub params: ParamShape,
+    /// Presentation: the result.
+    pub result: ResultShape,
+}
+
+impl Summary {
+    /// Registers the function provably preserves, among `of`.
+    pub fn preserved(&self, of: RegSet) -> RegSet {
+        of.difference(self.writes).difference(self.clobbers)
+    }
+}
+
+/// Where an argument or parameter lives.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Loc {
+    Reg(RegId),
+    /// On the stack: this byte offset from the callee's entry stack pointer.
+    Stack(i64),
+}
+
+/// The class of a value, as far as the presentation knows it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ValueClass {
+    #[default]
+    Int,
+    Pointer,
+    Float,
+}
+
+/// One parameter of a library prototype at its ABI location.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ProtoParam {
+    pub loc: Loc,
+    pub bits: u16,
+    pub class: ValueClass,
+    pub name: &'static str,
+}
+
+/// The rule that describes the variadic arguments of a prototype.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum VarRule {
+    /// Parameter `.0` is a `printf` format.
+    Printf(u8),
+    /// Parameter `.0` is a `scanf` format.
+    Scanf(u8),
+    /// Parameter `.0` is `open`'s flags: with `mask` set, one more integer argument follows.
+    OpenFlags(u8, u64),
+}
+
+/// A library prototype placed on the ABI, with the register sets of a call to it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Proto<'a> {
+    pub name: &'static str,
+    pub params: &'a [ProtoParam],
+    pub variadic: bool,
+    pub rule: Option<VarRule>,
+    /// The result register and its width and class; `None` for `void`.
+    pub result: Option<(RegId, u16, ValueClass)>,
+    pub noreturn: bool,
+    /// The sets the call was lifted with (reads without the stack pointer).
+    pub reads: RegSet,
+    pub writes: RegSet,
+    pub clobbers: RegSet,
+}
+
+/// What is known about the callee of one call or tail call.
+#[derive(Clone, Copy, Debug)]
+pub enum Callee<'a> {
+    /// Nothing: an indirect call, a member of the caller's own call-graph cycle, an import without
+    /// prototype. The call was lifted with the ABI's defaults.
+    Unknown,
+    /// A function of the image whose summary is published (or a runtime helper with a known
+    /// convention). `evidence` is `Likely` when the summary is a name-only assumption.
+    Summary(&'a Summary, Evidence),
+    /// An import with a prototype (identity of the import), or a runtime helper by name.
+    Proto(Proto<'a>, Evidence),
+}
+
+/// The pipeline's answer to "what is called here".
+pub trait CalleeFacts {
+    /// The callee of the call or tail call whose instruction is at `site`, with static target
+    /// `target`. Must agree with what the call was lifted with.
+    fn callee(&self, site: Va, target: Option<Va>) -> Callee<'_>;
+}
+
+/// What the interface stage is told about the image and the function.
+#[derive(Clone, Copy, Default)]
+pub struct InterfaceContext<'a> {
+    pub callees: Option<&'a dyn CalleeFacts>,
+    /// The function's own prototype (its symbol name has one), with how it is bound.
+    pub own: Option<(Proto<'a>, Evidence)>,
+    /// Discovery proved that the function does not return.
+    pub noreturn: bool,
+    /// The bytes of a NUL-terminated string literal in read-only memory at an address.
+    pub strings: Option<&'a dyn Fn(u64) -> Option<&'a [u8]>>,
+    /// The write and clobber sets the lifter gives a call to an unknown callee (`None`:
+    /// `abi.call_site_sets()`).
+    pub unknown_call: Option<(RegSet, RegSet)>,
+}
+
+/// One parameter of the function.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Param {
+    pub loc: Loc,
+    pub bits: u16,
+    pub class: ValueClass,
+    pub evidence: Evidence,
+    /// The entry value has a use (a parameter can be present and unused: a later one is used).
+    pub used: bool,
+    pub name: Option<&'static str>,
+}
+
+/// One argument of a call.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Arg {
+    pub loc: Loc,
+    /// The value passed: a snapshot operand, or the stored value of a prepared stack argument.
+    /// `None`: the location was not found written (printed as unknown).
+    pub value: Option<Inst>,
+    /// The prepared stack-argument store this argument claims.
+    pub store: Option<Inst>,
+    /// The store may be left out of the statement list (see INTERFACE.md, "Prepared stores").
+    pub store_removable: bool,
+    pub name: Option<&'static str>,
+}
+
+/// What the callee of a call is, for the presentation.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CalleeKind {
+    Summary,
+    Proto,
+    Unknown,
+}
+
+/// The arguments and results of one call or tail call.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct CallArgs {
+    pub call: Inst,
+    pub tail: bool,
+    pub target: Option<Va>,
+    pub callee: CalleeKind,
+    /// `Interface::args[args.0 .. args.0 + args.1]`.
+    pub args: (u32, u32),
+    /// Index of the first variadic argument, when the callee is variadic.
+    pub variadic_from: Option<u32>,
+    pub evidence: Evidence,
+    /// Result registers whose value the function uses (`x = f(...)`), primary first.
+    pub results: [Option<RegId>; 2],
+    /// Result registers whose value is used other than by being returned unchanged.
+    pub semantic: RegSet,
+    /// The call's result flows to this function's own result (`return f(...)`, a tail call).
+    pub forwards_result: bool,
+}
+
+/// The function's result as printed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct FuncResult {
+    pub shape: ResultShape,
+    /// The decision came from the function's own prototype.
+    pub from_prototype: bool,
+}
+
+/// Everything the presentation knows about one function. Reused across functions.
+#[derive(Clone, Debug, Default)]
+pub struct Interface {
+    pub params: Vec<Param>,
+    pub variadic: bool,
+    /// Evidence for the parameter list as a whole: proven when no parameter is `likely` and no
+    /// register the function reads could be a parameter the rules did not prove or exclude.
+    pub params_evidence: Evidence,
+    pub result: FuncResult,
+    /// By instruction id (the order of the walk over the blocks).
+    pub calls: Vec<CallArgs>,
+    pub args: Vec<Arg>,
+    /// Notes for the header (rule decisions worth showing).
+    pub notes: Vec<&'static str>,
+}
+
+impl Interface {
+    pub fn clear(&mut self) {
+        self.params.clear();
+        self.variadic = false;
+        self.params_evidence = Evidence::Proven;
+        self.result = FuncResult::default();
+        self.calls.clear();
+        self.args.clear();
+        self.notes.clear();
+    }
+
+    pub fn call_args(&self, call: &CallArgs) -> &[Arg] {
+        let (start, len) = (call.args.0 as usize, call.args.1 as usize);
+        self.args.get(start..start + len).unwrap_or(&[])
+    }
+
+    pub fn call(&self, inst: Inst) -> Option<&CallArgs> {
+        self.calls.iter().find(|c| c.call == inst)
+    }
+
+    /// Re-reads the argument values after a simplification of `func` (which may have replaced a
+    /// snapshot operand by an equal value); drops calls that are gone. `frame` must be up to date.
+    pub fn refresh(&mut self, func: &Function, frame: &FrameInfo) {
+        self.calls.retain(|call| func.inst_block(call.call).is_some());
+        for call in &self.calls {
+            let (start, len) = (call.args.0 as usize, call.args.1 as usize);
+            for arg in self.args.get_mut(start..start + len).unwrap_or(&mut []) {
+                arg.value = match (arg.loc, arg.store) {
+                    (Loc::Reg(reg), _) => present::snapshot_value(func, call.call, reg),
+                    (Loc::Stack(_), Some(store)) => {
+                        frame.stack_args.iter().find(|a| a.store == store).map(|a| a.value)
+                    }
+                    (Loc::Stack(_), None) => None,
+                };
+            }
+        }
+    }
+}
+
+/// Counters of one run.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct InterfaceStats {
+    /// Return-snapshot operands removed (registers preserved or clobbered by the summary).
+    pub return_operands_removed: u32,
+    pub calls: u32,
+    pub calls_summary: u32,
+    pub calls_proto: u32,
+    pub calls_unknown: u32,
+    /// Calls whose argument list is proven.
+    pub calls_proven: u32,
+    pub changed: bool,
+}
+
+/// Reusable buffers: one per worker thread.
+#[derive(Default)]
+pub struct InterfaceScratch {
+    cfg: Cfg,
+    exits: exits::ExitScratch,
+    reads: reads::Relevance,
+    present: present::PresentScratch,
+    regs: Vec<RegId>,
+    operands: Vec<Inst>,
+}
+
+impl InterfaceScratch {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+/// Computes the summary and the interface of `func` (SSA form, after the stack stage), then
+/// narrows its `Return` snapshots to the registers the summary says a caller can read (`writes`,
+/// and the stack pointer where it was kept).
+pub fn analyze_interface(
+    func: &mut Function,
+    abi: &AbiDesc,
+    ctx: &InterfaceContext,
+    frame: &FrameInfo,
+    summary: &mut Summary,
+    out: &mut Interface,
+    scratch: &mut InterfaceScratch,
+) -> InterfaceStats {
+    out.clear();
+    *summary = Summary::default();
+    let mut stats = InterfaceStats::default();
+    if func.terminator(func.entry()).is_none() {
+        return stats;
+    }
+    let s = scratch;
+    s.cfg.compute(func);
+    let exits = exits::classify(func, &s.cfg, abi, ctx, frame, &mut s.exits);
+    summary.known = true;
+    summary.writes = exits.writes;
+    summary.clobbers = exits.clobbers;
+    summary.noreturn = ctx.noreturn;
+    summary.balanced = frame.balanced;
+    summary.stack_bytes = stack_bytes(abi, frame);
+    s.reads.sound(func, &s.cfg, abi, ctx, summary.writes, exits.has_ijump);
+    summary.reads = s.reads.read_set(func, abi, exits.has_ijump);
+    present::present(
+        func,
+        &s.cfg,
+        abi,
+        ctx,
+        frame,
+        &exits,
+        summary,
+        out,
+        &mut s.reads,
+        &mut s.present,
+        &mut stats,
+    );
+    stats.return_operands_removed =
+        narrow_returns(func, &s.exits.exits, summary.writes, abi.sp, &mut s.regs, &mut s.operands);
+    stats.changed = stats.return_operands_removed > 0;
+    stats
+}
+
+/// Bytes of incoming stack arguments read: from the first argument position to the end of the
+/// highest input.
+fn stack_bytes(abi: &AbiDesc, frame: &FrameInfo) -> u32 {
+    let first = i64::from(abi.return_address_bytes) + i64::from(abi.shadow_space);
+    frame
+        .inputs
+        .iter()
+        .filter(|input| input.offset >= first)
+        .map(|input| input.offset + i64::from(input.size) - first)
+        .max()
+        .map_or(0, |end| end.clamp(0, i64::from(u32::MAX)) as u32)
+}
+
+/// Removes from every `Return` snapshot the registers outside `keep` (other than the stack
+/// pointer, which the stack stage kept only where the exit is not proven balanced). By the summary
+/// a caller sees such a register as preserved (its own value) or clobbered: nothing it reads
+/// comes from this snapshot entry.
+fn narrow_returns(
+    func: &mut Function,
+    exits: &[exits::Exit],
+    keep: RegSet,
+    sp: RegId,
+    regs: &mut Vec<RegId>,
+    operands: &mut Vec<Inst>,
+) -> u32 {
+    let mut removed = 0;
+    for exit in exits.iter().filter(|e| !e.tail) {
+        let term = exit.inst;
+        let data = *func.inst(term);
+        let site = data.site();
+        regs.clear();
+        operands.clear();
+        let reads = func.site_reads(site);
+        let args = func.args(term);
+        for (&reg, &value) in reads.iter().zip(args) {
+            if reg == sp || keep.contains(reg) {
+                regs.push(reg);
+                operands.push(value);
+            }
+        }
+        if regs.len() != reads.len() {
+            removed += (reads.len() - regs.len()) as u32;
+            func.set_site_reads(site, regs);
+            let new = func.variadic(data.op, data.sub, data.ty, &[], operands, site.as_u32());
+            func.replace(term, new);
+        }
+    }
+    removed
+}

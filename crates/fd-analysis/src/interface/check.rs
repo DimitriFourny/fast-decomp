@@ -1,0 +1,118 @@
+//! A direct structural check of a summary against the function's IR, independent of how the
+//! summary was computed (INTERFACE.md section 6): what the IR plainly reads must be in `reads`,
+//! and a register an exit plainly changes must not be called preserved.
+
+use fd_ir::{AbiDesc, Function, Op, RegClass, RegSet, UndefReason};
+
+use super::reads::tail_callee_sets;
+use super::{InterfaceContext, Summary};
+use crate::stack::FrameInfo;
+
+/// Checks `summary` against `func` as it was before the interface stage narrowed the `Return`
+/// snapshots (after the stack stage). Returns the first violation.
+pub fn check_summary(
+    func: &Function,
+    abi: &AbiDesc,
+    ctx: &InterfaceContext,
+    frame: &FrameInfo,
+    summary: &Summary,
+) -> Result<(), String> {
+    if !summary.known {
+        return Ok(());
+    }
+    let flag = |reg| func.isa().reg(reg).is_some_and(|d| d.class == RegClass::Flag);
+    let name = |reg| func.isa().reg(reg).map_or("?", |d| d.name);
+    let tracked = abi.call_clobbers.union(abi.callee_saved);
+    let preserved = summary.preserved(tracked);
+    let mut has_ijump = false;
+    for block in func.blocks() {
+        for inst in func.block_insts(block) {
+            let op = func.op(inst);
+            let args = func.args(inst);
+            let exit = matches!(op, Op::Return | Op::TailCall);
+            let site_regs = if op.has_site() { func.site_reads(func.inst(inst).site()) } else { &[] };
+            let head = args.len() - site_regs.len();
+            for (i, &arg) in args.iter().enumerate() {
+                let data = func.inst(arg);
+                if data.op != Op::EntryReg || data.reg() == abi.sp || flag(data.reg()) {
+                    continue;
+                }
+                // An exit passing a register's own entry value on is the preservation question.
+                if exit && i >= head && site_regs[i - head] == data.reg() {
+                    continue;
+                }
+                if !summary.reads.contains(data.reg()) {
+                    return Err(format!(
+                        "{} reads entry {} (at {}) but the summary does not",
+                        op.name(),
+                        name(data.reg()),
+                        func.inst_va(inst)
+                    ));
+                }
+            }
+            match op {
+                Op::IndirectJump => has_ijump = true,
+                Op::Return => {
+                    let stack_preserved =
+                        frame.exits.iter().find(|e| e.inst == inst).map_or(RegSet::EMPTY, |e| e.preserved);
+                    for reg in preserved.iter() {
+                        if stack_preserved.contains(reg) {
+                            continue;
+                        }
+                        let Some(i) = site_regs.iter().position(|&r| r == reg) else {
+                            if !abi.callee_saved.contains(reg) && !flag(reg) {
+                                return Err(format!(
+                                    "{} called preserved but not visible at the return at {}",
+                                    name(reg),
+                                    func.inst_va(inst)
+                                ));
+                            }
+                            continue;
+                        };
+                        let value = func.inst(args[head + i]);
+                        let plainly_other = match value.op {
+                            Op::EntryReg => value.reg() != reg,
+                            Op::Param => false,
+                            _ => true,
+                        };
+                        if plainly_other {
+                            return Err(format!(
+                                "{} called preserved but changed at the return at {}",
+                                name(reg),
+                                func.inst_va(inst)
+                            ));
+                        }
+                    }
+                    for (i, &reg) in site_regs.iter().enumerate() {
+                        let value = func.inst(args[head + i]);
+                        let meaningful = !matches!(value.op, Op::EntryReg | Op::Param | Op::Undef)
+                            || (value.op == Op::Undef && value.undef_reason() != UndefReason::Clobber)
+                            || (value.op == Op::EntryReg && value.reg() != reg);
+                        if reg != abi.sp && meaningful && summary.clobbers.contains(reg) {
+                            return Err(format!(
+                                "{} called clobbered but returned with a value at {}",
+                                name(reg),
+                                func.inst_va(inst)
+                            ));
+                        }
+                    }
+                }
+                Op::TailCall => {
+                    let (_, callee_preserves) = tail_callee_sets(func, abi, ctx, inst);
+                    if let Some(reg) = preserved.difference(callee_preserves).iter().next() {
+                        return Err(format!(
+                            "{} called preserved but the tail callee at {} changes it",
+                            name(reg),
+                            func.inst_va(inst)
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if has_ijump && let Some(reg) = preserved.intersection(abi.call_clobbers).iter().next() {
+        return Err(format!("{} called preserved in a function with an unresolved jump", name(reg)));
+    }
+    Ok(())
+}
