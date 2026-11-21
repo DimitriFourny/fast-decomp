@@ -294,9 +294,13 @@ impl Printer<'_> {
                 _ => {}
             }
         }
-        let first_result = self.input.abi.int_results.first().copied();
+        let abi = self.input.abi;
+        let first_result = abi.int_results.first().copied();
+        let is_result = |reg| abi.int_results.first() == Some(&reg) || abi.vec_results.first() == Some(&reg);
         match (shown.len(), shown.iter().next()) {
-            (1, Some(reg)) => Returns::Reg(reg),
+            // One register, and the one a result would be in: a plain return value. Any other
+            // register (a callee-saved one not restored) is not a result: `__regs_t` names it.
+            (1, Some(reg)) if is_result(reg) => Returns::Reg(reg),
             // A tail call hands on whatever its callee returns.
             (0, _) => match first_result.filter(|_| tail_call) {
                 Some(reg) => Returns::Reg(reg),
