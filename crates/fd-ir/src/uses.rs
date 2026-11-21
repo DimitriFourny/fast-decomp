@@ -103,6 +103,7 @@ impl Uses {
 
     /// Makes every user of `old` use `new` instead. Afterwards `old` has no uses.
     pub fn replace_all_uses(&mut self, func: &mut Function, old: Inst, new: Inst) {
+        debug_assert_ne!(old, new);
         self.grow(func);
         let mut next = core::mem::replace(&mut self.head[old], NIL);
         while let Some(&node) = self.nodes.get(next as usize) {

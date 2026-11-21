@@ -130,7 +130,11 @@ instruction it derives from. Nothing else is tracked.
 re-inserted), `remove` (unlink for good: the slot becomes an `Op::Nop` tombstone and the id is never reused),
 `replace(inst, data)` (same id, position and provenance, new contents). Blocks: `add_block`, `remove_block`
 (the caller redirects edges first), `add_param`, `remove_param` + `edge_remove_arg`, `edge_push_arg`,
-`set_edge_target`. Longer operand lists are appended to the pool; the old range becomes garbage.
+`set_edge_target`. Instructions with pool storage are made with `func.variadic(op, sub, ty, head, tail, aux)`,
+`func.new_edge(target, case, args)` + `Function::jump_data` / `branch_data` / `switch_data` (the edges of
+one `Branch` or `Switch` are created consecutively), `func.new_site(data, reads)`, `func.const_data(&value)`,
+`func.new_shuffle_table(table)`. Longer operand lists are appended to the pool; the old range becomes
+garbage.
 
 `compact_into(&mut out)` writes a copy without tombstones or garbage, ids dense in layout order. Run it when
 a pass has removed much. `structural_eq` compares two functions up to the numbering of ids.
