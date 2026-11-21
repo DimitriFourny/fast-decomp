@@ -56,6 +56,53 @@ fn instructions_agree_with_objdump() {
     }
 }
 
+/// The same for the PE binaries. They have no symbols, so objdump sweeps `.text` in one go;
+/// the compiler pads with `int3`, which keeps the sweep in step.
+#[test]
+fn pe_instructions_agree_with_objdump() {
+    let corpus = skip_without_corpus!();
+    if !oracle::objdump_available() {
+        eprintln!("skipped: objdump is not installed");
+        return;
+    }
+    for binary in binaries_for(&corpus, Target::PeX64, &[Tier::Small, Tier::Bin]) {
+        let image = open(&binary.path);
+        let program = support::run(&image);
+        let ours = support::check_graphs(&image, &program);
+        let listing = oracle::disasm_file(&binary.path, 0, u64::MAX >> 1).expect("objdump");
+        let theirs: BTreeSet<u64> = listing.iter().map(|line| line.addr).collect();
+        let missing: Vec<u64> = ours.difference(&theirs).copied().collect();
+        let stats = program.stats();
+        println!(
+            "{:<18} {:>7} instructions, {} not objdump boundaries; {} functions ({} unwind-hint, {} call-target, \
+             {} pointer, {} gap-scan), {} import thunks, {} noreturn",
+            binary.name,
+            ours.len(),
+            missing.len(),
+            stats.functions,
+            stats.by_source[Source::UnwindHint as usize],
+            stats.by_source[Source::CallTarget as usize],
+            stats.by_source[Source::Pointer as usize],
+            stats.by_source[Source::GapScan as usize],
+            stats.import_thunks,
+            stats.noreturn_functions,
+        );
+        assert!(missing.is_empty(), "{}: first {:#x?}", binary.name, &missing[..missing.len().min(8)]);
+    }
+}
+
+/// AArch64 images are refused with an error that says so.
+#[test]
+fn other_architectures_are_refused() {
+    let corpus = skip_without_corpus!();
+    for binary in binaries_for(&corpus, Target::MachoArm64, &[Tier::Small]) {
+        let image = open(&binary.path);
+        let error = fd_discover::discover(&image, &fd_discover::Options::default()).expect_err("arm64");
+        assert_eq!(error, fd_discover::DiscoverError::UnsupportedArch(fd_image::Arch::Aarch64));
+        assert!(error.to_string().contains("unsupported architecture"));
+    }
+}
+
 fn is_padding(bytes: &[u8]) -> usize {
     match bytes {
         [0xCC | 0x00, ..] => 1,

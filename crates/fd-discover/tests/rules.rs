@@ -474,6 +474,29 @@ fn two_level_table() {
 }
 
 #[test]
+fn a_guarded_index_read_from_a_byte_array_is_one_level() {
+    // `switch (class_of[c])`: the class is read from a byte array and checked; values above
+    // the guard exist in the array and go to the default.
+    let (text, at) = switch(|a, default, jump| {
+        a.movzx(eax, dil)?;
+        lea_rip(a, iced_x86::Register::RCX, RODATA + 0x100)?;
+        a.cmp(byte_ptr(rcx + rax), 3)?;
+        a.ja(default)?;
+        a.movzx(eax, byte_ptr(rcx + rax))?;
+        lea_rip(a, iced_x86::Register::R8, RODATA)?;
+        a.movsxd(rax, dword_ptr(r8 + rax * 4))?;
+        a.add(rax, r8)?;
+        a.set_label(jump)?;
+        a.jmp(rax)
+    });
+    let mut rodata = le32(&at[1..5], RODATA);
+    rodata.resize(0x100, 0);
+    rodata.extend((0..=255u8).map(|c| c % 7));
+    let image = mini_elf(&text, &rodata, &[], at[0]);
+    assert_switch(&image, &at, &at[1..5], RODATA, EntryEncoding::relative(4, Va(RODATA)));
+}
+
+#[test]
 fn bounds_from_a_mask_and_from_other_guards() {
     // `and` with a low mask: no compare at all.
     let (text, at) = switch(|a, _default, jump| {

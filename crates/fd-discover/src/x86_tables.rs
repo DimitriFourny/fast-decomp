@@ -886,8 +886,12 @@ fn classify(m: &Machine<'_>, image: &Image, target: V, check: &mut dyn TargetChe
         Node::ZExt(_, x) => x,
         _ => load.index,
     };
+    // (Not when the code checks the entry it read: `switch (class_of[c])` with a guard on the
+    // class is a one-level table whose index happens to come from a byte array.)
+    let index_guarded = m.bound(load.index).is_some_and(|(_, guarded)| guarded);
     let first_level = m.table_load(stripped).filter(|first| {
-        first.size <= 2
+        !index_guarded
+            && first.size <= 2
             && m.bound(first.index).is_some()
             && image.mapping_at(first.table).is_some_and(|map| !map.perm.writable())
     });

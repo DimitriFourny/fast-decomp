@@ -2,9 +2,10 @@
 //!
 //! ```text
 //! cargo run --release -p fd-discover --example discover_stats -- FILE [--threads N] [--repeat N]
-//!     [--no-hints] [--no-pointers] [--no-gaps] [--proven-tables-only] [--functions] [--diagnostics] [--unresolved]
+//!     [--no-hints] [--no-pointers] [--no-gaps] [--proven-tables-only] [--functions] [--diagnostics] [--unresolved] [--indirect] [--check]
 //! ```
 
+use std::io::Write;
 use std::time::Instant;
 
 use fd_discover::{Options, Program, Source, Timings, discover_timed};
@@ -13,7 +14,7 @@ use fd_image::Image;
 fn usage() -> ! {
     eprintln!(
         "usage: discover_stats FILE [--threads N] [--repeat N] [--no-hints] [--no-pointers] [--no-gaps] \
-         [--functions] [--diagnostics] [--unresolved]"
+         [--functions] [--diagnostics] [--unresolved] [--indirect] [--check]"
     );
     std::process::exit(2)
 }
@@ -39,7 +40,8 @@ fn main() {
     let mut file = None;
     let (mut threads, mut repeat) = (None, 1usize);
     let (mut hints, mut pointers, mut gaps, mut unproven) = (true, true, true, true);
-    let (mut list, mut diagnostics, mut unresolved) = (false, false, false);
+    let (mut list, mut diagnostics, mut unresolved, mut indirect, mut check) =
+        (false, false, false, false, false);
     while let Some(arg) = args.next() {
         let mut number = || args.next().and_then(|v| v.parse::<usize>().ok()).unwrap_or_else(|| usage());
         match arg.as_str() {
@@ -52,6 +54,8 @@ fn main() {
             "--functions" => list = true,
             "--diagnostics" => diagnostics = true,
             "--unresolved" => unresolved = true,
+            "--indirect" => indirect = true,
+            "--check" => check = true,
             _ if file.is_none() && !arg.starts_with("--") => file = Some(arg),
             _ => usage(),
         }
@@ -121,6 +125,22 @@ fn main() {
             );
         }
     }
+    if check {
+        check_graphs(&image, &program);
+    }
+    if indirect {
+        // Every unresolved indirect jump: the function and the end of the block it ends.
+        let mut builder = fd_core::FuncGraphBuilder::new();
+        let mut graph = fd_core::FuncGraph::new();
+        for f in program.functions() {
+            if f.graph(&mut builder, &mut graph).is_err() {
+                continue;
+            }
+            for block in graph.blocks().iter().filter(|b| b.end_kind == fd_core::BlockEnd::IndirectJump) {
+                println!("indirect {:#x} {:#x} {:#x}", f.entry().0, block.start.0, block.end.0);
+            }
+        }
+    }
     if diagnostics || unresolved {
         for d in program.diagnostics() {
             if diagnostics || d.code == fd_core::DiagCode::UnresolvedIndirectJump {
@@ -128,6 +148,61 @@ fn main() {
             }
         }
     }
+}
+
+/// Builds every `FuncGraph` and checks it against the bytes: each block must decode instruction
+/// by instruction exactly to its end, and no two functions may own the same byte unless they
+/// are flagged as overlapping.
+fn check_graphs(image: &Image, program: &Program) {
+    use iced_x86::{Decoder, DecoderOptions};
+    let mut builder = fd_core::FuncGraphBuilder::new();
+    let mut graph = fd_core::FuncGraph::new();
+    let (mut invalid_graphs, mut bad_blocks, mut blocks, mut instructions) = (0u64, 0u64, 0u64, 0u64);
+    let mut ranges: Vec<(u64, u64, bool)> = Vec::new();
+    // With FD_DUMP_STARTS=FILE every instruction address is written there (to compare with
+    // `objdump -d`).
+    let mut starts = std::env::var_os("FD_DUMP_STARTS")
+        .and_then(|path| std::fs::File::create(path).ok())
+        .map(std::io::BufWriter::new);
+    for f in program.functions() {
+        if let Err(error) = f.graph(&mut builder, &mut graph) {
+            invalid_graphs += 1;
+            eprintln!("invalid graph {:#x}: {error}", f.entry().0);
+            continue;
+        }
+        for block in graph.blocks().iter() {
+            blocks += 1;
+            ranges.push((block.start.0, block.end.0, f.overlaps_other()));
+            let len = (block.end.0 - block.start.0) as usize;
+            let Some(bytes) = image.bytes_from(block.start.0).and_then(|b| b.get(..len)) else {
+                bad_blocks += 1;
+                continue;
+            };
+            let mut decoder = Decoder::with_ip(64, bytes, block.start.0, DecoderOptions::NONE);
+            let mut ok = true;
+            while decoder.can_decode() {
+                ok &= !decoder.decode().is_invalid();
+                instructions += 1;
+            }
+            if let Some(out) = starts.as_mut() {
+                let mut decoder = Decoder::with_ip(64, bytes, block.start.0, DecoderOptions::NONE);
+                while decoder.can_decode() {
+                    let _ = writeln!(out, "{:x}", decoder.ip());
+                    let _ = decoder.decode();
+                }
+            }
+            if !ok || decoder.ip() != block.end.0 {
+                bad_blocks += 1;
+                eprintln!("bad block {:#x}..{:#x} in {:#x}", block.start.0, block.end.0, f.entry().0);
+            }
+        }
+    }
+    ranges.sort_unstable();
+    let overlaps = ranges.windows(2).filter(|w| w[1].0 < w[0].1 && !(w[0].2 && w[1].2)).count();
+    println!(
+        "check                    {blocks} blocks, {instructions} instructions: {invalid_graphs} invalid graphs, \
+         {bad_blocks} blocks that do not decode to their end, {overlaps} unflagged overlaps between functions"
+    );
 }
 
 fn report(file: &str, program: &Program, threads: usize, load: f64, wall: f64, cpu: f64) {
