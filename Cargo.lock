@@ -43,6 +43,13 @@ version = "0.1.0"
 [[package]]
 name = "fd-opt"
 version = "0.1.0"
+dependencies = [
+ "fd-core",
+ "fd-image",
+ "fd-ir",
+ "fd-x86",
+ "iced-x86",
+]
 
 [[package]]
 name = "fd-pipeline"
