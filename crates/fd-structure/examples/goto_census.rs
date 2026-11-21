@@ -118,6 +118,11 @@ struct Site {
     source_va: u64,
     /// Address of the source block's terminator.
     jump_va: u64,
+    /// Instructions with an effect in the target block.
+    target_effects: usize,
+    /// When everything reachable from the target ends the function within 8 blocks: those
+    /// blocks and their effects.
+    target_region: Option<(usize, usize)>,
 }
 
 struct Args {
@@ -220,6 +225,16 @@ fn analyse(session: &Session, ids: &[FuncId], show: bool) -> Vec<FuncResult> {
 
 fn block_va(func: &Function, block: Block) -> u64 {
     func.block_insts(block).map(|i| func.inst_va(i).0).find(|&va| va != u64::MAX).unwrap_or(0)
+}
+
+/// Instructions of `block` with an effect: stores, calls, unknown effects, possible traps.
+fn effects(func: &Function, block: Block) -> usize {
+    func.block_insts(block)
+        .filter(|&inst| {
+            let op = func.op(inst);
+            !(op == Op::Param || op == Op::Load || op.is_terminator() || func.is_removable_when_unused(inst))
+        })
+        .count()
 }
 
 /// Instructions of `block` other than its parameters and its terminator.
@@ -423,7 +438,32 @@ impl<'a> Classifier<'a> {
             target_va: block_va(self.func, target),
             source_va: block_va(self.func, source),
             jump_va: self.func.terminator(source).map_or(0, |t| self.func.inst_va(t).0),
+            target_effects: effects(self.func, target),
+            target_region: self.region(target),
         });
+    }
+
+    /// The blocks reachable from `start` and their effects, when they are at most 8 and all
+    /// paths end the function.
+    fn region(&self, start: Block) -> Option<(usize, usize)> {
+        let mut seen = vec![start];
+        let mut at = 0;
+        while at < seen.len() {
+            let block = seen[at];
+            at += 1;
+            for next in self.succs(block) {
+                if self.cfg.rpo_index(next) <= self.cfg.rpo_index(block) {
+                    return None;
+                }
+                if !seen.contains(&next) {
+                    seen.push(next);
+                    if seen.len() > 8 {
+                        return None;
+                    }
+                }
+            }
+        }
+        Some((seen.len(), seen.iter().map(|&b| effects(self.func, b)).sum()))
     }
 
     fn term(&self, block: Block) -> Option<Op> {
@@ -609,7 +649,8 @@ fn report(session: &Session, args: &Args, results: &[FuncResult]) {
         total.labels
     );
     println!(
-        "{} ifs, {} switches, {} loops ({} while, {} do-while, {} endless), {} short-circuit conditions, max depth {}",
+        "{} ifs, {} switches, {} loops ({} while, {} do-while, {} endless), {} short-circuit conditions, \
+         max depth {}, {} copies ({} instructions)",
         total.ifs,
         total.switches,
         total.loops(),
@@ -617,7 +658,9 @@ fn report(session: &Session, args: &Args, results: &[FuncResult]) {
         total.loops_do_while,
         total.loops_endless,
         total.short_circuit_conditions,
-        total.max_depth
+        total.max_depth,
+        total.copies,
+        total.copied_insts
     );
 
     let sites: Vec<&Site> = results.iter().flat_map(|r| &r.sites).collect();
@@ -649,6 +692,19 @@ fn report(session: &Session, args: &Args, results: &[FuncResult]) {
             let n = exits.iter().filter(|&&s| s >= lo && s <= hi).count();
             let _ = write!(line, " {lo}-{}: {n}", if hi == usize::MAX { "".into() } else { hi.to_string() });
         }
+        println!("{line}");
+    }
+
+    for class in [Class::Join, Class::Switch] {
+        let of: Vec<&&Site> = sites.iter().filter(|s| s.class == class).collect();
+        let mut line = format!("{class:?} targets: effects");
+        for (lo, hi) in [(0, 0), (1, 1), (2, 2), (3, 4), (5, usize::MAX)] {
+            let n = of.iter().filter(|s| s.target_effects >= lo && s.target_effects <= hi).count();
+            let _ = write!(line, " {lo}-{}: {n}", if hi == usize::MAX { "".into() } else { hi.to_string() });
+        }
+        let regions: Vec<(usize, usize)> = of.iter().filter_map(|s| s.target_region).collect();
+        let small = regions.iter().filter(|&&(b, e)| b <= 5 && e <= 6).count();
+        let _ = write!(line, "; ending the function within 8 blocks: {} (within 5 blocks and 6 effects: {small})", regions.len());
         println!("{line}");
     }
 

@@ -1033,12 +1033,17 @@ impl Builder<'_> {
         let before_sink = last.expand().map_or(node_tails, |b| self.s.info[b].tails);
         let last_rpo = last.expand().map_or(0, |b| self.s.info[b].rpo);
         let mut kept = false;
+        // A copyable sink in the place after the node would take it from a join the node also
+        // completes into: then it is better copied.
+        let other_join = before_sink.many
+            || before_sink.blocks.iter().any(|&b| b.is_some() && !self.s.info[b].copyable);
         for &child in &kids {
             let info = &mut self.s.info[child];
             if info.place != Place::Unset || info.level.is_some() {
                 continue;
             }
-            if !kept && before_sink.may_contain(child) && info.rpo > last_rpo {
+            let keep = !(info.copyable && other_join);
+            if !kept && keep && before_sink.may_contain(child) && info.rpo > last_rpo {
                 kept = true;
                 info.place = Place::Follower;
                 self.s.fol_pool.push(child);
