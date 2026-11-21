@@ -538,6 +538,10 @@ impl Lower<'_, '_> {
             }
         }
         // Roots and effective uses.
+        if self.t.cand_value.is_empty() {
+            return;
+        }
+        let with_facts = !self.facts.calls.is_empty();
         for &block in self.cfg.rpo().iter().rev() {
             let mut cursor = func.last_inst(block);
             while let Some(inst) = cursor {
@@ -547,22 +551,36 @@ impl Lower<'_, '_> {
                 }
                 let root = self.root_of(inst);
                 self.t.root[inst] = root;
-                if self.t.cand_value.is_empty() {
-                    continue;
-                }
                 let Some(root_block) = func.inst_block(root) else { continue };
                 let (root_block, position) = (root_block.as_u32(), self.t.num[root]);
-                let mut values = core::mem::take(&mut self.t.block_stack_insts);
-                values.clear();
-                self.for_each_read(inst, |value| values.push(value));
-                for &value in &values {
+                let record = |lower: &mut Self, value: Inst| {
                     // A repeated cast reads its operand wherever it is repeated.
-                    let cand = self.t.cand[self.through(value)];
+                    let cand = lower.t.cand[lower.through(value)];
                     if cand != NO_CAND {
-                        self.t.eff_uses.push((cand, root_block, position));
+                        lower.t.eff_uses.push((cand, root_block, position));
+                    }
+                };
+                if with_facts && matches!(func.op(inst), Op::Call | Op::TailCall) {
+                    let mut values = core::mem::take(&mut self.t.block_stack_insts);
+                    values.clear();
+                    self.for_each_read(inst, |value| values.push(value));
+                    for &value in &values {
+                        record(self, value);
+                    }
+                    self.t.block_stack_insts = values;
+                    continue;
+                }
+                for &value in func.args(inst) {
+                    record(self, value);
+                }
+                for edge in func.succ_edges(inst) {
+                    let params = func.block_params(func.edge_target(edge));
+                    for (param, &value) in params.zip(func.edge_args(edge)) {
+                        if self.t.flags[param] & NEEDED != 0 {
+                            record(self, value);
+                        }
                     }
                 }
-                self.t.block_stack_insts = values;
             }
         }
     }

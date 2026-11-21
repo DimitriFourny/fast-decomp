@@ -269,11 +269,14 @@ one C integer width is a scalar named by its offset (`local_18` below the entry 
   cut by the limit is compared on the events both produced. `AstInterp` executes `goto` into nested
   statements by resuming along the path to the label. This checks out-of-SSA copies, inlining
   across effects and the mapping of the region tree; it does not check the printer.
-- **Compiled C (`tests/compile.rs`, seed of V5).** Every scalar integer op at widths 1, 8, 9, 16,
-  17, 32, 33, 64, 127, 128 with variable and constant operands (1,405 functions), and 150 random
-  pure programs with loops, switches and odd widths, are emitted, compiled with
-  `gcc -O2 -fwrapv -fno-strict-aliasing` against the prelude, run on random inputs and compared with
-  the IR interpreter (35,527 runs, all equal). 150 random programs with memory, calls, unknown
+- **Compiled C (`tests/compile.rs`, seed of V5).** Every scalar integer op, comparison, width
+  change, flag helper and `select` at widths 1, 8, 9, 16, 17, 32, 33, 64, 127, 128, with variable
+  and constant operands, once on plain inputs and once on a first operand computed at its width
+  (2 × 1,431 functions), and 150 random pure programs with loops, switches and odd widths, are
+  emitted, compiled with `gcc -O2 -fwrapv -fno-strict-aliasing` against the prelude, run on random
+  inputs and compared with the IR interpreter (70,495 runs, all equal). What it found while being
+  written: missing 128-bit and odd-width helpers, `--` from nested negations, pointers assigned to
+  integers, wide constants read as negative (`x + 0xff..f3` at 127 bits printed as `x - 13`). 150 random programs with memory, calls, unknown
   effects, traps and clobbers pass `gcc -fsyntax-only -Wall` (warnings remain: generated code
   compares constants with themselves; stores to stack slots nothing reads are "set but not used").
 - **Random functions (`tests/fuzz.rs`).** Structured programs and arbitrary graphs from
@@ -282,10 +285,14 @@ one C integer width is a scalar named by its offset (`local_18` below the entry 
   effects, intrinsics, traps, undefs, wide and vector values, and block parameters that rotate on
   every edge; each is verified, structured four ways (default, flat, no short-circuit, depth 1),
   emitted in three presentations, trace-checked on 8 seeds and checked for balanced brackets.
-  Deep run: `FD_EMIT_FUZZ=N tools/heavy cargo test --release -p fd-emit --test fuzz -- --ignored`.
+  Deep run: `FD_EMIT_FUZZ=N tools/heavy cargo test --release -p fd-emit --test fuzz -- --ignored`
+  (`N = 1000`: 25,200 emissions, 6.3 M statements, no difference, 18 minutes). The default test run
+  checks 4,800 emissions. Every generated function is bounded (graph generators of bounded size,
+  expressions of depth 3 to 4, a few statements per block) and every run by the step limits.
 - **Shapes (`tests/shapes.rs`).** Hand-written functions with their exact text.
-- **Real code (`examples/emit_corpus.rs`).** Discovery, lift, `optimize`, `structure`, `emit` and
-  the AST check on every function of a binary.
+- **Real code.** `tests/corpus.rs` (with `FD_CORPUS`: the small binaries and 300 SQLite functions)
+  and `examples/emit_corpus.rs` (any binary, `--show ADDR`, `--dump DIR`): discovery, lift,
+  `optimize`, `structure`, `emit` and the AST check on every function.
 
 ## 8. Measured
 
@@ -301,14 +308,17 @@ AST check over whole binaries (`cargo run --release -p fd-emit --example emit_co
 | `m-gcc-O2` / `m-pe-O2.exe` | 34 / 561 | 1,896 / 102,479 | | 0 |
 
 Throughput (`cargo run --release -p fd-emit --example emit_bench`, one core of the shared
-6-core VM, best of five, scratch reused): `sqlite-gcc-O2` lowering + printing 2.7 M IR
-instructions/s (64 MB/s of text), lowering alone 3.7 M/s; one allocation per pass over all 1,646
+6-core VM, best of five, scratch reused): `sqlite-gcc-O2` lowering + printing 2.6 to 2.7 M IR
+instructions/s (63 MB/s of text), lowering alone 3.7 to 3.9 M/s; one allocation per pass over all 1,646
 functions (none per function in the steady state). A synthetic function of chained loops with
 rotating parameters (120,000 instructions, 20,000 blocks, 10,000 copy cycles): 1.5 M/s; time grows
 linearly from 30,000 to 480,000 instructions (1.52 → 1.33 M/s).
 
 ## 9. Limits
 
+- Throughput is below the 3 M IR instructions/s target for lowering + printing: printing the raw
+  presentation (24 bytes of text per IR instruction, mostly call snapshots) takes a third of the
+  time. The heaviest lowering passes are coalescing and the region walk.
 - Without facts the text is the raw presentation: snapshots of six to fourteen candidate argument
   registers at calls, `__regs_t` returns, inputs named after registers. It is valid, not concise;
   `fd-analysis` facts are what make it read like source.
