@@ -277,10 +277,17 @@ impl FrameChecker {
         if uninit {
             return Ok(None);
         }
-        if let Some(is_check) = options.is_check {
-            self.before
-                .events
-                .retain(|e| !matches!(e.kind, EventKind::Call { direct: Some(t), .. } if is_check(t)));
+        // Stores into the stack window are not compared (promotion removes them), nor calls of
+        // stack-protector checks; they are dropped first so that a run cut at the step limit is
+        // compared on what both sides got to.
+        let window = entry_sp.wrapping_sub(WINDOW)..entry_sp.wrapping_add(WINDOW);
+        let is_check = options.is_check;
+        for trace in [&mut self.before, &mut self.after] {
+            trace.events.retain(|e| match e.kind {
+                EventKind::Store { addr, .. } => !window.contains(&addr),
+                EventKind::Call { direct: Some(t), .. } => !is_check.is_some_and(|f| f(t)),
+                _ => true,
+            });
         }
         let limited =
             |trace: &Trace| matches!(trace.events.last().map(|e| &e.kind), Some(EventKind::StepLimit));
@@ -298,10 +305,7 @@ impl FrameChecker {
             left.truncate(logs);
             right.truncate(logs);
         }
-        let compare = TraceCompare {
-            common_registers_only: true,
-            ignore_stores: Some(entry_sp.wrapping_sub(WINDOW)..entry_sp.wrapping_add(WINDOW)),
-        };
+        let compare = TraceCompare { common_registers_only: true, ignore_stores: None };
         if let Some(difference) = self.before.first_difference(&self.after, &compare, isa) {
             return Err(difference);
         }

@@ -121,6 +121,7 @@ pub fn analyze_stack(
     let promoting =
         s.scan.slots.iter().any(|slot| matches!(slot.decision, Decision::Promote | Decision::Saved(_)));
     if promoting {
+        s.live.run_with_sites(func, &s.cfg, &s.scan, shadow, i64::from(abi.return_address_bytes));
         s.dom.compute(func, &s.cfg);
         let inputs = promote::Inputs { abi, scan: &s.scan, live: &s.live, keep_saved_stores: unbounded };
         let outcome = s.promoter.run(func, &s.cfg, &s.dom, &inputs, &mut out.inputs);

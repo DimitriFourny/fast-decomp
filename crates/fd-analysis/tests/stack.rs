@@ -584,3 +584,36 @@ fn incoming_stack_argument() {
     assert_eq!(run.frame.inputs.len(), 1);
     assert_eq!((run.frame.inputs[0].offset, run.frame.inputs[0].area), (8, Area::Incoming));
 }
+
+/// A store on one path reaches a call after a merge inside the call's possible argument area: the
+/// slot is never loaded, but the call may read it, so the store stays (found on `m-pe-O2.exe`).
+#[test]
+fn store_reaching_a_call_through_a_merge_stays() {
+    let run = analyze_win64(
+        "
+        b0:
+          v0:64 = entryreg rsp
+          v1:64 = entryreg rcx
+          v2:64 = const 0xffffffffffffffc8
+          v3:64 = add v0, v2
+          v4:64 = const 0
+          v5:1 = eq v1, v4
+          branch v5, b1, b2
+        b1:
+          v6:64 = const 0xfffffffffffffff0
+          v7:64 = add v0, v6
+          store v7, v1
+          jump b2
+        b2:
+          v8:64 = const 0x2000
+          v9 = call v8 direct=0x2000 [rcx=v1, rsp=v3] -> {rax}
+          v10:64 = calldef v9, rax
+          v11:64 = const 8
+          v12:64 = add v0, v11
+          return [rax=v10, rsp=v12]
+        ",
+    );
+    assert_eq!(run.slot(-16).kind, SlotKind::Promoted);
+    assert_eq!(run.stats.stack.stores_kept, 1);
+    assert_eq!(memory_ops(&run.after), 1);
+}

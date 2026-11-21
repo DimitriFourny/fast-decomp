@@ -7,8 +7,8 @@ use fd_ir::{
 };
 
 use super::frame::{Area, StackInput};
-use super::live::Liveness;
-use super::slots::{Decision, Scan, SiteKind, SpAt};
+use super::live::{Liveness, observed};
+use super::slots::{Decision, Scan};
 
 const NONE: u32 = u32::MAX;
 
@@ -322,24 +322,8 @@ impl Promoter {
         };
         let shadow = i64::from(inputs.abi.shadow_space);
         let rab = i64::from(inputs.abi.return_address_bytes);
-        let (lo, hi, saved_too) = match site.kind {
-            SiteKind::IndirectJump => (i64::MIN, i64::MAX, true),
-            SiteKind::Return => return,
-            SiteKind::TailCall => match site.sp {
-                SpAt::Known { lo, .. } => (lo + rab + shadow, i64::MAX, false),
-                _ => (i64::MIN, i64::MAX, false),
-            },
-            SiteKind::Call { .. } => match site.sp {
-                SpAt::Known { lo, .. } => {
-                    let end = inputs.live.area_end(inst).unwrap_or(0);
-                    (lo + shadow, end, false)
-                }
-                _ => (i64::MIN, i64::MAX, false),
-            },
-        };
-        if lo >= hi {
-            return;
-        }
+        let area = inputs.live.area_end(inst);
+        let Some((lo, hi, saved_too)) = observed(site, area, shadow, rab) else { return };
         for p in 0..self.promoted.len() {
             let slot = &scan.slots[self.promoted[p] as usize];
             if slot.hi <= lo || slot.lo >= hi {
