@@ -152,7 +152,8 @@ mod tests {
         let ops = [(0, Grow(8)), (1, SetFrame(0)), (4, Lost), (10, Leave)];
         assert_eq!(depths(&[(0, 10), (10, 12)], &[(0, 1)], &ops), (vec![UNKNOWN, 0], false));
         // push rbp; sub rsp, 0x100; lea rbp, [rsp+0x80] | lea rsp, [rbp+0x80]; pop rbp
-        let ops = [(0, Grow(8)), (1, Grow(0x100)), (2, SetFrame(0x80)), (10, FromFrame(0x80)), (11, PopFrame(-8))];
+        let ops =
+            [(0, Grow(8)), (1, Grow(0x100)), (2, SetFrame(0x80)), (10, FromFrame(0x80)), (11, PopFrame(-8))];
         assert_eq!(depths(&[(0, 10), (10, 12)], &[(0, 1)], &ops), (vec![0x108, 0], false));
     }
 

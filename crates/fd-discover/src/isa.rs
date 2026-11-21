@@ -133,9 +133,8 @@ pub(crate) enum JumpProof {
     /// `needs` is the set of registers (ISA numbering, bit per register) whose value at the
     /// chain start the proof was missing; `settled` says that no knowledge about earlier code
     /// can change the answer (the target is a pointer read from a location that is no table);
-    /// `pointer` says that the target has the shape of a code pointer and nothing else: eight
-    /// bytes loaded from a constant address or from a register plus a constant (no index), or
-    /// the value of a register the chain does not compute.
+    /// `pointer` says that the target has the shape of a code pointer and of nothing a switch
+    /// is made of (see `x86_tables`).
     Unresolved {
         table_like: bool,
         needs: u32,
@@ -173,6 +172,9 @@ pub(crate) trait TargetCheck {
     /// Whether a table whose bound the code does not prove may be recovered from where its
     /// plausible entries end.
     fn unproven_tables(&self) -> bool;
+
+    /// Whether `va` is the entry of a function that is entered by calls: not a fragment.
+    fn function_entry(&self, va: u64) -> bool;
 }
 
 pub(crate) trait Isa {

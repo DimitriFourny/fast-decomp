@@ -180,11 +180,21 @@ pub struct Stats {
     pub jump_tables_unproven: u64,
     /// Indirect jumps left unresolved although an indexed load feeds them (missed tables).
     pub unresolved_table_like: u64,
-    /// Other unresolved indirect jumps (through a register or a non-indexed memory operand;
-    /// most are tail calls through function pointers, which discovery does not prove).
+    /// Other unresolved indirect jumps (taken with a frame on the stack, at an unknown depth, or
+    /// through a target that is not only a code pointer).
     pub unresolved_other: u64,
     /// Indirect jumps proven to be tail calls of an import.
     pub import_tail_jumps: u64,
+    /// Indirect jumps classified as tail calls through a code pointer (`TailCall { target:
+    /// None }`): the target has the shape of a pointer and the frame is released.
+    pub indirect_tail_calls: u64,
+    /// Exits (tail calls, fall-ins, unresolved indirect jumps) at a stack depth discovery does
+    /// not know, and at a known depth other than zero.
+    pub exits_depth_unknown: u64,
+    pub exits_on_frame: u64,
+    /// Calls taken not to return because what follows them runs into another function with a
+    /// frame on the stack.
+    pub calls_cut: u64,
     pub invalid_blocks: u64,
     pub unknown_blocks: u64,
     /// Fragments with their own weak hint that were merged into the one function jumping to them.

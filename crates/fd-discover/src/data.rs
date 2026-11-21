@@ -205,6 +205,8 @@ pub(crate) struct FuncData {
     pub unresolved_other: u32,
     /// Indirect jumps classified as tail calls through a code pointer.
     pub indirect_tail_calls: u32,
+    /// Calls taken not to return because a fall-in with a frame on the stack follows them.
+    pub calls_cut: u32,
     /// `(block start, stack depth at its end)` for every block that leaves the function by a
     /// jump, fall-in or unresolved indirect jump (`crate::depth`; `depth::UNKNOWN` when not
     /// known), sorted by block.

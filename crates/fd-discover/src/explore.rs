@@ -908,13 +908,12 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
 
     /// Classifies the unresolved indirect jumps whose target has the shape of a code pointer
     /// and that leave with the stack at its entry depth as tail calls through that pointer: a
-    /// jump at any other depth, or fed by a table load, stays `IndirectJump`. Returns how many.
+    /// jump at any other or an unknown depth stays `IndirectJump`. Returns how many.
     fn classify_indirect_tail_calls(&mut self) -> u32 {
         let mut count = 0;
         for (index, block) in self.blocks.iter_mut().enumerate() {
             if block.kind() == Kind::IndirectJump
                 && block.payload & unresolved::POINTER != 0
-                && block.payload & unresolved::TABLE_LIKE == 0
                 && self.depths.at_end[index] == 0
             {
                 block.set_kind(Kind::TailCall);
@@ -930,8 +929,9 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
     /// on the stack. When nothing but padding follows the block's last call, that call does not
     /// return (gcc's SEH code marks such calls with a `nop`; a callee whose noreturn the unwind
     /// tables keep from being proven); the block ends with it.
-    fn cut_impossible_fall_ins(&mut self) {
+    fn cut_impossible_fall_ins(&mut self) -> u32 {
         let ctx = self.ctx;
+        let mut count = 0;
         for index in 0..self.blocks.len() {
             let block = self.blocks[index];
             let depth = self.depths.at_end[index];
@@ -939,22 +939,26 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
                 continue;
             }
             let first_call = index.checked_sub(1).map_or(0, |prev| self.blocks[prev].calls_end) as usize;
-            let Some(call) = self.block_calls.get(first_call..block.calls_end as usize).and_then(|c| c.last())
+            let Some(call) =
+                self.block_calls.get(first_call..block.calls_end as usize).and_then(|c| c.last())
             else {
                 continue;
             };
             let Some(bytes) = ctx.space.bytes_from(call.va) else { continue };
             let call_end = call.va + I::cursor(bytes, ctx.space.va(call.va)).step().len;
-            if !only_padding::<I>(bytes.get((call_end - call.va) as usize..(block.end() - call.va) as usize)) {
+            if !only_padding::<I>(bytes.get((call_end - call.va) as usize..(block.end() - call.va) as usize))
+            {
                 continue;
             }
             self.blocks[index] = Block::new(block.start, call_end, Kind::NoReturnCall, NONE, block.calls_end);
+            count += 1;
             self.diag(
                 DiagCode::Heuristic,
                 call.va,
                 "call taken not to return: after it the code runs into another function with a frame on the stack",
             );
         }
+        count
     }
 
     fn finish(&mut self) -> FuncData {
@@ -962,7 +966,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
         self.fix_edges(true);
         self.compute_depths();
         let indirect_tail_calls = self.classify_indirect_tail_calls();
-        self.cut_impossible_fall_ins();
+        let calls_cut = self.cut_impossible_fall_ins();
         if self.depths.underflow {
             self.flags |= flag::UNDERFLOW;
         }
@@ -991,6 +995,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
             unresolved_table_like: 0,
             unresolved_other: 0,
             indirect_tail_calls,
+            calls_cut,
             exit_depths,
             flags: self.flags,
         };
@@ -1133,6 +1138,14 @@ impl<I: Isa> TargetCheck for Checker<'_, '_, '_, I> {
 
     fn unproven_tables(&self) -> bool {
         self.ctx.unproven_tables
+    }
+
+    fn function_entry(&self, va: u64) -> bool {
+        // Named, called, or an entry that is entered with an empty frame (not a fragment).
+        let ctx = self.ctx;
+        ctx.space.code_rva(va).is_some_and(|rva| {
+            ctx.strong.get(rva) || (ctx.entries.get(rva) && !ctx.entry_depth.contains_key(&rva))
+        })
     }
 }
 

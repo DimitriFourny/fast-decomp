@@ -247,6 +247,9 @@ fn report(file: &str, program: &Program, threads: usize, load: f64, wall: f64, c
     println!("jump tables              {} ({} with unproven bound)", s.jump_tables, s.jump_tables_unproven);
     println!("unresolved indirect jmp  {} table-like, {} other", s.unresolved_table_like, s.unresolved_other);
     println!("import tail jumps        {}", s.import_tail_jumps);
+    println!("indirect tail calls      {}", s.indirect_tail_calls);
+    println!("exits on a frame         {} (depth unknown {})", s.exits_on_frame, s.exits_depth_unknown);
+    println!("calls taken not to return {}", s.calls_cut);
     println!("invalid blocks           {}", s.invalid_blocks);
     println!("unknown-flow blocks      {}", s.unknown_blocks);
     println!("merged fragments         {}", s.merged_fragments);

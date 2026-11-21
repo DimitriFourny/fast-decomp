@@ -671,25 +671,36 @@ impl Machine<'_> {
     }
 
     /// Whether `v` has the shape of a code pointer and of nothing else a switch is made of:
-    /// eight bytes loaded from a constant address (a global or an import slot), or from a
-    /// register (other than the stack pointer) plus a displacement that does not hold a code
-    /// address (so it is no table of code pointers indexed by a pre-scaled register); or the
-    /// value a register had at the chain start (other than the stack pointer).
-    fn pointer_shape(&self, image: &Image, v: V) -> bool {
-        let stack = self.initial[4];
+    /// - the value a register other than the stack pointer had at the chain start;
+    /// - eight bytes loaded from a constant address (a global or an import slot);
+    /// - eight bytes loaded from a register plus a displacement (a field of an object, a stack
+    ///   slot), where the displacement does not hold a code address (so it is no table of code
+    ///   pointers indexed by a pre-scaled register);
+    /// - entry `i` of an array of eight-byte entries whose first entries are null or entries
+    ///   of functions, at least one of them: an array of function pointers (the targets of a
+    ///   switch or a computed goto are inside the function).
+    fn pointer_shape(&self, image: &Image, v: V, check: &dyn TargetCheck) -> bool {
         if self.initial.contains(&v) {
-            return v != stack;
+            return v != self.initial[4];
         }
         let Node::Load { addr, size: 8, .. } = self.node(v) else { return false };
-        if self.table_load(v).is_some() {
-            return false;
+        if let Some(load) = self.table_load(v) {
+            const LOOK: u64 = 8;
+            let mut functions = 0;
+            for i in 0..LOOK {
+                match load.table.checked_add(8 * i).and_then(|at| image.read_pointer(at)) {
+                    Some(0) => {}
+                    Some(entry) if check.function_entry(entry) => functions += 1,
+                    _ => return false,
+                }
+            }
+            return functions > 0;
         }
         match self.affine(addr) {
             Some(a) if a.len == 0 => image.mapping_at(a.c).is_some(),
             Some(a) if a.len == 1 => {
                 let (base, shift) = a.terms()[0];
                 shift == 0
-                    && base != stack
                     && matches!(self.node(base), Node::Sym(_) | Node::Load { .. })
                     && !may_hold_code_pointers(image, a.c)
             }
@@ -872,7 +883,7 @@ fn classify(m: &Machine<'_>, image: &Image, target: V, check: &mut dyn TargetChe
         _ => false,
     };
     let table_like = m.table_like(image, target, 0);
-    let pointer = !table_like && m.pointer_shape(image, target);
+    let pointer = m.pointer_shape(image, target, &*check);
     let unresolved = JumpProof::Unresolved { table_like, needs, settled, pointer };
 
     // The entry load and how its value becomes an address.
@@ -996,7 +1007,9 @@ fn may_hold_code_pointers(image: &Image, va: u64) -> bool {
         return false;
     }
     match image.section_at(va) {
-        Some(section) => matches!(section.kind, SectionKind::Code | SectionKind::ReadOnlyData | SectionKind::Data),
+        Some(section) => {
+            matches!(section.kind, SectionKind::Code | SectionKind::ReadOnlyData | SectionKind::Data)
+        }
         None => image.sections().len() == 0,
     }
 }

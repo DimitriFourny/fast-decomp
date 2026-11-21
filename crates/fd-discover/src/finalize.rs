@@ -177,6 +177,12 @@ impl<I: Isa> Driver<'_, I> {
             stats.unresolved_table_like += u64::from(data.unresolved_table_like);
             stats.unresolved_other += u64::from(data.unresolved_other);
             stats.import_tail_jumps += data.import_jumps.len() as u64;
+            stats.indirect_tail_calls += u64::from(data.indirect_tail_calls);
+            stats.calls_cut += u64::from(data.calls_cut);
+            for &(_, depth) in &data.exit_depths {
+                stats.exits_depth_unknown += u64::from(depth == crate::depth::UNKNOWN);
+                stats.exits_on_frame += u64::from(depth != crate::depth::UNKNOWN && depth != 0);
+            }
             for block in &data.blocks {
                 stats.invalid_blocks += u64::from(block.kind() == Kind::Invalid);
                 stats.unknown_blocks += u64::from(block.kind() == Kind::Unknown);
@@ -274,7 +280,9 @@ pub(crate) fn depth_dump<I: Isa>(d: &Driver<'_, I>) {
                     let len = I::cursor(bytes, ctx.space.va(call.va)).step().len;
                     let tail = bytes.get(len as usize..(b.end() - call.va) as usize).unwrap_or(&[]);
                     let mut h = String::from("c:");
-                    for x in tail { let _ = write!(h, "{x:02x}"); }
+                    for x in tail {
+                        let _ = write!(h, "{x:02x}");
+                    }
                     h
                 }
                 None => "nocall".into(),

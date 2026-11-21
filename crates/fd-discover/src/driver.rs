@@ -608,9 +608,12 @@ impl<'a, I: Isa> Driver<'a, I> {
         }
         let mut incoming: AddrMap<Incoming> = AddrMap::default();
         for (target, id, direct, on_frame) in references {
-            let entry = incoming
-                .entry(target)
-                .or_insert(Incoming { jumper: id, direct: false, table: false, on_frame: false });
+            let entry = incoming.entry(target).or_insert(Incoming {
+                jumper: id,
+                direct: false,
+                table: false,
+                on_frame: false,
+            });
             entry.direct |= direct;
             entry.table |= !direct;
             entry.on_frame |= on_frame;
@@ -652,7 +655,13 @@ impl<'a, I: Isa> Driver<'a, I> {
         for &(id, jumper) in &demote {
             if dump {
                 let f = &self.funcs[id as usize];
-                eprintln!("merge\t{:x}\t{:x}\t{:?}\t{:?}", self.ctx.space.va(f.entry), self.ctx.space.va(self.funcs[jumper as usize].entry), f.evidence, f.source);
+                eprintln!(
+                    "merge\t{:x}\t{:x}\t{:?}\t{:?}",
+                    self.ctx.space.va(f.entry),
+                    self.ctx.space.va(self.funcs[jumper as usize].entry),
+                    f.evidence,
+                    f.source
+                );
             }
             self.release(id);
             let fragment = &mut self.funcs[id as usize];
@@ -762,7 +771,9 @@ impl<'a, I: Isa> Driver<'a, I> {
             return false;
         }
         if std::env::var_os("FD_DEPTH_DUMP").is_some() {
-            for &h in &heads { eprintln!("head\t{:x}", self.ctx.space.va(h)); }
+            for &h in &heads {
+                eprintln!("head\t{:x}", self.ctx.space.va(h));
+            }
         }
         for head in heads {
             // Not `Weak`: a head that later has one function jumping to it (because another

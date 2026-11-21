@@ -169,7 +169,12 @@ fn stack_op(instr: &Instruction) -> Option<StackOp> {
 }
 
 /// `instr` writes its first operand, a part of `rsp`.
-fn rsp_write(instr: &Instruction, mnemonic: Mnemonic, dest: Option<Register>, src: Option<Register>) -> StackOp {
+fn rsp_write(
+    instr: &Instruction,
+    mnemonic: Mnemonic,
+    dest: Option<Register>,
+    src: Option<Register>,
+) -> StackOp {
     if dest != Some(Register::RSP) {
         // A 32-bit write zero-extends; a narrower one merges: neither is a frame operation.
         return StackOp::Lost;
@@ -180,7 +185,11 @@ fn rsp_write(instr: &Instruction, mnemonic: Mnemonic, dest: Option<Register>, sr
             if matches!(instr.op1_kind(), OpKind::Immediate8to64 | OpKind::Immediate32to64) =>
         {
             let n = constant(instr.immediate(1) as i64);
-            if mnemonic == Mnemonic::Sub { n.map(StackOp::Grow) } else { n.and_then(i32::checked_neg).map(StackOp::Grow) }
+            if mnemonic == Mnemonic::Sub {
+                n.map(StackOp::Grow)
+            } else {
+                n.and_then(i32::checked_neg).map(StackOp::Grow)
+            }
         }
         Mnemonic::Lea if instr.memory_index() == Register::None => {
             let disp = constant(instr.memory_displacement64() as i64);
@@ -197,14 +206,20 @@ fn rsp_write(instr: &Instruction, mnemonic: Mnemonic, dest: Option<Register>, sr
 }
 
 /// `instr` writes its first operand, a part of `rbp`.
-fn rbp_write(instr: &Instruction, mnemonic: Mnemonic, dest: Option<Register>, src: Option<Register>) -> StackOp {
+fn rbp_write(
+    instr: &Instruction,
+    mnemonic: Mnemonic,
+    dest: Option<Register>,
+    src: Option<Register>,
+) -> StackOp {
     if dest != Some(Register::RBP) {
         return StackOp::ClobberFrame;
     }
     match mnemonic {
         Mnemonic::Mov if src == Some(Register::RSP) => StackOp::SetFrame(0),
         Mnemonic::Lea if instr.memory_base() == Register::RSP && instr.memory_index() == Register::None => {
-            i32::try_from(instr.memory_displacement64() as i64).map_or(StackOp::ClobberFrame, StackOp::SetFrame)
+            i32::try_from(instr.memory_displacement64() as i64)
+                .map_or(StackOp::ClobberFrame, StackOp::SetFrame)
         }
         _ => StackOp::ClobberFrame,
     }
@@ -527,6 +542,71 @@ mod tests {
         found.clear();
         X86::scan_slot_jumps(&thunk, 0x3000, 0, thunk.len(), &mut |at, slot| found.push((at, slot)));
         assert_eq!(found, [(4, 0x300a), (0, 0x300a)]);
+    }
+
+    #[test]
+    fn stack_ops() {
+        use StackOp::*;
+        let op = |bytes: &[u8]| {
+            let mut cursor = X86::cursor(bytes, 0x1000);
+            assert_eq!(cursor.step().len as usize, bytes.len(), "{bytes:02x?}");
+            cursor.stack_op()
+        };
+        assert_eq!(op(&[0x53]), Some(Grow(8))); // push rbx
+        assert_eq!(op(&[0x66, 0x53]), Some(Grow(2))); // push bx
+        assert_eq!(op(&[0x6A, 0x01]), Some(Grow(8))); // push 1
+        assert_eq!(op(&[0xFF, 0x37]), Some(Grow(8))); // push [rdi]
+        assert_eq!(op(&[0x9C]), Some(Grow(8))); // pushfq
+        assert_eq!(op(&[0x5B]), Some(Grow(-8))); // pop rbx
+        assert_eq!(op(&[0x5D]), Some(PopFrame(-8))); // pop rbp
+        assert_eq!(op(&[0x5C]), Some(Lost)); // pop rsp
+        assert_eq!(op(&[0x48, 0x83, 0xEC, 0x28]), Some(Grow(0x28))); // sub rsp, 0x28
+        assert_eq!(op(&[0x48, 0x81, 0xC4, 0x08, 0x02, 0, 0]), Some(Grow(-0x208))); // add rsp, 0x208
+        assert_eq!(op(&[0x48, 0x83, 0xC4, 0xF0]), Some(Grow(0x10))); // add rsp, -0x10
+        assert_eq!(op(&[0x48, 0x8D, 0x64, 0x24, 0x08]), Some(Grow(-8))); // lea rsp, [rsp+8]
+        assert_eq!(op(&[0x48, 0x8D, 0x65, 0xE8]), Some(FromFrame(-0x18))); // lea rsp, [rbp-0x18]
+        assert_eq!(op(&[0x48, 0x89, 0xEC]), Some(FromFrame(0))); // mov rsp, rbp
+        assert_eq!(op(&[0x48, 0x89, 0xE5]), Some(SetFrame(0))); // mov rbp, rsp
+        assert_eq!(op(&[0x48, 0x8D, 0xAC, 0x24, 0x80, 0, 0, 0]), Some(SetFrame(0x80))); // lea rbp, [rsp+0x80]
+        assert_eq!(op(&[0xC9]), Some(Leave));
+        assert_eq!(op(&[0xC8, 0x20, 0x00, 0x00]), Some(Enter(0x20))); // enter 0x20, 0
+        assert_eq!(op(&[0xC8, 0x20, 0x00, 0x01]), Some(Lost)); // enter 0x20, 1
+        assert_eq!(op(&[0x48, 0x83, 0xE4, 0xF0]), Some(Lost)); // and rsp, -16
+        assert_eq!(op(&[0x48, 0x29, 0xC4]), Some(Lost)); // sub rsp, rax
+        assert_eq!(op(&[0x89, 0xC4]), Some(Lost)); // mov esp, eax
+        assert_eq!(op(&[0x48, 0x94]), Some(Lost)); // xchg rsp, rax
+        assert_eq!(op(&[0x48, 0x87, 0xE0]), Some(Lost)); // xchg rax, rsp
+        assert_eq!(op(&[0x48, 0x8B, 0x6C, 0x24, 0x08]), Some(ClobberFrame)); // mov rbp, [rsp+8]
+        assert_eq!(op(&[0x89, 0xC5]), Some(ClobberFrame)); // mov ebp, eax
+        assert_eq!(op(&[0x48, 0x8D, 0x6C, 0x8C, 0x08]), Some(ClobberFrame)); // lea rbp, [rsp+rcx*4+8]
+        // Neither: a call (P4), a store through rsp, a compare, a multi-byte nop on rbp.
+        assert_eq!(op(&[0xE8, 0, 0, 0, 0]), None);
+        assert_eq!(op(&[0x48, 0x89, 0x5C, 0x24, 0x08]), None); // mov [rsp+8], rbx
+        assert_eq!(op(&[0x48, 0x39, 0xE0]), None); // cmp rax, rsp
+        assert_eq!(op(&[0x48, 0x3B, 0x24, 0x24]), None); // cmp rsp, [rsp]
+        assert_eq!(op(&[0x0F, 0x1F, 0xC5]), None); // nop ebp
+        assert_eq!(op(&[0x48, 0x89, 0xD8]), None); // mov rax, rbx
+    }
+
+    #[test]
+    fn win64_unwind_codes() {
+        let slots = |codes: &[u16]| codes.iter().flat_map(|c| c.to_le_bytes()).collect::<Vec<u8>>();
+        let code = |op: u16, info: u16| op << 8 | info << 12;
+        // push rbx; sub rsp, 0x20
+        assert_eq!(win64_frame_size(&slots(&[0x05 | code(2, 3), 0x01 | code(0, 3)])), Some(0x28));
+        // gcc's cold part: save rbx at [rsp+0x20], 0x28 allocated
+        assert_eq!(win64_frame_size(&slots(&[code(4, 3), 4, code(2, 4)])), Some(0x28));
+        // large allocations: 0x1000 (scaled by 8), 0x12345 (unscaled)
+        assert_eq!(win64_frame_size(&slots(&[code(1, 0), 0x200])), Some(0x1000));
+        assert_eq!(win64_frame_size(&slots(&[code(1, 1), 0x2345, 0x1])), Some(0x12345));
+        // xmm saves take 2 and 3 slots and no stack
+        assert_eq!(win64_frame_size(&slots(&[code(8, 6), 1, code(9, 7), 0, 0, code(2, 0)])), Some(8));
+        assert_eq!(win64_frame_size(&[]), Some(0));
+        // A frame register, a machine frame, a truncated array: not known.
+        assert_eq!(win64_frame_size(&slots(&[code(3, 0), code(2, 3)])), None);
+        assert_eq!(win64_frame_size(&slots(&[code(10, 0)])), None);
+        assert_eq!(win64_frame_size(&slots(&[code(1, 0)])), None);
+        assert_eq!(win64_frame_size(&slots(&[code(1, 1), 0xFFFF, 0xFFFF])), None);
     }
 
     #[test]
