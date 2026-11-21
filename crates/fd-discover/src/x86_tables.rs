@@ -720,7 +720,7 @@ impl Machine<'_> {
         let Node::Load { size, va, view: Some((table, index, shift)), .. } = self.node(v) else {
             return None;
         };
-        (1u32 << shift == u32::from(size)).then_some(TableLoad { table, size, index, va })
+        (1u32.checked_shl(shift.into()) == Some(size.into())).then_some(TableLoad { table, size, index, va })
     }
 
     /// `v` as an extended table entry: the load and whether the entry is sign-extended.

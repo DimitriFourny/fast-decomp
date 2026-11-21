@@ -18,6 +18,13 @@ for f in program.functions() {                       // by entry address; ids ar
 [--unresolved] [--indirect] [--check]` prints the counters, the time per phase and a fingerprint of the
 `Program`; `--check` rebuilds every graph and decodes every block against the image.
 
+`Options`: `noreturn_import: &dyn Fn(name, library) -> bool` (the pipeline passes
+`fd_libdata::Library::is_noreturn`; `default_noreturn_import` is a small built-in list),
+`noreturn_symbol` (optional, for functions defined in the image, by name), `extra_entries` (addresses
+the caller knows to be functions), `use_hints` (false: ignore symbols and unwind records, the path every
+image without them takes anyway), `unproven_tables`, `pointer_scan`, `gap_scan`.
+`discover_timed` also returns the time per phase.
+
 ## Data model
 
 `Program` is plain data in a handful of program-wide arrays (no reference to the image, `PartialEq`,
@@ -197,7 +204,7 @@ a noreturn call, counts it as `bytes_unreachable` instead of making a function o
 *Complexity:* the first round evaluates every function once (a walk over its block records, no
 decoding). A reverse index (callee → callers, one parallel sort) is built only in a settle iteration in
 which something was proven; later rounds touch only callers of newly proven functions. Re-exploration is
-one decode of each affected caller. godot: 504 noreturn functions, 4 inference runs, 0.1 s.
+one decode of each affected caller. godot: 503 noreturn functions, 4 inference runs, 0.08 s in total.
 
 ### Jump tables
 
@@ -293,8 +300,8 @@ register-fact analysis decodes the function once per register (cached per explor
 passes are `O(f)` or `O(blocks of the functions explored since the last pass)` except the shared-code
 rebuild (`O(b)`, only on an overlap), the reverse call index for noreturn (`O(calls log calls)`, only
 when something was proven) and building the `Program` (`O(b)`). Instructions decoded in total, as a
-multiple of the instructions in the final graphs: godot 1.12, node 1.30, zig 1.10, sqlite 1.20; bun
-(almost no hints, so most code is first met as a candidate) 4.0.
+multiple of the instructions in the final graphs: godot 1.12, node 1.30, zig 1.09, sqlite 1.20; bun
+(almost no hints, so most code is first met as a candidate) 2.6.
 
 Memory: the explorer's per-function state is a paged bitmap (1 bit per code byte, only touched pages)
 and a few vectors, all reused. Program-wide: bitmaps of 1 bit per executable byte (entries, strong
@@ -306,7 +313,137 @@ entries, owned bytes, frozen bytes, a few more), the per-function records, and t
 the page cache. Wall time is the best of 3 runs (20 for sqlite); the machine was loaded while measuring,
 so the multi-thread numbers are upper bounds.
 
-MEASURED_TABLES
+### Speed and memory
+
+Best of 3 runs per cell (20 for sqlite), two campaigns; where they differ the range is given. Peak RSS is
+of a single run and includes the mapped file. "Decoded" counts every instruction decoded, including
+explorations that were redone; the rate per CPU second is decoded instructions over user+system time of
+the single-thread run.
+
+| Image | Code | Functions | Wall, 6 threads | 4 | 2 | 1 thread | Decoded | per CPU second | Peak RSS |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `bin/sqlite-gcc-O2` | 0.9 MB | 1,646 | 12–17 ms | 14–15 ms | 20–22 ms | 34 ms | 0.26 M | 6.4 M | 18 MB |
+| `big/godot-win64.exe` | 92.4 MB | 138,419 | 1.21–1.54 s | 1.28–1.34 s | 2.10–2.13 s | 3.33–3.71 s | 21.8 M | 6.6 M | 412 MB |
+| `big/node` | 43.2 MB | 104,144 | 1.24–1.36 s | 1.31–1.76 s | 1.95 s | 2.87–3.01 s | 13.1 M | 4.3 M | 324 MB |
+| `big/zig` | 106.3 MB | 188,851 | 1.68–2.47 s | 1.89–2.55 s | 3.59–4.35 s | 5.84 s | 28.3 M | 4.9 M | 552 MB |
+| `big/bun` | 56.8 MB | 89,013 | 5.6 s | 6.1 s | 9.9 s | 17.5 s | 34.1 M | 1.9 M | 305 MB |
+
+Targets: sqlite under 20 ms (met, with little margin on a loaded machine), godot under 5 s and 1.5 GB (1.2
+to 1.5 s, 0.41 GB), node under 8 s (1.2 to 1.4 s). From 1 to 6 threads the wall time improves 2.2–2.8×
+(godot), 2.1–2.4× (node), 3.5× (zig), 3.1× (bun): exploration scales, the passes between rounds are partly
+sequential (seeding from 180,000 symbols in node: 0.34 s; building the `Program`: 0.14–0.18 s), and the
+machine was shared. The `Program` is the same for every thread count (equal fingerprints in every row;
+`==` on whole programs in the tests).
+
+Where the time goes (godot, 6 threads, one run of 1.35 s): explore 0.56 s in 9 rounds, build program
+0.14 s, shared code 0.12 s, gap scan 0.10 s, fragments 0.08 s, noreturn 0.08 s, freeze 0.05 s, seed
+0.05 s, coverage 0.04 s, stale entries 0.03 s, thunk scan 0.02 s. bun spends 1.3 s exploring in 148
+rounds (the call graph is discovered breadth-first from 17 entry points), 1.3 s validating 40,000
+pointer candidates, 1.0 s on shared code and 0.8 s on fragments over 43 and 74 iterations.
+
+### What was found
+
+| Image | Functions | by source | noreturn | Tables (unproven bound) | Unresolved: table-fed / other | Code in functions | Padding | Unreached in functions | Unexplained |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `godot-win64.exe` | 138,419 | 137,582 unwind, 163 call, 167 shared, 62 pointer, 440 gap, 5 entry | 503 | 2,854 (339) | 18 / 6,036 | 96.60% | 3.20% | 0.19% | 2,076 B |
+| `node` | 104,144 | 71,281 symbol, 31,306 export, 952 entry, 542 stub, 36 shared, 12 call, 9 gap, 6 unwind | 2,433 | 3,400 (712) | 9 / 3,814 | 94.41% | 5.40% | 0.18% | 421 B |
+| `zig` | 188,851 | 188,148 unwind, 679 entry, 20 call, 3 gap, 1 code-ref | 571 | 22,341 (12,001) | 122 / 4,894 | 97.09% | 2.18% | 0.74% | 0 |
+| `bun` (551 exports, no other hints) | 89,013 | 37,365 call, 28,055 pointer, 9,813 shared, 6,816 gap, 5,988 code-ref, 551 export, 408 stub, 17 entry | 2,590 | 6,743 (2,613) | 3,205 / 3,384 | 98.08% | 1.56% | 0 | 0.36% |
+| `sqlite-gcc-O2` | 1,646 | 1,599 symbol, 42 stub, 5 entry | 0 | 48 (0) | 0 / 55 | 94.5% | 5.5% | 0 | 0 |
+| `sqlite-pe-O2.exe` | 2,188 | 2,084 unwind, 47 pointer, 37 call, 17 gap, 3 entry | 8 | 100 (0) | 0 / 84 | 97.4% | 2.6% | 0 | 0 |
+| `lua-gcc-O2` | 778 | 691 symbol, 82 stub, 5 entry | 28 | 47 (5) | 0 / 8 | 90.8% | 8.3% | 0.45% | 0 |
+
+`discover_stats --check` on all of them: every `FuncGraph` validates, every block decodes instruction by
+instruction exactly to its end, and no byte is owned by two functions (godot 3.0 M blocks, node 1.8 M,
+zig 4.5 M, bun 2.5 M: 0 failures). For `node`, all 10,045,038 instruction addresses inside functions are
+instruction addresses of `objdump -d` (it has symbols, so objdump's sweep restarts at every function).
+The same holds in the tests for the eleven unstripped ELF binaries of `bin/` and `small/` and for the
+three PE binaries.
+
+bun shows the limits of the code-only path: 1,240 blocks end `Unknown`, 3,205 jumps through tables at
+constant addresses stay unresolved (JavaScriptCore's interpreter dispatches through writable tables),
+and a third of the functions are heuristics of stages 2 and 3.
+
+### Function boundaries against symbols
+
+For every sized function symbol of the unstripped ELF binaries (`tests/corpus.rs`,
+`function_symbols_are_covered`): is there a function at its address, and who owns its bytes.
+
+| Binary | Function symbols | Function at the symbol | `.cold` merged into its function | Missed | Symbol bytes owned by that function | by another function | padding | in no function |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `sqlite-gcc-O2` | 1,631 | 1,598 | 33 | 0 | 849,764 | 474 | 36,890 | 0 |
+| `sqlite-gcc-O3` | 1,524 | 1,490 | 34 | 0 | 1,157,838 | 520 | 52,166 | 0 |
+| `sqlite-gcc-Os` | 1,905 | 1,905 | 0 | 0 | 526,618 | 0 | 0 | 0 |
+| `sqlite-gcc-O0` | 2,631 | 2,631 | 0 | 0 | 973,405 | 0 | 0 | 0 |
+| `sqlite-gcc-O2-distro` | 2,126 | 2,042 | 84 | 0 | 1,144,160 | 2,947 | 43,709 | 0 |
+| `sqlite-clang-O2` | 1,595 | 1,595 | 0 | 0 | 979,659 | 0 | 13,205 | 0 |
+| `lua-gcc-O2` | 697 | 690 | 7 | 0 | 163,807 | 73 | 9,489 | 773 |
+| `minigzip-gcc-O2` | 141 | 137 | 4 | 0 | 54,737 | 84 | 2,733 | 0 |
+| `cpp-gcc-O2` | 31 | 30 | 1 | 0 | 5,813 | 246 | 231 | 305 |
+| `m-gcc-O2` / `m-gcc-O0` / `m-clang-O2` | 22 / 21 / 22 | 21 / 21 / 22 | 1 / 0 / 0 | 0 | all but padding | 5 / 0 / 0 | 244 / 0 / 27 | 0 |
+
+"By another function" is the cold part of a symbol that was merged into its parent (the parent owns the
+bytes of the `.cold` symbol) and a few shared tails. "In no function": Lua's 773 bytes are code after
+calls of functions proven noreturn (`luaL_error` and friends, which the source does not declare
+noreturn, so gcc emitted the code after the call); `cpp-gcc-O2`'s 305 bytes are exception landing pads.
+Both are counted by the run itself as `bytes_unreached`.
+
+`sqlite-gcc-O2-stripped` against the 1,637 function symbols of `sqlite-gcc-O2` (same code):
+
+| Run | Functions | Missed | Extra |
+| --- | --- | --- | --- |
+| with `.eh_frame` | 1,646 | 33: 32 `.cold` parts merged into their function (frame at start); `register_tm_clones`, which has no FDE and is reached by one jump from `frame_dummy`, is part of it | 42 PLT stubs (not in the symbol table); no other |
+| code only (`use_hints: false`) | 1,624 | 55: the 33 `.cold` parts; 22 functions that are never called, only jumped to from one function, and whose address is not taken (`sqlite3BlobCompare`, `allocateTempSpace`, `pcache1FetchStage2`, …): merged into their only tail caller | 42 PLT stubs; no other |
+
+The one `.cold` part that stays a function with `.eh_frame` (`sqlite3_vtab_collation.cold`) is frameless.
+In code-only mode 989 functions are found as call targets, 497 through pointers, 76 through code
+references, 9 as shared tails and 6 by the gap scan; no function of the symbol table has a wrong start,
+and no function was found that is not in the symbol table.
+
+PE: the mingw-built images keep no COFF function symbols (0 symbols in `sqlite-pe-O2.exe`, 2 in godot),
+so the `.pdata` entries are the reference there: every primary entry that is not a split-off part is a
+function (2,084 of 2,087 in `sqlite-pe-O2.exe`; the other 3 are entry points). In godot 3,411 of the
+3,862 entries whose unwind record has a frame at its start were merged into the one function that jumps
+to them; the rest are jumped to from several functions or not reached.
+
+### Indirect jumps
+
+Per binary: tables with a proven bound, tables recovered without one (heuristic, marked), and jumps left
+`IndirectJump` (`tests/corpus.rs`, `jump_tables`).
+
+| Binary | Proven | Unproven bound | Unresolved, fed by a table load | Unresolved, other | Through an import slot |
+| --- | --- | --- | --- | --- | --- |
+| `sqlite-gcc-O2` (and `-stripped`) | 48 | 0 | 0 | 55 | 43 |
+| `sqlite-gcc-O0` / `-O3` / `-Os` | 41 / 57 / 40 | 0 / 0 / 1 | 0 | 2 / 118 / 53 | 41 / 43 / 42 |
+| `sqlite-gcc-O2-distro` | 76 | 1 | 0 | 110 | 103 |
+| `sqlite-clang-O2` | 68 | 0 | 0 | 84 | 45 |
+| `sqlite-pe-O2.exe` | 100 | 0 | 0 | 84 | 104 |
+| `lua-gcc-O2` | 42 | 5 | 0 | 8 | 82 |
+| `lua-pe-O2.exe` | 80 | 31 | 0 | 11 | 116 |
+| `minigzip-gcc-O2` | 3 | 0 | 0 | 2 | 29 |
+| `m-gcc-O2` / `m-clang-O2` / `m-pe-O2.exe` | 2 / 2 / 36 | 0 | 0 | 2 / 0 / 0 | 7 / 7 / 42 |
+
+The unresolved jumps of `sqlite-gcc-O2`, `sqlite-clang-O2`, `lua-gcc-O2` and `sqlite-pe-O2.exe` were
+listed with `discover_stats --indirect` and read against `objdump -d -M intel`:
+
+| Kind | gcc | clang | PE | Lua |
+| --- | --- | --- | --- | --- |
+| `jmp [rip+x]`: function pointer in writable data (`sqlite3Config` hooks, `__imp`-less globals) | 27 | 60 | 59 | 0 |
+| `jmp reg` after loading a pointer from an object or global | 12 | 15 | 14 | 5 |
+| `jmp [reg+disp]`: method or callback pointer in an object | 8 | 1 | 1 | 0 |
+| `jmp reg`, register loaded further up (same kinds) | 8 | 8 | 10 | 3 |
+
+All are tail calls through function pointers; none is a missed table. With `--proven-tables-only` Lua
+additionally loses the VM dispatch (`luaV_execute`: `and eax,0x7f` allows 128 values, `disptab` has 83
+labels and is followed by a zero word; five jumps share the table) and the three SQLite builds lose
+nothing. Before the last two prover changes the same reading had found `sqlite3GetToken` unresolved in
+all three SQLite builds (a guarded index read from the `aiClass` byte array, mistaken for a two-level
+table) and `inflateBack` in zlib (first dispatch with a constant state); both are tests now.
+
+What is still unresolved although a table at a constant address feeds the jump (godot 18, node 9, zig
+122): a table one of whose targets is the entry of a fragment that several functions reach (so it cannot
+be merged), and tables with fewer than three plausible entries.
+
 
 ## Known misses and limits
 
