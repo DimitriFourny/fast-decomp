@@ -51,8 +51,10 @@ version = "0.1.0"
 dependencies = [
  "fd-core",
  "fd-image",
+ "fd-ir",
  "fd-libdata",
  "fd-testkit",
+ "fd-x86",
  "iced-x86",
  "rayon",
 ]

@@ -91,6 +91,47 @@ fn pe_instructions_agree_with_objdump() {
     }
 }
 
+/// The contract with the lifter: `fd-x86` lifts every graph of the corpus without finding the
+/// bytes at odds with the graph (its `Internal` diagnostic) and the result verifies.
+#[test]
+fn the_lifter_accepts_every_graph() {
+    let corpus = skip_without_corpus!();
+    let mut all = binaries_for(&corpus, Target::ElfX64, &[Tier::Small, Tier::Bin]);
+    all.extend(binaries_for(&corpus, Target::PeX64, &[Tier::Small, Tier::Bin]));
+    let mut builder = fd_core::FuncGraphBuilder::new();
+    let mut graph = fd_core::FuncGraph::new();
+    let mut ir = fd_ir::Function::new(&fd_x86::ISA);
+    let mut scratch = fd_x86::LiftScratch::new();
+    for binary in &all {
+        let image = open(&binary.path);
+        let abi = if image.abi() == fd_image::Abi::Win64 { &fd_x86::WIN64 } else { &fd_x86::SYSV };
+        let code = |va: fd_core::Va, len: usize| image.bytes_from(va.0).and_then(|bytes| bytes.get(..len));
+        let program = support::run(&image);
+        let (mut internal, mut unverified, mut other) = (0, 0, BTreeMap::new());
+        for function in program.functions() {
+            function.graph(&mut builder, &mut graph).expect("valid graph");
+            fd_x86::lift(&graph, &code, abi, &mut ir, &mut scratch);
+            unverified += usize::from(fd_ir::verify(&ir).is_err());
+            for diagnostic in &scratch.diagnostics {
+                if diagnostic.code == fd_core::DiagCode::Internal {
+                    internal += 1;
+                    if internal <= 3 {
+                        println!("  {} {:x?}: {}", binary.name, diagnostic.va, diagnostic.message);
+                    }
+                } else {
+                    *other.entry(diagnostic.code.name()).or_insert(0usize) += 1;
+                }
+            }
+        }
+        println!(
+            "{:<26} {:>5} functions lifted; lifter diagnostics: {other:?}",
+            binary.name,
+            program.num_functions()
+        );
+        assert_eq!((internal, unverified), (0, 0), "{}: graphs the lifter could not follow", binary.name);
+    }
+}
+
 /// AArch64 images are refused with an error that says so.
 #[test]
 fn other_architectures_are_refused() {

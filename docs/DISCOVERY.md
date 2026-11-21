@@ -360,6 +360,10 @@ instruction addresses of `objdump -d` (it has symbols, so objdump's sweep restar
 The same holds in the tests for the eleven unstripped ELF binaries of `bin/` and `small/` and for the
 three PE binaries.
 
+`fd-x86` lifts every graph of the 17 ELF and PE binaries of `bin/` and `small/` (20,700 functions)
+without once finding the bytes at odds with the graph, and the IR verifies (`tests/corpus.rs`,
+`the_lifter_accepts_every_graph`); every recovered table has its selector in the switch block.
+
 bun shows the limits of the code-only path: 1,240 blocks end `Unknown`, 3,205 jumps through tables at
 constant addresses stay unresolved (JavaScriptCore's interpreter dispatches through writable tables),
 and a third of the functions are heuristics of stages 2 and 3.
