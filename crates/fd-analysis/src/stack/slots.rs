@@ -29,6 +29,9 @@ pub(crate) struct Escape {
     pub(crate) at: Option<(i64, i64)>,
     /// Lowest entry offset the escaping value can take; `None`: unbounded.
     pub(crate) floor: Option<i64>,
+    /// The escaping value may point at the escape's offset. Not for a stack pointer moved down by a
+    /// run-time amount (P8(d)): that one points below the fixed frame.
+    pub(crate) designates: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -165,7 +168,8 @@ impl Scan {
                     if let Val::Frame { base, off } = val(at) {
                         let (lo, hi) = range(base, off);
                         let floor = floor.unwrap_or(Some(lo));
-                        me.escapes.push(Escape { inst, at: Some((lo, hi)), floor });
+                        let designates = !matches!(val(inst), Val::Below { .. });
+                        me.escapes.push(Escape { inst, at: Some((lo, hi)), floor, designates });
                     }
                 };
                 match data.op {
@@ -230,14 +234,14 @@ impl Scan {
                             _ => SiteKind::IndirectJump,
                         };
                         if data.op == Op::Call && func.site(site).writes.contains(abi.sp) {
-                            self.escapes.push(Escape { inst, at: None, floor: None });
+                            self.escapes.push(Escape { inst, at: None, floor: None, designates: true });
                         }
                         self.sites.push(SiteRec { inst, kind, sp });
                     }
                     Op::Unknown => {
                         let stack = args.iter().any(|&a| val(a).is_stack());
                         if stack || func.site(data.site()).writes.contains(abi.sp) {
-                            self.escapes.push(Escape { inst, at: None, floor: None });
+                            self.escapes.push(Escape { inst, at: None, floor: None, designates: true });
                         }
                     }
                     Op::Jump | Op::Branch | Op::Switch => {
@@ -259,15 +263,9 @@ impl Scan {
                         // adds a non-negative index to a frame address.
                         let derived = result != Val::None;
                         for (i, &arg) in args.iter().enumerate() {
-                            let floor = if !derived {
-                                None
-                            } else if op == Op::Add
-                                && args.get(1 - i.min(1)).is_some_and(|&x| non_negative(func, x))
-                            {
-                                None
-                            } else {
-                                Some(None)
-                            };
+                            let indexed = op == Op::Add
+                                && args.get(1 - i.min(1)).is_some_and(|&x| non_negative(func, x));
+                            let floor = if derived && !indexed { Some(None) } else { None };
                             escape(arg, floor, self);
                         }
                     }

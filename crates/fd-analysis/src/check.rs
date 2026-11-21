@@ -153,6 +153,11 @@ impl FrameOracle<'_> {
 impl Oracle for FrameOracle<'_> {
     fn begin_effect(&mut self, effect: &Effect<'_>, memory: &mut Memory) {
         self.inner.begin_effect(effect, memory);
+        // A stack-protector check is not compared and its removal is premise P9: it reads and
+        // writes nothing here.
+        if effect.direct.is_some_and(|t| self.options.is_check.is_some_and(|f| f(t))) {
+            return;
+        }
         let salt = self.inner.reg_after(effect, RegId(0), Ty::I64).low_u64();
         let shadow = u64::from(self.options.shadow_space);
         let sp = effect

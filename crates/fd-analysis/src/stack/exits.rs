@@ -2,7 +2,7 @@
 //! sections 4 and 5.
 
 use fd_core::{DiagCode, Diagnostic};
-use fd_ir::{AbiDesc, Cfg, Function, Inst, Op, RegId, RegSet};
+use fd_ir::{AbiDesc, Cfg, Function, Inst, Op, RegId, RegSet, UndefReason};
 
 use super::classify::Val;
 use super::frame::{Balance, CallFrame, ExitFrame, FrameInfo, StackArg};
@@ -97,6 +97,7 @@ pub(crate) fn narrow_exits(
         scratch.operands.clear();
         scratch.operands.extend_from_slice(&args[..head]);
         let mut preserved = RegSet::EMPTY;
+        let mut clobbered = RegSet::EMPTY;
         let mut balance = Balance::Unknown;
         scratch.old_regs.clear();
         scratch.old_regs.extend_from_slice(reads);
@@ -117,6 +118,11 @@ pub(crate) fn narrow_exits(
             } else if abi.callee_saved.contains(reg) && holds_entry(func, cfg, value, reg, scratch) {
                 preserved.insert(reg);
                 continue;
+            } else {
+                let data = func.inst(value);
+                if data.op == Op::Undef && data.undef_reason() == UndefReason::Clobber && data.reg() == reg {
+                    clobbered.insert(reg);
+                }
             }
             scratch.regs.push(reg);
             scratch.operands.push(value);
@@ -136,7 +142,7 @@ pub(crate) fn narrow_exits(
             let new = func.variadic(data.op, data.sub, data.ty, &[], &scratch.operands, site_id.as_u32());
             func.replace(inst, new);
         }
-        out.exits.push(ExitFrame { inst, tail_call, balance, preserved });
+        out.exits.push(ExitFrame { inst, tail_call, balance, preserved, clobbered });
     }
     if out.exits.is_empty() || has_ijump {
         preserved_everywhere = RegSet::EMPTY;
@@ -153,11 +159,11 @@ pub(crate) fn call_facts(
     vals: &[Val],
     scan: &Scan,
     live: &Liveness,
-    escaped: bool,
     out: &mut FrameInfo,
     scratch: &mut ExitScratch,
 ) {
     let shadow = i64::from(abi.shadow_space);
+    let escaped = !scan.escapes.is_empty();
     for site in &scan.sites {
         let SiteKind::Call { .. } = site.kind else { continue };
         let call = site.inst;

@@ -168,7 +168,7 @@ pub(crate) fn remove(
             .map(|(source, mask)| (index as u32, source, mask))
     })?;
     let (lo, hi) = (scan.slots[slot as usize].lo, scan.slots[slot as usize].hi);
-    let inside = |e: &super::slots::Escape| e.at.is_some_and(|(a, b)| a < hi && b >= lo);
+    let inside = |e: &super::slots::Escape| e.designates && e.at.is_some_and(|(a, b)| a < hi && b >= lo);
     if scan.escapes.iter().any(|e| inside(e) && !is_mask_xor(func, vals, e.inst)) {
         return None;
     }

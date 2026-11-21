@@ -136,8 +136,7 @@ pub fn analyze_stack(
     exits::narrow_exits(func, &s.cfg, abi, &s.classifier.vals, &s.scan, out, &mut s.exits);
     stats.changed |= out.exits.len() > before
         && out.exits.iter().any(|e| !e.preserved.is_empty() || e.balance == Balance::Balanced);
-    let escaped = !s.scan.escapes.is_empty();
-    exits::call_facts(func, abi, &s.classifier.vals, &s.scan, &s.live, escaped, out, &mut s.exits);
+    exits::call_facts(func, abi, &s.classifier.vals, &s.scan, &s.live, out, &mut s.exits);
     describe(func, abi, ctx.escape_rule, &s.scan, &s.live, out, &mut stats);
     stats
 }
@@ -167,10 +166,14 @@ fn decide(
             Decision::Memory(MemoryReason::Shape)
         } else if entry_loop {
             Decision::Memory(MemoryReason::EntryLoop)
-        } else if live.below_call.get(i).copied().unwrap_or(true) {
+        } else if live.below_sp.get(i).copied().unwrap_or(true) {
             Decision::Memory(MemoryReason::BelowCall)
         } else if let Some(reg) = saved_register(func, abi, scan, i as u32) {
+            // A callee does not write a saved-register slot even when it lies in the callee's
+            // shadow space (P8(b): Win64 `__chkstk` is called right after the pushes).
             Decision::Saved(reg)
+        } else if live.below_shadow.get(i).copied().unwrap_or(true) {
+            Decision::Memory(MemoryReason::BelowCall)
         } else if !any_escape {
             Decision::Promote
         } else {
@@ -200,7 +203,10 @@ fn saved_register(func: &Function, abi: &AbiDesc, scan: &Scan, slot: u32) -> Opt
     }
     let reg = reg?;
     let bytes = func.isa().reg(reg).map_or(0, |d| u32::from(d.bits) / 8);
-    let inside = scan.escapes.iter().any(|e| e.at.is_some_and(|(lo, hi)| lo < data.hi && hi >= data.lo));
+    let inside = scan
+        .escapes
+        .iter()
+        .any(|e| e.designates && e.at.is_some_and(|(lo, hi)| lo < data.hi && hi >= data.lo));
     (bytes == data.size() && !inside).then_some(reg)
 }
 
@@ -274,14 +280,10 @@ fn describe(
         out.slots.insert(at, slot);
     }
     for arg in &out.stack_args {
-        if let Some(slot) = scan.slot_at(arg.offset) {
-            if let Some(s) = out
-                .slots
-                .iter_mut()
-                .find(|s| s.base == Base::Entry && s.offset == scan.slots[slot as usize].lo)
-            {
-                s.outgoing = true;
-            }
+        let Some(slot) = scan.slot_at(arg.offset) else { continue };
+        let lo = scan.slots[slot as usize].lo;
+        if let Some(s) = out.slots.iter_mut().find(|s| s.base == Base::Entry && s.offset == lo) {
+            s.outgoing = true;
         }
     }
     for site in &scan.sites {

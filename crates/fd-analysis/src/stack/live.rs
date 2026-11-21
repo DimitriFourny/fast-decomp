@@ -51,8 +51,10 @@ pub(crate) struct Liveness {
     work: Vec<u64>,
     site_of: Vec<u32>,
     pub(crate) calls: Vec<CallBound>,
-    /// Per slot: live after some call while (partly) below its stack pointer plus shadow space.
-    pub(crate) below_call: Vec<bool>,
+    /// Per slot: live after some call while (partly) below its stack pointer (`below_sp`), or
+    /// below its stack pointer plus shadow space (`below_shadow`, a superset).
+    pub(crate) below_sp: Vec<bool>,
+    pub(crate) below_shadow: Vec<bool>,
     pub(crate) cut_off: bool,
 }
 
@@ -80,13 +82,15 @@ impl Liveness {
         Some(self.calls[i].area_end)
     }
 
-    /// The first run: loads only; fills `calls` and `below_call`.
+    /// The first run: loads only; fills `calls`, `below_sp` and `below_shadow`.
     pub(crate) fn run(&mut self, func: &Function, cfg: &Cfg, scan: &Scan, shadow: i64) {
         let slots = scan.slots.len();
         self.words = slots.div_ceil(64);
         self.calls.clear();
-        self.below_call.clear();
-        self.below_call.resize(slots, false);
+        for zone in [&mut self.below_sp, &mut self.below_shadow] {
+            zone.clear();
+            zone.resize(slots, false);
+        }
         self.site_of.clear();
         self.site_of.resize(func.num_insts(), u32::MAX);
         for (i, site) in scan.sites.iter().enumerate() {
@@ -99,7 +103,8 @@ impl Liveness {
             for (i, site) in scan.sites.iter().enumerate() {
                 if let SiteKind::Call { noreturn: false } = site.kind {
                     self.calls.push(CallBound { site: i as u32, area_end: 0 });
-                    mark_zone(scan, site.sp, shadow, 0..slots, &mut self.below_call);
+                    mark_zone(scan, site.sp, 0, 0..slots, &mut self.below_sp);
+                    mark_zone(scan, site.sp, shadow, 0..slots, &mut self.below_shadow);
                 }
             }
             return;
@@ -125,7 +130,8 @@ impl Liveness {
                         }
                         let area_end = area_end(scan, rec.sp, shadow, &self.work);
                         self.calls.push(CallBound { site, area_end });
-                        mark_zone(scan, rec.sp, shadow, live_slots(&self.work), &mut self.below_call);
+                        mark_zone(scan, rec.sp, 0, live_slots(&self.work), &mut self.below_sp);
+                        mark_zone(scan, rec.sp, shadow, live_slots(&self.work), &mut self.below_shadow);
                     }
                     _ => {}
                 }

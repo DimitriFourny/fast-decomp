@@ -107,6 +107,9 @@ pub struct ExitFrame {
     pub balance: Balance,
     /// Callee-saved registers removed from this exit's snapshot because they hold their entry value.
     pub preserved: RegSet,
+    /// Snapshot registers (kept) that hold `undef.clobber` of themselves: left by a call, not a
+    /// result. For the interface stage, which decides results.
+    pub clobbered: RegSet,
 }
 
 /// A prepared stack argument candidate of a call: the latest store to an argument position.
