@@ -234,6 +234,19 @@ pub struct AbiDesc {
 }
 
 impl AbiDesc {
+    /// The result registers, integer and vector: what a call to an unknown callee writes.
+    pub const fn call_results(&self) -> RegSet {
+        RegSet::from_regs(self.int_results).union(RegSet::from_regs(self.vec_results))
+    }
+
+    /// The write and clobber sets of a call to an unknown callee: the result registers, and the
+    /// other registers the callee may change (premise P1: they hold nothing meaningful after
+    /// the call).
+    pub const fn call_site_sets(&self) -> (RegSet, RegSet) {
+        let writes = self.call_results().intersection(self.call_clobbers);
+        (writes, self.call_clobbers.difference(writes))
+    }
+
     /// The registers a call's snapshot lists by default: every candidate argument register in
     /// argument order (integer, then vector), then the stack pointer.
     pub fn call_reads(&self, out: &mut Vec<RegId>) {
@@ -357,6 +370,10 @@ mod tests {
         let mut regs = Vec::new();
         ABI.call_reads(&mut regs);
         assert_eq!(regs, [R1, R2, R3, V0, V1, SP]);
+        assert_eq!(ABI.call_results(), RegSet::from_regs(&[R0, V0]));
+        let (writes, clobbers) = ABI.call_site_sets();
+        assert_eq!(writes, RegSet::from_regs(&[R0, V0]));
+        assert_eq!(clobbers, RegSet::from_regs(&[R1, R2, R3, ZF, CF, SF, OF, V1, V2, V3]));
         ABI.return_reads(&mut regs);
         assert_eq!(regs, [R0, V0, R4, R5, R6, R7, SP]);
         ABI.tail_call_reads(&mut regs);
