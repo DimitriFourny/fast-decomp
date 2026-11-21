@@ -14,6 +14,7 @@
 mod check;
 mod exits;
 mod format;
+mod narrow;
 mod present;
 mod reads;
 
@@ -69,6 +70,9 @@ pub struct ParamShape {
     pub stack_slots: u8,
     /// The function is variadic: the present slots are its fixed parameters, followed by `...`.
     pub variadic: bool,
+    /// Variadic (System V): the function reads the vector argument registers only when `al` is
+    /// not zero (its `va_start` saves them under that test, and nothing else uses them).
+    pub al_guarded: bool,
 }
 
 impl ParamShape {
@@ -217,6 +221,9 @@ pub struct Proto<'a> {
     /// The result register and its width and class; `None` for `void`.
     pub result: Option<(RegId, u16, ValueClass)>,
     pub noreturn: bool,
+    /// The lifter used this prototype's sets for the call (identity-bound, or a runtime helper);
+    /// a name-only prototype serves the presentation only.
+    pub lifted: bool,
     /// The sets the call was lifted with (reads without the stack pointer).
     pub reads: RegSet,
     pub writes: RegSet,
@@ -351,6 +358,8 @@ pub struct FuncResult {
 pub struct Interface {
     pub params: Vec<Param>,
     pub variadic: bool,
+    /// See [`ParamShape::al_guarded`].
+    pub al_guarded: bool,
     /// Evidence for the parameter list as a whole: proven when no parameter is `likely` and no
     /// register the function reads could be a parameter the rules did not prove or exclude.
     pub params_evidence: Evidence,
@@ -366,6 +375,7 @@ impl Interface {
     pub fn clear(&mut self) {
         self.params.clear();
         self.variadic = false;
+        self.al_guarded = false;
         self.params_evidence = Evidence::Proven;
         self.result = FuncResult::default();
         self.calls.clear();
@@ -406,6 +416,8 @@ impl Interface {
 pub struct InterfaceStats {
     /// Return-snapshot operands removed (registers preserved or clobbered by the summary).
     pub return_operands_removed: u32,
+    /// Call-snapshot operands removed at calls of variadic callees (`al`, format strings).
+    pub variadic_operands_removed: u32,
     pub calls: u32,
     pub calls_summary: u32,
     pub calls_proto: u32,
@@ -422,8 +434,7 @@ pub struct InterfaceScratch {
     exits: exits::ExitScratch,
     reads: reads::Relevance,
     present: present::PresentScratch,
-    regs: Vec<RegId>,
-    operands: Vec<Inst>,
+    narrow: narrow::NarrowScratch,
 }
 
 impl InterfaceScratch {
@@ -452,6 +463,7 @@ pub fn analyze_interface(
     }
     let s = scratch;
     s.cfg.compute(func);
+    stats.variadic_operands_removed = narrow::narrow_variadic_calls(func, &s.cfg, abi, ctx, &mut s.narrow);
     let exits = exits::classify(func, &s.cfg, abi, ctx, frame, &mut s.exits);
     summary.known = true;
     summary.writes = exits.writes;
@@ -475,8 +487,8 @@ pub fn analyze_interface(
         &mut stats,
     );
     stats.return_operands_removed =
-        narrow_returns(func, &s.exits.exits, summary.writes, abi.sp, &mut s.regs, &mut s.operands);
-    stats.changed = stats.return_operands_removed > 0;
+        narrow::narrow_returns(func, &s.exits.exits, summary.writes, abi.sp, &mut s.narrow);
+    stats.changed = stats.return_operands_removed + stats.variadic_operands_removed > 0;
     stats
 }
 
@@ -491,41 +503,4 @@ fn stack_bytes(abi: &AbiDesc, frame: &FrameInfo) -> u32 {
         .map(|input| input.offset + i64::from(input.size) - first)
         .max()
         .map_or(0, |end| end.clamp(0, i64::from(u32::MAX)) as u32)
-}
-
-/// Removes from every `Return` snapshot the registers outside `keep` (other than the stack
-/// pointer, which the stack stage kept only where the exit is not proven balanced). By the summary
-/// a caller sees such a register as preserved (its own value) or clobbered: nothing it reads
-/// comes from this snapshot entry.
-fn narrow_returns(
-    func: &mut Function,
-    exits: &[exits::Exit],
-    keep: RegSet,
-    sp: RegId,
-    regs: &mut Vec<RegId>,
-    operands: &mut Vec<Inst>,
-) -> u32 {
-    let mut removed = 0;
-    for exit in exits.iter().filter(|e| !e.tail && !e.unknown) {
-        let term = exit.inst;
-        let data = *func.inst(term);
-        let site = data.site();
-        regs.clear();
-        operands.clear();
-        let reads = func.site_reads(site);
-        let args = func.args(term);
-        for (&reg, &value) in reads.iter().zip(args) {
-            if reg == sp || keep.contains(reg) {
-                regs.push(reg);
-                operands.push(value);
-            }
-        }
-        if regs.len() != reads.len() {
-            removed += (reads.len() - regs.len()) as u32;
-            func.set_site_reads(site, regs);
-            let new = func.variadic(data.op, data.sub, data.ty, &[], operands, site.as_u32());
-            func.replace(term, new);
-        }
-    }
-    removed
 }

@@ -167,7 +167,23 @@ impl Relevance {
                     continue;
                 }
                 match func.op(inst) {
-                    Op::Call | Op::IndirectJump => self.push_args(func, inst, SOUND),
+                    Op::Call => self.push_args(func, inst, SOUND),
+                    Op::IndirectJump => {
+                        // An unknown continuation reads the argument registers, as an unknown
+                        // callee does (the lifter lists every general register in the snapshot;
+                        // `read_set` adds the vector ones).
+                        let regs = func.site_reads(func.inst(inst).site());
+                        let head = func.args(inst).len() - regs.len();
+                        for i in 0..head {
+                            self.push(func.args(inst)[i], SOUND);
+                        }
+                        let args = RegSet::from_regs(abi.int_args).union(RegSet::from_regs(abi.vec_args));
+                        for (i, &reg) in regs.iter().enumerate() {
+                            if reg == abi.sp || args.contains(reg) {
+                                self.push(func.args(inst)[head + i], SOUND);
+                            }
+                        }
+                    }
                     Op::Return => {
                         let reads = func.site_reads(func.inst(inst).site());
                         for (i, &reg) in reads.iter().enumerate() {

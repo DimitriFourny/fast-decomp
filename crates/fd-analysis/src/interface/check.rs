@@ -91,7 +91,11 @@ pub fn check_summary(
                         let meaningful = !matches!(value.op, Op::EntryReg | Op::Param | Op::Undef)
                             || (value.op == Op::Undef && value.undef_reason() != UndefReason::Clobber)
                             || (value.op == Op::EntryReg && value.reg() != reg);
-                        if reg != abi.sp && meaningful && summary.clobbers.contains(reg) && results.contains(reg) {
+                        if reg != abi.sp
+                            && meaningful
+                            && summary.clobbers.contains(reg)
+                            && results.contains(reg)
+                        {
                             return Err(format!(
                                 "{} called clobbered but returned with a value at {}",
                                 name(reg),

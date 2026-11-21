@@ -126,7 +126,7 @@ pub(crate) fn present(
     marks.propagate(func, cfg, RESULT);
 
     call_results(func, abi, ctx, out, marks);
-    params(func, abi, ctx, frame, out, marks, forwarded_params, likely_params, s);
+    params(func, cfg, abi, ctx, frame, out, marks, forwarded_params, likely_params, s);
     summary.params = shape_of(abi, out);
     summary.result = out.result.shape;
     for call in &out.calls {
@@ -486,7 +486,12 @@ fn variadic_count(
 }
 
 /// Places variadic arguments of the given classes after a prototype's fixed parameters.
-fn place_variadic(abi: &AbiDesc, proto: &Proto, classes: &[ValueClass], mut place: impl FnMut(Loc)) {
+pub(crate) fn place_variadic(
+    abi: &AbiDesc,
+    proto: &Proto,
+    classes: &[ValueClass],
+    mut place: impl FnMut(Loc),
+) {
     let (mut ints, mut vecs) = proto_fixed_counts(abi, proto);
     let first_stack = i64::from(abi.return_address_bytes) + i64::from(abi.shadow_space);
     let mut stack = proto
@@ -761,6 +766,7 @@ fn call_results(
 #[allow(clippy::too_many_arguments)]
 fn params(
     func: &Function,
+    cfg: &Cfg,
     abi: &AbiDesc,
     ctx: &InterfaceContext,
     frame: &FrameInfo,
@@ -808,6 +814,7 @@ fn params(
             }
         }
         out.variadic = true;
+        out.al_guarded = !abi.args_share_positions && al_guarded(func, cfg, abi, &entry_values[ints..slots]);
     }
     // Present: up to the last used slot of each sequence (Win64: of the positions). A slot is
     // `likely` when no proven used slot lies at or above it.
@@ -932,6 +939,71 @@ fn data_aux_zero(func: &Function, inst: Inst) -> bool {
     func.inst(inst).aux() == 0
 }
 
+/// Whether the entry vector registers are used only by stores that execute when `al` (the low
+/// byte of the first integer result register) is not zero: the System V `va_start` prologue,
+/// `test al, al; je skip; movaps [save], xmm0; …`.
+fn al_guarded(func: &Function, cfg: &Cfg, abi: &AbiDesc, entries: &[Option<Inst>]) -> bool {
+    let Some(&al) = abi.int_results.first() else { return false };
+    let is_al = |v: Inst| {
+        let data = func.inst(v);
+        let source = match data.op {
+            Op::Trunc => func.args(v)[0],
+            Op::Extract if data.aux() == 0 => func.args(v)[0],
+            _ => return false,
+        };
+        let inner = func.inst(source);
+        func.ty(v).bits() == 8 && inner.op == Op::EntryReg && inner.reg() == al
+    };
+    // The block runs only when `al` is not zero: its one predecessor branches on `al == 0` (to
+    // the other side) or on `al != 0` (to it).
+    let guarded = |block: Block| {
+        let [pred] = cfg.preds(block) else { return false };
+        let Some(term) = func.terminator(*pred) else { return false };
+        if func.op(term) != Op::Branch {
+            return false;
+        }
+        let cond = func.args(term)[0];
+        let data = func.inst(cond);
+        if data.op != Op::ICmp {
+            return false;
+        }
+        let (a, b) = (func.args(cond)[0], func.args(cond)[1]);
+        if !(is_al(a) && func.const_u64(b) == Some(0)) {
+            return false;
+        }
+        let mut succs = func.block_succs(*pred);
+        let (taken, not_taken) = match (succs.next(), succs.next()) {
+            (Some(t), Some(n)) => (func.edge_target(t), func.edge_target(n)),
+            _ => return false,
+        };
+        if taken == not_taken {
+            return false;
+        }
+        match data.int_cc() {
+            fd_ir::IntCC::Eq => not_taken == block,
+            fd_ir::IntCC::Ne => taken == block,
+            _ => false,
+        }
+    };
+    for &entry in entries.iter().flatten() {
+        for block in func.blocks() {
+            for inst in func.block_insts(block) {
+                let args = func.args(inst);
+                let mut on_edge = false;
+                func.for_each_use(inst, |u| on_edge |= u == entry);
+                if !on_edge {
+                    continue;
+                }
+                let only_stored = func.op(inst) == Op::Store && args[1] == entry && args[0] != entry;
+                if !only_stored || !guarded(block) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
 /// Whether every use of `value` is as the stored value of a `Store`.
 fn only_stored(func: &Function, value: Inst) -> bool {
     for block in func.blocks() {
@@ -1051,7 +1123,8 @@ fn apply_own_prototype(abi: &AbiDesc, proto: &Proto, evidence: Evidence, out: &m
 
 /// The compact parameter shape of the printed list.
 fn shape_of(abi: &AbiDesc, out: &Interface) -> ParamShape {
-    let mut shape = ParamShape { variadic: out.variadic, ..ParamShape::default() };
+    let mut shape =
+        ParamShape { variadic: out.variadic, al_guarded: out.al_guarded, ..ParamShape::default() };
     let first = i64::from(abi.return_address_bytes) + i64::from(abi.shadow_space);
     for p in &out.params {
         match p.loc {

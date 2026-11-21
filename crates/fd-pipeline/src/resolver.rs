@@ -233,6 +233,7 @@ impl ImportSpecs {
             rule: spec.rule,
             result: spec.result,
             noreturn: spec.noreturn,
+            lifted: spec.lift,
             reads: spec.read_set,
             writes: spec.writes,
             clobbers: spec.clobbers,
