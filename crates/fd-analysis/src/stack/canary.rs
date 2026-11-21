@@ -106,7 +106,7 @@ fn source_of(func: &Function, facts: &CanaryFacts, value: Inst) -> Option<usize>
     })
 }
 
-/// Whether `block` only computes pure values, calls a check function that does not return, and ends
+/// Whether `block` only has parameters, computes pure values, calls a check function that does not return, and ends
 /// in `unreachable`.
 fn is_fail_block(func: &Function, facts: &CanaryFacts, block: Block) -> bool {
     let Some(is_check) = facts.is_check else { return false };
@@ -122,6 +122,7 @@ fn is_fail_block(func: &Function, facts: &CanaryFacts, block: Block) -> bool {
                 called = true;
             }
             Op::CallDef if called => {}
+            Op::Param => {}
             Op::Unreachable => return called,
             op if op.is_pure() && !called => {}
             _ => return false,
@@ -162,7 +163,8 @@ pub(crate) fn remove(
             }
         }
         // A mask must be an exact frame offset (it is reported as one).
-        found.filter(|f| f.1.is_none_or(|m| matches!(m, Val::Frame { base: 0, .. })))
+        found
+            .filter(|f| f.1.is_none_or(|m| matches!(m, Val::Frame { base: 0, .. })))
             .map(|(source, mask)| (index as u32, source, mask))
     })?;
     let (lo, hi) = (scan.slots[slot as usize].lo, scan.slots[slot as usize].hi);

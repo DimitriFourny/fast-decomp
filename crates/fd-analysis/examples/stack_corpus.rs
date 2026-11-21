@@ -60,6 +60,7 @@ struct Totals {
     canaries: u64,
     calls_check: u64,
     canary_misses: Vec<String>,
+    shape_examples: Vec<String>,
     violations: u64,
     differences: u64,
     compared_runs: u64,
@@ -209,6 +210,9 @@ fn run_file(
             if let SlotKind::Memory(reason) = slot.kind {
                 *totals.memory_reasons.entry(reason_name(reason)).or_default() +=
                     u64::from(slot.loads + slot.stores);
+                if show_reasons && reason == MemoryReason::Shape && totals.shape_examples.len() < 12 {
+                    totals.shape_examples.push(format!("{name}@{hex}[{}+{}]", slot.offset, slot.size));
+                }
             }
         }
         if calls_check(&optimized, &is_check) {
@@ -249,7 +253,11 @@ fn run_file(
                 let result = checker.check_run(&optimized, &lifted, function.entry().0, false, &options);
                 let (left, right) = checker.traces();
                 for (i, (a, b)) in left.events.iter().zip(&right.events).enumerate() {
-                    println!("{i:4} {}\n     {}", left.describe(a, &fd_x86::ISA), right.describe(b, &fd_x86::ISA));
+                    println!(
+                        "{i:4} {}\n     {}",
+                        left.describe(a, &fd_x86::ISA),
+                        right.describe(b, &fd_x86::ISA)
+                    );
                 }
                 println!("run 0: {result:?}");
             }
@@ -355,6 +363,9 @@ fn report(path: &str, t: &Totals, show_reasons: bool) {
     );
     for (reason, count) in &t.memory_reasons {
         println!("  memory: {:5.1} %  {reason}", percent(*count, accesses));
+    }
+    if show_reasons && !t.shape_examples.is_empty() {
+        println!("  partial overlap / mixed widths, e.g. {}", t.shape_examples.join(" "));
     }
     println!(
         "saved-register slots {}  loads replaced {}  stores removed {}  kept {}  functions with an escape {} ({:.1} %)",
