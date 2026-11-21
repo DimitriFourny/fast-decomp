@@ -185,7 +185,8 @@ fn run(
 
 /// Prints the function that contains `va` as lifted (with `FD_DUMP_LIFTED`) and after `optimize`.
 fn dump_function(image: &Image, program: &Program, va: u64, w: &mut Workspace) {
-    let contains = |f: &fd_discover::Function<'_>| f.block_ranges().any(|(start, end)| start.0 <= va && va < end.0);
+    let contains =
+        |f: &fd_discover::Function<'_>| f.block_ranges().any(|(start, end)| start.0 <= va && va < end.0);
     let Some(function) = program.functions().find(contains) else {
         eprintln!("no function contains {va:#x}");
         return;
@@ -303,7 +304,8 @@ fn main() {
             );
         }
         if !totals.ops.is_empty() {
-            let share = |op: fd_ir::Op| 100.0 * totals.ops[op as usize] as f64 / totals.output_insts.max(1) as f64;
+            let share =
+                |op: fd_ir::Op| 100.0 * totals.ops[op as usize] as f64 / totals.output_insts.max(1) as f64;
             println!(
                 "  call plumbing in the result: calldef {:.1} %, param {:.1} %, entryreg {:.1} %, undef {:.1} %",
                 share(fd_ir::Op::CallDef),

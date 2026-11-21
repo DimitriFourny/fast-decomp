@@ -108,6 +108,53 @@ fn calls_take_snapshots_and_define_what_is_read_later() {
 }
 
 #[test]
+fn clobbered_registers_read_as_one_value() {
+    // After the call r1 and r2 are clobbered: one `undef.clobber` each, in the entry block, for
+    // both calls; no projection. Only r0 is written.
+    ssa(
+        "b0:; v0:64 = const 0x1000; v1 = call v0 [r1, r2, sp] -> {r0} clobbers {r1, r2}; \
+         v2 = call v0 [r1, r2, sp] -> {r0} clobbers {r1, r2}; v3:64 = getreg r0; setreg r1, v3; v4 = call v0 [r1, r2, sp] -> {r0} clobbers {r1, r2}; \
+         return [r0, r1, r2]",
+        "b0:; v0:64 = entryreg r1; v1:64 = entryreg r2; v2:64 = entryreg sp; v3:64 = undef.clobber r1; v4:64 = undef.clobber r2; \
+         v5:64 = const 0x1000; v6 = call v5 [r1=v0, r2=v1, sp=v2] -> {r0} clobbers {r1, r2}; \
+         v7 = call v5 [r1=v3, r2=v4, sp=v2] -> {r0} clobbers {r1, r2}; v8:64 = calldef v7, r0; \
+         v9 = call v5 [r1=v8, r2=v4, sp=v2] -> {r0} clobbers {r1, r2}; v10:64 = calldef v9, r0; \
+         return [r0=v10, r1=v3, r2=v4]",
+    );
+    // An unknown effect's clobbers too.
+    ssa(
+        "b0:; v0 = unknown io mem=none [] -> {r0} clobbers {zf}; return [r0, zf]",
+        "b0:; v0:1 = undef.clobber zf; v1 = unknown io mem=none [] -> {r0} clobbers {zf}; v2:64 = effectdef v1, r0; return [r0=v2, zf=v0]",
+    );
+}
+
+#[test]
+fn paths_that_both_clobber_agree_at_the_merge() {
+    // Different calls on the two paths clobber r1: no parameter for it. r0 is each call's
+    // result: a parameter. r2 is clobbered on one path only: a parameter.
+    ssa(
+        "b0:; v0:1 = getreg zf; v1:64 = const 0x1000; branch v0, b1, b2; \
+         b1:; v2 = call v1 [sp] -> {r0} clobbers {r1, r2}; jump b3; \
+         b2:; v3 = call v1 [sp] -> {r0} clobbers {r1}; jump b3; \
+         b3:; return [r0, r1, r2]",
+        "b0:; v0:1 = entryreg zf; v1:64 = entryreg sp; v3:64 = undef.clobber r1; v2:64 = undef.clobber r2; v4:64 = entryreg r2; \
+         v5:64 = const 0x1000; branch v0, b1, b2; \
+         b1:; v6 = call v5 [sp=v1] -> {r0} clobbers {r1, r2}; v7:64 = calldef v6, r0; jump b3(v7, v2); \
+         b2:; v8 = call v5 [sp=v1] -> {r0} clobbers {r1}; v9:64 = calldef v8, r0; jump b3(v9, v4); \
+         b3(v10:64, v11:64):; return [r0=v10, r1=v3, r2=v11]",
+    );
+    // Around a loop: a register the loop body clobbers is the clobbered value at the header
+    // only if it was clobbered before the loop too.
+    ssa(
+        "b0:; v0:64 = const 0x1000; v1 = call v0 [sp] -> {r0} clobbers {r1}; jump b1; \
+         b1:; v2:1 = getreg zf; v3 = call v0 [r1, sp] -> {r0} clobbers {r1}; branch v2, b1, b2; b2:; return [r1]",
+        "b0:; v0:64 = entryreg sp; v1:1 = entryreg zf; v2:64 = undef.clobber r1; v3:64 = const 0x1000; \
+         v4 = call v3 [sp=v0] -> {r0} clobbers {r1}; jump b1; \
+         b1:; v5 = call v3 [r1=v2, sp=v0] -> {r0} clobbers {r1}; branch v1, b1, b2; b2:; return [r1=v2]",
+    );
+}
+
+#[test]
 fn merges_become_parameters() {
     // r0 differs on the two paths: a parameter. r1 is the same on both: none.
     ssa(
