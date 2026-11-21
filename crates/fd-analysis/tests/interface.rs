@@ -1052,3 +1052,47 @@ fn a_byte_write_does_not_read_the_old_register() {
     assert_eq!(run.param_regs(), [RDI]);
     assert!(!run.facts.summary.reads.contains(R9), "{:?}", run.facts.summary.reads);
 }
+
+/// mingw's `___chkstk_ms`: `push rcx; push rax; …probe loop…; pop rax; pop rcx; ret`. The probes'
+/// loads go (P7) and leave a dead cycle of frame addresses, which the stage removes before the
+/// stack stage: the pushes are promoted and the probe preserves `rax` and `rcx` (the caller's
+/// `sub rsp, rax` then has a constant frame).
+#[test]
+fn stack_probe_preserves_rax() {
+    let run = run_with(
+        "
+        b0:
+          v0:64 = entryreg rcx
+          v1:64 = entryreg rsp
+          v2:64 = entryreg rax
+          v22:64 = const 0xfffffffffffffff8
+          v23:64 = add v1, v22
+          store v23, v0
+          v25:64 = const 0xfffffffffffffff0
+          v26:64 = add v1, v25
+          store v26, v2
+          v28:64 = const 0x1000
+          v29:64 = const 0x8
+          v30:64 = add v1, v29
+          v31:1 = ult v2, v28
+          branch v31, b2, b1(v30, v2)
+        b1(v33:64, v34:64):
+          v35:64 = const 0xfffffffffffff000
+          v36:64 = add v33, v35
+          v37:64 = add v34, v35
+          v38:1 = ugt v37, v28
+          branch v38, b1(v36, v37), b2
+        b2:
+          v40:64 = load v26
+          v41:64 = load v23
+          return [rax=v40, rcx=v41, rsp=v30]
+        ",
+        &WIN64,
+        &Callees::default(),
+        Some(RegSet::from_regs(&[RAX, RCX, RSP])),
+    );
+    let s = &run.facts.summary;
+    assert!(!s.writes.contains(RAX) && !s.clobbers.contains(RAX), "rax preserved: {s:?}");
+    assert!(!s.writes.contains(RCX) && !s.clobbers.contains(RCX));
+    assert_eq!(s.reads, RegSet::from_regs(&[RAX]));
+}

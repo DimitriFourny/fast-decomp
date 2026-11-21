@@ -10,6 +10,7 @@
 //! - [`check`]: the frame-aware equivalence check (validity check V3) for tests and self checks.
 
 pub mod check;
+mod dead;
 pub mod interface;
 pub mod stack;
 
@@ -37,6 +38,7 @@ pub struct Facts {
 /// Reusable state: one per worker thread.
 #[derive(Default)]
 pub struct AnalysisScratch {
+    dead: dead::DeadScratch,
     pub stack: StackScratch,
     pub interface: InterfaceScratch,
     pub simplify: SimplifyScratch,
@@ -52,6 +54,8 @@ impl AnalysisScratch {
 pub struct AnalysisStats {
     pub input_insts: u32,
     pub output_insts: u32,
+    /// Dead parameter cycles and the pure values only they used, removed before the stack stage.
+    pub dead_removed: u32,
     pub stack: StackStats,
     pub interface: InterfaceStats,
     /// The re-simplification, when the stack analysis changed the function.
@@ -86,6 +90,7 @@ pub fn analyze_stack_stage(
     scratch: &mut AnalysisScratch,
 ) -> AnalysisStats {
     let mut stats = AnalysisStats { input_insts: func.num_live_insts() as u32, ..AnalysisStats::default() };
+    stats.dead_removed = dead::remove_dead_values(func, &mut scratch.dead);
     stats.stack = analyze_stack(func, abi, &ctx.stack, &mut out.frame, &mut scratch.stack);
     if stats.stack.changed {
         stats.simplify = Some(simplify(func, &mut scratch.simplify));
