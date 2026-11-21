@@ -203,9 +203,9 @@ shape of the tree. A bad heuristic costs gotos, never correctness.
 ## 4. Algorithm
 
 Dominator-driven placement, loops from the loop forest, lexical resolution of the edges. Why not iterative
-collapse with a goto search (open-decomp, Ghidra): its cost is not linear (open-decomp simulates the eight
-best candidate edges on a copy of the graph, under a work budget), and its failure mode is a search that
-gives up. Why not pure dominator-tree structuring ("Beyond Relooper"): it nests everything a loop header
+collapse with a goto search (open-decomp's algorithm, in the family of Ghidra's): in open-decomp its cost is
+not linear (the eight best candidate edges are simulated on a copy of the graph, under a work budget), and
+its failure mode is a search that gives up. Why not pure dominator-tree structuring ("Beyond Relooper"): it nests everything a loop header
 dominates inside the loop and every join inside labelled blocks, which C can only print with gotos. The
 mix keeps both strengths: each block is placed once from local facts, and anything the shape cannot express
 falls out as a `goto` in the resolution step. All steps are linear in blocks plus edges (the loop forest
@@ -228,7 +228,8 @@ uses a union-find; the few searches up the dominator tree are capped at 256 step
    arguments. `x true -> y` gives `x && y`, `x false -> y` gives `x || y`, with `Not` where the polarity
    needs it. Absorbed operands can be compound, which gives `a && (b || c)`.
 4. **Placement**, bottom-up. Each block is placed relative to the (head of the condition of the) block
-   that immediately dominates it:
+   that immediately dominates it, by the first rule that applies: loop tail, loop-exit candidate, arm,
+   fallthrough case, follower.
    - *arm*: every forward edge into it comes from one arm of the `if`, or from the cases of the `switch`;
      it is that arm's body;
    - *fallthrough case*: a case target whose other predecessors all lie in one other case's body, if some
@@ -241,7 +242,7 @@ uses a union-find; the few searches up the dominator tree are capped at 256 step
      outermost such loop. The follow is the candidate with the most in-edges that become plain `break`s
      (an edge from an inner loop or from inside a switch of the loop does not count; a candidate that could
      stay inside as an arm or a join loses its other edges). Ties: the exit of the loop's own test, a join,
-     the larger continuation, the later block. A candidate that leads into another candidate is never the
+     a block that leads on rather than only returns, the larger continuation, the later block. A candidate that leads into another candidate is never the
      follow. Without a gain a loop gets a follow only if that reads as its exit, and not if the loop also
      leaves to a block its header does not dominate (only a loop with nothing after it reaches such a block
      by `break`). Other candidates stay inside the loop as arms or joins, are deferred (sinks), or follow
