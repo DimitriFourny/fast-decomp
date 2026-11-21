@@ -1,0 +1,168 @@
+//! The whole-program run: every (selected) function through the pipeline, bottom-up and in
+//! parallel, text to a sink, statistics out.
+
+use std::io;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use fd_core::Diagnostic;
+use fd_discover::FuncId;
+
+use crate::schedule::Schedule;
+use crate::session::{FuncOptions, Session};
+use crate::sink::{Entry, Sink};
+use crate::stats::{FuncStats, RunStats, State};
+use crate::sys;
+use crate::worker::{Callees, Summary, Work, Worker};
+
+/// What a run processes and how.
+#[derive(Clone, Debug, Default)]
+pub struct RunOptions {
+    pub func: FuncOptions,
+    /// The functions whose text is wanted; `None` for all. Their callees are processed too, as
+    /// far as their summaries need.
+    pub select: Option<Vec<FuncId>>,
+}
+
+/// One worker thread's state during a run.
+struct Slot {
+    worker: Worker,
+    diagnostics: Vec<(FuncId, Diagnostic)>,
+    /// Thread time of component tasks, stages included.
+    busy: Duration,
+}
+
+impl Session {
+    /// Processes every selected function and hands the text to `sink`. The text, the order in
+    /// which `finish` sees the functions, and every counter of the statistics are the same for
+    /// any number of threads.
+    pub fn run(&self, options: &RunOptions, sink: &mut dyn Sink) -> io::Result<RunStats> {
+        let n = self.program().num_functions();
+        let clock = Instant::now();
+        let (schedule, wanted) = match &options.select {
+            None => (Schedule::all(self.program()), vec![true; n]),
+            Some(ids) => {
+                let mut wanted = vec![false; n];
+                for id in ids {
+                    wanted[id.index()] = true;
+                }
+                (Schedule::closure(self.program(), ids), wanted)
+            }
+        };
+        let selected: Vec<FuncId> =
+            (0..n as u32).map(FuncId::from_u32).filter(|id| wanted[id.index()]).collect();
+        let schedule_time = clock.elapsed();
+
+        let workers = self.threads();
+        sink.start(self, &selected, workers)?;
+        let shared: &dyn Sink = &*sink;
+        let slots: Vec<Mutex<Slot>> = (0..workers)
+            .map(|_| {
+                Mutex::new(Slot { worker: Worker::new(), diagnostics: Vec::new(), busy: Duration::ZERO })
+            })
+            .collect();
+        let summaries: Vec<OnceLock<Summary>> = (0..n).map(|_| OnceLock::new()).collect();
+        let records: Vec<OnceLock<(State, FuncStats)>> = (0..n).map(|_| OnceLock::new()).collect();
+        let failure: Mutex<Option<io::Error>> = Mutex::new(None);
+        let callees = Callees { schedule: &schedule, summaries: &summaries };
+        let full = Work::Full { verify: options.func.verify, text: options.func.text };
+
+        let durations: Vec<AtomicU64> = (0..n).map(|_| AtomicU64::new(0)).collect();
+        let cpu_before = sys::process_cpu_nanos();
+        let clock = Instant::now();
+        schedule.execute(self.pool(), |id, release| {
+            let start = Instant::now();
+            let index = rayon::current_thread_index().unwrap_or(0).min(workers - 1);
+            // Each pool thread has its own slot: the lock is never contended (no stage uses
+            // rayon, so a thread never starts another function while it holds its slot).
+            let mut slot = slots[index].lock().unwrap_or_else(|e| e.into_inner());
+            let slot = &mut *slot;
+            let wanted = wanted[id.index()];
+            let work = if wanted { full } else { Work::SummaryOnly };
+            let mut publish = |summary| {
+                let _ = summaries[id.index()].set(summary);
+                release();
+            };
+            let output = slot.worker.run(self, id, work, Some(callees), &mut publish);
+            if wanted {
+                let _ = records[id.index()].set((output.state, output.stats));
+                slot.diagnostics.extend(output.diagnostics.iter().map(|d| (id, d.clone())));
+                let function = self.program().function(id);
+                let entry = Entry {
+                    id,
+                    entry: function.entry(),
+                    size: function.code_size(),
+                    name: self.names().function(id),
+                    state: output.state,
+                };
+                if let Err(error) = shared.function(index, &entry, output.text) {
+                    let mut failure = failure.lock().unwrap_or_else(|e| e.into_inner());
+                    failure.get_or_insert(error);
+                }
+            }
+            let elapsed = start.elapsed();
+            slot.busy += elapsed;
+            durations[id.index()].store(elapsed.as_nanos() as u64, Ordering::Relaxed);
+        });
+        let wall = clock.elapsed();
+        let cpu = sys::process_cpu_nanos()
+            .zip(cpu_before)
+            .map(|(after, before)| Duration::from_nanos(after.saturating_sub(before)));
+        if let Some(error) = failure.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            return Err(error);
+        }
+
+        let clock = Instant::now();
+        let mut stats = RunStats {
+            load: self.load_time,
+            discover: self.discover_time,
+            schedule: schedule_time,
+            wall,
+            cpu,
+            threads: workers,
+            ..RunStats::default()
+        };
+        let mut unlifted = Vec::new();
+        let mut diagnostics = Vec::new();
+        let mut busy = Duration::ZERO;
+        for slot in slots {
+            let slot = slot.into_inner().unwrap_or_else(|e| e.into_inner());
+            slot.worker.unlifted(&mut unlifted);
+            diagnostics.extend(slot.diagnostics);
+            busy += slot.busy;
+        }
+        stats.set_unlifted(&unlifted);
+        // Members of a component run in parallel: a component costs its slowest member.
+        stats.critical_path = schedule.critical_path(|c| {
+            schedule
+                .members(c)
+                .iter()
+                .map(|f| durations[f.index()].load(Ordering::Relaxed))
+                .max()
+                .unwrap_or(0)
+        });
+        // One function's diagnostics come from one worker, in order: a stable sort by function
+        // keeps that order.
+        diagnostics.sort_by_key(|&(id, _)| id);
+        let mut entries = Vec::with_capacity(selected.len());
+        for &id in &selected {
+            let function = self.program().function(id);
+            let (state, func_stats) = records[id.index()].get().copied().unwrap_or_default();
+            stats.add_function(&func_stats, state, function.code_size());
+            entries.push(Entry {
+                id,
+                entry: function.entry(),
+                size: function.code_size(),
+                name: self.names().function(id),
+                state,
+            });
+        }
+        let stage_nanos: u64 = stats.stage_nanos.iter().sum();
+        stats.driver_nanos = (busy.as_nanos() as u64).saturating_sub(stage_nanos);
+        stats.output_bytes = sink.finish(self, &entries, &diagnostics)?;
+        stats.finish = clock.elapsed();
+        stats.peak_rss = sys::peak_rss_bytes();
+        Ok(stats)
+    }
+}

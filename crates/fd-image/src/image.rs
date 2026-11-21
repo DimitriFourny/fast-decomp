@@ -288,6 +288,12 @@ impl Image {
         self.t.imports.iter().map(|row| self.import(row))
     }
 
+    /// The import at position `index` of [`imports`](Self::imports) (the index other crates
+    /// store, e.g. `fd_discover::Program::import_at`).
+    pub fn import_by_index(&self, index: u32) -> Option<Import<'_>> {
+        self.t.imports.get(index as usize).map(|row| self.import(row))
+    }
+
     /// The import whose slot is at `va`: the target of `call [rip+slot]` / `jmp [rip+slot]`, or of
     /// a load from the GOT.
     pub fn import_by_slot(&self, va: u64) -> Option<Import<'_>> {

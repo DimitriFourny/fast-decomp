@@ -229,7 +229,7 @@ pub struct V1 {
     trace: Trace,
     abi: AbiDesc,
     memory: fd_ir::Memory,
-    pub options: LiftOptions,
+    pub options: LiftOptions<'static>,
 }
 
 impl V1 {
@@ -249,7 +249,7 @@ impl V1 {
             trace: Trace::new(),
             abi: transparent_abi(),
             memory: fd_ir::Memory::new(seed),
-            options: LiftOptions { all_flags: true },
+            options: LiftOptions { all_flags: true, ..LiftOptions::default() },
         }
     }
 

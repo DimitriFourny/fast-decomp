@@ -40,6 +40,10 @@ version = "0.1.0"
 [[package]]
 name = "fd-cli"
 version = "0.1.0"
+dependencies = [
+ "fd-pipeline",
+ "fd-testkit",
+]
 
 [[package]]
 name = "fd-core"
@@ -95,15 +99,28 @@ name = "fd-opt"
 version = "0.1.0"
 dependencies = [
  "fd-core",
+ "fd-discover",
  "fd-image",
  "fd-ir",
  "fd-x86",
- "iced-x86",
 ]
 
 [[package]]
 name = "fd-pipeline"
 version = "0.1.0"
+dependencies = [
+ "fd-core",
+ "fd-discover",
+ "fd-image",
+ "fd-ir",
+ "fd-libdata",
+ "fd-opt",
+ "fd-structure",
+ "fd-testkit",
+ "fd-x86",
+ "iced-x86",
+ "rayon",
+]
 
 [[package]]
 name = "fd-structure"
@@ -126,6 +143,7 @@ name = "fd-x86"
 version = "0.1.0"
 dependencies = [
  "fd-core",
+ "fd-discover",
  "fd-image",
  "fd-ir",
  "fd-testkit",

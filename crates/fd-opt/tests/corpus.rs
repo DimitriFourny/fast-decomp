@@ -1,16 +1,13 @@
-//! `optimize` on real lifted functions: every function range of the corpus binaries is lifted
-//! with `fd-x86`, optimized, verified (V2) and compared with the lifted function on random
+//! `optimize` on real lifted functions: every function `fd-discover` finds in the corpus binaries
+//! is lifted with `fd-x86`, optimized, verified (V2) and compared with the lifted function on random
 //! register states (V3). Needs `FD_CORPUS`; without it the test prints a notice and passes.
 
-#[path = "common/sweep.rs"]
-mod sweep;
-
-use fd_core::{FuncGraph, Va};
-use fd_image::{Abi, Bytes, Image};
+use fd_core::{FuncGraph, FuncGraphBuilder, Va};
+use fd_image::{Abi, Image};
 use fd_ir::{Function, RegSet};
 use fd_opt::equiv::{EquivChecker, EquivOptions};
 use fd_opt::{OptScratch, optimize, simplify};
-use fd_x86::{CodeSlice, ISA, LiftScratch, SYSV, WIN64, lift};
+use fd_x86::{ISA, LiftScratch, SYSV, WIN64, lift};
 
 #[test]
 fn lifted_corpus_functions_keep_their_behaviour() {
@@ -29,7 +26,7 @@ fn lifted_corpus_functions_keep_their_behaviour() {
     ];
     let mut scratch = OptScratch::new();
     let mut lift_scratch = LiftScratch::new();
-    let mut sweep = sweep::Sweep::new();
+    let mut builder = FuncGraphBuilder::new();
     let mut graph = FuncGraph::new();
     let (mut lifted, mut optimized) = (Function::new(&ISA), Function::new(&ISA));
     let mut checker = EquivChecker::new();
@@ -40,12 +37,13 @@ fn lifted_corpus_functions_keep_their_behaviour() {
         let abi = if image.abi() == Abi::Win64 { &WIN64 } else { &SYSV };
         let mut skip = RegSet::EMPTY;
         skip.insert(abi.sp);
-        for (start, end) in sweep::function_ranges(&image) {
-            let Bytes::Mapped(bytes) = image.bytes_at(start, end - start) else { continue };
-            if sweep.build(start, bytes, &mut graph).is_none() {
-                continue;
-            }
-            lift(&graph, &CodeSlice { base: Va(start), bytes }, abi, &mut lifted, &mut lift_scratch);
+        let code = |va: Va, len: usize| image.bytes_from(va.0).and_then(|bytes| bytes.get(..len));
+        let program = fd_discover::discover(&image, &fd_discover::Options::default())
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        for function in program.functions() {
+            function.graph(&mut builder, &mut graph).expect("a valid graph");
+            let start = function.entry().0;
+            lift(&graph, &code, abi, &mut lifted, &mut lift_scratch);
             lifted.compact_into(&mut optimized);
             optimize(&mut optimized, &mut scratch);
             if let Err(violations) = fd_ir::verify(&optimized) {

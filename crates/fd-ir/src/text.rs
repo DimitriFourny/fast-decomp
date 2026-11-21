@@ -109,12 +109,14 @@ impl Printer<'_> {
                 if !matches!(data.op, Op::Call | Op::Unknown) {
                     continue;
                 }
-                let writes = func.site(data.site()).writes;
-                if writes.len() > INLINE_SET_LIMIT && !self.sets.contains(&writes) {
-                    w!(out, "set s{} = ", self.sets.len());
-                    self.reg_set(out, writes);
-                    out.push('\n');
-                    self.sets.push(writes);
+                let site = func.site(data.site());
+                for set in [site.writes, site.clobbers] {
+                    if set.len() > INLINE_SET_LIMIT && !self.sets.contains(&set) {
+                        w!(out, "set s{} = ", self.sets.len());
+                        self.reg_set(out, set);
+                        out.push('\n');
+                        self.sets.push(set);
+                    }
                 }
             }
         }
@@ -197,6 +199,9 @@ impl Printer<'_> {
                 }
             }
             Op::GetReg | Op::EntryReg => {
+                w!(out, " {}", self.isa.reg_name(data.reg()));
+            }
+            Op::Undef if data.undef_reason() == UndefReason::Clobber => {
                 w!(out, " {}", self.isa.reg_name(data.reg()));
             }
             Op::SetReg => {
@@ -307,12 +312,21 @@ impl Printer<'_> {
         out.push(']');
         if matches!(data.op, Op::Call | Op::Unknown) {
             out.push_str(" -> ");
-            match self.sets.iter().position(|set| *set == site.writes) {
-                Some(index) => {
-                    w!(out, "s{index}");
-                }
-                None => self.reg_set(out, site.writes),
+            self.named_set(out, site.writes);
+            if !site.clobbers.is_empty() {
+                out.push_str(" clobbers ");
+                self.named_set(out, site.clobbers);
             }
+        }
+    }
+
+    /// A register set by its name when it has one, else written out.
+    fn named_set(&self, out: &mut String, set: RegSet) {
+        match self.sets.iter().position(|named| *named == set) {
+            Some(index) => {
+                w!(out, "s{index}");
+            }
+            None => self.reg_set(out, set),
         }
     }
 }
@@ -765,6 +779,19 @@ impl<'t, 'f> Parser<'t, 'f> {
         Ok(set)
     }
 
+    /// `{...}` or the name of a set defined by a `set` line.
+    fn named_set(&self, cur: &mut Cursor<'t>) -> Res<RegSet> {
+        if cur.peek() == Some(b'{') {
+            return self.reg_set(cur);
+        }
+        let at = *cur;
+        let number = cur.numbered('s', "a register set (`{...}` or `s<number>`)")?;
+        match self.sets.iter().find(|&&(n, _)| n == number) {
+            Some(&(_, set)) => Ok(set),
+            None => at.error(format!("set `s{number}` is not defined")),
+        }
+    }
+
     fn value(&self, cur: &mut Cursor<'t>) -> Res<Inst> {
         let at = *cur;
         let number = cur.numbered('v', "a value (`v<number>`)")?;
@@ -903,6 +930,9 @@ impl<'t, 'f> Parser<'t, 'f> {
                 self.func.const_data(&value.zext(ty))
             }
             Op::GetReg | Op::EntryReg => InstData::nullary(op, sub, ty, u32::from(self.reg(cur)?.0)),
+            Op::Undef if sub.kind() == UndefReason::Clobber as u8 => {
+                InstData::nullary(op, sub, ty, u32::from(self.reg(cur)?.0))
+            }
             Op::SetReg => {
                 let reg = self.reg(cur)?;
                 cur.expect(",")?;
@@ -1069,15 +1099,9 @@ impl<'t, 'f> Parser<'t, 'f> {
         }
         if matches!(op, Op::Call | Op::Unknown) {
             cur.expect("->")?;
-            if cur.peek() == Some(b'{') {
-                site.writes = self.reg_set(cur)?;
-            } else {
-                let at = *cur;
-                let number = cur.numbered('s', "a register set (`{...}` or `s<number>`)")?;
-                match self.sets.iter().find(|&&(n, _)| n == number) {
-                    Some(&(_, set)) => site.writes = set,
-                    None => return at.error(format!("set `s{number}` is not defined")),
-                }
+            site.writes = self.named_set(cur)?;
+            if cur.eat_word("clobbers") {
+                site.clobbers = self.named_set(cur)?;
             }
         }
         let site = self.func.new_site(site, &self.regs);

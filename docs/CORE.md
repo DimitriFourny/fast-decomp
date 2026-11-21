@@ -38,7 +38,7 @@ An id has `from_u32`, `as_u32`, `index()`, implements `Idx`, and reserves `u32::
 `Diagnostic { severity: Note | Warning | Error, code: DiagCode, va: Option<Va>, message: Cow<'static, str> }`.
 `DiagCode` is one closed list for the whole pipeline (`Truncated`, `Malformed`, `Unsupported`,
 `InvalidInstruction`, `UnliftedInstruction`, `UnresolvedIndirectJump`, `FunctionBoundary`,
-`PremiseViolated`, `SizeCutoff`, `Heuristic`, `Internal`) so that counters can be kept per code; a stage
+`PremiseViolated`, `SizeCutoff`, `Heuristic`, `GraphMismatch` (a function graph contradicts the bytes), `Internal`) so that counters can be kept per code; a stage
 that needs a new code adds it there. `code.name()` is the stable text; the message is optional detail.
 
 ## FuncGraph

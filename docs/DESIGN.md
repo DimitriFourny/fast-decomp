@@ -136,7 +136,9 @@ One IR, used in two forms. The same data structure serves both; a flag says whic
 - **SSA form** (after `fd-opt`): no `GetReg`/`SetReg` remain. Blocks take parameters, branches pass
   arguments (no phi nodes). Function inputs are `EntryReg(reg)` values. A call takes the SSA values of
   the ABI's candidate argument registers and the stack pointer as its *snapshot*, and defines one
-  `CallDef(call, reg)` value per register it clobbers; analysis later narrows the snapshot to real
+  `CallDef(call, reg)` value per register it *writes* (its results); a register it merely *clobbers*
+  reads afterwards as the function's single `undef.clobber reg` value (premise P1), which costs no
+  instruction per call and no parameter at merges. Analysis later narrows the snapshot to real
   arguments and results. `Return` likewise carries a snapshot (candidate result registers, callee-saved
   registers, stack pointer), which is how preserved registers and stack balance are proven.
 - **Operations** (closed enum):
@@ -205,6 +207,8 @@ including flags. Requirements carried over from open-decomp's findings:
 
 - an instruction without semantics becomes `Unknown` bounded by iced's `InstructionInfo` (registers
   and flags written, memory read/written), and lifting continues;
+- the pipeline may pass a `CallResolver`, asked once per call site, that replaces the ABI's default
+  read, write and clobber sets by the callee's known facts (its summary or a library prototype);
 - `call` pushes no visible return address (the call op models the transfer; RSP is unchanged after it
   under premise P4); `ret` is `Return`; a jump to another function is `TailCall`, including
   conditional ones;

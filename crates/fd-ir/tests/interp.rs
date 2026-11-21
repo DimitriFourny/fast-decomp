@@ -717,3 +717,114 @@ fn interpreter_and_trace_buffers_are_reusable() {
     assert_eq!(interp.value(&func, v6).ty(), Ty::I64);
     let _ = CF;
 }
+
+/// Two calls clobber `r1`, `r2` and `zf`; the second reads `r1` and `r2`, the return `zf`.
+const CLOBBERS_REG: &str = "b0:
+  v0:64 = const 0x2000
+  v1 = call v0 [r1, r2, sp] -> {r0} clobbers {r1, r2, zf, v1} ; @0x1010
+  v2:64 = getreg r0
+  setreg r2, v2
+  v3 = call v0 [r1, r2, sp] -> {r0} clobbers {r1, r2, zf, v1} ; @0x1020
+  v4:64 = getreg r1
+  store v4, v4
+  v5 = unknown unlifted mem=none [r1] -> {r3} clobbers {cf} ; @0x1030
+  return [r0, r1, r2, r3, zf, cf, v1, sp]
+";
+
+const CLOBBERS_SSA: &str = "b0:
+  v10:64 = entryreg sp
+  v11:64 = entryreg r1
+  v12:64 = entryreg r2
+  v13:64 = undef.clobber r1
+  v14:1 = undef.clobber zf
+  v15:128 = undef.clobber v1
+  v16:1 = undef.clobber cf
+  v17:64 = undef.clobber r2
+  v0:64 = const 0x2000
+  v1 = call v0 [r1=v11, r2=v12, sp=v10] -> {r0} clobbers {r1, r2, zf, v1} ; @0x1010
+  v2:64 = calldef v1, r0
+  v3 = call v0 [r1=v13, r2=v2, sp=v10] -> {r0} clobbers {r1, r2, zf, v1} ; @0x1020
+  v6:64 = calldef v3, r0
+  store v13, v13
+  v5 = unknown unlifted mem=none [r1=v13] -> {r3} clobbers {cf} ; @0x1030
+  v7:64 = effectdef v5, r3
+  return [r0=v6, r1=v13, r2=v17, r3=v7, zf=v14, cf=v16, v1=v15, sp=v10]
+";
+
+#[test]
+fn clobbered_registers_hold_one_value_per_register_in_both_forms() {
+    let (reg_form, ssa_form) = (parsed(CLOBBERS_REG, "reg"), parsed(CLOBBERS_SSA, "ssa"));
+    for seed in 0..20 {
+        let initial = RegState::random(&ISA, seed);
+        let a = run_with(&reg_form, &initial, seed, 1000);
+        let b = run_with(&ssa_form, &initial, seed, 1000);
+        assert_eq!(a.trace.first_difference(&b.trace, &TraceCompare::default(), &ISA), None, "seed {seed}");
+        // Both calls leave `r1` with the same value: the clobbered value of `r1` in this run.
+        let clobbered = HashOracle::clobber_value(seed, R1, Ty::I64);
+        let EventKind::Call { snapshot, .. } = a.trace.events[1].kind else { panic!() };
+        assert_eq!(a.trace.values(snapshot)[0], clobbered);
+        assert_eq!(a.reg(R1), clobbered.low_u64());
+        assert_ne!(clobbered, HashOracle::clobber_value(seed, R2, Ty::I64));
+        assert_ne!(clobbered, HashOracle::clobber_value(seed + 1, R1, Ty::I64));
+        assert_eq!(a.regs[CF.index()], HashOracle::clobber_value(seed, CF, Ty::I1));
+    }
+}
+
+/// A custom oracle that does not implement `clobbered` answers through `undef`.
+struct ZeroOracle;
+
+impl Oracle for ZeroOracle {
+    fn begin_effect(&mut self, _: &Effect<'_>, _: &mut Memory) {}
+    fn reg_after(&mut self, _: &Effect<'_>, _: RegId, ty: Ty) -> Value {
+        Value::zero(ty)
+    }
+    fn intrinsic(&mut self, _: &IsaDesc, _: u32, _: u64, _: &[Value], _: &mut [Value]) {}
+    fn undef(&mut self, va: Va, reason: UndefReason, ty: Ty) -> Value {
+        assert_eq!((va, reason), (SYNTHETIC, UndefReason::Clobber));
+        Value::new(ty, 7)
+    }
+}
+
+#[test]
+fn clobbered_values_default_to_the_oracles_undef() {
+    let func = parsed(CLOBBERS_SSA, "ssa");
+    let (mut memory, mut trace) = (Memory::new(1), Trace::new());
+    Interp::new().run(&func, &RegState::zeroed(&ISA), &mut memory, &mut ZeroOracle, 100, &mut trace);
+    let EventKind::Store { addr, .. } = trace.events[2].kind else { panic!() };
+    assert_eq!(addr, 7);
+}
+
+#[test]
+fn dropping_clobbered_call_arguments_is_accepted_only_where_asked() {
+    // `r1` is clobbered by the first call; the second call lists it, or not.
+    let body = "b0:
+  v0:64 = const 0x2000
+  v1 = call v0 [r1, sp] -> {r0} clobbers {r1, r2}
+  v2 = call v0 [r1, r2, r3, sp] -> {r0} clobbers {r1, r2}
+  v3:64 = getreg r0
+  store v3, v3
+  return [r0, r1, sp]
+";
+    let seed = 3;
+    let initial = RegState::random(&ISA, seed);
+    let run = |text: &str| run_with(&parsed(text, "reg"), &initial, seed, 100).trace;
+    let full = run(body);
+    let narrowed = run(&body.replace("[r1, r2, r3, sp]", "[r3, sp]"));
+    let exact = TraceCompare::default();
+    let p1 = TraceCompare { dropped_clobbers: Some(seed), ..TraceCompare::default() };
+    // The oracle ignores clobbered call arguments, so the store after the call is unchanged.
+    assert!(full.first_difference(&narrowed, &exact, &ISA).unwrap().contains("list different registers"));
+    assert_eq!(full.first_difference(&narrowed, &p1, &ISA), None);
+    // Not the other way round, not for a register holding something else (`r3`), not for the
+    // return, not with another seed.
+    assert!(narrowed.first_difference(&full, &p1, &ISA).is_some());
+    let dropped_r3 = run(&body.replace("[r1, r2, r3, sp]", "[r1, r2, sp]"));
+    assert!(full.first_difference(&dropped_r3, &p1, &ISA).is_some());
+    let dropped_return = run(&body.replace("return [r0, r1, sp]", "return [r0, sp]"));
+    assert!(full.first_difference(&dropped_return, &p1, &ISA).is_some());
+    let other_seed = TraceCompare { dropped_clobbers: Some(seed + 1), ..TraceCompare::default() };
+    assert!(full.first_difference(&narrowed, &other_seed, &ISA).is_some());
+    // Reordering is a difference.
+    let reordered = run(&body.replace("[r1, r2, r3, sp]", "[r2, r1, r3, sp]"));
+    assert!(full.first_difference(&reordered, &p1, &ISA).is_some());
+}
