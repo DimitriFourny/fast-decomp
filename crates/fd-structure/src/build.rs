@@ -309,6 +309,9 @@ pub struct StructureScratch {
     pub(crate) brk: IdxVec<Block, (NodeId, u32)>,
     pub(crate) cnt: IdxVec<Block, (NodeId, u32)>,
     pub(crate) exits: Vec<(Edge, crate::regions::CondExit)>,
+    // Refinement (see `refine`).
+    pub(crate) next_in: IdxVec<Block, u32>,
+    pub(crate) height: IdxVec<NodeId, u32>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -539,7 +542,9 @@ impl Builder<'_> {
                 let after = s.info[next];
                 // The jump that ends a copy must lead to the same place in every copy: to the
                 // block copied with it (its only way in) or to a copy of that block's own.
-                if after.tail_blocks == 0 || after.rpo <= s.info[block].rpo || !(after.fwd_in == 1 || after.copyable)
+                if after.tail_blocks == 0
+                    || after.rpo <= s.info[block].rpo
+                    || !(after.fwd_in == 1 || after.copyable)
                 {
                     continue;
                 }
@@ -1035,8 +1040,8 @@ impl Builder<'_> {
         let mut kept = false;
         // A copyable sink in the place after the node would take it from a join the node also
         // completes into: then it is better copied.
-        let other_join = before_sink.many
-            || before_sink.blocks.iter().any(|&b| b.is_some() && !self.s.info[b].copyable);
+        let other_join =
+            before_sink.many || before_sink.blocks.iter().any(|&b| b.is_some() && !self.s.info[b].copyable);
         for &child in &kids {
             let info = &mut self.s.info[child];
             if info.place != Place::Unset || info.level.is_some() {
@@ -1466,7 +1471,10 @@ impl Builder<'_> {
         let cont = self.next_in_scope(base, cont_after);
         match self.s.term[block].op {
             Some(Op::Branch) => self.emit_if(block, depth, cont, list),
-            Some(Op::Switch) => self.emit_switch(block, depth, cont, false, list),
+            Some(Op::Switch) => {
+                let cont = self.followers_out_of_the_way(block, base, cont_after).unwrap_or(cont);
+                self.emit_switch(block, depth, cont, false, list)
+            }
             _ => {
                 let node = self.out.push_node(Node::Block { block });
                 if self.out.block_node[block].is_some() {
@@ -1489,6 +1497,61 @@ impl Builder<'_> {
                 }
             }
         }
+    }
+
+    /// The followers of a switch head take the place after the switch. When the cases jump to
+    /// what comes after those followers more often than to the first of them, the followers
+    /// make room: they move to the end of the enclosing loop body or of the function (where
+    /// only jumps reach them, as before, apart from the cases that fell into the first), and
+    /// the jumps to what comes after them become `break`s. Returns that block when they moved.
+    fn followers_out_of_the_way(&mut self, head: Block, base: usize, cont_after: Block) -> Option<Block> {
+        let count = self.s.info[head].fol_len as usize;
+        let top = self.s.work.len();
+        if count == 0 || top < base + count {
+            return None;
+        }
+        let first = self.s.work[top - 1].0;
+        let beyond = if top - count > base { self.s.work[top - count - 1].0 } else { cont_after };
+        if beyond.is_none() || self.s.info[beyond].rpo == UNREACHABLE {
+            return None;
+        }
+        // The last follower may fall into `beyond`; that would become a jump.
+        let gain = self.case_exits(head, beyond) as i64 - self.case_exits(head, first) as i64 - 1;
+        if gain <= 0 {
+            return None;
+        }
+        // The first follower is on top; deferred bodies are emitted in the order they come.
+        for _ in 0..count {
+            if let Some((block, _)) = self.s.work.pop() {
+                self.s.deferred.push(block);
+            }
+        }
+        Some(beyond)
+    }
+
+    /// How many edges from the switch `head` and from inside its case bodies lead to `target`.
+    fn case_exits(&self, head: Block, target: Block) -> u32 {
+        let mut count = 0;
+        for &pred in self.cfg.preds(target) {
+            if pred == head {
+                count += 1;
+                continue;
+            }
+            // The child of `head` above `pred`: a case body, or something else.
+            let mut at = pred;
+            for _ in 0..CASE_CLIMB_LIMIT {
+                match self.dom.idom(at) {
+                    Some(parent) if parent == head => {
+                        let info = &self.s.info[at];
+                        count += u32::from(matches!(info.place, Place::Arm | Place::CaseFall));
+                        break;
+                    }
+                    Some(parent) => at = parent,
+                    None => break,
+                }
+            }
+        }
+        count
     }
 
     /// Whether a jump to `target` from where emission is needs no copy of it: control gets there

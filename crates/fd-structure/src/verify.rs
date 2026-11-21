@@ -824,7 +824,9 @@ mod tests {
                 if rng.below(2) == 0 {
                     damaged.copy[copy] = false;
                 } else {
-                    let Node::Block { block } = regions.nodes[copy] else { panic!("a copy that is no block") };
+                    let Node::Block { block } = regions.nodes[copy] else {
+                        panic!("a copy that is no block")
+                    };
                     let original = regions.node_of(block).expect("an original");
                     damaged.copy[original] = true;
                 }

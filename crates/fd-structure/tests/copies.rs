@@ -164,14 +164,20 @@ fn copies_are_bounded_and_only_remove_gotos() {
             let n = 2 + rng.below(40);
             random_graph(&mut rng, n, true, seed % 4 == 0)
         } else {
-            let mut program = random_program(&mut rng, ProgramOptions { max_depth: 4, ..ProgramOptions::DEFAULT });
+            let mut program =
+                random_program(&mut rng, ProgramOptions { max_depth: 4, ..ProgramOptions::DEFAULT });
             program.graph.simplify();
             program.graph
         };
         let func = graph.to_function();
         let copied = structure_all_modes(&func).metrics;
         let plain = structure_checked(&func, &NO_COPIES).metrics;
-        assert!(copied.copies <= copied.blocks, "seed {seed}: {} copies of {} blocks", copied.copies, copied.blocks);
+        assert!(
+            copied.copies <= copied.blocks,
+            "seed {seed}: {} copies of {} blocks",
+            copied.copies,
+            copied.blocks
+        );
         with.add(&copied);
         without.add(&plain);
     }

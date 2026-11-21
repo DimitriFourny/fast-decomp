@@ -27,6 +27,7 @@ pub(crate) struct Resolver<'a> {
 impl Resolver<'_> {
     pub fn run(&mut self) {
         let n = self.func.num_blocks();
+        self.out.labels.reset(n);
         self.s.brk.reset(n, (NodeId::NONE, 0));
         self.s.cnt.reset(n, (NodeId::NONE, 0));
         self.s.exits.clear();

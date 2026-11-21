@@ -44,6 +44,20 @@ enum Class {
     ExitChain,
     /// A `break` of a loop or switch that is not the innermost one.
     MultiBreak,
+    /// A jump to a latch of a loop around the source (a block with a back edge to the loop's
+    /// header) that is not the loop's continue target: a `continue` of a loop with several
+    /// latches.
+    ToLatch,
+    /// A jump past a test whose outcome the compiler knew: the code that would run next if the
+    /// jump fell through is a test with an edge to the jump's target.
+    KnownTest,
+    /// A jump past code that contains a test with an edge to the jump's target (in the tree's
+    /// order, between the jump and its target): a join that the code in between also reaches.
+    SkipsTest,
+    /// A jump-threaded test: the source (or the test right before an empty jump block that is
+    /// the source) branches to the same two places as another test of the function, as when a
+    /// compiler copies a test into the paths that lead to it.
+    Threaded,
     /// An `&&`/`||` that did not form: the source or its predecessor tests what the
     /// predecessor's test shares a target with, and the jump goes to that shared target or past it.
     CondShape,
@@ -55,7 +69,7 @@ enum Class {
     Join,
 }
 
-const CLASSES: [Class; 13] = [
+const CLASSES: [Class; 17] = [
     Class::Unreachable,
     Class::Flat,
     Class::Irreducible,
@@ -66,6 +80,10 @@ const CLASSES: [Class; 13] = [
     Class::ExitChain,
     Class::MultiBreak,
     Class::CondShape,
+    Class::ToLatch,
+    Class::KnownTest,
+    Class::Threaded,
+    Class::SkipsTest,
     Class::Switch,
     Class::LoopExit,
     Class::Join,
@@ -98,13 +116,16 @@ enum Rel {
     SkipMore,
     /// Earlier in the body of an ancestor.
     Earlier,
+    /// Right after an ancestor: the jump skips what comes after it inside that ancestor.
+    Out,
     /// Not in the body of an ancestor: inside another construct.
     Into,
     /// In the unreachable list or not placed.
     Elsewhere,
 }
 
-const RELS: [Rel; 7] = [Rel::Skip1, Rel::Skip2, Rel::Skip4, Rel::SkipMore, Rel::Earlier, Rel::Into, Rel::Elsewhere];
+const RELS: [Rel; 8] =
+    [Rel::Skip1, Rel::Skip2, Rel::Skip4, Rel::SkipMore, Rel::Earlier, Rel::Out, Rel::Into, Rel::Elsewhere];
 
 struct Site {
     class: Class,
@@ -190,8 +211,14 @@ fn analyse(session: &Session, ids: &[FuncId], show: bool) -> Vec<FuncResult> {
     let mut results = Vec::with_capacity(ids.len());
     for &id in ids {
         text.clear();
-        let mut result =
-            FuncResult { id, metrics: Metrics::default(), error: None, blocks: 0, insts: 0, sites: Vec::new() };
+        let mut result = FuncResult {
+            id,
+            metrics: Metrics::default(),
+            error: None,
+            blocks: 0,
+            insts: 0,
+            sites: Vec::new(),
+        };
         let options = TextOptions { addresses: true };
         if let Err(error) = session.ir_text(id, IrStage::Optimized, options, &mut worker, &mut text) {
             result.error = Some(error);
@@ -282,11 +309,19 @@ struct Classifier<'a> {
     parent: Vec<NodeId>,
     body_of: Vec<NodeId>,
     pos: Vec<u32>,
+    /// Per node: its position in a preorder walk of the tree.
+    pre: Vec<u32>,
     sites: Vec<Site>,
 }
 
 impl<'a> Classifier<'a> {
-    fn new(func: &'a Function, cfg: &'a Cfg, dom: &'a DomTree, r: &'a Regions, loops: &'a LoopForest) -> Self {
+    fn new(
+        func: &'a Function,
+        cfg: &'a Cfg,
+        dom: &'a DomTree,
+        r: &'a Regions,
+        loops: &'a LoopForest,
+    ) -> Self {
         let mut cond_blocks = fd_core::BitSet::new();
         condition_blocks(func, &mut cond_blocks);
         let mut irreducible_target = vec![false; func.num_blocks()];
@@ -305,15 +340,32 @@ impl<'a> Classifier<'a> {
             parent: vec![NodeId::NONE; n],
             body_of: vec![NodeId::NONE; n],
             pos: vec![0; n],
+            pre: vec![0; n],
             sites: Vec::new(),
         };
         classifier.index(r.root(), NodeId::NONE);
         classifier.index(r.unreachable_root(), NodeId::NONE);
+        classifier.sites.clear();
         classifier
     }
 
     fn index(&mut self, first: NodeId, parent: NodeId) {
         for (pos, node) in self.r.body(first).enumerate() {
+            self.pre[node.index()] = self.sites.len() as u32;
+            // The site list is empty while indexing: it counts the nodes.
+            self.sites.push(Site {
+                class: Class::Join,
+                rel: Rel::Into,
+                cond_why: None,
+                source: Block::NONE,
+                target: Block::NONE,
+                target_size: 0,
+                target_va: 0,
+                source_va: 0,
+                jump_va: 0,
+                target_effects: 0,
+                target_region: None,
+            });
             self.parent[node.index()] = parent;
             self.body_of[node.index()] = first;
             self.pos[node.index()] = pos as u32;
@@ -344,7 +396,7 @@ impl<'a> Classifier<'a> {
                 let (a, b) = (self.pos[node.index()], self.pos[goal.index()]);
                 return match b.checked_sub(a + 1) {
                     None => Rel::Earlier,
-                    Some(0) => Rel::Into,
+                    Some(0) => Rel::Out,
                     Some(1) => Rel::Skip1,
                     Some(2..=3) => Rel::Skip2,
                     Some(4..=7) => Rel::Skip4,
@@ -426,7 +478,7 @@ impl<'a> Classifier<'a> {
             return;
         }
         let target = self.func.edge_target(edge);
-        let (class, cond_why) = self.classify(source, edge, target, scope);
+        let (class, cond_why) = self.classify(at, source, edge, target, scope);
         let rel = self.relation(at, target);
         self.sites.push(Site {
             class,
@@ -471,14 +523,68 @@ impl<'a> Classifier<'a> {
     }
 
     fn is_exit(&self, block: Block) -> bool {
-        matches!(self.term(block), Some(Op::Return | Op::TailCall | Op::Trap | Op::Unreachable | Op::IndirectJump))
+        matches!(
+            self.term(block),
+            Some(Op::Return | Op::TailCall | Op::Trap | Op::Unreachable | Op::IndirectJump)
+        )
     }
 
     fn succs(&self, block: Block) -> impl Iterator<Item = Block> + '_ {
         self.func.block_succs(block).map(|e| self.func.edge_target(e))
     }
 
-    fn classify(&self, source: Block, edge: Edge, target: Block, scope: Scope) -> (Class, Option<CondWhy>) {
+    /// The node control reaches when `at` completes, if it is not the start of a loop body.
+    fn follow_node(&self, mut at: NodeId) -> Option<NodeId> {
+        loop {
+            if let Some(next) = self.r.next(at) {
+                return Some(next);
+            }
+            let parent = self.parent[at.index()].expand()?;
+            if matches!(self.r.node(parent), Node::Loop { .. }) {
+                return None;
+            }
+            at = parent;
+        }
+    }
+
+    fn known_test(&self, at: NodeId, target: Block) -> bool {
+        let Some(follow) = self.follow_node(at) else { return false };
+        let Node::If { cond, .. } = self.r.node(follow) else { return false };
+        let mut hit = false;
+        self.r.for_each_cond_exit(self.func, cond, &mut |edge, _| {
+            hit |= self.through(self.func.edge_target(edge)) == self.through(target);
+        });
+        hit
+    }
+
+    fn skips_test(&self, at: NodeId, source: Block, target: Block) -> bool {
+        let Some(goal) = self.r.node_of(target) else { return false };
+        let (from, to) = (self.pre[at.index()], self.pre[goal.index()]);
+        // The tests that lead to the target, directly or through an empty jump block.
+        let mut tests: Vec<Block> = self.cfg.preds(target).to_vec();
+        for &pred in self.cfg.preds(target) {
+            if self.term(pred) == Some(Op::Jump) && body_size(self.func, pred) == 0 {
+                tests.extend_from_slice(self.cfg.preds(pred));
+            }
+        }
+        tests.into_iter().any(|test| {
+            test != source
+                && self.term(test) == Some(Op::Branch)
+                && self.r.node_of(test).is_some_and(|node| {
+                    let pre = self.pre[node.index()];
+                    from < pre && pre < to
+                })
+        })
+    }
+
+    fn classify(
+        &self,
+        at: NodeId,
+        source: Block,
+        edge: Edge,
+        target: Block,
+        scope: Scope,
+    ) -> (Class, Option<CondWhy>) {
         if !self.cfg.is_reachable(source) {
             return (Class::Unreachable, None);
         }
@@ -487,7 +593,9 @@ impl<'a> Classifier<'a> {
         }
         let (rs, rt) = (self.cfg.rpo_index(source), self.cfg.rpo_index(target));
         let retreating = rt <= rs;
-        if self.irreducible_target[target.index()] || (retreating && !self.dom.dominates(target, source, self.cfg)) {
+        if self.irreducible_target[target.index()]
+            || (retreating && !self.dom.dominates(target, source, self.cfg))
+        {
             return (Class::Irreducible, None);
         }
         if scope.depth + 1 >= fd_structure::Options::DEFAULT.max_depth {
@@ -497,16 +605,17 @@ impl<'a> Classifier<'a> {
             return (Class::Continue, None);
         }
         if self.is_exit(target) {
-            let class = if body_size(self.func, target) <= SMALL { Class::ExitSmall } else { Class::ExitLarge };
+            let class =
+                if body_size(self.func, target) <= SMALL { Class::ExitSmall } else { Class::ExitLarge };
             return (class, None);
         }
-        let mut at = target;
+        let mut next = target;
         for _ in 0..4 {
-            match self.term(at) {
-                Some(Op::Jump) => at = self.succs(at).next().unwrap_or(at),
+            match self.term(next) {
+                Some(Op::Jump) => next = self.succs(next).next().unwrap_or(next),
                 _ => break,
             }
-            if self.is_exit(at) {
+            if self.is_exit(next) {
                 return (Class::ExitChain, None);
             }
         }
@@ -515,6 +624,21 @@ impl<'a> Classifier<'a> {
         }
         if let Some(why) = self.cond_shape(source, target) {
             return (Class::CondShape, Some(why));
+        }
+        if let Some(inner) = self.loops.innermost(source).or_else(|| self.loops.innermost(target))
+            && self.loops.latches(inner).contains(&target)
+            && self.loops.contains(inner, source)
+        {
+            return (Class::ToLatch, None);
+        }
+        if self.known_test(at, target) {
+            return (Class::KnownTest, None);
+        }
+        if self.threaded(source) {
+            return (Class::Threaded, None);
+        }
+        if self.skips_test(at, source, target) {
+            return (Class::SkipsTest, None);
         }
         if scope.in_case || self.term(source) == Some(Op::Switch) {
             return (Class::Switch, None);
@@ -527,9 +651,44 @@ impl<'a> Classifier<'a> {
         (Class::Join, None)
     }
 
+    /// Where control goes from `block` when it is an empty jump block (up to two in a row).
+    fn through(&self, mut block: Block) -> Block {
+        for _ in 0..2 {
+            let empty = self.term(block) == Some(Op::Jump) && body_size(self.func, block) == 0;
+            if !empty {
+                break;
+            }
+            block = self.succs(block).next().unwrap_or(block);
+        }
+        block
+    }
+
+    /// The two places a test leads to, in a canonical order.
+    fn test_pair(&self, block: Block) -> Option<(Block, Block)> {
+        if self.term(block) != Some(Op::Branch) {
+            return None;
+        }
+        let mut succs = self.succs(block);
+        let (a, b) = (self.through(succs.next()?), self.through(succs.next()?));
+        Some((a.min(b), a.max(b)))
+    }
+
+    fn threaded(&self, source: Block) -> bool {
+        let test = match self.test_pair(source) {
+            Some(_) => source,
+            None => match self.cfg.preds(source) {
+                [pred] if body_size(self.func, source) == 0 => *pred,
+                _ => return false,
+            },
+        };
+        let Some(pair) = self.test_pair(test) else { return false };
+        self.func.blocks().any(|other| other != test && self.test_pair(other) == Some(pair))
+    }
+
     /// For a jump from `source` to `target`: a test `q` (the source or its only predecessor)
     /// whose only predecessor `p` also tests, where `p` and `q` share a successor `m` and the
-    /// jump goes to `m` or to a successor of `m`; then why `q` is not an operand of `p`.
+    /// jump leaves `q` or goes to `m` or to a successor of `m`; then why `q` is not an operand
+    /// of `p`.
     fn cond_shape(&self, source: Block, target: Block) -> Option<CondWhy> {
         let mut candidates = vec![source];
         if let [pred] = self.cfg.preds(source) {
@@ -549,7 +708,7 @@ impl<'a> Classifier<'a> {
                 continue;
             }
             for m in self.succs(q).filter(|m| p_succs.contains(m) && *m != q) {
-                if m != target && !self.succs(m).any(|s| s == target) {
+                if q != source && m != target && !self.succs(m).any(|s| s == target) {
                     continue;
                 }
                 return Some(self.why_not_operand(p, q, m));
@@ -567,7 +726,10 @@ impl<'a> Classifier<'a> {
         }
         let impure = self.func.block_insts(q).any(|inst| {
             let op = self.func.op(inst);
-            !(op == Op::Param || op == Op::Load || op.is_terminator() || self.func.is_removable_when_unused(inst))
+            !(op == Op::Param
+                || op == Op::Load
+                || op.is_terminator()
+                || self.func.is_removable_when_unused(inst))
         });
         if impure {
             return CondWhy::Effect;
@@ -576,7 +738,10 @@ impl<'a> Classifier<'a> {
             return CondWhy::Escapes;
         }
         let args = |from: Block| {
-            self.func.block_succs(from).find(|&e| self.func.edge_target(e) == m).map(|e| self.func.edge_args(e))
+            self.func
+                .block_succs(from)
+                .find(|&e| self.func.edge_target(e) == m)
+                .map(|e| self.func.edge_args(e))
         };
         if args(p) != args(q) {
             return CondWhy::Args;
@@ -639,7 +804,11 @@ fn report(session: &Session, args: &Args, results: &[FuncResult]) {
     }
     let blocks: usize = results.iter().map(|r| r.blocks).sum();
     let insts: usize = results.iter().map(|r| r.insts).sum();
-    println!("{}: {} functions ({blocks} blocks, {insts} IR instructions), {errors} errors", args.file, results.len());
+    println!(
+        "{}: {} functions ({blocks} blocks, {insts} IR instructions), {errors} errors",
+        args.file,
+        results.len()
+    );
     println!(
         "{} gotos + {} labelled breaks + {} labelled continues = {} C gotos; {} labels",
         total.gotos,
@@ -684,8 +853,11 @@ fn report(session: &Session, args: &Args, results: &[FuncResult]) {
             }
         }
     }
-    let exits: Vec<usize> =
-        sites.iter().filter(|s| matches!(s.class, Class::ExitSmall | Class::ExitLarge)).map(|s| s.target_size).collect();
+    let exits: Vec<usize> = sites
+        .iter()
+        .filter(|s| matches!(s.class, Class::ExitSmall | Class::ExitLarge))
+        .map(|s| s.target_size)
+        .collect();
     if !exits.is_empty() {
         let mut line = String::from("exit target body sizes:");
         for (lo, hi) in [(0, 0), (1, 2), (3, 4), (5, 8), (9, 16), (17, 32), (33, usize::MAX)] {
@@ -704,7 +876,11 @@ fn report(session: &Session, args: &Args, results: &[FuncResult]) {
         }
         let regions: Vec<(usize, usize)> = of.iter().filter_map(|s| s.target_region).collect();
         let small = regions.iter().filter(|&&(b, e)| b <= 5 && e <= 6).count();
-        let _ = write!(line, "; ending the function within 8 blocks: {} (within 5 blocks and 6 effects: {small})", regions.len());
+        let _ = write!(
+            line,
+            "; ending the function within 8 blocks: {} (within 5 blocks and 6 effects: {small})",
+            regions.len()
+        );
         println!("{line}");
     }
 

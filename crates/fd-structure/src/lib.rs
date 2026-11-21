@@ -44,6 +44,7 @@ mod dump;
 mod loops;
 mod metrics;
 mod purity;
+mod refine;
 mod regions;
 mod resolve;
 mod verify;
@@ -121,4 +122,20 @@ pub fn structure_with(
     }
     builder.emit_unreachable();
     resolve::Resolver { func, out, s: scratch, breakable: NodeId::NONE, loop_: NodeId::NONE }.run();
+    if out.flat {
+        return;
+    }
+    let mut refiner = refine::Refiner {
+        func,
+        out,
+        max_depth: options.max_depth,
+        next_in: &mut scratch.next_in,
+        height: &mut scratch.height,
+        exits: &mut scratch.exits,
+        changed: false,
+    };
+    refiner.run();
+    if refiner.changed {
+        resolve::Resolver { func, out, s: scratch, breakable: NodeId::NONE, loop_: NodeId::NONE }.run();
+    }
 }

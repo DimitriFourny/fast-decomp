@@ -702,20 +702,21 @@ switch b0 {
     );
 }
 
-/// A cycle with two entries: no loop is formed, the retreating edge is a goto.
+/// A cycle with two entries: no loop is formed, the retreating edge is a goto (into the arm
+/// that holds the other entry).
 #[test]
 fn irreducible_two_entries() {
     check(
         "b0: if b1 b2\nb1: S; jump b2\nb2: S; if b1 b3\nb3: ret",
         r"
-if (b0) {} else goto b2
-b1:
-b1
-b2:
+if (b0) {
+  b1:
+  b1
+}
 if (b2) goto b1
 b3 return
 ",
-        2,
+        1,
     );
 }
 
@@ -727,16 +728,16 @@ fn irreducible_in_loop() {
         r"
 b0
 loop L0 do-while continue=b4 {
-  if (b1) {} else goto b3
-  b2:
-  b2
-  b3:
+  if (b1) {
+    b2:
+    b2
+  }
   if (b3) goto b2
   if (b4) {} else break L0
 }
 b5 return
 ",
-        2,
+        1,
     );
 }
 
