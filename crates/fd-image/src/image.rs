@@ -125,7 +125,8 @@ impl Image {
     }
 
     /// The file-backed bytes from `va` to the end of the file-backed part of its mapping: what a
-    /// decoder can consume starting at `va`. `None` when `va` is unmapped or zero-fill.
+    /// decoder can consume starting at `va`, never empty. `None` when `va` is unmapped, zero-fill
+    /// or past the end of a truncated file.
     pub fn bytes_from(&self, va: u64) -> Option<&[u8]> {
         self.t.map.tail(self.data(), va)
     }
@@ -151,13 +152,16 @@ impl Image {
     /// The pointer stored at `va` once the image is loaded at its preferred base.
     ///
     /// A [pointer slot](Image::pointer_slots) yields its resolved target (the relocation addend of
-    /// an ELF, the decoded target of a Mach-O chained fixup). An import slot yields `None`: its
-    /// value exists only at run time, see [`Image::import_by_slot`]. Any other mapped address
-    /// yields its raw 8 bytes.
+    /// an ELF, the decoded target of a Mach-O chained fixup). An import slot and an ifunc slot
+    /// yield `None`: their value exists only at run time, see [`Image::import_by_slot`] and
+    /// [`Image::ifunc_slots`]. Any other mapped address yields its raw 8 bytes.
     pub fn read_pointer(&self, va: u64) -> Option<u64> {
         // The import test comes first: a lazily bound slot is also rebased (it starts out
         // pointing at the binding helper), but what it holds when code reads it is the import.
         if self.t.import_index_by_slot(va).is_some() {
+            return None;
+        }
+        if self.t.ifunc_slots.binary_search_by_key(&va, |p| p.slot).is_ok() {
             return None;
         }
         self.t.pointer_slot(va).or_else(|| self.read_u64(va))
@@ -167,7 +171,7 @@ impl Image {
     pub fn executable_ranges(&self) -> impl Iterator<Item = ExecRange<'_>> {
         self.mappings().iter().filter(|m| m.perm.executable() && m.file_size > 0).filter_map(|m| {
             let bytes = self.t.map.tail(self.data(), m.va)?;
-            (!bytes.is_empty()).then_some(ExecRange { va: m.va, bytes })
+            Some(ExecRange { va: m.va, bytes })
         })
     }
 

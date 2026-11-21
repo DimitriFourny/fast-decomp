@@ -598,3 +598,69 @@ fn pointer_arrays_in_huge_zero_fill_are_bounded() {
     check("hostile-array", "huge zero-fill and initialiser array sizes", bytes, &mut tally);
     assert_eq!(tally.loaded, 1);
 }
+
+/// Addresses at the very top of the address space: every `base + offset` in the loaders has to
+/// wrap or be checked, never overflow.
+#[test]
+fn images_based_at_the_top_of_the_address_space() {
+    let mut tally = Tally::default();
+    // PE: ImageBase is 24 bytes into the optional header.
+    let pe = pe_with_all_directories();
+    let pe_off = u32::from_le_bytes(pe[0x3c..0x40].try_into().unwrap()) as usize;
+    let bases =
+        [0u64, 1 << 63, u64::MAX - 0x1fff, u64::MAX - 0x2fff, u64::MAX - 0x27ff, u64::MAX - 7, u64::MAX];
+    for base in bases {
+        let mut bytes = pe.clone();
+        bytes[pe_off + 24 + 24..pe_off + 24 + 32].copy_from_slice(&base.to_le_bytes());
+        check("synthetic PE", &format!("image base {base:#x}"), bytes, &mut tally);
+    }
+    // With `.rdata` wrapped to address 0, an import whose hint/name entry starts 1 byte before
+    // the section has its name at address 1 and its hint "at" address -1.
+    let mut bytes = pe.clone();
+    bytes[pe_off + 24 + 24..pe_off + 24 + 32].copy_from_slice(&(u64::MAX - 0x1fff).to_le_bytes());
+    bytes[0x700..0x708].copy_from_slice(&0x1fffu64.to_le_bytes());
+    check("synthetic PE", "import name at the wrapped address 1", bytes.clone(), &mut tally);
+    let image = Image::parse(bytes).unwrap();
+    assert_eq!(image.imports().next().map(|i| (i.name, i.slot)), Some(("!", 0x140)));
+    // Mach-O: move each segment in turn, then all of them, to the top.
+    let macho = support::fixture("macho-arm64");
+    let ncmds = u32::from_le_bytes(macho[16..20].try_into().unwrap()) as usize;
+    let mut segments = Vec::new();
+    let mut off = 32;
+    for _ in 0..ncmds {
+        let word = |at: usize| u32::from_le_bytes(macho[at..at + 4].try_into().unwrap());
+        if word(off) == 0x19 {
+            segments.push(off + 24); // vmaddr
+        }
+        off += word(off + 4) as usize;
+    }
+    assert!(segments.len() >= 4);
+    for top in [u64::MAX - 0x3fff, u64::MAX - 0x7fff, u64::MAX - 0xffff_ffff] {
+        for &segment in &segments {
+            let mut bytes = macho.clone();
+            bytes[segment..segment + 8].copy_from_slice(&top.to_le_bytes());
+            check("macho-arm64", &format!("segment at {segment:#x} moved to {top:#x}"), bytes, &mut tally);
+        }
+        let mut bytes = macho.clone();
+        for (i, &segment) in segments.iter().enumerate() {
+            let vmaddr = u64::from_le_bytes(bytes[segment..segment + 8].try_into().unwrap());
+            bytes[segment..segment + 8]
+                .copy_from_slice(&vmaddr.wrapping_add(top).wrapping_sub(i as u64).to_le_bytes());
+        }
+        check("macho-arm64", &format!("all segments shifted by {top:#x}"), bytes, &mut tally);
+    }
+    // ELF: shift every program header address, and the entry point, by the same amount.
+    if support::host_is_linux_x86_64() {
+        let elf = std::fs::read(support::build_elf("top", &["-pie", "-fPIE"])).unwrap();
+        let u64_at = |at: usize| u64::from_le_bytes(elf[at..at + 8].try_into().unwrap());
+        let (phoff, phnum) = (u64_at(32) as usize, u16::from_le_bytes([elf[56], elf[57]]) as usize);
+        for shift in [u64::MAX - 0x4fff, u64::MAX - 0x3fff, u64::MAX - 0xffff, 1 << 63] {
+            let mut bytes = elf.clone();
+            for at in (0..phnum).map(|i| phoff + i * 56 + 16).chain([24]) {
+                bytes[at..at + 8].copy_from_slice(&u64_at(at).wrapping_add(shift).to_le_bytes());
+            }
+            check("elf", &format!("addresses shifted by {shift:#x}"), bytes, &mut tally);
+        }
+    }
+    assert!(tally.mutants > 20 && tally.loaded > 0);
+}

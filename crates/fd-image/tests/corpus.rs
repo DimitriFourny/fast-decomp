@@ -100,3 +100,44 @@ fn corpus_small() {
 fn corpus_big() {
     check_dir("big", false);
 }
+
+/// No host tool reads Mach-O, but the corpus keeps what open-decomp (an independent
+/// implementation) exported for one Mach-O binary: its imports with slot and stub addresses, and
+/// its exports.
+#[test]
+fn corpus_macho_matches_the_open_decomp_export() {
+    let Some(corpus) = support::corpus() else { return };
+    let reference = corpus.join("small/exp-m-macho-arm64-O2");
+    let Ok(imports) = std::fs::read_to_string(reference.join("imports.tsv")) else {
+        eprintln!("skipped: no open-decomp export under {}", reference.display());
+        return;
+    };
+    let image = Image::open(corpus.join("small/m-macho-arm64-O2")).unwrap();
+    let address = |text: &str| u64::from_str_radix(text.trim_start_matches("0x"), 16).ok();
+
+    // name, library, slot, stub (empty when there is none); names without the Mach-O underscore.
+    let mut expected: Vec<_> = imports
+        .lines()
+        .skip(1)
+        .map(|line| line.split('\t').collect::<Vec<_>>())
+        .map(|f| (f[0].to_string(), f[1].to_string(), address(f[2]).unwrap(), address(f[3])))
+        .collect();
+    let strip = |name: &str| name.strip_prefix('_').unwrap_or(name).to_string();
+    let mut actual: Vec<_> = image.imports().map(|i| (strip(i.name), i.library.to_string(), i.slot, i.stub)).collect();
+    expected.sort();
+    actual.sort();
+    assert_eq!(actual, expected);
+
+    let exports = std::fs::read_to_string(reference.join("exports.tsv")).unwrap();
+    let mut expected: Vec<_> = exports
+        .lines()
+        .skip(1)
+        .map(|line| line.split('\t').collect::<Vec<_>>())
+        .map(|f| (address(f[0]), f[1].to_string()))
+        .collect();
+    let mut actual: Vec<_> = image.exports().map(|e| (e.va, strip(e.name))).collect();
+    expected.sort();
+    actual.sort();
+    assert_eq!(actual, expected);
+    println!("m-macho-arm64-O2: {} imports and {} exports match open-decomp", image.imports().len(), actual.len());
+}

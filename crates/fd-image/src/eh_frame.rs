@@ -307,7 +307,10 @@ mod tests {
         (target.wrapping_sub(TABLE_VA + field_off as u64) as u32).to_le_bytes()
     }
 
-    fn hints(table: &[u8], bounded: bool) -> (Vec<(u64, u64, HintFlags, u64)>, Vec<&'static str>) {
+    /// `(start, end, flags, LSDA)` per hint.
+    type Hint = (u64, u64, HintFlags, u64);
+
+    fn hints(table: &[u8], bounded: bool) -> (Vec<Hint>, Vec<&'static str>) {
         let mut b = builder(table);
         parse(&mut b, table, TABLE_VA, 0x3000, bounded);
         let hints = (b.t.hints.iter())

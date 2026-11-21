@@ -143,7 +143,7 @@ impl AddrMap {
     }
 
     /// The file-backed bytes from `va` to the end of the file-backed part of its mapping, clamped
-    /// to the end of the file. `None` when `va` is not file-backed.
+    /// to the end of the file. `None` when `va` is not file-backed or the file ends before it.
     pub(crate) fn tail<'a>(&self, data: &'a [u8], va: u64) -> Option<&'a [u8]> {
         let m = self.find(va)?;
         let off = va - m.va;
@@ -153,7 +153,7 @@ impl AddrMap {
         let start = usize::try_from(m.file_off.checked_add(off)?).ok()?;
         let rest = data.get(start..)?;
         let want = usize::try_from(m.file_size - off).unwrap_or(usize::MAX);
-        Some(rest.get(..want).unwrap_or(rest))
+        Some(rest.get(..want).unwrap_or(rest)).filter(|bytes| !bytes.is_empty())
     }
 
     /// Reads `N` bytes; zero-fill reads as zeros.
@@ -208,7 +208,7 @@ mod tests {
         assert_eq!(map.bytes(&d, 0x3000, 0x11), Bytes::Truncated);
         assert_eq!(map.bytes(&d, 0x3010, 1), Bytes::Truncated);
         assert_eq!(map.tail(&d, 0x3008).map(<[u8]>::len), Some(8));
-        assert_eq!(map.tail(&d, 0x3010).map(<[u8]>::len), Some(0));
+        assert_eq!(map.tail(&d, 0x3010), None, "mapped, but the file has ended");
         assert_eq!(map.tail(&d, 0x1010), None);
     }
 

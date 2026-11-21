@@ -358,7 +358,11 @@ fn load_thunks(b: &mut Builder<'_>, pe: &Pe, library: Name, lookup: u64, iat: u6
             let name_va = pe.va(thunk as u32 & 0x7fff_ffff).wrapping_add(2);
             match b.cstr_va(name_va) {
                 Some(name) if !name.is_empty() => {
-                    b.data_in_code(name_va - 2, b.name_bytes(name).len() as u64 + 3, DataKind::PeDirectory);
+                    b.data_in_code(
+                        name_va.wrapping_sub(2),
+                        b.name_bytes(name).len() as u64 + 3,
+                        DataKind::PeDirectory,
+                    );
                     row.name = name;
                 }
                 _ => {

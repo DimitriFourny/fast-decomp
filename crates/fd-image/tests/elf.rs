@@ -251,6 +251,8 @@ fn static_executable_has_ifunc_slots_and_no_imports() {
     assert!(!image.ifunc_slots().is_empty(), "glibc selects string functions with IRELATIVE");
     for slot in image.ifunc_slots() {
         assert!(image.is_executable(slot.target));
+        assert_eq!(image.read_pointer(slot.slot), None, "the resolver decides the value at run time");
+        assert!(image.read_u64(slot.slot).is_some());
         let hints = image.function_hints_in(slot.target..slot.target + 1);
         assert!(hints.iter().any(|h| h.source == HintSource::IfuncResolver));
     }
@@ -296,4 +298,10 @@ fn stripped_and_sectionless_files_keep_what_the_loader_needs() {
     assert_eq!(bare.debug_info().build_id, stripped.debug_info().build_id, "found through PT_NOTE");
     // Only the PLT stubs need section names.
     assert_eq!(bare.import_stubs().count(), 0);
+}
+
+#[test]
+fn an_image_can_be_shared_between_threads() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<Image>();
 }
