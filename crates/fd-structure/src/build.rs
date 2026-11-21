@@ -20,9 +20,7 @@ use fd_ir::{Block, Cfg, DomTree, Edge, Function, Op};
 
 use crate::Options;
 use crate::loops::{LoopForest, LoopId};
-use crate::regions::{
-    Case, Cond, CondId, ListBuilder, LoopForm, LoopInfo, Node, NodeId, Regions, branch_edges,
-};
+use crate::regions::{Case, Cond, CondId, ListBuilder, LoopForm, LoopInfo, Node, NodeId, Regions};
 
 /// Bound on the height of a condition tree, so that its consumers can recurse over it.
 pub const MAX_COND_DEPTH: u8 = 24;
@@ -31,6 +29,10 @@ pub const MAX_COND_DEPTH: u8 = 24;
 const CASE_CLIMB_LIMIT: u32 = 256;
 
 const UNREACHABLE: u32 = u32::MAX;
+
+/// How good a loop-exit candidate is as the loop's follow: gain in plain `break`s, exit of the
+/// loop's test, join of its dominator's arms, size, position.
+type FollowKey = (i32, bool, bool, u32, u32);
 
 /// A case body whose node is not emitted yet.
 const PENDING: NodeId = NodeId::from_u32(u32::MAX - 1);
@@ -191,6 +193,36 @@ impl CondState {
     };
 }
 
+/// The terminator of a block, read once per function: looking it up through the instruction
+/// list on every visit is what the passes would otherwise spend most of their time on.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Term {
+    /// `None` for a block without terminator.
+    pub op: Option<Op>,
+    first_edge: u32,
+    num_edges: u32,
+}
+
+impl Term {
+    const NONE: Term = Term { op: None, first_edge: 0, num_edges: 0 };
+
+    /// The successor edges, in order (the edges of one terminator have consecutive ids).
+    pub fn edges(self) -> impl DoubleEndedIterator<Item = Edge> + ExactSizeIterator + Clone + use<> {
+        (self.first_edge..self.first_edge + self.num_edges).map(Edge::from_u32)
+    }
+
+    /// The two edges of a `Branch`: taken, not taken.
+    pub fn branch_edges(self) -> Option<(Edge, Edge)> {
+        (self.op == Some(Op::Branch) && self.num_edges == 2)
+            .then(|| (Edge::from_u32(self.first_edge), Edge::from_u32(self.first_edge + 1)))
+    }
+
+    /// The edge of a `Jump`.
+    pub fn jump_edge(self) -> Option<Edge> {
+        (self.op == Some(Op::Jump) && self.num_edges == 1).then(|| Edge::from_u32(self.first_edge))
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scope {
     Root,
@@ -205,6 +237,8 @@ pub struct StructureScratch {
     pub(crate) loops: LoopForest,
     pub(crate) cond_blocks: BitSet<Block>,
     pub(crate) cond_blocks_valid: bool,
+    escaped: BitSet<Block>,
+    pub(crate) term: IdxVec<Block, Term>,
     info: IdxVec<Block, Info>,
     cs: IdxVec<Block, CondState>,
     /// Per loop: head of the list of exit candidates (linked through `Info::cand_next`).
@@ -290,12 +324,26 @@ pub(crate) struct Builder<'a> {
 }
 
 impl Builder<'_> {
+    /// Reads the terminator of every live block.
+    pub fn read_terminators(&mut self) {
+        let func = self.func;
+        self.s.term.reset(func.num_blocks(), Term::NONE);
+        for block in func.blocks() {
+            let Some(term) = func.terminator(block) else { continue };
+            let mut edges = func.succ_edges(term);
+            let num_edges = edges.len() as u32;
+            let first_edge = edges.next().map_or(0, |edge| edge.as_u32());
+            self.s.term[block] = Term { op: Some(func.op(term)), first_edge, num_edges };
+        }
+    }
+
     /// Builds the tree of the reachable blocks (no transfers yet).
     pub fn run(&mut self) {
         let Some(&entry) = self.cfg.rpo().first() else { return };
-        self.s.loops.compute(self.func, self.cfg, self.dom);
+        let term = &self.s.term;
+        self.s.loops.compute_with(self.func, self.cfg, self.dom, |block| term[block].edges());
         self.analyse();
-        crate::purity::condition_blocks(self.func, &mut self.s.cond_blocks);
+        crate::purity::condition_blocks_with(self.func, &mut self.s.cond_blocks, &mut self.s.escaped);
         self.s.cond_blocks_valid = true;
         self.merge_conditions();
         self.loop_tails();
@@ -312,7 +360,8 @@ impl Builder<'_> {
     /// The plain list of the reachable blocks in reverse postorder: the fallback for functions
     /// over the size limit.
     pub fn run_flat(&mut self) {
-        self.s.loops.compute(self.func, self.cfg, self.dom);
+        let term = &self.s.term;
+        self.s.loops.compute_with(self.func, self.cfg, self.dom, |block| term[block].edges());
         self.s.cond_blocks_valid = false;
         self.out.flat = true;
         let mut list = ListBuilder::new();
@@ -360,25 +409,40 @@ impl Builder<'_> {
         s.region_loops.clear();
         s.work.clear();
         s.deferred.clear();
+        // Edges from blocks the entry does not reach are gotos from the unreachable list: they
+        // do not count as ways into a block.
+        let all_reachable = cfg.rpo().len() == func.num_live_blocks();
         for (index, &block) in cfg.rpo().iter().enumerate() {
             let back = s.loops.headed_by(block).map_or(0, |l| s.loops.back_edges(l).len());
+            let preds = cfg.preds(block);
+            let entering = if all_reachable {
+                preds.len()
+            } else {
+                preds.iter().filter(|&&p| cfg.is_reachable(p)).count()
+            };
             let depth = dom.idom(block).map_or(0, |d| s.info[d].depth + 1);
             let info = &mut s.info[block];
             info.rpo = index as u32;
-            info.fwd_in = (cfg.preds(block).len() - back) as u32;
+            info.fwd_in = (entering - back) as u32;
             info.depth = depth;
         }
         for &block in cfg.rpo().iter().rev() {
             let mut own = u32::MAX;
-            for edge in func.block_succs(block) {
+            for edge in s.term[block].edges() {
                 let target = func.edge_target(edge);
-                // The deepest dominator of `block` that also dominates the target.
-                let meet = if dom.dominates(target, block, cfg) { Some(target) } else { dom.idom(target) };
+                // The deepest dominator of `block` that also dominates the target: the target
+                // itself for a back edge (only an edge that goes backwards can be one).
+                let backwards = s.info[target].rpo <= s.info[block].rpo;
+                let meet = if backwards && dom.dominates(target, block, cfg) {
+                    Some(target)
+                } else {
+                    dom.idom(target)
+                };
                 own = own.min(meet.map_or(0, |m| s.info[m].depth));
             }
             if let Some(loop_) = s.loops.innermost(block) {
                 s.loop_low[loop_] = s.loop_low[loop_].min(own);
-                for edge in func.block_succs(block) {
+                for edge in s.term[block].edges() {
                     let target = func.edge_target(edge);
                     if !s.loops.contains(loop_, target) {
                         s.loop_exits[loop_].add(target);
@@ -414,7 +478,7 @@ impl Builder<'_> {
     fn merge_conditions(&mut self) {
         let rpo = self.cfg.rpo();
         for &block in rpo.iter().rev() {
-            let Some((taken, not_taken)) = branch_edges(self.func, block) else { continue };
+            let Some((taken, not_taken)) = self.s.term[block].branch_edges() else { continue };
             let cond = self.out.conds.push(Cond::Leaf { block, negated: false });
             let mut state = CondState {
                 cond,
@@ -609,10 +673,9 @@ impl Builder<'_> {
     /// it in. Only the follow choice reads this, to tell a `break` C can print from one it
     /// cannot.
     fn enclosing_switches(&mut self) {
-        let func = self.func;
         for &block in self.cfg.rpo() {
             let Some(dominator) = self.dom.idom(block) else { continue };
-            let is_switch = func.terminator(dominator).is_some_and(|t| func.op(t) == Op::Switch);
+            let is_switch = self.s.term[dominator].op == Some(Op::Switch);
             let from_switch = || self.cfg.preds(block).iter().filter(|&&p| p == dominator).count() as u32;
             let in_case = is_switch && from_switch() == self.s.info[block].fwd_in;
             self.s.info[block].switch = if in_case { dominator } else { self.s.info[dominator].switch };
@@ -732,7 +795,7 @@ impl Builder<'_> {
         let mut tails = TailSet::EMPTY;
         match term {
             Some(Op::Jump) => {
-                for edge in self.func.block_succs(head) {
+                for edge in self.s.term[head].edges() {
                     tails.add(self.func.edge_target(edge));
                 }
             }
@@ -742,7 +805,7 @@ impl Builder<'_> {
                 tails.union(self.arm_tails(head, state.out[1]));
             }
             Some(Op::Switch) => {
-                for edge in self.func.block_succs(head) {
+                for edge in self.s.term[head].edges() {
                     if tails.many {
                         break;
                     }
@@ -766,7 +829,7 @@ impl Builder<'_> {
     /// immediately dominates, and the list of nodes that follow `head`'s node.
     fn place_children(&mut self, head: Block) {
         let func = self.func;
-        let term = func.terminator(head).map(|t| func.op(t));
+        let term = self.s.term[head].op;
 
         // The children, in reverse postorder.
         let mut kids = core::mem::take(&mut self.s.kids);
@@ -787,7 +850,7 @@ impl Builder<'_> {
             kids.sort_unstable_by_key(|&c| info[c].rpo);
         }
         if term == Some(Op::Switch) {
-            for edge in func.block_succs(head) {
+            for edge in self.s.term[head].edges() {
                 let target = func.edge_target(edge);
                 self.s.counts[target] += 1;
                 self.s.switch_pred[target] = head;
@@ -867,7 +930,7 @@ impl Builder<'_> {
         }
 
         if term == Some(Op::Switch) {
-            for edge in func.block_succs(head) {
+            for edge in self.s.term[head].edges() {
                 self.s.counts[func.edge_target(edge)] = 0;
             }
         }
@@ -904,7 +967,7 @@ impl Builder<'_> {
         let head_rpo = self.s.info[head].rpo;
         let mut elsewhere = false;
         let mut seen = 0;
-        for edge in self.func.block_succs(head) {
+        for edge in self.s.term[head].edges() {
             let target = self.func.edge_target(edge);
             if target == last {
                 continue;
@@ -1028,7 +1091,7 @@ impl Builder<'_> {
         if info.rpo == UNREACHABLE || self.lexical_loop(pred) != loop_ {
             return false;
         }
-        let is_switch = self.func.terminator(pred).is_some_and(|t| self.func.op(t) == Op::Switch);
+        let is_switch = self.s.term[pred].op == Some(Op::Switch);
         !is_switch && info.switch.expand().is_none_or(|head| self.lexical_loop(head) != loop_)
     }
 
@@ -1052,7 +1115,7 @@ impl Builder<'_> {
         // body, or the join of its dominator's arms) gains nothing and loses the in-edges that
         // cannot be a plain `break`: those from an inner loop or from inside a switch. Ties go
         // to the exit of the loop's own test, a join, the larger continuation, the later block.
-        let mut best: Option<((i32, bool, bool, u32, u32), Block)> = None;
+        let mut best: Option<(FollowKey, Block)> = None;
         for &cand in &cands {
             let info = self.s.info[cand];
             if info.leads_on {
@@ -1238,7 +1301,7 @@ impl Builder<'_> {
             self.s.work.push((self.s.fol_pool[i as usize], false));
         }
         let cont = self.next_in_scope(base, cont_after);
-        match self.func.terminator(block).map(|t| self.func.op(t)) {
+        match self.s.term[block].op {
             Some(Op::Branch) => self.emit_if(block, depth, cont, list),
             Some(Op::Switch) => self.emit_switch(block, depth, cont, false, list),
             _ => {
@@ -1325,14 +1388,14 @@ impl Builder<'_> {
     /// Emits the `switch` of `head`. With `flat`, no case owns a body.
     fn emit_switch(&mut self, head: Block, depth: u32, cont: Block, flat: bool, list: &mut ListBuilder) {
         let func = self.func;
-        let Some(term) = func.terminator(head) else { return };
+        let term = self.s.term[head];
         let nest = !flat && depth < self.opts.max_depth;
 
         // Group the edges by target; edges to one target with different arguments get groups
         // of their own, and only the first group of a target can own it.
         self.s.groups.clear();
         self.s.edge_group.clear();
-        for edge in func.succ_edges(term) {
+        for edge in term.edges() {
             let target = func.edge_target(edge);
             let known = self.s.group_of[target];
             let group = if known != u32::MAX
@@ -1476,7 +1539,7 @@ impl Builder<'_> {
             group.count = position as u32;
         }
         self.out.case_edges.resize(first_edge as usize, Edge::NONE);
-        for (edge, &group) in func.succ_edges(term).zip(&self.s.edge_group) {
+        for (edge, &group) in term.edges().zip(&self.s.edge_group) {
             let case = &mut self.out.cases[first_case + self.s.groups[group as usize].count as usize];
             self.out.case_edges[(case.first_edge + case.num_edges) as usize] = edge;
             case.num_edges += 1;
@@ -1513,7 +1576,7 @@ impl Builder<'_> {
     /// A node for `block` that owns nothing: every successor is reached by a transfer.
     fn emit_flat_node(&mut self, block: Block) -> NodeId {
         let func = self.func;
-        match func.terminator(block).map(|t| func.op(t)) {
+        match self.s.term[block].op {
             Some(Op::Branch) => {
                 let cond = self.out.conds.push(Cond::Leaf { block, negated: false });
                 let node = self.out.push_node(Node::If {

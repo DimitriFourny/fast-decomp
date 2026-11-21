@@ -121,7 +121,7 @@ pub struct LoopInfo {
 }
 
 /// The region tree of one function. `clear()` keeps every allocation.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Regions {
     pub(crate) nodes: IdxVec<NodeId, Node>,
     pub(crate) next: IdxVec<NodeId, NodeId>,

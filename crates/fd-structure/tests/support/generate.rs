@@ -64,6 +64,8 @@ pub struct Graph {
     pub blocks: Vec<GBlock>,
     /// Source of the pseudo-random block arguments.
     pub arg_seed: u64,
+    /// Extra pure instructions per block, to give blocks the size they have in real code.
+    pub padding: u32,
 }
 
 impl Graph {
@@ -200,6 +202,10 @@ impl Graph {
         };
         for (index, block) in self.blocks.iter().enumerate() {
             b.switch_to(blocks[index]);
+            let mut padded = x;
+            for _ in 0..self.padding {
+                padded = b.add(padded, y);
+            }
             for _ in 0..block.stmts {
                 b.store(x, x);
             }
@@ -636,7 +642,7 @@ pub fn random_program(rng: &mut Rng, options: ProgramOptions) -> Program {
 /// A random graph of `n` blocks. With `local`, edges prefer nearby blocks, which gives nested
 /// loops and joins instead of noise. Unreachable blocks and irreducible cycles are common.
 pub fn random_graph(rng: &mut Rng, n: usize, local: bool, with_params: bool) -> Graph {
-    let mut graph = Graph { blocks: Vec::new(), arg_seed: rng.next() };
+    let mut graph = Graph { blocks: Vec::new(), arg_seed: rng.next(), padding: 0 };
     let target = |rng: &mut Rng, from: usize| {
         if local && rng.chance(85) {
             let span = 6.min(n);

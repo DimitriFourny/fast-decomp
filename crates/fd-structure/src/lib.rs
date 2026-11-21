@@ -31,6 +31,14 @@
 //! assert_eq!(dump(&func, &regions), "if (b0) {\n  b1\n}\nb2 return\n");
 //! ```
 
+// The unit tests share the helpers of the integration tests, which name this crate.
+#[cfg(test)]
+extern crate self as fd_structure;
+
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod support;
+
 mod build;
 mod dump;
 mod loops;
@@ -101,11 +109,12 @@ pub fn structure_with(
 ) {
     out.reset(func);
     let mut builder = build::Builder { func, cfg, dom, opts: options, out, s: scratch };
+    builder.read_terminators();
     if cfg.rpo().len() > options.max_blocks {
         builder.run_flat();
     } else {
         builder.run();
     }
     builder.emit_unreachable();
-    resolve::Resolver { func, cfg, out, s: scratch, breakable: NodeId::NONE, loop_: NodeId::NONE }.run();
+    resolve::Resolver { func, out, s: scratch, breakable: NodeId::NONE, loop_: NodeId::NONE }.run();
 }

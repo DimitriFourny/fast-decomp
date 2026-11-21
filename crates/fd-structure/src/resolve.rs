@@ -9,14 +9,13 @@
 //!
 //! Because the tree is given, every assignment is valid whatever shape the builder chose.
 
-use fd_ir::{Block, Cfg, Edge, Function};
+use fd_ir::{Block, Edge, Function};
 
 use crate::build::StructureScratch;
-use crate::regions::{CondExit, LoopForm, Node, NodeId, Regions, Transfer, jump_edge};
+use crate::regions::{CondExit, LoopForm, Node, NodeId, Regions, Transfer};
 
 pub(crate) struct Resolver<'a> {
     pub func: &'a Function,
-    pub cfg: &'a Cfg,
     pub out: &'a mut Regions,
     pub s: &'a mut StructureScratch,
     /// The innermost loop or switch around the node being resolved.
@@ -34,11 +33,10 @@ impl Resolver<'_> {
         self.body(self.out.root, Block::NONE, 1);
         self.body(self.out.unreachable, Block::NONE, 1);
         self.loop_forms();
-        for block in self.func.blocks() {
-            for edge in self.func.block_succs(block) {
-                if self.out.transfers[edge] == Transfer::Goto {
-                    self.out.labels.insert(self.func.edge_target(edge));
-                }
+        // Edge ids that belong to no live terminator have no transfer.
+        for (edge, &transfer) in self.out.transfers.iter_enumerated() {
+            if transfer == Transfer::Goto {
+                self.out.labels.insert(self.func.edge_target(edge));
             }
         }
     }
@@ -82,7 +80,7 @@ impl Resolver<'_> {
             };
             match self.out.nodes[node] {
                 Node::Block { block } => {
-                    if let Some(edge) = jump_edge(self.func, block) {
+                    if let Some(edge) = self.s.term[block].jump_edge() {
                         self.out.transfers[edge] = self.classify(edge, cont);
                     }
                 }

@@ -537,3 +537,248 @@ fn arm_transfers(func: &Function, regions: &Regions, node: NodeId) -> Option<[Op
     });
     agree.then_some(arms)
 }
+
+#[cfg(test)]
+mod tests {
+    use fd_ir::{Block, Cfg, DomTree, Edge, Function};
+
+    use super::{RegionErrorKind, verify_regions};
+    use crate::regions::{Cond, LoopForm, Node, NodeId, Regions, Transfer};
+    use crate::support::cfg_ir;
+    use crate::support::generate::{ProgramOptions, Rng, random_graph, random_program};
+    use crate::{StructureScratch, structure};
+
+    fn structured(func: &Function) -> (Regions, Cfg) {
+        let (mut cfg, mut dom) = (Cfg::new(), DomTree::new());
+        cfg.compute(func);
+        dom.compute(func, &cfg);
+        let (mut regions, mut scratch) = (Regions::new(), StructureScratch::new());
+        structure(func, &cfg, &dom, &mut regions, &mut scratch);
+        assert_eq!(verify_regions(func, &cfg, &regions), Ok(()));
+        (regions, cfg)
+    }
+
+    /// Applies `damage` to the tree of `spec` and returns what the verifier says.
+    fn damaged(spec: &str, damage: impl FnOnce(&Function, &mut Regions)) -> Option<RegionErrorKind> {
+        let func = cfg_ir(spec);
+        let (mut regions, cfg) = structured(&func);
+        damage(&func, &mut regions);
+        verify_regions(&func, &cfg, &regions).err().map(|error| error.kind)
+    }
+
+    fn b(index: u32) -> Block {
+        Block::from_u32(index)
+    }
+
+    fn jump_of(func: &Function, block: Block) -> Edge {
+        func.block_succs(block).next().expect("a successor edge")
+    }
+
+    const IF_ELSE: &str = "b0: if b1 b2\nb1: S; jump b3\nb2: S; jump b3\nb3: ret";
+    const WHILE: &str = "b0: S; jump b1\nb1: if b2 b3\nb2: S; jump b1\nb3: ret";
+    const GOTO: &str = "b0: if b1 b3\nb1: S; if b2 b3\nb2: S; jump b4\nb3: S; jump b4\nb4: ret";
+    const SWITCH: &str =
+        "b0: switch 0:b1 1:b2 2:b3 default:b4\nb1: S; jump b2\nb2: S; jump b4\nb3: S; jump b4\nb4: ret";
+    const AND: &str = "b0: if b1 b3\nb1: if b2 b3\nb2: S; jump b3\nb3: ret";
+
+    #[test]
+    fn a_fallthrough_that_does_not_reach_its_target() {
+        // b2's goto over b3 turned into a fallthrough would run b3.
+        let kind = damaged(GOTO, |func, r| r.transfers[jump_of(func, b(2))] = Transfer::Next);
+        assert_eq!(kind, Some(RegionErrorKind::WrongTarget));
+    }
+
+    #[test]
+    fn a_goto_without_label_and_a_label_without_goto() {
+        let kind = damaged(IF_ELSE, |func, r| r.transfers[jump_of(func, b(1))] = Transfer::Goto);
+        assert_eq!(kind, Some(RegionErrorKind::BadLabel));
+        let kind = damaged(IF_ELSE, |_, r| {
+            r.labels.insert(b(3));
+        });
+        assert_eq!(kind, Some(RegionErrorKind::BadLabel));
+    }
+
+    #[test]
+    fn swapped_arms_and_negated_conditions() {
+        let swap = |_: &Function, r: &mut Regions| {
+            let root = r.root;
+            let Node::If { head, cond, then_body, else_body } = r.nodes[root] else { panic!("not an if") };
+            r.nodes[root] = Node::If { head, cond, then_body: else_body, else_body: then_body };
+        };
+        assert_eq!(damaged(IF_ELSE, swap), Some(RegionErrorKind::BodyNotEntered));
+        let negate = |_: &Function, r: &mut Regions| {
+            let Node::If { cond, .. } = r.nodes[r.root] else { panic!("not an if") };
+            r.conds[cond] = Cond::Leaf { block: b(0), negated: true };
+        };
+        assert_eq!(damaged(IF_ELSE, negate), Some(RegionErrorKind::BodyNotEntered));
+    }
+
+    #[test]
+    fn a_condition_with_the_wrong_operator() {
+        // `b0 && b1` read as `b0 || b1`: b1 would run when b0 is false.
+        let kind = damaged(AND, |_, r| {
+            let Node::If { cond, .. } = r.nodes[r.root] else { panic!("not an if") };
+            let Cond::And(first, second) = r.conds[cond] else { panic!("not an and") };
+            r.conds[cond] = Cond::Or(first, second);
+        });
+        assert!(kind.is_some(), "{kind:?}");
+    }
+
+    #[test]
+    fn an_operand_with_an_effect() {
+        // The same shape with a store in the second test: it may not be an operand.
+        let func = cfg_ir("b0: if b1 b3\nb1: S; if b2 b3\nb2: S; jump b3\nb3: ret");
+        let (pure, _) = structured(&cfg_ir(AND));
+        let (_, cfg) = structured(&func);
+        // The tree of the pure function describes the same graph, but not this function.
+        assert_eq!(verify_regions(&func, &cfg, &pure).map_err(|e| e.kind), Err(RegionErrorKind::BadOperand));
+    }
+
+    #[test]
+    fn missing_shared_and_cyclic_nodes() {
+        // Without its last node the arms of the `if` fall into nothing.
+        let drop_last = |_: &Function, r: &mut Regions| {
+            let root = r.root;
+            r.next[root] = NodeId::NONE;
+        };
+        assert_eq!(damaged(IF_ELSE, drop_last), Some(RegionErrorKind::WrongTarget));
+        let drop_unreachable = |_: &Function, r: &mut Regions| r.unreachable = NodeId::NONE;
+        assert_eq!(damaged("b0: ret\nb1: ret", drop_unreachable), Some(RegionErrorKind::MissingBlock));
+        let misfile = |_: &Function, r: &mut Regions| core::mem::swap(&mut r.root, &mut r.unreachable);
+        assert_eq!(damaged("b0: ret\nb1: ret", misfile), Some(RegionErrorKind::BadBlock));
+        let cycle = |_: &Function, r: &mut Regions| {
+            let root = r.root;
+            let last = r.body(root).last().expect("a node");
+            r.next[last] = root;
+        };
+        assert_eq!(damaged(IF_ELSE, cycle), Some(RegionErrorKind::BadNode));
+        let twice = |_: &Function, r: &mut Regions| {
+            let root = r.root;
+            let Node::If { then_body, .. } = r.nodes[root] else { panic!("not an if") };
+            let copy = r.push_node(r.nodes[then_body]);
+            let last = r.body(root).last().expect("a node");
+            r.next[last] = copy;
+        };
+        // Reported at the copy (it falls into nothing) or at the second sighting of the block.
+        assert!(damaged(IF_ELSE, twice).is_some());
+    }
+
+    #[test]
+    fn loop_records_that_do_not_describe_the_loop() {
+        let wrong_target = |_: &Function, r: &mut Regions| r.loops[0].continue_target = b(0);
+        assert_eq!(damaged(WHILE, wrong_target), Some(RegionErrorKind::BadLoopInfo));
+        let wrong_form = |_: &Function, r: &mut Regions| r.loops[0].form = LoopForm::DoWhile;
+        assert_eq!(damaged(WHILE, wrong_form), Some(RegionErrorKind::BadLoopInfo));
+        let wrong_step = |_: &Function, r: &mut Regions| r.loops[0].step = b(1);
+        assert_eq!(damaged(WHILE, wrong_step), Some(RegionErrorKind::BadLoopInfo));
+        let wrong_header = |_: &Function, r: &mut Regions| r.loops[0].header = b(2);
+        assert_eq!(damaged(WHILE, wrong_header), Some(RegionErrorKind::BadLoopInfo));
+        // A `do-while` claimed for a loop whose test has a store is fine; `while` is not.
+        let impure = "b0: S; jump b1\nb1: S; if b1 b2\nb2: ret";
+        let claim_while = |_: &Function, r: &mut Regions| r.loops[0].form = LoopForm::While;
+        assert_eq!(damaged(impure, claim_while), Some(RegionErrorKind::BadLoopInfo));
+    }
+
+    #[test]
+    fn breaks_and_continues_out_of_scope() {
+        // The exit of the `while` as a break of a node that does not enclose it.
+        let kind = damaged(WHILE, |func, r| {
+            let exit = func.block_succs(b(1)).nth(1).expect("the exit edge");
+            let first = r.root;
+            r.transfers[exit] = Transfer::Break(first);
+        });
+        assert_eq!(kind, Some(RegionErrorKind::BadJumpScope));
+        let kind = damaged(WHILE, |func, r| {
+            let node = r.loops[0].node;
+            r.transfers[jump_of(func, b(0))] = Transfer::Continue(node);
+        });
+        assert_eq!(kind, Some(RegionErrorKind::BadJumpScope));
+        let kind = damaged(WHILE, |func, r| r.transfers[jump_of(func, b(2))] = Transfer::Operand);
+        assert_eq!(kind, Some(RegionErrorKind::BadTransfer));
+    }
+
+    #[test]
+    fn damaged_switches() {
+        // Case 0 no longer marked as falling into case 1.
+        let unmark = |_: &Function, r: &mut Regions| r.cases[0].falls_through = false;
+        assert_eq!(damaged(SWITCH, unmark), Some(RegionErrorKind::WrongTarget));
+        let mark = |_: &Function, r: &mut Regions| r.cases[3].falls_through = true;
+        assert_eq!(damaged(SWITCH, mark), Some(RegionErrorKind::BadFallthrough));
+        let steal = |_: &Function, r: &mut Regions| r.case_edges.swap(0, 1);
+        assert_eq!(damaged(SWITCH, steal), Some(RegionErrorKind::BodyNotEntered));
+        let lose = |_: &Function, r: &mut Regions| r.cases[2].num_edges = 0;
+        assert_eq!(damaged(SWITCH, lose), Some(RegionErrorKind::BadCases));
+        let repeat = |_: &Function, r: &mut Regions| r.case_edges[3] = r.case_edges[0];
+        assert!(damaged(SWITCH, repeat).is_some());
+    }
+
+    /// Random single faults that are wrong by construction: the resolver prefers `Next` over
+    /// everything else, so no other transfer can be replaced by it; a goto needs its label; a
+    /// node cannot go missing.
+    #[test]
+    fn random_damage_is_always_detected() {
+        let mut func = Function::new(&fd_ir::test_isa::ISA);
+        let mut detected = [0u32; 4];
+        for seed in 0..1200u64 {
+            let mut rng = Rng::new(seed);
+            if seed % 2 == 0 {
+                let n = 2 + rng.below(30);
+                random_graph(&mut rng, n, true, seed % 3 == 0).build(&mut func);
+            } else {
+                let options = ProgramOptions { max_depth: 3, ..ProgramOptions::DEFAULT };
+                let mut graph = random_program(&mut rng, options).graph;
+                graph.simplify();
+                graph.build(&mut func);
+            }
+            let (regions, cfg) = structured(&func);
+            let edges: Vec<Edge> = func.blocks().flat_map(|block| func.block_succs(block)).collect();
+            if edges.is_empty() {
+                continue;
+            }
+            let mut check = |kind: usize, damaged: Regions| {
+                assert!(
+                    verify_regions(&func, &cfg, &damaged).is_err(),
+                    "seed {seed}, damage {kind} not detected"
+                );
+                detected[kind] += 1;
+            };
+            let edge = edges[rng.below(edges.len())];
+            let target = func.edge_target(edge);
+            match regions.transfers[edge] {
+                Transfer::Goto | Transfer::Break(_) | Transfer::Continue(_) => {
+                    let mut damaged = regions.clone();
+                    damaged.transfers[edge] = Transfer::Next;
+                    check(0, damaged);
+                }
+                Transfer::Next if !regions.has_label(target) => {
+                    let mut damaged = regions.clone();
+                    damaged.transfers[edge] = Transfer::Goto;
+                    check(1, damaged);
+                }
+                _ => {}
+            }
+            let mut damaged = regions.clone();
+            if damaged.labels.contains(target) {
+                damaged.labels.remove(target);
+            } else {
+                damaged.labels.insert(target);
+            }
+            check(2, damaged);
+            // Unlink the second node of some body.
+            let with_next: Vec<NodeId> = regions
+                .next
+                .iter_enumerated()
+                .filter(|(_, next)| next.is_some())
+                .map(|(node, _)| node)
+                .collect();
+            if !with_next.is_empty() {
+                let node = with_next[rng.below(with_next.len())];
+                let mut damaged = regions.clone();
+                let removed = damaged.next[node];
+                damaged.next[node] = damaged.next[removed];
+                check(3, damaged);
+            }
+        }
+        assert!(detected.iter().all(|&count| count > 100), "{detected:?}");
+    }
+}

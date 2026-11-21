@@ -72,6 +72,18 @@ impl LoopForest {
     /// Recomputes the forest of `func` from its up-to-date `cfg` and `dom`. Near-linear in
     /// blocks plus edges. Unreachable blocks belong to no loop.
     pub fn compute(&mut self, func: &Function, cfg: &Cfg, dom: &DomTree) {
+        self.compute_with(func, cfg, dom, |block| func.block_succs(block));
+    }
+
+    /// [`compute`](Self::compute) for a caller that already has the successor edges of every
+    /// block at hand (`succs(block)` must list the edges `func.block_succs(block)` does).
+    pub(crate) fn compute_with<I: Iterator<Item = Edge>>(
+        &mut self,
+        func: &Function,
+        cfg: &Cfg,
+        dom: &DomTree,
+        succs: impl Fn(Block) -> I,
+    ) {
         let n = func.num_blocks();
         self.loops.clear();
         self.blocks.clear();
@@ -87,7 +99,7 @@ impl LoopForest {
         // Retreating edges, keyed by the position of their target in reverse postorder.
         let rpo = cfg.rpo();
         for (index, &block) in rpo.iter().enumerate() {
-            for edge in func.block_succs(block) {
+            for edge in succs(block) {
                 let target = func.edge_target(edge);
                 let Some(target_index) = cfg.rpo_index(target) else { continue };
                 if target_index as usize > index {
@@ -383,5 +395,142 @@ impl LoopForest {
 
     pub fn is_reducible(&self) -> bool {
         self.irreducible.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use fd_ir::{Block, Cfg, DomTree, Function};
+
+    use super::{LoopForest, LoopId};
+    use crate::support::cfg_ir;
+    use crate::support::generate::{Rng, random_graph};
+
+    fn forest(func: &Function) -> (LoopForest, Cfg) {
+        let (mut cfg, mut dom, mut forest) = (Cfg::new(), DomTree::new(), LoopForest::new());
+        cfg.compute(func);
+        dom.compute(func, &cfg);
+        forest.compute(func, &cfg, &dom);
+        (forest, cfg)
+    }
+
+    fn b(index: u32) -> Block {
+        Block::from_u32(index)
+    }
+
+    fn l(index: u32) -> LoopId {
+        LoopId::from_u32(index)
+    }
+
+    #[test]
+    fn no_loops() {
+        let func = cfg_ir("b0: if b1 b2\nb1: jump b2\nb2: ret");
+        let (forest, _) = forest(&func);
+        assert!(forest.is_empty() && forest.is_reducible());
+        assert_eq!(forest.innermost(b(1)), None);
+    }
+
+    #[test]
+    fn nested_loops_with_two_latches() {
+        // b1 heads the outer loop (latches b5 and b6); b2 heads the inner loop (latch b3).
+        let func = cfg_ir(
+            "b0: jump b1\nb1: if b2 b7\nb2: if b3 b4\nb3: jump b2\nb4: if b5 b6\nb5: jump b1\nb6: if b1 b7\nb7: ret",
+        );
+        let (forest, _) = forest(&func);
+        assert_eq!(forest.len(), 2);
+        let (outer, inner) = (l(0), l(1));
+        assert_eq!((forest.header(outer), forest.header(inner)), (b(1), b(2)));
+        assert_eq!((forest.parent(outer), forest.parent(inner)), (None, Some(outer)));
+        assert_eq!((forest.depth(outer), forest.depth(inner)), (1, 2));
+        assert_eq!(forest.blocks(inner), [b(2), b(3)]);
+        // Reverse postorder: b6 before b5.
+        assert_eq!(forest.own_blocks(outer), [b(1), b(4), b(6), b(5)]);
+        assert_eq!(forest.blocks(outer), [b(1), b(4), b(6), b(5), b(2), b(3)]);
+        assert_eq!(forest.latches(outer), [b(5), b(6)]);
+        assert_eq!(forest.latches(inner), [b(3)]);
+        assert_eq!(forest.back_edges(outer).len(), 2);
+        assert_eq!(forest.innermost(b(3)), Some(inner));
+        assert_eq!(forest.innermost(b(4)), Some(outer));
+        assert_eq!(forest.innermost(b(7)), None);
+        assert_eq!(forest.headed_by(b(2)), Some(inner));
+        assert_eq!(forest.headed_by(b(3)), None);
+        assert!(
+            forest.contains(outer, b(3)) && !forest.contains(inner, b(4)) && !forest.contains(outer, b(0))
+        );
+        assert!(forest.is_nested_in(inner, outer) && !forest.is_nested_in(outer, inner));
+        let exits = |loop_| forest.exit_edges(&func, loop_).map(|e| func.edge_target(e)).collect::<Vec<_>>();
+        assert_eq!(exits(inner), [b(4)]);
+        assert_eq!(exits(outer), [b(7), b(7)]);
+        assert!(forest.is_reducible());
+    }
+
+    #[test]
+    fn sibling_loops_and_self_loop() {
+        let func = cfg_ir("b0: if b0 b1\nb1: jump b2\nb2: if b2 b3\nb3: if b1 b4\nb4: ret");
+        let (forest, _) = forest(&func);
+        // Preorder: the loop of the entry, the loop of b1, and the self-loop b2 inside it.
+        let headers: Vec<Block> = forest.loops().map(|loop_| forest.header(loop_)).collect();
+        assert_eq!(headers, [b(0), b(1), b(2)]);
+        assert_eq!(forest.parent(l(2)), Some(l(1)));
+        assert_eq!(forest.blocks(l(0)), [b(0)]);
+        assert_eq!(forest.latches(l(2)), [b(2)]);
+    }
+
+    #[test]
+    fn irreducible_cycle_is_reported_not_a_loop() {
+        // b1 and b2 form a cycle entered at both.
+        let func = cfg_ir("b0: if b1 b2\nb1: jump b2\nb2: if b1 b3\nb3: ret");
+        let (forest, _) = forest(&func);
+        assert!(forest.is_empty());
+        assert_eq!(forest.irreducible_edges().len(), 1);
+        assert_eq!(func.edge_target(forest.irreducible_edges()[0]), b(1));
+    }
+
+    #[test]
+    fn unreachable_blocks_are_in_no_loop() {
+        let func = cfg_ir("b0: ret\nb1: jump b2\nb2: jump b1");
+        let (forest, _) = forest(&func);
+        assert!(forest.is_empty() && forest.irreducible_edges().is_empty());
+    }
+
+    /// The forest against the definition: a block is in the loop of `h` exactly when it reaches
+    /// a back edge of `h` without passing through `h`.
+    #[test]
+    fn matches_the_definition_on_random_graphs() {
+        let mut func = Function::new(&fd_ir::test_isa::ISA);
+        let mut loops = 0;
+        for seed in 0..600u64 {
+            let mut rng = Rng::new(seed);
+            let n = 1 + rng.below(30);
+            random_graph(&mut rng, n, seed % 2 == 0, false).build(&mut func);
+            let (forest, cfg) = forest(&func);
+            loops += forest.len();
+            for loop_ in forest.loops() {
+                let header = forest.header(loop_);
+                let mut body = vec![false; func.num_blocks()];
+                body[header.index()] = true;
+                let mut stack: Vec<Block> = forest.latches(loop_).to_vec();
+                while let Some(block) = stack.pop() {
+                    if !core::mem::replace(&mut body[block.index()], true) {
+                        stack.extend(cfg.preds(block).iter().filter(|&&p| cfg.is_reachable(p)));
+                    }
+                }
+                for block in func.blocks() {
+                    assert_eq!(
+                        forest.contains(loop_, block),
+                        body[block.index()],
+                        "seed {seed} {loop_} {block}"
+                    );
+                }
+                assert_eq!(forest.blocks(loop_).first(), Some(&header));
+                assert_eq!(forest.blocks(loop_).len(), body.iter().filter(|&&inside| inside).count());
+                if let Some(parent) = forest.parent(loop_) {
+                    assert!(
+                        forest.contains(parent, header) && forest.depth(parent) + 1 == forest.depth(loop_)
+                    );
+                }
+            }
+        }
+        assert!(loops > 500, "{loops}");
     }
 }
