@@ -922,7 +922,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
         }
         let succs = |index: usize, f: &mut dyn FnMut(usize)| self.for_successors(index, f);
         let entry_depth = self.ctx.entry_depth.get(&self.entry).copied().unwrap_or(0);
-        depths.analyze(&self.blocks, entry, entry_depth, &self.stack_ops, &succs);
+        depths.analyze(&self.blocks, entry, entry_depth, &self.stack_ops, succs);
         self.depths = depths;
     }
 

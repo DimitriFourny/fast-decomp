@@ -182,7 +182,7 @@ pub(crate) mod unresolved {
     pub const POINTER: u32 = 2;
 
     pub fn encode(table_like: bool, pointer: bool) -> u32 {
-        u32::from(table_like) * TABLE_LIKE | u32::from(pointer) * POINTER
+        (u32::from(table_like) * TABLE_LIKE) | (u32::from(pointer) * POINTER)
     }
 }
 

@@ -84,7 +84,7 @@ impl Depths {
         entry: Option<usize>,
         entry_depth: i32,
         ops: &[(u32, StackOp)],
-        succs: &dyn Fn(usize, &mut dyn FnMut(usize)),
+        succs: impl Fn(usize, &mut dyn FnMut(usize)),
     ) {
         self.at_end.clear();
         self.at_end.resize(blocks.len(), UNKNOWN);
@@ -147,7 +147,7 @@ mod tests {
             edges.iter().filter(|e| e.0 == b).for_each(|e| f(e.1));
         };
         let mut d = Depths::default();
-        d.analyze(&blocks, Some(0), 0, ops, &succs);
+        d.analyze(&blocks, Some(0), 0, ops, succs);
         (d.at_end.clone(), d.underflow)
     }
 
