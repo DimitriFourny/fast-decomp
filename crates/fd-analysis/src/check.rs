@@ -32,7 +32,7 @@ use crate::stack::{Base, CanarySource, EscapeRule, FrameInfo, SlotKind};
 const STACK_BASE: u64 = 0x7ffd_0000_0008;
 /// The value of a thread-local canary base register.
 const TLS_BASE: u64 = 0x7f3c_0000_0000;
-const WINDOW: u64 = 1 << 20;
+const WINDOW: u64 = 1 << 26;
 
 /// Options of [`FrameChecker::check`].
 #[derive(Clone)]

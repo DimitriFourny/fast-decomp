@@ -48,9 +48,10 @@ impl Val {
     }
 }
 
-/// Offsets beyond this are not frame offsets (they would only come from nonsense arithmetic), and
-/// keeping them small lets every later range computation use plain `i64` arithmetic.
-const MAX_OFFSET: i64 = 1 << 40;
+/// Offsets beyond 16 MB either way are not frame offsets: no frame or incoming argument area is
+/// that large, and such arithmetic is better left `Derived` (an unbounded escape) than taken for a
+/// slot. Small offsets also keep every later range computation in plain `i64` arithmetic.
+const MAX_OFFSET: i64 = 1 << 24;
 
 /// Most aligned bases a function may have; more become `Derived`.
 const MAX_ALIGNED: usize = 8;
