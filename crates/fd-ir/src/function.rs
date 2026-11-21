@@ -704,6 +704,13 @@ impl Function {
 
     // ---- edges ----
 
+    /// Number of edge ids ever allocated (edges of removed terminators included): the size for
+    /// per-edge tables.
+    #[inline]
+    pub fn num_edges(&self) -> usize {
+        self.edges.len()
+    }
+
     #[inline]
     pub fn edge(&self, edge: Edge) -> &EdgeData {
         &self.edges[edge]
