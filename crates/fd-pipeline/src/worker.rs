@@ -433,6 +433,7 @@ impl Worker {
                 unknown_call: Some(fd_x86::call_sets(session.abi())),
                 written: Some(self.written),
                 verify: verify.is_some(),
+                result_demand: Default::default(),
             },
         };
         let abi = session.abi();

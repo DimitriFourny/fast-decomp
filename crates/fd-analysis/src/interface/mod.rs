@@ -273,6 +273,8 @@ pub struct InterfaceContext<'a> {
     /// The registers the function's register-form IR may write ([`written_registers`]); a
     /// register outside it holds its entry value everywhere. `None`: not known.
     pub written: Option<RegSet>,
+    /// What the callers do with the result (a second pass over the program supplies it).
+    pub result_demand: ResultDemand,
     /// Run [`check_summary`] on the function as the summary describes it (after the call
     /// snapshots are narrowed, before the returns are); the result is `Interface::check`.
     pub verify: bool,
@@ -351,6 +353,8 @@ pub struct CallArgs {
     pub results: [Option<RegId>; 2],
     /// Result registers whose value is used other than by being returned unchanged.
     pub semantic: RegSet,
+    /// Those of `semantic` used only as `likely` arguments of other calls.
+    pub likely_use: RegSet,
     /// The call's result flows to this function's own result (`return f(...)`, a tail call).
     pub forwards_result: bool,
 }
@@ -361,6 +365,24 @@ pub struct FuncResult {
     pub shape: ResultShape,
     /// The decision came from the function's own prototype.
     pub from_prototype: bool,
+    /// Return demand changed the decision (`InterfaceContext::result_demand`).
+    pub by_demand: bool,
+}
+
+/// What the callers do with a function's result register (INTERFACE.md, "Return demand"): known
+/// only once every caller has been analysed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ResultDemand {
+    /// Not computed, or some callers are not known (exported, address taken, indirect calls).
+    #[default]
+    Unknown,
+    /// Every caller is known and none uses the result register after the call (passing it on
+    /// unchanged as its own result counts as the use its own callers make).
+    Unused,
+    /// Some caller uses it, as far as `likely` arguments go.
+    Used,
+    /// Some caller uses it in its own computation.
+    UsedProven,
 }
 
 /// Everything the presentation knows about one function. Reused across functions.

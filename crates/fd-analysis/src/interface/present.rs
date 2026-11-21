@@ -8,7 +8,7 @@ use super::format::{printf_args, scanf_args};
 use super::reads::{LIKELY, RESULT, Relevance, SEMANTIC};
 use super::{
     Arg, CallArgs, Callee, CalleeKind, Evidence, FuncResult, Interface, InterfaceContext, InterfaceStats,
-    Loc, Param, ParamShape, Proto, ResultKind, ResultShape, Summary, ValueClass, VarRule,
+    Loc, Param, ParamShape, Proto, ResultDemand, ResultKind, ResultShape, Summary, ValueClass, VarRule,
 };
 use crate::stack::{Area, Base, FrameInfo};
 
@@ -433,6 +433,7 @@ fn call_args(
         evidence,
         results: [None, None],
         semantic: RegSet::EMPTY,
+        likely_use: RegSet::EMPTY,
         forwards_result: false,
     });
     (semantic, likely_slots)
@@ -672,7 +673,7 @@ fn decide_result(
                 shape.reg = Some(reg);
                 shape.evidence = Evidence::Likely;
                 shape.forwarded = exits.forwarded.contains(reg);
-                shape.bits = result_bits(func, cfg, reg, walk);
+                shape.bits = result_bits(func, cfg, ctx, reg, walk);
             }
             None if void(int) && void(vec) => {
                 shape.kind = ResultKind::Void;
@@ -681,7 +682,25 @@ fn decide_result(
             None => {}
         }
     }
-    out.result = FuncResult { shape, from_prototype };
+    let mut by_demand = false;
+    if shape.kind == ResultKind::Value && shape.evidence == Evidence::Likely && !from_prototype {
+        match ctx.result_demand {
+            // Every caller is known and none uses the value: what is left in the register is
+            // not a result anyone reads (a leftover, or another call's unused result).
+            ResultDemand::Unused => {
+                shape = ResultShape { kind: ResultKind::Void, evidence: Evidence::Likely, ..shape };
+                by_demand = true;
+            }
+            // A caller uses the register after the call (not merely passing it on): the compiled
+            // callers expect a value there.
+            ResultDemand::UsedProven => {
+                shape.evidence = Evidence::Proven;
+                by_demand = true;
+            }
+            ResultDemand::Unknown | ResultDemand::Used => {}
+        }
+    }
+    out.result = FuncResult { shape, from_prototype, by_demand };
     let mut regs = RegSet::EMPTY;
     if let (ResultKind::Value, Some(reg)) = (shape.kind, shape.reg) {
         regs.insert(reg);
@@ -692,21 +711,54 @@ fn decide_result(
 /// The width of the value returned in `reg`: the widest of what the exits put there, where a
 /// zero or sign extension (or an insertion into a vector register's low lane) counts with its
 /// source's width and a constant with the bits it needs (at least 32).
-fn result_bits(func: &Function, cfg: &Cfg, reg: RegId, _walk: &mut Walk) -> u16 {
+fn result_bits(func: &Function, cfg: &Cfg, ctx: &InterfaceContext, reg: RegId, walk: &mut Walk) -> u16 {
     let full = func.isa().reg(reg).map_or(64, |d| d.bits);
     let mut bits = 0u16;
+    walk.visited.clear();
+    walk.stack.clear();
     for &block in cfg.rpo() {
         let Some(term) = func.terminator(block) else { continue };
         if func.op(term) != Op::Return {
             continue;
         }
-        let Some(value) = snapshot_value(func, term, reg) else { continue };
-        bits = bits.max(value_bits(func, value, full));
+        if let Some(value) = snapshot_value(func, term, reg) {
+            walk.stack.push(value);
+        }
+    }
+    // Through block parameters (at most 64 values): the widest leaf.
+    while let Some(v) = walk.stack.pop() {
+        if walk.visited.contains(&v) {
+            continue;
+        }
+        if walk.visited.len() >= 64 {
+            return full;
+        }
+        walk.visited.push(v);
+        if func.op(v) == Op::Param {
+            let Some(block) = func.inst_block(v) else { return full };
+            let Some(index) = func.block_params(block).position(|p| p == v) else { return full };
+            for &edge in cfg.pred_edges(block) {
+                match func.edge_args(edge).get(index) {
+                    Some(&arg) => walk.stack.push(arg),
+                    None => return full,
+                }
+            }
+            continue;
+        }
+        bits = bits.max(value_bits(func, ctx, v, full));
+        if bits >= full {
+            return full;
+        }
     }
     if bits == 0 { full } else { bits }
 }
 
-fn value_bits(func: &Function, value: Inst, full: u16) -> u16 {
+/// The width of a value returned in a register of `full` bits: an extension counts with its
+/// source's width, an insertion into a vector register's low lane with the lane's, a constant
+/// that fits 32 bits as 32, a `select` with its wider arm, a call's result with the width the
+/// callee's interface gives (a value it returns of fewer bits is extended by the callee: the ABI
+/// leaves the upper bits undefined, compilers zero or sign them), anything else as `full`.
+fn value_bits(func: &Function, ctx: &InterfaceContext, value: Inst, full: u16) -> u16 {
     let data = func.inst(value);
     let round = |b: u16| match b {
         0..=8 => 8,
@@ -718,10 +770,27 @@ fn value_bits(func: &Function, value: Inst, full: u16) -> u16 {
     match data.op {
         Op::ZExt | Op::SExt => round(func.ty(func.args(value)[0]).bits() as u16),
         Op::Insert if data.aux() == 0 && full > 64 => round(func.ty(func.args(value)[1]).bits() as u16),
+        // A small number fits an `int`; a larger one may be an address (a PIE image is mapped at
+        // small addresses).
         Op::Const => match func.const_u64(value) {
-            Some(c) if c >> 32 == 0 => 32,
+            Some(c) if c < 0x1_0000 || c >= 0xffff_0000 && c >> 32 == 0 => 32,
             _ => full,
         },
+        Op::Select => {
+            let (a, b) = (func.args(value)[1], func.args(value)[2]);
+            value_bits(func, ctx, a, full).max(value_bits(func, ctx, b, full))
+        }
+        Op::CallDef => {
+            let call = func.args(value)[0];
+            let target = func.site(func.inst(call).site()).target;
+            let callee = ctx.callees.map_or(Callee::Unknown, |c| c.callee(func.inst_va(call), target));
+            let bits = match callee {
+                Callee::Summary(s, _) if s.known && s.result.reg == Some(data.reg()) => s.result.bits,
+                Callee::Proto(p, _) => p.result.filter(|r| r.0 == data.reg()).map_or(0, |r| r.1),
+                _ => 0,
+            };
+            if bits == 0 || bits > full { full } else { round(bits) }
+        }
         _ => full,
     }
 }
@@ -764,6 +833,9 @@ fn call_results(
             let used = semantic || marks.marked(inst, RESULT);
             if semantic {
                 call.semantic.insert(reg);
+                if !marks.marked(inst, SEMANTIC) {
+                    call.likely_use.insert(reg);
+                }
             } else if marks.marked(inst, RESULT) {
                 call.forwards_result = true;
             }
