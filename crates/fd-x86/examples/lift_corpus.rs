@@ -2,11 +2,13 @@
 //! throughput.
 //!
 //! ```sh
-//! cargo run --release -p fd-x86 --example lift_corpus -- [--verify] [--repeat N] FILE...
+//! cargo run --release -p fd-x86 --example lift_corpus -- [--verify] [--repeat N] [--resolver] FILE...
 //! cargo run -p fd-x86 --example lift_corpus -- --dump 0x401230 FILE     # the IR of one function
 //! ```
 //!
 //! Functions and their graphs come from `fd_discover::discover` with its default options.
+//! `--resolver` also times lifting with a `CallResolver` that is asked about every call and
+//! keeps the ABI's defaults: the cost of the hook itself.
 
 use std::time::{Duration, Instant};
 
@@ -14,7 +16,16 @@ use fd_core::{FuncGraph, FuncGraphBuilder, Va};
 use fd_discover::Program;
 use fd_image::{Abi, Image};
 use fd_ir::Function;
-use fd_x86::{ISA, LiftOptions, LiftScratch, LiftStats, SYSV, WIN64, lift_with};
+use fd_x86::{CallResolver, CallSpec, ISA, LiftOptions, LiftScratch, LiftStats, SYSV, WIN64, lift_with};
+
+/// Asked about every call, knows nothing.
+struct Defaults;
+
+impl CallResolver for Defaults {
+    fn resolve(&self, _site: Va, _target: Option<Va>, _tail: bool) -> Option<CallSpec<'_>> {
+        None
+    }
+}
 
 struct Totals {
     functions: u64,
@@ -83,6 +94,7 @@ fn dump_function(image: &Image, program: &Program, va: u64, scratch: &mut LiftSc
 
 fn main() {
     let mut verify = false;
+    let mut resolver = false;
     let mut repeat = 1;
     let mut dump = None;
     let mut files = Vec::new();
@@ -90,6 +102,7 @@ fn main() {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--verify" => verify = true,
+            "--resolver" => resolver = true,
             // The machine is shared: the throughput reported is the best of N runs.
             "--repeat" => repeat = args.next().and_then(|n| n.parse().ok()).unwrap_or(1),
             "--dump" => {
@@ -157,6 +170,17 @@ fn main() {
             n / totals.time.as_secs_f64() / 1e6,
             if verify { format!("; verifier violations: {}", totals.violations) } else { String::new() }
         );
+        if resolver {
+            let options = LiftOptions { resolver: Some(&Defaults), ..LiftOptions::default() };
+            let mut time = Duration::MAX;
+            for _ in 0..repeat {
+                time = time.min(run(&image, &program, &options, false, &mut scratch).time);
+            }
+            println!(
+                "  with a resolver asked about every call: {:.2} M instructions/s",
+                n / time.as_secs_f64() / 1e6
+            );
+        }
         let mut unlifted: Vec<_> = scratch.unlifted().to_vec();
         unlifted.sort_by_key(|&(m, count)| (std::cmp::Reverse(count), m as u32));
         let top: Vec<String> =
