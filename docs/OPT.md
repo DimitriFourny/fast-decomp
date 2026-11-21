@@ -75,7 +75,7 @@ Unreachable blocks are removed. The input must be a register-form function the v
 
 ## 2. Simplification (`simplify`)
 
-A worklist over SSA form with exact use counts (`fd_ir::Uses`), plus three phases that need the whole
+A worklist over SSA form with exact use counts (`fd_ir::Uses`), plus four phases that need the whole
 function, repeated until nothing changes:
 
 ```
@@ -83,7 +83,7 @@ round:  seed the worklist
         repeat:  drain the worklist (rules below, dead code)
                  control-flow phase   (when an edge changed or a block emptied)
                  parameter phase      (when an edge argument changed or a parameter lost its last use)
-                 common subexpressions (when anything changed since its last run)
+                 conditions over parameters, common subexpressions (when anything changed since their last run)
         until the worklist is empty and no phase is pending
 until a round changes nothing
 ```
@@ -308,7 +308,7 @@ Tests (`cargo test -p fd-opt`):
 | `tests/rules.rs` | every rule: text before, text expected after, and a case where its side condition fails; each case is also verified, compared on 64 states and checked to be a fixpoint |
 | `tests/ssa.rs` | construction on text cases (entry values, snapshots, projections, merges, loops, an entry with predecessors, an irreducible loop) and 1,500 random programs |
 | `tests/random.rs` | 3,600 random programs through `optimize`: verifier, V3 on 8 to 10 states, idempotence; every rule family must have fired |
-| `tests/random.rs deep_sweep` (`--ignored`, release, `tools/heavy`) | `FD_OPT_SWEEP` programs (default 200,000), 24 states each |
+| `tests/random.rs deep_sweep` (`--ignored`, release, `tools/heavy`) | `FD_OPT_SWEEP` programs (default 200,000), 24 states each. Last run: 200,000 programs, 4,800,000 runs (286,574 cut at the step limit), no violation, no difference, all idempotent; 201 s. `one_seed` with `FD_OPT_SEED` reproduces one program |
 | `tests/corpus.rs` (`FD_CORPUS`) | every function range of six corpus binaries lifted with `fd-x86`: verifier, V3, idempotence |
 
 Six deliberate mutations of the rules (a slice through shifted-in bits, a wrong predicate table, signed
@@ -326,9 +326,23 @@ figures moved by up to 30 % between runs).
 every function range (image hints, linear sweep) with `fd-x86`, optimizes, verifies, and compares with
 the lifted function on 8 states (2 for godot).
 
-CORPUS_TABLE
+| Binary | Functions | Machine instructions | IR per machine instruction: lifted / SSA / simplified | Construction, M machine instructions/s (M IR/s) | `optimize`, M machine instructions/s (M IR/s) | Verifier violations | V3 differences |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `sqlite-gcc-O2` | 1,633 | 220,945 | 3.43 / 3.11 / 2.40 | 4.29 (14.7) | 1.07 (3.6) | 0 | 0 in 13,064 runs |
+| `sqlite-clang-O2` | 1,595 | 256,385 | 3.53 / 3.08 / 2.36 | 3.77 (13.3) | 1.04 (3.7) | 0 | 0 in 12,760 runs |
+| `sqlite-pe-O2.exe` | 2,087 | 294,894 | 3.51 / 2.83 / 2.11 | 4.91 (17.2) | 1.10 (3.9) | 0 | 0 in 16,696 runs |
+| `lua-gcc-O2` | 699 | 47,038 | 3.20 / 2.90 / 2.40 | 3.92 (12.5) | 1.18 (3.8) | 0 | 0 in 5,592 runs |
+| `big/godot-win64.exe` (`tools/heavy`) | 140,998 | 19,788,553 | 3.18 / 3.03 / 2.27 | 5.11 (16.2) | 1.13 (3.6) | 0 | 0 in 281,996 runs |
 
-What the optimized IR consists of (sqlite-gcc-O2, 531,376 instructions): `calldef` 19 %, `param` 19 %,
+About one run in eight stops at the step limit (4,000 instructions) and is compared up to there. A
+function is simplified in 1.9 to 2.0 rounds on average. The slowest functions of godot: 49,974 machine
+instructions in 102 ms, 87,567 in 100 ms, 49,097 in 91 ms, 57,429 in 73 ms, 41,433 in 63 ms; that is 1.1
+to 2.0 µs per machine instruction against 0.9 on average, so large functions stay near-linear. (Before
+`Simplifier::lost_use` got its present form the 87,567-instruction function took 497 ms: a
+shared constant's ever-growing user list was walked each time it was down to one use.) The whole of
+godot is 17.5 s of `optimize` on one core.
+
+What the optimized IR consists of (sqlite-gcc-O2, 531,329 instructions): `calldef` 19 %, `param` 19 %,
 `const` 13 %, `add` 9 %, `load` 9 %, `entryreg` 6 %, `store` 4 %, `icmp` 4 %, `branch` 4 %, `zext` 3 %,
 `jump` 3 %, `trunc` 2 %, `call` 2 %, everything else 3 %. Call plumbing (`calldef`, `param`, `entryreg`)
 is 44 % of the result: each call's snapshot reads fourteen candidate argument registers, which the
@@ -344,7 +358,22 @@ half is a real value).
 `cargo run --release -p fd-opt --example opt_bench`: functions from `Generator` in `Shape::Lifted` over
 an x86-64-like register table (59 registers, System V-like ABI).
 
-BENCH_TABLE
+| Size (IR instructions) | Blocks | Construction, M input instructions/s | `optimize`, M input instructions/s | SSA / input | Output / input | Rounds | Visits per SSA instruction | Runs: control flow / parameters / CSE | Allocations |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 20 | 1 | 33.4 | 5.6 | 1.17 | 0.90 | 1.8 | 1.2 | 1.0 / 1.0 / 1.0 | 0 |
+| 100 | 3 | 20.8 | 4.9 | 0.84 | 0.51 | 2.0 | 1.4 | 1.2 / 1.2 / 1.5 | 0 |
+| 500 | 16 | 18.5 | 4.4 | 0.77 | 0.38 | 2.1 | 1.6 | 2.0 / 2.0 / 2.5 | 0 |
+| 2,000 | 66 | 20.0 | 4.2 | 0.76 | 0.33 | 2.3 | 1.6 | 2.6 / 2.6 / 3.2 | 0 |
+| 10,000 | 329 | 15.2 | 3.6 | 0.77 | 0.27 | 3.0 | 1.6 | 3.1 / 3.5 / 4.6 | 0 |
+| 50,000 | 1,646 | 27.7 | 3.4 | 0.77 | 0.19 | 3.4 | 1.6 | 3.7 / 4.5 / 5.6 | 0 |
+| 550,000 in 12,611 blocks | 12,611 | 13.2 | 2.3 | 0.77 | 0.20 | 4.0 | 1.6 | 5.0 / 7.0 / 7.5 | 0 |
+| 42,000 in one block | 1 | 27.0 | 4.9 | 0.67 | 0.23 | 3.7 | 2.1 | 1.1 / 1.0 / 3.8 | 0 |
+
+(One run; the construction column in particular moved between 13 and 50 M/s from run to run for the
+multi-block sizes, and reached 138 M/s for the single block on a quiet machine.) The generated code is
+deader than lifted code (a random register write is often overwritten unread), which is why the output
+is a fifth to a half of the input here and 70 % on real functions. The number of phase runs grows with
+the size of the function: each run is a wave of rewrites that enabled further ones.
 
 The second pass over the same functions with the same `OptScratch` performs no allocation (counted with
 a wrapping global allocator; column `allocs`). Memory: the function itself (IR.md, 36 bytes per
@@ -354,8 +383,9 @@ instruction plus pools) and for construction `4 × blocks × registers` bytes of
 ### Against the targets
 
 The targets were 20 M instructions/s for construction and 5 M input instructions/s for `optimize`.
-Construction reaches them only on straight-line code; on lifted functions it runs at 10 to 19 M IR
-instructions/s and `optimize` at 3 to 4 M. Per-block and per-call work dominates real code (14 IR
+Construction reaches them only on straight-line code and small functions; on lifted functions it runs
+at 12 to 17 M IR instructions/s and `optimize` at 3.6 to 3.9 M (1.0 to 1.2 M machine instructions/s; the
+lifter itself does about 6 M machine instructions/s). Per-block and per-call work dominates real code (14 IR
 instructions per block; a parameter or projection for every fourth instruction of the result). Levers not
 used yet, with what profiling suggests they are worth: common subexpressions restricted to what changed
 (the full pass runs about twice per function, 8 % of the time); the final compaction (7 %); `Uses::compute`
@@ -372,6 +402,8 @@ narrowing before simplification).
   branch exists twice.
 - A flag formula stays when its flags are parameters with another use (two different conditions tested
   after a merge), when it reaches the test through a self-loop, or when it mixes two compares.
+- `x != y` next to `x == y` is kept as a second comparison (seen after `cmpxchg`), and `ne`/`eq` pairs are
+  not merged into one value and its complement.
 - Dead cycles through block parameters (a loop counter nothing reads) are not removed: dead code
   elimination is by use count. Construction does not create them; a later pass that drops readers can.
 - Division by a constant is recognised in the forms listed; the overflow check of a signed wide division

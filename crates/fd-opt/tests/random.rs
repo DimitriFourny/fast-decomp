@@ -139,6 +139,9 @@ fn sweep_config(seed: u64) -> GenConfig {
 #[test]
 #[ignore = "reproduces a seed of the deep sweep"]
 fn one_seed() {
-    let seed: u64 = std::env::var("FD_OPT_SEED").ok().and_then(|n| n.parse().ok()).expect("FD_OPT_SEED");
+    let Some(seed) = std::env::var("FD_OPT_SEED").ok().and_then(|n| n.parse::<u64>().ok()) else {
+        println!("FD_OPT_SEED is not set: nothing to reproduce");
+        return;
+    };
     Harness::new().check(seed, &sweep_config(seed), 24);
 }
