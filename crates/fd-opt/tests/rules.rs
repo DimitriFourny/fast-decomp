@@ -747,6 +747,11 @@ fn arithmetic_narrows_under_a_truncation() {
         "v0:64 = entryreg r0; v1:8 = trunc v0; v2:32 = sext v1; v3:32 = const 0x10f; v4:32 = xor v2, v3; v5:8 = trunc v4; store v0, v5; return []",
         "v0:64 = entryreg r0; v1:8 = trunc v0; v2:8 = const 0x0f; v3:8 = xor v1, v2; store v0, v3; return []",
     );
+    // lea edx, [rax*8] on a 32-bit value: the shift is done at 32 bits.
+    rule(
+        "v0:64 = entryreg r0; v1:32 = trunc v0; v2:64 = zext v1; v3:8 = const 3; v4:64 = shl v2, v3; v5:32 = trunc v4; store v0, v5; return []",
+        "v0:64 = entryreg r0; v1:32 = trunc v0; v2:8 = const 3; v3:32 = shl v1, v2; store v0, v3; return []",
+    );
     // The wide sum has another use: narrowing would add an instruction.
     kept(
         "v0:64 = entryreg r0; v1:64 = entryreg r1; v2:8 = trunc v0; v3:8 = trunc v1; v4:32 = zext v2; v5:32 = zext v3; v6:32 = add v4, v5; v7:8 = trunc v6; store v0, v7; store v1, v6; return []",

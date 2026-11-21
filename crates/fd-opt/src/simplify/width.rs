@@ -215,11 +215,12 @@ impl Simplifier<'_> {
 
     /// `trunc(a op b)` computed at the narrow width when both operands are available there
     /// without new instructions (an extension from exactly that width, or a constant) and the
-    /// wide operation has no other use. The low bits of `add sub mul and or xor` depend only on
-    /// the low bits of the operands.
+    /// wide operation has no other use. The low bits of `add sub mul and or xor` (and of `shl` by a
+    /// constant) depend only on the low bits of the operands.
     fn narrow_arithmetic(&mut self, inst: Inst, a: Inst, ty: Ty) -> Rewrite {
         let inner = *self.func.inst(a);
-        let low_bits_only = matches!(inner.op, Op::Add | Op::Sub | Op::Mul | Op::And | Op::Or | Op::Xor);
+        let low_bits_only =
+            matches!(inner.op, Op::Add | Op::Sub | Op::Mul | Op::And | Op::Or | Op::Xor | Op::Shl);
         if !low_bits_only || !inner.lane().is_scalar() || !self.single_use(a) || ty.bits() > 64 {
             return Keep;
         }
@@ -235,6 +236,15 @@ impl Simplifier<'_> {
             let source = this.func.args(value).first().copied()?;
             (extension && this.func.ty(source) == ty).then_some(Some(source))
         };
+        if inner.op == Op::Shl {
+            // A left shift by a constant moves low bits up only.
+            return match (narrow(self, x), self.konst(y)) {
+                (Some(Some(nx)), Some(count)) if count < u64::from(ty.bits()) => {
+                    Self::bin(Op::Shl, ty, nx, y)
+                }
+                _ => Keep,
+            };
+        }
         let (Some(nx), Some(ny)) = (narrow(self, x), narrow(self, y)) else { return Keep };
         if nx.is_none() && ny.is_none() {
             return Keep;
