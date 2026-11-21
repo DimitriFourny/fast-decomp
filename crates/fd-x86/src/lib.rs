@@ -16,6 +16,7 @@ pub use abi::{SYSV, WIN64, call_sets};
 /// The mnemonics [`LiftScratch::unlifted`] counts by.
 pub use iced_x86::Mnemonic;
 pub use lift::{
-    CallResolver, CallSpec, CodeSlice, CodeSource, LiftOptions, LiftScratch, LiftStats, lift, lift_with,
+    CallResolver, CallSpec, CodeSlice, CodeSource, LiftOptions, LiftScratch, LiftStats,
+    interface_return_reads, lift, lift_with,
 };
 pub use regs::ISA;

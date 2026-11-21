@@ -11,7 +11,7 @@ use iced_x86::{
 
 use crate::cx::{Bail, FlagSrc, Lifter};
 use crate::flags::{self, BlockFlags};
-use crate::regs::{self, ALL_GPRS, ISA, RSP, STATUS_FLAG_SET};
+use crate::regs::{self, ALL_GPRS, ISA, RSP, STATUS_FLAG_SET, XMM_ALL};
 
 /// Where the lifter reads code bytes from.
 pub trait CodeSource<'c> {
@@ -76,6 +76,10 @@ pub struct LiftOptions<'r> {
     pub all_flags: bool,
     /// Facts about call sites; without one, every call gets the ABI's defaults.
     pub resolver: Option<&'r dyn CallResolver>,
+    /// The read list of every `Return` instead of `abi.return_reads`: the interface analysis
+    /// passes [`interface_return_reads`] so that it can see which volatile registers a function
+    /// preserves (DESIGN.md lesson 5). The stack pointer must be in it.
+    pub return_reads: Option<&'r [RegId]>,
 }
 
 impl fmt::Debug for LiftOptions<'_> {
@@ -83,6 +87,7 @@ impl fmt::Debug for LiftOptions<'_> {
         f.debug_struct("LiftOptions")
             .field("all_flags", &self.all_flags)
             .field("resolver", &self.resolver.is_some())
+            .field("return_reads", &self.return_reads)
             .finish()
     }
 }
@@ -201,6 +206,24 @@ const INDIRECT_JUMP_READS: [RegId; 16] = {
     regs
 };
 
+/// A `Return` read list that shows every register a caller could keep a value in across a call:
+/// `abi.return_reads` (results, callee-saved registers) followed by the other volatile general
+/// and vector registers by increasing id, then the stack pointer. The status flags are not in it
+/// (flag liveness treats an exit as reading none, so their register values there are stale), nor
+/// the x87, upper-YMM and AVX-512 state (a caller sees the ABI's default for those).
+pub fn interface_return_reads(abi: &AbiDesc, out: &mut Vec<RegId>) {
+    abi.return_reads(out);
+    out.pop();
+    let mut listed = RegSet::from_regs(out);
+    let candidates = RegSet::from_regs(&ALL_GPRS).union(XMM_ALL).intersection(abi.call_clobbers);
+    for reg in candidates.iter() {
+        if listed.insert(reg) {
+            out.push(reg);
+        }
+    }
+    out.push(abi.sp);
+}
+
 /// Lifts `graph` to register-form IR in `out` (which is reset first).
 ///
 /// `code` supplies the bytes of the graph's blocks; `abi` gives the snapshot lists and clobbers of
@@ -237,7 +260,13 @@ pub fn lift_with<'c>(
         flags::liveness(graph, &scratch.infos, &mut scratch.blocks, &mut scratch.live);
     }
     abi.call_reads(&mut scratch.call_reads);
-    abi.return_reads(&mut scratch.return_reads);
+    match options.return_reads {
+        Some(reads) => {
+            scratch.return_reads.clear();
+            scratch.return_reads.extend_from_slice(reads);
+        }
+        None => abi.return_reads(&mut scratch.return_reads),
+    }
     abi.tail_call_reads(&mut scratch.tail_reads);
     (scratch.call_writes, scratch.call_clobbers) = crate::abi::call_sets(abi);
 
