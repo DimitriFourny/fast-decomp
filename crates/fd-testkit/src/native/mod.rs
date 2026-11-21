@@ -4,8 +4,9 @@
 //! caller-supplied [`CpuState`] and [`Memory`], and reports the state and memory afterwards. It is
 //! the ground truth of validity check V1 (lifter + IR interpreter versus the CPU).
 //!
-//! Supported on x86-64 Linux. Elsewhere [`NativeRunner::new`] returns [`Error::Unsupported`], so
-//! tests skip (see [`skip_without_native!`](crate::skip_without_native)).
+//! Supported on x86-64 Linux. Elsewhere (or with the crate feature `no-native`, which exists to
+//! test exactly that) [`NativeRunner::new`] returns [`Error::Unsupported`], so tests skip: see
+//! [`skip_without_native!`](crate::skip_without_native).
 
 use std::fmt;
 
@@ -13,16 +14,14 @@ use crate::mem::{MapError, MemChange, Memory};
 use crate::state::CpuState;
 
 // The one place in the crate that needs `unsafe`: ptrace, fork and raw memory mappings.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(target_os = "linux", target_arch = "x86_64", not(feature = "no-native")))]
 #[allow(unsafe_code)]
-mod linux;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-use linux as imp;
+#[path = "linux.rs"]
+mod imp;
 
-#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-mod unsupported;
-#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-use unsupported as imp;
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64", not(feature = "no-native"))))]
+#[path = "unsupported.rs"]
+mod imp;
 
 /// The signal a faulting instruction raised.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -76,6 +75,17 @@ impl Outcome {
         }
     }
 
+    /// Mutable access to the end state, for normalising what a comparison should not see (for
+    /// example `state_mut().mxcsr &= !0x3F` on both sides when a model does not track MXCSR's
+    /// sticky exception flags).
+    pub fn state_mut(&mut self) -> &mut CpuState {
+        match self {
+            Outcome::Stepped { state, .. }
+            | Outcome::Fault { state, .. }
+            | Outcome::StepLimit { state, .. } => state,
+        }
+    }
+
     /// The changed bytes, whatever the outcome.
     pub fn mem(&self) -> &[MemChange] {
         match self {
@@ -92,6 +102,53 @@ impl Outcome {
 
     pub fn is_stepped(&self) -> bool {
         matches!(self, Outcome::Stepped { .. })
+    }
+
+    fn kind(&self) -> String {
+        match self {
+            Outcome::Stepped { .. } => "completed".into(),
+            Outcome::StepLimit { .. } => "step limit".into(),
+            Outcome::Fault { fault, .. } => match fault.addr {
+                Some(addr) => format!("fault {:?} at {addr:#x}", fault.signal),
+                None => format!("fault {:?}", fault.signal),
+            },
+        }
+    }
+
+    /// Describes every difference between two outcomes of the same run, `self` being the left
+    /// side (say, the CPU) and `other` the right side (say, a model): the kind of outcome, a
+    /// fault's signal and address (not its `code`), each register and flag, each changed byte.
+    /// Flags in `ignore_flags` (RFLAGS bits, e.g. [`flags::undefined_after`]) are not compared.
+    /// `None` means the outcomes agree.
+    ///
+    /// [`flags::undefined_after`]: crate::flags::undefined_after
+    pub fn mismatch(&self, other: &Outcome, ignore_flags: u64) -> Option<String> {
+        let mut lines = Vec::new();
+        let (left, right) = (self.kind(), other.kind());
+        if left != right {
+            lines.push(format!("outcome: {left} != {right}"));
+        }
+        let diff = self.state().diff(other.state()).ignoring_flags(ignore_flags);
+        if !diff.is_empty() {
+            lines.push(diff.to_string());
+        }
+        // Both lists are sorted by address: merge them.
+        let (mut a, mut b) = (self.mem().iter().peekable(), other.mem().iter().peekable());
+        loop {
+            let (x, y) = (a.peek().copied(), b.peek().copied());
+            let addr = match (x, y) {
+                (None, None) => break,
+                (Some(x), Some(y)) => x.addr.min(y.addr),
+                (Some(c), None) | (None, Some(c)) => c.addr,
+            };
+            let x = a.next_if(|c| c.addr == addr).map(|c| c.new);
+            let y = b.next_if(|c| c.addr == addr).map(|c| c.new);
+            if x != y {
+                let show = |v: Option<u8>| v.map_or("unchanged".to_string(), |v| format!("{v:#04x}"));
+                lines.push(format!("mem[{addr:#x}]: {} != {}", show(x), show(y)));
+            }
+        }
+        (!lines.is_empty()).then(|| lines.join("\n"))
     }
 }
 
@@ -172,7 +229,7 @@ impl NativeRunner {
 
     /// Whether this host can execute natively at all.
     pub fn supported() -> bool {
-        cfg!(all(target_os = "linux", target_arch = "x86_64"))
+        imp::SUPPORTED
     }
 
     /// Installs `state` and `mem` and executes exactly one single-step at `state.rip`: one
@@ -229,4 +286,62 @@ macro_rules! skip_without_native {
             Err(e) => panic!("native runner: {e}"),
         }
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::flag;
+
+    fn stepped(rax: u64, rflags: u64, mem: &[(u64, u8)]) -> Outcome {
+        let mut state = CpuState { rflags, ..CpuState::default() };
+        state.gpr[0] = rax;
+        let mem = mem.iter().map(|&(addr, new)| MemChange { addr, old: 0, new }).collect();
+        Outcome::Stepped { state, mem }
+    }
+
+    #[test]
+    fn equal_outcomes_have_no_mismatch() {
+        let a = stepped(1, flag::CF, &[(0x1000, 7)]);
+        assert_eq!(a.mismatch(&a.clone(), 0), None);
+        // An undefined flag may differ.
+        let b = stepped(1, flag::CF | flag::AF, &[(0x1000, 7)]);
+        assert_eq!(a.mismatch(&b, flag::AF), None);
+        assert_eq!(a.mismatch(&b, 0).as_deref(), Some("AF: 0 != 1"));
+    }
+
+    #[test]
+    fn mismatch_lists_state_memory_and_kind() {
+        let a = stepped(1, 0, &[(0x1000, 7), (0x1002, 9)]);
+        let b = stepped(2, 0, &[(0x1001, 5), (0x1002, 8)]);
+        assert_eq!(
+            a.mismatch(&b, 0).unwrap(),
+            "rax: 0x0000000000000001 != 0x0000000000000002\n\
+             mem[0x1000]: 0x07 != unchanged\n\
+             mem[0x1001]: unchanged != 0x05\n\
+             mem[0x1002]: 0x09 != 0x08"
+        );
+        let fault = Fault { signal: Signal::Segv, code: 1, addr: Some(0x4000) };
+        let c = Outcome::Fault { fault, state: a.state().clone(), mem: a.mem().to_vec() };
+        assert_eq!(a.mismatch(&c, 0).unwrap(), "outcome: completed != fault Segv at 0x4000");
+        // The kernel's si_code is not part of the comparison.
+        let d = Outcome::Fault {
+            fault: Fault { code: 2, ..fault },
+            state: a.state().clone(),
+            mem: a.mem().to_vec(),
+        };
+        assert_eq!(c.mismatch(&d, 0), None);
+        let e = Outcome::Fault {
+            fault: Fault { addr: None, ..fault },
+            state: a.state().clone(),
+            mem: a.mem().to_vec(),
+        };
+        assert_eq!(c.mismatch(&e, 0).unwrap(), "outcome: fault Segv at 0x4000 != fault Segv");
+        // Bits a model does not track are normalised away on both sides.
+        let mut f = a.clone();
+        f.state_mut().mxcsr |= 0x20;
+        assert_eq!(a.mismatch(&f, 0).as_deref(), Some("mxcsr: 0x1f80 != 0x1fa0"));
+        f.state_mut().mxcsr &= !0x3F;
+        assert_eq!(a.mismatch(&f, 0), None);
+    }
 }

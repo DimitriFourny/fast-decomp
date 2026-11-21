@@ -286,6 +286,15 @@ pub fn host_codes_by_mnemonic() -> &'static [(Mnemonic, Vec<Code>)] {
     &host_table().by_mnemonic
 }
 
+/// The [`host_codes`] of one mnemonic (empty if it has none).
+pub fn codes_of(mnemonic: Mnemonic) -> &'static [Code] {
+    let table = host_codes_by_mnemonic();
+    match table.binary_search_by_key(&(mnemonic as u32), |(m, _)| *m as u32) {
+        Ok(i) => &table[i].1,
+        Err(_) => &[],
+    }
+}
+
 /// The codes left out of [`host_codes`], each with the reason.
 pub fn excluded_codes() -> &'static [(Code, Exclusion)] {
     &host_table().excluded

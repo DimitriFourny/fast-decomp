@@ -850,9 +850,16 @@ fn pushfq_and_popfq() {
     assert_eq!(end.gpr[gpr::RSP], rsp - 8);
     let pushed = after.read_u64(rsp - 8).unwrap();
     assert_eq!(pushed & flag::ALL, CF | ZF | DF);
-    // Outside the modelled flags the image holds bit 1 (always set), IF, and TF: the image is
-    // taken while the harness single-steps. See docs/TESTKIT.md.
-    assert_eq!(pushed & !flag::ALL, 0x302);
+    // Outside the modelled flags the image holds bit 1 (always set) and IF, as in normal
+    // execution: the harness hides the TF it sets for the single step.
+    assert_eq!(pushed & !flag::ALL, 0x202);
+
+    // The 16-bit form stores the low word only.
+    let (mut s, mem) = case(&[0x66, 0x9C], "pushf");
+    s.rflags = OF | SF;
+    let (end, after) = step(&mut runner, &s, &mem);
+    assert_eq!(end.gpr[gpr::RSP], rsp - 2);
+    assert_eq!(after.read(rsp - 2, 2), Some(&[0x82, 0x0A][..]));
 
     let (s, mut mem) = case(&[0x9D], "popfq");
     assert!(mem.write(rsp, &(SF | OF | PF | AF).to_le_bytes()));
@@ -863,7 +870,7 @@ fn pushfq_and_popfq() {
     assert_eq!(step(&mut runner, &s, &mem).0.rflags, 0);
     let (s, mem) = case(&[0x9C], "pushfq");
     let (_, after) = step(&mut runner, &s, &mem);
-    assert_eq!(after.read_u64(rsp - 8), Some(0x302));
+    assert_eq!(after.read_u64(rsp - 8), Some(0x202));
 }
 
 #[test]

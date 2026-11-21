@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use fd_testkit::flags::{effects, undefined_after};
 use fd_testkit::generate::{Exclusion, GenError, Generator, Instance, classify, excluded_codes, host_codes};
-use fd_testkit::generate::{host_codes_by_mnemonic, refusal};
+use fd_testkit::generate::{codes_of, host_codes_by_mnemonic, refusal};
 use fd_testkit::iced_x86::{Code, CpuidFeature, Instruction, Mnemonic, OpKind, Register};
 use fd_testkit::state::{flag, gpr};
 use fd_testkit::{CpuState, Layout, NativeRunner, Outcome, Signal, skip_without_native, x86};
@@ -33,6 +33,9 @@ struct Stats {
     /// For multi-bit rotates and shifts (OF undefined): how often OF equals the one-bit formula
     /// applied to the result, per mnemonic: (matches, total).
     of_formula: BTreeMap<String, (u64, u64)>,
+    /// `rcl` / `rcr` on 8- and 16-bit operands whose masked count is a non-zero multiple of 9 or
+    /// 17 (a full cycle: nothing rotates): (runs in which a flag changed, runs).
+    full_cycle_rotates: (u64, u64),
     /// A hash of every outcome, to compare whole sweeps.
     digest: u64,
 }
@@ -176,6 +179,15 @@ fn sweep(
                 let undefined = undefined_after(ins, &scenario.state);
                 if is_shift_family(ins.mnemonic()) {
                     let count = masked_count(ins, &scenario.state);
+                    let bits = match ins.op0_kind() {
+                        OpKind::Register => ins.op0_register().size() as u64 * 8,
+                        _ => ins.memory_size().size() as u64 * 8,
+                    };
+                    let through_carry = matches!(ins.mnemonic(), Mnemonic::Rcl | Mnemonic::Rcr);
+                    if through_carry && bits <= 16 && count != 0 && count.is_multiple_of(bits + 1) {
+                        stats.full_cycle_rotates.0 += u64::from(before != after);
+                        stats.full_cycle_rotates.1 += 1;
+                    }
                     if count == 0 {
                         assert_eq!(before, after, "a zero count must leave the flags alone: {}", what());
                         assert_eq!(undefined, 0);
@@ -241,6 +253,9 @@ fn host_code_tables_are_consistent() {
         assert_eq!(classify(code), Ok(()), "{code:?}");
     }
     assert_eq!(codes.len() + excluded_codes().len(), Code::values().len());
+    let adds = codes_of(Mnemonic::Add);
+    assert!(adds.contains(&Code::Add_rm8_r8) && adds.contains(&Code::Add_RAX_imm32), "{adds:?}");
+    assert!(codes_of(Mnemonic::Syscall).is_empty());
     // Every static exclusion is confirmed by the generator, and nothing is excluded merely
     // because no draw happened to encode.
     let generator = Generator::new(Layout::default(), 1);
@@ -415,6 +430,10 @@ fn undefined_flag_report() {
     for (mnemonic, flags) in by_mnemonic {
         println!("{mnemonic:8} {}", flags.join(", "));
     }
+    let (changed, total) = stats.full_cycle_rotates;
+    println!(
+        "rcl / rcr by a non-zero multiple of 9 (8-bit) or 17 (16-bit): flags changed in {changed} of {total} runs"
+    );
     println!("OF equal to the one-bit formula when architecturally undefined (register destinations):");
     for (mnemonic, (matches, total)) in &stats.of_formula {
         println!("{mnemonic:8} {matches} of {total}");

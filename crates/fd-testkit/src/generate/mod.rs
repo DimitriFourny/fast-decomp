@@ -30,7 +30,9 @@ mod codes;
 mod solve;
 pub mod values;
 
-pub use codes::{Exclusion, Refusal, classify, excluded_codes, host_codes, host_codes_by_mnemonic, refusal};
+pub use codes::{
+    Exclusion, Refusal, classify, codes_of, excluded_codes, host_codes, host_codes_by_mnemonic, refusal,
+};
 pub use solve::Constraint;
 
 /// How many random instructions are drawn before a code is declared ungeneratable. Draws fail

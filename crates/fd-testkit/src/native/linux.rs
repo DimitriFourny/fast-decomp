@@ -6,14 +6,19 @@
 //! a memfd, so memory is exchanged without system calls) and, per run, installs the registers,
 //! single-steps and reads the registers back.
 
+use std::cell::Cell;
 use std::marker::PhantomData;
 use std::time::{Duration, Instant};
 
+use iced_x86::Mnemonic;
 use libc::{c_int, c_long, c_void, pid_t};
 
 use super::{Error, Fault, Outcome, Signal};
 use crate::mem::{HARNESS_PAGE, MemChange, Memory, PAGE_SIZE, Perm, USER_MAX, diff_bytes};
 use crate::state::{CpuState, flag};
+use crate::x86;
+
+pub const SUPPORTED: bool = true;
 
 /// Size of the memfd backing all regions of one runner (address space only; pages are allocated
 /// when touched).
@@ -165,6 +170,17 @@ struct Child {
     /// The child's registers at its initial stop: the source of the segment selectors.
     template: libc::user_regs_struct,
     mapped: Vec<Mapping>,
+    /// Set once the child has been waited for after its death: its pid may belong to another
+    /// process from then on and must not be signalled.
+    reaped: Cell<bool>,
+}
+
+impl Drop for Child {
+    fn drop(&mut self) {
+        if !self.reaped.get() {
+            kill_and_reap(self.pid);
+        }
+    }
 }
 
 pub struct Runner {
@@ -256,9 +272,10 @@ fn kill_and_reap(pid: pid_t) {
     }
 }
 
-/// Waits for the child's next stop and returns the stop signal. Kills the child on a hang or on
-/// anything that is not a stop.
-fn wait_stop(pid: pid_t) -> Result<c_int, Error> {
+/// Waits for the child's next stop and returns the stop signal. A child that does not stop
+/// within `timeout` is killed. A child that exited or was killed is reported as lost. Whenever
+/// this returns an error the child is gone and reaped: its pid must not be used again.
+fn wait_stop(pid: pid_t, timeout: Duration) -> Result<c_int, Error> {
     let mut status: c_int = 0;
     let mut polls = 0u32;
     let mut deadline: Option<Instant> = None;
@@ -269,9 +286,8 @@ fn wait_stop(pid: pid_t) -> Result<c_int, Error> {
             break;
         }
         if r < 0 {
-            let e = os_error("waitpid");
-            kill_and_reap(pid);
-            return Err(e);
+            // The child is not ours to wait for any more: its pid must not be signalled.
+            return Err(Error::ChildLost(format!("waitpid failed (errno {})", errno())));
         }
         // The child normally stops within about ten microseconds, which is less than a sleep
         // and wake-up would cost: poll first, then back off to short sleeps until the deadline.
@@ -281,7 +297,7 @@ fn wait_stop(pid: pid_t) -> Result<c_int, Error> {
             continue;
         }
         let now = Instant::now();
-        if now >= *deadline.get_or_insert(now + STEP_TIMEOUT) {
+        if now >= *deadline.get_or_insert(now + timeout) {
             kill_and_reap(pid);
             return Err(Error::Timeout);
         }
@@ -299,8 +315,7 @@ fn wait_stop(pid: pid_t) -> Result<c_int, Error> {
     Err(Error::ChildLost(why))
 }
 
-fn spawn(arena_fd: c_int) -> Result<Child, Error> {
-    let _ = arena_fd; // inherited by the fork under the same number
+fn spawn() -> Result<Child, Error> {
     let filter = seccomp_filter();
     let prog = libc::sock_fprog { len: filter.len() as u16, filter: filter.as_ptr().cast_mut() };
     // SAFETY: the child only runs `child_main`, which is async-signal-safe and never returns.
@@ -320,35 +335,35 @@ fn spawn(arena_fd: c_int) -> Result<Child, Error> {
         kill_and_reap(pid);
         return Err(Error::Spawn(format!("waitpid failed (errno {e})")));
     }
-    if libc::WIFEXITED(status) {
-        return Err(Error::Spawn(spawn_failure(libc::WEXITSTATUS(status)).to_string()));
+    if libc::WIFEXITED(status) || libc::WIFSIGNALED(status) {
+        // Already reaped by the wait.
+        let code = if libc::WIFEXITED(status) { libc::WEXITSTATUS(status) } else { -1 };
+        return Err(Error::Spawn(spawn_failure(code).to_string()));
     }
+    // From here on dropping `child` kills it.
+    // SAFETY: an all-zero `user_regs_struct` is a valid value (plain integers).
+    let template: libc::user_regs_struct = unsafe { std::mem::zeroed() };
+    let mut child = Child { pid, template, mapped: Vec::new(), reaped: Cell::new(false) };
     if !(libc::WIFSTOPPED(status) && libc::WSTOPSIG(status) == libc::SIGTRAP) {
-        if libc::WIFSTOPPED(status) {
-            kill_and_reap(pid);
-        }
         return Err(Error::Spawn(format!("unexpected wait status {status:#x}")));
     }
-    let prepared = (|| {
-        // If this thread dies, the kernel kills the child.
-        ptrace(libc::PTRACE_SETOPTIONS, pid, 0, libc::PTRACE_O_EXITKILL as usize, "PTRACE_SETOPTIONS")?;
-        // SAFETY: an all-zero `user_regs_struct` is a valid value (plain integers).
-        let mut template: libc::user_regs_struct = unsafe { std::mem::zeroed() };
-        // `data` points to a `user_regs_struct`, which PTRACE_GETREGS fills.
-        ptrace(libc::PTRACE_GETREGS, pid, 0, (&raw mut template) as usize, "PTRACE_GETREGS")?;
-        let mut child = Child { pid, template, mapped: Vec::new() };
-        child.unregister_rseq()?;
-        // Remove everything the fork inherited: afterwards the child's address space holds the
-        // harness page and nothing else, so an access outside the test's regions always faults.
-        child.remote_syscall(libc::SYS_munmap, [0, HARNESS_PAGE, 0, 0, 0, 0])?;
-        let above = HARNESS_PAGE + PAGE_SIZE;
-        child.remote_syscall(libc::SYS_munmap, [above, USER_MAX - above, 0, 0, 0, 0])?;
-        Ok(child)
-    })();
-    if prepared.is_err() {
-        kill_and_reap(pid);
+    // If this thread dies, the kernel kills the child.
+    ptrace(libc::PTRACE_SETOPTIONS, pid, 0, libc::PTRACE_O_EXITKILL as usize, "PTRACE_SETOPTIONS")?;
+    child.template = child.get_regs()?;
+    child.unregister_rseq()?;
+    // Remove everything the fork inherited: afterwards the child's address space holds the
+    // harness page and nothing else, so an access outside the test's regions always faults.
+    let above = HARNESS_PAGE + PAGE_SIZE;
+    for (addr, len) in [(0, HARNESS_PAGE), (above, USER_MAX - above)] {
+        let r = child.remote_syscall(libc::SYS_munmap, [addr, len, 0, 0, 0, 0])?;
+        if r != 0 {
+            return Err(Error::Spawn(format!(
+                "cannot unmap the child's memory (errno {})",
+                (r as i64).wrapping_neg()
+            )));
+        }
     }
-    prepared
+    Ok(child)
 }
 
 impl Child {
@@ -398,7 +413,7 @@ impl Child {
     fn step(&self) -> Result<c_int, Error> {
         // `data` = 0: no signal is delivered, so a fault of the previous run is discarded.
         ptrace(libc::PTRACE_SINGLESTEP, self.pid, 0, 0, "PTRACE_SINGLESTEP")?;
-        wait_stop(self.pid)
+        wait_stop(self.pid, STEP_TIMEOUT).inspect_err(|_| self.reaped.set(true))
     }
 
     fn siginfo(&self) -> Result<libc::siginfo_t, Error> {
@@ -731,28 +746,19 @@ impl Runner {
     }
 
     pub fn kill_child(&mut self) {
-        if let Some(child) = self.child.take() {
-            kill_and_reap(child.pid);
-        }
+        self.child = None;
     }
 
     fn ensure_child(&mut self) -> Result<(), Error> {
         if self.child.is_some() {
             return Ok(());
         }
-        let child = spawn(self.arena.fd)?;
+        let child = spawn()?;
         self.spawns += 1;
         if self.xlayout.is_none() {
-            match probe_xlayout(&child) {
-                Ok(layout) => {
-                    self.xbuf = vec![0; layout.size];
-                    self.xlayout = Some(layout);
-                }
-                Err(e) => {
-                    kill_and_reap(child.pid);
-                    return Err(e);
-                }
-            }
+            let layout = probe_xlayout(&child)?;
+            self.xbuf = vec![0; layout.size];
+            self.xlayout = Some(layout);
         }
         self.child = Some(child);
         Ok(())
@@ -775,13 +781,11 @@ impl Runner {
         self.ensure_child()?;
         let result = self.run_in_child(state, mem, max_steps, until_rip_leaves);
         // After a harness failure the child's condition is unknown: start over next time. A
-        // rejected state is the caller's mistake and leaves the child as it was.
-        if matches!(result, Err(ref e) if !matches!(e, Error::BadState(_) | Error::TooMuchMemory { .. })) {
-            match result {
-                // `wait_stop` already reaped it.
-                Err(Error::Timeout | Error::ChildLost(_)) => self.child = None,
-                _ => self.kill_child(),
-            }
+        // rejected state or region is the caller's mistake and leaves the child as it was.
+        let child_is_intact =
+            |e: &Error| matches!(e, Error::BadState(_) | Error::TooMuchMemory { .. } | Error::Map { .. });
+        if result.as_ref().is_err_and(|e| !child_is_intact(e)) {
+            self.kill_child();
         }
         result
     }
@@ -836,6 +840,9 @@ impl Runner {
         if regs.eflags & RFLAGS_ID != 0 {
             child.reset_id_flag()?;
         }
+        if fault.is_none() && steps == 1 {
+            hide_trap_flag(&mut self.arena, &mappings, state, mem, regs.rsp);
+        }
 
         let mut end = state.clone();
         unpack_regs(&regs, &mut end);
@@ -862,8 +869,116 @@ impl Runner {
     }
 }
 
-impl Drop for Runner {
-    fn drop(&mut self) {
-        self.kill_child();
+/// `pushf` stores RFLAGS while the harness has TF set for the single step, so the stored image
+/// has TF set, which it would not have in normal execution. Clears that bit in the image the
+/// completed `pushf` at `state.rip` left at `rsp`.
+fn hide_trap_flag(arena: &mut Arena, mappings: &[Mapping], state: &CpuState, mem: &Memory, rsp: u64) {
+    const PUSHF: u8 = 0x9C;
+    let Some(region) = mem.region_at(state.rip) else { return };
+    let code = &region.data[(state.rip - region.addr) as usize..];
+    let code = &code[..code.len().min(15)];
+    // Cheap test first: only decode when the opcode byte occurs at all.
+    if !code.contains(&PUSHF) {
+        return;
+    }
+    if !matches!(x86::decode(code, state.rip).mnemonic(), Mnemonic::Pushf | Mnemonic::Pushfq) {
+        return;
+    }
+    // TF is bit 8: bit 0 of the image's second byte.
+    let addr = rsp.wrapping_add(1);
+    if let Some(m) = mappings.iter().find(|m| m.perm.writable() && (m.addr..m.addr + m.len).contains(&addr)) {
+        arena.bytes_mut(m.offset + (addr - m.addr) as usize, 1)[0] &= !1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::Layout;
+
+    fn alive(pid: pid_t) -> bool {
+        // SAFETY: signal 0 only checks that the process exists.
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    fn nop() -> (CpuState, Memory) {
+        let layout = Layout::default();
+        (CpuState { rip: layout.rip(), ..CpuState::default() }, layout.memory(&[0x90]))
+    }
+
+    #[test]
+    fn dropping_the_runner_kills_and_reaps_the_child() {
+        let runner = Runner::new().unwrap();
+        let pid = runner.child.as_ref().unwrap().pid;
+        assert!(alive(pid));
+        drop(runner);
+        assert!(!alive(pid), "the child outlived its runner");
+    }
+
+    #[test]
+    fn a_child_killed_from_outside_is_replaced() {
+        let mut runner = Runner::new().unwrap();
+        let (state, mem) = nop();
+        assert!(runner.run(&state, &mem, 1, false).is_ok());
+        let pid = runner.child.as_ref().unwrap().pid;
+        // SAFETY: signalling our own child.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+        let lost = runner.run(&state, &mem, 1, false);
+        assert!(matches!(lost, Err(Error::ChildLost(_) | Error::Os { .. })), "{lost:?}");
+        assert!(!alive(pid), "the dead child was not reaped");
+        let (outcome, _) = runner.run(&state, &mem, 1, false).unwrap();
+        assert!(outcome.is_stepped());
+        assert_eq!(runner.spawn_count(), 2);
+    }
+
+    #[test]
+    fn a_child_that_never_stops_is_killed_at_the_deadline() {
+        // SAFETY: the child only calls async-signal-safe functions and never returns.
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0);
+        if pid == 0 {
+            loop {
+                // SAFETY: as above.
+                unsafe { libc::pause() };
+            }
+        }
+        let start = Instant::now();
+        assert_eq!(wait_stop(pid, Duration::from_millis(50)), Err(Error::Timeout));
+        assert!(start.elapsed() >= Duration::from_millis(50));
+        assert!(!alive(pid), "the hung child survived the timeout");
+    }
+
+    #[test]
+    fn the_filter_only_admits_the_harness_gadget() {
+        let filter = seccomp_filter();
+        // A classic BPF interpreter for the five instruction kinds the filter uses.
+        let run = |arch: u32, ip: u64| -> u32 {
+            let data = |k: u32| match k {
+                4 => arch,
+                8 => ip as u32,
+                12 => (ip >> 32) as u32,
+                _ => panic!("unexpected load offset {k}"),
+            };
+            let (mut pc, mut acc) = (0usize, 0u32);
+            loop {
+                let ins = filter[pc];
+                pc += 1;
+                match u32::from(ins.code) {
+                    c if c == libc::BPF_LD | libc::BPF_W | libc::BPF_ABS => acc = data(ins.k),
+                    c if c == libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K => {
+                        pc += usize::from(if acc == ins.k { ins.jt } else { ins.jf });
+                    }
+                    c if c == libc::BPF_RET | libc::BPF_K => return ins.k,
+                    c => panic!("unexpected opcode {c:#x}"),
+                }
+            }
+        };
+        let gadget = HARNESS_PAGE + SYSCALL_LEN;
+        assert_eq!(run(AUDIT_ARCH_X86_64, gadget), libc::SECCOMP_RET_ALLOW);
+        assert_eq!(run(AUDIT_ARCH_X86_64, gadget + 1), libc::SECCOMP_RET_TRAP);
+        assert_eq!(run(AUDIT_ARCH_X86_64, gadget ^ (1 << 40)), libc::SECCOMP_RET_TRAP);
+        assert_eq!(run(AUDIT_ARCH_X86_64, 0x1000_0802), libc::SECCOMP_RET_TRAP);
+        // The 32-bit entry points (int 0x80, sysenter) report another architecture.
+        assert_eq!(run(0x4000_0003, gadget), libc::SECCOMP_RET_TRAP);
     }
 }

@@ -4,6 +4,8 @@ use super::{Error, Outcome};
 use crate::mem::Memory;
 use crate::state::CpuState;
 
+pub const SUPPORTED: bool = false;
+
 pub struct Runner;
 
 impl Runner {
