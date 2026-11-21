@@ -9,3 +9,5 @@ publish = false
 workspace = true
 
 [dependencies]
+fd-core.workspace = true
+fd-ir.workspace = true

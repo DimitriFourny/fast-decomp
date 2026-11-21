@@ -47,6 +47,10 @@ version = "0.1.0"
 [[package]]
 name = "fd-structure"
 version = "0.1.0"
+dependencies = [
+ "fd-core",
+ "fd-ir",
+]
 
 [[package]]
 name = "fd-testkit"
