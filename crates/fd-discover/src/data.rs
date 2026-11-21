@@ -1,0 +1,217 @@
+//! The compact records one explored function is made of. `Program` stores the same records in
+//! program-wide arrays; a `fd_core::FuncGraph` is built from them on demand.
+
+use fd_core::{DiagCode, EntryEncoding};
+
+use crate::code::NONE;
+
+/// Set in a stored target to say that the low bits are an import index, not an RVA.
+pub(crate) const IMPORT_TAG: u32 = 1 << 31;
+
+/// How a block ends. Finer than `fd_core::BlockEnd` where discovery itself needs the difference.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub(crate) enum Kind {
+    Fallthrough,
+    /// Payload: target.
+    Jump,
+    /// Payload: taken target.
+    CondJump,
+    /// Payload: taken target, outside the function.
+    CondTail,
+    /// Payload: table index in the function.
+    Switch,
+    Return,
+    /// Payload: target, `NONE`, or `IMPORT_TAG | import` for a jump through an import slot.
+    TailCall,
+    /// The next address belongs to another function. Payload: that address.
+    FallInto,
+    /// Conditional jump inside the function (payload: taken target) whose not-taken successor,
+    /// the block's end, belongs to another function.
+    CondFallOut,
+    IndirectJump,
+    /// `ud2` and other traps execution never continues after.
+    TrapUndefined,
+    /// `int3`, `hlt`: a debugger may continue.
+    TrapBreak,
+    NoReturnCall,
+    Invalid,
+    Unknown,
+}
+
+impl Kind {
+    fn from_u8(raw: u8) -> Kind {
+        const ALL: [Kind; 15] = [
+            Kind::Fallthrough,
+            Kind::Jump,
+            Kind::CondJump,
+            Kind::CondTail,
+            Kind::Switch,
+            Kind::Return,
+            Kind::TailCall,
+            Kind::FallInto,
+            Kind::CondFallOut,
+            Kind::IndirectJump,
+            Kind::TrapUndefined,
+            Kind::TrapBreak,
+            Kind::NoReturnCall,
+            Kind::Invalid,
+            Kind::Unknown,
+        ];
+        ALL.get(usize::from(raw)).copied().unwrap_or(Kind::Unknown)
+    }
+}
+
+/// Longest block stored; a longer straight-line run is cut into `Fallthrough` blocks.
+pub(crate) const MAX_BLOCK_LEN: u32 = (1 << 24) - 1;
+
+/// A basic block: 16 bytes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Block {
+    pub start: u32,
+    /// Length in the low 24 bits, [`Kind`] in the high 8.
+    len_kind: u32,
+    pub payload: u32,
+    /// Index one past the block's last call site in the function's call list; the block's calls
+    /// start where the previous block's end.
+    pub calls_end: u32,
+}
+
+impl Block {
+    pub fn new(start: u32, end: u32, kind: Kind, payload: u32, calls_end: u32) -> Block {
+        let len = (end - start).min(MAX_BLOCK_LEN);
+        Block { start, len_kind: len | (kind as u32) << 24, payload, calls_end }
+    }
+
+    pub fn end(&self) -> u32 {
+        self.start + (self.len_kind & MAX_BLOCK_LEN)
+    }
+
+    pub fn kind(&self) -> Kind {
+        Kind::from_u8((self.len_kind >> 24) as u8)
+    }
+
+    pub fn set_kind(&mut self, kind: Kind) {
+        self.len_kind = (self.len_kind & MAX_BLOCK_LEN) | (kind as u32) << 24;
+    }
+
+    /// The address a direct jump, tail call or fall-in of this block leads to outside the
+    /// function, if it has one.
+    pub fn exit_target(&self) -> Option<u32> {
+        match self.kind() {
+            Kind::CondFallOut => Some(self.end()),
+            Kind::CondTail | Kind::TailCall | Kind::FallInto => {
+                (self.payload != NONE && self.payload & IMPORT_TAG == 0).then_some(self.payload)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// A call site: 8 bytes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Call {
+    pub va: u32,
+    /// Callee RVA, `NONE` for an indirect call, or `IMPORT_TAG | import` for a call through an
+    /// import slot.
+    pub target: u32,
+}
+
+impl Call {
+    pub fn direct(&self) -> Option<u32> {
+        (self.target != NONE && self.target & IMPORT_TAG == 0).then_some(self.target)
+    }
+
+    pub fn import(&self) -> Option<u32> {
+        (self.target != NONE && self.target & IMPORT_TAG != 0).then_some(self.target & !IMPORT_TAG)
+    }
+}
+
+/// A recovered jump table of one function.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct TableRec {
+    pub table_va: u64,
+    pub entry: EntryEncoding,
+    pub load_va: u32,
+    /// Range in the function's `table_targets`.
+    pub targets_start: u32,
+    pub targets_len: u32,
+    /// Address of the jump instruction.
+    pub jump: u32,
+    pub truncated: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Diag {
+    pub code: DiagCode,
+    pub at: u32,
+    pub what: &'static str,
+}
+
+/// Facts about a whole explored function.
+pub(crate) mod flag {
+    /// A block ends `Invalid`.
+    pub const INVALID: u16 = 1 << 0;
+    /// A block ends `Unknown`.
+    pub const UNKNOWN: u16 = 1 << 1;
+    /// An instruction user-mode compiled code does not contain was decoded.
+    pub const SUSPICIOUS: u16 = 1 << 2;
+    /// A jump or fall-in leads to an address that is no function entry.
+    pub const DANGLING: u16 = 1 << 3;
+    /// An indirect jump stayed unresolved.
+    pub const UNRESOLVED: u16 = 1 << 4;
+    /// A jump table was cut at the first implausible entry (heuristic).
+    pub const TRUNCATED_TABLE: u16 = 1 << 5;
+    /// Jump-table recovery was abandoned for the function (proofs kept failing revalidation).
+    pub const TABLES_OFF: u16 = 1 << 6;
+}
+
+/// Everything discovery keeps about one explored function.
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub(crate) struct FuncData {
+    /// Sorted by start, disjoint.
+    pub blocks: Vec<Block>,
+    /// Sorted by address.
+    pub calls: Vec<Call>,
+    pub tables: Vec<TableRec>,
+    pub table_targets: Vec<u32>,
+    /// Executable addresses the code materialises as values (function-pointer candidates).
+    pub refs: Vec<u32>,
+    /// Entries of other (weakly evidenced) functions that kept a jump table from being
+    /// accepted; if those fragments turn out to belong to this function the table resolves.
+    pub blocked: Vec<u32>,
+    /// `(jump instruction, import)` for jumps through an import slot.
+    pub import_jumps: Vec<(u32, u32)>,
+    pub diags: Vec<Diag>,
+    /// Instructions decoded for the final graph.
+    pub insns: u32,
+    /// Unresolved indirect jumps fed by an indexed load (missed tables) and the others.
+    pub unresolved_table_like: u32,
+    pub unresolved_other: u32,
+    pub flags: u16,
+}
+
+impl FuncData {
+    /// Whether the function decoded without anything that speaks against it being code: what
+    /// a low-confidence candidate must satisfy.
+    pub fn is_clean(&self) -> bool {
+        let bad = flag::INVALID | flag::UNKNOWN | flag::SUSPICIOUS | flag::TABLES_OFF;
+        !self.blocks.is_empty() && self.flags & bad == 0
+    }
+
+    pub fn block_at(&self, start: u32) -> Option<usize> {
+        self.blocks.binary_search_by_key(&start, |b| b.start).ok()
+    }
+
+    pub fn calls_of(&self, block: usize) -> &[Call] {
+        let start = block.checked_sub(1).map_or(0, |prev| self.blocks[prev].calls_end as usize);
+        let end = self.blocks[block].calls_end as usize;
+        self.calls.get(start..end).unwrap_or(&[])
+    }
+
+    pub fn table_targets_of(&self, table: u32) -> &[u32] {
+        let Some(rec) = self.tables.get(table as usize) else { return &[] };
+        let (start, len) = (rec.targets_start as usize, rec.targets_len as usize);
+        self.table_targets.get(start..start + len).unwrap_or(&[])
+    }
+}

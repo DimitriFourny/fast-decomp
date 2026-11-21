@@ -1,0 +1,175 @@
+//! The instruction-set interface of discovery. Everything else in the crate is ISA-neutral;
+//! [`crate::x86::X86`] is the one implementation (AArch64 would be the second).
+
+use fd_core::EntryEncoding;
+use fd_image::Image;
+
+/// What one instruction does to control flow.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Flow {
+    /// Continues with the next instruction.
+    Next,
+    /// Direct call of the address.
+    Call(u64),
+    CallIndirect,
+    /// Direct unconditional jump.
+    Jump(u64),
+    JumpIndirect,
+    /// Direct conditional jump; the other successor is the next instruction.
+    CondJump(u64),
+    Return,
+    Trap(Trap),
+    /// Control leaves in a way discovery does not follow (far return, `iret`, `sysret`).
+    Stop,
+    /// The bytes do not decode.
+    Invalid,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Trap {
+    /// An undefined-instruction trap or a fail-fast interrupt: execution never continues.
+    Undefined,
+    /// A breakpoint or a privileged instruction: a debugger may resume after it, so it does not
+    /// prove that a function never returns.
+    Break,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Step {
+    /// Length in bytes; 0 for [`Flow::Invalid`].
+    pub len: u32,
+    pub flow: Flow,
+}
+
+/// A decoder positioned in one executable range.
+pub(crate) trait Cursor {
+    /// Moves to byte `offset` of the range.
+    fn seek(&mut self, offset: usize);
+    /// Decodes the instruction at the current position and moves past it.
+    fn step(&mut self) -> Step;
+    /// For the indirect call or jump just decoded: the address of its memory operand when that
+    /// address is a constant (`[rip+disp]`, `[abs]`).
+    fn constant_slot(&self) -> Option<u64>;
+    /// An address the instruction just decoded materialises as a value (`lea r, [rip+x]`; with
+    /// `immediates`, also `mov`/`push` of an immediate).
+    fn address_operand(&self, immediates: bool) -> Option<u64>;
+    /// Whether the instruction just decoded is one that compiled user-mode code does not
+    /// contain (port I/O, privileged and far-control instructions, a zero-byte `add`). Used only
+    /// to reject low-confidence function candidates.
+    fn suspicious(&self) -> bool;
+}
+
+/// One block of the straight-line chain that ends in an indirect jump (see [`Isa::resolve_jump`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ChainBlock {
+    pub start: u32,
+    pub end: u32,
+    /// How control goes from this block to the next one in the chain.
+    pub exit: ChainExit,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ChainExit {
+    /// The conditional jump ending the block is taken.
+    Taken,
+    /// It is not taken.
+    NotTaken,
+    /// Fallthrough or unconditional jump.
+    Plain,
+}
+
+/// A register fact that holds whenever control reaches the start of the chain.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum RegFact {
+    Unknown,
+    /// Only the low `n` bits can be set (`n` < 64).
+    Zext(u8),
+    Const(u64),
+}
+
+/// The effect of one block on one register, for the forward must-analysis behind [`RegFact`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum RegEffect {
+    Keep,
+    Set(RegFact),
+}
+
+/// What an indirect jump was proven to be.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum JumpProof {
+    Table(TableProof),
+    /// The target is one constant read from non-writable memory.
+    Constant(u64),
+    /// Not proven. `table_like` says a load from a table at a constant address feeds the target;
+    /// `needs` is the set of registers (ISA numbering, bit per register) whose value at the
+    /// chain start the proof was missing; `settled` says that no knowledge about earlier code
+    /// can change the answer (the target is a pointer read from a location that is no table).
+    Unresolved {
+        table_like: bool,
+        needs: u32,
+        settled: bool,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TableProof {
+    pub table_va: u64,
+    pub entry: EntryEncoding,
+    pub load_va: u64,
+    pub targets: Vec<u64>,
+    /// The code does not prove how many entries the table has: the selector is not checked (or
+    /// only confined by a mask or a zero extension to more values than there are plausible
+    /// entries), and the table was taken to end before the first implausible entry. Heuristic.
+    pub truncated: bool,
+}
+
+/// What the prover may ask about the function it works on.
+pub(crate) trait TargetCheck {
+    /// Whether a jump-table target is acceptable: executable, decodable, not the start of
+    /// another function. `strict` is set for a table whose bound is not proven by a guard: the
+    /// target must then lie in the function's own stretch of code, on an instruction boundary
+    /// of the straight decode from its entry.
+    ///
+    /// Whether tables without a proven bound are wanted at all is [`TargetCheck::unproven_tables`].
+    fn plausible_target(&mut self, va: u64, strict: bool) -> bool;
+
+    /// Where another jump table of the function is known to start after `table_va`: a table
+    /// without a proven bound ends there at the latest.
+    fn next_table(&self, table_va: u64) -> Option<u64>;
+
+    /// Whether a table whose bound the code does not prove may be recovered from where its
+    /// plausible entries end.
+    fn unproven_tables(&self) -> bool;
+}
+
+pub(crate) trait Isa {
+    type Cursor<'a>: Cursor;
+
+    /// A cursor over `bytes`, which are loaded at `va`.
+    fn cursor<'a>(bytes: &'a [u8], va: u64) -> Self::Cursor<'a>;
+
+    /// Length of the padding at the start of `bytes` (trap fill, no-ops, zero bytes); 0 when
+    /// the bytes do not start with padding.
+    fn padding_len(bytes: &[u8]) -> usize;
+
+    /// Calls `found(thunk offset, slot address)` for every position in `from..to` of `bytes`
+    /// (loaded at `va`) that holds the encoding of a jump through a constant memory slot, and
+    /// for the start of a landing-pad marker directly before one. Positions are not known to be
+    /// instruction starts; the caller keeps those whose slot is an import.
+    fn scan_slot_jumps(bytes: &[u8], va: u64, from: usize, to: usize, found: &mut dyn FnMut(usize, u64));
+
+    /// Proves what the indirect jump ending the last block of `chain` does. `chain` is a path:
+    /// each block is the only predecessor of the next. `code` gives the bytes of a block, `facts`
+    /// the register facts at the start of the first block.
+    fn resolve_jump<'a>(
+        image: &Image,
+        code: &dyn Fn(u32, u32) -> Option<(&'a [u8], u64)>,
+        chain: &[ChainBlock],
+        facts: &dyn Fn(u8) -> RegFact,
+        check: &mut dyn TargetCheck,
+    ) -> JumpProof;
+
+    /// The effect of the block `bytes` (loaded at `va`) on register `reg`. `win64` selects the
+    /// registers a call preserves.
+    fn block_effect(bytes: &[u8], va: u64, reg: u8, win64: bool) -> RegEffect;
+}

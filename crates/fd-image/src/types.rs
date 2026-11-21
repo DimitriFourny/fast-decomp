@@ -323,6 +323,12 @@ impl HintFlags {
     pub const LSDA: HintFlags = HintFlags(4);
     /// The range is an array of import stubs (an FDE covering a PLT section), not one function.
     pub const STUBS: HintFlags = HintFlags(8);
+    /// The unwind record describes a frame that already exists at the first instruction of the
+    /// range (an FDE whose call-frame instructions redefine the CFA before any code runs; a PE
+    /// entry with unwind codes and a zero-length prologue). Code entered by a call or a tail
+    /// jump starts with only the return address on the stack, so such a range is a part split
+    /// off another function (gcc's `.cold` sections) and not a function entry.
+    pub const FRAME_AT_START: HintFlags = HintFlags(16);
 
     pub const fn union(self, other: HintFlags) -> HintFlags {
         HintFlags(self.0 | other.0)
@@ -340,6 +346,7 @@ impl fmt::Debug for HintFlags {
             (HintFlags::HANDLER, "HANDLER"),
             (HintFlags::LSDA, "LSDA"),
             (HintFlags::STUBS, "STUBS"),
+            (HintFlags::FRAME_AT_START, "FRAME_AT_START"),
         ];
         let mut first = true;
         for (flag, name) in names {

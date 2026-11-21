@@ -528,6 +528,7 @@ struct Unwind {
     flags: u8,
     version: u8,
     prolog_size: u8,
+    code_count: u8,
     frame_reg: u8,
     frame_offset: u8,
     /// Address of what follows the unwind codes: the chained `RUNTIME_FUNCTION` or the handler RVA.
@@ -545,6 +546,7 @@ fn read_unwind(b: &Builder<'_>, pe: &Pe, unwind_rva: u32) -> Option<Unwind> {
         flags: header[0] >> 3,
         version: header[0] & 7,
         prolog_size: header[1],
+        code_count: header[2],
         frame_reg: header[3] & 0xf,
         frame_offset: (header[3] >> 4) * 16,
         trailer,
@@ -614,6 +616,10 @@ fn load_pdata(b: &mut Builder<'_>, pe: &Pe) -> Parsed {
             frame_offset: unwind.frame_offset,
             version: unwind.version,
         };
+        if unwind.prolog_size == 0 && unwind.code_count > 0 {
+            // Unwind codes that apply before any instruction of the range has run.
+            hint.flags = hint.flags.union(HintFlags::FRAME_AT_START);
+        }
         if unwind.flags & UNW_FLAG_CHAININFO != 0 {
             hint.flags = hint.flags.union(HintFlags::CHAINED);
             match chain_root(b, pe, &unwind) {

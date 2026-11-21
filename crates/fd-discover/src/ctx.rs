@@ -1,0 +1,142 @@
+//! What every exploration reads and none writes: the image, its code, and the facts the driver
+//! has established so far. The driver changes it only between parallel phases.
+
+use fd_image::{Abi, Image};
+
+use crate::code::{AddrSet, Bits, CodeSpace};
+
+/// Imports by slot address and by callable stub.
+pub(crate) struct ImportIndex {
+    /// `(slot address, import index)`, sorted by slot.
+    slots: Vec<(u64, u32)>,
+    /// `(stub RVA, import index)`, sorted: the stubs the image declares (ELF PLT entries).
+    pub stubs: Vec<(u32, u32)>,
+    /// Per import: the caller's predicate says it never returns.
+    pub noreturn: Vec<bool>,
+}
+
+impl ImportIndex {
+    pub fn new(image: &Image, space: &CodeSpace<'_>, noreturn: &dyn Fn(&str, Option<&str>) -> bool) -> Self {
+        let mut slots = Vec::with_capacity(image.imports().len());
+        let mut flags = Vec::with_capacity(image.imports().len());
+        for (index, import) in image.imports().enumerate() {
+            // A copied data object is not a pointer to code.
+            if !import.data_copy {
+                slots.push((import.slot, index as u32));
+            }
+            let library = (!import.library.is_empty()).then_some(import.library);
+            flags.push(!import.name.is_empty() && noreturn(import.name, library));
+        }
+        slots.sort_unstable();
+        slots.dedup_by_key(|s| s.0);
+        let mut index = ImportIndex { slots, stubs: Vec::new(), noreturn: flags };
+        let mut stubs: Vec<(u32, u32)> = image
+            .import_stubs()
+            .filter_map(|(stub, import)| Some((space.code_rva(stub)?, index.by_slot(import.slot)?)))
+            .collect();
+        stubs.sort_unstable();
+        stubs.dedup_by_key(|s| s.0);
+        index.stubs = stubs;
+        index
+    }
+
+    pub fn by_slot(&self, slot: u64) -> Option<u32> {
+        let at = self.slots.binary_search_by_key(&slot, |s| s.0).ok()?;
+        Some(self.slots[at].1)
+    }
+
+    pub fn is_noreturn(&self, import: u32) -> bool {
+        self.noreturn.get(import as usize).copied().unwrap_or(false)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.slots.is_empty()
+    }
+}
+
+pub(crate) struct Ctx<'a> {
+    pub image: &'a Image,
+    pub space: CodeSpace<'a>,
+    /// Function entries.
+    pub entries: Bits,
+    /// Entries whose evidence says "function start" whatever the jump structure (see
+    /// `docs/DISCOVERY.md`); a jump table may not target them.
+    pub strong: Bits,
+    /// Bytes owned by functions of earlier, more trusted stages. Functions found later stop at
+    /// them instead of sharing or splitting them.
+    pub frozen: Bits,
+    /// Entries of functions (and import stubs) that never return.
+    pub noreturn: AddrSet,
+    pub imports: ImportIndex,
+    /// Data inside executable ranges, sorted and disjoint: `(start, end)`.
+    pub data: Vec<(u32, u32)>,
+    pub win64: bool,
+    /// The image has no relocations: an absolute address in code or data is its raw bytes.
+    pub absolute: bool,
+    /// Recover jump tables whose bound the code does not prove (`Options::unproven_tables`).
+    pub unproven_tables: bool,
+}
+
+impl<'a> Ctx<'a> {
+    pub fn new(
+        image: &'a Image,
+        noreturn: &dyn Fn(&str, Option<&str>) -> bool,
+        unproven_tables: bool,
+    ) -> Self {
+        let space = CodeSpace::new(image);
+        let imports = ImportIndex::new(image, &space, noreturn);
+        let mut data: Vec<(u32, u32)> = image
+            .data_ranges()
+            .iter()
+            .filter_map(|range| {
+                let start = space.rva(range.va)?;
+                let end = space.rva(range.va.checked_add(range.size)?)?;
+                (end > start).then_some((start, end))
+            })
+            .collect();
+        normalize_ranges(&mut data);
+        Ctx {
+            entries: Bits::new(&space),
+            strong: Bits::new(&space),
+            frozen: Bits::new(&space),
+            noreturn: AddrSet::default(),
+            imports,
+            data,
+            win64: image.abi() == Abi::Win64,
+            absolute: image.pointer_slots().is_empty(),
+            unproven_tables,
+            space,
+            image,
+        }
+    }
+
+    /// The first data byte in `[from, to)`.
+    pub fn data_boundary(&self, from: u32, to: u32) -> Option<u32> {
+        let index = self.data.partition_point(|r| r.1 <= from);
+        let &(start, _) = self.data.get(index)?;
+        let at = start.max(from);
+        (at < to).then_some(at)
+    }
+
+    /// The code pointer stored at `slot`, when the slot is in non-writable memory and holds a
+    /// pointer the loader knows about (or, in an image without relocations, any value).
+    pub fn constant_pointer(&self, slot: u64) -> Option<u64> {
+        if self.image.mapping_at(slot)?.perm.writable() {
+            return None;
+        }
+        if self.absolute { self.image.read_u64(slot) } else { self.image.pointer_slot(slot) }
+    }
+}
+
+/// Sorts ranges and merges the ones that touch or overlap.
+pub(crate) fn normalize_ranges(ranges: &mut Vec<(u32, u32)>) {
+    ranges.sort_unstable();
+    let mut out: Vec<(u32, u32)> = Vec::with_capacity(ranges.len());
+    for &(start, end) in ranges.iter() {
+        match out.last_mut() {
+            Some(last) if start <= last.1 => last.1 = last.1.max(end),
+            _ => out.push((start, end)),
+        }
+    }
+    *ranges = out;
+}

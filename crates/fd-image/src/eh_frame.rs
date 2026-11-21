@@ -207,8 +207,10 @@ fn fde(
     // The range uses the value format of the encoding without its base.
     let size = read_encoded(b, &mut c, cie.fde_encoding & 0x0f, 0, datarel)?.raw;
     let mut lsda = 0;
+    let mut instructions = c.pos();
     if cie.sized_augmentation {
-        c.uleb()?;
+        let augmentation_len = usize::try_from(c.uleb()?).ok()?;
+        instructions = c.pos().checked_add(augmentation_len)?;
         if cie.lsda_encoding != DW_EH_PE_OMIT {
             let field_va = va_of(&c);
             if let Some(p) = read_encoded(b, &mut c, cie.lsda_encoding, field_va, datarel)
@@ -223,11 +225,15 @@ fn fde(
     if size == 0 || !b.t.map.is_executable(start) {
         return Some(());
     }
+    // A `DW_CFA_def_cfa*` instruction before any location advance: the frame differs from the
+    // CIE's initial one already at the first instruction of the range.
+    const DEF_CFA: [u8; 6] = [0x0c, 0x0d, 0x0e, 0x0f, 0x12, 0x13];
+    let frame_at_start = table.get(instructions).is_some_and(|op| instructions < end && DEF_CFA.contains(op));
     let hint = FuncHint {
         start,
         end: start.saturating_add(size),
         source: HintSource::EhFrame,
-        flags: HintFlags::NONE,
+        flags: if frame_at_start { HintFlags::FRAME_AT_START } else { HintFlags::NONE },
         unwind: crate::build::NO_INDEX,
     };
     if lsda == 0 {
@@ -243,7 +249,7 @@ fn fde(
             frame_offset: 0,
             version: 0,
         };
-        b.hint_with_unwind(FuncHint { flags: HintFlags::LSDA, ..hint }, unwind);
+        b.hint_with_unwind(FuncHint { flags: hint.flags.union(HintFlags::LSDA), ..hint }, unwind);
     }
     Some(())
 }
@@ -351,6 +357,42 @@ mod tests {
             ]
         );
         assert_eq!(warnings, [] as [&str; 0]);
+    }
+
+    #[test]
+    fn frame_at_start_is_read_from_the_first_instruction() {
+        let mut t = Vec::new();
+        let plain = cie(&mut t, "zR", &[0x1b]);
+        // advance_loc 1; def_cfa_offset 16: an ordinary function.
+        let at = t.len() + 8;
+        let mut fields = pcrel(at, 0x1100).to_vec();
+        fields.extend([0x40, 0, 0, 0, 0, 0x41, 0x0e, 0x10]);
+        fde(&mut t, plain, &fields);
+        // def_cfa_offset 64 before any advance: a part split off a function.
+        let at = t.len() + 8;
+        let mut fields = pcrel(at, 0x1200).to_vec();
+        fields.extend([0x10, 0, 0, 0, 0, 0x0e, 0x40, 0x83, 0x02]);
+        fde(&mut t, plain, &fields);
+        // The same with an LSDA in front of the instructions.
+        let with_lsda = cie(&mut t, "zPLR", &[0x9b, 1, 2, 3, 4, 0x1b, 0x1b]);
+        let at = t.len() + 8;
+        let mut fields = pcrel(at, 0x1300).to_vec();
+        fields.extend([0x10, 0, 0, 0, 4]);
+        fields.extend(pcrel(at + 9, 0x2468));
+        fields.extend([0x0c, 0x07, 0x20]);
+        fde(&mut t, with_lsda, &fields);
+        t.extend([0; 4]);
+
+        let (hints, warnings) = hints(&t, true);
+        assert_eq!(
+            hints,
+            [
+                (0x1100, 0x1140, HintFlags::NONE, 0),
+                (0x1200, 0x1210, HintFlags::FRAME_AT_START, 0),
+                (0x1300, 0x1310, HintFlags::LSDA.union(HintFlags::FRAME_AT_START), 0x2468),
+            ]
+        );
+        assert!(warnings.is_empty());
     }
 
     #[test]
