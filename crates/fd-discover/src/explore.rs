@@ -1,0 +1,891 @@
+//! Recursive-descent exploration of one function.
+//!
+//! [`Explorer::explore`] is a pure function of the entry address and the read-only [`Ctx`]: it
+//! shares nothing with other explorations, which is what makes whole-image discovery parallel
+//! and deterministic. The explorer itself is per-thread scratch state, reused across functions.
+
+use std::marker::PhantomData;
+
+use fd_core::DiagCode;
+
+use crate::code::{NONE, PagedBits};
+use crate::ctx::Ctx;
+use crate::data::{Block, Call, Diag, FuncData, IMPORT_TAG, Kind, MAX_BLOCK_LEN, TableRec, flag};
+use crate::isa::{
+    ChainBlock, ChainExit, Cursor, Flow, Isa, JumpProof, RegEffect, RegFact, TargetCheck, Trap,
+};
+
+/// Bytes scanned ahead for the next boundary (function entry, already decoded code, data).
+const WINDOW: u32 = 192;
+/// Longest chain handed to the jump-table prover.
+const MAX_CHAIN_BLOCKS: usize = 16;
+const MAX_CHAIN_BYTES: u32 = 2048;
+/// A function with more blocks gets no whole-function register facts (cut-off).
+const MAX_FACT_BLOCKS: usize = 200_000;
+/// Times a function is explored again after a jump-table proof failed on the final graph;
+/// after that it is explored once more without tables.
+const MAX_RESTARTS: usize = 4;
+/// Instructions decoded for one function before exploration stops (cut-off).
+const MAX_FUNC_INSNS: u32 = 16 << 20;
+
+/// A maximal straight-line decode: the unit blocks are cut from.
+#[derive(Clone, Copy)]
+struct Run {
+    start: u32,
+    end: u32,
+    kind: Kind,
+    payload: u32,
+    /// Range in `Explorer::calls`.
+    calls: (u32, u32),
+    /// Address of the last instruction.
+    last: u32,
+}
+
+/// What ends a straight-line decode at an address.
+enum Stop {
+    /// An instruction of this function already starts here.
+    Existing,
+    /// Another function starts here.
+    Entry,
+    /// An earlier-stage function owns the bytes (candidates only).
+    Frozen,
+    Data,
+    /// The executable range ends.
+    End,
+}
+
+pub(crate) struct Explorer<'c, 'a, I: Isa> {
+    ctx: &'c Ctx<'a>,
+    cursors: Vec<I::Cursor<'a>>,
+    /// Instruction starts of the current function.
+    starts: PagedBits,
+    /// Bytes of its finished runs.
+    covered: PagedBits,
+    /// Bytes of functions the caller accepted since the context was frozen (gap scanning);
+    /// they bound candidates like `ctx.frozen`.
+    overlay: PagedBits,
+    entry: u32,
+    candidate: bool,
+    tables_off: bool,
+    stack: Vec<u32>,
+    runs: Vec<Run>,
+    calls: Vec<Call>,
+    /// Jump targets that fell inside an existing run: block starts to cut at.
+    splits: Vec<u32>,
+    /// Runs ending in an indirect jump that is not resolved (yet).
+    pending: Vec<usize>,
+    /// Jumps whose table proof did not survive on the final graph.
+    banned: Vec<u32>,
+    tables: Vec<TableRec>,
+    table_targets: Vec<u32>,
+    refs: Vec<u32>,
+    blocked: Vec<u32>,
+    import_jumps: Vec<(u32, u32)>,
+    diags: Vec<Diag>,
+    insns: u32,
+    flags: u16,
+    // Scratch for the block-level view of the runs.
+    order: Vec<u32>,
+    blocks: Vec<Block>,
+    block_calls: Vec<Call>,
+    preds: Vec<(u32, u32)>,
+    fact_cache: Vec<(u8, Vec<Option<RegFact>>)>,
+    weak_hits: Vec<u32>,
+    _isa: PhantomData<I>,
+}
+
+impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
+    pub fn new(ctx: &'c Ctx<'a>) -> Self {
+        let cursors =
+            ctx.space.ranges.iter().map(|range| I::cursor(range.bytes, ctx.space.va(range.rva))).collect();
+        Explorer {
+            ctx,
+            cursors,
+            starts: PagedBits::new(&ctx.space),
+            covered: PagedBits::new(&ctx.space),
+            overlay: PagedBits::new(&ctx.space),
+            entry: 0,
+            candidate: false,
+            tables_off: false,
+            stack: Vec::new(),
+            runs: Vec::new(),
+            calls: Vec::new(),
+            splits: Vec::new(),
+            pending: Vec::new(),
+            banned: Vec::new(),
+            tables: Vec::new(),
+            table_targets: Vec::new(),
+            refs: Vec::new(),
+            blocked: Vec::new(),
+            import_jumps: Vec::new(),
+            diags: Vec::new(),
+            insns: 0,
+            flags: 0,
+            order: Vec::new(),
+            blocks: Vec::new(),
+            block_calls: Vec::new(),
+            preds: Vec::new(),
+            fact_cache: Vec::new(),
+            weak_hits: Vec::new(),
+            _isa: PhantomData,
+        }
+    }
+
+    /// Explores the function at `entry`. With `candidate`, bytes owned by earlier-stage
+    /// functions (`ctx.frozen`) are boundaries too.
+    pub fn explore(&mut self, entry: u32, candidate: bool) -> FuncData {
+        self.entry = entry;
+        self.candidate = candidate;
+        self.banned.clear();
+        for attempt in 0..=MAX_RESTARTS {
+            self.reset();
+            self.tables_off = attempt == MAX_RESTARTS;
+            self.stack.push(entry);
+            self.drain();
+            while !self.tables_off && !self.pending.is_empty() && self.resolve_pending() {
+                self.drain();
+            }
+            if self.tables_hold() {
+                break;
+            }
+        }
+        self.finish()
+    }
+
+    /// Forgets the functions added with [`Explorer::overlay_claim`].
+    pub fn overlay_reset(&mut self) {
+        self.overlay.reset();
+    }
+
+    /// Makes the blocks of `data` boundaries for the candidates explored next.
+    pub fn overlay_claim(&mut self, data: &FuncData) {
+        for block in &data.blocks {
+            self.overlay.set_range(block.start, block.end());
+        }
+    }
+
+    /// Whether `rva` belongs to a function that a candidate may not share code with.
+    fn owned(&self, rva: u32) -> bool {
+        self.candidate && (self.ctx.frozen.get(rva) || self.overlay.get(rva))
+    }
+
+    fn reset(&mut self) {
+        self.starts.reset();
+        self.covered.reset();
+        self.stack.clear();
+        self.runs.clear();
+        self.calls.clear();
+        self.splits.clear();
+        self.pending.clear();
+        self.tables.clear();
+        self.table_targets.clear();
+        self.refs.clear();
+        self.blocked.clear();
+        self.import_jumps.clear();
+        self.diags.clear();
+        self.insns = 0;
+        self.flags = 0;
+    }
+
+    fn diag(&mut self, code: DiagCode, at: u32, what: &'static str) {
+        self.diags.push(Diag { code, at, what });
+    }
+
+    fn drain(&mut self) {
+        while let Some(target) = self.stack.pop() {
+            if self.starts.get(target) {
+                self.splits.push(target);
+            } else if !self.covered.get(target) {
+                // A target inside an instruction of this function gets no block; the edge to
+                // it is turned into an exit when the blocks are built.
+                self.run(target);
+            }
+        }
+    }
+
+    fn stop_at(&self, ip: u32, range_end: u32) -> Option<Stop> {
+        if self.starts.get(ip) {
+            Some(Stop::Existing)
+        } else if ip >= range_end {
+            Some(Stop::End)
+        } else if self.ctx.entries.get(ip) {
+            Some(Stop::Entry)
+        } else if self.owned(ip) {
+            Some(Stop::Frozen)
+        } else if self.ctx.data_boundary(ip, ip + 1).is_some() {
+            Some(Stop::Data)
+        } else {
+            None
+        }
+    }
+
+    /// The first boundary at or after `from`, as `(address, true)`; or `(from + WINDOW, false)`
+    /// when there is none within the window plus the longest instruction.
+    fn next_boundary(&self, from: u32, range_end: u32) -> (u32, bool) {
+        let to = from.saturating_add(WINDOW + 16).min(range_end);
+        let mut best = (range_end == to).then_some(range_end);
+        let mut consider = |found: Option<u32>| {
+            if let Some(at) = found {
+                best = Some(best.map_or(at, |b: u32| b.min(at)));
+            }
+        };
+        consider(self.starts.next_set(from, to));
+        consider(self.ctx.entries.next_set(from, to));
+        if self.candidate {
+            consider(self.ctx.frozen.next_set(from, to));
+            consider(self.overlay.next_set(from, to));
+        }
+        if !self.ctx.data.is_empty() {
+            consider(self.ctx.data_boundary(from, to));
+        }
+        match best {
+            Some(at) => (at, true),
+            None => (from + WINDOW, false),
+        }
+    }
+
+    /// Where a direct jump to `target` leads: `(kind for an unconditional jump, payload)`.
+    /// A target inside the function is queued.
+    fn direct_jump(&mut self, at: u32, target: u64) -> (Kind, u32) {
+        let Some(rva) = self.ctx.space.code_rva(target) else {
+            self.diag(DiagCode::FunctionBoundary, at, "jump to an address outside executable memory");
+            return (Kind::Unknown, NONE);
+        };
+        if rva != self.entry && self.ctx.entries.get(rva) {
+            return (Kind::TailCall, rva);
+        }
+        if self.owned(rva) {
+            self.flags |= flag::DANGLING;
+            return (Kind::TailCall, rva);
+        }
+        self.stack.push(rva);
+        (Kind::Jump, rva)
+    }
+
+    /// Decodes straight ahead from `start`, which is not decoded yet.
+    fn run(&mut self, start: u32) {
+        let ctx = self.ctx;
+        let Some(range_index) = ctx.space.range_index(start) else { return };
+        let range = &ctx.space.ranges[range_index];
+        let range_end = range.end();
+        let foreign = start != self.entry && ctx.entries.get(start);
+        if foreign || self.owned(start) || ctx.data_boundary(start, start + 1).is_some() {
+            return;
+        }
+        self.cursors[range_index].seek((start - range.rva) as usize);
+        let calls_start = self.calls.len() as u32;
+        let mut ip = start;
+        let mut last = start;
+        let mut limit = self.next_boundary(start + 1, range_end);
+        let (kind, payload) = loop {
+            if ip >= limit.0 {
+                if !limit.1 {
+                    limit = self.next_boundary(ip + 1, range_end);
+                    continue;
+                }
+                break match self.stop_at(ip, range_end) {
+                    Some(Stop::Existing) => {
+                        self.splits.push(ip);
+                        (Kind::Fallthrough, NONE)
+                    }
+                    Some(Stop::Entry) => (Kind::FallInto, ip),
+                    Some(Stop::Frozen) => {
+                        self.flags |= flag::DANGLING;
+                        (Kind::FallInto, ip)
+                    }
+                    Some(Stop::Data) => {
+                        self.diag(DiagCode::FunctionBoundary, ip, "code runs into data");
+                        (Kind::Unknown, NONE)
+                    }
+                    Some(Stop::End) | None => {
+                        self.diag(DiagCode::Truncated, ip, "code runs off the end of executable memory");
+                        (Kind::Unknown, NONE)
+                    }
+                };
+            }
+            if ip - start >= MAX_BLOCK_LEN / 2 || self.insns >= MAX_FUNC_INSNS {
+                if self.insns >= MAX_FUNC_INSNS {
+                    self.diag(DiagCode::SizeCutoff, ip, "function too large: exploration stopped");
+                    self.stack.clear();
+                    break (Kind::Unknown, NONE);
+                }
+                self.stack.push(ip);
+                break (Kind::Fallthrough, NONE);
+            }
+            let step = self.cursors[range_index].step();
+            if step.flow == Flow::Invalid {
+                self.diag(DiagCode::InvalidInstruction, ip, "");
+                break (Kind::Invalid, NONE);
+            }
+            let next = ip + step.len;
+            if next > limit.0 && limit.1 {
+                // The instruction would overlap a boundary: it is not part of this function.
+                self.diag(DiagCode::FunctionBoundary, ip, "instruction overlaps other code or data");
+                break (Kind::Unknown, NONE);
+            }
+            self.starts.set(ip);
+            self.insns += 1;
+            last = ip;
+            let cursor = &self.cursors[range_index];
+            if let Some(rva) = cursor.address_operand(ctx.absolute).and_then(|va| ctx.space.code_rva(va)) {
+                self.refs.push(rva);
+            }
+            if self.candidate && cursor.suspicious() {
+                self.flags |= flag::SUSPICIOUS;
+            }
+            match step.flow {
+                Flow::Next => {}
+                Flow::Call(target) => {
+                    // `call next` only pushes the address: it is not a call of a function.
+                    let callee = ctx.space.rva(target).filter(|&rva| rva != next).unwrap_or(NONE);
+                    self.calls.push(Call { va: ip, target: callee });
+                    if callee != NONE && ctx.noreturn.contains(&callee) {
+                        ip = next;
+                        break (Kind::NoReturnCall, NONE);
+                    }
+                }
+                Flow::CallIndirect => {
+                    let slot = cursor.constant_slot();
+                    let import = slot.and_then(|slot| ctx.imports.by_slot(slot));
+                    let pointer =
+                        || slot.and_then(|s| ctx.constant_pointer(s)).and_then(|p| ctx.space.code_rva(p));
+                    let callee = match import {
+                        Some(import) => IMPORT_TAG | import,
+                        None => pointer().unwrap_or(NONE),
+                    };
+                    self.calls.push(Call { va: ip, target: callee });
+                    let noreturn = match import {
+                        Some(import) => ctx.imports.is_noreturn(import),
+                        None => callee != NONE && ctx.noreturn.contains(&callee),
+                    };
+                    if noreturn {
+                        ip = next;
+                        break (Kind::NoReturnCall, NONE);
+                    }
+                }
+                Flow::Jump(target) => {
+                    ip = next;
+                    break self.direct_jump(last, target);
+                }
+                Flow::JumpIndirect => {
+                    let slot = cursor.constant_slot();
+                    ip = next;
+                    if let Some(import) = slot.and_then(|slot| ctx.imports.by_slot(slot)) {
+                        self.import_jumps.push((last, import));
+                        break (Kind::TailCall, IMPORT_TAG | import);
+                    }
+                    if let Some(pointer) = slot.and_then(|slot| ctx.constant_pointer(slot)) {
+                        break self.direct_jump(last, pointer);
+                    }
+                    break (Kind::IndirectJump, 0);
+                }
+                Flow::CondJump(target) => {
+                    ip = next;
+                    let taken = match self.direct_jump(last, target) {
+                        (Kind::Jump, rva) => (Kind::CondJump, rva),
+                        (Kind::TailCall, rva) => (Kind::CondTail, rva),
+                        other => other,
+                    };
+                    if taken.0 != Kind::Unknown {
+                        // Popped first, so decoding continues straight ahead.
+                        self.stack.push(next);
+                    }
+                    break taken;
+                }
+                Flow::Return => {
+                    ip = next;
+                    break (Kind::Return, NONE);
+                }
+                Flow::Trap(trap) => {
+                    ip = next;
+                    let kind = if trap == Trap::Undefined { Kind::TrapUndefined } else { Kind::TrapBreak };
+                    break (kind, NONE);
+                }
+                Flow::Stop => {
+                    ip = next;
+                    self.diag(DiagCode::FunctionBoundary, last, "control transfer that is not followed");
+                    break (Kind::Unknown, NONE);
+                }
+                Flow::Invalid => unreachable!("handled above"),
+            }
+            ip = next;
+        };
+        if ip == start {
+            // Nothing decoded: no block. Call sites cannot have been added.
+            return;
+        }
+        self.covered.set_range(start, ip);
+        if kind == Kind::IndirectJump {
+            self.pending.push(self.runs.len());
+        }
+        self.runs.push(Run {
+            start,
+            end: ip,
+            kind,
+            payload,
+            calls: (calls_start, self.calls.len() as u32),
+            last,
+        });
+    }
+
+    /// Cuts the runs into blocks at the recorded split points: `self.blocks`, sorted, with their
+    /// calls in `self.block_calls`.
+    fn build_blocks(&mut self) {
+        self.order.clear();
+        self.order.extend(0..self.runs.len() as u32);
+        let runs = &self.runs;
+        self.order.sort_unstable_by_key(|&i| runs[i as usize].start);
+        self.splits.sort_unstable();
+        self.splits.dedup();
+        self.blocks.clear();
+        self.block_calls.clear();
+        let mut split = 0;
+        for &index in &self.order {
+            let run = runs[index as usize];
+            while self.splits.get(split).is_some_and(|&s| s <= run.start) {
+                split += 1;
+            }
+            let (mut start, mut call) = (run.start, run.calls.0 as usize);
+            let mut emit = |start: u32, end: u32, kind: Kind, payload: u32, call: &mut usize| {
+                while *call < run.calls.1 as usize && self.calls[*call].va < end {
+                    self.block_calls.push(self.calls[*call]);
+                    *call += 1;
+                }
+                self.blocks.push(Block::new(start, end, kind, payload, self.block_calls.len() as u32));
+            };
+            while let Some(&cut) = self.splits.get(split).filter(|&&s| s < run.end) {
+                emit(start, cut, Kind::Fallthrough, NONE, &mut call);
+                start = cut;
+                split += 1;
+            }
+            emit(start, run.end, run.kind, run.payload, &mut call);
+        }
+    }
+
+    fn block_at(&self, start: u32) -> Option<usize> {
+        self.blocks.binary_search_by_key(&start, |b| b.start).ok()
+    }
+
+    /// Rewrites block ends whose successor has no block: a jump to such an address becomes an
+    /// exit to it, a missing fallthrough makes the end `Unknown`. With `report`, diagnostics are
+    /// recorded.
+    fn fix_edges(&mut self, report: bool) {
+        for i in 0..self.blocks.len() {
+            let block = self.blocks[i];
+            let has = |start: u32| self.block_at(start).is_some();
+            let (kind, what) = match block.kind() {
+                Kind::Jump if !has(block.payload) => {
+                    (Kind::TailCall, "jump into the middle of an instruction or to undecodable bytes")
+                }
+                Kind::CondJump | Kind::CondTail | Kind::Fallthrough if !has(block.end()) => {
+                    (Kind::Unknown, "the next instruction belongs to another function or does not decode")
+                }
+                Kind::CondJump if !has(block.payload) => {
+                    (Kind::CondTail, "jump into the middle of an instruction or to undecodable bytes")
+                }
+                _ => continue,
+            };
+            self.blocks[i].set_kind(kind);
+            if kind != Kind::Unknown {
+                self.flags |= flag::DANGLING;
+            }
+            if report {
+                self.diag(DiagCode::FunctionBoundary, block.end(), what);
+            }
+        }
+    }
+
+    fn for_successors(&self, block: &Block, mut f: impl FnMut(usize)) {
+        let mut edge = |target: u32| {
+            if let Some(index) = self.block_at(target) {
+                f(index);
+            }
+        };
+        match block.kind() {
+            Kind::Fallthrough | Kind::CondTail => edge(block.end()),
+            Kind::Jump => edge(block.payload),
+            Kind::CondJump => {
+                edge(block.payload);
+                edge(block.end());
+            }
+            Kind::Switch => {
+                if let Some(table) = self.tables.get(block.payload as usize) {
+                    let (start, len) = (table.targets_start as usize, table.targets_len as usize);
+                    self.table_targets[start..start + len].iter().for_each(|&t| edge(t));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `self.preds[b] = (number of edges into b, one predecessor)`.
+    fn compute_preds(&mut self) {
+        let mut preds = std::mem::take(&mut self.preds);
+        preds.clear();
+        preds.resize(self.blocks.len(), (0, 0));
+        for (index, block) in self.blocks.iter().enumerate() {
+            self.for_successors(block, |succ| {
+                preds[succ].0 += 1;
+                preds[succ].1 = index as u32;
+            });
+        }
+        self.preds = preds;
+    }
+
+    /// The block holding the instruction at `va` and the straight-line chain of sole
+    /// predecessors that leads to it.
+    fn chain(&self, va: u32) -> Vec<ChainBlock> {
+        let Some(mut current) = self.blocks.partition_point(|b| b.start <= va).checked_sub(1) else {
+            return Vec::new();
+        };
+        let block = self.blocks[current];
+        let mut chain = vec![ChainBlock { start: block.start, end: block.end(), exit: ChainExit::Plain }];
+        let mut bytes = block.end() - block.start;
+        while chain.len() < MAX_CHAIN_BLOCKS {
+            let to = self.blocks[current].start;
+            let (count, pred) = self.preds[current];
+            // The entry has a predecessor that is not in the graph: the caller.
+            if to == self.entry || count != 1 {
+                break;
+            }
+            let block = self.blocks[pred as usize];
+            bytes += block.end() - block.start;
+            if bytes > MAX_CHAIN_BYTES || chain.iter().any(|c| c.start == block.start) {
+                break;
+            }
+            let exit = match block.kind() {
+                Kind::CondJump if block.payload == to && block.end() == to => ChainExit::Plain,
+                Kind::CondJump if block.payload == to => ChainExit::Taken,
+                Kind::CondJump | Kind::CondTail => ChainExit::NotTaken,
+                _ => ChainExit::Plain,
+            };
+            chain.insert(0, ChainBlock { start: block.start, end: block.end(), exit });
+            current = pred as usize;
+        }
+        chain
+    }
+
+    /// For register `reg`: the fact that holds at the start of every block, by a forward
+    /// must-analysis over the current blocks. Nothing is known at the function entry.
+    fn reg_states(&mut self, reg: u8) -> usize {
+        if let Some(at) = self.fact_cache.iter().position(|(r, _)| *r == reg) {
+            return at;
+        }
+        let ctx = self.ctx;
+        let effects: Vec<RegEffect> = self
+            .blocks
+            .iter()
+            .map(|b| {
+                match ctx
+                    .space
+                    .bytes_from(b.start)
+                    .and_then(|bytes| bytes.get(..(b.end() - b.start) as usize))
+                {
+                    Some(bytes) => I::block_effect(bytes, ctx.space.va(b.start), reg, ctx.win64),
+                    None => RegEffect::Set(RegFact::Unknown),
+                }
+            })
+            .collect();
+        let mut states: Vec<Option<RegFact>> = vec![None; self.blocks.len()];
+        let mut work = Vec::new();
+        if let Some(entry) = self.block_at(self.entry) {
+            states[entry] = Some(RegFact::Unknown);
+            work.push(entry);
+        }
+        while let Some(index) = work.pop() {
+            let out = match effects[index] {
+                RegEffect::Keep => states[index],
+                RegEffect::Set(fact) => Some(fact),
+            };
+            let Some(out) = out else { continue };
+            self.for_successors(&self.blocks[index], |succ| {
+                let merged = match states[succ] {
+                    None => out,
+                    Some(old) => meet(old, out),
+                };
+                if states[succ] != Some(merged) {
+                    states[succ] = Some(merged);
+                    work.push(succ);
+                }
+            });
+        }
+        self.fact_cache.push((reg, states));
+        self.fact_cache.len() - 1
+    }
+
+    /// Proves what the indirect jump at `va` does on the current blocks.
+    fn prove(&mut self, va: u32) -> JumpProof {
+        let chain = self.chain(va);
+        let Some(first) = chain.first().and_then(|c| self.block_at(c.start)) else {
+            return JumpProof::Unresolved { table_like: false, needs: 0 };
+        };
+        let mut proof = self.prove_with(&chain, &[RegFact::Unknown; 16]);
+        if let JumpProof::Unresolved { needs, .. } = proof
+            && needs != 0
+            && self.blocks.len() <= MAX_FACT_BLOCKS
+        {
+            let mut facts = [RegFact::Unknown; 16];
+            for reg in (0..16u8).filter(|r| needs >> r & 1 != 0) {
+                let cache = self.reg_states(reg);
+                facts[usize::from(reg)] = self.fact_cache[cache].1[first].unwrap_or(RegFact::Unknown);
+            }
+            if facts.iter().any(|f| *f != RegFact::Unknown) {
+                proof = self.prove_with(&chain, &facts);
+            }
+        }
+        proof
+    }
+
+    fn prove_with(&mut self, chain: &[ChainBlock], facts: &[RegFact; 16]) -> JumpProof {
+        let ctx = self.ctx;
+        let code = |start: u32, end: u32| {
+            let bytes = ctx.space.bytes_from(start)?.get(..(end.checked_sub(start)?) as usize)?;
+            Some((bytes, ctx.space.va(start)))
+        };
+        self.weak_hits.clear();
+        let mut check = Checker::<I> {
+            ctx,
+            starts: &self.starts,
+            covered: &self.covered,
+            overlay: &self.overlay,
+            entry: self.entry,
+            candidate: self.candidate,
+            weak_hits: &mut self.weak_hits,
+            _isa: PhantomData,
+        };
+        I::resolve_jump(ctx.image, &code, chain, &|reg| facts[usize::from(reg & 15)], &mut check)
+    }
+
+    /// Tries to resolve the pending indirect jumps. Returns whether new code was queued.
+    fn resolve_pending(&mut self) -> bool {
+        self.build_blocks();
+        self.fix_edges(false);
+        self.compute_preds();
+        self.fact_cache.clear();
+        let pending = std::mem::take(&mut self.pending);
+        let mut progress = false;
+        for &index in &pending {
+            let run = self.runs[index];
+            if self.banned.contains(&run.last) {
+                self.runs[index].payload = 1;
+                continue;
+            }
+            match self.prove(run.last) {
+                JumpProof::Table(table) if self.weak_hits.is_empty() => {
+                    let targets_start = self.table_targets.len() as u32;
+                    for &va in &table.targets {
+                        // Targets passed `plausible_target`, so they are executable RVAs.
+                        let rva = self.ctx.space.code_rva(va).unwrap_or(NONE);
+                        self.table_targets.push(rva);
+                        self.stack.push(rva);
+                    }
+                    self.runs[index].kind = Kind::Switch;
+                    self.runs[index].payload = self.tables.len() as u32;
+                    if table.truncated {
+                        self.flags |= flag::TRUNCATED_TABLE;
+                    }
+                    self.tables.push(TableRec {
+                        table_va: table.table_va,
+                        entry: table.entry,
+                        load_va: self.ctx.space.rva(table.load_va).unwrap_or(run.last),
+                        targets_start,
+                        targets_len: table.targets.len() as u32,
+                        jump: run.last,
+                        truncated: table.truncated,
+                    });
+                    progress = true;
+                }
+                JumpProof::Table(_) => {
+                    // The table is sound but some targets start fragments that are (weakly)
+                    // marked as other functions. The driver decides whether they are ours.
+                    self.blocked.extend_from_slice(&self.weak_hits);
+                    self.runs[index].payload = 1;
+                    self.pending.push(index);
+                }
+                JumpProof::Constant(target) => {
+                    let (kind, payload) = self.direct_jump(run.last, target);
+                    self.runs[index].kind = kind;
+                    self.runs[index].payload = payload;
+                    progress = true;
+                }
+                JumpProof::Unresolved { table_like, .. } => {
+                    self.runs[index].payload = u32::from(table_like);
+                    self.pending.push(index);
+                }
+            }
+        }
+        progress
+    }
+
+    /// Checks every recovered table against the final blocks. A table whose proof no longer
+    /// gives the same targets is banned and `false` is returned: the function must be explored
+    /// again without it.
+    fn tables_hold(&mut self) -> bool {
+        if self.tables.is_empty() {
+            return true;
+        }
+        self.build_blocks();
+        self.fix_edges(false);
+        self.compute_preds();
+        self.fact_cache.clear();
+        let before = self.banned.len();
+        for index in 0..self.tables.len() {
+            let table = self.tables[index];
+            let (start, len) = (table.targets_start as usize, table.targets_len as usize);
+            let all_blocks =
+                self.table_targets[start..start + len].iter().all(|&t| self.block_at(t).is_some());
+            let same = all_blocks
+                && match self.prove(table.jump) {
+                    JumpProof::Table(proof) if self.weak_hits.is_empty() => {
+                        proof.table_va == table.table_va
+                            && proof.targets.len() == len
+                            && proof
+                                .targets
+                                .iter()
+                                .zip(&self.table_targets[start..start + len])
+                                .all(|(&va, &rva)| self.ctx.space.code_rva(va) == Some(rva))
+                    }
+                    _ => false,
+                };
+            if !same {
+                self.banned.push(table.jump);
+            }
+        }
+        self.banned.len() == before
+    }
+
+    fn finish(&mut self) -> FuncData {
+        self.build_blocks();
+        self.fix_edges(true);
+        let mut data = FuncData {
+            blocks: self.blocks.clone(),
+            calls: self.block_calls.clone(),
+            tables: self.tables.clone(),
+            table_targets: self.table_targets.clone(),
+            refs: std::mem::take(&mut self.refs),
+            blocked: std::mem::take(&mut self.blocked),
+            import_jumps: std::mem::take(&mut self.import_jumps),
+            diags: Vec::new(),
+            insns: self.insns,
+            unresolved_table_like: 0,
+            unresolved_other: 0,
+            flags: self.flags,
+        };
+        data.refs.sort_unstable();
+        data.refs.dedup();
+        data.blocked.sort_unstable();
+        data.blocked.dedup();
+        data.import_jumps.sort_unstable();
+        if self.tables_off {
+            data.flags |= flag::TABLES_OFF;
+            self.diag(
+                DiagCode::SizeCutoff,
+                self.entry,
+                "jump tables abandoned: proofs kept failing revalidation",
+            );
+        }
+        for table in &self.tables {
+            if table.truncated {
+                self.diags.push(Diag {
+                    code: DiagCode::Heuristic,
+                    at: table.jump,
+                    what: "jump table cut at the first implausible entry: the selector bound is not proven",
+                });
+            }
+        }
+        for run in &self.runs {
+            if run.kind == Kind::IndirectJump {
+                data.flags |= flag::UNRESOLVED;
+                if run.payload != 0 {
+                    data.unresolved_table_like += 1;
+                    self.diags.push(Diag {
+                        code: DiagCode::UnresolvedIndirectJump,
+                        at: run.last,
+                        what: "an indexed load feeds the jump but no table was proven",
+                    });
+                } else {
+                    data.unresolved_other += 1;
+                }
+            }
+        }
+        for block in &data.blocks {
+            match block.kind() {
+                Kind::Invalid => data.flags |= flag::INVALID,
+                Kind::Unknown => data.flags |= flag::UNKNOWN,
+                _ => {}
+            }
+        }
+        data.flags |= self.flags;
+        data.diags = std::mem::take(&mut self.diags);
+        data.diags.sort_unstable_by_key(|d| (d.at, d.code, d.what));
+        data
+    }
+}
+
+/// The greatest fact implied by both.
+fn meet(a: RegFact, b: RegFact) -> RegFact {
+    let narrow = |f: RegFact| match f {
+        RegFact::Const(c) => c <= u64::from(u32::MAX),
+        RegFact::Zext32 => true,
+        RegFact::Unknown => false,
+    };
+    match (a, b) {
+        _ if a == b => a,
+        _ if narrow(a) && narrow(b) => RegFact::Zext32,
+        _ => RegFact::Unknown,
+    }
+}
+
+struct Checker<'s, 'c, 'a, I: Isa> {
+    ctx: &'c Ctx<'a>,
+    starts: &'s PagedBits,
+    covered: &'s PagedBits,
+    overlay: &'s PagedBits,
+    entry: u32,
+    candidate: bool,
+    weak_hits: &'s mut Vec<u32>,
+    _isa: PhantomData<I>,
+}
+
+impl<I: Isa> TargetCheck for Checker<'_, '_, '_, I> {
+    fn plausible_target(&mut self, va: u64, strict: bool) -> bool {
+        let ctx = self.ctx;
+        let Some(rva) = ctx.space.code_rva(va) else { return false };
+        let owned = self.candidate && (ctx.frozen.get(rva) || self.overlay.get(rva));
+        if owned || ctx.data_boundary(rva, rva + 1).is_some() {
+            return false;
+        }
+        if rva != self.entry && ctx.entries.get(rva) {
+            if strict || ctx.strong.get(rva) {
+                return false;
+            }
+            self.weak_hits.push(rva);
+            return true;
+        }
+        if self.starts.get(rva) {
+            return true;
+        }
+        if self.covered.get(rva) {
+            return false;
+        }
+        let Some(bytes) = ctx.space.bytes_from(rva) else { return false };
+        I::cursor(bytes, va).step().flow != Flow::Invalid
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn meet_of_facts() {
+        use RegFact::*;
+        assert_eq!(meet(Const(5), Const(5)), Const(5));
+        assert_eq!(meet(Const(5), Const(6)), Zext32);
+        assert_eq!(meet(Const(5), Zext32), Zext32);
+        assert_eq!(meet(Const(1 << 40), Zext32), Unknown);
+        assert_eq!(meet(Const(1 << 40), Const(1 << 40)), Const(1 << 40));
+        assert_eq!(meet(Unknown, Const(1)), Unknown);
+        assert_eq!(meet(Zext32, Zext32), Zext32);
+    }
+}
