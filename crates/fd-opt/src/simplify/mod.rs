@@ -148,6 +148,8 @@ pub struct SimplifyScratch {
     /// The dominator tree matches the current control-flow graph.
     dom_valid: bool,
     cse_at: u32,
+    /// The clock when conditions over parameters were last looked for and none was found.
+    sink_at: u32,
 }
 
 impl SimplifyScratch {
@@ -180,6 +182,7 @@ pub fn simplify(func: &mut Function, scratch: &mut SimplifyScratch) -> SimplifyS
     }
     scratch.edits = 1;
     scratch.cse_at = 0;
+    scratch.sink_at = 0;
     scratch.cfg_dirty = true;
     scratch.params_dirty = true;
     scratch.dom_valid = false;
@@ -204,6 +207,8 @@ pub fn simplify(func: &mut Function, scratch: &mut SimplifyScratch) -> SimplifyS
             }
             if simplifier.s.params_dirty {
                 simplifier.parameters();
+            }
+            if simplifier.s.sink_at != simplifier.s.edits {
                 simplifier.sink_conditions();
             }
             if simplifier.s.cse_at != simplifier.s.edits {
@@ -377,16 +382,12 @@ impl Simplifier<'_> {
     /// `value` has just lost a use. Whatever depends on its use count is revisited: the value
     /// itself when it is dead; the remaining user when it is the only one left and `value` is
     /// an operation some rule wants single-use (the complements of De Morgan, the wide operation
-    /// under a truncation); the parameter phase for 1-bit values, whose conditions over
-    /// parameters depend on use counts. A constant with thousands of former users is not worth
-    /// a walk over its user list every time it is down to one.
+    /// under a truncation). A constant with thousands of former users is not worth a walk over
+    /// its user list every time it is down to one. (The phases look at the whole function
+    /// whenever anything changed, so they need no notice.)
     fn lost_use(&mut self, value: Inst) {
         let count = self.s.uses.count(value);
-        let data = self.func.inst(value);
-        let op = data.op;
-        if data.ty == Ty::I1 && (op == Op::Param || count <= 1) {
-            self.s.params_dirty = true;
-        }
+        let op = self.func.op(value);
         if count == 0 {
             self.touch(value);
             self.s.params_dirty |= op == Op::Param;

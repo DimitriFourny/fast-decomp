@@ -39,6 +39,13 @@ impl Simplifier<'_> {
 
     /// Runs the rewrite wherever it applies. `cfg` must be current.
     pub(super) fn sink_conditions(&mut self) {
+        let before = self.s.edits;
+        self.sink_in_every_block();
+        // After a change the predecessors may offer more: look again next time round.
+        self.s.sink_at = if self.s.edits == before { before } else { 0 };
+    }
+
+    fn sink_in_every_block(&mut self) {
         for i in 0..self.s.cfg.rpo().len() {
             let block = self.s.cfg.rpo()[i];
             let bit_params =

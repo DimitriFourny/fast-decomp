@@ -121,12 +121,24 @@ fn deep_sweep() {
     let mut harness = Harness::new();
     for seed in 0..programs {
         let seed = 1_000_000 + seed;
-        let config = if seed % 4 == 0 {
-            GenConfig::lifted(1 + (seed as usize % 40), 1 + (seed as usize / 7 % 9))
-        } else {
-            GenConfig::stress(1 + (seed as usize % 14), 1 + (seed as usize / 5 % 8))
-        };
-        harness.check(seed, &config, 24);
+        harness.check(seed, &sweep_config(seed), 24);
     }
     harness.report("deep sweep");
+}
+
+fn sweep_config(seed: u64) -> GenConfig {
+    if seed.is_multiple_of(4) {
+        GenConfig::lifted(1 + (seed as usize % 40), 1 + (seed as usize / 7 % 9))
+    } else {
+        GenConfig::stress(1 + (seed as usize % 14), 1 + (seed as usize / 5 % 8))
+    }
+}
+
+/// Reproduces one program of the deep sweep: `FD_OPT_SEED=1007257 cargo test -p fd-opt --test
+/// random one_seed -- --ignored`.
+#[test]
+#[ignore = "reproduces a seed of the deep sweep"]
+fn one_seed() {
+    let seed: u64 = std::env::var("FD_OPT_SEED").ok().and_then(|n| n.parse().ok()).expect("FD_OPT_SEED");
+    Harness::new().check(seed, &sweep_config(seed), 24);
 }
