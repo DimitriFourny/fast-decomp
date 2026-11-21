@@ -176,25 +176,69 @@
 !family glibc sysv-amd64 libc
 _Exit|v|status:i|n|0
 _Fork|#__pid_t;|||1
+_IO_fclose|i|stream:*#FILE;||3
+_IO_fdopen|*#FILE;|fd:i,modes:^c||3
+_IO_feof|i|stream:*#FILE;||3
+_IO_ferror|i|stream:*#FILE;||3
+_IO_fflush|i|stream:*#FILE;||3
+_IO_fgets|*c|s:*c,n:i,stream:*#FILE;||3
+_IO_flockfile|v|stream:*#FILE;||3
+_IO_flush_all_linebuffered|v|||b
+_IO_fopen|*#FILE;|filename:^c,modes:^c||3
+_IO_fprintf|i|stream:*#FILE;,format:^c|vf1|3
+_IO_fputs|i|s:^c,stream:*#FILE;||3
+_IO_fread|z|ptr:*v,size:z,n:z,stream:*#FILE;||3
+_IO_ftell|l|stream:*#FILE;||3
+_IO_ftrylockfile|i|stream:*#FILE;||3
+_IO_funlockfile|v|stream:*#FILE;||3
+_IO_fwrite|z|ptr:^v,size:z,n:z,s:*#FILE;||3
+_IO_getc|i|stream:*#FILE;||3
+_IO_popen|*#FILE;|command:^c,modes:^c||3
+_IO_printf|i|format:^c|vf0|3
+_IO_putc|i|c:i,stream:*#FILE;||3
+_IO_puts|i|s:^c||3
+_IO_setbuffer|v|stream:*#FILE;,buf:*c,size:z||3
+_IO_setvbuf|i|stream:*#FILE;,buf:*c,modes:i,n:z||3
+_IO_sprintf|i|s:*c,format:^c|vf1|3
+_IO_sscanf|i|s:^c,format:^c|vs1|3
+_IO_ungetc|i|c:i,stream:*#FILE;||3
+_IO_vfprintf|i|s:*#FILE;,format:^c,arg:x||3
+_IO_vsprintf|i|s:*c,format:^c,arg:x||3
 __argz_count|z|argz:^c,len:z||2
 __argz_next|*c|argz:^c,argz_len:z,entry:^c||2
 __argz_stringify|v|argz:*c,len:z,sep:i||2
 __asprintf|i|ptr:**c,fmt:^c|vf1|3
 __asprintf_chk|i|ptr:**c,flag:i,fmt:^c|vf2|4
+__backtrace|i|array:**v,size:i||1b
+__backtrace_symbols|**c|array:^*v,size:i||1b
+__backtrace_symbols_fd|v|array:^*v,size:i,fd:i||1b
+__bzero|v|s:*v,n:z||1c
+__clock_gettime|i|clock_id:#clockid_t;,tp:*@struct timespec;||1a
+__clone|i|fn:(i*v),child_stack:*v,flags:i,arg:*v|v|1l
+__close|i|fd:i||1
 __cmsg_nxthdr|*@struct cmsghdr;|mhdr:*@struct msghdr;,cmsg:*@struct cmsghdr;||5
 __confstr_chk|z|name:i,buf:*c,len:z,buflen:z||6
+__connect|i|fd:i,addr:#__CONST_SOCKADDR_ARG;,len:#socklen_t;||12
 __ctype_b_loc|*^t|||7
 __ctype_get_mb_cur_max|z|||0
 __ctype_tolower_loc|*^#__int32_t;|||7
 __ctype_toupper_loc|*^#__int32_t;|||7
 __dcgettext|*c|domainname:^c,msgid:^c,category:i||8
 __dgettext|*c|domainname:^c,msgid:^c||8
+__dn_comp|i|a1:^c,a2:*h,a3:i,a4:**h,a5:**h||t
+__dn_expand|i|a1:^h,a2:^h,a3:^h,a4:*c,a5:i||t
+__dn_skipname|i|a1:^h,a2:^h||t
 __dprintf_chk|i|fd:i,flag:i,fmt:^c|vf2|4
+__dup2|i|fd:i,fd2:i||1
+__duplocale|#locale_t;|dataset:#locale_t;||1q
+__endmntent|i|stream:*#FILE;||14
 __errno_location|*i|||9
 __explicit_bzero_chk|v|dest:*v,len:z,destlen:z||a
 __fbufsize|z|fp:*#FILE;||b
+__fcntl|i|fd:i,cmd:i|v|1n
 __fdelt_chk|l|d:l||c
 __fdelt_warn|l|d:l||c
+__ffs|i|i:i||1c
 __fgets_chk|*c|s:*c,size:z,n:i,stream:*#FILE;||4
 __fgets_unlocked_chk|*c|s:*c,size:z,n:i,stream:*#FILE;||4
 __fgetws_chk|*w|s:*w,size:z,n:i,stream:*#__FILE;||d
@@ -203,6 +247,7 @@ __finite|i|value:d||e
 __finitef|i|value:f||e
 __finitel|i|value:e||e
 __flbf|i|fp:*#FILE;||b
+__fork|#__pid_t;|||1
 __fpclassify|i|value:d||e
 __fpclassifyf|i|value:f||e
 __fpclassifyl|i|value:e||e
@@ -213,27 +258,41 @@ __fread_chk|z|ptr:*v,ptrlen:z,size:z,n:z,stream:*#FILE;||4
 __fread_unlocked_chk|z|ptr:*v,ptrlen:z,size:z,n:z,stream:*#FILE;||4
 __freadable|i|fp:*#FILE;||b
 __freading|i|fp:*#FILE;||b
+__freelocale|v|dataset:#locale_t;||1q
 __fsetlocking|i|fp:*#FILE;,type:i||b
 __fwprintf_chk|i|stream:*#__FILE;,flag:i,format:^w|vf2|d
 __fwritable|i|fp:*#FILE;||b
 __fwriting|i|fp:*#FILE;||b
+__getauxval|m|type:m||2l
 __getcwd_chk|*c|buf:*c,size:z,buflen:z||6
 __getdelim|#__ssize_t;|lineptr:**c,n:*z,delimiter:i,stream:*#FILE;||3
 __getdomainname_chk|i|buf:*c,buflen:z,nreal:z||6
 __getgroups_chk|i|size:i,list:*#__gid_t;,listlen:z||6
 __gethostname_chk|i|buf:*c,buflen:z,nreal:z||6
 __getlogin_r_chk|i|buf:*c,buflen:z,nreal:z||6
+__getmntent_r|*@struct mntent;|stream:*#FILE;,result:*@struct mntent;,buffer:*c,bufsize:i||14
 __getpagesize|i|||f
 __getpgid|#__pid_t;|pid:#__pid_t;||1
+__getpid|#__pid_t;|||1
 __getwd_chk|*c|buf:*c,buflen:z||6
+__gmtime_r|*@struct tm;|timer:^#time_t;,tp:*@struct tm;||1a
 __h_errno_location|*i|||g
+__isalnum_l|i|a1:i,a2:#locale_t;||7
+__isalpha_l|i|a1:i,a2:#locale_t;||7
+__isascii_l|i|c:i||7
+__isblank_l|i|a1:i,a2:#locale_t;||7
 __iscanonicall|i|x:e||h
+__iscntrl_l|i|a1:i,a2:#locale_t;||7
+__isctype|i|c:i,mask:i||7
+__isdigit_l|i|a1:i,a2:#locale_t;||7
 __iseqsig|i|x:d,y:d||e
 __iseqsigf|i|x:f,y:f||e
 __iseqsigl|i|x:e,y:e||e
+__isgraph_l|i|a1:i,a2:#locale_t;||7
 __isinf|i|value:d||e
 __isinff|i|value:f||e
 __isinfl|i|value:e||e
+__islower_l|i|a1:i,a2:#locale_t;||7
 __isnan|i|value:d||e
 __isnanf|i|value:f||e
 __isnanl|i|value:e||e
@@ -269,100 +328,258 @@ __isoc23_wcstoull|r|nptr:^w,endptr:**w,base:i||i
 __isoc23_wcstoull_l|r|nptr:^w,endptr:**w,base:i,loc:#locale_t;||i
 __isoc23_wcstoumax|#uintmax_t;|nptr:^#__gwchar_t;,endptr:**#__gwchar_t;,base:i||j
 __isoc23_wscanf|i|format:^w|vs0|i
+__isoc99_fscanf|i|stream:*#FILE;,format:^c|vs1|3
+__isoc99_fwscanf|i|stream:*#__FILE;,format:^w|vs1|i
+__isoc99_scanf|i|format:^c|vs0|3
+__isoc99_sscanf|i|s:^c,format:^c|vs1|3
+__isoc99_swscanf|i|s:^w,format:^w|vs1|i
+__isoc99_vfscanf|i|s:*#FILE;,format:^c,arg:x||3
+__isoc99_vfwscanf|i|s:*#__FILE;,format:^w,arg:x||i
+__isoc99_vscanf|i|format:^c,arg:x||3
+__isoc99_vsscanf|i|s:^c,format:^c,arg:x||3
+__isoc99_vswscanf|i|s:^w,format:^w,arg:x||i
+__isoc99_vwscanf|i|format:^w,arg:x||i
+__isoc99_wscanf|i|format:^w|vs0|i
+__isprint_l|i|a1:i,a2:#locale_t;||7
+__ispunct_l|i|a1:i,a2:#locale_t;||7
 __issignaling|i|value:d||e
 __issignalingf|i|value:f||e
 __issignalingl|i|value:e||e
+__isspace_l|i|a1:i,a2:#locale_t;||7
+__isupper_l|i|a1:i,a2:#locale_t;||7
+__iswalnum_l|i|wc:#wint_t;,locale:#locale_t;||34
+__iswalpha_l|i|wc:#wint_t;,locale:#locale_t;||34
+__iswblank_l|i|wc:#wint_t;,locale:#locale_t;||34
+__iswcntrl_l|i|wc:#wint_t;,locale:#locale_t;||34
+__iswctype|i|wc:#wint_t;,desc:#wctype_t;||33
+__iswctype_l|i|wc:#wint_t;,desc:#wctype_t;,locale:#locale_t;||34
+__iswdigit_l|i|wc:#wint_t;,locale:#locale_t;||34
+__iswgraph_l|i|wc:#wint_t;,locale:#locale_t;||34
+__iswlower_l|i|wc:#wint_t;,locale:#locale_t;||34
+__iswprint_l|i|wc:#wint_t;,locale:#locale_t;||34
+__iswpunct_l|i|wc:#wint_t;,locale:#locale_t;||34
+__iswspace_l|i|wc:#wint_t;,locale:#locale_t;||34
+__iswupper_l|i|wc:#wint_t;,locale:#locale_t;||34
+__iswxdigit_l|i|wc:#wint_t;,locale:#locale_t;||34
+__isxdigit_l|i|a1:i,a2:#locale_t;||7
+__libc_calloc|*v|nmemb:z,size:z||1g
 __libc_current_sigrtmax|i|||k
 __libc_current_sigrtmin|i|||k
+__libc_dn_expand|i|a1:^h,a2:^h,a3:^h,a4:*c,a5:i||t
+__libc_dn_skipname|i|a1:^h,a2:^h||t
+__libc_fcntl64|i|fd:i,cmd:i|v|1n
+__libc_fork|#__pid_t;|||1
+__libc_free|v|ptr:*v||1g
+__libc_mallinfo|@struct mallinfo;|||1g
+__libc_malloc|*v|size:z||1g
+__libc_mallopt|i|param:i,val:i||1g
+__libc_memalign|*v|alignment:z,size:z||1g
+__libc_msgrcv|y|msqid:i,msgp:*v,msgsz:z,msgtyp:l,msgflg:i||39
+__libc_msgsnd|i|msqid:i,msgp:^v,msgsz:z,msgflg:i||39
+__libc_pvalloc|*v|size:z||1g
+__libc_realloc|*v|ptr:*v,size:z||1g
+__libc_reallocarray|*v|ptr:*v,nmemb:z,size:z||1g
+__libc_res_dnok|i|a1:^c||t
+__libc_res_hnok|i|a1:^c||t
+__libc_secure_getenv|*c|name:^c||0
+__libc_system|i|command:^c||0
+__libc_valloc|*v|size:z||1g
 __longjmp_chk|v|env:*@struct __jmp_buf_tag;,val:i|n|l
+__madvise|i|addr:*v,len:z,advice:i||35
 __mbrlen|z|s:^c,n:z,ps:*#mbstate_t;||i
+__mbrtowc|z|pwc:*w,s:^c,n:z,p:*#mbstate_t;||i
 __mbsnrtowcs_chk|z|dst:*w,src:*^c,nmc:z,len:z,ps:*#mbstate_t;,dstlen:z||d
 __mbsrtowcs_chk|z|dst:*w,src:*^c,len:z,ps:*#mbstate_t;,dstlen:z||d
 __mbstowcs_chk|z|dst:*w,src:^c,len:z,dstlen:z||m
 __memcmpeq|i|s1:^v,s2:^v,n:z||n
 __mempcpy|*v|dest:*v,src:^v,n:z||n
+__mktemp|*c|template:*c||0
+__mprotect|i|addr:*v,len:z,prot:i||35
 __mq_open_2|#mqd_t;|name:^c,oflag:i||o
+__munmap|i|addr:*v,len:z||35
+__nanosleep|i|requested_time:^@struct timespec;,remaining:*@struct timespec;||1a
+__newlocale|#locale_t;|category_mask:i,locale:^c,base:#locale_t;||1q
+__nl_langinfo_l|*c|item:#nl_item;,l:#locale_t;||3a
+__ns_name_compress|i|a1:^c,a2:*h,a3:z,a4:*^h,a5:*^h||3b
+__ns_name_ntop|i|a1:^h,a2:*c,a3:z||3b
+__ns_name_pack|i|a1:^h,a2:*h,a3:i,a4:*^h,a5:*^h||3b
+__ns_name_pton|i|a1:^c,a2:*h,a3:z||3b
+__ns_name_skip|i|a1:*^h,a2:^h||3b
+__ns_name_uncompress|i|a1:^h,a2:^h,a3:^h,a4:*c,a5:z||3b
+__ns_name_unpack|i|a1:^h,a2:^h,a3:^h,a4:*h,a5:z||3b
 __obstack_printf_chk|i|obstack:*@struct obstack;,flag:i,format:^c|vf2|4
 __obstack_vprintf_chk|i|obstack:*@struct obstack;,flag:i,format:^c,args:x||4
+__open|i|file:^c,oflag:i|vo1|1n
+__open64|i|file:^c,oflag:i|vo1|1n
 __open64_2|i|path:^c,oflag:i||p
 __open_2|i|path:^c,oflag:i||p
 __openat64_2|i|fd:i,path:^c,oflag:i||p
 __openat_2|i|fd:i,path:^c,oflag:i||p
 __overflow|i|a1:*#FILE;,a2:i||3
+__pipe|i|pipedes:*i||1
+__poll|i|fds:*@struct pollfd;,nfds:#nfds_t;,timeout:i||3f
 __poll_chk|i|fds:*@struct pollfd;,nfds:#nfds_t;,timeout:i,fdslen:m||q
 __ppoll_chk|i|fds:*@struct pollfd;,nfds:#nfds_t;,timeout:^@struct timespec;,ss:^@__sigset_t;,fdslen:m||q
 __pread64_chk|y|fd:i,buf:*v,nbytes:z,offset:#__off64_t;,bufsize:z||6
 __pread_chk|y|fd:i,buf:*v,nbytes:z,offset:#__off_t;,bufsize:z||6
 __printf_chk|i|flag:i,format:^c|vf1|4
+__pthread_getspecific|*v|key:#pthread_key_t;||r
+__pthread_key_create|i|key:*#pthread_key_t;,destr_function:(v*v)||r
+__pthread_mutex_destroy|i|mutex:*@pthread_mutex_t;||r
+__pthread_mutex_init|i|mutex:*@pthread_mutex_t;,mutexattr:^@pthread_mutexattr_t;||r
+__pthread_mutex_lock|i|mutex:*@pthread_mutex_t;||r
+__pthread_mutex_trylock|i|mutex:*@pthread_mutex_t;||r
+__pthread_mutex_unlock|i|mutex:*@pthread_mutex_t;||r
+__pthread_mutexattr_destroy|i|attr:*@pthread_mutexattr_t;||r
+__pthread_mutexattr_init|i|attr:*@pthread_mutexattr_t;||r
+__pthread_mutexattr_settype|i|attr:*@pthread_mutexattr_t;,kind:i||r
+__pthread_once|i|once_control:*#pthread_once_t;,init_routine:(v)||r
 __pthread_register_cancel|v|buf:*@__pthread_unwind_buf_t;||r
 __pthread_register_cancel_defer|v|buf:*@__pthread_unwind_buf_t;||r
+__pthread_rwlock_destroy|i|rwlock:*@pthread_rwlock_t;||r
+__pthread_rwlock_init|i|rwlock:*@pthread_rwlock_t;,attr:^@pthread_rwlockattr_t;||r
+__pthread_rwlock_rdlock|i|rwlock:*@pthread_rwlock_t;||r
+__pthread_rwlock_tryrdlock|i|rwlock:*@pthread_rwlock_t;||r
+__pthread_rwlock_trywrlock|i|rwlock:*@pthread_rwlock_t;||r
+__pthread_rwlock_unlock|i|rwlock:*@pthread_rwlock_t;||r
+__pthread_rwlock_wrlock|i|rwlock:*@pthread_rwlock_t;||r
+__pthread_setspecific|i|key:#pthread_key_t;,pointer:^v||r
 __pthread_unregister_cancel|v|buf:*@__pthread_unwind_buf_t;||r
 __pthread_unregister_cancel_restore|v|buf:*@__pthread_unwind_buf_t;||r
 __pthread_unwind_next|v|buf:*@__pthread_unwind_buf_t;|n|r
 __ptsname_r_chk|i|fd:i,buf:*c,buflen:z,nreal:z||m
+__read|y|fd:i,buf:*v,nbytes:z||1
 __read_chk|y|fd:i,buf:*v,nbytes:z,buflen:z||6
 __readlink_chk|y|path:^c,buf:*c,len:z,buflen:z||6
 __readlinkat_chk|y|fd:i,path:^c,buf:*c,len:z,buflen:z||6
 __realpath_chk|*c|name:^c,resolved:*c,resolvedlen:z||m
+__recv|y|fd:i,buf:*v,n:z,flags:i||12
 __recv_chk|y|fd:i,buf:*v,n:z,buflen:z,flags:i||s
 __recvfrom_chk|y|fd:i,buf:*v,n:z,buflen:z,flags:i,addr:#__SOCKADDR_ARG;,addr_len:*#socklen_t;||s
+__res_dnok|i|a1:^c||t
+__res_hnok|i|a1:^c||t
 __res_init|i|||t
+__res_mailok|i|a1:^c||t
+__res_mkquery|i|a1:i,a2:^c,a3:i,a4:i,a5:^h,a6:i,a7:^h,a8:*h,a9:i||t
 __res_nclose|v|a1:#res_state;||t
 __res_ninit|i|a1:#res_state;||t
+__res_nmkquery|i|a1:#res_state;,a2:i,a3:^c,a4:i,a5:i,a6:^h,a7:i,a8:^h,a9:*h,a10:i||t
+__res_nquery|i|a1:#res_state;,a2:^c,a3:i,a4:i,a5:*h,a6:i||t
+__res_nquerydomain|i|a1:#res_state;,a2:^c,a3:^c,a4:i,a5:i,a6:*h,a7:i||t
+__res_nsearch|i|a1:#res_state;,a2:^c,a3:i,a4:i,a5:*h,a6:i||t
+__res_nsend|i|a1:#res_state;,a2:^h,a3:i,a4:*h,a5:i||t
+__res_ownok|i|a1:^c||t
+__res_query|i|a1:^c,a2:i,a3:i,a4:*h,a5:i||t
+__res_querydomain|i|a1:^c,a2:^c,a3:i,a4:i,a5:*h,a6:i||t
 __res_randomid|u|||t
+__res_search|i|a1:^c,a2:i,a3:i,a4:*h,a5:i||t
+__res_send|i|a1:^h,a2:i,a3:*h,a4:i||t
 __res_state|*@struct __res_state;|||t
+__sbrk|*v|delta:#intptr_t;||1
 __sched_cpualloc|*@cpu_set_t;|count:z||u
 __sched_cpucount|i|setsize:z,setp:^@cpu_set_t;||u
 __sched_cpufree|v|set:*@cpu_set_t;||u
+__sched_get_priority_max|i|algorithm:i||3r
+__sched_get_priority_min|i|algorithm:i||3r
+__sched_getparam|i|pid:#__pid_t;,param:*@struct sched_param;||3r
+__sched_getscheduler|i|pid:#__pid_t;||3r
+__sched_setscheduler|i|pid:#__pid_t;,policy:i,param:^@struct sched_param;||3r
+__sched_yield|i|||3r
+__secure_getenv|*c|name:^c||0
+__select|i|nfds:i,readfds:*@fd_set;,writefds:*@fd_set;,exceptfds:*@fd_set;,timeout:*@struct timeval;||3m
+__send|y|fd:i,buf:^v,n:z,flags:i||12
+__sendmmsg|i|fd:i,vmessages:*@struct mmsghdr;,vlen:u,flags:i||12
+__setmntent|*#FILE;|file:^c,mode:^c||14
+__setpgid|i|pid:#__pid_t;,pgid:#__pid_t;||1
+__sigaction|i|sig:i,act:^@struct sigaction;,oact:*@struct sigaction;||k
 __signbit|i|value:d||e
 __signbitf|i|value:f||e
 __signbitl|i|value:e||e
 __sigsetjmp|i|env:*@struct __jmp_buf_tag;,savemask:i||r
+__sigsuspend|i|set:^#sigset_t;||k
+__sigtimedwait|i|set:^#sigset_t;,info:*@siginfo_t;,timeout:^@struct timespec;||k
 __snprintf_chk|i|s:*c,n:z,flag:i,slen:z,format:^c|vf4|4
+__socket|i|domain:i,type:i,protocol:i||12
 __sprintf_chk|i|s:*c,flag:i,slen:z,format:^c|vf3|4
 __stpcpy|*c|dest:*c,src:^c||n
 __stpncpy|*c|dest:*c,src:^c,n:z||n
+__strcasestr|*c|haystack:^c,needle:^c||n
+__strcoll_l|i|s1:^c,s2:^c,l:#locale_t;||n
+__strdup|*c|s:^c||n
+__strerror_r|*c|errnum:i,buf:*c,buflen:z||n
+__strfmon_l|y|s:*c,maxsize:z,loc:#locale_t;,format:^c|vf3|3z
+__strftime_l|z|s:*c,maxsize:z,format:^c,tp:^@struct tm;,loc:#locale_t;||1a
 __strlcat_chk|z|dest:*c,src:^c,n:z,destlen:z||a
 __strlcpy_chk|z|dest:*c,src:^c,n:z,destlen:z||a
+__strndup|*c|string:^c,n:z||n
+__strsep_g|*c|stringp:**c,delim:^c||n
 __strtok_r|*c|s:*c,delim:^c,save_ptr:**c||n
+__strverscmp|i|s1:^c,s2:^c||n
+__strxfrm_l|z|dest:*c,src:^c,n:z,l:#locale_t;||n
 __swprintf_chk|i|s:*w,n:z,flag:i,s_len:z,format:^w|vf4|d
 __sysconf|l|name:i||v
 __syslog_chk|v|pri:i,flag:i,fmt:^c|vf2|w
 __sysv_signal|#__sighandler_t;|sig:i,handler:#__sighandler_t;||k
+__tdelete|*v|key:^v,rootp:**v,compar:#__compar_fn_t;||2x
+__tfind|*v|key:^v,rootp:^*v,compar:#__compar_fn_t;||2x
+__toascii_l|i|c:i||7
 __tolower_l|i|c:i,l:#locale_t;||7
 __toupper_l|i|c:i,l:#locale_t;||7
+__towctrans|#wint_t;|wc:#wint_t;,desc:#wctrans_t;||34
+__towctrans_l|#wint_t;|wc:#wint_t;,desc:#wctrans_t;,locale:#locale_t;||34
+__towlower_l|#wint_t;|wc:#wint_t;,locale:#locale_t;||34
+__towupper_l|#wint_t;|wc:#wint_t;,locale:#locale_t;||34
+__tsearch|*v|key:^v,rootp:**v,compar:#__compar_fn_t;||2x
 __ttyname_r_chk|i|fd:i,buf:*c,buflen:z,nreal:z||6
+__twalk|v|root:^v,action:#__action_fn_t;||2x
+__twalk_r|v|root:^v,a2:(v^v#VISIT;*v),closure:*v||2x
 __uflow|i|a1:*#FILE;||3
+__uselocale|#locale_t;|dataset:#locale_t;||1q
 __vasprintf_chk|i|ptr:**c,flag:i,fmt:^c,arg:x||4
 __vdprintf_chk|i|fd:i,flag:i,fmt:^c,arg:x||4
+__vfork|i|||1
 __vfprintf_chk|i|stream:*#FILE;,flag:i,format:^c,ap:x||4
+__vfscanf|i|s:*#FILE;,format:^c,arg:x||3
 __vfwprintf_chk|i|stream:*#__FILE;,flag:i,format:^w,ap:x||d
 __vprintf_chk|i|flag:i,format:^c,ap:x||4
+__vsnprintf|i|s:*c,maxlen:z,format:^c,arg:x||3
 __vsnprintf_chk|i|s:*c,n:z,flag:i,slen:z,format:^c,ap:x||4
 __vsprintf_chk|i|s:*c,flag:i,slen:z,format:^c,ap:x||4
+__vsscanf|i|s:^c,format:^c,arg:x||3
 __vswprintf_chk|i|s:*w,n:z,flag:i,s_len:z,format:^w,arg:x||d
 __vsyslog_chk|v|pri:i,flag:i,fmt:^c,ap:x||w
 __vwprintf_chk|i|flag:i,format:^w,ap:x||d
+__wait|#__pid_t;|stat_loc:*i||47
+__waitpid|#__pid_t;|pid:#__pid_t;,stat_loc:*i,options:i||47
 __wcpcpy_chk|*w|dest:*w,src:^w,destlen:z||d
 __wcpncpy_chk|*w|dest:*w,src:^w,n:z,destlen:z||d
 __wcrtomb_chk|z|s:*c,wchar:w,p:*#mbstate_t;,buflen:z||d
+__wcscasecmp_l|i|s1:^w,s2:^w,loc:#locale_t;||i
 __wcscat_chk|*w|dest:*w,src:^w,destlen:z||d
+__wcscoll_l|i|s1:^w,s2:^w,loc:#locale_t;||i
 __wcscpy_chk|*w|dest:*w,src:^w,n:z||d
+__wcsftime_l|z|s:*w,maxsize:z,format:^w,tp:^@struct tm;,loc:#locale_t;||i
 __wcslcat_chk|z|dest:*w,src:^w,n:z,destlen:z||d
 __wcslcpy_chk|z|dest:*w,src:^w,n:z,destlen:z||d
+__wcsncasecmp_l|i|s1:^w,s2:^w,n:z,loc:#locale_t;||i
 __wcsncat_chk|*w|dest:*w,src:^w,n:z,destlen:z||d
 __wcsncpy_chk|*w|dest:*w,src:^w,n:z,destlen:z||d
 __wcsnrtombs_chk|z|dst:*c,src:*^w,nwc:z,len:z,ps:*#mbstate_t;,dstlen:z||d
 __wcsrtombs_chk|z|dst:*c,src:*^w,len:z,ps:*#mbstate_t;,dstlen:z||d
 __wcstombs_chk|z|dst:*c,src:^w,len:z,dstlen:z||m
+__wcsxfrm_l|z|s1:*w,s2:^w,n:z,loc:#locale_t;||i
 __wctomb_chk|i|s:*c,wchar:w,buflen:z||m
+__wctrans_l|#wctrans_t;|property:^c,locale:#locale_t;||34
+__wctype_l|#wctype_t;|property:^c,locale:#locale_t;||34
 __wmemcpy_chk|*w|s1:*w,s2:^w,n:z,ns1:z||d
 __wmemmove_chk|*w|s1:*w,s2:^w,n:z,ns1:z||d
 __wmempcpy_chk|*w|s1:*w,s2:^w,n:z,ns1:z||d
 __wmemset_chk|*w|s:*w,c:w,n:z,ns:z||d
 __wprintf_chk|i|flag:i,format:^w|vf1|d
+__write|y|fd:i,buf:^v,n:z||1
 __xpg_basename|*c|path:*c||x
 __xpg_sigpause|i|sig:i||k
+__xpg_strerror_r|i|errnum:i,buf:*c,buflen:z||n
 _dl_find_object|i|address:*v,result:*@struct dl_find_object;||y
 _dl_mcount_wrapper_check|v|selfpc:*v||z
 _exit|v|status:i|n|1
@@ -370,6 +587,7 @@ _flushlbf|v|||b
 _longjmp|v|env:*@struct __jmp_buf_tag;,val:i|n|10
 _obstack_begin|i|a1:*@struct obstack;,a2:i,a3:i,a4:(*vl),a5:(v*v)||11
 _obstack_begin_1|i|a1:*@struct obstack;,a2:i,a3:i,a4:(*v*vl),a5:(v*v*v),a6:*v||11
+_obstack_free|v|a1:*@struct obstack;,a2:*v||11
 _obstack_memory_used|i|a1:*@struct obstack;||11
 _obstack_newchunk|v|a1:*@struct obstack;,a2:i||11
 _setjmp|i|env:*@struct __jmp_buf_tag;||10
@@ -520,6 +738,7 @@ bind_textdomain_codeset|*c|domainname:^c,codeset:^c||8
 bindresvport|i|sockfd:i,sock_in:*@struct sockaddr_in;||1d
 bindtextdomain|*c|domainname:^c,dirname:^c||8
 brk|i|addr:*v||1
+bsd_signal|#__sighandler_t;|sig:i,handler:#__sighandler_t;||k
 bsearch|*v|key:^v,base:^v,nmemb:z,size:z,compar:#__compar_fn_t;||0
 btowc|#wint_t;|c:i||i
 bzero|v|s:*v,n:z||1c
@@ -556,6 +775,7 @@ ceill|e|x:e||13
 cfgetispeed|#speed_t;|termios_p:^@struct termios;||1i
 cfgetospeed|#speed_t;|termios_p:^@struct termios;||1i
 cfmakeraw|v|termios_p:*@struct termios;||1i
+cfree|v|ptr:*v||1g
 cfsetispeed|i|termios_p:*@struct termios;,speed:#speed_t;||1i
 cfsetospeed|i|termios_p:*@struct termios;,speed:#speed_t;||1i
 cfsetspeed|i|termios_p:*@struct termios;,speed:#speed_t;||1i
@@ -1827,6 +2047,8 @@ posix_spawnattr_setsigdefault|i|attr:*@posix_spawnattr_t;,sigdefault:^#sigset_t;
 posix_spawnattr_setsigmask|i|attr:*@posix_spawnattr_t;,sigmask:^#sigset_t;||3g
 posix_spawnp|i|pid:*#pid_t;,file:^c,file_actions:^@posix_spawn_file_actions_t;,attrp:^@posix_spawnattr_t;,argv:^*c,envp:^*c||3g
 pow|d|x:d,y:d||13
+pow10|d|x:d||13
+pow10f|f|x:f||13
 powf|f|x:f,y:f||13
 powf32|#_Float32;|x:#_Float32;,y:#_Float32;||13
 powf32x|#_Float32x;|x:#_Float32x;,y:#_Float32x;||13
@@ -1919,6 +2141,7 @@ pthread_key_delete|i|key:#pthread_key_t;||r
 pthread_kill|i|threadid:#pthread_t;,signo:i||3n
 pthread_mutex_clocklock|i|mutex:*@pthread_mutex_t;,clockid:#clockid_t;,abstime:^@struct timespec;||r
 pthread_mutex_consistent|i|mutex:*@pthread_mutex_t;||r
+pthread_mutex_consistent_np|i|mutex:*@pthread_mutex_t;||r
 pthread_mutex_destroy|i|mutex:*@pthread_mutex_t;||r
 pthread_mutex_getprioceiling|i|mutex:^@pthread_mutex_t;,prioceiling:*i||r
 pthread_mutex_init|i|mutex:*@pthread_mutex_t;,mutexattr:^@pthread_mutexattr_t;||r
@@ -1928,16 +2151,20 @@ pthread_mutex_timedlock|i|mutex:*@pthread_mutex_t;,abstime:^@struct timespec;||r
 pthread_mutex_trylock|i|mutex:*@pthread_mutex_t;||r
 pthread_mutex_unlock|i|mutex:*@pthread_mutex_t;||r
 pthread_mutexattr_destroy|i|attr:*@pthread_mutexattr_t;||r
+pthread_mutexattr_getkind_np|i|attr:^@pthread_mutexattr_t;,kind:*i||r
 pthread_mutexattr_getprioceiling|i|attr:^@pthread_mutexattr_t;,prioceiling:*i||r
 pthread_mutexattr_getprotocol|i|attr:^@pthread_mutexattr_t;,protocol:*i||r
 pthread_mutexattr_getpshared|i|attr:^@pthread_mutexattr_t;,pshared:*i||r
 pthread_mutexattr_getrobust|i|attr:^@pthread_mutexattr_t;,robustness:*i||r
+pthread_mutexattr_getrobust_np|i|attr:^@pthread_mutexattr_t;,robustness:*i||r
 pthread_mutexattr_gettype|i|attr:^@pthread_mutexattr_t;,kind:*i||r
 pthread_mutexattr_init|i|attr:*@pthread_mutexattr_t;||r
+pthread_mutexattr_setkind_np|i|attr:*@pthread_mutexattr_t;,kind:i||r
 pthread_mutexattr_setprioceiling|i|attr:*@pthread_mutexattr_t;,prioceiling:i||r
 pthread_mutexattr_setprotocol|i|attr:*@pthread_mutexattr_t;,protocol:i||r
 pthread_mutexattr_setpshared|i|attr:*@pthread_mutexattr_t;,pshared:i||r
 pthread_mutexattr_setrobust|i|attr:*@pthread_mutexattr_t;,robustness:i||r
+pthread_mutexattr_setrobust_np|i|attr:*@pthread_mutexattr_t;,robustness:i||r
 pthread_mutexattr_settype|i|attr:*@pthread_mutexattr_t;,kind:i||r
 pthread_once|i|once_control:*#pthread_once_t;,init_routine:(v)||r
 pthread_rwlock_clockrdlock|i|rwlock:*@pthread_rwlock_t;,clockid:#clockid_t;,abstime:^@struct timespec;||r

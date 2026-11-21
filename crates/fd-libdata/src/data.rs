@@ -35,6 +35,7 @@ static SOURCES: &[Source] = sources![
     "data/open-decomp/types-win64.txt",
     "data/open-decomp/constants.txt",
     "data/open-decomp/fp-env-writers.txt",
+    "data/noreturn.txt",
 ];
 
 /// Every embedded data file, in priority order.

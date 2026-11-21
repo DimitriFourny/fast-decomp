@@ -721,9 +721,16 @@ impl Library {
             LibClass::Any => {
                 chains.iter(name).find(|&at| family(at).is_some_and(|family| rule_ok(family.rule)))
             }
-            LibClass::Rule(rule) => chains
-                .iter(name)
-                .find(|&at| family(at).is_some_and(|family| family.rule == rule && rule_ok(rule))),
+            LibClass::Rule(rule) => {
+                // Darwin's libSystem re-exports libunwind: the `_Unwind_*` entries of the C++
+                // runtime family are imported from it.
+                let unwind =
+                    self.abi == Abi::DarwinArm64 && rule == Rule::Libc && name.starts_with("_Unwind_");
+                let accepts = |family: &Family| {
+                    (family.rule == rule || (unwind && family.rule == Rule::Cxx)) && rule_ok(family.rule)
+                };
+                chains.iter(name).find(|&at| family(at).is_some_and(accepts))
+            }
             LibClass::WinSystem { stem, crt } => {
                 let own = |family: &Family| match family.rule {
                     Rule::Libc => crt,

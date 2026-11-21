@@ -50,7 +50,7 @@ fn typedefs(types: &TypeTable, ty: TypeId, out: &mut BTreeMap<String, String>, d
     match types.get(ty) {
         Type::Typedef { name, to } => {
             let name = types.name(name).to_owned();
-            if !out.contains_key(&name) {
+            if let std::collections::btree_map::Entry::Vacant(entry) = out.entry(name) {
                 let target = match types.get(to) {
                     // A tagless enum has no spelling: its typedef is checked by size and sign.
                     Type::Enum { name: tag, underlying } if types.name(tag).is_empty() => {
@@ -59,7 +59,7 @@ fn typedefs(types: &TypeTable, ty: TypeId, out: &mut BTreeMap<String, String>, d
                     _ if checkable(types, to, 0) => types.display_named(to, "$").to_string(),
                     _ => String::new(),
                 };
-                out.insert(name, target);
+                entry.insert(target);
                 typedefs(types, to, out, depth + 1);
             }
         }
@@ -357,6 +357,8 @@ fn run(suite: &Suite) -> Option<Report> {
         // The one-call body falls off its end (an error) exactly when the callee returns.
         if returns_checked[index] {
             match (prototype.noreturn, returns.error("returns", index)) {
+                // data/noreturn.txt lists what the data adds beyond the headers, by judgement.
+                (true, Some(_)) if judged_noreturn().any(|name| name == prototype.name) => {}
                 (true, Some(_)) => report
                     .mismatches
                     .push(format!("{}: listed noreturn, the header says it returns", prototype.name)),
@@ -416,6 +418,13 @@ fn run(suite: &Suite) -> Option<Report> {
         println!("  MISMATCH {mismatch}");
     }
     Some(report)
+}
+
+/// The function names data/noreturn.txt declares noreturn although their header does not.
+fn judged_noreturn() -> impl Iterator<Item = &'static str> {
+    let text = include_str!("../data/noreturn.txt");
+    let sections = text.split("\n!").filter(|section| section.starts_with("noreturn "));
+    sections.flat_map(|section| section.lines().skip(1)).filter_map(|line| line.split('|').next())
 }
 
 fn zig() -> String {
@@ -517,6 +526,10 @@ fn glibc_tables_agree_with_usr_include() {
             "typedef pthread_spinlock_t",
             "field struct aiocb.aio_buf",
             "field struct aiocb64.aio_buf",
+            // Declared with an assembler name (`pthread_mutexattr_getrobust`); the row is that
+            // symbol's alias, the redeclaration lacks the label.
+            "pthread_mutexattr_getrobust_np:",
+            "pthread_mutexattr_setrobust_np:",
             // <resolv.h> defines `p_type` as a macro.
             "record Elf64_Phdr",
             "field Elf64_Phdr.p_type",

@@ -118,9 +118,9 @@ fn record(abi_name: &str, name: &str) {
         return;
     };
     println!(
-        "{} {} // size {:?}, align {:?}, {}",
-        if record.is_union { "union" } else { "struct" },
+        "{} {{ // {}, size {:?}, align {:?}, {}",
         record.name,
+        if record.is_union { "union" } else { "struct" },
         record.size,
         record.align,
         library.record_header(record)

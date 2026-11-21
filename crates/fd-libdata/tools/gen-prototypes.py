@@ -862,8 +862,10 @@ GLIBC_LIBRARIES = ["libc.so.6", "libm.so.6", "ld-linux-x86-64.so.2"]
 
 
 def glibc_exports():
-    """Dynamic symbols the C library of this machine defines: (functions, data)."""
-    functions, data = set(), set()
+    """Dynamic symbols the C library of this machine defines: function names, data names, the
+    library version, and for each function name the other function names at the same address
+    (aliases: one piece of code, so one prototype)."""
+    functions, data, by_address = set(), set(), {}
     version = "unknown"
     for library in GLIBC_LIBRARIES:
         path = next(
@@ -879,8 +881,18 @@ def glibc_exports():
             if len(parts) != 3:
                 continue
             name = parts[2].split("@")[0]
-            (functions if parts[1] in "TtWwi" else data).add(name)
-    return functions, data, version
+            if parts[1] in "TtWw":
+                functions.add(name)
+                by_address.setdefault((library, parts[0]), set()).add(name)
+            elif parts[1] == "i":
+                functions.add(name)  # an IFUNC: the address is its resolver's
+            else:
+                data.add(name)
+    aliases = {}
+    for names in by_address.values():
+        for name in names:
+            aliases[name] = names - {name}
+    return functions, data, version, aliases
 
 
 def glibc(out):
@@ -896,11 +908,19 @@ def glibc(out):
         args += ["-isystem", root]
     # Fortified declarations (`__*_chk`) need an optimizing compile.
     args += ["-D_GNU_SOURCE", "-O1", "-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=2"]
-    functions, data, version = glibc_exports()
+    functions, data, version, aliases = glibc_exports()
     print("clang glibc")
     unit = Unit()
     source = "".join(f"#if __has_include(<{header}>)\n#include <{header}>\n#endif\n" for header in GLIBC_HEADERS)
     unit.collect(args, source, roots)
+    # Without `_GNU_SOURCE` the headers bind some names to other symbols (`strerror_r` to the
+    # XSI `__xpg_strerror_r`): a second, POSIX-only reading adds the symbols only it declares.
+    posix = Unit()
+    posix_args = [arg for arg in args if arg != "-D_GNU_SOURCE"] + ["-D_POSIX_C_SOURCE=200809L", "-D_XOPEN_SOURCE=700"]
+    posix.collect(posix_args, source, roots)
+    for name, decl in posix.functions.items():
+        if name not in unit.functions:
+            unit.functions[name] = decl
     resolver = Resolver(unit)
     table = Table(
         resolver,
@@ -912,6 +932,13 @@ def glibc(out):
     for name in sorted(unit.functions):
         if name in functions:
             table.function(section, unit.functions[name])
+    # An exported name no header declares, at the address of exactly one declared function
+    # (`__newlocale` and `newlocale`), is that function under another name.
+    for name in sorted(functions - set(section["functions"])):
+        declared = sorted(alias for alias in aliases.get(name, ()) if alias in section["functions"])
+        rows = {section["functions"][alias].split("|", 1)[1] for alias in declared}
+        if len(rows) == 1:
+            section["functions"][name] = f"{name}|{rows.pop()}"
     for name in sorted(unit.variables):
         if name in data:
             table.variable(section, unit.variables[name])
