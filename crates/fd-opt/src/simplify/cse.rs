@@ -104,6 +104,7 @@ impl Simplifier<'_> {
     }
 
     pub(super) fn common_subexpressions(&mut self) {
+        self.s.stats.cse_runs += 1;
         if !self.s.dom_valid {
             self.s.dom.compute(self.func, &self.s.cfg);
             self.s.dom_valid = true;

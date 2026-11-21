@@ -165,6 +165,7 @@ impl Simplifier<'_> {
 
     /// Brings the control-flow graph to a fixpoint of its rules and leaves `cfg` current.
     pub(super) fn control_flow(&mut self) {
+        self.s.stats.control_flow_runs += 1;
         loop {
             self.s.cfg.compute(self.func);
             if self.remove_unreachable() || self.merge_blocks() || self.skip_forwarders() {

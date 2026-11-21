@@ -164,6 +164,9 @@ fn measure(funcs: &[Function], scratch: &mut OptScratch, work: &mut Function) ->
         measured.stats.output_insts += stats.output_insts;
         measured.stats.simplify.rounds += stats.simplify.rounds;
         measured.stats.simplify.visits += stats.simplify.visits;
+        measured.stats.simplify.control_flow_runs += stats.simplify.control_flow_runs;
+        measured.stats.simplify.parameter_runs += stats.simplify.parameter_runs;
+        measured.stats.simplify.cse_runs += stats.simplify.cse_runs;
         for (total, &fired) in measured.fired.iter_mut().zip(&stats.simplify.fired) {
             *total += u64::from(fired);
         }
@@ -184,16 +187,20 @@ fn main() {
     let mut scratch = OptScratch::new();
     let mut work = Function::new(&ISA);
     println!(
-        "{:>22} {:>6} {:>9} | {:>8} {:>9} {:>9} | {:>6} {:>6} {:>6} | {:>6}",
+        "{:>22} {:>6} {:>9} {:>7} | {:>8} {:>9} | {:>6} {:>6} | {:>6} {:>6} {:>5} {:>5} {:>5} | {:>6}",
         "size (IR insts)",
         "funcs",
         "insts",
+        "blocks",
         "ssa M/s",
-        "simpl M/s",
         "optim M/s",
         "ssa/in",
         "out/in",
         "rounds",
+        "visits",
+        "cfg",
+        "param",
+        "cse",
         "allocs"
     );
     // (label, blocks, machine instructions per block, total instructions to generate)
@@ -252,8 +259,9 @@ fn main() {
             blocks += cfg.rpo().len();
         }
         let blocks = blocks / funcs.len();
+        let per_func = |count: u32| f64::from(count) / funcs.len() as f64;
         println!(
-            "{:>22} {:>6} {:>9} {:>7} | {:>8.1} {:>9.1} | {:>6.2} {:>6.2} {:>6.2} | {:>6}",
+            "{:>22} {:>6} {:>9} {:>7} | {:>8.1} {:>9.1} | {:>6.2} {:>6.2} | {:>6.2} {:>6.2} {:>5.2} {:>5.2} {:>5.2} | {:>6}",
             label,
             funcs.len(),
             best.input,
@@ -262,7 +270,11 @@ fn main() {
             rate(best.input, best.total),
             f64::from(best.stats.ssa_insts) / best.input as f64,
             f64::from(best.stats.output_insts) / best.input as f64,
-            f64::from(best.stats.simplify.rounds) / funcs.len() as f64,
+            per_func(best.stats.simplify.rounds),
+            best.stats.simplify.visits as f64 / f64::from(best.stats.ssa_insts),
+            per_func(best.stats.simplify.control_flow_runs),
+            per_func(best.stats.simplify.parameter_runs),
+            per_func(best.stats.simplify.cse_runs),
             allocations,
         );
     }

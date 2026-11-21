@@ -94,8 +94,8 @@ fn plan_structured(count: usize, rng: &mut Rng, plan: &mut Vec<Plan>) {
             work.push((lo, mid, mid));
             work.push((mid, hi, exit));
         } else if roll < sequence + 15 {
-            // if (c) { body }; one time in six the other way is an early exit.
-            let skip = if rng.chance(16) { epilogue } else { exit };
+            // if (c) { body }; now and then the other way is an early exit.
+            let skip = if rng.chance(5) { epilogue } else { exit };
             plan[lo] = Plan::Branch(skip, lo + 1);
             work.push((lo + 1, hi, exit));
         } else if roll < sequence + 27 && n >= 3 {
@@ -406,7 +406,8 @@ impl Emit<'_, '_> {
     /// does when the compare is in the same block) a direct comparison of two operands,
     /// sometimes combined with a second one of the same pair.
     fn condition(&mut self) -> Inst {
-        if self.rng.chance(30) {
+        // Compiled code mostly tests what it just compared; a lifter fuses those.
+        if self.rng.chance(if self.shape == Shape::Lifted { 80 } else { 30 }) {
             let bits = self.width();
             let reg = self.gpr();
             let a = self.read(reg, bits);
@@ -423,7 +424,13 @@ impl Emit<'_, '_> {
                 _ => self.b.xor(first, second),
             };
         }
-        let which = self.rng.below(14);
+        // Conditions on the carry flag alone are constant after a logic instruction; the
+        // lifted shape leaves them out so that its functions are not mostly dead code.
+        let which = if self.shape == Shape::Lifted {
+            self.rng.pick(&[0, 1, 4, 5, 8, 9, 10, 13])
+        } else {
+            self.rng.below(14)
+        };
         let (zf, cf, sf, of) = (self.flag(0), self.flag(1), self.flag(2), self.flag(3));
         let b = &mut self.b;
         match which {

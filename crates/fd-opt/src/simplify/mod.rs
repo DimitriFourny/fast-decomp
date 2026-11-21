@@ -93,6 +93,11 @@ pub struct SimplifyStats {
     pub rounds: u32,
     /// Instructions visited.
     pub visits: u64,
+    /// Runs of the control-flow phase, of the parameter phase and of common-subexpression
+    /// elimination.
+    pub control_flow_runs: u32,
+    pub parameter_runs: u32,
+    pub cse_runs: u32,
     /// Rewrites applied, by [`RuleKind`].
     pub fired: [u32; RuleKind::COUNT],
 }
@@ -617,6 +622,7 @@ impl Simplifier<'_> {
     /// The redundant and the unused block parameters.
     fn parameters(&mut self) {
         debug_assert!(!self.s.cfg_dirty);
+        self.s.stats.parameter_runs += 1;
         self.s.params_dirty = false;
         self.s.forward.reset(0);
         self.s.params.find_redundant(self.func, &self.s.cfg, &mut self.s.forward);
