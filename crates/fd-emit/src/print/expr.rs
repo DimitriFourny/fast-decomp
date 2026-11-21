@@ -309,7 +309,7 @@ impl Printer<'_> {
         let va = Va(imm);
         // The symbol is a pointer: cast where a number is needed.
         let numeric = matches!(want, Want::Z | Want::S | Want::Low);
-        let mut emit = |printer: &mut Self, prefix: &str, name: &str, hex: Option<u64>| {
+        let emit = |printer: &mut Self, prefix: &str, name: &str, hex: Option<u64>| {
             let parens = numeric && ctx.prec > P_UNARY;
             printer.open(parens);
             if numeric {
@@ -855,7 +855,7 @@ impl Printer<'_> {
         let [a, b, c] = args;
         let source_bits = if a.is_some() { ast.ty(a).bits() } else { bits };
         let suffix = |bits: u32| if bits == 32 { "f" } else { "" };
-        let mut call = |printer: &mut Self, name: &str, tail: &str, operands: &[ExprId]| {
+        let call = |printer: &mut Self, name: &str, tail: &str, operands: &[ExprId]| {
             printer.out.push_str(name);
             printer.out.push_str(tail);
             printer.out.push('(');

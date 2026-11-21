@@ -238,7 +238,7 @@ pub struct UndefSite {
 }
 
 /// The lowered function. See the module documentation.
-#[derive(Default, Debug)]
+#[derive(Debug)]
 pub struct Ast {
     pub exprs: IdxVec<ExprId, ExprNode>,
     pub stmts: IdxVec<StmtId, StmtNode>,
@@ -266,9 +266,35 @@ pub struct Ast {
     pub inputs: Vec<VarId>,
 }
 
+impl Default for Ast {
+    fn default() -> Ast {
+        Ast::new()
+    }
+}
+
 impl Ast {
     pub fn new() -> Ast {
-        Ast { body: StmtId::NONE, unreachable_body: StmtId::NONE, ..Ast::default() }
+        Ast {
+            exprs: IdxVec::new(),
+            stmts: IdxVec::new(),
+            vars: IdxVec::new(),
+            effects: IdxVec::new(),
+            args: Vec::new(),
+            shown: Vec::new(),
+            outs: Vec::new(),
+            cases: Vec::new(),
+            case_values: Vec::new(),
+            expr_lists: Vec::new(),
+            seq_assigns: Vec::new(),
+            wide: Vec::new(),
+            tables: Vec::new(),
+            undefs: Vec::new(),
+            frame: Vec::new(),
+            label_refs: Vec::new(),
+            body: StmtId::NONE,
+            unreachable_body: StmtId::NONE,
+            inputs: Vec::new(),
+        }
     }
 
     /// Empties the tree and keeps every allocation.
@@ -438,17 +464,6 @@ impl Body {
         }
         self.before_last = self.last;
         self.last = stmt;
-    }
-
-    /// Appends the statements of `other` (which must not be used afterwards).
-    pub fn append(&mut self, ast: &mut Ast, other: Body) {
-        let Some(first) = other.first.expand() else { return };
-        match self.last.expand() {
-            Some(last) => ast.stmts[last].next = first,
-            None => self.first = first,
-        }
-        self.before_last = if other.before_last.is_some() { other.before_last } else { self.last };
-        self.last = other.last;
     }
 
     /// Removes the statement pushed last. Works once after a `push` (the list keeps one

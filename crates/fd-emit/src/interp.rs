@@ -144,7 +144,7 @@ impl AstInterp {
 
     fn index_body(&mut self, ast: &Ast, first: StmtId, rest: bool) {
         for stmt in ast.body(first) {
-            let mut child = |this: &mut Self, slot: u32, body: StmtId| {
+            let child = |this: &mut Self, slot: u32, body: StmtId| {
                 this.path_stack.push((stmt, slot));
                 this.index_body(ast, body, rest);
                 this.path_stack.pop();

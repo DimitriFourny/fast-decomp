@@ -581,7 +581,9 @@ impl Lower<'_, '_> {
                 continue;
             }
             // Every pending destination is still read: a cycle. Evaluate one source now.
-            let Some(index) = self.t.moves.iter().position(|pending_move| !pending_move.done) else { break };
+            // (A source already in a temporary reads nothing and blocks nobody.)
+            let unsaved = |pending_move: &Move| !pending_move.done && pending_move.reads.0 != pending_move.reads.1;
+            let Some(index) = self.t.moves.iter().position(unsaved) else { break };
             let Move { src, reads: (start, end), .. } = self.t.moves[index];
             let ty = self.ast.ty(src);
             let temp = self.new_var(ty, VarKind::Temp);

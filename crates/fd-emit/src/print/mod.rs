@@ -7,9 +7,9 @@ mod text;
 use fd_core::Va;
 use fd_ir::{Block, RegId, RegSet, SYNTHETIC};
 
-use self::expr::{Ctx, P_COND, Repr, Want};
+use self::expr::{Ctx, Repr, Want};
 use self::text::{float_type, signed_type, unsigned_type};
-use crate::ast::{Ast, Effect, EffectKind, Expr, FrameObject, NO_REG, Stmt, StmtId, Var, VarClass, VarId, VarKind};
+use crate::ast::{Ast, Effect, EffectKind, FrameObject, NO_REG, Stmt, StmtId, Var, VarClass, VarId, VarKind};
 use crate::facts::{ParamLoc, TypeHint};
 use crate::{EmitInput, Facts};
 
@@ -109,17 +109,19 @@ pub(crate) fn write_reg_comment(out: &mut String, prefix: &str, name: &str) {
     out.push_str("*/ ");
 }
 
+/// The name a fact gives the variable.
+fn fact_name<'a>(facts: &Facts<'a>, var: &Var) -> Option<&'a str> {
+    let name = match (var.param, var.fact) {
+        (Some(param), _) => facts.params.and_then(|params| params.get(param as usize)?.name),
+        (None, Some(fact)) => facts.values.get(fact as usize).and_then(|fact| fact.name),
+        (None, None) => None,
+    };
+    name.filter(|name| text::is_identifier(name))
+}
+
 impl Printer<'_> {
     // ---- names ----
 
-    fn fact_name(&self, var: &Var) -> Option<&str> {
-        let name = match (var.param, var.fact) {
-            (Some(param), _) => self.facts.params.and_then(|params| params.get(param as usize)?.name),
-            (None, Some(fact)) => self.facts.values.get(fact as usize).and_then(|fact| fact.name),
-            (None, None) => None,
-        };
-        name.filter(|name| text::is_identifier(name))
-    }
 
     pub(crate) fn var_name(&mut self, id: VarId) {
         let var = self.ast.vars[id];
@@ -127,7 +129,8 @@ impl Printer<'_> {
         if first_use && !matches!(var.kind, VarKind::Input(_)) {
             self.s.locals.push(id);
         }
-        if let Some(name) = self.fact_name(&var) {
+        let facts = self.facts;
+        if let Some(name) = fact_name(&facts, &var) {
             if first_use {
                 self.s.number[id.index()] = NAMED;
                 // Two variables with one name: the later gets a numeric suffix.
@@ -135,7 +138,7 @@ impl Printer<'_> {
                     .s
                     .named
                     .iter()
-                    .filter(|&&other| self.fact_name(&self.ast.vars[other]) == Some(name))
+                    .filter(|&&other| fact_name(&facts, &self.ast.vars[other]) == Some(name))
                     .count();
                 self.s.suffix[id.index()] = if clashes == 0 { 0 } else { clashes as u32 + 1 };
                 self.s.named.push(id);
@@ -951,16 +954,4 @@ impl Printer<'_> {
             }
         }
     }
-
-    #[allow(dead_code)]
-    fn cond_ctx() -> Ctx {
-        Ctx::NONE
-    }
-}
-
-const _: u8 = P_COND;
-
-#[allow(dead_code)]
-fn is_var(ast: &Ast, id: crate::ExprId) -> bool {
-    matches!(ast.expr(id), Expr::Var(_))
 }
