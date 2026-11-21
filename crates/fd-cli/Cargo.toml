@@ -13,3 +13,7 @@ name = "fast-decomp"
 path = "src/main.rs"
 
 [dependencies]
+fd-pipeline.workspace = true
+
+[dev-dependencies]
+fd-testkit.workspace = true
