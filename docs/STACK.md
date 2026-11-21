@@ -7,262 +7,420 @@ is balanced, what each call has in its outgoing argument area, which incoming st
 reads, and whether the function carries a stack protector. It never states something the code does not
 do: what it cannot prove stays memory, stays in the snapshot, or is reported as unknown.
 
-Code: `crates/fd-analysis/src/stack/` (`mod.rs` the pass, `classify.rs` frame addresses, `slots.rs`
-accesses, escapes and slot decisions, `live.rs` slot liveness and call bounds, `promote.rs` renaming,
-`canary.rs`, `exits.rs` exits and call facts, `frame.rs` the `FrameInfo` data), `crates/fd-analysis/src/
-lib.rs` the per-function driver, `crates/fd-analysis/src/check.rs` the frame-aware equivalence checker.
+Code: `crates/fd-analysis/src/stack/` (`mod.rs` the pass and the slot decisions, `classify.rs` frame
+addresses, `slots.rs` accesses, escapes, sites and slots, `live.rs` slot liveness and call bounds,
+`promote.rs` renaming, `canary.rs`, `exits.rs` exits and call facts, `frame.rs` the `FrameInfo` data);
+`src/lib.rs` the per-function driver; `src/check.rs` the frame-aware equivalence checker.
 
 ```rust
 let mut scratch = AnalysisScratch::new();              // one per worker thread
 let mut facts = Facts::default();                       // reused; `facts.frame` is the FrameInfo
+let ctx = Context { stack: StackContext { canary: CanaryFacts { sources, is_check }, escape_rule } };
 let stats = fd_analysis::analyze(&mut func, abi, &ctx, &mut facts, &mut scratch);
-// or the stage alone:  stack::analyze_stack(&mut func, abi, &ctx.stack, &mut frame, &mut stack_scratch)
+// the stage alone:  stack::analyze_stack(&mut func, abi, &ctx.stack, &mut frame, &mut stack_scratch)
 ```
 
-The crate is ISA-neutral: everything comes from `AbiDesc` (stack pointer, callee-saved registers,
-shadow space, return address size), from the function's sites, and from `StackContext` (the canary
+`analyze` runs `analyze_stack`, then `fd_opt::simplify` when it changed something, then drops from
+`FrameInfo` what simplification removed (`FrameInfo::retain_live`). The function is not compacted (the
+ids in `FrameInfo` stay valid); the later interface and type stages slot in after the stack stage in
+`analyze`. The crate is ISA-neutral: everything comes from `AbiDesc` (stack pointer, callee-saved
+registers, shadow space, return address size), the function's sites, and `StackContext` (the canary
 sources and the check functions of the image, supplied by the pipeline).
 
 ## 1. Model
 
 **Offsets.** Every frame position is an offset from `entry_sp`, the stack pointer at function entry
-(`EntryReg sp`): `entry_sp + 0 .. + return_address_bytes` is the return address, positive offsets above
-it are the caller's (incoming stack arguments; on Win64 the 32-byte home area at `+8 .. +0x28`, then the
-arguments), negative offsets are this function's frame.
+(`EntryReg sp`): `[0, return_address_bytes)` is the return address; above it the caller's area (Win64:
+the home area `[8, 0x28)`, then the stack arguments; System V: the arguments from 8); negative offsets
+are this function's frame. Offsets beyond ±16 MB are not frame offsets (such arithmetic is `Derived`).
 
-**Frame values.** Each SSA value gets one class, computed by an optimistic fixpoint over the function
-(like sparse conditional constant propagation; parameters start unknown and are lowered):
+**Frame values.** Each SSA value gets one class, from an optimistic fixpoint over the function (like
+sparse conditional constant propagation: parameters start at "not computed", classes only go down;
+sweeps in reverse postorder until every parameter is the meet of its arguments, one or two sweeps on
+real code):
 
 | Class | Meaning | Produced by |
 | --- | --- | --- |
-| `Frame(base, c)` | provably `base + c` | `EntryReg sp` (`base` = entry, `c` = 0); `add`/`sub` of a `Frame` value and a constant; a block parameter all of whose arguments are the same `Frame(base, c)` |
-| `Frame(aligned k, c)` | a second base: the realigned frame | `and(Frame(entry, c), -2^j)` (`and rsp, -32`): the base lies in `entry_sp + [c - 2^j + 1, c]`, a bounded unknown |
-| `Derived` | derived from the stack pointer, offset not provable | any other pure operation with a `Frame` or `Derived` operand (`sub rsp, rax`, `rsp + rdi*8`), a parameter mixing `Frame` and other values |
-| none | not derived from the stack pointer (as far as the code shows) | everything else |
+| `Frame(entry, c)` | provably `entry_sp + c` | `EntryReg sp`; `add`/`sub` of a `Frame` and a constant; a parameter all of whose arguments are the same `Frame` |
+| `Frame(aligned k, c)` | a realigned base plus `c` | `and(Frame(entry, c), -2^j)` (`and rsp, -32`): the base lies in `entry_sp + [c - 2^j + 1, c]`, a bounded unknown |
+| `Indexed(base, c, nonneg)` | `base + c + x`, `x` a run-time index | `add` of a `Frame` and a non-constant (`lea rax, [rbp + rdx*4]`), then constants added (`- 0x10`); `nonneg` when `x` is a zero extension, masked non-negative, or a shifted zero extension |
+| `Below(base, c)` | derived from the stack pointer, at or below `base + c` | `sub` of a run-time amount (`sub rsp, rax`), `and` with a negative mask, constants added after: a dynamic allocation (premise P8(d)) |
+| `Derived` | derived from the stack pointer, offset not provable | any other pure operation of pointer width with a stack-derived operand; a parameter mixing different classes; a stack pointer written by an effect (`calldef`/`effectdef` of `sp`) |
+| none | not derived from the stack pointer | everything else |
 
-A base of an access is the entry or an aligned base; an access on an aligned base has an *entry-offset
-range* (its offset plus the base's interval). Aligned bases are classified and reported, never promoted.
+**Accesses.** A `Load`/`Store` whose address is `Frame(base, c)` is an access of `w` bytes at `c`; its
+*entry-offset range* is exact on the entry base and widened by the base's interval on an aligned base.
+A `Load`/`Store` through an `Indexed`, `Below` or `Derived` address is *unclassified* (it touches the
+frame somewhere; counted in `FrameInfo::unclassified_accesses`).
 
-**Accesses.** Every `Load`/`Store` whose address is `Frame(base, c)` is an access of `w` bytes at `c`.
-A `Load`/`Store` through a `Derived` address is *unclassified*: it touches the frame somewhere.
-
-**Escapes.** Every other use of a `Frame` value is an escape at its offset: an operand of a call (other
-than the stack pointer of its snapshot), of an unknown effect or an intrinsic, the stored value of a
-store, a comparison, arithmetic that is not a constant offset (which yields `Derived`), an edge argument
-whose parameter is not the same `Frame` value, a non-stack-pointer entry of a tail call snapshot. Not
-escapes: the stack pointer entry of a call, tail call or return snapshot (that is how arguments are
-passed and how balance is proven); any entry of a `Return` snapshot (after the return nothing of this
-activation runs); any entry of an `IndirectJump` snapshot (the unknown continuation is handled by keeping
-every store that reaches it, see 3). An escape also has a *floor*: the lowest entry offset the escaping
-value can take (its offset; for an indexed address `Frame + x` the offset when `x` is a zero extension or
-masked to non-negative, otherwise unbounded). An unknown effect that reads a `Frame` value or writes the
-stack pointer, and arithmetic producing `Derived`, are unbounded escapes.
+**Escapes.** Every other use of a `Frame` or `Indexed` value is an escape: an operand of a call other
+than the stack pointer of its snapshot (and the call target), of an unknown effect or an intrinsic, the
+stored value of a store, a comparison, arithmetic yielding `Below`/`Derived`, an edge argument whose
+parameter does not have the same class, a non-stack-pointer entry of a tail call snapshot, the address
+of an unclassified access (an `Indexed` one). Not escapes: the stack pointer entry of a call, tail call
+or return snapshot (that is how arguments are passed and balance proven); any entry of a `Return`
+snapshot (after the return nothing of this activation runs); any entry of an `IndirectJump` snapshot
+(the unknown continuation is handled by keeping every store that reaches it, section 3); a canary's xor
+with a frame address (section 7). An escape has a location (the offset, or the constant part of an
+`Indexed` address) and a *floor*: the lowest entry offset the escaping value can take: its offset for a
+`Frame` or a non-negatively indexed address, unbounded otherwise (a signed index, arithmetic yielding
+`Below`/`Derived`, an unknown effect that sees a stack value or writes the stack pointer, a call that
+writes the stack pointer). A `Below` escape does not point into the fixed frame (P8(d)).
 
 **Slots.** Accesses are grouped into *slots*: maximal sets of accesses whose entry-offset ranges overlap
-transitively. A slot has a range (the hull), its accesses, and a kind (section 8).
+transitively. A slot has a range (the hull), its accesses and a decision (section 3).
 
-**Stack pointer at sites.** For every `Call`, `TailCall` and `Return` the stack pointer entry of the
-snapshot is classified; `s(X)` below is its entry offset (an interval for an aligned base; unknown when
-not `Frame`).
+**Sites.** For every `Call`, `TailCall`, `Return` and `IndirectJump`, `s(X)` is the entry offset of the
+stack pointer in its snapshot: exact on the entry base, an interval on an aligned base, an upper bound
+for `Below`, unknown otherwise.
 
 ## 2. Premises
 
 Promotion and store removal are not provable from the IR's semantics alone: a `mem=rw` call may write any
-byte of memory. They rest on the DESIGN.md premises P4 (calls return with the caller's frame intact, the
-return address slot is not accessed by the body) and P6 (accesses through pointers not derived from the
-stack pointer do not touch non-escaped slots), and on two new ones, proposed for DESIGN.md:
+byte of memory. They rest on DESIGN.md's P4 (calls return with the caller's frame intact; the return
+address slot is not accessed by the body) and P6 (accesses through pointers not derived from the stack
+pointer do not touch non-escaped slots), and on two new premises, proposed for DESIGN.md:
 
 - **P8 Frame ownership.**
   (a) *Arguments.* A callee reads and writes only its stack arguments, which occupy one contiguous range
   starting at the stack pointer of the call plus the shadow space, and (Win64) the shadow space itself;
-  the caller does not read any of those bytes after the call before writing them again.
+  the caller does not read any of those bytes after the call (directly, or by passing them to another
+  callee) before writing them again.
   (b) *Compiler slots.* The slots where the function saves the entry value of a callee-saved register,
   and its stack-protector slot, are accessed by nothing but the function's own loads and stores: no
-  pointer to a frame object (or a dynamic allocation, or an argument area) reaches them.
+  pointer to a frame object, a dynamic allocation or an argument area reaches them, and a callee does not
+  write them even where they lie in its shadow space (Win64 `__chkstk` is called right after the pushes).
   (c) *Escapes.* A pointer to a frame object may reach every other slot of the frame and of the incoming
   area: after an escape anywhere, no slot other than those of (b) is assumed private (rule **whole
   frame**, the default). The alternative rule **floor** assumes instead that it reaches only bytes at or
-  above the escape's floor; it is offered for measurement and is *not* the default, because it is false
-  for valid programs: a C++ pointer to a base subobject that is not the first one (`f(&d.base2)`, then
-  a `static_cast` back to the derived class in `f`), and `container_of` on a stack-allocated node, reach
+  above the escape's floor. It is offered for measurement and is *not* the default, because it is false
+  for valid programs: a C++ pointer to a base subobject that is not the first (`f(&d.base2)`, then a
+  `static_cast` back to the derived class inside `f`) and `container_of` on a stack-allocated node reach
   bytes below the escaped address.
-- **P9 Stack protector.** The stack protector check passes: at each check the canary slot still holds
-  the value stored there, and the canary source still holds the same value.
+  (d) *Dynamic allocation.* A stack pointer moved by a run-time amount (`sub rsp, rax`) moves down: the
+  dynamic area and the outgoing area below it lie under the fixed frame.
+- **P9 Stack protector.** The stack-protector check passes: at each check the canary slot still holds
+  the value stored there, and the canary source the same value.
 
-P8(a) is what every compiler does (the outgoing area is the callee's; the caller rewrites it before the
-next call) and what lets a slot be kept as an SSA value across a call. P8(b) holds for compiled code
-(saves and the canary are placed outside every object; reaching them is an overflow). Neither is true of
-hand-written assembly that passes `rsp` to a callee as a pointer; such code shows an escape or an
-unclassified access and loses only the promotions the argument below needs.
+P8(a), (b), (d) describe what every compiler does: the outgoing area belongs to the callee, saves and the
+canary are placed outside every object (reaching them is an overflow), `alloca` grows down. Hand-written
+code that passes `rsp` to a callee as a pointer shows an escape or an unclassified access, and loses the
+promotions that need the premises; hand-written code that reads its saved registers through a computed
+pointer would violate P8(b).
 
 ## 3. Promotion and its validity argument
 
-### Which slots are promoted
+### Which slots are promoted (`mod.rs::decide`)
 
-A slot is promoted (becomes SSA values) when all of these hold, checked in this order; the first that
-fails gives the slot its memory reason:
+A slot is promoted when all of these hold, checked in this order; the first that fails is its memory
+reason (`MemoryReason`):
 
-1. it is on the entry base (not an aligned base) and does not overlap the return address
-   `[0, return_address_bytes)`;
-2. its range is at most 64 bytes and every store of the slot writes exactly the slot's range (loads may
-   read any part of it: a narrower load becomes `trunc`/`extract` of the slot's value). Partial overlaps
-   and mixed widths beyond that (a struct written by fields and copied as a whole, an `int` read as a
-   `long`) stay memory;
-3. it is not a slot of P8(b) whose address escapes directly, and either it is a slot of P8(b) or the
-   escape rule allows it: under *whole frame* no escape exists in the function; under *floor* the slot
-   lies entirely below the lowest floor;
-4. at every call after which the slot is live (some path from the call reaches a load of it before a
-   store), the slot lies entirely at or above `s(X) + shadow_space`: a slot live across a call below its
-   stack pointer (overwritten by the return address and the callee's frame) or in its shadow space
-   (writable by the callee) stays memory.
-5. the entry block has no predecessors (otherwise no slot is promoted: entry values cannot be merged).
+1. it is on the entry base (`Aligned` otherwise) and does not overlap the return address
+   (`ReturnAddress`);
+2. it is at most 64 bytes and every store writes exactly the slot's range (`Shape`). Loads may read any
+   part: a narrower load becomes `trunc`/`extract` of the slot's value. Partial overlaps and mixed widths
+   beyond that (a struct written by fields and copied whole, an `int` read as a `long`) stay memory;
+3. the entry block has no predecessors (`EntryLoop`: entry values could not be merged);
+4. it is not live after a call while (partly) below that call's stack pointer (`BelowCall`: the return
+   address push and the callee's frame overwrite it);
+5. it is a *saved-register slot* (every store writes `EntryReg r` of one callee-saved `r`, its range is
+   `r`'s width, no escape is located inside it): promoted under P8(b), whatever the escapes; otherwise
+6. it is not live after a call while (partly) inside the call's shadow space (`BelowCall`), and
+7. the escape rule allows it (`Escaped`): under *whole frame* no escape exists in the function; under
+   *floor* the slot lies entirely below every escape's floor and no escape is unbounded.
 
-*Saved-register slots* (P8(b)): every store writes `EntryReg r` of the same callee-saved `r`, the range is
-`r`'s width, and no escape lies inside it. *The canary slot*: section 7.
+"Live after a call" is the first liveness run (loads only, section "Liveness").
 
 ### Why the promoted values are the memory contents
 
 Fix an execution and a promoted slot `S` with range `R`. Claim: at every load of `S`, the bytes of `R`
-are those the reaching definition in the renamed SSA form says (the last store of `S` on the path taken,
-or the initial contents).
+are what the renamed SSA form says (the value of the last store of `S` on the path taken, or the initial
+contents).
 
 - *No classified store of another slot writes `R`*: slots are maximal overlap groups, so another slot's
   ranges are disjoint from `R`.
 - *No store through a pointer that is not derived from the stack pointer writes `R`*: P6, since `S` is not
-  escaped in the sense of P6: under the whole-frame rule no frame address escapes at all, under the floor
-  rule `S` is below every floor, and for a slot of P8(b) by P8(b).
-- *No unclassified (`Derived`) access writes `R`*: a `Derived` value comes from an escape, which is
-  unbounded, so `S` is promoted only if it is a P8(b) slot, which P8(b) protects.
-- *No unknown effect writes `R`*: an unknown effect that saw a frame value or writes the stack pointer is
-  an unbounded escape (same argument); one that did not is covered by P6.
-- *No callee writes `R` in a way that a later load could see*: by P8(a) a callee writes only its
-  argument area and shadow space. If `S` is live after the call, P8(a) puts `S` outside the argument area
-  (the caller reads it before writing it), and condition 4 puts it outside the shadow space and above the
-  stack pointer. If `S` is not live after the call, every path to a load of `S` stores `S` first, so what
-  the callee wrote is never read.
-- *Code after an exit* does not execute within this activation.
+  escaped: under the whole-frame rule no frame address escapes at all, under the floor rule `S` is below
+  every floor, and a saved-register slot is protected by P8(b) whatever escapes.
+- *No unclassified access writes `R`*: an `Indexed`, `Below` or `Derived` address comes from an escape;
+  under the whole-frame rule `S` is then a saved-register slot (P8(b)); under the floor rule an
+  `Indexed` access is above its floor (and `S` below it) and the others are unbounded escapes.
+- *No unknown effect writes `R`*: one that saw a stack value or writes the stack pointer is an unbounded
+  escape (same argument); one that did not is covered by P6.
+- *No callee writes `R` in a way a later load sees*: by P8(a) a callee writes only its argument area and
+  its shadow space. If `S` is live after the call, P8(a) puts it outside the argument area (the caller
+  reads it before writing it), and conditions 4 and 6 put it above the stack pointer and outside the
+  shadow space (a saved-register slot may lie in the shadow space: P8(b)). If `S` is not live after the
+  call, every path to a load of `S` stores `S` first, so what the callee wrote is never read.
+- *Code after an exit* does not run within this activation.
 
-With that, `S` behaves exactly like a variable written by its stores and read by its loads, and the
-renaming is the classic SSA construction for such a variable (below), so each load's replacement is the
-value in memory. A narrower load reads bytes `[k, k + w)` of the value last stored, which is `extract`
-at bit `8k` (little-endian memory, as IR.md specifies).
+So `S` behaves like a variable written by its stores and read by its loads, and the renaming is the
+classic SSA construction for such a variable, so each replaced load gets the value in memory. A narrower
+load reads bytes `[k, k + w)` of the last stored value: `extract` at bit `8k` (little-endian memory).
 
-**Initial contents.** A load of `S` reached by no store reads what was there at entry: for a slot below
-`entry_sp` that is stale data of earlier calls, `undef.uninit` (the IR's "some value"); for a slot at or
-above `return_address_bytes` it is the caller's data, and the canonical definition is one `load
-(entry_sp + c)` placed at the start of the entry block (stack inputs, section 6). Moving that load to the
+**Initial contents.** A load of `S` reached by no store reads what was there at entry: below `entry_sp`
+that is stale data of earlier calls, `undef.uninit` (the IR's "some value"); at or above
+`return_address_bytes` it is the caller's data, and the canonical definition is one `load(entry_sp + c)`
+placed right after `EntryReg sp` in the entry block (a *stack input*, section 6). Moving that load to the
 entry is valid because nothing but `S`'s own stores writes `R` in between (the claim above), and a load
 has no effect besides its value (the incoming area is mapped: it is the caller's frame).
 
 ### Which stores are removed
 
-A store of a promoted slot is removed unless the value it writes can be read by something that is not a
+A store of a promoted slot is removed unless the value it writes can be read by something other than a
 load of the slot, i.e. unless its definition (directly, or through the block parameters it flows into)
 reaches, with no store of the slot in between:
 
-- an `IndirectJump` (the unknown continuation may be code of this function that reads the slot);
-- a call `X` while the slot intersects `[s(X) + shadow, L(X))`, where `L(X)` is the lowest start at or above `s(X) +
-  shadow` of a slot live after `X` (capped at 0): the possible argument area of `X`. By P8(a) the argument area is one
-  contiguous range from `s(X) + shadow` that contains no slot read after the call, so it ends at or below
-  `L(X)`. A slot of P8(b) is never an argument (P8(b));
-- a tail call `T` while the slot intersects `[s(T) + return_address_bytes + shadow, ∞)`: the tail callee's
-  stack arguments;
-- with an unknown `s(X)` or `s(T)`, every non-P8(b) slot (such a function has an unbounded escape, so
-  only P8(b) slots are promoted anyway).
+- an `IndirectJump` (the continuation may be code of this function that reads the slot);
+- a call `X` while the slot intersects `[s(X) + shadow, L(X))`, `L(X)` being the lowest start at or
+  above `s(X) + shadow` of an exact slot live after `X`, capped at 0 (0 when `s(X)` is not exact, and for
+  a `noreturn` call): the possible argument area. By P8(a) the argument area is one range from
+  `s(X) + shadow` holding no slot read after the call, so it ends at or below `L(X)`. A saved-register
+  slot is never an argument (P8(b));
+- a tail call `T` while the slot intersects `[s(T) + return_address_bytes + shadow, ∞)`: the tail
+  callee's stack arguments;
+- with an unknown `s(X)` or `s(T)`, every slot except saved-register slots.
 
-Nothing else can read the bytes: other slots' loads are disjoint, unclassified and foreign loads and
-unknown effects are excluded by the same arguments as for writes, and after a `Return` the frame below
-`entry_sp` is dead while the incoming area is the caller's outgoing area, which the caller does not read
+Nothing else can read the bytes: other slots' loads are disjoint; unclassified and foreign loads and
+unknown effects are excluded by the same arguments as for writes; after a `Return` the frame below
+`entry_sp` is dead and the incoming area is the caller's outgoing area, which the caller does not read
 again (P8(a) for our caller). When the function has an unbounded escape (dynamic allocation, an unknown
-effect on the stack pointer) the stores of P8(b) slots are all kept: their loads might also happen
-through an unclassified address, which then reads the kept store.
+effect on the stack) the stores of saved-register slots are kept: their reloads might also happen through
+an unclassified address, which then reads the kept store.
 
-**Static liveness.** `L(X)` comes from a static liveness over slots (a path in the graph, not proven
-feasible). A load on an infeasible path makes a slot look live and lowers `L(X)`. It cannot make the
-promotion wrong (the loads are renamed whatever `L(X)` is), only the decision to drop a store above
-`L(X)`; that needs a compiler to read, on a path that never executes, a slot that is an argument of the
-call, i.e. a read of an uninitialised variable placed in the outgoing area. For liveness a store kills a
-slot when it overlaps it (an under-approximation of liveness for slots with partial stores: `L(X)` can
-only rise, which keeps more stores).
+### Liveness (`live.rs`)
 
-### Renaming
+Bitsets per block over the slots (gen/kill sets from one backward walk per block, then the usual
+backward dataflow until stable). A load makes its slot live; a store kills its slot (it overlaps it:
+exact for promotion candidates, whose stores all cover the slot; an under-approximation for memory slots
+with partial stores, which can only raise `L(X)` and so keep more stores). Two runs:
+
+1. loads only: `L(X)` per call and conditions 4 and 6;
+2. loads and the sites' reads (a call reads its possible argument area `[s(X) + shadow, L(X))`, a tail
+   call its arguments, an unresolved jump everything): where promotion needs block parameters, so that
+   a store reaching such a site through a merge is seen there. (Found on `m-pe-O2.exe`: a store on one
+   path into the argument area of a call after the merge, never loaded, was removed by the first
+   version, which placed parameters only where loads needed them.)
+
+`L(X)` comes from a static liveness: a path in the graph, not proven feasible. A load on an infeasible
+path makes a slot look live and lowers `L(X)`. That cannot make a promotion wrong (loads are renamed
+whatever `L(X)` is), only the removal of a store between `L(X)` and the true end of the argument area;
+it needs a compiler to read, on a path that never executes, a slot that is an argument of the call: a
+read of an uninitialised variable placed in the outgoing area. Liveness costs `3 × blocks × slots / 64`
+words; above 4 M words it is not computed and the conservative answers are used (`StackStats::cut_off`:
+no argument area is bounded, every slot is taken as live across every call).
+
+### Renaming (`promote.rs`)
 
 Near-linear SSA construction for many variables at once (Cytron et al.): dominance frontiers once; per
-promoted slot the iterated frontier of its store blocks and the entry, pruned to blocks where the slot is
-live (no dead parameters); one walk of the dominator tree with a stack of current definitions per slot.
-Loads are forwarded to the current definition (or replaced in place by `trunc`/`extract`), stores become
-definitions, edges into blocks with new parameters get the current definition as argument, and at each
-site the definitions it can observe are marked (then propagated backwards through the parameters they
-flow into). Unmarked stores are removed; forwarded values are resolved in one sweep over the function.
-Edges out of unreachable blocks (none after `optimize`) pass a fresh `undef`.
+promoted slot the iterated frontier of its store blocks and the entry, pruned to blocks where the second
+liveness run says the slot is live; one walk of the dominator tree with a stack of current definitions
+per slot (one undo log). Loads are forwarded to the current definition (or replaced in place by
+`trunc`/`extract`), stores become definitions, edges into blocks with new parameters get the current
+definition as argument, each site marks the definitions it can read, and the marks are propagated
+backwards through the parameters. Unmarked stores are removed; forwarded values are resolved in one
+sweep over the function. Edges out of unreachable blocks (none after `optimize`) pass a fresh `undef`.
 
-## 4. Saved registers, the frame pointer and balance
+## 4. Saved registers, the frame pointer and balance (`exits.rs`)
 
 After renaming, `push rbx … pop rbx` makes the `Return` snapshot's `rbx` the stored value, `EntryReg rbx`.
-For each `Return` and `TailCall` and each callee-saved register of its snapshot whose value is `EntryReg`
-of that register (looking through block parameters whose arguments all are that value), the register is
-removed from the snapshot (IR.md "Narrowing"). The register is *proven preserved* when that holds at every
-exit and the function has no `IndirectJump`. The stack is *balanced* at a `Return` whose stack pointer is
-`Frame(entry, return_address_bytes)` and at a `TailCall` whose stack pointer is `Frame(entry, 0)`; the
-stack pointer is then removed from the snapshot. An exit that is not provably balanced keeps its stack
-pointer and gets a diagnostic. A frame pointer (`push rbp; mov rbp, rsp; … leave`) needs nothing
-special: after simplification `rbp` is a `Frame` value like any other, `leave` restores the stack pointer
-from it, and the saved `rbp` is a slot of P8(b).
+For each `Return` and `TailCall` and each callee-saved register of its snapshot whose value is
+`EntryReg` of that register (looking through block parameters whose arguments all are, up to 64
+values), the register is removed from the snapshot (IR.md "Narrowing") and recorded in
+`ExitFrame::preserved`. It is *proven preserved* (`FrameInfo::preserved`) when that holds at every exit
+and the function has no `IndirectJump`. An exit is *balanced* when its stack pointer is
+`Frame(entry, return_address_bytes)` (a `Return`) or `Frame(entry, 0)` (a `TailCall`); the stack pointer
+is then removed from the snapshot. An exit that is not provably balanced keeps its stack pointer and
+gets an `unproven-stack` warning. Snapshot registers holding their own `undef.clobber` (left by a call,
+not a result) are recorded in `ExitFrame::clobbered`; the interface stage decides results. A frame
+pointer needs nothing special: after simplification `rbp` is a `Frame` value like any other, `leave`
+restores the stack pointer from it, and the saved `rbp` is a saved-register slot. A stack probe
+(`mov eax, SIZE; call __chkstk; sub rsp, rax`) is a constant frame once the pipeline's call resolver
+says the probe preserves `rax`; until then `rax` after the call is a `calldef` and the frame is `Below`.
 
 ## 5. Call-site stack facts
 
-For each `Call`: `s(X)` and the *prepared stack argument* candidates: walking back from the call in its
-block until another call or unknown effect (for memory slots also until a store through a pointer that
-is not a frame address), the latest store to each 8-byte position `s(X) + shadow + 8k`, `k = 0, 1, …`,
-below `L(X)`, in ABI slot order, stopping at the first position without one. These stores are kept in the
-IR (they are observable by the rule of section 3). The interface stage decides which are arguments.
+For each `Call`: `s(X)` (`CallFrame::sp`, when exact), `L(X)` (`area_end`) and the *prepared stack
+argument* candidates: walking back from the call in its block until another call or unknown effect (when
+the function has an escape, also until a store through a pointer that is not a frame address), the
+latest store to each position `s(X) + shadow + 8k`, `k = 0, 1, …`, below `L(X)`, of at most 8 bytes, in
+ABI slot order, stopping at the first position without one. These stores stay in the IR (they are
+observable by the rule of section 3). The interface stage decides which are arguments.
 
 ## 6. Stack inputs
 
 Slots at or above `return_address_bytes + shadow_space` are incoming stack arguments; on Win64 the slots
-in `[8, 0x28)` are the home area, where unoptimised code spills its register arguments: they are ordinary
-slots once written. A promoted input slot read before any store gets the canonical entry load of section
-3; the `FrameInfo` lists it as a stack input with offset and width (`StackInput::load` is that load). A
-memory input slot (escaped) keeps its loads and is listed with no canonical load.
+in `[8, 0x28)` are the home area, where unoptimised code spills its register arguments: ordinary slots of
+this function once written. A promoted input slot read before any store gets the canonical entry load of
+section 3, listed in `FrameInfo::inputs` with offset, width, area and that load (`StackInput::load`); a
+memory input slot live at entry is listed with no load (its loads stay where they are).
 
-## 7. Stack protector
+## 7. Stack protector (`canary.rs`)
 
-Only with `StackContext` facts (`canary` sources, `is_check` predicate); without them nothing happens.
+Only with `StackContext::canary` facts (`sources`, `is_check`); without them nothing happens. All or
+nothing per function.
 
-- *Canary value*: a 64-bit `load` of a canary source: `tls(base, offset)` (SysV: `load(fs_base + 0x28)`),
-  `global(a)` (`load(a)`: `__security_cookie`, `__stack_chk_guard`), `indirect(a)`
-  (`load(load(a))`: mingw's `.refptr.__stack_chk_guard`). Possibly `xor`ed with a `Frame` value (MSVC
-  xors with `rsp`, mingw-clang with `rbp`): that `xor` is not an escape.
-- *Canary slot*: one slot, 8 bytes, every store writes a canary value (with the same frame mask), every
-  load is used only by checks, no escape inside it.
-- *Check, branch form* (gcc, clang, mingw): `branch (eq|ne a, b)` where one side is a load of the canary
-  slot (with the same mask) and the other a canary value of the same source, and the failing edge goes to
-  a block that is only pure instructions, a `noreturn` call whose static target satisfies `is_check`, and
-  `unreachable`. Rewritten into a jump along the passing edge.
-- *Check, call form* (MSVC): a call whose target satisfies `is_check`, whose first integer argument is a
-  masked load of the canary slot, and whose projections are all unused (today's lifter gives the call
-  ABI clobbers, so `rax` after `__security_check_cookie` is a `calldef` the return reads; until the
-  pipeline supplies its real register effect such a check is recognised and kept). Removed.
+- *Canary value*: a 64-bit `load` of a source: `Tls { base, offset }` (System V: `load(fs_base + 0x28)`),
+  `Global(a)` (`load(a)`: `__security_cookie`, `__stack_chk_guard`), `Indirect(a)` (`load(load(a))`:
+  mingw's `.refptr.__stack_chk_guard`). It may be xored with an exact frame address (MSVC xors with
+  `rsp`, mingw-clang with `rbp`; `Canary::mask`); that xor is not an escape.
+- *Canary slot*: one 8-byte slot on the entry base, every store a canary value of one source with one
+  mask, no escape located inside it.
+- *Check, branch form* (gcc, clang, mingw): `branch (eq|ne a, b)`, one side a (masked) load of the slot,
+  the other a canary value of the same source; the failing edge leads to a block of parameters and pure
+  instructions, a `noreturn` call whose static target satisfies `is_check`, and `unreachable`. Besides
+  the comparison the two sides may only meet in `a - b` or `a ^ b` (gcc's `sub rdx, fs:0x28; jne`
+  leaves the difference in `rdx`): those become 0 (P9). The branch becomes a jump along the passing edge.
+- *Check, call form* (MSVC): a call of a check function whose first integer argument is a masked load of
+  the slot and whose projections are all unused. Removed. (With today's lifter the call has ABI
+  clobbers and `rax` after it is often read; such a check is not removed until the pipeline supplies the
+  check function's real register effect.)
 
-When every load of the canary slot is in a recognised check and every check is rewritten, the stores of
-the slot are removed (P9), the slot is reported as the canary and the function as protected; the loads of
-the canary source become unused and are removed by re-simplification (P7). Anything else leaves the code
-as it is. The canary slot is a P8(b) slot for the escape rules.
+When every load of the slot is in a recognised check, the checks and the slot's stores are removed, the
+loads of the slot and of the source become unused and go (P7), the slot is reported as `Canary`, and the
+analysis restarts on the changed function. Anything else leaves the code as it is (a canary slot whose
+address is taken elsewhere: 2 of 528 functions of `sqlite-gcc-O2-distro`).
 
-## 8. `FrameInfo`
+## 8. `FrameInfo` (`frame.rs`)
 
-See `frame.rs`; every field is plain data, cleared and refilled per function.
+Plain data, cleared and refilled per function; instruction ids refer to the function after `analyze`.
 
-(field list: filled in below)
+| Field | Meaning |
+| --- | --- |
+| `frame_size` | bytes from `entry_sp` down to the lowest provable stack pointer at a site or the lowest entry-base slot |
+| `dynamic` | the stack pointer is not provable somewhere (unclassified accesses, or a site whose stack pointer is not `Frame`) |
+| `aligned_bases` | realigned bases: the `and` instruction and the entry-offset interval `[lo, hi]` of the base |
+| `slots` | every slot (`Slot`) by base and offset: `base` (`Entry` / `Aligned(k)`), `offset`, `size`, `kind`, `area` (`Local`, `ReturnAddress`, `Home`, `Incoming`), `loads`, `stores` (static counts before promotion), `outgoing` (a call has a prepared stack argument in it) |
+| `Slot::kind` | `Saved(r)` (promoted saved-register slot), `Canary` (removed protector slot), `Promoted` (SSA values now; its kept stores are the observable ones), `Memory(reason)` (its accesses stay; the emitter names it as a local) |
+| `escaped`, `escape_floor` | some frame address escapes; the lowest floor (`None`: unbounded, or no escape) |
+| `unclassified_accesses` | loads and stores through `Indexed`/`Below`/`Derived` addresses |
+| `preserved` | callee-saved registers equal to their entry value at every exit (no `IndirectJump`) |
+| `exits` | per `Return`/`TailCall`: `inst`, `tail_call`, `balance` (`Balanced` and removed / `Offset(d)` / `Unknown`, kept), `preserved` (removed from that snapshot), `clobbered` (`undef.clobber` entries) |
+| `balanced` | every exit is balanced and there is one |
+| `calls` | per `Call`: `inst`, `sp` (exact entry offset), `args` (range into `stack_args`), `area_end` (`L(X)`) |
+| `stack_args` | prepared stack argument candidates: `offset`, `size`, stored `value`, the `store` (kept) |
+| `inputs` | stack inputs: `offset`, `size`, `area`, canonical `load` (promoted) or `None` (memory) |
+| `canary` | `offset`, `checks` removed, `source`, `mask` |
+| `premises` | `call_frame` (P4/P8(a): slots promoted in a function with calls), `compiler_slots` (P8(b): saved slots promoted with an escape or a call), `escape_floor` (P8(c), floor rule used), `protector` (P9) |
+| `diagnostics` | `unproven-stack` warnings for unbalanced exits |
+
+`StackStats` counts accesses promoted / memory / unclassified, slots, loads replaced, stores removed and
+kept, parameters added, escapes, canaries, `changed`, `cut_off`.
 
 ## 9. Verification
 
-(see below)
+- **Rules** (`tests/stack.rs`, `tests/frames.rs`): every rule and refusal in the IR text form (x86-64
+  registers): saved registers, spills across calls, loops, uninitialised reads, narrow loads, mixed widths,
+  partial overlaps, escaped struct fields (`s.a = 1; s.b = 2; f(&s)`), both escape rules, frame pointer
+  and `leave`, unbalanced exits, red zone, live below a call, outgoing arguments on both ABIs, the Win64
+  shadow space, home-area spills, stack inputs, a store reaching a call through a merge, canaries of gcc,
+  clang, mingw-clang and MSVC (and refusals: no context, wrong check target, slot read elsewhere, used
+  call result), realigned frames, dynamic allocation, a stack probe, unknown effects on the stack,
+  escapes after the accesses, indexed arrays, tail calls with stack arguments, unresolved jumps, an
+  entry with predecessors, a variadic register save area, `noreturn` calls, clobbered registers at
+  exits. Every case is verified and run through the checker below on 64 states.
+- **Random programs** (`tests/random.rs`): `fd_opt::gen` programs (pushes, pops, `sp`-relative spills,
+  calls) of both shapes through `optimize` and `analyze`: no panic, verifier, checker. 400 per shape by
+  default; 30,000 per shape with `FD_STACK_RANDOM=30000` (release): no failure, 31,085 accesses promoted,
+  359,988 runs compared, 28 s.
+- **Corpus** (`tests/corpus.rs`, `FD_CORPUS`): every function of the small binaries and `lua-gcc-O2`
+  under both escape rules: verifier and checker clean. `examples/stack_corpus.rs` measures (section 10).
+- **V3, the frame checker** (`check.rs`). `fd_opt::equiv` knows nothing about the frame, so the check
+  has its own oracle and harness: the entry stack pointer is a stack address far (64 MB) from every other
+  register value, so no unrelated pointer aliases the frame by chance; stores into that window are not
+  compared, but the callee's view of the stack is: at every call the oracle reads the call's possible
+  argument area `[s + shadow, L(X))` and, with scribbling (odd runs), the 64 bytes on both sides of every
+  pointer argument (only above it under the floor rule), records a hash of what it read, and then
+  overwrites those bytes, the argument area and the shadow space (what P8 lets a callee write), never a
+  saved-register or canary slot or a canary source (P8(b), P9). Both runs' records must be equal, as
+  must the traces (`common_registers_only`, `dropped_clobbers`). Before each run the saved-register slots
+  and the canary slot are preseeded with what the original stores there, so that a load the function
+  makes through an unclassified pointer that strays onto them (an out-of-bounds read on random inputs,
+  excluded by P8(b)) reads the same in both versions. Calls of check functions are not compared, and a
+  run is not compared (but counted) when the analysed version evaluates an `undef.uninit` (the original
+  read stale memory) or the original's stack protector fires (the random inputs overflowed a buffer).
+
+  What it can detect: a load forwarded from the wrong store or across a write the premises allow (a
+  callee writing its argument area, shadow space or an escaped object; a merge missing a parameter); a
+  removed store that a callee, a tail callee or a later load would read; a wrong narrow extract; a
+  wrongly narrowed snapshot or balance claim (the snapshot value differs); a canary rewrite that changes
+  anything else. What it cannot: whether the premises hold (its callees obey them by construction);
+  liveness claims on paths the random states never take; a callee reading more of its argument area
+  than `L(X)` (the bound is the analysis' own); aliasing that needs a pointer value equal to a frame
+  address (excluded by construction); and, like all of V3, it is evidence on sampled states, not proof.
 
 ## 10. Measured on the corpus
 
-(see below)
+`target/release/examples/stack_corpus --check 4 --reasons FILE` (discovery, lift, `optimize`,
+`analyze`, verifier, checker with 4 states per function; godot through `tools/heavy -m 6G` with 2
+states). One thread, CPU time; the machine was shared.
+
+| Binary | Functions | Fully proven | Accesses promoted / memory / unclassified | Floor rule: promoted | With escape | IR after analyze | `analyze` M machine insts/s (% of `optimize` time) | Checker: violations / differences / runs |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `small/m-gcc-O2` | 34 | 33 (97.1 %) | 49.1 / 47.3 / 3.6 % | – | 3 | 1,896 → 1,478 (−22.0 %) | too small to time | 0 / 0 / 136 |
+| `small/m-gcc-O0` | 36 | 35 (97.2 %) | 75.7 / 24.3 / 0.0 % | 89.5 % | 3 | 2,048 → 1,382 (−32.5 %) | too small to time | 0 / 0 / 144 |
+| `small/m-clang-O2` | 29 | 28 (96.6 %) | 78.0 / 22.0 / 0.0 % | – | 3 | 1,860 → 1,365 (−26.6 %) | too small to time | 0 / 0 / 116 |
+| `small/m-pe-O2.exe` | 561 | 548 (97.7 %) | 48.0 / 40.1 / 11.9 % | – | 131 | 102,479 → 86,107 (−16.0 %) | 1.71 (37 %) | 0 / 0 / 2,244 |
+| `bin/sqlite-gcc-O2` | 1,646 | 1,595 (96.9 %) | 39.8 / 59.4 / 0.8 % | 57.5 % | 415 | 497,113 → 459,945 (−7.5 %) | 1.35 (57 %) | 0 / 0 / 6,436 |
+| `bin/sqlite-gcc-O0` | 2,678 | 2,676 (99.9 %) | 55.6 / 44.2 / 0.2 % | 67.5 % | 516 | 441,352 → 361,371 (−18.1 %) | 1.77 (56 %) | 0 / 0 / 10,584 |
+| `bin/sqlite-clang-O2` | 1,640 | 1,576 (96.1 %) | 46.7 / 52.4 / 0.9 % | 49.2 % | 401 | 589,721 → 546,376 (−7.4 %) | 1.36 (48 %) | 0 / 0 / 6,468 |
+| `bin/sqlite-pe-O2.exe` | 2,188 | 2,111 (96.5 %) | 50.7 / 46.7 / 2.6 % | 53.7 % | 528 | 641,471 → 561,448 (−12.5 %) | 1.45 (59 %) | 0 / 0 / 8,604 |
+| `bin/lua-gcc-O2` | 778 | 748 (96.1 %) | 70.7 / 28.6 / 0.7 % | 75.6 % | 149 | 106,058 → 93,073 (−12.2 %) | 1.25 (69 %) | 0 / 0 / 3,104 |
+| `bin/sqlite-gcc-O2-distro` | 2,150 | 2,034 (94.6 %) | 41.2 / 58.1 / 0.7 % | – | 530 | 636,273 → 569,262 (−10.5 %) | 1.24 (58 %) | 0 / 0 / 8,347 |
+| `big/godot-win64.exe` (*) | 138,419 | 128,592 (92.9 %) | 30.7 / 62.4 / 6.9 % | – | 51,933 | 35,532,084 → 30,894,049 (−13.1 %) | 1.70 (60 %) | 0 / 0 / 274,574 |
+
+(*) godot was measured with the build before `Indexed` addresses existed (they lift a few saves on
+other binaries out of "slot in memory"); the floor column comes from a run of the same build (`--floor`).
+`analyze` includes the re-simplification; it costs 37 to 69 % of `optimize` on every binary large
+enough to time (target: below 100 %). Runs not compared because of an uninitialised read or a fired
+protector: 0 to 253 per binary (2,264 on godot).
+
+*Fully proven*: every callee-saved register proven preserved and every exit balanced. The others, by
+first reason:
+
+| Binary | noreturn (no exit) | unresolved indirect jump | exit stack pointer unknown (dynamic) | exit at another offset | callee-saved not proven |
+| --- | --- | --- | --- | --- | --- |
+| `m-*` (each) | 1 (`_start`) | 0 | 0 (`m-pe`: 10) | 0 | 0 |
+| `sqlite-gcc-O2` | 10 | 40 | 0 | 0 | 1 |
+| `sqlite-gcc-O0` | 2 | 0 | 0 | 0 | 0 |
+| `sqlite-clang-O2` | 9 | 52 | 0 | 0 | 3 |
+| `sqlite-pe-O2.exe` | 13 | 52 | 10 | 0 | 2 |
+| `lua-gcc-O2` | 26 | 4 | 0 | 0 | 0 |
+| `sqlite-gcc-O2-distro` | 68 | 48 | 0 | 0 | 0 |
+| `godot-win64.exe` | 1,319 | 4,923 | 275 | 2,966 | 344 |
+
+*Unresolved indirect jump*: tail calls through pointers (`sqlite3_mutex_enter` jumps through
+`sqlite3GlobalConfig.mutex`), which discovery leaves unresolved; no register can be claimed preserved.
+*Exit stack pointer unknown*: Win64 functions with a stack probe (`call ___chkstk_ms; sub rsp, rax`, 10
+in each mingw binary) until the pipeline's resolver says the probe preserves `rax`, and `alloca`. *Not
+proven*: a save slot also accessed otherwise (`lock or [rsp], 0` on the saved `rbp` in mingw code;
+sort functions whose `aSlot[]` index reaches the save area's offset through `rsp`).
+
+Canaries: `sqlite-gcc-O2-distro` (`-fstack-protector-strong`) has 528 functions calling
+`__stack_chk_fail`; 526 protectors were recognised and removed, the 2 others take the canary slot's
+address elsewhere. The other corpus binaries have no protector.
+
+What stays memory, measured: escaped slots dominate, then *partial overlap / mixed widths*, which on
+inspection are struct locals (`Mem` objects in SQLite initialised field by field and copied with 16-byte
+moves) whose address also escapes; a finer slot model would not promote them under the whole-frame
+rule. The floor rule would promote 2.6 (clang) to 17.7 (gcc `-O2`) more points of the accesses; it is
+not the default (section 2).
 
 ## 11. Limits
 
-(see below)
+- Escapes are flow-insensitive: a local whose address escapes after its last use stays memory.
+- No slot model inside a slot: a struct with field stores and a whole-copy load stays memory, as does a
+  slot written narrower than it is read.
+- Aligned-base slots (realigned frames) are classified, never promoted; a frame address stored to a slot
+  and reloaded (gcc's DRAP in realigned `main`) is an escape.
+- A canary is recognised only in the shapes of section 7; a protector with a canary slot whose address
+  escapes stays.
+- MSVC's `__security_check_cookie` is kept until the call's register effect is supplied (pipeline
+  resolver); Win64 stack probes need the same to give a constant frame.
+- The asynchronous zone below the stack pointer is checked only at calls (compiled code keeps nothing
+  below `rsp - red_zone`).
+- Liveness has a size cut-off (section 3); `holds_entry` looks at 64 values at most.
+- On godot, 2,966 functions have a tail call whose stack pointer is not `entry_sp` (and so are not
+  fully proven): on inspection (`0x140021850`) a jump from a cold fragment into the middle of the
+  fragment region, still on the caller's frame, which discovery made a separate function: a
+  discovery boundary to fix there, not a stack fact.
