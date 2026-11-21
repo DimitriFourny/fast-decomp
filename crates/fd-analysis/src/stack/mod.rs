@@ -103,7 +103,8 @@ pub fn analyze_stack(
     s.scan.build_slots();
     if let Some(removed) = canary::remove(func, abi, &ctx.canary, &s.classifier.vals, &s.scan, &mut s.canary)
     {
-        out.canary = Some(Canary { offset: removed.offset, checks: removed.checks });
+        let (offset, checks, source, mask) = (removed.offset, removed.checks, removed.source, removed.mask);
+        out.canary = Some(Canary { offset, checks, source, mask });
         out.premises.protector = true;
         stats.canaries = 1;
         stats.changed = true;

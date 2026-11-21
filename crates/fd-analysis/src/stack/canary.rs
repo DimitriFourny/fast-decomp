@@ -1,6 +1,6 @@
 //! Stack protector recognition and removal (premise P9). STACK.md section 7.
 
-use fd_ir::{AbiDesc, Block, Edge, Function, Inst, IntCC, Op, RegId, Uses, Va};
+use fd_ir::{AbiDesc, Block, Edge, Function, Inst, InstData, IntCC, Op, RegId, Uses, Va};
 
 use super::classify::Val;
 use super::slots::Scan;
@@ -39,12 +39,17 @@ enum Check {
 pub(crate) struct Removed {
     pub(crate) offset: i64,
     pub(crate) checks: u32,
+    pub(crate) source: CanarySource,
+    /// Entry offset of the frame address the canary is xored with.
+    pub(crate) mask: Option<i64>,
 }
 
 #[derive(Default)]
 pub(crate) struct CanaryScratch {
     uses: Uses,
     checks: Vec<(Check, Inst)>,
+    /// Differences of the two sides of a check, which are 0 under P9.
+    zeros: Vec<Inst>,
     dead: Vec<Inst>,
 }
 
@@ -156,7 +161,9 @@ pub(crate) fn remove(
                 found = Some((source, mask));
             }
         }
-        found.map(|(source, mask)| (index as u32, source, mask))
+        // A mask must be an exact frame offset (it is reported as one).
+        found.filter(|f| f.1.is_none_or(|m| matches!(m, Val::Frame { base: 0, .. })))
+            .map(|(source, mask)| (index as u32, source, mask))
     })?;
     let (lo, hi) = (scan.slots[slot as usize].lo, scan.slots[slot as usize].hi);
     let inside = |e: &super::slots::Escape| e.at.is_some_and(|(a, b)| a < hi && b >= lo);
@@ -165,14 +172,15 @@ pub(crate) fn remove(
     }
     scratch.uses.compute(func);
     let uses = &scratch.uses;
-    // A masked load of the canary slot: (load, xor) with every value used once.
+    // A (masked) load of the canary slot; a masked load is used only by its mask.
     let slot_load = |value: Inst| -> Option<Inst> {
         let (inner, m, xor) = unmask(func, vals, value);
         let access = scan.access(inner)?;
-        let single = uses.count(inner) == 1 && xor.is_none_or(|x| uses.count(x) == 1);
+        let single = xor.is_none() || uses.count(inner) == 1;
         (access.slot == slot && !access.store && m == mask && single).then_some(inner)
     };
     scratch.checks.clear();
+    scratch.zeros.clear();
     for site in &scan.sites {
         let data = func.inst(site.inst);
         if data.op != Op::Call {
@@ -190,7 +198,7 @@ pub(crate) fn remove(
         let projections_unused = core::iter::successors(func.next_inst(site.inst), |&i| func.next_inst(i))
             .take_while(|&i| func.op(i) == Op::CallDef)
             .all(|i| uses.count(i) == 0);
-        if let Some(load) = slot_load(arg) {
+        if let Some(load) = slot_load(arg).filter(|_| uses.count(arg) == 1) {
             if !projections_unused {
                 return None;
             }
@@ -211,16 +219,31 @@ pub(crate) fn remove(
             continue;
         }
         let args = func.args(cond);
-        let Some(load) = [(args[0], args[1]), (args[1], args[0])].iter().find_map(|&(a, b)| {
+        let first_zero = scratch.zeros.len();
+        let found = [(args[0], args[1]), (args[1], args[0])].iter().find_map(|&(a, b)| {
             let load = slot_load(a)?;
-            (source_of(func, facts, b) == Some(source) && uses.count(b) == 1).then_some(load)
-        }) else {
+            (source_of(func, facts, b) == Some(source)).then_some((a, b, load))
+        });
+        let Some((a, b, load)) = found else { continue };
+        // Besides the comparison, the two sides may only meet in `a - b` or `a ^ b` (gcc's
+        // `sub rax, fs:0x28; jne` leaves the difference in a result register): zero under P9.
+        for user in uses.users(a) {
+            let args = func.args(user);
+            let pair = args.len() == 2 && ((args[0], args[1]) == (a, b) || (args[0], args[1]) == (b, a));
+            if pair && matches!(func.op(user), Op::Sub | Op::Xor) && !scratch.zeros.contains(&user) {
+                scratch.zeros.push(user);
+            }
+        }
+        let zeros = (scratch.zeros.len() - first_zero) as u32;
+        if uses.count(a) != 1 + zeros || uses.count(b) != 1 + zeros {
+            scratch.zeros.truncate(first_zero);
             continue;
-        };
+        }
         let mut edges = func.succ_edges(branch);
         let (taken, not_taken) = (edges.next()?, edges.next()?);
         let (fail, pass) = if cc == IntCC::Ne { (taken, not_taken) } else { (not_taken, taken) };
         if !is_fail_block(func, facts, func.edge_target(fail)) {
+            scratch.zeros.truncate(first_zero);
             continue;
         }
         scratch.checks.push((Check::Branch { branch, pass }, load));
@@ -232,6 +255,10 @@ pub(crate) fn remove(
     }
     // Remove: the checks, then everything that became dead, then the stores.
     scratch.dead.clear();
+    for &zero in &scratch.zeros {
+        scratch.dead.extend(func.args(zero).iter().copied());
+        func.replace(zero, InstData::konst(func.ty(zero), 0));
+    }
     for &(check, _) in &scratch.checks {
         match check {
             Check::Branch { branch, pass } => {
@@ -252,7 +279,12 @@ pub(crate) fn remove(
         func.remove(access.inst);
     }
     remove_dead(func, &mut scratch.dead);
-    Some(Removed { offset: scan.slots[slot as usize].lo, checks: scratch.checks.len() as u32 })
+    let mask = match mask {
+        Some(Val::Frame { base: 0, off }) => Some(off),
+        _ => None,
+    };
+    let offset = scan.slots[slot as usize].lo;
+    Some(Removed { offset, checks: scratch.checks.len() as u32, source: facts.sources[source], mask })
 }
 
 fn is_mask_xor(func: &Function, vals: &[Val], inst: Inst) -> bool {

@@ -7,6 +7,8 @@
 use fd_core::Diagnostic;
 use fd_ir::{Function, Inst, RegId, RegSet};
 
+use super::CanarySource;
+
 /// What an offset is relative to.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Base {
@@ -151,6 +153,9 @@ pub struct Canary {
     pub offset: i64,
     /// Checks removed.
     pub checks: u32,
+    pub source: CanarySource,
+    /// The canary is stored xored with the frame address `entry_sp + mask` (MSVC, mingw-clang).
+    pub mask: Option<i64>,
 }
 
 /// Premises a promotion or removal relied on (DESIGN.md numbering, P8 and P9 proposed in STACK.md).

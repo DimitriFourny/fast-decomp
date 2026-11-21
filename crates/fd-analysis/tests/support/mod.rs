@@ -59,6 +59,7 @@ pub fn analyze_with(body: &str, abi: &AbiDesc, ctx: &StackContext) -> Run {
         escape_rule: ctx.escape_rule,
         frame: &facts.frame,
         is_check: ctx.canary.is_check,
+        canary: ctx.canary.sources,
     };
     if let Err(mismatch) = FrameChecker::new().check(&before, &work, &options) {
         panic!("{mismatch}\n--- before\n{}--- after\n{}", canonical(&before), canonical(&work));

@@ -26,10 +26,12 @@ use fd_ir::{
 };
 use fd_opt::equiv::{Rng, edge_biased_state};
 
-use crate::stack::{Base, EscapeRule, FrameInfo, SlotKind};
+use crate::stack::{Base, CanarySource, EscapeRule, FrameInfo, SlotKind};
 
 /// Where the entry stack pointer of run `seed` lies, and how far around it the stack window reaches.
 const STACK_BASE: u64 = 0x7ffd_0000_0008;
+/// The value of a thread-local canary base register.
+const TLS_BASE: u64 = 0x7f3c_0000_0000;
 const WINDOW: u64 = 1 << 20;
 
 /// Options of [`FrameChecker::check`].
@@ -49,6 +51,9 @@ pub struct FrameCheckOptions<'a> {
     pub frame: &'a FrameInfo,
     /// Calls to these static targets are not compared (stack-protector checks).
     pub is_check: Option<&'a dyn Fn(Va) -> bool>,
+    /// The canary sources: a callee never writes them (P9), and a thread-local base register gets
+    /// a value of its own, away from every other register.
+    pub canary: &'a [CanarySource],
 }
 
 /// A run on which the two versions behaved differently.
@@ -73,7 +78,8 @@ pub struct FrameCheckStats {
     pub runs: u32,
     pub events: u64,
     pub step_limited: u32,
-    /// Runs not compared because the analysed version read an uninitialised slot.
+    /// Runs not compared because the analysed version read an uninitialised slot, or because the
+    /// original's stack protector fired.
     pub uninit_runs: u32,
 }
 
@@ -99,6 +105,16 @@ fn mix(mut x: u64) -> u64 {
 impl FrameOracle<'_> {
     /// Whether absolute address `addr` is in a saved-register or canary slot.
     fn protected(&self, addr: u64) -> bool {
+        let source = self.options.canary.iter().any(|source| {
+            let at = match *source {
+                CanarySource::Tls { offset, .. } => TLS_BASE.wrapping_add(offset),
+                CanarySource::Global(a) | CanarySource::Indirect(a) => a,
+            };
+            addr.wrapping_sub(at) < 8
+        });
+        if source {
+            return true;
+        }
         let offset = addr.wrapping_sub(self.entry_sp) as i64;
         self.options.frame.slots.iter().any(|slot| {
             matches!(slot.kind, SlotKind::Saved(_) | SlotKind::Canary)
@@ -235,6 +251,11 @@ impl FrameChecker {
         Ok(stats)
     }
 
+    /// The traces of the last run (before, after), as compared.
+    pub fn traces(&self) -> (&Trace, &Trace) {
+        (&self.before, &self.after)
+    }
+
     /// One run. `Ok(None)`: not compared (the analysed version read an uninitialised slot).
     pub fn check_run(
         &mut self,
@@ -247,23 +268,36 @@ impl FrameChecker {
         let isa = before.isa();
         let mut regs = edge_biased_state(isa, seed);
         let entry_sp = STACK_BASE + (seed % 4096) * 16;
+        let tls: Vec<RegId> = options
+            .canary
+            .iter()
+            .filter_map(|s| match *s {
+                CanarySource::Tls { base, .. } => Some(base),
+                _ => None,
+            })
+            .collect();
+        let near = |value: u64, base: u64| value.wrapping_sub(base.wrapping_sub(WINDOW)) < 2 * WINDOW;
         for (index, desc) in isa.regs.iter().enumerate() {
             let reg = RegId(index as u16);
-            if reg == options.sp || desc.bits != 64 {
+            if reg == options.sp || tls.contains(&reg) || desc.bits != 64 {
                 continue;
             }
             let value = regs.get(reg).low_u64();
-            if value.wrapping_sub(entry_sp.wrapping_sub(WINDOW)) < 2 * WINDOW {
+            if near(value, entry_sp) || near(value, TLS_BASE) {
                 regs.set_u64(reg, value ^ (1 << 44));
             }
         }
         regs.set_u64(options.sp, entry_sp);
+        for &base in &tls {
+            regs.set_u64(base, TLS_BASE);
+        }
         let memory = self.memory.get_or_insert_with(|| Memory::new(seed));
         let mut uninit = false;
         for (i, (func, trace)) in
             [(before, &mut self.before), (after, &mut self.after)].into_iter().enumerate()
         {
             memory.reset(seed);
+            preseed(memory, options.frame, &regs, entry_sp);
             let mut inner = HashOracle::new(seed);
             inner.scribble = false;
             let log = core::mem::take(&mut self.logs[i]);
@@ -274,7 +308,13 @@ impl FrameChecker {
             uninit |= i == 1 && oracle.uninit;
             self.logs[i] = oracle.log;
         }
-        if uninit {
+        // A run in which the original's stack protector fires violates premise P9: the inputs made
+        // the function overflow a buffer. Not compared either.
+        let fired = self.before.events.windows(2).any(|pair| {
+            matches!(pair[0].kind, EventKind::Call { direct: Some(t), .. } if options.is_check.is_some_and(|f| f(t)))
+                && pair[1].kind == EventKind::NoReturn
+        });
+        if uninit || fired {
             return Ok(None);
         }
         // Stores into the stack window are not compared (promotion removes them), nor calls of
@@ -318,6 +358,38 @@ impl FrameChecker {
             return Err(format!("callee observation {at} differs (of {} / {})", left.len(), right.len()));
         }
         Ok(Some((self.before.events.len() as u64, step_limited)))
+    }
+}
+
+/// Writes into the saved-register slots the entry values the original stores there, and into the
+/// canary slot the canary, before a run of either version. The promoted version stores nothing there,
+/// so without this an access the function makes through an unclassified pointer that strays onto
+/// those slots (an out-of-bounds read on random inputs, which premise P8(b) excludes) would differ.
+fn preseed(memory: &mut Memory, frame: &FrameInfo, regs: &RegState, entry_sp: u64) {
+    let put = |memory: &mut Memory, offset: i64, value: Value, size: u32| {
+        let limbs = value.limbs();
+        let addr = entry_sp.wrapping_add(offset as u64);
+        for i in 0..size as usize {
+            let byte = limbs.get(i / 8).map_or(0, |limb| (limb >> (8 * (i % 8))) as u8);
+            memory.write(addr.wrapping_add(i as u64), &[byte]);
+        }
+    };
+    for slot in &frame.slots {
+        if let (SlotKind::Saved(reg), Base::Entry) = (slot.kind, slot.base) {
+            put(memory, slot.offset, regs.get(reg), slot.size);
+        }
+    }
+    if let Some(canary) = frame.canary {
+        let value = match canary.source {
+            CanarySource::Tls { offset, .. } => memory.load(TLS_BASE.wrapping_add(offset), Ty::I64),
+            CanarySource::Global(a) => memory.load(a, Ty::I64),
+            CanarySource::Indirect(a) => {
+                let pointer = memory.load(a, Ty::I64).low_u64();
+                memory.load(pointer, Ty::I64)
+            }
+        };
+        let mask = canary.mask.map_or(0, |m| entry_sp.wrapping_add(m as u64));
+        put(memory, canary.offset, Value::new(Ty::I64, value.low_u64() ^ mask), 8);
     }
 }
 

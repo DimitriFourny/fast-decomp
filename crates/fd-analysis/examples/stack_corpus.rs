@@ -59,6 +59,7 @@ struct Totals {
     reasons: BTreeMap<&'static str, (u64, Vec<String>)>,
     canaries: u64,
     calls_check: u64,
+    canary_misses: Vec<String>,
     violations: u64,
     differences: u64,
     compared_runs: u64,
@@ -212,6 +213,9 @@ fn run_file(
         }
         if calls_check(&optimized, &is_check) {
             totals.calls_check += 1;
+            if s.canaries == 0 && totals.canary_misses.len() < 8 {
+                totals.canary_misses.push(format!("{name}@{hex}"));
+            }
         }
         let reason = unproven_reason(frame, abi, &lifted);
         match reason {
@@ -239,7 +243,16 @@ fn run_file(
                 escape_rule: rule,
                 frame,
                 is_check: Some(&is_check),
+                canary: &sources,
             };
+            if dump.is_some() {
+                let result = checker.check_run(&optimized, &lifted, function.entry().0, false, &options);
+                let (left, right) = checker.traces();
+                for (i, (a, b)) in left.events.iter().zip(&right.events).enumerate() {
+                    println!("{i:4} {}\n     {}", left.describe(a, &fd_x86::ISA), right.describe(b, &fd_x86::ISA));
+                }
+                println!("run 0: {result:?}");
+            }
             match checker.check(&optimized, &lifted, &options) {
                 Ok(stats) => {
                     totals.compared_runs += u64::from(stats.runs);
@@ -353,6 +366,9 @@ fn report(path: &str, t: &Totals, show_reasons: bool) {
         percent(t.with_escape, t.functions)
     );
     println!("canaries removed {}  functions calling a check function {}", t.canaries, t.calls_check);
+    if show_reasons && !t.canary_misses.is_empty() {
+        println!("  not removed, e.g. {}", t.canary_misses.join(" "));
+    }
     let opt = t.opt_time.as_secs_f64();
     let ana = t.analyze_time.as_secs_f64();
     println!(
