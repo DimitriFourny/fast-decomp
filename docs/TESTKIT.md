@@ -85,7 +85,7 @@ the whole repetition compares against
 ## Native executor
 
 ```rust
-let mut runner = NativeRunner::new()?;                       // forks the execution child (~1 ms)
+let mut runner = NativeRunner::new()?;                       // forks the execution child (0.7 ms)
 let outcome = runner.run(&state, &memory)?;                  // exactly one single-step
 let (outcome, steps) = runner.run_until_rip_leaves(&state, &memory, max_steps)?;
 ```
@@ -99,9 +99,11 @@ let (outcome, steps) = runner.run_until_rip_leaves(&state, &memory, max_steps)?;
 - `Fault { fault, state, mem }`: it raised an exception. `fault.signal` is `Segv`, `Bus`, `Fpe`,
   `Ill`, `Trap` or `Sys`; `fault.addr` is the inaccessible address for page faults and `None`
   for faults that carry none (general protection: non-canonical address, misaligned `movaps`,
-  privileged instruction); `fault.code` is the kernel's `si_code`. x86 faults are precise: `state`
-  is the initial state and `mem` is empty, except for iterations a `rep` instruction completed
-  before faulting (and for traps such as `int3`, whose RIP is past the instruction).
+  privileged instruction); `fault.code` is the kernel's `si_code`. `state` and `mem` are the
+  state and the changes at the fault. Page, protection, divide and invalid-opcode faults are
+  precise: the state is the initial state and nothing has changed, except for the iterations a
+  `rep` instruction completed before faulting. Two cases do change state: a trap such as `int3`
+  leaves RIP past the instruction, and an unmasked SIMD exception sets its MXCSR status flag.
 - `StepLimit { .. }`: only from `run_until_rip_leaves`, when RIP still equals the initial RIP after
   `max_steps` steps (`jmp $`, or a `rep` with a larger count).
 
@@ -369,9 +371,10 @@ differ). Reproduce with
 | `shld`, `shrd` | AF = 0; OF varies; with a count above the operand width everything varies |
 
 Undefined **results** are not covered by the flags API; a comparison has to skip them itself:
-the destination of `bsf` / `bsr` when the source is zero (ZF = 1 afterwards; observed unchanged,
-which AMD documents and Intel leaves undefined), and the destination of 16-bit `shld` / `shrd`
-with a count above 16.
+the destination of `bsf` / `bsr` when the source is zero (ZF = 1 afterwards; Intel leaves it
+undefined, AMD documents it as unchanged; observed here: the whole 64-bit register is unchanged
+at every operand size, so the 32-bit form does not zero bits 32..=63 in that case), and the
+destination of 16-bit `shld` / `shrd` with a count above 16.
 
 ## Corpus, fixtures, oracle, PRNG
 
@@ -463,8 +466,9 @@ single `hlt` in each ELF `_start`. So V1 can cover everything a lifter meets in 
 - **Processor-specific results**: undefined flags and destinations (above); `rcpps`, `rcpss`,
   `rsqrtps`, `rsqrtss` and their VEX forms (approximations that differ between vendors); the x87
   transcendental instructions. A bit-exact comparison of those is a comparison with this CPU.
-- **Non-canonical branch targets**: Intel processors fault on the branch (`Segv`, no address, RIP
-  unchanged), AMD processors on the fetch after it.
+- **Non-canonical branch targets**: this (Intel) processor faults on the branch (`Segv`, no
+  address, RIP unchanged). AMD processors are documented to fault at the target instead; not
+  checked, there is no AMD host.
 - **MXCSR is state**: the sticky exception flags an SSE instruction sets are reported. A lifter
   that does not model them clears them on both sides before comparing
   (`outcome.state_mut().mxcsr &= !0x3F`), or drops the whole register from a state diff
@@ -491,8 +495,8 @@ single `hlt` in each ELF `_start`. So V1 can cover everything a lifter meets in 
 ## A future AArch64 oracle
 
 Nothing here executes AArch64 (the Mach-O arm64 target of M4), and this machine has no emulator.
-The design carries over: `Memory`, `Layout`, `Outcome`, the PRNG and the corpus helpers are
-ISA-neutral, and the runner's contract (state and memory in, state and changed bytes out, faults as
+The design carries over: `Memory`, `Layout`, the PRNG and the corpus helpers are ISA-neutral,
+and the runner's contract (state and memory in, state and changed bytes out, faults as
 outcomes) is what an AArch64 runner should offer too. What it would need:
 
 - an executor: on an AArch64 Linux host the same ptrace design works (`PTRACE_SINGLESTEP`,
