@@ -1,0 +1,191 @@
+//! Stack depth: how many bytes the stack has grown since the function entry, at the end of
+//! every block, by a forward analysis over the blocks of one function.
+//!
+//! The facts come from the instructions that move the stack pointer or set the frame register
+//! ([`StackOp`], recorded while the function was decoded, so the analysis decodes nothing). A
+//! call leaves the depth as it was (premise P4). Where paths with different depths meet, or an
+//! instruction sets the stack pointer in a way that is not followed, the depth is unknown; a
+//! frame register set from the stack pointer brings it back (`mov rsp, rbp`, `leave`).
+//!
+//! The use is evidence about function boundaries: control leaves a function for the entry of
+//! another one only with the depth at zero (everything pushed is popped, the frame released),
+//! and code entered at a function entry cannot release more than it allocated.
+
+use crate::data::Block;
+use crate::isa::StackOp;
+
+/// A depth that is not known.
+pub(crate) const UNKNOWN: i32 = i32::MIN;
+
+/// Bytes the stack grew since the entry (the return address not counted) and the same for
+/// the address the frame register holds; [`UNKNOWN`] when not known.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct State {
+    sp: i32,
+    fp: i32,
+}
+
+/// `depth + n`, or unknown.
+fn grow(depth: i32, n: i32) -> i32 {
+    if depth == UNKNOWN { UNKNOWN } else { depth.checked_add(n).unwrap_or(UNKNOWN) }
+}
+
+/// `depth - n`, or unknown.
+fn shrink(depth: i32, n: i32) -> i32 {
+    if depth == UNKNOWN { UNKNOWN } else { depth.checked_sub(n).unwrap_or(UNKNOWN) }
+}
+
+impl State {
+    fn apply(&mut self, op: StackOp) {
+        match op {
+            StackOp::Grow(n) => self.sp = grow(self.sp, n),
+            StackOp::PopFrame(n) => (self.sp, self.fp) = (grow(self.sp, n), UNKNOWN),
+            // Frame register = stack pointer + n: it lies n bytes higher, at a smaller depth.
+            StackOp::SetFrame(n) => self.fp = shrink(self.sp, n),
+            StackOp::FromFrame(n) => self.sp = shrink(self.fp, n),
+            StackOp::Leave => (self.sp, self.fp) = (shrink(self.fp, 8), UNKNOWN),
+            StackOp::Enter(n) => {
+                let pushed = grow(self.sp, 8);
+                (self.sp, self.fp) = (grow(pushed, n), pushed);
+            }
+            StackOp::ClobberFrame => self.fp = UNKNOWN,
+            StackOp::Lost => self.sp = UNKNOWN,
+        }
+    }
+
+    fn meet(self, other: State) -> State {
+        let one = |a: i32, b: i32| if a == b { a } else { UNKNOWN };
+        State { sp: one(self.sp, other.sp), fp: one(self.fp, other.fp) }
+    }
+}
+
+/// What the analysis found for one function.
+#[derive(Default)]
+pub(crate) struct Depths {
+    /// Per block: the depth at its end; [`UNKNOWN`] also for blocks the entry does not reach.
+    pub at_end: Vec<i32>,
+    /// Some instruction on a path from the entry leaves the stack pointer above its value at
+    /// the entry: the code releases a frame it did not allocate.
+    pub underflow: bool,
+    states: Vec<Option<State>>,
+    work: Vec<usize>,
+}
+
+impl Depths {
+    /// Runs the analysis. `ops` are the stack operations of the function's instructions,
+    /// sorted by address; `blocks` are sorted and disjoint; `succs(b, f)` calls `f` with every
+    /// successor of block `b` inside the function.
+    pub fn analyze(
+        &mut self,
+        blocks: &[Block],
+        entry: Option<usize>,
+        entry_depth: i32,
+        ops: &[(u32, StackOp)],
+        succs: &dyn Fn(usize, &mut dyn FnMut(usize)),
+    ) {
+        self.at_end.clear();
+        self.at_end.resize(blocks.len(), UNKNOWN);
+        self.underflow = false;
+        self.states.clear();
+        self.states.resize(blocks.len(), None);
+        self.work.clear();
+        let Some(entry) = entry else { return };
+        self.states[entry] = Some(State { sp: entry_depth, fp: UNKNOWN });
+        self.work.push(entry);
+        let ops_of = |block: &Block| {
+            let from = ops.partition_point(|op| op.0 < block.start);
+            let to = ops.partition_point(|op| op.0 < block.end());
+            &ops[from..to]
+        };
+        while let Some(index) = self.work.pop() {
+            let Some(mut state) = self.states[index] else { continue };
+            for &(_, op) in ops_of(&blocks[index]) {
+                state.apply(op);
+            }
+            let (states, work) = (&mut self.states, &mut self.work);
+            succs(index, &mut |succ| {
+                let merged = states[succ].map_or(state, |old| old.meet(state));
+                if states[succ] != Some(merged) {
+                    states[succ] = Some(merged);
+                    work.push(succ);
+                }
+            });
+        }
+        for (index, block) in blocks.iter().enumerate() {
+            let Some(mut state) = self.states[index] else { continue };
+            for &(_, op) in ops_of(block) {
+                state.apply(op);
+                self.underflow |= state.sp < 0 && state.sp != UNKNOWN;
+            }
+            self.at_end[index] = state.sp;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::Kind;
+    use StackOp::*;
+
+    fn depths(blocks: &[(u32, u32)], edges: &[(usize, usize)], ops: &[(u32, StackOp)]) -> (Vec<i32>, bool) {
+        let blocks: Vec<Block> =
+            blocks.iter().map(|&(start, end)| Block::new(start, end, Kind::Fallthrough, 0, 0)).collect();
+        let succs = |b: usize, f: &mut dyn FnMut(usize)| {
+            edges.iter().filter(|e| e.0 == b).for_each(|e| f(e.1));
+        };
+        let mut d = Depths::default();
+        d.analyze(&blocks, Some(0), 0, ops, &succs);
+        (d.at_end.clone(), d.underflow)
+    }
+
+    #[test]
+    fn push_sub_and_release() {
+        // push rbx; sub rsp, 0x20 | add rsp, 0x20; pop rbx
+        let ops = [(0, Grow(8)), (1, Grow(0x20)), (10, Grow(-0x20)), (14, Grow(-8))];
+        assert_eq!(depths(&[(0, 10), (10, 20)], &[(0, 1)], &ops), (vec![0x28, 0], false));
+    }
+
+    #[test]
+    fn frame_pointer_restores_a_lost_depth() {
+        // push rbp; mov rbp, rsp; and rsp, -32 (lost) | leave
+        let ops = [(0, Grow(8)), (1, SetFrame(0)), (4, Lost), (10, Leave)];
+        assert_eq!(depths(&[(0, 10), (10, 12)], &[(0, 1)], &ops), (vec![UNKNOWN, 0], false));
+        // push rbp; sub rsp, 0x100; lea rbp, [rsp+0x80] | lea rsp, [rbp+0x80]; pop rbp
+        let ops = [(0, Grow(8)), (1, Grow(0x100)), (2, SetFrame(0x80)), (10, FromFrame(0x80)), (11, PopFrame(-8))];
+        assert_eq!(depths(&[(0, 10), (10, 12)], &[(0, 1)], &ops), (vec![0x108, 0], false));
+    }
+
+    #[test]
+    fn different_depths_meet_as_unknown() {
+        // 0 -> 1 (push), 0 -> 2, 1 -> 2
+        let ops = [(10, Grow(8))];
+        let (at_end, _) = depths(&[(0, 10), (10, 20), (20, 30)], &[(0, 1), (0, 2), (1, 2)], &ops);
+        assert_eq!(at_end, vec![0, 8, UNKNOWN]);
+        // Equal depths stay known; a clobbered frame register stays unknown.
+        let ops = [(10, Grow(8)), (15, Grow(-8)), (16, ClobberFrame), (20, FromFrame(0))];
+        let (at_end, _) = depths(&[(0, 10), (10, 20), (20, 30)], &[(0, 1), (0, 2), (1, 2)], &ops);
+        assert_eq!(at_end, vec![0, 0, UNKNOWN]);
+    }
+
+    #[test]
+    fn releasing_a_frame_not_allocated_is_underflow() {
+        // add rsp, 0x28; pop rbx; ret
+        let ops = [(0, Grow(-0x28)), (4, Grow(-8))];
+        assert_eq!(depths(&[(0, 6)], &[], &ops), (vec![-0x30], true));
+        // Lost first: nothing known, no underflow.
+        let ops = [(0, Lost), (4, Grow(-8))];
+        assert_eq!(depths(&[(0, 6)], &[], &ops), (vec![UNKNOWN], false));
+    }
+
+    #[test]
+    fn loops_terminate_and_unreached_blocks_are_unknown() {
+        // 0 -> 1 -> 1 (a loop that pushes) ; block 2 unreached
+        let ops = [(10, Grow(8))];
+        let (at_end, _) = depths(&[(0, 10), (10, 20), (20, 30)], &[(0, 1), (1, 1)], &ops);
+        assert_eq!(at_end, vec![0, UNKNOWN, UNKNOWN]);
+        // enter 0x20, 0 | leave
+        let ops = [(0, Enter(0x20)), (10, Leave)];
+        assert_eq!(depths(&[(0, 10), (10, 12)], &[(0, 1)], &ops), (vec![0x28, 0], false));
+    }
+}

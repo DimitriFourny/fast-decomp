@@ -11,7 +11,7 @@ use crate::data::{Diag, IMPORT_TAG, Kind, flag};
 use std::time::Instant;
 
 use crate::driver::{Driver, Evidence, Func, Timings};
-use crate::isa::Isa;
+use crate::isa::{Cursor, Isa};
 use crate::program::{CallEdge, FuncRec, Program, Source, Stats, fflag};
 
 /// The import a function forwards to when it is nothing but a jump through an import slot.
@@ -28,6 +28,7 @@ fn thunk_import(func: &Func) -> u32 {
 
 impl<I: Isa> Driver<'_, I> {
     pub fn finish(mut self) -> (Program, Timings) {
+        depth_dump(&self);
         let start = Instant::now();
         let [in_functions, padding, data_bytes, unreached, unreachable, unexplained] = self.coverage();
         self.timings.add("coverage", start.elapsed().as_secs_f64());
@@ -231,4 +232,73 @@ fn diagnostic(code: DiagCode, va: Option<u64>, what: &'static str) -> Diagnostic
         _ => Severity::Warning,
     };
     Diagnostic { severity, code, va: va.map(Va), message: Cow::Borrowed(what) }
+}
+
+/// Temporary investigation dump (FD_DEPTH_DUMP): one line per exit.
+pub(crate) fn depth_dump<I: Isa>(d: &Driver<'_, I>) {
+    use std::fmt::Write;
+    if std::env::var_os("FD_DEPTH_DUMP").is_none() {
+        return;
+    }
+    let ctx = &d.ctx;
+    let mut jumpers: std::collections::HashMap<u32, Vec<u32>> = Default::default();
+    for f in d.funcs.iter().filter(|f| f.alive) {
+        for b in &f.data.blocks {
+            if let Some(t) = b.exit_target() {
+                let v = jumpers.entry(t).or_default();
+                if !v.contains(&f.entry) {
+                    v.push(f.entry);
+                }
+            }
+        }
+    }
+    let mut out = String::new();
+    for f in d.funcs.iter().filter(|f| f.alive) {
+        let fl = f.data.flags;
+        for &(start, depth) in &f.data.exit_depths {
+            let Some(i) = f.data.block_at(start) else { continue };
+            let b = f.data.blocks[i];
+            let target = b.exit_target().unwrap_or(NONE);
+            let (tev, tsrc, tuf, tn) = match d.by_entry.get(&target).map(|&id| &d.funcs[id as usize]) {
+                Some(t) if t.alive => (
+                    format!("{:?}", t.evidence),
+                    format!("{:?}", t.source),
+                    t.data.flags & flag::UNDERFLOW != 0,
+                    jumpers.get(&target).map_or(0, |v| v.len()),
+                ),
+                _ => ("-".into(), "-".into(), false, 0),
+            };
+            let after = match f.data.calls_of(i).last() {
+                Some(call) => {
+                    let bytes = ctx.space.bytes_from(call.va).unwrap_or(&[]);
+                    let len = I::cursor(bytes, ctx.space.va(call.va)).step().len;
+                    let tail = bytes.get(len as usize..(b.end() - call.va) as usize).unwrap_or(&[]);
+                    let mut h = String::from("c:");
+                    for x in tail { let _ = write!(h, "{x:02x}"); }
+                    h
+                }
+                None => "nocall".into(),
+            };
+            let _ = writeln!(
+                out,
+                "exit\t{:x}\t{:x}\t{:?}\t{}\t{:x}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                ctx.space.va(f.entry),
+                ctx.space.va(start),
+                b.kind(),
+                if depth == crate::depth::UNKNOWN { "?".to_string() } else { depth.to_string() },
+                if target == NONE { 0 } else { ctx.space.va(target) },
+                tev,
+                tsrc,
+                tuf,
+                tn,
+                b.payload,
+                fl & flag::UNDERFLOW != 0,
+                after,
+            );
+        }
+        if fl & flag::UNDERFLOW != 0 {
+            let _ = writeln!(out, "uf\t{:x}\t{:?}\t{:?}", ctx.space.va(f.entry), f.evidence, f.source);
+        }
+    }
+    eprint!("{out}");
 }

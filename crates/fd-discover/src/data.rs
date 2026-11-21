@@ -164,6 +164,21 @@ pub(crate) mod flag {
     pub const TRUNCATED_TABLE: u16 = 1 << 5;
     /// Jump-table recovery was abandoned for the function (proofs kept failing revalidation).
     pub const TABLES_OFF: u16 = 1 << 6;
+    /// Code on a path from the entry releases stack it did not allocate (`add rsp`, `pop`,
+    /// `leave` at depth zero): the entry is not where a call or tail call enters.
+    pub const UNDERFLOW: u16 = 1 << 7;
+}
+
+/// The payload of an `IndirectJump` block: what the failed proof saw.
+pub(crate) mod unresolved {
+    /// A load from a table at a constant address feeds the target.
+    pub const TABLE_LIKE: u32 = 1;
+    /// The target has the shape of a code pointer only (`JumpProof::Unresolved::pointer`).
+    pub const POINTER: u32 = 2;
+
+    pub fn encode(table_like: bool, pointer: bool) -> u32 {
+        u32::from(table_like) * TABLE_LIKE | u32::from(pointer) * POINTER
+    }
 }
 
 /// Everything discovery keeps about one explored function.
@@ -188,6 +203,12 @@ pub(crate) struct FuncData {
     /// Unresolved indirect jumps fed by an indexed load (missed tables) and the others.
     pub unresolved_table_like: u32,
     pub unresolved_other: u32,
+    /// Indirect jumps classified as tail calls through a code pointer.
+    pub indirect_tail_calls: u32,
+    /// `(block start, stack depth at its end)` for every block that leaves the function by a
+    /// jump, fall-in or unresolved indirect jump (`crate::depth`; `depth::UNKNOWN` when not
+    /// known), sorted by block.
+    pub exit_depths: Vec<(u32, i32)>,
     pub flags: u16,
 }
 
@@ -207,6 +228,14 @@ impl FuncData {
         let start = block.checked_sub(1).map_or(0, |prev| self.blocks[prev].calls_end as usize);
         let end = self.blocks[block].calls_end as usize;
         self.calls.get(start..end).unwrap_or(&[])
+    }
+
+    /// The stack depth at the end of block `start`, for a block that leaves the function.
+    pub fn exit_depth(&self, start: u32) -> i32 {
+        match self.exit_depths.binary_search_by_key(&start, |e| e.0) {
+            Ok(at) => self.exit_depths[at].1,
+            Err(_) => crate::depth::UNKNOWN,
+        }
     }
 
     pub fn table_targets_of(&self, table: u32) -> &[u32] {

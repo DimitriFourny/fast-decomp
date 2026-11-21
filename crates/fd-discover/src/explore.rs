@@ -11,9 +11,10 @@ use fd_core::DiagCode;
 
 use crate::code::{NONE, PagedBits};
 use crate::ctx::Ctx;
-use crate::data::{Block, Call, Diag, FuncData, IMPORT_TAG, Kind, MAX_BLOCK_LEN, TableRec, flag};
+use crate::data::{Block, Call, Diag, FuncData, IMPORT_TAG, Kind, MAX_BLOCK_LEN, TableRec, flag, unresolved};
+use crate::depth::Depths;
 use crate::isa::{
-    ChainBlock, ChainExit, Cursor, Flow, Isa, JumpProof, RegEffect, RegFact, TargetCheck, Trap,
+    ChainBlock, ChainExit, Cursor, Flow, Isa, JumpProof, RegEffect, RegFact, StackOp, TargetCheck, Trap,
 };
 
 /// Bytes scanned ahead for the next boundary (function entry, already decoded code, data).
@@ -50,6 +51,10 @@ enum Stop {
     Existing,
     /// Another function starts here.
     Entry,
+    /// A part merged into another function starts here.
+    Part,
+    /// A part merged into this function starts here.
+    OwnPart,
     /// An earlier-stage function owns the bytes (candidates only).
     Frozen,
     Data,
@@ -93,6 +98,10 @@ pub(crate) struct Explorer<'c, 'a, I: Isa> {
     refs: Vec<u32>,
     blocked: Vec<u32>,
     import_jumps: Vec<(u32, u32)>,
+    /// `(instruction, effect)` for the instructions that move the stack pointer or set the
+    /// frame register, in decoding order.
+    stack_ops: Vec<(u32, StackOp)>,
+    depths: Depths,
     diags: Vec<Diag>,
     insns: u32,
     flags: u16,
@@ -137,6 +146,8 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
             refs: Vec::new(),
             blocked: Vec::new(),
             import_jumps: Vec::new(),
+            stack_ops: Vec::new(),
+            depths: Depths::default(),
             diags: Vec::new(),
             insns: 0,
             flags: 0,
@@ -250,6 +261,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
         self.refs.clear();
         self.blocked.clear();
         self.import_jumps.clear();
+        self.stack_ops.clear();
         self.diags.clear();
         self.insns = 0;
         self.flags = 0;
@@ -279,6 +291,8 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
             Some(Stop::End)
         } else if self.ctx.entries.get(ip) {
             Some(Stop::Entry)
+        } else if self.ctx.parts.get(ip) {
+            Some(if self.ctx.foreign_part(ip, self.entry) { Stop::Part } else { Stop::OwnPart })
         } else if self.owned(ip) {
             Some(Stop::Frozen)
         } else if self.ctx.data_boundary(ip, ip + 1).is_some() {
@@ -300,6 +314,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
         };
         consider(self.starts.next_set(from, to));
         consider(self.ctx.entries.next_set(from, to));
+        consider(self.ctx.parts.next_set(from, to));
         if self.candidate {
             consider(self.ctx.frozen.next_set(from, to));
             consider(self.overlay.next_set(from, to));
@@ -323,7 +338,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
         if rva != self.entry && self.ctx.entries.get(rva) {
             return (Kind::TailCall, rva);
         }
-        if self.owned(rva) {
+        if self.owned(rva) || self.ctx.foreign_part(rva, self.entry) {
             self.flags |= flag::DANGLING;
             return (Kind::TailCall, rva);
         }
@@ -337,7 +352,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
         let Some(range_index) = ctx.space.range_index(start) else { return };
         let range = &ctx.space.ranges[range_index];
         let range_end = range.end();
-        let foreign = start != self.entry && ctx.entries.get(start);
+        let foreign = start != self.entry && ctx.entries.get(start) || ctx.foreign_part(start, self.entry);
         if foreign || self.owned(start) || ctx.data_boundary(start, start + 1).is_some() {
             return;
         }
@@ -358,7 +373,12 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
                         (Kind::Fallthrough, NONE)
                     }
                     Some(Stop::Entry) => (Kind::FallInto, ip),
-                    Some(Stop::Frozen) => {
+                    Some(Stop::OwnPart) => {
+                        // Its own code: the part is decoded as a run of its own.
+                        self.stack.push(ip);
+                        (Kind::Fallthrough, NONE)
+                    }
+                    Some(Stop::Part) | Some(Stop::Frozen) => {
                         self.flags |= flag::DANGLING;
                         (Kind::FallInto, ip)
                     }
@@ -406,6 +426,9 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
             }
             if self.candidate && cursor.suspicious() {
                 self.flags |= flag::SUSPICIOUS;
+            }
+            if let Some(op) = cursor.stack_op() {
+                self.stack_ops.push((ip, op));
             }
             match step.flow {
                 Flow::Next => {}
@@ -556,7 +579,9 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
             let block = self.blocks[i];
             let has = |start: u32| self.block_at(start).is_some();
             let end = block.end();
-            let other_function = (end != self.entry && self.ctx.entries.get(end)) || self.owned(end);
+            let other_function = (end != self.entry && self.ctx.entries.get(end))
+                || self.owned(end)
+                || self.ctx.foreign_part(end, self.entry);
             let (kind, what) = match block.kind() {
                 Kind::Jump if !has(block.payload) => (Kind::TailCall, NO_BLOCK),
                 Kind::CondJump if !has(end) && other_function && has(block.payload) => {
@@ -571,7 +596,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
             };
             self.blocks[i].set_kind(kind);
             if matches!(kind, Kind::TailCall | Kind::CondTail)
-                || (kind == Kind::CondFallOut && self.owned(end))
+                || (kind == Kind::CondFallOut && !self.ctx.entries.get(end))
             {
                 self.flags |= flag::DANGLING;
             }
@@ -705,7 +730,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
     fn prove(&mut self, va: u32) -> JumpProof {
         let chain = self.chain(va);
         let Some(first) = chain.first().and_then(|c| self.block_at(c.start)) else {
-            return JumpProof::Unresolved { table_like: false, needs: 0, settled: false };
+            return JumpProof::Unresolved { table_like: false, needs: 0, settled: false, pointer: false };
         };
         // The jump's own block first: most indirect jumps are tail calls through a pointer, which
         // it shows without replaying the whole chain. (A table is always proven on the whole
@@ -763,7 +788,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
         match self.prove(va) {
             JumpProof::Table(_) if !self.weak_hits.is_empty() => {
                 self.blocked.extend_from_slice(&self.weak_hits);
-                JumpProof::Unresolved { table_like: true, needs: 0, settled: false }
+                JumpProof::Unresolved { table_like: true, needs: 0, settled: false, pointer: false }
             }
             proof => proof,
         }
@@ -812,8 +837,8 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
                     self.constants.push((run.last, target));
                     progress = true;
                 }
-                JumpProof::Unresolved { table_like, .. } => {
-                    self.runs[index].payload = u32::from(table_like);
+                JumpProof::Unresolved { table_like, pointer, .. } => {
+                    self.runs[index].payload = unresolved::encode(table_like, pointer);
                     self.pending.push(index);
                 }
             }
@@ -851,7 +876,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
                 let proof = if all_blocks {
                     proof
                 } else {
-                    JumpProof::Unresolved { table_like: true, needs: 0, settled: false }
+                    JumpProof::Unresolved { table_like: true, needs: 0, settled: false, pointer: false }
                 };
                 changed.push((table.jump, proof));
             }
@@ -871,9 +896,88 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
         hold
     }
 
+    /// The stack depth at the end of every block (see `crate::depth`).
+    fn compute_depths(&mut self) {
+        self.stack_ops.sort_unstable_by_key(|op| op.0);
+        let mut depths = std::mem::take(&mut self.depths);
+        let succs = |index: usize, f: &mut dyn FnMut(usize)| self.for_successors(&self.blocks[index], f);
+        let entry_depth = self.ctx.entry_depth.get(&self.entry).copied().unwrap_or(0);
+        depths.analyze(&self.blocks, self.block_at(self.entry), entry_depth, &self.stack_ops, &succs);
+        self.depths = depths;
+    }
+
+    /// Classifies the unresolved indirect jumps whose target has the shape of a code pointer
+    /// and that leave with the stack at its entry depth as tail calls through that pointer: a
+    /// jump at any other depth, or fed by a table load, stays `IndirectJump`. Returns how many.
+    fn classify_indirect_tail_calls(&mut self) -> u32 {
+        let mut count = 0;
+        for (index, block) in self.blocks.iter_mut().enumerate() {
+            if block.kind() == Kind::IndirectJump
+                && block.payload & unresolved::POINTER != 0
+                && block.payload & unresolved::TABLE_LIKE == 0
+                && self.depths.at_end[index] == 0
+            {
+                block.set_kind(Kind::TailCall);
+                block.payload = NONE;
+                count += 1;
+            }
+        }
+        count
+    }
+
+    /// A block that runs into the entry of another function with the stack not at its entry
+    /// depth cannot be a path: a function entry is entered with nothing but the return address
+    /// on the stack. When nothing but padding follows the block's last call, that call does not
+    /// return (gcc's SEH code marks such calls with a `nop`; a callee whose noreturn the unwind
+    /// tables keep from being proven); the block ends with it.
+    fn cut_impossible_fall_ins(&mut self) {
+        let ctx = self.ctx;
+        for index in 0..self.blocks.len() {
+            let block = self.blocks[index];
+            let depth = self.depths.at_end[index];
+            if block.kind() != Kind::FallInto || depth == 0 || depth == crate::depth::UNKNOWN {
+                continue;
+            }
+            let first_call = index.checked_sub(1).map_or(0, |prev| self.blocks[prev].calls_end) as usize;
+            let Some(call) = self.block_calls.get(first_call..block.calls_end as usize).and_then(|c| c.last())
+            else {
+                continue;
+            };
+            let Some(bytes) = ctx.space.bytes_from(call.va) else { continue };
+            let call_end = call.va + I::cursor(bytes, ctx.space.va(call.va)).step().len;
+            if !only_padding::<I>(bytes.get((call_end - call.va) as usize..(block.end() - call.va) as usize)) {
+                continue;
+            }
+            self.blocks[index] = Block::new(block.start, call_end, Kind::NoReturnCall, NONE, block.calls_end);
+            self.diag(
+                DiagCode::Heuristic,
+                call.va,
+                "call taken not to return: after it the code runs into another function with a frame on the stack",
+            );
+        }
+    }
+
     fn finish(&mut self) -> FuncData {
         self.build_blocks();
         self.fix_edges(true);
+        self.compute_depths();
+        let indirect_tail_calls = self.classify_indirect_tail_calls();
+        self.cut_impossible_fall_ins();
+        if self.depths.underflow {
+            self.flags |= flag::UNDERFLOW;
+        }
+        let exit_depths = self
+            .blocks
+            .iter()
+            .zip(&self.depths.at_end)
+            .filter(|(b, _)| {
+                matches!(
+                    b.kind(),
+                    Kind::TailCall | Kind::CondTail | Kind::FallInto | Kind::CondFallOut | Kind::IndirectJump
+                ) && !(b.kind() == Kind::TailCall && b.payload & IMPORT_TAG != 0 && b.payload != NONE)
+            })
+            .map(|(b, &depth)| (b.start, depth))
+            .collect();
         let mut data = FuncData {
             blocks: self.blocks.clone(),
             calls: self.block_calls.clone(),
@@ -886,6 +990,8 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
             insns: self.insns,
             unresolved_table_like: 0,
             unresolved_other: 0,
+            indirect_tail_calls,
+            exit_depths,
             flags: self.flags,
         };
         data.refs.sort_unstable();
@@ -910,19 +1016,22 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
                 });
             }
         }
-        for run in &self.runs {
-            if run.kind == Kind::IndirectJump {
-                data.flags |= flag::UNRESOLVED;
-                if run.payload != 0 {
-                    data.unresolved_table_like += 1;
-                    self.diags.push(Diag {
-                        code: DiagCode::UnresolvedIndirectJump,
-                        at: run.last,
-                        what: "an indexed load feeds the jump but no table was proven",
-                    });
-                } else {
-                    data.unresolved_other += 1;
-                }
+        for run in self.runs.iter().filter(|r| r.kind == Kind::IndirectJump) {
+            // Blocks are disjoint and sorted: by their ends too.
+            let block = data.blocks.binary_search_by_key(&run.end, |b| b.end()).ok().map(|i| data.blocks[i]);
+            if block.is_none_or(|b| b.kind() != Kind::IndirectJump) {
+                continue;
+            }
+            data.flags |= flag::UNRESOLVED;
+            if run.payload & unresolved::TABLE_LIKE != 0 {
+                data.unresolved_table_like += 1;
+                self.diags.push(Diag {
+                    code: DiagCode::UnresolvedIndirectJump,
+                    at: run.last,
+                    what: "an indexed load feeds the jump but no table was proven",
+                });
+            } else {
+                data.unresolved_other += 1;
             }
         }
         for block in &data.blocks {
@@ -937,6 +1046,18 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
         data.diags.sort_unstable_by_key(|d| (d.at, d.code, d.what));
         data
     }
+}
+
+/// Whether `bytes` are padding from start to end (an empty range is).
+fn only_padding<I: Isa>(bytes: Option<&[u8]>) -> bool {
+    let Some(mut bytes) = bytes else { return false };
+    while !bytes.is_empty() {
+        match I::padding_len(bytes) {
+            0 => return false,
+            n => bytes = bytes.get(n..).unwrap_or(&[]),
+        }
+    }
+    true
 }
 
 /// The strongest fact implied by both.

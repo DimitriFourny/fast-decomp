@@ -2,7 +2,7 @@
 //! [`crate::x86::X86`] is the one implementation (AArch64 would be the second).
 
 use fd_core::EntryEncoding;
-use fd_image::Image;
+use fd_image::{FuncHint, Image};
 
 /// What one instruction does to control flow.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -57,6 +57,35 @@ pub(crate) trait Cursor {
     /// contain (port I/O, privileged and far-control instructions, a zero-byte `add`). Used only
     /// to reject low-confidence function candidates.
     fn suspicious(&self) -> bool;
+    /// What the instruction just decoded does to the stack pointer and the frame register;
+    /// `None` when it changes neither. Calls are `None` (premise P4: a call returns with the
+    /// stack pointer where it was).
+    fn stack_op(&self) -> Option<StackOp>;
+}
+
+/// The effect of one instruction on the stack pointer and the frame register (x86: `rbp`), for
+/// the stack-depth analysis (`crate::depth`). Sizes are in bytes; the stack grows down.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum StackOp {
+    /// The stack pointer moves down by `n` bytes (up when negative): push, pop, `sub`/`add`/`lea`
+    /// of the stack pointer with a constant.
+    Grow(i32),
+    /// `pop` into the frame register: the stack pointer moves up by `n` bytes and the frame
+    /// register gets a value from memory.
+    PopFrame(i32),
+    /// Frame register := stack pointer + `n`.
+    SetFrame(i32),
+    /// Stack pointer := frame register + `n`.
+    FromFrame(i32),
+    /// Stack pointer := frame register, then pop the frame register (`leave`).
+    Leave,
+    /// Push the frame register, frame register := stack pointer, stack pointer moves down by
+    /// `n` (`enter n, 0`).
+    Enter(i32),
+    /// The frame register gets a value the analysis does not follow.
+    ClobberFrame,
+    /// The stack pointer gets a value the analysis does not follow.
+    Lost,
 }
 
 /// One block of the straight-line chain that ends in an indirect jump (see [`Isa::resolve_jump`]).
@@ -103,11 +132,15 @@ pub(crate) enum JumpProof {
     /// Not proven. `table_like` says a load from a table at a constant address feeds the target;
     /// `needs` is the set of registers (ISA numbering, bit per register) whose value at the
     /// chain start the proof was missing; `settled` says that no knowledge about earlier code
-    /// can change the answer (the target is a pointer read from a location that is no table).
+    /// can change the answer (the target is a pointer read from a location that is no table);
+    /// `pointer` says that the target has the shape of a code pointer and nothing else: eight
+    /// bytes loaded from a constant address or from a register plus a constant (no index), or
+    /// the value of a register the chain does not compute.
     Unresolved {
         table_like: bool,
         needs: u32,
         settled: bool,
+        pointer: bool,
     },
 }
 
@@ -172,4 +205,9 @@ pub(crate) trait Isa {
     /// The effect of the block `bytes` (loaded at `va`) on register `reg`. `win64` selects the
     /// registers a call preserves.
     fn block_effect(bytes: &[u8], va: u64, reg: u8, win64: bool) -> RegEffect;
+
+    /// For an unwind record whose frame exists before its first instruction (`FRAME_AT_START`):
+    /// how many bytes the stack has grown at that instruction since the function the range was
+    /// split off was entered, when the record says it exactly.
+    fn depth_at_start(image: &Image, hint: &FuncHint) -> Option<i32>;
 }
