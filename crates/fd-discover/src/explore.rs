@@ -990,16 +990,19 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
         if self.depths.underflow {
             self.flags |= flag::UNDERFLOW;
         }
-        let exit_depths = self
-            .blocks
-            .iter()
-            .zip(&self.depths.at_end)
-            .filter(|(b, _)| {
-                b.exit_target().is_some() || matches!(b.kind(), Kind::IndirectJump | Kind::TailCall)
-            })
-            .filter(|(b, _)| !b.is_import_jump())
-            .map(|(b, &depth)| (b.start, depth))
-            .collect();
+        let (mut exits, mut unknown, mut on_frame) = (Vec::new(), 0, 0);
+        for (block, &depth) in self.blocks.iter().zip(&self.depths.at_end) {
+            let target = block.exit_target();
+            if let Some(target) = target {
+                exits.push((target, depth));
+            }
+            if target.is_some()
+                || (matches!(block.kind(), Kind::IndirectJump | Kind::TailCall) && !block.is_import_jump())
+            {
+                unknown += u32::from(depth == crate::depth::UNKNOWN);
+                on_frame += u32::from(depth != crate::depth::UNKNOWN && depth != 0);
+            }
+        }
         let mut data = FuncData {
             blocks: self.blocks.clone(),
             calls: self.block_calls.clone(),
@@ -1014,7 +1017,9 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
             unresolved_other: 0,
             indirect_tail_calls,
             calls_cut,
-            exit_depths,
+            exits,
+            exits_depth_unknown: unknown,
+            exits_on_frame: on_frame,
             flags: self.flags,
         };
         data.refs.sort_unstable();

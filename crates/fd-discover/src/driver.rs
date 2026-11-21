@@ -583,10 +583,10 @@ impl<'a, I: Isa> Driver<'a, I> {
             .live()
             .flat_map_iter(|(id, func)| {
                 let data = &func.data;
-                let jumps = data.blocks.iter().filter_map(|b| {
-                    let depth = data.exit_depth(b.start);
-                    Some((b.exit_target()?, true, depth != 0 && depth != depth::UNKNOWN))
-                });
+                let jumps = data
+                    .exits
+                    .iter()
+                    .map(|&(target, depth)| (target, true, depth != 0 && depth != depth::UNKNOWN));
                 let tables = data.blocked.iter().map(|&t| (t, false, false));
                 jumps
                     .chain(tables)
@@ -638,12 +638,12 @@ impl<'a, I: Isa> Driver<'a, I> {
                 && (reference.table || !self.address_taken(fragment.entry));
             ok.then_some(reference.jumper)
         };
-        let mut demote: Vec<(u32, u32)> = self
-            .funcs
-            .iter()
-            .enumerate()
-            .filter_map(|(id, fragment)| Some((id as u32, merges(id, fragment)?)))
+        let mut demote: Vec<(u32, u32)> = incoming
+            .keys()
+            .filter_map(|entry| self.by_entry.get(entry))
+            .filter_map(|&id| Some((id, merges(id as usize, &self.funcs[id as usize])?)))
             .collect();
+        demote.sort_unstable();
         // A jump table resolves only if every fragment it targets can be merged.
         let merged: AddrSet = demote.iter().map(|&(id, _)| self.funcs[id as usize].entry).collect();
         demote.retain(|&(id, jumper)| {
@@ -802,7 +802,7 @@ impl<'a, I: Isa> Driver<'a, I> {
                     .live()
                     .flat_map_iter(|(id, f)| {
                         let calls = f.data.calls.iter().filter_map(|c| c.direct());
-                        let exits = f.data.blocks.iter().filter_map(|b| b.exit_target());
+                        let exits = f.data.exits.iter().map(|e| e.0);
                         calls.chain(exits).map(move |target| (target, id))
                     })
                     .collect();

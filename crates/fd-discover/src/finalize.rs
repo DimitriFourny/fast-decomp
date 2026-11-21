@@ -90,8 +90,8 @@ impl<I: Isa> Driver<'_, I> {
                         }
                     }
                 }
-                for block in &f.data.blocks {
-                    if let Some(callee) = block.exit_target().and_then(id_of) {
+                for &(target, _) in &f.data.exits {
+                    if let Some(callee) = id_of(target) {
                         edges.push(CallEdge::new(callee, true));
                     }
                 }
@@ -178,10 +178,8 @@ impl<I: Isa> Driver<'_, I> {
             stats.import_tail_jumps += data.import_jumps.len() as u64;
             stats.indirect_tail_calls += u64::from(data.indirect_tail_calls);
             stats.calls_cut += u64::from(data.calls_cut);
-            for &(_, depth) in &data.exit_depths {
-                stats.exits_depth_unknown += u64::from(depth == crate::depth::UNKNOWN);
-                stats.exits_on_frame += u64::from(depth != crate::depth::UNKNOWN && depth != 0);
-            }
+            stats.exits_depth_unknown += u64::from(data.exits_depth_unknown);
+            stats.exits_on_frame += u64::from(data.exits_on_frame);
             for block in &data.blocks {
                 stats.invalid_blocks += u64::from(block.kind() == Kind::Invalid);
                 stats.unknown_blocks += u64::from(block.kind() == Kind::Unknown);

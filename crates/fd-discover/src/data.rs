@@ -212,10 +212,14 @@ pub(crate) struct FuncData {
     pub indirect_tail_calls: u32,
     /// Calls taken not to return because a fall-in with a frame on the stack follows them.
     pub calls_cut: u32,
-    /// `(block start, stack depth at its end)` for every block that leaves the function by a
-    /// jump, fall-in or unresolved indirect jump (`crate::depth`; `depth::UNKNOWN` when not
-    /// known), sorted by block.
-    pub exit_depths: Vec<(u32, i32)>,
+    /// `(target, stack depth)` of every jump, conditional jump or fall-in to another
+    /// function (or to an address that is no entry), in block order; the depth is
+    /// `depth::UNKNOWN` when not known.
+    pub exits: Vec<(u32, i32)>,
+    /// Blocks that leave the function (exits, tail calls through pointers, unresolved indirect
+    /// jumps) at an unknown depth, and at a known depth other than zero.
+    pub exits_depth_unknown: u32,
+    pub exits_on_frame: u32,
     pub flags: u16,
 }
 
@@ -235,14 +239,6 @@ impl FuncData {
         let start = block.checked_sub(1).map_or(0, |prev| self.blocks[prev].calls_end as usize);
         let end = self.blocks[block].calls_end as usize;
         self.calls.get(start..end).unwrap_or(&[])
-    }
-
-    /// The stack depth at the end of block `start`, for a block that leaves the function.
-    pub fn exit_depth(&self, start: u32) -> i32 {
-        match self.exit_depths.binary_search_by_key(&start, |e| e.0) {
-            Ok(at) => self.exit_depths[at].1,
-            Err(_) => crate::depth::UNKNOWN,
-        }
     }
 
     pub fn table_targets_of(&self, table: u32) -> &[u32] {
