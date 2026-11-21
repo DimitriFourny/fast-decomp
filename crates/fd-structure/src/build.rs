@@ -1363,28 +1363,64 @@ impl Builder<'_> {
             self.s.edge_group.push(group);
         }
 
-        // The default case's body follows the switch when no other case can reach what
-        // follows: `switch (x) { case 1: return a; } rest` rather than `default: rest`.
+        // When a single case can reach what follows the switch, that code is better placed
+        // after the switch than inside the case: its last top-level join (then the jumps to it
+        // from inside the case are `break`s), or for a default case that breaks at most once
+        // the whole body (`switch (x) { case 1: return a; } rest` rather than `default: rest`).
         let mut cont_inside = cont;
-        if let Some(&default) = self.s.edge_group.last().filter(|_| !flat) {
-            let group = self.s.groups[default as usize];
-            let plain_body = group.body && {
-                let info = &self.s.info[group.target];
-                info.place == Place::Arm && info.case_next.is_none()
+        if !flat {
+            let reaches = |group: &Group| {
+                if group.body {
+                    let info = &self.s.info[group.target];
+                    !info.is_sink() || info.tails.may_contain(cont)
+                } else {
+                    cont.is_some() && group.target == cont
+                }
             };
-            let others_stay = plain_body
-                && self.s.groups.iter().enumerate().all(|(index, other)| {
-                    index as u32 == default
-                        || if other.body {
-                            !self.s.info[other.target].tails.may_contain(cont)
-                        } else {
-                            cont.is_none() || other.target != cont
-                        }
-                });
-            if others_stay {
-                self.s.groups[default as usize].body = false;
-                self.s.work.push((group.target, false));
-                cont_inside = group.target;
+            let mut live = self.s.groups.iter().enumerate().filter(|(_, group)| reaches(group));
+            let single = match (live.next(), live.next()) {
+                (Some((index, _)), None) => Some(index),
+                (None, _) if self.s.groups.len() == 1 => Some(0),
+                _ => None,
+            };
+            if let Some(index) = single {
+                let group = self.s.groups[index];
+                let info = self.s.info[group.target];
+                let plain_body = group.body
+                    && info.place == Place::Arm
+                    && info.case_next.is_none()
+                    && self.s.loops.headed_by(group.target).is_none();
+                // Outside the switch the body can reach what follows only by running into it:
+                // a second jump there would no longer be a `break`.
+                let few_breaks = cont.is_none() || {
+                    let breaks = self.cfg.preds(cont);
+                    let from_body = |&&pred: &&Block| self.dom.dominates(group.target, pred, self.cfg);
+                    breaks.len() <= 64 && breaks.iter().filter(from_body).count() <= 1
+                };
+                let is_default = self.s.edge_group.last() == Some(&(index as u32));
+                // The last join at the top level of the body: followers of followers.
+                let mut last_join = None;
+                let mut owner = group.target;
+                for _ in 0..CASE_CLIMB_LIMIT {
+                    let above = self.s.info[owner];
+                    if above.fol_len == 0 || self.s.loops.headed_by(owner).is_some() {
+                        break;
+                    }
+                    let last = self.s.fol_pool[(above.fol_start + above.fol_len - 1) as usize];
+                    if self.s.info[last].fwd_in >= 2 {
+                        last_join = Some((owner, last));
+                    }
+                    owner = last;
+                }
+                if plain_body && is_default && few_breaks && info.fol_len == 0 {
+                    self.s.groups[index].body = false;
+                    self.s.work.push((group.target, false));
+                    cont_inside = group.target;
+                } else if let Some((owner, join)) = last_join.filter(|_| plain_body) {
+                    self.s.info[owner].fol_len -= 1;
+                    self.s.work.push((join, false));
+                    cont_inside = join;
+                }
             }
         }
 

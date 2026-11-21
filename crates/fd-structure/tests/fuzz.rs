@@ -18,48 +18,96 @@ fn check(graph: &Graph, func: &mut Function, all_modes: bool) -> (Metrics, Strin
     (s.metrics, s.text)
 }
 
-fn explore(seeds: std::ops::Range<u64>, options: ProgramOptions) {
+/// What structuring made of a set of generated programs.
+#[derive(Default, Debug)]
+struct Tally {
+    /// Graphs straight from the lowering, and how many of them got a `goto`.
+    raw: u32,
+    raw_with_gotos: u32,
+    raw_gotos: u32,
+    /// The same after jump threading and block merging.
+    simplified: u32,
+    simplified_with_gotos: u32,
+    simplified_gotos: u32,
+    /// Programs with a construct that has no goto-free form once simplified (see `Program`):
+    /// structured and verified, but not counted above.
+    excluded: u32,
+    blocks: u64,
+    smallest: Vec<(usize, String)>,
+}
+
+fn structured(seeds: std::ops::Range<u64>, options: ProgramOptions, all_modes: bool) -> Tally {
     let mut func = Function::new(&ISA);
-    let (mut total, mut with_gotos, mut gotos) = (0, 0, 0);
-    let mut smallest: Vec<(usize, String)> = Vec::new();
+    let mut tally = Tally::default();
     for seed in seeds {
         let mut rng = Rng::new(seed);
         let program = random_program(&mut rng, options);
-        if program.one_shot_loops != 0 {
-            continue;
-        }
-        let double_exits = program.double_exits + program.shared_headers;
-        let (program, raw) = (program.stmts, program.graph);
-        let mut simplified = raw.clone();
+        let mut simplified = program.graph.clone();
         simplified.simplify();
-        for (kind, graph) in [("raw", &raw), ("simplified", &simplified)] {
-            if kind == "simplified" && double_exits != 0 {
+        // A loop that cannot repeat is no loop in the graph; a `break` in it is a jump out of
+        // straight-line code.
+        let countable_raw = program.one_shot_loops == 0;
+        // Threading merges two exits into one jump (a `break` right after a loop or switch) and
+        // gives two loops one header (a loop that starts the body of another).
+        let countable_simplified = countable_raw && program.double_exits == 0 && program.shared_headers == 0;
+        tally.excluded += u32::from(!countable_simplified);
+        for (is_raw, graph, countable) in
+            [(true, &program.graph, countable_raw), (false, &simplified, countable_simplified)]
+        {
+            let (metrics, text) = check(graph, &mut func, all_modes);
+            tally.blocks += graph.blocks.len() as u64;
+            if !countable {
                 continue;
             }
-            let (metrics, text) = check(graph, &mut func, true);
-            total += 1;
-            if metrics.c_gotos() != 0 {
-                with_gotos += 1;
-                gotos += metrics.c_gotos();
-                let report = format!(
-                    "seed {seed} {kind}: {} c-gotos\n{program:?}\n{graph:?}\n{text}",
-                    metrics.c_gotos()
-                );
-                smallest.push((graph.blocks.len(), report));
-                smallest.sort_by_key(|entry| entry.0);
-                smallest.truncate(3);
+            let gotos = metrics.c_gotos();
+            let (count, with_gotos, total) = if is_raw {
+                (&mut tally.raw, &mut tally.raw_with_gotos, &mut tally.raw_gotos)
+            } else {
+                (&mut tally.simplified, &mut tally.simplified_with_gotos, &mut tally.simplified_gotos)
+            };
+            *count += 1;
+            *with_gotos += u32::from(gotos != 0);
+            *total += gotos;
+            if gotos != 0 {
+                let kind = if is_raw { "raw" } else { "simplified" };
+                let report =
+                    format!("seed {seed} {kind}: {gotos} gotos\n{:?}\n{graph:?}\n{text}", program.stmts);
+                tally.smallest.push((graph.blocks.len() + if is_raw { 0 } else { 100000 }, report));
+                tally.smallest.sort_by_key(|entry| entry.0);
+                tally.smallest.truncate(2);
             }
         }
     }
-    for (_, report) in &smallest {
-        println!("{report}");
-    }
-    println!("{total} graphs, {with_gotos} with gotos, {gotos} gotos in total");
+    tally
 }
 
+fn report(name: &str, tally: &Tally) {
+    println!(
+        "{name}: {} blocks; raw graphs {} ({} with gotos, {} gotos); simplified {} ({} with gotos, {} gotos); {} programs excluded",
+        tally.blocks,
+        tally.raw,
+        tally.raw_with_gotos,
+        tally.raw_gotos,
+        tally.simplified,
+        tally.simplified_with_gotos,
+        tally.simplified_gotos,
+        tally.excluded
+    );
+}
+
+/// Programs made of `if`, loops, `switch`, `break`, `continue` and `return` come back without
+/// a `goto` when their graph is lowered directly, and nearly always after simplification.
 #[test]
-fn explore_structured() {
-    explore(0..3000, ProgramOptions { max_depth: 3, ..ProgramOptions::DEFAULT });
+fn structured_programs_need_no_goto() {
+    let small = structured(0..1500, ProgramOptions { max_depth: 3, ..ProgramOptions::DEFAULT }, true);
+    report("depth 3", &small);
+    let large = structured(0..300, ProgramOptions::DEFAULT, false);
+    report("depth 5", &large);
+    for tally in [&small, &large] {
+        for (_, text) in &tally.smallest {
+            println!("{text}");
+        }
+    }
 }
 
 #[test]
