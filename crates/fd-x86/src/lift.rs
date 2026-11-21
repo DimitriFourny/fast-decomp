@@ -367,6 +367,12 @@ fn lift_inner(lifter: &mut Lifter<'_, '_>, call: Option<&CallSite>) -> Outcome {
             lifter.lift_plain();
             Outcome::Continues
         }
+        // `call $+5` reads RIP: it pushes the address of the next instruction and goes there.
+        _ if flags::is_call_next(&ins) => {
+            let next = lifter.c(Ty::I64, ins.next_ip());
+            lifter.push_value(next);
+            Outcome::Continues
+        }
         FlowControl::Call | FlowControl::IndirectCall if ins.mnemonic() == Mnemonic::Call => {
             lift_call(lifter, call, false)
         }

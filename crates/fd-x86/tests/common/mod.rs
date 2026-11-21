@@ -3,6 +3,8 @@
 
 #![allow(dead_code)]
 
+pub mod sweep;
+
 use fd_core::{BlockEnd, CallSite, EdgeKind, FuncGraph, FuncGraphBuilder, Va};
 use fd_ir::{
     AbiDesc, Effect, EventKind, Function, HashOracle, Interp, IsaDesc, MemEffect, Op, Oracle, RegId, RegSet,
@@ -346,6 +348,26 @@ impl V1 {
         lifted
     }
 
+    /// Lifts the instructions `bytes` (placed at the layout's RIP and followed by `int3`) with the
+    /// lifter's real flag liveness, through a linear-sweep graph. Returns the number of
+    /// instructions.
+    pub fn lift_sequence(&mut self, bytes: &[u8]) -> usize {
+        let layout = self.layout();
+        self.page.fill(0xCC);
+        let offset = (layout.rip() - layout.code) as usize;
+        self.page[offset..offset + bytes.len()].copy_from_slice(bytes);
+        let end = offset + bytes.len() + 1;
+        let mut sweep = sweep::Sweep::new();
+        let count = sweep.build(layout.rip(), &self.page[offset..end], &mut self.graph).expect("a graph");
+        let code = CodeSlice { base: Va(layout.code), bytes: &self.page };
+        fd_x86::lift(&self.graph, &code, &self.abi, &mut self.func, &mut self.scratch);
+        if let Err(violations) = fd_ir::verify(&self.func) {
+            let list: Vec<String> = violations.iter().map(|v| v.to_string()).collect();
+            panic!("{bytes:02x?}: the lifted IR does not verify:\n{}\n{}", list.join("\n"), print_ir(&self.func));
+        }
+        count
+    }
+
     /// Runs the lifted function on `scenario` and expresses the result as the outcome the CPU
     /// should produce.
     pub fn run_model(&mut self, instance: &Instance, scenario: &Scenario) -> Result<Outcome, String> {
@@ -612,7 +634,7 @@ fn gp_fault_is_expected(ins: &Instruction) -> bool {
 /// The FMA forms that negate an operand are lifted with `fneg`, which flips the sign of a NaN
 /// the CPU would propagate unchanged. The IR leaves the bits of a NaN result open, so for these
 /// mnemonics a NaN lane equals any NaN lane. Returns the lane width.
-fn loose_nan_lanes(mnemonic: Mnemonic) -> Option<u32> {
+pub fn loose_nan_lanes(mnemonic: Mnemonic) -> Option<u32> {
     let name = format!("{mnemonic:?}");
     let negating = ["Vfmsub", "Vfnmadd", "Vfnmsub", "Vfmaddsub"].iter().any(|p| name.starts_with(p));
     negating.then(|| if name.ends_with('s') { 32 } else { 64 })
@@ -644,7 +666,7 @@ fn canonical_nans(state: &mut CpuState, bits: u32) {
 
 /// Results the CPU leaves undefined and the flags API does not cover: a 16-bit `shld`/`shrd`
 /// by more than 16, and `bswap` of a 16-bit register.
-fn skip_undefined_result(ins: &Instruction, before: &CpuState) -> bool {
+pub fn skip_undefined_result(ins: &Instruction, before: &CpuState) -> bool {
     match ins.mnemonic() {
         Mnemonic::Shld | Mnemonic::Shrd => {
             let wide = match ins.op0_kind() {

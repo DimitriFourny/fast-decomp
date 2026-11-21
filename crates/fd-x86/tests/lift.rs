@@ -1,0 +1,591 @@
+//! The lifter on whole graphs: block ends, calls, jump tables, flag liveness and fusion, string
+//! loops, unknown effects, and graphs that disagree with the bytes.
+
+mod common;
+
+use fd_core::{BlockEnd, CallSite, DiagCode, EdgeKind, EntryEncoding, FuncGraph, FuncGraphBuilder, Va};
+use fd_ir::{EventKind, Function, HashOracle, Interp, Memory, Op, RegState, Trace, TrapKind, Value};
+use fd_testkit::Rng;
+use fd_testkit::iced_x86::{Decoder, DecoderOptions, Instruction};
+use fd_x86::regs::*;
+use fd_x86::{CodeSlice, ISA, LiftOptions, LiftScratch, LiftStats, SYSV, WIN64, lift, lift_with};
+
+const BASE: u64 = 0x40_1000;
+
+/// Concatenates instruction encodings, checking that each one disassembles to the text given
+/// with it (so that a typo in the bytes cannot go unnoticed).
+fn asm(parts: &[(&[u8], &str)]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for (encoding, text) in parts {
+        let ip = BASE + bytes.len() as u64;
+        let mut ins = Instruction::default();
+        Decoder::with_ip(64, encoding, ip, DecoderOptions::NONE).decode_out(&mut ins);
+        assert_eq!(ins.len(), encoding.len(), "{text}");
+        assert_eq!(fd_testkit::x86::format(&ins), *text, "at {ip:#x}");
+        bytes.extend_from_slice(encoding);
+    }
+    bytes
+}
+
+struct Lifted {
+    func: Function,
+    scratch: LiftScratch,
+    stats: LiftStats,
+}
+
+fn lift_graph(graph: &FuncGraph, bytes: &[u8]) -> Lifted {
+    lift_graph_with(graph, bytes, &SYSV, &LiftOptions::default())
+}
+
+fn lift_graph_with(graph: &FuncGraph, bytes: &[u8], abi: &fd_ir::AbiDesc, options: &LiftOptions) -> Lifted {
+    let mut func = Function::new(&ISA);
+    let mut scratch = LiftScratch::new();
+    let code = CodeSlice { base: Va(BASE), bytes };
+    let stats = lift_with(graph, &code, abi, options, &mut func, &mut scratch);
+    if let Err(violations) = fd_ir::verify(&func) {
+        panic!("{}\n{}", violations.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("\n"), text(&func));
+    }
+    Lifted { func, scratch, stats }
+}
+
+/// The canonical text of a function without the provenance comments.
+fn text(func: &Function) -> String {
+    let mut out = String::new();
+    fd_ir::print_canonical(func, &mut out);
+    out.lines().map(|line| line.split(" ; @").next().unwrap_or(line).trim_end()).collect::<Vec<_>>().join("\n")
+}
+
+/// The body of the canonical text: the lines between the header and the closing brace.
+fn body(func: &Function) -> String {
+    let text = text(func);
+    let lines: Vec<&str> = text.lines().filter(|l| !l.starts_with("set ")).collect();
+    lines[1..lines.len() - 1].join("\n")
+}
+
+fn run(func: &Function, regs: &RegState, memory: &mut Memory) -> (Trace, Vec<Value>) {
+    let mut interp = Interp::new();
+    let mut trace = Trace::new();
+    interp.run(func, regs, memory, &mut HashOracle::new(7), 10_000, &mut trace);
+    (trace, interp.regs().to_vec())
+}
+
+fn count(func: &Function, op: Op) -> usize {
+    func.blocks().map(|b| func.block_insts(b).filter(|&i| func.op(i) == op).count()).sum()
+}
+
+/// `max(edi, esi)` as a diamond: the comparison is fused into the branch and no flag is written.
+#[test]
+fn compare_and_branch_is_one_comparison() {
+    let bytes = asm(&[
+        (&[0x39, 0xF7], "cmp edi, esi"),
+        (&[0x7C, 0x05], "jl short 0x0000000000401009"),
+        (&[0x89, 0xF8], "mov eax, edi"),
+        (&[0xC3], "ret"),
+        (&[0x90], "nop"),
+        (&[0x90], "nop"),
+        (&[0x89, 0xF0], "mov eax, esi"),
+        (&[0xC3], "ret"),
+    ]);
+    let mut b = FuncGraphBuilder::new();
+    let mut graph = FuncGraph::new();
+    b.begin(Va(BASE));
+    let head = b.block(Va(BASE), Va(BASE + 4), BlockEnd::CondJump);
+    b.block(Va(BASE + 4), Va(BASE + 7), BlockEnd::Return);
+    b.block(Va(BASE + 9), Va(BASE + 12), BlockEnd::Return);
+    b.edge(head, EdgeKind::CondTaken, Va(BASE + 9));
+    b.edge(head, EdgeKind::CondNotTaken, Va(BASE + 4));
+    b.finish(&mut graph).unwrap();
+    let lifted = lift_graph(&graph, &bytes);
+    assert_eq!(
+        body(&lifted.func),
+        "b0:
+  v0:64 = getreg rdi
+  v1:32 = trunc v0
+  v2:64 = getreg rsi
+  v3:32 = trunc v2
+  v4:1 = slt v1, v3
+  branch v4, b2, b1
+b1:
+  v6:64 = getreg rdi
+  v7:32 = trunc v6
+  v8:64 = zext v7
+  setreg rax, v8
+  v10:64 = getreg rsp
+  v11:64 = const 0x8
+  v12:64 = add v10, v11
+  setreg rsp, v12
+  return [rax, rdx, xmm0, xmm1, rbx, rbp, r12, r13, r14, r15, rsp]
+b2:
+  v15:64 = getreg rsi
+  v16:32 = trunc v15
+  v17:64 = zext v16
+  setreg rax, v17
+  v19:64 = getreg rsp
+  v20:64 = const 0x8
+  v21:64 = add v19, v20
+  setreg rsp, v21
+  return [rax, rdx, xmm0, xmm1, rbx, rbp, r12, r13, r14, r15, rsp]"
+    );
+    assert_eq!(lifted.stats.machine_insts, 6);
+    assert_eq!((lifted.stats.exact, lifted.stats.unknown), (6, 0));
+    assert!(lifted.scratch.diagnostics.is_empty());
+
+    // With every flag forced, the same block computes all six and tests SF != OF.
+    let eager = lift_graph_with(&graph, &bytes, &SYSV, &LiftOptions { all_flags: true });
+    assert_eq!(count(&eager.func, Op::SetReg), 6 + 2 + 2);
+    for (a, b, expected) in [(3u64, 5u64, 5u64), (5, 3, 5), (0xFFFF_FFFF, 1, 1), (7, 7, 7)] {
+        for func in [&lifted.func, &eager.func] {
+            let mut regs = RegState::random(&ISA, 1);
+            regs.set_u64(RDI, a);
+            regs.set_u64(RSI, b | 0xABCD_0000_0000);
+            regs.set_u64(RSP, 0x7000);
+            let (trace, after) = run(func, &regs, &mut Memory::new(1));
+            assert!(matches!(trace.end(), Some(EventKind::Return { .. })));
+            assert_eq!(after[RAX.index()].low_u64(), expected, "max({a:#x}, {b:#x})");
+            assert_eq!(after[RSP.index()].low_u64(), 0x7008);
+        }
+    }
+}
+
+/// Flags read in another block are computed; flags nobody reads are not.
+#[test]
+fn flags_are_written_only_when_live() {
+    let bytes = asm(&[
+        (&[0x48, 0x01, 0xF7], "add rdi, rsi"),
+        (&[0x48, 0x85, 0xD2], "test rdx, rdx"),
+        (&[0x90], "nop"),
+        (&[0x0F, 0x94, 0xC0], "sete al"),
+        (&[0x73, 0x01], "jae short 0x000000000040100d"),
+        (&[0x90], "nop"),
+        (&[0xC3], "ret"),
+    ]);
+    let mut b = FuncGraphBuilder::new();
+    let mut graph = FuncGraph::new();
+    b.begin(Va(BASE));
+    let first = b.block(Va(BASE), Va(BASE + 6), BlockEnd::Fallthrough);
+    let second = b.block(Va(BASE + 6), Va(BASE + 12), BlockEnd::CondJump);
+    let third = b.block(Va(BASE + 12), Va(BASE + 13), BlockEnd::Fallthrough);
+    b.block(Va(BASE + 13), Va(BASE + 14), BlockEnd::Return);
+    b.edge(first, EdgeKind::Fallthrough, Va(BASE + 6));
+    b.edge(second, EdgeKind::CondTaken, Va(BASE + 13));
+    b.edge(second, EdgeKind::CondNotTaken, Va(BASE + 12));
+    b.edge(third, EdgeKind::Fallthrough, Va(BASE + 13));
+    b.finish(&mut graph).unwrap();
+    let lifted = lift_graph(&graph, &bytes);
+    // `add` writes nothing (`test` overwrites all its flags); `test` writes ZF and CF, the two
+    // flags the next block reads, and nothing else.
+    assert_eq!(
+        body(&lifted.func).lines().take_while(|l| *l != "b1:").collect::<Vec<_>>().join("\n"),
+        "b0:
+  v0:64 = getreg rdi
+  v1:64 = getreg rsi
+  v2:64 = add v0, v1
+  setreg rdi, v2
+  v4:64 = getreg rdx
+  v5:64 = and v4, v4
+  v6:1 = const 0x0
+  setreg cf, v6
+  v8:64 = const 0x0
+  v9:1 = eq v5, v8
+  setreg zf, v9
+  jump b1"
+    );
+}
+
+fn call_graph(noreturn: bool) -> (FuncGraph, Vec<u8>) {
+    let bytes = asm(&[
+        (&[0xBF, 0x2A, 0x00, 0x00, 0x00], "mov edi, 0x2a"),
+        (&[0xE8, 0xF6, 0x0F, 0x00, 0x00], "call 0x0000000000402000"),
+        (&[0xFF, 0xD0], "call rax"),
+        (&[0xC3], "ret"),
+    ]);
+    let mut b = FuncGraphBuilder::new();
+    let mut graph = FuncGraph::new();
+    b.begin(Va(BASE));
+    if noreturn {
+        let block = b.block(Va(BASE), Va(BASE + 10), BlockEnd::NoReturnCall);
+        b.call(block, CallSite { va: Va(BASE + 5), target: Some(Va(0x40_2000)), noreturn: true });
+    } else {
+        let block = b.block(Va(BASE), Va(BASE + 13), BlockEnd::Return);
+        b.call(block, CallSite { va: Va(BASE + 5), target: Some(Va(0x40_2000)), noreturn: false });
+        b.call(block, CallSite { va: Va(BASE + 10), target: None, noreturn: false });
+    }
+    b.finish(&mut graph).unwrap();
+    (graph, bytes)
+}
+
+/// A call pushes nothing, reads the ABI's argument registers and clobbers its volatile ones.
+#[test]
+fn calls_follow_the_abi() {
+    let (graph, bytes) = call_graph(false);
+    let lifted = lift_graph(&graph, &bytes);
+    assert_eq!(
+        body(&lifted.func),
+        "b0:
+  v0:32 = const 0x2a
+  v1:64 = zext v0
+  setreg rdi, v1
+  v3:64 = const 0x402000
+  v4 = call v3 direct=0x402000 [rdi, rsi, rdx, rcx, r8, r9, xmm0, xmm1, xmm2, xmm3, xmm4, xmm5, xmm6, xmm7, rsp] -> s0
+  v5:64 = getreg rax
+  v6 = call v5 [rdi, rsi, rdx, rcx, r8, r9, xmm0, xmm1, xmm2, xmm3, xmm4, xmm5, xmm6, xmm7, rsp] -> s0
+  v7:64 = getreg rsp
+  v8:64 = const 0x8
+  v9:64 = add v7, v8
+  setreg rsp, v9
+  return [rax, rdx, xmm0, xmm1, rbx, rbp, r12, r13, r14, r15, rsp]"
+    );
+    assert_eq!(count(&lifted.func, Op::Store), 0);
+    let call = lifted.func.block_insts(lifted.func.entry()).find(|&i| lifted.func.op(i) == Op::Call).unwrap();
+    let site = lifted.func.site(lifted.func.inst(call).site());
+    assert_eq!(site.writes, SYSV.call_clobbers);
+    assert!(!site.noreturn);
+
+    // Windows: four argument positions, XMM6..15 preserved.
+    let win = lift_graph_with(&graph, &bytes, &WIN64, &LiftOptions::default());
+    let text = body(&win.func);
+    assert!(text.contains("call v3 direct=0x402000 [rcx, rdx, r8, r9, xmm0, xmm1, xmm2, xmm3, rsp]"), "{text}");
+    assert!(text.contains("return [rax, xmm0, rbx, rbp, rsi, rdi, r12, r13, r14, r15, xmm6, xmm7,"), "{text}");
+}
+
+#[test]
+fn a_noreturn_call_ends_the_block() {
+    let (graph, bytes) = call_graph(true);
+    let lifted = lift_graph(&graph, &bytes[..10]);
+    let text = body(&lifted.func);
+    assert!(text.contains("call v3 direct=0x402000 noreturn"), "{text}");
+    assert!(text.ends_with("unreachable"), "{text}");
+    let (trace, _) = run(&lifted.func, &RegState::zeroed(&ISA), &mut Memory::new(1));
+    assert!(matches!(trace.end(), Some(EventKind::NoReturn)));
+}
+
+/// `call $+5; pop rbx` is how position-independent code reads RIP: a push, not a call.
+#[test]
+fn call_to_the_next_instruction_is_a_push() {
+    let bytes = asm(&[(&[0xE8, 0x00, 0x00, 0x00, 0x00], "call 0x0000000000401005"), (&[0x5B], "pop rbx"), (&[0xC3], "ret")]);
+    let mut b = FuncGraphBuilder::new();
+    let mut graph = FuncGraph::new();
+    b.begin(Va(BASE));
+    b.block(Va(BASE), Va(BASE + 7), BlockEnd::Return);
+    b.finish(&mut graph).unwrap();
+    let lifted = lift_graph(&graph, &bytes);
+    assert_eq!(count(&lifted.func, Op::Call), 0);
+    let mut regs = RegState::zeroed(&ISA);
+    regs.set_u64(RSP, 0x8000);
+    let (trace, after) = run(&lifted.func, &regs, &mut Memory::new(1));
+    assert!(matches!(trace.end(), Some(EventKind::Return { .. })));
+    assert_eq!(after[RBX.index()].low_u64(), BASE + 5);
+    assert_eq!(after[RSP.index()].low_u64(), 0x8008);
+}
+
+/// A conditional jump to another function: a branch to a synthetic block holding the tail call.
+#[test]
+fn conditional_tail_call() {
+    let bytes = asm(&[
+        (&[0x85, 0xFF], "test edi, edi"),
+        (&[0x0F, 0x84, 0xF8, 0x0F, 0x00, 0x00], "je 0x0000000000402000"),
+        (&[0xC2, 0x10, 0x00], "ret 0x10"),
+    ]);
+    let mut b = FuncGraphBuilder::new();
+    let mut graph = FuncGraph::new();
+    b.begin(Va(BASE));
+    let head = b.block(Va(BASE), Va(BASE + 8), BlockEnd::CondTailCall { target: Va(0x40_2000) });
+    b.block(Va(BASE + 8), Va(BASE + 11), BlockEnd::Return);
+    b.edge(head, EdgeKind::CondNotTaken, Va(BASE + 8));
+    b.finish(&mut graph).unwrap();
+    let lifted = lift_graph(&graph, &bytes);
+    assert_eq!(
+        body(&lifted.func),
+        "b0:
+  v0:64 = getreg rdi
+  v1:32 = trunc v0
+  v2:32 = and v1, v1
+  v3:32 = const 0x0
+  v4:1 = eq v2, v3
+  branch v4, b2, b1
+b1:
+  v6:64 = getreg rsp
+  v7:64 = const 0x18
+  v8:64 = add v6, v7
+  setreg rsp, v8
+  return [rax, rdx, xmm0, xmm1, rbx, rbp, r12, r13, r14, r15, rsp]
+b2:
+  v11:64 = const 0x402000
+  tailcall v11 direct=0x402000 [rdi, rsi, rdx, rcx, r8, r9, xmm0, xmm1, xmm2, xmm3, xmm4, xmm5, xmm6, xmm7, rbx, rbp, r12, r13, r14, r15, rsp]"
+    );
+}
+
+/// The classic bounded jump table. The selector is the index register of the table load,
+/// captured before the load overwrites it.
+fn switch_code() -> Vec<u8> {
+    asm(&[
+        (&[0x83, 0xFF, 0x02], "cmp edi, 2"),
+        (&[0x77, 0x18], "ja short 0x000000000040101d"),
+        (&[0x89, 0xF8], "mov eax, edi"),
+        (&[0x48, 0x8D, 0x15, 0xF2, 0x0F, 0x00, 0x00], "lea rdx, [rip+0xff2]"),
+        (&[0x48, 0x63, 0x04, 0x82], "movsxd rax, [rdx+rax*4]"),
+        (&[0x48, 0x01, 0xD0], "add rax, rdx"),
+        (&[0xFF, 0xE0], "jmp rax"),
+        (&[0xB8, 0x0A, 0x00, 0x00, 0x00], "mov eax, 0xa"),
+        (&[0xC3], "ret"),
+        (&[0x31, 0xC0], "xor eax, eax"),
+        (&[0xC3], "ret"),
+    ])
+}
+
+fn switch_graph(load_va: u64) -> FuncGraph {
+    let mut b = FuncGraphBuilder::new();
+    let mut graph = FuncGraph::new();
+    b.begin(Va(BASE));
+    let head = b.block(Va(BASE), Va(BASE + 5), BlockEnd::CondJump);
+    let targets = [Va(BASE + 23), Va(BASE + 29), Va(BASE + 23)];
+    let table = b.jump_table(Va(0x40_2000), EntryEncoding::relative(4, Va(0x40_2000)), Va(load_va), &targets);
+    let dispatch = b.block(Va(BASE + 5), Va(BASE + 23), BlockEnd::Switch { table });
+    b.block(Va(BASE + 23), Va(BASE + 29), BlockEnd::Return);
+    b.block(Va(BASE + 29), Va(BASE + 32), BlockEnd::Return);
+    b.edge(head, EdgeKind::CondTaken, Va(BASE + 29));
+    b.edge(head, EdgeKind::CondNotTaken, Va(BASE + 5));
+    for (i, target) in targets.into_iter().enumerate() {
+        b.edge(dispatch, EdgeKind::SwitchCase(i as u32), target);
+    }
+    b.finish(&mut graph).unwrap();
+    graph
+}
+
+#[test]
+fn jump_table_becomes_a_switch() {
+    let bytes = switch_code();
+    let lifted = lift_graph(&switch_graph(BASE + 14), &bytes);
+    let text = body(&lifted.func);
+    assert!(text.contains("branch v3, b3, b1"), "{text}");
+    // v7 is `zext(edi)`, the value of rax when the table entry is loaded.
+    assert!(text.contains("  v7:64 = zext v6\n  setreg rax, v7"), "{text}");
+    assert!(text.contains("switch v7, 0 => b2, 1 => b3, 2 => b2, default => b4"), "{text}");
+    assert!(text.ends_with("b4:\n  unreachable"), "{text}");
+    assert!(lifted.scratch.diagnostics.is_empty());
+    for (selector, expected) in [(0u64, 10u64), (1, 0), (2, 10), (3, 0), (u64::from(u32::MAX), 0)] {
+        let mut regs = RegState::random(&ISA, 3);
+        regs.set_u64(RDI, selector | 0x77_0000_0000);
+        let (trace, after) = run(&lifted.func, &regs, &mut Memory::new(1));
+        assert!(matches!(trace.end(), Some(EventKind::Return { .. })));
+        assert_eq!(after[RAX.index()].low_u64(), expected, "case {selector}");
+    }
+}
+
+/// When the table load is not in the block, the selector cannot be named: the jump stays
+/// unresolved and says so.
+#[test]
+fn jump_table_without_its_load_stays_an_indirect_jump() {
+    let bytes = switch_code();
+    let lifted = lift_graph(&switch_graph(BASE), &bytes);
+    let text = body(&lifted.func);
+    assert_eq!(count(&lifted.func, Op::Switch), 0);
+    assert!(text.contains("ijump v"), "{text}");
+    assert_eq!(lifted.scratch.diagnostics.len(), 1);
+    assert_eq!(lifted.scratch.diagnostics[0].code, DiagCode::UnresolvedIndirectJump);
+    assert_eq!(lifted.scratch.diagnostics[0].va, Some(Va(BASE + 21)));
+}
+
+/// `rep stosb` is a loop of three synthetic blocks; DF is read from its register.
+#[test]
+fn rep_stos_is_a_loop() {
+    let bytes = asm(&[(&[0xF3, 0xAA], "rep stosb [rdi]"), (&[0xC3], "ret")]);
+    let mut b = FuncGraphBuilder::new();
+    let mut graph = FuncGraph::new();
+    b.begin(Va(BASE));
+    b.block(Va(BASE), Va(BASE + 3), BlockEnd::Return);
+    b.finish(&mut graph).unwrap();
+    let lifted = lift_graph(&graph, &bytes);
+    assert_eq!(lifted.stats.ir_blocks, 4);
+    for (backward, count) in [(false, 5u64), (true, 3), (false, 0)] {
+        let mut regs = RegState::zeroed(&ISA);
+        regs.set_u64(RDI, 0x9000);
+        regs.set_u64(RCX, count);
+        regs.set_u64(RAX, 0x1234_56AB);
+        regs.set(DF, Value::from_bool(backward));
+        let mut memory = Memory::new(9);
+        let (trace, after) = run(&lifted.func, &regs, &mut memory);
+        let stores: Vec<u64> = trace
+            .events
+            .iter()
+            .filter_map(|e| match e.kind {
+                EventKind::Store { addr, value } => {
+                    assert_eq!(value.low_u64(), 0xAB);
+                    Some(addr)
+                }
+                _ => None,
+            })
+            .collect();
+        let expected: Vec<u64> =
+            (0..count).map(|i| if backward { 0x9000 - i } else { 0x9000 + i }).collect();
+        assert_eq!(stores, expected);
+        assert_eq!(after[RCX.index()].low_u64(), 0);
+        let end = if backward { 0x9000 - count } else { 0x9000 + count };
+        assert_eq!(after[RDI.index()].low_u64(), end);
+    }
+}
+
+/// An instruction without semantics becomes an `Unknown` bounded by what the decoder says it
+/// touches: here x87 state and memory, and in particular not `rsp`.
+#[test]
+fn unlifted_instructions_are_bounded() {
+    let bytes = asm(&[
+        (&[0xDD, 0x07], "fld st, qword ptr [rdi]"),
+        (&[0xD9, 0xFA], "fsqrt"),
+        (&[0xDD, 0x1E], "fstp qword ptr [rsi], st"),
+        (&[0x0F, 0x05], "syscall"),
+        (&[0xC3], "ret"),
+    ]);
+    let mut b = FuncGraphBuilder::new();
+    let mut graph = FuncGraph::new();
+    b.begin(Va(BASE));
+    b.block(Va(BASE), Va(BASE + 9), BlockEnd::Return);
+    b.finish(&mut graph).unwrap();
+    let lifted = lift_graph(&graph, &bytes);
+    let x87 = "fpr0, fpr1, fpr2, fpr3, fpr4, fpr5, fpr6, fpr7, fpcw, fpsw, fptw";
+    let text = body(&lifted.func);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[1], format!("  v0 = unknown unlifted mem=read [rdi, {x87}] -> s0"));
+    assert_eq!(lines[2], format!("  v1 = unknown unlifted mem=none [{x87}] -> s0"));
+    assert_eq!(lines[3], format!("  v2 = unknown unlifted mem=rw [rsi, {x87}] -> s0"));
+    // A system call: the registers either kernel ABI passes arguments in.
+    assert!(lines[4].starts_with("  v3 = unknown syscall mem=rw [rax, rdx, rsp, rsi, rdi, r8, r9, r10, "), "{text}");
+    let unknowns: Vec<_> = lifted
+        .func
+        .block_insts(lifted.func.entry())
+        .filter(|&i| lifted.func.op(i) == Op::Unknown)
+        .map(|i| lifted.func.site(lifted.func.inst(i).site()).writes)
+        .collect();
+    assert_eq!(unknowns[0], X87_ALL);
+    assert!(unknowns[3].contains(RAX) && unknowns[3].contains(RCX) && unknowns[3].contains(R11));
+    assert!(unknowns.iter().all(|writes| !writes.contains(RSP) && !writes.contains(RBX)));
+    assert_eq!((lifted.stats.exact, lifted.stats.unknown), (1, 4));
+    let codes: Vec<_> = lifted.scratch.diagnostics.iter().map(|d| (d.code, d.va)).collect();
+    assert_eq!(codes.len(), 4);
+    assert!(codes.iter().all(|c| c.0 == DiagCode::UnliftedInstruction));
+    assert_eq!(codes[2].1, Some(Va(BASE + 4)));
+    let names: Vec<String> = lifted.scratch.unlifted().iter().map(|(m, n)| format!("{m:?} {n}")).collect();
+    assert_eq!(names, ["Fld 1", "Fsqrt 1", "Fstp 1", "Syscall 1"]);
+}
+
+/// Traps, and what `ud2` is when the graph does not end the block with it.
+#[test]
+fn traps() {
+    for (encoding, text, kind) in [
+        (&[0x0F, 0x0B][..], "ud2", TrapKind::InvalidOpcode),
+        (&[0xCC], "int3", TrapKind::Breakpoint),
+        (&[0xF4], "hlt", TrapKind::Halt),
+        (&[0xCD, 0x29], "int 0x29", TrapKind::Abort),
+    ] {
+        let bytes = asm(&[(encoding, text)]);
+        let mut b = FuncGraphBuilder::new();
+        let mut graph = FuncGraph::new();
+        b.begin(Va(BASE));
+        b.block(Va(BASE), Va(BASE + bytes.len() as u64), BlockEnd::Trap);
+        b.finish(&mut graph).unwrap();
+        let lifted = lift_graph(&graph, &bytes);
+        let (trace, _) = run(&lifted.func, &RegState::zeroed(&ISA), &mut Memory::new(1));
+        assert_eq!(trace.end(), Some(&EventKind::Trap(kind)), "{text}");
+    }
+}
+
+/// The graph is trusted, but a graph that contradicts the bytes must neither panic nor produce
+/// IR that claims more than the bytes do.
+#[test]
+fn graphs_that_disagree_with_the_bytes() {
+    let bytes = asm(&[(&[0x31, 0xC0], "xor eax, eax"), (&[0xC3], "ret"), (&[0xFF, 0xC0], "inc eax"), (&[0xC3], "ret")]);
+    let build = |blocks: &[(u64, u64, BlockEnd)], edges: &[(usize, EdgeKind, u64)]| {
+        let mut b = FuncGraphBuilder::new();
+        let mut graph = FuncGraph::new();
+        b.begin(Va(BASE));
+        let ids: Vec<_> = blocks.iter().map(|&(s, e, k)| b.block(Va(BASE + s), Va(BASE + e), k)).collect();
+        for &(from, kind, to) in edges {
+            b.edge(ids[from], kind, Va(BASE + to));
+        }
+        b.finish(&mut graph).unwrap();
+        graph
+    };
+
+    // A `ret` in the middle of a block: the block ends there, the rest is not lifted.
+    let graph = build(&[(0, 6, BlockEnd::Return)], &[]);
+    let lifted = lift_graph(&graph, &bytes);
+    assert_eq!(count(&lifted.func, Op::Return), 1);
+    assert_eq!(lifted.stats.machine_insts, 2);
+    assert_eq!(lifted.scratch.diagnostics[0].code, DiagCode::Internal);
+
+    // The graph says "falls through" where the bytes return.
+    let graph = build(&[(0, 3, BlockEnd::Fallthrough), (3, 6, BlockEnd::Return)], &[(0, EdgeKind::Fallthrough, 3)]);
+    let lifted = lift_graph(&graph, &bytes);
+    assert_eq!(count(&lifted.func, Op::Return), 2);
+    assert_eq!(count(&lifted.func, Op::Jump), 0);
+
+    // The graph says "conditional jump" where there is none: control continues at the next
+    // address, which is the not-taken edge.
+    let graph = build(
+        &[(0, 2, BlockEnd::CondJump), (2, 3, BlockEnd::Return), (3, 6, BlockEnd::Return)],
+        &[(0, EdgeKind::CondTaken, 3), (0, EdgeKind::CondNotTaken, 2)],
+    );
+    let lifted = lift_graph(&graph, &bytes);
+    assert_eq!(count(&lifted.func, Op::Branch), 0);
+    assert!(body(&lifted.func).contains("jump b1"));
+    assert_eq!(lifted.scratch.diagnostics[0].code, DiagCode::Internal);
+
+    // A block that starts in the middle of an instruction and runs into bytes that do not
+    // decode as one instruction ending at the block end.
+    let graph = build(&[(0, 1, BlockEnd::Return)], &[]);
+    let lifted = lift_graph(&graph, &bytes);
+    assert_eq!(count(&lifted.func, Op::IndirectJump), 1);
+    assert_eq!(lifted.scratch.diagnostics[0].code, DiagCode::InvalidInstruction);
+
+    // Bytes that are not available at all.
+    let graph = build(&[(0, 3, BlockEnd::Return)], &[]);
+    let lifted = lift_graph(&graph, &bytes[..2]);
+    assert_eq!(body(&lifted.func), "b0:\n  v0:64 = const 0x401000\n  ijump v0 [rax, rcx, rdx, rbx, rbp, rsi, rdi, r8, r9, r10, r11, r12, r13, r14, r15, rsp]");
+    assert_eq!(lifted.scratch.diagnostics[0].code, DiagCode::Truncated);
+
+    // An `Invalid` end: the address of the undecodable bytes is the explicit continuation.
+    let junk = [0x90, 0x06];
+    let graph = build(&[(0, 1, BlockEnd::Invalid)], &[]);
+    let lifted = lift_graph(&graph, &junk);
+    assert_eq!(body(&lifted.func), "b0:\n  v0:64 = const 0x401001\n  ijump v0 [rax, rcx, rdx, rbx, rbp, rsi, rdi, r8, r9, r10, r11, r12, r13, r14, r15, rsp]");
+    assert_eq!(lifted.scratch.diagnostics[0].code, DiagCode::InvalidInstruction);
+}
+
+/// Random bytes through the linear-sweep graph builder: whatever they decode to, lifting does
+/// not panic and the IR verifies.
+#[test]
+fn random_bytes_lift_to_valid_ir() {
+    let mut rng = Rng::new(0xBAD_C0DE);
+    let mut sweep = common::sweep::Sweep::new();
+    let mut graph = FuncGraph::new();
+    let mut func = Function::new(&ISA);
+    let mut scratch = LiftScratch::new();
+    let (mut functions, mut instructions, mut unknown) = (0, 0u64, 0u64);
+    for round in 0..4000 {
+        let mut bytes = vec![0u8; 16 + (round % 80)];
+        rng.fill(&mut bytes);
+        // Half the buffers get more plausible code: common opcode bytes and ModRM-heavy filler.
+        if round % 2 == 0 {
+            for byte in bytes.iter_mut().step_by(3) {
+                *byte = rng.pick(&[0x48, 0x0F, 0x66, 0x89, 0x8B, 0xE8, 0x74, 0xEB, 0xC3, 0xF3, 0xC5, 0x01, 0xFF]);
+            }
+        }
+        if sweep.build(BASE, &bytes, &mut graph).is_none() {
+            continue;
+        }
+        let abi = if round % 3 == 0 { &WIN64 } else { &SYSV };
+        let stats = lift(&graph, &CodeSlice { base: Va(BASE), bytes: &bytes }, abi, &mut func, &mut scratch);
+        if let Err(violations) = fd_ir::verify(&func) {
+            panic!("{bytes:02x?}\n{}\n{}", violations[0], text(&func));
+        }
+        functions += 1;
+        instructions += u64::from(stats.machine_insts);
+        unknown += u64::from(stats.unknown);
+        // Truncated code must be reported, not read past.
+        let cut = bytes.len() / 2;
+        lift(&graph, &CodeSlice { base: Va(BASE), bytes: &bytes[..cut] }, abi, &mut func, &mut scratch);
+        assert!(fd_ir::verify(&func).is_ok());
+    }
+    println!("{functions} random functions, {instructions} instructions, {unknown} unknown");
+    assert!(functions > 3000 && instructions > 20_000);
+}

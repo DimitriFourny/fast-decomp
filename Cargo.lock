@@ -61,6 +61,7 @@ name = "fd-x86"
 version = "0.1.0"
 dependencies = [
  "fd-core",
+ "fd-image",
  "fd-ir",
  "fd-testkit",
  "iced-x86",

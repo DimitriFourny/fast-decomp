@@ -14,4 +14,5 @@ fd-ir.workspace = true
 iced-x86 = { workspace = true, features = ["decoder", "instr_info"] }
 
 [dev-dependencies]
+fd-image.workspace = true
 fd-testkit.workspace = true

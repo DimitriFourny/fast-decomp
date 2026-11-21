@@ -75,6 +75,9 @@ pub(crate) struct Lifter<'a, 'f> {
     pub flag_src: FlagSrc,
     /// Current value of each register in the current IR block, when known.
     cache: [Inst; NUM_REGS],
+    /// For each general-purpose root: a value known to equal its low bits, and how many (0 when
+    /// none). Saves the `trunc` of re-reading `eax` after `mov eax, ...` or in `test eax, eax`.
+    low: [(u8, Inst); 16],
     /// The effective address of the instruction's memory operand, once computed.
     ea: Inst,
     /// Number of IR instructions before the current machine instruction.
@@ -95,6 +98,7 @@ impl<'a, 'f> Lifter<'a, 'f> {
             fused: false,
             flag_src: FlagSrc::None,
             cache: [Inst::NONE; NUM_REGS],
+            low: [(0, Inst::NONE); 16],
             ea: Inst::NONE,
             inst_mark: 0,
             class_of_last: Class::Exact,
@@ -111,6 +115,15 @@ impl<'a, 'f> Lifter<'a, 'f> {
 
     pub(crate) fn forget_registers(&mut self) {
         self.cache = [Inst::NONE; NUM_REGS];
+        self.low = [(0, Inst::NONE); 16];
+    }
+
+    /// Forgets the value of one register (something outside the lifter's sight wrote it).
+    fn forget(&mut self, reg: RegId) {
+        self.cache[reg.index()] = Inst::NONE;
+        if let Some(low) = self.low.get_mut(reg.index()) {
+            *low = (0, Inst::NONE);
+        }
     }
 
     /// Starts lifting `ins`; `live` is its liveness byte.
@@ -213,13 +226,26 @@ impl<'a, 'f> Lifter<'a, 'f> {
     pub(crate) fn set(&mut self, reg: RegId, value: Inst) {
         self.b.set_reg(reg, value);
         self.cache[reg.index()] = value;
+        if let Some(low) = self.low.get_mut(reg.index()) {
+            *low = (0, Inst::NONE);
+        }
     }
 
     pub(crate) fn read_loc(&mut self, loc: GprLoc) -> Inst {
+        if loc.lo == 0 && loc.bits < 64 {
+            let (bits, value) = self.low[loc.root.index() & 15];
+            if bits == loc.bits {
+                return value;
+            }
+        }
         let root = self.get(loc.root);
         match (loc.bits, loc.lo) {
             (64, _) => root,
-            (bits, 0) => self.b.trunc(Ty::bits_of(u32::from(bits)), root),
+            (bits, 0) => {
+                let value = self.b.trunc(Ty::bits_of(u32::from(bits)), root);
+                self.low[loc.root.index() & 15] = (bits, value);
+                value
+            }
             (bits, lo) => self.b.extract(Ty::bits_of(u32::from(bits)), root, u32::from(lo)),
         }
     }
@@ -237,6 +263,9 @@ impl<'a, 'f> Lifter<'a, 'f> {
             }
         };
         self.set(loc.root, new);
+        if loc.lo == 0 && loc.bits < 64 {
+            self.low[loc.root.index() & 15] = (loc.bits, value);
+        }
     }
 
     pub(crate) fn read_gpr(&mut self, reg: Register) -> R<Inst> {
@@ -647,7 +676,7 @@ impl<'a, 'f> Lifter<'a, 'f> {
         self.b.unknown(SiteData::unknown(reason, mem, writes), &regs, &[]);
         self.scratch.regs = regs;
         for reg in writes.iter() {
-            self.cache[reg.index()] = Inst::NONE;
+            self.forget(reg);
         }
         self.flag_src = FlagSrc::None;
         self.note_unknown(mem);
