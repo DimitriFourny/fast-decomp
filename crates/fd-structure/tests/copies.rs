@@ -192,3 +192,40 @@ fn copies_are_bounded_and_only_remove_gotos() {
     assert!(with.copies > 100, "{}", with.copies);
     assert!(with.c_gotos() < without.c_gotos());
 }
+
+/// A guard: a test whose one way out is the return that follows, opposite a body of a few
+/// blocks. The test returns on the spot and the body does not nest. A smaller body stays
+/// nested, without a copy.
+#[test]
+fn guards_return_on_the_spot() {
+    check(
+        "b0: S; if b1 b6\nb1: S; if b2 b3\nb2: S; jump b4\nb3: S; jump b4\nb4: S; jump b5\nb5: S; jump b6\nb6: S; ret",
+        r"
+if (b0) {} else {
+  b6 return
+}
+if (b1) {
+  b2
+} else {
+  b3
+}
+b4
+b5
+b6 return (copy)
+",
+        0,
+        1,
+    );
+    check(
+        "b0: S; if b1 b3\nb1: S; jump b2\nb2: S; jump b3\nb3: S; ret",
+        r"
+if (b0) {
+  b1
+  b2
+}
+b3 return
+",
+        0,
+        0,
+    );
+}

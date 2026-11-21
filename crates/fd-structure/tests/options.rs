@@ -213,16 +213,21 @@ fn stress_shapes() {
     assert_eq!((switch.metrics.switches, switch.metrics.c_gotos(), switch.metrics.max_depth), (1, 0, 1));
     assert!(switch.metrics.case_fallthroughs > 700, "{:?}", switch.metrics);
 
-    // Within the depth limit nested constructs need no goto; beyond it they still verify.
+    // Within the depth limit nested constructs need no goto; beyond it they still verify. (The
+    // nested `if`s share their exit, a return: without copies of it they nest as deep as the
+    // graph, with them each returns on the spot.)
     let limit = Options::DEFAULT.max_depth as usize;
+    let no_copies = Options { tail_copies: false, ..Options::DEFAULT };
     let loops = structure_checked(&nested_loops(limit).to_function(), &Options::DEFAULT);
     assert_eq!((loops.metrics.loops() as usize, loops.metrics.c_gotos()), (limit, 0), "{:?}", loops.metrics);
-    let nested = structure_checked(&nested_ifs(limit - 1).to_function(), &Options::DEFAULT);
+    let nested = structure_checked(&nested_ifs(limit - 1).to_function(), &no_copies);
     assert_eq!(nested.metrics.c_gotos(), 0);
-    for graph in [nested_loops(1000), nested_ifs(1000)] {
-        let deep = structure_checked(&graph.to_function(), &Options::DEFAULT);
+    for (graph, options) in [(nested_loops(1000), Options::DEFAULT), (nested_ifs(1000), no_copies)] {
+        let deep = structure_checked(&graph.to_function(), &options);
         assert_eq!(deep.metrics.max_depth, Options::DEFAULT.max_depth);
     }
+    let guards = structure_checked(&nested_ifs(1000).to_function(), &Options::DEFAULT);
+    assert_eq!((guards.metrics.c_gotos(), guards.metrics.max_depth), (0, 3), "{:?}", guards.metrics);
 
     let ladder = structure_all_modes(&irreducible_ladder(500).to_function());
     assert_eq!(ladder.metrics.loops(), 0);

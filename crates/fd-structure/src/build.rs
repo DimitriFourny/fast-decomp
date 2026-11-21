@@ -46,6 +46,8 @@ const TAIL_BLOCKS: u32 = 4;
 const TAIL_EFFECTS: u32 = 4;
 /// Instructions of a tail, parameters and terminators not counted.
 const TAIL_INSTS: u32 = 40;
+/// Blocks of the body that a guard (`if (c) return; body`) keeps from nesting.
+const GUARDED_BODY: u32 = 4;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Place {
@@ -1600,6 +1602,23 @@ impl Builder<'_> {
                 break;
             } else {
                 body[side] = self.take_copy(target);
+            }
+        }
+        // A guard: an arm that goes on to a copyable tail, which is what follows the `if`,
+        // opposite a body of its own. The arm gets a copy of the tail (`if (c) return;`) and the
+        // body follows the `if` instead of nesting in it.
+        if distinct && depth < self.opts.max_depth {
+            for side in 0..2 {
+                let (target, other) = (state.out[side], state.out[1 - side]);
+                let guard = !body[side]
+                    && body[1 - side]
+                    && target == cont
+                    && self.is_copyable(target)
+                    && self.s.info[other].size >= GUARDED_BODY;
+                if guard && self.take_copy(target) {
+                    body[side] = true;
+                    break;
+                }
             }
         }
         if depth >= self.opts.max_depth {

@@ -320,7 +320,8 @@ b5 return
     );
 }
 
-/// An inner loop that can leave both loops at once: one jump needs a label.
+/// An inner loop that can leave both loops at once: one jump needs a label. The outer loop's
+/// test returns on the spot rather than nest the inner loop.
 #[test]
 fn nested_loops_two_level_break() {
     check(
@@ -328,14 +329,15 @@ fn nested_loops_two_level_break() {
         r"
 b0
 loop L0 continue=b5 {
-  if (b1) {
-    loop L1 continue=b4 {
-      if (b2) {} else continue L0
-      if (b3) break L1
-      b4
-    }
+  if (b1) {} else {
+    b6 return
   }
-  b6 return
+  loop L1 continue=b4 {
+    if (b2) {} else continue L0
+    if (b3) break L1
+    b4
+  }
+  b6 return (copy)
   b5:
   b5
 }
@@ -763,21 +765,23 @@ switch b3 {
     );
 }
 
-/// Two guards jumping to a shared failure tail: expressed by inverting the guards.
+/// Two guards jumping to a shared failure tail: the first returns on the spot (a copy of the
+/// tail), so the rest does not nest in it; the second nests what is too small to bother.
 #[test]
 fn goto_fail_tail() {
     check(
         "b0: S; if b5 b1\nb1: S; if b5 b2\nb2: S; if b3 b4\nb3: S; jump b4\nb4: S; ret\nb5: S; ret",
         r"
-if (b0) {} else {
-  if (b1) {} else {
-    if (b2) {
-      b3
-    }
-    b4 return
-  }
+if (b0) {
+  b5 return
 }
-b5 return
+if (b1) {} else {
+  if (b2) {
+    b3
+  }
+  b4 return
+}
+b5 return (copy)
 ",
         0,
     );

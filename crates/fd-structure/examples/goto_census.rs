@@ -195,6 +195,9 @@ fn sample(session: &Session, count: usize) -> Vec<FuncId> {
 
 struct FuncResult {
     id: FuncId,
+    /// Nodes nested 4 levels deep or more, and all nodes.
+    deep: usize,
+    nodes: usize,
     metrics: Metrics,
     error: Option<String>,
     blocks: usize,
@@ -213,6 +216,8 @@ fn analyse(session: &Session, ids: &[FuncId], show: bool) -> Vec<FuncResult> {
         text.clear();
         let mut result = FuncResult {
             id,
+            deep: 0,
+            nodes: 0,
             metrics: Metrics::default(),
             error: None,
             blocks: 0,
@@ -242,6 +247,8 @@ fn analyse(session: &Session, ids: &[FuncId], show: bool) -> Vec<FuncResult> {
         let mut classifier = Classifier::new(&func, &cfg, &dom, &regions, scratch.loops());
         classifier.run();
         result.sites = classifier.sites;
+        result.deep = classifier.deep;
+        result.nodes = regions.num_nodes();
         if show {
             print_function(&func, &regions, &result.sites);
         }
@@ -312,6 +319,7 @@ struct Classifier<'a> {
     /// Per node: its position in a preorder walk of the tree.
     pre: Vec<u32>,
     sites: Vec<Site>,
+    deep: usize,
 }
 
 impl<'a> Classifier<'a> {
@@ -342,6 +350,7 @@ impl<'a> Classifier<'a> {
             pos: vec![0; n],
             pre: vec![0; n],
             sites: Vec::new(),
+            deep: 0,
         };
         classifier.index(r.root(), NodeId::NONE);
         classifier.index(r.unreachable_root(), NodeId::NONE);
@@ -418,6 +427,7 @@ impl<'a> Classifier<'a> {
         let inner = Scope { depth: scope.depth + 1, ..scope };
         let nodes: Vec<NodeId> = self.r.body(first).collect();
         for node in nodes {
+            self.deep += usize::from(scope.depth >= 4);
             match self.r.node(node) {
                 Node::Block { block } => {
                     if let Some(edge) = self.func.block_succs(block).next() {
@@ -803,6 +813,8 @@ fn report(session: &Session, args: &Args, results: &[FuncResult]) {
         }
     }
     let blocks: usize = results.iter().map(|r| r.blocks).sum();
+    let deep: usize = results.iter().map(|r| r.deep).sum();
+    let nodes: usize = results.iter().map(|r| r.nodes).sum();
     let insts: usize = results.iter().map(|r| r.insts).sum();
     println!(
         "{}: {} functions ({blocks} blocks, {insts} IR instructions), {errors} errors",
@@ -819,7 +831,7 @@ fn report(session: &Session, args: &Args, results: &[FuncResult]) {
     );
     println!(
         "{} ifs, {} switches, {} loops ({} while, {} do-while, {} endless), {} short-circuit conditions, \
-         max depth {}, {} copies ({} instructions)",
+         max depth {}, {} copies ({} instructions); {deep} of {nodes} nodes nested 4 or deeper",
         total.ifs,
         total.switches,
         total.loops(),
