@@ -40,6 +40,7 @@ cdq
 cdqe
 clc
 cld
+clflush
 cmc
 cmova
 cmovae
@@ -537,6 +538,7 @@ vpinsrb
 vpinsrd
 vpinsrq
 vpinsrw
+vpmaddubsw
 vpmaddwd
 vpmaxsb
 vpmaxsd
@@ -564,6 +566,7 @@ vpmovzxdq
 vpmovzxwd
 vpmovzxwq
 vpmuldq
+vpmulhrsw
 vpmulhuw
 vpmulhw
 vpmulld
@@ -646,6 +649,7 @@ wrfsbase
 wrgsbase
 xadd
 xchg
+xlatb
 xor
 xorpd
 xorps
