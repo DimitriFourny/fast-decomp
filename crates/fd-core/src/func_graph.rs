@@ -127,8 +127,8 @@ impl EntryEncoding {
     }
 }
 
-/// A recovered jump table. Entry `i` is selected when the selector equals `i`; the selector was
-/// proven to be below the number of entries.
+/// A recovered jump table. Entry `i` is selected when the selector equals `i`. The selector was
+/// proven to be below the number of entries, unless `bound_proven` is false.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct JumpTable {
     /// Address of entry 0.
@@ -137,6 +137,11 @@ pub struct JumpTable {
     /// Address of the instruction that reads the table entry. The selector is the value of that
     /// instruction's index operand at that point.
     pub load_va: Va,
+    /// Whether the code proves that the selector is below the number of entries. When it does
+    /// not (a table that the code indexes without a check, whose extent discovery took from
+    /// where plausible entries end: a heuristic), a selector outside the entries is possible as
+    /// far as the graph knows, and where control goes then is unknown.
+    pub bound_proven: bool,
     targets: ListRef,
 }
 
@@ -471,7 +476,14 @@ impl FuncGraphBuilder {
         let start = self.table_targets.len() as u32;
         self.table_targets.extend_from_slice(targets);
         let targets = ListRef { start, len: targets.len() as u32 };
-        self.tables.push(JumpTable { table_va, entry, load_va, targets })
+        self.tables.push(JumpTable { table_va, entry, load_va, bound_proven: true, targets })
+    }
+
+    /// Records that the selector bound of `table` is not proven (see [`JumpTable::bound_proven`]).
+    pub fn bound_not_proven(&mut self, table: FgTable) {
+        if let Some(table) = self.tables.get_mut(table) {
+            table.bound_proven = false;
+        }
     }
 
     /// Writes the finished graph into `out` (replacing its contents) and validates it.
@@ -629,9 +641,12 @@ mod tests {
             builder.edge(head, EdgeKind::SwitchCase(i as u32), Va(target));
         }
         builder.finish(&mut graph).unwrap();
+        builder.bound_not_proven(table);
+        assert!(graph.table(table).bound_proven, "a finished graph is not changed");
         let table = FgTable::from_u32(0);
         assert_eq!(graph.table_targets(table), [Va(0x120), Va(0x110), Va(0x120)]);
         assert_eq!(graph.table(table).load_va, Va(0x104));
+        assert!(graph.table(table).bound_proven);
         assert_eq!(graph.tables().len(), 1);
         assert_eq!(graph.succs(graph.entry_block().unwrap()).len(), 3);
         assert_eq!(
