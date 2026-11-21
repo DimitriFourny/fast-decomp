@@ -46,12 +46,9 @@ enum Node {
     Sum(V, V),
     Shl(V, u8),
     /// The `size` bytes at address `addr`, zero-extended, read by the instruction at `va`.
-    Load {
-        addr: V,
-        size: u8,
-        va: u64,
-        serial: u16,
-    },
+    /// `view` is the address read as "entry `index` of the table at a constant address, entries
+    /// `1 << shift` bytes apart", when the memory operand has that form.
+    Load { addr: V, size: u8, va: u64, serial: u16, view: Option<(u64, V, u8)> },
 }
 
 /// A constant plus up to two shifted terms.
@@ -307,40 +304,66 @@ impl Machine<'_> {
         self.regs[usize::from(number & 15)] = self.fresh();
     }
 
-    /// The address of the instruction's memory operand.
-    fn address(&mut self, instr: &Instruction) -> Option<V> {
+    /// The address of the instruction's memory operand, and that address as an entry of a table
+    /// at a constant address (see [`Node::Load`]).
+    fn address(&mut self, instr: &Instruction) -> Option<(V, Option<(u64, V, u8)>)> {
         if matches!(instr.segment_prefix(), Register::FS | Register::GS) {
             return None;
         }
         if instr.is_ip_rel_memory_operand() {
-            return Some(self.constant(instr.ip_rel_memory_address()));
+            return Some((self.constant(instr.ip_rel_memory_address()), None));
         }
         let (base, index) = (instr.memory_base(), instr.memory_index());
-        let mut sum = self.constant(instr.memory_displacement64());
-        let mut narrow = false;
-        for (register, scale) in [(base, 1), (index, instr.memory_index_scale())] {
+        let displacement = instr.memory_displacement64();
+        let shift = instr.memory_index_scale().trailing_zeros();
+        let mut sum = self.constant(displacement);
+        let mut values = [None, None];
+        for (slot, (register, shift)) in [(base, 0), (index, shift)].into_iter().enumerate() {
             if register == Register::None {
                 continue;
             }
             if !register.is_gpr() {
                 return None;
             }
-            narrow |= register.size() != 8;
             let value = self.read(register);
-            let scaled = self.shl(value, scale.trailing_zeros());
+            values[slot] = Some((value, register.size() == 8));
+            let scaled = self.shl(value, shift);
             sum = self.add(sum, scaled);
         }
-        Some(if narrow { self.zext(32, sum) } else { sum })
+        if values.iter().flatten().any(|&(_, wide)| !wide) {
+            // 32-bit addressing: the sum wraps at 32 bits; no table is recognised.
+            return Some((self.zext(32, sum), None));
+        }
+        let constant = |m: &Self, v: V| match m.node(v) {
+            Node::Const(c) => Some(c),
+            _ => None,
+        };
+        // An index in the base register: `[idx*4 + table]` computed beforehand, or a byte table.
+        let unscaled = |m: &Self, table: u64, v: V| match m.node(v) {
+            Node::Shl(inner, by) => (table, inner, by),
+            _ => (table, v, 0),
+        };
+        let view = match (values[0], values[1]) {
+            (None, Some((index, _))) => Some((displacement, index, shift as u8)),
+            (Some((base, _)), Some((index, _))) => match (constant(self, base), constant(self, index)) {
+                (Some(table), _) => Some((table.wrapping_add(displacement), index, shift as u8)),
+                (None, Some(table)) if shift == 0 => Some(unscaled(self, table.wrapping_add(displacement), base)),
+                _ => None,
+            },
+            (Some((base, _)), None) if constant(self, base).is_none() => Some(unscaled(self, displacement, base)),
+            _ => None,
+        };
+        Some((sum, view))
     }
 
-    fn load(&mut self, addr: Option<V>, size: usize, va: u64) -> V {
-        let (Some(addr), 1 | 2 | 4 | 8) = (addr, size) else { return self.fresh() };
+    fn load(&mut self, address: Option<(V, Option<(u64, V, u8)>)>, size: usize, va: u64) -> V {
+        let (Some((addr, view)), 1 | 2 | 4 | 8) = (address, size) else { return self.fresh() };
         let Some(affine) = self.affine(addr) else { return self.fresh() };
         if let Some(slot) = self.slots.iter().find(|s| s.addr == affine && usize::from(s.size) == size) {
             return slot.value;
         }
         self.serial = self.serial.wrapping_add(1);
-        let value = self.push(Node::Load { addr, size: size as u8, va, serial: self.serial });
+        let value = self.push(Node::Load { addr, size: size as u8, va, serial: self.serial, view });
         // Remember it, so that reading the same location again gives the same value until
         // something may have written there.
         self.slots.push(Slot { addr: affine, size: size as u8, value });
@@ -405,7 +428,7 @@ impl Machine<'_> {
         match instr.op0_kind() {
             OpKind::Register => self.write(instr.op0_register(), value),
             OpKind::Memory => {
-                let addr = self.address(instr);
+                let addr = self.address(instr).map(|(addr, _)| addr);
                 self.store(addr, instr.memory_size().size(), value);
             }
             _ => {}
@@ -436,7 +459,7 @@ impl Machine<'_> {
             }
             M::Lea if dest_reg => {
                 let value = match self.address(instr) {
-                    Some(address) => address,
+                    Some((address, _)) => address,
                     None => self.fresh(),
                 };
                 self.write(instr.op0_register(), value);
@@ -517,7 +540,7 @@ impl Machine<'_> {
             }
             M::Pop if dest_reg && instr.op0_register().size() == 8 => {
                 let sp = self.reg(4);
-                let value = self.load(Some(sp), 8, instr.ip());
+                let value = self.load(Some((sp, None)), 8, instr.ip());
                 self.regs[4] = self.add_const(sp, 8);
                 self.write(instr.op0_register(), value);
             }
@@ -628,21 +651,20 @@ impl Machine<'_> {
         }
     }
 
-    /// Whether a load through a scaled or variable index feeds `v`.
-    fn table_like(&self, v: V, depth: u32) -> bool {
+    /// Whether a load of an entry of a table at a constant, mapped address feeds `v`.
+    fn table_like(&self, image: &Image, v: V, depth: u32) -> bool {
         if depth > 32 {
             return false;
         }
         match self.node(v) {
             Node::Sym(_) | Node::Const(_) => false,
             Node::ZExt(_, x) | Node::SExt(_, x) | Node::Add(x, _) | Node::Shl(x, _) => {
-                self.table_like(x, depth + 1)
+                self.table_like(image, x, depth + 1)
             }
-            Node::Sum(a, b) => self.table_like(a, depth + 1) || self.table_like(b, depth + 1),
-            Node::Load { addr, .. } => {
-                self.affine(addr).is_none_or(|a| a.terms().iter().any(|&(_, shift)| shift > 0) || a.len == 2)
-                    || self.table_like(addr, depth + 1)
-            }
+            Node::Sum(a, b) => self.table_like(image, a, depth + 1) || self.table_like(image, b, depth + 1),
+            Node::Load { view, .. } => view.is_some_and(|(table, index, _)| {
+                image.mapping_at(table).is_some() || self.table_like(image, index, depth + 1)
+            }),
         }
     }
 }
@@ -671,12 +693,11 @@ struct TableLoad {
 }
 
 impl Machine<'_> {
-    /// `v` as a load of entry `index` of a constant table.
+    /// `v` as a load of entry `index` of a constant table whose entries are as far apart as
+    /// they are wide.
     fn table_load(&self, v: V) -> Option<TableLoad> {
-        let Node::Load { addr, size, va, .. } = self.node(v) else { return None };
-        let affine = self.affine(addr)?;
-        let &[(index, shift)] = affine.terms() else { return None };
-        (1u32 << shift == u32::from(size)).then_some(TableLoad { table: affine.c, size, index, va })
+        let Node::Load { size, va, view: Some((table, index, shift)), .. } = self.node(v) else { return None };
+        (1u32 << shift == u32::from(size)).then_some(TableLoad { table, size, index, va })
     }
 
     /// `v` as an extended table entry: the load and whether the entry is sign-extended.
@@ -791,7 +812,7 @@ pub(crate) fn resolve<'a>(
 fn classify(m: &Machine<'_>, image: &Image, target: V, check: &mut dyn TargetCheck) -> JumpProof {
     let mut needs = 0;
     m.needs(target, &mut needs, 0);
-    let unresolved = JumpProof::Unresolved { table_like: m.table_like(target, 0), needs };
+    let unresolved = JumpProof::Unresolved { table_like: m.table_like(image, target, 0), needs };
 
     // The entry load and how its value becomes an address.
     let (load, encoding) = match m.node(target) {
@@ -844,8 +865,13 @@ fn classify(m: &Machine<'_>, image: &Image, target: V, check: &mut dyn TargetChe
         return unresolved;
     }
 
+    let end = if guarded { None } else { check.next_table(load.table) };
     let mut targets = Vec::with_capacity(max as usize + 1);
     for i in 0..=max {
+        let at = load.table.wrapping_add(i.wrapping_mul(u64::from(encoding.size)));
+        if first_level.is_none() && end.is_some_and(|end| at >= end) {
+            break;
+        }
         let entry_index = match first_level {
             Some(first) => read_entry(image, first.table, first.size, i),
             None => Some(i),

@@ -36,8 +36,9 @@ pub(crate) enum Evidence {
     /// A fragment unless the jump structure says otherwise: merged into the one function that
     /// jumps to it when it is never called and its address is not taken.
     Weak,
-    /// An unwind record that starts with the frame of a function entry: a function, unless a
-    /// proven jump table of exactly one function targets it.
+    /// An unwind record that starts with the frame of a function entry, or code that two
+    /// functions were found to share: a function, unless a proven jump table of exactly one
+    /// function targets it.
     Hinted,
     /// A function start whatever leads to it: named by the image or the target of a call.
     Strong,
@@ -712,7 +713,10 @@ impl<'a, I: Isa> Driver<'a, I> {
             return false;
         }
         for head in heads {
-            self.add_function(head, Source::SharedTail, Evidence::Weak);
+            // Not `Weak`: a head that later has one function jumping to it (because another
+            // one runs into it after a conditional jump, which leaves no reference) would be
+            // merged back, and the same code would be shared again.
+            self.add_function(head, Source::SharedTail, Evidence::Hinted);
         }
         self.dirty.extend(sharers.iter().map(|(id, _)| *id).filter(|id| !misaligned.contains(id)));
         true

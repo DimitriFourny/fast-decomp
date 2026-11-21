@@ -25,6 +25,8 @@ const MAX_FACT_BLOCKS: usize = 200_000;
 /// Times a function is explored again after a jump-table proof failed on the final graph;
 /// after that it is explored once more without tables.
 const MAX_RESTARTS: usize = 4;
+/// How far from the function entry a target of a table without a proven bound may lie.
+const STRICT_REACH: u32 = 1 << 24;
 /// Instructions decoded for one function before exploration stops (cut-off).
 const MAX_FUNC_INSNS: u32 = 16 << 20;
 
@@ -654,6 +656,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
             starts: &self.starts,
             covered: &self.covered,
             overlay: &self.overlay,
+            tables: &self.tables,
             entry: self.entry,
             candidate: self.candidate,
             weak_hits: &mut self.weak_hits,
@@ -862,6 +865,7 @@ struct Checker<'s, 'c, 'a, I: Isa> {
     starts: &'s PagedBits,
     covered: &'s PagedBits,
     overlay: &'s PagedBits,
+    tables: &'s [TableRec],
     entry: u32,
     candidate: bool,
     weak_hits: &'s mut Vec<u32>,
@@ -875,6 +879,15 @@ impl<I: Isa> TargetCheck for Checker<'_, '_, '_, I> {
         let owned = self.candidate && (ctx.frozen.get(rva) || self.overlay.get(rva));
         if owned || ctx.data_boundary(rva, rva + 1).is_some() {
             return false;
+        }
+        if strict {
+            // A table without a proven bound may only lead into the function's own stretch of
+            // code: from its entry to the next function. What lies beyond an array of code
+            // pointers is often the next array, of another function.
+            let next = ctx.entries.next_set(self.entry + 1, self.entry.saturating_add(STRICT_REACH));
+            if rva < self.entry || next.is_some_and(|next| rva >= next) || rva - self.entry >= STRICT_REACH {
+                return false;
+            }
         }
         if rva != self.entry && ctx.entries.get(rva) {
             if strict || ctx.strong.get(rva) {
@@ -891,6 +904,10 @@ impl<I: Isa> TargetCheck for Checker<'_, '_, '_, I> {
         }
         let Some(bytes) = ctx.space.bytes_from(rva) else { return false };
         I::cursor(bytes, va).step().flow != Flow::Invalid
+    }
+
+    fn next_table(&self, table_va: u64) -> Option<u64> {
+        self.tables.iter().map(|t| t.table_va).filter(|&va| va > table_va).min()
     }
 }
 

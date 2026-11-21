@@ -125,6 +125,10 @@ pub(crate) trait TargetCheck {
     /// Whether a jump-table target is acceptable: executable, decodable, not the start of
     /// another function. `strict` is set for a table whose bound is not proven by a guard.
     fn plausible_target(&mut self, va: u64, strict: bool) -> bool;
+
+    /// Where another jump table of the function is known to start after `table_va`: a table
+    /// without a proven bound ends there at the latest.
+    fn next_table(&self, table_va: u64) -> Option<u64>;
 }
 
 pub(crate) trait Isa {
