@@ -237,19 +237,25 @@ impl Lower<'_, '_> {
             .filter(|&block| !all_reachable && !self.cfg.is_reachable(block))
             .map(|block| (block, false));
         for (block, reachable) in reachable_blocks.chain(unreachable_blocks) {
+            // Positions and epochs first: deciding whether a value may move to its user needs
+            // the epoch of the user, which comes later in the block.
             let mut epoch = 0u32;
-            // The `CallDef` of a call that is being inlined into the statement after it.
-            let mut pending = Inst::NONE;
             for inst in func.block_insts(block) {
                 self.t.num[inst] = num;
                 num += 1;
                 self.t.epoch[inst] = epoch;
+                if self.t.flags[inst] & NEEDED != 0 && is_barrier(self, inst) {
+                    epoch += 1;
+                }
+            }
+            // The `CallDef` of a call that is being inlined into the statement after it.
+            let mut pending = Inst::NONE;
+            for inst in func.block_insts(block) {
                 if self.t.flags[inst] & NEEDED == 0 {
                     continue;
                 }
-                if is_barrier(self, inst) {
-                    epoch += 1;
-                }
+                // Barriers up to and including this instruction.
+                let epoch = self.t.epoch[inst] + u32::from(is_barrier(self, inst));
                 let class = self.class_of(inst, block, reachable, &mut pending, epoch);
                 self.t.class[inst] = class;
             }
@@ -295,7 +301,9 @@ impl Lower<'_, '_> {
                 let site = func.site(data.site());
                 let inlinable = !site.noreturn
                     && reachable
-                    && self.single_projection(inst).is_some_and(|def| self.t.uses[def] == 1);
+                    && self.single_projection(inst).is_some_and(|def| {
+                        self.t.uses[def] == 1 && Some(func.inst(def).reg()) == self.primary_reg(inst)
+                    });
                 if inlinable {
                     if !holds_pending {
                         if let Some(calldef) = pending.expand() {
@@ -442,6 +450,11 @@ impl Lower<'_, '_> {
         let t = &mut *self.t;
         t.cand_value.clear();
         t.eff_uses.clear();
+        // A register input is assigned once, before the body runs, not where its `EntryReg`
+        // stands: when the entry block is entered again, the input is live around that cycle,
+        // which the liveness below does not model. Such inputs keep their own variable.
+        let entry = func.entry();
+        let entry_repeats = self.cfg.preds(entry).iter().any(|&pred| self.cfg.is_reachable(pred));
         // Candidates.
         for &block in self.cfg.rpo() {
             if func.num_params(block) == 0 {
@@ -461,6 +474,7 @@ impl Lower<'_, '_> {
                         continue;
                     }
                     if t.class[arg].is_variable()
+                        && !(entry_repeats && t.class[arg] == Class::Input)
                         && t.cand[arg] == NO_CAND
                         && func.inst_block(arg).is_some_and(|b| self.cfg.is_reachable(b))
                     {

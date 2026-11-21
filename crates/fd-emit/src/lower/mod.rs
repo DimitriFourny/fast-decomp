@@ -223,6 +223,17 @@ impl Lower<'_, '_> {
         }
     }
 
+    /// The register whose value a call statement assigns with `=` (`v = f(..)`), and the only
+    /// one a call may be inlined for: the first result register of the call's fact, else the
+    /// ABI's first integer result register. Other registers the call writes print as
+    /// explicit outputs.
+    pub(crate) fn primary_reg(&self, call: Inst) -> Option<fd_ir::RegId> {
+        match self.facts.call(call) {
+            Some(fact) => fact.results.first().copied(),
+            None => self.abi.int_results.first().copied(),
+        }
+    }
+
     /// `value` as an offset from the stack pointer at entry, when it is `EntryReg(sp)` plus or
     /// minus constants.
     pub(crate) fn frame_offset(&self, value: Inst) -> Option<i64> {

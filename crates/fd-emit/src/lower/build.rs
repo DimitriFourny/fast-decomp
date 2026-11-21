@@ -348,7 +348,7 @@ impl Lower<'_, '_> {
             }
         }
         let outs = ListRef { start: out_start, len: self.ast.outs.len() as u32 - out_start };
-        let primary = if kind == EffectKind::Call { self.primary_out(outs, fact.map(|f| f.results)) } else { None };
+        let primary = if kind == EffectKind::Call { self.primary_out(inst, outs) } else { None };
 
         if kind == EffectKind::Unknown {
             self.stats.unknowns += 1;
@@ -378,16 +378,11 @@ impl Lower<'_, '_> {
         })
     }
 
-    /// Which output a call statement assigns with `=`: the first result register the fact
-    /// names, else the ABI's first integer or vector result register.
-    fn primary_out(&self, outs: ListRef, fact_results: Option<&[fd_ir::RegId]>) -> Option<u32> {
-        let outs = self.ast.out_list(outs);
-        let position = |reg: fd_ir::RegId| outs.iter().position(|out| out.reg == reg).map(|i| i as u32);
-        if let Some(results) = fact_results {
-            return results.first().and_then(|&reg| position(reg));
-        }
-        let candidates = [self.abi.int_results.first(), self.abi.vec_results.first()];
-        candidates.into_iter().flatten().find_map(|&reg| position(reg))
+    /// Which output a call statement assigns with `=`: the one of the call's primary result
+    /// register.
+    fn primary_out(&self, call: Inst, outs: ListRef) -> Option<u32> {
+        let reg = self.primary_reg(call)?;
+        self.ast.out_list(outs).iter().position(|out| out.reg == reg).map(|index| index as u32)
     }
 
     // ---- statements of a block ----
