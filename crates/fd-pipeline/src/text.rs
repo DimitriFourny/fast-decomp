@@ -164,6 +164,10 @@ pub(crate) fn write_header(
         m.labels
     );
     diagnostics(out, diags);
+}
+
+/// Ends the header [`write_header`] (and [`write_interface`]) began.
+pub(crate) fn close_header(out: &mut String) {
     out.push_str(" * body: optimized IR (SSA form)\n */\n");
 }
 
@@ -402,5 +406,173 @@ mod tests {
         comment(&mut out, "a*/b*/");
         comment(&mut out, format_args!("{}{}", "*", "/"));
         assert_eq!(out, "a* /b* /* /");
+    }
+}
+
+/// The interface lines of the header (until `fd-emit` prints them as C): the signature with its
+/// evidence, the summary's sets, and every call's argument list.
+pub(crate) fn write_interface(
+    out: &mut String,
+    session: &Session,
+    func: &fd_ir::Function,
+    facts: &fd_analysis::Facts,
+) {
+    use fd_analysis::interface::{CalleeKind, Evidence, Loc, ResultKind, ValueClass};
+    let isa = func.isa();
+    let reg_name = |reg: fd_ir::RegId| isa.reg(reg).map_or("?", |d| d.name);
+    let ty = |class: ValueClass, bits: u16| match (class, bits) {
+        (ValueClass::Pointer, _) => "ptr",
+        (ValueClass::Float, 32) => "f32",
+        (ValueClass::Float, 64) => "f64",
+        (ValueClass::Float, _) => "v128",
+        (ValueClass::Int, 8) => "i8",
+        (ValueClass::Int, 16) => "i16",
+        (ValueClass::Int, 32) => "i32",
+        (ValueClass::Int, _) => "i64",
+    };
+    let names = session.names();
+    let i = &facts.interface;
+    let s = &facts.summary;
+    if !s.known {
+        return;
+    }
+    out.push_str(" * interface:\n *   signature: ");
+    let result = i.result.shape;
+    match (result.kind, result.reg) {
+        (ResultKind::Void, _) => out.push_str("void"),
+        (ResultKind::Value, Some(reg)) => {
+            let class =
+                if isa.reg(reg).is_some_and(|d| d.bits > 64) { ValueClass::Float } else { ValueClass::Int };
+            let _ = write!(out, "{} /*{}*/", ty(class, result.bits), reg_name(reg));
+        }
+        _ => out.push_str("? /*result undecided*/"),
+    }
+    out.push(' ');
+    comment(
+        out,
+        names.function(session.program().function_at(Va(func.va.0)).unwrap_or_else(|| FuncId::from_u32(0))),
+    );
+    out.push('(');
+    for (k, p) in i.params.iter().enumerate() {
+        if k > 0 {
+            out.push_str(", ");
+        }
+        let _ = write!(out, "{} ", ty(p.class, p.bits));
+        match p.name {
+            Some(name) => comment(out, name),
+            None => {
+                let _ = write!(out, "a{k}");
+            }
+        }
+        match p.loc {
+            Loc::Reg(reg) => {
+                let _ = write!(out, " /*{}", reg_name(reg));
+            }
+            Loc::Stack(off) => {
+                let _ = write!(out, " /*stack+{off:#x}");
+            }
+        }
+        if !p.used {
+            out.push_str(", unused");
+        }
+        if p.evidence == Evidence::Likely {
+            out.push_str(", likely");
+        }
+        out.push_str("*/");
+    }
+    if i.variadic {
+        out.push_str(if i.params.is_empty() { "..." } else { ", ..." });
+    }
+    let _ = writeln!(
+        out,
+        ")  [parameters {}; result {}{}{}]",
+        i.params_evidence.name(),
+        if result.kind == ResultKind::Unknown { "undecided" } else { result.evidence.name() },
+        if result.forwarded { ", forwarded from a callee" } else { "" },
+        if i.result.from_prototype { ", from the prototype of its name" } else { "" }
+    );
+    let set = |out: &mut String, label: &str, set: fd_ir::RegSet| {
+        let _ = write!(out, "{label} {{");
+        for (n, reg) in set.iter().enumerate() {
+            if n > 0 {
+                out.push_str(", ");
+            }
+            out.push_str(reg_name(reg));
+        }
+        out.push('}');
+    };
+    let abi = session.abi();
+    let visible = abi.call_clobbers.union(abi.callee_saved);
+    out.push_str(" *   summary: ");
+    set(out, "reads", s.reads);
+    set(out, "; writes", s.writes.intersection(visible));
+    set(out, "; preserves", s.preserved(visible).difference(abi.callee_saved));
+    if s.noreturn {
+        out.push_str("; noreturn");
+    }
+    if !s.balanced {
+        out.push_str("; stack not proven balanced");
+    }
+    if s.stack_bytes > 0 {
+        let _ = write!(out, "; {} bytes of stack arguments", s.stack_bytes);
+    }
+    out.push('\n');
+    for call in &i.calls {
+        let _ = write!(out, " *   {} {} ", if call.tail { "tail" } else { "call" }, func.inst_va(call.call));
+        let site = func.inst_va(call.call);
+        if let Some(import) = names.import_at(site) {
+            comment(out, import);
+        } else if let Some(name) = call.target.and_then(|t| names.function_at(t)) {
+            comment(out, name);
+        } else if let Some(target) = call.target {
+            let _ = write!(out, "{target}");
+        } else {
+            out.push_str("(indirect)");
+        }
+        out.push('(');
+        for (n, arg) in i.call_args(call).iter().enumerate() {
+            if n > 0 {
+                out.push_str(", ");
+            }
+            if call.variadic_from == Some(n as u32) {
+                out.push_str("... ");
+            }
+            match arg.loc {
+                Loc::Reg(reg) => out.push_str(reg_name(reg)),
+                Loc::Stack(off) => {
+                    let _ = write!(out, "stack+{off:#x}");
+                }
+            }
+            match arg.value {
+                Some(v) => {
+                    let _ = write!(out, "={v}");
+                }
+                None => out.push_str("=?"),
+            }
+            if let Some(name) = arg.name {
+                out.push(' ');
+                comment(out, name);
+            }
+            if arg.store_removable {
+                out.push_str(" (store hidden)");
+            }
+        }
+        if call.variadic_from == Some(i.call_args(call).len() as u32) {
+            out.push_str(if i.call_args(call).is_empty() { "..." } else { ", ..." });
+        }
+        out.push(')');
+        let results: Vec<_> = call.results.iter().flatten().collect();
+        if !results.is_empty() {
+            out.push_str(" ->");
+            for reg in results {
+                let _ = write!(out, " {}", reg_name(*reg));
+            }
+        }
+        let kind = match call.callee {
+            CalleeKind::Summary => "summary",
+            CalleeKind::Proto => "prototype",
+            CalleeKind::Unknown => "unknown callee",
+        };
+        let _ = writeln!(out, "  [{kind}, {}]", call.evidence.name());
     }
 }

@@ -16,6 +16,7 @@ fd-libdata.workspace = true
 fd-discover.workspace = true
 fd-x86.workspace = true
 fd-opt.workspace = true
+fd-analysis.workspace = true
 fd-structure.workspace = true
 # The decoder and the Intel-syntax formatter, for `Session::disassemble`.
 iced-x86 = { workspace = true, features = ["decoder", "intel"] }

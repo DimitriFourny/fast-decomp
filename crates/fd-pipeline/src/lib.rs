@@ -5,6 +5,7 @@
 
 mod json;
 mod names;
+mod resolver;
 mod run;
 mod schedule;
 mod session;

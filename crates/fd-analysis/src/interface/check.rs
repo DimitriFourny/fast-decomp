@@ -98,8 +98,10 @@ pub fn check_summary(
                     }
                 }
                 Op::TailCall => {
-                    let (_, callee_preserves) = tail_callee_sets(func, abi, ctx, inst);
-                    if let Some(reg) = preserved.difference(callee_preserves).iter().next() {
+                    let (_, callee_preserves, returns) = tail_callee_sets(func, abi, ctx, inst);
+                    if let Some(reg) =
+                        preserved.difference(callee_preserves).iter().next().filter(|_| returns)
+                    {
                         return Err(format!(
                             "{} called preserved but the tail callee at {} changes it",
                             name(reg),

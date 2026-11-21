@@ -24,6 +24,8 @@ pub(crate) enum Kind {
 pub(crate) struct Exit {
     pub(crate) inst: Inst,
     pub(crate) tail: bool,
+    /// An unresolved jump: every register is `Unknown` there.
+    pub(crate) unknown: bool,
     /// For a tail call: the tail callee's write and clobber sets (what it does to the registers
     /// it does not preserve).
     pub(crate) callee_writes: RegSet,
@@ -33,8 +35,8 @@ pub(crate) struct Exit {
 /// Buffers of [`kind_of`].
 #[derive(Default)]
 pub(crate) struct Walk {
-    visited: Vec<Inst>,
-    stack: Vec<Inst>,
+    pub(crate) visited: Vec<Inst>,
+    pub(crate) stack: Vec<Inst>,
 }
 
 #[derive(Default)]
@@ -156,6 +158,7 @@ pub(crate) fn classify(
             Op::Return => scratch.exits.push(Exit {
                 inst: term,
                 tail: false,
+                unknown: false,
                 callee_writes: RegSet::EMPTY,
                 callee_clobbers: RegSet::EMPTY,
             }),
@@ -172,12 +175,23 @@ pub(crate) fn classify(
                     scratch.exits.push(Exit {
                         inst: term,
                         tail: true,
+                        unknown: false,
                         callee_writes: writes,
                         callee_clobbers: clobbers,
                     });
                 }
             }
-            Op::IndirectJump => out.has_ijump = true,
+            Op::IndirectJump => {
+                // The continuation is unknown code: it may return to this function's caller.
+                out.has_ijump = true;
+                scratch.exits.push(Exit {
+                    inst: term,
+                    tail: true,
+                    unknown: true,
+                    callee_writes: RegSet::EMPTY,
+                    callee_clobbers: RegSet::EMPTY,
+                });
+            }
             _ => {}
         }
     }
@@ -194,7 +208,9 @@ pub(crate) fn classify(
             frame.exits.iter().find(|e| e.inst == exit.inst).map_or(RegSet::EMPTY, |e| e.preserved);
         for reg in tracked.iter() {
             let mut forwarded = false;
-            let kind = if exit.tail && exit.callee_writes.contains(reg) {
+            let kind = if exit.unknown {
+                Kind::Unknown
+            } else if exit.tail && exit.callee_writes.contains(reg) {
                 forwarded = true;
                 Kind::Value
             } else if exit.tail && exit.callee_clobbers.contains(reg) {

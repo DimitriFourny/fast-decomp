@@ -11,7 +11,7 @@ use iced_x86::{
 
 use crate::cx::{Bail, FlagSrc, Lifter};
 use crate::flags::{self, BlockFlags};
-use crate::regs::{self, ALL_GPRS, ISA, RSP, STATUS_FLAG_SET, XMM_ALL};
+use crate::regs::{self, ALL_GPRS, ISA, RSP, STATUS_FLAG_SET};
 
 /// Where the lifter reads code bytes from.
 pub trait CodeSource<'c> {
@@ -206,16 +206,15 @@ const INDIRECT_JUMP_READS: [RegId; 16] = {
     regs
 };
 
-/// A `Return` read list that shows every register a caller could keep a value in across a call:
-/// `abi.return_reads` (results, callee-saved registers) followed by the other volatile general
-/// and vector registers by increasing id, then the stack pointer. The status flags are not in it
-/// (flag liveness treats an exit as reading none, so their register values there are stale), nor
-/// the x87, upper-YMM and AVX-512 state (a caller sees the ABI's default for those).
+/// A `Return` read list that shows every register a call may change: `abi.return_reads` (results,
+/// callee-saved registers) followed by the other volatile registers by increasing id, then the
+/// stack pointer. The status flags are not in it: flag liveness treats an exit as reading none,
+/// so their register values there are stale (and every call clobbers them anyway).
 pub fn interface_return_reads(abi: &AbiDesc, out: &mut Vec<RegId>) {
     abi.return_reads(out);
     out.pop();
     let mut listed = RegSet::from_regs(out);
-    let candidates = RegSet::from_regs(&ALL_GPRS).union(XMM_ALL).intersection(abi.call_clobbers);
+    let candidates = abi.call_clobbers.difference(STATUS_FLAG_SET);
     for reg in candidates.iter() {
         if listed.insert(reg) {
             out.push(reg);

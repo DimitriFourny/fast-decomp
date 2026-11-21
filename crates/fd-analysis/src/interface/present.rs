@@ -3,7 +3,7 @@
 
 use fd_ir::{AbiDesc, Block, Cfg, Function, Inst, Op, RegId, RegSet, UndefReason};
 
-use super::exits::{Exits, Walk, kind_of};
+use super::exits::{Exits, Walk};
 use super::format::{printf_args, scanf_args};
 use super::reads::{RESULT, Relevance, SEMANTIC};
 use super::{
@@ -185,7 +185,8 @@ fn all_regs(func: &Function) -> RegSet {
 }
 
 /// Whether `value` in `reg`'s slot is what `reg` held anyway: its entry value while possibly
-/// untouched, a value a call left in it, its clobbered value, or a merge of those.
+/// untouched, a value a call left in it, its clobbered value, or a merge of those (through block
+/// parameters, at most 64 values).
 fn unprepared(
     func: &Function,
     cfg: &Cfg,
@@ -194,23 +195,40 @@ fn unprepared(
     untouched: RegSet,
     walk: &mut Walk,
 ) -> bool {
-    let data = func.inst(value);
-    match data.op {
-        Op::EntryReg => data.reg() == reg && untouched.contains(reg),
-        Op::CallDef => data.reg() == reg,
-        Op::Undef => data.undef_reason() == UndefReason::Clobber && data.reg() == reg,
-        Op::Param => {
-            let mut forwarded = false;
-            // A parameter whose leaves are all the register's own values is not prepared; the
-            // walk classifies entry/clobber leaves, and a `calldef` of the register as forwarded.
-            match kind_of(func, cfg, value, reg, walk, &mut forwarded) {
-                super::exits::Kind::Entry => untouched.contains(reg),
-                super::exits::Kind::Clobber => true,
-                _ => false,
-            }
+    walk.visited.clear();
+    walk.stack.clear();
+    walk.stack.push(value);
+    while let Some(v) = walk.stack.pop() {
+        if walk.visited.contains(&v) {
+            continue;
         }
-        _ => false,
+        if walk.visited.len() >= 64 {
+            return false;
+        }
+        walk.visited.push(v);
+        let data = func.inst(v);
+        let own = match data.op {
+            Op::EntryReg => data.reg() == reg && untouched.contains(reg),
+            Op::CallDef => data.reg() == reg,
+            Op::Undef => data.undef_reason() == UndefReason::Clobber && data.reg() == reg,
+            Op::Param => {
+                let Some(block) = func.inst_block(v) else { return false };
+                let Some(index) = func.block_params(block).position(|p| p == v) else { return false };
+                for &edge in cfg.pred_edges(block) {
+                    match func.edge_args(edge).get(index) {
+                        Some(&arg) => walk.stack.push(arg),
+                        None => return false,
+                    }
+                }
+                true
+            }
+            _ => false,
+        };
+        if !own {
+            return false;
+        }
     }
+    true
 }
 
 /// The snapshot value of `reg` at site instruction `inst`.

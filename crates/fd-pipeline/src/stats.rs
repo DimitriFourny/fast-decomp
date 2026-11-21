@@ -3,6 +3,9 @@
 use std::fmt::Write;
 use std::time::Duration;
 
+use fd_analysis::interface::{CalleeKind, Evidence, ResultKind};
+use fd_analysis::{AnalysisStats, Facts};
+use fd_ir::{AbiDesc, Function, Op};
 use fd_structure::Metrics;
 use fd_x86::{LiftStats, Mnemonic};
 
@@ -16,6 +19,8 @@ pub enum Stage {
     Lift,
     /// SSA construction and simplification (`fd_opt::optimize`).
     Optimize,
+    /// `fd_analysis`: stack frame and interface, with their re-simplifications.
+    Analyze,
     /// `Cfg`, `DomTree` and `structure`.
     Structure,
     /// Writing the text.
@@ -25,8 +30,15 @@ pub enum Stage {
 }
 
 impl Stage {
-    pub const ALL: [Stage; 6] =
-        [Stage::Graph, Stage::Lift, Stage::Optimize, Stage::Structure, Stage::Emit, Stage::Verify];
+    pub const ALL: [Stage; 7] = [
+        Stage::Graph,
+        Stage::Lift,
+        Stage::Optimize,
+        Stage::Analyze,
+        Stage::Structure,
+        Stage::Emit,
+        Stage::Verify,
+    ];
     pub const COUNT: usize = Stage::ALL.len();
 
     pub fn name(self) -> &'static str {
@@ -34,6 +46,7 @@ impl Stage {
             Stage::Graph => "graph",
             Stage::Lift => "lift",
             Stage::Optimize => "optimize",
+            Stage::Analyze => "analyze",
             Stage::Structure => "structure",
             Stage::Emit => "emit",
             Stage::Verify => "verify",
@@ -92,11 +105,131 @@ pub struct FuncStats {
     pub recursive_callees: u32,
     /// Nanoseconds spent per [`Stage`].
     pub nanos: [u64; Stage::COUNT],
+    /// What the analysis stages did.
+    pub analysis: AnalysisStats,
+    pub interface: InterfaceCounters,
+}
+
+macro_rules! counters {
+    ($(#[$doc:meta])* $name:ident, $total:ident { $($(#[$fdoc:meta])* $field:ident,)* }) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+        pub struct $name {
+            $($(#[$fdoc])* pub $field: u32,)*
+        }
+
+        /// The sum of [`
+        #[doc = stringify!($name)]
+        /// `] over the functions of a run.
+        #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+        pub struct $total {
+            $(pub $field: u64,)*
+        }
+
+        impl $total {
+            pub fn add(&mut self, c: &$name) {
+                $(self.$field += u64::from(c.$field);)*
+            }
+
+            /// (name, value) of every counter, in declaration order.
+            pub fn fields(&self) -> [(&'static str, u64); [$(stringify!($field)),*].len()] {
+                [$((stringify!($field), self.$field)),*]
+            }
+        }
+    };
+}
+
+counters! {
+    /// Counters of the analysis stages over the final IR of one function.
+    InterfaceCounters, InterfaceTotals {
+        /// IR instructions after the analysis stages.
+        analyzed_insts,
+        /// `calldef` and block `param` instructions after the analysis stages.
+        calldefs,
+        params,
+        /// `Call` instructions and the registers of their snapshots (stack pointer included).
+        calls,
+        call_operands,
+        /// Calls by what their callee interface came from.
+        calls_summary,
+        calls_proto,
+        calls_unknown,
+        /// Calls and tail calls whose argument list is proven.
+        calls_proven_args,
+        /// `Return` instructions and their snapshot registers.
+        returns,
+        return_operands,
+        /// The function's own parameter list: proven, or with a `likely` part.
+        params_proven,
+        params_likely,
+        /// The function's result: proven void, likely or proven value, undecided.
+        result_void,
+        result_value_likely,
+        result_value_proven,
+        result_unknown,
+        /// Variadic by the register save area pattern.
+        variadic,
+        /// The stack stage proved every exit balanced and every callee-saved register preserved.
+        frame_proven,
+        /// `Return` snapshot entries the summary made unnecessary.
+        return_operands_removed,
+    }
 }
 
 impl FuncStats {
     pub fn add_time(&mut self, stage: Stage, time: Duration) {
         self.nanos[stage as usize] += time.as_nanos() as u64;
+    }
+
+    /// Counts the final IR of the analysed function and its interface.
+    pub(crate) fn count_interface(&mut self, func: &Function, abi: &AbiDesc, facts: &Facts) {
+        let c = &mut self.interface;
+        *c = InterfaceCounters {
+            analyzed_insts: func.num_live_insts() as u32,
+            ..InterfaceCounters::default()
+        };
+        for block in func.blocks() {
+            for inst in func.block_insts(block) {
+                match func.op(inst) {
+                    Op::CallDef => c.calldefs += 1,
+                    Op::Param => c.params += 1,
+                    Op::Call => {
+                        c.calls += 1;
+                        c.call_operands += func.site_reads(func.inst(inst).site()).len() as u32;
+                    }
+                    Op::Return => {
+                        c.returns += 1;
+                        c.return_operands += func.site_reads(func.inst(inst).site()).len() as u32;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let interface = &facts.interface;
+        for call in interface.calls.iter().filter(|call| !call.tail) {
+            match call.callee {
+                CalleeKind::Summary => c.calls_summary += 1,
+                CalleeKind::Proto => c.calls_proto += 1,
+                CalleeKind::Unknown => c.calls_unknown += 1,
+            }
+        }
+        c.calls_proven_args =
+            interface.calls.iter().filter(|call| call.evidence == Evidence::Proven).count() as u32;
+        match interface.params_evidence {
+            Evidence::Proven => c.params_proven = 1,
+            Evidence::Likely => c.params_likely = 1,
+        }
+        let result = interface.result.shape;
+        match (result.kind, result.evidence) {
+            (ResultKind::Void, _) => c.result_void = 1,
+            (ResultKind::Value, Evidence::Proven) => c.result_value_proven = 1,
+            (ResultKind::Value, Evidence::Likely) => c.result_value_likely = 1,
+            (ResultKind::Unknown, _) => c.result_unknown = 1,
+        }
+        c.variadic = u32::from(interface.variadic);
+        let frame = &facts.frame;
+        c.frame_proven = u32::from(frame.balanced && abi.callee_saved.is_subset(&frame.preserved));
+        c.return_operands_removed = self.analysis.interface.return_operands_removed;
     }
 }
 
@@ -123,6 +256,7 @@ pub struct RunStats {
     pub summaries_seen: u64,
     pub summaries_missing: u64,
     pub recursive_callees: u64,
+    pub interface: InterfaceTotals,
     /// Unlifted machine instructions per mnemonic, most frequent first (ties by name).
     pub unlifted: Vec<(String, u64)>,
     /// Thread time per [`Stage`], summed over workers.
@@ -172,6 +306,7 @@ impl RunStats {
         self.summaries_seen += u64::from(stats.summaries_seen);
         self.summaries_missing += u64::from(stats.summaries_missing);
         self.recursive_callees += u64::from(stats.recursive_callees);
+        self.interface.add(&stats.interface);
         for (total, &nanos) in self.stage_nanos.iter_mut().zip(&stats.nanos) {
             *total += nanos;
         }
@@ -245,6 +380,35 @@ impl RunStats {
             per(self.ssa_insts),
             self.opt_insts,
             per(self.opt_insts)
+        );
+        let i = &self.interface;
+        let share = |n: u64, of: u64| 100.0 * n as f64 / of.max(1) as f64;
+        let _ = writeln!(
+            s,
+            "after analysis: {} IR instructions ({:.2}/insn; calldef {:.1}%, param {:.1}%); {:.2} snapshot registers per call, {:.2} per return",
+            i.analyzed_insts,
+            per(i.analyzed_insts),
+            share(i.calldefs, i.analyzed_insts),
+            share(i.params, i.analyzed_insts),
+            i.call_operands as f64 / i.calls.max(1) as f64,
+            i.return_operands as f64 / i.returns.max(1) as f64
+        );
+        let _ = writeln!(
+            s,
+            "calls: {} ({:.1}% summary, {:.1}% prototype, {:.1}% unknown), {} argument lists proven; functions: parameters {} proven / {} likely, result {} void / {} proven / {} likely / {} undecided, {} variadic, frame fully proven {}",
+            i.calls,
+            share(i.calls_summary, i.calls),
+            share(i.calls_proto, i.calls),
+            share(i.calls_unknown, i.calls),
+            i.calls_proven_args,
+            i.params_proven,
+            i.params_likely,
+            i.result_void,
+            i.result_value_proven,
+            i.result_value_likely,
+            i.result_unknown,
+            i.variadic,
+            i.frame_proven
         );
         let _ = writeln!(s, "\nphase                 wall ms");
         let _ = writeln!(s, "load               {:>10.1}", ms(self.load));
@@ -401,6 +565,11 @@ impl RunStats {
         j.u64_field("switches", u64::from(m.switches));
         j.u64_field("loops", u64::from(m.loops_endless + m.loops_while + m.loops_do_while));
         j.u64_field("short_circuit_conditions", u64::from(m.short_circuit_conditions));
+        j.end_object();
+        j.object_field("interface");
+        for (name, value) in self.interface.fields() {
+            j.u64_field(name, value);
+        }
         j.end_object();
         j.object_field("summaries");
         j.u64_field("seen", self.summaries_seen);

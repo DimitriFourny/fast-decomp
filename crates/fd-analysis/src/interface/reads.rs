@@ -19,25 +19,28 @@ pub(crate) const RESULT: u8 = 4;
 pub(crate) struct Relevance {
     marks: Vec<u8>,
     work: Vec<Inst>,
+    pending: Vec<Inst>,
 }
 
-/// The registers a tail call's callee reads, and those it preserves.
+/// The registers a tail call's callee reads, those it preserves, and whether it returns.
 pub(crate) fn tail_callee_sets(
     func: &Function,
     abi: &AbiDesc,
     ctx: &InterfaceContext,
     tail: Inst,
-) -> (RegSet, RegSet) {
+) -> (RegSet, RegSet, bool) {
     let site = func.site(func.inst(tail).site());
     let callee = ctx.callees.map_or(Callee::Unknown, |c| c.callee(func.inst_va(tail), site.target));
     let all = abi.call_clobbers.union(abi.callee_saved);
     match callee {
-        Callee::Summary(s, _) if s.known => (s.reads, all.difference(s.writes).difference(s.clobbers)),
-        Callee::Proto(p, _) => (p.reads, all.difference(p.writes).difference(p.clobbers)),
+        Callee::Summary(s, _) if s.known => {
+            (s.reads, all.difference(s.writes).difference(s.clobbers), !s.noreturn)
+        }
+        Callee::Proto(p, _) => (p.reads, all.difference(p.writes).difference(p.clobbers), !p.noreturn),
         _ => {
             let (writes, clobbers) = unknown_sets(abi, ctx);
             let reads = RegSet::from_regs(abi.int_args).union(RegSet::from_regs(abi.vec_args));
-            (reads, all.difference(writes).difference(clobbers))
+            (reads, all.difference(writes).difference(clobbers), true)
         }
     }
 }
@@ -94,6 +97,39 @@ impl Relevance {
         }
     }
 
+    /// Marks what a caller can see in `reg` at a return: `value`, except that the register's own
+    /// entry value passed back unchanged (directly or through block parameters) is not a read.
+    /// The caller gets a `calldef` for `reg` (an arbitrary value as far as its IR says), so the
+    /// paths on which `reg` comes back unchanged need nothing from its snapshot.
+    fn push_returned(&mut self, func: &Function, cfg: &Cfg, value: Inst, reg: fd_ir::RegId) {
+        let mut walked = 0;
+        let mut pending = core::mem::take(&mut self.pending);
+        pending.clear();
+        pending.push(value);
+        while let Some(v) = pending.pop() {
+            let data = func.inst(v);
+            if data.op == Op::EntryReg && data.reg() == reg {
+                continue;
+            }
+            if data.op == Op::Param && walked < 64 && !self.marked(v, SOUND) {
+                walked += 1;
+                // Not marked: the parameter's own value matters only through its arguments here.
+                let Some(block) = func.inst_block(v) else { continue };
+                let Some(index) = func.block_params(block).position(|p| p == v) else { continue };
+                for &edge in cfg.pred_edges(block) {
+                    if let Some(&arg) = func.edge_args(edge).get(index)
+                        && arg != v
+                    {
+                        pending.push(arg);
+                    }
+                }
+                continue;
+            }
+            self.push(v, SOUND);
+        }
+        self.pending = pending;
+    }
+
     /// Follows marked values back through pure operations and block parameters.
     pub(crate) fn propagate(&mut self, func: &Function, cfg: &Cfg, bit: u8) {
         while let Some(value) = self.work.pop() {
@@ -135,14 +171,16 @@ impl Relevance {
                     Op::Return => {
                         let reads = func.site_reads(func.inst(inst).site());
                         for (i, &reg) in reads.iter().enumerate() {
-                            if reg == abi.sp || writes.contains(reg) {
-                                let value = func.args(inst)[i];
+                            let value = func.args(inst)[i];
+                            if reg == abi.sp {
                                 self.push(value, SOUND);
+                            } else if writes.contains(reg) {
+                                self.push_returned(func, cfg, value, reg);
                             }
                         }
                     }
                     Op::TailCall => {
-                        let (reads_t, preserves_t) = tail_callee_sets(func, abi, ctx, inst);
+                        let (reads_t, preserves_t, _) = tail_callee_sets(func, abi, ctx, inst);
                         let regs = func.site_reads(func.inst(inst).site());
                         let head = func.args(inst).len() - regs.len();
                         for i in 0..head {
@@ -150,12 +188,11 @@ impl Relevance {
                             self.push(value, SOUND);
                         }
                         for (i, &reg) in regs.iter().enumerate() {
-                            let relevant = reg == abi.sp
-                                || reads_t.contains(reg)
-                                || (preserves_t.contains(reg) && writes.contains(reg));
-                            if relevant {
-                                let value = func.args(inst)[head + i];
+                            let value = func.args(inst)[head + i];
+                            if reg == abi.sp || reads_t.contains(reg) {
                                 self.push(value, SOUND);
+                            } else if preserves_t.contains(reg) && writes.contains(reg) {
+                                self.push_returned(func, cfg, value, reg);
                             }
                         }
                     }

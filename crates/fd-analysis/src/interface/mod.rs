@@ -480,7 +480,7 @@ fn narrow_returns(
     operands: &mut Vec<Inst>,
 ) -> u32 {
     let mut removed = 0;
-    for exit in exits.iter().filter(|e| !e.tail) {
+    for exit in exits.iter().filter(|e| !e.tail && !e.unknown) {
         let term = exit.inst;
         let data = *func.inst(term);
         let site = data.site();
