@@ -1,5 +1,5 @@
-//! Runs `optimize` on every function range of the given x86-64 binaries, lifted by `fd-x86`, and
-//! reports sizes, validity and throughput.
+//! Runs `optimize` on every function `fd-discover` finds in the given x86-64 binaries, lifted by
+//! `fd-x86`, and reports sizes, validity and throughput.
 //!
 //! ```sh
 //! cargo run --release -p fd-opt --example opt_corpus -- [--check RUNS] [--repeat N] [--slowest K] FILE...
@@ -8,20 +8,18 @@
 //! ```
 //!
 //! `--check RUNS` verifies every result and compares it with the lifted function on `RUNS`
-//! random register states (validity checks V2 and V3). Function ranges come from the image's
-//! hints and a linear sweep (`tests/common/sweep.rs`), a stand-in for discovery.
-
-#[path = "../tests/common/sweep.rs"]
-mod sweep;
+//! random register states (validity checks V2 and V3). Functions and their graphs (jump tables
+//! included) come from `fd_discover::discover` with its default options.
 
 use std::time::{Duration, Instant};
 
-use fd_core::{FuncGraph, Va};
-use fd_image::{Abi, Bytes, Image};
+use fd_core::{FuncGraph, FuncGraphBuilder, Va};
+use fd_discover::Program;
+use fd_image::{Abi, Image};
 use fd_ir::{Function, RegSet};
 use fd_opt::equiv::{EquivChecker, EquivOptions};
 use fd_opt::{OptScratch, RuleKind, SsaScratch, build_ssa, optimize};
-use fd_x86::{CodeSlice, ISA, LiftScratch, SYSV, WIN64, lift};
+use fd_x86::{ISA, LiftScratch, SYSV, WIN64, lift};
 
 /// CPU time of this thread (the machine is shared); wall-clock time where unavailable.
 fn cpu_time(start: Instant) -> Duration {
@@ -59,7 +57,7 @@ struct Totals {
 
 struct Workspace {
     lift: LiftScratch,
-    sweep: sweep::Sweep,
+    builder: FuncGraphBuilder,
     graph: FuncGraph,
     lifted: Function,
     work: Function,
@@ -80,7 +78,7 @@ enum Mode {
 
 fn run(
     image: &Image,
-    ranges: &[(u64, u64)],
+    program: &Program,
     mode: Mode,
     check: u32,
     keep: usize,
@@ -93,12 +91,12 @@ fn run(
     let mut totals = Totals::default();
     let clock = Instant::now();
     let begin = cpu_time(clock);
-    for &(start, end) in ranges {
-        let Bytes::Mapped(bytes) = image.bytes_at(start, end - start) else { continue };
-        if w.sweep.build(start, bytes, &mut w.graph).is_none() {
+    let code = |va: Va, len: usize| image.bytes_from(va.0).and_then(|bytes| bytes.get(..len));
+    for function in program.functions() {
+        if function.graph(&mut w.builder, &mut w.graph).is_err() {
             continue;
         }
-        let code = CodeSlice { base: Va(start), bytes };
+        let start = function.entry().0;
         let stats = lift(&w.graph, &code, abi, &mut w.lifted, &mut w.lift);
         match mode {
             Mode::Lift => continue,
@@ -137,14 +135,14 @@ fn run(
                 println!("{start:#x}: {count} {name} in {} machine instructions", stats.machine_insts);
             }
         }
-        if keep > 0 {
-            let optimized: &Function = if check > 0 { &w.work } else { &w.lifted };
-            totals.ops.resize(fd_ir::Op::ALL.len(), 0);
-            for block in optimized.blocks() {
-                for inst in optimized.block_insts(block) {
-                    totals.ops[optimized.op(inst) as usize] += 1;
-                }
+        let optimized: &Function = if check > 0 { &w.work } else { &w.lifted };
+        totals.ops.resize(fd_ir::Op::ALL.len(), 0);
+        for block in optimized.blocks() {
+            for inst in optimized.block_insts(block) {
+                totals.ops[optimized.op(inst) as usize] += 1;
             }
+        }
+        if keep > 0 {
             totals.slowest.push((elapsed, start, stats.machine_insts));
             if totals.slowest.len() > 4 * keep {
                 totals.slowest.sort_unstable_by(|a, b| b.cmp(a));
@@ -185,18 +183,19 @@ fn run(
     (totals, cpu_time(clock) - begin)
 }
 
-/// Prints the function range that contains `va` as lifted and after `optimize`.
-fn dump_function(image: &Image, ranges: &[(u64, u64)], va: u64, w: &mut Workspace) {
-    let Some(&(start, end)) = ranges.iter().find(|r| r.0 <= va && va < r.1) else {
-        eprintln!("no function range contains {va:#x}");
+/// Prints the function that contains `va` as lifted (with `FD_DUMP_LIFTED`) and after `optimize`.
+fn dump_function(image: &Image, program: &Program, va: u64, w: &mut Workspace) {
+    let contains = |f: &fd_discover::Function<'_>| f.block_ranges().any(|(start, end)| start.0 <= va && va < end.0);
+    let Some(function) = program.functions().find(contains) else {
+        eprintln!("no function contains {va:#x}");
         return;
     };
-    let Bytes::Mapped(bytes) = image.bytes_at(start, end - start) else { return };
-    if w.sweep.build(start, bytes, &mut w.graph).is_none() {
+    if function.graph(&mut w.builder, &mut w.graph).is_err() {
         return;
     }
     let abi = if image.abi() == Abi::Win64 { &WIN64 } else { &SYSV };
-    let stats = lift(&w.graph, &CodeSlice { base: Va(start), bytes }, abi, &mut w.lifted, &mut w.lift);
+    let code = |va: Va, len: usize| image.bytes_from(va.0).and_then(|bytes| bytes.get(..len));
+    let stats = lift(&w.graph, &code, abi, &mut w.lifted, &mut w.lift);
     let mut text = String::new();
     if std::env::var_os("FD_DUMP_LIFTED").is_some() {
         fd_ir::print(&w.lifted, &mut text);
@@ -233,7 +232,7 @@ fn main() {
     }
     let mut w = Workspace {
         lift: LiftScratch::new(),
-        sweep: sweep::Sweep::new(),
+        builder: FuncGraphBuilder::new(),
         graph: FuncGraph::new(),
         lifted: Function::new(&ISA),
         work: Function::new(&ISA),
@@ -249,17 +248,23 @@ fn main() {
                 continue;
             }
         };
-        let ranges = sweep::function_ranges(&image);
+        let program = match fd_discover::discover(&image, &fd_discover::Options::default()) {
+            Ok(program) => program,
+            Err(error) => {
+                eprintln!("{file}: {error}");
+                continue;
+            }
+        };
         if let Some(va) = dump {
-            dump_function(&image, &ranges, va, &mut w);
+            dump_function(&image, &program, va, &mut w);
             continue;
         }
         let name =
             std::path::Path::new(file).file_name().map_or(file.clone(), |n| n.to_string_lossy().into_owned());
         // Validation and statistics first; then the timings, each the best of `repeat` passes.
-        let (totals, _) = run(&image, &ranges, Mode::Optimize, check, keep, find.as_deref(), &mut w);
+        let (totals, _) = run(&image, &program, Mode::Optimize, check, keep, find.as_deref(), &mut w);
         let best = |mode: Mode, w: &mut Workspace| {
-            (0..repeat).map(|_| run(&image, &ranges, mode, 0, 0, None, w).1).min().unwrap_or_default()
+            (0..repeat).map(|_| run(&image, &program, mode, 0, 0, None, w).1).min().unwrap_or_default()
         };
         let lift_time = best(Mode::Lift, &mut w);
         let ssa_time = best(Mode::Ssa, &mut w).saturating_sub(lift_time);
@@ -298,6 +303,16 @@ fn main() {
             );
         }
         if !totals.ops.is_empty() {
+            let share = |op: fd_ir::Op| 100.0 * totals.ops[op as usize] as f64 / totals.output_insts.max(1) as f64;
+            println!(
+                "  call plumbing in the result: calldef {:.1} %, param {:.1} %, entryreg {:.1} %, undef {:.1} %",
+                share(fd_ir::Op::CallDef),
+                share(fd_ir::Op::Param),
+                share(fd_ir::Op::EntryReg),
+                share(fd_ir::Op::Undef),
+            );
+        }
+        if keep > 0 {
             let mut ops: Vec<(u64, &str)> = fd_ir::Op::ALL
                 .iter()
                 .map(|&op| (totals.ops[op as usize], op.name()))

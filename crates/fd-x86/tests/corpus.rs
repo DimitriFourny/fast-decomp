@@ -1,25 +1,22 @@
-//! The lifter over the corpus binaries (needs `FD_CORPUS`): every function range of every x86-64
-//! binary of the `small` and `bin` tiers lifts to IR the verifier accepts, with the coverage the
-//! documentation states. Function ranges become graphs by a linear sweep until discovery exists.
+//! The lifter over the corpus binaries (needs `FD_CORPUS`): every function `fd-discover` finds in
+//! every x86-64 binary of the `small` and `bin` tiers lifts to IR the verifier accepts, with the
+//! coverage the documentation states.
 //!
 //! ```sh
 //! FD_CORPUS=/path/to/corpus cargo test -p fd-x86 --test corpus -- --nocapture
 //! ```
 
-mod common;
-
-use common::sweep::{Sweep, function_ranges};
-use fd_core::{FuncGraph, Va};
-use fd_image::{Abi, Bytes, Image};
+use fd_core::{FuncGraph, FuncGraphBuilder, Va};
+use fd_image::{Abi, Image};
 use fd_ir::{Function, Verifier};
 use fd_testkit::corpus::{Target, Tier, binaries};
 use fd_testkit::skip_without_corpus;
-use fd_x86::{CodeSlice, ISA, LiftScratch, LiftStats, SYSV, WIN64, lift};
+use fd_x86::{ISA, LiftScratch, LiftStats, SYSV, WIN64, lift};
 
 #[test]
 fn corpus_functions_lift_and_verify() {
     let corpus = skip_without_corpus!();
-    let mut sweep = Sweep::new();
+    let mut builder = FuncGraphBuilder::new();
     let mut graph = FuncGraph::new();
     let mut func = Function::new(&ISA);
     let mut scratch = LiftScratch::new();
@@ -34,14 +31,14 @@ fn corpus_functions_lift_and_verify() {
         let abi = if image.abi() == Abi::Win64 { &WIN64 } else { &SYSV };
         let mut total = LiftStats::default();
         let mut functions = 0;
-        for (start, end) in function_ranges(&image) {
-            let Bytes::Mapped(bytes) = image.bytes_at(start, end - start) else { continue };
-            if sweep.build(start, bytes, &mut graph).is_none() {
-                continue;
-            }
-            let stats = lift(&graph, &CodeSlice { base: Va(start), bytes }, abi, &mut func, &mut scratch);
+        let code = |va: Va, len: usize| image.bytes_from(va.0).and_then(|bytes| bytes.get(..len));
+        let program = fd_discover::discover(&image, &fd_discover::Options::default()).expect("discovery");
+        for function in program.functions() {
+            function.graph(&mut builder, &mut graph).expect("a valid graph");
+            let start = function.entry();
+            let stats = lift(&graph, &code, abi, &mut func, &mut scratch);
             verifier.verify(&func, &mut violations);
-            assert!(violations.is_empty(), "{} function {start:#x}: {}", binary.name, violations[0]);
+            assert!(violations.is_empty(), "{} function {start}: {}", binary.name, violations[0]);
             assert_eq!(stats.exact + stats.intrinsic + stats.unknown, stats.machine_insts);
             assert_eq!(
                 scratch.diagnostics.iter().filter(|d| d.code == fd_core::DiagCode::Internal).count(),
