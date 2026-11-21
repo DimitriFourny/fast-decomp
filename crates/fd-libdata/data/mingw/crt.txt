@@ -1,7 +1,7 @@
 !fd-libdata 1
 !provenance zig 0.17.1 (clang 22.1.8) mingw-w64 headers, x86_64-windows-gnu
 !generator crates/fd-libdata/tools/gen-prototypes.py windows
-!headers stdlib.h malloc.h locale.h stdio.h conio.h corecrt_wconio.h time.h _mingw.h math.h float.h ctype.h corecrt_wctype.h corecrt_stdio_config.h io.h corecrt_startup.h mbctype.h signal.h sec_api/stdio_s.h wchar.h string.h sec_api/string_s.h assert.h process.h sec_api/conio_s.h sec_api/wconio_s.h direct.h sec_api/stdlib_s.h errno.h sys/stat.h sys/timeb.h sec_api/sys/timeb_s.h sys/utime.h corecrt_wstdlib.h corecrt.h mbstring.h search.h sec_api/search_s.h sec_api/mbstring_s.h corecrt_memory.h setjmp.h uchar.h pthread_time.h fenv.h inttypes.h sec_api/wchar_s.h wctype.h
+!headers stdlib.h malloc.h locale.h stdio.h conio.h corecrt_wconio.h time.h _mingw.h math.h float.h ctype.h corecrt_wctype.h corecrt_stdio_config.h io.h corecrt_startup.h mbctype.h signal.h sec_api/stdio_s.h wchar.h string.h sec_api/string_s.h assert.h process.h sec_api/conio_s.h sec_api/wconio_s.h direct.h sec_api/stdlib_s.h errno.h sys/stat.h sys/timeb.h sec_api/sys/timeb_s.h sys/utime.h corecrt_wstdlib.h corecrt.h mbstring.h search.h sec_api/search_s.h sec_api/mbstring_s.h corecrt_memory.h setjmp.h uchar.h pthread_time.h fenv.h inttypes.h sec_api/wchar_s.h wctype.h _mingw_stat64.h sys/types.h _timeval.h
 #FILE=@struct _iobuf;
 #SETJMP_FLOAT128=@struct _SETJMP_FLOAT128;
 #VISIT=%;u
@@ -17,6 +17,9 @@
 #_beginthreadex_proc_type=(u*v)
 #_crt_app_type=%_crt_app_type;u
 #_crt_argv_mode=%_crt_argv_mode;u
+#_dev_t=u
+#_fsize_t=m
+#_ino_t=t
 #_invalid_parameter_handler=(v^w^w^wu#uintptr_t;)
 #_locale_t=*@struct localeinfo_struct;
 #_off64_t=q
@@ -39,6 +42,8 @@
 #mbstate_t=#_Mbstatet;
 #off32_t=l
 #off_t=#off32_t;
+#pthreadlocinfo=*@struct threadlocaleinfostruct;
+#pthreadmbcinfo=*@struct threadmbcinfostruct;
 #rsize_t=z
 #time_t=#__time64_t;
 #uint_least16_t=t
@@ -304,7 +309,6 @@ _ftime32_s|#errno_t;|Time:*@struct __timeb32;||u
 _ftime64|v|Time:*@struct __timeb64;||t
 _ftime64_s|#errno_t;|Time:*@struct __timeb64;||u
 _fullpath|*c|FullPath:*c,Path:^c,SizeInBytes:z||0
-_futime|i|Desc:i,Utimbuf:*@struct _utimbuf;||v
 _futime32|i|FileDes:i,Time:*@struct __utimbuf32;||v
 _futime64|i|FileDes:i,Time:*@struct __utimbuf64;||v
 _fwprintf_s_l|i|File:*#FILE;,Format:^w,Locale:#_locale_t;|v|h
@@ -652,7 +656,6 @@ _memccpy|*v|Dst:*v,Src:^v,Val:i,MaxCount:z||12
 _memicmp|i|Buf1:^v,Buf2:^v,Size:z||12
 _memicmp_l|i|Buf1:^v,Buf2:^v,Size:z,Locale:#_locale_t;||12
 _mkdir|i|Path:^c||p
-_mkgmtime|#time_t;|Tm:*@struct tm;||6
 _mkgmtime32|#__time32_t;|Tm:*@struct tm;||6
 _mkgmtime64|#__time64_t;|Tm:*@struct tm;||6
 _mktemp|*c|TemplateName:*c||d
@@ -845,7 +848,6 @@ _unlink|i|Filename:^c||d
 _unloaddll|i|Handle:#intptr_t;||m
 _unlock_fhandle|v|Filehandle:i||d
 _unlock_file|v|File:*#FILE;||3
-_utime|i|Filename:^c,Utimbuf:*@struct _utimbuf;||v
 _utime32|i|Filename:^c,Time:*@struct __utimbuf32;||v
 _utime64|i|Filename:^c,Time:*@struct __utimbuf64;||v
 _vcprintf|i|Format:^c,ArgList:x||4
@@ -955,12 +957,10 @@ _wcsupr_l|*w|String:*w,Locale:#_locale_t;||j
 _wcsupr_s|#errno_t;|Str:*w,Size:z||k
 _wcsupr_s_l|#errno_t;|Str:*w,Size:z,Locale:#_locale_t;||k
 _wcsxfrm_l|z|Dst:*w,Src:^w,MaxCount:z,Locale:#_locale_t;||j
-_wctime|*w|Time:^#time_t;||6
 _wctime32|*w|Time:^#__time32_t;||6
 _wctime32_s|#errno_t;|Buf:*w,SizeInWords:z,Time:^#__time32_t;||6
 _wctime64|*w|Time:^#__time64_t;||6
 _wctime64_s|#errno_t;|Buf:*w,SizeInWords:z,Time:^#__time64_t;||6
-_wctime_s|#errno_t;|Buffer:*w,SizeInWords:z,Time:^#time_t;||6
 _wctomb_l|i|MbCh:*c,WCh:w,Locale:#_locale_t;||0
 _wctomb_s_l|#errno_t;|SizeConverted:*i,MbCh:*c,SizeInBytes:z,WCh:w,Locale:#_locale_t;||q
 _wdupenv_s|#errno_t;|Buffer:**w,BufferSizeInWords:*z,VarName:^w||w
@@ -1044,7 +1044,6 @@ _wtoi_l|i|Str:^w,Locale:#_locale_t;||0
 _wtol|l|Str:^w||0
 _wtol_l|l|Str:^w,Locale:#_locale_t;||0
 _wunlink|i|Filename:^w||d
-_wutime|i|Filename:^w,Utimbuf:*@struct _utimbuf;||v
 _wutime32|i|Filename:^w,Time:*@struct __utimbuf32;||v
 _wutime64|i|Filename:^w,Time:*@struct __utimbuf64;||v
 _y0|d|X:d||8
@@ -1129,10 +1128,7 @@ cputs|i|Str:^c||4
 creat|i|Filename:^c,PermissionMode:i||d
 creat64|i|Filename:^c,PermissionMode:i||d
 cscanf|i|Format:^c|vs0|4
-ctime|*c|Time:^#time_t;||6
-ctime_s|#errno_t;|Buf:*c,SizeInBytes:z,Time:^#time_t;||6
 cwait|#intptr_t;|TermStat:*i,ProcHandle:#intptr_t;,Action:i||m
-difftime|d|Time1:#time_t;,Time2:#time_t;||6
 div|#div_t;|Numerator:i,Denominator:i||0
 dup|i|FileHandle:i||d
 dup2|i|FileHandleSrc:i,FileHandleDst:i||d
@@ -1240,12 +1236,12 @@ fseeko|i|File:*#FILE;,Offset:#_off_t;,Origin:i||3
 fseeko64|i|File:*#FILE;,Offset:#_off64_t;,Origin:i||3
 fsetpos|i|File:*#FILE;,Pos:^#fpos_t;||3
 fsetpos64|i|File:*#FILE;,Pos:^#fpos_t;||3
-fstat|i|Desc:i,Stat:*@struct stat;||s
 fstat64|i|Desc:i,Stat:*@struct stat64;||s
+fstat64i32|i|Desc:i,Stat:*@struct stat;||s
 ftell|l|File:*#FILE;||3
 ftello|#_off_t;|File:*#FILE;||3
 ftello64|#_off64_t;|File:*#FILE;||3
-ftime|i|a1:*@struct timeb;||t
+ftime64|i|a1:*@struct timeb;||t
 fwide|i|stream:*#FILE;,mode:i||i
 fwprintf|i|File:*#FILE;,Format:^w|v|3
 fwprintf_s|i|File:*#FILE;,Format:^w|v|h
@@ -1266,8 +1262,6 @@ gets_s|*c|a1:*c,a2:#rsize_t;||h
 getw|i|File:*#FILE;||3
 getwc|#wint_t;|File:*#FILE;||3
 getwchar|#wint_t;|||3
-gmtime|*@struct tm;|Time:^#time_t;||6
-gmtime_s|#errno_t;|Tm:*@struct tm;,Time:^#time_t;||6
 hypot|d|a1:d,a2:d||8
 hypotf|f|x:f,y:f||8
 hypotl|e|a1:e,a2:e||8
@@ -1330,8 +1324,6 @@ llroundl|q|a1:e||8
 lltoa|*c|a1:q,a2:*c,a3:i||0
 lltow|*w|a1:q,a2:*w,a3:i||0
 localeconv|*@struct lconv;|||2
-localtime|*@struct tm;|Time:^#time_t;||6
-localtime_s|#errno_t;|Tm:*@struct tm;,Time:^#time_t;||6
 locking|i|FileHandle:i,LockMode:i,NumOfBytes:l||d
 log|d|X:d||8
 log10|d|X:d||8
@@ -1388,7 +1380,6 @@ mkdir|i|Path:^c||p
 mkdtemp|*c|TemplateName:*c||0
 mkstemp|i|TemplateName:*c||0
 mktemp|*c|TemplateName:*c||d
-mktime|#time_t;|Tm:*@struct tm;||6
 modf|d|X:d,Y:*d||8
 modff|f|a1:f,a2:*f||8
 modfl|e|a1:e,a2:*e||8
@@ -1489,8 +1480,8 @@ sqrtl|e|a1:e||8
 srand|v|Seed:u||0
 sscanf|i|Src:^c,Format:^c|vs1|3
 sscanf_s|i|Src:^c,Format:^c|vs1|h
-stat|i|Filename:^c,Stat:*@struct stat;||s
 stat64|i|Filename:^c,Stat:*@struct stat64;||s
+stat64i32|i|Filename:^c,Stat:*@struct stat;||s
 strcasecmp|i|a1:^c,a2:^c||j
 strcat|*c|Dest:*c,Source:^c||j
 strcat_s|#errno_t;|Dst:*c,SizeInBytes:#rsize_t;,Src:^c||k
@@ -1557,8 +1548,6 @@ tempnam|*c|Directory:^c,FilePrefix:^c||3
 tgamma|d|a1:d||8
 tgammaf|f|a1:f||8
 tgammal|e|a1:e||8
-time|#time_t;|Time:*#time_t;||6
-timespec_get|i|Ts:*@struct timespec;,Base:i||6
 tmpfile|*#FILE;|||3
 tmpfile64|*#FILE;|||3
 tmpfile_s|#errno_t;|File:**#FILE;||h
@@ -1582,10 +1571,9 @@ ungetc|i|Ch:i,File:*#FILE;||3
 ungetch|i|Ch:i||4
 ungetwc|#wint_t;|Ch:#wint_t;,File:*#FILE;||3
 unlink|i|Filename:^c||d
-utime|i|a1:^c,a2:*@struct utimbuf;||v
 vfprintf|i|File:*#FILE;,Format:^c,ArgList:x||3
 vfprintf_s|i|File:*#FILE;,Format:^c,ArgList:x||h
-vfscanf|i|stream:*#FILE;,format:^c,local_argv:x||3
+vfscanf|i|File:*#FILE;,Format:^c,argp:x||3
 vfscanf_s|i|File:*#FILE;,Format:^c,ArgList:x||h
 vfwprintf|i|File:*#FILE;,Format:^w,ArgList:x||3
 vfwprintf_s|i|File:*#FILE;,Format:^w,ArgList:x||h
@@ -1593,14 +1581,14 @@ vfwscanf|i|stream:*#FILE;,format:^w,local_argv:x||3
 vfwscanf_s|i|File:*#FILE;,Format:^w,ArgList:x||h
 vprintf|i|Format:^c,ArgList:x||3
 vprintf_s|i|Format:^c,ArgList:x||h
-vscanf|i|format:^c,local_argv:x||3
+vscanf|i|Format:^c,argp:x||3
 vscanf_s|i|Format:^c,ArgList:x||h
 vsnprintf|i|stream:*c,n:z,format:^c,local_argv:x||3
 vsnprintf_s|i|DstBuf:*c,DstSize:z,MaxCount:z,Format:^c,ArgList:x||h
 vsnwprintf|i|s:*w,n:z,format:^w,arg:x||3
 vsprintf|i|Dest:*c,Format:^c,Args:x||3
 vsprintf_s|i|DstBuf:*c,Size:z,Format:^c,ArgList:x||h
-vsscanf|i|source:^c,format:^c,local_argv:x||3
+vsscanf|i|Str:^c,Format:^c,argp:x||3
 vsscanf_s|i|Src:^c,Format:^c,ArgList:x||h
 vswprintf|i|Dest:*w,Count:z,Format:^w,Args:x||3
 vswprintf_s|i|DstBuf:*w,DstSize:z,Format:^w,ArgList:x||h
@@ -1676,8 +1664,8 @@ wprintf_s|i|Format:^w|vf0|h
 write|i|Filehandle:i,Buf:^v,MaxCharCount:u||d
 wscanf|i|Format:^w|vs0|3
 wscanf_s|i|Format:^w|vs0|h
-wstat|i|Filename:^w,Stat:*@struct stat;||s
 wstat64|i|Filename:^w,Stat:*@struct stat64;||s
+wstat64i32|i|Filename:^w,Stat:*@struct stat;||s
 wtoll|q|a1:^w||0
 y0|d|a1:d||8
 y1|d|a1:d||8
@@ -1692,8 +1680,46 @@ yn|d|a1:i,a2:d||8
 =timezone|l||6
 =tzname|[2]*c||6
 !records win64
+_CRT_DOUBLE|8|8|s|0|x:0:d
+_CRT_FLOAT|4|4|s|0|f:0:f
+_LDOUBLE|10|1|s|0|ld:0:[10]h
+fenv_t|8|4|s|16|_Fe_ctl:0:m,_Fe_stat:4:m
 imaxdiv_t|16|8|s|17|quot:0:#intmax_t;,rem:8:#intmax_t;
 lldiv_t|16|8|s|0|quot:0:q,rem:8:q
+struct _Mbstatet|8|4|s|i|_Wchar:0:m,_Byte:4:t,_State:6:t
+struct _SETJMP_FLOAT128|16|8|s|13|Part:0:[2]r
+struct __finddata64_t|304|8|s|d|attrib:0:u,time_create:8:#__time64_t;,time_access:16:#__time64_t;,time_write:24:#__time64_t;,size:32:q,name:40:[260]c
+struct __timeb32|12|4|s|t|time:0:#__time32_t;,millitm:4:t,timezone:6:s,dstflag:8:s
+struct __timeb64|16|8|s|t|time:0:#__time64_t;,millitm:8:t,timezone:10:s,dstflag:12:s
+struct __utimbuf32|8|4|s|v|actime:0:#__time32_t;,modtime:4:#__time32_t;
+struct __utimbuf64|16|8|s|v|actime:0:#__time64_t;,modtime:8:#__time64_t;
 struct _complex|16|8|s|8|x:0:d,y:8:d
+struct _diskfree_t|16|4|s|p|total_clusters:0:u,avail_clusters:4:u,sectors_per_cluster:8:u,bytes_per_sector:12:u
 struct _div_t|8|4|s|0|quot:0:i,rem:4:i
+struct _exception|40|8|s|8|type:0:i,name:8:^c,arg1:16:d,arg2:24:d,retval:32:d
+struct _finddata32_t|280|4|s|d|attrib:0:u,time_create:4:#__time32_t;,time_access:8:#__time32_t;,time_write:12:#__time32_t;,size:16:#_fsize_t;,name:20:[260]c
+struct _finddata32i64_t|288|8|s|d|attrib:0:u,time_create:4:#__time32_t;,time_access:8:#__time32_t;,time_write:12:#__time32_t;,size:16:q,name:24:[260]c
+struct _finddata64i32_t|296|8|s|d|attrib:0:u,time_create:8:#__time64_t;,time_access:16:#__time64_t;,time_write:24:#__time64_t;,size:32:#_fsize_t;,name:36:[260]c
+struct _heapinfo|24|8|s|1|_pentry:0:*i,_size:8:z,_useflag:16:i
+struct _iobuf|8|8|s|y|_Placeholder:0:*v
 struct _ldiv_t|8|4|s|0|quot:0:l,rem:4:l
+struct _onexit_table_t|24|8|s|e|_first:0:*#_PVFV;,_last:8:*#_PVFV;,_end:16:*#_PVFV;
+struct _stat32|36|4|s|1a|st_dev:0:#_dev_t;,st_ino:4:#_ino_t;,st_mode:6:t,st_nlink:8:s,st_uid:10:s,st_gid:12:s,st_rdev:16:#_dev_t;,st_size:20:#_off_t;,st_atime:24:#__time32_t;,st_mtime:28:#__time32_t;,st_ctime:32:#__time32_t;
+struct _stat32i64|48|8|s|1a|st_dev:0:#_dev_t;,st_ino:4:#_ino_t;,st_mode:6:t,st_nlink:8:s,st_uid:10:s,st_gid:12:s,st_rdev:16:#_dev_t;,st_size:24:q,st_atime:32:#__time32_t;,st_mtime:36:#__time32_t;,st_ctime:40:#__time32_t;
+struct _stat64|56|8|s|1a|st_dev:0:#_dev_t;,st_ino:4:#_ino_t;,st_mode:6:t,st_nlink:8:s,st_uid:10:s,st_gid:12:s,st_rdev:16:#_dev_t;,st_size:24:q,st_atime:32:#__time64_t;,st_mtime:40:#__time64_t;,st_ctime:48:#__time64_t;
+struct _stat64i32|48|8|s|1a|st_dev:0:#_dev_t;,st_ino:4:#_ino_t;,st_mode:6:t,st_nlink:8:s,st_uid:10:s,st_gid:12:s,st_rdev:16:#_dev_t;,st_size:20:#_off_t;,st_atime:24:#__time64_t;,st_mtime:32:#__time64_t;,st_ctime:40:#__time64_t;
+struct _timespec32|8|4|s|t|tv_sec:0:#__time32_t;,tv_nsec:4:l
+struct _timespec64|16|8|s|t|tv_sec:0:#__time64_t;,tv_nsec:8:l
+struct _wfinddata32_t|540|4|s|d|attrib:0:u,time_create:4:#__time32_t;,time_access:8:#__time32_t;,time_write:12:#__time32_t;,size:16:#_fsize_t;,name:20:[260]w
+struct _wfinddata32i64_t|544|8|s|d|attrib:0:u,time_create:4:#__time32_t;,time_access:8:#__time32_t;,time_write:12:#__time32_t;,size:16:q,name:24:[260]w
+struct _wfinddata64_t|560|8|s|d|attrib:0:u,time_create:8:#__time64_t;,time_access:16:#__time64_t;,time_write:24:#__time64_t;,size:32:q,name:40:[260]w
+struct _wfinddata64i32_t|560|8|s|d|attrib:0:u,time_create:8:#__time64_t;,time_access:16:#__time64_t;,time_write:24:#__time64_t;,size:32:#_fsize_t;,name:36:[260]w
+struct lconv|152|8|s|2|decimal_point:0:*c,thousands_sep:8:*c,grouping:16:*c,int_curr_symbol:24:*c,currency_symbol:32:*c,mon_decimal_point:40:*c,mon_thousands_sep:48:*c,mon_grouping:56:*c,positive_sign:64:*c,negative_sign:72:*c,int_frac_digits:80:c,frac_digits:81:c,p_cs_precedes:82:c,p_sep_by_space:83:c,n_cs_precedes:84:c,n_sep_by_space:85:c,p_sign_posn:86:c,n_sign_posn:87:c,_W_decimal_point:88:*w,_W_thousands_sep:96:*w,_W_int_curr_symbol:104:*w,_W_currency_symbol:112:*w,_W_mon_decimal_point:120:*w,_W_mon_thousands_sep:128:*w,_W_positive_sign:136:*w,_W_negative_sign:144:*w
+struct localeinfo_struct|16|8|s|x|locinfo:0:#pthreadlocinfo;,mbcinfo:8:#pthreadmbcinfo;
+struct stat|48|8|s|s|st_dev:0:#_dev_t;,st_ino:4:#_ino_t;,st_mode:6:t,st_nlink:8:s,st_uid:10:s,st_gid:12:s,st_rdev:16:#_dev_t;,st_size:20:#off_t;,st_atime:24:#time_t;,st_mtime:32:#time_t;,st_ctime:40:#time_t;
+struct stat64|56|8|s|s|st_dev:0:#_dev_t;,st_ino:4:#_ino_t;,st_mode:6:t,st_nlink:8:s,st_uid:10:s,st_gid:12:s,st_rdev:16:#_dev_t;,st_size:24:q,st_atime:32:#__time64_t;,st_mtime:40:#__time64_t;,st_ctime:48:#__time64_t;
+struct timeb|16|8|s|t|time:0:#time_t;,millitm:8:t,timezone:10:s,dstflag:12:s
+struct timespec|16|8|s|1b|tv_sec:0:#time_t;,tv_nsec:8:l
+struct timeval|8|4|s|1c|tv_sec:0:l,tv_usec:4:l
+struct timezone|8|4|s|6|tz_minuteswest:0:i,tz_dsttime:4:i
+struct tm|36|4|s|6|tm_sec:0:i,tm_min:4:i,tm_hour:8:i,tm_mday:12:i,tm_mon:16:i,tm_year:20:i,tm_wday:24:i,tm_yday:28:i,tm_isdst:32:i

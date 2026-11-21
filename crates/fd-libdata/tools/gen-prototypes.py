@@ -12,9 +12,9 @@ field offsets that clang folds into enum constants. No header text is copied.
   windows  mingw-w64 headers bundled with zig. A function belongs to the DLL whose import
            definition (`lib/libc/mingw/lib*/NAME.def`) exports it; functions declared by the C
            runtime headers form the family `crt`.
-  glibc    glibc headers bundled with zig, target x86_64-linux-gnu, with `_GNU_SOURCE` and
-           `_FORTIFY_SOURCE` so that the `__*_chk` and `*64` entry points are declared. A function
-           is kept when the C library of this machine exports it (`nm -D`).
+  glibc    the glibc headers of this machine (/usr/include, x86_64-linux-gnu), with `_GNU_SOURCE`
+           and `_FORTIFY_SOURCE` so that the `__*_chk` and `*64` entry points are declared. A
+           declaration is kept when the C library of this machine exports its symbol (`nm -D`).
 
 Environment: ZIG (default ~/.local/opt/zig/ziglang/zig), GEN_VERBOSE=1 to list skipped functions.
 """
@@ -116,6 +116,45 @@ class Unit:
                 for message in messages:
                     print(f"  header error: {message}")
 
+    def record(self, node, header):
+        """Registers a record definition and the definitions nested in it (C gives those file
+        scope). Members of anonymous struct/union members are flattened into their parent,
+        bit-fields are left out; returns the (name, type) list of the record's fields."""
+        fields, nested = [], None
+        for item in node.get("inner", []):
+            kind = item.get("kind")
+            if kind == "RecordDecl":
+                nested = self.record(item, header)
+            elif kind == "EnumDecl":
+                self.enum(item)
+            elif kind == "FieldDecl" and not item.get("isBitfield"):
+                if item.get("name"):
+                    fields.append((item["name"], item["type"]["qualType"]))
+                elif item.get("isImplicit") and nested is not None:
+                    fields += nested
+        if not node.get("completeDefinition"):
+            return fields
+        record = {"fields": fields, "header": header, "union": node.get("tagUsed") == "union"}
+        # A transparent union (glibc's socket address arguments) is passed as its first member.
+        record["transparent"] = any(item.get("kind") == "TransparentUnionAttr" for item in node.get("inner", []))
+        self.record_ids[node["id"]] = record
+        if node.get("name"):
+            self.records[f"{node['tagUsed']} {node['name']}"] = record
+        return fields
+
+    def enum(self, node):
+        fixed = node.get("fixedUnderlyingType", {}).get("qualType")
+        negative = any(
+            item.get("kind") == "EnumConstantDecl" and '"value": "-' in json.dumps(item.get("inner", []))
+            for item in node.get("inner", [])
+        )
+        # Without a fixed type the enum is unsigned unless an enumerator is negative.
+        entry = (None if fixed else ("i" if negative else "u"), fixed)
+        if node.get("completeDefinition") or node["id"] not in self.enums:
+            self.enums[node["id"]] = entry
+            if node.get("name"):
+                self.enums[f"enum {node['name']}"] = entry
+
     def node(self, node, state, roots):
         # The declaration is in the file of its own location (for a macro, where it expands).
         track_file(node.get("loc"), state)
@@ -126,36 +165,22 @@ class Unit:
         kind = node.get("kind")
         name = node.get("name")
         header = next((os.path.relpath(file, root) for root in roots if file.startswith(root)), None)
+        # A function or object is listed under its linker symbol: `scanf` declared with the
+        # assembler name `__isoc99_scanf` describes that symbol, not `scanf`.
+        if kind in ("VarDecl", "FunctionDecl"):
+            name = node.get("mangledName", name)
         if kind == "TypedefDecl" and name:
-            # `typedef struct { ... } name;` owns a tag declaration without a name.
+            # `typedef struct { ... } name;` owns a tag declaration without a name: the typedef
+            # name is then the record's only name.
             owned = inner[0].get("decl", {}) if inner and inner[0].get("isTagOwned") else {}
             tagless = owned.get("name") == ""
             self.typedefs[name] = (node["type"]["qualType"], owned.get("id"), tagless)
+            if tagless and owned.get("id") in self.record_ids:
+                self.records.setdefault(name, self.record_ids[owned["id"]])
         elif kind == "EnumDecl":
-            fixed = node.get("fixedUnderlyingType", {}).get("qualType")
-            negative = any(
-                item.get("kind") == "EnumConstantDecl" and '"value": "-' in json.dumps(item.get("inner", []))
-                for item in inner
-            )
-            # Without a fixed type the enum is unsigned unless an enumerator is negative.
-            code = None if fixed else ("i" if negative else "u")
-            entry = (code, fixed)
-            if node.get("completeDefinition") or node["id"] not in self.enums:
-                self.enums[node["id"]] = entry
-                if name:
-                    self.enums[f"enum {name}"] = entry
-        elif kind == "RecordDecl" and node.get("completeDefinition"):
-            fields = [
-                (item["name"], item["type"]["qualType"])
-                for item in inner
-                if item.get("kind") == "FieldDecl" and item.get("name") and not item.get("isBitfield")
-            ]
-            record = {"fields": fields, "header": header, "union": node.get("tagUsed") == "union"}
-            # A transparent union (glibc's socket address arguments) is passed as its first member.
-            record["transparent"] = any(item.get("kind") == "TransparentUnionAttr" for item in inner)
-            self.record_ids[node["id"]] = record
-            if name:
-                self.records[f"{node['tagUsed']} {name}"] = record
+            self.enum(node)
+        elif kind == "RecordDecl":
+            self.record(node, header)
         elif kind == "VarDecl" and name and not node.get("isImplicit") and node.get("storageClass") == "extern":
             if header is not None and name not in self.variables:
                 self.variables[name] = {"name": name, "type": node["type"]["qualType"], "header": header}
@@ -228,7 +253,6 @@ class Resolver:
         self.unit = unit
         self.typedefs = {}  # name -> resolved type (the `#name=` lines)
         self.busy = set()
-        self.by_value = set()  # records used by value somewhere: (code name, C spelling)
 
     # -- parsing
 
@@ -269,10 +293,17 @@ class Resolver:
                 raise Unsupported(" ".join(words))
             if words[1] == "@":
                 raise Unsupported("unnamed record")
+            # clang spells a tagless record after its typedef, with the keyword: there is no
+            # such tag, the record's name is the typedef.
+            tagless = self.unit.typedefs.get(words[1], (None, None, False))[2]
+            if tagless and f"{words[0]} {words[1]}" not in self.unit.records:
+                return self.named(words[1])
             return ("record", f"{words[0]} {words[1]}")
         if words[0] == "enum":
             if len(words) != 2 or words[1] == "@":
                 raise Unsupported("unnamed enum")
+            if f"enum {words[1]}" not in self.unit.enums and self.unit.typedefs.get(words[1], (None, None, False))[2]:
+                return self.named(words[1])
             return ("enum", words[1], self.enum_code(f"enum {words[1]}"))
         if all(word in BUILTIN_WORDS for word in words):
             return scalar(self.builtin(words))
@@ -336,12 +367,9 @@ class Resolver:
         elif tagless:
             # `typedef struct { ... } name;`: the typedef name is the record's only name.
             record = self.unit.record_ids.get(owned)
-            if record is not None and record["transparent"] and record["fields"]:
-                target = self.parse(record["fields"][0][1])
-            else:
-                if record is not None:
-                    self.unit.records.setdefault(name, record)
+            if record is None or not (record["transparent"] and record["fields"]):
                 return ("record", name)
+            target = self.parse(record["fields"][0][1])
         else:
             self.busy.add(name)
             try:
@@ -446,7 +474,7 @@ class Resolver:
         return ty
 
     def value(self, text, parameter=False):
-        """A type a function may take or return; notes records used by value."""
+        """A type a function may take or return."""
         ty = self.parse(text)
         ty = self.decay(ty) if parameter else ty
         target = self.strip(ty)
@@ -455,8 +483,6 @@ class Resolver:
             return scalar("x")
         if target[0] in ("array", "function"):
             raise Unsupported(f"bare {target[0]}")
-        if target[0] == "record":
-            self.by_value.add(target[1])
         return ty
 
     # -- encoding
@@ -552,7 +578,6 @@ class Table:
     def function(self, section, decl):
         resolver = self.resolver
         used = dict(self.used)
-        by_value = set(resolver.by_value)
         try:
             whole = resolver.strip(resolver.parse(decl["type"]))
             if whole[0] != "function":
@@ -560,8 +585,6 @@ class Table:
             ret = whole[1]
             if resolver.strip(ret)[0] in ("array", "function"):
                 raise Unsupported("bare return")
-            if resolver.strip(ret)[0] == "record":
-                resolver.by_value.add(resolver.strip(ret)[1])
             types = [resolver.value(text, parameter=True) for _, text in decl["params"]]
             variadic = whole[3]
             names = parameter_names(decl["params"])
@@ -573,7 +596,6 @@ class Table:
                     flags += f"o{len(types) - 1}"
             row = f"{decl['name']}|{resolver.encode(ret, used)}|{params}|{flags}|{self.header(decl['header'])}"
         except Unsupported as error:
-            resolver.by_value = by_value
             self.skip(decl["name"], error)
             return
         self.used = used
@@ -599,31 +621,30 @@ class Table:
         self.used = used
         section["variables"][variable["name"]] = row
 
-    def write(self, path, records=None):
-        lines = ["!fd-libdata 1"]
-        lines += [f"!{key} {value}" for key, value in self.meta]
+    def write(self, path, unit, args, source, abi):
         used = dict(self.used)
-        record_lines = []
-        if records:
-            abi, rows = records
-            record_lines.append(f"!records {abi}")
-            for name in sorted(rows):
-                record_lines.append(rows[name](used))
-        lines.append("!headers " + " ".join(self.headers))
-        lines += [f"#{name}={code}" for name, code in sorted(used.items())]
+        body = []
         for section in self.sections.values():
             if not section["functions"] and not section["variables"]:
                 continue
-            lines.append(section["directive"])
-            lines += [section["functions"][name] for name in sorted(section["functions"])]
-            lines += [section["variables"][name] for name in sorted(section["variables"])]
-        lines += record_lines
+            body.append(section["directive"])
+            body += [section["functions"][name] for name in sorted(section["functions"])]
+            body += [section["variables"][name] for name in sorted(section["variables"])]
+        records = record_rows(unit, self, used, body, args, source)
+        lines = ["!fd-libdata 1"]
+        lines += [f"!{key} {value}" for key, value in self.meta]
+        lines.append("!headers " + " ".join(self.headers))
+        lines += [f"#{name}={code}" for name, code in sorted(used.items())]
+        lines += body
+        if records:
+            lines.append(f"!records {abi}")
+            lines += records
         with open(path, "w") as file:
             file.write("\n".join(lines) + "\n")
         functions = sum(len(section["functions"]) for section in self.sections.values())
         variables = sum(len(section["variables"]) for section in self.sections.values())
         print(f"{path}: {functions} functions, {variables} variables, {len(used)} typedefs, "
-              f"{len(record_lines)} record lines, {os.path.getsize(path) // 1024} KiB")  # fmt: skip
+              f"{len(records)} records, {os.path.getsize(path) // 1024} KiB")  # fmt: skip
         print("  skipped:", dict(sorted(self.skipped.items())))
 
 
@@ -660,52 +681,53 @@ def probe_values(args, source):
     return values
 
 
-def record_rows(unit, resolver, table, args, source, abi):
-    """Layouts of the records that prototypes pass or return by value (and of the records those
-    hold by value): clang folds `sizeof`, `_Alignof` and `offsetof` into enum constants."""
-    rows, done, pending = {}, set(), sorted(resolver.by_value)
-    while pending:
-        probes, batch = [], []
-        for name in pending:
+RECORD_REFERENCE = re.compile(r"@([^;]+);")
+
+
+def record_rows(unit, table, used, rows, args, source):
+    """Layout rows of every record the rows and typedefs of the table mention, and of the
+    records those mention in turn. One compile measures every record of the unit: clang folds
+    `sizeof`, `_Alignof` and `offsetof` into the enum constants of a probe translation unit."""
+    resolver = table.resolver
+    index_of, fields_of, probes = {}, {}, []
+    for index, name in enumerate(sorted(unit.records)):
+        fields = []
+        for field, text in unit.records[name]["fields"]:
+            try:
+                ty = resolver.parse(text)
+                resolver.encode(ty, {})
+            except Unsupported:
+                continue  # its bytes are a gap
+            fields.append((field, ty))
+        index_of[name], fields_of[name] = index, fields
+        probes.append(f"{PROBE}s{index} = sizeof({name}), {PROBE}a{index} = _Alignof({name}),")
+        probes += [f"{PROBE}o{index}_{at} = __builtin_offsetof({name}, {field})," for at, (field, _) in enumerate(fields)]
+    values = probe_values(args, source + "\nenum {\n" + "\n".join(probes) + "\n};\n")
+
+    def row(name):
+        index = index_of.get(name)
+        if index is None or f"s{index}" not in values:
+            return None  # not defined by these headers, or not measurable
+        placed = [(field, values.get(f"o{index}_{at}"), ty) for at, (field, ty) in enumerate(fields_of[name])]
+        fields = ",".join(f"{field}:{offset}:{resolver.encode(ty, used)}" for field, offset, ty in placed if offset is not None)
+        record = unit.records[name]
+        kind = "u" if record["union"] else "s"
+        return f"{name}|{values[f's{index}']}|{values[f'a{index}']}|{kind}|{table.header(record['header'] or '')}|{fields}"
+
+    done, out = set(), {}
+    pending = set(RECORD_REFERENCE.findall("\n".join(rows)))
+    while True:
+        # Typedefs (also those record fields pulled in) may mention more records.
+        pending |= set(RECORD_REFERENCE.findall("\n".join(code for code in used.values() if code)))
+        pending -= done
+        if not pending:
+            return [out[name] for name in sorted(out)]
+        for name in sorted(pending):
             done.add(name)
-            record = unit.records.get(name)
-            if record is None:
-                continue
-            fields = []
-            for field, text in record["fields"]:
-                try:
-                    ty = resolver.parse(text)
-                    resolver.encode(ty, {})
-                except Unsupported:
-                    continue
-                fields.append((field, ty))
-            index = len(batch)
-            probes.append(f"{PROBE}s{index} = sizeof({name}), {PROBE}a{index} = _Alignof({name}),")
-            probes += [f"{PROBE}o{index}_{at} = __builtin_offsetof({name}, {field})," for at, (field, _) in enumerate(fields)]
-            batch.append((name, record, fields))
-        values = probe_values(args, source + "\nenum {\n" + "\n".join(probes) + "\n};\n")
-        pending = set()
-        for index, (name, record, fields) in enumerate(batch):
-            if f"s{index}" not in values:
-                continue
-            placed = [(field, values.get(f"o{index}_{at}"), ty) for at, (field, ty) in enumerate(fields)]
-            placed = [entry for entry in placed if entry[1] is not None]
-            for _, _, ty in placed:
-                target = resolver.strip(ty)
-                while target[0] == "array":
-                    target = resolver.strip(target[1])
-                if target[0] == "record" and target[1] not in done:
-                    pending.add(target[1])
-
-            def row(used, name=name, record=record, placed=placed, index=index, values=values):
-                fields = ",".join(f"{field}:{offset}:{resolver.encode(ty, used)}" for field, offset, ty in placed)
-                kind = "u" if record["union"] else "s"
-                header = table.header(record["header"] or "")
-                return f"{name}|{values[f's{index}']}|{values[f'a{index}']}|{kind}|{header}|{fields}"
-
-            rows[name] = row
-        pending = sorted(pending)
-    return abi, rows
+            text = row(name)
+            if text is not None:
+                out[name] = text
+                pending |= set(RECORD_REFERENCE.findall(text))
 
 
 def include(headers):
@@ -786,7 +808,7 @@ def windows(out):
         table.function(section, decl)
     for name in sorted(unit.variables):
         table.variable(section, unit.variables[name])
-    table.write(os.path.join(out, "crt.txt"), record_rows(unit, resolver, table, args, source, "win64"))
+    table.write(os.path.join(out, "crt.txt"), unit, args, source, "win64")
 
     exports = dll_exports()
     order = [dll for dll in DLL_PRIORITY if dll in exports]
@@ -818,7 +840,7 @@ def windows(out):
             dll = next((dll for dll in order if name in exports[dll][1]), None)
             if dll in table.sections:
                 table.variable(table.sections[dll], unit.variables[name])
-        table.write(os.path.join(out, file_name), record_rows(unit, resolver, table, args, source, "win64"))
+        table.write(os.path.join(out, file_name), unit, args, source, "win64")
 
 
 # -------------------------------------------------------------------- glibc
@@ -863,18 +885,27 @@ def glibc_exports():
 
 def glibc(out):
     os.makedirs(out, exist_ok=True)
-    roots = [os.path.join(INCLUDE, name) + os.sep for name in ("x86_64-linux-gnu", "generic-glibc", "x86-linux-any", "any-linux-any")]
-    # Fortified declarations need an optimizing compile.
-    args = ["-target", "x86_64-linux-gnu", "-D_GNU_SOURCE", "-O1", "-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=2"]
+    # The headers of the C library whose exports select the rows: this machine's. (zig bundles
+    # glibc headers too, but newer ones: C23 changed `fromfp` to return a floating type under a
+    # new symbol version, and a table from those headers would be wrong for today's binaries.)
+    roots = ["/usr/include/x86_64-linux-gnu/", "/usr/include/"]
+    # `-target x86_64-linux-gnu` would make zig put its own glibc headers first; with the
+    # `none` ABI it adds no C library, and the system directories below are the only one.
+    args = ["-target", "x86_64-linux-none", "-nostdlib"]
+    for root in roots:
+        args += ["-isystem", root]
+    # Fortified declarations (`__*_chk`) need an optimizing compile.
+    args += ["-D_GNU_SOURCE", "-O1", "-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=2"]
     functions, data, version = glibc_exports()
     print("clang glibc")
     unit = Unit()
-    source = include(GLIBC_HEADERS)
+    source = "".join(f"#if __has_include(<{header}>)\n#include <{header}>\n#endif\n" for header in GLIBC_HEADERS)
     unit.collect(args, source, roots)
     resolver = Resolver(unit)
     table = Table(
         resolver,
-        f"zig {ZIG_VERSION} (clang {CLANG_VERSION}) glibc headers, x86_64-linux-gnu; kept when glibc {version} exports the name",
+        f"glibc {version} headers (/usr/include, x86_64-linux-gnu) read by zig {ZIG_VERSION} (clang {CLANG_VERSION}); "
+        f"a declaration is kept when that glibc exports its symbol",
         "crates/fd-libdata/tools/gen-prototypes.py glibc",
     )
     section = table.section("glibc", "!family glibc sysv-amd64 libc")
@@ -884,7 +915,7 @@ def glibc(out):
     for name in sorted(unit.variables):
         if name in data:
             table.variable(section, unit.variables[name])
-    table.write(os.path.join(out, "glibc.txt"), record_rows(unit, resolver, table, args, source, "sysv-amd64"))
+    table.write(os.path.join(out, "glibc.txt"), unit, args, source, "sysv-amd64")
 
 
 if __name__ == "__main__":

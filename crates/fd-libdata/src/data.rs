@@ -16,9 +16,6 @@ macro_rules! sources {
 
 static SOURCES: &[Source] = sources![
     "data/open-decomp/abi-typedefs.txt",
-    "data/open-decomp/types-sysv-amd64.txt",
-    "data/open-decomp/types-darwin-arm64.txt",
-    "data/open-decomp/types-win64.txt",
     "data/glibc/glibc.txt",
     "data/open-decomp/glibc.txt",
     "data/open-decomp/c-extras.txt",
@@ -32,6 +29,10 @@ static SOURCES: &[Source] = sources![
     "data/mingw/dlls.txt",
     "data/open-decomp/cxx.txt",
     "data/open-decomp/curated.txt",
+    // Record layouts: the generated tables above come first, open-decomp's fill in the rest.
+    "data/open-decomp/types-sysv-amd64.txt",
+    "data/open-decomp/types-darwin-arm64.txt",
+    "data/open-decomp/types-win64.txt",
     "data/open-decomp/constants.txt",
     "data/open-decomp/fp-env-writers.txt",
 ];
