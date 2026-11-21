@@ -1253,6 +1253,9 @@ impl Printer<'_> {
             }
             return;
         }
+        if let Some(name) = names.import_at(effect.va) {
+            return self.out.push_str(name);
+        }
         let ast = self.ast;
         match ast.expr(effect.target) {
             Expr::Const(imm) => {

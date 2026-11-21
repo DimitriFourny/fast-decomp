@@ -71,6 +71,7 @@ dependencies = [
  "fd-discover",
  "fd-image",
  "fd-ir",
+ "fd-libdata",
  "fd-opt",
  "fd-structure",
  "fd-x86",

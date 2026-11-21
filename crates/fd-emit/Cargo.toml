@@ -18,3 +18,4 @@ fd-opt.workspace = true
 fd-x86.workspace = true
 fd-image.workspace = true
 fd-discover.workspace = true
+fd-libdata.workspace = true

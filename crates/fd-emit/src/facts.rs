@@ -146,6 +146,12 @@ pub trait Names {
         None
     }
 
+    /// The name of the import the call or jump instruction at `site` goes to (a call through an
+    /// import slot, a call of an import stub). Asked for calls without a static target.
+    fn import_at(&self, _site: Va) -> Option<&str> {
+        None
+    }
+
     /// The name of the data object at `va`.
     fn data_name(&self, _va: Va) -> Option<&str> {
         None
