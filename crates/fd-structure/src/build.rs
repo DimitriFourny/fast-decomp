@@ -1529,12 +1529,15 @@ impl Builder<'_> {
         Some(beyond)
     }
 
-    /// How many edges from the switch `head` and from inside its case bodies lead to `target`.
+    /// How many jumps from the switch `head` (one per case) and from inside its case bodies
+    /// lead to `target`.
     fn case_exits(&self, head: Block, target: Block) -> u32 {
         let mut count = 0;
+        let mut from_head = false;
         for &pred in self.cfg.preds(target) {
             if pred == head {
-                count += 1;
+                count += u32::from(!from_head);
+                from_head = true;
                 continue;
             }
             // The child of `head` above `pred`: a case body, or something else.
