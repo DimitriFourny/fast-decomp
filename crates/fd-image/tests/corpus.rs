@@ -123,7 +123,8 @@ fn corpus_macho_matches_the_open_decomp_export() {
         .map(|f| (f[0].to_string(), f[1].to_string(), address(f[2]).unwrap(), address(f[3])))
         .collect();
     let strip = |name: &str| name.strip_prefix('_').unwrap_or(name).to_string();
-    let mut actual: Vec<_> = image.imports().map(|i| (strip(i.name), i.library.to_string(), i.slot, i.stub)).collect();
+    let mut actual: Vec<_> =
+        image.imports().map(|i| (strip(i.name), i.library.to_string(), i.slot, i.stub)).collect();
     expected.sort();
     actual.sort();
     assert_eq!(actual, expected);
@@ -139,5 +140,9 @@ fn corpus_macho_matches_the_open_decomp_export() {
     expected.sort();
     actual.sort();
     assert_eq!(actual, expected);
-    println!("m-macho-arm64-O2: {} imports and {} exports match open-decomp", image.imports().len(), actual.len());
+    println!(
+        "m-macho-arm64-O2: {} imports and {} exports match open-decomp",
+        image.imports().len(),
+        actual.len()
+    );
 }
