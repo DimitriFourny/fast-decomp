@@ -302,7 +302,7 @@ fn lift_block(lifter: &mut Lifter<'_, '_>, graph: &FuncGraph, id: FgBlock, stats
         BlockEnd::Switch { table } => Some(graph.table(table).load_va),
         _ => None,
     };
-    let mut calls = graph.calls(id).iter();
+    let mut calls = graph.calls(id).iter().peekable();
     let mut terminated = false;
     for offset in 0..info.count {
         let index = (info.first + offset) as usize;
@@ -315,13 +315,9 @@ fn lift_block(lifter: &mut Lifter<'_, '_>, graph: &FuncGraph, id: FgBlock, stats
             lifter.capture_selector();
             lifter.inst_mark = lifter.mark();
         }
-        let call = if flags::is_real_call(&ins) {
-            calls.clone().find(|site| site.va == Va(ins.ip())).inspect(|_| {
-                calls.next();
-            })
-        } else {
-            None
-        };
+        // The graph's call sites are sorted by address, like the instructions.
+        while calls.next_if(|site| site.va.0 < ins.ip()).is_some() {}
+        let call = if flags::is_real_call(&ins) { calls.next_if(|site| site.va.0 == ins.ip()) } else { None };
         let last = offset + 1 == info.count && stop.is_none();
         let outcome =
             if last { lift_last(lifter, graph, id, data.end_kind, call) } else { lift_inner(lifter, call) };

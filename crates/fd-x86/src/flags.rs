@@ -11,7 +11,7 @@
 //! register root (premise P3).
 
 use fd_core::{FgBlock, FuncGraph};
-use iced_x86::{ConditionCode, Instruction, Mnemonic, OpKind, Register, RflagsBits};
+use iced_x86::{ConditionCode, Instruction, Mnemonic, OpKind, RflagsBits};
 
 pub(crate) const CF: u8 = 1;
 pub(crate) const PF: u8 = 2;
@@ -290,7 +290,175 @@ pub(crate) fn liveness(graph: &FuncGraph, infos: &[FlagInfo], blocks: &mut [Bloc
     }
 }
 
-/// Whether `reg` is `cl`, the only register a shift count can be.
-pub(crate) fn is_cl(reg: Register) -> bool {
-    reg == Register::CL
+#[cfg(test)]
+mod tests {
+    use fd_core::{BlockEnd, EdgeKind, FuncGraphBuilder, Va};
+    use iced_x86::{Decoder, DecoderOptions};
+
+    use super::*;
+
+    fn decode(bytes: &[u8]) -> Vec<Instruction> {
+        Decoder::with_ip(64, bytes, 0x1000, DecoderOptions::NONE).iter().collect()
+    }
+
+    fn one(bytes: &[u8]) -> Instruction {
+        decode(bytes)[0]
+    }
+
+    #[test]
+    fn iced_flag_bits_map_to_the_lifter_masks() {
+        assert_eq!(mask(RflagsBits::CF), CF);
+        assert_eq!(mask(RflagsBits::OF | RflagsBits::ZF), OF | ZF);
+        assert_eq!(mask(RflagsBits::DF | RflagsBits::IF | RflagsBits::AC), 0);
+        let all = RflagsBits::OF
+            | RflagsBits::SF
+            | RflagsBits::ZF
+            | RflagsBits::AF
+            | RflagsBits::CF
+            | RflagsBits::PF;
+        assert_eq!(mask(all), ALL);
+    }
+
+    #[test]
+    fn only_certain_writes_kill() {
+        assert_eq!(effect(&one(&[0x48, 0x01, 0xD8])), (0, ALL)); // add rax, rbx
+        assert_eq!(effect(&one(&[0x48, 0x11, 0xD8])), (CF, ALL)); // adc rax, rbx
+        assert_eq!(effect(&one(&[0x48, 0xFF, 0xC0])), (0, ALL & !CF)); // inc rax
+        assert_eq!(effect(&one(&[0x0F, 0x9C, 0xC0])), (SF | OF, 0)); // setl al
+        // A shift by a non-zero immediate writes its flags; by zero or by `cl` it may not.
+        assert_eq!(effect(&one(&[0x48, 0xC1, 0xE0, 0x03])), (0, ALL)); // shl rax, 3
+        assert_eq!(effect(&one(&[0x48, 0xD1, 0xE0])), (0, ALL)); // shl rax, 1
+        assert_eq!(effect(&one(&[0x48, 0xC1, 0xE0, 0x40])), (0, 0)); // shl rax, 0x40: masked to 0
+        assert_eq!(effect(&one(&[0x48, 0xD3, 0xE0])), (0, 0)); // shl rax, cl
+        assert_eq!(effect(&one(&[0xC1, 0xC0, 0x05])).1, CF | OF); // rol eax, 5
+        assert_eq!(effect(&one(&[0xD3, 0xD0])), (CF, 0)); // rcl eax, cl
+        assert_eq!(effect(&one(&[0x0F, 0xA5, 0xD8])), (0, 0)); // shld eax, ebx, cl
+        assert_eq!(effect(&one(&[0x0F, 0xA4, 0xD8, 0x04])), (0, ALL)); // shld eax, ebx, 4
+        // A repeated comparison with a zero count compares nothing.
+        assert_eq!(effect(&one(&[0xA6])).1, ALL); // cmpsb
+        assert_eq!(effect(&one(&[0xF3, 0xA6])).1, 0); // repe cmpsb
+        assert_eq!(effect(&one(&[0xF2, 0xAE])).1, 0); // repne scasb
+        assert_eq!(effect(&one(&[0xF3, 0xA4])), (0, 0)); // rep movsb
+        // A call: flags dead before, all changed after. `call $+5` is only a push.
+        assert_eq!(effect(&one(&[0xE8, 0x10, 0x00, 0x00, 0x00])), (0, ALL));
+        assert_eq!(effect(&one(&[0xFF, 0xD0])), (0, ALL)); // call rax
+        assert_eq!(effect(&one(&[0xE8, 0x00, 0x00, 0x00, 0x00])), (0, 0));
+        assert!(is_call_next(&one(&[0xE8, 0x00, 0x00, 0x00, 0x00])) && !is_real_call(&one(&[0xC3])));
+    }
+
+    #[test]
+    fn conditions_and_fusion_classes() {
+        assert_eq!(condition_of(&one(&[0x7C, 0x00])), Some(ConditionCode::l)); // jl
+        assert_eq!(condition_of(&one(&[0x0F, 0x94, 0xC0])), Some(ConditionCode::e)); // sete
+        assert_eq!(condition_of(&one(&[0x48, 0x0F, 0x47, 0xC3])), Some(ConditionCode::a)); // cmova
+        assert_eq!(condition_of(&one(&[0xE1, 0x00])), None); // loope reads ZF but is no pure test
+        assert_eq!(condition_of(&one(&[0xE3, 0x00])), None); // jrcxz
+        assert_eq!(condition_of(&one(&[0x90])), None);
+
+        let fuses = |writer: &[u8], reader: &[u8]| {
+            FlagInfo::of(&one(reader)).fuses_with(FlagInfo::of(&one(writer)).role)
+        };
+        let (jl, je, jb, js, jo) = ([0x7C, 0], [0x74, 0], [0x72, 0], [0x78, 0], [0x70, 0]);
+        let cmp = [0x48, 0x39, 0xD8];
+        let test = [0x48, 0x85, 0xC0];
+        let add = [0x48, 0x01, 0xD8];
+        let bt = [0x48, 0x0F, 0xA3, 0xD8];
+        let ucomisd = [0x66, 0x0F, 0x2E, 0xC1];
+        let shl = [0x48, 0xC1, 0xE0, 0x03];
+        for reader in [&jl, &je, &jb, &js, &jo] {
+            assert!(fuses(&cmp, reader) && fuses(&test, reader) && fuses(&ucomisd, reader));
+            assert!(!fuses(&shl, reader), "shifts are no flag source");
+            assert!(!fuses(&[0xE8, 0, 0, 0, 0x10], reader), "nor is a call");
+        }
+        assert!(
+            fuses(&add, &je)
+                && fuses(&add, &js)
+                && !fuses(&add, &jl)
+                && !fuses(&add, &jb)
+                && !fuses(&add, &jo)
+        );
+        assert!(fuses(&bt, &jb) && !fuses(&bt, &je) && !fuses(&bt, &jl));
+        assert_eq!(FlagInfo::of(&one(&[0x90])).role, 0);
+    }
+
+    /// Two blocks: `add; test` falls into `sete; jae`, whose targets read nothing.
+    #[test]
+    fn liveness_over_blocks() {
+        let bytes = [
+            0x48, 0x01, 0xF7, // 0x1000 add rdi, rsi
+            0x48, 0x85, 0xD2, // 0x1003 test rdx, rdx
+            0x0F, 0x94, 0xC0, // 0x1006 sete al
+            0x73, 0x00, // 0x1009 jae 0x100b
+            0xC3, // 0x100b ret
+        ];
+        let insts = decode(&bytes);
+        let infos: Vec<FlagInfo> = insts.iter().map(FlagInfo::of).collect();
+        let mut b = FuncGraphBuilder::new();
+        let mut graph = FuncGraph::new();
+        b.begin(Va(0x1000));
+        let first = b.block(Va(0x1000), Va(0x1006), BlockEnd::Fallthrough);
+        let second = b.block(Va(0x1006), Va(0x100b), BlockEnd::CondJump);
+        b.block(Va(0x100b), Va(0x100c), BlockEnd::Return);
+        b.edge(first, EdgeKind::Fallthrough, Va(0x1006));
+        b.edge(second, EdgeKind::CondTaken, Va(0x100b));
+        b.edge(second, EdgeKind::CondNotTaken, Va(0x100b));
+        b.finish(&mut graph).unwrap();
+        let mut blocks = [
+            BlockFlags { first: 0, count: 2, ..BlockFlags::default() },
+            BlockFlags { first: 2, count: 2, ..BlockFlags::default() },
+            BlockFlags { first: 4, count: 1, ..BlockFlags::default() },
+        ];
+        let mut live = Vec::new();
+        liveness(&graph, &infos, &mut blocks, &mut live);
+        // The readers are in another block than `test`, so they are not fused and ZF and CF
+        // are live across the edge; `add`'s flags are all overwritten by `test`.
+        assert_eq!(live, [RESETS, RESETS | ZF | CF, CF, 0, 0]);
+        assert_eq!(blocks[1].live_in, ZF | CF);
+        assert_eq!((blocks[0].used, blocks[0].killed), (0, ALL));
+
+        // As one block the readers fuse with `test` and no flag is live anywhere.
+        let mut one_block = [BlockFlags { first: 0, count: 4, ..BlockFlags::default() }, blocks[2]];
+        let mut b = FuncGraphBuilder::new();
+        b.begin(Va(0x1000));
+        let head = b.block(Va(0x1000), Va(0x100b), BlockEnd::CondJump);
+        b.block(Va(0x100b), Va(0x100c), BlockEnd::Return);
+        b.edge(head, EdgeKind::CondTaken, Va(0x100b));
+        b.edge(head, EdgeKind::CondNotTaken, Va(0x100b));
+        b.finish(&mut graph).unwrap();
+        liveness(&graph, &infos, &mut one_block, &mut live);
+        assert_eq!(live, [RESETS, RESETS, FUSED, FUSED, 0]);
+    }
+
+    /// A flag live around a loop stays live through the fixpoint.
+    #[test]
+    fn liveness_reaches_a_fixpoint_over_a_loop() {
+        let bytes = [
+            0x48, 0x39, 0xF7, // 0x1000 cmp rdi, rsi
+            0x48, 0x8D, 0x40, 0x01, // 0x1003 lea rax, [rax+1]
+            0xE2, 0xFA, // 0x1007 loop 0x1003
+            0x0F, 0x9C, 0xC0, // 0x1009 setl al
+            0xC3, // 0x100c ret
+        ];
+        let insts = decode(&bytes);
+        let infos: Vec<FlagInfo> = insts.iter().map(FlagInfo::of).collect();
+        let mut b = FuncGraphBuilder::new();
+        let mut graph = FuncGraph::new();
+        b.begin(Va(0x1000));
+        let entry = b.block(Va(0x1000), Va(0x1003), BlockEnd::Fallthrough);
+        let body = b.block(Va(0x1003), Va(0x1009), BlockEnd::CondJump);
+        b.block(Va(0x1009), Va(0x100d), BlockEnd::Return);
+        b.edge(entry, EdgeKind::Fallthrough, Va(0x1003));
+        b.edge(body, EdgeKind::CondTaken, Va(0x1003));
+        b.edge(body, EdgeKind::CondNotTaken, Va(0x1009));
+        b.finish(&mut graph).unwrap();
+        let mut blocks = [
+            BlockFlags { first: 0, count: 1, ..BlockFlags::default() },
+            BlockFlags { first: 1, count: 2, ..BlockFlags::default() },
+            BlockFlags { first: 3, count: 2, ..BlockFlags::default() },
+        ];
+        let mut live = Vec::new();
+        liveness(&graph, &infos, &mut blocks, &mut live);
+        // `setl` is in another block than `cmp`: SF and OF are live through the loop body.
+        assert_eq!(live, [RESETS | SF | OF, SF | OF, SF | OF, 0, 0]);
+    }
 }

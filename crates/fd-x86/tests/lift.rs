@@ -606,7 +606,8 @@ fn graphs_that_disagree_with_the_bytes() {
 }
 
 /// Random bytes through the linear-sweep graph builder: whatever they decode to, lifting does
-/// not panic and the IR verifies.
+/// not panic and the IR verifies. In a debug build the builder also type-checks every IR
+/// instruction as it is emitted. `FD_FUZZ_ROUNDS` sets the number of byte strings.
 #[test]
 fn random_bytes_lift_to_valid_ir() {
     let mut rng = Rng::new(0xBAD_C0DE);
@@ -615,7 +616,8 @@ fn random_bytes_lift_to_valid_ir() {
     let mut func = Function::new(&ISA);
     let mut scratch = LiftScratch::new();
     let (mut functions, mut instructions, mut unknown) = (0, 0u64, 0u64);
-    for round in 0..4000 {
+    let rounds: usize = std::env::var("FD_FUZZ_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(4000);
+    for round in 0..rounds {
         let mut bytes = vec![0u8; 16 + (round % 80)];
         rng.fill(&mut bytes);
         // Half the buffers get more plausible code: common opcode bytes and ModRM-heavy filler.

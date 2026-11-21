@@ -844,7 +844,7 @@ impl Lifter<'_, '_> {
         if let Some(count) = flags::immediate_count(&self.ins, operand, bits) {
             return Ok(Ok(count));
         }
-        if !(self.is_reg(operand) && flags::is_cl(self.ins.op_register(operand))) {
+        if !(self.is_reg(operand) && self.ins.op_register(operand) == Register::CL) {
             return Err(Bail);
         }
         let cl = self.read_gpr(Register::CL)?;
