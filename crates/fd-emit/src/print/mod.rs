@@ -1,0 +1,975 @@
+//! Printing: [`Ast`] -> C-like text. Formatting only: nothing here decides what the function
+//! does. `docs/EMIT.md` describes the dialect.
+
+mod expr;
+mod text;
+
+use fd_core::Va;
+use fd_ir::{Block, RegId, RegSet, SYNTHETIC};
+
+use self::expr::{Ctx, Repr, Want};
+use self::text::{float_type, signed_type, unsigned_type};
+use crate::ast::{Ast, Effect, EffectKind, FrameObject, NO_REG, Stmt, StmtId, Var, VarClass, VarId, VarKind};
+use crate::facts::{ParamLoc, TypeHint};
+use crate::{EmitInput, Facts};
+
+const INDENT: &str = "    ";
+const NAMED: u32 = u32::MAX;
+/// Declarations of one type are wrapped at this column.
+const DECL_WIDTH: usize = 100;
+
+/// Per-thread buffers of the printer.
+#[derive(Default)]
+pub struct PrintScratch {
+    body: String,
+    tables: Tables,
+}
+
+#[derive(Default)]
+pub(crate) struct Tables {
+    reprs: Vec<Repr>,
+    /// Per variable: 0 until it is first printed, then its `v` number, or `NAMED`.
+    number: Vec<u32>,
+    /// Suffix that makes a fact name unique, per variable (0: none).
+    suffix: Vec<u32>,
+    /// Locals in the order they first appear in the text.
+    locals: Vec<VarId>,
+    named: Vec<VarId>,
+    /// (address, block) of every label that is jumped to, sorted: labels are named by address,
+    /// and by block index when two share one.
+    labels: Vec<(u64, u32)>,
+}
+
+/// What the function's `return` statements carry.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Returns {
+    Nothing,
+    Reg(RegId),
+    Several,
+}
+
+pub(crate) struct Printer<'a> {
+    input: &'a EmitInput<'a>,
+    facts: Facts<'a>,
+    ast: &'a Ast,
+    out: &'a mut String,
+    s: &'a mut Tables,
+    indent: usize,
+    /// The literal being printed is an operand of `&`, `|` or `^`.
+    bitwise: bool,
+    next_number: u32,
+    returns: Returns,
+}
+
+pub(crate) fn print(input: &EmitInput<'_>, ast: &Ast, out: &mut String, scratch: &mut PrintScratch) {
+    scratch.body.clear();
+    let tables = &mut scratch.tables;
+    tables.number.clear();
+    tables.number.resize(ast.vars.len(), 0);
+    tables.suffix.clear();
+    tables.suffix.resize(ast.vars.len(), 0);
+    tables.locals.clear();
+    tables.named.clear();
+    let facts = if input.options.raw {
+        Facts { notes: input.facts.notes, size: input.facts.size, ..Facts::default() }
+    } else {
+        *input.facts
+    };
+    let mut printer = Printer {
+        input,
+        facts,
+        ast,
+        out: &mut scratch.body,
+        s: tables,
+        indent: 1,
+        bitwise: false,
+        next_number: 1,
+        returns: Returns::Nothing,
+    };
+    printer.compute_reprs();
+    printer.collect_labels();
+    printer.returns = printer.return_shape();
+    // Parameters take their names before the body numbers the locals.
+    printer.stmts(ast.body);
+    if ast.unreachable_body.is_some() {
+        printer.out.push_str("\n    // not reached from the entry:\n");
+        printer.stmts(ast.unreachable_body);
+    }
+    // The head is written last, when the locals are known.
+    printer.out = out;
+    printer.head();
+    out.push_str(&scratch.body);
+    out.push_str("}\n");
+}
+
+pub(crate) fn write_reg_comment(out: &mut String, prefix: &str, name: &str) {
+    out.push_str("/*");
+    out.push_str(prefix);
+    out.push_str(name);
+    out.push_str("*/ ");
+}
+
+/// The name a fact gives the variable.
+fn fact_name<'a>(facts: &Facts<'a>, var: &Var) -> Option<&'a str> {
+    let name = match (var.param, var.fact) {
+        (Some(param), _) => facts.params.and_then(|params| params.get(param as usize)?.name),
+        (None, Some(fact)) => facts.values.get(fact as usize).and_then(|fact| fact.name),
+        (None, None) => None,
+    };
+    name.filter(|name| text::is_identifier(name))
+}
+
+impl Printer<'_> {
+    // ---- names ----
+
+    pub(crate) fn var_name(&mut self, id: VarId) {
+        let var = self.ast.vars[id];
+        let first_use = self.s.number[id.index()] == 0;
+        if first_use && !matches!(var.kind, VarKind::Input(_)) {
+            self.s.locals.push(id);
+        }
+        let facts = self.facts;
+        if let Some(name) = fact_name(&facts, &var) {
+            if first_use {
+                self.s.number[id.index()] = NAMED;
+                // Two variables with one name: the later gets a numeric suffix.
+                let clashes = self
+                    .s
+                    .named
+                    .iter()
+                    .filter(|&&other| fact_name(&facts, &self.ast.vars[other]) == Some(name))
+                    .count();
+                self.s.suffix[id.index()] = if clashes == 0 { 0 } else { clashes as u32 + 1 };
+                self.s.named.push(id);
+            }
+            self.out.push_str(name);
+            if text::is_reserved_name(name) {
+                self.out.push('_');
+            }
+            let suffix = self.s.suffix[id.index()];
+            if suffix != 0 {
+                self.out.push('_');
+                text::dec(self.out, u64::from(suffix));
+            }
+            return;
+        }
+        match var.kind {
+            VarKind::Input(reg) => match var.param {
+                Some(param) => {
+                    self.s.number[id.index()] = NAMED;
+                    self.out.push('a');
+                    text::dec(self.out, u64::from(param) + 1);
+                }
+                None => {
+                    self.s.number[id.index()] = NAMED;
+                    let name = self.input.func.isa().reg_name(reg);
+                    self.out.push_str(name);
+                    // A register named like a generated name (`v1`) must not meet it.
+                    if text::is_reserved_name(name) {
+                        self.out.push('_');
+                    }
+                }
+            },
+            VarKind::Local | VarKind::Temp => {
+                if first_use {
+                    self.s.number[id.index()] = self.next_number;
+                    self.next_number += 1;
+                }
+                self.out.push('v');
+                text::dec(self.out, u64::from(self.s.number[id.index()]));
+            }
+        }
+    }
+
+    /// The name of a frame object: a parameter name, `local_<hex>` below the stack pointer at
+    /// entry, `stack_arg_<n>` / `shadow_<n>` above the return address.
+    pub(crate) fn frame_name(&mut self, object: &FrameObject) {
+        if let Some(param) = object.param {
+            let named = self.facts.params.and_then(|params| params.get(param as usize)?.name);
+            match named.filter(|name| text::is_identifier(name)) {
+                Some(name) => {
+                    self.out.push_str(name);
+                    if text::is_reserved_name(name) {
+                        self.out.push('_');
+                    }
+                }
+                None => {
+                    self.out.push('a');
+                    text::dec(self.out, u64::from(param) + 1);
+                }
+            }
+            return;
+        }
+        let abi = self.input.abi;
+        let word = i64::from(self.input.func.isa().ptr_bits / 8).max(1);
+        let offset = object.offset;
+        let ret = i64::from(abi.return_address_bytes);
+        let shadow = i64::from(abi.shadow_space);
+        let slot = |out: &mut String, name: &str, base: i64| {
+            out.push_str(name);
+            text::dec(out, ((offset - base) / word) as u64);
+            if (offset - base) % word != 0 {
+                out.push('_');
+                text::dec(out, ((offset - base) % word) as u64);
+            }
+        };
+        if offset < 0 {
+            self.out.push_str("local_");
+            text::hex_digits(self.out, offset.unsigned_abs());
+        } else if offset < ret {
+            self.out.push_str("ret_addr");
+            if offset != 0 {
+                self.out.push('_');
+                text::dec(self.out, offset as u64);
+            }
+        } else if offset < ret + shadow {
+            slot(self.out, "shadow_", ret);
+        } else {
+            slot(self.out, "stack_arg_", ret + shadow);
+        }
+    }
+
+    /// Finds the labels that are jumped to and how to name them.
+    fn collect_labels(&mut self) {
+        let ast = self.ast;
+        let func = self.input.func;
+        self.s.labels.clear();
+        for node in ast.stmts.iter() {
+            if let Stmt::Label(block) = node.stmt
+                && ast.label_is_used(block)
+            {
+                let va = func.first_inst(block).map_or(SYNTHETIC, |inst| func.inst_va(inst));
+                self.s.labels.push((va.0, block.as_u32()));
+            }
+        }
+        self.s.labels.sort_unstable();
+        self.s.labels.dedup();
+    }
+
+    fn label_name(&mut self, block: Block) {
+        let func = self.input.func;
+        let va = func.first_inst(block).map_or(SYNTHETIC, |inst| func.inst_va(inst));
+        let labels = &self.s.labels;
+        let start = labels.partition_point(|&(other, _)| other < va.0);
+        let shared = labels.get(start + 1).is_some_and(|&(other, _)| other == va.0);
+        self.out.push_str("L_");
+        if va == SYNTHETIC {
+            self.out.push('b');
+            text::dec(self.out, u64::from(block.as_u32()));
+        } else {
+            text::hex_digits(self.out, va.0);
+            if shared {
+                self.out.push_str("_b");
+                text::dec(self.out, u64::from(block.as_u32()));
+            }
+        }
+    }
+
+    // ---- the head: comment, signature, declarations ----
+
+    fn return_shape(&self) -> Returns {
+        let ast = self.ast;
+        if let Some(result) = self.facts.result {
+            return match result.regs {
+                [] => Returns::Nothing,
+                [reg] => Returns::Reg(*reg),
+                _ => Returns::Several,
+            };
+        }
+        let mut shown = RegSet::EMPTY;
+        let mut tail_call = false;
+        for effect in ast.effects.iter() {
+            match effect.kind {
+                EffectKind::Return => {
+                    let args = ast.effect_args(effect);
+                    for &index in ast.effect_shown(effect) {
+                        if let Some(arg) = args.get(index as usize).filter(|arg| arg.reg != NO_REG)
+                            && arg.reg.index() < RegSet::CAPACITY
+                        {
+                            shown.insert(arg.reg);
+                        }
+                    }
+                }
+                EffectKind::TailCall => tail_call = true,
+                _ => {}
+            }
+        }
+        let abi = self.input.abi;
+        let first_result = abi.int_results.first().copied();
+        let is_result = |reg| abi.int_results.first() == Some(&reg) || abi.vec_results.first() == Some(&reg);
+        match (shown.len(), shown.iter().next()) {
+            // One register, and the one a result would be in: a plain return value. Any other
+            // register (a callee-saved one not restored) is not a result: `__regs_t` names it.
+            (1, Some(reg)) if is_result(reg) => Returns::Reg(reg),
+            // A tail call hands on whatever its callee returns.
+            (0, _) => match first_result.filter(|_| tail_call) {
+                Some(reg) => Returns::Reg(reg),
+                None => Returns::Nothing,
+            },
+            _ => Returns::Several,
+        }
+    }
+
+    fn hint_type(&mut self, hint: Option<TypeHint>, bits: u32) {
+        match hint {
+            Some(TypeHint::Int { bits: hint_bits, signed: true }) if u32::from(hint_bits) == bits => {
+                self.out.push_str(signed_type(bits));
+            }
+            Some(TypeHint::Float) if matches!(bits, 32 | 64) => self.out.push_str(float_type(bits)),
+            Some(TypeHint::Ptr { pointee }) if bits == u32::from(self.input.func.isa().ptr_bits) => {
+                self.pointer_type(pointee.unwrap_or(u32::MAX));
+            }
+            _ => self.out.push_str(unsigned_type(bits)),
+        }
+    }
+
+    fn pointer_type(&mut self, pointee: u32) {
+        match self.facts.structs.get(pointee as usize).filter(|record| text::is_identifier(record.name)) {
+            Some(record) => {
+                self.out.push_str("struct ");
+                self.out.push_str(record.name);
+                self.out.push_str(" *");
+            }
+            None => self.out.push_str("void *"),
+        }
+    }
+
+    /// The declared type of a variable, with a trailing space unless it ends in `*`.
+    fn var_type(&mut self, var: &Var) {
+        let bits = var.ty.bits();
+        match var.class {
+            VarClass::Unsigned => self.out.push_str(unsigned_type(bits)),
+            VarClass::Signed => self.out.push_str(signed_type(bits)),
+            VarClass::Float => self.out.push_str(float_type(bits)),
+            VarClass::Pointer(pointee) => return self.pointer_type(pointee),
+        }
+        self.out.push(' ');
+    }
+
+    fn head(&mut self) {
+        let func = self.input.func;
+        let abi = self.input.abi;
+        let isa = func.isa();
+        let ast = self.ast;
+        // Comment.
+        self.out.push_str("// ");
+        text::hex(self.out, func.va.0);
+        self.out.push(' ');
+        self.function_name();
+        if let Some(size) = self.facts.size {
+            self.out.push_str(" (");
+            text::dec(self.out, size);
+            self.out.push_str(" bytes)");
+        }
+        self.out.push('\n');
+        for note in self.facts.notes {
+            self.out.push_str("// ");
+            for part in note.split(['\n', '\r']) {
+                self.out.push_str(part);
+            }
+            self.out.push('\n');
+        }
+        // Signature.
+        match self.returns {
+            Returns::Nothing => self.out.push_str("void"),
+            Returns::Several => self.out.push_str("__regs_t"),
+            Returns::Reg(reg) => {
+                let bits = isa.reg_ty(reg).map_or(64, |ty| ty.bits());
+                let hint = self.facts.result.and_then(|result| result.ty);
+                self.hint_type(hint, bits);
+                if self.facts.result.is_some_and(|result| result.likely) {
+                    self.out.push_str(" /* likely */");
+                }
+            }
+        }
+        if !self.out.ends_with('*') {
+            self.out.push(' ');
+        }
+        self.function_name();
+        self.out.push('(');
+        let mut any = false;
+        let mut in_signature = RegSet::EMPTY;
+        match self.facts.params {
+            Some(params) => {
+                for (index, param) in params.iter().enumerate() {
+                    if core::mem::replace(&mut any, true) {
+                        self.out.push_str(", ");
+                    }
+                    let input =
+                        ast.inputs.iter().copied().find(|&var| ast.vars[var].param == Some(index as u32));
+                    let object = ast.frame.iter().find(|object| object.param == Some(index as u32)).copied();
+                    match (input, object, param.loc) {
+                        (Some(var), _, _) => {
+                            self.var_type(&ast.vars[var]);
+                            self.var_name(var);
+                        }
+                        (None, Some(object), _) => {
+                            self.hint_type(param.ty, object.size * 8);
+                            if !self.out.ends_with('*') {
+                                self.out.push(' ');
+                            }
+                            self.frame_name(&object);
+                        }
+                        // A parameter the body never reads.
+                        (None, None, loc) => {
+                            let bits = match loc {
+                                ParamLoc::Reg(reg) => isa.reg_ty(reg).map_or(64, |ty| ty.bits()),
+                                ParamLoc::Stack(_) => u32::from(isa.ptr_bits),
+                            };
+                            self.hint_type(param.ty, bits);
+                            if !self.out.ends_with('*') {
+                                self.out.push(' ');
+                            }
+                            match param.name.filter(|name| text::is_identifier(name)) {
+                                Some(name) => self.out.push_str(name),
+                                None => {
+                                    self.out.push('a');
+                                    text::dec(self.out, index as u64 + 1);
+                                }
+                            }
+                        }
+                    }
+                    if param.likely {
+                        self.out.push_str(" /* likely */");
+                    }
+                }
+            }
+            None => {
+                // Raw: the ABI's argument registers that are read, in argument order.
+                for &reg in abi.int_args.iter().chain(abi.vec_args) {
+                    // An input the text never names (it only reaches an exit unchanged) is no
+                    // parameter.
+                    let found = ast.inputs.iter().copied().find(|&var| {
+                        ast.vars[var].kind == VarKind::Input(reg) && self.s.number[var.index()] != 0
+                    });
+                    let Some(var) = found else { continue };
+                    if core::mem::replace(&mut any, true) {
+                        self.out.push_str(", ");
+                    }
+                    self.var_type(&ast.vars[var]);
+                    self.var_name(var);
+                    if reg.index() < RegSet::CAPACITY {
+                        in_signature.insert(reg);
+                    }
+                }
+            }
+        }
+        if !any {
+            self.out.push_str("void");
+        }
+        self.out.push_str(")\n{\n");
+
+        // Registers read at entry that are no parameter.
+        let mut declared = false;
+        for &var in &ast.inputs {
+            let data = ast.vars[var];
+            let VarKind::Input(reg) = data.kind else { continue };
+            if data.param.is_some() || in_signature.contains(reg) || self.s.number[var.index()] == 0 {
+                continue;
+            }
+            self.out.push_str(INDENT);
+            self.var_type(&data);
+            self.var_name(var);
+            self.out.push_str("; // = ");
+            self.out.push_str(isa.reg_name(reg));
+            self.out.push_str(" at entry\n");
+            declared = true;
+        }
+        declared |= self.declare_locals();
+        for object in &ast.frame {
+            if object.param.is_some() {
+                continue;
+            }
+            self.out.push_str(INDENT);
+            if object.scalar {
+                self.out.push_str(unsigned_type(object.size * 8));
+                self.out.push(' ');
+                self.frame_name(object);
+            } else {
+                self.out.push_str("uint8_t ");
+                self.frame_name(object);
+                self.out.push('[');
+                text::dec(self.out, u64::from(object.size));
+                self.out.push(']');
+            }
+            self.out.push(';');
+            // Above the stack pointer at entry: the caller's memory, not a local.
+            if object.offset >= 0 {
+                self.out.push_str(" // in the caller's frame: entry sp + ");
+                text::dec(self.out, object.offset as u64);
+            }
+            self.out.push('\n');
+            declared = true;
+        }
+        if declared {
+            self.out.push('\n');
+        }
+    }
+
+    /// Declares the locals, grouped by type in order of first appearance.
+    fn declare_locals(&mut self) -> bool {
+        let ast = self.ast;
+        let locals = core::mem::take(&mut self.s.locals);
+        let key = |var: &Var| (var.class, text::container(var.ty.bits()), var.ty.bits() == 1);
+        let mut done = 0;
+        // `number` doubles as the "declared" mark from here on.
+        while done < locals.len() {
+            let first = locals[done];
+            done += 1;
+            if self.s.number[first.index()] == 0 {
+                continue;
+            }
+            let group = key(&ast.vars[first]);
+            self.out.push_str(INDENT);
+            let mut line_start = self.out.len() - INDENT.len();
+            self.var_type(&ast.vars[first]);
+            let pointer = matches!(ast.vars[first].class, VarClass::Pointer(_));
+            let mut any = false;
+            for &var in &locals[done - 1..] {
+                if self.s.number[var.index()] == 0 || key(&ast.vars[var]) != group {
+                    continue;
+                }
+                if core::mem::replace(&mut any, true) {
+                    self.out.push(',');
+                    if self.out.len() - line_start > DECL_WIDTH {
+                        self.out.push('\n');
+                        line_start = self.out.len();
+                        self.out.push_str(INDENT);
+                        self.out.push_str(INDENT);
+                    } else {
+                        self.out.push(' ');
+                    }
+                    if pointer {
+                        self.out.push('*');
+                    }
+                }
+                self.var_name(var);
+                let likely = ast.vars[var]
+                    .fact
+                    .and_then(|fact| self.facts.values.get(fact as usize))
+                    .is_some_and(|fact| fact.likely);
+                if likely {
+                    self.out.push_str(" /* likely */");
+                }
+                self.s.number[var.index()] = 0;
+            }
+            self.out.push_str(";\n");
+        }
+        let any = !locals.is_empty();
+        self.s.locals = locals;
+        any
+    }
+
+    fn function_name(&mut self) {
+        let va = self.input.func.va;
+        match self.input.names.function_name(va).filter(|name| text::is_identifier(name)) {
+            Some(name) => self.out.push_str(name),
+            None => {
+                self.out.push_str("sub_");
+                text::hex_digits(self.out, va.0);
+            }
+        }
+    }
+
+    // ---- statements ----
+
+    fn begin(&mut self) {
+        for _ in 0..self.indent {
+            self.out.push_str(INDENT);
+        }
+    }
+
+    fn end(&mut self, va: Va) {
+        if self.input.options.addr_comments && va != SYNTHETIC {
+            self.out.push_str(" // ");
+            text::hex(self.out, va.0);
+        }
+        self.out.push('\n');
+    }
+
+    /// The representation an assignment to `var` needs of its right-hand side.
+    pub(crate) fn assign_want(&self, var: VarId) -> Want {
+        let var = &self.ast.vars[var];
+        match var.class {
+            VarClass::Float => Want::F,
+            _ if text::is_standard(var.ty.bits()) => Want::Int,
+            // A bit, or a width held in a wider container: the stored value is exact.
+            _ => Want::Z,
+        }
+    }
+
+    fn assign(&mut self, var: VarId, value: crate::ExprId) {
+        self.var_name(var);
+        self.out.push_str(" = ");
+        // A pointer variable takes a pointer.
+        if let VarClass::Pointer(pointee) = self.ast.vars[var].class
+            && self.s.reprs.get(value.index()) != Some(&Repr::P)
+        {
+            self.out.push('(');
+            self.pointer_type(pointee);
+            self.out.push(')');
+            return self.expr(value, Want::Z, Ctx::UNARY);
+        }
+        let want = self.assign_want(var);
+        self.expr(value, want, Ctx::NONE);
+    }
+
+    fn block(&mut self, first: StmtId) {
+        self.indent += 1;
+        self.stmts(first);
+        self.indent -= 1;
+    }
+
+    fn stmts(&mut self, first: StmtId) {
+        let ast = self.ast;
+        let mut after_noreturn = false;
+        let mut at = first;
+        while let Some(id) = at.expand() {
+            let node = ast.stmts[id];
+            at = node.next;
+            // The point after a call that does not return prints as a remark on the call.
+            let skip = after_noreturn && node.stmt == Stmt::Unreachable;
+            after_noreturn = matches!(node.stmt, Stmt::Effect(effect) if ast.effects[effect].noreturn);
+            if !skip {
+                self.stmt(id, at.is_none());
+            }
+        }
+    }
+
+    fn if_chain(&mut self, id: StmtId) {
+        let ast = self.ast;
+        let node = ast.stmts[id];
+        let Stmt::If { cond, then_body, else_body } = node.stmt else { return };
+        self.out.push_str("if (");
+        self.condition(cond, Ctx::NONE);
+        self.out.push_str(") {");
+        self.end(node.va);
+        self.block(then_body);
+        self.begin();
+        self.out.push('}');
+        let Some(first_else) = else_body.expand() else {
+            return self.out.push('\n');
+        };
+        self.out.push_str(" else ");
+        // `else if`: an else arm that is exactly one `if`.
+        if matches!(ast.stmt(first_else), Stmt::If { .. }) && ast.stmts[first_else].next.is_none() {
+            return self.if_chain(first_else);
+        }
+        self.out.push_str("{\n");
+        self.block(else_body);
+        self.begin();
+        self.out.push_str("}\n");
+    }
+
+    fn comma_list(&mut self, first: StmtId) {
+        let ast = self.ast;
+        let mut any = false;
+        for id in ast.body(first) {
+            if let Stmt::Assign { var, value } = ast.stmt(id) {
+                if core::mem::replace(&mut any, true) {
+                    self.out.push_str(", ");
+                }
+                self.var_name(var);
+                self.out.push_str(" = ");
+                let want = self.assign_want(var);
+                self.expr(value, want, Ctx::NONE);
+            }
+        }
+    }
+
+    fn stmt(&mut self, id: StmtId, last: bool) {
+        let ast = self.ast;
+        let node = ast.stmts[id];
+        if let Stmt::Label(block) = node.stmt {
+            if !ast.label_is_used(block) {
+                return;
+            }
+            for _ in 1..self.indent {
+                self.out.push_str(INDENT);
+            }
+            self.label_name(block);
+            // A label needs a statement after it.
+            self.out.push_str(if last { ":;\n" } else { ":\n" });
+            return;
+        }
+        self.begin();
+        match node.stmt {
+            Stmt::Assign { var, value } => {
+                self.assign(var, value);
+                self.out.push(';');
+            }
+            Stmt::Store { addr, value } => self.store(addr, value),
+            Stmt::Effect(effect) => self.effect_stmt(&ast.effects[effect]),
+            Stmt::Exit(effect) => self.exit(&ast.effects[effect]),
+            Stmt::Intrinsic { id: intrinsic, args, outs } => {
+                let desc = self.input.func.isa().intrinsics.get(intrinsic as usize);
+                let outs = ast.out_list(outs);
+                let results = desc.map_or(0, |desc| desc.results.len());
+                let single = results == 1;
+                if let (true, Some(out)) = (single, outs.first()) {
+                    self.var_name(out.var);
+                    self.out.push_str(" = ");
+                }
+                self.out.push_str(desc.map_or("intrinsic", |desc| desc.name));
+                self.out.push('(');
+                let mut any = false;
+                for &arg in ast.expr_list(args) {
+                    if core::mem::replace(&mut any, true) {
+                        self.out.push_str(", ");
+                    }
+                    self.expr(arg, Want::Z, Ctx::NONE);
+                }
+                if !single {
+                    for index in 0..results {
+                        if core::mem::replace(&mut any, true) {
+                            self.out.push_str(", ");
+                        }
+                        match outs.iter().find(|out| out.reg.index() == index) {
+                            Some(out) => {
+                                self.out.push('&');
+                                self.var_name(out.var);
+                            }
+                            None => self.out.push_str("NULL"),
+                        }
+                    }
+                }
+                self.out.push_str(");");
+            }
+            Stmt::Eval(value) => {
+                self.out.push_str("(void)(");
+                self.expr(value, Want::Arg, Ctx::NONE);
+                self.out.push_str(");");
+            }
+            Stmt::TrapIf { cond, kind } => {
+                self.out.push_str("if (");
+                self.condition(cond, Ctx::NONE);
+                self.out.push_str(") __trap(\"");
+                self.out.push_str(kind.name());
+                self.out.push_str("\");");
+            }
+            Stmt::If { .. } => return self.if_chain(id),
+            Stmt::Loop { body } => {
+                self.out.push_str("for (;;) {");
+                self.end(node.va);
+                self.block(body);
+                self.begin();
+                self.out.push_str("}\n");
+                return;
+            }
+            Stmt::While { cond, body } => {
+                self.out.push_str("while (");
+                self.condition(cond, Ctx::NONE);
+                self.out.push_str(") {");
+                self.end(node.va);
+                self.block(body);
+                self.begin();
+                self.out.push_str("}\n");
+                return;
+            }
+            Stmt::DoWhile { body, cond } => {
+                self.out.push_str("do {\n");
+                self.block(body);
+                self.begin();
+                self.out.push_str("} while (");
+                self.condition(cond, Ctx::NONE);
+                self.out.push_str(");");
+            }
+            Stmt::For { init, cond, step, body } => {
+                self.out.push_str("for (");
+                self.comma_list(init);
+                self.out.push_str("; ");
+                self.condition(cond, Ctx::NONE);
+                self.out.push_str("; ");
+                self.comma_list(step);
+                self.out.push_str(") {");
+                self.end(node.va);
+                self.block(body);
+                self.begin();
+                self.out.push_str("}\n");
+                return;
+            }
+            Stmt::Switch { value, cases } => {
+                let signed = self.s.reprs.get(value.index()) == Some(&Repr::S);
+                let bits = ast.ty(value).bits();
+                self.out.push_str("switch (");
+                self.expr(value, if signed { Want::S } else { Want::Z }, Ctx::NONE);
+                self.out.push_str(") {");
+                self.end(node.va);
+                for case in ast.case_list(cases) {
+                    self.begin();
+                    let mut any = false;
+                    for &case_value in ast.case_value_list(case.values) {
+                        if core::mem::replace(&mut any, true) {
+                            self.out.push(' ');
+                        }
+                        self.out.push_str("case ");
+                        if signed && bits <= 64 {
+                            let shift = 64 - bits.max(1);
+                            text::signed(self.out, ((case_value << shift) as i64) >> shift);
+                        } else {
+                            text::unsigned(self.out, case_value, false);
+                        }
+                        self.out.push(':');
+                    }
+                    if case.default {
+                        self.out.push_str(if any { " default:" } else { "default:" });
+                    }
+                    self.out.push('\n');
+                    self.block(case.body);
+                }
+                self.begin();
+                self.out.push_str("}\n");
+                return;
+            }
+            Stmt::Break => self.out.push_str("break;"),
+            Stmt::Continue => self.out.push_str("continue;"),
+            Stmt::Goto(block) => {
+                self.out.push_str("goto ");
+                self.label_name(block);
+                self.out.push(';');
+            }
+            Stmt::Trap(kind) => {
+                self.out.push_str("__trap(\"");
+                self.out.push_str(kind.name());
+                self.out.push_str("\");");
+            }
+            Stmt::Unreachable => self.out.push_str("__unreachable();"),
+            Stmt::Label(_) => {}
+        }
+        self.end(node.va);
+    }
+
+    fn store(&mut self, addr: crate::ExprId, value: crate::ExprId) {
+        let bits = self.ast.ty(value).bits();
+        let float = self.s.reprs.get(value.index()) == Some(&Repr::F) && matches!(bits, 32 | 64);
+        if !matches!(bits, 8 | 16 | 32 | 64 | 128 | 256 | 512) {
+            // No C type has this size: the helper writes exactly `bits / 8` bytes.
+            self.out.push_str("store_w(");
+            self.expr(addr, Want::Arg, Ctx::NONE);
+            self.out.push_str(", ");
+            self.expr(value, Want::Z, Ctx::NONE);
+            self.out.push_str(", ");
+            text::dec(self.out, u64::from(bits / 8));
+            return self.out.push_str(");");
+        }
+        if self.place(addr, bits, true) {
+            self.out.push_str(" = ");
+            self.expr(value, Want::Int, Ctx::NONE);
+        } else if float {
+            self.load(addr, bits, Want::F, Ctx::NONE);
+            self.out.push_str(" = ");
+            self.expr(value, Want::F, Ctx::NONE);
+        } else {
+            self.load(addr, bits, Want::Z, Ctx::NONE);
+            self.out.push_str(" = ");
+            self.expr(value, Want::Int, Ctx::NONE);
+        }
+        self.out.push(';');
+    }
+
+    /// A call or an unknown effect as a statement.
+    fn effect_stmt(&mut self, effect: &Effect) {
+        let ast = self.ast;
+        if effect.kind == EffectKind::Unknown {
+            self.out.push_str("__unknown(\"");
+            self.out.push_str(effect.reason.name());
+            if let Some(mnemonic) = self.input.names.mnemonic(effect.va) {
+                self.out.push(' ');
+                for byte in
+                    mnemonic.bytes().filter(|byte| byte.is_ascii_graphic() && !matches!(byte, b'"' | b'\\'))
+                {
+                    self.out.push(byte as char);
+                }
+            }
+            if effect.mem != fd_ir::MemEffect::None {
+                self.out.push_str(" mem=");
+                self.out.push_str(effect.mem.name());
+            }
+            self.out.push('"');
+            if !ast.effect_shown(effect).is_empty() || !ast.effect_outs(effect).is_empty() {
+                self.out.push_str(", ");
+            }
+            self.effect_args(effect, true);
+            self.out.push_str(");");
+            return;
+        }
+        if let Some(out) = effect.primary.and_then(|index| ast.effect_outs(effect).get(index as usize))
+            && out.var.is_some()
+        {
+            self.var_name(out.var);
+            self.out.push_str(" = ");
+            if let VarClass::Pointer(pointee) = ast.vars[out.var].class {
+                self.out.push('(');
+                self.pointer_type(pointee);
+                self.out.push(')');
+            }
+        }
+        self.call(effect);
+        self.out.push(';');
+        if effect.noreturn {
+            self.out.push_str(" /* does not return */");
+        }
+    }
+
+    /// `return`, a tail call or an unresolved indirect jump.
+    fn exit(&mut self, effect: &Effect) {
+        let ast = self.ast;
+        let isa = self.input.func.isa();
+        let args = ast.effect_args(effect);
+        match effect.kind {
+            EffectKind::Return => match self.returns {
+                Returns::Nothing => self.out.push_str("return;"),
+                Returns::Reg(reg) => {
+                    // The register's value, shown or not: the function returns one.
+                    match args.iter().find(|arg| arg.reg == reg) {
+                        Some(arg) => {
+                            self.out.push_str("return ");
+                            if self.facts.result.is_none() {
+                                write_reg_comment(self.out, "", isa.reg_name(reg));
+                            }
+                            self.expr(arg.value, Want::Int, Ctx::NONE);
+                            self.out.push(';');
+                        }
+                        None => self.out.push_str("return;"),
+                    }
+                }
+                Returns::Several => {
+                    self.out.push_str("return __regs(");
+                    let mut any = false;
+                    for &index in ast.effect_shown(effect) {
+                        let Some(arg) = args.get(index as usize) else { continue };
+                        if core::mem::replace(&mut any, true) {
+                            self.out.push_str(", ");
+                        }
+                        write_reg_comment(self.out, "", isa.reg_name(arg.reg));
+                        self.expr(arg.value, Want::Int, Ctx::NONE);
+                    }
+                    self.out.push_str(");");
+                }
+            },
+            EffectKind::TailCall => {
+                if self.returns == Returns::Nothing {
+                    self.call(effect);
+                    self.out.push_str("; return;");
+                } else if self.returns == Returns::Several {
+                    self.out.push_str("return __tailcall(");
+                    self.call(effect);
+                    self.out.push_str(");");
+                } else {
+                    self.out.push_str("return ");
+                    self.call(effect);
+                    self.out.push(';');
+                }
+            }
+            _ => {
+                self.out.push_str("__indirect_jump(");
+                self.expr(effect.target, Want::Int, Ctx::NONE);
+                if !ast.effect_shown(effect).is_empty() {
+                    self.out.push_str(", ");
+                }
+                self.effect_args(effect, false);
+                self.out.push_str(");");
+            }
+        }
+    }
+}

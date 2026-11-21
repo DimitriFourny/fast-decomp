@@ -1,0 +1,332 @@
+# fd-emit: SSA + region tree → C-like text
+
+`fd-emit` prints one function: its SSA IR ([IR.md](IR.md)) and its region tree
+([STRUCTURE.md](STRUCTURE.md)), plus whatever analysis knows about it (`Facts`) and a name resolver
+(`Names`). Code: `crates/fd-emit/src/` (`ast.rs` the tree, `lower/` IR → AST, `print/` AST → text,
+`interp.rs` the AST interpreter, `check.rs` the validity check, `facts.rs`, `fd_prelude.h`).
+
+```rust
+let mut scratch = EmitScratch::new();                          // one per thread, reused
+let input = EmitInput { func: &func, cfg: &cfg, dom: &dom, regions: &regions, abi,
+                        facts: &Facts::default(), names: &NoNames, options: EmitOptions::default() };
+let stats: EmitStats = fd_emit::emit(&input, &mut text, &mut scratch);   // appends to `text`
+fd_emit::check_ast(&input, &[1, 2, 3])?;                        // --verify: AST vs IR traces
+```
+
+`func` is in SSA form and verifier-clean; `cfg`, `dom` and `regions` are up to date (`regions` is
+what `fd_structure::structure` produced, `verify_regions` accepts it). `emit` never fails and never
+panics on such input. `EmitOptions { addr_comments, raw, no_coalesce }`: a `// 0x401234` comment
+after each statement; the raw presentation (all facts ignored, every snapshot register printed);
+no coalescing (debugging). `lower` and `print` are the two halves of `emit`.
+
+## 1. Two layers
+
+1. **Lowering** (`lower/`) turns IR + regions into an `Ast`: every decision that has a meaning is
+   taken here (which value is a variable, where copies go, what is inlined, how the tree maps to
+   statements).
+2. **Printing** (`print/`) turns the `Ast` into text: types, casts, precedence, names, literals.
+
+The `Ast` is executable: `AstInterp` runs it with the IR's own evaluation function (`fd_ir::eval`),
+`Memory`, `Oracle` and `Trace`, so the lowering is checked by comparing traces with
+`fd_ir::Interp` (section 7). The printer is checked separately by compiling the text (section 7).
+
+### The AST (`ast.rs`)
+
+Arena vectors in one `Ast`, cleared and reused per function; ids are `u32` (`ExprId`, `StmtId`,
+`VarId`, `EffectId`).
+
+| `Expr` (each node has a bit width) | Meaning |
+| --- | --- |
+| `Const`, `ConstWide` | a constant |
+| `Var(v)` | a variable |
+| `FrameAddr(off)` | `entry sp + off` |
+| `Op { op, sub, aux, args }` | a pure IR op, evaluated by `fd_ir::eval`; `Select` evaluates the chosen arm only |
+| `Load(addr)` | a little-endian read |
+| `Undef(site)` | an `Undef` (`undef.clobber r` keeps its register) |
+| `Intrinsic { id, args }` | a pure single-result intrinsic |
+| `Call(effect)` | a call evaluated here; its value is the primary output |
+| `Not`, `And`, `Or` | logical, short-circuit |
+| `Seq { assigns, value }` | `(v1 = e1, .., value)`: an operand block of a condition |
+
+| `Stmt` | Meaning |
+| --- | --- |
+| `Assign`, `Store`, `Effect(call or unknown)`, `Intrinsic`, `Eval(e)` (a division kept for its trap), `TrapIf` | straight-line |
+| `If`, `Loop` (`for (;;)`), `While`, `DoWhile`, `For { init, cond, step, body }`, `Switch { value, cases }` | structured; a case body that completes falls into the next, as in C |
+| `Break`, `Continue`, `Goto(block)`, `Label(block)` | jumps, with C's meaning (`continue` in a `for` runs the step) |
+| `Exit(effect)` (`Return`, `TailCall`, `IndirectJump`), `Trap`, `Unreachable` | the end of a path |
+
+An `Effect` keeps the target, the full register snapshot (`args`, site order), which of them the
+text shows (`shown`), the outputs (`outs`: register → variable), the primary output (`v = f(..)`),
+`writes`, memory effect, `noreturn` and the `likely` mark. Variables (`Var`) have a width, a kind
+(`Local`, `Input(reg)` = the register at entry, `Temp`), a declared class (`Unsigned`, `Signed`,
+`Float`, `Pointer(struct)`) and optional fact links.
+
+## 2. The dialect
+
+The text is C as gcc compiles it for x86-64 with `-std=gnu17 -fwrapv -fno-strict-aliasing`, with
+`fd_prelude.h` (shipped in the crate as `fd_emit::PRELUDE`). Rules the printer follows:
+
+- **Types.** Widths print as `bool` (1 bit), `uint8_t … uint64_t`, `uint128_t`; signed variables
+  `int8_t … int64_t`, `int128_t`; `float`/`double` for float values; a width C has no type for
+  (9, 33 bits) lives in the next container (`uint16_t`, `uint64_t`) and is kept exact by masking.
+  Lane-wise values are `uint128_t` (`v128_t`), `v256_t`, `v512_t`.
+- **Arithmetic is modular on the printed type** (`-fwrapv`); a conversion to a narrower or signed
+  type keeps the low bits (gcc's definition); `>>` of a signed value is arithmetic. A signed reading
+  is always an explicit cast or a signed-typed operand. Integer promotion is handled by the
+  representation rule below; nothing relies on undefined behaviour except the division traps,
+  which are the IR's traps as well (x86 `idiv` faults on `INT_MIN / -1` and on zero).
+- **Representations.** Each expression node is printed in one of: `Z` (the C value is the node's
+  value zero-extended; at 32 bits and more exactly the unsigned type of that width), `S` (the value
+  sign-extended in a signed type), `D` (only the low `w` bits are right: narrow arithmetic after
+  promotion, odd widths in a container), `F`, `P` (a pointer), `Lit`. Each operator asks its
+  operands for the representation it needs (`Want`: exact unsigned, exact signed, low bits,
+  any-integer, call argument, float) and the printer inserts the cast, mask, `sext(x, bits)` or
+  `as_f64(x)` that converts. So `slt` on a value also used unsigned is `(int32_t)a < (int32_t)b`,
+  8-bit `add` is `(uint8_t)(a + b)` where the full value is needed, `ashr` is
+  `(int32_t)x >> n`, `sext` is a cast chain, and a 9-bit compare is `sext(a, 9) < sext(b, 9)`.
+- **Signedness per variable.** A variable read only by signed operations (and as a standard
+  width) is declared signed; one only produced and read by float operations is `float`/`double`;
+  everything else unsigned. A type fact overrides.
+- **Shifts.** `<<`/`>>` only when the count is provably below the width (a constant, or masked
+  by a constant below it); otherwise `shl32(x, n)`, which is exact for every count.
+- **Constants.** Small values decimal, masks and large values hex, `u128(hi, lo)` above 64 bits,
+  signed literals in signed contexts (`INT64_MIN` for the one without a literal). A pointer-sized
+  constant that the resolver knows prints as its name: a string literal (`"..."`, every byte
+  outside printable ASCII as a three-digit octal escape, `?` escaped), `name`, `&data_name`,
+  `sub_401230`, `&g_14000a0c0`.
+- **Readability.** `else if` chains; a condition is negated rather than leaving an empty `then`
+  arm, comparisons are negated by their inverse (`x < 10`, not `!(x >= 10)`); constants on the
+  right; `x - 8` for `x + 0xff..f8`; `a < b == c` and similar mixes get parentheses; switch cases
+  sorted by value, `case 1: case 2:` grouped, values in the selector's signedness.
+
+### Helpers (`fd_prelude.h`)
+
+| Group | Names (`W` = 8, 16, 32, 64, 128; `_w(.., bits)` forms for other widths) |
+| --- | --- |
+| shifts and rotates | `shlW lshrW ashrW rolW rorW` (count of any width) |
+| min/max, saturation | `uminW umaxW sminW smaxW`, `addsat_uW subsat_uW addsat_sW subsat_sW`, `truncsat_uW truncsat_sW truncsat_suW` (operand of any width) |
+| bit counts | `clzW ctzW popcntW bswapW`, `parity8(x)` (x86 PF of the low byte) |
+| products | `mulhi_uW mulhi_sW` |
+| flags | `add_carry_uW adc_carry_uW(a, b, c) sub_borrow_uW sbb_borrow_uW add_overflow_sW adc_overflow_sW sub_overflow_sW sbb_overflow_sW` |
+| bits | `sext(x, bits)`, `insert128(a, b, lo, bits)`, `store_w(addr, value, bytes)`, `u128(hi, lo)` |
+| floats | `as_f32 as_f64 as_u32 as_u64` (bit reinterpretation), `f32_min_x86` / `_ieee` / `_num` and `max`, `f64_to_i32_trunc` (`_nearest _floor _ceil _away`, `_sat`; `i`/`u`, 32/64), `math.h` (`sqrt fma rint trunc floor ceil round fabs islessgreater isunordered`) |
+| lanes, wide ops | `v_<op><lane>x<lanes>(..)` (`v_add32x4`, `v_sgt16x8`, `v_shuffle32x4(a, b, i..)`, `-1` = zero lane), `<op><bits>(..)` above 128 bits: named in the text, **not defined** in the prelude |
+
+Integer helpers are exact for every input (counts at or above the width, the most negative
+value, zero for bit counts) and are tested against `fd_ir::eval` by compiling them (section 7).
+
+### Markers: everything not proven is visible
+
+| IR | Text |
+| --- | --- |
+| `Unknown` | `__unknown("unlifted <mnemonic> mem=rw", /*rdi*/ x, /*out rax*/ &v3);` |
+| `IndirectJump` | `__indirect_jump(target, /*rax*/ v1, ..);` |
+| `Undef` | `__undef64()` (a value nobody defines; one per use) |
+| `undef.clobber r` | `__clobbered_rcx` (what a call left in `rcx`, premise P1) |
+| `Trap`, `TrapIf` | `__trap("ud");`, `if (c) __trap("de");` |
+| `Unreachable` | `__unreachable();`, or `/* does not return */` after a `noreturn` call |
+| a `likely` fact | `/* likely */` after the parameter, result type, declaration or call |
+| diagnostics, notes | `// ...` lines of the header comment |
+
+## 3. Lowering (`lower/`), in four linear passes
+
+1. **`classify`.** A worklist from the roots (stores, calls, unknown effects, impure intrinsics,
+   trapping divisions, terminators, everything in unreachable blocks) marks the needed
+   instructions: a needed value needs its operands, a needed parameter the argument on every edge
+   into its block. Values that only feed dead parameters, and dead cycles of parameters, vanish.
+   The same pass counts uses. Then, per block in reverse postorder, every needed instruction gets a
+   class: `Leaf` (constants, `entry sp + c`, `undef.clobber`: rebuilt at each use), `Cast` (a width
+   cast of a variable used several times: rebuilt), `Alias` (a repeated `EntryReg`), `Inline` (part
+   of its only user's expression), `Var`, `Out` (a projection), `Param`, `Input`, `Stmt`.
+2. **`coalesce`** (out of SSA, section 4).
+3. **`assign_vars`**: one variable per coalescing class or lone variable-like value, in position
+   order.
+4. **`build`**: one walk of the region tree writes the statements (section 5); then
+   `finish_vars` decides the declared classes and the frame layout.
+
+### When a value may be inlined (validity conditions)
+
+A value used exactly once becomes part of its user's expression when moving its evaluation there
+cannot change the trace:
+
+- a pure op that cannot trap: always, within the depth limit (12 levels), except into a block the
+  entry does not reach;
+- a `Load`, or a division that can trap: only into a user in the **same block** with no
+  store, call, unknown effect, impure intrinsic or `TrapIf` between them (per-block *epochs*
+  count those barriers; the load's epoch must equal its user's);
+- a call's primary result (its fact's first result register, else the ABI's first integer result
+  register; any other output is an explicit `/*out reg*/ &v` argument): only into the **next
+  statement**, as the only call of that statement, and not next to a load or a trapping division
+  whose order relative to the call C would leave unspecified;
+- a division or call is never moved into a block argument (the copy runs only when its edge is
+  taken), into an arm of a `?:`, or into a snapshot operand a fact hides.
+
+Because of these rules every statement has at most one effect-sensitive operation, so C's
+unspecified evaluation order of operands cannot change what the text does. Everything else is a
+variable assigned where the instruction stands.
+
+## 4. Out of SSA
+
+Block parameters become variables; the arguments of each edge are a parallel copy placed where
+STRUCTURE.md section 2 puts the edge's transfer (after the block, first in an `if` arm or case,
+after a loop for a `while` exit). A parallel copy is sequentialised by repeatedly emitting a copy
+whose destination no pending source still reads; when none is left, every pending copy is on a
+cycle and one source is saved in a temporary (`stats.temps`). This is the classic algorithm: no
+lost copy, no swap problem.
+
+**Coalescing** merges a parameter with its arguments when their live ranges do not intersect, so
+most copies vanish and a loop counter prints `i = i + 1`. Candidates are the needed parameters and
+the variable-like values passed to them. Liveness is computed for the *lowered* program: a value is
+read where the statement that contains its (possibly inlined) user stands, block arguments are read
+on their edge. Each candidate's live range is walked once from its reads up to its definition. Two
+classes merge when no member of one is live just after the definition of a member of the other; the
+test walks the union in dominance order with a stack of dominating members and checks each member
+against its nearest dominating member of the other class (Budimlić et al.; dominance is a preorder
+interval test), which is exact for strict SSA. Back edges are tried first (their copies run most
+often). Limits: classes stop growing at 256 members; past `32 ×` the function's instructions of
+live-range entries nothing is coalesced (`stats.coalesce_skipped`). A register input stands for the
+value at entry, so when the entry block is entered again it keeps its own variable.
+
+## 5. Statements from the region tree
+
+- **Blocks, `if`, conditions.** Head instructions, then the condition tree: the head's branch value,
+  operand blocks as expressions (`Seq` when an operand block assigns a variable it uses twice).
+  Arms print their copies first; an empty `then` arm swaps with the `else` arm under a negated
+  condition; an `if` with two empty arms disappears unless its test calls or can trap.
+- **Loops.** `for (;;)` always; `while (c)` and `do { } while (c)` only when STRUCTURE.md's
+  permissions hold for the copies the coalescer left (the staying arm of a `do-while` has none; the
+  exit arm's copies go after the loop only when it is the loop's only `break`). A `while` whose last
+  node is a block of at most three assignments and copies becomes `for (init; c; step)`, the
+  assignment in front of the loop moving into `init` when the step assigns the same variable.
+- **`break`/`continue`/`goto`.** As the transfers say, with C's own meaning checked: `continue` is
+  printed only where C's `continue` reaches the loop's continue target (the header, or a tail that
+  prints nothing, or the `for` step, or the `do-while` test that prints nothing else); otherwise a
+  `goto` to a label the emitter adds. A label is placed once per block, also when the tree holds a
+  block twice (a duplicated exit).
+- **Switch.** Cases sorted by value with their fallthrough runs kept together; a case that completes
+  ends with `break;` unless it ends in a jump; `default: break;` alone is dropped.
+- **Exits.** `return expr;`, `return f(args);` for a tail call, `__indirect_jump(..)`, from the
+  instruction itself.
+
+## 6. Facts, names, presentation
+
+### `Facts` (all optional; `Facts::default()` is the raw presentation)
+
+| Field | Meaning |
+| --- | --- |
+| `params: Option<&[ParamFact]>` | the parameter list in order: `loc` (`Reg(r)`: the function's `EntryReg r`; `Stack(off)`: the frame location at `entry sp + off`), `ty`, `name` (else `a<n>`), `likely`. `None`: the ABI's argument registers the text reads, in ABI order, named after the register |
+| `result: Option<ResultFact>` | which registers of the `Return` snapshot are the result (`regs`, empty = `void`), `ty`, `likely`. `None`: the shown candidate registers decide: none → `void`, one → that register's type, several → `__regs_t` with `return __regs(/*rax*/ a, /*rdx*/ b);` |
+| `calls: &[CallFact]` (sorted by `call`) | per `Call`/`TailCall`: `args` (values in order: snapshot operands or any dominating value, e.g. a stack argument), `results` (primary first), `likely`. Without one the call prints its snapshot: `f(/*rdi*/ a, /*rsi*/ b)` |
+| `values: &[ValueFact]` (sorted by `value`) | per value: `ty`, `name`, `likely` for the variable that holds it |
+| `structs: &[StructFact]` | `name` and `fields` (`offset`, `bits`, `name`): a pointer-typed variable prints `p->field` for an access of a field's width at its offset |
+| `notes: &[&str]` | header comment lines (diagnostics, premise notes) |
+| `size: Option<u64>` | bytes, for the header |
+
+`TypeHint`: `Int { bits, signed }`, `Bool`, `Float`, `Ptr { pointee: Option<struct index> }`; a hint
+whose width disagrees with the value is ignored. A name that is not a C identifier is ignored; one
+that looks like a generated name or a keyword gets a trailing `_`.
+
+### `Names` (every method optional)
+
+`function_name(va)`, `import_name(va)` (an import's slot or stub), `import_at(site)` (the import a
+call or jump instruction at `site` goes to), `data_name(va)`, `string_literal(va) -> Option<&[u8]>`,
+`address_kind(va)` (`Code` → `sub_<hex>`, `Data` → `&g_<hex>` for unnamed addresses),
+`mnemonic(va)` (for `__unknown`). Names must be C identifiers.
+
+### Snapshots in the readable presentation
+
+Without facts, a snapshot shows every register except those that provably carry nothing: what a
+call left in the register (`undef.clobber` of itself), the stack pointer where the call model puts
+it (any frame offset at a call, `entry sp` at a tail call, `entry sp + return_address_bytes` at a
+return), and at exits a register that still holds its entry value when the caller expects it kept
+(any register at a `Return`, a callee-saved one at a tail call or indirect jump). A call keeps an
+argument register that holds the caller's own entry value (a wrapper passes its arguments on).
+`raw` shows everything.
+
+### Names and layout of the text
+
+Header comment (`// 0x401000 name (N bytes)`, notes), signature, declarations (inputs that are not
+parameters with `// = rbx at entry`, locals grouped by type in order of first appearance, frame
+objects), a blank line, the body, the blocks the entry does not reach under
+`// not reached from the entry:`. Locals are `v1, v2, …` in order of first appearance in the text;
+inputs are named after their register (`rdi`) or `a<n>`/the fact name; labels `L_<hex address>`
+(`_b<n>` when two blocks share an address, `L_b<n>` for synthetic blocks). No trailing whitespace.
+
+**The frame.** `entry sp + c` is the address of frame offset `c`. Accesses through such an address
+form objects: overlapping or mixed-width accesses merge into one byte array (`uint8_t local_20[12]`,
+accessed with explicit memory syntax `*(uint32_t *)&local_20[4]`), a location always accessed with
+one C integer width is a scalar named by its offset (`local_18` below the entry stack pointer,
+`ret_addr`, `shadow_<n>`, `stack_arg_<n>` above it, using `return_address_bytes` and
+`shadow_space`; the latter are marked `// in the caller's frame`). Its address prints as
+`&local_18`. Naming frame locations as C variables relies on premise P6.
+
+## 7. Verification
+
+- **AST vs IR (`check_ast`, `AstChecker`).** Lowers the function, then for each seed runs
+  `fd_ir::Interp` and `AstInterp` on `RegState::random(seed)`, the same `Memory::new(seed)` and a
+  `HashOracle::new(seed)` (odd seeds scribble over memory at `mem=rw` calls), and compares the
+  traces with `first_difference`. Step limits: 20,000 IR instructions, 80,000 AST statements; a run
+  cut by the limit is compared on the events both produced. `AstInterp` executes `goto` into nested
+  statements by resuming along the path to the label. This checks out-of-SSA copies, inlining
+  across effects and the mapping of the region tree; it does not check the printer.
+- **Compiled C (`tests/compile.rs`, seed of V5).** Every scalar integer op, comparison, width
+  change, flag helper and `select` at widths 1, 8, 9, 16, 17, 32, 33, 64, 127, 128, with variable
+  and constant operands, once on plain inputs and once on a first operand computed at its width
+  (2 × 1,431 functions), and 150 random pure programs with loops, switches and odd widths, are
+  emitted, compiled with `gcc -O2 -fwrapv -fno-strict-aliasing` against the prelude, run on random
+  inputs and compared with the IR interpreter (70,495 runs, all equal). What it found while being
+  written: missing 128-bit and odd-width helpers, `--` from nested negations, pointers assigned to
+  integers, wide constants read as negative (`x + 0xff..f3` at 127 bits printed as `x - 13`). 150 random programs with memory, calls, unknown
+  effects, traps and clobbers pass `gcc -fsyntax-only -Wall` (warnings remain: generated code
+  compares constants with themselves; stores to stack slots nothing reads are "set but not used").
+- **Random functions (`tests/fuzz.rs`).** Structured programs and arbitrary graphs from
+  `fd-structure`'s generators, filled with typed computation, loads and stores on a few shared
+  addresses (frame slots of mixed width among them), calls with outputs and clobbers, unknown
+  effects, intrinsics, traps, undefs, wide and vector values, and block parameters that rotate on
+  every edge; each is verified, structured four ways (default, flat, no short-circuit, depth 1),
+  emitted in three presentations, trace-checked on 8 seeds and checked for balanced brackets.
+  Deep run: `FD_EMIT_FUZZ=N tools/heavy cargo test --release -p fd-emit --test fuzz -- --ignored`
+  (`N = 1000`: 25,200 emissions, 6.3 M statements, no difference, 18 minutes). The default test run
+  checks 4,800 emissions. Every generated function is bounded (graph generators of bounded size,
+  expressions of depth 3 to 4, a few statements per block) and every run by the step limits.
+- **Shapes (`tests/shapes.rs`).** Hand-written functions with their exact text.
+- **Real code.** `tests/corpus.rs` (with `FD_CORPUS`: the small binaries and 300 SQLite functions)
+  and `examples/emit_corpus.rs` (any binary, `--show ADDR`, `--dump DIR`): discovery, lift,
+  `optimize`, `structure`, `emit` and the AST check on every function.
+
+## 8. Measured
+
+AST check over whole binaries (`cargo run --release -p fd-emit --example emit_corpus -- FILE
+--seeds 2`; no facts):
+
+| Binary | Functions | IR instructions | Text | Check failures |
+| --- | --- | --- | --- | --- |
+| `sqlite-gcc-O2` | 1,646 | 497,113 | 11.9 MB | 0 |
+| `sqlite-clang-O2` | 1,640 | 589,721 | 13.9 MB | 0 |
+| `sqlite-pe-O2.exe` | 2,188 | 641,471 | 14.0 MB | 0 |
+| `lua-gcc-O2` | 778 | 106,058 | 2.3 MB | 0 |
+| `m-gcc-O2` / `m-pe-O2.exe` | 34 / 561 | 1,896 / 102,479 | | 0 |
+
+Throughput (`cargo run --release -p fd-emit --example emit_bench`, one core of the shared
+6-core VM, best of five, scratch reused): `sqlite-gcc-O2` lowering + printing 2.6 to 2.7 M IR
+instructions/s (63 MB/s of text), lowering alone 3.7 to 3.9 M/s; one allocation per pass over all 1,646
+functions (none per function in the steady state). A synthetic function of chained loops with
+rotating parameters (120,000 instructions, 20,000 blocks, 10,000 copy cycles): 1.5 M/s; time grows
+linearly from 30,000 to 480,000 instructions (1.52 → 1.33 M/s).
+
+## 9. Limits
+
+- Throughput is below the 3 M IR instructions/s target for lowering + printing: printing the raw
+  presentation (24 bytes of text per IR instruction, mostly call snapshots) takes a third of the
+  time. The heaviest lowering passes are coalescing and the region walk.
+- Without facts the text is the raw presentation: snapshots of six to fourteen candidate argument
+  registers at calls, `__regs_t` returns, inputs named after registers. It is valid, not concise;
+  `fd-analysis` facts are what make it read like source.
+- Lane-wise, float-environment and wider-than-128-bit helpers are named but not defined in the
+  prelude; float helpers are defined but not executed by the tests.
+- `__clobbered_<reg>` is declared in the prelude for x86-64 registers only.
+- Values used only by hidden snapshot entries still get a variable (gcc's "set but not used").
+- The printer is checked by compilation for scalar integer code only; the AST check covers
+  everything else in the lowering.
+- Coalescing is greedy (back edges first) and capped (section 4); the remaining copies are correct,
+  sometimes avoidable.
