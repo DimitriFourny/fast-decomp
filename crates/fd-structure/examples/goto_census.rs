@@ -195,6 +195,8 @@ fn sample(session: &Session, count: usize) -> Vec<FuncId> {
 
 struct FuncResult {
     id: FuncId,
+    /// Best of five runs of `structure` alone, in nanoseconds.
+    nanos: u64,
     /// Nodes nested 4 levels deep or more, and all nodes.
     deep: usize,
     nodes: usize,
@@ -216,6 +218,7 @@ fn analyse(session: &Session, ids: &[FuncId], show: bool) -> Vec<FuncResult> {
         text.clear();
         let mut result = FuncResult {
             id,
+            nanos: 0,
             deep: 0,
             nodes: 0,
             metrics: Metrics::default(),
@@ -237,7 +240,12 @@ fn analyse(session: &Session, ids: &[FuncId], show: bool) -> Vec<FuncResult> {
         }
         cfg.compute(&func);
         dom.compute(&func, &cfg);
-        structure(&func, &cfg, &dom, &mut regions, &mut scratch);
+        result.nanos = u64::MAX;
+        for _ in 0..5 {
+            let start = std::time::Instant::now();
+            structure(&func, &cfg, &dom, &mut regions, &mut scratch);
+            result.nanos = result.nanos.min(start.elapsed().as_nanos() as u64);
+        }
         if let Err(error) = verify_regions(&func, &cfg, &regions) {
             result.error = Some(format!("verify: {error}"));
         }
@@ -816,10 +824,14 @@ fn report(session: &Session, args: &Args, results: &[FuncResult]) {
     let deep: usize = results.iter().map(|r| r.deep).sum();
     let nodes: usize = results.iter().map(|r| r.nodes).sum();
     let insts: usize = results.iter().map(|r| r.insts).sum();
+    let nanos: u64 = results.iter().map(|r| r.nanos).sum();
     println!(
-        "{}: {} functions ({blocks} blocks, {insts} IR instructions), {errors} errors",
+        "{}: {} functions ({blocks} blocks, {insts} IR instructions), {errors} errors; structure {:.1} ms \
+         (best of 5 per function), {:.2} M blocks/s",
         args.file,
-        results.len()
+        results.len(),
+        nanos as f64 / 1e6,
+        blocks as f64 / (nanos as f64 / 1e9) / 1e6
     );
     println!(
         "{} gotos + {} labelled breaks + {} labelled continues = {} C gotos; {} labels",

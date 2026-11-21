@@ -14,10 +14,16 @@ use fd_ir::{Block, Edge, Function};
 use crate::build::StructureScratch;
 use crate::regions::{CondExit, LoopForm, Node, NodeId, Regions, Transfer};
 
+/// How far past an `if` the node its `goto` goes to is looked for (see `adopt`).
+const ADOPT_SCAN: usize = 64;
+
 pub(crate) struct Resolver<'a> {
     pub func: &'a Function,
     pub out: &'a mut Regions,
     pub s: &'a mut StructureScratch,
+    /// Nesting limit of the tree (`Options::max_depth`), for the nodes `adopt` moves; 0 where
+    /// nothing may move.
+    pub max_depth: u32,
     /// The innermost loop or switch around the node being resolved.
     pub breakable: NodeId,
     /// The innermost loop around it.
@@ -31,8 +37,15 @@ impl Resolver<'_> {
         self.s.brk.reset(n, (NodeId::NONE, 0));
         self.s.cnt.reset(n, (NodeId::NONE, 0));
         self.s.exits.clear();
+        // Flat bodies (the size cut-off, the unreachable list) keep one node per block.
+        let limit = self.max_depth;
+        if self.out.flat {
+            self.max_depth = 0;
+        }
         self.body(self.out.root, Block::NONE, 1);
+        self.max_depth = 0;
         self.body(self.out.unreachable, Block::NONE, 1);
+        self.max_depth = limit;
         self.loop_forms();
     }
 
@@ -78,6 +91,11 @@ impl Resolver<'_> {
     fn body(&mut self, first: NodeId, cont_after: Block, depth: u32) {
         let mut at = first;
         while let Some(node) = at.expand() {
+            if let Node::If { cond, then_body: NodeId::NONE, else_body: NodeId::NONE, .. } =
+                self.out.nodes[node]
+            {
+                self.adopt(node, cond, depth);
+            }
             at = self.out.next[node];
             let cont = match at.expand() {
                 Some(next) => self.out.entry_block(next),
@@ -156,6 +174,93 @@ impl Resolver<'_> {
                 }
             }
         }
+    }
+
+    /// The placement decides from dominators which nodes follow an `if`. When an `if` without
+    /// bodies falls into the next node by one arm and jumps by `goto` to a later node of the
+    /// same body by the other, the nodes in between become the body of the falling arm: only
+    /// that arm falls into them (the node before them is the `if`), whatever else reaches them
+    /// jumps there, wherever they are, and what they fall into is unchanged (what follows the
+    /// `if` is what followed them). The `goto` becomes the fallthrough. `depth` is the nesting
+    /// of the body as `body` counts it (1 for the function body).
+    fn adopt(&mut self, node: NodeId, cond: crate::regions::CondId, depth: u32) {
+        let Some(follower) = self.out.next[node].expand() else { return };
+        let next = self.out.entry_block(follower);
+        let mut target = [Block::NONE; 2];
+        let mut mixed = false;
+        let out = &*self.out;
+        out.for_each_cond_exit(self.func, cond, &mut |edge, exit| {
+            let side = match exit {
+                CondExit::Then => 0,
+                CondExit::Else => 1,
+                CondExit::Operand(_) => return,
+            };
+            let to = self.func.edge_target(edge);
+            mixed |= target[side].is_some() && target[side] != to;
+            target[side] = to;
+        });
+        let Some(side) = (0..2).find(|&side| target[side] == next) else { return };
+        let other = target[1 - side];
+        // A `goto` there, not a `break` or `continue`, which read as well as the nesting.
+        let jumps = other.is_some()
+            && other != next
+            && self.s.brk.get(other).is_some_and(|b| b.0.is_none())
+            && self.s.cnt.get(other).is_some_and(|c| c.0.is_none());
+        if mixed || !jumps {
+            return;
+        }
+        // The run of nodes from `follower` up to the node that starts with `other`.
+        let mut last = follower;
+        let mut rest = None;
+        for _ in 0..ADOPT_SCAN {
+            match self.out.next[last].expand() {
+                Some(next) if self.out.entry_block(next) == other => {
+                    rest = Some(next);
+                    break;
+                }
+                Some(next) => last = next,
+                None => break,
+            }
+        }
+        let Some(rest) = rest else { return };
+        // The moved nodes nest one level deeper: at `depth` as this body counts it.
+        if !self.fits(follower, Some(last), self.max_depth.saturating_sub(depth)) || depth > self.max_depth {
+            return;
+        }
+        self.out.next[last] = NodeId::NONE;
+        self.out.next[node] = rest;
+        let Node::If { head, cond, then_body, else_body } = self.out.nodes[node] else { return };
+        let (then_body, else_body) = if side == 0 { (follower, else_body) } else { (then_body, follower) };
+        self.out.nodes[node] = Node::If { head, cond, then_body, else_body };
+    }
+
+    /// Whether the nodes of the body from `first` (up to `last` included, if given) nest at most
+    /// `levels` levels below themselves.
+    fn fits(&self, first: NodeId, last: Option<NodeId>, levels: u32) -> bool {
+        let mut at = first.expand();
+        while let Some(node) = at {
+            let inner = match self.out.nodes[node] {
+                Node::Block { .. } => true,
+                Node::If { then_body, else_body, .. } => {
+                    levels > 0
+                        && self.fits(then_body, None, levels - 1)
+                        && self.fits(else_body, None, levels - 1)
+                }
+                Node::Switch { .. } => {
+                    levels > 0
+                        && self.out.cases(node).iter().all(|case| self.fits(case.body, None, levels - 1))
+                }
+                Node::Loop { body, .. } => levels > 0 && self.fits(body, None, levels - 1),
+            };
+            if !inner {
+                return false;
+            }
+            if Some(node) == last {
+                break;
+            }
+            at = self.out.next[node].expand();
+        }
+        true
     }
 
     /// Makes `node` the innermost construct that a jump to `follow` leaves.

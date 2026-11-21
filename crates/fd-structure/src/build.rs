@@ -316,9 +316,6 @@ pub struct StructureScratch {
     pub(crate) brk: IdxVec<Block, (NodeId, u32)>,
     pub(crate) cnt: IdxVec<Block, (NodeId, u32)>,
     pub(crate) exits: Vec<(Edge, crate::regions::CondExit)>,
-    // Refinement (see `refine`).
-    pub(crate) next_in: IdxVec<Block, u32>,
-    pub(crate) height: IdxVec<NodeId, u32>,
 }
 
 #[derive(Clone, Copy, Debug)]
