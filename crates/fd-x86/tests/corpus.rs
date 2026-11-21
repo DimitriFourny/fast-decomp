@@ -41,7 +41,14 @@ fn corpus_functions_lift_and_verify() {
             assert!(violations.is_empty(), "{} function {start}: {}", binary.name, violations[0]);
             assert_eq!(stats.exact + stats.intrinsic + stats.unknown, stats.machine_insts);
             assert_eq!(
-                scratch.diagnostics.iter().filter(|d| d.code == fd_core::DiagCode::Internal).count(),
+                scratch
+                    .diagnostics
+                    .iter()
+                    .filter(|d| matches!(
+                        d.code,
+                        fd_core::DiagCode::Internal | fd_core::DiagCode::GraphMismatch
+                    ))
+                    .count(),
                 0
             );
             total.add(&stats);
