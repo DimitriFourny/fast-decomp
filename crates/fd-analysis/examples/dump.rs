@@ -14,7 +14,11 @@ fn main() {
     });
     let noreturn_import = |name: &str, library: Option<&str>| lib.is_noreturn(name, library);
     let noreturn_symbol = |name: &str| lib.is_noreturn_symbol(name);
-    let options = Options { noreturn_import: &noreturn_import, noreturn_symbol: Some(&noreturn_symbol), ..Options::default() };
+    let options = Options {
+        noreturn_import: &noreturn_import,
+        noreturn_symbol: Some(&noreturn_symbol),
+        ..Options::default()
+    };
     let program = discover(&image, &options).unwrap();
     let abi = if image.abi() == fd_image::Abi::Win64 { &fd_x86::WIN64 } else { &fd_x86::SYSV };
     let code = |va: Va, len: usize| image.bytes_from(va.0).and_then(|bytes| bytes.get(..len));
@@ -26,7 +30,9 @@ fn main() {
     for function in program.functions() {
         let name = function.name().unwrap_or("");
         let hex = format!("{:#x}", function.entry().0);
-        if !args[1..].iter().any(|a| a == name || *a == hex) { continue; }
+        if !args[1..].iter().any(|a| a == name || *a == hex) {
+            continue;
+        }
         function.graph(&mut builder, &mut graph).unwrap();
         fd_x86::lift(&graph, &code, abi, &mut ir, &mut scratch);
         fd_opt::optimize(&mut ir, &mut opt);
