@@ -3,12 +3,18 @@
 
 mod common;
 
+use std::cell::RefCell;
+
 use fd_core::{BlockEnd, CallSite, DiagCode, EdgeKind, EntryEncoding, FuncGraph, FuncGraphBuilder, Va};
-use fd_ir::{EventKind, Function, HashOracle, Interp, Memory, Op, RegState, Trace, TrapKind, Value};
+use fd_ir::{
+    EventKind, Function, HashOracle, Interp, Memory, Op, RegId, RegSet, RegState, Trace, TrapKind, Ty, Value,
+};
 use fd_testkit::Rng;
 use fd_testkit::iced_x86::{Decoder, DecoderOptions, Instruction};
 use fd_x86::regs::*;
-use fd_x86::{CodeSlice, ISA, LiftOptions, LiftScratch, LiftStats, SYSV, WIN64, lift, lift_with};
+use fd_x86::{
+    CallResolver, CallSpec, CodeSlice, ISA, LiftOptions, LiftScratch, LiftStats, SYSV, WIN64, lift, lift_with,
+};
 
 const BASE: u64 = 0x40_1000;
 
@@ -138,7 +144,8 @@ b2:
     assert!(lifted.scratch.diagnostics.is_empty());
 
     // With every flag forced, the same block computes all six and tests SF != OF.
-    let eager = lift_graph_with(&graph, &bytes, &SYSV, &LiftOptions { all_flags: true });
+    let eager =
+        lift_graph_with(&graph, &bytes, &SYSV, &LiftOptions { all_flags: true, ..LiftOptions::default() });
     assert_eq!(count(&eager.func, Op::SetReg), 6 + 2 + 2);
     for (a, b, expected) in [(3u64, 5u64, 5u64), (5, 3, 5), (0xFFFF_FFFF, 1, 1), (7, 7, 7)] {
         for func in [&lifted.func, &eager.func] {
@@ -256,9 +263,9 @@ fn calls_follow_the_abi() {
   v1:64 = zext v0
   setreg rdi, v1
   v3:64 = const 0x402000
-  v4 = call v3 direct=0x402000 [rdi, rsi, rdx, rcx, r8, r9, xmm0, xmm1, xmm2, xmm3, xmm4, xmm5, xmm6, xmm7, rsp] -> s0
+  v4 = call v3 direct=0x402000 [rdi, rsi, rdx, rcx, r8, r9, xmm0, xmm1, xmm2, xmm3, xmm4, xmm5, xmm6, xmm7, rsp] -> s0 clobbers s1
   v5:64 = getreg rax
-  v6 = call v5 [rdi, rsi, rdx, rcx, r8, r9, xmm0, xmm1, xmm2, xmm3, xmm4, xmm5, xmm6, xmm7, rsp] -> s0
+  v6 = call v5 [rdi, rsi, rdx, rcx, r8, r9, xmm0, xmm1, xmm2, xmm3, xmm4, xmm5, xmm6, xmm7, rsp] -> s0 clobbers s1
   v7:64 = getreg rsp
   v8:64 = const 0x8
   v9:64 = add v7, v8
@@ -268,7 +275,10 @@ fn calls_follow_the_abi() {
     assert_eq!(count(&lifted.func, Op::Store), 0);
     let call = lifted.func.block_insts(lifted.func.entry()).find(|&i| lifted.func.op(i) == Op::Call).unwrap();
     let site = lifted.func.site(lifted.func.inst(call).site());
-    assert_eq!(site.writes, SYSV.call_clobbers);
+    // The callee writes its result registers and clobbers the rest of what the ABI lets it.
+    assert_eq!((site.writes, site.clobbers), fd_x86::call_sets(&SYSV));
+    assert!(site.writes.contains(RAX) && site.writes.contains(XMM1) && site.clobbers.contains(RCX));
+    assert_eq!(site.writes.union(site.clobbers), SYSV.call_clobbers);
     assert!(!site.noreturn);
 
     // Windows: four argument positions, XMM6..15 preserved.
@@ -293,6 +303,128 @@ fn a_noreturn_call_ends_the_block() {
     assert!(text.ends_with("unreachable"), "{text}");
     let (trace, _) = run(&lifted.func, &RegState::zeroed(&ISA), &mut Memory::new(1));
     assert!(matches!(trace.end(), Some(EventKind::NoReturn)));
+}
+
+/// A resolver that knows one callee and records every question.
+struct OneCallee {
+    callee: Va,
+    reads: Vec<RegId>,
+    writes: RegSet,
+    clobbers: RegSet,
+    noreturn: bool,
+    asked: RefCell<Vec<(Va, Option<Va>, bool)>>,
+}
+
+impl OneCallee {
+    fn new(callee: u64, reads: &[RegId], writes: &[RegId], clobbers: &[RegId]) -> OneCallee {
+        OneCallee {
+            callee: Va(callee),
+            reads: reads.to_vec(),
+            writes: RegSet::from_regs(writes),
+            clobbers: RegSet::from_regs(clobbers),
+            noreturn: false,
+            asked: RefCell::new(Vec::new()),
+        }
+    }
+}
+
+impl CallResolver for OneCallee {
+    fn resolve(&self, site: Va, target: Option<Va>, tail: bool) -> Option<CallSpec<'_>> {
+        self.asked.borrow_mut().push((site, target, tail));
+        let (reads, writes, clobbers, noreturn) = (&self.reads, self.writes, self.clobbers, self.noreturn);
+        (target == Some(self.callee)).then_some(CallSpec { reads, writes, clobbers, noreturn })
+    }
+}
+
+fn lift_resolved(graph: &FuncGraph, bytes: &[u8], resolver: &dyn CallResolver) -> Lifted {
+    lift_graph_with(graph, bytes, &SYSV, &LiftOptions { resolver: Some(resolver), ..LiftOptions::default() })
+}
+
+/// The resolver is asked once per call with its address and static target; its answer replaces
+/// the ABI's read list, write set and clobber set, and `None` keeps them.
+#[test]
+fn a_resolver_narrows_reads_and_writes() {
+    let (graph, bytes) = call_graph(false);
+    let resolver = OneCallee::new(0x40_2000, &[RDI, RDI], &[RAX], &[RDX, RSI]);
+    let lifted = lift_resolved(&graph, &bytes, &resolver);
+    let sites: Vec<_> = (lifted.func.blocks())
+        .flat_map(|b| lifted.func.block_insts(b))
+        .filter(|&i| lifted.func.op(i) == Op::Call)
+        .map(|i| lifted.func.inst(i).site())
+        .collect();
+    assert_eq!(lifted.func.site_reads(sites[0]), [RDI, RSP]);
+    let site = lifted.func.site(sites[0]);
+    assert_eq!(site.writes, RegSet::from_regs(&[RAX]));
+    assert_eq!(site.clobbers, RegSet::from_regs(&[RDX, RSI]).union(STATUS_FLAG_SET));
+    // The other call has no static target: the ABI's defaults.
+    let site = lifted.func.site(sites[1]);
+    assert_eq!((site.writes, site.clobbers), fd_x86::call_sets(&SYSV));
+    assert_eq!(lifted.func.site_reads(sites[1]).len(), 15);
+    assert_eq!(
+        *resolver.asked.borrow(),
+        [(Va(BASE + 5), Some(Va(0x40_2000)), false), (Va(BASE + 10), None, false)]
+    );
+    // A register in both sets counts as written; the stack pointer is not listed twice.
+    let resolver = OneCallee::new(0x40_2000, &[RSP, RDI], &[RAX, RCX], &[RCX]);
+    let lifted = lift_resolved(&graph, &bytes, &resolver);
+    let call = lifted.func.block_insts(lifted.func.entry()).find(|&i| lifted.func.op(i) == Op::Call).unwrap();
+    let site = lifted.func.inst(call).site();
+    assert_eq!(lifted.func.site_reads(site), [RDI, RSP]);
+    assert_eq!(lifted.func.site(site).writes, RegSet::from_regs(&[RAX, RCX]));
+    assert_eq!(lifted.func.site(site).clobbers, STATUS_FLAG_SET);
+    // A callee the resolver says does not return.
+    let mut resolver = OneCallee::new(0x40_2000, &[RDI], &[RAX], &[]);
+    resolver.noreturn = true;
+    let lifted = lift_resolved(&graph, &bytes, &resolver);
+    assert!(body(&lifted.func).contains("call v3 direct=0x402000 noreturn [rdi, rsp]"));
+    assert_eq!(count(&lifted.func, Op::Call), 1);
+}
+
+/// `mov ecx, 7; call f; mov [rbx], rcx; ret`: whether `rcx` survives the call is the callee's
+/// business. By default it is clobbered; a resolver that leaves it out of both sets preserves it.
+#[test]
+fn a_resolver_preserves_caller_saved_registers() {
+    let bytes = asm(&[
+        (&[0xB9, 0x07, 0x00, 0x00, 0x00], "mov ecx, 7"),
+        (&[0xE8, 0xF6, 0x0F, 0x00, 0x00], "call 0x0000000000402000"),
+        (&[0x48, 0x89, 0x0B], "mov [rbx], rcx"),
+        (&[0xC3], "ret"),
+    ]);
+    let mut b = FuncGraphBuilder::new();
+    let mut graph = FuncGraph::new();
+    b.begin(Va(BASE));
+    let block = b.block(Va(BASE), Va(BASE + 14), BlockEnd::Return);
+    b.call(block, CallSite { va: Va(BASE + 5), target: Some(Va(0x40_2000)), noreturn: false });
+    b.finish(&mut graph).unwrap();
+    let stored = |lifted: &Lifted| {
+        let mut regs = RegState::zeroed(&ISA);
+        regs.set_u64(RBX, 0x9000);
+        let (trace, _) = run(&lifted.func, &regs, &mut Memory::new(1));
+        let EventKind::Store { addr, value } = trace.events[1].kind else { panic!("{:?}", trace.events) };
+        assert_eq!(addr, 0x9000);
+        value.low_u64()
+    };
+    let default = lift_graph(&graph, &bytes);
+    assert_eq!(stored(&default), HashOracle::clobber_value(7, RCX, Ty::I64).low_u64());
+    let preserving = lift_resolved(&graph, &bytes, &OneCallee::new(0x40_2000, &[RDI], &[RAX], &[RDX]));
+    assert_eq!(stored(&preserving), 7);
+    let clobbering = lift_resolved(&graph, &bytes, &OneCallee::new(0x40_2000, &[RDI], &[RAX], &[RCX]));
+    assert_eq!(stored(&clobbering), HashOracle::clobber_value(7, RCX, Ty::I64).low_u64());
+}
+
+/// Tail calls are asked too; their snapshot keeps the callee-saved registers.
+#[test]
+fn a_resolver_describes_tail_calls() {
+    let bytes = asm(&[(&[0xE9, 0xFB, 0x0F, 0x00, 0x00], "jmp 0x0000000000402000")]);
+    let mut b = FuncGraphBuilder::new();
+    let mut graph = FuncGraph::new();
+    b.begin(Va(BASE));
+    b.block(Va(BASE), Va(BASE + 5), BlockEnd::TailCall { target: Some(Va(0x40_2000)) });
+    b.finish(&mut graph).unwrap();
+    let resolver = OneCallee::new(0x40_2000, &[RSI, RBX], &[], &[]);
+    let text = body(&lift_resolved(&graph, &bytes, &resolver).func);
+    assert!(text.contains("tailcall v0 direct=0x402000 [rsi, rbx, rbp, r12, r13, r14, r15, rsp]"), "{text}");
+    assert_eq!(*resolver.asked.borrow(), [(Va(BASE), Some(Va(0x40_2000)), true)]);
 }
 
 /// `call $+5; pop rbx` is how position-independent code reads RIP: a push, not a call.
@@ -622,7 +754,7 @@ fn graphs_that_disagree_with_the_bytes() {
     let lifted = lift_graph(&graph, &bytes);
     assert_eq!(count(&lifted.func, Op::Return), 1);
     assert_eq!(lifted.stats.machine_insts, 2);
-    assert_eq!(lifted.scratch.diagnostics[0].code, DiagCode::Internal);
+    assert_eq!(lifted.scratch.diagnostics[0].code, DiagCode::GraphMismatch);
 
     // The graph says "falls through" where the bytes return.
     let graph =
@@ -640,7 +772,7 @@ fn graphs_that_disagree_with_the_bytes() {
     let lifted = lift_graph(&graph, &bytes);
     assert_eq!(count(&lifted.func, Op::Branch), 0);
     assert!(body(&lifted.func).contains("jump b1"));
-    assert_eq!(lifted.scratch.diagnostics[0].code, DiagCode::Internal);
+    assert_eq!(lifted.scratch.diagnostics[0].code, DiagCode::GraphMismatch);
 
     // A block that starts in the middle of an instruction and runs into bytes that do not
     // decode as one instruction ending at the block end.
@@ -730,7 +862,8 @@ fn host_dependent_instructions_are_intrinsics() {
     b.begin(Va(BASE));
     b.block(Va(BASE), Va(BASE + bytes.len() as u64), BlockEnd::Return);
     b.finish(&mut graph).unwrap();
-    let lifted = lift_graph_with(&graph, &bytes, &SYSV, &LiftOptions { all_flags: true });
+    let lifted =
+        lift_graph_with(&graph, &bytes, &SYSV, &LiftOptions { all_flags: true, ..LiftOptions::default() });
     assert_eq!((lifted.stats.exact, lifted.stats.intrinsic, lifted.stats.unknown), (1, 7, 0));
     let text = body(&lifted.func);
     let expected = "b0:

@@ -1,5 +1,5 @@
-//! Runs `optimize` on every function range of the given x86-64 binaries, lifted by `fd-x86`, and
-//! reports sizes, validity and throughput.
+//! Runs `optimize` on every function `fd-discover` finds in the given x86-64 binaries, lifted by
+//! `fd-x86`, and reports sizes, validity and throughput.
 //!
 //! ```sh
 //! cargo run --release -p fd-opt --example opt_corpus -- [--check RUNS] [--repeat N] [--slowest K] FILE...
@@ -8,20 +8,31 @@
 //! ```
 //!
 //! `--check RUNS` verifies every result and compares it with the lifted function on `RUNS`
-//! random register states (validity checks V2 and V3). Function ranges come from the image's
-//! hints and a linear sweep (`tests/common/sweep.rs`), a stand-in for discovery.
-
-#[path = "../tests/common/sweep.rs"]
-mod sweep;
+//! random register states (validity checks V2 and V3). Functions and their graphs (jump tables
+//! included) come from `fd_discover::discover` with its default options.
+//!
+//! `--crude-summaries` first optimizes every function with the ABI's defaults and records the
+//! registers it reads at entry (an `entryreg` used by anything but the save of a callee-saved
+//! register, a return snapshot, or a call that does not read it), three rounds, each lifting
+//! direct calls with the read lists of the round before through `fd_x86::CallResolver`; then
+//! the measured run lifts with the last ones. Writes and clobbers stay the ABI's. This shows
+//! the mechanism and measures the headroom; it is not an analysis: the read lists are not
+//! proven (nothing guarantees the rounds converge, and recursion starts from a guess).
+//! `--optimistic-summaries` ignores what callees read (an upper bound of the headroom: a
+//! function that passes its arguments on to a callee, or to an import, is said not to read
+//! them).
 
 use std::time::{Duration, Instant};
 
-use fd_core::{FuncGraph, Va};
-use fd_image::{Abi, Bytes, Image};
-use fd_ir::{Function, RegSet};
+use std::collections::HashMap;
+
+use fd_core::{FuncGraph, FuncGraphBuilder, Va};
+use fd_discover::Program;
+use fd_image::{Abi, Image};
+use fd_ir::{AbiDesc, Function, Op, RegId, RegSet};
 use fd_opt::equiv::{EquivChecker, EquivOptions};
 use fd_opt::{OptScratch, RuleKind, SsaScratch, build_ssa, optimize};
-use fd_x86::{CodeSlice, ISA, LiftScratch, SYSV, WIN64, lift};
+use fd_x86::{CallResolver, CallSpec, ISA, LiftOptions, LiftScratch, SYSV, WIN64, lift, lift_with};
 
 /// CPU time of this thread (the machine is shared); wall-clock time where unavailable.
 fn cpu_time(start: Instant) -> Duration {
@@ -34,6 +45,112 @@ fn cpu_time(start: Instant) -> Duration {
             std::str::from_utf8(&buffer[..length]).ok()?.split_whitespace().next()?.parse().ok()
         });
     nanoseconds.map_or_else(|| start.elapsed(), Duration::from_nanos)
+}
+
+/// Per function entry: the registers it reads at entry, in the ABI's argument order first.
+struct Summaries {
+    reads: HashMap<u64, Vec<RegId>>,
+    writes: RegSet,
+    clobbers: RegSet,
+}
+
+impl CallResolver for Summaries {
+    fn resolve(&self, _site: Va, target: Option<Va>, _tail: bool) -> Option<CallSpec<'_>> {
+        let reads = self.reads.get(&target?.0)?;
+        Some(CallSpec { reads, writes: self.writes, clobbers: self.clobbers, noreturn: false })
+    }
+}
+
+/// The registers `func` (optimized) reads at entry: every `entryreg` with a use other than
+/// - the save of a callee-saved register (a store of it, its entry in a return or tail call
+///   snapshot),
+/// - a return snapshot (what the caller gets back is not something the function reads),
+/// - the snapshot of a call or tail call whose callee's summary in `known` does not read it
+///   (with `optimistic`, of any call or tail call: what callees read is ignored).
+///
+/// The stack pointer always.
+fn entry_reads(
+    func: &Function,
+    abi: &AbiDesc,
+    known: &HashMap<u64, Vec<RegId>>,
+    optimistic: bool,
+) -> Vec<RegId> {
+    let mut read = RegSet::EMPTY;
+    for block in func.blocks() {
+        for inst in func.block_insts(block) {
+            let op = func.op(inst);
+            let args = func.args(inst);
+            let callee = match op {
+                Op::Call | Op::TailCall => {
+                    let site = func.inst(inst).site();
+                    func.site(site).target.and_then(|target| known.get(&target.0)).map(|reads| (site, reads))
+                }
+                _ => None,
+            };
+            for (index, &arg) in args.iter().enumerate() {
+                if func.op(arg) != Op::EntryReg {
+                    continue;
+                }
+                let reg = func.inst(arg).reg();
+                let saved = abi.callee_saved.contains(reg);
+                let snapshot_reg = |site| func.site_reads(site).get(index.wrapping_sub(1)).copied();
+                let ignored = match op {
+                    Op::Store => saved && index == 1,
+                    Op::Return => true,
+                    Op::TailCall if saved && index > 0 => true,
+                    Op::Call | Op::TailCall if optimistic => index > 0,
+                    Op::Call | Op::TailCall => callee.is_some_and(|(site, reads)| {
+                        index > 0 && snapshot_reg(site).is_some_and(|r| !reads.contains(&r))
+                    }),
+                    _ => false,
+                };
+                if !ignored {
+                    read.insert(reg);
+                }
+            }
+            for edge in func.block_succs(block) {
+                for &arg in func.edge_args(edge) {
+                    if func.op(arg) == Op::EntryReg {
+                        read.insert(func.inst(arg).reg());
+                    }
+                }
+            }
+        }
+    }
+    let args: Vec<RegId> = abi.int_args.iter().chain(abi.vec_args).copied().collect();
+    let mut ordered: Vec<RegId> = args.iter().copied().filter(|&reg| read.contains(reg)).collect();
+    ordered.extend(read.iter().filter(|reg| !args.contains(reg) && *reg != abi.sp));
+    ordered.push(abi.sp);
+    ordered
+}
+
+/// The rounds of `--crude-summaries`: the first lifts every call with the ABI's defaults, each
+/// later one with the summaries of the round before.
+const SUMMARY_ROUNDS: usize = 3;
+
+/// The summaries of `--crude-summaries` (or, `optimistic`, `--optimistic-summaries`).
+fn crude_summaries(image: &Image, program: &Program, optimistic: bool, w: &mut Workspace) -> Summaries {
+    let abi = if image.abi() == Abi::Win64 { &WIN64 } else { &SYSV };
+    let code = |va: Va, len: usize| image.bytes_from(va.0).and_then(|bytes| bytes.get(..len));
+    let (writes, clobbers) = fd_x86::call_sets(abi);
+    let mut summaries = Summaries { reads: HashMap::new(), writes, clobbers };
+    for _ in 0..SUMMARY_ROUNDS {
+        let mut reads = HashMap::new();
+        for function in program.functions() {
+            if function.graph(&mut w.builder, &mut w.graph).is_err() {
+                continue;
+            }
+            let options = LiftOptions { resolver: Some(&summaries), ..LiftOptions::default() };
+            lift_with(&w.graph, &code, abi, &options, &mut w.lifted, &mut w.lift);
+            optimize(&mut w.lifted, &mut w.opt);
+            reads.insert(function.entry().0, entry_reads(&w.lifted, abi, &summaries.reads, optimistic));
+        }
+        summaries.reads = reads;
+    }
+    let listed: usize = summaries.reads.values().map(Vec::len).sum();
+    let each = listed as f64 / summaries.reads.len().max(1) as f64;
+    println!("summaries: {} functions, {each:.2} registers read each", summaries.reads.len());
+    summaries
 }
 
 #[derive(Default)]
@@ -55,11 +172,14 @@ struct Totals {
     slowest: Vec<(Duration, u64, u32)>,
     /// Instructions of the results, by operation.
     ops: Vec<u64>,
+    /// Snapshot operands of the calls and of the returns in the results.
+    call_reads: u64,
+    return_reads: u64,
 }
 
 struct Workspace {
     lift: LiftScratch,
-    sweep: sweep::Sweep,
+    builder: FuncGraphBuilder,
     graph: FuncGraph,
     lifted: Function,
     work: Function,
@@ -78,9 +198,11 @@ enum Mode {
     Optimize,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run(
     image: &Image,
-    ranges: &[(u64, u64)],
+    program: &Program,
+    resolver: Option<&dyn CallResolver>,
     mode: Mode,
     check: u32,
     keep: usize,
@@ -93,13 +215,14 @@ fn run(
     let mut totals = Totals::default();
     let clock = Instant::now();
     let begin = cpu_time(clock);
-    for &(start, end) in ranges {
-        let Bytes::Mapped(bytes) = image.bytes_at(start, end - start) else { continue };
-        if w.sweep.build(start, bytes, &mut w.graph).is_none() {
+    let code = |va: Va, len: usize| image.bytes_from(va.0).and_then(|bytes| bytes.get(..len));
+    for function in program.functions() {
+        if function.graph(&mut w.builder, &mut w.graph).is_err() {
             continue;
         }
-        let code = CodeSlice { base: Va(start), bytes };
-        let stats = lift(&w.graph, &code, abi, &mut w.lifted, &mut w.lift);
+        let start = function.entry().0;
+        let options = LiftOptions { resolver, ..LiftOptions::default() };
+        let stats = lift_with(&w.graph, &code, abi, &options, &mut w.lifted, &mut w.lift);
         match mode {
             Mode::Lift => continue,
             Mode::Ssa => {
@@ -137,14 +260,19 @@ fn run(
                 println!("{start:#x}: {count} {name} in {} machine instructions", stats.machine_insts);
             }
         }
-        if keep > 0 {
-            let optimized: &Function = if check > 0 { &w.work } else { &w.lifted };
-            totals.ops.resize(fd_ir::Op::ALL.len(), 0);
-            for block in optimized.blocks() {
-                for inst in optimized.block_insts(block) {
-                    totals.ops[optimized.op(inst) as usize] += 1;
+        let optimized: &Function = if check > 0 { &w.work } else { &w.lifted };
+        totals.ops.resize(fd_ir::Op::ALL.len(), 0);
+        for block in optimized.blocks() {
+            for inst in optimized.block_insts(block) {
+                totals.ops[optimized.op(inst) as usize] += 1;
+                match optimized.op(inst) {
+                    Op::Call => totals.call_reads += optimized.args(inst).len() as u64 - 1,
+                    Op::Return => totals.return_reads += optimized.args(inst).len() as u64,
+                    _ => {}
                 }
             }
+        }
+        if keep > 0 {
             totals.slowest.push((elapsed, start, stats.machine_insts));
             if totals.slowest.len() > 4 * keep {
                 totals.slowest.sort_unstable_by(|a, b| b.cmp(a));
@@ -185,18 +313,20 @@ fn run(
     (totals, cpu_time(clock) - begin)
 }
 
-/// Prints the function range that contains `va` as lifted and after `optimize`.
-fn dump_function(image: &Image, ranges: &[(u64, u64)], va: u64, w: &mut Workspace) {
-    let Some(&(start, end)) = ranges.iter().find(|r| r.0 <= va && va < r.1) else {
-        eprintln!("no function range contains {va:#x}");
+/// Prints the function that contains `va` as lifted (with `FD_DUMP_LIFTED`) and after `optimize`.
+fn dump_function(image: &Image, program: &Program, va: u64, w: &mut Workspace) {
+    let contains =
+        |f: &fd_discover::Function<'_>| f.block_ranges().any(|(start, end)| start.0 <= va && va < end.0);
+    let Some(function) = program.functions().find(contains) else {
+        eprintln!("no function contains {va:#x}");
         return;
     };
-    let Bytes::Mapped(bytes) = image.bytes_at(start, end - start) else { return };
-    if w.sweep.build(start, bytes, &mut w.graph).is_none() {
+    if function.graph(&mut w.builder, &mut w.graph).is_err() {
         return;
     }
     let abi = if image.abi() == Abi::Win64 { &WIN64 } else { &SYSV };
-    let stats = lift(&w.graph, &CodeSlice { base: Va(start), bytes }, abi, &mut w.lifted, &mut w.lift);
+    let code = |va: Va, len: usize| image.bytes_from(va.0).and_then(|bytes| bytes.get(..len));
+    let stats = lift(&w.graph, &code, abi, &mut w.lifted, &mut w.lift);
     let mut text = String::new();
     if std::env::var_os("FD_DUMP_LIFTED").is_some() {
         fd_ir::print(&w.lifted, &mut text);
@@ -214,6 +344,7 @@ fn dump_function(image: &Image, ranges: &[(u64, u64)], va: u64, w: &mut Workspac
 
 fn main() {
     let (mut check, mut repeat, mut keep, mut dump) = (0, 1, 0, None);
+    let mut summaries = None;
     let mut find: Option<String> = None;
     let mut files = Vec::new();
     let mut args = std::env::args().skip(1);
@@ -224,6 +355,8 @@ fn main() {
             "--repeat" => repeat = number(),
             "--slowest" => keep = number() as usize,
             "--find" => find = args.next(),
+            "--crude-summaries" => summaries = Some(false),
+            "--optimistic-summaries" => summaries = Some(true),
             "--dump" => {
                 let text = args.next().unwrap_or_default();
                 dump = u64::from_str_radix(text.trim_start_matches("0x"), 16).ok();
@@ -233,7 +366,7 @@ fn main() {
     }
     let mut w = Workspace {
         lift: LiftScratch::new(),
-        sweep: sweep::Sweep::new(),
+        builder: FuncGraphBuilder::new(),
         graph: FuncGraph::new(),
         lifted: Function::new(&ISA),
         work: Function::new(&ISA),
@@ -249,17 +382,29 @@ fn main() {
                 continue;
             }
         };
-        let ranges = sweep::function_ranges(&image);
+        let program = match fd_discover::discover(&image, &fd_discover::Options::default()) {
+            Ok(program) => program,
+            Err(error) => {
+                eprintln!("{file}: {error}");
+                continue;
+            }
+        };
         if let Some(va) = dump {
-            dump_function(&image, &ranges, va, &mut w);
+            dump_function(&image, &program, va, &mut w);
             continue;
         }
         let name =
             std::path::Path::new(file).file_name().map_or(file.clone(), |n| n.to_string_lossy().into_owned());
+        let resolver = summaries.map(|optimistic| crude_summaries(&image, &program, optimistic, &mut w));
+        let resolver = resolver.as_ref().map(|summaries| summaries as &dyn CallResolver);
         // Validation and statistics first; then the timings, each the best of `repeat` passes.
-        let (totals, _) = run(&image, &ranges, Mode::Optimize, check, keep, find.as_deref(), &mut w);
+        let (totals, _) =
+            run(&image, &program, resolver, Mode::Optimize, check, keep, find.as_deref(), &mut w);
         let best = |mode: Mode, w: &mut Workspace| {
-            (0..repeat).map(|_| run(&image, &ranges, mode, 0, 0, None, w).1).min().unwrap_or_default()
+            (0..repeat)
+                .map(|_| run(&image, &program, resolver, mode, 0, 0, None, w).1)
+                .min()
+                .unwrap_or_default()
         };
         let lift_time = best(Mode::Lift, &mut w);
         let ssa_time = best(Mode::Ssa, &mut w).saturating_sub(lift_time);
@@ -298,6 +443,23 @@ fn main() {
             );
         }
         if !totals.ops.is_empty() {
+            let share =
+                |op: fd_ir::Op| 100.0 * totals.ops[op as usize] as f64 / totals.output_insts.max(1) as f64;
+            println!(
+                "  call plumbing in the result: calldef {:.1} %, param {:.1} %, entryreg {:.1} %, undef {:.1} %",
+                share(fd_ir::Op::CallDef),
+                share(fd_ir::Op::Param),
+                share(fd_ir::Op::EntryReg),
+                share(fd_ir::Op::Undef),
+            );
+            let per = |reads: u64, op: Op| reads as f64 / totals.ops[op as usize].max(1) as f64;
+            println!(
+                "  snapshot operands: {:.2} per call, {:.2} per return",
+                per(totals.call_reads, Op::Call),
+                per(totals.return_reads, Op::Return)
+            );
+        }
+        if keep > 0 {
             let mut ops: Vec<(u64, &str)> = fd_ir::Op::ALL
                 .iter()
                 .map(|&op| (totals.ops[op as usize], op.name()))

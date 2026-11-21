@@ -113,7 +113,7 @@ fn the_lifter_accepts_every_graph() {
             fd_x86::lift(&graph, &code, abi, &mut ir, &mut scratch);
             unverified += usize::from(fd_ir::verify(&ir).is_err());
             for diagnostic in &scratch.diagnostics {
-                if diagnostic.code == fd_core::DiagCode::Internal {
+                if matches!(diagnostic.code, fd_core::DiagCode::Internal | fd_core::DiagCode::GraphMismatch) {
                     internal += 1;
                     if internal <= 3 {
                         println!("  {} {:x?}: {}", binary.name, diagnostic.va, diagnostic.message);

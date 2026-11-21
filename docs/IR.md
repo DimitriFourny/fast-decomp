@@ -34,7 +34,7 @@ the same function again allocates nothing (tested).
 | blocks | first, last, param count, removed | 16 | |
 | operand pool | `Inst` | 4 | operands of variadic instructions, block arguments of edges |
 | edges | `EdgeData` | 24 | target block, argument range (with capacity), switch case value |
-| sites | `SiteData` | 64 | static target, write set, memory effect, reason, `noreturn`, read list range |
+| sites | `SiteData` | 96 | static target, write set, clobber set, memory effect, reason, `noreturn`, read list range |
 | register lists | `RegId` | 2 | the ordered read lists of sites |
 | wide constants | `u64` | 8 | limbs of constants that do not fit 64 bits |
 | shuffle tables | `u8` | 1 | lane tables of `Shuffle` |
@@ -73,7 +73,7 @@ Never read the words directly. Accessors: `func.args(inst)` (value operands), `f
 `func.map_uses(inst, f)` (operands *and* the block arguments on the instruction's edges).
 
 The aux word is: the bit offset of `Extract`/`Insert`; the register of `GetReg`, `SetReg`, `EntryReg`,
-`CallDef`, `EffectDef`; the site of site-carrying ops; the intrinsic id of `Intrinsic`; the result index of
+`CallDef`, `EffectDef`, `undef.clobber`; the site of site-carrying ops; the intrinsic id of `Intrinsic`; the result index of
 `Result`; a pool index for `ConstWide` and `Shuffle`.
 
 ### Blocks, parameters, edges
@@ -95,14 +95,20 @@ builder that needs a merge at the entry adds a new entry block in front.
 `Call`, `Unknown`, `Return`, `TailCall` and `IndirectJump` carry a *site*:
 
 - an ordered **read list** of registers (`func.site_reads(site)`): the instruction's *snapshot*;
-- `writes: RegSet`: the registers the instruction may change (`Call`: the clobber set, `Unknown`: the write
-  set; empty for terminators);
+- `writes: RegSet` (`Call`, `Unknown`): the registers the instruction gives a meaningful new value (a call's
+  result registers, an unknown effect's write set), read through `CallDef`/`EffectDef` in SSA form;
+- `clobbers: RegSet` (`Call`, `Unknown`): the registers it may change without leaving anything meaningful in
+  them. After the instruction each `r` of `clobbers` holds `undef.clobber r` (section 3), a value that within
+  one execution of the function depends only on `r`, not on which instruction clobbered it. This is premise
+  P1 made explicit. Disjoint from `writes`; a register in neither set is unchanged. Both are empty for
+  terminators;
 - `target: Option<Va>` (the statically known callee of a `Call`/`TailCall`), `noreturn` (`Call`),
   `mem: MemEffect` (`none`, `read`, `rw`; what a `Call`/`Unknown` may do to memory; a call defaults to `rw`),
   `reason: UnknownReason` (`Unknown`).
 
 A site belongs to exactly one instruction. `func.site_mut(site)` edits the facts,
-`func.set_site_reads(site, regs)` replaces the read list.
+`func.set_site_reads(site, regs)` replaces the read list. `SiteData::call(target, noreturn, writes)` has no
+clobbers; `.with_clobbers(set)` adds them (and takes them out of `writes`).
 
 ### Registers and ABIs
 
@@ -114,7 +120,9 @@ are *roots*: disjoint pieces of machine state. Sub-registers do not exist in the
 `AbiDesc` is plain data over the same register ids: `int_args`, `vec_args` (in argument order),
 `args_share_positions` (Win64), `int_results`, `vec_results`, `callee_saved`, `sp`, `shadow_space`,
 `red_zone`, `call_clobbers`, `stack_align`, `return_address_bytes`, `link`. `call_reads`, `return_reads` and
-`tail_call_reads` produce the default snapshot lists (section 4).
+`tail_call_reads` produce the default snapshot lists (section 4); `call_results()` is `int_results ∪
+vec_results`, and `call_site_sets()` the write and clobber sets of a call to an unknown callee (the results,
+and the rest of `call_clobbers`).
 
 `fd_ir::test_isa` is a small made-up ISA and ABI for tests of ISA-neutral crates.
 
@@ -129,8 +137,9 @@ instruction it derives from. Nothing else is tracked.
 `create_inst` + `append`/`insert_before`/`insert_after` (or `push_inst`), `detach` (unlink, keep data, may be
 re-inserted), `remove` (unlink for good: the slot becomes an `Op::Nop` tombstone and the id is never reused),
 `replace(inst, data)` (same id, position and provenance, new contents). Blocks: `add_block`, `remove_block`
-(the caller redirects edges first), `add_param`, `remove_param` + `edge_remove_arg`, `edge_push_arg`,
-`set_edge_target`. Instructions with pool storage are made with `func.variadic(op, sub, ty, head, tail, aux)`,
+(the caller redirects edges first), `add_param` (or `add_param_after(block, ty, last)` in constant time for a
+caller that knows the block's last parameter), `remove_param` + `edge_remove_arg`, `edge_push_arg`,
+`set_edge_target`; `num_edges()` sizes per-edge tables. Instructions with pool storage are made with `func.variadic(op, sub, ty, head, tail, aux)`,
 `func.new_edge(target, case, args)` + `Function::jump_data` / `branch_data` / `switch_data` (the edges of
 one `Branch` or `Switch` are created consecutively), `func.new_site(data, reads)`, `func.const_data(&value)`,
 `func.new_shuffle_table(table)`. Longer operand lists are appended to the pool; the old range becomes
@@ -163,6 +172,7 @@ sweep with `map_uses`.
 | Block parameters, edge arguments | forbidden | allowed |
 | Snapshot of a site instruction | implicit: the current values of the registers in the read list | explicit: one operand per register of the read list, in order, after the fixed operands |
 | Registers written by `Call`/`Unknown` | written into the register state | read through `CallDef(call, r)` / `EffectDef(unknown, r)` |
+| Registers clobbered by `Call`/`Unknown` | set to `undef.clobber r` | read as the function's `undef.clobber r` |
 
 In both forms a value may be used in another block than the one defining it, when the definition
 dominates the use. In register form the lifter normally keeps values inside a block and lets registers
@@ -181,7 +191,7 @@ in `code font`. An op marked **L** may be lane-wise (below). "Pure" ops read onl
 | --- | --- | --- |
 | `Const` | `const 0x2a` | the immediate, zero-extended to `T` (any width). The immediate must fit `T` |
 | `ConstWide` | `const 0x…` | a constant wider than 64 bits from the wide pool. `func.const_data(&value)` picks the right op |
-| `Undef` | `undef.flag`, `.value`, `.uninit`, `.other` | *some* value of type `T`: architecturally undefined or unmodelled state. See "Rules for passes" |
+| `Undef` | `undef.flag`, `.value`, `.uninit`, `.other`, `undef.clobber r` | *some* value of type `T`: architecturally undefined or unmodelled state. `undef.clobber r` (the register in the aux word, `T` its width) is what `r` holds after a call or unknown effect that clobbers it. See "Rules for passes" |
 | `Param` | in the block header | the argument passed by the edge taken into the block |
 | `GetReg` | `getreg rax` | current value of the register; `T` is its width (register form) |
 | `EntryReg` | `entryreg rax` | value of the register at function entry (SSA form, entry block only) |
@@ -289,7 +299,7 @@ These read or change state; their order within a block is their effect order.
 | `SetReg` | `setreg rax, v1` | register form: write a register; the value has the register's width |
 | `Load` | `v2:32 = load v1` | little-endian read of `w/8` bytes at address `a` (`ta` = address type; `w` a multiple of 8) |
 | `Store` | `store v1, v2` | little-endian write of `b` (`tb` a multiple of 8) at address `a` |
-| `Call` | `v3 = call v1 direct=0x401000 noreturn mem=read [rdi, rsp] -> {rax, rcx}` | section 4 |
+| `Call` | `v3 = call v1 direct=0x401000 noreturn mem=read [rdi, rsp] -> {rax} clobbers {rcx}` | section 4 |
 | `CallDef` | `v4:64 = calldef v3, rax` | SSA form: the value of a register after the call |
 | `Unknown` | `v5 = unknown unlifted mem=rw [rax] -> {rax, zf}` | an effect that is not modelled; section 4 |
 | `EffectDef` | `v6:1 = effectdef v5, zf` | SSA form: the value of a register after the unknown effect |
@@ -314,7 +324,7 @@ guards the divisor with `select`.
 | `Switch` | `switch v1, 0 => b1, 5 => b2(v2), default => b3` | selector of at most 64 bits; the case edge whose value equals it, else the default edge. Case values are distinct and fit the selector type |
 | `Return` | `return [rax=v1, rsp=v2]` | return to the caller; section 4 |
 | `TailCall` | `tailcall v1 direct=0x401000 [rdi=v2, rsp=v3]` | leave the function by jumping to another function |
-| `IndirectJump` | `ijump v1 [rax=v2]` | an indirect jump whose targets were not proven: the function ends here, with an explicit unknown continuation |
+| `IndirectJump` | `ijump v1 [rax=v2]` | an indirect jump whose targets were not proven: the function ends here, with an explicit unknown continuation. `ijump const(addr)` is the idiom for "control continues at `addr`, which the graph does not describe" (a lifter's answer to a graph that contradicts the bytes) |
 | `Trap` | `trap.ud` | a trapping instruction |
 | `Unreachable` | `unreachable` | the point after a call that does not return; never executed |
 
@@ -328,12 +338,15 @@ registers they *read* (the snapshot) and which they may *write*; later analysis 
 **Register form (what a lifter emits).**
 
 - `Call`: one operand, the target address (a `const` for a direct call, with `site.target` set as well).
-  Read list: the ABI's candidate argument registers and the stack pointer (`abi.call_reads`). `writes`: the
-  registers the callee may change, `abi.call_clobbers` for an unknown callee. The return address is not
-  modelled: no push is emitted and the stack pointer after the call is the one before it (premise P4).
-  A call discovery proved not to return has `noreturn` set and is followed by `Unreachable`.
+  Read list: the ABI's candidate argument registers and the stack pointer (`abi.call_reads`). For an unknown
+  callee `writes` is the result registers and `clobbers` the rest of `abi.call_clobbers`
+  (`abi.call_site_sets()`; an ISA may count more state as results, see X86.md). Facts about the callee (a
+  summary) may replace all three: a register in neither set is preserved across the call. The return
+  address is not modelled: no push is emitted and the stack pointer after the call is the one before it
+  (premise P4). A call discovery proved not to return has `noreturn` set and is followed by `Unreachable`.
 - `Unknown`: no operand. Read list: the registers the instruction may read; `writes`: the registers it may
-  write (the decoder's access sets bound both); `mem`: `none`, `read` or `rw`; `reason`.
+  write (the decoder's access sets bound both; a lifter does not clobber what the instruction really
+  writes); `mem`: `none`, `read` or `rw`; `reason`.
 - `Return`: no operand. Read list: candidate result registers, callee-saved registers, stack pointer
   (`abi.return_reads`). The lifter applies the return instruction's own stack adjustment before it (x86
   `ret` adds the return address size, `ret n` adds `n` more), so a balanced function returns with the
@@ -354,18 +367,23 @@ mechanically:
    definition of each register as an operand. The read list itself does not change. The operands of
    `Call r` become `[target, v_1 … v_n]`, of `Return` `[v_1 … v_n]`, and so on.
 3. After every `Call` (`Unknown`), for each register `r` of `site.writes` that is read later, create
-   `CallDef(call, r)` (`EffectDef(unknown, r)`) and make it the reaching definition of `r`. Registers not in
-   `writes` keep their definition across the instruction. A projection for a register nobody reads may be
-   omitted or removed.
+   `CallDef(call, r)` (`EffectDef(unknown, r)`) and make it the reaching definition of `r`. For each `r` of
+   `site.clobbers` the reaching definition becomes the function's one `undef.clobber r`, created in the entry
+   block when first needed: no projection, and two paths that both clobbered `r` agree at a merge. Registers
+   in neither set keep their definition across the instruction. A projection for a register nobody reads
+   may be omitted or removed.
 4. Set `func.form = Form::Ssa`.
 
 **Projections** (`CallDef`, `EffectDef`, `Result`) must directly follow their instruction in the same
 block, with only other projections of the same instruction in between. They are removable when unused.
 
 **Narrowing.** Analysis may shrink a snapshot (`set_site_reads` plus the operand list) to the registers
-that are really arguments or results, and shrink `writes` to what the callee really clobbers: a register
+that are really arguments or results, and shrink `writes` to what the callee really writes: a register
 leaves `writes` together with its projection, whose uses are replaced by the value the register had before
-the instruction. It may also set `site.target` once a target is proven.
+the instruction (or by `undef.clobber r` when it moves to `clobbers`). It may also set `site.target` once a
+target is proven. `fd-opt` already drops, under P1, every register of a `Call`/`TailCall` snapshot whose value
+is that register's `undef.clobber` (a compiler never passes a clobbered register); `Return` and
+`IndirectJump` snapshots are left to analysis.
 
 ## 5. Text form
 
@@ -389,18 +407,19 @@ reads    := "[" [ reg [ "=" value ] { "," reg [ "=" value ] } ] "]"
 Operands by instruction (examples are in section 3):
 
 - pure ops: values separated by commas; `extract v, lo`; `insert v, v, lo`; `shuffle.xN v, v, [i, …, z]`;
-  `const number`; `undef.<reason>` has none;
+  `const number`; `undef.<reason>` has none, except `undef.clobber reg`;
 - `getreg reg`, `entryreg reg`, `setreg reg, value`, `calldef value, reg`, `effectdef value, reg`,
   `result value, index`, `load value`, `store address, value`, `trapif.<kind> value`, `trap.<kind>`;
-- `call target ["direct=" number] ["noreturn"] ["mem=" m] reads "->" (regset | set)`;
-  `unknown reason "mem=" m reads "->" (regset | set)`; `intrinsic name "(" values ")"`;
+- `call target ["direct=" number] ["noreturn"] ["mem=" m] reads "->" sets`;
+  `unknown reason "mem=" m reads "->" sets`, where `sets := (regset | set) ["clobbers" (regset | set)]` (the
+  write set, then the clobber set when it is not empty); `intrinsic name "(" values ")"`;
 - `jump edge`; `branch value, edge, edge`; `switch value, { number "=>" edge "," } "default" "=>" edge`;
   `return reads`; `tailcall target ["direct=" number] reads`; `ijump target reads`.
 
 A value-producing instruction must be written `vN:type = …`; `call`, `unknown` and `intrinsic` are written
 `vN = …` so that projections can name them; other void instructions have no name. In `reads`, either every
 register has a value (SSA form) or none has (register form). Named sets (`set s0 = {…}`) abbreviate write
-sets; the printer names every write set of more than four registers.
+and clobber sets; the printer names every such set of more than four registers.
 
 Names are arbitrary: the parser numbers blocks and instructions in text order (parameters first, then one
 id per instruction line, void ones included), and a value or block may be referenced before its definition.
@@ -433,12 +452,12 @@ The parser checks syntax and names only; types and forms are the verifier's busi
 | `VoidOperand` | operands have a value (a projection's operand is its void parent) |
 | `BadResultType`, `OperandType`, `BadOperandCount` | the typing rules of section 3 and 4 |
 | `BadLane`, `BadSubKind`, `BadAux` | lane only on L ops, dividing `T` into ≥ 2 lanes; a valid kind (0 when the op has none); offsets in range, and an aux word of 0 when the op has none (one encoding per instruction) |
-| `BadRegister`, `BadSite`, `BadIntrinsic`, `BadConstant`, `BadShuffleTable` | registers exist with the right width; site, intrinsic, constant and table exist and are in range |
+| `BadRegister`, `BadSite`, `BadIntrinsic`, `BadConstant`, `BadShuffleTable` | registers exist with the right width (`undef.clobber r` has `r`'s); site, intrinsic, constant and table exist and are in range; a site's `writes` and `clobbers` are disjoint, and empty on terminators |
 | `WrongForm` | `GetReg`/`SetReg` only in register form; `Param`, `EntryReg`, `CallDef`, `EffectDef` only in SSA form |
 | `UseBeforeDef`, `DefDoesNotDominate` | a used value is defined earlier in the same block, or in a block that strictly dominates the use. A block argument is used at the end of the edge's source block. Uses inside unreachable blocks are only checked within their block |
 | `BadEdgeTarget`, `EdgeArgCount`, `EdgeArgType` | edges target live blocks and pass one argument of the right type per parameter |
 | `BadSwitch` | a default edge; distinct case values that fit the selector type |
-| `BadProjection`, `ProjectionNotAdjacent` | `CallDef` of a `Call`, `EffectDef` of an `Unknown`, for a register in its `writes`; `Result` of an `Intrinsic`; directly after it |
+| `BadProjection`, `ProjectionNotAdjacent` | `CallDef` of a `Call`, `EffectDef` of an `Unknown`, for a register in its `writes` (not its `clobbers`); `Result` of an `Intrinsic`; directly after it |
 | `EntryRegOutsideEntry` | `EntryReg` only in the entry block |
 
 Unreachable blocks are legal. Critical edges are legal.
@@ -469,16 +488,22 @@ with `write`, starts recording, runs, and decides from `accesses()` whether the 
   read and write memory here.
 - `reg_after(&Effect, reg, ty)` once per register of `site.writes`, by increasing register id, in both
   forms (whether or not a projection exists).
+- `clobbered(reg, ty)`: the value of `undef.clobber reg`, and in register form what `reg` holds after each
+  `Call`/`Unknown` that clobbers it. Within a run the answer must depend on `reg` only, so that both forms
+  see the same values. The default implementation asks `undef(SYNTHETIC, Clobber, ty)`.
 - `intrinsic(isa, id, index, args, results)`: fills the results. For a pure intrinsic `index` is 0 and the
   answer must depend on `id` and `args` only.
-- `undef(va, reason, ty)`: the value of an `Undef`.
+- `undef(va, reason, ty)`: the value of any other `Undef`.
 
 The *effect index* counts executed calls, unknown effects and impure intrinsics; stores do not count.
 `HashOracle::new(seed)` answers every question with a hash of the seed and the question (effect index,
 target, snapshot values, register; intrinsic id and operands; `Undef` provenance and type), so two versions
-of a function that ask the same questions get the same answers. With `scribble = true` it also overwrites
-8 bytes at every 64-bit snapshot value of a `mem=rw` effect (except registers in `scribble_skip`, where the
-stack pointer belongs): a cheap model of a callee writing through its pointer arguments.
+of a function that ask the same questions get the same answers. Its clobbered value of `reg` is
+`HashOracle::clobber_value(seed, reg, ty)`; a call's snapshot entry that holds its register's clobbered value
+is left out of the hash, so dropping it (the `fd-opt` rule above) changes no answer. With `scribble = true` it
+also overwrites 8 bytes at every 64-bit snapshot value of a `mem=rw` effect (except registers in
+`scribble_skip`, where the stack pointer belongs, and clobbered values): a cheap model of a callee writing
+through its pointer arguments.
 
 **Trace.** `trace.events` are the observable events in order, each with the provenance of its instruction:
 
@@ -501,7 +526,9 @@ otherwise explains the first difference (event index, what differs, both events)
 compared. A static call target present on one side only is not a difference. Options:
 `common_registers_only` compares each pair of snapshots on the registers present in both (needed across a
 pass that narrows snapshots); `ignore_stores: Some(range)` skips stores into an address range (needed across
-a pass that removes stores to promoted stack slots).
+a pass that removes stores to promoted stack slots); `dropped_clobbers: Some(seed)` accepts a `Call`/`TailCall`
+snapshot of the right trace that is the left one without some entries holding their register's clobbered
+value under that `HashOracle` seed (needed across the P1 rule; `fd_opt::equiv` always sets it).
 
 A register-form function and its SSA form produce equal traces for the same inputs, memory seed and oracle;
 so do a function before and after a correct pass. This is validity check V3; V1 compares the final
@@ -515,7 +542,9 @@ registers and the stores of one lifted instruction with a native execution.
 - Fold constants with `eval`; never re-implement an op.
 - `Undef` stands for one unknown value per evaluation. Keep it opaque: it may be deleted when unused and
   duplicated, but not folded to a constant, not merged with another `Undef`, and nothing may be concluded
-  from its value except what holds for all values (`x & 0`).
+  from its value except what holds for all values (`x & 0`). The exception is `undef.clobber r`: within one
+  execution all of them for one register are the same value, so two may be merged (CSE does); nothing else
+  may be concluded from it either.
 - Float operands are not interchangeable: the reference result of a NaN operation depends on operand order,
   so commuting `fadd`/`fmul` changes traces on NaN inputs with different payloads.
 - Trapping: `udiv sdiv urem srem` and `TrapIf` trap where they stand. Do not move them across stores, calls
@@ -536,7 +565,8 @@ let x = b.get_reg(RAX);               // typed helpers infer result types
 let y = b.iconst(Ty::I64, 8);
 let s = b.add(x, y);                  // add sub mul and or xor shl … icmp fcmp zext extract insert select load store …
 b.set_reg(RAX, s);
-b.call(target, SiteData::call(Some(Va(0x402000)), false, abi.call_clobbers), &call_reads, &[]);
+let (writes, clobbers) = abi.call_site_sets();
+b.call(target, SiteData::call(Some(Va(0x402000)), false, writes).with_clobbers(clobbers), &call_reads, &[]);
 b.branch(cond, then_block, else_block);     // jump, switch, ret, tail_call, indirect_jump, trap, unreachable
 b.emit(InstData::binary(op, sub, ty, a, b, aux));   // anything without a helper
 
@@ -546,12 +576,15 @@ func.terminator(block); func.block_succs(block); func.edge_target(edge); func.ed
 
 // Analyses (reusable buffers, recompute in place):
 cfg.compute(&func);            // cfg.preds(b), cfg.pred_edges(b), cfg.rpo(), cfg.rpo_index(b), cfg.is_reachable(b)
-dom.compute(&func, &cfg);      // dom.idom(b), dom.children(b), dom.dominates(a, b, &cfg)   (Cooper-Harvey-Kennedy)
+dom.compute(&func, &cfg);      // dom.idom(b), dom.children(b), dom.dominates(a, b, &cfg)   (Lengauer-Tarjan)
 uses.compute(&func);           // uses.count(v), uses.users(v), uses.replace_all_uses(&mut func, old, new), …
 ```
 
 Lane-wise helpers: `vunary`, `vbinary`, `vbinary_kind` (comparisons, `fmin`/`fmax`), `vcast`, `vselect`,
-`shuffle`. Loop detection is not provided yet.
+`shuffle`.
+
+Elsewhere: loops are `fd_structure::LoopForest` (STRUCTURE.md); `fd_opt::equiv` (`EquivChecker`, OPT.md) is
+the shared V3 harness any crate's tests use to compare two versions of a function.
 
 ## 10. Cost and layout
 
@@ -566,7 +599,7 @@ runs; the tables show one typical run).
 | Interpreter | 51 M steps/s register form, 42 M steps/s SSA form (a loop with a load and a traced store per iteration) |
 | Text | print 4.7 M instructions/s (172 MB/s), parse 0.8 M instructions/s (29 MB/s) |
 | Verifier (CFG, dominators and all rules) | 27 M instructions/s |
-| CFG + dominator tree | 10 M blocks/s |
+| CFG + dominator tree | 8 M blocks/s (the earlier iteration: 6 to 11 M on this workload, depending on load; shapes below) |
 | `Uses::compute` | 92 M instructions/s |
 | `compact_into` | 42 M instructions/s |
 
@@ -597,8 +630,23 @@ every operand write would tax the builder's hot path and add 8 bytes per operand
 
 Complexity: every operation on a `Function` is O(1) except `add_param` (O(parameters of the block)),
 `compact_into` and `structural_eq` (linear). `Cfg::compute` is linear in blocks and edges, `DomTree::compute`
-is the usual near-linear CHK iteration, the verifier is linear plus those, `Uses::replace_all_uses` is
-linear in the listed users.
+is Lengauer-Tarjan with path compression, O(e log n), the verifier is linear plus those,
+`Uses::replace_all_uses` is linear in the listed users.
+
+**Why Lengauer-Tarjan.** The Cooper-Harvey-Kennedy iteration used first walks the tree from every
+predecessor up to the current candidate; with many predecessors at increasing depths that is quadratic.
+`ir_bench` (dominators alone, blocks/s):
+
+| Shape (n blocks) | CHK, n = 100 / 1,000 / 10,000 / 100,000 | Lengauer-Tarjan, same sizes |
+| --- | --- | --- |
+| a chain | 28 / 40 / 40 / 35 M | 13 / 21 / 21 / 18 M |
+| nested `if`s sharing their exit | 4.5 / 0.56 / 0.06 / 0.01 M | 16 / 16 / 15 / 14 M |
+| nested loops (latches chained outwards) | 15 / 2.4 / 0.25 / 0.02 M | 17 / 17 / 17 / 15 M |
+| one switch over n cases | 34 / 34 / 34 / 33 M | 17 / 17 / 17 / 15 M |
+
+CHK is about twice as fast on easy shapes; real functions are small enough that this is a few nanoseconds
+per block, and a near-linear bound is what the pipeline needs (one generated or obfuscated function must not
+stall a whole-program run).
 
 ## 11. Limits
 
@@ -614,4 +662,3 @@ linear in the listed users.
   across a call is only caught with `scribble` (or a modelling oracle).
 - Evaluation of 256/512-bit division is bit-serial (slow, exact); everything up to 128 bits uses native
   arithmetic.
-- No loop forest yet; `Cfg` and `DomTree` are what is provided.

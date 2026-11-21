@@ -155,7 +155,10 @@ pub fn check_inst(func: &Function, inst: Inst) -> Result<(), Rule> {
     check(kind_ok, Rule::BadSubKind)?;
     // One encoding per instruction: an aux word the op does not use is zero.
     let has_aux = match op.shape() {
-        Shape::Nullary => matches!(op, Op::ConstWide | Op::GetReg | Op::EntryReg),
+        Shape::Nullary => {
+            matches!(op, Op::ConstWide | Op::GetReg | Op::EntryReg)
+                || (op == Op::Undef && data.undef_reason() == UndefReason::Clobber)
+        }
         Shape::Fixed(3) | Shape::Variadic | Shape::Jump | Shape::Switch => true,
         Shape::Fixed(_) => {
             matches!(
@@ -190,7 +193,12 @@ pub fn check_inst(func: &Function, inst: Inst) -> Result<(), Rule> {
         Op::Nop => return Err(Rule::NopInBlock),
         Op::Const => check(w >= 64 || data.imm() >> w == 0, Rule::BadConstant)?,
         Op::ConstWide => check(w > 64 && func.const_value(inst).is_some(), Rule::BadConstant)?,
-        Op::Undef | Op::Param | Op::Jump | Op::Trap | Op::Unreachable => {}
+        Op::Param | Op::Jump | Op::Trap | Op::Unreachable => {}
+        Op::Undef => {
+            if data.undef_reason() == UndefReason::Clobber {
+                check(isa.reg_ty(data.reg()) == Some(ty), Rule::BadRegister)?;
+            }
+        }
         Op::GetReg | Op::EntryReg => check(isa.reg_ty(data.reg()) == Some(ty), Rule::BadRegister)?,
         Op::Add
         | Op::Sub
@@ -311,7 +319,17 @@ fn check_site(func: &Function, inst: Inst, fixed: &[Ty]) -> Result<(), Rule> {
     let site = func.sites_get(site_id).ok_or(Rule::BadSite)?;
     let reads = func.site_reads(site_id);
     let known = |reg| isa.reg(reg).is_some();
-    check(reads.iter().all(|&reg| known(reg)) && site.writes.iter().all(known), Rule::BadSite)?;
+    let sets_known = site.writes.iter().all(known) && site.clobbers.iter().all(known);
+    check(reads.iter().all(|&reg| known(reg)) && sets_known, Rule::BadSite)?;
+    // A register is either given a meaningful value or clobbered, not both; an exit does
+    // neither.
+    let effect = matches!(func.inst(inst).op, Op::Call | Op::Unknown);
+    let sets_ok = if effect {
+        site.writes.intersection(site.clobbers).is_empty()
+    } else {
+        site.writes.is_empty() && site.clobbers.is_empty()
+    };
+    check(sets_ok, Rule::BadSite)?;
     let args = func.args(inst);
     let snapshot = if func.form == Form::Ssa { reads.len() } else { 0 };
     check(args.len() == fixed.len() + snapshot, Rule::BadOperandCount)?;

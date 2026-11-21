@@ -508,3 +508,36 @@ fn builder_output_verifies_in_both_forms() {
     b.ret(&[R0, SP], &[r0, sp]);
     assert_eq!(rules_of(&func), []);
 }
+
+#[test]
+fn clobber_rules() {
+    let prologue = "b0:\n  v0:64 = entryreg r0\n";
+    let one = |lines: &str| ssa(&format!("{prologue}{lines}  trap.ud\n"));
+    let call = "  v1 = call v0 [] -> {r0} clobbers {r1, zf}\n";
+    // Only written registers have projections; a clobbered one reads as `undef.clobber`.
+    assert_eq!(one(&format!("{call}  v2:64 = calldef v1, r0\n")), []);
+    assert_eq!(one(&format!("{call}  v2:64 = calldef v1, r1\n")), [Rule::BadProjection]);
+    let unknown = "  v1 = unknown unlifted mem=rw [] -> {r3} clobbers {zf}\n";
+    assert_eq!(one(&format!("{unknown}  v2:1 = effectdef v1, zf\n")), [Rule::BadProjection]);
+    // The two sets are disjoint; exits have neither.
+    assert_eq!(one("  v1 = call v0 [] -> {r0, r1} clobbers {r1}\n"), [Rule::BadSite]);
+    assert_eq!(
+        reg("b0:\n  v0:64 = const 1\n  v1 = unknown io mem=rw [] -> {zf} clobbers {zf}\n  trap.ud\n"),
+        [Rule::BadSite]
+    );
+    let mut func = parsed("b0:\n  v0:64 = const 1\n  tailcall v0 [sp]\n", "reg");
+    let tail = func.terminator(func.entry()).unwrap();
+    func.site_mut(func.inst(tail).site()).clobbers.insert(R0);
+    assert_eq!(rules_of(&func), [Rule::BadSite]);
+    // `undef.clobber` names a register and has its width, in both forms.
+    assert_eq!(one("  v1:64 = undef.clobber r1\n  v2:1 = undef.clobber zf\n"), []);
+    assert_eq!(reg("b0:\n  v1:128 = undef.clobber v3\n  trap.ud\n"), []);
+    assert_eq!(one("  v1:32 = undef.clobber r1\n"), [Rule::BadRegister]);
+    let mut func = parsed("b0:\n  v0:64 = undef.clobber r1\n  trap.ud\n", "reg");
+    let undef = func.first_inst(func.entry()).unwrap();
+    func.replace(undef, InstData::clobbered(RegId(999), Ty::I64));
+    assert_eq!(rules_of(&func), [Rule::BadRegister]);
+    // Other reasons carry no register.
+    func.replace(undef, InstData::nullary(Op::Undef, Sub::kind_only(UndefReason::Value as u8), Ty::I64, 1));
+    assert_eq!(rules_of(&func), [Rule::BadAux]);
+}

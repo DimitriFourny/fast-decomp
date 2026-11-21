@@ -607,3 +607,64 @@ fn block_errors() {
     assert!(e.message.contains("expected `:`, found `trap`"));
     assert_eq!(e.to_string(), "line 2, column 11: expected `:`, found `trap`");
 }
+
+#[test]
+fn clobber_sets_and_clobbered_values_round_trip() {
+    let reg = "\
+func @0x1000 isa=test form=reg {
+set s0 = {r1, r2, r3, zf, cf, sf, of, v1, v2, v3}
+b0:
+  v0:64 = const 0x2000
+  v1 = call v0 direct=0x2000 [r1, r2, sp] -> {r0, v0} clobbers s0
+  v2 = unknown unlifted mem=none [r3] -> {r3} clobbers {zf}
+  v3 = call v0 [r1, sp] -> {} clobbers s0
+  return [r0, sp]
+}
+";
+    let func = round_trip(reg);
+    let call = func.block_insts(func.entry()).find(|&i| func.op(i) == Op::Call).unwrap();
+    let site = func.site(func.inst(call).site());
+    assert_eq!(site.writes, RegSet::from_regs(&[test_isa::R0, test_isa::V0]));
+    assert_eq!(site.clobbers.len(), 10);
+    // One named set serves both calls; a site without clobbers prints no clause.
+    let text = func.to_string();
+    assert_eq!(text.matches("clobbers s0").count(), 2);
+    assert!(text.contains("-> {r3} clobbers {zf}"));
+    let plain = round_trip(
+        "func @0x0 isa=test form=reg {\nb0:\n  v0:64 = const 1\n  v1 = call v0 [] -> {r0}\n  return []\n}\n",
+    );
+    assert!(!plain.to_string().contains("clobbers"));
+
+    let ssa = "\
+func @0x1000 isa=test form=ssa {
+b0:
+  v0:64 = entryreg sp
+  v1:64 = undef.clobber r1
+  v2:128 = undef.clobber v1
+  v3:1 = undef.clobber zf
+  v4:64 = const 0x2000
+  v5 = call v4 [r1=v1, sp=v0] -> {r0} clobbers {r1, v1, zf}
+  v6:64 = calldef v5, r0
+  return [r0=v6, r1=v1, sp=v0]
+}
+";
+    let func = round_trip(ssa);
+    let undef = func.block_insts(func.entry()).nth(2).unwrap();
+    assert_eq!(func.inst(undef).undef_reason(), UndefReason::Clobber);
+    assert_eq!(func.inst(undef).reg(), test_isa::V1);
+    assert_eq!(func.ty(undef), Ty::I128);
+    assert!(func.to_string().contains("v2:128 = undef.clobber v1"));
+    // A clobbered value of another register is another value.
+    let other = parse(&ssa.replace("v2:128 = undef.clobber v1", "v2:128 = undef.clobber v2"), &ISA).unwrap();
+    assert!(!other.structural_eq(&func));
+}
+
+#[test]
+fn clobber_clause_errors() {
+    let call = |clause: &str| line_error(&format!("  v0:64 = const 1\n  v1 = call v0 [] -> {{r0}}{clause}"));
+    expect(call(" clobbers"), 35, "expected a register set (`{...}` or `s<number>`), found end of line");
+    expect(call(" clobbers s7"), 36, "set `s7` is not defined");
+    expect(call(" clobbers {r0, q}"), 41, "unknown register `q`");
+    expect(line_error("  v1:64 = undef.clobber"), 24, "expected a register name, found end of line");
+    no_mismatches();
+}

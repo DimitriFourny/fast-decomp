@@ -8,11 +8,11 @@
 //! What is merged: instructions with the same operation, kind, lane, type, aux word (or
 //! constant, or shuffle table) and operands; the operands of commutative *integer* operations
 //! in either order. Float operations are never commuted (the NaN a float operation returns
-//! depends on operand order), `Undef` is never merged (each is its own unknown value), and
-//! nothing that reads state is touched. A division may be merged into a dominating identical
+//! depends on operand order), `Undef` is never merged (each is its own unknown value) except
+//! `undef.clobber` of one register (one value per run), and nothing that reads state is touched. A division may be merged into a dominating identical
 //! one: if that one trapped, this one never runs.
 
-use fd_ir::{Block, Inst, IntCC, Op, Shape};
+use fd_ir::{Block, Inst, IntCC, Op, Shape, UndefReason};
 
 use super::{RuleKind, Simplifier};
 
@@ -49,7 +49,7 @@ impl Simplifier<'_> {
     /// Whether `inst` takes part, and its operands in the order used for comparing.
     fn key_operands(&self, inst: Inst) -> Option<[Inst; 3]> {
         let data = self.func.inst(inst);
-        if !data.op.is_pure() || data.op == Op::Undef {
+        if !data.op.is_pure() || (data.op == Op::Undef && data.undef_reason() != UndefReason::Clobber) {
             return None;
         }
         let args = self.func.args(inst);

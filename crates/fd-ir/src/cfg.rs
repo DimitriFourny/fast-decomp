@@ -115,8 +115,12 @@ impl Cfg {
     }
 }
 
-/// The dominator tree of the reachable blocks (Cooper, Harvey, Kennedy: "A Simple, Fast Dominance
-/// Algorithm"), with constant-time dominance queries.
+/// The dominator tree of the reachable blocks, with constant-time dominance queries.
+///
+/// Computed with the Lengauer-Tarjan algorithm (path compression without balancing, O(m log n)).
+/// The iterative Cooper-Harvey-Kennedy scheme it replaces walks the tree from every predecessor
+/// up to the current candidate, which is quadratic when many predecessors sit at increasing
+/// depths (an exit shared by nested `if`s, the latches of nested loops).
 #[derive(Default, Debug)]
 pub struct DomTree {
     idom: IdxVec<Block, Block>,
@@ -128,6 +132,132 @@ pub struct DomTree {
     children: Vec<Block>,
     stack: Vec<(Block, u32)>,
     cursor: Vec<u32>,
+    lt: LengauerTarjan,
+}
+
+/// Buffers of the Lengauer-Tarjan computation. Vertices are depth-first preorder numbers.
+#[derive(Default, Debug)]
+struct LengauerTarjan {
+    /// Preorder number of each block (`UNREACHABLE` for a block the walk does not reach).
+    number: IdxVec<Block, u32>,
+    vertex: Vec<Block>,
+    parent: Vec<u32>,
+    semi: Vec<u32>,
+    /// The forest of processed vertices, compressed as it is evaluated.
+    ancestor: Vec<u32>,
+    label: Vec<u32>,
+    idom: Vec<u32>,
+    bucket_head: Vec<u32>,
+    bucket_next: Vec<u32>,
+    path: Vec<u32>,
+}
+
+impl LengauerTarjan {
+    /// Fills `idom` (by block) for the blocks reachable from `entry`.
+    fn compute(
+        &mut self,
+        func: &Function,
+        cfg: &Cfg,
+        entry: Block,
+        stack: &mut Vec<(Block, u32)>,
+        idom: &mut IdxVec<Block, Block>,
+    ) {
+        self.number.reset(func.num_blocks(), UNREACHABLE);
+        self.vertex.clear();
+        self.parent.clear();
+        // Depth-first preorder, successors in edge order.
+        stack.clear();
+        self.number[entry] = 0;
+        self.vertex.push(entry);
+        self.parent.push(UNREACHABLE);
+        stack.push((entry, 0));
+        while let Some(&mut (block, ref mut next)) = stack.last_mut() {
+            match func.block_succs(block).nth(*next as usize) {
+                Some(edge) => {
+                    *next += 1;
+                    let target = func.edge_target(edge);
+                    if self.number[target] == UNREACHABLE {
+                        self.number[target] = self.vertex.len() as u32;
+                        self.parent.push(self.number[block]);
+                        self.vertex.push(target);
+                        stack.push((target, 0));
+                    }
+                }
+                None => {
+                    stack.pop();
+                }
+            }
+        }
+        let n = self.vertex.len();
+        self.semi.clear();
+        self.semi.extend(0..n as u32);
+        self.label.clear();
+        self.label.extend(0..n as u32);
+        self.ancestor.clear();
+        self.ancestor.resize(n, UNREACHABLE);
+        self.idom.clear();
+        self.idom.resize(n, 0);
+        self.bucket_head.clear();
+        self.bucket_head.resize(n, UNREACHABLE);
+        self.bucket_next.clear();
+        self.bucket_next.resize(n, UNREACHABLE);
+        for w in (1..n).rev() {
+            for &pred in cfg.preds(self.vertex[w]) {
+                let v = self.number[pred];
+                if v == UNREACHABLE {
+                    continue;
+                }
+                let u = self.eval(v);
+                self.semi[w] = self.semi[w].min(self.semi[u as usize]);
+            }
+            let semi = self.semi[w] as usize;
+            self.bucket_next[w] = self.bucket_head[semi];
+            self.bucket_head[semi] = w as u32;
+            let parent = self.parent[w];
+            self.ancestor[w] = parent;
+            // Every vertex whose semidominator is `parent` now has its relative dominator.
+            let mut v = core::mem::replace(&mut self.bucket_head[parent as usize], UNREACHABLE);
+            while v != UNREACHABLE {
+                let u = self.eval(v);
+                self.idom[v as usize] =
+                    if self.semi[u as usize] < self.semi[v as usize] { u } else { parent };
+                v = self.bucket_next[v as usize];
+            }
+        }
+        for w in 1..n {
+            if self.idom[w] != self.semi[w] {
+                self.idom[w] = self.idom[self.idom[w] as usize];
+            }
+            idom[self.vertex[w]] = self.vertex[self.idom[w] as usize];
+        }
+    }
+
+    /// The vertex of least semidominator on the forest path from `v` up to (not including) its
+    /// root, compressing the path on the way.
+    fn eval(&mut self, v: u32) -> u32 {
+        let ancestor = self.ancestor[v as usize];
+        if ancestor == UNREACHABLE {
+            return v;
+        }
+        if self.ancestor[ancestor as usize] == UNREACHABLE {
+            return self.label[v as usize]; // nothing to compress
+        }
+        self.path.clear();
+        let mut x = v;
+        while self.ancestor[self.ancestor[x as usize] as usize] != UNREACHABLE {
+            self.path.push(x);
+            x = self.ancestor[x as usize];
+        }
+        // From the top of the path down: each vertex now hangs off the root's child.
+        for &y in self.path.iter().rev() {
+            let a = self.ancestor[y as usize] as usize;
+            if self.semi[self.label[a] as usize] < self.semi[self.label[y as usize] as usize] {
+                self.label[y as usize] = self.label[a];
+            }
+            self.ancestor[y as usize] = self.ancestor[a];
+        }
+        self.label[v as usize]
+    }
 }
 
 impl DomTree {
@@ -148,25 +278,7 @@ impl DomTree {
             self.children.clear();
             return;
         };
-        let index = |block: Block| cfg.rpo_index(block).unwrap_or(UNREACHABLE);
-        self.idom[entry] = entry;
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for &block in &rpo[1..] {
-                let mut new_idom = Block::NONE;
-                for &pred in cfg.preds(block) {
-                    if self.idom[pred].is_none() {
-                        continue; // unreachable, or not processed yet in the first sweep
-                    }
-                    new_idom = if new_idom.is_none() { pred } else { self.intersect(pred, new_idom, &index) };
-                }
-                if self.idom[block] != new_idom {
-                    self.idom[block] = new_idom;
-                    changed = true;
-                }
-            }
-        }
+        self.lt.compute(func, cfg, entry, &mut self.stack, &mut self.idom);
 
         // Children lists (CSR, in reverse postorder), then interval numbering.
         self.child_start.clear();
@@ -208,20 +320,6 @@ impl DomTree {
                 }
             }
         }
-        // The entry is its own idom only inside the algorithm.
-        self.idom[entry] = Block::NONE;
-    }
-
-    fn intersect(&self, mut a: Block, mut b: Block, index: &impl Fn(Block) -> u32) -> Block {
-        while a != b {
-            while index(a) > index(b) {
-                a = self.idom[a];
-            }
-            while index(b) > index(a) {
-                b = self.idom[b];
-            }
-        }
-        a
     }
 
     /// The immediate dominator of `block`; `None` for the entry and for unreachable blocks.

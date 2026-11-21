@@ -15,4 +15,4 @@ fd-ir.workspace = true
 [dev-dependencies]
 fd-image.workspace = true
 fd-x86.workspace = true
-iced-x86 = { workspace = true, features = ["decoder", "instr_info"] }
+fd-discover.workspace = true

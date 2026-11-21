@@ -12,6 +12,7 @@
 //! it, and the trace of the function (`docs/IR.md` section 8).
 
 mod arith;
+mod calls;
 mod compare;
 mod control;
 mod cse;
@@ -52,10 +53,12 @@ pub enum RuleKind {
     ControlFlow,
     /// A `TrapIf` removed or turned into a trap.
     Trap,
+    /// A clobbered register dropped from a call's snapshot (premise P1).
+    Call,
 }
 
 impl RuleKind {
-    pub const COUNT: usize = 11;
+    pub const COUNT: usize = 12;
     pub const ALL: [RuleKind; Self::COUNT] = [
         RuleKind::ConstFold,
         RuleKind::Algebra,
@@ -68,6 +71,7 @@ impl RuleKind {
         RuleKind::Param,
         RuleKind::ControlFlow,
         RuleKind::Trap,
+        RuleKind::Call,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -83,6 +87,7 @@ impl RuleKind {
             RuleKind::Param => "param",
             RuleKind::ControlFlow => "control-flow",
             RuleKind::Trap => "trap",
+            RuleKind::Call => "call",
         }
     }
 }
@@ -129,6 +134,8 @@ pub struct SimplifyScratch {
     dead: Vec<Inst>,
     more_dead: Vec<Inst>,
     blocks: Vec<fd_ir::Block>,
+    regs: Vec<fd_ir::RegId>,
+    operands: Vec<Inst>,
     stats: SimplifyStats,
     /// Counts every change made to the function: the clock of `epoch` and `stamp`, and what
     /// phases compare with the value they last finished at.

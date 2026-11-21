@@ -1726,3 +1726,47 @@ fn conditions_over_flag_parameters_move_into_the_predecessors() {
         "b0:; v0:1 = entryreg zf; v1:1 = entryreg sf; v2:1 = entryreg cf; branch v2, b1(v0), b1(v1); b1(v3:1):; v4:1 = not v3; return [zf=v4]",
     );
 }
+
+#[test]
+fn clobbered_registers_are_not_call_arguments() {
+    // Premise P1: r1 and r2 hold what the first call left in them; the second call does not
+    // take them as arguments. r3 holds something else and stays.
+    rule(
+        "v0:64 = entryreg sp; v1:64 = entryreg r3; v2:64 = undef.clobber r1; v3:64 = undef.clobber r2; v4:64 = const 0x1000; \
+         v5 = call v4 [r1=v1, sp=v0] -> {r0} clobbers {r1, r2}; v6 = call v4 [r1=v2, r2=v3, r3=v1, sp=v0] -> {r0} clobbers {r1, r2}; \
+         v7:64 = calldef v6, r0; return [r0=v7]",
+        "v0:64 = entryreg sp; v1:64 = entryreg r3; v2:64 = const 0x1000; \
+         v3 = call v2 [r1=v1, sp=v0] -> {r0} clobbers {r1, r2}; v4 = call v2 [r3=v1, sp=v0] -> {r0} clobbers {r1, r2}; \
+         v5:64 = calldef v4, r0; return [r0=v5]",
+    );
+    // Tail calls likewise.
+    rule(
+        "v0:64 = entryreg sp; v1:64 = undef.clobber r1; v2:64 = const 0x1000; tailcall v2 [r1=v1, sp=v0]",
+        "v0:64 = entryreg sp; v1:64 = const 0x1000; tailcall v1 [sp=v0]",
+    );
+}
+
+#[test]
+fn clobbered_registers_stay_where_analysis_decides() {
+    // Another register's clobbered value is a value like any other here.
+    kept(
+        "v0:64 = entryreg sp; v1:64 = undef.clobber r2; v2:64 = const 0x1000; v3 = call v2 [r1=v1, sp=v0] -> {r0} clobbers {r1}; return []",
+    );
+    // A merge of a clobbered value with another one.
+    kept(
+        "b0:; v0:64 = entryreg sp; v1:1 = entryreg zf; v2:64 = entryreg r1; v3:64 = undef.clobber r1; v4:64 = const 0x1000; branch v1, b1(v2), b1(v3); \
+         b1(v5:64):; v6 = call v4 [r1=v5, sp=v0] -> {} ; return []",
+    );
+    // Returns, unresolved jumps and unknown effects keep their snapshots.
+    kept("v0:64 = entryreg sp; v1:64 = undef.clobber r1; return [r1=v1, sp=v0]");
+    kept("v0:64 = entryreg sp; v1:64 = undef.clobber r1; v2:64 = const 0x1000; ijump v2 [r1=v1, sp=v0]");
+    kept("v0:64 = undef.clobber r1; v1 = unknown io mem=none [r1=v0] -> {}; return []");
+}
+
+#[test]
+fn clobbered_values_of_one_register_merge() {
+    rule(
+        "v0:64 = undef.clobber r1; v1:64 = undef.clobber r1; v2:64 = undef.clobber r2; store v0, v1; store v0, v2; return []",
+        "v0:64 = undef.clobber r1; v1:64 = undef.clobber r2; store v0, v0; store v0, v1; return []",
+    );
+}

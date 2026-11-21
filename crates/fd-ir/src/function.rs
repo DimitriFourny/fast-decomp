@@ -69,6 +69,12 @@ impl InstData {
         InstData { op: Op::Const, sub: Sub::NONE, ty, args }
     }
 
+    /// `undef.clobber reg` of type `ty` (the register's width).
+    pub const fn clobbered(reg: RegId, ty: Ty) -> InstData {
+        let sub = Sub::kind_only(UndefReason::Clobber as u8);
+        InstData::nullary(Op::Undef, sub, ty, reg.0 as u32)
+    }
+
     pub const fn unary(op: Op, sub: Sub, ty: Ty, a: Inst, aux: u32) -> InstData {
         InstData { op, sub, ty, args: [a, ZERO, Inst::from_u32(aux)] }
     }
@@ -82,7 +88,7 @@ impl InstData {
     }
 
     /// The aux word: bit offset (`Extract`, `Insert`), register (`GetReg`, `SetReg`, `EntryReg`,
-    /// `CallDef`, `EffectDef`), site, intrinsic id, result index, pool index (`ConstWide`,
+    /// `CallDef`, `EffectDef`, `undef.clobber`), site, intrinsic id, result index, pool index (`ConstWide`,
     /// `Shuffle`). Meaningless for ops with three operands and for `Const`.
     #[inline]
     pub const fn aux(&self) -> u32 {
@@ -95,7 +101,7 @@ impl InstData {
         self.args[0].as_u32() as u64 | (self.args[1].as_u32() as u64) << 32
     }
 
-    /// The register of `GetReg`, `SetReg`, `EntryReg`, `CallDef`, `EffectDef`.
+    /// The register of `GetReg`, `SetReg`, `EntryReg`, `CallDef`, `EffectDef`, `undef.clobber`.
     #[inline]
     pub const fn reg(&self) -> RegId {
         RegId(self.aux() as u16)
@@ -176,9 +182,14 @@ pub struct EdgeData {
 pub struct SiteData {
     /// `Call`/`TailCall`: the callee when it is known statically.
     pub target: Option<Va>,
-    /// Registers the instruction may change (`Call`: the clobber set; `Unknown`: the write set).
+    /// `Call`, `Unknown`: registers the instruction gives a meaningful new value (a call's
+    /// result registers; an unknown effect's write set), read through `CallDef`/`EffectDef`.
     /// Empty for terminators.
     pub writes: RegSet,
+    /// `Call`, `Unknown`: registers the instruction leaves holding nothing meaningful: after it,
+    /// each one holds `undef.clobber r` (premise P1). Disjoint from `writes`; empty for
+    /// terminators.
+    pub clobbers: RegSet,
     /// `Call`, `Unknown`: what may happen to memory.
     pub mem: MemEffect,
     /// `Unknown`: why.
@@ -189,21 +200,33 @@ pub struct SiteData {
 }
 
 impl SiteData {
-    /// A call site: optional static target, clobber set; memory is read and written.
-    pub const fn call(target: Option<Va>, noreturn: bool, clobbers: RegSet) -> SiteData {
+    /// A call site: optional static target, the registers the callee writes, nothing clobbered
+    /// (see [`with_clobbers`](Self::with_clobbers)); memory is read and written.
+    pub const fn call(target: Option<Va>, noreturn: bool, writes: RegSet) -> SiteData {
         let (mem, reason) = (MemEffect::ReadWrite, UnknownReason::Other);
-        SiteData { target, writes: clobbers, mem, reason, noreturn, reads: ListRef::EMPTY }
+        let clobbers = RegSet::EMPTY;
+        SiteData { target, writes, clobbers, mem, reason, noreturn, reads: ListRef::EMPTY }
     }
 
     /// The site of an `Unknown` effect.
     pub const fn unknown(reason: UnknownReason, mem: MemEffect, writes: RegSet) -> SiteData {
-        SiteData { target: None, writes, mem, reason, noreturn: false, reads: ListRef::EMPTY }
+        let clobbers = RegSet::EMPTY;
+        SiteData { target: None, writes, clobbers, mem, reason, noreturn: false, reads: ListRef::EMPTY }
     }
 
     /// The site of a `Return`, `TailCall` or `IndirectJump`.
     pub const fn exit(target: Option<Va>) -> SiteData {
         let (mem, reason) = (MemEffect::None, UnknownReason::Other);
-        SiteData { target, writes: RegSet::EMPTY, mem, reason, noreturn: false, reads: ListRef::EMPTY }
+        let (writes, clobbers) = (RegSet::EMPTY, RegSet::EMPTY);
+        SiteData { target, writes, clobbers, mem, reason, noreturn: false, reads: ListRef::EMPTY }
+    }
+
+    /// The same site with `clobbers` as its clobber set; those registers leave the write set,
+    /// which keeps the two disjoint.
+    pub const fn with_clobbers(mut self, clobbers: RegSet) -> SiteData {
+        self.writes = self.writes.difference(clobbers);
+        self.clobbers = clobbers;
+        self
     }
 }
 
@@ -1007,8 +1030,8 @@ impl Function {
                 }
                 let same_aux = if dx.op.has_site() {
                     let (sx, sy) = (self.sites[dx.site()], other.sites[dy.site()]);
-                    (sx.target, sx.writes, sx.mem, sx.reason, sx.noreturn)
-                        == (sy.target, sy.writes, sy.mem, sy.reason, sy.noreturn)
+                    (sx.target, sx.writes, sx.clobbers, sx.mem, sx.reason, sx.noreturn)
+                        == (sy.target, sy.writes, sy.clobbers, sy.mem, sy.reason, sy.noreturn)
                         && self.site_reads(dx.site()) == other.site_reads(dy.site())
                 } else {
                     match dx.op {
@@ -1052,3 +1075,4 @@ impl Iterator for InstIter<'_> {
 const _: () = assert!(core::mem::size_of::<InstData>() == 16);
 const _: () = assert!(core::mem::size_of::<InstNode>() == 12);
 const _: () = assert!(core::mem::size_of::<EdgeData>() == 24);
+const _: () = assert!(core::mem::size_of::<SiteData>() == 96);
