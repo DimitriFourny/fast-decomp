@@ -178,6 +178,7 @@ impl<I: Isa> Driver<'_, I> {
             stats.unresolved_other += u64::from(data.unresolved_other);
             stats.import_tail_jumps += data.import_jumps.len() as u64;
             stats.indirect_tail_calls += u64::from(data.indirect_tail_calls);
+            stats.tail_exits += data.exits.len() as u64;
             stats.exits_depth_unknown += u64::from(data.exits_depth_unknown);
             stats.exits_on_frame += u64::from(data.exits_on_frame);
             for block in &data.blocks {

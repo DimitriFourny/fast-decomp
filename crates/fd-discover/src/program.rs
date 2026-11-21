@@ -185,6 +185,9 @@ pub struct Stats {
     pub unresolved_other: u64,
     /// Indirect jumps proven to be tail calls of an import.
     pub import_tail_jumps: u64,
+    /// Jumps, conditional jumps and fall-ins to another function (or to an address that is no
+    /// entry).
+    pub tail_exits: u64,
     /// Indirect jumps classified as tail calls through a code pointer (`TailCall { target:
     /// None }`): the target has the shape of a pointer and the frame is released.
     pub indirect_tail_calls: u64,
