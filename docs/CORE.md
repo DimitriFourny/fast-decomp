@@ -60,7 +60,9 @@ decoded instructions (the lifter decodes the ranges again).
 | `Jump` | `Jump` | direct jump inside the function |
 | `CondJump` | `CondTaken`, `CondNotTaken` (to the block at `end`) | conditional jump inside the function |
 | `CondTailCall { target }` | `CondNotTaken` (to the block at `end`) | conditional jump to another function |
+| `CondFallOut { target }` | `CondTaken` | conditional jump inside the function; when not taken, control runs on into the function that starts at `target` (= the block's `end`) |
 | `Switch { table }` | `SwitchCase(i)` for every table entry `i`, to the block at entry `i`'s target | indirect jump through a recovered table |
+| `FallOut { target }` | none | the next address is the entry `target` (= `end`) of another function: control runs on into it; the block's last instruction is not a jump |
 | `Return`, `TailCall { target: Option<Va> }`, `IndirectJump`, `Trap`, `NoReturnCall`, `Invalid`, `Unknown` | none | `IndirectJump`: targets not proven; `Invalid`: the bytes at `end` do not decode; `Unknown`: could not be followed |
 
   A call that returns does not end a block.

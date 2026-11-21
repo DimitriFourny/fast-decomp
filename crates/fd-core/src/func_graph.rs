@@ -56,12 +56,20 @@ pub enum BlockEnd {
     CondJump,
     /// Conditional jump whose taken target is another function. One `CondNotTaken` edge.
     CondTailCall { target: Va },
+    /// Conditional jump inside the function whose other successor, the next address, belongs to
+    /// another function: when the jump is not taken, control runs on into the function that
+    /// starts at `target` (which is the block's end). One `CondTaken` edge.
+    CondFallOut { target: Va },
     /// Indirect jump through a recovered jump table. One `SwitchCase(i)` edge per table entry.
     Switch { table: FgTable },
     /// Return to the caller. No edge.
     Return,
     /// Jump to another function; `target` is known for a direct jump. No edge.
     TailCall { target: Option<Va> },
+    /// The next address belongs to another function: control runs on into the function that
+    /// starts at `target` (which is the block's end). The block's last instruction is not a
+    /// jump. No edge.
+    FallOut { target: Va },
     /// Indirect jump whose targets were not proven. No edge; nothing is invented.
     IndirectJump,
     /// A trapping instruction (`ud2`, `int3`, ...). No edge.
@@ -298,6 +306,8 @@ impl FuncGraph {
                 kinds_are(&[EdgeKind::CondTaken, EdgeKind::CondNotTaken]) && next_is(&edges[1])
             }
             BlockEnd::CondTailCall { .. } => kinds_are(&[EdgeKind::CondNotTaken]) && next_is(&edges[0]),
+            BlockEnd::CondFallOut { target } => kinds_are(&[EdgeKind::CondTaken]) && target == block.end,
+            BlockEnd::FallOut { target } => edges.is_empty() && target == block.end,
             BlockEnd::Switch { table } => {
                 let Some(_) = self.tables.get(table) else { return bad };
                 let targets = self.table_targets(table);
@@ -661,6 +671,17 @@ mod tests {
         assert_eq!(single(BlockEnd::Jump, |b, x| b.edge(x, EdgeKind::Jump, Va(0x200))), Ok(()));
         let cond_tail = BlockEnd::CondTailCall { target: Va(0x7000) };
         assert_eq!(single(cond_tail, |b, x| b.edge(x, EdgeKind::CondNotTaken, Va(0x108))), Ok(()));
+        // Running on into another function: the target is the block's end (0x108).
+        let fall_out = BlockEnd::FallOut { target: Va(0x108) };
+        assert_eq!(single(fall_out, |_, _| {}), Ok(()));
+        assert_eq!(single(fall_out, |b, x| b.edge(x, EdgeKind::Fallthrough, Va(0x108))), mismatch);
+        assert_eq!(single(BlockEnd::FallOut { target: Va(0x200) }, |_, _| {}), mismatch);
+        let cond_fall_out = BlockEnd::CondFallOut { target: Va(0x108) };
+        assert_eq!(single(cond_fall_out, |b, x| b.edge(x, EdgeKind::CondTaken, Va(0x200))), Ok(()));
+        assert_eq!(single(cond_fall_out, |b, x| b.edge(x, EdgeKind::CondNotTaken, Va(0x108))), mismatch);
+        assert_eq!(single(cond_fall_out, |_, _| {}), mismatch);
+        let elsewhere = BlockEnd::CondFallOut { target: Va(0x300) };
+        assert_eq!(single(elsewhere, |b, x| b.edge(x, EdgeKind::CondTaken, Va(0x200))), mismatch);
         for end in
             [BlockEnd::Return, BlockEnd::IndirectJump, BlockEnd::Trap, BlockEnd::Invalid, BlockEnd::Unknown]
         {
