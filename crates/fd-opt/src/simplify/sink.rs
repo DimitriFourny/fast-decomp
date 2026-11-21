@@ -129,9 +129,9 @@ impl Simplifier<'_> {
             _ => {
                 let mut args = [Inst::NONE; 3];
                 let count = self.func.args(value).len();
-                for i in 0..count {
+                for (i, slot) in args.iter_mut().enumerate().take(count) {
                     let arg = self.func.args(value)[i];
-                    args[i] = self.copy_for_edge(arg, block, edge, at, root);
+                    *slot = self.copy_for_edge(arg, block, edge, at, root);
                 }
                 let copy = match count {
                     1 => InstData::unary(data.op, data.sub, data.ty, args[0], 0),

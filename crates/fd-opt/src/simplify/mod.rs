@@ -719,8 +719,7 @@ impl Simplifier<'_> {
                     self.note_shrunk(self.s.cfg.preds(block)[i]);
                 }
             }
-            for i in 0..released.len() {
-                let arg = released[i];
+            for &arg in &released {
                 self.touch(arg);
                 if self.s.uses.count(arg) == 1 {
                     self.touch_users(arg);

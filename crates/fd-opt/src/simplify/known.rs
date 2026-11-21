@@ -96,185 +96,172 @@ fn walk(func: &Function, value: Inst, depth: u32) -> Bits {
 
 /// The transfer function of one transparent instruction; its operands are analysed `depth` deep.
 fn compute(func: &Function, inst: Inst, depth: u32) -> Bits {
-    {
-        let data = func.inst(inst);
-        let w = data.ty.bits();
-        let m = mask(w);
-        let unknown = Bits::unknown(w);
-        let args = func.args(inst);
-        let arg = |i: usize| walk(func, args[i], depth);
-        let arg_bits = |i: usize| func.ty(args[i]).bits();
-        // The count of a shift when it is a known constant.
-        let count = || func.const_u64(args[1]);
-        let fit = |bits: Bits| Bits { zero: bits.zero | !m, one: bits.one & m };
-        // Leading bits known zero, as a mask: the value is below a power of two.
-        let high_zeros = |bits: Bits| Bits::below_pow2(bit_length(bits.max()));
-        match data.op {
-            Op::And => {
-                let (a, b) = (arg(0), arg(1));
-                Bits { zero: a.zero | b.zero, one: a.one & b.one }
-            }
-            Op::Or => {
-                let (a, b) = (arg(0), arg(1));
-                Bits { zero: a.zero & b.zero, one: a.one | b.one }
-            }
-            Op::Xor => {
-                let (a, b) = (arg(0), arg(1));
-                fit(Bits {
-                    zero: (a.zero & b.zero) | (a.one & b.one),
-                    one: (a.zero & b.one) | (a.one & b.zero),
-                })
-            }
-            Op::Not => {
-                let a = arg(0);
-                fit(Bits { zero: a.one, one: a.zero })
-            }
-            Op::Add => fit(Bits::add(arg(0), arg(1), false)),
-            Op::Sub => {
-                // a - b = a + !b + 1, with the operands seen as 64-bit numbers below 2^w.
-                let b = arg(1);
-                fit(Bits::add(arg(0), Bits { zero: b.one, one: b.zero }, true))
-            }
-            Op::Neg => {
-                let a = arg(0);
-                fit(Bits::add(Bits::constant(0), Bits { zero: a.one, one: a.zero }, true))
-            }
-            Op::Mul => {
-                let (a, b) = (arg(0), arg(1));
-                let trailing = (a.zero.trailing_ones() + b.zero.trailing_ones()).min(w);
-                let mut zero = mask(trailing) | !m;
-                if let Some(bound) = a.max().checked_mul(b.max()) {
-                    zero |= Bits::below_pow2(bit_length(bound));
-                }
-                Bits { zero, one: 0 }
-            }
-            Op::MulHiU => {
-                let (a, b) = (arg(0), arg(1));
-                let bound = (u128::from(a.max()) * u128::from(b.max())) >> w;
-                Bits { zero: Bits::below_pow2(bit_length(bound as u64)) | !m, one: 0 }
-            }
-            Op::UDiv => {
-                let (a, b) = (arg(0), arg(1));
-                // The divisor is at least 1 when the division yields a value at all.
-                let bound = a.max() / b.min().max(1);
-                Bits { zero: Bits::below_pow2(bit_length(bound)) | !m, one: 0 }
-            }
-            Op::URem => {
-                let (a, b) = (arg(0), arg(1));
-                let bound = a.max().min(b.max().saturating_sub(1));
-                Bits { zero: Bits::below_pow2(bit_length(bound)) | !m, one: 0 }
-            }
-            Op::UMin => {
-                let (a, b) = (arg(0), arg(1));
-                Bits { zero: high_zeros(a) | high_zeros(b), one: 0 }
-            }
-            Op::UMax => {
-                let (a, b) = (arg(0), arg(1));
-                Bits { zero: high_zeros(a) & high_zeros(b), one: 0 }
-            }
-            Op::Shl => {
-                let a = arg(0);
-                match count() {
-                    Some(c) if c >= u64::from(w) => Bits::constant(0),
-                    Some(c) => fit(Bits { zero: (a.zero << c) | mask(c as u32), one: a.one << c }),
-                    None => Bits { zero: mask(a.zero.trailing_ones().min(w)) | !m, one: 0 },
-                }
-            }
-            Op::LShr => {
-                let a = arg(0);
-                match count() {
-                    Some(c) if c >= u64::from(w) => Bits::constant(0),
-                    Some(c) => Bits { zero: ((a.zero & m) >> c) | !(m >> c), one: a.one >> c },
-                    None => Bits { zero: high_zeros(a), one: 0 },
-                }
-            }
-            Op::AShr => {
-                let a = arg(0);
-                let sign = 1u64 << (w - 1);
-                match count() {
-                    Some(c) => {
-                        let c = c.min(u64::from(w) - 1);
-                        let fill = m & !(m >> c);
-                        let mut bits = Bits { zero: ((a.zero & m) >> c) | !m, one: a.one >> c };
-                        if a.zero & sign != 0 {
-                            bits.zero |= fill;
-                        } else if a.one & sign != 0 {
-                            bits.one |= fill;
-                        }
-                        bits
-                    }
-                    None if a.zero & sign != 0 => Bits { zero: high_zeros(a), one: 0 },
-                    None => unknown,
-                }
-            }
-            Op::Rol | Op::Ror => match count() {
-                Some(c) => {
-                    let a = arg(0);
-                    let c = (c % u64::from(w)) as u32;
-                    let left = if data.op == Op::Rol { c } else { (w - c) % w };
-                    let rotate =
-                        |x: u64| if left == 0 { x & m } else { ((x << left) | ((x & m) >> (w - left))) & m };
-                    Bits { zero: rotate(a.zero) | !m, one: rotate(a.one) }
-                }
-                None => unknown,
-            },
-            Op::ZExt => arg(0),
-            Op::SExt => {
-                let a = arg(0);
-                let from = arg_bits(0);
-                let sign = 1u64 << (from - 1);
-                let high = m & !mask(from);
-                let mut bits = Bits { zero: (a.zero & mask(from)) | !m, one: a.one };
-                if a.zero & sign != 0 {
-                    bits.zero |= high;
-                } else if a.one & sign != 0 {
-                    bits.one |= high;
-                }
-                bits
-            }
-            Op::Trunc => fit(arg(0)),
-            Op::Extract => {
-                let a = arg(0);
-                let lo = data.aux();
-                fit(Bits { zero: a.zero >> lo, one: a.one >> lo })
-            }
-            Op::Insert => {
-                let (a, b) = (arg(0), arg(1));
-                let lo = data.aux();
-                let field = mask(arg_bits(1)) << lo;
-                Bits {
-                    zero: (a.zero & !field) | ((b.zero << lo) & field),
-                    one: (a.one & !field) | (b.one << lo),
-                }
-            }
-            Op::Concat => {
-                let (high, low) = (arg(0), arg(1));
-                let split = arg_bits(1);
-                Bits {
-                    zero: (high.zero << split) | (low.zero & mask(split)),
-                    one: (high.one << split) | low.one,
-                }
-            }
-            Op::Select => {
-                let (cond, a, b) = (arg(0), arg(1), arg(2));
-                if cond.one & 1 != 0 {
-                    a
-                } else if cond.zero & 1 != 0 {
-                    b
-                } else {
-                    Bits { zero: a.zero & b.zero, one: a.one & b.one }
-                }
-            }
-            Op::Clz | Op::Ctz | Op::Popcnt => {
-                Bits { zero: Bits::below_pow2(bit_length(u64::from(w))), one: 0 }
-            }
-            Op::Bswap => {
-                let a = arg(0);
-                let swap = |x: u64| (x & m).swap_bytes() >> (64 - w);
-                Bits { zero: swap(a.zero) | !m, one: swap(a.one) }
-            }
-            _ => unknown,
+    let data = func.inst(inst);
+    let w = data.ty.bits();
+    let m = mask(w);
+    let unknown = Bits::unknown(w);
+    let args = func.args(inst);
+    let arg = |i: usize| walk(func, args[i], depth);
+    let arg_bits = |i: usize| func.ty(args[i]).bits();
+    // The count of a shift when it is a known constant.
+    let count = || func.const_u64(args[1]);
+    let fit = |bits: Bits| Bits { zero: bits.zero | !m, one: bits.one & m };
+    // Leading bits known zero, as a mask: the value is below a power of two.
+    let high_zeros = |bits: Bits| Bits::below_pow2(bit_length(bits.max()));
+    match data.op {
+        Op::And => {
+            let (a, b) = (arg(0), arg(1));
+            Bits { zero: a.zero | b.zero, one: a.one & b.one }
         }
+        Op::Or => {
+            let (a, b) = (arg(0), arg(1));
+            Bits { zero: a.zero & b.zero, one: a.one | b.one }
+        }
+        Op::Xor => {
+            let (a, b) = (arg(0), arg(1));
+            fit(Bits { zero: (a.zero & b.zero) | (a.one & b.one), one: (a.zero & b.one) | (a.one & b.zero) })
+        }
+        Op::Not => {
+            let a = arg(0);
+            fit(Bits { zero: a.one, one: a.zero })
+        }
+        Op::Add => fit(Bits::add(arg(0), arg(1), false)),
+        Op::Sub => {
+            // a - b = a + !b + 1, with the operands seen as 64-bit numbers below 2^w.
+            let b = arg(1);
+            fit(Bits::add(arg(0), Bits { zero: b.one, one: b.zero }, true))
+        }
+        Op::Neg => {
+            let a = arg(0);
+            fit(Bits::add(Bits::constant(0), Bits { zero: a.one, one: a.zero }, true))
+        }
+        Op::Mul => {
+            let (a, b) = (arg(0), arg(1));
+            let trailing = (a.zero.trailing_ones() + b.zero.trailing_ones()).min(w);
+            let mut zero = mask(trailing) | !m;
+            if let Some(bound) = a.max().checked_mul(b.max()) {
+                zero |= Bits::below_pow2(bit_length(bound));
+            }
+            Bits { zero, one: 0 }
+        }
+        Op::MulHiU => {
+            let (a, b) = (arg(0), arg(1));
+            let bound = (u128::from(a.max()) * u128::from(b.max())) >> w;
+            Bits { zero: Bits::below_pow2(bit_length(bound as u64)) | !m, one: 0 }
+        }
+        Op::UDiv => {
+            let (a, b) = (arg(0), arg(1));
+            // The divisor is at least 1 when the division yields a value at all.
+            let bound = a.max() / b.min().max(1);
+            Bits { zero: Bits::below_pow2(bit_length(bound)) | !m, one: 0 }
+        }
+        Op::URem => {
+            let (a, b) = (arg(0), arg(1));
+            let bound = a.max().min(b.max().saturating_sub(1));
+            Bits { zero: Bits::below_pow2(bit_length(bound)) | !m, one: 0 }
+        }
+        Op::UMin => {
+            let (a, b) = (arg(0), arg(1));
+            Bits { zero: high_zeros(a) | high_zeros(b), one: 0 }
+        }
+        Op::UMax => {
+            let (a, b) = (arg(0), arg(1));
+            Bits { zero: high_zeros(a) & high_zeros(b), one: 0 }
+        }
+        Op::Shl => {
+            let a = arg(0);
+            match count() {
+                Some(c) if c >= u64::from(w) => Bits::constant(0),
+                Some(c) => fit(Bits { zero: (a.zero << c) | mask(c as u32), one: a.one << c }),
+                None => Bits { zero: mask(a.zero.trailing_ones().min(w)) | !m, one: 0 },
+            }
+        }
+        Op::LShr => {
+            let a = arg(0);
+            match count() {
+                Some(c) if c >= u64::from(w) => Bits::constant(0),
+                Some(c) => Bits { zero: ((a.zero & m) >> c) | !(m >> c), one: a.one >> c },
+                None => Bits { zero: high_zeros(a), one: 0 },
+            }
+        }
+        Op::AShr => {
+            let a = arg(0);
+            let sign = 1u64 << (w - 1);
+            match count() {
+                Some(c) => {
+                    let c = c.min(u64::from(w) - 1);
+                    let fill = m & !(m >> c);
+                    let mut bits = Bits { zero: ((a.zero & m) >> c) | !m, one: a.one >> c };
+                    if a.zero & sign != 0 {
+                        bits.zero |= fill;
+                    } else if a.one & sign != 0 {
+                        bits.one |= fill;
+                    }
+                    bits
+                }
+                None if a.zero & sign != 0 => Bits { zero: high_zeros(a), one: 0 },
+                None => unknown,
+            }
+        }
+        Op::Rol | Op::Ror => match count() {
+            Some(c) => {
+                let a = arg(0);
+                let c = (c % u64::from(w)) as u32;
+                let left = if data.op == Op::Rol { c } else { (w - c) % w };
+                let rotate =
+                    |x: u64| if left == 0 { x & m } else { ((x << left) | ((x & m) >> (w - left))) & m };
+                Bits { zero: rotate(a.zero) | !m, one: rotate(a.one) }
+            }
+            None => unknown,
+        },
+        Op::ZExt => arg(0),
+        Op::SExt => {
+            let a = arg(0);
+            let from = arg_bits(0);
+            let sign = 1u64 << (from - 1);
+            let high = m & !mask(from);
+            let mut bits = Bits { zero: (a.zero & mask(from)) | !m, one: a.one };
+            if a.zero & sign != 0 {
+                bits.zero |= high;
+            } else if a.one & sign != 0 {
+                bits.one |= high;
+            }
+            bits
+        }
+        Op::Trunc => fit(arg(0)),
+        Op::Extract => {
+            let a = arg(0);
+            let lo = data.aux();
+            fit(Bits { zero: a.zero >> lo, one: a.one >> lo })
+        }
+        Op::Insert => {
+            let (a, b) = (arg(0), arg(1));
+            let lo = data.aux();
+            let field = mask(arg_bits(1)) << lo;
+            Bits { zero: (a.zero & !field) | ((b.zero << lo) & field), one: (a.one & !field) | (b.one << lo) }
+        }
+        Op::Concat => {
+            let (high, low) = (arg(0), arg(1));
+            let split = arg_bits(1);
+            Bits { zero: (high.zero << split) | (low.zero & mask(split)), one: (high.one << split) | low.one }
+        }
+        Op::Select => {
+            let (cond, a, b) = (arg(0), arg(1), arg(2));
+            if cond.one & 1 != 0 {
+                a
+            } else if cond.zero & 1 != 0 {
+                b
+            } else {
+                Bits { zero: a.zero & b.zero, one: a.one & b.one }
+            }
+        }
+        Op::Clz | Op::Ctz | Op::Popcnt => Bits { zero: Bits::below_pow2(bit_length(u64::from(w))), one: 0 },
+        Op::Bswap => {
+            let a = arg(0);
+            let swap = |x: u64| (x & m).swap_bytes() >> (64 - w);
+            Bits { zero: swap(a.zero) | !m, one: swap(a.one) }
+        }
+        _ => unknown,
     }
 }
 

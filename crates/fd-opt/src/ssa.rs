@@ -221,7 +221,7 @@ impl Build<'_> {
     /// Removes a parameter no edge has an argument for yet; `value` stands for it from now on.
     fn drop_param(&mut self, block: Block, param: Inst, value: Inst) {
         if self.s.last_param[block.index()] == param {
-            self.s.last_param[block.index()] = self.func.prev_inst(param).map_or(Inst::NONE, |prev| prev);
+            self.s.last_param[block.index()] = self.func.prev_inst(param).unwrap_or(Inst::NONE);
         }
         self.s.forward.set(param, value);
         self.func.remove_param(param);

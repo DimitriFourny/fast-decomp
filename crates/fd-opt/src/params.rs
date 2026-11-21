@@ -393,8 +393,8 @@ impl ParamScratch {
                     .filter(|(position, _)| self.removed.binary_search(&(*position as u32)).is_ok())
                     .map(|(_, param)| param),
             );
-            for i in first..self.nodes.len() {
-                func.remove_param(self.nodes[i]);
+            for &param in &self.nodes[first..] {
+                func.remove_param(param);
             }
             self.nodes.truncate(first);
         }
