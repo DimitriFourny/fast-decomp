@@ -1,0 +1,1001 @@
+!fd-libdata 1
+!provenance zig 0.17.1 (clang 22.1.8) mingw-w64 headers, x86_64-w64-mingw32
+!origin open-decomp 6fe89614d755 src/metadata/library-contracts/generated/types/windows-x64.ts
+!headers shellapi.h shlobj.h winbase.h fileapi.h _mingw_unicode.h winuser.h rpc.h winnt.h stdlib.h wchar.h corecrt_startup.h psdk_inc/_fd_types.h ws2tcpip.h combaseapi.h psdk_inc/_wsadata.h wingdi.h consoleapi2.h wincontypes.h consoleapi3.h consoleapi.h guiddef.h heapapi.h shtypes.h sysinfoapi.h psapi.h minwinbase.h winternl.h winsock2.h ws2def.h processthreadsapi.h timezoneapi.h memoryapi.h io.h sys/timeb.h winnls.h direct.h qos.h malloc.h stdio.h _mingw_stat64.h wtypes.h psdk_inc/_ip_types.h in6addr.h inaddr.h locale.h corecrt.h ws2ipdef.h sys/stat.h tlhelp32.h sys/types.h _timeval.h time.h
+!records win64
+=ACL|struct _ACL
+=ACTCTXA|struct tagACTCTXA
+=ACTCTXW|struct tagACTCTXW
+=ADDRINFOA|struct addrinfo
+=ADDRINFOEXA|struct addrinfoexA
+=ADDRINFOEXW|struct addrinfoexW
+=ADDRINFOW|struct addrinfoW
+=BLENDFUNCTION|struct _BLENDFUNCTION
+=BSTRBLOB|struct tagBSTRBLOB
+=BY_HANDLE_FILE_INFORMATION|struct _BY_HANDLE_FILE_INFORMATION
+=CLIPDATA|struct tagCLIPDATA
+=CLSID|struct _GUID
+=CONSOLE_CURSOR_INFO|struct _CONSOLE_CURSOR_INFO
+=CONTEXT|struct _CONTEXT
+=CRITICAL_SECTION|struct _RTL_CRITICAL_SECTION
+=CSFV|struct _CSFV
+=CURRENCYFMTA|struct _currencyfmtA
+=CURRENCYFMTW|struct _currencyfmtW
+=CY|union tagCY
+=DECIMAL|struct tagDEC
+=DEVMODEA|struct _devicemodeA
+=DEVMODEW|struct _devicemodeW
+=DVTARGETDEVICE|struct tagDVTARGETDEVICE
+=DYNAMIC_TIME_ZONE_INFORMATION|struct _TIME_DYNAMIC_ZONE_INFORMATION
+=EXCEPTION_POINTERS|struct _EXCEPTION_POINTERS
+=EXCEPTION_RECORD|struct _EXCEPTION_RECORD
+=FILE|struct _iobuf
+=FILETIME|struct _FILETIME
+=FILE_SEGMENT_ELEMENT|union _FILE_SEGMENT_ELEMENT
+=FORMATETC|struct tagFORMATETC
+=GENERIC_MAPPING|struct _GENERIC_MAPPING
+=GROUP_AFFINITY|struct _GROUP_AFFINITY
+=GUID|struct _GUID
+=HARDWARE_COUNTER_DATA|struct _HARDWARE_COUNTER_DATA
+=HEAPENTRY32|struct tagHEAPENTRY32
+=HEAPLIST32|struct tagHEAPLIST32
+=ICONINFO|struct _ICONINFO
+=IMAGE_DATA_DIRECTORY|struct _IMAGE_DATA_DIRECTORY
+=IMAGE_DOS_HEADER|struct _IMAGE_DOS_HEADER
+=IMAGE_EXPORT_DIRECTORY|struct _IMAGE_EXPORT_DIRECTORY
+=IMAGE_IMPORT_DESCRIPTOR|struct _IMAGE_IMPORT_DESCRIPTOR
+=IMAGE_NT_HEADERS64|struct _IMAGE_NT_HEADERS64
+=IMAGE_SECTION_HEADER|struct _IMAGE_SECTION_HEADER
+=INPUT_MESSAGE_SOURCE|struct tagINPUT_MESSAGE_SOURCE
+=INPUT_RECORD|struct _INPUT_RECORD
+=INPUT_TRANSFORM|struct tagINPUT_TRANSFORM
+=IO_COUNTERS|struct _IO_COUNTERS
+=ITEMIDLIST|struct _ITEMIDLIST
+=LARGE_INTEGER|union _LARGE_INTEGER
+=LIST_ENTRY|struct _LIST_ENTRY
+=LUID|struct _LUID
+=LUID_AND_ATTRIBUTES|struct _LUID_AND_ATTRIBUTES
+=M128A|struct _M128A
+=MEMORY_BASIC_INFORMATION|struct _MEMORY_BASIC_INFORMATION
+=MENUINFO|struct tagMENUINFO
+=MENUITEMINFOA|struct tagMENUITEMINFOA
+=MENUITEMINFOW|struct tagMENUITEMINFOW
+=MODULEENTRY32|struct tagMODULEENTRY32
+=MODULEENTRY32W|struct tagMODULEENTRY32W
+=MSG|struct tagMSG
+=MSGBOXPARAMSA|struct tagMSGBOXPARAMSA
+=MSGBOXPARAMSW|struct tagMSGBOXPARAMSW
+=NOTIFYICONDATAW|struct _NOTIFYICONDATAW
+=NOTIFYICONIDENTIFIER|struct _NOTIFYICONIDENTIFIER
+=NUMBERFMTA|struct _numberfmtA
+=NUMBERFMTW|struct _numberfmtW
+=OPENASINFO|struct _openasinfo
+=OPERATION_END_PARAMETERS|struct _OPERATION_END_PARAMETERS
+=OPERATION_START_PARAMETERS|struct _OPERATION_START_PARAMETERS
+=OSVERSIONINFOEXW|struct _OSVERSIONINFOEXW
+=OVERLAPPED|struct _OVERLAPPED
+=PAINTSTRUCT|struct tagPAINTSTRUCT
+=PEB|struct _PEB
+=POINT|struct tagPOINT
+=POINTER_DEVICE_CURSOR_INFO|struct tagPOINTER_DEVICE_CURSOR_INFO
+=POINTER_DEVICE_INFO|struct tagPOINTER_DEVICE_INFO
+=POINTER_DEVICE_PROPERTY|struct tagPOINTER_DEVICE_PROPERTY
+=POINTER_INFO|struct tagPOINTER_INFO
+=POINTER_PEN_INFO|struct tagPOINTER_PEN_INFO
+=POINTER_TOUCH_INFO|struct tagPOINTER_TOUCH_INFO
+=POINTER_TYPE_INFO|struct tagPOINTER_TYPE_INFO
+=PROCESSENTRY32|struct tagPROCESSENTRY32
+=PROCESSENTRY32W|struct tagPROCESSENTRY32W
+=PROCESSOR_GROUP_INFO|struct _PROCESSOR_GROUP_INFO
+=PROCESS_INFORMATION|struct _PROCESS_INFORMATION
+=PROCESS_MEMORY_COUNTERS|struct _PROCESS_MEMORY_COUNTERS
+=PROPERTYKEY|struct _tagpropertykey
+=PROPSPEC|struct tagPROPSPEC
+=PROPVARIANT|struct tagPROPVARIANT
+=RAWINPUTDEVICE|struct tagRAWINPUTDEVICE
+=RECT|struct tagRECT
+=RTL_CONDITION_VARIABLE|struct _RTL_CONDITION_VARIABLE
+=RTL_SRWLOCK|struct _RTL_SRWLOCK
+=SAFEARRAY|struct tagSAFEARRAY
+=SAFEARRAYBOUND|struct tagSAFEARRAYBOUND
+=SCROLLINFO|struct tagSCROLLINFO
+=SECURITY_ATTRIBUTES|struct _SECURITY_ATTRIBUTES
+=SERVICE_TABLE_ENTRYA|struct _SERVICE_TABLE_ENTRYA
+=SERVICE_TABLE_ENTRYW|struct _SERVICE_TABLE_ENTRYW
+=SFV_CREATE|struct _SFV_CREATE
+=SHChangeNotifyEntry|struct _SHChangeNotifyEntry
+=SHELLEXECUTEINFOA|struct _SHELLEXECUTEINFOA
+=SHELLEXECUTEINFOW|struct _SHELLEXECUTEINFOW
+=SHFILEINFOA|struct _SHFILEINFOA
+=SHFILEINFOW|struct _SHFILEINFOW
+=SHITEMID|struct _SHITEMID
+=SHSTOCKICONINFO|struct _SHSTOCKICONINFO
+=SID_AND_ATTRIBUTES|struct _SID_AND_ATTRIBUTES
+=SIZE|struct tagSIZE
+=SMALL_RECT|struct _SMALL_RECT
+=SOCKADDR|struct sockaddr
+=SOCKADDR_IN|struct sockaddr_in
+=SOCKADDR_IN6|struct sockaddr_in6
+=SOCKET_ADDRESS|struct _SOCKET_ADDRESS
+=STARTUPINFOA|struct _STARTUPINFOA
+=STARTUPINFOW|struct _STARTUPINFOW
+=SYSTEMTIME|struct _SYSTEMTIME
+=SYSTEM_INFO|struct _SYSTEM_INFO
+=TEB|struct _TEB
+=THREADENTRY32|struct tagTHREADENTRY32
+=TIMEVAL|struct timeval
+=TIME_ZONE_INFORMATION|struct _TIME_ZONE_INFORMATION
+=TOKEN_PRIVILEGES|struct _TOKEN_PRIVILEGES
+=TOUCH_HIT_TESTING_INPUT|struct tagTOUCH_HIT_TESTING_INPUT
+=TOUCH_HIT_TESTING_PROXIMITY_EVALUATION|struct tagTOUCH_HIT_TESTING_PROXIMITY_EVALUATION
+=TPMPARAMS|struct tagTPMPARAMS
+=TP_CALLBACK_ENVIRON_V3|struct _TP_CALLBACK_ENVIRON_V3
+=ULARGE_INTEGER|union _ULARGE_INTEGER
+=UNICODE_STRING|struct _UNICODE_STRING
+=UNWIND_HISTORY_TABLE_ENTRY|struct _UNWIND_HISTORY_TABLE_ENTRY
+=UPDATELAYEREDWINDOWINFO|struct tagUPDATELAYEREDWINDOWINFO
+=VARIANT|struct tagVARIANT
+=WIN32_FIND_DATAA|struct _WIN32_FIND_DATAA
+=WIN32_FIND_DATAW|struct _WIN32_FIND_DATAW
+=WINDOWPLACEMENT|struct tagWINDOWPLACEMENT
+=WNDCLASSA|struct tagWNDCLASSA
+=WNDCLASSEXA|struct tagWNDCLASSEXA
+=WNDCLASSEXW|struct tagWNDCLASSEXW
+=WNDCLASSW|struct tagWNDCLASSW
+=WOW64_CONTEXT|struct _WOW64_CONTEXT
+=WSADATA|struct WSAData
+=WSAPOLLFD|struct pollfd
+=_HEAPINFO|struct _heapinfo
+ASSOCIATIONELEMENT|24|8|s|0|ac:0:i,hkClass:8:*@struct HKEY__;,pszClass:16:^w
+AUTO_SCROLL_DATA|48|1|s|1|iNextSample:0:i,dwLastScroll:4:m,bFull:8:i,pts:12:[3]@struct tagPOINT;,dwTimes:36:[3]m
+CABINETSTATE|12|1|s|1|cLength:0:t,nVersion:2:t,fMenuEnumFilter:8:u
+COPYFILE2_EXTENDED_PARAMETERS|32|8|s|2|dwSize:0:m,dwCopyFlags:4:m,pfCancel:8:*i,pProgressRoutine:16:p,pvCallbackContext:24:*v
+DEFCONTEXTMENU|72|8|s|1|hwnd:0:*@struct HWND__;,pcmcb:8:*@IContextMenuCB;,pidlFolder:16:^@struct _ITEMIDLIST;,psf:24:*@IShellFolder;,cidl:32:u,apidl:40:*^@struct _ITEMIDLIST;,punkAssociationInfo:48:*@IUnknown;,cKeys:56:u,aKeys:64:^*@struct HKEY__;
+DISK_SPACE_INFORMATION|96|8|s|3|ActualTotalAllocationUnits:0:r,ActualAvailableAllocationUnits:8:r,ActualPoolUnavailableAllocationUnits:16:r,CallerTotalAllocationUnits:24:r,CallerAvailableAllocationUnits:32:r,CallerPoolUnavailableAllocationUnits:40:r,UsedAllocationUnits:48:r,TotalReservedAllocationUnits:56:r,VolumeStorageReserveAllocationUnits:64:r,AvailableCommittedAllocationUnits:72:r,PoolAvailableAllocationUnits:80:r,SectorsPerAllocationUnit:88:m,BytesPerSector:92:m
+DISPLAYCONFIG_DEVICE_INFO_HEADER|20|4|s|4|type:0:i,size:4:u,adapterId:8:@struct _LUID;,id:16:u
+DISPLAYCONFIG_MODE_INFO|64|8|s|4|infoType:0:i,id:4:u,adapterId:8:@struct _LUID;,targetMode:16:@struct DISPLAYCONFIG_TARGET_MODE;,sourceMode:16:@struct DISPLAYCONFIG_SOURCE_MODE;
+DISPLAYCONFIG_PATH_INFO|72|4|s|4|sourceInfo:0:@struct DISPLAYCONFIG_PATH_SOURCE_INFO;,targetInfo:20:@struct DISPLAYCONFIG_PATH_TARGET_INFO;,flags:68:u
+DLGTEMPLATE|18|2|s|5|style:0:m,dwExtendedStyle:4:m,cdit:8:t,x:10:s,y:12:s,cx:14:s,cy:16:s
+IBindCtx|8|8|s|6|lpVtbl:0:*@IBindCtxVtbl;
+IBindCtxVtbl|104|8|s|7|QueryInterface:0:p,AddRef:8:p,Release:16:p,RegisterObjectBound:24:p,RevokeObjectBound:32:p,ReleaseBoundObjects:40:p,SetBindOptions:48:p,GetBindOptions:56:p,GetRunningObjectTable:64:p,RegisterObjectParam:72:p,GetObjectParam:80:p,EnumObjectParam:88:p,RevokeObjectParam:96:p
+IContextMenu|8|8|s|6|lpVtbl:0:*@IContextMenuVtbl;
+IContextMenuCB|8|8|s|6|lpVtbl:0:*@IContextMenuCBVtbl;
+IContextMenuCBVtbl|32|8|s|7|QueryInterface:0:p,AddRef:8:p,Release:16:p,CallBack:24:p
+IContextMenuVtbl|48|8|s|7|QueryInterface:0:p,AddRef:8:p,Release:16:p,QueryContextMenu:24:p,InvokeCommand:32:p,GetCommandString:40:p
+IDataObject|8|8|s|6|lpVtbl:0:*@IDataObjectVtbl;
+IDataObjectVtbl|96|8|s|7|QueryInterface:0:p,AddRef:8:p,Release:16:p,GetData:24:p,GetDataHere:32:p,QueryGetData:40:p,GetCanonicalFormatEtc:48:p,SetData:56:p,EnumFormatEtc:64:p,DAdvise:72:p,DUnadvise:80:p,EnumDAdvise:88:p
+IDispatch|8|8|s|6|lpVtbl:0:*@IDispatchVtbl;
+IDispatchVtbl|56|8|s|7|QueryInterface:0:p,AddRef:8:p,Release:16:p,GetTypeInfoCount:24:p,GetTypeInfo:32:p,GetIDsOfNames:40:p,Invoke:48:p
+IDropSource|8|8|s|6|lpVtbl:0:*@IDropSourceVtbl;
+IDropSourceVtbl|40|8|s|7|QueryInterface:0:p,AddRef:8:p,Release:16:p,QueryContinueDrag:24:p,GiveFeedback:32:p
+IEnumAssocHandlers|8|8|s|6|lpVtbl:0:*@IEnumAssocHandlersVtbl;
+IEnumAssocHandlersVtbl|32|8|s|7|QueryInterface:0:p,AddRef:8:p,Release:16:p,Next:24:p
+IEnumFORMATETC|8|8|s|6|lpVtbl:0:*@IEnumFORMATETCVtbl;
+IEnumFORMATETCVtbl|56|8|s|7|QueryInterface:0:p,AddRef:8:p,Release:16:p,Next:24:p,Skip:32:p,Reset:40:p,Clone:48:p
+IFileOperation|8|8|s|6|lpVtbl:0:*@IFileOperationVtbl;
+IFileOperationProgressSink|8|8|s|6|lpVtbl:0:*@IFileOperationProgressSinkVtbl;
+IFileOperationProgressSinkVtbl|152|8|s|7|QueryInterface:0:p,AddRef:8:p,Release:16:p,StartOperations:24:p,FinishOperations:32:p,PreRenameItem:40:p,PostRenameItem:48:p,PreMoveItem:56:p,PostMoveItem:64:p,PreCopyItem:72:p,PostCopyItem:80:p,PreDeleteItem:88:p,PostDeleteItem:96:p,PreNewItem:104:p,PostNewItem:112:p,UpdateProgress:120:p,ResetTimer:128:p,PauseTimer:136:p,ResumeTimer:144:p
+IFileOperationVtbl|184|8|s|7|QueryInterface:0:p,AddRef:8:p,Release:16:p,Advise:24:p,Unadvise:32:p,SetOperationFlags:40:p,SetProgressMessage:48:p,SetProgressDialog:56:p,SetProperties:64:p,SetOwnerWindow:72:p,ApplyPropertiesToItem:80:p,ApplyPropertiesToItems:88:p,RenameItem:96:p,RenameItems:104:p,MoveItem:112:p,MoveItems:120:p,CopyItem:128:p,CopyItems:136:p,DeleteItem:144:p,DeleteItems:152:p,NewItem:160:p,PerformOperations:168:p,GetAnyOperationsAborted:176:p
+IMalloc|8|8|s|6|lpVtbl:0:*@IMallocVtbl;
+IMallocVtbl|72|8|s|7|QueryInterface:0:p,AddRef:8:p,Release:16:p,Alloc:24:p,Realloc:32:p,Free:40:p,GetSize:48:p,DidAlloc:56:p,HeapMinimize:64:p
+IMoniker|8|8|s|6|lpVtbl:0:*@IMonikerVtbl;
+IMonikerVtbl|184|8|s|7|QueryInterface:0:p,AddRef:8:p,Release:16:p,GetClassID:24:p,IsDirty:32:p,Load:40:p,Save:48:p,GetSizeMax:56:p,BindToObject:64:p,BindToStorage:72:p,Reduce:80:p,ComposeWith:88:p,Enum:96:p,IsEqual:104:p,Hash:112:p,IsRunning:120:p,GetTimeOfLastChange:128:p,Inverse:136:p,CommonPrefixWith:144:p,RelativePathTo:152:p,GetDisplayName:160:p,ParseDisplayName:168:p,IsSystemMoniker:176:p
+IPropertySetStorage|8|8|s|6|lpVtbl:0:*@IPropertySetStorageVtbl;
+IPropertySetStorageVtbl|56|8|s|7|QueryInterface:0:p,AddRef:8:p,Release:16:p,Create:24:p,Open:32:p,Delete:40:p,Enum:48:p
+IPropertyStorage|8|8|s|6|lpVtbl:0:*@IPropertyStorageVtbl;
+IPropertyStorageVtbl|120|8|s|7|QueryInterface:0:p,AddRef:8:p,Release:16:p,ReadMultiple:24:p,WriteMultiple:32:p,DeleteMultiple:40:p,ReadPropertyNames:48:p,WritePropertyNames:56:p,DeletePropertyNames:64:p,Commit:72:p,Revert:80:p,Enum:88:p,SetTimes:96:p,SetClass:104:p,Stat:112:p
+IPropertyStore|8|8|s|6|lpVtbl:0:*@IPropertyStoreVtbl;
+IPropertyStoreVtbl|64|8|s|7|QueryInterface:0:p,AddRef:8:p,Release:16:p,GetCount:24:p,GetAt:32:p,GetValue:40:p,SetValue:48:p,Commit:56:p
+IRecordInfo|8|8|s|6|lpVtbl:0:*@IRecordInfoVtbl;
+IRecordInfoVtbl|152|8|s|7|QueryInterface:0:p,AddRef:8:p,Release:16:p,RecordInit:24:p,RecordClear:32:p,RecordCopy:40:p,GetGuid:48:p,GetName:56:p,GetSize:64:p,GetTypeInfo:72:p,GetField:80:p,GetFieldNoCopy:88:p,PutField:96:p,PutFieldNoCopy:104:p,GetFieldNames:112:p,IsMatchingType:120:p,RecordCreate:128:p,RecordCreateCopy:136:p,RecordDestroy:144:p
+IShellBrowser|8|8|s|6|lpVtbl:0:*@IShellBrowserVtbl;
+IShellBrowserVtbl|144|8|s|7|QueryInterface:0:p,AddRef:8:p,Release:16:p,GetWindow:24:p,ContextSensitiveHelp:32:p,InsertMenusSB:40:p,SetMenuSB:48:p,RemoveMenusSB:56:p,SetStatusTextSB:64:p,EnableModelessSB:72:p,TranslateAcceleratorSB:80:p,BrowseObject:88:p,GetViewStateStream:96:p,GetControlWindow:104:p,SendControlMsg:112:p,QueryActiveShellView:120:p,OnViewWindowActive:128:p,SetToolbarItems:136:p
+IShellFolder|8|8|s|6|lpVtbl:0:*@IShellFolderVtbl;
+IShellFolderViewCB|8|1|s|6|lpVtbl:0:*@struct IShellFolderViewCBVtbl;
+IShellFolderVtbl|104|8|s|7|QueryInterface:0:p,AddRef:8:p,Release:16:p,ParseDisplayName:24:p,EnumObjects:32:p,BindToObject:40:p,BindToStorage:48:p,CompareIDs:56:p,CreateViewObject:64:p,GetAttributesOf:72:p,GetUIObjectOf:80:p,GetDisplayNameOf:88:p,SetNameOf:96:p
+IShellItem|8|8|s|6|lpVtbl:0:*@IShellItemVtbl;
+IShellItemArray|8|8|s|6|lpVtbl:0:*@IShellItemArrayVtbl;
+IShellItemArrayVtbl|80|8|s|7|QueryInterface:0:p,AddRef:8:p,Release:16:p,BindToHandler:24:p,GetPropertyStore:32:p,GetPropertyDescriptionList:40:p,GetAttributes:48:p,GetCount:56:p,GetItemAt:64:p,EnumItems:72:p
+IShellItemVtbl|64|8|s|7|QueryInterface:0:p,AddRef:8:p,Release:16:p,BindToHandler:24:p,GetParent:32:p,GetDisplayName:40:p,GetAttributes:48:p,Compare:56:p
+IShellView|8|8|s|6|lpVtbl:0:*@IShellViewVtbl;
+IShellViewVtbl|128|8|s|7|QueryInterface:0:p,AddRef:8:p,Release:16:p,GetWindow:24:p,ContextSensitiveHelp:32:p,TranslateAcceleratorA:40:p,EnableModeless:48:p,UIActivate:56:p,Refresh:64:p,CreateViewWindow:72:p,DestroyViewWindow:80:p,GetCurrentInfo:88:p,AddPropertySheetPages:96:p,SaveViewState:104:p,SelectItem:112:p,GetItemObject:120:p
+IStorage|8|8|s|6|lpVtbl:0:*@IStorageVtbl;
+IStorageVtbl|144|8|s|7|QueryInterface:0:p,AddRef:8:p,Release:16:p,CreateStream:24:p,OpenStream:32:p,CreateStorage:40:p,OpenStorage:48:p,CopyTo:56:p,MoveElementTo:64:p,Commit:72:p,Revert:80:p,EnumElements:88:p,DestroyElement:96:p,RenameElement:104:p,SetElementTimes:112:p,SetClass:120:p,SetStateBits:128:p,Stat:136:p
+IStream|8|8|s|6|lpVtbl:0:*@IStreamVtbl;
+IStreamVtbl|112|8|s|7|QueryInterface:0:p,AddRef:8:p,Release:16:p,Read:24:p,Write:32:p,Seek:40:p,SetSize:48:p,CopyTo:56:p,Commit:64:p,Revert:72:p,LockRegion:80:p,UnlockRegion:88:p,Stat:96:p,Clone:104:p
+IUnknown|8|8|s|6|lpVtbl:0:*@IUnknownVtbl;
+IUnknownVtbl|24|8|s|7|QueryInterface:0:p,AddRef:8:p,Release:16:p
+SHELLFLAGSTATE|4|1|s|1|
+_CRT_DOUBLE|8|8|s|8|x:0:d
+_CRT_FLOAT|4|4|s|8|f:0:f
+_LDOUBLE|10|1|s|8|ld:0:[10]h
+_Mbstatet|8|4|s|9|_Wchar:0:m,_Byte:4:t,_State:6:t
+_onexit_table_t|24|8|s|a|_first:0:*p,_last:8:*p,_end:16:*p
+fd_set|520|8|s|b|fd_count:0:u,fd_array:8:[64]r
+struct DISPLAYCONFIG_2DREGION|8|4|s|4|cx:0:u,cy:4:u
+struct DISPLAYCONFIG_PATH_SOURCE_INFO|20|4|s|4|adapterId:0:@struct _LUID;,id:8:u,modeInfoIdx:12:u,statusFlags:16:u
+struct DISPLAYCONFIG_PATH_TARGET_INFO|48|4|s|4|adapterId:0:@struct _LUID;,id:8:u,modeInfoIdx:12:u,outputTechnology:16:i,rotation:20:i,scaling:24:i,refreshRate:28:@struct DISPLAYCONFIG_RATIONAL;,scanLineOrdering:36:i,targetAvailable:40:i,statusFlags:44:u
+struct DISPLAYCONFIG_RATIONAL|8|4|s|4|Numerator:0:u,Denominator:4:u
+struct DISPLAYCONFIG_SOURCE_MODE|20|4|s|4|width:0:u,height:4:u,pixelFormat:8:i,position:12:@struct _POINTL;
+struct DISPLAYCONFIG_TARGET_MODE|48|8|s|4|targetVideoSignalInfo:0:@struct DISPLAYCONFIG_VIDEO_SIGNAL_INFO;
+struct DISPLAYCONFIG_VIDEO_SIGNAL_INFO|48|8|s|4|pixelRate:0:r,hSyncFreq:8:@struct DISPLAYCONFIG_RATIONAL;,vSyncFreq:16:@struct DISPLAYCONFIG_RATIONAL;,activeSize:24:@struct DISPLAYCONFIG_2DREGION;,totalSize:32:@struct DISPLAYCONFIG_2DREGION;,AdditionalSignalInfo:40:@struct DISPLAYCONFIG_VIDEO_SIGNAL_INFO.AdditionalSignalInfo;,videoStandard:40:u,scanLineOrdering:44:i
+struct DISPLAYCONFIG_VIDEO_SIGNAL_INFO.AdditionalSignalInfo|0|0|s|4|
+struct DPI_AWARENESS_CONTEXT__|4|4|s|7|unused:0:i
+struct FILE_ID_DESCRIPTOR|24|8|s|2|dwSize:0:m,Type:4:i,FileId:8:@union _LARGE_INTEGER;,ObjectId:8:@struct _GUID;,ExtendedFileId:8:@struct _FILE_ID_128;
+struct HACCEL__|4|4|s|7|unused:0:i
+struct HBITMAP__|4|4|s|7|unused:0:i
+struct HBRUSH__|4|4|s|7|unused:0:i
+struct HDC__|4|4|s|7|unused:0:i
+struct HDESK__|4|4|s|7|unused:0:i
+struct HDROP__|4|4|s|c|unused:0:i
+struct HGESTUREINFO__|4|4|s|5|unused:0:i
+struct HHOOK__|4|4|s|7|unused:0:i
+struct HICON__|4|4|s|7|unused:0:i
+struct HINSTANCE__|4|4|s|7|unused:0:i
+struct HKEY__|4|4|s|7|unused:0:i
+struct HKL__|4|4|s|7|unused:0:i
+struct HMENU__|4|4|s|7|unused:0:i
+struct HMONITOR__|4|4|s|7|unused:0:i
+struct HPSXA__|4|1|s|1|unused:0:i
+struct HRAWINPUT__|4|4|s|5|unused:0:i
+struct HRGN__|4|4|s|7|unused:0:i
+struct HRSRC__|4|4|s|7|unused:0:i
+struct HSYNTHETICPOINTERDEVICE__|4|4|s|5|unused:0:i
+struct HTOUCHINPUT__|4|4|s|5|unused:0:i
+struct HWINEVENTHOOK__|4|4|s|7|unused:0:i
+struct HWINSTA__|4|4|s|7|unused:0:i
+struct HWND__|4|4|s|7|unused:0:i
+struct IShellFolderViewCBVtbl|8|1|s|d|MessageSFVCB:0:p
+struct SC_HANDLE__|4|4|s|7|unused:0:i
+struct SERVICE_STATUS_HANDLE__|4|4|s|7|unused:0:i
+struct WSAData|408|8|s|e|wVersion:0:t,wHighVersion:2:t,iMaxSockets:4:t,iMaxUdpDg:6:t,lpVendorInfo:8:*c,szDescription:16:[257]c,szSystemStatus:273:[129]c
+struct _ACL|8|2|s|7|AclRevision:0:h,Sbz1:1:h,AclSize:2:t,AceCount:4:t,Sbz2:6:t
+struct _AFPROTOCOLS|8|4|s|4|iAddressFamily:0:i,iProtocol:4:i
+struct _AppBarData|48|8|s|4|cbSize:0:m,hWnd:8:*@struct HWND__;,uCallbackMessage:16:u,uEdge:20:u,rc:24:@struct tagRECT;,lParam:40:q
+struct _BLENDFUNCTION|4|1|s|f|BlendOp:0:h,BlendFlags:1:h,SourceConstantAlpha:2:h,AlphaFormat:3:h
+struct _BLOB|16|8|s|4|cbSize:0:m,pBlobData:8:*h
+struct _BY_HANDLE_FILE_INFORMATION|52|4|s|3|dwFileAttributes:0:m,ftCreationTime:4:@struct _FILETIME;,ftLastAccessTime:12:@struct _FILETIME;,ftLastWriteTime:20:@struct _FILETIME;,dwVolumeSerialNumber:28:m,nFileSizeHigh:32:m,nFileSizeLow:36:m,nNumberOfLinks:40:m,nFileIndexHigh:44:m,nFileIndexLow:48:m
+struct _CACHE_DESCRIPTOR|12|4|s|7|Level:0:h,Associativity:1:h,LineSize:2:t,Size:4:m,Type:8:i
+struct _CACHE_RELATIONSHIP|48|8|s|7|Level:0:h,Associativity:1:h,LineSize:2:t,CacheSize:4:m,Type:8:i,Reserved:12:[18]h,GroupCount:30:t,GroupMask:32:@struct _GROUP_AFFINITY;,GroupMasks:32:[1]@struct _GROUP_AFFINITY;
+struct _CLAIM_SECURITY_ATTRIBUTES_INFORMATION|16|8|s|7|Version:0:t,Reserved:2:t,AttributeCount:4:m,Attribute:8:@struct _CLAIM_SECURITY_ATTRIBUTES_INFORMATION.Attribute;
+struct _CLAIM_SECURITY_ATTRIBUTES_INFORMATION.Attribute|0|0|u|7|pAttributeV1:0:*@struct _CLAIM_SECURITY_ATTRIBUTE_V1;
+struct _CLAIM_SECURITY_ATTRIBUTE_FQBN_VALUE|16|8|s|7|Version:0:r,Name:8:*w
+struct _CLAIM_SECURITY_ATTRIBUTE_OCTET_STRING_VALUE|16|8|s|7|pValue:0:*v,ValueLength:8:m
+struct _CLAIM_SECURITY_ATTRIBUTE_V1|32|8|s|7|Name:0:*w,ValueType:8:t,Reserved:10:t,Flags:12:m,ValueCount:16:m,Values:24:@struct _CLAIM_SECURITY_ATTRIBUTE_V1.Values;
+struct _CLAIM_SECURITY_ATTRIBUTE_V1.Values|0|0|u|7|pInt64:0:*q,pUint64:0:*r,ppString:0:**w,pFqbn:0:*@struct _CLAIM_SECURITY_ATTRIBUTE_FQBN_VALUE;,pOctetString:0:*@struct _CLAIM_SECURITY_ATTRIBUTE_OCTET_STRING_VALUE;
+struct _COMMCONFIG|52|4|s|2|dwSize:0:m,wVersion:4:t,wReserved:6:t,dcb:8:@struct _DCB;,dwProviderSubType:36:m,dwProviderOffset:40:m,dwProviderSize:44:m,wcProviderData:48:[1]w
+struct _COMMPROP|64|4|s|2|wPacketLength:0:t,wPacketVersion:2:t,dwServiceMask:4:m,dwReserved1:8:m,dwMaxTxQueue:12:m,dwMaxRxQueue:16:m,dwMaxBaud:20:m,dwProvSubType:24:m,dwProvCapabilities:28:m,dwSettableParams:32:m,dwSettableBaud:36:m,wSettableData:40:t,wSettableStopParity:42:t,dwCurrentTxQueue:44:m,dwCurrentRxQueue:48:m,dwProvSpec1:52:m,dwProvSpec2:56:m,wcProvChar:60:[1]w
+struct _COMMTIMEOUTS|20|4|s|2|ReadIntervalTimeout:0:m,ReadTotalTimeoutMultiplier:4:m,ReadTotalTimeoutConstant:8:m,WriteTotalTimeoutMultiplier:12:m,WriteTotalTimeoutConstant:16:m
+struct _COMSTAT|12|4|s|2|cbInQue:4:m,cbOutQue:8:m
+struct _CONSOLE_CURSOR_INFO|8|4|s|g|dwSize:0:m,bVisible:4:i
+struct _CONSOLE_FONT_INFO|8|4|s|h|nFont:0:m,dwFontSize:4:@struct _COORD;
+struct _CONSOLE_FONT_INFOEX|84|4|s|i|cbSize:0:m,nFont:4:m,dwFontSize:8:@struct _COORD;,FontFamily:12:u,FontWeight:16:u,FaceName:20:[32]w
+struct _CONSOLE_HISTORY_INFO|16|4|s|i|cbSize:0:u,HistoryBufferSize:4:u,NumberOfHistoryBuffers:8:u,dwFlags:12:m
+struct _CONSOLE_READCONSOLE_CONTROL|16|4|s|j|nLength:0:m,nInitialChars:4:m,dwCtrlWakeupMask:8:m,dwControlKeyState:12:m
+struct _CONSOLE_SCREEN_BUFFER_INFO|22|2|s|g|dwSize:0:@struct _COORD;,dwCursorPosition:4:@struct _COORD;,wAttributes:8:t,srWindow:10:@struct _SMALL_RECT;,dwMaximumWindowSize:18:@struct _COORD;
+struct _CONSOLE_SCREEN_BUFFER_INFOEX|96|4|s|g|cbSize:0:m,dwSize:4:@struct _COORD;,dwCursorPosition:8:@struct _COORD;,wAttributes:12:t,srWindow:14:@struct _SMALL_RECT;,dwMaximumWindowSize:22:@struct _COORD;,wPopupAttributes:26:t,bFullscreenSupported:28:i,ColorTable:32:[16]m
+struct _CONSOLE_SELECTION_INFO|16|4|s|i|dwFlags:0:m,dwSelectionAnchor:4:@struct _COORD;,srSelection:8:@struct _SMALL_RECT;
+struct _CONTEXT|1232|16|s|7|P1Home:0:r,P2Home:8:r,P3Home:16:r,P4Home:24:r,P5Home:32:r,P6Home:40:r,ContextFlags:48:m,MxCsr:52:m,SegCs:56:t,SegDs:58:t,SegEs:60:t,SegFs:62:t,SegGs:64:t,SegSs:66:t,EFlags:68:m,Dr0:72:r,Dr1:80:r,Dr2:88:r,Dr3:96:r,Dr6:104:r,Dr7:112:r,Rax:120:r,Rcx:128:r,Rdx:136:r,Rbx:144:r,Rsp:152:r,Rbp:160:r,Rsi:168:r,Rdi:176:r,R8:184:r,R9:192:r,R10:200:r,R11:208:r,R12:216:r,R13:224:r,R14:232:r,R15:240:r,Rip:248:r,FltSave:256:@struct _XMM_SAVE_AREA32;,FloatSave:256:@struct _XMM_SAVE_AREA32;,Header:256:[2]@struct _M128A;,Legacy:288:[8]@struct _M128A;,Xmm0:416:@struct _M128A;,Xmm1:432:@struct _M128A;,Xmm2:448:@struct _M128A;,Xmm3:464:@struct _M128A;,Xmm4:480:@struct _M128A;,Xmm5:496:@struct _M128A;,Xmm6:512:@struct _M128A;,Xmm7:528:@struct _M128A;,Xmm8:544:@struct _M128A;,Xmm9:560:@struct _M128A;,Xmm10:576:@struct _M128A;,Xmm11:592:@struct _M128A;,Xmm12:608:@struct _M128A;,Xmm13:624:@struct _M128A;,Xmm14:640:@struct _M128A;,Xmm15:656:@struct _M128A;,VectorRegister:768:[26]@struct _M128A;,VectorControl:1184:r,DebugControl:1192:r,LastBranchToRip:1200:r,LastBranchFromRip:1208:r,LastExceptionToRip:1216:r,LastExceptionFromRip:1224:r
+struct _COORD|4|2|s|h|X:0:s,Y:2:s
+struct _CREATEFILE2_EXTENDED_PARAMETERS|32|8|s|3|dwSize:0:m,dwFileAttributes:4:m,dwFileFlags:8:m,dwSecurityQosFlags:12:m,lpSecurityAttributes:16:*@struct _SECURITY_ATTRIBUTES;,hTemplateFile:24:*v
+struct _CREATE_PROCESS_DEBUG_INFO|72|8|s|4|hFile:0:*v,hProcess:8:*v,hThread:16:*v,lpBaseOfImage:24:*v,dwDebugInfoFileOffset:32:m,nDebugInfoSize:36:m,lpThreadLocalBase:40:*v,lpStartAddress:48:p,lpImageName:56:*v,fUnicode:64:t
+struct _CREATE_THREAD_DEBUG_INFO|24|8|s|4|hThread:0:*v,lpThreadLocalBase:8:*v,lpStartAddress:16:p
+struct _CSADDR_INFO|40|8|s|4|LocalAddr:0:@struct _SOCKET_ADDRESS;,RemoteAddr:16:@struct _SOCKET_ADDRESS;,iSocketType:32:i,iProtocol:36:i
+struct _CSFV|56|8|s|1|cbSize:0:u,pshf:8:*@IShellFolder;,psvOuter:16:*@IShellView;,pidl:24:^@struct _ITEMIDLIST;,lEvents:32:l,pfnCallback:40:p,fvm:48:i
+struct _DCB|28|4|s|2|DCBlength:0:m,BaudRate:4:m,wReserved:12:t,XonLim:14:t,XoffLim:16:t,ByteSize:18:h,Parity:19:h,StopBits:20:h,XonChar:21:c,XoffChar:22:c,ErrorChar:23:c,EofChar:24:c,EvtChar:25:c,wReserved1:26:t
+struct _DEBUG_EVENT|176|8|s|4|dwDebugEventCode:0:m,dwProcessId:4:m,dwThreadId:8:m,u:16:@struct _DEBUG_EVENT.u;
+struct _DEBUG_EVENT.u|0|0|u|4|Exception:0:@struct _EXCEPTION_DEBUG_INFO;,CreateThread:0:@struct _CREATE_THREAD_DEBUG_INFO;,CreateProcessInfo:0:@struct _CREATE_PROCESS_DEBUG_INFO;,ExitThread:0:@struct _EXIT_THREAD_DEBUG_INFO;,ExitProcess:0:@struct _EXIT_PROCESS_DEBUG_INFO;,LoadDll:0:@struct _LOAD_DLL_DEBUG_INFO;,UnloadDll:0:@struct _UNLOAD_DLL_DEBUG_INFO;,DebugString:0:@struct _OUTPUT_DEBUG_STRING_INFO;,RipInfo:0:@struct _RIP_INFO;
+struct _DISPATCHER_CONTEXT|80|8|s|7|ControlPc:0:r,ImageBase:8:r,FunctionEntry:16:*@struct _RUNTIME_FUNCTION;,EstablisherFrame:24:r,TargetIp:32:r,ContextRecord:40:*@struct _CONTEXT;,LanguageHandler:48:*v,HandlerData:56:*v,HistoryTable:64:*@struct _UNWIND_HISTORY_TABLE;,ScopeIndex:72:m,Fill0:76:m
+struct _DISPLAY_DEVICEA|424|4|s|4|cb:0:m,DeviceName:4:[32]c,DeviceString:36:[128]c,StateFlags:164:m,DeviceID:168:[128]c,DeviceKey:296:[128]c
+struct _DISPLAY_DEVICEW|840|4|s|4|cb:0:m,DeviceName:4:[32]w,DeviceString:68:[128]w,StateFlags:324:m,DeviceID:328:[128]w,DeviceKey:584:[128]w
+struct _ENUM_SERVICE_STATUSA|48|8|s|7|lpServiceName:0:*c,lpDisplayName:8:*c,ServiceStatus:16:@struct _SERVICE_STATUS;
+struct _ENUM_SERVICE_STATUSW|48|8|s|7|lpServiceName:0:*w,lpDisplayName:8:*w,ServiceStatus:16:@struct _SERVICE_STATUS;
+struct _EXCEPTION_DEBUG_INFO|160|8|s|4|ExceptionRecord:0:@struct _EXCEPTION_RECORD;,dwFirstChance:152:m
+struct _EXCEPTION_POINTERS|16|8|s|7|ExceptionRecord:0:*@struct _EXCEPTION_RECORD;,ContextRecord:8:*@struct _CONTEXT;
+struct _EXCEPTION_RECORD|152|8|s|7|ExceptionCode:0:m,ExceptionFlags:4:m,ExceptionRecord:8:*@struct _EXCEPTION_RECORD;,ExceptionAddress:16:*v,NumberParameters:24:m,ExceptionInformation:32:[15]r
+struct _EXIT_PROCESS_DEBUG_INFO|4|4|s|4|dwExitCode:0:m
+struct _EXIT_THREAD_DEBUG_INFO|4|4|s|4|dwExitCode:0:m
+struct _FILEMUIINFO|80|4|s|4|dwSize:0:m,dwVersion:4:m,dwFileType:8:m,pChecksum:12:[16]h,pServiceChecksum:28:[16]h,dwLanguageNameOffset:44:m,dwTypeIDMainSize:48:m,dwTypeIDMainOffset:52:m,dwTypeNameMainOffset:56:m,dwTypeIDMUISize:60:m,dwTypeIDMUIOffset:64:m,dwTypeNameMUIOffset:68:m,abBuffer:72:[8]h
+struct _FILETIME|8|4|s|7|dwLowDateTime:0:m,dwHighDateTime:4:m
+struct _FILE_ID_128|16|1|s|7|Identifier:0:[16]h
+struct _FOCUS_EVENT_RECORD|4|4|s|h|bSetFocus:0:i
+struct _GENERIC_MAPPING|16|4|s|7|GenericRead:0:m,GenericWrite:4:m,GenericExecute:8:m,GenericAll:12:m
+struct _GROUP_AFFINITY|16|8|s|7|Mask:0:r,Group:8:t,Reserved:10:[3]t
+struct _GROUP_RELATIONSHIP|72|8|s|7|MaximumGroupCount:0:t,ActiveGroupCount:2:t,Reserved:4:[20]h,GroupInfo:24:[1]@struct _PROCESSOR_GROUP_INFO;
+struct _GUID|16|4|s|k|Data1:0:m,Data2:4:t,Data3:6:t,Data4:8:[8]h
+struct _HARDWARE_COUNTER_DATA|16|8|s|4|Type:0:i,Reserved:4:m,Value:8:r
+struct _HEAP_SUMMARY|40|8|s|l|cb:0:m,cbAllocated:8:r,cbCommitted:16:r,cbReserved:24:r,cbMaxReserve:32:r
+struct _ICONINFO|32|8|s|5|fIcon:0:i,xHotspot:4:m,yHotspot:8:m,hbmMask:16:*@struct HBITMAP__;,hbmColor:24:*@struct HBITMAP__;
+struct _ICONINFOEXA|560|8|s|5|cbSize:0:m,fIcon:4:i,xHotspot:8:m,yHotspot:12:m,hbmMask:16:*@struct HBITMAP__;,hbmColor:24:*@struct HBITMAP__;,wResID:32:t,szModName:34:[260]c,szResName:294:[260]c
+struct _ICONINFOEXW|1080|8|s|5|cbSize:0:m,fIcon:4:i,xHotspot:8:m,yHotspot:12:m,hbmMask:16:*@struct HBITMAP__;,hbmColor:24:*@struct HBITMAP__;,wResID:32:t,szModName:34:[260]w,szResName:554:[260]w
+struct _IMAGE_DATA_DIRECTORY|8|4|s|7|VirtualAddress:0:m,Size:4:m
+struct _IMAGE_DOS_HEADER|64|2|s|7|e_magic:0:t,e_cblp:2:t,e_cp:4:t,e_crlc:6:t,e_cparhdr:8:t,e_minalloc:10:t,e_maxalloc:12:t,e_ss:14:t,e_sp:16:t,e_csum:18:t,e_ip:20:t,e_cs:22:t,e_lfarlc:24:t,e_ovno:26:t,e_res:28:[4]t,e_oemid:36:t,e_oeminfo:38:t,e_res2:40:[10]t,e_lfanew:60:l
+struct _IMAGE_EXPORT_DIRECTORY|40|4|s|7|Characteristics:0:m,TimeDateStamp:4:m,MajorVersion:8:t,MinorVersion:10:t,Name:12:m,Base:16:m,NumberOfFunctions:20:m,NumberOfNames:24:m,AddressOfFunctions:28:m,AddressOfNames:32:m,AddressOfNameOrdinals:36:m
+struct _IMAGE_FILE_HEADER|20|4|s|7|Machine:0:t,NumberOfSections:2:t,TimeDateStamp:4:m,PointerToSymbolTable:8:m,NumberOfSymbols:12:m,SizeOfOptionalHeader:16:t,Characteristics:18:t
+struct _IMAGE_IMPORT_DESCRIPTOR|20|4|s|7|Characteristics:0:m,OriginalFirstThunk:0:m,TimeDateStamp:4:m,ForwarderChain:8:m,Name:12:m,FirstThunk:16:m
+struct _IMAGE_NT_HEADERS64|264|4|s|7|Signature:0:m,FileHeader:4:@struct _IMAGE_FILE_HEADER;,OptionalHeader:24:@struct _IMAGE_OPTIONAL_HEADER64;
+struct _IMAGE_OPTIONAL_HEADER64|240|4|s|7|Magic:0:t,MajorLinkerVersion:2:h,MinorLinkerVersion:3:h,SizeOfCode:4:m,SizeOfInitializedData:8:m,SizeOfUninitializedData:12:m,AddressOfEntryPoint:16:m,BaseOfCode:20:m,ImageBase:24:r,SectionAlignment:32:m,FileAlignment:36:m,MajorOperatingSystemVersion:40:t,MinorOperatingSystemVersion:42:t,MajorImageVersion:44:t,MinorImageVersion:46:t,MajorSubsystemVersion:48:t,MinorSubsystemVersion:50:t,Win32VersionValue:52:m,SizeOfImage:56:m,SizeOfHeaders:60:m,CheckSum:64:m,Subsystem:68:t,DllCharacteristics:70:t,SizeOfStackReserve:72:r,SizeOfStackCommit:80:r,SizeOfHeapReserve:88:r,SizeOfHeapCommit:96:r,LoaderFlags:104:m,NumberOfRvaAndSizes:108:m,DataDirectory:112:[16]@struct _IMAGE_DATA_DIRECTORY;
+struct _IMAGE_SECTION_HEADER|40|4|s|7|Name:0:[8]h,Misc:8:@struct _IMAGE_SECTION_HEADER.Misc;,VirtualAddress:12:m,SizeOfRawData:16:m,PointerToRawData:20:m,PointerToRelocations:24:m,PointerToLinenumbers:28:m,NumberOfRelocations:32:t,NumberOfLinenumbers:34:t,Characteristics:36:m
+struct _IMAGE_SECTION_HEADER.Misc|0|0|u|7|PhysicalAddress:0:m,VirtualSize:0:m
+struct _INPUT_RECORD|20|4|s|h|EventType:0:t,Event:4:@struct _INPUT_RECORD.Event;
+struct _INPUT_RECORD.Event|0|0|u|h|KeyEvent:0:@struct _KEY_EVENT_RECORD;,MouseEvent:0:@struct _MOUSE_EVENT_RECORD;,WindowBufferSizeEvent:0:@struct _WINDOW_BUFFER_SIZE_RECORD;,MenuEvent:0:@struct _MENU_EVENT_RECORD;,FocusEvent:0:@struct _FOCUS_EVENT_RECORD;
+struct _IO_COUNTERS|48|8|s|7|ReadOperationCount:0:r,WriteOperationCount:8:r,OtherOperationCount:16:r,ReadTransferCount:24:r,WriteTransferCount:32:r,OtherTransferCount:40:r
+struct _ITEMIDLIST|3|1|s|m|mkid:0:@struct _SHITEMID;
+struct _JOB_SET_ARRAY|16|8|s|7|JobHandle:0:*v,MemberLevel:8:m,Flags:12:m
+struct _KEY_EVENT_RECORD|16|4|s|h|bKeyDown:0:i,wRepeatCount:4:t,wVirtualKeyCode:6:t,wVirtualScanCode:8:t,uChar:10:@struct _KEY_EVENT_RECORD.uChar;,dwControlKeyState:12:m
+struct _KEY_EVENT_RECORD.uChar|0|0|u|h|UnicodeChar:0:w,AsciiChar:0:c
+struct _KNONVOLATILE_CONTEXT_POINTERS|256|8|s|7|FloatingContext:0:[16]*@struct _M128A;,IntegerContext:128:[16]*r
+struct _LIST_ENTRY|16|8|s|7|Flink:0:*@struct _LIST_ENTRY;,Blink:8:*@struct _LIST_ENTRY;
+struct _LOAD_DLL_DEBUG_INFO|40|8|s|4|hFile:0:*v,lpBaseOfDll:8:*v,dwDebugInfoFileOffset:16:m,nDebugInfoSize:20:m,lpImageName:24:*v,fUnicode:32:t
+struct _LUID|8|4|s|7|LowPart:0:m,HighPart:4:l
+struct _LUID_AND_ATTRIBUTES|12|4|s|7|Luid:0:@struct _LUID;,Attributes:8:m
+struct _M128A|16|16|s|7|Low:0:r,High:8:q
+struct _MEMORYSTATUS|56|8|s|2|dwLength:0:m,dwMemoryLoad:4:m,dwTotalPhys:8:r,dwAvailPhys:16:r,dwTotalPageFile:24:r,dwAvailPageFile:32:r,dwTotalVirtual:40:r,dwAvailVirtual:48:r
+struct _MEMORYSTATUSEX|64|8|s|n|dwLength:0:m,dwMemoryLoad:4:m,ullTotalPhys:8:r,ullAvailPhys:16:r,ullTotalPageFile:24:r,ullAvailPageFile:32:r,ullTotalVirtual:40:r,ullAvailVirtual:48:r,ullAvailExtendedVirtual:56:r
+struct _MEMORY_BASIC_INFORMATION|48|8|s|7|BaseAddress:0:*v,AllocationBase:8:*v,AllocationProtect:16:m,PartitionId:20:t,RegionSize:24:r,State:32:m,Protect:36:m,Type:40:m
+struct _MENU_EVENT_RECORD|4|4|s|h|dwCommandId:0:u
+struct _MODULEINFO|24|8|s|o|lpBaseOfDll:0:*v,SizeOfImage:8:m,EntryPoint:16:*v
+struct _MOUSE_EVENT_RECORD|16|4|s|h|dwMousePosition:0:@struct _COORD;,dwButtonState:4:m,dwControlKeyState:8:m,dwEventFlags:12:m
+struct _NOTIFYICONDATAA|528|8|s|0|cbSize:0:m,hWnd:8:*@struct HWND__;,uID:16:u,uFlags:20:u,uCallbackMessage:24:u,hIcon:32:*@struct HICON__;,szTip:40:[128]c,dwState:168:m,dwStateMask:172:m,szInfo:176:[256]c,uTimeout:432:u,uVersion:432:u,szInfoTitle:436:[64]c,dwInfoFlags:500:m,guidItem:504:@struct _GUID;,hBalloonIcon:520:*@struct HICON__;
+struct _NOTIFYICONDATAW|976|8|s|0|cbSize:0:m,hWnd:8:*@struct HWND__;,uID:16:u,uFlags:20:u,uCallbackMessage:24:u,hIcon:32:*@struct HICON__;,szTip:40:[128]w,dwState:296:m,dwStateMask:300:m,szInfo:304:[256]w,uTimeout:816:u,uVersion:816:u,szInfoTitle:820:[64]w,dwInfoFlags:948:m,guidItem:952:@struct _GUID;,hBalloonIcon:968:*@struct HICON__;
+struct _NOTIFYICONIDENTIFIER|40|8|s|4|cbSize:0:m,hWnd:8:*@struct HWND__;,uID:16:u,guidItem:20:@struct _GUID;
+struct _NUMA_NODE_RELATIONSHIP|40|8|s|7|NodeNumber:0:m,Reserved:4:[18]h,GroupCount:22:t,GroupMask:24:@struct _GROUP_AFFINITY;,GroupMasks:24:[1]@struct _GROUP_AFFINITY;
+struct _OBJECT_TYPE_LIST|16|8|s|7|Level:0:t,Sbz:2:t,ObjectType:8:*@struct _GUID;
+struct _OFSTRUCT|136|2|s|2|cBytes:0:h,fFixedDisk:1:h,nErrCode:2:t,Reserved1:4:t,Reserved2:6:t,szPathName:8:[128]c
+struct _OPERATION_END_PARAMETERS|12|4|s|2|Version:0:m,OperationId:4:m,Flags:8:m
+struct _OPERATION_START_PARAMETERS|12|4|s|2|Version:0:m,OperationId:4:m,Flags:8:m
+struct _OSVERSIONINFOA|148|4|s|7|dwOSVersionInfoSize:0:m,dwMajorVersion:4:m,dwMinorVersion:8:m,dwBuildNumber:12:m,dwPlatformId:16:m,szCSDVersion:20:[128]c
+struct _OSVERSIONINFOEXA|156|4|s|4|dwOSVersionInfoSize:0:m,dwMajorVersion:4:m,dwMinorVersion:8:m,dwBuildNumber:12:m,dwPlatformId:16:m,szCSDVersion:20:[128]c,wServicePackMajor:148:t,wServicePackMinor:150:t,wSuiteMask:152:t,wProductType:154:h,wReserved:155:h
+struct _OSVERSIONINFOEXW|284|4|s|4|dwOSVersionInfoSize:0:m,dwMajorVersion:4:m,dwMinorVersion:8:m,dwBuildNumber:12:m,dwPlatformId:16:m,szCSDVersion:20:[128]w,wServicePackMajor:276:t,wServicePackMinor:278:t,wSuiteMask:280:t,wProductType:282:h,wReserved:283:h
+struct _OSVERSIONINFOW|276|4|s|7|dwOSVersionInfoSize:0:m,dwMajorVersion:4:m,dwMinorVersion:8:m,dwBuildNumber:12:m,dwPlatformId:16:m,szCSDVersion:20:[128]w
+struct _OUTPUT_DEBUG_STRING_INFO|16|8|s|4|lpDebugStringData:0:*c,fUnicode:8:t,nDebugStringLength:10:t
+struct _OVERLAPPED|32|8|s|p|Internal:0:r,InternalHigh:8:r,Offset:16:m,OffsetHigh:20:m,Pointer:16:*v,hEvent:24:*v
+struct _OVERLAPPED_ENTRY|32|8|s|p|lpCompletionKey:0:r,lpOverlapped:8:*@struct _OVERLAPPED;,Internal:16:r,dwNumberOfBytesTransferred:24:m
+struct _PEB|712|8|s|q|Reserved1:0:[2]h,BeingDebugged:2:h,Reserved2:3:[1]h,Reserved3:8:[2]*v,Ldr:24:*@struct _PEB_LDR_DATA;,ProcessParameters:32:*@struct _RTL_USER_PROCESS_PARAMETERS;,Reserved4:40:[3]*v,AtlThunkSListPtr:64:*v,Reserved5:72:*v,Reserved6:80:m,Reserved7:88:*v,Reserved8:96:m,AtlThunkSListPtr32:100:m,Reserved9:104:[45]*v,Reserved10:464:[96]h,PostProcessInitRoutine:560:p,Reserved11:568:[128]h,Reserved12:696:[1]*v,SessionId:704:m
+struct _PEB_LDR_DATA|48|8|s|q|Reserved1:0:[8]h,Reserved2:8:[3]*v,InMemoryOrderModuleList:32:@struct _LIST_ENTRY;
+struct _PERFORMANCE_DATA|288|8|s|4|Size:0:t,Version:2:h,HwCountersCount:3:h,ContextSwitchCount:4:m,WaitReasonBitMap:8:r,CycleTime:16:r,RetryCount:24:m,Reserved:28:m,HwCounters:32:[16]@struct _HARDWARE_COUNTER_DATA;
+struct _PERFORMANCE_INFORMATION|104|8|s|o|cb:0:m,CommitTotal:8:r,CommitLimit:16:r,CommitPeak:24:r,PhysicalTotal:32:r,PhysicalAvailable:40:r,SystemCache:48:r,KernelTotal:56:r,KernelPaged:64:r,KernelNonpaged:72:r,PageSize:80:r,HandleCount:88:m,ProcessCount:92:m,ThreadCount:96:m
+struct _POINTL|8|4|s|7|x:0:l,y:4:l
+struct _PRIVILEGE_SET|20|4|s|7|PrivilegeCount:0:m,Control:4:m,Privilege:8:[1]@struct _LUID_AND_ATTRIBUTES;
+struct _PROCESSOR_GROUP_INFO|48|8|s|7|MaximumProcessorCount:0:h,ActiveProcessorCount:1:h,Reserved:2:[38]h,ActiveProcessorMask:40:r
+struct _PROCESSOR_NUMBER|4|2|s|7|Group:0:t,Number:2:h,Reserved:3:h
+struct _PROCESSOR_RELATIONSHIP|40|8|s|7|Flags:0:h,EfficiencyClass:1:h,Reserved:2:[20]h,GroupCount:22:t,GroupMask:24:[1]@struct _GROUP_AFFINITY;
+struct _PROCESS_DYNAMIC_EH_CONTINUATION_TARGET|16|8|s|7|TargetAddress:0:r,Flags:8:r
+struct _PROCESS_DYNAMIC_ENFORCED_ADDRESS_RANGE|24|8|s|7|BaseAddress:0:r,Size:8:r,Flags:16:m
+struct _PROCESS_HEAP_ENTRY|40|8|s|4|lpData:0:*v,cbData:8:m,cbOverhead:12:h,iRegionIndex:13:h,wFlags:14:t,Block:16:@struct _PROCESS_HEAP_ENTRY.Block;,Region:16:@struct _PROCESS_HEAP_ENTRY.Region;
+struct _PROCESS_HEAP_ENTRY.Block|0|0|s|4|hMem:0:*v,dwReserved:8:[3]m
+struct _PROCESS_HEAP_ENTRY.Region|0|0|s|4|dwCommittedSize:0:m,dwUnCommittedSize:4:m,lpFirstBlock:8:*v,lpLastBlock:16:*v
+struct _PROCESS_INFORMATION|24|8|s|4|hProcess:0:*v,hThread:8:*v,dwProcessId:16:m,dwThreadId:20:m
+struct _PROCESS_MEMORY_COUNTERS|72|8|s|o|cb:0:m,PageFaultCount:4:m,PeakWorkingSetSize:8:r,WorkingSetSize:16:r,QuotaPeakPagedPoolUsage:24:r,QuotaPagedPoolUsage:32:r,QuotaPeakNonPagedPoolUsage:40:r,QuotaNonPagedPoolUsage:48:r,PagefileUsage:56:r,PeakPagefileUsage:64:r
+struct _PSAPI_WS_WATCH_INFORMATION|16|8|s|o|FaultingPc:0:*v,FaultingVa:8:*v
+struct _PSAPI_WS_WATCH_INFORMATION_EX|32|8|s|o|BasicInfo:0:@struct _PSAPI_WS_WATCH_INFORMATION;,FaultingThreadId:16:r,Flags:24:r
+struct _QUERY_SERVICE_CONFIGA|64|8|s|4|dwServiceType:0:m,dwStartType:4:m,dwErrorControl:8:m,lpBinaryPathName:16:*c,lpLoadOrderGroup:24:*c,dwTagId:32:m,lpDependencies:40:*c,lpServiceStartName:48:*c,lpDisplayName:56:*c
+struct _QUERY_SERVICE_CONFIGW|64|8|s|4|dwServiceType:0:m,dwStartType:4:m,dwErrorControl:8:m,lpBinaryPathName:16:*w,lpLoadOrderGroup:24:*w,dwTagId:32:m,lpDependencies:40:*w,lpServiceStartName:48:*w,lpDisplayName:56:*w
+struct _QUERY_SERVICE_LOCK_STATUSA|24|8|s|4|fIsLocked:0:m,lpLockOwner:8:*c,dwLockDuration:16:m
+struct _QUERY_SERVICE_LOCK_STATUSW|24|8|s|4|fIsLocked:0:m,lpLockOwner:8:*w,dwLockDuration:16:m
+struct _QUOTA_LIMITS|48|8|s|7|PagedPoolLimit:0:r,NonPagedPoolLimit:8:r,MinimumWorkingSetSize:16:r,MaximumWorkingSetSize:24:r,PagefileLimit:32:r,TimeLimit:40:@union _LARGE_INTEGER;
+struct _QualityOfService|80|8|s|r|SendingFlowspec:0:@struct _flowspec;,ReceivingFlowspec:32:@struct _flowspec;,ProviderSpecific:64:@struct _WSABUF;
+struct _REASON_CONTEXT|32|8|s|4|Version:0:m,Flags:4:m,Reason:8:@struct _REASON_CONTEXT.Reason;
+struct _REASON_CONTEXT.Reason|0|0|u|4|Detailed:0:@struct _REASON_CONTEXT.Reason.Detailed;,SimpleReasonString:0:*w
+struct _REASON_CONTEXT.Reason.Detailed|0|0|s|4|LocalizedReasonModule:0:*@struct HINSTANCE__;,LocalizedReasonId:8:m,ReasonStringCount:12:m,ReasonStrings:16:**w
+struct _RIP_INFO|8|4|s|4|dwError:0:m,dwType:4:m
+struct _RTL_BARRIER|32|8|s|7|Reserved1:0:m,Reserved2:4:m,Reserved3:8:[2]r,Reserved4:24:m,Reserved5:28:m
+struct _RTL_CONDITION_VARIABLE|8|8|s|4|Ptr:0:*v
+struct _RTL_CRITICAL_SECTION|40|8|s|4|DebugInfo:0:*@struct _RTL_CRITICAL_SECTION_DEBUG;,LockCount:8:l,RecursionCount:12:l,OwningThread:16:*v,LockSemaphore:24:*v,SpinCount:32:r
+struct _RTL_CRITICAL_SECTION_DEBUG|48|8|s|4|Type:0:t,CreatorBackTraceIndex:2:t,CriticalSection:8:*@struct _RTL_CRITICAL_SECTION;,ProcessLocksList:16:@struct _LIST_ENTRY;,EntryCount:32:m,ContentionCount:36:m,Flags:40:m,CreatorBackTraceIndexHigh:44:t,SpareWORD:46:t
+struct _RTL_RUN_ONCE|8|8|s|7|Ptr:0:*v
+struct _RTL_SRWLOCK|8|8|s|4|Ptr:0:*v
+struct _RTL_USER_PROCESS_PARAMETERS|128|8|s|q|Reserved1:0:[16]h,Reserved2:16:[10]*v,ImagePathName:96:@struct _UNICODE_STRING;,CommandLine:112:@struct _UNICODE_STRING;
+struct _RUNTIME_FUNCTION|12|4|s|7|BeginAddress:0:m,EndAddress:4:m,UnwindData:8:m
+struct _SCOPE_ID|4|4|s|s|Value:0:m
+struct _SECURITY_ATTRIBUTES|24|8|s|p|nLength:0:m,lpSecurityDescriptor:8:*v,bInheritHandle:16:i
+struct _SERVICE_NOTIFYA|80|8|s|4|dwVersion:0:m,pfnNotifyCallback:8:p,pContext:16:*v,dwNotificationStatus:24:m,ServiceStatus:28:@struct _SERVICE_STATUS_PROCESS;,dwNotificationTriggered:64:m,pszServiceNames:72:*c
+struct _SERVICE_NOTIFYW|80|8|s|4|dwVersion:0:m,pfnNotifyCallback:8:p,pContext:16:*v,dwNotificationStatus:24:m,ServiceStatus:28:@struct _SERVICE_STATUS_PROCESS;,dwNotificationTriggered:64:m,pszServiceNames:72:*w
+struct _SERVICE_STATUS|28|4|s|7|dwServiceType:0:m,dwCurrentState:4:m,dwControlsAccepted:8:m,dwWin32ExitCode:12:m,dwServiceSpecificExitCode:16:m,dwCheckPoint:20:m,dwWaitHint:24:m
+struct _SERVICE_STATUS_PROCESS|36|4|s|7|dwServiceType:0:m,dwCurrentState:4:m,dwControlsAccepted:8:m,dwWin32ExitCode:12:m,dwServiceSpecificExitCode:16:m,dwCheckPoint:20:m,dwWaitHint:24:m,dwProcessId:28:m,dwServiceFlags:32:m
+struct _SERVICE_TABLE_ENTRYA|16|8|s|4|lpServiceName:0:*c,lpServiceProc:8:p
+struct _SERVICE_TABLE_ENTRYW|16|8|s|4|lpServiceName:0:*w,lpServiceProc:8:p
+struct _SFV_CREATE|32|8|s|d|cbSize:0:u,pshf:8:*@IShellFolder;,psvOuter:16:*@IShellView;,psfvcb:24:*@IShellFolderViewCB;
+struct _SHCREATEPROCESSINFOW|88|8|s|0|cbSize:0:m,fMask:4:m,hwnd:8:*@struct HWND__;,pszFile:16:^w,pszParameters:24:^w,pszCurrentDirectory:32:^w,hUserToken:40:*v,lpProcessAttributes:48:*@struct _SECURITY_ATTRIBUTES;,lpThreadAttributes:56:*@struct _SECURITY_ATTRIBUTES;,bInheritHandles:64:i,dwCreationFlags:68:m,lpStartupInfo:72:*@struct _STARTUPINFOW;,lpProcessInformation:80:*@struct _PROCESS_INFORMATION;
+struct _SHChangeNotifyEntry|12|1|s|d|pidl:0:^@struct _ITEMIDLIST;,fRecursive:8:i
+struct _SHELLEXECUTEINFOA|112|8|s|4|cbSize:0:m,fMask:4:m,hwnd:8:*@struct HWND__;,lpVerb:16:^c,lpFile:24:^c,lpParameters:32:^c,lpDirectory:40:^c,nShow:48:i,hInstApp:56:*@struct HINSTANCE__;,lpIDList:64:*v,lpClass:72:^c,hkeyClass:80:*@struct HKEY__;,dwHotKey:88:m,hIcon:96:*v,hMonitor:96:*v,hProcess:104:*v
+struct _SHELLEXECUTEINFOW|112|8|s|4|cbSize:0:m,fMask:4:m,hwnd:8:*@struct HWND__;,lpVerb:16:^w,lpFile:24:^w,lpParameters:32:^w,lpDirectory:40:^w,nShow:48:i,hInstApp:56:*@struct HINSTANCE__;,lpIDList:64:*v,lpClass:72:^w,hkeyClass:80:*@struct HKEY__;,dwHotKey:88:m,hIcon:96:*v,hMonitor:96:*v,hProcess:104:*v
+struct _SHFILEINFOA|360|8|s|0|hIcon:0:*@struct HICON__;,iIcon:8:i,dwAttributes:12:m,szDisplayName:16:[260]c,szTypeName:276:[80]c
+struct _SHFILEINFOW|696|8|s|0|hIcon:0:*@struct HICON__;,iIcon:8:i,dwAttributes:12:m,szDisplayName:16:[260]w,szTypeName:536:[80]w
+struct _SHFILEOPSTRUCTA|56|8|s|0|hwnd:0:*@struct HWND__;,wFunc:8:u,pFrom:16:^c,pTo:24:^c,fFlags:32:t,fAnyOperationsAborted:36:i,hNameMappings:40:*v,lpszProgressTitle:48:^c
+struct _SHFILEOPSTRUCTW|56|8|s|0|hwnd:0:*@struct HWND__;,wFunc:8:u,pFrom:16:^w,pTo:24:^w,fFlags:32:t,fAnyOperationsAborted:36:i,hNameMappings:40:*v,lpszProgressTitle:48:^w
+struct _SHITEMID|3|1|s|m|cb:0:t,abID:2:[1]h
+struct _SHQUERYRBINFO|24|8|s|0|cbSize:0:m,i64Size:8:q,i64NumItems:16:q
+struct _SHSTOCKICONINFO|544|8|s|0|cbSize:0:m,hIcon:8:*@struct HICON__;,iSysImageIndex:16:i,iIcon:20:i,szPath:24:[260]w
+struct _SID_AND_ATTRIBUTES|16|8|s|7|Sid:0:*v,Attributes:8:m
+struct _SID_IDENTIFIER_AUTHORITY|6|1|s|7|Value:0:[6]h
+struct _SLIST_ENTRY|16|16|s|7|Next:0:*@struct _SLIST_ENTRY;
+struct _SMALL_RECT|8|2|s|h|Left:0:s,Top:2:s,Right:4:s,Bottom:6:s
+struct _SOCKET_ADDRESS|16|8|s|4|lpSockaddr:0:*@struct sockaddr;,iSockaddrLength:8:i
+struct _SOCKET_ADDRESS_LIST|24|8|s|4|iAddressCount:0:i,Address:8:[1]@struct _SOCKET_ADDRESS;
+struct _STARTUPINFOA|104|8|s|t|cb:0:m,lpReserved:8:*c,lpDesktop:16:*c,lpTitle:24:*c,dwX:32:m,dwY:36:m,dwXSize:40:m,dwYSize:44:m,dwXCountChars:48:m,dwYCountChars:52:m,dwFillAttribute:56:m,dwFlags:60:m,wShowWindow:64:t,cbReserved2:66:t,lpReserved2:72:*h,hStdInput:80:*v,hStdOutput:88:*v,hStdError:96:*v
+struct _STARTUPINFOW|104|8|s|t|cb:0:m,lpReserved:8:*w,lpDesktop:16:*w,lpTitle:24:*w,dwX:32:m,dwY:36:m,dwXSize:40:m,dwYSize:44:m,dwXCountChars:48:m,dwYCountChars:52:m,dwFillAttribute:56:m,dwFlags:60:m,wShowWindow:64:t,cbReserved2:66:t,lpReserved2:72:*h,hStdInput:80:*v,hStdOutput:88:*v,hStdError:96:*v
+struct _SYSTEMTIME|16|2|s|p|wYear:0:t,wMonth:2:t,wDayOfWeek:4:t,wDay:6:t,wHour:8:t,wMinute:10:t,wSecond:12:t,wMilliseconds:14:t
+struct _SYSTEM_CPU_SET_INFORMATION|32|8|s|7|Size:0:m,Type:4:i,CpuSet:8:@struct _SYSTEM_CPU_SET_INFORMATION.CpuSet;
+struct _SYSTEM_CPU_SET_INFORMATION.CpuSet|0|0|s|7|Id:0:m,Group:4:t,LogicalProcessorIndex:6:h,CoreIndex:7:h,LastLevelCacheIndex:8:h,NumaNodeIndex:9:h,EfficiencyClass:10:h,AllFlags:11:h,Reserved:12:m,SchedulingClass:12:h,AllocationTag:16:r
+struct _SYSTEM_INFO|48|8|s|n|dwOemId:0:m,wProcessorArchitecture:0:t,wReserved:2:t,dwPageSize:4:m,lpMinimumApplicationAddress:8:*v,lpMaximumApplicationAddress:16:*v,dwActiveProcessorMask:24:r,dwNumberOfProcessors:32:m,dwProcessorType:36:m,dwAllocationGranularity:40:m,wProcessorLevel:44:t,wProcessorRevision:46:t
+struct _SYSTEM_LOGICAL_PROCESSOR_INFORMATION|32|8|s|7|ProcessorMask:0:r,Relationship:8:i,ProcessorCore:16:@struct _SYSTEM_LOGICAL_PROCESSOR_INFORMATION.ProcessorCore;,NumaNode:16:@struct _SYSTEM_LOGICAL_PROCESSOR_INFORMATION.NumaNode;,Cache:16:@struct _CACHE_DESCRIPTOR;,Reserved:16:[2]r
+struct _SYSTEM_LOGICAL_PROCESSOR_INFORMATION.NumaNode|0|0|s|7|NodeNumber:0:m
+struct _SYSTEM_LOGICAL_PROCESSOR_INFORMATION.ProcessorCore|0|0|s|7|Flags:0:h
+struct _SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX|80|8|s|7|Relationship:0:i,Size:4:m,Processor:8:@struct _PROCESSOR_RELATIONSHIP;,NumaNode:8:@struct _NUMA_NODE_RELATIONSHIP;,Cache:8:@struct _CACHE_RELATIONSHIP;,Group:8:@struct _GROUP_RELATIONSHIP;
+struct _SYSTEM_POWER_STATUS|12|4|s|2|ACLineStatus:0:h,BatteryFlag:1:h,BatteryLifePercent:2:h,SystemStatusFlag:3:h,BatteryLifeTime:4:m,BatteryFullLifeTime:8:m
+struct _SYSTEM_PROCESSOR_CYCLE_TIME_INFORMATION|8|8|s|7|CycleTime:0:r
+struct _TEB|6024|8|s|q|Reserved1:0:[12]*v,ProcessEnvironmentBlock:96:*@struct _PEB;,Reserved2:104:[399]*v,Reserved3:3296:[1952]h,TlsSlots:5248:[64]*v,Reserved4:5760:[8]h,Reserved5:5768:[26]*v,ReservedForOle:5976:*v,Reserved6:5984:[4]*v,TlsExpansionSlots:6016:*v
+struct _TIME_DYNAMIC_ZONE_INFORMATION|432|4|s|u|Bias:0:l,StandardName:4:[32]w,StandardDate:68:@struct _SYSTEMTIME;,StandardBias:84:l,DaylightName:88:[32]w,DaylightDate:152:@struct _SYSTEMTIME;,DaylightBias:168:l,TimeZoneKeyName:172:[128]w,DynamicDaylightTimeDisabled:428:h
+struct _TIME_ZONE_INFORMATION|172|4|s|u|Bias:0:l,StandardName:4:[32]w,StandardDate:68:@struct _SYSTEMTIME;,StandardBias:84:l,DaylightName:88:[32]w,DaylightDate:152:@struct _SYSTEMTIME;,DaylightBias:168:l
+struct _TOKEN_GROUPS|24|8|s|7|GroupCount:0:m,Groups:8:[1]@struct _SID_AND_ATTRIBUTES;
+struct _TOKEN_PRIVILEGES|16|4|s|7|PrivilegeCount:0:m,Privileges:4:[1]@struct _LUID_AND_ATTRIBUTES;
+struct _TP_CALLBACK_ENVIRON_V3|72|8|s|4|Version:0:m,Pool:8:*@struct _TP_POOL;,CleanupGroup:16:*@struct _TP_CLEANUP_GROUP;,CleanupGroupCancelCallback:24:p,RaceDll:32:*v,ActivationContext:40:*@struct _ACTIVATION_CONTEXT;,FinalizationCallback:48:p,u:56:@struct _TP_CALLBACK_ENVIRON_V3.u;,CallbackPriority:60:i,Size:64:m
+struct _TP_CALLBACK_ENVIRON_V3.u|0|0|u|4|Flags:0:m,s:0:@struct _TP_CALLBACK_ENVIRON_V3.u.s;
+struct _TP_CALLBACK_ENVIRON_V3.u.s|0|0|s|4|
+struct _TP_POOL_STACK_INFORMATION|16|8|s|4|StackReserve:0:r,StackCommit:8:r
+struct _UMS_SCHEDULER_STARTUP_INFO|32|8|s|2|UmsVersion:0:m,CompletionList:8:*v,SchedulerProc:16:*v,SchedulerParam:24:*v
+struct _UMS_SYSTEM_THREAD_INFORMATION|8|4|s|2|UmsVersion:0:m,ThreadUmsFlags:4:m
+struct _UNICODE_STRING|16|8|s|q|Length:0:t,MaximumLength:2:t,Buffer:8:*w
+struct _UNLOAD_DLL_DEBUG_INFO|8|8|s|4|lpBaseOfDll:0:*v
+struct _UNWIND_HISTORY_TABLE|216|8|s|7|Count:0:m,LocalHint:4:h,GlobalHint:5:h,Search:6:h,Once:7:h,LowAddress:8:r,HighAddress:16:r,Entry:24:[12]@struct _UNWIND_HISTORY_TABLE_ENTRY;
+struct _UNWIND_HISTORY_TABLE_ENTRY|16|8|s|7|ImageBase:0:r,FunctionEntry:8:*@struct _RUNTIME_FUNCTION;
+struct _WIN32_FIND_DATAA|320|4|s|p|dwFileAttributes:0:m,ftCreationTime:4:@struct _FILETIME;,ftLastAccessTime:12:@struct _FILETIME;,ftLastWriteTime:20:@struct _FILETIME;,nFileSizeHigh:28:m,nFileSizeLow:32:m,dwReserved0:36:m,dwReserved1:40:m,cFileName:44:[260]c,cAlternateFileName:304:[14]c
+struct _WIN32_FIND_DATAW|592|4|s|p|dwFileAttributes:0:m,ftCreationTime:4:@struct _FILETIME;,ftLastAccessTime:12:@struct _FILETIME;,ftLastWriteTime:20:@struct _FILETIME;,nFileSizeHigh:28:m,nFileSizeLow:32:m,dwReserved0:36:m,dwReserved1:40:m,cFileName:44:[260]w,cAlternateFileName:564:[14]w
+struct _WIN32_MEMORY_RANGE_ENTRY|16|8|s|v|VirtualAddress:0:*v,NumberOfBytes:8:r
+struct _WINDOW_BUFFER_SIZE_RECORD|4|2|s|h|dwSize:0:@struct _COORD;
+struct _WOW64_CONTEXT|716|4|s|7|ContextFlags:0:m,Dr0:4:m,Dr1:8:m,Dr2:12:m,Dr3:16:m,Dr6:20:m,Dr7:24:m,FloatSave:28:@struct _WOW64_FLOATING_SAVE_AREA;,SegGs:140:m,SegFs:144:m,SegEs:148:m,SegDs:152:m,Edi:156:m,Esi:160:m,Ebx:164:m,Edx:168:m,Ecx:172:m,Eax:176:m,Ebp:180:m,Eip:184:m,SegCs:188:m,EFlags:192:m,Esp:196:m,SegSs:200:m,ExtendedRegisters:204:[512]h
+struct _WOW64_FLOATING_SAVE_AREA|112|4|s|7|ControlWord:0:m,StatusWord:4:m,TagWord:8:m,ErrorOffset:12:m,ErrorSelector:16:m,DataOffset:20:m,DataSelector:24:m,RegisterArea:28:[80]h,Cr0NpxState:108:m
+struct _WOW64_LDT_ENTRY|8|4|s|7|LimitLow:0:t,BaseLow:2:t,HighWord:4:@struct _WOW64_LDT_ENTRY.HighWord;
+struct _WOW64_LDT_ENTRY.HighWord|0|0|u|7|Bytes:0:@struct _WOW64_LDT_ENTRY.HighWord.Bytes;,Bits:0:@struct _WOW64_LDT_ENTRY.HighWord.Bits;
+struct _WOW64_LDT_ENTRY.HighWord.Bits|0|0|s|7|
+struct _WOW64_LDT_ENTRY.HighWord.Bytes|0|0|s|7|BaseMid:0:h,Flags1:1:h,Flags2:2:h,BaseHi:3:h
+struct _WSABUF|16|8|s|r|len:0:m,buf:8:*c
+struct _WSACOMPLETION|32|8|s|4|Type:0:i,Parameters:8:@struct _WSACOMPLETION.Parameters;
+struct _WSACOMPLETION.Parameters|0|0|u|4|WindowMessage:0:@struct _WSACOMPLETION.Parameters.WindowMessage;,Event:0:@struct _WSACOMPLETION.Parameters.Event;,Apc:0:@struct _WSACOMPLETION.Parameters.Apc;,Port:0:@struct _WSACOMPLETION.Parameters.Port;
+struct _WSACOMPLETION.Parameters.Apc|0|0|s|4|lpOverlapped:0:*@struct _OVERLAPPED;,lpfnCompletionProc:8:p
+struct _WSACOMPLETION.Parameters.Event|0|0|s|4|lpOverlapped:0:*@struct _OVERLAPPED;
+struct _WSACOMPLETION.Parameters.Port|0|0|s|4|lpOverlapped:0:*@struct _OVERLAPPED;,hPort:8:*v,Key:16:r
+struct _WSACOMPLETION.Parameters.WindowMessage|0|0|s|4|hWnd:0:*@struct HWND__;,uMsg:8:u,context:16:r
+struct _WSAMSG|56|8|s|4|name:0:*@struct sockaddr;,namelen:8:i,lpBuffers:16:*@struct _WSABUF;,dwBufferCount:24:m,Control:32:@struct _WSABUF;,dwFlags:48:m
+struct _WSANAMESPACE_INFOA|40|8|s|4|NSProviderId:0:@struct _GUID;,dwNameSpace:16:m,fActive:20:i,dwVersion:24:m,lpszIdentifier:32:*c
+struct _WSANAMESPACE_INFOEXA|56|8|s|r|NSProviderId:0:@struct _GUID;,dwNameSpace:16:m,fActive:20:i,dwVersion:24:m,lpszIdentifier:32:*c,ProviderSpecific:40:@struct _BLOB;
+struct _WSANAMESPACE_INFOEXW|56|8|s|r|NSProviderId:0:@struct _GUID;,dwNameSpace:16:m,fActive:20:i,dwVersion:24:m,lpszIdentifier:32:*w,ProviderSpecific:40:@struct _BLOB;
+struct _WSANAMESPACE_INFOW|40|8|s|4|NSProviderId:0:@struct _GUID;,dwNameSpace:16:m,fActive:20:i,dwVersion:24:m,lpszIdentifier:32:*w
+struct _WSANETWORKEVENTS|44|4|s|r|lNetworkEvents:0:l,iErrorCode:4:[10]i
+struct _WSANSClassInfoA|32|8|s|4|lpszName:0:*c,dwNameSpace:8:m,dwValueType:12:m,dwValueSize:16:m,lpValue:24:*v
+struct _WSANSClassInfoW|32|8|s|4|lpszName:0:*w,dwNameSpace:8:m,dwValueType:12:m,dwValueSize:16:m,lpValue:24:*v
+struct _WSAPROTOCOLCHAIN|32|4|s|r|ChainLen:0:i,ChainEntries:4:[7]m
+struct _WSAPROTOCOL_INFOA|372|4|s|r|dwServiceFlags1:0:m,dwServiceFlags2:4:m,dwServiceFlags3:8:m,dwServiceFlags4:12:m,dwProviderFlags:16:m,ProviderId:20:@struct _GUID;,dwCatalogEntryId:36:m,ProtocolChain:40:@struct _WSAPROTOCOLCHAIN;,iVersion:72:i,iAddressFamily:76:i,iMaxSockAddr:80:i,iMinSockAddr:84:i,iSocketType:88:i,iProtocol:92:i,iProtocolMaxOffset:96:i,iNetworkByteOrder:100:i,iSecurityScheme:104:i,dwMessageSize:108:m,dwProviderReserved:112:m,szProtocol:116:[256]c
+struct _WSAPROTOCOL_INFOW|628|4|s|r|dwServiceFlags1:0:m,dwServiceFlags2:4:m,dwServiceFlags3:8:m,dwServiceFlags4:12:m,dwProviderFlags:16:m,ProviderId:20:@struct _GUID;,dwCatalogEntryId:36:m,ProtocolChain:40:@struct _WSAPROTOCOLCHAIN;,iVersion:72:i,iAddressFamily:76:i,iMaxSockAddr:80:i,iMinSockAddr:84:i,iSocketType:88:i,iProtocol:92:i,iProtocolMaxOffset:96:i,iNetworkByteOrder:100:i,iSecurityScheme:104:i,dwMessageSize:108:m,dwProviderReserved:112:m,szProtocol:116:[256]w
+struct _WSAQuerySetA|120|8|s|4|dwSize:0:m,lpszServiceInstanceName:8:*c,lpServiceClassId:16:*@struct _GUID;,lpVersion:24:*@struct _WSAVersion;,lpszComment:32:*c,dwNameSpace:40:m,lpNSProviderId:48:*@struct _GUID;,lpszContext:56:*c,dwNumberOfProtocols:64:m,lpafpProtocols:72:*@struct _AFPROTOCOLS;,lpszQueryString:80:*c,dwNumberOfCsAddrs:88:m,lpcsaBuffer:96:*@struct _CSADDR_INFO;,dwOutputFlags:104:m,lpBlob:112:*@struct _BLOB;
+struct _WSAQuerySetW|120|8|s|4|dwSize:0:m,lpszServiceInstanceName:8:*w,lpServiceClassId:16:*@struct _GUID;,lpVersion:24:*@struct _WSAVersion;,lpszComment:32:*w,dwNameSpace:40:m,lpNSProviderId:48:*@struct _GUID;,lpszContext:56:*w,dwNumberOfProtocols:64:m,lpafpProtocols:72:*@struct _AFPROTOCOLS;,lpszQueryString:80:*w,dwNumberOfCsAddrs:88:m,lpcsaBuffer:96:*@struct _CSADDR_INFO;,dwOutputFlags:104:m,lpBlob:112:*@struct _BLOB;
+struct _WSAServiceClassInfoA|32|8|s|4|lpServiceClassId:0:*@struct _GUID;,lpszServiceClassName:8:*c,dwCount:16:m,lpClassInfos:24:*@struct _WSANSClassInfoA;
+struct _WSAServiceClassInfoW|32|8|s|4|lpServiceClassId:0:*@struct _GUID;,lpszServiceClassName:8:*w,dwCount:16:m,lpClassInfos:24:*@struct _WSANSClassInfoW;
+struct _WSAVersion|8|4|s|4|dwVersion:0:m,ecHow:4:i
+struct _XMM_SAVE_AREA32|512|16|s|7|ControlWord:0:t,StatusWord:2:t,TagWord:4:h,Reserved1:5:h,ErrorOpcode:6:t,ErrorOffset:8:m,ErrorSelector:12:t,Reserved2:14:t,DataOffset:16:m,DataSelector:20:t,Reserved3:22:t,MxCsr:24:m,MxCsr_Mask:28:m,FloatRegisters:32:[8]@struct _M128A;,XmmRegisters:160:[16]@struct _M128A;,Reserved4:416:[96]h
+struct __finddata64_t|304|8|s|w|attrib:0:u,time_create:8:q,time_access:16:q,time_write:24:q,size:32:q,name:40:[260]c
+struct __timeb32|12|4|s|x|time:0:l,millitm:4:t,timezone:6:s,dstflag:8:s
+struct __timeb64|16|8|s|x|time:0:q,millitm:8:t,timezone:10:s,dstflag:12:s
+struct _browseinfoA|64|8|s|1|hwndOwner:0:*@struct HWND__;,pidlRoot:8:^@struct _ITEMIDLIST;,pszDisplayName:16:*c,lpszTitle:24:^c,ulFlags:32:u,lpfn:40:p,lParam:48:q,iImage:56:i
+struct _browseinfoW|64|8|s|1|hwndOwner:0:*@struct HWND__;,pidlRoot:8:^@struct _ITEMIDLIST;,pszDisplayName:16:*w,lpszTitle:24:^w,ulFlags:32:u,lpfn:40:p,lParam:48:q,iImage:56:i
+struct _cpinfo|20|4|s|y|MaxCharSize:0:u,DefaultChar:4:[2]h,LeadByte:6:[12]h
+struct _cpinfoexA|284|4|s|y|MaxCharSize:0:u,DefaultChar:4:[2]h,LeadByte:6:[12]h,UnicodeDefaultChar:18:w,CodePage:20:u,CodePageName:24:[260]c
+struct _cpinfoexW|544|4|s|y|MaxCharSize:0:u,DefaultChar:4:[2]h,LeadByte:6:[12]h,UnicodeDefaultChar:18:w,CodePage:20:u,CodePageName:24:[260]w
+struct _currencyfmtA|48|8|s|4|NumDigits:0:u,LeadingZero:4:u,Grouping:8:u,lpDecimalSep:16:*c,lpThousandSep:24:*c,NegativeOrder:32:u,PositiveOrder:36:u,lpCurrencySymbol:40:*c
+struct _currencyfmtW|48|8|s|4|NumDigits:0:u,LeadingZero:4:u,Grouping:8:u,lpDecimalSep:16:*w,lpThousandSep:24:*w,NegativeOrder:32:u,PositiveOrder:36:u,lpCurrencySymbol:40:*w
+struct _devicemodeA|156|4|s|4|dmDeviceName:0:[32]h,dmSpecVersion:32:t,dmDriverVersion:34:t,dmSize:36:t,dmDriverExtra:38:t,dmFields:40:m,dmOrientation:44:s,dmPaperSize:46:s,dmPaperLength:48:s,dmPaperWidth:50:s,dmScale:52:s,dmCopies:54:s,dmDefaultSource:56:s,dmPrintQuality:58:s,dmPosition:44:@struct _POINTL;,dmDisplayOrientation:52:m,dmDisplayFixedOutput:56:m,dmColor:60:s,dmDuplex:62:s,dmYResolution:64:s,dmTTOption:66:s,dmCollate:68:s,dmFormName:70:[32]h,dmLogPixels:102:t,dmBitsPerPel:104:m,dmPelsWidth:108:m,dmPelsHeight:112:m,dmDisplayFlags:116:m,dmNup:116:m,dmDisplayFrequency:120:m,dmICMMethod:124:m,dmICMIntent:128:m,dmMediaType:132:m,dmDitherType:136:m,dmReserved1:140:m,dmReserved2:144:m,dmPanningWidth:148:m,dmPanningHeight:152:m
+struct _devicemodeW|220|4|s|4|dmDeviceName:0:[32]w,dmSpecVersion:64:t,dmDriverVersion:66:t,dmSize:68:t,dmDriverExtra:70:t,dmFields:72:m,dmOrientation:76:s,dmPaperSize:78:s,dmPaperLength:80:s,dmPaperWidth:82:s,dmScale:84:s,dmCopies:86:s,dmDefaultSource:88:s,dmPrintQuality:90:s,dmPosition:76:@struct _POINTL;,dmDisplayOrientation:84:m,dmDisplayFixedOutput:88:m,dmColor:92:s,dmDuplex:94:s,dmYResolution:96:s,dmTTOption:98:s,dmCollate:100:s,dmFormName:102:[32]w,dmLogPixels:166:t,dmBitsPerPel:168:m,dmPelsWidth:172:m,dmPelsHeight:176:m,dmDisplayFlags:180:m,dmNup:180:m,dmDisplayFrequency:184:m,dmICMMethod:188:m,dmICMIntent:192:m,dmMediaType:196:m,dmDitherType:200:m,dmReserved1:204:m,dmReserved2:208:m,dmPanningWidth:212:m,dmPanningHeight:216:m
+struct _diskfree_t|16|4|s|z|total_clusters:0:u,avail_clusters:4:u,sectors_per_cluster:8:u,bytes_per_sector:12:u
+struct _finddata32_t|280|4|s|w|attrib:0:u,time_create:4:l,time_access:8:l,time_write:12:l,size:16:m,name:20:[260]c
+struct _finddata32i64_t|288|8|s|w|attrib:0:u,time_create:4:l,time_access:8:l,time_write:12:l,size:16:q,name:24:[260]c
+struct _finddata64i32_t|296|8|s|w|attrib:0:u,time_create:8:q,time_access:16:q,time_write:24:q,size:32:m,name:36:[260]c
+struct _flowspec|32|4|s|10|TokenRate:0:m,TokenBucketSize:4:m,PeakBandwidth:8:m,Latency:12:m,DelayVariation:16:m,ServiceType:20:m,MaxSduSize:24:m,MinimumPolicedSize:28:m
+struct _heapinfo|24|8|s|11|_pentry:0:*i,_size:8:z,_useflag:16:i
+struct _iobuf|8|8|s|12|_Placeholder:0:*v
+struct _nlsversioninfo|32|4|s|4|dwNLSVersionInfoSize:0:m,dwNLSVersion:4:m,dwDefinedVersion:8:m,dwEffectiveId:12:m,guidCustomVersion:16:@struct _GUID;
+struct _nlsversioninfoex|32|4|s|4|dwNLSVersionInfoSize:0:m,dwNLSVersion:4:m,dwDefinedVersion:8:m,dwEffectiveId:12:m,guidCustomVersion:16:@struct _GUID;
+struct _numberfmtA|40|8|s|4|NumDigits:0:u,LeadingZero:4:u,Grouping:8:u,lpDecimalSep:16:*c,lpThousandSep:24:*c,NegativeOrder:32:u
+struct _numberfmtW|40|8|s|4|NumDigits:0:u,LeadingZero:4:u,Grouping:8:u,lpDecimalSep:16:*w,lpThousandSep:24:*w,NegativeOrder:32:u
+struct _openasinfo|24|8|s|1|pcszFile:0:^w,pcszClass:8:^w,oaifInFlags:16:i
+struct _stat32|36|4|s|13|st_dev:0:u,st_ino:4:t,st_mode:6:t,st_nlink:8:s,st_uid:10:s,st_gid:12:s,st_rdev:16:u,st_size:20:l,st_atime:24:l,st_mtime:28:l,st_ctime:32:l
+struct _stat32i64|48|8|s|13|st_dev:0:u,st_ino:4:t,st_mode:6:t,st_nlink:8:s,st_uid:10:s,st_gid:12:s,st_rdev:16:u,st_size:24:q,st_atime:32:l,st_mtime:36:l,st_ctime:40:l
+struct _stat64|56|8|s|13|st_dev:0:u,st_ino:4:t,st_mode:6:t,st_nlink:8:s,st_uid:10:s,st_gid:12:s,st_rdev:16:u,st_size:24:q,st_atime:32:q,st_mtime:40:q,st_ctime:48:q
+struct _stat64i32|48|8|s|13|st_dev:0:u,st_ino:4:t,st_mode:6:t,st_nlink:8:s,st_uid:10:s,st_gid:12:s,st_rdev:16:u,st_size:20:l,st_atime:24:q,st_mtime:32:q,st_ctime:40:q
+struct _tagpropertykey|20|4|s|14|fmtid:0:@struct _GUID;,pid:16:m
+struct _timespec32|8|4|s|x|tv_sec:0:l,tv_nsec:4:l
+struct _timespec64|16|8|s|x|tv_sec:0:q,tv_nsec:8:l
+struct _wfinddata32_t|540|4|s|w|attrib:0:u,time_create:4:l,time_access:8:l,time_write:12:l,size:16:m,name:20:[260]w
+struct _wfinddata32i64_t|544|8|s|w|attrib:0:u,time_create:4:l,time_access:8:l,time_write:12:l,size:16:q,name:24:[260]w
+struct _wfinddata64_t|560|8|s|w|attrib:0:u,time_create:8:q,time_access:16:q,time_write:24:q,size:32:q,name:40:[260]w
+struct _wfinddata64i32_t|560|8|s|w|attrib:0:u,time_create:8:q,time_access:16:q,time_write:24:q,size:32:m,name:36:[260]w
+struct addrinfo|48|8|s|c|ai_flags:0:i,ai_family:4:i,ai_socktype:8:i,ai_protocol:12:i,ai_addrlen:16:z,ai_canonname:24:*c,ai_addr:32:*@struct sockaddr;,ai_next:40:*@struct addrinfo;
+struct addrinfoW|48|8|s|c|ai_flags:0:i,ai_family:4:i,ai_socktype:8:i,ai_protocol:12:i,ai_addrlen:16:z,ai_canonname:24:*w,ai_addr:32:*@struct sockaddr;,ai_next:40:*@struct addrinfoW;
+struct addrinfoexA|72|8|s|c|ai_flags:0:i,ai_family:4:i,ai_socktype:8:i,ai_protocol:12:i,ai_addrlen:16:z,ai_canonname:24:^c,ai_addr:32:*@struct sockaddr;,ai_blob:40:*v,ai_bloblen:48:z,ai_provider:56:*@struct _GUID;,ai_next:64:*@struct addrinfoexA;
+struct addrinfoexW|72|8|s|c|ai_flags:0:i,ai_family:4:i,ai_socktype:8:i,ai_protocol:12:i,ai_addrlen:16:z,ai_canonname:24:^w,ai_addr:32:*@struct sockaddr;,ai_blob:40:*v,ai_bloblen:48:z,ai_provider:56:*@struct _GUID;,ai_next:64:*@struct addrinfoexW;
+struct hostent|32|8|s|15|h_name:0:*c,h_aliases:8:**c,h_addrtype:16:s,h_length:18:s,h_addr_list:24:**c
+struct in6_addr|16|2|s|16|u:0:@struct in6_addr.u;
+struct in6_addr.u|0|0|u|16|Byte:0:[16]h,Word:0:[8]t
+struct in_addr|4|4|s|17|S_un:0:@struct in_addr.S_un;
+struct in_addr.S_un|0|0|u|17|S_un_b:0:@struct in_addr.S_un.S_un_b;,S_un_w:0:@struct in_addr.S_un.S_un_w;,S_addr:0:m
+struct in_addr.S_un.S_un_b|0|0|s|17|s_b1:0:h,s_b2:1:h,s_b3:2:h,s_b4:3:h
+struct in_addr.S_un.S_un_w|0|0|s|17|s_w1:0:t,s_w2:2:t
+struct lconv|152|8|s|18|decimal_point:0:*c,thousands_sep:8:*c,grouping:16:*c,int_curr_symbol:24:*c,currency_symbol:32:*c,mon_decimal_point:40:*c,mon_thousands_sep:48:*c,mon_grouping:56:*c,positive_sign:64:*c,negative_sign:72:*c,int_frac_digits:80:c,frac_digits:81:c,p_cs_precedes:82:c,p_sep_by_space:83:c,n_cs_precedes:84:c,n_sep_by_space:85:c,p_sign_posn:86:c,n_sign_posn:87:c,_W_decimal_point:88:*w,_W_thousands_sep:96:*w,_W_int_curr_symbol:104:*w,_W_currency_symbol:112:*w,_W_mon_decimal_point:120:*w,_W_mon_thousands_sep:128:*w,_W_positive_sign:136:*w,_W_negative_sign:144:*w
+struct localeinfo_struct|16|8|s|19|locinfo:0:*@struct threadlocaleinfostruct;,mbcinfo:8:*@struct threadmbcinfostruct;
+struct pollfd|16|8|s|4|fd:0:r,events:8:s,revents:10:s
+struct protoent|24|8|s|15|p_name:0:*c,p_aliases:8:**c,p_proto:16:s
+struct servent|32|8|s|15|s_name:0:*c,s_aliases:8:**c,s_proto:16:*c,s_port:24:s
+struct sockaddr|16|2|s|15|sa_family:0:t,sa_data:2:[14]c
+struct sockaddr_in|16|4|s|15|sin_family:0:s,sin_port:2:t,sin_addr:4:@struct in_addr;,sin_zero:8:[8]c
+struct sockaddr_in6|28|4|s|1a|sin6_family:0:s,sin6_port:2:t,sin6_flowinfo:4:m,sin6_addr:8:@struct in6_addr;,sin6_scope_id:24:m,sin6_scope_struct:24:@struct _SCOPE_ID;
+struct sockaddr_storage|128|8|s|r|ss_family:0:s,__ss_pad1:2:[6]c,__ss_align:8:q,__ss_pad2:16:[112]c
+struct stat|48|8|s|1b|st_dev:0:u,st_ino:4:t,st_mode:6:t,st_nlink:8:s,st_uid:10:s,st_gid:12:s,st_rdev:16:u,st_size:20:l,st_atime:24:q,st_mtime:32:q,st_ctime:40:q
+struct stat64|56|8|s|1b|st_dev:0:u,st_ino:4:t,st_mode:6:t,st_nlink:8:s,st_uid:10:s,st_gid:12:s,st_rdev:16:u,st_size:24:q,st_atime:32:q,st_mtime:40:q,st_ctime:48:q
+struct tagACCEL|6|2|s|5|fVirt:0:h,key:2:t,cmd:4:t
+struct tagACTCTXA|56|8|s|2|cbSize:0:m,dwFlags:4:m,lpSource:8:^c,wProcessorArchitecture:16:t,wLangId:18:t,lpAssemblyDirectory:24:^c,lpResourceName:32:^c,lpApplicationName:40:^c,hModule:48:*@struct HINSTANCE__;
+struct tagACTCTXW|56|8|s|2|cbSize:0:m,dwFlags:4:m,lpSource:8:^w,wProcessorArchitecture:16:t,wLangId:18:t,lpAssemblyDirectory:24:^w,lpResourceName:32:^w,lpApplicationName:40:^w,hModule:48:*@struct HINSTANCE__;
+struct tagACTCTX_SECTION_KEYED_DATA|112|8|s|2|cbSize:0:m,ulDataFormatVersion:4:m,lpData:8:*v,ulLength:16:m,lpSectionGlobalData:24:*v,ulSectionGlobalDataLength:32:m,lpSectionBase:40:*v,ulSectionTotalLength:48:m,hActCtx:56:*v,ulAssemblyRosterIndex:64:m,ulFlags:68:m,AssemblyMetadata:72:@struct tagACTCTX_SECTION_KEYED_DATA_ASSEMBLY_METADATA;
+struct tagACTCTX_SECTION_KEYED_DATA_ASSEMBLY_METADATA|40|8|s|2|lpInformation:0:*v,lpSectionBase:8:*v,ulSectionLength:16:m,lpSectionGlobalDataBase:24:*v,ulSectionGlobalDataLength:32:m
+struct tagALTTABINFO|40|4|s|5|cbSize:0:m,cItems:4:i,cColumns:8:i,cRows:12:i,iColFocus:16:i,iRowFocus:20:i,cxItem:24:i,cyItem:28:i,ptStart:32:@struct tagPOINT;
+struct tagBSTRBLOB|16|8|s|14|cbSize:0:m,pData:8:*h
+struct tagCABOOL|16|8|s|6|cElems:0:m,pElems:8:*s
+struct tagCABSTR|16|8|s|6|cElems:0:m,pElems:8:**w
+struct tagCABSTRBLOB|16|8|s|6|cElems:0:m,pElems:8:*@struct tagBSTRBLOB;
+struct tagCAC|16|8|s|6|cElems:0:m,pElems:8:*c
+struct tagCACLIPDATA|16|8|s|6|cElems:0:m,pElems:8:*@struct tagCLIPDATA;
+struct tagCACLSID|16|8|s|6|cElems:0:m,pElems:8:*@struct _GUID;
+struct tagCACY|16|8|s|6|cElems:0:m,pElems:8:*@union tagCY;
+struct tagCADATE|16|8|s|6|cElems:0:m,pElems:8:*d
+struct tagCADBL|16|8|s|6|cElems:0:m,pElems:8:*d
+struct tagCAFILETIME|16|8|s|6|cElems:0:m,pElems:8:*@struct _FILETIME;
+struct tagCAFLT|16|8|s|6|cElems:0:m,pElems:8:*f
+struct tagCAH|16|8|s|6|cElems:0:m,pElems:8:*@union _LARGE_INTEGER;
+struct tagCAI|16|8|s|6|cElems:0:m,pElems:8:*s
+struct tagCAL|16|8|s|6|cElems:0:m,pElems:8:*l
+struct tagCALPSTR|16|8|s|6|cElems:0:m,pElems:8:**c
+struct tagCALPWSTR|16|8|s|6|cElems:0:m,pElems:8:**w
+struct tagCAPROPVARIANT|16|8|s|6|cElems:0:m,pElems:8:*@struct tagPROPVARIANT;
+struct tagCASCODE|16|8|s|6|cElems:0:m,pElems:8:*l
+struct tagCAUB|16|8|s|6|cElems:0:m,pElems:8:*h
+struct tagCAUH|16|8|s|6|cElems:0:m,pElems:8:*@union _ULARGE_INTEGER;
+struct tagCAUI|16|8|s|6|cElems:0:m,pElems:8:*t
+struct tagCAUL|16|8|s|6|cElems:0:m,pElems:8:*m
+struct tagCHANGEFILTERSTRUCT|8|4|s|5|cbSize:0:m,ExtStatus:4:m
+struct tagCLIPDATA|16|8|s|14|cbSize:0:m,ulClipFmt:4:l,pClipData:8:*h
+struct tagCOMBOBOXINFO|64|8|s|5|cbSize:0:m,rcItem:4:@struct tagRECT;,rcButton:20:@struct tagRECT;,stateButton:36:m,hwndCombo:40:*@struct HWND__;,hwndItem:48:*@struct HWND__;,hwndList:56:*@struct HWND__;
+struct tagCURSORINFO|24|8|s|5|cbSize:0:m,flags:4:m,hCursor:8:*@struct HICON__;,ptScreenPos:16:@struct tagPOINT;
+struct tagDEC|16|8|s|14|wReserved:0:t,scale:2:h,sign:3:h,signscale:2:t,Hi32:4:m,Lo32:8:m,Mid32:12:m,Lo64:8:r
+struct tagDRAWTEXTPARAMS|20|4|s|5|cbSize:0:u,iTabLength:4:i,iLeftMargin:8:i,iRightMargin:12:i,uiLengthDrawn:16:u
+struct tagDVTARGETDEVICE|16|4|s|6|tdSize:0:m,tdDriverNameOffset:4:t,tdDeviceNameOffset:6:t,tdPortNameOffset:8:t,tdExtDevmodeOffset:10:t,tdData:12:[1]h
+struct tagFORMATETC|32|8|s|6|cfFormat:0:t,ptd:8:*@struct tagDVTARGETDEVICE;,dwAspect:16:m,lindex:20:l,tymed:24:m
+struct tagGESTURECONFIG|12|4|s|5|dwID:0:m,dwWant:4:m,dwBlock:8:m
+struct tagGESTUREINFO|56|8|s|5|cbSize:0:u,dwFlags:4:m,dwID:8:m,hwndTarget:16:*@struct HWND__;,ptsLocation:24:@struct tagPOINTS;,dwInstanceID:28:m,dwSequenceID:32:m,ullArguments:40:r,cbExtraArgs:48:u
+struct tagGUITHREADINFO|72|8|s|5|cbSize:0:m,flags:4:m,hwndActive:8:*@struct HWND__;,hwndFocus:16:*@struct HWND__;,hwndCapture:24:*@struct HWND__;,hwndMenuOwner:32:*@struct HWND__;,hwndMoveSize:40:*@struct HWND__;,hwndCaret:48:*@struct HWND__;,rcCaret:56:@struct tagRECT;
+struct tagHARDWAREINPUT|8|4|s|5|uMsg:0:m,wParamL:4:t,wParamH:6:t
+struct tagHEAPENTRY32|56|8|s|1c|dwSize:0:r,hHandle:8:*v,dwAddress:16:r,dwBlockSize:24:r,dwFlags:32:m,dwLockCount:36:m,dwResvd:40:m,th32ProcessID:44:m,th32HeapID:48:r
+struct tagHEAPLIST32|32|8|s|1c|dwSize:0:r,th32ProcessID:8:m,th32HeapID:16:r,dwFlags:24:m
+struct tagHW_PROFILE_INFOA|124|4|s|2|dwDockInfo:0:m,szHwProfileGuid:4:[39]c,szHwProfileName:43:[80]c
+struct tagHW_PROFILE_INFOW|244|4|s|2|dwDockInfo:0:m,szHwProfileGuid:4:[39]w,szHwProfileName:82:[80]w
+struct tagINPUT|40|8|s|5|type:0:m,mi:8:@struct tagMOUSEINPUT;,ki:8:@struct tagKEYBDINPUT;,hi:8:@struct tagHARDWAREINPUT;
+struct tagINPUT_MESSAGE_SOURCE|8|4|s|5|deviceType:0:i,originId:4:i
+struct tagINPUT_TRANSFORM|64|4|s|5|_11:0:f,_12:4:f,_13:8:f,_14:12:f,_21:16:f,_22:20:f,_23:24:f,_24:28:f,_31:32:f,_32:36:f,_33:40:f,_34:44:f,_41:48:f,_42:52:f,_43:56:f,_44:60:f,m:0:[4][4]f
+struct tagKEYBDINPUT|24|8|s|5|wVk:0:t,wScan:2:t,dwFlags:4:m,time:8:m,dwExtraInfo:16:r
+struct tagLASTINPUTINFO|8|4|s|5|cbSize:0:u,dwTime:4:m
+struct tagMENUBARINFO|48|8|s|5|cbSize:0:m,rcBar:4:@struct tagRECT;,hMenu:24:*@struct HMENU__;,hwndMenu:32:*@struct HWND__;
+struct tagMENUINFO|40|8|s|5|cbSize:0:m,fMask:4:m,dwStyle:8:m,cyMax:12:u,hbrBack:16:*@struct HBRUSH__;,dwContextHelpID:24:m,dwMenuData:32:r
+struct tagMENUITEMINFOA|80|8|s|5|cbSize:0:u,fMask:4:u,fType:8:u,fState:12:u,wID:16:u,hSubMenu:24:*@struct HMENU__;,hbmpChecked:32:*@struct HBITMAP__;,hbmpUnchecked:40:*@struct HBITMAP__;,dwItemData:48:r,dwTypeData:56:*c,cch:64:u,hbmpItem:72:*@struct HBITMAP__;
+struct tagMENUITEMINFOW|80|8|s|5|cbSize:0:u,fMask:4:u,fType:8:u,fState:12:u,wID:16:u,hSubMenu:24:*@struct HMENU__;,hbmpChecked:32:*@struct HBITMAP__;,hbmpUnchecked:40:*@struct HBITMAP__;,dwItemData:48:r,dwTypeData:56:*w,cch:64:u,hbmpItem:72:*@struct HBITMAP__;
+struct tagMODULEENTRY32|568|8|s|1c|dwSize:0:m,th32ModuleID:4:m,th32ProcessID:8:m,GlblcntUsage:12:m,ProccntUsage:16:m,modBaseAddr:24:*h,modBaseSize:32:m,hModule:40:*@struct HINSTANCE__;,szModule:48:[256]c,szExePath:304:[260]c
+struct tagMODULEENTRY32W|1080|8|s|1c|dwSize:0:m,th32ModuleID:4:m,th32ProcessID:8:m,GlblcntUsage:12:m,ProccntUsage:16:m,modBaseAddr:24:*h,modBaseSize:32:m,hModule:40:*@struct HINSTANCE__;,szModule:48:[256]w,szExePath:560:[260]w
+struct tagMONITORINFO|40|4|s|4|cbSize:0:m,rcMonitor:4:@struct tagRECT;,rcWork:20:@struct tagRECT;,dwFlags:36:m
+struct tagMOUSEINPUT|32|8|s|5|dx:0:l,dy:4:l,mouseData:8:m,dwFlags:12:m,time:16:m,dwExtraInfo:24:r
+struct tagMOUSEMOVEPOINT|24|8|s|5|x:0:i,y:4:i,time:8:m,dwExtraInfo:16:r
+struct tagMSG|48|8|s|5|hwnd:0:*@struct HWND__;,message:8:u,wParam:16:r,lParam:24:q,time:32:m,pt:36:@struct tagPOINT;
+struct tagMSGBOXPARAMSA|80|8|s|5|cbSize:0:u,hwndOwner:8:*@struct HWND__;,hInstance:16:*@struct HINSTANCE__;,lpszText:24:^c,lpszCaption:32:^c,dwStyle:40:m,lpszIcon:48:^c,dwContextHelpId:56:r,lpfnMsgBoxCallback:64:p,dwLanguageId:72:m
+struct tagMSGBOXPARAMSW|80|8|s|5|cbSize:0:u,hwndOwner:8:*@struct HWND__;,hInstance:16:*@struct HINSTANCE__;,lpszText:24:^w,lpszCaption:32:^w,dwStyle:40:m,lpszIcon:48:^w,dwContextHelpId:56:r,lpfnMsgBoxCallback:64:p,dwLanguageId:72:m
+struct tagPAINTSTRUCT|72|8|s|5|hdc:0:*@struct HDC__;,fErase:8:i,rcPaint:12:@struct tagRECT;,fRestore:28:i,fIncUpdate:32:i,rgbReserved:36:[32]h
+struct tagPOINT|8|4|s|7|x:0:l,y:4:l
+struct tagPOINTER_DEVICE_CURSOR_INFO|8|4|s|5|cursorId:0:u,cursor:4:i
+struct tagPOINTER_DEVICE_INFO|1080|8|s|5|displayOrientation:0:m,device:8:*v,pointerDeviceType:16:i,monitor:24:*@struct HMONITOR__;,startingCursorId:32:m,maxActiveContacts:36:t,productString:38:[520]w
+struct tagPOINTER_DEVICE_PROPERTY|28|4|s|5|logicalMin:0:i,logicalMax:4:i,physicalMin:8:i,physicalMax:12:i,unit:16:u,unitExponent:20:u,usagePageId:24:t,usageId:26:t
+struct tagPOINTER_INFO|96|8|s|5|pointerType:0:m,pointerId:4:u,frameId:8:u,pointerFlags:12:u,sourceDevice:16:*v,hwndTarget:24:*@struct HWND__;,ptPixelLocation:32:@struct tagPOINT;,ptHimetricLocation:40:@struct tagPOINT;,ptPixelLocationRaw:48:@struct tagPOINT;,ptHimetricLocationRaw:56:@struct tagPOINT;,dwTime:64:m,historyCount:68:u,InputData:72:i,dwKeyStates:76:m,PerformanceCount:80:r,ButtonChangeType:88:i
+struct tagPOINTER_PEN_INFO|120|8|s|5|pointerInfo:0:@struct tagPOINTER_INFO;,penFlags:96:u,penMask:100:u,pressure:104:u,rotation:108:u,tiltX:112:i,tiltY:116:i
+struct tagPOINTER_TOUCH_INFO|144|8|s|5|pointerInfo:0:@struct tagPOINTER_INFO;,touchFlags:96:u,touchMask:100:u,rcContact:104:@struct tagRECT;,rcContactRaw:120:@struct tagRECT;,orientation:136:u,pressure:140:u
+struct tagPOINTER_TYPE_INFO|152|8|s|5|type:0:m,touchInfo:8:@struct tagPOINTER_TOUCH_INFO;,penInfo:8:@struct tagPOINTER_PEN_INFO;
+struct tagPOINTS|4|2|s|7|x:0:s,y:2:s
+struct tagPROCESSENTRY32|304|8|s|1c|dwSize:0:m,cntUsage:4:m,th32ProcessID:8:m,th32DefaultHeapID:16:r,th32ModuleID:24:m,cntThreads:28:m,th32ParentProcessID:32:m,pcPriClassBase:36:l,dwFlags:40:m,szExeFile:44:[260]c
+struct tagPROCESSENTRY32W|568|8|s|1c|dwSize:0:m,cntUsage:4:m,th32ProcessID:8:m,th32DefaultHeapID:16:r,th32ModuleID:24:m,cntThreads:28:m,th32ParentProcessID:32:m,pcPriClassBase:36:l,dwFlags:40:m,szExeFile:44:[260]w
+struct tagPROPSPEC|16|8|s|6|ulKind:0:m,propid:8:m,lpwstr:8:*w
+struct tagPROPVARIANT|24|8|s|6|vt:0:t,wReserved1:2:t,wReserved2:4:t,wReserved3:6:t,cVal:8:c,bVal:8:h,iVal:8:s,uiVal:8:t,lVal:8:l,ulVal:8:m,intVal:8:i,uintVal:8:u,hVal:8:@union _LARGE_INTEGER;,uhVal:8:@union _ULARGE_INTEGER;,fltVal:8:f,dblVal:8:d,boolVal:8:s,scode:8:l,cyVal:8:@union tagCY;,date:8:d,filetime:8:@struct _FILETIME;,puuid:8:*@struct _GUID;,pclipdata:8:*@struct tagCLIPDATA;,bstrVal:8:*w,bstrblobVal:8:@struct tagBSTRBLOB;,blob:8:@struct _BLOB;,pszVal:8:*c,pwszVal:8:*w,punkVal:8:*@IUnknown;,pdispVal:8:*@IDispatch;,pStream:8:*@IStream;,pStorage:8:*@IStorage;,pVersionedStream:8:*@struct tagVersionedStream;,parray:8:*@struct tagSAFEARRAY;,cac:8:@struct tagCAC;,caub:8:@struct tagCAUB;,cai:8:@struct tagCAI;,caui:8:@struct tagCAUI;,cal:8:@struct tagCAL;,caul:8:@struct tagCAUL;,cah:8:@struct tagCAH;,cauh:8:@struct tagCAUH;,caflt:8:@struct tagCAFLT;,cadbl:8:@struct tagCADBL;,cabool:8:@struct tagCABOOL;,cascode:8:@struct tagCASCODE;,cacy:8:@struct tagCACY;,cadate:8:@struct tagCADATE;,cafiletime:8:@struct tagCAFILETIME;,cauuid:8:@struct tagCACLSID;,caclipdata:8:@struct tagCACLIPDATA;,cabstr:8:@struct tagCABSTR;,cabstrblob:8:@struct tagCABSTRBLOB;,calpstr:8:@struct tagCALPSTR;,calpwstr:8:@struct tagCALPWSTR;,capropvar:8:@struct tagCAPROPVARIANT;,pcVal:8:*c,pbVal:8:*h,piVal:8:*s,puiVal:8:*t,plVal:8:*l,pulVal:8:*m,pintVal:8:*i,puintVal:8:*u,pfltVal:8:*f,pdblVal:8:*d,pboolVal:8:*s,pdecVal:8:*@struct tagDEC;,pscode:8:*l,pcyVal:8:*@union tagCY;,pdate:8:*d,pbstrVal:8:**w,ppunkVal:8:**@IUnknown;,ppdispVal:8:**@IDispatch;,pparray:8:**@struct tagSAFEARRAY;,pvarVal:8:*@struct tagPROPVARIANT;,decVal:0:@struct tagDEC;
+struct tagRAWHID|12|4|s|5|dwSizeHid:0:m,dwCount:4:m,bRawData:8:[1]h
+struct tagRAWINPUT|48|8|s|5|header:0:@struct tagRAWINPUTHEADER;,data:24:@struct tagRAWINPUT.data;
+struct tagRAWINPUT.data|0|0|u|5|mouse:0:@struct tagRAWMOUSE;,keyboard:0:@struct tagRAWKEYBOARD;,hid:0:@struct tagRAWHID;
+struct tagRAWINPUTDEVICE|16|8|s|5|usUsagePage:0:t,usUsage:2:t,dwFlags:4:m,hwndTarget:8:*@struct HWND__;
+struct tagRAWINPUTDEVICELIST|16|8|s|5|hDevice:0:*v,dwType:8:m
+struct tagRAWINPUTHEADER|24|8|s|5|dwType:0:m,dwSize:4:m,hDevice:8:*v,wParam:16:r
+struct tagRAWKEYBOARD|16|4|s|5|MakeCode:0:t,Flags:2:t,Reserved:4:t,VKey:6:t,Message:8:u,ExtraInformation:12:m
+struct tagRAWMOUSE|24|4|s|5|usFlags:0:t,ulButtons:4:m,usButtonFlags:4:t,usButtonData:6:t,ulRawButtons:8:m,lLastX:12:l,lLastY:16:l,ulExtraInformation:20:m
+struct tagRECT|16|4|s|7|left:0:l,top:4:l,right:8:l,bottom:12:l
+struct tagSAFEARRAY|32|8|s|6|cDims:0:t,fFeatures:2:t,cbElements:4:m,cLocks:8:m,pvData:16:*v,rgsabound:24:[1]@struct tagSAFEARRAYBOUND;
+struct tagSAFEARRAYBOUND|8|4|s|6|cElements:0:m,lLbound:4:l
+struct tagSCROLLBARINFO|60|4|s|5|cbSize:0:m,rcScrollBar:4:@struct tagRECT;,dxyLineButton:20:i,xyThumbTop:24:i,xyThumbBottom:28:i,reserved:32:i,rgstate:36:[6]m
+struct tagSCROLLINFO|28|4|s|5|cbSize:0:u,fMask:4:u,nMin:8:i,nMax:12:i,nPage:16:u,nPos:20:i,nTrackPos:24:i
+struct tagSIZE|8|4|s|7|cx:0:l,cy:4:l
+struct tagTHREADENTRY32|28|4|s|1c|dwSize:0:m,cntUsage:4:m,th32ThreadID:8:m,th32OwnerProcessID:12:m,tpBasePri:16:l,tpDeltaPri:20:l,dwFlags:24:m
+struct tagTITLEBARINFO|44|4|s|5|cbSize:0:m,rcTitleBar:4:@struct tagRECT;,rgstate:20:[6]m
+struct tagTOUCHINPUT|48|8|s|5|x:0:l,y:4:l,hSource:8:*v,dwID:16:m,dwFlags:20:m,dwMask:24:m,dwTime:28:m,dwExtraInfo:32:r,cxContact:40:m,cyContact:44:m
+struct tagTOUCH_HIT_TESTING_INPUT|48|4|s|5|pointerId:0:u,point:4:@struct tagPOINT;,boundingBox:12:@struct tagRECT;,nonOccludedBoundingBox:28:@struct tagRECT;,orientation:44:u
+struct tagTOUCH_HIT_TESTING_PROXIMITY_EVALUATION|12|4|s|5|score:0:t,adjustedPoint:4:@struct tagPOINT;
+struct tagTPMPARAMS|20|4|s|5|cbSize:0:u,rcExclude:4:@struct tagRECT;
+struct tagTRACKMOUSEEVENT|24|8|s|5|cbSize:0:m,dwFlags:4:m,hwndTrack:8:*@struct HWND__;,dwHoverTime:16:m
+struct tagUPDATELAYEREDWINDOWINFO|80|8|s|5|cbSize:0:m,hdcDst:8:*@struct HDC__;,pptDst:16:^@struct tagPOINT;,psize:24:^@struct tagSIZE;,hdcSrc:32:*@struct HDC__;,pptSrc:40:^@struct tagPOINT;,crKey:48:m,pblend:56:^@struct _BLENDFUNCTION;,dwFlags:64:m,prcDirty:72:^@struct tagRECT;
+struct tagVARIANT|24|8|s|6|vt:0:t,wReserved1:2:t,wReserved2:4:t,wReserved3:6:t,llVal:8:q,lVal:8:l,bVal:8:h,iVal:8:s,fltVal:8:f,dblVal:8:d,boolVal:8:s,scode:8:l,cyVal:8:@union tagCY;,date:8:d,bstrVal:8:*w,punkVal:8:*@IUnknown;,pdispVal:8:*@IDispatch;,parray:8:*@struct tagSAFEARRAY;,pbVal:8:*h,piVal:8:*s,plVal:8:*l,pllVal:8:*q,pfltVal:8:*f,pdblVal:8:*d,pboolVal:8:*s,pscode:8:*l,pcyVal:8:*@union tagCY;,pdate:8:*d,pbstrVal:8:**w,ppunkVal:8:**@IUnknown;,ppdispVal:8:**@IDispatch;,pparray:8:**@struct tagSAFEARRAY;,pvarVal:8:*@struct tagVARIANT;,byref:8:*v,cVal:8:c,uiVal:8:t,ulVal:8:m,ullVal:8:r,intVal:8:i,uintVal:8:u,pdecVal:8:*@struct tagDEC;,pcVal:8:*c,puiVal:8:*t,pulVal:8:*m,pullVal:8:*r,pintVal:8:*i,puintVal:8:*u,pvRecord:8:*v,pRecInfo:16:*@IRecordInfo;,decVal:0:@struct tagDEC;
+struct tagVersionedStream|24|8|s|6|guidVersion:0:@struct _GUID;,pStream:16:*@IStream;
+struct tagWINDOWINFO|60|4|s|5|cbSize:0:m,rcWindow:4:@struct tagRECT;,rcClient:20:@struct tagRECT;,dwStyle:36:m,dwExStyle:40:m,dwWindowStatus:44:m,cxWindowBorders:48:u,cyWindowBorders:52:u,atomWindowType:56:t,wCreatorVersion:58:t
+struct tagWINDOWPLACEMENT|44|4|s|4|length:0:u,flags:4:u,showCmd:8:u,ptMinPosition:12:@struct tagPOINT;,ptMaxPosition:20:@struct tagPOINT;,rcNormalPosition:28:@struct tagRECT;
+struct tagWNDCLASSA|72|8|s|4|style:0:u,lpfnWndProc:8:p,cbClsExtra:16:i,cbWndExtra:20:i,hInstance:24:*@struct HINSTANCE__;,hIcon:32:*@struct HICON__;,hCursor:40:*@struct HICON__;,hbrBackground:48:*@struct HBRUSH__;,lpszMenuName:56:^c,lpszClassName:64:^c
+struct tagWNDCLASSEXA|80|8|s|5|cbSize:0:u,style:4:u,lpfnWndProc:8:p,cbClsExtra:16:i,cbWndExtra:20:i,hInstance:24:*@struct HINSTANCE__;,hIcon:32:*@struct HICON__;,hCursor:40:*@struct HICON__;,hbrBackground:48:*@struct HBRUSH__;,lpszMenuName:56:^c,lpszClassName:64:^c,hIconSm:72:*@struct HICON__;
+struct tagWNDCLASSEXW|80|8|s|5|cbSize:0:u,style:4:u,lpfnWndProc:8:p,cbClsExtra:16:i,cbWndExtra:20:i,hInstance:24:*@struct HINSTANCE__;,hIcon:32:*@struct HICON__;,hCursor:40:*@struct HICON__;,hbrBackground:48:*@struct HBRUSH__;,lpszMenuName:56:^w,lpszClassName:64:^w,hIconSm:72:*@struct HICON__;
+struct tagWNDCLASSW|72|8|s|4|style:0:u,lpfnWndProc:8:p,cbClsExtra:16:i,cbWndExtra:20:i,hInstance:24:*@struct HINSTANCE__;,hIcon:32:*@struct HICON__;,hCursor:40:*@struct HICON__;,hbrBackground:48:*@struct HBRUSH__;,lpszMenuName:56:^w,lpszClassName:64:^w
+struct timeb|16|8|s|x|time:0:q,millitm:8:t,timezone:10:s,dstflag:12:s
+struct timespec|16|8|s|1d|tv_sec:0:q,tv_nsec:8:l
+struct timeval|8|4|s|1e|tv_sec:0:l,tv_usec:4:l
+struct tm|36|4|s|1f|tm_sec:0:i,tm_min:4:i,tm_hour:8:i,tm_mday:12:i,tm_mon:16:i,tm_year:20:i,tm_wday:24:i,tm_yday:28:i,tm_isdst:32:i
+struct value_entA|32|8|s|4|ve_valuename:0:*c,ve_valuelen:8:m,ve_valueptr:16:r,ve_type:24:m
+struct value_entW|32|8|s|4|ve_valuename:0:*w,ve_valuelen:8:m,ve_valueptr:16:r,ve_type:24:m
+union _FILE_SEGMENT_ELEMENT|8|8|u|7|Buffer:0:*v,Alignment:0:r
+union _LARGE_INTEGER|8|8|u|7|LowPart:0:m,HighPart:4:l,u:0:@union _LARGE_INTEGER.u;,QuadPart:0:q
+union _LARGE_INTEGER.u|0|0|s|7|LowPart:0:m,HighPart:4:l
+union _SLIST_HEADER|16|16|u|7|Alignment:0:r,Region:8:r,Header8:0:@union _SLIST_HEADER.Header8;,HeaderX64:0:@union _SLIST_HEADER.HeaderX64;
+union _SLIST_HEADER.Header8|0|0|s|7|
+union _SLIST_HEADER.HeaderX64|0|0|s|7|
+union _ULARGE_INTEGER|8|8|u|7|LowPart:0:m,HighPart:4:m,u:0:@union _ULARGE_INTEGER.u;,QuadPart:0:r
+union _ULARGE_INTEGER.u|0|0|s|7|LowPart:0:m,HighPart:4:m
+union tagCY|8|8|u|14|Lo:0:m,Hi:4:l,int64:0:q
+!constants win64
+O_CREAT=100
+O_EXCL=400
+O_TRUNC=200
+O_APPEND=8
+O_BINARY=8000
+O_TEXT=4000
+O_NOINHERIT=80
+O_TEMPORARY=40
+O_SEQUENTIAL=20
+O_RANDOM=10
+O_ACCMODE=3
+O_RDONLY=0
+O_WRONLY=1
+O_RDWR=2
+F_OK=0
+R_OK=4
+W_OK=2
+X_OK=1
+SEEK_SET=0
+SEEK_CUR=1
+SEEK_END=2
+PROT_NONE=0
+AF_UNSPEC=0
+AF_UNIX=1
+AF_INET=2
+AF_INET6=17
+SOCK_STREAM=1
+SOCK_DGRAM=2
+SOCK_RAW=3
+SOCK_RDM=4
+SOCK_SEQPACKET=5
+IPPROTO_ICMP=1
+IPPROTO_IGMP=2
+IPPROTO_TCP=6
+IPPROTO_UDP=11
+IPPROTO_IPV6=29
+IPPROTO_ICMPV6=3a
+IPPROTO_RAW=ff
+IPPROTO_SCTP=84
+SOL_SOCKET=ffff
+IPPROTO_IP=0
+MSG_OOB=1
+MSG_PEEK=2
+MSG_DONTROUTE=4
+MSG_WAITALL=8
+SD_RECEIVE=0
+SD_SEND=1
+SD_BOTH=2
+SIGINT=2
+SIGILL=4
+SIGABRT=16
+SIGFPE=8
+SIGSEGV=b
+SIGTERM=f
+SIGBREAK=15
+SIG_DFL=0
+SIG_IGN=1
+SIG_ERR=-1
+CLOCK_REALTIME=0
+CLOCK_MONOTONIC=1
+CLOCK_PROCESS_CPUTIME_ID=2
+CLOCK_THREAD_CPUTIME_ID=3
+CLOCK_REALTIME_COARSE=4
+LC_ALL=0
+LC_COLLATE=1
+LC_CTYPE=2
+LC_MONETARY=3
+LC_NUMERIC=4
+LC_TIME=5
+_IOFBF=0
+_IOLBF=40
+_IONBF=4
+FIONREAD=4004667f
+FIONBIO=8004667e
+GENERIC_READ=80000000
+GENERIC_WRITE=40000000
+GENERIC_EXECUTE=20000000
+GENERIC_ALL=10000000
+MAXIMUM_ALLOWED=2000000
+DELETE=10000
+READ_CONTROL=20000
+WRITE_DAC=40000
+WRITE_OWNER=80000
+SYNCHRONIZE=100000
+FILE_READ_DATA=1
+FILE_WRITE_DATA=2
+FILE_APPEND_DATA=4
+FILE_READ_EA=8
+FILE_WRITE_EA=10
+FILE_EXECUTE=20
+FILE_READ_ATTRIBUTES=80
+FILE_WRITE_ATTRIBUTES=100
+FILE_SHARE_READ=1
+FILE_SHARE_WRITE=2
+FILE_SHARE_DELETE=4
+CREATE_NEW=1
+CREATE_ALWAYS=2
+OPEN_EXISTING=3
+OPEN_ALWAYS=4
+TRUNCATE_EXISTING=5
+FILE_ATTRIBUTE_READONLY=1
+FILE_ATTRIBUTE_HIDDEN=2
+FILE_ATTRIBUTE_SYSTEM=4
+FILE_ATTRIBUTE_DIRECTORY=10
+FILE_ATTRIBUTE_ARCHIVE=20
+FILE_ATTRIBUTE_DEVICE=40
+FILE_ATTRIBUTE_NORMAL=80
+FILE_ATTRIBUTE_TEMPORARY=100
+FILE_ATTRIBUTE_SPARSE_FILE=200
+FILE_ATTRIBUTE_REPARSE_POINT=400
+FILE_ATTRIBUTE_COMPRESSED=800
+FILE_ATTRIBUTE_OFFLINE=1000
+FILE_ATTRIBUTE_NOT_CONTENT_INDEXED=2000
+FILE_ATTRIBUTE_ENCRYPTED=4000
+FILE_FLAG_WRITE_THROUGH=80000000
+FILE_FLAG_OVERLAPPED=40000000
+FILE_FLAG_NO_BUFFERING=20000000
+FILE_FLAG_RANDOM_ACCESS=10000000
+FILE_FLAG_SEQUENTIAL_SCAN=8000000
+FILE_FLAG_DELETE_ON_CLOSE=4000000
+FILE_FLAG_BACKUP_SEMANTICS=2000000
+FILE_FLAG_POSIX_SEMANTICS=1000000
+FILE_FLAG_OPEN_REPARSE_POINT=200000
+FILE_FLAG_OPEN_NO_RECALL=100000
+MEM_COMMIT=1000
+MEM_RESERVE=2000
+MEM_RESET=80000
+MEM_RESET_UNDO=1000000
+MEM_TOP_DOWN=100000
+MEM_WRITE_WATCH=200000
+MEM_PHYSICAL=400000
+MEM_LARGE_PAGES=20000000
+MEM_DECOMMIT=4000
+MEM_RELEASE=8000
+PAGE_NOACCESS=1
+PAGE_READONLY=2
+PAGE_READWRITE=4
+PAGE_WRITECOPY=8
+PAGE_EXECUTE=10
+PAGE_EXECUTE_READ=20
+PAGE_EXECUTE_READWRITE=40
+PAGE_EXECUTE_WRITECOPY=80
+PAGE_GUARD=100
+PAGE_NOCACHE=200
+PAGE_WRITECOMBINE=400
+SEC_IMAGE=1000000
+SEC_RESERVE=4000000
+SEC_COMMIT=8000000
+SEC_NOCACHE=10000000
+FILE_MAP_ALL_ACCESS=f001f
+FILE_MAP_READ=4
+FILE_MAP_WRITE=2
+FILE_MAP_COPY=1
+FILE_MAP_EXECUTE=20
+FILE_BEGIN=0
+FILE_CURRENT=1
+FILE_END=2
+PROCESS_ALL_ACCESS=1fffff
+PROCESS_TERMINATE=1
+PROCESS_CREATE_THREAD=2
+PROCESS_VM_OPERATION=8
+PROCESS_VM_READ=10
+PROCESS_VM_WRITE=20
+PROCESS_DUP_HANDLE=40
+PROCESS_CREATE_PROCESS=80
+PROCESS_SET_QUOTA=100
+PROCESS_SET_INFORMATION=200
+PROCESS_QUERY_INFORMATION=400
+PROCESS_SUSPEND_RESUME=800
+PROCESS_QUERY_LIMITED_INFORMATION=1000
+THREAD_ALL_ACCESS=1fffff
+THREAD_TERMINATE=1
+THREAD_SUSPEND_RESUME=2
+THREAD_GET_CONTEXT=8
+THREAD_SET_CONTEXT=10
+THREAD_QUERY_INFORMATION=40
+THREAD_SET_INFORMATION=20
+DEBUG_PROCESS=1
+DEBUG_ONLY_THIS_PROCESS=2
+CREATE_SUSPENDED=4
+DETACHED_PROCESS=8
+CREATE_NEW_CONSOLE=10
+NORMAL_PRIORITY_CLASS=20
+IDLE_PRIORITY_CLASS=40
+HIGH_PRIORITY_CLASS=80
+REALTIME_PRIORITY_CLASS=100
+CREATE_NEW_PROCESS_GROUP=200
+CREATE_UNICODE_ENVIRONMENT=400
+CREATE_BREAKAWAY_FROM_JOB=1000000
+CREATE_DEFAULT_ERROR_MODE=4000000
+CREATE_NO_WINDOW=8000000
+EXTENDED_STARTUPINFO_PRESENT=80000
+STACK_SIZE_PARAM_IS_A_RESERVATION=10000
+INFINITE=ffffffff
+STD_INPUT_HANDLE=fffffff6
+STD_OUTPUT_HANDLE=fffffff5
+STD_ERROR_HANDLE=fffffff4
+HEAP_NO_SERIALIZE=1
+HEAP_GROWABLE=2
+HEAP_GENERATE_EXCEPTIONS=4
+HEAP_ZERO_MEMORY=8
+HEAP_REALLOC_IN_PLACE_ONLY=10
+HEAP_CREATE_ENABLE_EXECUTE=40000
+LMEM_MOVEABLE=2
+LMEM_ZEROINIT=40
+LMEM_FIXED=0
+GMEM_MOVEABLE=2
+GMEM_ZEROINIT=40
+GMEM_FIXED=0
+DONT_RESOLVE_DLL_REFERENCES=1
+LOAD_LIBRARY_AS_DATAFILE=2
+LOAD_WITH_ALTERED_SEARCH_PATH=8
+LOAD_IGNORE_CODE_AUTHZ_LEVEL=10
+LOAD_LIBRARY_AS_IMAGE_RESOURCE=20
+LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE=40
+LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR=100
+LOAD_LIBRARY_SEARCH_APPLICATION_DIR=200
+LOAD_LIBRARY_SEARCH_USER_DIRS=400
+LOAD_LIBRARY_SEARCH_SYSTEM32=800
+LOAD_LIBRARY_SEARCH_DEFAULT_DIRS=1000
+HKEY_CLASSES_ROOT=-80000000
+HKEY_CURRENT_USER=-7fffffff
+HKEY_LOCAL_MACHINE=-7ffffffe
+HKEY_USERS=-7ffffffd
+HKEY_PERFORMANCE_DATA=-7ffffffc
+HKEY_CURRENT_CONFIG=-7ffffffb
+KEY_ALL_ACCESS=f003f
+KEY_READ=20019
+KEY_WRITE=20006
+KEY_QUERY_VALUE=1
+KEY_SET_VALUE=2
+KEY_CREATE_SUB_KEY=4
+KEY_ENUMERATE_SUB_KEYS=8
+KEY_NOTIFY=10
+KEY_CREATE_LINK=20
+KEY_WOW64_64KEY=100
+KEY_WOW64_32KEY=200
+REG_OPTION_VOLATILE=1
+REG_OPTION_CREATE_LINK=2
+REG_OPTION_BACKUP_RESTORE=4
+REG_NONE=0
+REG_SZ=1
+REG_EXPAND_SZ=2
+REG_BINARY=3
+REG_DWORD=4
+REG_DWORD_BIG_ENDIAN=5
+REG_LINK=6
+REG_MULTI_SZ=7
+REG_QWORD=b
+CP_ACP=0
+CP_OEMCP=1
+CP_MACCP=2
+CP_THREAD_ACP=3
+CP_UTF7=fde8
+CP_UTF8=fde9
+FORMAT_MESSAGE_ALLOCATE_BUFFER=100
+FORMAT_MESSAGE_IGNORE_INSERTS=200
+FORMAT_MESSAGE_FROM_STRING=400
+FORMAT_MESSAGE_FROM_HMODULE=800
+FORMAT_MESSAGE_FROM_SYSTEM=1000
+FORMAT_MESSAGE_ARGUMENT_ARRAY=2000
+TH32CS_SNAPALL=f
+TH32CS_SNAPHEAPLIST=1
+TH32CS_SNAPPROCESS=2
+TH32CS_SNAPTHREAD=4
+TH32CS_SNAPMODULE=8
+TH32CS_SNAPMODULE32=10
+TH32CS_INHERIT=80000000
+DUPLICATE_CLOSE_SOURCE=1
+DUPLICATE_SAME_ACCESS=2
+MB_DEFBUTTON2=100
+MB_DEFBUTTON3=200
+MB_SYSTEMMODAL=1000
+MB_TASKMODAL=2000
+MB_SETFOREGROUND=10000
+MB_TOPMOST=40000
+MB_SERVICE_NOTIFICATION=200000
+MB_TYPEMASK=f
+MB_OK=0
+MB_OKCANCEL=1
+MB_ABORTRETRYIGNORE=2
+MB_YESNOCANCEL=3
+MB_YESNO=4
+MB_RETRYCANCEL=5
+MB_CANCELTRYCONTINUE=6
+MB_ICONMASK=f0
+MB_ICONERROR=10
+MB_ICONQUESTION=20
+MB_ICONWARNING=30
+MB_ICONINFORMATION=40
+SW_HIDE=0
+SW_SHOWNORMAL=1
+SW_SHOWMINIMIZED=2
+SW_SHOWMAXIMIZED=3
+SW_SHOWNOACTIVATE=4
+SW_SHOW=5
+SW_MINIMIZE=6
+SW_SHOWMINNOACTIVE=7
+SW_SHOWNA=8
+SW_RESTORE=9
+SW_SHOWDEFAULT=a
+SW_FORCEMINIMIZE=b
+WM_NULL=0
+WM_CREATE=1
+WM_DESTROY=2
+WM_MOVE=3
+WM_SIZE=5
+WM_ACTIVATE=6
+WM_SETFOCUS=7
+WM_KILLFOCUS=8
+WM_ENABLE=a
+WM_SETTEXT=c
+WM_GETTEXT=d
+WM_GETTEXTLENGTH=e
+WM_PAINT=f
+WM_CLOSE=10
+WM_QUIT=12
+WM_SHOWWINDOW=18
+WM_SETCURSOR=20
+WM_GETMINMAXINFO=24
+WM_NOTIFY=4e
+WM_SETICON=80
+WM_KEYDOWN=100
+WM_KEYUP=101
+WM_CHAR=102
+WM_INITDIALOG=110
+WM_COMMAND=111
+WM_SYSCOMMAND=112
+WM_TIMER=113
+WM_HSCROLL=114
+WM_VSCROLL=115
+WM_MOUSEMOVE=200
+WM_LBUTTONDOWN=201
+WM_LBUTTONUP=202
+WM_RBUTTONDOWN=204
+WM_RBUTTONUP=205
+WM_MOUSEWHEEL=20a
+WM_USER=400
+WM_APP=8000
+GWLP_WNDPROC=-4
+GWLP_HINSTANCE=-6
+GWLP_HWNDPARENT=-8
+GWLP_ID=-c
+GWL_STYLE=-10
+GWL_EXSTYLE=-14
+GWLP_USERDATA=-15

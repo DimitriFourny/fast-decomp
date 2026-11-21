@@ -1,0 +1,8 @@
+!fd-libdata 1
+!provenance scripts/library-prototypes/c-extras.h (libc runtime support)
+!origin open-decomp 6fe89614d755 src/metadata/library-contracts/generated/data/c.ts
+!headers c-extras.h
+!family glibc sysv-amd64 libc
+__cxa_atexit|i|function:p,argument:*v,dso_handle:*v||0
+__cxa_finalize|v|dso_handle:*v||0
+__cxa_thread_atexit_impl|i|function:p,argument:*v,dso_handle:*v||0

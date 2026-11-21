@@ -1,0 +1,529 @@
+!fd-libdata 1
+!provenance macOS SDK 27.0 usr/include
+!origin open-decomp 6fe89614d755 src/metadata/library-contracts/generated/data/posix.ts
+!headers _stdlib.h unistd.h setjmp.h sys/socket.h sys/aio.h dirent.h libgen.h signal.h sys/termios.h sys/stat.h _time.h sys/syslog.h sys/fcntl.h _ctermid.h dlfcn.h _stdio.h sys/unistd.h grp.h netdb.h pwd.h _strings.h fnmatch.h sys/statvfs.h sys/ipc.h ftw.h sys/time.h sys/resource.h glob.h iconv.h net/if.h arpa/inet.h _wctype.h math.h _wchar.h _string.h sys/mman.h sys/msg.h _langinfo.h sys/poll.h spawn.h sys/select.h pthread.h sys/uio.h _regex.h sys/stdio.h pthread/sched.h sys/_select.h sys/semaphore.h sys/sem.h sys/shm.h termios.h sys/times.h sys/utsname.h utime.h sys/wait.h wordexp.h
+#iconv_t=*@struct __tag_iconv_t;
+!family posix darwin-arm64 libc
+_Exit|v|status:i|n|0
+_exit|v|status:i|n|1
+_longjmp|v|env:*v,val:i|n|2
+_setjmp|i|env:*v||2
+a64l|l|a1:^c||0
+accept|i|socket:i,address:*@struct sockaddr;,address_len:*u||3
+access|i|path:^c,amode:i||1
+aio_cancel|i|fd:i,aiocbp:*@struct aiocb;||4
+aio_error|i|aiocbp:^@struct aiocb;||4
+aio_fsync|i|op:i,aiocbp:*@struct aiocb;||4
+aio_read|i|aiocbp:*@struct aiocb;||4
+aio_readv|i|aiocbp:*@struct aiocb;||4
+aio_return|y|aiocbp:*@struct aiocb;||4
+aio_suspend|i|aiocblist:^^@struct aiocb;,nent:i,timeoutp:^@struct timespec;||4
+aio_write|i|aiocbp:*@struct aiocb;||4
+aio_writev|i|aiocbp:*@struct aiocb;||4
+alarm|u|seconds:u||1
+alphasort|i|d1:*^@struct dirent;,d2:*^@struct dirent;||5
+basename|*c|path:*c||6
+bind|i|socket:i,address:^@struct sockaddr;,address_len:u||3
+bsd_signal|v|a1:i,a2:p||7
+cfgetispeed|$speed_t;|termios_p:^@struct termios;||8
+cfgetospeed|$speed_t;|termios_p:^@struct termios;||8
+cfsetispeed|i|termios_p:*@struct termios;,speed:$speed_t;||8
+cfsetospeed|i|termios_p:*@struct termios;,speed:$speed_t;||8
+chdir|i|path:^c||1
+chmod|i|path:^c,mode:$mode_t;||9
+chown|i|path:^c,owner:u,group:u||1
+clock_getres|i|clock_id:u,res:*@struct timespec;||a
+clock_gettime|i|clock_id:u,tp:*@struct timespec;||a
+clock_settime|i|clock_id:u,tp:^@struct timespec;||a
+close|i|fd:i||1
+closedir|i|dirp:*@DIR;||5
+closelog|v|||b
+confstr|z|name:i,buf:*c,len:z||1
+connect|i|socket:i,address:^@struct sockaddr;,address_len:u||3
+creat|i|path:^c,mode:$mode_t;||c
+crypt|*c|a1:^c,a2:^c||1
+ctermid|*c|a1:*c||d
+dirfd|i|dirp:*@DIR;||5
+dirname|*c|path:*c||6
+dlclose|i|handle:*v||e
+dlerror|*c|||e
+dlopen|*v|path:^c,mode:i||e
+dlsym|*v|handle:*v,symbol:^c||e
+dprintf|i|fd:i,format:^c|vf1|f
+drand48|d|||0
+dup|i|fd:i||1
+dup2|i|fildes:i,fildes2:i||1
+dup3|i|oldfd:i,newfd:i,flags:i||g
+ecvt|*c|val:d,num_of_digits:i,pt_dec:*i,pt_sign:*i||0
+encrypt|v|a1:*c,a2:i||1
+endgrent|v|||h
+endhostent|v|||i
+endnetent|v|||i
+endprotoent|v|||i
+endpwent|v|||j
+endservent|v|||i
+erand48|d|a1:*t||0
+execl|i|path:^c,arg0:^c|v|1
+execle|i|path:^c,arg0:^c|v|1
+execlp|i|file:^c,arg0:^c|v|1
+execv|i|path:^c,argv:^*c||1
+execve|i|file:^c,argv:^*c,envp:^*c||1
+execvp|i|file:^c,argv:^*c||1
+faccessat|i|fd:i,path:^c,amode:i,flag:i||g
+fchdir|i|fd:i||1
+fchmod|i|fd:i,mode:$mode_t;||9
+fchmodat|i|fd:i,path:^c,mode:$mode_t;,flag:i||9
+fchown|i|fd:i,owner:u,group:u||1
+fchownat|i|fd:i,path:^c,owner:u,group:u,flag:i||g
+fcntl|i|fd:i,cmd:i|v|c
+fcvt|*c|val:d,num_of_dec:i,pt_dec:*i,pt_sign:*i||0
+fdopen|*@FILE;|fd:i,mode:^c||f
+fdopendir|*@DIR;|fd:i||5
+ffs|i|a1:i||k
+fileno|i|stream:*@FILE;||f
+flockfile|v|stream:*@FILE;||f
+fmemopen|*@FILE;|buf:*v,size:z,mode:^c||f
+fnmatch|i|pattern:^c,string:^c,flags:i||l
+fork|i|||1
+fpathconf|l|fd:i,name:i||1
+freeaddrinfo|v|ai:*@struct addrinfo;||i
+fseeko|i|stream:*@FILE;,offset:$off_t;,whence:i||f
+fstat|i|fd:i,buf:*@struct stat;||9
+fstatat|i|fd:i,path:^c,buf:*@struct stat;,flag:i||9
+fstatvfs|i|fd:i,buf:*@struct statvfs;||m
+fsync|i|fd:i||1
+ftello|$off_t;|stream:*@FILE;||f
+ftok|i|a1:^c,a2:i||n
+ftruncate|i|fd:i,length:$off_t;||1
+ftrylockfile|i|stream:*@FILE;||f
+ftw|i|a1:^c,a2:p,a3:i||o
+funlockfile|v|stream:*@FILE;||f
+futimens|i|fd:i,times:^@struct timespec;||9
+gai_strerror|^c|ecode:i||i
+gcvt|*c|val:d,num_of_digits:i,dst_buf:*c||0
+getaddrinfo|i|nodename:^c,servname:^c,hints:^@struct addrinfo;,res:**@struct addrinfo;||i
+getc_unlocked|i|stream:*@FILE;||f
+getchar_unlocked|i|||f
+getcwd|*c|buf:*c,size:z||1
+getdelim|y|linep:**c,linecapp:*z,delimiter:i,stream:*@FILE;||f
+getegid|u|||1
+geteuid|u|||1
+getgid|u|||1
+getgrent|*@struct group;|||h
+getgrgid|*@struct group;|gid:u||h
+getgrgid_r|i|gid:u,grp:*@struct group;,buffer:*c,bufsize:z,result:**@struct group;||h
+getgrnam|*@struct group;|name:^c||h
+getgrnam_r|i|name:^c,grp:*@struct group;,buffer:*c,bufsize:z,result:**@struct group;||h
+getgroups|i|gidsetsize:i,grouplist:*u||1
+gethostbyaddr|*@struct hostent;|addr:^v,len:u,type:i||i
+gethostbyname|*@struct hostent;|name:^c||i
+gethostent|*@struct hostent;|||i
+gethostid|l|||1
+gethostname|i|name:*c,namelen:z||1
+getitimer|i|a1:i,a2:*@struct itimerval;||p
+getline|y|linep:**c,linecapp:*z,stream:*@FILE;||f
+getlogin|*c|||1
+getlogin_r|i|name:*c,namelen:z||1
+getnameinfo|i|sa:^@struct sockaddr;,salen:u,host:*c,hostlen:u,serv:*c,servlen:u,flags:i||i
+getnetbyaddr|*@struct netent;|a1:u,a2:i||i
+getnetbyname|*@struct netent;|a1:^c||i
+getnetent|*@struct netent;|||i
+getopt|i|argc:i,argv:^*c,optstring:^c||1
+getpeername|i|socket:i,address:*@struct sockaddr;,address_len:*u||3
+getpgid|i|pid:i||1
+getpgrp|i|||1
+getpid|i|||1
+getppid|i|||1
+getpriority|i|which:i,who:u||q
+getprotobyname|*@struct protoent;|name:^c||i
+getprotobynumber|*@struct protoent;|proto:i||i
+getprotoent|*@struct protoent;|||i
+getpwent|*@struct passwd;|||j
+getpwnam|*@struct passwd;|name:^c||j
+getpwnam_r|i|name:^c,pwd:*@struct passwd;,buffer:*c,bufsize:z,result:**@struct passwd;||j
+getpwuid|*@struct passwd;|uid:u||j
+getpwuid_r|i|uid:u,pwd:*@struct passwd;,buffer:*c,bufsize:z,result:**@struct passwd;||j
+getrlimit|i|resource:i,rlp:*@struct rlimit;||q
+getrusage|i|who:i,rusage:*@struct rusage;||q
+getservbyname|*@struct servent;|name:^c,proto:^c||i
+getservbyport|*@struct servent;|port:i,proto:^c||i
+getservent|*@struct servent;|||i
+getsid|i|pid:i||1
+getsockname|i|socket:i,address:*@struct sockaddr;,address_len:*u||3
+getsockopt|i|socket:i,level:i,option_name:i,option_value:*v,option_len:*u||3
+getsubopt|i|a1:**c,a2:^*c,a3:**c||0
+gettimeofday|i|tp:*@struct timeval;,tzp:*v||p
+getuid|u|||1
+glob|i|pattern:^c,flags:i,errfunc:p,pglob:*@glob_t;||r
+glob_b|i|a1:^c,a2:i,a3:p,a4:*@glob_t;||r
+globfree|v|pglob:*@glob_t;||r
+grantpt|i|a1:i||0
+iconv|z|a1:#iconv_t;,a2:**c,a3:*z,a4:**c,a5:*z||s
+iconv_close|i|a1:#iconv_t;||s
+iconv_open|#iconv_t;|a1:^c,a2:^c||s
+if_freenameindex|v|a1:*@struct if_nameindex;||t
+if_indextoname|*c|a1:u,a2:*c||t
+if_nameindex|*@struct if_nameindex;|||t
+if_nametoindex|u|a1:^c||t
+inet_addr|u|in:^c||u
+inet_ntop|^c|af:i,src:^v,dst:*c,size:u||u
+inet_pton|i|af:i,src:^c,dst:*v||u
+initstate|*c|a1:u,a2:*c,size:z||0
+isatty|i|fd:i||1
+iswascii|i|wc:$wint_t;||v
+iswhexnumber|i|wc:$wint_t;||v
+iswideogram|i|wc:$wint_t;||v
+iswnumber|i|wc:$wint_t;||v
+iswphonogram|i|wc:$wint_t;||v
+iswrune|i|wc:$wint_t;||v
+iswspecial|i|wc:$wint_t;||v
+j0|d|a1:d||w
+j1|d|a1:d||w
+jn|d|a1:i,a2:d||w
+jrand48|l|a1:*t||0
+kill|i|pid:i,sig:i||7
+killpg|i|pgrp:i,sig:i||7
+l64a|*c|a1:l||0
+lchown|i|path:^c,owner:u,group:u||1
+lcong48|v|a1:*t||0
+link|i|path1:^c,path2:^c||1
+linkat|i|a1:i,a2:^c,a3:i,a4:^c,a5:i||g
+lio_listio|i|mode:i,aiocblist:^*@struct aiocb;,nent:i,sigp:*@struct sigevent;||4
+listen|i|socket:i,backlog:i||3
+lockf|i|a1:i,a2:i,a3:$off_t;||1
+lrand48|l|||0
+lseek|$off_t;|fildes:i,offset:$off_t;,whence:i||1
+lstat|i|path:^c,buf:*@struct stat;||9
+mbsnrtowcs|z|a1:*w,a2:*^c,a3:z,len:z,a5:*@__mbstate_t;||x
+memccpy|*v|dst:*v,src:^v,c:i,n:z||y
+mkdir|i|path:^c,mode:$mode_t;||9
+mkdirat|i|a1:i,a2:^c,a3:$mode_t;||9
+mkfifo|i|path:^c,mode:$mode_t;||9
+mkfifoat|i|a1:i,a2:^c,a3:$mode_t;||9
+mknod|i|path:^c,mode:$mode_t;,dev:$dev_t;||9
+mknodat|i|a1:i,a2:^c,a3:$mode_t;,a4:$dev_t;||9
+mkstemp|i|template:*c||0
+mktemp|*c|template_name:*c||0
+mlock|i|addr:^v,len:z||z
+mlockall|i|a1:i||z
+mmap|*v|addr:*v,len:z,prot:i,flags:i,fd:i,offset:$off_t;||z
+mprotect|i|addr:*v,len:z,prot:i||z
+mrand48|l|||0
+msgctl|i|a1:i,a2:i,a3:*@struct msqid_ds;||10
+msgget|i|a1:i,a2:i||10
+msgrcv|y|a1:i,a2:*v,a3:z,a4:l,a5:i||10
+msgsnd|i|a1:i,a2:^v,a3:z,a4:i||10
+msync|i|addr:*v,len:z,flags:i||z
+munlock|i|addr:^v,len:z||z
+munlockall|i|||z
+munmap|i|addr:*v,len:z||z
+nanosleep|i|rqtp:^@struct timespec;,rmtp:*@struct timespec;||a
+nftw|i|a1:^c,a2:p,a3:i,a4:i||o
+nice|i|incr:i||1
+nl_langinfo|*c|a1:i||11
+nrand48|l|a1:*t||0
+open|i|path:^c,oflag:i|vo1|c
+open_memstream|*@FILE;|bufp:**c,sizep:*z||f
+open_wmemstream|*@FILE;|bufp:**w,sizep:*z||x
+openat|i|fd:i,path:^c,oflag:i|vo2|c
+opendir|*@DIR;|filename:^c||5
+openlog|v|a1:^c,a2:i,a3:i||b
+pathconf|l|path:^c,name:i||1
+pause|i|||1
+pclose|i|a1:*@FILE;||f
+pipe|i|fildes:*i||1
+pipe2|i|a1:*i,a2:i||g
+poll|i|fds:*@struct pollfd;,nfds:$nfds_t;,timeout:i||12
+popen|*@FILE;|a1:^c,a2:^c||f
+posix_madvise|i|a1:*v,a2:z,a3:i||z
+posix_openpt|i|a1:i||0
+posix_spawn|i|a1:*i,a2:^c,a3:^*v,a4:^*v,argv:^*c,envp:^*c||13
+posix_spawn_file_actions_addchdir|i|a1:**v,a2:^c||13
+posix_spawn_file_actions_addclose|i|a1:**v,a2:i||13
+posix_spawn_file_actions_adddup2|i|a1:**v,a2:i,a3:i||13
+posix_spawn_file_actions_addfchdir|i|a1:**v,a2:i||13
+posix_spawn_file_actions_addopen|i|a1:**v,a2:i,a3:^c,a4:i,a5:$mode_t;||13
+posix_spawn_file_actions_destroy|i|a1:**v||13
+posix_spawn_file_actions_init|i|a1:**v||13
+posix_spawnattr_destroy|i|a1:**v||13
+posix_spawnattr_getflags|i|a1:^*v,a2:*s||13
+posix_spawnattr_getpgroup|i|a1:^*v,a2:*i||13
+posix_spawnattr_getsigdefault|i|a1:^*v,a2:*@sigset_t;||13
+posix_spawnattr_getsigmask|i|a1:^*v,a2:*@sigset_t;||13
+posix_spawnattr_init|i|a1:**v||13
+posix_spawnattr_setflags|i|a1:**v,a2:s||13
+posix_spawnattr_setpgroup|i|a1:**v,a2:i||13
+posix_spawnattr_setsigdefault|i|a1:**v,a2:^@sigset_t;||13
+posix_spawnattr_setsigmask|i|a1:**v,a2:^@sigset_t;||13
+posix_spawnp|i|a1:*i,a2:^c,a3:^*v,a4:^*v,argv:^*c,envp:^*c||13
+pread|y|fd:i,buf:*v,nbyte:z,offset:$off_t;||1
+pselect|i|nfds:i,readfds:*@fd_set;,writefds:*@fd_set;,errorfds:*@fd_set;,timeout:^@struct timespec;,sigmask:^@sigset_t;||14
+psignal|v|a1:i,a2:^c||7
+pthread_atfork|i|a1:p,a2:p,a3:p||15
+pthread_attr_destroy|i|attr:*@__darwin_pthread_attr_t;||15
+pthread_attr_getdetachstate|i|a:^@__darwin_pthread_attr_t;,flag:*i||15
+pthread_attr_getguardsize|i|a1:^@__darwin_pthread_attr_t;,a2:*z||15
+pthread_attr_getinheritsched|i|a:^@__darwin_pthread_attr_t;,flag:*i||15
+pthread_attr_getschedparam|i|attr:^@__darwin_pthread_attr_t;,param:*@struct sched_param;||15
+pthread_attr_getschedpolicy|i|attr:^@__darwin_pthread_attr_t;,pol:*i||15
+pthread_attr_getscope|i|a:^@__darwin_pthread_attr_t;,flag:*i||15
+pthread_attr_getstack|i|attr:^@__darwin_pthread_attr_t;,stack:**v,size:*z||15
+pthread_attr_getstackaddr|i|attr:^@__darwin_pthread_attr_t;,stack:**v||15
+pthread_attr_getstacksize|i|attr:^@__darwin_pthread_attr_t;,size:*z||15
+pthread_attr_init|i|attr:*@__darwin_pthread_attr_t;||15
+pthread_attr_setdetachstate|i|a:*@__darwin_pthread_attr_t;,flag:i||15
+pthread_attr_setguardsize|i|a1:*@__darwin_pthread_attr_t;,a2:z||15
+pthread_attr_setinheritsched|i|a:*@__darwin_pthread_attr_t;,flag:i||15
+pthread_attr_setschedparam|i|attr:*@__darwin_pthread_attr_t;,param:^@struct sched_param;||15
+pthread_attr_setschedpolicy|i|attr:*@__darwin_pthread_attr_t;,pol:i||15
+pthread_attr_setscope|i|a:*@__darwin_pthread_attr_t;,flag:i||15
+pthread_attr_setstack|i|attr:*@__darwin_pthread_attr_t;,stack:*v,size:z||15
+pthread_attr_setstackaddr|i|attr:*@__darwin_pthread_attr_t;,stack:*v||15
+pthread_attr_setstacksize|i|attr:*@__darwin_pthread_attr_t;,size:z||15
+pthread_cancel|i|thread:m||15
+pthread_cond_broadcast|i|cond:*@__darwin_pthread_cond_t;||15
+pthread_cond_destroy|i|cond:*@__darwin_pthread_cond_t;||15
+pthread_cond_init|i|cond:*@__darwin_pthread_cond_t;,attr:^@__darwin_pthread_condattr_t;||15
+pthread_cond_signal|i|cond:*@__darwin_pthread_cond_t;||15
+pthread_cond_timedwait|i|cond:*@__darwin_pthread_cond_t;,mutex:*@__darwin_pthread_mutex_t;,abstime:^@struct timespec;||15
+pthread_cond_wait|i|cond:*@__darwin_pthread_cond_t;,mutex:*@__darwin_pthread_mutex_t;||15
+pthread_condattr_destroy|i|a:*@__darwin_pthread_condattr_t;||15
+pthread_condattr_getpshared|i|a:^@__darwin_pthread_condattr_t;,s:*i||15
+pthread_condattr_init|i|a:*@__darwin_pthread_condattr_t;||15
+pthread_condattr_setpshared|i|a:*@__darwin_pthread_condattr_t;,s:i||15
+pthread_create|i|thread:*m,attr:^@__darwin_pthread_attr_t;,start_routine:p,arg:*v||15
+pthread_detach|i|thread:m||15
+pthread_equal|i|t1:m,t2:m||15
+pthread_exit|v|value_ptr:*v|n|15
+pthread_getconcurrency|i|||15
+pthread_getschedparam|i|thread:m,pol:*i,param:*@struct sched_param;||15
+pthread_getspecific|*v|key:$pthread_key_t;||15
+pthread_join|i|thread:m,value_ptr:**v||15
+pthread_key_create|i|key:*$pthread_key_t;,destructor:p||15
+pthread_key_delete|i|key:$pthread_key_t;||15
+pthread_kill|i|t:m,sig:i||7
+pthread_mutex_destroy|i|mutex:*@__darwin_pthread_mutex_t;||15
+pthread_mutex_getprioceiling|i|a1:^@__darwin_pthread_mutex_t;,a2:*i||15
+pthread_mutex_init|i|mutex:*@__darwin_pthread_mutex_t;,attr:^@__darwin_pthread_mutexattr_t;||15
+pthread_mutex_lock|i|mutex:*@__darwin_pthread_mutex_t;||15
+pthread_mutex_setprioceiling|i|a1:*@__darwin_pthread_mutex_t;,a2:i,a3:*i||15
+pthread_mutex_trylock|i|mutex:*@__darwin_pthread_mutex_t;||15
+pthread_mutex_unlock|i|mutex:*@__darwin_pthread_mutex_t;||15
+pthread_mutexattr_destroy|i|a:*@__darwin_pthread_mutexattr_t;||15
+pthread_mutexattr_getpolicy_np|i|a1:^@__darwin_pthread_mutexattr_t;,a2:*i||15
+pthread_mutexattr_getprioceiling|i|a:^@__darwin_pthread_mutexattr_t;,prio:*i||15
+pthread_mutexattr_getprotocol|i|a:^@__darwin_pthread_mutexattr_t;,type:*i||15
+pthread_mutexattr_getpshared|i|a:^@__darwin_pthread_mutexattr_t;,type:*i||15
+pthread_mutexattr_gettype|i|a:^@__darwin_pthread_mutexattr_t;,type:*i||15
+pthread_mutexattr_init|i|a:*@__darwin_pthread_mutexattr_t;||15
+pthread_mutexattr_setpolicy_np|i|a1:*@__darwin_pthread_mutexattr_t;,a2:i||15
+pthread_mutexattr_setprioceiling|i|a:*@__darwin_pthread_mutexattr_t;,prio:i||15
+pthread_mutexattr_setprotocol|i|a:*@__darwin_pthread_mutexattr_t;,type:i||15
+pthread_mutexattr_setpshared|i|a:*@__darwin_pthread_mutexattr_t;,type:i||15
+pthread_mutexattr_settype|i|a:*@__darwin_pthread_mutexattr_t;,type:i||15
+pthread_once|i|once_control:*@__darwin_pthread_once_t;,init_routine:p||15
+pthread_rwlock_destroy|i|rwlock:*@__darwin_pthread_rwlock_t;||15
+pthread_rwlock_init|i|rwlock:*@__darwin_pthread_rwlock_t;,attr:^@__darwin_pthread_rwlockattr_t;||15
+pthread_rwlock_rdlock|i|rwlock:*@__darwin_pthread_rwlock_t;||15
+pthread_rwlock_tryrdlock|i|rwlock:*@__darwin_pthread_rwlock_t;||15
+pthread_rwlock_trywrlock|i|rwlock:*@__darwin_pthread_rwlock_t;||15
+pthread_rwlock_unlock|i|rwlock:*@__darwin_pthread_rwlock_t;||15
+pthread_rwlock_wrlock|i|rwlock:*@__darwin_pthread_rwlock_t;||15
+pthread_rwlockattr_destroy|i|a:*@__darwin_pthread_rwlockattr_t;||15
+pthread_rwlockattr_getpshared|i|a:^@__darwin_pthread_rwlockattr_t;,s:*i||15
+pthread_rwlockattr_init|i|a:*@__darwin_pthread_rwlockattr_t;||15
+pthread_rwlockattr_setpshared|i|a:*@__darwin_pthread_rwlockattr_t;,s:i||15
+pthread_self|m|||15
+pthread_setcancelstate|i|state:i,oldstate:*i||15
+pthread_setcanceltype|i|type:i,oldtype:*i||15
+pthread_setconcurrency|i|new_level:i||15
+pthread_setschedparam|i|thread:m,pol:i,param:^@struct sched_param;||15
+pthread_setspecific|i|key:$pthread_key_t;,value:^v||15
+pthread_sigmask|i|how:i,set:^@sigset_t;,oset:*@sigset_t;||7
+pthread_testcancel|v|||15
+ptsname|*c|a1:i||0
+putc_unlocked|i|a1:i,a2:*@FILE;||f
+putchar_unlocked|i|c:i||f
+putenv|i|string:*c||0
+pwrite|y|fd:i,buf:^v,nbyte:z,offset:$off_t;||1
+rand_r|i|seed:*u||0
+random|l|||0
+read|y|fd:i,buf:*v,nbyte:z||1
+readdir|*@struct dirent;|dirp:*@DIR;||5
+readdir_r|i|a1:*@DIR;,a2:*@struct dirent;,a3:**@struct dirent;||5
+readlink|y|path:^c,buf:*c,bufsize:z||1
+readlinkat|y|a1:i,a2:^c,a3:*c,a4:z||g
+readv|y|fd:i,iov:^@struct iovec;,iovcnt:i||16
+realpath|*c|file_name:^c,resolved_name:*c||0
+recv|y|socket:i,buffer:*v,length:z,flags:i||3
+recvfrom|y|socket:i,buffer:*v,length:z,flags:i,address:*@struct sockaddr;,address_len:*u||3
+recvmsg|y|socket:i,message:*@struct msghdr;,flags:i||3
+regcomp|i|preg:*@regex_t;,pattern:^c,cflags:i||17
+regerror|z|errcode:i,preg:^@regex_t;,errbuf:*c,errbuf_size:z||17
+regexec|i|preg:^@regex_t;,string:^c,nmatch:z,pmatch:*@regmatch_t;,eflags:i||17
+regfree|v|preg:*@regex_t;||17
+renameat|i|a1:i,a2:^c,a3:i,a4:^c||18
+rewinddir|v|dirp:*@DIR;||5
+rmdir|i|path:^c||1
+scalb|d|x:d,y:d||w
+scandir|i|dirname:^c,namelist:***@struct dirent;,select:p,compar:p||5
+scandir_b|i|a1:^c,a2:***@struct dirent;,a3:p,a4:p||5
+sched_get_priority_max|i|pol:i||19
+sched_get_priority_min|i|pol:i||19
+sched_yield|i|||19
+seed48|*t|a1:*t||0
+seekdir|v|dirp:*@DIR;,loc:l||5
+select|i|nfds:i,readfds:*@fd_set;,writefds:*@fd_set;,errorfds:*@fd_set;,timeout:*@struct timeval;||1a
+sem_close|i|sem:*i||1b
+sem_destroy|i|sem:*i||1b
+sem_getvalue|i|sem:*i,sval:*i||1b
+sem_init|i|sem:*i,pshared:i,value:u||1b
+sem_open|*i|name:^c,oflag:i|v|1b
+sem_post|i|sem:*i||1b
+sem_trywait|i|sem:*i||1b
+sem_unlink|i|name:^c||1b
+sem_wait|i|sem:*i||1b
+semctl|i|a1:i,a2:i,a3:i|v|1c
+semget|i|a1:i,a2:i,a3:i||1c
+semop|i|a1:i,a2:*@struct sembuf;,a3:z||1c
+send|y|socket:i,buffer:^v,length:z,flags:i||3
+sendmsg|y|socket:i,message:^@struct msghdr;,flags:i||3
+sendto|y|socket:i,buffer:^v,length:z,flags:i,dest_addr:^@struct sockaddr;,dest_len:u||3
+setegid|i|gid:u||1
+setenv|i|name:^c,value:^c,overwrite:i||0
+seteuid|i|uid:u||1
+setgid|i|gid:u||1
+setgrent|v|||h
+sethostent|v|a1:i||i
+setitimer|i|a1:i,a2:^@struct itimerval;,a3:*@struct itimerval;||p
+setkey|v|a1:^c||0
+setlogmask|i|a1:i||b
+setnetent|v|a1:i||i
+setpgid|i|pid:i,pgid:i||1
+setpgrp|i|||1
+setpriority|i|which:i,who:u,prio:i||q
+setprotoent|v|a1:i||i
+setpwent|v|||j
+setregid|i|a1:u,a2:u||1
+setreuid|i|a1:u,a2:u||1
+setrlimit|i|resource:i,rlp:^@struct rlimit;||q
+setservent|v|a1:i||i
+setsid|i|||1
+setsockopt|i|socket:i,level:i,option_name:i,option_value:^v,option_len:u||3
+setstate|*c|a1:^c||0
+setuid|i|uid:u||1
+shm_open|i|a1:^c,a2:i|v|z
+shm_unlink|i|name:^c||z
+shmat|*v|a1:i,a2:^v,a3:i||1d
+shmctl|i|a1:i,a2:i,a3:*@struct shmid_ds;||1d
+shmdt|i|a1:^v||1d
+shmget|i|a1:i,a2:z,a3:i||1d
+shutdown|i|socket:i,how:i||3
+sigaction|i|sig:i,act:^@struct sigaction;,oact:*@struct sigaction;||7
+sigaddset|i|set:*@sigset_t;,signo:i||7
+sigaltstack|i|a1:^@stack_t;,a2:*@stack_t;||7
+sigdelset|i|set:*@sigset_t;,signo:i||7
+sigemptyset|i|set:*@sigset_t;||7
+sigfillset|i|set:*@sigset_t;||7
+sighold|i|a1:i||7
+sigignore|i|a1:i||7
+siginterrupt|i|a1:i,a2:i||7
+sigismember|i|set:^@sigset_t;,signo:i||7
+siglongjmp|v|env:*v,val:i|n|2
+sigpause|i|a1:i||7
+sigpending|i|set:*@sigset_t;||7
+sigprocmask|i|how:i,set:^@sigset_t;,oset:*@sigset_t;||7
+sigrelse|i|a1:i||7
+sigset|v|a1:i,a2:p||7
+sigsetjmp|i|env:*v,savemask:i||2
+sigsuspend|i|sigmask:^@sigset_t;||7
+sigwait|i|set:^@sigset_t;,sig:*i||7
+sleep|u|seconds:u||1
+snprintf|i|str:*c,size:z,format:^c|vf2|f
+sockatmark|i|a1:i||3
+socket|i|domain:i,type:i,protocol:i||3
+socketpair|i|domain:i,type:i,protocol:i,sv:*i||3
+srand48|v|a1:l||0
+srandom|v|seed:u||0
+stat|i|path:^c,buf:*@struct stat;||9
+statvfs|i|path:^c,buf:*@struct statvfs;||m
+stpcpy|*c|dst:*c,src:^c||y
+stpncpy|*c|dst:*c,src:^c,n:z||y
+strcasecmp|i|s1:^c,s2:^c||k
+strdup|*c|s1:^c||y
+strerror_r|i|errnum:i,strerrbuf:*c,buflen:z||y
+strncasecmp|i|s1:^c,s2:^c,n:z||k
+strndup|*c|s1:^c,n:z||y
+strnlen|z|s1:^c,n:z||y
+strsignal|*c|sig:i||y
+strtok_r|*c|str:*c,sep:^c,lasts:**c||y
+swab|v|buf1:^v,buf2:*v,nbytes:y||1
+symlink|i|path1:^c,path2:^c||1
+symlinkat|i|a1:^c,a2:i,a3:^c||g
+sync|v|||1
+sysconf|l|name:i||1
+syslog|v|a1:i,a2:^c|vf1|b
+tcdrain|i|fildes:i||8
+tcflow|i|a1:i,a2:i||8
+tcflush|i|a1:i,a2:i||8
+tcgetattr|i|fildes:i,termios_p:*@struct termios;||8
+tcgetpgrp|i|a1:i||1
+tcgetsid|i|a1:i||1e
+tcsendbreak|i|a1:i,a2:i||8
+tcsetattr|i|fildes:i,optional_actions:i,termios_p:^@struct termios;||8
+tcsetpgrp|i|a1:i,a2:i||1
+telldir|l|dirp:*@DIR;||5
+tempnam|*c|dir:^c,prefix:^c||f
+times|$clock_t;|a1:*@struct tms;||1f
+truncate|i|path:^c,length:$off_t;||1
+ttyname|*c|fd:i||1
+ttyname_r|i|a1:i,a2:*c,len:z||1
+tzset|v|||a
+ualarm|$useconds_t;|a1:$useconds_t;,a2:$useconds_t;||1
+umask|$mode_t;|cmask:$mode_t;||9
+uname|i|a1:*@struct utsname;||1g
+unlink|i|path:^c||1
+unlinkat|i|fd:i,path:^c,flag:i||g
+unlockpt|i|a1:i||0
+unsetenv|i|name:^c||0
+usleep|i|useconds:$useconds_t;||1
+utime|i|a1:^c,a2:^@struct utimbuf;||1h
+utimensat|i|fd:i,path:^c,times:^@struct timespec;,flag:i||9
+utimes|i|a1:^c,a2:^@struct timeval;||p
+vdprintf|i|a1:i,a2:^c,a3:x||f
+vfork|i|||1
+vfscanf|i|stream:*@FILE;,format:^c,local_argv:x||f
+vfwscanf|i|stream:*@FILE;,format:^w,local_argv:x||x
+vscanf|i|format:^c,local_argv:x||f
+vsnprintf|i|str:*c,size:z,format:^c,local_argv:x||f
+vsscanf|i|str:^c,format:^c,local_argv:x||f
+vswscanf|i|source:^w,format:^w,local_argv:x||x
+vwscanf|i|format:^w,local_argv:x||x
+wait|i|stat_loc:*i||1i
+waitid|i|a1:u,a2:u,a3:*@siginfo_t;,a4:i||1i
+waitpid|i|pid:i,stat_loc:*i,options:i||1i
+wcpcpy|*w|a1:*w,a2:^w||x
+wcpncpy|*w|a1:*w,a2:^w,n:z||x
+wcscasecmp|i|a1:^w,a2:^w||x
+wcsdup|*w|str:^w||x
+wcsncasecmp|i|a1:^w,a2:^w,n:z||x
+wcsnlen|z|src:^w,n:z||x
+wcsnrtombs|z|a1:*c,a2:*^w,a3:z,len:z,a5:*@__mbstate_t;||x
+wcstof|f|nptr:^w,endptr:**w||x
+wcstold|e|a1:^w,a2:**w||x
+wcstoll|q|nptr:^w,endptr:**w,base:i||x
+wcstoull|r|nptr:^w,endptr:**w,base:i||x
+wordexp|i|a1:^c,a2:*@wordexp_t;,a3:i||1j
+wordfree|v|a1:*@wordexp_t;||1j
+write|y|fd:i,buf:^v,nbyte:z||1
+writev|y|fd:i,iov:^@struct iovec;,iovcnt:i||16
+y0|d|a1:d||w
+y1|d|a1:d||w
+yn|d|a1:i,a2:d||w
+=_libiconv_version|i||s
+=h_errno|i||i
+=optarg|*c||1
+=opterr|i||1
+=optind|i||1
+=optopt|i||1
+=signgam|i||w

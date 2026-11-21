@@ -1,0 +1,69 @@
+!fd-libdata 1
+!provenance functions that never return although the header declaration of their family does not say so, and symbol names of runtime functions that never return; each addition is justified in docs/LIBDATA.md
+!noreturn kernel32
+FatalAppExitA|documented: "displays a message box and terminates the application when the message box is closed"
+FatalAppExitW|documented: same as FatalAppExitA
+FatalExit|documented: "transfers execution control to the debugger", then exits the process
+RaiseFailFastException|documented: "raises an exception that bypasses all exception handlers ... terminates the application"
+!noreturn ntdll
+RtlExitUserProcess|ExitProcess forwards to it
+RtlExitUserThread|ExitThread forwards to it
+RtlRaiseStatus|raises a noncontinuable exception
+!noreturn crt
+_CxxThrowException|the MSVC C++ throw entry: raises the exception, control resumes in a handler
+_amsg_exit|prints the runtime error message and exits
+!names noreturn-symbols
+__stack_chk_fail|GCC/clang stack-protector failure handler (statically linked copies: libssp, mingw-w64)
+runtime.throw|Go runtime: fatal error, never returns
+runtime.fatal|Go runtime
+runtime.fatalthrow|Go runtime
+runtime.fatalpanic|Go runtime
+runtime.gopanic|Go runtime: panic unwinds through deferred calls, never returns to its caller
+runtime.panicmem|Go runtime
+runtime.panicdivide|Go runtime
+runtime.goPanicIndex|Go runtime: bounds-check failure
+runtime.goPanicIndexU|Go runtime
+runtime.goPanicSliceAlen|Go runtime
+runtime.goPanicSliceAcap|Go runtime
+runtime.goPanicSliceB|Go runtime
+runtime.abort|Go runtime
+__rust_alloc_error_handler|Rust allocation-failure handler (before the `__rustc` crate prefix)
+__rg_oom|Rust allocation-failure handler
+rust_begin_unwind|Rust panic entry point (`#[panic_handler]`), `-> !`
+rust_panic|Rust panic runtime, `-> !`
+!names noreturn-rust-paths
+core::panicking::panic_fmt
+core::panicking::panic
+core::panicking::panic_bounds_check
+core::panicking::panic_nounwind
+core::panicking::panic_nounwind_fmt
+core::panicking::panic_nounwind_nobacktrace
+core::panicking::panic_cannot_unwind
+core::panicking::panic_in_cleanup
+core::panicking::panic_misaligned_pointer_dereference
+core::panicking::panic_null_pointer_dereference
+core::panicking::assert_failed_inner
+core::panicking::panic_const::*
+core::option::unwrap_failed
+core::option::expect_failed
+core::result::unwrap_failed
+core::cell::panic_already_borrowed
+core::cell::panic_already_mutably_borrowed
+core::str::slice_error_fail
+core::str::slice_error_fail_rt
+core::slice::index::slice_index_fail
+core::slice::index::slice_start_index_len_fail
+core::slice::index::slice_end_index_len_fail
+core::slice::index::slice_index_order_fail
+alloc::alloc::handle_alloc_error
+alloc::raw_vec::capacity_overflow
+alloc::raw_vec::handle_error
+std::alloc::rust_oom
+std::process::abort
+std::process::exit
+std::panicking::panic_with_hook
+std::panicking::rust_panic_with_hook
+std::panicking::begin_panic_handler
+__rustc::rust_begin_unwind
+__rustc::rust_panic
+__rustc::__rust_alloc_error_handler

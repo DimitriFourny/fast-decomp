@@ -1,0 +1,724 @@
+!fd-libdata 1
+!provenance mingw-w64 unknown include
+!origin open-decomp 6fe89614d755 src/metadata/library-contracts/generated/data/windows-user.ts
+!headers winuser.h libloaderapi.h
+#HACCEL=*@struct HACCEL__;
+#HANDLE=*v
+#HBITMAP=*@struct HBITMAP__;
+#HBRUSH=*@struct HBRUSH__;
+#HDC=*@struct HDC__;
+#HDESK=*@struct HDESK__;
+#HGESTUREINFO=*@struct HGESTUREINFO__;
+#HHOOK=*@struct HHOOK__;
+#HICON=*@struct HICON__;
+#HINSTANCE=*@struct HINSTANCE__;
+#HKL=*@struct HKL__;
+#HMENU=*@struct HMENU__;
+#HMONITOR=*@struct HMONITOR__;
+#HRAWINPUT=*@struct HRAWINPUT__;
+#HRGN=*@struct HRGN__;
+#HSYNTHETICPOINTERDEVICE=*@struct HSYNTHETICPOINTERDEVICE__;
+#HTOUCHINPUT=*@struct HTOUCHINPUT__;
+#HWINEVENTHOOK=*@struct HWINEVENTHOOK__;
+#HWINSTA=*@struct HWINSTA__;
+#HWND=*@struct HWND__;
+!family user32 win64 dll
+ActivateKeyboardLayout|#HKL;|hkl:#HKL;,Flags:u||0
+AddClipboardFormatListener|i|hwnd:#HWND;||0
+AdjustWindowRect|i|lpRect:*@struct tagRECT;,dwStyle:m,bMenu:i||0
+AdjustWindowRectEx|i|lpRect:*@struct tagRECT;,dwStyle:m,bMenu:i,dwExStyle:m||0
+AdjustWindowRectExForDpi|i|lpRect:*@struct tagRECT;,dwStyle:m,bMenu:i,dwExStyle:m,dpi:u||0
+AllowSetForegroundWindow|i|dwProcessId:m||0
+AnimateWindow|i|hWnd:#HWND;,dwTime:m,dwFlags:m||0
+AnyPopup|i|||0
+AppendMenuA|i|hMenu:#HMENU;,uFlags:u,uIDNewItem:r,lpNewItem:^c||0
+AppendMenuW|i|hMenu:#HMENU;,uFlags:u,uIDNewItem:r,lpNewItem:^w||0
+AreDpiAwarenessContextsEqual|i|dpiContextA:*@struct DPI_AWARENESS_CONTEXT__;,dpiContextB:*@struct DPI_AWARENESS_CONTEXT__;||0
+ArrangeIconicWindows|u|hWnd:#HWND;||0
+AttachThreadInput|i|idAttach:m,idAttachTo:m,fAttach:i||0
+BeginDeferWindowPos|#HANDLE;|nNumWindows:i||0
+BeginPaint|#HDC;|hWnd:#HWND;,lpPaint:*@struct tagPAINTSTRUCT;||0
+BlockInput|i|fBlockIt:i||0
+BringWindowToTop|i|hWnd:#HWND;||0
+BroadcastSystemMessageA|l|flags:m,lpInfo:*m,Msg:u,wParam:r,lParam:q||0
+BroadcastSystemMessageExA|l|flags:m,lpInfo:*m,Msg:u,wParam:r,lParam:q,pbsmInfo:*@struct BSMINFO;||0
+BroadcastSystemMessageExW|l|flags:m,lpInfo:*m,Msg:u,wParam:r,lParam:q,pbsmInfo:*@struct BSMINFO;||0
+BroadcastSystemMessageW|l|flags:m,lpInfo:*m,Msg:u,wParam:r,lParam:q||0
+CalculatePopupWindowPosition|i|anchorPoint:^@POINT;,windowSize:^@SIZE;,flags:u,excludeRect:*@RECT;,popupWindowPosition:*@RECT;||0
+CallMsgFilterA|i|lpMsg:*@struct tagMSG;,nCode:i||0
+CallMsgFilterW|i|lpMsg:*@struct tagMSG;,nCode:i||0
+CallNextHookEx|q|hhk:#HHOOK;,nCode:i,wParam:r,lParam:q||0
+CallWindowProcA|q|lpPrevWndFunc:p,hWnd:#HWND;,Msg:u,wParam:r,lParam:q||0
+CallWindowProcW|q|lpPrevWndFunc:p,hWnd:#HWND;,Msg:u,wParam:r,lParam:q||0
+CancelShutdown|i|||0
+CascadeWindows|t|hwndParent:#HWND;,wHow:u,lpRect:^@RECT;,cKids:u,lpKids:^#HWND;||0
+ChangeClipboardChain|i|hWndRemove:#HWND;,hWndNewNext:#HWND;||0
+ChangeDisplaySettingsA|l|lpDevMode:*@struct _devicemodeA;,dwFlags:m||0
+ChangeDisplaySettingsExA|l|lpszDeviceName:^c,lpDevMode:*@struct _devicemodeA;,hwnd:#HWND;,dwflags:m,lParam:*v||0
+ChangeDisplaySettingsExW|l|lpszDeviceName:^w,lpDevMode:*@struct _devicemodeW;,hwnd:#HWND;,dwflags:m,lParam:*v||0
+ChangeDisplaySettingsW|l|lpDevMode:*@struct _devicemodeW;,dwFlags:m||0
+ChangeMenuA|i|hMenu:#HMENU;,cmd:u,lpszNewItem:^c,cmdInsert:u,flags:u||0
+ChangeMenuW|i|hMenu:#HMENU;,cmd:u,lpszNewItem:^w,cmdInsert:u,flags:u||0
+ChangeWindowMessageFilter|i|message:u,dwFlag:m||0
+ChangeWindowMessageFilterEx|i|hwnd:#HWND;,message:u,action:m,pChangeFilterStruct:*@struct tagCHANGEFILTERSTRUCT;||0
+CharLowerA|*c|lpsz:*c||0
+CharLowerBuffA|m|lpsz:*c,cchLength:m||0
+CharLowerBuffW|m|lpsz:*w,cchLength:m||0
+CharLowerW|*w|lpsz:*w||0
+CharNextA|*c|lpsz:^c||0
+CharNextExA|*c|CodePage:t,lpCurrentChar:^c,dwFlags:m||0
+CharNextW|*w|lpsz:^w||0
+CharPrevA|*c|lpszStart:^c,lpszCurrent:^c||0
+CharPrevExA|*c|CodePage:t,lpStart:^c,lpCurrentChar:^c,dwFlags:m||0
+CharPrevW|*w|lpszStart:^w,lpszCurrent:^w||0
+CharToOemA|i|lpszSrc:^c,lpszDst:*c||0
+CharToOemBuffA|i|lpszSrc:^c,lpszDst:*c,cchDstLength:m||0
+CharToOemBuffW|i|lpszSrc:^w,lpszDst:*c,cchDstLength:m||0
+CharToOemW|i|lpszSrc:^w,lpszDst:*c||0
+CharUpperA|*c|lpsz:*c||0
+CharUpperBuffA|m|lpsz:*c,cchLength:m||0
+CharUpperBuffW|m|lpsz:*w,cchLength:m||0
+CharUpperW|*w|lpsz:*w||0
+CheckDlgButton|i|hDlg:#HWND;,nIDButton:i,uCheck:u||0
+CheckMenuItem|m|hMenu:#HMENU;,uIDCheckItem:u,uCheck:u||0
+CheckMenuRadioItem|i|hmenu:#HMENU;,first:u,last:u,check:u,flags:u||0
+CheckRadioButton|i|hDlg:#HWND;,nIDFirstButton:i,nIDLastButton:i,nIDCheckButton:i||0
+ClientToScreen|i|hWnd:#HWND;,lpPoint:*@struct tagPOINT;||0
+ClipCursor|i|lpRect:^@RECT;||0
+CloseClipboard|i|||0
+CloseDesktop|i|hDesktop:#HDESK;||0
+CloseGestureInfoHandle|i|hGestureInfo:#HGESTUREINFO;||0
+CloseTouchInputHandle|i|hTouchInput:#HTOUCHINPUT;||0
+CloseWindow|i|hWnd:#HWND;||0
+CloseWindowStation|i|hWinSta:#HWINSTA;||0
+CopyAcceleratorTableA|i|hAccelSrc:#HACCEL;,lpAccelDst:*@struct tagACCEL;,cAccelEntries:i||0
+CopyAcceleratorTableW|i|hAccelSrc:#HACCEL;,lpAccelDst:*@struct tagACCEL;,cAccelEntries:i||0
+CopyIcon|#HICON;|hIcon:#HICON;||0
+CopyImage|#HANDLE;|h:#HANDLE;,type:u,cx:i,cy:i,flags:u||0
+CopyRect|i|lprcDst:*@struct tagRECT;,lprcSrc:^@RECT;||0
+CountClipboardFormats|i|||0
+CreateAcceleratorTableA|#HACCEL;|paccel:*@struct tagACCEL;,cAccel:i||0
+CreateAcceleratorTableW|#HACCEL;|paccel:*@struct tagACCEL;,cAccel:i||0
+CreateCaret|i|hWnd:#HWND;,hBitmap:#HBITMAP;,nWidth:i,nHeight:i||0
+CreateCursor|#HICON;|hInst:#HINSTANCE;,xHotSpot:i,yHotSpot:i,nWidth:i,nHeight:i,pvANDPlane:^v,pvXORPlane:^v||0
+CreateDesktopA|#HDESK;|lpszDesktop:^c,lpszDevice:^c,pDevmode:*@struct _devicemodeA;,dwFlags:m,dwDesiredAccess:m,lpsa:*@struct _SECURITY_ATTRIBUTES;||0
+CreateDesktopExA|#HDESK;|lpszDesktop:^c,lpszDevice:^c,pDevmode:*@DEVMODEA;,dwFlags:m,dwDesiredAccess:m,lpsa:*@struct _SECURITY_ATTRIBUTES;,ulHeapSize:m,pvoid:*v||0
+CreateDesktopExW|#HDESK;|lpszDesktop:^w,lpszDevice:^w,pDevmode:*@DEVMODEW;,dwFlags:m,dwDesiredAccess:m,lpsa:*@struct _SECURITY_ATTRIBUTES;,ulHeapSize:m,pvoid:*v||0
+CreateDesktopW|#HDESK;|lpszDesktop:^w,lpszDevice:^w,pDevmode:*@struct _devicemodeW;,dwFlags:m,dwDesiredAccess:m,lpsa:*@struct _SECURITY_ATTRIBUTES;||0
+CreateDialogIndirectParamA|#HWND;|hInstance:#HINSTANCE;,lpTemplate:^@DLGTEMPLATE;,hWndParent:#HWND;,lpDialogFunc:p,dwInitParam:q||0
+CreateDialogIndirectParamW|#HWND;|hInstance:#HINSTANCE;,lpTemplate:^@DLGTEMPLATE;,hWndParent:#HWND;,lpDialogFunc:p,dwInitParam:q||0
+CreateDialogParamA|#HWND;|hInstance:#HINSTANCE;,lpTemplateName:^c,hWndParent:#HWND;,lpDialogFunc:p,dwInitParam:q||0
+CreateDialogParamW|#HWND;|hInstance:#HINSTANCE;,lpTemplateName:^w,hWndParent:#HWND;,lpDialogFunc:p,dwInitParam:q||0
+CreateIcon|#HICON;|hInstance:#HINSTANCE;,nWidth:i,nHeight:i,cPlanes:h,cBitsPixel:h,lpbANDbits:^h,lpbXORbits:^h||0
+CreateIconFromResource|#HICON;|presbits:*h,dwResSize:m,fIcon:i,dwVer:m||0
+CreateIconFromResourceEx|#HICON;|presbits:*h,dwResSize:m,fIcon:i,dwVer:m,cxDesired:i,cyDesired:i,Flags:u||0
+CreateIconIndirect|#HICON;|piconinfo:*@ICONINFO;||0
+CreateMDIWindowA|#HWND;|lpClassName:^c,lpWindowName:^c,dwStyle:m,X:i,Y:i,nWidth:i,nHeight:i,hWndParent:#HWND;,hInstance:#HINSTANCE;,lParam:q||0
+CreateMDIWindowW|#HWND;|lpClassName:^w,lpWindowName:^w,dwStyle:m,X:i,Y:i,nWidth:i,nHeight:i,hWndParent:#HWND;,hInstance:#HINSTANCE;,lParam:q||0
+CreateMenu|#HMENU;|||0
+CreatePopupMenu|#HMENU;|||0
+CreateWindowExA|#HWND;|dwExStyle:m,lpClassName:^c,lpWindowName:^c,dwStyle:m,X:i,Y:i,nWidth:i,nHeight:i,hWndParent:#HWND;,hMenu:#HMENU;,hInstance:#HINSTANCE;,lpParam:*v||0
+CreateWindowExW|#HWND;|dwExStyle:m,lpClassName:^w,lpWindowName:^w,dwStyle:m,X:i,Y:i,nWidth:i,nHeight:i,hWndParent:#HWND;,hMenu:#HMENU;,hInstance:#HINSTANCE;,lpParam:*v||0
+CreateWindowStationA|#HWINSTA;|lpwinsta:^c,dwFlags:m,dwDesiredAccess:m,lpsa:*@struct _SECURITY_ATTRIBUTES;||0
+CreateWindowStationW|#HWINSTA;|lpwinsta:^w,dwFlags:m,dwDesiredAccess:m,lpsa:*@struct _SECURITY_ATTRIBUTES;||0
+DefDlgProcA|q|hDlg:#HWND;,Msg:u,wParam:r,lParam:q||0
+DefDlgProcW|q|hDlg:#HWND;,Msg:u,wParam:r,lParam:q||0
+DefFrameProcA|q|hWnd:#HWND;,hWndMDIClient:#HWND;,uMsg:u,wParam:r,lParam:q||0
+DefFrameProcW|q|hWnd:#HWND;,hWndMDIClient:#HWND;,uMsg:u,wParam:r,lParam:q||0
+DefMDIChildProcA|q|hWnd:#HWND;,uMsg:u,wParam:r,lParam:q||0
+DefMDIChildProcW|q|hWnd:#HWND;,uMsg:u,wParam:r,lParam:q||0
+DefRawInputProc|q|paRawInput:**@struct tagRAWINPUT;,nInput:i,cbSizeHeader:u||0
+DefWindowProcA|q|hWnd:#HWND;,Msg:u,wParam:r,lParam:q||0
+DefWindowProcW|q|hWnd:#HWND;,Msg:u,wParam:r,lParam:q||0
+DeferWindowPos|#HANDLE;|hWinPosInfo:#HANDLE;,hWnd:#HWND;,hWndInsertAfter:#HWND;,x:i,y:i,cx:i,cy:i,uFlags:u||0
+DeleteMenu|i|hMenu:#HMENU;,uPosition:u,uFlags:u||0
+DeregisterShellHookWindow|i|hwnd:#HWND;||0
+DestroyAcceleratorTable|i|hAccel:#HACCEL;||0
+DestroyCaret|i|||0
+DestroyCursor|i|hCursor:#HICON;||0
+DestroyIcon|i|hIcon:#HICON;||0
+DestroyMenu|i|hMenu:#HMENU;||0
+DestroySyntheticPointerDevice|v|device:#HSYNTHETICPOINTERDEVICE;||0
+DestroyWindow|i|hWnd:#HWND;||0
+DialogBoxIndirectParamA|q|hInstance:#HINSTANCE;,hDialogTemplate:^@DLGTEMPLATE;,hWndParent:#HWND;,lpDialogFunc:p,dwInitParam:q||0
+DialogBoxIndirectParamW|q|hInstance:#HINSTANCE;,hDialogTemplate:^@DLGTEMPLATE;,hWndParent:#HWND;,lpDialogFunc:p,dwInitParam:q||0
+DialogBoxParamA|q|hInstance:#HINSTANCE;,lpTemplateName:^c,hWndParent:#HWND;,lpDialogFunc:p,dwInitParam:q||0
+DialogBoxParamW|q|hInstance:#HINSTANCE;,lpTemplateName:^w,hWndParent:#HWND;,lpDialogFunc:p,dwInitParam:q||0
+DisableProcessWindowsGhosting|v|||0
+DispatchMessageA|q|lpMsg:^@MSG;||0
+DispatchMessageW|q|lpMsg:^@MSG;||0
+DisplayConfigGetDeviceInfo|l|requestPacket:*@DISPLAYCONFIG_DEVICE_INFO_HEADER;||0
+DisplayConfigSetDeviceInfo|l|setPacket:*@DISPLAYCONFIG_DEVICE_INFO_HEADER;||0
+DlgDirListA|i|hDlg:#HWND;,lpPathSpec:*c,nIDListBox:i,nIDStaticPath:i,uFileType:u||0
+DlgDirListComboBoxA|i|hDlg:#HWND;,lpPathSpec:*c,nIDComboBox:i,nIDStaticPath:i,uFiletype:u||0
+DlgDirListComboBoxW|i|hDlg:#HWND;,lpPathSpec:*w,nIDComboBox:i,nIDStaticPath:i,uFiletype:u||0
+DlgDirListW|i|hDlg:#HWND;,lpPathSpec:*w,nIDListBox:i,nIDStaticPath:i,uFileType:u||0
+DlgDirSelectComboBoxExA|i|hwndDlg:#HWND;,lpString:*c,cchOut:i,idComboBox:i||0
+DlgDirSelectComboBoxExW|i|hwndDlg:#HWND;,lpString:*w,cchOut:i,idComboBox:i||0
+DlgDirSelectExA|i|hwndDlg:#HWND;,lpString:*c,chCount:i,idListBox:i||0
+DlgDirSelectExW|i|hwndDlg:#HWND;,lpString:*w,chCount:i,idListBox:i||0
+DragObject|m|hwndParent:#HWND;,hwndFrom:#HWND;,fmt:u,data:r,hcur:#HICON;||0
+DrawAnimatedRects|i|hwnd:#HWND;,idAni:i,lprcFrom:^@RECT;,lprcTo:^@RECT;||0
+DrawCaption|i|hwnd:#HWND;,hdc:#HDC;,lprect:^@RECT;,flags:u||0
+DrawEdge|i|hdc:#HDC;,qrc:*@struct tagRECT;,edge:u,grfFlags:u||0
+DrawFocusRect|i|hDC:#HDC;,lprc:^@RECT;||0
+DrawFrameControl|i|a1:#HDC;,a2:*@struct tagRECT;,a3:u,a4:u||0
+DrawIcon|i|hDC:#HDC;,X:i,Y:i,hIcon:#HICON;||0
+DrawIconEx|i|hdc:#HDC;,xLeft:i,yTop:i,hIcon:#HICON;,cxWidth:i,cyWidth:i,istepIfAniCur:u,hbrFlickerFreeDraw:#HBRUSH;,diFlags:u||0
+DrawMenuBar|i|hWnd:#HWND;||0
+DrawStateA|i|hdc:#HDC;,hbrFore:#HBRUSH;,qfnCallBack:p,lData:q,wData:r,x:i,y:i,cx:i,cy:i,uFlags:u||0
+DrawStateW|i|hdc:#HDC;,hbrFore:#HBRUSH;,qfnCallBack:p,lData:q,wData:r,x:i,y:i,cx:i,cy:i,uFlags:u||0
+DrawTextA|i|hdc:#HDC;,lpchText:^c,cchText:i,lprc:*@struct tagRECT;,format:u||0
+DrawTextExA|i|hdc:#HDC;,lpchText:*c,cchText:i,lprc:*@struct tagRECT;,format:u,lpdtp:*@struct tagDRAWTEXTPARAMS;||0
+DrawTextExW|i|hdc:#HDC;,lpchText:*w,cchText:i,lprc:*@struct tagRECT;,format:u,lpdtp:*@struct tagDRAWTEXTPARAMS;||0
+DrawTextW|i|hdc:#HDC;,lpchText:^w,cchText:i,lprc:*@struct tagRECT;,format:u||0
+EmptyClipboard|i|||0
+EnableMenuItem|i|hMenu:#HMENU;,uIDEnableItem:u,uEnable:u||0
+EnableMouseInPointer|i|fEnable:i||0
+EnableNonClientDpiScaling|i|hwnd:#HWND;||0
+EnableScrollBar|i|hWnd:#HWND;,wSBflags:u,wArrows:u||0
+EnableWindow|i|hWnd:#HWND;,bEnable:i||0
+EndDeferWindowPos|i|hWinPosInfo:#HANDLE;||0
+EndDialog|i|hDlg:#HWND;,nResult:q||0
+EndMenu|i|||0
+EndPaint|i|hWnd:#HWND;,lpPaint:^@PAINTSTRUCT;||0
+EndTask|i|hWnd:#HWND;,fShutDown:i,fForce:i||0
+EnumChildWindows|i|hWndParent:#HWND;,lpEnumFunc:p,lParam:q||0
+EnumClipboardFormats|u|format:u||0
+EnumDesktopWindows|i|hDesktop:#HDESK;,lpfn:p,lParam:q||0
+EnumDesktopsA|i|hwinsta:#HWINSTA;,lpEnumFunc:p,lParam:q||0
+EnumDesktopsW|i|hwinsta:#HWINSTA;,lpEnumFunc:p,lParam:q||0
+EnumDisplayDevicesA|i|lpDevice:^c,iDevNum:m,lpDisplayDevice:*@struct _DISPLAY_DEVICEA;,dwFlags:m||0
+EnumDisplayDevicesW|i|lpDevice:^w,iDevNum:m,lpDisplayDevice:*@struct _DISPLAY_DEVICEW;,dwFlags:m||0
+EnumDisplayMonitors|i|hdc:#HDC;,lprcClip:^@RECT;,lpfnEnum:p,dwData:q||0
+EnumDisplaySettingsA|i|lpszDeviceName:^c,iModeNum:m,lpDevMode:*@struct _devicemodeA;||0
+EnumDisplaySettingsExA|i|lpszDeviceName:^c,iModeNum:m,lpDevMode:*@struct _devicemodeA;,dwFlags:m||0
+EnumDisplaySettingsExW|i|lpszDeviceName:^w,iModeNum:m,lpDevMode:*@struct _devicemodeW;,dwFlags:m||0
+EnumDisplaySettingsW|i|lpszDeviceName:^w,iModeNum:m,lpDevMode:*@struct _devicemodeW;||0
+EnumPropsA|i|hWnd:#HWND;,lpEnumFunc:p||0
+EnumPropsExA|i|hWnd:#HWND;,lpEnumFunc:p,lParam:q||0
+EnumPropsExW|i|hWnd:#HWND;,lpEnumFunc:p,lParam:q||0
+EnumPropsW|i|hWnd:#HWND;,lpEnumFunc:p||0
+EnumThreadWindows|i|dwThreadId:m,lpfn:p,lParam:q||0
+EnumWindowStationsA|i|lpEnumFunc:p,lParam:q||0
+EnumWindowStationsW|i|lpEnumFunc:p,lParam:q||0
+EnumWindows|i|lpEnumFunc:p,lParam:q||0
+EqualRect|i|lprc1:^@RECT;,lprc2:^@RECT;||0
+EvaluateProximityToPolygon|i|numVertices:u,controlPolygon:^@POINT;,pHitTestingInput:^@TOUCH_HIT_TESTING_INPUT;,pProximityEval:*@TOUCH_HIT_TESTING_PROXIMITY_EVALUATION;||0
+EvaluateProximityToRect|i|controlBoundingBox:^@RECT;,pHitTestingInput:^@TOUCH_HIT_TESTING_INPUT;,pProximityEval:*@TOUCH_HIT_TESTING_PROXIMITY_EVALUATION;||0
+ExcludeUpdateRgn|i|hDC:#HDC;,hWnd:#HWND;||0
+ExitWindowsEx|i|uFlags:u,dwReason:m||0
+FillRect|i|hDC:#HDC;,lprc:^@RECT;,hbr:#HBRUSH;||0
+FindWindowA|#HWND;|lpClassName:^c,lpWindowName:^c||0
+FindWindowExA|#HWND;|hWndParent:#HWND;,hWndChildAfter:#HWND;,lpszClass:^c,lpszWindow:^c||0
+FindWindowExW|#HWND;|hWndParent:#HWND;,hWndChildAfter:#HWND;,lpszClass:^w,lpszWindow:^w||0
+FindWindowW|#HWND;|lpClassName:^w,lpWindowName:^w||0
+FlashWindow|i|hWnd:#HWND;,bInvert:i||0
+FlashWindowEx|i|pfwi:*@struct FLASHWINFO;||0
+FrameRect|i|hDC:#HDC;,lprc:^@RECT;,hbr:#HBRUSH;||0
+GetActiveWindow|#HWND;|||0
+GetAltTabInfoA|i|hwnd:#HWND;,iItem:i,pati:*@struct tagALTTABINFO;,pszItemText:*c,cchItemText:u||0
+GetAltTabInfoW|i|hwnd:#HWND;,iItem:i,pati:*@struct tagALTTABINFO;,pszItemText:*w,cchItemText:u||0
+GetAncestor|#HWND;|hwnd:#HWND;,gaFlags:u||0
+GetAsyncKeyState|s|vKey:i||0
+GetAwarenessFromDpiAwarenessContext|i|value:*@struct DPI_AWARENESS_CONTEXT__;||0
+GetCIMSSM|i|inputMessageSource:*@INPUT_MESSAGE_SOURCE;||0
+GetCapture|#HWND;|||0
+GetCaretBlinkTime|u|||0
+GetCaretPos|i|lpPoint:*@struct tagPOINT;||0
+GetClassInfoA|i|hInstance:#HINSTANCE;,lpClassName:^c,lpWndClass:*@struct tagWNDCLASSA;||0
+GetClassInfoExA|i|hInstance:#HINSTANCE;,lpszClass:^c,lpwcx:*@struct tagWNDCLASSEXA;||0
+GetClassInfoExW|i|hInstance:#HINSTANCE;,lpszClass:^w,lpwcx:*@struct tagWNDCLASSEXW;||0
+GetClassInfoW|i|hInstance:#HINSTANCE;,lpClassName:^w,lpWndClass:*@struct tagWNDCLASSW;||0
+GetClassLongA|m|hWnd:#HWND;,nIndex:i||0
+GetClassLongPtrA|r|hWnd:#HWND;,nIndex:i||0
+GetClassLongPtrW|r|hWnd:#HWND;,nIndex:i||0
+GetClassLongW|m|hWnd:#HWND;,nIndex:i||0
+GetClassNameA|i|hWnd:#HWND;,lpClassName:*c,nMaxCount:i||0
+GetClassNameW|i|hWnd:#HWND;,lpClassName:*w,nMaxCount:i||0
+GetClassWord|t|hWnd:#HWND;,nIndex:i||0
+GetClientRect|i|hWnd:#HWND;,lpRect:*@struct tagRECT;||0
+GetClipCursor|i|lpRect:*@struct tagRECT;||0
+GetClipboardData|#HANDLE;|uFormat:u||0
+GetClipboardFormatNameA|i|format:u,lpszFormatName:*c,cchMaxCount:i||0
+GetClipboardFormatNameW|i|format:u,lpszFormatName:*w,cchMaxCount:i||0
+GetClipboardOwner|#HWND;|||0
+GetClipboardSequenceNumber|m|||0
+GetClipboardViewer|#HWND;|||0
+GetComboBoxInfo|i|hwndCombo:#HWND;,pcbi:*@struct tagCOMBOBOXINFO;||0
+GetCurrentInputMessageSource|i|inputMessageSource:*@INPUT_MESSAGE_SOURCE;||0
+GetCursor|#HICON;|||0
+GetCursorInfo|i|pci:*@struct tagCURSORINFO;||0
+GetCursorPos|i|lpPoint:*@struct tagPOINT;||0
+GetDC|#HDC;|hWnd:#HWND;||0
+GetDCEx|#HDC;|hWnd:#HWND;,hrgnClip:#HRGN;,flags:m||0
+GetDesktopWindow|#HWND;|||0
+GetDialogBaseUnits|l|||0
+GetDialogControlDpiChangeBehavior|u|hWnd:#HWND;||0
+GetDialogDpiChangeBehavior|u|hDlg:#HWND;||0
+GetDisplayAutoRotationPreferences|i|pOrientation:*u||0
+GetDisplayConfigBufferSizes|l|flags:u,numPathArrayElements:*u,numModeInfoArrayElements:*u||0
+GetDlgCtrlID|i|hWnd:#HWND;||0
+GetDlgItem|#HWND;|hDlg:#HWND;,nIDDlgItem:i||0
+GetDlgItemInt|u|hDlg:#HWND;,nIDDlgItem:i,lpTranslated:*i,bSigned:i||0
+GetDlgItemTextA|u|hDlg:#HWND;,nIDDlgItem:i,lpString:*c,cchMax:i||0
+GetDlgItemTextW|u|hDlg:#HWND;,nIDDlgItem:i,lpString:*w,cchMax:i||0
+GetDoubleClickTime|u|||0
+GetDpiAwarenessContextForProcess|*@struct DPI_AWARENESS_CONTEXT__;|hProcess:#HANDLE;||0
+GetDpiForSystem|u|||0
+GetDpiForWindow|u|hwnd:#HWND;||0
+GetDpiFromDpiAwarenessContext|u|value:*@struct DPI_AWARENESS_CONTEXT__;||0
+GetFocus|#HWND;|||0
+GetForegroundWindow|#HWND;|||0
+GetGUIThreadInfo|i|idThread:m,pgui:*@struct tagGUITHREADINFO;||0
+GetGestureConfig|i|hwnd:#HWND;,dwReserved:m,dwFlags:m,pcIDs:*u,pGestureConfig:*@struct tagGESTURECONFIG;,cbSize:u||0
+GetGestureExtraArgs|i|hGestureInfo:#HGESTUREINFO;,cbExtraArgs:u,pExtraArgs:*h||0
+GetGestureInfo|i|hGestureInfo:#HGESTUREINFO;,pGestureInfo:*@struct tagGESTUREINFO;||0
+GetGuiResources|m|hProcess:#HANDLE;,uiFlags:m||0
+GetIconInfo|i|hIcon:#HICON;,piconinfo:*@ICONINFO;||0
+GetIconInfoExA|i|hicon:#HICON;,piconinfo:*@struct _ICONINFOEXA;||0
+GetIconInfoExW|i|hicon:#HICON;,piconinfo:*@struct _ICONINFOEXW;||0
+GetInputState|i|||0
+GetKBCodePage|u|||0
+GetKeyNameTextA|i|lParam:l,lpString:*c,cchSize:i||0
+GetKeyNameTextW|i|lParam:l,lpString:*w,cchSize:i||0
+GetKeyState|s|nVirtKey:i||0
+GetKeyboardLayout|#HKL;|idThread:m||0
+GetKeyboardLayoutList|i|nBuff:i,lpList:*#HKL;||0
+GetKeyboardLayoutNameA|i|pwszKLID:*c||0
+GetKeyboardLayoutNameW|i|pwszKLID:*w||0
+GetKeyboardState|i|lpKeyState:*h||0
+GetKeyboardType|i|nTypeFlag:i||0
+GetLastActivePopup|#HWND;|hWnd:#HWND;||0
+GetLastInputInfo|i|plii:*@struct tagLASTINPUTINFO;||0
+GetLayeredWindowAttributes|i|hwnd:#HWND;,pcrKey:*m,pbAlpha:*h,pdwFlags:*m||0
+GetListBoxInfo|m|hwnd:#HWND;||0
+GetMenu|#HMENU;|hWnd:#HWND;||0
+GetMenuBarInfo|i|hwnd:#HWND;,idObject:l,idItem:l,pmbi:*@struct tagMENUBARINFO;||0
+GetMenuCheckMarkDimensions|l|||0
+GetMenuContextHelpId|m|a1:#HMENU;||0
+GetMenuDefaultItem|u|hMenu:#HMENU;,fByPos:u,gmdiFlags:u||0
+GetMenuInfo|i|a1:#HMENU;,a2:*@struct tagMENUINFO;||0
+GetMenuItemCount|i|hMenu:#HMENU;||0
+GetMenuItemID|u|hMenu:#HMENU;,nPos:i||0
+GetMenuItemInfoA|i|hmenu:#HMENU;,item:u,fByPosition:i,lpmii:*@struct tagMENUITEMINFOA;||0
+GetMenuItemInfoW|i|hmenu:#HMENU;,item:u,fByPosition:i,lpmii:*@struct tagMENUITEMINFOW;||0
+GetMenuItemRect|i|hWnd:#HWND;,hMenu:#HMENU;,uItem:u,lprcItem:*@struct tagRECT;||0
+GetMenuState|u|hMenu:#HMENU;,uId:u,uFlags:u||0
+GetMenuStringA|i|hMenu:#HMENU;,uIDItem:u,lpString:*c,cchMax:i,flags:u||0
+GetMenuStringW|i|hMenu:#HMENU;,uIDItem:u,lpString:*w,cchMax:i,flags:u||0
+GetMessageA|i|lpMsg:*@struct tagMSG;,hWnd:#HWND;,wMsgFilterMin:u,wMsgFilterMax:u||0
+GetMessageExtraInfo|q|||0
+GetMessagePos|m|||0
+GetMessageTime|l|||0
+GetMessageW|i|lpMsg:*@struct tagMSG;,hWnd:#HWND;,wMsgFilterMin:u,wMsgFilterMax:u||0
+GetMonitorInfoA|i|hMonitor:#HMONITOR;,lpmi:*@struct tagMONITORINFO;||0
+GetMonitorInfoW|i|hMonitor:#HMONITOR;,lpmi:*@struct tagMONITORINFO;||0
+GetMouseMovePointsEx|i|cbSize:u,lppt:*@struct tagMOUSEMOVEPOINT;,lpptBuf:*@struct tagMOUSEMOVEPOINT;,nBufPoints:i,resolution:m||0
+GetNextDlgGroupItem|#HWND;|hDlg:#HWND;,hCtl:#HWND;,bPrevious:i||0
+GetNextDlgTabItem|#HWND;|hDlg:#HWND;,hCtl:#HWND;,bPrevious:i||0
+GetOpenClipboardWindow|#HWND;|||0
+GetParent|#HWND;|hWnd:#HWND;||0
+GetPhysicalCursorPos|i|lpPoint:*@struct tagPOINT;||0
+GetPointerCursorId|i|pointerId:u,cursorId:*u||0
+GetPointerDevice|i|device:#HANDLE;,pointerDevice:*@POINTER_DEVICE_INFO;||0
+GetPointerDeviceCursors|i|device:#HANDLE;,cursorCount:*u,deviceCursors:*@POINTER_DEVICE_CURSOR_INFO;||0
+GetPointerDeviceProperties|i|device:#HANDLE;,propertyCount:*u,pointerProperties:*@POINTER_DEVICE_PROPERTY;||0
+GetPointerDeviceRects|i|device:#HANDLE;,pointerDeviceRect:*@RECT;,displayRect:*@RECT;||0
+GetPointerDevices|i|deviceCount:*u,pointerDevices:*@POINTER_DEVICE_INFO;||0
+GetPointerFrameInfo|i|pointerId:u,pointerCount:*u,pointerInfo:*@POINTER_INFO;||0
+GetPointerFrameInfoHistory|i|pointerId:u,entriesCount:*u,pointerCount:*u,pointerInfo:*@POINTER_INFO;||0
+GetPointerFramePenInfo|i|pointerId:u,pointerCount:*u,penInfo:*@POINTER_PEN_INFO;||0
+GetPointerFramePenInfoHistory|i|pointerId:u,entriesCount:*u,pointerCount:*u,penInfo:*@POINTER_PEN_INFO;||0
+GetPointerFrameTouchInfo|i|pointerId:u,pointerCount:*u,touchInfo:*@POINTER_TOUCH_INFO;||0
+GetPointerFrameTouchInfoHistory|i|pointerId:u,entriesCount:*u,pointerCount:*u,touchInfo:*@POINTER_TOUCH_INFO;||0
+GetPointerInfo|i|pointerId:u,pointerInfo:*@POINTER_INFO;||0
+GetPointerInfoHistory|i|pointerId:u,entriesCount:*u,pointerInfo:*@POINTER_INFO;||0
+GetPointerInputTransform|i|pointerId:u,historyCount:u,inputTransform:*@INPUT_TRANSFORM;||0
+GetPointerPenInfo|i|pointerId:u,penInfo:*@POINTER_PEN_INFO;||0
+GetPointerPenInfoHistory|i|pointerId:u,entriesCount:*u,penInfo:*@POINTER_PEN_INFO;||0
+GetPointerTouchInfo|i|pointerId:u,touchInfo:*@POINTER_TOUCH_INFO;||0
+GetPointerTouchInfoHistory|i|pointerId:u,entriesCount:*u,touchInfo:*@POINTER_TOUCH_INFO;||0
+GetPointerType|i|pointerId:u,pointerType:*m||0
+GetPriorityClipboardFormat|i|paFormatPriorityList:*u,cFormats:i||0
+GetProcessDefaultLayout|i|pdwDefaultLayout:*m||0
+GetProcessWindowStation|#HWINSTA;|||0
+GetPropA|#HANDLE;|hWnd:#HWND;,lpString:^c||0
+GetPropW|#HANDLE;|hWnd:#HWND;,lpString:^w||0
+GetQueueStatus|m|flags:u||0
+GetRawInputBuffer|u|pData:*@struct tagRAWINPUT;,pcbSize:*u,cbSizeHeader:u||0
+GetRawInputData|u|hRawInput:#HRAWINPUT;,uiCommand:u,pData:*v,pcbSize:*u,cbSizeHeader:u||0
+GetRawInputDeviceInfoA|u|hDevice:#HANDLE;,uiCommand:u,pData:*v,pcbSize:*u||0
+GetRawInputDeviceInfoW|u|hDevice:#HANDLE;,uiCommand:u,pData:*v,pcbSize:*u||0
+GetRawInputDeviceList|u|pRawInputDeviceList:*@struct tagRAWINPUTDEVICELIST;,puiNumDevices:*u,cbSize:u||0
+GetRawPointerDeviceData|i|pointerId:u,historyCount:u,propertiesCount:u,pProperties:*@POINTER_DEVICE_PROPERTY;,pValues:*l||0
+GetRegisteredRawInputDevices|u|pRawInputDevices:*@struct tagRAWINPUTDEVICE;,puiNumDevices:*u,cbSize:u||0
+GetScrollBarInfo|i|hwnd:#HWND;,idObject:l,psbi:*@struct tagSCROLLBARINFO;||0
+GetScrollInfo|i|hwnd:#HWND;,nBar:i,lpsi:*@struct tagSCROLLINFO;||0
+GetScrollPos|i|hWnd:#HWND;,nBar:i||0
+GetScrollRange|i|hWnd:#HWND;,nBar:i,lpMinPos:*i,lpMaxPos:*i||0
+GetShellWindow|#HWND;|||0
+GetSubMenu|#HMENU;|hMenu:#HMENU;,nPos:i||0
+GetSysColor|m|nIndex:i||0
+GetSysColorBrush|#HBRUSH;|nIndex:i||0
+GetSystemDpiForProcess|u|hProcess:#HANDLE;||0
+GetSystemMenu|#HMENU;|hWnd:#HWND;,bRevert:i||0
+GetSystemMetrics|i|nIndex:i||0
+GetSystemMetricsForDpi|i|nIndex:i,dpi:u||0
+GetTabbedTextExtentA|m|hdc:#HDC;,lpString:^c,chCount:i,nTabPositions:i,lpnTabStopPositions:^i||0
+GetTabbedTextExtentW|m|hdc:#HDC;,lpString:^w,chCount:i,nTabPositions:i,lpnTabStopPositions:^i||0
+GetThreadDesktop|#HDESK;|dwThreadId:m||0
+GetThreadDpiAwarenessContext|*@struct DPI_AWARENESS_CONTEXT__;|||0
+GetThreadDpiHostingBehavior|i|||0
+GetTitleBarInfo|i|hwnd:#HWND;,pti:*@struct tagTITLEBARINFO;||0
+GetTopWindow|#HWND;|hWnd:#HWND;||0
+GetTouchInputInfo|i|hTouchInput:#HTOUCHINPUT;,cInputs:u,pInputs:*@struct tagTOUCHINPUT;,cbSize:i||0
+GetUnpredictedMessagePos|m|||0
+GetUpdateRect|i|hWnd:#HWND;,lpRect:*@struct tagRECT;,bErase:i||0
+GetUpdateRgn|i|hWnd:#HWND;,hRgn:#HRGN;,bErase:i||0
+GetUpdatedClipboardFormats|i|lpuiFormats:*u,cFormats:u,pcFormatsOut:*u||0
+GetUserObjectInformationA|i|hObj:#HANDLE;,nIndex:i,pvInfo:*v,nLength:m,lpnLengthNeeded:*m||0
+GetUserObjectInformationW|i|hObj:#HANDLE;,nIndex:i,pvInfo:*v,nLength:m,lpnLengthNeeded:*m||0
+GetUserObjectSecurity|i|hObj:#HANDLE;,pSIRequested:*m,pSID:*v,nLength:m,lpnLengthNeeded:*m||0
+GetWindow|#HWND;|hWnd:#HWND;,uCmd:u||0
+GetWindowContextHelpId|m|a1:#HWND;||0
+GetWindowDC|#HDC;|hWnd:#HWND;||0
+GetWindowDisplayAffinity|i|hWnd:#HWND;,pdwAffinity:*m||0
+GetWindowDpiAwarenessContext|*@struct DPI_AWARENESS_CONTEXT__;|hwnd:#HWND;||0
+GetWindowDpiHostingBehavior|i|hwnd:#HWND;||0
+GetWindowFeedbackSetting|i|hwnd:#HWND;,feedback:u,dwFlags:m,pSize:*u,config:*v||0
+GetWindowInfo|i|hwnd:#HWND;,pwi:*@struct tagWINDOWINFO;||0
+GetWindowLongA|l|hWnd:#HWND;,nIndex:i||0
+GetWindowLongPtrA|q|hWnd:#HWND;,nIndex:i||0
+GetWindowLongPtrW|q|hWnd:#HWND;,nIndex:i||0
+GetWindowLongW|l|hWnd:#HWND;,nIndex:i||0
+GetWindowModuleFileNameA|u|hwnd:#HWND;,pszFileName:*c,cchFileNameMax:u||0
+GetWindowModuleFileNameW|u|hwnd:#HWND;,pszFileName:*w,cchFileNameMax:u||0
+GetWindowPlacement|i|hWnd:#HWND;,lpwndpl:*@WINDOWPLACEMENT;||0
+GetWindowRect|i|hWnd:#HWND;,lpRect:*@struct tagRECT;||0
+GetWindowRgn|i|hWnd:#HWND;,hRgn:#HRGN;||0
+GetWindowRgnBox|i|hWnd:#HWND;,lprc:*@struct tagRECT;||0
+GetWindowTextA|i|hWnd:#HWND;,lpString:*c,nMaxCount:i||0
+GetWindowTextLengthA|i|hWnd:#HWND;||0
+GetWindowTextLengthW|i|hWnd:#HWND;||0
+GetWindowTextW|i|hWnd:#HWND;,lpString:*w,nMaxCount:i||0
+GetWindowThreadProcessId|m|hWnd:#HWND;,lpdwProcessId:*m||0
+GetWindowWord|t|hWnd:#HWND;,nIndex:i||0
+GrayStringA|i|hDC:#HDC;,hBrush:#HBRUSH;,lpOutputFunc:p,lpData:q,nCount:i,X:i,Y:i,nWidth:i,nHeight:i||0
+GrayStringW|i|hDC:#HDC;,hBrush:#HBRUSH;,lpOutputFunc:p,lpData:q,nCount:i,X:i,Y:i,nWidth:i,nHeight:i||0
+HideCaret|i|hWnd:#HWND;||0
+HiliteMenuItem|i|hWnd:#HWND;,hMenu:#HMENU;,uIDHiliteItem:u,uHilite:u||0
+InSendMessage|i|||0
+InSendMessageEx|m|lpReserved:*v||0
+InflateRect|i|lprc:*@struct tagRECT;,dx:i,dy:i||0
+InheritWindowMonitor|i|hwnd:#HWND;,hwndInherit:#HWND;||0
+InitializeTouchInjection|i|maxCount:u,dwMode:m||0
+InjectSyntheticPointerInput|i|device:#HSYNTHETICPOINTERDEVICE;,pointerInfo:^@POINTER_TYPE_INFO;,count:u||0
+InjectTouchInput|i|count:u,contacts:^@POINTER_TOUCH_INFO;||0
+InsertMenuA|i|hMenu:#HMENU;,uPosition:u,uFlags:u,uIDNewItem:r,lpNewItem:^c||0
+InsertMenuItemA|i|hmenu:#HMENU;,item:u,fByPosition:i,lpmi:^@MENUITEMINFOA;||0
+InsertMenuItemW|i|hmenu:#HMENU;,item:u,fByPosition:i,lpmi:^@MENUITEMINFOW;||0
+InsertMenuW|i|hMenu:#HMENU;,uPosition:u,uFlags:u,uIDNewItem:r,lpNewItem:^w||0
+InternalGetWindowText|i|hWnd:#HWND;,pString:*w,cchMaxCount:i||0
+IntersectRect|i|lprcDst:*@struct tagRECT;,lprcSrc1:^@RECT;,lprcSrc2:^@RECT;||0
+InvalidateRect|i|hWnd:#HWND;,lpRect:^@RECT;,bErase:i||0
+InvalidateRgn|i|hWnd:#HWND;,hRgn:#HRGN;,bErase:i||0
+InvertRect|i|hDC:#HDC;,lprc:^@RECT;||0
+IsCharAlphaA|i|ch:c||0
+IsCharAlphaNumericA|i|ch:c||0
+IsCharAlphaNumericW|i|ch:w||0
+IsCharAlphaW|i|ch:w||0
+IsCharLowerA|i|ch:c||0
+IsCharLowerW|i|ch:w||0
+IsCharUpperA|i|ch:c||0
+IsCharUpperW|i|ch:w||0
+IsChild|i|hWndParent:#HWND;,hWnd:#HWND;||0
+IsClipboardFormatAvailable|i|format:u||0
+IsDialogMessageA|i|hDlg:#HWND;,lpMsg:*@struct tagMSG;||0
+IsDialogMessageW|i|hDlg:#HWND;,lpMsg:*@struct tagMSG;||0
+IsDlgButtonChecked|u|hDlg:#HWND;,nIDButton:i||0
+IsGUIThread|i|bConvert:i||0
+IsHungAppWindow|i|hwnd:#HWND;||0
+IsIconic|i|hWnd:#HWND;||0
+IsImmersiveProcess|i|hProcess:#HANDLE;||0
+IsMenu|i|hMenu:#HMENU;||0
+IsMouseInPointerEnabled|i|||0
+IsProcessDPIAware|i|||0
+IsRectEmpty|i|lprc:^@RECT;||0
+IsTouchWindow|i|hwnd:#HWND;,pulFlags:*m||0
+IsValidDpiAwarenessContext|i|value:*@struct DPI_AWARENESS_CONTEXT__;||0
+IsWinEventHookInstalled|i|event:m||0
+IsWindow|i|hWnd:#HWND;||0
+IsWindowEnabled|i|hWnd:#HWND;||0
+IsWindowUnicode|i|hWnd:#HWND;||0
+IsWindowVisible|i|hWnd:#HWND;||0
+IsWow64Message|i|||0
+IsZoomed|i|hWnd:#HWND;||0
+KillTimer|i|hWnd:#HWND;,uIDEvent:r||0
+LoadAcceleratorsA|#HACCEL;|hInstance:#HINSTANCE;,lpTableName:^c||0
+LoadAcceleratorsW|#HACCEL;|hInstance:#HINSTANCE;,lpTableName:^w||0
+LoadBitmapA|#HBITMAP;|hInstance:#HINSTANCE;,lpBitmapName:^c||0
+LoadBitmapW|#HBITMAP;|hInstance:#HINSTANCE;,lpBitmapName:^w||0
+LoadCursorA|#HICON;|hInstance:#HINSTANCE;,lpCursorName:^c||0
+LoadCursorFromFileA|#HICON;|lpFileName:^c||0
+LoadCursorFromFileW|#HICON;|lpFileName:^w||0
+LoadCursorW|#HICON;|hInstance:#HINSTANCE;,lpCursorName:^w||0
+LoadIconA|#HICON;|hInstance:#HINSTANCE;,lpIconName:^c||0
+LoadIconW|#HICON;|hInstance:#HINSTANCE;,lpIconName:^w||0
+LoadImageA|#HANDLE;|hInst:#HINSTANCE;,name:^c,type:u,cx:i,cy:i,fuLoad:u||0
+LoadImageW|#HANDLE;|hInst:#HINSTANCE;,name:^w,type:u,cx:i,cy:i,fuLoad:u||0
+LoadKeyboardLayoutA|#HKL;|pwszKLID:^c,Flags:u||0
+LoadKeyboardLayoutW|#HKL;|pwszKLID:^w,Flags:u||0
+LoadMenuA|#HMENU;|hInstance:#HINSTANCE;,lpMenuName:^c||0
+LoadMenuIndirectA|#HMENU;|lpMenuTemplate:^v||0
+LoadMenuIndirectW|#HMENU;|lpMenuTemplate:^v||0
+LoadMenuW|#HMENU;|hInstance:#HINSTANCE;,lpMenuName:^w||0
+LoadStringA|i|hInstance:#HINSTANCE;,uID:u,lpBuffer:*c,cchBufferMax:i||1
+LoadStringW|i|hInstance:#HINSTANCE;,uID:u,lpBuffer:*w,cchBufferMax:i||1
+LockSetForegroundWindow|i|uLockCode:u||0
+LockWindowUpdate|i|hWndLock:#HWND;||0
+LockWorkStation|i|||0
+LogicalToPhysicalPoint|i|hWnd:#HWND;,lpPoint:*@struct tagPOINT;||0
+LogicalToPhysicalPointForPerMonitorDPI|i|hwnd:#HWND;,lpPoint:*@struct tagPOINT;||0
+LookupIconIdFromDirectory|i|presbits:*h,fIcon:i||0
+LookupIconIdFromDirectoryEx|i|presbits:*h,fIcon:i,cxDesired:i,cyDesired:i,Flags:u||0
+MapDialogRect|i|hDlg:#HWND;,lpRect:*@struct tagRECT;||0
+MapVirtualKeyA|u|uCode:u,uMapType:u||0
+MapVirtualKeyExA|u|uCode:u,uMapType:u,dwhkl:#HKL;||0
+MapVirtualKeyExW|u|uCode:u,uMapType:u,dwhkl:#HKL;||0
+MapVirtualKeyW|u|uCode:u,uMapType:u||0
+MapWindowPoints|i|hWndFrom:#HWND;,hWndTo:#HWND;,lpPoints:*@struct tagPOINT;,cPoints:u||0
+MessageBeep|i|uType:u||0
+MessageBoxA|i|hWnd:#HWND;,lpText:^c,lpCaption:^c,uType:u||0
+MessageBoxExA|i|hWnd:#HWND;,lpText:^c,lpCaption:^c,uType:u,wLanguageId:t||0
+MessageBoxExW|i|hWnd:#HWND;,lpText:^w,lpCaption:^w,uType:u,wLanguageId:t||0
+MessageBoxIndirectA|i|lpmbp:^@MSGBOXPARAMSA;||0
+MessageBoxIndirectW|i|lpmbp:^@MSGBOXPARAMSW;||0
+MessageBoxW|i|hWnd:#HWND;,lpText:^w,lpCaption:^w,uType:u||0
+ModifyMenuA|i|hMnu:#HMENU;,uPosition:u,uFlags:u,uIDNewItem:r,lpNewItem:^c||0
+ModifyMenuW|i|hMnu:#HMENU;,uPosition:u,uFlags:u,uIDNewItem:r,lpNewItem:^w||0
+MonitorFromRect|#HMONITOR;|lprc:^@RECT;,dwFlags:m||0
+MonitorFromWindow|#HMONITOR;|hwnd:#HWND;,dwFlags:m||0
+MoveWindow|i|hWnd:#HWND;,X:i,Y:i,nWidth:i,nHeight:i,bRepaint:i||0
+MsgWaitForMultipleObjects|m|nCount:m,pHandles:^#HANDLE;,fWaitAll:i,dwMilliseconds:m,dwWakeMask:m||0
+MsgWaitForMultipleObjectsEx|m|nCount:m,pHandles:^#HANDLE;,dwMilliseconds:m,dwWakeMask:m,dwFlags:m||0
+NotifyWinEvent|v|event:m,hwnd:#HWND;,idObject:l,idChild:l||0
+OemKeyScan|m|wOemChar:t||0
+OemToCharA|i|lpszSrc:^c,lpszDst:*c||0
+OemToCharBuffA|i|lpszSrc:^c,lpszDst:*c,cchDstLength:m||0
+OemToCharBuffW|i|lpszSrc:^c,lpszDst:*w,cchDstLength:m||0
+OemToCharW|i|lpszSrc:^c,lpszDst:*w||0
+OffsetRect|i|lprc:*@struct tagRECT;,dx:i,dy:i||0
+OpenClipboard|i|hWndNewOwner:#HWND;||0
+OpenDesktopA|#HDESK;|lpszDesktop:^c,dwFlags:m,fInherit:i,dwDesiredAccess:m||0
+OpenDesktopW|#HDESK;|lpszDesktop:^w,dwFlags:m,fInherit:i,dwDesiredAccess:m||0
+OpenIcon|i|hWnd:#HWND;||0
+OpenInputDesktop|#HDESK;|dwFlags:m,fInherit:i,dwDesiredAccess:m||0
+OpenWindowStationA|#HWINSTA;|lpszWinSta:^c,fInherit:i,dwDesiredAccess:m||0
+OpenWindowStationW|#HWINSTA;|lpszWinSta:^w,fInherit:i,dwDesiredAccess:m||0
+PackTouchHitTestingProximityEvaluation|q|pHitTestingInput:^@TOUCH_HIT_TESTING_INPUT;,pProximityEval:^@TOUCH_HIT_TESTING_PROXIMITY_EVALUATION;||0
+PaintDesktop|i|hdc:#HDC;||0
+PeekMessageA|i|lpMsg:*@struct tagMSG;,hWnd:#HWND;,wMsgFilterMin:u,wMsgFilterMax:u,wRemoveMsg:u||0
+PeekMessageW|i|lpMsg:*@struct tagMSG;,hWnd:#HWND;,wMsgFilterMin:u,wMsgFilterMax:u,wRemoveMsg:u||0
+PhysicalToLogicalPoint|i|hWnd:#HWND;,lpPoint:*@struct tagPOINT;||0
+PhysicalToLogicalPointForPerMonitorDPI|i|hwnd:#HWND;,lpPoint:*@struct tagPOINT;||0
+PostMessageA|i|hWnd:#HWND;,Msg:u,wParam:r,lParam:q||0
+PostMessageW|i|hWnd:#HWND;,Msg:u,wParam:r,lParam:q||0
+PostQuitMessage|v|nExitCode:i||0
+PostThreadMessageA|i|idThread:m,Msg:u,wParam:r,lParam:q||0
+PostThreadMessageW|i|idThread:m,Msg:u,wParam:r,lParam:q||0
+PrintWindow|i|hwnd:#HWND;,hdcBlt:#HDC;,nFlags:u||0
+PrivateExtractIconsA|u|szFileName:^c,nIconIndex:i,cxIcon:i,cyIcon:i,phicon:*#HICON;,piconid:*u,nIcons:u,flags:u||0
+PrivateExtractIconsW|u|szFileName:^w,nIconIndex:i,cxIcon:i,cyIcon:i,phicon:*#HICON;,piconid:*u,nIcons:u,flags:u||0
+QueryDisplayConfig|l|flags:u,numPathArrayElements:*u,pathArray:*@DISPLAYCONFIG_PATH_INFO;,numModeInfoArrayElements:*u,modeInfoArray:*@DISPLAYCONFIG_MODE_INFO;,currentTopologyId:*u||0
+RealGetWindowClassA|u|hwnd:#HWND;,ptszClassName:*c,cchClassNameMax:u||0
+RealGetWindowClassW|u|hwnd:#HWND;,ptszClassName:*w,cchClassNameMax:u||0
+RedrawWindow|i|hWnd:#HWND;,lprcUpdate:^@RECT;,hrgnUpdate:#HRGN;,flags:u||0
+RegisterClassA|t|lpWndClass:^@WNDCLASSA;||0
+RegisterClassExA|t|a1:^@WNDCLASSEXA;||0
+RegisterClassExW|t|a1:^@WNDCLASSEXW;||0
+RegisterClassW|t|lpWndClass:^@WNDCLASSW;||0
+RegisterClipboardFormatA|u|lpszFormat:^c||0
+RegisterClipboardFormatW|u|lpszFormat:^w||0
+RegisterDeviceNotificationA|*v|hRecipient:#HANDLE;,NotificationFilter:*v,Flags:m||0
+RegisterDeviceNotificationW|*v|hRecipient:#HANDLE;,NotificationFilter:*v,Flags:m||0
+RegisterHotKey|i|hWnd:#HWND;,id:i,fsModifiers:u,vk:u||0
+RegisterPointerDeviceNotifications|i|window:#HWND;,notifyRange:i||0
+RegisterPointerInputTarget|i|hwnd:#HWND;,pointerType:m||0
+RegisterPointerInputTargetEx|i|hwnd:#HWND;,pointerType:m,fObserve:i||0
+RegisterPowerSettingNotification|#HANDLE;|hRecipient:#HANDLE;,PowerSettingGuid:^@GUID;,Flags:m||0
+RegisterRawInputDevices|i|pRawInputDevices:^@RAWINPUTDEVICE;,uiNumDevices:u,cbSize:u||0
+RegisterShellHookWindow|i|hwnd:#HWND;||0
+RegisterSuspendResumeNotification|#HANDLE;|hRecipient:#HANDLE;,Flags:m||0
+RegisterTouchHitTestingWindow|i|hwnd:#HWND;,value:m||0
+RegisterTouchWindow|i|hwnd:#HWND;,ulFlags:m||0
+RegisterWindowMessageA|u|lpString:^c||0
+RegisterWindowMessageW|u|lpString:^w||0
+ReleaseCapture|i|||0
+ReleaseDC|i|hWnd:#HWND;,hDC:#HDC;||0
+RemoveClipboardFormatListener|i|hwnd:#HWND;||0
+RemoveMenu|i|hMenu:#HMENU;,uPosition:u,uFlags:u||0
+RemovePropA|#HANDLE;|hWnd:#HWND;,lpString:^c||0
+RemovePropW|#HANDLE;|hWnd:#HWND;,lpString:^w||0
+ReplyMessage|i|lResult:q||0
+ScreenToClient|i|hWnd:#HWND;,lpPoint:*@struct tagPOINT;||0
+ScrollDC|i|hDC:#HDC;,dx:i,dy:i,lprcScroll:^@RECT;,lprcClip:^@RECT;,hrgnUpdate:#HRGN;,lprcUpdate:*@struct tagRECT;||0
+ScrollWindow|i|hWnd:#HWND;,XAmount:i,YAmount:i,lpRect:^@RECT;,lpClipRect:^@RECT;||0
+ScrollWindowEx|i|hWnd:#HWND;,dx:i,dy:i,prcScroll:^@RECT;,prcClip:^@RECT;,hrgnUpdate:#HRGN;,prcUpdate:*@struct tagRECT;,flags:u||0
+SendDlgItemMessageA|q|hDlg:#HWND;,nIDDlgItem:i,Msg:u,wParam:r,lParam:q||0
+SendDlgItemMessageW|q|hDlg:#HWND;,nIDDlgItem:i,Msg:u,wParam:r,lParam:q||0
+SendInput|u|cInputs:u,pInputs:*@struct tagINPUT;,cbSize:i||0
+SendMessageA|q|hWnd:#HWND;,Msg:u,wParam:r,lParam:q||0
+SendMessageCallbackA|i|hWnd:#HWND;,Msg:u,wParam:r,lParam:q,lpResultCallBack:p,dwData:r||0
+SendMessageCallbackW|i|hWnd:#HWND;,Msg:u,wParam:r,lParam:q,lpResultCallBack:p,dwData:r||0
+SendMessageTimeoutA|q|hWnd:#HWND;,Msg:u,wParam:r,lParam:q,fuFlags:u,uTimeout:u,lpdwResult:*r||0
+SendMessageTimeoutW|q|hWnd:#HWND;,Msg:u,wParam:r,lParam:q,fuFlags:u,uTimeout:u,lpdwResult:*r||0
+SendMessageW|q|hWnd:#HWND;,Msg:u,wParam:r,lParam:q||0
+SendNotifyMessageA|i|hWnd:#HWND;,Msg:u,wParam:r,lParam:q||0
+SendNotifyMessageW|i|hWnd:#HWND;,Msg:u,wParam:r,lParam:q||0
+SetActiveWindow|#HWND;|hWnd:#HWND;||0
+SetCapture|#HWND;|hWnd:#HWND;||0
+SetCaretBlinkTime|i|uMSeconds:u||0
+SetCaretPos|i|X:i,Y:i||0
+SetClassLongA|m|hWnd:#HWND;,nIndex:i,dwNewLong:l||0
+SetClassLongPtrA|r|hWnd:#HWND;,nIndex:i,dwNewLong:q||0
+SetClassLongPtrW|r|hWnd:#HWND;,nIndex:i,dwNewLong:q||0
+SetClassLongW|m|hWnd:#HWND;,nIndex:i,dwNewLong:l||0
+SetClassWord|t|hWnd:#HWND;,nIndex:i,wNewWord:t||0
+SetClipboardData|#HANDLE;|uFormat:u,hMem:#HANDLE;||0
+SetClipboardViewer|#HWND;|hWndNewViewer:#HWND;||0
+SetCoalescableTimer|r|hWnd:#HWND;,nIDEvent:r,uElapse:u,lpTimerFunc:p,uToleranceDelay:m||0
+SetCursor|#HICON;|hCursor:#HICON;||0
+SetCursorPos|i|X:i,Y:i||0
+SetDebugErrorLevel|v|dwLevel:m||0
+SetDialogControlDpiChangeBehavior|i|hWnd:#HWND;,mask:u,values:u||0
+SetDialogDpiChangeBehavior|i|hDlg:#HWND;,mask:u,values:u||0
+SetDisplayAutoRotationPreferences|i|orientation:u||0
+SetDisplayConfig|l|numPathArrayElements:u,pathArray:*@DISPLAYCONFIG_PATH_INFO;,numModeInfoArrayElements:u,modeInfoArray:*@DISPLAYCONFIG_MODE_INFO;,flags:u||0
+SetDlgItemInt|i|hDlg:#HWND;,nIDDlgItem:i,uValue:u,bSigned:i||0
+SetDlgItemTextA|i|hDlg:#HWND;,nIDDlgItem:i,lpString:^c||0
+SetDlgItemTextW|i|hDlg:#HWND;,nIDDlgItem:i,lpString:^w||0
+SetDoubleClickTime|i|a1:u||0
+SetFocus|#HWND;|hWnd:#HWND;||0
+SetForegroundWindow|i|hWnd:#HWND;||0
+SetGestureConfig|i|hwnd:#HWND;,dwReserved:m,cIDs:u,pGestureConfig:*@struct tagGESTURECONFIG;,cbSize:u||0
+SetKeyboardState|i|lpKeyState:*h||0
+SetLastErrorEx|v|dwErrCode:m,dwType:m||0
+SetLayeredWindowAttributes|i|hwnd:#HWND;,crKey:m,bAlpha:h,dwFlags:m||0
+SetMenu|i|hWnd:#HWND;,hMenu:#HMENU;||0
+SetMenuContextHelpId|i|a1:#HMENU;,a2:m||0
+SetMenuDefaultItem|i|hMenu:#HMENU;,uItem:u,fByPos:u||0
+SetMenuInfo|i|a1:#HMENU;,a2:^@MENUINFO;||0
+SetMenuItemBitmaps|i|hMenu:#HMENU;,uPosition:u,uFlags:u,hBitmapUnchecked:#HBITMAP;,hBitmapChecked:#HBITMAP;||0
+SetMenuItemInfoA|i|hmenu:#HMENU;,item:u,fByPositon:i,lpmii:^@MENUITEMINFOA;||0
+SetMenuItemInfoW|i|hmenu:#HMENU;,item:u,fByPositon:i,lpmii:^@MENUITEMINFOW;||0
+SetMessageExtraInfo|q|lParam:q||0
+SetMessageQueue|i|cMessagesMax:i||0
+SetParent|#HWND;|hWndChild:#HWND;,hWndNewParent:#HWND;||0
+SetPhysicalCursorPos|i|X:i,Y:i||0
+SetProcessDPIAware|i|||0
+SetProcessDefaultLayout|i|dwDefaultLayout:m||0
+SetProcessDpiAwarenessContext|i|value:*@struct DPI_AWARENESS_CONTEXT__;||0
+SetProcessRestrictionExemption|i|fEnableExemption:i||0
+SetProcessWindowStation|i|hWinSta:#HWINSTA;||0
+SetPropA|i|hWnd:#HWND;,lpString:^c,hData:#HANDLE;||0
+SetPropW|i|hWnd:#HWND;,lpString:^w,hData:#HANDLE;||0
+SetRect|i|lprc:*@struct tagRECT;,xLeft:i,yTop:i,xRight:i,yBottom:i||0
+SetRectEmpty|i|lprc:*@struct tagRECT;||0
+SetScrollInfo|i|hwnd:#HWND;,nBar:i,lpsi:^@SCROLLINFO;,redraw:i||0
+SetScrollPos|i|hWnd:#HWND;,nBar:i,nPos:i,bRedraw:i||0
+SetScrollRange|i|hWnd:#HWND;,nBar:i,nMinPos:i,nMaxPos:i,bRedraw:i||0
+SetSysColors|i|cElements:i,lpaElements:^i,lpaRgbValues:^m||0
+SetSystemCursor|i|hcur:#HICON;,id:m||0
+SetThreadDesktop|i|hDesktop:#HDESK;||0
+SetThreadDpiAwarenessContext|*@struct DPI_AWARENESS_CONTEXT__;|dpiContext:*@struct DPI_AWARENESS_CONTEXT__;||0
+SetThreadDpiHostingBehavior|i|value:i||0
+SetTimer|r|hWnd:#HWND;,nIDEvent:r,uElapse:u,lpTimerFunc:p||0
+SetUserObjectInformationA|i|hObj:#HANDLE;,nIndex:i,pvInfo:*v,nLength:m||0
+SetUserObjectInformationW|i|hObj:#HANDLE;,nIndex:i,pvInfo:*v,nLength:m||0
+SetUserObjectSecurity|i|hObj:#HANDLE;,pSIRequested:*m,pSID:*v||0
+SetWinEventHook|#HWINEVENTHOOK;|eventMin:m,eventMax:m,hmodWinEventProc:#HINSTANCE;,pfnWinEventProc:p,idProcess:m,idThread:m,dwFlags:m||0
+SetWindowContextHelpId|i|a1:#HWND;,a2:m||0
+SetWindowDisplayAffinity|i|hWnd:#HWND;,dwAffinity:m||0
+SetWindowFeedbackSetting|i|hwnd:#HWND;,feedback:u,dwFlags:m,size:u,configuration:^v||0
+SetWindowLongA|l|hWnd:#HWND;,nIndex:i,dwNewLong:l||0
+SetWindowLongPtrA|q|hWnd:#HWND;,nIndex:i,dwNewLong:q||0
+SetWindowLongPtrW|q|hWnd:#HWND;,nIndex:i,dwNewLong:q||0
+SetWindowLongW|l|hWnd:#HWND;,nIndex:i,dwNewLong:l||0
+SetWindowPlacement|i|hWnd:#HWND;,lpwndpl:^@WINDOWPLACEMENT;||0
+SetWindowPos|i|hWnd:#HWND;,hWndInsertAfter:#HWND;,X:i,Y:i,cx:i,cy:i,uFlags:u||0
+SetWindowRgn|i|hWnd:#HWND;,hRgn:#HRGN;,bRedraw:i||0
+SetWindowTextA|i|hWnd:#HWND;,lpString:^c||0
+SetWindowTextW|i|hWnd:#HWND;,lpString:^w||0
+SetWindowWord|t|hWnd:#HWND;,nIndex:i,wNewWord:t||0
+SetWindowsHookA|#HHOOK;|nFilterType:i,pfnFilterProc:p||0
+SetWindowsHookExA|#HHOOK;|idHook:i,lpfn:p,hmod:#HINSTANCE;,dwThreadId:m||0
+SetWindowsHookExW|#HHOOK;|idHook:i,lpfn:p,hmod:#HINSTANCE;,dwThreadId:m||0
+SetWindowsHookW|#HHOOK;|nFilterType:i,pfnFilterProc:p||0
+ShowCaret|i|hWnd:#HWND;||0
+ShowCursor|i|bShow:i||0
+ShowOwnedPopups|i|hWnd:#HWND;,fShow:i||0
+ShowScrollBar|i|hWnd:#HWND;,wBar:i,bShow:i||0
+ShowWindow|i|hWnd:#HWND;,nCmdShow:i||0
+ShowWindowAsync|i|hWnd:#HWND;,nCmdShow:i||0
+ShutdownBlockReasonCreate|i|hWnd:#HWND;,pwszReason:^w||0
+ShutdownBlockReasonDestroy|i|hWnd:#HWND;||0
+ShutdownBlockReasonQuery|i|hWnd:#HWND;,pwszBuff:*w,pcchBuff:*m||0
+SkipPointerFrameMessages|i|pointerId:u||0
+SoundSentry|i|||0
+SubtractRect|i|lprcDst:*@struct tagRECT;,lprcSrc1:^@RECT;,lprcSrc2:^@RECT;||0
+SwapMouseButton|i|fSwap:i||0
+SwitchDesktop|i|hDesktop:#HDESK;||0
+SwitchToThisWindow|v|hwnd:#HWND;,fUnknown:i||0
+SystemParametersInfoA|i|uiAction:u,uiParam:u,pvParam:*v,fWinIni:u||0
+SystemParametersInfoForDpi|i|uiAction:u,uiParam:u,pvParam:*v,fWinIni:u,dpi:u||0
+SystemParametersInfoW|i|uiAction:u,uiParam:u,pvParam:*v,fWinIni:u||0
+TabbedTextOutA|l|hdc:#HDC;,x:i,y:i,lpString:^c,chCount:i,nTabPositions:i,lpnTabStopPositions:^i,nTabOrigin:i||0
+TabbedTextOutW|l|hdc:#HDC;,x:i,y:i,lpString:^w,chCount:i,nTabPositions:i,lpnTabStopPositions:^i,nTabOrigin:i||0
+TileWindows|t|hwndParent:#HWND;,wHow:u,lpRect:^@RECT;,cKids:u,lpKids:^#HWND;||0
+ToAscii|i|uVirtKey:u,uScanCode:u,lpKeyState:^h,lpChar:*t,uFlags:u||0
+ToAsciiEx|i|uVirtKey:u,uScanCode:u,lpKeyState:^h,lpChar:*t,uFlags:u,dwhkl:#HKL;||0
+ToUnicode|i|wVirtKey:u,wScanCode:u,lpKeyState:^h,pwszBuff:*w,cchBuff:i,wFlags:u||0
+ToUnicodeEx|i|wVirtKey:u,wScanCode:u,lpKeyState:^h,pwszBuff:*w,cchBuff:i,wFlags:u,dwhkl:#HKL;||0
+TrackMouseEvent|i|lpEventTrack:*@struct tagTRACKMOUSEEVENT;||0
+TrackPopupMenu|i|hMenu:#HMENU;,uFlags:u,x:i,y:i,nReserved:i,hWnd:#HWND;,prcRect:^@RECT;||0
+TrackPopupMenuEx|i|a1:#HMENU;,a2:u,a3:i,a4:i,a5:#HWND;,a6:*@TPMPARAMS;||0
+TranslateAcceleratorA|i|hWnd:#HWND;,hAccTable:#HACCEL;,lpMsg:*@struct tagMSG;||0
+TranslateAcceleratorW|i|hWnd:#HWND;,hAccTable:#HACCEL;,lpMsg:*@struct tagMSG;||0
+TranslateMDISysAccel|i|hWndClient:#HWND;,lpMsg:*@struct tagMSG;||0
+TranslateMessage|i|lpMsg:^@MSG;||0
+UnhookWinEvent|i|hWinEventHook:#HWINEVENTHOOK;||0
+UnhookWindowsHook|i|nCode:i,pfnFilterProc:p||0
+UnhookWindowsHookEx|i|hhk:#HHOOK;||0
+UnionRect|i|lprcDst:*@struct tagRECT;,lprcSrc1:^@RECT;,lprcSrc2:^@RECT;||0
+UnloadKeyboardLayout|i|hkl:#HKL;||0
+UnregisterClassA|i|lpClassName:^c,hInstance:#HINSTANCE;||0
+UnregisterClassW|i|lpClassName:^w,hInstance:#HINSTANCE;||0
+UnregisterDeviceNotification|i|Handle:*v||0
+UnregisterHotKey|i|hWnd:#HWND;,id:i||0
+UnregisterPointerInputTarget|i|hwnd:#HWND;,pointerType:m||0
+UnregisterPointerInputTargetEx|i|hwnd:#HWND;,pointerType:m||0
+UnregisterPowerSettingNotification|i|Handle:#HANDLE;||0
+UnregisterSuspendResumeNotification|i|Handle:#HANDLE;||0
+UnregisterTouchWindow|i|hwnd:#HWND;||0
+UpdateLayeredWindow|i|hWnd:#HWND;,hdcDst:#HDC;,pptDst:*@POINT;,psize:*@SIZE;,hdcSrc:#HDC;,pptSrc:*@POINT;,crKey:m,pblend:*@BLENDFUNCTION;,dwFlags:m||0
+UpdateLayeredWindowIndirect|i|hWnd:#HWND;,pULWInfo:^@UPDATELAYEREDWINDOWINFO;||0
+UpdateWindow|i|hWnd:#HWND;||0
+UserHandleGrantAccess|i|hUserHandle:#HANDLE;,hJob:#HANDLE;,bGrant:i||0
+ValidateRect|i|hWnd:#HWND;,lpRect:^@RECT;||0
+ValidateRgn|i|hWnd:#HWND;,hRgn:#HRGN;||0
+VkKeyScanA|s|ch:c||0
+VkKeyScanExA|s|ch:c,dwhkl:#HKL;||0
+VkKeyScanExW|s|ch:w,dwhkl:#HKL;||0
+VkKeyScanW|s|ch:w||0
+WaitForInputIdle|m|hProcess:#HANDLE;,dwMilliseconds:m||0
+WaitMessage|i|||0
+WinHelpA|i|hWndMain:#HWND;,lpszHelp:^c,uCommand:u,dwData:r||0
+WinHelpW|i|hWndMain:#HWND;,lpszHelp:^w,uCommand:u,dwData:r||0
+WindowFromDC|#HWND;|hDC:#HDC;||0
+keybd_event|v|bVk:h,bScan:h,dwFlags:m,dwExtraInfo:r||0
+mouse_event|v|dwFlags:m,dx:m,dy:m,dwData:m,dwExtraInfo:r||0
+wsprintfA|i|a1:*c,a2:^c|v|0
+wsprintfW|i|a1:*w,a2:^w|v|0
+wvsprintfA|i|a1:*c,a2:^c,arglist:x||0
+wvsprintfW|i|a1:*w,a2:^w,arglist:x||0
