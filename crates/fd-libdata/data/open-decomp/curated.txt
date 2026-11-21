@@ -1,0 +1,75 @@
+!fd-libdata 1
+!provenance open-decomp curated catalog (entries its generated tables lack); the header of a row is its cited source
+!origin open-decomp 6fe89614d755 src/metadata/library-contracts/catalog.ts
+!headers https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf https://github.com/apple-oss-distributions/Libc https://itanium-cxx-abi.github.io/cxx-abi/abi-eh.html https://github.com/llvm/llvm-project/tree/main/libcxxabi https://gcc.gnu.org/git/?p=gcc.git;a=blob;f=libstdc%2B%2B-v3/include/bits/functexcept.h https://github.com/apple-oss-distributions/objc4 https://pubs.opengroup.org/onlinepubs/9799919799/idx/functions.html https://github.com/swiftlang/swift/tree/main/include/swift/Runtime
+!family c darwin-arm64 libc
+_Exit|v|status:i|n|0
+snprintf|i|buffer:*c,size:z,format:*c|vf2|0
+!family posix darwin-arm64 libc
+ioctl|i|descriptor:i,request:m|v|6
+!family darwin darwin-arm64 libc
+__assert_rtn|v|function:*c,file:*c,line:i,expression:*c|n|1
+__stack_chk_fail|v||n|1
+pselect|i|nfds:i,readfds:*v,writefds:*v,exceptfds:*v,timeout:*v,sigmask:*v||1
+sigaddset|i|set:*v,number:i||1
+sigemptyset|i|set:*v||1
+sigprocmask|i|how:i,set:*v,oldset:*v||1
+!family cxx darwin-arm64,sysv-amd64,win64 cxx
+_ZSt16__throw_bad_castv|v||n|4
+_ZSt17__throw_bad_allocv|v||n|4
+_ZSt19__throw_logic_errorPKc|v|message:*c|n|4
+_ZSt20__throw_length_errorPKc|v|message:*c|n|4
+_ZSt20__throw_out_of_rangePKc|v|message:*c|n|4
+_ZSt20__throw_system_errori|v|code:i|n|4
+_ZSt21__throw_runtime_errorPKc|v|message:*c|n|4
+_ZSt24__throw_invalid_argumentPKc|v|message:*c|n|4
+_ZSt24__throw_out_of_range_fmtPKcz|v|format:*c|nv|4
+_ZSt25__throw_bad_function_callv|v||n|4
+_ZSt28__throw_bad_array_new_lengthv|v||n|4
+_ZSt9terminatev|v||n|3
+__cxa_rethrow|v||n|2
+__cxa_throw|v|exception:*v,type_info:*v,destructor:p|n|2
+!family objc darwin-arm64 objc
+objc_alloc|*v|cls:*v||5
+objc_alloc_init|*v|cls:*v||5
+objc_autorelease|*v|object:*v||5
+objc_autoreleasePoolPop|v|pool:*v||5
+objc_autoreleasePoolPush|*v|||5
+objc_autoreleaseReturnValue|*v|object:*v||5
+objc_claimAutoreleasedReturnValue|*v|object:*v||5
+objc_copyWeak|v|destination:**v,source:**v||5
+objc_destroyWeak|v|location:**v||5
+objc_enumerationMutation|v|object:*v||5
+objc_exception_throw|v|exception:*v|n|5
+objc_getClass|*v|name:*c||5
+objc_initWeak|*v|location:**v,object:*v||5
+objc_loadWeak|*v|location:**v||5
+objc_loadWeakRetained|*v|location:**v||5
+objc_lookUpClass|*v|name:*c||5
+objc_moveWeak|v|destination:**v,source:**v||5
+objc_opt_class|*v|object:*v||5
+objc_opt_isKindOfClass|c|object:*v,cls:*v||5
+objc_opt_new|*v|cls:*v||5
+objc_opt_respondsToSelector|c|object:*v,selector:*v||5
+objc_opt_self|*v|object:*v||5
+objc_release|v|object:*v||5
+objc_retain|*v|object:*v||5
+objc_retainAutorelease|*v|object:*v||5
+objc_retainAutoreleaseReturnValue|*v|object:*v||5
+objc_retainAutoreleasedReturnValue|*v|object:*v||5
+objc_retainBlock|*v|block:*v||5
+objc_setProperty_atomic|v|self:*v,selector:*v,value:*v,offset:l||5
+objc_setProperty_atomic_copy|v|self:*v,selector:*v,value:*v,offset:l||5
+objc_setProperty_nonatomic|v|self:*v,selector:*v,value:*v,offset:l||5
+objc_setProperty_nonatomic_copy|v|self:*v,selector:*v,value:*v,offset:l||5
+objc_storeStrong|v|location:**v,object:*v||5
+objc_storeWeak|*v|location:**v,object:*v||5
+objc_sync_enter|i|object:*v||5
+objc_sync_exit|i|object:*v||5
+objc_unsafeClaimAutoreleasedReturnValue|*v|object:*v||5
+!family swift-core darwin-arm64 swift-core
+swift_errorRelease|v|error:*v|S|7
+swift_errorRetain|*v|error:*v|S|7
+!family swift-concurrency darwin-arm64 swift-concurrency
+swift_task_alloc|*v|size:z|S|7
+swift_task_dealloc|v|pointer:*v|S|7

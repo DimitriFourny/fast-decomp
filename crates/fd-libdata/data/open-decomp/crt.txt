@@ -1,0 +1,988 @@
+!fd-libdata 1
+!provenance mingw-w64 unknown include
+!origin open-decomp 6fe89614d755 src/metadata/library-contracts/generated/data/windows-crt.ts
+!headers stdlib.h locale.h ctype.h stdio.h conio.h corecrt_wconio.h time.h corecrt_wctype.h corecrt_stdio_config.h corecrt_startup.h signal.h math.h sec_api/stdio_s.h wchar.h string.h sec_api/string_s.h io.h malloc.h process.h sec_api/conio_s.h sec_api/wconio_s.h direct.h sec_api/stdlib_s.h errno.h sys/stat.h sys/timeb.h sec_api/sys/timeb_s.h corecrt_wstdlib.h corecrt.h mbstring.h search.h sec_api/search_s.h sec_api/mbstring_s.h setjmp.h unistd.h sec_api/wchar_s.h wctype.h
+!family crt win64 libc
+_Exit|v|status:i|n|0
+___lc_codepage_func|u|||1
+___mb_cur_max_func|i|||2
+__acrt_iob_func|*@FILE;|index:u||3
+__conio_common_vcprintf|i|Options:r,Format:^c,Locale:*@struct localeinfo_struct;,ArgList:x||4
+__conio_common_vcprintf_p|i|Options:r,Format:^c,Locale:*@struct localeinfo_struct;,ArgList:x||4
+__conio_common_vcprintf_s|i|Options:r,Format:^c,Locale:*@struct localeinfo_struct;,ArgList:x||4
+__conio_common_vcscanf|i|Options:r,Format:^c,Locale:*@struct localeinfo_struct;,ArgList:x||4
+__conio_common_vcwprintf|i|Options:r,Format:^w,Locale:*@struct localeinfo_struct;,ArgList:x||5
+__conio_common_vcwprintf_p|i|Options:r,Format:^w,Locale:*@struct localeinfo_struct;,ArgList:x||5
+__conio_common_vcwprintf_s|i|Options:r,Format:^w,Locale:*@struct localeinfo_struct;,ArgList:x||5
+__conio_common_vcwscanf|i|Options:r,Format:^w,Locale:*@struct localeinfo_struct;,ArgList:x||5
+__daylight|*i|||6
+__doserrno|*m|||0
+__dstbias|*l|||6
+__isascii|i|C:i||2
+__iscsym|i|C:i||2
+__iscsymf|i|C:i||2
+__iswcsym|i|C:$wint_t;||7
+__iswcsymf|i|C:$wint_t;||7
+__local_stdio_printf_options|*r|||8
+__local_stdio_scanf_options|*r|||8
+__mingw_isleadbyte_cp|i|c:i,cp:u||1
+__ms_fwprintf|i|File:*@FILE;,Format:^w|v|3
+__p___argc|*i|||0
+__p___argv|***c|||0
+__p___wargv|***w|||0
+__p__acmdln|**c|||9
+__p__environ|***c|||0
+__p__fmode|*i|||0
+__p__osplatform|*u|||0
+__p__osver|*u|||0
+__p__pgmptr|**c|||0
+__p__wcmdln|**w|||9
+__p__wenviron|***w|||0
+__p__winmajor|*u|||0
+__p__winminor|*u|||0
+__p__winver|*u|||0
+__p__wpgmptr|**w|||0
+__pctype_func|^t|||7
+__pwctype_func|^$wctype_t;|||7
+__pxcptinfoptrs|**v|||a
+__setusermatherr|v|a1:p||b
+__stdio_common_vfprintf|i|options:r,file:*@FILE;,format:^c,locale:*@struct localeinfo_struct;,valist:x||3
+__stdio_common_vfprintf_p|i|Options:r,File:*@FILE;,Format:^c,Locale:*@struct localeinfo_struct;,ArgList:x||c
+__stdio_common_vfprintf_s|i|Options:r,File:*@FILE;,Format:^c,Locale:*@struct localeinfo_struct;,ArgList:x||c
+__stdio_common_vfscanf|i|options:r,file:*@FILE;,format:^c,locale:*@struct localeinfo_struct;,valist:x||3
+__stdio_common_vfwprintf|i|options:r,file:*@FILE;,format:^w,locale:*@struct localeinfo_struct;,valist:x||3
+__stdio_common_vfwprintf_p|i|Options:r,File:*@FILE;,Format:^w,Locale:*@struct localeinfo_struct;,ArgList:x||d
+__stdio_common_vfwprintf_s|i|Options:r,File:*@FILE;,Format:^w,Locale:*@struct localeinfo_struct;,ArgList:x||c
+__stdio_common_vfwscanf|i|options:r,file:*@FILE;,format:^w,locale:*@struct localeinfo_struct;,valist:x||3
+__stdio_common_vsnprintf_s|i|Options:r,Str:*c,Len:z,MaxCount:z,Format:^c,Locale:*@struct localeinfo_struct;,ArgList:x||c
+__stdio_common_vsnwprintf_s|i|Options:r,Str:*w,Len:z,MaxCount:z,Format:^w,Locale:*@struct localeinfo_struct;,ArgList:x||c
+__stdio_common_vsprintf|i|options:r,str:*c,len:z,format:^c,locale:*@struct localeinfo_struct;,valist:x||3
+__stdio_common_vsprintf_p|i|Options:r,Str:*c,Len:z,Format:^c,Locale:*@struct localeinfo_struct;,ArgList:x||c
+__stdio_common_vsprintf_s|i|Options:r,Str:*c,Len:z,Format:^c,Locale:*@struct localeinfo_struct;,ArgList:x||c
+__stdio_common_vsscanf|i|options:r,input:^c,length:z,format:^c,locale:*@struct localeinfo_struct;,valist:x||3
+__stdio_common_vswprintf|i|options:r,str:*w,len:z,format:^w,locale:*@struct localeinfo_struct;,valist:x||3
+__stdio_common_vswprintf_p|i|Options:r,Str:*w,Len:z,Format:^w,Locale:*@struct localeinfo_struct;,ArgList:x||d
+__stdio_common_vswprintf_s|i|Options:r,Str:*w,Len:z,Format:^w,Locale:*@struct localeinfo_struct;,ArgList:x||c
+__stdio_common_vswscanf|i|options:r,input:^w,length:z,format:^w,locale:*@struct localeinfo_struct;,valist:x||3
+__sys_errlist|**c|||0
+__sys_nerr|*i|||0
+__timezone|*l|||6
+__toascii|i|C:i||2
+__tzname|**c|||6
+__wcserror|*w|Str:^w||e
+__wcserror_s|i|Buffer:*w,SizeInWords:z,ErrMsg:^w||f
+_abs64|q|x:q||0
+_access|i|Filename:^c,AccessMode:i||g
+_access_s|i|Filename:^c,AccessMode:i||g
+_aligned_free|v|Memory:*v||h
+_aligned_malloc|*v|Size:z,Alignment:z||h
+_aligned_msize|z|Memory:*v,Alignment:z,Offset:z||h
+_aligned_offset_malloc|*v|Size:z,Alignment:z,Offset:z||h
+_aligned_offset_realloc|*v|Memory:*v,Size:z,Alignment:z,Offset:z||h
+_aligned_offset_recalloc|*v|Memory:*v,Count:z,Size:z,Alignment:z,Offset:z||h
+_aligned_realloc|*v|Memory:*v,Size:z,Alignment:z||h
+_aligned_recalloc|*v|Memory:*v,Count:z,Size:z,Alignment:z||h
+_atodbl|i|Result:*@_CRT_DOUBLE;,Str:*c||0
+_atodbl_l|i|Result:*@_CRT_DOUBLE;,Str:*c,Locale:*@struct localeinfo_struct;||0
+_atof_l|d|String:^c,Locale:*@struct localeinfo_struct;||0
+_atoflt|i|Result:*@_CRT_FLOAT;,Str:*c||0
+_atoflt_l|i|Result:*@_CRT_FLOAT;,Str:*c,Locale:*@struct localeinfo_struct;||0
+_atoi64|q|String:^c||0
+_atoi64_l|q|String:^c,Locale:*@struct localeinfo_struct;||0
+_atoi_l|i|Str:^c,Locale:*@struct localeinfo_struct;||0
+_atol_l|l|Str:^c,Locale:*@struct localeinfo_struct;||0
+_atoldbl|i|Result:*@_LDOUBLE;,Str:*c||0
+_atoldbl_l|i|Result:*@_LDOUBLE;,Str:*c,Locale:*@struct localeinfo_struct;||0
+_beginthread|z|StartAddress:p,StackSize:u,ArgList:*v||i
+_beginthreadex|z|Security:*v,StackSize:u,StartAddress:p,ArgList:*v,InitFlag:u,ThrdAddr:*u||i
+_byteswap_uint64|r|Int64:r||0
+_byteswap_ulong|m|Long:m||0
+_byteswap_ushort|t|Short:t||0
+_c_exit|v|||i
+_cexit|v|||i
+_cgets|*c|Buffer:*c||4
+_cgets_s|i|Buffer:*c,Size:z,SizeRead:*z||j
+_cgetws|*w|Buffer:*w||5
+_cgetws_s|i|Buffer:*w,SizeInWords:z,SizeRead:*z||k
+_chdir|i|Path:^c||l
+_chdrive|i|Drive:i||l
+_chgsign|d|X:d||b
+_chgsignf|f|X:f||b
+_chmod|i|Filename:^c,Mode:i||g
+_chsize|i|FileHandle:i,Size:l||g
+_chsize_s|i|FileHandle:i,Size:q||g
+_close|i|FileHandle:i||g
+_commit|i|FileHandle:i||g
+_configthreadlocale|i|Flag:i||1
+_configure_narrow_argv|i|mode:u||9
+_configure_wide_argv|i|mode:u||9
+_copysign|d|Number:d,Sign:d||b
+_copysignf|f|Number:f,Sign:f||b
+_cputs|i|Str:^c||4
+_cputws|i|String:^w||5
+_creat|i|Filename:^c,PermissionMode:i||g
+_create_locale|*@struct localeinfo_struct;|Category:i,Locale:^c||1
+_crt_at_quick_exit|i|func:p||9
+_crt_atexit|i|func:p||9
+_ctime32|*c|Time:^l||6
+_ctime32_s|i|Buf:*c,SizeInBytes:z,Time:^l||6
+_ctime64|*c|Time:^q||6
+_ctime64_s|i|Buf:*c,SizeInBytes:z,Time:^q||6
+_cwait|y|TermStat:*i,ProcHandle:y,Action:i||i
+_difftime32|d|Time1:l,Time2:l||6
+_difftime64|d|Time1:q,Time2:q||6
+_dup|i|FileHandle:i||g
+_dup2|i|FileHandleSrc:i,FileHandleDst:i||g
+_dupenv_s|i|PBuffer:**c,PBufferSizeInBytes:*z,VarName:^c||m
+_ecvt|*c|Val:d,NumOfDigits:i,PtDec:*i,PtSign:*i||0
+_ecvt_s|i|DstBuf:*c,Size:z,Val:d,NumOfDights:i,PtDec:*i,PtSign:*i||m
+_endthread|v||n|i
+_endthreadex|v|Retval:u|n|i
+_eof|i|FileHandle:i||g
+_errno|*i|||n
+_execl|y|Filename:^c,ArgList:^c|v|i
+_execle|y|Filename:^c,ArgList:^c|v|i
+_execlp|y|Filename:^c,ArgList:^c|v|i
+_execlpe|y|Filename:^c,ArgList:^c|v|i
+_execute_onexit_table|i|a1:*@_onexit_table_t;||9
+_execv|y|Filename:^c,ArgList:^^c||i
+_execve|y|Filename:^c,ArgList:^^c,Env:^^c||i
+_execvp|y|Filename:^c,ArgList:^^c||i
+_execvpe|y|Filename:^c,ArgList:^^c,Env:^^c||i
+_exit|v|Code:i|n|0
+_expand|*v|Memory:*v,NewSize:z||h
+_fclose_nolock|i|File:*@FILE;||3
+_fcloseall|i|||3
+_fcvt|*c|Val:d,NumOfDec:i,PtDec:*i,PtSign:*i||0
+_fcvt_s|i|DstBuf:*c,Size:z,Val:d,NumOfDec:i,PtDec:*i,PtSign:*i||m
+_fdopen|*@FILE;|FileHandle:i,Mode:^c||3
+_fflush_nolock|i|File:*@FILE;||3
+_fgetc_nolock|i|File:*@FILE;||3
+_fgetchar|i|||3
+_fgetwc_nolock|$wint_t;|File:*@FILE;||3
+_fgetwchar|$wint_t;|||3
+_filelength|l|FileHandle:i||g
+_filelengthi64|q|FileHandle:i||g
+_fileno|i|File:*@FILE;||3
+_findclose|i|FindHandle:y||g
+_findfirst32|y|Filename:^c,FindData:*@struct _finddata32_t;||g
+_findfirst32i64|y|Filename:^c,FindData:*@struct _finddata32i64_t;||g
+_findfirst64|y|Filename:^c,FindData:*@struct __finddata64_t;||g
+_findfirst64i32|y|Filename:^c,FindData:*@struct _finddata64i32_t;||g
+_findnext32|i|FindHandle:y,FindData:*@struct _finddata32_t;||g
+_findnext32i64|i|FindHandle:y,FindData:*@struct _finddata32i64_t;||g
+_findnext64|i|FindHandle:y,FindData:*@struct __finddata64_t;||g
+_findnext64i32|i|FindHandle:y,FindData:*@struct _finddata64i32_t;||g
+_finite|i|a1:d||b
+_finitef|i|X:f||b
+_flushall|i|||3
+_fpclass|i|a1:d||b
+_fpclassf|i|X:f||b
+_fputc_nolock|i|Char:i,File:*@FILE;||3
+_fputchar|i|Ch:i||3
+_fputwc_nolock|$wint_t;|Ch:w,File:*@FILE;||3
+_fputwchar|$wint_t;|Ch:w||3
+_fread_nolock|z|DstBuf:*v,ElementSize:z,Count:z,File:*@FILE;||3
+_fread_nolock_s|z|DstBuf:*v,DstSize:z,ElementSize:z,Count:z,File:*@FILE;||c
+_free_locale|v|Locale:*@struct localeinfo_struct;||1
+_fseek_nolock|i|File:*@FILE;,Offset:l,Origin:i||3
+_fseeki64|i|File:*@FILE;,Offset:q,Origin:i||3
+_fseeki64_nolock|i|File:*@FILE;,Offset:q,Origin:i||3
+_fsopen|*@FILE;|Filename:^c,Mode:^c,ShFlag:i||3
+_fstat32|i|FileDes:i,Stat:*@struct _stat32;||o
+_fstat32i64|i|FileDes:i,Stat:*@struct _stat32i64;||o
+_fstat64|i|FileDes:i,Stat:*@struct _stat64;||o
+_fstat64i32|i|FileDes:i,Stat:*@struct _stat64i32;||o
+_ftell_nolock|l|File:*@FILE;||3
+_ftelli64|q|File:*@FILE;||3
+_ftelli64_nolock|q|File:*@FILE;||3
+_ftime32|v|Time:*@struct __timeb32;||p
+_ftime32_s|i|Time:*@struct __timeb32;||q
+_ftime64|v|Time:*@struct __timeb64;||p
+_ftime64_s|i|Time:*@struct __timeb64;||q
+_fullpath|*c|FullPath:*c,Path:^c,SizeInBytes:z||0
+_fwrite_nolock|z|DstBuf:^v,Size:z,Count:z,File:*@FILE;||3
+_gcvt|*c|Val:d,NumOfDigits:i,DstBuf:*c||0
+_gcvt_s|i|DstBuf:*c,Size:z,Val:d,NumOfDigits:i||m
+_get_current_locale|*@struct localeinfo_struct;|||1
+_get_daylight|i|Daylight:*i||6
+_get_doserrno|i|Value:*m||0
+_get_dstbias|i|Daylight_savings_bias:*l||6
+_get_errno|i|Value:*i||n
+_get_fmode|i|PMode:*i||0
+_get_heap_handle|y|||h
+_get_initial_narrow_environment|**c|||9
+_get_initial_wide_environment|**w|||9
+_get_invalid_parameter_handler|p|||0
+_get_narrow_winmain_command_line|*c|||9
+_get_osfhandle|y|FileHandle:i||g
+_get_output_format|u|||3
+_get_pgmptr|i|Value:**c||0
+_get_printf_count_output|i|||3
+_get_purecall_handler|p|||0
+_get_timezone|i|Timezone:*l||6
+_get_tzname|i|ReturnValue:*z,Buffer:*c,SizeInBytes:z,Index:i||6
+_get_wide_winmain_command_line|*w|||9
+_get_wpgmptr|i|Value:**w||0
+_getc_nolock|i|File:*@FILE;||3
+_getch|i|||4
+_getch_nolock|i|||4
+_getche|i|||4
+_getche_nolock|i|||4
+_getcwd|*c|DstBuf:*c,SizeInBytes:i||l
+_getdcwd|*c|Drive:i,DstBuf:*c,SizeInBytes:i||l
+_getdiskfree|u|Drive:u,DiskFree:*@struct _diskfree_t;||l
+_getdllprocaddr|p|Handle:y,ProcedureName:*c,Ordinal:y||i
+_getdrive|i|||l
+_getdrives|m|||l
+_getmaxstdio|i|||3
+_getpid|i|||i
+_getsystime|u|Tm:*@struct tm;||6
+_getw|i|File:*@FILE;||3
+_getwch|$wint_t;|||5
+_getwch_nolock|$wint_t;|||5
+_getwche|$wint_t;|||5
+_getwche_nolock|$wint_t;|||5
+_getws|*w|String:*w||3
+_getws_s|*w|Str:*w,SizeInWords:z||c
+_gmtime32|*@struct tm;|Time:^l||6
+_gmtime32_s|i|Tm:*@struct tm;,Time:^l||6
+_gmtime64|*@struct tm;|Time:^q||6
+_gmtime64_s|i|Tm:*@struct tm;,Time:^q||6
+_heapchk|i|||h
+_heapmin|i|||h
+_heapwalk|i|EntryInfo:*@_HEAPINFO;||h
+_hypot|d|X:d,Y:d||b
+_i64toa|*c|Val:q,DstBuf:*c,Radix:i||0
+_i64toa_s|i|Val:q,DstBuf:*c,Size:z,Radix:i||m
+_i64tow|*w|Val:q,DstBuf:*w,Radix:i||0
+_i64tow_s|i|Val:q,DstBuf:*w,SizeInWords:z,Radix:i||r
+_initialize_narrow_environment|i|||9
+_initialize_onexit_table|i|a1:*@_onexit_table_t;||9
+_initialize_wide_environment|i|||9
+_initterm|v|First:*p,Last:*p||9
+_initterm_e|i|First:*p,Last:*p||9
+_invalid_parameter_noinfo|v|||s
+_invalid_parameter_noinfo_noreturn|v||n|s
+_invoke_watson|v|expression:^w,function_name:^w,file_name:^w,line_number:u,reserved:r|n|s
+_isalnum_l|i|C:i,Locale:*@struct localeinfo_struct;||2
+_isalpha_l|i|C:i,Locale:*@struct localeinfo_struct;||2
+_isatty|i|FileHandle:i||g
+_isblank_l|i|C:i,Locale:*@struct localeinfo_struct;||2
+_iscntrl_l|i|C:i,Locale:*@struct localeinfo_struct;||2
+_iscsym_l|i|C:$wint_t;,Locale:*@struct localeinfo_struct;||2
+_iscsymf_l|i|C:$wint_t;,Locale:*@struct localeinfo_struct;||2
+_isctype|i|C:i,Type:i||2
+_isctype_l|i|C:i,Type:i,Locale:*@struct localeinfo_struct;||2
+_isdigit_l|i|C:i,Locale:*@struct localeinfo_struct;||2
+_isgraph_l|i|C:i,Locale:*@struct localeinfo_struct;||2
+_isleadbyte_l|i|C:i,Locale:*@struct localeinfo_struct;||7
+_islower_l|i|C:i,Locale:*@struct localeinfo_struct;||2
+_ismbblead|i|Ch:u||t
+_ismbblead_l|i|Ch:u,Locale:*@struct localeinfo_struct;||t
+_ismbbtrail|i|Ch:u||t
+_ismbbtrail_l|i|Ch:u,Locale:*@struct localeinfo_struct;||t
+_ismbcalnum|i|Ch:u||t
+_ismbcalnum_l|i|Ch:u,Locale:*@struct localeinfo_struct;||t
+_ismbcalpha|i|Ch:u||t
+_ismbcalpha_l|i|Ch:u,Locale:*@struct localeinfo_struct;||t
+_ismbcblank|i|Ch:u||t
+_ismbcblank_l|i|Ch:u,Locale:*@struct localeinfo_struct;||t
+_ismbcdigit|i|Ch:u||t
+_ismbcdigit_l|i|Ch:u,Locale:*@struct localeinfo_struct;||t
+_ismbcgraph|i|Ch:u||t
+_ismbcgraph_l|i|Ch:u,Locale:*@struct localeinfo_struct;||t
+_ismbchira|i|Ch:u||t
+_ismbchira_l|i|Ch:u,Locale:*@struct localeinfo_struct;||t
+_ismbckata|i|Ch:u||t
+_ismbckata_l|i|Ch:u,Locale:*@struct localeinfo_struct;||t
+_ismbcl0|i|Ch:u||t
+_ismbcl0_l|i|Ch:u,Locale:*@struct localeinfo_struct;||t
+_ismbcl1|i|Ch:u||t
+_ismbcl1_l|i|Ch:u,Locale:*@struct localeinfo_struct;||t
+_ismbcl2|i|Ch:u||t
+_ismbcl2_l|i|Ch:u,Locale:*@struct localeinfo_struct;||t
+_ismbclegal|i|Ch:u||t
+_ismbclegal_l|i|Ch:u,Locale:*@struct localeinfo_struct;||t
+_ismbclower|i|Ch:u||t
+_ismbclower_l|i|Ch:u,Locale:*@struct localeinfo_struct;||t
+_ismbcprint|i|Ch:u||t
+_ismbcprint_l|i|Ch:u,Locale:*@struct localeinfo_struct;||t
+_ismbcpunct|i|Ch:u||t
+_ismbcpunct_l|i|Ch:u,Locale:*@struct localeinfo_struct;||t
+_ismbcspace|i|Ch:u||t
+_ismbcspace_l|i|Ch:u,Locale:*@struct localeinfo_struct;||t
+_ismbcsymbol|i|Ch:u||t
+_ismbcsymbol_l|i|Ch:u,Locale:*@struct localeinfo_struct;||t
+_ismbcupper|i|Ch:u||t
+_ismbcupper_l|i|Ch:u,Locale:*@struct localeinfo_struct;||t
+_ismbslead|i|Str:^h,Pos:^h||t
+_ismbslead_l|i|Str:^h,Pos:^h,Locale:*@struct localeinfo_struct;||t
+_ismbstrail|i|Str:^h,Pos:^h||t
+_ismbstrail_l|i|Str:^h,Pos:^h,Locale:*@struct localeinfo_struct;||t
+_isnan|i|a1:d||b
+_isnanf|i|X:f||b
+_isprint_l|i|C:i,Locale:*@struct localeinfo_struct;||2
+_ispunct_l|i|C:i,Locale:*@struct localeinfo_struct;||2
+_isspace_l|i|C:i,Locale:*@struct localeinfo_struct;||2
+_isupper_l|i|C:i,Locale:*@struct localeinfo_struct;||2
+_iswalnum_l|i|C:$wint_t;,Locale:*@struct localeinfo_struct;||7
+_iswalpha_l|i|C:$wint_t;,Locale:*@struct localeinfo_struct;||7
+_iswblank_l|i|C:$wint_t;,Locale:*@struct localeinfo_struct;||7
+_iswcntrl_l|i|C:$wint_t;,Locale:*@struct localeinfo_struct;||7
+_iswcsym_l|i|C:$wint_t;,Locale:*@struct localeinfo_struct;||7
+_iswcsymf_l|i|C:$wint_t;,Locale:*@struct localeinfo_struct;||7
+_iswctype_l|i|C:$wint_t;,Type:$wctype_t;,Locale:*@struct localeinfo_struct;||7
+_iswdigit_l|i|C:$wint_t;,Locale:*@struct localeinfo_struct;||7
+_iswgraph_l|i|C:$wint_t;,Locale:*@struct localeinfo_struct;||7
+_iswlower_l|i|C:$wint_t;,Locale:*@struct localeinfo_struct;||7
+_iswprint_l|i|C:$wint_t;,Locale:*@struct localeinfo_struct;||7
+_iswpunct_l|i|C:$wint_t;,Locale:*@struct localeinfo_struct;||7
+_iswspace_l|i|C:$wint_t;,Locale:*@struct localeinfo_struct;||7
+_iswupper_l|i|C:$wint_t;,Locale:*@struct localeinfo_struct;||7
+_iswxdigit_l|i|C:$wint_t;,Locale:*@struct localeinfo_struct;||7
+_isxdigit_l|i|C:i,Locale:*@struct localeinfo_struct;||2
+_itoa|*c|Value:i,Dest:*c,Radix:i||0
+_itoa_s|i|Value:i,DstBuf:*c,Size:z,Radix:i||m
+_itow|*w|Value:i,Dest:*w,Radix:i||0
+_itow_s|i|Val:i,DstBuf:*w,SizeInWords:z,Radix:i||r
+_j0|d|X:d||b
+_j1|d|X:d||b
+_jn|d|X:i,Y:d||b
+_kbhit|i|||4
+_lfind|*v|Key:^v,Base:^v,NumOfElements:*u,SizeOfElements:u,PtFuncCompare:p||u
+_lfind_s|*v|Key:^v,Base:^v,NumOfElements:*u,SizeOfElements:z,PtFuncCompare:p,Context:*v||v
+_loaddll|y|Filename:*c||i
+_localtime32|*@struct tm;|Time:^l||6
+_localtime32_s|i|Tm:*@struct tm;,Time:^l||6
+_localtime64|*@struct tm;|Time:^q||6
+_localtime64_s|i|Tm:*@struct tm;,Time:^q||6
+_lock_file|v|File:*@FILE;||3
+_locking|i|FileHandle:i,LockMode:i,NumOfBytes:l||g
+_logb|d|a1:d||b
+_logbf|f|X:f||b
+_lrotl|m|a1:m,a2:i||0
+_lrotr|m|a1:m,a2:i||0
+_lsearch|*v|Key:^v,Base:*v,NumOfElements:*u,SizeOfElements:u,PtFuncCompare:p||u
+_lsearch_s|*v|Key:^v,Base:*v,NumOfElements:*u,SizeOfElements:z,PtFuncCompare:p,Context:*v||v
+_lseek|l|FileHandle:i,Offset:l,Origin:i||g
+_lseeki64|q|FileHandle:i,Offset:q,Origin:i||g
+_ltoa|*c|Value:l,Dest:*c,Radix:i||0
+_ltoa_s|i|Val:l,DstBuf:*c,Size:z,Radix:i||m
+_ltow|*w|Value:l,Dest:*w,Radix:i||0
+_ltow_s|i|Val:l,DstBuf:*w,SizeInWords:z,Radix:i||r
+_makepath|v|Path:*c,Drive:^c,Dir:^c,Filename:^c,Ext:^c||0
+_makepath_s|i|PathResult:*c,Size:z,Drive:^c,Dir:^c,Filename:^c,Ext:^c||m
+_mbbtombc|u|Ch:u||t
+_mbbtombc_l|u|Ch:u,Locale:*@struct localeinfo_struct;||t
+_mbbtype|i|Ch:h,CType:i||t
+_mbbtype_l|i|Ch:h,CType:i,Locale:*@struct localeinfo_struct;||t
+_mbccpy|v|Dst:*h,Src:^h||t
+_mbccpy_l|v|Dst:*h,Src:^h,Locale:*@struct localeinfo_struct;||t
+_mbccpy_s|i|Dst:*h,DstSizeInBytes:z,PCopied:*i,Src:^h||w
+_mbccpy_s_l|i|Dst:*h,DstSizeInBytes:z,PCopied:*i,Src:^h,Locale:*@struct localeinfo_struct;||w
+_mbcjistojms|u|Ch:u||t
+_mbcjistojms_l|u|Ch:u,Locale:*@struct localeinfo_struct;||t
+_mbcjmstojis|u|Ch:u||t
+_mbcjmstojis_l|u|Ch:u,Locale:*@struct localeinfo_struct;||t
+_mbclen|z|Str:^h||t
+_mbclen_l|z|Str:^h,Locale:*@struct localeinfo_struct;||t
+_mbctohira|u|Ch:u||t
+_mbctohira_l|u|Ch:u,Locale:*@struct localeinfo_struct;||t
+_mbctokata|u|Ch:u||t
+_mbctokata_l|u|Ch:u,Locale:*@struct localeinfo_struct;||t
+_mbctolower|u|Ch:u||t
+_mbctolower_l|u|Ch:u,Locale:*@struct localeinfo_struct;||t
+_mbctombb|u|Ch:u||t
+_mbctombb_l|u|Ch:u,Locale:*@struct localeinfo_struct;||t
+_mbctoupper|u|Ch:u||t
+_mbctoupper_l|u|Ch:u,Locale:*@struct localeinfo_struct;||t
+_mblen_l|i|Ch:^c,MaxCount:z,Locale:*@struct localeinfo_struct;||0
+_mbsbtype|i|Str:^h,Pos:z||t
+_mbsbtype_l|i|Str:^h,Pos:z,Locale:*@struct localeinfo_struct;||t
+_mbscat_s|i|Dst:*h,SizeInBytes:z,Src:^h||w
+_mbschr|*h|Str:^h,Ch:u||t
+_mbschr_l|*h|Str:^h,Ch:u,Locale:*@struct localeinfo_struct;||t
+_mbscmp|i|Str1:^h,Str2:^h||t
+_mbscmp_l|i|Str1:^h,Str2:^h,Locale:*@struct localeinfo_struct;||t
+_mbscoll|i|Str1:^h,Str2:^h||t
+_mbscoll_l|i|Str1:^h,Str2:^h,Locale:*@struct localeinfo_struct;||t
+_mbscpy_s|i|Dst:*h,SizeInBytes:z,Src:^h||w
+_mbscpy_s_l|i|Dst:*h,DstSizeInBytes:z,Src:^h,Locale:*@struct localeinfo_struct;||w
+_mbscspn|z|Str:^h,Control:^h||t
+_mbscspn_l|z|Str:^h,Control:^h,Locale:*@struct localeinfo_struct;||t
+_mbsdec|*h|Start:^h,Pos:^h||t
+_mbsdec_l|*h|Start:^h,Pos:^h,Locale:*@struct localeinfo_struct;||t
+_mbsdup|*h|Str:^h||t
+_mbsicmp|i|Str1:^h,Str2:^h||t
+_mbsicmp_l|i|Str1:^h,Str2:^h,Locale:*@struct localeinfo_struct;||t
+_mbsicoll|i|Str1:^h,Str2:^h||t
+_mbsicoll_l|i|Str1:^h,Str2:^h,Locale:*@struct localeinfo_struct;||t
+_mbsinc|*h|Ptr:^h||t
+_mbsinc_l|*h|Ptr:^h,Locale:*@struct localeinfo_struct;||t
+_mbslen|z|Str:^h||t
+_mbslen_l|z|Str:^h,Locale:*@struct localeinfo_struct;||t
+_mbslwr|*h|String:*h||t
+_mbslwr_l|*h|String:*h,Locale:*@struct localeinfo_struct;||t
+_mbslwr_s|i|Str:*h,SizeInBytes:z||w
+_mbslwr_s_l|i|Str:*h,SizeInBytes:z,Locale:*@struct localeinfo_struct;||w
+_mbsnbcat|*h|Dest:*h,Source:^h,Count:z||t
+_mbsnbcat_l|*h|Dest:*h,Source:^h,Count:z,Locale:*@struct localeinfo_struct;||t
+_mbsnbcat_s|i|Dst:*h,DstSizeInBytes:z,Src:^h,MaxCount:z||w
+_mbsnbcat_s_l|i|Dst:*h,DstSizeInBytes:z,Src:^h,MaxCount:z,Locale:*@struct localeinfo_struct;||w
+_mbsnbcmp|i|Str1:^h,Str2:^h,MaxCount:z||t
+_mbsnbcmp_l|i|Str1:^h,Str2:^h,MaxCount:z,Locale:*@struct localeinfo_struct;||t
+_mbsnbcnt|z|Str:^h,MaxCount:z||t
+_mbsnbcnt_l|z|Str:^h,MaxCount:z,Locale:*@struct localeinfo_struct;||t
+_mbsnbcoll|i|Str1:^h,Str2:^h,MaxCount:z||t
+_mbsnbcoll_l|i|Str1:^h,Str2:^h,MaxCount:z,Locale:*@struct localeinfo_struct;||t
+_mbsnbcpy|*h|Dest:*h,Source:^h,Count:z||t
+_mbsnbcpy_l|*h|Dest:*h,Source:^h,Count:z,Locale:*@struct localeinfo_struct;||t
+_mbsnbcpy_s|i|Dst:*h,DstSizeInBytes:z,Src:^h,MaxCount:z||w
+_mbsnbcpy_s_l|i|Dst:*h,DstSizeInBytes:z,Src:^h,MaxCount:z,Locale:*@struct localeinfo_struct;||w
+_mbsnbicmp|i|Str1:^h,Str2:^h,MaxCount:z||t
+_mbsnbicmp_l|i|Str1:^h,Str2:^h,MaxCount:z,Locale:*@struct localeinfo_struct;||t
+_mbsnbicoll|i|Str1:^h,Str2:^h,MaxCount:z||t
+_mbsnbicoll_l|i|Str1:^h,Str2:^h,MaxCount:z,Locale:*@struct localeinfo_struct;||t
+_mbsnbset|*h|Str:*h,Ch:u,MaxCount:z||t
+_mbsnbset_l|*h|Str:*h,Ch:u,MaxCount:z,Locale:*@struct localeinfo_struct;||t
+_mbsnbset_s|i|Dst:*h,DstSizeInBytes:z,Ch:u,MaxCount:z||w
+_mbsnbset_s_l|i|Dst:*h,DstSizeInBytes:z,Ch:u,MaxCount:z,Locale:*@struct localeinfo_struct;||w
+_mbsncat|*h|Dest:*h,Source:^h,Count:z||t
+_mbsncat_l|*h|Dest:*h,Source:^h,Count:z,Locale:*@struct localeinfo_struct;||t
+_mbsncat_s|i|Dst:*h,DstSizeInBytes:z,Src:^h,MaxCount:z||w
+_mbsncat_s_l|i|Dst:*h,DstSizeInBytes:z,Src:^h,MaxCount:z,Locale:*@struct localeinfo_struct;||w
+_mbsnccnt|z|Str:^h,MaxCount:z||t
+_mbsnccnt_l|z|Str:^h,MaxCount:z,Locale:*@struct localeinfo_struct;||t
+_mbsncmp|i|Str1:^h,Str2:^h,MaxCount:z||t
+_mbsncmp_l|i|Str1:^h,Str2:^h,MaxCount:z,Locale:*@struct localeinfo_struct;||t
+_mbsncoll|i|Str1:^h,Str2:^h,MaxCount:z||t
+_mbsncoll_l|i|Str1:^h,Str2:^h,MaxCount:z,Locale:*@struct localeinfo_struct;||t
+_mbsncpy|*h|Dest:*h,Source:^h,Count:z||t
+_mbsncpy_l|*h|Dest:*h,Source:^h,Count:z,Locale:*@struct localeinfo_struct;||t
+_mbsncpy_s|i|Dst:*h,DstSizeInBytes:z,Src:^h,MaxCount:z||w
+_mbsncpy_s_l|i|Dst:*h,DstSizeInBytes:z,Src:^h,MaxCount:z,Locale:*@struct localeinfo_struct;||w
+_mbsnextc|u|Str:^h||t
+_mbsnextc_l|u|Str:^h,Locale:*@struct localeinfo_struct;||t
+_mbsnicmp|i|Str1:^h,Str2:^h,MaxCount:z||t
+_mbsnicmp_l|i|Str1:^h,Str2:^h,MaxCount:z,Locale:*@struct localeinfo_struct;||t
+_mbsnicoll|i|Str1:^h,Str2:^h,MaxCount:z||t
+_mbsnicoll_l|i|Str1:^h,Str2:^h,MaxCount:z,Locale:*@struct localeinfo_struct;||t
+_mbsninc|*h|Str:^h,Count:z||t
+_mbsninc_l|*h|Str:^h,Count:z,Locale:*@struct localeinfo_struct;||t
+_mbsnlen|z|Str:^h,MaxCount:z||t
+_mbsnlen_l|z|Str:^h,MaxCount:z,Locale:*@struct localeinfo_struct;||t
+_mbsnset|*h|Dst:*h,Val:u,MaxCount:z||t
+_mbsnset_l|*h|Dst:*h,Val:u,MaxCount:z,Locale:*@struct localeinfo_struct;||t
+_mbsnset_s|i|Dst:*h,DstSizeInBytes:z,Val:u,MaxCount:z||w
+_mbsnset_s_l|i|Dst:*h,DstSizeInBytes:z,Val:u,MaxCount:z,Locale:*@struct localeinfo_struct;||w
+_mbspbrk|*h|Str:^h,Control:^h||t
+_mbspbrk_l|*h|Str:^h,Control:^h,Locale:*@struct localeinfo_struct;||t
+_mbsrchr|*h|Str:^h,Ch:u||t
+_mbsrchr_l|*h|Str:^h,Ch:u,Locale:*@struct localeinfo_struct;||t
+_mbsrev|*h|Str:*h||t
+_mbsrev_l|*h|Str:*h,Locale:*@struct localeinfo_struct;||t
+_mbsset|*h|Str:*h,Val:u||t
+_mbsset_l|*h|Str:*h,Val:u,Locale:*@struct localeinfo_struct;||t
+_mbsset_s|i|Dst:*h,DstSizeInBytes:z,Val:u||w
+_mbsset_s_l|i|Dst:*h,DstSizeInBytes:z,Val:u,Locale:*@struct localeinfo_struct;||w
+_mbsspn|z|Str:^h,Control:^h||t
+_mbsspn_l|z|Str:^h,Control:^h,Locale:*@struct localeinfo_struct;||t
+_mbsspnp|*h|Str1:^h,Str2:^h||t
+_mbsspnp_l|*h|Str1:^h,Str2:^h,Locale:*@struct localeinfo_struct;||t
+_mbsstr|*h|Str:^h,Substr:^h||t
+_mbsstr_l|*h|Str:^h,Substr:^h,Locale:*@struct localeinfo_struct;||t
+_mbstok|*h|Str:*h,Delim:^h||t
+_mbstok_l|*h|Str:*h,Delim:^h,Locale:*@struct localeinfo_struct;||t
+_mbstok_s|*h|Str:*h,Delim:^h,Context:**h||w
+_mbstok_s_l|*h|Str:*h,Delim:^h,Context:**h,Locale:*@struct localeinfo_struct;||w
+_mbstowcs_l|z|Dest:*w,Source:^c,MaxCount:z,Locale:*@struct localeinfo_struct;||0
+_mbstowcs_s_l|i|PtNumOfCharConverted:*z,DstBuf:*w,SizeInWords:z,SrcBuf:^c,MaxCount:z,Locale:*@struct localeinfo_struct;||m
+_mbstrlen|z|Str:^c||0
+_mbstrlen_l|z|Str:^c,Locale:*@struct localeinfo_struct;||0
+_mbstrnlen|z|Str:^c,MaxCount:z||0
+_mbstrnlen_l|z|Str:^c,MaxCount:z,Locale:*@struct localeinfo_struct;||0
+_mbsupr|*h|String:*h||t
+_mbsupr_l|*h|String:*h,Locale:*@struct localeinfo_struct;||t
+_mbsupr_s|i|Str:*h,SizeInBytes:z||w
+_mbsupr_s_l|i|Str:*h,SizeInBytes:z,Locale:*@struct localeinfo_struct;||w
+_mbtowc_l|i|DstCh:*w,SrcCh:^c,SrcSizeInBytes:z,Locale:*@struct localeinfo_struct;||0
+_memccpy|*v|Dst:*v,Src:^v,Val:i,MaxCount:z||e
+_memicmp|i|Buf1:^v,Buf2:^v,Size:z||e
+_memicmp_l|i|Buf1:^v,Buf2:^v,Size:z,Locale:*@struct localeinfo_struct;||e
+_mkdir|i|Path:^c||l
+_mkgmtime|$time_t;|Tm:*@struct tm;||6
+_mkgmtime32|l|Tm:*@struct tm;||6
+_mkgmtime64|q|Tm:*@struct tm;||6
+_mktemp|*c|TemplateName:*c||g
+_mktemp_s|i|TemplateName:*c,Size:z||g
+_mktime32|l|Tm:*@struct tm;||6
+_mktime64|q|Tm:*@struct tm;||6
+_msize|z|Memory:*v||h
+_nextafter|d|a1:d,a2:d||b
+_nextafterf|f|X:f,Y:f||b
+_onexit|p|Func:p||0
+_open|i|Filename:^c,OpenFlag:i|v|g
+_open_osfhandle|i|OSFileHandle:y,Flags:i||g
+_pclose|i|File:*@FILE;||3
+_pipe|i|PtHandles:*i,PipeSize:u,TextMode:i||g
+_popen|*@FILE;|Command:^c,Mode:^c||3
+_putc_nolock|i|Char:i,File:*@FILE;||3
+_putch|i|Ch:i||4
+_putch_nolock|i|Ch:i||4
+_putenv|i|EnvString:^c||0
+_putenv_s|i|Name:^c,Value:^c||m
+_putw|i|Word:i,File:*@FILE;||3
+_putwch|$wint_t;|WCh:w||5
+_putwch_nolock|$wint_t;|WCh:w||5
+_putws|i|Str:^w||3
+_query_app_type|u|||9
+_read|i|FileHandle:i,DstBuf:*v,MaxCharCount:u||g
+_recalloc|*v|Memory:*v,Count:z,Size:z||h
+_register_onexit_function|i|a1:*@_onexit_table_t;,a2:p||9
+_register_thread_local_exe_atexit_callback|v|callback:p||i
+_resetstkoflw|i|||h
+_rmdir|i|Path:^c||l
+_rmtmp|i|||3
+_rotl|u|Val:u,Shift:i||0
+_rotl64|r|Val:r,Shift:i||0
+_rotr|u|Val:u,Shift:i||0
+_rotr64|r|Value:r,Shift:i||0
+_scalb|d|a1:d,a2:l||b
+_scprintf|i|Format:^c|vf0|3
+_scwprintf|i|Format:^w|v|3
+_searchenv|v|Filename:^c,EnvVar:^c,ResultPath:*c||0
+_searchenv_s|i|Filename:^c,EnvVar:^c,ResultPath:*c,SizeInBytes:z||m
+_set_abort_behavior|u|Flags:u,Mask:u||0
+_set_app_type|v|Type:u||9
+_set_doserrno|i|Value:m||0
+_set_errno|i|Value:i||n
+_set_error_mode|i|Mode:i||0
+_set_fmode|i|Mode:i||0
+_set_invalid_parameter_handler|p|Handler:p||0
+_set_output_format|u|Format:u||3
+_set_printf_count_output|i|Value:i||3
+_set_purecall_handler|p|Handler:p||0
+_setjmp|i|Buf:*v,Frame:*v||x
+_setjmpex|i|Buf:*@SETJMP_FLOAT128;,Frame:*v||x
+_setmaxstdio|i|Max:i||3
+_setmode|i|FileHandle:i,Mode:i||g
+_setsystime|u|Tm:*@struct tm;,MilliSec:u||6
+_snprintf|i|Dest:*c,Count:z,Format:^c|vf2|3
+_snscanf|i|Src:^c,MaxCount:z,Format:^c|vs2|3
+_snwprintf|i|Dest:*w,Count:z,Format:^w|v|3
+_sopen|i|Filename:^c,OpenFlag:i,ShareFlag:i|v|g
+_sopen_s|i|FileHandle:*i,Filename:^c,OpenFlag:i,ShareFlag:i,PermissionMode:i||g
+_spawnl|y|Mode:i,Filename:^c,ArgList:^c|v|i
+_spawnle|y|Mode:i,Filename:^c,ArgList:^c|v|i
+_spawnlp|y|Mode:i,Filename:^c,ArgList:^c|v|i
+_spawnlpe|y|Mode:i,Filename:^c,ArgList:^c|v|i
+_spawnv|y|Mode:i,Filename:^c,ArgList:^^c||i
+_spawnve|y|Mode:i,Filename:^c,ArgList:^^c,Env:^^c||i
+_spawnvp|y|Mode:i,Filename:^c,ArgList:^^c||i
+_spawnvpe|y|Mode:i,Filename:^c,ArgList:^^c,Env:^^c||i
+_splitpath|v|FullPath:^c,Drive:*c,Dir:*c,Filename:*c,Ext:*c||0
+_splitpath_s|i|FullPath:^c,Drive:*c,DriveSize:z,Dir:*c,DirSize:z,Filename:*c,FilenameSize:z,Ext:*c,ExtSize:z||m
+_stat32|i|Name:^c,Stat:*@struct _stat32;||o
+_stat32i64|i|Name:^c,Stat:*@struct _stat32i64;||o
+_stat64|i|Name:^c,Stat:*@struct _stat64;||o
+_stat64i32|i|Name:^c,Stat:*@struct _stat64i32;||o
+_strcmpi|i|Str1:^c,Str2:^c||e
+_strcoll_l|i|Str1:^c,Str2:^c,Locale:*@struct localeinfo_struct;||e
+_strdate|*c|Buffer:*c||6
+_strdate_s|i|Buf:*c,SizeInBytes:z||6
+_strdup|*c|Src:^c||e
+_strerror|*c|ErrMsg:^c||e
+_strerror_s|i|Buf:*c,SizeInBytes:z,ErrMsg:^c||f
+_strftime_l|z|Buf:*c,Max_size:z,Format:^c,Tm:^@struct tm;,Locale:*@struct localeinfo_struct;||6
+_stricmp|i|Str1:^c,Str2:^c||e
+_stricmp_l|i|Str1:^c,Str2:^c,Locale:*@struct localeinfo_struct;||e
+_stricoll|i|Str1:^c,Str2:^c||e
+_stricoll_l|i|Str1:^c,Str2:^c,Locale:*@struct localeinfo_struct;||e
+_strlwr|*c|String:*c||e
+_strlwr_s|i|Str:*c,Size:z||f
+_strlwr_s_l|i|Str:*c,Size:z,Locale:*@struct localeinfo_struct;||f
+_strncoll|i|Str1:^c,Str2:^c,MaxCount:z||e
+_strncoll_l|i|Str1:^c,Str2:^c,MaxCount:z,Locale:*@struct localeinfo_struct;||e
+_strnicmp|i|Str1:^c,Str2:^c,MaxCount:z||e
+_strnicmp_l|i|Str1:^c,Str2:^c,MaxCount:z,Locale:*@struct localeinfo_struct;||e
+_strnicoll|i|Str1:^c,Str2:^c,MaxCount:z||e
+_strnicoll_l|i|Str1:^c,Str2:^c,MaxCount:z,Locale:*@struct localeinfo_struct;||e
+_strnset|*c|Str:*c,Val:i,MaxCount:z||e
+_strnset_s|i|Str:*c,Size:z,Val:i,MaxCount:z||f
+_strrev|*c|Str:*c||e
+_strset|*c|Str:*c,Val:i||e
+_strset_s|i|Dst:*c,DstSize:z,Value:i||f
+_strtime|*c|Buffer:*c||6
+_strtime_s|i|Buf:*c,SizeInBytes:z||6
+_strtod_l|d|Str:^c,EndPtr:**c,Locale:*@struct localeinfo_struct;||0
+_strtof_l|f|Str:^c,EndPtr:**c,Locale:*@struct localeinfo_struct;||0
+_strtoi64|q|String:^c,EndPtr:**c,Radix:i||0
+_strtoi64_l|q|String:^c,EndPtr:**c,Radix:i,Locale:*@struct localeinfo_struct;||0
+_strtol_l|l|Str:^c,EndPtr:**c,Radix:i,Locale:*@struct localeinfo_struct;||0
+_strtoui64|r|String:^c,EndPtr:**c,Radix:i||0
+_strtoui64_l|r|String:^c,EndPtr:**c,Radix:i,Locale:*@struct localeinfo_struct;||0
+_strtoul_l|m|Str:^c,EndPtr:**c,Radix:i,Locale:*@struct localeinfo_struct;||0
+_strupr|*c|String:*c||e
+_strupr_l|*c|String:*c,Locale:*@struct localeinfo_struct;||e
+_strupr_s|i|Str:*c,Size:z||f
+_strupr_s_l|i|Str:*c,Size:z,Locale:*@struct localeinfo_struct;||f
+_strxfrm_l|z|Dst:*c,Src:^c,MaxCount:z,Locale:*@struct localeinfo_struct;||e
+_swab|v|Buf1:*c,Buf2:*c,SizeInBytes:i||0
+_swprintf|i|Dest:*w,Format:^w|v|3
+_tell|l|FileHandle:i||g
+_telli64|q|FileHandle:i||g
+_tempnam|*c|DirName:^c,FilePrefix:^c||3
+_time32|l|Time:*l||6
+_time64|q|Time:*q||6
+_timespec32_get|i|Ts:*@struct _timespec32;,Base:i||6
+_timespec64_get|i|Ts:*@struct _timespec64;,Base:i||6
+_tolower|i|C:i||2
+_tolower_l|i|C:i,Locale:*@struct localeinfo_struct;||2
+_toupper|i|C:i||2
+_toupper_l|i|C:i,Locale:*@struct localeinfo_struct;||2
+_towlower_l|$wint_t;|C:$wint_t;,Locale:*@struct localeinfo_struct;||7
+_towupper_l|$wint_t;|C:$wint_t;,Locale:*@struct localeinfo_struct;||7
+_tzset|v|||6
+_ui64toa|*c|Val:r,DstBuf:*c,Radix:i||0
+_ui64toa_s|i|Val:r,DstBuf:*c,Size:z,Radix:i||m
+_ui64tow|*w|Val:r,DstBuf:*w,Radix:i||0
+_ui64tow_s|i|Val:r,DstBuf:*w,SizeInWords:z,Radix:i||r
+_ultoa|*c|Value:m,Dest:*c,Radix:i||0
+_ultoa_s|i|Val:m,DstBuf:*c,Size:z,Radix:i||m
+_ultow|*w|Value:m,Dest:*w,Radix:i||0
+_ultow_s|i|Val:m,DstBuf:*w,SizeInWords:z,Radix:i||r
+_umask|i|Mode:i||g
+_umask_s|i|NewMode:i,OldMode:*i||g
+_ungetc_nolock|i|Ch:i,File:*@FILE;||3
+_ungetch|i|Ch:i||4
+_ungetch_nolock|i|Ch:i||4
+_ungetwc_nolock|$wint_t;|Ch:$wint_t;,File:*@FILE;||3
+_ungetwch|$wint_t;|WCh:$wint_t;||5
+_ungetwch_nolock|$wint_t;|WCh:$wint_t;||5
+_unlink|i|Filename:^c||g
+_unloaddll|i|Handle:y||i
+_unlock_file|v|File:*@FILE;||3
+_vscprintf|i|Format:^c,ArgList:x||3
+_vscwprintf|i|Format:^w,ArgList:x||3
+_vsnprintf|i|Dest:*c,Count:z,Format:^c,Args:x||3
+_vsnwprintf|i|Dest:*w,Count:z,Format:^w,Args:x||3
+_vswprintf|i|Dest:*w,Format:^w,Args:x||3
+_waccess|i|Filename:^w,AccessMode:i||g
+_waccess_s|i|Filename:^w,AccessMode:i||g
+_wasctime|*w|Tm:^@struct tm;||6
+_wasctime_s|i|Buf:*w,SizeInWords:z,Tm:^@struct tm;||6
+_wchdir|i|Path:^w||l
+_wchmod|i|Filename:^w,Mode:i||g
+_wcreat|i|Filename:^w,PermissionMode:i||g
+_wcreate_locale|*@struct localeinfo_struct;|Category:i,Locale:^w||1
+_wcscoll_l|i|Str1:^w,Str2:^w,Locale:*@struct localeinfo_struct;||e
+_wcsdup|*w|Str:^w||e
+_wcserror|*w|ErrNum:i||e
+_wcserror_s|i|Buf:*w,SizeInWords:z,ErrNum:i||f
+_wcsftime_l|z|Buf:*w,SizeInWords:z,Format:^w,Tm:^@struct tm;,Locale:*@struct localeinfo_struct;||6
+_wcsicmp|i|Str1:^w,Str2:^w||e
+_wcsicmp_l|i|Str1:^w,Str2:^w,Locale:*@struct localeinfo_struct;||e
+_wcsicoll|i|Str1:^w,Str2:^w||e
+_wcsicoll_l|i|Str1:^w,Str2:^w,Locale:*@struct localeinfo_struct;||e
+_wcslwr|*w|String:*w||e
+_wcslwr_l|*w|String:*w,Locale:*@struct localeinfo_struct;||e
+_wcslwr_s|i|Str:*w,SizeInWords:z||f
+_wcslwr_s_l|i|Str:*w,SizeInWords:z,Locale:*@struct localeinfo_struct;||f
+_wcsncoll|i|Str1:^w,Str2:^w,MaxCount:z||e
+_wcsncoll_l|i|Str1:^w,Str2:^w,MaxCount:z,Locale:*@struct localeinfo_struct;||e
+_wcsnicmp|i|Str1:^w,Str2:^w,MaxCount:z||e
+_wcsnicmp_l|i|Str1:^w,Str2:^w,MaxCount:z,Locale:*@struct localeinfo_struct;||e
+_wcsnicoll|i|Str1:^w,Str2:^w,MaxCount:z||e
+_wcsnicoll_l|i|Str1:^w,Str2:^w,MaxCount:z,Locale:*@struct localeinfo_struct;||e
+_wcsnset|*w|Str:*w,Val:w,MaxCount:z||e
+_wcsnset_s|i|Dst:*w,DstSizeInWords:z,Val:w,MaxCount:z||f
+_wcsrev|*w|Str:*w||e
+_wcsset|*w|Str:*w,Val:w||e
+_wcsset_s|i|Str:*w,SizeInWords:z,Val:w||f
+_wcstod_l|d|Str:^w,EndPtr:**w,Locale:*@struct localeinfo_struct;||0
+_wcstof_l|f|Str:^w,EndPtr:**w,Locale:*@struct localeinfo_struct;||0
+_wcstoi64|q|Str:^w,EndPtr:**w,Radix:i||0
+_wcstoi64_l|q|Str:^w,EndPtr:**w,Radix:i,Locale:*@struct localeinfo_struct;||0
+_wcstok|*w|Str:*w,Delim:^w||e
+_wcstol_l|l|Str:^w,EndPtr:**w,Radix:i,Locale:*@struct localeinfo_struct;||0
+_wcstombs_l|z|Dest:*c,Source:^w,MaxCount:z,Locale:*@struct localeinfo_struct;||0
+_wcstombs_s_l|i|PtNumOfCharConverted:*z,Dst:*c,DstSizeInBytes:z,Src:^w,MaxCountInBytes:z,Locale:*@struct localeinfo_struct;||m
+_wcstoui64|r|Str:^w,EndPtr:**w,Radix:i||0
+_wcstoui64_l|r|Str:^w,EndPtr:**w,Radix:i,Locale:*@struct localeinfo_struct;||0
+_wcstoul_l|m|Str:^w,EndPtr:**w,Radix:i,Locale:*@struct localeinfo_struct;||0
+_wcsupr|*w|String:*w||e
+_wcsupr_l|*w|String:*w,Locale:*@struct localeinfo_struct;||e
+_wcsupr_s|i|Str:*w,Size:z||f
+_wcsupr_s_l|i|Str:*w,Size:z,Locale:*@struct localeinfo_struct;||f
+_wcsxfrm_l|z|Dst:*w,Src:^w,MaxCount:z,Locale:*@struct localeinfo_struct;||e
+_wctime|*w|Time:^$time_t;||6
+_wctime32|*w|Time:^l||6
+_wctime32_s|i|Buf:*w,SizeInWords:z,Time:^l||6
+_wctime64|*w|Time:^q||6
+_wctime64_s|i|Buf:*w,SizeInWords:z,Time:^q||6
+_wctomb_l|i|MbCh:*c,WCh:w,Locale:*@struct localeinfo_struct;||0
+_wctomb_s_l|i|SizeConverted:*i,MbCh:*c,SizeInBytes:z,WCh:w,Locale:*@struct localeinfo_struct;||m
+_wdupenv_s|i|Buffer:**w,BufferSizeInWords:*z,VarName:^w||r
+_wexecl|y|Filename:^w,ArgList:^w|v|i
+_wexecle|y|Filename:^w,ArgList:^w|v|i
+_wexeclp|y|Filename:^w,ArgList:^w|v|i
+_wexeclpe|y|Filename:^w,ArgList:^w|v|i
+_wexecv|y|Filename:^w,ArgList:^^w||i
+_wexecve|y|Filename:^w,ArgList:^^w,Env:^^w||i
+_wexecvp|y|Filename:^w,ArgList:^^w||i
+_wexecvpe|y|Filename:^w,ArgList:^^w,Env:^^w||i
+_wfdopen|*@FILE;|FileHandle:i,Mode:^w||3
+_wfindfirst32|y|Filename:^w,FindData:*@struct _wfinddata32_t;||g
+_wfindfirst32i64|y|Filename:^w,FindData:*@struct _wfinddata32i64_t;||g
+_wfindfirst64|y|Filename:^w,FindData:*@struct _wfinddata64_t;||g
+_wfindfirst64i32|y|Filename:^w,FindData:*@struct _wfinddata64i32_t;||g
+_wfindnext32|i|FindHandle:y,FindData:*@struct _wfinddata32_t;||g
+_wfindnext32i64|i|FindHandle:y,FindData:*@struct _wfinddata32i64_t;||g
+_wfindnext64|i|FindHandle:y,FindData:*@struct _wfinddata64_t;||g
+_wfindnext64i32|i|FindHandle:y,FindData:*@struct _wfinddata64i32_t;||g
+_wfopen|*@FILE;|Filename:^w,Mode:^w||3
+_wfopen_s|i|File:**@FILE;,Filename:^w,Mode:^w||c
+_wfreopen|*@FILE;|Filename:^w,Mode:^w,OldFile:*@FILE;||3
+_wfreopen_s|i|File:**@FILE;,Filename:^w,Mode:^w,OldFile:*@FILE;||c
+_wfsopen|*@FILE;|Filename:^w,Mode:^w,ShFlag:i||3
+_wfullpath|*w|FullPath:*w,Path:^w,SizeInWords:z||0
+_wgetcwd|*w|DstBuf:*w,SizeInWords:i||l
+_wgetdcwd|*w|Drive:i,DstBuf:*w,SizeInWords:i||l
+_wgetenv|*w|VarName:^w||0
+_wgetenv_s|i|ReturnSize:*z,DstBuf:*w,DstSizeInWords:z,VarName:^w||r
+_wmakepath|v|ResultPath:*w,Drive:^w,Dir:^w,Filename:^w,Ext:^w||0
+_wmakepath_s|i|PathResult:*w,SizeInWords:z,Drive:^w,Dir:^w,Filename:^w,Ext:^w||r
+_wmkdir|i|Path:^w||l
+_wmktemp|*w|TemplateName:*w||g
+_wmktemp_s|i|TemplateName:*w,SizeInWords:z||g
+_wopen|i|Filename:^w,OpenFlag:i|v|g
+_wperror|v|ErrMsg:^w||0
+_wpopen|*@FILE;|Command:^w,Mode:^w||3
+_wputenv|i|EnvString:^w||0
+_wputenv_s|i|Name:^w,Value:^w||r
+_wremove|i|Filename:^w||3
+_wrename|i|OldFilename:^w,NewFilename:^w||g
+_write|i|FileHandle:i,Buf:^v,MaxCharCount:u||g
+_wrmdir|i|Path:^w||l
+_wsearchenv|v|Filename:^w,EnvVar:^w,ResultPath:*w||0
+_wsearchenv_s|i|Filename:^w,EnvVar:^w,ResultPath:*w,SizeInWords:z||r
+_wsetlocale|*w|Category:i,Locale:^w||1
+_wsopen|i|Filename:^w,OpenFlag:i,ShareFlag:i|v|g
+_wsopen_s|i|FileHandle:*i,Filename:^w,OpenFlag:i,ShareFlag:i,PermissionFlag:i||g
+_wspawnl|y|Mode:i,Filename:^w,ArgList:^w|v|i
+_wspawnle|y|Mode:i,Filename:^w,ArgList:^w|v|i
+_wspawnlp|y|Mode:i,Filename:^w,ArgList:^w|v|i
+_wspawnlpe|y|Mode:i,Filename:^w,ArgList:^w|v|i
+_wspawnv|y|Mode:i,Filename:^w,ArgList:^^w||i
+_wspawnve|y|Mode:i,Filename:^w,ArgList:^^w,Env:^^w||i
+_wspawnvp|y|Mode:i,Filename:^w,ArgList:^^w||i
+_wspawnvpe|y|Mode:i,Filename:^w,ArgList:^^w,Env:^^w||i
+_wsplitpath|v|FullPath:^w,Drive:*w,Dir:*w,Filename:*w,Ext:*w||0
+_wsplitpath_s|i|FullPath:^w,Drive:*w,DriveSizeInWords:z,Dir:*w,DirSizeInWords:z,Filename:*w,FilenameSizeInWords:z,Ext:*w,ExtSizeInWords:z||r
+_wstat32|i|Name:^w,Stat:*@struct _stat32;||o
+_wstat32i64|i|Name:^w,Stat:*@struct _stat32i64;||o
+_wstat64|i|Name:^w,Stat:*@struct _stat64;||o
+_wstat64i32|i|Name:^w,Stat:*@struct _stat64i32;||o
+_wstrdate|*w|Buffer:*w||6
+_wstrdate_s|i|Buf:*w,SizeInWords:z||6
+_wstrtime|*w|Buffer:*w||6
+_wstrtime_s|i|Buf:*w,SizeInWords:z||6
+_wsystem|i|Command:^w||0
+_wtempnam|*w|Directory:^w,FilePrefix:^w||3
+_wtmpnam|*w|Buffer:*w||3
+_wtmpnam_s|i|DstBuf:*w,SizeInWords:z||c
+_wtof|d|Str:^w||0
+_wtof_l|d|Str:^w,Locale:*@struct localeinfo_struct;||0
+_wtoi|i|Str:^w||0
+_wtoi64|q|Str:^w||0
+_wtoi64_l|q|Str:^w,Locale:*@struct localeinfo_struct;||0
+_wtoi_l|i|Str:^w,Locale:*@struct localeinfo_struct;||0
+_wtol|l|Str:^w||0
+_wtol_l|l|Str:^w,Locale:*@struct localeinfo_struct;||0
+_wunlink|i|Filename:^w||g
+_y0|d|X:d||b
+_y1|d|X:d||b
+_yn|d|X:i,Y:d||b
+access|i|Filename:^c,AccessMode:i||g
+asctime_s|i|Buf:*c,SizeInWords:z,Tm:^@struct tm;||6
+bsearch_s|*v|Key:^v,Base:^v,NumOfElements:z,SizeOfElements:z,PtFuncCompare:p,Context:*v||m
+chdir|i|Path:^c||l
+chgsign|d|a1:d||b
+chmod|i|Filename:^c,AccessMode:i||g
+chsize|i|FileHandle:i,Size:l||g
+clearerr_s|i|File:*@FILE;||c
+close|i|FileHandle:i||g
+creat|i|Filename:^c,PermissionMode:i||g
+creat64|i|Filename:^c,PermissionMode:i||g
+cwait|y|TermStat:*i,ProcHandle:y,Action:i||i
+dup|i|FileHandle:i||g
+dup2|i|FileHandleSrc:i,FileHandleDst:i||g
+ecvt|*c|Val:d,NumOfDigits:i,PtDec:*i,PtSign:*i||0
+eof|i|FileHandle:i||g
+execl|i|Filename:^c,ArgList:^c|v|i
+execle|i|Filename:^c,ArgList:^c|v|i
+execlp|i|Filename:^c,ArgList:^c|v|i
+execlpe|i|Filename:^c,ArgList:^c|v|i
+execv|i|Filename:^c,ArgList:^*c||i
+execve|i|Filename:^c,ArgList:^*c,Env:^*c||i
+execvp|i|Filename:^c,ArgList:^*c||i
+execvpe|i|Filename:^c,ArgList:^*c,Env:^*c||i
+fcloseall|i|||3
+fcvt|*c|Val:d,NumOfDec:i,PtDec:*i,PtSign:*i||0
+fdopen|*@FILE;|FileHandle:i,Format:^c||3
+fgetchar|i|||3
+fgetpos|i|File:*@FILE;,Pos:*q||3
+fgetpos64|i|File:*@FILE;,Pos:*q||3
+filelength|l|FileHandle:i||g
+fileno|i|File:*@FILE;||3
+finite|i|a1:d||b
+fopen64|*@FILE;|filename:^c,mode:^c||3
+fopen_s|i|File:**@FILE;,Filename:^c,Mode:^c||c
+fpclass|i|a1:d||b
+fputchar|i|Ch:i||3
+fread_s|z|DstBuf:*v,DstSize:z,ElementSize:z,Count:z,File:*@FILE;||c
+freopen64|*@FILE;|Filename:^c,Mode:^c,File:*@FILE;||3
+freopen_s|i|File:**@FILE;,Filename:^c,Mode:^c,Stream:*@FILE;||c
+fseeko|i|File:*@FILE;,Offset:l,Origin:i||3
+fseeko64|i|File:*@FILE;,Offset:q,Origin:i||3
+fsetpos|i|File:*@FILE;,Pos:^q||3
+fsetpos64|i|File:*@FILE;,Pos:^q||3
+fstat|i|Desc:i,Stat:*@struct stat;||o
+fstat64|i|Desc:i,Stat:*@struct stat64;||o
+ftello|l|File:*@FILE;||3
+ftello64|q|File:*@FILE;||3
+ftime|i|a1:*@struct timeb;||p
+ftruncate|i|fd:i,length:l||y
+ftruncate64|i|a1:i,a2:q||y
+gcvt|*c|Val:d,NumOfDigits:i,DstBuf:*c||0
+getch|i|||4
+getche|i|||4
+getcwd|*c|DstBuf:*c,SizeInBytes:i||l
+getenv_s|i|ReturnSize:*z,DstBuf:*c,DstSize:z,VarName:^c||m
+getpid|i|||i
+gets_s|*c|a1:*c,a2:z||c
+getw|i|File:*@FILE;||3
+is_wctype|i|C:$wint_t;,Type:$wctype_t;||7
+isatty|i|FileHandle:i||g
+isleadbyte|i|C:i||7
+iswascii|i|C:$wint_t;||7
+itoa|*c|Val:i,DstBuf:*c,Radix:i||0
+j0|d|a1:d||b
+j1|d|a1:d||b
+jn|d|a1:i,a2:d||b
+kbhit|i|||4
+lfind|*v|Key:^v,Base:^v,NumOfElements:*u,SizeOfElements:u,PtFuncCompare:p||u
+lsearch|*v|Key:^v,Base:*v,NumOfElements:*u,SizeOfElements:u,PtFuncCompare:p||u
+lseek|l|FileHandle:i,Offset:l,Origin:i||g
+lseek64|q|fd:i,offset:q,whence:i||g
+ltoa|*c|Val:l,DstBuf:*c,Radix:i||0
+mbrlen|z|Ch:^c,SizeInBytes:z,State:*@_Mbstatet;||d
+mbrtowc|z|DstCh:*w,SrcCh:^c,SizeInBytes:z,State:*@_Mbstatet;||d
+mbsinit|i|ps:^@_Mbstatet;||d
+mbsrtowcs|z|Dest:*w,PSrc:*^c,Count:z,State:*@_Mbstatet;||d
+mbsrtowcs_s|i|Retval:*z,Dst:*w,SizeInWords:z,PSrc:*^c,N:z,State:*@_Mbstatet;||z
+mbstowcs_s|i|PtNumOfCharConverted:*z,DstBuf:*w,SizeInWords:z,SrcBuf:^c,MaxCount:z||m
+memccpy|*v|Dst:*v,Src:^v,Val:i,Size:z||e
+memcpy_s|i|dest:*v,numberOfElements:z,src:^v,count:z||e
+memicmp|i|Buf1:^v,Buf2:^v,Size:z||e
+memmove_s|i|dest:*v,numberOfElements:z,src:^v,count:z||f
+mkdir|i|Path:^c||l
+mktemp|*c|TemplateName:*c||g
+onexit|p|Func:p||0
+open|i|Filename:^c,OpenFlag:i|vo1|g
+open64|i|Filename:^c,OpenFlag:i|v|g
+putch|i|Ch:i||4
+putenv|i|EnvString:^c||0
+putw|i|Ch:i,File:*@FILE;||3
+qsort_s|v|Base:*v,NumOfElements:z,SizeOfElements:z,PtFuncCompare:p,Context:*v||m
+read|i|FileHandle:i,DstBuf:*v,MaxCharCount:u||g
+rmdir|i|Path:^c||l
+rmtmp|i|||3
+setmode|i|FileHandle:i,Mode:i||g
+sincos|v|x:d,p_sin:*d,p_cos:*d||b
+sincosf|v|x:f,p_sin:*f,p_cos:*f||b
+snprintf|i|stream:*c,n:z,format:^c|vf2|3
+snwprintf|i|s:*w,n:z,format:^w|v|3
+sopen|i|Filename:^c,OpenFlag:i,ShareFlag:i|v|g
+spawnl|y|a1:i,Filename:^c,ArgList:^c|v|i
+spawnle|y|a1:i,Filename:^c,ArgList:^c|v|i
+spawnlp|y|a1:i,Filename:^c,ArgList:^c|v|i
+spawnlpe|y|a1:i,Filename:^c,ArgList:^c|v|i
+spawnv|y|a1:i,Filename:^c,ArgList:^*c||i
+spawnve|y|a1:i,Filename:^c,ArgList:^*c,Env:^*c||i
+spawnvp|y|a1:i,Filename:^c,ArgList:^*c||i
+spawnvpe|y|a1:i,Filename:^c,ArgList:^*c,Env:^*c||i
+stat|i|Filename:^c,Stat:*@struct stat;||o
+stat64|i|Filename:^c,Stat:*@struct stat64;||o
+strcasecmp|i|s1:^c,s2:^c||e
+strcat_s|i|Dst:*c,SizeInBytes:z,Src:^c||f
+strcmpi|i|Str1:^c,Str2:^c||e
+strcpy_s|i|Dst:*c,SizeInBytes:z,Src:^c||f
+strdup|*c|Src:^c||e
+strerror_s|i|Buf:*c,SizeInBytes:z,ErrNum:i||f
+stricmp|i|Str1:^c,Str2:^c||e
+strlwr|*c|Str:*c||e
+strncasecmp|i|s1:^c,s2:^c,n:z||e
+strncat_s|i|Dst:*c,DstSizeInChars:z,Src:^c,MaxCount:z||f
+strncpy_s|i|Dst:*c,DstSizeInChars:z,Src:^c,MaxCount:z||f
+strnicmp|i|Str1:^c,Str:^c,MaxCount:z||e
+strnlen|z|Str:^c,MaxCount:z||e
+strnset|*c|Str:*c,Val:i,MaxCount:z||e
+strrev|*c|Str:*c||e
+strset|*c|Str:*c,Val:i||e
+strtok_s|*c|Str:*c,Delim:^c,Context:**c||f
+strupr|*c|Str:*c||e
+swab|v|Buf1:*c,Buf2:*c,SizeInBytes:i||0
+tell|l|FileHandle:i||g
+tempnam|*c|Directory:^c,FilePrefix:^c||3
+tmpfile64|*@FILE;|||3
+tmpfile_s|i|File:**@FILE;||c
+tmpnam_s|i|a1:*c,a2:z||c
+towctrans|$wint_t;|a1:$wint_t;,a2:w||10
+tzset|v|||6
+umask|i|Mode:i||g
+ungetch|i|Ch:i||4
+unlink|i|Filename:^c||g
+vfscanf|i|stream:*@FILE;,format:^c,local_argv:x||3
+vfwscanf|i|stream:*@FILE;,format:^w,local_argv:x||3
+vscanf|i|format:^c,local_argv:x||3
+vsnprintf|i|stream:*c,n:z,format:^c,local_argv:x||3
+vsnwprintf|i|s:*w,n:z,format:^w,arg:x||3
+vsscanf|i|source:^c,format:^c,local_argv:x||3
+vswscanf|i|source:^w,format:^w,local_argv:x||3
+vwscanf|i|format:^w,local_argv:x||3
+wcrtomb|z|Dest:*c,Source:w,State:*@_Mbstatet;||d
+wcrtomb_s|i|Retval:*z,Dst:*c,SizeInBytes:z,Ch:w,State:*@_Mbstatet;||z
+wcscat_s|i|Dst:*w,SizeInWords:z,Src:^w||f
+wcschr|*t|Str:^w,Ch:w||e
+wcscpy_s|i|Dst:*w,SizeInWords:z,Src:^w||f
+wcsdup|*w|Str:^w||e
+wcsicmp|i|Str1:^w,Str2:^w||e
+wcsicoll|i|Str1:^w,Str2:^w||e
+wcslwr|*w|Str:*w||e
+wcsncat_s|i|Dst:*w,DstSizeInChars:z,Src:^w,MaxCount:z||f
+wcsncpy_s|i|Dst:*w,DstSizeInChars:z,Src:^w,MaxCount:z||f
+wcsnicmp|i|Str1:^w,Str2:^w,MaxCount:z||e
+wcsnlen|z|Src:^w,MaxCount:z||e
+wcsnset|*w|Str:*w,Val:w,MaxCount:z||e
+wcsrev|*w|Str:*w||e
+wcsrtombs|z|Dest:*c,PSource:*^w,Count:z,State:*@_Mbstatet;||d
+wcsrtombs_s|i|Retval:*z,Dst:*c,SizeInBytes:z,Src:*^w,Size:z,State:*@_Mbstatet;||z
+wcsset|*w|Str:*w,Val:w||e
+wcstof|f|nptr:^w,endptr:**w||0
+wcstok_s|*w|Str:*w,Delim:^w,Context:**w||f
+wcstoll|q|nptr:^w,endptr:**w,base:i||d
+wcstombs_s|i|PtNumOfCharConverted:*z,Dst:*c,DstSizeInBytes:z,Src:^w,MaxCountInBytes:z||m
+wcstoull|r|nptr:^w,endptr:**w,base:i||d
+wcsupr|*w|Str:*w||e
+wctomb_s|i|SizeConverted:*i,MbCh:*c,SizeInBytes:z,WCh:w||m
+wctrans|w|a1:^c||10
+wmemcpy_s|i|dest:*w,numberOfElements:z,src:^w,count:z||z
+wmemmove_s|i|dest:*w,numberOfElements:z,src:^w,count:z||z
+write|i|Filehandle:i,Buf:^v,MaxCharCount:u||g
+wstat|i|Filename:^w,Stat:*@struct stat;||o
+wstat64|i|Filename:^w,Stat:*@struct stat64;||o
+y0|d|a1:d||b
+y1|d|a1:d||b
+yn|d|a1:i,a2:d||b

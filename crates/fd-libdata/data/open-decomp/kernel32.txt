@@ -1,0 +1,1304 @@
+!fd-libdata 1
+!provenance mingw-w64 unknown include
+!origin open-decomp 6fe89614d755 src/metadata/library-contracts/generated/data/windows-kernel.ts
+!headers synchapi.h winbase.h consoleapi3.h libloaderapi.h securitybaseapi.h namespaceapi.h errhandlingapi.h consoleapi.h memoryapi.h fileapi.h utilapiset.h threadpoolapiset.h ioapiset.h threadpoollegacyapiset.h debugapi.h handleapi.h winnls.h stringapiset.h namedpipeapi.h consoleapi2.h processthreadsapi.h tlhelp32.h sysinfoapi.h processenv.h timezoneapi.h fibersapi.h securityappcontainer.h datetimeapi.h systemtopologyapi.h processtopologyapi.h heapapi.h wow64apiset.h interlockedapi.h psdk_inc/intrin-impl.h jobapi.h psapi.h winnt.h realtimeapiset.h profileapi.h winver.h excpt.h stralign.h
+#HANDLE=*v
+#HINSTANCE=*@struct HINSTANCE__;
+#HRSRC=*@struct HRSRC__;
+#HWND=*@struct HWND__;
+!family kernel32 win64 dll
+AcquireSRWLockExclusive|v|SRWLock:*@RTL_SRWLOCK;||0
+AcquireSRWLockShared|v|SRWLock:*@RTL_SRWLOCK;||0
+ActivateActCtx|i|hActCtx:#HANDLE;,lpCookie:*r||1
+AddAtomA|t|lpString:^c||1
+AddAtomW|t|lpString:^w||1
+AddConsoleAliasA|i|source:*c,target:*c,exe_name:*c||2
+AddConsoleAliasW|i|source:*w,target:*w,exe_name:*w||2
+AddDllDirectory|*v|NewDirectory:^w||3
+AddIntegrityLabelToBoundaryDescriptor|i|BoundaryDescriptor:*#HANDLE;,IntegrityLabel:*v||1
+AddRefActCtx|v|hActCtx:#HANDLE;||1
+AddResourceAttributeAce|i|pAcl:*@ACL;,dwAceRevision:m,AceFlags:m,AccessMask:m,pSid:*v,pAttributeInfo:*@struct _CLAIM_SECURITY_ATTRIBUTES_INFORMATION;,pReturnLength:*m||4
+AddSIDToBoundaryDescriptor|i|BoundaryDescriptor:*#HANDLE;,RequiredSid:*v||5
+AddScopedPolicyIDAce|i|pAcl:*@ACL;,dwAceRevision:m,AceFlags:m,AccessMask:m,pSid:*v||4
+AddSecureMemoryCacheCallback|i|pfnCallBack:p||1
+AddVectoredContinueHandler|*v|First:m,Handler:p||6
+AddVectoredExceptionHandler|*v|First:m,Handler:p||6
+AllocConsole|i|||7
+AllocateUserPhysicalPages|i|hProcess:#HANDLE;,NumberOfPages:*r,PageArray:*r||8
+AllocateUserPhysicalPagesNuma|i|hProcess:#HANDLE;,NumberOfPages:*r,PageArray:*r,nndPreferred:m||8
+ApplicationRecoveryFinished|v|bSuccess:i||1
+ApplicationRecoveryInProgress|l|pbCancelled:*i||1
+AreFileApisANSI|i|||1
+AreShortNamesEnabled|i|Handle:#HANDLE;,Enabled:*i||9
+AssignProcessToJobObject|i|hJob:#HANDLE;,hProcess:#HANDLE;||1
+AttachConsole|i|process_id:m||7
+BackupRead|i|hFile:#HANDLE;,lpBuffer:*h,nNumberOfBytesToRead:m,lpNumberOfBytesRead:*m,bAbort:i,bProcessSecurity:i,lpContext:**v||1
+BackupSeek|i|hFile:#HANDLE;,dwLowBytesToSeek:m,dwHighBytesToSeek:m,lpdwLowByteSeeked:*m,lpdwHighByteSeeked:*m,lpContext:**v||1
+BackupWrite|i|hFile:#HANDLE;,lpBuffer:*h,nNumberOfBytesToWrite:m,lpNumberOfBytesWritten:*m,bAbort:i,bProcessSecurity:i,lpContext:**v||1
+Beep|i|dwFreq:m,dwDuration:m||a
+BeginUpdateResourceA|#HANDLE;|pFileName:^c,bDeleteExistingResources:i||1
+BeginUpdateResourceW|#HANDLE;|pFileName:^w,bDeleteExistingResources:i||1
+BindIoCompletionCallback|i|FileHandle:#HANDLE;,Function:p,Flags:m||1
+BuildCommDCBA|i|lpDef:^c,lpDCB:*@struct _DCB;||1
+BuildCommDCBAndTimeoutsA|i|lpDef:^c,lpDCB:*@struct _DCB;,lpCommTimeouts:*@struct _COMMTIMEOUTS;||1
+BuildCommDCBAndTimeoutsW|i|lpDef:^w,lpDCB:*@struct _DCB;,lpCommTimeouts:*@struct _COMMTIMEOUTS;||1
+BuildCommDCBW|i|lpDef:^w,lpDCB:*@struct _DCB;||1
+CallNamedPipeA|i|lpNamedPipeName:^c,lpInBuffer:*v,nInBufferSize:m,lpOutBuffer:*v,nOutBufferSize:m,lpBytesRead:*m,nTimeOut:m||1
+CallNamedPipeW|i|lpNamedPipeName:^w,lpInBuffer:*v,nInBufferSize:m,lpOutBuffer:*v,nOutBufferSize:m,lpBytesRead:*m,nTimeOut:m||1
+CallbackMayRunLong|i|pci:*@struct _TP_CALLBACK_INSTANCE;||b
+CancelDeviceWakeupRequest|i|hDevice:#HANDLE;||1
+CancelIo|i|hFile:#HANDLE;||c
+CancelIoEx|i|hFile:#HANDLE;,lpOverlapped:*@struct _OVERLAPPED;||c
+CancelSynchronousIo|i|hThread:#HANDLE;||c
+CancelThreadpoolIo|v|pio:*@struct _TP_IO;||b
+CancelTimerQueueTimer|i|TimerQueue:#HANDLE;,Timer:#HANDLE;||1
+CancelWaitableTimer|i|hTimer:#HANDLE;||0
+ChangeTimerQueueTimer|i|TimerQueue:#HANDLE;,Timer:#HANDLE;,DueTime:m,Period:m||d
+CheckNameLegalDOS8Dot3A|i|lpName:^c,lpOemName:*c,OemNameSize:m,pbNameContainsSpaces:*i,pbNameLegal:*i||1
+CheckNameLegalDOS8Dot3W|i|lpName:^w,lpOemName:*c,OemNameSize:m,pbNameContainsSpaces:*i,pbNameLegal:*i||1
+CheckRemoteDebuggerPresent|i|hProcess:#HANDLE;,pbDebuggerPresent:*i||e
+CheckTokenCapability|i|TokenHandle:#HANDLE;,CapabilitySidToCheck:*v,HasCapability:*i||4
+CheckTokenMembershipEx|i|TokenHandle:#HANDLE;,SidToCheck:*v,Flags:m,IsMember:*i||4
+ClearCommBreak|i|hFile:#HANDLE;||1
+ClearCommError|i|hFile:#HANDLE;,lpErrors:*m,lpStat:*@struct _COMSTAT;||1
+CloseHandle|i|hObject:#HANDLE;||f
+ClosePrivateNamespace|h|Handle:#HANDLE;,Flags:m||5
+ClosePseudoConsole|v|pc:*v||7
+CloseThreadpool|v|ptpp:*@struct _TP_POOL;||b
+CloseThreadpoolCleanupGroup|v|ptpcg:*@struct _TP_CLEANUP_GROUP;||b
+CloseThreadpoolCleanupGroupMembers|v|ptpcg:*@struct _TP_CLEANUP_GROUP;,fCancelPendingCallbacks:i,pvCleanupContext:*v||b
+CloseThreadpoolIo|v|pio:*@struct _TP_IO;||b
+CloseThreadpoolTimer|v|pti:*@struct _TP_TIMER;||b
+CloseThreadpoolWait|v|pwa:*@struct _TP_WAIT;||b
+CloseThreadpoolWork|v|pwk:*@struct _TP_WORK;||b
+CommConfigDialogA|i|lpszName:^c,hWnd:#HWND;,lpCC:*@struct _COMMCONFIG;||1
+CommConfigDialogW|i|lpszName:^w,hWnd:#HWND;,lpCC:*@struct _COMMCONFIG;||1
+CompareFileTime|l|lpFileTime1:^@FILETIME;,lpFileTime2:^@FILETIME;||9
+CompareStringA|i|Locale:m,dwCmpFlags:m,lpString1:^c,cchCount1:i,lpString2:^c,cchCount2:i||g
+CompareStringEx|i|lpLocaleName:^w,dwCmpFlags:m,lpString1:^w,cchCount1:i,lpString2:^w,cchCount2:i,lpVersionInformation:*@struct _nlsversioninfo;,lpReserved:*v,lParam:q||h
+CompareStringOrdinal|i|lpString1:^w,cchCount1:i,lpString2:^w,cchCount2:i,bIgnoreCase:i||h
+CompareStringW|i|Locale:m,dwCmpFlags:m,lpString1:^w,cchCount1:i,lpString2:^w,cchCount2:i||h
+ConnectNamedPipe|i|hNamedPipe:#HANDLE;,lpOverlapped:*@struct _OVERLAPPED;||i
+ContinueDebugEvent|i|dwProcessId:m,dwThreadId:m,dwContinueStatus:m||e
+ConvertDefaultLocale|m|Locale:m||g
+ConvertFiberToThread|i|||1
+ConvertThreadToFiber|*v|lpParameter:*v||1
+ConvertThreadToFiberEx|*v|lpParameter:*v,dwFlags:m||1
+CopyContext|i|Destination:*@struct _CONTEXT;,ContextFlags:m,Source:*@struct _CONTEXT;||1
+CopyFile2|l|pwszExistingFileName:^w,pwszNewFileName:^w,pExtendedParameters:*@COPYFILE2_EXTENDED_PARAMETERS;||1
+CopyFileA|i|lpExistingFileName:^c,lpNewFileName:^c,bFailIfExists:i||1
+CopyFileExA|i|lpExistingFileName:^c,lpNewFileName:^c,lpProgressRoutine:p,lpData:*v,pbCancel:*i,dwCopyFlags:m||1
+CopyFileExW|i|lpExistingFileName:^w,lpNewFileName:^w,lpProgressRoutine:p,lpData:*v,pbCancel:*i,dwCopyFlags:m||1
+CopyFileTransactedA|i|lpExistingFileName:^c,lpNewFileName:^c,lpProgressRoutine:p,lpData:*v,pbCancel:*i,dwCopyFlags:m,hTransaction:#HANDLE;||1
+CopyFileTransactedW|i|lpExistingFileName:^w,lpNewFileName:^w,lpProgressRoutine:p,lpData:*v,pbCancel:*i,dwCopyFlags:m,hTransaction:#HANDLE;||1
+CopyFileW|i|lpExistingFileName:^w,lpNewFileName:^w,bFailIfExists:i||1
+CreateActCtxA|#HANDLE;|pActCtx:^@ACTCTXA;||1
+CreateActCtxW|#HANDLE;|pActCtx:^@ACTCTXW;||1
+CreateBoundaryDescriptorA|#HANDLE;|Name:^c,Flags:m||1
+CreateBoundaryDescriptorW|#HANDLE;|Name:^w,Flags:m||5
+CreateConsoleScreenBuffer|#HANDLE;|desired_access:m,share_mode:m,security_attributes:^@SECURITY_ATTRIBUTES;,flags:m,screen_buffer_data:*v||j
+CreateDirectoryA|i|lpPathName:^c,lpSecurityAttributes:*@struct _SECURITY_ATTRIBUTES;||9
+CreateDirectoryExA|i|lpTemplateDirectory:^c,lpNewDirectory:^c,lpSecurityAttributes:*@struct _SECURITY_ATTRIBUTES;||1
+CreateDirectoryExW|i|lpTemplateDirectory:^w,lpNewDirectory:^w,lpSecurityAttributes:*@struct _SECURITY_ATTRIBUTES;||1
+CreateDirectoryTransactedA|i|lpTemplateDirectory:^c,lpNewDirectory:^c,lpSecurityAttributes:*@struct _SECURITY_ATTRIBUTES;,hTransaction:#HANDLE;||1
+CreateDirectoryTransactedW|i|lpTemplateDirectory:^w,lpNewDirectory:^w,lpSecurityAttributes:*@struct _SECURITY_ATTRIBUTES;,hTransaction:#HANDLE;||1
+CreateDirectoryW|i|lpPathName:^w,lpSecurityAttributes:*@struct _SECURITY_ATTRIBUTES;||9
+CreateEventA|#HANDLE;|lpEventAttributes:*@struct _SECURITY_ATTRIBUTES;,bManualReset:i,bInitialState:i,lpName:^c||0
+CreateEventExA|#HANDLE;|lpEventAttributes:*@struct _SECURITY_ATTRIBUTES;,lpName:^c,dwFlags:m,dwDesiredAccess:m||0
+CreateEventExW|#HANDLE;|lpEventAttributes:*@struct _SECURITY_ATTRIBUTES;,lpName:^w,dwFlags:m,dwDesiredAccess:m||0
+CreateEventW|#HANDLE;|lpEventAttributes:*@struct _SECURITY_ATTRIBUTES;,bManualReset:i,bInitialState:i,lpName:^w||0
+CreateFiber|*v|dwStackSize:z,lpStartAddress:p,lpParameter:*v||1
+CreateFiberEx|*v|dwStackCommitSize:z,dwStackReserveSize:z,dwFlags:m,lpStartAddress:p,lpParameter:*v||1
+CreateFile2|#HANDLE;|lpFileName:^w,dwDesiredAccess:m,dwShareMode:m,dwCreationDisposition:m,pCreateExParams:*@struct _CREATEFILE2_EXTENDED_PARAMETERS;||9
+CreateFileA|#HANDLE;|lpFileName:^c,dwDesiredAccess:m,dwShareMode:m,lpSecurityAttributes:*@struct _SECURITY_ATTRIBUTES;,dwCreationDisposition:m,dwFlagsAndAttributes:m,hTemplateFile:#HANDLE;||9
+CreateFileMappingA|#HANDLE;|hFile:#HANDLE;,lpFileMappingAttributes:*@struct _SECURITY_ATTRIBUTES;,flProtect:m,dwMaximumSizeHigh:m,dwMaximumSizeLow:m,lpName:^c||1
+CreateFileMappingFromApp|#HANDLE;|hFile:#HANDLE;,SecurityAttributes:*@struct _SECURITY_ATTRIBUTES;,PageProtection:m,MaximumSize:r,Name:^w||8
+CreateFileMappingNumaA|#HANDLE;|hFile:#HANDLE;,lpFileMappingAttributes:*@struct _SECURITY_ATTRIBUTES;,flProtect:m,dwMaximumSizeHigh:m,dwMaximumSizeLow:m,lpName:^c,nndPreferred:m||1
+CreateFileMappingNumaW|#HANDLE;|hFile:#HANDLE;,lpFileMappingAttributes:*@struct _SECURITY_ATTRIBUTES;,flProtect:m,dwMaximumSizeHigh:m,dwMaximumSizeLow:m,lpName:^w,nndPreferred:m||8
+CreateFileMappingW|#HANDLE;|hFile:#HANDLE;,lpFileMappingAttributes:*@struct _SECURITY_ATTRIBUTES;,flProtect:m,dwMaximumSizeHigh:m,dwMaximumSizeLow:m,lpName:^w||8
+CreateFileTransactedA|#HANDLE;|lpFileName:^c,dwDesiredAccess:m,dwShareMode:m,lpSecurityAttributes:*@struct _SECURITY_ATTRIBUTES;,dwCreationDisposition:m,dwFlagsAndAttributes:m,hTemplateFile:#HANDLE;,hTransaction:#HANDLE;,pusMiniVersion:*t,lpExtendedParameter:*v||1
+CreateFileTransactedW|#HANDLE;|lpFileName:^w,dwDesiredAccess:m,dwShareMode:m,lpSecurityAttributes:*@struct _SECURITY_ATTRIBUTES;,dwCreationDisposition:m,dwFlagsAndAttributes:m,hTemplateFile:#HANDLE;,hTransaction:#HANDLE;,pusMiniVersion:*t,lpExtendedParameter:*v||1
+CreateFileW|#HANDLE;|lpFileName:^w,dwDesiredAccess:m,dwShareMode:m,lpSecurityAttributes:*@struct _SECURITY_ATTRIBUTES;,dwCreationDisposition:m,dwFlagsAndAttributes:m,hTemplateFile:#HANDLE;||9
+CreateHardLinkA|i|lpFileName:^c,lpExistingFileName:^c,lpSecurityAttributes:*@struct _SECURITY_ATTRIBUTES;||1
+CreateHardLinkTransactedA|i|lpFileName:^c,lpExistingFileName:^c,lpSecurityAttributes:*@struct _SECURITY_ATTRIBUTES;,hTransaction:#HANDLE;||1
+CreateHardLinkTransactedW|i|lpFileName:^w,lpExistingFileName:^w,lpSecurityAttributes:*@struct _SECURITY_ATTRIBUTES;,hTransaction:#HANDLE;||1
+CreateHardLinkW|i|lpFileName:^w,lpExistingFileName:^w,lpSecurityAttributes:*@struct _SECURITY_ATTRIBUTES;||1
+CreateIoCompletionPort|#HANDLE;|FileHandle:#HANDLE;,ExistingCompletionPort:#HANDLE;,CompletionKey:r,NumberOfConcurrentThreads:m||c
+CreateJobObjectA|#HANDLE;|lpJobAttributes:*@struct _SECURITY_ATTRIBUTES;,lpName:^c||1
+CreateJobObjectW|#HANDLE;|lpJobAttributes:*@struct _SECURITY_ATTRIBUTES;,lpName:^w||1
+CreateJobSet|i|NumJob:m,UserJobSet:*@struct _JOB_SET_ARRAY;,Flags:m||1
+CreateMailslotA|#HANDLE;|lpName:^c,nMaxMessageSize:m,lReadTimeout:m,lpSecurityAttributes:*@struct _SECURITY_ATTRIBUTES;||1
+CreateMailslotW|#HANDLE;|lpName:^w,nMaxMessageSize:m,lReadTimeout:m,lpSecurityAttributes:*@struct _SECURITY_ATTRIBUTES;||1
+CreateMemoryResourceNotification|#HANDLE;|NotificationType:u||8
+CreateMutexA|#HANDLE;|lpMutexAttributes:*@struct _SECURITY_ATTRIBUTES;,bInitialOwner:i,lpName:^c||0
+CreateMutexExA|#HANDLE;|lpMutexAttributes:*@struct _SECURITY_ATTRIBUTES;,lpName:^c,dwFlags:m,dwDesiredAccess:m||0
+CreateMutexExW|#HANDLE;|lpMutexAttributes:*@struct _SECURITY_ATTRIBUTES;,lpName:^w,dwFlags:m,dwDesiredAccess:m||0
+CreateMutexW|#HANDLE;|lpMutexAttributes:*@struct _SECURITY_ATTRIBUTES;,bInitialOwner:i,lpName:^w||0
+CreateNamedPipeA|#HANDLE;|lpName:^c,dwOpenMode:m,dwPipeMode:m,nMaxInstances:m,nOutBufferSize:m,nInBufferSize:m,nDefaultTimeOut:m,lpSecurityAttributes:*@struct _SECURITY_ATTRIBUTES;||1
+CreateNamedPipeW|#HANDLE;|lpName:^w,dwOpenMode:m,dwPipeMode:m,nMaxInstances:m,nOutBufferSize:m,nInBufferSize:m,nDefaultTimeOut:m,lpSecurityAttributes:*@struct _SECURITY_ATTRIBUTES;||i
+CreatePipe|i|hReadPipe:*#HANDLE;,hWritePipe:*#HANDLE;,lpPipeAttributes:*@struct _SECURITY_ATTRIBUTES;,nSize:m||i
+CreatePrivateNamespaceA|#HANDLE;|lpPrivateNamespaceAttributes:*@struct _SECURITY_ATTRIBUTES;,lpBoundaryDescriptor:*v,lpAliasPrefix:^c||1
+CreatePrivateNamespaceW|#HANDLE;|lpPrivateNamespaceAttributes:*@struct _SECURITY_ATTRIBUTES;,lpBoundaryDescriptor:*v,lpAliasPrefix:^w||5
+CreateProcessA|i|lpApplicationName:^c,lpCommandLine:*c,lpProcessAttributes:*@struct _SECURITY_ATTRIBUTES;,lpThreadAttributes:*@struct _SECURITY_ATTRIBUTES;,bInheritHandles:i,dwCreationFlags:m,lpEnvironment:*v,lpCurrentDirectory:^c,lpStartupInfo:*@struct _STARTUPINFOA;,lpProcessInformation:*@struct _PROCESS_INFORMATION;||k
+CreateProcessW|i|lpApplicationName:^w,lpCommandLine:*w,lpProcessAttributes:*@struct _SECURITY_ATTRIBUTES;,lpThreadAttributes:*@struct _SECURITY_ATTRIBUTES;,bInheritHandles:i,dwCreationFlags:m,lpEnvironment:*v,lpCurrentDirectory:^w,lpStartupInfo:*@struct _STARTUPINFOW;,lpProcessInformation:*@struct _PROCESS_INFORMATION;||k
+CreateRemoteThread|#HANDLE;|hProcess:#HANDLE;,lpThreadAttributes:*@struct _SECURITY_ATTRIBUTES;,dwStackSize:z,lpStartAddress:p,lpParameter:*v,dwCreationFlags:m,lpThreadId:*m||k
+CreateRemoteThreadEx|#HANDLE;|hProcess:#HANDLE;,lpThreadAttributes:*@struct _SECURITY_ATTRIBUTES;,dwStackSize:z,lpStartAddress:p,lpParameter:*v,dwCreationFlags:m,lpAttributeList:*@struct _PROC_THREAD_ATTRIBUTE_LIST;,lpThreadId:*m||k
+CreateSemaphoreA|#HANDLE;|lpSemaphoreAttributes:*@struct _SECURITY_ATTRIBUTES;,lInitialCount:l,lMaximumCount:l,lpName:^c||1
+CreateSemaphoreExA|#HANDLE;|lpSemaphoreAttributes:*@struct _SECURITY_ATTRIBUTES;,lInitialCount:l,lMaximumCount:l,lpName:^c,dwFlags:m,dwDesiredAccess:m||1
+CreateSemaphoreExW|#HANDLE;|lpSemaphoreAttributes:*@struct _SECURITY_ATTRIBUTES;,lInitialCount:l,lMaximumCount:l,lpName:^w,dwFlags:m,dwDesiredAccess:m||0
+CreateSemaphoreW|#HANDLE;|lpSemaphoreAttributes:*@struct _SECURITY_ATTRIBUTES;,lInitialCount:l,lMaximumCount:l,lpName:^w||1
+CreateSymbolicLinkA|h|lpSymlinkFileName:^c,lpTargetFileName:^c,dwFlags:m||1
+CreateSymbolicLinkTransactedA|h|lpSymlinkFileName:^c,lpTargetFileName:^c,dwFlags:m,hTransaction:#HANDLE;||1
+CreateSymbolicLinkTransactedW|h|lpSymlinkFileName:^w,lpTargetFileName:^w,dwFlags:m,hTransaction:#HANDLE;||1
+CreateSymbolicLinkW|h|lpSymlinkFileName:^w,lpTargetFileName:^w,dwFlags:m||1
+CreateTapePartition|m|hDevice:#HANDLE;,dwPartitionMethod:m,dwCount:m,dwSize:m||1
+CreateThread|#HANDLE;|lpThreadAttributes:*@struct _SECURITY_ATTRIBUTES;,dwStackSize:z,lpStartAddress:p,lpParameter:*v,dwCreationFlags:m,lpThreadId:*m||k
+CreateThreadpool|*@struct _TP_POOL;|reserved:*v||b
+CreateThreadpoolCleanupGroup|*@struct _TP_CLEANUP_GROUP;|||b
+CreateThreadpoolIo|*@struct _TP_IO;|fl:#HANDLE;,pfnio:p,pv:*v,pcbe:*@TP_CALLBACK_ENVIRON_V3;||b
+CreateThreadpoolTimer|*@struct _TP_TIMER;|pfnti:p,pv:*v,pcbe:*@TP_CALLBACK_ENVIRON_V3;||b
+CreateThreadpoolWait|*@struct _TP_WAIT;|pfnwa:p,pv:*v,pcbe:*@TP_CALLBACK_ENVIRON_V3;||b
+CreateThreadpoolWork|*@struct _TP_WORK;|pfnwk:p,pv:*v,pcbe:*@TP_CALLBACK_ENVIRON_V3;||b
+CreateTimerQueue|#HANDLE;|||d
+CreateTimerQueueTimer|i|phNewTimer:*#HANDLE;,TimerQueue:#HANDLE;,Callback:p,Parameter:*v,DueTime:m,Period:m,Flags:m||d
+CreateToolhelp32Snapshot|#HANDLE;|dwFlags:m,th32ProcessID:m||l
+CreateUmsCompletionList|i|UmsCompletionList:**v||1
+CreateUmsThreadContext|i|lpUmsThread:**v||1
+CreateWaitableTimerA|#HANDLE;|lpTimerAttributes:*@struct _SECURITY_ATTRIBUTES;,bManualReset:i,lpTimerName:^c||1
+CreateWaitableTimerExA|#HANDLE;|lpTimerAttributes:*@struct _SECURITY_ATTRIBUTES;,lpTimerName:^c,dwFlags:m,dwDesiredAccess:m||1
+CreateWaitableTimerExW|#HANDLE;|lpTimerAttributes:*@struct _SECURITY_ATTRIBUTES;,lpTimerName:^w,dwFlags:m,dwDesiredAccess:m||0
+CreateWaitableTimerW|#HANDLE;|lpTimerAttributes:*@struct _SECURITY_ATTRIBUTES;,bManualReset:i,lpTimerName:^w||1
+DeactivateActCtx|i|dwFlags:m,ulCookie:r||1
+DebugActiveProcess|i|dwProcessId:m||e
+DebugActiveProcessStop|i|dwProcessId:m||e
+DebugBreak|v|||e
+DebugBreakProcess|i|Process:#HANDLE;||1
+DebugSetProcessKillOnExit|i|KillOnExit:i||1
+DecodePointer|*v|Ptr:*v||a
+DecodeSystemPointer|*v|Ptr:*v||a
+DefineDosDeviceA|i|dwFlags:m,lpDeviceName:^c,lpTargetPath:^c||1
+DefineDosDeviceW|i|dwFlags:m,lpDeviceName:^w,lpTargetPath:^w||9
+DeleteAtom|t|nAtom:t||1
+DeleteBoundaryDescriptor|v|BoundaryDescriptor:#HANDLE;||5
+DeleteCriticalSection|v|lpCriticalSection:*@struct _RTL_CRITICAL_SECTION;||0
+DeleteFiber|v|lpFiber:*v||1
+DeleteFileA|i|lpFileName:^c||9
+DeleteFileTransactedA|i|lpFileName:^c,hTransaction:#HANDLE;||1
+DeleteFileTransactedW|i|lpFileName:^w,hTransaction:#HANDLE;||1
+DeleteFileW|i|lpFileName:^w||9
+DeleteProcThreadAttributeList|v|lpAttributeList:*@struct _PROC_THREAD_ATTRIBUTE_LIST;||k
+DeleteSynchronizationBarrier|i|lpBarrier:*@struct _RTL_BARRIER;||0
+DeleteTimerQueue|i|TimerQueue:#HANDLE;||1
+DeleteTimerQueueEx|i|TimerQueue:#HANDLE;,CompletionEvent:#HANDLE;||d
+DeleteTimerQueueTimer|i|TimerQueue:#HANDLE;,Timer:#HANDLE;,CompletionEvent:#HANDLE;||d
+DeleteUmsCompletionList|i|UmsCompletionList:*v||1
+DeleteUmsThreadContext|i|UmsThread:*v||1
+DeleteVolumeMountPointA|i|lpszVolumeMountPoint:^c||1
+DeleteVolumeMountPointW|i|lpszVolumeMountPoint:^w||9
+DequeueUmsCompletionListItems|i|UmsCompletionList:*v,WaitTimeOut:m,UmsThreadList:**v||1
+DeviceIoControl|i|hDevice:#HANDLE;,dwIoControlCode:m,lpInBuffer:*v,nInBufferSize:m,lpOutBuffer:*v,nOutBufferSize:m,lpBytesReturned:*m,lpOverlapped:*@struct _OVERLAPPED;||c
+DisableThreadLibraryCalls|i|hLibModule:#HINSTANCE;||3
+DisableThreadProfiling|m|PerformanceDataHandle:#HANDLE;||1
+DisassociateCurrentThreadFromCallback|v|pci:*@struct _TP_CALLBACK_INSTANCE;||b
+DiscardVirtualMemory|m|VirtualAddress:*v,Size:z||8
+DisconnectNamedPipe|i|hNamedPipe:#HANDLE;||i
+DnsHostnameToComputerNameA|i|Hostname:^c,ComputerName:*c,nSize:*m||1
+DnsHostnameToComputerNameW|i|Hostname:^w,ComputerName:*w,nSize:*m||1
+DosDateTimeToFileTime|i|wFatDate:t,wFatTime:t,lpFileTime:*@struct _FILETIME;||1
+DuplicateHandle|i|hSourceProcessHandle:#HANDLE;,hSourceHandle:#HANDLE;,hTargetProcessHandle:#HANDLE;,lpTargetHandle:*#HANDLE;,dwDesiredAccess:m,bInheritHandle:i,dwOptions:m||f
+EnableProcessOptionalXStateFeatures|i|Features:r||1
+EnableThreadProfiling|m|ThreadHandle:#HANDLE;,Flags:m,HardwareCounters:r,PerformanceDataHandle:*#HANDLE;||1
+EncodePointer|*v|Ptr:*v||a
+EncodeSystemPointer|*v|Ptr:*v||a
+EndUpdateResourceA|i|hUpdate:#HANDLE;,fDiscard:i||1
+EndUpdateResourceW|i|hUpdate:#HANDLE;,fDiscard:i||1
+EnterCriticalSection|v|lpCriticalSection:*@struct _RTL_CRITICAL_SECTION;||0
+EnterSynchronizationBarrier|i|lpBarrier:*@struct _RTL_BARRIER;,dwFlags:m||0
+EnterUmsSchedulingMode|i|SchedulerStartupInfo:*@struct _UMS_SCHEDULER_STARTUP_INFO;||1
+EnumCalendarInfoA|i|lpCalInfoEnumProc:p,Locale:m,Calendar:m,CalType:m||g
+EnumCalendarInfoExA|i|lpCalInfoEnumProcEx:p,Locale:m,Calendar:m,CalType:m||g
+EnumCalendarInfoExEx|i|pCalInfoEnumProcExEx:p,lpLocaleName:^w,Calendar:m,lpReserved:^w,CalType:m,lParam:q||g
+EnumCalendarInfoExW|i|lpCalInfoEnumProcEx:p,Locale:m,Calendar:m,CalType:m||g
+EnumCalendarInfoW|i|lpCalInfoEnumProc:p,Locale:m,Calendar:m,CalType:m||g
+EnumDateFormatsA|i|lpDateFmtEnumProc:p,Locale:m,dwFlags:m||g
+EnumDateFormatsExA|i|lpDateFmtEnumProcEx:p,Locale:m,dwFlags:m||g
+EnumDateFormatsExEx|i|lpDateFmtEnumProcExEx:p,lpLocaleName:^w,dwFlags:m,lParam:q||g
+EnumDateFormatsExW|i|lpDateFmtEnumProcEx:p,Locale:m,dwFlags:m||g
+EnumDateFormatsW|i|lpDateFmtEnumProc:p,Locale:m,dwFlags:m||g
+EnumLanguageGroupLocalesA|i|lpLangGroupLocaleEnumProc:p,LanguageGroup:m,dwFlags:m,lParam:q||g
+EnumLanguageGroupLocalesW|i|lpLangGroupLocaleEnumProc:p,LanguageGroup:m,dwFlags:m,lParam:q||g
+EnumResourceLanguagesA|i|hModule:#HINSTANCE;,lpType:^c,lpName:^c,lpEnumFunc:p,lParam:q||3
+EnumResourceLanguagesExA|i|hModule:#HINSTANCE;,lpType:^c,lpName:^c,lpEnumFunc:p,lParam:q,dwFlags:m,LangId:t||3
+EnumResourceLanguagesExW|i|hModule:#HINSTANCE;,lpType:^w,lpName:^w,lpEnumFunc:p,lParam:q,dwFlags:m,LangId:t||3
+EnumResourceLanguagesW|i|hModule:#HINSTANCE;,lpType:^w,lpName:^w,lpEnumFunc:p,lParam:q||3
+EnumResourceNamesA|i|hModule:#HINSTANCE;,lpType:^c,lpEnumFunc:p,lParam:q||1
+EnumResourceNamesExA|i|hModule:#HINSTANCE;,lpType:^c,lpEnumFunc:p,lParam:q,dwFlags:m,LangId:t||3
+EnumResourceNamesExW|i|hModule:#HINSTANCE;,lpType:^w,lpEnumFunc:p,lParam:q,dwFlags:m,LangId:t||3
+EnumResourceNamesW|i|hModule:#HINSTANCE;,lpType:^w,lpEnumFunc:p,lParam:q||3
+EnumResourceTypesA|i|hModule:#HINSTANCE;,lpEnumFunc:p,lParam:q||1
+EnumResourceTypesExA|i|hModule:#HINSTANCE;,lpEnumFunc:p,lParam:q,dwFlags:m,LangId:t||3
+EnumResourceTypesExW|i|hModule:#HINSTANCE;,lpEnumFunc:p,lParam:q,dwFlags:m,LangId:t||3
+EnumResourceTypesW|i|hModule:#HINSTANCE;,lpEnumFunc:p,lParam:q||1
+EnumSystemCodePagesA|i|lpCodePageEnumProc:p,dwFlags:m||g
+EnumSystemCodePagesW|i|lpCodePageEnumProc:p,dwFlags:m||g
+EnumSystemFirmwareTables|u|FirmwareTableProviderSignature:m,pFirmwareTableEnumBuffer:*v,BufferSize:m||m
+EnumSystemGeoID|i|GeoClass:m,ParentGeoId:l,lpGeoEnumProc:p||g
+EnumSystemGeoNames|i|geoClass:m,geoEnumProc:p,data:q||g
+EnumSystemLanguageGroupsA|i|lpLanguageGroupEnumProc:p,dwFlags:m,lParam:q||g
+EnumSystemLanguageGroupsW|i|lpLanguageGroupEnumProc:p,dwFlags:m,lParam:q||g
+EnumSystemLocalesA|i|lpLocaleEnumProc:p,dwFlags:m||g
+EnumSystemLocalesEx|i|lpLocaleEnumProcEx:p,dwFlags:m,lParam:q,lpReserved:*v||g
+EnumSystemLocalesW|i|lpLocaleEnumProc:p,dwFlags:m||g
+EnumTimeFormatsA|i|lpTimeFmtEnumProc:p,Locale:m,dwFlags:m||g
+EnumTimeFormatsEx|i|lpTimeFmtEnumProcEx:p,lpLocaleName:^w,dwFlags:m,lParam:q||g
+EnumTimeFormatsW|i|lpTimeFmtEnumProc:p,Locale:m,dwFlags:m||g
+EnumUILanguagesA|i|lpUILanguageEnumProc:p,dwFlags:m,lParam:q||g
+EnumUILanguagesW|i|lpUILanguageEnumProc:p,dwFlags:m,lParam:q||g
+EraseTape|m|hDevice:#HANDLE;,dwEraseType:m,bImmediate:i||1
+EscapeCommFunction|i|hFile:#HANDLE;,dwFunc:m||1
+ExecuteUmsThread|i|UmsThread:*v||1
+ExitProcess|v|uExitCode:u|n|k
+ExitThread|v|dwExitCode:m|n|k
+ExpandEnvironmentStringsA|m|lpSrc:^c,lpDst:*c,nSize:m||n
+ExpandEnvironmentStringsW|m|lpSrc:^w,lpDst:*w,nSize:m||n
+ExpungeConsoleCommandHistoryA|v|exe_name:*c||2
+ExpungeConsoleCommandHistoryW|v|exe_name:*w||2
+FatalAppExitA|v|uAction:u,lpMessageText:^c||1
+FatalAppExitW|v|uAction:u,lpMessageText:^w||1
+FatalExit|v|ExitCode:i||1
+FileTimeToDosDateTime|i|lpFileTime:^@FILETIME;,lpFatDate:*t,lpFatTime:*t||1
+FileTimeToLocalFileTime|i|lpFileTime:^@FILETIME;,lpLocalFileTime:*@struct _FILETIME;||9
+FileTimeToSystemTime|i|lpFileTime:^@FILETIME;,lpSystemTime:*@struct _SYSTEMTIME;||o
+FindActCtxSectionGuid|i|dwFlags:m,lpExtensionGuid:^@GUID;,ulSectionId:m,lpGuidToFind:^@GUID;,ReturnedData:*@struct tagACTCTX_SECTION_KEYED_DATA;||1
+FindActCtxSectionStringA|i|dwFlags:m,lpExtensionGuid:^@GUID;,ulSectionId:m,lpStringToFind:^c,ReturnedData:*@struct tagACTCTX_SECTION_KEYED_DATA;||1
+FindActCtxSectionStringW|i|dwFlags:m,lpExtensionGuid:^@GUID;,ulSectionId:m,lpStringToFind:^w,ReturnedData:*@struct tagACTCTX_SECTION_KEYED_DATA;||1
+FindAtomA|t|lpString:^c||1
+FindAtomW|t|lpString:^w||1
+FindClose|i|hFindFile:#HANDLE;||9
+FindCloseChangeNotification|i|hChangeHandle:#HANDLE;||9
+FindFirstChangeNotificationA|#HANDLE;|lpPathName:^c,bWatchSubtree:i,dwNotifyFilter:m||9
+FindFirstChangeNotificationW|#HANDLE;|lpPathName:^w,bWatchSubtree:i,dwNotifyFilter:m||9
+FindFirstFileA|#HANDLE;|lpFileName:^c,lpFindFileData:*@struct _WIN32_FIND_DATAA;||9
+FindFirstFileExA|#HANDLE;|lpFileName:^c,fInfoLevelId:u,lpFindFileData:*v,fSearchOp:u,lpSearchFilter:*v,dwAdditionalFlags:m||9
+FindFirstFileExW|#HANDLE;|lpFileName:^w,fInfoLevelId:u,lpFindFileData:*v,fSearchOp:u,lpSearchFilter:*v,dwAdditionalFlags:m||9
+FindFirstFileNameTransactedW|#HANDLE;|lpFileName:^w,dwFlags:m,StringLength:*m,LinkName:*w,hTransaction:#HANDLE;||1
+FindFirstFileNameW|#HANDLE;|lpFileName:^w,dwFlags:m,StringLength:*m,LinkName:*w||1
+FindFirstFileTransactedA|#HANDLE;|lpFileName:^c,fInfoLevelId:u,lpFindFileData:*v,fSearchOp:u,lpSearchFilter:*v,dwAdditionalFlags:m,hTransaction:#HANDLE;||1
+FindFirstFileTransactedW|#HANDLE;|lpFileName:^w,fInfoLevelId:u,lpFindFileData:*v,fSearchOp:u,lpSearchFilter:*v,dwAdditionalFlags:m,hTransaction:#HANDLE;||1
+FindFirstFileW|#HANDLE;|lpFileName:^w,lpFindFileData:*@struct _WIN32_FIND_DATAW;||9
+FindFirstStreamTransactedW|#HANDLE;|lpFileName:^w,InfoLevel:u,lpFindStreamData:*v,dwFlags:m,hTransaction:#HANDLE;||1
+FindFirstStreamW|#HANDLE;|lpFileName:^w,InfoLevel:u,lpFindStreamData:*v,dwFlags:m||1
+FindFirstVolumeA|#HANDLE;|lpszVolumeName:*c,cchBufferLength:m||1
+FindFirstVolumeMountPointA|#HANDLE;|lpszRootPathName:^c,lpszVolumeMountPoint:*c,cchBufferLength:m||1
+FindFirstVolumeMountPointW|#HANDLE;|lpszRootPathName:^w,lpszVolumeMountPoint:*w,cchBufferLength:m||1
+FindFirstVolumeW|#HANDLE;|lpszVolumeName:*w,cchBufferLength:m||9
+FindNLSString|i|Locale:m,dwFindNLSStringFlags:m,lpStringSource:^w,cchSource:i,lpStringValue:^w,cchValue:i,pcchFound:*i||g
+FindNLSStringEx|i|lpLocaleName:^w,dwFindNLSStringFlags:m,lpStringSource:^w,cchSource:i,lpStringValue:^w,cchValue:i,pcchFound:*i,lpVersionInformation:*@struct _nlsversioninfo;,lpReserved:*v,sortHandle:q||g
+FindNextChangeNotification|i|hChangeHandle:#HANDLE;||9
+FindNextFileA|i|hFindFile:#HANDLE;,lpFindFileData:*@struct _WIN32_FIND_DATAA;||9
+FindNextFileNameW|i|hFindStream:#HANDLE;,StringLength:*m,LinkName:*w||1
+FindNextFileW|i|hFindFile:#HANDLE;,lpFindFileData:*@struct _WIN32_FIND_DATAW;||9
+FindNextStreamW|i|hFindStream:#HANDLE;,lpFindStreamData:*v||1
+FindNextVolumeA|i|hFindVolume:#HANDLE;,lpszVolumeName:*c,cchBufferLength:m||1
+FindNextVolumeMountPointA|i|hFindVolumeMountPoint:#HANDLE;,lpszVolumeMountPoint:*c,cchBufferLength:m||1
+FindNextVolumeMountPointW|i|hFindVolumeMountPoint:#HANDLE;,lpszVolumeMountPoint:*w,cchBufferLength:m||1
+FindNextVolumeW|i|hFindVolume:#HANDLE;,lpszVolumeName:*w,cchBufferLength:m||9
+FindResourceA|#HRSRC;|hModule:#HINSTANCE;,lpName:^c,lpType:^c||1
+FindResourceExA|#HRSRC;|hModule:#HINSTANCE;,lpType:^c,lpName:^c,wLanguage:t||1
+FindResourceExW|#HRSRC;|hModule:#HINSTANCE;,lpType:^w,lpName:^w,wLanguage:t||3
+FindResourceW|#HRSRC;|hModule:#HINSTANCE;,lpName:^w,lpType:^w||3
+FindStringOrdinal|i|dwFindStringOrdinalFlags:m,lpStringSource:^w,cchSource:i,lpStringValue:^w,cchValue:i,bIgnoreCase:i||3
+FindVolumeClose|i|hFindVolume:#HANDLE;||9
+FindVolumeMountPointClose|i|hFindVolumeMountPoint:#HANDLE;||1
+FlsAlloc|m|lpCallback:p||p
+FlsFree|i|dwFlsIndex:m||p
+FlsGetValue|*v|dwFlsIndex:m||p
+FlsGetValue2|*v|dwTlsIndex:m||p
+FlsSetValue|i|dwFlsIndex:m,lpFlsData:*v||p
+FlushConsoleInputBuffer|i|console_input:#HANDLE;||j
+FlushFileBuffers|i|hFile:#HANDLE;||9
+FlushInstructionCache|i|hProcess:#HANDLE;,lpBaseAddress:^v,dwSize:z||k
+FlushProcessWriteBuffers|v|||k
+FlushViewOfFile|i|lpBaseAddress:^v,dwNumberOfBytesToFlush:z||8
+FoldStringA|i|dwMapFlags:m,lpSrcStr:^c,cchSrc:i,lpDestStr:*c,cchDest:i||g
+FoldStringW|i|dwMapFlags:m,lpSrcStr:^w,cchSrc:i,lpDestStr:*w,cchDest:i||h
+FormatMessageA|m|dwFlags:m,lpSource:^v,dwMessageId:m,dwLanguageId:m,lpBuffer:*c,nSize:m,Arguments:*x||1
+FormatMessageW|m|dwFlags:m,lpSource:^v,dwMessageId:m,dwLanguageId:m,lpBuffer:*w,nSize:m,Arguments:*x||1
+FreeConsole|i|||7
+FreeEnvironmentStringsA|i|penv:*c||n
+FreeEnvironmentStringsW|i|penv:*w||n
+FreeLibrary|i|hLibModule:#HINSTANCE;||3
+FreeLibraryAndExitThread|v|hLibModule:#HINSTANCE;,dwExitCode:m|n|3
+FreeLibraryWhenCallbackReturns|v|pci:*@struct _TP_CALLBACK_INSTANCE;,mod:#HINSTANCE;||b
+FreeResource|i|hResData:#HANDLE;||3
+FreeUserPhysicalPages|i|hProcess:#HANDLE;,NumberOfPages:*r,PageArray:*r||8
+GenerateConsoleCtrlEvent|i|ctrl_event:m,process_group_id:m||j
+GetACP|u|||g
+GetActiveProcessorCount|m|GroupNumber:t||1
+GetActiveProcessorGroupCount|t|||1
+GetAppContainerAce|i|Acl:*@ACL;,StartingAceIndex:m,AppContainerAce:**v,AppContainerAceIndex:*m||4
+GetAppContainerNamedObjectPath|i|Token:#HANDLE;,AppContainerSid:*v,ObjectPathLength:m,ObjectPath:*w,ReturnLength:*m||q
+GetApplicationRecoveryCallback|l|hProcess:#HANDLE;,pRecoveryCallback:*p,ppvParameter:**v,pdwPingInterval:*m,pdwFlags:*m||1
+GetApplicationRestartSettings|l|hProcess:#HANDLE;,pwzCommandline:*w,pcchSize:*m,pdwFlags:*m||1
+GetAtomNameA|u|nAtom:t,lpBuffer:*c,nSize:i||1
+GetAtomNameW|u|nAtom:t,lpBuffer:*w,nSize:i||1
+GetBinaryTypeA|i|lpApplicationName:^c,lpBinaryType:*m||1
+GetBinaryTypeW|i|lpApplicationName:^w,lpBinaryType:*m||1
+GetCPInfo|i|CodePage:u,lpCPInfo:*@struct _cpinfo;||g
+GetCPInfoExA|i|CodePage:u,dwFlags:m,lpCPInfoEx:*@struct _cpinfoexA;||g
+GetCPInfoExW|i|CodePage:u,dwFlags:m,lpCPInfoEx:*@struct _cpinfoexW;||g
+GetCachedSigningLevel|i|File:#HANDLE;,Flags:*m,SigningLevel:*m,Thumbprint:*h,ThumbprintSize:*m,ThumbprintAlgorithm:*m||4
+GetCalendarInfoA|i|Locale:m,Calendar:m,CalType:m,lpCalData:*c,cchData:i,lpValue:*m||g
+GetCalendarInfoEx|i|lpLocaleName:^w,Calendar:m,lpReserved:^w,CalType:m,lpCalData:*w,cchData:i,lpValue:*m||g
+GetCalendarInfoW|i|Locale:m,Calendar:m,CalType:m,lpCalData:*w,cchData:i,lpValue:*m||g
+GetCommConfig|i|hCommDev:#HANDLE;,lpCC:*@struct _COMMCONFIG;,lpdwSize:*m||1
+GetCommMask|i|hFile:#HANDLE;,lpEvtMask:*m||1
+GetCommModemStatus|i|hFile:#HANDLE;,lpModemStat:*m||1
+GetCommProperties|i|hFile:#HANDLE;,lpCommProp:*@struct _COMMPROP;||1
+GetCommState|i|hFile:#HANDLE;,lpDCB:*@struct _DCB;||1
+GetCommTimeouts|i|hFile:#HANDLE;,lpCommTimeouts:*@struct _COMMTIMEOUTS;||1
+GetCommandLineA|*c|||n
+GetCommandLineW|*w|||n
+GetCompressedFileSizeA|m|lpFileName:^c,lpFileSizeHigh:*m||1
+GetCompressedFileSizeTransactedA|m|lpFileName:^c,lpFileSizeHigh:*m,hTransaction:#HANDLE;||1
+GetCompressedFileSizeTransactedW|m|lpFileName:^w,lpFileSizeHigh:*m,hTransaction:#HANDLE;||1
+GetCompressedFileSizeW|m|lpFileName:^w,lpFileSizeHigh:*m||1
+GetComputerNameA|i|lpBuffer:*c,nSize:*m||1
+GetComputerNameExA|i|NameType:u,lpBuffer:*c,nSize:*m||m
+GetComputerNameExW|i|NameType:u,lpBuffer:*w,nSize:*m||m
+GetComputerNameW|i|lpBuffer:*w,nSize:*m||1
+GetConsoleAliasA|m|source:*c,target_buffer:*c,target_buffer_length:m,exe_name:*c||2
+GetConsoleAliasExesA|m|exe_name_buffer:*c,exe_name_buffer_length:m||2
+GetConsoleAliasExesLengthA|m|||2
+GetConsoleAliasExesLengthW|m|||2
+GetConsoleAliasExesW|m|exe_name_buffer:*w,exe_name_buffer_length:m||2
+GetConsoleAliasW|m|source:*w,target_buffer:*w,target_buffer_length:m,exe_name:*w||2
+GetConsoleAliasesA|m|alias_buffer:*c,alias_buffer_length:m,exe_name:*c||2
+GetConsoleAliasesLengthA|m|exe_name:*c||2
+GetConsoleAliasesLengthW|m|exe_name:*w||2
+GetConsoleAliasesW|m|alias_buffer:*w,alias_buffer_length:m,exe_name:*w||2
+GetConsoleCP|u|||7
+GetConsoleCommandHistoryA|m|commands:*c,command_buffer_length:m,exe_name:*c||2
+GetConsoleCommandHistoryLengthA|m|exe_name:*c||2
+GetConsoleCommandHistoryLengthW|m|exe_name:*w||2
+GetConsoleCommandHistoryW|m|commands:*w,command_buffer_length:m,exe_name:*w||2
+GetConsoleCursorInfo|i|console_output:#HANDLE;,console_cursor_info:*@struct _CONSOLE_CURSOR_INFO;||j
+GetConsoleDisplayMode|i|mode_flags:*m||2
+GetConsoleHistoryInfo|i|console_history_info:*@struct _CONSOLE_HISTORY_INFO;||2
+GetConsoleMode|i|console_handle:#HANDLE;,mode:*m||7
+GetConsoleOriginalTitleA|m|console_title:*c,size:m||j
+GetConsoleOriginalTitleW|m|console_title:*w,size:m||j
+GetConsoleOutputCP|u|||7
+GetConsoleProcessList|m|process_list:*m,process_count:m||2
+GetConsoleScreenBufferInfo|i|console_output:#HANDLE;,console_screen_buffer_info:*@struct _CONSOLE_SCREEN_BUFFER_INFO;||j
+GetConsoleScreenBufferInfoEx|i|console_output:#HANDLE;,console_screen_buffer_info_ex:*@struct _CONSOLE_SCREEN_BUFFER_INFOEX;||j
+GetConsoleSelectionInfo|i|console_selection_info:*@struct _CONSOLE_SELECTION_INFO;||2
+GetConsoleTitleA|m|console_title:*c,size:m||j
+GetConsoleTitleW|m|console_title:*w,size:m||j
+GetConsoleWindow|#HWND;|||2
+GetCurrencyFormatA|i|Locale:m,dwFlags:m,lpValue:^c,lpFormat:^@CURRENCYFMTA;,lpCurrencyStr:*c,cchCurrency:i||g
+GetCurrencyFormatEx|i|lpLocaleName:^w,dwFlags:m,lpValue:^w,lpFormat:^@CURRENCYFMTW;,lpCurrencyStr:*w,cchCurrency:i||g
+GetCurrencyFormatW|i|Locale:m,dwFlags:m,lpValue:^w,lpFormat:^@CURRENCYFMTW;,lpCurrencyStr:*w,cchCurrency:i||g
+GetCurrentActCtx|i|lphActCtx:*#HANDLE;||1
+GetCurrentConsoleFont|i|console_output:#HANDLE;,maximum_window:i,console_current_font:*@struct _CONSOLE_FONT_INFO;||2
+GetCurrentConsoleFontEx|i|console_output:#HANDLE;,maximum_window:i,console_current_font_ex:*@struct _CONSOLE_FONT_INFOEX;||2
+GetCurrentDirectoryA|m|nBufferLength:m,lpBuffer:*c||n
+GetCurrentDirectoryW|m|nBufferLength:m,lpBuffer:*w||n
+GetCurrentProcess|#HANDLE;|||k
+GetCurrentProcessId|m|||k
+GetCurrentProcessorNumber|m|||k
+GetCurrentProcessorNumberEx|v|ProcNumber:*@struct _PROCESSOR_NUMBER;||k
+GetCurrentThread|#HANDLE;|||k
+GetCurrentThreadId|m|||k
+GetCurrentThreadStackLimits|v|LowLimit:*r,HighLimit:*r||k
+GetCurrentUmsThread|*v|||1
+GetDateFormatA|i|Locale:m,dwFlags:m,lpDate:^@SYSTEMTIME;,lpFormat:^c,lpDateStr:*c,cchDate:i||r
+GetDateFormatEx|i|lpLocaleName:^w,dwFlags:m,lpDate:^@SYSTEMTIME;,lpFormat:^w,lpDateStr:*w,cchDate:i,lpCalendar:^w||r
+GetDateFormatW|i|Locale:m,dwFlags:m,lpDate:^@SYSTEMTIME;,lpFormat:^w,lpDateStr:*w,cchDate:i||r
+GetDefaultCommConfigA|i|lpszName:^c,lpCC:*@struct _COMMCONFIG;,lpdwSize:*m||1
+GetDefaultCommConfigW|i|lpszName:^w,lpCC:*@struct _COMMCONFIG;,lpdwSize:*m||1
+GetDevicePowerState|i|hDevice:#HANDLE;,pfOn:*i||1
+GetDiskFreeSpaceA|i|lpRootPathName:^c,lpSectorsPerCluster:*m,lpBytesPerSector:*m,lpNumberOfFreeClusters:*m,lpTotalNumberOfClusters:*m||9
+GetDiskFreeSpaceExA|i|lpDirectoryName:^c,lpFreeBytesAvailableToCaller:*@ULARGE_INTEGER;,lpTotalNumberOfBytes:*@ULARGE_INTEGER;,lpTotalNumberOfFreeBytes:*@ULARGE_INTEGER;||9
+GetDiskFreeSpaceExW|i|lpDirectoryName:^w,lpFreeBytesAvailableToCaller:*@ULARGE_INTEGER;,lpTotalNumberOfBytes:*@ULARGE_INTEGER;,lpTotalNumberOfFreeBytes:*@ULARGE_INTEGER;||9
+GetDiskFreeSpaceW|i|lpRootPathName:^w,lpSectorsPerCluster:*m,lpBytesPerSector:*m,lpNumberOfFreeClusters:*m,lpTotalNumberOfClusters:*m||9
+GetDiskSpaceInformationA|l|rootPath:^c,diskSpaceInfo:*@DISK_SPACE_INFORMATION;||9
+GetDiskSpaceInformationW|l|rootPath:^w,diskSpaceInfo:*@DISK_SPACE_INFORMATION;||9
+GetDllDirectoryA|m|nBufferLength:m,lpBuffer:*c||1
+GetDllDirectoryW|m|nBufferLength:m,lpBuffer:*w||1
+GetDriveTypeA|u|lpRootPathName:^c||9
+GetDriveTypeW|u|lpRootPathName:^w||9
+GetDurationFormat|i|Locale:m,dwFlags:m,lpDuration:^@SYSTEMTIME;,ullDuration:r,lpFormat:^w,lpDurationStr:*w,cchDuration:i||g
+GetDurationFormatEx|i|lpLocaleName:^w,dwFlags:m,lpDuration:^@SYSTEMTIME;,ullDuration:r,lpFormat:^w,lpDurationStr:*w,cchDuration:i||g
+GetDynamicTimeZoneInformation|m|pTimeZoneInformation:*@struct _TIME_DYNAMIC_ZONE_INFORMATION;||o
+GetEnabledXStateFeatures|r|||1
+GetEnvironmentStrings|*c|||n
+GetEnvironmentStringsW|*w|||n
+GetEnvironmentVariableA|m|lpName:^c,lpBuffer:*c,nSize:m||n
+GetEnvironmentVariableW|m|lpName:^w,lpBuffer:*w,nSize:m||n
+GetErrorMode|u|||6
+GetExitCodeProcess|i|hProcess:#HANDLE;,lpExitCode:*m||k
+GetExitCodeThread|i|hThread:#HANDLE;,lpExitCode:*m||k
+GetFileAttributesA|m|lpFileName:^c||9
+GetFileAttributesExA|i|lpFileName:^c,fInfoLevelId:u,lpFileInformation:*v||9
+GetFileAttributesExW|i|lpFileName:^w,fInfoLevelId:u,lpFileInformation:*v||9
+GetFileAttributesTransactedA|i|lpFileName:^c,fInfoLevelId:u,lpFileInformation:*v,hTransaction:#HANDLE;||1
+GetFileAttributesTransactedW|i|lpFileName:^w,fInfoLevelId:u,lpFileInformation:*v,hTransaction:#HANDLE;||1
+GetFileAttributesW|m|lpFileName:^w||9
+GetFileBandwidthReservation|i|hFile:#HANDLE;,lpPeriodMilliseconds:*m,lpBytesPerPeriod:*m,pDiscardable:*i,lpTransferSize:*m,lpNumOutstandingRequests:*m||1
+GetFileInformationByHandle|i|hFile:#HANDLE;,lpFileInformation:*@struct _BY_HANDLE_FILE_INFORMATION;||9
+GetFileInformationByHandleEx|i|hFile:#HANDLE;,FileInformationClass:u,lpFileInformation:*v,dwBufferSize:m||1
+GetFileInformationByName|i|FileName:^w,FileInformationClass:u,FileInfoBuffer:*v,FileInfoBufferSize:m||1
+GetFileMUIInfo|i|dwFlags:m,pcwszFilePath:^w,pFileMUIInfo:*@struct _FILEMUIINFO;,pcbFileMUIInfo:*m||g
+GetFileMUIPath|i|dwFlags:m,pcwszFilePath:^w,pwszLanguage:*w,pcchLanguage:*m,pwszFileMUIPath:*w,pcchFileMUIPath:*m,pululEnumerator:*r||g
+GetFileSize|m|hFile:#HANDLE;,lpFileSizeHigh:*m||9
+GetFileSizeEx|i|hFile:#HANDLE;,lpFileSize:*@LARGE_INTEGER;||9
+GetFileTime|i|hFile:#HANDLE;,lpCreationTime:*@struct _FILETIME;,lpLastAccessTime:*@struct _FILETIME;,lpLastWriteTime:*@struct _FILETIME;||9
+GetFileType|m|hFile:#HANDLE;||9
+GetFinalPathNameByHandleA|m|hFile:#HANDLE;,lpszFilePath:*c,cchFilePath:m,dwFlags:m||9
+GetFinalPathNameByHandleW|m|hFile:#HANDLE;,lpszFilePath:*w,cchFilePath:m,dwFlags:m||9
+GetFirmwareEnvironmentVariableA|m|lpName:^c,lpGuid:^c,pBuffer:*v,nSize:m||1
+GetFirmwareEnvironmentVariableExA|m|lpName:^c,lpGuid:^c,pBuffer:*v,nSize:m,pdwAttribubutes:*m||1
+GetFirmwareEnvironmentVariableExW|m|lpName:^w,lpGuid:^w,pBuffer:*v,nSize:m,pdwAttribubutes:*m||1
+GetFirmwareEnvironmentVariableW|m|lpName:^w,lpGuid:^w,pBuffer:*v,nSize:m||1
+GetFullPathNameA|m|lpFileName:^c,nBufferLength:m,lpBuffer:*c,lpFilePart:**c||9
+GetFullPathNameTransactedA|m|lpFileName:^c,nBufferLength:m,lpBuffer:*c,lpFilePart:**c,hTransaction:#HANDLE;||1
+GetFullPathNameTransactedW|m|lpFileName:^w,nBufferLength:m,lpBuffer:*w,lpFilePart:**w,hTransaction:#HANDLE;||1
+GetFullPathNameW|m|lpFileName:^w,nBufferLength:m,lpBuffer:*w,lpFilePart:**w||9
+GetGeoInfoA|i|Location:l,GeoType:m,lpGeoData:*c,cchData:i,LangId:t||g
+GetGeoInfoEx|i|location:*w,geoType:m,geoData:*w,geoDataCount:i||g
+GetGeoInfoW|i|Location:l,GeoType:m,lpGeoData:*w,cchData:i,LangId:t||g
+GetHandleInformation|i|hObject:#HANDLE;,lpdwFlags:*m||f
+GetLargePageMinimum|z|||8
+GetLastError|m|||6
+GetLocalTime|v|lpSystemTime:*@struct _SYSTEMTIME;||m
+GetLocaleInfoA|i|Locale:m,LCType:m,lpLCData:*c,cchData:i||g
+GetLocaleInfoEx|i|lpLocaleName:^w,LCType:m,lpLCData:*w,cchData:i||g
+GetLocaleInfoW|i|Locale:m,LCType:m,lpLCData:*w,cchData:i||g
+GetLogicalDriveStringsA|m|nBufferLength:m,lpBuffer:*c||1
+GetLogicalDriveStringsW|m|nBufferLength:m,lpBuffer:*w||9
+GetLogicalDrives|m|||9
+GetLogicalProcessorInformation|i|Buffer:*@struct _SYSTEM_LOGICAL_PROCESSOR_INFORMATION;,ReturnedLength:*m||m
+GetLogicalProcessorInformationEx|i|RelationshipType:u,Buffer:*@struct _SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX;,ReturnedLength:*m||m
+GetLongPathNameA|m|lpszShortPath:^c,lpszLongPath:*c,cchBuffer:m||9
+GetLongPathNameTransactedA|m|lpszShortPath:^c,lpszLongPath:*c,cchBuffer:m,hTransaction:#HANDLE;||1
+GetLongPathNameTransactedW|m|lpszShortPath:^w,lpszLongPath:*w,cchBuffer:m,hTransaction:#HANDLE;||1
+GetLongPathNameW|m|lpszShortPath:^w,lpszLongPath:*w,cchBuffer:m||9
+GetMachineTypeAttributes|l|Machine:t,MachineTypeAttributes:*u||k
+GetMailslotInfo|i|hMailslot:#HANDLE;,lpMaxMessageSize:*m,lpNextSize:*m,lpMessageCount:*m,lpReadTimeout:*m||1
+GetMaximumProcessorCount|m|GroupNumber:t||1
+GetMaximumProcessorGroupCount|t|||1
+GetMemoryErrorHandlingCapabilities|i|Capabilities:*m||8
+GetModuleFileNameA|m|hModule:#HINSTANCE;,lpFilename:*c,nSize:m||3
+GetModuleFileNameW|m|hModule:#HINSTANCE;,lpFilename:*w,nSize:m||3
+GetModuleHandleA|#HINSTANCE;|lpModuleName:^c||3
+GetModuleHandleExA|i|dwFlags:m,lpModuleName:^c,phModule:*#HINSTANCE;||3
+GetModuleHandleExW|i|dwFlags:m,lpModuleName:^w,phModule:*#HINSTANCE;||3
+GetModuleHandleW|#HINSTANCE;|lpModuleName:^w||3
+GetNLSVersion|i|Function:m,Locale:m,lpVersionInformation:*@struct _nlsversioninfo;||g
+GetNLSVersionEx|i|function:m,lpLocaleName:^w,lpVersionInformation:*@struct _nlsversioninfoex;||g
+GetNamedPipeClientComputerNameA|i|Pipe:#HANDLE;,ClientComputerName:*c,ClientComputerNameLength:m||1
+GetNamedPipeClientComputerNameW|i|Pipe:#HANDLE;,ClientComputerName:*w,ClientComputerNameLength:m||i
+GetNamedPipeClientProcessId|i|Pipe:#HANDLE;,ClientProcessId:*m||1
+GetNamedPipeClientSessionId|i|Pipe:#HANDLE;,ClientSessionId:*m||1
+GetNamedPipeHandleStateA|i|hNamedPipe:#HANDLE;,lpState:*m,lpCurInstances:*m,lpMaxCollectionCount:*m,lpCollectDataTimeout:*m,lpUserName:*c,nMaxUserNameSize:m||1
+GetNamedPipeHandleStateW|i|hNamedPipe:#HANDLE;,lpState:*m,lpCurInstances:*m,lpMaxCollectionCount:*m,lpCollectDataTimeout:*m,lpUserName:*w,nMaxUserNameSize:m||1
+GetNamedPipeInfo|i|hNamedPipe:#HANDLE;,lpFlags:*m,lpOutBufferSize:*m,lpInBufferSize:*m,lpMaxInstances:*m||1
+GetNamedPipeServerProcessId|i|Pipe:#HANDLE;,ServerProcessId:*m||1
+GetNamedPipeServerSessionId|i|Pipe:#HANDLE;,ServerSessionId:*m||1
+GetNativeSystemInfo|v|lpSystemInfo:*@struct _SYSTEM_INFO;||m
+GetNextUmsListItem|*v|UmsContext:*v||1
+GetNumaAvailableMemoryNode|i|Node:h,AvailableBytes:*r||1
+GetNumaAvailableMemoryNodeEx|i|Node:t,AvailableBytes:*r||1
+GetNumaHighestNodeNumber|i|HighestNodeNumber:*m||s
+GetNumaNodeNumberFromHandle|i|hFile:#HANDLE;,NodeNumber:*t||1
+GetNumaNodeProcessorMask|i|Node:h,ProcessorMask:*r||1
+GetNumaNodeProcessorMaskEx|i|Node:t,ProcessorMask:*@struct _GROUP_AFFINITY;||s
+GetNumaProcessorNode|i|Processor:h,NodeNumber:*h||1
+GetNumaProcessorNodeEx|i|Processor:*@struct _PROCESSOR_NUMBER;,NodeNumber:*t||1
+GetNumaProximityNode|i|ProximityId:m,NodeNumber:*h||1
+GetNumaProximityNodeEx|i|ProximityId:m,NodeNumber:*t||1
+GetNumberFormatA|i|Locale:m,dwFlags:m,lpValue:^c,lpFormat:^@NUMBERFMTA;,lpNumberStr:*c,cchNumber:i||g
+GetNumberFormatEx|i|lpLocaleName:^w,dwFlags:m,lpValue:^w,lpFormat:^@NUMBERFMTW;,lpNumberStr:*w,cchNumber:i||g
+GetNumberFormatW|i|Locale:m,dwFlags:m,lpValue:^w,lpFormat:^@NUMBERFMTW;,lpNumberStr:*w,cchNumber:i||g
+GetNumberOfConsoleInputEvents|i|console_input:#HANDLE;,number_of_events:*m||7
+GetNumberOfConsoleMouseButtons|i|number_of_mouse_buttons:*m||2
+GetOEMCP|u|||g
+GetOverlappedResult|i|hFile:#HANDLE;,lpOverlapped:*@struct _OVERLAPPED;,lpNumberOfBytesTransferred:*m,bWait:i||c
+GetOverlappedResultEx|i|hFile:#HANDLE;,lpOverlapped:*@struct _OVERLAPPED;,lpNumberOfBytesTransferred:*m,dwMilliseconds:m,bAlertable:i||c
+GetPhysicallyInstalledSystemMemory|i|TotalMemoryInKilobytes:*r||1
+GetPriorityClass|m|hProcess:#HANDLE;||k
+GetPrivateProfileIntA|u|lpAppName:^c,lpKeyName:^c,nDefault:i,lpFileName:^c||1
+GetPrivateProfileIntW|u|lpAppName:^w,lpKeyName:^w,nDefault:i,lpFileName:^w||1
+GetPrivateProfileSectionA|m|lpAppName:^c,lpReturnedString:*c,nSize:m,lpFileName:^c||1
+GetPrivateProfileSectionNamesA|m|lpszReturnBuffer:*c,nSize:m,lpFileName:^c||1
+GetPrivateProfileSectionNamesW|m|lpszReturnBuffer:*w,nSize:m,lpFileName:^w||1
+GetPrivateProfileSectionW|m|lpAppName:^w,lpReturnedString:*w,nSize:m,lpFileName:^w||1
+GetPrivateProfileStringA|m|lpAppName:^c,lpKeyName:^c,lpDefault:^c,lpReturnedString:*c,nSize:m,lpFileName:^c||1
+GetPrivateProfileStringW|m|lpAppName:^w,lpKeyName:^w,lpDefault:^w,lpReturnedString:*w,nSize:m,lpFileName:^w||1
+GetPrivateProfileStructA|i|lpszSection:^c,lpszKey:^c,lpStruct:*v,uSizeStruct:u,szFile:^c||1
+GetPrivateProfileStructW|i|lpszSection:^w,lpszKey:^w,lpStruct:*v,uSizeStruct:u,szFile:^w||1
+GetProcAddress|p|hModule:#HINSTANCE;,lpProcName:^c||3
+GetProcessAffinityMask|i|hProcess:#HANDLE;,lpProcessAffinityMask:*r,lpSystemAffinityMask:*r||1
+GetProcessDEPPolicy|i|hProcess:#HANDLE;,lpFlags:*m,lpPermanent:*i||1
+GetProcessDefaultCpuSetMasks|i|Process:#HANDLE;,CpuSetMasks:*@struct _GROUP_AFFINITY;,CpuSetMaskCount:t,RequiredMaskCount:*t||k
+GetProcessDefaultCpuSets|i|Process:#HANDLE;,CpuSetIds:*m,CpuSetIdCount:m,RequiredIdCount:*m||k
+GetProcessGroupAffinity|i|hProcess:#HANDLE;,GroupCount:*t,GroupArray:*t||t
+GetProcessHandleCount|i|hProcess:#HANDLE;,pdwHandleCount:*m||k
+GetProcessHeap|#HANDLE;|||u
+GetProcessHeaps|m|NumberOfHeaps:m,ProcessHeaps:*#HANDLE;||u
+GetProcessId|m|Process:#HANDLE;||k
+GetProcessIdOfThread|m|Thread:#HANDLE;||k
+GetProcessInformation|i|hProcess:#HANDLE;,ProcessInformationClass:u,ProcessInformation:*v,ProcessInformationSize:m||k
+GetProcessIoCounters|i|hProcess:#HANDLE;,lpIoCounters:*@IO_COUNTERS;||1
+GetProcessMitigationPolicy|i|hProcess:#HANDLE;,MitigationPolicy:u,lpBuffer:*v,dwLength:z||k
+GetProcessPreferredUILanguages|i|dwFlags:m,pulNumLanguages:*m,pwszLanguagesBuffer:*w,pcchLanguagesBuffer:*m||g
+GetProcessPriorityBoost|i|hProcess:#HANDLE;,pDisablePriorityBoost:*i||1
+GetProcessShutdownParameters|i|lpdwLevel:*m,lpdwFlags:*m||1
+GetProcessTimes|i|hProcess:#HANDLE;,lpCreationTime:*@struct _FILETIME;,lpExitTime:*@struct _FILETIME;,lpKernelTime:*@struct _FILETIME;,lpUserTime:*@struct _FILETIME;||k
+GetProcessVersion|m|ProcessId:m||k
+GetProcessWorkingSetSize|i|hProcess:#HANDLE;,lpMinimumWorkingSetSize:*r,lpMaximumWorkingSetSize:*r||1
+GetProcessWorkingSetSizeEx|i|hProcess:#HANDLE;,lpMinimumWorkingSetSize:*r,lpMaximumWorkingSetSize:*r,Flags:*m||8
+GetProcessorSystemCycleTime|i|Group:t,Buffer:*@struct _SYSTEM_PROCESSOR_CYCLE_TIME_INFORMATION;,ReturnedLength:*m||1
+GetProductInfo|i|dwOSMajorVersion:m,dwOSMinorVersion:m,dwSpMajorVersion:m,dwSpMinorVersion:m,pdwReturnedProductType:*m||m
+GetProfileIntA|u|lpAppName:^c,lpKeyName:^c,nDefault:i||1
+GetProfileIntW|u|lpAppName:^w,lpKeyName:^w,nDefault:i||1
+GetProfileSectionA|m|lpAppName:^c,lpReturnedString:*c,nSize:m||1
+GetProfileSectionW|m|lpAppName:^w,lpReturnedString:*w,nSize:m||1
+GetProfileStringA|m|lpAppName:^c,lpKeyName:^c,lpDefault:^c,lpReturnedString:*c,nSize:m||1
+GetProfileStringW|m|lpAppName:^w,lpKeyName:^w,lpDefault:^w,lpReturnedString:*w,nSize:m||1
+GetQueuedCompletionStatus|i|CompletionPort:#HANDLE;,lpNumberOfBytesTransferred:*m,lpCompletionKey:*r,lpOverlapped:**@struct _OVERLAPPED;,dwMilliseconds:m||c
+GetQueuedCompletionStatusEx|i|CompletionPort:#HANDLE;,lpCompletionPortEntries:*@struct _OVERLAPPED_ENTRY;,ulCount:m,ulNumEntriesRemoved:*m,dwMilliseconds:m,fAlertable:i||c
+GetShortPathNameA|m|lpszLongPath:^c,lpszShortPath:*c,cchBuffer:m||1
+GetShortPathNameW|m|lpszLongPath:^w,lpszShortPath:*w,cchBuffer:m||9
+GetStartupInfoA|v|lpStartupInfo:*@struct _STARTUPINFOA;||1
+GetStartupInfoW|v|lpStartupInfo:*@struct _STARTUPINFOW;||k
+GetStdHandle|#HANDLE;|nStdHandle:m||n
+GetStringScripts|i|dwFlags:m,lpString:^w,cchString:i,lpScripts:*w,cchScripts:i||g
+GetStringTypeA|i|Locale:m,dwInfoType:m,lpSrcStr:^c,cchSrc:i,lpCharType:*t||g
+GetStringTypeExA|i|Locale:m,dwInfoType:m,lpSrcStr:^c,cchSrc:i,lpCharType:*t||g
+GetStringTypeExW|i|Locale:m,dwInfoType:m,lpSrcStr:^w,cchSrc:i,lpCharType:*t||h
+GetStringTypeW|i|dwInfoType:m,lpSrcStr:^w,cchSrc:i,lpCharType:*t||h
+GetSystemCpuSetInformation|i|Information:*@struct _SYSTEM_CPU_SET_INFORMATION;,BufferLength:m,ReturnedLength:*m,Process:#HANDLE;,Flags:m||k
+GetSystemDEPPolicy|u|||1
+GetSystemDefaultLCID|m|||g
+GetSystemDefaultLangID|t|||g
+GetSystemDefaultLocaleName|i|lpLocaleName:*w,cchLocaleName:i||g
+GetSystemDefaultUILanguage|t|||g
+GetSystemDirectoryA|u|lpBuffer:*c,uSize:u||m
+GetSystemDirectoryW|u|lpBuffer:*w,uSize:u||m
+GetSystemFileCacheSize|i|lpMinimumFileCacheSize:*r,lpMaximumFileCacheSize:*r,lpFlags:*m||8
+GetSystemFirmwareTable|u|FirmwareTableProviderSignature:m,FirmwareTableID:m,pFirmwareTableBuffer:*v,BufferSize:m||m
+GetSystemInfo|v|lpSystemInfo:*@struct _SYSTEM_INFO;||m
+GetSystemPowerStatus|i|lpSystemPowerStatus:*@struct _SYSTEM_POWER_STATUS;||1
+GetSystemPreferredUILanguages|i|dwFlags:m,pulNumLanguages:*m,pwszLanguagesBuffer:*w,pcchLanguagesBuffer:*m||g
+GetSystemRegistryQuota|i|pdwQuotaAllowed:*m,pdwQuotaUsed:*m||1
+GetSystemTime|v|lpSystemTime:*@struct _SYSTEMTIME;||m
+GetSystemTimeAdjustment|i|lpTimeAdjustment:*m,lpTimeIncrement:*m,lpTimeAdjustmentDisabled:*i||m
+GetSystemTimeAsFileTime|v|lpSystemTimeAsFileTime:*@struct _FILETIME;||m
+GetSystemTimePreciseAsFileTime|v|lpSystemTimeAsFileTime:*@struct _FILETIME;||m
+GetSystemTimes|i|lpIdleTime:*@struct _FILETIME;,lpKernelTime:*@struct _FILETIME;,lpUserTime:*@struct _FILETIME;||1
+GetSystemWindowsDirectoryA|u|lpBuffer:*c,uSize:u||m
+GetSystemWindowsDirectoryW|u|lpBuffer:*w,uSize:u||m
+GetSystemWow64DirectoryA|u|lpBuffer:*c,uSize:u||v
+GetSystemWow64DirectoryW|u|lpBuffer:*w,uSize:u||v
+GetTapeParameters|m|hDevice:#HANDLE;,dwOperation:m,lpdwSize:*m,lpTapeInformation:*v||1
+GetTapePosition|m|hDevice:#HANDLE;,dwPositionType:m,lpdwPartition:*m,lpdwOffsetLow:*m,lpdwOffsetHigh:*m||1
+GetTapeStatus|m|hDevice:#HANDLE;||1
+GetTempFileNameA|u|lpPathName:^c,lpPrefixString:^c,uUnique:u,lpTempFileName:*c||9
+GetTempFileNameW|u|lpPathName:^w,lpPrefixString:^w,uUnique:u,lpTempFileName:*w||9
+GetTempPath2A|m|BufferLength:m,Buffer:*c||9
+GetTempPath2W|m|BufferLength:m,Buffer:*w||9
+GetTempPathA|m|nBufferLength:m,lpBuffer:*c||9
+GetTempPathW|m|nBufferLength:m,lpBuffer:*w||9
+GetThreadContext|i|hThread:#HANDLE;,lpContext:*@struct _CONTEXT;||k
+GetThreadDescription|l|hThread:#HANDLE;,ppszThreadDescription:**w||k
+GetThreadEnabledXStateFeatures|r|||1
+GetThreadErrorMode|m|||1
+GetThreadGroupAffinity|i|hThread:#HANDLE;,GroupAffinity:*@struct _GROUP_AFFINITY;||t
+GetThreadIOPendingFlag|i|hThread:#HANDLE;,lpIOIsPending:*i||1
+GetThreadId|m|Thread:#HANDLE;||k
+GetThreadIdealProcessorEx|i|hThread:#HANDLE;,lpIdealProcessor:*@struct _PROCESSOR_NUMBER;||k
+GetThreadInformation|i|hThread:#HANDLE;,ThreadInformationClass:u,ThreadInformation:*v,ThreadInformationSize:m||1
+GetThreadLocale|m|||g
+GetThreadPreferredUILanguages|i|dwFlags:m,pulNumLanguages:*m,pwszLanguagesBuffer:*w,pcchLanguagesBuffer:*m||g
+GetThreadPriority|i|hThread:#HANDLE;||k
+GetThreadPriorityBoost|i|hThread:#HANDLE;,pDisablePriorityBoost:*i||k
+GetThreadSelectedCpuSetMasks|i|Thread:#HANDLE;,CpuSetMasks:*@struct _GROUP_AFFINITY;,CpuSetMaskCount:t,RequiredMaskCount:*t||k
+GetThreadSelectedCpuSets|i|Thread:#HANDLE;,CpuSetIds:*m,CpuSetIdCount:m,RequiredIdCount:*m||k
+GetThreadSelectorEntry|i|hThread:#HANDLE;,dwSelector:m,lpSelectorEntry:*v||1
+GetThreadTimes|i|hThread:#HANDLE;,lpCreationTime:*@struct _FILETIME;,lpExitTime:*@struct _FILETIME;,lpKernelTime:*@struct _FILETIME;,lpUserTime:*@struct _FILETIME;||k
+GetThreadUILanguage|t|||g
+GetTickCount|m|||m
+GetTickCount64|r|||m
+GetTimeFormatA|i|Locale:m,dwFlags:m,lpTime:^@SYSTEMTIME;,lpFormat:^c,lpTimeStr:*c,cchTime:i||r
+GetTimeFormatEx|i|lpLocaleName:^w,dwFlags:m,lpTime:^@SYSTEMTIME;,lpFormat:^w,lpTimeStr:*w,cchTime:i||r
+GetTimeFormatW|i|Locale:m,dwFlags:m,lpTime:^@SYSTEMTIME;,lpFormat:^w,lpTimeStr:*w,cchTime:i||r
+GetTimeZoneInformation|m|lpTimeZoneInformation:*@struct _TIME_ZONE_INFORMATION;||o
+GetTimeZoneInformationForYear|i|wYear:t,pdtzi:*@struct _TIME_DYNAMIC_ZONE_INFORMATION;,ptzi:*@struct _TIME_ZONE_INFORMATION;||o
+GetUILanguageInfo|i|dwFlags:m,pwmszLanguage:^w,pwszFallbackLanguages:*w,pcchFallbackLanguages:*m,pAttributes:*m||g
+GetUmsCompletionListEvent|i|UmsCompletionList:*v,UmsCompletionEvent:*#HANDLE;||1
+GetUmsSystemThreadInformation|i|ThreadHandle:#HANDLE;,SystemThreadInfo:*@struct _UMS_SYSTEM_THREAD_INFORMATION;||1
+GetUserDefaultGeoName|i|geoName:*w,geoNameCount:i||g
+GetUserDefaultLCID|m|||g
+GetUserDefaultLangID|t|||g
+GetUserDefaultLocaleName|i|lpLocaleName:*w,cchLocaleName:i||g
+GetUserDefaultUILanguage|t|||g
+GetUserGeoID|l|GeoClass:m||g
+GetUserPreferredUILanguages|i|dwFlags:m,pulNumLanguages:*m,pwszLanguagesBuffer:*w,pcchLanguagesBuffer:*m||g
+GetVersion|m|||m
+GetVersionExA|i|lpVersionInformation:*@struct _OSVERSIONINFOA;||m
+GetVersionExW|i|lpVersionInformation:*@struct _OSVERSIONINFOW;||m
+GetVolumeInformationA|i|lpRootPathName:^c,lpVolumeNameBuffer:*c,nVolumeNameSize:m,lpVolumeSerialNumber:*m,lpMaximumComponentLength:*m,lpFileSystemFlags:*m,lpFileSystemNameBuffer:*c,nFileSystemNameSize:m||1
+GetVolumeInformationByHandleW|i|hFile:#HANDLE;,lpVolumeNameBuffer:*w,nVolumeNameSize:m,lpVolumeSerialNumber:*m,lpMaximumComponentLength:*m,lpFileSystemFlags:*m,lpFileSystemNameBuffer:*w,nFileSystemNameSize:m||9
+GetVolumeInformationW|i|lpRootPathName:^w,lpVolumeNameBuffer:*w,nVolumeNameSize:m,lpVolumeSerialNumber:*m,lpMaximumComponentLength:*m,lpFileSystemFlags:*m,lpFileSystemNameBuffer:*w,nFileSystemNameSize:m||9
+GetVolumeNameForVolumeMountPointA|i|lpszVolumeMountPoint:^c,lpszVolumeName:*c,cchBufferLength:m||1
+GetVolumeNameForVolumeMountPointW|i|lpszVolumeMountPoint:^w,lpszVolumeName:*w,cchBufferLength:m||9
+GetVolumePathNameA|i|lpszFileName:^c,lpszVolumePathName:*c,cchBufferLength:m||1
+GetVolumePathNameW|i|lpszFileName:^w,lpszVolumePathName:*w,cchBufferLength:m||9
+GetVolumePathNamesForVolumeNameA|i|lpszVolumeName:^c,lpszVolumePathNames:*c,cchBufferLength:m,lpcchReturnLength:*m||1
+GetVolumePathNamesForVolumeNameW|i|lpszVolumeName:^w,lpszVolumePathNames:*w,cchBufferLength:m,lpcchReturnLength:*m||9
+GetWindowsDirectoryA|u|lpBuffer:*c,uSize:u||m
+GetWindowsDirectoryW|u|lpBuffer:*w,uSize:u||m
+GetWriteWatch|u|dwFlags:m,lpBaseAddress:*v,dwRegionSize:z,lpAddresses:**v,lpdwCount:*r,lpdwGranularity:*m||8
+GetXStateFeaturesMask|i|Context:*@struct _CONTEXT;,FeatureMask:*r||1
+GlobalAddAtomA|t|lpString:^c||1
+GlobalAddAtomExA|t|lpString:^c,Flags:m||1
+GlobalAddAtomExW|t|lpString:^w,Flags:m||1
+GlobalAddAtomW|t|lpString:^w||1
+GlobalAlloc|#HANDLE;|uFlags:u,dwBytes:z||1
+GlobalCompact|z|dwMinFree:m||1
+GlobalDeleteAtom|t|nAtom:t||1
+GlobalFindAtomA|t|lpString:^c||1
+GlobalFindAtomW|t|lpString:^w||1
+GlobalFix|v|hMem:#HANDLE;||1
+GlobalFlags|u|hMem:#HANDLE;||1
+GlobalFree|#HANDLE;|hMem:#HANDLE;||1
+GlobalGetAtomNameA|u|nAtom:t,lpBuffer:*c,nSize:i||1
+GlobalGetAtomNameW|u|nAtom:t,lpBuffer:*w,nSize:i||1
+GlobalHandle|#HANDLE;|pMem:^v||1
+GlobalLock|*v|hMem:#HANDLE;||1
+GlobalMemoryStatus|v|lpBuffer:*@struct _MEMORYSTATUS;||1
+GlobalMemoryStatusEx|i|lpBuffer:*@struct _MEMORYSTATUSEX;||m
+GlobalReAlloc|#HANDLE;|hMem:#HANDLE;,dwBytes:z,uFlags:u||1
+GlobalSize|z|hMem:#HANDLE;||1
+GlobalUnWire|i|hMem:#HANDLE;||1
+GlobalUnfix|v|hMem:#HANDLE;||1
+GlobalUnlock|i|hMem:#HANDLE;||1
+GlobalWire|*v|hMem:#HANDLE;||1
+Heap32First|i|lphe:*@HEAPENTRY32;,th32ProcessID:m,th32HeapID:r||l
+Heap32ListFirst|i|hSnapshot:#HANDLE;,lphl:*@HEAPLIST32;||l
+Heap32ListNext|i|hSnapshot:#HANDLE;,lphl:*@HEAPLIST32;||l
+Heap32Next|i|lphe:*@HEAPENTRY32;||l
+HeapAlloc|*v|hHeap:#HANDLE;,dwFlags:m,dwBytes:z||u
+HeapCompact|z|hHeap:#HANDLE;,dwFlags:m||u
+HeapCreate|#HANDLE;|flOptions:m,dwInitialSize:z,dwMaximumSize:z||u
+HeapDestroy|i|hHeap:#HANDLE;||u
+HeapFree|i|hHeap:#HANDLE;,dwFlags:m,lpMem:*v||u
+HeapLock|i|hHeap:#HANDLE;||u
+HeapQueryInformation|i|HeapHandle:#HANDLE;,HeapInformationClass:u,HeapInformation:*v,HeapInformationLength:z,ReturnLength:*r||u
+HeapReAlloc|*v|hHeap:#HANDLE;,dwFlags:m,lpMem:*v,dwBytes:z||u
+HeapSetInformation|i|HeapHandle:#HANDLE;,HeapInformationClass:u,HeapInformation:*v,HeapInformationLength:z||u
+HeapSize|z|hHeap:#HANDLE;,dwFlags:m,lpMem:^v||u
+HeapSummary|i|hHeap:#HANDLE;,dwFlags:m,lpSummary:*@struct _HEAP_SUMMARY;||u
+HeapUnlock|i|hHeap:#HANDLE;||u
+HeapValidate|i|hHeap:#HANDLE;,dwFlags:m,lpMem:^v||u
+HeapWalk|i|hHeap:#HANDLE;,lpEntry:*@struct _PROCESS_HEAP_ENTRY;||u
+IdnToAscii|i|dwFlags:m,lpUnicodeCharStr:^w,cchUnicodeChar:i,lpASCIICharStr:*w,cchASCIIChar:i||g
+IdnToNameprepUnicode|i|dwFlags:m,lpUnicodeCharStr:^w,cchUnicodeChar:i,lpNameprepCharStr:*w,cchNameprepChar:i||g
+IdnToUnicode|i|dwFlags:m,lpASCIICharStr:^w,cchASCIIChar:i,lpUnicodeCharStr:*w,cchUnicodeChar:i||g
+InitAtomTable|i|nSize:m||1
+InitOnceBeginInitialize|i|lpInitOnce:*@struct _RTL_RUN_ONCE;,dwFlags:m,fPending:*i,lpContext:**v||0
+InitOnceComplete|i|lpInitOnce:*@struct _RTL_RUN_ONCE;,dwFlags:m,lpContext:*v||0
+InitOnceExecuteOnce|i|InitOnce:*@struct _RTL_RUN_ONCE;,InitFn:p,Parameter:*v,Context:**v||0
+InitOnceInitialize|v|InitOnce:*@struct _RTL_RUN_ONCE;||0
+InitializeConditionVariable|v|ConditionVariable:*@RTL_CONDITION_VARIABLE;||0
+InitializeContext|i|Buffer:*v,ContextFlags:m,Context:**@struct _CONTEXT;,ContextLength:*m||1
+InitializeContext2|i|Buffer:*v,ContextFlags:m,Context:**@struct _CONTEXT;,ContextLength:*m,XStateCompactionMask:r||1
+InitializeCriticalSection|v|lpCriticalSection:*@struct _RTL_CRITICAL_SECTION;||0
+InitializeCriticalSectionAndSpinCount|i|lpCriticalSection:*@struct _RTL_CRITICAL_SECTION;,dwSpinCount:m||0
+InitializeCriticalSectionEx|i|lpCriticalSection:*@struct _RTL_CRITICAL_SECTION;,dwSpinCount:m,Flags:m||0
+InitializeProcThreadAttributeList|i|lpAttributeList:*@struct _PROC_THREAD_ATTRIBUTE_LIST;,dwAttributeCount:m,dwFlags:m,lpSize:*r||k
+InitializeSListHead|v|ListHead:*@union _SLIST_HEADER;||w
+InitializeSRWLock|v|SRWLock:*@RTL_SRWLOCK;||0
+InitializeSynchronizationBarrier|i|lpBarrier:*@struct _RTL_BARRIER;,lTotalThreads:l,lSpinCount:l||0
+InterlockedBitTestAndComplement|h|a:*l,b:l||x
+InterlockedBitTestAndComplement64|h|a:*q,b:q||x
+InterlockedBitTestAndReset|h|a:*l,b:l||x
+InterlockedBitTestAndReset64|h|a:*q,b:q||x
+InterlockedBitTestAndSet|h|a:*l,b:l||x
+InterlockedBitTestAndSet64|h|a:*q,b:q||x
+InterlockedFlushSList|*@struct _SLIST_ENTRY;|ListHead:*@union _SLIST_HEADER;||w
+InterlockedPopEntrySList|*@struct _SLIST_ENTRY;|ListHead:*@union _SLIST_HEADER;||w
+InterlockedPushEntrySList|*@struct _SLIST_ENTRY;|ListHead:*@union _SLIST_HEADER;,ListEntry:*@struct _SLIST_ENTRY;||w
+InterlockedPushListSListEx|*@struct _SLIST_ENTRY;|ListHead:*@union _SLIST_HEADER;,List:*@struct _SLIST_ENTRY;,ListEnd:*@struct _SLIST_ENTRY;,Count:m||w
+IsBadCodePtr|i|lpfn:p||1
+IsBadHugeReadPtr|i|lp:^v,ucb:r||1
+IsBadHugeWritePtr|i|lp:*v,ucb:r||1
+IsBadReadPtr|i|lp:^v,ucb:r||1
+IsBadStringPtrA|i|lpsz:^c,ucchMax:r||1
+IsBadStringPtrW|i|lpsz:^w,ucchMax:r||1
+IsBadWritePtr|i|lp:*v,ucb:r||1
+IsDBCSLeadByte|i|TestChar:h||g
+IsDBCSLeadByteEx|i|CodePage:u,TestChar:h||g
+IsDebuggerPresent|i|||e
+IsNLSDefinedString|i|Function:m,dwFlags:m,lpVersionInformation:*@struct _nlsversioninfo;,lpString:^w,cchStr:i||g
+IsNativeVhdBoot|i|NativeVhdBoot:*i||1
+IsNormalizedString|i|NormForm:u,lpString:^w,cwLength:i||g
+IsProcessCritical|i|hProcess:#HANDLE;,Critical:*i||k
+IsProcessInJob|i|ProcessHandle:#HANDLE;,JobHandle:#HANDLE;,Result:*i||y
+IsProcessorFeaturePresent|i|ProcessorFeature:m||k
+IsSystemResumeAutomatic|i|||1
+IsThreadAFiber|i|||p
+IsThreadpoolTimerSet|i|pti:*@struct _TP_TIMER;||b
+IsUserCetAvailableInEnvironment|i|UserCetEnvironment:m||m
+IsValidCodePage|i|CodePage:u||g
+IsValidLanguageGroup|i|LanguageGroup:m,dwFlags:m||g
+IsValidLocale|i|Locale:m,dwFlags:m||g
+IsValidLocaleName|i|lpLocaleName:^w||g
+IsValidNLSVersion|m|function:m,lpLocaleName:^w,lpVersionInformation:*@struct _nlsversioninfoex;||g
+IsWow64GuestMachineSupported|l|WowGuestMachine:t,MachineIsSupported:*i||v
+IsWow64Process|i|hProcess:#HANDLE;,Wow64Process:*i||v
+IsWow64Process2|i|hProcess:#HANDLE;,pProcessMachine:*t,pNativeMachine:*t||v
+K32EmptyWorkingSet|i|hProcess:#HANDLE;||z
+K32EnumDeviceDrivers|i|lpImageBase:**v,cb:m,lpcbNeeded:*m||z
+K32EnumPageFilesA|i|pCallBackRoutine:p,pContext:*v||z
+K32EnumPageFilesW|i|pCallBackRoutine:p,pContext:*v||z
+K32EnumProcessModules|i|hProcess:#HANDLE;,lphModule:*#HINSTANCE;,cb:m,lpcbNeeded:*m||z
+K32EnumProcessModulesEx|i|hProcess:#HANDLE;,lphModule:*#HINSTANCE;,cb:m,lpcbNeeded:*m,dwFilterFlag:m||z
+K32EnumProcesses|i|lpidProcess:*m,cb:m,cbNeeded:*m||z
+K32GetDeviceDriverBaseNameA|m|ImageBase:*v,lpBaseName:*c,nSize:m||z
+K32GetDeviceDriverBaseNameW|m|ImageBase:*v,lpBaseName:*w,nSize:m||z
+K32GetDeviceDriverFileNameA|m|ImageBase:*v,lpFilename:*c,nSize:m||z
+K32GetDeviceDriverFileNameW|m|ImageBase:*v,lpFilename:*w,nSize:m||z
+K32GetMappedFileNameA|m|hProcess:#HANDLE;,lpv:*v,lpFilename:*c,nSize:m||z
+K32GetMappedFileNameW|m|hProcess:#HANDLE;,lpv:*v,lpFilename:*w,nSize:m||z
+K32GetModuleBaseNameA|m|hProcess:#HANDLE;,hModule:#HINSTANCE;,lpBaseName:*c,nSize:m||z
+K32GetModuleBaseNameW|m|hProcess:#HANDLE;,hModule:#HINSTANCE;,lpBaseName:*w,nSize:m||z
+K32GetModuleFileNameExA|m|hProcess:#HANDLE;,hModule:#HINSTANCE;,lpFilename:*c,nSize:m||z
+K32GetModuleFileNameExW|m|hProcess:#HANDLE;,hModule:#HINSTANCE;,lpFilename:*w,nSize:m||z
+K32GetModuleInformation|i|hProcess:#HANDLE;,hModule:#HINSTANCE;,lpmodinfo:*@struct _MODULEINFO;,cb:m||z
+K32GetPerformanceInfo|i|pPerformanceInformation:*@struct _PERFORMANCE_INFORMATION;,cb:m||z
+K32GetProcessImageFileNameA|m|hProcess:#HANDLE;,lpImageFileName:*c,nSize:m||z
+K32GetProcessImageFileNameW|m|hProcess:#HANDLE;,lpImageFileName:*w,nSize:m||z
+K32GetProcessMemoryInfo|i|Process:#HANDLE;,ppsmemCounters:*@PROCESS_MEMORY_COUNTERS;,cb:m||z
+K32GetWsChanges|i|hProcess:#HANDLE;,lpWatchInfo:*@struct _PSAPI_WS_WATCH_INFORMATION;,cb:m||z
+K32GetWsChangesEx|i|hProcess:#HANDLE;,lpWatchInfoEx:*@struct _PSAPI_WS_WATCH_INFORMATION_EX;,cb:m||z
+K32InitializeProcessForWsWatch|i|hProcess:#HANDLE;||z
+K32QueryWorkingSet|i|hProcess:#HANDLE;,pv:*v,cb:m||z
+K32QueryWorkingSetEx|i|hProcess:#HANDLE;,pv:*v,cb:m||z
+LCIDToLocaleName|i|Locale:m,lpName:*w,cchName:i,dwFlags:m||g
+LCMapStringA|i|Locale:m,dwMapFlags:m,lpSrcStr:^c,cchSrc:i,lpDestStr:*c,cchDest:i||g
+LCMapStringEx|i|lpLocaleName:^w,dwMapFlags:m,lpSrcStr:^w,cchSrc:i,lpDestStr:*w,cchDest:i,lpVersionInformation:*@struct _nlsversioninfo;,lpReserved:*v,sortHandle:q||g
+LCMapStringW|i|Locale:m,dwMapFlags:m,lpSrcStr:^w,cchSrc:i,lpDestStr:*w,cchDest:i||g
+LeaveCriticalSection|v|lpCriticalSection:*@struct _RTL_CRITICAL_SECTION;||0
+LeaveCriticalSectionWhenCallbackReturns|v|pci:*@struct _TP_CALLBACK_INSTANCE;,pcs:*@struct _RTL_CRITICAL_SECTION;||b
+LoadLibraryA|#HINSTANCE;|lpLibFileName:^c||3
+LoadLibraryExA|#HINSTANCE;|lpLibFileName:^c,hFile:#HANDLE;,dwFlags:m||3
+LoadLibraryExW|#HINSTANCE;|lpLibFileName:^w,hFile:#HANDLE;,dwFlags:m||3
+LoadLibraryW|#HINSTANCE;|lpLibFileName:^w||3
+LoadModule|m|lpModuleName:^c,lpParameterBlock:*v||1
+LoadPackagedLibrary|#HINSTANCE;|lpwLibFileName:^w,Reserved:m||1
+LoadResource|#HANDLE;|hModule:#HINSTANCE;,hResInfo:#HRSRC;||3
+LocalAlloc|#HANDLE;|uFlags:u,uBytes:z||1
+LocalCompact|z|uMinFree:u||1
+LocalFileTimeToFileTime|i|lpLocalFileTime:^@FILETIME;,lpFileTime:*@struct _FILETIME;||9
+LocalFlags|u|hMem:#HANDLE;||1
+LocalFree|#HANDLE;|hMem:#HANDLE;||1
+LocalHandle|#HANDLE;|pMem:^v||1
+LocalLock|*v|hMem:#HANDLE;||1
+LocalReAlloc|#HANDLE;|hMem:#HANDLE;,uBytes:z,uFlags:u||1
+LocalShrink|z|hMem:#HANDLE;,cbNewSize:u||1
+LocalSize|z|hMem:#HANDLE;||1
+LocalUnlock|i|hMem:#HANDLE;||1
+LocaleNameToLCID|m|lpName:^w,dwFlags:m||g
+LocateXStateFeature|*v|Context:*@struct _CONTEXT;,FeatureId:m,Length:*m||1
+LockFile|i|hFile:#HANDLE;,dwFileOffsetLow:m,dwFileOffsetHigh:m,nNumberOfBytesToLockLow:m,nNumberOfBytesToLockHigh:m||9
+LockFileEx|i|hFile:#HANDLE;,dwFlags:m,dwReserved:m,nNumberOfBytesToLockLow:m,nNumberOfBytesToLockHigh:m,lpOverlapped:*@struct _OVERLAPPED;||9
+LockResource|*v|hResData:#HANDLE;||3
+MapUserPhysicalPages|i|VirtualAddress:*v,NumberOfPages:r,PageArray:*r||8
+MapUserPhysicalPagesScatter|i|VirtualAddresses:**v,NumberOfPages:r,PageArray:*r||1
+MapViewOfFile|*v|hFileMappingObject:#HANDLE;,dwDesiredAccess:m,dwFileOffsetHigh:m,dwFileOffsetLow:m,dwNumberOfBytesToMap:z||8
+MapViewOfFileEx|*v|hFileMappingObject:#HANDLE;,dwDesiredAccess:m,dwFileOffsetHigh:m,dwFileOffsetLow:m,dwNumberOfBytesToMap:z,lpBaseAddress:*v||8
+MapViewOfFileExNuma|*v|hFileMappingObject:#HANDLE;,dwDesiredAccess:m,dwFileOffsetHigh:m,dwFileOffsetLow:m,dwNumberOfBytesToMap:z,lpBaseAddress:*v,nndPreferred:m||1
+MapViewOfFileFromApp|*v|hFileMappingObject:#HANDLE;,DesiredAccess:m,FileOffset:r,NumberOfBytesToMap:z||8
+Module32First|i|hSnapshot:#HANDLE;,lpme:*@MODULEENTRY32;||l
+Module32FirstW|i|hSnapshot:#HANDLE;,lpme:*@MODULEENTRY32W;||l
+Module32Next|i|hSnapshot:#HANDLE;,lpme:*@MODULEENTRY32;||l
+Module32NextW|i|hSnapshot:#HANDLE;,lpme:*@MODULEENTRY32W;||l
+MoveFileA|i|lpExistingFileName:^c,lpNewFileName:^c||1
+MoveFileExA|i|lpExistingFileName:^c,lpNewFileName:^c,dwFlags:m||1
+MoveFileExW|i|lpExistingFileName:^w,lpNewFileName:^w,dwFlags:m||1
+MoveFileTransactedA|i|lpExistingFileName:^c,lpNewFileName:^c,lpProgressRoutine:p,lpData:*v,dwFlags:m,hTransaction:#HANDLE;||1
+MoveFileTransactedW|i|lpExistingFileName:^w,lpNewFileName:^w,lpProgressRoutine:p,lpData:*v,dwFlags:m,hTransaction:#HANDLE;||1
+MoveFileW|i|lpExistingFileName:^w,lpNewFileName:^w||1
+MoveFileWithProgressA|i|lpExistingFileName:^c,lpNewFileName:^c,lpProgressRoutine:p,lpData:*v,dwFlags:m||1
+MoveFileWithProgressW|i|lpExistingFileName:^w,lpNewFileName:^w,lpProgressRoutine:p,lpData:*v,dwFlags:m||1
+MulDiv|i|nNumber:i,nNumerator:i,nDenominator:i||1
+MultiByteToWideChar|i|CodePage:u,dwFlags:m,lpMultiByteStr:^c,cbMultiByte:i,lpWideCharStr:*w,cchWideChar:i||h
+MultiplyExtract128|q|Multiplier:q,Multiplicand:q,Shift:h||10
+NeedCurrentDirectoryForExePathA|i|ExeName:^c||n
+NeedCurrentDirectoryForExePathW|i|ExeName:^w||n
+NormalizeString|i|NormForm:u,lpSrcString:^w,cwSrcLength:i,lpDstString:*w,cwDstLength:i||g
+NotifyUILanguageChange|i|dwFlags:m,pcwstrNewLanguage:^w,pcwstrPreviousLanguage:^w,dwReserved:m,pdwStatusRtrn:*m||g
+OfferVirtualMemory|m|VirtualAddress:*v,Size:z,Priority:u||8
+OpenEventA|#HANDLE;|dwDesiredAccess:m,bInheritHandle:i,lpName:^c||0
+OpenEventW|#HANDLE;|dwDesiredAccess:m,bInheritHandle:i,lpName:^w||0
+OpenFile|i|lpFileName:^c,lpReOpenBuff:*@struct _OFSTRUCT;,uStyle:u||1
+OpenFileById|#HANDLE;|hVolumeHint:#HANDLE;,lpFileId:*@struct FILE_ID_DESCRIPTOR;,dwDesiredAccess:m,dwShareMode:m,lpSecurityAttributes:*@struct _SECURITY_ATTRIBUTES;,dwFlagsAndAttributes:m||1
+OpenFileMappingA|#HANDLE;|dwDesiredAccess:m,bInheritHandle:i,lpName:^c||1
+OpenFileMappingW|#HANDLE;|dwDesiredAccess:m,bInheritHandle:i,lpName:^w||8
+OpenJobObjectA|#HANDLE;|dwDesiredAccess:m,bInheritHandle:i,lpName:^c||1
+OpenJobObjectW|#HANDLE;|dwDesiredAccess:m,bInheritHandle:i,lpName:^w||1
+OpenMutexA|#HANDLE;|dwDesiredAccess:m,bInheritHandle:i,lpName:^c||1
+OpenMutexW|#HANDLE;|dwDesiredAccess:m,bInheritHandle:i,lpName:^w||0
+OpenPrivateNamespaceA|#HANDLE;|lpBoundaryDescriptor:*v,lpAliasPrefix:^c||1
+OpenPrivateNamespaceW|#HANDLE;|lpBoundaryDescriptor:*v,lpAliasPrefix:^w||5
+OpenProcess|#HANDLE;|dwDesiredAccess:m,bInheritHandle:i,dwProcessId:m||k
+OpenSemaphoreA|#HANDLE;|dwDesiredAccess:m,bInheritHandle:i,lpName:^c||1
+OpenSemaphoreW|#HANDLE;|dwDesiredAccess:m,bInheritHandle:i,lpName:^w||0
+OpenThread|#HANDLE;|dwDesiredAccess:m,bInheritHandle:i,dwThreadId:m||k
+OpenWaitableTimerA|#HANDLE;|dwDesiredAccess:m,bInheritHandle:i,lpTimerName:^c||1
+OpenWaitableTimerW|#HANDLE;|dwDesiredAccess:m,bInheritHandle:i,lpTimerName:^w||0
+OutputDebugStringA|v|lpOutputString:^c||e
+OutputDebugStringW|v|lpOutputString:^w||e
+PeekConsoleInputA|i|console_input:#HANDLE;,buffer:*@struct _INPUT_RECORD;,length:m,number_of_events_read:*m||7
+PeekConsoleInputW|i|console_input:#HANDLE;,buffer:*@struct _INPUT_RECORD;,length:m,number_of_events_read:*m||7
+PeekNamedPipe|i|hNamedPipe:#HANDLE;,lpBuffer:*v,nBufferSize:m,lpBytesRead:*m,lpTotalBytesAvail:*m,lpBytesLeftThisMessage:*m||i
+PostQueuedCompletionStatus|i|CompletionPort:#HANDLE;,dwNumberOfBytesTransferred:m,dwCompletionKey:r,lpOverlapped:*@struct _OVERLAPPED;||c
+PowerClearRequest|i|PowerRequest:#HANDLE;,RequestType:u||1
+PowerCreateRequest|#HANDLE;|Context:*@struct _REASON_CONTEXT;||1
+PowerSetRequest|i|PowerRequest:#HANDLE;,RequestType:u||1
+PrefetchVirtualMemory|i|hProcess:#HANDLE;,NumberOfEntries:r,VirtualAddresses:*@struct _WIN32_MEMORY_RANGE_ENTRY;,Flags:m||8
+PrepareTape|m|hDevice:#HANDLE;,dwOperation:m,bImmediate:i||1
+Process32First|i|hSnapshot:#HANDLE;,lppe:*@PROCESSENTRY32;||l
+Process32FirstW|i|hSnapshot:#HANDLE;,lppe:*@PROCESSENTRY32W;||l
+Process32Next|i|hSnapshot:#HANDLE;,lppe:*@PROCESSENTRY32;||l
+Process32NextW|i|hSnapshot:#HANDLE;,lppe:*@PROCESSENTRY32W;||l
+ProcessIdToSessionId|i|dwProcessId:m,pSessionId:*m||k
+PulseEvent|i|hEvent:#HANDLE;||1
+PurgeComm|i|hFile:#HANDLE;,dwFlags:m||1
+QueryActCtxSettingsW|i|dwFlags:m,hActCtx:#HANDLE;,settingsNameSpace:^w,settingName:^w,pvBuffer:*w,dwBuffer:z,pdwWrittenOrRequired:*z||1
+QueryActCtxW|i|dwFlags:m,hActCtx:#HANDLE;,pvSubInstance:*v,ulInfoClass:m,pvBuffer:*v,cbBuffer:z,pcbWrittenOrRequired:*z||1
+QueryDepthSList|t|ListHead:*@union _SLIST_HEADER;||w
+QueryDosDeviceA|m|lpDeviceName:^c,lpTargetPath:*c,ucchMax:m||1
+QueryDosDeviceW|m|lpDeviceName:^w,lpTargetPath:*w,ucchMax:m||9
+QueryFullProcessImageNameA|i|hProcess:#HANDLE;,dwFlags:m,lpExeName:*c,lpdwSize:*m||1
+QueryFullProcessImageNameW|i|hProcess:#HANDLE;,dwFlags:m,lpExeName:*w,lpdwSize:*m||1
+QueryIdleProcessorCycleTime|i|BufferLength:*m,ProcessorIdleCycleTime:*r||11
+QueryIdleProcessorCycleTimeEx|i|Group:t,BufferLength:*m,ProcessorIdleCycleTime:*r||11
+QueryInformationJobObject|i|hJob:#HANDLE;,JobObjectInformationClass:u,lpJobObjectInformation:*v,cbJobObjectInformationLength:m,lpReturnLength:*m||1
+QueryMemoryResourceNotification|i|ResourceNotificationHandle:#HANDLE;,ResourceState:*i||8
+QueryPerformanceCounter|i|lpPerformanceCount:*@LARGE_INTEGER;||12
+QueryPerformanceFrequency|i|lpFrequency:*@LARGE_INTEGER;||12
+QueryProcessAffinityUpdateMode|i|hProcess:#HANDLE;,lpdwFlags:*m||k
+QueryProcessCycleTime|i|ProcessHandle:#HANDLE;,CycleTime:*r||11
+QueryProtectedPolicy|i|PolicyGuid:^@GUID;,PolicyValue:*r||k
+QueryThreadCycleTime|i|ThreadHandle:#HANDLE;,CycleTime:*r||11
+QueryThreadProfiling|m|ThreadHandle:#HANDLE;,Enabled:*h||1
+QueryThreadpoolStackInformation|i|ptpp:*@struct _TP_POOL;,ptpsi:*@struct _TP_POOL_STACK_INFORMATION;||b
+QueryUmsThreadInformation|i|UmsThread:*v,UmsThreadInfoClass:u,UmsThreadInformation:*v,UmsThreadInformationLength:m,ReturnLength:*m||1
+QueryUnbiasedInterruptTime|i|UnbiasedTime:*r||11
+QueueUserAPC|m|pfnAPC:p,hThread:#HANDLE;,dwData:r||k
+QueueUserAPC2|i|ApcRoutine:p,Thread:#HANDLE;,Data:r,Flags:u||k
+QueueUserWorkItem|i|Function:p,Context:*v,Flags:m||d
+RaiseException|v|dwExceptionCode:m,dwExceptionFlags:m,nNumberOfArguments:m,lpArguments:^r||6
+RaiseFailFastException|v|pExceptionRecord:*@EXCEPTION_RECORD;,pContextRecord:*@struct _CONTEXT;,dwFlags:m||1
+ReOpenFile|#HANDLE;|hOriginalFile:#HANDLE;,dwDesiredAccess:m,dwShareMode:m,dwFlagsAndAttributes:m||1
+ReadConsoleA|i|console_input:#HANDLE;,buffer:*v,number_of_chars_to_read:m,number_of_chars_read:*m,input_control:*@struct _CONSOLE_READCONSOLE_CONTROL;||7
+ReadConsoleInputA|i|console_input:#HANDLE;,buffer:*@struct _INPUT_RECORD;,length:m,number_of_events_read:*m||7
+ReadConsoleInputW|i|console_input:#HANDLE;,buffer:*@struct _INPUT_RECORD;,length:m,number_of_events_read:*m||7
+ReadConsoleW|i|console_input:#HANDLE;,buffer:*v,number_of_chars_to_read:m,number_of_chars_read:*m,input_control:*@struct _CONSOLE_READCONSOLE_CONTROL;||7
+ReadDirectoryChangesExW|i|hDirectory:#HANDLE;,lpBuffer:*v,nBufferLength:m,bWatchSubtree:i,dwNotifyFilter:m,lpBytesReturned:*m,lpOverlapped:*@struct _OVERLAPPED;,lpCompletionRoutine:p,ReadDirectoryNotifyInformationClass:u||1
+ReadDirectoryChangesW|i|hDirectory:#HANDLE;,lpBuffer:*v,nBufferLength:m,bWatchSubtree:i,dwNotifyFilter:m,lpBytesReturned:*m,lpOverlapped:*@struct _OVERLAPPED;,lpCompletionRoutine:p||1
+ReadFile|i|hFile:#HANDLE;,lpBuffer:*v,nNumberOfBytesToRead:m,lpNumberOfBytesRead:*m,lpOverlapped:*@struct _OVERLAPPED;||9
+ReadFileEx|i|hFile:#HANDLE;,lpBuffer:*v,nNumberOfBytesToRead:m,lpOverlapped:*@struct _OVERLAPPED;,lpCompletionRoutine:p||9
+ReadFileScatter|i|hFile:#HANDLE;,aSegmentArray:*@FILE_SEGMENT_ELEMENT;,nNumberOfBytesToRead:m,lpReserved:*m,lpOverlapped:*@struct _OVERLAPPED;||9
+ReadProcessMemory|i|hProcess:#HANDLE;,lpBaseAddress:^v,lpBuffer:*v,nSize:z,lpNumberOfBytesRead:*z||8
+ReadThreadProfilingData|m|PerformanceDataHandle:#HANDLE;,Flags:m,PerformanceData:*@struct _PERFORMANCE_DATA;||1
+ReclaimVirtualMemory|m|VirtualAddress:*v,Size:z||8
+RegisterApplicationRecoveryCallback|l|pRecoveyCallback:p,pvParameter:*v,dwPingInterval:m,dwFlags:m||1
+RegisterApplicationRestart|l|pwzCommandline:^w,dwFlags:m||1
+RegisterBadMemoryNotification|*v|Callback:p||8
+RegisterWaitForSingleObject|i|phNewWaitObject:*#HANDLE;,hObject:#HANDLE;,Callback:p,Context:*v,dwMilliseconds:m,dwFlags:m||1
+ReleaseActCtx|v|hActCtx:#HANDLE;||1
+ReleaseMutex|i|hMutex:#HANDLE;||0
+ReleaseMutexWhenCallbackReturns|v|pci:*@struct _TP_CALLBACK_INSTANCE;,mut:#HANDLE;||b
+ReleasePseudoConsole|l|pc:*v||7
+ReleaseSRWLockExclusive|v|SRWLock:*@RTL_SRWLOCK;||0
+ReleaseSRWLockShared|v|SRWLock:*@RTL_SRWLOCK;||0
+ReleaseSemaphore|i|hSemaphore:#HANDLE;,lReleaseCount:l,lpPreviousCount:*l||0
+ReleaseSemaphoreWhenCallbackReturns|v|pci:*@struct _TP_CALLBACK_INSTANCE;,sem:#HANDLE;,crel:m||b
+RemoveDirectoryA|i|lpPathName:^c||9
+RemoveDirectoryTransactedA|i|lpPathName:^c,hTransaction:#HANDLE;||1
+RemoveDirectoryTransactedW|i|lpPathName:^w,hTransaction:#HANDLE;||1
+RemoveDirectoryW|i|lpPathName:^w||9
+RemoveDllDirectory|i|Cookie:*v||3
+RemoveSecureMemoryCacheCallback|i|pfnCallBack:p||1
+RemoveVectoredContinueHandler|m|Handle:*v||6
+RemoveVectoredExceptionHandler|m|Handle:*v||6
+ReplaceFileA|i|lpReplacedFileName:^c,lpReplacementFileName:^c,lpBackupFileName:^c,dwReplaceFlags:m,lpExclude:*v,lpReserved:*v||1
+ReplaceFileW|i|lpReplacedFileName:^w,lpReplacementFileName:^w,lpBackupFileName:^w,dwReplaceFlags:m,lpExclude:*v,lpReserved:*v||1
+ReplacePartitionUnit|i|TargetPartition:*w,SparePartition:*w,Flags:m||1
+RequestDeviceWakeup|i|hDevice:#HANDLE;||1
+ResetEvent|i|hEvent:#HANDLE;||0
+ResetWriteWatch|u|lpBaseAddress:*v,dwRegionSize:z||8
+ResolveLocaleName|i|lpNameToResolve:^w,lpLocaleName:*w,cchLocaleName:i||g
+ResumeThread|m|hThread:#HANDLE;||k
+RtlAddFunctionTable|h|FunctionTable:*@struct _RUNTIME_FUNCTION;,EntryCount:m,BaseAddress:r||10
+RtlCaptureContext|v|ContextRecord:*@struct _CONTEXT;||10
+RtlCaptureStackBackTrace|t|FramesToSkip:m,FramesToCapture:m,BackTrace:**v,BackTraceHash:*m||10
+RtlCompareMemory|z|Source1:^v,Source2:^v,Length:z||10
+RtlDeleteFunctionTable|h|FunctionTable:*@struct _RUNTIME_FUNCTION;||10
+RtlInstallFunctionTableCallback|h|TableIdentifier:r,BaseAddress:r,Length:m,Callback:p,Context:*v,OutOfProcessCallbackDll:^w||10
+RtlIsEcCode|h|CodePointer:r||10
+RtlLookupFunctionEntry|*@struct _RUNTIME_FUNCTION;|ControlPc:r,ImageBase:*r,HistoryTable:*@struct _UNWIND_HISTORY_TABLE;||10
+RtlPcToFileHeader|*v|PcValue:*v,BaseOfImage:**v||10
+RtlRestoreContext|v|ContextRecord:*@struct _CONTEXT;,ExceptionRecord:*@struct _EXCEPTION_RECORD;|n|10
+RtlSecureZeroMemory|*v|ptr:*v,cnt:z||10
+RtlUnwind|v|TargetFrame:*v,TargetIp:*v,ExceptionRecord:*@EXCEPTION_RECORD;,ReturnValue:*v||10
+RtlUnwindEx|v|TargetFrame:*v,TargetIp:*v,ExceptionRecord:*@EXCEPTION_RECORD;,ReturnValue:*v,ContextRecord:*@struct _CONTEXT;,HistoryTable:*@struct _UNWIND_HISTORY_TABLE;||10
+RtlVirtualUnwind|p|HandlerType:m,ImageBase:r,ControlPc:r,FunctionEntry:*@struct _RUNTIME_FUNCTION;,ContextRecord:*@struct _CONTEXT;,HandlerData:**v,EstablisherFrame:*r,ContextPointers:*@struct _KNONVOLATILE_CONTEXT_POINTERS;||10
+SearchPathA|m|lpPath:^c,lpFileName:^c,lpExtension:^c,nBufferLength:m,lpBuffer:*c,lpFilePart:**c||n
+SearchPathW|m|lpPath:^w,lpFileName:^w,lpExtension:^w,nBufferLength:m,lpBuffer:*w,lpFilePart:**w||n
+SetCachedSigningLevel|i|SourceFiles:*#HANDLE;,SourceFileCount:m,Flags:m,TargetFile:#HANDLE;||4
+SetCalendarInfoA|i|Locale:m,Calendar:m,CalType:m,lpCalData:^c||g
+SetCalendarInfoW|i|Locale:m,Calendar:m,CalType:m,lpCalData:^w||g
+SetCommBreak|i|hFile:#HANDLE;||1
+SetCommConfig|i|hCommDev:#HANDLE;,lpCC:*@struct _COMMCONFIG;,dwSize:m||1
+SetCommMask|i|hFile:#HANDLE;,dwEvtMask:m||1
+SetCommState|i|hFile:#HANDLE;,lpDCB:*@struct _DCB;||1
+SetCommTimeouts|i|hFile:#HANDLE;,lpCommTimeouts:*@struct _COMMTIMEOUTS;||1
+SetComputerNameA|i|lpComputerName:^c||1
+SetComputerNameExA|i|NameType:u,lpBuffer:^c||1
+SetComputerNameExW|i|NameType:u,lpBuffer:^w||m
+SetComputerNameW|i|lpComputerName:^w||1
+SetConsoleActiveScreenBuffer|i|console_output:#HANDLE;||j
+SetConsoleCP|i|code_page_id:u||j
+SetConsoleCtrlHandler|i|handler_routine:p,add:i||7
+SetConsoleCursorInfo|i|console_output:#HANDLE;,console_cursor_info:^@CONSOLE_CURSOR_INFO;||j
+SetConsoleDisplayMode|i|console_output:#HANDLE;,flags:m,new_screen_buffer_dimensions:*@struct _COORD;||2
+SetConsoleHistoryInfo|i|console_history_info:*@struct _CONSOLE_HISTORY_INFO;||2
+SetConsoleMode|i|console_handle:#HANDLE;,mode:m||7
+SetConsoleNumberOfCommandsA|i|number:m,exe_name:*c||2
+SetConsoleNumberOfCommandsW|i|number:m,exe_name:*w||2
+SetConsoleOutputCP|i|code_page_id:u||j
+SetConsoleScreenBufferInfoEx|i|console_output:#HANDLE;,console_screen_buffer_info_ex:*@struct _CONSOLE_SCREEN_BUFFER_INFOEX;||j
+SetConsoleTextAttribute|i|console_output:#HANDLE;,attributes:t||j
+SetConsoleTitleA|i|console_title:^c||j
+SetConsoleTitleW|i|console_title:^w||j
+SetConsoleWindowInfo|i|console_output:#HANDLE;,absolute:i,console_window:^@SMALL_RECT;||j
+SetCriticalSectionSpinCount|m|lpCriticalSection:*@struct _RTL_CRITICAL_SECTION;,dwSpinCount:m||0
+SetCurrentConsoleFontEx|i|console_output:#HANDLE;,maximum_window:i,console_current_font_ex:*@struct _CONSOLE_FONT_INFOEX;||2
+SetCurrentDirectoryA|i|lpPathName:^c||n
+SetCurrentDirectoryW|i|lpPathName:^w||n
+SetDefaultCommConfigA|i|lpszName:^c,lpCC:*@struct _COMMCONFIG;,dwSize:m||1
+SetDefaultCommConfigW|i|lpszName:^w,lpCC:*@struct _COMMCONFIG;,dwSize:m||1
+SetDefaultDllDirectories|i|DirectoryFlags:m||3
+SetDllDirectoryA|i|lpPathName:^c||1
+SetDllDirectoryW|i|lpPathName:^w||1
+SetDynamicTimeZoneInformation|i|lpTimeZoneInformation:^@DYNAMIC_TIME_ZONE_INFORMATION;||o
+SetEndOfFile|i|hFile:#HANDLE;||9
+SetEnvironmentStringsA|i|NewEnvironment:*c||1
+SetEnvironmentStringsW|i|NewEnvironment:*w||n
+SetEnvironmentVariableA|i|lpName:^c,lpValue:^c||n
+SetEnvironmentVariableW|i|lpName:^w,lpValue:^w||n
+SetErrorMode|u|uMode:u||6
+SetEvent|i|hEvent:#HANDLE;||0
+SetEventWhenCallbackReturns|v|pci:*@struct _TP_CALLBACK_INSTANCE;,evt:#HANDLE;||b
+SetFileApisToANSI|v|||1
+SetFileApisToOEM|v|||1
+SetFileAttributesA|i|lpFileName:^c,dwFileAttributes:m||9
+SetFileAttributesTransactedA|i|lpFileName:^c,dwFileAttributes:m,hTransaction:#HANDLE;||1
+SetFileAttributesTransactedW|i|lpFileName:^w,dwFileAttributes:m,hTransaction:#HANDLE;||1
+SetFileAttributesW|i|lpFileName:^w,dwFileAttributes:m||9
+SetFileBandwidthReservation|i|hFile:#HANDLE;,nPeriodMilliseconds:m,nBytesPerPeriod:m,bDiscardable:i,lpTransferSize:*m,lpNumOutstandingRequests:*m||1
+SetFileCompletionNotificationModes|i|FileHandle:#HANDLE;,Flags:h||1
+SetFileInformationByHandle|i|hFile:#HANDLE;,FileInformationClass:u,lpFileInformation:*v,dwBufferSize:m||9
+SetFileIoOverlappedRange|i|FileHandle:#HANDLE;,OverlappedRangeStart:*h,Length:m||1
+SetFilePointer|m|hFile:#HANDLE;,lDistanceToMove:l,lpDistanceToMoveHigh:*l,dwMoveMethod:m||9
+SetFileShortNameA|i|hFile:#HANDLE;,lpShortName:^c||1
+SetFileShortNameW|i|hFile:#HANDLE;,lpShortName:^w||1
+SetFileTime|i|hFile:#HANDLE;,lpCreationTime:^@FILETIME;,lpLastAccessTime:^@FILETIME;,lpLastWriteTime:^@FILETIME;||9
+SetFileValidData|i|hFile:#HANDLE;,ValidDataLength:q||9
+SetFirmwareEnvironmentVariableA|i|lpName:^c,lpGuid:^c,pValue:*v,nSize:m||1
+SetFirmwareEnvironmentVariableExA|i|lpName:^c,lpGuid:^c,pValue:*v,nSize:m,dwAttributes:m||1
+SetFirmwareEnvironmentVariableExW|i|lpName:^w,lpGuid:^w,pValue:*v,nSize:m,dwAttributes:m||1
+SetFirmwareEnvironmentVariableW|i|lpName:^w,lpGuid:^w,pValue:*v,nSize:m||1
+SetHandleCount|u|uNumber:u||1
+SetHandleInformation|i|hObject:#HANDLE;,dwMask:m,dwFlags:m||f
+SetInformationJobObject|i|hJob:#HANDLE;,JobObjectInformationClass:u,lpJobObjectInformation:*v,cbJobObjectInformationLength:m||1
+SetLastError|v|dwErrCode:m||6
+SetLocalTime|i|lpSystemTime:^@SYSTEMTIME;||m
+SetLocaleInfoA|i|Locale:m,LCType:m,lpLCData:^c||g
+SetLocaleInfoW|i|Locale:m,LCType:m,lpLCData:^w||g
+SetMailslotInfo|i|hMailslot:#HANDLE;,lReadTimeout:m||1
+SetMessageWaitingIndicator|i|hMsgIndicator:#HANDLE;,ulMsgCount:m||1
+SetNamedPipeHandleState|i|hNamedPipe:#HANDLE;,lpMode:*m,lpMaxCollectionCount:*m,lpCollectDataTimeout:*m||i
+SetPriorityClass|i|hProcess:#HANDLE;,dwPriorityClass:m||k
+SetProcessAffinityMask|i|hProcess:#HANDLE;,dwProcessAffinityMask:r||1
+SetProcessAffinityUpdateMode|i|hProcess:#HANDLE;,dwFlags:m||k
+SetProcessDEPPolicy|i|dwFlags:m||1
+SetProcessDefaultCpuSetMasks|i|Process:#HANDLE;,CpuSetMasks:*@struct _GROUP_AFFINITY;,CpuSetMaskCount:t||k
+SetProcessDefaultCpuSets|i|Process:#HANDLE;,CpuSetIds:^m,CpuSetIdCount:m||k
+SetProcessDynamicEHContinuationTargets|i|Process:#HANDLE;,NumberOfTargets:t,Targets:*@struct _PROCESS_DYNAMIC_EH_CONTINUATION_TARGET;||k
+SetProcessDynamicEnforcedCetCompatibleRanges|i|Process:#HANDLE;,NumberOfRanges:t,Ranges:*@struct _PROCESS_DYNAMIC_ENFORCED_ADDRESS_RANGE;||k
+SetProcessInformation|i|hProcess:#HANDLE;,ProcessInformationClass:u,ProcessInformation:*v,ProcessInformationSize:m||k
+SetProcessMitigationPolicy|i|MitigationPolicy:u,lpBuffer:*v,dwLength:z||k
+SetProcessPreferredUILanguages|i|dwFlags:m,pwszLanguagesBuffer:^w,pulNumLanguages:*m||g
+SetProcessPriorityBoost|i|hProcess:#HANDLE;,bDisablePriorityBoost:i||1
+SetProcessShutdownParameters|i|dwLevel:m,dwFlags:m||k
+SetProcessWorkingSetSize|i|hProcess:#HANDLE;,dwMinimumWorkingSetSize:z,dwMaximumWorkingSetSize:z||1
+SetProcessWorkingSetSizeEx|i|hProcess:#HANDLE;,dwMinimumWorkingSetSize:z,dwMaximumWorkingSetSize:z,Flags:m||8
+SetProtectedPolicy|i|PolicyGuid:^@GUID;,PolicyValue:r,OldPolicyValue:*r||k
+SetSearchPathMode|i|Flags:m||1
+SetStdHandle|i|nStdHandle:m,hHandle:#HANDLE;||n
+SetStdHandleEx|i|nStdHandle:m,hHandle:#HANDLE;,phPrevValue:*#HANDLE;||n
+SetSystemFileCacheSize|i|MinimumFileCacheSize:z,MaximumFileCacheSize:z,Flags:m||8
+SetSystemPowerState|i|fSuspend:i,fForce:i||1
+SetSystemTime|i|lpSystemTime:^@SYSTEMTIME;||m
+SetSystemTimeAdjustment|i|dwTimeAdjustment:m,bTimeAdjustmentDisabled:i||1
+SetTapeParameters|m|hDevice:#HANDLE;,dwOperation:m,lpTapeInformation:*v||1
+SetTapePosition|m|hDevice:#HANDLE;,dwPositionMethod:m,dwPartition:m,dwOffsetLow:m,dwOffsetHigh:m,bImmediate:i||1
+SetThreadAffinityMask|r|hThread:#HANDLE;,dwThreadAffinityMask:r||1
+SetThreadContext|i|hThread:#HANDLE;,lpContext:^@CONTEXT;||k
+SetThreadDescription|l|hThread:#HANDLE;,lpThreadDescription:^w||k
+SetThreadErrorMode|i|dwNewMode:m,lpOldMode:*m||1
+SetThreadExecutionState|m|esFlags:m||1
+SetThreadGroupAffinity|i|hThread:#HANDLE;,GroupAffinity:^@GROUP_AFFINITY;,PreviousGroupAffinity:*@struct _GROUP_AFFINITY;||t
+SetThreadIdealProcessor|m|hThread:#HANDLE;,dwIdealProcessor:m||1
+SetThreadIdealProcessorEx|i|hThread:#HANDLE;,lpIdealProcessor:*@struct _PROCESSOR_NUMBER;,lpPreviousIdealProcessor:*@struct _PROCESSOR_NUMBER;||k
+SetThreadInformation|i|hThread:#HANDLE;,ThreadInformationClass:u,ThreadInformation:*v,ThreadInformationSize:m||1
+SetThreadLocale|i|Locale:m||g
+SetThreadPreferredUILanguages|i|dwFlags:m,pwszLanguagesBuffer:^w,pulNumLanguages:*m||g
+SetThreadPriority|i|hThread:#HANDLE;,nPriority:i||k
+SetThreadPriorityBoost|i|hThread:#HANDLE;,bDisablePriorityBoost:i||k
+SetThreadSelectedCpuSetMasks|i|Thread:#HANDLE;,CpuSetMasks:*@struct _GROUP_AFFINITY;,CpuSetMaskCount:t||k
+SetThreadSelectedCpuSets|i|Thread:#HANDLE;,CpuSetIds:^m,CpuSetIdCount:m||k
+SetThreadStackGuarantee|i|StackSizeInBytes:*m||k
+SetThreadUILanguage|t|LangId:t||g
+SetThreadpoolStackInformation|i|ptpp:*@struct _TP_POOL;,ptpsi:*@struct _TP_POOL_STACK_INFORMATION;||b
+SetThreadpoolThreadMaximum|v|ptpp:*@struct _TP_POOL;,cthrdMost:m||b
+SetThreadpoolThreadMinimum|i|ptpp:*@struct _TP_POOL;,cthrdMic:m||b
+SetThreadpoolTimer|v|pti:*@struct _TP_TIMER;,pftDueTime:*@struct _FILETIME;,msPeriod:m,msWindowLength:m||b
+SetThreadpoolTimerEx|i|pti:*@struct _TP_TIMER;,pftDueTime:*@struct _FILETIME;,msPeriod:m,msWindowLength:m||b
+SetThreadpoolWait|v|pwa:*@struct _TP_WAIT;,h:#HANDLE;,pftTimeout:*@struct _FILETIME;||b
+SetThreadpoolWaitEx|i|pwa:*@struct _TP_WAIT;,h:#HANDLE;,pftTimeout:*@struct _FILETIME;,Reserved:*v||b
+SetTimeZoneInformation|i|lpTimeZoneInformation:^@TIME_ZONE_INFORMATION;||o
+SetTimerQueueTimer|#HANDLE;|TimerQueue:#HANDLE;,Callback:p,Parameter:*v,DueTime:m,Period:m,PreferIo:i||1
+SetUmsThreadInformation|i|UmsThread:*v,UmsThreadInfoClass:u,UmsThreadInformation:*v,UmsThreadInformationLength:m||1
+SetUnhandledExceptionFilter|p|lpTopLevelExceptionFilter:p||6
+SetUserGeoID|i|GeoId:l||g
+SetUserGeoName|i|geoName:*w||g
+SetVolumeLabelA|i|lpRootPathName:^c,lpVolumeName:^c||1
+SetVolumeLabelW|i|lpRootPathName:^w,lpVolumeName:^w||1
+SetVolumeMountPointA|i|lpszVolumeMountPoint:^c,lpszVolumeName:^c||1
+SetVolumeMountPointW|i|lpszVolumeMountPoint:^w,lpszVolumeName:^w||1
+SetWaitableTimer|i|hTimer:#HANDLE;,lpDueTime:^@LARGE_INTEGER;,lPeriod:l,pfnCompletionRoutine:p,lpArgToCompletionRoutine:*v,fResume:i||0
+SetWaitableTimerEx|i|hTimer:#HANDLE;,lpDueTime:^@LARGE_INTEGER;,lPeriod:l,pfnCompletionRoutine:p,lpArgToCompletionRoutine:*v,WakeContext:*@struct _REASON_CONTEXT;,TolerableDelay:m||0
+SetXStateFeaturesMask|i|Context:*@struct _CONTEXT;,FeatureMask:r||1
+SetupComm|i|hFile:#HANDLE;,dwInQueue:m,dwOutQueue:m||1
+SignalObjectAndWait|m|hObjectToSignal:#HANDLE;,hObjectToWaitOn:#HANDLE;,dwMilliseconds:m,bAlertable:i||0
+SizeofResource|m|hModule:#HINSTANCE;,hResInfo:#HRSRC;||3
+Sleep|v|dwMilliseconds:m||0
+SleepConditionVariableCS|i|ConditionVariable:*@RTL_CONDITION_VARIABLE;,CriticalSection:*@struct _RTL_CRITICAL_SECTION;,dwMilliseconds:m||0
+SleepConditionVariableSRW|i|ConditionVariable:*@RTL_CONDITION_VARIABLE;,SRWLock:*@RTL_SRWLOCK;,dwMilliseconds:m,Flags:m||0
+SleepEx|m|dwMilliseconds:m,bAlertable:i||0
+StartThreadpoolIo|v|pio:*@struct _TP_IO;||b
+SubmitThreadpoolWork|v|pwk:*@struct _TP_WORK;||b
+SuspendThread|m|hThread:#HANDLE;||k
+SwitchToFiber|v|lpFiber:*v||1
+SwitchToThread|i|||k
+SystemTimeToFileTime|i|lpSystemTime:^@SYSTEMTIME;,lpFileTime:*@struct _FILETIME;||o
+SystemTimeToTzSpecificLocalTime|i|lpTimeZoneInformation:^@TIME_ZONE_INFORMATION;,lpUniversalTime:^@SYSTEMTIME;,lpLocalTime:*@struct _SYSTEMTIME;||o
+SystemTimeToTzSpecificLocalTimeEx|i|lpTimeZoneInformation:^@DYNAMIC_TIME_ZONE_INFORMATION;,lpUniversalTime:^@SYSTEMTIME;,lpLocalTime:*@struct _SYSTEMTIME;||o
+TerminateJobObject|i|hJob:#HANDLE;,uExitCode:u||1
+TerminateProcess|i|hProcess:#HANDLE;,uExitCode:u||k
+TerminateThread|i|hThread:#HANDLE;,dwExitCode:m||k
+Thread32First|i|hSnapshot:#HANDLE;,lpte:*@THREADENTRY32;||l
+Thread32Next|i|hSnapshot:#HANDLE;,lpte:*@THREADENTRY32;||l
+TlsAlloc|m|||k
+TlsFree|i|dwTlsIndex:m||k
+TlsGetValue|*v|dwTlsIndex:m||k
+TlsGetValue2|*v|dwTlsIndex:m||k
+TlsSetValue|i|dwTlsIndex:m,lpTlsValue:*v||k
+Toolhelp32ReadProcessMemory|i|th32ProcessID:m,lpBaseAddress:^v,lpBuffer:*v,cbRead:z,lpNumberOfBytesRead:*z||l
+TransactNamedPipe|i|hNamedPipe:#HANDLE;,lpInBuffer:*v,nInBufferSize:m,lpOutBuffer:*v,nOutBufferSize:m,lpBytesRead:*m,lpOverlapped:*@struct _OVERLAPPED;||i
+TransmitCommChar|i|hFile:#HANDLE;,cChar:c||1
+TryAcquireSRWLockExclusive|h|SRWLock:*@RTL_SRWLOCK;||0
+TryAcquireSRWLockShared|h|SRWLock:*@RTL_SRWLOCK;||0
+TryEnterCriticalSection|i|lpCriticalSection:*@struct _RTL_CRITICAL_SECTION;||0
+TrySubmitThreadpoolCallback|i|pfns:p,pv:*v,pcbe:*@TP_CALLBACK_ENVIRON_V3;||b
+TzSpecificLocalTimeToSystemTime|i|lpTimeZoneInformation:^@TIME_ZONE_INFORMATION;,lpLocalTime:^@SYSTEMTIME;,lpUniversalTime:*@struct _SYSTEMTIME;||o
+TzSpecificLocalTimeToSystemTimeEx|i|lpTimeZoneInformation:^@DYNAMIC_TIME_ZONE_INFORMATION;,lpLocalTime:^@SYSTEMTIME;,lpUniversalTime:*@struct _SYSTEMTIME;||o
+UmsThreadYield|i|SchedulerParam:*v||1
+UnhandledExceptionFilter|l|ExceptionInfo:*@struct _EXCEPTION_POINTERS;||6
+UnlockFile|i|hFile:#HANDLE;,dwFileOffsetLow:m,dwFileOffsetHigh:m,nNumberOfBytesToUnlockLow:m,nNumberOfBytesToUnlockHigh:m||9
+UnlockFileEx|i|hFile:#HANDLE;,dwReserved:m,nNumberOfBytesToUnlockLow:m,nNumberOfBytesToUnlockHigh:m,lpOverlapped:*@struct _OVERLAPPED;||9
+UnmapViewOfFile|i|lpBaseAddress:^v||8
+UnmapViewOfFileEx|i|BaseAddress:*v,UnmapFlags:m||8
+UnregisterApplicationRecoveryCallback|l|||1
+UnregisterApplicationRestart|l|||1
+UnregisterBadMemoryNotification|i|RegistrationHandle:*v||8
+UnregisterWait|i|WaitHandle:#HANDLE;||1
+UnregisterWaitEx|i|WaitHandle:#HANDLE;,CompletionEvent:#HANDLE;||d
+UnsignedMultiplyExtract128|r|Multiplier:r,Multiplicand:r,Shift:h||10
+UpdateProcThreadAttribute|i|lpAttributeList:*@struct _PROC_THREAD_ATTRIBUTE_LIST;,dwFlags:m,Attribute:r,lpValue:*v,cbSize:z,lpPreviousValue:*v,lpReturnSize:*r||k
+UpdateResourceA|i|hUpdate:#HANDLE;,lpType:^c,lpName:^c,wLanguage:t,lpData:*v,cb:m||1
+UpdateResourceW|i|hUpdate:#HANDLE;,lpType:^w,lpName:^w,wLanguage:t,lpData:*v,cb:m||1
+VerLanguageNameA|m|wLang:m,szLang:*c,nSize:m||13
+VerLanguageNameW|m|wLang:m,szLang:*w,nSize:m||13
+VerSetConditionMask|r|ConditionMask:r,TypeMask:m,Condition:h||10
+VerifyScripts|i|dwFlags:m,lpLocaleScripts:^w,cchLocaleScripts:i,lpTestScripts:^w,cchTestScripts:i||g
+VerifyVersionInfoA|i|lpVersionInformation:*@struct _OSVERSIONINFOEXA;,dwTypeMask:m,dwlConditionMask:r||1
+VerifyVersionInfoW|i|lpVersionInformation:*@struct _OSVERSIONINFOEXW;,dwTypeMask:m,dwlConditionMask:r||1
+VirtualAlloc|*v|lpAddress:*v,dwSize:z,flAllocationType:m,flProtect:m||8
+VirtualAllocEx|*v|hProcess:#HANDLE;,lpAddress:*v,dwSize:z,flAllocationType:m,flProtect:m||8
+VirtualAllocExNuma|*v|hProcess:#HANDLE;,lpAddress:*v,dwSize:z,flAllocationType:m,flProtect:m,nndPreferred:m||8
+VirtualFree|i|lpAddress:*v,dwSize:z,dwFreeType:m||8
+VirtualFreeEx|i|hProcess:#HANDLE;,lpAddress:*v,dwSize:z,dwFreeType:m||8
+VirtualLock|i|lpAddress:*v,dwSize:z||8
+VirtualProtect|i|lpAddress:*v,dwSize:z,flNewProtect:m,lpflOldProtect:*m||8
+VirtualProtectEx|i|hProcess:#HANDLE;,lpAddress:*v,dwSize:z,flNewProtect:m,lpflOldProtect:*m||8
+VirtualQuery|z|lpAddress:^v,lpBuffer:*@struct _MEMORY_BASIC_INFORMATION;,dwLength:z||8
+VirtualQueryEx|z|hProcess:#HANDLE;,lpAddress:^v,lpBuffer:*@struct _MEMORY_BASIC_INFORMATION;,dwLength:z||8
+VirtualUnlock|i|lpAddress:*v,dwSize:z||8
+WTSGetActiveConsoleSessionId|m|||1
+WaitCommEvent|i|hFile:#HANDLE;,lpEvtMask:*m,lpOverlapped:*@struct _OVERLAPPED;||1
+WaitForDebugEvent|i|lpDebugEvent:*@struct _DEBUG_EVENT;,dwMilliseconds:m||e
+WaitForDebugEventEx|i|lpDebugEvent:*@struct _DEBUG_EVENT;,dwMilliseconds:m||e
+WaitForMultipleObjects|m|nCount:m,lpHandles:^#HANDLE;,bWaitAll:i,dwMilliseconds:m||1
+WaitForMultipleObjectsEx|m|nCount:m,lpHandles:^#HANDLE;,bWaitAll:i,dwMilliseconds:m,bAlertable:i||0
+WaitForSingleObject|m|hHandle:#HANDLE;,dwMilliseconds:m||0
+WaitForSingleObjectEx|m|hHandle:#HANDLE;,dwMilliseconds:m,bAlertable:i||0
+WaitForThreadpoolIoCallbacks|v|pio:*@struct _TP_IO;,fCancelPendingCallbacks:i||b
+WaitForThreadpoolTimerCallbacks|v|pti:*@struct _TP_TIMER;,fCancelPendingCallbacks:i||b
+WaitForThreadpoolWaitCallbacks|v|pwa:*@struct _TP_WAIT;,fCancelPendingCallbacks:i||b
+WaitForThreadpoolWorkCallbacks|v|pwk:*@struct _TP_WORK;,fCancelPendingCallbacks:i||b
+WaitNamedPipeA|i|lpNamedPipeName:^c,nTimeOut:m||1
+WaitNamedPipeW|i|lpNamedPipeName:^w,nTimeOut:m||i
+WakeAllConditionVariable|v|ConditionVariable:*@RTL_CONDITION_VARIABLE;||0
+WakeConditionVariable|v|ConditionVariable:*@RTL_CONDITION_VARIABLE;||0
+WideCharToMultiByte|i|CodePage:u,dwFlags:m,lpWideCharStr:^w,cchWideChar:i,lpMultiByteStr:*c,cbMultiByte:i,lpDefaultChar:^c,lpUsedDefaultChar:*i||h
+WinExec|u|lpCmdLine:^c,uCmdShow:u||1
+Wow64DisableWow64FsRedirection|i|OldValue:**v||v
+Wow64EnableWow64FsRedirection|h|Wow64FsEnableRedirection:h||1
+Wow64GetThreadContext|i|hThread:#HANDLE;,lpContext:*@struct _WOW64_CONTEXT;||v
+Wow64GetThreadSelectorEntry|i|hThread:#HANDLE;,dwSelector:m,lpSelectorEntry:*@struct _WOW64_LDT_ENTRY;||1
+Wow64RevertWow64FsRedirection|i|OlValue:*v||v
+Wow64SetThreadContext|i|hThread:#HANDLE;,lpContext:^@WOW64_CONTEXT;||v
+Wow64SuspendThread|m|hThread:#HANDLE;||v
+WriteConsoleA|i|console_output:#HANDLE;,buffer:^v,number_of_chars_to_write:m,number_of_chars_written:*m,reserved:*v||7
+WriteConsoleInputA|i|console_input:#HANDLE;,buffer:^@INPUT_RECORD;,length:m,number_of_events_written:*m||j
+WriteConsoleInputW|i|console_input:#HANDLE;,buffer:^@INPUT_RECORD;,length:m,number_of_events_written:*m||j
+WriteConsoleW|i|console_output:#HANDLE;,buffer:^v,number_of_chars_to_write:m,number_of_chars_written:*m,reserved:*v||7
+WriteFile|i|hFile:#HANDLE;,lpBuffer:^v,nNumberOfBytesToWrite:m,lpNumberOfBytesWritten:*m,lpOverlapped:*@struct _OVERLAPPED;||9
+WriteFileEx|i|hFile:#HANDLE;,lpBuffer:^v,nNumberOfBytesToWrite:m,lpOverlapped:*@struct _OVERLAPPED;,lpCompletionRoutine:p||9
+WriteFileGather|i|hFile:#HANDLE;,aSegmentArray:*@FILE_SEGMENT_ELEMENT;,nNumberOfBytesToWrite:m,lpReserved:*m,lpOverlapped:*@struct _OVERLAPPED;||9
+WritePrivateProfileSectionA|i|lpAppName:^c,lpString:^c,lpFileName:^c||1
+WritePrivateProfileSectionW|i|lpAppName:^w,lpString:^w,lpFileName:^w||1
+WritePrivateProfileStringA|i|lpAppName:^c,lpKeyName:^c,lpString:^c,lpFileName:^c||1
+WritePrivateProfileStringW|i|lpAppName:^w,lpKeyName:^w,lpString:^w,lpFileName:^w||1
+WritePrivateProfileStructA|i|lpszSection:^c,lpszKey:^c,lpStruct:*v,uSizeStruct:u,szFile:^c||1
+WritePrivateProfileStructW|i|lpszSection:^w,lpszKey:^w,lpStruct:*v,uSizeStruct:u,szFile:^w||1
+WriteProcessMemory|i|hProcess:#HANDLE;,lpBaseAddress:*v,lpBuffer:^v,nSize:z,lpNumberOfBytesWritten:*z||8
+WriteProfileSectionA|i|lpAppName:^c,lpString:^c||1
+WriteProfileSectionW|i|lpAppName:^w,lpString:^w||1
+WriteProfileStringA|i|lpAppName:^c,lpKeyName:^c,lpString:^c||1
+WriteProfileStringW|i|lpAppName:^w,lpKeyName:^w,lpString:^w||1
+WriteTapemark|m|hDevice:#HANDLE;,dwTapemarkType:m,dwTapemarkCount:m,bImmediate:i||1
+ZombifyActCtx|i|hActCtx:#HANDLE;||1
+_BitScanForward|h|Index:*m,Mask:m||x
+_BitScanForward64|h|Index:*m,Mask:r||x
+_BitScanReverse|h|Index:*m,Mask:m||x
+_BitScanReverse64|h|Index:*m,Mask:r||x
+_InterlockedAdd|l|Addend:*l,Value:l||x
+_InterlockedAdd64|q|Addend:*q,Value:q||x
+_InterlockedAnd|l|Destination:*l,Value:l||x
+_InterlockedAnd64|q|Destination:*q,Value:q||x
+_InterlockedCompareExchange|l|Destination:*l,ExChange:l,Comperand:l||x
+_InterlockedCompareExchange16|s|Destination:*s,ExChange:s,Comperand:s||x
+_InterlockedCompareExchange64|q|Destination:*q,ExChange:q,Comperand:q||x
+_InterlockedCompareExchangePointer|*v|Destination:**v,ExChange:*v,Comperand:*v||x
+_InterlockedDecrement|l|Addend:*l||x
+_InterlockedDecrement16|s|Addend:*s||x
+_InterlockedDecrement64|q|Addend:*q||x
+_InterlockedExchange|l|Target:*l,Value:l||x
+_InterlockedExchange64|q|Target:*q,Value:q||x
+_InterlockedExchangeAdd|l|Addend:*l,Value:l||x
+_InterlockedExchangeAdd64|q|Addend:*q,Value:q||x
+_InterlockedExchangePointer|*v|Target:**v,Value:*v||x
+_InterlockedIncrement|l|Addend:*l||x
+_InterlockedIncrement16|s|Addend:*s||x
+_InterlockedIncrement64|q|Addend:*q||x
+_InterlockedOr|l|Destination:*l,Value:l||x
+_InterlockedOr64|q|Destination:*q,Value:q||x
+_InterlockedXor|l|Destination:*l,Value:l||x
+_InterlockedXor64|q|Destination:*q,Value:q||x
+__C_specific_handler|i|ExceptionRecord:*@struct _EXCEPTION_RECORD;,EstablisherFrame:*v,ContextRecord:*@struct _CONTEXT;,DispatcherContext:*@struct _DISPATCHER_CONTEXT;||14
+__faststorefence|v|||x
+__int2c|v|||x
+__movsb|v|Destination:*h,Source:^h,Count:z||x
+__movsd|v|Dest:*m,Source:^m,Count:z||x
+__movsq|v|Dest:*r,Source:^r,Count:z||x
+__movsw|v|Dest:*t,Source:^t,Count:z||x
+__readgsbyte|h|Offset:m||x
+__readgsdword|m|Offset:m||x
+__readgsqword|r|Offset:m||x
+__readgsword|t|Offset:m||x
+__shiftleft128|r|LowPart:r,HighPart:r,Shift:h||10
+__shiftright128|r|LowPart:r,HighPart:r,Shift:h||10
+__stosb|v|Dest:*h,Data:h,Count:z||x
+__stosd|v|Dest:*m,Data:m,Count:z||x
+__stosq|v|Dest:*r,Data:r,Count:z||x
+__stosw|v|Dest:*t,Data:t,Count:z||x
+__writegsbyte|v|Offset:m,Data:h||x
+__writegsdword|v|Offset:m,Data:m||x
+__writegsqword|v|Offset:m,Data:r||x
+__writegsword|v|Offset:m,Data:t||x
+_bittest|h|a:^l,b:l||x
+_bittest64|h|a:^q,b:q||x
+_bittestandcomplement|h|a:*l,b:l||x
+_bittestandcomplement64|h|a:*q,b:q||x
+_bittestandreset|h|a:*l,b:l||x
+_bittestandreset64|h|a:*q,b:q||x
+_bittestandset|h|a:*l,b:l||x
+_bittestandset64|h|a:*q,b:q||x
+_hread|l|hFile:i,lpBuffer:*v,lBytes:l||1
+_hwrite|l|hFile:i,lpBuffer:^c,lBytes:l||1
+_interlockedbittestandcomplement|h|a:*l,b:l||x
+_interlockedbittestandcomplement64|h|a:*q,b:q||x
+_interlockedbittestandreset|h|a:*l,b:l||x
+_interlockedbittestandreset64|h|a:*q,b:q||x
+_interlockedbittestandset|h|a:*l,b:l||x
+_interlockedbittestandset64|h|a:*q,b:q||x
+_lclose|i|hFile:i||1
+_lcreat|i|lpPathName:^c,iAttribute:i||1
+_llseek|l|hFile:i,lOffset:l,iOrigin:i||1
+_lopen|i|lpPathName:^c,iReadWrite:i||1
+_lread|u|hFile:i,lpBuffer:*v,uBytes:u||1
+_lwrite|u|hFile:i,lpBuffer:^c,uBytes:u||1
+_mul128|q|Multiplier:q,Multiplicand:q,HighProduct:*q||10
+_rotl64|r|Value:r,Shift:i||10
+_rotr64|r|Value:r,Shift:i||10
+_umul128|r|Multiplier:r,Multiplicand:r,HighProduct:*r||10
+lstrcatA|*c|lpString1:*c,lpString2:^c||1
+lstrcatW|*w|lpString1:*w,lpString2:^w||1
+lstrcmpA|i|lpString1:^c,lpString2:^c||1
+lstrcmpW|i|lpString1:^w,lpString2:^w||1
+lstrcmpiA|i|lpString1:^c,lpString2:^c||1
+lstrcmpiW|i|lpString1:^w,lpString2:^w||1
+lstrcpyA|*c|lpString1:*c,lpString2:^c||1
+lstrcpyW|*w|lpString1:*w,lpString2:^w||1
+lstrcpynA|*c|lpString1:*c,lpString2:^c,iMaxLength:i||1
+lstrcpynW|*w|lpString1:*w,lpString2:^w,iMaxLength:i||1
+lstrlenA|i|lpString:^c||1
+lstrlenW|i|lpString:^w||1
+uaw_lstrcmpW|i|String1:^w,String2:^w||15
+uaw_lstrcmpiW|i|String1:^w,String2:^w||15
+uaw_lstrlenW|i|String:^w||15
+uaw_wcschr|*w|String:^w,Character:w||15
+uaw_wcscpy|*w|Destination:*w,Source:^w||15
+uaw_wcsicmp|i|String1:^w,String2:^w||15
+uaw_wcslen|z|String:^w||15
+uaw_wcsrchr|*w|String:^w,Character:w||15

@@ -1,0 +1,255 @@
+!fd-libdata 1
+!provenance mingw-w64 unknown include
+!origin open-decomp 6fe89614d755 src/metadata/library-contracts/generated/data/windows-shell.ts
+!headers shellapi.h shlobj.h shobjidl.h
+#HANDLE=*v
+#HDROP=*@struct HDROP__;
+#HICON=*@struct HICON__;
+#HIMAGELIST=*@struct _IMAGELIST;
+#HINSTANCE=*@struct HINSTANCE__;
+#HKEY=*@struct HKEY__;
+#HMENU=*@struct HMENU__;
+#HPSXA=*@struct HPSXA__;
+#HWND=*@struct HWND__;
+!family shell32 win64 dll
+AssocCreateForClasses|l|rgClasses:^@ASSOCIATIONELEMENT;,cClasses:m,riid:^@GUID;,ppv:**v||0
+AssocGetDetailsOfPropKey|l|psf:*@IShellFolder;,pidl:^@ITEMIDLIST;,pkey:^@PROPERTYKEY;,pv:*@VARIANT;,pfFoundPropKey:*i||1
+CDefFolderMenu_Create2|l|pidlFolder:^@ITEMIDLIST;,hwnd:#HWND;,cidl:u,apidl:*^@ITEMIDLIST;,psf:*@IShellFolder;,pfn:p,nKeys:u,ahkeys:^#HKEY;,ppcm:**@IContextMenu;||1
+CIDLData_CreateFromIDArray|l|pidlFolder:^@ITEMIDLIST;,cidl:u,apidl:*^@ITEMIDLIST;,ppdtobj:**@IDataObject;||1
+CommandLineToArgvW|**w|lpCmdLine:^w,pNumArgs:*i||0
+DAD_AutoScroll|i|hwnd:#HWND;,pad:*@AUTO_SCROLL_DATA;,pptNow:^@POINT;||1
+DAD_DragLeave|i|||1
+DAD_SetDragImage|i|him:#HIMAGELIST;,pptOffset:*@POINT;||1
+DAD_ShowDragImage|i|fShow:i||1
+DoEnvironmentSubstA|m|pszSrc:*c,cchSrc:u||0
+DoEnvironmentSubstW|m|pszSrc:*w,cchSrc:u||0
+DragAcceptFiles|v|hWnd:#HWND;,fAccept:i||0
+DragFinish|v|hDrop:#HDROP;||0
+DragQueryFileA|u|hDrop:#HDROP;,iFile:u,lpszFile:*c,cch:u||0
+DragQueryFileW|u|hDrop:#HDROP;,iFile:u,lpszFile:*w,cch:u||0
+DragQueryPoint|i|hDrop:#HDROP;,ppt:*@POINT;||0
+DriveType|i|iDrive:i||1
+DuplicateIcon|#HICON;|hInst:#HINSTANCE;,hIcon:#HICON;||0
+ExtractAssociatedIconA|#HICON;|hInst:#HINSTANCE;,pszIconPath:*c,piIcon:*t||0
+ExtractAssociatedIconExA|#HICON;|hInst:#HINSTANCE;,pszIconPath:*c,piIconIndex:*t,piIconId:*t||0
+ExtractAssociatedIconExW|#HICON;|hInst:#HINSTANCE;,pszIconPath:*w,piIconIndex:*t,piIconId:*t||0
+ExtractAssociatedIconW|#HICON;|hInst:#HINSTANCE;,pszIconPath:*w,piIcon:*t||0
+ExtractIconA|#HICON;|hInst:#HINSTANCE;,pszExeFileName:^c,nIconIndex:u||0
+ExtractIconExA|u|lpszFile:^c,nIconIndex:i,phiconLarge:*#HICON;,phiconSmall:*#HICON;,nIcons:u||0
+ExtractIconExW|u|lpszFile:^w,nIconIndex:i,phiconLarge:*#HICON;,phiconSmall:*#HICON;,nIcons:u||0
+ExtractIconW|#HICON;|hInst:#HINSTANCE;,pszExeFileName:^w,nIconIndex:u||0
+FindExecutableA|#HINSTANCE;|lpFile:^c,lpDirectory:^c,lpResult:*c||0
+FindExecutableW|#HINSTANCE;|lpFile:^w,lpDirectory:^w,lpResult:*w||0
+GetCurrentProcessExplicitAppUserModelID|l|AppID:**w||2
+GetFileNameFromBrowse|i|hwnd:#HWND;,pszFilePath:*w,cchFilePath:u,pszWorkingDir:^w,pszDefExt:^w,pszFilters:^w,pszTitle:^w||1
+ILAppendID|*@ITEMIDLIST;|pidl:*@ITEMIDLIST;,pmkid:^@SHITEMID;,fAppend:i||1
+ILClone|*@ITEMIDLIST;|pidl:^@ITEMIDLIST;||1
+ILCloneFirst|*@ITEMIDLIST;|pidl:^@ITEMIDLIST;||1
+ILCombine|*@ITEMIDLIST;|pidl1:^@ITEMIDLIST;,pidl2:^@ITEMIDLIST;||1
+ILCreateFromPathA|*@ITEMIDLIST;|pszPath:^c||1
+ILCreateFromPathW|*@ITEMIDLIST;|pszPath:^w||1
+ILFindChild|*@ITEMIDLIST;|pidlParent:*@ITEMIDLIST;,pidlChild:^@ITEMIDLIST;||1
+ILFindLastID|*@ITEMIDLIST;|pidl:^@ITEMIDLIST;||1
+ILFree|v|pidl:*@ITEMIDLIST;||1
+ILGetNext|*@ITEMIDLIST;|pidl:^@ITEMIDLIST;||1
+ILGetSize|u|pidl:^@ITEMIDLIST;||1
+ILIsEqual|i|pidl1:^@ITEMIDLIST;,pidl2:^@ITEMIDLIST;||1
+ILIsParent|i|pidl1:^@ITEMIDLIST;,pidl2:^@ITEMIDLIST;,fImmediate:i||1
+ILLoadFromStream|l|pstm:*@IStream;,pidl:**@ITEMIDLIST;||1
+ILLoadFromStreamEx|l|pstm:*@IStream;,pidl:**@ITEMIDLIST;||1
+ILRemoveLastID|i|pidl:*@ITEMIDLIST;||1
+ILSaveToStream|l|pstm:*@IStream;,pidl:^@ITEMIDLIST;||1
+InitNetworkAddressControl|i|||0
+IsLFNDriveA|i|pszPath:^c||0
+IsLFNDriveW|i|pszPath:^w||0
+IsNetDrive|i|iDrive:i||1
+IsUserAnAdmin|i|||1
+OpenRegStream|*@IStream;|hkey:#HKEY;,pszSubkey:^w,pszValue:^w,grfMode:m||1
+PathCleanupSpec|i|pszDir:^w,pszSpec:*w||1
+PathGetShortPath|v|pszLongPath:*w||1
+PathIsExe|i|pszPath:^w||1
+PathIsSlowA|i|pszFile:^c,dwAttr:m||1
+PathIsSlowW|i|pszFile:^w,dwAttr:m||1
+PathMakeUniqueName|i|pszUniqueName:*w,cchMax:u,pszTemplate:^w,pszLongPlate:^w,pszDir:^w||1
+PathQualify|v|psz:*w||1
+PathResolve|i|pszPath:*w,dirs:*^w,fFlags:u||1
+PathYetAnotherMakeUniqueName|i|pszUniqueName:*w,pszPath:^w,pszShort:^w,pszFileSpec:^w||1
+PickIconDlg|i|hwnd:#HWND;,pszIconPath:*w,cchIconPath:u,piIconIndex:*i||1
+PifMgr_CloseProperties|#HANDLE;|hProps:#HANDLE;,flOpt:u||1
+PifMgr_GetProperties|i|hProps:#HANDLE;,pszGroup:^c,lpProps:*v,cbProps:i,flOpt:u||1
+PifMgr_OpenProperties|#HANDLE;|pszApp:^w,pszPIF:^w,hInf:u,flOpt:u||1
+PifMgr_SetProperties|i|hProps:#HANDLE;,pszGroup:^c,lpProps:^v,cbProps:i,flOpt:u||1
+ReadCabinetState|i|pcs:*@CABINETSTATE;,cLength:i||1
+RealDriveType|i|iDrive:i,fOKToHitNet:i||1
+RestartDialog|i|hwnd:#HWND;,pszPrompt:^w,dwReturn:m||1
+RestartDialogEx|i|hwnd:#HWND;,pszPrompt:^w,dwReturn:m,dwReasonCode:m||1
+SHAddDefaultPropertiesByExt|l|pszExt:^w,pPropStore:*@IPropertyStore;||2
+SHAddFromPropSheetExtArray|u|hpsxa:#HPSXA;,lpfnAddPage:p,lParam:q||1
+SHAddToRecentDocs|v|uFlags:u,pv:^v||1
+SHAlloc|*v|cb:z||1
+SHAppBarMessage|r|dwMessage:m,pData:*@struct _AppBarData;||0
+SHAssocEnumHandlers|l|pszExtra:^w,afFilter:u,ppEnumHandler:**@IEnumAssocHandlers;||2
+SHAssocEnumHandlersForProtocolByApplication|l|protocol:^w,riid:^@GUID;,enumHandlers:**v||2
+SHBindToFolderIDListParent|l|psfRoot:*@IShellFolder;,pidl:^@ITEMIDLIST;,riid:^@GUID;,ppv:**v,ppidlLast:*^@ITEMIDLIST;||1
+SHBindToFolderIDListParentEx|l|psfRoot:*@IShellFolder;,pidl:^@ITEMIDLIST;,ppbc:*@IBindCtx;,riid:^@GUID;,ppv:**v,ppidlLast:*^@ITEMIDLIST;||1
+SHBindToObject|l|psf:*@IShellFolder;,pidl:^@ITEMIDLIST;,pbc:*@IBindCtx;,riid:^@GUID;,ppv:**v||1
+SHBindToParent|l|pidl:^@ITEMIDLIST;,riid:^@GUID;,ppv:**v,ppidlLast:*^@ITEMIDLIST;||1
+SHBrowseForFolderA|*@ITEMIDLIST;|lpbi:*@struct _browseinfoA;||1
+SHBrowseForFolderW|*@ITEMIDLIST;|lpbi:*@struct _browseinfoW;||1
+SHCLSIDFromString|l|psz:^w,pclsid:*@GUID;||1
+SHChangeNotification_Lock|#HANDLE;|hChange:#HANDLE;,dwProcId:m,pppidl:***@ITEMIDLIST;,plEvent:*l||1
+SHChangeNotification_Unlock|i|hLock:#HANDLE;||1
+SHChangeNotify|v|wEventId:l,uFlags:u,dwItem1:^v,dwItem2:^v||1
+SHChangeNotifyDeregister|i|ulID:m||1
+SHChangeNotifyRegister|m|hwnd:#HWND;,fSources:i,fEvents:l,wMsg:u,cEntries:i,pshcne:^@SHChangeNotifyEntry;||1
+SHCloneSpecialIDList|*@ITEMIDLIST;|hwnd:#HWND;,csidl:i,fCreate:i||1
+SHCoCreateInstance|l|pszCLSID:^w,pclsid:^@GUID;,pUnkOuter:*@IUnknown;,riid:^@GUID;,ppv:**v||1
+SHCreateAssociationRegistration|l|riid:^@GUID;,ppv:**v||2
+SHCreateDataObject|l|pidlFolder:^@ITEMIDLIST;,cidl:u,apidl:*^@ITEMIDLIST;,pdtInner:*@IDataObject;,riid:^@GUID;,ppv:**v||1
+SHCreateDefaultContextMenu|l|pdcm:^@DEFCONTEXTMENU;,riid:^@GUID;,ppv:**v||1
+SHCreateDefaultExtractIcon|l|riid:^@GUID;,ppv:**v||2
+SHCreateDefaultPropertiesOp|l|psi:*@IShellItem;,ppFileOp:**@IFileOperation;||2
+SHCreateDirectory|i|hwnd:#HWND;,pszPath:^w||1
+SHCreateDirectoryExA|i|hwnd:#HWND;,pszPath:^c,psa:^@SECURITY_ATTRIBUTES;||1
+SHCreateDirectoryExW|i|hwnd:#HWND;,pszPath:^w,psa:^@SECURITY_ATTRIBUTES;||1
+SHCreateFileExtractIconW|l|pszFile:^w,dwFileAttributes:m,riid:^@GUID;,ppv:**v||1
+SHCreateItemFromIDList|l|pidl:^@ITEMIDLIST;,riid:^@GUID;,ppv:**v||2
+SHCreateItemFromParsingName|l|pszPath:^w,pbc:*@IBindCtx;,riid:^@GUID;,ppv:**v||2
+SHCreateItemFromRelativeName|l|psiParent:*@IShellItem;,pszName:^w,pbc:*@IBindCtx;,riid:^@GUID;,ppv:**v||2
+SHCreateItemInKnownFolder|l|kfid:^@GUID;,dwKFFlags:m,pszItem:^w,riid:^@GUID;,ppv:**v||2
+SHCreateItemWithParent|l|pidlParent:^@ITEMIDLIST;,psfParent:*@IShellFolder;,pidl:^@ITEMIDLIST;,riid:^@GUID;,ppvItem:**v||2
+SHCreateProcessAsUserW|i|pscpi:*@struct _SHCREATEPROCESSINFOW;||0
+SHCreatePropSheetExtArray|#HPSXA;|hKey:#HKEY;,pszSubKey:^w,max_iface:u||1
+SHCreateQueryCancelAutoPlayMoniker|l|ppmoniker:**@IMoniker;||1
+SHCreateShellFolderView|l|pcsfv:^@SFV_CREATE;,ppsv:**@IShellView;||1
+SHCreateShellFolderViewEx|l|pcsfv:*@CSFV;,ppsv:**@IShellView;||1
+SHCreateShellItem|l|pidlParent:^@ITEMIDLIST;,psfParent:*@IShellFolder;,pidl:^@ITEMIDLIST;,ppsi:**@IShellItem;||1
+SHCreateShellItemArray|l|pidlParent:^@ITEMIDLIST;,psf:*@IShellFolder;,cidl:u,ppidl:*^@ITEMIDLIST;,ppsiItemArray:**@IShellItemArray;||2
+SHCreateShellItemArrayFromDataObject|l|pdo:*@IDataObject;,riid:^@GUID;,ppv:**v||2
+SHCreateShellItemArrayFromIDLists|l|cidl:u,rgpidl:*^@ITEMIDLIST;,ppsiItemArray:**@IShellItemArray;||2
+SHCreateShellItemArrayFromShellItem|l|psi:*@IShellItem;,riid:^@GUID;,ppv:**v||2
+SHCreateStdEnumFmtEtc|l|cfmt:u,afmt:^@FORMATETC;,ppenumFormatEtc:**@IEnumFORMATETC;||1
+SHDefExtractIconA|l|pszIconFile:^c,iIndex:i,uFlags:u,phiconLarge:*#HICON;,phiconSmall:*#HICON;,nIconSize:u||1
+SHDefExtractIconW|l|pszIconFile:^w,iIndex:i,uFlags:u,phiconLarge:*#HICON;,phiconSmall:*#HICON;,nIconSize:u||1
+SHDestroyPropSheetExtArray|v|hpsxa:#HPSXA;||1
+SHDoDragDrop|l|hwnd:#HWND;,pdata:*@IDataObject;,pdsrc:*@IDropSource;,dwEffect:m,pdwEffect:*m||1
+SHEmptyRecycleBinA|l|hwnd:#HWND;,pszRootPath:^c,dwFlags:m||0
+SHEmptyRecycleBinW|l|hwnd:#HWND;,pszRootPath:^w,dwFlags:m||0
+SHEnumerateUnreadMailAccountsW|l|hKeyUser:#HKEY;,dwIndex:m,pszMailAddress:*w,cchMailAddress:i||0
+SHEvaluateSystemCommandTemplate|l|pszCmdTemplate:^w,ppszApplication:**w,ppszCommandLine:**w,ppszParameters:**w||0
+SHFileOperationA|i|lpFileOp:*@struct _SHFILEOPSTRUCTA;||0
+SHFileOperationW|i|lpFileOp:*@struct _SHFILEOPSTRUCTW;||0
+SHFindFiles|i|pidlFolder:^@ITEMIDLIST;,pidlSaveFile:^@ITEMIDLIST;||1
+SHFind_InitMenuPopup|*@IContextMenu;|hmenu:#HMENU;,hwndOwner:#HWND;,idCmdFirst:u,idCmdLast:u||1
+SHFlushSFCache|v|||1
+SHFormatDrive|m|hwnd:#HWND;,drive:u,fmtID:u,options:u||1
+SHFree|v|pv:*v||1
+SHFreeNameMappings|v|hNameMappings:#HANDLE;||0
+SHGetAttributesFromDataObject|l|pdo:*@IDataObject;,dwAttributeMask:m,pdwAttributes:*m,pcItems:*u||1
+SHGetDataFromIDListA|l|psf:*@IShellFolder;,pidl:^@ITEMIDLIST;,nFormat:i,pv:*v,cb:i||1
+SHGetDataFromIDListW|l|psf:*@IShellFolder;,pidl:^@ITEMIDLIST;,nFormat:i,pv:*v,cb:i||1
+SHGetDesktopFolder|l|ppshf:**@IShellFolder;||1
+SHGetDiskFreeSpaceExA|i|pszDirectoryName:^c,pulFreeBytesAvailableToCaller:*@ULARGE_INTEGER;,pulTotalNumberOfBytes:*@ULARGE_INTEGER;,pulTotalNumberOfFreeBytes:*@ULARGE_INTEGER;||0
+SHGetDiskFreeSpaceExW|i|pszDirectoryName:^w,pulFreeBytesAvailableToCaller:*@ULARGE_INTEGER;,pulTotalNumberOfBytes:*@ULARGE_INTEGER;,pulTotalNumberOfFreeBytes:*@ULARGE_INTEGER;||0
+SHGetDriveMedia|l|pszDrive:^w,pdwMediaContent:*m||0
+SHGetFileInfoA|r|pszPath:^c,dwFileAttributes:m,psfi:*@SHFILEINFOA;,cbFileInfo:u,uFlags:u||0
+SHGetFileInfoW|r|pszPath:^w,dwFileAttributes:m,psfi:*@SHFILEINFOW;,cbFileInfo:u,uFlags:u||0
+SHGetFolderLocation|l|hwnd:#HWND;,csidl:i,hToken:#HANDLE;,dwFlags:m,ppidl:**@ITEMIDLIST;||1
+SHGetFolderPathA|l|hwnd:#HWND;,csidl:i,hToken:#HANDLE;,dwFlags:m,pszPath:*c||1
+SHGetFolderPathAndSubDirA|l|hwnd:#HWND;,csidl:i,hToken:#HANDLE;,dwFlags:m,pszSubDir:^c,pszPath:*c||1
+SHGetFolderPathAndSubDirW|l|hwnd:#HWND;,csidl:i,hToken:#HANDLE;,dwFlags:m,pszSubDir:^w,pszPath:*w||1
+SHGetFolderPathW|l|hwnd:#HWND;,csidl:i,hToken:#HANDLE;,dwFlags:m,pszPath:*w||1
+SHGetIDListFromObject|l|punk:*@IUnknown;,ppidl:**@ITEMIDLIST;||2
+SHGetIconOverlayIndexA|i|pszIconPath:^c,iIconIndex:i||1
+SHGetIconOverlayIndexW|i|pszIconPath:^w,iIconIndex:i||1
+SHGetImageList|l|iImageList:i,riid:^@GUID;,ppvObj:**v||0
+SHGetInstanceExplorer|l|ppunk:**@IUnknown;||1
+SHGetItemFromDataObject|l|pdtobj:*@IDataObject;,dwFlags:u,riid:^@GUID;,ppv:**v||2
+SHGetItemFromObject|l|punk:*@IUnknown;,riid:^@GUID;,ppv:**v||2
+SHGetKnownFolderIDList|l|rfid:^@GUID;,dwFlags:m,hToken:#HANDLE;,ppidl:**@ITEMIDLIST;||1
+SHGetKnownFolderPath|l|rfid:^@GUID;,dwFlags:m,hToken:#HANDLE;,ppszPath:**w||1
+SHGetLocalizedName|l|pszPath:^w,pszResModule:*w,cch:u,pidsRes:*i||0
+SHGetMalloc|l|ppMalloc:**@IMalloc;||1
+SHGetNameFromIDList|l|pidl:^@ITEMIDLIST;,sigdnName:i,ppszName:**w||2
+SHGetNewLinkInfoA|i|pszLinkTo:^c,pszDir:^c,pszName:*c,pfMustCopy:*i,uFlags:u||0
+SHGetNewLinkInfoW|i|pszLinkTo:^w,pszDir:^w,pszName:*w,pfMustCopy:*i,uFlags:u||0
+SHGetPathFromIDListA|i|pidl:^@ITEMIDLIST;,pszPath:*c||1
+SHGetPathFromIDListEx|i|pidl:^@ITEMIDLIST;,pszPath:*w,cchPath:m,uOpts:i||1
+SHGetPathFromIDListW|i|pidl:^@ITEMIDLIST;,pszPath:*w||1
+SHGetPropertyStoreForWindow|l|hwnd:#HWND;,riid:^@GUID;,ppv:**v||0
+SHGetPropertyStoreFromIDList|l|pidl:^@ITEMIDLIST;,flags:u,riid:^@GUID;,ppv:**v||2
+SHGetPropertyStoreFromParsingName|l|pszPath:^w,pbc:*@IBindCtx;,flags:u,riid:^@GUID;,ppv:**v||2
+SHGetRealIDL|l|psf:*@IShellFolder;,pidlSimple:^@ITEMIDLIST;,ppidlReal:**@ITEMIDLIST;||1
+SHGetSetFolderCustomSettings|l|pfcs:*@struct SHFOLDERCUSTOMSETTINGS;,pszPath:^w,dwReadWrite:m||1
+SHGetSetSettings|v|lpss:*@struct SHELLSTATEA;,dwMask:m,bSet:i||1
+SHGetSettings|v|psfs:*@SHELLFLAGSTATE;,dwMask:m||1
+SHGetSpecialFolderLocation|l|hwnd:#HWND;,csidl:i,ppidl:**@ITEMIDLIST;||1
+SHGetSpecialFolderPathA|i|hwnd:#HWND;,pszPath:*c,csidl:i,fCreate:i||1
+SHGetSpecialFolderPathW|i|hwnd:#HWND;,pszPath:*w,csidl:i,fCreate:i||1
+SHGetStockIconInfo|l|siid:u,uFlags:u,psii:*@SHSTOCKICONINFO;||0
+SHGetTemporaryPropertyForItem|l|psi:*@IShellItem;,propkey:^@PROPERTYKEY;,ppropvar:*@PROPVARIANT;||2
+SHGetUnreadMailCountW|l|hKeyUser:#HKEY;,pszMailAddress:^w,pdwCount:*m,pFileTime:*@FILETIME;,pszShellExecuteCommand:*w,cchShellExecuteCommand:i||0
+SHHandleUpdateImage|i|pidlExtra:^@ITEMIDLIST;||1
+SHILCreateFromPath|l|pszPath:^w,ppidl:**@ITEMIDLIST;,rgfInOut:*m||1
+SHInvokePrinterCommandA|i|hwnd:#HWND;,uAction:u,lpBuf1:^c,lpBuf2:^c,fModal:i||0
+SHInvokePrinterCommandW|i|hwnd:#HWND;,uAction:u,lpBuf1:^w,lpBuf2:^w,fModal:i||0
+SHIsFileAvailableOffline|l|pwszPath:^w,pdwStatus:*m||0
+SHLimitInputEdit|l|hwndEdit:#HWND;,psf:*@IShellFolder;||1
+SHLoadInProc|l|rclsid:^@GUID;||1
+SHLoadNonloadedIconOverlayIdentifiers|l|||0
+SHMapPIDLToSystemImageListIndex|i|pshf:*@IShellFolder;,pidl:^@ITEMIDLIST;,piIndexSel:*i||1
+SHMultiFileProperties|l|pdtobj:*@IDataObject;,dwFlags:m||1
+SHObjectProperties|i|hwnd:#HWND;,shopObjectType:m,pszObjectName:^w,pszPropertyPage:^w||1
+SHOpenFolderAndSelectItems|l|pidlFolder:^@ITEMIDLIST;,cidl:u,apidl:*^@ITEMIDLIST;,dwFlags:m||1
+SHOpenPropSheetW|i|pszCaption:^w,ahkeys:*#HKEY;,ckeys:u,pclsidDefault:^@GUID;,pdtobj:*@IDataObject;,psb:*@IShellBrowser;,pStartPage:^w||1
+SHOpenWithDialog|l|hwndParent:#HWND;,poainfo:^@OPENASINFO;||1
+SHParseDisplayName|l|pszName:^w,pbc:*@IBindCtx;,ppidl:**@ITEMIDLIST;,sfgaoIn:m,psfgaoOut:*m||1
+SHPathPrepareForWriteA|l|hwnd:#HWND;,punkEnableModless:*@IUnknown;,pszPath:^c,dwFlags:m||1
+SHPathPrepareForWriteW|l|hwnd:#HWND;,punkEnableModless:*@IUnknown;,pszPath:^w,dwFlags:m||1
+SHPropStgCreate|l|psstg:*@IPropertySetStorage;,fmtid:^@GUID;,pclsid:^@GUID;,grfFlags:m,grfMode:m,dwDisposition:m,ppstg:**@IPropertyStorage;,puCodePage:*u||1
+SHPropStgReadMultiple|l|pps:*@IPropertyStorage;,uCodePage:u,cpspec:m,rgpspec:^@PROPSPEC;,rgvar:*@PROPVARIANT;||1
+SHPropStgWriteMultiple|l|pps:*@IPropertyStorage;,puCodePage:*u,cpspec:m,rgpspec:^@PROPSPEC;,rgvar:*@PROPVARIANT;,propidNameFirst:m||1
+SHQueryRecycleBinA|l|pszRootPath:^c,pSHQueryRBInfo:*@struct _SHQUERYRBINFO;||0
+SHQueryRecycleBinW|l|pszRootPath:^w,pSHQueryRBInfo:*@struct _SHQUERYRBINFO;||0
+SHRemoveLocalizedName|l|pszPath:^w||0
+SHReplaceFromPropSheetExtArray|u|hpsxa:#HPSXA;,uPageID:u,lpfnReplaceWith:p,lParam:q||1
+SHResolveLibrary|l|psiLibrary:*@IShellItem;||2
+SHRestricted|m|rest:u||1
+SHRunControlPanel|i|lpcszCmdLine:^w,hwndMsgParent:#HWND;||1
+SHSetDefaultProperties|l|hwnd:#HWND;,psi:*@IShellItem;,dwFileOpFlags:m,pfops:*@IFileOperationProgressSink;||2
+SHSetFolderPathA|l|csidl:i,hToken:#HANDLE;,dwFlags:m,pszPath:^c||1
+SHSetFolderPathW|l|csidl:i,hToken:#HANDLE;,dwFlags:m,pszPath:^w||1
+SHSetInstanceExplorer|v|punk:*@IUnknown;||1
+SHSetKnownFolderPath|l|rfid:^@GUID;,dwFlags:m,hToken:#HANDLE;,pszPath:^w||1
+SHSetLocalizedName|l|pszPath:^w,pszResModule:^w,idsRes:i||0
+SHSetTemporaryPropertyForItem|l|psi:*@IShellItem;,propkey:^@PROPERTYKEY;,propvar:^@PROPVARIANT;||2
+SHSetUnreadMailCountW|l|pszMailAddress:^w,dwCount:m,pszShellExecuteCommand:^w||0
+SHShellFolderView_Message|q|hwndMain:#HWND;,uMsg:u,lParam:q||1
+SHShowManageLibraryUI|l|psiLibrary:*@IShellItem;,hwndOwner:#HWND;,pszTitle:^w,pszInstruction:^w,lmdOptions:u||2
+SHSimpleIDListFromPath|*@ITEMIDLIST;|pszPath:^w||2
+SHStartNetConnectionDialogW|l|hwnd:#HWND;,pszRemoteName:^w,dwType:m||1
+SHTestTokenMembership|i|hToken:#HANDLE;,ulRID:m||0
+SHUpdateImageA|v|pszHashItem:^c,iIndex:i,uFlags:u,iImageIndex:i||1
+SHUpdateImageW|v|pszHashItem:^w,iIndex:i,uFlags:u,iImageIndex:i||1
+SHValidateUNC|i|hwndOwner:#HWND;,pszFile:*w,fConnect:u||1
+SetCurrentProcessExplicitAppUserModelID|l|AppID:^w||2
+ShellAboutA|i|hWnd:#HWND;,szApp:^c,szOtherStuff:^c,hIcon:#HICON;||0
+ShellAboutW|i|hWnd:#HWND;,szApp:^w,szOtherStuff:^w,hIcon:#HICON;||0
+ShellExecuteA|#HINSTANCE;|hwnd:#HWND;,lpOperation:^c,lpFile:^c,lpParameters:^c,lpDirectory:^c,nShowCmd:i||0
+ShellExecuteExA|i|pExecInfo:*@SHELLEXECUTEINFOA;||0
+ShellExecuteExW|i|pExecInfo:*@SHELLEXECUTEINFOW;||0
+ShellExecuteW|#HINSTANCE;|hwnd:#HWND;,lpOperation:^w,lpFile:^w,lpParameters:^w,lpDirectory:^w,nShowCmd:i||0
+ShellMessageBoxA|i|hAppInst:#HINSTANCE;,hWnd:#HWND;,lpcText:^c,lpcTitle:^c,fuStyle:u|v|0
+ShellMessageBoxW|i|hAppInst:#HINSTANCE;,hWnd:#HWND;,lpcText:^w,lpcTitle:^w,fuStyle:u|v|0
+Shell_GetCachedImageIndex|i|pwszIconPath:^w,iIconIndex:i,uIconFlags:u||1
+Shell_GetCachedImageIndexA|i|pszIconPath:^c,iIconIndex:i,uIconFlags:u||1
+Shell_GetCachedImageIndexW|i|pszIconPath:^w,iIconIndex:i,uIconFlags:u||1
+Shell_GetImageLists|i|phiml:*#HIMAGELIST;,phimlSmall:*#HIMAGELIST;||1
+Shell_MergeMenus|u|hmDst:#HMENU;,hmSrc:#HMENU;,uInsert:u,uIDAdjust:u,uIDAdjustMax:u,uFlags:m||1
+Shell_NotifyIconA|i|dwMessage:m,lpData:*@struct _NOTIFYICONDATAA;||0
+Shell_NotifyIconGetRect|l|identifier:^@NOTIFYICONIDENTIFIER;,iconLocation:*@RECT;||0
+Shell_NotifyIconW|i|dwMessage:m,lpData:*@struct _NOTIFYICONDATAW;||0
+SignalFileOpen|i|pidl:^@ITEMIDLIST;||1
+StgMakeUniqueName|l|pstgParent:*@IStorage;,pszFileSpec:^w,grfMode:m,riid:^@GUID;,ppv:**v||1
+Win32DeleteFile|i|pszPath:^w||1
+WriteCabinetState|i|pcs:*@CABINETSTATE;||1

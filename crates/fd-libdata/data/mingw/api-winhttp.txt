@@ -1,0 +1,92 @@
+!fd-libdata 1
+!provenance zig 0.17.1 (clang 22.1.8) mingw-w64 headers, x86_64-windows-gnu
+!generator crates/fd-libdata/tools/gen-prototypes.py windows (864 import definitions)
+!headers winhttp.h minwinbase.h minwindef.h
+#BYTE=h
+#DWORD=m
+#DWORD_PTR=#ULONG_PTR;
+#FILETIME=@struct _FILETIME;
+#HANDLE=*v
+#HINTERNET=#LPVOID;
+#INTERNET_PORT=#WORD;
+#INTERNET_SCHEME=i
+#LPCVOID=^v
+#LPCWSTR=^#WCHAR;
+#LPDWORD=*#DWORD;
+#LPURL_COMPONENTS=*@URL_COMPONENTS;
+#LPVOID=*v
+#LPWSTR=*#WCHAR;
+#PCWSTR=^#WCHAR;
+#PDWORD=*#DWORD;
+#PWINHTTP_PROXY_NETWORKING_KEY=*@struct _WinHttpProxyNetworkKey;
+#PWSTR=*#WCHAR;
+#SYSTEMTIME=@struct _SYSTEMTIME;
+#ULONG_PTR=r
+#USHORT=t
+#WCHAR=w
+#WINBOOL=i
+#WINHTTP_PROXY_RESULT=@struct _WINHTTP_PROXY_RESULT;
+#WINHTTP_PROXY_RESULT_ENTRY=@struct _WINHTTP_PROXY_RESULT_ENTRY;
+#WINHTTP_PROXY_RESULT_EX=@struct _WINHTTP_PROXY_RESULT_EX;
+#WINHTTP_PROXY_SETTINGS=@struct _WINHTTP_PROXY_SETTINGS;
+#WINHTTP_STATUS_CALLBACK=(v#HINTERNET;#DWORD_PTR;#DWORD;#LPVOID;#DWORD;)
+#WINHTTP_WEB_SOCKET_BUFFER_TYPE=%_WINHTTP_WEB_SOCKET_BUFFER_TYPE;u
+#WORD=t
+!family winhttp win64 dll
+WinHttpAddRequestHeaders|#WINBOOL;|a1:#HINTERNET;,a2:#LPCWSTR;,a3:#DWORD;,a4:#DWORD;||0
+WinHttpCheckPlatform|#WINBOOL;|||0
+WinHttpCloseHandle|#WINBOOL;|a1:#HINTERNET;||0
+WinHttpConnect|#HINTERNET;|a1:#HINTERNET;,a2:#LPCWSTR;,a3:#INTERNET_PORT;,a4:#DWORD;||0
+WinHttpCrackUrl|#WINBOOL;|a1:#LPCWSTR;,a2:#DWORD;,a3:#DWORD;,a4:#LPURL_COMPONENTS;||0
+WinHttpCreateProxyResolver|#DWORD;|a1:#HINTERNET;,a2:*#HINTERNET;||0
+WinHttpCreateUrl|#WINBOOL;|a1:#LPURL_COMPONENTS;,a2:#DWORD;,a3:#LPWSTR;,a4:#LPDWORD;||0
+WinHttpDetectAutoProxyConfigUrl|#WINBOOL;|a1:#DWORD;,a2:*#LPWSTR;||0
+WinHttpFreeProxyResult|v|a1:*#WINHTTP_PROXY_RESULT;||0
+WinHttpFreeProxyResultEx|v|a1:*#WINHTTP_PROXY_RESULT_EX;||0
+WinHttpFreeProxySettings|v|a1:*#WINHTTP_PROXY_SETTINGS;||0
+WinHttpGetDefaultProxyConfiguration|#WINBOOL;|a1:*@WINHTTP_PROXY_INFO;||0
+WinHttpGetIEProxyConfigForCurrentUser|#WINBOOL;|a1:*@WINHTTP_CURRENT_USER_IE_PROXY_CONFIG;||0
+WinHttpGetProxyForUrl|#WINBOOL;|a1:#HINTERNET;,a2:#LPCWSTR;,a3:*@WINHTTP_AUTOPROXY_OPTIONS;,a4:*@WINHTTP_PROXY_INFO;||0
+WinHttpGetProxyForUrlEx|#DWORD;|a1:#HINTERNET;,a2:#PCWSTR;,a3:*@WINHTTP_AUTOPROXY_OPTIONS;,a4:#DWORD_PTR;||0
+WinHttpGetProxyForUrlEx2|#DWORD;|a1:#HINTERNET;,a2:#PCWSTR;,a3:*@WINHTTP_AUTOPROXY_OPTIONS;,a4:#DWORD;,a5:*#BYTE;,a6:#DWORD_PTR;||0
+WinHttpGetProxyResult|#DWORD;|a1:#HINTERNET;,a2:*#WINHTTP_PROXY_RESULT;||0
+WinHttpGetProxyResultEx|#DWORD;|a1:#HINTERNET;,a2:*#WINHTTP_PROXY_RESULT_EX;||0
+WinHttpGetProxySettingsVersion|#DWORD;|a1:#HINTERNET;,a2:*#DWORD;||0
+WinHttpOpen|#HINTERNET;|a1:#LPCWSTR;,a2:#DWORD;,a3:#LPCWSTR;,a4:#LPCWSTR;,a5:#DWORD;||0
+WinHttpOpenRequest|#HINTERNET;|a1:#HINTERNET;,a2:#LPCWSTR;,a3:#LPCWSTR;,a4:#LPCWSTR;,a5:#LPCWSTR;,a6:*#LPCWSTR;,a7:#DWORD;||0
+WinHttpQueryAuthSchemes|#WINBOOL;|a1:#HINTERNET;,a2:#LPDWORD;,a3:#LPDWORD;,a4:#LPDWORD;||0
+WinHttpQueryDataAvailable|#WINBOOL;|a1:#HINTERNET;,a2:#LPDWORD;||0
+WinHttpQueryHeaders|#WINBOOL;|a1:#HINTERNET;,a2:#DWORD;,a3:#LPCWSTR;,a4:#LPVOID;,a5:#LPDWORD;,a6:#LPDWORD;||0
+WinHttpQueryOption|#WINBOOL;|a1:#HINTERNET;,a2:#DWORD;,a3:#LPVOID;,a4:#LPDWORD;||0
+WinHttpReadData|#WINBOOL;|a1:#HINTERNET;,a2:#LPVOID;,a3:#DWORD;,a4:#LPDWORD;||0
+WinHttpReadProxySettings|#DWORD;|a1:#HINTERNET;,a2:#PCWSTR;,a3:#WINBOOL;,a4:#WINBOOL;,a5:*#DWORD;,a6:*#WINBOOL;,a7:*#WINHTTP_PROXY_SETTINGS;||0
+WinHttpReceiveResponse|#WINBOOL;|a1:#HINTERNET;,a2:#LPVOID;||0
+WinHttpResetAutoProxy|#DWORD;|a1:#HINTERNET;,a2:#DWORD;||0
+WinHttpSendRequest|#WINBOOL;|a1:#HINTERNET;,a2:#LPCWSTR;,a3:#DWORD;,a4:#LPVOID;,a5:#DWORD;,a6:#DWORD;,a7:#DWORD_PTR;||0
+WinHttpSetCredentials|#WINBOOL;|a1:#HINTERNET;,a2:#DWORD;,a3:#DWORD;,a4:#LPCWSTR;,a5:#LPCWSTR;,a6:#LPVOID;||0
+WinHttpSetDefaultProxyConfiguration|#WINBOOL;|a1:*@WINHTTP_PROXY_INFO;||0
+WinHttpSetOption|#WINBOOL;|a1:#HINTERNET;,a2:#DWORD;,a3:#LPVOID;,a4:#DWORD;||0
+WinHttpSetStatusCallback|#WINHTTP_STATUS_CALLBACK;|a1:#HINTERNET;,a2:#WINHTTP_STATUS_CALLBACK;,a3:#DWORD;,a4:#DWORD_PTR;||0
+WinHttpSetTimeouts|#WINBOOL;|a1:#HINTERNET;,a2:i,a3:i,a4:i,a5:i||0
+WinHttpTimeFromSystemTime|#WINBOOL;|a1:^#SYSTEMTIME;,a2:#LPWSTR;||0
+WinHttpTimeToSystemTime|#WINBOOL;|a1:#LPCWSTR;,a2:*#SYSTEMTIME;||0
+WinHttpWebSocketClose|#DWORD;|a1:#HINTERNET;,a2:#USHORT;,a3:*v,a4:#DWORD;||0
+WinHttpWebSocketCompleteUpgrade|#HINTERNET;|a1:#HINTERNET;,a2:#DWORD_PTR;||0
+WinHttpWebSocketQueryCloseStatus|#DWORD;|a1:#HINTERNET;,a2:*#USHORT;,a3:*v,a4:#DWORD;,a5:*#DWORD;||0
+WinHttpWebSocketReceive|#DWORD;|a1:#HINTERNET;,a2:*v,a3:#DWORD;,a4:*#DWORD;,a5:*#WINHTTP_WEB_SOCKET_BUFFER_TYPE;||0
+WinHttpWebSocketSend|#DWORD;|a1:#HINTERNET;,a2:#WINHTTP_WEB_SOCKET_BUFFER_TYPE;,a3:*v,a4:#DWORD;||0
+WinHttpWebSocketShutdown|#DWORD;|a1:#HINTERNET;,a2:#USHORT;,a3:*v,a4:#DWORD;||0
+WinHttpWriteData|#WINBOOL;|a1:#HINTERNET;,a2:#LPCVOID;,a3:#DWORD;,a4:#LPDWORD;||0
+WinHttpWriteProxySettings|#DWORD;|a1:#HINTERNET;,a2:#WINBOOL;,a3:*#WINHTTP_PROXY_SETTINGS;||0
+!records win64
+URL_COMPONENTS|104|8|s|0|dwStructSize:0:#DWORD;,lpszScheme:8:#LPWSTR;,dwSchemeLength:16:#DWORD;,nScheme:20:#INTERNET_SCHEME;,lpszHostName:24:#LPWSTR;,dwHostNameLength:32:#DWORD;,nPort:36:#INTERNET_PORT;,lpszUserName:40:#LPWSTR;,dwUserNameLength:48:#DWORD;,lpszPassword:56:#LPWSTR;,dwPasswordLength:64:#DWORD;,lpszUrlPath:72:#LPWSTR;,dwUrlPathLength:80:#DWORD;,lpszExtraInfo:88:#LPWSTR;,dwExtraInfoLength:96:#DWORD;
+WINHTTP_AUTOPROXY_OPTIONS|32|8|s|0|dwFlags:0:#DWORD;,dwAutoDetectFlags:4:#DWORD;,lpszAutoConfigUrl:8:#LPCWSTR;,lpvReserved:16:#LPVOID;,dwReserved:24:#DWORD;,fAutoLogonIfChallenged:28:#WINBOOL;
+WINHTTP_CURRENT_USER_IE_PROXY_CONFIG|32|8|s|0|fAutoDetect:0:#WINBOOL;,lpszAutoConfigUrl:8:#LPWSTR;,lpszProxy:16:#LPWSTR;,lpszProxyBypass:24:#LPWSTR;
+WINHTTP_PROXY_INFO|24|8|s|0|dwAccessType:0:#DWORD;,lpszProxy:8:#LPWSTR;,lpszProxyBypass:16:#LPWSTR;
+struct _FILETIME|8|4|s|2|dwLowDateTime:0:#DWORD;,dwHighDateTime:4:#DWORD;
+struct _SYSTEMTIME|16|2|s|1|wYear:0:#WORD;,wMonth:2:#WORD;,wDayOfWeek:4:#WORD;,wDay:6:#WORD;,wHour:8:#WORD;,wMinute:10:#WORD;,wSecond:12:#WORD;,wMilliseconds:14:#WORD;
+struct _WINHTTP_PROXY_RESULT|16|8|s|0|cEntries:0:#DWORD;,pEntries:8:*#WINHTTP_PROXY_RESULT_ENTRY;
+struct _WINHTTP_PROXY_RESULT_ENTRY|32|8|s|0|fProxy:0:#WINBOOL;,fBypass:4:#WINBOOL;,ProxyScheme:8:#INTERNET_SCHEME;,pwszProxy:16:#PWSTR;,ProxyPort:24:#INTERNET_PORT;
+struct _WINHTTP_PROXY_RESULT_EX|32|8|s|0|cEntries:0:#DWORD;,pEntries:8:*#WINHTTP_PROXY_RESULT_ENTRY;,hProxyDetectionHandle:16:#HANDLE;,dwProxyInterfaceAffinity:24:#DWORD;
+struct _WINHTTP_PROXY_SETTINGS|112|8|s|0|dwStructSize:0:#DWORD;,dwFlags:4:#DWORD;,dwCurrentSettingsVersion:8:#DWORD;,pwszConnectionName:16:#PWSTR;,pwszProxy:24:#PWSTR;,pwszProxyBypass:32:#PWSTR;,pwszAutoconfigUrl:40:#PWSTR;,pwszAutoconfigSecondaryUrl:48:#PWSTR;,dwAutoDiscoveryFlags:56:#DWORD;,pwszLastKnownGoodAutoConfigUrl:64:#PWSTR;,dwAutoconfigReloadDelayMins:72:#DWORD;,ftLastKnownDetectTime:76:#FILETIME;,dwDetectedInterfaceIpCount:84:#DWORD;,pdwDetectedInterfaceIp:88:#PDWORD;,cNetworkKeys:96:#DWORD;,pNetworkKeys:104:#PWINHTTP_PROXY_NETWORKING_KEY;
+struct _WinHttpProxyNetworkKey|128|1|s|0|pbBuffer:0:[128]h

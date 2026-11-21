@@ -1,0 +1,401 @@
+!fd-libdata 1
+!provenance zig 0.17.1 (clang 22.1.8) Darwin libc headers, arm64-apple-macos13
+!origin open-decomp 6fe89614d755 src/metadata/library-contracts/generated/types/darwin-arm64.ts
+!headers dirent.h fts_compat.h runetype.h arm/_types.h mach/message.h sys/_types/_fd_def.h fenv.h glob.h iconv.h malloc/malloc.h _regex.h sys/_types/_sigaltstack.h _stdio.h sys/signal.h sys/_pthread/_pthread_types.h sys/unistd.h netdb.h sys/aio.h sys/attr.h bsm/audit.h sys/socket.h sys/dirent.h dlfcn.h mach/dyld_kernel.h sys/mount.h sys/fcntl.h sys/_types/_fsid_t.h sys/_types/_fsobj_id_t.h grp.h mach_debug/hash_info.h net/if.h ifaddrs.h execinfo.h netinet6/in6.h netinet/in.h sys/_types/_iovec_t.h sys/cdefs.h sys/ipc.h sys/time.h sys/event.h _locale.h mach-o/loader.h mach_debug/lockgroup_info.h mach_debug/zone_info.h mach/port.h mach/mach_time.h mach/clock_types.h mach/vm_region.h  getopt.h os/lock.h pwd.h sys/poll.h sys/proc_info.h sys/resource.h pthread/sched.h sys/sem.h sys/un.h sys/stat.h sys/statvfs.h sys/termios.h sys/_types/_timespec.h sys/_types/_timeval.h _time.h sys/times.h utime.h sys/utsname.h mach_debug/vm_info.h mach/vm_statistics.h sys/ttycom.h wordexp.h
+!records darwin-arm64
+=Dl_info|struct dl_info
+=FILE|struct __sFILE
+=FTSENT|struct _ftsent
+=__darwin_pthread_attr_t|struct _opaque_pthread_attr_t
+=__darwin_pthread_cond_t|struct _opaque_pthread_cond_t
+=__darwin_pthread_condattr_t|struct _opaque_pthread_condattr_t
+=__darwin_pthread_mutex_t|struct _opaque_pthread_mutex_t
+=__darwin_pthread_mutexattr_t|struct _opaque_pthread_mutexattr_t
+=__darwin_pthread_once_t|struct _opaque_pthread_once_t
+=__darwin_pthread_rwlock_t|struct _opaque_pthread_rwlock_t
+=__darwin_pthread_rwlockattr_t|struct _opaque_pthread_rwlockattr_t
+=dyld_kernel_image_info_t|struct dyld_kernel_image_info
+=dyld_kernel_process_info_t|struct dyld_kernel_process_info
+=fhandle_t|struct fhandle
+=hash_info_bucket_t|struct hash_info_bucket
+=ipc_info_name_t|struct ipc_info_name
+=ipc_info_port_t|struct ipc_info_port
+=ipc_info_space_basic_t|struct ipc_info_space_basic
+=ipc_info_space_t|struct ipc_info_space
+=ipc_info_tree_name_t|struct ipc_info_tree_name
+=lockgroup_info_t|struct lockgroup_info
+=mach_memory_info_t|struct mach_memory_info
+=mach_port_options_t|struct mach_port_options
+=mach_port_qos_t|struct mach_port_qos
+=mach_service_port_info_data_t|struct mach_service_port_info
+=mach_timespec_t|struct mach_timespec
+=mach_zone_info_t|struct mach_zone_info_data
+=mach_zone_name_t|struct mach_zone_name
+=malloc_zone_t|struct _malloc_zone_t
+=os_unfair_lock|struct os_unfair_lock_s
+=pthread_attr_t|struct _opaque_pthread_attr_t
+=pthread_cond_t|struct _opaque_pthread_cond_t
+=pthread_condattr_t|struct _opaque_pthread_condattr_t
+=pthread_mutex_t|struct _opaque_pthread_mutex_t
+=pthread_mutexattr_t|struct _opaque_pthread_mutexattr_t
+=pthread_once_t|struct _opaque_pthread_once_t
+=pthread_rwlock_t|struct _opaque_pthread_rwlock_t
+=sa_endpoints_t|struct sa_endpoints
+=siginfo_t|struct __siginfo
+=stack_t|struct __darwin_sigaltstack
+=task_purgable_info_t|struct vm_purgeable_info
+=task_zone_info_t|struct task_zone_info_data
+=vm_info_object_t|struct vm_info_object
+=vm_info_region_64_t|struct vm_info_region_64
+=vm_info_region_t|struct vm_info_region
+=vm_purgeable_stat_t|struct vm_purgeable_stat
+DIR|136|8|s|0|__dd_fd:0:i,__dd_loc:8:z,__dd_size:16:z,__dd_buf:24:*c,__dd_len:32:i,__dd_seek:40:l,__padding:48:l,__dd_flags:56:i,__dd_lock:64:@struct _opaque_pthread_mutex_t;,__dd_td:128:*@struct _telldir;
+FTS|72|8|s|1|fts_cur:0:*@struct _ftsent;,fts_child:8:*@struct _ftsent;,fts_array:16:**@struct _ftsent;,fts_dev:24:i,fts_path:32:*c,fts_rfd:40:i,fts_pathlen:44:i,fts_nitems:48:i,fts_compar:56:p,fts_compar_b:56:p,fts_options:64:i
+_RuneCharClass|20|4|s|2|__name:0:[14]c,__mask:16:u
+_RuneEntry|24|8|s|2|__min:0:i,__max:4:i,__map:8:i,__types:16:*u
+_RuneLocale|3208|8|s|2|__magic:0:[8]c,__encoding:8:[32]c,__sgetrune:40:p,__sputrune:48:p,__invalid_rune:56:i,__runetype:60:[256]u,__maplower:1084:[256]i,__mapupper:2108:[256]i,__runetype_ext:3136:@_RuneRange;,__maplower_ext:3152:@_RuneRange;,__mapupper_ext:3168:@_RuneRange;,__variable:3184:*v,__variable_len:3192:i,__ncharclasses:3196:i,__charclasses:3200:*@_RuneCharClass;
+_RuneRange|16|8|s|2|__nranges:0:i,__ranges:8:*@_RuneEntry;
+__mbstate_t|128|8|u|3|__mbstate8:0:[128]c,_mbstateL:0:q
+audit_token_t|32|4|s|4|val:0:[8]u
+fd_set|128|4|s|5|fds_bits:0:[32]i
+fenv_t|16|8|s|6|__fpsr:0:r,__fpcr:8:r
+glob_t|88|8|s|7|gl_pathc:0:z,gl_matchc:8:i,gl_offs:16:z,gl_flags:24:i,gl_pathv:32:**c,gl_errfunc:40:p,gl_errblk:40:p,gl_closedir:48:p,gl_readdir:56:p,gl_opendir:64:p,gl_lstat:72:p,gl_stat:80:p
+iconv_allocation_t|512|8|s|8|spaceholder:0:[64]*v
+mach_msg_header_t|24|4|s|4|msgh_bits:0:u,msgh_size:4:u,msgh_remote_port:8:u,msgh_local_port:12:u,msgh_voucher_port:16:u,msgh_id:20:i
+malloc_statistics_t|32|8|s|9|blocks_in_use:0:u,size_in_use:8:z,max_size_in_use:16:z,size_allocated:24:z
+regex_t|32|8|s|a|re_magic:0:i,re_nsub:8:z,re_endp:16:^c,re_g:24:*@struct re_guts;
+regmatch_t|16|8|s|a|rm_so:0:j,rm_eo:8:j
+struct __darwin_sigaltstack|24|8|s|b|ss_sp:0:*v,ss_size:8:z,ss_flags:16:i
+struct __sFILE|152|8|s|c|_p:0:*h,_r:8:i,_w:12:i,_flags:16:s,_file:18:s,_bf:24:@struct __sbuf;,_lbfsize:40:i,_cookie:48:*v,_ub:88:@struct __sbuf;,_extra:104:*@struct __sFILEX;,_ur:112:i,_ubuf:116:[3]h,_nbuf:119:[1]h,_lb:120:@struct __sbuf;,_blksize:136:i,_offset:144:j
+struct __sbuf|16|8|s|c|_base:0:*h,_size:8:i
+struct __siginfo|104|8|s|d|si_signo:0:i,si_errno:4:i,si_code:8:i,si_pid:12:i,si_uid:16:u,si_status:20:i,si_addr:24:*v,si_value:32:@union sigval;,si_band:40:l,__pad:48:[7]m
+struct _ftsent|112|8|s|1|fts_cycle:0:*@struct _ftsent;,fts_parent:8:*@struct _ftsent;,fts_link:16:*@struct _ftsent;,fts_number:24:l,fts_pointer:32:*v,fts_accpath:40:*c,fts_path:48:*c,fts_errno:56:i,fts_symfd:60:i,fts_pathlen:64:t,fts_namelen:66:t,fts_ino:72:k,fts_dev:80:i,fts_nlink:84:t,fts_level:86:s,fts_info:88:t,fts_flags:90:t,fts_instr:92:t,fts_statp:96:*@struct stat;,fts_name:104:[1]c
+struct _malloc_zone_t|200|8|s|9|reserved1:0:*v,reserved2:8:*v,size:16:p,malloc:24:p,calloc:32:p,valloc:40:p,free:48:p,realloc:56:p,destroy:64:p,zone_name:72:^c,batch_malloc:80:p,batch_free:88:p,introspect:96:*@struct malloc_introspection_t;,version:104:u,memalign:112:p,free_definite_size:120:p,pressure_relief:128:p,claimed_address:136:p,try_free_default:144:p,malloc_with_options:152:p,malloc_type_malloc:160:p,malloc_type_calloc:168:p,malloc_type_realloc:176:p,malloc_type_memalign:184:p,malloc_type_malloc_with_options:192:p
+struct _opaque_pthread_attr_t|64|8|s|e|__sig:0:l,__opaque:8:[56]c
+struct _opaque_pthread_cond_t|48|8|s|e|__sig:0:l,__opaque:8:[40]c
+struct _opaque_pthread_condattr_t|16|8|s|e|__sig:0:l,__opaque:8:[8]c
+struct _opaque_pthread_mutex_t|64|8|s|e|__sig:0:l,__opaque:8:[56]c
+struct _opaque_pthread_mutexattr_t|16|8|s|e|__sig:0:l,__opaque:8:[8]c
+struct _opaque_pthread_once_t|16|8|s|e|__sig:0:l,__opaque:8:[8]c
+struct _opaque_pthread_rwlock_t|200|8|s|e|__sig:0:l,__opaque:8:[192]c
+struct _opaque_pthread_rwlockattr_t|24|8|s|e|__sig:0:l,__opaque:8:[16]c
+struct accessx_descriptor|16|4|s|f|ad_name_offset:0:u,ad_flags:4:i,ad_pad:8:[2]i
+struct addrinfo|48|8|s|g|ai_flags:0:i,ai_family:4:i,ai_socktype:8:i,ai_protocol:12:i,ai_addrlen:16:u,ai_canonname:24:*c,ai_addr:32:*@struct sockaddr;,ai_next:40:*@struct addrinfo;
+struct aiocb|80|8|s|h|aio_fildes:0:i,aio_offset:8:j,aio_buf:16:*v,aio_iov:16:*@struct iovec;,aio_nbytes:24:z,aio_iovcnt:24:z,aio_reqprio:32:i,aio_sigevent:40:@struct sigevent;,aio_lio_opcode:72:i
+struct attrlist|24|4|s|i|bitmapcount:0:t,reserved:2:t,commonattr:4:u,volattr:8:u,dirattr:12:u,fileattr:16:u,forkattr:20:u
+struct au_mask|8|4|s|j|am_success:0:u,am_failure:4:u
+struct au_tid|8|4|s|j|port:0:i,machine:4:u
+struct au_tid_addr|24|4|s|j|at_port:0:i,at_type:4:u,at_addr:8:[4]u
+struct auditinfo|24|4|s|j|ai_auid:0:u,ai_mask:4:@struct au_mask;,ai_termid:12:@struct au_tid;,ai_asid:20:i
+struct auditinfo_addr|48|8|s|j|ai_auid:0:u,ai_mask:4:@struct au_mask;,ai_termid:12:@struct au_tid_addr;,ai_asid:36:i,ai_flags:40:r
+struct cmsghdr|12|4|s|k|cmsg_len:0:u,cmsg_level:4:i,cmsg_type:8:i
+struct dirent|1048|8|s|l|d_ino:0:k,d_seekoff:8:k,d_reclen:16:t,d_namlen:18:t,d_type:20:h,d_name:21:[1024]c
+struct dl_info|32|8|s|m|dli_fname:0:^c,dli_fbase:8:*v,dli_sname:16:^c,dli_saddr:24:*v
+struct dyld_kernel_image_info|40|8|s|n|uuid:0:[16]h,fsobjid:16:@struct fsobj_id;,fsid:24:@struct fsid;,load_addr:32:k
+struct dyld_kernel_process_info|72|8|s|n|cache_image_info:0:@struct dyld_kernel_image_info;,timestamp:40:k,imageCount:48:u,initialImageCount:52:u,dyldState:56:h,no_cache:60:i,private_cache:64:i
+struct fd_set|128|4|s|5|fds_bits:0:[32]i
+struct fhandle|132|4|s|o|fh_len:0:u,fh_data:4:[128]h
+struct flock|24|8|s|p|l_start:0:j,l_len:8:j,l_pid:16:i,l_type:20:s,l_whence:22:s
+struct fsid|8|4|s|q|val:0:[2]i
+struct fsobj_id|8|4|s|r|fid_objno:0:u,fid_generation:4:u
+struct fssearchblock|104|8|s|i|returnattrs:0:*@struct attrlist;,returnbuffer:8:*v,returnbuffersize:16:z,maxmatches:24:m,timelimit:32:@struct timeval;,searchparams1:48:*v,sizeofsearchparams1:56:z,searchparams2:64:*v,sizeofsearchparams2:72:z,searchattrs:80:@struct attrlist;
+struct group|32|8|s|s|gr_name:0:*c,gr_passwd:8:*c,gr_gid:16:u,gr_mem:24:**c
+struct hash_info_bucket|4|4|s|t|hib_count:0:u
+struct hostent|32|8|s|g|h_name:0:*c,h_aliases:8:**c,h_addrtype:16:i,h_length:20:i,h_addr_list:24:**c
+struct if_nameindex|16|8|s|u|if_index:0:u,if_name:8:*c
+struct ifaddrs|56|8|s|v|ifa_next:0:*@struct ifaddrs;,ifa_name:8:*c,ifa_flags:16:u,ifa_addr:24:*@struct sockaddr;,ifa_netmask:32:*@struct sockaddr;,ifa_dstaddr:40:*@struct sockaddr;,ifa_data:48:*v
+struct ifmaddrs|32|8|s|v|ifma_next:0:*@struct ifmaddrs;,ifma_name:8:*@struct sockaddr;,ifma_addr:16:*@struct sockaddr;,ifma_lladdr:24:*@struct sockaddr;
+struct image_offset|20|4|s|w|uuid:0:[16]h,offset:16:u
+struct in6_addr|16|4|s|x|__u6_addr:0:@struct in6_addr.__u6_addr;
+struct in6_addr.__u6_addr|0|0|u|x|__u6_addr8:0:[16]h,__u6_addr16:0:[8]t,__u6_addr32:0:[4]u
+struct in_addr|4|4|s|y|s_addr:0:u
+struct iovec|16|8|s|z|iov_base:0:*v,iov_len:8:z
+struct ip_mreq|8|4|s|y|imr_multiaddr:0:@struct in_addr;,imr_interface:4:@struct in_addr;
+struct ipc_info_name|28|4|s|10|iin_name:0:u,iin_collision:4:i,iin_type:8:u,iin_urefs:12:u,iin_object:16:u,iin_next:20:u,iin_hash:24:u
+struct ipc_info_port|8|4|s|10|iip_port_object:0:u,iip_receiver_object:4:u
+struct ipc_info_space|24|4|s|10|iis_genno_mask:0:u,iis_table_size:4:u,iis_table_next:8:u,iis_tree_size:12:u,iis_tree_small:16:u,iis_tree_hash:20:u
+struct ipc_info_space_basic|24|4|s|10|iisb_genno_mask:0:u,iisb_table_size:4:u,iisb_table_next:8:u,iisb_table_inuse:12:u,iisb_reserved:16:[2]u
+struct ipc_info_tree_name|36|4|s|10|iitn_name:0:@struct ipc_info_name;,iitn_lchild:28:u,iitn_rchild:32:u
+struct ipc_perm|24|4|s|11|uid:0:u,gid:4:u,cuid:8:u,cgid:12:u,mode:16:t,_seq:18:t,_key:20:i
+struct itimerval|32|8|s|12|it_interval:0:@struct timeval;,it_value:16:@struct timeval;
+struct kevent|32|4|s|13|ident:0:z,filter:8:s,flags:10:t,fflags:12:u,data:16:y,udata:24:*v
+struct kevent64_s|48|8|s|13|ident:0:k,filter:8:s,flags:10:t,fflags:12:u,data:16:j,udata:24:k,ext:32:[2]k
+struct lconv|96|8|s|14|decimal_point:0:*c,thousands_sep:8:*c,grouping:16:*c,int_curr_symbol:24:*c,currency_symbol:32:*c,mon_decimal_point:40:*c,mon_thousands_sep:48:*c,mon_grouping:56:*c,positive_sign:64:*c,negative_sign:72:*c,int_frac_digits:80:c,frac_digits:81:c,p_cs_precedes:82:c,p_sep_by_space:83:c,n_cs_precedes:84:c,n_sep_by_space:85:c,p_sign_posn:86:c,n_sign_posn:87:c,int_p_cs_precedes:88:c,int_n_cs_precedes:89:c,int_p_sep_by_space:90:c,int_n_sep_by_space:91:c,int_p_sign_posn:92:c,int_n_sign_posn:93:c
+struct linger|8|4|s|k|l_onoff:0:i,l_linger:4:i
+struct load_command|8|4|s|15|cmd:0:u,cmdsize:4:u
+struct lockgroup_info|264|8|s|16|lockgroup_name:0:[64]c,lockgroup_attr:64:k,lock_spin_cnt:72:k,lock_spin_util_cnt:80:k,lock_spin_held_cnt:88:k,lock_spin_miss_cnt:96:k,lock_spin_held_max:104:k,lock_spin_held_cum:112:k,lock_mtx_cnt:120:k,lock_mtx_util_cnt:128:k,lock_mtx_held_cnt:136:k,lock_mtx_miss_cnt:144:k,lock_mtx_wait_cnt:152:k,lock_mtx_held_max:160:k,lock_mtx_held_cum:168:k,lock_mtx_wait_max:176:k,lock_mtx_wait_cum:184:k,lock_rw_cnt:192:k,lock_rw_util_cnt:200:k,lock_rw_held_cnt:208:k,lock_rw_miss_cnt:216:k,lock_rw_wait_cnt:224:k,lock_rw_held_max:232:k,lock_rw_held_cum:240:k,lock_rw_wait_max:248:k,lock_rw_wait_cum:256:k
+struct mach_header|28|4|s|15|magic:0:u,cputype:4:i,cpusubtype:8:i,filetype:12:u,ncmds:16:u,sizeofcmds:20:u,flags:24:u
+struct mach_header_64|32|4|s|15|magic:0:u,cputype:4:i,cpusubtype:8:i,filetype:12:u,ncmds:16:u,sizeofcmds:20:u,flags:24:u,reserved:28:u
+struct mach_memory_info|176|8|s|17|flags:0:k,site:8:k,size:16:k,free:24:k,largest:32:k,collectable_bytes:40:k,mapped:48:k,peak:56:k,tag:64:t,zone:66:t,_resvA:68:[2]t,_resv:72:[3]k,name:96:[80]c
+struct mach_port_limits|4|4|s|18|mpl_qlimit:0:u
+struct mach_port_options|24|8|s|10|flags:0:u,mpl:4:@struct mach_port_limits;,reserved:8:[2]k,work_interval_port:8:u,service_port_info:8:*@struct mach_service_port_info;,service_port_name:8:u
+struct mach_port_qos|8|4|s|18|len:4:u
+struct mach_service_port_info|256|1|s|18|mspi_string_name:0:[255]c,mspi_domain_type:255:h
+struct mach_timebase_info|8|4|s|19|numer:0:u,denom:4:u
+struct mach_timespec|8|4|s|1a|tv_sec:0:u,tv_nsec:4:i
+struct mach_vm_read_entry|16|4|s|1b|address:0:k,size:8:k
+struct mach_zone_info_data|64|8|s|17|mzi_count:0:k,mzi_cur_size:8:k,mzi_max_size:16:k,mzi_elem_size:24:k,mzi_alloc_size:32:k,mzi_sum_size:40:k,mzi_exhaustible:48:k,mzi_collectable:56:k
+struct mach_zone_name|80|1|s|17|mzn_name:0:[80]c
+struct malloc_introspection_t|136|8|s|9|enumerator:0:p,good_size:8:p,check:16:p,print:24:p,log:32:p,force_lock:40:p,force_unlock:48:p,statistics:56:p,zone_locked:64:p,enable_discharge_checking:72:p,disable_discharge_checking:80:p,discharge:88:p,enumerate_discharged_pointers:96:p,reinit_lock:104:p,print_task:112:p,task_statistics:120:p,zone_type:128:u
+struct msghdr|48|8|s|k|msg_name:0:*v,msg_namelen:8:u,msg_iov:16:*@struct iovec;,msg_iovlen:24:i,msg_control:32:*v,msg_controllen:40:u,msg_flags:44:i
+struct msqid_ds|116|4|s|1c|msg_perm:0:@struct ipc_perm;,msg_first:24:i,msg_last:28:i,msg_cbytes:32:m,msg_qnum:40:m,msg_qbytes:48:m,msg_lspid:56:i,msg_lrpid:60:i,msg_stime:64:l,msg_pad1:72:i,msg_rtime:76:l,msg_pad2:84:i,msg_ctime:88:l,msg_pad3:96:i,msg_pad4:100:[4]i
+struct netent|24|8|s|g|n_name:0:*c,n_aliases:8:**c,n_addrtype:16:i,n_net:20:u
+struct option|32|8|s|1d|name:0:^c,has_arg:8:i,flag:16:*i,val:24:i
+struct os_unfair_lock_s|4|4|s|1e|_os_unfair_lock_opaque:0:u
+struct passwd|72|8|s|1f|pw_name:0:*c,pw_passwd:8:*c,pw_uid:16:u,pw_gid:20:u,pw_change:24:l,pw_class:32:*c,pw_gecos:40:*c,pw_dir:48:*c,pw_shell:56:*c,pw_expire:64:l
+struct pollfd|8|4|s|1g|fd:0:i,events:4:s,revents:6:s
+struct proc_bsdinfo|136|8|s|1h|pbi_flags:0:u,pbi_status:4:u,pbi_xstatus:8:u,pbi_pid:12:u,pbi_ppid:16:u,pbi_uid:20:u,pbi_gid:24:u,pbi_ruid:28:u,pbi_rgid:32:u,pbi_svuid:36:u,pbi_svgid:40:u,rfu_1:44:u,pbi_comm:48:[16]c,pbi_name:64:[32]c,pbi_nfiles:96:u,pbi_pgid:100:u,pbi_pjobc:104:u,e_tdev:108:u,e_tpgid:112:u,pbi_nice:116:i,pbi_start_tvsec:120:k,pbi_start_tvusec:128:k
+struct protoent|24|8|s|g|p_name:0:*c,p_aliases:8:**c,p_proto:16:i
+struct rlimit|16|8|s|1i|rlim_cur:0:k,rlim_max:8:k
+struct rpcent|24|8|s|g|r_name:0:*c,r_aliases:8:**c,r_number:16:i
+struct rusage|144|8|s|1i|ru_utime:0:@struct timeval;,ru_stime:16:@struct timeval;,ru_maxrss:32:l,ru_ixrss:40:l,ru_idrss:48:l,ru_isrss:56:l,ru_minflt:64:l,ru_majflt:72:l,ru_nswap:80:l,ru_inblock:88:l,ru_oublock:96:l,ru_msgsnd:104:l,ru_msgrcv:112:l,ru_nsignals:120:l,ru_nvcsw:128:l,ru_nivcsw:136:l
+struct sa_endpoints|40|8|s|k|sae_srcif:0:u,sae_srcaddr:8:^@struct sockaddr;,sae_srcaddrlen:16:u,sae_dstaddr:24:^@struct sockaddr;,sae_dstaddrlen:32:u
+struct sched_param|8|4|s|1j|sched_priority:0:i,__opaque:4:[4]c
+struct searchstate|556|4|s|i|ss_union_flags:0:u,ss_union_layer:4:u,ss_fsstate:8:[548]h
+struct section_64|80|8|s|15|sectname:0:[16]c,segname:16:[16]c,addr:32:k,size:40:k,offset:48:u,align:52:u,reloff:56:u,nreloc:60:u,flags:64:u,reserved1:68:u,reserved2:72:u,reserved3:76:u
+struct segment_command_64|72|8|s|15|cmd:0:u,cmdsize:4:u,segname:8:[16]c,vmaddr:24:k,vmsize:32:k,fileoff:40:k,filesize:48:k,maxprot:56:i,initprot:60:i,nsects:64:u,flags:68:u
+struct sembuf|6|2|s|1k|sem_num:0:t,sem_op:2:s,sem_flg:4:s
+struct servent|32|8|s|g|s_name:0:*c,s_aliases:8:**c,s_port:16:i,s_proto:24:*c
+struct sf_hdtr|32|8|s|k|headers:0:*@struct iovec;,hdr_cnt:8:i,trailers:16:*@struct iovec;,trl_cnt:24:i
+struct shmid_ds|76|4|s|1c|shm_perm:0:@struct ipc_perm;,shm_segsz:24:z,shm_lpid:32:i,shm_cpid:36:i,shm_nattch:40:t,shm_atime:44:l,shm_dtime:52:l,shm_ctime:60:l,shm_internal:68:*v
+struct sigaction|16|8|s|d|__sigaction_u:0:@union __sigaction_u;,sa_mask:8:u,sa_flags:12:i
+struct sigevent|32|8|s|d|sigev_notify:0:i,sigev_signo:4:i,sigev_value:8:@union sigval;,sigev_notify_function:16:p,sigev_notify_attributes:24:*@struct _opaque_pthread_attr_t;
+struct sigvec|16|8|s|d|sv_handler:0:p,sv_mask:8:i,sv_flags:12:i
+struct sockaddr|16|1|s|k|sa_len:0:h,sa_family:1:h,sa_data:2:[14]c
+struct sockaddr_in|16|4|s|y|sin_len:0:h,sin_family:1:h,sin_port:2:t,sin_addr:4:@struct in_addr;,sin_zero:8:[8]c
+struct sockaddr_in6|28|4|s|x|sin6_len:0:h,sin6_family:1:h,sin6_port:2:t,sin6_flowinfo:4:u,sin6_addr:8:@struct in6_addr;,sin6_scope_id:24:u
+struct sockaddr_storage|128|8|s|k|ss_len:0:h,ss_family:1:h,__ss_pad1:2:[6]c,__ss_align:8:j,__ss_pad2:16:[112]c
+struct sockaddr_un|106|1|s|1l|sun_len:0:h,sun_family:1:h,sun_path:2:[104]c
+struct stat|144|8|s|1m|st_dev:0:i,st_mode:4:t,st_nlink:6:t,st_ino:8:k,st_uid:16:u,st_gid:20:u,st_rdev:24:i,st_atimespec:32:@struct timespec;,st_mtimespec:48:@struct timespec;,st_ctimespec:64:@struct timespec;,st_birthtimespec:80:@struct timespec;,st_size:96:j,st_blocks:104:j,st_blksize:112:i,st_flags:116:u,st_gen:120:u,st_lspare:124:i,st_qspare:128:[2]j
+struct statfs|2168|8|s|o|f_bsize:0:u,f_iosize:4:i,f_blocks:8:k,f_bfree:16:k,f_bavail:24:k,f_files:32:k,f_ffree:40:k,f_fsid:48:@struct fsid;,f_owner:56:u,f_type:60:u,f_flags:64:u,f_fssubtype:68:u,f_fstypename:72:[16]c,f_mntonname:88:[1024]c,f_mntfromname:1112:[1024]c,f_flags_ext:2136:u,f_reserved:2140:[7]u
+struct statvfs|64|8|s|1n|f_bsize:0:m,f_frsize:8:m,f_blocks:16:u,f_bfree:20:u,f_bavail:24:u,f_files:28:u,f_ffree:32:u,f_favail:36:u,f_fsid:40:m,f_flag:48:m,f_namemax:56:m
+struct task_zone_info_data|88|8|s|17|tzi_count:0:k,tzi_cur_size:8:k,tzi_max_size:16:k,tzi_elem_size:24:k,tzi_alloc_size:32:k,tzi_sum_size:40:k,tzi_exhaustible:48:k,tzi_collectable:56:k,tzi_caller_acct:64:k,tzi_task_alloc:72:k,tzi_task_free:80:k
+struct termios|72|8|s|1o|c_iflag:0:m,c_oflag:8:m,c_cflag:16:m,c_lflag:24:m,c_cc:32:[20]h,c_ispeed:56:m,c_ospeed:64:m
+struct timespec|16|8|s|1p|tv_sec:0:l,tv_nsec:8:l
+struct timeval|16|8|s|1q|tv_sec:0:l,tv_usec:8:i
+struct timezone|8|4|s|12|tz_minuteswest:0:i,tz_dsttime:4:i
+struct tm|56|8|s|1r|tm_sec:0:i,tm_min:4:i,tm_hour:8:i,tm_mday:12:i,tm_mon:16:i,tm_year:20:i,tm_wday:24:i,tm_yday:28:i,tm_isdst:32:i,tm_gmtoff:40:l,tm_zone:48:*c
+struct tms|32|8|s|1s|tms_utime:0:m,tms_stime:8:m,tms_cutime:16:m,tms_cstime:24:m
+struct utimbuf|16|8|s|1t|actime:0:l,modtime:8:l
+struct utsname|1280|1|s|1u|sysname:0:[256]c,nodename:256:[256]c,release:512:[256]c,version:768:[256]c,machine:1024:[256]c
+struct vfsconf|40|4|s|o|vfc_reserved1:0:u,vfc_name:4:[15]c,vfc_typenum:20:i,vfc_refcount:24:i,vfc_flags:28:i,vfc_reserved2:32:u,vfc_reserved3:36:u
+struct vm_info_object|88|4|s|1v|vio_object:0:u,vio_size:4:u,vio_ref_count:8:u,vio_resident_page_count:12:u,vio_absent_count:16:u,vio_copy:20:u,vio_shadow:24:u,vio_shadow_offset:28:u,vio_paging_offset:32:u,vio_copy_strategy:36:i,vio_last_alloc:40:z,vio_paging_in_progress:48:u,vio_pager_created:52:i,vio_pager_initialized:56:i,vio_pager_ready:60:i,vio_can_persist:64:i,vio_internal:68:i,vio_temporary:72:i,vio_alive:76:i,vio_purgable:80:i,vio_purgable_volatile:84:i
+struct vm_info_region|40|4|s|1v|vir_start:0:u,vir_end:4:u,vir_object:8:u,vir_offset:12:u,vir_needs_copy:16:i,vir_protection:20:i,vir_max_protection:24:i,vir_inheritance:28:u,vir_wired_count:32:u,vir_user_wired_count:36:u
+struct vm_info_region_64|44|4|s|1v|vir_start:0:u,vir_end:4:u,vir_object:8:u,vir_offset:12:r,vir_needs_copy:20:i,vir_protection:24:i,vir_max_protection:28:i,vir_inheritance:32:u,vir_wired_count:36:u,vir_user_wired_count:40:u
+struct vm_purgeable_info|272|8|s|1w|fifo_data:0:[8]@struct vm_purgeable_stat;,obsolete_data:128:@struct vm_purgeable_stat;,lifo_data:144:[8]@struct vm_purgeable_stat;
+struct vm_purgeable_stat|16|8|s|1w|count:0:k,size:8:k
+struct vm_read_entry|16|4|s|1b|address:0:z,size:8:z
+struct winsize|8|2|s|1x|ws_row:0:t,ws_col:2:t,ws_xpixel:4:t,ws_ypixel:6:t
+union __sigaction_u|8|8|u|d|__sa_handler:0:p,__sa_sigaction:0:p
+union sigval|8|8|u|d|sival_int:0:i,sival_ptr:0:*v
+wordexp_t|24|8|s|1y|we_wordc:0:z,we_wordv:8:**c,we_offs:16:z
+!constants darwin-arm64
+O_CREAT=200
+O_EXCL=800
+O_NOCTTY=20000
+O_TRUNC=400
+O_APPEND=8
+O_NONBLOCK=4
+O_SYNC=80
+O_DSYNC=400000
+O_DIRECTORY=100000
+O_NOFOLLOW=100
+O_CLOEXEC=1000000
+O_ASYNC=40
+O_SHLOCK=10
+O_EXLOCK=20
+O_EVTONLY=8000
+O_SYMLINK=200000
+O_ACCMODE=3
+O_RDONLY=0
+O_WRONLY=1
+O_RDWR=2
+F_OK=0
+R_OK=4
+W_OK=2
+X_OK=1
+SEEK_SET=0
+SEEK_CUR=1
+SEEK_END=2
+SEEK_DATA=4
+SEEK_HOLE=3
+F_DUPFD=0
+F_GETFD=1
+F_SETFD=2
+F_GETFL=3
+F_SETFL=4
+F_GETLK=7
+F_SETLK=8
+F_SETLKW=9
+F_GETOWN=5
+F_SETOWN=6
+F_DUPFD_CLOEXEC=43
+F_GETPATH=32
+F_FULLFSYNC=33
+F_NOCACHE=30
+PROT_NONE=0
+PROT_READ=1
+PROT_WRITE=2
+PROT_EXEC=4
+MAP_FIXED=10
+MAP_ANONYMOUS=1000
+MAP_ANON=1000
+MAP_NORESERVE=40
+MAP_JIT=800
+MAP_NOCACHE=400
+MAP_32BIT=8000
+MAP_SHARED=1
+MAP_PRIVATE=2
+MS_ASYNC=1
+MS_SYNC=10
+MS_INVALIDATE=2
+MADV_NORMAL=0
+MADV_RANDOM=1
+MADV_SEQUENTIAL=2
+MADV_WILLNEED=3
+MADV_DONTNEED=4
+MADV_FREE=5
+AF_UNSPEC=0
+AF_UNIX=1
+AF_INET=2
+AF_INET6=1e
+AF_ROUTE=11
+AF_SYSTEM=20
+SOCK_STREAM=1
+SOCK_DGRAM=2
+SOCK_RAW=3
+SOCK_RDM=4
+SOCK_SEQPACKET=5
+IPPROTO_ICMP=1
+IPPROTO_IGMP=2
+IPPROTO_TCP=6
+IPPROTO_UDP=11
+IPPROTO_IPV6=29
+IPPROTO_ICMPV6=3a
+IPPROTO_RAW=ff
+IPPROTO_SCTP=84
+SOL_SOCKET=ffff
+IPPROTO_IP=0
+MSG_OOB=1
+MSG_PEEK=2
+MSG_DONTROUTE=4
+MSG_WAITALL=40
+MSG_DONTWAIT=80
+MSG_NOSIGNAL=80000
+MSG_TRUNC=10
+MSG_CTRUNC=20
+MSG_EOR=8
+SHUT_RD=0
+SHUT_WR=1
+SHUT_RDWR=2
+SIGHUP=1
+SIGINT=2
+SIGQUIT=3
+SIGILL=4
+SIGTRAP=5
+SIGABRT=6
+SIGBUS=a
+SIGFPE=8
+SIGKILL=9
+SIGUSR1=1e
+SIGSEGV=b
+SIGUSR2=1f
+SIGPIPE=d
+SIGALRM=e
+SIGTERM=f
+SIGCHLD=14
+SIGCONT=13
+SIGSTOP=11
+SIGTSTP=12
+SIGTTIN=15
+SIGTTOU=16
+SIGURG=10
+SIGXCPU=18
+SIGXFSZ=19
+SIGVTALRM=1a
+SIGPROF=1b
+SIGWINCH=1c
+SIGIO=17
+SIGSYS=c
+SIGEMT=7
+SIGINFO=1d
+SIG_DFL=0
+SIG_IGN=1
+SIG_ERR=-1
+SIG_BLOCK=1
+SIG_UNBLOCK=2
+SIG_SETMASK=3
+WNOHANG=1
+WUNTRACED=2
+WCONTINUED=10
+WEXITED=4
+WSTOPPED=8
+WNOWAIT=20
+RTLD_GLOBAL=8
+RTLD_LOCAL=4
+RTLD_NODELETE=80
+RTLD_NOLOAD=10
+RTLD_FIRST=100
+RTLD_LAZY=1
+RTLD_NOW=2
+RTLD_DEFAULT=-2
+RTLD_NEXT=-1
+RTLD_SELF=-3
+RTLD_MAIN_ONLY=-5
+LOCK_SH=1
+LOCK_EX=2
+LOCK_NB=4
+LOCK_UN=8
+CLOCK_REALTIME=0
+CLOCK_MONOTONIC=6
+CLOCK_PROCESS_CPUTIME_ID=c
+CLOCK_THREAD_CPUTIME_ID=10
+CLOCK_MONOTONIC_RAW=4
+CLOCK_MONOTONIC_COARSE=4
+CLOCK_UPTIME_RAW=8
+LC_ALL=0
+LC_COLLATE=1
+LC_CTYPE=2
+LC_MONETARY=3
+LC_NUMERIC=4
+LC_TIME=5
+LC_MESSAGES=6
+RLIMIT_CPU=0
+RLIMIT_FSIZE=1
+RLIMIT_DATA=2
+RLIMIT_STACK=3
+RLIMIT_CORE=4
+RLIMIT_RSS=5
+RLIMIT_NPROC=7
+RLIMIT_NOFILE=8
+RLIMIT_MEMLOCK=6
+RLIMIT_AS=5
+_IOFBF=0
+_IOLBF=1
+_IONBF=2
+_SC_ARG_MAX=1
+_SC_CHILD_MAX=2
+_SC_CLK_TCK=3
+_SC_NGROUPS_MAX=4
+_SC_OPEN_MAX=5
+_SC_PAGESIZE=1d
+_SC_NPROCESSORS_CONF=39
+_SC_NPROCESSORS_ONLN=3a
+_SC_PHYS_PAGES=c8
+_SC_LINE_MAX=f
+_SC_HOST_NAME_MAX=48
+_SC_GETPW_R_SIZE_MAX=47
+_SC_GETGR_R_SIZE_MAX=46
+PTHREAD_MUTEX_NORMAL=0
+PTHREAD_MUTEX_RECURSIVE=2
+PTHREAD_MUTEX_ERRORCHECK=1
+PTHREAD_MUTEX_DEFAULT=0
+TIOCGWINSZ=40087468
+TIOCSWINSZ=80087467
+TIOCSCTTY=20007461
+TIOCGPGRP=40047477
+TIOCSPGRP=80047476
+FIONREAD=4004667f
+FIONBIO=8004667e
+FIOCLEX=20006601
+FIONCLEX=20006602

@@ -1,0 +1,3162 @@
+!fd-libdata 1
+!provenance glibc 2.41 headers (/usr/include, x86_64-linux-gnu) read by zig 0.17.1 (clang 22.1.8); a declaration is kept when that glibc exports its symbol
+!generator crates/fd-libdata/tools/gen-prototypes.py glibc
+!headers stdlib.h unistd.h argz.h stdio.h bits/stdio2-decl.h bits/socket.h bits/unistd-decl.h ctype.h libintl.h errno.h bits/string_fortified.h stdio_ext.h bits/select-decl.h bits/wchar2-decl.h bits/mathcalls-helper-functions.h bits/shmlba.h netdb.h bits/iscanonical.h wchar.h inttypes.h signal.h bits/setjmp2.h bits/stdlib.h string.h bits/mqueue2.h bits/fcntl2.h bits/poll2.h pthread.h bits/socket2.h resolv.h bits/cpu-set.h bits/pthread_stack_min-dynamic.h bits/syslog-decl.h libgen.h dlfcn.h bits/dlfcn.h setjmp.h obstack.h sys/socket.h bits/mathcalls.h mntent.h sys/time.h sys/timex.h aio.h dirent.h argp.h time.h execinfo.h strings.h netinet/in.h uchar.h threads.h malloc.h nl_types.h termios.h sys/stat.h bits/time.h bits/sched.h sys/syslog.h fcntl.h bits/mathcalls-narrow.h link.h locale.h aliases.h fstab.h grp.h pwd.h rpc/netdb.h shadow.h ttyent.h utmp.h utmpx.h envz.h sys/epoll.h err.h error.h netinet/ether.h sys/eventfd.h bits/fcntl-linux.h fenv.h sys/xattr.h sys/file.h fnmatch.h pty.h ifaddrs.h sys/mount.h sys/statfs.h sys/statvfs.h sys/timeb.h sys/ipc.h fts.h ftw.h sys/sysinfo.h sys/auxv.h ucontext.h bits/dirent_ext.h bits/getopt_core.h bits/getopt_ext.h sys/resource.h sys/random.h bits/unistd_ext.h glob.h sys/sysmacros.h gnu/libc-version.h sgtty.h search.h iconv.h net/if.h arpa/inet.h sys/inotify.h sys/ioctl.h bits/wctype-wchar.h wctype.h sys/mman.h mcheck.h bits/mman-shared.h mqueue.h sys/msg.h langinfo.h arpa/nameser.h printf.h sys/personality.h bits/spawn_ext.h sys/poll.h spawn.h sys/prctl.h sys/uio.h bits/resource.h bits/mman_ext.h bits/uio-ext.h sys/select.h bits/sigthread.h bits/ptrace-shared.h sys/quota.h regex.h sched.h semaphore.h sys/sem.h sys/sendfile.h sys/fsuid.h sys/shm.h sys/signalfd.h bits/statx-generic.h monetary.h sys/swap.h bits/signal_ext.h sys/timerfd.h sys/times.h ulimit.h sys/utsname.h utime.h sys/wait.h wordexp.h math.h bits/types/__mbstate_t.h bits/thread-shared-types.h bits/types/__sigset_t.h bits/fenv.h bits/pthreadtypes.h bits/semaphore.h bits/types/siginfo_t.h bits/types/stack_t.h bits/types/__fpos64_t.h bits/types/__fpos_t.h bits/types/struct_FILE.h bits/types/cookie_io_functions_t.h bits/types/struct___jmp_buf_tag.h bits/types/__locale_t.h bits/types/res_state.h bits/dirent.h net/ethernet.h bits/types/struct_iovec.h bits/types/struct_itimerspec.h linux/mount.h bits/mqueue.h bits/types/struct_msqid_ds.h bits/netdb.h bits/types/struct_rusage.h linux/sched/types.h bits/types/struct_sched_param.h bits/types/struct_shmid_ds.h bits/sigaction.h bits/sigcontext.h bits/types/sigevent_t.h bits/types/struct_sigstack.h bits/struct_stat.h bits/statfs.h bits/statvfs.h linux/stat.h linux/sysinfo.h bits/termios-struct.h bits/types/struct_timeb.h bits/types/struct_timespec.h bits/types/struct_timeval.h bits/timex.h bits/types/struct_tm.h sys/ucontext.h bits/utmp.h bits/utmpx.h bits/ioctl-types.h bits/types/__sigval_t.h elf.h bits/types.h bits/struct_mutex.h bits/struct_rwlock.h bits/ipc-perm.h bits/atomic_wide_counter.h
+#ACTION=%;u
+#DIR=@struct __dirstream;
+#ENTRY=@struct entry;
+#Elf64_Addr=k
+#Elf64_Half=#uint16_t;
+#Elf64_Off=k
+#Elf64_Sxword=j
+#Elf64_Word=#uint32_t;
+#Elf64_Xword=k
+#FILE=@struct _IO_FILE;
+#FTSENT=@struct _ftsent;
+#FTSENT64=@struct _ftsent64;
+#Lmid_t=l
+#VISIT=%;u
+#_Float32=f
+#_Float32x=d
+#_Float64=d
+#_Float64x=e
+#_IO_lock_t=v
+#__CONST_SOCKADDR_ARG=^@struct sockaddr;
+#__FILE=@struct _IO_FILE;
+#__SOCKADDR_ARG=*@struct sockaddr;
+#__action_fn_t=(v^v#VISIT;i)
+#__blkcnt64_t=l
+#__blkcnt_t=l
+#__blksize_t=l
+#__caddr_t=*c
+#__clock_t=l
+#__clockid_t=i
+#__compar_d_fn_t=(i^v^v*v)
+#__compar_fn_t=(i^v^v)
+#__cpu_mask=m
+#__dev_t=m
+#__fd_mask=l
+#__fpos64_t=@struct _G_fpos64_t;
+#__fpos_t=@struct _G_fpos_t;
+#__free_fn_t=(v*v)
+#__fsblkcnt64_t=m
+#__fsblkcnt_t=m
+#__fsfilcnt64_t=m
+#__fsfilcnt_t=m
+#__fsword_t=l
+#__ftw64_func_t=(i^c^@struct stat64;i)
+#__ftw_func_t=(i^c^@struct stat;i)
+#__gid_t=u
+#__gwchar_t=i
+#__id_t=u
+#__ino64_t=m
+#__ino_t=m
+#__int32_t=i
+#__intmax_t=l
+#__itimer_which_t=%__itimer_which;u
+#__jmp_buf=[8]l
+#__kernel_long_t=l
+#__kernel_ulong_t=m
+#__key_t=i
+#__locale_t=*@struct __locale_struct;
+#__mode_t=u
+#__nftw64_func_t=(i^c^@struct stat64;i*@struct FTW;)
+#__nftw_func_t=(i^c^@struct stat;i*@struct FTW;)
+#__nlink_t=m
+#__off64_t=l
+#__off_t=l
+#__pid_t=i
+#__priority_which_t=%__priority_which;u
+#__pthread_list_t=@struct __pthread_internal_list;
+#__re_long_size_t=m
+#__re_size_t=u
+#__rlim64_t=m
+#__rlim_t=m
+#__rlimit_resource_t=%__rlimit_resource;u
+#__rusage_who_t=%__rusage_who;i
+#__s32=i
+#__s64=q
+#__sighandler_t=(vi)
+#__sigval_t=@union sigval;
+#__socklen_t=u
+#__ssize_t=l
+#__suseconds_t=l
+#__syscall_slong_t=l
+#__syscall_ulong_t=m
+#__thrd_t=m
+#__time_t=l
+#__timer_t=*v
+#__tss_t=u
+#__u16=t
+#__u32=u
+#__u64=r
+#__uid_t=u
+#__uint16_t=t
+#__uint32_t=u
+#__uint64_t=m
+#__uint8_t=h
+#__uint_least16_t=#__uint16_t;
+#__uint_least32_t=#__uint32_t;
+#__uintmax_t=m
+#__useconds_t=u
+#argp_parser_t=(#error_t;i*c*@struct argp_state;)
+#cc_t=h
+#char16_t=#__uint_least16_t;
+#char32_t=#__uint_least32_t;
+#char8_t=h
+#clock_t=#__clock_t;
+#clockid_t=#__clockid_t;
+#cookie_io_functions_t=@struct _IO_cookie_io_functions_t;
+#dev_t=#__dev_t;
+#epoll_data_t=@union epoll_data;
+#error_t=i
+#eventfd_t=k
+#fexcept_t=t
+#fpos64_t=#__fpos64_t;
+#fpos_t=#__fpos_t;
+#fpregset_t=*@struct _libc_fpstate;
+#greg_t=q
+#gregset_t=[23]#greg_t;
+#iconv_t=*v
+#id_t=#__id_t;
+#idtype_t=%;u
+#in_addr_t=#uint32_t;
+#in_port_t=#uint16_t;
+#ino64_t=#__ino64_t;
+#ino_t=#__ino_t;
+#int32_t=#__int32_t;
+#intmax_t=#__intmax_t;
+#intptr_t=l
+#key_t=#__key_t;
+#locale_t=#__locale_t;
+#mbstate_t=@__mbstate_t;
+#mode_t=#__mode_t;
+#mqd_t=i
+#msglen_t=#__syscall_ulong_t;
+#msgqnum_t=#__syscall_ulong_t;
+#nfds_t=m
+#nl_catd=*v
+#nl_item=i
+#nlink_t=#__nlink_t;
+#off64_t=#__off64_t;
+#off_t=#__off_t;
+#once_flag=@__once_flag;
+#pid_t=#__pid_t;
+#pthread_attr_t=@union pthread_attr_t;
+#pthread_key_t=u
+#pthread_once_t=i
+#pthread_spinlock_t=i
+#pthread_t=m
+#reg_syntax_t=m
+#regex_t=@struct re_pattern_buffer;
+#regoff_t=i
+#res_state=*@struct __res_state;
+#rlim64_t=#__rlim64_t;
+#rlim_t=#__rlim_t;
+#sa_family_t=t
+#shmatt_t=#__syscall_ulong_t;
+#sigset_t=@__sigset_t;
+#socklen_t=#__socklen_t;
+#speed_t=u
+#tcflag_t=u
+#thrd_start_t=(i*v)
+#thrd_t=#__thrd_t;
+#time_t=#__time_t;
+#timer_t=#__timer_t;
+#tss_dtor_t=(v*v)
+#tss_t=#__tss_t;
+#ucontext_t=@struct ucontext_t;
+#uint16_t=#__uint16_t;
+#uint32_t=#__uint32_t;
+#uint8_t=#__uint8_t;
+#uintmax_t=#__uintmax_t;
+#wctrans_t=^#__int32_t;
+#wctype_t=m
+#wint_t=u
+!family glibc sysv-amd64 libc
+_Exit|v|status:i|n|0
+_Fork|#__pid_t;|||1
+_IO_fclose|i|stream:*#FILE;||3
+_IO_fdopen|*#FILE;|fd:i,modes:^c||3
+_IO_feof|i|stream:*#FILE;||3
+_IO_ferror|i|stream:*#FILE;||3
+_IO_fflush|i|stream:*#FILE;||3
+_IO_fgets|*c|s:*c,n:i,stream:*#FILE;||3
+_IO_flockfile|v|stream:*#FILE;||3
+_IO_flush_all_linebuffered|v|||b
+_IO_fopen|*#FILE;|filename:^c,modes:^c||3
+_IO_fprintf|i|stream:*#FILE;,format:^c|vf1|3
+_IO_fputs|i|s:^c,stream:*#FILE;||3
+_IO_fread|z|ptr:*v,size:z,n:z,stream:*#FILE;||3
+_IO_ftell|l|stream:*#FILE;||3
+_IO_ftrylockfile|i|stream:*#FILE;||3
+_IO_funlockfile|v|stream:*#FILE;||3
+_IO_fwrite|z|ptr:^v,size:z,n:z,s:*#FILE;||3
+_IO_getc|i|stream:*#FILE;||3
+_IO_popen|*#FILE;|command:^c,modes:^c||3
+_IO_printf|i|format:^c|vf0|3
+_IO_putc|i|c:i,stream:*#FILE;||3
+_IO_puts|i|s:^c||3
+_IO_setbuffer|v|stream:*#FILE;,buf:*c,size:z||3
+_IO_setvbuf|i|stream:*#FILE;,buf:*c,modes:i,n:z||3
+_IO_sprintf|i|s:*c,format:^c|vf1|3
+_IO_sscanf|i|s:^c,format:^c|vs1|3
+_IO_ungetc|i|c:i,stream:*#FILE;||3
+_IO_vfprintf|i|s:*#FILE;,format:^c,arg:x||3
+_IO_vsprintf|i|s:*c,format:^c,arg:x||3
+__argz_count|z|argz:^c,len:z||2
+__argz_next|*c|argz:^c,argz_len:z,entry:^c||2
+__argz_stringify|v|argz:*c,len:z,sep:i||2
+__asprintf|i|ptr:**c,fmt:^c|vf1|3
+__asprintf_chk|i|ptr:**c,flag:i,fmt:^c|vf2|4
+__backtrace|i|array:**v,size:i||1b
+__backtrace_symbols|**c|array:^*v,size:i||1b
+__backtrace_symbols_fd|v|array:^*v,size:i,fd:i||1b
+__bzero|v|s:*v,n:z||1c
+__clock_gettime|i|clock_id:#clockid_t;,tp:*@struct timespec;||1a
+__clone|i|fn:(i*v),child_stack:*v,flags:i,arg:*v|v|1l
+__close|i|fd:i||1
+__cmsg_nxthdr|*@struct cmsghdr;|mhdr:*@struct msghdr;,cmsg:*@struct cmsghdr;||5
+__confstr_chk|z|name:i,buf:*c,len:z,buflen:z||6
+__connect|i|fd:i,addr:#__CONST_SOCKADDR_ARG;,len:#socklen_t;||12
+__ctype_b_loc|*^t|||7
+__ctype_get_mb_cur_max|z|||0
+__ctype_tolower_loc|*^#__int32_t;|||7
+__ctype_toupper_loc|*^#__int32_t;|||7
+__dcgettext|*c|domainname:^c,msgid:^c,category:i||8
+__dgettext|*c|domainname:^c,msgid:^c||8
+__dn_comp|i|a1:^c,a2:*h,a3:i,a4:**h,a5:**h||t
+__dn_expand|i|a1:^h,a2:^h,a3:^h,a4:*c,a5:i||t
+__dn_skipname|i|a1:^h,a2:^h||t
+__dprintf_chk|i|fd:i,flag:i,fmt:^c|vf2|4
+__dup2|i|fd:i,fd2:i||1
+__duplocale|#locale_t;|dataset:#locale_t;||1q
+__endmntent|i|stream:*#FILE;||14
+__errno_location|*i|||9
+__explicit_bzero_chk|v|dest:*v,len:z,destlen:z||a
+__fbufsize|z|fp:*#FILE;||b
+__fcntl|i|fd:i,cmd:i|v|1n
+__fdelt_chk|l|d:l||c
+__fdelt_warn|l|d:l||c
+__ffs|i|i:i||1c
+__fgets_chk|*c|s:*c,size:z,n:i,stream:*#FILE;||4
+__fgets_unlocked_chk|*c|s:*c,size:z,n:i,stream:*#FILE;||4
+__fgetws_chk|*w|s:*w,size:z,n:i,stream:*#__FILE;||d
+__fgetws_unlocked_chk|*w|s:*w,size:z,n:i,stream:*#__FILE;||d
+__finite|i|value:d||e
+__finitef|i|value:f||e
+__finitel|i|value:e||e
+__flbf|i|fp:*#FILE;||b
+__fork|#__pid_t;|||1
+__fpclassify|i|value:d||e
+__fpclassifyf|i|value:f||e
+__fpclassifyl|i|value:e||e
+__fpending|z|fp:*#FILE;||b
+__fprintf_chk|i|stream:*#FILE;,flag:i,format:^c|vf2|4
+__fpurge|v|fp:*#FILE;||b
+__fread_chk|z|ptr:*v,ptrlen:z,size:z,n:z,stream:*#FILE;||4
+__fread_unlocked_chk|z|ptr:*v,ptrlen:z,size:z,n:z,stream:*#FILE;||4
+__freadable|i|fp:*#FILE;||b
+__freading|i|fp:*#FILE;||b
+__freelocale|v|dataset:#locale_t;||1q
+__fsetlocking|i|fp:*#FILE;,type:i||b
+__fwprintf_chk|i|stream:*#__FILE;,flag:i,format:^w|vf2|d
+__fwritable|i|fp:*#FILE;||b
+__fwriting|i|fp:*#FILE;||b
+__getauxval|m|type:m||2l
+__getcwd_chk|*c|buf:*c,size:z,buflen:z||6
+__getdelim|#__ssize_t;|lineptr:**c,n:*z,delimiter:i,stream:*#FILE;||3
+__getdomainname_chk|i|buf:*c,buflen:z,nreal:z||6
+__getgroups_chk|i|size:i,list:*#__gid_t;,listlen:z||6
+__gethostname_chk|i|buf:*c,buflen:z,nreal:z||6
+__getlogin_r_chk|i|buf:*c,buflen:z,nreal:z||6
+__getmntent_r|*@struct mntent;|stream:*#FILE;,result:*@struct mntent;,buffer:*c,bufsize:i||14
+__getpagesize|i|||f
+__getpgid|#__pid_t;|pid:#__pid_t;||1
+__getpid|#__pid_t;|||1
+__getwd_chk|*c|buf:*c,buflen:z||6
+__gmtime_r|*@struct tm;|timer:^#time_t;,tp:*@struct tm;||1a
+__h_errno_location|*i|||g
+__isalnum_l|i|a1:i,a2:#locale_t;||7
+__isalpha_l|i|a1:i,a2:#locale_t;||7
+__isascii_l|i|c:i||7
+__isblank_l|i|a1:i,a2:#locale_t;||7
+__iscanonicall|i|x:e||h
+__iscntrl_l|i|a1:i,a2:#locale_t;||7
+__isctype|i|c:i,mask:i||7
+__isdigit_l|i|a1:i,a2:#locale_t;||7
+__iseqsig|i|x:d,y:d||e
+__iseqsigf|i|x:f,y:f||e
+__iseqsigl|i|x:e,y:e||e
+__isgraph_l|i|a1:i,a2:#locale_t;||7
+__isinf|i|value:d||e
+__isinff|i|value:f||e
+__isinfl|i|value:e||e
+__islower_l|i|a1:i,a2:#locale_t;||7
+__isnan|i|value:d||e
+__isnanf|i|value:f||e
+__isnanl|i|value:e||e
+__isoc23_fscanf|i|stream:*#FILE;,format:^c|vs1|3
+__isoc23_fwscanf|i|stream:*#__FILE;,format:^w|vs1|i
+__isoc23_scanf|i|format:^c|vs0|3
+__isoc23_sscanf|i|s:^c,format:^c|vs1|3
+__isoc23_strtoimax|#intmax_t;|nptr:^c,endptr:**c,base:i||j
+__isoc23_strtol|l|nptr:^c,endptr:**c,base:i||0
+__isoc23_strtol_l|l|nptr:^c,endptr:**c,base:i,loc:#locale_t;||0
+__isoc23_strtoll|q|nptr:^c,endptr:**c,base:i||0
+__isoc23_strtoll_l|q|nptr:^c,endptr:**c,base:i,loc:#locale_t;||0
+__isoc23_strtoul|m|nptr:^c,endptr:**c,base:i||0
+__isoc23_strtoul_l|m|nptr:^c,endptr:**c,base:i,loc:#locale_t;||0
+__isoc23_strtoull|r|nptr:^c,endptr:**c,base:i||0
+__isoc23_strtoull_l|r|nptr:^c,endptr:**c,base:i,loc:#locale_t;||0
+__isoc23_strtoumax|#uintmax_t;|nptr:^c,endptr:**c,base:i||j
+__isoc23_swscanf|i|s:^w,format:^w|vs1|i
+__isoc23_vfscanf|i|s:*#FILE;,format:^c,arg:x||3
+__isoc23_vfwscanf|i|s:*#__FILE;,format:^w,arg:x||i
+__isoc23_vscanf|i|format:^c,arg:x||3
+__isoc23_vsscanf|i|s:^c,format:^c,arg:x||3
+__isoc23_vswscanf|i|s:^w,format:^w,arg:x||i
+__isoc23_vwscanf|i|format:^w,arg:x||i
+__isoc23_wcstoimax|#intmax_t;|nptr:^#__gwchar_t;,endptr:**#__gwchar_t;,base:i||j
+__isoc23_wcstol|l|nptr:^w,endptr:**w,base:i||i
+__isoc23_wcstol_l|l|nptr:^w,endptr:**w,base:i,loc:#locale_t;||i
+__isoc23_wcstoll|q|nptr:^w,endptr:**w,base:i||i
+__isoc23_wcstoll_l|q|nptr:^w,endptr:**w,base:i,loc:#locale_t;||i
+__isoc23_wcstoul|m|nptr:^w,endptr:**w,base:i||i
+__isoc23_wcstoul_l|m|nptr:^w,endptr:**w,base:i,loc:#locale_t;||i
+__isoc23_wcstoull|r|nptr:^w,endptr:**w,base:i||i
+__isoc23_wcstoull_l|r|nptr:^w,endptr:**w,base:i,loc:#locale_t;||i
+__isoc23_wcstoumax|#uintmax_t;|nptr:^#__gwchar_t;,endptr:**#__gwchar_t;,base:i||j
+__isoc23_wscanf|i|format:^w|vs0|i
+__isoc99_fscanf|i|stream:*#FILE;,format:^c|vs1|3
+__isoc99_fwscanf|i|stream:*#__FILE;,format:^w|vs1|i
+__isoc99_scanf|i|format:^c|vs0|3
+__isoc99_sscanf|i|s:^c,format:^c|vs1|3
+__isoc99_swscanf|i|s:^w,format:^w|vs1|i
+__isoc99_vfscanf|i|s:*#FILE;,format:^c,arg:x||3
+__isoc99_vfwscanf|i|s:*#__FILE;,format:^w,arg:x||i
+__isoc99_vscanf|i|format:^c,arg:x||3
+__isoc99_vsscanf|i|s:^c,format:^c,arg:x||3
+__isoc99_vswscanf|i|s:^w,format:^w,arg:x||i
+__isoc99_vwscanf|i|format:^w,arg:x||i
+__isoc99_wscanf|i|format:^w|vs0|i
+__isprint_l|i|a1:i,a2:#locale_t;||7
+__ispunct_l|i|a1:i,a2:#locale_t;||7
+__issignaling|i|value:d||e
+__issignalingf|i|value:f||e
+__issignalingl|i|value:e||e
+__isspace_l|i|a1:i,a2:#locale_t;||7
+__isupper_l|i|a1:i,a2:#locale_t;||7
+__iswalnum_l|i|wc:#wint_t;,locale:#locale_t;||34
+__iswalpha_l|i|wc:#wint_t;,locale:#locale_t;||34
+__iswblank_l|i|wc:#wint_t;,locale:#locale_t;||34
+__iswcntrl_l|i|wc:#wint_t;,locale:#locale_t;||34
+__iswctype|i|wc:#wint_t;,desc:#wctype_t;||33
+__iswctype_l|i|wc:#wint_t;,desc:#wctype_t;,locale:#locale_t;||34
+__iswdigit_l|i|wc:#wint_t;,locale:#locale_t;||34
+__iswgraph_l|i|wc:#wint_t;,locale:#locale_t;||34
+__iswlower_l|i|wc:#wint_t;,locale:#locale_t;||34
+__iswprint_l|i|wc:#wint_t;,locale:#locale_t;||34
+__iswpunct_l|i|wc:#wint_t;,locale:#locale_t;||34
+__iswspace_l|i|wc:#wint_t;,locale:#locale_t;||34
+__iswupper_l|i|wc:#wint_t;,locale:#locale_t;||34
+__iswxdigit_l|i|wc:#wint_t;,locale:#locale_t;||34
+__isxdigit_l|i|a1:i,a2:#locale_t;||7
+__libc_calloc|*v|nmemb:z,size:z||1g
+__libc_current_sigrtmax|i|||k
+__libc_current_sigrtmin|i|||k
+__libc_dn_expand|i|a1:^h,a2:^h,a3:^h,a4:*c,a5:i||t
+__libc_dn_skipname|i|a1:^h,a2:^h||t
+__libc_fcntl64|i|fd:i,cmd:i|v|1n
+__libc_fork|#__pid_t;|||1
+__libc_free|v|ptr:*v||1g
+__libc_mallinfo|@struct mallinfo;|||1g
+__libc_malloc|*v|size:z||1g
+__libc_mallopt|i|param:i,val:i||1g
+__libc_memalign|*v|alignment:z,size:z||1g
+__libc_msgrcv|y|msqid:i,msgp:*v,msgsz:z,msgtyp:l,msgflg:i||39
+__libc_msgsnd|i|msqid:i,msgp:^v,msgsz:z,msgflg:i||39
+__libc_pvalloc|*v|size:z||1g
+__libc_realloc|*v|ptr:*v,size:z||1g
+__libc_reallocarray|*v|ptr:*v,nmemb:z,size:z||1g
+__libc_res_dnok|i|a1:^c||t
+__libc_res_hnok|i|a1:^c||t
+__libc_secure_getenv|*c|name:^c||0
+__libc_system|i|command:^c||0
+__libc_valloc|*v|size:z||1g
+__longjmp_chk|v|env:*@struct __jmp_buf_tag;,val:i|n|l
+__madvise|i|addr:*v,len:z,advice:i||35
+__mbrlen|z|s:^c,n:z,ps:*#mbstate_t;||i
+__mbrtowc|z|pwc:*w,s:^c,n:z,p:*#mbstate_t;||i
+__mbsnrtowcs_chk|z|dst:*w,src:*^c,nmc:z,len:z,ps:*#mbstate_t;,dstlen:z||d
+__mbsrtowcs_chk|z|dst:*w,src:*^c,len:z,ps:*#mbstate_t;,dstlen:z||d
+__mbstowcs_chk|z|dst:*w,src:^c,len:z,dstlen:z||m
+__memcmpeq|i|s1:^v,s2:^v,n:z||n
+__mempcpy|*v|dest:*v,src:^v,n:z||n
+__mktemp|*c|template:*c||0
+__mprotect|i|addr:*v,len:z,prot:i||35
+__mq_open_2|#mqd_t;|name:^c,oflag:i||o
+__munmap|i|addr:*v,len:z||35
+__nanosleep|i|requested_time:^@struct timespec;,remaining:*@struct timespec;||1a
+__newlocale|#locale_t;|category_mask:i,locale:^c,base:#locale_t;||1q
+__nl_langinfo_l|*c|item:#nl_item;,l:#locale_t;||3a
+__ns_name_compress|i|a1:^c,a2:*h,a3:z,a4:*^h,a5:*^h||3b
+__ns_name_ntop|i|a1:^h,a2:*c,a3:z||3b
+__ns_name_pack|i|a1:^h,a2:*h,a3:i,a4:*^h,a5:*^h||3b
+__ns_name_pton|i|a1:^c,a2:*h,a3:z||3b
+__ns_name_skip|i|a1:*^h,a2:^h||3b
+__ns_name_uncompress|i|a1:^h,a2:^h,a3:^h,a4:*c,a5:z||3b
+__ns_name_unpack|i|a1:^h,a2:^h,a3:^h,a4:*h,a5:z||3b
+__obstack_printf_chk|i|obstack:*@struct obstack;,flag:i,format:^c|vf2|4
+__obstack_vprintf_chk|i|obstack:*@struct obstack;,flag:i,format:^c,args:x||4
+__open|i|file:^c,oflag:i|vo1|1n
+__open64|i|file:^c,oflag:i|vo1|1n
+__open64_2|i|path:^c,oflag:i||p
+__open_2|i|path:^c,oflag:i||p
+__openat64_2|i|fd:i,path:^c,oflag:i||p
+__openat_2|i|fd:i,path:^c,oflag:i||p
+__overflow|i|a1:*#FILE;,a2:i||3
+__pipe|i|pipedes:*i||1
+__poll|i|fds:*@struct pollfd;,nfds:#nfds_t;,timeout:i||3f
+__poll_chk|i|fds:*@struct pollfd;,nfds:#nfds_t;,timeout:i,fdslen:m||q
+__ppoll_chk|i|fds:*@struct pollfd;,nfds:#nfds_t;,timeout:^@struct timespec;,ss:^@__sigset_t;,fdslen:m||q
+__pread64_chk|y|fd:i,buf:*v,nbytes:z,offset:#__off64_t;,bufsize:z||6
+__pread_chk|y|fd:i,buf:*v,nbytes:z,offset:#__off_t;,bufsize:z||6
+__printf_chk|i|flag:i,format:^c|vf1|4
+__pthread_getspecific|*v|key:#pthread_key_t;||r
+__pthread_key_create|i|key:*#pthread_key_t;,destr_function:(v*v)||r
+__pthread_mutex_destroy|i|mutex:*@pthread_mutex_t;||r
+__pthread_mutex_init|i|mutex:*@pthread_mutex_t;,mutexattr:^@pthread_mutexattr_t;||r
+__pthread_mutex_lock|i|mutex:*@pthread_mutex_t;||r
+__pthread_mutex_trylock|i|mutex:*@pthread_mutex_t;||r
+__pthread_mutex_unlock|i|mutex:*@pthread_mutex_t;||r
+__pthread_mutexattr_destroy|i|attr:*@pthread_mutexattr_t;||r
+__pthread_mutexattr_init|i|attr:*@pthread_mutexattr_t;||r
+__pthread_mutexattr_settype|i|attr:*@pthread_mutexattr_t;,kind:i||r
+__pthread_once|i|once_control:*#pthread_once_t;,init_routine:(v)||r
+__pthread_register_cancel|v|buf:*@__pthread_unwind_buf_t;||r
+__pthread_register_cancel_defer|v|buf:*@__pthread_unwind_buf_t;||r
+__pthread_rwlock_destroy|i|rwlock:*@pthread_rwlock_t;||r
+__pthread_rwlock_init|i|rwlock:*@pthread_rwlock_t;,attr:^@pthread_rwlockattr_t;||r
+__pthread_rwlock_rdlock|i|rwlock:*@pthread_rwlock_t;||r
+__pthread_rwlock_tryrdlock|i|rwlock:*@pthread_rwlock_t;||r
+__pthread_rwlock_trywrlock|i|rwlock:*@pthread_rwlock_t;||r
+__pthread_rwlock_unlock|i|rwlock:*@pthread_rwlock_t;||r
+__pthread_rwlock_wrlock|i|rwlock:*@pthread_rwlock_t;||r
+__pthread_setspecific|i|key:#pthread_key_t;,pointer:^v||r
+__pthread_unregister_cancel|v|buf:*@__pthread_unwind_buf_t;||r
+__pthread_unregister_cancel_restore|v|buf:*@__pthread_unwind_buf_t;||r
+__pthread_unwind_next|v|buf:*@__pthread_unwind_buf_t;|n|r
+__ptsname_r_chk|i|fd:i,buf:*c,buflen:z,nreal:z||m
+__read|y|fd:i,buf:*v,nbytes:z||1
+__read_chk|y|fd:i,buf:*v,nbytes:z,buflen:z||6
+__readlink_chk|y|path:^c,buf:*c,len:z,buflen:z||6
+__readlinkat_chk|y|fd:i,path:^c,buf:*c,len:z,buflen:z||6
+__realpath_chk|*c|name:^c,resolved:*c,resolvedlen:z||m
+__recv|y|fd:i,buf:*v,n:z,flags:i||12
+__recv_chk|y|fd:i,buf:*v,n:z,buflen:z,flags:i||s
+__recvfrom_chk|y|fd:i,buf:*v,n:z,buflen:z,flags:i,addr:#__SOCKADDR_ARG;,addr_len:*#socklen_t;||s
+__res_dnok|i|a1:^c||t
+__res_hnok|i|a1:^c||t
+__res_init|i|||t
+__res_mailok|i|a1:^c||t
+__res_mkquery|i|a1:i,a2:^c,a3:i,a4:i,a5:^h,a6:i,a7:^h,a8:*h,a9:i||t
+__res_nclose|v|a1:#res_state;||t
+__res_ninit|i|a1:#res_state;||t
+__res_nmkquery|i|a1:#res_state;,a2:i,a3:^c,a4:i,a5:i,a6:^h,a7:i,a8:^h,a9:*h,a10:i||t
+__res_nquery|i|a1:#res_state;,a2:^c,a3:i,a4:i,a5:*h,a6:i||t
+__res_nquerydomain|i|a1:#res_state;,a2:^c,a3:^c,a4:i,a5:i,a6:*h,a7:i||t
+__res_nsearch|i|a1:#res_state;,a2:^c,a3:i,a4:i,a5:*h,a6:i||t
+__res_nsend|i|a1:#res_state;,a2:^h,a3:i,a4:*h,a5:i||t
+__res_ownok|i|a1:^c||t
+__res_query|i|a1:^c,a2:i,a3:i,a4:*h,a5:i||t
+__res_querydomain|i|a1:^c,a2:^c,a3:i,a4:i,a5:*h,a6:i||t
+__res_randomid|u|||t
+__res_search|i|a1:^c,a2:i,a3:i,a4:*h,a5:i||t
+__res_send|i|a1:^h,a2:i,a3:*h,a4:i||t
+__res_state|*@struct __res_state;|||t
+__sbrk|*v|delta:#intptr_t;||1
+__sched_cpualloc|*@cpu_set_t;|count:z||u
+__sched_cpucount|i|setsize:z,setp:^@cpu_set_t;||u
+__sched_cpufree|v|set:*@cpu_set_t;||u
+__sched_get_priority_max|i|algorithm:i||3r
+__sched_get_priority_min|i|algorithm:i||3r
+__sched_getparam|i|pid:#__pid_t;,param:*@struct sched_param;||3r
+__sched_getscheduler|i|pid:#__pid_t;||3r
+__sched_setscheduler|i|pid:#__pid_t;,policy:i,param:^@struct sched_param;||3r
+__sched_yield|i|||3r
+__secure_getenv|*c|name:^c||0
+__select|i|nfds:i,readfds:*@fd_set;,writefds:*@fd_set;,exceptfds:*@fd_set;,timeout:*@struct timeval;||3m
+__send|y|fd:i,buf:^v,n:z,flags:i||12
+__sendmmsg|i|fd:i,vmessages:*@struct mmsghdr;,vlen:u,flags:i||12
+__setmntent|*#FILE;|file:^c,mode:^c||14
+__setpgid|i|pid:#__pid_t;,pgid:#__pid_t;||1
+__sigaction|i|sig:i,act:^@struct sigaction;,oact:*@struct sigaction;||k
+__signbit|i|value:d||e
+__signbitf|i|value:f||e
+__signbitl|i|value:e||e
+__sigsetjmp|i|env:*@struct __jmp_buf_tag;,savemask:i||r
+__sigsuspend|i|set:^#sigset_t;||k
+__sigtimedwait|i|set:^#sigset_t;,info:*@siginfo_t;,timeout:^@struct timespec;||k
+__snprintf_chk|i|s:*c,n:z,flag:i,slen:z,format:^c|vf4|4
+__socket|i|domain:i,type:i,protocol:i||12
+__sprintf_chk|i|s:*c,flag:i,slen:z,format:^c|vf3|4
+__stpcpy|*c|dest:*c,src:^c||n
+__stpncpy|*c|dest:*c,src:^c,n:z||n
+__strcasestr|*c|haystack:^c,needle:^c||n
+__strcoll_l|i|s1:^c,s2:^c,l:#locale_t;||n
+__strdup|*c|s:^c||n
+__strerror_r|*c|errnum:i,buf:*c,buflen:z||n
+__strfmon_l|y|s:*c,maxsize:z,loc:#locale_t;,format:^c|vf3|3z
+__strftime_l|z|s:*c,maxsize:z,format:^c,tp:^@struct tm;,loc:#locale_t;||1a
+__strlcat_chk|z|dest:*c,src:^c,n:z,destlen:z||a
+__strlcpy_chk|z|dest:*c,src:^c,n:z,destlen:z||a
+__strndup|*c|string:^c,n:z||n
+__strsep_g|*c|stringp:**c,delim:^c||n
+__strtok_r|*c|s:*c,delim:^c,save_ptr:**c||n
+__strverscmp|i|s1:^c,s2:^c||n
+__strxfrm_l|z|dest:*c,src:^c,n:z,l:#locale_t;||n
+__swprintf_chk|i|s:*w,n:z,flag:i,s_len:z,format:^w|vf4|d
+__sysconf|l|name:i||v
+__syslog_chk|v|pri:i,flag:i,fmt:^c|vf2|w
+__sysv_signal|#__sighandler_t;|sig:i,handler:#__sighandler_t;||k
+__tdelete|*v|key:^v,rootp:**v,compar:#__compar_fn_t;||2x
+__tfind|*v|key:^v,rootp:^*v,compar:#__compar_fn_t;||2x
+__toascii_l|i|c:i||7
+__tolower_l|i|c:i,l:#locale_t;||7
+__toupper_l|i|c:i,l:#locale_t;||7
+__towctrans|#wint_t;|wc:#wint_t;,desc:#wctrans_t;||34
+__towctrans_l|#wint_t;|wc:#wint_t;,desc:#wctrans_t;,locale:#locale_t;||34
+__towlower_l|#wint_t;|wc:#wint_t;,locale:#locale_t;||34
+__towupper_l|#wint_t;|wc:#wint_t;,locale:#locale_t;||34
+__tsearch|*v|key:^v,rootp:**v,compar:#__compar_fn_t;||2x
+__ttyname_r_chk|i|fd:i,buf:*c,buflen:z,nreal:z||6
+__twalk|v|root:^v,action:#__action_fn_t;||2x
+__twalk_r|v|root:^v,a2:(v^v#VISIT;*v),closure:*v||2x
+__uflow|i|a1:*#FILE;||3
+__uselocale|#locale_t;|dataset:#locale_t;||1q
+__vasprintf_chk|i|ptr:**c,flag:i,fmt:^c,arg:x||4
+__vdprintf_chk|i|fd:i,flag:i,fmt:^c,arg:x||4
+__vfork|i|||1
+__vfprintf_chk|i|stream:*#FILE;,flag:i,format:^c,ap:x||4
+__vfscanf|i|s:*#FILE;,format:^c,arg:x||3
+__vfwprintf_chk|i|stream:*#__FILE;,flag:i,format:^w,ap:x||d
+__vprintf_chk|i|flag:i,format:^c,ap:x||4
+__vsnprintf|i|s:*c,maxlen:z,format:^c,arg:x||3
+__vsnprintf_chk|i|s:*c,n:z,flag:i,slen:z,format:^c,ap:x||4
+__vsprintf_chk|i|s:*c,flag:i,slen:z,format:^c,ap:x||4
+__vsscanf|i|s:^c,format:^c,arg:x||3
+__vswprintf_chk|i|s:*w,n:z,flag:i,s_len:z,format:^w,arg:x||d
+__vsyslog_chk|v|pri:i,flag:i,fmt:^c,ap:x||w
+__vwprintf_chk|i|flag:i,format:^w,ap:x||d
+__wait|#__pid_t;|stat_loc:*i||47
+__waitpid|#__pid_t;|pid:#__pid_t;,stat_loc:*i,options:i||47
+__wcpcpy_chk|*w|dest:*w,src:^w,destlen:z||d
+__wcpncpy_chk|*w|dest:*w,src:^w,n:z,destlen:z||d
+__wcrtomb_chk|z|s:*c,wchar:w,p:*#mbstate_t;,buflen:z||d
+__wcscasecmp_l|i|s1:^w,s2:^w,loc:#locale_t;||i
+__wcscat_chk|*w|dest:*w,src:^w,destlen:z||d
+__wcscoll_l|i|s1:^w,s2:^w,loc:#locale_t;||i
+__wcscpy_chk|*w|dest:*w,src:^w,n:z||d
+__wcsftime_l|z|s:*w,maxsize:z,format:^w,tp:^@struct tm;,loc:#locale_t;||i
+__wcslcat_chk|z|dest:*w,src:^w,n:z,destlen:z||d
+__wcslcpy_chk|z|dest:*w,src:^w,n:z,destlen:z||d
+__wcsncasecmp_l|i|s1:^w,s2:^w,n:z,loc:#locale_t;||i
+__wcsncat_chk|*w|dest:*w,src:^w,n:z,destlen:z||d
+__wcsncpy_chk|*w|dest:*w,src:^w,n:z,destlen:z||d
+__wcsnrtombs_chk|z|dst:*c,src:*^w,nwc:z,len:z,ps:*#mbstate_t;,dstlen:z||d
+__wcsrtombs_chk|z|dst:*c,src:*^w,len:z,ps:*#mbstate_t;,dstlen:z||d
+__wcstombs_chk|z|dst:*c,src:^w,len:z,dstlen:z||m
+__wcsxfrm_l|z|s1:*w,s2:^w,n:z,loc:#locale_t;||i
+__wctomb_chk|i|s:*c,wchar:w,buflen:z||m
+__wctrans_l|#wctrans_t;|property:^c,locale:#locale_t;||34
+__wctype_l|#wctype_t;|property:^c,locale:#locale_t;||34
+__wmemcpy_chk|*w|s1:*w,s2:^w,n:z,ns1:z||d
+__wmemmove_chk|*w|s1:*w,s2:^w,n:z,ns1:z||d
+__wmempcpy_chk|*w|s1:*w,s2:^w,n:z,ns1:z||d
+__wmemset_chk|*w|s:*w,c:w,n:z,ns:z||d
+__wprintf_chk|i|flag:i,format:^w|vf1|d
+__write|y|fd:i,buf:^v,n:z||1
+__xpg_basename|*c|path:*c||x
+__xpg_sigpause|i|sig:i||k
+__xpg_strerror_r|i|errnum:i,buf:*c,buflen:z||n
+_dl_find_object|i|address:*v,result:*@struct dl_find_object;||y
+_dl_mcount_wrapper_check|v|selfpc:*v||z
+_exit|v|status:i|n|1
+_flushlbf|v|||b
+_longjmp|v|env:*@struct __jmp_buf_tag;,val:i|n|10
+_obstack_begin|i|a1:*@struct obstack;,a2:i,a3:i,a4:(*vl),a5:(v*v)||11
+_obstack_begin_1|i|a1:*@struct obstack;,a2:i,a3:i,a4:(*v*vl),a5:(v*v*v),a6:*v||11
+_obstack_free|v|a1:*@struct obstack;,a2:*v||11
+_obstack_memory_used|i|a1:*@struct obstack;||11
+_obstack_newchunk|v|a1:*@struct obstack;,a2:i||11
+_setjmp|i|env:*@struct __jmp_buf_tag;||10
+_tolower|i|a1:i||7
+_toupper|i|a1:i||7
+a64l|l|s:^c||0
+abort|v||n|0
+abs|i|x:i||0
+accept|i|fd:i,addr:#__SOCKADDR_ARG;,addr_len:*#socklen_t;||12
+accept4|i|fd:i,addr:#__SOCKADDR_ARG;,addr_len:*#socklen_t;,flags:i||12
+access|i|name:^c,type:i||1
+acct|i|name:^c||1
+acos|d|x:d||13
+acosf|f|x:f||13
+acosf32|#_Float32;|x:#_Float32;||13
+acosf32x|#_Float32x;|x:#_Float32x;||13
+acosf64|#_Float64;|x:#_Float64;||13
+acosf64x|#_Float64x;|x:#_Float64x;||13
+acosh|d|x:d||13
+acoshf|f|x:f||13
+acoshf32|#_Float32;|x:#_Float32;||13
+acoshf32x|#_Float32x;|x:#_Float32x;||13
+acoshf64|#_Float64;|x:#_Float64;||13
+acoshf64x|#_Float64x;|x:#_Float64x;||13
+acoshl|e|x:e||13
+acosl|e|x:e||13
+acospi|d|x:d||13
+acospif|f|x:f||13
+acospif32|#_Float32;|x:#_Float32;||13
+acospif32x|#_Float32x;|x:#_Float32x;||13
+acospif64|#_Float64;|x:#_Float64;||13
+acospif64x|#_Float64x;|x:#_Float64x;||13
+acospil|e|x:e||13
+addmntent|i|stream:*#FILE;,mnt:^@struct mntent;||14
+adjtime|i|delta:^@struct timeval;,olddelta:*@struct timeval;||15
+adjtimex|i|ntx:*@struct timex;||16
+aio_cancel|i|fildes:i,aiocbp:*@struct aiocb;||17
+aio_cancel64|i|fildes:i,aiocbp:*@struct aiocb64;||17
+aio_error|i|aiocbp:^@struct aiocb;||17
+aio_error64|i|aiocbp:^@struct aiocb64;||17
+aio_fsync|i|operation:i,aiocbp:*@struct aiocb;||17
+aio_fsync64|i|operation:i,aiocbp:*@struct aiocb64;||17
+aio_init|v|init:^@struct aioinit;||17
+aio_read|i|aiocbp:*@struct aiocb;||17
+aio_read64|i|aiocbp:*@struct aiocb64;||17
+aio_return|#__ssize_t;|aiocbp:*@struct aiocb;||17
+aio_return64|#__ssize_t;|aiocbp:*@struct aiocb64;||17
+aio_suspend|i|list:^^@struct aiocb;,nent:i,timeout:^@struct timespec;||17
+aio_suspend64|i|list:^^@struct aiocb64;,nent:i,timeout:^@struct timespec;||17
+aio_write|i|aiocbp:*@struct aiocb;||17
+aio_write64|i|aiocbp:*@struct aiocb64;||17
+alarm|u|seconds:u||1
+aligned_alloc|*v|alignment:z,size:z||0
+alphasort|i|e1:*^@struct dirent;,e2:*^@struct dirent;||18
+alphasort64|i|e1:*^@struct dirent64;,e2:*^@struct dirent64;||18
+arc4random|#__uint32_t;|||0
+arc4random_buf|v|buf:*v,size:z||0
+arc4random_uniform|#__uint32_t;|upper_bound:#__uint32_t;||0
+argp_error|v|state:^@struct argp_state;,fmt:^c|vf1|19
+argp_failure|v|state:^@struct argp_state;,status:i,errnum:i,fmt:^c|vf3|19
+argp_help|v|argp:^@struct argp;,stream:*#FILE;,flags:u,name:*c||19
+argp_parse|#error_t;|argp:^@struct argp;,argc:i,argv:**c,flags:u,arg_index:*i,input:*v||19
+argp_state_help|v|state:^@struct argp_state;,stream:*#FILE;,flags:u||19
+argp_usage|v|state:^@struct argp_state;||19
+argz_add|#error_t;|argz:**c,argz_len:*z,str:^c||2
+argz_add_sep|#error_t;|argz:**c,argz_len:*z,string:^c,delim:i||2
+argz_append|#error_t;|argz:**c,argz_len:*z,buf:^c,buf_len:z||2
+argz_count|z|argz:^c,len:z||2
+argz_create|#error_t;|argv:^*c,argz:**c,len:*z||2
+argz_create_sep|#error_t;|string:^c,sep:i,argz:**c,len:*z||2
+argz_delete|v|argz:**c,argz_len:*z,entry:*c||2
+argz_extract|v|argz:^c,len:z,argv:**c||2
+argz_insert|#error_t;|argz:**c,argz_len:*z,before:*c,entry:^c||2
+argz_next|*c|argz:^c,argz_len:z,entry:^c||2
+argz_replace|#error_t;|argz:**c,argz_len:*z,str:^c,with:^c,replace_count:*u||2
+argz_stringify|v|argz:*c,len:z,sep:i||2
+asctime|*c|tp:^@struct tm;||1a
+asctime_r|*c|tp:^@struct tm;,buf:*c||1a
+asin|d|x:d||13
+asinf|f|x:f||13
+asinf32|#_Float32;|x:#_Float32;||13
+asinf32x|#_Float32x;|x:#_Float32x;||13
+asinf64|#_Float64;|x:#_Float64;||13
+asinf64x|#_Float64x;|x:#_Float64x;||13
+asinh|d|x:d||13
+asinhf|f|x:f||13
+asinhf32|#_Float32;|x:#_Float32;||13
+asinhf32x|#_Float32x;|x:#_Float32x;||13
+asinhf64|#_Float64;|x:#_Float64;||13
+asinhf64x|#_Float64x;|x:#_Float64x;||13
+asinhl|e|x:e||13
+asinl|e|x:e||13
+asinpi|d|x:d||13
+asinpif|f|x:f||13
+asinpif32|#_Float32;|x:#_Float32;||13
+asinpif32x|#_Float32x;|x:#_Float32x;||13
+asinpif64|#_Float64;|x:#_Float64;||13
+asinpif64x|#_Float64x;|x:#_Float64x;||13
+asinpil|e|x:e||13
+asprintf|i|ptr:**c,fmt:^c|vf1|3
+atan|d|x:d||13
+atan2|d|y:d,x:d||13
+atan2f|f|y:f,x:f||13
+atan2f32|#_Float32;|y:#_Float32;,x:#_Float32;||13
+atan2f32x|#_Float32x;|y:#_Float32x;,x:#_Float32x;||13
+atan2f64|#_Float64;|y:#_Float64;,x:#_Float64;||13
+atan2f64x|#_Float64x;|y:#_Float64x;,x:#_Float64x;||13
+atan2l|e|y:e,x:e||13
+atan2pi|d|y:d,x:d||13
+atan2pif|f|y:f,x:f||13
+atan2pif32|#_Float32;|y:#_Float32;,x:#_Float32;||13
+atan2pif32x|#_Float32x;|y:#_Float32x;,x:#_Float32x;||13
+atan2pif64|#_Float64;|y:#_Float64;,x:#_Float64;||13
+atan2pif64x|#_Float64x;|y:#_Float64x;,x:#_Float64x;||13
+atan2pil|e|y:e,x:e||13
+atanf|f|x:f||13
+atanf32|#_Float32;|x:#_Float32;||13
+atanf32x|#_Float32x;|x:#_Float32x;||13
+atanf64|#_Float64;|x:#_Float64;||13
+atanf64x|#_Float64x;|x:#_Float64x;||13
+atanh|d|x:d||13
+atanhf|f|x:f||13
+atanhf32|#_Float32;|x:#_Float32;||13
+atanhf32x|#_Float32x;|x:#_Float32x;||13
+atanhf64|#_Float64;|x:#_Float64;||13
+atanhf64x|#_Float64x;|x:#_Float64x;||13
+atanhl|e|x:e||13
+atanl|e|x:e||13
+atanpi|d|x:d||13
+atanpif|f|x:f||13
+atanpif32|#_Float32;|x:#_Float32;||13
+atanpif32x|#_Float32x;|x:#_Float32x;||13
+atanpif64|#_Float64;|x:#_Float64;||13
+atanpif64x|#_Float64x;|x:#_Float64x;||13
+atanpil|e|x:e||13
+atof|d|nptr:^c||0
+atoi|i|nptr:^c||0
+atol|l|nptr:^c||0
+atoll|q|nptr:^c||0
+backtrace|i|array:**v,size:i||1b
+backtrace_symbols|**c|array:^*v,size:i||1b
+backtrace_symbols_fd|v|array:^*v,size:i,fd:i||1b
+basename|*c|filename:^c||n
+bcmp|i|s1:^v,s2:^v,n:z||1c
+bcopy|v|src:^v,dest:*v,n:z||1c
+bind|i|fd:i,addr:#__CONST_SOCKADDR_ARG;,len:#socklen_t;||12
+bind_textdomain_codeset|*c|domainname:^c,codeset:^c||8
+bindresvport|i|sockfd:i,sock_in:*@struct sockaddr_in;||1d
+bindtextdomain|*c|domainname:^c,dirname:^c||8
+brk|i|addr:*v||1
+bsd_signal|#__sighandler_t;|sig:i,handler:#__sighandler_t;||k
+bsearch|*v|key:^v,base:^v,nmemb:z,size:z,compar:#__compar_fn_t;||0
+btowc|#wint_t;|c:i||i
+bzero|v|s:*v,n:z||1c
+c16rtomb|z|s:*c,c16:#char16_t;,ps:*#mbstate_t;||1e
+c32rtomb|z|s:*c,c32:#char32_t;,ps:*#mbstate_t;||1e
+c8rtomb|z|s:*c,c8:#char8_t;,ps:*#mbstate_t;||1e
+call_once|v|flag:*#once_flag;,func:(v)||1f
+calloc|*v|nmemb:z,size:z||1g
+canonicalize|i|cx:*d,x:^d||13
+canonicalize_file_name|*c|name:^c||0
+canonicalizef|i|cx:*f,x:^f||13
+canonicalizef32|i|cx:*#_Float32;,x:^#_Float32;||13
+canonicalizef32x|i|cx:*#_Float32x;,x:^#_Float32x;||13
+canonicalizef64|i|cx:*#_Float64;,x:^#_Float64;||13
+canonicalizef64x|i|cx:*#_Float64x;,x:^#_Float64x;||13
+canonicalizel|i|cx:*e,x:^e||13
+catclose|i|catalog:#nl_catd;||1h
+catgets|*c|catalog:#nl_catd;,set:i,number:i,string:^c||1h
+catopen|#nl_catd;|cat_name:^c,flag:i||1h
+cbrt|d|x:d||13
+cbrtf|f|x:f||13
+cbrtf32|#_Float32;|x:#_Float32;||13
+cbrtf32x|#_Float32x;|x:#_Float32x;||13
+cbrtf64|#_Float64;|x:#_Float64;||13
+cbrtf64x|#_Float64x;|x:#_Float64x;||13
+cbrtl|e|x:e||13
+ceil|d|x:d||13
+ceilf|f|x:f||13
+ceilf32|#_Float32;|x:#_Float32;||13
+ceilf32x|#_Float32x;|x:#_Float32x;||13
+ceilf64|#_Float64;|x:#_Float64;||13
+ceilf64x|#_Float64x;|x:#_Float64x;||13
+ceill|e|x:e||13
+cfgetispeed|#speed_t;|termios_p:^@struct termios;||1i
+cfgetospeed|#speed_t;|termios_p:^@struct termios;||1i
+cfmakeraw|v|termios_p:*@struct termios;||1i
+cfree|v|ptr:*v||1g
+cfsetispeed|i|termios_p:*@struct termios;,speed:#speed_t;||1i
+cfsetospeed|i|termios_p:*@struct termios;,speed:#speed_t;||1i
+cfsetspeed|i|termios_p:*@struct termios;,speed:#speed_t;||1i
+chdir|i|path:^c||1
+chmod|i|file:^c,mode:#__mode_t;||1j
+chown|i|file:^c,owner:#__uid_t;,group:#__gid_t;||1
+chroot|i|path:^c||1
+clearenv|i|||0
+clearerr|v|stream:*#FILE;||3
+clearerr_unlocked|v|stream:*#FILE;||3
+clock|#clock_t;|||1a
+clock_adjtime|i|clock_id:#__clockid_t;,utx:*@struct timex;||1k
+clock_getcpuclockid|i|pid:#pid_t;,clock_id:*#clockid_t;||1a
+clock_getres|i|clock_id:#clockid_t;,res:*@struct timespec;||1a
+clock_gettime|i|clock_id:#clockid_t;,tp:*@struct timespec;||1a
+clock_nanosleep|i|clock_id:#clockid_t;,flags:i,req:^@struct timespec;,rem:*@struct timespec;||1a
+clock_settime|i|clock_id:#clockid_t;,tp:^@struct timespec;||1a
+clone|i|fn:(i*v),child_stack:*v,flags:i,arg:*v|v|1l
+close|i|fd:i||1
+close_range|i|fd:u,max_fd:u,flags:i||1
+closedir|i|dirp:*#DIR;||18
+closefrom|v|lowfd:i||1
+closelog|v|||1m
+cnd_broadcast|i|cond:*@cnd_t;||1f
+cnd_destroy|v|COND:*@cnd_t;||1f
+cnd_init|i|cond:*@cnd_t;||1f
+cnd_signal|i|cond:*@cnd_t;||1f
+cnd_timedwait|i|cond:*@cnd_t;,mutex:*@mtx_t;,time_point:^@struct timespec;||1f
+cnd_wait|i|cond:*@cnd_t;,mutex:*@mtx_t;||1f
+confstr|z|name:i,buf:*c,len:z||1
+connect|i|fd:i,addr:#__CONST_SOCKADDR_ARG;,len:#socklen_t;||12
+copy_file_range|y|infd:i,pinoff:*#__off64_t;,outfd:i,poutoff:*#__off64_t;,length:z,flags:u||1
+copysign|d|x:d,y:d||13
+copysignf|f|x:f,y:f||13
+copysignf32|#_Float32;|x:#_Float32;,y:#_Float32;||13
+copysignf32x|#_Float32x;|x:#_Float32x;,y:#_Float32x;||13
+copysignf64|#_Float64;|x:#_Float64;,y:#_Float64;||13
+copysignf64x|#_Float64x;|x:#_Float64x;,y:#_Float64x;||13
+copysignl|e|x:e,y:e||13
+cos|d|x:d||13
+cosf|f|x:f||13
+cosf32|#_Float32;|x:#_Float32;||13
+cosf32x|#_Float32x;|x:#_Float32x;||13
+cosf64|#_Float64;|x:#_Float64;||13
+cosf64x|#_Float64x;|x:#_Float64x;||13
+cosh|d|x:d||13
+coshf|f|x:f||13
+coshf32|#_Float32;|x:#_Float32;||13
+coshf32x|#_Float32x;|x:#_Float32x;||13
+coshf64|#_Float64;|x:#_Float64;||13
+coshf64x|#_Float64x;|x:#_Float64x;||13
+coshl|e|x:e||13
+cosl|e|x:e||13
+cospi|d|x:d||13
+cospif|f|x:f||13
+cospif32|#_Float32;|x:#_Float32;||13
+cospif32x|#_Float32x;|x:#_Float32x;||13
+cospif64|#_Float64;|x:#_Float64;||13
+cospif64x|#_Float64x;|x:#_Float64x;||13
+cospil|e|x:e||13
+creat|i|file:^c,mode:#mode_t;||1n
+creat64|i|file:^c,mode:#mode_t;||1n
+ctermid|*c|s:*c||3
+ctime|*c|timer:^#time_t;||1a
+ctime_r|*c|timer:^#time_t;,buf:*c||1a
+cuserid|*c|s:*c||3
+daddl|d|x:e,y:e||1o
+daemon|i|nochdir:i,noclose:i||1
+dcgettext|*c|domainname:^c,msgid:^c,category:i||8
+dcngettext|*c|domainname:^c,msgid1:^c,msgid2:^c,n:m,category:i||8
+ddivl|d|x:e,y:e||1o
+dfmal|d|x:e,y:e,z:e||1o
+dgettext|*c|domainname:^c,msgid:^c||8
+difftime|d|time1:#time_t;,time0:#time_t;||1a
+dirfd|i|dirp:*#DIR;||18
+dirname|*c|path:*c||x
+div|@div_t;|numer:i,denom:i||0
+dl_iterate_phdr|i|callback:(i*@struct dl_phdr_info;z*v),data:*v||1p
+dladdr|i|address:^v,info:*@Dl_info;||y
+dladdr1|i|address:^v,info:*@Dl_info;,extra_info:**v,flags:i||y
+dlclose|i|handle:*v||y
+dlerror|*c|||y
+dlinfo|i|handle:*v,request:i,arg:*v||y
+dlmopen|*v|nsid:#Lmid_t;,file:^c,mode:i||y
+dlopen|*v|file:^c,mode:i||y
+dlsym|*v|handle:*v,name:^c||y
+dlvsym|*v|handle:*v,name:^c,version:^c||y
+dmull|d|x:e,y:e||1o
+dn_comp|i|a1:^c,a2:*h,a3:i,a4:**h,a5:**h||t
+dn_expand|i|a1:^h,a2:^h,a3:^h,a4:*c,a5:i||t
+dn_skipname|i|a1:^h,a2:^h||t
+dngettext|*c|domainname:^c,msgid1:^c,msgid2:^c,n:m||8
+dprintf|i|fd:i,fmt:^c|vf1|3
+drand48|d|||0
+drand48_r|i|buffer:*@struct drand48_data;,result:*d||0
+drem|d|x:d,y:d||13
+dremf|f|x:f,y:f||13
+dreml|e|x:e,y:e||13
+dsqrtl|d|x:e||1o
+dsubl|d|x:e,y:e||1o
+dup|i|fd:i||1
+dup2|i|fd:i,fd2:i||1
+dup3|i|fd:i,fd2:i,flags:i||1
+duplocale|#locale_t;|dataset:#locale_t;||1q
+dysize|i|year:i||1a
+eaccess|i|name:^c,type:i||1
+ecvt|*c|value:d,ndigit:i,decpt:*i,sign:*i||0
+ecvt_r|i|value:d,ndigit:i,decpt:*i,sign:*i,buf:*c,len:z||0
+endaliasent|v|||1r
+endfsent|v|||1s
+endgrent|v|||1t
+endhostent|v|||g
+endmntent|i|stream:*#FILE;||14
+endnetent|v|||g
+endnetgrent|v|||g
+endprotoent|v|||g
+endpwent|v|||1u
+endrpcent|v|||1v
+endservent|v|||g
+endspent|v|||1w
+endttyent|i|||1x
+endusershell|v|||1
+endutent|v|||1y
+endutxent|v|||1z
+envz_add|#error_t;|envz:**c,envz_len:*z,name:^c,value:^c||20
+envz_entry|*c|envz:^c,envz_len:z,name:^c||20
+envz_get|*c|envz:^c,envz_len:z,name:^c||20
+envz_merge|#error_t;|envz:**c,envz_len:*z,envz2:^c,envz2_len:z,override:i||20
+envz_remove|v|envz:**c,envz_len:*z,name:^c||20
+envz_strip|v|envz:**c,envz_len:*z||20
+epoll_create|i|size:i||21
+epoll_create1|i|flags:i||21
+epoll_ctl|i|epfd:i,op:i,fd:i,event:*@struct epoll_event;||21
+epoll_pwait|i|epfd:i,events:*@struct epoll_event;,maxevents:i,timeout:i,ss:^@__sigset_t;||21
+epoll_pwait2|i|epfd:i,events:*@struct epoll_event;,maxevents:i,timeout:^@struct timespec;,ss:^@__sigset_t;||21
+epoll_wait|i|epfd:i,events:*@struct epoll_event;,maxevents:i,timeout:i||21
+erand48|d|xsubi:*t||0
+erand48_r|i|xsubi:*t,buffer:*@struct drand48_data;,result:*d||0
+erf|d|a1:d||13
+erfc|d|a1:d||13
+erfcf|f|a1:f||13
+erfcf32|#_Float32;|a1:#_Float32;||13
+erfcf32x|#_Float32x;|a1:#_Float32x;||13
+erfcf64|#_Float64;|a1:#_Float64;||13
+erfcf64x|#_Float64x;|a1:#_Float64x;||13
+erfcl|e|a1:e||13
+erff|f|a1:f||13
+erff32|#_Float32;|a1:#_Float32;||13
+erff32x|#_Float32x;|a1:#_Float32x;||13
+erff64|#_Float64;|a1:#_Float64;||13
+erff64x|#_Float64x;|a1:#_Float64x;||13
+erfl|e|a1:e||13
+err|v|status:i,format:^c|nvf1|22
+error|v|status:i,errnum:i,format:^c|vf2|23
+error_at_line|v|status:i,errnum:i,fname:^c,lineno:u,format:^c|vf4|23
+errx|v|status:i,format:^c|nvf1|22
+ether_aton|*@struct ether_addr;|asc:^c||24
+ether_aton_r|*@struct ether_addr;|asc:^c,addr:*@struct ether_addr;||24
+ether_hostton|i|hostname:^c,addr:*@struct ether_addr;||24
+ether_line|i|line:^c,addr:*@struct ether_addr;,hostname:*c||24
+ether_ntoa|*c|addr:^@struct ether_addr;||24
+ether_ntoa_r|*c|addr:^@struct ether_addr;,buf:*c||24
+ether_ntohost|i|hostname:*c,addr:^@struct ether_addr;||24
+euidaccess|i|name:^c,type:i||1
+eventfd|i|count:u,flags:i||25
+eventfd_read|i|fd:i,value:*#eventfd_t;||25
+eventfd_write|i|fd:i,value:#eventfd_t;||25
+execl|i|path:^c,arg:^c|v|1
+execle|i|path:^c,arg:^c|v|1
+execlp|i|file:^c,arg:^c|v|1
+execv|i|path:^c,argv:^*c||1
+execve|i|path:^c,argv:^*c,envp:^*c||1
+execveat|i|fd:i,path:^c,argv:^*c,envp:^*c,flags:i||1
+execvp|i|file:^c,argv:^*c||1
+execvpe|i|file:^c,argv:^*c,envp:^*c||1
+exit|v|status:i|n|0
+exp|d|x:d||13
+exp10|d|x:d||13
+exp10f|f|x:f||13
+exp10f32|#_Float32;|x:#_Float32;||13
+exp10f32x|#_Float32x;|x:#_Float32x;||13
+exp10f64|#_Float64;|x:#_Float64;||13
+exp10f64x|#_Float64x;|x:#_Float64x;||13
+exp10l|e|x:e||13
+exp10m1|d|x:d||13
+exp10m1f|f|x:f||13
+exp10m1f32|#_Float32;|x:#_Float32;||13
+exp10m1f32x|#_Float32x;|x:#_Float32x;||13
+exp10m1f64|#_Float64;|x:#_Float64;||13
+exp10m1f64x|#_Float64x;|x:#_Float64x;||13
+exp10m1l|e|x:e||13
+exp2|d|x:d||13
+exp2f|f|x:f||13
+exp2f32|#_Float32;|x:#_Float32;||13
+exp2f32x|#_Float32x;|x:#_Float32x;||13
+exp2f64|#_Float64;|x:#_Float64;||13
+exp2f64x|#_Float64x;|x:#_Float64x;||13
+exp2l|e|x:e||13
+exp2m1|d|x:d||13
+exp2m1f|f|x:f||13
+exp2m1f32|#_Float32;|x:#_Float32;||13
+exp2m1f32x|#_Float32x;|x:#_Float32x;||13
+exp2m1f64|#_Float64;|x:#_Float64;||13
+exp2m1f64x|#_Float64x;|x:#_Float64x;||13
+exp2m1l|e|x:e||13
+expf|f|x:f||13
+expf32|#_Float32;|x:#_Float32;||13
+expf32x|#_Float32x;|x:#_Float32x;||13
+expf64|#_Float64;|x:#_Float64;||13
+expf64x|#_Float64x;|x:#_Float64x;||13
+expl|e|x:e||13
+explicit_bzero|v|s:*v,n:z||n
+expm1|d|x:d||13
+expm1f|f|x:f||13
+expm1f32|#_Float32;|x:#_Float32;||13
+expm1f32x|#_Float32x;|x:#_Float32x;||13
+expm1f64|#_Float64;|x:#_Float64;||13
+expm1f64x|#_Float64x;|x:#_Float64x;||13
+expm1l|e|x:e||13
+f32addf32x|#_Float32;|x:#_Float32x;,y:#_Float32x;||1o
+f32addf64|#_Float32;|x:#_Float64;,y:#_Float64;||1o
+f32addf64x|#_Float32;|x:#_Float64x;,y:#_Float64x;||1o
+f32divf32x|#_Float32;|x:#_Float32x;,y:#_Float32x;||1o
+f32divf64|#_Float32;|x:#_Float64;,y:#_Float64;||1o
+f32divf64x|#_Float32;|x:#_Float64x;,y:#_Float64x;||1o
+f32fmaf32x|#_Float32;|x:#_Float32x;,y:#_Float32x;,z:#_Float32x;||1o
+f32fmaf64|#_Float32;|x:#_Float64;,y:#_Float64;,z:#_Float64;||1o
+f32fmaf64x|#_Float32;|x:#_Float64x;,y:#_Float64x;,z:#_Float64x;||1o
+f32mulf32x|#_Float32;|x:#_Float32x;,y:#_Float32x;||1o
+f32mulf64|#_Float32;|x:#_Float64;,y:#_Float64;||1o
+f32mulf64x|#_Float32;|x:#_Float64x;,y:#_Float64x;||1o
+f32sqrtf32x|#_Float32;|x:#_Float32x;||1o
+f32sqrtf64|#_Float32;|x:#_Float64;||1o
+f32sqrtf64x|#_Float32;|x:#_Float64x;||1o
+f32subf32x|#_Float32;|x:#_Float32x;,y:#_Float32x;||1o
+f32subf64|#_Float32;|x:#_Float64;,y:#_Float64;||1o
+f32subf64x|#_Float32;|x:#_Float64x;,y:#_Float64x;||1o
+f32xaddf64|#_Float32x;|x:#_Float64;,y:#_Float64;||1o
+f32xaddf64x|#_Float32x;|x:#_Float64x;,y:#_Float64x;||1o
+f32xdivf64|#_Float32x;|x:#_Float64;,y:#_Float64;||1o
+f32xdivf64x|#_Float32x;|x:#_Float64x;,y:#_Float64x;||1o
+f32xfmaf64|#_Float32x;|x:#_Float64;,y:#_Float64;,z:#_Float64;||1o
+f32xfmaf64x|#_Float32x;|x:#_Float64x;,y:#_Float64x;,z:#_Float64x;||1o
+f32xmulf64|#_Float32x;|x:#_Float64;,y:#_Float64;||1o
+f32xmulf64x|#_Float32x;|x:#_Float64x;,y:#_Float64x;||1o
+f32xsqrtf64|#_Float32x;|x:#_Float64;||1o
+f32xsqrtf64x|#_Float32x;|x:#_Float64x;||1o
+f32xsubf64|#_Float32x;|x:#_Float64;,y:#_Float64;||1o
+f32xsubf64x|#_Float32x;|x:#_Float64x;,y:#_Float64x;||1o
+f64addf64x|#_Float64;|x:#_Float64x;,y:#_Float64x;||1o
+f64divf64x|#_Float64;|x:#_Float64x;,y:#_Float64x;||1o
+f64fmaf64x|#_Float64;|x:#_Float64x;,y:#_Float64x;,z:#_Float64x;||1o
+f64mulf64x|#_Float64;|x:#_Float64x;,y:#_Float64x;||1o
+f64sqrtf64x|#_Float64;|x:#_Float64x;||1o
+f64subf64x|#_Float64;|x:#_Float64x;,y:#_Float64x;||1o
+fabs|d|x:d||13
+fabsf|f|x:f||13
+fabsf32|#_Float32;|x:#_Float32;||13
+fabsf32x|#_Float32x;|x:#_Float32x;||13
+fabsf64|#_Float64;|x:#_Float64;||13
+fabsf64x|#_Float64x;|x:#_Float64x;||13
+fabsl|e|x:e||13
+faccessat|i|fd:i,file:^c,type:i,flag:i||1
+fadd|f|x:d,y:d||1o
+faddl|f|x:e,y:e||1o
+fallocate|i|fd:i,mode:i,offset:#__off_t;,len:#__off_t;||26
+fallocate64|i|fd:i,mode:i,offset:#__off64_t;,len:#__off64_t;||26
+fchdir|i|fd:i||1
+fchmod|i|fd:i,mode:#__mode_t;||1j
+fchmodat|i|fd:i,file:^c,mode:#__mode_t;,flag:i||1j
+fchown|i|fd:i,owner:#__uid_t;,group:#__gid_t;||1
+fchownat|i|fd:i,file:^c,owner:#__uid_t;,group:#__gid_t;,flag:i||1
+fclose|i|stream:*#FILE;||3
+fcloseall|i|||3
+fcntl|i|fd:i,cmd:i|v|1n
+fcntl64|i|fd:i,cmd:i|v|1n
+fcvt|*c|value:d,ndigit:i,decpt:*i,sign:*i||0
+fcvt_r|i|value:d,ndigit:i,decpt:*i,sign:*i,buf:*c,len:z||0
+fdatasync|i|fildes:i||1
+fdim|d|x:d,y:d||13
+fdimf|f|x:f,y:f||13
+fdimf32|#_Float32;|x:#_Float32;,y:#_Float32;||13
+fdimf32x|#_Float32x;|x:#_Float32x;,y:#_Float32x;||13
+fdimf64|#_Float64;|x:#_Float64;,y:#_Float64;||13
+fdimf64x|#_Float64x;|x:#_Float64x;,y:#_Float64x;||13
+fdiml|e|x:e,y:e||13
+fdiv|f|x:d,y:d||1o
+fdivl|f|x:e,y:e||1o
+fdopen|*#FILE;|fd:i,modes:^c||3
+fdopendir|*#DIR;|fd:i||18
+feclearexcept|i|excepts:i||27
+fedisableexcept|i|excepts:i||27
+feenableexcept|i|excepts:i||27
+fegetenv|i|envp:*@fenv_t;||27
+fegetexcept|i|||27
+fegetexceptflag|i|flagp:*#fexcept_t;,excepts:i||27
+fegetmode|i|modep:*@femode_t;||27
+fegetround|i|||27
+feholdexcept|i|envp:*@fenv_t;||27
+feof|i|stream:*#FILE;||3
+feof_unlocked|i|stream:*#FILE;||3
+feraiseexcept|i|excepts:i||27
+ferror|i|stream:*#FILE;||3
+ferror_unlocked|i|stream:*#FILE;||3
+fesetenv|i|envp:^@fenv_t;||27
+fesetexcept|i|excepts:i||27
+fesetexceptflag|i|flagp:^#fexcept_t;,excepts:i||27
+fesetmode|i|modep:^@femode_t;||27
+fesetround|i|rounding_direction:i||27
+fetestexcept|i|excepts:i||27
+fetestexceptflag|i|flagp:^#fexcept_t;,excepts:i||27
+feupdateenv|i|envp:^@fenv_t;||27
+fexecve|i|fd:i,argv:^*c,envp:^*c||1
+fflush|i|stream:*#FILE;||3
+fflush_unlocked|i|stream:*#FILE;||3
+ffma|f|x:d,y:d,z:d||1o
+ffmal|f|x:e,y:e,z:e||1o
+ffs|i|i:i||1c
+ffsl|i|l:l||1c
+ffsll|i|ll:q||1c
+fgetc|i|stream:*#FILE;||3
+fgetc_unlocked|i|stream:*#FILE;||3
+fgetgrent|*@struct group;|stream:*#FILE;||1t
+fgetgrent_r|i|stream:*#FILE;,resultbuf:*@struct group;,buffer:*c,buflen:z,result:**@struct group;||1t
+fgetpos|i|stream:*#FILE;,pos:*#fpos_t;||3
+fgetpos64|i|stream:*#FILE;,pos:*#fpos64_t;||3
+fgetpwent|*@struct passwd;|stream:*#FILE;||1u
+fgetpwent_r|i|stream:*#FILE;,resultbuf:*@struct passwd;,buffer:*c,buflen:z,result:**@struct passwd;||1u
+fgets|*c|s:*c,n:i,stream:*#FILE;||3
+fgets_unlocked|*c|s:*c,n:i,stream:*#FILE;||3
+fgetspent|*@struct spwd;|stream:*#FILE;||1w
+fgetspent_r|i|stream:*#FILE;,result_buf:*@struct spwd;,buffer:*c,buflen:z,result:**@struct spwd;||1w
+fgetwc|#wint_t;|stream:*#__FILE;||i
+fgetwc_unlocked|#wint_t;|stream:*#__FILE;||i
+fgetws|*w|ws:*w,n:i,stream:*#__FILE;||i
+fgetws_unlocked|*w|ws:*w,n:i,stream:*#__FILE;||i
+fgetxattr|y|fd:i,name:^c,value:*v,size:z||28
+fileno|i|stream:*#FILE;||3
+fileno_unlocked|i|stream:*#FILE;||3
+finite|i|value:d||13
+finitef|i|value:f||13
+finitel|i|value:e||13
+flistxattr|y|fd:i,list:*c,size:z||28
+flock|i|fd:i,operation:i||29
+flockfile|v|stream:*#FILE;||3
+floor|d|x:d||13
+floorf|f|x:f||13
+floorf32|#_Float32;|x:#_Float32;||13
+floorf32x|#_Float32x;|x:#_Float32x;||13
+floorf64|#_Float64;|x:#_Float64;||13
+floorf64x|#_Float64x;|x:#_Float64x;||13
+floorl|e|x:e||13
+fma|d|x:d,y:d,z:d||13
+fmaf|f|x:f,y:f,z:f||13
+fmaf32|#_Float32;|x:#_Float32;,y:#_Float32;,z:#_Float32;||13
+fmaf32x|#_Float32x;|x:#_Float32x;,y:#_Float32x;,z:#_Float32x;||13
+fmaf64|#_Float64;|x:#_Float64;,y:#_Float64;,z:#_Float64;||13
+fmaf64x|#_Float64x;|x:#_Float64x;,y:#_Float64x;,z:#_Float64x;||13
+fmal|e|x:e,y:e,z:e||13
+fmax|d|x:d,y:d||13
+fmaxf|f|x:f,y:f||13
+fmaxf32|#_Float32;|x:#_Float32;,y:#_Float32;||13
+fmaxf32x|#_Float32x;|x:#_Float32x;,y:#_Float32x;||13
+fmaxf64|#_Float64;|x:#_Float64;,y:#_Float64;||13
+fmaxf64x|#_Float64x;|x:#_Float64x;,y:#_Float64x;||13
+fmaximum|d|x:d,y:d||13
+fmaximum_mag|d|x:d,y:d||13
+fmaximum_mag_num|d|x:d,y:d||13
+fmaximum_mag_numf|f|x:f,y:f||13
+fmaximum_mag_numf32|#_Float32;|x:#_Float32;,y:#_Float32;||13
+fmaximum_mag_numf32x|#_Float32x;|x:#_Float32x;,y:#_Float32x;||13
+fmaximum_mag_numf64|#_Float64;|x:#_Float64;,y:#_Float64;||13
+fmaximum_mag_numf64x|#_Float64x;|x:#_Float64x;,y:#_Float64x;||13
+fmaximum_mag_numl|e|x:e,y:e||13
+fmaximum_magf|f|x:f,y:f||13
+fmaximum_magf32|#_Float32;|x:#_Float32;,y:#_Float32;||13
+fmaximum_magf32x|#_Float32x;|x:#_Float32x;,y:#_Float32x;||13
+fmaximum_magf64|#_Float64;|x:#_Float64;,y:#_Float64;||13
+fmaximum_magf64x|#_Float64x;|x:#_Float64x;,y:#_Float64x;||13
+fmaximum_magl|e|x:e,y:e||13
+fmaximum_num|d|x:d,y:d||13
+fmaximum_numf|f|x:f,y:f||13
+fmaximum_numf32|#_Float32;|x:#_Float32;,y:#_Float32;||13
+fmaximum_numf32x|#_Float32x;|x:#_Float32x;,y:#_Float32x;||13
+fmaximum_numf64|#_Float64;|x:#_Float64;,y:#_Float64;||13
+fmaximum_numf64x|#_Float64x;|x:#_Float64x;,y:#_Float64x;||13
+fmaximum_numl|e|x:e,y:e||13
+fmaximumf|f|x:f,y:f||13
+fmaximumf32|#_Float32;|x:#_Float32;,y:#_Float32;||13
+fmaximumf32x|#_Float32x;|x:#_Float32x;,y:#_Float32x;||13
+fmaximumf64|#_Float64;|x:#_Float64;,y:#_Float64;||13
+fmaximumf64x|#_Float64x;|x:#_Float64x;,y:#_Float64x;||13
+fmaximuml|e|x:e,y:e||13
+fmaxl|e|x:e,y:e||13
+fmaxmag|d|x:d,y:d||13
+fmaxmagf|f|x:f,y:f||13
+fmaxmagf32|#_Float32;|x:#_Float32;,y:#_Float32;||13
+fmaxmagf32x|#_Float32x;|x:#_Float32x;,y:#_Float32x;||13
+fmaxmagf64|#_Float64;|x:#_Float64;,y:#_Float64;||13
+fmaxmagf64x|#_Float64x;|x:#_Float64x;,y:#_Float64x;||13
+fmaxmagl|e|x:e,y:e||13
+fmemopen|*#FILE;|s:*v,len:z,modes:^c||3
+fmin|d|x:d,y:d||13
+fminf|f|x:f,y:f||13
+fminf32|#_Float32;|x:#_Float32;,y:#_Float32;||13
+fminf32x|#_Float32x;|x:#_Float32x;,y:#_Float32x;||13
+fminf64|#_Float64;|x:#_Float64;,y:#_Float64;||13
+fminf64x|#_Float64x;|x:#_Float64x;,y:#_Float64x;||13
+fminimum|d|x:d,y:d||13
+fminimum_mag|d|x:d,y:d||13
+fminimum_mag_num|d|x:d,y:d||13
+fminimum_mag_numf|f|x:f,y:f||13
+fminimum_mag_numf32|#_Float32;|x:#_Float32;,y:#_Float32;||13
+fminimum_mag_numf32x|#_Float32x;|x:#_Float32x;,y:#_Float32x;||13
+fminimum_mag_numf64|#_Float64;|x:#_Float64;,y:#_Float64;||13
+fminimum_mag_numf64x|#_Float64x;|x:#_Float64x;,y:#_Float64x;||13
+fminimum_mag_numl|e|x:e,y:e||13
+fminimum_magf|f|x:f,y:f||13
+fminimum_magf32|#_Float32;|x:#_Float32;,y:#_Float32;||13
+fminimum_magf32x|#_Float32x;|x:#_Float32x;,y:#_Float32x;||13
+fminimum_magf64|#_Float64;|x:#_Float64;,y:#_Float64;||13
+fminimum_magf64x|#_Float64x;|x:#_Float64x;,y:#_Float64x;||13
+fminimum_magl|e|x:e,y:e||13
+fminimum_num|d|x:d,y:d||13
+fminimum_numf|f|x:f,y:f||13
+fminimum_numf32|#_Float32;|x:#_Float32;,y:#_Float32;||13
+fminimum_numf32x|#_Float32x;|x:#_Float32x;,y:#_Float32x;||13
+fminimum_numf64|#_Float64;|x:#_Float64;,y:#_Float64;||13
+fminimum_numf64x|#_Float64x;|x:#_Float64x;,y:#_Float64x;||13
+fminimum_numl|e|x:e,y:e||13
+fminimumf|f|x:f,y:f||13
+fminimumf32|#_Float32;|x:#_Float32;,y:#_Float32;||13
+fminimumf32x|#_Float32x;|x:#_Float32x;,y:#_Float32x;||13
+fminimumf64|#_Float64;|x:#_Float64;,y:#_Float64;||13
+fminimumf64x|#_Float64x;|x:#_Float64x;,y:#_Float64x;||13
+fminimuml|e|x:e,y:e||13
+fminl|e|x:e,y:e||13
+fminmag|d|x:d,y:d||13
+fminmagf|f|x:f,y:f||13
+fminmagf32|#_Float32;|x:#_Float32;,y:#_Float32;||13
+fminmagf32x|#_Float32x;|x:#_Float32x;,y:#_Float32x;||13
+fminmagf64|#_Float64;|x:#_Float64;,y:#_Float64;||13
+fminmagf64x|#_Float64x;|x:#_Float64x;,y:#_Float64x;||13
+fminmagl|e|x:e,y:e||13
+fmod|d|x:d,y:d||13
+fmodf|f|x:f,y:f||13
+fmodf32|#_Float32;|x:#_Float32;,y:#_Float32;||13
+fmodf32x|#_Float32x;|x:#_Float32x;,y:#_Float32x;||13
+fmodf64|#_Float64;|x:#_Float64;,y:#_Float64;||13
+fmodf64x|#_Float64x;|x:#_Float64x;,y:#_Float64x;||13
+fmodl|e|x:e,y:e||13
+fmul|f|x:d,y:d||1o
+fmull|f|x:e,y:e||1o
+fnmatch|i|pattern:^c,name:^c,flags:i||2a
+fopen|*#FILE;|filename:^c,modes:^c||3
+fopen64|*#FILE;|filename:^c,modes:^c||3
+fopencookie|*#FILE;|magic_cookie:*v,modes:^c,io_funcs:#cookie_io_functions_t;||3
+fork|#__pid_t;|||1
+forkpty|i|amaster:*i,name:*c,termp:^@struct termios;,winp:^@struct winsize;||2b
+fpathconf|l|fd:i,name:i||1
+fprintf|i|stream:*#FILE;,format:^c|vf1|3
+fputc|i|c:i,stream:*#FILE;||3
+fputc_unlocked|i|c:i,stream:*#FILE;||3
+fputs|i|s:^c,stream:*#FILE;||3
+fputs_unlocked|i|s:^c,stream:*#FILE;||3
+fputwc|#wint_t;|wc:w,stream:*#__FILE;||i
+fputwc_unlocked|#wint_t;|wc:w,stream:*#__FILE;||i
+fputws|i|ws:^w,stream:*#__FILE;||i
+fputws_unlocked|i|ws:^w,stream:*#__FILE;||i
+fread|z|ptr:*v,size:z,n:z,stream:*#FILE;||3
+fread_unlocked|z|ptr:*v,size:z,n:z,stream:*#FILE;||3
+free|v|ptr:*v||1g
+freeaddrinfo|v|ai:*@struct addrinfo;||g
+freeifaddrs|v|ifa:*@struct ifaddrs;||2c
+freelocale|v|dataset:#locale_t;||1q
+fremovexattr|i|fd:i,name:^c||28
+freopen|*#FILE;|filename:^c,modes:^c,stream:*#FILE;||3
+freopen64|*#FILE;|filename:^c,modes:^c,stream:*#FILE;||3
+frexp|d|x:d,exponent:*i||13
+frexpf|f|x:f,exponent:*i||13
+frexpf32|#_Float32;|x:#_Float32;,exponent:*i||13
+frexpf32x|#_Float32x;|x:#_Float32x;,exponent:*i||13
+frexpf64|#_Float64;|x:#_Float64;,exponent:*i||13
+frexpf64x|#_Float64x;|x:#_Float64x;,exponent:*i||13
+frexpl|e|x:e,exponent:*i||13
+fromfp|#__intmax_t;|x:d,round:i,width:u||13
+fromfpf|#__intmax_t;|x:f,round:i,width:u||13
+fromfpf32|#__intmax_t;|x:#_Float32;,round:i,width:u||13
+fromfpf32x|#__intmax_t;|x:#_Float32x;,round:i,width:u||13
+fromfpf64|#__intmax_t;|x:#_Float64;,round:i,width:u||13
+fromfpf64x|#__intmax_t;|x:#_Float64x;,round:i,width:u||13
+fromfpl|#__intmax_t;|x:e,round:i,width:u||13
+fromfpx|#__intmax_t;|x:d,round:i,width:u||13
+fromfpxf|#__intmax_t;|x:f,round:i,width:u||13
+fromfpxf32|#__intmax_t;|x:#_Float32;,round:i,width:u||13
+fromfpxf32x|#__intmax_t;|x:#_Float32x;,round:i,width:u||13
+fromfpxf64|#__intmax_t;|x:#_Float64;,round:i,width:u||13
+fromfpxf64x|#__intmax_t;|x:#_Float64x;,round:i,width:u||13
+fromfpxl|#__intmax_t;|x:e,round:i,width:u||13
+fscanf|i|stream:*#FILE;,format:^c|vs1|3
+fsconfig|i|fd:i,cmd:u,key:^c,value:^v,aux:i||2d
+fseek|i|stream:*#FILE;,off:l,whence:i||3
+fseeko|i|stream:*#FILE;,off:#__off_t;,whence:i||3
+fseeko64|i|stream:*#FILE;,off:#__off64_t;,whence:i||3
+fsetpos|i|stream:*#FILE;,pos:^#fpos_t;||3
+fsetpos64|i|stream:*#FILE;,pos:^#fpos64_t;||3
+fsetxattr|i|fd:i,name:^c,value:^v,size:z,flags:i||28
+fsmount|i|fd:i,flags:u,ms_flags:u||2d
+fsopen|i|fs_name:^c,flags:u||2d
+fspick|i|dfd:i,path:^c,flags:u||2d
+fsqrt|f|x:d||1o
+fsqrtl|f|x:e||1o
+fstat|i|fd:i,buf:*@struct stat;||1j
+fstat64|i|fd:i,buf:*@struct stat64;||1j
+fstatat|i|fd:i,file:^c,buf:*@struct stat;,flag:i||1j
+fstatat64|i|fd:i,file:^c,buf:*@struct stat64;,flag:i||1j
+fstatfs|i|fildes:i,buf:*@struct statfs;||2e
+fstatfs64|i|fildes:i,buf:*@struct statfs64;||2e
+fstatvfs|i|fildes:i,buf:*@struct statvfs;||2f
+fstatvfs64|i|fildes:i,buf:*@struct statvfs64;||2f
+fsub|f|x:d,y:d||1o
+fsubl|f|x:e,y:e||1o
+fsync|i|fd:i||1
+ftell|l|stream:*#FILE;||3
+ftello|#__off_t;|stream:*#FILE;||3
+ftello64|#__off64_t;|stream:*#FILE;||3
+ftime|i|timebuf:*@struct timeb;||2g
+ftok|#key_t;|pathname:^c,proj_id:i||2h
+ftruncate|i|fd:i,length:#__off_t;||1
+ftruncate64|i|fd:i,length:#__off64_t;||1
+ftrylockfile|i|stream:*#FILE;||3
+fts64_children|*#FTSENT64;|a1:*@FTS64;,a2:i||2i
+fts64_close|i|a1:*@FTS64;||2i
+fts64_open|*@FTS64;|a1:^*c,a2:i,a3:(i*^#FTSENT64;*^#FTSENT64;)||2i
+fts64_read|*#FTSENT64;|a1:*@FTS64;||2i
+fts64_set|i|a1:*@FTS64;,a2:*#FTSENT64;,a3:i||2i
+fts_children|*#FTSENT;|a1:*@FTS;,a2:i||2i
+fts_close|i|a1:*@FTS;||2i
+fts_open|*@FTS;|a1:^*c,a2:i,a3:(i*^#FTSENT;*^#FTSENT;)||2i
+fts_read|*#FTSENT;|a1:*@FTS;||2i
+fts_set|i|a1:*@FTS;,a2:*#FTSENT;,a3:i||2i
+ftw|i|dir:^c,func:#__ftw_func_t;,descriptors:i||2j
+ftw64|i|dir:^c,func:#__ftw64_func_t;,descriptors:i||2j
+funlockfile|v|stream:*#FILE;||3
+futimens|i|fd:i,times:^@struct timespec;||1j
+futimes|i|fd:i,tvp:^@struct timeval;||15
+futimesat|i|fd:i,file:^c,tvp:^@struct timeval;||15
+fwide|i|fp:*#__FILE;,mode:i||i
+fwprintf|i|stream:*#__FILE;,format:^w|v|i
+fwrite|z|ptr:^v,size:z,n:z,s:*#FILE;||3
+fwrite_unlocked|z|ptr:^v,size:z,n:z,stream:*#FILE;||3
+fwscanf|i|stream:*#__FILE;,format:^w|vs1|i
+gai_cancel|i|gaicbp:*@struct gaicb;||g
+gai_error|i|req:*@struct gaicb;||g
+gai_strerror|^c|ecode:i||g
+gai_suspend|i|list:^^@struct gaicb;,ent:i,timeout:^@struct timespec;||g
+gamma|d|a1:d||13
+gammaf|f|a1:f||13
+gammal|e|a1:e||13
+gcvt|*c|value:d,ndigit:i,buf:*c||0
+get_avphys_pages|l|||2k
+get_current_dir_name|*c|||1
+get_nprocs|i|||2k
+get_nprocs_conf|i|||2k
+get_phys_pages|l|||2k
+getaddrinfo|i|name:^c,service:^c,req:^@struct addrinfo;,pai:**@struct addrinfo;||g
+getaddrinfo_a|i|mode:i,list:**@struct gaicb;,ent:i,sig:*@struct sigevent;||g
+getaliasbyname|*@struct aliasent;|name:^c||1r
+getaliasbyname_r|i|name:^c,result_buf:*@struct aliasent;,buffer:*c,buflen:z,result:**@struct aliasent;||1r
+getaliasent|*@struct aliasent;|||1r
+getaliasent_r|i|result_buf:*@struct aliasent;,buffer:*c,buflen:z,result:**@struct aliasent;||1r
+getauxval|m|type:m||2l
+getc|i|stream:*#FILE;||3
+getc_unlocked|i|stream:*#FILE;||3
+getchar|i|||3
+getchar_unlocked|i|||3
+getcontext|i|ucp:*#ucontext_t;||2m
+getcpu|i|a1:*u,a2:*u||1l
+getcwd|*c|buf:*c,size:z||1
+getdate|*@struct tm;|string:^c||1a
+getdate_r|i|string:^c,resbufp:*@struct tm;||1a
+getdelim|#__ssize_t;|lineptr:**c,n:*z,delimiter:i,stream:*#FILE;||3
+getdents64|#__ssize_t;|fd:i,buffer:*v,length:z||2n
+getdirentries|#__ssize_t;|fd:i,buf:*c,nbytes:z,basep:*#__off_t;||18
+getdirentries64|#__ssize_t;|fd:i,buf:*c,nbytes:z,basep:*#__off64_t;||18
+getdomainname|i|name:*c,len:z||1
+getdtablesize|i|||1
+getegid|#__gid_t;|||1
+getentropy|i|buffer:*v,length:z||1
+getenv|*c|name:^c||0
+geteuid|#__uid_t;|||1
+getfsent|*@struct fstab;|||1s
+getfsfile|*@struct fstab;|name:^c||1s
+getfsspec|*@struct fstab;|name:^c||1s
+getgid|#__gid_t;|||1
+getgrent|*@struct group;|||1t
+getgrent_r|i|resultbuf:*@struct group;,buffer:*c,buflen:z,result:**@struct group;||1t
+getgrgid|*@struct group;|gid:#__gid_t;||1t
+getgrgid_r|i|gid:#__gid_t;,resultbuf:*@struct group;,buffer:*c,buflen:z,result:**@struct group;||1t
+getgrnam|*@struct group;|name:^c||1t
+getgrnam_r|i|name:^c,resultbuf:*@struct group;,buffer:*c,buflen:z,result:**@struct group;||1t
+getgrouplist|i|user:^c,group:#__gid_t;,groups:*#__gid_t;,ngroups:*i||1t
+getgroups|i|size:i,list:*#__gid_t;||1
+gethostbyaddr|*@struct hostent;|addr:^v,len:#__socklen_t;,type:i||g
+gethostbyaddr_r|i|addr:^v,len:#__socklen_t;,type:i,result_buf:*@struct hostent;,buf:*c,buflen:z,result:**@struct hostent;,h_errnop:*i||g
+gethostbyname|*@struct hostent;|name:^c||g
+gethostbyname2|*@struct hostent;|name:^c,af:i||g
+gethostbyname2_r|i|name:^c,af:i,result_buf:*@struct hostent;,buf:*c,buflen:z,result:**@struct hostent;,h_errnop:*i||g
+gethostbyname_r|i|name:^c,result_buf:*@struct hostent;,buf:*c,buflen:z,result:**@struct hostent;,h_errnop:*i||g
+gethostent|*@struct hostent;|||g
+gethostent_r|i|result_buf:*@struct hostent;,buf:*c,buflen:z,result:**@struct hostent;,h_errnop:*i||g
+gethostid|l|||1
+gethostname|i|name:*c,len:z||1
+getifaddrs|i|ifap:**@struct ifaddrs;||2c
+getipv4sourcefilter|i|s:i,interface_addr:@struct in_addr;,group:@struct in_addr;,fmode:*#uint32_t;,numsrc:*#uint32_t;,slist:*@struct in_addr;||1d
+getitimer|i|which:#__itimer_which_t;,value:*@struct itimerval;||15
+getline|#__ssize_t;|lineptr:**c,n:*z,stream:*#FILE;||3
+getloadavg|i|loadavg:*d,nelem:i||0
+getlogin|*c|||1
+getlogin_r|i|name:*c,name_len:z||1
+getmntent|*@struct mntent;|stream:*#FILE;||14
+getmntent_r|*@struct mntent;|stream:*#FILE;,result:*@struct mntent;,buffer:*c,bufsize:i||14
+getnameinfo|i|sa:^@struct sockaddr;,salen:#socklen_t;,host:*c,hostlen:#socklen_t;,serv:*c,servlen:#socklen_t;,flags:i||g
+getnetbyaddr|*@struct netent;|net:#uint32_t;,type:i||g
+getnetbyaddr_r|i|net:#uint32_t;,type:i,result_buf:*@struct netent;,buf:*c,buflen:z,result:**@struct netent;,h_errnop:*i||g
+getnetbyname|*@struct netent;|name:^c||g
+getnetbyname_r|i|name:^c,result_buf:*@struct netent;,buf:*c,buflen:z,result:**@struct netent;,h_errnop:*i||g
+getnetent|*@struct netent;|||g
+getnetent_r|i|result_buf:*@struct netent;,buf:*c,buflen:z,result:**@struct netent;,h_errnop:*i||g
+getnetgrent|i|hostp:**c,userp:**c,domainp:**c||g
+getnetgrent_r|i|hostp:**c,userp:**c,domainp:**c,buffer:*c,buflen:z||g
+getopt|i|argc:i,argv:^*c,shortopts:^c||2o
+getopt_long|i|argc:i,argv:^*c,shortopts:^c,longopts:^@struct option;,longind:*i||2p
+getopt_long_only|i|argc:i,argv:^*c,shortopts:^c,longopts:^@struct option;,longind:*i||2p
+getpagesize|i|||1
+getpass|*c|prompt:^c||1
+getpayload|d|x:^d||13
+getpayloadf|f|x:^f||13
+getpayloadf32|#_Float32;|x:^#_Float32;||13
+getpayloadf32x|#_Float32x;|x:^#_Float32x;||13
+getpayloadf64|#_Float64;|x:^#_Float64;||13
+getpayloadf64x|#_Float64x;|x:^#_Float64x;||13
+getpayloadl|e|x:^e||13
+getpeername|i|fd:i,addr:#__SOCKADDR_ARG;,len:*#socklen_t;||12
+getpgid|#__pid_t;|pid:#__pid_t;||1
+getpgrp|#__pid_t;|||1
+getpid|#__pid_t;|||1
+getppid|#__pid_t;|||1
+getpriority|i|which:#__priority_which_t;,who:#id_t;||2q
+getprotobyname|*@struct protoent;|name:^c||g
+getprotobyname_r|i|name:^c,result_buf:*@struct protoent;,buf:*c,buflen:z,result:**@struct protoent;||g
+getprotobynumber|*@struct protoent;|proto:i||g
+getprotobynumber_r|i|proto:i,result_buf:*@struct protoent;,buf:*c,buflen:z,result:**@struct protoent;||g
+getprotoent|*@struct protoent;|||g
+getprotoent_r|i|result_buf:*@struct protoent;,buf:*c,buflen:z,result:**@struct protoent;||g
+getpt|i|||0
+getpw|i|uid:#__uid_t;,buffer:*c||1u
+getpwent|*@struct passwd;|||1u
+getpwent_r|i|resultbuf:*@struct passwd;,buffer:*c,buflen:z,result:**@struct passwd;||1u
+getpwnam|*@struct passwd;|name:^c||1u
+getpwnam_r|i|name:^c,resultbuf:*@struct passwd;,buffer:*c,buflen:z,result:**@struct passwd;||1u
+getpwuid|*@struct passwd;|uid:#__uid_t;||1u
+getpwuid_r|i|uid:#__uid_t;,resultbuf:*@struct passwd;,buffer:*c,buflen:z,result:**@struct passwd;||1u
+getrandom|y|buffer:*v,length:z,flags:u||2r
+getresgid|i|rgid:*#__gid_t;,egid:*#__gid_t;,sgid:*#__gid_t;||1
+getresuid|i|ruid:*#__uid_t;,euid:*#__uid_t;,suid:*#__uid_t;||1
+getrlimit|i|resource:#__rlimit_resource_t;,rlimits:*@struct rlimit;||2q
+getrlimit64|i|resource:#__rlimit_resource_t;,rlimits:*@struct rlimit64;||2q
+getrpcbyname|*@struct rpcent;|name:^c||1v
+getrpcbyname_r|i|name:^c,result_buf:*@struct rpcent;,buffer:*c,buflen:z,result:**@struct rpcent;||1v
+getrpcbynumber|*@struct rpcent;|number:i||1v
+getrpcbynumber_r|i|number:i,result_buf:*@struct rpcent;,buffer:*c,buflen:z,result:**@struct rpcent;||1v
+getrpcent|*@struct rpcent;|||1v
+getrpcent_r|i|result_buf:*@struct rpcent;,buffer:*c,buflen:z,result:**@struct rpcent;||1v
+getrusage|i|who:#__rusage_who_t;,usage:*@struct rusage;||2q
+getservbyname|*@struct servent;|name:^c,proto:^c||g
+getservbyname_r|i|name:^c,proto:^c,result_buf:*@struct servent;,buf:*c,buflen:z,result:**@struct servent;||g
+getservbyport|*@struct servent;|port:i,proto:^c||g
+getservbyport_r|i|port:i,proto:^c,result_buf:*@struct servent;,buf:*c,buflen:z,result:**@struct servent;||g
+getservent|*@struct servent;|||g
+getservent_r|i|result_buf:*@struct servent;,buf:*c,buflen:z,result:**@struct servent;||g
+getsid|#__pid_t;|pid:#__pid_t;||1
+getsockname|i|fd:i,addr:#__SOCKADDR_ARG;,len:*#socklen_t;||12
+getsockopt|i|fd:i,level:i,optname:i,optval:*v,optlen:*#socklen_t;||12
+getsourcefilter|i|s:i,interface_addr:#uint32_t;,group:^@struct sockaddr;,grouplen:#socklen_t;,fmode:*#uint32_t;,numsrc:*#uint32_t;,slist:*@struct sockaddr_storage;||1d
+getspent|*@struct spwd;|||1w
+getspent_r|i|result_buf:*@struct spwd;,buffer:*c,buflen:z,result:**@struct spwd;||1w
+getspnam|*@struct spwd;|name:^c||1w
+getspnam_r|i|name:^c,result_buf:*@struct spwd;,buffer:*c,buflen:z,result:**@struct spwd;||1w
+getsubopt|i|optionp:**c,tokens:^*c,valuep:**c||0
+gettext|*c|msgid:^c||8
+gettid|#__pid_t;|||2s
+gettimeofday|i|tv:*@struct timeval;,tz:*v||15
+getttyent|*@struct ttyent;|||1x
+getttynam|*@struct ttyent;|tty:^c||1x
+getuid|#__uid_t;|||1
+getusershell|*c|||1
+getutent|*@struct utmp;|||1y
+getutent_r|i|buffer:*@struct utmp;,result:**@struct utmp;||1y
+getutid|*@struct utmp;|id:^@struct utmp;||1y
+getutid_r|i|id:^@struct utmp;,buffer:*@struct utmp;,result:**@struct utmp;||1y
+getutline|*@struct utmp;|line:^@struct utmp;||1y
+getutline_r|i|line:^@struct utmp;,buffer:*@struct utmp;,result:**@struct utmp;||1y
+getutmp|v|utmpx:^@struct utmpx;,utmp:*@struct utmp;||1z
+getutmpx|v|utmp:^@struct utmp;,utmpx:*@struct utmpx;||1z
+getutxent|*@struct utmpx;|||1z
+getutxid|*@struct utmpx;|id:^@struct utmpx;||1z
+getutxline|*@struct utmpx;|line:^@struct utmpx;||1z
+getw|i|stream:*#FILE;||3
+getwc|#wint_t;|stream:*#__FILE;||i
+getwc_unlocked|#wint_t;|stream:*#__FILE;||i
+getwchar|#wint_t;|||i
+getwchar_unlocked|#wint_t;|||i
+getwd|*c|buf:*c||1
+getxattr|y|path:^c,name:^c,value:*v,size:z||28
+glob|i|pattern:^c,flags:i,errfunc:(i^ci),pglob:*@glob_t;||2t
+glob64|i|pattern:^c,flags:i,errfunc:(i^ci),pglob:*@glob64_t;||2t
+glob_pattern_p|i|pattern:^c,quote:i||2t
+globfree|v|pglob:*@glob_t;||2t
+globfree64|v|pglob:*@glob64_t;||2t
+gmtime|*@struct tm;|timer:^#time_t;||1a
+gmtime_r|*@struct tm;|timer:^#time_t;,tp:*@struct tm;||1a
+gnu_dev_major|u|dev:#__dev_t;||2u
+gnu_dev_makedev|#__dev_t;|major:u,minor:u||2u
+gnu_dev_minor|u|dev:#__dev_t;||2u
+gnu_get_libc_release|^c|||2v
+gnu_get_libc_version|^c|||2v
+grantpt|i|fd:i||0
+group_member|i|gid:#__gid_t;||1
+gsignal|i|sig:i||k
+gtty|i|fd:i,params:*@struct sgttyb;||2w
+hasmntopt|*c|mnt:^@struct mntent;,opt:^c||14
+hcreate|i|nel:z||2x
+hcreate_r|i|nel:z,htab:*@struct hsearch_data;||2x
+hdestroy|v|||2x
+hdestroy_r|v|htab:*@struct hsearch_data;||2x
+herror|v|str:^c||g
+hsearch|*#ENTRY;|item:#ENTRY;,action:#ACTION;||2x
+hsearch_r|i|item:#ENTRY;,action:#ACTION;,retval:**#ENTRY;,htab:*@struct hsearch_data;||2x
+hstrerror|^c|err_num:i||g
+htonl|#uint32_t;|hostlong:#uint32_t;||1d
+htons|#uint16_t;|hostshort:#uint16_t;||1d
+hypot|d|x:d,y:d||13
+hypotf|f|x:f,y:f||13
+hypotf32|#_Float32;|x:#_Float32;,y:#_Float32;||13
+hypotf32x|#_Float32x;|x:#_Float32x;,y:#_Float32x;||13
+hypotf64|#_Float64;|x:#_Float64;,y:#_Float64;||13
+hypotf64x|#_Float64x;|x:#_Float64x;,y:#_Float64x;||13
+hypotl|e|x:e,y:e||13
+iconv|z|cd:#iconv_t;,inbuf:**c,inbytesleft:*z,outbuf:**c,outbytesleft:*z||2y
+iconv_close|i|cd:#iconv_t;||2y
+iconv_open|#iconv_t;|tocode:^c,fromcode:^c||2y
+if_freenameindex|v|ptr:*@struct if_nameindex;||2z
+if_indextoname|*c|ifindex:u,ifname:*c||2z
+if_nameindex|*@struct if_nameindex;|||2z
+if_nametoindex|u|ifname:^c||2z
+ilogb|i|x:d||13
+ilogbf|i|x:f||13
+ilogbf32|i|x:#_Float32;||13
+ilogbf32x|i|x:#_Float32x;||13
+ilogbf64|i|x:#_Float64;||13
+ilogbf64x|i|x:#_Float64x;||13
+ilogbl|i|x:e||13
+imaxabs|#intmax_t;|n:#intmax_t;||j
+imaxdiv|@imaxdiv_t;|numer:#intmax_t;,denom:#intmax_t;||j
+index|*c|s:^c,c:i||1c
+inet6_opt_append|i|extbuf:*v,extlen:#socklen_t;,offset:i,type:#uint8_t;,len:#socklen_t;,align:#uint8_t;,databufp:**v||1d
+inet6_opt_find|i|extbuf:*v,extlen:#socklen_t;,offset:i,type:#uint8_t;,lenp:*#socklen_t;,databufp:**v||1d
+inet6_opt_finish|i|extbuf:*v,extlen:#socklen_t;,offset:i||1d
+inet6_opt_get_val|i|databuf:*v,offset:i,val:*v,vallen:#socklen_t;||1d
+inet6_opt_init|i|extbuf:*v,extlen:#socklen_t;||1d
+inet6_opt_next|i|extbuf:*v,extlen:#socklen_t;,offset:i,typep:*#uint8_t;,lenp:*#socklen_t;,databufp:**v||1d
+inet6_opt_set_val|i|databuf:*v,offset:i,val:*v,vallen:#socklen_t;||1d
+inet6_option_alloc|*#uint8_t;|cmsg:*@struct cmsghdr;,datalen:i,multx:i,plusy:i||1d
+inet6_option_append|i|cmsg:*@struct cmsghdr;,typep:^#uint8_t;,multx:i,plusy:i||1d
+inet6_option_find|i|cmsg:^@struct cmsghdr;,tptrp:**#uint8_t;,type:i||1d
+inet6_option_init|i|bp:*v,cmsgp:**@struct cmsghdr;,type:i||1d
+inet6_option_next|i|cmsg:^@struct cmsghdr;,tptrp:**#uint8_t;||1d
+inet6_option_space|i|nbytes:i||1d
+inet6_rth_add|i|bp:*v,addr:^@struct in6_addr;||1d
+inet6_rth_getaddr|*@struct in6_addr;|bp:^v,index:i||1d
+inet6_rth_init|*v|bp:*v,bp_len:#socklen_t;,type:i,segments:i||1d
+inet6_rth_reverse|i|in:^v,out:*v||1d
+inet6_rth_segments|i|bp:^v||1d
+inet6_rth_space|#socklen_t;|type:i,segments:i||1d
+inet_addr|#in_addr_t;|cp:^c||30
+inet_aton|i|cp:^c,inp:*@struct in_addr;||30
+inet_lnaof|#in_addr_t;|in:@struct in_addr;||30
+inet_makeaddr|@struct in_addr;|net:#in_addr_t;,host:#in_addr_t;||30
+inet_netof|#in_addr_t;|in:@struct in_addr;||30
+inet_network|#in_addr_t;|cp:^c||30
+inet_nsap_addr|u|cp:^c,buf:*h,len:i||30
+inet_nsap_ntoa|*c|len:i,cp:^h,buf:*c||30
+inet_ntoa|*c|in:@struct in_addr;||30
+inet_ntop|^c|af:i,cp:^v,buf:*c,len:#socklen_t;||30
+inet_pton|i|af:i,cp:^c,buf:*v||30
+initgroups|i|user:^c,group:#__gid_t;||1t
+initstate|*c|seed:u,statebuf:*c,statelen:z||0
+initstate_r|i|seed:u,statebuf:*c,statelen:z,buf:*@struct random_data;||0
+innetgr|i|netgroup:^c,host:^c,user:^c,domain:^c||g
+inotify_add_watch|i|fd:i,name:^c,mask:#uint32_t;||31
+inotify_init|i|||31
+inotify_init1|i|flags:i||31
+inotify_rm_watch|i|fd:i,wd:i||31
+insque|v|elem:*v,prev:*v||2x
+ioctl|i|fd:i,request:m|v|32
+iruserok|i|raddr:#uint32_t;,suser:i,remuser:^c,locuser:^c||g
+iruserok_af|i|raddr:^v,suser:i,remuser:^c,locuser:^c,af:#sa_family_t;||g
+isalnum|i|a1:i||7
+isalnum_l|i|a1:i,a2:#locale_t;||7
+isalpha|i|a1:i||7
+isalpha_l|i|a1:i,a2:#locale_t;||7
+isascii|i|c:i||7
+isatty|i|fd:i||1
+isblank|i|a1:i||7
+isblank_l|i|a1:i,a2:#locale_t;||7
+iscntrl|i|a1:i||7
+iscntrl_l|i|a1:i,a2:#locale_t;||7
+isctype|i|c:i,mask:i||7
+isdigit|i|a1:i||7
+isdigit_l|i|a1:i,a2:#locale_t;||7
+isfdtype|i|fd:i,fdtype:i||12
+isgraph|i|a1:i||7
+isgraph_l|i|a1:i,a2:#locale_t;||7
+isinf|i|value:d||13
+isinff|i|value:f||13
+isinfl|i|value:e||13
+islower|i|a1:i||7
+islower_l|i|a1:i,a2:#locale_t;||7
+isnan|i|value:d||13
+isnanf|i|value:f||13
+isnanl|i|value:e||13
+isprint|i|a1:i||7
+isprint_l|i|a1:i,a2:#locale_t;||7
+ispunct|i|a1:i||7
+ispunct_l|i|a1:i,a2:#locale_t;||7
+isspace|i|a1:i||7
+isspace_l|i|a1:i,a2:#locale_t;||7
+isupper|i|a1:i||7
+isupper_l|i|a1:i,a2:#locale_t;||7
+iswalnum|i|wc:#wint_t;||33
+iswalnum_l|i|wc:#wint_t;,locale:#locale_t;||34
+iswalpha|i|wc:#wint_t;||33
+iswalpha_l|i|wc:#wint_t;,locale:#locale_t;||34
+iswblank|i|wc:#wint_t;||33
+iswblank_l|i|wc:#wint_t;,locale:#locale_t;||34
+iswcntrl|i|wc:#wint_t;||33
+iswcntrl_l|i|wc:#wint_t;,locale:#locale_t;||34
+iswctype|i|wc:#wint_t;,desc:#wctype_t;||33
+iswctype_l|i|wc:#wint_t;,desc:#wctype_t;,locale:#locale_t;||34
+iswdigit|i|wc:#wint_t;||33
+iswdigit_l|i|wc:#wint_t;,locale:#locale_t;||34
+iswgraph|i|wc:#wint_t;||33
+iswgraph_l|i|wc:#wint_t;,locale:#locale_t;||34
+iswlower|i|wc:#wint_t;||33
+iswlower_l|i|wc:#wint_t;,locale:#locale_t;||34
+iswprint|i|wc:#wint_t;||33
+iswprint_l|i|wc:#wint_t;,locale:#locale_t;||34
+iswpunct|i|wc:#wint_t;||33
+iswpunct_l|i|wc:#wint_t;,locale:#locale_t;||34
+iswspace|i|wc:#wint_t;||33
+iswspace_l|i|wc:#wint_t;,locale:#locale_t;||34
+iswupper|i|wc:#wint_t;||33
+iswupper_l|i|wc:#wint_t;,locale:#locale_t;||34
+iswxdigit|i|wc:#wint_t;||33
+iswxdigit_l|i|wc:#wint_t;,locale:#locale_t;||34
+isxdigit|i|a1:i||7
+isxdigit_l|i|a1:i,a2:#locale_t;||7
+j0|d|a1:d||13
+j0f|f|a1:f||13
+j0f32|#_Float32;|a1:#_Float32;||13
+j0f32x|#_Float32x;|a1:#_Float32x;||13
+j0f64|#_Float64;|a1:#_Float64;||13
+j0f64x|#_Float64x;|a1:#_Float64x;||13
+j0l|e|a1:e||13
+j1|d|a1:d||13
+j1f|f|a1:f||13
+j1f32|#_Float32;|a1:#_Float32;||13
+j1f32x|#_Float32x;|a1:#_Float32x;||13
+j1f64|#_Float64;|a1:#_Float64;||13
+j1f64x|#_Float64x;|a1:#_Float64x;||13
+j1l|e|a1:e||13
+jn|d|a1:i,a2:d||13
+jnf|f|a1:i,a2:f||13
+jnf32|#_Float32;|a1:i,a2:#_Float32;||13
+jnf32x|#_Float32x;|a1:i,a2:#_Float32x;||13
+jnf64|#_Float64;|a1:i,a2:#_Float64;||13
+jnf64x|#_Float64x;|a1:i,a2:#_Float64x;||13
+jnl|e|a1:i,a2:e||13
+jrand48|l|xsubi:*t||0
+jrand48_r|i|xsubi:*t,buffer:*@struct drand48_data;,result:*l||0
+kill|i|pid:#__pid_t;,sig:i||k
+killpg|i|pgrp:#__pid_t;,sig:i||k
+l64a|*c|n:l||0
+labs|l|x:l||0
+lchmod|i|file:^c,mode:#__mode_t;||1j
+lchown|i|file:^c,owner:#__uid_t;,group:#__gid_t;||1
+lckpwdf|i|||1w
+lcong48|v|param:*t||0
+lcong48_r|i|param:*t,buffer:*@struct drand48_data;||0
+ldexp|d|x:d,exponent:i||13
+ldexpf|f|x:f,exponent:i||13
+ldexpf32|#_Float32;|x:#_Float32;,exponent:i||13
+ldexpf32x|#_Float32x;|x:#_Float32x;,exponent:i||13
+ldexpf64|#_Float64;|x:#_Float64;,exponent:i||13
+ldexpf64x|#_Float64x;|x:#_Float64x;,exponent:i||13
+ldexpl|e|x:e,exponent:i||13
+ldiv|@ldiv_t;|numer:l,denom:l||0
+lfind|*v|key:^v,base:^v,nmemb:*z,size:z,compar:#__compar_fn_t;||2x
+lgamma|d|a1:d||13
+lgamma_r|d|a1:d,signgamp:*i||13
+lgammaf|f|a1:f||13
+lgammaf32|#_Float32;|a1:#_Float32;||13
+lgammaf32_r|#_Float32;|a1:#_Float32;,signgamp:*i||13
+lgammaf32x|#_Float32x;|a1:#_Float32x;||13
+lgammaf32x_r|#_Float32x;|a1:#_Float32x;,signgamp:*i||13
+lgammaf64|#_Float64;|a1:#_Float64;||13
+lgammaf64_r|#_Float64;|a1:#_Float64;,signgamp:*i||13
+lgammaf64x|#_Float64x;|a1:#_Float64x;||13
+lgammaf64x_r|#_Float64x;|a1:#_Float64x;,signgamp:*i||13
+lgammaf_r|f|a1:f,signgamp:*i||13
+lgammal|e|a1:e||13
+lgammal_r|e|a1:e,signgamp:*i||13
+lgetxattr|y|path:^c,name:^c,value:*v,size:z||28
+link|i|from:^c,to:^c||1
+linkat|i|fromfd:i,from:^c,tofd:i,to:^c,flags:i||1
+lio_listio|i|mode:i,list:^*@struct aiocb;,nent:i,sig:*@struct sigevent;||17
+lio_listio64|i|mode:i,list:^*@struct aiocb64;,nent:i,sig:*@struct sigevent;||17
+listen|i|fd:i,n:i||12
+listxattr|y|path:^c,list:*c,size:z||28
+llabs|q|x:q||0
+lldiv|@lldiv_t;|numer:q,denom:q||0
+llistxattr|y|path:^c,list:*c,size:z||28
+llogb|l|x:d||13
+llogbf|l|x:f||13
+llogbf32|l|x:#_Float32;||13
+llogbf32x|l|x:#_Float32x;||13
+llogbf64|l|x:#_Float64;||13
+llogbf64x|l|x:#_Float64x;||13
+llogbl|l|x:e||13
+llrint|q|x:d||13
+llrintf|q|x:f||13
+llrintf32|q|x:#_Float32;||13
+llrintf32x|q|x:#_Float32x;||13
+llrintf64|q|x:#_Float64;||13
+llrintf64x|q|x:#_Float64x;||13
+llrintl|q|x:e||13
+llround|q|x:d||13
+llroundf|q|x:f||13
+llroundf32|q|x:#_Float32;||13
+llroundf32x|q|x:#_Float32x;||13
+llroundf64|q|x:#_Float64;||13
+llroundf64x|q|x:#_Float64x;||13
+llroundl|q|x:e||13
+localeconv|*@struct lconv;|||1q
+localtime|*@struct tm;|timer:^#time_t;||1a
+localtime_r|*@struct tm;|timer:^#time_t;,tp:*@struct tm;||1a
+lockf|i|fd:i,cmd:i,len:#off_t;||1n
+lockf64|i|fd:i,cmd:i,len:#off64_t;||1n
+log|d|x:d||13
+log10|d|x:d||13
+log10f|f|x:f||13
+log10f32|#_Float32;|x:#_Float32;||13
+log10f32x|#_Float32x;|x:#_Float32x;||13
+log10f64|#_Float64;|x:#_Float64;||13
+log10f64x|#_Float64x;|x:#_Float64x;||13
+log10l|e|x:e||13
+log10p1|d|x:d||13
+log10p1f|f|x:f||13
+log10p1f32|#_Float32;|x:#_Float32;||13
+log10p1f32x|#_Float32x;|x:#_Float32x;||13
+log10p1f64|#_Float64;|x:#_Float64;||13
+log10p1f64x|#_Float64x;|x:#_Float64x;||13
+log10p1l|e|x:e||13
+log1p|d|x:d||13
+log1pf|f|x:f||13
+log1pf32|#_Float32;|x:#_Float32;||13
+log1pf32x|#_Float32x;|x:#_Float32x;||13
+log1pf64|#_Float64;|x:#_Float64;||13
+log1pf64x|#_Float64x;|x:#_Float64x;||13
+log1pl|e|x:e||13
+log2|d|x:d||13
+log2f|f|x:f||13
+log2f32|#_Float32;|x:#_Float32;||13
+log2f32x|#_Float32x;|x:#_Float32x;||13
+log2f64|#_Float64;|x:#_Float64;||13
+log2f64x|#_Float64x;|x:#_Float64x;||13
+log2l|e|x:e||13
+log2p1|d|x:d||13
+log2p1f|f|x:f||13
+log2p1f32|#_Float32;|x:#_Float32;||13
+log2p1f32x|#_Float32x;|x:#_Float32x;||13
+log2p1f64|#_Float64;|x:#_Float64;||13
+log2p1f64x|#_Float64x;|x:#_Float64x;||13
+log2p1l|e|x:e||13
+logb|d|x:d||13
+logbf|f|x:f||13
+logbf32|#_Float32;|x:#_Float32;||13
+logbf32x|#_Float32x;|x:#_Float32x;||13
+logbf64|#_Float64;|x:#_Float64;||13
+logbf64x|#_Float64x;|x:#_Float64x;||13
+logbl|e|x:e||13
+logf|f|x:f||13
+logf32|#_Float32;|x:#_Float32;||13
+logf32x|#_Float32x;|x:#_Float32x;||13
+logf64|#_Float64;|x:#_Float64;||13
+logf64x|#_Float64x;|x:#_Float64x;||13
+login|v|entry:^@struct utmp;||1y
+login_tty|i|fd:i||1y
+logl|e|x:e||13
+logout|i|ut_line:^c||1y
+logp1|d|x:d||13
+logp1f|f|x:f||13
+logp1f32|#_Float32;|x:#_Float32;||13
+logp1f32x|#_Float32x;|x:#_Float32x;||13
+logp1f64|#_Float64;|x:#_Float64;||13
+logp1f64x|#_Float64x;|x:#_Float64x;||13
+logp1l|e|x:e||13
+logwtmp|v|ut_line:^c,ut_name:^c,ut_host:^c||1y
+longjmp|v|env:*@struct __jmp_buf_tag;,val:i|n|10
+lrand48|l|||0
+lrand48_r|i|buffer:*@struct drand48_data;,result:*l||0
+lremovexattr|i|path:^c,name:^c||28
+lrint|l|x:d||13
+lrintf|l|x:f||13
+lrintf32|l|x:#_Float32;||13
+lrintf32x|l|x:#_Float32x;||13
+lrintf64|l|x:#_Float64;||13
+lrintf64x|l|x:#_Float64x;||13
+lrintl|l|x:e||13
+lround|l|x:d||13
+lroundf|l|x:f||13
+lroundf32|l|x:#_Float32;||13
+lroundf32x|l|x:#_Float32x;||13
+lroundf64|l|x:#_Float64;||13
+lroundf64x|l|x:#_Float64x;||13
+lroundl|l|x:e||13
+lsearch|*v|key:^v,base:*v,nmemb:*z,size:z,compar:#__compar_fn_t;||2x
+lseek|#__off_t;|fd:i,offset:#__off_t;,whence:i||1
+lseek64|#__off64_t;|fd:i,offset:#__off64_t;,whence:i||1
+lsetxattr|i|path:^c,name:^c,value:^v,size:z,flags:i||28
+lstat|i|file:^c,buf:*@struct stat;||1j
+lstat64|i|file:^c,buf:*@struct stat64;||1j
+lutimes|i|file:^c,tvp:^@struct timeval;||15
+madvise|i|addr:*v,len:z,advice:i||35
+makecontext|v|ucp:*#ucontext_t;,func:(v),argc:i|v|2m
+mallinfo|@struct mallinfo;|||1g
+mallinfo2|@struct mallinfo2;|||1g
+malloc|*v|size:z||1g
+malloc_info|i|options:i,fp:*#FILE;||1g
+malloc_stats|v|||1g
+malloc_trim|i|pad:z||1g
+malloc_usable_size|z|ptr:*v||1g
+mallopt|i|param:i,val:i||1g
+mblen|i|s:^c,n:z||0
+mbrlen|z|s:^c,n:z,ps:*#mbstate_t;||i
+mbrtoc16|z|pc16:*#char16_t;,s:^c,n:z,p:*#mbstate_t;||1e
+mbrtoc32|z|pc32:*#char32_t;,s:^c,n:z,p:*#mbstate_t;||1e
+mbrtoc8|z|pc8:*#char8_t;,s:^c,n:z,p:*#mbstate_t;||1e
+mbrtowc|z|pwc:*w,s:^c,n:z,p:*#mbstate_t;||i
+mbsinit|i|ps:^#mbstate_t;||i
+mbsnrtowcs|z|dst:*w,src:*^c,nmc:z,len:z,ps:*#mbstate_t;||i
+mbsrtowcs|z|dst:*w,src:*^c,len:z,ps:*#mbstate_t;||i
+mbstowcs|z|pwcs:*w,s:^c,n:z||0
+mbtowc|i|pwc:*w,s:^c,n:z||0
+mcheck|i|abortfunc:(v%mcheck_status;i)||36
+mcheck_check_all|v|||36
+mcheck_pedantic|i|abortfunc:(v%mcheck_status;i)||36
+memalign|*v|alignment:z,size:z||1g
+memccpy|*v|dest:*v,src:^v,c:i,n:z||n
+memchr|*v|s:^v,c:i,n:z||n
+memcmp|i|s1:^v,s2:^v,n:z||n
+memcpy|*v|dest:*v,src:^v,n:z||n
+memfd_create|i|name:^c,flags:u||37
+memfrob|*v|s:*v,n:z||n
+memmem|*v|haystack:^v,haystacklen:z,needle:^v,needlelen:z||n
+memmove|*v|dest:*v,src:^v,n:z||n
+mempcpy|*v|dest:*v,src:^v,n:z||n
+memrchr|*v|s:^v,c:i,n:z||n
+memset|*v|s:*v,c:i,n:z||n
+mincore|i|start:*v,len:z,vec:*h||35
+mkdir|i|path:^c,mode:#__mode_t;||1j
+mkdirat|i|fd:i,path:^c,mode:#__mode_t;||1j
+mkdtemp|*c|template:*c||0
+mkfifo|i|path:^c,mode:#__mode_t;||1j
+mkfifoat|i|fd:i,path:^c,mode:#__mode_t;||1j
+mknod|i|path:^c,mode:#__mode_t;,dev:#__dev_t;||1j
+mknodat|i|fd:i,path:^c,mode:#__mode_t;,dev:#__dev_t;||1j
+mkostemp|i|template:*c,flags:i||0
+mkostemp64|i|template:*c,flags:i||0
+mkostemps|i|template:*c,suffixlen:i,flags:i||0
+mkostemps64|i|template:*c,suffixlen:i,flags:i||0
+mkstemp|i|template:*c||0
+mkstemp64|i|template:*c||0
+mkstemps|i|template:*c,suffixlen:i||0
+mkstemps64|i|template:*c,suffixlen:i||0
+mktemp|*c|template:*c||0
+mktime|#time_t;|tp:*@struct tm;||1a
+mlock|i|addr:^v,len:z||35
+mlock2|i|addr:^v,length:z,flags:u||37
+mlockall|i|flags:i||35
+mmap|*v|addr:*v,len:z,prot:i,flags:i,fd:i,offset:#__off_t;||35
+mmap64|*v|addr:*v,len:z,prot:i,flags:i,fd:i,offset:#__off64_t;||35
+modf|d|x:d,iptr:*d||13
+modff|f|x:f,iptr:*f||13
+modff32|#_Float32;|x:#_Float32;,iptr:*#_Float32;||13
+modff32x|#_Float32x;|x:#_Float32x;,iptr:*#_Float32x;||13
+modff64|#_Float64;|x:#_Float64;,iptr:*#_Float64;||13
+modff64x|#_Float64x;|x:#_Float64x;,iptr:*#_Float64x;||13
+modfl|e|x:e,iptr:*e||13
+mount|i|special_file:^c,dir:^c,fstype:^c,rwflag:m,data:^v||2d
+mount_setattr|i|dfd:i,path:^c,flags:u,uattr:*@struct mount_attr;,usize:z||2d
+move_mount|i|from_dfd:i,from_pathname:^c,to_dfd:i,to_pathname:^c,flags:u||2d
+mprobe|%mcheck_status;i|ptr:*v||36
+mprotect|i|addr:*v,len:z,prot:i||35
+mq_close|i|mqdes:#mqd_t;||38
+mq_getattr|i|mqdes:#mqd_t;,mqstat:*@struct mq_attr;||38
+mq_notify|i|mqdes:#mqd_t;,notification:^@struct sigevent;||38
+mq_open|#mqd_t;|name:^c,oflag:i|v|38
+mq_receive|y|mqdes:#mqd_t;,msg_ptr:*c,msg_len:z,msg_prio:*u||38
+mq_send|i|mqdes:#mqd_t;,msg_ptr:^c,msg_len:z,msg_prio:u||38
+mq_setattr|i|mqdes:#mqd_t;,mqstat:^@struct mq_attr;,omqstat:*@struct mq_attr;||38
+mq_timedreceive|y|mqdes:#mqd_t;,msg_ptr:*c,msg_len:z,msg_prio:*u,abs_timeout:^@struct timespec;||38
+mq_timedsend|i|mqdes:#mqd_t;,msg_ptr:^c,msg_len:z,msg_prio:u,abs_timeout:^@struct timespec;||38
+mq_unlink|i|name:^c||38
+mrand48|l|||0
+mrand48_r|i|buffer:*@struct drand48_data;,result:*l||0
+mremap|*v|addr:*v,old_len:z,new_len:z,flags:i|v|35
+msgctl|i|msqid:i,cmd:i,buf:*@struct msqid_ds;||39
+msgget|i|key:#key_t;,msgflg:i||39
+msgrcv|y|msqid:i,msgp:*v,msgsz:z,msgtyp:l,msgflg:i||39
+msgsnd|i|msqid:i,msgp:^v,msgsz:z,msgflg:i||39
+msync|i|addr:*v,len:z,flags:i||35
+mtrace|v|||36
+mtx_destroy|v|mutex:*@mtx_t;||1f
+mtx_init|i|mutex:*@mtx_t;,type:i||1f
+mtx_lock|i|mutex:*@mtx_t;||1f
+mtx_timedlock|i|mutex:*@mtx_t;,time_point:^@struct timespec;||1f
+mtx_trylock|i|mutex:*@mtx_t;||1f
+mtx_unlock|i|mutex:*@mtx_t;||1f
+munlock|i|addr:^v,len:z||35
+munlockall|i|||35
+munmap|i|addr:*v,len:z||35
+muntrace|v|||36
+name_to_handle_at|i|dfd:i,name:^c,handle:*@struct file_handle;,mnt_id:*i,flags:i||26
+nan|d|tagb:^c||13
+nanf|f|tagb:^c||13
+nanf32|#_Float32;|tagb:^c||13
+nanf32x|#_Float32x;|tagb:^c||13
+nanf64|#_Float64;|tagb:^c||13
+nanf64x|#_Float64x;|tagb:^c||13
+nanl|e|tagb:^c||13
+nanosleep|i|requested_time:^@struct timespec;,remaining:*@struct timespec;||1a
+nearbyint|d|x:d||13
+nearbyintf|f|x:f||13
+nearbyintf32|#_Float32;|x:#_Float32;||13
+nearbyintf32x|#_Float32x;|x:#_Float32x;||13
+nearbyintf64|#_Float64;|x:#_Float64;||13
+nearbyintf64x|#_Float64x;|x:#_Float64x;||13
+nearbyintl|e|x:e||13
+newlocale|#locale_t;|category_mask:i,locale:^c,base:#locale_t;||1q
+nextafter|d|x:d,y:d||13
+nextafterf|f|x:f,y:f||13
+nextafterf32|#_Float32;|x:#_Float32;,y:#_Float32;||13
+nextafterf32x|#_Float32x;|x:#_Float32x;,y:#_Float32x;||13
+nextafterf64|#_Float64;|x:#_Float64;,y:#_Float64;||13
+nextafterf64x|#_Float64x;|x:#_Float64x;,y:#_Float64x;||13
+nextafterl|e|x:e,y:e||13
+nextdown|d|x:d||13
+nextdownf|f|x:f||13
+nextdownf32|#_Float32;|x:#_Float32;||13
+nextdownf32x|#_Float32x;|x:#_Float32x;||13
+nextdownf64|#_Float64;|x:#_Float64;||13
+nextdownf64x|#_Float64x;|x:#_Float64x;||13
+nextdownl|e|x:e||13
+nexttoward|d|x:d,y:e||13
+nexttowardf|f|x:f,y:e||13
+nexttowardl|e|x:e,y:e||13
+nextup|d|x:d||13
+nextupf|f|x:f||13
+nextupf32|#_Float32;|x:#_Float32;||13
+nextupf32x|#_Float32x;|x:#_Float32x;||13
+nextupf64|#_Float64;|x:#_Float64;||13
+nextupf64x|#_Float64x;|x:#_Float64x;||13
+nextupl|e|x:e||13
+nftw|i|dir:^c,func:#__nftw_func_t;,descriptors:i,flag:i||2j
+nftw64|i|dir:^c,func:#__nftw64_func_t;,descriptors:i,flag:i||2j
+ngettext|*c|msgid1:^c,msgid2:^c,n:m||8
+nice|i|inc:i||1
+nl_langinfo|*c|item:#nl_item;||3a
+nl_langinfo_l|*c|item:#nl_item;,l:#locale_t;||3a
+nrand48|l|xsubi:*t||0
+nrand48_r|i|xsubi:*t,buffer:*@struct drand48_data;,result:*l||0
+ns_name_compress|i|a1:^c,a2:*h,a3:z,a4:*^h,a5:*^h||3b
+ns_name_ntop|i|a1:^h,a2:*c,a3:z||3b
+ns_name_pack|i|a1:^h,a2:*h,a3:i,a4:*^h,a5:*^h||3b
+ns_name_pton|i|a1:^c,a2:*h,a3:z||3b
+ns_name_skip|i|a1:*^h,a2:^h||3b
+ns_name_uncompress|i|a1:^h,a2:^h,a3:^h,a4:*c,a5:z||3b
+ns_name_unpack|i|a1:^h,a2:^h,a3:^h,a4:*h,a5:z||3b
+ntohl|#uint32_t;|netlong:#uint32_t;||1d
+ntohs|#uint16_t;|netshort:#uint16_t;||1d
+ntp_adjtime|i|tntx:*@struct timex;||16
+ntp_gettimex|i|ntv:*@struct ntptimeval;||16
+obstack_free|v|a1:*@struct obstack;,a2:*v||11
+obstack_printf|i|obstack:*@struct obstack;,format:^c|vf1|3
+obstack_vprintf|i|obstack:*@struct obstack;,format:^c,args:x||3
+on_exit|i|func:(vi*v),arg:*v||0
+open|i|file:^c,oflag:i|vo1|1n
+open64|i|file:^c,oflag:i|vo1|1n
+open_by_handle_at|i|mountdirfd:i,handle:*@struct file_handle;,flags:i||26
+open_memstream|*#FILE;|bufloc:**c,sizeloc:*z||3
+open_tree|i|dfd:i,filename:^c,flags:u||2d
+open_wmemstream|*#__FILE;|bufloc:**w,sizeloc:*z||i
+openat|i|fd:i,file:^c,oflag:i|vo2|1n
+openat64|i|fd:i,file:^c,oflag:i|vo2|1n
+opendir|*#DIR;|name:^c||18
+openlog|v|ident:^c,option:i,facility:i||1m
+openpty|i|amaster:*i,aslave:*i,name:*c,termp:^@struct termios;,winp:^@struct winsize;||2b
+parse_printf_format|z|fmt:^c,n:z,argtypes:*i||3c
+pathconf|l|path:^c,name:i||1
+pause|i|||1
+pclose|i|stream:*#FILE;||3
+perror|v|s:^c||3
+personality|i|persona:m||3d
+pidfd_spawn|i|pidfd:*i,path:^c,facts:^@posix_spawn_file_actions_t;,attrp:^@posix_spawnattr_t;,argv:^*c,envp:^*c||3e
+pidfd_spawnp|i|pidfd:*i,file:^c,facts:^@posix_spawn_file_actions_t;,attrp:^@posix_spawnattr_t;,argv:^*c,envp:^*c||3e
+pipe|i|pipedes:*i||1
+pipe2|i|pipedes:*i,flags:i||1
+pkey_alloc|i|flags:u,access_restrictions:u||37
+pkey_free|i|key:i||37
+pkey_get|i|key:i||37
+pkey_mprotect|i|addr:*v,len:z,prot:i,pkey:i||37
+pkey_set|i|key:i,access_restrictions:u||37
+poll|i|fds:*@struct pollfd;,nfds:#nfds_t;,timeout:i||3f
+popen|*#FILE;|command:^c,modes:^c||3
+posix_fadvise|i|fd:i,offset:#off_t;,len:#off_t;,advise:i||1n
+posix_fadvise64|i|fd:i,offset:#off64_t;,len:#off64_t;,advise:i||1n
+posix_fallocate|i|fd:i,offset:#off_t;,len:#off_t;||1n
+posix_fallocate64|i|fd:i,offset:#off64_t;,len:#off64_t;||1n
+posix_madvise|i|addr:*v,len:z,advice:i||35
+posix_memalign|i|memptr:**v,alignment:z,size:z||0
+posix_openpt|i|oflag:i||0
+posix_spawn|i|pid:*#pid_t;,path:^c,file_actions:^@posix_spawn_file_actions_t;,attrp:^@posix_spawnattr_t;,argv:^*c,envp:^*c||3g
+posix_spawn_file_actions_addchdir_np|i|actions:*@posix_spawn_file_actions_t;,path:^c||3g
+posix_spawn_file_actions_addclose|i|file_actions:*@posix_spawn_file_actions_t;,fd:i||3g
+posix_spawn_file_actions_addclosefrom_np|i|a1:*@posix_spawn_file_actions_t;,from:i||3g
+posix_spawn_file_actions_adddup2|i|file_actions:*@posix_spawn_file_actions_t;,fd:i,newfd:i||3g
+posix_spawn_file_actions_addfchdir_np|i|a1:*@posix_spawn_file_actions_t;,fd:i||3g
+posix_spawn_file_actions_addopen|i|file_actions:*@posix_spawn_file_actions_t;,fd:i,path:^c,oflag:i,mode:#mode_t;||3g
+posix_spawn_file_actions_addtcsetpgrp_np|i|a1:*@posix_spawn_file_actions_t;,tcfd:i||3g
+posix_spawn_file_actions_destroy|i|file_actions:*@posix_spawn_file_actions_t;||3g
+posix_spawn_file_actions_init|i|file_actions:*@posix_spawn_file_actions_t;||3g
+posix_spawnattr_destroy|i|attr:*@posix_spawnattr_t;||3g
+posix_spawnattr_getcgroup_np|i|attr:^@posix_spawnattr_t;,cgroup:*i||3e
+posix_spawnattr_getflags|i|attr:^@posix_spawnattr_t;,flags:*s||3g
+posix_spawnattr_getpgroup|i|attr:^@posix_spawnattr_t;,pgroup:*#pid_t;||3g
+posix_spawnattr_getschedparam|i|attr:^@posix_spawnattr_t;,schedparam:*@struct sched_param;||3g
+posix_spawnattr_getschedpolicy|i|attr:^@posix_spawnattr_t;,schedpolicy:*i||3g
+posix_spawnattr_getsigdefault|i|attr:^@posix_spawnattr_t;,sigdefault:*#sigset_t;||3g
+posix_spawnattr_getsigmask|i|attr:^@posix_spawnattr_t;,sigmask:*#sigset_t;||3g
+posix_spawnattr_init|i|attr:*@posix_spawnattr_t;||3g
+posix_spawnattr_setcgroup_np|i|attr:*@posix_spawnattr_t;,cgroup:i||3e
+posix_spawnattr_setflags|i|attr:*@posix_spawnattr_t;,flags:s||3g
+posix_spawnattr_setpgroup|i|attr:*@posix_spawnattr_t;,pgroup:#pid_t;||3g
+posix_spawnattr_setschedparam|i|attr:*@posix_spawnattr_t;,schedparam:^@struct sched_param;||3g
+posix_spawnattr_setschedpolicy|i|attr:*@posix_spawnattr_t;,schedpolicy:i||3g
+posix_spawnattr_setsigdefault|i|attr:*@posix_spawnattr_t;,sigdefault:^#sigset_t;||3g
+posix_spawnattr_setsigmask|i|attr:*@posix_spawnattr_t;,sigmask:^#sigset_t;||3g
+posix_spawnp|i|pid:*#pid_t;,file:^c,file_actions:^@posix_spawn_file_actions_t;,attrp:^@posix_spawnattr_t;,argv:^*c,envp:^*c||3g
+pow|d|x:d,y:d||13
+pow10|d|x:d||13
+pow10f|f|x:f||13
+powf|f|x:f,y:f||13
+powf32|#_Float32;|x:#_Float32;,y:#_Float32;||13
+powf32x|#_Float32x;|x:#_Float32x;,y:#_Float32x;||13
+powf64|#_Float64;|x:#_Float64;,y:#_Float64;||13
+powf64x|#_Float64x;|x:#_Float64x;,y:#_Float64x;||13
+powl|e|x:e,y:e||13
+ppoll|i|fds:*@struct pollfd;,nfds:#nfds_t;,timeout:^@struct timespec;,ss:^@__sigset_t;||3f
+prctl|i|option:i|v|3h
+pread|y|fd:i,buf:*v,nbytes:z,offset:#__off_t;||1
+pread64|y|fd:i,buf:*v,nbytes:z,offset:#__off64_t;||1
+preadv|y|fd:i,iovec:^@struct iovec;,count:i,offset:#__off_t;||3i
+preadv2|y|fp:i,iovec:^@struct iovec;,count:i,offset:#__off_t;,flags:i||3i
+preadv64|y|fd:i,iovec:^@struct iovec;,count:i,offset:#__off64_t;||3i
+preadv64v2|y|fp:i,iovec:^@struct iovec;,count:i,offset:#__off64_t;,flags:i||3i
+printf|i|format:^c|vf0|3
+printf_size|i|fp:*#FILE;,info:^@struct printf_info;,args:^^v||3c
+printf_size_info|i|info:^@struct printf_info;,n:z,argtypes:*i||3c
+prlimit|i|pid:#__pid_t;,resource:%__rlimit_resource;u,new_limit:^@struct rlimit;,old_limit:*@struct rlimit;||3j
+prlimit64|i|pid:#__pid_t;,resource:%__rlimit_resource;u,new_limit:^@struct rlimit64;,old_limit:*@struct rlimit64;||3j
+process_madvise|#__ssize_t;|pid_fd:i,iov:^@struct iovec;,count:z,advice:i,flags:u||3k
+process_mrelease|i|pidfd:i,flags:u||3k
+process_vm_readv|y|pid:#pid_t;,lvec:^@struct iovec;,liovcnt:m,rvec:^@struct iovec;,riovcnt:m,flags:m||3l
+process_vm_writev|y|pid:#pid_t;,lvec:^@struct iovec;,liovcnt:m,rvec:^@struct iovec;,riovcnt:m,flags:m||3l
+profil|i|sample_buffer:*t,size:z,offset:z,scale:u||1
+pselect|i|nfds:i,readfds:*@fd_set;,writefds:*@fd_set;,exceptfds:*@fd_set;,timeout:^@struct timespec;,sigmask:^@__sigset_t;||3m
+psiginfo|v|pinfo:^@siginfo_t;,s:^c||k
+psignal|v|sig:i,s:^c||k
+pthread_atfork|i|prepare:(v),parent:(v),child:(v)||r
+pthread_attr_destroy|i|attr:*#pthread_attr_t;||r
+pthread_attr_getaffinity_np|i|attr:^#pthread_attr_t;,cpusetsize:z,cpuset:*@cpu_set_t;||r
+pthread_attr_getdetachstate|i|attr:^#pthread_attr_t;,detachstate:*i||r
+pthread_attr_getguardsize|i|attr:^#pthread_attr_t;,guardsize:*z||r
+pthread_attr_getinheritsched|i|attr:^#pthread_attr_t;,inherit:*i||r
+pthread_attr_getschedparam|i|attr:^#pthread_attr_t;,param:*@struct sched_param;||r
+pthread_attr_getschedpolicy|i|attr:^#pthread_attr_t;,policy:*i||r
+pthread_attr_getscope|i|attr:^#pthread_attr_t;,scope:*i||r
+pthread_attr_getsigmask_np|i|attr:^#pthread_attr_t;,sigmask:*@__sigset_t;||r
+pthread_attr_getstack|i|attr:^#pthread_attr_t;,stackaddr:**v,stacksize:*z||r
+pthread_attr_getstackaddr|i|attr:^#pthread_attr_t;,stackaddr:**v||r
+pthread_attr_getstacksize|i|attr:^#pthread_attr_t;,stacksize:*z||r
+pthread_attr_init|i|attr:*#pthread_attr_t;||r
+pthread_attr_setaffinity_np|i|attr:*#pthread_attr_t;,cpusetsize:z,cpuset:^@cpu_set_t;||r
+pthread_attr_setdetachstate|i|attr:*#pthread_attr_t;,detachstate:i||r
+pthread_attr_setguardsize|i|attr:*#pthread_attr_t;,guardsize:z||r
+pthread_attr_setinheritsched|i|attr:*#pthread_attr_t;,inherit:i||r
+pthread_attr_setschedparam|i|attr:*#pthread_attr_t;,param:^@struct sched_param;||r
+pthread_attr_setschedpolicy|i|attr:*#pthread_attr_t;,policy:i||r
+pthread_attr_setscope|i|attr:*#pthread_attr_t;,scope:i||r
+pthread_attr_setsigmask_np|i|attr:*#pthread_attr_t;,sigmask:^@__sigset_t;||r
+pthread_attr_setstack|i|attr:*#pthread_attr_t;,stackaddr:*v,stacksize:z||r
+pthread_attr_setstackaddr|i|attr:*#pthread_attr_t;,stackaddr:*v||r
+pthread_attr_setstacksize|i|attr:*#pthread_attr_t;,stacksize:z||r
+pthread_barrier_destroy|i|barrier:*@pthread_barrier_t;||r
+pthread_barrier_init|i|barrier:*@pthread_barrier_t;,attr:^@pthread_barrierattr_t;,count:u||r
+pthread_barrier_wait|i|barrier:*@pthread_barrier_t;||r
+pthread_barrierattr_destroy|i|attr:*@pthread_barrierattr_t;||r
+pthread_barrierattr_getpshared|i|attr:^@pthread_barrierattr_t;,pshared:*i||r
+pthread_barrierattr_init|i|attr:*@pthread_barrierattr_t;||r
+pthread_barrierattr_setpshared|i|attr:*@pthread_barrierattr_t;,pshared:i||r
+pthread_cancel|i|th:#pthread_t;||r
+pthread_clockjoin_np|i|th:#pthread_t;,thread_return:**v,clockid:#clockid_t;,abstime:^@struct timespec;||r
+pthread_cond_broadcast|i|cond:*@pthread_cond_t;||r
+pthread_cond_clockwait|i|cond:*@pthread_cond_t;,mutex:*@pthread_mutex_t;,clock_id:#__clockid_t;,abstime:^@struct timespec;||r
+pthread_cond_destroy|i|cond:*@pthread_cond_t;||r
+pthread_cond_init|i|cond:*@pthread_cond_t;,cond_attr:^@pthread_condattr_t;||r
+pthread_cond_signal|i|cond:*@pthread_cond_t;||r
+pthread_cond_timedwait|i|cond:*@pthread_cond_t;,mutex:*@pthread_mutex_t;,abstime:^@struct timespec;||r
+pthread_cond_wait|i|cond:*@pthread_cond_t;,mutex:*@pthread_mutex_t;||r
+pthread_condattr_destroy|i|attr:*@pthread_condattr_t;||r
+pthread_condattr_getclock|i|attr:^@pthread_condattr_t;,clock_id:*#__clockid_t;||r
+pthread_condattr_getpshared|i|attr:^@pthread_condattr_t;,pshared:*i||r
+pthread_condattr_init|i|attr:*@pthread_condattr_t;||r
+pthread_condattr_setclock|i|attr:*@pthread_condattr_t;,clock_id:#__clockid_t;||r
+pthread_condattr_setpshared|i|attr:*@pthread_condattr_t;,pshared:i||r
+pthread_create|i|newthread:*#pthread_t;,attr:^#pthread_attr_t;,start_routine:(*v*v),arg:*v||r
+pthread_detach|i|th:#pthread_t;||r
+pthread_equal|i|thread1:#pthread_t;,thread2:#pthread_t;||r
+pthread_exit|v|retval:*v|n|r
+pthread_getaffinity_np|i|th:#pthread_t;,cpusetsize:z,cpuset:*@cpu_set_t;||r
+pthread_getattr_default_np|i|attr:*#pthread_attr_t;||r
+pthread_getattr_np|i|th:#pthread_t;,attr:*#pthread_attr_t;||r
+pthread_getconcurrency|i|||r
+pthread_getcpuclockid|i|thread_id:#pthread_t;,clock_id:*#__clockid_t;||r
+pthread_getname_np|i|target_thread:#pthread_t;,buf:*c,buflen:z||r
+pthread_getschedparam|i|target_thread:#pthread_t;,policy:*i,param:*@struct sched_param;||r
+pthread_getspecific|*v|key:#pthread_key_t;||r
+pthread_join|i|th:#pthread_t;,thread_return:**v||r
+pthread_key_create|i|key:*#pthread_key_t;,destr_function:(v*v)||r
+pthread_key_delete|i|key:#pthread_key_t;||r
+pthread_kill|i|threadid:#pthread_t;,signo:i||3n
+pthread_mutex_clocklock|i|mutex:*@pthread_mutex_t;,clockid:#clockid_t;,abstime:^@struct timespec;||r
+pthread_mutex_consistent|i|mutex:*@pthread_mutex_t;||r
+pthread_mutex_consistent_np|i|mutex:*@pthread_mutex_t;||r
+pthread_mutex_destroy|i|mutex:*@pthread_mutex_t;||r
+pthread_mutex_getprioceiling|i|mutex:^@pthread_mutex_t;,prioceiling:*i||r
+pthread_mutex_init|i|mutex:*@pthread_mutex_t;,mutexattr:^@pthread_mutexattr_t;||r
+pthread_mutex_lock|i|mutex:*@pthread_mutex_t;||r
+pthread_mutex_setprioceiling|i|mutex:*@pthread_mutex_t;,prioceiling:i,old_ceiling:*i||r
+pthread_mutex_timedlock|i|mutex:*@pthread_mutex_t;,abstime:^@struct timespec;||r
+pthread_mutex_trylock|i|mutex:*@pthread_mutex_t;||r
+pthread_mutex_unlock|i|mutex:*@pthread_mutex_t;||r
+pthread_mutexattr_destroy|i|attr:*@pthread_mutexattr_t;||r
+pthread_mutexattr_getkind_np|i|attr:^@pthread_mutexattr_t;,kind:*i||r
+pthread_mutexattr_getprioceiling|i|attr:^@pthread_mutexattr_t;,prioceiling:*i||r
+pthread_mutexattr_getprotocol|i|attr:^@pthread_mutexattr_t;,protocol:*i||r
+pthread_mutexattr_getpshared|i|attr:^@pthread_mutexattr_t;,pshared:*i||r
+pthread_mutexattr_getrobust|i|attr:^@pthread_mutexattr_t;,robustness:*i||r
+pthread_mutexattr_getrobust_np|i|attr:^@pthread_mutexattr_t;,robustness:*i||r
+pthread_mutexattr_gettype|i|attr:^@pthread_mutexattr_t;,kind:*i||r
+pthread_mutexattr_init|i|attr:*@pthread_mutexattr_t;||r
+pthread_mutexattr_setkind_np|i|attr:*@pthread_mutexattr_t;,kind:i||r
+pthread_mutexattr_setprioceiling|i|attr:*@pthread_mutexattr_t;,prioceiling:i||r
+pthread_mutexattr_setprotocol|i|attr:*@pthread_mutexattr_t;,protocol:i||r
+pthread_mutexattr_setpshared|i|attr:*@pthread_mutexattr_t;,pshared:i||r
+pthread_mutexattr_setrobust|i|attr:*@pthread_mutexattr_t;,robustness:i||r
+pthread_mutexattr_setrobust_np|i|attr:*@pthread_mutexattr_t;,robustness:i||r
+pthread_mutexattr_settype|i|attr:*@pthread_mutexattr_t;,kind:i||r
+pthread_once|i|once_control:*#pthread_once_t;,init_routine:(v)||r
+pthread_rwlock_clockrdlock|i|rwlock:*@pthread_rwlock_t;,clockid:#clockid_t;,abstime:^@struct timespec;||r
+pthread_rwlock_clockwrlock|i|rwlock:*@pthread_rwlock_t;,clockid:#clockid_t;,abstime:^@struct timespec;||r
+pthread_rwlock_destroy|i|rwlock:*@pthread_rwlock_t;||r
+pthread_rwlock_init|i|rwlock:*@pthread_rwlock_t;,attr:^@pthread_rwlockattr_t;||r
+pthread_rwlock_rdlock|i|rwlock:*@pthread_rwlock_t;||r
+pthread_rwlock_timedrdlock|i|rwlock:*@pthread_rwlock_t;,abstime:^@struct timespec;||r
+pthread_rwlock_timedwrlock|i|rwlock:*@pthread_rwlock_t;,abstime:^@struct timespec;||r
+pthread_rwlock_tryrdlock|i|rwlock:*@pthread_rwlock_t;||r
+pthread_rwlock_trywrlock|i|rwlock:*@pthread_rwlock_t;||r
+pthread_rwlock_unlock|i|rwlock:*@pthread_rwlock_t;||r
+pthread_rwlock_wrlock|i|rwlock:*@pthread_rwlock_t;||r
+pthread_rwlockattr_destroy|i|attr:*@pthread_rwlockattr_t;||r
+pthread_rwlockattr_getkind_np|i|attr:^@pthread_rwlockattr_t;,pref:*i||r
+pthread_rwlockattr_getpshared|i|attr:^@pthread_rwlockattr_t;,pshared:*i||r
+pthread_rwlockattr_init|i|attr:*@pthread_rwlockattr_t;||r
+pthread_rwlockattr_setkind_np|i|attr:*@pthread_rwlockattr_t;,pref:i||r
+pthread_rwlockattr_setpshared|i|attr:*@pthread_rwlockattr_t;,pshared:i||r
+pthread_self|#pthread_t;|||r
+pthread_setaffinity_np|i|th:#pthread_t;,cpusetsize:z,cpuset:^@cpu_set_t;||r
+pthread_setattr_default_np|i|attr:^#pthread_attr_t;||r
+pthread_setcancelstate|i|state:i,oldstate:*i||r
+pthread_setcanceltype|i|type:i,oldtype:*i||r
+pthread_setconcurrency|i|level:i||r
+pthread_setname_np|i|target_thread:#pthread_t;,name:^c||r
+pthread_setschedparam|i|target_thread:#pthread_t;,policy:i,param:^@struct sched_param;||r
+pthread_setschedprio|i|target_thread:#pthread_t;,prio:i||r
+pthread_setspecific|i|key:#pthread_key_t;,pointer:^v||r
+pthread_sigmask|i|how:i,newmask:^@__sigset_t;,oldmask:*@__sigset_t;||3n
+pthread_sigqueue|i|threadid:#pthread_t;,signo:i,value:@union sigval;||3n
+pthread_spin_destroy|i|lock:*#pthread_spinlock_t;||r
+pthread_spin_init|i|lock:*#pthread_spinlock_t;,pshared:i||r
+pthread_spin_lock|i|lock:*#pthread_spinlock_t;||r
+pthread_spin_trylock|i|lock:*#pthread_spinlock_t;||r
+pthread_spin_unlock|i|lock:*#pthread_spinlock_t;||r
+pthread_testcancel|v|||r
+pthread_timedjoin_np|i|th:#pthread_t;,thread_return:**v,abstime:^@struct timespec;||r
+pthread_tryjoin_np|i|th:#pthread_t;,thread_return:**v||r
+pthread_yield|i|||r
+ptrace|l|request:%__ptrace_request;u|v|3o
+ptsname|*c|fd:i||0
+ptsname_r|i|fd:i,buf:*c,buflen:z||0
+putc|i|c:i,stream:*#FILE;||3
+putc_unlocked|i|c:i,stream:*#FILE;||3
+putchar|i|c:i||3
+putchar_unlocked|i|c:i||3
+putenv|i|string:*c||0
+putgrent|i|p:^@struct group;,f:*#FILE;||1t
+putpwent|i|p:^@struct passwd;,f:*#FILE;||1u
+puts|i|s:^c||3
+putspent|i|p:^@struct spwd;,stream:*#FILE;||1w
+pututline|*@struct utmp;|utmp_ptr:^@struct utmp;||1y
+pututxline|*@struct utmpx;|utmpx:^@struct utmpx;||1z
+putw|i|w:i,stream:*#FILE;||3
+putwc|#wint_t;|wc:w,stream:*#__FILE;||i
+putwc_unlocked|#wint_t;|wc:w,stream:*#__FILE;||i
+putwchar|#wint_t;|wc:w||i
+putwchar_unlocked|#wint_t;|wc:w||i
+pvalloc|*v|size:z||1g
+pwrite|y|fd:i,buf:^v,n:z,offset:#__off_t;||1
+pwrite64|y|fd:i,buf:^v,n:z,offset:#__off64_t;||1
+pwritev|y|fd:i,iovec:^@struct iovec;,count:i,offset:#__off_t;||3i
+pwritev2|y|fd:i,iodev:^@struct iovec;,count:i,offset:#__off_t;,flags:i||3i
+pwritev64|y|fd:i,iovec:^@struct iovec;,count:i,offset:#__off64_t;||3i
+pwritev64v2|y|fd:i,iodev:^@struct iovec;,count:i,offset:#__off64_t;,flags:i||3i
+qecvt|*c|value:e,ndigit:i,decpt:*i,sign:*i||0
+qecvt_r|i|value:e,ndigit:i,decpt:*i,sign:*i,buf:*c,len:z||0
+qfcvt|*c|value:e,ndigit:i,decpt:*i,sign:*i||0
+qfcvt_r|i|value:e,ndigit:i,decpt:*i,sign:*i,buf:*c,len:z||0
+qgcvt|*c|value:e,ndigit:i,buf:*c||0
+qsort|v|base:*v,nmemb:z,size:z,compar:#__compar_fn_t;||0
+qsort_r|v|base:*v,nmemb:z,size:z,compar:#__compar_d_fn_t;,arg:*v||0
+quick_exit|v|status:i|n|0
+quotactl|i|cmd:i,special:^c,id:i,addr:#__caddr_t;||3p
+raise|i|sig:i||k
+rand|i|||0
+rand_r|i|seed:*u||0
+random|l|||0
+random_r|i|buf:*@struct random_data;,result:*#int32_t;||0
+rawmemchr|*v|s:^v,c:i||n
+rcmd|i|ahost:**c,rport:t,locuser:^c,remuser:^c,cmd:^c,fd2p:*i||g
+rcmd_af|i|ahost:**c,rport:t,locuser:^c,remuser:^c,cmd:^c,fd2p:*i,af:#sa_family_t;||g
+re_compile_fastmap|i|buffer:*@struct re_pattern_buffer;||3q
+re_compile_pattern|^c|pattern:^c,length:z,buffer:*@struct re_pattern_buffer;||3q
+re_match|#regoff_t;|buffer:*@struct re_pattern_buffer;,String:^c,length:#regoff_t;,start:#regoff_t;,regs:*@struct re_registers;||3q
+re_match_2|#regoff_t;|buffer:*@struct re_pattern_buffer;,string1:^c,length1:#regoff_t;,string2:^c,length2:#regoff_t;,start:#regoff_t;,regs:*@struct re_registers;,stop:#regoff_t;||3q
+re_search|#regoff_t;|buffer:*@struct re_pattern_buffer;,String:^c,length:#regoff_t;,start:#regoff_t;,range:#regoff_t;,regs:*@struct re_registers;||3q
+re_search_2|#regoff_t;|buffer:*@struct re_pattern_buffer;,string1:^c,length1:#regoff_t;,string2:^c,length2:#regoff_t;,start:#regoff_t;,range:#regoff_t;,regs:*@struct re_registers;,stop:#regoff_t;||3q
+re_set_registers|v|buffer:*@struct re_pattern_buffer;,regs:*@struct re_registers;,num_regs:#__re_size_t;,starts:*#regoff_t;,ends:*#regoff_t;||3q
+re_set_syntax|#reg_syntax_t;|syntax:#reg_syntax_t;||3q
+read|y|fd:i,buf:*v,nbytes:z||1
+readahead|#__ssize_t;|fd:i,offset:#__off64_t;,count:z||26
+readdir|*@struct dirent;|dirp:*#DIR;||18
+readdir64|*@struct dirent64;|dirp:*#DIR;||18
+readdir64_r|i|dirp:*#DIR;,entry:*@struct dirent64;,result:**@struct dirent64;||18
+readdir_r|i|dirp:*#DIR;,entry:*@struct dirent;,result:**@struct dirent;||18
+readlink|y|path:^c,buf:*c,len:z||1
+readlinkat|y|fd:i,path:^c,buf:*c,len:z||1
+readv|y|fd:i,iovec:^@struct iovec;,count:i||3i
+realloc|*v|ptr:*v,size:z||1g
+reallocarray|*v|ptr:*v,nmemb:z,size:z||1g
+realpath|*c|name:^c,resolved:*c||0
+recv|y|fd:i,buf:*v,n:z,flags:i||12
+recvfrom|y|fd:i,buf:*v,n:z,flags:i,addr:#__SOCKADDR_ARG;,addr_len:*#socklen_t;||12
+recvmmsg|i|fd:i,vmessages:*@struct mmsghdr;,vlen:u,flags:i,tmo:*@struct timespec;||12
+recvmsg|y|fd:i,message:*@struct msghdr;,flags:i||12
+regcomp|i|preg:*#regex_t;,pattern:^c,cflags:i||3q
+regerror|z|errcode:i,preg:^#regex_t;,errbuf:*c,errbuf_size:z||3q
+regexec|i|preg:^#regex_t;,String:^c,nmatch:z,pmatch:*@regmatch_t;,eflags:i||3q
+regfree|v|preg:*#regex_t;||3q
+register_printf_function|i|spec:i,func:(i*#FILE;^@struct printf_info;^^v),arginfo:(i^@struct printf_info;z*i)||3c
+register_printf_modifier|i|str:^w||3c
+register_printf_specifier|i|spec:i,func:(i*#FILE;^@struct printf_info;^^v),arginfo:(i^@struct printf_info;z*i*i)||3c
+register_printf_type|i|fct:(v*v*x)||3c
+remainder|d|x:d,y:d||13
+remainderf|f|x:f,y:f||13
+remainderf32|#_Float32;|x:#_Float32;,y:#_Float32;||13
+remainderf32x|#_Float32x;|x:#_Float32x;,y:#_Float32x;||13
+remainderf64|#_Float64;|x:#_Float64;,y:#_Float64;||13
+remainderf64x|#_Float64x;|x:#_Float64x;,y:#_Float64x;||13
+remainderl|e|x:e,y:e||13
+remap_file_pages|i|start:*v,size:z,prot:i,pgoff:z,flags:i||35
+remove|i|filename:^c||3
+removexattr|i|path:^c,name:^c||28
+remque|v|elem:*v||2x
+remquo|d|x:d,y:d,quo:*i||13
+remquof|f|x:f,y:f,quo:*i||13
+remquof32|#_Float32;|x:#_Float32;,y:#_Float32;,quo:*i||13
+remquof32x|#_Float32x;|x:#_Float32x;,y:#_Float32x;,quo:*i||13
+remquof64|#_Float64;|x:#_Float64;,y:#_Float64;,quo:*i||13
+remquof64x|#_Float64x;|x:#_Float64x;,y:#_Float64x;,quo:*i||13
+remquol|e|x:e,y:e,quo:*i||13
+rename|i|old:^c,new:^c||3
+renameat|i|oldfd:i,old:^c,newfd:i,new:^c||3
+renameat2|i|oldfd:i,old:^c,newfd:i,new:^c,flags:u||3
+res_dnok|i|a1:^c||t
+res_hnok|i|a1:^c||t
+res_mailok|i|a1:^c||t
+res_mkquery|i|a1:i,a2:^c,a3:i,a4:i,a5:^h,a6:i,a7:^h,a8:*h,a9:i||t
+res_nmkquery|i|a1:#res_state;,a2:i,a3:^c,a4:i,a5:i,a6:^h,a7:i,a8:^h,a9:*h,a10:i||t
+res_nquery|i|a1:#res_state;,a2:^c,a3:i,a4:i,a5:*h,a6:i||t
+res_nquerydomain|i|a1:#res_state;,a2:^c,a3:^c,a4:i,a5:i,a6:*h,a7:i||t
+res_nsearch|i|a1:#res_state;,a2:^c,a3:i,a4:i,a5:*h,a6:i||t
+res_nsend|i|a1:#res_state;,a2:^h,a3:i,a4:*h,a5:i||t
+res_ownok|i|a1:^c||t
+res_query|i|a1:^c,a2:i,a3:i,a4:*h,a5:i||t
+res_querydomain|i|a1:^c,a2:^c,a3:i,a4:i,a5:*h,a6:i||t
+res_search|i|a1:^c,a2:i,a3:i,a4:*h,a5:i||t
+res_send|i|a1:^h,a2:i,a3:*h,a4:i||t
+revoke|i|file:^c||1
+rewind|v|stream:*#FILE;||3
+rewinddir|v|dirp:*#DIR;||18
+rexec|i|ahost:**c,rport:i,name:^c,pass:^c,cmd:^c,fd2p:*i||g
+rexec_af|i|ahost:**c,rport:i,name:^c,pass:^c,cmd:^c,fd2p:*i,af:#sa_family_t;||g
+rindex|*c|s:^c,c:i||1c
+rint|d|x:d||13
+rintf|f|x:f||13
+rintf32|#_Float32;|x:#_Float32;||13
+rintf32x|#_Float32x;|x:#_Float32x;||13
+rintf64|#_Float64;|x:#_Float64;||13
+rintf64x|#_Float64x;|x:#_Float64x;||13
+rintl|e|x:e||13
+rmdir|i|path:^c||1
+round|d|x:d||13
+roundeven|d|x:d||13
+roundevenf|f|x:f||13
+roundevenf32|#_Float32;|x:#_Float32;||13
+roundevenf32x|#_Float32x;|x:#_Float32x;||13
+roundevenf64|#_Float64;|x:#_Float64;||13
+roundevenf64x|#_Float64x;|x:#_Float64x;||13
+roundevenl|e|x:e||13
+roundf|f|x:f||13
+roundf32|#_Float32;|x:#_Float32;||13
+roundf32x|#_Float32x;|x:#_Float32x;||13
+roundf64|#_Float64;|x:#_Float64;||13
+roundf64x|#_Float64x;|x:#_Float64x;||13
+roundl|e|x:e||13
+rpmatch|i|response:^c||0
+rresvport|i|alport:*i||g
+rresvport_af|i|alport:*i,af:#sa_family_t;||g
+ruserok|i|rhost:^c,suser:i,remuser:^c,locuser:^c||g
+ruserok_af|i|rhost:^c,suser:i,remuser:^c,locuser:^c,af:#sa_family_t;||g
+sbrk|*v|delta:#intptr_t;||1
+scalb|d|x:d,n:d||13
+scalbf|f|x:f,n:f||13
+scalbl|e|x:e,n:e||13
+scalbln|d|x:d,n:l||13
+scalblnf|f|x:f,n:l||13
+scalblnf32|#_Float32;|x:#_Float32;,n:l||13
+scalblnf32x|#_Float32x;|x:#_Float32x;,n:l||13
+scalblnf64|#_Float64;|x:#_Float64;,n:l||13
+scalblnf64x|#_Float64x;|x:#_Float64x;,n:l||13
+scalblnl|e|x:e,n:l||13
+scalbn|d|x:d,n:i||13
+scalbnf|f|x:f,n:i||13
+scalbnf32|#_Float32;|x:#_Float32;,n:i||13
+scalbnf32x|#_Float32x;|x:#_Float32x;,n:i||13
+scalbnf64|#_Float64;|x:#_Float64;,n:i||13
+scalbnf64x|#_Float64x;|x:#_Float64x;,n:i||13
+scalbnl|e|x:e,n:i||13
+scandir|i|dir:^c,namelist:***@struct dirent;,selector:(i^@struct dirent;),cmp:(i*^@struct dirent;*^@struct dirent;)||18
+scandir64|i|dir:^c,namelist:***@struct dirent64;,selector:(i^@struct dirent64;),cmp:(i*^@struct dirent64;*^@struct dirent64;)||18
+scandirat|i|dfd:i,dir:^c,namelist:***@struct dirent;,selector:(i^@struct dirent;),cmp:(i*^@struct dirent;*^@struct dirent;)||18
+scandirat64|i|dfd:i,dir:^c,namelist:***@struct dirent64;,selector:(i^@struct dirent64;),cmp:(i*^@struct dirent64;*^@struct dirent64;)||18
+scanf|i|format:^c|vs0|3
+sched_get_priority_max|i|algorithm:i||3r
+sched_get_priority_min|i|algorithm:i||3r
+sched_getaffinity|i|pid:#__pid_t;,cpusetsize:z,cpuset:*@cpu_set_t;||3r
+sched_getattr|i|tid:#pid_t;,attr:*@struct sched_attr;,size:u,flags:u||1l
+sched_getcpu|i|||1l
+sched_getparam|i|pid:#__pid_t;,param:*@struct sched_param;||3r
+sched_getscheduler|i|pid:#__pid_t;||3r
+sched_rr_get_interval|i|pid:#__pid_t;,t:*@struct timespec;||3r
+sched_setaffinity|i|pid:#__pid_t;,cpusetsize:z,cpuset:^@cpu_set_t;||3r
+sched_setattr|i|tid:#pid_t;,attr:*@struct sched_attr;,flags:u||1l
+sched_setparam|i|pid:#__pid_t;,param:^@struct sched_param;||3r
+sched_setscheduler|i|pid:#__pid_t;,policy:i,param:^@struct sched_param;||3r
+sched_yield|i|||3r
+secure_getenv|*c|name:^c||0
+seed48|*t|seed16v:*t||0
+seed48_r|i|seed16v:*t,buffer:*@struct drand48_data;||0
+seekdir|v|dirp:*#DIR;,pos:l||18
+select|i|nfds:i,readfds:*@fd_set;,writefds:*@fd_set;,exceptfds:*@fd_set;,timeout:*@struct timeval;||3m
+sem_clockwait|i|sem:*@sem_t;,clock:#clockid_t;,abstime:^@struct timespec;||3s
+sem_close|i|sem:*@sem_t;||3s
+sem_destroy|i|sem:*@sem_t;||3s
+sem_getvalue|i|sem:*@sem_t;,sval:*i||3s
+sem_init|i|sem:*@sem_t;,pshared:i,value:u||3s
+sem_open|*@sem_t;|name:^c,oflag:i|v|3s
+sem_post|i|sem:*@sem_t;||3s
+sem_timedwait|i|sem:*@sem_t;,abstime:^@struct timespec;||3s
+sem_trywait|i|sem:*@sem_t;||3s
+sem_unlink|i|name:^c||3s
+sem_wait|i|sem:*@sem_t;||3s
+semctl|i|semid:i,semnum:i,cmd:i|v|3t
+semget|i|key:#key_t;,nsems:i,semflg:i||3t
+semop|i|semid:i,sops:*@struct sembuf;,nsops:z||3t
+semtimedop|i|semid:i,sops:*@struct sembuf;,nsops:z,timeout:^@struct timespec;||3t
+send|y|fd:i,buf:^v,n:z,flags:i||12
+sendfile|y|out_fd:i,in_fd:i,offset:*#off_t;,count:z||3u
+sendfile64|y|out_fd:i,in_fd:i,offset:*#__off64_t;,count:z||3u
+sendmmsg|i|fd:i,vmessages:*@struct mmsghdr;,vlen:u,flags:i||12
+sendmsg|y|fd:i,message:^@struct msghdr;,flags:i||12
+sendto|y|fd:i,buf:^v,n:z,flags:i,addr:#__CONST_SOCKADDR_ARG;,addr_len:#socklen_t;||12
+setaliasent|v|||1r
+setbuf|v|stream:*#FILE;,buf:*c||3
+setbuffer|v|stream:*#FILE;,buf:*c,size:z||3
+setcontext|i|ucp:^#ucontext_t;||2m
+setdomainname|i|name:^c,len:z||1
+setegid|i|gid:#__gid_t;||1
+setenv|i|name:^c,value:^c,replace:i||0
+seteuid|i|uid:#__uid_t;||1
+setfsent|i|||1s
+setfsgid|i|gid:#__gid_t;||3v
+setfsuid|i|uid:#__uid_t;||3v
+setgid|i|gid:#__gid_t;||1
+setgrent|v|||1t
+setgroups|i|n:z,groups:^#__gid_t;||1t
+sethostent|v|stay_open:i||g
+sethostid|i|id:l||1
+sethostname|i|name:^c,len:z||1
+setipv4sourcefilter|i|s:i,interface_addr:@struct in_addr;,group:@struct in_addr;,fmode:#uint32_t;,numsrc:#uint32_t;,slist:^@struct in_addr;||1d
+setitimer|i|which:#__itimer_which_t;,new:^@struct itimerval;,old:*@struct itimerval;||15
+setjmp|i|env:*@struct __jmp_buf_tag;||10
+setlinebuf|v|stream:*#FILE;||3
+setlocale|*c|category:i,locale:^c||1q
+setlogin|i|name:^c||1
+setlogmask|i|mask:i||1m
+setmntent|*#FILE;|file:^c,mode:^c||14
+setnetent|v|stay_open:i||g
+setnetgrent|i|netgroup:^c||g
+setns|i|fd:i,nstype:i||1l
+setpayload|i|x:*d,payload:d||13
+setpayloadf|i|x:*f,payload:f||13
+setpayloadf32|i|x:*#_Float32;,payload:#_Float32;||13
+setpayloadf32x|i|x:*#_Float32x;,payload:#_Float32x;||13
+setpayloadf64|i|x:*#_Float64;,payload:#_Float64;||13
+setpayloadf64x|i|x:*#_Float64x;,payload:#_Float64x;||13
+setpayloadl|i|x:*e,payload:e||13
+setpayloadsig|i|x:*d,payload:d||13
+setpayloadsigf|i|x:*f,payload:f||13
+setpayloadsigf32|i|x:*#_Float32;,payload:#_Float32;||13
+setpayloadsigf32x|i|x:*#_Float32x;,payload:#_Float32x;||13
+setpayloadsigf64|i|x:*#_Float64;,payload:#_Float64;||13
+setpayloadsigf64x|i|x:*#_Float64x;,payload:#_Float64x;||13
+setpayloadsigl|i|x:*e,payload:e||13
+setpgid|i|pid:#__pid_t;,pgid:#__pid_t;||1
+setpgrp|i|||1
+setpriority|i|which:#__priority_which_t;,who:#id_t;,prio:i||2q
+setprotoent|v|stay_open:i||g
+setpwent|v|||1u
+setregid|i|rgid:#__gid_t;,egid:#__gid_t;||1
+setresgid|i|rgid:#__gid_t;,egid:#__gid_t;,sgid:#__gid_t;||1
+setresuid|i|ruid:#__uid_t;,euid:#__uid_t;,suid:#__uid_t;||1
+setreuid|i|ruid:#__uid_t;,euid:#__uid_t;||1
+setrlimit|i|resource:#__rlimit_resource_t;,rlimits:^@struct rlimit;||2q
+setrlimit64|i|resource:#__rlimit_resource_t;,rlimits:^@struct rlimit64;||2q
+setrpcent|v|stayopen:i||1v
+setservent|v|stay_open:i||g
+setsid|#__pid_t;|||1
+setsockopt|i|fd:i,level:i,optname:i,optval:^v,optlen:#socklen_t;||12
+setsourcefilter|i|s:i,interface_addr:#uint32_t;,group:^@struct sockaddr;,grouplen:#socklen_t;,fmode:#uint32_t;,numsrc:#uint32_t;,slist:^@struct sockaddr_storage;||1d
+setspent|v|||1w
+setstate|*c|statebuf:*c||0
+setstate_r|i|statebuf:*c,buf:*@struct random_data;||0
+settimeofday|i|tv:^@struct timeval;,tz:^@struct timezone;||15
+setttyent|i|||1x
+setuid|i|uid:#__uid_t;||1
+setusershell|v|||1
+setutent|v|||1y
+setutxent|v|||1z
+setvbuf|i|stream:*#FILE;,buf:*c,modes:i,n:z||3
+setxattr|i|path:^c,name:^c,value:^v,size:z,flags:i||28
+sgetspent|*@struct spwd;|string:^c||1w
+sgetspent_r|i|string:^c,result_buf:*@struct spwd;,buffer:*c,buflen:z,result:**@struct spwd;||1w
+shm_open|i|name:^c,oflag:i,mode:#mode_t;||35
+shm_unlink|i|name:^c||35
+shmat|*v|shmid:i,shmaddr:^v,shmflg:i||3w
+shmctl|i|shmid:i,cmd:i,buf:*@struct shmid_ds;||3w
+shmdt|i|shmaddr:^v||3w
+shmget|i|key:#key_t;,size:z,shmflg:i||3w
+shutdown|i|fd:i,how:i||12
+sigabbrev_np|^c|sig:i||n
+sigaction|i|sig:i,act:^@struct sigaction;,oact:*@struct sigaction;||k
+sigaddset|i|set:*#sigset_t;,signo:i||k
+sigaltstack|i|ss:^@stack_t;,oss:*@stack_t;||k
+sigandset|i|set:*#sigset_t;,left:^#sigset_t;,right:^#sigset_t;||k
+sigblock|i|mask:i||k
+sigdelset|i|set:*#sigset_t;,signo:i||k
+sigdescr_np|^c|sig:i||n
+sigemptyset|i|set:*#sigset_t;||k
+sigfillset|i|set:*#sigset_t;||k
+siggetmask|i|||k
+sighold|i|sig:i||k
+sigignore|i|sig:i||k
+siginterrupt|i|sig:i,interrupt:i||k
+sigisemptyset|i|set:^#sigset_t;||k
+sigismember|i|set:^#sigset_t;,signo:i||k
+siglongjmp|v|env:*@struct __jmp_buf_tag;,val:i|n|10
+signal|#__sighandler_t;|sig:i,handler:#__sighandler_t;||k
+signalfd|i|fd:i,mask:^#sigset_t;,flags:i||3x
+significand|d|x:d||13
+significandf|f|x:f||13
+significandl|e|x:e||13
+sigorset|i|set:*#sigset_t;,left:^#sigset_t;,right:^#sigset_t;||k
+sigpending|i|set:*#sigset_t;||k
+sigprocmask|i|how:i,set:^#sigset_t;,oset:*#sigset_t;||k
+sigqueue|i|pid:#__pid_t;,sig:i,val:@union sigval;||k
+sigrelse|i|sig:i||k
+sigreturn|i|scp:*@struct sigcontext;||k
+sigset|#__sighandler_t;|sig:i,disp:#__sighandler_t;||k
+sigsetmask|i|mask:i||k
+sigstack|i|ss:*@struct sigstack;,oss:*@struct sigstack;||k
+sigsuspend|i|set:^#sigset_t;||k
+sigtimedwait|i|set:^#sigset_t;,info:*@siginfo_t;,timeout:^@struct timespec;||k
+sigwait|i|set:^#sigset_t;,sig:*i||k
+sigwaitinfo|i|set:^#sigset_t;,info:*@siginfo_t;||k
+sin|d|x:d||13
+sincos|v|x:d,sinx:*d,cosx:*d||13
+sincosf|v|x:f,sinx:*f,cosx:*f||13
+sincosf32|v|x:#_Float32;,sinx:*#_Float32;,cosx:*#_Float32;||13
+sincosf32x|v|x:#_Float32x;,sinx:*#_Float32x;,cosx:*#_Float32x;||13
+sincosf64|v|x:#_Float64;,sinx:*#_Float64;,cosx:*#_Float64;||13
+sincosf64x|v|x:#_Float64x;,sinx:*#_Float64x;,cosx:*#_Float64x;||13
+sincosl|v|x:e,sinx:*e,cosx:*e||13
+sinf|f|x:f||13
+sinf32|#_Float32;|x:#_Float32;||13
+sinf32x|#_Float32x;|x:#_Float32x;||13
+sinf64|#_Float64;|x:#_Float64;||13
+sinf64x|#_Float64x;|x:#_Float64x;||13
+sinh|d|x:d||13
+sinhf|f|x:f||13
+sinhf32|#_Float32;|x:#_Float32;||13
+sinhf32x|#_Float32x;|x:#_Float32x;||13
+sinhf64|#_Float64;|x:#_Float64;||13
+sinhf64x|#_Float64x;|x:#_Float64x;||13
+sinhl|e|x:e||13
+sinl|e|x:e||13
+sinpi|d|x:d||13
+sinpif|f|x:f||13
+sinpif32|#_Float32;|x:#_Float32;||13
+sinpif32x|#_Float32x;|x:#_Float32x;||13
+sinpif64|#_Float64;|x:#_Float64;||13
+sinpif64x|#_Float64x;|x:#_Float64x;||13
+sinpil|e|x:e||13
+sleep|u|seconds:u||1
+snprintf|i|s:*c,maxlen:z,format:^c|vf2|3
+sockatmark|i|fd:i||12
+socket|i|domain:i,type:i,protocol:i||12
+socketpair|i|domain:i,type:i,protocol:i,fds:*i||12
+splice|#__ssize_t;|fdin:i,offin:*#__off64_t;,fdout:i,offout:*#__off64_t;,len:z,flags:u||26
+sprintf|i|s:*c,format:^c|vf1|3
+sqrt|d|x:d||13
+sqrtf|f|x:f||13
+sqrtf32|#_Float32;|x:#_Float32;||13
+sqrtf32x|#_Float32x;|x:#_Float32x;||13
+sqrtf64|#_Float64;|x:#_Float64;||13
+sqrtf64x|#_Float64x;|x:#_Float64x;||13
+sqrtl|e|x:e||13
+srand|v|seed:u||0
+srand48|v|seedval:l||0
+srand48_r|i|seedval:l,buffer:*@struct drand48_data;||0
+srandom|v|seed:u||0
+srandom_r|i|seed:u,buf:*@struct random_data;||0
+sscanf|i|s:^c,format:^c|vs1|3
+ssignal|#__sighandler_t;|sig:i,handler:#__sighandler_t;||k
+stat|i|file:^c,buf:*@struct stat;||1j
+stat64|i|file:^c,buf:*@struct stat64;||1j
+statfs|i|file:^c,buf:*@struct statfs;||2e
+statfs64|i|file:^c,buf:*@struct statfs64;||2e
+statvfs|i|file:^c,buf:*@struct statvfs;||2f
+statvfs64|i|file:^c,buf:*@struct statvfs64;||2f
+statx|i|dirfd:i,path:^c,flags:i,mask:u,buf:*@struct statx;||3y
+stpcpy|*c|dest:*c,src:^c||n
+stpncpy|*c|dest:*c,src:^c,n:z||n
+strcasecmp|i|s1:^c,s2:^c||1c
+strcasecmp_l|i|s1:^c,s2:^c,loc:#locale_t;||1c
+strcasestr|*c|haystack:^c,needle:^c||n
+strcat|*c|dest:*c,src:^c||n
+strchr|*c|s:^c,c:i||n
+strchrnul|*c|s:^c,c:i||n
+strcmp|i|s1:^c,s2:^c||n
+strcoll|i|s1:^c,s2:^c||n
+strcoll_l|i|s1:^c,s2:^c,l:#locale_t;||n
+strcpy|*c|dest:*c,src:^c||n
+strcspn|z|s:^c,reject:^c||n
+strdup|*c|s:^c||n
+strerror|*c|errnum:i||n
+strerror_l|*c|errnum:i,l:#locale_t;||n
+strerror_r|*c|errnum:i,buf:*c,buflen:z||n
+strerrordesc_np|^c|err:i||n
+strerrorname_np|^c|err:i||n
+strfmon|y|s:*c,maxsize:z,format:^c|vf2|3z
+strfmon_l|y|s:*c,maxsize:z,loc:#locale_t;,format:^c|vf3|3z
+strfromd|i|dest:*c,size:z,format:^c,f:d||0
+strfromf|i|dest:*c,size:z,format:^c,f:f||0
+strfromf32|i|dest:*c,size:z,format:^c,f:#_Float32;||0
+strfromf32x|i|dest:*c,size:z,format:^c,f:#_Float32x;||0
+strfromf64|i|dest:*c,size:z,format:^c,f:#_Float64;||0
+strfromf64x|i|dest:*c,size:z,format:^c,f:#_Float64x;||0
+strfroml|i|dest:*c,size:z,format:^c,f:e||0
+strfry|*c|string:*c||n
+strftime|z|s:*c,maxsize:z,format:^c,tp:^@struct tm;||1a
+strftime_l|z|s:*c,maxsize:z,format:^c,tp:^@struct tm;,loc:#locale_t;||1a
+strlcat|z|dest:*c,src:^c,n:z||n
+strlcpy|z|dest:*c,src:^c,n:z||n
+strlen|z|s:^c||n
+strncasecmp|i|s1:^c,s2:^c,n:z||1c
+strncasecmp_l|i|s1:^c,s2:^c,n:z,loc:#locale_t;||1c
+strncat|*c|dest:*c,src:^c,n:z||n
+strncmp|i|s1:^c,s2:^c,n:z||n
+strncpy|*c|dest:*c,src:^c,n:z||n
+strndup|*c|string:^c,n:z||n
+strnlen|z|string:^c,maxlen:z||n
+strpbrk|*c|s:^c,accept:^c||n
+strptime|*c|s:^c,fmt:^c,tp:*@struct tm;||1a
+strptime_l|*c|s:^c,fmt:^c,tp:*@struct tm;,loc:#locale_t;||1a
+strrchr|*c|s:^c,c:i||n
+strsep|*c|stringp:**c,delim:^c||n
+strsignal|*c|sig:i||n
+strspn|z|s:^c,accept:^c||n
+strstr|*c|haystack:^c,needle:^c||n
+strtod|d|nptr:^c,endptr:**c||0
+strtod_l|d|nptr:^c,endptr:**c,loc:#locale_t;||0
+strtof|f|nptr:^c,endptr:**c||0
+strtof32|#_Float32;|nptr:^c,endptr:**c||0
+strtof32_l|#_Float32;|nptr:^c,endptr:**c,loc:#locale_t;||0
+strtof32x|#_Float32x;|nptr:^c,endptr:**c||0
+strtof32x_l|#_Float32x;|nptr:^c,endptr:**c,loc:#locale_t;||0
+strtof64|#_Float64;|nptr:^c,endptr:**c||0
+strtof64_l|#_Float64;|nptr:^c,endptr:**c,loc:#locale_t;||0
+strtof64x|#_Float64x;|nptr:^c,endptr:**c||0
+strtof64x_l|#_Float64x;|nptr:^c,endptr:**c,loc:#locale_t;||0
+strtof_l|f|nptr:^c,endptr:**c,loc:#locale_t;||0
+strtoimax|#intmax_t;|nptr:^c,endptr:**c,base:i||j
+strtok|*c|s:*c,delim:^c||n
+strtok_r|*c|s:*c,delim:^c,save_ptr:**c||n
+strtol|l|nptr:^c,endptr:**c,base:i||0
+strtol_l|l|nptr:^c,endptr:**c,base:i,loc:#locale_t;||0
+strtold|e|nptr:^c,endptr:**c||0
+strtold_l|e|nptr:^c,endptr:**c,loc:#locale_t;||0
+strtoll|q|nptr:^c,endptr:**c,base:i||0
+strtoll_l|q|nptr:^c,endptr:**c,base:i,loc:#locale_t;||0
+strtoq|q|nptr:^c,endptr:**c,base:i||0
+strtoul|m|nptr:^c,endptr:**c,base:i||0
+strtoul_l|m|nptr:^c,endptr:**c,base:i,loc:#locale_t;||0
+strtoull|r|nptr:^c,endptr:**c,base:i||0
+strtoull_l|r|nptr:^c,endptr:**c,base:i,loc:#locale_t;||0
+strtoumax|#uintmax_t;|nptr:^c,endptr:**c,base:i||j
+strtouq|r|nptr:^c,endptr:**c,base:i||0
+strverscmp|i|s1:^c,s2:^c||n
+strxfrm|z|dest:*c,src:^c,n:z||n
+strxfrm_l|z|dest:*c,src:^c,n:z,l:#locale_t;||n
+stty|i|fd:i,params:^@struct sgttyb;||2w
+swab|v|from:^v,to:*v,n:y||1
+swapcontext|i|oucp:*#ucontext_t;,ucp:^#ucontext_t;||2m
+swapoff|i|path:^c||40
+swapon|i|path:^c,flags:i||40
+swprintf|i|s:*w,n:z,format:^w|v|i
+swscanf|i|s:^w,format:^w|vs1|i
+symlink|i|from:^c,to:^c||1
+symlinkat|i|from:^c,tofd:i,to:^c||1
+sync|v|||1
+sync_file_range|i|fd:i,offset:#__off64_t;,count:#__off64_t;,flags:u||26
+syncfs|i|fd:i||1
+syscall|l|sysno:l|v|1
+sysconf|l|name:i||1
+sysinfo|i|info:*@struct sysinfo;||2k
+syslog|v|pri:i,fmt:^c|vf1|1m
+system|i|command:^c||0
+sysv_signal|#__sighandler_t;|sig:i,handler:#__sighandler_t;||k
+tan|d|x:d||13
+tanf|f|x:f||13
+tanf32|#_Float32;|x:#_Float32;||13
+tanf32x|#_Float32x;|x:#_Float32x;||13
+tanf64|#_Float64;|x:#_Float64;||13
+tanf64x|#_Float64x;|x:#_Float64x;||13
+tanh|d|x:d||13
+tanhf|f|x:f||13
+tanhf32|#_Float32;|x:#_Float32;||13
+tanhf32x|#_Float32x;|x:#_Float32x;||13
+tanhf64|#_Float64;|x:#_Float64;||13
+tanhf64x|#_Float64x;|x:#_Float64x;||13
+tanhl|e|x:e||13
+tanl|e|x:e||13
+tanpi|d|x:d||13
+tanpif|f|x:f||13
+tanpif32|#_Float32;|x:#_Float32;||13
+tanpif32x|#_Float32x;|x:#_Float32x;||13
+tanpif64|#_Float64;|x:#_Float64;||13
+tanpif64x|#_Float64x;|x:#_Float64x;||13
+tanpil|e|x:e||13
+tcdrain|i|fd:i||1i
+tcflow|i|fd:i,action:i||1i
+tcflush|i|fd:i,queue_selector:i||1i
+tcgetattr|i|fd:i,termios_p:*@struct termios;||1i
+tcgetpgrp|#__pid_t;|fd:i||1
+tcgetsid|#__pid_t;|fd:i||1i
+tcsendbreak|i|fd:i,duration:i||1i
+tcsetattr|i|fd:i,optional_actions:i,termios_p:^@struct termios;||1i
+tcsetpgrp|i|fd:i,pgrp_id:#__pid_t;||1
+tdelete|*v|key:^v,rootp:**v,compar:#__compar_fn_t;||2x
+tdestroy|v|root:*v,freefct:#__free_fn_t;||2x
+tee|#__ssize_t;|fdin:i,fdout:i,len:z,flags:u||26
+telldir|l|dirp:*#DIR;||18
+tempnam|*c|dir:^c,pfx:^c||3
+textdomain|*c|domainname:^c||8
+tfind|*v|key:^v,rootp:^*v,compar:#__compar_fn_t;||2x
+tgamma|d|a1:d||13
+tgammaf|f|a1:f||13
+tgammaf32|#_Float32;|a1:#_Float32;||13
+tgammaf32x|#_Float32x;|a1:#_Float32x;||13
+tgammaf64|#_Float64;|a1:#_Float64;||13
+tgammaf64x|#_Float64x;|a1:#_Float64x;||13
+tgammal|e|a1:e||13
+tgkill|i|tgid:#__pid_t;,tid:#__pid_t;,signal:i||41
+thrd_create|i|thr:*#thrd_t;,func:#thrd_start_t;,arg:*v||1f
+thrd_current|#thrd_t;|||1f
+thrd_detach|i|thr:#thrd_t;||1f
+thrd_equal|i|lhs:#thrd_t;,rhs:#thrd_t;||1f
+thrd_exit|v|res:i|n|1f
+thrd_join|i|thr:#thrd_t;,res:*i||1f
+thrd_sleep|i|time_point:^@struct timespec;,remaining:*@struct timespec;||1f
+thrd_yield|v|||1f
+time|#time_t;|timer:*#time_t;||1a
+timegm|#time_t;|tp:*@struct tm;||1a
+timelocal|#time_t;|tp:*@struct tm;||1a
+timer_create|i|clock_id:#clockid_t;,evp:*@struct sigevent;,timerid:*#timer_t;||1a
+timer_delete|i|timerid:#timer_t;||1a
+timer_getoverrun|i|timerid:#timer_t;||1a
+timer_gettime|i|timerid:#timer_t;,value:*@struct itimerspec;||1a
+timer_settime|i|timerid:#timer_t;,flags:i,value:^@struct itimerspec;,ovalue:*@struct itimerspec;||1a
+timerfd_create|i|clock_id:#__clockid_t;,flags:i||42
+timerfd_gettime|i|ufd:i,otmr:*@struct itimerspec;||42
+timerfd_settime|i|ufd:i,flags:i,utmr:^@struct itimerspec;,otmr:*@struct itimerspec;||42
+times|#clock_t;|buffer:*@struct tms;||43
+timespec_get|i|ts:*@struct timespec;,base:i||1a
+timespec_getres|i|ts:*@struct timespec;,base:i||1a
+tmpfile|*#FILE;|||3
+tmpfile64|*#FILE;|||3
+tmpnam|*c|a1:*c||3
+tmpnam_r|*c|s:*c||3
+toascii|i|c:i||7
+tolower|i|c:i||7
+tolower_l|i|c:i,l:#locale_t;||7
+totalorder|i|x:^d,y:^d||13
+totalorderf|i|x:^f,y:^f||13
+totalorderf32|i|x:^#_Float32;,y:^#_Float32;||13
+totalorderf32x|i|x:^#_Float32x;,y:^#_Float32x;||13
+totalorderf64|i|x:^#_Float64;,y:^#_Float64;||13
+totalorderf64x|i|x:^#_Float64x;,y:^#_Float64x;||13
+totalorderl|i|x:^e,y:^e||13
+totalordermag|i|x:^d,y:^d||13
+totalordermagf|i|x:^f,y:^f||13
+totalordermagf32|i|x:^#_Float32;,y:^#_Float32;||13
+totalordermagf32x|i|x:^#_Float32x;,y:^#_Float32x;||13
+totalordermagf64|i|x:^#_Float64;,y:^#_Float64;||13
+totalordermagf64x|i|x:^#_Float64x;,y:^#_Float64x;||13
+totalordermagl|i|x:^e,y:^e||13
+toupper|i|c:i||7
+toupper_l|i|c:i,l:#locale_t;||7
+towctrans|#wint_t;|wc:#wint_t;,desc:#wctrans_t;||34
+towctrans_l|#wint_t;|wc:#wint_t;,desc:#wctrans_t;,locale:#locale_t;||34
+towlower|#wint_t;|wc:#wint_t;||33
+towlower_l|#wint_t;|wc:#wint_t;,locale:#locale_t;||34
+towupper|#wint_t;|wc:#wint_t;||33
+towupper_l|#wint_t;|wc:#wint_t;,locale:#locale_t;||34
+trunc|d|x:d||13
+truncate|i|file:^c,length:#__off_t;||1
+truncate64|i|file:^c,length:#__off64_t;||1
+truncf|f|x:f||13
+truncf32|#_Float32;|x:#_Float32;||13
+truncf32x|#_Float32x;|x:#_Float32x;||13
+truncf64|#_Float64;|x:#_Float64;||13
+truncf64x|#_Float64x;|x:#_Float64x;||13
+truncl|e|x:e||13
+tsearch|*v|key:^v,rootp:**v,compar:#__compar_fn_t;||2x
+tss_create|i|tss_id:*#tss_t;,destructor:#tss_dtor_t;||1f
+tss_delete|v|tss_id:#tss_t;||1f
+tss_get|*v|tss_id:#tss_t;||1f
+tss_set|i|tss_id:#tss_t;,val:*v||1f
+ttyname|*c|fd:i||1
+ttyname_r|i|fd:i,buf:*c,buflen:z||1
+ttyslot|i|||1
+twalk|v|root:^v,action:#__action_fn_t;||2x
+twalk_r|v|root:^v,a2:(v^v#VISIT;*v),closure:*v||2x
+tzset|v|||1a
+ualarm|#__useconds_t;|value:#__useconds_t;,interval:#__useconds_t;||1
+ufromfp|#__uintmax_t;|x:d,round:i,width:u||13
+ufromfpf|#__uintmax_t;|x:f,round:i,width:u||13
+ufromfpf32|#__uintmax_t;|x:#_Float32;,round:i,width:u||13
+ufromfpf32x|#__uintmax_t;|x:#_Float32x;,round:i,width:u||13
+ufromfpf64|#__uintmax_t;|x:#_Float64;,round:i,width:u||13
+ufromfpf64x|#__uintmax_t;|x:#_Float64x;,round:i,width:u||13
+ufromfpl|#__uintmax_t;|x:e,round:i,width:u||13
+ufromfpx|#__uintmax_t;|x:d,round:i,width:u||13
+ufromfpxf|#__uintmax_t;|x:f,round:i,width:u||13
+ufromfpxf32|#__uintmax_t;|x:#_Float32;,round:i,width:u||13
+ufromfpxf32x|#__uintmax_t;|x:#_Float32x;,round:i,width:u||13
+ufromfpxf64|#__uintmax_t;|x:#_Float64;,round:i,width:u||13
+ufromfpxf64x|#__uintmax_t;|x:#_Float64x;,round:i,width:u||13
+ufromfpxl|#__uintmax_t;|x:e,round:i,width:u||13
+ulckpwdf|i|||1w
+ulimit|l|cmd:i|v|44
+umask|#__mode_t;|mask:#__mode_t;||1j
+umount|i|special_file:^c||2d
+umount2|i|special_file:^c,flags:i||2d
+uname|i|name:*@struct utsname;||45
+ungetc|i|c:i,stream:*#FILE;||3
+ungetwc|#wint_t;|wc:#wint_t;,stream:*#__FILE;||i
+unlink|i|name:^c||1
+unlinkat|i|fd:i,name:^c,flag:i||1
+unlockpt|i|fd:i||0
+unsetenv|i|name:^c||0
+unshare|i|flags:i||1l
+updwtmp|v|wtmp_file:^c,utmp:^@struct utmp;||1y
+updwtmpx|v|wtmpx_file:^c,utmpx:^@struct utmpx;||1z
+uselocale|#locale_t;|dataset:#locale_t;||1q
+usleep|i|useconds:#__useconds_t;||1
+utime|i|file:^c,file_times:^@struct utimbuf;||46
+utimensat|i|fd:i,path:^c,times:^@struct timespec;,flags:i||1j
+utimes|i|file:^c,tvp:^@struct timeval;||15
+utmpname|i|file:^c||1y
+utmpxname|i|file:^c||1z
+valloc|*v|size:z||1g
+vasprintf|i|ptr:**c,f:^c,arg:x||3
+vdprintf|i|fd:i,fmt:^c,arg:x||3
+verr|v|status:i,format:^c,a3:x|n|22
+verrx|v|status:i,a2:^c,a3:x|n|22
+versionsort|i|e1:*^@struct dirent;,e2:*^@struct dirent;||18
+versionsort64|i|e1:*^@struct dirent64;,e2:*^@struct dirent64;||18
+vfork|i|||1
+vfprintf|i|s:*#FILE;,format:^c,arg:x||3
+vfscanf|i|s:*#FILE;,format:^c,arg:x||3
+vfwprintf|i|s:*#__FILE;,format:^w,arg:x||i
+vfwscanf|i|s:*#__FILE;,format:^w,arg:x||i
+vhangup|i|||1
+vmsplice|#__ssize_t;|fdout:i,iov:^@struct iovec;,count:z,flags:u||26
+vprintf|i|format:^c,arg:x||3
+vscanf|i|format:^c,arg:x||3
+vsnprintf|i|s:*c,maxlen:z,format:^c,arg:x||3
+vsprintf|i|s:*c,format:^c,arg:x||3
+vsscanf|i|s:^c,format:^c,arg:x||3
+vswprintf|i|s:*w,n:z,format:^w,arg:x||i
+vswscanf|i|s:^w,format:^w,arg:x||i
+vsyslog|v|pri:i,fmt:^c,ap:x||1m
+vwarn|v|format:^c,a2:x||22
+vwarnx|v|format:^c,a2:x||22
+vwprintf|i|format:^w,arg:x||i
+vwscanf|i|format:^w,arg:x||i
+wait|#__pid_t;|stat_loc:*i||47
+wait3|#__pid_t;|stat_loc:*i,options:i,usage:*@struct rusage;||47
+wait4|#__pid_t;|pid:#__pid_t;,stat_loc:*i,options:i,usage:*@struct rusage;||47
+waitid|i|idtype:#idtype_t;,id:#__id_t;,infop:*@siginfo_t;,options:i||47
+waitpid|#__pid_t;|pid:#__pid_t;,stat_loc:*i,options:i||47
+warn|v|format:^c|vf0|22
+warnx|v|format:^c|vf0|22
+wcpcpy|*w|dest:*w,src:^w||i
+wcpncpy|*w|dest:*w,src:^w,n:z||i
+wcrtomb|z|s:*c,wc:w,ps:*#mbstate_t;||i
+wcscasecmp|i|s1:^w,s2:^w||i
+wcscasecmp_l|i|s1:^w,s2:^w,loc:#locale_t;||i
+wcscat|*w|dest:*w,src:^w||i
+wcschr|*i|wcs:^w,wc:w||i
+wcschrnul|*w|s:^w,wc:w||i
+wcscmp|i|s1:^w,s2:^w||i
+wcscoll|i|s1:^w,s2:^w||i
+wcscoll_l|i|s1:^w,s2:^w,loc:#locale_t;||i
+wcscpy|*w|dest:*w,src:^w||i
+wcscspn|z|wcs:^w,reject:^w||i
+wcsdup|*w|s:^w||i
+wcsftime|z|s:*w,maxsize:z,format:^w,tp:^@struct tm;||i
+wcsftime_l|z|s:*w,maxsize:z,format:^w,tp:^@struct tm;,loc:#locale_t;||i
+wcslcat|z|dest:*w,src:^w,n:z||i
+wcslcpy|z|dest:*w,src:^w,n:z||i
+wcslen|z|s:^w||i
+wcsncasecmp|i|s1:^w,s2:^w,n:z||i
+wcsncasecmp_l|i|s1:^w,s2:^w,n:z,loc:#locale_t;||i
+wcsncat|*w|dest:*w,src:^w,n:z||i
+wcsncmp|i|s1:^w,s2:^w,n:z||i
+wcsncpy|*w|dest:*w,src:^w,n:z||i
+wcsnlen|z|s:^w,maxlen:z||i
+wcsnrtombs|z|dst:*c,src:*^w,nwc:z,len:z,ps:*#mbstate_t;||i
+wcspbrk|*w|wcs:^w,accept:^w||i
+wcsrchr|*w|wcs:^w,wc:w||i
+wcsrtombs|z|dst:*c,src:*^w,len:z,ps:*#mbstate_t;||i
+wcsspn|z|wcs:^w,accept:^w||i
+wcsstr|*w|haystack:^w,needle:^w||i
+wcstod|d|nptr:^w,endptr:**w||i
+wcstod_l|d|nptr:^w,endptr:**w,loc:#locale_t;||i
+wcstof|f|nptr:^w,endptr:**w||i
+wcstof32|#_Float32;|nptr:^w,endptr:**w||i
+wcstof32_l|#_Float32;|nptr:^w,endptr:**w,loc:#locale_t;||i
+wcstof32x|#_Float32x;|nptr:^w,endptr:**w||i
+wcstof32x_l|#_Float32x;|nptr:^w,endptr:**w,loc:#locale_t;||i
+wcstof64|#_Float64;|nptr:^w,endptr:**w||i
+wcstof64_l|#_Float64;|nptr:^w,endptr:**w,loc:#locale_t;||i
+wcstof64x|#_Float64x;|nptr:^w,endptr:**w||i
+wcstof64x_l|#_Float64x;|nptr:^w,endptr:**w,loc:#locale_t;||i
+wcstof_l|f|nptr:^w,endptr:**w,loc:#locale_t;||i
+wcstoimax|#intmax_t;|nptr:^#__gwchar_t;,endptr:**#__gwchar_t;,base:i||j
+wcstok|*w|s:*w,delim:^w,ptr:**w||i
+wcstol|l|nptr:^w,endptr:**w,base:i||i
+wcstol_l|l|nptr:^w,endptr:**w,base:i,loc:#locale_t;||i
+wcstold|e|nptr:^w,endptr:**w||i
+wcstold_l|e|nptr:^w,endptr:**w,loc:#locale_t;||i
+wcstoll|q|nptr:^w,endptr:**w,base:i||i
+wcstoll_l|q|nptr:^w,endptr:**w,base:i,loc:#locale_t;||i
+wcstombs|z|s:*c,pwcs:^w,n:z||0
+wcstoq|q|nptr:^w,endptr:**w,base:i||i
+wcstoul|m|nptr:^w,endptr:**w,base:i||i
+wcstoul_l|m|nptr:^w,endptr:**w,base:i,loc:#locale_t;||i
+wcstoull|r|nptr:^w,endptr:**w,base:i||i
+wcstoull_l|r|nptr:^w,endptr:**w,base:i,loc:#locale_t;||i
+wcstoumax|#uintmax_t;|nptr:^#__gwchar_t;,endptr:**#__gwchar_t;,base:i||j
+wcstouq|r|nptr:^w,endptr:**w,base:i||i
+wcswcs|*w|haystack:^w,needle:^w||i
+wcswidth|i|s:^w,n:z||i
+wcsxfrm|z|s1:*w,s2:^w,n:z||i
+wcsxfrm_l|z|s1:*w,s2:^w,n:z,loc:#locale_t;||i
+wctob|i|c:#wint_t;||i
+wctomb|i|s:*c,wchar:w||0
+wctrans|#wctrans_t;|property:^c||34
+wctrans_l|#wctrans_t;|property:^c,locale:#locale_t;||34
+wctype|#wctype_t;|property:^c||33
+wctype_l|#wctype_t;|property:^c,locale:#locale_t;||34
+wcwidth|i|c:w||i
+wmemchr|*i|s:^w,c:w,n:z||i
+wmemcmp|i|s1:^w,s2:^w,n:z||i
+wmemcpy|*i|s1:*w,s2:^w,n:z||i
+wmemmove|*i|s1:*w,s2:^w,n:z||i
+wmempcpy|*w|s1:*w,s2:^w,n:z||i
+wmemset|*w|s:*w,c:w,n:z||i
+wordexp|i|words:^c,pwordexp:*@wordexp_t;,flags:i||48
+wordfree|v|wordexp:*@wordexp_t;||48
+wprintf|i|format:^w|vf0|i
+write|y|fd:i,buf:^v,n:z||1
+writev|y|fd:i,iovec:^@struct iovec;,count:i||3i
+wscanf|i|format:^w|vs0|i
+y0|d|a1:d||13
+y0f|f|a1:f||13
+y0f32|#_Float32;|a1:#_Float32;||13
+y0f32x|#_Float32x;|a1:#_Float32x;||13
+y0f64|#_Float64;|a1:#_Float64;||13
+y0f64x|#_Float64x;|a1:#_Float64x;||13
+y0l|e|a1:e||13
+y1|d|a1:d||13
+y1f|f|a1:f||13
+y1f32|#_Float32;|a1:#_Float32;||13
+y1f32x|#_Float32x;|a1:#_Float32x;||13
+y1f64|#_Float64;|a1:#_Float64;||13
+y1f64x|#_Float64x;|a1:#_Float64x;||13
+y1l|e|a1:e||13
+yn|d|a1:i,a2:d||13
+ynf|f|a1:i,a2:f||13
+ynf32|#_Float32;|a1:i,a2:#_Float32;||13
+ynf32x|#_Float32x;|a1:i,a2:#_Float32x;||13
+ynf64|#_Float64;|a1:i,a2:#_Float64;||13
+ynf64x|#_Float64x;|a1:i,a2:#_Float64x;||13
+ynl|e|a1:i,a2:e||13
+=__daylight|i||1a
+=__environ|**c||1
+=__timezone|l||1a
+=__tzname|[2]*c||1a
+=_r_debug|@struct r_debug;||1p
+=argp_err_exit_status|#error_t;||19
+=argp_program_bug_address|^c||19
+=argp_program_version|^c||19
+=argp_program_version_hook|(v*#FILE;*@struct argp_state;)||19
+=daylight|i||1a
+=environ|**c||1
+=error_message_count|u||23
+=error_one_per_line|i||23
+=error_print_progname|(v)||23
+=getdate_err|i||1a
+=in6addr_any|@struct in6_addr;|c|1d
+=in6addr_loopback|@struct in6_addr;|c|1d
+=obstack_alloc_failed_handler|(v)||11
+=obstack_exit_failure|i||11
+=optarg|*c||2o
+=opterr|i||2o
+=optind|i||2o
+=optopt|i||2o
+=program_invocation_name|*c||9
+=program_invocation_short_name|*c||9
+=re_syntax_options|#reg_syntax_t;||3q
+=signgam|i||49
+=stderr|*#FILE;||3
+=stdin|*#FILE;||3
+=stdout|*#FILE;||3
+=timezone|l||1a
+=tzname|[2]*c||1a
+!records sysv-amd64
+Dl_info|32|8|s|y|dli_fname:0:^c,dli_fbase:8:*v,dli_sname:16:^c,dli_saddr:24:*v
+Elf64_Dyn|16|8|s|5l|d_tag:0:#Elf64_Sxword;
+Elf64_Phdr|56|8|s|5l|p_flags:4:#Elf64_Word;,p_offset:8:#Elf64_Off;,p_vaddr:16:#Elf64_Addr;,p_paddr:24:#Elf64_Addr;,p_filesz:32:#Elf64_Xword;,p_memsz:40:#Elf64_Xword;,p_align:48:#Elf64_Xword;
+FTS|72|8|s|2i|fts_cur:0:*@struct _ftsent;,fts_child:8:*@struct _ftsent;,fts_array:16:**@struct _ftsent;,fts_dev:24:#dev_t;,fts_path:32:*c,fts_rfd:40:i,fts_pathlen:44:i,fts_nitems:48:i,fts_compar:56:(i^v^v),fts_options:64:i
+FTS64|72|8|s|2i|fts_cur:0:*@struct _ftsent64;,fts_child:8:*@struct _ftsent64;,fts_array:16:**@struct _ftsent64;,fts_dev:24:#dev_t;,fts_path:32:*c,fts_rfd:40:i,fts_pathlen:44:i,fts_nitems:48:i,fts_compar:56:(i^v^v),fts_options:64:i
+__atomic_wide_counter|8|8|u|5q|__value64:0:r
+__fsid_t|8|4|s|5m|__val:0:[2]i
+__mbstate_t|8|4|s|4a|__count:0:i
+__once_flag|4|4|s|4b|__data:0:i
+__pthread_unwind_buf_t|104|16|s|r|__cancel_jmp_buf:0:[1]@struct __cancel_jmp_buf_tag;,__pad:72:[4]*v
+__sigset_t|128|8|s|4c|__val:0:[16]m
+cnd_t|48|8|u|1f|__size:0:[48]c,__align:0:q
+cpu_set_t|128|8|s|u|__bits:0:[16]#__cpu_mask;
+div_t|8|4|s|0|quot:0:i,rem:4:i
+fd_set|128|8|s|3m|fds_bits:0:[16]#__fd_mask;
+femode_t|8|4|s|4d|__control_word:0:t,__glibc_reserved:2:t,__mxcsr:4:u
+fenv_t|32|4|s|4d|__control_word:0:t,__glibc_reserved1:2:t,__status_word:4:t,__glibc_reserved2:6:t,__tags:8:t,__glibc_reserved3:10:t,__eip:12:u,__cs_selector:16:t,__data_offset:20:u,__data_selector:24:t,__glibc_reserved5:26:t,__mxcsr:28:u
+glob64_t|72|8|s|2t|gl_pathc:0:z,gl_pathv:8:**c,gl_offs:16:z,gl_flags:24:i,gl_closedir:32:(v*v),gl_readdir:40:(*@struct dirent64;*v),gl_opendir:48:(*v^c),gl_lstat:56:(i^c*@struct stat64;),gl_stat:64:(i^c*@struct stat64;)
+glob_t|72|8|s|2t|gl_pathc:0:z,gl_pathv:8:**c,gl_offs:16:z,gl_flags:24:i,gl_closedir:32:(v*v),gl_readdir:40:(*@struct dirent;*v),gl_opendir:48:(*v^c),gl_lstat:56:(i^c*@struct stat;),gl_stat:64:(i^c*@struct stat;)
+imaxdiv_t|16|8|s|j|quot:0:l,rem:8:l
+ldiv_t|16|8|s|0|quot:0:l,rem:8:l
+lldiv_t|16|8|s|0|quot:0:q,rem:8:q
+mcontext_t|256|8|s|5g|gregs:0:#gregset_t;,fpregs:184:#fpregset_t;,__reserved1:192:[8]r
+mtx_t|40|8|u|1f|__size:0:[40]c,__align:0:l
+posix_spawn_file_actions_t|80|8|s|3g|__allocated:0:i,__used:4:i,__actions:8:*@struct __spawn_action;,__pad:16:[16]i
+posix_spawnattr_t|336|8|s|3g|__flags:0:s,__pgrp:4:#pid_t;,__sd:8:#sigset_t;,__ss:136:#sigset_t;,__sp:264:@struct sched_param;,__policy:268:i,__cgroup:272:i,__pad:276:[15]i
+pthread_barrier_t|32|8|u|4e|__size:0:[32]c,__align:0:l
+pthread_barrierattr_t|4|4|u|4e|__size:0:[4]c,__align:0:i
+pthread_cond_t|48|8|u|4e|__data:0:@struct __pthread_cond_s;,__size:0:[48]c,__align:0:q
+pthread_condattr_t|4|4|u|4e|__size:0:[4]c,__align:0:i
+pthread_mutex_t|40|8|u|4e|__data:0:@struct __pthread_mutex_s;,__size:0:[40]c,__align:0:l
+pthread_mutexattr_t|4|4|u|4e|__size:0:[4]c,__align:0:i
+pthread_rwlock_t|56|8|u|4e|__data:0:@struct __pthread_rwlock_arch_t;,__size:0:[56]c,__align:0:l
+pthread_rwlockattr_t|8|8|u|4e|__size:0:[8]c,__align:0:l
+regmatch_t|8|4|s|3q|rm_so:0:#regoff_t;,rm_eo:4:#regoff_t;
+sem_t|32|8|u|4f|__size:0:[32]c,__align:0:l
+siginfo_t|128|8|s|4g|si_signo:0:i,si_errno:4:i,si_code:8:i,__pad0:12:i
+stack_t|24|8|s|4h|ss_sp:0:*v,ss_flags:8:i,ss_size:16:z
+struct FTW|8|4|s|2j|base:0:i,level:4:i
+struct _G_fpos64_t|16|8|s|4i|__pos:0:#__off64_t;,__state:8:@__mbstate_t;
+struct _G_fpos_t|16|8|s|4j|__pos:0:#__off_t;,__state:8:@__mbstate_t;
+struct _IO_FILE|216|8|s|4k|_flags:0:i,_IO_read_ptr:8:*c,_IO_read_end:16:*c,_IO_read_base:24:*c,_IO_write_base:32:*c,_IO_write_ptr:40:*c,_IO_write_end:48:*c,_IO_buf_base:56:*c,_IO_buf_end:64:*c,_IO_save_base:72:*c,_IO_backup_base:80:*c,_IO_save_end:88:*c,_markers:96:*@struct _IO_marker;,_chain:104:*@struct _IO_FILE;,_fileno:112:i,_short_backupbuf:119:[1]c,_old_offset:120:#__off_t;,_cur_column:128:t,_vtable_offset:130:a,_shortbuf:131:[1]c,_lock:136:*#_IO_lock_t;,_offset:144:#__off64_t;,_codecvt:152:*@struct _IO_codecvt;,_wide_data:160:*@struct _IO_wide_data;,_freeres_list:168:*@struct _IO_FILE;,_freeres_buf:176:*v,_prevchain:184:**@struct _IO_FILE;,_mode:192:i,_unused2:196:[20]c
+struct _IO_cookie_io_functions_t|32|8|s|4l|read:0:(#__ssize_t;*v*cz),write:8:(#__ssize_t;*v^cz),seek:16:(i*v*#__off64_t;i),close:24:(i*v)
+struct __cancel_jmp_buf_tag|72|8|s|r|__cancel_jmp_buf:0:#__jmp_buf;,__mask_was_saved:64:i
+struct __exit_status|4|2|s|5i|e_termination:0:s,e_exit:2:s
+struct __jmp_buf_tag|200|8|s|4m|__jmpbuf:0:#__jmp_buf;,__mask_was_saved:64:i,__saved_mask:72:@__sigset_t;
+struct __locale_struct|232|8|s|4n|__locales:0:[13]*@struct __locale_data;,__ctype_b:104:^t,__ctype_tolower:112:^i,__ctype_toupper:120:^i,__names:128:[13]^c
+struct __pthread_cond_s|48|8|s|4b|__wseq:0:@__atomic_wide_counter;,__g1_start:8:@__atomic_wide_counter;,__g_size:16:[2]u,__g1_orig_size:24:u,__wrefs:28:u,__g_signals:32:[2]u,__unused_initialized_1:40:u,__unused_initialized_2:44:u
+struct __pthread_internal_list|16|8|s|4b|__prev:0:*@struct __pthread_internal_list;,__next:8:*@struct __pthread_internal_list;
+struct __pthread_mutex_s|40|8|s|5n|__lock:0:i,__count:4:u,__owner:8:i,__nusers:12:u,__kind:16:i,__spins:20:s,__elision:22:s,__list:24:#__pthread_list_t;
+struct __pthread_rwlock_arch_t|56|8|s|5o|__readers:0:u,__writers:4:u,__wrphase_futex:8:u,__writers_futex:12:u,__pad3:16:u,__pad4:20:u,__cur_writer:24:i,__shared:28:i,__rwelision:32:a,__pad1:33:[7]h,__pad2:40:m,__flags:48:u
+struct __res_state|568|8|s|4o|retrans:0:i,retry:4:i,options:8:m,nscount:16:i,nsaddr_list:20:[3]@struct sockaddr_in;,id:68:t,dnsrch:72:[7]*c,defdname:128:[256]c,pfcode:384:m,__glibc_unused_qhook:480:*v,__glibc_unused_rhook:488:*v,res_h_errno:496:i,_vcsock:500:i,_flags:504:u
+struct _fpstate|512|8|s|52|cwd:0:#__uint16_t;,swd:2:#__uint16_t;,ftw:4:#__uint16_t;,fop:6:#__uint16_t;,rip:8:#__uint64_t;,rdp:16:#__uint64_t;,mxcsr:24:#__uint32_t;,mxcr_mask:28:#__uint32_t;,_st:32:[8]@struct _fpxreg;,_xmm:160:[16]@struct _xmmreg;,__glibc_reserved1:416:[24]#__uint32_t;
+struct _fpxreg|16|2|s|52|significand:0:[4]t,exponent:8:t,__glibc_reserved1:10:[3]t
+struct _ftsent|120|8|s|2i|fts_cycle:0:*@struct _ftsent;,fts_parent:8:*@struct _ftsent;,fts_link:16:*@struct _ftsent;,fts_number:24:l,fts_pointer:32:*v,fts_accpath:40:*c,fts_path:48:*c,fts_errno:56:i,fts_symfd:60:i,fts_pathlen:64:t,fts_namelen:66:t,fts_ino:72:#ino_t;,fts_dev:80:#dev_t;,fts_nlink:88:#nlink_t;,fts_level:96:s,fts_info:98:t,fts_flags:100:t,fts_instr:102:t,fts_statp:104:*@struct stat;,fts_name:112:[1]c
+struct _ftsent64|120|8|s|2i|fts_cycle:0:*@struct _ftsent64;,fts_parent:8:*@struct _ftsent64;,fts_link:16:*@struct _ftsent64;,fts_number:24:l,fts_pointer:32:*v,fts_accpath:40:*c,fts_path:48:*c,fts_errno:56:i,fts_symfd:60:i,fts_pathlen:64:t,fts_namelen:66:t,fts_ino:72:#ino64_t;,fts_dev:80:#dev_t;,fts_nlink:88:#nlink_t;,fts_level:96:s,fts_info:98:t,fts_flags:100:t,fts_instr:102:t,fts_statp:104:*@struct stat64;,fts_name:112:[1]c
+struct _libc_fpstate|512|8|s|5g|cwd:0:#__uint16_t;,swd:2:#__uint16_t;,ftw:4:#__uint16_t;,fop:6:#__uint16_t;,rip:8:#__uint64_t;,rdp:16:#__uint64_t;,mxcsr:24:#__uint32_t;,mxcr_mask:28:#__uint32_t;,_st:32:[8]@struct _libc_fpxreg;,_xmm:160:[16]@struct _libc_xmmreg;,__glibc_reserved1:416:[24]#__uint32_t;
+struct _libc_fpxreg|16|2|s|5g|significand:0:[4]t,exponent:8:t,__glibc_reserved1:10:[3]t
+struct _libc_xmmreg|16|4|s|5g|element:0:[4]#__uint32_t;
+struct _obstack_chunk|24|8|s|11|limit:0:*c,prev:8:*@struct _obstack_chunk;,contents:16:[4]c
+struct _xmmreg|16|4|s|52|element:0:[4]#__uint32_t;
+struct addrinfo|48|8|s|g|ai_flags:0:i,ai_family:4:i,ai_socktype:8:i,ai_protocol:12:i,ai_addrlen:16:#socklen_t;,ai_addr:24:*@struct sockaddr;,ai_canonname:32:*c,ai_next:40:*@struct addrinfo;
+struct aiocb|168|8|s|17|aio_fildes:0:i,aio_lio_opcode:4:i,aio_reqprio:8:i,aio_buf:16:*v,aio_nbytes:24:z,aio_sigevent:32:@struct sigevent;,__next_prio:96:*@struct aiocb;,__abs_prio:104:i,__policy:108:i,__error_code:112:i,__return_value:120:#__ssize_t;,aio_offset:128:#__off_t;,__pad:136:[0]c,__glibc_reserved:136:[32]c
+struct aiocb64|168|8|s|17|aio_fildes:0:i,aio_lio_opcode:4:i,aio_reqprio:8:i,aio_buf:16:*v,aio_nbytes:24:z,aio_sigevent:32:@struct sigevent;,__next_prio:96:*@struct aiocb;,__abs_prio:104:i,__policy:108:i,__error_code:112:i,__return_value:120:#__ssize_t;,aio_offset:128:#__off64_t;,__glibc_reserved:136:[32]c
+struct aioinit|32|4|s|17|aio_threads:0:i,aio_num:4:i,aio_locks:8:i,aio_usedba:12:i,aio_debug:16:i,aio_numusers:20:i,aio_idle_time:24:i,aio_reserved:28:i
+struct aliasent|32|8|s|1r|alias_name:0:*c,alias_members_len:8:z,alias_members:16:**c,alias_local:24:i
+struct argp|56|8|s|19|options:0:^@struct argp_option;,parser:8:#argp_parser_t;,args_doc:16:^c,doc:24:^c,children:32:^@struct argp_child;,help_filter:40:(*ci^c*v),argp_domain:48:^c
+struct argp_child|32|8|s|19|argp:0:^@struct argp;,flags:8:i,header:16:^c,group:24:i
+struct argp_option|48|8|s|19|name:0:^c,key:8:i,arg:16:^c,flags:24:i,doc:32:^c,group:40:i
+struct argp_state|96|8|s|19|root_argp:0:^@struct argp;,argc:8:i,argv:16:**c,next:24:i,flags:28:u,arg_num:32:u,quoted:36:i,input:40:*v,child_inputs:48:**v,hook:56:*v,name:64:*c,err_stream:72:*#FILE;,out_stream:80:*#FILE;,pstate:88:*v
+struct cmsghdr|16|8|s|5|cmsg_len:0:z,cmsg_level:8:i,cmsg_type:12:i,__cmsg_data:16:[]h
+struct dirent|280|8|s|4p|d_ino:0:#__ino_t;,d_off:8:#__off_t;,d_reclen:16:t,d_type:18:h,d_name:19:[256]c
+struct dirent64|280|8|s|4p|d_ino:0:#__ino64_t;,d_off:8:#__off64_t;,d_reclen:16:t,d_type:18:h,d_name:19:[256]c
+struct dl_find_object|96|8|s|y|dlfo_flags:0:r,dlfo_map_start:8:*v,dlfo_map_end:16:*v,dlfo_link_map:24:*@struct link_map;,dlfo_eh_frame:32:*v,__dflo_reserved:40:[7]r
+struct dl_phdr_info|64|8|s|1p|dlpi_addr:0:#Elf64_Addr;,dlpi_name:8:^c,dlpi_phdr:16:^@Elf64_Phdr;,dlpi_phnum:24:#Elf64_Half;,dlpi_adds:32:r,dlpi_subs:40:r,dlpi_tls_modid:48:z,dlpi_tls_data:56:*v
+struct drand48_data|24|8|s|0|__x:0:[3]t,__old_x:6:[3]t,__c:12:t,__init:14:t,__a:16:r
+struct entry|16|8|s|2x|key:0:*c,data:8:*v
+struct epoll_event|12|1|s|21|events:0:#uint32_t;,data:4:#epoll_data_t;
+struct ether_addr|6|1|s|4q|ether_addr_octet:0:[6]#uint8_t;
+struct exit_status|4|2|s|5h|e_termination:0:s,e_exit:2:s
+struct file_handle|8|4|s|26|handle_bytes:0:u,handle_type:4:i,f_handle:8:[0]h
+struct fstab|48|8|s|1s|fs_spec:0:*c,fs_file:8:*c,fs_vfstype:16:*c,fs_mntops:24:*c,fs_type:32:^c,fs_freq:40:i,fs_passno:44:i
+struct gaicb|56|8|s|g|ar_name:0:^c,ar_service:8:^c,ar_request:16:^@struct addrinfo;,ar_result:24:*@struct addrinfo;,__return:32:i,__glibc_reserved:36:[5]i
+struct group|32|8|s|1t|gr_name:0:*c,gr_passwd:8:*c,gr_gid:16:#__gid_t;,gr_mem:24:**c
+struct hostent|32|8|s|g|h_name:0:*c,h_aliases:8:**c,h_addrtype:16:i,h_length:20:i,h_addr_list:24:**c
+struct hsearch_data|16|8|s|2x|table:0:*@struct _ENTRY;,size:8:u,filled:12:u
+struct if_nameindex|16|8|s|2z|if_index:0:u,if_name:8:*c
+struct ifaddrs|56|8|s|2c|ifa_next:0:*@struct ifaddrs;,ifa_name:8:*c,ifa_flags:16:u,ifa_addr:24:*@struct sockaddr;,ifa_netmask:32:*@struct sockaddr;,ifa_data:48:*v
+struct in6_addr|16|4|s|1d|
+struct in_addr|4|4|s|1d|s_addr:0:#in_addr_t;
+struct iovec|16|8|s|4r|iov_base:0:*v,iov_len:8:z
+struct ipc_perm|48|8|s|5p|__key:0:#__key_t;,uid:4:#__uid_t;,gid:8:#__gid_t;,cuid:12:#__uid_t;,cgid:16:#__gid_t;,mode:20:#__mode_t;,__seq:24:t,__pad2:26:t,__glibc_reserved1:32:#__syscall_ulong_t;,__glibc_reserved2:40:#__syscall_ulong_t;
+struct itimerspec|32|8|s|4s|it_interval:0:@struct timespec;,it_value:16:@struct timespec;
+struct itimerval|32|8|s|15|it_interval:0:@struct timeval;,it_value:16:@struct timeval;
+struct lconv|96|8|s|1q|decimal_point:0:*c,thousands_sep:8:*c,grouping:16:*c,int_curr_symbol:24:*c,currency_symbol:32:*c,mon_decimal_point:40:*c,mon_thousands_sep:48:*c,mon_grouping:56:*c,positive_sign:64:*c,negative_sign:72:*c,int_frac_digits:80:c,frac_digits:81:c,p_cs_precedes:82:c,p_sep_by_space:83:c,n_cs_precedes:84:c,n_sep_by_space:85:c,p_sign_posn:86:c,n_sign_posn:87:c,int_p_cs_precedes:88:c,int_p_sep_by_space:89:c,int_n_cs_precedes:90:c,int_n_sep_by_space:91:c,int_p_sign_posn:92:c,int_n_sign_posn:93:c
+struct link_map|40|8|s|1p|l_addr:0:#Elf64_Addr;,l_name:8:*c,l_ld:16:*@Elf64_Dyn;,l_next:24:*@struct link_map;,l_prev:32:*@struct link_map;
+struct mallinfo|40|4|s|1g|arena:0:i,ordblks:4:i,smblks:8:i,hblks:12:i,hblkhd:16:i,usmblks:20:i,fsmblks:24:i,uordblks:28:i,fordblks:32:i,keepcost:36:i
+struct mallinfo2|80|8|s|1g|arena:0:z,ordblks:8:z,smblks:16:z,hblks:24:z,hblkhd:32:z,usmblks:40:z,fsmblks:48:z,uordblks:56:z,fordblks:64:z,keepcost:72:z
+struct mmsghdr|64|8|s|12|msg_hdr:0:@struct msghdr;,msg_len:56:u
+struct mntent|40|8|s|14|mnt_fsname:0:*c,mnt_dir:8:*c,mnt_type:16:*c,mnt_opts:24:*c,mnt_freq:32:i,mnt_passno:36:i
+struct mount_attr|32|8|s|4t|attr_set:0:#__u64;,attr_clr:8:#__u64;,propagation:16:#__u64;,userns_fd:24:#__u64;
+struct mq_attr|64|8|s|4u|mq_flags:0:#__syscall_slong_t;,mq_maxmsg:8:#__syscall_slong_t;,mq_msgsize:16:#__syscall_slong_t;,mq_curmsgs:24:#__syscall_slong_t;,__pad:32:[4]#__syscall_slong_t;
+struct msghdr|56|8|s|5|msg_name:0:*v,msg_namelen:8:#socklen_t;,msg_iov:16:*@struct iovec;,msg_iovlen:24:z,msg_control:32:*v,msg_controllen:40:z,msg_flags:48:i
+struct msqid_ds|120|8|s|4v|msg_perm:0:@struct ipc_perm;,msg_stime:48:#__time_t;,msg_rtime:56:#__time_t;,msg_ctime:64:#__time_t;,__msg_cbytes:72:#__syscall_ulong_t;,msg_qnum:80:#msgqnum_t;,msg_qbytes:88:#msglen_t;,msg_lspid:96:#__pid_t;,msg_lrpid:100:#__pid_t;,__glibc_reserved4:104:#__syscall_ulong_t;,__glibc_reserved5:112:#__syscall_ulong_t;
+struct netent|24|8|s|4w|n_name:0:*c,n_aliases:8:**c,n_addrtype:16:i,n_net:20:#uint32_t;
+struct ntptimeval|72|8|s|16|time:0:@struct timeval;,maxerror:16:l,esterror:24:l,tai:32:l,__glibc_reserved1:40:l,__glibc_reserved2:48:l,__glibc_reserved3:56:l,__glibc_reserved4:64:l
+struct obstack|88|8|s|11|chunk_size:0:l,chunk:8:*@struct _obstack_chunk;,object_base:16:*c,next_free:24:*c,chunk_limit:32:*c,alignment_mask:48:i,chunkfun:56:(*@struct _obstack_chunk;*vl),freefun:64:(v*v*@struct _obstack_chunk;),extra_arg:72:*v
+struct option|32|8|s|2p|name:0:^c,has_arg:8:i,flag:16:*i,val:24:i
+struct passwd|48|8|s|1u|pw_name:0:*c,pw_passwd:8:*c,pw_uid:16:#__uid_t;,pw_gid:20:#__gid_t;,pw_gecos:24:*c,pw_dir:32:*c,pw_shell:40:*c
+struct pollfd|8|4|s|3f|fd:0:i,events:4:s,revents:6:s
+struct printf_info|20|4|s|3c|prec:0:i,width:4:i,spec:8:w,user:14:t,pad:16:w
+struct protoent|24|8|s|g|p_name:0:*c,p_aliases:8:**c,p_proto:16:i
+struct r_debug|40|8|s|1p|r_version:0:i,r_map:8:*@struct link_map;,r_brk:16:#Elf64_Addr;,r_ldbase:32:#Elf64_Addr;
+struct random_data|48|8|s|0|fptr:0:*#int32_t;,rptr:8:*#int32_t;,state:16:*#int32_t;,rand_type:24:i,rand_deg:28:i,rand_sep:32:i,end_ptr:40:*#int32_t;
+struct re_pattern_buffer|64|8|s|3q|buffer:0:*@struct re_dfa_t;,allocated:8:#__re_long_size_t;,used:16:#__re_long_size_t;,syntax:24:#reg_syntax_t;,fastmap:32:*c,translate:40:*h,re_nsub:48:z
+struct re_registers|24|8|s|3q|num_regs:0:#__re_size_t;,start:8:*#regoff_t;,end:16:*#regoff_t;
+struct rlimit|16|8|s|3j|rlim_cur:0:#rlim_t;,rlim_max:8:#rlim_t;
+struct rlimit64|16|8|s|3j|rlim_cur:0:#rlim64_t;,rlim_max:8:#rlim64_t;
+struct rpcent|24|8|s|1v|r_name:0:*c,r_aliases:8:**c,r_number:16:i
+struct rusage|144|8|s|4x|ru_utime:0:@struct timeval;,ru_stime:16:@struct timeval;,ru_maxrss:32:l,__ru_maxrss_word:32:#__syscall_slong_t;,ru_ixrss:40:l,__ru_ixrss_word:40:#__syscall_slong_t;,ru_idrss:48:l,__ru_idrss_word:48:#__syscall_slong_t;,ru_isrss:56:l,__ru_isrss_word:56:#__syscall_slong_t;,ru_minflt:64:l,__ru_minflt_word:64:#__syscall_slong_t;,ru_majflt:72:l,__ru_majflt_word:72:#__syscall_slong_t;,ru_nswap:80:l,__ru_nswap_word:80:#__syscall_slong_t;,ru_inblock:88:l,__ru_inblock_word:88:#__syscall_slong_t;,ru_oublock:96:l,__ru_oublock_word:96:#__syscall_slong_t;,ru_msgsnd:104:l,__ru_msgsnd_word:104:#__syscall_slong_t;,ru_msgrcv:112:l,__ru_msgrcv_word:112:#__syscall_slong_t;,ru_nsignals:120:l,__ru_nsignals_word:120:#__syscall_slong_t;,ru_nvcsw:128:l,__ru_nvcsw_word:128:#__syscall_slong_t;,ru_nivcsw:136:l,__ru_nivcsw_word:136:#__syscall_slong_t;
+struct sched_attr|56|8|s|4y|size:0:#__u32;,sched_policy:4:#__u32;,sched_flags:8:#__u64;,sched_nice:16:#__s32;,sched_priority:20:#__u32;,sched_runtime:24:#__u64;,sched_deadline:32:#__u64;,sched_period:40:#__u64;,sched_util_min:48:#__u32;,sched_util_max:52:#__u32;
+struct sched_param|4|4|s|4z|sched_priority:0:i
+struct sembuf|6|2|s|3t|sem_num:0:t,sem_op:2:s,sem_flg:4:s
+struct servent|32|8|s|g|s_name:0:*c,s_aliases:8:**c,s_port:16:i,s_proto:24:*c
+struct shmid_ds|112|8|s|50|shm_perm:0:@struct ipc_perm;,shm_segsz:48:z,shm_atime:56:#__time_t;,shm_dtime:64:#__time_t;,shm_ctime:72:#__time_t;,shm_cpid:80:#__pid_t;,shm_lpid:84:#__pid_t;,shm_nattch:88:#shmatt_t;,__glibc_reserved5:96:#__syscall_ulong_t;,__glibc_reserved6:104:#__syscall_ulong_t;
+struct sigaction|152|8|s|51|sa_mask:8:@__sigset_t;,sa_flags:136:i,sa_restorer:144:(v)
+struct sigcontext|256|8|s|52|r8:0:#__uint64_t;,r9:8:#__uint64_t;,r10:16:#__uint64_t;,r11:24:#__uint64_t;,r12:32:#__uint64_t;,r13:40:#__uint64_t;,r14:48:#__uint64_t;,r15:56:#__uint64_t;,rdi:64:#__uint64_t;,rsi:72:#__uint64_t;,rbp:80:#__uint64_t;,rbx:88:#__uint64_t;,rdx:96:#__uint64_t;,rax:104:#__uint64_t;,rcx:112:#__uint64_t;,rsp:120:#__uint64_t;,rip:128:#__uint64_t;,eflags:136:#__uint64_t;,cs:144:t,gs:146:t,fs:148:t,__pad0:150:t,err:152:#__uint64_t;,trapno:160:#__uint64_t;,oldmask:168:#__uint64_t;,cr2:176:#__uint64_t;,fpstate:184:*@struct _fpstate;,__fpstate_word:184:#__uint64_t;,__reserved1:192:[8]#__uint64_t;
+struct sigevent|64|8|s|53|sigev_value:0:#__sigval_t;,sigev_signo:8:i,sigev_notify:12:i
+struct sigstack|16|8|s|54|ss_sp:0:*v,ss_onstack:8:i
+struct sockaddr|16|2|s|5|sa_family:0:#sa_family_t;,sa_data:2:[14]c
+struct sockaddr_in|16|4|s|1d|sin_family:0:#sa_family_t;,sin_port:2:#in_port_t;,sin_addr:4:@struct in_addr;,sin_zero:8:[8]h
+struct sockaddr_storage|128|8|s|5|ss_family:0:#sa_family_t;,__ss_padding:2:[118]c,__ss_align:120:m
+struct spwd|72|8|s|1w|sp_namp:0:*c,sp_pwdp:8:*c,sp_lstchg:16:l,sp_min:24:l,sp_max:32:l,sp_warn:40:l,sp_inact:48:l,sp_expire:56:l,sp_flag:64:m
+struct stat|144|8|s|55|st_dev:0:#__dev_t;,st_ino:8:#__ino_t;,st_nlink:16:#__nlink_t;,st_mode:24:#__mode_t;,st_uid:28:#__uid_t;,st_gid:32:#__gid_t;,__pad0:36:i,st_rdev:40:#__dev_t;,st_size:48:#__off_t;,st_blksize:56:#__blksize_t;,st_blocks:64:#__blkcnt_t;,st_atim:72:@struct timespec;,st_mtim:88:@struct timespec;,st_ctim:104:@struct timespec;,__glibc_reserved:120:[3]#__syscall_slong_t;
+struct stat64|144|8|s|55|st_dev:0:#__dev_t;,st_ino:8:#__ino64_t;,st_nlink:16:#__nlink_t;,st_mode:24:#__mode_t;,st_uid:28:#__uid_t;,st_gid:32:#__gid_t;,__pad0:36:i,st_rdev:40:#__dev_t;,st_size:48:#__off_t;,st_blksize:56:#__blksize_t;,st_blocks:64:#__blkcnt64_t;,st_atim:72:@struct timespec;,st_mtim:88:@struct timespec;,st_ctim:104:@struct timespec;,__glibc_reserved:120:[3]#__syscall_slong_t;
+struct statfs|120|8|s|56|f_type:0:#__fsword_t;,f_bsize:8:#__fsword_t;,f_blocks:16:#__fsblkcnt_t;,f_bfree:24:#__fsblkcnt_t;,f_bavail:32:#__fsblkcnt_t;,f_files:40:#__fsfilcnt_t;,f_ffree:48:#__fsfilcnt_t;,f_fsid:56:@__fsid_t;,f_namelen:64:#__fsword_t;,f_frsize:72:#__fsword_t;,f_flags:80:#__fsword_t;,f_spare:88:[4]#__fsword_t;
+struct statfs64|120|8|s|56|f_type:0:#__fsword_t;,f_bsize:8:#__fsword_t;,f_blocks:16:#__fsblkcnt64_t;,f_bfree:24:#__fsblkcnt64_t;,f_bavail:32:#__fsblkcnt64_t;,f_files:40:#__fsfilcnt64_t;,f_ffree:48:#__fsfilcnt64_t;,f_fsid:56:@__fsid_t;,f_namelen:64:#__fsword_t;,f_frsize:72:#__fsword_t;,f_flags:80:#__fsword_t;,f_spare:88:[4]#__fsword_t;
+struct statvfs|112|8|s|57|f_bsize:0:m,f_frsize:8:m,f_blocks:16:#__fsblkcnt_t;,f_bfree:24:#__fsblkcnt_t;,f_bavail:32:#__fsblkcnt_t;,f_files:40:#__fsfilcnt_t;,f_ffree:48:#__fsfilcnt_t;,f_favail:56:#__fsfilcnt_t;,f_fsid:64:m,f_flag:72:m,f_namemax:80:m,f_type:88:u,__f_spare:92:[5]i
+struct statvfs64|112|8|s|57|f_bsize:0:m,f_frsize:8:m,f_blocks:16:#__fsblkcnt64_t;,f_bfree:24:#__fsblkcnt64_t;,f_bavail:32:#__fsblkcnt64_t;,f_files:40:#__fsfilcnt64_t;,f_ffree:48:#__fsfilcnt64_t;,f_favail:56:#__fsfilcnt64_t;,f_fsid:64:m,f_flag:72:m,f_namemax:80:m,f_type:88:u,__f_spare:92:[5]i
+struct statx|256|8|s|58|stx_mask:0:#__u32;,stx_blksize:4:#__u32;,stx_attributes:8:#__u64;,stx_nlink:16:#__u32;,stx_uid:20:#__u32;,stx_gid:24:#__u32;,stx_mode:28:#__u16;,__spare0:30:[1]#__u16;,stx_ino:32:#__u64;,stx_size:40:#__u64;,stx_blocks:48:#__u64;,stx_attributes_mask:56:#__u64;,stx_atime:64:@struct statx_timestamp;,stx_btime:80:@struct statx_timestamp;,stx_ctime:96:@struct statx_timestamp;,stx_mtime:112:@struct statx_timestamp;,stx_rdev_major:128:#__u32;,stx_rdev_minor:132:#__u32;,stx_dev_major:136:#__u32;,stx_dev_minor:140:#__u32;,stx_mnt_id:144:#__u64;,stx_dio_mem_align:152:#__u32;,stx_dio_offset_align:156:#__u32;,stx_subvol:160:#__u64;,stx_atomic_write_unit_min:168:#__u32;,stx_atomic_write_unit_max:172:#__u32;,stx_atomic_write_segments_max:176:#__u32;,__spare1:180:[1]#__u32;,__spare3:184:[9]#__u64;
+struct statx_timestamp|16|8|s|58|tv_sec:0:#__s64;,tv_nsec:8:#__u32;,__reserved:12:#__s32;
+struct sysinfo|112|8|s|59|uptime:0:#__kernel_long_t;,loads:8:[3]#__kernel_ulong_t;,totalram:32:#__kernel_ulong_t;,freeram:40:#__kernel_ulong_t;,sharedram:48:#__kernel_ulong_t;,bufferram:56:#__kernel_ulong_t;,totalswap:64:#__kernel_ulong_t;,freeswap:72:#__kernel_ulong_t;,procs:80:#__u16;,pad:82:#__u16;,totalhigh:88:#__kernel_ulong_t;,freehigh:96:#__kernel_ulong_t;,mem_unit:104:#__u32;,_f:108:[0]c
+struct termios|60|4|s|5a|c_iflag:0:#tcflag_t;,c_oflag:4:#tcflag_t;,c_cflag:8:#tcflag_t;,c_lflag:12:#tcflag_t;,c_line:16:#cc_t;,c_cc:17:[32]#cc_t;,c_ispeed:52:#speed_t;,c_ospeed:56:#speed_t;
+struct timeb|16|8|s|5b|time:0:#time_t;,millitm:8:t,timezone:10:s,dstflag:12:s
+struct timespec|16|8|s|5c|tv_sec:0:#__time_t;,tv_nsec:8:#__syscall_slong_t;
+struct timeval|16|8|s|5d|tv_sec:0:#__time_t;,tv_usec:8:#__suseconds_t;
+struct timex|208|8|s|5e|modes:0:u,offset:8:#__syscall_slong_t;,freq:16:#__syscall_slong_t;,maxerror:24:#__syscall_slong_t;,esterror:32:#__syscall_slong_t;,status:40:i,constant:48:#__syscall_slong_t;,precision:56:#__syscall_slong_t;,tolerance:64:#__syscall_slong_t;,time:72:@struct timeval;,tick:88:#__syscall_slong_t;,ppsfreq:96:#__syscall_slong_t;,jitter:104:#__syscall_slong_t;,shift:112:i,stabil:120:#__syscall_slong_t;,jitcnt:128:#__syscall_slong_t;,calcnt:136:#__syscall_slong_t;,errcnt:144:#__syscall_slong_t;,stbcnt:152:#__syscall_slong_t;,tai:160:i
+struct timezone|8|4|s|15|tz_minuteswest:0:i,tz_dsttime:4:i
+struct tm|56|8|s|5f|tm_sec:0:i,tm_min:4:i,tm_hour:8:i,tm_mday:12:i,tm_mon:16:i,tm_year:20:i,tm_wday:24:i,tm_yday:28:i,tm_isdst:32:i,tm_gmtoff:40:l,tm_zone:48:^c
+struct tms|32|8|s|43|tms_utime:0:#clock_t;,tms_stime:8:#clock_t;,tms_cutime:16:#clock_t;,tms_cstime:24:#clock_t;
+struct ttyent|48|8|s|1x|ty_name:0:*c,ty_getty:8:*c,ty_type:16:*c,ty_status:24:i,ty_window:32:*c,ty_comment:40:*c
+struct ucontext_t|968|8|s|5g|uc_flags:0:m,uc_link:8:*@struct ucontext_t;,uc_stack:16:@stack_t;,uc_mcontext:40:@mcontext_t;,uc_sigmask:296:#sigset_t;,__fpregs_mem:424:@struct _libc_fpstate;,__ssp:936:[4]r
+struct utimbuf|16|8|s|46|actime:0:#__time_t;,modtime:8:#__time_t;
+struct utmp|384|4|s|5h|ut_type:0:s,ut_pid:4:#pid_t;,ut_line:8:[32]c,ut_id:40:[4]c,ut_user:44:[32]c,ut_host:76:[256]c,ut_exit:332:@struct exit_status;,ut_session:336:#int32_t;,ut_addr_v6:348:[4]#int32_t;,__glibc_reserved:364:[20]c
+struct utmpx|384|4|s|5i|ut_type:0:s,ut_pid:4:#__pid_t;,ut_line:8:[32]c,ut_id:40:[4]c,ut_user:44:[32]c,ut_host:76:[256]c,ut_exit:332:@struct __exit_status;,ut_session:336:#__int32_t;,ut_addr_v6:348:[4]#__int32_t;,__glibc_reserved:364:[20]c
+struct utsname|390|1|s|45|sysname:0:[65]c,nodename:65:[65]c,release:130:[65]c,version:195:[65]c,machine:260:[65]c,domainname:325:[65]c
+struct winsize|8|2|s|5j|ws_row:0:t,ws_col:2:t,ws_xpixel:4:t,ws_ypixel:6:t
+union epoll_data|8|8|u|21|ptr:0:*v,fd:0:i,u32:0:#uint32_t;,u64:0:k
+union pthread_attr_t|56|8|u|4e|__size:0:[56]c,__align:0:l
+union sigval|8|8|u|5k|sival_int:0:i,sival_ptr:0:*v
+wordexp_t|24|8|s|48|we_wordc:0:z,we_wordv:8:**c,we_offs:16:z

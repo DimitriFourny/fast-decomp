@@ -65,6 +65,7 @@ crates/
   fd-core       ids, addresses, arenas, bitsets, diagnostics, the decoded function graph (FuncGraph)
   fd-ir         IR data model, builder, text printer/parser, verifier, interpreter, register/ABI descriptors
   fd-image      PE / ELF / Mach-O  ->  Image (zero-copy view: mappings, sections, symbols, imports, hints)
+  fd-libdata    library knowledge: import prototypes, record layouts, noreturn set, named constants
   fd-discover   function discovery, CFG recovery, jump tables, noreturn, call graph  ->  Program
   fd-x86        x86-64 register model, ABIs (SysV, Win64), lifter: FuncGraph -> IR (register form)
   fd-opt        SSA construction and simplification passes
@@ -78,6 +79,8 @@ crates/
 
 Dependency direction (no cycles): `fd-core` ← `fd-ir` ← {`fd-x86`, `fd-opt`, `fd-analysis`,
 `fd-structure`, `fd-emit`}; `fd-image` (standalone, plain `u64` addresses) and `fd-core` ← `fd-discover`;
+`fd-libdata` is standalone (the pipeline hands its `is_noreturn` to discovery and its prototypes to
+analysis; library types live in per-family tables and are copied into the analysis's own type store);
 `fd-pipeline` depends on all of them; `fd-cli` only on `fd-pipeline`. `fd-x86` does not depend on `fd-discover` (it consumes
 `fd_core::FuncGraph` and code bytes). A later `fd-arm64` mirrors `fd-x86`.
 
