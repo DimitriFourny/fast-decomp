@@ -14,6 +14,8 @@ pub(crate) const SOUND: u8 = 1;
 pub(crate) const SEMANTIC: u8 = 2;
 /// The value reaches the function's printed result.
 pub(crate) const RESULT: u8 = 4;
+/// The value is passed as a `likely` argument (the prepared-prefix rule) and has no semantic use.
+pub(crate) const LIKELY: u8 = 8;
 
 #[derive(Default)]
 pub(crate) struct Relevance {

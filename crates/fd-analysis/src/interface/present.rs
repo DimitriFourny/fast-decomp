@@ -5,7 +5,7 @@ use fd_ir::{AbiDesc, Block, Cfg, Function, Inst, Op, RegId, RegSet, UndefReason}
 
 use super::exits::{Exits, Walk};
 use super::format::{printf_args, scanf_args};
-use super::reads::{RESULT, Relevance, SEMANTIC};
+use super::reads::{LIKELY, RESULT, Relevance, SEMANTIC};
 use super::{
     Arg, CallArgs, Callee, CalleeKind, Evidence, FuncResult, Interface, InterfaceContext, InterfaceStats,
     Loc, Param, ParamShape, Proto, ResultKind, ResultShape, Summary, ValueClass, VarRule,
@@ -19,8 +19,11 @@ pub(crate) struct PresentScratch {
     untouched: Vec<RegSet>,
     walk: Walk,
     /// Per call and tail call (in `Interface::calls` order): the snapshot registers whose use is
-    /// semantic.
-    semantic_slots: Vec<RegSet>,
+    /// semantic, and those that are only `likely` arguments (the prepared-prefix rule).
+    semantic_slots: Vec<(RegSet, RegSet)>,
+    likely_roots: Vec<Inst>,
+    /// The `va_start` register save area: first saved integer slot, and the area's entry offset.
+    variadic: Option<(usize, i64)>,
     order: Vec<usize>,
     classes: Vec<ValueClass>,
 }
@@ -52,26 +55,14 @@ pub(crate) fn present(
 ) {
     untouched_since_entry(func, cfg, &mut s.untouched);
     let mut forwarded_params = RegSet::EMPTY;
-    let mut likely_params = RegSet::EMPTY;
     s.semantic_slots.clear();
     for &block in cfg.rpo() {
         let mut untouched = s.untouched.get(block.index()).copied().unwrap_or(RegSet::EMPTY);
         for inst in func.block_insts(block) {
             let op = func.op(inst);
             if matches!(op, Op::Call | Op::TailCall) {
-                let semantic = call_args(
-                    func,
-                    cfg,
-                    abi,
-                    ctx,
-                    frame,
-                    inst,
-                    untouched,
-                    out,
-                    s,
-                    &mut forwarded_params,
-                    &mut likely_params,
-                );
+                let semantic =
+                    call_args(func, cfg, abi, ctx, frame, inst, untouched, out, s, &mut forwarded_params);
                 s.semantic_slots.push(semantic);
                 stats.calls += 1;
             }
@@ -82,17 +73,26 @@ pub(crate) fn present(
         }
     }
 
-    // Semantic uses, then the uses by the printed result.
+    // Semantic uses, then the uses by the printed result. The stores of a `va_start` save area
+    // are no use of the registers they save (they are the variadic mechanism).
+    s.variadic = variadic_start(func, abi);
+    let sp =
+        func.block_insts(func.entry()).find(|&i| func.op(i) == Op::EntryReg && func.inst(i).reg() == abi.sp);
     marks.reset(func);
+    s.likely_roots.clear();
     let mut call_index = 0;
     for &block in cfg.rpo() {
         for inst in func.block_insts(block) {
+            if s.variadic.is_some_and(|(_, base)| saves_argument(func, abi, sp, inst, base)) {
+                continue;
+            }
             if marks.common_roots(func, inst, SEMANTIC) {
                 continue;
             }
             match func.op(inst) {
                 Op::Call | Op::TailCall => {
-                    let slots = s.semantic_slots.get(call_index).copied().unwrap_or(RegSet::EMPTY);
+                    let (slots, likely) =
+                        s.semantic_slots.get(call_index).copied().unwrap_or((RegSet::EMPTY, RegSet::EMPTY));
                     call_index += 1;
                     let regs = func.site_reads(func.inst(inst).site());
                     let head = func.args(inst).len() - regs.len();
@@ -102,6 +102,8 @@ pub(crate) fn present(
                     for (i, &reg) in regs.iter().enumerate() {
                         if slots.contains(reg) {
                             marks.push(func.args(inst)[head + i], SEMANTIC);
+                        } else if likely.contains(reg) {
+                            s.likely_roots.push(func.args(inst)[head + i]);
                         }
                     }
                 }
@@ -111,6 +113,11 @@ pub(crate) fn present(
         }
     }
     marks.propagate(func, cfg, SEMANTIC);
+    // Separately: a work list holds the roots of one marking at a time.
+    for i in 0..s.likely_roots.len() {
+        marks.push(s.likely_roots[i], LIKELY);
+    }
+    marks.propagate(func, cfg, LIKELY);
     let own = decide_result(func, cfg, abi, ctx, exits, out, &mut s.walk);
     for exit in cfg.rpo().iter().filter_map(|&b| func.terminator(b)) {
         if func.op(exit) != Op::Return {
@@ -126,7 +133,7 @@ pub(crate) fn present(
     marks.propagate(func, cfg, RESULT);
 
     call_results(func, abi, ctx, out, marks);
-    params(func, cfg, abi, ctx, frame, out, marks, forwarded_params, likely_params, s);
+    params(func, cfg, abi, ctx, frame, out, marks, forwarded_params, RegSet::EMPTY, s);
     summary.params = shape_of(abi, out);
     summary.result = out.result.shape;
     for call in &out.calls {
@@ -252,8 +259,7 @@ fn call_args(
     out: &mut Interface,
     s: &mut PresentScratch,
     forwarded_params: &mut RegSet,
-    likely_params: &mut RegSet,
-) -> RegSet {
+) -> (RegSet, RegSet) {
     let tail = func.op(inst) == Op::TailCall;
     let site = func.site(func.inst(inst).site());
     let target = site.target;
@@ -295,6 +301,7 @@ fn call_args(
         });
     };
     let mut semantic = RegSet::EMPTY;
+    let mut likely_slots = RegSet::EMPTY;
     let mut evidence;
     let mut variadic_from = None;
     let kind;
@@ -310,11 +317,8 @@ fn call_args(
                 reg_arg(reg, None, out);
                 if shape.likely & (1 << k) == 0 {
                     semantic.insert(reg);
-                } else if let Some(v) = snapshot_value(func, inst, reg)
-                    && func.op(v) == Op::EntryReg
-                    && func.inst(v).reg() == reg
-                {
-                    likely_params.insert(reg);
+                } else {
+                    likely_slots.insert(reg);
                 }
             }
             for k in 0..u32::from(shape.stack_slots) {
@@ -349,7 +353,7 @@ fn call_args(
                     fixed,
                     out,
                     s,
-                    &mut semantic,
+                    &mut likely_slots,
                     forwarded_params,
                 );
             }
@@ -394,7 +398,7 @@ fn call_args(
                             fixed,
                             out,
                             s,
-                            &mut semantic,
+                            &mut likely_slots,
                             forwarded_params,
                         );
                     }
@@ -404,7 +408,19 @@ fn call_args(
         _ => {
             kind = CalleeKind::Unknown;
             evidence = Evidence::Likely;
-            prefix(func, cfg, abi, frame, inst, untouched, (0, 0), out, s, &mut semantic, forwarded_params);
+            prefix(
+                func,
+                cfg,
+                abi,
+                frame,
+                inst,
+                untouched,
+                (0, 0),
+                out,
+                s,
+                &mut likely_slots,
+                forwarded_params,
+            );
         }
     }
     out.calls.push(CallArgs {
@@ -419,7 +435,7 @@ fn call_args(
         semantic: RegSet::EMPTY,
         forwards_result: false,
     });
-    semantic
+    (semantic, likely_slots)
 }
 
 fn arg_regs(abi: &AbiDesc) -> RegSet {
@@ -744,8 +760,9 @@ fn call_results(
             }
             cursor = func.next_inst(inst);
             let reg = func.inst(inst).reg();
-            let used = marks.marked(inst, SEMANTIC) || marks.marked(inst, RESULT);
-            if marks.marked(inst, SEMANTIC) {
+            let semantic = marks.marked(inst, SEMANTIC) || marks.marked(inst, LIKELY);
+            let used = semantic || marks.marked(inst, RESULT);
+            if semantic {
                 call.semantic.insert(reg);
             } else if marks.marked(inst, RESULT) {
                 call.forwards_result = true;
@@ -778,7 +795,8 @@ fn params(
 ) {
     let slots = abi.int_args.len() + abi.vec_args.len();
     let mut used = 0u16;
-    let mut likely = 0u16;
+    let likely = 0u16;
+    let mut maybe = 0u16;
     let mut entry_values = [None; 16];
     for inst in func.block_insts(func.entry()) {
         let data = func.inst(inst);
@@ -792,26 +810,25 @@ fn params(
         entry_values[k] = Some(inst);
         if marks.marked(inst, SEMANTIC) || marks.marked(inst, RESULT) {
             used |= 1 << k;
-        } else if forwarded.contains(data.reg()) || likely_from_callees.contains(data.reg()) {
-            used |= 1 << k;
-            likely |= 1 << k;
+        } else if marks.marked(inst, LIKELY)
+            || forwarded.contains(data.reg())
+            || likely_from_callees.contains(data.reg())
+        {
+            // Only passed on as a `likely` argument (the prepared-prefix rule): measured on
+            // SQLite, such parameters were wrong 9 times in 10, so they are not printed; the list
+            // is marked incomplete instead.
+            maybe |= 1 << k;
         }
     }
     // Variadic definition: the register save area (System V) or the homed registers (Win64).
     let ints = abi.int_args.len();
-    let variadic = variadic_start(func, abi);
-    if let Some(start) = variadic {
+    let variadic = s.variadic;
+    if let Some((start, _)) = variadic {
         // The fixed parameters are the integer registers before the first saved one. System V
         // saves the vector registers whole: one whose only use is that save is no parameter.
         for k in start..ints {
             used &= !(1 << k);
-            likely &= !(1 << k);
-        }
-        for k in ints..slots {
-            if entry_values[k].is_some_and(|v| only_stored(func, v)) {
-                used &= !(1 << k);
-                likely &= !(1 << k);
-            }
+            maybe &= !(1 << k);
         }
         out.variadic = true;
         out.al_guarded = !abi.args_share_positions && al_guarded(func, cfg, abi, &entry_values[ints..slots]);
@@ -897,7 +914,8 @@ fn params(
             });
         }
     }
-    out.params_evidence = if present_likely != 0 { Evidence::Likely } else { Evidence::Proven };
+    out.params_evidence =
+        if present_likely != 0 || maybe & !present != 0 { Evidence::Likely } else { Evidence::Proven };
     if let Some((proto, evidence)) = ctx.own {
         apply_own_prototype(abi, &proto, evidence, out, used);
     }
@@ -912,7 +930,7 @@ fn widths(func: &Function, abi: &AbiDesc, marks: &Relevance) -> [Width; 16] {
         for inst in func.block_insts(block) {
             let op = func.op(inst);
             // Only uses that count: by an instruction that is itself relevant, or has an effect.
-            if op.is_pure() && !marks.marked(inst, SEMANTIC) && !marks.marked(inst, RESULT) {
+            if op.is_pure() && !marks.marked(inst, SEMANTIC | RESULT | LIKELY) {
                 continue;
             }
             for (i, &arg) in func.args(inst).iter().enumerate() {
@@ -1004,33 +1022,13 @@ fn al_guarded(func: &Function, cfg: &Cfg, abi: &AbiDesc, entries: &[Option<Inst>
     true
 }
 
-/// Whether every use of `value` is as the stored value of a `Store`.
-fn only_stored(func: &Function, value: Inst) -> bool {
-    for block in func.blocks() {
-        for inst in func.block_insts(block) {
-            let args = func.args(inst);
-            for (i, &arg) in args.iter().enumerate() {
-                if arg == value && !(func.op(inst) == Op::Store && i == 1) {
-                    return false;
-                }
-            }
-            let mut on_edge = false;
-            func.for_each_use(inst, |u| on_edge |= u == value);
-            if on_edge && !args.contains(&value) {
-                return false;
-            }
-        }
-    }
-    true
-}
-
 /// The first integer argument slot saved by a `va_start` prologue, when the function has one.
 ///
 /// System V: every integer argument register from slot `k` on is stored, as its entry value, at
 /// consecutive 8-byte offsets of one frame area, and the address of the area (or of its first
 /// saved register) is used as a value: it goes into the `va_list`. Win64: the same, into the
 /// caller's home area (`8 + 8k` from the entry stack pointer).
-fn variadic_start(func: &Function, abi: &AbiDesc) -> Option<usize> {
+fn variadic_start(func: &Function, abi: &AbiDesc) -> Option<(usize, i64)> {
     let ints = abi.int_args.len();
     if ints == 0 || ints > 8 {
         return None;
@@ -1082,12 +1080,36 @@ fn variadic_start(func: &Function, abi: &AbiDesc) -> Option<usize> {
             for (i, &arg) in func.args(inst).iter().enumerate() {
                 let as_address = matches!(op, Op::Load) || (op == Op::Store && i == 0);
                 if !as_address && frame_offset(arg).is_some_and(|off| off == first_saved || off == base) {
-                    return Some(start);
+                    return Some((start, base));
                 }
             }
         }
     }
     None
+}
+
+/// Whether `inst` stores an argument register's entry value into the register save area that
+/// starts at entry offset `base` (System V: 6 × 8 integer + 8 × 16 vector bytes; Win64: the home
+/// area).
+fn saves_argument(func: &Function, abi: &AbiDesc, sp: Option<Inst>, inst: Inst, base: i64) -> bool {
+    if func.op(inst) != Op::Store {
+        return false;
+    }
+    let (addr, value) = (func.args(inst)[0], func.args(inst)[1]);
+    let data = func.inst(value);
+    if data.op != Op::EntryReg || ParamShape::slot_of(abi, data.reg()).is_none() {
+        return false;
+    }
+    let size = if abi.args_share_positions { 8 * abi.int_args.len() as i64 } else { 8 * 6 + 16 * 8 };
+    let Some(sp) = sp else { return false };
+    let offset = if addr == sp {
+        Some(0)
+    } else if func.op(addr) == Op::Add && func.args(addr)[0] == sp {
+        func.const_u64(func.args(addr)[1]).map(|c| c as i64)
+    } else {
+        None
+    };
+    offset.is_some_and(|off| off >= base && off < base + size)
 }
 
 /// Replaces the parameter list by the function's own prototype, unless the body uses an argument

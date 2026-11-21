@@ -947,3 +947,43 @@ fn call_results_semantic_or_forwarded() {
     assert!(!run.call(1).semantic.contains(RAX) && run.call(1).forwards_result);
     assert_eq!(run.call(0).results, [Some(RAX), None]);
 }
+
+/// `sqlite3MutexInit`: an indirect call whose argument registers hold the caller's entry values
+/// on one path and leftovers of a copy on the other. The prepared-prefix rule takes them as
+/// arguments (`likely`); the caller's entry values reach them only through that rule, so they
+/// are at most `likely` parameters, never proven ones.
+#[test]
+fn leftovers_make_only_likely_parameters() {
+    let run = run_sysv(
+        "
+        b0:
+          v0:64 = entryreg rsp
+          v2:64 = entryreg rdi
+          v3:64 = entryreg rsi
+          v21:64 = const 0xfffffffffffffff8
+          v22:64 = add v0, v21
+          v23:64 = const 0x113210
+          v24:64 = load v23
+          v25:64 = const 0x0
+          v26:1 = eq v24, v25
+          branch v26, b2, b1(v2, v3)
+        b1(v28:64, v29:64):
+          v35:64 = const 0x113200
+          v36:64 = load v35
+          v37 = call v36 [rdi=v28, rsi=v29, rsp=v22] -> {rax} clobbers {rcx, rdx, rsi, rdi, zf}
+          v41:64 = calldef v37, rax
+          v42:64 = const 8
+          v43:64 = add v0, v42
+          return [rax=v41, rsp=v43]
+        b2:
+          v50:64 = const 0x16330
+          v51:64 = const 0x162b0
+          v77:64 = const 0x113208
+          store v77, v50
+          jump b1(v50, v51)
+        ",
+    );
+    assert_eq!(run.arg_regs(0), [Loc::Reg(RDI), Loc::Reg(RSI)]);
+    let params = &run.facts.interface.params;
+    assert!(params.iter().all(|p| p.evidence == Evidence::Likely), "{params:?}");
+}

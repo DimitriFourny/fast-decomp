@@ -565,6 +565,9 @@ pub(crate) fn write_interface(
             out.push_str(" ->");
             for reg in results {
                 let _ = write!(out, " {}", reg_name(*reg));
+                if !call.semantic.contains(*reg) {
+                    out.push_str(" (returned)");
+                }
             }
         }
         let kind = match call.callee {
