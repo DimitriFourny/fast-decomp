@@ -280,7 +280,7 @@ pub(crate) fn remove(
         scratch.dead.push(func.args(access.inst)[1]);
         func.remove(access.inst);
     }
-    remove_dead(func, &mut scratch.dead);
+    remove_dead(func, &mut scratch.uses, &mut scratch.dead);
     let mask = match mask {
         Some(Val::Frame { base: 0, off }) => Some(off),
         _ => None,
@@ -295,8 +295,7 @@ fn is_mask_xor(func: &Function, vals: &[Val], inst: Inst) -> bool {
 
 /// Removes the values in `dead` and, transitively, their operands, when nothing uses them any more
 /// (pure instructions and loads: premise P7).
-fn remove_dead(func: &mut Function, dead: &mut Vec<Inst>) {
-    let mut uses = Uses::new();
+fn remove_dead(func: &mut Function, uses: &mut Uses, dead: &mut Vec<Inst>) {
     uses.compute(func);
     while let Some(inst) = dead.pop() {
         if func.inst_block(inst).is_none() || uses.count(inst) != 0 {

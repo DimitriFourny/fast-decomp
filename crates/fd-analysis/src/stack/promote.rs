@@ -63,6 +63,7 @@ pub(crate) struct Promoter {
     fwd: Vec<Inst>,
     dead_loads: Vec<Inst>,
     walk: Vec<(Block, u32)>,
+    marks: Vec<u32>,
     entry_sp: Option<Inst>,
 }
 
@@ -459,7 +460,9 @@ impl Promoter {
     fn finish(&mut self, func: &mut Function, scan: &Scan, keep_saved: bool, outcome: &mut Outcome) {
         self.observed.resize(self.defs.len(), false);
         self.incoming.sort_unstable();
-        let mut work: Vec<u32> = (0..self.defs.len() as u32).filter(|&d| self.observed[d as usize]).collect();
+        let mut work = core::mem::take(&mut self.marks);
+        work.clear();
+        work.extend((0..self.defs.len() as u32).filter(|&d| self.observed[d as usize]));
         while let Some(def) = work.pop() {
             if !matches!(self.defs[def as usize].kind, DefKind::Param) {
                 continue;
@@ -475,6 +478,7 @@ impl Promoter {
                 }
             }
         }
+        self.marks = work;
         for (i, def) in self.defs.iter().enumerate() {
             let DefKind::Store(store) = def.kind else { continue };
             let slot = &scan.slots[self.promoted[def.slot as usize] as usize];
@@ -494,7 +498,11 @@ impl Promoter {
                 }
                 v
             };
-            for block in func.blocks().collect::<Vec<_>>() {
+            for b in 0..func.num_blocks() as u32 {
+                let block = Block::from_u32(b);
+                if !func.is_block_live(block) {
+                    continue;
+                }
                 let mut cursor = func.first_inst(block);
                 while let Some(inst) = cursor {
                     cursor = func.next_inst(inst);
