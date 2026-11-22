@@ -36,6 +36,7 @@ fn check_binary(path: &str, rule: EscapeRule) -> (u32, u32) {
     let ctx = Context {
         stack: StackContext { canary: CanaryFacts { sources, is_check: Some(&is_check) }, escape_rule: rule },
         interface: Default::default(),
+        types: Default::default(),
     };
     let code = |va: Va, len: usize| image.bytes_from(va.0).and_then(|bytes| bytes.get(..len));
     let (mut builder, mut graph) = (FuncGraphBuilder::new(), FuncGraph::new());

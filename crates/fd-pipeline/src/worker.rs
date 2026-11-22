@@ -14,7 +14,8 @@ use std::time::Instant;
 use fd_analysis::check::{FrameCheckOptions, FrameChecker};
 use fd_analysis::interface::{Evidence, InterfaceContext, ResultDemand, written_registers};
 use fd_analysis::stack::EscapeRule;
-use fd_analysis::{AnalysisScratch, analyze_interface_stage, analyze_stack_stage};
+use fd_analysis::types::TypeContext;
+use fd_analysis::{AnalysisScratch, analyze_interface_stage, analyze_stack_stage, analyze_types_stage};
 use fd_core::{BlockEnd, DiagCode, Diagnostic, FuncGraph, FuncGraphBuilder, Severity, Va};
 use fd_discover::FuncId;
 use fd_emit::{AstChecker, EmitInput, EmitOptions, EmitScratch};
@@ -26,7 +27,7 @@ use fd_structure::{Metrics, Regions, StructureScratch, structure, verify_regions
 use fd_x86::{LiftOptions, LiftScratch};
 
 use crate::cnames::{EmitNames, Mnemonics};
-use crate::facts::FactBuffers;
+use crate::facts::{FactBuffers, Lists, detach_calls, detach_fields, detach_structs};
 use crate::resolver::{Resolver, ResolverBuffers};
 use crate::schedule::Schedule;
 use crate::session::Session;
@@ -442,6 +443,12 @@ impl Worker {
                 verify: verify.is_some(),
                 result_demand: demand,
             },
+            types: TypeContext {
+                facts: Some(&resolver),
+                records: Some(session.imports.records()),
+                own: session.own_proto(id).and_then(|i| session.imports.own_types(i)),
+                disabled: false,
+            },
         };
         let abi = session.abi();
         let mut stats = analyze_stack_stage(&mut self.func, abi, &ctx, &mut self.facts, &mut self.analysis);
@@ -458,6 +465,8 @@ impl Worker {
         self.stats.count_interface(&self.func, abi, &self.facts);
         self.record_uses();
         self.lap(clock, Stage::Analyze);
+        analyze_types_stage(&self.func, abi, &ctx, &mut self.facts, &mut self.analysis);
+        self.lap(clock, Stage::Types);
         let mut well_formed = true;
         if let Some(options) = verify {
             well_formed = self.check_ir("analyze", entry, false);
@@ -519,9 +528,17 @@ impl Worker {
             spellings: session.spellings(),
             mnemonics: &self.mnemonics,
         };
-        self.fact_buffers.fill(&self.facts.interface);
-        let mut calls = self.fact_buffers.take_calls();
-        let facts = self.fact_buffers.facts(&mut calls, size);
+        self.fact_buffers.fill(
+            &self.func,
+            &self.facts.interface,
+            &self.facts.types,
+            session.imports.records(),
+        );
+        let lists = self.fact_buffers.take_lists();
+        let (mut calls, mut fields, mut structs) =
+            (detach_calls(lists.calls), detach_fields(lists.fields), detach_structs(lists.structs));
+        self.fact_buffers.fill_fields(&mut fields);
+        let facts = self.fact_buffers.facts(&mut calls, &fields, &mut structs, size);
         let input = EmitInput {
             func: &self.func,
             cfg: &self.cfg,
@@ -533,8 +550,9 @@ impl Worker {
             options: EmitOptions { addr_comments: options.addresses, ..EmitOptions::default() },
         };
         let result = f(&input, &mut self.emit, &mut self.ast_checker, &self.seeds, &mut self.text);
-        let calls = crate::facts::recycle(calls);
-        self.fact_buffers.return_calls(calls);
+        let structs = detach_structs(structs);
+        let lists = Lists { calls: detach_calls(calls), fields: detach_fields(fields), structs };
+        self.fact_buffers.return_lists(lists);
         result
     }
 

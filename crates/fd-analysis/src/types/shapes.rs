@@ -1,0 +1,281 @@
+//! Structures from accesses (TYPES.md section 2): the constant-offset accesses through each
+//! pointer class, pointer fields unified Steensgaard-style (two loads of one field of one
+//! structure have one type, so `p = p->next` makes the field point to its own structure), and
+//! one view per structured class with its tag.
+
+use fd_ir::{AbiDesc, Function, Inst};
+
+use super::infer::{FLOAT, ORIGIN, POINTER, PTR_LIKELY, RETURNED, TypeScratch, decide, find, is_const};
+use super::{ArrayAccess, Field, Kind, StructView, Tag, TypeContext, Types};
+use crate::interface::ParamShape;
+
+/// Offsets at or above this are not structure fields (a base that is not the object's start, an
+/// index folded into the constant).
+const MAX_OFFSET: i64 = 1 << 20;
+
+/// Rounds of field unification (each round follows one more level of pointer fields).
+const FIELD_ROUNDS: u32 = 8;
+
+/// One memory access through a base value.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Access {
+    pub base: Inst,
+    pub offset: i64,
+    pub bits: u16,
+    pub write: bool,
+    /// The loaded value (the load itself) or the stored value.
+    pub value: Inst,
+    /// Element size of a run-time index in the address; 0 for a constant offset.
+    pub stride: u32,
+    /// The base's class (filled when the views are built).
+    pub root: u32,
+}
+
+#[derive(Default)]
+pub(super) struct ShapeScratch {
+    /// (class, offset, value) of the pointer-valued field accesses.
+    keys: Vec<(u32, i64, u32)>,
+    /// Per class root: its view, or `u32::MAX`.
+    view: Vec<u32>,
+    candidates: Vec<u32>,
+    /// (field index in `Types::fields`, class of a value stored in or loaded from it).
+    pointees: Vec<(u32, u32)>,
+}
+
+impl ShapeScratch {
+    pub(super) fn view_of(&self, root: u32) -> Option<u32> {
+        self.view.get(root as usize).copied().filter(|&v| v != u32::MAX)
+    }
+}
+
+/// Unifies the values read from or written to the same pointer field of the same class, to a
+/// fixpoint (bounded). Returns the number of rounds that merged something.
+pub(super) fn unify_fields(func: &Function, s: &mut TypeScratch) -> u32 {
+    let mut rounds = 0;
+    for _ in 0..FIELD_ROUNDS {
+        let mut keys = core::mem::take(&mut s.shapes.keys);
+        keys.clear();
+        for i in 0..s.accesses.len() {
+            let a = s.accesses[i];
+            if a.stride != 0 || a.bits != 64 || is_const(func, a.value) {
+                continue;
+            }
+            if s.flags_of(a.value) & (POINTER | PTR_LIKELY) == 0 {
+                continue;
+            }
+            let base = s.find(a.base);
+            let value = s.find(a.value);
+            keys.push((base, a.offset, value));
+        }
+        keys.sort_unstable();
+        let mut merged = false;
+        for pair in keys.windows(2) {
+            if pair[0].0 == pair[1].0 && pair[0].1 == pair[1].1 {
+                merged |= s.union(pair[0].2, pair[1].2);
+            }
+        }
+        s.shapes.keys = keys;
+        if !merged {
+            break;
+        }
+        rounds += 1;
+    }
+    rounds
+}
+
+/// One view per pointer class that has field-like accesses (several distinct offsets, or an
+/// offset other than 0), a structure tag from a callee, or a library record.
+pub(super) fn views(func: &Function, abi: &AbiDesc, ctx: &TypeContext, s: &mut TypeScratch, out: &mut Types) {
+    let n = func.num_insts();
+    let mut sh = core::mem::take(&mut s.shapes);
+    sh.view.clear();
+    sh.view.resize(n, u32::MAX);
+    sh.pointees.clear();
+
+    // Accesses grouped by class, constant offsets first, then by offset and width.
+    let mut accesses = core::mem::take(&mut s.accesses);
+    for a in accesses.iter_mut() {
+        a.root = find(&mut s.parent, a.base.as_u32());
+    }
+    accesses.sort_unstable_by_key(|a| (a.root, a.stride != 0, a.offset, a.bits, a.write, a.value));
+    // (class, tag) and (class, record), sorted.
+    for (v, _) in s.adopted.iter_mut() {
+        *v = Inst::from_u32(find(&mut s.parent, v.as_u32()));
+    }
+    s.adopted.sort_unstable();
+    s.adopted.dedup();
+    for (v, _) in s.records.iter_mut() {
+        *v = Inst::from_u32(find(&mut s.parent, v.as_u32()));
+    }
+    s.records.sort_unstable();
+
+    // Candidate classes, in id order (deterministic view numbering).
+    sh.candidates.clear();
+    sh.candidates.extend(accesses.iter().map(|a| a.root));
+    sh.candidates.extend(s.adopted.iter().map(|a| a.0.as_u32()));
+    sh.candidates.extend(s.records.iter().map(|a| a.0.as_u32()));
+    sh.candidates.sort_unstable();
+    sh.candidates.dedup();
+
+    let va = func.va;
+    let mut locals = 0u16;
+    for ci in 0..sh.candidates.len() {
+        let root = sh.candidates[ci];
+        let flags = s.flags[root as usize];
+        let (vt, _) = decide(flags, 64);
+        if vt.kind != Kind::Ptr || flags & ORIGIN == 0 && flags & RETURNED == 0 {
+            continue;
+        }
+        let start = accesses.partition_point(|a| a.root < root);
+        let end = accesses.partition_point(|a| a.root <= root);
+        let group = &accesses[start..end];
+        let mut distinct = 0;
+        let mut nonzero = false;
+        let mut last = None;
+        for a in group.iter().filter(|a| a.stride == 0 && (0..MAX_OFFSET).contains(&a.offset)) {
+            if last != Some(a.offset) {
+                distinct += 1;
+                last = Some(a.offset);
+            }
+            nonzero |= a.offset != 0;
+        }
+        let field_like = distinct >= 2 || nonzero;
+        let key = Inst::from_u32(root);
+        let tags = {
+            let a = s.adopted.partition_point(|t| t.0 < key);
+            let b = s.adopted.partition_point(|t| t.0 <= key);
+            &s.adopted[a..b]
+        };
+        // Sorted: the first is the smallest tag.
+        let adopted = tags.first().map_or(Tag::NONE, |t| t.1);
+        let record =
+            s.records.get(s.records.partition_point(|r| r.0 < key)).filter(|r| r.0 == key).map(|r| r.1);
+        if !field_like && adopted.is_none() && record.is_none() {
+            continue;
+        }
+        let library = record.and_then(|r| ctx.records.and_then(|records| records.get(r)).map(|rec| (r, rec)));
+        let tag = if let Some((r, _)) = library {
+            Tag::library(r)
+        } else if !adopted.is_none() {
+            out.stats.adopted += 1;
+            out.merges.extend(tags.iter().skip(1).map(|t| (adopted, t.1)));
+            adopted
+        } else {
+            let own_slot = own_param_slot(func, abi, s, root);
+            let index = match own_slot {
+                Some(slot) => slot as u16,
+                None if flags & RETURNED != 0 => Tag::RESULT_INDEX,
+                None => {
+                    locals = locals.saturating_add(1);
+                    Tag::LOCAL_BASE.saturating_add(locals - 1)
+                }
+            };
+            match Tag::new(va, index) {
+                Some(tag) => tag,
+                None => continue,
+            }
+        };
+        let view = out.views.len() as u32;
+        sh.view[root as usize] = view;
+        let f0 = out.fields.len() as u32;
+        let mut i = 0;
+        while i < group.len() {
+            let a = group[i];
+            if a.stride != 0 || !(0..MAX_OFFSET).contains(&a.offset) {
+                i += 1;
+                continue;
+            }
+            let mut field = Field {
+                offset: a.offset as u32,
+                bits: a.bits,
+                float: true,
+                read: false,
+                written: false,
+                pointee: None,
+                name: None,
+            };
+            let mut j = i;
+            while j < group.len()
+                && group[j].stride == 0
+                && group[j].offset == a.offset
+                && group[j].bits == a.bits
+            {
+                let b = group[j];
+                let value_root = find(&mut s.parent, b.value.as_u32());
+                let vf = if is_const(func, b.value) { 0 } else { s.flags[value_root as usize] };
+                field.float &= vf & FLOAT != 0 && vf & POINTER == 0;
+                if b.write {
+                    field.written = true;
+                } else {
+                    field.read = true;
+                }
+                if b.bits == 64 && !is_const(func, b.value) && vf & (POINTER | PTR_LIKELY) != 0 {
+                    sh.pointees.push((out.fields.len() as u32, value_root));
+                }
+                j += 1;
+            }
+            if let Some((_, rec)) = library {
+                let records = ctx.records.map(|r| r.fields(rec)).unwrap_or(&[]);
+                field.name =
+                    records.iter().find(|f| f.offset == field.offset && f.bits == field.bits).map(|f| f.name);
+            }
+            out.fields.push(field);
+            i = j;
+        }
+        let a0 = out.arrays.len() as u32;
+        for a in group.iter().filter(|a| a.stride != 0) {
+            let entry = ArrayAccess { offset: a.offset, stride: a.stride, bits: a.bits };
+            if out.arrays[a0 as usize..].last() != Some(&entry) {
+                out.arrays.push(entry);
+            }
+        }
+        out.arrays[a0 as usize..].sort_unstable_by_key(|a| (a.offset, a.stride, a.bits));
+        let mut arrays_end = a0 as usize;
+        for k in a0 as usize..out.arrays.len() {
+            if k == a0 as usize || out.arrays[k] != out.arrays[arrays_end - 1] {
+                out.arrays[arrays_end] = out.arrays[k];
+                arrays_end += 1;
+            }
+        }
+        out.arrays.truncate(arrays_end);
+        let size = library.map_or(0, |(_, rec)| rec.size);
+        out.views.push(StructView {
+            tag,
+            fields: (f0, out.fields.len() as u32 - f0),
+            arrays: (a0, out.arrays.len() as u32 - a0),
+            size,
+        });
+        out.stats.views += 1;
+        out.stats.fields += out.fields.len() as u32 - f0;
+        if library.is_some() {
+            out.stats.library_views += 1;
+        }
+    }
+    for &(field, root) in &sh.pointees {
+        let view = sh.view.get(root as usize).copied().filter(|&v| v != u32::MAX);
+        if let (Some(view), Some(f)) = (view, out.fields.get_mut(field as usize))
+            && f.pointee.is_none_or(|old| view < old)
+        {
+            f.pointee = Some(view);
+        }
+    }
+    out.merges.sort_unstable();
+    out.merges.dedup();
+    s.accesses = accesses;
+    s.shapes = sh;
+}
+
+/// The lowest integer argument slot whose entry value is in class `root`.
+fn own_param_slot(func: &Function, abi: &AbiDesc, s: &mut TypeScratch, root: u32) -> Option<usize> {
+    let _ = func;
+    let mut best = None;
+    for k in 0..abi.int_args.len() {
+        let Some(&reg) = abi.int_args.get(k) else { continue };
+        let Some(v) = super::infer::entry_reg(s, reg.0) else { continue };
+        if find(&mut s.parent, v.as_u32()) == root && ParamShape::slot_of(abi, reg) == Some(k) {
+            best = Some(k);
+            break;
+        }
+    }
+    best
+}

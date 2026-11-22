@@ -1,0 +1,352 @@
+//! Type recovery: what each value of a function is (an integer, a pointer, a float), which
+//! structures its pointers reach and where their fields are. `docs/TYPES.md` is the description.
+//!
+//! Everything here is **presentation**: it changes no IR and no sound summary set. The emitter
+//! keeps the text exact whatever the types say (it prints the conversions a declared type needs),
+//! and a structure field prints as `p->field` only where the declaration makes it byte-exact.
+//! Evidence is kept as in the interface stage: a kind read from the code (a value used as an
+//! address, an operand of float operations) or from a prototype bound by identity is proven; a
+//! name-only prototype gives `likely` kinds; a recovered structure layout is always `likely`.
+//!
+//! - [`analyze_types`]: one function, after the interface stage; fills [`Types`] and the compact
+//!   [`TypeShape`] of the function's [`Summary`](crate::interface::Summary) that its callers read.
+//! - [`unify`]: the whole-program pass that merges the structures of connected functions.
+
+mod infer;
+mod shapes;
+pub mod unify;
+
+use fd_core::Va;
+use fd_ir::Inst;
+
+use crate::interface::Evidence;
+
+pub use infer::{TypeScratch, analyze_types};
+
+/// What a value is, as far as the code shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, PartialOrd, Ord, Hash)]
+#[repr(u8)]
+pub enum Kind {
+    /// Nothing is known (no use says anything, or the uses disagree).
+    #[default]
+    Unknown = 0,
+    /// An integer: used in integer operations only, or a conflict resolved to the integer type.
+    Int = 1,
+    /// An address: used as the address of a memory access (directly, or as the base of pointer
+    /// arithmetic), or passed where a pointer is expected.
+    Ptr = 2,
+    /// A float of the value's width (32 or 64 bits).
+    Float = 3,
+}
+
+impl Kind {
+    fn from_bits(bits: u32) -> Kind {
+        match bits & 3 {
+            1 => Kind::Int,
+            2 => Kind::Ptr,
+            3 => Kind::Float,
+            _ => Kind::Unknown,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Unknown => "unknown",
+            Kind::Int => "int",
+            Kind::Ptr => "pointer",
+            Kind::Float => "float",
+        }
+    }
+}
+
+/// The identity of a recovered structure: the function that first saw it (its *owner*, by entry
+/// address) and an index within that function: the argument slot of a parameter (0..16),
+/// [`Tag::RESULT_INDEX`] for its result, [`Tag::LOCAL_BASE`]` + n` for the `n`-th other base.
+/// A tag whose owner is 0 names the library record of that index in [`Records`].
+/// Deterministic for any thread count, and stable under changes elsewhere in the program.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
+pub struct Tag(pub u64);
+
+impl Tag {
+    pub const NONE: Tag = Tag(0);
+    pub const RESULT_INDEX: u16 = 16;
+    pub const LOCAL_BASE: u16 = 32;
+
+    /// `None` when the address does not fit 48 bits (no x86-64 or AArch64 image address does).
+    pub fn new(owner: Va, index: u16) -> Option<Tag> {
+        (owner.0 != 0 && owner.0 < 1 << 48).then_some(Tag(owner.0 << 16 | u64::from(index)))
+    }
+
+    pub fn library(record: u32) -> Tag {
+        Tag(u64::from(record) + 1)
+    }
+
+    pub fn is_none(self) -> bool {
+        self.0 == 0
+    }
+
+    /// The owner function (0 for a library record).
+    pub fn owner(self) -> Va {
+        Va(self.0 >> 16)
+    }
+
+    pub fn index(self) -> u16 {
+        self.0 as u16
+    }
+
+    /// The library record this tag names.
+    pub fn record(self) -> Option<u32> {
+        (self.0 != 0 && self.0 >> 16 == 0).then(|| (self.0 - 1) as u32)
+    }
+}
+
+/// The type facts a function publishes for its callers (part of its `Summary`), over the ABI's
+/// argument slots (`ParamShape` numbering: the integer argument registers, then the vector ones).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct TypeShape {
+    /// Two bits per slot: the [`Kind`] of the parameter in that slot.
+    pub kinds: u32,
+    /// Slots whose integer parameter is used as a signed number.
+    pub signed: u16,
+    /// Slots whose kind is only `likely` (name evidence).
+    pub likely: u16,
+    pub result: Kind,
+    pub result_signed: bool,
+    pub result_likely: bool,
+    /// The structure a pointer parameter in integer slot `k` points to (`Tag::NONE`: none).
+    pub tags: [Tag; 6],
+    /// The structure a pointer result points to.
+    pub result_tag: Tag,
+}
+
+impl TypeShape {
+    pub fn kind(&self, slot: usize) -> Kind {
+        if slot >= 16 { Kind::Unknown } else { Kind::from_bits(self.kinds >> (2 * slot)) }
+    }
+
+    pub fn set_kind(&mut self, slot: usize, kind: Kind) {
+        if slot < 16 {
+            self.kinds = (self.kinds & !(3 << (2 * slot))) | ((kind as u32) << (2 * slot));
+        }
+    }
+
+    pub fn tag(&self, slot: usize) -> Tag {
+        self.tags.get(slot).copied().unwrap_or(Tag::NONE)
+    }
+}
+
+/// The type of one value (or parameter, or result).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct ValueType {
+    pub kind: Kind,
+    /// An integer read as signed by its uses.
+    pub signed: bool,
+    pub evidence: Evidence,
+    /// A pointer to the structure `Types::views[pointee]`.
+    pub pointee: Option<u32>,
+}
+
+impl ValueType {
+    pub const UNKNOWN: ValueType =
+        ValueType { kind: Kind::Unknown, signed: false, evidence: Evidence::Proven, pointee: None };
+}
+
+/// One field of a recovered structure: an access of `bits` bits at `offset`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Field {
+    pub offset: u32,
+    pub bits: u16,
+    /// Every access reads or writes the bytes as a float of that width.
+    pub float: bool,
+    pub read: bool,
+    pub written: bool,
+    /// The field holds a pointer to the structure `Types::views[pointee]`.
+    pub pointee: Option<u32>,
+    /// The library record's name for the field.
+    pub name: Option<&'static str>,
+}
+
+/// A run of elements indexed at run time through a base: `base + i * stride + offset`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ArrayAccess {
+    pub offset: i64,
+    pub stride: u32,
+    pub bits: u16,
+}
+
+/// The structure a pointer reaches, as one function sees it (its *view*): the fields this
+/// function accesses. Other functions add theirs to the same tag ([`unify`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct StructView {
+    pub tag: Tag,
+    /// `Types::fields[fields.0 .. fields.0 + fields.1]`, sorted by offset, then width.
+    pub fields: (u32, u32),
+    /// `Types::arrays[..]`, sorted.
+    pub arrays: (u32, u32),
+    /// Size in bytes when known (a library record), else 0.
+    pub size: u32,
+}
+
+/// A connection the whole-program pass resolves: the structure `tag` is what parameter `slot`
+/// (or the result, `slot == RESULT_SLOT`) of the function at `callee` points to. Recorded where
+/// the callee's facts were not known (a call inside the caller's own call-graph cycle).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord)]
+pub struct Link {
+    pub tag: Tag,
+    pub callee: Va,
+    pub slot: u8,
+}
+
+pub const RESULT_SLOT: u8 = 0xff;
+
+/// Counters of one function.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct TypeStats {
+    pub pointer_values: u32,
+    pub float_values: u32,
+    pub signed_values: u32,
+    /// Classes with conflicting evidence resolved to integers.
+    pub conflicts: u32,
+    pub views: u32,
+    pub fields: u32,
+    /// Views whose tag came from a callee (bottom-up unification).
+    pub adopted: u32,
+    pub library_views: u32,
+    /// Steensgaard rounds that changed something.
+    pub field_rounds: u32,
+}
+
+/// Everything the type stage found in one function. Instruction ids refer to the function after
+/// `analyze`. Reused across functions.
+#[derive(Clone, Debug, Default)]
+pub struct Types {
+    /// Values with a type worth printing (pointers, floats, signed integers), sorted by id.
+    pub values: Vec<(Inst, ValueType)>,
+    /// One per `Interface::params` entry, in order.
+    pub params: Vec<ValueType>,
+    pub result: ValueType,
+    pub views: Vec<StructView>,
+    pub fields: Vec<Field>,
+    pub arrays: Vec<ArrayAccess>,
+    /// Pairs of tags this function found to be one structure (a value that reaches two callees'
+    /// structures); the first is the one it prints.
+    pub merges: Vec<(Tag, Tag)>,
+    pub links: Vec<Link>,
+    pub stats: TypeStats,
+}
+
+impl Types {
+    pub fn clear(&mut self) {
+        self.values.clear();
+        self.params.clear();
+        self.result = ValueType::UNKNOWN;
+        self.views.clear();
+        self.fields.clear();
+        self.arrays.clear();
+        self.merges.clear();
+        self.links.clear();
+        self.stats = TypeStats::default();
+    }
+
+    pub fn value(&self, inst: Inst) -> Option<ValueType> {
+        let at = self.values.binary_search_by_key(&inst, |v| v.0).ok()?;
+        self.values.get(at).map(|v| v.1)
+    }
+
+    pub fn view_fields(&self, view: &StructView) -> &[Field] {
+        let (start, len) = (view.fields.0 as usize, view.fields.1 as usize);
+        self.fields.get(start..start + len).unwrap_or(&[])
+    }
+
+    pub fn view_arrays(&self, view: &StructView) -> &[ArrayAccess] {
+        let (start, len) = (view.arrays.0 as usize, view.arrays.1 as usize);
+        self.arrays.get(start..start + len).unwrap_or(&[])
+    }
+}
+
+/// A C type of a library prototype, as the type stage uses it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct CType {
+    pub kind: Kind,
+    pub signed: bool,
+    /// A pointer to this record of [`Records`].
+    pub record: Option<u32>,
+}
+
+/// The C types of one prototype's parameters (in prototype order) and result.
+#[derive(Clone, Copy, Debug)]
+pub struct ProtoTypes<'a> {
+    pub params: &'a [CType],
+    pub result: Option<CType>,
+}
+
+/// Record layouts of the library, copied into the analysis's own store (one per session).
+#[derive(Clone, Debug, Default)]
+pub struct Records {
+    pub records: Vec<Record>,
+    pub fields: Vec<RecordField>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Record {
+    /// The C name: `struct stat`, `FILE` (a typedef of a record).
+    pub name: &'static str,
+    pub size: u32,
+    /// `Records::fields[..]`, sorted by offset.
+    pub fields: (u32, u32),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct RecordField {
+    pub name: &'static str,
+    pub offset: u32,
+    /// Width of a scalar member (0 for an array or a nested record).
+    pub bits: u16,
+}
+
+impl Records {
+    pub fn get(&self, record: u32) -> Option<&Record> {
+        self.records.get(record as usize)
+    }
+
+    pub fn fields(&self, record: &Record) -> &[RecordField] {
+        let (start, len) = (record.fields.0 as usize, record.fields.1 as usize);
+        self.fields.get(start..start + len).unwrap_or(&[])
+    }
+}
+
+/// The pipeline's answer to "what C types does the callee here declare".
+pub trait TypeFacts {
+    /// The prototype types of the import called (or tail-called) at `site`, as the interface
+    /// stage's `CalleeFacts::callee` resolved it.
+    fn call_types(&self, site: Va, target: Option<Va>) -> Option<ProtoTypes<'_>>;
+}
+
+/// What the type stage is told about the image and the function.
+#[derive(Clone, Copy, Default)]
+pub struct TypeContext<'a> {
+    pub facts: Option<&'a dyn TypeFacts>,
+    pub records: Option<&'a Records>,
+    /// The function's own prototype types (its symbol name has one; name evidence).
+    pub own: Option<ProtoTypes<'a>>,
+    /// Skip the stage (the summary's type shape stays empty).
+    pub disabled: bool,
+}
+
+/// The field name the text uses for an access of `bits` at `offset`: a function of the two
+/// only, so that every function's view of one structure agrees with every other's.
+/// `field_0x<offset>` when the width is the natural one for the offset's alignment (64 bits at a
+/// multiple of 8, 32 at a multiple of 4, ...), `field_0x<offset>_<bits>` otherwise.
+pub fn field_name(out: &mut String, offset: u32, bits: u16) {
+    use core::fmt::Write;
+    let _ = write!(out, "field_0x{offset:x}");
+    if bits != natural_bits(offset) {
+        let _ = write!(out, "_{bits}");
+    }
+}
+
+/// See [`field_name`].
+pub fn natural_bits(offset: u32) -> u16 {
+    let align = if offset == 0 { 8 } else { 1u32 << offset.trailing_zeros().min(3) };
+    (align * 8) as u16
+}

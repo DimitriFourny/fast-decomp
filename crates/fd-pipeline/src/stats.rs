@@ -21,6 +21,8 @@ pub enum Stage {
     Optimize,
     /// `fd_analysis::analyze`: stack frame and interface, with their re-simplifications.
     Analyze,
+    /// `fd_analysis::analyze_types_stage`: kinds, structures (TYPES.md).
+    Types,
     /// `Cfg`, `DomTree` and `structure`.
     Structure,
     /// Writing the text: the header and `fd_emit::emit`.
@@ -30,11 +32,12 @@ pub enum Stage {
 }
 
 impl Stage {
-    pub const ALL: [Stage; 7] = [
+    pub const ALL: [Stage; 8] = [
         Stage::Graph,
         Stage::Lift,
         Stage::Optimize,
         Stage::Analyze,
+        Stage::Types,
         Stage::Structure,
         Stage::Emit,
         Stage::Verify,
@@ -47,6 +50,7 @@ impl Stage {
             Stage::Lift => "lift",
             Stage::Optimize => "optimize",
             Stage::Analyze => "analyze",
+            Stage::Types => "types",
             Stage::Structure => "structure",
             Stage::Emit => "emit",
             Stage::Verify => "verify",

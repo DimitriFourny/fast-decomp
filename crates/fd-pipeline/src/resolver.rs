@@ -12,6 +12,7 @@
 use fd_analysis::interface::{
     Callee, CalleeFacts, Evidence, Loc, Proto, ProtoParam, Summary, ValueClass, VarRule,
 };
+use fd_analysis::types::{CType, Kind, ProtoTypes, Record, RecordField, Records, TypeFacts};
 use fd_core::{BlockEnd, FuncGraph, Va};
 use fd_discover::{FuncId, Program};
 use fd_image::Image;
@@ -43,6 +44,9 @@ struct ImportSpec {
     /// The lifter uses these sets: an identity-bound prototype, or a runtime helper (an assumption
     /// by name, recorded as such). A name-only prototype serves the presentation only.
     lift: bool,
+    /// `ImportSpecs::ctypes[..]`: the C types of the parameters, as the type stage reads them.
+    ctypes: (u32, u32),
+    ret_ctype: Option<CType>,
 }
 
 /// The call facts of every import of the image, built once per session.
@@ -52,6 +56,9 @@ pub struct ImportSpecs {
     own: Vec<ImportSpec>,
     params: Vec<ProtoParam>,
     reads: Vec<RegId>,
+    ctypes: Vec<CType>,
+    /// The library records the prototypes' pointers reach, copied (`TYPES.md`).
+    records: Records,
 }
 
 /// Runtime helpers with their own register conventions, by import name: (name, reads, clobbers
@@ -96,6 +103,8 @@ impl ImportSpecs {
                     // A name says which helper it is; nothing checks the code behind it.
                     evidence: Evidence::Likely,
                     lift: true,
+                    ctypes: (out.ctypes.len() as u32, 0),
+                    ret_ctype: None,
                 })
             } else {
                 let lib = (!import.library.is_empty()).then_some(import.library);
@@ -133,9 +142,11 @@ impl ImportSpecs {
         let types = library.types(proto);
         let params_start = self.params.len();
         let reads_start = self.reads.len();
+        let ctypes_start = self.ctypes.len();
         let rollback = |this: &mut ImportSpecs| {
             this.params.truncate(params_start);
             this.reads.truncate(reads_start);
+            this.ctypes.truncate(ctypes_start);
         };
         let rab = i64::from(abi.return_address_bytes);
         let first_stack = rab + i64::from(abi.shadow_space);
@@ -168,6 +179,8 @@ impl ImportSpecs {
                 }
             };
             self.params.push(ProtoParam { loc, bits, class, name: param.name });
+            let ctype = self.ctype(library, types, param.ty);
+            self.ctypes.push(ctype);
         }
         if proto.variadic {
             // Every further candidate register may carry an argument; System V passes the number
@@ -200,6 +213,7 @@ impl ImportSpecs {
                 if abi.args_share_positions { 0x100 } else { 0x40 | 0x41_0000 },
             ),
         });
+        let ret_ctype = result.map(|_| self.ctype(library, types, proto.ret));
         let reads = &self.reads[reads_start..];
         let read_set = RegSet::from_regs(reads);
         let (writes, clobbers) = if identity {
@@ -221,7 +235,64 @@ impl ImportSpecs {
             result,
             evidence: if identity { Evidence::Proven } else { Evidence::Likely },
             lift: identity,
+            ctypes: (ctypes_start as u32, (self.ctypes.len() - ctypes_start) as u32),
+            ret_ctype,
         })
+    }
+
+    /// A C type as the type stage reads it: its kind, signedness, and the library record a
+    /// pointer reaches (copied into `records` on first use).
+    fn ctype(&mut self, library: &'static Library, types: &TypeTable, ty: TypeId) -> CType {
+        match types.scalar(ty) {
+            Some(Scalar::Int { signed, .. }) => CType { kind: Kind::Int, signed, record: None },
+            Some(Scalar::Float { .. }) => CType { kind: Kind::Float, signed: false, record: None },
+            Some(Scalar::Pointer) => {
+                let to = match types.get(types.strip_typedefs(ty)) {
+                    Type::Pointer { to, .. } => Some(to),
+                    _ => None,
+                };
+                let record =
+                    to.and_then(|to| library.record_of(types, to)).and_then(|r| self.record(library, r));
+                CType { kind: Kind::Ptr, signed: false, record }
+            }
+            None => CType::default(),
+        }
+    }
+
+    /// The index of `record` in `records`, copying it there first.
+    fn record(&mut self, library: &'static Library, record: &fd_libdata::Record) -> Option<u32> {
+        if let Some(i) = self.records.records.iter().position(|r| r.name == record.name) {
+            return Some(i as u32);
+        }
+        let size = record.size?;
+        let start = self.records.fields.len() as u32;
+        let field_types = library.record_types();
+        for field in library.fields(record) {
+            let bits = match field_types.scalar(field.ty) {
+                Some(Scalar::Int { bits, .. } | Scalar::Float { bits }) => bits as u16,
+                Some(Scalar::Pointer) => 64,
+                None => 0,
+            };
+            self.records.fields.push(RecordField { name: field.name, offset: field.offset, bits });
+        }
+        let len = self.records.fields.len() as u32 - start;
+        self.records.records.push(Record { name: record.name, size, fields: (start, len) });
+        Some(self.records.records.len() as u32 - 1)
+    }
+
+    /// The library records the prototypes use.
+    pub(crate) fn records(&self) -> &Records {
+        &self.records
+    }
+
+    fn proto_types(&self, spec: &ImportSpec) -> ProtoTypes<'_> {
+        let (start, len) = (spec.ctypes.0 as usize, spec.ctypes.1 as usize);
+        ProtoTypes { params: self.ctypes.get(start..start + len).unwrap_or(&[]), result: spec.ret_ctype }
+    }
+
+    /// The C types of the function's own prototype (see [`own_prototypes`](Self::own_prototypes)).
+    pub(crate) fn own_types(&self, index: u32) -> Option<ProtoTypes<'_>> {
+        self.own.get(index as usize).map(|spec| self.proto_types(spec))
     }
 
     fn proto(&self, spec: &ImportSpec) -> Proto<'_> {
@@ -436,6 +507,15 @@ impl CallResolver for Resolver<'_> {
                     noreturn: summary.noreturn,
                 })
             }
+            _ => None,
+        }
+    }
+}
+
+impl TypeFacts for Resolver<'_> {
+    fn call_types(&self, site: Va, target: Option<Va>) -> Option<ProtoTypes<'_>> {
+        match self.target(site, target) {
+            Target::Import(spec) => Some(self.imports.proto_types(spec)),
             _ => None,
         }
     }

@@ -165,6 +165,9 @@ pub struct Summary {
     pub params: ParamShape,
     /// Presentation: the result.
     pub result: ResultShape,
+    /// Presentation: the kinds of the parameters and the result, and the structures their
+    /// pointers reach (`docs/TYPES.md`).
+    pub types: crate::types::TypeShape,
 }
 
 impl Summary {

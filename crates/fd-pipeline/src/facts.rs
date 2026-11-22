@@ -1,20 +1,29 @@
-//! The interface stage's presentation (`fd_analysis::interface::Interface`, INTERFACE.md section
-//! 3) as `fd_emit::Facts` (EMIT.md section 6): parameters, the result, every call's arguments and
-//! results, the `likely` marks.
+//! The analysis's presentation facts as `fd_emit::Facts` (EMIT.md section 6): from the interface
+//! stage (`fd_analysis::interface::Interface`, INTERFACE.md section 3) the parameters, the
+//! result, every call's arguments and results and the `likely` marks; from the type stage
+//! (`fd_analysis::types::Types`, TYPES.md) the types of the parameters, the result and the values
+//! the text keeps in variables, and the structures their pointers reach (`p->field_0x8`).
 //!
 //! What does not map (the header comment's signature line shows it instead):
 //! - a parameter narrower than its register: a `TypeHint::Int` must have the width of the
-//!   `EntryReg` it is attached to, so none is given;
+//!   `EntryReg` it is attached to, so none is given; likewise a 128-bit vector register used as a
+//!   `double` keeps its vector type;
 //! - an argument whose location was not found written (`Arg::value == None`): `CallFact::args`
 //!   holds values only, so such a call keeps its raw snapshot;
 //! - `Arg::store_removable` (a prepared stack-argument store the statement list may leave out),
 //!   `Interface::variadic` (`...` after the fixed parameters) and `CallArgs::variadic_from`: no
 //!   field;
 //! - void because no caller uses the value (`FuncResult::by_demand`) prints like a proven void,
-//!   marked `likely`.
+//!   marked `likely`;
+//! - the pointee of a pointer that reaches no structure (`uint32_t *`): `TypeHint::Ptr` names a
+//!   structure or nothing (`void *`); a structure field's own type (a pointer, a float): fields
+//!   print as the unsigned integer of their width, which is what the emitter reads them as.
+
+use std::fmt::Write;
 
 use fd_analysis::interface::{CalleeKind, Evidence, Interface, Loc, ResultKind, ValueClass};
-use fd_emit::{CallFact, Facts, ParamFact, ParamLoc, ResultFact, TypeHint};
+use fd_analysis::types::{Kind, Records, Tag, Types, ValueType, field_name};
+use fd_emit::{CallFact, Facts, FieldFact, ParamFact, ParamLoc, ResultFact, StructFact, TypeHint, ValueFact};
 use fd_ir::{Inst, RegId};
 
 /// Per call: the call, its argument range in `args`, its result range in `results`, likely.
@@ -29,8 +38,22 @@ pub(crate) struct FactBuffers {
     results: Vec<RegId>,
     result: Vec<RegId>,
     result_fact: Option<(bool, Option<TypeHint>)>,
-    /// The allocation of the `CallFact` list, kept across functions.
-    spare: Vec<CallFact<'static>>,
+    values: Vec<ValueFact<'static>>,
+    /// Per structure: its name's range in `names`, its fields' range in `fields`.
+    structs: Vec<((u32, u32), (u32, u32))>,
+    /// Per field: offset, width, name range in `names`.
+    fields: Vec<(u32, u16, (u32, u32))>,
+    names: String,
+    /// The allocations of the lists `facts` fills, kept across functions.
+    spare: Lists<'static>,
+}
+
+/// The lists a `Facts` borrows that borrow the buffers themselves.
+#[derive(Default)]
+pub(crate) struct Lists<'a> {
+    pub calls: Vec<CallFact<'a>>,
+    pub fields: Vec<FieldFact<'a>>,
+    pub structs: Vec<StructFact<'a>>,
 }
 
 fn type_hint(class: ValueClass, bits: u16) -> Option<TypeHint> {
@@ -41,26 +64,61 @@ fn type_hint(class: ValueClass, bits: u16) -> Option<TypeHint> {
     }
 }
 
+/// The emitter's hint for a type of the type stage, on a value of `bits` bits.
+fn value_hint(vt: &ValueType, bits: u32) -> Option<TypeHint> {
+    match vt.kind {
+        Kind::Ptr if bits == 64 => Some(TypeHint::Ptr { pointee: vt.pointee }),
+        Kind::Float if matches!(bits, 32 | 64) => Some(TypeHint::Float),
+        Kind::Int if vt.signed && matches!(bits, 8 | 16 | 32 | 64) => {
+            Some(TypeHint::Int { bits: bits as u16, signed: true })
+        }
+        _ => None,
+    }
+}
+
 impl FactBuffers {
-    /// Converts `interface` (instruction ids of the analysed function).
-    pub(crate) fn fill(&mut self, interface: &Interface) {
+    /// Converts `interface` and `types` (instruction ids of the analysed function `func`).
+    pub(crate) fn fill(
+        &mut self,
+        func: &fd_ir::Function,
+        interface: &Interface,
+        types: &Types,
+        records: &Records,
+    ) {
         self.params.clear();
-        for p in &interface.params {
+        for (i, p) in interface.params.iter().enumerate() {
             let loc = match p.loc {
                 Loc::Reg(reg) => ParamLoc::Reg(reg),
                 Loc::Stack(off) => ParamLoc::Stack(off),
             };
-            let ty = type_hint(p.class, p.bits);
-            self.params.push(ParamFact { loc, ty, name: p.name, likely: p.evidence == Evidence::Likely });
+            let bits = match p.loc {
+                Loc::Reg(reg) => func.isa().reg(reg).map_or(64, |d| u32::from(d.bits)),
+                Loc::Stack(_) => u32::from(p.bits),
+            };
+            let ty = types
+                .params
+                .get(i)
+                .and_then(|vt| value_hint(vt, bits))
+                .or_else(|| type_hint(p.class, p.bits));
+            let likely = p.evidence == Evidence::Likely;
+            self.params.push(ParamFact { loc, ty, name: p.name, likely });
         }
         let shape = interface.result.shape;
         self.result.clear();
         self.result_fact = match (shape.kind, shape.reg) {
             (ResultKind::Value, Some(reg)) => {
                 self.result.push(reg);
-                let class =
-                    if shape.bits == 32 || shape.bits == 64 { ValueClass::Float } else { ValueClass::Int };
-                let ty = if reg_is_vector(reg) { type_hint(class, shape.bits) } else { None };
+                let reg_bits = func.isa().reg(reg).map_or(64, |d| u32::from(d.bits));
+                let ty = if reg_is_vector(reg) {
+                    let class = if shape.bits == 32 || shape.bits == 64 {
+                        ValueClass::Float
+                    } else {
+                        ValueClass::Int
+                    };
+                    type_hint(class, shape.bits)
+                } else {
+                    value_hint(&types.result, reg_bits)
+                };
                 Some((shape.evidence == Evidence::Likely, ty))
             }
             (ResultKind::Void, _) => Some((shape.evidence == Evidence::Likely, None)),
@@ -83,43 +141,119 @@ impl FactBuffers {
             self.calls.push((call.call, (a0, an), (r0, rn), likely));
         }
         self.calls.sort_unstable_by_key(|c| c.0);
+
+        self.values.clear();
+        for &(value, vt) in &types.values {
+            let Some(ty) = value_hint(&vt, func.ty(value).bits()) else { continue };
+            self.values.push(ValueFact {
+                value,
+                ty: Some(ty),
+                name: None,
+                likely: vt.evidence == Evidence::Likely,
+            });
+        }
+        self.names.clear();
+        self.structs.clear();
+        self.fields.clear();
+        for view in &types.views {
+            let library = view.tag.record().and_then(|r| records.get(r)).map(|r| r.name);
+            let name = self.push_name(|out| struct_name(out, view.tag, library));
+            let f0 = self.fields.len() as u32;
+            for field in types.view_fields(view) {
+                let name = self.push_name(|out| match field.name {
+                    Some(name) => out.push_str(name),
+                    None => field_name(out, field.offset, field.bits),
+                });
+                self.fields.push((field.offset, field.bits, name));
+            }
+            self.structs.push((name, (f0, self.fields.len() as u32 - f0)));
+        }
     }
 
-    /// The facts last filled, with `calls` (a list from [`take_calls`](Self::take_calls)) filled
-    /// in; `size` is the function's size in bytes.
-    pub(crate) fn facts<'a: 'b, 'b>(&'a self, calls: &'b mut Vec<CallFact<'a>>, size: u64) -> Facts<'b> {
+    fn push_name(&mut self, write: impl FnOnce(&mut String)) -> (u32, u32) {
+        let start = self.names.len();
+        write(&mut self.names);
+        (start as u32, (self.names.len() - start) as u32)
+    }
+
+    fn name(&self, range: (u32, u32)) -> &str {
+        self.names.get(range.0 as usize..(range.0 + range.1) as usize).unwrap_or("")
+    }
+
+    /// The field facts of the structures last filled, into `fields` (which [`facts`](Self::facts)
+    /// then borrows).
+    pub(crate) fn fill_fields<'a>(&'a self, fields: &mut Vec<FieldFact<'a>>) {
+        fields.clear();
+        for &(offset, bits, name) in &self.fields {
+            fields.push(FieldFact { offset, bits, name: Some(self.name(name)) });
+        }
+    }
+
+    /// The facts last filled; `calls` and `structs` are filled with the lists they borrow,
+    /// `fields` must come from [`fill_fields`](Self::fill_fields); `size` is the function's size in
+    /// bytes.
+    pub(crate) fn facts<'a: 'c, 'c: 'b, 'b>(
+        &'a self,
+        calls: &'b mut Vec<CallFact<'a>>,
+        fields: &'c [FieldFact<'a>],
+        structs: &'b mut Vec<StructFact<'c>>,
+        size: u64,
+    ) -> Facts<'b> {
         calls.clear();
         for &(call, (a, an), (r, rn), likely) in &self.calls {
             let args = self.args.get(a as usize..(a + an) as usize).unwrap_or(&[]);
             let results = self.results.get(r as usize..(r + rn) as usize).unwrap_or(&[]);
             calls.push(CallFact { call, args, results, likely });
         }
+        structs.clear();
+        for &(name, (f, n)) in &self.structs {
+            let fields = fields.get(f as usize..(f + n) as usize).unwrap_or(&[]);
+            structs.push(StructFact { name: self.name(name), fields });
+        }
         Facts {
             params: Some(&self.params),
             result: self.result_fact.map(|(likely, ty)| ResultFact { regs: &self.result, ty, likely }),
             calls,
+            values: &self.values,
+            structs,
             size: Some(size),
             ..Facts::default()
         }
     }
 
-    /// An empty `CallFact` list on the kept allocation (give it back through [`recycle`] and
-    /// [`return_calls`](Self::return_calls)). The element types differ only in their lifetime, so
-    /// collecting into the other one reuses the allocation.
-    pub(crate) fn take_calls<'a>(&mut self) -> Vec<CallFact<'a>> {
-        std::mem::take(&mut self.spare).into_iter().map(|_| unreachable!("the list is empty")).collect()
+    /// Empty lists on the kept allocations (give them back through [`return_lists`]).
+    pub(crate) fn take_lists(&mut self) -> Lists<'static> {
+        std::mem::take(&mut self.spare)
     }
 
-    /// Keeps the allocation of a list [`recycle`] emptied.
-    pub(crate) fn return_calls(&mut self, calls: Vec<CallFact<'static>>) {
-        self.spare = calls;
+    /// Keeps the allocations of the lists.
+    pub(crate) fn return_lists(&mut self, lists: Lists<'static>) {
+        self.spare = lists;
     }
 }
 
-/// Empties a `CallFact` list and detaches it from what it borrowed (same allocation).
-pub(crate) fn recycle(mut calls: Vec<CallFact<'_>>) -> Vec<CallFact<'static>> {
-    calls.clear();
-    calls.into_iter().map(|_| unreachable!("the list is empty")).collect()
+/// Empties a list and detaches it from what it borrowed. The element types differ only in their
+/// lifetimes, so collecting into the other one reuses the allocation.
+macro_rules! detach {
+    ($name:ident, $ty:ident) => {
+        pub(crate) fn $name(mut list: Vec<$ty<'_>>) -> Vec<$ty<'static>> {
+            list.clear();
+            list.into_iter().map(|_| unreachable!("the list is empty")).collect()
+        }
+    };
+}
+detach!(detach_calls, CallFact);
+detach!(detach_fields, FieldFact);
+detach!(detach_structs, StructFact);
+
+/// The C name of a structure: `s_<owner hex>_<index>`, or the library record's name.
+pub(crate) fn struct_name(out: &mut String, tag: Tag, library: Option<&str>) {
+    match library {
+        Some(name) => out.push_str(name.strip_prefix("struct ").unwrap_or(name)),
+        None => {
+            let _ = write!(out, "s_{:x}_{}", tag.owner().0, tag.index());
+        }
+    }
 }
 
 fn reg_is_vector(reg: RegId) -> bool {

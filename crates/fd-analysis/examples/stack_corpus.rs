@@ -158,6 +158,7 @@ fn run_file(
             escape_rule: rule,
         },
         interface: Default::default(),
+        types: Default::default(),
     };
 
     let code = |va: Va, len: usize| image.bytes_from(va.0).and_then(|bytes| bytes.get(..len));

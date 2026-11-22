@@ -131,6 +131,7 @@ fn run_with(body: &str, abi: &AbiDesc, callees: &Callees, written: Option<RegSet
             verify: true,
             ..InterfaceContext::default()
         },
+        types: Default::default(),
     };
     analyze(&mut work, abi, &ctx, &mut facts, &mut scratch);
     if let Err(v) = verify(&work) {
