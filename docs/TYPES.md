@@ -117,12 +117,20 @@ Each function contributes a `TypeRecord` (its views with their fields, its merge
 *links*: tags passed to, or returned by, direct callees whose facts were unknown, i.e. inside its
 own call-graph cycle). After the run (and return demand), links are resolved against the callee's
 published shape. Union-find over tags, candidates in sorted order then the pointer fields their
-merges connect (Steensgaard), but **a merge happens only when the layouts are compatible**: every
-pair of overlapping fields is nested (a byte test inside a flags word is compatible) and fields at
-one place agree in kind. Without the test, a polymorphic parameter (`sqlite3DbFree(db, p)`, a
-generic list) glued 1,353 of SQLite's tags into one structure. A merge moves the smaller
-component's fields into the larger one's ordered map (union by size): `O(n log² n)`. A component is
-named by its smallest tag; its other tags are aliases (`#define s_1500_0 s_14d0_0` in `types.h`).
+merges connect (Steensgaard), but **a merge happens only when the layouts are compatible and
+related**: every pair of overlapping fields is nested, and a narrower field may lie only inside an
+integer one (a byte test of a flags word; a byte inside a pointer or a float is another
+structure); fields at one place agree in kind; and the two share a field (same offset and width)
+or one has none (a value only passed on). The pointees of one field need only compatibility (the
+field says they are one type). Without these tests a polymorphic parameter (`sqlite3DbFree(db,
+p)`, a generic list) glued 1,353 of SQLite's tags into one structure; with compatibility alone
+`Mem`, `Index`, `Table` and `sqlite3_context` were still one component (438 tags). A merge moves
+the smaller component's fields into the larger one's (union by size; a sorted list up to 32
+fields, an ordered map beyond): `O(n log² n)`. A component is named by its smallest tag; its other
+tags are aliases (`#define s_1500_0 s_14d0_0` in `types.h`). Return demand's second texts
+contribute their records too (a function whose result became `void` numbers that structure as a
+local one). A library record keeps its name (`struct tm`), its size and, as comments, the names of
+its members at the recovered fields.
 
 ## 4. Text (`facts.rs`, `typedecl.rs`)
 
@@ -194,37 +202,40 @@ the recovered structure is the merged one printed most often for parameters decl
 
 | Structure | size | scalar members | recovered fields | exact | inside a member | wrong | missing |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `Mem` | 56 | 15 | 66 | 12 | 26 | 28 | 0 |
-| `Vdbe` | 312 | 45 | 35 | 27 | 1 | 7 | 15 |
-| `Btree` | 72 | 15 | 19 | 15 | 0 | 4 | 0 |
+| `Mem` | 56 | 15 | 16 | 12 | 4 | 0 | 0 |
+| `Vdbe` | 312 | 45 | 34 | 27 | 1 | 6 | 15 |
+| `Btree` | 72 | 15 | 15 | 15 | 0 | 0 | 0 |
 | `BtCursor` | 296 | 22 | 31 | 22 | 6 | 3 | 0 |
-| `Pager` | 312 | 63 | 74 | 62 | 8 | 4 | 0 |
-| `sqlite3` | 800 | 117 | 197 | 111 | 64 | 22 | 4 |
-| `Parse` | 440 | 73 | 86 | 68 | 3 | 15 | 4 |
-| `Expr` | 72 | 22 | 57 | 18 | 21 | 18 | 0 |
-| `Table` | 120 | 25 | 29 | 21 | 7 | 1 | 1 |
-| `Token` | 16 | 2 | 4 | 2 | 1 | 1 | 0 |
-| total | | 399 | 598 | 358 | 137 | 103 | 24 |
+| `Pager` | 312 | 63 | 72 | 61 | 8 | 3 | 0 |
+| `sqlite3` | 800 | 117 | 138 | 108 | 28 | 2 | 7 |
+| `Parse` | 440 | 73 | 70 | 66 | 3 | 1 | 6 |
+| `Expr` | 72 | 22 | 25 | 15 | 5 | 5 | 1 |
+| `Table` | 120 | 25 | 22 | 19 | 2 | 1 | 2 |
+| `Token` | 16 | 2 | 2 | 2 | 0 | 0 | 0 |
+| total | | 399 | 425 | 347 | 57 | 21 | 31 |
 
-"Inside" fields are narrower reads of a member (a byte test of a flags word) or parts of arrays;
-most "wrong" ones lie beyond the structure's size: `Mem` and `Expr` pointers also walk arrays
-(`aMem[1].flags` is offset 56 + 20 from the same base), and the merge adds those offsets.
+With the compatibility test alone (no shared field required, narrower fields allowed inside
+pointers, 128-bit copies as fields) the same table read 358 exact, 137 inside, 103 wrong, 24
+missing: over-merged structures (`Mem` with 66 fields, most beyond its 56 bytes).
+"Inside" fields are narrower reads of a member (a byte test of a flags word) or parts of arrays
+and nested structures; "wrong" ones straddle members (a compiler's merged store of two adjacent
+members) or lie beyond the size (a pointer that also walks an array of the structure).
 
 ## 7. Cost
 
 | Binary | types stage (thread time) | share of the function phase | merge (wall) | tags → structures | fields |
 | --- | --- | --- | --- | --- | --- |
-| `sqlite-gcc-O2` | 91 ms | 6.9 % | 6.5 ms | 6,984 → 3,576 | 9,252 |
-| `godot-win64.exe` | 4.8 s | 6.5 % | 0.58 s | 385,003 → 288,327 | 856,281 |
+| `sqlite-gcc-O2` | 102 ms | 6.3 % | 9 ms | 6,980 → 3,840 | 9,524 |
+| `godot-win64.exe` | 4.8–6.4 s | 6.5 % | 0.6 s | 381,046 → 296,368 | 811,940 |
 
 (`fast-decomp bench --jobs 6`, Godot through `tools/heavy -m 6G`; shared machine, ±30 %.) On
-Godot against `--no-types` (same binary): process CPU time of the function phase 74.5 s against
-69.5 s (+7 %), peak RSS 1,154 MB against 981 MB (+173 MB: one `TypeRecord` per function with
-structures, kept until the merge, and the merge's tables). The merge is serial; with union by
+Godot against `--no-types` (same binary, two pairs of runs): process CPU time of the function
+phase +7 % and +12 % (74.5 / 69.5 s, 75.7 / 67.8 s), peak RSS +173 MB and +280 MB (one
+`TypeRecord` per function with structures, kept until the merge, and the merge's tables). The merge is serial; with union by
 size and lists that become ordered maps beyond 32 fields it went from 2.35 s (a sorted list copied
 on every merge, quadratic when a large structure absorbs many small ones) to 0.58 s. No
-allocation per function in the stage (scratch reused). Godot: 566,552 views (242,335 adopted
-from callees, 10,769 library records), 4.1 M pointer values, 12,107 conflicts.
+allocation per function in the stage (scratch reused). Godot: 562,636 views (242,042 adopted
+from callees, 10,769 library records), 4.1 M pointer values, 11,929 conflicts.
 
 ## 8. Limits
 
