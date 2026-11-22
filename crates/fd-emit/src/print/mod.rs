@@ -347,7 +347,8 @@ impl Printer<'_> {
         self.out.push_str("// likely:");
         let mut sep = " ";
         if result {
-            self.out.push_str(" the result");
+            let void = self.facts.result.is_some_and(|result| result.regs.is_empty());
+            self.out.push_str(if void { " that there is no result" } else { " the result" });
             sep = "; ";
         }
         let mut first = true;

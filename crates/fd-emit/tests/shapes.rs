@@ -1159,3 +1159,161 @@ uint64_t sub_1000(int32_t a1, uint64_t a2, ...)
         "\n--- got:\n{text}"
     );
 }
+
+/// MSVC's `mov dl, 1` after a call that left something in the register: the callee reads only the
+/// low byte (`CallFact::narrow`), so the argument is that byte; a result written as a byte
+/// (`mov al, 1`) of an 8-bit result fact returns the byte; a variable read only through its low
+/// byte is a byte. The AST check compares the low bits the callee and the caller read.
+#[test]
+fn narrow_arguments_results_and_variables() {
+    const IR: &str = "func @0x2000 isa=test form=ssa {
+         b0:
+           v0:64 = entryreg r1
+           v1:64 = entryreg sp
+           v2:64 = const 0x401000
+           v3 = call v2 direct=0x401000 [r1=v0, sp=v1] -> {r0} clobbers {r2}
+           v4:64 = calldef v3, r0
+           v5:64 = undef.clobber r2
+           v6:8 = const 1
+           v7:64 = insert v5, v6, 0
+           v8 = call v2 direct=0x401000 [r1=v4, r2=v7, sp=v1] -> {r0}
+           v9:64 = calldef v8, r0
+           v10:8 = trunc v9
+           v11:8 = const 0
+           v12:1 = eq v10, v11
+           branch v12, b1, b2
+         b1:
+           v13:8 = const 0
+           v14:64 = insert v9, v13, 0
+           jump b3(v14)
+         b2:
+           v15:8 = const 1
+           v16:64 = insert v9, v15, 0
+           jump b3(v16)
+         b3(v17:64):
+           return [r0=v17, sp=v1]
+         }";
+    let (first, second) = (Inst::from_u32(3), Inst::from_u32(8));
+    let calls = [
+        CallFact {
+            call: first,
+            args: &[Inst::from_u32(0)],
+            results: &[R0],
+            likely: false,
+            unset: &[],
+            removable_stores: &[],
+            narrow: &[],
+        },
+        CallFact {
+            call: second,
+            args: &[Inst::from_u32(4), Inst::from_u32(7)],
+            results: &[R0],
+            likely: false,
+            unset: &[],
+            removable_stores: &[],
+            narrow: &[(R2, 8)],
+        },
+    ];
+    let params = [ParamFact { loc: ParamLoc::Reg(fd_ir::test_isa::R1), ty: None, name: None, likely: false }];
+    let facts = Facts {
+        params: Some(&params),
+        result: Some(ResultFact { regs: &[R0], ty: Some(TypeHint::Bits(8)), bits: 0, likely: false }),
+        calls: &calls,
+        ..Facts::default()
+    };
+    let text = support::emit_with(IR, &facts, &fd_emit::NoNames, EmitOptions::default());
+    assert_eq!(
+        text,
+        "// 0x2000 sub_2000
+uint8_t sub_2000(uint64_t a1)
+{
+    uint64_t v1;
+    uint8_t v2;
+
+    v1 = sub_401000(sub_401000(a1), 1);
+    if ((uint8_t)v1 == 0) {
+        v2 = 0;
+    } else {
+        v2 = 1;
+    }
+    return v2;
+}
+",
+        "\n--- got:\n{text}"
+    );
+}
+
+/// A `double` kept in the low lane of a 128-bit register across a loop (`insert128(v, x, 0, 64)`
+/// read only as its low 64 bits): the variable is a `double`, and the old lane is no read.
+#[test]
+fn a_double_in_a_vector_register_is_a_double() {
+    check(
+        "func @0x2100 isa=test form=ssa {
+         b0:
+           v0:64 = entryreg r1
+           v1:128 = const 0
+           jump b1(v1, v0)
+         b1(v2:128, v3:64):
+           v4:64 = trunc v2
+           v5:64 = const 0x3ff0000000000000
+           v6:64 = fadd v4, v5
+           v7:128 = insert v2, v6, 0
+           v8:64 = const 1
+           v9:64 = sub v3, v8
+           v10:64 = const 0
+           v11:1 = eq v9, v10
+           branch v11, b2, b1(v7, v9)
+         b2:
+           v12:64 = trunc v7
+           return [r0=v12]
+         }",
+        "// 0x2100 sub_2100
+uint64_t sub_2100(uint64_t r1)
+{
+    double v1;
+
+    v1 = 0.0;
+    do {
+        v1 = v1 + 1.0;
+        r1 = r1 - 1;
+    } while (r1 != 0);
+    return /*r0*/ as_u64(v1);
+}
+",
+    );
+}
+
+/// A UTF-16 string the resolver knows prints as a `u"..."` literal, every unit outside printable
+/// ASCII as `\x` and four digits, closed and reopened before a hex digit; a call of a thunk that
+/// only jumps names its target.
+#[test]
+fn wide_strings_and_jump_thunks() {
+    struct Wide;
+    impl Names for Wide {
+        fn wide_literal(&self, va: Va) -> Option<&[u8]> {
+            // "é1" then "a\"b"
+            (va.0 == 0x405000).then_some(&[0xe9, 0, b'1', 0, b'a', 0, b'"', 0, b'b', 0][..])
+        }
+        fn forwards_to(&self, va: Va) -> Option<Va> {
+            (va.0 == 0x401000).then_some(Va(0x402000))
+        }
+        fn function_name(&self, va: Va) -> Option<&str> {
+            (va.0 == 0x402000).then_some("target")
+        }
+    }
+    let text = support::emit_with(
+        "func @0x2200 isa=test form=ssa {
+         b0:
+           v0:64 = entryreg sp
+           v1:64 = const 0x405000
+           v2:64 = const 0x401000
+           v3 = call v2 direct=0x401000 [r1=v1, sp=v0] -> {r0}
+           v4:64 = calldef v3, r0
+           return [r0=v4]
+         }",
+        &Facts::default(),
+        &Wide,
+        EmitOptions::default(),
+    );
+    assert!(text.contains(r#"target(/*r1*/ u"\x00e9" u"1a\"b")"#), "{text}");
+}
