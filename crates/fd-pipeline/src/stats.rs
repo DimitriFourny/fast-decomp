@@ -257,6 +257,8 @@ pub struct RunStats {
     pub summaries_missing: u64,
     pub recursive_callees: u64,
     pub interface: InterfaceTotals,
+    /// Functions processed a second time because return demand changed their result.
+    pub demand_reruns: u64,
     /// Unlifted machine instructions per mnemonic, most frequent first (ties by name).
     pub unlifted: Vec<(String, u64)>,
     /// Thread time per [`Stage`], summed over workers.
@@ -396,7 +398,7 @@ impl RunStats {
         );
         let _ = writeln!(
             s,
-            "calls: {} ({:.1}% summary, {:.1}% prototype, {:.1}% unknown), {} argument lists proven; functions: parameters {} proven / {} likely, result {} void / {} proven / {} likely / {} undecided, {} variadic, frame fully proven {}",
+            "calls: {} ({:.1}% summary, {:.1}% prototype, {:.1}% unknown), {} argument lists proven; functions: parameters {} proven / {} likely, result {} void / {} proven / {} likely / {} undecided, {} variadic, frame fully proven {}; {} texts redone for return demand",
             i.calls,
             share(i.calls_summary, i.calls),
             share(i.calls_proto, i.calls),
@@ -409,7 +411,8 @@ impl RunStats {
             i.result_value_likely,
             i.result_unknown,
             i.variadic,
-            i.frame_proven
+            i.frame_proven,
+            self.demand_reruns
         );
         let _ = writeln!(s, "\nphase                 wall ms");
         let _ = writeln!(s, "load               {:>10.1}", ms(self.load));
@@ -572,6 +575,7 @@ impl RunStats {
         for (name, value) in self.interface.fields() {
             j.u64_field(name, value);
         }
+        j.u64_field("demand_reruns", self.demand_reruns);
         j.end_object();
         j.object_field("summaries");
         j.u64_field("seen", self.summaries_seen);

@@ -61,7 +61,7 @@ impl fmt::Display for ImportName<'_> {
 }
 
 impl<'s> ImportName<'s> {
-    fn of(import: Import<'s>) -> Self {
+    pub(crate) fn of(import: Import<'s>) -> Self {
         ImportName { name: import.name, ordinal: import.ordinal, library: import.library }
     }
 }

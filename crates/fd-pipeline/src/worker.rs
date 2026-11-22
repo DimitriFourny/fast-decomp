@@ -95,6 +95,27 @@ pub struct FuncOutput<'w> {
     /// What the stages did not understand, internal errors and verification failures.
     pub diagnostics: &'w [Diagnostic],
     pub stats: FuncStats,
+    /// For return demand (INTERFACE.md section 5): per direct call or tail call, the static
+    /// target and what the function does with its result ([`Use`]); empty when the analysis did
+    /// not run.
+    pub uses: &'w [(Va, Use)],
+    /// Pointer-width constants the function uses as values (`Interface::addresses`).
+    pub addresses: &'w [u64],
+    /// The function's result is a `likely` value that return demand may change.
+    pub demand_sensitive: bool,
+}
+
+/// What a caller does with the result register of a callee.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Use {
+    /// Nothing.
+    None,
+    /// Returns it unchanged (or tail-calls): its own callers decide.
+    Forwarded,
+    /// Passes it as a `likely` argument of another call.
+    Likely,
+    /// Computes with it, stores it, tests it.
+    Semantic,
 }
 
 /// The summaries of the functions done so far, as one function's callees see them.
@@ -124,6 +145,8 @@ pub struct Worker {
     /// The registers the lifted function may write (`fd_analysis::interface::written_registers`).
     written: RegSet,
     fact_buffers: FactBuffers,
+    uses: Vec<(Va, Use)>,
+    demand_sensitive: bool,
     cfg: Cfg,
     dom: DomTree,
     regions: Regions,
@@ -165,6 +188,8 @@ impl Worker {
             resolver: ResolverBuffers::default(),
             written: RegSet::EMPTY,
             fact_buffers: FactBuffers::default(),
+            uses: Vec::new(),
+            demand_sensitive: false,
             cfg: Cfg::new(),
             dom: DomTree::new(),
             regions: Regions::new(),
@@ -238,7 +263,18 @@ impl Worker {
                 (State::InternalError, Summary::default())
             }
         };
-        FuncOutput { id, state, text: &self.text, summary, diagnostics: &self.diagnostics, stats: self.stats }
+        let ok = state != State::InternalError;
+        FuncOutput {
+            id,
+            state,
+            text: &self.text,
+            summary,
+            diagnostics: &self.diagnostics,
+            stats: self.stats,
+            uses: if ok { &self.uses } else { &[] },
+            addresses: if ok { &self.facts.interface.addresses } else { &[] },
+            demand_sensitive: ok && self.demand_sensitive,
+        }
     }
 
     fn process(
@@ -252,6 +288,9 @@ impl Worker {
         self.text.clear();
         self.diagnostics.clear();
         self.stats = FuncStats::default();
+        self.uses.clear();
+        self.demand_sensitive = false;
+        self.facts.interface.clear();
         if let Some(callees) = callees {
             self.count_callee_summaries(session, id, callees);
         }
@@ -330,6 +369,11 @@ impl Worker {
             return self.verify_failed(session, id);
         }
         let Some(text_options) = text_options else { return (State::Ok, summary) };
+        // An import thunk is listed, not decompiled: its body is one jump to the import.
+        if let Some(import) = session.program().function(id).thunk_import() {
+            text::write_thunk(&mut self.text, session, id, import, state, &self.diagnostics);
+            return (state, summary);
+        }
 
         // `FrameInfo` holds instruction ids: the function is not compacted from here on.
         self.cfg.compute(&self.func);
@@ -412,6 +456,7 @@ impl Worker {
         self.stats.analyzed_insts = stats.output_insts;
         self.stats.premises = self.facts.frame.premises;
         self.stats.count_interface(&self.func, abi, &self.facts);
+        self.record_uses();
         self.lap(clock, Stage::Analyze);
         let mut well_formed = true;
         if let Some(options) = verify {
@@ -515,6 +560,30 @@ impl Worker {
                 false
             }
         }
+    }
+
+    /// Fills `uses` and `demand_sensitive` from the interface (see [`FuncOutput::uses`]).
+    fn record_uses(&mut self) {
+        self.uses.clear();
+        let interface = &self.facts.interface;
+        for call in &interface.calls {
+            let Some(target) = call.target else { continue };
+            let primary = call.results[0];
+            let used = if call.tail {
+                Use::Forwarded
+            } else if let Some(reg) = primary.filter(|&r| call.semantic.contains(r)) {
+                if call.likely_use.contains(reg) { Use::Likely } else { Use::Semantic }
+            } else if call.forwards_result {
+                Use::Forwarded
+            } else {
+                Use::None
+            };
+            self.uses.push((target, used));
+        }
+        let shape = interface.result.shape;
+        self.demand_sensitive = shape.kind == fd_analysis::interface::ResultKind::Value
+            && shape.evidence == Evidence::Likely
+            && !interface.result.from_prototype;
     }
 
     fn lap(&mut self, clock: &mut Instant, stage: Stage) {

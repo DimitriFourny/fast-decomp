@@ -5,6 +5,7 @@
 
 mod cnames;
 mod context;
+mod demand;
 mod facts;
 mod json;
 mod names;

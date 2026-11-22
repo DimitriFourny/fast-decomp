@@ -22,6 +22,7 @@ pub(crate) struct PresentScratch {
     /// semantic, and those that are only `likely` arguments (the prepared-prefix rule).
     semantic_slots: Vec<(RegSet, RegSet)>,
     likely_roots: Vec<Inst>,
+    direct: Vec<u8>,
     /// Per argument slot: the bits of the entry value the semantic and result markings demand.
     entry_bits: [u128; 16],
     /// The `va_start` register save area: first saved integer slot, and the area's entry offset.
@@ -137,8 +138,10 @@ pub(crate) fn present(
     marks.propagate(func, cfg, RESULT);
     record_entry_bits(func, abi, marks, &mut s.entry_bits, false);
 
-    call_results(func, abi, ctx, out, marks);
+    direct_uses(func, marks, out, &s.semantic_slots, &mut s.direct);
+    call_results(func, abi, ctx, out, marks, &s.direct);
     params(func, cfg, abi, ctx, frame, out, marks, forwarded_params, RegSet::EMPTY, s);
+    self_calls(func, abi, frame, out);
     summary.params = shape_of(abi, out);
     summary.result = out.result.shape;
     for call in &out.calls {
@@ -150,6 +153,53 @@ pub(crate) fn present(
         if call.evidence == Evidence::Proven && call.callee != CalleeKind::Unknown {
             stats.calls_proven += 1;
         }
+    }
+}
+
+/// A call of the function itself (its own call-graph cycle: no summary) takes the arguments of
+/// the parameter list just decided, with that list's evidence, and returns its result.
+fn self_calls(func: &Function, abi: &AbiDesc, frame: &FrameInfo, out: &mut Interface) {
+    let rab = i64::from(abi.return_address_bytes);
+    for c in 0..out.calls.len() {
+        let call = out.calls[c];
+        if call.target != Some(func.va) {
+            continue;
+        }
+        let first = out.args.len() as u32;
+        let call_frame = frame.calls.iter().find(|f| f.inst == call.call);
+        for p in 0..out.params.len() {
+            let param = out.params[p];
+            let arg = match param.loc {
+                Loc::Reg(reg) => Arg {
+                    loc: param.loc,
+                    value: snapshot_value(func, call.call, reg),
+                    store: None,
+                    store_removable: false,
+                    name: param.name,
+                },
+                Loc::Stack(off) => {
+                    let position = call_frame.and_then(|f| f.sp).map(|sp| sp + off - rab);
+                    let found = call_frame
+                        .and_then(|f| frame.call_args(f).iter().find(|a| Some(a.offset) == position));
+                    Arg {
+                        loc: param.loc,
+                        value: found.map(|a| a.value),
+                        store: found.map(|a| a.store),
+                        store_removable: false,
+                        name: param.name,
+                    }
+                }
+            };
+            out.args.push(arg);
+        }
+        let call = &mut out.calls[c];
+        call.args = (first, out.args.len() as u32 - first);
+        call.evidence = out.params_evidence;
+        call.variadic_from = out.variadic.then_some(out.params.len() as u32);
+        call.results = match (out.result.shape.kind, out.result.shape.reg) {
+            (ResultKind::Value, Some(reg)) if call.results.contains(&Some(reg)) => [Some(reg), None],
+            _ => [None, None],
+        };
     }
 }
 
@@ -833,6 +883,7 @@ fn call_results(
     ctx: &InterfaceContext,
     out: &mut Interface,
     marks: &Relevance,
+    direct: &[u8],
 ) {
     for call in &mut out.calls {
         let callee = ctx.callees.map_or(Callee::Unknown, |c| c.callee(func.inst_va(call.call), call.target));
@@ -864,7 +915,10 @@ fn call_results(
             let used = semantic || marks.marked(inst, RESULT);
             if semantic {
                 call.semantic.insert(reg);
-                if !marks.marked(inst, SEMANTIC) {
+                // Proven only when an instruction with an effect uses it directly (or through
+                // one pure operation): a merge with other values (a register reused on other
+                // paths) proves nothing about this call's result.
+                if !marks.marked(inst, SEMANTIC) || direct.get(inst.index()).copied().unwrap_or(0) == 0 {
                     call.likely_use.insert(reg);
                 }
             } else if marks.marked(inst, RESULT) {
@@ -878,6 +932,54 @@ fn call_results(
         // Primary first.
         if call.results[1] == candidates[0] && candidates[0].is_some() {
             call.results.swap(0, 1);
+        }
+    }
+}
+
+/// Per value: 1 when an instruction with an effect (not an exit, not a block parameter; a call
+/// through its target or a proven argument) uses it, 2 when a pure operation the semantic marking
+/// reached and such an instruction uses does.
+fn direct_uses(
+    func: &Function,
+    marks: &Relevance,
+    out: &Interface,
+    slots: &[(RegSet, RegSet)],
+    direct: &mut Vec<u8>,
+) {
+    direct.clear();
+    direct.resize(func.num_insts(), 0);
+    let effect = |op: Op| !op.is_pure() && !matches!(op, Op::Param | Op::Return | Op::TailCall | Op::Call);
+    for block in func.blocks() {
+        for inst in func.block_insts(block) {
+            if effect(func.op(inst)) {
+                for &arg in func.args(inst) {
+                    direct[arg.index()] = 1;
+                }
+            }
+        }
+    }
+    // A call uses its target and the snapshot entries its callee proves it reads.
+    for (call, &(semantic, _)) in out.calls.iter().zip(slots) {
+        let inst = call.call;
+        let regs = func.site_reads(func.inst(inst).site());
+        let args = func.args(inst);
+        let head = args.len() - regs.len();
+        for (i, &arg) in args.iter().enumerate() {
+            if i < head || semantic.contains(regs[i - head]) {
+                direct[arg.index()] = 1;
+            }
+        }
+    }
+    for block in func.blocks() {
+        for inst in func.block_insts(block) {
+            let op = func.op(inst);
+            if op.is_pure() && direct[inst.index()] == 1 && marks.marked(inst, SEMANTIC) {
+                for &arg in func.args(inst) {
+                    if direct[arg.index()] == 0 {
+                        direct[arg.index()] = 2;
+                    }
+                }
+            }
         }
     }
 }

@@ -188,6 +188,44 @@ pub(crate) fn close_header(out: &mut String) {
     out.push_str(" * body: C (types and helpers: fd_prelude.h)\n */\n");
 }
 
+/// The text of an import thunk (a PLT stub, a `jmp [rip+IAT]` thunk): its identity, the import it
+/// jumps to, and the import's declaration when the library knows it (bound by the import's
+/// identity, else marked as name evidence).
+pub(crate) fn write_thunk(
+    out: &mut String,
+    session: &Session,
+    id: FuncId,
+    import: u32,
+    state: State,
+    diags: &[Diagnostic],
+) {
+    title(out, session, id, state);
+    let Some(row) = session.image().import_by_index(import) else {
+        out.push_str(" * import thunk\n */\n");
+        return;
+    };
+    out.push_str(" * import thunk: jumps to ");
+    comment(out, crate::names::ImportName::of(row));
+    if !row.library.is_empty() {
+        out.push_str(" from ");
+        comment(out, row.library);
+    }
+    out.push('\n');
+    diagnostics(out, diags);
+    out.push_str(" */\n");
+    let lib = (!row.library.is_empty()).then_some(row.library);
+    let named = if row.version.is_empty() { None } else { Some(format!("{}@{}", row.name, row.version)) };
+    let lookup = named.as_deref().unwrap_or(row.name);
+    if let Some(library) = session.library()
+        && let Some(proto) = library.lookup(lookup, lib)
+    {
+        if lib.is_none() && row.version.is_empty() {
+            out.push_str("/* likely (by name) */ ");
+        }
+        let _ = writeln!(out, "{};", library.declaration(proto));
+    }
+}
+
 /// The header of a function whose stages did not all run: identity, state and why.
 pub(crate) fn write_failed_header(
     out: &mut String,
