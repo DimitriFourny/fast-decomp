@@ -450,13 +450,13 @@ uint64_t sub_1b00(uint64_t r1)
     for (;;) {
         v2 = *(uint64_u *)v1;
         if (v2 == 0) {
-            goto L_b4;
+            goto continue_b4;
         }
         if (v2 == 1) {
             break;
         }
         *(uint64_u *)v1 = 1;
-    L_b4:
+    continue_b4:
         v3 = v1 + 8;
         if (v3 < r1) {
             v1 = v3;
