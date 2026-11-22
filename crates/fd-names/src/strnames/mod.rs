@@ -23,6 +23,7 @@
 pub mod roles;
 pub mod rules;
 pub mod scan;
+pub mod tables;
 pub mod text;
 
 use std::time::{Duration, Instant};
@@ -67,6 +68,8 @@ pub struct StringNames {
     pub reporters: Vec<Reporter>,
     /// By function id.
     pub functions: Vec<FunctionFacts>,
+    /// The registrations of the image's tables ([`tables`]), by function then table.
+    pub registrations: Vec<tables::Registration>,
     texts: Vec<String>,
     pub stats: Stats,
     /// Wall time of the scan (prescan and walk) and of the rest.
@@ -88,6 +91,8 @@ impl StringNames {
         texts.read_all(&sites);
         let reporters = roles::find(input.program, &sites, &mut texts);
         let functions = rules::facts(&reporters, &sites, &mut texts);
+        let mut registrations = tables::find(input.view);
+        registrations.sort_by(|a, b| (a.function, a.table).cmp(&(b.function, b.table)));
         let stats = Stats {
             path_strings: paths.len() as u32,
             candidates: candidates.len() as u32,
@@ -103,6 +108,7 @@ impl StringNames {
         StringNames {
             reporters,
             functions,
+            registrations,
             texts: texts.texts,
             stats,
             scan_time,
@@ -114,6 +120,26 @@ impl StringNames {
     pub fn of(&self, id: FuncId) -> Option<&FunctionFacts> {
         let i = self.functions.binary_search_by_key(&id, |f| f.function).ok()?;
         self.functions.get(i)
+    }
+
+    /// The registrations of the function at `entry`.
+    pub fn registered(&self, entry: u64) -> &[tables::Registration] {
+        let start = self.registrations.partition_point(|r| r.function < entry);
+        let end = start + self.registrations[start..].partition_point(|r| r.function == entry);
+        &self.registrations[start..end]
+    }
+
+    /// The name the function at `entry` is registered as, when it is one name and no other
+    /// function is registered as it (`print` for `luaB_print`; `close` names nothing when the
+    /// `io` and the file tables both have one).
+    pub fn registered_name(&self, entry: u64) -> Option<&str> {
+        let mine = self.registered(entry);
+        let name = &mine.first()?.name;
+        if mine.iter().any(|r| r.name != *name) {
+            return None;
+        }
+        let others = self.registrations.iter().filter(|r| r.name == *name && r.function != entry).count();
+        (others == 0).then_some(name.as_str())
     }
 
     /// A text the facts refer to (a path, a name as written).

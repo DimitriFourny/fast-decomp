@@ -94,6 +94,9 @@ pub enum NameSource {
     /// Trusted below the image's tables and debug information, above the class model's slot
     /// names (a string-derived method name is combined with the slot's class).
     String,
+    /// A registration table binds the function to this name (`{"print", luaB_print}`, `docs/
+    /// NAMES.md`, "Registration tables"): `likely`, trusted below the reporter calls' names.
+    Table,
     /// The class model: a function only vtables know (`docs/CLASSES.md`, "Names"). Trusted
     /// below every other source, above `sub_<hex>`.
     Vtable,
@@ -108,6 +111,7 @@ impl NameSource {
             NameSource::Pdb => "pdb",
             NameSource::Dwarf => "dwarf",
             NameSource::String => "string",
+            NameSource::Table => "table",
             NameSource::Vtable => "vtable",
         }
     }
@@ -466,6 +470,57 @@ impl NameTable {
         (from_sub, from_vtable)
     }
 
+    /// Gives the functions that still have no name the one a registration table binds them to
+    /// (`print` for `{"print", luaB_print}`), when it binds them to one name and no other
+    /// function to it; an identifier already taken gets `_2`, `_3`, … (in address order).
+    /// Returns how many it named.
+    pub(crate) fn add_tables(&mut self, program: &Program, strings: &fd_names::strnames::StringNames) -> u32 {
+        let mut named = 0;
+        let mut entry = None;
+        for r in &strings.registrations {
+            if entry == Some(r.function) {
+                continue;
+            }
+            entry = Some(r.function);
+            let Some(id) = program.function_at(Va(r.function)) else { continue };
+            if self.functions.get(id.index()).is_none_or(|f| f.0 != NONE || f.1.is_some()) {
+                continue;
+            }
+            let Some(name) = strings.registered_name(r.function) else { continue };
+            let mut ident = String::new();
+            fd_names::sanitize(name, &mut ident);
+            if ident.is_empty() || ident.starts_with(|c: char| c.is_ascii_digit()) {
+                ident.insert(0, '_');
+            }
+            let mut candidate = unreserved(ident);
+            if !usable(&candidate) || !self.taken.insert(hash_str(&candidate)) {
+                let mut k = 2;
+                loop {
+                    let next = unreserved(format!("{candidate}_{k}"));
+                    if self.taken.insert(hash_str(&next)) {
+                        candidate = next;
+                        break;
+                    }
+                    k += 1;
+                }
+            }
+            let raw = self.push_text(name);
+            let ident_span = self.push_text(&candidate);
+            let record = self.records.len() as u32;
+            self.records.push(Record {
+                raw,
+                full: raw,
+                short: raw,
+                ident: ident_span,
+                scheme: Scheme::Plain,
+                kind: Kind::FUNCTION,
+            });
+            self.functions[id.index()] = (record, Some(NameSource::Table));
+            named += 1;
+        }
+        named
+    }
+
     /// Demangles every name, in chunks on the pool; the records keep the input's order. Also
     /// gives each record's parameter text (in the table's text).
     fn demangle_all(raw: &[&str], format: Format, pool: &rayon::ThreadPool) -> (NameTable, Params) {
@@ -783,7 +838,7 @@ impl<'s> Names<'s> {
                     return FuncName::Import(ImportName::of(import));
                 }
             }
-            Some((record, Some(NameSource::Vtable | NameSource::String))) => {
+            Some((record, Some(NameSource::Vtable | NameSource::String | NameSource::Table))) => {
                 if let Some(forms) = self.table.forms(record) {
                     return FuncName::Derived(forms.raw);
                 }

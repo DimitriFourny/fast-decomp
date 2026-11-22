@@ -32,7 +32,10 @@ pub(crate) fn build(
 pub(crate) fn counts(session: &Session) -> crate::stats::StringCounts {
     let strings = session.string_names();
     let names = session.names();
-    let (from_sub, from_vtable) = session.strings_named.get().copied().unwrap_or_default();
+    let (from_sub, from_vtable, from_tables) = session.strings_named.get().copied().unwrap_or_default();
+    let mut tables: Vec<u64> = strings.registrations.iter().map(|r| r.table).collect();
+    tables.sort_unstable();
+    tables.dedup();
     let unnamed = (0..session.program().num_functions() as u32)
         .filter(|&i| matches!(names.function(FuncId::from_u32(i)), crate::names::FuncName::Sub(_)))
         .count() as u64;
@@ -44,6 +47,9 @@ pub(crate) fn counts(session: &Session) -> crate::stats::StringCounts {
         named: u64::from(s.functions_named),
         named_from_sub: u64::from(from_sub),
         named_from_vtable: u64::from(from_vtable),
+        tables: tables.len() as u64,
+        registrations: strings.registrations.len() as u64,
+        named_from_tables: u64::from(from_tables),
         candidates_only: u64::from(s.functions_with_candidates),
         unnamed,
     }
@@ -113,6 +119,7 @@ fn push_lines(out: &mut String, first: u32, last: u32) {
 /// the other names its calls carry.
 pub(crate) fn header(out: &mut String, session: &Session, id: FuncId) {
     let strings = session.string_names();
+    registrations(out, strings, session.program().function(id).entry().0);
     let Some(facts) = strings.of(id) else { return };
     out.push_str(" * source (likely, from ");
     let _ = write!(out, "{} reporter call{}): ", facts.sites, if facts.sites == 1 { "" } else { "s" });
@@ -154,6 +161,24 @@ pub(crate) fn header(out: &mut String, session: &Session, id: FuncId) {
         }
     }
     candidates(out, strings, facts);
+}
+
+/// ` * registered as "print" (likely) in the table at 0x140063530 (23 entries)`.
+fn registrations(out: &mut String, strings: &StringNames, entry: u64) {
+    let all = strings.registered(entry);
+    if all.is_empty() {
+        return;
+    }
+    out.push_str(" * registered (likely) as");
+    for (i, r) in all.iter().take(MAX_FILES).enumerate() {
+        out.push_str(if i == 0 { " \"" } else { ", \"" });
+        comment(out, &r.name);
+        let _ = write!(out, "\" in the table at {:#x} ({} entries)", r.table, r.entries);
+    }
+    if all.len() > MAX_FILES {
+        let _ = write!(out, " (+{})", all.len() - MAX_FILES);
+    }
+    out.push('\n');
 }
 
 /// ` * contains code of (likely): push_back (core/templates/vector.h:64), …`: the names the

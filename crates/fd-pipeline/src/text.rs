@@ -115,6 +115,7 @@ fn title(out: &mut String, session: &Session, id: FuncId, state: State) {
             comment(out, forms.raw);
             match name.source {
                 Some(NameSource::String) => out.push_str(" (string, likely)"),
+                Some(NameSource::Table) => out.push_str(" (registration table, likely)"),
                 source => {
                     let _ = write!(out, " ({})", source.map_or("unknown", NameSource::name));
                 }

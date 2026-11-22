@@ -150,11 +150,11 @@ pub struct Session {
     class_index: OnceLock<ClassIndex>,
     pub(crate) classes_time: OnceLock<Duration>,
     /// What the reporter calls say (NAMES.md, "Names from strings"), built on first use after
-    /// the statics; its wall time; how many functions it named that had no name, and that had
-    /// the class model's.
+    /// the statics; its wall time; how many functions it named that had no name, that had the
+    /// class model's, and how many registration tables named.
     string_names: OnceLock<fd_names::strnames::StringNames>,
     pub(crate) strnames_time: OnceLock<Duration>,
-    pub(crate) strings_named: OnceLock<(u32, u32)>,
+    pub(crate) strings_named: OnceLock<(u32, u32, u32)>,
     /// The C types of the class model (CLASSES.md part 2), built on first use after it.
     class_types: OnceLock<crate::classtypes::ClassTypes>,
     /// (parent, funclet, kind) of the funclets of the image, by parent; built on first use.
@@ -335,8 +335,10 @@ impl Session {
         self.name_table.get_or_init(|| {
             let mut table = NameTable::build(&self.image, &self.program, self.debug.as_ref(), &self.pool);
             table.add_derived(&self.program, self.class_index());
-            let named = table.add_strings(&self.program, self.string_names(), self.class_index());
-            let _ = self.strings_named.set(named);
+            let (from_sub, from_vtable) =
+                table.add_strings(&self.program, self.string_names(), self.class_index());
+            let from_tables = table.add_tables(&self.program, self.string_names());
+            let _ = self.strings_named.set((from_sub, from_vtable, from_tables));
             table
         })
     }

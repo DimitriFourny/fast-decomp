@@ -184,6 +184,10 @@ pub struct StringCounts {
     /// Of those, the ones whose name the session uses: they had no name, or the class model's.
     pub named_from_sub: u64,
     pub named_from_vtable: u64,
+    /// Registration tables, their entries, and the functions they named.
+    pub tables: u64,
+    pub registrations: u64,
+    pub named_from_tables: u64,
     /// Functions whose calls carry names but which got none.
     pub candidates_only: u64,
     /// Functions without any name (`sub_<hex>`) after all name sources.
@@ -729,7 +733,7 @@ impl RunStats {
         if let Some(c) = &self.strings {
             let _ = writeln!(
                 s,
-                "strings: {} reporters, {} reporter calls; {} functions with a source file, {} named ({} had no name, {} the class model's), {} with candidates only; {} without a name; {:.1} ms",
+                "strings: {} reporters, {} reporter calls; {} functions with a source file, {} named ({} had no name, {} the class model's), {} with candidates only; {} registration tables with {} entries named {}; {} without a name; {:.1} ms",
                 c.reporters,
                 c.reporter_calls,
                 c.functions_with_file,
@@ -737,6 +741,9 @@ impl RunStats {
                 c.named_from_sub,
                 c.named_from_vtable,
                 c.candidates_only,
+                c.tables,
+                c.registrations,
+                c.named_from_tables,
                 c.unnamed,
                 ms(self.strings_time)
             );
@@ -1052,6 +1059,9 @@ impl RunStats {
             j.u64_field("named_from_sub", c.named_from_sub);
             j.u64_field("named_from_vtable", c.named_from_vtable);
             j.u64_field("candidates_only", c.candidates_only);
+            j.u64_field("tables", c.tables);
+            j.u64_field("registrations", c.registrations);
+            j.u64_field("named_from_tables", c.named_from_tables);
             j.u64_field("unnamed", c.unnamed);
             j.f64_field("seconds", secs(self.strings_time), 6);
         }

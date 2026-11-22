@@ -182,8 +182,45 @@ fn main() {
     if args.iter().any(|a| a == "--eval") {
         evaluate(&image, &program, &names, show);
     }
+    if args.iter().any(|a| a == "--tables") {
+        tables(&names, &program, show);
+    }
 }
 
+/// The registration tables found, and the registered names against the symbols.
+fn tables(names: &StringNames, program: &Program, show: usize) {
+    let r = &names.registrations;
+    let mut tables: Vec<u64> = r.iter().map(|x| x.table).collect();
+    tables.sort_unstable();
+    tables.dedup();
+    let (mut named, mut with_symbol, mut contains) = (0, 0, 0);
+    let mut functions: Vec<u64> = r.iter().map(|x| x.function).collect();
+    functions.dedup();
+    let mut wrong = Vec::new();
+    for &f in &functions {
+        let Some(name) = names.registered_name(f) else { continue };
+        named += 1;
+        let Some(sym) = program.function_at(fd_core::Va(f)).and_then(|id| program.function(id).name()) else {
+            continue;
+        };
+        with_symbol += 1;
+        if sym.to_ascii_lowercase().contains(&name.to_ascii_lowercase()) {
+            contains += 1;
+        } else if wrong.len() < show {
+            wrong.push(format!("{name}={sym}"));
+        }
+    }
+    println!(
+        "\nregistration tables: {} with {} entries, {} functions, {} named by them; of those with a symbol {}, the symbol contains the name {}",
+        tables.len(),
+        r.len(),
+        functions.len(),
+        named,
+        with_symbol,
+        contains
+    );
+    println!("  not contained: {}", wrong.join(" "));
+}
 fn evaluate(image: &Image, program: &Program, names: &StringNames, show: usize) {
     let format = image.format();
     let mut d = fd_names::Demangler::new();

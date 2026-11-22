@@ -108,3 +108,55 @@ fn index_columns_and_threads() {
     let plain = index.lines().find(|l| l.contains("\t_init\t") || l.ends_with("\t-\t-\t-"));
     assert!(plain.is_some());
 }
+
+const TABLE: &str = r#"
+#include <stdio.h>
+typedef int (*handler)(int);
+struct reg { const char *name; handler fn; };
+static int __attribute__((noinline)) do_print(int x) { printf("p%d\n", x); return x; }
+static int __attribute__((noinline)) do_pairs(int x) { printf("a%d\n", x * 3); return x + 1; }
+static int __attribute__((noinline)) do_next(int x) { printf("n%d\n", x * 7); return x + 2; }
+static int __attribute__((noinline)) do_close(int x) { printf("c%d\n", x * 9); return x + 3; }
+static int __attribute__((noinline)) file_close(int x) { printf("f%d\n", x * 11); return x + 4; }
+static const struct reg base[] = { {"print", do_print}, {"pairs", do_pairs}, {"next", do_next}, {"close", do_close}, {0, 0} };
+static const struct reg file[] = { {"close", file_close}, {"next2", do_next}, {"print2", do_print}, {0, 0} };
+int main(int argc, char **argv) {
+    int r = 0;
+    for (const struct reg *t = argc > 1 ? file : base; t->name; t++) r += t->fn(argc);
+    return r;
+}
+"#;
+
+#[test]
+fn registration_tables_name_functions() {
+    if !fd_testkit::cc::cc_available() {
+        eprintln!("skipped: no host cc");
+        return;
+    }
+    let path = fd_testkit::cc::compile_c(TABLE, &["-O2", "-s"]).expect("compile");
+    let session = open(&path, 2);
+    let names = session.names();
+    let mut by_source: Vec<(String, String)> = session
+        .functions()
+        .filter(|f| names.function_name(f.id).source == Some(NameSource::Table))
+        .map(|f| (f.name.to_string(), names.function_name(f.id).forms.map_or("", |n| n.ident).to_string()))
+        .collect();
+    by_source.sort();
+    // `close` is registered for two functions, `do_next` and `do_print` under two names each:
+    // only `pairs` names its function alone.
+    assert_eq!(by_source, [("pairs".to_string(), "pairs".to_string())]);
+    let id = session.select(Selector::Name("pairs")).expect("pairs");
+    let mut sink = MemorySink::default();
+    session.run(&RunOptions::default(), &mut sink).expect("run");
+    let text = sink.text(id).expect("text");
+    assert!(text.contains(" * name: pairs (registration table, likely)\n"), "{text}");
+    assert!(text.contains(" * registered (likely) as \"pairs\" in the table at 0x"), "{text}");
+    let print = session.functions().find(|f| {
+        sink.text(f.id).is_some_and(|t| {
+            t.contains(" * registered (likely) as \"")
+                && t.contains("\"print\" in the table at 0x")
+                && t.contains("\"print2\" in the table at 0x")
+        })
+    });
+    assert!(print.is_some(), "a function registered under two names lists both");
+}
