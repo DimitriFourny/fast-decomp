@@ -108,6 +108,7 @@ static ABI: AbiDesc = AbiDesc {
     stack_align: 16,
     return_address_bytes: 8,
     link: None,
+    entry_values: &[],
 };
 
 /// CPU time this thread has used, in nanoseconds: the machine is shared, so wall-clock time

@@ -225,6 +225,9 @@ pub struct Types {
     /// One per `Interface::params` entry, in order.
     pub params: Vec<ValueType>,
     pub result: ValueType,
+    /// The sign evidence of the returned integer values: `Some(true)` signed, `Some(false)`
+    /// unsigned (or both), `None` none either way.
+    pub result_sign: Option<bool>,
     pub views: Vec<StructView>,
     pub fields: Vec<Field>,
     pub arrays: Vec<ArrayAccess>,
@@ -266,6 +269,7 @@ impl Types {
         self.values.clear();
         self.params.clear();
         self.result = ValueType::UNKNOWN;
+        self.result_sign = None;
         self.views.clear();
         self.fields.clear();
         self.arrays.clear();

@@ -233,14 +233,6 @@ pub fn plausible(text: &[u8], encoding: Encoding) -> bool {
     total >= MIN_RUN && letter && 2 * good >= total
 }
 
-/// Number of characters of a text.
-pub fn char_count(text: &[u8], encoding: Encoding) -> u32 {
-    match encoding {
-        Encoding::Utf8 => std::str::from_utf8(text).map_or(0, |s| s.chars().count() as u32),
-        Encoding::Utf16 => (text.len() / 2) as u32,
-    }
-}
-
 /// The run that contains `va` (its start or a later character), if any: `runs` sorted as
 /// [`scan`] returns them.
 pub fn run_containing(runs: &[Run], va: u64) -> Option<&Run> {

@@ -381,8 +381,12 @@ one C integer width is a scalar named by its offset (`local_18` below the entry 
 - **AST vs IR (`check_ast`, `AstChecker`).** Lowers the function, then for each seed runs
   `fd_ir::Interp` and `AstInterp` on `RegState::random(seed)`, the same `Memory::new(seed)` and a
   `HashOracle::new(seed)` (odd seeds scribble over memory at `mem=rw` calls), and compares the
-  traces with `first_difference`. Step limits: 20,000 IR instructions, 80,000 AST statements; a run
-  cut by the limit is compared on the events both produced. `AstInterp` executes `goto` into nested
+  traces with `first_difference`. Step limits: 20,000 IR instructions, 80,000 AST statements (the
+  pipeline's `--verify` passes 4,000); a run cut by the limit is compared on the events both
+  produced, so when the IR's run is cut the AST's stops as soon as it has as many events
+  (`AstInterp::run_until`): what it would do after them is compared with nothing. Random register
+  states make most loops run to the limit; this cut made the check about 5 times cheaper (with
+  the interpreter memory's lazy pages, IR.md section 7). `AstInterp` executes `goto` into nested
   statements by resuming along the path to the label. This checks out-of-SSA copies, inlining
   across effects and the mapping of the region tree; it does not check the printer.
 - **Compiled C (`tests/compile.rs`, seed of V5).** Every scalar integer op, comparison, width

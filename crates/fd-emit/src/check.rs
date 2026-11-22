@@ -60,8 +60,13 @@ impl AstChecker {
             let mut memory = Memory::new(seed);
             self.interp.run(func, &regs, &mut memory, &mut oracle(), self.step_limit, &mut self.ir_trace);
             memory.reset(seed);
+            // A run cut off by the step limit is compared on the events both produced: when the
+            // IR's was, the AST needs to produce no more events than it did.
+            let cut =
+                |trace: &Trace| matches!(trace.events.last().map(|e| e.kind), Some(EventKind::StepLimit));
+            let event_limit = if cut(&self.ir_trace) { self.ir_trace.events.len() - 1 } else { usize::MAX };
             // The AST executes fewer, larger steps than the IR: the same budget is ample.
-            self.ast_interp.run(
+            self.ast_interp.run_until(
                 &scratch.ast,
                 isa,
                 input.abi.sp,
@@ -69,11 +74,9 @@ impl AstChecker {
                 &mut memory,
                 &mut oracle(),
                 self.step_limit.saturating_mul(4),
+                event_limit,
                 &mut self.ast_trace,
             );
-            // A run cut off by the step limit is compared on the events both produced.
-            let cut =
-                |trace: &Trace| matches!(trace.events.last().map(|e| e.kind), Some(EventKind::StepLimit));
             if cut(&self.ir_trace) || cut(&self.ast_trace) {
                 if cut(&self.ir_trace) {
                     self.ir_trace.events.pop();

@@ -231,6 +231,12 @@ pub struct AbiDesc {
     pub return_address_bytes: u32,
     /// The register that holds the return address at function entry (AArch64 `x30`), if any.
     pub link: Option<RegId>,
+    /// Registers the convention gives a fixed value at function entry and at every call: a
+    /// conforming caller sets them before it calls and a callee returns with them unchanged, so
+    /// their value after a call is the one before it. A premise, not a fact of the code: SSA
+    /// construction reads such a register's entry value as the constant (x86-64: `df` = 0,
+    /// premise P3), and the code's own writes (`std`) still flow.
+    pub entry_values: &'static [(RegId, u64)],
 }
 
 impl AbiDesc {
@@ -329,6 +335,7 @@ pub mod test_isa {
         stack_align: 16,
         return_address_bytes: 8,
         link: None,
+        entry_values: &[],
     };
 }
 

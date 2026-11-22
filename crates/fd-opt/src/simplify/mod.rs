@@ -214,27 +214,39 @@ pub fn simplify_with(
     scratch.epoch.resize(func.num_insts(), 0);
     scratch.stamp.clear();
     scratch.stamp.resize(func.num_insts(), 0);
+    let t = fd_core::phase!("simplify.uses");
     scratch.uses.compute(func);
+    drop(t);
     let mut simplifier = Simplifier { func, s: scratch, memory };
+    let t = fd_core::phase!("simplify.control");
     simplifier.control_flow();
+    drop(t);
     loop {
         simplifier.s.stats.rounds += 1;
         let before = simplifier.s.edits;
+        let t = fd_core::phase!("simplify.seed");
         simplifier.seed(simplifier.s.stats.rounds == 1);
+        drop(t);
         loop {
+            let t = fd_core::phase!("simplify.visit");
             while let Some(inst) = simplifier.s.work.pop() {
                 simplifier.visit(inst);
             }
+            drop(t);
             if simplifier.s.cfg_dirty {
+                let _t = fd_core::phase!("simplify.control");
                 simplifier.control_flow();
             }
             if simplifier.s.params_dirty {
+                let _t = fd_core::phase!("simplify.params");
                 simplifier.parameters();
             }
             if simplifier.s.sink_at != simplifier.s.edits {
+                let _t = fd_core::phase!("simplify.sink");
                 simplifier.sink_conditions();
             }
             if simplifier.s.cse_at != simplifier.s.edits {
+                let _t = fd_core::phase!("simplify.cse");
                 simplifier.common_subexpressions();
             }
             if simplifier.s.work.is_empty() && !simplifier.s.cfg_dirty && !simplifier.s.params_dirty {

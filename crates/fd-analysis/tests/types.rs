@@ -269,6 +269,66 @@ fn float_and_signed_kinds() {
     assert_eq!(r.param(RDI).kind, Kind::Ptr);
 }
 
+/// A 32-bit result returned zero-extended in `rax` has the sign of the narrow value: here one
+/// compared signed. A returned value without sign evidence does not cancel it.
+#[test]
+fn a_narrow_result_has_the_sign_of_the_narrow_value() {
+    let r = run("
+        b0:
+          v0:64 = entryreg rdi
+          v1:64 = entryreg rsp
+          v2:32 = trunc v0
+          v3:32 = const 0
+          v4:1 = slt v2, v3
+          branch v4, b1, b2
+        b1:
+          v5:64 = zext v2
+          v6:64 = const 8
+          v7:64 = add v1, v6
+          return [rax=v5, rsp=v7]
+        b2:
+          v8:32 = load v0
+          v9:64 = zext v8
+          v10:64 = const 8
+          v11:64 = add v1, v10
+          return [rax=v9, rsp=v11]
+        ");
+    // The second exit's value has no evidence at all: the kinds do not agree, the sign does.
+    assert_eq!(r.types().result_sign, Some(true), "{}", r.text);
+}
+
+/// A cursor that starts at an address of the image (a `rep stos` after `lea rdi, [table]`) and
+/// steps by a constant is a pointer, not a counter.
+#[test]
+fn a_cursor_from_an_image_address_is_a_pointer() {
+    let body = "
+        b0:
+          v0:64 = entryreg rsp
+          v1:64 = const 0x140010000
+          v2:64 = const 0
+          jump b1(v1, v2)
+        b1(v3:64, v4:64):
+          v5:8 = const 0
+          store v3, v5
+          v6:64 = const 1
+          v7:64 = add v3, v6
+          v8:64 = add v4, v6
+          v9:64 = const 16
+          v10:1 = ult v8, v9
+          branch v10, b1(v7, v8), b2
+        b2:
+          v11:64 = const 8
+          v12:64 = add v0, v11
+          return [rsp=v12]
+        ";
+    let image = |_: Va, value: u64| value == 0x1_4001_0000;
+    let r = run_with_address(body, &Callees::default(), None, Some(&image));
+    assert_eq!(r.value(3).kind, Kind::Ptr, "{}", r.text);
+    // Without the image's word it looks like a counter that starts at a constant.
+    let r = run(body);
+    assert_ne!(r.value(3).kind, Kind::Ptr, "{}", r.text);
+}
+
 /// A value used both as an address and as a float operand is an integer (a conflict, counted).
 #[test]
 fn conflicting_evidence_is_an_integer() {

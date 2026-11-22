@@ -9,6 +9,7 @@ mod diag;
 mod func_graph;
 mod idx;
 mod pool;
+pub mod prof;
 
 pub use addr::{Rva, Va};
 pub use bitset::{BitSet, FixedBitSet};

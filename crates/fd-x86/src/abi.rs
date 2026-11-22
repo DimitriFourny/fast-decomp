@@ -33,6 +33,7 @@ pub static SYSV: AbiDesc = AbiDesc {
     stack_align: 16,
     return_address_bytes: 8,
     link: None,
+    entry_values: &[(DF, 0)],
 };
 
 /// Windows x64.
@@ -55,6 +56,7 @@ pub static WIN64: AbiDesc = AbiDesc {
     stack_align: 16,
     return_address_bytes: 8,
     link: None,
+    entry_values: &[(DF, 0)],
 };
 
 /// The write and clobber sets of a call to a callee nothing is known about.

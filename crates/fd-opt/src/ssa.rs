@@ -107,23 +107,37 @@ impl SsaScratch {
 /// `func` must be a register-form function the verifier accepts. Blocks that cannot be reached
 /// from the entry are removed. A function that is already in SSA form is left alone.
 pub fn build_ssa(func: &mut Function, scratch: &mut SsaScratch) {
+    build_ssa_with(func, scratch, &[]);
+}
+
+/// [`build_ssa`] where each register of `entry_values` enters the function holding the given
+/// value (`AbiDesc::entry_values`, a premise): reading it before any write reads that constant
+/// instead of its `EntryReg`.
+pub fn build_ssa_with(func: &mut Function, scratch: &mut SsaScratch, entry_values: &[(RegId, u64)]) {
     if func.form == Form::Ssa {
         return;
     }
     func.form = Form::Ssa;
     let Some(entry) = func.entry().expand() else { return };
-    let mut build = Build { func, s: scratch };
+    let mut build = Build { func, s: scratch, fixed: entry_values };
+    let t = fd_core::phase!("ssa.prepare");
     build.prepare(entry);
+    drop(t);
+    let t = fd_core::phase!("ssa.fill");
     for i in 0..build.s.cfg.rpo().len() {
         let block = build.s.cfg.rpo()[i];
         build.fill(block);
     }
+    drop(t);
+    let _t = fd_core::phase!("ssa.finish");
     build.finish();
 }
 
 struct Build<'a> {
     func: &'a mut Function,
     s: &'a mut SsaScratch,
+    /// `AbiDesc::entry_values`: registers whose entry value is a known constant.
+    fixed: &'a [(RegId, u64)],
 }
 
 impl Build<'_> {
@@ -528,9 +542,14 @@ impl Build<'_> {
         self.s.clobber_values[reg.index()]
     }
 
-    /// Creates `EntryReg reg` in the entry block, after the ones created before.
+    /// Creates `EntryReg reg` in the entry block, after the ones created before; for a register
+    /// of `fixed`, the constant it enters with.
     fn entry_reg(&mut self, entry: Block, reg: RegId) -> Inst {
-        let data = InstData::nullary(Op::EntryReg, Sub::NONE, self.reg_ty(reg), u32::from(reg.0));
+        let ty = self.reg_ty(reg);
+        let data = match self.fixed.iter().find(|&&(fixed, _)| fixed == reg) {
+            Some(&(_, value)) => InstData::konst(ty, value),
+            None => InstData::nullary(Op::EntryReg, Sub::NONE, ty, u32::from(reg.0)),
+        };
         self.entry_value(entry, data)
     }
 

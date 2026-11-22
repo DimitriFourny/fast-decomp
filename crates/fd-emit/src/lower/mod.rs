@@ -228,10 +228,17 @@ pub(crate) fn lower(input: &EmitInput<'_>, t: &mut LowerScratch, ast: &mut Ast, 
         ast,
         stats,
     };
+    let t = fd_core::phase!("emit.classify");
     lower.classify();
+    drop(t);
+    let t = fd_core::phase!("emit.coalesce");
     lower.coalesce();
     lower.assign_vars();
+    drop(t);
+    let t = fd_core::phase!("emit.build");
     lower.build();
+    drop(t);
+    let _t = fd_core::phase!("emit.finish");
     lower.prune_dead_assigns();
     lower.finish_vars();
 }

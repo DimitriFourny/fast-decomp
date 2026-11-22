@@ -42,7 +42,7 @@ pub struct StackContext<'a> {
 /// Reusable buffers: one per worker thread.
 #[derive(Default)]
 pub struct StackScratch {
-    cfg: Cfg,
+    pub(crate) cfg: Cfg,
     dom: DomTree,
     classifier: Classifier,
     scan: Scan,
@@ -91,16 +91,34 @@ pub fn analyze_stack(
     out: &mut FrameInfo,
     scratch: &mut StackScratch,
 ) -> StackStats {
+    let t = fd_core::phase!("stack.cfg");
+    scratch.cfg.compute(func);
+    drop(t);
+    analyze_stack_with_cfg(func, abi, ctx, out, scratch)
+}
+
+/// [`analyze_stack`] when `scratch.cfg` is already the control-flow graph of `func`.
+pub(crate) fn analyze_stack_with_cfg(
+    func: &mut Function,
+    abi: &AbiDesc,
+    ctx: &StackContext,
+    out: &mut FrameInfo,
+    scratch: &mut StackScratch,
+) -> StackStats {
     out.clear();
     let mut stats = StackStats::default();
     if func.terminator(func.entry()).is_none() {
         return stats;
     }
     let s = scratch;
-    s.cfg.compute(func);
+    let t = fd_core::phase!("stack.classify");
     s.classifier.run(func, &s.cfg, abi.sp, &mut out.aligned_bases);
+    drop(t);
+    let t = fd_core::phase!("stack.scan");
     s.scan.run(func, &s.cfg, abi, &s.classifier.vals, &out.aligned_bases);
     s.scan.build_slots();
+    drop(t);
+    let t = fd_core::phase!("stack.canary");
     if let Some(removed) = canary::remove(func, abi, &ctx.canary, &s.classifier.vals, &s.scan, &mut s.canary)
     {
         let (offset, checks, source, mask) = (removed.offset, removed.checks, removed.source, removed.mask);
@@ -113,8 +131,11 @@ pub fn analyze_stack(
         s.scan.run(func, &s.cfg, abi, &s.classifier.vals, &out.aligned_bases);
         s.scan.build_slots();
     }
+    drop(t);
     let shadow = i64::from(abi.shadow_space);
+    let t = fd_core::phase!("stack.live");
     s.live.run(func, &s.cfg, &s.scan, shadow);
+    drop(t);
     stats.cut_off = s.live.cut_off;
     let entry_loop = !s.cfg.preds(func.entry()).is_empty();
     decide(func, abi, ctx.escape_rule, entry_loop, &mut s.scan, &s.live);
@@ -128,6 +149,7 @@ pub fn analyze_stack(
     let promoting =
         s.scan.slots.iter().any(|slot| matches!(slot.decision, Decision::Promote | Decision::Saved(_)));
     if promoting {
+        let _t = fd_core::phase!("stack.promote");
         s.live.run_with_sites(func, &s.cfg, &s.scan, shadow, i64::from(abi.return_address_bytes));
         s.dom.compute(func, &s.cfg);
         let inputs = promote::Inputs { abi, scan: &s.scan, live: &s.live, keep_saved_stores: sp_lost };
@@ -138,6 +160,7 @@ pub fn analyze_stack(
         stats.params_added = outcome.params;
         stats.changed |= outcome.loads_replaced + outcome.stores_removed + outcome.params > 0;
     }
+    let _t = fd_core::phase!("stack.exits");
     let before = out.exits.len();
     exits::narrow_exits(func, &s.cfg, abi, &s.classifier.vals, &s.scan, out, &mut s.exits);
     stats.changed |= out.exits.len() > before

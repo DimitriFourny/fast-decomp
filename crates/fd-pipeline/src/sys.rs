@@ -31,6 +31,17 @@ pub fn peak_rss_bytes() -> Option<u64> {
     Some(kib * 1024)
 }
 
+/// The resident memory of this process now: (anonymous, file-backed) bytes (`RssAnon`,
+/// `RssFile`).
+pub fn rss_now() -> Option<(u64, u64)> {
+    let status = fs::read_to_string("/proc/self/status").ok()?;
+    let field = |name: &str| -> Option<u64> {
+        let line = status.lines().find(|line| line.starts_with(name))?;
+        Some(line.split_whitespace().nth(1)?.parse::<u64>().ok()? * 1024)
+    };
+    Some((field("RssAnon:")?, field("RssFile:")?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

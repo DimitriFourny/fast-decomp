@@ -74,8 +74,18 @@ pub struct Access {
 /// checks them against its own memory map.
 pub struct Memory {
     seed: u64,
-    pages: HashMap<u64, Box<[u8; PAGE as usize]>, BuildHasherDefault<PageHasher>>,
+    pages: HashMap<u64, Box<Page>, BuildHasherDefault<PageHasher>>,
     log: Option<Vec<Access>>,
+}
+
+/// The bytes of one page that something wrote, by aligned 8-byte word: a word nobody wrote
+/// still holds the background, which is computed when the word is first written (checks on
+/// random states write through random pointers: one fresh page per store, of which they touch a
+/// few words).
+struct Page {
+    bytes: [u8; PAGE as usize],
+    /// Per word of `bytes`: it holds its background or what was written over it.
+    filled: [u64; (PAGE / 8 / 64) as usize],
 }
 
 impl Memory {
@@ -112,16 +122,23 @@ impl Memory {
         (mix(seed ^ mix(addr >> 3)) >> (addr % 8 * 8)) as u8
     }
 
-    fn page(&mut self, number: u64) -> &mut [u8; PAGE as usize] {
+    /// The bytes `offset..offset + len` of page `number`, created and filled as needed (the
+    /// range lies within the page).
+    fn bytes(&mut self, number: u64, offset: usize, len: usize) -> &mut [u8] {
         let seed = self.seed;
-        self.pages.entry(number).or_insert_with(|| {
-            let mut page = Box::new([0u8; PAGE as usize]);
-            let base = number * PAGE;
-            for (i, chunk) in page.as_chunks_mut::<8>().0.iter_mut().enumerate() {
-                *chunk = mix(seed ^ mix((base + i as u64 * 8) >> 3)).to_le_bytes();
+        let page = self.pages.entry(number).or_insert_with(|| {
+            Box::new(Page { bytes: [0; PAGE as usize], filled: [0; (PAGE / 8 / 64) as usize] })
+        });
+        let base = number.wrapping_mul(PAGE);
+        for word in offset / 8..(offset + len).div_ceil(8) {
+            let (index, bit) = (word / 64, 1u64 << (word % 64));
+            if page.filled[index] & bit == 0 {
+                page.filled[index] |= bit;
+                let addr = base.wrapping_add(word as u64 * 8);
+                page.bytes[word * 8..word * 8 + 8].copy_from_slice(&mix(seed ^ mix(addr >> 3)).to_le_bytes());
             }
-            page
-        })
+        }
+        &mut page.bytes[offset..offset + len]
     }
 
     /// Reads `out.len()` bytes starting at `addr` (wrapping at the end of the address space).
@@ -131,12 +148,19 @@ impl Memory {
         }
         let offset = (addr % PAGE) as usize;
         if offset + out.len() <= PAGE as usize {
-            out.copy_from_slice(&self.page(addr / PAGE)[offset..offset + out.len()]);
+            if self.pages.contains_key(&(addr / PAGE)) {
+                out.copy_from_slice(self.bytes(addr / PAGE, offset, out.len()));
+            } else {
+                // A page nothing wrote holds the background: computed, not materialised.
+                for (i, byte) in out.iter_mut().enumerate() {
+                    *byte = Self::background(self.seed, addr.wrapping_add(i as u64));
+                }
+            }
             return;
         }
         for (i, byte) in out.iter_mut().enumerate() {
             let at = addr.wrapping_add(i as u64);
-            *byte = self.page(at / PAGE)[(at % PAGE) as usize];
+            *byte = self.bytes(at / PAGE, (at % PAGE) as usize, 1)[0];
         }
     }
 
@@ -147,12 +171,12 @@ impl Memory {
         }
         let offset = (addr % PAGE) as usize;
         if offset + bytes.len() <= PAGE as usize {
-            self.page(addr / PAGE)[offset..offset + bytes.len()].copy_from_slice(bytes);
+            self.bytes(addr / PAGE, offset, bytes.len()).copy_from_slice(bytes);
             return;
         }
         for (i, &byte) in bytes.iter().enumerate() {
             let at = addr.wrapping_add(i as u64);
-            self.page(at / PAGE)[(at % PAGE) as usize] = byte;
+            self.bytes(at / PAGE, (at % PAGE) as usize, 1)[0] = byte;
         }
     }
 

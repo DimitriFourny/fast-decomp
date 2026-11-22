@@ -27,6 +27,12 @@ struct CommentWriter<'a> {
 
 impl std::fmt::Write for CommentWriter<'_> {
     fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        // Names and texts rarely hold a `/`: those go in one piece.
+        if !text.contains('/') {
+            self.out.push_str(text);
+            self.star = text.ends_with('*') || (text.is_empty() && self.star);
+            return Ok(());
+        }
         for c in text.chars() {
             if c == '/' && self.star {
                 self.out.push(' ');
@@ -35,6 +41,40 @@ impl std::fmt::Write for CommentWriter<'_> {
             self.star = c == '*';
         }
         Ok(())
+    }
+}
+
+/// Appends `va` as `Va`'s `Display` writes it (`0x` and lower-case hex digits), without the
+/// formatting machinery (headers print several addresses per function).
+pub(crate) fn push_va(out: &mut String, va: Va) {
+    out.push_str("0x");
+    push_hex(out, va.0);
+}
+
+/// Lower-case hex digits of `value`, no prefix (`{:x}`).
+pub(crate) fn push_hex(out: &mut String, value: u64) {
+    let digits = (64 - value.leading_zeros()).div_ceil(4).max(1);
+    for i in (0..digits).rev() {
+        let nibble = (value >> (4 * i)) & 0xf;
+        out.push(char::from(b"0123456789abcdef"[nibble as usize]));
+    }
+}
+
+/// Decimal digits of `value` (`{}`).
+pub(crate) fn push_dec(out: &mut String, value: u64) {
+    let mut buf = [0u8; 20];
+    let mut at = buf.len();
+    let mut v = value;
+    loop {
+        at -= 1;
+        buf[at] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    for &b in &buf[at..] {
+        out.push(char::from(b));
     }
 }
 
@@ -61,7 +101,9 @@ fn title(out: &mut String, session: &Session, id: FuncId, state: State) {
     let names = session.names();
     out.push_str("/* ");
     display_name(out, names, id);
-    let _ = writeln!(out, " @ {}", function.entry());
+    out.push_str(" @ ");
+    push_va(out, function.entry());
+    out.push('\n');
     let name = names.function_name(id);
     if let Some(forms) = name.forms {
         // The raw name and its source when they say more than the title, the C name when the
@@ -255,7 +297,9 @@ pub(crate) fn write_header(
     if !calls.is_empty() {
         out.push_str(" * calls:\n");
         for call in calls {
-            let _ = write!(out, " *   {} ", call.va);
+            out.push_str(" *   ");
+            push_va(out, call.va);
+            out.push(' ');
             if let Some(import) = names.import_at(call.va) {
                 import_name(out, names, import);
                 out.push_str(" (import)");
@@ -306,15 +350,18 @@ pub(crate) fn write_header(
         out.push('\n');
     }
     let m = &stats.structure;
-    let _ = writeln!(
-        out,
-        " * structure: {} ifs, {} switches, {} loops, {} gotos, {} labels",
-        m.ifs,
-        m.switches,
-        m.loops_endless + m.loops_while + m.loops_do_while,
-        m.c_gotos(),
-        m.labels
-    );
+    let counts = [
+        (" * structure: ", u64::from(m.ifs)),
+        (" ifs, ", u64::from(m.switches)),
+        (" switches, ", u64::from(m.loops_endless + m.loops_while + m.loops_do_while)),
+        (" loops, ", u64::from(m.c_gotos())),
+        (" gotos, ", u64::from(m.labels)),
+    ];
+    for (text, n) in counts {
+        out.push_str(text);
+        push_dec(out, n);
+    }
+    out.push_str(" labels\n");
     let premises = &stats.premises;
     let used = [
         (premises.call_frame, "P4/P8(a) calls keep the frame"),
@@ -623,7 +670,9 @@ pub(crate) fn write_interface(
         (ResultKind::Value, Some(reg)) => {
             let class =
                 if isa.reg(reg).is_some_and(|d| d.bits > 64) { ValueClass::Float } else { ValueClass::Int };
-            let _ = write!(out, "{}@{}", ty(class, result.bits), reg_name(reg));
+            out.push_str(ty(class, result.bits));
+            out.push('@');
+            out.push_str(reg_name(reg));
         }
         _ => out.push('?'),
     }
@@ -639,16 +688,19 @@ pub(crate) fn write_interface(
         if k > 0 {
             out.push_str(", ");
         }
-        let _ = write!(out, "{} ", ty(p.class, p.bits));
+        out.push_str(ty(p.class, p.bits));
+        out.push(' ');
         match p.name {
             Some(name) => comment(out, name),
             None => {
-                let _ = write!(out, "a{k}");
+                out.push('a');
+                push_dec(out, k as u64);
             }
         }
         match p.loc {
             Loc::Reg(reg) => {
-                let _ = write!(out, "@{}", reg_name(reg));
+                out.push('@');
+                out.push_str(reg_name(reg));
             }
             Loc::Stack(off) => {
                 let _ = write!(out, "@stack+{off:#x}");
@@ -664,16 +716,16 @@ pub(crate) fn write_interface(
     if i.variadic {
         out.push_str(if i.params.is_empty() { "..." } else { ", ..." });
     }
-    let _ = writeln!(
-        out,
-        ")  [parameters {}; result {}{}{}]",
-        i.params_evidence.name(),
-        if result.kind == ResultKind::Unknown { "undecided" } else { result.evidence.name() },
-        if result.forwarded { ", forwarded from a callee" } else { "" },
-        if i.result.from_prototype { ", from the prototype of its name" } else { "" }
-    );
+    out.push_str(")  [parameters ");
+    out.push_str(i.params_evidence.name());
+    out.push_str("; result ");
+    out.push_str(if result.kind == ResultKind::Unknown { "undecided" } else { result.evidence.name() });
+    out.push_str(if result.forwarded { ", forwarded from a callee" } else { "" });
+    out.push_str(if i.result.from_prototype { ", from the prototype of its name" } else { "" });
+    out.push_str("]\n");
     let set = |out: &mut String, label: &str, set: fd_ir::RegSet| {
-        let _ = write!(out, "{label} {{");
+        out.push_str(label);
+        out.push_str(" {");
         for (n, reg) in set.iter().enumerate() {
             if n > 0 {
                 out.push_str(", ");
@@ -703,6 +755,26 @@ pub(crate) fn write_interface(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn number_writers_match_the_formatter() {
+        for v in [0u64, 1, 9, 10, 15, 16, 255, 4096, 0x1_4000_1000, u64::from(u32::MAX), u64::MAX] {
+            let (mut hex, mut dec, mut va) = (String::new(), String::new(), String::new());
+            push_hex(&mut hex, v);
+            push_dec(&mut dec, v);
+            push_va(&mut va, Va(v));
+            assert_eq!((hex, dec, va), (format!("{v:x}"), format!("{v}"), format!("{}", Va(v))));
+        }
+    }
+
+    #[test]
+    fn comments_break_their_end_across_pieces() {
+        let mut out = String::new();
+        comment(&mut out, format_args!("{}{}{}", "a*", "/b", "c"));
+        comment(&mut out, "no slash*");
+        comment(&mut out, "/x");
+        assert_eq!(out, "a* /bcno slash*/x");
+    }
 
     #[test]
     fn provenance_is_stripped() {
