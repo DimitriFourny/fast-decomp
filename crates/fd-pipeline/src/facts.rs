@@ -4,15 +4,15 @@
 //! (`fd_analysis::types::Types`, TYPES.md) the types of the parameters, the result and the values
 //! the text keeps in variables, and the structures their pointers reach (`p->field_0x8`).
 //!
+//! A parameter narrower than its register gets `TypeHint::Int` of its width (fd-emit declares
+//! it so when nothing reads more; signed when the type stage says so, else `Bits`), an argument
+//! whose location was not found written becomes an `UnsetArg`, a removable prepared
+//! stack-argument store a `CallFact::removable_stores` entry, and `Interface::variadic`
+//! `Facts::variadic`.
+//!
 //! What does not map (the header comment's signature line shows it instead):
-//! - a parameter narrower than its register: a `TypeHint::Int` must have the width of the
-//!   `EntryReg` it is attached to, so none is given; likewise a 128-bit vector register used as a
-//!   `double` keeps its vector type;
-//! - an argument whose location was not found written (`Arg::value == None`): `CallFact::args`
-//!   holds values only, so such a call keeps its raw snapshot;
-//! - `Arg::store_removable` (a prepared stack-argument store the statement list may leave out),
-//!   `Interface::variadic` (`...` after the fixed parameters) and `CallArgs::variadic_from`: no
-//!   field;
+//! - `CallArgs::variadic_from`: no field;
+//! - a 128-bit vector register used as a `double` keeps its vector type;
 //! - void because no caller uses the value (`FuncResult::by_demand`) prints like a proven void,
 //!   marked `likely`;
 //! - the pointee of a pointer that reaches no structure (`uint32_t *`): `TypeHint::Ptr` names a
@@ -23,11 +23,13 @@ use std::fmt::Write;
 
 use fd_analysis::interface::{CalleeKind, Evidence, Interface, Loc, ResultKind, ValueClass};
 use fd_analysis::types::{Kind, Records, Tag, Types, ValueType, field_name};
-use fd_emit::{CallFact, Facts, FieldFact, ParamFact, ParamLoc, ResultFact, StructFact, TypeHint, ValueFact};
+use fd_emit::{
+    CallFact, Facts, FieldFact, ParamFact, ParamLoc, ResultFact, StructFact, TypeHint, UnsetArg, ValueFact,
+};
 use fd_ir::{Inst, RegId};
 
-/// Per call: the call, its argument range in `args`, its result range in `results`, likely.
-type CallRanges = (Inst, (u32, u32), (u32, u32), bool);
+/// Per call: the call, its ranges in `args`, `results`, `unset` and `stores`, likely.
+type CallRanges = (Inst, [(u32, u32); 4], bool);
 
 /// Reused buffers of the conversion (one per worker): no allocation in steady state.
 #[derive(Default)]
@@ -36,6 +38,9 @@ pub(crate) struct FactBuffers {
     calls: Vec<CallRanges>,
     args: Vec<Inst>,
     results: Vec<RegId>,
+    unset: Vec<UnsetArg>,
+    stores: Vec<Inst>,
+    variadic: bool,
     result: Vec<RegId>,
     result_fact: Option<(bool, Option<TypeHint>)>,
     values: Vec<ValueFact<'static>>,
@@ -95,11 +100,17 @@ impl FactBuffers {
                 Loc::Reg(reg) => func.isa().reg(reg).map_or(64, |d| u32::from(d.bits)),
                 Loc::Stack(_) => u32::from(p.bits),
             };
-            let ty = types
-                .params
-                .get(i)
-                .and_then(|vt| value_hint(vt, bits))
-                .or_else(|| type_hint(p.class, p.bits));
+            let vt = types.params.get(i);
+            let ty = match (p.class, p.loc) {
+                // An integer narrower than the 64-bit register: its own width.
+                (ValueClass::Int, Loc::Reg(_)) if matches!(p.bits, 8 | 16 | 32) => match vt {
+                    Some(vt) if vt.kind == Kind::Int && vt.signed => {
+                        Some(TypeHint::Int { bits: p.bits, signed: true })
+                    }
+                    _ => Some(TypeHint::Bits(p.bits)),
+                },
+                _ => vt.and_then(|vt| value_hint(vt, bits)).or_else(|| type_hint(p.class, p.bits)),
+            };
             let likely = p.evidence == Evidence::Likely;
             self.params.push(ParamFact { loc, ty, name: p.name, likely });
         }
@@ -124,21 +135,36 @@ impl FactBuffers {
             (ResultKind::Void, _) => Some((shape.evidence == Evidence::Likely, None)),
             _ => None,
         };
+        self.variadic = interface.variadic;
         self.args.clear();
         self.results.clear();
+        self.unset.clear();
+        self.stores.clear();
         self.calls.clear();
         for call in &interface.calls {
             let args = interface.call_args(call);
-            if args.iter().any(|a| a.value.is_none()) {
-                continue;
+            let starts = [self.args.len(), self.results.len(), self.unset.len(), self.stores.len()];
+            for arg in args {
+                match arg.value {
+                    Some(value) => self.args.push(value),
+                    None => {
+                        let loc = match arg.loc {
+                            Loc::Reg(reg) => ParamLoc::Reg(reg),
+                            Loc::Stack(off) => ParamLoc::Stack(off),
+                        };
+                        let position = (self.args.len() - starts[0]) as u32;
+                        self.unset.push(UnsetArg { position, loc });
+                    }
+                }
+                if let (true, Some(store)) = (arg.store_removable, arg.store) {
+                    self.stores.push(store);
+                }
             }
-            let a0 = self.args.len() as u32;
-            self.args.extend(args.iter().filter_map(|a| a.value));
-            let r0 = self.results.len() as u32;
             self.results.extend(call.results.iter().flatten());
             let likely = call.evidence == Evidence::Likely || call.callee == CalleeKind::Unknown;
-            let (an, rn) = (self.args.len() as u32 - a0, self.results.len() as u32 - r0);
-            self.calls.push((call.call, (a0, an), (r0, rn), likely));
+            let ends = [self.args.len(), self.results.len(), self.unset.len(), self.stores.len()];
+            let ranges = core::array::from_fn(|k| (starts[k] as u32, (ends[k] - starts[k]) as u32));
+            self.calls.push((call.call, ranges, likely));
         }
         self.calls.sort_unstable_by_key(|c| c.0);
 
@@ -200,10 +226,18 @@ impl FactBuffers {
         size: u64,
     ) -> Facts<'b> {
         calls.clear();
-        for &(call, (a, an), (r, rn), likely) in &self.calls {
-            let args = self.args.get(a as usize..(a + an) as usize).unwrap_or(&[]);
-            let results = self.results.get(r as usize..(r + rn) as usize).unwrap_or(&[]);
-            calls.push(CallFact { call, args, results, likely });
+        fn range<T>(list: &[T], (start, len): (u32, u32)) -> &[T] {
+            list.get(start as usize..(start + len) as usize).unwrap_or(&[])
+        }
+        for &(call, [args, results, unset, stores], likely) in &self.calls {
+            calls.push(CallFact {
+                call,
+                args: range(&self.args, args),
+                results: range(&self.results, results),
+                likely,
+                unset: range(&self.unset, unset),
+                removable_stores: range(&self.stores, stores),
+            });
         }
         structs.clear();
         for &(name, (f, n)) in &self.structs {
@@ -217,6 +251,7 @@ impl FactBuffers {
             values: &self.values,
             structs,
             size: Some(size),
+            variadic: self.variadic,
             ..Facts::default()
         }
     }

@@ -64,6 +64,19 @@ impl Lower<'_, '_> {
             slot.param = self.facts.params.and_then(|params| {
                 params.iter().position(|param| param.loc == ParamLoc::Reg(reg)).map(|index| index as u32)
             });
+            // A parameter narrower than its register, of which nothing reads more: declared
+            // with its own width.
+            let hint = slot.param.and_then(|index| self.facts.params?.get(index as usize)?.ty);
+            if let Some(TypeHint::Int { bits, .. } | TypeHint::Bits(bits)) = hint {
+                let bits = u32::from(bits);
+                if matches!(bits, 8 | 16 | 32)
+                    && bits < slot.ty.bits()
+                    && self.t.input_bits[reg.index()] <= bits
+                {
+                    slot.ty = Ty::bits_of(bits);
+                    self.t.narrow_bits[reg.index()] = bits;
+                }
+            }
             self.ast.inputs.push(var);
         }
     }
@@ -167,7 +180,9 @@ impl Lower<'_, '_> {
                 if let ParamLoc::Stack(offset) = param.loc {
                     // The parameter is an object even when only part of it is read.
                     let size = match param.ty {
-                        Some(TypeHint::Int { bits, .. }) => u32::from(bits).div_ceil(8).max(1),
+                        Some(TypeHint::Int { bits, .. } | TypeHint::Bits(bits)) => {
+                            u32::from(bits).div_ceil(8).max(1)
+                        }
                         Some(TypeHint::Bool) => 1,
                         _ => u32::from(self.func.isa().ptr_bits) / 8,
                     };
