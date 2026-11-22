@@ -21,6 +21,8 @@ pub enum Stage {
     Optimize,
     /// `fd_analysis::analyze`: stack frame and interface, with their re-simplifications.
     Analyze,
+    /// `fd_analysis::analyze_types_stage`: kinds, structures (TYPES.md).
+    Types,
     /// The data scan of the final IR (`fd_data::scan_function`).
     Data,
     /// `Cfg`, `DomTree` and `structure`.
@@ -32,11 +34,12 @@ pub enum Stage {
 }
 
 impl Stage {
-    pub const ALL: [Stage; 8] = [
+    pub const ALL: [Stage; 9] = [
         Stage::Graph,
         Stage::Lift,
         Stage::Optimize,
         Stage::Analyze,
+        Stage::Types,
         Stage::Data,
         Stage::Structure,
         Stage::Emit,
@@ -50,6 +53,7 @@ impl Stage {
             Stage::Lift => "lift",
             Stage::Optimize => "optimize",
             Stage::Analyze => "analyze",
+            Stage::Types => "types",
             Stage::Data => "data",
             Stage::Structure => "structure",
             Stage::Emit => "emit",
@@ -116,6 +120,8 @@ pub struct FuncStats {
     /// What the analysis stages did.
     pub analysis: AnalysisStats,
     pub interface: InterfaceCounters,
+    /// What the type stage found (TYPES.md).
+    pub types: fd_analysis::types::TypeStats,
     /// Loads from constant memory the simplifier replaced by their value (premise P5).
     pub loads_folded: u32,
     /// Calls and tail calls those folds made direct.
@@ -256,6 +262,32 @@ impl FuncStats {
     }
 }
 
+/// Sums of the type stage's counters over functions.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct TypeTotals {
+    pub pointer_values: u64,
+    pub float_values: u64,
+    pub signed_values: u64,
+    pub conflicts: u64,
+    pub views: u64,
+    pub fields: u64,
+    pub adopted: u64,
+    pub library_views: u64,
+}
+
+impl TypeTotals {
+    fn add(&mut self, t: &fd_analysis::types::TypeStats) {
+        self.pointer_values += u64::from(t.pointer_values);
+        self.float_values += u64::from(t.float_values);
+        self.signed_values += u64::from(t.signed_values);
+        self.conflicts += u64::from(t.conflicts);
+        self.views += u64::from(t.views);
+        self.fields += u64::from(t.fields);
+        self.adopted += u64::from(t.adopted);
+        self.library_views += u64::from(t.library_views);
+    }
+}
+
 /// Totals of a run. Every counter is a sum over functions, so it does not depend on the
 /// scheduling; times do.
 #[derive(Clone, Debug, Default)]
@@ -283,6 +315,11 @@ pub struct RunStats {
     pub interface: InterfaceTotals,
     /// Functions processed a second time because return demand changed their result.
     pub demand_reruns: u64,
+    pub types: TypeTotals,
+    /// The whole-program structure merge (TYPES.md section 3).
+    pub unify: fd_analysis::types::unify::UnifyStats,
+    /// Wall time of the merge and of writing the declarations.
+    pub unify_time: Duration,
     pub loads_folded: u64,
     pub calls_made_direct: u64,
     /// The data index, when the run built one; and the wall time of building it (the image
@@ -340,6 +377,7 @@ impl RunStats {
         self.summaries_missing += u64::from(stats.summaries_missing);
         self.recursive_callees += u64::from(stats.recursive_callees);
         self.interface.add(&stats.interface);
+        self.types.add(&stats.types);
         self.loads_folded += u64::from(stats.loads_folded);
         self.calls_made_direct += u64::from(stats.calls_made_direct);
         for (total, &nanos) in self.stage_nanos.iter_mut().zip(&stats.nanos) {
@@ -445,6 +483,24 @@ impl RunStats {
             i.variadic,
             i.frame_proven,
             self.demand_reruns
+        );
+        let t = &self.types;
+        let u = &self.unify;
+        let _ = writeln!(
+            s,
+            "types: {} pointer, {} float, {} signed values, {} conflicts; {} structure views ({} adopted from callees, {} library records), {} fields; merged: {} structures from {} tags, {} fields ({:.1} ms)",
+            t.pointer_values,
+            t.float_values,
+            t.signed_values,
+            t.conflicts,
+            t.views,
+            t.adopted,
+            t.library_views,
+            t.fields,
+            u.structs,
+            u.tags,
+            u.fields,
+            ms(self.unify_time)
         );
         let _ = write!(
             s,
@@ -629,6 +685,22 @@ impl RunStats {
             j.u64_field(name, value);
         }
         j.u64_field("demand_reruns", self.demand_reruns);
+        j.end_object();
+        let t = &self.types;
+        j.object_field("types");
+        j.u64_field("pointer_values", t.pointer_values);
+        j.u64_field("float_values", t.float_values);
+        j.u64_field("signed_values", t.signed_values);
+        j.u64_field("conflicts", t.conflicts);
+        j.u64_field("views", t.views);
+        j.u64_field("adopted", t.adopted);
+        j.u64_field("library_views", t.library_views);
+        j.u64_field("fields", t.fields);
+        j.u64_field("tags", u64::from(self.unify.tags));
+        j.u64_field("structs", u64::from(self.unify.structs));
+        j.u64_field("merged_fields", u64::from(self.unify.fields));
+        j.u64_field("merges_refused", u64::from(self.unify.refused));
+        j.f64_field("merge_seconds", secs(self.unify_time), 6);
         j.end_object();
         j.object_field("data");
         j.u64_field("loads_folded", self.loads_folded);

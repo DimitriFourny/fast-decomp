@@ -118,7 +118,8 @@ fn a_worker_allocates_nothing_in_steady_state() {
     let mut worker = session.new_worker();
     let view = session.view();
     let data = crate::data::DataCtx { view: &view, statics: session.statics(&view) };
-    let work = Work::Full { verify: None, text: Default::default(), demand: Default::default() };
+    let work =
+        Work::Full { verify: None, text: Default::default(), demand: Default::default(), declarations: true };
     let pass = |worker: &mut crate::Worker| {
         for f in session.program().functions() {
             let output = worker.run(&session, f.id(), work, None, data, &mut |_| {});
@@ -147,7 +148,12 @@ fn a_worker_allocates_little_on_the_corpus() {
         let mut worker = session.new_worker();
         let view = session.view();
         let data = crate::data::DataCtx { view: &view, statics: session.statics(&view) };
-        let work = Work::Full { verify: None, text: Default::default(), demand: Default::default() };
+        let work = Work::Full {
+            verify: None,
+            text: Default::default(),
+            demand: Default::default(),
+            declarations: true,
+        };
         let pass = |worker: &mut crate::Worker| {
             for f in session.program().functions() {
                 worker.run(&session, f.id(), work, None, data, &mut |_| {});

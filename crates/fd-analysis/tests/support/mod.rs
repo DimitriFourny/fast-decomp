@@ -48,7 +48,7 @@ pub fn analyze_with(body: &str, abi: &AbiDesc, ctx: &StackContext) -> Run {
     let stats = analyze(
         &mut work,
         abi,
-        &Context { stack: *ctx, interface: Default::default() },
+        &Context { stack: *ctx, interface: Default::default(), types: Default::default() },
         &mut facts,
         &mut scratch,
     );

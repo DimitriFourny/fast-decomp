@@ -15,7 +15,8 @@ use std::time::Instant;
 use fd_analysis::check::{FrameCheckOptions, FrameChecker};
 use fd_analysis::interface::{Evidence, InterfaceContext, ResultDemand, written_registers};
 use fd_analysis::stack::EscapeRule;
-use fd_analysis::{AnalysisScratch, analyze_interface_stage, analyze_stack_stage};
+use fd_analysis::types::TypeContext;
+use fd_analysis::{AnalysisScratch, analyze_interface_stage, analyze_stack_stage, analyze_types_stage};
 use fd_core::{BlockEnd, DiagCode, Diagnostic, FuncGraph, FuncGraphBuilder, Severity, Va};
 use fd_discover::FuncId;
 use fd_emit::{AstChecker, EmitInput, EmitOptions, EmitScratch};
@@ -28,7 +29,7 @@ use fd_x86::{LiftOptions, LiftScratch};
 
 use crate::cnames::{EmitNames, Mnemonics};
 use crate::data::{self, Constants, DataCtx};
-use crate::facts::FactBuffers;
+use crate::facts::{FactBuffers, Lists, detach_calls, detach_fields, detach_structs};
 use crate::resolver::{Resolver, ResolverBuffers};
 use crate::schedule::Schedule;
 use crate::session::Session;
@@ -69,8 +70,9 @@ pub struct TextOptions {
 pub(crate) enum Work {
     /// Only what the callers need: the summary (graph, lift, optimize, analysis).
     SummaryOnly,
-    /// Every stage and the text.
-    Full { verify: Option<VerifyOptions>, text: TextOptions, demand: ResultDemand },
+    /// Every stage and the text; `declarations`: the text declares the structures the function
+    /// uses (TYPES.md), else they are collected once per image.
+    Full { verify: Option<VerifyOptions>, text: TextOptions, demand: ResultDemand, declarations: bool },
 }
 
 /// The IR stage `Session::ir_text` prints.
@@ -105,6 +107,9 @@ pub struct FuncOutput<'w> {
     pub addresses: &'w [u64],
     /// The function's result is a `likely` value that return demand may change.
     pub demand_sensitive: bool,
+    /// The type stage's facts (TYPES.md), for the whole-program merge; `None` when the analysis
+    /// did not run.
+    pub types: Option<&'w fd_analysis::types::Types>,
     /// The addresses the function's final IR uses (`fd_data::scan_function`), by address.
     pub data_uses: &'w [fd_data::Use],
 }
@@ -149,8 +154,11 @@ pub struct Worker {
     /// The registers the lifted function may write (`fd_analysis::interface::written_registers`).
     written: RegSet,
     fact_buffers: FactBuffers,
+    decl: crate::typedecl::DeclScratch,
     uses: Vec<(Va, Use)>,
     demand_sensitive: bool,
+    /// The analysis ran on the current function (its `facts` describe it).
+    analyzed: bool,
     cfg: Cfg,
     dom: DomTree,
     regions: Regions,
@@ -195,8 +203,10 @@ impl Worker {
             resolver: ResolverBuffers::default(),
             written: RegSet::EMPTY,
             fact_buffers: FactBuffers::default(),
+            decl: Default::default(),
             uses: Vec::new(),
             demand_sensitive: false,
+            analyzed: false,
             cfg: Cfg::new(),
             dom: DomTree::new(),
             regions: Regions::new(),
@@ -284,6 +294,7 @@ impl Worker {
             uses: if ok { &self.uses } else { &[] },
             addresses: if ok { &self.facts.interface.addresses } else { &[] },
             demand_sensitive: ok && self.demand_sensitive,
+            types: (ok && self.analyzed).then_some(&self.facts.types),
             data_uses: if ok { &self.data_uses } else { &[] },
         }
     }
@@ -303,13 +314,15 @@ impl Worker {
         self.stats = FuncStats::default();
         self.uses.clear();
         self.demand_sensitive = false;
+        self.analyzed = false;
         self.facts.interface.clear();
+        self.facts.types.clear();
         if let Some(callees) = callees {
             self.count_callee_summaries(session, id, callees);
         }
-        let (verify, text_options, demand) = match work {
-            Work::Full { verify, text, demand } => (verify, Some(text), demand),
-            Work::SummaryOnly => (None, None, ResultDemand::Unknown),
+        let (verify, text_options, demand, declarations) = match work {
+            Work::Full { verify, text, demand, declarations } => (verify, Some(text), demand, declarations),
+            Work::SummaryOnly => (None, None, ResultDemand::Unknown, false),
         };
         let function = session.program().function(id);
         let entry = function.entry();
@@ -375,8 +388,10 @@ impl Worker {
             self.lap(&mut clock, Stage::Optimize);
         }
 
-        let (summary, well_formed) =
-            self.analyze_function(session, id, callees, component, verify, demand, &mut clock, &mut state);
+        let (summary, well_formed) = self.analyze_function(
+            session, id, callees, component, verify, demand, data.view, &mut clock, &mut state,
+        );
+        self.analyzed = true;
         publish(summary);
         // Publishing releases callers (the driver's work, not a stage's).
         clock = Instant::now();
@@ -418,6 +433,14 @@ impl Worker {
         data::write_header_lines(&mut self.text, data, entry, &self.data_uses);
         text::write_interface(&mut self.text, session, &self.func, &self.facts);
         text::close_header(&mut self.text);
+        if declarations && !self.facts.types.views.is_empty() {
+            crate::typedecl::write_views(
+                &mut self.text,
+                &self.facts.types,
+                session.imports.records(),
+                &mut self.decl,
+            );
+        }
         self.emit_function(session, data, function.code_size(), text_options);
         self.lap(&mut clock, Stage::Emit);
         (state, summary)
@@ -435,6 +458,7 @@ impl Worker {
         component: Option<u32>,
         verify: Option<VerifyOptions>,
         demand: ResultDemand,
+        view: &fd_data::View<'_>,
         clock: &mut Instant,
         state: &mut State,
     ) -> (Summary, bool) {
@@ -448,6 +472,7 @@ impl Worker {
         let names = session.names();
         let strings = ImageStrings(&names);
         let own = session.own_proto(id).and_then(|i| session.imports.own(i)).map(|p| (p, Evidence::Likely));
+        let address = |at: Va, value: u64| data::in_image(view, value) && data::is_address(view, at, value);
         let ctx = fd_analysis::Context {
             stack: facts.context(&is_check).stack,
             interface: InterfaceContext {
@@ -459,6 +484,13 @@ impl Worker {
                 written: Some(self.written),
                 verify: verify.is_some(),
                 result_demand: demand,
+            },
+            types: TypeContext {
+                facts: Some(&resolver),
+                records: Some(session.imports.records()),
+                own: session.own_proto(id).and_then(|i| session.imports.own_types(i)),
+                disabled: session.options().no_types,
+                address: Some(&address),
             },
         };
         let abi = session.abi();
@@ -476,6 +508,9 @@ impl Worker {
         self.stats.count_interface(&self.func, abi, &self.facts);
         self.record_uses();
         self.lap(clock, Stage::Analyze);
+        analyze_types_stage(&self.func, abi, &ctx, &mut self.facts, &mut self.analysis);
+        self.stats.types = self.facts.types.stats;
+        self.lap(clock, Stage::Types);
         let mut well_formed = true;
         if let Some(options) = verify {
             well_formed = self.check_ir("analyze", entry, false);
@@ -540,9 +575,17 @@ impl Worker {
             data,
             uses: &self.data_uses,
         };
-        self.fact_buffers.fill(&self.facts.interface);
-        let mut calls = self.fact_buffers.take_calls();
-        let facts = self.fact_buffers.facts(&mut calls, size);
+        self.fact_buffers.fill(
+            &self.func,
+            &self.facts.interface,
+            &self.facts.types,
+            session.imports.records(),
+        );
+        let lists = self.fact_buffers.take_lists();
+        let (mut calls, mut fields, mut structs) =
+            (detach_calls(lists.calls), detach_fields(lists.fields), detach_structs(lists.structs));
+        self.fact_buffers.fill_fields(&mut fields);
+        let facts = self.fact_buffers.facts(&mut calls, &fields, &mut structs, size);
         let input = EmitInput {
             func: &self.func,
             cfg: &self.cfg,
@@ -554,8 +597,9 @@ impl Worker {
             options: EmitOptions { addr_comments: options.addresses, ..EmitOptions::default() },
         };
         let result = f(&input, &mut self.emit, &mut self.ast_checker, &self.seeds, &mut self.text);
-        let calls = crate::facts::recycle(calls);
-        self.fact_buffers.return_calls(calls);
+        let structs = detach_structs(structs);
+        let lists = Lists { calls: detach_calls(calls), fields: detach_fields(fields), structs };
+        self.fact_buffers.return_lists(lists);
         result
     }
 
@@ -773,6 +817,7 @@ impl Worker {
                     None,
                     None,
                     ResultDemand::Unknown,
+                    &view,
                     &mut clock,
                     &mut state,
                 );

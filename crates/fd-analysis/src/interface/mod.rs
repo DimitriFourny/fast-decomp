@@ -165,6 +165,9 @@ pub struct Summary {
     pub params: ParamShape,
     /// Presentation: the result.
     pub result: ResultShape,
+    /// Presentation: the kinds of the parameters and the result, and the structures their
+    /// pointers reach (`docs/TYPES.md`).
+    pub types: crate::types::TypeShape,
 }
 
 impl Summary {
@@ -557,9 +560,15 @@ fn value_addresses(func: &Function, out: &mut Vec<u64>) {
             for (i, &arg) in func.args(inst).iter().enumerate() {
                 note(i, arg);
             }
-            for edge in func.block_succs(block).filter(|_| func.terminator(block) == Some(inst)) {
-                for &arg in func.edge_args(edge) {
-                    note(usize::MAX, arg);
+        }
+        // The block arguments of the terminator's edges.
+        for edge in func.block_succs(block) {
+            for &arg in func.edge_args(edge) {
+                if func.ty(arg) == ptr
+                    && let Some(c) = func.const_u64(arg)
+                    && c != 0
+                {
+                    out.push(c);
                 }
             }
         }

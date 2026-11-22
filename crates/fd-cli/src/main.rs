@@ -131,11 +131,12 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "bench",
-        usage: "bench FILE [--jobs N] [--repeat N] [--json] [--no-demand]",
+        usage: "bench FILE [--jobs N] [--repeat N] [--json] [--no-demand] [--no-types]",
         about: "Runs the whole pipeline (load, discovery, every function) into a null sink and prints\n\
                 the time per stage, functions/s, machine instructions/s, peak RSS and the counters of\n\
-                what was not understood. --repeat N reports the fastest of N complete runs.",
-        flags: &[("--repeat", true), ("--json", false), ("--no-demand", false), JOBS],
+                what was not understood. --repeat N reports the fastest of N complete runs. --no-types\n\
+                skips the type stage (to measure it).",
+        flags: &[("--repeat", true), ("--json", false), ("--no-demand", false), ("--no-types", false), JOBS],
         run: cmd_bench,
     },
     Command {
@@ -186,7 +187,11 @@ impl Args {
     }
 
     fn options(&self) -> Result<Options, Failure> {
-        Ok(Options { jobs: self.number("--jobs", 0)? as usize, ..Options::default() })
+        Ok(Options {
+            jobs: self.number("--jobs", 0)? as usize,
+            no_types: self.has("--no-types"),
+            ..Options::default()
+        })
     }
 
     fn func_options(&self) -> Result<FuncOptions, Failure> {

@@ -10,6 +10,7 @@ use fd_core::Diagnostic;
 use fd_discover::FuncId;
 
 use fd_analysis::interface::ResultDemand;
+use fd_analysis::types::unify::{TypeRecord, unify};
 
 use crate::data::DataCtx;
 use crate::demand::{self, DemandRecord};
@@ -93,10 +94,13 @@ impl Session {
         let text_lens: Vec<AtomicU64> = (0..n).map(|_| AtomicU64::new(0)).collect();
         let failure: Mutex<Option<io::Error>> = Mutex::new(None);
         let callees = Callees { schedule: &schedule, summaries: &summaries };
+        let declarations = sink.inline_declarations();
+        let type_records: Vec<OnceLock<TypeRecord>> = (0..n).map(|_| OnceLock::new()).collect();
         let full = Work::Full {
             verify: options.func.verify,
             text: options.func.text,
             demand: ResultDemand::Unknown,
+            declarations,
         };
 
         let durations: Vec<AtomicU64> = (0..n).map(|_| AtomicU64::new(0)).collect();
@@ -127,6 +131,9 @@ impl Session {
                     DemandRecord::new(self.program(), output.uses, output.addresses, output.demand_sensitive);
                 let _ = cell.set(record);
             }
+            if let Some(record) = output.types.and_then(TypeRecord::of) {
+                let _ = type_records[id.index()].set(record);
+            }
             text_lens[id.index()].store(output.text.len() as u64, Ordering::Relaxed);
             if wanted {
                 let _ = records[id.index()].set((output.state, output.stats));
@@ -151,6 +158,9 @@ impl Session {
         // Return demand: the functions whose result decision the callers' use changes get their
         // text again (their summaries are unchanged).
         let mut demand_reruns = 0u64;
+        // The type records of the second texts: a function whose result became `void` may
+        // number its structure tags differently, and its new text uses those.
+        let mut rerun_types: Vec<OnceLock<TypeRecord>> = Vec::new();
         let mut overrides: Vec<(FuncId, (State, FuncStats))> = Vec::new();
         if with_demand {
             let all: Vec<Option<&DemandRecord>> = demand_records.iter().map(OnceLock::get).collect();
@@ -164,6 +174,8 @@ impl Session {
                 .map(|f| (FuncId::from_u32(f as u32), demands[f]))
                 .collect();
             demand_reruns = reruns.len() as u64;
+            rerun_types = (0..reruns.len()).map(|_| OnceLock::new()).collect();
+            let rerun_types = &rerun_types;
             let rerun_records: Vec<OnceLock<(State, FuncStats)>> =
                 (0..reruns.len()).map(|_| OnceLock::new()).collect();
             self.pool().install(|| {
@@ -173,9 +185,17 @@ impl Session {
                     let index = rayon::current_thread_index().unwrap_or(0).min(workers - 1);
                     let mut slot = slots[index].lock().unwrap_or_else(|e| e.into_inner());
                     let slot = &mut *slot;
-                    let work = Work::Full { verify: options.func.verify, text: options.func.text, demand };
+                    let work = Work::Full {
+                        verify: options.func.verify,
+                        text: options.func.text,
+                        demand,
+                        declarations,
+                    };
                     let output = slot.worker.run(self, id, work, Some(callees), data, &mut |_| {});
                     let _ = rerun_records[k].set((output.state, output.stats));
+                    if let Some(record) = output.types.and_then(TypeRecord::of) {
+                        let _ = rerun_types[k].set(record);
+                    }
                     let function = self.program().function(id);
                     let entry = Entry {
                         id,
@@ -206,6 +226,20 @@ impl Session {
             }
         }
         let wall = clock.elapsed();
+        // The structures of connected functions, merged (TYPES.md section 3).
+        let unify_clock = Instant::now();
+        let all_types = type_records.iter().chain(&rerun_types).filter_map(OnceLock::get);
+        let table = unify(all_types, |va| {
+            let id = self.program().function_at(va)?;
+            summaries.get(id.index())?.get().map(|s| s.types)
+        });
+        let mut declarations = String::new();
+        if !table.structs.is_empty() && sink.takes_types() {
+            crate::typedecl::write_table(&mut declarations, &table, self.imports.records());
+        }
+        drop(type_records);
+        drop(rerun_types);
+        let unify_time = unify_clock.elapsed();
         let cpu = sys::process_cpu_nanos()
             .zip(cpu_before)
             .map(|(after, before)| Duration::from_nanos(after.saturating_sub(before)));
@@ -221,6 +255,8 @@ impl Session {
             wall,
             cpu,
             threads: workers,
+            unify: table.stats,
+            unify_time,
             ..RunStats::default()
         };
         let mut unlifted = Vec::new();
@@ -287,6 +323,9 @@ impl Session {
         }
         let stage_nanos: u64 = stats.stage_nanos.iter().sum();
         stats.driver_nanos = (busy.as_nanos() as u64).saturating_sub(stage_nanos);
+        if !declarations.is_empty() {
+            sink.types(self, &declarations)?;
+        }
         stats.output_bytes += sink.finish(self, &entries, &diagnostics)?;
         stats.finish = clock.elapsed();
         stats.peak_rss = sys::peak_rss_bytes();

@@ -169,12 +169,15 @@ every function (or those whose name contains `SUBSTR`, case-insensitive).
 - Default: `PATH` is a directory receiving `functions/<bucket>/<address>_<name>.c` (bucket = the
   address shifted right by 16, in hex: 64 KiB of address space per directory), `index.tsv`
   (`address size name state file`, by address), `diagnostics.tsv` (`function address severity
-  code message`; discovery's diagnostics have function `-`) and `fd_prelude.h`; when every
-  function is exported (no `--name`), also the data index ([DATA.md](DATA.md)): `strings.tsv`,
-  `globals.tsv`, `xrefs.tsv`, `vtables.tsv` and `globals.h` (below). Exporting into an earlier export
+  code message`; discovery's diagnostics have function `-`), `fd_prelude.h` and `types.h` (the
+  recovered structures of the image, merged; each function file also declares the views it
+  uses, docs/TYPES.md); when every function is exported (no `--name`), also the data index
+  ([DATA.md](DATA.md)): `strings.tsv`, `globals.tsv`, `xrefs.tsv`, `vtables.tsv` and
+  `globals.h` (below). Exporting into an earlier export
   replaces its `functions/` tree; a non-empty directory without `index.tsv` is refused.
 - `--single-file`: `PATH` is one `.c` file with every function in address order, starting with
-  `#include "fd_prelude.h"`; `fd_prelude.h` is written next to it.
+  `#include "fd_prelude.h"`, `#include "globals.h"` (when every function is exported) and the
+  structure declarations; `fd_prelude.h` and `globals.h` are written next to it.
 
 A summary line goes to standard error:
 
@@ -250,11 +253,11 @@ table	class	evidence	slot	function	name	installers
 
 ## bench
 
-`bench FILE [--jobs N] [--repeat N] [--json]`: load, discovery and every function into a null
+`bench FILE [--jobs N] [--repeat N] [--json] [--no-demand] [--no-types]`: load, discovery and every function into a null
 sink; prints the wall time per phase, the thread time per stage and of the driver, the critical
 path, the process CPU time, functions/s, machine instructions/s, peak RSS, output size, and the
 counters of what was not understood. `--repeat N` reports the fastest of N complete runs. `--json`
-prints the same as one JSON object (the input of `scripts/status.py`, which generates
+prints the same as one JSON object; `--no-types` skips the type stage (to measure it) (the input of `scripts/status.py`, which generates
 [STATUS.md](STATUS.md)).
 
 ```

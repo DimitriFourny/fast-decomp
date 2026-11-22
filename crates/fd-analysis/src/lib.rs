@@ -7,24 +7,28 @@
 //! - [`stack`]: frame addresses, slot promotion, saved registers, balance, call-site stack facts,
 //!   stack inputs, stack protector.
 //! - [`interface`]: summary (sound) and interface (presentation).
+//! - [`types`]: kinds, signedness, structures (presentation), and their whole-program merge.
 //! - [`check`]: the frame-aware equivalence check (validity check V3) for tests and self checks.
 
 pub mod check;
 mod dead;
 pub mod interface;
 pub mod stack;
+pub mod types;
 
 use fd_ir::{AbiDesc, Function};
 use fd_opt::{SimplifyScratch, SimplifyStats, simplify};
 
 use interface::{Interface, InterfaceContext, InterfaceScratch, InterfaceStats, Summary, analyze_interface};
 use stack::{FrameInfo, StackContext, StackScratch, StackStats, analyze_stack};
+use types::{TypeContext, TypeScratch, Types, analyze_types};
 
 /// What the pipeline tells the analysis about the image.
 #[derive(Clone, Copy, Default)]
 pub struct Context<'a> {
     pub stack: StackContext<'a>,
     pub interface: InterfaceContext<'a>,
+    pub types: TypeContext<'a>,
 }
 
 /// What the analysis found out about one function. Reused across functions.
@@ -33,6 +37,7 @@ pub struct Facts {
     pub frame: FrameInfo,
     pub summary: Summary,
     pub interface: Interface,
+    pub types: Types,
 }
 
 /// Reusable state: one per worker thread.
@@ -42,6 +47,7 @@ pub struct AnalysisScratch {
     pub stack: StackScratch,
     pub interface: InterfaceScratch,
     pub simplify: SimplifyScratch,
+    pub types: TypeScratch,
 }
 
 impl AnalysisScratch {
@@ -76,6 +82,7 @@ pub fn analyze(
 ) -> AnalysisStats {
     let mut stats = analyze_stack_stage(func, abi, ctx, out, scratch);
     analyze_interface_stage(func, abi, ctx, out, scratch, &mut stats);
+    analyze_types_stage(func, abi, ctx, out, scratch);
     stats
 }
 
@@ -125,4 +132,25 @@ pub fn analyze_interface_stage(
         out.interface.refresh(func, &out.frame);
     }
     stats.output_insts = func.num_live_insts() as u32;
+}
+
+/// The type stage (after [`analyze_interface_stage`]): fills `out.types` and the type shape of
+/// `out.summary`. Changes nothing in `func`.
+pub fn analyze_types_stage(
+    func: &Function,
+    abi: &AbiDesc,
+    ctx: &Context,
+    out: &mut Facts,
+    scratch: &mut AnalysisScratch,
+) {
+    analyze_types(
+        func,
+        abi,
+        &ctx.types,
+        &ctx.interface,
+        &out.interface,
+        &mut out.summary,
+        &mut out.types,
+        &mut scratch.types,
+    );
 }

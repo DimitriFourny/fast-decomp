@@ -429,7 +429,7 @@ impl Printer<'_> {
     }
 
     /// The node in its natural representation.
-    fn natural(&mut self, id: ExprId, ctx: Ctx) {
+    pub(crate) fn natural(&mut self, id: ExprId, ctx: Ctx) {
         let ast = self.ast;
         let node = ast.exprs[id];
         let bits = node.ty.bits();

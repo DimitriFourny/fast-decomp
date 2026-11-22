@@ -112,7 +112,9 @@ fn disasm_ir_and_decompile_one_function() {
     );
     let text = ok(&["decompile", s(&file), "--function", "main", "--verify"]);
     assert!(text.starts_with("/* main @ 0x") && text.contains("state ok"), "{text}");
-    assert!(text.contains("\n */\n// 0x") && text.contains(" main(") && text.ends_with("}\n"), "{text}");
+    // Between the header and the function: the declarations of the structures it uses.
+    let after_header = text.contains("\n */\n// 0x") || text.contains("\n */\nstruct ");
+    assert!(after_header && text.contains(" main(") && text.ends_with("}\n"), "{text}");
     let entry = text.split_whitespace().nth(3).expect("address");
     assert_eq!(
         ok(&["decompile", s(&file), "--address", entry]),

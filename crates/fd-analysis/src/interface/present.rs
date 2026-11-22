@@ -744,9 +744,16 @@ fn decide_result(
             vec
         } else if value(int) && value(vec) {
             // Both written everywhere (a float result next to an integer call result, or the
-            // reverse): the integer register, as a heuristic.
+            // reverse): the vector register when every exit computes it as a float and the
+            // integer register holds a value nothing else reads (TYPES.md), else the integer
+            // register; a heuristic either way.
             out.notes.push("integer and vector result registers both written at every exit");
-            int
+            let float = vec.is_some_and(|reg| crate::types::float_at_every_exit(func, reg));
+            if float && int.is_some_and(|reg| crate::types::leftover_at_every_exit(func, reg)) {
+                vec
+            } else {
+                int
+            }
         } else {
             None
         };

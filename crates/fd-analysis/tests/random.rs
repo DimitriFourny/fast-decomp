@@ -25,7 +25,8 @@ fn random_programs() {
     let mut facts = Facts::default();
     let mut checker = FrameChecker::new();
     let (mut func, mut optimized) = (Function::new(&test_isa::ISA), Function::new(&test_isa::ISA));
-    let ctx = Context { stack: StackContext::default(), interface: Default::default() };
+    let ctx =
+        Context { stack: StackContext::default(), interface: Default::default(), types: Default::default() };
     let (mut promoted, mut compared) = (0u64, 0u64);
     for seed in 0..count {
         for config in [

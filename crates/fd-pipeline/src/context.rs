@@ -75,6 +75,7 @@ impl AnalysisFacts {
                 escape_rule: EscapeRule::WholeFrame,
             },
             interface: Default::default(),
+            types: Default::default(),
         }
     }
 }

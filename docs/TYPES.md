@@ -1,0 +1,264 @@
+# fd-analysis: types and structures
+
+`fd_analysis::types` runs after the interface stage, once per function, and says what each
+value is (an integer, a pointer, a float), which structures pointers reach and where their fields
+are. It is **presentation only**: it changes no IR and no sound summary set, and the emitter keeps
+the text exact whatever the types say (EMIT.md: every declared type prints the conversions its
+uses need). A whole-program pass after the bottom-up run merges the structures of connected
+functions into one declaration per structure (`types.h`).
+
+Code: `crates/fd-analysis/src/types/` (`mod.rs` data model, `infer.rs` the per-function lattice,
+`shapes.rs` structures from accesses, `unify.rs` the whole-program merge);
+`crates/fd-pipeline/src/facts.rs` (conversion to `fd_emit::Facts`), `typedecl.rs` (C
+declarations), `resolver.rs` (library C types for the stage), `run.rs` (the merge in a run).
+
+```rust
+let ctx = Context { stack, interface, types: TypeContext { facts: Some(&resolver), records: Some(&records), own, disabled: false, address: Some(&is_image_address) } };
+fd_analysis::analyze(&mut func, abi, &ctx, &mut facts, &mut scratch);   // stack, interface, types
+// facts.types: Types (values, params, result, views, fields, merges, links)
+// facts.summary.types: TypeShape (what callers read)
+let table = fd_analysis::types::unify::unify(records, |callee| shape_of(callee));   // after the run
+```
+
+## 1. The lattice (`infer.rs`)
+
+**Classes.** Values that are copies of each other are one class (union-find, the smaller id is
+the root, so the result does not depend on the order of unions): a block parameter and its
+non-constant arguments, a scalar `select` and its non-constant arms. Constants never join (one
+`const 0` is a null pointer here and an integer there). A block parameter whose value reaches only
+exits and call snapshots (a register merged at a join and then returned unchanged: unrelated
+values left in `rax` on different paths) joins nothing; "used" is a backward marking from every
+operand other than an exit snapshot, through parameters (8 rounds at most; what is not reached
+stays apart, which only loses evidence).
+
+**Evidence** is a set of flags per class:
+
+| Flag | Set by | Evidence |
+| --- | --- | --- |
+| `ADDR` | the base of a `Load`/`Store` address (below) | proven |
+| `PTR` | passed to a pointer parameter of a prototype bound by identity or of a callee whose shape says pointer; a pointer result of either; pointer arithmetic; compared for equality with a pointer | proven (a chain of proven facts) |
+| `PTR_LIKELY` | the same from a name-only prototype or a `likely` callee kind | likely |
+| `FLOAT` / `FLOAT_LIKELY` | operand or result of a scalar float operation (`fadd`, `fcmp`, `fconvert`, `sitof` result, `ftosi` operand...), a float prototype parameter | proven / likely |
+| `SIGNED` / `UNSIGNED` | signed / unsigned comparisons, divisions, `ashr`/`lshr`, `sext`, `sitof`/`uitof`, `smin`..., the signedness of a prototype's integer parameter | |
+| `NOT_PTR` | a product, quotient, shifted value; `p - q` of two pointers; a 64-bit integer prototype parameter (`size_t`) | |
+| `FRAME` | derived from the stack pointer: the emitter names frame locations itself | |
+| `ORIGIN` | an entry value, a call result, a 64-bit load, a block parameter: where a structure may be anchored | |
+| `INIT_CONST`, `STEPPED` | a block parameter receiving a constant; a class that adds a constant to itself | (counters) |
+
+**Addresses.** An address is decomposed into `base + offset (+ index * stride)` through `add` of
+constants and of index terms (`x * c`, `x << c`, extensions, and values whose class is an integer:
+a counter that starts at a constant and steps, or a class with `NOT_PTR`/`SIGNED`); in `a + b`
+with neither an index, the side with pointer evidence is the base, else the sum itself is the
+address and neither side gets evidence. An index with a constant base (a global table) has no
+base. The base's class gets `ADDR`.
+
+**Pointer arithmetic** to a fixpoint (6 rounds; real code settles in 2): forward, `p ± int` and
+`p & mask` are pointers; backward, a pointer `x + c` (or `+ index`) makes `x` a pointer; `p - q`
+of two pointers is an integer; anything derived from a frame address is a frame address; `a == b`
+with one side a pointer makes the other one.
+
+**Decision** per class, for a value of `w` bits: frame or 1 bit → no type (the emitter prints
+`bool`); pointer evidence, 64 bits, no float and no `NOT_PTR` → **pointer** (proven if `ADDR` or
+`PTR`, else likely); float evidence without pointer evidence, 32 or 64 bits → **float**; pointer
+and float, or pointer and `NOT_PTR` → **integer** (a conflict, counted: never invented); integer
+evidence → integer, **signed** when only signed uses. A 128-bit vector value is never a float here
+(the emitter cannot declare it narrower; INTERFACE.md's `double` parameters keep their class).
+
+**Parameters and result.** A parameter's type is its entry value's class; a parameter narrower
+than its register (INTERFACE.md) takes the class of its truncation (`int32_t a1` when used
+signed). The result is the meet of the returned values (constants aside): one type when they all
+agree.
+
+**The `rax`/`xmm0` tie** (INTERFACE.md section 3; in `decide_result`): when both are written at
+every exit, `xmm0` is the result if every return gives it a float (a float operation's result in
+the low lane, a constant or a loaded value), at least one is computed by a float operation, and
+`rax` holds at every exit a non-constant value nothing but the returns reads (a leftover: a
+flags word tested and then left there); otherwise `rax` (`node_new` stores through its `calloc`
+result in `rax` while a `double` is left in `xmm0`; `return 0;` is a result). A callee's result in `xmm0` is no evidence
+(a call leaves something there whatever it returns). `likely`, like the rule it refines.
+
+## 2. Structures (`shapes.rs`)
+
+**Accesses.** Every `Load`/`Store` through a decomposed base: (base class, offset, width 8–128,
+read or write, the value, the index stride or 0).
+
+**Pointer fields (Steensgaard, per function).** Two 64-bit pointer values read from or written to
+the same offset of the same class are one class; repeated until nothing merges (8 rounds). So
+`p = p->next` through a loop parameter makes the field point to its own structure, and a pointer
+read twice from one field has one structure.
+
+**Views.** A pointer class with an origin gets a structure view when it has *field-like* accesses
+(two distinct constant offsets, or one other than 0), a tag from a callee, or a library record.
+Not a structure: a cursor that steps through an array of one element width (the unrolled `v[i]`,
+`v[i+1]` with `p += 16`); bytes read at several offsets (a varint, a header: a byte buffer far
+more often than a structure of bytes); a base that is also indexed with stride `w` and read
+only at constant multiples of `w` (4 or 8 bytes), none of them a pointer to its own class
+(`argv[1]` next to `argv[i]`: an array). The broader rule "every element read is a pointer" was
+measured and not kept: it removed about 1,000 of SQLite's 12,000 views and lost real fields.
+Fields: one per distinct (offset, width) of constant offsets in `[0, 1 MiB)`, with their kind
+(the decision of every accessed value's class: pointer, float, integer, unknown when they
+disagree), read/written, and the view their pointer values reach. A stored constant is no
+evidence, except a 64-bit one that `TypeContext::address` says is an address of the image (in a
+section, and materialised as an address by the instruction it comes from, the data scan's rule:
+a `lea`, or a load of a pointer slot the simplifier folded): that field is a pointer field. So
+an object's vtable pointer at offset 0 (`v5->field_0x0 = (uint64_t)&vtable_6Circle;`) is a
+pointer field (`cpp-gcc-O2`: Circle is {vtable pointer, double}); an object with only its vtable
+pointer accessed at offset 0 is a plain pointer, like any single access at offset 0. Indexed accesses are recorded as arrays (`offset`, `stride`, width) but not printed as
+fields (the emitter keeps the pointer arithmetic).
+
+**Tags.** A tag is (owner function's entry address, index): the argument slot of a parameter,
+16 for the result, 32 + n for other bases in id order; printed `s_<owner hex>_<index>`.
+Deterministic for any thread count and stable under changes elsewhere in the program. A class
+with no field of its own whose value is passed to (or returned by) a callee whose shape gives a
+tag *adopts* that tag (a wrapper prints its callee's structure); a class with fields has its own
+tag and records the pair (own, callee's) in `merges` for the whole-program pass. A class with a
+prototype's record pointer (`struct tm *`) is that library record: the record's name, size and
+field names.
+
+**Field names** depend on the offset and width only, so that every function's view of one
+structure agrees with every other's: `field_0x<offset>` when the width is the natural one for the
+offset's alignment (64 bits at a multiple of 8, 32 at a multiple of 4, 16 at a multiple of 2, 8
+otherwise), `field_0x<offset>_<bits>` for other widths. Library fields keep their names.
+
+## 3. The whole-program merge (`unify.rs`)
+
+Each function contributes a `TypeRecord` (its views with their fields, its merges, and its
+*links*: tags passed to, or returned by, direct callees whose facts were unknown, i.e. inside its
+own call-graph cycle). After the run (and return demand), links are resolved against the callee's
+published shape. Union-find over tags, candidates in sorted order then the pointer fields their
+merges connect (Steensgaard), but **a merge happens only when the layouts are compatible and
+related**: every pair of overlapping fields is nested, and a narrower field may lie only inside an
+integer one (a byte test of a flags word; a byte inside a pointer or a float is another
+structure); fields at one place agree in kind; and the two share a field (same offset and width)
+or one has none (a value only passed on). The pointees of one field need only compatibility (the
+field says they are one type). Without these tests a polymorphic parameter (`sqlite3DbFree(db,
+p)`, a generic list) glued 1,353 of SQLite's tags into one structure; with compatibility alone
+`Mem`, `Index`, `Table` and `sqlite3_context` were still one component (438 tags). A merge moves
+the smaller component's fields into the larger one's (union by size; a sorted list up to 32
+fields, an ordered map beyond): `O(n log² n)`. A component is named by its smallest tag; its other
+tags are aliases (`#define s_1500_0 s_14d0_0` in `types.h`). Return demand's second texts
+contribute their records too (a function whose result became `void` numbers that structure as a
+local one). A library record keeps its name (`struct tm`), its size and, as comments, the names of
+its members at the recovered fields.
+
+## 4. Text (`facts.rs`, `typedecl.rs`)
+
+`Facts` gets: per parameter `TypeHint::Ptr { pointee }`, `Float`, `Int { signed: true }` (narrow
+ones `Int`/`Bits` of their width); the result's hint; a `ValueFact` per pointer, float or signed
+value; a `StructFact` per view with its fields' names. The emitter prints `p->field` only for an
+access of the field's width at its offset through a pointer variable of that structure.
+
+**Exactness.** A declaration makes every field byte-exact, so `p->field_0x10` means exactly
+`*(uint32_t *)((char *)p + 0x10)`: the structure is `__attribute__((packed))` (no padding the
+compiler chooses), gaps are explicit `uint8_t _pad_0x<offset>[n]` members, overlapping fields go
+into different members of an anonymous union of packed structures (each padded from offset 0),
+a `_Static_assert` checks the size, and every field has the **unsigned integer type of its width**
+(the type the emitter reads and writes it as; a pointer or float field says so in a comment:
+declaring it `struct s *` would make `p->f + 1` pointer arithmetic). Every declaration is marked
+`likely` (a recovered layout is a presentation fact).
+
+Where declarations go: a function's text (`decompile`, directory exports) declares the views it
+uses, with the fields it accesses, before the function. The merged structures go once per image
+to the sink (`Sink::types`): `types.h` in a directory export, after the prelude in a single-file
+export (whose function texts then declare nothing: `Sink::inline_declarations`).
+
+**Validity checks.** `fd-pipeline/tests/types.rs` decompiles the functions of a fixture with and
+without the type stage (`Options::no_types`), compiles both texts with `gcc`, runs both on the same
+memory (an arena of null and pointer words) and requires equal results and equal memory; a
+mutated declaration (one padding byte) is caught. `fast-decomp selfcheck` (AST against IR) passes
+on `m-gcc-O2`, `sqlite-gcc-O2`, `sqlite-pe-O2.exe`, `lua-gcc-O2`. `tests/types.rs` in
+`fd-analysis` covers every inference rule and conflict, gaps, overlaps, negative offsets, arrays,
+nested pointer fields, the `p = p->next` loop, array cursors, adoption, prototypes and library
+records, results, links, the merge's compatibility test, Steensgaard across functions and its
+order independence, field names. `types.h` of SQLite compiles (`gcc -fsyntax-only -Wall`).
+
+## 5. `Summary` additions
+
+`Summary::types: TypeShape` (72 bytes): 2 bits of `Kind` per argument slot, the slots used signed
+and the slots only `likely`, the result's kind, signedness and evidence, and the tags of the
+pointer parameters in the six integer slots and of the result. Callers read kinds for their
+arguments and call results, and adopt or pair tags. Within a call-graph cycle nothing is known:
+links carry the pairs to the whole-program pass.
+
+## 6. Accuracy against the source
+
+`scripts/types_check.py SOURCE EXPORT` (the functions `scripts/sig.py` compares; parameters by
+position where the printed list has the source's length; the C declarations of the function files
+are read). Before = `main` without the type stage (no pointer was ever printed).
+
+| Build | params: pointer recall | precision | results: pointer recall | precision | before (recall) |
+| --- | --- | --- | --- | --- | --- |
+| `sqlite-gcc-O2` | 2,218 / 2,599 (85.3 %) | 2,218 / 2,218 (100 %) | 38 / 187 (20.3 %) | 38 / 64 (59.4 %; 25 of the others are void in the source) | 0 % |
+| `sqlite-clang-O2` | 2,462 / 2,836 (86.8 %) | 99.9 % | 29 / 201 (14.4 %) | 55.8 % | 0 % |
+| `sqlite-gcc-O0` | 2,792 / 4,507 (61.9 %) | 100 % | 53 / 335 (15.8 %) | 55.8 % | 0 % |
+| `lua-gcc-O2` | 898 / 979 (91.7 %) | 98.7 % | 25 / 83 (30.1 %) | 80.6 % | 0 % |
+
+open-decomp: 2 of 195 pointer results printed as pointers on x86-64 SQLite. Integers of a known
+source type (`sqlite-gcc-O2` parameters): width agrees 706 of 1,017 (78 before the narrow
+parameters), signedness 422 (235 before). The result tie: `sqlite3_value_double` is now a
+`xmm0` result on `sqlite-gcc-O2` (no tie decision went wrong on the four builds at `-O2`); on
+`-O0`, `unixCurrentTime` (an `int` result loaded from the frame and only returned, next to a
+`double` in `xmm0`) went wrong; `sqlite3MemRealValueNoRC` and `sqlite3_column_double` stay
+integer (one exit forwards a callee's `xmm0`, which is no evidence).
+
+Why pointers are missed: parameters only passed to indirect calls or not used
+(`sqlite3_mutex_enter(p)` → `xMutexEnter(p)`, `UNUSED_PARAMETER`), and results: a loaded field
+returned unchanged (`sqlite3_db_handle`: `return p->db`) is a pointer only for its callers;
+the bottom-up order cannot see that (a top-down "kind demand" pass like return demand would).
+
+**Structures** (`--structs`, DWARF of the amalgamation built `-g` with the corpus's defaults;
+the recovered structure is the merged one printed most often for parameters declared `T *`):
+
+| Structure | size | scalar members | recovered fields | exact | inside a member | wrong | missing |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `Mem` | 56 | 15 | 16 | 12 | 4 | 0 | 0 |
+| `Vdbe` | 312 | 45 | 34 | 27 | 1 | 6 | 15 |
+| `Btree` | 72 | 15 | 15 | 15 | 0 | 0 | 0 |
+| `BtCursor` | 296 | 22 | 31 | 22 | 6 | 3 | 0 |
+| `Pager` | 312 | 63 | 72 | 61 | 8 | 3 | 0 |
+| `sqlite3` | 800 | 117 | 138 | 108 | 28 | 2 | 7 |
+| `Parse` | 440 | 73 | 70 | 66 | 3 | 1 | 6 |
+| `Expr` | 72 | 22 | 25 | 15 | 5 | 5 | 1 |
+| `Table` | 120 | 25 | 22 | 19 | 2 | 1 | 2 |
+| `Token` | 16 | 2 | 2 | 2 | 0 | 0 | 0 |
+| total | | 399 | 425 | 347 | 57 | 21 | 31 |
+
+With the compatibility test alone (no shared field required, narrower fields allowed inside
+pointers, 128-bit copies as fields) the same table read 358 exact, 137 inside, 103 wrong, 24
+missing: over-merged structures (`Mem` with 66 fields, most beyond its 56 bytes).
+"Inside" fields are narrower reads of a member (a byte test of a flags word) or parts of arrays
+and nested structures; "wrong" ones straddle members (a compiler's merged store of two adjacent
+members) or lie beyond the size (a pointer that also walks an array of the structure).
+
+## 7. Cost
+
+| Binary | types stage (thread time) | share of the function phase | merge (wall) | tags → structures | fields |
+| --- | --- | --- | --- | --- | --- |
+| `sqlite-gcc-O2` | 102 ms | 6.3 % | 9 ms | 6,980 → 3,840 | 9,524 |
+| `godot-win64.exe` | 4.8–6.4 s | 6.5 % | 0.6 s | 381,046 → 296,368 | 811,940 |
+
+(`fast-decomp bench --jobs 6`, Godot through `tools/heavy -m 6G`; shared machine, ±30 %.) On
+Godot against `--no-types` (same binary, two pairs of runs): process CPU time of the function
+phase +7 % and +12 % (74.5 / 69.5 s, 75.7 / 67.8 s), peak RSS +173 MB and +280 MB (one
+`TypeRecord` per function with structures, kept until the merge, and the merge's tables). The merge is serial; with union by
+size and lists that become ordered maps beyond 32 fields it went from 2.35 s (a sorted list copied
+on every merge, quadratic when a large structure absorbs many small ones) to 0.58 s. No
+allocation per function in the stage (scratch reused). Godot: 562,636 views (242,042 adopted
+from callees, 10,769 library records), 4.1 M pointer values, 11,929 conflicts.
+
+## 8. Limits
+
+- Pointee types other than structures are not printed (`void *`, not `uint32_t *` or
+  `const char *`): `TypeHint::Ptr` names a structure or nothing. Library typedef names
+  (`size_t`, `HANDLE`) are not printed either.
+- A field is always declared as an unsigned integer; a float field loaded as a float prints as a
+  raw access (`*(double_u *)...`), and a field read through a variable holding `p + c` prints raw.
+- 128-bit vector registers used as `double` (parameters, results) keep `uint128_t`.
+- Frame objects (`local_48`) have no structure type: the emitter owns the frame layout and
+  `Facts` has no frame types.
+- Arrays are recorded, not printed; a pointer that walks an array of structures merges the
+  following elements' fields into the structure (see `Mem` above).
+- Results are typed bottom-up only (see section 6); a structure's size is unknown unless it is a
+  library record.
+- Steensgaard within a function trusts the class: a block parameter that really holds two kinds
+  of objects merges their structures.

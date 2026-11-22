@@ -48,8 +48,11 @@ import stubs named `__stack_chk_fail`, `__stack_chk_fail_local`, `__security_che
 FuncGraph (Function::graph) → fd_x86::lift (ABI of the image, bytes by Va, the call resolver)
   → fd_opt::optimize_with (the image's read-only bytes as ConstMemory, premise P5)
   → fd_analysis::analyze (dead cycles, stack frame, interface, re-simplifications)
+  → fd_analysis::analyze_types_stage (TYPES.md; `Options::no_types` skips it)
   → [summary published here] → data scan (fd_data::scan_function) → Cfg, DomTree → fd_structure::structure
-  → text: comment header (with the signature line, strings, globals, vtable slots) + fd_emit::emit
+  → text: comment header (with the signature line, strings, globals, vtable slots)
+    + the structures the function uses + fd_emit::emit (C, with the interface's and the type
+    stage's Facts)
 ```
 
 **Data** ([DATA.md](DATA.md), `data.rs`). A run (and `decompile_one`, `ir_text`) builds the
@@ -103,8 +106,8 @@ one per function).
 `SizeCutoff`, `VerifyFailed`, `InternalError`. `FuncStats`: blocks, unresolved jumps, unknown
 block ends and unproven tables of the graph, `LiftStats`, SSA, optimized and analyzed IR sizes, the
 stack premises used, structure
-`Metrics`, summaries seen / missing / recursive, nanoseconds per `Stage` (`graph lift optimize
-analyze structure emit verify`).
+`Metrics`, summaries seen / missing / recursive, the type stage's counters, nanoseconds per `Stage`
+(`graph lift optimize analyze types structure emit verify`).
 
 The text is a C comment header (name and address; bytes, blocks, instructions, discovery source
 and confidence, state; discovery flags; every call site with its target named, `(import)` for
@@ -236,22 +239,28 @@ sink's `finish` gets every function in address order.
 
 `Sink`: `start(session, functions, workers)`, `function(worker, entry, text)` (concurrent, any
 order), `replace(worker, entry, text, old_len)` (return demand's second texts, after every
-`function` call), `data(session, index) -> bytes` (default: nothing), `finish(session, entries,
-diagnostics) -> bytes`. `DirSink` rewrites the file,
-`FileSink` and `MemorySink` keep the second text in a second table that wins, `NullSink` corrects
-its byte count.
+`function` call), `data(session, index) -> bytes` (default: nothing), `types(session,
+declarations)` (the merged structure declarations of the image, once, after `data` and before
+`finish`; TYPES.md), `finish(session, entries, diagnostics) -> bytes`. `DirSink` rewrites the
+file, `FileSink` and `MemorySink` keep the second text in a second table that wins, `NullSink`
+corrects its byte count. `inline_declarations()` (default yes) says whether each function text
+declares the structures it uses (`FileSink` says no: the declarations come once, after the
+prelude); `takes_types()` (default yes; `NullSink` no) whether the declarations are written at
+all. After the bottom-up pass (and return demand) the run merges every function's `TypeRecord`
+(`fd_analysis::types::unify`; `RunStats::unify`, `unify_time`).
 
 - `DirSink`: `functions/<entry >> 16, hex>/<entry hex>_<name>.c` (name characters outside
-  `[A-Za-z0-9_.-]` become `_`, at most 96 kept), and `fd_prelude.h` (`fd_emit::PRELUDE`) at the
-  root. A bucket is 64 KiB of address space: godot's
+  `[A-Za-z0-9_.-]` become `_`, at most 96 kept), `fd_prelude.h` (`fd_emit::PRELUDE`) and
+  `types.h` (the merged structures) at the root. A bucket is 64 KiB of address space: godot's
   138,419 functions land in 1,366 directories of at most 1,656 files, node's 104,144 in 649 of at
   most 2,486. Workers write their files directly. `finish` writes `index.tsv` (`address size name
   state file`) and `diagnostics.tsv` (`function address severity code message`: discovery's
   diagnostics first with function `-`, then the run's by function; tabs and newlines in messages
   become spaces). `data` writes `strings.tsv`, `globals.tsv`, `xrefs.tsv`, `vtables.tsv` and
-  `globals.h` (CLI.md).
-- `FileSink`: one `.c` file, functions in address order, after a comment line and
-  `#include "fd_prelude.h"`; the prelude is written next to the file. Each worker appends to its own spool file
+  `globals.h` (CLI.md); `types` writes `types.h`.
+- `FileSink`: one `.c` file, functions in address order, after a comment line,
+  `#include "fd_prelude.h"`, `#include "globals.h"` (written next to the file by `data`) and the
+  structure declarations; the prelude is written next to the file. Each worker appends to its own spool file
   (`<file>.spool<N>`, 1 MiB buffered); the sink records (worker, offset, length) per function, and
   `finish` copies the texts in address order into the file and deletes the spools. Memory is
   bounded whatever the output size (godot: 1.66 GB written, peak RSS 690 MB, the same as the

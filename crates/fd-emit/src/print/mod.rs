@@ -624,16 +624,31 @@ impl Printer<'_> {
         self.var_name(var);
         self.out.push_str(" = ");
         // A pointer variable takes a pointer.
-        if let VarClass::Pointer(pointee) = self.ast.vars[var].class
-            && self.s.reprs.get(value.index()) != Some(&Repr::P)
-        {
-            self.out.push('(');
-            self.pointer_type(pointee);
-            self.out.push(')');
-            return self.expr(value, Want::Z, Ctx::UNARY);
+        if let VarClass::Pointer(pointee) = self.ast.vars[var].class {
+            return self.as_pointer(pointee, value);
         }
         let want = self.assign_want(var);
         self.expr(value, want, Ctx::NONE);
+    }
+
+    /// `value` as a pointer of class `Pointer(pointee)`: as it is when it is a variable of that
+    /// class, else converted (`(struct s *)v1`, `(void *)(a1 + 8)`).
+    /// Printed at the top of an expression (an assignment's or a `return`'s value).
+    fn as_pointer(&mut self, pointee: u32, value: crate::ExprId) {
+        let ast = self.ast;
+        if let crate::ast::Expr::Var(v) = ast.expr(value)
+            && ast.vars[v].class == VarClass::Pointer(pointee)
+        {
+            return self.natural(value, Ctx::NONE);
+        }
+        self.out.push('(');
+        self.pointer_type(pointee);
+        self.out.push(')');
+        if self.s.reprs.get(value.index()) == Some(&Repr::P) {
+            self.natural(value, Ctx::UNARY);
+        } else {
+            self.expr(value, Want::Z, Ctx::UNARY);
+        }
     }
 
     fn block(&mut self, first: StmtId) {
@@ -964,7 +979,18 @@ impl Printer<'_> {
                             if self.facts.result.is_none() {
                                 write_reg_comment(self.out, "", isa.reg_name(reg));
                             }
-                            self.expr(arg.value, Want::Int, Ctx::NONE);
+                            // A function declared to return a pointer returns one.
+                            match self.facts.result.and_then(|result| result.ty) {
+                                Some(TypeHint::Ptr { pointee })
+                                    if self.ast.ty(arg.value).bits() == u32::from(isa.ptr_bits) =>
+                                {
+                                    let pointee = pointee
+                                        .filter(|&index| (index as usize) < self.facts.structs.len())
+                                        .unwrap_or(u32::MAX);
+                                    self.as_pointer(pointee, arg.value);
+                                }
+                                _ => self.expr(arg.value, Want::Int, Ctx::NONE),
+                            }
                             self.out.push(';');
                         }
                         // Left out because it holds what a call left there (the only entry of

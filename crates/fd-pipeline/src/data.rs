@@ -262,7 +262,7 @@ pub fn write_files(dir: &Path, session: &Session, index: &DataIndex) -> io::Resu
         ("globals.tsv", write_globals),
         ("xrefs.tsv", write_xrefs),
         ("vtables.tsv", write_vtables),
-        ("globals.h", write_globals_h),
+        (crate::sink::GLOBALS_FILE, write_globals_h),
     ] {
         let mut out =
             Counting { inner: BufWriter::with_capacity(1 << 20, File::create(dir.join(name))?), bytes: 0 };
@@ -271,6 +271,15 @@ pub fn write_files(dir: &Path, session: &Session, index: &DataIndex) -> io::Resu
         total += out.bytes;
     }
     Ok(total)
+}
+
+/// `globals.h` alone, at `path` (next to a single-file export); returns the bytes written.
+pub(crate) fn write_globals_file(path: &Path, session: &Session, index: &DataIndex) -> io::Result<u64> {
+    let view = session.view();
+    let mut out = Counting { inner: BufWriter::with_capacity(1 << 20, File::create(path)?), bytes: 0 };
+    write_globals_h(&mut out, session, &view, index)?;
+    out.inner.flush()?;
+    Ok(out.bytes)
 }
 
 type Writer = fn(&mut dyn Write, &Session, &View<'_>, &DataIndex) -> io::Result<()>;
