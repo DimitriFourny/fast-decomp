@@ -9,6 +9,7 @@ do), and the tool is **fast** (whole-program, parallel, no cache needed).
 - [Status](docs/STATUS.md): what the pipeline does on the test corpus, measured. [Performance](docs/PERF.md):
   where the time goes.
 - [Command line](docs/CLI.md): every command and option.
+- [C++ classes](docs/CLASSES.md): the class model, its accuracy, its API.
 
 ```sh
 cargo build --release            # target/release/fast-decomp
@@ -24,7 +25,10 @@ arguments and results from callee summaries and library prototypes), types (poin
 signedness) and structures merged over the whole program (`types.h`), control-flow structuring, and
 C text. Names come from symbols, PDB and DWARF debug information, demangled (Itanium, MSVC, Rust) and
 made into unique C identifiers. A data index lists the strings, globals, cross references and vtables
-of the image. Everything runs bottom-up over the call graph on all cores; the output is the same for
+of the image. C++ classes are recovered from the vtables, RTTI (Itanium and MSVC) and the code of
+constructors and destructors: the hierarchy (inferred, and marked `likely`, without RTTI), every
+virtual slot with its function and the class that owns it, constructor and destructor candidates,
+object sizes, and names for the functions only vtables know (`Window::vf12`, `Label::~Label`). Everything runs bottom-up over the call graph on all cores; the output is the same for
 any number of threads. Mach-O arm64 images can be inspected with `info` only.
 
 ```sh
@@ -34,10 +38,13 @@ fast-decomp disasm ./app --function main                # blocks, instructions, 
 fast-decomp ir ./app --address 0x401230 --stage ssa     # IR at a stage (lifted, ssa, opt, analyzed)
 fast-decomp decompile ./app --function main             # one function, C, to stdout
 fast-decomp export ./app --out ./app-decomp             # one file per function, index.tsv, types.h,
-                                                        # strings.tsv, globals.tsv, xrefs.tsv, vtables.tsv
+                                                        # strings.tsv, globals.tsv, xrefs.tsv, vtables.tsv,
+                                                        # classes.tsv, methods.tsv
 fast-decomp strings ./app --grep error                  # the strings and the functions using them
 fast-decomp xrefs ./app --address 0x4c2a10              # who uses an address, what a function uses
 fast-decomp vtables ./app                               # vtables, their classes and slots
+fast-decomp classes ./app --tree --name Control         # the class hierarchy around a class
+fast-decomp class ./app --name Window                   # one class: bases, vtables, slots, owners
 fast-decomp bench ./app --profile                       # time per stage and phase, memory
 fast-decomp selfcheck ./app --sample 2000               # every checker after every stage
 ```

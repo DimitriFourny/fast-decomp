@@ -6,6 +6,7 @@ sink in address order. It is the library behind `fast-decomp` ([CLI.md](CLI.md))
 `crates/fd-pipeline/src/` (`session.rs` opening and queries, `schedule.rs` components and the
 ready queue, `worker.rs` the per-function pipeline, `run.rs` the whole run, `sink.rs` outputs,
 `names.rs` the name resolver and the session's name table, `cnames.rs` the emitter's C names,
+`classes.rs` the class model's names, header lines, files and reports ([CLASSES.md](CLASSES.md)),
 `debuginfo.rs` finding the PDB or DWARF, `context.rs` the analysis context, `stats.rs`, `text.rs`
 headers / disassembly / image summary, `json.rs`, `sys.rs`).
 
@@ -43,7 +44,10 @@ form: raw, demangled, short or C identifier, or an address anywhere in the funct
 `SelectError::Ambiguous` lists the candidates), `disassemble`, `ir_text(id,
 IrStage::{Lifted, Ssa, Optimized, Analyzed})`, `decompile_one`, `run`; and from the debug
 information `debug_info()`, `debug_file()`, `debug_messages()`, `debug_function(id)` (parameters
-in declaration order with type text and class, return type, `...`) and `param_name(id, index)`.
+in declaration order with type text and class, return type, `...`) and `param_name(id, index)`;
+and `class_index()`, the class model ([CLASSES.md](CLASSES.md)): built on first use from the
+view, the data statics' vtables, the program and the image, on the session's pool (`classes_time`
+records its wall time).
 
 Opening also gathers, once, what the analysis is told about the image (`context.rs`,
 `fd_analysis::Context`): the stack-protector canary sources (System V: `fs:0x28`; PE: the load
@@ -71,6 +75,15 @@ FuncGraph (Function::graph) → fd_x86::lift (ABI of the image, bytes by Va, the
     + the structures the function uses + fd_emit::emit (C, with the interface's and the type
     stage's Facts)
 ```
+
+**Classes** ([CLASSES.md](CLASSES.md), `classes.rs`). The class model exists before the function
+phase (a run builds it after the data statics, beside the name table, which names the functions
+only vtables know with it), so a function's header shows its roles: its slots by owner (` * class:
+Control (slot 35, overrides Node::vf35; also inherited by 313 classes)`), its thunk role, its
+constructor and destructor candidacies (` * destructor of Label (deleting) [likely: installs, slot,
+frees]`), folded code (` * class: one body in the slots of unrelated classes …`); at most 4. These
+replace the data stage's ` * known as (from vtables, not a symbol)` and ` * installs the vtable
+of` lines.
 
 **Data** ([DATA.md](DATA.md), `data.rs`). A run (and `decompile_one`, `ir_text`) builds the
 image's `fd_data::View` and, once per session, its `Statics` (string runs, vtable runs) before
@@ -301,8 +314,8 @@ all. After the bottom-up pass (and return demand) the run merges every function'
   most 2,486. Workers write their files directly. `finish` writes `index.tsv` (`address size name
   state file c_name demangled short source`: `name` raw, `file` from the C name) and `diagnostics.tsv` (`function address severity code message`: discovery's
   diagnostics first with function `-`, then the run's by function; tabs and newlines in messages
-  become spaces). `data` writes `strings.tsv`, `globals.tsv`, `xrefs.tsv`, `vtables.tsv` and
-  `globals.h` (CLI.md); `types` writes `types.h`.
+  become spaces). `data` writes `strings.tsv`, `globals.tsv`, `xrefs.tsv`, `vtables.tsv`,
+  `classes.tsv`, `methods.tsv` and `globals.h` (CLI.md); `types` writes `types.h`.
 - `FileSink`: one `.c` file, functions in address order, after a comment line,
   `#include "fd_prelude.h"`, `#include "globals.h"` (written next to the file by `data`) and the
   structure declarations; the prelude is written next to the file. Each worker appends to its own spool file
@@ -342,9 +355,9 @@ stages would run on ill-formed IR). The output of a verified run is byte-identic
 
 `Names` borrows the image, the program and the session's `NameTable`. `function(id)`: the raw name
 (`FuncName`: the symbol or export name at the entry, else the import a thunk forwards to, else the
-debug information's name, else `sub_<hex>`), `function_name(id)`: every form (`NameForms`: raw,
-full, short, identifier, scheme, kind) and the source (`NameSource`: `symbol`, `export`, `import`,
-`pdb`, `dwarf`); `forms(raw)` for an import's or data symbol's name; `import_at(site)` (calls and
+debug information's name, else the class model's (`FuncName::Derived`: `Window::vf12`), else
+`sub_<hex>`), `function_name(id)`: every form (`NameForms`: raw, full, short, identifier, scheme,
+kind) and the source (`NameSource`: `symbol`, `export`, `import`, `pdb`, `dwarf`, `vtable`); `forms(raw)` for an import's or data symbol's name; `import_at(site)` (calls and
 jumps through import slots or to stubs, `Program::import_at`), `import_slot(va)`, `import_ident`,
 `data(va)` / `data_ident(va)` (an object symbol at exactly `va`, else a debug data name),
 `symbol_forms(va)` / `symbol_ident(va)` (any symbol but a function's, objects first: the names of
@@ -357,10 +370,14 @@ allowed) or UTF-8 above ASCII without control characters. `FuncName` and `Import
 name, import name, non-function symbol name and debug data name, deduplicated, demangled in chunks
 of 2,048 per task (`fd_names::Demangler`, one per task), its forms in one text arena (equal forms
 share bytes), then identifiers by the four rules of NAMES.md section 2 (hash maps keyed by
-candidate, fresh names checked by hash) and the numbering of names several addresses share. Queries
-are a hash lookup (raw name) or a binary search (by address) and allocate nothing. A run builds the
-table before the function phase beside the data statics (`rayon::join`); `RunStats::names` is what
-it adds to the run (its wall time beyond the statics', plus reading the debug information at open).
+candidate, fresh names checked by hash) and the numbering of names several addresses share; then
+the class model's names for the functions that have none (`NameTable::add_derived`, CLASSES.md
+section 8: spelled by `classes::spell`, an identifier already taken gets `_2`, `_3` in address
+order; thunks after their targets). Queries are a hash lookup (raw name) or a binary search (by
+address) and allocate nothing. A run builds the table before the function phase beside the data
+statics and the class model (`rayon::join`: the names' demangling on one side, the statics then
+the class model on the other); `RunStats::names` is what it adds to the run (its wall time beyond
+the statics' and the class model's, plus reading the debug information at open).
 
 ## Statistics (`stats.rs`)
 
@@ -376,7 +393,10 @@ understood: unlifted instructions by mnemonic, unresolved indirect jumps, unknow
 unproven jump tables, gotos and labels (`Metrics`), internal errors, verify failures, missing
 summaries.
 
-`RunStats` also reports, in wall time, the data statics (built beside the name table), return
+`RunStats` also reports the class model (`classes`: classes, with RTTI and only as bases, tables,
+base edges by status, slots by kind, folded slots, constructor and destructor candidates, sizes,
+functions named; `classes_time`, in `total()`), and, in wall time, the data statics (built beside
+the name table), return
 demand's second pass (part of the function phase) and the structure merge; `total()` adds them
 (it left the statics and the merge out before). With the phase timers on (`fast-decomp bench
 --profile`, [PERF.md](PERF.md)) it also records the resident memory at points of the run

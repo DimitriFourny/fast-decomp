@@ -149,12 +149,20 @@ SQLite) is less precise than the symbol. The source is in each header (` * name:
 (symbol); C name Rect__area`, ` * name: sqlite3_open16 (pdb)`), in `index.tsv` (`source`) and in
 `fast-decomp functions`.
 
-Derived knowledge is never a name: a function only a vtable knows gets ` * known as (from vtables,
-not a symbol): slot 36 of VSeparator` in its header (several classes can share an inherited
-function, so it is not an identifier), a function that stores a vtable's address point gets
-` * installs the vtable of (likely a constructor or destructor): Label`. Vtables themselves are
-named after their demangled RTTI or `_ZTV` class (`vtable_Separator`, `vtable_Godot__Node`, a
-secondary table `vtable_Rect_16`, a repeated name with the address).
+A function none of these name gets, when the class model gives one ([CLASSES.md](CLASSES.md)
+section 8), its derived name, source `vtable`, trusted below every other source and above
+`sub_<hex>`: `Window::vf12` / `Window__vf12` (one owner and slot), `Label::~Label` /
+`Label__dtor`, `Label::~Label (deleting)` / `Label__deleting_dtor`, `Label::Label` / `Label__ctor`
+(`_2`, `_3` by address for further candidates), `<target>_thunk`. A function folded into the slots
+of unrelated classes gets none (its owner is ambiguous; the header lists the classes). The header
+says where the name comes from (` * name: Window::vf12 (vtable); C name Window__vf12`); a function
+with a name of its own keeps it, and its header shows its class role beside it. Vtables
+themselves are named after their demangled RTTI or `_ZTV` class (`vtable_Separator`,
+`vtable_Godot__Node`, a secondary table `vtable_Rect_16`, a repeated name with the address).
+
+**Stability of derived names**: the owner class's identifier and the slot number only; unrelated
+classes never change them; a new virtual function in a base renumbers the slots after it, and
+`class_<hex>` (a class without an RTTI or symbol name) changes with its vtable's address.
 
 ## 4. Debug information
 
