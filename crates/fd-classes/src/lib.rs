@@ -377,6 +377,8 @@ pub struct ClassIndex {
     roles: Vec<(u64, Role)>,
     /// (function, its derived name), sorted.
     names: Vec<(u64, DerivedName)>,
+    /// (index into `tables`, function whose code refers to its address point), sorted.
+    references: Vec<(u32, u64)>,
     stats: Stats,
 }
 
@@ -555,6 +557,14 @@ impl ClassIndex {
             }
         }
         None
+    }
+
+    /// The functions whose code refers to the address point of `table` (constructors,
+    /// destructors, functions that compare an object's vptr), by address.
+    pub fn references(&self, table: &ClassTable) -> impl Iterator<Item = u64> + '_ {
+        let k = self.by_address.binary_search_by_key(&table.address, |e| e.0).map_or(u32::MAX, |i| self.by_address[i].1);
+        let lo = self.references.partition_point(|r| r.0 < k);
+        self.references[lo..].iter().take_while(move |r| r.0 == k).map(|r| r.1)
     }
 
     pub fn stats(&self) -> &Stats {

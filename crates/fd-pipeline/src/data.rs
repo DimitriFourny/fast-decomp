@@ -112,10 +112,11 @@ const HEADER_LIMIT: usize = 16;
 const HEADER_TEXT: usize = 60;
 
 /// The header lines of a function about data: the strings and globals it uses (at most
-/// [`HEADER_LIMIT`] each), and the vtable slots that hold it.
+/// [`HEADER_LIMIT`] each), its roles in the class model, and the vtable slots that hold it.
 /// `targets` is scratch (the uses' classes, reused so that a header allocates nothing).
 pub(crate) fn write_header_lines(
     out: &mut String,
+    session: &Session,
     ctx: DataCtx<'_>,
     entry: Va,
     uses: &[Use],
@@ -159,48 +160,8 @@ pub(crate) fn write_header_lines(
         }
         more(out, n);
     }
-    // A function that stores a vtable's address point into memory is most likely a constructor
-    // or a destructor of the class (or inlines one): said, marked as derived.
-    let mut installs = uses
-        .iter()
-        .filter(|u| u.kinds.contains(RefKinds::STORED))
-        .filter_map(|u| ctx.classes.class(u.va))
-        .peekable();
-    if installs.peek().is_some() {
-        out.push_str(" * installs the vtable of (likely a constructor or destructor):");
-        for (i, class) in installs.by_ref().take(4).enumerate() {
-            out.push_str(if i > 0 { ", " } else { " " });
-            comment(out, class);
-        }
-        if installs.next().is_some() {
-            out.push_str(", …");
-        }
-        out.push('\n');
-    }
-    // A function only a vtable knows gets the name of its slot, marked as derived: several
-    // classes can share an inherited function, so it is never an identifier.
-    if let Some(id) = ctx.names.program().function_at(entry)
-        && ctx.names.function_name(id).forms.is_none()
-    {
-        let mut known = ctx
-            .statics
-            .vtables
-            .slots_of(entry.0)
-            .filter_map(|(t, slot)| Some((ctx.classes.class(t.va)?, slot)))
-            .peekable();
-        if known.peek().is_some() {
-            out.push_str(" * known as (from vtables, not a symbol):");
-            for (i, (class, slot)) in known.by_ref().take(4).enumerate() {
-                out.push_str(if i > 0 { ";" } else { "" });
-                let _ = write!(out, " slot {slot} of ");
-                comment(out, class);
-            }
-            if known.next().is_some() {
-                out.push_str("; …");
-            }
-            out.push('\n');
-        }
-    }
+    // What the class model knows of the function (its slots, constructor and destructor roles).
+    crate::classes::write_header_lines(out, session, entry);
     let mut slots = ctx.statics.vtables.slots_of(entry.0).peekable();
     if slots.peek().is_some() {
         out.push_str(" * vtable slots:\n");
@@ -340,6 +301,8 @@ pub fn write_files(dir: &Path, session: &Session, index: &DataIndex) -> io::Resu
         ("globals.tsv", write_globals),
         ("xrefs.tsv", write_xrefs),
         ("vtables.tsv", write_all_vtables),
+        ("classes.tsv", write_all_classes),
+        ("methods.tsv", write_all_methods),
         (crate::sink::GLOBALS_FILE, write_globals_h),
     ] {
         let mut out =
@@ -630,6 +593,14 @@ pub fn target_name(out: &mut String, session: &Session, view: &View<'_>, index: 
     }
 }
 
+fn write_all_classes(out: &mut dyn Write, session: &Session, _: DataCtx<'_>, _: &DataIndex) -> io::Result<()> {
+    crate::classes::write_classes(out, session)
+}
+
+fn write_all_methods(out: &mut dyn Write, session: &Session, _: DataCtx<'_>, _: &DataIndex) -> io::Result<()> {
+    crate::classes::write_methods(out, session)
+}
+
 fn write_all_vtables(
     out: &mut dyn Write,
     session: &Session,
@@ -647,7 +618,8 @@ pub fn write_vtables(
     index: &DataIndex,
 ) -> io::Result<()> {
     let ctx = DataCtx::new(session, view);
-    writeln!(out, "table\tclass\tevidence\tslot\tfunction\tname\tinstallers\tclass_raw\tc_name")?;
+    writeln!(out, "table\tclass\tevidence\tslot\tfunction\tname\tinstallers\tclass_raw\tc_name\tclass_id")?;
+    let classes = session.class_index();
     let names = session.names();
     let mut row = String::new();
     let mut installers = String::new();
@@ -699,6 +671,12 @@ pub fn write_vtables(
             tsv_clean(&mut row, start);
             row.push('\t');
             row.push_str(ctx.classes.ident(table.va).unwrap_or("-"));
+            match classes.table_at(table.va) {
+                Some((id, _)) => {
+                    let _ = write!(row, "\t{}", id.0);
+                }
+                None => row.push_str("\t-"),
+            }
             row.push('\n');
             out.write_all(row.as_bytes())?;
         }
@@ -784,6 +762,9 @@ pub enum XrefQuery<'a> {
     Function(FuncId),
     /// The strings whose text contains this (ignoring ASCII case), each with its users.
     String(&'a str),
+    /// The uses of a class's vtables, and the callers of its constructor and destructor
+    /// candidates.
+    Class(fd_classes::ClassId),
 }
 
 /// The report of `fast-decomp xrefs`: tab-separated rows `direction`, `function address`,
@@ -875,6 +856,19 @@ pub fn write_xref_report(
                 line(out, "to", id, x.va, x.kinds, x.widths)?;
             }
             callers(out, &mut line, id)?;
+        }
+        XrefQuery::Class(class) => {
+            let classes = session.class_index();
+            for t in classes.tables(class) {
+                for x in index.uses_at(t.address) {
+                    line(out, "from", FuncId::from_u32(x.function), x.va, x.kinds, x.widths)?;
+                }
+            }
+            for s in classes.structors(class) {
+                if let Some(id) = program.function_at(Va(s.function)) {
+                    callers(out, &mut line, id)?;
+                }
+            }
         }
         XrefQuery::String(text) => {
             let grep = text.to_lowercase();

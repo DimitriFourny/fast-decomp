@@ -520,7 +520,7 @@ impl Worker {
 
         let t = fd_core::phase!("text.header");
         text::write_header(&mut self.text, session, id, state, &self.graph, &self.stats, &self.diagnostics);
-        data::write_header_lines(&mut self.text, data, entry, &self.data_uses, &mut self.targets);
+        data::write_header_lines(&mut self.text, session, data, entry, &self.data_uses, &mut self.targets);
         drop(t);
         let t = fd_core::phase!("text.interface");
         text::write_interface(&mut self.text, session, &self.func, &self.facts);

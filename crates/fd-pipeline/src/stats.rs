@@ -146,6 +146,29 @@ pub struct DataCounts {
     pub xrefs: u64,
 }
 
+/// What the class model of a run holds (`docs/CLASSES.md`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct ClassCounts {
+    pub classes: u64,
+    /// Classes RTTI identifies, and those RTTI names only as a base (no vtable).
+    pub with_rtti: u64,
+    pub rtti_only: u64,
+    pub tables: u64,
+    /// Base edges by status.
+    pub edges_rtti: u64,
+    pub edges_likely: u64,
+    /// Slots by kind: introduced, override, inherited, pure, destructor, deleting destructor,
+    /// thunk.
+    pub methods: [u64; 7],
+    /// Slots whose function is one body in unrelated classes.
+    pub folded: u64,
+    pub constructors: u64,
+    pub destructors: u64,
+    pub sizes: u64,
+    /// Functions named by the model (they had no other name).
+    pub derived_names: u64,
+}
+
 macro_rules! counters {
     ($(#[$doc:meta])* $name:ident, $total:ident { $($(#[$fdoc:meta])* $field:ident,)* }) => {
         $(#[$doc])*
@@ -334,6 +357,10 @@ pub struct RunStats {
     /// scan before the function phase and the merge after it).
     pub data: Option<DataCounts>,
     pub data_time: Duration,
+    /// The class model and the wall time of building it (before the function phase, when this
+    /// run built it).
+    pub classes: Option<ClassCounts>,
+    pub classes_time: Duration,
     /// Unlifted machine instructions per mnemonic, most frequent first (ties by name).
     pub unlifted: Vec<(String, u64)>,
     /// Thread time per [`Stage`], summed over workers.
@@ -383,6 +410,7 @@ impl RunStats {
             + self.schedule
             + self.names
             + self.statics
+            + self.classes_time
             + self.wall
             + self.unify_time
             + self.finish
@@ -559,12 +587,39 @@ impl RunStats {
             );
         }
         s.push('\n');
+        if let Some(c) = &self.classes {
+            let m = &c.methods;
+            let _ = writeln!(
+                s,
+                "classes: {} ({} with RTTI, {} only as bases) with {} vtables; base edges {} rtti, {} likely; slots: {} introduced, {} override, {} inherited, {} pure, {} destructor, {} deleting, {} thunk ({} folded); {} constructor and {} destructor candidates; {} sizes; {} functions named; {:.1} ms",
+                c.classes,
+                c.with_rtti,
+                c.rtti_only,
+                c.tables,
+                c.edges_rtti,
+                c.edges_likely,
+                m[0],
+                m[1],
+                m[2],
+                m[3],
+                m[4],
+                m[5],
+                m[6],
+                c.folded,
+                c.constructors,
+                c.destructors,
+                c.sizes,
+                c.derived_names,
+                ms(self.classes_time)
+            );
+        }
         let _ = writeln!(s, "\nphase                 wall ms");
         let _ = writeln!(s, "load               {:>10.1}", ms(self.load));
         let _ = writeln!(s, "discover           {:>10.1}", ms(self.discover));
         let _ = writeln!(s, "schedule           {:>10.1}", ms(self.schedule));
         let _ = writeln!(s, "names              {:>10.1}", ms(self.names));
         let _ = writeln!(s, "statics            {:>10.1}", ms(self.statics));
+        let _ = writeln!(s, "classes            {:>10.1}", ms(self.classes_time));
         let _ = writeln!(s, "functions          {:>10.1}   ({} threads)", ms(self.wall), self.threads);
         let _ = writeln!(s, "  of which demand  {:>10.1}", ms(self.demand));
         let _ = writeln!(s, "merge types        {:>10.1}", ms(self.unify_time));
@@ -683,6 +738,7 @@ impl RunStats {
         j.f64_field("schedule", secs(self.schedule), 6);
         j.f64_field("names", secs(self.names), 6);
         j.f64_field("statics", secs(self.statics), 6);
+        j.f64_field("classes", secs(self.classes_time), 6);
         j.f64_field("functions", secs(self.wall), 6);
         j.f64_field("demand", secs(self.demand), 6);
         j.f64_field("unify", secs(self.unify_time), 6);
@@ -769,6 +825,28 @@ impl RunStats {
             j.u64_field("vtable_entries", d.vtable_entries);
             j.u64_field("xrefs", d.xrefs);
             j.f64_field("index_seconds", secs(self.data_time), 6);
+        }
+        j.end_object();
+        j.object_field("classes");
+        if let Some(c) = &self.classes {
+            j.u64_field("classes", c.classes);
+            j.u64_field("with_rtti", c.with_rtti);
+            j.u64_field("rtti_only", c.rtti_only);
+            j.u64_field("tables", c.tables);
+            j.u64_field("edges_rtti", c.edges_rtti);
+            j.u64_field("edges_likely", c.edges_likely);
+            for (name, n) in ["introduced", "override", "inherited", "pure", "destructor", "deleting_destructor", "thunk"]
+                .iter()
+                .zip(c.methods)
+            {
+                j.u64_field(name, n);
+            }
+            j.u64_field("folded", c.folded);
+            j.u64_field("constructors", c.constructors);
+            j.u64_field("destructors", c.destructors);
+            j.u64_field("sizes", c.sizes);
+            j.u64_field("derived_names", c.derived_names);
+            j.f64_field("seconds", secs(self.classes_time), 6);
         }
         j.end_object();
         j.object_field("summaries");

@@ -460,7 +460,19 @@ pub(crate) fn build(input: &Input<'_>) -> ClassIndex {
     }
     roles.sort_by_key(|r| r.0);
 
+    // The functions referring to each table.
+    let mut references: Vec<(u32, u64)> = refs
+        .iter()
+        .filter_map(|&(f, k)| {
+            let address = infos.get(k as usize)?.address;
+            let i = by_address.binary_search_by_key(&address, |e| e.0).ok()?;
+            Some((by_address[i].1, program.function(f).entry().0))
+        })
+        .collect();
+    references.sort_unstable();
+    references.dedup();
     let mut index = ClassIndex {
+        references,
         classes,
         bases: bases_flat,
         derived: derived_flat,
