@@ -5,9 +5,10 @@
 //! Two steps:
 //!
 //! 1. [`prescan`]: the bytes of every function are searched for references to an address
-//!    point: `lea r64, [rip + d]` (REX.W `8D`, ModRM `00 r 101`), and in an image whose absolute
-//!    addresses are not relocated, any 32-bit immediate equal to one. A match only makes the
-//!    function a candidate; step 2 decodes it.
+//!    point: `lea r64, [rip + d]` (REX.W `8D`, ModRM `00 r 101`), `mov r64, [rip + d]` of a
+//!    pointer slot holding it or the start of its group 16 bytes before (mingw's `.refptr`),
+//!    and in an image whose absolute addresses are not relocated, any 32-bit immediate equal to
+//!    one. A match only makes the function a candidate; step 2 decodes it.
 //! 2. [`walk`]: the candidates (and whatever else the caller asks for) are decoded block by
 //!    block over their control-flow graph, with a small abstract state per general register:
 //!    unknown, `this + k` (the first argument register's entry value), an address point, a
@@ -59,6 +60,10 @@ pub enum Val {
     /// An address point: index into the walk's address points.
     Table(u32),
     Const(i64),
+    /// An address of the image that is no address point (a pointer slot's target, a
+    /// RIP-relative `lea`): mingw reaches a vtable through `.refptr._ZTV…`, the group's start,
+    /// and adds 16.
+    Addr(u64),
     /// The result of the function's call number `call` (in address order), plus an offset.
     New {
         call: u16,
@@ -73,6 +78,7 @@ impl Val {
             Val::This(k) => add(k).map_or(Val::Unknown, Val::This),
             Val::New { call, offset } => add(offset).map_or(Val::Unknown, |offset| Val::New { call, offset }),
             Val::Const(c) => c.checked_add(delta).map_or(Val::Unknown, Val::Const),
+            Val::Addr(a) => a.checked_add_signed(delta).map_or(Val::Unknown, Val::Addr),
             _ => Val::Unknown,
         }
     }
@@ -188,12 +194,24 @@ pub fn prescan(view: &View<'_>, program: &Program, aps: &[u64]) -> Vec<(FuncId, 
                     let rest = &bytes[at..];
                     if rest.len() >= 7
                         && (rest[0] == 0x48 || rest[0] == 0x4c)
-                        && rest[1] == 0x8d
+                        && (rest[1] == 0x8d || rest[1] == 0x8b)
                         && rest[2] & 0xc7 == 0x05
                     {
                         let disp = i32::from_le_bytes([rest[3], rest[4], rest[5], rest[6]]);
                         let next = start.0.wrapping_add(at as u64 + 7);
-                        if let Some(k) = find(next.wrapping_add_signed(i64::from(disp))) {
+                        let target = next.wrapping_add_signed(i64::from(disp));
+                        let k = if rest[1] == 0x8d {
+                            find(target)
+                        } else {
+                            // `mov r64, [rip + slot]`: a pointer slot holding the address point,
+                            // or the start of its Itanium group (mingw's `.refptr._ZTV…`, to
+                            // which the code adds 16).
+                            match view.word(target) {
+                                Some(Word::Slot(t)) => find(t).or_else(|| find(t.wrapping_add(16))),
+                                _ => None,
+                            }
+                        };
+                        if let Some(k) = k {
                             hits.push((f.id(), k));
                         }
                     }
@@ -707,7 +725,7 @@ impl<'a> Walker<'a> {
                 // A load of a pointer slot holding an address point (`mov rax, [rip+got]`).
                 if wide && ins.is_ip_rel_memory_operand() {
                     match self.view.word(ins.ip_rel_memory_address()) {
-                        Some(Word::Slot(t)) => self.table(t).map_or(Val::Unknown, Val::Table),
+                        Some(Word::Slot(t)) => self.table(t).map_or(Val::Addr(t), Val::Table),
                         _ => Val::Unknown,
                     }
                 } else {
@@ -722,7 +740,8 @@ impl<'a> Walker<'a> {
             },
             (Mnemonic::Lea, 2) if wide => {
                 if ins.is_ip_rel_memory_operand() {
-                    self.table(ins.ip_rel_memory_address()).map_or(Val::Unknown, Val::Table)
+                    let at = ins.ip_rel_memory_address();
+                    self.table(at).map_or(Val::Addr(at), Val::Table)
                 } else if ins.memory_base() == Register::None
                     && ins.memory_index() == Register::None
                     && self.address_ok(ins)
@@ -750,6 +769,11 @@ impl<'a> Walker<'a> {
                 self.clobber_written(ins, state);
                 return;
             }
+        };
+        // An address moved onto an address point (`add rax, 16`) is that table.
+        let new = match new {
+            Val::Addr(a) => self.table(a).map_or(new, Val::Table),
+            _ => new,
         };
         if record && let Val::Table(table) = new {
             self.events.push(Event::Ref { table });
