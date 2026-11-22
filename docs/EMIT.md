@@ -242,23 +242,36 @@ value at entry, so when the entry block is entered again it keeps its own variab
 
 | Field | Meaning |
 | --- | --- |
-| `params: Option<&[ParamFact]>` | the parameter list in order: `loc` (`Reg(r)`: the function's `EntryReg r`; `Stack(off)`: the frame location at `entry sp + off`), `ty`, `name` (else `a<n>`), `likely`. `None`: the ABI's argument registers the text reads, in ABI order, named after the register |
+| `params: Option<&[ParamFact]>` | the parameter list in order: `loc` (`Reg(r)`: the function's `EntryReg r`; `Stack(off)`: the frame location at `entry sp + off`), `ty`, `name` (else `a<n>`), `likely`. `None`: the ABI's argument registers the text reads, in ABI order, named after the register. A `ty` of `Int { bits }` or `Bits(bits)` narrower than the register (8, 16 or 32 bits) declares the parameter with that width when the text reads at most those low bits of the register (only `trunc`/`extract` within them); otherwise the register's width stays |
+| `variadic: bool` | the function takes further arguments after `params`: `, ...` closes the signature (`/* ... */` when there is no fixed parameter: C before C23 has no prototype for that) |
 | `result: Option<ResultFact>` | which registers of the `Return` snapshot are the result (`regs`, empty = `void`), `ty`, `likely`. `None`: the shown candidate registers decide: none → `void`, one → that register's type, several → `__regs_t` with `return __regs(/*rax*/ a, /*rdx*/ b);` |
-| `calls: &[CallFact]` (sorted by `call`) | per `Call`/`TailCall`: `args` (values in order: snapshot operands or any dominating value, e.g. a stack argument), `results` (primary first), `likely`. Without one the call prints its snapshot: `f(/*rdi*/ a, /*rsi*/ b)` |
+| `calls: &[CallFact]` (sorted by `call`) | per `Call`/`TailCall`: `args` (values in order: snapshot operands or any dominating value, e.g. a stack argument), `results` (primary first; empty: the callee returns nothing, a tail call prints `f(..); return;`), `likely`; `unset` (`UnsetArg { position, loc }`: an argument whose value was not found, inserted before the `args` value of index `position`, printed `__unset(rcx)` / `__unset(stack_m10)`; it is no snapshot entry); `removable_stores` (prepared stack-argument stores whose values `args` passes and that nothing else reads: left out of the text). Without a fact the call prints its snapshot: `f(/*rdi*/ a, /*rsi*/ b)` |
 | `values: &[ValueFact]` (sorted by `value`) | per value: `ty`, `name`, `likely` for the variable that holds it |
 | `structs: &[StructFact]` | `name` and `fields` (`offset`, `bits`, `name`): a pointer-typed variable prints `p->field` for an access of a field's width at its offset |
 | `notes: &[&str]` | header comment lines (diagnostics, premise notes) |
 | `size: Option<u64>` | bytes, for the header |
 
-`TypeHint`: `Int { bits, signed }`, `Bool`, `Float`, `Ptr { pointee: Option<struct index> }`; a hint
-whose width disagrees with the value is ignored. A name that is not a C identifier is ignored; one
+`TypeHint`: `Int { bits, signed }`, `Bits(bits)` (an integer whose signedness the uses decide),
+`Bool`, `Float`, `Ptr { pointee: Option<struct index> }`; a hint whose width disagrees with the
+value is ignored (except for the narrow parameters above).
+
+What the pipeline fills (`fd-pipeline/src/facts.rs`, from `fd_analysis::interface::Interface`):
+`params` from `Interface::params` (`Bits(p.bits)` for an integer register parameter of 8, 16 or 32
+bits), `variadic` from `Interface::variadic`, `result` from the result shape, one `CallFact` per
+call with `args` the found values in order, `unset` for each `Arg` with `value == None` (its `loc`,
+position = values before it), `removable_stores` the `Arg::store` of every `store_removable`
+argument. Not mapped: `CallArgs::variadic_from`. A name that is not a C identifier is ignored; one
 that looks like a generated name or a keyword gets a trailing `_`.
 
 ### `Names` (every method optional)
 
 `function_name(va)`, `import_name(va)` (an import's slot or stub), `import_at(site)` (the import a
 call or jump instruction at `site` goes to), `data_name(va)`, `string_literal(va) -> Option<&[u8]>`,
-`address_kind(va)` (`Code` → `sub_<hex>`, `Data` → `&g_<hex>` for unnamed addresses),
+`address_kind(va)` (`Code` → `sub_<hex>`, `Data` → `&g_<hex>` for unnamed addresses: asked for every
+pointer-sized constant, so a resolver answers only what it is sure is an address),
+`accessed_address(va)` (asked for a constant the code loads from or stores to, which is an address
+by that use: answer `Data` for any address in the image's data, and `*(double_u *)8352` becomes
+`*(double_u *)&g_20a0`; defaults to `address_kind`),
 `mnemonic(va)` (for `__unknown`). Names must be C identifiers.
 
 ### Snapshots in the readable presentation
@@ -286,7 +299,9 @@ nothing (the rules above, under premise P1 and the call model). The AST check st
 this: `AstChecker` runs the IR with the same entries removed from its sites (`lower::narrow`, the
 same predicate) and compares the traces in full, snapshots included, against an AST whose effects
 carry only the printed entries. So the oracle sees the same questions on both sides, and the check
-still covers every value the text prints. Measured on exports (`fast-decomp export --single-file`,
+still covers every value the text prints. Removable prepared stores (`CallFact::removable_stores`)
+are handled the same way: the text states them as arguments, `lower::narrow` removes them from the
+IR the check runs; that the callee's argument list is what they prepare is the analysis' claim. Measured on exports (`fast-decomp export --single-file`,
 with the pipeline's facts): `sqlite-gcc-O2` from 33,203 `__clobbered_` in 802 functions to 7,115 in
 214, from 7,329 inputs declared `// = rdx at entry` to 593, 19.6 to 13.2 declared names per
 function, 11.5 to 9.3 MB; a Godot sample (the 1,662 functions named `sub_1401…`): 7,683 to 1,151
