@@ -164,6 +164,20 @@ themselves are named after their demangled RTTI or `_ZTV` class (`vtable_Separat
 classes never change them; a new virtual function in a base renumbers the slots after it, and
 `class_<hex>` (a class without an RTTI or symbol name) changes with its vtable's address.
 
+Between debug information and the class model come two `likely` sources from the program's own
+data (sections 5 and 6): the function's reporter calls (`string`: ` * name: Control::get_minimum_size
+(string, likely)`) and registration tables (`table`: ` * name: pairs (registration table,
+likely)`). The full order: `symbol`, `export`, `import`, `pdb`, `dwarf`, `string`, `table`,
+`vtable`. Why strings rank below debug information and above vtables: a symbol or a debug
+name is what the compiler called the function (measured exact), a string name is right for
+93–98 % of the functions it names (section 5), and a slot name is no name, only a position. A
+string name does not discard the slot: an unqualified method name is placed in the slot's class
+(`Control::vf91` + `"get_combined_minimum_size"` → `Control::get_combined_minimum_size`), and the
+header keeps the slot (` * class: Control (slot 91, introduced; …)`). Over a constructor,
+destructor or thunk the class model's name stays (it says what the function is; a string there
+is code inlined into it). A table name is the name a script calls the function by (`print` for
+`luaB_print`): below the function's own strings.
+
 ## 4. Debug information
 
 **PDB** (`pdb.rs`, own reader): the PE's CodeView record names the PDB (path, GUID, age). It is

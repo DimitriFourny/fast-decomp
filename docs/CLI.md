@@ -66,14 +66,29 @@ Mach-O arm64 images are described; their functions are not discovered yet.
 
 ## functions
 
-`functions FILE [--name SUBSTR] [--json]`: every function by address: address, size (bytes of
-code in its blocks), instructions, name (raw), flags (`noreturn`, `import-thunk`, `invalid-code`,
-`unknown-flow`, `unresolved-jump`, `dangling-exit`, `unproven-table`, `overlaps-other`), `c_name`
-(the identifier the C text uses), `demangled`, `source` (`symbol`, `export`, `import`, `pdb`,
-`dwarf`, `vtable` for a name the class model derives, [CLASSES.md](CLASSES.md); `-` without a
-name). `--name` keeps functions whose name in any form (raw, demangled,
-short, identifier) contains `SUBSTR`, case-insensitive. JSON adds `c_name`, `demangled`, `short`,
-`source`.
+`functions FILE [--name SUBSTR] [--source PATH] [--reporters] [--json]`: every function by
+address: address, size (bytes of code in its blocks), instructions, name (raw), flags
+(`noreturn`, `import-thunk`, `invalid-code`, `unknown-flow`, `unresolved-jump`, `dangling-exit`,
+`unproven-table`, `overlaps-other`), `c_name` (the identifier the C text uses), `demangled`,
+`source` (`symbol`, `export`, `import`, `pdb`, `dwarf`, `string` for a name from the function's
+reporter calls and `table` for one from a registration table ([NAMES.md](NAMES.md) sections 5
+and 6, `likely`), `vtable` for a name the class model derives, [CLASSES.md](CLASSES.md); `-`
+without a name), `source_file` (the source file and lines its reporter calls name, `likely`:
+`scene/gui/control.cpp:1689-1702`; `-`). `--name` keeps functions whose name in any form (raw,
+demangled, short, identifier) contains `SUBSTR`, case-insensitive; `--source` those whose
+reporter calls name a file containing `PATH` (case-insensitive: "everything from this file").
+`--reporters` prints instead the reporters found (callee, address, all its calls, the calls that
+pass the file, the functions they are in, the file, line and function positions, and per
+position its role and the counts behind it: paths, line numbers, strings, function names,
+distinct values). JSON adds `c_name`, `demangled`, `short`, `source`, `source_file`.
+
+```
+$ fast-decomp functions big/godot-win64.exe --source scene/gui/control.cpp
+address	size	instructions	name	flags	c_name	demangled	source	source_file
+...
+0x142563820	334	79	Control::get_combined_minimum_size		Control__get_combined_minimum_size	Control::get_combined_minimum_size	string	scene/gui/control.cpp:1689
+...
+```
 
 ```
 $ fast-decomp functions bin/sqlite-gcc-O2 --name sqlite3_open
@@ -191,8 +206,11 @@ every function (or those whose name contains `SUBSTR`, case-insensitive).
 
 - Default: `PATH` is a directory receiving `functions/<bucket>/<address>_<name>.c` (bucket = the
   address shifted right by 16, in hex: 64 KiB of address space per directory), `index.tsv`
-  (`address size name state file c_name demangled short source`, by address: `name` raw,
-  `file` from the C name), `diagnostics.tsv` (`function address severity
+  (`address size name state file c_name demangled short source source_file source_lines
+  other_files`, by address: `name` raw, `file` from the C name; `source_file` the implementation
+  file the function's reporter calls name most, `source_lines` its lines (`1689-1702`),
+  `other_files` the other files with their lines, `path:12-30;path:7`, all `likely` and `-` when
+  the calls name none), `diagnostics.tsv` (`function address severity
   code message`; discovery's diagnostics have function `-`), `fd_prelude.h` and `types.h` (the
   recovered structures of the image, merged; each function file also declares the views it
   uses, docs/TYPES.md); when every function is exported (no `--name`), also the data index
@@ -234,7 +252,13 @@ C-escaped and quoted (`"…"`, `u"…"` for UTF-16); a field never holds a tab o
 width, `uint8_t name[size]` (or `[]`) for several widths or indexed access, with its address and
 section in a comment; it includes `fd_prelude.h`.
 
-Function headers gain, when they apply: `strings:` and `globals:` (at most 16 each, with the
+Function headers gain, when they apply: the reporter calls' facts (NAMES.md section 5:
+` * source (likely, from 3 reporter calls): scene/gui/control.cpp:1689-1702, core/templates/vector.h:123`,
+` * name from strings (likely, unique): "get_combined_minimum_size" in scene/gui/control.cpp:1689;
+class Control from its vtable slot`, ` * signature (string, likely): …`, ` * also contains code of
+(likely, inlined): …` / ` * contains code of (likely; no name: …): push_back
+(core/templates/vector.h:64, in 412 functions)`), registrations (` * registered (likely) as
+"print" in the table at 0x…`), `strings:` and `globals:` (at most 16 each, with the
 address, the text or name, the kinds and widths), the class model's roles (at most 4:
 ` * class: Control (slot 35, overrides Node::vf35; also inherited by 313 classes)`, ` * class:
 thunk in slot 2 of the table of Multi for its subobject at +0x10: adds -0x10 to this, then
