@@ -185,6 +185,7 @@ impl Session {
         let mut rerun_types: Vec<OnceLock<TypeRecord>> = Vec::new();
         let mut overrides: Vec<(FuncId, (State, FuncStats))> = Vec::new();
         if with_demand {
+            let t = fd_core::phase!("run.demand");
             let all: Vec<Option<&DemandRecord>> = demand_records.iter().map(OnceLock::get).collect();
             let demands = demand::compute(self.program(), self.image(), &all);
             let kinds = demand::kinds(n, &all);
@@ -205,6 +206,7 @@ impl Session {
                     })
                 })
                 .collect();
+            drop(t);
             demand_reruns = reruns.len() as u64;
             rerun_types = (0..reruns.len()).map(|_| OnceLock::new()).collect();
             let rerun_types = &rerun_types;
@@ -213,6 +215,7 @@ impl Session {
             self.pool().install(|| {
                 use rayon::prelude::*;
                 reruns.par_iter().enumerate().for_each(|(k, &(id, demand))| {
+                    let _t = fd_core::phase!("rerun");
                     let start = Instant::now();
                     let index = rayon::current_thread_index().unwrap_or(0).min(workers - 1);
                     let mut slot = slots[index].lock().unwrap_or_else(|e| e.into_inner());
@@ -262,6 +265,7 @@ impl Session {
         let demand_time = if with_demand { demand_clock.elapsed() } else { Duration::ZERO };
         // The structures of connected functions, merged (TYPES.md section 3).
         let unify_clock = Instant::now();
+        let t = fd_core::phase!("run.unify");
         let all_types = type_records.iter().chain(&rerun_types).filter_map(OnceLock::get);
         let table = unify(all_types, |va| {
             let id = self.program().function_at(va)?;
@@ -273,6 +277,7 @@ impl Session {
         }
         drop(type_records);
         drop(rerun_types);
+        drop(t);
         let unify_time = unify_clock.elapsed();
         let cpu = sys::process_cpu_nanos()
             .zip(cpu_before)
@@ -321,6 +326,7 @@ impl Session {
         stats.demand_reruns = demand_reruns;
         if with_data {
             let clock = Instant::now();
+            let _t = fd_core::phase!("run.index");
             if self.data.get().is_none() {
                 let lists: Vec<&[fd_data::Use]> =
                     data_uses.iter().map(|cell| cell.get().map_or(&[][..], |b| &b[..])).collect();
@@ -364,7 +370,9 @@ impl Session {
         if !declarations.is_empty() {
             sink.types(self, &declarations)?;
         }
+        let t = fd_core::phase!("run.finish");
         stats.output_bytes += sink.finish(self, &entries, &diagnostics)?;
+        drop(t);
         stats.finish = clock.elapsed();
         stats.peak_rss = sys::peak_rss_bytes();
         Ok(stats)
