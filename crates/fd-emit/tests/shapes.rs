@@ -663,7 +663,8 @@ fn facts_and_names() {
         text,
         r#"// 0x1000 main_loop (42 bytes)
 // a note
-uint64_t main_loop(int64_t count, uint64_t a2 /* likely */)
+// likely: parameter a2 (heuristic)
+uint64_t main_loop(int64_t count, uint64_t a2)
 {
     struct node *found;
 

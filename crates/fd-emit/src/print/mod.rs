@@ -329,6 +329,53 @@ impl Printer<'_> {
         }
     }
 
+    /// One comment line naming what the signature and the declarations take from heuristics
+    /// (`likely` facts): the result, parameters, how many variables' types. In the body only a
+    /// call whose argument list is a guess carries a mark.
+    fn likely_line(&mut self) {
+        let ast = self.ast;
+        let result = self.facts.result.is_some_and(|result| result.likely);
+        let params = self.facts.params.unwrap_or(&[]);
+        let likely_var = |var: &Var| {
+            var.fact.and_then(|fact| self.facts.values.get(fact as usize)).is_some_and(|fact| fact.likely)
+                && var.param.is_none()
+        };
+        let vars = ast.vars.iter().filter(|var| likely_var(var)).count();
+        if !result && !params.iter().any(|p| p.likely) && vars == 0 {
+            return;
+        }
+        self.out.push_str("// likely:");
+        let mut sep = " ";
+        if result {
+            self.out.push_str(" the result");
+            sep = "; ";
+        }
+        let mut first = true;
+        for (index, param) in params.iter().enumerate().filter(|(_, p)| p.likely) {
+            self.out.push_str(if first { sep } else { ", " });
+            if first {
+                self.out.push_str("parameter ");
+                sep = "; ";
+            }
+            first = false;
+            match param.name.filter(|name| text::is_identifier(name)) {
+                Some(name) => self.out.push_str(name),
+                None => {
+                    self.out.push('a');
+                    text::dec(self.out, index as u64 + 1);
+                }
+            }
+        }
+        if vars != 0 {
+            // (Variables are numbered by their first use in the text, after this line.)
+            self.out.push_str(sep);
+            self.out.push_str("the types of ");
+            text::dec(self.out, vars as u64);
+            self.out.push_str(if vars == 1 { " variable" } else { " variables" });
+        }
+        self.out.push_str(" (heuristic)\n");
+    }
+
     fn hint_type(&mut self, hint: Option<TypeHint>, bits: u32) {
         match hint {
             Some(TypeHint::Int { bits: hint_bits, signed: true }) if u32::from(hint_bits) == bits => {
@@ -388,6 +435,7 @@ impl Printer<'_> {
             }
             self.out.push('\n');
         }
+        self.likely_line();
         // Signature.
         match self.returns {
             Returns::Nothing => self.out.push_str("void"),
@@ -403,9 +451,6 @@ impl Printer<'_> {
                         let hint = self.facts.result.and_then(|result| result.ty);
                         self.hint_type(hint, bits);
                     }
-                }
-                if self.facts.result.is_some_and(|result| result.likely) {
-                    self.out.push_str(" /* likely */");
                 }
             }
         }
@@ -455,9 +500,6 @@ impl Printer<'_> {
                                 }
                             }
                         }
-                    }
-                    if param.likely {
-                        self.out.push_str(" /* likely */");
                     }
                 }
             }
@@ -576,13 +618,6 @@ impl Printer<'_> {
                     }
                 }
                 self.var_name(var);
-                let likely = ast.vars[var]
-                    .fact
-                    .and_then(|fact| self.facts.values.get(fact as usize))
-                    .is_some_and(|fact| fact.likely);
-                if likely {
-                    self.out.push_str(" /* likely */");
-                }
                 self.s.number[var.index()] = 0;
             }
             self.out.push_str(";\n");

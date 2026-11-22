@@ -62,7 +62,9 @@ fn typed_and_untyped_texts_compute_the_same() {
                 assert!(!body.contains("struct s_"), "{body}");
             }
             // One translation unit per function: each declares its own view of a structure.
-            let renamed = body.replace(&format!(" {name}("), &format!(" {name}_{version}("));
+            let renamed = body
+                .replace(&format!(" {name}("), &format!(" {name}_{version}("))
+                .replace(&format!("*{name}("), &format!("*{name}_{version}("));
             let file = format!("{name}_{version}.c");
             std::fs::write(dir.join(&file), format!("#include \"fd_prelude.h\"\n{renamed}\n")).unwrap();
             files.push(file);
