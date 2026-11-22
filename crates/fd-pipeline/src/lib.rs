@@ -12,6 +12,7 @@ mod data;
 mod debuginfo;
 mod demand;
 mod facts;
+mod fixpoint;
 mod json;
 mod names;
 mod resolver;
@@ -42,7 +43,8 @@ pub use names::{
     FuncName, FunctionName, ImportName, MAX_STRING_LEN, MIN_STRING_LEN, NameForms, NameSource, Names,
 };
 pub use run::RunOptions;
-pub use schedule::Schedule;
+pub use fixpoint::FixpointStats;
+pub use schedule::{Pass, Schedule};
 pub use session::{Error, FuncInfo, FuncOptions, Options, SelectError, Selector, Session, load_image, open};
 pub use sink::{
     DirSink, Entry, FileSink, GLOBALS_FILE, MemorySink, NullSink, PRELUDE_FILE, Sink, TYPES_FILE,

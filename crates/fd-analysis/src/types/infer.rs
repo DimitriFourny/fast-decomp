@@ -461,7 +461,7 @@ fn call_evidence(
                     proto_value(func, s, value, class, bits, ctype, likely);
                 }
             }
-            Callee::Unknown => {}
+            Callee::Opaque(_) | Callee::Unknown => {}
         }
     }
 }

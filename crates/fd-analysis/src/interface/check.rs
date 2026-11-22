@@ -21,7 +21,6 @@ pub fn check_summary(
         return Ok(());
     }
     let flag = |reg| func.isa().reg(reg).is_some_and(|d| d.class == RegClass::Flag);
-    let arg_regs = RegSet::from_regs(abi.int_args).union(RegSet::from_regs(abi.vec_args));
     let name = |reg| func.isa().reg(reg).map_or("?", |d| d.name);
     let tracked = abi.call_clobbers.union(abi.callee_saved);
     let preserved = summary.preserved(tracked);
@@ -33,21 +32,38 @@ pub fn check_summary(
         for inst in func.block_insts(block) {
             let op = func.op(inst);
             let args = func.args(inst);
-            let exit = matches!(op, Op::Return | Op::TailCall);
             let site_regs = if op.has_site() { func.site_reads(func.inst(inst).site()) } else { &[] };
             let head = args.len() - site_regs.len();
+            // What the code an exit leads to may read: a tail callee its reads (a callee
+            // without a summary: everything, `opaque_summary`), an unresolved jump's
+            // continuation every register its snapshot lists.
+            let continuation_reads = match op {
+                Op::TailCall => tail_callee_sets(func, abi, ctx, inst).0,
+                Op::IndirectJump => RegSet::from_regs(site_regs),
+                _ => RegSet::EMPTY,
+            };
             for (i, &arg) in args.iter().enumerate() {
                 let data = func.inst(arg);
                 if data.op != Op::EntryReg || data.reg() == abi.sp || flag(data.reg()) {
                     continue;
                 }
-                // An exit passing a register's own entry value on is the preservation question.
-                if exit && i >= head && site_regs[i - head] == data.reg() {
+                let slot = i.checked_sub(head).and_then(|k| site_regs.get(k)).copied();
+                if let Some(reg) = slot
+                    && continuation_reads.contains(reg)
+                {
+                    if !summary.reads.contains(data.reg()) {
+                        return Err(format!(
+                            "{} hands entry {} to code that may read {} (at {}) but the summary does not read it",
+                            op.name(),
+                            name(data.reg()),
+                            name(reg),
+                            func.inst_va(inst)
+                        ));
+                    }
                     continue;
                 }
-                // An unresolved jump's continuation reads the argument registers (as an unknown
-                // callee does); the lifter lists every general register.
-                if op == Op::IndirectJump && i >= head && !arg_regs.contains(site_regs[i - head]) {
+                // An exit passing a register's own entry value on is the preservation question.
+                if matches!(op, Op::Return | Op::TailCall) && slot == Some(data.reg()) {
                     continue;
                 }
                 // The base of a partial register write: whether its remaining bits are used is a
@@ -132,7 +148,10 @@ pub fn check_summary(
             }
         }
     }
-    if has_ijump && let Some(reg) = preserved.intersection(abi.call_clobbers).iter().next() {
+    // After an unresolved jump nothing is proven about any register a call may change.
+    let mut changeable = tracked;
+    changeable.remove(abi.sp);
+    if has_ijump && let Some(reg) = preserved.intersection(changeable).iter().find(|&r| !flag(r)) {
         return Err(format!("{} called preserved in a function with an unresolved jump", name(reg)));
     }
     Ok(())

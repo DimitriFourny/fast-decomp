@@ -885,7 +885,7 @@ fn leftover_on_some_path(
         match ctx.callees.map_or(Callee::Unknown, |c| c.callee(func.inst_va(call), target)) {
             Callee::Summary(s, _) => s.known && s.result.kind == ResultKind::Void,
             Callee::Proto(p, _) => p.result.is_none() && !p.noreturn,
-            Callee::Unknown => false,
+            Callee::Opaque(_) | Callee::Unknown => false,
         }
     };
     walk.visited.clear();
@@ -946,7 +946,7 @@ fn float_result_at_every_exit(
             Callee::Proto(p, _) => {
                 p.result.is_some_and(|(r, _, class)| r == reg && class == ValueClass::Float)
             }
-            Callee::Unknown => false,
+            Callee::Opaque(_) | Callee::Unknown => false,
         }
     };
     walk.visited.clear();

@@ -21,7 +21,7 @@ mod reads;
 pub use check::check_summary;
 
 use fd_core::Va;
-use fd_ir::{AbiDesc, Cfg, Function, Inst, Op, RegId, RegSet};
+use fd_ir::{AbiDesc, Cfg, Function, Inst, IsaDesc, Op, RegClass, RegId, RegSet};
 
 use crate::stack::FrameInfo;
 
@@ -200,6 +200,31 @@ impl Summary {
     }
 }
 
+/// The sound sets of code nothing is known about, as the target of a tail call: it may read
+/// every register a call may change or must preserve (the stack pointer and the status flags
+/// aside: compiled code reads no flag it did not set), and it may leave each of them holding a
+/// new value. The state no call changes (`df`, `mxcsr`, the segment bases: premises P2, P3) is
+/// preserved; the status flags are clobbered.
+pub fn opaque_summary(isa: &IsaDesc, abi: &AbiDesc) -> Summary {
+    let mut all = abi.call_clobbers.union(abi.callee_saved);
+    all.remove(abi.sp);
+    let mut flags = RegSet::EMPTY;
+    for reg in all.iter() {
+        if isa.reg(reg).is_some_and(|d| d.class == RegClass::Flag) {
+            flags.insert(reg);
+        }
+    }
+    let all = all.difference(flags);
+    Summary { known: true, reads: all, writes: all, clobbers: flags, ..Summary::default() }
+}
+
+/// The first assumption of a tail cycle's fixpoint about each member (INTERFACE.md section 2):
+/// it reads nothing, preserves everything and reads as few bits as can be said. Every round
+/// only adds to it.
+pub fn bottom_summary(noreturn: bool) -> Summary {
+    Summary { known: true, noreturn, read_widths: u32::MAX, ..Summary::default() }
+}
+
 /// The read-width code of an argument register (`vector` or integer) of which the bits in `mask`
 /// matter.
 pub(crate) fn width_code(mask: u128, vector: bool) -> u32 {
@@ -286,6 +311,12 @@ pub enum Callee<'a> {
     Summary(&'a Summary, Evidence),
     /// An import with a prototype (identity of the import), or a runtime helper by name.
     Proto(Proto<'a>, Evidence),
+    /// Code of the image whose own summary the function cannot have (INTERFACE.md section 2,
+    /// "Exits to code without a summary"): a tail call to a member of the function's own tail
+    /// cycle, to a function whose processing failed, or to an address that is no function
+    /// entry. The summary gives the sound sets only: an assumption of the cycle's fixpoint
+    /// round, or [`opaque_summary`]. The presentation treats the callee as unknown.
+    Opaque(&'a Summary),
 }
 
 /// The pipeline's answer to "what is called here".

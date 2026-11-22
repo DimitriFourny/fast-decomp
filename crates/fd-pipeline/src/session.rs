@@ -22,7 +22,8 @@ use fd_data::View;
 use fd_data::index::Statics;
 use fd_names::debug::{DebugFunction, DebugInfo};
 
-use crate::schedule::Schedule;
+use crate::fixpoint::Rounds;
+use crate::schedule::{Pass, Schedule};
 use crate::worker::{Callees, FuncOutput, IrStage, Summary, TextOptions, VerifyOptions, Work, Worker};
 
 /// How a session is opened.
@@ -568,27 +569,41 @@ impl Session {
         let data = DataCtx::new(self, &view);
         let summaries: Vec<OnceLock<Summary>> =
             (0..self.program.num_functions()).map(|_| OnceLock::new()).collect();
-        let callees = Callees { schedule: &schedule, summaries: &summaries };
-        let last = schedule.num_components() as u32 - 1;
-        // Components are numbered callees first; the selected function's component is the last.
+        let rounds = Rounds::new(&schedule, &self.program);
+        let callees = Callees { schedule: &schedule, summaries: &summaries, rounds: Some(&rounds), pass: Pass::Final };
         let summaries = &summaries;
-        let publish = |member: FuncId| {
-            move |summary| {
-                let _ = summaries[member.index()].set(summary);
-            }
-        };
-        for component in 0..=last {
-            for &member in schedule.members(component).iter().filter(|&&m| m != id) {
-                worker.run(self, member, Work::SummaryOnly, Some(callees), data, &mut publish(member));
-            }
-        }
         let work = Work::Full {
             verify: options.verify,
             text: options.text,
             demand: Default::default(),
             declarations: true,
         };
-        worker.run(self, id, work, Some(callees), data, &mut publish(id))
+        // The units in order (dependencies first) up to the selected function's, whose text
+        // needs nothing after it; the selected function's final pass in full, last (its
+        // output borrows the worker).
+        let last = schedule.unit_of(id);
+        let worker = std::cell::RefCell::new(worker);
+        schedule.execute_here(
+            |f, pass, _| {
+                if schedule.unit_of(f) > last || (f == id && pass == Pass::Final) {
+                    return;
+                }
+                let callees = Callees { pass, ..callees };
+                let mut worker = worker.borrow_mut();
+                let mut publish = |summary| match pass {
+                    Pass::Round(round) => rounds.store(f, round, summary),
+                    Pass::Final => {
+                        let _ = summaries[f.index()].set(summary);
+                    }
+                };
+                worker.run(self, f, Work::SummaryOnly, Some(callees), data, &mut publish);
+            },
+            |u, round| rounds.settle(&schedule, &self.program, u, round),
+        );
+        let worker = worker.into_inner();
+        worker.run(self, id, work, Some(callees), data, &mut |summary| {
+            let _ = summaries[id.index()].set(summary);
+        })
     }
 
     /// Appends the IR of function `id` at `stage` to `out`.

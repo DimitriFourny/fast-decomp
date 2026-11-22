@@ -5,12 +5,16 @@
 //! - an import (a call through its slot, of its stub or thunk) with a prototype bound by the
 //!   import's identity: the ABI locations of its parameters, its result register, `noreturn`;
 //! - a few runtime helpers with their own conventions, by import name (an assumption, marked);
-//! - a function of the image whose summary is published and that is not in the caller's own
-//!   call-graph cycle: its summary;
+//! - a function of the image whose summary is published, called from outside its call-graph
+//!   component or tail-called from outside its unit: its summary;
+//! - a tail-call target without a summary for the caller (a member of its own tail cycle, a
+//!   function whose processing failed, an address that is no function entry): the sound sets
+//!   of a fixpoint round or of [`opaque_summary`], lifted with a read list to match;
 //! - anything else: nothing (the ABI's defaults).
 
 use fd_analysis::interface::{
-    Callee, CalleeFacts, Evidence, Loc, Proto, ProtoParam, Summary, ValueClass, VarRule,
+    Callee, CalleeFacts, Evidence, Loc, Proto, ProtoParam, Summary, ValueClass, VarRule, bottom_summary,
+    opaque_summary,
 };
 use fd_analysis::types::{CType, Kind, ProtoTypes, Record, RecordField, Records, TypeFacts};
 use std::cell::RefCell;
@@ -24,6 +28,8 @@ use fd_x86::regs::{R10, R11, RAX, RCX, STATUS_FLAG_SET};
 use fd_x86::{CallResolver, CallSpec};
 use rustc_hash::FxHashMap;
 
+use crate::fixpoint::Assume;
+use crate::schedule::Pass;
 use crate::worker::Callees;
 
 /// One import's call facts.
@@ -416,13 +422,18 @@ fn classify(types: &TypeTable, _library: &Library, ty: TypeId, _abi: &AbiDesc) -
 /// lifted.
 #[derive(Default)]
 pub(crate) struct ResolverBuffers {
-    /// (callee, start and length in `pool`), sorted by callee.
+    /// (callee, start and length in `pool`), sorted by callee: the callees whose published
+    /// summary the function's calls and tail calls use.
     direct: Vec<(FuncId, u32, u32)>,
+    /// Tail-call targets without a summary for this function (INTERFACE.md section 2): (target,
+    /// the sound sets the analysis assumes, start and length of the lifter's read list in
+    /// `pool`), sorted by target.
+    opaque: Vec<(Va, Summary, u32, u32)>,
     pool: Vec<RegId>,
-    /// What each (site, target) the stages asked about calls: the lifter and the analysis ask
-    /// about every site about a dozen times, and the answer takes two searches of program-wide
-    /// tables. Valid for the function `prepare` ran for (its callees' summaries do not change
-    /// while it is processed: they are complete or, inside its component, unknown).
+    /// What each (site, target) the lifter asked about calls: the analysis asks about every site
+    /// about a dozen times, and the answer takes two searches of program-wide tables. Valid for
+    /// the function `prepare` ran for (its callees' summaries do not change while it is
+    /// processed: they are complete, or an assumption fixed for the pass).
     memo: RefCell<FxHashMap<(u64, u64), Memo>>,
 }
 
@@ -432,7 +443,19 @@ enum Memo {
     Import(u32),
     Helper(FuncId),
     Function(FuncId),
+    /// `ResolverBuffers::opaque[.0]`.
+    Opaque(u32),
     Unknown,
+}
+
+/// Which stage asks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Asker {
+    /// The lifter: its answers fix what each site was lifted with.
+    Lift,
+    /// The analysis: it must hear what the lifter used, so a site the lifter did not ask about
+    /// (a call the simplifier made direct) calls no function the resolver knows.
+    Analysis,
 }
 
 /// The facts of one function's call sites.
@@ -441,60 +464,104 @@ pub(crate) struct Resolver<'a> {
     abi: &'static AbiDesc,
     imports: &'a ImportSpecs,
     callees: Option<Callees<'a>>,
-    /// The function's own call-graph component: its members' summaries are unknown by design.
+    /// The function's own call-graph component: a call into it keeps the ABI's defaults.
     component: Option<u32>,
     buffers: &'a ResolverBuffers,
+    asker: Asker,
 }
 
 /// What a site calls, before it is turned into one of the two answers.
 enum Target<'a> {
     Import(&'a ImportSpec),
     Function(FuncId, &'a Summary),
+    Opaque(&'a Summary, &'a [RegId]),
     Unknown,
 }
 
 impl ResolverBuffers {
-    /// Prepares the read lists of the direct callees of `graph` that have a known summary.
+    /// Prepares the read lists of the direct callees of `graph` (function `id`): the callees
+    /// with a published summary, outside its component for a call, outside its unit for a tail
+    /// call; and the tail-call targets without one: members of its own tail cycle (the
+    /// assumption of the pass), functions whose summary is not known, addresses that are no
+    /// function entry ([`opaque_summary`]).
     pub(crate) fn prepare(
         &mut self,
         graph: &FuncGraph,
+        id: FuncId,
         program: &Program,
         abi: &AbiDesc,
         callees: Option<Callees<'_>>,
-        component: Option<u32>,
     ) {
         self.direct.clear();
+        self.opaque.clear();
         self.pool.clear();
         self.memo.get_mut().clear();
         let Some(callees) = callees else { return };
-        let add = |target: Va, this: &mut ResolverBuffers| {
-            let Some(id) = program.function_at(target) else { return };
-            if callees.schedule.component_of(id) == component
-                || this.direct.iter().any(|d| d.0 == id)
-                || program.function(id).thunk_import().is_some()
-            {
-                return;
+        let schedule = callees.schedule;
+        let component = schedule.component_of(id);
+        let unit = schedule.unit_of(id);
+        let opaque = opaque_summary(&fd_x86::ISA, abi);
+        let assume = callees.rounds.map_or(Assume::Opaque, |r| r.assume(schedule, id, callees.pass));
+        let published = |g: FuncId| callees.summaries[g.index()].get().filter(|s| s.known);
+        let add_direct = |g: FuncId, this: &mut ResolverBuffers| {
+            if this.direct.iter().any(|d| d.0 == g) {
+                return true;
             }
-            let Some(summary) = callees.summaries[id.index()].get().filter(|s| s.known) else { return };
+            let Some(summary) = published(g) else { return false };
             let start = this.pool.len() as u32;
             ordered_reads(abi, summary.reads, &mut this.pool);
-            this.direct.push((id, start, this.pool.len() as u32 - start));
+            this.direct.push((g, start, this.pool.len() as u32 - start));
+            true
+        };
+        let add_opaque = |target: Va, summary: Summary, lift: RegSet, this: &mut ResolverBuffers| {
+            if this.opaque.iter().any(|o| o.0 == target) {
+                return;
+            }
+            let start = this.pool.len() as u32;
+            ordered_reads(abi, lift, &mut this.pool);
+            this.opaque.push((target, summary, start, this.pool.len() as u32 - start));
         };
         for call in graph.all_calls() {
-            if let Some(target) = call.target {
-                add(target, self);
+            let Some(target) = call.target else { continue };
+            let Some(g) = program.function_at(target) else { continue };
+            if schedule.component_of(g) != component && program.function(g).thunk_import().is_none() {
+                add_direct(g, self);
             }
         }
         for block in graph.blocks().iter() {
-            match block.end_kind {
+            let target = match block.end_kind {
                 BlockEnd::TailCall { target: Some(target) }
                 | BlockEnd::CondTailCall { target }
                 | BlockEnd::FallOut { target }
-                | BlockEnd::CondFallOut { target } => add(target, self),
-                _ => {}
+                | BlockEnd::CondFallOut { target } => target,
+                _ => continue,
+            };
+            let Some(g) = program.function_at(target) else {
+                add_opaque(target, opaque, opaque.reads, self);
+                continue;
+            };
+            if program.function(g).thunk_import().is_some() {
+                continue;
+            }
+            if schedule.unit_of(g) == unit {
+                // A member of the function's own tail cycle: the pass's assumption. A round
+                // lifts the tail call with every register, so that its IR is the same in every
+                // round; the final pass with what the assumption reads.
+                let rounds = callees.rounds;
+                let assumed = match assume {
+                    Assume::Bottom => Some(bottom_summary(program.function(g).is_noreturn())),
+                    Assume::Round(parity) => rounds.and_then(|r| r.get(g, parity)).filter(|s| s.known),
+                    Assume::Opaque => None,
+                };
+                let summary = assumed.unwrap_or(opaque);
+                let lift = if matches!(callees.pass, Pass::Round(_)) { opaque.reads } else { summary.reads };
+                add_opaque(target, summary, lift, self);
+            } else if !add_direct(g, self) {
+                add_opaque(target, opaque, opaque.reads, self);
             }
         }
         self.direct.sort_unstable_by_key(|d| d.0);
+        self.opaque.sort_unstable_by_key(|o| o.0);
     }
 }
 
@@ -518,17 +585,20 @@ impl<'a> Resolver<'a> {
         callees: Option<Callees<'a>>,
         component: Option<u32>,
         buffers: &'a ResolverBuffers,
+        asker: Asker,
     ) -> Self {
-        Resolver { program, abi, imports, callees, component, buffers }
+        Resolver { program, abi, imports, callees, component, buffers, asker }
     }
 
-    fn target(&self, site: Va, target: Option<Va>) -> Target<'a> {
+    fn target(&self, site: Va, target: Option<Va>, tail: bool) -> Target<'a> {
         // `u64::MAX` is no code address: it stands for "no static target".
         let key = (site.0, target.map_or(u64::MAX, |t| t.0));
         let memo = self.buffers.memo.borrow().get(&key).copied();
         let memo = memo.unwrap_or_else(|| {
-            let memo = self.classify(site, target);
-            self.buffers.memo.borrow_mut().insert(key, memo);
+            let memo = self.classify(site, target, tail);
+            if self.asker == Asker::Lift {
+                self.buffers.memo.borrow_mut().insert(key, memo);
+            }
             memo
         });
         match memo {
@@ -538,35 +608,50 @@ impl<'a> Resolver<'a> {
                 Some(summary) => Target::Function(id, summary),
                 None => Target::Unknown,
             },
+            Memo::Opaque(at) => match self.buffers.opaque.get(at as usize) {
+                Some((_, summary, start, len)) => {
+                    let reads = self.buffers.pool.get(*start as usize..(start + len) as usize).unwrap_or(&[]);
+                    Target::Opaque(summary, reads)
+                }
+                None => Target::Unknown,
+            },
             Memo::Unknown => Target::Unknown,
         }
     }
 
-    fn classify(&self, site: Va, target: Option<Va>) -> Memo {
+    fn classify(&self, site: Va, target: Option<Va>, tail: bool) -> Memo {
         if let Some(import) = self.program.import_at(site) {
             return Memo::Import(import);
         }
-        let Some(id) = target.and_then(|t| self.program.function_at(t)) else { return Memo::Unknown };
-        if let Some(import) = self.program.function(id).thunk_import() {
-            return Memo::Import(import);
+        let Some(target) = target else { return Memo::Unknown };
+        let id = self.program.function_at(target);
+        if let Some(id) = id {
+            if let Some(import) = self.program.function(id).thunk_import() {
+                return Memo::Import(import);
+            }
+            if self.imports.helper_of(id).is_some() {
+                return Memo::Helper(id);
+            }
         }
-        if self.imports.helper_of(id).is_some() {
-            return Memo::Helper(id);
-        }
-        let Some(callees) = self.callees else { return Memo::Unknown };
-        if callees.schedule.component_of(id) == self.component {
+        // Only what `prepare` set up for the lifter.
+        if self.asker == Asker::Analysis || self.callees.is_none() {
             return Memo::Unknown;
         }
-        match callees.summaries[id.index()].get() {
-            Some(summary) if summary.known => Memo::Function(id),
-            _ => Memo::Unknown,
+        if tail && let Ok(at) = self.buffers.opaque.binary_search_by_key(&target, |o| o.0) {
+            return Memo::Opaque(at as u32);
         }
+        let Some(id) = id else { return Memo::Unknown };
+        let in_component = self.callees.is_some_and(|c| c.schedule.component_of(id) == self.component);
+        if (tail || !in_component) && self.buffers.direct.binary_search_by_key(&id, |d| d.0).is_ok() {
+            return Memo::Function(id);
+        }
+        Memo::Unknown
     }
 }
 
 impl CallResolver for Resolver<'_> {
-    fn resolve(&self, site: Va, target: Option<Va>, _tail: bool) -> Option<CallSpec<'_>> {
-        match self.target(site, target) {
+    fn resolve(&self, site: Va, target: Option<Va>, tail: bool) -> Option<CallSpec<'_>> {
+        match self.target(site, target, tail) {
             Target::Import(spec) if spec.lift => Some(CallSpec {
                 reads: self.imports.reads(spec),
                 writes: spec.writes,
@@ -584,6 +669,12 @@ impl CallResolver for Resolver<'_> {
                     noreturn: summary.noreturn,
                 })
             }
+            Target::Opaque(summary, reads) => Some(CallSpec {
+                reads,
+                writes: summary.writes,
+                clobbers: summary.clobbers,
+                noreturn: summary.noreturn,
+            }),
             _ => None,
         }
     }
@@ -591,7 +682,7 @@ impl CallResolver for Resolver<'_> {
 
 impl TypeFacts for Resolver<'_> {
     fn call_types(&self, site: Va, target: Option<Va>) -> Option<ProtoTypes<'_>> {
-        match self.target(site, target) {
+        match self.target(site, target, false) {
             Target::Import(spec) => Some(self.imports.proto_types(spec)),
             _ => None,
         }
@@ -600,7 +691,7 @@ impl TypeFacts for Resolver<'_> {
 
 impl CalleeFacts for Resolver<'_> {
     fn callee(&self, site: Va, target: Option<Va>) -> Callee<'_> {
-        match self.target(site, target) {
+        match self.target(site, target, false) {
             Target::Import(spec) => {
                 let mut proto = self.imports.proto(spec);
                 if !spec.lift {
@@ -613,14 +704,8 @@ impl CalleeFacts for Resolver<'_> {
                 }
                 Callee::Proto(proto, spec.evidence)
             }
-            Target::Function(id, summary) => {
-                // Only a summary the lifter used (see `ResolverBuffers::prepare`).
-                if self.buffers.direct.binary_search_by_key(&id, |d| d.0).is_ok() {
-                    Callee::Summary(summary, Evidence::Proven)
-                } else {
-                    Callee::Unknown
-                }
-            }
+            Target::Function(_, summary) => Callee::Summary(summary, Evidence::Proven),
+            Target::Opaque(summary, _) => Callee::Opaque(summary),
             Target::Unknown => Callee::Unknown,
         }
     }
