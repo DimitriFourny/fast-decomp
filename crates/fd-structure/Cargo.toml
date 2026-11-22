@@ -11,3 +11,8 @@ workspace = true
 [dependencies]
 fd-core.workspace = true
 fd-ir.workspace = true
+
+# Only the `goto_census` example: real optimized functions from the corpus.
+[dev-dependencies]
+fd-pipeline.workspace = true
+fd-x86.workspace = true

@@ -3,7 +3,7 @@
 
 use fd_image::{Abi, Image};
 
-use crate::code::{AddrSet, Bits, CodeSpace};
+use crate::code::{AddrMap, AddrSet, Bits, CodeSpace};
 
 /// Imports by slot address and by callable stub.
 pub(crate) struct ImportIndex {
@@ -67,6 +67,17 @@ pub(crate) struct Ctx<'a> {
     pub frozen: Bits,
     /// Entries of functions (and import stubs) that never return.
     pub noreturn: AddrSet,
+    /// Entries that are not entered with only the return address on the stack: the stack depth
+    /// there (`depth::UNKNOWN` when not known). Every other entry has depth 0.
+    pub entry_depth: AddrMap<i32>,
+    /// Entries whose unwind record gives the depth at the end of their prologue: `(offset of
+    /// the first instruction after it, depth)`.
+    pub prologue_depth: AddrMap<(u32, i32)>,
+    /// Starts of fragments merged into another function ("parts"), with the entry they were
+    /// merged into (itself possibly a part). Only their owner's code continues into them: for
+    /// any other function a part is a boundary, like an entry.
+    pub parts: Bits,
+    pub part_owner: AddrMap<u32>,
     pub imports: ImportIndex,
     /// Data inside executable ranges, sorted and disjoint: `(start, end)`.
     pub data: Vec<(u32, u32)>,
@@ -100,6 +111,10 @@ impl<'a> Ctx<'a> {
             strong: Bits::new(&space),
             frozen: Bits::new(&space),
             noreturn: AddrSet::default(),
+            entry_depth: AddrMap::default(),
+            prologue_depth: AddrMap::default(),
+            parts: Bits::new(&space),
+            part_owner: AddrMap::default(),
             imports,
             data,
             win64: image.abi() == Abi::Win64,
@@ -108,6 +123,23 @@ impl<'a> Ctx<'a> {
             space,
             image,
         }
+    }
+
+    /// Whether `rva` starts a part merged into a function other than the one at `entry`.
+    pub fn foreign_part(&self, rva: u32, entry: u32) -> bool {
+        if !self.parts.get(rva) {
+            return false;
+        }
+        // Follow parts merged into parts (bounded: a chain is at most as long as the parts).
+        let mut owner = rva;
+        for _ in 0..64 {
+            match self.part_owner.get(&owner) {
+                Some(&next) if self.parts.get(next) => owner = next,
+                Some(&next) => return next != entry,
+                None => return true,
+            }
+        }
+        true
     }
 
     /// The first data byte in `[from, to)`.

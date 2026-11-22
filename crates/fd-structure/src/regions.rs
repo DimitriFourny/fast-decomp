@@ -129,6 +129,8 @@ pub struct LoopInfo {
 pub struct Regions {
     pub(crate) nodes: IdxVec<NodeId, Node>,
     pub(crate) next: IdxVec<NodeId, NodeId>,
+    /// Per node: it is a copy of a block that also occurs elsewhere (see [`Regions::is_copy`]).
+    pub(crate) copy: IdxVec<NodeId, bool>,
     pub(crate) conds: IdxVec<CondId, Cond>,
     pub(crate) cases: Vec<Case>,
     pub(crate) case_edges: Vec<Edge>,
@@ -152,6 +154,7 @@ impl Regions {
         Regions {
             nodes: IdxVec::new(),
             next: IdxVec::new(),
+            copy: IdxVec::new(),
             conds: IdxVec::new(),
             cases: Vec::new(),
             case_edges: Vec::new(),
@@ -169,6 +172,7 @@ impl Regions {
     pub fn clear(&mut self) {
         self.nodes.clear();
         self.next.clear();
+        self.copy.clear();
         self.conds.clear();
         self.cases.clear();
         self.case_edges.clear();
@@ -272,8 +276,19 @@ impl Regions {
         self.labels.contains(block)
     }
 
+    /// Whether `node` is a *copy*: a `Block` node of a block that also occurs elsewhere in the
+    /// tree. Copies are made of small blocks that end the function (and of the jump blocks
+    /// leading to them), so that each way into them runs its own copy instead of jumping to a
+    /// shared one. A copy executes exactly what the block executes; only the place differs.
+    /// Every block has exactly one occurrence that is not a copy, [`Regions::node_of`]; a label
+    /// ([`Regions::has_label`]) stands in front of that occurrence only.
+    pub fn is_copy(&self, node: NodeId) -> bool {
+        self.copy.get(node).copied().unwrap_or(false)
+    }
+
     /// The node that holds `block`: its `Block` node, the `If` or `Switch` it heads, or the
-    /// `If` whose condition evaluates it.
+    /// `If` whose condition evaluates it. For a block with copies, the occurrence that is not
+    /// a copy.
     pub fn node_of(&self, block: Block) -> Option<NodeId> {
         self.block_node.get(block).and_then(|n| n.expand())
     }
@@ -341,6 +356,7 @@ impl Regions {
 
     pub(crate) fn push_node(&mut self, node: Node) -> NodeId {
         self.next.push(NodeId::NONE);
+        self.copy.push(false);
         self.nodes.push(node)
     }
 }

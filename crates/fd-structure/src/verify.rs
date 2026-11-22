@@ -29,8 +29,9 @@ pub struct RegionError {
 pub enum RegionErrorKind {
     /// A node id out of range, or a node reached twice (shared or cyclic).
     BadNode,
-    /// A block that occurs twice, is not live, or is in the wrong list (reachable blocks belong
-    /// to the body, the others to the unreachable list).
+    /// A block that occurs twice other than as a copy, is not live, is in the wrong list
+    /// (reachable blocks belong to the body, the others to the unreachable list), or whose
+    /// `node_of` is not its occurrence; or a copy that is not a `Block` or `If` node.
     BadBlock,
     /// A live block that occurs nowhere.
     MissingBlock,
@@ -185,11 +186,17 @@ impl Verifier<'_> {
         Ok(())
     }
 
+    /// Records an occurrence of `block` at `node`. A copy may repeat a block; every other
+    /// occurrence is the only one, and the one `node_of` names.
     fn claim_block(&mut self, node: NodeId, block: Block, reachable: bool, terminator: Option<Op>) -> Check {
         use RegionErrorKind::*;
+        let copy = self.r.is_copy(node);
         if !self.func.is_block_live(block)
-            || core::mem::replace(&mut self.block_seen[block.index()], true)
             || self.cfg.is_reachable(block) != reachable
+            || (copy && !matches!(self.r.node(node), Node::Block { .. } | Node::If { .. }))
+            || (!copy
+                && (core::mem::replace(&mut self.block_seen[block.index()], true)
+                    || self.r.node_of(block) != Some(node)))
         {
             return Err(error(BadBlock, node, block, Edge::NONE));
         }
@@ -258,6 +265,10 @@ impl Verifier<'_> {
                     {
                         return Err(error(BadOperand, node, block, edge));
                     }
+                }
+                // A copy of this `if` counts its operand entries afresh.
+                for &(block, _, _) in exits.iter().step_by(2) {
+                    self.operand_in[block.index()] = 0;
                 }
                 self.exits = exits;
                 stack.push((then_body, node, follow));
@@ -567,22 +578,27 @@ mod tests {
     use crate::regions::{Cond, LoopForm, Node, NodeId, Regions, Transfer};
     use crate::support::cfg_ir;
     use crate::support::generate::{ProgramOptions, Rng, random_graph, random_program};
-    use crate::{StructureScratch, structure};
+    use crate::{Options, StructureScratch, structure_with};
 
-    fn structured(func: &Function) -> (Regions, Cfg) {
+    fn structured_with(func: &Function, options: &Options) -> (Regions, Cfg) {
         let (mut cfg, mut dom) = (Cfg::new(), DomTree::new());
         cfg.compute(func);
         dom.compute(func, &cfg);
         let (mut regions, mut scratch) = (Regions::new(), StructureScratch::new());
-        structure(func, &cfg, &dom, &mut regions, &mut scratch);
+        structure_with(func, &cfg, &dom, options, &mut regions, &mut scratch);
         assert_eq!(verify_regions(func, &cfg, &regions), Ok(()));
         (regions, cfg)
     }
 
-    /// Applies `damage` to the tree of `spec` and returns what the verifier says.
+    fn structured(func: &Function) -> (Regions, Cfg) {
+        structured_with(func, &Options::DEFAULT)
+    }
+
+    /// Applies `damage` to the tree of `spec` and returns what the verifier says. The shapes are
+    /// structured without tail copies, so that each keeps its one join.
     fn damaged(spec: &str, damage: impl FnOnce(&Function, &mut Regions)) -> Option<RegionErrorKind> {
         let func = cfg_ir(spec);
-        let (mut regions, cfg) = structured(&func);
+        let (mut regions, cfg) = structured_with(&func, &Options { tail_copies: false, ..Options::DEFAULT });
         damage(&func, &mut regions);
         verify_regions(&func, &cfg, &regions).err().map(|error| error.kind)
     }
@@ -739,7 +755,7 @@ mod tests {
     #[test]
     fn random_damage_is_always_detected() {
         let mut func = Function::new(&fd_ir::test_isa::ISA);
-        let mut detected = [0u32; 4];
+        let mut detected = [0u32; 5];
         for seed in 0..1200u64 {
             let mut rng = Rng::new(seed);
             if seed % 2 == 0 {
@@ -785,11 +801,12 @@ mod tests {
                 damaged.labels.insert(target);
             }
             check(2, damaged);
-            // Unlink the second node of some body.
+            // Unlink the second node of some body. Not a copy: without it, control may well
+            // reach the block it copies, which is still a correct tree.
             let with_next: Vec<NodeId> = regions
                 .next
                 .iter_enumerated()
-                .filter(|(_, next)| next.is_some())
+                .filter(|(_, next)| next.expand().is_some_and(|next| !regions.is_copy(next)))
                 .map(|(node, _)| node)
                 .collect();
             if !with_next.is_empty() {
@@ -798,6 +815,23 @@ mod tests {
                 let removed = damaged.next[node];
                 damaged.next[node] = damaged.next[removed];
                 check(3, damaged);
+            }
+            // Turn a copy into a second original, or the original of a copied block into a
+            // copy.
+            let copies: Vec<NodeId> = (0..regions.num_nodes() as u32)
+                .map(NodeId::from_u32)
+                .filter(|&node| regions.is_copy(node))
+                .collect();
+            if !copies.is_empty() {
+                let copy = copies[rng.below(copies.len())];
+                let mut damaged = regions.clone();
+                if rng.below(2) == 0 {
+                    damaged.copy[copy] = false;
+                } else {
+                    let original = regions.node_of(regions.entry_block(copy)).expect("an original");
+                    damaged.copy[original] = true;
+                }
+                check(4, damaged);
             }
         }
         assert!(detected.iter().all(|&count| count > 100), "{detected:?}");

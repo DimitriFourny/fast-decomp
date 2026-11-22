@@ -46,7 +46,6 @@ mod metrics;
 mod purity;
 mod regions;
 mod resolve;
-mod tails;
 mod verify;
 
 use fd_ir::{Cfg, DomTree, Function};
@@ -57,7 +56,6 @@ pub use loops::{LoopForest, LoopId};
 pub use metrics::Metrics;
 pub use purity::condition_blocks;
 pub use regions::{Case, Cond, CondExit, CondId, LoopForm, LoopInfo, Node, NodeId, Regions, Transfer};
-pub use tails::{TailLimits, duplicate_exit_tails};
 pub use verify::{RegionError, RegionErrorKind, verify_regions};
 
 /// Knobs of [`structure_with`].
@@ -73,10 +71,14 @@ pub struct Options {
     pub max_blocks: usize,
     /// Fold condition-only blocks into `&&` / `||` conditions.
     pub short_circuit: bool,
+    /// Give every way into a small block that ends the function its own copy of the block
+    /// ([`Regions::is_copy`]) instead of a jump to a shared one.
+    pub tail_copies: bool,
 }
 
 impl Options {
-    pub const DEFAULT: Options = Options { max_depth: 96, max_blocks: usize::MAX, short_circuit: true };
+    pub const DEFAULT: Options =
+        Options { max_depth: 96, max_blocks: usize::MAX, short_circuit: true, tail_copies: true };
 }
 
 impl Default for Options {
@@ -115,8 +117,17 @@ pub fn structure_with(
     if cfg.rpo().len() > options.max_blocks {
         builder.run_flat();
     } else {
+        builder.s.no_branching = false;
         builder.run();
+        if builder.s.copy_failed {
+            // A test copied with a tail sits too deep to nest its arms; copy chains only.
+            builder.out.reset(func);
+            builder.s.no_branching = true;
+            builder.run();
+        }
     }
     builder.emit_unreachable();
-    resolve::Resolver { func, out, s: scratch, breakable: NodeId::NONE, loop_: NodeId::NONE }.run();
+    let max_depth = options.max_depth;
+    resolve::Resolver { func, out, s: scratch, max_depth, breakable: NodeId::NONE, loop_: NodeId::NONE }
+        .run();
 }
