@@ -774,8 +774,8 @@ fn decide_result(
         // only what it held anyway: a leftover merged with values (one return block for paths
         // that compute something in `rax` and paths that leave it). Compiled code sets the result
         // on every path, so that is no result; a heuristic (`likely` void).
-        let leftover = int.is_some_and(|reg| leftover_on_some_path(func, cfg, ctx, reg, walk));
         let value = |reg: Option<RegId>| reg.is_some_and(|r| exits.value_everywhere.contains(r));
+        let leftover = value(int) && int.is_some_and(|reg| leftover_on_some_path(func, cfg, ctx, reg, walk));
         let void = |reg: Option<RegId>| reg.is_none_or(|r| exits.void_somewhere.contains(r));
         let reg = if leftover {
             // The vector register then is the result only when every exit computes it as a
