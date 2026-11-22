@@ -59,6 +59,17 @@ name = "fd-core"
 version = "0.1.0"
 
 [[package]]
+name = "fd-data"
+version = "0.1.0"
+dependencies = [
+ "fd-core",
+ "fd-image",
+ "fd-ir",
+ "fd-testkit",
+ "rayon",
+]
+
+[[package]]
 name = "fd-discover"
 version = "0.1.0"
 dependencies = [

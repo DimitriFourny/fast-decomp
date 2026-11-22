@@ -1,0 +1,496 @@
+//! Tables of virtual functions.
+//!
+//! A *run* is a maximal sequence of consecutive pointer-sized words in read-only or RELRO data
+//! that each hold the entry of a function: a pointer slot whose target is a function (images with
+//! relocations), the raw 8 bytes (images without), or an import slot of a pure-virtual helper
+//! (`__cxa_pure_virtual`). The first word of a run is a table's *address point*, the value a
+//! constructor stores into the object. What is known about the words in front of it is the
+//! table's evidence:
+//!
+//! | Evidence | Rule |
+//! | --- | --- |
+//! | `symbol` | a `_ZTV…` symbol contains the address point (class name: the symbol without `_ZTV`) |
+//! | `rtti` | Itanium: the word before is a pointer to a `type_info` object (its first word points into a `__cxxabiv1` class-type-info vtable, its second at a NUL-terminated name), the one before that an offset-to-top (0 or a small negative number, not relocated); class name: the type name (`6Object`) |
+//! | `msvc` | the word before points to an `RTTICompleteObjectLocator` (signature 1, its self RVA matches), whose type descriptor's name is `.?AV…`/`.?AU…` |
+//! | `layout` | Itanium without RTTI: the two words before are an offset-to-top and a 0 typeinfo (`-fno-rtti`) |
+//! | `stored` | some function stores the address point into memory (set by the data index from the functions' IR) |
+//!
+//! A run without evidence is kept as a candidate (a table of callbacks, a C "interface" whose
+//! address is never stored); the index lists only tables with evidence. This is an index, not
+//! type recovery: no hierarchy is inferred.
+
+use fd_image::SectionKind;
+
+use crate::view::{View, Word};
+
+/// Import names that may fill a slot of a vtable.
+const PURE_VIRTUAL: &[&str] = &["__cxa_pure_virtual", "__cxa_deleted_virtual", "_purecall"];
+
+/// Why a run is taken for a vtable (a set).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct Evidence(pub u8);
+
+impl Evidence {
+    pub const SYMBOL: Evidence = Evidence(1);
+    pub const RTTI: Evidence = Evidence(2);
+    pub const MSVC: Evidence = Evidence(4);
+    pub const LAYOUT: Evidence = Evidence(8);
+    pub const STORED: Evidence = Evidence(16);
+
+    pub const NAMES: [(Evidence, &'static str); 5] = [
+        (Evidence::SYMBOL, "symbol"),
+        (Evidence::RTTI, "rtti"),
+        (Evidence::MSVC, "msvc"),
+        (Evidence::LAYOUT, "layout"),
+        (Evidence::STORED, "stored"),
+    ];
+
+    pub fn contains(self, other: Evidence) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    pub fn names(self) -> impl Iterator<Item = &'static str> {
+        Self::NAMES.into_iter().filter(move |&(e, _)| self.contains(e)).map(|(_, name)| name)
+    }
+}
+
+impl core::fmt::Debug for Evidence {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let names: Vec<_> = self.names().collect();
+        f.write_str(&names.join("|"))
+    }
+}
+
+/// Where a table's class name is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ClassName {
+    None,
+    /// The `_ZTV` symbol at this address.
+    Symbol(u64),
+    /// `len` bytes of text at `va` (an Itanium type name, an MSVC decorated name).
+    Text {
+        va: u64,
+        len: u32,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Vtable {
+    /// The address point: the first entry.
+    pub va: u64,
+    /// Index of the first entry in [`Vtables::entries`], and the number of entries.
+    pub first: u32,
+    pub len: u32,
+    /// Itanium offset-to-top (0 for a primary table).
+    pub offset_to_top: i64,
+    /// The `type_info` object (Itanium) or complete object locator (MSVC); 0 when there is none.
+    pub typeinfo: u64,
+    pub class: ClassName,
+    pub evidence: Evidence,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct VtableEntry {
+    /// The function the slot holds, or 0 for a pure-virtual import.
+    pub function: u64,
+}
+
+/// Every run of function pointers, by address point.
+#[derive(Clone, Debug, Default)]
+pub struct Vtables {
+    pub tables: Vec<Vtable>,
+    pub entries: Vec<VtableEntry>,
+    /// (function, table index, slot), sorted.
+    by_function: Vec<(u64, u32, u32)>,
+}
+
+impl Vtables {
+    /// The runs of `view` and the evidence their headers give.
+    pub fn find(view: &View<'_>) -> Vtables {
+        let mut out = Vtables::default();
+        let mut run_start = None;
+        let mut next = 0u64;
+        let push_run = |start: u64, end: u64, out: &mut Vtables| {
+            let first = out.entries.len() as u32;
+            let mut at = start;
+            while at < end {
+                let function = match view.word(at) {
+                    Some(Word::Slot(t) | Word::Raw(t)) => t,
+                    _ => 0,
+                };
+                out.entries.push(VtableEntry { function });
+                at += 8;
+            }
+            let mut table = Vtable {
+                va: start,
+                first,
+                len: out.entries.len() as u32 - first,
+                offset_to_top: 0,
+                typeinfo: 0,
+                class: ClassName::None,
+                evidence: Evidence::default(),
+            };
+            header(view, &mut table);
+            out.tables.push(table);
+        };
+        for va in candidate_words(view) {
+            if !is_code_pointer(view, va) {
+                continue;
+            }
+            match run_start {
+                Some(_) if va == next => {}
+                Some(start) => {
+                    push_run(start, next, &mut out);
+                    run_start = Some(va);
+                }
+                None => run_start = Some(va),
+            }
+            next = va + 8;
+        }
+        if let Some(start) = run_start {
+            push_run(start, next, &mut out);
+        }
+        out.index();
+        out
+    }
+
+    fn index(&mut self) {
+        self.by_function.clear();
+        for (t, table) in self.tables.iter().enumerate() {
+            for slot in 0..table.len {
+                let entry = self.entries[(table.first + slot) as usize];
+                if entry.function != 0 {
+                    self.by_function.push((entry.function, t as u32, slot));
+                }
+            }
+        }
+        self.by_function.sort_unstable();
+    }
+
+    /// The entries of `table`.
+    pub fn entries_of(&self, table: &Vtable) -> &[VtableEntry] {
+        &self.entries[table.first as usize..(table.first + table.len) as usize]
+    }
+
+    /// The table whose address point is `va`.
+    pub fn at(&self, va: u64) -> Option<usize> {
+        self.tables.binary_search_by_key(&va, |t| t.va).ok()
+    }
+
+    /// The (table, slot) pairs whose entry is `function`, among tables with evidence.
+    pub fn slots_of(&self, function: u64) -> impl Iterator<Item = (&Vtable, u32)> + '_ {
+        let lo = self.by_function.partition_point(|e| e.0 < function);
+        self.by_function[lo..]
+            .iter()
+            .take_while(move |e| e.0 == function)
+            .map(|&(_, t, slot)| (&self.tables[t as usize], slot))
+            .filter(|(table, _)| !table.evidence.is_empty())
+    }
+
+    /// Adds `stored` evidence to the table at `va`.
+    pub fn mark_stored(&mut self, va: u64) {
+        if let Some(t) = self.at(va) {
+            self.tables[t].evidence.0 |= Evidence::STORED.0;
+        }
+    }
+}
+
+/// The words that may be table entries, in address order: in data that is not writable.
+fn candidate_words<'v>(view: &'v View<'_>) -> Box<dyn Iterator<Item = u64> + 'v> {
+    let allowed = move |va: u64| {
+        let region_ok = view.region_at(va).is_some_and(|r| r.perm.readable() && !r.perm.writable());
+        let section_ok = view
+            .section_at(va)
+            .is_none_or(|s| matches!(s.kind, SectionKind::ReadOnlyData | SectionKind::Data));
+        region_ok && section_ok
+    };
+    if view.relocatable() {
+        // Pointer slots and import slots, merged in address order.
+        let slots = view.pointer_slots().iter().map(|s| s.slot);
+        let mut imports: Vec<u64> = view
+            .runtime_slots_in(0, u64::MAX)
+            .iter()
+            .filter(|(_, name)| PURE_VIRTUAL.contains(name))
+            .map(|&(slot, _)| slot)
+            .collect();
+        imports.sort_unstable();
+        let mut merged: Vec<u64> = slots.chain(imports).collect();
+        merged.sort_unstable();
+        merged.dedup();
+        Box::new(merged.into_iter().filter(move |&va| va % 8 == 0 && allowed(va)))
+    } else {
+        Box::new(
+            view.sections()
+                .iter()
+                .filter(|s| matches!(s.kind, SectionKind::ReadOnlyData | SectionKind::Data))
+                .flat_map(|s| (s.va.next_multiple_of(8)..s.end().saturating_sub(7)).step_by(8))
+                .filter(move |&va| allowed(va)),
+        )
+    }
+}
+
+fn is_code_pointer(view: &View<'_>, va: u64) -> bool {
+    match view.word(va) {
+        Some(Word::Slot(target)) => view.is_function(target),
+        Some(Word::Raw(value)) => !view.relocatable() && view.is_function(value),
+        Some(Word::Runtime(name)) => PURE_VIRTUAL.contains(&name),
+        None => false,
+    }
+}
+
+/// A plain number in front of the table: not relocated.
+fn raw(view: &View<'_>, va: u64) -> Option<u64> {
+    match view.word(va)? {
+        Word::Raw(value) => Some(value),
+        _ => None,
+    }
+}
+
+/// A pointer in front of the table: a slot, or raw bytes in an image without relocations.
+fn pointer(view: &View<'_>, va: u64) -> Option<u64> {
+    match view.word(va)? {
+        Word::Slot(target) => Some(target),
+        Word::Raw(value) if !view.relocatable() && value != 0 => Some(value),
+        _ => None,
+    }
+}
+
+fn header(view: &View<'_>, table: &mut Vtable) {
+    let p = table.va;
+    if let Some(symbol) = p.checked_sub(16).and_then(|top| zt_symbol(view, top, p)) {
+        table.evidence.0 |= Evidence::SYMBOL.0;
+        table.class = ClassName::Symbol(symbol);
+    }
+    let Some(top) = p.checked_sub(16) else { return };
+    // Offset-to-top: the subobject's offset in the complete object, never positive.
+    let offset = raw(view, top).map(|v| v as i64).filter(|&v| v <= 0 && v > -(1 << 24));
+    match view.word(p - 8) {
+        Some(Word::Raw(0)) if offset.is_some() => {
+            table.offset_to_top = offset.unwrap_or(0);
+            table.evidence.0 |= Evidence::LAYOUT.0;
+        }
+        _ => {
+            if let Some(typeinfo) = pointer(view, p - 8) {
+                if let (Some(offset), Some(name)) = (offset, itanium_type_name(view, typeinfo)) {
+                    table.offset_to_top = offset;
+                    table.typeinfo = typeinfo;
+                    table.evidence.0 |= Evidence::RTTI.0;
+                    if table.class == ClassName::None {
+                        table.class = name;
+                    }
+                } else if let Some(name) = msvc_class_name(view, typeinfo) {
+                    table.typeinfo = typeinfo;
+                    table.evidence.0 |= Evidence::MSVC.0;
+                    if table.class == ClassName::None {
+                        table.class = name;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A `_ZTV` symbol that covers `[top, p)` (the header of the table at `p`).
+fn zt_symbol(view: &View<'_>, top: u64, p: u64) -> Option<u64> {
+    let symbol = view.symbols_at(top).iter().find(|s| s.name.starts_with("_ZTV")).or_else(|| {
+        view.symbol_containing(top).filter(|s| s.name.starts_with("_ZTV") && p - s.va < s.size)
+    })?;
+    Some(symbol.va)
+}
+
+/// The type name of the Itanium `type_info` object at `typeinfo`: its first word points into the
+/// vtable of one of the `__cxxabiv1` type-info classes (an import of the `_ZTV` symbol, or a slot
+/// whose target the image's own `_ZTVN10__cxxabiv1…` symbol contains), its second at the name.
+fn itanium_type_name(view: &View<'_>, typeinfo: u64) -> Option<ClassName> {
+    let vptr_ok = match view.word(typeinfo)? {
+        Word::Runtime(name) => name.starts_with("_ZTVN10__cxxabiv1"),
+        Word::Slot(target) | Word::Raw(target) => view
+            .symbol_containing(target.wrapping_sub(16))
+            .or_else(|| view.symbols_at(target.wrapping_sub(16)).first())
+            .is_some_and(|s| s.name.starts_with("_ZTVN10__cxxabiv1")),
+    };
+    if !vptr_ok {
+        return None;
+    }
+    let name = pointer(view, typeinfo + 8)?;
+    let len = type_name_len(view.bytes_from(name))?;
+    Some(ClassName::Text { va: name, len })
+}
+
+/// The length of a mangled type name (`6Object`, `N5Godot4NodeE`) at the start of `bytes`,
+/// terminated by NUL.
+fn type_name_len(bytes: &[u8]) -> Option<u32> {
+    let len = bytes.iter().take(4096).position(|&b| b == 0)?;
+    let text = &bytes[..len];
+    let ok = len >= 2
+        && text.iter().all(|&b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b == b'.')
+        && text[0].is_ascii_alphanumeric();
+    ok.then_some(len as u32)
+}
+
+/// The class name of an MSVC `RTTICompleteObjectLocator` (x64: signature 1, RVAs).
+fn msvc_class_name(view: &View<'_>, col: u64) -> Option<ClassName> {
+    let base = view.image_base();
+    if view.read_u32(col)? != 1 {
+        return None;
+    }
+    let self_rva = view.read_u32(col + 20)?;
+    if base.checked_add(u64::from(self_rva))? != col {
+        return None;
+    }
+    let descriptor = base.checked_add(u64::from(view.read_u32(col + 12)?))?;
+    let name = descriptor + 16;
+    let bytes = view.bytes_from(name);
+    let len = bytes.iter().take(4096).position(|&b| b == 0)?;
+    let text = &bytes[..len];
+    (text.starts_with(b".?AV") || text.starts_with(b".?AU"))
+        .then_some(ClassName::Text { va: name, len: len as u32 })
+}
+
+/// The bytes of a class name.
+pub fn class_name<'a>(view: &View<'a>, class: ClassName) -> Option<&'a [u8]> {
+    match class {
+        ClassName::None => None,
+        ClassName::Symbol(va) => {
+            let symbol = view.symbols_at(va).iter().find(|s| s.name.starts_with("_ZTV"))?;
+            symbol.name.as_bytes().get(4..)
+        }
+        ClassName::Text { va, len } => view.bytes_from(va).get(..len as usize),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use fd_image::Perm;
+
+    use super::*;
+
+    /// A read-only data section at 0x2000 filled with `words`, functions at 0x1000.. 0x1100,
+    /// relocations for the words listed in `slots` (index, target).
+    fn image(words: &[u64], slots: &[(usize, u64)], extra: &[u8]) -> (Vec<u8>, Vec<(u64, u64)>) {
+        let mut bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        bytes.extend_from_slice(extra);
+        let slots = slots.iter().map(|&(i, t)| (0x2000 + 8 * i as u64, t)).collect();
+        (bytes, slots)
+    }
+
+    fn view<'a>(bytes: &'a [u8], slots: &[(u64, u64)]) -> View<'a> {
+        let mut view = View::new(0)
+            .with_region(0x1000, 0x100, &[], Perm::R.union(Perm::X))
+            .with_section(".text", 0x1000, 0x100, SectionKind::Code)
+            .with_region(0x2000, bytes.len() as u64, bytes, Perm::R)
+            .with_section(".rodata", 0x2000, bytes.len() as u64, SectionKind::ReadOnlyData);
+        for f in [0x1000, 0x1010, 0x1020, 0x1030] {
+            view = view.with_function(f);
+        }
+        for &(slot, target) in slots {
+            view = view.with_slot(slot, target);
+        }
+        view
+    }
+
+    #[test]
+    fn itanium_without_rtti() {
+        // [0][0][f0][f1] [0x7fff (no function)] [-16][0][f2]
+        let words = [0, 0, 0x1000, 0x1010, 0x7fff, (-16i64) as u64, 0, 0x1020];
+        let (bytes, slots) = image(&words, &[(2, 0x1000), (3, 0x1010), (7, 0x1020)], &[]);
+        let view = view(&bytes, &slots);
+        let tables = Vtables::find(&view);
+        assert_eq!(tables.tables.len(), 2);
+        let (a, b) = (&tables.tables[0], &tables.tables[1]);
+        assert_eq!((a.va, a.len, a.evidence), (0x2010, 2, Evidence::LAYOUT));
+        assert_eq!((b.va, b.len, b.offset_to_top, b.evidence), (0x2038, 1, -16, Evidence::LAYOUT));
+        assert_eq!(
+            tables.entries_of(a),
+            &[VtableEntry { function: 0x1000 }, VtableEntry { function: 0x1010 }]
+        );
+        assert_eq!(tables.slots_of(0x1010).map(|(t, s)| (t.va, s)).collect::<Vec<_>>(), vec![(0x2010, 1)]);
+    }
+
+    #[test]
+    fn itanium_with_rtti() {
+        // typeinfo at 0x2030: [vptr -> import slot of __class_type_info's vtable][name -> 0x2040]
+        // table: [0][&typeinfo][f0], name "6Object" at 0x2040.
+        let words = [0, 0x2030, 0x1000, 0, 0, 0, 0x2b00, 0x2040];
+        let (bytes, slots) = image(&words, &[(1, 0x2028), (2, 0x1000)], b"6Object\0");
+        let mut view = view(&bytes, &slots);
+        // The type_info object at 0x2028: its vptr is an import, its name pointer a slot.
+        view =
+            view.with_import_slot(0x2028, "_ZTVN10__cxxabiv117__class_type_infoE").with_slot(0x2030, 0x2040);
+        let tables = Vtables::find(&view);
+        let table = tables.tables.iter().find(|t| t.va == 0x2010).expect("the table");
+        assert_eq!(table.evidence, Evidence::RTTI);
+        assert_eq!(table.typeinfo, 0x2028);
+        assert_eq!(class_name(&view, table.class), Some(&b"6Object"[..]));
+    }
+
+    #[test]
+    fn a_symbol_names_the_class() {
+        let words = [0, 0, 0x1000, 0x1030];
+        let (bytes, slots) = image(&words, &[(2, 0x1000), (3, 0x1030)], &[]);
+        let view = view(&bytes, &slots).with_symbol(0x2000, 32, "_ZTV4Base", true);
+        let tables = Vtables::find(&view);
+        let table = &tables.tables[0];
+        assert!(table.evidence.contains(Evidence::SYMBOL) && table.evidence.contains(Evidence::LAYOUT));
+        assert_eq!(class_name(&view, table.class), Some(&b"4Base"[..]));
+    }
+
+    #[test]
+    fn a_callback_table_has_no_evidence_until_stored() {
+        // [1 (a version field)][f0][f1]: a C struct of callbacks.
+        let words = [1, 0x1000, 0x1010];
+        let (bytes, slots) = image(&words, &[(1, 0x1000), (2, 0x1010)], &[]);
+        let view = view(&bytes, &slots);
+        let mut tables = Vtables::find(&view);
+        assert_eq!(tables.tables.len(), 1);
+        assert!(tables.tables[0].evidence.is_empty());
+        assert_eq!(tables.slots_of(0x1000).count(), 0, "no evidence, not listed");
+        tables.mark_stored(0x2008);
+        assert_eq!(tables.tables[0].evidence, Evidence::STORED);
+    }
+
+    #[test]
+    fn msvc_complete_object_locator() {
+        // Image base 0; COL at 0x2020 {1, 0, 0, rva(td)=0x2040, 0, self=0x2020}; td at 0x2040
+        // {vptr, spare, ".?AVWidget@@"}; table at 0x2010: [&col][f0].
+        let mut bytes = vec![0u8; 0x80];
+        bytes[0x08..0x10].copy_from_slice(&0x2020u64.to_le_bytes());
+        bytes[0x10..0x18].copy_from_slice(&0x1000u64.to_le_bytes());
+        for (i, v) in [1u32, 0, 0, 0x2040, 0, 0x2020].iter().enumerate() {
+            bytes[0x20 + 4 * i..0x24 + 4 * i].copy_from_slice(&v.to_le_bytes());
+        }
+        bytes[0x50..0x5d].copy_from_slice(b".?AVWidget@@\0");
+        let view = view(&bytes, &[(0x2008, 0x2020), (0x2010, 0x1000)]);
+        let tables = Vtables::find(&view);
+        let table = &tables.tables[0];
+        assert_eq!((table.va, table.evidence), (0x2010, Evidence::MSVC));
+        assert_eq!(class_name(&view, table.class), Some(&b".?AVWidget@@"[..]));
+    }
+
+    #[test]
+    fn without_relocations_raw_words_are_pointers() {
+        let words = [0u64, 0, 0x1000, 0x1020];
+        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let view = view(&bytes, &[]);
+        let tables = Vtables::find(&view);
+        assert_eq!(tables.tables.len(), 1);
+        assert_eq!((tables.tables[0].va, tables.tables[0].len), (0x2010, 2));
+    }
+
+    #[test]
+    fn writable_data_holds_no_vtable() {
+        let words = [0u64, 0, 0x1000];
+        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let view = View::new(0)
+            .with_region(0x1000, 0x100, &[], Perm::R.union(Perm::X))
+            .with_region(0x2000, 24, &bytes, Perm::R.union(Perm::W))
+            .with_section(".data", 0x2000, 24, SectionKind::Data)
+            .with_function(0x1000)
+            .with_slot(0x2010, 0x1000);
+        assert!(Vtables::find(&view).tables.is_empty());
+    }
+}

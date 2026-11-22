@@ -1,0 +1,271 @@
+//! The addresses one function's IR uses, and how: the per-function input of the data index.
+//!
+//! One walk over the instructions of the final IR of a function (no lifting, no decoding here):
+//!
+//! | IR | Recorded |
+//! | --- | --- |
+//! | `load c` / `store c, v` | `c` read / written, with the access width |
+//! | `load (c + x)` / `store (c + x), v` | the same for `c`, marked indexed (an array or a field of `c`), when `c` is an address (below) |
+//! | `store p, c` | `c` stored into memory (a vtable installed into an object, a pointer kept) |
+//! | `call c`, `tailcall c` | `c` called / tail-called |
+//! | `c` in a call's snapshot | `c` passed as an argument |
+//! | `c` as any other operand or block argument | `c` used as a value (address taken) |
+//!
+//! Only constants inside the image count (`in_image`). A constant used as a *value* counts only
+//! when the caller's `is_address(provenance, c)` says the machine instruction it comes from
+//! materialises an address (a RIP-relative `lea`, a relocated immediate): a PIE is mapped at
+//! small addresses, where any integer could otherwise pass for one.
+
+use fd_core::Va;
+use fd_ir::{Function, Inst, Op};
+
+/// How a function uses an address (a set).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, PartialOrd, Ord)]
+pub struct RefKinds(pub u8);
+
+impl RefKinds {
+    pub const READ: RefKinds = RefKinds(1);
+    pub const WRITE: RefKinds = RefKinds(2);
+    /// Used as a value: the address is taken.
+    pub const ADDRESS: RefKinds = RefKinds(4);
+    /// Passed in a call's snapshot (an argument).
+    pub const ARG: RefKinds = RefKinds(8);
+    /// Stored into memory.
+    pub const STORED: RefKinds = RefKinds(16);
+    pub const CALL: RefKinds = RefKinds(32);
+    pub const TAIL: RefKinds = RefKinds(64);
+    /// A read or write at an offset computed at run time from this address.
+    pub const INDEXED: RefKinds = RefKinds(128);
+
+    pub const NAMES: [(RefKinds, &'static str); 8] = [
+        (RefKinds::READ, "read"),
+        (RefKinds::WRITE, "write"),
+        (RefKinds::ADDRESS, "addr"),
+        (RefKinds::ARG, "arg"),
+        (RefKinds::STORED, "stored"),
+        (RefKinds::CALL, "call"),
+        (RefKinds::TAIL, "tail"),
+        (RefKinds::INDEXED, "indexed"),
+    ];
+
+    pub const fn union(self, other: RefKinds) -> RefKinds {
+        RefKinds(self.0 | other.0)
+    }
+
+    pub const fn contains(self, other: RefKinds) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    pub const fn intersects(self, other: RefKinds) -> bool {
+        self.0 & other.0 != 0
+    }
+
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// The names of the kinds, in [`NAMES`](Self::NAMES) order.
+    pub fn names(self) -> impl Iterator<Item = &'static str> {
+        Self::NAMES.into_iter().filter(move |&(k, _)| self.contains(k)).map(|(_, name)| name)
+    }
+}
+
+impl core::fmt::Debug for RefKinds {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let mut first = true;
+        for name in self.names() {
+            f.write_str(if first { "" } else { "|" })?;
+            f.write_str(name)?;
+            first = false;
+        }
+        Ok(())
+    }
+}
+
+/// One address a function uses: the kinds and the access widths (bit `k`: accesses of `2^k`
+/// bytes, `k` up to 6).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Use {
+    pub va: u64,
+    pub kinds: RefKinds,
+    pub widths: u8,
+}
+
+/// The width bit of an access of `bits` bits.
+pub fn width_bit(bits: u32) -> u8 {
+    let bytes = (bits / 8).max(1);
+    1 << bytes.next_power_of_two().trailing_zeros().min(6)
+}
+
+/// The access widths of a width mask, in bytes, ascending.
+pub fn widths(mask: u8) -> impl Iterator<Item = u32> {
+    (0..7).filter(move |k| mask & (1 << k) != 0).map(|k| 1u32 << k)
+}
+
+/// Fills `out` with the addresses `func` uses (see the module documentation), sorted by address,
+/// one record per address.
+pub fn scan_function(
+    func: &Function,
+    in_image: &dyn Fn(u64) -> bool,
+    is_address: &dyn Fn(Va, u64) -> bool,
+    out: &mut Vec<Use>,
+) {
+    out.clear();
+    let ptr_bits = func.isa().ptr_ty().bits();
+    let mut walker = Walker { func, in_image, is_address, ptr_bits, out };
+    for block in func.blocks() {
+        for inst in func.block_insts(block) {
+            walker.inst(inst);
+        }
+    }
+    out.sort_unstable_by_key(|u| u.va);
+    out.dedup_by(|later, kept| {
+        if later.va != kept.va {
+            return false;
+        }
+        kept.kinds = kept.kinds.union(later.kinds);
+        kept.widths |= later.widths;
+        true
+    });
+}
+
+struct Walker<'a, 'f> {
+    func: &'f Function,
+    in_image: &'a dyn Fn(u64) -> bool,
+    is_address: &'a dyn Fn(Va, u64) -> bool,
+    ptr_bits: u32,
+    out: &'a mut Vec<Use>,
+}
+
+impl Walker<'_, '_> {
+    fn inst(&mut self, inst: Inst) {
+        let func = self.func;
+        let args = func.args(inst);
+        match func.op(inst) {
+            Op::Const | Op::ConstWide => {}
+            Op::Load => self.access(args[0], RefKinds::READ, func.ty(inst).bits()),
+            Op::Store => {
+                self.access(args[0], RefKinds::WRITE, func.ty(args[1]).bits());
+                self.value(args[1], RefKinds::STORED);
+            }
+            op @ (Op::Call | Op::TailCall) => {
+                let kind = if op == Op::Call { RefKinds::CALL } else { RefKinds::TAIL };
+                if let Some(target) = self.constant(args[0])
+                    && (self.in_image)(target)
+                {
+                    self.out.push(Use { va: target, kinds: kind, widths: 0 });
+                }
+                for &arg in &args[1..] {
+                    self.value(arg, RefKinds::ARG);
+                }
+            }
+            _ => {
+                for &arg in args {
+                    self.value(arg, RefKinds::ADDRESS);
+                }
+            }
+        }
+        if func.op(inst).is_terminator() {
+            for edge in func.succ_edges(inst) {
+                for &arg in func.edge_args(edge) {
+                    self.value(arg, RefKinds::ADDRESS);
+                }
+            }
+        }
+    }
+
+    /// A pointer-sized constant.
+    fn constant(&self, value: Inst) -> Option<u64> {
+        if self.func.op(value) != Op::Const || self.func.ty(value).bits() != self.ptr_bits {
+            return None;
+        }
+        self.func.const_u64(value)
+    }
+
+    /// A constant that the instruction it comes from materialises as an address.
+    fn address(&self, value: Inst) -> Option<u64> {
+        let c = self.constant(value)?;
+        (c != 0 && (self.in_image)(c) && (self.is_address)(self.func.inst_va(value), c)).then_some(c)
+    }
+
+    fn value(&mut self, value: Inst, kind: RefKinds) {
+        if let Some(c) = self.address(value) {
+            self.out.push(Use { va: c, kinds: kind, widths: 0 });
+        }
+    }
+
+    fn access(&mut self, address: Inst, kind: RefKinds, bits: u32) {
+        let widths = width_bit(bits);
+        if let Some(c) = self.constant(address) {
+            if (self.in_image)(c) {
+                self.out.push(Use { va: c, kinds: kind, widths });
+            }
+            return;
+        }
+        if self.func.op(address) == Op::Add {
+            let args = self.func.args(address);
+            if let Some(c) = self.address(args[0]).or_else(|| self.address(args[1])) {
+                self.out.push(Use { va: c, kinds: kind.union(RefKinds::INDEXED), widths });
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use fd_ir::{parse, test_isa};
+
+    use super::*;
+
+    fn uses(body: &str) -> Vec<(u64, String, u8)> {
+        let text = format!("func @0x0 isa=test form=ssa {{\nb0:\n{}\n}}\n", body.replace('|', "\n"));
+        let func = parse(&text, &test_isa::ISA).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        let mut out = Vec::new();
+        // The image is [0x1000, 0x2000); every constant whose instruction has provenance 0x10
+        // is an address.
+        scan_function(&func, &|c| (0x1000..0x2000).contains(&c), &|va, _| va == Va(0x10), &mut out);
+        out.into_iter().map(|u| (u.va, format!("{:?}", u.kinds), u.widths)).collect()
+    }
+
+    #[test]
+    fn loads_stores_calls_and_values() {
+        let body = "v0:64 = const 0x1008 ; @0x10 | v1:32 = load v0 | v2:64 = const 0x1100 ; @0x10 | \
+                    store v2, v1 | v3:64 = const 0x1200 ; @0x10 | v4:64 = entryreg r1 | store v4, v3 | \
+                    v5:64 = const 0x1300 ; @0x10 | v6:64 = entryreg sp | v7 = call v5 [r1=v3, sp=v6] -> {} | \
+                    v8:64 = const 0x1400 ; @0x10 | v9:64 = add v4, v8 | v10:64 = const 0x1500 ; @0x10 | \
+                    v11:64 = add v4, v10 | v12:16 = load v11 | v13:64 = zext v12 | v14:64 = add v9, v13 | return [r0=v14]";
+        assert_eq!(
+            uses(body),
+            vec![
+                (0x1008, "read".into(), 4),
+                (0x1100, "write".into(), 4),
+                (0x1200, "arg|stored".into(), 0),
+                (0x1300, "call".into(), 0),
+                (0x1400, "addr".into(), 0),
+                (0x1500, "read|addr|indexed".into(), 2),
+            ]
+        );
+    }
+
+    #[test]
+    fn integers_outside_the_image_or_without_address_evidence_do_not_count() {
+        // 0x1800 comes from an instruction that does not materialise an address (provenance 0x20).
+        let body = "v0:64 = const 0x1800 ; @0x20 | v1:64 = const 0x3000 ; @0x10 | v2:64 = add v0, v1 | \
+                    v3:32 = const 0x1008 ; @0x10 | v4:32 = load v2 | return [r0=v2]";
+        assert_eq!(uses(body), vec![]);
+        // A load of a constant address needs no evidence: it is an access.
+        assert_eq!(
+            uses("v0:64 = const 0x1800 ; @0x20 | v1:8 = load v0 | v2:64 = zext v1 | return [r0=v2]"),
+            vec![(0x1800, "read".into(), 1)]
+        );
+    }
+
+    #[test]
+    fn width_bits() {
+        assert_eq!(width_bit(8), 1);
+        assert_eq!(width_bit(64), 8);
+        assert_eq!(width_bit(128), 16);
+        assert_eq!(width_bit(80), 16);
+        assert_eq!(widths(1 | 4 | 16).collect::<Vec<_>>(), vec![1, 4, 16]);
+    }
+}
