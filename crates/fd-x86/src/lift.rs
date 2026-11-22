@@ -76,6 +76,10 @@ pub struct LiftOptions<'r> {
     pub all_flags: bool,
     /// Facts about call sites; without one, every call gets the ABI's defaults.
     pub resolver: Option<&'r dyn CallResolver>,
+    /// Sorted entries of functions whose whole code is `jmp rax`. A call (or tail call) of one
+    /// is a call through `rax`: the stub pushes nothing and jumps there with the return
+    /// address in place, so the two are the same transfer.
+    pub through_rax: &'r [Va],
 }
 
 impl fmt::Debug for LiftOptions<'_> {
@@ -83,6 +87,7 @@ impl fmt::Debug for LiftOptions<'_> {
         f.debug_struct("LiftOptions")
             .field("all_flags", &self.all_flags)
             .field("resolver", &self.resolver.is_some())
+            .field("through_rax", &self.through_rax.len())
             .finish()
     }
 }
@@ -245,6 +250,7 @@ pub fn lift_with<'c>(
     {
         let mut lifter = Lifter::new(Builder::new(out), abi, scratch);
         lifter.resolver = options.resolver;
+        lifter.through_rax = options.through_rax;
         for _ in graph.blocks().ids() {
             lifter.b.new_block();
         }
@@ -663,9 +669,16 @@ fn lift_call(lifter: &mut Lifter<'_, '_>, site: Option<&CallSite>, last_noreturn
             return Outcome::Continues;
         }
     };
-    let direct = site
+    let mut direct = site
         .and_then(|site| site.target)
         .or_else(|| (ins.op0_kind() == OpKind::NearBranch64).then(|| Va(ins.near_branch_target())));
+    let (target, direct) = match direct {
+        Some(stub) if lifter.through_rax.binary_search(&stub).is_ok() => {
+            direct = None;
+            (lifter.get(crate::regs::RAX), direct)
+        }
+        _ => (target, direct),
+    };
     let mut noreturn = site.is_some_and(|site| site.noreturn) || last_noreturn;
     let spec = lifter.resolver.and_then(|resolver| resolver.resolve(Va(ins.ip()), direct, false));
     match spec {
@@ -796,6 +809,10 @@ impl Lifter<'_, '_> {
     }
 
     fn tail_call(&mut self, target: Inst, direct: Option<Va>) {
+        let (target, direct) = match direct {
+            Some(stub) if self.through_rax.binary_search(&stub).is_ok() => (self.get(crate::regs::RAX), None),
+            _ => (target, direct),
+        };
         let spec = self.resolver.and_then(|resolver| resolver.resolve(Va(self.ins.ip()), direct, true));
         match spec {
             None => {
