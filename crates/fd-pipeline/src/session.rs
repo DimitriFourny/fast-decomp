@@ -158,6 +158,7 @@ impl Session {
         let analysis = AnalysisFacts::new(&image, &program);
         let image_imports = image.imports().len();
         let mut imports = ImportSpecs::build(&image, library, abi);
+        imports.recognise_helpers(&program, analysis.cookie_checks(), abi);
         let own_protos = imports.own_prototypes(&program, &image, library, abi);
         Ok(Session {
             image,
