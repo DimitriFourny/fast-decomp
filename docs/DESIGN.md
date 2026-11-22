@@ -251,8 +251,10 @@ including flags. Requirements carried over from open-decomp's findings:
   library prototypes. Indirect and unknown calls keep an open argument list; a *prepared-register*
   heuristic may propose arguments, marked `likely`. Sound facts (the `Summary`, what the lifter's
   `CallResolver` is given) and presentation facts (the `Interface`: what to print, proven or `likely`)
-  are kept apart; `docs/INTERFACE.md` is normative. *Return demand* is a whole-program presentation
-  pass: after the bottom-up pass, a function whose `likely` result no caller uses is printed `void`.
+  are kept apart; `docs/INTERFACE.md` is normative. *Return demand* and *kind demand* are whole-program
+  presentation passes: after the bottom-up pass, a function whose `likely` result no caller uses is
+  printed `void`, and a function whose own code decided nothing about its result or parameter kinds
+  takes `likely` pointer evidence from how its callers use them.
 - **Summary** of the current function for its callers: used argument registers (in ABI order, with
   widths), written result registers and their width, proven-preserved registers, `noreturn`,
   variadic evidence.
