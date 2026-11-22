@@ -155,8 +155,6 @@ declarations. EMIT.md section 8 has the table before and after the readability w
   (INTERFACE.md section 7: 26 % of the source's void functions on `sqlite-gcc-O2`).
 - **Indexed addresses** print with their casts (`(uint64_t)v7 + (uint64_t)((int64_t)(int32_t)(v8 -
   1) * 24)`): no array recognition yet.
-- **The direction flag**: `rep movs` loops read `df` as an input (`bool df; // = df at entry`,
-  `v = df ? -8 : 8`); premise P3 says it is clear at entry (fd-x86 / fd-opt).
 - **Gotos.** Structuring causes in STRUCTURE.md section 5.
 - **Unlifted instructions**: x87 and MMX in the mingw runtime and godot; AVX-512 in `node`.
 - **Unresolved indirect jumps**: tail calls through function pointers; discovery does not prove
