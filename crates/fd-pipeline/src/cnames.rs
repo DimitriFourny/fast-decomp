@@ -238,6 +238,7 @@ fn is_reserved(name: &str) -> bool {
         "__undef",
         "__clobbered_",
         "__fd_",
+        "vtable_",
         "fd_",
         "FD_",
         "v_",
@@ -353,8 +354,12 @@ impl fd_emit::Names for EmitNames<'_> {
         self.spellings.spell(self.names.import_at(site)?.name)
     }
 
+    /// The data symbol at `va`, else the name of the vtable whose address point it is.
     fn data_name(&self, va: Va) -> Option<&str> {
-        self.spellings.spell(self.names.data(va)?)
+        match self.names.data(va) {
+            Some(name) => self.spellings.spell(name),
+            None => self.data.statics.vtable_name(va.0),
+        }
     }
 
     fn string_literal(&self, va: Va) -> Option<&[u8]> {

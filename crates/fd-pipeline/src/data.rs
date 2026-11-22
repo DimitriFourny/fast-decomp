@@ -124,7 +124,7 @@ pub(crate) fn write_header_lines(out: &mut String, ctx: DataCtx<'_>, entry: Va, 
         out.push_str(" * globals:\n");
         for u in globals().take(HEADER_LIMIT) {
             let _ = write!(out, " *   {} ", Va(u.va));
-            comment(out, GlobalName(view, u.va));
+            comment(out, GlobalName(view, ctx.statics, u.va));
             out.push(' ');
             access(out, u.kinds, u.widths);
             out.push('\n');
@@ -176,12 +176,12 @@ fn access(out: &mut String, kinds: RefKinds, mask: u8) {
 }
 
 /// The name a global has in the index: the data symbol at its address, else `g_<hex>`.
-struct GlobalName<'a, 'v>(&'a View<'v>, u64);
+struct GlobalName<'a, 'v>(&'a View<'v>, &'a Statics, u64);
 
 impl std::fmt::Display for GlobalName<'_, '_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (view, va) = (self.0, self.1);
-        if let Some(name) = symbol_name(view, va) {
+        let (view, statics, va) = (self.0, self.1, self.2);
+        if let Some(name) = symbol_name(view, va).or_else(|| statics.vtable_name(va)) {
             return f.write_str(name);
         }
         // Inside a sized object (a field, an element): the object and the offset.
@@ -400,7 +400,7 @@ fn write_globals(
         row.clear();
         let _ = write!(row, "{}\t", Va(g.va));
         let start = row.len();
-        let _ = write!(row, "{}", GlobalName(view, g.va));
+        let _ = write!(row, "{}", GlobalName(view, session.statics(view), g.va));
         tsv_clean(&mut row, start);
         let _ = write!(row, "\t{}\t{}\t", section_name(g.section, g.relro), g.size);
         let mut first = true;
@@ -502,7 +502,7 @@ pub fn target_name(out: &mut String, session: &Session, view: &View<'_>, index: 
     {
         let _ = write!(out, "{}", TableName(view, t));
     } else if let Some(g) = index.global_containing(va) {
-        let _ = write!(out, "{}", GlobalName(view, g.va));
+        let _ = write!(out, "{}", GlobalName(view, session.statics(view), g.va));
         if g.va != va {
             let _ = write!(out, "+{:#x}", va - g.va);
         }
@@ -575,7 +575,10 @@ fn write_globals_h(
     let mut line = String::new();
     for g in &index.globals {
         line.clear();
-        let named = symbol_name(view, g.va).and_then(|name| spellings.spell(name));
+        let named = match symbol_name(view, g.va) {
+            Some(name) => spellings.spell(name),
+            None => session.statics(view).vtable_name(g.va),
+        };
         let mut sizes = widths(g.widths);
         let single = match (sizes.next(), sizes.next()) {
             (Some(w), None) => Some(w),
