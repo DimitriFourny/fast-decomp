@@ -171,6 +171,7 @@ pub struct Worker {
     dom: DomTree,
     regions: Regions,
     structure: StructureScratch,
+    unthread: fd_opt::UnthreadScratch,
     verifier: Verifier,
     violations: Vec<Violation>,
     equiv: EquivChecker,
@@ -219,6 +220,7 @@ impl Worker {
             dom: DomTree::new(),
             regions: Regions::new(),
             structure: StructureScratch::new(),
+            unthread: fd_opt::UnthreadScratch::new(),
             verifier: Verifier::new(),
             violations: Vec::new(),
             equiv: EquivChecker::new(),
@@ -415,6 +417,9 @@ impl Worker {
             return (state, summary);
         }
 
+        if std::env::var("FD_UNTHREAD_PIPE").as_deref() == Ok("1") {
+            fd_opt::unthread(&mut self.func, &mut self.unthread);
+        }
         // `FrameInfo` holds instruction ids: the function is not compacted from here on.
         self.cfg.compute(&self.func);
         self.dom.compute(&self.func, &self.cfg);

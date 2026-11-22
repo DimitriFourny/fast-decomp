@@ -144,6 +144,7 @@ struct Site {
     /// When everything reachable from the target ends the function within 8 blocks: those
     /// blocks and their effects.
     target_region: Option<(usize, usize)>,
+    why: u32,
 }
 
 struct Args {
@@ -153,10 +154,12 @@ struct Args {
     function: Option<String>,
     top: usize,
     jobs: usize,
+    /// Run `fd_opt::unthread` before structuring.
+    unthread: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args { file: String::new(), sample: None, list: false, function: None, top: 15, jobs: 3 };
+    let mut args = Args { file: String::new(), sample: None, list: false, function: None, top: 15, jobs: 3, unthread: false };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         let mut value = || it.next().ok_or_else(|| format!("{arg} needs a value"));
@@ -166,6 +169,7 @@ fn parse_args() -> Result<Args, String> {
             "--jobs" => args.jobs = value()?.parse().map_err(|e| format!("{e}"))?,
             "--function" => args.function = Some(value()?),
             "--list" => args.list = true,
+            "--unthread" => args.unthread = true,
             _ if args.file.is_empty() => args.file = arg,
             _ => return Err(format!("unexpected argument {arg}")),
         }
@@ -209,12 +213,13 @@ struct FuncResult {
     sites: Vec<Site>,
 }
 
-fn analyse(session: &Session, ids: &[FuncId], show: bool) -> Vec<FuncResult> {
+fn analyse(session: &Session, ids: &[FuncId], show: bool, unthread: bool) -> Vec<FuncResult> {
     let mut worker = session.new_worker();
     let mut text = String::new();
     let (mut cfg, mut dom) = (Cfg::new(), DomTree::new());
     let (mut regions, mut scratch) = (Regions::new(), StructureScratch::new());
     let mut func = Function::new(&fd_x86::ISA);
+    let mut unthread_scratch = fd_opt::UnthreadScratch::new();
     let mut results = Vec::with_capacity(ids.len());
     for &id in ids {
         text.clear();
@@ -240,6 +245,18 @@ fn analyse(session: &Session, ids: &[FuncId], show: bool) -> Vec<FuncResult> {
             result.error = Some(format!("parse: {error}"));
             results.push(result);
             continue;
+        }
+        if unthread {
+            if show {
+                { let mut t = String::new(); fd_ir::print(&func, &mut t); println!("{t}"); }
+            }
+            fd_opt::unthread(&mut func, &mut unthread_scratch);
+            if show {
+                { let mut t = String::new(); fd_ir::print(&func, &mut t); println!("{t}"); }
+            }
+            if let Err(violations) = fd_ir::verify(&func) {
+                result.error = Some(format!("unthread: {:?}", violations.first()));
+            }
         }
         cfg.compute(&func);
         dom.compute(&func, &cfg);
@@ -388,6 +405,7 @@ impl<'a> Classifier<'a> {
                 jump_va: 0,
                 target_effects: 0,
                 target_region: None,
+                why: 0,
             });
             self.parent[node.index()] = parent;
             self.body_of[node.index()] = first;
@@ -545,6 +563,7 @@ impl<'a> Classifier<'a> {
             jump_va: self.func.terminator(source).map_or(0, |t| self.func.inst_va(t).0),
             target_effects: effects(self.func, target),
             target_region: self.region(target),
+            why: fd_opt::explain(self.func, &mut fd_opt::UnthreadScratch::new(), edge, source),
         });
     }
 
@@ -827,7 +846,7 @@ fn main() -> ExitCode {
             eprintln!("no single function {name}");
             return ExitCode::from(2);
         };
-        analyse(&session, &[id], true);
+        analyse(&session, &[id], true, args.unthread);
         return ExitCode::SUCCESS;
     }
     let ids: Vec<FuncId> = match args.sample {
@@ -837,7 +856,7 @@ fn main() -> ExitCode {
     let chunk = ids.len().div_ceil(args.jobs.max(1)).max(1);
     let results: Vec<FuncResult> = std::thread::scope(|scope| {
         let handles: Vec<_> =
-            ids.chunks(chunk).map(|part| scope.spawn(|| analyse(&session, part, false))).collect();
+            ids.chunks(chunk).map(|part| scope.spawn(|| analyse(&session, part, false, args.unthread))).collect();
         handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
     });
     report(&session, &args, &results);
@@ -899,6 +918,14 @@ fn report(session: &Session, args: &Args, results: &[FuncResult]) {
     for class in CLASSES {
         let n = sites.iter().filter(|s| s.class == class).count();
         println!("{:<13} {n:>6} {:>6.1}%", format!("{class:?}"), 100.0 * n as f64 / count as f64);
+        if n > 0 {
+            let mut line = String::from("   unthread:");
+            for why in 0..7 {
+                let m = sites.iter().filter(|s| s.class == class && s.why == why).count();
+                let _ = write!(line, " {why}={m}");
+            }
+            println!("{line}");
+        }
         if n > 0 && matches!(class, Class::Join | Class::Switch | Class::ExitSmall | Class::ExitChain) {
             let mut line = String::from("   ");
             for rel in RELS {
@@ -992,6 +1019,7 @@ fn report(session: &Session, args: &Args, results: &[FuncResult]) {
                     s.class,
                     s.cond_why.map_or(String::new(), |w| format!(" {w:?}"))
                 );
+                println!("  why {}", s.why);
             }
         }
     }

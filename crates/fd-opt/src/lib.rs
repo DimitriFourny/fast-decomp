@@ -10,14 +10,17 @@
 
 pub mod equiv;
 pub mod r#gen;
+mod merge;
 mod params;
 mod simplify;
 mod ssa;
+mod unthread;
 
 use fd_ir::Function;
 
 pub use simplify::{ConstMemory, RuleKind, SimplifyScratch, SimplifyStats, simplify, simplify_with};
 pub use ssa::{SsaScratch, build_ssa};
+pub use unthread::{UnthreadScratch, UnthreadStats, explain, unthread};
 
 /// Reusable state of [`optimize`]: one per worker thread serves every function, and in steady
 /// state nothing is allocated.
