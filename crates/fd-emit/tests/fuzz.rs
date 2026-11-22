@@ -130,8 +130,15 @@ const SEEDS: &[u64] = &[1, 2, 3, 4, 5, 6, 7, 8];
 /// the primary result; and sometimes a result narrower than its register. The AST check gives
 /// the IR the same narrowing and hiding (EMIT.md section 6), so every claim is checkable.
 struct RandomFacts {
-    calls: Vec<(Inst, Vec<Inst>, Vec<(RegId, u16)>, bool)>,
+    calls: Vec<RandomCall>,
     result: Option<u16>,
+}
+
+struct RandomCall {
+    call: Inst,
+    args: Vec<Inst>,
+    narrow: Vec<(RegId, u16)>,
+    likely: bool,
 }
 
 impl RandomFacts {
@@ -153,10 +160,10 @@ impl RandomFacts {
                         narrow.push((reg, [8, 16, 32][rng.below(3)]));
                     }
                 }
-                calls.push((inst, args, narrow, rng.chance(20)));
+                calls.push(RandomCall { call: inst, args, narrow, likely: rng.chance(20) });
             }
         }
-        calls.sort_by_key(|call| call.0);
+        calls.sort_by_key(|call| call.call);
         let result = rng.chance(30).then(|| [8, 16, 32][rng.below(3)]);
         RandomFacts { calls, result }
     }
@@ -164,14 +171,14 @@ impl RandomFacts {
     fn call_facts(&self) -> Vec<CallFact<'_>> {
         self.calls
             .iter()
-            .map(|(call, args, narrow, likely)| CallFact {
-                call: *call,
-                args,
+            .map(|c| CallFact {
+                call: c.call,
+                args: &c.args,
                 results: &[R0],
-                likely: *likely,
+                likely: c.likely,
                 unset: &[],
                 removable_stores: &[],
-                narrow,
+                narrow: &c.narrow,
                 vcall: None,
                 this_cast: None,
             })
