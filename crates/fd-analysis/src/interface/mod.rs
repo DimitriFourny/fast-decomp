@@ -543,6 +543,8 @@ pub struct InterfaceStats {
     pub return_operands_removed: u32,
     /// Call-snapshot operands removed at calls of variadic callees (`al`, format strings).
     pub variadic_operands_removed: u32,
+    /// Tail-call snapshot operands removed: registers the tail callee overwrites unread.
+    pub tail_operands_removed: u32,
     pub calls: u32,
     pub calls_summary: u32,
     pub calls_proto: u32,
@@ -560,6 +562,7 @@ pub struct InterfaceScratch {
     reads: reads::Relevance,
     present: present::PresentScratch,
     narrow: narrow::NarrowScratch,
+    dead: crate::dead::DeadScratch,
 }
 
 impl InterfaceScratch {
@@ -592,6 +595,12 @@ pub fn analyze_interface(
     drop(t);
     let t = fd_core::phase!("interface.variadic");
     stats.variadic_operands_removed = narrow::narrow_variadic_calls(func, &s.cfg, abi, ctx, &mut s.narrow);
+    drop(t);
+    let t = fd_core::phase!("interface.tails");
+    stats.tail_operands_removed = narrow::narrow_tail_calls(func, &s.cfg, abi, ctx, &mut s.narrow);
+    if stats.tail_operands_removed > 0 {
+        crate::dead::remove_dead_values(func, &s.cfg, &mut s.dead);
+    }
     drop(t);
     let t = fd_core::phase!("interface.exits");
     let exits = exits::classify(func, &s.cfg, abi, ctx, frame, &mut s.exits);
@@ -631,7 +640,8 @@ pub fn analyze_interface(
     value_addresses(func, &mut out.addresses);
     stats.return_operands_removed =
         narrow::narrow_returns(func, &s.exits.exits, summary.writes, abi.sp, &mut s.narrow);
-    stats.changed = stats.return_operands_removed + stats.variadic_operands_removed > 0;
+    stats.changed =
+        stats.return_operands_removed + stats.variadic_operands_removed + stats.tail_operands_removed > 0;
     stats
 }
 
