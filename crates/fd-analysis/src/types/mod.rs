@@ -132,6 +132,10 @@ pub struct TypeShape {
     pub result: Kind,
     pub result_signed: bool,
     pub result_likely: bool,
+    /// Integer slots whose pointee the function reads or writes 64-bit values in (at constant
+    /// offsets, itself or through the callees it passes the pointer to): for the class flow,
+    /// what a caller's frame slot, field or global passed there may receive or give.
+    pub points: u8,
     /// The structure a pointer parameter in integer slot `k` points to (`Tag::NONE`: none).
     pub tags: [Tag; 6],
     /// The structure a pointer result points to.

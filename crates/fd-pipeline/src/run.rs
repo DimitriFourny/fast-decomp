@@ -144,6 +144,8 @@ impl Session {
         // bottom-up pass.
         let flow_records: Vec<OnceLock<FlowRecord>> =
             (0..if with_demand { n } else { 0 }).map(|_| OnceLock::new()).collect();
+        let flow_unknown: Vec<std::sync::atomic::AtomicU8> =
+            (0..if with_demand { n } else { 0 }).map(|_| Default::default()).collect();
         let text_lens: Vec<AtomicU64> = (0..n).map(|_| AtomicU64::new(0)).collect();
         let failure: Mutex<Option<io::Error>> = Mutex::new(None);
         let rounds = Rounds::new(&schedule, self.program());
@@ -220,8 +222,9 @@ impl Session {
                 let _ = type_records[id.index()].set(record);
             }
             if let Some(cell) = flow_records.get(id.index())
-                && let Some(record) =
-                    output.types.and_then(|t| FlowRecord::of(self.program(), self.image(), t))
+                && let Some(record) = output
+                    .types
+                    .and_then(|t| FlowRecord::of(self.program(), self.image(), id, t, &flow_unknown))
             {
                 let _ = cell.set(record);
             }
@@ -290,7 +293,11 @@ impl Session {
             }
             let flows: Vec<Option<&FlowRecord>> = flow_records.iter().map(OnceLock::get).collect();
             let function_at = |va: u64| self.program().function_at(fd_core::Va(va));
-            let program = classflow::ProgramFacts { known_callers: &known, function_at: &function_at };
+            let program = classflow::ProgramFacts {
+                unknown: &flow_unknown,
+                known_callers: &known,
+                function_at: &function_at,
+            };
             let mut solution = classflow::solve(&flows, &program, self.class_index(), self.class_types());
             drop(flows);
             drop(known);

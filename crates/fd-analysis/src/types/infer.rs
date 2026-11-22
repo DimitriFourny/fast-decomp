@@ -205,7 +205,9 @@ pub fn analyze_types(
     call_kinds(func, abi, interface, s, out);
     shape(func, abi, interface, s, out, summary);
     links(func, abi, interface, s, out);
-    super::flow::record(func, abi, ctx, interface, s, out);
+    drop(_t);
+    let _t = fd_core::phase!("types.flow");
+    super::flow::record(func, abi, ctx, interface, s, out, &mut summary.types);
 }
 
 /// Classes from copies: block parameters with their arguments, `select` with its arms. A block

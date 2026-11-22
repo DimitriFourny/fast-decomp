@@ -28,6 +28,8 @@ pub(super) struct FlowScratch {
     needed: Vec<bool>,
     /// (object, class) of the vtables stored into objects.
     vtables: Vec<(Inst, u32)>,
+    /// (call, its index in `Interface::calls`), sorted.
+    calls: Vec<(Inst, u32)>,
     /// The frame offsets loaded, stored and passed.
     loads: Vec<i32>,
     stores: Vec<i32>,
@@ -42,6 +44,7 @@ pub(super) fn record(
     interface: &Interface,
     s: &mut TypeScratch,
     out: &mut Types,
+    shape: &mut super::TypeShape,
 ) {
     out.flow.clear();
     out.flow_locals.clear();
@@ -50,14 +53,21 @@ pub(super) fn record(
     let facts = &mut out.flow;
 
     // Sources: the parameters, the results of direct calls, objects built by a constructor.
+    let mut params = [Inst::NONE; 6];
     for (k, reg) in abi.int_args.iter().enumerate().take(6) {
         if ParamShape::slot_of(abi, *reg) == Some(k)
             && let Some(v) = entry_reg(s, reg.0)
             && let Some(local) = candidate(func, s, v)
         {
             facts.push(FlowFact { value: local, kind: FlowKind::Param(k as u8) });
+            params[k] = local;
         }
     }
+    // The slots whose pointee the function reads or writes 64 bits in (`TypeShape::points`).
+    shape.points = 0;
+    let slots_of = |v: Inst| {
+        params.iter().enumerate().filter(|p| *p.1 == v && !v.is_none()).fold(0u8, |m, p| m | 1 << p.0)
+    };
     let returns_value = interface.result.shape.kind == ResultKind::Value;
     for call in &interface.calls {
         let Some(target) = call.target else { continue };
@@ -73,24 +83,39 @@ pub(super) fn record(
         {
             facts.push(FlowFact { value: local, kind: FlowKind::Result(target) });
         }
-        let built = classes.constructs(target);
         for arg in interface.call_args(call) {
             let (Loc::Reg(reg), Some(value)) = (arg.loc, arg.value) else { continue };
             let Some(slot) = ParamShape::slot_of(abi, reg).filter(|&k| k < 6) else { continue };
             let slot = slot as u8;
             // A callee's parameter it proves an integer or a float holds no object.
-            if matches!(call_param_kind(s, call, slot), Kind::Int | Kind::Float) {
+            let (kind, points) = callee_param(s, call, slot);
+            if matches!(kind, Kind::Int | Kind::Float) {
                 continue;
             }
-            arg_fact(func, abi, ctx, s, facts, call.call, target, slot, value, built);
+            // A parameter (or an address into what it points to) passed on to a callee that
+            // reads or writes through it.
+            if points {
+                let base = constant_offset(func, value).map_or(value, |(b, _)| b);
+                if func.ty(base).bits() == 64 && !is_const(func, base) {
+                    let root = Inst::from_u32(s.find(base));
+                    shape.points |= slots_of(root);
+                }
+            }
+            arg_fact(func, abi, ctx, s, facts, call.call, target, slot, value, classes, points);
         }
     }
     // Virtual calls: the arguments of the slot's implementations, and their results.
+    fs.calls.clear();
+    if !out.vcalls.is_empty() {
+        fs.calls.extend(interface.calls.iter().enumerate().map(|(i, c)| (c.call, i as u32)));
+        fs.calls.sort_unstable();
+    }
     for i in 0..out.vcalls.len() {
         let v = out.vcalls[i];
         let Some(object) = candidate(func, s, v.object) else { continue };
         let Ok(offset) = i32::try_from(v.offset) else { continue };
-        let Some(call) = interface.call(v.call) else { continue };
+        let Ok(at) = fs.calls.binary_search_by_key(&v.call, |c| c.0) else { continue };
+        let Some(call) = interface.calls.get(fs.calls[at].1 as usize) else { continue };
         if let Some(r) = call.results[0].and_then(|reg| call_def(func, v.call, reg))
             && let Some(local) = candidate(func, s, r)
         {
@@ -163,6 +188,7 @@ pub(super) fn record(
             continue;
         }
         let offset = a.offset as u32;
+        shape.points |= slots_of(base);
         match candidate(func, s, a.value) {
             Some(local) => {
                 let kind =
@@ -273,6 +299,17 @@ pub(super) fn record(
         |fs: &FlowScratch, locals: &[FlowLocal], v: Inst| at(locals, v).is_some_and(|i| fs.sourced[i]);
     // A field of an object without a source is no cell anyone can name.
     facts.retain(|f| f.kind.object().is_none_or(|base| sourced(&fs, locals, base)));
+    // A local without a source: what it holds is not known, and an argument or a result it
+    // gives has no class (`…Other`, which name no local); its other sinks stay.
+    for f in facts.iter_mut() {
+        if at(locals, f.value).is_some_and(|i| !fs.sourced[i]) {
+            match f.kind {
+                FlowKind::Arg { callee, slot } => f.kind = FlowKind::ArgOther { callee, slot },
+                FlowKind::Return => f.kind = FlowKind::ReturnOther,
+                _ => {}
+            }
+        }
+    }
     fs.needed.clear();
     // (`this` keeps its class whatever flows: it matters only as an object or a source.)
     fs.needed.extend(locals.iter().enumerate().map(|(i, l)| fs.sourced[i] && l.printed && !l.this));
@@ -288,8 +325,8 @@ pub(super) fn record(
             fs.needed[i] = true;
         }
     }
-    // The sources of a local without any are none; the sinks of every needed local stay.
     facts.retain(|f| f.kind.without_local() || at(locals, f.value).is_some_and(|i| fs.needed[i]));
+    facts.dedup();
     let mut i = 0;
     locals.retain(|_| {
         i += 1;
@@ -298,12 +335,16 @@ pub(super) fn record(
     s.flow = fs;
 }
 
-/// The kind the callee of `call` gives its parameter in `slot`, by its published shape (what
-/// the type stage read for its arguments); `Unknown` when there is none.
-fn call_param_kind(s: &TypeScratch, call: &crate::interface::CallArgs, slot: u8) -> Kind {
+/// The kind the callee of `call` gives its parameter in `slot`, and whether it reads or writes
+/// through it (`TypeShape::points`), by its published shape; `Unknown` and yes when there is
+/// none (a callee in the function's own cycle).
+fn callee_param(s: &TypeScratch, call: &crate::interface::CallArgs, slot: u8) -> (Kind, bool) {
     match s.call_shapes.binary_search_by_key(&call.call, |c| c.0) {
-        Ok(i) => s.call_shapes[i].1.kind(usize::from(slot)),
-        Err(_) => Kind::Unknown,
+        Ok(i) => {
+            let shape = &s.call_shapes[i].1;
+            (shape.kind(usize::from(slot)), shape.points & (1 << slot.min(7)) != 0)
+        }
+        Err(_) => (Kind::Unknown, true),
     }
 }
 
@@ -319,7 +360,8 @@ fn arg_fact(
     target: Va,
     slot: u8,
     value: Inst,
-    built: Option<u32>,
+    classes: &dyn super::ClassFacts,
+    points: bool,
 ) {
     if let Some(address) = func.const_u64(value) {
         if address == 0 {
@@ -327,7 +369,7 @@ fn arg_fact(
         }
         // The address of a global (a cell), or another constant: no object of a class.
         let materialised = ctx.address.is_some_and(|is| is(func.inst_va(value), address));
-        if materialised && func.ty(value).bits() == 64 {
+        if points && materialised && func.ty(value).bits() == 64 {
             facts.push(FlowFact {
                 value: call,
                 kind: FlowKind::ArgGlobal { callee: target, slot, address: Va(address) },
@@ -353,21 +395,26 @@ fn arg_fact(
         if (1..MAX_OFFSET).contains(&offset)
             && let Some(local) = candidate(func, s, base)
         {
-            let kind = FlowKind::ArgField { callee: target, slot, offset: offset as u32 };
-            facts.push(FlowFact { value: local, kind });
+            if points {
+                let kind = FlowKind::ArgField { callee: target, slot, offset: offset as u32 };
+                facts.push(FlowFact { value: local, kind });
+            }
             facts.push(FlowFact { value: call, kind: FlowKind::ArgOther { callee: target, slot } });
             return;
         }
     }
     if is_frame(func, abi, value) {
-        facts.push(FlowFact { value: call, kind: FlowKind::ArgFrame { callee: target, slot, offset: 0 } });
+        if points {
+            facts
+                .push(FlowFact { value: call, kind: FlowKind::ArgFrame { callee: target, slot, offset: 0 } });
+        }
         facts.push(FlowFact { value: call, kind: FlowKind::ArgOther { callee: target, slot } });
         return;
     }
     match candidate(func, s, value) {
         Some(local) => {
             facts.push(FlowFact { value: local, kind: FlowKind::Arg { callee: target, slot } });
-            if let (Some(class), 0) = (built, slot) {
+            if let Some(class) = (slot == 0).then(|| classes.constructs(target)).flatten() {
                 facts.push(FlowFact { value: local, kind: FlowKind::Built(class) });
             }
         }
