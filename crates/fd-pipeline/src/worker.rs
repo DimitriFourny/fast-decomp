@@ -570,7 +570,7 @@ impl Worker {
             names: session.names(),
             image: session.image(),
             program: session.program(),
-            spellings: session.spellings(),
+            classes: data.classes,
             mnemonics: &self.mnemonics,
             data,
             uses: &self.data_uses,

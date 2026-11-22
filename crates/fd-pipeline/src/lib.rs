@@ -6,6 +6,7 @@
 mod cnames;
 mod context;
 mod data;
+mod debuginfo;
 mod demand;
 mod facts;
 mod json;
@@ -29,7 +30,9 @@ pub use data::{
     write_xref_report,
 };
 pub use json::{JsonWriter, escape as json_escape};
-pub use names::{FuncName, ImportName, MAX_STRING_LEN, MIN_STRING_LEN, Names};
+pub use names::{
+    FuncName, FunctionName, ImportName, MAX_STRING_LEN, MIN_STRING_LEN, NameForms, NameSource, Names,
+};
 pub use run::RunOptions;
 pub use schedule::Schedule;
 pub use session::{Error, FuncInfo, FuncOptions, Options, SelectError, Selector, Session, load_image, open};
@@ -47,3 +50,4 @@ pub use fd_core::{Diagnostic, Va};
 pub use fd_data;
 pub use fd_discover::FuncId;
 pub use fd_image::{Arch, Format, Image};
+pub use fd_names;

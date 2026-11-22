@@ -85,10 +85,10 @@ fn info_and_functions() {
     }
     let list = ok(&["functions", s(&file)]);
     let mut lines = list.lines();
-    assert_eq!(lines.next(), Some("address\tsize\tinstructions\tname\tflags"));
+    assert_eq!(lines.next(), Some("address\tsize\tinstructions\tname\tflags\tc_name\tdemangled\tsource"));
     let rows: Vec<Vec<&str>> = lines.map(|l| l.split('\t').collect()).collect();
-    assert!(rows.iter().all(|r| r.len() == 5));
-    assert!(rows.iter().any(|r| r[3] == "main"));
+    assert!(rows.iter().all(|r| r.len() == 8));
+    assert!(rows.iter().any(|r| r[3] == "main" && r[5] == "main" && r[6] == "main" && r[7] == "symbol"));
     assert!(rows.iter().any(|r| r[3] == "die" && r[4].contains("noreturn")));
     let filtered = ok(&["functions", s(&file), "--name", "RING"]);
     assert_eq!(filtered.lines().count(), 4, "{filtered}");

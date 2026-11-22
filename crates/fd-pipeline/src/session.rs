@@ -1,7 +1,7 @@
 //! A loaded and discovered image, and what can be asked of it.
 
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -11,21 +11,22 @@ use fd_image::{Abi, Image, LoadError};
 use fd_ir::AbiDesc;
 use fd_libdata::Library;
 
-use crate::cnames::Spellings;
+use crate::cnames::Classes;
 use crate::context::AnalysisFacts;
 use crate::data::DataCtx;
-use crate::names::{FuncName, Names};
+use crate::names::{FuncName, NameTable, Names};
 use crate::resolver::ImportSpecs;
 use fd_analysis::interface::ResultDemand;
 use fd_data::DataIndex;
 use fd_data::View;
 use fd_data::index::Statics;
+use fd_names::debug::{DebugFunction, DebugInfo};
 
 use crate::schedule::Schedule;
 use crate::worker::{Callees, FuncOutput, IrStage, Summary, TextOptions, VerifyOptions, Work, Worker};
 
 /// How a session is opened.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Options {
     /// Worker threads for discovery and for runs; 0 means one per CPU.
     pub jobs: usize,
@@ -36,6 +37,11 @@ pub struct Options {
     /// Skip the type stage (TYPES.md): the text has no types and no structures beyond what the
     /// interface stage gives (for comparisons and measurements).
     pub no_types: bool,
+    /// The PDB of a PE image. It must match the image's CodeView record (GUID and age), else
+    /// opening fails. Without it, the PDB the record names is looked for next to the image.
+    pub pdb: Option<PathBuf>,
+    /// Ignore debug information (PDB, DWARF): names come from the image's tables only.
+    pub no_debug: bool,
 }
 
 /// Per-function processing options shared by `decompile_one` and `run`.
@@ -52,6 +58,9 @@ pub enum Error {
     Load(LoadError),
     Discover(DiscoverError),
     ThreadPool(String),
+    /// The debug information the user named cannot be used (missing, not a PDB, not the
+    /// image's).
+    Debug(String),
 }
 
 impl fmt::Display for Error {
@@ -60,6 +69,7 @@ impl fmt::Display for Error {
             Error::Load(e) => e.fmt(f),
             Error::Discover(e) => e.fmt(f),
             Error::ThreadPool(e) => write!(f, "cannot start the worker threads: {e}"),
+            Error::Debug(e) => f.write_str(e),
         }
     }
 }
@@ -69,7 +79,8 @@ impl std::error::Error for Error {}
 /// A function to look up.
 #[derive(Clone, Copy, Debug)]
 pub enum Selector<'a> {
-    /// Exact display name (symbol, import of a thunk, or `sub_<hex>`).
+    /// A name in any of its forms: raw (the symbol, the import of a thunk, `sub_<hex>`),
+    /// demangled, short (`Rect::area`), or the C identifier (`Rect__area`).
     Name(&'a str),
     /// The entry address or any address inside the function's blocks.
     Address(Va),
@@ -103,8 +114,15 @@ pub struct Session {
     options: Options,
     pool: rayon::ThreadPool,
     analysis: AnalysisFacts,
-    /// C spellings of the names that are not identifiers, built on first use.
-    spellings: OnceLock<Spellings>,
+    /// Every name demangled, with its C identifier: built on first use.
+    name_table: OnceLock<NameTable>,
+    /// The demangled classes of the vtables and their C names, built with `statics`.
+    classes: OnceLock<Classes>,
+    /// The names of the debug information, when there is some.
+    debug: Option<DebugInfo>,
+    debug_file: Option<PathBuf>,
+    debug_messages: Vec<String>,
+    pub(crate) debug_time: Duration,
     pub(crate) load_time: Duration,
     pub(crate) discover_time: Duration,
     /// Call facts of the imports, and the prototypes of own functions named like library ones.
@@ -128,16 +146,37 @@ pub fn load_image(path: impl AsRef<Path>) -> Result<Image, Error> {
     Image::open(path).map_err(Error::Load)
 }
 
-/// Loads `path`, picks the ABI from the image and discovers its functions.
+/// Loads `path`, picks the ABI from the image and discovers its functions; reads the debug
+/// information it has or names (`Options::pdb`).
 pub fn open(path: impl AsRef<Path>, options: &Options) -> Result<Session, Error> {
     let clock = Instant::now();
+    let path = path.as_ref();
     let image = load_image(path)?;
-    Session::from_image(image, options, clock.elapsed())
+    Session::open_image(image, options, clock.elapsed(), path.parent())
 }
 
 impl Session {
-    /// Discovers the functions of an image loaded by the caller.
+    /// Discovers the functions of an image loaded by the caller (a PDB is only read when
+    /// `Options::pdb` names it).
     pub fn from_image(image: Image, options: &Options, load_time: Duration) -> Result<Session, Error> {
+        Session::open_image(image, options, load_time, None)
+    }
+
+    /// [`from_image`](Self::from_image) for an image whose file is in `dir`, where its PDB is
+    /// looked for.
+    pub fn open_image(
+        image: Image,
+        options: &Options,
+        load_time: Duration,
+        dir: Option<&Path>,
+    ) -> Result<Session, Error> {
+        let clock = Instant::now();
+        let debug = if options.no_debug {
+            crate::debuginfo::Loaded::default()
+        } else {
+            crate::debuginfo::load(&image, dir, options.pdb.as_deref()).map_err(Error::Debug)?
+        };
+        let debug_time = clock.elapsed();
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(options.jobs)
             .thread_name(|i| format!("fd-worker-{i}"))
@@ -173,10 +212,15 @@ impl Session {
             program,
             abi,
             library,
-            options: *options,
+            options: options.clone(),
             pool,
             analysis,
-            spellings: OnceLock::new(),
+            name_table: OnceLock::new(),
+            classes: OnceLock::new(),
+            debug: debug.info,
+            debug_file: debug.file,
+            debug_messages: debug.messages,
+            debug_time,
             load_time,
             discover_time: clock.elapsed(),
             thunk_decls: (0..image_imports).map(|_| OnceLock::new()).collect(),
@@ -237,7 +281,98 @@ impl Session {
     }
 
     pub fn names(&self) -> Names<'_> {
-        Names::new(&self.image, &self.program)
+        Names::new(&self.image, &self.program, self.name_table())
+    }
+
+    /// The session's name table, built on first use (on the session's pool).
+    pub(crate) fn name_table(&self) -> &NameTable {
+        self.name_table
+            .get_or_init(|| NameTable::build(&self.image, &self.program, self.debug.as_ref(), &self.pool))
+    }
+
+    /// Builds the name table if no query did yet; whether this call built it.
+    pub(crate) fn build_names(&self) -> bool {
+        if self.name_table.get().is_some() {
+            return false;
+        }
+        self.name_table();
+        true
+    }
+
+    /// The vtables' demangled classes and C names (built once, with [`statics`](Self::statics)).
+    pub(crate) fn classes(&self, view: &View<'_>) -> &Classes {
+        self.classes.get_or_init(|| Classes::build(view, self.statics(view)))
+    }
+
+    /// The names the debug information gives (PDB or DWARF), when the image has some.
+    pub fn debug_info(&self) -> Option<&DebugInfo> {
+        self.debug.as_ref()
+    }
+
+    /// The PDB the names come from.
+    pub fn debug_file(&self) -> Option<&Path> {
+        self.debug_file.as_deref()
+    }
+
+    /// What opening found about debug information that a user should know: a PDB next to the
+    /// image that does not match it, what was not read.
+    pub fn debug_messages(&self) -> &[String] {
+        &self.debug_messages
+    }
+
+    pub fn debug_time(&self) -> Duration {
+        self.debug_time
+    }
+
+    /// What the debug information says about function `id` (its parameters in declaration
+    /// order, its return type).
+    pub fn debug_function(&self, id: FuncId) -> Option<&DebugFunction> {
+        crate::names::debug_function(self.debug.as_ref(), self.program.function(id).entry())
+    }
+
+    /// The name of parameter `index` (declaration order) of function `id`, from the debug
+    /// information, when it has one.
+    pub fn param_name(&self, id: FuncId, index: usize) -> Option<&str> {
+        let p = self.debug_function(id)?.params.as_ref()?.get(index)?;
+        (!p.name.is_empty()).then_some(p.name.as_str())
+    }
+
+    /// The name the debug information gives the parameter function `id` receives in argument
+    /// register `reg`: on Win64 the parameter at the register's position (`rcx`/`xmm0` first),
+    /// on System V the `k`-th integer (or floating-point) parameter for the `k`-th integer (or
+    /// vector) argument register. `None` when a structure or `long double` comes first (its
+    /// registers are not known from its class), for stack arguments, and without debug names.
+    pub fn param_name_in(&self, id: FuncId, reg: fd_ir::RegId) -> Option<&str> {
+        use fd_names::debug::ParamClass;
+        let params = self.debug_function(id)?.params.as_ref()?;
+        let int = self.abi.int_args.iter().position(|&r| r == reg);
+        let vec = self.abi.vec_args.iter().position(|&r| r == reg);
+        let index = if self.abi.args_share_positions {
+            int.or(vec)?
+        } else {
+            let (k, class) = match (int, vec) {
+                (Some(k), _) => (k, ParamClass::Int),
+                (None, Some(k)) => (k, ParamClass::Float),
+                _ => return None,
+            };
+            let mut seen = 0;
+            let mut found = None;
+            for (j, p) in params.iter().enumerate() {
+                if p.class == ParamClass::Other {
+                    return None;
+                }
+                if p.class == class {
+                    if seen == k {
+                        found = Some(j);
+                        break;
+                    }
+                    seen += 1;
+                }
+            }
+            found?
+        };
+        let p = params.get(index)?;
+        (!p.name.is_empty()).then_some(p.name.as_str())
     }
 
     /// The image as the data index reads it (`fd_data::View`): built in about a millisecond per
@@ -272,11 +407,6 @@ impl Session {
     /// The image facts of the analysis context (stack-protector sources and check functions).
     pub(crate) fn analysis_facts(&self) -> &AnalysisFacts {
         &self.analysis
-    }
-
-    /// The C spellings of names (`cnames.rs`), computed on first use.
-    pub(crate) fn spellings(&self) -> &Spellings {
-        self.spellings.get_or_init(|| Spellings::new(&self.image, &self.program))
     }
 
     pub fn threads(&self) -> usize {
@@ -323,7 +453,10 @@ impl Session {
                     use std::fmt::Write;
                     text.clear();
                     let _ = write!(text, "{}", names.function(f.id()));
-                    if text == name {
+                    let forms = names.function_name(f.id()).forms;
+                    let matches = text == name
+                        || forms.is_some_and(|n| n.full == name || n.short == name || n.ident == name);
+                    if matches {
                         found.push(f.id());
                     }
                 }
@@ -362,7 +495,7 @@ impl Session {
     ) -> FuncOutput<'w> {
         let schedule = Schedule::closure(&self.program, &[id]);
         let view = self.view();
-        let data = DataCtx { view: &view, statics: self.statics(&view) };
+        let data = DataCtx::new(self, &view);
         let summaries: Vec<OnceLock<Summary>> =
             (0..self.program.num_functions()).map(|_| OnceLock::new()).collect();
         let callees = Callees { schedule: &schedule, summaries: &summaries };

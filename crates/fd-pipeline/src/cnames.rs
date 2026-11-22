@@ -1,105 +1,46 @@
-//! The emitter's name resolver (`fd_emit::Names`) on top of the pipeline's [`Names`]: every
-//! name it returns is a C identifier that cannot be mistaken for a name the emitter generates.
+//! The emitter's name resolver (`fd_emit::Names`) on top of the pipeline's [`Names`], the
+//! reserved words of the C text, and the C names of vtables.
 //!
-//! Spelling of a symbol, import or function name (`docs/PIPELINE.md`, "C names"):
-//!
-//! 1. no name, a `sub_<hex>` function, an import by ordinal only: `None` (the emitter prints
-//!    its own `sub_<hex>` / `&g_<hex>` form);
-//! 2. a C identifier that is not reserved: the name itself (C++ mangled names are identifiers);
-//! 3. anything else is *rewritten*: every character outside `[A-Za-z0-9_]` becomes `_`
-//!    (`foo.cold` → `foo_cold`, `memcpy@plt` → `memcpy_plt`), a leading digit gets a `_`
-//!    in front, a reserved result gets a trailing `_` (`v1` → `v1_`, `rdi` → `rdi_`); when the
-//!    result is the name of another symbol of the image or of an earlier rewrite (raw names in
-//!    byte order), `_2`, `_3`, … is appended.
+//! Every name returned is a C identifier that cannot be mistaken for a name the emitter
+//! generates: the session's name table gives each name its identifier (`names.rs`,
+//! `docs/NAMES.md`), and an identifier that [`is_reserved`] gets a trailing `_`. Functions
+//! without a name and imports by ordinal only get `None` (the emitter prints its own
+//! `sub_<hex>` / `&g_<hex>`).
 //!
 //! Reserved: C keywords and the type names of the dialect; the names of the emitter's locals,
 //! inputs and frame objects (`v<n>`, `a<n>`, registers, `local_*`, `stack_arg_*`, `shadow_*`,
 //! `ret_addr`), its address forms (`sub_<hex>`, `g_<hex>`); the markers and helpers of
-//! `fd_prelude.h` (see [`is_reserved`]).
-//!
-//! Rewrites are computed once per session ([`Spellings::new`]); a lookup of a name that needs
-//! none costs one scan of its bytes.
+//! `fd_prelude.h`; the `vtable_` names.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
-use std::fmt::Write as _;
 
 use fd_core::Va;
+use fd_data::View;
+use fd_data::index::Statics;
+use fd_data::vtables::class_name;
 use fd_discover::Program;
-use fd_image::{Bytes, Image, SectionKind, SymbolKind};
+use fd_image::{Bytes, Image, SectionKind};
 use fd_ir::{Function, Op};
 use iced_x86::{Decoder, DecoderOptions, Formatter, IntelFormatter};
 
 use crate::data::DataCtx;
 use crate::names::{FuncName, Names};
 
-/// The rewritten spellings of the names that need one (rule 3), sorted by raw name.
-#[derive(Debug, Default)]
-pub(crate) struct Spellings {
-    rewrites: Vec<(Box<str>, Box<str>)>,
-}
-
-impl Spellings {
-    /// Collects every name the resolver can return (function, import and data symbol names)
-    /// and spells the ones that are not usable as they are.
-    pub(crate) fn new(image: &Image, program: &Program) -> Spellings {
-        let functions = program.functions().filter_map(|f| f.name());
-        let imports = image.imports().map(|import| import.name);
-        let data = image.symbols().filter(|s| s.kind == SymbolKind::Object).map(|s| s.name);
-        Spellings::of(functions.chain(imports).chain(data))
+/// `name` unless it is reserved: then with `_` after it (`v1_`, `rdi_`), and, for a reserved
+/// prefix that a suffix does not change (`local_x`, `fd_init`), `x_` before it.
+pub(crate) fn unreserved(mut name: String) -> String {
+    if is_reserved(&name) {
+        name.push('_');
     }
-
-    /// The spellings for this set of raw names (any order, repeats allowed).
-    fn of<'a>(names: impl Iterator<Item = &'a str> + Clone) -> Spellings {
-        let all = names.filter(|name| !name.is_empty());
-        let mut raw: Vec<&str> = all.clone().filter(|name| !usable(name)).collect();
-        if raw.is_empty() {
-            return Spellings::default();
-        }
-        raw.sort_unstable();
-        raw.dedup();
-        let taken: HashSet<&str> = all.filter(|name| usable(name)).collect();
-        let mut rewrites: Vec<(Box<str>, Box<str>)> = Vec::with_capacity(raw.len());
-        let mut base = String::new();
-        let mut spelling = String::new();
-        let mut assigned: HashSet<Box<str>> = HashSet::with_capacity(raw.len());
-        for name in raw {
-            base.clear();
-            if name.starts_with(|c: char| c.is_ascii_digit()) {
-                base.push('_');
-            }
-            base.extend(name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }));
-            if is_reserved(&base) {
-                base.push('_');
-            }
-            spelling.clone_from(&base);
-            let mut n = 2u32;
-            while taken.contains(spelling.as_str()) || assigned.contains(spelling.as_str()) {
-                spelling.clear();
-                let _ = write!(spelling, "{base}_{n}");
-                n += 1;
-            }
-            assigned.insert(Box::from(spelling.as_str()));
-            rewrites.push((Box::from(name), Box::from(spelling.as_str())));
-        }
-        Spellings { rewrites }
+    if is_reserved(&name) {
+        name.insert_str(0, "x_");
     }
-
-    /// The C spelling of a raw name (rules 2 and 3).
-    pub(crate) fn spell<'a>(&'a self, name: &'a str) -> Option<&'a str> {
-        if name.is_empty() {
-            return None;
-        }
-        if usable(name) {
-            return Some(name);
-        }
-        let index = self.rewrites.binary_search_by(|(raw, _)| (**raw).cmp(name)).ok()?;
-        self.rewrites.get(index).map(|(_, spelling)| &**spelling)
-    }
+    name
 }
 
 /// A C identifier that is not reserved.
-fn usable(name: &str) -> bool {
+pub(crate) fn usable(name: &str) -> bool {
     is_identifier(name) && !is_reserved(name)
 }
 
@@ -112,7 +53,7 @@ fn is_identifier(name: &str) -> bool {
 /// Whether `name` (an identifier) could be read as something the emitter or the prelude
 /// defines: a keyword or type, a local, input or frame object name, an address form, a marker,
 /// a helper.
-fn is_reserved(name: &str) -> bool {
+pub(crate) fn is_reserved(name: &str) -> bool {
     const WORDS: &[&str] = &[
         // C17 keywords and what <stdbool.h>, <stdint.h> and the prelude add.
         "auto",
@@ -250,14 +191,23 @@ fn is_reserved(name: &str) -> bool {
     };
     let decimal = |b: u8| b.is_ascii_digit();
     let hex = |b: u8| b.is_ascii_hexdigit();
-    WORDS.contains(&name)
+    // The words and register names, sorted once: this runs for every name of the image.
+    static EXACT: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    let exact = EXACT.get_or_init(|| {
+        let mut all: Vec<&'static str> = WORDS.to_vec();
+        all.extend(fd_x86::ISA.regs.iter().map(|reg| reg.name));
+        all.sort_unstable();
+        all
+    });
+    let family_like = name.ends_with(|c: char| c.is_ascii_digit()) || name.ends_with("_w");
+    exact.binary_search(&name).is_ok()
         || PREFIXES.iter().any(|prefix| name.starts_with(prefix))
         || numbered("v", decimal)
         || numbered("a", decimal)
         || numbered("sub_", hex)
         || numbered("g_", hex)
-        || FAMILIES.iter().any(|stem| numbered(stem, decimal) || name.strip_prefix(stem) == Some("_w"))
-        || fd_x86::ISA.regs.iter().any(|reg| reg.name == name)
+        || (family_like
+            && FAMILIES.iter().any(|stem| numbered(stem, decimal) || name.strip_prefix(stem) == Some("_w")))
 }
 
 thread_local! {
@@ -321,12 +271,63 @@ impl Mnemonics {
     }
 }
 
+/// The demangled class names of the vtables (from RTTI or a `_ZTV` symbol) and their C names,
+/// by address point.
+#[derive(Debug, Default)]
+pub(crate) struct Classes {
+    /// (address point, class, `vtable_<class identifier>`), sorted.
+    tables: Vec<(u64, Box<str>, Box<str>)>,
+}
+
+impl Classes {
+    /// Every table with evidence and a class name: `vtable_` and the class's identifier
+    /// (`vtable_Separator`, `vtable_Godot__Node`); a secondary table adds its offset
+    /// (`vtable_Rect_16`); a name an earlier table (by address) has gets the address.
+    pub(crate) fn build(view: &View<'_>, statics: &Statics) -> Classes {
+        let mut demangler = fd_names::Demangler::new();
+        let mut taken = HashSet::new();
+        let mut tables = Vec::new();
+        for table in statics.vtables.tables.iter().filter(|t| !t.evidence.is_empty()) {
+            let Some(bytes) = class_name(view, table.class) else { continue };
+            // A `_ZTV` symbol's name is `_ZTV` and the class's mangled type.
+            let Some(class) = demangler.rtti_class(bytes) else { continue };
+            let full: Box<str> = class.full.into();
+            let mut ident = format!("vtable_{}", class.ident);
+            if table.offset_to_top != 0 {
+                ident.push_str(&format!("_{}", table.offset_to_top.unsigned_abs()));
+            }
+            if !taken.insert(ident.clone()) {
+                ident.push_str(&format!("_{:x}", table.va));
+                taken.insert(ident.clone());
+            }
+            tables.push((table.va, full, ident.into_boxed_str()));
+        }
+        tables.sort_unstable_by_key(|t| t.0);
+        Classes { tables }
+    }
+
+    fn get(&self, va: u64) -> Option<&(u64, Box<str>, Box<str>)> {
+        let i = self.tables.binary_search_by_key(&va, |t| t.0).ok()?;
+        self.tables.get(i)
+    }
+
+    /// The demangled class of the table whose address point is `va`.
+    pub(crate) fn class(&self, va: u64) -> Option<&str> {
+        self.get(va).map(|t| &*t.1)
+    }
+
+    /// The C name of the table whose address point is `va`.
+    pub(crate) fn ident(&self, va: u64) -> Option<&str> {
+        self.get(va).map(|t| &*t.2)
+    }
+}
+
 /// `fd_emit::Names` for one function.
 pub(crate) struct EmitNames<'a> {
     pub names: Names<'a>,
     pub image: &'a Image,
     pub program: &'a Program,
-    pub spellings: &'a Spellings,
+    pub classes: &'a Classes,
     pub mnemonics: &'a Mnemonics,
     pub data: DataCtx<'a>,
     /// The addresses the function uses (`fd_data::scan_function`), by address.
@@ -335,30 +336,30 @@ pub(crate) struct EmitNames<'a> {
 
 impl fd_emit::Names for EmitNames<'_> {
     fn function_name(&self, va: Va) -> Option<&str> {
-        match self.names.function_at(va)? {
-            FuncName::Symbol(name) => self.spellings.spell(name),
-            FuncName::Import(import) => self.spellings.spell(import.name),
-            FuncName::Sub(_) => None,
+        let id = self.program.function_at(va)?;
+        if let FuncName::Sub(_) = self.names.function(id) {
+            return None;
         }
+        self.names.function_name(id).forms.map(|f| f.ident)
     }
 
     fn import_name(&self, va: Va) -> Option<&str> {
-        let name = match self.names.import_slot(va) {
-            Some(import) => import.name,
-            None => self.image.import_by_stub(va.0)?.name,
-        };
-        self.spellings.spell(name)
+        let import = self
+            .names
+            .import_slot(va)
+            .or_else(|| self.image.import_by_stub(va.0).map(crate::names::ImportName::of))?;
+        self.names.import_ident(import)
     }
 
     fn import_at(&self, site: Va) -> Option<&str> {
-        self.spellings.spell(self.names.import_at(site)?.name)
+        self.names.import_ident(self.names.import_at(site)?)
     }
 
     /// The data symbol at `va`, else the name of the vtable whose address point it is.
     fn data_name(&self, va: Va) -> Option<&str> {
-        match self.names.data(va) {
-            Some(name) => self.spellings.spell(name),
-            None => self.data.statics.vtable_name(va.0),
+        match self.names.data_ident(va) {
+            Some(name) => Some(name),
+            None => self.classes.ident(va.0),
         }
     }
 
@@ -420,29 +421,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn spellings_are_identifiers_and_distinct() {
-        let names = ["foo.cold", "foo_cold", "v1", "memcpy@plt", "3d", "main", "x.y", "x@y", "", "caf\u{e9}"];
-        let spellings = Spellings::of(names.iter().copied());
-        let spell = |name| spellings.spell(name);
-        assert_eq!(spell("main"), Some("main"));
-        assert_eq!(spell("foo_cold"), Some("foo_cold"));
-        assert_eq!(spell("foo.cold"), Some("foo_cold_2"), "an existing name is not reused");
-        assert_eq!(spell("v1"), Some("v1_"));
-        assert_eq!(spell("memcpy@plt"), Some("memcpy_plt"));
-        assert_eq!(spell("3d"), Some("_3d"));
-        assert_eq!(spell("x.y"), Some("x_y"));
-        assert_eq!(spell("x@y"), Some("x_y_2"), "nor an earlier rewrite (raw names in byte order)");
-        assert_eq!(spell("caf\u{e9}"), Some("caf_"));
-        assert_eq!(spell(""), None);
-        assert_eq!(spell("not.collected"), None, "only names of the image are rewritten");
-        // Deterministic: the order of the input does not matter.
-        let reversed = Spellings::of(names.iter().rev().copied());
-        for name in names {
-            assert_eq!(reversed.spell(name), spell(name));
-        }
-    }
-
-    #[test]
     fn identifiers_and_reserved_names() {
         for name in
             ["main", "_ZN4core3fmt5write17h", "__libc_start_main", "sqlite3_open", "value", "subtract"]
@@ -477,6 +455,9 @@ mod tests {
         ] {
             assert!(!usable(name), "{name}");
         }
+        assert_eq!(unreserved("v1".to_string()), "v1_");
+        assert_eq!(unreserved("local_counter".to_string()), "x_local_counter_");
+        assert_eq!(unreserved("main".to_string()), "main");
         // Not the emitter's forms: no digits, or not hex.
         for name in ["v", "a1b", "sub_main", "g_xyz", "shl", "shlx"] {
             assert!(usable(name), "{name}");

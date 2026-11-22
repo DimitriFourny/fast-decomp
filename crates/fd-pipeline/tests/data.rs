@@ -147,9 +147,9 @@ fn the_export_has_the_data_files() {
     session.run(&RunOptions::default(), &mut fd_pipeline::DirSink::new(&dir)).expect("export");
     for (file, header) in [
         ("strings.tsv", "address\tencoding\tlength\treferenced\tsection\ttext\tfunctions"),
-        ("globals.tsv", "address\tname\tsection\tsize\twidths\taccess\tfunctions"),
+        ("globals.tsv", "address\tname\tsection\tsize\twidths\taccess\tfunctions\tdemangled"),
         ("xrefs.tsv", "function\tname\taddress\tkind\twidths\ttarget"),
-        ("vtables.tsv", "table\tclass\tevidence\tslot\tfunction\tname\tinstallers"),
+        ("vtables.tsv", "table\tclass\tevidence\tslot\tfunction\tname\tinstallers\tclass_raw\tc_name"),
     ] {
         let text = std::fs::read_to_string(dir.join(file)).expect(file);
         assert_eq!(text.lines().next(), Some(header), "{file}");
@@ -239,7 +239,9 @@ fn vtables_without_rtti() {
     let mut sink = MemorySink::default();
     session.run(&RunOptions::default(), &mut sink).expect("run");
     let area = text_of(&session, &sink, "_ZNK4Rect4areaEv");
-    assert!(area.contains("slot 0 of") && area.contains("_ZTV4Rect"), "{area}");
+    // The class is demangled; the C text uses the identifier.
+    assert!(area.contains("slot 0 of") && area.contains(" Rect [symbol,layout"), "{area}");
+    assert!(area.starts_with("/* Rect::area() const @ ") && area.contains("Rect__area("), "{area}");
     // Stripped and without RTTI nothing shows C++ (the image defines its own
     // `__cxa_pure_virtual`): the layout is no evidence there, the stores are.
     let mut stripped_flags = flags.to_vec();

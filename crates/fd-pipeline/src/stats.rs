@@ -335,6 +335,9 @@ pub struct RunStats {
     pub discover: Duration,
     /// Building the component graph.
     pub schedule: Duration,
+    /// Reading the debug information (at open) and building the name table (demangling every
+    /// name), when this run did it.
+    pub names: Duration,
     /// Thread time spent in the driver around the stages: catching panics, publishing results,
     /// the sink, the ready queue.
     pub driver_nanos: u64,
@@ -356,6 +359,11 @@ pub struct RunStats {
 }
 
 impl RunStats {
+    /// Wall time of the whole run: load, discovery, schedule, names, functions, finish.
+    pub fn total(&self) -> Duration {
+        self.load + self.discover + self.schedule + self.names + self.wall + self.finish
+    }
+
     pub fn add_function(&mut self, stats: &FuncStats, state: State, code_bytes: u64) {
         self.functions += 1;
         self.states[state as usize] += 1;
@@ -527,6 +535,7 @@ impl RunStats {
         let _ = writeln!(s, "load               {:>10.1}", ms(self.load));
         let _ = writeln!(s, "discover           {:>10.1}", ms(self.discover));
         let _ = writeln!(s, "schedule           {:>10.1}", ms(self.schedule));
+        let _ = writeln!(s, "names              {:>10.1}", ms(self.names));
         let _ = writeln!(s, "functions          {:>10.1}   ({} threads)", ms(self.wall), self.threads);
         let _ = writeln!(s, "finish             {:>10.1}", ms(self.finish));
         let total = self.stage_seconds() + self.driver_nanos as f64 / 1e9;
@@ -635,9 +644,10 @@ impl RunStats {
         j.f64_field("load", secs(self.load), 6);
         j.f64_field("discover", secs(self.discover), 6);
         j.f64_field("schedule", secs(self.schedule), 6);
+        j.f64_field("names", secs(self.names), 6);
         j.f64_field("functions", secs(self.wall), 6);
         j.f64_field("finish", secs(self.finish), 6);
-        j.f64_field("total", secs(self.load + self.discover + self.schedule + self.wall + self.finish), 6);
+        j.f64_field("total", secs(self.total()), 6);
         j.end_object();
         j.object_field("thread_seconds");
         for stage in Stage::ALL {
