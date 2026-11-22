@@ -145,12 +145,19 @@ pub fn analyze_types(
 ) {
     out.clear();
     summary.types = TypeShape::default();
-    if ctx.disabled || func.terminator(func.entry()).is_none() {
+    if func.terminator(func.entry()).is_none() {
         return;
     }
     let n = func.num_insts();
     s.parent.clear();
     s.parent.extend(0..n as u32);
+    if ctx.disabled {
+        // Without types the virtual calls are still calls through a slot (their receiver is
+        // the first argument); only their classes are unknown.
+        s.shapes.clear_views(n);
+        super::vcalls::virtual_calls(func, abi, s, out);
+        return;
+    }
     s.flags.clear();
     s.flags.resize(n, 0);
     s.accesses.clear();

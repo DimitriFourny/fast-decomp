@@ -45,6 +45,12 @@ pub(super) struct ShapeScratch {
 }
 
 impl ShapeScratch {
+    /// No class has a view (for a function whose views are not built).
+    pub(super) fn clear_views(&mut self, n: usize) {
+        self.view.clear();
+        self.view.resize(n, u32::MAX);
+    }
+
     pub(super) fn view_of(&self, root: u32) -> Option<u32> {
         self.view.get(root as usize).copied().filter(|&v| v != u32::MAX)
     }
