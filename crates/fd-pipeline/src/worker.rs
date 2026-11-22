@@ -419,7 +419,7 @@ impl Worker {
 
         // `FrameInfo` holds instruction ids: the function is not compacted from here on.
         if std::env::var("FD_UNTHREAD_PIPE").as_deref() == Ok("1") {
-            fd_opt::unthread_structured(
+            let _stats = fd_opt::unthread_structured(
                 &mut self.func,
                 &mut self.unthread,
                 &mut self.cfg,
@@ -427,6 +427,9 @@ impl Worker {
                 &mut self.regions,
                 &mut self.structure,
             );
+            if std::env::var("FD_UNTHREAD_DEBUG").is_ok() {
+                eprintln!("{:#x}: {_stats:?}", entry.0);
+            }
         } else {
             self.cfg.compute(&self.func);
             self.dom.compute(&self.func, &self.cfg);

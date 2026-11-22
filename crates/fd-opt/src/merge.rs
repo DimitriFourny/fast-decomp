@@ -51,7 +51,12 @@ enum Place {
 
 /// Moves the common end of branching blocks that test the same way into one new block. Returns
 /// the number of blocks that now jump to such a block.
-pub(crate) fn merge_tests(func: &mut Function, s: &mut MergeScratch, log: &mut UndoLog) -> u32 {
+pub(crate) fn merge_tests(
+    func: &mut Function,
+    s: &mut MergeScratch,
+    log: &mut UndoLog,
+    focus: Option<&BitSet<Block>>,
+) -> u32 {
     compute_escapes(func, &mut s.escapes);
     s.in_edges.clear();
     s.in_edges.resize(func.num_blocks(), 0);
@@ -67,6 +72,9 @@ pub(crate) fn merge_tests(func: &mut Function, s: &mut MergeScratch, log: &mut U
         let Some((_, a, b)) = branch_edges(func, block) else { continue };
         let (a, b) = (func.edge_target(a), func.edge_target(b));
         if a == b || a == block || b == block {
+            continue;
+        }
+        if focus.is_some_and(|focus| !focus.contains(a) && !focus.contains(b)) {
             continue;
         }
         s.keys.push((a.min(b), a.max(b), block));
@@ -92,7 +100,7 @@ pub(crate) fn merge_tests(func: &mut Function, s: &mut MergeScratch, log: &mut U
 }
 
 /// Marks every value used by an instruction or an edge of another block than its own.
-fn compute_escapes(func: &Function, escapes: &mut BitSet<Inst>) {
+pub(crate) fn compute_escapes(func: &Function, escapes: &mut BitSet<Inst>) {
     escapes.reset(func.num_insts());
     for block in func.blocks() {
         for inst in func.block_insts(block) {
@@ -167,7 +175,7 @@ fn merge_class(
     if members.is_empty() {
         return 0;
     }
-    if std::env::var("FD_MERGE_ALL").as_deref() != Ok("1") {
+    if crate::knobs::knob("FD_MERGE_ALL") != Some("1") {
         // Only when one of the two targets is then entered from the new block alone: it becomes
         // an arm of the merged test instead of a join.
         let Some((_, e0, e1)) = branch_edges(func, representative) else { return 0 };

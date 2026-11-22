@@ -212,6 +212,8 @@ struct FuncResult {
     insts: usize,
     sites: Vec<Site>,
     unthread: fd_opt::UnthreadStats,
+    /// `unthread_structured` (both structurings included), in nanoseconds.
+    unthread_nanos: u64,
 }
 
 fn analyse(session: &Session, ids: &[FuncId], show: bool, unthread: bool) -> Vec<FuncResult> {
@@ -236,6 +238,7 @@ fn analyse(session: &Session, ids: &[FuncId], show: bool, unthread: bool) -> Vec
             insts: 0,
             sites: Vec::new(),
             unthread: fd_opt::UnthreadStats::default(),
+            unthread_nanos: 0,
         };
         let options = TextOptions { addresses: true };
         if let Err(error) = session.ir_text(id, IrStage::Analyzed, options, &mut worker, &mut text) {
@@ -252,6 +255,7 @@ fn analyse(session: &Session, ids: &[FuncId], show: bool, unthread: bool) -> Vec
             if show {
                 { let mut t = String::new(); fd_ir::print(&func, &mut t); println!("{t}"); }
             }
+            let clock = std::time::Instant::now();
             let stats = fd_opt::unthread_structured(
                 &mut func,
                 &mut unthread_scratch,
@@ -261,6 +265,7 @@ fn analyse(session: &Session, ids: &[FuncId], show: bool, unthread: bool) -> Vec
                 &mut scratch,
             );
             result.unthread = stats;
+            result.unthread_nanos = clock.elapsed().as_nanos() as u64;
             if show {
                 { let mut t = String::new(); fd_ir::print(&func, &mut t); println!("{t}"); }
             }
@@ -921,11 +926,29 @@ fn report(session: &Session, args: &Args, results: &[FuncResult]) {
         total.copied_insts
     );
 
-    let changed = results.iter().filter(|r| r.unthread.merged + r.unthread.redirected > 0).count();
+    let changed = results.iter().filter(|r| r.unthread.merged + r.unthread.redirected + r.unthread.split > 0).count();
+    let split: u32 = results.iter().filter(|r| !r.unthread.reverted).map(|r| r.unthread.split).sum();
+
     let reverted = results.iter().filter(|r| r.unthread.reverted).count();
     let merged: u32 = results.iter().filter(|r| !r.unthread.reverted).map(|r| r.unthread.merged).sum();
     let redirected: u32 = results.iter().filter(|r| !r.unthread.reverted).map(|r| r.unthread.redirected).sum();
-    println!("unthread: {changed} functions changed, {reverted} reverted; kept {merged} merged blocks, {redirected} redirects");
+    let unthread_ms = results.iter().map(|r| r.unthread_nanos).sum::<u64>() as f64 / 1e6;
+    println!("unthread: {unthread_ms:.1} ms (with the structurings it does)");
+    let mut phases = [0u64; 5];
+    for r in results {
+        for (t, n) in phases.iter_mut().zip(r.unthread.nanos) {
+            *t += n;
+        }
+    }
+    println!(
+        "  merge {:.1} cross {:.1} redirect {:.1} split {:.1} structure {:.1} ms",
+        phases[0] as f64 / 1e6,
+        phases[1] as f64 / 1e6,
+        phases[2] as f64 / 1e6,
+        phases[3] as f64 / 1e6,
+        phases[4] as f64 / 1e6
+    );
+    println!("unthread: {changed} functions changed, {reverted} reverted; kept {merged} merged blocks, {redirected} redirects, {split} copies");
     println!("{rotated} do-while loops guarded by a test that leads where they exit to (rotated loops)");
     let sites: Vec<&Site> = results.iter().flat_map(|r| &r.sites).collect();
     let count = sites.len().max(1);

@@ -8,11 +8,14 @@
 //!   and for every other crate with a pass.
 //! - [`gen`](mod@r#gen): random lifter-shaped functions, for tests and benchmarks.
 
+mod cond;
 pub mod equiv;
 pub mod r#gen;
+mod knobs;
 mod merge;
 mod params;
 mod simplify;
+mod split;
 mod ssa;
 mod undo;
 mod unthread;

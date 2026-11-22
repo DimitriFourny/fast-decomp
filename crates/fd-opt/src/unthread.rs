@@ -8,19 +8,18 @@
 //! rewrite preserves the semantics of the function.
 
 use fd_core::BitSet;
-use fd_ir::{Block, Cfg, DomTree, Edge, Function, Inst, InstData, Op, Ty, Value, eval_small};
-use fd_structure::{Metrics, Regions, StructureScratch, structure};
+use fd_ir::{Block, Cfg, DomTree, Edge, Function, Inst, InstData, Op, Ty, Value};
+use fd_structure::{Metrics, Regions, StructureScratch, Transfer, structure};
 
+use crate::cond::CondEval;
 use crate::undo::UndoLog;
 
 /// Largest test block considered: instructions besides its parameters and its branch.
 const MAX_TEST_INSTS: usize = 24;
-/// How far up the dominator tree the facts at an edge are collected.
-const MAX_FACT_DEPTH: usize = 32;
 /// Most values tried for the parameter that decides a test.
 const MAX_TRIES: usize = 16;
 /// Most rounds of merges and redirects.
-const MAX_ROUNDS: u32 = 4;
+const MAX_ROUNDS: u32 = 16;
 
 /// Reusable state of [`unthread`]: one per worker thread.
 #[derive(Default)]
@@ -28,11 +27,10 @@ pub struct UnthreadScratch {
     cfg: Cfg,
     dom: DomTree,
     tests: BitSet<Block>,
+    escapes: BitSet<Inst>,
+    invariant: Vec<Inst>,
     escaped: BitSet<Block>,
-    /// Values known on the edge being looked at: (value, its value).
-    facts: Vec<(Inst, u64)>,
-    /// Values of the test's instructions during one evaluation, in block order.
-    local: Vec<(Inst, Option<u64>)>,
+    eval: CondEval,
     /// The arguments chosen for the test's parameters.
     args: Vec<Arg>,
     params: Vec<Inst>,
@@ -44,13 +42,24 @@ pub struct UnthreadScratch {
     plan_reads: Vec<Block>,
     targets: BitSet<Block>,
     merge: crate::merge::MergeScratch,
+    split: crate::split::SplitScratch,
+    /// The tree of a trial.
+    regions: Regions,
+    /// Targets of jumps C prints as `goto`.
+    entered: BitSet<Block>,
+    joins: Vec<Block>,
+    ranges: Vec<(usize, usize)>,
     log: UndoLog,
+    /// With `use_focus`: the targets of jumps C prints as `goto`, the only ones rewritten.
+    focus: BitSet<Block>,
+    use_focus: bool,
 }
 
 impl UnthreadScratch {
     pub fn new() -> Self {
         Self::default()
     }
+
 }
 
 /// What [`unthread`] did.
@@ -64,6 +73,10 @@ pub struct UnthreadStats {
     pub merged: u32,
     /// Rounds run (the last one changed nothing, unless the bound was reached).
     pub rounds: u32,
+    /// Copies of join blocks made.
+    pub split: u32,
+    /// Time per phase (experiment): merge, cross, redirect, split, structure.
+    pub nanos: [u64; 5],
     /// [`unthread_structured`] took the rewrites back: they did not make the tree better.
     pub reverted: bool,
 }
@@ -94,14 +107,16 @@ struct Redirect {
 /// Merges duplicated tests and sends edges that skip a test whose outcome is known on them back
 /// to the test. Returns what it did; the function stays verifier-clean and equivalent.
 pub fn unthread(func: &mut Function, scratch: &mut UnthreadScratch) -> UnthreadStats {
+    scratch.use_focus = false;
     let stats = rewrite(func, scratch);
     scratch.log.commit(func);
     stats
 }
 
 /// [`unthread`] where it makes the structured function better: structures `func` before and
-/// after the pass (into `regions`, with `cfg` and `dom`) and keeps the version with fewer jumps C
-/// prints as `goto` (then fewer labels). Afterwards `cfg`, `dom` and `regions` describe `func`.
+/// after each phase of the pass and keeps a phase only when the tree gets fewer jumps that C
+/// prints as `goto` (then fewer labels). Afterwards `cfg`, `dom` and `regions` describe `func`
+/// (the loop forest in `structure_scratch` need not).
 pub fn unthread_structured(
     func: &mut Function,
     scratch: &mut UnthreadScratch,
@@ -110,32 +125,137 @@ pub fn unthread_structured(
     regions: &mut Regions,
     structure_scratch: &mut StructureScratch,
 ) -> UnthreadStats {
+    let structure_nanos = core::cell::Cell::new(0u64);
     let mut compute = |func: &Function, regions: &mut Regions| {
+        let _t = Defer(&structure_nanos, std::time::Instant::now());
         cfg.compute(func);
         dom.compute(func, cfg);
         structure(func, cfg, dom, regions, structure_scratch);
-        Metrics::of(func, regions)
+        let metrics = Metrics::of(func, regions);
+        (metrics.c_gotos(), metrics.labels)
     };
-    let before = compute(func, regions);
-    if before.c_gotos() == 0 {
-        return UnthreadStats::default();
-    }
-    let mut stats = rewrite(func, scratch);
-    if scratch.log.is_empty() {
+    let mut best = compute(func, regions);
+    let mut stats = UnthreadStats::default();
+    if best.0 == 0 {
+        stats.nanos[4] = structure_nanos.get();
         return stats;
     }
-    let after = compute(func, regions);
-    let better = (after.c_gotos(), after.labels) < (before.c_gotos(), before.labels);
-    if better {
-        scratch.log.commit(func);
-        return stats;
+    // Phase A: merges and redirects, of what the jumps C prints as `goto` go to.
+    scratch.focus.reset(func.num_blocks());
+    for block in func.blocks() {
+        if regions.has_label(block) {
+            scratch.focus.insert(block);
+        }
     }
-    // Back to the function before; structured again, so that the scratch's loop forest is
-    // the function's too.
-    scratch.log.undo(func);
-    compute(func, regions);
-    stats.reverted = true;
+    scratch.use_focus = crate::knobs::knob("FD_FOCUS") != Some("0");
+    let phase = rewrite(func, scratch);
+    scratch.use_focus = false;
+    if !scratch.log.is_empty() {
+        let after = compute(func, &mut scratch.regions);
+        if after < best || crate::knobs::knob("FD_TRIAL") == Some("0") {
+            scratch.log.commit(func);
+            core::mem::swap(regions, &mut scratch.regions);
+            best = after;
+            let nanos = stats.nanos;
+            stats = phase;
+            stats.nanos = nanos;
+            stats.nanos[0] = phase.nanos[0];
+            stats.nanos[2] = phase.nanos[2];
+        } else {
+            scratch.log.undo(func);
+            stats.reverted = true;
+        }
+    }
+    // Phase B: copies of joins that a jump C prints as `goto` crosses.
+    let t_b = std::time::Instant::now();
+    let rounds: usize = crate::knobs::knob("FD_ROUNDS").and_then(|v| v.parse().ok()).unwrap_or(1);
+    let mut budget = func.num_live_insts() / 8;
+    for _ in 0..rounds {
+    if crate::knobs::knob("FD_SPLIT") == Some("1") {
+        let before_round = best;
+        find_crossed_joins(func, scratch, regions);
+        let max_trials: usize = crate::knobs::knob("FD_TRIALS").and_then(|v| v.parse().ok()).unwrap_or(1);
+        // All of them at once; when that is no better, each half on its own, and so on, within
+        // a bounded number of structurings.
+        scratch.ranges.clear();
+        if crate::knobs::knob("FD_SINGLE") == Some("1") {
+            for i in (0..scratch.joins.len()).rev() {
+                scratch.ranges.push((i, i + 1));
+            }
+        } else {
+            scratch.ranges.push((0, scratch.joins.len()));
+        }
+        let mut trials = 0;
+        while trials < max_trials {
+            let Some((start, end)) = scratch.ranges.pop() else { break };
+            scratch.log.clear();
+            let mut trial_budget = budget;
+            let mut copies = 0;
+            for i in start..end {
+                let block = scratch.joins[i];
+                copies += crate::split::split_one(func, &mut scratch.split, &mut scratch.log, block, &mut trial_budget);
+            }
+            if copies == 0 {
+                continue;
+            }
+            trials += 1;
+            let after = compute(func, &mut scratch.regions);
+            if after < best {
+                scratch.log.commit(func);
+                core::mem::swap(regions, &mut scratch.regions);
+                best = after;
+                budget = trial_budget;
+                stats.split += copies;
+                crate::split::refresh(func, &mut scratch.split);
+            } else {
+                scratch.log.undo(func);
+                if end - start > 1 {
+                    let middle = (start + end) / 2;
+                    scratch.ranges.push((middle, end));
+                    scratch.ranges.push((start, middle));
+                }
+            }
+        }
+        if best == before_round {
+            break;
+        }
+    }
+    }
+    stats.nanos[3] = t_b.elapsed().as_nanos() as u64;
+    cfg.compute(func);
+    dom.compute(func, cfg);
+    stats.nanos[4] = structure_nanos.get();
+    stats.nanos[3] -= stats.nanos[3].min(stats.nanos[4]);
     stats
+}
+
+/// The joins worth copying, into `scratch.joins`: blocks `split` may copy that a jump C prints
+/// as `goto` enters, or that jump to the target of one without being that jump themselves (the
+/// `goto` skips them: once each path has its own copy, the paths no longer cross).
+fn find_crossed_joins(func: &Function, scratch: &mut UnthreadScratch, regions: &Regions) {
+    let is_goto = |edge: Edge| match regions.transfer(edge) {
+        Transfer::Goto => true,
+        Transfer::Break(_) | Transfer::Continue(_) => regions.has_label(func.edge_target(edge)),
+        _ => false,
+    };
+    crate::split::find_candidates(func, &mut scratch.split, None);
+    scratch.entered.reset(func.num_blocks());
+    for block in func.blocks() {
+        let Some(term) = func.terminator(block) else { continue };
+        for edge in func.succ_edges(term) {
+            if is_goto(edge) {
+                scratch.entered.insert(func.edge_target(edge));
+            }
+        }
+    }
+    scratch.joins.clear();
+    for &block in crate::split::candidates(&scratch.split) {
+        let Some(jump) = func.terminator(block).and_then(|t| func.succ_edges(t).next()) else { continue };
+        let skipped = regions.has_label(func.edge_target(jump)) && !is_goto(jump);
+        if skipped || scratch.entered.contains(block) {
+            scratch.joins.push(block);
+        }
+    }
 }
 
 /// The rounds of the pass, logged in `scratch.log` (not yet committed).
@@ -144,12 +264,16 @@ fn rewrite(func: &mut Function, scratch: &mut UnthreadScratch) -> UnthreadStats 
     let mut stats = UnthreadStats::default();
     // A merge can expose a redirect and the other way round: rounds until nothing changes.
     for _ in 0..MAX_ROUNDS {
-        let merged = if std::env::var("FD_MERGE").as_deref() != Ok("0") {
-            crate::merge::merge_tests(func, &mut scratch.merge, &mut scratch.log)
+        let t0 = std::time::Instant::now();
+        let merged = if crate::knobs::knob("FD_MERGE") != Some("0") {
+            crate::merge::merge_tests(func, &mut scratch.merge, &mut scratch.log, scratch.use_focus.then_some(&scratch.focus))
         } else {
             0
         };
+        stats.nanos[0] += t0.elapsed().as_nanos() as u64;
+        let t2 = std::time::Instant::now();
         let redirected = redirect_round(func, scratch, &mut stats);
+        stats.nanos[2] += t2.elapsed().as_nanos() as u64;
         stats.merged += merged;
         stats.redirected += redirected;
         stats.rounds += 1;
@@ -164,7 +288,7 @@ fn rewrite(func: &mut Function, scratch: &mut UnthreadScratch) -> UnthreadStats 
 fn redirect_round(func: &mut Function, s: &mut UnthreadScratch, stats: &mut UnthreadStats) -> u32 {
     s.cfg.compute(func);
     s.dom.compute(func, &s.cfg);
-    fd_structure_condition_blocks(func, &mut s.tests, &mut s.escaped);
+    retestable_blocks(func, s);
     s.plan.clear();
     s.plan_args.clear();
     s.plan_reads.clear();
@@ -194,7 +318,7 @@ fn redirect_round(func: &mut Function, s: &mut UnthreadScratch, stats: &mut Unth
         kept += 1;
     }
     s.plan.truncate(kept);
-    if std::env::var("FD_UNTHREAD").as_deref() != Ok("all") {
+    if crate::knobs::knob("FD_UNTHREAD") != Some("all") {
         // Only where every other way into the target goes through the same test: the target
         // becomes single-entry, an arm of the test.
         let plan = s.plan.clone();
@@ -212,6 +336,18 @@ fn redirect_round(func: &mut Function, s: &mut UnthreadScratch, stats: &mut Unth
     s.plan.len() as u32
 }
 
+/// The tests an edge may be sent back to, into `s.tests` (`cfg` current).
+fn retestable_blocks(func: &Function, s: &mut UnthreadScratch) {
+    crate::merge::compute_escapes(func, &mut s.escapes);
+    let entry_once = crate::cond::entry_runs_once(func, &s.cfg);
+    s.tests.reset(func.num_blocks());
+    for block in func.blocks() {
+        if crate::cond::retestable(func, block, &s.escapes, entry_once, &mut s.invariant) {
+            s.tests.insert(block);
+        }
+    }
+}
+
 fn fd_structure_condition_blocks(func: &Function, set: &mut BitSet<Block>, escaped: &mut BitSet<Block>) {
     fd_structure::condition_blocks_with(func, set, escaped);
 }
@@ -226,6 +362,9 @@ fn plan_edge(
     consts: &mut Vec<(u32, Ty, u64)>,
 ) {
     let target = func.edge_target(edge);
+    if s.use_focus && !s.focus.contains(target) {
+        return;
+    }
     let mut best: Option<(u32, Block)> = None;
     for i in 0..s.cfg.preds(target).len() {
         let test = s.cfg.preds(target)[i];
@@ -257,7 +396,7 @@ fn plan_edge(
     let decided = decide(func, s, source, edge, test);
     debug_assert!(decided);
     let reads_start = s.plan_reads.len() as u32;
-    for &(value, _) in &s.facts {
+    for &(value, _) in s.eval.facts() {
         if func.op(value) == Op::Param
             && let Some(block) = func.inst_block(value)
         {
@@ -339,11 +478,18 @@ fn decide(func: &Function, s: &mut UnthreadScratch, source: Block, edge: Edge, t
             None => return false,
         }
     }
-    collect_facts(func, s, source, edge);
+    s.eval.clear();
+    s.eval.collect_facts(func, &s.cfg, &s.dom, source, Some(edge));
+    for index in 0..s.params.len() {
+        if let Arg::Value(value) = s.args[index]
+            && let Some(known) = known_value(func, &s.eval, value)
+        {
+            s.eval.set_param(s.params[index], known);
+        }
+    }
     let cond = func.args(branch)[0];
-    match evaluate(func, s, test, cond) {
-        Some(value) => return value & 1 == want,
-        None => {}
+    if let Some(value) = s.eval.evaluate(func, test, cond) {
+        return value & 1 == want;
     }
     // One undecided parameter may decide the test: try the values its instructions suggest.
     for index in 0..s.params.len() {
@@ -357,11 +503,13 @@ fn decide(func: &Function, s: &mut UnthreadScratch, source: Block, edge: Edge, t
         candidate_values(func, s, test, ty);
         for t in 0..s.tries.len() {
             s.args[index] = Arg::Const(s.tries[t]);
-            if evaluate(func, s, test, cond).is_some_and(|value| value & 1 == want) {
+            s.eval.set_param(s.params[index], s.tries[t]);
+            if s.eval.evaluate(func, test, cond).is_some_and(|value| value & 1 == want) {
                 return true;
             }
         }
         s.args[index] = Arg::Free;
+        s.eval.unset_param(s.params[index]);
     }
     false
 }
@@ -389,116 +537,6 @@ fn candidate_values(func: &Function, s: &mut UnthreadScratch, test: Block, ty: T
             }
         }
     }
-}
-
-/// The values known at the end of `source` when it takes `edge`: the outcome of its own branch,
-/// and of every branch whose edge dominates it.
-fn collect_facts(func: &Function, s: &mut UnthreadScratch, source: Block, edge: Edge) {
-    s.facts.clear();
-    if let Some(term) = func.terminator(source)
-        && func.op(term) == Op::Branch
-    {
-        let mut edges = func.succ_edges(term);
-        let first = edges.next();
-        s.facts.push((func.args(term)[0], u64::from(first == Some(edge))));
-    }
-    let mut block = source;
-    for _ in 0..MAX_FACT_DEPTH {
-        let Some(idom) = s.dom.idom(block) else { break };
-        if s.cfg.preds(block).len() == 1
-            && let Some(term) = func.terminator(idom)
-            && func.op(term) == Op::Branch
-        {
-            let mut edges = func.succ_edges(term);
-            if let (Some(taken), Some(not_taken)) = (edges.next(), edges.next()) {
-                let (a, b) = (func.edge_target(taken) == block, func.edge_target(not_taken) == block);
-                if a != b {
-                    s.facts.push((func.args(term)[0], u64::from(a)));
-                }
-            }
-        }
-        block = idom;
-    }
-}
-
-/// The value of `value` in `test` under the chosen arguments and the facts, if it is decided.
-fn evaluate(func: &Function, s: &mut UnthreadScratch, test: Block, value: Inst) -> Option<u64> {
-    s.local.clear();
-    let mut result = None;
-    for inst in func.block_insts(test) {
-        let op = func.op(inst);
-        if op == Op::Param || op.is_terminator() {
-            continue;
-        }
-        let known = evaluate_inst(func, s, inst);
-        s.local.push((inst, known));
-        if inst == value {
-            result = known;
-        }
-    }
-    if func.inst_block(value) != Some(test) || func.op(value) == Op::Param {
-        result = operand(func, s, value);
-    }
-    result
-}
-
-fn evaluate_inst(func: &Function, s: &UnthreadScratch, inst: Inst) -> Option<u64> {
-    let data = *func.inst(inst);
-    if let Some(value) = fact(s, func, &data) {
-        return Some(value);
-    }
-    if data.op == Op::Load || !data.op.is_pure() || !data.lane().is_scalar() || data.ty.bits() > 64 {
-        return None;
-    }
-    if matches!(data.op, Op::Const | Op::ConstWide) {
-        return func.const_u64(inst);
-    }
-    let args = func.args(inst);
-    if args.is_empty() || args.len() > 3 || args.iter().any(|&arg| func.ty(arg).bits() > 64) {
-        return None;
-    }
-    let mut values = [0u64; 3];
-    for (slot, &arg) in values.iter_mut().zip(args) {
-        *slot = operand(func, s, arg)?;
-    }
-    let ty = |i: usize| args.get(i).map_or(Ty::I1, |&arg| func.ty(arg));
-    eval_small(data.op, data.sub, data.ty, data.aux(), values[0], values[1], values[2], ty(0), ty(1)).ok()
-}
-
-/// A fact about an instruction equal to `data` (the same test computed again).
-fn fact(s: &UnthreadScratch, func: &Function, data: &InstData) -> Option<u64> {
-    if data.op == Op::Param || data.op == Op::Load {
-        return None;
-    }
-    s.facts.iter().find(|&&(value, _)| func.inst(value) == data).map(|&(_, known)| known)
-}
-
-fn operand(func: &Function, s: &UnthreadScratch, value: Inst) -> Option<u64> {
-    if let Some(&(_, known)) = s.local.iter().find(|&&(inst, _)| inst == value) {
-        return known;
-    }
-    if let Some(index) = s.params.iter().position(|&param| param == value) {
-        return match s.args[index] {
-            Arg::Free => None,
-            Arg::Const(value) => Some(value),
-            Arg::Value(value) => known_value(func, s, value),
-        };
-    }
-    known_value(func, s, value)
-}
-
-/// A value defined outside the test: a constant or a fact.
-fn known_value(func: &Function, s: &UnthreadScratch, value: Inst) -> Option<u64> {
-    if func.ty(value).bits() > 64 {
-        return None;
-    }
-    if let Some(constant) = func.const_u64(value) {
-        return Some(constant);
-    }
-    if let Some(&(_, known)) = s.facts.iter().find(|&&(fact, _)| fact == value) {
-        return Some(known);
-    }
-    None
 }
 
 fn apply(func: &mut Function, plan_args: &[Inst], log: &mut UndoLog, redirect: Redirect, consts: &[(u32, Ty, u64)]) {
@@ -592,4 +630,20 @@ pub fn explain(func: &Function, s: &mut UnthreadScratch, edge: Edge, source: Blo
         }
     }
     best
+}
+
+/// A value from outside the test whose value is known: a constant or a fact.
+fn known_value(func: &Function, eval: &CondEval, value: Inst) -> Option<u64> {
+    if func.ty(value).bits() > 64 {
+        return None;
+    }
+    func.const_u64(value).or_else(|| eval.facts().iter().find(|&&(fact, _)| fact == value).map(|&(_, known)| known))
+}
+
+struct Defer<'a>(&'a core::cell::Cell<u64>, std::time::Instant);
+
+impl Drop for Defer<'_> {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() + self.1.elapsed().as_nanos() as u64);
+    }
 }
