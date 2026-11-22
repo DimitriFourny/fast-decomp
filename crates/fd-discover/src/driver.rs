@@ -356,6 +356,13 @@ impl<'a, I: Isa> Driver<'a, I> {
             };
             self.add_function(rva, Source::UnwindHint, evidence);
         }
+        // A funclet is called by the exception-handling runtime (`_CallSettingFrame`): it is
+        // entered like a function, whether or not it has an unwind record of its own.
+        for funclet in image.funclets() {
+            if let Some(rva) = code(self, funclet.start) {
+                self.add_function(rva, Source::UnwindHint, Evidence::Strong);
+            }
+        }
         // A fragment runs on the frame of the function it was split off: its depth at the entry
         // is what its unwind record says, or unknown.
         let mut fragments: Vec<(u32, i32)> = cold.iter().map(|&rva| (rva, depth::UNKNOWN)).collect();
@@ -635,7 +642,8 @@ impl<'a, I: Isa> Driver<'a, I> {
             .collect();
         // Such a part becomes a function again (as shared code); merging waits until the
         // functions that contain it have been explored again.
-        let owner_id = |part: u32| ctx.part_owner.get(&part).and_then(|owner| self.by_entry.get(owner)).copied();
+        let owner_id =
+            |part: u32| ctx.part_owner.get(&part).and_then(|owner| self.by_entry.get(owner)).copied();
         let mut revived: Vec<u32> = references
             .iter()
             .filter(|r| ctx.parts.get(r.0) && !ctx.entries.get(r.0) && owner_id(r.0) != Some(r.1))
@@ -942,7 +950,11 @@ impl<'a, I: Isa> Driver<'a, I> {
     /// the ABI requires a function table entry for every function that allocates stack, saves a
     /// register or calls), so it is entered at depth 0.
     fn entry_depth_outside_records(&self, rva: u32) -> i32 {
-        if self.leaf_unwinding && range_containing(&self.hint_ranges, rva).is_none() { 0 } else { depth::UNKNOWN }
+        if self.leaf_unwinding && range_containing(&self.hint_ranges, rva).is_none() {
+            0
+        } else {
+            depth::UNKNOWN
+        }
     }
 
     /// In an image without relocations any data word may look like a code address; ask for a

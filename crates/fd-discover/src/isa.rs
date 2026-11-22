@@ -223,4 +223,8 @@ pub(crate) trait Isa {
     /// range's start runs (the end of the prologue; 0 for a record whose frame exists before
     /// its first instruction, `FRAME_AT_START`). `None` when the record does not say it exactly.
     fn unwind_depth(image: &Image, hint: &FuncHint) -> Option<(u32, i32)>;
+
+    /// What the code of a function that is one block ending in a tail call does, when it only
+    /// forwards to another function (`bytes` is that block, at `va`).
+    fn thunk_shape(bytes: &[u8], va: u64) -> Option<crate::program::Thunk>;
 }

@@ -128,17 +128,48 @@ pub fn mini_pe(text: &[u8], unwind: &[Unwind<'_>], entry: u64) -> Image {
 
 /// [`mini_pe`] plus chained records (`UNW_FLAG_CHAININFO`, as MSVC writes for the parts of a
 /// function it splits): `(start, end, parent)`, `parent` an index into `unwind`.
-pub fn mini_pe_chained(text: &[u8], unwind: &[Unwind<'_>], chained: &[(u64, u64, usize)], entry: u64) -> Image {
+pub fn mini_pe_chained(
+    text: &[u8],
+    unwind: &[Unwind<'_>],
+    chained: &[(u64, u64, usize)],
+    entry: u64,
+) -> Image {
+    mini_pe_eh(text, unwind, chained, &[], &[], entry)
+}
+
+/// Where [`mini_pe_eh`] puts its `.rdata` (the `tables` bytes first) for code of `text_len`.
+pub fn pe_rdata(text_len: usize) -> u64 {
+    PE_TEXT + (text_len as u64).next_multiple_of(0x1000)
+}
+
+/// [`mini_pe_chained`] plus exception handlers: `tables` is placed at [`pe_rdata`], and
+/// `(record, handler, data)` gives record `record` of `unwind` the handler at `handler` with
+/// one word of handler data (an FH3/FH4 `FuncInfo` RVA).
+pub fn mini_pe_eh(
+    text: &[u8],
+    unwind: &[Unwind<'_>],
+    chained: &[(u64, u64, usize)],
+    tables: &[u8],
+    handlers: &[(usize, u64, u32)],
+    entry: u64,
+) -> Image {
     const BASE: u64 = PE_TEXT - 0x1000;
     let rdata_rva = 0x1000 + (text.len() as u32).next_multiple_of(0x1000);
-    let mut rdata = Vec::new();
+    let mut rdata = tables.to_vec();
+    rdata.resize(rdata.len().next_multiple_of(4), 0);
     let mut pdata = Vec::new();
     let mut primary = Vec::new();
-    for record in unwind {
+    for (index, record) in unwind.iter().enumerate() {
         let at = rdata_rva + rdata.len() as u32;
-        rdata.extend_from_slice(&[1, record.prolog, record.codes.len() as u8, 0]);
+        let handler = handlers.iter().find(|h| h.0 == index);
+        let flags = if handler.is_some() { 1 | 1 << 3 } else { 1 };
+        rdata.extend_from_slice(&[flags, record.prolog, record.codes.len() as u8, 0]);
         record.codes.iter().for_each(|c| rdata.extend_from_slice(&c.to_le_bytes()));
         rdata.resize(rdata.len().next_multiple_of(4), 0);
+        if let Some(&(_, handler, data)) = handler {
+            rdata.extend_from_slice(&((handler - BASE) as u32).to_le_bytes());
+            rdata.extend_from_slice(&data.to_le_bytes());
+        }
         let entry = [(record.start - BASE) as u32, (record.end - BASE) as u32, at];
         entry.iter().for_each(|value| pdata.extend_from_slice(&value.to_le_bytes()));
         primary.push(entry);

@@ -13,7 +13,7 @@ use std::time::Instant;
 use crate::driver::{Driver, Evidence, Func, Timings};
 use crate::explore::CALL_CUT;
 use crate::isa::Isa;
-use crate::program::{CallEdge, FuncRec, Program, Source, Stats, fflag};
+use crate::program::{CallEdge, FuncRec, Program, Source, Stats, Thunk, fflag};
 
 /// The import a function forwards to when it is nothing but a jump through an import slot.
 fn thunk_import(func: &Func) -> u32 {
@@ -54,6 +54,35 @@ impl<I: Isa> Driver<'_, I> {
         let entries: Vec<u32> = funcs.iter().map(|f| f.entry).collect();
         let id_of = |entry: u32| entries.binary_search(&entry).ok().map(|i| i as u32);
         let thunks: Vec<u32> = funcs.par_iter().map(|f| thunk_import(f)).collect();
+        // Functions that only forward to another: one block, ending in a tail call, a few bytes.
+        let forwarders: Vec<(u32, Thunk)> = funcs
+            .par_iter()
+            .enumerate()
+            .filter_map(|(index, f)| {
+                let [block] = f.data.blocks.as_slice() else { return None };
+                let short = block.start == f.entry && block.end() - block.start <= 16;
+                if !short
+                    || block.kind() != Kind::TailCall
+                    || thunks[index] != NONE
+                    || !f.data.calls.is_empty()
+                {
+                    return None;
+                }
+                let bytes = ctx.space.bytes_from(block.start)?.get(..(block.end() - block.start) as usize)?;
+                Some((index as u32, I::thunk_shape(bytes, ctx.space.va(block.start))?))
+            })
+            .collect();
+        // Funclets the exception-handling data lists, when both ends are functions.
+        let mut funclets: Vec<(u32, u32, fd_image::FuncletKind)> = image
+            .funclets()
+            .iter()
+            .filter_map(|f| {
+                let id = id_of(ctx.space.code_rva(f.start)?)?;
+                let parent = id_of(ctx.space.code_rva(f.parent)?)?;
+                (id != parent).then_some((id, parent, f.kind))
+            })
+            .collect();
+        funclets.dedup_by_key(|f| f.0);
 
         let mut stats = Stats {
             functions: funcs.len(),
@@ -118,6 +147,8 @@ impl<I: Isa> Driver<'_, I> {
             caller_start: Vec::new(),
             callers: Vec::new(),
             import_sites: Vec::new(),
+            funclets,
+            thunks: forwarders,
             diagnostics: Vec::new(),
             stats: Stats::default(),
         };

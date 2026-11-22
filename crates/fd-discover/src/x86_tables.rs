@@ -272,9 +272,9 @@ impl Machine<'_> {
             }
             Node::Load { size, .. } if size < 8 => Some((mask(u32::from(size) * 8), false)),
             Node::Add(x, c) if c < 1 << 63 => self.bound(x).and_then(|(m, g)| Some((m.checked_add(c)?, g))),
-            Node::Shl(x, n) => self
-                .bound(x)
-                .and_then(|(m, g)| Some((m.checked_mul(1u64.checked_shl(u32::from(n))?)?, g))),
+            Node::Shl(x, n) => {
+                self.bound(x).and_then(|(m, g)| Some((m.checked_mul(1u64.checked_shl(u32::from(n))?)?, g)))
+            }
             _ => None,
         };
         let fact = self.facts.iter().filter(|f| f.value == v).min_by_key(|f| (f.max, !f.guard));

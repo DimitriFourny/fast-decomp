@@ -3,9 +3,12 @@
 mod support;
 
 use fd_core::{BlockEnd, Va};
-use iced_x86::{IcedError, Register};
 use iced_x86::code_asm::*;
-use support::{PE_TEXT, Unwind, asm_at, check_graphs, ends, graph_at, lea_rip, mini_pe_chained, run};
+use iced_x86::{IcedError, Register};
+use support::{
+    PE_TEXT, Unwind, asm_at, check_graphs, ends, graph_at, lea_rip, mini_pe_chained, mini_pe_eh, pe_rdata,
+    run,
+};
 
 type R = Result<Vec<CodeLabel>, IcedError>;
 
@@ -420,4 +423,115 @@ fn a_bound_on_the_low_half_of_a_sign_extended_byte_bounds_it() {
         r14,
     );
     assert_proven_switch(&image, &at);
+}
+
+/// The exception-handling data names the funclets of a function, which discovery marks with
+/// their parent (and seeds: an unwind funclet without a record of its own is still entered by
+/// the runtime); jump, adjustor and `vcall` thunks are marked with what they forward to.
+#[test]
+fn funclets_and_thunks_are_marked() {
+    let (text, at) = asm_at(PE_TEXT, |a| -> R {
+        let mut l: Vec<CodeLabel> = (0..8).map(|_| a.create_label()).collect();
+        let mut pad = |a: &mut CodeAssembler| -> Result<(), IcedError> {
+            while a.instructions().len() % 4 != 0 {
+                a.int3()?;
+            }
+            a.int3()
+        };
+        // 0: the parent
+        a.set_label(&mut l[0])?;
+        a.push(rbx)?;
+        a.sub(rsp, 0x20)?;
+        a.call(qword_ptr(rcx))?;
+        a.add(rsp, 0x20)?;
+        a.pop(rbx)?;
+        a.ret()?;
+        pad(a)?;
+        // 1: its catch funclet: returns where the parent continues
+        a.set_label(&mut l[1])?;
+        a.mov(qword_ptr(rsp + 0x10), rdx)?;
+        a.push(rbp)?;
+        a.sub(rsp, 0x20)?;
+        a.mov(rbp, rdx)?;
+        a.lea(rax, qword_ptr(rbp + 0x30))?;
+        a.add(rsp, 0x20)?;
+        a.pop(rbp)?;
+        a.ret()?;
+        pad(a)?;
+        // 2: its unwind funclet: destroys an object of the parent's frame
+        a.set_label(&mut l[2])?;
+        a.lea(rcx, qword_ptr(rdx + 0x20))?;
+        a.jmp(l[3])?;
+        pad(a)?;
+        // 3: the destructor; 4: the frame handler
+        a.set_label(&mut l[3])?;
+        a.ret()?;
+        pad(a)?;
+        a.set_label(&mut l[4])?;
+        a.mov(eax, 1)?;
+        a.ret()?;
+        pad(a)?;
+        // 5, 6, 7: a jump thunk, an adjustor thunk, a vcall thunk
+        a.set_label(&mut l[5])?;
+        a.jmp(l[0])?;
+        pad(a)?;
+        a.set_label(&mut l[6])?;
+        a.sub(rcx, 16)?;
+        a.jmp(l[0])?;
+        pad(a)?;
+        a.set_label(&mut l[7])?;
+        a.mov(rax, qword_ptr(rcx))?;
+        a.jmp(qword_ptr(rax + 0x18))?;
+        Ok(l)
+    });
+    let base = PE_TEXT - 0x1000;
+    let tables = pe_rdata(text.len()) - base;
+    let rva = |va: u64| ((va - base) as u32).to_le_bytes();
+    let mut t = Vec::new();
+    // 0x00: FuncInfo4 of the parent: unwind map at 0x20, try-block map at 0x30, IP map at 0x50.
+    t.push(0x18);
+    for at in [0x20, 0x30, 0x50] {
+        t.extend_from_slice(&((tables + at) as u32).to_le_bytes());
+    }
+    // 0x10: FuncInfo4 of the catch funclet (isCatch): IP map at 0x50, frame offset 0x20.
+    t.resize(0x10, 0);
+    t.push(0x01);
+    t.extend_from_slice(&((tables + 0x50) as u32).to_le_bytes());
+    t.push(0x20 << 1);
+    // 0x20: unwind map: one entry of type "RVA": the unwind funclet.
+    t.resize(0x20, 0);
+    t.extend_from_slice(&[1 << 1, 3 << 1]);
+    t.extend_from_slice(&rva(at[2]));
+    // 0x30: try-block map: one entry (0, 0, 1) with its handlers at 0x40; one handler.
+    t.resize(0x30, 0);
+    t.extend_from_slice(&[1 << 1, 0, 0, 1 << 1]);
+    t.extend_from_slice(&((tables + 0x40) as u32).to_le_bytes());
+    t.resize(0x40, 0);
+    t.extend_from_slice(&[1 << 1, 0]);
+    t.extend_from_slice(&rva(at[1]));
+    // 0x50: an empty IP-to-state map.
+    t.resize(0x50, 0);
+    t.push(0);
+    let records = [
+        Unwind { start: at[0], end: at[1] - 4, prolog: 5, codes: &PROLOGUE },
+        Unwind { start: at[1], end: at[2] - 4, prolog: 0, codes: &[] },
+        Unwind { start: at[4], end: at[5] - 4, prolog: 0, codes: &[] },
+    ];
+    let handlers = [(0, at[4], tables as u32), (1, at[4], (tables + 0x10) as u32)];
+    let image = mini_pe_eh(&text, &records, &[], &t, &handlers, at[0]);
+    assert_eq!(image.exception_handlers().len(), 1, "{:?}", image.exception_handlers());
+    let program = run(&image);
+    check_graphs(&image, &program);
+    let function =
+        |va: u64| program.function(program.function_at(Va(va)).unwrap_or_else(|| panic!("{va:#x}")));
+    let parent = program.function_at(Va(at[0])).unwrap();
+    assert_eq!(function(at[1]).funclet(), Some((parent, fd_image::FuncletKind::Catch)));
+    assert_eq!(function(at[2]).funclet(), Some((parent, fd_image::FuncletKind::Unwind)));
+    assert!(function(at[2]).is_strong(), "seeded from the handler data");
+    assert_eq!(function(at[0]).funclet(), None);
+    use fd_discover::Thunk;
+    assert_eq!(function(at[5]).thunk(), Some(Thunk::Jump { target: Va(at[0]) }));
+    assert_eq!(function(at[6]).thunk(), Some(Thunk::ThisAdjust { target: Va(at[0]), delta: -16 }));
+    assert_eq!(function(at[7]).thunk(), Some(Thunk::VirtualCall { offset: 0x18 }));
+    assert_eq!(function(at[2]).thunk(), None, "rdx is no `this`");
 }

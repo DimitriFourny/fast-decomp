@@ -14,7 +14,8 @@ use crate::ctx::Ctx;
 use crate::data::{Block, Call, Diag, FuncData, IMPORT_TAG, Kind, MAX_BLOCK_LEN, TableRec, flag, unresolved};
 use crate::depth::Depths;
 use crate::isa::{
-    ChainBlock, ChainExit, Cursor, Flow, Isa, JumpProof, RegEffect, RegFact, StackOp, TableProof, TargetCheck, Trap,
+    ChainBlock, ChainExit, Cursor, Flow, Isa, JumpProof, RegEffect, RegFact, StackOp, TableProof,
+    TargetCheck, Trap,
 };
 
 /// Bytes scanned ahead for the next boundary (function entry, already decoded code, data).
@@ -658,7 +659,8 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
                 preds[succ].1 = index as u32;
             });
         }
-        let (mut start, mut list) = (std::mem::take(&mut self.pred_start), std::mem::take(&mut self.pred_list));
+        let (mut start, mut list) =
+            (std::mem::take(&mut self.pred_start), std::mem::take(&mut self.pred_list));
         start.clear();
         let mut total = 0;
         for &(count, _) in &preds {
@@ -748,8 +750,11 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
             best = match best {
                 None => Some(table),
                 Some(other) => {
-                    let (short, long) =
-                        if table.targets.len() <= other.targets.len() { (&table, &other) } else { (&other, &table) };
+                    let (short, long) = if table.targets.len() <= other.targets.len() {
+                        (&table, &other)
+                    } else {
+                        (&other, &table)
+                    };
                     let same = short.table_va == long.table_va
                         && short.entry == long.entry
                         && short.load_va == long.load_va
