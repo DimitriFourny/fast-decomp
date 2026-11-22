@@ -453,11 +453,15 @@ impl Session {
     }
 
     /// The string and vtable runs of the image (built on first use from `view`, which must be
-    /// [`view`](Self::view)'s).
+    /// [`view`](Self::view)'s), with the vtables' code evidence (CLASSES.md section 4).
     pub fn statics(&self, view: &View<'_>) -> &Statics {
         self.statics.get_or_init(|| {
             let clock = Instant::now();
-            let statics = self.pool.install(|| Statics::build(view));
+            let statics = self.pool.install(|| {
+                let mut statics = Statics::build(view);
+                fd_classes::add_code_evidence(view, &self.program, &self.image, &mut statics.vtables);
+                statics
+            });
             let _ = self.statics_time.set(clock.elapsed());
             statics
         })

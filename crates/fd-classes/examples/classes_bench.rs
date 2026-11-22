@@ -186,6 +186,9 @@ fn main() {
     if args.iter().any(|a| a == "--eval-tables") {
         eval_tables(&view, &program, &image, &pool, args.iter().any(|a| a == "--list"));
     }
+    if args.iter().any(|a| a == "--single") {
+        single_slot(&view, &vtables);
+    }
     if args.iter().any(|a| a == "--tableless") {
         let mut n = 0;
         for c in index.ids() {
@@ -656,5 +659,14 @@ fn missed_edges(
         for s in &samples[k] {
             println!("    {s}");
         }
+    }
+}
+
+/// Tables of one slot whose only evidence is the layout, with the symbol around them
+/// (`--single`).
+fn single_slot(view: &View<'_>, vtables: &Vtables) {
+    for t in vtables.tables.iter().filter(|t| t.len == 1 && t.evidence.contains(Evidence::LAYOUT) && !t.evidence.contains(Evidence::SYMBOL)) {
+        let around = view.symbol_containing(t.va).map(|s| (s.name, s.va, s.size));
+        println!("single {:#x} {:?} -> {:?} in {:?}", t.va, t.evidence, vtables.entries_of(t), around);
     }
 }

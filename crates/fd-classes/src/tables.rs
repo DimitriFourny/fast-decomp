@@ -17,8 +17,8 @@
 //! - **secondary**: a table stored at `this + k` (k > 0) is the table of a base subobject at
 //!   `k` of the class whose table the same function stores at offset 0, when it is never
 //!   stored at offset 0 itself, every function that stores it at a non-zero offset agrees, and
-//!   it holds a thunk adjusting `this` by `-k` into a function of that primary table (an
-//!   override, a destructor: a member object's vtable holds none).
+//!   it holds a thunk adjusting `this` by `-k` (to an override of the complete class, its
+//!   destructor: a member object's vtable or an array of callbacks holds none).
 //!
 //! Refused, by construction: a table of callbacks stored into a global, a jump table (indexed,
 //! and its targets are no function entries), a function pointer member set from a constant
@@ -126,22 +126,14 @@ pub fn add_code_evidence(view: &View<'_>, program: &Program, image: &Image, vtab
             && s.beside.iter().all(|b| *b == s.beside[0])
         {
             let primary = aps[*p as usize];
-            let own = entries(primary);
             let adjusts = entries(va).iter().any(|&f| {
-                code::this_thunk(view, program, this, f)
-                    .is_some_and(|(target, adjust)| adjust == -i64::from(*offset) && own.contains(&target))
+                code::this_thunk(view, program, this, f).is_some_and(|(_, adjust)| adjust == -i64::from(*offset))
             });
             if adjusts {
                 secondary = Some((primary, i64::from(*offset)));
             }
         }
         let installed = s.at_zero || secondary.is_some();
-        if std::env::var("FD_DEBUG_TABLE").ok().and_then(|v| u64::from_str_radix(v.trim_start_matches("0x"), 16).ok()) == Some(va) {
-            let beside: Vec<_> = s.beside.iter().map(|b| b.map(|(p, o)| (aps[p as usize], o))).collect();
-            let thunks: Vec<_> = entries(va).iter().map(|&f| (f, code::this_thunk(view, program, this, f))).collect();
-            let own: Vec<_> = s.beside.first().copied().flatten().map(|(p, _)| entries(aps[p as usize])).unwrap_or_default();
-            eprintln!("DEBUG {va:#x}: at_zero {} beside {beside:x?} thunks {thunks:x?} primary entries {own:x?}", s.at_zero);
-        }
         stats.referenced += 1;
         stats.installed += u64::from(installed);
         stats.secondary += u64::from(secondary.is_some());

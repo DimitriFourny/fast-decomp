@@ -427,7 +427,7 @@ pub(crate) fn build(input: &Input<'_>) -> ClassIndex {
     };
     let structors = structors(&ctx, &tables, &slots);
     let t2 = fd_core::phase!("classes.sizes");
-    let sizes = sizes(&ctx, &structors);
+    let sizes = sizes(&ctx, &structors, &edges);
     drop(t2);
 
     drop(t);
@@ -535,8 +535,8 @@ pub(crate) fn build(input: &Input<'_>) -> ClassIndex {
 
 /// Which ABI's tables the image has: MSVC's when a table has a complete object locator, or,
 /// without RTTI, in a PE image whose exception handling is MSVC's (`__CxxFrameHandler3/4`
-/// data), that imports MSVC-decorated names or the MSVC C++ runtime; else Itanium (ELF, and
-/// mingw's PE images).
+/// data), that imports or exports MSVC-decorated names or imports the MSVC C++ runtime, or
+/// that Microsoft's linker wrote; else Itanium (ELF, and mingw's PE images).
 fn abi_of(image: &Image, vt: &Vtables) -> Abi {
     if vt.tables.iter().any(|t| t.evidence.contains(Evidence::MSVC)) {
         return Abi::Msvc;
@@ -552,7 +552,19 @@ fn abi_of(image: &Image, vt: &Vtables) -> Abi {
         i.name.starts_with("??")
             || matches!(i.name, "_purecall" | "__CxxFrameHandler3" | "__CxxFrameHandler4" | "_CxxThrowException")
     });
-    if handlers || imports { Abi::Msvc } else { Abi::Itanium }
+    let exports = image.exports().any(|e| e.name.starts_with("??"));
+    if handlers || imports || exports || rich_header(image) { Abi::Msvc } else { Abi::Itanium }
+}
+
+/// The PE headers hold Microsoft's linker's "Rich" record (between the DOS stub and the PE
+/// header): `link.exe` writes it, GNU ld (mingw) does not.
+fn rich_header(image: &Image) -> bool {
+    let header = match image.bytes_at(image.image_base(), 0x400) {
+        fd_image::Bytes::Mapped(b) | fd_image::Bytes::MappedThenZero(b) => b,
+        _ => return false,
+    };
+    let pe = header.get(0x3c..0x40).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    header.get(0x40..pe.min(header.len())).is_some_and(|stub| stub.windows(4).any(|w| w == b"Rich"))
 }
 
 /// Read-only context of the rules.
@@ -1614,7 +1626,7 @@ fn structors(ctx: &Ctx<'_>, tables: &[ClassTable], slots: &[Slot]) -> Vec<Struct
     for &(_, first, len) in &facts.functions {
         let events = &facts.events[first as usize..(first + len) as usize];
         for_each_allocation(ctx, events, |_, use_| {
-            if let AllocUse::Passed(x) = use_ {
+            if let AllocUse::Passed(x) | AllocUse::PassedBefore(x) = use_ {
                 after_alloc.push(x);
             }
         });
@@ -1688,8 +1700,13 @@ fn structors(ctx: &Ctx<'_>, tables: &[ClassTable], slots: &[Slot]) -> Vec<Struct
 /// What happens to the result of an allocation.
 #[derive(Clone, Copy)]
 enum AllocUse {
-    /// Passed as the first argument to this function.
+    /// Passed as the first argument to this function, and no table is stored into the object
+    /// afterwards: the function is the one that makes the object what it is (its
+    /// constructor, when it is a candidate).
     Passed(u64),
+    /// Passed as the first argument to this function, before a table is stored into it (an
+    /// inlined constructor calling its base's).
+    PassedBefore(u64),
     /// Gets this table stored at offset 0 (the last such store).
     Installed(u32),
 }
@@ -1697,45 +1714,59 @@ enum AllocUse {
 /// Calls `f(size, use)` for each use of the result of an allocation call with a constant
 /// size in `events` (one function's).
 fn for_each_allocation(ctx: &Ctx<'_>, events: &[Event], mut f: impl FnMut(u32, AllocUse)) {
-    // (call number, size) of the allocations, then the last table stored into each.
-    let mut allocs: Vec<(u16, u32, Option<u32>)> = Vec::new();
+    // (call number, size, the functions it is passed to, the last table stored into it).
+    struct Alloc {
+        call: u16,
+        size: u32,
+        passed: Vec<(u64, bool)>,
+        table: Option<u32>,
+    }
+    let mut allocs: Vec<Alloc> = Vec::new();
     for e in events {
         match *e {
             Event::Call { number, target, arg0, .. } => {
                 if let Val::New { call, offset: 0 } = arg0
                     && let Callee::Function(x) = target
-                    && let Some(a) = allocs.iter().find(|a| a.0 == call)
+                    && let Some(a) = allocs.iter_mut().find(|a| a.call == call)
                 {
-                    f(a.1, AllocUse::Passed(x));
+                    a.passed.push((x, false));
                 }
                 if let Val::Const(size) = arg0
                     && ctx.funcs.is_alloc(target)
                     && (1..1 << 28).contains(&size)
                 {
-                    allocs.push((number, size as u32, None));
+                    allocs.push(Alloc { call: number, size: size as u32, passed: Vec::new(), table: None });
                 }
             }
             Event::Store { base: StoreBase::New(k), offset: 0, table, .. } => {
-                if let Some(a) = allocs.iter_mut().find(|a| a.0 == k) {
-                    a.2 = Some(table);
+                if let Some(a) = allocs.iter_mut().find(|a| a.call == k) {
+                    a.table = Some(table);
+                    for p in &mut a.passed {
+                        p.1 = true;
+                    }
                 }
             }
             _ => {}
         }
     }
-    for (_, size, table) in allocs {
-        if let Some(t) = table {
-            f(size, AllocUse::Installed(t));
+    for a in allocs {
+        for &(x, before) in &a.passed {
+            f(a.size, if before { AllocUse::PassedBefore(x) } else { AllocUse::Passed(x) });
+        }
+        if let Some(t) = a.table {
+            f(a.size, AllocUse::Installed(t));
         }
     }
 }
 
 /// Object sizes (`likely`): the constant size a deleting destructor passes, with `this`, to a
 /// sized deallocation function known by name (`operator delete(void*, size_t)`); else the size
-/// of an allocation (a known allocation function with a constant size) whose result a
-/// constructor candidate receives or gets the class's primary vtable stored at offset 0. When
-/// the evidence disagrees, the most frequent size (ties: the smaller).
-fn sizes(ctx: &Ctx<'_>, structors: &[Structor]) -> Vec<Option<u32>> {
+/// of an allocation (a known allocation function with a constant size) whose result the
+/// class's constructor candidate receives with no table stored into it afterwards, or that
+/// gets the class's primary vtable stored at offset 0 last. When the evidence disagrees, the
+/// most frequent size (ties: the smaller); a base's size larger than a derived class's is
+/// dropped.
+fn sizes(ctx: &Ctx<'_>, structors: &[Structor], edges: &[Vec<Base>]) -> Vec<Option<u32>> {
     let n = ctx.protos.len();
     let facts = ctx.facts;
     let mut from_delete: Vec<Vec<u32>> = vec![Vec::new(); n];
@@ -1772,11 +1803,14 @@ fn sizes(ctx: &Ctx<'_>, structors: &[Structor]) -> Vec<Option<u32>> {
     for &(_, first, len) in &facts.functions {
         let events = &facts.events[first as usize..(first + len) as usize];
         for_each_allocation(ctx, events, |size, use_| match use_ {
+            // The object's own constructor; not a base's, called by an inlined constructor
+            // that stores the derived class's table afterwards.
             AllocUse::Passed(x) => {
                 if let Some(&class) = ctor_class.get(&x) {
                     from_new[class.index()].push(size);
                 }
             }
+            AllocUse::PassedBefore(_) => {}
             AllocUse::Installed(t) => {
                 if let Some(&(class, 0)) = ctx.table_class.get(t as usize)
                     && class.index() < n
@@ -1796,7 +1830,26 @@ fn sizes(ctx: &Ctx<'_>, structors: &[Structor]) -> Vec<Option<u32>> {
         }
         (best.0 > 0).then_some(best.1)
     };
-    (0..n).map(|c| pick(&mut from_delete[c]).or_else(|| pick(&mut from_new[c]))).collect()
+    let mut sizes: Vec<Option<u32>> =
+        (0..n).map(|c| pick(&mut from_delete[c]).or_else(|| pick(&mut from_new[c]))).collect();
+    // A base is never larger than a class derived from it at offset 0: the base's evidence is
+    // wrong (a derived object's allocation), its size is dropped.
+    let mut drop = vec![false; n];
+    for (c, list) in edges.iter().enumerate() {
+        for b in list.iter().filter(|b| b.offset == Some(0) && !b.is_virtual) {
+            if let (Some(bs), Some(ds)) = (sizes.get(b.class.index()).copied().flatten(), sizes[c])
+                && bs > ds
+            {
+                drop[b.class.index()] = true;
+            }
+        }
+    }
+    for (size, drop) in sizes.iter_mut().zip(drop) {
+        if drop {
+            *size = None;
+        }
+    }
+    sizes
 }
 
 /// A class's (name, identifier, raw name, source).

@@ -190,11 +190,24 @@ impl Vtables {
             }
             out.tables.push(table);
         };
+        // A run ends where a symbol says another object starts: the end of a sized `_ZTV`
+        // symbol (V8's `kOpcodeHandlers`, a table of 256 handlers, follows a vtable), any data
+        // symbol inside it.
+        let push = |start: u64, end: u64, out: &mut Vtables| {
+            let mut at = start;
+            if options.metadata {
+                for cut in symbol_cuts(view, start, end) {
+                    push_run(at, cut, out);
+                    at = cut;
+                }
+            }
+            push_run(at, end, out);
+        };
         for va in code_pointer_words(view) {
             match run_start {
                 Some(_) if va == next => {}
                 Some(start) => {
-                    push_run(start, next, &mut out);
+                    push(start, next, &mut out);
                     run_start = Some(va);
                 }
                 None => run_start = Some(va),
@@ -202,7 +215,7 @@ impl Vtables {
             next = va + 8;
         }
         if let Some(start) = run_start {
-            push_run(start, next, &mut out);
+            push(start, next, &mut out);
         }
         // The layout of a table without RTTI is two words; in an image with no sign of C++ a run
         // of function pointers behind two zero words is a C structure of callbacks.
@@ -335,6 +348,26 @@ impl Vtables {
         self.entries = entries;
         self.index();
     }
+}
+
+/// Where symbols cut the run `[start, end)`: the end of the sized `_ZTV`/`_ZTC` symbol that
+/// contains its start, the start of any other symbol inside it (8-aligned); sorted.
+fn symbol_cuts(view: &View<'_>, start: u64, end: u64) -> Vec<u64> {
+    let mut cuts = Vec::new();
+    if let Some(s) = view.symbol_containing(start)
+        && (s.name.starts_with("_ZTV") || s.name.starts_with("_ZTC"))
+        && let Some(e) = s.va.checked_add(s.size)
+        && start < e
+        && e < end
+    {
+        cuts.push(e);
+    }
+    let symbols = view.symbols();
+    let lo = symbols.partition_point(|s| s.va <= start);
+    cuts.extend(symbols[lo..].iter().take_while(|s| s.va < end).map(|s| s.va).filter(|va| va.is_multiple_of(8)));
+    cuts.sort_unstable();
+    cuts.dedup();
+    cuts
 }
 
 /// How many null slots (at most 2) open the Itanium table whose first function pointer is at
@@ -498,7 +531,9 @@ fn header(view: &View<'_>, table: &mut Vtable) {
     // Offset-to-top: the subobject's offset in the complete object, never positive.
     let offset = raw(view, top).map(|v| v as i64).filter(|&v| v <= 0 && v > -(1 << 24));
     match view.word(p - 8) {
-        Some(Word::Raw(0)) if offset.is_some() => {
+        // Not inside an object a symbol names that is no vtable group (a C structure whose
+        // function pointers follow two zero fields: OpenSSL's method tables in node).
+        Some(Word::Raw(0)) if offset.is_some() && !in_other_object(view, top) => {
             table.offset_to_top = offset.unwrap_or(0);
             table.evidence.0 |= Evidence::LAYOUT.0;
         }
@@ -521,6 +556,11 @@ fn header(view: &View<'_>, table: &mut Vtable) {
             }
         }
     }
+}
+
+/// `va` lies inside a sized data symbol that is not a vtable group (`_ZTV`, `_ZTC`).
+fn in_other_object(view: &View<'_>, va: u64) -> bool {
+    view.symbol_containing(va).is_some_and(|s| !s.name.starts_with("_ZTV") && !s.name.starts_with("_ZTC"))
 }
 
 /// A `_ZTV` symbol that covers `[top, p)` (the header of the table at `p`).
@@ -744,6 +784,26 @@ mod tests {
         let view = super::tests::view(&bytes, &[]).with_symbol(0x9000, 0, "_ZN5Multi1fEv", false);
         let got: Vec<_> = Vtables::find(&view).tables.iter().map(|t| (t.va, t.len, t.offset_to_top)).collect();
         assert_eq!(got, [(0x2010, 2, 0), (0x2040, 1, 0)]);
+    }
+
+    #[test]
+    fn symbols_end_runs_and_hide_c_structures() {
+        // `_ZTV4Base` (header + 2 slots), then a 2-slot handler array named by its own symbol.
+        let words = [0, 0, 0x1000, 0x1010, 0x1020, 0x1030];
+        let (bytes, slots) = image(&words, &[], &[]);
+        let view = view(&bytes, &slots)
+            .with_symbol(0x2000, 32, "_ZTV4Base", true)
+            .with_symbol(0x2020, 16, "_ZZN4Base1fEvE8handlers", true);
+        let tables = Vtables::find(&view);
+        let got: Vec<_> = tables.tables.iter().map(|t| (t.va, t.len, t.evidence)).collect();
+        assert_eq!(got, [(0x2010, 2, Evidence(Evidence::SYMBOL.0 | Evidence::LAYOUT.0)), (0x2020, 2, Evidence::default())]);
+        // A C structure {int, 0, fn, fn} in a C++ image: two zero words, no vtable.
+        let words = [0, 0, 0x1000, 0x1010];
+        let (bytes, slots) = image(&words, &[], &[]);
+        let view = super::tests::view(&bytes, &slots)
+            .with_symbol(0x2000, 32, "aes_256_ocb", true)
+            .with_symbol(0x9000, 0, "_ZN4Base1fEv", false);
+        assert!(Vtables::find(&view).tables.iter().all(|t| t.evidence.is_empty()));
     }
 
     #[test]
