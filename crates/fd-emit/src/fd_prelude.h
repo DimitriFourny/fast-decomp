@@ -300,17 +300,18 @@ FD_INLINE uint128_t mulhi_s128(uint128_t a, uint128_t b) {
     return high;
 }
 
-/* ---- floats (IR semantics under the default environment; compile with -ffp-contract=off) ---- */
+/* ---- floats (IR semantics under the default environment; compile with -ffp-contract=off) ----
+ * A NaN result is the NaN operand quieted (`a + a` on x86), as the IR's evaluator gives it. */
 
 #define FD_FLOAT(F, T, SUFFIX)                                                                     \
     FD_INLINE T F##_abs(T a) { return __builtin_fabs##SUFFIX(a); }                                \
     FD_INLINE T F##_sqrt(T a) { return __builtin_sqrt##SUFFIX(a); }                               \
     FD_INLINE T F##_fma(T a, T b, T c) { return __builtin_fma##SUFFIX(a, b, c); }                 \
-    FD_INLINE T F##_round_nearest(T a) { return __builtin_nearbyint##SUFFIX(a); }                 \
-    FD_INLINE T F##_round_trunc(T a) { return __builtin_trunc##SUFFIX(a); }                       \
-    FD_INLINE T F##_round_floor(T a) { return __builtin_floor##SUFFIX(a); }                       \
-    FD_INLINE T F##_round_ceil(T a) { return __builtin_ceil##SUFFIX(a); }                         \
-    FD_INLINE T F##_round_away(T a) { return __builtin_round##SUFFIX(a); }                        \
+    FD_INLINE T F##_round_nearest(T a) { return __builtin_isnan(a) ? a + a : __builtin_nearbyint##SUFFIX(a); } \
+    FD_INLINE T F##_round_trunc(T a) { return __builtin_isnan(a) ? a + a : __builtin_trunc##SUFFIX(a); } \
+    FD_INLINE T F##_round_floor(T a) { return __builtin_isnan(a) ? a + a : __builtin_floor##SUFFIX(a); } \
+    FD_INLINE T F##_round_ceil(T a) { return __builtin_isnan(a) ? a + a : __builtin_ceil##SUFFIX(a); } \
+    FD_INLINE T F##_round_away(T a) { return __builtin_isnan(a) ? a + a : __builtin_round##SUFFIX(a); } \
     FD_INLINE bool F##_lessgreater(T a, T b) { return __builtin_islessgreater(a, b); }            \
     FD_INLINE bool F##_unordered(T a, T b) { return __builtin_isunordered(a, b); }               \
     /* x86 MINSS/MAXSS: the second operand when either is a NaN or both are zeros. */            \
@@ -578,5 +579,66 @@ FD_VF2(fcmp_uge, FD_UGE)
 FD_VF2(fcmp_ult, FD_ULT)
 FD_VF2(fcmp_ule, FD_ULE)
 FD_VF2(fcmp_une, FD_UNE)
+
+
+/* Lane conversions: `v_<op><from>to<to>x<lanes>` (operand lanes of `from` bits, result lanes of
+ * `to` bits), returning the result's exact type; float lane conversions on 32/64-bit lanes. */
+#define FD_VCONV(NAME, FROM, TO, N, RT, BODY)                                                      \
+    FD_INLINE RT v_##NAME##FROM##to##TO##x##N(uint128_t a_) {                                    \
+        const unsigned from_ = FROM, to_ = TO;                                                   \
+        uint128_t r_ = 0;                                                                        \
+        for (unsigned i_ = 0; i_ < N; i_++) {                                                    \
+            uint128_t a = FD_LANE(a_, i_, FROM);                                                 \
+            r_ |= ((uint128_t)(BODY) & fdp_mask(TO)) << (TO * i_);                               \
+        }                                                                                        \
+        (void)from_;                                                                             \
+        (void)to_;                                                                               \
+        return (RT)r_;                                                                           \
+    }
+#define FD_VWIDEN(NAME, BODY)                                                                      \
+    FD_VCONV(NAME, 8, 16, 8, uint128_t, BODY) FD_VCONV(NAME, 8, 32, 4, uint128_t, BODY)          \
+    FD_VCONV(NAME, 8, 64, 2, uint128_t, BODY) FD_VCONV(NAME, 16, 32, 4, uint128_t, BODY)         \
+    FD_VCONV(NAME, 16, 64, 2, uint128_t, BODY) FD_VCONV(NAME, 32, 64, 2, uint128_t, BODY)
+#define FD_VNARROW(NAME, BODY)                                                                     \
+    FD_VCONV(NAME, 16, 8, 8, uint64_t, BODY) FD_VCONV(NAME, 32, 8, 4, uint32_t, BODY)            \
+    FD_VCONV(NAME, 64, 8, 2, uint16_t, BODY) FD_VCONV(NAME, 32, 16, 4, uint64_t, BODY)           \
+    FD_VCONV(NAME, 64, 16, 2, uint32_t, BODY) FD_VCONV(NAME, 64, 32, 2, uint64_t, BODY)
+FD_VWIDEN(zext, a)
+FD_VWIDEN(sext, (uint128_t)sext(a, from_))
+FD_VNARROW(trunc, a)
+FD_VNARROW(truncsatu, truncsat_u_w(a, to_))
+FD_VNARROW(truncsats, truncsat_s_w(sext(a, from_), to_))
+FD_VNARROW(truncsatsu, truncsat_su_w(sext(a, from_), to_))
+
+#define FD_VF_CONV(NAME, BODY32, BODY64)                                                          \
+    FD_INLINE uint128_t v_##NAME##32x4(uint128_t a_) {                                           \
+        uint128_t r_ = 0;                                                                        \
+        for (unsigned i_ = 0; i_ < 4; i_++) {                                                    \
+            uint32_t a = (uint32_t)FD_LANE(a_, i_, 32);                                          \
+            r_ |= (uint128_t)(uint32_t)(BODY32) << (32 * i_);                                    \
+        }                                                                                        \
+        return r_;                                                                               \
+    }                                                                                            \
+    FD_INLINE uint128_t v_##NAME##64x2(uint128_t a_) {                                           \
+        uint128_t r_ = 0;                                                                        \
+        for (unsigned i_ = 0; i_ < 2; i_++) {                                                    \
+            uint64_t a = (uint64_t)FD_LANE(a_, i_, 64);                                          \
+            r_ |= (uint128_t)(uint64_t)(BODY64) << (64 * i_);                                    \
+        }                                                                                        \
+        return r_;                                                                               \
+    }
+FD_VF_CONV(sitof, as_u32((float)(int32_t)a), as_u64((double)(int64_t)a))
+FD_VF_CONV(uitof, as_u32((float)a), as_u64((double)a))
+FD_VF_CONV(ftosi_rtz, f32_to_i32_trunc(as_f32(a)), f64_to_i64_trunc(as_f64(a)))
+FD_VF_CONV(ftosi_rne, f32_to_i32_nearest(as_f32(a)), f64_to_i64_nearest(as_f64(a)))
+FD_VF_CONV(ftoui_rtz, f32_to_u32_trunc(as_f32(a)), f64_to_u64_trunc(as_f64(a)))
+FD_VF_CONV(ftoui_rne, f32_to_u32_nearest(as_f32(a)), f64_to_u64_nearest(as_f64(a)))
+/* binary32 lanes to binary64 lanes, and back (the result is the low 64 bits). */
+FD_INLINE uint128_t v_fconvert32to64x2(uint64_t a_) {
+    return (uint128_t)as_u64((double)as_f32((uint32_t)a_)) | (uint128_t)as_u64((double)as_f32((uint32_t)(a_ >> 32))) << 64;
+}
+FD_INLINE uint64_t v_fconvert64to32x2(uint128_t a_) {
+    return (uint64_t)as_u32((float)as_f64((uint64_t)a_)) | (uint64_t)as_u32((float)as_f64((uint64_t)(a_ >> 64))) << 32;
+}
 
 #endif

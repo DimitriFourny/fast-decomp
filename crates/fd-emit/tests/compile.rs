@@ -627,6 +627,47 @@ fn lane_and_float_functions() -> Vec<Function> {
             .collect();
         funcs.push(one_function(next(), |b, x, y, _| b.shuffle(lane, x, y, &table)));
     }
+    // Lane conversions between 128-bit vectors and their halves or quarters.
+    for (from, to, lanes) in
+        [(8u32, 16u32, 8u32), (8, 32, 4), (8, 64, 2), (16, 32, 4), (16, 64, 2), (32, 64, 2)]
+    {
+        let (narrow, wide) = (Ty::bits_of(from * lanes), Ty::bits_of(to * lanes));
+        for op in [ZExt, SExt] {
+            let lane = Lane::from_bits(to).unwrap();
+            funcs.push(one_function(next(), |b, x, _, _| {
+                let a = b.trunc(narrow, x);
+                b.vcast(op, 0, lane, wide, a)
+            }));
+        }
+        for op in [Trunc, TruncSatU, TruncSatS, TruncSatSU] {
+            let lane = Lane::from_bits(from).unwrap();
+            let (wide_from, narrow_to) = (Ty::bits_of(to * lanes), Ty::bits_of(from * lanes));
+            funcs.push(one_function(next(), |b, x, _, _| {
+                let a = if wide_from == Ty::I128 { x } else { b.trunc(wide_from, x) };
+                b.vcast(op, 0, lane, narrow_to, a)
+            }));
+        }
+    }
+    for (lane, bits) in [(Lane::X32, 32u32), (Lane::X64, 64)] {
+        for op in [SIToF, UIToF] {
+            funcs.push(one_function(next(), |b, x, _, _| b.vcast(op, 0, lane, Ty::I128, x)));
+        }
+        for (op, round) in [
+            (FToSI, RoundMode::TowardZero),
+            (FToSI, RoundMode::NearestEven),
+            (FToUI, RoundMode::TowardZero),
+            (FToUI, RoundMode::NearestEven),
+        ] {
+            let kind = FToIMode::new(round, false).raw();
+            funcs.push(one_function(next(), |b, x, _, _| b.vcast(op, kind, lane, Ty::I128, x)));
+        }
+        let _ = bits;
+    }
+    funcs.push(one_function(next(), |b, x, _, _| {
+        let a = b.trunc(Ty::I64, x);
+        b.vcast(FConvert, 0, Lane::X64, Ty::I128, a)
+    }));
+    funcs.push(one_function(next(), |b, x, _, _| b.vcast(FConvert, 0, Lane::X32, Ty::I64, x)));
     for (lane, bits) in [(Lane::X32, 32u32), (Lane::X64, 64)] {
         let ty = Ty::bits_of(bits);
         for op in [FAdd, FSub, FMul, FDiv] {
