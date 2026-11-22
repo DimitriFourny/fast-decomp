@@ -43,8 +43,12 @@ const SPLIT_BUDGET_DIVISOR: usize = 4;
 pub struct UnthreadScratch {
     cfg: Cfg,
     dom: DomTree,
-    /// The blocks an edge may be sent back to (`cond::retestable`).
+    /// The blocks an edge may be sent back to (`cond::retestable`), of those checked.
     tests: BitSet<Block>,
+    tests_checked: BitSet<Block>,
+    entry_once: bool,
+    /// `cfg` and `dom` describe the function as it is.
+    graph_current: bool,
     escapes: BitSet<Inst>,
     invariant: Vec<Inst>,
     eval: CondEval,
@@ -175,20 +179,29 @@ pub fn unthread_structured(
     regions: &mut Regions,
     structure_scratch: &mut StructureScratch,
 ) -> UnthreadStats {
-    let mut compute = |func: &Function, regions: &mut Regions| {
+    let compute = |func: &Function,
+                   cfg: &mut Cfg,
+                   dom: &mut DomTree,
+                   regions: &mut Regions,
+                   st: &mut StructureScratch| {
+        let _t = fd_core::phase!("unthread.structure");
         cfg.compute(func);
         dom.compute(func, cfg);
-        structure(func, cfg, dom, regions, structure_scratch);
+        structure(func, cfg, dom, regions, st);
         let metrics = Metrics::of(func, regions);
         (metrics.c_gotos(), metrics.labels)
     };
     scratch.split.copied.clear();
     scratch.split.copy_ranges.clear();
-    let mut best = compute(func, regions);
+    let mut best = compute(func, cfg, dom, regions, structure_scratch);
     let mut stats = UnthreadStats::default();
     if best.0 == 0 {
         return stats;
     }
+    // The graph just computed serves the first round of redirects.
+    core::mem::swap(cfg, &mut scratch.cfg);
+    core::mem::swap(dom, &mut scratch.dom);
+    scratch.graph_current = true;
     // Phase A: merges and redirects, of what the jumps C prints as `goto` go to.
     scratch.focus.reset(func.num_blocks());
     for block in func.blocks() {
@@ -197,10 +210,13 @@ pub fn unthread_structured(
         }
     }
     scratch.use_focus = true;
+    let t = fd_core::phase!("unthread.rewrite");
     let phase = rewrite(func, scratch, STRUCTURED_ROUNDS);
+    drop(t);
     scratch.use_focus = false;
+    scratch.graph_current = false;
     if !scratch.log.is_empty() {
-        let after = compute(func, &mut scratch.regions);
+        let after = compute(func, cfg, dom, &mut scratch.regions, structure_scratch);
         if after < best {
             scratch.log.commit(func);
             core::mem::swap(regions, &mut scratch.regions);
@@ -215,6 +231,7 @@ pub fn unthread_structured(
     // make the next one worth it), all of a round tried at once.
     let mut budget = func.num_live_insts() / SPLIT_BUDGET_DIVISOR;
     for _ in 0..SPLIT_ROUNDS {
+        let t = fd_core::phase!("unthread.split");
         find_crossed_joins(func, scratch, regions);
         scratch.log.clear();
         let mut round_budget = budget;
@@ -224,10 +241,11 @@ pub fn unthread_structured(
             copies +=
                 crate::split::split_one(func, &mut scratch.split, &mut scratch.log, block, &mut round_budget);
         }
+        drop(t);
         if copies == 0 {
             break;
         }
-        let after = compute(func, &mut scratch.regions);
+        let after = compute(func, cfg, dom, &mut scratch.regions, structure_scratch);
         if after >= best {
             scratch.log.undo(func);
             scratch.split.drop_last(copies as usize);
@@ -253,7 +271,7 @@ fn find_crossed_joins(func: &Function, scratch: &mut UnthreadScratch, regions: &
         Transfer::Break(_) | Transfer::Continue(_) => regions.has_label(func.edge_target(edge)),
         _ => false,
     };
-    crate::split::find_candidates(func, &mut scratch.split);
+    crate::split::prepare(func, &mut scratch.split);
     scratch.entered.reset(func.num_blocks());
     for block in func.blocks() {
         let Some(term) = func.terminator(block) else { continue };
@@ -264,10 +282,13 @@ fn find_crossed_joins(func: &Function, scratch: &mut UnthreadScratch, regions: &
         }
     }
     scratch.joins.clear();
-    for &block in crate::split::candidates(&scratch.split) {
-        let Some(jump) = func.terminator(block).and_then(|t| func.succ_edges(t).next()) else { continue };
+    for block in func.blocks() {
+        let Some(jump) = func.terminator(block).filter(|&t| func.op(t) == Op::Jump) else { continue };
+        let Some(jump) = func.succ_edges(jump).next() else { continue };
         let skipped = regions.has_label(func.edge_target(jump)) && !is_goto(jump);
-        if skipped || scratch.entered.contains(block) {
+        if (skipped || scratch.entered.contains(block))
+            && crate::split::splittable(func, &scratch.split, block)
+        {
             scratch.joins.push(block);
         }
     }
@@ -279,9 +300,17 @@ fn rewrite(func: &mut Function, scratch: &mut UnthreadScratch, rounds: u32) -> U
     let mut stats = UnthreadStats::default();
     // A merge can expose a redirect and the other way round: rounds until nothing changes.
     for _ in 0..rounds {
-        let focus = scratch.use_focus.then_some(&scratch.focus);
-        let merged = crate::merge::merge_tests(func, &mut scratch.merge, &mut scratch.log, focus);
+        let t = fd_core::phase!("unthread.redirect");
         let redirected = redirect_round(func, scratch, &mut stats);
+        drop(t);
+        let _t = fd_core::phase!("unthread.merge");
+        let focus = scratch.use_focus.then_some(&scratch.focus);
+        // Without a redirect the uses the round computed still hold.
+        if redirected == 0 {
+            core::mem::swap(&mut scratch.escapes, &mut scratch.merge.escapes);
+        }
+        let merged =
+            crate::merge::merge_tests(func, &mut scratch.merge, &mut scratch.log, focus, redirected == 0);
         stats.merged += merged;
         stats.redirected += redirected;
         stats.rounds += 1;
@@ -294,9 +323,15 @@ fn rewrite(func: &mut Function, scratch: &mut UnthreadScratch, rounds: u32) -> U
 
 /// One round of redirects: plans them on the current graph, then applies them all.
 fn redirect_round(func: &mut Function, s: &mut UnthreadScratch, stats: &mut UnthreadStats) -> u32 {
-    s.cfg.compute(func);
-    s.dom.compute(func, &s.cfg);
-    retestable_blocks(func, s);
+    if !s.graph_current {
+        s.cfg.compute(func);
+        s.dom.compute(func, &s.cfg);
+    }
+    s.graph_current = false;
+    crate::merge::compute_escapes(func, &mut s.escapes);
+    s.entry_once = crate::cond::entry_runs_once(func, &s.cfg);
+    s.tests_checked.reset(func.num_blocks());
+    s.tests.reset(func.num_blocks());
     s.plan.clear();
     s.plan_args.clear();
     s.plan_reads.clear();
@@ -352,16 +387,14 @@ fn redirect_round(func: &mut Function, s: &mut UnthreadScratch, stats: &mut Unth
     s.plan.len() as u32
 }
 
-/// The tests an edge may be sent back to, into `s.tests` (`cfg` current).
-fn retestable_blocks(func: &Function, s: &mut UnthreadScratch) {
-    crate::merge::compute_escapes(func, &mut s.escapes);
-    let entry_once = crate::cond::entry_runs_once(func, &s.cfg);
-    s.tests.reset(func.num_blocks());
-    for block in func.blocks() {
-        if crate::cond::retestable(func, block, &s.escapes, entry_once, &mut s.invariant) {
-            s.tests.insert(block);
-        }
+/// Whether an edge may be sent back to `block` (`cond::retestable`), computed once per round.
+fn is_test(func: &Function, s: &mut UnthreadScratch, block: Block) -> bool {
+    if s.tests_checked.insert(block)
+        && crate::cond::retestable(func, block, &s.escapes, s.entry_once, &mut s.invariant)
+    {
+        s.tests.insert(block);
     }
+    s.tests.contains(block)
 }
 
 /// Looks for a test `edge` (from `source`) can be sent to, and records the redirect.
@@ -380,7 +413,7 @@ fn plan_edge(
     let mut best: Option<(u32, Block)> = None;
     for i in 0..s.cfg.preds(target).len() {
         let test = s.cfg.preds(target)[i];
-        if test == source || !s.tests.contains(test) || best.is_some_and(|(_, b)| b == test) {
+        if test == source || best.is_some_and(|(_, b)| b == test) || !is_test(func, s, test) {
             continue;
         }
         let Some(test_rpo) = s.cfg.rpo_index(test) else { continue };

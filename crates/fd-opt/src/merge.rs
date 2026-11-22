@@ -17,7 +17,7 @@ const MAX_SUFFIX: usize = 16;
 #[derive(Default)]
 pub(crate) struct MergeScratch {
     /// Values used outside their block (an operand or an argument of another block's edge).
-    escapes: BitSet<Inst>,
+    pub(crate) escapes: BitSet<Inst>,
     /// Branching blocks by the pair of blocks they branch to.
     keys: Vec<(Block, Block, Block)>,
     /// Candidates of the class being built and the length of their common end with the
@@ -57,8 +57,11 @@ pub(crate) fn merge_tests(
     s: &mut MergeScratch,
     log: &mut UndoLog,
     focus: Option<&BitSet<Block>>,
+    escapes_current: bool,
 ) -> u32 {
-    compute_escapes(func, &mut s.escapes);
+    if !escapes_current {
+        compute_escapes(func, &mut s.escapes);
+    }
     s.in_edges.clear();
     s.in_edges.resize(func.num_blocks(), 0);
     for block in func.blocks() {

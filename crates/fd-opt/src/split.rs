@@ -21,7 +21,6 @@ pub(crate) struct SplitScratch {
     map: Vec<(Inst, Inst)>,
     args: Vec<Inst>,
     reads: Vec<fd_ir::RegId>,
-    candidates: Vec<Block>,
     /// Every instruction copied (parameters included) and its copy, one range per copied block.
     pub(crate) copied: Vec<(Inst, Inst)>,
     pub(crate) copy_ranges: Vec<(u32, u32)>,
@@ -30,21 +29,10 @@ pub(crate) struct SplitScratch {
 /// Copies every small side-effect-free join block that jumps to another join once per
 /// predecessor beyond the first; returns the number of copies made. `budget` bounds the
 /// instructions copied.
-/// The blocks that may be copied, into `s.candidates` (and `s.cfg` current).
-pub(crate) fn find_candidates(func: &Function, s: &mut SplitScratch) {
+/// Prepares `s` for [`splittable`] on the function as it is.
+pub(crate) fn prepare(func: &Function, s: &mut SplitScratch) {
     s.cfg.compute(func);
     crate::merge::compute_escapes(func, &mut s.escapes);
-    s.candidates.clear();
-    for &block in s.cfg.rpo() {
-        if block == func.entry() || !splittable(func, s, block) {
-            continue;
-        }
-        s.candidates.push(block);
-    }
-}
-
-pub(crate) fn candidates(s: &SplitScratch) -> &[Block] {
-    &s.candidates
 }
 
 impl SplitScratch {
@@ -84,7 +72,10 @@ pub(crate) fn split_one(
 /// A join entered only by forward edges, at most `MAX_SPLIT_PREDS` of them, that ends in a jump
 /// to another join and holds only instructions without effects (loads included) whose values
 /// are used in the block itself or as its jump's arguments.
-fn splittable(func: &Function, s: &SplitScratch, block: Block) -> bool {
+pub(crate) fn splittable(func: &Function, s: &SplitScratch, block: Block) -> bool {
+    if block == func.entry() {
+        return false;
+    }
     let preds = s.cfg.preds(block);
     if preds.len() < 2 || preds.len() > MAX_SPLIT_PREDS {
         return false;
