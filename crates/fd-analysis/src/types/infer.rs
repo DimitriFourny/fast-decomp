@@ -930,13 +930,18 @@ fn outputs(func: &Function, abi: &AbiDesc, interface: &Interface, s: &mut TypeSc
         };
         out.params.push(vt);
     }
-    // The meet of the returned values: one type when they all agree.
+    // The meet of the returned values: one kind when they all agree. An integer result is
+    // signed when some returned value has signed evidence and none unsigned evidence (a value
+    // without either says nothing about the sign).
     out.result = ValueType::UNKNOWN;
+    let (mut signed, mut unsigned) = (false, false);
     for i in 0..s.returned.len() {
-        let vt = type_of(func, s, s.returned[i]);
+        let (vt, sign) = returned_type(func, interface, s, s.returned[i]);
+        signed |= sign & SIGNED != 0;
+        unsigned |= sign & UNSIGNED != 0;
         if i == 0 {
             out.result = vt;
-        } else if vt.kind != out.result.kind || vt.signed != out.result.signed {
+        } else if vt.kind != out.result.kind {
             out.result = ValueType::UNKNOWN;
             break;
         } else {
@@ -948,6 +953,10 @@ fn outputs(func: &Function, abi: &AbiDesc, interface: &Interface, s: &mut TypeSc
             }
         }
     }
+    if out.result.kind == Kind::Int {
+        out.result.signed = signed && !unsigned;
+    }
+    out.result_sign = (signed || unsigned).then_some(signed && !unsigned);
     if out.result.kind == Kind::Unknown
         && let Some(reg) = interface.result.shape.reg
         && interface.result.shape.kind == ResultKind::Value
@@ -955,6 +964,32 @@ fn outputs(func: &Function, abi: &AbiDesc, interface: &Interface, s: &mut TypeSc
     {
         out.result.kind = Kind::Float;
     }
+}
+
+/// The type of a returned value and its sign evidence (`SIGNED`, `UNSIGNED`). A result
+/// narrower than its register is the narrow value the register is extended from (the `int` in
+/// `eax` is zero-extended into `rax`), as for a narrow parameter; a sign extension reads its
+/// operand as signed.
+fn returned_type(func: &Function, interface: &Interface, s: &mut TypeScratch, v: Inst) -> (ValueType, u16) {
+    let bits = u32::from(interface.result.shape.bits);
+    let data = func.inst(v);
+    let narrow = match data.op {
+        Op::ZExt | Op::SExt if data.lane().is_scalar() && func.ty(func.args(v)[0]).bits() == bits => {
+            Some(func.args(v)[0])
+        }
+        _ => None,
+    };
+    let value = narrow.unwrap_or(v);
+    let root = s.find(value);
+    let mut flags = s.flags[root as usize];
+    if narrow.is_some() && data.op == Op::SExt {
+        flags |= SIGNED;
+    }
+    let mut vt = decide(flags, func.ty(value).bits()).0;
+    if vt.kind == Kind::Ptr {
+        vt.pointee = s.shapes.view_of(root);
+    }
+    (vt, flags & (SIGNED | UNSIGNED))
 }
 
 /// The type of one value, from its class.

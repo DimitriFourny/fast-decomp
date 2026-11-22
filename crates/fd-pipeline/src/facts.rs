@@ -146,8 +146,10 @@ impl FactBuffers {
                     };
                     type_hint(class, shape.bits)
                 } else if matches!(shape.bits, 8 | 16 | 32) && u32::from(shape.bits) < reg_bits {
-                    // An integer narrower than the register: its own width.
-                    let signed = types.result.kind == Kind::Int && types.result.signed;
+                    // An integer narrower than the register: its own width; without sign
+                    // evidence, signed like C's `int`.
+                    let signed = matches!(types.result.kind, Kind::Int | Kind::Unknown)
+                        && types.result_sign.unwrap_or(true);
                     Some(if signed {
                         TypeHint::Int { bits: shape.bits, signed }
                     } else {
