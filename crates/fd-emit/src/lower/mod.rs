@@ -175,6 +175,7 @@ pub struct LowerScratch {
     pub(crate) value_stack: Vec<u64>,
     pub(crate) frame_uses: Vec<FrameUse>,
     pub(crate) var_votes: Vec<u8>,
+    pub(crate) dead: Vec<crate::ast::StmtId>,
     /// Variables a narrowed argument or result reads as signed (through a sign extension the
     /// text leaves out).
     pub(crate) signed_reads: Vec<VarId>,
@@ -231,6 +232,7 @@ pub(crate) fn lower(input: &EmitInput<'_>, t: &mut LowerScratch, ast: &mut Ast, 
     lower.coalesce();
     lower.assign_vars();
     lower.build();
+    lower.prune_dead_assigns();
     lower.finish_vars();
 }
 
