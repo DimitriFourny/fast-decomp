@@ -296,7 +296,10 @@ reported by the CLI; a function whose code visibly violates one (e.g. writes MXC
   (a custom convention) therefore shows up as a visible `__clobbered_<reg>` read, not as a wrong value.
 - **P2 Default FP environment.** MXCSR (and FPCR on AArch64) hold the ABI default at entry: round to
   nearest, exceptions masked, no DAZ/FTZ.
-- **P3 Direction flag clear** at function entry and at calls, as both x86-64 ABIs require.
+- **P3 Direction flag clear** at function entry and at calls, as both x86-64 ABIs require. It takes
+  effect through `AbiDesc::entry_values` (the flag's entry value is the constant 0, read by SSA
+  construction; a function that executes `std` still sees the real value), and the equivalence check
+  gives both sides that entry value.
 - **P4 Calls return.** A call that is not proven `noreturn` returns to the next instruction with the
   caller's frame intact; the return address slot is not read or written by the function body.
 - **P5 Static code.** Code is not self-modifying; bytes in read-only mappings do not change. The
@@ -344,8 +347,9 @@ reported by the CLI; a function whose code visibly violates one (e.g. writes MXC
 - No locks on the per-function path. Program-wide data is read-only during the parallel phase;
   summaries are published through write-once cells.
 - Near-linear algorithms. Anything super-linear in function size needs a cut-off and a diagnostic.
-- Measure before optimising: `fast-decomp bench` reports time per stage and functions per second;
-  numbers go in `docs/STATUS.md`.
+- Measure before optimising: `fast-decomp bench` reports time per stage and functions per second
+  (`--profile` ranks about sixty phases inside the stages); numbers go in `docs/STATUS.md`, the
+  profile and what each optimisation bought in `docs/PERF.md`.
 - `unsafe` is denied workspace-wide. A crate that needs it (`fd-image` for the memory map,
   `fd-testkit` for native execution) allows it locally with a comment on each block.
 - No `unwrap`/indexing panics on data derived from the input file. Internal invariants may assert.
