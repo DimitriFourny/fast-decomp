@@ -211,6 +211,9 @@ pub struct Worker {
     /// For the second pass: the argument slots of virtual calls by site (their implementations'
     /// parameters), sorted (`InterfaceContext::virtual_args`).
     pub(crate) virtual_args: Vec<(Va, u16)>,
+    /// For the second pass: the classes the whole-program class flow gives values of the
+    /// function, sorted (`TypeContext::flow`).
+    pub(crate) flow_values: Vec<(fd_ir::Inst, u32)>,
     /// The classes of `data_uses`, for the header.
     targets: Vec<fd_data::index::Target>,
     text: String,
@@ -277,6 +280,7 @@ impl Worker {
             data_uses: Vec::new(),
             vcall_sites: Vec::new(),
             virtual_args: Vec::new(),
+            flow_values: Vec::new(),
             targets: Vec::new(),
             text: String::new(),
             diagnostics: Vec::new(),
@@ -655,6 +659,7 @@ impl Worker {
         // Taken out for the duration (its buffers keep their capacity), so that `self` stays free.
         let buffers = std::mem::take(&mut self.resolver);
         let virtual_args = std::mem::take(&mut self.virtual_args);
+        let flow_values = std::mem::take(&mut self.flow_values);
         let resolver =
             Resolver::new(session.program(), session.abi(), &session.imports, callees, component, &buffers);
         let facts = session.analysis_facts();
@@ -688,6 +693,7 @@ impl Worker {
                 this_class: session.class_types().this_class(session.class_index(), entry.0).map(|c| c.0),
                 classes: Some(&class_model),
                 return_slot_first: session.class_types().itanium,
+                flow: &flow_values,
             },
         };
         let abi = session.abi();
@@ -759,6 +765,7 @@ impl Worker {
         let _ = resolver;
         self.resolver = buffers;
         self.virtual_args = virtual_args;
+        self.flow_values = flow_values;
         (summary, well_formed)
     }
 

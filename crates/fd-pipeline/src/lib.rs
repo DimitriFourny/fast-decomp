@@ -4,6 +4,7 @@
 //! See `docs/PIPELINE.md`.
 
 mod classdecl;
+mod classflow;
 mod classes;
 mod classtypes;
 mod cnames;
@@ -31,6 +32,7 @@ mod worker;
 mod tests;
 
 pub use classdecl::ClassLayoutStats;
+pub use classflow::FlowStats;
 pub use classes::{
     matching as matching_classes, write_class_list, write_class_page, write_classes, write_methods,
 };

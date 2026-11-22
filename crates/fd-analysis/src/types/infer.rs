@@ -70,12 +70,16 @@ pub struct TypeScratch {
     /// Per value: read by something other than a snapshot (see `used_values`).
     used: Vec<bool>,
     /// The non-constant values the returns hand back in the result register.
-    returned: Vec<Inst>,
+    pub(super) returned: Vec<Inst>,
     /// The entry value of `this` and its class (`TypeContext::this_class`), and its register.
     pub(super) this_value: Option<(Inst, u32)>,
     pub(super) this_reg: Option<fd_ir::RegId>,
     /// The classes of the vtable pointers of virtual calls (no structure views), sorted.
     pub(super) vptr_roots: Vec<u32>,
+    /// (value, class) of `TypeContext::flow`; the values become their classes' roots when the
+    /// views are built.
+    pub(super) flow_roots: Vec<(u32, u32)>,
+    pub(super) flow: super::flow::FlowScratch,
 }
 
 impl TypeScratch {
@@ -179,6 +183,7 @@ pub fn analyze_types(
     own_evidence(func, ctx, interface_ctx, s);
     demand_evidence(func, abi, ctx, interface, s);
     this_evidence(func, abi, ctx, s);
+    flow_evidence(func, ctx, s);
     drop(t);
     let t = fd_core::phase!("types.memory");
     memory(func, s);
@@ -188,13 +193,14 @@ pub fn analyze_types(
     out.stats.field_rounds = shapes::unify_fields(func, s);
     super::vcalls::virtual_calls(func, abi, s, out);
     shapes::views(func, abi, ctx, s, out);
-    super::vcalls::classes(s, out);
+    super::vcalls::classes(func, s, out);
     drop(t);
     let _t = fd_core::phase!("types.outputs");
     outputs(func, abi, interface, s, out);
     call_kinds(func, abi, interface, s, out);
     shape(func, abi, interface, s, out, summary);
     links(func, abi, interface, s, out);
+    super::flow::record(func, abi, ctx, interface, s, out);
 }
 
 /// Classes from copies: block parameters with their arguments, `select` with its arms. A block
@@ -586,6 +592,18 @@ fn this_evidence(func: &Function, abi: &AbiDesc, ctx: &TypeContext, s: &mut Type
     s.mark(func, value, PTR_LIKELY);
     s.this_value = Some((value, class));
     s.this_reg = Some(reg);
+}
+
+/// The whole-program class flow's classes (a second pass): `likely` pointers, whose views are
+/// the classes' layouts (`shapes::views`).
+fn flow_evidence(func: &Function, ctx: &TypeContext, s: &mut TypeScratch) {
+    s.flow_roots.clear();
+    for &(value, class) in ctx.flow {
+        if value.index() < s.parent.len() && func.inst_block(value).is_some() && func.ty(value).bits() == 64 {
+            s.mark(func, value, PTR_LIKELY);
+            s.flow_roots.push((value.as_u32(), class));
+        }
+    }
 }
 
 /// What every direct call passes and how its result is used, by this function's own decisions:
@@ -1136,7 +1154,7 @@ fn snapshot_value(func: &Function, inst: Inst, reg: fd_ir::RegId) -> Option<Inst
 }
 
 /// The `calldef` of `reg` after `call` (projections follow their instruction).
-fn call_def(func: &Function, call: Inst, reg: fd_ir::RegId) -> Option<Inst> {
+pub(super) fn call_def(func: &Function, call: Inst, reg: fd_ir::RegId) -> Option<Inst> {
     let mut next = func.next_inst(call);
     while let Some(inst) = next {
         if func.op(inst) != Op::CallDef {

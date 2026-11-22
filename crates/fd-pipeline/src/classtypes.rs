@@ -457,6 +457,24 @@ impl fd_analysis::types::ClassFacts for ClassModel<'_> {
     fn size(&self, class: u32) -> Option<u32> {
         self.index.get(ClassId(class))?.size
     }
+
+    fn constructs(&self, entry: fd_core::Va) -> Option<u32> {
+        let mut class = None;
+        for role in self.index.roles(entry.0) {
+            if let Role::Structor(i) = role {
+                let s = self.index.structor(i);
+                if s.kind != fd_classes::StructorKind::Constructor {
+                    return None;
+                }
+                match class {
+                    None => class = Some(s.class.0),
+                    Some(c) if c == s.class.0 => {}
+                    Some(_) => return None,
+                }
+            }
+        }
+        class
+    }
 }
 
 impl ClassModel<'_> {

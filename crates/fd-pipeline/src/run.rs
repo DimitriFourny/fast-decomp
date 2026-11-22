@@ -12,6 +12,7 @@ use fd_discover::FuncId;
 use fd_analysis::interface::ResultDemand;
 use fd_analysis::types::unify::{TypeRecord, unify};
 
+use crate::classflow::{self, FlowRecord};
 use crate::data::DataCtx;
 use crate::demand::{self, DemandRecord};
 use crate::fixpoint::Rounds;
@@ -139,6 +140,10 @@ impl Session {
             (0..if with_data { n } else { 0 }).map(|_| OnceLock::new()).collect();
         let demand_records: Vec<OnceLock<DemandRecord>> =
             (0..if with_demand { n } else { 0 }).map(|_| OnceLock::new()).collect();
+        // The class flow's records (CLASSES.md part 2): solved with the demands, after the
+        // bottom-up pass.
+        let flow_records: Vec<OnceLock<FlowRecord>> =
+            (0..if with_demand { n } else { 0 }).map(|_| OnceLock::new()).collect();
         let text_lens: Vec<AtomicU64> = (0..n).map(|_| AtomicU64::new(0)).collect();
         let failure: Mutex<Option<io::Error>> = Mutex::new(None);
         let rounds = Rounds::new(&schedule, self.program());
@@ -214,6 +219,11 @@ impl Session {
             if let Some(record) = output.types.and_then(TypeRecord::of) {
                 let _ = type_records[id.index()].set(record);
             }
+            if let Some(cell) = flow_records.get(id.index())
+                && let Some(record) = output.types.and_then(|t| FlowRecord::of(self.program(), t))
+            {
+                let _ = cell.set(record);
+            }
             text_lens[id.index()].store(output.text.len() as u64, Ordering::Relaxed);
             if wanted {
                 let _ = records[id.index()].set((output.state, func_stats));
@@ -264,11 +274,18 @@ impl Session {
         // number its structure tags differently, and its new text uses those.
         let mut rerun_types: Vec<OnceLock<TypeRecord>> = Vec::new();
         let mut overrides: Vec<(FuncId, (State, FuncStats))> = Vec::new();
+        let mut flow_stats = classflow::FlowStats::default();
         if with_demand {
             let t = fd_core::phase!("run.demand");
             let all: Vec<Option<&DemandRecord>> = demand_records.iter().map(OnceLock::get).collect();
             let demands = demand::compute(self.program(), self.image(), &all);
             let kinds = demand::kinds(n, &all);
+            let complete = demand::complete_callers(self.program(), self.image(), &all);
+            let flows: Vec<Option<&FlowRecord>> = flow_records.iter().map(OnceLock::get).collect();
+            let solution = classflow::solve(&flows, &complete, self.class_index(), self.class_types());
+            drop(flows);
+            drop(complete);
+            flow_stats = solution.stats;
             let reruns: Vec<(FuncId, Demand)> = (0..n)
                 .filter_map(|f| {
                     // Only "nobody uses it" changes a decision: a caller's use proving a value
@@ -282,7 +299,8 @@ impl Session {
                     let summary = summaries[f].get().filter(|_| all[f].is_some())?;
                     let kinds = demand::new_kinds(self.abi(), summary, kinds[f]);
                     let virtual_args = !virtual_args[f].is_empty();
-                    (result.is_some() || kinds != Default::default() || virtual_args).then(|| {
+                    let flow = solution.of(FuncId::from_u32(f as u32)).next().is_some();
+                    (result.is_some() || kinds != Default::default() || virtual_args || flow).then(|| {
                         (FuncId::from_u32(f as u32), Demand { result: result.unwrap_or_default(), kinds })
                     })
                 })
@@ -317,6 +335,8 @@ impl Session {
                                     declarations,
                                 };
                                 slot.worker.virtual_args.clone_from(&virtual_args[id.index()]);
+                                slot.worker.flow_values.clear();
+                                slot.worker.flow_values.extend(solution.of(id));
                                 let output =
                                     slot.worker.run(self, id, work, Some(callees), data, &mut |_| {});
                                 let _ = rerun_records[k].set((output.state, output.stats));
@@ -377,6 +397,7 @@ impl Session {
             busy += slot.busy;
         }
         drop(demand_records);
+        drop(flow_records);
         checkpoint(&mut memory, "workers dropped");
 
         let clock = Instant::now();
@@ -394,6 +415,7 @@ impl Session {
             cpu,
             threads: workers,
             demand_reruns,
+            classflow: flow_stats,
             ..RunStats::default()
         };
         stats.set_unlifted(&unlifted);

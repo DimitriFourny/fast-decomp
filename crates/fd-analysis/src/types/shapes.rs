@@ -42,6 +42,21 @@ pub(super) struct ShapeScratch {
     pointees: Vec<(u32, u32)>,
     /// (class, step) of the classes that add a constant to themselves.
     steps: Vec<(u32, u32)>,
+    /// (value class, C++ class, why) of the views with a class layout, in view order.
+    pub(super) classed: Vec<(u32, u32, ClassSource)>,
+}
+
+/// Why a value's view is a class layout (CLASSES.md part 2).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum ClassSource {
+    /// `this` by the function's roles in the class model.
+    This,
+    /// An object whose vtable pointer the function stores (an inlined constructor).
+    Built,
+    /// The whole-program class flow (`TypeContext::flow`).
+    Flow,
+    /// A value passed as `this` to a method or structor of the class: a lower bound.
+    Bound,
 }
 
 impl ShapeScratch {
@@ -99,6 +114,7 @@ pub(super) fn views(func: &Function, abi: &AbiDesc, ctx: &TypeContext, s: &mut T
     sh.view.clear();
     sh.view.resize(n, u32::MAX);
     sh.pointees.clear();
+    sh.classed.clear();
 
     // Accesses grouped by class, constant offsets first, then by offset and width.
     let mut accesses = core::mem::take(&mut s.accesses);
@@ -125,6 +141,13 @@ pub(super) fn views(func: &Function, abi: &AbiDesc, ctx: &TypeContext, s: &mut T
     // `this` of a method has its class's layout even when the function accesses nothing.
     let this = s.this_value.map(|(v, class)| (find(&mut s.parent, v.as_u32()), class));
     sh.candidates.extend(this.map(|t| t.0));
+    // So do the values the whole-program flow gives a class.
+    for f in s.flow_roots.iter_mut() {
+        f.0 = find(&mut s.parent, f.0);
+    }
+    s.flow_roots.sort_unstable();
+    s.flow_roots.dedup_by_key(|f| f.0);
+    sh.candidates.extend(s.flow_roots.iter().map(|f| f.0));
     sh.candidates.sort_unstable();
     sh.candidates.dedup();
 
@@ -192,20 +215,34 @@ pub(super) fn views(func: &Function, abi: &AbiDesc, ctx: &TypeContext, s: &mut T
         // only a lower bound (a derived class's destructor passes `this` to its base's), so a
         // value with fields beyond it keeps its own structure and the whole-program merge
         // decides.
+        // The whole-program flow (second pass) comes after the function's own evidence of the
+        // object's class and before the lower bound; its fit was checked when it was solved.
+        let flow = || {
+            let at = s.flow_roots.partition_point(|f| f.0 < root);
+            s.flow_roots.get(at).filter(|f| f.0 == root).map(|f| (f.1, ClassSource::Flow))
+        };
         let class = this
             .filter(|t| t.0 == root)
-            .map(|t| Tag::class(t.1))
-            .or_else(|| stored_class(func, ctx, group).map(Tag::class))
+            .map(|t| (t.1, ClassSource::This))
+            .or_else(|| stored_class(func, ctx, group).map(|c| (c, ClassSource::Built)))
+            .or_else(flow)
             .or_else(|| {
                 let adopted = s.adopted[tags.clone()].iter().map(|t| t.1);
-                adopted.filter(|t| t.class_id().is_some()).find(|t| distinct == 0 || fits(ctx, *t, group))
+                adopted
+                    .filter(|t| t.class_id().is_some())
+                    .find(|t| distinct == 0 || fits(ctx, *t, group))
+                    .and_then(|t| Some((t.class_id()?, ClassSource::Bound)))
             });
-        if let Some(class) = class {
+        if let Some((id, why)) = class {
+            sh.classed.push((root, id, why));
+            let class = Tag::class(id);
             out.merges.extend(
                 s.adopted[tags.clone()].iter().filter(|t| t.1.class_id().is_none()).map(|t| (class, t.1)),
             );
-            if this.is_none_or(|t| t.0 != root) {
-                out.stats.adopted += 1;
+            match why {
+                ClassSource::This => {}
+                ClassSource::Flow => out.stats.flow_views += 1,
+                ClassSource::Built | ClassSource::Bound => out.stats.adopted += 1,
             }
             push_view(func, ctx, s, &mut sh, out, root, group, class, None);
             continue;

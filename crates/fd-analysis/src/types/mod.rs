@@ -12,6 +12,7 @@
 //!   [`TypeShape`] of the function's [`Summary`](crate::interface::Summary) that its callers read.
 //! - [`unify`]: the whole-program pass that merges the structures of connected functions.
 
+mod flow;
 mod infer;
 mod shapes;
 pub mod unify;
@@ -239,6 +240,65 @@ pub struct TypeStats {
     pub vcalls: u32,
     pub vcalls_class: u32,
     pub vcalls_exact: u32,
+    /// Views whose class the whole-program flow gave (`TypeContext::flow`).
+    pub flow_views: u32,
+    /// The virtual calls whose object has no class, by where the object comes from
+    /// ([`Origin`]).
+    pub untyped_receivers: [u32; Origin::COUNT],
+}
+
+/// Where a value comes from, as the counters of untyped virtual call receivers say it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Origin {
+    Parameter,
+    /// A block parameter (a merge of values, a loop variable).
+    Merge,
+    DirectResult,
+    VirtualResult,
+    IndirectResult,
+    /// A load from a constant address.
+    Global,
+    /// A load from the frame.
+    Stack,
+    /// A load at a computed address (an array element, a container's slot).
+    Element,
+    /// A load at a constant offset of an object with a structure view, or without one.
+    FieldOfTyped,
+    Field,
+    Other,
+}
+
+impl Origin {
+    pub const COUNT: usize = 11;
+    pub const ALL: [Origin; Origin::COUNT] = [
+        Origin::Parameter,
+        Origin::Merge,
+        Origin::DirectResult,
+        Origin::VirtualResult,
+        Origin::IndirectResult,
+        Origin::Global,
+        Origin::Stack,
+        Origin::Element,
+        Origin::FieldOfTyped,
+        Origin::Field,
+        Origin::Other,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Origin::Parameter => "parameter",
+            Origin::Merge => "merge",
+            Origin::DirectResult => "direct-call result",
+            Origin::VirtualResult => "virtual-call result",
+            Origin::IndirectResult => "indirect-call result",
+            Origin::Global => "global",
+            Origin::Stack => "stack slot",
+            Origin::Element => "computed address",
+            Origin::FieldOfTyped => "field of a structure",
+            Origin::Field => "field of an untyped object",
+            Origin::Other => "other",
+        }
+    }
 }
 
 /// Everything the type stage found in one function. Instruction ids refer to the function after
@@ -267,7 +327,89 @@ pub struct Types {
     pub vcalls: Vec<VirtualCall>,
     /// The register `this` arrives in (`TypeContext::this_class`).
     pub this_reg: Option<fd_ir::RegId>,
+    /// The function's evidence for the whole-program class flow (CLASSES.md part 2): the
+    /// values that may hold an object, sorted by value, and where their class comes from and
+    /// goes to, sorted by value.
+    pub flow_locals: Vec<FlowLocal>,
+    pub flow: Vec<FlowFact>,
     pub stats: TypeStats,
+}
+
+/// A value of the function that may hold a C++ object, for the class flow: a class of the
+/// lattice (its smallest instruction id; in a second pass the same value is in the class of the
+/// same instruction).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct FlowLocal {
+    pub value: Inst,
+    /// The class the function's own evidence gives it (its view's class layout), if any.
+    pub class: Option<u32>,
+    /// `this` by the function's roles: its class is fixed, whatever flows in.
+    pub this: bool,
+    /// The text shows its class: it has a structure view, is a parameter or the result, or is
+    /// the object of a virtual call.
+    pub printed: bool,
+    /// The end of its furthest constant-offset access (bytes from the object's start), and one
+    /// more than the largest slot of a virtual call through its vtable pointer at offset 0: a
+    /// class smaller than this is no class of the object (a downcast the code makes).
+    pub extent: u32,
+    pub slots: u32,
+    /// The virtual calls through it.
+    pub vcalls: u32,
+}
+
+/// One fact of the class flow about the value `value` (a [`FlowLocal`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord)]
+pub struct FlowFact {
+    pub value: Inst,
+    pub kind: FlowKind,
+}
+
+/// Where a value's class comes from and where it goes. Memory holding objects is named by
+/// *cells*: a field of an object (`base`, `offset`), a frame slot of the function (an offset
+/// from the entry stack pointer), a global (its address), and what a parameter points to
+/// (a load or store through a value that is a parameter's entry value).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord)]
+pub enum FlowKind {
+    /// The entry value of the integer argument slot (`ParamShape` numbering).
+    Param(u8),
+    /// The primary result of a direct call of the function at this address.
+    Result(Va),
+    /// A 64-bit load at constant `offset` from the object `base` (a [`FlowLocal`]).
+    Load { base: Inst, offset: u32 },
+    /// A 64-bit load from the function's frame at this offset from the entry stack pointer.
+    FrameLoad(i32),
+    /// A 64-bit load from a constant address.
+    GlobalLoad(Va),
+    /// An object built here as this class: its vtable pointer stored, or passed as `this` to
+    /// a constructor candidate of the class.
+    Built(u32),
+    /// Passed in the integer argument slot of a direct call (or tail call).
+    Arg { callee: Va, slot: u8 },
+    /// `value + offset` (`offset` not 0) passed in the slot: the address of a field of the
+    /// object `value` (what the callee reads and writes through that parameter is there).
+    ArgField { callee: Va, slot: u8, offset: u32 },
+    /// The address of the frame slot at this offset passed in the slot (`value` is the call).
+    ArgFrame { callee: Va, slot: u8, offset: i32 },
+    /// A constant address passed in the slot (`value` is the call).
+    ArgGlobal { callee: Va, slot: u8, address: Va },
+    /// Stored (64 bits) at constant `offset` into the object `base`.
+    Store { base: Inst, offset: u32 },
+    /// Stored (64 bits) into the frame slot at this offset.
+    FrameStore(i32),
+    /// Stored (64 bits) at a constant address.
+    GlobalStore(Va),
+    /// Returned as the function's result.
+    Return,
+    /// The function's result is the result of a tail call of this function (`value` is the
+    /// tail call).
+    Forward(Va),
+}
+
+impl FlowKind {
+    /// The fact's `value` is no local of the function (it names the call).
+    pub fn without_local(self) -> bool {
+        matches!(self, FlowKind::Forward(_) | FlowKind::ArgFrame { .. } | FlowKind::ArgGlobal { .. })
+    }
 }
 
 /// A call through a vtable slot (CLASSES.md part 2): `load(load(object + offset) + 8 * slot)`
@@ -325,6 +467,8 @@ impl Types {
         self.calls.clear();
         self.vcalls.clear();
         self.this_reg = None;
+        self.flow_locals.clear();
+        self.flow.clear();
         self.stats = TypeStats::default();
     }
 
@@ -411,6 +555,12 @@ pub trait ClassFacts {
     fn derives(&self, derived: u32, base: u32) -> bool;
     /// The object size of the class, when the class model knows it (`likely`).
     fn size(&self, class: u32) -> Option<u32>;
+    /// The class the function at `entry` is a constructor candidate of: an object passed to it
+    /// as `this` is built as one (an allocation site, CLASSES.md part 2). The default: none.
+    fn constructs(&self, entry: Va) -> Option<u32> {
+        let _ = entry;
+        None
+    }
 }
 
 /// What the type stage is told about the image and the function.
@@ -438,6 +588,11 @@ pub struct TypeContext<'a> {
     pub return_slot_first: bool,
     /// The class model, for the classes of objects whose vtable pointer the function stores.
     pub classes: Option<&'a dyn ClassFacts>,
+    /// The classes the whole-program class flow gives values of this function (a second pass
+    /// supplies them, CLASSES.md part 2): (a value of the first pass's [`Types::flow_locals`],
+    /// class), sorted. `likely` pointer evidence, and the value's structure is the class's
+    /// layout unless the function's own code says what the object is (`this`, a stored vtable).
+    pub flow: &'a [(Inst, u32)],
 }
 
 /// The field name the text uses for an access of `bits` at `offset`: a function of the two
