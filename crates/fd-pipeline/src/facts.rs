@@ -97,7 +97,7 @@ impl FactBuffers {
         types: &Types,
         records: &Records,
         debug_name: impl Fn(RegId) -> Option<&'d str>,
-        copies: (&[(Inst, Inst)], &[(u32, u32)]),
+        copies: fd_opt::Copies<'_>,
     ) {
         self.names.clear();
         self.params.clear();
@@ -216,8 +216,7 @@ impl FactBuffers {
             });
         }
         let originals = self.values.len();
-        for &(start, len) in copies.1 {
-            let map = copies.0.get(start as usize..(start + len) as usize).unwrap_or(&[]);
+        for map in copies.blocks() {
             for i in 0..originals {
                 let fact = self.values[i];
                 if let Some(&(_, copy)) = map.iter().find(|&&(old, _)| old == fact.value) {
@@ -248,11 +247,11 @@ impl FactBuffers {
     }
 
     /// One more call fact per copied call, its values those of the copy.
-    fn copy_calls(&mut self, (copied, ranges): (&[(Inst, Inst)], &[(u32, u32)])) {
+    fn copy_calls(&mut self, copies: fd_opt::Copies<'_>) {
         let originals = self.calls.len();
-        for &(start, len) in ranges {
-            let map = copied.get(start as usize..(start + len) as usize).unwrap_or(&[]);
-            let remap = |value: Inst| map.iter().find(|&&(old, _)| old == value).map_or(value, |&(_, new)| new);
+        for map in copies.blocks() {
+            let remap =
+                |value: Inst| map.iter().find(|&&(old, _)| old == value).map_or(value, |&(_, new)| new);
             for c in 0..originals {
                 let (call, [args, results, unset, stores, narrow], likely) = self.calls[c];
                 let Some(&(_, copy)) = map.iter().find(|&&(old, _)| old == call) else { continue };

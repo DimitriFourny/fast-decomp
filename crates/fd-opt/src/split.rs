@@ -57,7 +57,13 @@ impl SplitScratch {
 }
 
 /// Copies `block` once per predecessor beyond the first (its predecessors as `s.cfg` has them).
-pub(crate) fn split_one(func: &mut Function, s: &mut SplitScratch, log: &mut UndoLog, block: Block, budget: &mut usize) -> u32 {
+pub(crate) fn split_one(
+    func: &mut Function,
+    s: &mut SplitScratch,
+    log: &mut UndoLog,
+    block: Block,
+    budget: &mut usize,
+) -> u32 {
     let size = func.block_insts(block).count();
     let preds = s.cfg.preds(block).len();
     if preds < 2 || size * (preds - 1) > *budget {
@@ -192,4 +198,3 @@ fn copy_block(func: &mut Function, s: &mut SplitScratch, log: &mut UndoLog, bloc
 fn remap(map: &[(Inst, Inst)], value: Inst) -> Inst {
     map.iter().find(|&&(old, _)| old == value).map_or(value, |&(_, new)| new)
 }
-

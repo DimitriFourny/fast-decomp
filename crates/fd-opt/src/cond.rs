@@ -45,7 +45,14 @@ impl CondEval {
     /// A branch value is defined in a block that dominates the branch, so it has not changed
     /// between the last execution of that branch and the end of `block`: every path to
     /// `block` passes the edge after the branch's last execution.
-    pub(crate) fn collect_facts(&mut self, func: &Function, cfg: &Cfg, dom: &DomTree, block: Block, edge: Option<Edge>) {
+    pub(crate) fn collect_facts(
+        &mut self,
+        func: &Function,
+        cfg: &Cfg,
+        dom: &DomTree,
+        block: Block,
+        edge: Option<Edge>,
+    ) {
         if let Some(edge) = edge
             && let Some(term) = func.terminator(block)
             && func.op(term) == Op::Branch
@@ -56,7 +63,8 @@ impl CondEval {
         let mut here = block;
         for _ in 0..MAX_FACT_DEPTH {
             let Some(idom) = dom.idom(here) else { break };
-            let entered_once = cfg.preds(here).iter().filter(|&&pred| !dom.dominates(here, pred, cfg)).count() == 1;
+            let entered_once =
+                cfg.preds(here).iter().filter(|&&pred| !dom.dominates(here, pred, cfg)).count() == 1;
             if entered_once
                 && let Some(term) = func.terminator(idom)
                 && func.op(term) == Op::Branch

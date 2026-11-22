@@ -161,7 +161,15 @@ struct Args {
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args { file: String::new(), sample: None, list: false, function: None, top: 15, jobs: 3, unthread: false };
+    let mut args = Args {
+        file: String::new(),
+        sample: None,
+        list: false,
+        function: None,
+        top: 15,
+        jobs: 3,
+        unthread: false,
+    };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         let mut value = || it.next().ok_or_else(|| format!("{arg} needs a value"));
@@ -864,8 +872,10 @@ fn main() -> ExitCode {
     };
     let chunk = ids.len().div_ceil(args.jobs.max(1)).max(1);
     let results: Vec<FuncResult> = std::thread::scope(|scope| {
-        let handles: Vec<_> =
-            ids.chunks(chunk).map(|part| scope.spawn(|| analyse(&session, part, false, args.unthread))).collect();
+        let handles: Vec<_> = ids
+            .chunks(chunk)
+            .map(|part| scope.spawn(|| analyse(&session, part, false, args.unthread)))
+            .collect();
         handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
     });
     report(&session, &args, &results);

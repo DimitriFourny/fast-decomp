@@ -66,7 +66,6 @@ impl UndoLog {
         self.edits.push(Edit::Block(block));
     }
 
-
     /// Takes every logged edit back, last first.
     pub(crate) fn undo(&mut self, func: &mut Function) {
         while let Some(edit) = self.edits.pop() {

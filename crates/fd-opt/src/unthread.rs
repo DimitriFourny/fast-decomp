@@ -79,11 +79,27 @@ impl UnthreadScratch {
         Self::default()
     }
 
-    /// The blocks [`unthread_structured`] copied in its last call, as (instruction, copy)
-    /// pairs (parameters included) with one range of the pairs per copy: what facts about the
+    /// The blocks [`unthread_structured`] copied in its last call: what facts about the
     /// originals say holds for the copies.
-    pub fn copies(&self) -> (&[(Inst, Inst)], &[(u32, u32)]) {
-        (&self.split.copied, &self.split.copy_ranges)
+    pub fn copies(&self) -> Copies<'_> {
+        Copies { pairs: &self.split.copied, ranges: &self.split.copy_ranges }
+    }
+}
+
+/// The blocks node splitting copied: for each copy, the (instruction, copy) pairs of its
+/// instructions, parameters included.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Copies<'a> {
+    pairs: &'a [(Inst, Inst)],
+    ranges: &'a [(u32, u32)],
+}
+
+impl<'a> Copies<'a> {
+    /// One slice of pairs per copied block.
+    pub fn blocks(&self) -> impl Iterator<Item = &'a [(Inst, Inst)]> + '_ {
+        self.ranges
+            .iter()
+            .map(|&(start, len)| self.pairs.get(start as usize..(start + len) as usize).unwrap_or(&[]))
     }
 }
 
@@ -203,7 +219,8 @@ pub fn unthread_structured(
         let mut copies = 0;
         for i in 0..scratch.joins.len() {
             let block = scratch.joins[i];
-            copies += crate::split::split_one(func, &mut scratch.split, &mut scratch.log, block, &mut round_budget);
+            copies +=
+                crate::split::split_one(func, &mut scratch.split, &mut scratch.log, block, &mut round_budget);
         }
         if copies == 0 {
             break;
@@ -455,7 +472,13 @@ fn body_len(func: &Function, block: Block) -> usize {
 /// For a parameter whose value does not matter: an argument another edge into `test` passes at
 /// `position` that is available at the end of `source` (its block dominates it), so that the
 /// copy most likely coalesces with what is there anyway.
-fn available_arg(func: &Function, s: &UnthreadScratch, test: Block, position: usize, source: Block) -> Option<Inst> {
+fn available_arg(
+    func: &Function,
+    s: &UnthreadScratch,
+    test: Block,
+    position: usize,
+    source: Block,
+) -> Option<Inst> {
     s.cfg.pred_edges(test).iter().find_map(|&edge| {
         let value = *func.edge_args(edge).get(position)?;
         let block = func.inst_block(value)?;
@@ -557,7 +580,13 @@ fn candidate_values(func: &Function, s: &mut UnthreadScratch, test: Block, ty: T
     }
 }
 
-fn apply(func: &mut Function, plan_args: &[Inst], log: &mut UndoLog, redirect: Redirect, consts: &[(u32, Ty, u64)]) {
+fn apply(
+    func: &mut Function,
+    plan_args: &[Inst],
+    log: &mut UndoLog,
+    redirect: Redirect,
+    consts: &[(u32, Ty, u64)],
+) {
     let Some(term) = func.terminator(redirect.source) else { return };
     let va = func.inst_va(term);
     log.edge(func, redirect.edge);
@@ -568,7 +597,8 @@ fn apply(func: &mut Function, plan_args: &[Inst], log: &mut UndoLog, redirect: R
         let mut arg = plan_args[slot as usize];
         if arg.is_none() {
             let Some(&(_, ty, value)) = consts.iter().find(|&&(at, _, _)| at == slot) else { continue };
-            let data = if ty.bits() <= 64 { InstData::konst(ty, value) } else { func.const_data(&Value::zero(ty)) };
+            let data =
+                if ty.bits() <= 64 { InstData::konst(ty, value) } else { func.const_data(&Value::zero(ty)) };
             let inst = func.create_inst(data, va);
             func.insert_before(inst, term);
             log.created(inst);
@@ -611,5 +641,6 @@ fn known_value(func: &Function, eval: &CondEval, value: Inst) -> Option<u64> {
     if func.ty(value).bits() > 64 {
         return None;
     }
-    func.const_u64(value).or_else(|| eval.facts().iter().find(|&&(fact, _)| fact == value).map(|&(_, known)| known))
+    func.const_u64(value)
+        .or_else(|| eval.facts().iter().find(|&&(fact, _)| fact == value).map(|&(_, known)| known))
 }

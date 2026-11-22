@@ -62,13 +62,15 @@ fn kept(body: &str) {
     rewrites(body, body);
 }
 
-/// C gotos of the tree of `func`.
-fn gotos(func: &Function) -> u32 {
-    let (mut cfg, mut dom, mut regions, mut scratch) = (Cfg::new(), DomTree::new(), Regions::new(), StructureScratch::new());
+/// C gotos and labels of the tree of `func`.
+fn gotos(func: &Function) -> (u32, u32) {
+    let (mut cfg, mut dom, mut regions, mut scratch) =
+        (Cfg::new(), DomTree::new(), Regions::new(), StructureScratch::new());
     cfg.compute(func);
     dom.compute(func, &cfg);
     structure(func, &cfg, &dom, &mut regions, &mut scratch);
-    Metrics::of(func, &regions).c_gotos()
+    let metrics = Metrics::of(func, &regions);
+    (metrics.c_gotos(), metrics.labels)
 }
 
 /// `unthread_structured` on `before`: checked, the tree it leaves verified and with fewer gotos
@@ -76,14 +78,26 @@ fn gotos(func: &Function) -> u32 {
 fn structured(before: &str) -> (Function, u32) {
     let before = function(before);
     let mut after = before.clone();
-    let (mut cfg, mut dom, mut regions, mut scratch) = (Cfg::new(), DomTree::new(), Regions::new(), StructureScratch::new());
-    let stats = unthread_structured(&mut after, &mut UnthreadScratch::new(), &mut cfg, &mut dom, &mut regions, &mut scratch);
+    let (mut cfg, mut dom, mut regions, mut scratch) =
+        (Cfg::new(), DomTree::new(), Regions::new(), StructureScratch::new());
+    let stats = unthread_structured(
+        &mut after,
+        &mut UnthreadScratch::new(),
+        &mut cfg,
+        &mut dom,
+        &mut regions,
+        &mut scratch,
+    );
     equivalent(&before, &after);
     verify_regions(&after, &cfg, &regions).unwrap_or_else(|error| panic!("{error}\n{}", canonical(&after)));
     let (old, new) = (gotos(&before), gotos(&after));
-    assert_eq!(new, Metrics::of(&after, &regions).c_gotos(), "the tree left is not the function's");
-    assert!(new < old || (new == old && !stats.changed()), "{old} gotos before, {new} after: {stats:?}");
-    (after, new)
+    let metrics = Metrics::of(&after, &regions);
+    assert_eq!(new, (metrics.c_gotos(), metrics.labels), "the tree left is not the function's");
+    assert!(
+        new < old || (new == old && !stats.changed()),
+        "{old:?} (gotos, labels) before, {new:?} after: {stats:?}"
+    );
+    (after, new.0)
 }
 
 /// `if (a) { if (b) { store; goto T } x = load } else x = r0;  if (x != 0) T else F` with the
@@ -128,14 +142,15 @@ b11:
 fn an_edge_that_skipped_a_known_test_goes_back_to_it() {
     // The threaded edge passes `x = 1` again (the test's parameter decides it: 0 fails, 1 is
     // the first value tried that takes the edge).
-    let expected = THREADED.replace("  store v1, v0\n  jump b4", "  store v1, v0\n  v30:64 = const 1\n  jump b3(v30)");
+    let expected =
+        THREADED.replace("  store v1, v0\n  jump b4", "  store v1, v0\n  v30:64 = const 1\n  jump b3(v30)");
     rewrites(THREADED, &expected);
 }
 
 #[test]
 fn the_known_test_also_structures_better() {
     let (after, new) = structured(THREADED);
-    assert!(new < gotos(&function(THREADED)), "{}", canonical(&after));
+    assert!(new < gotos(&function(THREADED)).0, "{}", canonical(&after));
 }
 
 #[test]
@@ -342,7 +357,7 @@ b11:
 #[test]
 fn a_join_a_goto_skips_is_copied() {
     let before = function(CROSSED);
-    assert!(gotos(&before) > 0, "the test shape must need a goto");
+    assert!(gotos(&before).0 > 0, "the test shape must need a goto");
     let (after, new) = structured(CROSSED);
     assert_eq!(new, 0, "{}", canonical(&after));
     assert!(after.num_live_blocks() > before.num_live_blocks());

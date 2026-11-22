@@ -627,7 +627,7 @@ impl Worker {
             &self.facts.types,
             session.imports.records(),
             |reg| id.and_then(|id| session.param_name_in(id, reg)),
-            if self.unthreaded { self.unthread.copies() } else { (&[], &[]) },
+            if self.unthreaded { self.unthread.copies() } else { fd_opt::Copies::default() },
         );
         let lists = self.fact_buffers.take_lists();
         let (mut params, mut calls, mut fields, mut structs) = (

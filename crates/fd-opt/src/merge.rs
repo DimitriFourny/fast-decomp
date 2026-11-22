@@ -239,7 +239,12 @@ fn same_shape(func: &Function, a: Inst, b: Inst, inverse: bool) -> bool {
 /// Pairs the ends of the two blocks instruction by instruction from the branch up, as far as they
 /// have the same shape (into `s.pairs`); returns the longest consistent length that contains the
 /// branch condition.
-fn match_length(func: &Function, s: &mut MergeScratch, representative: Block, member: Block) -> Option<usize> {
+fn match_length(
+    func: &Function,
+    s: &mut MergeScratch,
+    representative: Block,
+    member: Block,
+) -> Option<usize> {
     let (rt, r0, _) = branch_edges(func, representative)?;
     let (mt, m0, _) = branch_edges(func, member)?;
     let swapped = func.edge_target(r0) != func.edge_target(m0);
@@ -313,7 +318,13 @@ fn consistent(func: &Function, s: &MergeScratch, representative: Block, member: 
 
 /// The operand places of the representative's end that read a value from outside it, with the
 /// value each block reads there; then one parameter per distinct column of values that differ.
-fn collect_places(func: &mut Function, s: &mut MergeScratch, representative: Block, members: &[Block], len: usize) -> bool {
+fn collect_places(
+    func: &mut Function,
+    s: &mut MergeScratch,
+    representative: Block,
+    members: &[Block],
+    len: usize,
+) -> bool {
     s.places.clear();
     s.values.clear();
     let columns = members.len() + 1;
@@ -365,7 +376,8 @@ fn collect_places(func: &mut Function, s: &mut MergeScratch, representative: Blo
         if column.iter().all(|&value| value == column[0]) {
             continue;
         }
-        let constant = |value: Inst| (func.op(value) == Op::Const).then(|| (func.ty(value), func.inst(value).imm()));
+        let constant =
+            |value: Inst| (func.op(value) == Op::Const).then(|| (func.ty(value), func.inst(value).imm()));
         if let Some(first) = constant(column[0])
             && column.iter().all(|&value| constant(value).is_some())
         {
@@ -448,7 +460,9 @@ fn rewrite(
                 log.operand(func, inst, position as usize);
                 func.args_mut(inst)[position as usize] = param;
             }
-            Place::Arg(which, position) => func.edge_args_mut(rep_edges[which as usize])[position as usize] = param,
+            Place::Arg(which, position) => {
+                func.edge_args_mut(rep_edges[which as usize])[position as usize] = param
+            }
         }
     }
     // The representative's end moves, in order.
