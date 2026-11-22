@@ -198,8 +198,23 @@ fn disambiguator(params: &str, raw: &str, out: &mut String) {
 /// One demangled name before identifiers are assigned.
 struct Pending {
     record: Record,
-    /// `params` and the candidate identifier, in the chunk's text.
+    /// Its parameter text, in the chunk's parameter text.
     params: Span,
+}
+
+/// The parameter texts of the records (what tells overloads apart), kept only while
+/// identifiers are assigned.
+#[derive(Default)]
+struct Params {
+    text: String,
+    spans: Vec<Span>,
+}
+
+impl Params {
+    fn get(&self, i: usize) -> &str {
+        let Some(s) = self.spans.get(i) else { return "" };
+        self.text.get(s.start as usize..(s.start + s.len) as usize).unwrap_or("")
+    }
 }
 
 impl NameTable {
@@ -275,7 +290,7 @@ impl NameTable {
         };
         let symbols: Vec<(&str, u64)> =
             image.symbols().filter(|s| s.kind != SymbolKind::Function).map(|s| (s.name, s.va)).collect();
-        // Distinct names (a hash set, then a sort of what is left: what `find` searches).
+        // Distinct names.
         let mut seen: FxHashSet<&str> =
             FxHashSet::with_capacity_and_hasher(program.num_functions() + symbols.len(), Default::default());
         let all = function_names
@@ -321,13 +336,14 @@ impl NameTable {
 
     /// Demangles every name, in chunks on the pool; the records keep the input's order. Also
     /// gives each record's parameter text (in the table's text).
-    fn demangle_all(raw: &[&str], format: Format, pool: &rayon::ThreadPool) -> (NameTable, Vec<Span>) {
+    fn demangle_all(raw: &[&str], format: Format, pool: &rayon::ThreadPool) -> (NameTable, Params) {
         use rayon::prelude::*;
         const CHUNK: usize = 2048;
-        let chunks: Vec<(String, Vec<Pending>)> = pool.install(|| {
+        let chunks: Vec<(String, String, Vec<Pending>)> = pool.install(|| {
             raw.par_chunks(CHUNK)
                 .map_init(Demangler::new, |d, names| {
                     let mut text = String::new();
+                    let mut params_text = String::new();
                     let mut out = Vec::with_capacity(names.len());
                     let push = |text: &mut String, s: &str| {
                         let span = Span { start: text.len() as u32, len: s.len() as u32 };
@@ -341,22 +357,23 @@ impl NameTable {
                         let full = if n.full == name { raw } else { push(&mut text, n.full) };
                         let short = if n.short == n.full { full } else { push(&mut text, n.short) };
                         let ident = if n.ident == name { raw } else { push(&mut text, n.ident) };
-                        let params = push(&mut text, n.params);
+                        let params = push(&mut params_text, n.params);
                         out.push(Pending {
                             record: Record { raw, full, short, ident, scheme: n.scheme, kind: n.kind },
                             params,
                         });
                     }
-                    (text, out)
+                    (text, params_text, out)
                 })
                 .collect()
         });
         let mut table = NameTable::default();
         table.text.reserve(chunks.iter().map(|c| c.0.len()).sum());
         table.records.reserve(raw.len());
-        let mut params: Vec<Span> = Vec::with_capacity(raw.len());
-        for (text, pending) in chunks {
+        let mut params = Params { text: String::new(), spans: Vec::with_capacity(raw.len()) };
+        for (text, params_text, pending) in chunks {
             let base = table.text.len() as u32;
+            let params_base = params.text.len() as u32;
             let shift = |s: Span| Span { start: s.start + base, len: s.len };
             for p in pending {
                 let r = p.record;
@@ -367,9 +384,10 @@ impl NameTable {
                     ident: shift(r.ident),
                     ..r
                 });
-                params.push(shift(p.params));
+                params.spans.push(Span { start: p.params.start + params_base, len: p.params.len });
             }
             table.text.push_str(&text);
+            params.text.push_str(&params_text);
         }
         (table, params)
     }
@@ -388,7 +406,7 @@ impl NameTable {
     /// on unrelated names. The common case (a unique candidate) costs one hash insertion.
     fn assign_identifiers(
         &mut self,
-        params: &[Span],
+        params: &Params,
         format: Format,
         pool: &rayon::ThreadPool,
     ) -> FxHashSet<u64> {
@@ -439,7 +457,7 @@ impl NameTable {
                 }
                 let mut name = self.str(chosen[m]).to_string();
                 name.push('_');
-                disambiguator(self.str(params[m]), self.str(canon[m]), &mut name);
+                disambiguator(params.get(m), self.str(canon[m]), &mut name);
                 renamed.push((m, unreserved(name)));
             }
         }
