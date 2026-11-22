@@ -24,6 +24,10 @@ write); 2 bad usage or an input that cannot be processed. Errors go to standard 
 x86-64, ELF64 x86-64, Mach-O 64 arm64)` or `unsupported architecture: function discovery handles
 x86-64 only, the image is Aarch64`.
 
+Every run checks each function's region tree before printing it (PIPELINE.md, "The tree check"): a
+tree that fails is never printed; the function is an internal error whose header says why and
+prints structured without un-threading, or flat (every jump a `goto`).
+
 **Function selection** (`disasm`, `ir`, `decompile`, `xrefs`): `--function NAME` is a name in any
 of its forms, exactly (case-sensitive): raw (the symbol, export or debug name, the import name of
 an import thunk, `sub_<hex>`, a name the class model gives: `Window::vf12`, `Label::~Label`),
@@ -366,9 +370,10 @@ deterministic sample of N (the functions with the smallest hash of their address
 verifier after lifting, after SSA construction, after simplification and after the analysis; the
 equivalence of the lifted and the optimized IR in the interpreter on `--seeds` random states
 (default 4; V3); the frame-aware equivalence of the optimized and the analyzed IR (STACK.md
-section 9) on as many states; the region-tree verifier; the AST check of the emitter (EMIT.md
-section 7) on as many seeds. Prints each failing function with its diagnostics, then a summary and
-`PASS` or `FAIL`; exit code 1 on any failure or internal error. `--profile` adds the phase table
+section 9) on as many states; the region-tree verifier (which every run makes); the AST check of
+the emitter (EMIT.md section 7) on as many seeds. Prints each failing function with its
+diagnostics, then a summary and `PASS` or `FAIL`; exit code 1 on any failure or internal error.
+`scripts/selfcheck_all.sh` runs it on every corpus binary (PIPELINE.md, "The routine check"). `--profile` adds the phase table
 of `bench --profile`, the checkers among the phases (`verify.ast`, `verify.stack`, ...).
 
 ```
