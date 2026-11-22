@@ -160,8 +160,11 @@ impl FactBuffers {
                 _ => vt.and_then(|vt| value_hint(vt, bits)).or_else(|| type_hint(p.class, p.bits)),
             };
             let likely = p.evidence == Evidence::Likely;
-            // The object a method works on (its class by the class model): `this`.
+            // The object a method works on (its class by its roles in the class model): `this`.
+            // (A value only passed to a constructor, the return slot of a method returning a
+            // class by value, has a class too but is no `this`.)
             let this = i == 0
+                && classes.is_some_and(|cx| cx.types.this_class(cx.index, func.va.0).is_some())
                 && matches!(ty, Some(TypeHint::Ptr { pointee: Some(view) })
                     if types.views.get(view as usize).is_some_and(|v| v.tag.class_id().is_some()));
             let name = if this { Some("this") } else { p.name };
