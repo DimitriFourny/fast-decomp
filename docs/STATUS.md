@@ -14,9 +14,11 @@ python3 scripts/status.py --write docs/STATUS.md \
 (files under `big/` run through `tools/heavy -m 6G`). Everything outside the markers is written by
 hand.
 
-Pipeline today: load → discover → lift → SSA + simplification → stack analysis (`fd-analysis`:
-frame promotion, saved registers, canaries, re-simplification) → structuring → **C text**
-(`fd-emit`, raw presentation: no parameter, result or call facts yet) under a comment header.
+Pipeline today: load → discover → lift (with callee summaries and library prototypes) → SSA +
+simplification → analysis (`fd-analysis`: stack frame, function interface, re-simplifications;
+the summary is published here) → structuring → **C text** (`fd-emit`, with the interface's
+parameters, call arguments and results) under a comment header; then return demand redoes the
+texts of the functions whose `likely` result no caller uses.
 "emit" below is the header plus `fd_emit::emit`. Machine: the shared 6-core development VM; other
 agents were building during the measurements, so times are upper bounds. The tables below were
 regenerated on 2026-11-22 while the corpus test suite ran alongside (load average about 11 on 6
