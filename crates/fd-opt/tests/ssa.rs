@@ -4,7 +4,7 @@
 use fd_ir::{Form, Function, print, test_isa, verify};
 use fd_opt::equiv::{EquivChecker, EquivOptions};
 use fd_opt::r#gen::{GenConfig, Generator};
-use fd_opt::{SsaScratch, build_ssa};
+use fd_opt::{SsaScratch, build_ssa, build_ssa_with};
 
 fn check(seed: u64, config: &GenConfig, generator: &mut Generator, scratch: &mut SsaScratch) {
     let mut before = Function::new(&test_isa::ISA);
@@ -87,6 +87,28 @@ fn registers_become_values() {
         "b0:; v0:64 = getreg r1; v1:64 = const 1; v2:64 = add v0, v1; setreg r0, v2; v3:64 = getreg r0; setreg r2, v3; return [r0, r2, r3]",
         "b0:; v0:64 = entryreg r1; v1:64 = entryreg r3; v2:64 = const 1; v3:64 = add v0, v2; return [r0=v3, r2=v3, r3=v1]",
     );
+}
+
+#[test]
+fn a_register_with_an_entry_value_reads_as_the_constant() {
+    // `zf` stands for a premise register (x86-64 `df`): its entry value is 0. It keeps that value
+    // across a call that neither writes nor clobbers it, and a write in the code still flows.
+    let text = "b0:; v0:1 = getreg zf; v1:64 = const 8; v2:64 = const 0xfffffffffffffff8; \
+                v3:64 = select v0, v2, v1; setreg r0, v3; v4:64 = const 0x1000; \
+                v5 = call v4 direct=0x1000 [r1, sp] -> {r0}; v6:1 = getreg zf; v7:64 = zext v6; \
+                setreg r2, v7; v8:1 = const 1; setreg zf, v8; v9:1 = getreg zf; v10:64 = zext v9; \
+                setreg r3, v10; return [r0, r2, r3]";
+    let before = function("reg", text);
+    let mut after = before.clone();
+    build_ssa_with(&mut after, &mut SsaScratch::new(), &[(test_isa::ZF, 0)]);
+    verify(&after).unwrap_or_else(|violations| panic!("result: {}\n{after}", violations[0]));
+    let mut printed = String::new();
+    print(&after, &mut printed);
+    assert!(!printed.contains("entryreg zf"), "{printed}");
+    // The check gives both sides the premise; without it the random states disagree.
+    let premise = EquivOptions { entry_values: &[(test_isa::ZF, 0)], ..EquivOptions::default() };
+    EquivChecker::new().check(&before, &after, &premise).unwrap_or_else(|mismatch| panic!("{mismatch}"));
+    assert!(EquivChecker::new().check(&before, &after, &EquivOptions::default()).is_err());
 }
 
 #[test]

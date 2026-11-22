@@ -19,10 +19,10 @@ mod ssa;
 mod undo;
 mod unthread;
 
-use fd_ir::Function;
+use fd_ir::{Function, RegId};
 
 pub use simplify::{ConstMemory, RuleKind, SimplifyScratch, SimplifyStats, simplify, simplify_with};
-pub use ssa::{SsaScratch, build_ssa};
+pub use ssa::{SsaScratch, build_ssa, build_ssa_with};
 pub use unthread::{Copies, UnthreadScratch, UnthreadStats, unthread, unthread_structured};
 
 /// Reusable state of [`optimize`]: one per worker thread serves every function, and in steady
@@ -58,23 +58,31 @@ pub struct OptStats {
 /// Builds SSA form, simplifies to a fixpoint and compacts: afterwards `func` has no tombstones
 /// and its ids are dense in layout order.
 pub fn optimize(func: &mut Function, scratch: &mut OptScratch) -> OptStats {
-    optimize_with(func, scratch, None)
+    optimize_with(func, scratch, None, &[])
 }
 
-/// [`optimize`] with the bytes `memory` proves constant (see [`simplify_with`]).
+/// [`optimize`] with the bytes `memory` proves constant (see [`simplify_with`]) and the
+/// registers the calling convention gives a fixed value at entry (`AbiDesc::entry_values`, see
+/// [`build_ssa_with`]).
 pub fn optimize_with(
     func: &mut Function,
     scratch: &mut OptScratch,
     memory: Option<&dyn ConstMemory>,
+    entry_values: &[(RegId, u64)],
 ) -> OptStats {
     let mut stats = OptStats {
         input_insts: func.num_live_insts() as u32,
         input_blocks: func.num_live_blocks() as u32,
         ..OptStats::default()
     };
-    build_ssa(func, &mut scratch.ssa);
+    let t = fd_core::phase!("opt.ssa");
+    build_ssa_with(func, &mut scratch.ssa, entry_values);
+    drop(t);
     stats.ssa_insts = func.num_live_insts() as u32;
+    let t = fd_core::phase!("opt.simplify");
     stats.simplify = simplify_with(func, &mut scratch.simplify, memory);
+    drop(t);
+    let _t = fd_core::phase!("opt.compact");
     stats.output_insts = func.num_live_insts() as u32;
     stats.output_blocks = func.num_live_blocks() as u32;
     // Construction and simplification leave tombstones for more than a third of the ids of any

@@ -53,6 +53,10 @@ image without them takes anyway), `unproven_tables`, `pointer_scan`, `gap_scan`.
   `call [rip+slot]` / `jmp [rip+slot]` through an import slot (IAT entry, GOT entry), or a direct call of
   an import thunk (ELF PLT entry, PE `jmp [rip+IAT]` thunk). A direct *jump* to a thunk is an ordinary
   tail call of the thunk function, whose `thunk_import()` names the import. `import_sites()` lists all.
+  `function_at(va)` and `import_at(site)` look the address up in a `KeyIndex` (the sorted keys in a
+  dense array, and per 4 KiB page of keys the index of its first one): one table read and a search
+  among a page's few keys, instead of a binary search over every function record (the stages ask
+  several times per call site; on godot that search was about 2 % of the function phase).
 - **Diagnostics** (`fd_core::Diagnostic`, by address) and **`Stats`**: functions by source, blocks,
   instructions in the graphs and decoded in total, call and import sites, jump tables (and how many have
   no proven bound), unresolved indirect jumps (fed by a table load / others), invalid and unknown-flow

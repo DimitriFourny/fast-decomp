@@ -33,6 +33,7 @@ const JOBS: (&str, bool) = ("--jobs", true);
 const PDB: (&str, bool) = ("--pdb", true);
 const NO_DEBUG: (&str, bool) = ("--no-debug", false);
 const NO_UNTHREAD: (&str, bool) = ("--no-unthread", false);
+const PROFILE: (&str, bool) = ("--profile", false);
 
 const COMMANDS: &[Command] = &[
     Command {
@@ -148,14 +149,16 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "bench",
-        usage: "bench FILE [--jobs N] [--repeat N] [--json] [--no-demand] [--no-types] [--no-unthread]",
+        usage: "bench FILE [--jobs N] [--repeat N] [--json] [--no-demand] [--no-types] [--no-unthread] [--profile]",
         about: "Runs the whole pipeline (load, discovery, every function) into a null sink and prints\n\
                 the time per stage, functions/s, machine instructions/s, peak RSS and the counters of\n\
                 what was not understood. --repeat N reports the fastest of N complete runs. --no-types\n\
                 skips the type stage (to measure it). --no-unthread structures the IR without the\n\
-                rewrites that undo jump threading (docs/OPT.md section 5).",
+                rewrites that undo jump threading (docs/OPT.md section 5). --profile also times the\n\
+                phases inside each stage and prints them ranked by thread time (docs/PERF.md).",
         flags: &[
             ("--repeat", true),
+            PROFILE,
             ("--json", false),
             ("--no-demand", false),
             ("--no-types", false),
@@ -168,13 +171,13 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "selfcheck",
-        usage: "selfcheck FILE [--sample N] [--seeds N] [--no-unthread] [--jobs N]",
+        usage: "selfcheck FILE [--sample N] [--seeds N] [--no-unthread] [--jobs N] [--profile]",
         about: "Runs every checker (IR verifier after lift, SSA, simplification and analysis;\n\
                 equivalence of lifted and optimized IR, frame-aware equivalence of optimized and\n\
                 analyzed IR, AST against IR, each on --seeds random states, default 4; region\n\
                 verifier) over all functions, or a deterministic sample of N. Exit code 1 on any\n\
-                failure.",
-        flags: &[("--sample", true), ("--seeds", true), NO_UNTHREAD, JOBS, PDB, NO_DEBUG],
+                failure. --profile prints the thread time of every phase and checker.",
+        flags: &[("--sample", true), ("--seeds", true), NO_UNTHREAD, PROFILE, JOBS, PDB, NO_DEBUG],
         run: cmd_selfcheck,
     },
 ];
@@ -648,8 +651,11 @@ fn cmd_export(args: &Args) -> Result<ExitCode, Failure> {
 
 fn cmd_bench(args: &Args) -> Result<ExitCode, Failure> {
     let repeat = args.number("--repeat", 1)?.max(1);
-    let mut best: Option<RunStats> = None;
+    let profile = args.has("--profile");
+    fd_pipeline::prof::set_enabled(profile);
+    let mut best: Option<(RunStats, Vec<fd_pipeline::prof::PhaseTime>)> = None;
     for _ in 0..repeat {
+        fd_pipeline::prof::reset();
         let clock = Instant::now();
         let session = open_session(args)?;
         let stats = session
@@ -659,17 +665,60 @@ fn cmd_bench(args: &Args) -> Result<ExitCode, Failure> {
             )
             .map_err(|e| Failure { message: e.to_string(), code: EXIT_FAILURES })?;
         let total = clock.elapsed();
-        if best.as_ref().is_none_or(|b| total < b.total()) {
-            best = Some(stats);
+        if best.as_ref().is_none_or(|(b, _)| total < b.total()) {
+            let phases = if profile { fd_pipeline::prof::report() } else { Vec::new() };
+            best = Some((stats, phases));
         }
     }
-    let Some(stats) = best else { return Ok(ExitCode::SUCCESS) };
+    let Some((stats, phases)) = best else { return Ok(ExitCode::SUCCESS) };
     if args.has("--json") {
         out(&stats.json(&args.file))?;
     } else {
         out(&format!("{}\n{}", args.file, stats.table()))?;
     }
+    if profile {
+        out(&profile_table(&phases))?;
+        out(&memory_table(&stats.memory))?;
+    }
     Ok(if stats.internal_errors() > 0 { ExitCode::from(EXIT_FAILURES) } else { ExitCode::SUCCESS })
+}
+
+/// The phase timers of `--profile`: discovery's phases (wall time on the driving thread), then
+/// every other phase ranked by its own thread time (time not spent in a phase opened inside it).
+fn profile_table(phases: &[fd_pipeline::prof::PhaseTime]) -> String {
+    use std::fmt::Write as _;
+    let ms = |d: std::time::Duration| d.as_secs_f64() * 1e3;
+    let mut s = String::from("\ndiscovery phase              wall ms   runs\n");
+    for p in phases.iter().filter(|p| p.name.starts_with("discover.")) {
+        let _ = writeln!(s, "{:<26} {:>10.1} {:>6}", p.name, ms(p.total), p.count);
+    }
+    let mut rest: Vec<_> = phases.iter().filter(|p| !p.name.starts_with("discover.")).collect();
+    rest.sort_by(|a, b| b.own.cmp(&a.own).then(a.name.cmp(b.name)));
+    let total: f64 = rest.iter().map(|p| ms(p.own)).sum();
+    let _ = writeln!(s, "\nphase                      own thread ms  share  inclusive ms        runs");
+    for p in rest {
+        let _ = writeln!(
+            s,
+            "{:<26} {:>14.1} {:>5.1}% {:>13.1} {:>11}",
+            p.name,
+            ms(p.own),
+            100.0 * ms(p.own) / total.max(1e-9),
+            ms(p.total),
+            p.count
+        );
+    }
+    s
+}
+
+/// The resident memory at points of the run (`--profile`).
+fn memory_table(points: &[(&str, u64, u64)]) -> String {
+    use std::fmt::Write as _;
+    let mb = |b: u64| b as f64 / 1e6;
+    let mut s = String::from("\nresident memory                        anon MB    file MB\n");
+    for &(point, anon, file) in points {
+        let _ = writeln!(s, "{point:<36} {:>10.1} {:>10.1}", mb(anon), mb(file));
+    }
+    s
 }
 
 /// Keeps the functions that failed, with their diagnostics.
@@ -723,6 +772,8 @@ fn sample(session: &Session, count: usize) -> Vec<FuncId> {
 }
 
 fn cmd_selfcheck(args: &Args) -> Result<ExitCode, Failure> {
+    let profile = args.has("--profile");
+    fd_pipeline::prof::set_enabled(profile);
     let session = open_session(args)?;
     let select = match args.value("--sample") {
         Some(_) => Some(sample(&session, args.number("--sample", 0)? as usize)),
@@ -753,6 +804,9 @@ fn cmd_selfcheck(args: &Args) -> Result<ExitCode, Failure> {
         (stats.wall + stats.finish).as_secs_f64(),
     ));
     text.push_str(if failures == 0 { "PASS\n" } else { "FAIL\n" });
+    if profile {
+        text.push_str(&profile_table(&fd_pipeline::prof::report()));
+    }
     out(&text)?;
     Ok(if failures == 0 { ExitCode::SUCCESS } else { ExitCode::from(EXIT_FAILURES) })
 }

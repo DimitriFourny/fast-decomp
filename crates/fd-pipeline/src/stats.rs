@@ -346,6 +346,11 @@ pub struct RunStats {
     /// Reading the debug information (at open) and building the name table (demangling every
     /// name), when this run did it.
     pub names: Duration,
+    /// The data statics (string and vtable runs), built beside the name table before the function
+    /// phase, when this run built them.
+    pub statics: Duration,
+    /// Return demand's second pass, wall time (part of [`RunStats::wall`]).
+    pub demand: Duration,
     /// Thread time spent in the driver around the stages: catching panics, publishing results,
     /// the sink, the ready queue.
     pub driver_nanos: u64,
@@ -364,12 +369,23 @@ pub struct RunStats {
     pub threads: usize,
     /// Bytes written by the sink.
     pub output_bytes: u64,
+    /// With the phase timers on (`fd_core::prof`): resident memory at points of the run,
+    /// (point, anonymous bytes, file-backed bytes).
+    pub memory: Vec<(&'static str, u64, u64)>,
 }
 
 impl RunStats {
-    /// Wall time of the whole run: load, discovery, schedule, names, functions, finish.
+    /// Wall time of the whole run: load, discovery, schedule, names and statics, functions, the
+    /// structure merge, finish.
     pub fn total(&self) -> Duration {
-        self.load + self.discover + self.schedule + self.names + self.wall + self.finish
+        self.load
+            + self.discover
+            + self.schedule
+            + self.names
+            + self.statics
+            + self.wall
+            + self.unify_time
+            + self.finish
     }
 
     pub fn add_function(&mut self, stats: &FuncStats, state: State, code_bytes: u64) {
@@ -548,8 +564,12 @@ impl RunStats {
         let _ = writeln!(s, "discover           {:>10.1}", ms(self.discover));
         let _ = writeln!(s, "schedule           {:>10.1}", ms(self.schedule));
         let _ = writeln!(s, "names              {:>10.1}", ms(self.names));
+        let _ = writeln!(s, "statics            {:>10.1}", ms(self.statics));
         let _ = writeln!(s, "functions          {:>10.1}   ({} threads)", ms(self.wall), self.threads);
+        let _ = writeln!(s, "  of which demand  {:>10.1}", ms(self.demand));
+        let _ = writeln!(s, "merge types        {:>10.1}", ms(self.unify_time));
         let _ = writeln!(s, "finish             {:>10.1}", ms(self.finish));
+        let _ = writeln!(s, "total              {:>10.1}", ms(self.total()));
         let total = self.stage_seconds() + self.driver_nanos as f64 / 1e9;
         let _ = writeln!(s, "\nstage          thread ms   share");
         for stage in Stage::ALL {
@@ -662,7 +682,10 @@ impl RunStats {
         j.f64_field("discover", secs(self.discover), 6);
         j.f64_field("schedule", secs(self.schedule), 6);
         j.f64_field("names", secs(self.names), 6);
+        j.f64_field("statics", secs(self.statics), 6);
         j.f64_field("functions", secs(self.wall), 6);
+        j.f64_field("demand", secs(self.demand), 6);
+        j.f64_field("unify", secs(self.unify_time), 6);
         j.f64_field("finish", secs(self.finish), 6);
         j.f64_field("total", secs(self.total()), 6);
         j.end_object();

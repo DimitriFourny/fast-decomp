@@ -20,7 +20,7 @@ use fd_ir::{AbiDesc, Function};
 use fd_opt::{SimplifyScratch, SimplifyStats, simplify};
 
 use interface::{Interface, InterfaceContext, InterfaceScratch, InterfaceStats, Summary, analyze_interface};
-use stack::{FrameInfo, StackContext, StackScratch, StackStats, analyze_stack};
+use stack::{FrameInfo, StackContext, StackScratch, StackStats};
 use types::{TypeContext, TypeScratch, Types, analyze_types};
 
 /// What the pipeline tells the analysis about the image.
@@ -53,6 +53,18 @@ pub struct AnalysisScratch {
 impl AnalysisScratch {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Hands over the control-flow graph the interface stage computed, when it still describes
+    /// the function: `stats` are those of the last [`analyze_interface_stage`], which leaves the
+    /// blocks and edges alone unless its re-simplification ran. Swapped into `cfg` (the
+    /// scratch gets `cfg`'s old buffers); returns whether it did.
+    pub fn take_cfg(&mut self, stats: &AnalysisStats, cfg: &mut fd_ir::Cfg) -> bool {
+        let current = stats.simplify_interface.is_none();
+        if current {
+            std::mem::swap(&mut self.interface.cfg, cfg);
+        }
+        current
     }
 }
 
@@ -97,9 +109,25 @@ pub fn analyze_stack_stage(
     scratch: &mut AnalysisScratch,
 ) -> AnalysisStats {
     let mut stats = AnalysisStats { input_insts: func.num_live_insts() as u32, ..AnalysisStats::default() };
-    stats.dead_removed = dead::remove_dead_values(func, &mut scratch.dead);
-    stats.stack = analyze_stack(func, abi, &ctx.stack, &mut out.frame, &mut scratch.stack);
+    // One control-flow graph for both: removing dead values removes no block or edge.
+    let t = fd_core::phase!("stack.cfg");
+    scratch.stack.cfg.compute(func);
+    drop(t);
+    let t = fd_core::phase!("analyze.dead");
+    stats.dead_removed = dead::remove_dead_values(func, &scratch.stack.cfg, &mut scratch.dead);
+    drop(t);
+    let t = fd_core::phase!("analyze.stack");
+    stats.stack = stack::analyze_stack_with_cfg(func, abi, &ctx.stack, &mut out.frame, &mut scratch.stack);
+    drop(t);
     if stats.stack.changed {
+        let only_exits = stats.dead_removed == 0
+            && stats.stack.canaries == 0
+            && stats.stack.loads_replaced + stats.stack.stores_removed + stats.stack.params_added == 0;
+        let _t = if only_exits {
+            fd_core::phase!("analyze.stack.resimplify (exits only)")
+        } else {
+            fd_core::phase!("analyze.stack.resimplify")
+        };
         stats.simplify = Some(simplify(func, &mut scratch.simplify));
         out.frame.retain_live(func);
     }
@@ -117,6 +145,7 @@ pub fn analyze_interface_stage(
     scratch: &mut AnalysisScratch,
     stats: &mut AnalysisStats,
 ) {
+    let t = fd_core::phase!("analyze.interface");
     stats.interface = analyze_interface(
         func,
         abi,
@@ -126,7 +155,9 @@ pub fn analyze_interface_stage(
         &mut out.interface,
         &mut scratch.interface,
     );
+    drop(t);
     if stats.interface.changed {
+        let _t = fd_core::phase!("analyze.interface.resimplify");
         stats.simplify_interface = Some(simplify(func, &mut scratch.simplify));
         out.frame.retain_live(func);
         out.interface.refresh(func, &out.frame);

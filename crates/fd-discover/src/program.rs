@@ -229,6 +229,9 @@ pub struct Program {
     pub(crate) callers: Vec<CallEdge>,
     /// `(site RVA, import index)`, sorted by site.
     pub(crate) import_sites: Vec<(u32, u32)>,
+    /// Lookup tables over `funcs`' entries and `import_sites`' sites (filled by `index`).
+    pub(crate) func_index: KeyIndex,
+    pub(crate) site_index: KeyIndex,
     /// `(function, parent, kind)` for the functions that are funclets, sorted by function.
     pub(crate) funclets: Vec<(u32, u32, FuncletKind)>,
     /// `(function, thunk)` for the functions that only forward to another, sorted by function.
@@ -290,7 +293,13 @@ impl Program {
     }
 
     pub(crate) fn id_of(&self, entry: u32) -> Option<u32> {
-        self.funcs.binary_search_by_key(&entry, |f| f.entry).ok().map(|i| i as u32)
+        self.func_index.find(entry)
+    }
+
+    /// Builds the lookup tables of `function_at` and `import_at`.
+    pub(crate) fn index(&mut self) {
+        self.func_index = KeyIndex::new(self.funcs.iter().map(|f| f.entry));
+        self.site_index = KeyIndex::new(self.import_sites.iter().map(|s| s.0));
     }
 
     /// The functions `id` calls or tail-calls directly, sorted, each once per kind of transfer.
@@ -307,8 +316,8 @@ impl Program {
     /// goes to: through an import slot (`call [rip+slot]`), or directly to an import stub.
     pub fn import_at(&self, site: Va) -> Option<u32> {
         let rva = u32::try_from(site.0.checked_sub(self.image_base)?).ok()?;
-        let at = self.import_sites.binary_search_by_key(&rva, |s| s.0).ok()?;
-        Some(self.import_sites[at].1)
+        let at = self.site_index.find(rva)?;
+        Some(self.import_sites[at as usize].1)
     }
 
     /// Every `(call or jump instruction, import index)` pair, by address.
@@ -637,5 +646,64 @@ impl std::fmt::Debug for Function<'_> {
             .field("name", &self.name())
             .field("source", &self.source())
             .finish_non_exhaustive()
+    }
+}
+
+/// Exact lookup of a sorted list of distinct `u32` keys (function entries, call sites): the keys
+/// in a dense array, and per 4 KiB page of keys the index of its first key, so that a lookup is
+/// one table read and a search among the few keys of one page instead of a binary search over
+/// the whole program (`function_at` and `import_at` run several times per call site).
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub(crate) struct KeyIndex {
+    keys: Vec<u32>,
+    /// `pages[p]`: the index of the first key `>= p << PAGE_BITS`; one more entry at the end.
+    pages: Vec<u32>,
+}
+
+const PAGE_BITS: u32 = 12;
+
+impl KeyIndex {
+    /// `keys` must be sorted and distinct.
+    fn new(keys: impl Iterator<Item = u32>) -> KeyIndex {
+        let keys: Vec<u32> = keys.collect();
+        debug_assert!(keys.windows(2).all(|w| w[0] < w[1]));
+        let pages_needed = keys.last().map_or(0, |&last| (last >> PAGE_BITS) as usize + 1);
+        let mut pages = Vec::with_capacity(pages_needed + 1);
+        let mut at = 0usize;
+        for page in 0..=pages_needed {
+            let start = (page as u64) << PAGE_BITS;
+            while at < keys.len() && u64::from(keys[at]) < start {
+                at += 1;
+            }
+            pages.push(at as u32);
+        }
+        KeyIndex { keys, pages }
+    }
+
+    /// The index of `key`, if it is one of the keys.
+    #[inline]
+    fn find(&self, key: u32) -> Option<u32> {
+        let page = (key >> PAGE_BITS) as usize;
+        let (&start, &end) = (self.pages.get(page)?, self.pages.get(page + 1)?);
+        let keys = self.keys.get(start as usize..end as usize)?;
+        keys.binary_search(&key).ok().map(|i| start + i as u32)
+    }
+}
+
+#[cfg(test)]
+mod key_index_tests {
+    use super::KeyIndex;
+
+    #[test]
+    fn finds_exactly_the_keys() {
+        let keys = [0u32, 5, 4095, 4096, 4097, 20_000, 1 << 20, u32::MAX - 1, u32::MAX];
+        let index = KeyIndex::new(keys.iter().copied());
+        for (i, &k) in keys.iter().enumerate() {
+            assert_eq!(index.find(k), Some(i as u32), "key {k}");
+        }
+        for k in [1u32, 4094, 4098, 19_999, 20_001, 1 << 21, u32::MAX - 2] {
+            assert_eq!(index.find(k), None, "non-key {k}");
+        }
+        assert_eq!(KeyIndex::new([].into_iter()).find(0), None);
     }
 }

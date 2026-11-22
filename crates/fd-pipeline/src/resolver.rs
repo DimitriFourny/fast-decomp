@@ -13,6 +13,8 @@ use fd_analysis::interface::{
     Callee, CalleeFacts, Evidence, Loc, Proto, ProtoParam, Summary, ValueClass, VarRule,
 };
 use fd_analysis::types::{CType, Kind, ProtoTypes, Record, RecordField, Records, TypeFacts};
+use std::cell::RefCell;
+
 use fd_core::{BlockEnd, FuncGraph, Va};
 use fd_discover::{FuncId, Program};
 use fd_image::Image;
@@ -20,6 +22,7 @@ use fd_ir::{AbiDesc, RegId, RegSet};
 use fd_libdata::{ArgRuleKind, Library, Prototype, Scalar, Type, TypeId, TypeTable};
 use fd_x86::regs::{R10, R11, RAX, RCX, STATUS_FLAG_SET};
 use fd_x86::{CallResolver, CallSpec};
+use rustc_hash::FxHashMap;
 
 use crate::worker::Callees;
 
@@ -416,6 +419,20 @@ pub(crate) struct ResolverBuffers {
     /// (callee, start and length in `pool`), sorted by callee.
     direct: Vec<(FuncId, u32, u32)>,
     pool: Vec<RegId>,
+    /// What each (site, target) the stages asked about calls: the lifter and the analysis ask
+    /// about every site about a dozen times, and the answer takes two searches of program-wide
+    /// tables. Valid for the function `prepare` ran for (its callees' summaries do not change
+    /// while it is processed: they are complete or, inside its component, unknown).
+    memo: RefCell<FxHashMap<(u64, u64), Memo>>,
+}
+
+/// A [`Target`] without its references.
+#[derive(Clone, Copy)]
+enum Memo {
+    Import(u32),
+    Helper(FuncId),
+    Function(FuncId),
+    Unknown,
 }
 
 /// The facts of one function's call sites.
@@ -448,6 +465,7 @@ impl ResolverBuffers {
     ) {
         self.direct.clear();
         self.pool.clear();
+        self.memo.get_mut().clear();
         let Some(callees) = callees else { return };
         let add = |target: Va, this: &mut ResolverBuffers| {
             let Some(id) = program.function_at(target) else { return };
@@ -505,23 +523,43 @@ impl<'a> Resolver<'a> {
     }
 
     fn target(&self, site: Va, target: Option<Va>) -> Target<'a> {
+        // `u64::MAX` is no code address: it stands for "no static target".
+        let key = (site.0, target.map_or(u64::MAX, |t| t.0));
+        let memo = self.buffers.memo.borrow().get(&key).copied();
+        let memo = memo.unwrap_or_else(|| {
+            let memo = self.classify(site, target);
+            self.buffers.memo.borrow_mut().insert(key, memo);
+            memo
+        });
+        match memo {
+            Memo::Import(import) => self.imports.get(import).map_or(Target::Unknown, Target::Import),
+            Memo::Helper(id) => self.imports.helper_of(id).map_or(Target::Unknown, Target::Import),
+            Memo::Function(id) => match self.callees.and_then(|c| c.summaries[id.index()].get()) {
+                Some(summary) => Target::Function(id, summary),
+                None => Target::Unknown,
+            },
+            Memo::Unknown => Target::Unknown,
+        }
+    }
+
+    fn classify(&self, site: Va, target: Option<Va>) -> Memo {
         if let Some(import) = self.program.import_at(site) {
-            return self.imports.get(import).map_or(Target::Unknown, Target::Import);
+            return Memo::Import(import);
         }
-        let Some(id) = target.and_then(|t| self.program.function_at(t)) else { return Target::Unknown };
+        let Some(id) = target.and_then(|t| self.program.function_at(t)) else { return Memo::Unknown };
         if let Some(import) = self.program.function(id).thunk_import() {
-            return self.imports.get(import).map_or(Target::Unknown, Target::Import);
+            return Memo::Import(import);
         }
-        if let Some(spec) = self.imports.helper_of(id) {
-            return Target::Import(spec);
+        if self.imports.helper_of(id).is_some() {
+            return Memo::Helper(id);
         }
-        let Some(callees) = self.callees else { return Target::Unknown };
+        let Some(callees) = self.callees else { return Memo::Unknown };
         if callees.schedule.component_of(id) == self.component {
-            return Target::Unknown;
+            return Memo::Unknown;
         }
         match callees.summaries[id.index()].get() {
-            Some(summary) if summary.known => Target::Function(id, summary),
-            _ => Target::Unknown,
+            Some(summary) if summary.known => Memo::Function(id),
+            _ => Memo::Unknown,
         }
     }
 }

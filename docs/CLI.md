@@ -274,13 +274,17 @@ table	class	evidence	slot	function	name	installers	class_raw	c_name
 
 ## bench
 
-`bench FILE [--jobs N] [--repeat N] [--json] [--no-demand] [--no-types] [--no-unthread]`: load, discovery and every function into a null
+`bench FILE [--jobs N] [--repeat N] [--json] [--no-demand] [--no-types] [--no-unthread] [--profile]`: load, discovery and every function into a null
 sink; prints the wall time per phase (`names`: reading debug information and building the name
-table, what it adds to the run), the thread time per stage and of the driver, the critical
+table, what it adds to the run; `statics`: the data statics built beside it; `of which demand`:
+return demand's second pass; `merge types`: the structure merge), the thread time per stage and of the driver, the critical
 path, the process CPU time, functions/s, machine instructions/s, peak RSS, output size, and the
 counters of what was not understood. `--repeat N` reports the fastest of N complete runs. `--json`
 prints the same as one JSON object; `--no-types` skips the type stage (to measure it) (the input of `scripts/status.py`, which generates
-[STATUS.md](STATUS.md)).
+[STATUS.md](STATUS.md)). `--profile` turns on the phase timers (`fd_core::prof`) and prints, after
+the table, discovery's phases (wall time) and every phase inside the stages ranked by its own
+thread time (time not spent in a phase opened inside it), with its share, inclusive time and
+count, then the resident memory at points of the run ([PERF.md](PERF.md)).
 
 ```
 $ fast-decomp bench bin/sqlite-gcc-O2 --jobs 6 --repeat 3
@@ -313,17 +317,18 @@ not understood: 0 unlifted instructions, 55 unresolved indirect jumps, 0 unknown
 
 ## selfcheck
 
-`selfcheck FILE [--sample N] [--seeds N] [--no-unthread]`: the checked pipeline over every function, or over a
+`selfcheck FILE [--sample N] [--seeds N] [--no-unthread] [--profile]`: the checked pipeline over every function, or over a
 deterministic sample of N (the functions with the smallest hash of their address): the IR
 verifier after lifting, after SSA construction, after simplification and after the analysis; the
 equivalence of the lifted and the optimized IR in the interpreter on `--seeds` random states
 (default 4; V3); the frame-aware equivalence of the optimized and the analyzed IR (STACK.md
 section 9) on as many states; the region-tree verifier; the AST check of the emitter (EMIT.md
 section 7) on as many seeds. Prints each failing function with its diagnostics, then a summary and
-`PASS` or `FAIL`; exit code 1 on any failure or internal error.
+`PASS` or `FAIL`; exit code 1 on any failure or internal error. `--profile` adds the phase table
+of `bench --profile`, the checkers among the phases (`verify.ast`, `verify.stack`, ...).
 
 ```
 $ fast-decomp selfcheck big/godot-win64.exe --sample 20000 --jobs 6
-selfcheck big/godot-win64.exe: 20000 functions checked (2745089 machine instructions), 20000 passed, 0 verify failures, 0 internal errors, 0 size cut-offs; 170.06 s
+selfcheck big/godot-win64.exe: 20000 functions checked (2753203 machine instructions), 20000 passed, 0 verify failures, 0 internal errors, 0 size cut-offs; 31.73 s
 PASS
 ```

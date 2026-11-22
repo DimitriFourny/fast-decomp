@@ -76,6 +76,7 @@ pub struct Timings {
 
 impl Timings {
     pub(crate) fn add(&mut self, phase: &'static str, seconds: f64) {
+        fd_core::prof::add(phase, std::time::Duration::from_secs_f64(seconds));
         match self.phases.iter_mut().find(|(name, ..)| *name == phase) {
             Some(entry) => {
                 entry.1 += seconds;
@@ -231,9 +232,9 @@ impl<'a, I: Isa> Driver<'a, I> {
                 what: "executable memory beyond 2 GiB from the image base was ignored",
             });
         }
-        self.timed("scan thunks", Self::find_noreturn_thunks);
-        self.timed("scan pointers", Self::find_pointer_targets);
-        self.timed("seed", |d| d.seed(options));
+        self.timed("discover.scan thunks", Self::find_noreturn_thunks);
+        self.timed("discover.scan pointers", Self::find_pointer_targets);
+        self.timed("discover.seed", |d| d.seed(options));
         self.settle();
         if options.pointer_scan {
             self.stage = 2;
@@ -301,6 +302,13 @@ impl<'a, I: Isa> Driver<'a, I> {
     fn seed(&mut self, options: &Options<'_>) {
         let image = self.ctx.image;
         let code = |d: &Self, va: u64| d.ctx.space.code_rva(va);
+        // Most seeds are unwind records and symbols: room for them at once (godot: 141,000).
+        let expected = image.function_hints().len() + image.symbols().len() / 2;
+        self.funcs.reserve(expected);
+        self.by_entry.reserve(expected);
+        self.dirty.reserve(expected);
+        self.new_entries.reserve(expected);
+        self.ctx.prologue_depth.reserve(image.function_hints().len());
         for entry in image.entry_points() {
             if let Some(rva) = code(self, entry.va) {
                 self.add_function(rva, Source::EntryPoint, Evidence::Strong);
@@ -477,6 +485,7 @@ impl<'a, I: Isa> Driver<'a, I> {
         ids.sort_unstable_by_key(|&id| funcs[id as usize].entry);
         ids.dedup();
         let ctx = &self.ctx;
+        let t = fd_core::phase!("discover.explore (parallel part)");
         let results: Vec<FuncData> = ids
             .par_iter()
             .map_init(
@@ -487,6 +496,8 @@ impl<'a, I: Isa> Driver<'a, I> {
                 },
             )
             .collect();
+        drop(t);
+        let _t = fd_core::phase!("discover.explore (merge)");
         let mut called = Vec::new();
         for (&id, data) in ids.iter().zip(results) {
             self.work.explorations += 1;
@@ -530,7 +541,7 @@ impl<'a, I: Isa> Driver<'a, I> {
         let mut iterations = 0;
         loop {
             if !self.dirty.is_empty() {
-                self.timed("explore", Self::explore_dirty);
+                self.timed("discover.explore", Self::explore_dirty);
                 continue;
             }
             iterations += 1;
@@ -542,11 +553,11 @@ impl<'a, I: Isa> Driver<'a, I> {
                 });
                 break;
             }
-            if self.timed("stale entries", Self::requeue_stale)
-                || self.timed("table entries", Self::drop_entries_in_tables)
-                || self.timed("merge fragments", Self::merge_weak)
-                || self.timed("shared code", Self::split_shared)
-                || self.timed("noreturn", Self::infer_noreturn)
+            if self.timed("discover.stale entries", Self::requeue_stale)
+                || self.timed("discover.table entries", Self::drop_entries_in_tables)
+                || self.timed("discover.merge fragments", Self::merge_weak)
+                || self.timed("discover.shared code", Self::split_shared)
+                || self.timed("discover.noreturn", Self::infer_noreturn)
             {
                 continue;
             }
@@ -1048,7 +1059,7 @@ impl<'a, I: Isa> Driver<'a, I> {
     /// are unclaimed and decode cleanly.
     fn pointer_stage(&mut self) {
         for _ in 0..MAX_CANDIDATE_ROUNDS {
-            self.timed("freeze", Self::freeze);
+            self.timed("discover.freeze", Self::freeze);
             let ctx = &self.ctx;
             let open = |rva: &u32| {
                 ctx.space.is_code(*rva)
@@ -1066,7 +1077,7 @@ impl<'a, I: Isa> Driver<'a, I> {
                     && self.plausible_start(rva)
                     && ctx.space.bytes_from(rva).is_some_and(|bytes| I::padding_len(bytes) == 0)
             });
-            let accepted = self.timed("pointer candidates", |d| d.validate(&candidates));
+            let accepted = self.timed("discover.pointer candidates", |d| d.validate(&candidates));
             if accepted.is_empty() {
                 break;
             }
@@ -1115,7 +1126,7 @@ impl<'a, I: Isa> Driver<'a, I> {
     /// Stage 3: unclaimed executable bytes that are not padding and decode cleanly.
     fn gap_stage(&mut self) {
         for _ in 0..MAX_CANDIDATE_ROUNDS {
-            self.timed("freeze", Self::freeze);
+            self.timed("discover.freeze", Self::freeze);
             let scan_start = Instant::now();
             let gaps = self.gaps();
             let ctx = &self.ctx;
@@ -1142,7 +1153,7 @@ impl<'a, I: Isa> Driver<'a, I> {
                 }
                 accepted.extend(scan.accepted);
             }
-            self.timings.add("gap scan", scan_start.elapsed().as_secs_f64());
+            self.timings.add("discover.gap scan", scan_start.elapsed().as_secs_f64());
             if accepted.is_empty() {
                 break;
             }

@@ -24,22 +24,12 @@ pub const MIN_LITERAL: usize = 4;
 pub struct Statics {
     pub runs: Vec<Run>,
     pub vtables: Vtables,
-    /// The C names of the tables with a class name (`vtable_<class>`, made unique), by address
-    /// point.
-    pub vtable_names: Vec<(u64, Box<str>)>,
 }
 
 impl Statics {
     pub fn build(view: &View<'_>) -> Statics {
         let (runs, vtables) = rayon::join(|| strings::scan(view), || Vtables::find(view));
-        let vtable_names = vtable_names(view, &vtables);
-        Statics { runs, vtables, vtable_names }
-    }
-
-    /// The C name of the table whose address point is `va` (see [`Statics::vtable_names`]).
-    pub fn vtable_name(&self, va: u64) -> Option<&str> {
-        let i = self.vtable_names.binary_search_by_key(&va, |e| e.0).ok()?;
-        Some(&self.vtable_names[i].1)
+        Statics { runs, vtables }
     }
 
     /// The bytes of the UTF-8 string literal at `va` as the emitter prints it: `va` starts a run
@@ -55,30 +45,6 @@ impl Statics {
         // Not inside a multi-byte character.
         (text.first().is_some_and(|&b| b & 0xc0 != 0x80)).then_some(text)
     }
-}
-
-/// `vtable_<class>` for every table with evidence and a class name; characters outside
-/// `[A-Za-z0-9_]` become `_`; a secondary table adds its offset (`vtable_4Rect_16`); a name
-/// taken by an earlier table (by address) gets the address appended.
-fn vtable_names(view: &View<'_>, vtables: &Vtables) -> Vec<(u64, Box<str>)> {
-    let mut taken = std::collections::HashSet::new();
-    let mut out = Vec::new();
-    for table in vtables.tables.iter().filter(|t| !t.evidence.is_empty()) {
-        let Some(class) = crate::vtables::class_name(view, table.class) else { continue };
-        let mut name = String::from("vtable_");
-        name.extend(
-            class.iter().map(|&b| if b.is_ascii_alphanumeric() || b == b'_' { b as char } else { '_' }),
-        );
-        if table.offset_to_top != 0 {
-            name.push_str(&format!("_{}", table.offset_to_top.unsigned_abs()));
-        }
-        if !taken.insert(name.clone()) {
-            name.push_str(&format!("_{:x}", table.va));
-            taken.insert(name.clone());
-        }
-        out.push((table.va, name.into_boxed_str()));
-    }
-    out
 }
 
 /// `va` is in a read-only data section of a mapping that is not writable.

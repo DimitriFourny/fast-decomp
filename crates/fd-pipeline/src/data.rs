@@ -113,22 +113,32 @@ const HEADER_TEXT: usize = 60;
 
 /// The header lines of a function about data: the strings and globals it uses (at most
 /// [`HEADER_LIMIT`] each), and the vtable slots that hold it.
-pub(crate) fn write_header_lines(out: &mut String, ctx: DataCtx<'_>, entry: Va, uses: &[Use]) {
+/// `targets` is scratch (the uses' classes, reused so that a header allocates nothing).
+pub(crate) fn write_header_lines(
+    out: &mut String,
+    ctx: DataCtx<'_>,
+    entry: Va,
+    uses: &[Use],
+    targets: &mut Vec<Target>,
+) {
     let view = ctx.view;
-    // Two passes over the uses rather than lists: a header allocates nothing.
-    let class = |u: &&Use| classify(view, u.va, u.kinds, u.widths);
+    targets.clear();
+    targets.extend(uses.iter().map(|u| classify(view, u.va, u.kinds, u.widths)));
     let strings = || {
-        uses.iter().filter_map(move |u| match class(&u) {
-            Target::String(s) => Some(s),
+        targets.iter().filter_map(|t| match t {
+            Target::String(s) => Some(*s),
             _ => None,
         })
     };
-    let globals = || uses.iter().filter(move |u| matches!(class(u), Target::Global(_)));
+    let globals =
+        || uses.iter().zip(targets.iter()).filter(|(_, t)| matches!(t, Target::Global(_))).map(|(u, _)| u);
     let n = strings().count();
     if n > 0 {
         out.push_str(" * strings:\n");
         for s in strings().take(HEADER_LIMIT) {
-            let _ = write!(out, " *   {} ", Va(s.va));
+            out.push_str(" *   ");
+            crate::text::push_va(out, Va(s.va));
+            out.push(' ');
             let text = view.bytes_from(s.va).get(..s.len as usize).unwrap_or(&[]);
             comment(out, Quoted(text, s.encoding, HEADER_TEXT));
             out.push('\n');
@@ -139,7 +149,9 @@ pub(crate) fn write_header_lines(out: &mut String, ctx: DataCtx<'_>, entry: Va, 
     if n > 0 {
         out.push_str(" * globals:\n");
         for u in globals().take(HEADER_LIMIT) {
-            let _ = write!(out, " *   {} ", Va(u.va));
+            out.push_str(" *   ");
+            crate::text::push_va(out, Va(u.va));
+            out.push(' ');
             comment(out, GlobalName(ctx, u.va));
             out.push(' ');
             access(out, u.kinds, u.widths);

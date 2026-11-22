@@ -23,7 +23,7 @@ use fd_emit::{AstChecker, EmitInput, EmitOptions, EmitScratch};
 use fd_image::Bytes;
 use fd_ir::{Cfg, DomTree, Function, RegSet, Verifier, Violation};
 use fd_opt::equiv::{EquivChecker, EquivOptions};
-use fd_opt::{OptScratch, build_ssa, optimize_with};
+use fd_opt::{OptScratch, build_ssa_with, optimize_with};
 use fd_structure::{Metrics, Regions, StructureScratch, structure, verify_regions};
 use fd_x86::{LiftOptions, LiftScratch};
 
@@ -184,12 +184,23 @@ pub struct Worker {
     /// What the simplifier read from constant memory: (address, bytes), for `--verify`.
     folded: RefCell<Vec<(u64, u8)>>,
     data_uses: Vec<fd_data::Use>,
+    /// The classes of `data_uses`, for the header.
+    targets: Vec<fd_data::index::Target>,
     text: String,
     diagnostics: Vec<Diagnostic>,
     stats: FuncStats,
     /// Unlifted counts of the lifter scratch a panic threw away.
     carried_unlifted: Vec<(fd_x86::Mnemonic, u32)>,
+    /// The last function was larger than [`LARGE_FUNCTION`]: the buffers are rebuilt before the
+    /// next one.
+    oversized: bool,
 }
+
+/// Lifted IR instructions above which a function's buffers are not kept for the next function:
+/// every buffer of a worker grows to its largest function, and a run's few huge functions
+/// (100,000 to 300,000 IR instructions on godot) would otherwise keep several hundred MB alive
+/// in the workers. Below it, a worker reuses everything (no allocation per function).
+const LARGE_FUNCTION: u32 = 100_000;
 
 impl Default for Worker {
     fn default() -> Self {
@@ -233,11 +244,21 @@ impl Worker {
             mnemonics: Mnemonics::default(),
             folded: RefCell::new(Vec::new()),
             data_uses: Vec::new(),
+            targets: Vec::new(),
             text: String::new(),
             diagnostics: Vec::new(),
             stats: FuncStats::default(),
             carried_unlifted: Vec::new(),
+            oversized: false,
         }
+    }
+
+    /// A fresh worker that keeps the unlifted counts of this one.
+    fn rebuild(&mut self) {
+        let mut carried = std::mem::take(&mut self.carried_unlifted);
+        carried.extend_from_slice(self.lift.unlifted());
+        *self = Worker::new();
+        self.carried_unlifted = carried;
     }
 
     /// Appends the instructions that became `Unknown` since this worker was created, per
@@ -263,6 +284,10 @@ impl Worker {
         data: DataCtx<'_>,
         publish: &mut dyn FnMut(Summary),
     ) -> FuncOutput<'w> {
+        let _t = fd_core::phase!("function");
+        if self.oversized {
+            self.rebuild();
+        }
         let mut published = false;
         let outcome = {
             let mut once = |summary: Summary| {
@@ -279,10 +304,7 @@ impl Worker {
         let (state, summary) = match outcome {
             Ok(result) => result,
             Err(payload) => {
-                let mut carried = std::mem::take(&mut self.carried_unlifted);
-                carried.extend_from_slice(self.lift.unlifted());
-                *self = Worker::new();
-                self.carried_unlifted = carried;
+                self.rebuild();
                 let message = format!("panic: {}", panic_message(&*payload));
                 self.diagnostics.push(internal(session.program().function(id).entry(), message));
                 self.text.clear();
@@ -297,6 +319,7 @@ impl Worker {
             }
         };
         let ok = state != State::InternalError;
+        self.oversized = self.stats.lift.ir_insts > LARGE_FUNCTION;
         FuncOutput {
             id,
             state,
@@ -356,7 +379,10 @@ impl Worker {
         }
 
         let mut clock = Instant::now();
-        if let Err(error) = self.build_graph(session, id) {
+        let t = fd_core::phase!("graph");
+        let graph = self.build_graph(session, id);
+        drop(t);
+        if let Err(error) = graph {
             self.diagnostics.push(internal(entry, format!("discovery produced an invalid graph: {error}")));
             text::write_failed_header(&mut self.text, session, id, State::InternalError, &self.diagnostics);
             return (State::InternalError, Summary::default());
@@ -364,8 +390,10 @@ impl Worker {
         self.lap(&mut clock, Stage::Graph);
 
         let component = callees.and_then(|c| c.schedule.component_of(id));
+        let t = fd_core::phase!("lift");
         self.resolver.prepare(&self.graph, session.program(), session.abi(), callees, component);
         self.lift_function(session, callees, component);
+        drop(t);
         self.lap(&mut clock, Stage::Lift);
         #[cfg(test)]
         crate::tests::maybe_panic(entry);
@@ -376,16 +404,20 @@ impl Worker {
             if !ok {
                 return self.verify_failed(session, id);
             }
+            let t = fd_core::phase!("verify.ssa");
             self.func.compact_into(&mut self.lifted);
             // SSA construction alone, on a copy, so that the checked pipeline is the real one.
             self.func.compact_into(&mut self.spare);
-            build_ssa(&mut self.spare, &mut self.opt.ssa);
+            build_ssa_with(&mut self.spare, &mut self.opt.ssa, session.abi().entry_values);
+            drop(t);
             let ok = self.check_ir("ssa", entry, true);
             self.lap(&mut clock, Stage::Verify);
             if !ok {
                 return self.verify_failed(session, id);
             }
-            self.optimize_function(data.view);
+            let t = fd_core::phase!("optimize");
+            self.optimize_function(data.view, session.abi());
+            drop(t);
             self.lap(&mut clock, Stage::Optimize);
             if !self.check_ir("optimize", entry, false) {
                 self.lap(&mut clock, Stage::Verify);
@@ -398,7 +430,8 @@ impl Worker {
             self.optimized.clone_from(&self.func);
             self.lap(&mut clock, Stage::Verify);
         } else {
-            self.optimize_function(data.view);
+            let _t = fd_core::phase!("optimize");
+            self.optimize_function(data.view, session.abi());
             self.lap(&mut clock, Stage::Optimize);
         }
 
@@ -412,7 +445,9 @@ impl Worker {
         if !well_formed {
             return self.verify_failed(session, id);
         }
+        let t = fd_core::phase!("data");
         data::scan(&self.func, data.view, &mut self.data_uses);
+        drop(t);
         self.lap(&mut clock, Stage::Data);
         let Some(text_options) = text_options else { return (State::Ok, summary) };
         // An import thunk is listed, not decompiled: its body is one jump to the import.
@@ -425,6 +460,7 @@ impl Worker {
         // CFG rewrites in front of structuring add instructions and blocks, they renumber none).
         self.unthreaded = !session.options().no_unthread;
         if self.unthreaded {
+            let t = fd_core::phase!("unthread");
             if verify.is_some() {
                 self.spare.clone_from(&self.func);
             }
@@ -436,6 +472,7 @@ impl Worker {
                 &mut self.regions,
                 &mut self.structure,
             );
+            drop(t);
             self.stats.unthread = stats;
             if let Some(options) = verify
                 && stats.changed()
@@ -451,11 +488,19 @@ impl Worker {
                 self.lap(&mut clock, Stage::Verify);
             }
         } else {
-            self.cfg.compute(&self.func);
+            let t = fd_core::phase!("structure.cfg");
+            if !self.analysis.take_cfg(&self.stats.analysis, &mut self.cfg) {
+                self.cfg.compute(&self.func);
+            }
             self.dom.compute(&self.func, &self.cfg);
+            drop(t);
+            let t = fd_core::phase!("structure");
             structure(&self.func, &self.cfg, &self.dom, &mut self.regions, &mut self.structure);
+            drop(t);
         }
+        let t = fd_core::phase!("structure.metrics");
         self.stats.structure = Metrics::of(&self.func, &self.regions);
+        drop(t);
         self.lap(&mut clock, Stage::Structure);
         if verify.is_some() {
             if let Err(error) = verify_regions(&self.func, &self.cfg, &self.regions) {
@@ -473,10 +518,15 @@ impl Worker {
             self.lap(&mut clock, Stage::Verify);
         }
 
+        let t = fd_core::phase!("text.header");
         text::write_header(&mut self.text, session, id, state, &self.graph, &self.stats, &self.diagnostics);
-        data::write_header_lines(&mut self.text, data, entry, &self.data_uses);
+        data::write_header_lines(&mut self.text, data, entry, &self.data_uses, &mut self.targets);
+        drop(t);
+        let t = fd_core::phase!("text.interface");
         text::write_interface(&mut self.text, session, &self.func, &self.facts);
         text::close_header(&mut self.text);
+        drop(t);
+        let _t = fd_core::phase!("text.declarations");
         if declarations && !self.facts.types.views.is_empty() {
             crate::typedecl::write_views(
                 &mut self.text,
@@ -485,6 +535,7 @@ impl Worker {
                 &mut self.decl,
             );
         }
+        drop(_t);
         self.emit_function(session, data, function.code_size(), text_options);
         self.lap(&mut clock, Stage::Emit);
         (state, summary)
@@ -539,6 +590,7 @@ impl Worker {
             },
         };
         let abi = session.abi();
+        let t = fd_core::phase!("analyze");
         let mut stats = analyze_stack_stage(&mut self.func, abi, &ctx, &mut self.facts, &mut self.analysis);
         if verify.is_some() {
             self.lap(clock, Stage::Analyze);
@@ -552,8 +604,11 @@ impl Worker {
         self.stats.premises = self.facts.frame.premises;
         self.stats.count_interface(&self.func, abi, &self.facts);
         self.record_uses();
+        drop(t);
         self.lap(clock, Stage::Analyze);
+        let t = fd_core::phase!("types");
         analyze_types_stage(&self.func, abi, &ctx, &mut self.facts, &mut self.analysis);
+        drop(t);
         self.stats.types = self.facts.types.stats;
         self.lap(clock, Stage::Types);
         let mut well_formed = true;
@@ -577,13 +632,18 @@ impl Worker {
                 };
                 // The stack stage, then the interface stage (which narrows call snapshots: callees
                 // answer independently of them there).
-                if let Err(mismatch) = self.frame_checker.check(&self.optimized, &self.spare, &frame_options)
-                {
+                let t = fd_core::phase!("verify.stack");
+                let stack = self.frame_checker.check(&self.optimized, &self.spare, &frame_options);
+                drop(t);
+                if let Err(mismatch) = stack {
                     self.diagnostics.push(internal(entry, format!("verify(stack): {mismatch}")));
                     *state = State::VerifyFailed;
                 }
                 frame_options.independent_answers = true;
-                if let Err(mismatch) = self.frame_checker.check(&self.spare, &self.func, &frame_options) {
+                let t = fd_core::phase!("verify.interface");
+                let interface = self.frame_checker.check(&self.spare, &self.func, &frame_options);
+                drop(t);
+                if let Err(mismatch) = interface {
                     self.diagnostics.push(internal(entry, format!("verify(interface): {mismatch}")));
                     *state = State::VerifyFailed;
                 }
@@ -610,6 +670,7 @@ impl Worker {
         options: TextOptions,
         f: impl FnOnce(&EmitInput<'_>, &mut EmitScratch, &mut AstChecker, &[u64], &mut String) -> R,
     ) -> R {
+        let t = fd_core::phase!("text.facts");
         self.mnemonics.fill(&self.func, session.image());
         let id = session.program().function_at(self.func.va);
         let names = EmitNames {
@@ -638,6 +699,7 @@ impl Worker {
         );
         self.fact_buffers.fill_fields(&mut fields);
         let facts = self.fact_buffers.facts(&mut params, &mut calls, &fields, &mut structs, size);
+        drop(t);
         let input = EmitInput {
             func: &self.func,
             cfg: &self.cfg,
@@ -662,6 +724,7 @@ impl Worker {
 
     fn emit_function(&mut self, session: &Session, data: DataCtx<'_>, size: u64, options: TextOptions) {
         self.with_emit_input(session, data, size, options, |input, scratch, _, _, text| {
+            let _t = fd_core::phase!("emit");
             fd_emit::emit(input, text, scratch);
         });
     }
@@ -675,6 +738,7 @@ impl Worker {
         entry: Va,
         options: &VerifyOptions,
     ) -> bool {
+        let _t = fd_core::phase!("verify.ast");
         self.seeds.clear();
         self.seeds.extend((0..u64::from(options.equiv_runs)).map(|i| entry.0.wrapping_add(i)));
         let result = self.with_emit_input(
@@ -777,10 +841,10 @@ impl Worker {
     }
 
     /// `fd_opt::optimize` with the image's constant memory (premise P5).
-    fn optimize_function(&mut self, view: &fd_data::View<'_>) {
+    fn optimize_function(&mut self, view: &fd_data::View<'_>, abi: &fd_ir::AbiDesc) {
         self.folded.borrow_mut().clear();
         let memory = Constants { view, reads: &self.folded };
-        let stats = optimize_with(&mut self.func, &mut self.opt, Some(&memory));
+        let stats = optimize_with(&mut self.func, &mut self.opt, Some(&memory), abi.entry_values);
         self.stats.ssa_insts = stats.ssa_insts;
         self.stats.opt_insts = stats.output_insts;
         self.stats.opt_blocks = stats.output_blocks;
@@ -791,6 +855,7 @@ impl Worker {
     /// Runs the IR verifier on the working function (or the SSA copy); records the first
     /// violation as a diagnostic.
     fn check_ir(&mut self, stage: &str, entry: Va, spare: bool) -> bool {
+        let _t = fd_core::phase!("verify.ir");
         self.violations.clear();
         let func = if spare { &self.spare } else { &self.func };
         self.verifier.verify(func, &mut self.violations);
@@ -813,6 +878,7 @@ impl Worker {
         entry: Va,
         options: &VerifyOptions,
     ) -> bool {
+        let _t = fd_core::phase!("verify.equiv");
         let fixed = self.equiv.fixed_memory();
         fixed.clear();
         let mut bytes = [0u8; 64];
@@ -829,6 +895,7 @@ impl Worker {
             seed: entry.0,
             step_limit: options.step_limit,
             scribble_skip: skip,
+            entry_values: session.abi().entry_values,
             ..EquivOptions::default()
         };
         match self.equiv.check(&self.lifted, &self.func, &equiv) {
@@ -850,6 +917,7 @@ impl Worker {
             seed: entry.0,
             step_limit: options.step_limit,
             scribble_skip: skip,
+            entry_values: session.abi().entry_values,
             ..EquivOptions::default()
         };
         match self.equiv.check(&self.spare, &self.func, &equiv) {
@@ -883,10 +951,10 @@ impl Worker {
         let view = session.view();
         match stage {
             IrStage::Lifted => {}
-            IrStage::Ssa => build_ssa(&mut self.func, &mut self.opt.ssa),
-            IrStage::Optimized => self.optimize_function(&view),
+            IrStage::Ssa => build_ssa_with(&mut self.func, &mut self.opt.ssa, session.abi().entry_values),
+            IrStage::Optimized => self.optimize_function(&view, session.abi()),
             IrStage::Analyzed => {
-                self.optimize_function(&view);
+                self.optimize_function(&view, session.abi());
                 let mut clock = Instant::now();
                 let mut state = State::Ok;
                 self.analyze_function(

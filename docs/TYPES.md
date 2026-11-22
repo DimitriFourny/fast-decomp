@@ -43,11 +43,12 @@ stays apart, which only loses evidence).
 | `NOT_PTR` | a product, quotient, shifted value; `p - q` of two pointers; a 64-bit integer prototype parameter (`size_t`) | |
 | `FRAME` | derived from the stack pointer: the emitter names frame locations itself | |
 | `ORIGIN` | an entry value, a call result, a 64-bit load, a block parameter: where a structure may be anchored | |
-| `INIT_CONST`, `STEPPED` | a block parameter receiving a constant; a class that adds a constant to itself | (counters) |
+| `INIT_CONST`, `STEPPED` | a block parameter receiving a constant that is no address of the image (`TypeContext::address`); a class that adds a constant to itself | (counters) |
 
 **Addresses.** An address is decomposed into `base + offset (+ index * stride)` through `add` of
 constants and of index terms (`x * c`, `x << c`, extensions, and values whose class is an integer:
-a counter that starts at a constant and steps, or a class with `NOT_PTR`/`SIGNED`); in `a + b`
+a counter that starts at a constant and steps, or a class with `NOT_PTR`/`SIGNED`; a cursor that
+starts at an address of the image, `lea rdi, [table]` before a `rep stos`, is no counter); in `a + b`
 with neither an index, the side with pointer evidence is the base, else the sum itself is the
 address and neither side gets evidence. An index with a constant base (a global table) has no
 base. The base's class gets `ADDR`.
@@ -66,8 +67,11 @@ evidence → integer, **signed** when only signed uses. A 128-bit vector value i
 
 **Parameters and result.** A parameter's type is its entry value's class; a parameter narrower
 than its register (INTERFACE.md) takes the class of its truncation (`int32_t a1` when used
-signed). The result is the meet of the returned values (constants aside): one type when they all
-agree.
+signed). The result is the meet of the returned values (constants aside): one kind when they all
+agree. A returned register of a narrow integer result is typed by the narrow value it is extended
+from (the `int` in `eax` is zero-extended into `rax`; a sign extension reads it as signed), and
+its sign is signed when some returned value has signed evidence and none unsigned evidence (a
+value without either does not cancel it; `Types::result_sign` records the evidence).
 
 **The `rax`/`xmm0` tie** (INTERFACE.md section 3; in `decide_result`): when both are written at
 every exit, `xmm0` is the result if every return gives it a float (a float operation's result in
@@ -161,7 +165,9 @@ Measured in section 6; on sqlite-gcc-O2 the second pass runs 301 functions (327 
 ## 4. Text (`facts.rs`, `typedecl.rs`)
 
 `Facts` gets: per parameter `TypeHint::Ptr { pointee }`, `Float`, `Int { signed: true }` (narrow
-ones `Int`/`Bits` of their width); the result's hint; a `ValueFact` per pointer, float or signed
+ones `Int`/`Bits` of their width); the result's hint (a narrow integer result without any sign
+evidence prints signed, like C's `int`: a presentation default, not evidence, so the summary's
+`result_signed` that callers read stays evidence only); a `ValueFact` per pointer, float or signed
 value; a `StructFact` per view with its fields' names. The emitter prints `p->field` only for an
 access of the field's width at its offset through a pointer variable of that structure.
 
@@ -244,9 +250,18 @@ integer (one exit forwards a callee's `xmm0`, which is no evidence).
 Why pointers are missed: parameters only passed to indirect calls or not used
 (`sqlite3_mutex_enter(p)` → `xMutexEnter(p)`, `UNUSED_PARAMETER`), and results of API functions
 whose callers are outside the image (`sqlite3_db_handle`: `return p->db`): kind demand sees
-only the image's callers. Result signedness is still mostly wrong (30 of 677 on
-`sqlite-gcc-O2`): a returned value is signed only when its own uses are, and an `int` result
-is rarely used in the function that computes it.
+only the image's callers.
+
+**Result signedness.** Printed signedness agreed with the source for 30 of 705 integer results of
+known type on `sqlite-gcc-O2` (677 of them signed, 2 printed signed): results defaulted to
+unsigned, and a returned value is signed only from evidence in the function itself, which an
+`int` result rarely has (`return rc;` of callee results and constants; callers test it with `!=
+0`, sign-agnostic, so even caller demand would decide few). The evidence through the extension
+in `rax` and the sign meet that ignores values without evidence took it to 36; the default of
+C's `int` for a narrow result without evidence to 574 of 705 (the misses are mostly results whose
+width differs from the source's: `u8` results printed 32 bits wide). `lua-gcc-O2` 307 of 330,
+`minigzip-gcc-O2` 72 of 77. Parameters keep their evidence-only signedness (427 of 1,018 on
+`sqlite-gcc-O2`).
 
 **Structures** (`--structs`, DWARF of the amalgamation built `-g` with the corpus's defaults;
 the recovered structure is the merged one printed most often for parameters declared `T *`):

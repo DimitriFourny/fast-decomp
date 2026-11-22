@@ -115,12 +115,20 @@ marks; what does not map is listed there). An import thunk (`Function::thunk_imp
 `jmp [rip+IAT]` thunk) is not decompiled: its text is the header saying which import it jumps to
 and that import's C declaration when the library knows it (marked when only the name binds it).
 
+The call resolver classifies each (site, static target) once per function (`ResolverBuffers::
+memo`): the lifter and the analysis ask about every site about a dozen times, and the answer
+takes two searches of program-wide tables. Structuring takes the interface stage's control-flow
+graph when no re-simplification ran after it (`AnalysisScratch::take_cfg`).
+
 A `Worker` owns every buffer of these stages: `FuncGraphBuilder`, `FuncGraph`, `LiftScratch`, the
 working `Function` and two spares (verify mode), `OptScratch`, `AnalysisScratch` and its `Facts`,
 `Cfg`, `DomTree`, `Regions`, `StructureScratch`, `EmitScratch`, the IR verifier, the three
 equivalence checkers (`fd_opt::equiv`, `fd_analysis::check::FrameChecker`, `fd_emit::AstChecker`),
 the mnemonics of the function's unknown effects, the text buffer and the diagnostics list. There is
-one worker per pool thread, reused for every function. In steady state a worker allocates nothing
+one worker per pool thread, reused for every function, except that a worker which processed a
+function of more than 100,000 lifted IR instructions (`LARGE_FUNCTION`) is rebuilt before the next
+one: every buffer grows to the largest function a worker sees, and godot's few huge functions
+kept about 300 MB alive in the six workers. In steady state a worker allocates nothing
 per function on the fixture (asserted: 0 allocations); on the corpus, a second pass over all
 functions allocates 94 times for 1,646 functions on `sqlite-gcc-O2`, 193 for 2,188 on
 `sqlite-pe-O2.exe`, 74 for 561 on `m-pe-O2.exe`, nearly all in `Function::graph` of
@@ -242,6 +250,20 @@ is `Unused` is processed again, in parallel, with that demand: its result become
 replaces the first one (`Sink::replace`). The statistics keep the second run's counters and add
 up both runs' stage times; `demand_reruns` counts them.
 
+**Kind demand** (`demand::kinds`, TYPES.md section 3a) rides on the same records and the same
+second pass: each function also records, per direct call, the kinds of the arguments it passes
+and of its use of the result (`fd_analysis::types::CallKinds`). A function whose own evidence
+left its result or a parameter slot of undecided kind (`demand::new_kinds`), where some caller
+uses (or passes) a pointer and none anything else, is processed again with `Demand::kinds`
+(`likely` pointers).
+A function is processed again once for both demands together.
+
+The second pass hands the functions to the pool's threads longest first (by the first pass's
+time; each thread takes the next one), so that the slowest functions do not end up together at
+the end; the results are indexed by position, so the order changes nothing. On godot it
+reprocesses 10,731 functions, about 14 % of the function phase's thread time: they are larger
+than average. Caching their analysed IR instead was ruled out by memory (several hundred MB).
+
 ## Runs and sinks (`run.rs`, `sink.rs`)
 
 `run(&RunOptions { func: FuncOptions { verify, text }, select, no_demand, index_only }, &mut dyn
@@ -255,7 +277,10 @@ stats go to a preallocated per-function cell. After the pool is done, the record
 address order, diagnostics are sorted by function (stable: one function's diagnostics keep their
 order). A run over every function then merges the per-function data uses (kept in write-once
 cells) into the `DataIndex`, stores it in the session and gives it to `Sink::data`; then the
-sink's `finish` gets every function in address order.
+sink's `finish` gets every function in address order. The order of the end of a run keeps its
+memory peak low: after return demand the workers and the demand records are dropped, the
+per-function statistics are summed (their records go), the data index is built (the data uses
+go), and only then are the structures merged (godot: peak RSS 1.34 GB before, 0.96 GB after).
 
 `Sink`: `start(session, functions, workers)`, `function(worker, entry, text)` (concurrent, any
 order), `replace(worker, entry, text, old_len)` (return demand's second texts, after every
@@ -350,6 +375,12 @@ instructions/s of the function phase; peak RSS; output bytes; and the counters o
 understood: unlifted instructions by mnemonic, unresolved indirect jumps, unknown block ends,
 unproven jump tables, gotos and labels (`Metrics`), internal errors, verify failures, missing
 summaries.
+
+`RunStats` also reports, in wall time, the data statics (built beside the name table), return
+demand's second pass (part of the function phase) and the structure merge; `total()` adds them
+(it left the statics and the merge out before). With the phase timers on (`fast-decomp bench
+--profile`, [PERF.md](PERF.md)) it also records the resident memory at points of the run
+(`RunStats::memory`).
 
 Measured (`fast-decomp bench --jobs 6`, shared 6-core VM under load from other agents, so upper
 bounds; full table in [STATUS.md](STATUS.md)): the driver is 0.1–0.4 % of the thread time.
