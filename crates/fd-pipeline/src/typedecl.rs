@@ -14,6 +14,10 @@ use std::fmt::Write;
 use fd_analysis::types::unify::TypeTable;
 use fd_analysis::types::{Kind, Records, Tag, Types, field_name};
 
+use fd_classes::{ClassId, ClassIndex};
+
+use crate::classdecl::ClassLayoutStats;
+use crate::classtypes::ClassTypes;
 use crate::facts::struct_name;
 
 /// One field to declare.
@@ -41,12 +45,53 @@ pub(crate) struct DeclScratch {
     ends: Vec<u32>,
 }
 
-/// The declarations of the structures `types` (one function's views) uses.
-pub(crate) fn write_views(out: &mut String, types: &Types, records: &Records, s: &mut DeclScratch) {
+/// Fields a class's one-line reminder lists, at most.
+const REMINDER_FIELDS: usize = 16;
+
+/// The declarations of the structures `types` (one function's views) uses. A C++ class's layout
+/// is declared once, in `types.h` (CLASSES.md part 2): here a one-line reminder of the fields
+/// this function uses.
+pub(crate) fn write_views(
+    out: &mut String,
+    types: &Types,
+    records: &Records,
+    classes: Option<&ClassTypes>,
+    s: &mut DeclScratch,
+) {
     for (i, view) in types.views.iter().enumerate() {
         // Several classes may print one tag (adopted from one callee): one declaration, with
         // the fields of all of them.
         if types.views[..i].iter().any(|v| v.tag == view.tag) {
+            continue;
+        }
+        if let (Some(class), Some(names)) = (view.tag.class_id(), classes) {
+            s.fields.clear();
+            for same in types.views[i..].iter().filter(|v| v.tag == view.tag) {
+                let shown =
+                    |f: &&fd_analysis::types::Field| !names.overlaps_vptr(ClassId(class), f.offset, f.bits);
+                s.fields.extend(types.view_fields(same).iter().filter(shown).map(|f| DeclField {
+                    offset: f.offset,
+                    bits: f.bits,
+                    name: f.name,
+                    kind: f.kind,
+                    pointee: None,
+                    library: None,
+                    float: false,
+                }));
+            }
+            s.fields.sort_unstable_by_key(|f| (f.offset, f.bits));
+            s.fields.dedup_by_key(|f| (f.offset, f.bits));
+            out.push_str("struct ");
+            out.push_str(names.tag(ClassId(class)));
+            out.push_str("; /* likely: a class, its layout is in types.h");
+            for (k, f) in s.fields.iter().take(REMINDER_FIELDS).enumerate() {
+                out.push_str(if k == 0 { "; fields used here: " } else { ", " });
+                field_name(out, f.offset, f.bits);
+            }
+            if s.fields.len() > REMINDER_FIELDS {
+                let _ = write!(out, ", … ({} in all)", s.fields.len());
+            }
+            out.push_str(" */\n\n");
             continue;
         }
         s.fields.clear();
@@ -80,8 +125,14 @@ pub(crate) fn write_views(out: &mut String, types: &Types, records: &Records, s:
     }
 }
 
-/// `types.h`: every merged structure, the other tags of its component as aliases.
-pub(crate) fn write_table(out: &mut String, table: &TypeTable, records: &Records) {
+/// `types.h`: the class layouts (CLASSES.md part 2), then every other merged structure, the
+/// other tags of a component as aliases.
+pub(crate) fn write_table(
+    out: &mut String,
+    table: &TypeTable,
+    records: &Records,
+    classes: Option<(&ClassIndex, &ClassTypes)>,
+) -> ClassLayoutStats {
     let s = &table.stats;
     let _ = writeln!(
         out,
@@ -89,11 +140,29 @@ pub(crate) fn write_table(out: &mut String, table: &TypeTable, records: &Records
         s.structs, s.tags, s.views
     );
     out.push('\n');
+    let class_stats = match classes {
+        Some((index, types)) => crate::classdecl::write_classes(out, table, index, types, records),
+        None => ClassLayoutStats::default(),
+    };
+    let name_of = |tag: Tag| -> Option<&str> {
+        library_name(records, tag).or_else(|| Some(classes?.1.tag(ClassId(tag.class_id()?))))
+    };
     let mut scratch = DeclScratch::default();
     // Structures of identical layout (different components the merge kept apart): the first one
     // is declared, the others name it. By the hash of the body, then its bytes.
     let mut layouts: std::collections::HashMap<u64, Vec<(Tag, usize, usize, u32)>> = Default::default();
     for st in &table.structs {
+        if st.tag.class_id().is_some() && classes.is_some() {
+            // Declared with the classes; its other tags name it.
+            for &alias in table.struct_aliases(st) {
+                out.push_str("#define ");
+                struct_name(out, alias, name_of(alias));
+                out.push(' ');
+                struct_name(out, st.tag, name_of(st.tag));
+                out.push('\n');
+            }
+            continue;
+        }
         scratch.fields.clear();
         for f in table.struct_fields(st) {
             let pointee = f.pointee.and_then(|p| table.structs.get(p as usize)).map(|p| p.tag);
@@ -145,15 +214,16 @@ pub(crate) fn write_table(out: &mut String, table: &TypeTable, records: &Records
         }
         for &alias in table.struct_aliases(st) {
             out.push_str("#define ");
-            struct_name(out, alias, library_name(records, alias));
+            struct_name(out, alias, name_of(alias));
             out.push(' ');
-            struct_name(out, st.tag, library_name(records, st.tag));
+            struct_name(out, st.tag, name_of(st.tag));
             out.push('\n');
         }
         if !table.struct_aliases(st).is_empty() {
             out.push('\n');
         }
     }
+    class_stats
 }
 
 fn library_name(records: &Records, tag: Tag) -> Option<&str> {

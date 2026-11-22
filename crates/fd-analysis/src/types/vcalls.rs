@@ -11,9 +11,10 @@ use super::{Types, VirtualCall};
 /// Slots beyond this are not taken for a vtable slot (the largest tables have a few hundred).
 const MAX_SLOT: u64 = 1 << 14;
 
-/// Records every virtual call of `func` in `out.vcalls` (after the views are built: a call's
-/// class is the class view of its object).
+/// Records every virtual call of `func` in `out.vcalls` (without classes: see [`classes`]), and
+/// the classes of their vtable pointers in `s.vptr_roots` (a vtable is no structure view).
 pub(super) fn virtual_calls(func: &Function, abi: &AbiDesc, s: &mut TypeScratch, out: &mut Types) {
+    s.vptr_roots.clear();
     let Some(&this_reg) = abi.int_args.first() else { return };
     for block in func.blocks() {
         for call in func.block_insts(block) {
@@ -36,15 +37,22 @@ pub(super) fn virtual_calls(func: &Function, abi: &AbiDesc, s: &mut TypeScratch,
             if !passed {
                 continue;
             }
-            let root = find(&mut s.parent, object.as_u32());
-            let class = s
-                .shapes
-                .view_of(root)
-                .and_then(|v| out.views.get(v as usize))
-                .and_then(|v| v.tag.class_id());
             let exact = stored_vptr(func, abi.sp, vptr, object, offset);
-            out.vcalls.push(VirtualCall { call, object, offset, slot, class, exact });
+            out.vcalls.push(VirtualCall { call, receiver, object, offset, slot, class: None, exact });
+            let root = find(&mut s.parent, vptr.as_u32());
+            s.vptr_roots.push(root);
         }
+    }
+    s.vptr_roots.sort_unstable();
+    s.vptr_roots.dedup();
+}
+
+/// The class of each virtual call's object: its view's class (after the views are built).
+pub(super) fn classes(s: &mut TypeScratch, out: &mut Types) {
+    for i in 0..out.vcalls.len() {
+        let root = find(&mut s.parent, out.vcalls[i].object.as_u32());
+        out.vcalls[i].class =
+            s.shapes.view_of(root).and_then(|v| out.views.get(v as usize)).and_then(|v| v.tag.class_id());
     }
 }
 

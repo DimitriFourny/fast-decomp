@@ -227,8 +227,11 @@ pub fn unify<'r>(
     // Per component (at its root): its class tag, if it has one. Two classes are never one
     // structure (a derived class contains its base, CLASSES.md part 2); a component with a class
     // is named after it.
-    let mut class: Vec<u32> =
-        tags.iter().enumerate().map(|(i, t)| if t.class_id().is_some() { i as u32 } else { NO_TAG }).collect();
+    let mut class: Vec<u32> = tags
+        .iter()
+        .enumerate()
+        .map(|(i, t)| if t.class_id().is_some() { i as u32 } else { NO_TAG })
+        .collect();
     while let Some((a, b, field)) = queue.pop_front() {
         if a == NO_TAG || b == NO_TAG {
             continue;

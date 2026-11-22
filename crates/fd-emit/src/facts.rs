@@ -33,6 +33,36 @@ pub struct StructFact<'a> {
     pub name: &'a str,
     /// Sorted by offset.
     pub fields: &'a [FieldFact<'a>],
+    /// The vtable pointers of a C++ class layout (CLASSES.md part 2), by offset.
+    pub vptrs: &'a [VptrFact<'a>],
+}
+
+/// A vtable pointer of a class layout: at `offset`, the member `member` (`vt`, or
+/// `ContentCallback_base.vt` in a secondary base) is declared as a pointer to a structure whose
+/// member `k` is slot `k` at byte `8 * k` (`Names::vtable_slot(table, k)` names it). A load of
+/// slot `k` through it prints `p->vt->vf35`, a call of it `p->vt->vf35(p, ..)`, a store of the
+/// pointer `p->vt = (void *)&vtable_Label;`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct VptrFact<'a> {
+    pub offset: u32,
+    pub member: &'a str,
+    /// The vtable type (an id the names resolver understands).
+    pub table: u32,
+    /// Its number of slots.
+    pub slots: u32,
+}
+
+/// A call through a vtable slot (CLASSES.md part 2), as the analysis recognised it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct VcallFact {
+    /// The slot number (the target is `load(load(object + offset) + 8 * slot)`).
+    pub slot: u32,
+    /// The receiver's dynamic type is proven at the call (its vtable pointer was stored just
+    /// before): the one function the slot holds. The call prints as a call of it, marked.
+    pub resolved: Option<Va>,
+    /// The vtable type of the receiver's class (an id for `Names::vtable_type`), when known:
+    /// a vtable pointer held in a variable prints `((struct Derived_vtbl *)v3)->vf2(..)`.
+    pub table: Option<u32>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -107,6 +137,9 @@ pub struct CallFact<'a> {
     /// (`f(1)` for a `mov dl, 1` whose upper bits are what an earlier call left in `rdx`). That
     /// the callee reads no more is the analysis' claim (a sound summary width).
     pub narrow: &'a [(RegId, u16)],
+    /// The call is a virtual call: printed through the receiver's class (`p->vt->vf35(..)`),
+    /// generically (`VCALL(p, 35)(..)`), or, resolved, as a call of the method.
+    pub vcall: Option<VcallFact>,
 }
 
 /// An argument whose value the analysis did not find.
@@ -228,6 +261,17 @@ pub trait Names {
 
     /// The mnemonic of the machine instruction at `va`, for the marker of an unknown effect.
     fn mnemonic(&self, _va: Va) -> Option<&str> {
+        None
+    }
+
+    /// The member name of slot `slot` of the vtable type `table` (see [`VptrFact`]); `None`
+    /// prints `vf<slot>`.
+    fn vtable_slot(&self, _table: u32, _slot: u32) -> Option<&str> {
+        None
+    }
+
+    /// The structure tag of the vtable type `table` (`Derived_vtbl`).
+    fn vtable_type(&self, _table: u32) -> Option<&str> {
         None
     }
 }

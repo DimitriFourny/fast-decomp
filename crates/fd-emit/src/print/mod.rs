@@ -43,6 +43,16 @@ pub(crate) struct Tables {
     /// Per register: 0 not decided, 1 its name is usable, 2 it needs a suffix (ISA-wide,
     /// kept across functions).
     reg_reserved: Vec<u8>,
+    /// Virtual calls printed: through the class, generically, resolved.
+    pub(crate) vcalls: [u32; 3],
+}
+
+impl PrintScratch {
+    /// Virtual calls of the last function printed: through the receiver's class, generically
+    /// (`VCALL`), resolved to their one target.
+    pub fn vcalls(&self) -> [u32; 3] {
+        self.tables.vcalls
+    }
 }
 
 /// What the function's `return` statements carry.
@@ -75,6 +85,7 @@ pub(crate) fn print(input: &EmitInput<'_>, ast: &Ast, out: &mut String, scratch:
     tables.suffix.resize(ast.vars.len(), 0);
     tables.locals.clear();
     tables.named.clear();
+    tables.vcalls = [0; 3];
     let facts = if input.options.raw {
         Facts { notes: input.facts.notes, size: input.facts.size, ..Facts::default() }
     } else {
@@ -973,7 +984,19 @@ impl Printer<'_> {
             text::dec(self.out, u64::from(bits / 8));
             return self.out.push_str(");");
         }
-        if float && self.float_place(addr, bits, true) {
+        if bits == 64
+            && !float
+            && let Some((var, fact)) = self.vptr_at(addr)
+        {
+            // A vtable pointer installed (a constructor or destructor): the same 8 bytes,
+            // through the class layout's pointer member.
+            let member = fact.member;
+            self.var_name(var);
+            self.out.push_str("->");
+            self.out.push_str(member);
+            self.out.push_str(" = (void *)");
+            self.pointer(value);
+        } else if float && self.float_place(addr, bits, true) {
             self.out.push_str(" = ");
             self.expr(value, Want::F, Ctx::NONE);
         } else if self.place(addr, bits, true) {

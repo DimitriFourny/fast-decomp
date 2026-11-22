@@ -149,6 +149,10 @@ pub(super) fn views(func: &Function, abi: &AbiDesc, ctx: &TypeContext, s: &mut T
     let mut locals = 0u16;
     for ci in 0..sh.candidates.len() {
         let root = sh.candidates[ci];
+        // A vtable pointer of a virtual call: the table is the class's, not a structure.
+        if s.vptr_roots.binary_search(&root).is_ok() {
+            continue;
+        }
         let flags = s.flags[root as usize];
         let (vt, _) = decide(flags, 64);
         if vt.kind != Kind::Ptr || flags & ORIGIN == 0 && flags & RETURNED == 0 {
@@ -177,9 +181,11 @@ pub(super) fn views(func: &Function, abi: &AbiDesc, ctx: &TypeContext, s: &mut T
         // A class (CLASSES.md part 2): `this` by the function's roles, else a value passed as
         // `this` to a method or structor of a class (the smallest such tag). Its fields are
         // evidence about the class's layout, whatever their pattern.
-        let class = this.filter(|t| t.0 == root).map(|t| Tag::class(t.1)).or_else(|| {
-            s.adopted[tags.clone()].iter().map(|t| t.1).find(|t| t.class_id().is_some())
-        });
+        let class = this
+            .filter(|t| t.0 == root)
+            .map(|t| Tag::class(t.1))
+            .or_else(|| stored_class(func, ctx, group).map(Tag::class))
+            .or_else(|| s.adopted[tags.clone()].iter().map(|t| t.1).find(|t| t.class_id().is_some()));
         if let Some(class) = class {
             out.merges.extend(
                 s.adopted[tags.clone()].iter().filter(|t| t.1.class_id().is_none()).map(|t| (class, t.1)),
@@ -383,6 +389,24 @@ fn array_like(s: &mut TypeScratch, root: u32, group: &[Access]) -> bool {
         && group
             .iter()
             .any(|a| a.stride != 0 && i64::from(a.stride) == width && i64::from(a.bits / 8) == width)
+}
+
+/// The class of an object whose vtable pointer (offset 0) the function stores a constant
+/// vtable address into: the most derived of the classes stored (a constructor stores its
+/// bases' tables first, a destructor last); none when they are unrelated.
+fn stored_class(func: &Function, ctx: &TypeContext, group: &[Access]) -> Option<u32> {
+    let classes = ctx.classes?;
+    let mut best: Option<u32> = None;
+    for a in group.iter().filter(|a| a.write && a.offset == 0 && a.bits == 64 && a.stride == 0) {
+        let Some(class) = func.const_u64(a.value).and_then(|c| classes.vtable_class(c)) else { continue };
+        best = match best {
+            None => Some(class),
+            Some(b) if classes.derives(class, b) => Some(class),
+            Some(b) if classes.derives(b, class) => Some(b),
+            Some(_) => return None,
+        };
+    }
+    best
 }
 
 /// `value` is a non-zero constant that the instruction it comes from materialises as an address

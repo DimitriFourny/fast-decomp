@@ -3,7 +3,9 @@
 //! the call graph and in parallel, and delivers the results in address order.
 //! See `docs/PIPELINE.md`.
 
+mod classdecl;
 mod classes;
+mod classtypes;
 mod cnames;
 mod context;
 mod data;

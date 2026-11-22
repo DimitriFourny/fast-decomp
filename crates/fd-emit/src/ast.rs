@@ -212,6 +212,8 @@ pub struct Effect {
     pub void_result: bool,
     /// Provenance, for the unknown-effect mnemonic lookup.
     pub va: Va,
+    /// A virtual call (from the call's fact).
+    pub vcall: Option<crate::facts::VcallFact>,
 }
 
 /// An operand of an [`Effect`].

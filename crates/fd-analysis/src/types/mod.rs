@@ -266,6 +266,8 @@ pub struct Types {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct VirtualCall {
     pub call: Inst,
+    /// The first argument (the object or a pointer into it).
+    pub receiver: Inst,
     pub object: Inst,
     /// Where the vtable pointer is in the object (the subobject whose table is used).
     pub offset: i64,
@@ -390,6 +392,15 @@ pub trait TypeFacts {
     fn call_types(&self, site: Va, target: Option<Va>) -> Option<ProtoTypes<'_>>;
 }
 
+/// What the class model says (CLASSES.md part 2), for the type stage.
+pub trait ClassFacts {
+    /// The class whose vtable for its own (offset 0) subobject has its address point at
+    /// `address`: an object whose vtable pointer gets that value is (being built as) one.
+    fn vtable_class(&self, address: u64) -> Option<u32>;
+    /// `derived` is `base`, or derives from it with `base` at offset 0.
+    fn derives(&self, derived: u32, base: u32) -> bool;
+}
+
 /// What the type stage is told about the image and the function.
 #[derive(Clone, Copy, Default)]
 pub struct TypeContext<'a> {
@@ -410,6 +421,8 @@ pub struct TypeContext<'a> {
     /// `likely` pointer evidence for the entry value, and its structure is the class's layout
     /// ([`Tag::class`]).
     pub this_class: Option<u32>,
+    /// The class model, for the classes of objects whose vtable pointer the function stores.
+    pub classes: Option<&'a dyn ClassFacts>,
 }
 
 /// The field name the text uses for an access of `bits` at `offset`: a function of the two

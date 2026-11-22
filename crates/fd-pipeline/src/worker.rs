@@ -29,7 +29,9 @@ use fd_x86::{LiftOptions, LiftScratch};
 
 use crate::cnames::{EmitNames, Mnemonics};
 use crate::data::{self, Constants, DataCtx};
-use crate::facts::{FactBuffers, Lists, detach_calls, detach_fields, detach_params, detach_structs};
+use crate::facts::{
+    ClassCtx, FactBuffers, Lists, detach_calls, detach_fields, detach_params, detach_structs, detach_vptrs,
+};
 use crate::resolver::{Resolver, ResolverBuffers};
 use crate::schedule::Schedule;
 use crate::session::Session;
@@ -532,6 +534,7 @@ impl Worker {
                 &mut self.text,
                 &self.facts.types,
                 session.imports.records(),
+                Some(session.class_types()),
                 &mut self.decl,
             );
         }
@@ -568,6 +571,8 @@ impl Worker {
         let strings = ImageStrings(&names);
         let own = session.own_proto(id).and_then(|i| session.imports.own(i)).map(|p| (p, Evidence::Likely));
         let address = |at: Va, value: u64| data::in_image(view, value) && data::is_address(view, at, value);
+        let class_model =
+            crate::classtypes::ClassModel { index: session.class_index(), types: session.class_types() };
         let ctx = fd_analysis::Context {
             stack: facts.context(&is_check).stack,
             interface: InterfaceContext {
@@ -587,6 +592,8 @@ impl Worker {
                 disabled: session.options().no_types,
                 address: Some(&address),
                 demand: demand.kinds,
+                this_class: session.class_types().this_class(session.class_index(), entry.0).map(|c| c.0),
+                classes: Some(&class_model),
             },
         };
         let abi = session.abi();
@@ -681,24 +688,38 @@ impl Worker {
             mnemonics: &self.mnemonics,
             data,
             uses: &self.data_uses,
+            class_types: session.class_types(),
         };
+        let classes = ClassCtx { index: session.class_index(), types: session.class_types() };
         self.fact_buffers.fill(
             &self.func,
+            session.abi(),
             &self.facts.interface,
             &self.facts.types,
             session.imports.records(),
+            Some(classes),
             |reg| id.and_then(|id| session.param_name_in(id, reg)),
             if self.unthreaded { self.unthread.copies() } else { fd_opt::Copies::default() },
         );
         let lists = self.fact_buffers.take_lists();
-        let (mut params, mut calls, mut fields, mut structs) = (
+        let (mut params, mut calls, mut fields, mut structs, mut vptrs) = (
             detach_params(lists.params),
             detach_calls(lists.calls),
             detach_fields(lists.fields),
             detach_structs(lists.structs),
+            detach_vptrs(lists.vptrs),
         );
         self.fact_buffers.fill_fields(&mut fields);
-        let facts = self.fact_buffers.facts(&mut params, &mut calls, &fields, &mut structs, size);
+        self.fact_buffers.fill_vptrs(Some(classes.types), &mut vptrs);
+        let facts = self.fact_buffers.facts(
+            &mut params,
+            &mut calls,
+            &fields,
+            &vptrs,
+            Some(classes.types),
+            &mut structs,
+            size,
+        );
         drop(t);
         let input = EmitInput {
             func: &self.func,
@@ -717,6 +738,7 @@ impl Worker {
             calls: detach_calls(calls),
             fields: detach_fields(fields),
             structs,
+            vptrs: detach_vptrs(vptrs),
         };
         self.fact_buffers.return_lists(lists);
         result

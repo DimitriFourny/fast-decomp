@@ -349,6 +349,10 @@ pub struct RunStats {
     pub types: TypeTotals,
     /// The whole-program structure merge (TYPES.md section 3).
     pub unify: fd_analysis::types::unify::UnifyStats,
+    /// The class layouts of `types.h` (CLASSES.md part 2).
+    pub class_layouts: crate::classdecl::ClassLayoutStats,
+    /// Bytes of the structure declarations (`types.h`), when the sink takes them.
+    pub types_bytes: u64,
     /// Wall time of the merge and of writing the declarations.
     pub unify_time: Duration,
     pub loads_folded: u64,

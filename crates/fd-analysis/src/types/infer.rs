@@ -73,6 +73,8 @@ pub struct TypeScratch {
     returned: Vec<Inst>,
     /// The entry value of `this` and its class (`TypeContext::this_class`).
     pub(super) this_value: Option<(Inst, u32)>,
+    /// The classes of the vtable pointers of virtual calls (no structure views), sorted.
+    pub(super) vptr_roots: Vec<u32>,
 }
 
 impl TypeScratch {
@@ -176,12 +178,13 @@ pub fn analyze_types(
     drop(t);
     let t = fd_core::phase!("types.fields");
     out.stats.field_rounds = shapes::unify_fields(func, s);
+    super::vcalls::virtual_calls(func, abi, s, out);
     shapes::views(func, abi, ctx, s, out);
+    super::vcalls::classes(s, out);
     drop(t);
     let _t = fd_core::phase!("types.outputs");
     outputs(func, abi, interface, s, out);
     call_kinds(func, abi, interface, s, out);
-    super::vcalls::virtual_calls(func, abi, s, out);
     shape(func, abi, interface, s, out, summary);
     links(func, abi, interface, s, out);
 }

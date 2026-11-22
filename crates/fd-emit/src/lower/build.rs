@@ -491,6 +491,7 @@ impl Lower<'_, '_> {
             // function's own, whatever the facts list as used results.
             void_result: kind != EffectKind::TailCall && fact.is_some_and(|fact| fact.results.is_empty()),
             va: func.inst_va(inst),
+            vcall: fact.and_then(|fact| fact.vcall),
         })
     }
 

@@ -411,8 +411,25 @@ impl Session {
             summaries.get(id.index())?.get().map(|s| s.types)
         });
         let mut declarations = String::new();
+        let classes = (self.class_index(), self.class_types());
         if !table.structs.is_empty() && sink.takes_types() {
-            crate::typedecl::write_table(&mut declarations, &table, self.imports.records());
+            stats.class_layouts = crate::typedecl::write_table(
+                &mut declarations,
+                &table,
+                self.imports.records(),
+                Some(classes),
+            );
+            stats.types_bytes = declarations.len() as u64;
+        } else {
+            // The class layouts' counters (a sink without declarations: a benchmark).
+            let mut scratch = String::new();
+            stats.class_layouts = crate::classdecl::write_classes(
+                &mut scratch,
+                &table,
+                classes.0,
+                classes.1,
+                self.imports.records(),
+            );
         }
         checkpoint(&mut memory, "structures merged");
         stats.unify = table.stats;

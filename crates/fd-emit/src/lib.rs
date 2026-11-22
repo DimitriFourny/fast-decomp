@@ -72,7 +72,7 @@ pub use ast::{
 pub use check::{AstChecker, check_ast};
 pub use facts::{
     AddressKind, CallFact, Facts, FieldFact, Names, NoNames, ParamFact, ParamLoc, ResultFact, StructFact,
-    TypeHint, UnsetArg, ValueFact,
+    TypeHint, UnsetArg, ValueFact, VcallFact, VptrFact,
 };
 pub use interp::AstInterp;
 pub use lower::LowerScratch;
@@ -138,6 +138,11 @@ pub struct EmitStats {
     pub coalesce_skipped: bool,
     /// Bytes of text written.
     pub bytes: u32,
+    /// Virtual calls printed through the receiver's class (`p->vt->vf35(..)`), generically
+    /// (`VCALL(p, 35)(..)`) and resolved to their one target.
+    pub vcalls_class: u32,
+    pub vcalls_generic: u32,
+    pub vcalls_resolved: u32,
 }
 
 /// Per-thread buffers of [`emit`]: one instance serves every function.
@@ -173,5 +178,6 @@ pub fn emit(input: &EmitInput<'_>, out: &mut String, scratch: &mut EmitScratch) 
     let _t = fd_core::phase!("emit.print");
     print::print(input, &scratch.ast, out, &mut scratch.print);
     stats.bytes = (out.len() - before) as u32;
+    [stats.vcalls_class, stats.vcalls_generic, stats.vcalls_resolved] = scratch.print.vcalls();
     stats
 }
