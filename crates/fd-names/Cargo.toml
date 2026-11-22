@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 fd-image.workspace = true
+gimli.workspace = true
 msvc-demangler.workspace = true
 rustc-demangle.workspace = true
 

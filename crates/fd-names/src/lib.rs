@@ -10,9 +10,12 @@
 //! assert_eq!(name.ident, "Rect__area");
 //! ```
 
+pub mod debug;
+pub mod dwarf;
 mod ident;
 mod itanium;
 mod msvc;
+pub mod pdb;
 mod rust;
 
 pub use fd_image::Format;

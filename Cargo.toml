@@ -25,6 +25,7 @@ fd-pipeline = { path = "crates/fd-pipeline" }
 fd-names = { path = "crates/fd-names" }
 fd-testkit = { path = "crates/fd-testkit" }
 iced-x86 = { version = "=1.22.0", default-features = false, features = ["std"] }
+gimli = { version = "=0.34.0", default-features = false, features = ["read", "std"] }
 libc = "=0.2.191"
 memmap2 = "=0.9.12"
 msvc-demangler = "=0.11.0"
