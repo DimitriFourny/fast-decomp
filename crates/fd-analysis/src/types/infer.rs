@@ -160,7 +160,7 @@ pub fn analyze_types(
     }
 
     let t = fd_core::phase!("types.evidence");
-    copies(func, interface, s);
+    copies(func, ctx, interface, s);
     mark_steps(func, s);
     op_evidence(func, abi, s);
     call_evidence(func, abi, ctx, interface_ctx, interface, s);
@@ -186,7 +186,7 @@ pub fn analyze_types(
 /// parameter whose value only reaches exits (a register merged at a join and then returned or
 /// passed on unchanged, often unrelated values left in `rax` on different paths) is no variable of
 /// the source: it joins nothing. The values returned in the result register are listed.
-fn copies(func: &Function, interface: &Interface, s: &mut TypeScratch) {
+fn copies(func: &Function, ctx: &TypeContext, interface: &Interface, s: &mut TypeScratch) {
     used_values(func, interface, s);
     s.returned.clear();
     let result_reg = match interface.result.shape {
@@ -202,7 +202,15 @@ fn copies(func: &Function, interface: &Interface, s: &mut TypeScratch) {
                     continue;
                 }
                 if is_const(func, arg) {
-                    s.mark(func, param, INIT_CONST);
+                    // A cursor that starts at an address of the image (`lea rdi, [table]` before
+                    // a `rep stos`, a walk over a global array) is no counter that starts at a
+                    // constant: its steps leave it a pointer.
+                    let address = ctx.address.is_some_and(|is_address| {
+                        func.const_u64(arg).is_some_and(|c| is_address(func.inst_va(arg), c))
+                    });
+                    if !address {
+                        s.mark(func, param, INIT_CONST);
+                    }
                 } else {
                     s.union(param.as_u32(), arg.as_u32());
                 }
