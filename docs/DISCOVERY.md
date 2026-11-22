@@ -184,7 +184,8 @@ parent's frame), the size of the frame its unwind codes describe (`UWOP_PUSH_NON
 `ALLOC_LARGE`, the save codes; gcc writes `SAVE_NONVOL rbx; ALLOC_SMALL 0x28` for a part of a function
 with `push rbx; sub rsp, 0x20`); **unknown** for a frame register or a machine frame in those codes,
 for chained records, for ELF `.cold` symbols and `FRAME_AT_START` FDEs (the CFA offset is not read), for
-shared tails (shared code may run on several frames), and for stage 2 and 3 candidates (a stored address
+shared tails (shared code may run on several frames), for a fragment merged into another function
+(a *part*) whose record gives no depth, and for stage 2 and 3 candidates (a stored address
 is not always entered by a call: the targets of a label array run on their jumper's frame). A direct call
 of an entry makes its depth 0.
 
@@ -206,15 +207,22 @@ not classified. A jump at a non-zero depth stays `IndirectJump` whatever its sha
 functions with a frame, and code that jumps with stack arguments in place).
 
 **Rule D2, fall-ins that cannot happen.** A block that runs into the entry of another function (or into
-a part of another function) at a known non-zero depth is no path. When nothing but padding (no-ops, zero
-bytes; an `int3` would have ended the block as a trap) follows its last call, that call does not return: the block ends after
-the call as `NoReturnCall`, with a `heuristic` diagnostic "call taken not to return" (dropped when the
-callee is proven noreturn later). This is gcc's SEH pattern (`call __throw_*; nop`, the `nop` keeps the
-return address inside the unwind range) and LLVM's (`call panic` directly followed by the next function)
-for callees whose noreturn discovery cannot prove (functions under exception handlers, callees through
-pointers, imports without a catalogue entry). The decision is per call site: it says nothing about the
-callee. The cut calls feed the noreturn inference like any other noreturn call. Not covered: a fall-in at
-a non-zero depth with code after the last call (left as `FallOut`).
+a part of another function) at a known non-zero depth other than the depth that entry expects (0 for a
+function, the frame its unwind codes describe for a fragment) is no path. When nothing but padding
+(no-ops, zero bytes; an `int3` would have ended the block as a trap) follows its last call, that call
+does not return: the block ends after the call as `NoReturnCall`, with a `heuristic` diagnostic "call
+taken not to return" (dropped when the callee is proven noreturn later). A fall-in into a fragment at
+exactly the depth it expects is cut only when at least one padding instruction follows the call: gcc's
+SEH code ends a function or section part whose last instruction is a call with a `nop` (it keeps the
+return address inside the unwind range), and a fragment is never entered by running on from a returning
+call (gcc's crossing edges are jumps); without the `nop` (a landing pad after the call, a continuation)
+nothing is concluded. An expected depth that is unknown (chained records, frame registers, ELF fragments,
+shared tails, parts merged on depth evidence) concludes nothing either. The pattern is gcc's
+(`call __throw_*; nop`) and LLVM's (`call panic` directly followed by the next function) for callees
+whose noreturn discovery cannot prove (functions under exception handlers, mutually recursive ones,
+callees through pointers, imports without a catalogue entry). The decision is per call site: it says
+nothing about the callee. The cut calls end paths in the noreturn inference like any noreturn call. Not
+covered: a fall-in at a non-zero depth with code after the last call (left as `FallOut`).
 
 **Rule D3, code on its jumper's frame** (used by *Function boundaries* 2): a jump or fall-in into an entry
 at a known non-zero depth, or an entry whose code underflows, says that the entry is no function entry.
@@ -390,9 +398,12 @@ With *n* instructions, *b* blocks, *f* functions: an exploration is linear in th
 register-fact analysis decodes the function once per register (cached per exploration). The driver's
 passes are `O(f)` or `O(blocks of the functions explored since the last pass)` except the shared-code
 rebuild (`O(b)`, only on an overlap), the reverse call index for noreturn (`O(calls log calls)`, only
-when something was proven) and building the `Program` (`O(b)`). Instructions decoded in total, as a
-multiple of the instructions in the final graphs: godot 1.12, node 1.30, zig 1.09, sqlite 1.20; bun
-(almost no hints, so most code is first met as a candidate) 2.6.
+when something was proven) and building the `Program` (`O(b)`); the fragment pass reads each function's
+list of exits, not its blocks. The depth analysis is linear in blocks and recorded effects. Instructions
+decoded in total, as a multiple of the instructions in the final graphs: godot 1.15, node 1.27, zig
+1.15, sqlite 1.20; bun (almost no hints, so most code is first met as a candidate) 2.66. Settle
+iterations: godot 18 explore rounds (9 without the depth rules: merges and the parts they leave behind
+take a few small rounds), node 12 (10), zig 6, bun 181 (148).
 
 Memory: the explorer's per-function state is a paged bitmap (1 bit per code byte, only touched pages)
 and a few vectors, all reused. Program-wide: bitmaps of 1 bit per executable byte (entries, strong
@@ -434,15 +445,18 @@ pointer candidates, 1.0 s on shared code and 0.8 s on fragments over 43 and 74 i
 
 ### What was found
 
+With the stack-depth rules (measured with the build of this page; the numbers before them, where they
+differ, are in *Stack depth: what changed* below).
+
 | Image | Functions | by source | noreturn | Tables (unproven bound) | Unresolved: table-fed / other | Code in functions | Padding | Unreached in functions | Unexplained |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `godot-win64.exe` | 138,419 | 137,582 unwind, 163 call, 167 shared, 62 pointer, 440 gap, 5 entry | 503 | 2,854 (339) | 18 / 6,036 | 96.60% | 3.20% | 0.19% | 2,076 B |
-| `node` | 104,144 | 71,281 symbol, 31,306 export, 952 entry, 542 stub, 36 shared, 12 call, 9 gap, 6 unwind | 2,433 | 3,400 (712) | 9 / 3,814 | 94.41% | 5.40% | 0.18% | 421 B |
-| `zig` | 188,851 | 188,148 unwind, 679 entry, 20 call, 3 gap, 1 code-ref | 571 | 22,341 (12,001) | 122 / 4,894 | 97.09% | 2.18% | 0.74% | 0 |
-| `bun` (551 exports, no other hints) | 89,013 | 37,365 call, 28,055 pointer, 9,813 shared, 6,816 gap, 5,988 code-ref, 551 export, 408 stub, 17 entry | 2,590 | 6,743 (2,613) | 3,205 / 3,384 | 98.08% | 1.56% | 0 | 0.36% |
-| `sqlite-gcc-O2` | 1,646 | 1,599 symbol, 42 stub, 5 entry | 0 | 48 (0) | 0 / 55 | 94.5% | 5.5% | 0 | 0 |
-| `sqlite-pe-O2.exe` | 2,188 | 2,084 unwind, 47 pointer, 37 call, 17 gap, 3 entry | 8 | 100 (0) | 0 / 84 | 97.4% | 2.6% | 0 | 0 |
-| `lua-gcc-O2` | 778 | 691 symbol, 82 stub, 5 entry | 28 | 47 (5) | 0 / 8 | 90.8% | 8.3% | 0.45% | 0 |
+| `godot-win64.exe` | 137,832 | 137,145 unwind, 163 call, 17 shared, 62 pointer, 440 gap, 5 entry | 265 | 2,861 (345) | 4 / 30 | 96.57% | 3.23% | 0.20% | 2,076 B |
+| `node` | 104,144 | 71,281 symbol, 31,306 export, 952 entry, 542 stub, 36 shared, 12 call, 9 gap, 6 unwind | 2,447 | 3,400 (712) | 7 / 1,033 | 94.41% | 5.40% | 0.18% | 421 B |
+| `zig` | 188,846 | 188,143 unwind, 679 entry, 20 call, 3 gap, 1 code-ref | 1,780 | 22,341 (12,001) | 121 / 300 | 97.08% | 2.18% | 0.74% | 0 |
+| `bun` (551 exports, no other hints) | 88,076 | 37,353 call, 27,789 pointer, 8,765 shared, 7,205 gap, 5,988 code-ref, 551 export, 408 stub, 17 entry | 2,120 | 6,741 (2,620) | 3,196 / 1,964 | 98.05% | 1.56% | 0 | 0.38% |
+| `sqlite-gcc-O2` | 1,646 | 1,599 symbol, 42 stub, 5 entry | 0 | 48 (0) | 0 / 0 | 94.5% | 5.5% | 0 | 0 |
+| `sqlite-pe-O2.exe` | 2,188 | 2,084 unwind, 47 pointer, 37 call, 17 gap, 3 entry | 8 | 100 (0) | 0 / 1 | 97.4% | 2.6% | 0 | 0 |
+| `lua-gcc-O2` | 778 | 691 symbol, 82 stub, 5 entry | 28 | 47 (5) | 0 / 0 | 90.8% | 8.3% | 0.45% | 0 |
 
 `discover_stats --check` on all of them: every `FuncGraph` validates, every block decodes instruction by
 instruction exactly to its end, and no byte is owned by two functions (godot 3.0 M blocks, node 1.8 M,
@@ -506,20 +520,20 @@ to them; the rest are jumped to from several functions or not reached.
 Per binary: tables with a proven bound, tables recovered without one (heuristic, marked), and jumps left
 `IndirectJump` (`tests/corpus.rs`, `jump_tables`).
 
-| Binary | Proven | Unproven bound | Unresolved, fed by a table load | Unresolved, other | Through an import slot |
-| --- | --- | --- | --- | --- | --- |
-| `sqlite-gcc-O2` (and `-stripped`) | 48 | 0 | 0 | 55 | 43 |
-| `sqlite-gcc-O0` / `-O3` / `-Os` | 41 / 57 / 40 | 0 / 0 / 1 | 0 | 2 / 118 / 53 | 41 / 43 / 42 |
-| `sqlite-gcc-O2-distro` | 76 | 1 | 0 | 110 | 103 |
-| `sqlite-clang-O2` | 68 | 0 | 0 | 84 | 45 |
-| `sqlite-pe-O2.exe` | 100 | 0 | 0 | 84 | 104 |
-| `lua-gcc-O2` | 42 | 5 | 0 | 8 | 82 |
-| `lua-pe-O2.exe` | 80 | 31 | 0 | 11 | 116 |
-| `minigzip-gcc-O2` | 3 | 0 | 0 | 2 | 29 |
-| `m-gcc-O2` / `m-clang-O2` / `m-pe-O2.exe` | 2 / 2 / 36 | 0 | 0 | 2 / 0 / 0 | 7 / 7 / 42 |
+| Binary | Proven | Unproven bound | Unresolved, fed by a table load | Unresolved, other (before) | Tail calls through a pointer | Through an import slot |
+| --- | --- | --- | --- | --- | --- | --- |
+| `sqlite-gcc-O2` (and `-stripped`) | 48 | 0 | 0 | 0 (55) | 55 | 43 |
+| `sqlite-gcc-O0` / `-O3` / `-Os` | 41 / 57 / 40 | 0 / 0 / 1 | 0 | 0 (2 / 118 / 53) | 2 / 118 / 53 | 41 / 43 / 42 |
+| `sqlite-gcc-O2-distro` | 76 | 1 | 0 | 0 (110) | 110 | 103 |
+| `sqlite-clang-O2` | 68 | 0 | 0 | 0 (84) | 84 | 45 |
+| `sqlite-pe-O2.exe` | 100 | 0 | 0 | 1 (84) | 83 | 104 |
+| `lua-gcc-O2` | 42 | 5 | 0 | 0 (8) | 8 | 82 |
+| `lua-pe-O2.exe` | 80 | 31 | 0 | 4 (11) | 7 | 116 |
+| `minigzip-gcc-O2` | 3 | 0 | 0 | 0 (2) | 2 | 29 |
+| `m-gcc-O2` / `m-clang-O2` / `m-pe-O2.exe` | 2 / 2 / 36 | 0 | 0 | 0 (2 / 0 / 0) | 2 / 0 / 0 | 7 / 7 / 42 |
 
-The unresolved jumps of `sqlite-gcc-O2`, `sqlite-clang-O2`, `lua-gcc-O2` and `sqlite-pe-O2.exe` were
-listed with `discover_stats --indirect` and read against `objdump -d -M intel`:
+The jumps left unresolved before the stack depth (`sqlite-gcc-O2`, `sqlite-clang-O2`, `lua-gcc-O2`,
+`sqlite-pe-O2.exe`) had been listed with `discover_stats --indirect` and read against `objdump -d -M intel`:
 
 | Kind | gcc | clang | PE | Lua |
 | --- | --- | --- | --- | --- |
@@ -528,23 +542,106 @@ listed with `discover_stats --indirect` and read against `objdump -d -M intel`:
 | `jmp [reg+disp]`: method or callback pointer in an object | 8 | 1 | 1 | 0 |
 | `jmp reg`, register loaded further up (same kinds) | 8 | 8 | 10 | 3 |
 
-All are tail calls through function pointers; none is a missed table. With `--proven-tables-only` Lua
-additionally loses the VM dispatch (`luaV_execute`: `and eax,0x7f` allows 128 values, `disptab` has 83
-labels and is followed by a zero word; five jumps share the table) and the three SQLite builds lose
-nothing. Before the last two prover changes the same reading had found `sqlite3GetToken` unresolved in
-all three SQLite builds (a guarded index read from the `aiClass` byte array, mistaken for a two-level
-table) and `inflateBack` in zlib (first dispatch with a constant state); both are tests now.
+All are tail calls through function pointers; none is a missed table. Rule D1 classifies every one of
+them, except one in `sqlite-pe-O2.exe` (`jmp [rip+x]` after `add rsp, 0x1028` in a function whose frame
+is allocated through `___chkstk_ms`: depth unknown) and four in `lua-pe-O2.exe` (the same). With
+`--proven-tables-only` Lua additionally loses the VM dispatch (`luaV_execute`: `and eax,0x7f` allows 128
+values, `disptab` has 83 labels and is followed by a zero word; five jumps share the table) and the three
+SQLite builds lose nothing. Before the last two prover changes the same reading had found
+`sqlite3GetToken` unresolved in all three SQLite builds (a guarded index read from the `aiClass` byte
+array, mistaken for a two-level table) and `inflateBack` in zlib (first dispatch with a constant state);
+both are tests now.
 
-What is still unresolved although a table at a constant address feeds the jump (godot 18, node 9, zig
-122): a table one of whose targets is the entry of a fragment that several functions reach (so it cannot
-be merged), and tables with fewer than three plausible entries.
+What is still unresolved although a table at a constant address feeds the jump, read against `objdump`:
+godot 4 (was 18): three `jmp rax` after an epilogue that load from an array of code pointers whose
+entries are stage-2 candidates (unknown entry depth, so no "function" for D1), one switch; node 7 (was
+9): `movzx ecx, byte [rcx+T]; and ecx, 7; jmp [rcx*8+T2]` in V8 and ICU switches with a `.cold` part
+among the targets that several functions reach (so it can neither be merged nor be a case); zig 121
+(was 122), a sample of 5: LLVM switches whose index has no unsigned bound (a signed compare, a byte
+load minus a constant) and whose table the unproven-bound heuristic did not accept (fewer than three
+strictly plausible entries). None is a tail call.
+
+### Stack depth: what changed
+
+Discovery before and after the depth rules (same machine, same corpus; `discover_stats`, default
+options). *Exits on a frame*: jumps, fall-ins and unresolved indirect jumps at a known non-zero depth
+after the change; before it, the stack stage's count of functions with a tail call "at another offset".
+
+| Binary | Functions | Merged fragments | noreturn | Tail exits | Unresolved table-fed / other | Tail calls through a pointer | Calls taken not to return | Exits on a frame (depth unknown) | Unreached in functions |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `godot-win64.exe` | 138,419 → 137,832 | 3,411 → 3,873 | 503 → 265 | 51,420 → 46,729 | 18 / 6,036 → 4 / 30 | 6,013 | 2,391 | 2,966 functions → 46 (359) | 179,123 → 189,267 B |
+| `node` | 104,144 → 104,144 | 1,766 → 1,766 | 2,433 → 2,447 | 29,887 → 29,693 | 9 / 3,814 → 7 / 1,033 | 2,783 | 30 | 613 (246) | 76,592 → 76,788 B |
+| `zig` | 188,851 → 188,846 | 1 → 6 | 571 → 1,780 | 64,040 → 62,401 | 122 / 4,894 → 121 / 300 | 4,594 | 1,336 | 783 (11) | 781,395 → 786,079 B |
+| `bun` | 89,013 → 88,076 | 7,012 → 8,509 | 2,590 → 2,120 | 83,191 → 80,148 | 3,205 / 3,384 → 3,196 / 1,964 | 1,420 | 91 | 5,676 (72,988) | 27 → 27 B |
+| `sqlite-*`, `lua-*`, `minigzip`, `m-*`, `cpp-gcc-O2` | unchanged | unchanged | unchanged | unchanged | see the table above | see above | 0 (1 in `cpp-gcc-O2`) | 0 (≤ 1) | unchanged |
+
+*Tail exits*: jumps, conditional jumps and fall-ins to other functions (`Stats::tail_exits`; before, the
+same block ends counted on the graphs). On godot the 4,691 fewer are the 2,391 cut fall-ins and the
+jumps into fragments that are now parts.
+
+What the 2,966 godot functions had: 4,113 exits at a non-zero depth (counted on a build with the depth
+but before rules D2 and D3): 2,616 fall-ins, 2,611 of them right after `call X; nop` into the next
+function or fragment, with a callee discovery could not prove noreturn (statically linked
+`std::__throw_*`, `std::terminate` and `__cxa_*` helpers have landing pads, which keeps the inference
+away; some are mutually recursive; `_assert` is not in the import catalogue); 1,346 conditional jumps and
+128 jumps into cold fragments that two "functions" reached, the parent and the previous fragment falling
+into it (the same fall-ins), or that the shared-code rule had already made `SharedTail` heads for that
+reason (and that stayed `Hinted` after the sharing went away); 19 unresolved indirect jumps (switches);
+4 conditional fall-outs. The existing rules did not catch them because each of those fragments had two
+jumpers (the fragment rule needs exactly one, and a fall-in after an unproven noreturn call counted as
+one), or had become `Hinted`, which only a jump table merges; `FRAME_AT_START` itself was right for all
+of them.
+
+Where the 30 remaining godot exits on a frame go: cold fragments that two parents jump to (shared cold
+code; 2 jumpers, so not merged), and jumps into `SharedTail` heads. The 359 at an unknown depth are in 21
+functions whose frame is allocated through `___chkstk_ms` (`sub rsp, rax`).
+
+The extra `bytes_unreached` (godot 10 KB) are code after calls that were found not to return: landing
+pads after a call of `__cxxabiv1::__terminate`, which is now proven noreturn (its call of
+`std::terminate`, its mutually recursive partner, is followed by gcc's `nop` and the next function).
+The godot noreturn count drops because 407 noreturn cold fragments are now parts of their functions; 169
+functions are newly proven. zig gains 1,209 noreturn functions: LLVM writes no code after a call of a
+panic function, and those callers end in such calls.
+
+Effect on the stack stage (`stack_corpus --check 4 --reasons`, godot `--check 2`; *fully proven*: every
+callee-saved register preserved, every exit balanced):
+
+| Binary | Fully proven before | after | Checker: violations / differences |
+| --- | --- | --- | --- |
+| `godot-win64.exe` | 128,650 (92.9 %) | 136,781 (99.2 %) | 0 / 0 (273,410 runs) |
+| `sqlite-gcc-O2` | 1,596 (97.0 %) | 1,645 (99.9 %) | 0 / 0 |
+| `sqlite-clang-O2` | 1,576 (96.1 %) | 1,636 (99.8 %) | 0 / 0 |
+| `sqlite-pe-O2.exe` | 2,111 (96.5 %) | 2,171 (99.2 %) | 0 / 0 |
+| `sqlite-gcc-O2-distro` | 2,034 (94.6 %) | 2,139 (99.5 %) | 0 / 0 |
+| `lua-gcc-O2` | 748 (96.1 %) | 754 (96.9 %) | 0 / 0 |
+| `sqlite-gcc-O0`, `m-*` | unchanged | unchanged | 0 / 0 |
+
+godot, the functions not fully proven by first reason, before → after: exit at another offset 2,966 → 12;
+unresolved indirect jump 4,923 → 204 (the rest are unproven-bound tables, whose default the lifter
+leaves unresolved); no exit at all 1,319 → 270 (functions whose only exits were unresolved jumps, and
+noreturn fragments now merged); stack pointer unknown 275 → 268 (stack probes); callee-saved register not
+proven 286 → 297. Verifier and checker found nothing on any binary; `fast-decomp selfcheck` passes on the
+17 x86-64 binaries of `small/` and `bin/` and on a 20,000-function sample of godot.
 
 
 ## Known misses and limits
 
-- **Indirect tail calls are not classified.** `jmp rax`, `jmp [rdi+0x48]`, `jmp [rip+global]` stay
-  `IndirectJump` (sqlite: 55 to 118 per build, all of this kind when checked against `objdump`; godot:
-  about 6,000). Proving them tail calls needs the stack depth at the jump; a later stage has it.
+- **Indirect jumps rule D1 leaves alone** (godot 30, node 1,033, zig 300, bun 1,964): at a non-zero
+  depth (switches whose table base is in a register from another block, interpreter dispatch), at an
+  unknown depth (below), or with a target that is not only a pointer (`[base + i*56 + 0x18]`: a method
+  pointer in an array of structures; a value through `cmov` or returned by a call; godot 16 at depth 0).
+- **Unknown depths.** A frame allocated through a stack probe (`mov eax, N; call ___chkstk_ms;
+  sub rsp, rax`: the probe preserves `rax`, which discovery does not assume; godot 21 functions with 359
+  exits), `and rsp, -N` without a frame pointer, `alloca` without one, and the entries listed under *Depth
+  at the entry*. ELF fragments (`.cold` symbols, `FRAME_AT_START` FDEs) have an unknown depth until they
+  are merged: the CFA offset of the FDE's first instruction is not exposed by `fd-image`; with it, rule D2
+  could cut the fall-ins of ELF fragments that stay separate.
+- **Rule D2 is a heuristic in two places**: an unproven callee is taken not to return from one call site
+  because the code after it is impossible; and the fall-in into a fragment at the depth it expects relies
+  on gcc's SEH `nop`. Both are marked (`heuristic` diagnostic) unless the callee is proven noreturn.
+- **Shared code on a frame**: cold code that two parents jump to stays a function of its own (`Weak` or
+  `Hinted` with two jumpers), entered at a non-zero depth (godot: 30 exits, 7 functions the stack stage
+  sees "at another offset"). It is shared code, not a function; `FuncGraph` has no way to say so yet.
 - **Guards that the chain does not connect to the index** make a table unproven instead of proven: a
   bound checked on a memory cell while the index sits in a register loaded in another block (SQLite's
   `yy_reduce`, 348 cases, in the `-Os` build), an index bounded by a loop counter (V8), a dispatch block
@@ -555,15 +652,23 @@ be merged), and tables with fewer than three plausible entries.
 - **Unresolved tables hide code.** Blocks reached only through an unresolved jump are not in the graph.
   Inside a known function range they are counted (`bytes_unreached`) and nothing is made of them;
   without ranges (code-only images) the pointer and gap stages make functions of the case blocks.
-- **Exception landing pads** are not blocks of their function: no static edge reaches them (godot: most
-  of the 0.6% `bytes_unreached`). Reading the LSDA / `.pdata` handler data would add them.
+- **Exception landing pads** are not blocks of their function: no static edge reaches them (godot 0.20 %
+  of the code, zig 0.74 %, `cpp-gcc-O2` 305 bytes are "unreached in functions"). Adding them needs the
+  call-site tables (Itanium LSDA in `.gcc_except_table`, which mingw's `__gxx_personality_seh0` also uses
+  behind the `.pdata` handler; `__CxxFrameHandler3/4` and `__C_specific_handler` scope tables for MSVC)
+  and a way to say in `FuncGraph` that a call may continue at a landing pad: see the proposal in the
+  report of the `discover-fix` work package (an exceptional edge from the block holding the call to the
+  pad, which the lifter turns into a second continuation of the call).
 - **Frameless cold parts without a symbol** (an FDE with an ordinary frame, reached by one conditional
-  jump) stay separate functions, tail-called by their parent: 1 in stripped SQLite, none merged wrongly.
+  jump at depth 0) stay separate functions, tail-called by their parent: 1 in stripped SQLite, none
+  merged wrongly. (With a frame on the stack at the jump, rule D3 merges them.)
   The reverse error, merging a real function that is only tail-called once and has no symbol or ordinary
   unwind record, happens only without hints (22 of 1,637 SQLite functions in code-only mode).
 - **Mutually recursive noreturn functions** are not proven; functions under exception handlers are
-  never inferred noreturn.
-- **A conditional jump both of whose ways leave the function** ends its block `Unknown`.
+  never inferred noreturn. Rule D2 finds the call sites of such callees when the compiler wrote nothing
+  after them (godot `std::terminate` / `__cxxabiv1::__terminate`).
+- **A conditional jump both of whose ways leave the function** ends its block `Unknown` (godot 0, node 1:
+  not worth a new block end).
 - **Code-only images** (bun): every result of stages 2 and 3 is a heuristic. Targets of unresolved
   absolute tables are accepted as functions; data inside code that happens to decode cleanly is too.
 - **Images whose executable ranges lie beyond 2 GiB from the image base** are ignored with a diagnostic.

@@ -77,10 +77,10 @@ pub(crate) enum StackOp {
     SetFrame(i32),
     /// Stack pointer := frame register + `n`.
     FromFrame(i32),
-    /// Stack pointer := frame register, then pop the frame register (`leave`).
+    /// Stack pointer := frame register, then pop the 8-byte frame register (`leave`).
     Leave,
-    /// Push the frame register, frame register := stack pointer, stack pointer moves down by
-    /// `n` (`enter n, 0`).
+    /// Push the 8-byte frame register, frame register := stack pointer, stack pointer moves
+    /// down by `n` (`enter n, 0`).
     Enter(i32),
     /// The frame register gets a value the analysis does not follow.
     ClobberFrame,
