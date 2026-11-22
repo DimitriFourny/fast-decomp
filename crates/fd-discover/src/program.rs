@@ -249,6 +249,11 @@ pub enum Thunk {
     /// of the object's vtable (MSVC's `vcall` thunk, the target of a pointer to a virtual
     /// member function).
     VirtualCall { offset: u32 },
+    /// `jmp rax`: forwards to the address its caller put in `rax`. MSVC's Control Flow Guard
+    /// dispatch without the check (`_guard_dispatch_icall_nop`), which an image built with
+    /// `/guard:cf` objects but linked without guard tables calls through
+    /// `__guard_dispatch_icall_fptr` for every indirect call.
+    JumpRax,
 }
 
 /// One function of a [`Program`].
@@ -358,6 +363,7 @@ impl Program {
                 Thunk::Jump { target } => (1, target.0, 0),
                 Thunk::ThisAdjust { target, delta } => (2, target.0, delta as u64),
                 Thunk::VirtualCall { offset } => (3, u64::from(offset), 0),
+                Thunk::JumpRax => (4, 0, 0),
             };
             h.add(u64::from(*f) | kind << 32);
             h.add(a);

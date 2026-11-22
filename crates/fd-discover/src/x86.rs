@@ -401,6 +401,12 @@ impl Isa for X86 {
             matches!(j.code(), Code::Jmp_rel32_64 | Code::Jmp_rel8_64).then(|| Va(j.near_branch_target()))
         };
         match &code[..len] {
+            [j] if j.code() == Code::Jmp_rm64
+                && j.op0_kind() == OpKind::Register
+                && j.op0_register() == Register::RAX =>
+            {
+                Some(Thunk::JumpRax)
+            }
             [j] => direct(j).map(|target| Thunk::Jump { target }),
             [adjust, j]
                 if adjust.op0_kind() == OpKind::Register && adjust.op0_register() == Register::RCX =>
