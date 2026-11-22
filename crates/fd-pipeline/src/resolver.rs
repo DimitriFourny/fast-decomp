@@ -249,12 +249,6 @@ impl ImportSpecs {
         self.specs.get(import as usize)?.as_ref()
     }
 
-    /// Imports whose facts the lifter uses / with name evidence only.
-    pub fn counts(&self) -> (usize, usize) {
-        let lifted = self.specs.iter().flatten().filter(|s| s.lift).count();
-        (lifted, self.specs.iter().flatten().count() - lifted)
-    }
-
     /// The prototypes of the image's own functions whose symbol name a library declares (name
     /// evidence only: statically linked C runtime functions), sorted by function.
     pub fn own_prototypes(

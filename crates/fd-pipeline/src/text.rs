@@ -434,7 +434,7 @@ pub(crate) fn write_interface(
     func: &fd_ir::Function,
     facts: &fd_analysis::Facts,
 ) {
-    use fd_analysis::interface::{CalleeKind, Evidence, Loc, ResultKind, ValueClass};
+    use fd_analysis::interface::{Evidence, Loc, ResultKind, ValueClass};
     let isa = func.isa();
     let reg_name = |reg: fd_ir::RegId| isa.reg(reg).map_or("?", |d| d.name);
     let ty = |class: ValueClass, bits: u16| match (class, bits) {
@@ -533,65 +533,4 @@ pub(crate) fn write_interface(
         let _ = write!(out, "; {} bytes of stack arguments", s.stack_bytes);
     }
     out.push('\n');
-    for call in &i.calls {
-        let _ = write!(out, " *   {} {} ", if call.tail { "tail" } else { "call" }, func.inst_va(call.call));
-        let site = func.inst_va(call.call);
-        if let Some(import) = names.import_at(site) {
-            comment(out, import);
-        } else if let Some(name) = call.target.and_then(|t| names.function_at(t)) {
-            comment(out, name);
-        } else if let Some(target) = call.target {
-            let _ = write!(out, "{target}");
-        } else {
-            out.push_str("(indirect)");
-        }
-        out.push('(');
-        for (n, arg) in i.call_args(call).iter().enumerate() {
-            if n > 0 {
-                out.push_str(", ");
-            }
-            if call.variadic_from == Some(n as u32) {
-                out.push_str("... ");
-            }
-            match arg.loc {
-                Loc::Reg(reg) => out.push_str(reg_name(reg)),
-                Loc::Stack(off) => {
-                    let _ = write!(out, "stack+{off:#x}");
-                }
-            }
-            match arg.value {
-                Some(v) => {
-                    let _ = write!(out, "={v}");
-                }
-                None => out.push_str("=?"),
-            }
-            if let Some(name) = arg.name {
-                out.push(' ');
-                comment(out, name);
-            }
-            if arg.store_removable {
-                out.push_str(" (store hidden)");
-            }
-        }
-        if call.variadic_from == Some(i.call_args(call).len() as u32) {
-            out.push_str(if i.call_args(call).is_empty() { "..." } else { ", ..." });
-        }
-        out.push(')');
-        let results: Vec<_> = call.results.iter().flatten().collect();
-        if !results.is_empty() {
-            out.push_str(" ->");
-            for reg in results {
-                let _ = write!(out, " {}", reg_name(*reg));
-                if !call.semantic.contains(*reg) {
-                    out.push_str(" (returned)");
-                }
-            }
-        }
-        let kind = match call.callee {
-            CalleeKind::Summary => "summary",
-            CalleeKind::Proto => "prototype",
-            CalleeKind::Unknown => "unknown callee",
-        };
-        let _ = writeln!(out, "  [{kind}, {}]", call.evidence.name());
-    }
 }

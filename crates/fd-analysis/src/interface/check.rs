@@ -50,6 +50,11 @@ pub fn check_summary(
                 if op == Op::IndirectJump && i >= head && !arg_regs.contains(site_regs[i - head]) {
                     continue;
                 }
+                // The base of a partial register write: whether its remaining bits are used is a
+                // bit-level question the marking answers and this check does not.
+                if op == Op::Insert && i == 0 {
+                    continue;
+                }
                 if !summary.reads.contains(data.reg()) {
                     return Err(format!(
                         "{} reads entry {} (at {}) but the summary does not",
