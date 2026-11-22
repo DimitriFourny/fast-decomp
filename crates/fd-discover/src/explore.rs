@@ -23,7 +23,7 @@ const WINDOW: u32 = 192;
 const MAX_CHAIN_BLOCKS: usize = 16;
 const MAX_CHAIN_BYTES: u32 = 2048;
 /// Most predecessors of a dispatch block whose ways in are proven one by one.
-const MAX_SPLIT_PREDECESSORS: usize = 8;
+const MAX_SPLIT_PREDECESSORS: usize = 4;
 /// A function with more blocks gets no whole-function register facts (cut-off).
 const MAX_FACT_BLOCKS: usize = 200_000;
 /// Times a function is explored again after a jump-table proof failed on the final graph;
@@ -112,6 +112,10 @@ pub(crate) struct Explorer<'c, 'a, I: Isa> {
     blocks: Vec<Block>,
     block_calls: Vec<Call>,
     preds: Vec<(u32, u32)>,
+    /// Every predecessor of every block, grouped by block: those of block `b` are
+    /// `pred_list[pred_start[b]..pred_start[b + 1]]`.
+    pred_start: Vec<u32>,
+    pred_list: Vec<u32>,
     fact_cache: Vec<(u8, Vec<Option<RegFact>>)>,
     effect_cache: HashMap<(u32, u32, u8), RegEffect>,
     weak_hits: Vec<u32>,
@@ -157,6 +161,8 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
             blocks: Vec::new(),
             block_calls: Vec::new(),
             preds: Vec::new(),
+            pred_start: Vec::new(),
+            pred_list: Vec::new(),
             fact_cache: Vec::new(),
             effect_cache: HashMap::new(),
             weak_hits: Vec::new(),
@@ -650,7 +656,26 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
                 preds[succ].1 = index as u32;
             });
         }
+        let (mut start, mut list) = (std::mem::take(&mut self.pred_start), std::mem::take(&mut self.pred_list));
+        start.clear();
+        let mut total = 0;
+        for &(count, _) in &preds {
+            start.push(total);
+            total += count;
+        }
+        start.push(total);
+        list.clear();
+        list.resize(total as usize, 0);
+        let mut fill = start.clone();
+        for index in 0..self.blocks.len() {
+            self.for_successors(index, |succ| {
+                list[fill[succ] as usize] = index as u32;
+                fill[succ] += 1;
+            });
+        }
         self.preds = preds;
+        self.pred_start = start;
+        self.pred_list = list;
     }
 
     /// The block holding the instruction at `va` and the straight-line chain of sole
@@ -694,14 +719,13 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
         if top_start == self.entry || !(2..=MAX_SPLIT_PREDECESSORS).contains(&count) {
             return None;
         }
-        let mut preds = Vec::with_capacity(count);
-        for index in 0..self.blocks.len() {
-            let mut into = false;
-            self.for_successors(index, |succ| into |= succ == top);
-            if into {
-                preds.push(index);
-            }
-        }
+        let mut preds: Vec<usize> = self
+            .pred_list
+            .get(self.pred_start[top] as usize..self.pred_start[top + 1] as usize)?
+            .iter()
+            .map(|&p| p as usize)
+            .collect();
+        preds.dedup();
         let mut best: Option<TableProof> = None;
         let mut hits = Vec::new();
         for pred in preds {
