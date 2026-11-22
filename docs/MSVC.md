@@ -161,6 +161,36 @@ What is left, read by hand:
 - Strings: 7,298 UTF-8 and 67 UTF-16 referenced (`u"Software\\Microsoft\\DirectMusic"`).
 - Constants: `__real@…`/`__xmm@…` live in `.rdata` and fold like any read-only constant.
 
+## fd-classes without RTTI (`/GR-`)
+
+Commercial games are often built `/GR-`: no complete object locator in front of the vftables,
+no type descriptors, no symbols, and the vftables of a translation unit back to back in
+`.rdata`. The class model then takes its tables from the code that installs them (CLASSES.md
+section 4): `lea rax, [rip+vftable]; mov [rcx], rax` in a constructor or destructor, at an
+allocation site after `operator new`, at `[rcx+k]` for a secondary vftable whose entries hold an
+adjustor thunk (`sub rcx, k; jmp`); the runs of function pointers are split where the code
+refers to the next table. The ABI without RTTI is MSVC's when the image's exception handling is
+FH3/FH4 data, it imports or exports `??`-decorated names or the C++ runtime (`_purecall`,
+`_CxxThrowException`), or Microsoft's linker wrote it (the `Rich` record between the DOS stub and
+the PE header; mingw's GNU ld writes none): destructor slots are then the scalar deleting
+destructors (slot functions that free `this`), and a secondary table's override is entered with
+`this` at the subobject.
+
+Measured by ignoring OpenTTD's RTTI (`--no-class-metadata`): 1,145 of its 1,158 vftables found
+(none wrong, 1,144 of the right length; 24 of 33 secondary tables, all at the right offset), the
+13 others `std::basic_iostream`'s virtual-base vftables and secondaries without thunks; 562
+base edges (the same inference on the RTTI's class identities: 395 of them RTTI edges, all but
+one a true ancestry; CLASSES.md section 5); 1,121 classes, 6,760 functions
+named, 4,804 with a typed `this` (7,208 and 5,863 with RTTI). In an image with RTTI the locator
+word ends each table; without it, 5 of the 1,145 tables would run into a next table no code
+refers to. One real `/GR-` image was found (not in the corpus): `ninja.exe` 1.12.1 (the official
+win64 release, MSVC, `/GR-` per its `CMakeLists.txt`; 570 KB): its static C++ runtime has RTTI
+for 25 `std` classes, its own classes none; the code evidence gives 10 tables and 4 edges for
+them (`CommandRunner` with its two runners, `Status` with `StatusPrinter`, by slot counts and
+sizes against the source). The hand-built image of `fd-classes/tests/msvc.rs` is built both ways
+(`build_image_with(false)`): its three classes, the secondary table at `+8`, the two edges, the
+scalar deleting destructors and `Derived`'s 24-byte size come out of the code alone.
+
 ## What a second MSVC binary would confirm
 
 An image linked with `/OPT:REF,ICF` (most commercial builds): far fewer unreferenced functions,
@@ -170,4 +200,6 @@ which the summaries are computed for but which this image cannot test; an image 
 (`GUARD_CF`, a guard function table, `__guard_dispatch_icall_fptr` patched by the loader: the
 file still holds `_guard_dispatch_icall_nop`, and the patched dispatch also ends in `jmp rax`, so a
 call through `rax` stays the right reading, but this is untested); FH3-only code (VS 2017); `__vectorcall`
-game code; and the `int3`-after-noreturn habit on another code base before using it as evidence.
+game code; the `int3`-after-noreturn habit on another code base before using it as evidence; and
+a large `/GR-` game (vftables back to back, ICF-folded destructors) for the class model's code
+evidence.

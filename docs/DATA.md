@@ -161,16 +161,33 @@ relocations), the raw value (images without), or an import slot of `__cxa_pure_v
 `__cxa_deleted_virtual`, `_purecall` (pure virtual, entry 0). Its first word is the table's
 *address point*, except that up to two zero words in front of the run belong to the table (null
 slots: gcc leaves an abstract class's destructor slots null) when a `_ZTV` symbol starts at the
-header before them or the header's `type_info` word reads. (Null slots *inside* a table end the
-run here; the class model joins the pieces again, CLASSES.md section 2.) Evidence, from the words in front of it and from the code:
+header before them, the header's `type_info` word reads, or (both slots null) the header is a
+secondary table's inside a `_ZTV` symbol (a negative offset-to-top, a zero typeinfo: node had 39
+such tables read as primaries of classes of their own). (Null slots *inside* a table end the
+run here; the class model joins the pieces again, CLASSES.md section 2.) A run also ends where a
+symbol says another object starts: at the end of the sized `_ZTV` symbol that contains its
+start, at any data symbol inside it (V8's `kOpcodeHandlers`, an array of 256 handlers right
+behind a 3-slot vtable, made one table of 259 slots). Evidence, from the words in front of it and from the code:
 
 | Evidence | Rule |
 | --- | --- |
 | `symbol` | a `_ZTV…` symbol covers the header; class name: the symbol without `_ZTV` |
 | `rtti` | Itanium: the word before points to a `type_info` (its first word points into a `__cxxabiv1` type-info vtable: an import, a slot into a `_ZTVN10__cxxabiv1` symbol, or without symbols a slot into read-only data; its second word points at a mangled type name: `6Object`, `N5Godot4NodeE`, `St9type_info`, after a `*` for a type with internal linkage); the word before that an offset-to-top (not relocated, 0 or negative, above -16 MiB); class name: the type name |
 | `msvc` | the word before points to an `RTTICompleteObjectLocator` (signature 1, self RVA matching) whose type descriptor's name is `.?AV…`/`.?AU…` |
-| `layout` | Itanium without RTTI: an offset-to-top and a 0 typeinfo word in front; only in an image that shows C++ (a table with `symbol`/`rtti`, a `_Z` symbol, or a C++-only import such as `__cxa_pure_virtual`, `__gxx_personality_v0`) and has no table with `msvc` evidence (MSVC's C++ has no offset-to-top; its initializer arrays begin with zero words) |
+| `layout` | Itanium without RTTI: an offset-to-top and a 0 typeinfo word in front; only in an image that shows C++ (a table with `symbol`/`rtti`, a `_Z` symbol, or a C++-only import such as `__cxa_pure_virtual`, `__gxx_personality_v0`) and has no table with `msvc` evidence (MSVC's C++ has no offset-to-top; its initializer arrays begin with zero words); not when the header or the table lies inside a data symbol that is no vtable group (`_ZTV`, `_ZTC`): node's OpenSSL method structures (`aes_256_ocb`: an id, a zero field, then function pointers; 495 "tables") and `kOpcodeHandlers` behind two words of padding |
+| `code` | the machine code installs the address point before the function phase: stores it into the first word of an object, or as a secondary table (CLASSES.md section 4; `fd-classes` finds it, [`Vtables::add_code_evidence`] records it) |
 | `stored` | some function stores the address point into memory (the scan's `stored`) |
+
+**Code evidence.** `Vtables::candidate_words(view)` lists where the code can find a table: the
+words of runs without metadata evidence and up to two zero words right in front of one.
+`fd_classes::add_code_evidence` (CLASSES.md section 4) scans the code for them and calls
+`add_code_evidence(&[CodeUse { va, installed, secondary }])`: a run without metadata evidence is
+split at every address the code uses inside it (MSVC `/GR-` vftables have no header between
+them), starts at an installed null word in front of it, an installed address point gets `code`,
+a secondary table its `primary` (the primary table's address point) and `offset_to_top` (minus its
+subobject's offset). `Vtables::find_with(view, FindOptions { metadata: false })` ignores the
+symbols and the words in front of the runs (every run a bare candidate): the code evidence alone,
+for measuring what an image without RTTI and symbols gets (CLI `--no-class-metadata`).
 
 Runs without evidence (C structures of callbacks) are kept but not listed. Entries: slot index →
 function. Installers: the functions that store the address point (constructor and destructor
@@ -244,6 +261,10 @@ pointer tables.
   and libstdc++ stream classes, filled from the library at load time), correctly no table.
   Evidence of the 4,610 tables: `symbol,layout,stored` 3,366, `layout` 534, `symbol,layout` 366,
   `symbol,rtti,stored` 271, `symbol,stored` 33, `symbol,rtti` 30, `layout,stored` 6, `stored` 3.
+  The 534 `layout`-only tables were nearly all C structures inside data symbols (above): before
+  the run, with the symbol rules and the code evidence, node has `symbol|layout` 3,659,
+  `symbol|rtti` 407, `layout` 1, `symbol` 1, `code` 3 (Godot: `rtti` 8,450, `layout` 1,215,
+  `code` 2; OpenTTD: `msvc` 1,158).
 - Vtables of `small/cpp-gcc-O2` against `nm -C`: `vtable for Rect` (0x5d00) and `vtable for
   Circle` (0x5d30) are the two tables found, at address points 0x5d10 and 0x5d40, `symbol, rtti,
   stored`, class names `4Rect` / `6Circle`, installed by `main` (the inlined constructors).
@@ -279,8 +300,10 @@ smaller on PE images.
   `DIR64`) are excluded only where rule 5 or a slot overlap excludes them; a text relocation in
   read-only non-RELRO memory of an ELF (rare, `DT_TEXTREL`) would fold the unrelocated bytes.
 - The emitter has no `name + offset` form: accesses inside a named object print as numbers.
-- Headers list vtable membership only for tables whose evidence the image alone gives;
-  `stored`-only tables are in `vtables.tsv`.
+- Headers list vtable membership only for tables whose evidence the image and its code give
+  before the run; `stored`-only tables are in `vtables.tsv`.
+- In an image without metadata, adjacent tables are told apart only by the code referring to
+  each (CLASSES.md section 4).
 - Address evidence needs the constant to come from one machine instruction: `lea` plus a folded
   `add` (`&g.field`) is not recognised as a use of `g` (only the load or store through it is).
 - Strings and functions referenced only from data (a table of `const char *`, a callback
