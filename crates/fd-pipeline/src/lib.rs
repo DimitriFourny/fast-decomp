@@ -5,8 +5,11 @@
 
 mod cnames;
 mod context;
+mod demand;
+mod facts;
 mod json;
 mod names;
+mod resolver;
 mod run;
 mod schedule;
 mod session;

@@ -25,7 +25,7 @@ fn random_programs() {
     let mut facts = Facts::default();
     let mut checker = FrameChecker::new();
     let (mut func, mut optimized) = (Function::new(&test_isa::ISA), Function::new(&test_isa::ISA));
-    let ctx = Context { stack: StackContext::default() };
+    let ctx = Context { stack: StackContext::default(), interface: Default::default() };
     let (mut promoted, mut compared) = (0u64, 0u64);
     for seed in 0..count {
         for config in [
@@ -56,6 +56,7 @@ fn random_programs() {
                 frame: &facts.frame,
                 is_check: None,
                 canary: &[],
+                independent_answers: false,
             };
             match checker.check(&optimized, &func, &options) {
                 Ok(stats) => compared += u64::from(stats.runs),

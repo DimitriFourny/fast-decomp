@@ -8,6 +8,7 @@
 mod code;
 mod ctx;
 mod data;
+mod depth;
 mod driver;
 mod explore;
 mod finalize;

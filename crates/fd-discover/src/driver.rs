@@ -17,7 +17,8 @@ use rayon::prelude::*;
 use crate::Options;
 use crate::code::{AddrMap, AddrSet, AtomicBits, Bits, NONE};
 use crate::ctx::{Ctx, normalize_ranges};
-use crate::data::{Diag, FuncData, IMPORT_TAG, Kind};
+use crate::data::{Diag, FuncData, IMPORT_TAG, Kind, flag};
+use crate::depth;
 use crate::explore::Explorer;
 use crate::isa::{Cursor, Flow, Isa};
 use crate::program::Source;
@@ -58,6 +59,10 @@ pub(crate) struct Func {
     pub explored: bool,
     /// Its instructions overlap another function's at different boundaries; accepted as is.
     pub overlap: bool,
+    /// It was made a function because two functions reach its code (a shared-code head, or a
+    /// part another function left for). The stack depth does not merge it back: whatever
+    /// shared it would only share it again.
+    shared: bool,
     /// Its blocks are marked in the driver's `owned` bitmap.
     claimed: bool,
     pub data: FuncData,
@@ -114,8 +119,6 @@ pub(crate) struct Driver<'a, I: Isa> {
     /// by its static control flow (exception landing pads, cases of an unresolved jump table):
     /// no function is made of it.
     hint_ranges: Vec<(u32, u32)>,
-    /// Entries whose evidence is `Weak`.
-    fragile: Bits,
     /// Candidate bytes that were tried and rejected.
     junk: Bits,
     /// Code that directly follows a call proven not to return and that nothing else reaches:
@@ -170,7 +173,7 @@ impl<'a, I: Isa> Driver<'a, I> {
             .collect();
         normalize_ranges(&mut hint_ranges);
         let junk = Bits::new(&ctx.space);
-        let (dead, noreturn_ends, fragile) = (junk.clone(), junk.clone(), junk.clone());
+        let (dead, noreturn_ends) = (junk.clone(), junk.clone());
         Driver {
             funcs: Vec::new(),
             by_entry: AddrMap::default(),
@@ -185,7 +188,6 @@ impl<'a, I: Isa> Driver<'a, I> {
             unwind_unreliable: image.warnings().iter().any(|w| w.table == Table::Unwind),
             stub_ranges,
             hint_ranges,
-            fragile,
             junk,
             dead,
             noreturn_ends,
@@ -238,16 +240,16 @@ impl<'a, I: Isa> Driver<'a, I> {
     fn add_function(&mut self, entry: u32, source: Source, evidence: Evidence) -> bool {
         if evidence == Evidence::Strong {
             self.ctx.strong.set(entry);
+            // Named or called: entered with only the return address on the stack.
+            self.ctx.entry_depth.remove(&entry);
+        }
+        if self.ctx.part_owner.remove(&entry).is_some() {
+            self.ctx.parts.clear(entry);
         }
         if let Some(&id) = self.by_entry.get(&entry) {
             let func = &mut self.funcs[id as usize];
             func.source = func.source.min(source);
             func.evidence = func.evidence.max(evidence);
-            if func.evidence == Evidence::Weak {
-                self.fragile.set(entry);
-            } else {
-                self.fragile.clear(entry);
-            }
             if func.alive {
                 return false;
             }
@@ -265,13 +267,11 @@ impl<'a, I: Isa> Driver<'a, I> {
                 alive: true,
                 explored: false,
                 overlap: false,
+                shared: false,
                 claimed: false,
                 data: FuncData::default(),
             });
             self.by_entry.insert(entry, id);
-            if evidence == Evidence::Weak {
-                self.fragile.set(entry);
-            }
             self.dirty.push(id);
         }
         self.ctx.entries.set(entry);
@@ -336,6 +336,34 @@ impl<'a, I: Isa> Driver<'a, I> {
                 HintSource::Symbol => continue,
             };
             self.add_function(rva, Source::UnwindHint, evidence);
+        }
+        // A fragment runs on the frame of the function it was split off: its depth at the entry
+        // is what its unwind record says, or unknown.
+        let mut fragments: Vec<(u32, i32)> = cold.iter().map(|&rva| (rva, depth::UNKNOWN)).collect();
+        for hint in image.function_hints() {
+            let Some(rva) = code(self, hint.start) else { continue };
+            let unwind = I::unwind_depth(image, hint);
+            if hint.flags.contains(HintFlags::FRAME_AT_START) || hint.flags.contains(HintFlags::CHAINED) {
+                fragments.push((rva, unwind.filter(|u| u.0 == 0).map_or(depth::UNKNOWN, |u| u.1)));
+            } else if let Some((offset, at)) = unwind.filter(|u| u.0 > 0 && u.1 > 0) {
+                self.ctx.prologue_depth.insert(rva, (offset, at));
+            }
+        }
+        // A known depth wins over an unknown one; two different ones make it unknown.
+        fragments.sort_unstable();
+        fragments.dedup();
+        for &(rva, at_start) in &fragments {
+            if self.ctx.strong.get(rva) {
+                continue;
+            }
+            let known = self.ctx.entry_depth.entry(rva).or_insert(at_start);
+            if *known != at_start {
+                *known = if *known == depth::UNKNOWN || at_start == depth::UNKNOWN {
+                    (*known).max(at_start)
+                } else {
+                    depth::UNKNOWN
+                };
+            }
         }
     }
 
@@ -536,7 +564,8 @@ impl<'a, I: Isa> Driver<'a, I> {
     /// taken, and that exactly one other function jumps to belongs to that function.
     fn merge_weak(&mut self) -> bool {
         if !std::mem::take(&mut self.weak_dirty)
-            || !self.funcs.iter().any(|f| f.alive && f.evidence != Evidence::Strong)
+            || (self.ctx.part_owner.is_empty()
+                && !self.funcs.iter().any(|f| f.alive && f.evidence != Evidence::Strong))
         {
             return false;
         }
@@ -548,36 +577,55 @@ impl<'a, I: Isa> Driver<'a, I> {
             /// Some reference is an entry of a jump table that is blocked by this fragment. The
             /// table's slots then explain why the fragment's address is stored in data.
             table: bool,
+            /// Some jump or fall-in leaves with the stack not at the jumper's entry depth: the
+            /// code it enters runs on the jumper's frame, it is no function entry.
+            on_frame: bool,
         }
         let ctx = &self.ctx;
-        // Fragments that block a jump table, whatever their evidence short of `Strong`.
-        let blocking: AddrSet = self
-            .funcs
-            .iter()
-            .filter(|f| f.alive && f.explored)
-            .flat_map(|f| f.data.blocked.iter().copied())
-            .filter(|&t| ctx.entries.get(t) && !ctx.strong.get(t))
-            .collect();
-        let fragile = &self.fragile;
-        let wanted = |rva: u32| fragile.get(rva) || (!blocking.is_empty() && blocking.contains(&rva));
-        // (target, function, by a jump rather than a blocked table), in function order.
-        let references: Vec<(u32, u32, bool)> = self
+        // Every entry short of `Strong` may turn out to be a fragment; and a part merged into
+        // one function that another one leaves for is reached from two functions.
+        let wanted = |rva: u32| (ctx.entries.get(rva) && !ctx.strong.get(rva)) || ctx.parts.get(rva);
+        // (target, function, by a jump rather than a blocked table, on the jumper's frame), in
+        // function order.
+        let references: Vec<(u32, u32, bool, bool)> = self
             .live()
             .flat_map_iter(|(id, func)| {
-                let jumps = func.data.blocks.iter().filter_map(|b| b.exit_target()).map(|t| (t, true));
-                let tables = func.data.blocked.iter().map(|&t| (t, false));
+                let data = &func.data;
+                let jumps = data
+                    .exits
+                    .iter()
+                    .map(|&(target, depth)| (target, true, depth != 0 && depth != depth::UNKNOWN));
+                let tables = data.blocked.iter().map(|&t| (t, false, false));
                 jumps
                     .chain(tables)
-                    .filter(|&(target, _)| target != func.entry && wanted(target))
-                    .map(move |(target, direct)| (target, id, direct))
+                    .filter(|&(target, ..)| target != func.entry && wanted(target))
+                    .map(move |(target, direct, on_frame)| (target, id, direct, on_frame))
             })
             .collect();
+        // Such a part becomes a function again (as shared code); merging waits until the
+        // functions that contain it have been explored again.
+        let mut revived: Vec<u32> =
+            references.iter().map(|r| r.0).filter(|&t| ctx.parts.get(t) && !ctx.entries.get(t)).collect();
+        if !revived.is_empty() {
+            revived.sort_unstable();
+            revived.dedup();
+            for part in revived {
+                self.add_function(part, Source::SharedTail, Evidence::Hinted);
+                self.mark_shared(part);
+            }
+            return true;
+        }
         let mut incoming: AddrMap<Incoming> = AddrMap::default();
-        for (target, id, direct) in references {
-            let entry =
-                incoming.entry(target).or_insert(Incoming { jumper: id, direct: false, table: false });
+        for (target, id, direct, on_frame) in references {
+            let entry = incoming.entry(target).or_insert(Incoming {
+                jumper: id,
+                direct: false,
+                table: false,
+                on_frame: false,
+            });
             entry.direct |= direct;
             entry.table |= !direct;
+            entry.on_frame |= on_frame;
             if entry.jumper != id {
                 entry.jumper = MANY;
             }
@@ -587,7 +635,11 @@ impl<'a, I: Isa> Driver<'a, I> {
                 return None;
             }
             let reference = incoming.get(&fragment.entry)?;
-            if fragment.evidence == Evidence::Hinted && !reference.table {
+            // Code that releases a frame it did not allocate, or that its one jumper enters
+            // with a frame on the stack, is no function entry whatever its unwind record says.
+            let on_frame =
+                !fragment.shared && (reference.on_frame || fragment.data.flags & flag::UNDERFLOW != 0);
+            if fragment.evidence == Evidence::Hinted && !reference.table && !on_frame {
                 return None;
             }
             let jumper = self.funcs.get(reference.jumper as usize)?;
@@ -596,12 +648,12 @@ impl<'a, I: Isa> Driver<'a, I> {
                 && (reference.table || !self.address_taken(fragment.entry));
             ok.then_some(reference.jumper)
         };
-        let mut demote: Vec<(u32, u32)> = self
-            .funcs
-            .iter()
-            .enumerate()
-            .filter_map(|(id, fragment)| Some((id as u32, merges(id, fragment)?)))
+        let mut demote: Vec<(u32, u32)> = incoming
+            .keys()
+            .filter_map(|entry| self.by_entry.get(entry))
+            .filter_map(|&id| Some((id, merges(id as usize, &self.funcs[id as usize])?)))
             .collect();
+        demote.sort_unstable();
         // A jump table resolves only if every fragment it targets can be merged.
         let merged: AddrSet = demote.iter().map(|&(id, _)| self.funcs[id as usize].entry).collect();
         demote.retain(|&(id, jumper)| {
@@ -611,14 +663,25 @@ impl<'a, I: Isa> Driver<'a, I> {
         });
         for &(id, jumper) in &demote {
             self.release(id);
+            let owner = self.funcs[jumper as usize].entry;
             let fragment = &mut self.funcs[id as usize];
             fragment.alive = false;
-            self.ctx.entries.clear(fragment.entry);
-            self.fragile.clear(fragment.entry);
+            let entry = fragment.entry;
+            self.ctx.entries.clear(entry);
+            self.ctx.parts.set(entry);
+            self.ctx.part_owner.insert(entry, owner);
+            // It runs on its owner's frame: at a depth its unwind record may give, else unknown.
+            self.ctx.entry_depth.entry(entry).or_insert(depth::UNKNOWN);
             self.dirty.push(jumper);
             self.work.merged_fragments += 1;
         }
         !demote.is_empty()
+    }
+
+    fn mark_shared(&mut self, entry: u32) {
+        if let Some(&id) = self.by_entry.get(&entry) {
+            self.funcs[id as usize].shared = true;
+        }
     }
 
     /// Marks the bytes of every function from scratch; returns the bytes two functions cover.
@@ -650,8 +713,10 @@ impl<'a, I: Isa> Driver<'a, I> {
         if !std::mem::take(&mut self.shared_dirty) {
             return false;
         }
-        if self.owned_complete && !self.owned_inexact {
-            // Only the functions explored since the last check can have brought new overlaps.
+        let twice = if self.owned_complete && !self.owned_inexact {
+            // Only the functions explored since the last check can have brought new overlaps,
+            // and the bytes they claim a second time are all the shared bytes: the functions
+            // claimed before them were disjoint.
             let mut ids = std::mem::take(&mut self.unclaimed);
             ids.sort_unstable();
             ids.dedup();
@@ -665,12 +730,10 @@ impl<'a, I: Isa> Driver<'a, I> {
                 let func = &mut self.funcs[id as usize];
                 func.claimed = func.alive;
             }
-            if !twice.overlapped() {
-                return false;
-            }
-        }
-        // Something overlaps: look at all functions.
-        let twice = self.claim_all();
+            twice
+        } else {
+            self.claim_all()
+        };
         if !twice.overlapped() {
             return false;
         }
@@ -721,6 +784,9 @@ impl<'a, I: Isa> Driver<'a, I> {
             // one runs into it after a conditional jump, which leaves no reference) would be
             // merged back, and the same code would be shared again.
             self.add_function(head, Source::SharedTail, Evidence::Hinted);
+            self.mark_shared(head);
+            // Shared code may run on the frames of the functions that reach it.
+            self.ctx.entry_depth.entry(head).or_insert(depth::UNKNOWN);
         }
         self.dirty.extend(sharers.iter().map(|(id, _)| *id).filter(|id| !misaligned.contains(id)));
         true
@@ -757,7 +823,7 @@ impl<'a, I: Isa> Driver<'a, I> {
                     .live()
                     .flat_map_iter(|(id, f)| {
                         let calls = f.data.calls.iter().filter_map(|c| c.direct());
-                        let exits = f.data.blocks.iter().filter_map(|b| b.exit_target());
+                        let exits = f.data.exits.iter().map(|e| e.0);
                         calls.chain(exits).map(move |target| (target, id))
                     })
                     .collect();
@@ -907,6 +973,9 @@ impl<'a, I: Isa> Driver<'a, I> {
                     Source::CodeRef
                 };
                 self.add_function(rva, source, Evidence::Weak);
+                // A stored address is not always entered by a call (the targets of a label
+                // array run on the frame of the code that jumps to them).
+                self.ctx.entry_depth.insert(rva, depth::UNKNOWN);
             }
             self.settle();
         }
@@ -974,6 +1043,8 @@ impl<'a, I: Isa> Driver<'a, I> {
             }
             for rva in accepted {
                 self.add_function(rva, Source::GapScan, Evidence::Weak);
+                // Nothing says how such code is entered.
+                self.ctx.entry_depth.insert(rva, depth::UNKNOWN);
             }
             self.settle();
         }

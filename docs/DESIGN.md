@@ -196,7 +196,12 @@ table in read-only data). A table the code does not bound (computed `goto`, e.g.
 dispatch) is recovered heuristically up to its first implausible entry and marked
 (`JumpTable::bound_proven == false`, a `heuristic` diagnostic, an unresolved default); everything else
 stays `IndirectJump`. Unwind records whose frame already exists at their start are fragments (cold
-parts) of the function that jumps to them, not functions. ISA specifics sit behind one small
+parts) of the function that jumps to them, not functions. Discovery tracks the stack depth while
+decoding and uses it as evidence: an indirect jump through a code pointer at depth zero is a tail
+call, at another depth it stays unresolved; a jump made with a live frame into an "entry" means that
+code belongs to the jumping function; and a fall-through into another function at an impossible depth,
+with only padding after the last call, is cut at that call (marked heuristic: the callee is assumed not
+to return there). ISA specifics sit behind one small
 trait so AArch64 can be added; the x86 implementation uses `iced-x86` directly.
 
 ### fd-x86
@@ -240,7 +245,10 @@ including flags. Requirements carried over from open-decomp's findings:
 - **Calls.** Direct calls use the callee's `Summary` (computed earlier, bottom-up): parameters really
   read, result registers really written, preserved registers, `noreturn`, stack behaviour. Imports use
   library prototypes. Indirect and unknown calls keep an open argument list; a *prepared-register*
-  heuristic may propose arguments, marked `likely`.
+  heuristic may propose arguments, marked `likely`. Sound facts (the `Summary`, what the lifter's
+  `CallResolver` is given) and presentation facts (the `Interface`: what to print, proven or `likely`)
+  are kept apart; `docs/INTERFACE.md` is normative. *Return demand* is a whole-program presentation
+  pass: after the bottom-up pass, a function whose `likely` result no caller uses is printed `void`.
 - **Summary** of the current function for its callers: used argument registers (in ABI order, with
   widths), written result registers and their width, proven-preserved registers, `noreturn`,
   variadic evidence.
@@ -275,8 +283,11 @@ reported by the CLI; a function whose code visibly violates one (e.g. writes MXC
 - **P1 ABI conformance.** An unknown, imported or indirect callee preserves the callee-saved registers
   of the platform ABI and returns with the stack pointer where the ABI says; after such a call the
   registers the ABI lets it clobber, other than its result registers, hold no meaningful value (the
-  code does not depend on them). Direct callees are checked instead (their summary proves or refutes
-  it and replaces the ABI sets).
+  code does not depend on them), and it reads no register other than the ABI's argument registers (and
+  `al` at System V variadic calls). A direct callee's summary is the ABI default plus proven
+  refinements: registers proven preserved, argument registers proven unread, result registers proven
+  never to hold a value. A direct callee that hands back a value in a non-result caller-saved register
+  (a custom convention) therefore shows up as a visible `__clobbered_<reg>` read, not as a wrong value.
 - **P2 Default FP environment.** MXCSR (and FPCR on AArch64) hold the ABI default at entry: round to
   nearest, exceptions masked, no DAZ/FTZ.
 - **P3 Direction flag clear** at function entry and at calls, as both x86-64 ABIs require.

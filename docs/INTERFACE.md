@@ -1,0 +1,290 @@
+# fd-analysis: function interfaces
+
+`fd_analysis::interface` runs after the stack stage, once per function, and produces two things
+with different standards:
+
+- the **`Summary`** (sound): what a caller may assume about the function. The pipeline's call
+  resolver lifts every caller with it, so it changes IR and must be true of the machine code. It
+  only over-approximates: `reads` contains every register whose entry value may matter, and a
+  register outside `writes ∪ clobbers` is proven to hold its entry value at every return.
+- the **`Interface`** (presentation): parameters, per-call arguments and results to print. It
+  changes no IR and no sound set. Every list says whether it is proven or `likely` (a heuristic,
+  printed with a mark).
+
+Code: `crates/fd-analysis/src/interface/` (`mod.rs` types and driver, `exits.rs` exit state,
+`reads.rs` the relevance markings, `present.rs` presentation, `narrow.rs` snapshot narrowing,
+`format.rs` printf/scanf formats, `check.rs` the structural check); the call resolver and the
+library prototypes are in `crates/fd-pipeline/src/resolver.rs`.
+
+```rust
+let ctx = Context { stack, interface: InterfaceContext { callees: Some(&resolver), written: Some(w), .. } };
+fd_analysis::analyze(&mut func, abi, &ctx, &mut facts, &mut scratch);
+// facts.summary: Summary (Copy, ~170 bytes);  facts.interface: Interface (reused buffers)
+```
+
+`analyze` = stack stage, re-simplification, interface stage, re-simplification when the stage
+narrowed snapshots (`analyze_stack_stage` / `analyze_interface_stage` split it for checkers).
+
+## 1. Inputs
+
+`InterfaceContext`:
+
+| Field | Meaning |
+| --- | --- |
+| `callees: &dyn CalleeFacts` | per call or tail call (site address, static target): `Callee::Summary(&Summary, evidence)`, `Callee::Proto(Proto, evidence)` or `Unknown`. Must say what the lifter used |
+| `written: RegSet` | the registers the lifted (register-form) function may write: every `SetReg` target, every call's and unknown effect's write and clobber set (`written_registers`) |
+| `unknown_call` | the write/clobber sets the lifter gives an unknown callee (`fd_x86::call_sets`) |
+| `own` | the function's own prototype, by its symbol name (global symbols only; name evidence: `likely`) |
+| `noreturn` | discovery proved the function does not return |
+| `strings: &dyn Strings` | string literals in read-only memory (format strings) |
+| `result_demand` | what the callers do with the result (section 5) |
+| `verify` | run the structural check (section 6) |
+
+`Proto` is a library prototype placed on the ABI by the pipeline: parameter locations (System V:
+integer and vector sequences, then the stack; Win64: positions; `long` is 32 bits on Win64), the
+result register and width by return type, the variadic rule (`printf`/`scanf` format, `open`
+flags), `noreturn`, and the read/write/clobber sets of a call to it. A parameter or result that is
+not one scalar (a record or array by value, `long double`) makes the whole prototype unusable: the
+call keeps the ABI's defaults. Variadic prototypes read every further candidate register, and `al`
+on System V.
+
+## 2. The summary (sound)
+
+**Exit state.** The exits are the `Return`s, the tail calls whose callee returns, and every
+unresolved `IndirectJump` (unknown code that may return to the caller). Per register `r` of
+`call_clobbers ∪ callee_saved` (minus the stack pointer and the status flags) and exit, `r` is
+`Entry`, `Clobber`, `Value` or `Unknown`:
+
+- in the exit's snapshot: its value walked through block parameters (at most 64 values): all
+  leaves `EntryReg r` → `Entry`; leaves `EntryReg r` / `undef.clobber r` only → `Clobber`;
+  anything else → `Value`;
+- a tail call: what the tail callee writes → `Value`, clobbers → `Clobber`; a register it
+  preserves → its value in the tail call's snapshot;
+- not in the snapshot: removed by the stack stage as preserved, or outside `written` → `Entry`;
+  otherwise `Unknown`; every register at an unresolved jump → `Unknown`.
+
+The join keeps the ABI's defaults (premise P1) and refines them only by what the exits prove:
+
+| Register | Rule |
+| --- | --- |
+| any | `Entry` at every exit → **preserved** (DESIGN.md lesson 5: gcc IPA-RA keeps values in `rcx`, `r9`, `xmm2`… across such a call) |
+| callee-saved | a `Value` or `Clobber` at some exit → **written** (not claimed to be the caller's value); `Unknown` only at unresolved jumps → preserved by P1 there, as for any unknown callee |
+| a default result register (`rax rdx xmm0 xmm1`, the x87 data registers, `ymm0h ymm1h`) | a `Value` or `Unknown` at some exit → **written**; otherwise → **clobbered** (proven: never a result) |
+| any other volatile register | **clobbered**: the code after a call does not depend on a non-result volatile register (P1, unchanged from the default) |
+| status flags | clobbered (the lifter always clobbers them) |
+| not in `call_clobbers ∪ callee_saved` (`df`, `mxcsr`, segment bases) | preserved (P2, P3) |
+
+A function with no returning exit gets the ABI's defaults (a vacuous "preserves everything"
+would be a claim about paths the graph may lack: exception landing pads).
+
+So a summary is the ABI default plus proven facts: preserved volatile registers, result registers
+that are never results. That is why it is valid wherever the default is.
+
+**Reads.** A backward marking from everything that has an effect: stores, loads, unknown effects,
+intrinsics, trapping divisions, conditions and selectors, call targets and call snapshots (the
+lifter already narrowed those to the callee's reads), through pure operations and block
+parameters. Exit snapshots count as follows:
+
+- a `Return` slot of a register in `writes`: its value, except the register's own entry value
+  passed back unchanged (through parameters): the caller gets a `calldef` there, an arbitrary
+  value as far as its IR says, so those paths need nothing from its snapshot;
+- a tail call slot: when the tail callee reads it; when it preserves it and it is in `writes`, as
+  for a return;
+- an unresolved jump: the argument registers (an unknown continuation reads what an unknown
+  callee reads; the lifter lists every general register in the snapshot, and the vector argument
+  registers are added although it does not list them).
+
+`reads` = the registers whose `EntryReg` is marked, without the stack pointer (always read) and
+the status flags (compiled code reads no flag at entry; the lifter never passes one, as for an
+unknown callee).
+
+Also: `noreturn` (discovery's proof), `balanced` (`FrameInfo::balanced`), `stack_bytes` (incoming
+stack inputs from the first argument position).
+
+**Snapshot narrowing** (IR changes the stage proves):
+
+- *Returns.* Every `Return` snapshot is narrowed to `writes` (and the stack pointer where the stack
+  stage kept it): a caller sees the other registers as preserved (its own value) or clobbered.
+  Re-simplification then removes the plumbing that only fed them (calldefs, parameters).
+- *Variadic calls.* System V passes in `al` an upper bound of the vector registers used: with `al`
+  a constant `n`, a library function reads no vector argument register from the `n`-th on, and a
+  function of the image whose `va_start` saves the vector registers only under `al != 0`
+  (`ParamShape::al_guarded`) reads none when `n` is 0. A library function whose format (or `open`
+  flag) argument is a constant the rules read reads its fixed parameters and the arguments the
+  format describes, nothing else. Both are the library's or the callee's contract, bound by
+  identity.
+
+## 3. The presentation
+
+**Prepared values.** A call slot `r` holds an *unprepared* value when it is what `r` held anyway:
+`EntryReg r` while `r` may be untouched since entry (no call or unknown effect wrote or clobbered
+it on some path: a forward dataflow), a `calldef` of `r` (left by the previous call), its clobber,
+or a merge of those.
+
+**Semantic marking.** The same backward marking as `reads`, with narrower roots: no return slots;
+call slots only where the callee proves the argument (a summary's proven parameters and its
+non-argument reads such as `al`; a prototype's fixed parameters and the variadic arguments a format
+proves); no unresolved-jump snapshot. Separately marked `likely`: the slots of the prepared-prefix
+rule (below). Then the uses by the printed result (`RESULT`).
+
+**Parameters**, in ABI order (System V: integer slots, vector slots, then stack; Win64: by
+position, then stack):
+
+| Rule | Evidence |
+| --- | --- |
+| an argument register whose entry value is semantically used (or reaches the printed result) | proven |
+| an unused register below a used one of the same sequence (the ABI places the later one there) | proven when a proven one lies above it |
+| an argument register whose entry value reaches only `likely` arguments of other calls | **not printed**; the list is marked incomplete (`params_evidence = likely`). Measured on SQLite: printing these was wrong 9 times in 10 |
+| an incoming stack slot the function reads (`FrameInfo::inputs`), and the unused slots below it | proven |
+| width: an integer parameter used only through `trunc`/low `extract` is that wide; a vector one used as 32 or 64 bits is `float`/`double` | from the uses |
+| own prototype (global symbol named like a library function) | replaces the list (names, types) when consistent with the body; `likely` |
+
+**Variadic definitions.** System V: every integer argument register from slot `k` on stored, as
+its entry value, at consecutive 8-byte offsets of one frame area whose address is used as a value
+(the `va_list`): `k` fixed integer parameters, then `...`; the vector registers saved whole say
+nothing about named float parameters (they are not parameters unless used otherwise). Win64: the
+same into the caller's home area (`entry_sp + 8 + 8k`). The save stores are no use of the
+registers. Never 14 parameters (DESIGN.md lesson 6). An -O0 function that homes its registers
+without taking the area's address is not variadic.
+
+**Arguments per call** (`Interface::calls`, `CallArgs`):
+
+| Callee | Arguments | Evidence |
+| --- | --- | --- |
+| summary | the callee's parameter list, values from the snapshot (`None` when the callee does not read an unused parameter) and from the prepared stack arguments (`FrameInfo::stack_args`) | the summary's |
+| prototype | the fixed parameters (with names); variadic: the arguments the constant format describes, placed by class (System V integer / vector sequences, Win64 positions with a `double` in the integer register), else the prepared prefix | proven (identity) / likely (name only, or prefix) |
+| unknown (indirect, own cycle, no prototype) | open-decomp's prepared prefix: argument slots in order, a slot counts when prepared, the list ends at the last prepared one, unprepared slots inside it are passed-on parameters; stack arguments only after a full register prefix | likely |
+
+*Prepared stores.* A stack argument claims the store `FrameInfo` found for it; `store_removable`
+says the emitter may leave the store out of the statement list (it stays in the IR): the slot has
+no load anywhere in the function, and by P8(a) the callee owns its argument area and the caller
+does not read it again before writing it.
+
+*Results per call*: the callee's result register(s) whose `calldef` is used (`results`, primary
+first), those used other than by being returned unchanged (`semantic`; `likely_use` when only as
+`likely` arguments), and `forwards_result` (`return f(...)`, a tail call).
+
+**The function's result:**
+
+| Rule | Evidence |
+| --- | --- |
+| own prototype | likely (name) |
+| the primary integer and vector result registers each hold their entry value or a clobbered value at some returning exit | **void, proven** |
+| exactly one of `rax` / `xmm0` holds a value at every returning exit (DESIGN.md lesson 4) | value, likely |
+| both | `rax`, likely, with a note |
+| width: the widest of what the exits put there: an extension counts with its source width, a vector low-lane insertion with the lane's, a small constant as 32, a `select` with its wider arm, a `calldef` with the callee's result width | |
+| `forwarded`: at some exit the register holds another call's result | a candidate for return demand |
+
+## 4. The call resolver (pipeline)
+
+`fd_pipeline::resolver` answers both the lifter (`fd_x86::CallResolver`) and the interface stage
+(`CalleeFacts`) from one table, so that they agree:
+
+- a call through an import slot, of an import stub or thunk (`Program::import_at`, `thunk_import`)
+  with a prototype bound by identity (a DLL, soname or symbol version): `reads` = the fixed
+  parameters' registers (+ every further candidate register and `al` when variadic), `writes` =
+  the result register by return type (none for `void`), `clobbers` = the rest of the ABI's
+  volatile set, `noreturn`. A name-only prototype serves the presentation only (the call keeps the
+  defaults);
+- runtime helpers by import name (an assumption by name, `lifted` and marked `likely`):
+  `__chkstk`, `___chkstk_ms`, `__chkstk_ms`, `_alloca_probe`, `__alloca_probe` (read `rax`, clobber
+  `r10 r11` and the flags), `__security_check_cookie` (reads `rcx`, clobbers `rcx` and the flags),
+  `__stack_chk_fail` (noreturn). Helpers with a body in the image get their own summary;
+- a direct call (or tail call, fall-out) of a function outside the caller's call-graph component
+  whose summary is published and known: `reads` = `summary.reads` in ABI order (integer, vector,
+  the rest by id) + stack pointer, `writes`, `clobbers`, `noreturn`;
+- anything else: the ABI's defaults.
+
+The read lists of the direct callees are built before lifting into the worker's buffers (no
+per-call allocation).
+
+## 5. Return demand
+
+(Measured; the pipeline integration is described in PIPELINE.md.) The callers' use of a result is
+known only after every caller is analysed. Per call the interface records whether the result is
+used semantically, only as a likely argument, or only returned unchanged. After the bottom-up pass:
+a function is `Used` when some caller uses its result (a caller that returns it unchanged counts as
+its own callers' demand, to a fixpoint), `Unused` when it has direct callers, none of which uses it,
+and it is not exported, an entry point or address-taken; otherwise `Unknown`. `Unused` turns a
+`likely` value into `void` (likely, `by_demand`); a semantic use makes the value proven.
+
+Measured with the first pass alone (functions whose result is a likely value; demand changes the
+decision of those with direct callers none of which uses it):
+
+| Binary | likely values | demanded | direct callers, none uses it | no direct callers |
+| --- | --- | --- | --- | --- |
+| `sqlite-gcc-O2` | 1,527 | 580 | 378 (25 %) | 569 |
+| `godot-win64.exe` | 110,817 | 11,372 | 18,038 (16 %) | 81,407 |
+
+## 6. Verification
+
+- `check_summary` (with `InterfaceContext::verify`, on the function after the call snapshots are
+  narrowed and before the returns are): independent of how the summary was computed: every
+  `EntryReg` used by a non-exit instruction (or by an unresolved jump in an argument slot, or by an
+  exit in another register's slot) is in `reads`; a register called preserved is visible at every
+  return as its own entry value, or removed there by the stack stage, or never written; at a tail
+  call the tail callee preserves it; no volatile register is preserved in a function with an
+  unresolved jump; a result register that a return gives a plain value is not clobbered.
+- The frame checker (`fd_analysis::check`) between the stack stage's output and the interface
+  stage's, with `independent_answers`: callees answer independently of their snapshot and do not
+  write through pointers (a snapshot-hashing oracle would see a narrowed call as a different call).
+- `tests/interface.rs`: every rule above in the IR text form, positive and negative, both ABIs
+  (verified, checked, frame-checked on 32 states).
+- `fast-decomp selfcheck` runs all of them per function.
+
+## 7. Accuracy against the source
+
+`scripts/sig.py SOURCE EXPORT` (open-decomp's `od-work/tools/sig.py` method, so the numbers
+compare: functions with a unique definition in the source and in the export, local clones
+skipped). Unstripped builds, whole export (return demand on):
+
+| Build | Compared | Parameter count equal / fewer / more | Void in the source printed with a value | Result width agrees (both a value) | Pointer printed narrower than 64 bits |
+| --- | ---: | --- | --- | --- | ---: |
+| `sqlite-gcc-O2` | 1,435 | 1,341 (93.4 %) / 79 / 15 | 219 of 530 (41.3 %); without demand 446 (84 %) | 789 of 897 | 4 |
+| `sqlite-clang-O2` | 1,559 | 1,452 (93.1 %) / 89 / 18 | 328 of 588 (55.8 %) | 800 of 945 | 5 |
+| `sqlite-gcc-O0` | 2,586 | 2,549 (98.6 %) / 32 / 5 | 360 of 944 (38.1 %); without demand 934 (99 %) | 1,476 of 1,595 | 5 |
+| `lua-gcc-O2` | 654 | 638 (97.6 %) / 16 / 0 | 28 of 220 (12.7 %) | 406 of 422 | 0 |
+| open-decomp (od-work HANDOFF 3.5) | 1,426–1,460 | 80–83 % | 44–45 % | | 22 |
+
+By evidence (`sqlite-gcc-O2`): parameter lists printed proven: 1,317 equal, 69 fewer, 8 more;
+marked incomplete (`likely`): 24 / 10 / 7. Results printed proven void: 70, all void in the source;
+value printed `likely`: 897 right, 222 void in the source; void by demand: 241 right, 8 a value in
+the source. `sqlite-pe-O2.exe` is not compared: it has no symbols and matching by address needs a
+PDB reader the project does not have.
+
+What the disagreements are (read against `objdump -d -M intel` and the source, 38 cases):
+
+| Class | Examples | Verdict |
+| --- | --- | --- |
+| parameter unused in the body (`UNUSED_PARAMETER`, interface methods, window-function callbacks) | `noopMutexAlloc`, `memdbUnfetch`, `memdbDl*`, `getPageError` (trailing `flag`), `nolockLock`, `sqlite3ExprWalkNoop`, `noopStepFunc`, `pcache1Init`, `total_changes`, `rankStepFunc` | nothing in the code says it exists: unable, and not an error (most of the 79 "fewer") |
+| parameter only passed on to an indirect call untouched | `btreeGetPage(…, flags)` → `pPager->xGet`, `walBusyLock(…, lockIdx, n)` → `walLockExclusive` → `xShmLock`, `posixOpen(…, mode)` → `open`'s variadic slot with a non-constant flag | unable: the prepared-prefix rule ends before an untouched register; such lists are marked incomplete |
+| a `va_list` passed on | `sqlite3VMPrintf(db, zFormat, ap)` | unable (same) |
+| struct passed by value in two registers | `sqlite3AddColumn(Parse*, Token, Token)` printed with 5 | ABI, not an error (a type-stage question) |
+| clang dropped a return value of a static function nobody uses | `codeCompare` (an exit returns without setting `eax`) | compiler; our "proven void" is what the code does |
+| `void` function leaving a value in `rax` at every exit (a forwarded call result, a scratch value) | `vfsUnlink`, `sqlite3Dequote`, `pcacheManageDirtyList`, `sqlite3VdbeIntegerAffinity`, `sqlite3_result_subtype` | demand fixes those whose callers are all known (address-taken ones, `xDestroy` callbacks, stay) |
+| `rax` and `xmm0` both written at every exit, `rax` chosen | `sqlite3MemRealValueNoRC`, `sqlite3_value_double`, `sqlite3_column_double` (forwarding it); with demand also `vdbeSorterGetReal` printed `void` (callers read `xmm0`) | our rule: a heuristic without types; the tie stays `likely` |
+| result of an indirect call or of a callee with an undecided width | `pagerUnlockDb`, `sqlite3_msize`, `unixGetSystemCall` | unable: 64 bits |
+| partial register writes merged across paths (`setne r9b` style, `insert` of a byte kept in a 32-bit use) | `sqlite3_soft_heap_limit64` (`rdx` counted) | the IR's bits really flow; conservative |
+| our rule, fixed during the package | `sqlite3MutexInit(0->7)` (leftovers merged with entry values), `memIntValue`/`sqlite3Atoi64` (`r9` through a byte write), `sqlite3SelectNew` (stores of the arguments into a struct taken for `va_start`), `xmm0`–`xmm7` of every variadic function, `sqlite3_malloc` width through its tail call | fixed: likely marking stops at merges and at untouched forwards, bit-precise relevance, `va_start` needs the vector save area or the overflow area, save-area stores are no use, tail calls count for widths |
+
+## 8. Limits
+
+- Reads are noisy through unknown callees: an indirect call reads every argument register, so a
+  function that passes its untouched entry registers to one (mutex hooks, `aSyscall` in SQLite)
+  reads them all, and its callers pass theirs. Sound, and it keeps call snapshots near the default
+  size on SQLite.
+- Void functions that leave a value in `rax` at every exit are printed as returning it (`likely`)
+  unless return demand says otherwise; demand needs every caller, so it runs in whole-program runs
+  only, and a caller's use never makes a result proven (measured 83 % right on clang: leftovers
+  in `rax` merged across paths).
+- The summary's structural check (`check_summary`) does not look at the base of a partial register
+  write (`insert`): whether its remaining bits matter is the bit-precise marking's question.
+- No differential test lifts a caller twice (ABI default against resolver) under an oracle that
+  runs the callee's own IR; validity rests on the structural check, the verifier and the frame
+  checkers on every corpus function.
+- Callee-saved registers not proven preserved (a save slot kept in memory, often because a
+  frame-sharing cold fragment escapes the frame) are written, and every caller that does not save
+  them inherits that (`sqlite-pe-O2.exe`: 70 such functions make 213 summaries write a
+  callee-saved register).
+- Records by value and `long double` make a prototype unusable (defaults).
+- Parameter types are widths and classes only; signedness and pointers are the type stage's.

@@ -9,6 +9,9 @@ use std::time::{Duration, Instant};
 use fd_core::Diagnostic;
 use fd_discover::FuncId;
 
+use fd_analysis::interface::ResultDemand;
+
+use crate::demand::{self, DemandRecord};
 use crate::schedule::Schedule;
 use crate::session::{FuncOptions, Session};
 use crate::sink::{Entry, Sink};
@@ -23,6 +26,10 @@ pub struct RunOptions {
     /// The functions whose text is wanted; `None` for all. Their callees are processed too, as
     /// far as their summaries need.
     pub select: Option<Vec<FuncId>>,
+    /// Skip return demand (INTERFACE.md section 5): no second pass over the functions whose
+    /// result the callers' use decides. Return demand needs every caller, so it runs only when
+    /// every function is processed (`select` is `None`).
+    pub no_demand: bool,
 }
 
 /// One worker thread's state during a run.
@@ -64,9 +71,17 @@ impl Session {
             .collect();
         let summaries: Vec<OnceLock<Summary>> = (0..n).map(|_| OnceLock::new()).collect();
         let records: Vec<OnceLock<(State, FuncStats)>> = (0..n).map(|_| OnceLock::new()).collect();
+        let with_demand = options.select.is_none() && !options.no_demand;
+        let demand_records: Vec<OnceLock<DemandRecord>> =
+            (0..if with_demand { n } else { 0 }).map(|_| OnceLock::new()).collect();
+        let text_lens: Vec<AtomicU64> = (0..n).map(|_| AtomicU64::new(0)).collect();
         let failure: Mutex<Option<io::Error>> = Mutex::new(None);
         let callees = Callees { schedule: &schedule, summaries: &summaries };
-        let full = Work::Full { verify: options.func.verify, text: options.func.text };
+        let full = Work::Full {
+            verify: options.func.verify,
+            text: options.func.text,
+            demand: ResultDemand::Unknown,
+        };
 
         let durations: Vec<AtomicU64> = (0..n).map(|_| AtomicU64::new(0)).collect();
         let cpu_before = sys::process_cpu_nanos();
@@ -85,6 +100,12 @@ impl Session {
                 release();
             };
             let output = slot.worker.run(self, id, work, Some(callees), &mut publish);
+            if let Some(cell) = demand_records.get(id.index()) {
+                let record =
+                    DemandRecord::new(self.program(), output.uses, output.addresses, output.demand_sensitive);
+                let _ = cell.set(record);
+            }
+            text_lens[id.index()].store(output.text.len() as u64, Ordering::Relaxed);
             if wanted {
                 let _ = records[id.index()].set((output.state, output.stats));
                 slot.diagnostics.extend(output.diagnostics.iter().map(|d| (id, d.clone())));
@@ -105,6 +126,63 @@ impl Session {
             slot.busy += elapsed;
             durations[id.index()].store(elapsed.as_nanos() as u64, Ordering::Relaxed);
         });
+        // Return demand: the functions whose result decision the callers' use changes get their
+        // text again (their summaries are unchanged).
+        let mut demand_reruns = 0u64;
+        let mut overrides: Vec<(FuncId, (State, FuncStats))> = Vec::new();
+        if with_demand {
+            let all: Vec<Option<&DemandRecord>> = demand_records.iter().map(OnceLock::get).collect();
+            let demands = demand::compute(self.program(), self.image(), &all);
+            let reruns: Vec<(FuncId, ResultDemand)> = (0..n)
+                .filter(|&f| all[f].is_some_and(|r| r.sensitive))
+                // Only "nobody uses it" changes a decision: a caller's use proving a value was
+                // measured 83 % right on sqlite-clang-O2 (leftovers in `rax` merged across paths),
+                // not good enough for "proven".
+                .filter(|&f| demands[f] == ResultDemand::Unused)
+                .map(|f| (FuncId::from_u32(f as u32), demands[f]))
+                .collect();
+            demand_reruns = reruns.len() as u64;
+            let rerun_records: Vec<OnceLock<(State, FuncStats)>> =
+                (0..reruns.len()).map(|_| OnceLock::new()).collect();
+            self.pool().install(|| {
+                use rayon::prelude::*;
+                reruns.par_iter().enumerate().for_each(|(k, &(id, demand))| {
+                    let start = Instant::now();
+                    let index = rayon::current_thread_index().unwrap_or(0).min(workers - 1);
+                    let mut slot = slots[index].lock().unwrap_or_else(|e| e.into_inner());
+                    let slot = &mut *slot;
+                    let work = Work::Full { verify: options.func.verify, text: options.func.text, demand };
+                    let output = slot.worker.run(self, id, work, Some(callees), &mut |_| {});
+                    let _ = rerun_records[k].set((output.state, output.stats));
+                    let function = self.program().function(id);
+                    let entry = Entry {
+                        id,
+                        entry: function.entry(),
+                        size: function.code_size(),
+                        name: self.names().function(id),
+                        state: output.state,
+                    };
+                    let old = text_lens[id.index()].load(Ordering::Relaxed);
+                    if let Err(error) = shared.replace(index, &entry, output.text, old) {
+                        let mut failure = failure.lock().unwrap_or_else(|e| e.into_inner());
+                        failure.get_or_insert(error);
+                    }
+                    slot.busy += start.elapsed();
+                });
+            });
+            // The second texts' counters replace the first ones (stage times add up).
+            for (k, &(id, _)) in reruns.iter().enumerate() {
+                let (Some(&(_, first)), Some(&(state, mut second))) =
+                    (records[id.index()].get(), rerun_records[k].get())
+                else {
+                    continue;
+                };
+                for (total, &nanos) in second.nanos.iter_mut().zip(&first.nanos) {
+                    *total += nanos;
+                }
+                overrides.push((id, (state, second)));
+            }
+        }
         let wall = clock.elapsed();
         let cpu = sys::process_cpu_nanos()
             .zip(cpu_before)
@@ -145,10 +223,13 @@ impl Session {
         // One function's diagnostics come from one worker, in order: a stable sort by function
         // keeps that order.
         diagnostics.sort_by_key(|&(id, _)| id);
+        stats.demand_reruns = demand_reruns;
         let mut entries = Vec::with_capacity(selected.len());
         for &id in &selected {
             let function = self.program().function(id);
-            let (state, func_stats) = records[id.index()].get().copied().unwrap_or_default();
+            let rerun = overrides.binary_search_by_key(&id, |o| o.0).ok().map(|at| overrides[at].1);
+            let (state, func_stats) =
+                rerun.or_else(|| records[id.index()].get().copied()).unwrap_or_default();
             stats.add_function(&func_stats, state, function.code_size());
             entries.push(Entry {
                 id,

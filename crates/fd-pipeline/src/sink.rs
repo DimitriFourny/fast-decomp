@@ -37,6 +37,11 @@ pub trait Sink: Sync {
     /// `start`). Calls come concurrently, in any order.
     fn function(&self, worker: usize, entry: &Entry<'_>, text: &str) -> io::Result<()>;
 
+    /// A second text for a function already delivered (return demand changed its result), which
+    /// replaces the first; `old_len` is the length of the first. Calls come after every
+    /// [`function`](Self::function) call, concurrently, at most once per function.
+    fn replace(&self, worker: usize, entry: &Entry<'_>, text: &str, old_len: u64) -> io::Result<()>;
+
     /// Called once after the run, with every delivered function in address order and the
     /// diagnostics of the run (per function, in address order). Returns the bytes written.
     fn finish(
@@ -63,6 +68,12 @@ impl Sink for NullSink {
         Ok(())
     }
 
+    fn replace(&self, _: usize, _: &Entry<'_>, text: &str, old_len: u64) -> io::Result<()> {
+        self.bytes.fetch_add(text.len() as u64, Ordering::Relaxed);
+        self.bytes.fetch_sub(old_len, Ordering::Relaxed);
+        Ok(())
+    }
+
     fn finish(&mut self, _: &Session, _: &[Entry<'_>], _: &[(FuncId, Diagnostic)]) -> io::Result<u64> {
         Ok(self.bytes.load(Ordering::Relaxed))
     }
@@ -72,13 +83,25 @@ impl Sink for NullSink {
 #[derive(Default)]
 pub struct MemorySink {
     texts: Vec<OnceLock<String>>,
+    /// Second texts (`Sink::replace`), which win.
+    replaced: Vec<OnceLock<String>>,
     order: Vec<FuncId>,
 }
 
 impl MemorySink {
+    /// The text of function `id`: its replacement, else its first text.
+    pub fn text(&self, id: FuncId) -> Option<&str> {
+        let i = id.index();
+        self.replaced
+            .get(i)
+            .and_then(OnceLock::get)
+            .or_else(|| self.texts.get(i).and_then(OnceLock::get))
+            .map(String::as_str)
+    }
+
     /// The texts by address, with the function ids.
     pub fn texts(&self) -> impl Iterator<Item = (FuncId, &str)> {
-        self.order.iter().filter_map(|&id| self.texts[id.index()].get().map(|text| (id, text.as_str())))
+        self.order.iter().filter_map(|&id| self.text(id).map(|text| (id, text)))
     }
 
     /// Everything, concatenated in address order.
@@ -90,6 +113,7 @@ impl MemorySink {
 impl Sink for MemorySink {
     fn start(&mut self, session: &Session, functions: &[FuncId], _: usize) -> io::Result<()> {
         self.texts = (0..session.program().num_functions()).map(|_| OnceLock::new()).collect();
+        self.replaced = (0..session.program().num_functions()).map(|_| OnceLock::new()).collect();
         self.order = functions.to_vec();
         Ok(())
     }
@@ -99,8 +123,14 @@ impl Sink for MemorySink {
         Ok(())
     }
 
+    fn replace(&self, _: usize, entry: &Entry<'_>, text: &str, _: u64) -> io::Result<()> {
+        let _ = self.replaced[entry.id.index()].set(text.to_string());
+        Ok(())
+    }
+
     fn finish(&mut self, _: &Session, _: &[Entry<'_>], _: &[(FuncId, Diagnostic)]) -> io::Result<u64> {
-        Ok(self.texts.iter().filter_map(|t| t.get()).map(|t| t.len() as u64).sum())
+        let ids = (0..self.texts.len() as u32).map(FuncId::from_u32);
+        Ok(ids.filter_map(|id| self.text(id)).map(|t| t.len() as u64).sum())
     }
 }
 
@@ -162,6 +192,12 @@ impl Sink for DirSink {
         let path = self.root.join(function_file(entry.entry, entry.name));
         fs::write(&path, text)?;
         self.bytes.fetch_add(text.len() as u64, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn replace(&self, worker: usize, entry: &Entry<'_>, text: &str, old_len: u64) -> io::Result<()> {
+        self.function(worker, entry, text)?;
+        self.bytes.fetch_sub(old_len, Ordering::Relaxed);
         Ok(())
     }
 
@@ -227,6 +263,8 @@ pub struct FileSink {
     spools: Vec<Mutex<Spool>>,
     /// Per function: (worker, offset in its spool, length).
     places: Vec<OnceLock<(u32, u64, u64)>>,
+    /// Where the second texts (`Sink::replace`) are, which win.
+    replaced: Vec<OnceLock<(u32, u64, u64)>>,
 }
 
 struct Spool {
@@ -237,7 +275,7 @@ struct Spool {
 
 impl FileSink {
     pub fn new(path: impl Into<PathBuf>) -> FileSink {
-        FileSink { path: path.into(), spools: Vec::new(), places: Vec::new() }
+        FileSink { path: path.into(), spools: Vec::new(), places: Vec::new(), replaced: Vec::new() }
     }
 
     fn spool_path(&self, worker: usize) -> PathBuf {
@@ -256,20 +294,19 @@ impl Sink for FileSink {
             .map(|w| Mutex::new(Spool { path: self.spool_path(w), file: None, len: 0 }))
             .collect();
         self.places = (0..session.program().num_functions()).map(|_| OnceLock::new()).collect();
+        self.replaced = (0..session.program().num_functions()).map(|_| OnceLock::new()).collect();
         Ok(())
     }
 
     fn function(&self, worker: usize, entry: &Entry<'_>, text: &str) -> io::Result<()> {
-        let mut spool = self.spools[worker].lock().unwrap_or_else(|e| e.into_inner());
-        let offset = spool.len;
-        if spool.file.is_none() {
-            spool.file = Some(BufWriter::with_capacity(1 << 20, File::create(&spool.path)?));
-        }
-        if let Some(file) = spool.file.as_mut() {
-            file.write_all(text.as_bytes())?;
-        }
-        spool.len += text.len() as u64;
-        let _ = self.places[entry.id.index()].set((worker as u32, offset, text.len() as u64));
+        let place = self.spool(worker, text)?;
+        let _ = self.places[entry.id.index()].set(place);
+        Ok(())
+    }
+
+    fn replace(&self, worker: usize, entry: &Entry<'_>, text: &str, _: u64) -> io::Result<()> {
+        let place = self.spool(worker, text)?;
+        let _ = self.replaced[entry.id.index()].set(place);
         Ok(())
     }
 
@@ -302,7 +339,8 @@ impl Sink for FileSink {
         let mut written = header.len() as u64;
         let mut buffer = Vec::new();
         for f in functions {
-            let Some(&(worker, offset, len)) = self.places[f.id.index()].get() else { continue };
+            let place = self.replaced[f.id.index()].get().or_else(|| self.places[f.id.index()].get());
+            let Some(&(worker, offset, len)) = place else { continue };
             let Some(reader) = readers.get_mut(worker as usize).and_then(Option::as_mut) else { continue };
             reader.seek(SeekFrom::Start(offset))?;
             buffer.resize(len as usize, 0);
@@ -320,6 +358,22 @@ impl Sink for FileSink {
             }
         }
         Ok(written)
+    }
+}
+
+impl FileSink {
+    /// Appends `text` to worker `worker`'s spool file; returns where it is.
+    fn spool(&self, worker: usize, text: &str) -> io::Result<(u32, u64, u64)> {
+        let mut spool = self.spools[worker].lock().unwrap_or_else(|e| e.into_inner());
+        let offset = spool.len;
+        if spool.file.is_none() {
+            spool.file = Some(BufWriter::with_capacity(1 << 20, File::create(&spool.path)?));
+        }
+        if let Some(file) = spool.file.as_mut() {
+            file.write_all(text.as_bytes())?;
+        }
+        spool.len += text.len() as u64;
+        Ok((worker as u32, offset, text.len() as u64))
     }
 }
 

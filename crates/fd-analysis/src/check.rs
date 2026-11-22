@@ -54,6 +54,11 @@ pub struct FrameCheckOptions<'a> {
     /// The canary sources: a callee never writes them (P9), and a thread-local base register gets
     /// a value of its own, away from every other register.
     pub canary: &'a [CanarySource],
+    /// Callees answer independently of their snapshot (the registers they write depend on the
+    /// call's position in the run only) and never write through pointer arguments: for comparing
+    /// across a pass that narrows call snapshots to the registers callees can read (the interface
+    /// stage), which the snapshot-hashing oracle would see as a different call.
+    pub independent_answers: bool,
 }
 
 /// A run on which the two versions behaved differently.
@@ -203,6 +208,9 @@ impl Oracle for FrameOracle<'_> {
     }
 
     fn reg_after(&mut self, effect: &Effect<'_>, reg: RegId, ty: Ty) -> Value {
+        if self.options.independent_answers {
+            return HashOracle::clobber_value(mix(self.inner.seed ^ mix(effect.index ^ 0x5eed)), reg, ty);
+        }
         self.inner.reg_after(effect, reg, ty)
     }
 
@@ -313,6 +321,7 @@ impl FrameChecker {
             inner.scribble = false;
             let log = core::mem::take(&mut self.logs[i]);
             let areas = &self.areas;
+            let scribble = scribble && !options.independent_answers;
             let mut oracle = FrameOracle { inner, options, areas, entry_sp, scribble, log, uninit: false };
             oracle.log.clear();
             self.interp.run(func, &regs, memory, &mut oracle, options.step_limit, trace);

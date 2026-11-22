@@ -1,36 +1,46 @@
-//! Per-function analysis after `fd_opt::optimize`: today the stack frame (`stack`, see
-//! `docs/STACK.md`); call interfaces, summaries and types follow in the same driver. `docs/DESIGN.md`
-//! gives this crate's role.
+//! Per-function analysis after `fd_opt::optimize`: the stack frame (`stack`, see `docs/STACK.md`),
+//! then the function's interface (`interface`, see `docs/INTERFACE.md`): the summary its callers are
+//! lifted with, and the parameters, arguments and results to print. Types follow in the same
+//! driver. `docs/DESIGN.md` gives this crate's role.
 //!
 //! - [`analyze`]: the driver the pipeline calls per function.
 //! - [`stack`]: frame addresses, slot promotion, saved registers, balance, call-site stack facts,
 //!   stack inputs, stack protector.
+//! - [`interface`]: summary (sound) and interface (presentation).
 //! - [`check`]: the frame-aware equivalence check (validity check V3) for tests and self checks.
 
 pub mod check;
+mod dead;
+pub mod interface;
 pub mod stack;
 
 use fd_ir::{AbiDesc, Function};
 use fd_opt::{SimplifyScratch, SimplifyStats, simplify};
 
+use interface::{Interface, InterfaceContext, InterfaceScratch, InterfaceStats, Summary, analyze_interface};
 use stack::{FrameInfo, StackContext, StackScratch, StackStats, analyze_stack};
 
 /// What the pipeline tells the analysis about the image.
 #[derive(Clone, Copy, Default)]
 pub struct Context<'a> {
     pub stack: StackContext<'a>,
+    pub interface: InterfaceContext<'a>,
 }
 
 /// What the analysis found out about one function. Reused across functions.
 #[derive(Clone, Debug, Default)]
 pub struct Facts {
     pub frame: FrameInfo,
+    pub summary: Summary,
+    pub interface: Interface,
 }
 
 /// Reusable state: one per worker thread.
 #[derive(Default)]
 pub struct AnalysisScratch {
+    dead: dead::DeadScratch,
     pub stack: StackScratch,
+    pub interface: InterfaceScratch,
     pub simplify: SimplifyScratch,
 }
 
@@ -44,9 +54,14 @@ impl AnalysisScratch {
 pub struct AnalysisStats {
     pub input_insts: u32,
     pub output_insts: u32,
+    /// Dead parameter cycles and the pure values only they used, removed before the stack stage.
+    pub dead_removed: u32,
     pub stack: StackStats,
+    pub interface: InterfaceStats,
     /// The re-simplification, when the stack analysis changed the function.
     pub simplify: Option<SimplifyStats>,
+    /// The re-simplification after the interface stage narrowed the exits.
+    pub simplify_interface: Option<SimplifyStats>,
 }
 
 /// Analyses one SSA-form function in place: stack analysis, then re-simplification when it
@@ -59,7 +74,23 @@ pub fn analyze(
     out: &mut Facts,
     scratch: &mut AnalysisScratch,
 ) -> AnalysisStats {
+    let mut stats = analyze_stack_stage(func, abi, ctx, out, scratch);
+    analyze_interface_stage(func, abi, ctx, out, scratch, &mut stats);
+    stats
+}
+
+/// The first half of [`analyze`]: the stack stage and its re-simplification. With
+/// [`analyze_interface_stage`] after it, the same as `analyze`; split so that a checker can look at
+/// the function between the two.
+pub fn analyze_stack_stage(
+    func: &mut Function,
+    abi: &AbiDesc,
+    ctx: &Context,
+    out: &mut Facts,
+    scratch: &mut AnalysisScratch,
+) -> AnalysisStats {
     let mut stats = AnalysisStats { input_insts: func.num_live_insts() as u32, ..AnalysisStats::default() };
+    stats.dead_removed = dead::remove_dead_values(func, &mut scratch.dead);
     stats.stack = analyze_stack(func, abi, &ctx.stack, &mut out.frame, &mut scratch.stack);
     if stats.stack.changed {
         stats.simplify = Some(simplify(func, &mut scratch.simplify));
@@ -67,4 +98,31 @@ pub fn analyze(
     }
     stats.output_insts = func.num_live_insts() as u32;
     stats
+}
+
+/// The second half of [`analyze`]: summary and interface, then re-simplification when the exits
+/// were narrowed (the instruction ids in `out` are brought up to date).
+pub fn analyze_interface_stage(
+    func: &mut Function,
+    abi: &AbiDesc,
+    ctx: &Context,
+    out: &mut Facts,
+    scratch: &mut AnalysisScratch,
+    stats: &mut AnalysisStats,
+) {
+    stats.interface = analyze_interface(
+        func,
+        abi,
+        &ctx.interface,
+        &out.frame,
+        &mut out.summary,
+        &mut out.interface,
+        &mut scratch.interface,
+    );
+    if stats.interface.changed {
+        stats.simplify_interface = Some(simplify(func, &mut scratch.simplify));
+        out.frame.retain_live(func);
+        out.interface.refresh(func, &out.frame);
+    }
+    stats.output_insts = func.num_live_insts() as u32;
 }

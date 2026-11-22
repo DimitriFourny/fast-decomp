@@ -53,8 +53,9 @@ fn every_block_end_kind() {
         a.test(edi, edi)?;
         a.je(labels[0])?;
         a.ret()?;
-        // 5: unresolved indirect jump
+        // 5: unresolved indirect jump (with a register pushed: no tail call)
         a.set_label(&mut labels[5])?;
+        a.push(rbx)?;
         a.jmp(rax)?;
         // 6: ud2; 7: int3
         a.set_label(&mut labels[6])?;

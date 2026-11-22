@@ -16,7 +16,7 @@
 //! must be file-backed and not writable.
 
 use fd_core::{EntryEncoding, Va};
-use fd_image::{Abi, Bytes, Image};
+use fd_image::{Abi, Bytes, Image, SectionKind};
 use iced_x86::{
     ConditionCode, Decoder, DecoderOptions, FlowControl, Instruction, InstructionInfoFactory, Mnemonic,
     OpAccess, OpKind, Register,
@@ -670,6 +670,44 @@ impl Machine<'_> {
         }
     }
 
+    /// Whether `v` has the shape of a code pointer and of nothing else a switch is made of:
+    /// - the value a register other than the stack pointer had at the chain start;
+    /// - eight bytes loaded from a constant address (a global or an import slot);
+    /// - eight bytes loaded from a register plus a displacement (a field of an object, a stack
+    ///   slot), where the displacement does not hold a code address (so it is no table of code
+    ///   pointers indexed by a pre-scaled register);
+    /// - entry `i` of an array of eight-byte entries whose first entries are null or entries
+    ///   of functions, at least one of them: an array of function pointers (the targets of a
+    ///   switch or a computed goto are inside the function).
+    fn pointer_shape(&self, image: &Image, v: V, check: &dyn TargetCheck) -> bool {
+        if self.initial.contains(&v) {
+            return v != self.initial[4];
+        }
+        let Node::Load { addr, size: 8, .. } = self.node(v) else { return false };
+        if let Some(load) = self.table_load(v) {
+            const LOOK: u64 = 8;
+            let mut functions = 0;
+            for i in 0..LOOK {
+                match load.table.checked_add(8 * i).and_then(|at| image.read_pointer(at)) {
+                    Some(0) => {}
+                    Some(entry) if check.function_entry(entry) => functions += 1,
+                    _ => return false,
+                }
+            }
+            return functions > 0;
+        }
+        match self.affine(addr) {
+            Some(a) if a.len == 0 => image.mapping_at(a.c).is_some(),
+            Some(a) if a.len == 1 => {
+                let (base, shift) = a.terms()[0];
+                shift == 0
+                    && matches!(self.node(base), Node::Sym(_) | Node::Load { .. })
+                    && !may_hold_code_pointers(image, a.c)
+            }
+            _ => false,
+        }
+    }
+
     /// Whether a load of an entry of a table at a constant, mapped address feeds `v`.
     fn table_like(&self, image: &Image, v: V, depth: u32) -> bool {
         if depth > 32 {
@@ -783,7 +821,7 @@ pub(crate) fn resolve<'a>(
     facts: &dyn Fn(u8) -> RegFact,
     check: &mut dyn TargetCheck,
 ) -> JumpProof {
-    let unresolved = JumpProof::Unresolved { table_like: false, needs: 0, settled: false };
+    let unresolved = JumpProof::Unresolved { table_like: false, needs: 0, settled: false, pointer: false };
     let mut m = Machine {
         nodes: vec![Node::Sym(0)],
         regs: [NO_VALUE; 16],
@@ -844,7 +882,9 @@ fn classify(m: &Machine<'_>, image: &Image, target: V, check: &mut dyn TargetChe
         }
         _ => false,
     };
-    let unresolved = JumpProof::Unresolved { table_like: m.table_like(image, target, 0), needs, settled };
+    let table_like = m.table_like(image, target, 0);
+    let pointer = m.pointer_shape(image, target, &*check);
+    let unresolved = JumpProof::Unresolved { table_like, needs, settled, pointer };
 
     // The entry load and how its value becomes an address.
     let (load, encoding) = match m.node(target) {
@@ -956,6 +996,22 @@ fn classify(m: &Machine<'_>, image: &Image, target: V, check: &mut dyn TargetChe
         targets,
         truncated,
     })
+}
+
+/// Whether `va` may be the start of a table of code pointers: it holds a code address and lies
+/// in a section of code or data (or the image has no sections). The ELF header of a PIE, at
+/// small addresses that are also structure offsets, holds the entry address but is no table.
+fn may_hold_code_pointers(image: &Image, va: u64) -> bool {
+    let code = |target: u64| image.mapping_at(target).is_some_and(|map| map.perm.executable());
+    if !image.read_pointer(va).is_some_and(code) {
+        return false;
+    }
+    match image.section_at(va) {
+        Some(section) => {
+            matches!(section.kind, SectionKind::Code | SectionKind::ReadOnlyData | SectionKind::Data)
+        }
+        None => image.sections().len() == 0,
+    }
 }
 
 /// Whether the 8 bytes at `va` hold an address: always in an image without relocations, only

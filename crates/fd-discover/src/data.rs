@@ -95,6 +95,11 @@ impl Block {
         self.len_kind = (self.len_kind & MAX_BLOCK_LEN) | (kind as u32) << 24;
     }
 
+    /// A tail call through an import slot.
+    pub fn is_import_jump(&self) -> bool {
+        self.kind() == Kind::TailCall && self.payload != NONE && self.payload & IMPORT_TAG != 0
+    }
+
     /// The address a direct jump, tail call or fall-in of this block leads to outside the
     /// function, if it has one.
     pub fn exit_target(&self) -> Option<u32> {
@@ -164,6 +169,21 @@ pub(crate) mod flag {
     pub const TRUNCATED_TABLE: u16 = 1 << 5;
     /// Jump-table recovery was abandoned for the function (proofs kept failing revalidation).
     pub const TABLES_OFF: u16 = 1 << 6;
+    /// Code on a path from the entry releases stack it did not allocate (`add rsp`, `pop`,
+    /// `leave` at depth zero): the entry is not where a call or tail call enters.
+    pub const UNDERFLOW: u16 = 1 << 7;
+}
+
+/// The payload of an `IndirectJump` block: what the failed proof saw.
+pub(crate) mod unresolved {
+    /// A load from a table at a constant address feeds the target.
+    pub const TABLE_LIKE: u32 = 1;
+    /// The target has the shape of a code pointer only (`JumpProof::Unresolved::pointer`).
+    pub const POINTER: u32 = 2;
+
+    pub fn encode(table_like: bool, pointer: bool) -> u32 {
+        (u32::from(table_like) * TABLE_LIKE) | (u32::from(pointer) * POINTER)
+    }
 }
 
 /// Everything discovery keeps about one explored function.
@@ -188,6 +208,16 @@ pub(crate) struct FuncData {
     /// Unresolved indirect jumps fed by an indexed load (missed tables) and the others.
     pub unresolved_table_like: u32,
     pub unresolved_other: u32,
+    /// Indirect jumps classified as tail calls through a code pointer.
+    pub indirect_tail_calls: u32,
+    /// `(target, stack depth)` of every jump, conditional jump or fall-in to another
+    /// function (or to an address that is no entry), in block order; the depth is
+    /// `depth::UNKNOWN` when not known.
+    pub exits: Vec<(u32, i32)>,
+    /// Blocks that leave the function (exits, tail calls through pointers, unresolved indirect
+    /// jumps) at an unknown depth, and at a known depth other than zero.
+    pub exits_depth_unknown: u32,
+    pub exits_on_frame: u32,
     pub flags: u16,
 }
 

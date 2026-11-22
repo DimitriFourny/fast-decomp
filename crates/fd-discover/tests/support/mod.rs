@@ -107,15 +107,110 @@ pub fn mini_elf(text: &[u8], rodata: &[u8], data: &[u8], entry: u64) -> Image {
     Image::parse(file).expect("mini ELF loads")
 }
 
+/// Where [`mini_pe`] maps its code: the image base plus 0x1000.
+pub const PE_TEXT: u64 = 0x1_4000_1000;
+
+/// One `.pdata` record of [`mini_pe`]: `[start, end)` and the `UNWIND_INFO` codes (2-byte
+/// slots, in the file's order) with the prologue size.
+pub struct Unwind<'c> {
+    pub start: u64,
+    pub end: u64,
+    pub prolog: u8,
+    pub codes: &'c [u16],
+}
+
+/// A minimal PE32+ x86-64 image: `text` at [`PE_TEXT`] (read+execute), the unwind records in
+/// `.rdata` and their `RUNTIME_FUNCTION`s in `.pdata`. No imports, relocations or symbols; the
+/// entry point is `entry`.
+pub fn mini_pe(text: &[u8], unwind: &[Unwind<'_>], entry: u64) -> Image {
+    const BASE: u64 = PE_TEXT - 0x1000;
+    let rdata_rva = 0x1000 + (text.len() as u32).next_multiple_of(0x1000);
+    let mut rdata = Vec::new();
+    let mut pdata = Vec::new();
+    for record in unwind {
+        let at = rdata_rva + rdata.len() as u32;
+        rdata.extend_from_slice(&[1, record.prolog, record.codes.len() as u8, 0]);
+        record.codes.iter().for_each(|c| rdata.extend_from_slice(&c.to_le_bytes()));
+        rdata.resize(rdata.len().next_multiple_of(4), 0);
+        for value in [(record.start - BASE) as u32, (record.end - BASE) as u32, at] {
+            pdata.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    let pdata_rva = rdata_rva + (rdata.len() as u32).max(1).next_multiple_of(0x1000);
+    let sections: [(&[u8; 8], u32, &[u8], u32); 3] = [
+        (b".text\0\0\0", 0x1000, text, 0x6000_0020),
+        (b".rdata\0\0", rdata_rva, &rdata, 0x4000_0040),
+        (b".pdata\0\0", pdata_rva, &pdata, 0x4000_0040),
+    ];
+    let mut file = vec![0u8; 0x400];
+    file[..2].copy_from_slice(b"MZ");
+    file[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+    let mut header = Vec::new();
+    header.extend_from_slice(b"PE\0\0");
+    for value in [0x8664u16, 3] {
+        header.extend_from_slice(&value.to_le_bytes());
+    }
+    header.extend_from_slice(&[0; 12]);
+    for value in [240u16, 0x22, 0x20b] {
+        header.extend_from_slice(&value.to_le_bytes());
+    }
+    header.extend_from_slice(&[0; 14]);
+    for value in [(entry - BASE) as u32, 0x1000] {
+        header.extend_from_slice(&value.to_le_bytes());
+    }
+    header.extend_from_slice(&BASE.to_le_bytes());
+    for value in [0x1000u32, 0x200] {
+        header.extend_from_slice(&value.to_le_bytes());
+    }
+    header.extend_from_slice(&[0; 16]);
+    let image_size = (pdata_rva + pdata.len() as u32).next_multiple_of(0x1000);
+    for value in [image_size, 0x400] {
+        header.extend_from_slice(&value.to_le_bytes());
+    }
+    header.resize(4 + 20 + 108, 0);
+    header.extend_from_slice(&16u32.to_le_bytes());
+    for dir in 0..16u32 {
+        let (rva, size) = if dir == 3 { (pdata_rva, pdata.len() as u32) } else { (0, 0) };
+        header.extend_from_slice(&rva.to_le_bytes());
+        header.extend_from_slice(&size.to_le_bytes());
+    }
+    let mut data_at = 0x400u32;
+    let mut bodies = Vec::new();
+    for (name, rva, data, flags) in sections {
+        header.extend_from_slice(name);
+        for value in [data.len() as u32, rva, data.len() as u32, data_at] {
+            header.extend_from_slice(&value.to_le_bytes());
+        }
+        header.extend_from_slice(&[0; 12]);
+        header.extend_from_slice(&flags.to_le_bytes());
+        bodies.push((data_at, data));
+        data_at = (data_at + data.len() as u32).next_multiple_of(0x200);
+    }
+    file[0x40..0x40 + header.len()].copy_from_slice(&header);
+    for (at, data) in bodies {
+        file.resize(at as usize, 0);
+        file.extend_from_slice(data);
+    }
+    Image::parse(file).expect("mini PE loads")
+}
+
 /// Assembles code at [`TEXT`]. `build` emits the instructions and returns the labels whose
 /// addresses the test needs; they come back in the same order.
 pub fn asm(
     build: impl FnOnce(&mut CodeAssembler) -> Result<Vec<CodeLabel>, IcedError>,
 ) -> (Vec<u8>, Vec<u64>) {
+    asm_at(TEXT, build)
+}
+
+/// [`asm`] at another address.
+pub fn asm_at(
+    base: u64,
+    build: impl FnOnce(&mut CodeAssembler) -> Result<Vec<CodeLabel>, IcedError>,
+) -> (Vec<u8>, Vec<u64>) {
     let mut a = CodeAssembler::new(64).expect("assembler");
     let labels = build(&mut a).expect("instructions encode");
     let result =
-        a.assemble_options(TEXT, BlockEncoderOptions::RETURN_NEW_INSTRUCTION_OFFSETS).expect("assembles");
+        a.assemble_options(base, BlockEncoderOptions::RETURN_NEW_INSTRUCTION_OFFSETS).expect("assembles");
     let addresses = labels.iter().map(|label| result.label_ip(label).expect("label is set")).collect();
     (result.inner.code_buffer, addresses)
 }
