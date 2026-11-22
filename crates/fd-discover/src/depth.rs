@@ -75,6 +75,8 @@ pub(crate) struct Depths {
     /// Some instruction on a path from the entry leaves the stack pointer above its value at
     /// the entry: the code releases a frame it did not allocate.
     pub underflow: bool,
+    /// The analysis ran (it was given an entry block).
+    pub computed: bool,
     states: Vec<Option<State>>,
     /// Per block, as of its last visit: some instruction left a known negative depth.
     below: Vec<bool>,
@@ -98,6 +100,7 @@ impl Depths {
     ) {
         self.at_end.clear();
         self.underflow = false;
+        self.computed = entry.is_some();
         let Some(entry) = entry else {
             self.at_end.resize(blocks.len(), UNKNOWN);
             return;

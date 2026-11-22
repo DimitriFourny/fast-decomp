@@ -125,6 +125,38 @@ impl Cursor for X86Cursor<'_> {
     }
 }
 
+/// Whether instructions with this code move the stack pointer or may write a register named by
+/// their second operand: the ones [`stack_op`] must look at even when their first operand is no
+/// part of `rsp` or `rbp`. One bit per `Code`, built once.
+fn implicit_stack_codes() -> &'static [u64] {
+    static TABLE: std::sync::OnceLock<Vec<u64>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        use Mnemonic as M;
+        let mut bits = vec![0u64; Code::values().len().div_ceil(64)];
+        for code in Code::values() {
+            let relevant = matches!(
+                code.mnemonic(),
+                M::Push
+                    | M::Pushf
+                    | M::Pushfd
+                    | M::Pushfq
+                    | M::Pop
+                    | M::Popf
+                    | M::Popfd
+                    | M::Popfq
+                    | M::Leave
+                    | M::Enter
+                    | M::Xchg
+                    | M::Xadd
+            );
+            if relevant {
+                bits[code as usize / 64] |= 1 << (code as usize % 64);
+            }
+        }
+        bits
+    })
+}
+
 /// What `instr` does to `rsp` and `rbp` (see [`StackOp`]). Only the forms compilers use for
 /// frames are understood; any other write of `rsp` is [`StackOp::Lost`], of `rbp`
 /// [`StackOp::ClobberFrame`].
@@ -132,6 +164,12 @@ fn stack_op(instr: &Instruction) -> Option<StackOp> {
     use Mnemonic as M;
     let register = |i: u32| (instr.op_kind(i) == OpKind::Register).then(|| instr.op_register(i));
     let full = |i: u32| register(i).map(Register::full_register);
+    // Most instructions neither name `rsp` or `rbp` first nor move the stack pointer.
+    let code = instr.code() as usize;
+    let implicit = implicit_stack_codes().get(code / 64).is_some_and(|word| word >> (code % 64) & 1 != 0);
+    if !implicit && !matches!(full(0), Some(Register::RSP | Register::RBP)) {
+        return None;
+    }
     match instr.mnemonic() {
         // `push rsp` stores the old value: a push like any other.
         M::Push | M::Pushf | M::Pushfd | M::Pushfq => Some(StackOp::Grow(-instr.stack_pointer_increment())),

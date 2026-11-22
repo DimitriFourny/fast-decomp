@@ -901,18 +901,18 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
         hold
     }
 
-    /// The stack depth at the end of every block (see `crate::depth`). Not computed when no
-    /// block leaves the function other than by a return and nothing can make the entry a
-    /// fragment (it is `Strong`): the depths are then of no use.
+    /// The stack depth at the end of every block (see `crate::depth`). Computed only where a
+    /// rule can use it: an unresolved indirect jump, a fall-in into another function, an exit
+    /// to an entry that is not `Strong`, or an entry that is not `Strong` itself. Elsewhere every
+    /// depth is unknown.
     fn compute_depths(&mut self) {
         let mut depths = std::mem::take(&mut self.depths);
-        let leaves = |b: &Block| {
-            matches!(
-                b.kind(),
-                Kind::TailCall | Kind::CondTail | Kind::FallInto | Kind::CondFallOut | Kind::IndirectJump
-            )
+        let ctx = self.ctx;
+        let uses = |b: &Block| match b.kind() {
+            Kind::IndirectJump | Kind::FallInto => true,
+            _ => b.exit_target().is_some_and(|target| !ctx.strong.get(target)),
         };
-        let entry = if self.ctx.strong.get(self.entry) && !self.blocks.iter().any(leaves) {
+        let entry = if ctx.strong.get(self.entry) && !self.blocks.iter().any(uses) {
             None
         } else {
             self.block_at(self.entry)
@@ -1021,9 +1021,9 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
             if let Some(target) = target {
                 exits.push((target, depth));
             }
-            if target.is_some()
-                || (matches!(block.kind(), Kind::IndirectJump | Kind::TailCall) && !block.is_import_jump())
-            {
+            let leaves = target.is_some()
+                || (matches!(block.kind(), Kind::IndirectJump | Kind::TailCall) && !block.is_import_jump());
+            if self.depths.computed && leaves {
                 unknown += u32::from(depth == crate::depth::UNKNOWN);
                 on_frame += u32::from(depth != crate::depth::UNKNOWN && depth != 0);
             }

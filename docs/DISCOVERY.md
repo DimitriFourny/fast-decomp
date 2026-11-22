@@ -189,6 +189,13 @@ shared tails (shared code may run on several frames), for a fragment merged into
 is not always entered by a call: the targets of a label array run on their jumper's frame). A direct call
 of an entry makes its depth 0.
 
+**Anchors.** The unwind tables also say what the depth is at two kinds of places inside a function,
+whatever the code before them did: at the end of a PE prologue (`SizeOfProlog` bytes after the
+start, the frame the record's codes describe: this covers frames allocated through a stack probe,
+`mov eax, N; call ___chkstk_ms; sub rsp, rax`, whose `sub` the analysis cannot follow), and at the start
+of a part merged into the function (its own record's frame). An anchor sets an unknown depth; a known
+depth that disagrees with it becomes unknown.
+
 Where a depth is unknown, nothing below applies and discovery does what it does without depths.
 
 **Rule D1, indirect tail calls.** An unresolved indirect jump is `TailCall { target: None }` when (a) the
@@ -246,8 +253,9 @@ Applied in this order whenever functions changed, each pass re-exploring only th
    referenced by F alone, they are part of F (the default case gcc moved to a frameless `.cold` part).
    All fragments blocking one table merge together or not at all. A `Hinted` entry is also merged when
    the stack depth says it is no function entry (rule D3: its one jumper enters it with a frame on the
-   stack, or its code underflows), under the same conditions as a `Weak` one. A direct call makes any
-   entry `Strong`, permanently.
+   stack, or its code underflows), under the same conditions as a `Weak` one, unless the driver made it
+   a function because two functions reached its code (a shared-code head, a revived part): whatever
+   shared it would share it again. A direct call makes any entry `Strong`, permanently.
 
    A merged fragment stays a **part**: its start is a boundary for every function but its owner (the
    function it was merged into, followed through parts merged into parts). Another function that runs
@@ -569,14 +577,14 @@ after the change; before it, the stack stage's count of functions with a tail ca
 
 | Binary | Functions | Merged fragments | noreturn | Tail exits | Unresolved table-fed / other | Tail calls through a pointer | Calls taken not to return | Exits on a frame (depth unknown) | Unreached in functions |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `godot-win64.exe` | 138,419 → 137,832 | 3,411 → 3,873 | 503 → 265 | 51,420 → 46,729 | 18 / 6,036 → 4 / 30 | 6,013 | 2,391 | 2,966 functions → 46 (359) | 179,123 → 189,267 B |
+| `godot-win64.exe` | 138,419 → 137,813 | 3,411 → 3,859 | 503 → 246 | 51,420 → 46,678 | 18 / 6,036 → 4 / 30 | 6,013 | 2,404 | 2,966 functions → 14 (71) | 179,123 → 189,267 B |
 | `node` | 104,144 → 104,144 | 1,766 → 1,766 | 2,433 → 2,447 | 29,887 → 29,693 | 9 / 3,814 → 7 / 1,033 | 2,783 | 30 | 613 (246) | 76,592 → 76,788 B |
 | `zig` | 188,851 → 188,846 | 1 → 6 | 571 → 1,780 | 64,040 → 62,401 | 122 / 4,894 → 121 / 300 | 4,594 | 1,336 | 783 (11) | 781,395 → 786,079 B |
-| `bun` | 89,013 → 88,076 | 7,012 → 8,509 | 2,590 → 2,120 | 83,191 → 80,148 | 3,205 / 3,384 → 3,196 / 1,964 | 1,420 | 91 | 5,676 (72,988) | 27 → 27 B |
+| `bun` | 89,013 → 89,052 | 7,012 → 7,379 | 2,590 → 2,598 | 83,191 → 83,123 | 3,205 / 3,384 → 3,207 / 1,966 | 1,419 | 91 | 6,207 (75,421) | 27 → 27 B |
 | `sqlite-*`, `lua-*`, `minigzip`, `m-*`, `cpp-gcc-O2` | unchanged | unchanged | unchanged | unchanged | see the table above | see above | 0 (1 in `cpp-gcc-O2`) | 0 (≤ 1) | unchanged |
 
 *Tail exits*: jumps, conditional jumps and fall-ins to other functions (`Stats::tail_exits`; before, the
-same block ends counted on the graphs). On godot the 4,691 fewer are the 2,391 cut fall-ins and the
+same block ends counted on the graphs). On godot the 4,742 fewer are the 2,404 cut fall-ins and the
 jumps into fragments that are now parts.
 
 What the 2,966 godot functions had: 4,113 exits at a non-zero depth (counted on a build with the depth
@@ -592,15 +600,16 @@ jumpers (the fragment rule needs exactly one, and a fall-in after an unproven no
 one), or had become `Hinted`, which only a jump table merges; `FRAME_AT_START` itself was right for all
 of them.
 
-Where the 30 remaining godot exits on a frame go: cold fragments that two parents jump to (shared cold
-code; 2 jumpers, so not merged), and jumps into `SharedTail` heads. The 359 at an unknown depth are in 21
-functions whose frame is allocated through `___chkstk_ms` (`sub rsp, rax`).
+Where the 14 remaining godot exits on a frame go: cold fragments that two parents jump to (shared cold
+code; 2 jumpers, so not merged), and jumps into `SharedTail` heads. The 71 at an unknown depth are in
+functions with a frame register and a stack probe, and in shared tails (before the prologue anchors there
+were 359, in the 21 functions whose frame is allocated through `___chkstk_ms`).
 
 The extra `bytes_unreached` (godot 10 KB) are code after calls that were found not to return: landing
 pads after a call of `__cxxabiv1::__terminate`, which is now proven noreturn (its call of
 `std::terminate`, its mutually recursive partner, is followed by gcc's `nop` and the next function).
-The godot noreturn count drops because 407 noreturn cold fragments are now parts of their functions; 169
-functions are newly proven. zig gains 1,209 noreturn functions: LLVM writes no code after a call of a
+The godot noreturn count drops because about 400 noreturn cold fragments are now parts of their
+functions, while some 150 functions are newly proven. zig gains 1,209 noreturn functions: LLVM writes no code after a call of a
 panic function, and those callers end in such calls.
 
 Effect on the stack stage (`stack_corpus --check 4 --reasons`, godot `--check 2`; *fully proven*: every
@@ -630,10 +639,9 @@ proven 286 → 297. Verifier and checker found nothing on any binary; `fast-deco
   depth (switches whose table base is in a register from another block, interpreter dispatch), at an
   unknown depth (below), or with a target that is not only a pointer (`[base + i*56 + 0x18]`: a method
   pointer in an array of structures; a value through `cmov` or returned by a call; godot 16 at depth 0).
-- **Unknown depths.** A frame allocated through a stack probe (`mov eax, N; call ___chkstk_ms;
-  sub rsp, rax`: the probe preserves `rax`, which discovery does not assume; godot 21 functions with 359
-  exits), `and rsp, -N` without a frame pointer, `alloca` without one, and the entries listed under *Depth
-  at the entry*. ELF fragments (`.cold` symbols, `FRAME_AT_START` FDEs) have an unknown depth until they
+- **Unknown depths.** A frame allocated through a stack probe without a PE unwind record to anchor it
+  (ELF; the probe preserves `rax`, which discovery does not assume), `and rsp, -N` without a frame
+  pointer, `alloca` without one, and the entries listed under *Depth at the entry*. ELF fragments (`.cold` symbols, `FRAME_AT_START` FDEs) have an unknown depth until they
   are merged: the CFA offset of the FDE's first instruction is not exposed by `fd-image`; with it, rule D2
   could cut the fall-ins of ELF fragments that stay separate.
 - **Rule D2 is a heuristic in two places**: an unproven callee is taken not to return from one call site

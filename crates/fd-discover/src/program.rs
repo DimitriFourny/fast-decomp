@@ -192,7 +192,8 @@ pub struct Stats {
     /// None }`): the target has the shape of a pointer and the frame is released.
     pub indirect_tail_calls: u64,
     /// Exits (tail calls, fall-ins, unresolved indirect jumps) at a stack depth discovery does
-    /// not know, and at a known depth other than zero.
+    /// not know, and at a known depth other than zero; counted in the functions whose depths
+    /// are computed (those where a rule can use them, see `docs/DISCOVERY.md`).
     pub exits_depth_unknown: u64,
     pub exits_on_frame: u64,
     /// Calls taken not to return because what follows them runs into another function with a
