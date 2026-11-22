@@ -958,13 +958,7 @@ impl Printer<'_> {
                     MinMaxKind::Ieee => "_ieee",
                     MinMaxKind::Num => "_num",
                 };
-                let name = match (op, bits) {
-                    (Op::FMin, 32) => "f32_min",
-                    (Op::FMin, _) => "f64_min",
-                    (_, 32) => "f32_max",
-                    (_, _) => "f64_max",
-                };
-                call(self, name, kind, &[a, b]);
+                call(self, if op == Op::FMin { "min" } else { "max" }, kind, &[a, b]);
             }
             Op::FCmp => self.fcmp(FloatCC::from_raw(kind).unwrap_or(FloatCC::Oeq), a, b, ctx),
             Op::FConvert => {
@@ -1060,6 +1054,14 @@ impl Printer<'_> {
         let lane = sub.lane().bits().max(1);
         self.out.push_str("v_");
         self.op_name(op, sub.kind());
+        // A shift by one count per lane (`VPSLLVD`) differs from a shift of every lane by one
+        // count (`PSLLD`).
+        if matches!(op, Op::Shl | Op::LShr | Op::AShr | Op::Rol | Op::Ror) && ast.ty(args[1]) == node.ty {
+            self.out.push('v');
+        }
+        if self.out.ends_with(|c: char| c.is_ascii_digit()) {
+            self.out.push('_');
+        }
         // A conversion names the lane width of its operand too.
         let operand_bits = if args[0].is_some() { ast.ty(args[0]).bits() } else { node.ty.bits() };
         let lanes = node.ty.bits() / lane;

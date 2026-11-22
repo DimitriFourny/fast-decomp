@@ -301,29 +301,54 @@ FD_INLINE uint128_t mulhi_s128(uint128_t a, uint128_t b) {
     /* x86 MINSS/MAXSS: the second operand when either is a NaN or both are zeros. */            \
     FD_INLINE T F##_min_x86(T a, T b) { return a < b ? a : b; }                                   \
     FD_INLINE T F##_max_x86(T a, T b) { return a > b ? a : b; }                                   \
-    FD_INLINE T F##_min_ieee(T a, T b) { return __builtin_isnan(a) || __builtin_isnan(b) ? a + b : __builtin_fmin##SUFFIX(a, b); } \
-    FD_INLINE T F##_max_ieee(T a, T b) { return __builtin_isnan(a) || __builtin_isnan(b) ? a + b : __builtin_fmax##SUFFIX(a, b); } \
-    FD_INLINE T F##_min_num(T a, T b) { return __builtin_fmin##SUFFIX(a, b); }                    \
-    FD_INLINE T F##_max_num(T a, T b) { return __builtin_fmax##SUFFIX(a, b); }
+    FD_INLINE T F##_min_ieee(T a, T b) { return fd_##F##_nan2(a, b, F##_lt_ieee(a, b) ? a : b); } \
+    FD_INLINE T F##_max_ieee(T a, T b) { return fd_##F##_nan2(a, b, F##_lt_ieee(b, a) ? a : b); } \
+    FD_INLINE T F##_min_num(T a, T b) { return fd_##F##_num(a, b) ? fd_##F##_numpick(a, b) : F##_min_ieee(a, b); } \
+    FD_INLINE T F##_max_num(T a, T b) { return fd_##F##_num(a, b) ? fd_##F##_numpick(a, b) : F##_max_ieee(a, b); }
+/* AArch64 FMIN/FMAX (`ieee`): a NaN operand gives a quiet NaN, a signalling one first, then the
+ * first operand; -0 < +0. FMINNM/FMAXNM (`num`): exactly one quiet NaN operand is ignored. */
+#define FD_FLOAT_NAN(F, T, U, AS_U, AS_F, QUIET)                                                   \
+    FD_INLINE bool fd_##F##_snan(T a) { return __builtin_isnan(a) && !(AS_U(a) & QUIET); }        \
+    FD_INLINE T fd_##F##_quiet(T a) { return AS_F(AS_U(a) | QUIET); }                              \
+    FD_INLINE T fd_##F##_nan2(T a, T b, T otherwise) {                                             \
+        if (fd_##F##_snan(a)) return fd_##F##_quiet(a);                                           \
+        if (fd_##F##_snan(b)) return fd_##F##_quiet(b);                                           \
+        if (__builtin_isnan(a)) return fd_##F##_quiet(a);                                         \
+        if (__builtin_isnan(b)) return fd_##F##_quiet(b);                                         \
+        return otherwise;                                                                        \
+    }                                                                                            \
+    /* a < b with -0 below +0 (neither is a NaN). */                                             \
+    FD_INLINE bool F##_lt_ieee(T a, T b) {                                                       \
+        return a < b || (a == b && __builtin_signbit(a) && !__builtin_signbit(b));                \
+    }                                                                                            \
+    FD_INLINE bool fd_##F##_qnan(T a) { return __builtin_isnan(a) && !fd_##F##_snan(a); }        \
+    FD_INLINE bool fd_##F##_num(T a, T b) {                                                      \
+        return (fd_##F##_qnan(a) && !__builtin_isnan(b)) || (fd_##F##_qnan(b) && !__builtin_isnan(a)); \
+    }                                                                                            \
+    FD_INLINE T fd_##F##_numpick(T a, T b) { return __builtin_isnan(a) ? b : a; }
+FD_FLOAT_NAN(f32, float, uint32_t, as_u32, as_f32, 0x400000u)
+FD_FLOAT_NAN(f64, double, uint64_t, as_u64, as_f64, 0x8000000000000ull)
+
 FD_FLOAT(f32, float, f)
 FD_FLOAT(f64, double, )
 
 /* Float to integer: round with the named mode; out of range and NaN give the "integer
  * indefinite" value (x86), or with `_sat` the nearest bound and 0 for NaN. */
+/* The results are unsigned like every helper's: `(int32_t)f32_to_i32_trunc(x)` reads them signed. */
 #define FD_FTOI_MODE(F, FN, W, KIND, T, LO, HI, MAX, INDEF, MODE, ROUND)                           \
-    FD_INLINE T F##_to_##KIND##W##_##MODE(FN x) {                                                 \
+    FD_INLINE uint##W##_t F##_to_##KIND##W##_##MODE(FN x) {                                       \
         FN r = ROUND(x);                                                                         \
-        return r >= LO && r < HI ? (T)r : INDEF;                                                 \
+        return r >= LO && r < HI ? (uint##W##_t)(T)r : (uint##W##_t)(INDEF);                     \
     }                                                                                            \
-    FD_INLINE T F##_to_##KIND##W##_##MODE##_sat(FN x) {                                           \
+    FD_INLINE uint##W##_t F##_to_##KIND##W##_##MODE##_sat(FN x) {                                 \
         FN r = ROUND(x);                                                                         \
-        return __builtin_isnan(r) ? 0 : r < LO ? (T)(LO) : r >= HI ? MAX : (T)r;                           \
+        return __builtin_isnan(r) ? 0 : r < LO ? (uint##W##_t)(T)(LO) : r >= HI ? (uint##W##_t)(MAX) : (uint##W##_t)(T)r; \
     }
 #define FD_FTOI(F, FN, W, KIND, T, LO, HI, MAX, INDEF)                                             \
-    FD_FTOI_MODE(F, FN, W, KIND, T, LO, HI, MAX, INDEF, trunc, __builtin_trunc)                             \
-    FD_FTOI_MODE(F, FN, W, KIND, T, LO, HI, MAX, INDEF, nearest, __builtin_nearbyint)                       \
-    FD_FTOI_MODE(F, FN, W, KIND, T, LO, HI, MAX, INDEF, floor, __builtin_floor)                             \
-    FD_FTOI_MODE(F, FN, W, KIND, T, LO, HI, MAX, INDEF, ceil, __builtin_ceil)                               \
+    FD_FTOI_MODE(F, FN, W, KIND, T, LO, HI, MAX, INDEF, trunc, __builtin_trunc)                   \
+    FD_FTOI_MODE(F, FN, W, KIND, T, LO, HI, MAX, INDEF, nearest, __builtin_nearbyint)             \
+    FD_FTOI_MODE(F, FN, W, KIND, T, LO, HI, MAX, INDEF, floor, __builtin_floor)                   \
+    FD_FTOI_MODE(F, FN, W, KIND, T, LO, HI, MAX, INDEF, ceil, __builtin_ceil)                     \
     FD_FTOI_MODE(F, FN, W, KIND, T, LO, HI, MAX, INDEF, away, __builtin_round)
 FD_FTOI(f32, float, 32, i, int32_t, -2147483648.0f, 2147483648.0f, INT32_MAX, INT32_MIN)
 FD_FTOI(f64, double, 32, i, int32_t, -2147483648.0, 2147483648.0, INT32_MAX, INT32_MIN)
@@ -333,5 +358,210 @@ FD_FTOI(f32, float, 32, u, uint32_t, 0.0f, 4294967296.0f, UINT32_MAX, UINT32_MAX
 FD_FTOI(f64, double, 32, u, uint32_t, 0.0, 4294967296.0, UINT32_MAX, UINT32_MAX)
 FD_FTOI(f32, float, 64, u, uint64_t, 0.0f, 18446744073709551616.0f, UINT64_MAX, UINT64_MAX)
 FD_FTOI(f64, double, 64, u, uint64_t, 0.0, 18446744073709551616.0, UINT64_MAX, UINT64_MAX)
+
+
+/* ---- lane-wise operations on 128-bit values: v_<op><lane bits>x<lanes> ----
+ * Lane 0 is the least significant. Inside a body, `a`, `b` (and `m`) are the lanes zero-extended
+ * to 128 bits and `bits_` is the lane width; the result is cut to the lane. 256- and 512-bit
+ * vectors (AVX) are named in the text but not defined here. */
+
+#define FD_LANE(x_, i_, L) (((x_) >> ((L) * (i_))) & fd_mask(L))
+#define FD_V1(NAME, L, N, BODY)                                                                    \
+    FD_INLINE uint128_t v_##NAME##L##x##N(uint128_t a_) {                                        \
+        const unsigned bits_ = L;                                                                \
+        uint128_t r_ = 0;                                                                        \
+        for (unsigned i_ = 0; i_ < N; i_++) {                                                    \
+            uint128_t a = FD_LANE(a_, i_, L);                                                    \
+            r_ |= ((uint128_t)(BODY) & fd_mask(L)) << (L * i_);                                  \
+        }                                                                                        \
+        (void)bits_;                                                                             \
+        return r_;                                                                               \
+    }
+#define FD_V2(NAME, L, N, BODY)                                                                    \
+    FD_INLINE uint128_t v_##NAME##L##x##N(uint128_t a_, uint128_t b_) {                          \
+        const unsigned bits_ = L;                                                                \
+        uint128_t r_ = 0;                                                                        \
+        for (unsigned i_ = 0; i_ < N; i_++) {                                                    \
+            uint128_t a = FD_LANE(a_, i_, L), b = FD_LANE(b_, i_, L);                            \
+            r_ |= ((uint128_t)(BODY) & fd_mask(L)) << (L * i_);                                  \
+        }                                                                                        \
+        (void)bits_;                                                                             \
+        return r_;                                                                               \
+    }
+/* Every lane shifted by the one count `b_`. */
+#define FD_VS(NAME, L, N, BODY)                                                                    \
+    FD_INLINE uint128_t v_##NAME##L##x##N(uint128_t a_, uint128_t b) {                           \
+        const unsigned bits_ = L;                                                                \
+        uint128_t r_ = 0;                                                                        \
+        for (unsigned i_ = 0; i_ < N; i_++) {                                                    \
+            uint128_t a = FD_LANE(a_, i_, L);                                                    \
+            r_ |= ((uint128_t)(BODY) & fd_mask(L)) << (L * i_);                                  \
+        }                                                                                        \
+        return r_;                                                                               \
+    }
+#define FD_V_ALL(KIND, NAME, BODY) KIND(NAME, 8, 16, BODY) KIND(NAME, 16, 8, BODY) KIND(NAME, 32, 4, BODY) KIND(NAME, 64, 2, BODY)
+
+FD_V_ALL(FD_V2, add, a + b)
+FD_V_ALL(FD_V2, sub, a - b)
+FD_V_ALL(FD_V2, mul, a * b)
+FD_V_ALL(FD_V2, mulhiu, mulhi_u_w(a, b, bits_))
+FD_V_ALL(FD_V2, mulhis, mulhi_s_w(a, b, bits_))
+FD_V_ALL(FD_V2, and, a & b)
+FD_V_ALL(FD_V2, or, a | b)
+FD_V_ALL(FD_V2, xor, a ^ b)
+FD_V_ALL(FD_V2, umin, umin_w(a, b, bits_))
+FD_V_ALL(FD_V2, umax, umax_w(a, b, bits_))
+FD_V_ALL(FD_V2, smin, smin_w(a, b, bits_))
+FD_V_ALL(FD_V2, smax, smax_w(a, b, bits_))
+FD_V_ALL(FD_V2, addsatu, addsat_u_w(a, b, bits_))
+FD_V_ALL(FD_V2, subsatu, subsat_u_w(a, b, bits_))
+FD_V_ALL(FD_V2, addsats, addsat_s_w(a, b, bits_))
+FD_V_ALL(FD_V2, subsats, subsat_s_w(a, b, bits_))
+FD_V_ALL(FD_V2, eq, a == b ? fd_mask(bits_) : 0)
+FD_V_ALL(FD_V2, ne, a != b ? fd_mask(bits_) : 0)
+FD_V_ALL(FD_V2, ult, a < b ? fd_mask(bits_) : 0)
+FD_V_ALL(FD_V2, ule, a <= b ? fd_mask(bits_) : 0)
+FD_V_ALL(FD_V2, ugt, a > b ? fd_mask(bits_) : 0)
+FD_V_ALL(FD_V2, uge, a >= b ? fd_mask(bits_) : 0)
+FD_V_ALL(FD_V2, slt, sext(a, bits_) < sext(b, bits_) ? fd_mask(bits_) : 0)
+FD_V_ALL(FD_V2, sle, sext(a, bits_) <= sext(b, bits_) ? fd_mask(bits_) : 0)
+FD_V_ALL(FD_V2, sgt, sext(a, bits_) > sext(b, bits_) ? fd_mask(bits_) : 0)
+FD_V_ALL(FD_V2, sge, sext(a, bits_) >= sext(b, bits_) ? fd_mask(bits_) : 0)
+FD_V_ALL(FD_V2, shlv, shl_w(a, b, bits_))
+FD_V_ALL(FD_V2, lshrv, lshr_w(a, b, bits_))
+FD_V_ALL(FD_V2, ashrv, ashr_w(a, b, bits_))
+FD_V_ALL(FD_V2, rolv, rol_w(a, b, bits_))
+FD_V_ALL(FD_V2, rorv, ror_w(a, b, bits_))
+FD_V_ALL(FD_VS, shl, shl_w(a, b, bits_))
+FD_V_ALL(FD_VS, lshr, lshr_w(a, b, bits_))
+FD_V_ALL(FD_VS, ashr, ashr_w(a, b, bits_))
+FD_V_ALL(FD_VS, rol, rol_w(a, b, bits_))
+FD_V_ALL(FD_VS, ror, ror_w(a, b, bits_))
+FD_V_ALL(FD_V1, not, ~a)
+FD_V_ALL(FD_V1, neg, -a)
+FD_V_ALL(FD_V1, clz, clz_w(a, bits_))
+FD_V_ALL(FD_V1, ctz, ctz_w(a, bits_))
+FD_V_ALL(FD_V1, popcnt, popcnt_w(a, bits_))
+FD_V_ALL(FD_V1, bswap, bswap_w(a, bits_))
+
+/* A lane of `a` where the most significant bit of the mask lane is set, else of `b`. */
+#define FD_VSEL(NAME, L, N, BODY)                                                                  \
+    FD_INLINE uint128_t v_select##L##x##N(uint128_t m_, uint128_t a_, uint128_t b_) {            \
+        uint128_t r_ = 0;                                                                        \
+        for (unsigned i_ = 0; i_ < N; i_++) {                                                    \
+            uint128_t lane_ = FD_LANE(m_, i_, L) >> (L - 1) ? FD_LANE(a_, i_, L) : FD_LANE(b_, i_, L); \
+            r_ |= lane_ << (L * i_);                                                             \
+        }                                                                                        \
+        return r_;                                                                               \
+    }
+FD_V_ALL(FD_VSEL, select, 0)
+
+/* Lane `i` of the result is lane `t_i` of `a` (0 .. N-1) then `b` (N .. 2N-1); -1 is a zero lane. */
+#define FD_VSHUF(NAME, L, N, BODY)                                                                 \
+    FD_INLINE uint128_t v_shuffle##L##x##N(uint128_t a_, uint128_t b_, ...) {                    \
+        __builtin_va_list table_;                                                                \
+        __builtin_va_start(table_, b_);                                                          \
+        uint128_t r_ = 0;                                                                        \
+        for (unsigned i_ = 0; i_ < N; i_++) {                                                    \
+            int t_ = __builtin_va_arg(table_, int);                                              \
+            uint128_t lane_ = t_ < 0 ? 0 : t_ < N ? FD_LANE(a_, t_, L) : FD_LANE(b_, t_ - N, L); \
+            r_ |= lane_ << (L * i_);                                                             \
+        }                                                                                        \
+        __builtin_va_end(table_);                                                                \
+        return r_;                                                                               \
+    }
+FD_V_ALL(FD_VSHUF, shuffle, 0)
+
+/* Float lanes: `a`, `b` are the lanes as float (32x4) or double (64x2). */
+#define FD_VF2(NAME, BODY)                                                                         \
+    FD_INLINE uint128_t v_##NAME##32x4(uint128_t a_, uint128_t b_) {                             \
+        uint128_t r_ = 0;                                                                        \
+        for (unsigned i_ = 0; i_ < 4; i_++) {                                                    \
+            float a = as_f32((uint32_t)FD_LANE(a_, i_, 32)), b = as_f32((uint32_t)FD_LANE(b_, i_, 32)); \
+            r_ |= (uint128_t)(uint32_t)(BODY(float, f32)) << (32 * i_);                          \
+        }                                                                                        \
+        return r_;                                                                               \
+    }                                                                                            \
+    FD_INLINE uint128_t v_##NAME##64x2(uint128_t a_, uint128_t b_) {                             \
+        uint128_t r_ = 0;                                                                        \
+        for (unsigned i_ = 0; i_ < 2; i_++) {                                                    \
+            double a = as_f64((uint64_t)FD_LANE(a_, i_, 64)), b = as_f64((uint64_t)FD_LANE(b_, i_, 64)); \
+            r_ |= (uint128_t)(uint64_t)(BODY(double, f64)) << (64 * i_);                         \
+        }                                                                                        \
+        return r_;                                                                               \
+    }
+#define FD_VF1(NAME, BODY)                                                                         \
+    FD_INLINE uint128_t v_##NAME##32x4(uint128_t a_) {                                           \
+        uint128_t r_ = 0;                                                                        \
+        for (unsigned i_ = 0; i_ < 4; i_++) {                                                    \
+            float a = as_f32((uint32_t)FD_LANE(a_, i_, 32));                                     \
+            r_ |= (uint128_t)(uint32_t)(BODY(float, f32)) << (32 * i_);                          \
+        }                                                                                        \
+        return r_;                                                                               \
+    }                                                                                            \
+    FD_INLINE uint128_t v_##NAME##64x2(uint128_t a_) {                                           \
+        uint128_t r_ = 0;                                                                        \
+        for (unsigned i_ = 0; i_ < 2; i_++) {                                                    \
+            double a = as_f64((uint64_t)FD_LANE(a_, i_, 64));                                    \
+            r_ |= (uint128_t)(uint64_t)(BODY(double, f64)) << (64 * i_);                         \
+        }                                                                                        \
+        return r_;                                                                               \
+    }
+#define FD_BITS_OF(T, F, x) (sizeof(T) == 4 ? (uint64_t)as_u32((float)(x)) : as_u64((double)(x)))
+#define FD_MASK_OF(T, cond) ((cond) ? (sizeof(T) == 4 ? (uint64_t)UINT32_MAX : UINT64_MAX) : 0)
+#define FD_FADD(T, F) FD_BITS_OF(T, F, (T)(a + b))
+#define FD_FSUB(T, F) FD_BITS_OF(T, F, (T)(a - b))
+#define FD_FMUL(T, F) FD_BITS_OF(T, F, (T)(a * b))
+#define FD_FDIV(T, F) FD_BITS_OF(T, F, (T)(a / b))
+#define FD_FMIN_X86(T, F) FD_BITS_OF(T, F, F##_min_x86(a, b))
+#define FD_FMAX_X86(T, F) FD_BITS_OF(T, F, F##_max_x86(a, b))
+#define FD_FMIN_IEEE(T, F) FD_BITS_OF(T, F, F##_min_ieee(a, b))
+#define FD_FMAX_IEEE(T, F) FD_BITS_OF(T, F, F##_max_ieee(a, b))
+#define FD_FMIN_NUM(T, F) FD_BITS_OF(T, F, F##_min_num(a, b))
+#define FD_FMAX_NUM(T, F) FD_BITS_OF(T, F, F##_max_num(a, b))
+#define FD_FSQRT(T, F) FD_BITS_OF(T, F, F##_sqrt(a))
+#define FD_FNEG(T, F) FD_BITS_OF(T, F, -a)
+#define FD_FABS(T, F) FD_BITS_OF(T, F, F##_abs(a))
+#define FD_OEQ(T, F) FD_MASK_OF(T, a == b)
+#define FD_OGT(T, F) FD_MASK_OF(T, a > b)
+#define FD_OGE(T, F) FD_MASK_OF(T, a >= b)
+#define FD_OLT(T, F) FD_MASK_OF(T, a < b)
+#define FD_OLE(T, F) FD_MASK_OF(T, a <= b)
+#define FD_ONE(T, F) FD_MASK_OF(T, __builtin_islessgreater(a, b))
+#define FD_ORD(T, F) FD_MASK_OF(T, !__builtin_isunordered(a, b))
+#define FD_UNO(T, F) FD_MASK_OF(T, __builtin_isunordered(a, b))
+#define FD_UEQ(T, F) FD_MASK_OF(T, !__builtin_islessgreater(a, b))
+#define FD_UGT(T, F) FD_MASK_OF(T, !(a <= b))
+#define FD_UGE(T, F) FD_MASK_OF(T, !(a < b))
+#define FD_ULT(T, F) FD_MASK_OF(T, !(a >= b))
+#define FD_ULE(T, F) FD_MASK_OF(T, !(a > b))
+#define FD_UNE(T, F) FD_MASK_OF(T, !(a == b))
+FD_VF2(fadd, FD_FADD)
+FD_VF2(fsub, FD_FSUB)
+FD_VF2(fmul, FD_FMUL)
+FD_VF2(fdiv, FD_FDIV)
+FD_VF2(fmin_x86_, FD_FMIN_X86)
+FD_VF2(fmax_x86_, FD_FMAX_X86)
+FD_VF2(fmin_ieee, FD_FMIN_IEEE)
+FD_VF2(fmax_ieee, FD_FMAX_IEEE)
+FD_VF2(fmin_num, FD_FMIN_NUM)
+FD_VF2(fmax_num, FD_FMAX_NUM)
+FD_VF1(fsqrt, FD_FSQRT)
+FD_VF1(fneg, FD_FNEG)
+FD_VF1(fabs, FD_FABS)
+FD_VF2(fcmp_oeq, FD_OEQ)
+FD_VF2(fcmp_ogt, FD_OGT)
+FD_VF2(fcmp_oge, FD_OGE)
+FD_VF2(fcmp_olt, FD_OLT)
+FD_VF2(fcmp_ole, FD_OLE)
+FD_VF2(fcmp_one, FD_ONE)
+FD_VF2(fcmp_ord, FD_ORD)
+FD_VF2(fcmp_uno, FD_UNO)
+FD_VF2(fcmp_ueq, FD_UEQ)
+FD_VF2(fcmp_ugt, FD_UGT)
+FD_VF2(fcmp_uge, FD_UGE)
+FD_VF2(fcmp_ult, FD_ULT)
+FD_VF2(fcmp_ule, FD_ULE)
+FD_VF2(fcmp_une, FD_UNE)
 
 #endif
