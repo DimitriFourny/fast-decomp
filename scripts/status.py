@@ -48,14 +48,14 @@ def tables(rows, jobs):
     out = []
     out.append(f"Speed (`fast-decomp bench --json --jobs {jobs}`, one run each; times in ms, wall unless noted):\n")
     out.append(
-        "| Binary | Functions | Instructions | Load | Discover | Functions phase | Total | lift / optimize / analyze / structure / emit (thread ms) | Driver (thread ms) | Functions/s | M insns/s | Peak RSS |"
+        "| Binary | Functions | Instructions | Load | Discover | Functions phase | Total | lift / optimize / analyze / types / data / structure / emit (thread ms) | Driver (thread ms) | Functions/s | M insns/s | Peak RSS |"
     )
     out.append("| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: |")
     for name, r in rows:
         w = r["wall_seconds"]
         t = r["thread_seconds"]
         rss = r["peak_rss_bytes"]
-        stages = " / ".join(ms(t.get(s, 0.0)) for s in ("lift", "optimize", "analyze", "structure", "emit"))
+        stages = " / ".join(ms(t.get(s, 0.0)) for s in ("lift", "optimize", "analyze", "types", "data", "structure", "emit"))
         out.append(
             f"| `{name}` | {r['functions']:,} | {r['machine_insts']:,} | {ms(w['load'])} | {ms(w['discover'])} | "
             f"{ms(w['functions'])} | {ms(w['total'])} | {stages} | {ms(t['driver'])} | "
@@ -95,6 +95,38 @@ def tables(rows, jobs):
             f"{i['calls_proven_args']:,} | {i['params_proven']:,} / {i['params_likely']:,} | "
             f"{i['result_void']:,} / {i['result_value_proven']:,} / {i['result_value_likely']:,} / {i['result_unknown']:,} | "
             f"{i['variadic']:,} | {i['frame_proven']:,} | {i.get('demand_reruns', 0):,} |"
+        )
+    out.append("\nTypes (`fd-analysis` type stage and the whole-program structure merge, TYPES.md):\n")
+    out.append(
+        "| Binary | Pointer / float / signed values | Conflicts | Structure views (adopted / library) | View fields | Tags → structures | Merged fields | Merges refused | Merge (ms) |"
+    )
+    out.append("| --- | --- | ---: | --- | ---: | --- | ---: | ---: | ---: |")
+    for name, r in rows:
+        t = r.get("types")
+        if not t:
+            continue
+        out.append(
+            f"| `{name}` | {t['pointer_values']:,} / {t['float_values']:,} / {t['signed_values']:,} | {t['conflicts']:,} | "
+            f"{t['views']:,} ({t['adopted']:,} / {t['library_views']:,}) | {t['fields']:,} | "
+            f"{t['tags']:,} → {t['structs']:,} | {t['merged_fields']:,} | {t['merges_refused']:,} | {ms(t['merge_seconds'])} |"
+        )
+    out.append("\nData (`fd-data`: constant memory folded by the simplifier, the program's data index, DATA.md):\n")
+    out.append(
+        "| Binary | Loads folded | Calls made direct | Strings referenced / scanned | Globals | Vtables (RTTI / installed) | Vtable entries | Xrefs | Index (ms) |"
+    )
+    out.append("| --- | ---: | ---: | --- | ---: | --- | ---: | ---: | ---: |")
+    for name, r in rows:
+        d = r.get("data")
+        if not d:
+            continue
+        if "strings_referenced" not in d:
+            out.append(f"| `{name}` | {d['loads_folded']:,} | {d['calls_made_direct']:,} | - | - | - | - | - | - |")
+            continue
+        out.append(
+            f"| `{name}` | {d['loads_folded']:,} | {d['calls_made_direct']:,} | "
+            f"{d['strings_referenced']:,} / {d['strings_scanned']:,} | {d['globals']:,} | "
+            f"{d['vtables']:,} ({d['vtables_rtti']:,} / {d['vtables_stored']:,}) | {d['vtable_entries']:,} | "
+            f"{d['xrefs']:,} | {ms(d['index_seconds'])} |"
         )
     return "\n".join(out) + "\n"
 

@@ -685,12 +685,22 @@ impl RunStats {
             j.u64_field(name, value);
         }
         j.u64_field("demand_reruns", self.demand_reruns);
-        j.u64_field("type_pointer_values", self.types.pointer_values);
-        j.u64_field("type_float_values", self.types.float_values);
-        j.u64_field("type_views", self.types.views);
-        j.u64_field("type_fields", self.types.fields);
-        j.u64_field("type_structs", u64::from(self.unify.structs));
-        j.u64_field("type_tags", u64::from(self.unify.tags));
+        j.end_object();
+        let t = &self.types;
+        j.object_field("types");
+        j.u64_field("pointer_values", t.pointer_values);
+        j.u64_field("float_values", t.float_values);
+        j.u64_field("signed_values", t.signed_values);
+        j.u64_field("conflicts", t.conflicts);
+        j.u64_field("views", t.views);
+        j.u64_field("adopted", t.adopted);
+        j.u64_field("library_views", t.library_views);
+        j.u64_field("fields", t.fields);
+        j.u64_field("tags", u64::from(self.unify.tags));
+        j.u64_field("structs", u64::from(self.unify.structs));
+        j.u64_field("merged_fields", u64::from(self.unify.fields));
+        j.u64_field("merges_refused", u64::from(self.unify.refused));
+        j.f64_field("merge_seconds", secs(self.unify_time), 6);
         j.end_object();
         j.object_field("data");
         j.u64_field("loads_folded", self.loads_folded);
