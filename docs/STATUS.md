@@ -14,10 +14,11 @@ python3 scripts/status.py --write docs/STATUS.md \
 (files under `big/` run through `tools/heavy -m 6G`). Everything outside the markers is written by
 hand.
 
-Pipeline today: load → discover → lift → SSA + simplification → structuring → **optimized IR
-text** under a C comment header (`fd-emit` and `fd-analysis` are not integrated yet). "emit"
-below is the time to print that IR text. Machine: the shared 6-core development VM; other agents
-were building during the measurements, so times are upper bounds.
+Pipeline today: load → discover → lift → SSA + simplification → stack analysis (`fd-analysis`:
+frame promotion, saved registers, canaries, re-simplification) → structuring → **C text**
+(`fd-emit`, raw presentation: no parameter, result or call facts yet) under a comment header.
+"emit" below is the header plus `fd_emit::emit`. Machine: the shared 6-core development VM; other
+agents were building during the measurements, so times are upper bounds.
 
 <!-- status:begin -->
 Speed (`fast-decomp bench --json --jobs 6`, one run each; times in ms, wall unless noted):
@@ -55,25 +56,33 @@ Not understood (counts over all functions):
 
 ## Validity
 
-`fast-decomp selfcheck` (IR verifier after lift, after SSA construction and after simplification;
-V3 equivalence of the lifted and the optimized IR on 4 random states; region-tree verifier) on
-every x86-64 binary of `small/` and `bin/` passes with 0 verification failures and 0 internal
-errors (the 17 binaries, 18,839 functions; `cargo test -p fd-pipeline --test corpus` with
-`FD_CORPUS` checks the brief's list on every run). `selfcheck --sample 20000` on
-`big/godot-win64.exe`: 20,000 functions (2.7 M machine instructions), all pass, 5.1 s.
+`fast-decomp selfcheck` (IR verifier after lift, after SSA construction, after simplification and
+after the analysis; V3 equivalence of the lifted and the optimized IR, the frame-aware equivalence
+of the optimized and the analyzed IR, and the emitter's AST check, each on 4 random states;
+region-tree verifier) on every x86-64 binary of `small/` and `bin/` passes with 0 verification
+failures and 0 internal errors (the 17 binaries, 18,485 functions; `cargo test -p fd-pipeline
+--test corpus` with `FD_CORPUS` checks the brief's list on every run). `selfcheck --sample 20000`
+on `big/godot-win64.exe`: 20,000 functions (2.7 M machine instructions), all pass, 170 s on the
+loaded machine (5.1 s before the stack and AST checks joined).
 
 ## Known problems
 
-- **The output is IR, not C.** Until `fd-emit` lands the text of a function is its optimized SSA
-  IR: 1.0 GB for `node`, 1.7 GB for godot, and emitting it is 40 % of the thread time.
-- **Call plumbing dominates the IR** (`calldef`, `param`, `entryreg`: every call snapshot reads all
-  candidate argument registers) until `fd-analysis` narrows calls; summaries are scheduled and
-  delivered (`callee summaries: N seen, 0 missing`) but carry nothing yet.
+- **The C is the raw presentation.** Without interface facts every call prints its register
+  snapshot (`f(/*rdi*/ a, /*rsi*/ b, ... /*xmm7*/ xmm7)`), functions take the argument registers
+  they read and return `__regs_t` when several result registers are candidates; summaries are
+  scheduled and delivered (`callee summaries: N seen, 0 missing`) but carry nothing yet.
+- **Compiling the output** (`gcc -fsyntax-only -std=gnu17 -fwrapv -w`, each function alone with
+  the prelude): `m-gcc-O2` 21 of 34 functions, the first 300 of `sqlite-gcc-O2` 192. The rest
+  fail on missing declarations of callees and globals (expected: no declarations header yet), on
+  calls that disagree with a prototype in scope (the function itself when it recurses, libc
+  prototypes of `<string.h>`/`<math.h>` that the prelude includes, import thunks defined under a
+  libc name), and on pointer constants where an integer is needed (`v = "select 1";`,
+  `return /*rax*/ "3.54.1";`, `__regs(/*rax*/ "many")`: a printer issue of `fd-emit`).
 - **Gotos.** godot: 427,048 C gotos for 1.5 M `if`s; most come from stack and call noise that
   analysis will remove, the rest from the causes listed in STRUCTURE.md section 5.
 - **Unlifted instructions**: x87 and MMX in the mingw runtime and godot; AVX-512 in `node`
   (105,689, mostly crypto code: `vpclmulqdq`, `vpxorq`, `vaesenc`).
 - **Unresolved indirect jumps**: tail calls through function pointers (godot 6,054, node 3,823);
   discovery does not prove them (DISCOVERY.md, "Known misses").
-- The IR text printer of `fd-ir` allocates its named-set table once per function (the only
-  per-function allocation of a worker in steady state).
+- Steady-state allocations of a worker: 0 per function on the fixture; on the corpus about one
+  per 20 functions, almost all in `fd-discover`'s `Function::graph` (PIPELINE.md).
