@@ -215,8 +215,25 @@ fn is_cplusplus(view: &View<'_>, tables: &Vtables) -> bool {
         || view
             .runtime_slots_in(0, u64::MAX)
             .iter()
-            .any(|(_, name)| name.starts_with("_Z") || name.starts_with("__cxa_") || name.starts_with("??"))
+            .any(|(_, name)| name.starts_with("_Z") || name.starts_with("??") || CXX_RUNTIME.contains(name))
 }
+
+/// Imports only C++ code makes (a C program linked against glibc imports `__cxa_finalize`).
+const CXX_RUNTIME: &[&str] = &[
+    "__cxa_pure_virtual",
+    "__cxa_deleted_virtual",
+    "__cxa_throw",
+    "__cxa_allocate_exception",
+    "__cxa_begin_catch",
+    "__cxa_end_catch",
+    "__cxa_rethrow",
+    "__gxx_personality_v0",
+    "__gxx_personality_seh0",
+    "_purecall",
+    "_CxxThrowException",
+    "__CxxFrameHandler3",
+    "__CxxFrameHandler4",
+];
 
 /// The words that may be table entries, in address order: in data that is not writable.
 fn candidate_words<'v>(view: &'v View<'_>) -> Box<dyn Iterator<Item = u64> + 'v> {
@@ -322,15 +339,22 @@ fn zt_symbol(view: &View<'_>, top: u64, p: u64) -> Option<u64> {
 }
 
 /// The type name of the Itanium `type_info` object at `typeinfo`: its first word points into the
-/// vtable of one of the `__cxxabiv1` type-info classes (an import of the `_ZTV` symbol, or a slot
-/// whose target the image's own `_ZTVN10__cxxabiv1…` symbol contains), its second at the name.
+/// vtable of one of the `__cxxabiv1` type-info classes (an import of the `_ZTV` symbol, a slot
+/// whose target the image's own `_ZTVN10__cxxabiv1…` symbol contains, or, without symbols, a
+/// pointer into read-only data), its second at the name, which must look like a mangled type
+/// name.
 fn itanium_type_name(view: &View<'_>, typeinfo: u64) -> Option<ClassName> {
     let vptr_ok = match view.word(typeinfo)? {
         Word::Runtime(name) => name.starts_with("_ZTVN10__cxxabiv1"),
-        Word::Slot(target) | Word::Raw(target) => view
-            .symbol_containing(target.wrapping_sub(16))
-            .or_else(|| view.symbols_at(target.wrapping_sub(16)).first())
-            .is_some_and(|s| s.name.starts_with("_ZTVN10__cxxabiv1")),
+        Word::Slot(target) | Word::Raw(target) => {
+            let named = view
+                .symbol_containing(target.wrapping_sub(16))
+                .or_else(|| view.symbols_at(target.wrapping_sub(16)).first());
+            match named {
+                Some(s) => s.name.starts_with("_ZTVN10__cxxabiv1"),
+                None => read_only(view, target) && (view.relocatable() || target != 0),
+            }
+        }
     };
     if !vptr_ok {
         return None;
@@ -340,15 +364,28 @@ fn itanium_type_name(view: &View<'_>, typeinfo: u64) -> Option<ClassName> {
     Some(ClassName::Text { va: name, len })
 }
 
-/// The length of a mangled type name (`6Object`, `N5Godot4NodeE`) at the start of `bytes`,
-/// terminated by NUL.
+fn read_only(view: &View<'_>, va: u64) -> bool {
+    view.region_at(va).is_some_and(|r| r.perm.readable() && !r.perm.writable())
+}
+
+/// The length of a mangled type name (`6Object`, `N5Godot4NodeE`, `St9exception`) at the start of
+/// `bytes`, terminated by NUL: a source name (digits, then that many characters), a nested name
+/// (`N…E`) or a standard abbreviation (`St`, `Sa`, …), with only identifier characters.
 fn type_name_len(bytes: &[u8]) -> Option<u32> {
     let len = bytes.iter().take(4096).position(|&b| b == 0)?;
     let text = &bytes[..len];
-    let ok = len >= 2
-        && text.iter().all(|&b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b == b'.')
-        && text[0].is_ascii_alphanumeric();
-    ok.then_some(len as u32)
+    let identifier = text.iter().all(|&b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b == b'.');
+    let shape = match text {
+        [b'N', .., b'E'] => true,
+        [b'S', b'a' | b'b' | b's' | b'i' | b'o' | b'd' | b't', ..] => true,
+        [d, ..] if d.is_ascii_digit() && *d != b'0' => {
+            let digits = text.iter().take_while(|b| b.is_ascii_digit()).count();
+            let n: usize = std::str::from_utf8(&text[..digits]).ok()?.parse().ok()?;
+            digits + n <= len
+        }
+        _ => false,
+    };
+    (len >= 2 && identifier && shape).then_some(len as u32)
 }
 
 /// The class name of an MSVC `RTTICompleteObjectLocator` (x64: signature 1, RVAs).
@@ -417,8 +454,8 @@ mod tests {
         // [0][0][f0][f1] [0x7fff (no function)] [-16][0][f2]
         let words = [0, 0, 0x1000, 0x1010, 0x7fff, (-16i64) as u64, 0, 0x1020];
         let (bytes, slots) = image(&words, &[(2, 0x1000), (3, 0x1010), (7, 0x1020)], &[]);
-        let c_view = view(&bytes, &slots);
-        // In a C image the layout is no evidence.
+        let c_view = view(&bytes, &slots).with_import_slot(0x9008, "__cxa_finalize");
+        // In a C image the layout is no evidence (glibc's C programs import `__cxa_finalize`).
         assert!(Vtables::find(&c_view).tables.iter().all(|t| t.evidence.is_empty()));
         let view = c_view.with_import_slot(0x9000, "__cxa_pure_virtual");
         let tables = Vtables::find(&view);
@@ -448,6 +485,31 @@ mod tests {
         assert_eq!(table.evidence, Evidence::RTTI);
         assert_eq!(table.typeinfo, 0x2028);
         assert_eq!(class_name(&view, table.class), Some(&b"6Object"[..]));
+    }
+
+    #[test]
+    fn itanium_rtti_without_symbols() {
+        // A static image: the type_info's vptr is a slot into the image's own (unnamed)
+        // `__class_type_info` vtable in read-only data.
+        let words = [0, 0x2028, 0x1000, 0, 0, 0x2018, 0x2040, 0];
+        let (bytes, slots) =
+            image(&words, &[(1, 0x2028), (2, 0x1000), (5, 0x2018), (6, 0x2040)], b"8Somebody\0");
+        let view = view(&bytes, &slots);
+        let tables = Vtables::find(&view);
+        let table = tables.tables.iter().find(|t| t.va == 0x2010).expect("the table");
+        assert_eq!(table.evidence, Evidence::RTTI);
+        assert_eq!(class_name(&view, table.class), Some(&b"8Somebody"[..]));
+    }
+
+    #[test]
+    fn type_names() {
+        for good in ["6Object", "N5Godot4NodeE", "St9exception", "27CallableCustomMethodPointerI8ViewportJEE"]
+        {
+            assert!(type_name_len(format!("{good}\0").as_bytes()).is_some(), "{good}");
+        }
+        for bad in ["9abc", "0x12", "hello", "N5Godot", "6Obj ct", "a"] {
+            assert!(type_name_len(format!("{bad}\0").as_bytes()).is_none(), "{bad}");
+        }
     }
 
     #[test]
