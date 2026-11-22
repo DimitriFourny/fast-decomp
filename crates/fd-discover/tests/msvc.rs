@@ -340,3 +340,70 @@ fn a_guard_on_the_low_half_of_a_sign_extended_index_bounds_it() {
     assert_eq!(graph.table_targets(id).iter().map(|t| t.0).collect::<Vec<_>>(), &at[1..5]);
     assert!(graph.table(id).bound_proven);
 }
+
+/// Builds `head` (which ends with `ja default`, the index in `index`), the image-relative
+/// dispatch through a table of four cases behind the function, the cases and the default, in a
+/// PE image whose one record covers the function; returns the image and `[f, case0..case3]`.
+fn guarded_switch(
+    head: impl Fn(&mut CodeAssembler, CodeLabel) -> Result<(), IcedError>,
+    index: AsmRegister64,
+) -> (fd_image::Image, Vec<u64>) {
+    let base = PE_TEXT - 0x1000;
+    let build = |table: u64, cases: &[u64]| {
+        asm_at(PE_TEXT, |a| -> R {
+            let mut l: Vec<CodeLabel> = (0..7).map(|_| a.create_label()).collect();
+            a.set_label(&mut l[0])?;
+            head(a, l[5])?;
+            lea_rip(a, Register::RDX, base)?;
+            a.mov(ecx, dword_ptr(rdx + index * 4 + (table - base) as u32))?;
+            a.add(rcx, rdx)?;
+            a.jmp(rcx)?;
+            for (k, case) in l[1..6].iter_mut().enumerate() {
+                a.set_label(case)?;
+                a.mov(eax, k as u32)?;
+                a.ret()?;
+            }
+            a.set_label(&mut l[6])?;
+            for &c in cases {
+                a.dd(&[(c - base) as u32])?;
+            }
+            Ok(l)
+        })
+    };
+    let (_, at) = build(PE_TEXT, &[PE_TEXT; 4]);
+    let (text, at2) = build(at[6], &at[1..5]);
+    assert_eq!(at, at2);
+    let records = [Unwind { start: at[0], end: at[6], prolog: 0, codes: &[] }];
+    (mini_pe_chained(&text, &records, &[], at[0]), at[..5].to_vec())
+}
+
+fn assert_proven_switch(image: &fd_image::Image, at: &[u64]) {
+    let program = run(image);
+    check_graphs(image, &program);
+    let graph = graph_at(&program, at[0]);
+    let id = graph.tables().ids().next().unwrap_or_else(|| panic!("no table: {:?}", program.diagnostics()));
+    assert_eq!(graph.table_targets(id).iter().map(|t| t.0).collect::<Vec<_>>(), &at[1..5]);
+    assert!(graph.table(id).bound_proven, "{:?}", program.diagnostics());
+}
+
+/// The guard checks `edi`, the table is indexed by `rdi`: the upper half is zero because every
+/// way to the guard comes from `mov edi, ecx`, which the forward analysis of the function says
+/// (five ways meet before the guard, too many to prove one by one).
+#[test]
+fn a_bound_on_the_low_half_holds_where_the_upper_half_is_known_zero() {
+    let (image, at) = guarded_switch(
+        |a, default| {
+            let mut join = a.create_label();
+            a.mov(edi, ecx)?;
+            for bit in [1, 2, 4, 8] {
+                a.test(edx, bit)?;
+                a.jne(join)?;
+            }
+            a.set_label(&mut join)?;
+            a.cmp(edi, 3)?;
+            a.ja(default)
+        },
+        rdi,
+    );
+    assert_proven_switch(&image, &at);
+}

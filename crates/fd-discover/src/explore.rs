@@ -852,17 +852,28 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
             Some(proof) => proof,
             None => self.prove_with(chain, &[RegFact::Unknown; 16]),
         };
-        if let JumpProof::Unresolved { needs, .. } = proof
-            && needs != 0
-            && self.blocks.len() <= MAX_FACT_BLOCKS
-        {
+        let needs = match &proof {
+            JumpProof::Unresolved { needs, .. } => *needs,
+            JumpProof::Table(table) if table.truncated => table.needs,
+            _ => 0,
+        };
+        if needs != 0 && self.blocks.len() <= MAX_FACT_BLOCKS {
             let mut facts = [RegFact::Unknown; 16];
             for reg in (0..16u8).filter(|r| needs >> r & 1 != 0) {
                 let cache = self.reg_states(reg);
                 facts[usize::from(reg)] = self.fact_cache[cache].1[first].unwrap_or(RegFact::Unknown);
             }
             if facts.iter().any(|f| *f != RegFact::Unknown) {
-                proof = self.prove_with(chain, &facts);
+                let hits = std::mem::take(&mut self.weak_hits);
+                let with_facts = self.prove_with(chain, &facts);
+                // A table without a proven bound stays unless the facts prove one.
+                if matches!(proof, JumpProof::Unresolved { .. })
+                    || matches!(&with_facts, JumpProof::Table(table) if !table.truncated)
+                {
+                    proof = with_facts;
+                } else {
+                    self.weak_hits = hits;
+                }
             }
         }
         proof

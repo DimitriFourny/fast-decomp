@@ -160,6 +160,9 @@ pub(crate) struct TableProof {
     /// The bytes the table occupies, `(address, length)`: the target table, and for a two-level
     /// table the index table (`(0, 0)` otherwise).
     pub extent: [(u64, u64); 2],
+    /// For a `truncated` table: the registers whose value at the start of the chain the
+    /// selector depends on (what facts about them could bound it).
+    pub needs: u32,
 }
 
 /// What the prover may ask about the function it works on.

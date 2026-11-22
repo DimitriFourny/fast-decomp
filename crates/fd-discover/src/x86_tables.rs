@@ -1006,6 +1006,12 @@ fn classify(m: &Machine<'_>, image: &Image, target: V, check: &mut dyn TargetChe
         ],
         None => [(load.table, targets.len() as u64 * size), (0, 0)],
     };
+    // What the bound would rest on: the registers whose value at the chain start the selector
+    // depends on.
+    let mut bound_needs = 0;
+    if truncated {
+        m.needs(selector, &mut bound_needs, 0);
+    }
     JumpProof::Table(TableProof {
         table_va: load.table,
         entry: encoding,
@@ -1013,6 +1019,7 @@ fn classify(m: &Machine<'_>, image: &Image, target: V, check: &mut dyn TargetChe
         targets,
         truncated,
         extent,
+        needs: bound_needs,
     })
 }
 
