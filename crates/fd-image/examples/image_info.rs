@@ -203,6 +203,14 @@ fn dump(image: &Image, table: &str) {
                 println!("  {:#014x} ifunc resolver {:#x}", p.slot, p.target);
             }
         }
+        "eh" => {
+            for h in image.exception_handlers() {
+                println!("  handler {:#014x} {:?} for {} functions", h.va, h.kind, h.functions);
+            }
+            for f in image.funclets() {
+                println!("  funclet {:#014x} {:?} of {:#x}", f.start, f.kind, f.parent);
+            }
+        }
         "hints" => {
             for h in image.function_hints() {
                 let end = h.end().map_or_else(|| "-".to_string(), |e| format!("{e:#x}"));

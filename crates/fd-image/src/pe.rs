@@ -10,6 +10,7 @@ use std::cell::Cell;
 use crate::build::{
     Builder, ExportRow, IMPORT_DELAY, ImportRow, NO_ADDR, NO_INDEX, Name, SectionRow, SymbolRow,
 };
+use crate::msvc_eh;
 use crate::read::{self, le16, le32, le64};
 use crate::types::*;
 
@@ -579,6 +580,7 @@ fn load_pdata(b: &mut Builder<'_>, pe: &Pe) -> Parsed {
     b.t.unwind.reserve(table.len() / 12);
 
     let (mut bad_ranges, mut bad_unwind) = (0u32, 0u32);
+    let mut records = Vec::new();
     for entry in table.as_chunks::<12>().0 {
         let (begin, end, mut unwind_rva) = (le32(entry, 0), le32(entry, 4), le32(entry, 8));
         if begin == 0 && end == 0 {
@@ -636,8 +638,12 @@ fn load_pdata(b: &mut Builder<'_>, pe: &Pe) -> Parsed {
                 None => bad_unwind += 1,
             }
         }
+        if info.handler != 0 {
+            records.push(msvc_eh::Record { start, handler: info.handler, data: info.lsda });
+        }
         b.hint_with_unwind(hint, info);
     }
+    msvc_eh::analyse(b, &mut records);
     if truncated {
         b.warn(Table::Unwind, "exception directory extends past its section", table_va);
     }

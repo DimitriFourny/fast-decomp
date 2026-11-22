@@ -18,6 +18,7 @@ mod image;
 mod macho;
 mod macho_fixups;
 mod map;
+mod msvc_eh;
 mod pe;
 mod read;
 mod types;
