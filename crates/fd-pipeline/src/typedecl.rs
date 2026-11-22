@@ -12,7 +12,7 @@
 use std::fmt::Write;
 
 use fd_analysis::types::unify::TypeTable;
-use fd_analysis::types::{Records, Tag, Types, field_name};
+use fd_analysis::types::{Kind, Records, Tag, Types, field_name};
 
 use crate::facts::struct_name;
 
@@ -22,7 +22,7 @@ struct DeclField<'a> {
     offset: u32,
     bits: u16,
     name: Option<&'a str>,
-    float: bool,
+    kind: Kind,
     /// The structure it points to (printed as a comment).
     pointee: Option<Tag>,
 }
@@ -34,7 +34,7 @@ pub(crate) fn write_views(out: &mut String, types: &Types, records: &Records) {
         fields.clear();
         for f in types.view_fields(view) {
             let pointee = f.pointee.and_then(|p| types.views.get(p as usize)).map(|v| v.tag);
-            fields.push(DeclField { offset: f.offset, bits: f.bits, name: f.name, float: f.float, pointee });
+            fields.push(DeclField { offset: f.offset, bits: f.bits, name: f.name, kind: f.kind, pointee });
         }
         write_struct(out, view.tag, records, &fields, view.size, "likely: the fields this function accesses");
     }
@@ -48,14 +48,14 @@ pub(crate) fn write_table(out: &mut String, table: &TypeTable, records: &Records
         "/* Structures recovered from memory accesses (likely): {} structures from {} tags in {} function views. */",
         s.structs, s.tags, s.views
     );
-    out.push_str("#include \"fd_prelude.h\"\n\n");
+    out.push('\n');
     // Forward declarations, so that the aliases and comments can name any structure.
     let mut fields = Vec::new();
     for st in &table.structs {
         fields.clear();
         for f in table.struct_fields(st) {
             let pointee = f.pointee.and_then(|p| table.structs.get(p as usize)).map(|p| p.tag);
-            fields.push(DeclField { offset: f.offset, bits: f.bits, name: f.name, float: f.float, pointee });
+            fields.push(DeclField { offset: f.offset, bits: f.bits, name: f.name, kind: f.kind, pointee });
         }
         let size = st.tag.record().and_then(|r| records.get(r)).map_or(0, |r| r.size);
         let note = if table.struct_aliases(st).is_empty() {
@@ -160,8 +160,10 @@ fn write_lane(
             out.push_str(" /* struct ");
             struct_name(out, p, library_name(records, p));
             out.push_str(" * */");
-        } else if f.float {
+        } else if f.kind == Kind::Float {
             out.push_str(if f.bits == 32 { " /* float */" } else { " /* double */" });
+        } else if f.kind == Kind::Ptr {
+            out.push_str(" /* pointer */");
         }
         out.push('\n');
         at = f.offset + u32::from(f.bits / 8);

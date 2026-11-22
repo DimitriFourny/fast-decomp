@@ -156,8 +156,8 @@ impl ValueType {
 pub struct Field {
     pub offset: u32,
     pub bits: u16,
-    /// Every access reads or writes the bytes as a float of that width.
-    pub float: bool,
+    /// What every access reads or writes there (`Unknown` when they disagree or say nothing).
+    pub kind: Kind,
     pub read: bool,
     pub written: bool,
     /// The field holds a pointer to the structure `Types::views[pointee]`.

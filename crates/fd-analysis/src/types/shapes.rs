@@ -5,7 +5,7 @@
 
 use fd_ir::{AbiDesc, Function, Inst, Op};
 
-use super::infer::{FLOAT, ORIGIN, POINTER, PTR_LIKELY, RETURNED, TypeScratch, decide, find, is_const};
+use super::infer::{ORIGIN, POINTER, PTR_LIKELY, RETURNED, TypeScratch, decide, find, is_const};
 use super::{ArrayAccess, Field, Kind, StructView, Tag, TypeContext, Types};
 use crate::interface::ParamShape;
 
@@ -166,13 +166,9 @@ pub(super) fn views(func: &Function, abi: &AbiDesc, ctx: &TypeContext, s: &mut T
         }
         let field_like = distinct >= 2 || nonzero;
         let key = Inst::from_u32(root);
-        let tags = {
-            let a = s.adopted.partition_point(|t| t.0 < key);
-            let b = s.adopted.partition_point(|t| t.0 <= key);
-            &s.adopted[a..b]
-        };
+        let tags = s.adopted.partition_point(|t| t.0 < key)..s.adopted.partition_point(|t| t.0 <= key);
         // Sorted: the first is the smallest tag.
-        let adopted = tags.first().map_or(Tag::NONE, |t| t.1);
+        let adopted = s.adopted[tags.clone()].first().map_or(Tag::NONE, |t| t.1);
         let record =
             s.records.get(s.records.partition_point(|r| r.0 < key)).filter(|r| r.0 == key).map(|r| r.1);
         if !field_like && adopted.is_none() && record.is_none() {
@@ -190,11 +186,13 @@ pub(super) fn views(func: &Function, abi: &AbiDesc, ctx: &TypeContext, s: &mut T
             continue;
         }
         let library = record.and_then(|r| ctx.records.and_then(|records| records.get(r)).map(|rec| (r, rec)));
+        // A class with no field of its own prints its callee's structure; one with fields has
+        // its own tag, and the whole-program merge decides whether the two layouts agree.
         let tag = if let Some((r, _)) = library {
             Tag::library(r)
-        } else if !adopted.is_none() {
+        } else if !adopted.is_none() && distinct == 0 {
             out.stats.adopted += 1;
-            out.merges.extend(tags.iter().skip(1).map(|t| (adopted, t.1)));
+            out.merges.extend(s.adopted[tags.clone()].iter().skip(1).map(|t| (adopted, t.1)));
             adopted
         } else {
             let own_slot = own_param_slot(func, abi, s, root);
@@ -207,7 +205,13 @@ pub(super) fn views(func: &Function, abi: &AbiDesc, ctx: &TypeContext, s: &mut T
                 }
             };
             match Tag::new(va, index) {
-                Some(tag) => tag,
+                Some(tag) => {
+                    if !adopted.is_none() {
+                        out.stats.adopted += 1;
+                    }
+                    out.merges.extend(s.adopted[tags.clone()].iter().map(|t| (tag, t.1)));
+                    tag
+                }
                 None => continue,
             }
         };
@@ -224,12 +228,14 @@ pub(super) fn views(func: &Function, abi: &AbiDesc, ctx: &TypeContext, s: &mut T
             let mut field = Field {
                 offset: a.offset as u32,
                 bits: a.bits,
-                float: true,
+                kind: Kind::Unknown,
                 read: false,
                 written: false,
                 pointee: None,
                 name: None,
             };
+            let mut kinds = Kind::Unknown;
+            let mut mixed = false;
             let mut j = i;
             while j < group.len()
                 && group[j].stride == 0
@@ -239,7 +245,11 @@ pub(super) fn views(func: &Function, abi: &AbiDesc, ctx: &TypeContext, s: &mut T
                 let b = group[j];
                 let value_root = find(&mut s.parent, b.value.as_u32());
                 let vf = if is_const(func, b.value) { 0 } else { s.flags[value_root as usize] };
-                field.float &= vf & FLOAT != 0 && vf & POINTER == 0;
+                let (vk, _) = decide(vf, u32::from(b.bits));
+                if vk.kind != Kind::Unknown {
+                    mixed |= kinds != Kind::Unknown && kinds != vk.kind;
+                    kinds = vk.kind;
+                }
                 if b.write {
                     field.written = true;
                 } else {
@@ -250,6 +260,7 @@ pub(super) fn views(func: &Function, abi: &AbiDesc, ctx: &TypeContext, s: &mut T
                 }
                 j += 1;
             }
+            field.kind = if mixed { Kind::Unknown } else { kinds };
             if let Some((_, rec)) = library {
                 let records = ctx.records.map(|r| r.fields(rec)).unwrap_or(&[]);
                 field.name =

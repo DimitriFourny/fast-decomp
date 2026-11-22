@@ -38,6 +38,10 @@ pub(super) const ORIGIN: u16 = 1 << 8;
 pub(super) const RETURNED: u16 = 1 << 9;
 /// A float by name evidence only.
 pub(super) const FLOAT_LIKELY: u16 = 1 << 10;
+/// A block parameter of the class receives a constant on some edge.
+pub(super) const INIT_CONST: u16 = 1 << 11;
+/// The class adds a constant to itself (a loop counter, an array cursor).
+pub(super) const STEPPED: u16 = 1 << 12;
 
 pub(super) const POINTER: u16 = ADDR | PTR;
 
@@ -154,6 +158,7 @@ pub fn analyze_types(
     }
 
     copies(func, interface, s);
+    mark_steps(func, s);
     op_evidence(func, abi, s);
     call_evidence(func, abi, ctx, interface_ctx, interface, s);
     own_evidence(func, ctx, interface_ctx, s);
@@ -182,7 +187,12 @@ fn copies(func: &Function, interface: &Interface, s: &mut TypeScratch) {
         for edge in func.block_succs(block) {
             let target = func.edge_target(edge);
             for (param, &arg) in func.block_params(target).zip(func.edge_args(edge)) {
-                if s.used[param.index()] && !is_const(func, arg) && func.ty(param) == func.ty(arg) {
+                if !s.used[param.index()] || func.ty(param) != func.ty(arg) {
+                    continue;
+                }
+                if is_const(func, arg) {
+                    s.mark(func, param, INIT_CONST);
+                } else {
                     s.union(param.as_u32(), arg.as_u32());
                 }
             }
@@ -204,6 +214,27 @@ fn copies(func: &Function, interface: &Interface, s: &mut TypeScratch) {
                         s.union(inst.as_u32(), arm.as_u32());
                     }
                 }
+            }
+        }
+    }
+}
+
+/// Classes that add a constant to themselves (after the copies are unified).
+fn mark_steps(func: &Function, s: &mut TypeScratch) {
+    for block in func.blocks() {
+        for inst in func.block_insts(block) {
+            let data = func.inst(inst);
+            if !matches!(data.op, Op::Add | Op::Sub) || !data.lane().is_scalar() {
+                continue;
+            }
+            let (a, b) = (func.args(inst)[0], func.args(inst)[1]);
+            let x = match (is_const(func, a), is_const(func, b)) {
+                (false, true) => a,
+                (true, false) if data.op == Op::Add => b,
+                _ => continue,
+            };
+            if s.find(x) == s.find(inst) {
+                s.mark(func, inst, STEPPED);
             }
         }
     }
@@ -512,7 +543,7 @@ fn decompose(func: &Function, s: &mut TypeScratch, addr: Inst) -> Option<(Inst, 
                     offset = offset.wrapping_add(c as i64);
                     v = b;
                 } else {
-                    let (ia, ib) = (index_stride(func, a), index_stride(func, b));
+                    let (ia, ib) = (index_like(func, s, a), index_like(func, s, b));
                     let (pa, pb) =
                         (s.flags_of(a) & (POINTER | PTR_LIKELY), s.flags_of(b) & (POINTER | PTR_LIKELY));
                     let base_is_a = match (ia, ib) {
@@ -539,11 +570,22 @@ fn decompose(func: &Function, s: &mut TypeScratch, addr: Inst) -> Option<(Inst, 
             _ => break,
         }
     }
-    // An index alone (a scaled value with a constant base: a global table) has no base value.
-    if index_stride(func, v).is_some_and(|k| k > 1) {
+    // An index alone (an index with a constant base: a global table) has no base value.
+    if index_like(func, s, v).is_some() {
         return None;
     }
     Some((v, offset, stride))
+}
+
+/// [`index_stride`], or 1 for a value whose class is an integer: a counter (a block parameter
+/// that starts at a constant and steps by one), or a value with integer evidence.
+fn index_like(func: &Function, s: &mut TypeScratch, v: Inst) -> Option<u32> {
+    if let Some(stride) = index_stride(func, v) {
+        return Some(stride);
+    }
+    let flags = s.flags_of(v);
+    let counter = flags & (INIT_CONST | STEPPED) == INIT_CONST | STEPPED && flags & POINTER == 0;
+    (counter || flags & (NOT_PTR | SIGNED) != 0 && flags & POINTER == 0).then_some(1)
 }
 
 /// The element size of an index term: `x * c`, `x << c`; 1 for an extended value.
@@ -577,6 +619,20 @@ fn arithmetic(func: &Function, s: &mut TypeScratch) {
         for block in func.blocks() {
             for inst in func.block_insts(block) {
                 let data = *func.inst(inst);
+                // Two values compared for equality, one a pointer: the other is one too.
+                if data.op == Op::ICmp && data.lane().is_scalar() && matches!(data.int_cc(), IntCC::Eq | IntCC::Ne) {
+                    let (a, b) = (func.args(inst)[0], func.args(inst)[1]);
+                    if func.ty(a).bits() == ptr_bits && !is_const(func, a) && !is_const(func, b) {
+                        let (fa, fb) = (s.flags_of(a), s.flags_of(b));
+                        for (x, fx, fy) in [(a, fa, fb), (b, fb, fa)] {
+                            if fy & POINTER != 0 && fx & (POINTER | NOT_PTR | FLOAT) == 0 {
+                                s.mark(func, x, PTR);
+                                changed = true;
+                            }
+                        }
+                    }
+                    continue;
+                }
                 if !matches!(data.op, Op::Add | Op::Sub | Op::And)
                     || !data.lane().is_scalar()
                     || data.ty.bits() != ptr_bits
