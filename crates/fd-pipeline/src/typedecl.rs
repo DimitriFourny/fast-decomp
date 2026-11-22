@@ -25,6 +25,9 @@ struct DeclField {
     kind: Kind,
     /// The structure it points to (printed as a comment).
     pointee: Option<Tag>,
+    /// The library record's name for the member at this place, when the field keeps another
+    /// name (printed as a comment).
+    library: Option<&'static str>,
 }
 
 /// Reused buffers of the declarations (one per worker): no allocation in steady state.
@@ -38,13 +41,31 @@ pub(crate) struct DeclScratch {
 
 /// The declarations of the structures `types` (one function's views) uses.
 pub(crate) fn write_views(out: &mut String, types: &Types, records: &Records, s: &mut DeclScratch) {
-    for view in &types.views {
-        s.fields.clear();
-        for f in types.view_fields(view) {
-            let pointee = f.pointee.and_then(|p| types.views.get(p as usize)).map(|v| v.tag);
-            s.fields.push(DeclField { offset: f.offset, bits: f.bits, name: f.name, kind: f.kind, pointee });
+    for (i, view) in types.views.iter().enumerate() {
+        // Several classes may print one tag (adopted from one callee): one declaration, with
+        // the fields of all of them.
+        if types.views[..i].iter().any(|v| v.tag == view.tag) {
+            continue;
         }
-        write_struct(out, view.tag, records, s, view.size, "likely: the fields this function accesses");
+        s.fields.clear();
+        let mut size = 0;
+        for same in types.views[i..].iter().filter(|v| v.tag == view.tag) {
+            size = size.max(same.size);
+            for f in types.view_fields(same) {
+                let pointee = f.pointee.and_then(|p| types.views.get(p as usize)).map(|v| v.tag);
+                s.fields.push(DeclField {
+                    offset: f.offset,
+                    bits: f.bits,
+                    name: f.name,
+                    kind: f.kind,
+                    pointee,
+                    library: None,
+                });
+            }
+        }
+        s.fields.sort_unstable_by_key(|f| (f.offset, f.bits));
+        s.fields.dedup_by_key(|f| (f.offset, f.bits));
+        write_struct(out, view.tag, records, s, size, "likely: the fields this function accesses");
     }
 }
 
@@ -62,12 +83,20 @@ pub(crate) fn write_table(out: &mut String, table: &TypeTable, records: &Records
         scratch.fields.clear();
         for f in table.struct_fields(st) {
             let pointee = f.pointee.and_then(|p| table.structs.get(p as usize)).map(|p| p.tag);
+            // A library record's member at that place, named in a comment (the field keeps the
+            // name every function's text uses).
+            let record = st.tag.record().and_then(|r| records.get(r));
+            let library = record.and_then(|r| {
+                records.fields(r).iter().find(|m| m.offset == f.offset && m.bits == f.bits).map(|m| m.name)
+            });
+            let library = library.filter(|_| f.name.is_none());
             scratch.fields.push(DeclField {
                 offset: f.offset,
                 bits: f.bits,
                 name: f.name,
                 kind: f.kind,
                 pointee,
+                library,
             });
         }
         let size = st.tag.record().and_then(|r| records.get(r)).map_or(0, |r| r.size);
@@ -173,6 +202,11 @@ fn write_lane(out: &mut String, s: &DeclScratch, lane: u32, end: u32, indent: us
             out.push_str(if f.bits == 32 { " /* float */" } else { " /* double */" });
         } else if f.kind == Kind::Ptr {
             out.push_str(" /* pointer */");
+        }
+        if let Some(name) = f.library {
+            out.push_str(" /* ");
+            out.push_str(name);
+            out.push_str(" */");
         }
         out.push('\n');
         at = f.offset + u32::from(f.bits / 8);

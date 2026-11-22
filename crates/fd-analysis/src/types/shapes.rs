@@ -195,6 +195,8 @@ pub(super) fn views(func: &Function, abi: &AbiDesc, ctx: &TypeContext, s: &mut T
         // A class with no field of its own prints its callee's structure; one with fields has
         // its own tag, and the whole-program merge decides whether the two layouts agree.
         let tag = if let Some((r, _)) = library {
+            // A callee that received the record pointer has its own tag for it: one structure.
+            out.merges.extend(s.adopted[tags.clone()].iter().map(|t| (Tag::library(r), t.1)));
             Tag::library(r)
         } else if !adopted.is_none() && distinct == 0 {
             out.stats.adopted += 1;
