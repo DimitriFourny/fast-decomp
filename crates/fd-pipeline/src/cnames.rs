@@ -397,6 +397,14 @@ impl fd_emit::Names for EmitNames<'_> {
         if data && !inside_named { fd_emit::AddressKind::Data } else { fd_emit::AddressKind::Unknown }
     }
 
+    /// A constant address the code loads from or stores to: the same answer as
+    /// [`address_kind`](Self::address_kind), whose evidence (the function's uses) includes every
+    /// such access, so that the emitter's `&g_<hex>` names exactly the globals of the index (and
+    /// of `globals.h`).
+    fn accessed_address(&self, va: Va) -> fd_emit::AddressKind {
+        self.address_kind(va)
+    }
+
     fn mnemonic(&self, va: Va) -> Option<&str> {
         self.mnemonics.get(va)
     }

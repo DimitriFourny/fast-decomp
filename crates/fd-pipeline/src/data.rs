@@ -180,9 +180,14 @@ struct GlobalName<'a, 'v>(&'a View<'v>, u64);
 
 impl std::fmt::Display for GlobalName<'_, '_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match symbol_name(self.0, self.1) {
-            Some(name) => f.write_str(name),
-            None => write!(f, "g_{:x}", self.1),
+        let (view, va) = (self.0, self.1);
+        if let Some(name) = symbol_name(view, va) {
+            return f.write_str(name);
+        }
+        // Inside a sized object (a field, an element): the object and the offset.
+        match view.symbol_containing(va).filter(|s| s.object) {
+            Some(s) => write!(f, "{}+{:#x}", s.name, va - s.va),
+            None => write!(f, "g_{va:x}"),
         }
     }
 }
