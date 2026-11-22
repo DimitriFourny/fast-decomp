@@ -667,7 +667,7 @@ fn join_null_slots(
                         break;
                     }
                     // A fragment: its entries (the zero words before it are pending).
-                    entries.extend(pending.drain(..));
+                    entries.append(&mut pending);
                     entries.extend(vt.entries_of(&vt.tables[n.vtable as usize]).iter().map(|e| e.function));
                     at = n.address + 8 * u64::from(n.len);
                     k += 1;

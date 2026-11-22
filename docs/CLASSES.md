@@ -274,9 +274,9 @@ on its owner class's name and the slot number only; the slot number stays while 
 bases keep their virtual functions (a new virtual function in a base renumbers the slots after
 it); unrelated classes never change it; `class_<hex>` changes with the vtable's address.
 
-Godot: 61,500 functions named by the model (of 137,813; before, all but two had `sub_<hex>`
-names); node 18,755 slots' functions have derived names (only those without symbols use them:
-0 in node, which is unstripped); OpenTTD 7,186.
+Functions named by the model (they had no name; before, they printed as `sub_<hex>`): Godot
+62,062 of 137,813 (all but two had `sub_<hex>` names before: 75,749 now), OpenTTD 7,208 of
+112,712, node 0 (unstripped: every function the model names has a symbol, which it keeps).
 
 ## 9. In the pipeline
 
@@ -350,7 +350,7 @@ name count as agreement (that is the owner).
 
 **Pipeline cost** (`fast-decomp bench` on Godot, 6 jobs, two alternating pairs against `main`,
 through `tools/heavy -m 6G`): the model 0.53–0.57 s before the function phase (beside the name
-table's demangling; the names' share grows from 2–6 ms to 76–92 ms for the 61,500 derived
+table's demangling; the names' share grows from 2–6 ms to 76–92 ms for the 62,062 derived
 names), total +0.25 to +0.8 s of 17.5–17.7 s; peak RSS 1,007–1,053 → 1,020–1,106 MB; C text +11.6
 MB (845.0 → 856.6 MB, the header lines). Export: `classes.tsv` 2.2 MB, `methods.tsv` 21.6 MB.
 
