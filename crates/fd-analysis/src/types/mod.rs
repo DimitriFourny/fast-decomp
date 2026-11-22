@@ -350,3 +350,95 @@ pub fn natural_bits(offset: u32) -> u16 {
     let align = if offset == 0 { 8 } else { 1u32 << offset.trailing_zeros().min(3) };
     (align * 8) as u16
 }
+
+/// The tie between the integer and the vector result register (INTERFACE.md section 3): every
+/// `Return` gives `reg` a float value (a float operation's result in the low lane, a constant or
+/// a loaded value), and at least one of them is computed by a float operation. A callee's
+/// result is no evidence: a call leaves something in `xmm0` whether it returns a float or not. Measured on SQLite: the functions that return a
+/// `double` while `rax` holds a leftover (TYPES.md); `likely`.
+pub fn float_at_every_exit(func: &fd_ir::Function, reg: fd_ir::RegId) -> bool {
+    use fd_ir::Op;
+    let mut float = false;
+    let mut stack: Vec<(Inst, u32)> = Vec::new();
+    for block in func.blocks() {
+        let Some(term) = func.terminator(block) else { continue };
+        if func.op(term) != Op::Return {
+            continue;
+        }
+        let regs = func.site_reads(func.inst(term).site());
+        let args = func.args(term);
+        let head = args.len() - regs.len();
+        let Some(value) = regs.iter().position(|&r| r == reg).and_then(|i| args.get(head + i)) else {
+            return false;
+        };
+        stack.clear();
+        stack.push((*value, 0));
+        while let Some((v, depth)) = stack.pop() {
+            if depth > 16 {
+                return false;
+            }
+            let data = func.inst(v);
+            match data.op {
+                Op::ZExt => stack.push((func.args(v)[0], depth + 1)),
+                Op::Insert if data.aux() == 0 => stack.push((func.args(v)[1], depth + 1)),
+                Op::Const | Op::ConstWide | Op::Load => {}
+                Op::FAdd
+                | Op::FSub
+                | Op::FMul
+                | Op::FDiv
+                | Op::FSqrt
+                | Op::FNeg
+                | Op::FAbs
+                | Op::FMin
+                | Op::FMax
+                | Op::FRound
+                | Op::FMulAdd
+                | Op::FConvert
+                | Op::SIToF
+                | Op::UIToF
+                    if data.lane().is_scalar() =>
+                {
+                    float = true
+                }
+                Op::Param => {
+                    let Some(block) = func.inst_block(v) else { return false };
+                    let Some(index) = func.block_params(block).position(|p| p == v) else { return false };
+                    // The arguments of every edge into the block (a scan: rare and bounded).
+                    for pred in func.blocks() {
+                        for edge in func.block_succs(pred) {
+                            if func.edge_target(edge) == block
+                                && let Some(&arg) = func.edge_args(edge).get(index)
+                            {
+                                stack.push((arg, depth + 1));
+                            }
+                        }
+                    }
+                }
+                _ => return false,
+            }
+            if stack.len() > 64 {
+                return false;
+            }
+        }
+    }
+    float
+}
+
+/// Every `Return` gives `reg` a constant (`return 0;` next to a float left in `xmm0`).
+pub fn constant_at_every_exit(func: &fd_ir::Function, reg: fd_ir::RegId) -> bool {
+    let mut any = false;
+    for block in func.blocks() {
+        let Some(term) = func.terminator(block) else { continue };
+        if func.op(term) != fd_ir::Op::Return {
+            continue;
+        }
+        let regs = func.site_reads(func.inst(term).site());
+        let args = func.args(term);
+        let head = args.len() - regs.len();
+        match regs.iter().position(|&r| r == reg).and_then(|i| args.get(head + i)) {
+            Some(&v) if func.const_u64(v).is_some() => any = true,
+            _ => return false,
+        }
+    }
+    any
+}

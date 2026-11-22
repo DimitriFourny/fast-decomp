@@ -185,6 +185,12 @@ pub(super) fn views(func: &Function, abi: &AbiDesc, ctx: &TypeContext, s: &mut T
         {
             continue;
         }
+        // Bytes read at several offsets (`p[0]`, `p[1]`, ... of a varint, a header): a byte
+        // buffer far more often than a structure of bytes only.
+        let fields_of = || group.iter().filter(|a| a.stride == 0 && (0..MAX_OFFSET).contains(&a.offset));
+        if adopted.is_none() && record.is_none() && distinct >= 2 && fields_of().all(|a| a.bits == 8) {
+            continue;
+        }
         let library = record.and_then(|r| ctx.records.and_then(|records| records.get(r)).map(|rec| (r, rec)));
         // A class with no field of its own prints its callee's structure; one with fields has
         // its own tag, and the whole-program merge decides whether the two layouts agree.
