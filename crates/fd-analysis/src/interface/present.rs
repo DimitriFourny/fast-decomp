@@ -505,6 +505,29 @@ fn call_args(
                 }
             }
         }
+        _ if let Ok(i) = ctx.virtual_args.binary_search_by_key(&func.inst_va(inst), |v| v.0) => {
+            // A virtual call whose implementations' parameters are known: those slots, each
+            // a `likely` argument as a likely parameter of a summary is.
+            kind = CalleeKind::Unknown;
+            evidence = Evidence::Likely;
+            let shape =
+                ParamShape { present: ctx.virtual_args[i].1, likely: u16::MAX, ..ParamShape::default() };
+            shape.ordered(abi, &mut s.order);
+            for i in 0..s.order.len() {
+                let k = s.order[i];
+                let Some(reg) = ParamShape::slot_reg(abi, k) else { continue };
+                reg_arg(reg, None, out);
+                match snapshot_value(func, inst, reg) {
+                    Some(v) if !unprepared(func, cfg, v, reg, untouched, &mut s.walk) => {
+                        likely_slots.insert(reg);
+                    }
+                    Some(v) if func.op(v) == Op::EntryReg && func.inst(v).reg() == reg => {
+                        forwarded_params.insert(reg);
+                    }
+                    _ => {}
+                }
+            }
+        }
         _ => {
             kind = CalleeKind::Unknown;
             evidence = Evidence::Likely;

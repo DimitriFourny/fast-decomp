@@ -46,7 +46,10 @@ fn run(body: &str, this_class: Option<u32>) -> Types {
     let mut scratch = AnalysisScratch::new();
     let ctx = Context {
         stack: StackContext::default(),
-        interface: InterfaceContext { unknown_call: Some(fd_x86::call_sets(&SYSV)), ..InterfaceContext::default() },
+        interface: InterfaceContext {
+            unknown_call: Some(fd_x86::call_sets(&SYSV)),
+            ..InterfaceContext::default()
+        },
         types: TypeContext { this_class, classes: Some(&Model), ..TypeContext::default() },
     };
     analyze(&mut work, &SYSV, &ctx, &mut facts, &mut scratch);
@@ -166,7 +169,8 @@ fn only_direct_stores_keep_the_receiver_proven() {
     let other = "store v1, v8";
     assert_eq!(run(&constructed(other), None).vcalls[0].exact, None);
     // A call (a constructor, say) may install another table.
-    let call = "v30 = call v2 [rdi=v4, rsp=v0] -> {} clobbers {rax, rcx, rdx, rsi, rdi, r8, r9, r10, r11, zf, cf}";
+    let call =
+        "v30 = call v2 [rdi=v4, rsp=v0] -> {} clobbers {rax, rcx, rdx, rsi, rdi, r8, r9, r10, r11, zf, cf}";
     assert_eq!(run(&constructed(call), None).vcalls[0].exact, None);
 }
 

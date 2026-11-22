@@ -22,12 +22,12 @@ pub struct VcallCounts {
     pub resolved: u64,
     /// Functions with at least one site.
     pub functions: u64,
-    /// Sites with a class whose implementations all have a summary: the printed argument count
-    /// (integer and vector registers) equals the largest of theirs / differs.
+    /// Sites with a class (and implementations with summaries): the printed argument
+    /// registers are the union of the implementations' parameters / differ.
     pub args_agree: u64,
     pub args_differ: u64,
-    /// Functions with a site whose printed arguments differ: what a second pass that took the
-    /// implementations' interfaces would reprocess, and their first-pass thread time.
+    /// Functions with a site whose printed arguments differ, reprocessed with the
+    /// implementations' parameters (in the second pass), and their first-pass thread time.
     pub rerun_functions: u64,
     pub rerun_nanos: u64,
 }
@@ -109,51 +109,48 @@ pub(crate) fn build_index(session: &Session, lists: &[OnceLock<Box<[VcallSite]>>
     counts
 }
 
-/// Compares each site's printed argument count with the largest of its implementations'
-/// parameter counts (their summaries, all known after the bottom-up pass), and what reprocessing
-/// the functions that differ would cost (TYPES.md, "Virtual calls"; PERF.md).
+/// Compares each site's printed argument registers with the union of its implementations'
+/// parameters (their summaries, all known after the bottom-up pass), counts what reprocessing
+/// the functions that differ costs, and lists those sites (function, site, the union) in `out`.
 pub(crate) fn measure_arguments(
     session: &Session,
     summaries: &[OnceLock<Summary>],
     durations: &[AtomicU64],
     counts: &mut VcallCounts,
+    out: &mut Vec<(u32, u64, u16)>,
 ) {
     let Some(index) = session.vcalls.get() else { return };
     let classes = session.class_index();
     let types = session.class_types();
     let descendants = Descendants::new(classes, types);
-    let abi = session.abi();
-    let ints = abi.int_args.len();
     let program = session.program();
-    let mut memo: rustc_hash::FxHashMap<(u32, i64, u32), Option<(u8, u8)>> = Default::default();
+    let mut memo: rustc_hash::FxHashMap<(u32, i64, u32), Option<u16>> = Default::default();
     let mut found = Vec::new();
     let mut last_rerun = u32::MAX;
     for s in index.sites() {
         let Some(class) = s.class() else { continue };
         let join = *memo.entry((class, s.offset, s.slot)).or_insert_with(|| {
             descendants.implementations(classes, ClassId(class), s.offset, s.slot, &mut found);
-            let mut join = (0u8, 0u8);
+            // The receiver, and every parameter some implementation has.
+            let mut join = 1u16;
             for &f in &found {
                 let summary = program.function_at(Va(f)).and_then(|id| summaries.get(id.index())?.get())?;
-                let present = summary.params.present;
-                let int = (0..ints).rev().find(|&k| present & (1 << k) != 0).map_or(0, |k| k + 1);
-                let vec = (ints..16).rev().find(|&k| present & (1 << k) != 0).map_or(0, |k| k + 1 - ints);
-                join = (join.0.max(int as u8), join.1.max(vec as u8));
+                join |= summary.params.present;
             }
             (!found.is_empty()).then_some(join)
         });
-        let Some((int, vec)) = join else { continue };
-        if (s.int_args, s.vec_args) == (int.max(1), vec) {
+        let Some(join) = join else { continue };
+        if s.args == join {
             counts.args_agree += 1;
-        } else {
-            counts.args_differ += 1;
-            if last_rerun != s.function {
-                last_rerun = s.function;
-                counts.rerun_functions += 1;
-                counts.rerun_nanos +=
-                    durations.get(s.function as usize).map_or(0, |d| d.load(Ordering::Relaxed));
-            }
+            continue;
         }
+        counts.args_differ += 1;
+        if last_rerun != s.function {
+            last_rerun = s.function;
+            counts.rerun_functions += 1;
+            counts.rerun_nanos += durations.get(s.function as usize).map_or(0, |d| d.load(Ordering::Relaxed));
+        }
+        out.push((s.function, s.site, join));
     }
 }
 

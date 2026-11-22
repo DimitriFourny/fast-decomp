@@ -190,6 +190,9 @@ pub struct Worker {
     data_uses: Vec<fd_data::Use>,
     /// The virtual call sites of the function (CLASSES.md part 2), by address.
     vcall_sites: Vec<fd_data::VcallSite>,
+    /// For the second pass: the argument slots of virtual calls by site (their implementations'
+    /// parameters), sorted (`InterfaceContext::virtual_args`).
+    pub(crate) virtual_args: Vec<(Va, u16)>,
     /// The classes of `data_uses`, for the header.
     targets: Vec<fd_data::index::Target>,
     text: String,
@@ -251,6 +254,7 @@ impl Worker {
             folded: RefCell::new(Vec::new()),
             data_uses: Vec::new(),
             vcall_sites: Vec::new(),
+            virtual_args: Vec::new(),
             targets: Vec::new(),
             text: String::new(),
             diagnostics: Vec::new(),
@@ -571,6 +575,7 @@ impl Worker {
         let entry = session.program().function(id).entry();
         // Taken out for the duration (its buffers keep their capacity), so that `self` stays free.
         let buffers = std::mem::take(&mut self.resolver);
+        let virtual_args = std::mem::take(&mut self.virtual_args);
         let resolver =
             Resolver::new(session.program(), session.abi(), &session.imports, callees, component, &buffers);
         let facts = session.analysis_facts();
@@ -592,6 +597,7 @@ impl Worker {
                 written: Some(self.written),
                 verify: verify.is_some(),
                 result_demand: demand.result,
+                virtual_args: &virtual_args,
             },
             types: TypeContext {
                 facts: Some(&resolver),
@@ -672,6 +678,7 @@ impl Worker {
         let summary = if *state == State::VerifyFailed { Summary::default() } else { self.facts.summary };
         let _ = resolver;
         self.resolver = buffers;
+        self.virtual_args = virtual_args;
         (summary, well_formed)
     }
 
@@ -797,15 +804,15 @@ impl Worker {
         let interface = &self.facts.interface;
         for v in &self.facts.types.vcalls {
             let (resolved, _) = model.resolve(v);
-            let (mut ints, mut vecs) = (0u8, 0u8);
+            // The receiver is always passed (`FactBuffers::fill` adds it).
+            let mut args = 1u16;
             if let Some(call) = interface.calls.iter().find(|c| c.call == v.call) {
                 for arg in interface.call_args(call) {
-                    if let fd_analysis::interface::Loc::Reg(r) = arg.loc {
-                        if abi.int_args.contains(&r) {
-                            ints = ints.saturating_add(1);
-                        } else if abi.vec_args.contains(&r) {
-                            vecs = vecs.saturating_add(1);
-                        }
+                    if let fd_analysis::interface::Loc::Reg(r) = arg.loc
+                        && let Some(k) =
+                            fd_analysis::interface::ParamShape::slot_of(abi, r).filter(|&k| k < 16)
+                    {
+                        args |= 1 << k;
                     }
                 }
             }
@@ -816,9 +823,7 @@ impl Worker {
                 offset: v.offset,
                 slot: v.slot,
                 resolved: resolved.unwrap_or(0),
-                // The receiver is always passed (FactBuffers::fill adds it).
-                int_args: ints.max(1),
-                vec_args: vecs,
+                args,
             });
         }
         self.vcall_sites.sort_unstable_by_key(|s| s.site);

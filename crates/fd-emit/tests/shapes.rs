@@ -1394,7 +1394,10 @@ fn virtual_calls_print_through_the_class_or_generically() {
         likely: false,
     }];
     let calls = [vcall(first, 3, None), vcall(second, 1, None)];
-    let args = [CallFact { args: &[Inst::from_u32(0)], ..calls[0] }, CallFact { args: &[Inst::from_u32(0)], ..calls[1] }];
+    let args = [
+        CallFact { args: &[Inst::from_u32(0)], ..calls[0] },
+        CallFact { args: &[Inst::from_u32(0)], ..calls[1] },
+    ];
     let facts = Facts {
         params: Some(&params),
         result: Some(ResultFact { regs: &[R0], ty: None, bits: 0, likely: false }),
@@ -1404,7 +1407,10 @@ fn virtual_calls_print_through_the_class_or_generically() {
     };
     let text = support::emit_with(VIRTUAL, &facts, &VtableNames, EmitOptions::default());
     assert!(text.contains("this->vt->vf3_get(this) /* likely */"), "{text}");
-    assert!(text.contains("this->vt = (void *)0x5000;") || text.contains("this->vt = (void *)20480;"), "{text}");
+    assert!(
+        text.contains("this->vt = (void *)0x5000;") || text.contains("this->vt = (void *)20480;"),
+        "{text}"
+    );
     assert!(text.contains("((struct Shape_vtbl *)v") && text.contains(")->vf1(this)"), "{text}");
     // Without the class: the generic forms.
     let untyped = Facts { params: None, structs: &[], ..facts };

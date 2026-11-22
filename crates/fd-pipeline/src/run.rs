@@ -215,6 +215,24 @@ impl Session {
             durations[id.index()].store(elapsed.as_nanos() as u64, Ordering::Relaxed);
         });
         checkpoint(&mut memory, "bottom-up pass done");
+        // The virtual call sites (CLASSES.md part 2): their index, and the sites whose printed
+        // arguments differ from their implementations' parameters (known now: every summary is).
+        let mut vcall_counts = crate::vcalls::VcallCounts::default();
+        let mut differing = Vec::new();
+        if with_data && self.vcalls.get().is_none() {
+            vcall_counts = crate::vcalls::build_index(self, &vcall_sites);
+            crate::vcalls::measure_arguments(self, &summaries, &durations, &mut vcall_counts, &mut differing);
+        }
+        drop(vcall_sites);
+        // Per function, (site, argument slots), sorted.
+        let mut virtual_args: Vec<Vec<(fd_core::Va, u16)>> =
+            vec![Vec::new(); if with_demand { n } else { 0 }];
+        for &(f, site, args) in &differing {
+            if let Some(list) = virtual_args.get_mut(f as usize) {
+                list.push((fd_core::Va(site), args));
+            }
+        }
+        drop(differing);
         // Return demand: the functions whose result decision the callers' use changes get their
         // text again (their summaries are unchanged).
         let mut demand_reruns = 0u64;
@@ -240,7 +258,8 @@ impl Session {
                     // Kind demand where the function's own evidence decided nothing.
                     let summary = summaries[f].get().filter(|_| all[f].is_some())?;
                     let kinds = demand::new_kinds(self.abi(), summary, kinds[f]);
-                    (result.is_some() || kinds != Default::default()).then(|| {
+                    let virtual_args = !virtual_args[f].is_empty();
+                    (result.is_some() || kinds != Default::default() || virtual_args).then(|| {
                         (FuncId::from_u32(f as u32), Demand { result: result.unwrap_or_default(), kinds })
                     })
                 })
@@ -274,6 +293,7 @@ impl Session {
                                     demand,
                                     declarations,
                                 };
+                                slot.worker.virtual_args.clone_from(&virtual_args[id.index()]);
                                 let output =
                                     slot.worker.run(self, id, work, Some(callees), data, &mut |_| {});
                                 let _ = rerun_records[k].set((output.state, output.stats));
@@ -344,6 +364,7 @@ impl Session {
             names: names_time,
             statics: statics_wall,
             classes: Some(crate::classes::counts(self)),
+            vcalls: vcall_counts,
             classes_time: classes_wall,
             demand: demand_time,
             wall,
@@ -401,13 +422,8 @@ impl Session {
                 drop(lists);
                 let _ = self.data.set(index);
             }
-            if self.vcalls.get().is_none() {
-                stats.vcalls = crate::vcalls::build_index(self, &vcall_sites);
-                crate::vcalls::measure_arguments(self, &summaries, &durations, &mut stats.vcalls);
-            }
             checkpoint(&mut memory, "data index built");
             drop(data_uses);
-            drop(vcall_sites);
             drop(t);
             data_time += clock.elapsed();
             stats.data = self.data.get().map(crate::data::counts);

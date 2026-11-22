@@ -19,9 +19,9 @@ pub struct VcallSite {
     /// The one function the call reaches when the receiver's vtable was stored just before (its
     /// dynamic type proven); 0 otherwise.
     pub resolved: u64,
-    /// The arguments the text passes: integer and vector registers (stack arguments aside).
-    pub int_args: u8,
-    pub vec_args: u8,
+    /// The argument registers the text passes, as a set of argument slots (the integer
+    /// argument registers in order, then the vector ones; stack arguments aside).
+    pub args: u16,
 }
 
 impl VcallSite {
@@ -91,7 +91,7 @@ mod tests {
     use super::*;
 
     fn site(function: u32, site: u64, class: u32, slot: u32) -> VcallSite {
-        VcallSite { function, site, class, offset: 0, slot, resolved: 0, int_args: 1, vec_args: 0 }
+        VcallSite { function, site, class, offset: 0, slot, resolved: 0, args: 1 }
     }
 
     #[test]
