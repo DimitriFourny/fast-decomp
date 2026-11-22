@@ -80,7 +80,8 @@ crates/
 ```
 
 Dependency direction (no cycles): `fd-core` ← `fd-ir` ← {`fd-x86`, `fd-opt`, `fd-analysis`,
-`fd-structure`, `fd-emit`}; `fd-image` (standalone, plain `u64` addresses) and `fd-core` ← `fd-discover`;
+`fd-structure`, `fd-emit`}, with `fd-structure` ← `fd-opt` (its un-threading pass tries a structuring
+to decide whether a rewrite pays); `fd-image` (standalone, plain `u64` addresses) and `fd-core` ← `fd-discover`;
 `fd-libdata` is standalone (the pipeline hands its `is_noreturn` to discovery and its prototypes to
 analysis; library types live in per-family tables and are copied into the analysis's own type store);
 `fd-pipeline` depends on all of them; `fd-cli` only on `fd-pipeline`. `fd-x86` does not depend on `fd-discover` (it consumes
@@ -266,7 +267,11 @@ including flags. Requirements carried over from open-decomp's findings:
 Structuring turns the SSA CFG into a region tree (sequence, if/else, loops with break/continue,
 switch, and labelled gotos as the fallback) by dominator-tree placement followed by lexical resolution
 of every edge into a transfer; `docs/STRUCTURE.md` is normative. Small tails that end the function may
-occur more than once as marked copies (`Regions::is_copy`), with labels on the original only. Emission builds expression trees from single-use SSA values,
+occur more than once as marked copies (`Regions::is_copy`), with labels on the original only. Before
+structuring, `fd_opt::unthread_structured` undoes what compiler jump threading did to the CFG where it
+can prove it (duplicated tests merged, threaded edges sent back to the test they skipped) and copies
+small joins, keeping each rewrite only if the structured tree gets fewer gotos; every rewrite is an
+IR equivalence checked like any other pass. Emission builds expression trees from single-use SSA values,
 assigns variables to the remaining values (coalescing block parameters), and prints C-like text with
 one address comment per statement when asked. Every construct that is not proven (unknown effects,
 unresolved jumps, likely arguments) prints visibly.
