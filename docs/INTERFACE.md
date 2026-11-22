@@ -392,6 +392,10 @@ What the disagreements are (read against `objdump -d -M intel` and the source, 3
 
 ## 7b. Exits without a summary: exposure and cost
 
+`cargo run --release -p fd-pipeline --example cycles -- FILE` prints, from discovery alone, an
+image's call-graph cycles, the tail calls inside them, its tail cycles and how discovery found
+their members.
+
 Measured with `fast-decomp bench --json --jobs 6` (one run per binary, quiet machine), the
 `cycles:` and `tail-cycle fixpoints:` lines (PIPELINE.md). *In cycles*: functions in a call-graph
 cycle (their machine instructions); *tail cycles*: members of a tail cycle; then the sites by
@@ -404,11 +408,11 @@ takes `opaque_summary`), unresolved jumps of the lifted IR.
 | Binary | In cycles (insts) | Tail cycles (insts) | Calls in component | Tail calls in component / in tail cycle | Unknown calls / tails | Unresolved jumps | Fixpoints: cycles, rounds (max), functions processed in rounds | Calls in cycles: callee reads a volatile / callee-saved register beyond the arguments |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `sqlite-gcc-O2` | 232 (93,134) | 10 (1,278) | 752 | 27 / 10 | 0 / 0 | 0 | 5, 13 (3), 24 | 431: 0 / 0 |
-| `sqlite-pe-O2.exe` | 227 (104,464) | 6 (659) | 754 | 12 / 6 | 0 / 0 | 1 | 3, 9 (3) | 454: 40 / 171 |
-| `godot-win64.exe` | 1,770 (926,539) | 10 (5,514) | 6,392 | 102 / 11 | 5,425 / 0 | 232 | 4, 12 (5) | 2,238: 74 / 490 |
-| `openttd-msvc.exe` | 431 (63,449) | 3 (63) | 909 | 12 / 4 | 0 / 48 | 91 | 1, 3 (3) | 597: 19 / 315 |
-| `node` | 4,217 (1,084,452) | 73 (16,136) | 9,467 | 759 / 87 | 582 / 0 | 1,610 | 29, 85 (5) | 6,443: 540 / 2,714 |
-| `zig` | 25,892 (5,372,941) | 1,071 (118,785) | 73,971 | 11,490 / 1,853 | 17 / 0 | 12,337 | 149, 502 (5) | 53,823: 38,091 / 48,448 |
+| `sqlite-pe-O2.exe` | 227 (104,464) | 6 (659) | 754 | 12 / 6 | 0 / 0 | 1 | 3, 9 (3), 16 | 454: 40 / 171 |
+| `godot-win64.exe` | 1,770 (926,539) | 10 (5,514) | 6,392 | 102 / 11 | 5,425 / 0 | 232 | 4, 12 (5), 26 | 2,238: 74 / 490 |
+| `openttd-msvc.exe` | 431 (63,449) | 3 (63) | 909 | 12 / 4 | 0 / 48 | 91 | 1, 3 (3), 7 | 597: 19 / 315 |
+| `node` | 4,217 (1,084,452) | 73 (16,136) | 9,467 | 759 / 87 | 582 / 0 | 1,610 | 29, 85 (5), 187 | 6,443: 540 / 2,714 |
+| `zig` | 25,892 (5,372,941) | 1,071 (118,785) | 73,971 | 11,490 / 1,853 | 17 / 0 | 12,337 | 149, 502 (5), 2,629 | 53,823: 38,091 / 48,448 |
 | `bun` | 4,740 (1,697,442) | 1,772 (277,944) | 10,728 | 379 / 4,633 | 506 / 6,674 | 9,992 | 314, 1,225 (12), 5,653 | 5,624: 2,015 / 4,733 |
 
 What the main branch did with these (before this design): a tail call inside a component and an
@@ -418,7 +422,12 @@ callee's reads of them invisible. With the direct check of section 6 applied to 
 bun has 19,644 functions whose summary leaves out a register their own exits hand on (most:
 `tailcall hands entry rbx on unchanged`, 13,581 with only that fix missing; unresolved jumps:
 4,230); the routine check saw 137 of them, one call up, where a caller happened to put another
-register's value in the slot. The P1 assumption at calls inside a component is not checked (a
+register's value in the slot. Those 137, by the code of the callee the failing slot leads to:
+90 a callee that hands a callee-saved register on unchanged to a tail callee reading it (the
+stack stage had taken it out of the snapshot; 63 of them confirmed by an experiment build with
+only that fix off), 20 a callee with a tail call inside its component, 16 a callee with an
+unresolved jump and 7 an unresolved jump in the failing function itself, 3 a tail call to an
+address that is no function entry, 1 other. The P1 assumption at calls inside a component is not checked (a
 premise): the last column counts how often the callees' final summaries read beyond it. Read by
 hand on SQLite and Godot these are the summary's over-approximations (upper vector bits kept by
 a partial write: `sqlite-clang-O2`'s 64 are `xmm11` and the like; callee-saved registers saved
@@ -439,6 +448,40 @@ lifted IR changes from round to round, so the monotonicity argument above would 
 stands. The design chosen orders the units of a component by their tail calls (no extra pass),
 runs the fixpoint only over tail cycles (24 functions processed in rounds on SQLite, 5,653 on
 bun), and keeps P1 for calls inside a component.
+
+**What it does to the text and the time.** Main and this design (`bench --json --jobs 6`;
+`scripts/noise.py` on single-file exports; times: the function phase, alternating runs on the
+quiet machine, SQLite the fastest of 10 per run):
+
+| Binary | Snapshot registers per call | Parameters proven / likely | `__clobbered_*` | Inputs read at entry (`entry_input`) | C gotos | Typed `this` | Text lines | Output bytes | Function phase wall |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `sqlite-gcc-O2` | 8.676 → 8.676 | 1,602 / 44 → 1,604 / 42 | 2,663 → 2,663 | 266 → 266 | 4,119 → 4,119 | 0 → 0 | 184,768 → 184,762 | −0.02 % | 251.9–262.0 → 249.3–261.5 ms |
+| `sqlite-pe-O2.exe` | 5.865 → 5.873 | 2,150 / 38 → 2,151 / 37 | 1,503 → 1,500 | 777 → 777 | 3,759 → 3,759 | 0 → 0 | 235,112 → 235,096 | −0.00 % | |
+| `lua-pe-O2.exe` | 5.028 → 5.280 | 1,315 / 23 → 1,316 / 22 | 3,440 → 3,440 | 991 → 990 | 2,616 → 2,616 | 0 → 0 | 85,351 → 85,357 | +0.03 % | |
+| `godot-win64.exe` | 4.187 → 4.204 | 136,807 / 1,006 → 136,810 / 1,003 | 21,092 → 21,125 | 10,481 → 10,486 | 167,939 → 167,923 | 49,176 → 49,178 | 12,787,353 → 12,787,541 | +0.01 % | 15.48–15.94 → 15.41–16.04 s |
+| `openttd-msvc.exe` | 4.833 → 6.536 | 112,222 / 490 → 112,258 / 454 | 1,992 → 1,992 | 1,909 → 2,143 | 8,316 → 8,327 | 5,852 → 5,863 | 1,821,129 → 1,823,206 | +0.54 % | 2.65–2.66 → 2.61–2.71 s |
+| `node` | 6.583 → 6.763 | 101,306 / 2,838 → 101,398 / 2,746 | 42,845 → 42,748 | 43,445 → 48,144 | 96,621 → 96,735 | 11,410 → 11,410 | 7,640,103 → 7,663,529 | +0.29 % | 10.23–10.24 → 10.22–10.58 s |
+| `zig` | 9.246 → 10.104 | 183,545 / 5,301 → 183,920 / 4,926 | | | 488,959 → 489,271 | 31,775 → 31,791 | | +0.55 % | 30.2 → 30.4 s (one run) |
+| `bun` | 8.413 → 9.410 | 85,090 / 2,703 → 85,188 / 2,605 | 83,455 → 82,848 | 130,294 → 135,558 | 155,303 → 155,818 | 0 → 0 | 10,921,230 → 10,938,387 | +0.77 % | 14.32–14.36 → 15.32–15.34 s |
+
+On SQLite and Godot nothing measurable changes in time. Read by hand (thirty changed functions
+of `sqlite-gcc-O2`, `sqlite-gcc-Os`, `sqlite-pe-O2.exe`, `lua-pe-O2.exe`): tail calls inside a
+component now print their callee's parameters, proven, instead of the prefix guess
+(`return sqlite3WalkExprNN(a1, a2);` for `sqlite3WalkExprNN() /* likely */`, `dbReallocFinish`,
+`sqlite3WhereExprUsageFull`), so the jumper's parameters are used and typed (`sqlite3ExprDelete`'s
+`a1` no longer unused) and result widths and pointer kinds come from the tail callee
+(`sqlite3DbRealloc` returns `void *`); one loop of `lua-pe-O2.exe` structures differently
+(`while` → `for (;;)` with the exit inside, same control flow) because its IR changed. The rest
+is the cost of the unresolved-jump rule: a function with an unresolved jump reads every general
+register it hands on, and every caller that does not touch a register before calling it hands
+its own entry value on, up the call graph (OpenTTD: 41,904 summaries read more, mostly `r12`–`r15`
+from MSVC switches whose table bound is unproven, snapshot registers per call +35 %; node: 14,800
+summaries, 4,699 more declared inputs such as `uint64_t r15; // = r15 at entry` that the text
+does not visibly use, since a call prints only its callee's parameters). Measured alternative,
+not chosen: at an unresolved jump, a callee-saved register that still holds its own entry value
+is not read (premise P1: unknown code uses callee-saved registers only to preserve them): OpenTTD
+4.840 snapshot registers per call, node 6.695 — but bun's interpreter dispatch keeps its state
+in callee-saved registers across such jumps, which that premise would get wrong.
 
 (c) Fewer fragments in discovery: of bun's 1,772 tail-cycle members 1,591 are shared-code heads
 (`SharedTail`: two functions reached their code, which discovery keeps as a function on purpose,
