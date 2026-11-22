@@ -79,10 +79,11 @@ impl Layouts {
         let size = self.size[c.index()];
         let mut end = start.max(size.unwrap_or(0));
         let mut count = 0;
-        // Sorted by offset: a field that starts inside the macro's extent belongs to it (one
-        // that straddles the size extends it).
+        // Sorted by offset: a field that starts inside the size belongs to the macro (one that
+        // straddles the size extends it).
         for f in &self.own[c.index()] {
-            if size.is_some() && f.offset >= end {
+            // (Only a field that starts inside the size: straddlers do not chain.)
+            if size.is_some_and(|size| f.offset >= size.max(start)) {
                 break;
             }
             end = end.max(f.end());

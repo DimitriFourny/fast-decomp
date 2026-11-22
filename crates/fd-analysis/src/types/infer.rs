@@ -71,8 +71,9 @@ pub struct TypeScratch {
     used: Vec<bool>,
     /// The non-constant values the returns hand back in the result register.
     returned: Vec<Inst>,
-    /// The entry value of `this` and its class (`TypeContext::this_class`).
+    /// The entry value of `this` and its class (`TypeContext::this_class`), and its register.
     pub(super) this_value: Option<(Inst, u32)>,
+    pub(super) this_reg: Option<fd_ir::RegId>,
     /// The classes of the vtable pointers of virtual calls (no structure views), sorted.
     pub(super) vptr_roots: Vec<u32>,
 }
@@ -566,13 +567,25 @@ fn demand_evidence(
 /// (`likely`): a conflict with what the code proves (a float) still makes an integer.
 fn this_evidence(func: &Function, abi: &AbiDesc, ctx: &TypeContext, s: &mut TypeScratch) {
     s.this_value = None;
+    s.this_reg = None;
     let Some(class) = ctx.this_class else { return };
-    let Some(value) = abi.int_args.first().and_then(|reg| entry_reg(s, reg.0)) else { return };
+    let first = abi.int_args.first().and_then(|reg| entry_reg(s, reg.0).map(|v| (*reg, v)));
+    // A method returning a class or structure by value returns the address of its hidden
+    // result, which comes first: `this` is the next argument.
+    let returns_first =
+        first.is_some_and(|(_, v)| !s.returned.is_empty() && s.returned.iter().all(|&r| r == v));
+    let chosen = if ctx.return_slot_first && returns_first {
+        abi.int_args.get(1).and_then(|reg| entry_reg(s, reg.0).map(|v| (*reg, v)))
+    } else {
+        first
+    };
+    let Some((reg, value)) = chosen else { return };
     if func.ty(value).bits() != 64 {
         return;
     }
     s.mark(func, value, PTR_LIKELY);
     s.this_value = Some((value, class));
+    s.this_reg = Some(reg);
 }
 
 /// What every direct call passes and how its result is used, by this function's own decisions:

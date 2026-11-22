@@ -265,6 +265,8 @@ pub struct Types {
     pub calls: Vec<CallKinds>,
     /// The virtual calls, in instruction order of the blocks.
     pub vcalls: Vec<VirtualCall>,
+    /// The register `this` arrives in (`TypeContext::this_class`).
+    pub this_reg: Option<fd_ir::RegId>,
     pub stats: TypeStats,
 }
 
@@ -322,6 +324,7 @@ impl Types {
         self.links.clear();
         self.calls.clear();
         self.vcalls.clear();
+        self.this_reg = None;
         self.stats = TypeStats::default();
     }
 
@@ -430,6 +433,9 @@ pub struct TypeContext<'a> {
     /// `likely` pointer evidence for the entry value, and its structure is the class's layout
     /// ([`Tag::class`]).
     pub this_class: Option<u32>,
+    /// The ABI passes a method's hidden return slot before `this` (Itanium: System V and
+    /// mingw): a method that returns its first argument's entry value has `this` in the second.
+    pub return_slot_first: bool,
     /// The class model, for the classes of objects whose vtable pointer the function stores.
     pub classes: Option<&'a dyn ClassFacts>,
 }

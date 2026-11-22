@@ -30,6 +30,9 @@ pub(crate) struct Overlay {
 pub(crate) struct ClassTypes {
     /// Per class: its non-virtual base at offset 0 (they share the vtable pointer).
     primary: Vec<Option<ClassId>>,
+    /// The classes follow the Itanium ABI (no MSVC RTTI): a method's hidden return slot comes
+    /// before `this`.
+    pub(crate) itanium: bool,
     /// Per class: it has a vtable pointer at offset 0 (a table of its own, or it is some
     /// class's base at offset 0); the other classes the model knows only from RTTI base lists
     /// (MSVC lists non-polymorphic bases too).
@@ -60,6 +63,7 @@ impl ClassTypes {
     ) -> Self {
         let n = classes.classes().len();
         let mut t = ClassTypes { primary: vec![None; n], ..ClassTypes::default() };
+        t.itanium = !classes.classes().iter().any(|c| c.raw.starts_with(".?A"));
         for c in classes.ids() {
             t.primary[c.index()] =
                 classes.bases(c).iter().find(|b| !b.is_virtual && b.offset == Some(0)).map(|b| b.class);

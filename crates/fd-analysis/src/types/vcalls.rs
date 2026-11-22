@@ -62,6 +62,9 @@ pub(super) fn classes(s: &mut TypeScratch, out: &mut Types) {
         let root = find(&mut s.parent, value.as_u32());
         let view = s.shapes.view_of(root).and_then(|v| out.views.get(v as usize));
         out.stats.this_typed = u32::from(view.is_some_and(|v| v.tag == super::Tag::class(class)));
+        if out.stats.this_typed == 1 {
+            out.this_reg = s.this_reg;
+        }
     }
 }
 

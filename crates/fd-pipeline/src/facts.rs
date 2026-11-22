@@ -163,7 +163,7 @@ impl FactBuffers {
             // The object a method works on (its class by its roles in the class model): `this`.
             // (A value only passed to a constructor, the return slot of a method returning a
             // class by value, has a class too but is no `this`.)
-            let this = i == 0
+            let this = types.this_reg.is_some_and(|r| p.loc == Loc::Reg(r))
                 && classes.is_some_and(|cx| cx.types.this_class(cx.index, func.va.0).is_some())
                 && matches!(ty, Some(TypeHint::Ptr { pointee: Some(view) })
                     if types.views.get(view as usize).is_some_and(|v| v.tag.class_id().is_some()));

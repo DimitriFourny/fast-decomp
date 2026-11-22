@@ -37,6 +37,10 @@ impl ClassFacts for Model {
 }
 
 fn run(body: &str, this_class: Option<u32>) -> Types {
+    run_abi(body, this_class, false)
+}
+
+fn run_abi(body: &str, this_class: Option<u32>, return_slot_first: bool) -> Types {
     let before = function(body);
     if let Err(v) = verify(&before) {
         panic!("input does not verify: {}\n{}", v[0], canonical(&before));
@@ -50,7 +54,7 @@ fn run(body: &str, this_class: Option<u32>) -> Types {
             unknown_call: Some(fd_x86::call_sets(&SYSV)),
             ..InterfaceContext::default()
         },
-        types: TypeContext { this_class, classes: Some(&Model), ..TypeContext::default() },
+        types: TypeContext { this_class, classes: Some(&Model), return_slot_first, ..TypeContext::default() },
     };
     analyze(&mut work, &SYSV, &ctx, &mut facts, &mut scratch);
     facts.types
@@ -197,4 +201,28 @@ fn the_merge_never_makes_two_classes_one() {
     let one = table.structs.iter().find(|s| s.tag == Tag::class(1)).expect("class 1");
     assert_eq!(table.struct_aliases(one), [local]);
     assert!(table.structs.iter().any(|s| s.tag == Tag::class(0)));
+}
+
+#[test]
+fn a_method_returning_its_hidden_result_has_this_in_the_second_argument() {
+    // `String Node::get_name()` (Itanium, mingw): the result's address first, returned.
+    let body = "
+        b0:
+          v0:64 = entryreg rdi
+          v1:64 = entryreg rsi
+          v2:64 = entryreg rsp
+          v3:64 = const 24
+          v4:64 = add v1, v3
+          v5:64 = load v4
+          store v0, v5
+          v6:64 = const 8
+          v7:64 = add v2, v6
+          return [rax=v0, rsp=v7]
+        ";
+    let t = run_abi(body, Some(0), true);
+    assert_eq!(t.this_reg, Some(fd_x86::regs::RSI));
+    let class = t.views.iter().find(|v| v.tag == Tag::class(0)).expect("the class view");
+    assert_eq!(t.view_fields(class).iter().map(|f| f.offset).collect::<Vec<_>>(), [24]);
+    // MSVC passes `this` first.
+    assert_eq!(run_abi(body, Some(0), false).this_reg, Some(fd_x86::regs::RDI));
 }
