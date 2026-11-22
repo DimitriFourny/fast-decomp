@@ -5,7 +5,7 @@ use fd_ir::{AbiDesc, Block, Cfg, Function, Inst, Op, RegId, RegSet, UndefReason}
 
 use super::exits::{Exits, Walk};
 use super::format::{printf_args, scanf_args};
-use super::reads::{LIKELY, RESULT, Relevance, SEMANTIC};
+use super::reads::{LIKELY, RESULT, Relevance, SEMANTIC, callee_read_bits};
 use super::{
     Arg, CallArgs, Callee, CalleeKind, Evidence, FuncResult, Interface, InterfaceContext, InterfaceStats,
     Loc, Param, ParamShape, Proto, ResultDemand, ResultKind, ResultShape, Summary, ValueClass, VarRule,
@@ -102,6 +102,9 @@ pub(crate) fn present(
                     let (slots, likely) =
                         s.semantic_slots.get(call_index).copied().unwrap_or((RegSet::EMPTY, RegSet::EMPTY));
                     call_index += 1;
+                    let site = func.site(func.inst(inst).site());
+                    let callee =
+                        ctx.callees.map_or(Callee::Unknown, |c| c.callee(func.inst_va(inst), site.target));
                     let regs = func.site_reads(func.inst(inst).site());
                     let head = func.args(inst).len() - regs.len();
                     for i in 0..head {
@@ -109,7 +112,10 @@ pub(crate) fn present(
                     }
                     for (i, &reg) in regs.iter().enumerate() {
                         if slots.contains(reg) {
-                            marks.push(func.args(inst)[head + i], SEMANTIC);
+                            match callee_read_bits(abi, &callee, reg) {
+                                64 => marks.push(func.args(inst)[head + i], SEMANTIC),
+                                bits => marks.push_low(func.args(inst)[head + i], SEMANTIC, u32::from(bits)),
+                            }
                         } else if likely.contains(reg) {
                             s.likely_roots.push(func.args(inst)[head + i]);
                         }
@@ -187,6 +193,7 @@ fn self_calls(
                     store: None,
                     store_removable: false,
                     name: param.name,
+                    bits: 64,
                 },
                 Loc::Stack(off) => {
                     let position = call_frame.and_then(|f| f.sp).map(|sp| sp + off - rab);
@@ -198,6 +205,7 @@ fn self_calls(
                         store: found.map(|a| a.store),
                         store_removable: false,
                         name: param.name,
+                        bits: 64,
                     }
                 }
             };
@@ -365,6 +373,7 @@ fn call_args(
             store: found.map(|a| a.store),
             store_removable: removable,
             name,
+            bits: 64,
         });
     };
     let reg_arg = |reg: RegId, name: Option<&'static str>, out: &mut Interface| {
@@ -374,6 +383,7 @@ fn call_args(
             store: None,
             store_removable: false,
             name,
+            bits: callee_read_bits(abi, &callee, reg),
         });
     };
     let mut semantic = RegSet::EMPTY;
@@ -662,7 +672,14 @@ fn prefix(
         {
             forwarded.insert(reg);
         }
-        out.args.push(Arg { loc: Loc::Reg(reg), value, store: None, store_removable: false, name: None });
+        out.args.push(Arg {
+            loc: Loc::Reg(reg),
+            value,
+            store: None,
+            store_removable: false,
+            name: None,
+            bits: 64,
+        });
     };
     let full = if abi.args_share_positions {
         let n = abi.int_args.len().min(abi.vec_args.len());
@@ -705,6 +722,7 @@ fn prefix(
                 store: Some(arg.store),
                 store_removable: false,
                 name: None,
+                bits: 64,
             });
         }
     }
@@ -833,7 +851,11 @@ fn result_bits(func: &Function, cfg: &Cfg, ctx: &InterfaceContext, reg: RegId, w
             _ => {}
         }
     }
-    // Through block parameters (at most 64 values): the widest leaf.
+    // Through block parameters (at most 64 values): the widest leaf. A function that writes
+    // only the low part of the register at some exit (`mov al, 1`, `setne al`: a `bool` or `char`
+    // result) returns that part: there, its constants count with the bits they need.
+    let (mut constants, mut constants_partial) = (0u16, 0u16);
+    let mut partial = false;
     while let Some(v) = walk.stack.pop() {
         if walk.visited.contains(&v) {
             continue;
@@ -853,11 +875,24 @@ fn result_bits(func: &Function, cfg: &Cfg, ctx: &InterfaceContext, reg: RegId, w
             }
             continue;
         }
+        if let Some(c) = func.const_u64(v).filter(|_| full <= 64) {
+            let plain = value_bits(func, ctx, v, full);
+            constants = constants.max(plain);
+            constants_partial = constants_partial.max(match c {
+                0..=0xff => 8,
+                0x100..=0xffff => 16,
+                _ => plain,
+            });
+            continue;
+        }
+        let data = func.inst(v);
+        partial |= data.op == Op::Insert && data.aux() == 0 && full <= 64;
         bits = bits.max(value_bits(func, ctx, v, full));
         if bits >= full {
             return full;
         }
     }
+    bits = bits.max(if partial { constants_partial } else { constants });
     if bits == 0 { full } else { bits }
 }
 
@@ -877,7 +912,10 @@ fn value_bits(func: &Function, ctx: &InterfaceContext, value: Inst, full: u16) -
     };
     match data.op {
         Op::ZExt | Op::SExt => round(func.ty(func.args(value)[0]).bits() as u16),
-        Op::Insert if data.aux() == 0 && full > 64 => round(func.ty(func.args(value)[1]).bits() as u16),
+        // The low part written last: in a vector register a scalar lane, in a general one the
+        // byte or word a `bool`/`char` result is written as (`mov al, 1`; the ABI leaves the
+        // other bits undefined).
+        Op::Insert if data.aux() == 0 => round(func.ty(func.args(value)[1]).bits() as u16),
         // A small number fits an `int`; a larger one may be an address (a PIE image is mapped at
         // small addresses).
         Op::Const => match func.const_u64(value) {

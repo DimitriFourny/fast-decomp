@@ -5,11 +5,13 @@ mod expr;
 mod text;
 
 use fd_core::Va;
-use fd_ir::{Block, RegId, RegSet, SYNTHETIC};
+use fd_ir::{Block, Op, RegId, RegSet, SYNTHETIC};
 
 use self::expr::{Ctx, Repr, Want};
 use self::text::{float_type, signed_type, unsigned_type};
-use crate::ast::{Ast, Effect, EffectKind, FrameObject, NO_REG, Stmt, StmtId, Var, VarClass, VarId, VarKind};
+use crate::ast::{
+    Ast, Effect, EffectKind, Expr, ExprId, FrameObject, NO_REG, Stmt, StmtId, Var, VarClass, VarId, VarKind,
+};
 use crate::facts::{ParamLoc, TypeHint};
 use crate::{EmitInput, Facts};
 
@@ -391,9 +393,15 @@ impl Printer<'_> {
             Returns::Nothing => self.out.push_str("void"),
             Returns::Several => self.out.push_str("__regs_t"),
             Returns::Reg(reg) => {
-                let bits = isa.reg_ty(reg).map_or(64, |ty| ty.bits());
-                let hint = self.facts.result.and_then(|result| result.ty);
-                self.hint_type(hint, bits);
+                match crate::lower::narrow_result(func, &self.facts) {
+                    Some((_, bits, true)) => self.out.push_str(signed_type(bits)),
+                    Some((_, bits, false)) => self.out.push_str(unsigned_type(bits)),
+                    None => {
+                        let bits = isa.reg_ty(reg).map_or(64, |ty| ty.bits());
+                        let hint = self.facts.result.and_then(|result| result.ty);
+                        self.hint_type(hint, bits);
+                    }
+                }
                 if self.facts.result.is_some_and(|result| result.likely) {
                     self.out.push_str(" /* likely */");
                 }
@@ -963,6 +971,22 @@ impl Printer<'_> {
         expr::untyped_import_call(self.input, effect)
     }
 
+    /// The value of a `return` of a narrow result: the low part the lowering built, its
+    /// extension and truncation left to the conversion to the declared type.
+    fn narrow_return(&mut self, value: ExprId) {
+        let ast = self.ast;
+        let mut inner = value;
+        if let Expr::Op { op: Op::ZExt, args, .. } = ast.expr(inner) {
+            inner = args[0];
+            if let Expr::Op { op: Op::Trunc, args, .. } = ast.expr(inner)
+                && ast.ty(args[0]).bits() <= 64
+            {
+                inner = args[0];
+            }
+        }
+        self.expr(inner, Want::Low, Ctx::NONE);
+    }
+
     /// `return`, a tail call or an unresolved indirect jump.
     fn exit(&mut self, effect: &Effect) {
         let ast = self.ast;
@@ -988,6 +1012,11 @@ impl Printer<'_> {
                                         .filter(|&index| (index as usize) < self.facts.structs.len())
                                         .unwrap_or(u32::MAX);
                                     self.as_pointer(pointee, arg.value);
+                                }
+                                // Narrower than the register: the low part, which C converts
+                                // to the declared type.
+                                _ if crate::lower::narrow_result(self.input.func, &self.facts).is_some() => {
+                                    self.narrow_return(arg.value)
                                 }
                                 _ => self.expr(arg.value, Want::Int, Ctx::NONE),
                             }

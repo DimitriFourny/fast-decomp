@@ -119,6 +119,14 @@ pub struct LowerScratch {
     /// when a parameter fact makes it narrower (0: not narrowed).
     pub(crate) input_bits: Vec<u32>,
     pub(crate) narrow_bits: Vec<u32>,
+    /// How many low bits of each value the text reads (`u32::MAX`: more than a narrow width,
+    /// or all), and the (argument, parameter) pairs of the edges whose parameter's reads decide.
+    pub(crate) need: IdxVec<Inst, u32>,
+    pub(crate) need_pairs: Vec<(Inst, Inst)>,
+    /// The width a variable-like value is declared with when every read of it reads only its
+    /// low bits (0: its own width); per variable, the widest read of its values.
+    pub(crate) narrow: IdxVec<Inst, u32>,
+    pub(crate) var_need: Vec<u32>,
     // -- liveness and coalescing (indexed by candidate) --
     pub(crate) cand_value: Vec<Inst>,
     pub(crate) cand_key: Vec<u64>,
@@ -252,6 +260,24 @@ impl Lower<'_, '_> {
         entry_shown(self.func, self.abi, &self.facts, self.opts.raw, inst, index)
     }
 
+    /// The value the text reads for operand `index` of `inst`: `None` when the text leaves the
+    /// entry out ([`entry_shown`]) or passes a constant for it ([`low_arg`]), the low part's
+    /// value when it passes one.
+    #[inline]
+    pub(crate) fn operand_read(&self, inst: Inst, index: usize) -> Option<Inst> {
+        let arg = *self.func.args(inst).get(index)?;
+        if !self.func.op(inst).has_site() {
+            return Some(arg);
+        }
+        if !self.shown(inst, index) {
+            return None;
+        }
+        match low_arg(self.func, &self.facts, inst, index) {
+            Some(low) => low.value,
+            None => Some(arg),
+        }
+    }
+
     /// `value` as an offset from the stack pointer at entry, when it is `EntryReg(sp)` plus or
     /// minus constants.
     pub(crate) fn frame_offset(&self, value: Inst) -> Option<i64> {
@@ -348,6 +374,146 @@ pub(crate) fn entry_shown(
     !(unchanged && preserved)
 }
 
+/// What a call passes in an argument register of which the callee reads only the low `bits`
+/// bits (`CallFact::narrow`), when that is simpler than the value in the register: the text
+/// passes `value` zero-extended (truncated to `bits` first when it is wider), or the constant.
+/// So `mov dl, 1` after a call that left something in `rdx` passes `1`, not
+/// `(__clobbered_rdx & 0xffffffffffffff00) | 1`. The argument's value then differs from the
+/// register's in the bits the callee does not read, which `narrow` states for the AST check.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct LowArg {
+    /// `None`: the low bits are the constant `konst`.
+    pub value: Option<Inst>,
+    pub konst: u64,
+    pub bits: u32,
+}
+
+/// The result register and width of a function whose result fact is an integer narrower than
+/// its register (`uint8_t f(..)`), and whether it is signed.
+pub(crate) fn narrow_result(func: &Function, facts: &Facts<'_>) -> Option<(fd_ir::RegId, u32, bool)> {
+    let result = facts.result?;
+    let &[reg] = result.regs else { return None };
+    let (bits, signed) = match result.ty? {
+        crate::TypeHint::Int { bits, signed } => (u32::from(bits), signed),
+        crate::TypeHint::Bits(bits) => (u32::from(bits), false),
+        _ => return None,
+    };
+    let reg_bits = func.isa().reg_ty(reg)?.bits();
+    (matches!(bits, 8 | 16 | 32) && bits < reg_bits && reg_bits <= 64).then_some((reg, bits, signed))
+}
+
+/// The [`LowArg`] of operand `index` of the call or tail call `inst`, if the callee reads only the
+/// low bits of its register and those are simpler than the operand; of a `Return`, the low part
+/// of the result when the function's result is narrower than its register (always: the text
+/// returns that type, which C converts to).
+pub(crate) fn low_arg(func: &Function, facts: &Facts<'_>, inst: Inst, index: usize) -> Option<LowArg> {
+    if func.op(inst) == Op::Return {
+        let (reg, bits, _) = narrow_result(func, facts)?;
+        if func.site_reads(func.inst(inst).site()).get(index) != Some(&reg) {
+            return None;
+        }
+        let value = *func.args(inst).get(index)?;
+        if func.ty(value).bits() <= bits || !func.inst(value).lane().is_scalar() {
+            return None;
+        }
+        return Some(low_part(func, value, bits, |_| true, |_| true));
+    }
+    if !matches!(func.op(inst), Op::Call | Op::TailCall) || index == 0 {
+        return None;
+    }
+    let fact = facts.call(inst)?;
+    if fact.narrow.is_empty() {
+        return None;
+    }
+    let reg = *func.site_reads(func.inst(inst).site()).get(index - 1)?;
+    let bits = u32::from(fact.narrow.iter().find(|&&(r, _)| r == reg)?.1);
+    let value = *func.args(inst).get(index)?;
+    if !matches!(bits, 8 | 16 | 32) || func.ty(value).bits() <= bits || !func.inst(value).lane().is_scalar() {
+        return None;
+    }
+    let low = low_part(func, value, bits, |_| true, |_| true);
+    (low.value != Some(value)).then_some(low)
+}
+
+fn low_mask(bits: u32) -> u64 {
+    if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 }
+}
+
+/// The low `bits` bits of `value` (scalar, wider than `bits`): through constants, masks that keep
+/// or clear them, `or`/`xor` with a side whose low bits are zero, insertions at bit 0, and
+/// extensions and truncations that keep them. The result's `value`, zero-extended or truncated
+/// to `bits`, has the same low `bits` bits as `value`. The walk enters a value's operands only
+/// when `enter` allows it (its expression is evaluated where the result is), and leaves out an
+/// operand only when `drop` allows it (nothing in it must be evaluated).
+pub(crate) fn low_part(
+    func: &Function,
+    mut value: Inst,
+    bits: u32,
+    enter: impl Fn(Inst) -> bool,
+    drop: impl Fn(Inst) -> bool,
+) -> LowArg {
+    let m = low_mask(bits);
+    let konst = |v: Inst| func.const_u64(v).filter(|_| func.ty(v).bits() <= 64);
+    // The low `bits` bits of `v` are provably zero.
+    let low_zero = |v: Inst| {
+        let data = func.inst(v);
+        match data.op {
+            _ if konst(v).is_some_and(|c| c & m == 0) => true,
+            Op::And if data.lane().is_scalar() => {
+                func.args(v).iter().any(|&a| konst(a).is_some_and(|c| c & m == 0))
+            }
+            Op::Shl if data.lane().is_scalar() => {
+                konst(func.args(v)[1]).is_some_and(|k| u64::from(bits) <= k)
+            }
+            _ => false,
+        }
+    };
+    let width = |v: Inst| func.ty(v).bits();
+    'walk: for _ in 0..8 {
+        if let Some(c) = konst(value) {
+            return LowArg { value: None, konst: c & m, bits };
+        }
+        let data = *func.inst(value);
+        if !data.lane().is_scalar() || !enter(value) {
+            break;
+        }
+        let args = func.args(value);
+        // Continue with operand `keep`, leaving out the others.
+        let take = |keep: usize| (0..args.len()).all(|i| i == keep || drop(args[i])).then(|| args[keep]);
+        let next = match data.op {
+            Op::And => {
+                let mut next = None;
+                for (i, &side) in args.iter().enumerate().take(2) {
+                    if let Some(c) = konst(side) {
+                        if c & m == m {
+                            next = take(1 - i);
+                        } else if c & m == 0 && drop(args[1 - i]) {
+                            return LowArg { value: None, konst: 0, bits };
+                        }
+                        break;
+                    }
+                }
+                next
+            }
+            Op::Or | Op::Xor => (0..2).find(|&i| low_zero(args[i])).and_then(|i| take(1 - i)),
+            Op::Insert if data.aux() == 0 && width(args[1]) >= bits => take(1),
+            Op::Insert if data.aux() >= bits => take(0),
+            // Zero-extended from fewer bits: the whole argument is that extension.
+            Op::ZExt if width(args[0]) < bits => return LowArg { value: Some(args[0]), konst: 0, bits },
+            Op::ZExt | Op::SExt | Op::Trunc if width(args[0]) >= bits && width(args[0]) <= 64 => {
+                Some(args[0])
+            }
+            Op::Concat if width(args[1]) >= bits => take(1),
+            _ => None,
+        };
+        match next {
+            Some(next) => value = next,
+            None => break 'walk,
+        }
+    }
+    LowArg { value: Some(value), konst: 0, bits }
+}
+
 /// The facts the presentation uses: none about calls, parameters and results when raw.
 pub(crate) fn presented_facts<'a>(input: &EmitInput<'a>) -> Facts<'a> {
     if input.options.raw {
@@ -370,9 +536,15 @@ pub(crate) fn narrow(input: &EmitInput<'_>, out: &mut Function) -> bool {
     };
     let sites =
         || func.blocks().flat_map(|block| func.block_insts(block)).filter(|&inst| func.op(inst).has_site());
+    let low = |inst: Inst| {
+        (0..func.args(inst).len()).any(|index| {
+            entry_shown(func, input.abi, &facts, raw, inst, index)
+                && low_arg(func, &facts, inst, index).is_some()
+        })
+    };
     let removable = || facts.calls.iter().flat_map(|call| call.removable_stores).copied();
     let is_store = |inst: Inst| inst.index() < func.num_insts() && func.op(inst) == Op::Store;
-    if !sites().any(hidden) && !removable().any(is_store) {
+    if !sites().any(|inst| hidden(inst) || low(inst)) && !removable().any(is_store) {
         return false;
     }
     out.clone_from(func);
@@ -383,7 +555,7 @@ pub(crate) fn narrow(input: &EmitInput<'_>, out: &mut Function) -> bool {
         }
     }
     let (mut head, mut kept, mut regs) = (Vec::new(), Vec::new(), Vec::new());
-    for inst in sites().filter(|&inst| hidden(inst)) {
+    for inst in sites().filter(|&inst| hidden(inst) || low(inst)) {
         let data = *func.inst(inst);
         let site = data.site();
         let fixed = func.args(inst).len() - func.site_reads(site).len();
@@ -392,10 +564,30 @@ pub(crate) fn narrow(input: &EmitInput<'_>, out: &mut Function) -> bool {
         regs.clear();
         head.extend_from_slice(&func.args(inst)[..fixed]);
         for (offset, &reg) in func.site_reads(site).iter().enumerate() {
-            if entry_shown(func, input.abi, &facts, raw, inst, fixed + offset) {
-                kept.push(func.args(inst)[fixed + offset]);
-                regs.push(reg);
+            let index = fixed + offset;
+            if !entry_shown(func, input.abi, &facts, raw, inst, index) {
+                continue;
             }
+            let mut value = func.args(inst)[index];
+            // The text passes the low bits the callee reads, zero-extended.
+            if let Some(low) = low_arg(func, &facts, inst, index) {
+                let (ty, va) = (func.ty(value), func.inst_va(inst));
+                let part = out.create_inst(
+                    fd_ir::InstData::unary(
+                        Op::Trunc,
+                        fd_ir::Sub::NONE,
+                        fd_ir::Ty::bits_of(low.bits),
+                        value,
+                        0,
+                    ),
+                    va,
+                );
+                out.insert_before(part, inst);
+                value = out.create_inst(fd_ir::InstData::unary(Op::ZExt, fd_ir::Sub::NONE, ty, part, 0), va);
+                out.insert_before(value, inst);
+            }
+            kept.push(value);
+            regs.push(reg);
         }
         let narrowed = out.variadic(data.op, data.sub, data.ty, &head, &kept, data.aux());
         out.replace(inst, narrowed);

@@ -92,6 +92,11 @@ pub struct CallFact<'a> {
     /// Prepared stack-argument stores whose values `args` passes and that nothing else reads:
     /// the text leaves them out (the argument list says it).
     pub removable_stores: &'a [Inst],
+    /// Argument registers of which the callee reads only the low bits: (register, bits), bits
+    /// 8, 16 or 32. Such an argument prints as the low part of its value when that is simpler
+    /// (`f(1)` for a `mov dl, 1` whose upper bits are what an earlier call left in `rdx`). That
+    /// the callee reads no more is the analysis' claim (a sound summary width).
+    pub narrow: &'a [(RegId, u16)],
 }
 
 /// An argument whose value the analysis did not find.

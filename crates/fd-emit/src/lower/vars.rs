@@ -50,6 +50,48 @@ impl Lower<'_, '_> {
                 }
             }
         }
+        self.narrow_vars();
+    }
+
+    /// A variable of which every read reads only the low 8, 16 or 32 bits is declared that
+    /// wide; its definitions and copies assign the low part (`v = 1` for `v = (v1 & ~0xff) | 1`
+    /// read only as `(uint8_t)v`). Only variables whose values are all computed or copied by the
+    /// text itself (no input, no call output) are narrowed.
+    fn narrow_vars(&mut self) {
+        let func = self.func;
+        let t = &mut *self.t;
+        t.narrow.reset(func.num_insts(), 0);
+        t.var_need.clear();
+        t.var_need.resize(self.ast.vars.len(), 0);
+        let insts = || func.blocks().flat_map(|block| func.block_insts(block));
+        for inst in insts() {
+            let Some(var) = t.var[inst].expand() else { continue };
+            let narrowable = matches!(t.class[inst], Class::Var | Class::Param)
+                && func.inst(inst).lane().is_scalar()
+                && func.ty(inst).bits() <= 64;
+            let need = if narrowable { t.need[inst] } else { u32::MAX };
+            let slot = &mut t.var_need[var.index()];
+            *slot = (*slot).max(need);
+        }
+        for (var, need) in self.ast.vars.iter_mut().zip(t.var_need.iter_mut()) {
+            let bits = match *need {
+                1..=8 => 8,
+                9..=16 => 16,
+                17..=32 => 32,
+                _ => 0,
+            };
+            if bits != 0 && bits < var.ty.bits() && var.kind == VarKind::Local {
+                var.ty = Ty::bits_of(bits);
+                *need = bits;
+            } else {
+                *need = 0;
+            }
+        }
+        for inst in insts() {
+            if let Some(var) = t.var[inst].expand() {
+                t.narrow[inst] = t.var_need[var.index()];
+            }
+        }
     }
 
     pub(crate) fn new_var(&mut self, ty: Ty, kind: VarKind) -> VarId {

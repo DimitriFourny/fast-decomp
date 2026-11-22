@@ -630,6 +630,7 @@ fn facts_and_names() {
             likely: false,
             unset: &[],
             removable_stores: &[],
+            narrow: &[],
         },
         CallFact {
             call: second,
@@ -638,6 +639,7 @@ fn facts_and_names() {
             likely: true,
             unset: &[],
             removable_stores: &[],
+            narrow: &[],
         },
     ];
     let values = [ValueFact {
@@ -666,7 +668,7 @@ uint64_t main_loop(int64_t count, uint64_t a2 /* likely */)
     struct node *found;
 
     found = (struct node *)lookup("hi \"there\"\n", count);
-    return malloc((uint64_t)(found->value + (uint32_t)((uint64_t)&g_table + (uint64_t)&g_406000 + *(uint64_u *)sub_407000))) /* likely */;
+    return malloc(found->value + (uint32_t)((uint64_t)&g_table + (uint64_t)&g_406000 + *(uint64_u *)sub_407000)) /* likely */;
 }
 "#,
         "\n--- got:\n{text}"
@@ -684,7 +686,7 @@ __regs_t main_loop(uint64_t r1, uint64_t r2)
     uint8_t stack_arg_0[8]; // in the caller's frame: entry sp + 8
 
     v1 = lookup(/*r1*/ "hi \"there\"\n", /*r2*/ r1, /*r3*/ r2, /*sp*/ ret_addr);
-    return __regs(/*r0*/ malloc(/*r1*/ (uint64_t)(*(uint32_u *)(v1 + 16) + (uint32_t)((uint64_t)&g_table + (uint64_t)&g_406000 + *(uint64_u *)sub_407000)), /*sp*/ ret_addr), /*r1*/ r1, /*sp*/ (uint64_t)stack_arg_0);
+    return __regs(/*r0*/ malloc(/*r1*/ *(uint32_u *)(v1 + 16) + (uint32_t)((uint64_t)&g_table + (uint64_t)&g_406000 + *(uint64_u *)sub_407000), /*sp*/ ret_addr), /*r1*/ r1, /*sp*/ (uint64_t)stack_arg_0);
 }
 "#,
         "\n--- got:\n{text}"
@@ -1135,6 +1137,7 @@ fn variadic_narrow_unset_and_prepared_stores() {
         likely: false,
         unset: &unset,
         removable_stores: &stores,
+        narrow: &[],
     }];
     let facts = Facts {
         params: Some(&params),
@@ -1149,7 +1152,7 @@ fn variadic_narrow_unset_and_prepared_stores() {
         "// 0x1000 sub_1000
 uint64_t sub_1000(int32_t a1, uint64_t a2, ...)
 {
-    return sub_401000(a2, __unset(r3), (uint64_t)(uint32_t)(a1 * 7)) + a2;
+    return sub_401000(a2, __unset(r3), (uint32_t)(a1 * 7)) + a2;
 }
 ",
         "\n--- got:\n{text}"

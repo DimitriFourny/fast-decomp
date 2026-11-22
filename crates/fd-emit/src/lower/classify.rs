@@ -51,6 +51,88 @@ impl Lower<'_, '_> {
         }
         self.count_uses();
         self.assign_classes();
+        self.demanded_bits();
+    }
+
+    /// How many low bits of every value the text reads: a truncation or a low extraction reads
+    /// those, a narrowed call argument or result its width, an edge argument what the
+    /// parameter's reads need (to a fixpoint), anything else everything.
+    fn demanded_bits(&mut self) {
+        let func = self.func;
+        let cfg = self.cfg;
+        self.t.need.reset(func.num_insts(), 0);
+        self.t.need_pairs.clear();
+        for block in func.blocks() {
+            let reachable = cfg.is_reachable(block);
+            for inst in func.block_insts(block) {
+                if self.t.flags[inst] & NEEDED == 0 {
+                    continue;
+                }
+                let data = *func.inst(inst);
+                for index in 0..func.args(inst).len() {
+                    let Some(arg) = self.operand_read(inst, index) else { continue };
+                    let bits = match data.op {
+                        _ if !reachable => u32::MAX,
+                        Op::Trunc if data.lane().is_scalar() => data.ty.bits(),
+                        Op::Extract if data.lane().is_scalar() => data.aux() + data.ty.bits(),
+                        Op::Call | Op::TailCall | Op::Return => {
+                            match super::low_arg(func, &self.facts, inst, index) {
+                                Some(low) if func.ty(arg).bits() > low.bits => low.bits,
+                                _ => u32::MAX,
+                            }
+                        }
+                        _ => u32::MAX,
+                    };
+                    let need = &mut self.t.need[arg];
+                    *need = (*need).max(bits);
+                }
+                if matches!(data.op, Op::Call | Op::TailCall)
+                    && let Some(fact) = self.facts.call(inst)
+                {
+                    let snapshot = func.args(inst).get(1..).unwrap_or(&[]);
+                    for &arg in fact.args {
+                        if !snapshot.contains(&arg) {
+                            self.t.need[arg] = u32::MAX;
+                        }
+                    }
+                }
+                for edge in func.succ_edges(inst) {
+                    let params = func.block_params(func.edge_target(edge));
+                    for (param, &arg) in params.zip(func.edge_args(edge)) {
+                        if self.t.flags[param] & NEEDED == 0 {
+                            continue;
+                        }
+                        if reachable {
+                            self.t.need_pairs.push((arg, param));
+                        } else {
+                            self.t.need[arg] = u32::MAX;
+                        }
+                    }
+                }
+            }
+        }
+        // An argument needs what its parameter's reads need; bounded, then everything.
+        let mut changed = true;
+        for _ in 0..16 {
+            changed = false;
+            for &(arg, param) in &self.t.need_pairs {
+                let need = self.t.need[param];
+                if need > self.t.need[arg] {
+                    self.t.need[arg] = need;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        if changed {
+            for i in 0..self.t.need_pairs.len() {
+                let (arg, param) = self.t.need_pairs[i];
+                self.t.need[arg] = u32::MAX;
+                self.t.need[param] = u32::MAX;
+            }
+        }
     }
 
     /// Calls `f` with every value the emitted form of `inst` reads: its operands, the arguments
@@ -58,10 +140,9 @@ impl Lower<'_, '_> {
     /// arguments a call fact names beyond the snapshot. Valid once `mark_needed` has run.
     fn for_each_read(&self, inst: Inst, mut f: impl FnMut(Inst)) {
         let func = self.func;
-        let site = func.op(inst).has_site();
-        for (index, &arg) in func.args(inst).iter().enumerate() {
+        for index in 0..func.args(inst).len() {
             // A snapshot entry the text leaves out is no read.
-            if !site || self.shown(inst, index) {
+            if let Some(arg) = self.operand_read(inst, index) {
                 f(arg);
             }
         }
@@ -161,11 +242,10 @@ impl Lower<'_, '_> {
         while let Some(inst) = self.t.work.pop() {
             let block = func.inst_block(inst);
             let unreachable = block.and_then(unreachable_block);
-            let site = func.op(inst).has_site();
-            for (index, &arg) in func.args(inst).iter().enumerate() {
+            for index in 0..func.args(inst).len() {
                 // A snapshot entry the text leaves out is no use: what only it reads is not
                 // emitted (`docs/EMIT.md`, "Hidden snapshot entries").
-                if !site || self.shown(inst, index) {
+                if let Some(arg) = self.operand_read(inst, index) {
                     self.read(arg, inst, unreachable);
                 }
             }
@@ -592,9 +672,8 @@ impl Lower<'_, '_> {
                     self.t.block_stack_insts = values;
                     continue;
                 }
-                let site = func.op(inst).has_site();
-                for (index, &value) in func.args(inst).iter().enumerate() {
-                    if !site || self.shown(inst, index) {
+                for index in 0..func.args(inst).len() {
+                    if let Some(value) = self.operand_read(inst, index) {
                         record(self, value);
                     }
                 }

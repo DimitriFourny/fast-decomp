@@ -1364,7 +1364,15 @@ impl Printer<'_> {
             if !effect.from_fact && arg.reg != NO_REG {
                 write_reg_comment(self.out, "", isa.reg_name(arg.reg));
             }
-            self.expr(arg.value, Want::Arg, Ctx::NONE);
+            // A zero extension needs no cast: the operand's exact unsigned value is the same.
+            match ast.expr(arg.value) {
+                Expr::Op { op: Op::ZExt, sub, args, .. }
+                    if sub.lane().is_scalar() && ast.ty(args[0]).bits() <= 64 =>
+                {
+                    self.expr(args[0], Want::Z, Ctx::NONE)
+                }
+                _ => self.expr(arg.value, Want::Arg, Ctx::NONE),
+            }
         }
         if !with_outs {
             return;

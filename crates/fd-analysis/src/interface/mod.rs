@@ -161,6 +161,11 @@ pub struct Summary {
     /// Bytes of incoming stack arguments the function reads, from the first argument position
     /// (above the return address and the shadow space).
     pub stack_bytes: u32,
+    /// Per integer argument register (`abi.int_args[k]`, 2 bits at `2k`): how many low bits of
+    /// its entry value the function may use, [`READ_WIDTHS`] indexed by the code (0: all).
+    /// Sound, like `reads`: the bit-precise marking proves the other bits matter to nothing a
+    /// caller can observe. See [`Summary::read_bits`].
+    pub read_widths: u16,
     /// Presentation: the parameter list (`proven` unless marked in `likely`).
     pub params: ParamShape,
     /// Presentation: the result.
@@ -170,10 +175,32 @@ pub struct Summary {
     pub types: crate::types::TypeShape,
 }
 
+/// The widths [`Summary::read_widths`] encodes, by code.
+pub const READ_WIDTHS: [u16; 4] = [64, 32, 16, 8];
+
 impl Summary {
     /// Registers the function provably preserves, among `of`.
     pub fn preserved(&self, of: RegSet) -> RegSet {
         of.difference(self.writes).difference(self.clobbers)
+    }
+
+    /// How many low bits of the entry value of the integer argument register `reg` the function
+    /// may use (64 for any other register, and when nothing narrower is proven).
+    pub fn read_bits(&self, abi: &AbiDesc, reg: RegId) -> u16 {
+        match abi.int_args.iter().position(|&r| r == reg) {
+            Some(k) if k < 8 => READ_WIDTHS[usize::from((self.read_widths >> (2 * k)) & 3)],
+            _ => 64,
+        }
+    }
+}
+
+/// The [`READ_WIDTHS`] code of a value of which the bits in `mask` matter.
+pub(crate) fn width_code(mask: u128) -> u16 {
+    match 128 - mask.leading_zeros() {
+        0..=8 => 3,
+        9..=16 => 2,
+        17..=32 => 1,
+        _ => 0,
     }
 }
 
@@ -330,6 +357,9 @@ pub struct Arg {
     /// The store may be left out of the statement list (see INTERFACE.md, "Prepared stores").
     pub store_removable: bool,
     pub name: Option<&'static str>,
+    /// How many low bits of the register the callee may read ([`Summary::read_bits`]; 64 when
+    /// nothing narrower is proven, and for stack arguments).
+    pub bits: u16,
 }
 
 /// What the callee of a call is, for the presentation.
@@ -516,6 +546,9 @@ pub fn analyze_interface(
     summary.stack_bytes = stack_bytes(abi, frame);
     s.reads.sound(func, &s.cfg, abi, ctx, summary.writes, exits.has_ijump);
     summary.reads = s.reads.read_set(func, abi, exits.has_ijump);
+    if !exits.has_ijump {
+        summary.read_widths = s.reads.read_widths(func, abi);
+    }
     present::present(
         func,
         &s.cfg,

@@ -28,8 +28,8 @@ use fd_emit::{
 };
 use fd_ir::{Inst, RegId};
 
-/// Per call: the call, its ranges in `args`, `results`, `unset` and `stores`, likely.
-type CallRanges = (Inst, [(u32, u32); 4], bool);
+/// Per call: the call, its ranges in `args`, `results`, `unset`, `stores` and `narrow`, likely.
+type CallRanges = (Inst, [(u32, u32); 5], bool);
 
 /// Reused buffers of the conversion (one per worker): no allocation in steady state.
 #[derive(Default)]
@@ -40,6 +40,7 @@ pub(crate) struct FactBuffers {
     results: Vec<RegId>,
     unset: Vec<UnsetArg>,
     stores: Vec<Inst>,
+    narrow: Vec<(RegId, u16)>,
     variadic: bool,
     result: Vec<RegId>,
     result_fact: Option<(bool, Option<TypeHint>)>,
@@ -127,6 +128,14 @@ impl FactBuffers {
                         ValueClass::Int
                     };
                     type_hint(class, shape.bits)
+                } else if matches!(shape.bits, 8 | 16 | 32) && u32::from(shape.bits) < reg_bits {
+                    // An integer narrower than the register: its own width.
+                    let signed = types.result.kind == Kind::Int && types.result.signed;
+                    Some(if signed {
+                        TypeHint::Int { bits: shape.bits, signed }
+                    } else {
+                        TypeHint::Bits(shape.bits)
+                    })
                 } else {
                     value_hint(&types.result, reg_bits)
                 };
@@ -140,10 +149,12 @@ impl FactBuffers {
         self.results.clear();
         self.unset.clear();
         self.stores.clear();
+        self.narrow.clear();
         self.calls.clear();
         for call in &interface.calls {
             let args = interface.call_args(call);
-            let starts = [self.args.len(), self.results.len(), self.unset.len(), self.stores.len()];
+            let starts =
+                [self.args.len(), self.results.len(), self.unset.len(), self.stores.len(), self.narrow.len()];
             for arg in args {
                 match arg.value {
                     Some(value) => self.args.push(value),
@@ -159,10 +170,14 @@ impl FactBuffers {
                 if let (true, Some(store)) = (arg.store_removable, arg.store) {
                     self.stores.push(store);
                 }
+                if let (Loc::Reg(reg), 8 | 16 | 32) = (arg.loc, arg.bits) {
+                    self.narrow.push((reg, arg.bits));
+                }
             }
             self.results.extend(call.results.iter().flatten());
             let likely = call.evidence == Evidence::Likely || call.callee == CalleeKind::Unknown;
-            let ends = [self.args.len(), self.results.len(), self.unset.len(), self.stores.len()];
+            let ends =
+                [self.args.len(), self.results.len(), self.unset.len(), self.stores.len(), self.narrow.len()];
             let ranges = core::array::from_fn(|k| (starts[k] as u32, (ends[k] - starts[k]) as u32));
             self.calls.push((call.call, ranges, likely));
         }
@@ -229,7 +244,7 @@ impl FactBuffers {
         fn range<T>(list: &[T], (start, len): (u32, u32)) -> &[T] {
             list.get(start as usize..(start + len) as usize).unwrap_or(&[])
         }
-        for &(call, [args, results, unset, stores], likely) in &self.calls {
+        for &(call, [args, results, unset, stores, narrow], likely) in &self.calls {
             calls.push(CallFact {
                 call,
                 args: range(&self.args, args),
@@ -237,6 +252,7 @@ impl FactBuffers {
                 likely,
                 unset: range(&self.unset, unset),
                 removable_stores: range(&self.stores, stores),
+                narrow: range(&self.narrow, narrow),
             });
         }
         structs.clear();
