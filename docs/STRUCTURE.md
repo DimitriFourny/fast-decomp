@@ -331,8 +331,9 @@ A `goto` is what remains when the target of an edge is neither the follow of its
 `break`/`continue`. `Break`/`Continue` of a construct that is not the innermost one are kept as such (a
 printer with labelled breaks can use them) and counted separately; C prints them as `goto`.
 
-**On real code.** `cargo run --release -p fd-structure --example goto_census -- FILE [--list]` structures
-every function of a binary (the IR the pipeline structures, after stack analysis, printed and parsed back),
+**On real code.** `cargo run --release -p fd-structure --example goto_census -- FILE [--list] [--unthread]`
+structures every function of a binary (the IR after the analysis, printed and parsed back; with
+`--unthread` after `fd_opt::unthread_structured` too, which is what the pipeline structures),
 checks every tree with `verify_regions`, and classifies every jump C prints as `goto` by the shape around
 it, first class that applies:
 
@@ -382,6 +383,31 @@ normal exit also passes through, `unixNextSystemCall`: a block between the two e
 is a different block), 31 `return`s whose exit is too large to copy or reached through a large chain, and
 189 other jumps. By class: 85 `CondShape` (a second test that stores, calls, or computes a value that a
 call's register snapshot reads), 126 `Join`, 107 `SkipsTest`, 32 `KnownTest`, the rest below 10 each.
+
+**Which compiler transformations.** SQLite built again with the corpus command line
+(`gcc -O2 main.c sqlite3.c`, gcc 14.2; the build reproduces `bin/sqlite-gcc-O2` byte for byte)
+and one family of passes turned off, census without the rewrites of OPT.md section 5:
+
+| `gcc -O2` and | C gotos | labels | blocks |
+| --- | --- | --- | --- |
+| nothing (the corpus binary) | 5,233 | 2,836 | 46,443 |
+| `-fno-thread-jumps` | 3,303 | 1,829 | 44,362 |
+| `-fno-tree-dominator-opts` | 4,823 | 2,605 | 46,126 |
+| `-fno-tree-vrp` | 5,251 | 2,851 | 46,398 |
+| `-fno-crossjumping -fno-tree-tail-merge` | 5,298 | 2,643 | 48,160 |
+| `-fno-reorder-blocks` | 5,233 | 2,836 | 46,443 |
+| `-fno-tree-ch` (loop header copying) | 4,674 | 2,528 | 45,385 |
+| the first five together | 3,074 | 1,678 | 45,413 |
+
+Jump threading makes 37 % of the gotos (and 2,081 blocks: the threader copies the blocks on
+the path it threads); loop header copying 11 %; tail merging *removes* a few. OPT.md section 5
+takes part of the threading back (the rest is copies the threader specialised, which no longer
+compute the same thing as their original).
+
+**After the CFG rewrites** of OPT.md section 5 (`goto_census --unthread`, what the pipeline
+structures): on `sqlite-gcc-O2` 4,133 C gotos (5,233 without), `Threaded` 660 → 280, `KnownTest`
+420 → 268, `CondShape` 319 → 169, `Join` 1,303 → 1,077, `SkipsTest` 1,636 → 1,546; OPT.md
+section 5 has the table per binary.
 
 **Rotated loops.** Compilers turn `while (c) body` into `if (c) do body while (c')`. A `do-while` whose
 guard `if` leads, on its other arm, exactly where the loop exits: 77 on `sqlite-gcc-O2` (of 1,245
@@ -504,11 +530,12 @@ size because the per-block tables stop fitting the caches.
 - The follow of a loop and the join of a switch are chosen greedily from local counts.
 - Copies are made only of tails, which end the function. Joins that cross (`SkipsTest`), mostly from jump
   threading, would need copies of code that continues, with transfers that differ between occurrences;
-  the tree has one transfer per edge.
+  the tree has one transfer per edge. `fd_opt::unthread_structured` copies such joins in the IR
+  instead (OPT.md section 5), where the tree gets better for it.
 - Unreachable blocks and flat functions are lists of labelled blocks.
 - `max_depth` (96) bounds nesting: code nested deeper in the source comes out with gotos.
 - `condition_blocks` scans every instruction once per function, the tail search the instructions of
   blocks that may end the function; the forms `While` and the short-circuit operands depend on the first.
-- `structure` changes no IR: header splitting and node splitting would be further passes in front of
-  `structure` that keep the function verifier-clean; un-threading jumps and merging copied tests belong to
-  the simplifier.
+- `structure` changes no IR. The passes in front of it (merging copied tests, un-threading jumps, node
+  splitting of crossed joins) are `fd_opt::unthread_structured` (OPT.md section 5); header splitting is
+  not done.
