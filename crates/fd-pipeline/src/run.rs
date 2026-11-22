@@ -136,6 +136,9 @@ impl Session {
         // Return demand: the functions whose result decision the callers' use changes get their
         // text again (their summaries are unchanged).
         let mut demand_reruns = 0u64;
+        // The type records of the second texts: a function whose result became `void` may
+        // number its structure tags differently, and its new text uses those.
+        let mut rerun_types: Vec<OnceLock<TypeRecord>> = Vec::new();
         let mut overrides: Vec<(FuncId, (State, FuncStats))> = Vec::new();
         if with_demand {
             let all: Vec<Option<&DemandRecord>> = demand_records.iter().map(OnceLock::get).collect();
@@ -149,6 +152,8 @@ impl Session {
                 .map(|f| (FuncId::from_u32(f as u32), demands[f]))
                 .collect();
             demand_reruns = reruns.len() as u64;
+            rerun_types = (0..reruns.len()).map(|_| OnceLock::new()).collect();
+            let rerun_types = &rerun_types;
             let rerun_records: Vec<OnceLock<(State, FuncStats)>> =
                 (0..reruns.len()).map(|_| OnceLock::new()).collect();
             self.pool().install(|| {
@@ -166,6 +171,9 @@ impl Session {
                     };
                     let output = slot.worker.run(self, id, work, Some(callees), &mut |_| {});
                     let _ = rerun_records[k].set((output.state, output.stats));
+                    if let Some(record) = output.types.and_then(TypeRecord::of) {
+                        let _ = rerun_types[k].set(record);
+                    }
                     let function = self.program().function(id);
                     let entry = Entry {
                         id,
@@ -198,7 +206,8 @@ impl Session {
         let wall = clock.elapsed();
         // The structures of connected functions, merged (TYPES.md section 3).
         let unify_clock = Instant::now();
-        let table = unify(type_records.iter().filter_map(OnceLock::get), |va| {
+        let all_types = type_records.iter().chain(&rerun_types).filter_map(OnceLock::get);
+        let table = unify(all_types, |va| {
             let id = self.program().function_at(va)?;
             summaries.get(id.index())?.get().map(|s| s.types)
         });
@@ -207,6 +216,7 @@ impl Session {
             crate::typedecl::write_table(&mut declarations, &table, self.imports.records());
         }
         drop(type_records);
+        drop(rerun_types);
         let unify_time = unify_clock.elapsed();
         let cpu = sys::process_cpu_nanos()
             .zip(cpu_before)
