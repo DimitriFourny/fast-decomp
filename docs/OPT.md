@@ -74,6 +74,14 @@ instruction, every edge and site) to gain the same density; it was not built. On
 is weaker still: the lifter already reuses values inside a block, so construction removes only 10 to 20 %
 of the instructions and adds parameters and projections. `optimize` compacts once, at the end.
 
+**Entry values of the calling convention** (`build_ssa_with(func, scratch, entry_values)`, what
+`optimize_with` calls with `AbiDesc::entry_values`). A register the convention fixes at entry and at
+every call (x86-64: `df` = 0, premise P3) reads as that constant wherever the walk would have made its
+`EntryReg` (one `const` in the entry block). Calls neither write nor clobber it, so after a call it
+holds what it held before; a write in the code (`std`, `cld`) flows like any other. So string
+instructions step by `+size` and functions lose their `df` input. `build_ssa` is
+`build_ssa_with(…, &[])`.
+
 Unreachable blocks are removed. The input must be a register-form function the verifier accepts.
 
 ## 2. Simplification (`simplify`)
@@ -319,6 +327,14 @@ two, copies of other registers, and one state in six draws from the extremes onl
 as "minimum divided by -1" common. When a side stops at the step limit only the events both sides
 produced are compared. `EquivOptions::compare` takes the `TraceCompare` relaxations a later pass needs
 (narrowed snapshots, removed stack stores). `check_run(…, seed, scribble, …)` reproduces one failing run.
+
+**Premises of the convention.** `EquivOptions::entry_values` (the pipeline passes
+`AbiDesc::entry_values` when the optimized side was built with them) sets those registers in the
+shared register state instead of a random value: both sides enter with `df` = 0, the premise made
+explicit on the register-form side too. Calls change `df` on neither side (it is in no call's write or
+clobber set; the interpreter leaves registers outside them alone), so after a call both see what it
+held before: 0 unless the function wrote it. Without the option the random states disagree with the
+constant and the check fails (tested in `tests/ssa.rs`).
 
 `fd_opt::gen::Generator` produces random register-form functions for any ISA with four general registers
 and four flags: sub-register reads and writes, flag formulas and fused comparisons feeding branches and

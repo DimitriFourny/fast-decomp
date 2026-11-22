@@ -119,7 +119,9 @@ are *roots*: disjoint pieces of machine state. Sub-registers do not exist in the
 
 `AbiDesc` is plain data over the same register ids: `int_args`, `vec_args` (in argument order),
 `args_share_positions` (Win64), `int_results`, `vec_results`, `callee_saved`, `sp`, `shadow_space`,
-`red_zone`, `call_clobbers`, `stack_align`, `return_address_bytes`, `link`. `call_reads`, `return_reads` and
+`red_zone`, `call_clobbers`, `stack_align`, `return_address_bytes`, `link`, and `entry_values`: the
+registers the convention fixes at entry and at every call, with their value (x86-64: `df` = 0, premise
+P3), which SSA construction reads as constants (OPT.md section 1). `call_reads`, `return_reads` and
 `tail_call_reads` produce the default snapshot lists (section 4); `call_results()` is `int_results ∪
 vec_results`, and `call_site_sets()` the write and clobber sets of a call to an unknown callee (the results,
 and the rest of `call_clobbers`).
@@ -475,7 +477,10 @@ After a run `interp.regs()` is the final register state (register form; in SSA f
 
 **Memory.** `Memory::new(seed)`: sparse, byte-granular, all 2^64 addresses readable and writable, nothing
 faults. A byte never written reads as `Memory::background(seed, address)`, a fixed pseudo-random function,
-so two runs with the same seed see the same unknown memory whatever they touch. `read`/`write` bytes,
+so two runs with the same seed see the same unknown memory whatever they touch. Pages of 4 KiB are
+created by writes only, and only the 8-byte words written are filled with their background; a read of a
+page nothing wrote computes it (checks on random states read and write through random pointers: one
+fresh page per access, which made page filling most of the AST check's time). `read`/`write` bytes,
 `load`/`store` values (little-endian), `reset`. `record_accesses(true)` makes the memory log every access
 (`Access { addr, len, write }`, in order): a harness comparing with a real CPU preloads its mapped bytes
 with `write`, starts recording, runs, and decides from `accesses()` whether the machine would have faulted
