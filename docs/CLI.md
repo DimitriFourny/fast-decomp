@@ -1,7 +1,7 @@
 # fast-decomp: the command-line tool
 
 `crates/fd-cli` builds the `fast-decomp` binary on top of `fd-pipeline` ([PIPELINE.md](PIPELINE.md)).
-Arguments are parsed by hand (eight commands with a few flags each; no dependency).
+Arguments are parsed by hand (eleven commands with a few flags each; no dependency).
 
 ```sh
 cargo build --release -p fd-cli          # target/release/fast-decomp
@@ -169,7 +169,9 @@ every function (or those whose name contains `SUBSTR`, case-insensitive).
 - Default: `PATH` is a directory receiving `functions/<bucket>/<address>_<name>.c` (bucket = the
   address shifted right by 16, in hex: 64 KiB of address space per directory), `index.tsv`
   (`address size name state file`, by address), `diagnostics.tsv` (`function address severity
-  code message`; discovery's diagnostics have function `-`) and `fd_prelude.h`. Exporting into an earlier export
+  code message`; discovery's diagnostics have function `-`) and `fd_prelude.h`; when every
+  function is exported (no `--name`), also the data index ([DATA.md](DATA.md)): `strings.tsv`,
+  `globals.tsv`, `xrefs.tsv`, `vtables.tsv` and `globals.h` (below). Exporting into an earlier export
   replaces its `functions/` tree; a non-empty directory without `index.tsv` is refused.
 - `--single-file`: `PATH` is one `.c` file with every function in address order, starting with
   `#include "fd_prelude.h"`; `fd_prelude.h` is written next to it.
@@ -182,6 +184,69 @@ fast-decomp: 138419 functions in 15.52 s (10243 functions/s), 862367147 bytes wr
 ```
 
 The files are byte-identical for any `--jobs`.
+
+### Data files
+
+Tab-separated, one record per line, a header line first, ordered by address (`xrefs.tsv`: by
+function address, then target address). Addresses are `0x…`; names are raw (not demangled); a
+list of functions is `name,name,…` (at most 32, then `(+N)`); `-` is an empty field. Texts are
+C-escaped and quoted (`"…"`, `u"…"` for UTF-16); a field never holds a tab or a newline.
+
+| File | Columns |
+| --- | --- |
+| `strings.tsv` | `address`, `encoding` (`utf8`/`utf16`), `length` (bytes, without the terminator), `referenced` (`yes`: some function uses the address; `no`: plausible text found by scanning), `section` (`rodata`, `data`, `relro`), `text`, `functions` (those using the address) |
+| `globals.tsv` | `address`, `name` (data symbol, `vtable_<class>`, else `g_<hex>`), `section` (`rodata`, `data`, `relro`, `bss`), `size` (of the symbol, 0 when unknown), `widths` (access sizes in bytes, `-` for address uses only), `access` (`read`, `write`, `addr`, `arg`, `stored`, `indexed`, joined by `\|`), `functions` |
+| `xrefs.tsv` | `function` (address), `name`, `address` (what it uses or calls), `kind` (as `access`, plus `call` and `tail` from discovery's call graph and from calls a fold made direct), `widths`, `target` (the function, the quoted string, the vtable or global name, `name+0x…` inside an object, else `-`) |
+| `vtables.tsv` | `table` (address point), `class` (raw: `4Rect`, `N5Godot4NodeE`, `.?AVWidget@@`; `-` when unknown), `evidence` (`symbol`, `rtti`, `msvc`, `layout`, `stored`, comma-joined), `slot`, `function` (address; `-` for a pure-virtual import), `name`, `installers` (functions storing the table into an object) |
+
+`globals.h` declares every global as the C text uses it: `extern [const] uint32_t name;` by access
+width, `uint8_t name[size]` (or `[]`) for several widths or indexed access, with its address and
+section in a comment; it includes `fd_prelude.h`.
+
+Function headers gain, when they apply: `strings:` and `globals:` (at most 16 each, with the
+address, the text or name, the kinds and widths), `vtable slots:` (`slot 2 of 0x5d10 _ZTV4Rect
+[symbol,rtti]`) and the premise `P5 N loads from read-only memory folded`.
+
+## strings
+
+`strings FILE [--grep TEXT] [--jobs N]`: the rows of `strings.tsv` (with its header line);
+`--grep` keeps the strings whose text contains `TEXT`, ignoring ASCII case. Like `xrefs` and
+`vtables` it analyses every function (summary-only, no text) to build the index: about the time
+of a `bench` without the structuring and emission stages.
+
+```
+$ fast-decomp strings bin/sqlite-gcc-O2 --grep "unable to open"
+address	encoding	length	referenced	section	text	functions
+0xe7bc2	utf8	27	yes	rodata	"unable to open database: %s"	attachFunc
+0xe8931	utf8	28	no	rodata	"unable to open database file"	
+0xf1728	utf8	36	yes	rodata	"unable to open shared library [%.*s]"	sqlite3_load_extension
+```
+
+(`"unable to open database file"` is reached through a table of pointers in `.data.rel.ro`, not
+from code: `referenced no`.)
+
+## xrefs
+
+`xrefs FILE (--address VA | --function NAME | --string TEXT) [--jobs N]`: rows `direction`
+(`from`: a function using the address; `to`: what the function uses), `function` (address),
+`name`, `address`, `kind`, `widths`, `target`, as in `xrefs.tsv`.
+
+- `--address VA`: every function using `VA` (for a sized object, any address inside it), and
+  when `VA` is a function, its callers (`call`/`tail`).
+- `--function NAME`: its callees and everything it uses, then its callers.
+- `--string TEXT`: the functions using each string whose text contains `TEXT` (ignoring ASCII
+  case).
+
+## vtables
+
+`vtables FILE [--jobs N]`: the rows of `vtables.tsv`.
+
+```
+$ fast-decomp vtables small/cpp-gcc-O2
+table	class	evidence	slot	function	name	installers
+0x5d10	4Rect	symbol,rtti,stored	0	0x3aa0	_ZN4RectD2Ev	main
+...
+```
 
 ## bench
 

@@ -18,7 +18,11 @@ impl Simplifier<'_> {
             Op::TrapIf => self.trap_if(inst, data),
             Op::Branch => self.branch(inst),
             Op::Switch => self.switch(inst),
-            Op::Call | Op::TailCall => self.drop_clobbered_reads(inst, data),
+            Op::Load => self.fold_constant_load(inst, data),
+            Op::Call | Op::TailCall => {
+                self.direct_target(inst, data);
+                self.drop_clobbered_reads(inst, data);
+            }
             _ => {}
         }
     }

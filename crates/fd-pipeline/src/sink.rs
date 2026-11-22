@@ -42,6 +42,12 @@ pub trait Sink: Sync {
     /// [`function`](Self::function) call, concurrently, at most once per function.
     fn replace(&self, worker: usize, entry: &Entry<'_>, text: &str, old_len: u64) -> io::Result<()>;
 
+    /// Called once after the function phase of a run over every function, before
+    /// [`finish`](Self::finish), with the program's data index. Returns the bytes written.
+    fn data(&mut self, _session: &Session, _index: &fd_data::DataIndex) -> io::Result<u64> {
+        Ok(0)
+    }
+
     /// Called once after the run, with every delivered function in address order and the
     /// diagnostics of the run (per function, in address order). Returns the bytes written.
     fn finish(
@@ -199,6 +205,11 @@ impl Sink for DirSink {
         self.function(worker, entry, text)?;
         self.bytes.fetch_sub(old_len, Ordering::Relaxed);
         Ok(())
+    }
+
+    /// `strings.tsv`, `globals.tsv`, `xrefs.tsv`, `vtables.tsv` and `globals.h` (CLI.md).
+    fn data(&mut self, session: &Session, index: &fd_data::DataIndex) -> io::Result<u64> {
+        crate::data::write_files(&self.root, session, index)
     }
 
     fn finish(

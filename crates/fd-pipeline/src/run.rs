@@ -11,6 +11,7 @@ use fd_discover::FuncId;
 
 use fd_analysis::interface::ResultDemand;
 
+use crate::data::DataCtx;
 use crate::demand::{self, DemandRecord};
 use crate::schedule::Schedule;
 use crate::session::{FuncOptions, Session};
@@ -18,6 +19,7 @@ use crate::sink::{Entry, Sink};
 use crate::stats::{FuncStats, RunStats, State};
 use crate::sys;
 use crate::worker::{Callees, Summary, Work, Worker};
+use fd_data::DataIndex;
 
 /// What a run processes and how.
 #[derive(Clone, Debug, Default)]
@@ -30,6 +32,9 @@ pub struct RunOptions {
     /// result the callers' use decides. Return demand needs every caller, so it runs only when
     /// every function is processed (`select` is `None`).
     pub no_demand: bool,
+    /// Only build the data index: every function is analysed (summary-only), no text is
+    /// written. `select` is ignored.
+    pub index_only: bool,
 }
 
 /// One worker thread's state during a run.
@@ -47,7 +52,9 @@ impl Session {
     pub fn run(&self, options: &RunOptions, sink: &mut dyn Sink) -> io::Result<RunStats> {
         let n = self.program().num_functions();
         let clock = Instant::now();
-        let (schedule, wanted) = match &options.select {
+        let select = if options.index_only { &None } else { &options.select };
+        let (schedule, wanted) = match select {
+            None if options.index_only => (Schedule::all(self.program()), vec![false; n]),
             None => (Schedule::all(self.program()), vec![true; n]),
             Some(ids) => {
                 let mut wanted = vec![false; n];
@@ -71,7 +78,16 @@ impl Session {
             .collect();
         let summaries: Vec<OnceLock<Summary>> = (0..n).map(|_| OnceLock::new()).collect();
         let records: Vec<OnceLock<(State, FuncStats)>> = (0..n).map(|_| OnceLock::new()).collect();
-        let with_demand = options.select.is_none() && !options.no_demand;
+        let with_demand = select.is_none() && !options.no_demand && !options.index_only;
+        // The data index is built by every run over the whole program.
+        let with_data = select.is_none();
+        let data_clock = Instant::now();
+        let view = self.view();
+        let statics = self.statics(&view);
+        let data = DataCtx { view: &view, statics };
+        let mut data_time = data_clock.elapsed() + self.statics_time.get().copied().unwrap_or_default();
+        let data_uses: Vec<OnceLock<Box<[fd_data::Use]>>> =
+            (0..if with_data { n } else { 0 }).map(|_| OnceLock::new()).collect();
         let demand_records: Vec<OnceLock<DemandRecord>> =
             (0..if with_demand { n } else { 0 }).map(|_| OnceLock::new()).collect();
         let text_lens: Vec<AtomicU64> = (0..n).map(|_| AtomicU64::new(0)).collect();
@@ -99,7 +115,13 @@ impl Session {
                 let _ = summaries[id.index()].set(summary);
                 release();
             };
-            let output = slot.worker.run(self, id, work, Some(callees), &mut publish);
+            let output = slot.worker.run(self, id, work, Some(callees), data, &mut publish);
+            if let Some(cell) = data_uses.get(id.index()) {
+                let _ = cell.set(output.data_uses.into());
+            }
+            if options.index_only {
+                let _ = records[id.index()].set((output.state, output.stats));
+            }
             if let Some(cell) = demand_records.get(id.index()) {
                 let record =
                     DemandRecord::new(self.program(), output.uses, output.addresses, output.demand_sensitive);
@@ -152,7 +174,7 @@ impl Session {
                     let mut slot = slots[index].lock().unwrap_or_else(|e| e.into_inner());
                     let slot = &mut *slot;
                     let work = Work::Full { verify: options.func.verify, text: options.func.text, demand };
-                    let output = slot.worker.run(self, id, work, Some(callees), &mut |_| {});
+                    let output = slot.worker.run(self, id, work, Some(callees), data, &mut |_| {});
                     let _ = rerun_records[k].set((output.state, output.stats));
                     let function = self.program().function(id);
                     let entry = Entry {
@@ -224,6 +246,30 @@ impl Session {
         // keeps that order.
         diagnostics.sort_by_key(|&(id, _)| id);
         stats.demand_reruns = demand_reruns;
+        if with_data {
+            let clock = Instant::now();
+            if self.data.get().is_none() {
+                let lists: Vec<&[fd_data::Use]> =
+                    data_uses.iter().map(|cell| cell.get().map_or(&[][..], |b| &b[..])).collect();
+                let index = self.pool().install(|| DataIndex::build(&view, statics.clone(), &lists));
+                drop(lists);
+                let _ = self.data.set(index);
+            }
+            drop(data_uses);
+            data_time += clock.elapsed();
+            if let Some(index) = self.data.get() {
+                stats.data = Some(crate::data::counts(index));
+                stats.output_bytes += sink.data(self, index)?;
+            }
+            stats.data_time = data_time;
+        }
+        if options.index_only {
+            // Every function was analysed; none was selected for text.
+            for f in self.program().functions() {
+                let (state, func_stats) = records[f.id().index()].get().copied().unwrap_or_default();
+                stats.add_function(&func_stats, state, f.code_size());
+            }
+        }
         let mut entries = Vec::with_capacity(selected.len());
         for &id in &selected {
             let function = self.program().function(id);
@@ -241,7 +287,7 @@ impl Session {
         }
         let stage_nanos: u64 = stats.stage_nanos.iter().sum();
         stats.driver_nanos = (busy.as_nanos() as u64).saturating_sub(stage_nanos);
-        stats.output_bytes = sink.finish(self, &entries, &diagnostics)?;
+        stats.output_bytes += sink.finish(self, &entries, &diagnostics)?;
         stats.finish = clock.elapsed();
         stats.peak_rss = sys::peak_rss_bytes();
         Ok(stats)
