@@ -1253,6 +1253,51 @@ uint8_t sub_2000(uint64_t a1)
     );
 }
 
+/// A call's result inlined into the arguments of the next call, next to a load in a narrowed
+/// argument: C leaves the order of the two open, and the load comes after the call in the code
+/// (the call may write that memory). The narrowed argument is the low part of its snapshot
+/// value, an operand the snapshot does not hold, so the rule that keeps an inlined call alone
+/// with loads and divisions must look at the operands as printed (node,
+/// `ObjectStatsCollectorImpl::RecordVirtualExternalStringDetails`: the AST check failed).
+#[test]
+fn a_call_is_not_inlined_next_to_a_load_in_a_narrowed_argument() {
+    const IR: &str = "func @0x2050 isa=test form=ssa {
+         b0:
+           v0:64 = entryreg r1
+           v1:64 = entryreg sp
+           v2:64 = const 0x401000
+           v3 = call v2 direct=0x401000 [r1=v0, sp=v1] -> {r0}
+           v4:64 = calldef v3, r0
+           v5:64 = load v0
+           v6:32 = trunc v5
+           v7:64 = zext v6
+           v8:64 = const 0x402000
+           tailcall v8 direct=0x402000 [r1=v7, r2=v4, sp=v1]
+         }";
+    let fact = |call: u32, args: &'static [Inst], narrow: &'static [(fd_ir::RegId, u16)]| CallFact {
+        call: Inst::from_u32(call),
+        args,
+        results: &[R0],
+        likely: false,
+        unset: &[],
+        removable_stores: &[],
+        narrow,
+        vcall: None,
+        this_cast: None,
+    };
+    const FIRST: [Inst; 1] = [Inst::from_u32(0)];
+    const SECOND: [Inst; 2] = [Inst::from_u32(7), Inst::from_u32(4)];
+    let calls = [fact(3, &FIRST, &[]), fact(9, &SECOND, &[(R1, 32)])];
+    let params = [ParamFact { loc: ParamLoc::Reg(R1), ty: None, name: None, likely: false }];
+    let facts = Facts { params: Some(&params), calls: &calls, ..Facts::default() };
+    let text = support::emit_with(IR, &facts, &fd_emit::NoNames, EmitOptions::default());
+    assert_eq!(
+        support::body(&text),
+        "    v1 = sub_401000(a1);\n    return sub_402000((uint32_t)*(uint64_u *)a1, v1);\n",
+        "\n--- got:\n{text}"
+    );
+}
+
 /// A `double` kept in the low lane of a 128-bit register across a loop (`insert128(v, x, 0, 64)`
 /// read only as its low 64 bits): the variable is a `double`, and the old lane is no read.
 #[test]
