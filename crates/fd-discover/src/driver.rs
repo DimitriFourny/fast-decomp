@@ -119,6 +119,9 @@ pub(crate) struct Driver<'a, I: Isa> {
     /// by its static control flow (exception landing pads, cases of an unresolved jump table):
     /// no function is made of it.
     hint_ranges: Vec<(u32, u32)>,
+    /// PE chained unwind records: the start of each part and the start of the primary record
+    /// of its function (`UnwindInfo::chain_root`).
+    chain_roots: AddrMap<u32>,
     /// A PE image with `.pdata`: code outside every unwind range is unwound as a leaf, with the
     /// return address at `[rsp]` (see `entry_depth_outside_records`).
     leaf_unwinding: bool,
@@ -190,6 +193,16 @@ impl<'a, I: Isa> Driver<'a, I> {
             handler_ranges,
             unwind_unreliable: image.warnings().iter().any(|w| w.table == Table::Unwind),
             stub_ranges,
+            chain_roots: image
+                .function_hints()
+                .iter()
+                .filter(|h| options.use_hints && h.flags.contains(HintFlags::CHAINED))
+                .filter_map(|h| {
+                    let root = image.unwind_info(h)?.chain_root;
+                    Some((ctx.space.code_rva(h.start)?, ctx.space.code_rva(root)?))
+                })
+                .filter(|(part, root)| part != root)
+                .collect(),
             leaf_unwinding: image.format() == Format::Pe
                 && options.use_hints
                 && image.function_hints().iter().any(|h| h.source == HintSource::Pdata),
@@ -591,11 +604,23 @@ impl<'a, I: Isa> Driver<'a, I> {
         // Every entry short of `Strong` may turn out to be a fragment; and a part merged into
         // one function that another one leaves for is reached from two functions.
         let wanted = |rva: u32| (ctx.entries.get(rva) && !ctx.strong.get(rva)) || ctx.parts.get(rva);
+        // A part of a function that a chained unwind record names refers to the function's
+        // other parts on that function's behalf: the unwind data says they are one function.
+        let (funcs, by_entry, roots) = (&self.funcs, &self.by_entry, &self.chain_roots);
+        let on_behalf_of = |id: u32, entry: u32| -> u32 {
+            roots
+                .get(&entry)
+                .and_then(|root| by_entry.get(root))
+                .filter(|&&root| funcs.get(root as usize).is_some_and(|f| f.alive))
+                .copied()
+                .unwrap_or(id)
+        };
         // (target, function, by a jump rather than a blocked table, on the jumper's frame), in
         // function order.
         let references: Vec<(u32, u32, bool, bool)> = self
             .live()
             .flat_map_iter(|(id, func)| {
+                let id = on_behalf_of(id, func.entry);
                 let data = &func.data;
                 let jumps = data
                     .exits
@@ -610,8 +635,12 @@ impl<'a, I: Isa> Driver<'a, I> {
             .collect();
         // Such a part becomes a function again (as shared code); merging waits until the
         // functions that contain it have been explored again.
-        let mut revived: Vec<u32> =
-            references.iter().map(|r| r.0).filter(|&t| ctx.parts.get(t) && !ctx.entries.get(t)).collect();
+        let owner_id = |part: u32| ctx.part_owner.get(&part).and_then(|owner| self.by_entry.get(owner)).copied();
+        let mut revived: Vec<u32> = references
+            .iter()
+            .filter(|r| ctx.parts.get(r.0) && !ctx.entries.get(r.0) && owner_id(r.0) != Some(r.1))
+            .map(|r| r.0)
+            .collect();
         if !revived.is_empty() {
             revived.sort_unstable();
             revived.dedup();

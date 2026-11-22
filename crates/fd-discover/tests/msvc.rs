@@ -240,3 +240,62 @@ fn a_guard_bounds_the_extended_index_and_a_case_in_a_chained_part_merges() {
     assert_eq!(graph.table_targets(id).iter().map(|t| t.0).collect::<Vec<_>>(), cases);
     assert!(graph.table(id).bound_proven);
 }
+
+/// Two chained parts of one function: the default and epilogue part `B`, which the parent and
+/// the other part both reach, and a part `A` that only a case of the switch runs into. `B`
+/// blocks the switch, the switch hides `A`, and `A` makes `B` look shared: each waits for the
+/// other. The chained records name the same parent, so `A`'s references count as the parent's,
+/// and everything merges.
+#[test]
+fn the_chained_parts_of_one_function_refer_to_each_other_on_its_behalf() {
+    let base = PE_TEXT - 0x1000;
+    let build = |table: u64, cases: &[u64]| {
+        asm_at(PE_TEXT, |a| -> R {
+            let mut l: Vec<CodeLabel> = (0..5).map(|_| a.create_label()).collect();
+            // 0: the parent
+            a.set_label(&mut l[0])?;
+            a.push(rbx)?;
+            a.sub(rsp, 0x20)?;
+            a.cmp(ecx, 2)?;
+            a.ja(l[3])?;
+            lea_rip(a, Register::RDX, base)?;
+            a.movsxd(rax, ecx)?;
+            a.mov(ecx, dword_ptr(rdx + rax * 4 + (table - base) as u32))?;
+            a.add(rcx, rdx)?;
+            a.jmp(rcx)?;
+            // 1: case 0, which runs into the part A
+            a.set_label(&mut l[1])?;
+            a.mov(eax, 7)?;
+            // 2: A: saves one more register (shrink-wrapping), then joins B
+            a.set_label(&mut l[2])?;
+            a.mov(qword_ptr(rsp + 0x38), rsi)?;
+            a.lea(esi, dword_ptr(rax + 1))?;
+            a.mov(eax, esi)?;
+            a.mov(rsi, qword_ptr(rsp + 0x38))?;
+            // 3: B: the default and the epilogue
+            a.set_label(&mut l[3])?;
+            a.add(rsp, 0x20)?;
+            a.pop(rbx)?;
+            a.ret()?;
+            a.int3()?;
+            // 4: the table: case 0, and cases 1 and 2 go to B
+            a.set_label(&mut l[4])?;
+            for &c in cases {
+                a.dd(&[(c - base) as u32])?;
+            }
+            Ok(l)
+        })
+    };
+    let (_, at) = build(PE_TEXT, &[PE_TEXT; 3]);
+    let cases = [at[1], at[3], at[3]];
+    let (text, at2) = build(at[4], &cases);
+    assert_eq!(at, at2);
+    let records = [Unwind { start: at[0], end: at[2], prolog: 5, codes: &PROLOGUE }];
+    let image = mini_pe_chained(&text, &records, &[(at[2], at[3], 0), (at[3], at[4] - 1, 0)], at[0]);
+    let program = run(&image);
+    check_graphs(&image, &program);
+    assert!(!is_function(&program, at[2]) && !is_function(&program, at[3]), "{:?}", program.diagnostics());
+    let graph = graph_at(&program, at[0]);
+    let id = graph.tables().ids().next().unwrap_or_else(|| panic!("no table: {:?}", program.diagnostics()));
+    assert_eq!(graph.table_targets(id).iter().map(|t| t.0).collect::<Vec<_>>(), cases);
+}
