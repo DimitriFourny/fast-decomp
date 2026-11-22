@@ -119,7 +119,7 @@ impl Harness {
 const SEEDS: &[u64] = &[1, 2, 3, 4, 5, 6, 7, 8];
 
 fn program_graph(rng: &mut Rng, depth: usize) -> Graph {
-    let options = ProgramOptions { max_depth: depth, impure_operands: 0, switches: true };
+    let options = ProgramOptions { max_depth: depth, ..ProgramOptions::DEFAULT };
     let mut graph = random_program(rng, options).graph;
     if rng.chance(50) {
         graph.simplify();

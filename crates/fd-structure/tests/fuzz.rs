@@ -121,6 +121,16 @@ fn impure_operands_verify() {
     report("impure operands", &tally);
 }
 
+/// Chains of `&&`/`||` longer than a condition may be high, with negated compound operands:
+/// the structurer must stop absorbing at `MAX_COND_DEPTH` counting every `!` (it once counted
+/// only the operators, and Godot and node had trees the verifier rejected).
+#[test]
+fn long_conditions_verify() {
+    let options = ProgramOptions { max_depth: 3, long_conditions: 30, ..ProgramOptions::DEFAULT };
+    let tally = structured(0..400, options, true);
+    report("long conditions", &tally);
+}
+
 /// Arbitrary graphs: irreducible cycles, unreachable blocks, block parameters, switches with
 /// repeated targets. The tree must verify in every mode.
 #[test]
@@ -189,9 +199,14 @@ fn deep_fuzz() {
     assert!(tally.raw_with_gotos * 50 <= tally.raw && tally.simplified_with_gotos * 50 <= tally.simplified);
     let tally = structured(0..2000, ProgramOptions::DEFAULT, false);
     report("depth 5", &tally);
-    let tally =
-        structured(0..5000, ProgramOptions { max_depth: 4, impure_operands: 30, switches: true }, false);
+    let tally = structured(
+        0..5000,
+        ProgramOptions { max_depth: 4, impure_operands: 30, ..ProgramOptions::DEFAULT },
+        false,
+    );
     report("depth 4, impure operands", &tally);
+    let tally = structured(0..5000, ProgramOptions { long_conditions: 20, ..ProgramOptions::DEFAULT }, false);
+    report("depth 5, long conditions", &tally);
 }
 
 /// Finds the smallest random graph whose tree does not verify (none is expected): a debugging
