@@ -59,6 +59,10 @@ pub(crate) struct Func {
     pub explored: bool,
     /// Its instructions overlap another function's at different boundaries; accepted as is.
     pub overlap: bool,
+    /// It was made a function because two functions reach its code (a shared-code head, or a
+    /// part another function left for). The stack depth does not merge it back: whatever
+    /// shared it would only share it again.
+    shared: bool,
     /// Its blocks are marked in the driver's `owned` bitmap.
     claimed: bool,
     pub data: FuncData,
@@ -263,6 +267,7 @@ impl<'a, I: Isa> Driver<'a, I> {
                 alive: true,
                 explored: false,
                 overlap: false,
+                shared: false,
                 claimed: false,
                 data: FuncData::default(),
             });
@@ -603,6 +608,7 @@ impl<'a, I: Isa> Driver<'a, I> {
             revived.dedup();
             for part in revived {
                 self.add_function(part, Source::SharedTail, Evidence::Hinted);
+                self.mark_shared(part);
             }
             return true;
         }
@@ -628,7 +634,8 @@ impl<'a, I: Isa> Driver<'a, I> {
             let reference = incoming.get(&fragment.entry)?;
             // Code that releases a frame it did not allocate, or that its one jumper enters
             // with a frame on the stack, is no function entry whatever its unwind record says.
-            let on_frame = reference.on_frame || fragment.data.flags & flag::UNDERFLOW != 0;
+            let on_frame =
+                !fragment.shared && (reference.on_frame || fragment.data.flags & flag::UNDERFLOW != 0);
             if fragment.evidence == Evidence::Hinted && !reference.table && !on_frame {
                 return None;
             }
@@ -668,6 +675,12 @@ impl<'a, I: Isa> Driver<'a, I> {
         !demote.is_empty()
     }
 
+    fn mark_shared(&mut self, entry: u32) {
+        if let Some(&id) = self.by_entry.get(&entry) {
+            self.funcs[id as usize].shared = true;
+        }
+    }
+
     /// Marks the bytes of every function from scratch; returns the bytes two functions cover.
     fn claim_all(&mut self) -> AtomicBits {
         self.owned = AtomicBits::new(&self.ctx.space);
@@ -697,8 +710,10 @@ impl<'a, I: Isa> Driver<'a, I> {
         if !std::mem::take(&mut self.shared_dirty) {
             return false;
         }
-        if self.owned_complete && !self.owned_inexact {
-            // Only the functions explored since the last check can have brought new overlaps.
+        let twice = if self.owned_complete && !self.owned_inexact {
+            // Only the functions explored since the last check can have brought new overlaps,
+            // and the bytes they claim a second time are all the shared bytes: the functions
+            // claimed before them were disjoint.
             let mut ids = std::mem::take(&mut self.unclaimed);
             ids.sort_unstable();
             ids.dedup();
@@ -712,12 +727,10 @@ impl<'a, I: Isa> Driver<'a, I> {
                 let func = &mut self.funcs[id as usize];
                 func.claimed = func.alive;
             }
-            if !twice.overlapped() {
-                return false;
-            }
-        }
-        // Something overlaps: look at all functions.
-        let twice = self.claim_all();
+            twice
+        } else {
+            self.claim_all()
+        };
         if !twice.overlapped() {
             return false;
         }
@@ -768,6 +781,7 @@ impl<'a, I: Isa> Driver<'a, I> {
             // one runs into it after a conditional jump, which leaves no reference) would be
             // merged back, and the same code would be shared again.
             self.add_function(head, Source::SharedTail, Evidence::Hinted);
+            self.mark_shared(head);
             // Shared code may run on the frames of the functions that reach it.
             self.ctx.entry_depth.entry(head).or_insert(depth::UNKNOWN);
         }

@@ -68,6 +68,8 @@ pub(crate) struct Depths {
     /// the entry: the code releases a frame it did not allocate.
     pub underflow: bool,
     states: Vec<Option<State>>,
+    /// Per block, as of its last visit: some instruction left a known negative depth.
+    below: Vec<bool>,
     work: Vec<usize>,
     /// Per block, the index of its first operation in `ops`, and one past the last block's.
     first_op: Vec<u32>,
@@ -76,8 +78,8 @@ pub(crate) struct Depths {
 impl Depths {
     /// Runs the analysis from the entry block (`None`: every depth is unknown). `ops` are the
     /// stack operations of the function's instructions, sorted by address; `blocks` are sorted
-    /// and disjoint; `succs(b, f)` calls `f` with every successor of block `b` inside the
-    /// function.
+    /// and disjoint, and every block is reached from the entry; `succs(b, f)` calls `f` with
+    /// every successor of block `b` inside the function.
     pub fn analyze(
         &mut self,
         blocks: &[Block],
@@ -87,12 +89,22 @@ impl Depths {
         succs: impl Fn(usize, &mut dyn FnMut(usize)),
     ) {
         self.at_end.clear();
-        self.at_end.resize(blocks.len(), UNKNOWN);
         self.underflow = false;
+        let Some(entry) = entry else {
+            self.at_end.resize(blocks.len(), UNKNOWN);
+            return;
+        };
+        if ops.is_empty() {
+            // Nothing moves the stack pointer: every block is at the entry depth.
+            self.at_end.resize(blocks.len(), entry_depth);
+            return;
+        }
+        self.at_end.resize(blocks.len(), UNKNOWN);
         self.states.clear();
         self.states.resize(blocks.len(), None);
+        self.below.clear();
+        self.below.resize(blocks.len(), false);
         self.work.clear();
-        let Some(entry) = entry else { return };
         // Blocks and operations are both sorted by address, and every operation is in a block.
         self.first_op.clear();
         let mut at = 0;
@@ -103,17 +115,21 @@ impl Depths {
             self.first_op.push(at as u32);
         }
         self.first_op.push(ops.len() as u32);
-        let first_op = &self.first_op;
-        let ops_of = |index: usize| {
-            let (from, to) = (first_op[index] as usize, first_op[index + 1] as usize);
-            let end = blocks[index].end();
-            ops[from..to].iter().take_while(move |op| op.0 < end).map(|op| op.1)
-        };
         self.states[entry] = Some(State { sp: entry_depth, fp: UNKNOWN });
         self.work.push(entry);
+        // A block's state at its start only loses facts, and every change visits it again: its
+        // last visit is the one with the final state.
         while let Some(index) = self.work.pop() {
             let Some(mut state) = self.states[index] else { continue };
-            ops_of(index).for_each(|op| state.apply(op));
+            let (from, to) = (self.first_op[index] as usize, self.first_op[index + 1] as usize);
+            let end = blocks[index].end();
+            let mut below = false;
+            for &(_, op) in ops[from..to].iter().take_while(|op| op.0 < end) {
+                state.apply(op);
+                below |= state.sp < 0 && state.sp != UNKNOWN;
+            }
+            self.at_end[index] = state.sp;
+            self.below[index] = below;
             let (states, work) = (&mut self.states, &mut self.work);
             succs(index, &mut |succ| {
                 let merged = states[succ].map_or(state, |old| old.meet(state));
@@ -123,14 +139,7 @@ impl Depths {
                 }
             });
         }
-        for index in 0..blocks.len() {
-            let Some(mut state) = self.states[index] else { continue };
-            for op in ops_of(index) {
-                state.apply(op);
-                self.underflow |= state.sp < 0 && state.sp != UNKNOWN;
-            }
-            self.at_end[index] = state.sp;
-        }
+        self.underflow = self.below.contains(&true);
     }
 }
 
