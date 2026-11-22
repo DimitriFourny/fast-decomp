@@ -47,6 +47,12 @@ PATTERNS = [
     ("u16_literal", r'\bu"'),
     ("str_literal", r'(?<![\w\\])"(?:[^"\\]|\\.)*"'),
     ("numeric_call", r"\(\(fn_t\)(?:0x)?[0-9a-f]+\)"),
+    # Virtual calls (CLASSES.md part 2): the raw double load of a slot before the class model,
+    # through a class's vtable type, generic, and methods' `this`.
+    ("raw_vcall", r"\(\(fn_t\)\*\(uint64_u \*\)\(\*\(uint64_u \*\)"),
+    ("vcall_class", r"->vt->\w+\(|_vtbl \*\)\w+\)->\w+\("),
+    ("vcall_generic", r"\bVT?CALL\("),
+    ("this_param", r"\*this[,)]"),
     ("sub_name", r"\bsub_[0-9a-f]+\("),
     # other markers
     ("unset_arg", r"__unset\("),
