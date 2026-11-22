@@ -13,7 +13,7 @@ Code: `crates/fd-analysis/src/types/` (`mod.rs` data model, `infer.rs` the per-f
 declarations), `resolver.rs` (library C types for the stage), `run.rs` (the merge in a run).
 
 ```rust
-let ctx = Context { stack, interface, types: TypeContext { facts: Some(&resolver), records: Some(&records), own, disabled: false } };
+let ctx = Context { stack, interface, types: TypeContext { facts: Some(&resolver), records: Some(&records), own, disabled: false, address: Some(&is_image_address) } };
 fd_analysis::analyze(&mut func, abi, &ctx, &mut facts, &mut scratch);   // stack, interface, types
 // facts.types: Types (values, params, result, views, fields, merges, links)
 // facts.summary.types: TypeShape (what callers read)
@@ -91,10 +91,19 @@ read twice from one field has one structure.
 (two distinct constant offsets, or one other than 0), a tag from a callee, or a library record.
 Not a structure: a cursor that steps through an array of one element width (the unrolled `v[i]`,
 `v[i+1]` with `p += 16`); bytes read at several offsets (a varint, a header: a byte buffer far
-more often than a structure of bytes). Fields: one per distinct (offset, width) of constant
-offsets in `[0, 1 MiB)`, with their kind (the decision of every accessed value's class: pointer,
-float, integer, unknown when they disagree), read/written, and the view their pointer values
-reach. Indexed accesses are recorded as arrays (`offset`, `stride`, width) but not printed as
+more often than a structure of bytes); a base that is also indexed with stride `w` and read
+only at constant multiples of `w` (4 or 8 bytes), none of them a pointer to its own class
+(`argv[1]` next to `argv[i]`: an array). The broader rule "every element read is a pointer" was
+measured and not kept: it removed about 1,000 of SQLite's 12,000 views and lost real fields.
+Fields: one per distinct (offset, width) of constant offsets in `[0, 1 MiB)`, with their kind
+(the decision of every accessed value's class: pointer, float, integer, unknown when they
+disagree), read/written, and the view their pointer values reach. A stored constant is no
+evidence, except a 64-bit one that `TypeContext::address` says is an address of the image (in a
+section, and materialised as an address by the instruction it comes from, the data scan's rule:
+a `lea`, or a load of a pointer slot the simplifier folded): that field is a pointer field. So
+an object's vtable pointer at offset 0 (`v5->field_0x0 = (uint64_t)&vtable_6Circle;`) is a
+pointer field (`cpp-gcc-O2`: Circle is {vtable pointer, double}); an object with only its vtable
+pointer accessed at offset 0 is a plain pointer, like any single access at offset 0. Indexed accesses are recorded as arrays (`offset`, `stride`, width) but not printed as
 fields (the emitter keeps the pointer arithmetic).
 
 **Tags.** A tag is (owner function's entry address, index): the argument slot of a parameter,

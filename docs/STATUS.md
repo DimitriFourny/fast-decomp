@@ -15,15 +15,16 @@ python3 scripts/status.py --write docs/STATUS.md \
 hand.
 
 Pipeline today: load → discover → lift (with callee summaries and library prototypes) → SSA +
-simplification → analysis (`fd-analysis`: stack frame, function interface, re-simplifications;
-the summary is published here) → structuring → **C text** (`fd-emit`, with the interface's
-parameters, call arguments and results) under a comment header; then return demand redoes the
-texts of the functions whose `likely` result no caller uses.
-"emit" below is the header plus `fd_emit::emit`. Machine: the shared 6-core development VM; other
-agents were building during the measurements, so times are upper bounds. The tables below were
-regenerated on 2026-11-22 while the corpus test suite ran alongside (load average about 11 on 6
-cores): the small and `bin/` times are 2 to 3 times what a quiet machine gives (sqlite-gcc-O2
-exports in 0.27 s quiet).
+simplification with the image's read-only memory as constants (`optimize_with`, DATA.md) →
+analysis (`fd-analysis`: stack frame, function interface, re-simplifications; types and
+structures, TYPES.md; the summary is published here) → data scan (`fd-data`) → structuring →
+**C text** (`fd-emit`, with the interface's parameters, call arguments and results and the type
+stage's pointer, float and structure types) under a comment header; then return demand redoes
+the texts of the functions whose `likely` result no caller uses, the structures of all functions
+are merged (`types.h`) and the data index is built (`strings.tsv`, `globals.h`, ...).
+"emit" below is the header plus `fd_emit::emit`. Machine: the shared 6-core development VM. The
+tables below were regenerated on 2026-11-22 on a quiet machine (no other agent running, one
+benchmark at a time).
 
 <!-- status:begin -->
 Speed (`fast-decomp bench --json --jobs 6`, one run each; times in ms, wall unless noted):
