@@ -165,6 +165,9 @@ impl Session {
             let slot = &mut *slot;
             if let Pass::Round(round) = pass {
                 // A round of a tail cycle's fixpoint: the summary, for the next round.
+                if !rounds.needs(id, round) {
+                    return;
+                }
                 let callees = Callees { pass, ..callees };
                 let mut store = |summary| rounds.store(id, round, summary);
                 let output = slot.worker.run(self, id, Work::SummaryOnly, Some(callees), data, &mut store);

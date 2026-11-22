@@ -94,7 +94,9 @@ fn main() {
             one_jumper += 1;
         }
     }
-    println!("tail-cycle members by source: {by_source:?}; {called} also called, {one_jumper} with one jumper and no call");
+    println!(
+        "tail-cycle members by source: {by_source:?}; {called} also called, {one_jumper} with one jumper and no call"
+    );
     println!(
         "{path}: {n} functions; {cyc_components} cyclic components with {cyc_functions} functions (largest {largest}); \
          edges inside components: {calls} calls, {tails} tail calls; tail cycles: {tail_cycles} (largest {largest_tail}) and {self_tail} self tail calls, \

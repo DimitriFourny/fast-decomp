@@ -589,6 +589,11 @@ impl Session {
                 if schedule.unit_of(f) > last || (f == id && pass == Pass::Final) {
                     return;
                 }
+                if let Pass::Round(round) = pass
+                    && !rounds.needs(f, round)
+                {
+                    return;
+                }
                 let callees = Callees { pass, ..callees };
                 let mut worker = worker.borrow_mut();
                 let mut publish = |summary| match pass {

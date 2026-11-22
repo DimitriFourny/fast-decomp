@@ -816,11 +816,12 @@ impl RunStats {
         let f = &self.fixpoint;
         let _ = writeln!(
             s,
-            "tail-cycle fixpoints: {} cycles of {} functions, {} rounds (at most {}), {} without a fixpoint; calls inside cycles (premise P1): {}, of callees reading a volatile register beyond the arguments {}, a callee-saved register {}, not proven to preserve one {}",
+            "tail-cycle fixpoints: {} cycles of {} functions, {} rounds (at most {}), {} functions processed in rounds, {} without a fixpoint; calls inside cycles (premise P1): {}, of callees reading a volatile register beyond the arguments {}, a callee-saved register {}, not proven to preserve one {}",
             f.cycles,
             f.members,
             f.rounds,
             f.max_rounds,
+            f.passes,
             f.unconverged,
             self.recursion.calls,
             self.recursion.reads_volatile,
@@ -1017,6 +1018,7 @@ impl RunStats {
         j.u64_field("fixpoint_members", f.members);
         j.u64_field("fixpoint_rounds", f.rounds);
         j.u64_field("fixpoint_max_rounds", f.max_rounds);
+        j.u64_field("fixpoint_passes", f.passes);
         j.u64_field("fixpoint_unconverged", f.unconverged);
         j.u64_field("recursive_calls", self.recursion.calls);
         j.u64_field("recursive_reads_volatile", self.recursion.reads_volatile);
