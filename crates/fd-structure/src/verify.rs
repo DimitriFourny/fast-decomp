@@ -13,16 +13,20 @@ use fd_core::BitSet;
 use fd_ir::{Block, Cfg, Edge, Function, Op};
 
 use crate::build::MAX_COND_DEPTH;
-use crate::purity::condition_blocks;
+use crate::purity::condition_blocks_with;
 use crate::regions::{Cond, CondId, LoopForm, Node, NodeId, Regions, Transfer};
 
-/// What is wrong with a region tree. `node`, `block` and `edge` locate it when they apply.
+/// What is wrong with a region tree. `node`, `block` and `edge` locate it when they apply;
+/// `detail` says which check failed, and `reached` is where a wrong transfer leads instead of
+/// the edge's target. [`RegionError::describe`] prints it with the blocks' machine addresses.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct RegionError {
     pub kind: RegionErrorKind,
     pub node: NodeId,
     pub block: Block,
     pub edge: Edge,
+    pub detail: &'static str,
+    pub reached: Block,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -65,7 +69,84 @@ pub enum RegionErrorKind {
 
 impl fmt::Display for RegionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{:?} (node {}, block {}, edge {})", self.kind, self.node, self.block, self.edge)
+        write!(f, "{:?} (node {}, block {}, edge {})", self.kind, self.node, self.block, self.edge)?;
+        if !self.detail.is_empty() {
+            write!(f, ": {}", self.detail)?;
+        }
+        Ok(())
+    }
+}
+
+impl RegionError {
+    fn because(self, detail: &'static str) -> RegionError {
+        RegionError { detail, ..self }
+    }
+
+    /// The error with the machine address of every block it names, and the node's kind and
+    /// head: `WrongTarget: the transfer leads to another block than the edge's target; at if n12
+    /// (head b4 @0x401a2c); edge e17 b6 @0x401a40 -> b9 @0x401a80, reaches b7 @0x401a52`.
+    pub fn describe<'a>(&'a self, func: &'a Function, regions: &'a Regions) -> impl fmt::Display + 'a {
+        Described { error: self, func, regions }
+    }
+}
+
+struct Described<'a> {
+    error: &'a RegionError,
+    func: &'a Function,
+    regions: &'a Regions,
+}
+
+impl Described<'_> {
+    fn block(&self, f: &mut fmt::Formatter<'_>, block: Block) -> fmt::Result {
+        let func = self.func;
+        if block.index() >= func.num_blocks() {
+            return write!(f, "{block} (no such block)");
+        }
+        // The first instruction with a machine address (parameters and copies may have none).
+        let va = func.block_insts(block).map(|inst| func.inst_va(inst)).find(|&va| va != fd_ir::SYNTHETIC);
+        match va {
+            Some(va) => write!(f, "{block} @{:#x}", va.0),
+            None => write!(f, "{block} (synthetic)"),
+        }
+    }
+}
+
+impl fmt::Display for Described<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (e, r, func) = (self.error, self.regions, self.func);
+        write!(f, "{:?}", e.kind)?;
+        if !e.detail.is_empty() {
+            write!(f, ": {}", e.detail)?;
+        }
+        if let Some(node) = e.node.expand().filter(|node| node.index() < r.num_nodes()) {
+            let (kind, head) = match r.node(node) {
+                Node::Block { block } => ("block", block),
+                Node::If { head, .. } => ("if", head),
+                Node::Switch { head, .. } => ("switch", head),
+                Node::Loop { index, .. } => {
+                    ("loop", r.loops().get(index as usize).map_or(Block::NONE, |info| info.header))
+                }
+            };
+            let copy = if r.is_copy(node) { " (a copy)" } else { "" };
+            write!(f, "; at {kind} {node}{copy} (")?;
+            self.block(f, head)?;
+            f.write_str(")")?;
+        }
+        if e.block.is_some() && e.edge.is_none() {
+            f.write_str("; block ")?;
+            self.block(f, e.block)?;
+        }
+        if e.edge.is_some() && e.edge.index() < func.num_edges() {
+            write!(f, "; edge {} ", e.edge)?;
+            self.block(f, e.block)?;
+            f.write_str(" -> ")?;
+            self.block(f, func.edge_target(e.edge))?;
+            if e.reached.is_some() {
+                f.write_str(", reaches ")?;
+                self.block(f, e.reached)?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -75,24 +156,35 @@ impl std::error::Error for RegionError {}
 /// violation found. Linear in the size of the tree and the function, times the nesting depth
 /// for `Break`/`Continue` scopes.
 pub fn verify_regions(func: &Function, cfg: &Cfg, regions: &Regions) -> Result<(), RegionError> {
-    let mut verifier = Verifier {
-        func,
-        cfg,
-        r: regions,
-        parent: vec![NodeId::NONE; regions.num_nodes()],
-        follow: vec![Block::NONE; regions.num_nodes()],
-        node_seen: vec![false; regions.num_nodes()],
-        block_seen: vec![false; func.num_blocks()],
-        edge_seen: vec![false; func.num_edges()],
-        operand_in: vec![0; func.num_blocks()],
-        goto_target: vec![false; func.num_blocks()],
-        cond_blocks: BitSet::new(),
-        exits: Vec::new(),
-        loop_seen: vec![false; regions.loops().len()],
-    };
-    condition_blocks(func, &mut verifier.cond_blocks);
-    verifier.run()?;
-    verify_loop_info(func, regions, &verifier.cond_blocks)
+    verify_regions_with(func, cfg, regions, &mut VerifyScratch::default())
+}
+
+/// [`verify_regions`] with reusable buffers, so that nothing is allocated in the steady state
+/// (the pipeline checks every tree it prints).
+pub fn verify_regions_with(
+    func: &Function,
+    cfg: &Cfg,
+    regions: &Regions,
+    scratch: &mut VerifyScratch,
+) -> Result<(), RegionError> {
+    let s = scratch;
+    reset(&mut s.parent, regions.num_nodes(), NodeId::NONE);
+    reset(&mut s.follow, regions.num_nodes(), Block::NONE);
+    reset(&mut s.node_seen, regions.num_nodes(), false);
+    reset(&mut s.block_seen, func.num_blocks(), false);
+    reset(&mut s.edge_seen, func.num_edges(), false);
+    reset(&mut s.operand_in, func.num_blocks(), 0);
+    reset(&mut s.goto_target, func.num_blocks(), false);
+    reset(&mut s.loop_seen, regions.loops().len(), false);
+    s.exits.clear();
+    condition_blocks_with(func, &mut s.cond_blocks, &mut s.escaped);
+    Verifier { func, cfg, r: regions, s: &mut *s }.run()?;
+    verify_loop_info(func, regions, &s.cond_blocks)
+}
+
+fn reset<T: Clone>(buffer: &mut Vec<T>, len: usize, value: T) {
+    buffer.clear();
+    buffer.resize(len, value);
 }
 
 /// Where an edge leaving a condition leaf goes.
@@ -103,10 +195,9 @@ enum Dest {
     Operand(CondId),
 }
 
-struct Verifier<'a> {
-    func: &'a Function,
-    cfg: &'a Cfg,
-    r: &'a Regions,
+/// The buffers of [`verify_regions_with`]; one per thread, reused.
+#[derive(Default)]
+pub struct VerifyScratch {
     parent: Vec<NodeId>,
     /// Per node: the block control reaches when the node completes.
     follow: Vec<Block>,
@@ -117,14 +208,30 @@ struct Verifier<'a> {
     operand_in: Vec<u32>,
     goto_target: Vec<bool>,
     cond_blocks: BitSet<Block>,
+    escaped: BitSet<Block>,
     exits: Vec<(Block, Edge, Dest)>,
     loop_seen: Vec<bool>,
+    /// The bodies still to walk: (first node, its parent, the block reached when it completes).
+    stack: Vec<(NodeId, NodeId, Block)>,
+}
+
+impl VerifyScratch {
+    pub fn new() -> VerifyScratch {
+        VerifyScratch::default()
+    }
+}
+
+struct Verifier<'a> {
+    func: &'a Function,
+    cfg: &'a Cfg,
+    r: &'a Regions,
+    s: &'a mut VerifyScratch,
 }
 
 type Check = Result<(), RegionError>;
 
 fn error(kind: RegionErrorKind, node: NodeId, block: Block, edge: Edge) -> RegionError {
-    RegionError { kind, node, block, edge }
+    RegionError { kind, node, block, edge, detail: "", reached: Block::NONE }
 }
 
 impl Verifier<'_> {
@@ -133,15 +240,17 @@ impl Verifier<'_> {
         self.walk(self.r.root(), true)?;
         self.walk(self.r.unreachable_root(), false)?;
         for block in self.func.blocks() {
-            if !self.block_seen[block.index()] {
-                return Err(error(MissingBlock, NodeId::NONE, block, Edge::NONE));
+            if !self.s.block_seen[block.index()] {
+                return Err(error(MissingBlock, NodeId::NONE, block, Edge::NONE)
+                    .because("no node holds this live block"));
             }
-            if self.goto_target[block.index()] != self.r.has_label(block) {
-                return Err(error(BadLabel, NodeId::NONE, block, Edge::NONE));
+            if self.s.goto_target[block.index()] != self.r.has_label(block) {
+                return Err(error(BadLabel, NodeId::NONE, block, Edge::NONE).because("label mismatch: a block that C jumps to by `goto` must have a label, and only such a block"));
             }
         }
-        if self.loop_seen.iter().any(|&seen| !seen) {
-            return Err(error(BadLoopInfo, NodeId::NONE, Block::NONE, Edge::NONE));
+        if self.s.loop_seen.iter().any(|&seen| !seen) {
+            return Err(error(BadLoopInfo, NodeId::NONE, Block::NONE, Edge::NONE)
+                .because("a loop record whose node is not in the tree"));
         }
         Ok(())
     }
@@ -158,31 +267,36 @@ impl Verifier<'_> {
                 Node::Loop { body, .. } => node = body,
             }
         }
-        Err(error(RegionErrorKind::BadNode, node, Block::NONE, Edge::NONE))
+        Err(error(RegionErrorKind::BadNode, node, Block::NONE, Edge::NONE)
+            .because("a node id out of range, or a loop whose body never reaches a block"))
     }
 
     /// Walks every body below `first`. The stack holds (first node of a body, its parent, the
     /// block reached when the body completes).
     fn walk(&mut self, first: NodeId, reachable: bool) -> Check {
-        let mut stack = vec![(first, NodeId::NONE, Block::NONE)];
+        let mut stack = core::mem::take(&mut self.s.stack);
+        stack.clear();
+        stack.push((first, NodeId::NONE, Block::NONE));
         while let Some((first, parent, after)) = stack.pop() {
             let mut at = first;
             while let Some(node) = at.expand() {
                 if node.index() >= self.r.num_nodes()
-                    || core::mem::replace(&mut self.node_seen[node.index()], true)
+                    || core::mem::replace(&mut self.s.node_seen[node.index()], true)
                 {
-                    return Err(error(RegionErrorKind::BadNode, node, Block::NONE, Edge::NONE));
+                    return Err(error(RegionErrorKind::BadNode, node, Block::NONE, Edge::NONE)
+                        .because("a node id out of range, or a node reached twice"));
                 }
                 at = self.r.next(node).unwrap_or(NodeId::NONE);
                 let follow = match at.expand() {
                     Some(next) => self.entry(next)?,
                     None => after,
                 };
-                self.parent[node.index()] = parent;
-                self.follow[node.index()] = follow;
+                self.s.parent[node.index()] = parent;
+                self.s.follow[node.index()] = follow;
                 self.node(node, follow, reachable, &mut stack)?;
             }
         }
+        self.s.stack = stack;
         Ok(())
     }
 
@@ -195,17 +309,22 @@ impl Verifier<'_> {
             || self.cfg.is_reachable(block) != reachable
             || (copy && !matches!(self.r.node(node), Node::Block { .. } | Node::If { .. }))
             || (!copy
-                && (core::mem::replace(&mut self.block_seen[block.index()], true)
+                && (core::mem::replace(&mut self.s.block_seen[block.index()], true)
                     || self.r.node_of(block) != Some(node)))
         {
-            return Err(error(BadBlock, node, block, Edge::NONE));
+            return Err(error(BadBlock, node, block, Edge::NONE).because("the block is dead, in the wrong list (reachable or not), occurs twice as an original, is not where `node_of` says, or is a copy in a node other than a block or an if"));
         }
         let op = self.func.terminator(block).map(|t| self.func.op(t));
         let matches = match terminator {
             Some(expected) => op == Some(expected),
             None => !matches!(op, Some(Op::Branch | Op::Switch)),
         };
-        if matches { Ok(()) } else { Err(error(WrongTerminator, node, block, Edge::NONE)) }
+        if matches {
+            Ok(())
+        } else {
+            Err(error(WrongTerminator, node, block, Edge::NONE)
+                .because("the node kind does not match the block's terminator"))
+        }
     }
 
     fn node(
@@ -224,11 +343,12 @@ impl Verifier<'_> {
                 }
             }
             Node::If { head, cond, then_body, else_body } => {
-                self.exits.clear();
+                self.s.exits.clear();
                 self.cond(cond, Dest::Then, Dest::Else, 1, node)?;
-                let exits = core::mem::take(&mut self.exits);
+                let exits = core::mem::take(&mut self.s.exits);
                 if exits.first().map(|e| e.0) != Some(head) {
-                    return Err(error(BadCondition, node, head, Edge::NONE));
+                    return Err(error(BadCondition, node, head, Edge::NONE)
+                        .because("the first leaf of the condition is not the head of the if"));
                 }
                 let mut arm_first: [Option<Edge>; 2] = [None, None];
                 for (index, &(block, edge, dest)) in exits.iter().enumerate() {
@@ -236,9 +356,11 @@ impl Verifier<'_> {
                     if index % 2 == 0 {
                         self.claim_block(node, block, reachable, Some(Op::Branch))?;
                         if block != head
-                            && (self.func.num_params(block) != 0 || !self.cond_blocks.contains(block))
+                            && (self.func.num_params(block) != 0 || !self.s.cond_blocks.contains(block))
                         {
-                            return Err(error(BadOperand, node, block, Edge::NONE));
+                            return Err(error(BadOperand, node, block, Edge::NONE).because(
+                                "a condition operand with parameters, or that is not a condition block",
+                            ));
                         }
                     }
                     let target = self.func.edge_target(edge);
@@ -249,9 +371,9 @@ impl Verifier<'_> {
                                 || self.r.transfer(edge) != Transfer::Operand
                                 || !self.func.edge_args(edge).is_empty()
                             {
-                                return Err(error(BadTransfer, node, block, edge));
+                                return Err(error(BadTransfer, node, block, edge).because("an edge between condition leaves that is not an `Operand` transfer without arguments into the operand short-circuit evaluation reaches"));
                             }
-                            self.operand_in[entered.index()] += 1;
+                            self.s.operand_in[entered.index()] += 1;
                         }
                         Dest::Then | Dest::Else => {
                             let side = usize::from(dest == Dest::Else);
@@ -261,16 +383,17 @@ impl Verifier<'_> {
                     }
                 }
                 for &(block, edge, _) in exits.iter().step_by(2) {
-                    if block != head && self.operand_in[block.index()] as usize != self.cfg.preds(block).len()
+                    if block != head
+                        && self.s.operand_in[block.index()] as usize != self.cfg.preds(block).len()
                     {
-                        return Err(error(BadOperand, node, block, edge));
+                        return Err(error(BadOperand, node, block, edge).because("a condition operand entered by an edge that is not an operand entry of this condition"));
                     }
                 }
                 // A copy of this `if` counts its operand entries afresh.
                 for &(block, _, _) in exits.iter().step_by(2) {
-                    self.operand_in[block.index()] = 0;
+                    self.s.operand_in[block.index()] = 0;
                 }
-                self.exits = exits;
+                self.s.exits = exits;
                 stack.push((then_body, node, follow));
                 stack.push((else_body, node, follow));
             }
@@ -289,10 +412,11 @@ impl Verifier<'_> {
                         let next = cases.get(position + 1).map_or(NodeId::NONE, |next| next.body);
                         let entry = match next.expand() {
                             Some(next) if case.body.is_some() => self.entry(next)?,
-                            _ => return Err(error(BadFallthrough, node, head, Edge::NONE)),
+                            _ => return Err(error(BadFallthrough, node, head, Edge::NONE).because("a case marked as falling through without a body, or into a next case without one")),
                         };
                         if self.func.num_params(entry) != 0 {
-                            return Err(error(BadFallthrough, node, head, Edge::NONE));
+                            return Err(error(BadFallthrough, node, head, Edge::NONE)
+                                .because("a case falls into a case whose block takes parameters"));
                         }
                         entry
                     } else {
@@ -300,13 +424,14 @@ impl Verifier<'_> {
                     };
                     let edges = self.r.case_edges(case);
                     if edges.is_empty() {
-                        return Err(error(BadCases, node, head, Edge::NONE));
+                        return Err(error(BadCases, node, head, Edge::NONE).because("a case without edges"));
                     }
                     let mut arm_first = None;
                     for &edge in edges {
                         let in_range = edge.as_u32() >= low && ((edge.as_u32() - low) as usize) < count;
-                        if !in_range || core::mem::replace(&mut self.edge_seen[edge.index()], true) {
-                            return Err(error(BadCases, node, head, edge));
+                        if !in_range || core::mem::replace(&mut self.s.edge_seen[edge.index()], true) {
+                            return Err(error(BadCases, node, head, edge)
+                                .because("a case edge not of this switch's terminator, or in two cases"));
                         }
                         covered += 1;
                         self.arm_edge(edge, &mut arm_first, case.body, node, head, case_follow, true)?;
@@ -314,15 +439,19 @@ impl Verifier<'_> {
                     stack.push((case.body, node, case_follow));
                 }
                 if covered != count {
-                    return Err(error(BadCases, node, head, Edge::NONE));
+                    return Err(error(BadCases, node, head, Edge::NONE)
+                        .because("the cases do not hold every edge of the terminator"));
                 }
             }
             Node::Loop { index, body } => {
-                let bad = || error(BadLoopInfo, node, Block::NONE, Edge::NONE);
+                let bad = || {
+                    error(BadLoopInfo, node, Block::NONE, Edge::NONE)
+                        .because("a loop node whose record is missing, names another node or another header, or whose body is empty")
+                };
                 let info = *self.r.loops().get(index as usize).ok_or_else(bad)?;
                 if body.is_none()
                     || info.node != node
-                    || core::mem::replace(&mut self.loop_seen[index as usize], true)
+                    || core::mem::replace(&mut self.s.loop_seen[index as usize], true)
                 {
                     return Err(bad());
                 }
@@ -356,7 +485,8 @@ impl Verifier<'_> {
                 if func.edge_target(first) != func.edge_target(edge)
                     || func.edge_args(first) != func.edge_args(edge)
                 {
-                    return Err(error(MixedArm, node, block, edge));
+                    return Err(error(MixedArm, node, block, edge)
+                        .because("the edges of one arm or case differ in target or block arguments"));
                 }
             }
             None => *first = Some(edge),
@@ -364,7 +494,7 @@ impl Verifier<'_> {
         match body.expand() {
             Some(body) => {
                 if self.r.transfer(edge) != Transfer::Next || self.entry(body)? != func.edge_target(edge) {
-                    return Err(error(BodyNotEntered, node, block, edge));
+                    return Err(error(BodyNotEntered, node, block, edge).because("an arm or case body that its edges do not enter (not `Next`, or another first block)"));
                 }
                 Ok(())
             }
@@ -382,31 +512,48 @@ impl Verifier<'_> {
             Transfer::Break(scope) => {
                 let is_self = in_switch && scope == node;
                 if !is_self && !self.encloses(scope, node) {
-                    return Err(error(BadJumpScope, node, block, edge));
+                    return Err(error(BadJumpScope, node, block, edge)
+                        .because("`break` of a node that does not enclose the edge"));
                 }
-                self.goto_target[target.index()] |= scope != self.innermost(node, in_switch, false);
+                self.s.goto_target[target.index()] |= scope != self.innermost(node, in_switch, false);
                 match self.r.node(scope) {
-                    Node::Loop { .. } | Node::Switch { .. } => self.follow[scope.index()],
-                    _ => return Err(error(BadJumpScope, node, block, edge)),
+                    Node::Loop { .. } | Node::Switch { .. } => self.s.follow[scope.index()],
+                    _ => {
+                        return Err(error(BadJumpScope, node, block, edge)
+                            .because("`break` of a node that is no loop or switch"));
+                    }
                 }
             }
             Transfer::Continue(scope) => {
                 if !self.encloses(scope, node) {
-                    return Err(error(BadJumpScope, node, block, edge));
+                    return Err(error(BadJumpScope, node, block, edge)
+                        .because("`continue` of a node that does not enclose the edge"));
                 }
-                self.goto_target[target.index()] |= scope != self.innermost(node, false, true);
+                self.s.goto_target[target.index()] |= scope != self.innermost(node, false, true);
                 match self.r.loop_info(scope) {
                     Some(info) => info.continue_target,
-                    None => return Err(error(BadJumpScope, node, block, edge)),
+                    None => {
+                        return Err(error(BadJumpScope, node, block, edge)
+                            .because("`continue` of a node that is no loop"));
+                    }
                 }
             }
             Transfer::Goto => {
-                self.goto_target[target.index()] = true;
+                self.s.goto_target[target.index()] = true;
                 target
             }
-            Transfer::Operand | Transfer::Unset => return Err(error(BadTransfer, node, block, edge)),
+            Transfer::Operand | Transfer::Unset => {
+                return Err(error(BadTransfer, node, block, edge)
+                    .because("an edge outside a condition with an `Operand` transfer, or none"));
+            }
         };
-        if reached == target { Ok(()) } else { Err(error(WrongTarget, node, block, edge)) }
+        if reached == target {
+            Ok(())
+        } else {
+            let error = error(WrongTarget, node, block, edge)
+                .because("the transfer leads to another block than the edge's target");
+            Err(RegionError { reached, ..error })
+        }
     }
 
     /// The innermost loop (or, unless `loops_only`, loop or switch) around an edge at `node`:
@@ -416,12 +563,12 @@ impl Verifier<'_> {
         if in_switch && !loops_only {
             return node;
         }
-        let mut at = self.parent[node.index()];
+        let mut at = self.s.parent[node.index()];
         while let Some(ancestor) = at.expand() {
             match self.r.node(ancestor) {
                 Node::Loop { .. } => return ancestor,
                 Node::Switch { .. } if !loops_only => return ancestor,
-                _ => at = self.parent[ancestor.index()],
+                _ => at = self.s.parent[ancestor.index()],
             }
         }
         NodeId::NONE
@@ -432,22 +579,21 @@ impl Verifier<'_> {
         if scope.index() >= self.r.num_nodes() {
             return false;
         }
-        let mut at = self.parent[node.index()];
+        let mut at = self.s.parent[node.index()];
         while let Some(ancestor) = at.expand() {
             if ancestor == scope {
                 return true;
             }
-            at = self.parent[ancestor.index()];
+            at = self.s.parent[ancestor.index()];
         }
         false
     }
 
     fn cond_at(&self, cond: CondId, node: NodeId) -> Result<Cond, RegionError> {
-        self.r
-            .conds
-            .get(cond)
-            .copied()
-            .ok_or_else(|| error(RegionErrorKind::BadCondition, node, Block::NONE, Edge::NONE))
+        self.r.conds.get(cond).copied().ok_or_else(|| {
+            error(RegionErrorKind::BadCondition, node, Block::NONE, Edge::NONE)
+                .because("a condition id out of range")
+        })
     }
 
     /// The first leaf of a condition.
@@ -458,7 +604,8 @@ impl Verifier<'_> {
                 Cond::Not(inner) | Cond::And(inner, _) | Cond::Or(inner, _) => cond = inner,
             }
         }
-        Err(error(RegionErrorKind::BadCondition, node, Block::NONE, Edge::NONE))
+        Err(error(RegionErrorKind::BadCondition, node, Block::NONE, Edge::NONE)
+            .because("the leftmost path of the condition is deeper than MAX_COND_DEPTH"))
     }
 
     /// Lists the edges leaving the leaves of `cond` in evaluation order, with where short-circuit
@@ -466,22 +613,26 @@ impl Verifier<'_> {
     fn cond(&mut self, cond: CondId, on_true: Dest, on_false: Dest, depth: u8, node: NodeId) -> Check {
         use RegionErrorKind::*;
         if depth > MAX_COND_DEPTH {
-            return Err(error(BadCondition, node, Block::NONE, Edge::NONE));
+            return Err(error(BadCondition, node, Block::NONE, Edge::NONE)
+                .because("the condition is higher than MAX_COND_DEPTH (24) levels, every `!` counted"));
         }
         match self.cond_at(cond, node)? {
             Cond::Leaf { block, negated } => {
                 let term = self.func.is_block_live(block).then(|| self.func.terminator(block)).flatten();
                 let Some(term) = term.filter(|&t| self.func.op(t) == Op::Branch) else {
-                    return Err(error(WrongTerminator, node, block, Edge::NONE));
+                    return Err(error(WrongTerminator, node, block, Edge::NONE).because(
+                        "a condition leaf on a dead block or on one that does not end in a branch",
+                    ));
                 };
                 let mut edges = self.func.succ_edges(term);
                 let (Some(taken), Some(not_taken)) = (edges.next(), edges.next()) else {
-                    return Err(error(WrongTerminator, node, block, Edge::NONE));
+                    return Err(error(WrongTerminator, node, block, Edge::NONE)
+                        .because("a condition leaf whose branch has not two edges"));
                 };
                 let (on_taken, on_not_taken) =
                     if negated { (on_false, on_true) } else { (on_true, on_false) };
-                self.exits.push((block, taken, on_taken));
-                self.exits.push((block, not_taken, on_not_taken));
+                self.s.exits.push((block, taken, on_taken));
+                self.s.exits.push((block, not_taken, on_not_taken));
                 Ok(())
             }
             Cond::Not(inner) => self.cond(inner, on_false, on_true, depth + 1, node),
@@ -507,9 +658,12 @@ fn verify_loop_info(
     use RegionErrorKind::BadLoopInfo;
     for info in regions.loops() {
         let bad = || error(BadLoopInfo, info.node, info.header, Edge::NONE);
-        let Node::Loop { body, .. } = regions.node(info.node) else { return Err(bad()) };
-        let first = body.expand().ok_or_else(bad)?;
-        let last = regions.body(first).last().ok_or_else(bad)?;
+        let Node::Loop { body, .. } = regions.node(info.node) else {
+            return Err(bad().because("a loop record whose node is no loop"));
+        };
+        let empty = || bad().because("a loop with an empty body");
+        let first = body.expand().ok_or_else(empty)?;
+        let last = regions.body(first).last().ok_or_else(empty)?;
         let leave = Some(Transfer::Break(info.node));
         let repeats =
             |arm: Option<Transfer>| arm == Some(Transfer::Next) || arm == Some(Transfer::Continue(info.node));
@@ -519,22 +673,28 @@ fn verify_loop_info(
             Node::Loop { .. } => Block::NONE,
         };
         if info.continue_target != info.header && info.continue_target != tail {
-            return Err(bad());
+            return Err(
+                bad().because("a continue target that is neither the header nor the last node of the body")
+            );
         }
         match info.form {
             LoopForm::Endless => {}
             LoopForm::While => {
-                let arms = arm_transfers(func, regions, first).ok_or_else(bad)?;
+                let arms = arm_transfers(func, regions, first)
+                    .ok_or_else(|| bad().because("a `while` loop that does not start with a body-less if"))?;
                 let shape = (arms[0] == leave && arms[1] == Some(Transfer::Next))
                     || (arms[1] == leave && arms[0] == Some(Transfer::Next));
                 if !shape || regions.entry_block(first) != info.header || !cond_blocks.contains(info.header) {
-                    return Err(bad());
+                    return Err(bad().because("a `while` loop that does not start with a pure test on its header that breaks or goes on"));
                 }
             }
             LoopForm::DoWhile => {
-                let arms = arm_transfers(func, regions, last).ok_or_else(bad)?;
+                let arms = arm_transfers(func, regions, last).ok_or_else(|| {
+                    bad().because("a `do-while` loop that does not end with a body-less if")
+                })?;
                 if !((repeats(arms[0]) && arms[1] == leave) || (repeats(arms[1]) && arms[0] == leave)) {
-                    return Err(bad());
+                    return Err(bad()
+                        .because("a `do-while` loop that does not end with a test that repeats or breaks"));
                 }
             }
         }
@@ -543,7 +703,8 @@ fn verify_loop_info(
                 && regions.node(last) == (Node::Block { block: info.step })
                 && info.continue_target == info.step;
             if !is_step {
-                return Err(bad());
+                return Err(bad()
+                    .because("a step that is not the last block of a `while` loop and its continue target"));
             }
         }
     }
@@ -574,7 +735,7 @@ fn arm_transfers(func: &Function, regions: &Regions, node: NodeId) -> Option<[Op
 mod tests {
     use fd_ir::{Block, Cfg, DomTree, Edge, Function};
 
-    use super::{RegionErrorKind, verify_regions};
+    use super::{RegionErrorKind, VerifyScratch, verify_regions, verify_regions_with};
     use crate::regions::{Cond, LoopForm, Node, NodeId, Regions, Transfer};
     use crate::support::cfg_ir;
     use crate::support::generate::{ProgramOptions, Rng, random_graph, random_program};
@@ -623,6 +784,31 @@ mod tests {
         // b2's goto over b3 turned into a fallthrough would run b3.
         let kind = damaged(GOTO, |func, r| r.transfers[jump_of(func, b(2))] = Transfer::Next);
         assert_eq!(kind, Some(RegionErrorKind::WrongTarget));
+    }
+
+    #[test]
+    fn errors_name_the_check_and_the_addresses() {
+        let mut func = cfg_ir(GOTO);
+        for block in func.blocks().collect::<Vec<_>>() {
+            let insts: Vec<_> = func.block_insts(block).collect();
+            for inst in insts {
+                func.set_inst_va(inst, fd_core::Va(0x401000 + 0x10 * u64::from(block.as_u32())));
+            }
+        }
+        let (mut regions, cfg) = structured_with(&func, &Options { tail_copies: false, ..Options::DEFAULT });
+        regions.transfers[jump_of(&func, b(2))] = Transfer::Next;
+        let error = verify_regions(&func, &cfg, &regions).expect_err("a fallthrough into b3");
+        let text = error.describe(&func, &regions).to_string();
+        assert!(
+            text.starts_with(
+                "WrongTarget: the transfer leads to another block than the edge's target; at block n"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.ends_with("(b2 @0x401020); edge e4 b2 @0x401020 -> b4 @0x401040, reaches b3 @0x401030"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -756,6 +942,7 @@ mod tests {
     fn random_damage_is_always_detected() {
         let mut func = Function::new(&fd_ir::test_isa::ISA);
         let mut detected = [0u32; 5];
+        let mut scratch = VerifyScratch::new();
         for seed in 0..1200u64 {
             let mut rng = Rng::new(seed);
             if seed % 2 == 0 {
@@ -773,10 +960,10 @@ mod tests {
                 continue;
             }
             let mut check = |kind: usize, damaged: Regions| {
-                assert!(
-                    verify_regions(&func, &cfg, &damaged).is_err(),
-                    "seed {seed}, damage {kind} not detected"
-                );
+                let found = verify_regions(&func, &cfg, &damaged);
+                assert!(found.is_err(), "seed {seed}, damage {kind} not detected");
+                // The same answer from buffers that checked other trees before.
+                assert_eq!(verify_regions_with(&func, &cfg, &damaged, &mut scratch), found);
                 detected[kind] += 1;
             };
             let edge = edges[rng.below(edges.len())];
