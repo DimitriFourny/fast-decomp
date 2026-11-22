@@ -257,48 +257,6 @@ impl Lower<'_, '_> {
 
     // ---- effects ----
 
-    /// Whether the text shows the snapshot entry `reg = value` of the site instruction `inst`
-    /// (operand `index`). The readable presentation leaves out entries that provably carry
-    /// nothing: what a call left in the register (premise P1), the stack pointer where the
-    /// call model expects it, and at exits a register that still holds its value at entry when
-    /// the caller expects it preserved (any register at a `Return`).
-    fn snapshot_shown(&self, inst: Inst, index: usize, value: Inst) -> bool {
-        if self.opts.raw {
-            return true;
-        }
-        if self.operand_hidden_by_fact(inst, index) {
-            return false;
-        }
-        let func = self.func;
-        let op = func.op(inst);
-        let fixed = usize::from(op != Op::Return && op != Op::Unknown);
-        let Some(&reg) = func.site_reads(func.inst(inst).site()).get(index.wrapping_sub(fixed)) else {
-            return true;
-        };
-        let data = func.inst(self.through(value));
-        if data.op == Op::Undef && data.undef_reason() == UndefReason::Clobber && data.reg() == reg {
-            return false;
-        }
-        if op == Op::Unknown {
-            return true;
-        }
-        if reg == self.abi.sp {
-            return match (self.frame_offset(value), op) {
-                (Some(offset), Op::Return) => offset != i64::from(self.abi.return_address_bytes),
-                (Some(offset), Op::TailCall) => offset != 0,
-                (Some(_), _) => false,
-                (None, _) => true,
-            };
-        }
-        let unchanged = data.op == Op::EntryReg && data.reg() == reg;
-        let preserved = match op {
-            Op::Return => true,
-            Op::TailCall | Op::IndirectJump => self.abi.callee_saved.contains(reg),
-            _ => false,
-        };
-        !(unchanged && preserved)
-    }
-
     /// Builds the [`Effect`] of a call, unknown effect or exit instruction.
     fn gen_effect(&mut self, inst: Inst) -> EffectId {
         let func = self.func;
@@ -321,26 +279,28 @@ impl Lower<'_, '_> {
 
         let (arg_base, shown_base) = (self.t.arg_stack.len(), self.t.shown_stack.len());
         let count = func.args(inst).len().saturating_sub(fixed).min(reads_len);
+        // Only the printed entries: a hidden one is no use of its value (its instructions may
+        // not be emitted at all), and `AstChecker` narrows the IR's snapshot alike.
         for index in 0..count {
+            if !self.shown(inst, fixed + index) {
+                continue;
+            }
             let value = func.args(inst)[fixed + index];
             let reg = func.site_reads(data.site())[index];
-            let frame_uses = self.t.frame_uses.len();
             let expr = self.use_expr(value);
             self.t.arg_stack.push(Arg { reg, value: expr });
-            let shown = match fact {
-                Some(fact) => fact.args.contains(&value),
-                None => self.snapshot_shown(inst, fixed + index, value),
-            };
-            if !shown {
-                // Not printed: its frame addresses name nothing.
-                self.t.frame_uses.truncate(frame_uses);
-            } else if fact.is_none() {
-                self.t.shown_stack.push(index as u32);
+            if fact.is_none() {
+                self.t.shown_stack.push((self.t.arg_stack.len() - arg_base - 1) as u32);
             }
         }
         if let Some(fact) = fact {
             for &arg in fact.args {
-                let position = func.args(inst)[fixed..fixed + count].iter().position(|&value| value == arg);
+                let kept = &self.t.arg_stack[arg_base..];
+                let position =
+                    (0..count).filter(|&index| func.args(inst)[fixed + index] == arg).find_map(|index| {
+                        let reg = func.site_reads(data.site())[index];
+                        kept.iter().position(|kept| kept.reg == reg)
+                    });
                 let index = match position {
                     Some(index) => index,
                     None => {

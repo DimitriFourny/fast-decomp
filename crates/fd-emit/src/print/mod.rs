@@ -962,7 +962,13 @@ impl Printer<'_> {
                             self.expr(arg.value, Want::Int, Ctx::NONE);
                             self.out.push(';');
                         }
-                        None => self.out.push_str("return;"),
+                        // Left out because it holds what a call left there (the only entry of
+                        // a result register the text leaves out): say so.
+                        None => {
+                            self.out.push_str("return __clobbered_");
+                            self.out.push_str(isa.reg_name(reg));
+                            self.out.push(';');
+                        }
                     }
                 }
                 Returns::Several => {

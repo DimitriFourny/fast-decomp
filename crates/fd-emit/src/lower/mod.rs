@@ -20,7 +20,7 @@ mod rotate;
 mod vars;
 
 use fd_core::{BitSet, IdxVec};
-use fd_ir::{AbiDesc, Block, Cfg, DomTree, Function, Inst, Op};
+use fd_ir::{AbiDesc, Block, Cfg, DomTree, Function, Inst, Op, UndefReason};
 use fd_structure::{NodeId, Regions};
 
 use crate::ast::{Arg, Ast, Case, ExprId, VarId};
@@ -188,11 +188,7 @@ pub(crate) struct Lower<'a, 's> {
 pub(crate) fn lower(input: &EmitInput<'_>, t: &mut LowerScratch, ast: &mut Ast, stats: &mut EmitStats) {
     ast.clear();
     // The raw presentation ignores every fact about calls, parameters and results.
-    let facts = if input.options.raw {
-        Facts { notes: input.facts.notes, size: input.facts.size, ..Facts::default() }
-    } else {
-        *input.facts
-    };
+    let facts = presented_facts(input);
     let mut lower = Lower {
         func: input.func,
         cfg: input.cfg,
@@ -243,6 +239,12 @@ impl Lower<'_, '_> {
         }
     }
 
+    /// Whether operand `index` of `inst` is printed ([`entry_shown`]).
+    #[inline]
+    pub(crate) fn shown(&self, inst: Inst, index: usize) -> bool {
+        entry_shown(self.func, self.abi, &self.facts, self.opts.raw, inst, index)
+    }
+
     /// `value` as an offset from the stack pointer at entry, when it is `EntryReg(sp)` plus or
     /// minus constants.
     pub(crate) fn frame_offset(&self, value: Inst) -> Option<i64> {
@@ -270,4 +272,118 @@ fn frame_offset(func: &Function, abi: &AbiDesc, value: Inst, fuel: u32) -> Optio
         }
         _ => None,
     }
+}
+
+/// Whether operand `index` of the site instruction `inst` is printed (a call or exit
+/// argument, an input of an unknown effect). The text leaves out the snapshot entries that a
+/// fact says are no argument or result, and, in the readable presentation, those that provably
+/// carry nothing: what a call left in the register (`undef.clobber` of itself, premise P1), the
+/// stack pointer where the call model puts it, and at exits a register that still holds its value
+/// at entry where the caller expects it kept. An entry the text leaves out is no use of its value
+/// (`docs/EMIT.md`, "Hidden snapshot entries"). Operands that are no snapshot entry (a call's
+/// target) are always printed. `facts` are those of the presentation (none when raw).
+pub(crate) fn entry_shown(
+    func: &Function,
+    abi: &AbiDesc,
+    facts: &Facts<'_>,
+    raw: bool,
+    inst: Inst,
+    index: usize,
+) -> bool {
+    let op = func.op(inst);
+    let fixed = match op {
+        Op::Call | Op::TailCall | Op::IndirectJump => 1,
+        Op::Return | Op::Unknown => 0,
+        _ => return true,
+    };
+    if raw || index < fixed {
+        return true;
+    }
+    let Some(&value) = func.args(inst).get(index) else { return true };
+    let site = func.inst(inst).site();
+    let Some(&reg) = func.site_reads(site).get(index - fixed) else { return true };
+    // What a fact says.
+    match op {
+        Op::Call | Op::TailCall => {
+            if let Some(fact) = facts.call(inst) {
+                return fact.args.contains(&value);
+            }
+        }
+        Op::Return => {
+            if let Some(result) = facts.result {
+                return result.regs.contains(&reg);
+            }
+        }
+        _ => {}
+    }
+    let data = func.inst(value);
+    if data.op == Op::Undef && data.undef_reason() == UndefReason::Clobber && data.reg() == reg {
+        return false;
+    }
+    if op == Op::Unknown {
+        return true;
+    }
+    if reg == abi.sp {
+        return match (frame_offset(func, abi, value, 3), op) {
+            (Some(offset), Op::Return) => offset != i64::from(abi.return_address_bytes),
+            (Some(offset), Op::TailCall) => offset != 0,
+            (Some(_), _) => false,
+            (None, _) => true,
+        };
+    }
+    let unchanged = data.op == Op::EntryReg && data.reg() == reg;
+    let preserved = match op {
+        // A result register keeps its place even when it returns its entry value.
+        Op::Return => abi.int_results.first() != Some(&reg) && abi.vec_results.first() != Some(&reg),
+        Op::TailCall | Op::IndirectJump => abi.callee_saved.contains(reg),
+        _ => false,
+    };
+    !(unchanged && preserved)
+}
+
+/// The facts the presentation uses: none about calls, parameters and results when raw.
+pub(crate) fn presented_facts<'a>(input: &EmitInput<'a>) -> Facts<'a> {
+    if input.options.raw {
+        Facts { notes: input.facts.notes, size: input.facts.size, ..Facts::default() }
+    } else {
+        *input.facts
+    }
+}
+
+/// Writes into `out` the function of `input` with every snapshot entry the text leaves out
+/// ([`entry_shown`]) removed from its site: the program the text states. Returns whether
+/// anything was removed (otherwise `out` is not touched).
+pub(crate) fn narrow(input: &EmitInput<'_>, out: &mut Function) -> bool {
+    let func = input.func;
+    let facts = presented_facts(input);
+    let raw = input.options.raw;
+    let hidden = |inst: Inst| {
+        (0..func.args(inst).len()).any(|index| !entry_shown(func, input.abi, &facts, raw, inst, index))
+    };
+    let sites =
+        || func.blocks().flat_map(|block| func.block_insts(block)).filter(|&inst| func.op(inst).has_site());
+    if !sites().any(hidden) {
+        return false;
+    }
+    out.clone_from(func);
+    let (mut head, mut kept, mut regs) = (Vec::new(), Vec::new(), Vec::new());
+    for inst in sites().filter(|&inst| hidden(inst)) {
+        let data = *func.inst(inst);
+        let site = data.site();
+        let fixed = func.args(inst).len() - func.site_reads(site).len();
+        head.clear();
+        kept.clear();
+        regs.clear();
+        head.extend_from_slice(&func.args(inst)[..fixed]);
+        for (offset, &reg) in func.site_reads(site).iter().enumerate() {
+            if entry_shown(func, input.abi, &facts, raw, inst, fixed + offset) {
+                kept.push(func.args(inst)[fixed + offset]);
+                regs.push(reg);
+            }
+        }
+        let narrowed = out.variadic(data.op, data.sub, data.ty, &head, &kept, data.aux());
+        out.replace(inst, narrowed);
+        out.set_site_reads(site, &regs);
+    }
+    true
 }

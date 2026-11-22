@@ -267,9 +267,33 @@ Without facts, a snapshot shows every register except those that provably carry 
 call left in the register (`undef.clobber` of itself), the stack pointer where the call model puts
 it (any frame offset at a call, `entry sp` at a tail call, `entry sp + return_address_bytes` at a
 return), and at exits a register that still holds its entry value when the caller expects it kept
-(any register at a `Return`, a callee-saved one at a tail call or indirect jump). A call keeps an
-argument register that holds the caller's own entry value (a wrapper passes its arguments on).
-`raw` shows everything.
+(any register but the result registers at a `Return`, a callee-saved one at a tail call or indirect
+jump). A call keeps an argument register that holds the caller's own entry value (a wrapper passes
+its arguments on). With facts, a call shows its fact's arguments and a return its result registers.
+`raw` shows everything. One predicate decides (`lower::entry_shown`).
+
+### Hidden snapshot entries
+
+A snapshot entry the text leaves out is **no use** of its value: the needed-instruction marking
+(section 3) does not count it, so a value only hidden entries read gets no variable, no assignment
+and no declaration, and neither do the block parameters it reaches, their edge arguments and the pure
+instructions feeding them (typically a merge of a register's entry value with what a call left in
+it, or the copy of a callee-saved register). Effectful instructions are roots and stay.
+Validity: the text omits computations whose results nothing printed reads; it never changes one.
+What it does omit is the claim that those entries are passed: by the facts (the analysis says the
+callee does not read them, or the function does not return them), or because they provably carry
+nothing (the rules above, under premise P1 and the call model). The AST check states exactly
+this: `AstChecker` runs the IR with the same entries removed from its sites (`lower::narrow`, the
+same predicate) and compares the traces in full, snapshots included, against an AST whose effects
+carry only the printed entries. So the oracle sees the same questions on both sides, and the check
+still covers every value the text prints. Measured on exports (`fast-decomp export --single-file`,
+with the pipeline's facts): `sqlite-gcc-O2` from 33,203 `__clobbered_` in 802 functions to 7,115 in
+214, from 7,329 inputs declared `// = rdx at entry` to 593, 19.6 to 13.2 declared names per
+function, 11.5 to 9.3 MB; a Godot sample (the 1,662 functions named `sub_1401…`): 7,683 to 1,151
+`__clobbered_` (488 to 128 functions), 2,180 to 421 entry inputs, 15.3 to 13.5 names per function,
+9.0 to 8.4 MB. The `__clobbered_` left are values a printed argument passes: mostly `likely`
+call arguments the analysis guessed from registers that hold, on some paths, what an earlier call
+left there, and calls without a fact.
 
 ### Names and layout of the text
 

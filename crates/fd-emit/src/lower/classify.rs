@@ -46,8 +46,12 @@ impl Lower<'_, '_> {
     /// arguments a call fact names beyond the snapshot. Valid once `mark_needed` has run.
     fn for_each_read(&self, inst: Inst, mut f: impl FnMut(Inst)) {
         let func = self.func;
-        for &arg in func.args(inst) {
-            f(arg);
+        let site = func.op(inst).has_site();
+        for (index, &arg) in func.args(inst).iter().enumerate() {
+            // A snapshot entry the text leaves out is no read.
+            if !site || self.shown(inst, index) {
+                f(arg);
+            }
         }
         for edge in func.succ_edges(inst) {
             let params = func.block_params(func.edge_target(edge));
@@ -131,8 +135,13 @@ impl Lower<'_, '_> {
         while let Some(inst) = self.t.work.pop() {
             let block = func.inst_block(inst);
             let unreachable = block.and_then(unreachable_block);
-            for &arg in func.args(inst) {
-                self.read(arg, inst, unreachable);
+            let site = func.op(inst).has_site();
+            for (index, &arg) in func.args(inst).iter().enumerate() {
+                // A snapshot entry the text leaves out is no use: what only it reads is not
+                // emitted (`docs/EMIT.md`, "Hidden snapshot entries").
+                if !site || self.shown(inst, index) {
+                    self.read(arg, inst, unreachable);
+                }
             }
             match func.op(inst) {
                 Op::Call | Op::TailCall if !self.facts.calls.is_empty() => {
@@ -211,33 +220,13 @@ impl Lower<'_, '_> {
                     if user_op == Op::Select && index > 0 && self.func.inst(user).lane().is_scalar() {
                         return false;
                     }
-                    if self.operand_hidden_by_fact(user, index) {
+                    if !self.shown(user, index) {
                         return false;
                     }
                 }
             }
         }
         true
-    }
-
-    /// Whether operand `index` of the site instruction `user` is left out of the text because a
-    /// fact says it is no argument or result.
-    pub(crate) fn operand_hidden_by_fact(&self, user: Inst, index: usize) -> bool {
-        let func = self.func;
-        match func.op(user) {
-            Op::Call | Op::TailCall if index > 0 => match self.facts.call(user) {
-                Some(fact) => !fact.args.contains(&func.args(user)[index]),
-                None => false,
-            },
-            Op::Return => match self.facts.result {
-                Some(result) => {
-                    let reads = func.site_reads(func.inst(user).site());
-                    !reads.get(index).is_some_and(|reg| result.regs.contains(reg))
-                }
-                None => false,
-            },
-            _ => false,
-        }
     }
 
     /// The only needed projection of `call`, if there is exactly one.
@@ -577,8 +566,11 @@ impl Lower<'_, '_> {
                     self.t.block_stack_insts = values;
                     continue;
                 }
-                for &value in func.args(inst) {
-                    record(self, value);
+                let site = func.op(inst).has_site();
+                for (index, &value) in func.args(inst).iter().enumerate() {
+                    if !site || self.shown(inst, index) {
+                        record(self, value);
+                    }
                 }
                 for edge in func.succ_edges(inst) {
                     let params = func.block_params(func.edge_target(edge));
