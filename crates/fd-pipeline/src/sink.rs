@@ -49,6 +49,12 @@ pub trait Sink: Sync {
         true
     }
 
+    /// Whether the sink keeps [`types`](Self::types) (a benchmark's sink does not: the
+    /// declarations are not even written).
+    fn takes_types(&self) -> bool {
+        true
+    }
+
     /// The image's structure declarations (the merged ones, `types.h`), once after every
     /// function and before [`finish`](Self::finish); empty when there are none.
     fn types(&mut self, _session: &Session, _declarations: &str) -> io::Result<()> {
@@ -74,6 +80,10 @@ pub struct NullSink {
 impl Sink for NullSink {
     fn start(&mut self, _: &Session, _: &[FuncId], _: usize) -> io::Result<()> {
         Ok(())
+    }
+
+    fn takes_types(&self) -> bool {
+        false
     }
 
     fn function(&self, _: usize, _: &Entry<'_>, text: &str) -> io::Result<()> {

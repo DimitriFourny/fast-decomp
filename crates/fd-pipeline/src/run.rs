@@ -203,7 +203,7 @@ impl Session {
             summaries.get(id.index())?.get().map(|s| s.types)
         });
         let mut declarations = String::new();
-        if !table.structs.is_empty() {
+        if !table.structs.is_empty() && sink.takes_types() {
             crate::typedecl::write_table(&mut declarations, &table, self.imports.records());
         }
         drop(type_records);

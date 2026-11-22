@@ -12,10 +12,10 @@
 //! structures of all its callers together: their layouts conflict.
 //!
 //! The candidates are processed in a fixed order, so the result is the same for any thread
-//! count. Cost: each merge is linear in the two structures' fields (after sorting), and every tag
-//! is merged at most once into another.
+//! count. Cost: a merge moves the smaller structure's fields into the larger one's ordered map
+//! (union by size), so each field moves at most `log n` times: `O(n log² n)` in all.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use fd_core::Va;
 
@@ -203,12 +203,17 @@ pub fn unify<'r>(
         normalize(list);
     }
 
+    // Per component (at its root): its fields by place. A merge moves the smaller component's
+    // fields into the larger one's map, so a field moves O(log n) times.
+    let mut maps: Vec<Fields> = comp.into_iter().map(Fields::List).collect();
+    // The smallest tag of each component (its name).
+    let mut least: Vec<u32> = (0..tags.len() as u32).collect();
+
     // The candidates in a fixed order, then the pointer fields their merges connect.
     candidates.sort_unstable();
     candidates.dedup();
     let mut queue: VecDeque<(u32, u32)> = candidates.iter().map(|&(a, b)| (index(a), index(b))).collect();
     let mut parent: Vec<u32> = (0..tags.len() as u32).collect();
-    let mut merged = Vec::new();
     while let Some((a, b)) = queue.pop_front() {
         if a == NO_TAG || b == NO_TAG {
             continue;
@@ -217,53 +222,46 @@ pub fn unify<'r>(
         if ra == rb {
             continue;
         }
-        if !compatible(&comp[ra as usize], &comp[rb as usize]) {
+        // Into the larger map; ties by index, so the result does not depend on the platform.
+        let (big, small) = match maps[ra as usize].len().cmp(&maps[rb as usize].len()) {
+            core::cmp::Ordering::Greater => (ra, rb),
+            core::cmp::Ordering::Less => (rb, ra),
+            core::cmp::Ordering::Equal if ra < rb => (ra, rb),
+            core::cmp::Ordering::Equal => (rb, ra),
+        };
+        if !compatible(&maps[big as usize], &maps[small as usize]) {
             stats.refused += 1;
             continue;
         }
         stats.merged += 1;
-        let (root, child) = if ra < rb { (ra, rb) } else { (rb, ra) };
-        let child_fields = core::mem::take(&mut comp[child as usize]);
-        let root_fields = core::mem::take(&mut comp[root as usize]);
-        // Pointer fields at the same place point to one structure (both lists are sorted).
-        let mut j = 0;
-        for f in child_fields.iter() {
-            while j < root_fields.len() && (root_fields[j].offset, root_fields[j].bits) < (f.offset, f.bits) {
-                j += 1;
+        let moved = core::mem::take(&mut maps[small as usize]);
+        let target = &mut maps[big as usize];
+        moved.for_each(|f| {
+            // Pointer fields at the same place point to one structure.
+            if let Some(pair) = target.absorb(f) {
+                queue.push_back(pair);
             }
-            if let Some(g) = root_fields.get(j)
-                && (g.offset, g.bits) == (f.offset, f.bits)
-                && f.pointee != NO_TAG
-                && g.pointee != NO_TAG
-                && g.pointee != f.pointee
-            {
-                queue.push_back((g.pointee, f.pointee));
-            }
-        }
-        merged.clear();
-        merged.extend_from_slice(&root_fields);
-        merged.extend_from_slice(&child_fields);
-        normalize(&mut merged);
-        comp[root as usize] = core::mem::take(&mut merged);
-        merged = root_fields;
-        parent[child as usize] = root;
+        });
+        parent[small as usize] = big;
+        least[big as usize] = least[big as usize].min(least[small as usize]);
     }
 
-    // Components: the smallest tag (the root, since the smaller index wins) names it.
+    // Components, named by their smallest tag, in tag order.
     let roots: Vec<u32> = (0..tags.len() as u32).map(|i| super::infer::find(&mut parent, i)).collect();
+    let mut named: Vec<(u32, u32)> =
+        (0..tags.len() as u32).filter(|&i| roots[i as usize] == i).map(|r| (least[r as usize], r)).collect();
+    named.sort_unstable();
     let mut struct_of = vec![u32::MAX; tags.len()];
     let mut table = TypeTable::default();
-    for (i, &root) in roots.iter().enumerate() {
-        if root == i as u32 {
-            struct_of[i] = table.structs.len() as u32;
-            table.structs.push(MergedStruct { tag: tags[i], aliases: (0, 0), fields: (0, 0) });
-        }
+    for &(name, root) in &named {
+        struct_of[root as usize] = table.structs.len() as u32;
+        table.structs.push(MergedStruct { tag: tags[name as usize], aliases: (0, 0), fields: (0, 0) });
     }
     let mut members: Vec<(u32, u32)> =
         roots.iter().enumerate().map(|(i, &r)| (struct_of[r as usize], i as u32)).collect();
     members.sort_unstable();
     let mut m = 0;
-    for s in 0..table.structs.len() {
+    for (s, &(_, root)) in named.iter().enumerate() {
         let start = table.aliases.len() as u32;
         while m < members.len() && members[m].0 as usize == s {
             let tag = tags[members[m].1 as usize];
@@ -273,9 +271,10 @@ pub fn unify<'r>(
             m += 1;
         }
         table.structs[s].aliases = (start, table.aliases.len() as u32 - start);
-        let root = index(table.structs[s].tag) as usize;
         let f0 = table.fields.len() as u32;
-        for f in comp.get(root).map_or(&[][..], |c| c) {
+        let mut fields = Vec::new();
+        core::mem::take(&mut maps[root as usize]).for_each(|f| fields.push(f));
+        for f in &fields {
             let pointee = (f.pointee != NO_TAG).then(|| struct_of[roots[f.pointee as usize] as usize]);
             table.fields.push(MergedField {
                 offset: f.offset,
@@ -293,24 +292,14 @@ pub fn unify<'r>(
     table
 }
 
-/// Sorts a field list and merges the entries of one place: kinds that disagree become unknown,
-/// the smallest pointee and the first name are kept.
+/// Sorts a field list and merges the entries of one place.
 fn normalize(list: &mut Vec<CompField>) {
     list.sort_unstable_by_key(|f| (f.offset, f.bits, f.pointee));
     let mut out = 0;
     for i in 0..list.len() {
         let f = list[i];
         if out > 0 && list[out - 1].offset == f.offset && list[out - 1].bits == f.bits {
-            let g = &mut list[out - 1];
-            if g.kind == Kind::Unknown {
-                g.kind = f.kind;
-            } else if f.kind != Kind::Unknown && f.kind != g.kind {
-                g.kind = Kind::Unknown;
-            }
-            if g.pointee == NO_TAG {
-                g.pointee = f.pointee;
-            }
-            g.name = g.name.or(f.name);
+            combine(&mut list[out - 1], &f);
         } else {
             list[out] = f;
             out += 1;
@@ -319,30 +308,119 @@ fn normalize(list: &mut Vec<CompField>) {
     list.truncate(out);
 }
 
-/// Two layouts can be one structure: every pair of overlapping fields is nested (one inside the
-/// other), and fields at the same place agree in kind.
-fn compatible(a: &[CompField], b: &[CompField]) -> bool {
-    let (small, big) = if a.len() <= b.len() { (a, b) } else { (b, a) };
-    for f in small {
-        // A field is at most 16 bytes: one starting 16 bytes or more before `f` ends before it.
-        let from = big.partition_point(|g| u64::from(g.offset) + 16 <= u64::from(f.offset));
-        for g in &big[from..] {
-            if u64::from(g.offset) >= f.end() {
-                break;
-            }
-            if g.end() <= u64::from(f.offset) {
-                continue;
-            }
-            let nested =
-                (g.offset <= f.offset && g.end() >= f.end()) || (f.offset <= g.offset && f.end() >= g.end());
-            if !nested {
-                return false;
-            }
-            let same = g.offset == f.offset && g.bits == f.bits;
-            if same && g.kind != Kind::Unknown && f.kind != Kind::Unknown && g.kind != f.kind {
-                return false;
-            }
+/// Two descriptions of one field: kinds that disagree become unknown, the first pointee and
+/// name are kept.
+fn combine(g: &mut CompField, f: &CompField) {
+    if g.kind == Kind::Unknown {
+        g.kind = f.kind;
+    } else if f.kind != Kind::Unknown && f.kind != g.kind {
+        g.kind = Kind::Unknown;
+    }
+    if g.pointee == NO_TAG {
+        g.pointee = f.pointee;
+    }
+    g.name = g.name.or(f.name);
+}
+
+/// The fields of one component during the merge: a sorted list while small, an ordered map
+/// once large (most components have a few fields; a map per component would cost a node each).
+enum Fields {
+    List(Vec<CompField>),
+    Map(BTreeMap<(u32, u16), CompField>),
+}
+
+/// Fields beyond which a component's list becomes a map.
+const LIST_MAX: usize = 32;
+
+impl Default for Fields {
+    fn default() -> Self {
+        Fields::List(Vec::new())
+    }
+}
+
+impl Fields {
+    fn len(&self) -> usize {
+        match self {
+            Fields::List(l) => l.len(),
+            Fields::Map(m) => m.len(),
         }
     }
-    true
+
+    /// Visits the fields starting at or after `from` in order until `visit` returns false;
+    /// returns false when it did.
+    fn scan_from(&self, from: u32, mut visit: impl FnMut(&CompField) -> bool) -> bool {
+        match self {
+            Fields::List(l) => l[l.partition_point(|g| g.offset < from)..].iter().all(&mut visit),
+            Fields::Map(m) => m.range((from, 0)..).all(|(_, g)| visit(g)),
+        }
+    }
+
+    /// Adds a field; returns the pair of pointees to unify when the place already held a
+    /// pointer field.
+    fn absorb(&mut self, f: CompField) -> Option<(u32, u32)> {
+        let key = (f.offset, f.bits);
+        let existing = match self {
+            Fields::List(l) => match l.binary_search_by_key(&key, |g| (g.offset, g.bits)) {
+                Ok(i) => Some(&mut l[i]),
+                Err(i) => {
+                    l.insert(i, f);
+                    None
+                }
+            },
+            Fields::Map(m) => match m.get_mut(&key) {
+                Some(g) => Some(g),
+                None => {
+                    m.insert(key, f);
+                    None
+                }
+            },
+        };
+        let pair = existing.and_then(|g| {
+            let pair = (f.pointee != NO_TAG && g.pointee != NO_TAG && g.pointee != f.pointee)
+                .then_some((g.pointee, f.pointee));
+            combine(g, &f);
+            pair
+        });
+        if let Fields::List(l) = self
+            && l.len() > LIST_MAX
+        {
+            let map = core::mem::take(l).into_iter().map(|g| ((g.offset, g.bits), g)).collect();
+            *self = Fields::Map(map);
+        }
+        pair
+    }
+
+    /// Every field, in order.
+    fn for_each(self, mut f: impl FnMut(CompField)) {
+        match self {
+            Fields::List(l) => l.into_iter().for_each(f),
+            Fields::Map(m) => m.into_values().for_each(&mut f),
+        }
+    }
+}
+
+/// Two layouts can be one structure: every pair of overlapping fields is nested (one inside the
+/// other), and fields at the same place agree in kind. `O(small · log big)`.
+fn compatible(big: &Fields, small: &Fields) -> bool {
+    small.scan_from(0, |f| {
+        let mut ok = true;
+        // A field is at most 16 bytes: one starting 16 bytes or more before `f` ends before it.
+        big.scan_from(f.offset.saturating_sub(15), |g| {
+            if u64::from(g.offset) >= f.end() {
+                return false;
+            }
+            if g.end() > u64::from(f.offset) {
+                let nested = (g.offset <= f.offset && g.end() >= f.end())
+                    || (f.offset <= g.offset && f.end() >= g.end());
+                let same = g.offset == f.offset && g.bits == f.bits;
+                let kinds = g.kind != Kind::Unknown && f.kind != Kind::Unknown && g.kind != f.kind;
+                if !nested || (same && kinds) {
+                    ok = false;
+                    return false;
+                }
+            }
+            true
+        });
+        ok
+    })
 }
