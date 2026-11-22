@@ -16,7 +16,7 @@ mod ssa;
 
 use fd_ir::Function;
 
-pub use simplify::{RuleKind, SimplifyScratch, SimplifyStats, simplify};
+pub use simplify::{ConstMemory, RuleKind, SimplifyScratch, SimplifyStats, simplify, simplify_with};
 pub use ssa::{SsaScratch, build_ssa};
 
 /// Reusable state of [`optimize`]: one per worker thread serves every function, and in steady
@@ -52,6 +52,15 @@ pub struct OptStats {
 /// Builds SSA form, simplifies to a fixpoint and compacts: afterwards `func` has no tombstones
 /// and its ids are dense in layout order.
 pub fn optimize(func: &mut Function, scratch: &mut OptScratch) -> OptStats {
+    optimize_with(func, scratch, None)
+}
+
+/// [`optimize`] with the bytes `memory` proves constant (see [`simplify_with`]).
+pub fn optimize_with(
+    func: &mut Function,
+    scratch: &mut OptScratch,
+    memory: Option<&dyn ConstMemory>,
+) -> OptStats {
     let mut stats = OptStats {
         input_insts: func.num_live_insts() as u32,
         input_blocks: func.num_live_blocks() as u32,
@@ -59,7 +68,7 @@ pub fn optimize(func: &mut Function, scratch: &mut OptScratch) -> OptStats {
     };
     build_ssa(func, &mut scratch.ssa);
     stats.ssa_insts = func.num_live_insts() as u32;
-    stats.simplify = simplify(func, &mut scratch.simplify);
+    stats.simplify = simplify_with(func, &mut scratch.simplify, memory);
     stats.output_insts = func.num_live_insts() as u32;
     stats.output_blocks = func.num_live_blocks() as u32;
     // Construction and simplification leave tombstones for more than a third of the ids of any
