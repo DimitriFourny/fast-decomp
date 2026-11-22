@@ -613,7 +613,8 @@ pub fn analyze_interface(
     summary.stack_bytes = stack_bytes(abi, frame);
     let t = fd_core::phase!("interface.reads");
     s.reads.sound(func, &s.cfg, abi, ctx, summary.writes, exits.has_ijump);
-    summary.reads = s.reads.read_set(func, abi, exits.has_ijump).union(reads::passed_on_unchanged(func, abi, ctx, frame));
+    summary.reads =
+        s.reads.read_set(func, abi, exits.has_ijump).union(reads::passed_on_unchanged(func, abi, ctx, frame));
     if !exits.has_ijump {
         summary.read_widths = s.reads.read_widths(func, abi);
     }

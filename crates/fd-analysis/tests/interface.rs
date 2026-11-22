@@ -8,11 +8,12 @@ mod support;
 use fd_analysis::check::{FrameCheckOptions, FrameChecker};
 use fd_analysis::interface::{
     Callee, CalleeFacts, CalleeKind, Evidence, InterfaceContext, Loc, ParamShape, Proto, ProtoParam,
-    ResultKind, ResultShape, Strings, Summary, ValueClass, VarRule,
+    ResultKind, ResultShape, Strings, Summary, ValueClass, VarRule, bottom_summary, check_summary,
+    opaque_summary,
 };
 use fd_analysis::stack::StackContext;
 use fd_analysis::{AnalysisScratch, Context, Facts, analyze};
-use fd_ir::{AbiDesc, RegId, RegSet, Va, verify};
+use fd_ir::{AbiDesc, Function, RegId, RegSet, Va, verify};
 use fd_x86::regs::*;
 use support::{SYSV, WIN64, canonical, function};
 
@@ -21,6 +22,8 @@ use support::{SYSV, WIN64, canonical, function};
 struct Callees {
     summaries: Vec<(u64, Summary)>,
     protos: Vec<(u64, OwnedProto)>,
+    /// Tail-call targets without a summary of their own: the sound sets assumed for them.
+    opaque: Vec<(u64, Summary)>,
 }
 
 struct OwnedProto {
@@ -38,6 +41,9 @@ impl CalleeFacts for Callees {
         let Some(t) = target else { return Callee::Unknown };
         if let Some((_, s)) = self.summaries.iter().find(|(a, _)| *a == t.0) {
             return Callee::Summary(s, Evidence::Proven);
+        }
+        if let Some((_, s)) = self.opaque.iter().find(|(a, _)| *a == t.0) {
+            return Callee::Opaque(s);
         }
         if let Some((_, p)) = self.protos.iter().find(|(a, _)| *a == t.0) {
             let proto = Proto {
@@ -108,6 +114,29 @@ impl Strings for TestStrings {
 struct Run {
     facts: Facts,
     after: String,
+    /// The analysed function.
+    func: Function,
+}
+
+/// The context the tests analyse with.
+fn context<'a>(
+    abi: &AbiDesc,
+    callees: &'a Callees,
+    written: Option<RegSet>,
+    strings: &'a TestStrings,
+) -> Context<'a> {
+    Context {
+        stack: StackContext::default(),
+        interface: InterfaceContext {
+            callees: Some(callees),
+            strings: Some(strings),
+            unknown_call: Some(fd_x86::call_sets(abi)),
+            written,
+            verify: true,
+            ..InterfaceContext::default()
+        },
+        types: Default::default(),
+    }
 }
 
 /// Analyses `body` with `abi` and the callees; checks the result (verifier, summary check, frame
@@ -121,18 +150,7 @@ fn run_with(body: &str, abi: &AbiDesc, callees: &Callees, written: Option<RegSet
     let mut facts = Facts::default();
     let mut scratch = AnalysisScratch::new();
     let strings = TestStrings;
-    let ctx = Context {
-        stack: StackContext::default(),
-        interface: InterfaceContext {
-            callees: Some(callees),
-            strings: Some(&strings),
-            unknown_call: Some(fd_x86::call_sets(abi)),
-            written,
-            verify: true,
-            ..InterfaceContext::default()
-        },
-        types: Default::default(),
-    };
+    let ctx = context(abi, callees, written, &strings);
     analyze(&mut work, abi, &ctx, &mut facts, &mut scratch);
     if let Err(v) = verify(&work) {
         panic!("result does not verify: {}\n{}", v[0], canonical(&work));
@@ -156,7 +174,7 @@ fn run_with(body: &str, abi: &AbiDesc, callees: &Callees, written: Option<RegSet
     if let Err(m) = FrameChecker::new().check(&before, &work, &options) {
         panic!("{m}\n--- before\n{}--- after\n{}", canonical(&before), canonical(&work));
     }
-    Run { after: canonical(&work), facts }
+    Run { after: canonical(&work), facts, func: work }
 }
 
 fn run_sysv(body: &str) -> Run {
@@ -164,6 +182,15 @@ fn run_sysv(body: &str) -> Run {
 }
 
 impl Run {
+    /// `check_summary` on the analysed function with the summary less `reg` in `reads`.
+    fn check_without(&self, abi: &AbiDesc, callees: &Callees, reg: RegId) -> Result<(), String> {
+        let strings = TestStrings;
+        let ctx = context(abi, callees, None, &strings);
+        let mut summary = self.facts.summary;
+        assert!(summary.reads.remove(reg), "{reg:?} is read to begin with");
+        check_summary(&self.func, abi, &ctx.interface, &self.facts.frame, &summary)
+    }
+
     fn param_regs(&self) -> Vec<RegId> {
         self.facts
             .interface
@@ -357,6 +384,9 @@ fn an_unresolved_jump_reads_every_listed_register() {
     assert!(s.reads.contains(RBX) && s.reads.contains(R10), "{:?}", s.reads);
     assert!(s.writes.contains(RAX) && s.clobbers.contains(RCX));
     assert!(!s.writes.contains(RBX) && !s.clobbers.contains(RBX), "callee-saved: premise P1");
+    // The check points at a summary that leaves out what the jump hands on.
+    let problem = run.check_without(&SYSV, &Callees::default(), RBX).expect_err("rbx is handed on");
+    assert!(problem.starts_with("ijump hands entry rbx to code that may read rbx"), "{problem}");
 }
 
 /// A tail call: the exit state is the tail callee's (its summary writes `rax`, clobbers `rcx`,
@@ -391,6 +421,179 @@ fn tail_call_through_a_summary() {
     assert_eq!(s.reads, RegSet::from_regs(&[RDI]));
     assert_eq!(run.call(0).callee, CalleeKind::Summary);
     assert!(run.call(0).tail && run.call(0).forwards_result);
+}
+
+/// A tail call to code without a summary for this function (a member of its own tail cycle, an
+/// address that is no function entry): the target may read every register it is handed, the
+/// callee-saved ones the stack stage took out of the snapshot as unchanged included. The check
+/// points at a summary that leaves one out.
+#[test]
+fn an_opaque_tail_callee_reads_everything_it_is_handed() {
+    let mut callees = Callees::default();
+    callees.opaque.push((0x3000, opaque_summary(&fd_x86::ISA, &SYSV)));
+    let body = "
+        b0:
+          v0:64 = entryreg rdi
+          v1:64 = entryreg rsp
+          v2:64 = entryreg rbx
+          v3:64 = entryreg r10
+          v4:64 = const 0x3000
+          tailcall v4 direct=0x3000 [rdi=v3, rbx=v2, r12=v0, r10=v3, rsp=v1]
+        ";
+    let run = run_with(body, &SYSV, &callees, Some(RegSet::from_regs(&[RDI, R12])));
+    let s = &run.facts.summary;
+    // `rbx` unchanged (out of the snapshot), `rdi` in `r12`, `r10` in two places.
+    assert!(s.reads.contains(RBX) && s.reads.contains(RDI) && s.reads.contains(R10), "{:?}", s.reads);
+    assert!(!s.writes.contains(RBX) && !s.clobbers.contains(RBX), "callee-saved: premise P1");
+    let problem = run.check_without(&SYSV, &callees, RBX).expect_err("rbx is handed on");
+    assert!(problem.starts_with("tailcall hands entry rbx on unchanged"), "{problem}");
+    let problem = run.check_without(&SYSV, &callees, RDI).expect_err("rdi is handed on");
+    assert!(problem.starts_with("tailcall hands entry rdi to code that may read r12"), "{problem}");
+}
+
+/// A tail callee with a summary that reads a callee-saved register (a fragment of a split
+/// function): the function reads what it hands on there, also when the stack stage took the
+/// register out of the snapshot as unchanged.
+#[test]
+fn a_tail_callee_reading_a_callee_saved_register() {
+    let mut callees = Callees::default();
+    let callee = Summary {
+        known: true,
+        reads: RegSet::from_regs(&[RBX, RBP, R12]),
+        writes: RegSet::from_regs(&[RAX]),
+        clobbers: SYSV.call_clobbers.difference(RegSet::from_regs(&[RAX])),
+        ..Summary::default()
+    };
+    callees.summaries.push((0x2000, callee));
+    let run = run_with(
+        "
+        b0:
+          v0:64 = entryreg rdi
+          v1:64 = entryreg rsp
+          v2:64 = entryreg rbp
+          v3:64 = entryreg r12
+          v4:64 = const 0x2000
+          tailcall v4 direct=0x2000 [rbx=v0, rbp=v2, r12=v3, rsp=v1]
+        ",
+        &SYSV,
+        &callees,
+        Some(RegSet::from_regs(&[RBX])),
+    );
+    // `mov rbx, rdi; jmp g`: the value in `rbx` is the caller's `rdi`.
+    assert_eq!(run.facts.summary.reads, RegSet::from_regs(&[RDI, RBP, R12]));
+    let problem = run.check_without(&SYSV, &callees, RBP).expect_err("rbp is handed on");
+    assert!(problem.starts_with("tailcall hands entry rbp on unchanged"), "{problem}");
+}
+
+/// A register the tail callee overwrites without reading it leaves the snapshot, with what was
+/// computed only for it: here the old `rbx` that `sub bh, ch` merged into it is no read.
+#[test]
+fn a_register_the_tail_callee_overwrites_is_no_read() {
+    let mut callees = Callees::default();
+    let callee = Summary {
+        known: true,
+        reads: RegSet::from_regs(&[RSI]),
+        writes: RegSet::from_regs(&[RAX, RBX]),
+        clobbers: SYSV.call_clobbers.difference(RegSet::from_regs(&[RAX])),
+        ..Summary::default()
+    };
+    callees.summaries.push((0x2000, callee));
+    let run = run_with(
+        "
+        b0:
+          v0:64 = entryreg rbx
+          v1:64 = entryreg rsp
+          v2:64 = entryreg rcx
+          v3:64 = entryreg rsi
+          v4:8 = extract v0, 8
+          v5:8 = extract v2, 8
+          v6:8 = sub v4, v5
+          v7:64 = insert v0, v6, 8
+          v8:64 = const 0x2000
+          tailcall v8 direct=0x2000 [rsi=v3, rbx=v7, rsp=v1]
+        ",
+        &SYSV,
+        &callees,
+        Some(RegSet::from_regs(&[RBX])),
+    );
+    assert_eq!(run.facts.summary.reads, RegSet::from_regs(&[RSI]));
+    assert!(!run.after.contains("rbx="), "{}", run.after);
+    assert!(!run.after.contains("extract"), "{}", run.after);
+}
+
+/// Two pieces of code that tail-call each other with values in `rbx` and `r10` (a custom
+/// convention, as split functions have), and pass `r12` around untouched. Their summaries are
+/// a fixpoint: rounds from the bottom summary, each with the previous round's summaries of the
+/// other, every round adding to the last, stable after a few. The fixpoint reads what the code
+/// reads, not `r12`; the opaque assumption would read `r12` too.
+#[test]
+fn a_tail_cycle_converges_to_what_its_members_read() {
+    let f = "
+        b0:
+          v0:64 = entryreg rcx
+          v1:64 = entryreg rsp
+          v2:64 = entryreg rbx
+          v3:64 = entryreg r12
+          v4:64 = const 0
+          v5:1 = eq v0, v4
+          branch v5, b1, b2
+        b1:
+          v6:64 = const 8
+          v7:64 = add v1, v6
+          return [rax=v2, rbx=v2, r12=v3, rsp=v7]
+        b2:
+          v8:64 = const 1
+          v9:64 = sub v0, v8
+          v10:64 = const 0x2000
+          tailcall v10 direct=0x2000 [rcx=v9, rbx=v2, r10=v2, r12=v3, rsp=v1]
+        ";
+    let g = "
+        b0:
+          v0:64 = entryreg r10
+          v1:64 = entryreg rsp
+          v2:64 = entryreg rcx
+          v3:64 = entryreg r12
+          v4:64 = const 1
+          v5:64 = add v0, v4
+          v6:64 = const 0x1000
+          tailcall v6 direct=0x1000 [rcx=v2, rbx=v5, r10=v0, r12=v3, rsp=v1]
+        ";
+    let written = Some(RegSet::from_regs(&[RCX, RBX]));
+    let round = |assume_f: Summary, assume_g: Summary| {
+        let mut callees = Callees::default();
+        callees.opaque.push((0x1000, assume_f));
+        callees.opaque.push((0x2000, assume_g));
+        let sf = run_with(f, &SYSV, &callees, written).facts.summary;
+        let sg = run_with(g, &SYSV, &callees, written).facts.summary;
+        (sf, sg)
+    };
+    let sound = |s: &Summary| (s.reads, s.writes, s.clobbers, s.read_widths);
+    let (mut sf, mut sg) = (bottom_summary(false), bottom_summary(false));
+    let mut rounds = 0;
+    loop {
+        rounds += 1;
+        let (nf, ng) = round(sf, sg);
+        assert!(
+            sf.reads.is_subset(&nf.reads) && sg.reads.is_subset(&ng.reads),
+            "round {rounds} took reads away"
+        );
+        let stable = sound(&nf) == sound(&sf) && sound(&ng) == sound(&sg);
+        (sf, sg) = (nf, ng);
+        if stable {
+            break;
+        }
+        assert!(rounds < 8, "no fixpoint");
+    }
+    assert_eq!(rounds, 3);
+    assert_eq!(sf.reads, RegSet::from_regs(&[RCX, RBX]));
+    assert_eq!(sg.reads, RegSet::from_regs(&[RCX, R10]));
+    assert!(sf.writes.contains(RBX) && sg.writes.contains(RBX), "rbx comes back changed from the cycle");
+    assert!(!sf.writes.contains(R12) && !sf.clobbers.contains(R12), "r12 goes round unchanged");
+    // The fallback: the opaque assumption is sound and reads the pass-through `r12` as well.
+    let opaque = opaque_summary(&fd_x86::ISA, &SYSV);
+    let (of, og) = round(opaque, opaque);
+    assert!(of.reads.contains(R12) && og.reads.contains(R12));
+    assert!(sf.reads.is_subset(&of.reads) && sg.reads.is_subset(&og.reads));
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -1031,7 +1031,9 @@ impl Worker {
                 match id {
                     Some(id) if !tail && schedule.component_of(id) == component => c.component_calls += 1,
                     Some(id) if tail && schedule.unit_of(id) == unit => c.cycle_tails += 1,
-                    Some(id) if tail && schedule.component_of(id) == component && known => c.component_tails += 1,
+                    Some(id) if tail && schedule.component_of(id) == component && known => {
+                        c.component_tails += 1
+                    }
                     _ if known => {}
                     _ if tail => c.unknown_tails += 1,
                     _ => c.unknown_calls += 1,

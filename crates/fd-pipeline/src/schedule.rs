@@ -118,11 +118,13 @@ impl Schedule {
         let scc_of = tarjan(program, included, |_, _| true);
         // A unit depends on what its members call outside their component and on what they
         // tail-call: the components of those edges are the units.
-        let depends = |f: u32, edge: CallEdge| edge.is_tail() || scc_of[f as usize] != scc_of[edge.function().index()];
+        let depends =
+            |f: u32, edge: CallEdge| edge.is_tail() || scc_of[f as usize] != scc_of[edge.function().index()];
         let unit_of = tarjan(program, included, depends);
         let components = Groups::of(&scc_of);
         let units = Groups::of(&unit_of);
-        let mut cyclic: Vec<bool> = (0..components.len() as u32).map(|c| components.members(c).len() > 1).collect();
+        let mut cyclic: Vec<bool> =
+            (0..components.len() as u32).map(|c| components.members(c).len() > 1).collect();
         let mut tail_cycle: Vec<bool> = (0..units.len() as u32).map(|u| units.members(u).len() > 1).collect();
         // Unit edges (callee unit, caller unit), deduplicated.
         let mut edges: Vec<(u32, u32)> = Vec::new();
@@ -162,7 +164,17 @@ impl Schedule {
             dependent_start[u + 1] += dependent_start[u];
         }
         let dependents = edges.iter().map(|&(_, caller)| caller).collect();
-        Schedule { scc_of, components, cyclic, unit_of, units, tail_cycle, dependent_start, dependents, dependencies }
+        Schedule {
+            scc_of,
+            components,
+            cyclic,
+            unit_of,
+            units,
+            tail_cycle,
+            dependent_start,
+            dependents,
+            dependencies,
+        }
     }
 
     pub fn num_components(&self) -> usize {

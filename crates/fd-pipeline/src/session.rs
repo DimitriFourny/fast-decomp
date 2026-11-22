@@ -570,7 +570,8 @@ impl Session {
         let summaries: Vec<OnceLock<Summary>> =
             (0..self.program.num_functions()).map(|_| OnceLock::new()).collect();
         let rounds = Rounds::new(&schedule, &self.program);
-        let callees = Callees { schedule: &schedule, summaries: &summaries, rounds: Some(&rounds), pass: Pass::Final };
+        let callees =
+            Callees { schedule: &schedule, summaries: &summaries, rounds: Some(&rounds), pass: Pass::Final };
         let summaries = &summaries;
         let work = Work::Full {
             verify: options.verify,

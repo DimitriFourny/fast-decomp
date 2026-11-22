@@ -142,7 +142,8 @@ impl Session {
         let text_lens: Vec<AtomicU64> = (0..n).map(|_| AtomicU64::new(0)).collect();
         let failure: Mutex<Option<io::Error>> = Mutex::new(None);
         let rounds = Rounds::new(&schedule, self.program());
-        let callees = Callees { schedule: &schedule, summaries: &summaries, rounds: Some(&rounds), pass: Pass::Final };
+        let callees =
+            Callees { schedule: &schedule, summaries: &summaries, rounds: Some(&rounds), pass: Pass::Final };
         let declarations = sink.inline_declarations();
         let type_records: Vec<OnceLock<TypeRecord>> = (0..n).map(|_| OnceLock::new()).collect();
         let full = Work::Full {

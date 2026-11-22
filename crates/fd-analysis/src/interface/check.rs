@@ -137,7 +137,9 @@ pub fn check_summary(
                     // value here from the snapshot: the tail callee still gets them.
                     let unchanged =
                         frame.exits.iter().find(|e| e.inst == inst).map_or(RegSet::EMPTY, |e| e.preserved);
-                    if let Some(reg) = unchanged.intersection(continuation_reads).difference(summary.reads).iter().next() {
+                    if let Some(reg) =
+                        unchanged.intersection(continuation_reads).difference(summary.reads).iter().next()
+                    {
                         return Err(format!(
                             "tailcall hands entry {} on unchanged to code that may read it (at {}) but the summary does not read it",
                             name(reg),
