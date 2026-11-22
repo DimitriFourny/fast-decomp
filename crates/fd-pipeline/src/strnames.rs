@@ -74,29 +74,58 @@ fn slot_class<'c>(
     }
 }
 
+/// The last components of the class model's class names, sorted (what `__FUNCTION__` writes
+/// for a constructor: `NavMeshGenerator3D`).
+pub(crate) fn class_names(classes: &ClassIndex) -> Vec<&str> {
+    let mut out: Vec<&str> = classes.classes().iter().map(|c| last_component(&c.name)).collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+fn last_component(name: &str) -> &str {
+    function_text(name).map_or(name, |f| f.method())
+}
+
 /// The name function `id` gets from its strings, given the class model's name for it
-/// (`derived`): the string's qualified name, short (`Foo<…>::bar`); an unqualified one inside
-/// the class of the virtual slot (`Control` + `get_minimum_size`). `None` when the strings
-/// name nothing, or when the class model's name says what the function is ([`slot_class`]).
+/// (`derived`) and its class names (`class_names`, sorted): the string's qualified name, short
+/// (`Foo<…>::bar`); an unqualified one inside the class of the virtual slot (`Control` +
+/// `get_minimum_size`); a class's name alone (a constructor's `__FUNCTION__`) as that class's
+/// constructor, `X::X`, and nothing in another class's slot (a constructor inlined there).
+/// `None` when the strings name nothing, or when the class model's name says what the function
+/// is ([`slot_class`]).
 pub(crate) fn spell(
     strings: &StringNames,
     classes: &ClassIndex,
+    class_names: &[&str],
     id: FuncId,
     derived: Option<DerivedName>,
 ) -> Option<String> {
     let name = strings.of(id)?.name()?;
     let text = function_text(strings.text(name.text))?;
+    let slot = slot_class(classes, &text, derived).ok()?;
+    let method = text.method();
+    let class = method.strip_prefix('~').unwrap_or(method);
+    let structor = text.scope().is_none() && class_names.binary_search(&class).is_ok();
     let mut display = String::new();
-    if let Some(class) = slot_class(classes, &text, derived).ok()? {
-        display.push_str(class);
-        display.push_str("::");
+    match slot {
+        Some(slot) if structor && last_component(slot) != class => return None,
+        Some(slot) => {
+            display.push_str(slot);
+            display.push_str("::");
+        }
+        None if structor => {
+            display.push_str(class);
+            display.push_str("::");
+        }
+        None => {}
     }
     fd_names::abbreviate(text.qualified, &mut display);
     Some(display)
 }
 
-/// The class the class model's vtable slot gave function `id`'s string-derived name, if it
-/// did.
+/// The class the class model's vtable slot gave function `id`'s string-derived name (one the
+/// name table used), if it did.
 fn vtable_class(session: &Session, id: FuncId) -> Option<&str> {
     let classes = session.class_index();
     let strings = session.string_names();
@@ -145,7 +174,11 @@ pub(crate) fn header(out: &mut String, session: &Session, id: FuncId) {
         comment(out, strings.text(name.file));
         push_lines(out, name.first, name.last);
         if source != Some(crate::names::NameSource::String) {
-            out.push_str("; not used: the function has a name of its own");
+            let _ = write!(
+                out,
+                "; not used: the name comes from its {}",
+                source.map_or("address", crate::names::NameSource::name)
+            );
         } else if let Some(class) = vtable_class(session, id) {
             out.push_str("; class ");
             comment(out, class);

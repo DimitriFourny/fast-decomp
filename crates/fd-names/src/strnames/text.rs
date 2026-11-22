@@ -148,10 +148,13 @@ pub fn function_text(text: &str) -> Option<FunctionText<'_>> {
     Some(text)
 }
 
-/// Without gcc's ` [with T = int; U = char]`.
+/// Without gcc's ` [with T = int; U = char]` or clang's ` [T = int]`.
 fn strip_with_clause(text: &str) -> &str {
-    match text.find(" [with ") {
-        Some(at) if text.ends_with(']') => text[..at].trim_end(),
+    if !text.ends_with(']') {
+        return text;
+    }
+    match text.rfind(" [") {
+        Some(at) if text[at..].starts_with(" [with ") || text[at..].contains(" = ") => text[..at].trim_end(),
         _ => text,
     }
 }
@@ -327,7 +330,17 @@ fn valid_component(c: &str) -> bool {
     if c.is_empty() {
         return false;
     }
-    if matches!(c, "(anonymous namespace)" | "`anonymous namespace'" | "<unnamed>" | "{anonymous}") {
+    if matches!(
+        c,
+        "(anonymous namespace)"
+            | "`anonymous namespace'"
+            | "<unnamed>"
+            | "{anonymous}"
+            | "(anonymous class)"
+            | "(anonymous struct)"
+            | "(anonymous union)"
+            | "(lambda)"
+    ) {
         return true;
     }
     // Lambdas: MSVC `<lambda_1>` / `<lambda_0b3f…>`, gcc `{lambda(int)#1}`, clang `<lambda(int)>`.
@@ -450,6 +463,19 @@ mod tests {
         );
         assert_eq!(parse("Foo::operator bool() const"), Some(("Foo::operator bool", Some("() const"), None)));
         assert_eq!(parse("Foo::Foo(int)"), Some(("Foo::Foo", Some("(int)"), None)));
+        // clang's lambda.
+        assert_eq!(
+            parse("auto f(const int *, int)::(anonymous class)::operator()(int) const"),
+            Some(("f(const int *, int)::(anonymous class)::operator()", Some("(int) const"), Some("auto")))
+        );
+        assert_eq!(
+            parse("auto f(const int *, int)::(lambda)::operator()(int) const"),
+            Some(("f(const int *, int)::(lambda)::operator()", Some("(int) const"), Some("auto")))
+        );
+        assert_eq!(
+            parse("T Vec<double>::get(int) const [T = double]"),
+            Some(("Vec<double>::get", Some("(int) const"), Some("T")))
+        );
         assert_eq!(
             parse("void __cdecl Foo::bar(int)"),
             Some(("Foo::bar", Some("(int)"), Some("void __cdecl")))

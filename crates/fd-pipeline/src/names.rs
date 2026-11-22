@@ -423,6 +423,7 @@ impl NameTable {
         let mut ident = String::new();
         let mut tmp = String::new();
         let (mut from_sub, mut from_vtable) = (0, 0);
+        let class_names = crate::strnames::class_names(classes);
         for f in &strings.functions {
             if f.chosen.is_none() {
                 continue;
@@ -433,7 +434,8 @@ impl NameTable {
                 Some(NameSource::Vtable) => classes.derived_name(program.function(f.function).entry().0),
                 _ => continue,
             };
-            let Some(display) = crate::strnames::spell(strings, classes, f.function, derived) else {
+            let Some(display) = crate::strnames::spell(strings, classes, &class_names, f.function, derived)
+            else {
                 continue;
             };
             fd_names::from_qualified(&display, &mut ident, &mut tmp);

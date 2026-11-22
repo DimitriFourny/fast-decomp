@@ -135,11 +135,15 @@ pub(crate) fn facts(reporters: &[Reporter], sites: &[Site], texts: &mut Texts<'_
     out
 }
 
-/// Whether a function name is a lambda's (`…::<lambda(int)>`, `{lambda()#1}`, `<lambda_1>`):
+/// Whether a function name is a lambda's (`…::<lambda(int)>`, `{lambda()#1}`, `<lambda_1>`,
+/// clang's `(anonymous class)::operator()` and `(lambda)::operator()`):
 /// a lambda is inlined into the function that defines it so often that its name names
 /// neither.
 fn is_lambda(text: &str) -> bool {
-    text.contains("<lambda") || text.contains("{lambda")
+    text.contains("<lambda")
+        || text.contains("{lambda")
+        || text.contains("(anonymous class)::operator()")
+        || text.contains("(lambda)::operator()")
 }
 
 /// The users of every name: the functions whose calls carry the same text from the same file
