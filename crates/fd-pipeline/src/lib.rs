@@ -23,7 +23,10 @@ mod worker;
 #[cfg(test)]
 mod tests;
 
-pub use data::{quoted, target_name, write_files as write_data_files};
+pub use data::{
+    XrefQuery, quoted, target_name, write_files as write_data_files, write_strings, write_vtables,
+    write_xref_report,
+};
 pub use json::{JsonWriter, escape as json_escape};
 pub use names::{FuncName, ImportName, MAX_STRING_LEN, MIN_STRING_LEN, Names};
 pub use run::RunOptions;

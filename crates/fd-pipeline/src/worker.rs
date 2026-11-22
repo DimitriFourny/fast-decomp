@@ -413,7 +413,7 @@ impl Worker {
         }
 
         text::write_header(&mut self.text, session, id, state, &self.graph, &self.stats, &self.diagnostics);
-        data::write_header_lines(&mut self.text, session, data, entry, &self.data_uses);
+        data::write_header_lines(&mut self.text, data, entry, &self.data_uses);
         text::write_interface(&mut self.text, session, &self.func, &self.facts);
         text::close_header(&mut self.text);
         self.emit_function(session, data, function.code_size(), text_options);
@@ -565,13 +565,22 @@ impl Worker {
 
     /// `fd_emit::check_ast` on `equiv_runs` seeds (from the entry address; odd seeds let calls
     /// scribble over memory).
-    fn check_ast(&mut self, session: &Session, data: DataCtx<'_>, entry: Va, options: &VerifyOptions) -> bool {
+    fn check_ast(
+        &mut self,
+        session: &Session,
+        data: DataCtx<'_>,
+        entry: Va,
+        options: &VerifyOptions,
+    ) -> bool {
         self.seeds.clear();
         self.seeds.extend((0..u64::from(options.equiv_runs)).map(|i| entry.0.wrapping_add(i)));
-        let result =
-            self.with_emit_input(session, data, 0, TextOptions::default(), |input, scratch, checker, seeds, _| {
-                checker.check(input, scratch, seeds)
-            });
+        let result = self.with_emit_input(
+            session,
+            data,
+            0,
+            TextOptions::default(),
+            |input, scratch, checker, seeds, _| checker.check(input, scratch, seeds),
+        );
         match result {
             Ok(()) => true,
             Err(error) => {
@@ -693,7 +702,13 @@ impl Worker {
 
     /// V3 between the lifted and the optimized function, with the image's bytes at every address
     /// the simplifier read as constant (read from the image again, not from what was folded).
-    fn check_equiv(&mut self, session: &Session, view: &fd_data::View<'_>, entry: Va, options: &VerifyOptions) -> bool {
+    fn check_equiv(
+        &mut self,
+        session: &Session,
+        view: &fd_data::View<'_>,
+        entry: Va,
+        options: &VerifyOptions,
+    ) -> bool {
         let fixed = self.equiv.fixed_memory();
         fixed.clear();
         let mut bytes = [0u8; 64];

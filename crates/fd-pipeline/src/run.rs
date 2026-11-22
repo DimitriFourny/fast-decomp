@@ -13,13 +13,13 @@ use fd_analysis::interface::ResultDemand;
 
 use crate::data::DataCtx;
 use crate::demand::{self, DemandRecord};
-use fd_data::DataIndex;
 use crate::schedule::Schedule;
 use crate::session::{FuncOptions, Session};
 use crate::sink::{Entry, Sink};
 use crate::stats::{FuncStats, RunStats, State};
 use crate::sys;
 use crate::worker::{Callees, Summary, Work, Worker};
+use fd_data::DataIndex;
 
 /// What a run processes and how.
 #[derive(Clone, Debug, Default)]

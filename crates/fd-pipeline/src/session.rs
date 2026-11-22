@@ -12,14 +12,14 @@ use fd_ir::AbiDesc;
 use fd_libdata::Library;
 
 use crate::cnames::Spellings;
-use crate::data::DataCtx;
-use fd_data::DataIndex;
-use fd_data::View;
-use fd_data::index::Statics;
 use crate::context::AnalysisFacts;
+use crate::data::DataCtx;
 use crate::names::{FuncName, Names};
 use crate::resolver::ImportSpecs;
 use fd_analysis::interface::ResultDemand;
+use fd_data::DataIndex;
+use fd_data::View;
+use fd_data::index::Statics;
 
 use crate::schedule::Schedule;
 use crate::worker::{Callees, FuncOutput, IrStage, Summary, TextOptions, VerifyOptions, Work, Worker};

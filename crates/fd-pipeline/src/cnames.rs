@@ -363,7 +363,20 @@ impl fd_emit::Names for EmitNames<'_> {
         if self.program.function_at(va).is_some() {
             return None;
         }
-        self.data.statics.string_literal(self.data.view, va.0)
+        let view = self.data.view;
+        if let Some(text) = self.data.statics.string_literal(view, va.0) {
+            return Some(text);
+        }
+        // A shorter string that this function uses as an address (`fd_data::scan`'s evidence).
+        if self.uses.binary_search_by_key(&va.0, |u| u.va).is_err() {
+            return None;
+        }
+        match fd_data::index::string_at(view, va.0) {
+            Some((len, fd_data::Encoding::Utf8)) if fd_data::index::read_only_data(view, va.0) => {
+                view.bytes_from(va.0).get(..len as usize)
+            }
+            _ => None,
+        }
     }
 
     /// `Code` for a function entry; `Data` for an address in a data section that this function
@@ -377,9 +390,9 @@ impl fd_emit::Names for EmitNames<'_> {
             return fd_emit::AddressKind::Unknown;
         }
         let view = self.data.view;
-        let data = view
-            .section_at(va.0)
-            .is_some_and(|s| matches!(s.kind, SectionKind::ReadOnlyData | SectionKind::Data | SectionKind::Bss));
+        let data = view.section_at(va.0).is_some_and(|s| {
+            matches!(s.kind, SectionKind::ReadOnlyData | SectionKind::Data | SectionKind::Bss)
+        });
         let inside_named = view.symbol_containing(va.0).is_some_and(|s| s.va != va.0);
         if data && !inside_named { fd_emit::AddressKind::Data } else { fd_emit::AddressKind::Unknown }
     }

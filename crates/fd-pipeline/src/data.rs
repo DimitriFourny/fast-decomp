@@ -93,7 +93,7 @@ const HEADER_TEXT: usize = 60;
 
 /// The header lines of a function about data: the strings and globals it uses (at most
 /// [`HEADER_LIMIT`] each), and the vtable slots that hold it.
-pub(crate) fn write_header_lines(out: &mut String, session: &Session, ctx: DataCtx<'_>, entry: Va, uses: &[Use]) {
+pub(crate) fn write_header_lines(out: &mut String, ctx: DataCtx<'_>, entry: Va, uses: &[Use]) {
     let view = ctx.view;
     let mut strings = Vec::new();
     let mut globals = Vec::new();
@@ -109,7 +109,12 @@ pub(crate) fn write_header_lines(out: &mut String, session: &Session, ctx: DataC
         for s in strings.iter().take(HEADER_LIMIT) {
             let _ = write!(out, " *   {} ", Va(s.va));
             let mut text = String::new();
-            quoted(&mut text, view.bytes_from(s.va).get(..s.len as usize).unwrap_or(&[]), s.encoding, HEADER_TEXT);
+            quoted(
+                &mut text,
+                view.bytes_from(s.va).get(..s.len as usize).unwrap_or(&[]),
+                s.encoding,
+                HEADER_TEXT,
+            );
             comment(out, text);
             out.push('\n');
         }
@@ -242,13 +247,14 @@ pub fn write_files(dir: &Path, session: &Session, index: &DataIndex) -> io::Resu
     let view = session.view();
     let mut total = 0;
     for (name, write) in [
-        ("strings.tsv", write_strings as Writer),
+        ("strings.tsv", write_all_strings as Writer),
         ("globals.tsv", write_globals),
         ("xrefs.tsv", write_xrefs),
         ("vtables.tsv", write_vtables),
         ("globals.h", write_globals_h),
     ] {
-        let mut out = Counting { inner: BufWriter::with_capacity(1 << 20, File::create(dir.join(name))?), bytes: 0 };
+        let mut out =
+            Counting { inner: BufWriter::with_capacity(1 << 20, File::create(dir.join(name))?), bytes: 0 };
         write(&mut out, session, &view, index)?;
         out.inner.flush()?;
         total += out.bytes;
@@ -311,15 +317,43 @@ fn function_list(out: &mut String, session: &Session, functions: impl Iterator<I
 }
 
 fn tsv_clean(text: &mut String, start: usize) {
-    let tail: String = text[start..].chars().map(|c| if matches!(c, '\t' | '\n' | '\r') { ' ' } else { c }).collect();
+    let tail: String =
+        text[start..].chars().map(|c| if matches!(c, '\t' | '\n' | '\r') { ' ' } else { c }).collect();
     text.truncate(start);
     text.push_str(&tail);
 }
 
-fn write_strings(out: &mut dyn Write, session: &Session, view: &View<'_>, index: &DataIndex) -> io::Result<()> {
+fn write_all_strings(
+    out: &mut dyn Write,
+    session: &Session,
+    view: &View<'_>,
+    index: &DataIndex,
+) -> io::Result<()> {
+    write_strings(out, session, view, index, None)
+}
+
+/// The rows of `strings.tsv`; with `grep`, only the strings whose text contains it (ignoring
+/// ASCII case).
+pub fn write_strings(
+    out: &mut dyn Write,
+    session: &Session,
+    view: &View<'_>,
+    index: &DataIndex,
+    grep: Option<&str>,
+) -> io::Result<()> {
     writeln!(out, "address\tencoding\tlength\treferenced\tsection\ttext\tfunctions")?;
     let mut row = String::new();
+    let grep = grep.map(str::to_lowercase);
+    let mut text = String::new();
     for s in &index.strings {
+        if let Some(grep) = &grep {
+            text.clear();
+            let bytes = view.bytes_from(s.va).get(..s.len as usize).unwrap_or(&[]);
+            text.extend(fd_data::strings::chars(bytes, s.encoding).map(|c| c.to_ascii_lowercase()));
+            if !text.contains(grep.as_str()) {
+                continue;
+            }
+        }
         row.clear();
         let section = view.section_at(s.va).map_or(SectionKind::Other, |sec| sec.kind);
         let relro = view.region_at(s.va).is_some_and(|r| r.perm.contains(fd_image::Perm::RELRO));
@@ -343,7 +377,12 @@ fn write_strings(out: &mut dyn Write, session: &Session, view: &View<'_>, index:
     Ok(())
 }
 
-fn write_globals(out: &mut dyn Write, session: &Session, view: &View<'_>, index: &DataIndex) -> io::Result<()> {
+fn write_globals(
+    out: &mut dyn Write,
+    session: &Session,
+    view: &View<'_>,
+    index: &DataIndex,
+) -> io::Result<()> {
     writeln!(out, "address\tname\tsection\tsize\twidths\taccess\tfunctions")?;
     let mut row = String::new();
     for g in &index.globals {
@@ -447,7 +486,8 @@ pub fn target_name(out: &mut String, session: &Session, view: &View<'_>, index: 
         let _ = write!(out, "{name}");
     } else if let Some(s) = index.string(va) {
         quoted(out, view.bytes_from(va).get(..s.len as usize).unwrap_or(&[]), s.encoding, HEADER_TEXT);
-    } else if let Some(t) = index.vtables.at(va).map(|t| &index.vtables.tables[t]).filter(|t| !t.evidence.is_empty())
+    } else if let Some(t) =
+        index.vtables.at(va).map(|t| &index.vtables.tables[t]).filter(|t| !t.evidence.is_empty())
     {
         let _ = write!(out, "{}", TableName(view, t));
     } else if let Some(g) = index.global_containing(va) {
@@ -460,7 +500,13 @@ pub fn target_name(out: &mut String, session: &Session, view: &View<'_>, index: 
     }
 }
 
-fn write_vtables(out: &mut dyn Write, session: &Session, view: &View<'_>, index: &DataIndex) -> io::Result<()> {
+/// The rows of `vtables.tsv`: one per slot of every table with evidence.
+pub fn write_vtables(
+    out: &mut dyn Write,
+    session: &Session,
+    view: &View<'_>,
+    index: &DataIndex,
+) -> io::Result<()> {
     writeln!(out, "table\tclass\tevidence\tslot\tfunction\tname\tinstallers")?;
     let names = session.names();
     let mut row = String::new();
@@ -506,7 +552,12 @@ fn write_vtables(out: &mut dyn Write, session: &Session, view: &View<'_>, index:
 }
 
 /// `extern` declarations of every global, typed by its access width: the names the C text uses.
-fn write_globals_h(out: &mut dyn Write, session: &Session, view: &View<'_>, index: &DataIndex) -> io::Result<()> {
+fn write_globals_h(
+    out: &mut dyn Write,
+    session: &Session,
+    view: &View<'_>,
+    index: &DataIndex,
+) -> io::Result<()> {
     writeln!(out, "/* fast-decomp: the globals the functions use, typed by their access width only */")?;
     writeln!(out, "#include \"{}\"\n", crate::sink::PRELUDE_FILE)?;
     let spellings = session.spellings();
@@ -564,4 +615,128 @@ pub(crate) fn counts(index: &DataIndex) -> crate::stats::DataCounts {
         vtable_entries: entries,
         xrefs: index.xrefs.len() as u64,
     }
+}
+
+/// What `fast-decomp xrefs` asks about.
+#[derive(Clone, Copy, Debug)]
+pub enum XrefQuery<'a> {
+    /// The uses of an address (and the callers, when it is a function).
+    Address(u64),
+    /// What a function uses, and its callers.
+    Function(FuncId),
+    /// The strings whose text contains this (ignoring ASCII case), each with its users.
+    String(&'a str),
+}
+
+/// The report of `fast-decomp xrefs`: tab-separated rows `direction`, `function address`,
+/// `function name`, `address`, `kind`, `widths`, `target` (CLI.md).
+pub fn write_xref_report(
+    out: &mut dyn Write,
+    session: &Session,
+    view: &View<'_>,
+    index: &DataIndex,
+    query: XrefQuery<'_>,
+) -> io::Result<()> {
+    writeln!(out, "direction\tfunction\tname\taddress\tkind\twidths\ttarget")?;
+    let names = session.names();
+    let program = session.program();
+    let mut row = String::new();
+    let mut line =
+        |out: &mut dyn Write, dir: &str, f: FuncId, va: u64, kinds: RefKinds, mask: u8| -> io::Result<()> {
+            row.clear();
+            let entry = program.function(f).entry();
+            let _ = write!(row, "{dir}\t{entry}\t");
+            let start = row.len();
+            let _ = write!(row, "{}", names.function(f));
+            tsv_clean(&mut row, start);
+            let _ = write!(row, "\t{}\t", Va(va));
+            access(&mut row, kinds, 0);
+            row.push('\t');
+            let mut first = true;
+            for w in widths(mask) {
+                if !first {
+                    row.push(',');
+                }
+                let _ = write!(row, "{w}");
+                first = false;
+            }
+            if first {
+                row.push('-');
+            }
+            row.push('\t');
+            let start = row.len();
+            target_name(&mut row, session, view, index, va);
+            tsv_clean(&mut row, start);
+            row.push('\n');
+            out.write_all(row.as_bytes())
+        };
+    let callers =
+        |out: &mut dyn Write,
+         line: &mut dyn FnMut(&mut dyn Write, &str, FuncId, u64, RefKinds, u8) -> io::Result<()>,
+         id: FuncId|
+         -> io::Result<()> {
+            let mut seen: Vec<(FuncId, RefKinds)> = program
+                .callers(id)
+                .iter()
+                .map(|e| (e.function(), if e.is_tail() { RefKinds::TAIL } else { RefKinds::CALL }))
+                .collect();
+            seen.sort_unstable_by_key(|e| e.0);
+            seen.dedup_by(|later, kept| {
+                if later.0 != kept.0 {
+                    return false;
+                }
+                kept.1 = kept.1.union(later.1);
+                true
+            });
+            let entry = program.function(id).entry().0;
+            for (caller, kinds) in seen {
+                line(out, "from", caller, entry, kinds, 0)?;
+            }
+            Ok(())
+        };
+    match query {
+        XrefQuery::Address(va) => {
+            let end = index.global(va).filter(|g| g.size > 0).map_or(va + 1, |g| va + g.size);
+            for x in index.uses_in(va, end) {
+                line(out, "from", FuncId::from_u32(x.function), x.va, x.kinds, x.widths)?;
+            }
+            if let Some(id) = program.function_at(Va(va)) {
+                callers(out, &mut line, id)?;
+            }
+        }
+        XrefQuery::Function(id) => {
+            for edge in program.callees(id) {
+                let kind = if edge.is_tail() { RefKinds::TAIL } else { RefKinds::CALL };
+                line(out, "to", id, program.function(edge.function()).entry().0, kind, 0)?;
+            }
+            for x in index.uses_of(id.index() as u32) {
+                if x.kinds.intersects(RefKinds::CALL.union(RefKinds::TAIL))
+                    && program.function_at(Va(x.va)).is_some()
+                {
+                    // Listed above when discovery knows the edge.
+                    if program.callees(id).iter().any(|e| program.function(e.function()).entry().0 == x.va) {
+                        continue;
+                    }
+                }
+                line(out, "to", id, x.va, x.kinds, x.widths)?;
+            }
+            callers(out, &mut line, id)?;
+        }
+        XrefQuery::String(text) => {
+            let grep = text.to_lowercase();
+            let mut lower = String::new();
+            for s in &index.strings {
+                lower.clear();
+                let bytes = view.bytes_from(s.va).get(..s.len as usize).unwrap_or(&[]);
+                lower.extend(fd_data::strings::chars(bytes, s.encoding).map(|c| c.to_ascii_lowercase()));
+                if !lower.contains(grep.as_str()) {
+                    continue;
+                }
+                for x in index.uses_at(s.va) {
+                    line(out, "from", FuncId::from_u32(x.function), x.va, x.kinds, x.widths)?;
+                }
+            }
+        }
+    }
+    Ok(())
 }

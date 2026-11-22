@@ -47,7 +47,8 @@ impl Statics {
     }
 }
 
-fn read_only_data(view: &View<'_>, va: u64) -> bool {
+/// `va` is in a read-only data section of a mapping that is not writable.
+pub fn read_only_data(view: &View<'_>, va: u64) -> bool {
     view.section_at(va).is_some_and(|s| s.kind == SectionKind::ReadOnlyData)
         && view.region_at(va).is_some_and(|r| r.perm.readable() && !r.perm.writable())
 }
@@ -318,6 +319,10 @@ pub enum Target {
 /// loader data). `kinds` and `widths` are the uses of `va`.
 pub fn classify(view: &View<'_>, va: u64, kinds: RefKinds, widths: u8) -> Target {
     let Some(section) = view.section_at(va) else { return Target::Other };
+    // An import slot holds the import, not a variable of the program.
+    if !view.runtime_slots_in(va, va.saturating_add(1)).is_empty() {
+        return Target::Other;
+    }
     let data_like = RefKinds::READ
         .union(RefKinds::WRITE)
         .union(RefKinds::ADDRESS)
