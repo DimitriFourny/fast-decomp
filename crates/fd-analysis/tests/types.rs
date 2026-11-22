@@ -19,11 +19,17 @@ use fd_ir::{Inst, RegId, RegSet, Va, verify};
 use fd_x86::regs::*;
 use support::{SYSV, canonical, function};
 
+/// A prototype: target, placed parameters, result, the parameters' and the result's C types.
+type TestProto = (u64, Vec<ProtoParam>, Option<(RegId, u16, ValueClass)>, Vec<CType>, Option<CType>);
+
+/// A test view: its tag and its fields (offset, width, kind, pointee).
+type TestView<'a> = (Tag, &'a [(u32, u16, Kind, Tag)]);
+
 /// What the tests' callees are, by static target.
 #[derive(Default)]
 struct Callees {
     summaries: Vec<(u64, Summary)>,
-    protos: Vec<(u64, Vec<ProtoParam>, Option<(RegId, u16, ValueClass)>, Vec<CType>, Option<CType>)>,
+    protos: Vec<TestProto>,
 }
 
 impl CalleeFacts for Callees {
@@ -685,7 +691,7 @@ fn calls_without_facts_are_links() {
 // ---------------------------------------------------------------------------------------------
 // The whole-program merge.
 
-fn record(views: &[(Tag, &[(u32, u16, Kind, Tag)])], merges: &[(Tag, Tag)]) -> TypeRecord {
+fn record(views: &[TestView], merges: &[(Tag, Tag)]) -> TypeRecord {
     let mut r = TypeRecord { merges: merges.to_vec(), ..TypeRecord::default() };
     for &(tag, fields) in views {
         r.views.push((tag, fields.len() as u32));

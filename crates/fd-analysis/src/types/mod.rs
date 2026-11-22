@@ -424,21 +424,43 @@ pub fn float_at_every_exit(func: &fd_ir::Function, reg: fd_ir::RegId) -> bool {
     float
 }
 
-/// Every `Return` gives `reg` a constant (`return 0;` next to a float left in `xmm0`).
-pub fn constant_at_every_exit(func: &fd_ir::Function, reg: fd_ir::RegId) -> bool {
-    let mut any = false;
+/// At every `Return`, `reg` holds a value nothing but the returns reads (a leftover in `rax`
+/// next to a `double` in `xmm0`; not a constant: `return 0;` is a result).
+pub fn leftover_at_every_exit(func: &fd_ir::Function, reg: fd_ir::RegId) -> bool {
+    use fd_ir::Op;
+    let mut values: Vec<Inst> = Vec::new();
     for block in func.blocks() {
         let Some(term) = func.terminator(block) else { continue };
-        if func.op(term) != fd_ir::Op::Return {
+        if func.op(term) != Op::Return {
             continue;
         }
         let regs = func.site_reads(func.inst(term).site());
         let args = func.args(term);
         let head = args.len() - regs.len();
         match regs.iter().position(|&r| r == reg).and_then(|i| args.get(head + i)) {
-            Some(&v) if func.const_u64(v).is_some() => any = true,
+            Some(&v) if func.const_u64(v).is_none() => values.push(v),
             _ => return false,
         }
     }
-    any
+    if values.is_empty() {
+        return false;
+    }
+    values.sort_unstable();
+    values.dedup();
+    for block in func.blocks() {
+        for inst in func.block_insts(block) {
+            if func.op(inst) == Op::Return {
+                continue;
+            }
+            if func.args(inst).iter().any(|a| values.binary_search(a).is_ok()) {
+                return false;
+            }
+        }
+        for edge in func.block_succs(block) {
+            if func.edge_args(edge).iter().any(|a| values.binary_search(a).is_ok()) {
+                return false;
+            }
+        }
+    }
+    true
 }

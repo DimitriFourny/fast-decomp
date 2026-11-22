@@ -851,8 +851,9 @@ fn printf_with_an_unreadable_format() {
 // Results.
 
 /// HANDOFF's `node_new`: the callee returns a pointer in `rax` while `xmm0` holds a leftover
-/// double at the exit: with both written everywhere the integer register is chosen (and noted);
-/// `xmm0` alone written is a float result.
+/// double at the exit: with both written everywhere the integer register is chosen (and noted)
+/// unless `rax` holds a leftover nothing else reads and `xmm0` a float at every exit; `xmm0`
+/// alone written is a float result.
 #[test]
 fn rax_or_xmm0() {
     let run = run_sysv(
@@ -867,8 +868,41 @@ fn rax_or_xmm0() {
           return [rax=v0, xmm0=v3, rsp=v5]
         ",
     );
+    // Both written, `rax` holds a value the function also uses otherwise: the integer result.
     assert_eq!(run.result().reg, Some(RAX));
     assert!(!run.facts.interface.notes.is_empty());
+    // `xmm0` is computed by a float operation at every exit and `rax` holds a value nothing
+    // else uses (TYPES.md): the float result.
+    let run = run_sysv(
+        "
+        b0:
+          v0:64 = entryreg rdi
+          v1:64 = entryreg rsp
+          v2:64 = sitof v0
+          v3:128 = zext v2
+          v4:64 = const 8
+          v5:64 = add v1, v4
+          v6:64 = const 3
+          v7:64 = and v0, v6
+          return [rax=v7, xmm0=v3, rsp=v5]
+        ",
+    );
+    assert_eq!(run.result().reg, Some(XMM0));
+    // `return 0;` in `rax` next to a float left in `xmm0`: the integer result.
+    let run = run_sysv(
+        "
+        b0:
+          v0:64 = entryreg rdi
+          v1:64 = entryreg rsp
+          v2:64 = sitof v0
+          v3:128 = zext v2
+          v4:64 = const 8
+          v5:64 = add v1, v4
+          v6:64 = const 0
+          return [rax=v6, xmm0=v3, rsp=v5]
+        ",
+    );
+    assert_eq!(run.result().reg, Some(RAX));
     let run = run_sysv(
         "
         b0:
