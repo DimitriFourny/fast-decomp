@@ -518,7 +518,8 @@ fn memory(func: &Function, s: &mut TypeScratch) {
             }
             s.mark(func, base, ADDR);
             let bits = func.ty(value).bits();
-            if matches!(bits, 8 | 16 | 32 | 64 | 128) {
+            // A 128-bit access is a block copy of several members (`movups`), not a field.
+            if matches!(bits, 8 | 16 | 32 | 64) {
                 s.accesses.push(Access { base, offset, bits: bits as u16, write, value, stride, root: 0 });
             }
         }

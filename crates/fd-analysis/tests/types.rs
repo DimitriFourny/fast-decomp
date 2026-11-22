@@ -712,27 +712,41 @@ fn t(owner: u64, index: u16) -> Tag {
     Tag::new(Va(owner), index).unwrap()
 }
 
-/// Compatible layouts merge (a byte read inside a wider field is compatible) and their fields
-/// add up under the smallest tag; a partial overlap or a pointer against an integer at the same
-/// place refuses the merge.
+/// Compatible layouts merge (a byte read inside a wider integer field is compatible) and their
+/// fields add up under the smallest tag; a partial overlap, a pointer against an integer at the
+/// same place, a byte inside a pointer field, or no field in common refuses the merge.
 #[test]
 fn the_merge_checks_layouts() {
     let a = record(&[(t(0x1000, 0), &[(0, 32, Kind::Int, Tag::NONE), (8, 64, Kind::Ptr, Tag::NONE)])], &[]);
     let b = record(
-        &[(t(0x2000, 0), &[(9, 8, Kind::Unknown, Tag::NONE), (16, 32, Kind::Int, Tag::NONE)])],
+        &[(
+            t(0x2000, 0),
+            &[
+                (0, 32, Kind::Int, Tag::NONE),
+                (1, 8, Kind::Unknown, Tag::NONE),
+                (16, 32, Kind::Int, Tag::NONE),
+            ],
+        )],
         &[(t(0x2000, 0), t(0x1000, 0))],
     );
     // Partial overlap with a's field at 8: refused.
     let c = record(&[(t(0x3000, 0), &[(4, 64, Kind::Int, Tag::NONE)])], &[(t(0x3000, 0), t(0x1000, 0))]);
     // An integer where a has a pointer: refused.
     let d = record(&[(t(0x4000, 0), &[(8, 64, Kind::Int, Tag::NONE)])], &[(t(0x4000, 0), t(0x1000, 0))]);
-    let table = unify([&a, &b, &c, &d], |_| None);
-    assert_eq!(table.stats.structs, 3);
-    assert_eq!(table.stats.refused, 2);
+    // A byte inside a's pointer field: another structure.
+    let f = record(
+        &[(t(0x6000, 0), &[(0, 32, Kind::Int, Tag::NONE), (9, 8, Kind::Int, Tag::NONE)])],
+        &[(t(0x6000, 0), t(0x1000, 0))],
+    );
+    // Compatible but no field in common: refused (two structures a polymorphic parameter joins).
+    let e = record(&[(t(0x5000, 0), &[(0x40, 32, Kind::Int, Tag::NONE)])], &[(t(0x5000, 0), t(0x1000, 0))]);
+    let table = unify([&a, &b, &c, &d, &e, &f], |_| None);
+    assert_eq!(table.stats.structs, 5);
+    assert_eq!(table.stats.refused, 4);
     let merged = table.structs.iter().find(|s| s.tag == t(0x1000, 0)).unwrap();
     assert_eq!(table.struct_aliases(merged), &[t(0x2000, 0)]);
     let fields: Vec<(u32, u16)> = table.struct_fields(merged).iter().map(|f| (f.offset, f.bits)).collect();
-    assert_eq!(fields, vec![(0, 32), (8, 64), (9, 8), (16, 32)]);
+    assert_eq!(fields, vec![(0, 32), (1, 8), (8, 64), (16, 32)]);
 }
 
 /// Merging two structures merges what their common pointer field points to (Steensgaard), and

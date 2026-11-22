@@ -5,8 +5,10 @@
 //! parameter or comes from a callee's pointer result (`merges`), calls inside a call-graph cycle
 //! (`links`, resolved here against the callee's published shape). Those pairs are candidates;
 //! union-find merges two structures only when their layouts are compatible: no field partially
-//! overlaps another (a field inside a wider one is compatible: a byte test of a flags word), and
-//! fields at one offset with one width agree in kind (pointer, float, integer). A merge unifies
+//! overlaps another (a field inside a wider integer one is compatible: a byte test of a flags
+//! word; inside a pointer or a float it is not), and
+//! fields at one offset with one width agree in kind (pointer, float, integer), and they share a
+//! field (or one has none: a value only passed on). A merge unifies
 //! the structures the same pointer field points to (Steensgaard), again under the same test. A
 //! polymorphic parameter (a `free`-like function, a generic list) therefore does not glue the
 //! structures of all its callers together: their layouts conflict.
@@ -212,9 +214,11 @@ pub fn unify<'r>(
     // The candidates in a fixed order, then the pointer fields their merges connect.
     candidates.sort_unstable();
     candidates.dedup();
-    let mut queue: VecDeque<(u32, u32)> = candidates.iter().map(|&(a, b)| (index(a), index(b))).collect();
+    // (tag, tag, from a pointer field): what one field points to needs no field in common.
+    let mut queue: VecDeque<(u32, u32, bool)> =
+        candidates.iter().map(|&(a, b)| (index(a), index(b), false)).collect();
     let mut parent: Vec<u32> = (0..tags.len() as u32).collect();
-    while let Some((a, b)) = queue.pop_front() {
+    while let Some((a, b, field)) = queue.pop_front() {
         if a == NO_TAG || b == NO_TAG {
             continue;
         }
@@ -229,7 +233,9 @@ pub fn unify<'r>(
             core::cmp::Ordering::Equal if ra < rb => (ra, rb),
             core::cmp::Ordering::Equal => (rb, ra),
         };
-        if !compatible(&maps[big as usize], &maps[small as usize]) {
+        if !compatible(&maps[big as usize], &maps[small as usize])
+            || !(field || common(&maps[big as usize], &maps[small as usize]))
+        {
             stats.refused += 1;
             continue;
         }
@@ -238,8 +244,8 @@ pub fn unify<'r>(
         let target = &mut maps[big as usize];
         moved.for_each(|f| {
             // Pointer fields at the same place point to one structure.
-            if let Some(pair) = target.absorb(f) {
-                queue.push_back(pair);
+            if let Some((x, y)) = target.absorb(f) {
+                queue.push_back((x, y, true));
             }
         });
         parent[small as usize] = big;
@@ -410,11 +416,15 @@ fn compatible(big: &Fields, small: &Fields) -> bool {
                 return false;
             }
             if g.end() > u64::from(f.offset) {
-                let nested = (g.offset <= f.offset && g.end() >= f.end())
-                    || (f.offset <= g.offset && f.end() >= g.end());
+                let g_outer = g.offset <= f.offset && g.end() >= f.end();
+                let f_outer = f.offset <= g.offset && f.end() >= g.end();
                 let same = g.offset == f.offset && g.bits == f.bits;
                 let kinds = g.kind != Kind::Unknown && f.kind != Kind::Unknown && g.kind != f.kind;
-                if !nested || (same && kinds) {
+                // A narrower access inside an integer field is a part of it (a byte test of a
+                // flags word); inside a pointer or a float it is another structure.
+                let inside_scalar = |outer: &CompField| matches!(outer.kind, Kind::Ptr | Kind::Float);
+                let bad_nesting = !same && ((g_outer && inside_scalar(g)) || (f_outer && inside_scalar(f)));
+                if !(g_outer || f_outer) || (same && kinds) || bad_nesting {
                     ok = false;
                     return false;
                 }
@@ -422,5 +432,25 @@ fn compatible(big: &Fields, small: &Fields) -> bool {
             true
         });
         ok
+    })
+}
+
+/// Positive evidence that two layouts are one structure: a field in common (same offset and
+/// width), or one of them without fields (a value only passed on). Two compatible but disjoint
+/// layouts are usually two structures that a polymorphic parameter connects.
+fn common(big: &Fields, small: &Fields) -> bool {
+    if big.len() == 0 || small.len() == 0 {
+        return true;
+    }
+    !small.scan_from(0, |f| {
+        let mut found = false;
+        big.scan_from(f.offset, |g| {
+            if g.offset != f.offset {
+                return false;
+            }
+            found |= g.bits == f.bits;
+            !found
+        });
+        !found
     })
 }
