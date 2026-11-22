@@ -1,6 +1,7 @@
 //! x86-64: instruction classification over `iced-x86`, padding, slot-jump scanning and the
 //! register effects used by the jump-table prover (which lives in [`crate::x86_tables`]).
 
+use fd_core::Va;
 use fd_image::{Bytes, FuncHint, HintFlags, HintSource, Image};
 use iced_x86::{
     Code, Decoder, DecoderOptions, FlowControl, Instruction, InstructionInfoFactory, InstructionInfoOptions,
@@ -10,6 +11,7 @@ use iced_x86::{
 use crate::isa::{
     ChainBlock, Cursor, Flow, Isa, JumpProof, RegEffect, RegFact, StackOp, Step, TargetCheck, Trap,
 };
+use crate::program::Thunk;
 
 pub(crate) struct X86;
 
@@ -384,6 +386,67 @@ impl Isa for X86 {
         check: &mut dyn TargetCheck,
     ) -> JumpProof {
         crate::x86_tables::resolve(image, code, chain, facts, check)
+    }
+
+    fn thunk_shape(bytes: &[u8], va: u64) -> Option<Thunk> {
+        let mut decoder = Decoder::with_ip(64, bytes, va, DecoderOptions::NONE);
+        let mut code = [Instruction::default(); 3];
+        let mut len = 0;
+        while decoder.can_decode() {
+            let slot = code.get_mut(len)?;
+            *slot = decoder.decode();
+            len += 1;
+        }
+        let direct = |j: &Instruction| {
+            matches!(j.code(), Code::Jmp_rel32_64 | Code::Jmp_rel8_64).then(|| Va(j.near_branch_target()))
+        };
+        match &code[..len] {
+            [j] if j.code() == Code::Jmp_rm64
+                && j.op0_kind() == OpKind::Register
+                && j.op0_register() == Register::RAX =>
+            {
+                Some(Thunk::JumpRax)
+            }
+            [j] => direct(j).map(|target| Thunk::Jump { target }),
+            [adjust, j]
+                if adjust.op0_kind() == OpKind::Register && adjust.op0_register() == Register::RCX =>
+            {
+                let target = direct(j)?;
+                let delta = match (adjust.mnemonic(), adjust.op1_kind()) {
+                    (Mnemonic::Add, OpKind::Immediate8to64 | OpKind::Immediate32to64) => {
+                        adjust.immediate32() as i32
+                    }
+                    (Mnemonic::Sub, OpKind::Immediate8to64 | OpKind::Immediate32to64) => {
+                        (adjust.immediate32() as i32).checked_neg()?
+                    }
+                    (Mnemonic::Lea, OpKind::Memory)
+                        if adjust.memory_base() == Register::RCX
+                            && adjust.memory_index() == Register::None =>
+                    {
+                        i32::try_from(adjust.memory_displacement64() as i64).ok()?
+                    }
+                    _ => return None,
+                };
+                Some(Thunk::ThisAdjust { target, delta })
+            }
+            [load, j]
+                if load.code() == Code::Mov_r64_rm64
+                    && load.op0_register() == Register::RAX
+                    && load.op1_kind() == OpKind::Memory
+                    && load.memory_base() == Register::RCX
+                    && load.memory_index() == Register::None
+                    && load.memory_displacement64() == 0
+                    && j.code() == Code::Jmp_rm64
+                    && j.op0_kind() == OpKind::Memory
+                    && j.memory_base() == Register::RAX
+                    && j.memory_index() == Register::None
+                    && j.segment_prefix() == Register::None =>
+            {
+                let offset = u32::try_from(j.memory_displacement64()).ok()?;
+                Some(Thunk::VirtualCall { offset })
+            }
+            _ => None,
+        }
     }
 
     fn unwind_depth(image: &Image, hint: &FuncHint) -> Option<(u32, i32)> {

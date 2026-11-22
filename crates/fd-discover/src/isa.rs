@@ -157,6 +157,12 @@ pub(crate) struct TableProof {
     /// only confined by a mask or a zero extension to more values than there are plausible
     /// entries), and the table was taken to end before the first implausible entry. Heuristic.
     pub truncated: bool,
+    /// The bytes the table occupies, `(address, length)`: the target table, and for a two-level
+    /// table the index table (`(0, 0)` otherwise).
+    pub extent: [(u64, u64); 2],
+    /// For a `truncated` table: the registers whose value at the start of the chain the
+    /// selector depends on (what facts about them could bound it).
+    pub needs: u32,
 }
 
 /// What the prover may ask about the function it works on.
@@ -217,4 +223,8 @@ pub(crate) trait Isa {
     /// range's start runs (the end of the prologue; 0 for a record whose frame exists before
     /// its first instruction, `FRAME_AT_START`). `None` when the record does not say it exactly.
     fn unwind_depth(image: &Image, hint: &FuncHint) -> Option<(u32, i32)>;
+
+    /// What the code of a function that is one block ending in a tail call does, when it only
+    /// forwards to another function (`bytes` is that block, at `va`).
+    fn thunk_shape(bytes: &[u8], va: u64) -> Option<crate::program::Thunk>;
 }

@@ -6,6 +6,7 @@ use fd_analysis::stack::{CanaryFacts, CanarySource, EscapeRule, StackContext};
 use fd_core::Va;
 use fd_discover::Program;
 use fd_image::{Abi, Image};
+use iced_x86::{Code, Decoder, DecoderOptions, Register};
 
 /// Functions a failed stack-protector check calls (gcc, clang, mingw: `__stack_chk_fail`; MSVC:
 /// `__security_check_cookie`, which ends in `__report_gsfailure`).
@@ -18,6 +19,8 @@ pub(crate) struct AnalysisFacts {
     sources: Vec<CanarySource>,
     /// Entries of check functions and of import stubs of them, sorted.
     checks: Vec<Va>,
+    /// The functions among them recognised by their code as `__security_check_cookie`.
+    cookie_checks: Vec<Va>,
 }
 
 impl AnalysisFacts {
@@ -53,9 +56,32 @@ impl AnalysisFacts {
                 checks.push(function.entry());
             }
         }
+        let mut cookie_checks = Vec::new();
+        // A statically linked `__security_check_cookie` has no name. MSVC's (gs_support, amd64)
+        // starts by comparing its argument with the cookie: `cmp rcx, [__security_cookie]`.
+        if let Some(cookie) = image.security_cookie() {
+            for function in program.functions() {
+                let entry = function.entry();
+                let Some(bytes) = image.bytes_from(entry.0) else { continue };
+                let mut decoder = Decoder::with_ip(64, bytes, entry.0, DecoderOptions::NONE);
+                let first = decoder.decode();
+                if first.code() == Code::Cmp_r64_rm64
+                    && first.op0_register() == Register::RCX
+                    && first.is_ip_rel_memory_operand()
+                    && first.ip_rel_memory_address() == cookie
+                {
+                    cookie_checks.push(entry);
+                }
+            }
+        }
+        checks.extend_from_slice(&cookie_checks);
         checks.sort_unstable();
         checks.dedup();
-        AnalysisFacts { sources, checks }
+        AnalysisFacts { sources, checks, cookie_checks }
+    }
+
+    pub(crate) fn cookie_checks(&self) -> &[Va] {
+        &self.cookie_checks
     }
 
     pub(crate) fn sources(&self) -> &[CanarySource] {

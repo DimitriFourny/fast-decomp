@@ -409,6 +409,50 @@ pub struct UnwindInfo {
     pub version: u8,
 }
 
+/// What a PE language-specific exception handler is, recognised by the data its unwind
+/// records give it (the handlers are statically linked code without names).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum HandlerKind {
+    /// `__CxxFrameHandler3` (and `__GSHandlerCheck_EH`): `FuncInfo` with its magic.
+    CxxFh3,
+    /// `__CxxFrameHandler4` (and `__GSHandlerCheck_EH4`): compressed `FuncInfo4`.
+    CxxFh4,
+    /// `__C_specific_handler` (and `__GSHandlerCheck_SEH`): a scope table.
+    Seh,
+}
+
+/// A language-specific handler and how many function records name it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExceptionHandler {
+    pub va: u64,
+    pub kind: HandlerKind,
+    pub functions: u32,
+}
+
+/// What a funclet does for its parent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum FuncletKind {
+    /// A C++ `catch` block (FH3 `HandlerType::addressOfHandler`, FH4 `dispOfHandler`).
+    Catch,
+    /// A C++ unwind action: destroys objects of the parent's frame (FH3 unwind map, FH4 unwind
+    /// map entries of type "RVA").
+    Unwind,
+    /// An SEH `__except` filter expression.
+    SehFilter,
+    /// An SEH `__finally` block (termination handler).
+    SehFinally,
+}
+
+/// Code an exception handler calls on behalf of `parent` with the parent's frame (the
+/// establisher frame) in `rdx`: not a function of its own in the source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Funclet {
+    pub start: u64,
+    /// Start of the function whose handler data lists it.
+    pub parent: u64,
+    pub kind: FuncletKind,
+}
+
 /// Why a range inside an executable section is known to be data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum DataKind {

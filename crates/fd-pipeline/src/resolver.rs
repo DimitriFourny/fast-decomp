@@ -54,6 +54,8 @@ struct ImportSpec {
 pub struct ImportSpecs {
     specs: Vec<Option<ImportSpec>>,
     own: Vec<ImportSpec>,
+    /// Functions of the image recognised as runtime helpers, sorted by function.
+    helpers: Vec<(FuncId, ImportSpec)>,
     params: Vec<ProtoParam>,
     reads: Vec<RegId>,
     ctypes: Vec<CType>,
@@ -82,30 +84,8 @@ impl ImportSpecs {
         for import in image.imports() {
             let name = import.name.strip_prefix("__imp_").unwrap_or(import.name);
             let helper = HELPERS.iter().find(|h| h.0 == name);
-            let spec = if let Some(&(name, reads, clobbers, noreturn)) = helper {
-                let start = out.reads.len() as u32;
-                out.reads.extend_from_slice(reads);
-                let mut clobbers = RegSet::from_regs(clobbers).union(STATUS_FLAG_SET);
-                if noreturn {
-                    clobbers = abi.call_clobbers;
-                }
-                Some(ImportSpec {
-                    name,
-                    params: (out.params.len() as u32, 0),
-                    reads: (start, reads.len() as u32),
-                    read_set: RegSet::from_regs(reads),
-                    writes: RegSet::EMPTY,
-                    clobbers,
-                    noreturn,
-                    variadic: false,
-                    rule: None,
-                    result: None,
-                    // A name says which helper it is; nothing checks the code behind it.
-                    evidence: Evidence::Likely,
-                    lift: true,
-                    ctypes: (out.ctypes.len() as u32, 0),
-                    ret_ctype: None,
-                })
+            let spec = if let Some(helper) = helper {
+                Some(out.helper_spec(helper, abi))
             } else {
                 let lib = (!import.library.is_empty()).then_some(import.library);
                 let versioned;
@@ -124,6 +104,62 @@ impl ImportSpecs {
             out.specs.push(spec);
         }
         out
+    }
+
+    /// The call spec of a runtime helper of [`HELPERS`].
+    fn helper_spec(
+        &mut self,
+        helper: &(&'static str, &[RegId], &[RegId], bool),
+        abi: &AbiDesc,
+    ) -> ImportSpec {
+        let &(name, reads, clobbers, noreturn) = helper;
+        let start = self.reads.len() as u32;
+        self.reads.extend_from_slice(reads);
+        let mut clobbers = RegSet::from_regs(clobbers).union(STATUS_FLAG_SET);
+        if noreturn {
+            clobbers = abi.call_clobbers;
+        }
+        ImportSpec {
+            name,
+            params: (self.params.len() as u32, 0),
+            reads: (start, reads.len() as u32),
+            read_set: RegSet::from_regs(reads),
+            writes: RegSet::EMPTY,
+            clobbers,
+            noreturn,
+            variadic: false,
+            rule: None,
+            result: None,
+            // A name (or the code's first instruction) says which helper it is; nothing checks
+            // the rest of the code behind it.
+            evidence: Evidence::Likely,
+            lift: true,
+            ctypes: (self.ctypes.len() as u32, 0),
+            ret_ctype: None,
+        }
+    }
+
+    /// Functions of the image recognised as runtime helpers without a name: a statically linked
+    /// `__security_check_cookie` (`AnalysisFacts`). A call of one gets the helper's effect
+    /// instead of the function's summary: when it returns, the check passed, and its passing path
+    /// touches nothing but `rcx` and the flags (the failing one ends in `__report_gsfailure`,
+    /// whose `TerminateProcess` of the current process the summary cannot know does not return).
+    pub fn recognise_helpers(&mut self, program: &Program, cookie_checks: &[Va], abi: &AbiDesc) {
+        let Some(helper) = HELPERS.iter().find(|h| h.0 == "__security_check_cookie") else { return };
+        for &va in cookie_checks {
+            if let Some(id) = program.function_at(va)
+                && program.function(id).thunk_import().is_none()
+            {
+                let spec = self.helper_spec(helper, abi);
+                self.helpers.push((id, spec));
+            }
+        }
+        self.helpers.sort_unstable_by_key(|h| h.0);
+    }
+
+    fn helper_of(&self, id: FuncId) -> Option<&ImportSpec> {
+        let at = self.helpers.binary_search_by_key(&id, |h| h.0).ok()?;
+        Some(&self.helpers[at].1)
     }
 
     /// Places a prototype on the ABI; `None` when a parameter or the result cannot be classified
@@ -475,6 +511,9 @@ impl<'a> Resolver<'a> {
         let Some(id) = target.and_then(|t| self.program.function_at(t)) else { return Target::Unknown };
         if let Some(import) = self.program.function(id).thunk_import() {
             return self.imports.get(import).map_or(Target::Unknown, Target::Import);
+        }
+        if let Some(spec) = self.imports.helper_of(id) {
+            return Target::Import(spec);
         }
         let Some(callees) = self.callees else { return Target::Unknown };
         if callees.schedule.component_of(id) == self.component {

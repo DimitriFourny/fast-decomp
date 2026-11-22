@@ -1,0 +1,173 @@
+# MSVC-compiled code
+
+What an x86-64 PE built by Microsoft's compiler and linker looks like to each stage, and how each
+handles it. Measured on the one MSVC binary of the corpus, `big/openttd-msvc.exe` (OpenTTD 14.1,
+official win64 release: `RelWithDebInfo`, so `/O2 /Ob1 /Zi`, linked with `/DEBUG`, the static C
+runtime `/MT`, no LTCG, no PDB available). Everything below that depends on this one file is
+marked as such; a second MSVC binary (see the end) is needed to confirm it.
+
+## What the linker leaves
+
+- **`/DEBUG` without `/OPT:REF,ICF`.** `/DEBUG` makes `NOREF,NOICF` the default: every COMDAT that
+  any object file instantiated stays in the image, referenced or not, and identical functions are
+  not folded. OpenTTD: of 112,712 functions, 61,698 are referenced by nothing (no call, jump,
+  relocated pointer, `lea`, or RVA in `.rdata`), and 37,700 have a byte-identical twin. They are
+  real compiled code (16-byte aligned behind `int3` padding in 95 % of the cases, ending in `ret`
+  or a tail jump); discovery finds them by the gap scan (stage 3, low confidence). What they are:
+
+  | Unreferenced functions without a `.pdata` record | Count | What |
+  | --- | ---: | --- |
+  | leaf, 4 instructions or fewer / more | 31,866 / 14,308 | out-of-line copies of inline functions (`/Ob1`), getters, small constructors |
+  | `lea rcx, [rdx+N]; jmp dtor` | 11,223 | FH4 unwind funclets that the FH4 tables do not use: FH4 names the destructor and the object's frame offset directly (`DtorWithObj`); 2,087 of the 2,095 distinct (destructor, offset) pairs appear in such entries |
+  | `ret` / `ret 0` | 3,183 | empty functions |
+  | `jmp f`, `jmp [IAT]` | 618 / 353 | forwarding functions and import thunks nobody calls |
+
+- **`.pdata` for every non-leaf function.** The Win64 unwinder needs a record for every function
+  that allocates stack, saves a register or calls; code without one is unwound as a leaf (return
+  address at `[rsp]`). MSVC writes no record for leaf functions, splits functions into parts with
+  **chained** records (`UNW_FLAG_CHAININFO`: shrink-wrapped saves, cold blocks), and gives every
+  funclet its own record unless it is a leaf.
+- **Jump tables in `.text`**, right after the function: 4-byte image-relative offsets
+  (`lea r, [__ImageBase]; mov e, [r+i*4+rva]; add r, base; jmp r`), often two-level (a byte
+  table of case numbers first). `_RDATA` holds the C runtime's `memcpy`/`memset` tables.
+- **Statically linked runtime without names**: `__security_check_cookie`, `__chkstk`,
+  `__CxxFrameHandler3/4`, `__C_specific_handler`, `_CxxThrowException`,
+  `_invalid_parameter_noinfo_noreturn`, `memcpy` (SSE, AVX2 with `vpermd`), `strspn`
+  (`pcmpistri`), `setjmp`/`longjmp` (x87 control word, MXCSR, `rdsspq`).
+- **Control Flow Guard instrumentation without guard tables.** The load configuration says
+  `CF_INSTRUMENTED` but has no function table and `DllCharacteristics` lacks `GUARD_CF`, so the
+  loader never patches `__guard_dispatch_icall_fptr`: it stays `_guard_dispatch_icall_nop`
+  (`jmp rax`), and `__guard_check_icall_fptr` a `ret`. 882 indirect calls go through the former.
+
+## fd-image
+
+- `.pdata` hints, chained records with their `chain_root`, handlers (unchanged).
+- **Exception-handling data** (`msvc_eh.rs`): a handler is classified by its data, because the
+  handlers are unnamed code: `CxxFh3` (`FuncInfo` magic `0x1993052x`), `CxxFh4` (compressed
+  `FuncInfo4` in read-only data), `Seh` (scope table). A handler is classified only when every
+  record naming it parses with every address in code and every table in read-only data;
+  `__GSHandlerCheck` (a cookie offset) never is. The data lists the **funclets**
+  (`Image::funclets()`): FH3/FH4 catch handlers (`addressOfHandler`, `dispOfHandler`), unwind
+  actions (FH3 unwind map, FH4 entries of type "RVA"), SEH filters and `__finally` blocks. FH4's
+  compressed integers, its separated IP-to-state maps and its handler-type headers are decoded
+  as in `ehdata4_export.h`; reading is bounded by four times the file size. OpenTTD: 7 handlers
+  (2 FH4 for 7,904 functions, 2 FH3 for 13, 3 SEH for 121), 6,401 funclet records (1,050 catch,
+  5,233 unwind, 19 filters, 99 `__finally`) at 5,680 addresses. This image is **FH4** (the
+  default since Visual Studio 2019); the 13 FH3 functions are runtime objects.
+
+## fd-discover
+
+| MSVC shape | Rule (DISCOVERY.md) |
+| --- | --- |
+| `ja cold_part` and a fall-through into the next part (chained records) | `Kind::CondOut`: the block is `Unknown` in the graph but both targets are exits, so the fragment rule merges the parts |
+| chained parts that reach each other (a shrink-wrapped part runs into the epilogue part) | references from a part whose record chains to a live function count as that function's |
+| leaf functions without a record | entered at depth 0 (the unwinder's leaf rule), so their `jmp [rax+N]` is a tail call (rule D1) |
+| `movsxd r10, r8d; cmp r10d, 15; ja` | `zext(32, sext(32, x)) = zext(32, x)` in the prover |
+| `cmp ecx, 29; ja; movsxd rax, ecx` | a guarded bound stays guarded through extensions, additions, shifts |
+| `if (c == '\n') ...; switch (c + 1)` (dispatch block with two guarded ways in) | proven once per predecessor (2 to 4), the longest table of equal readings |
+| `cmp edi, 5; ja; ... [base+rdi*4]` | a heuristic table is proven again with the forward register facts (`rdi` zero-extended on every way) |
+| `movsx r14, byte [rbx]; cmp r14d, 33; ja` | a bound below the sign bit on the low half bounds the sign-extended value |
+| two-level table in `.text` | its data range is the target table up to the highest index plus the index table (not one target per selector) |
+| a chained record or gap candidate starting on a proven table | no function |
+| funclets in the EH data | seeded as strong entries; `Function::funclet()` names the parent and kind |
+| `jmp f`, `sub rcx, 16; jmp f`, `mov rax,[rcx]; jmp [rax+N]`, `jmp rax` | `Function::thunk()`: `Jump`, `ThisAdjust { delta }`, `VirtualCall { offset }`, `JumpRax` |
+
+Results on OpenTTD (discover_stats; before → after this work): functions 115,350 → 112,712;
+blocks ending `Unknown` 1,785 → 1; unresolved indirect jumps 778 (31 table-fed, 747 other) → 11
+(3, 8); tables 507 (144 heuristic) → 534 (78); merged fragments 6,446 → 8,935; exits at an unknown
+depth 23,452 → 82; indirect tail calls 161 → 902; noreturn functions 19 (all proven) and 31
+calls taken not to return (rule D2, heuristic).
+
+What is left, read by hand:
+
+- 3 table-fed unresolved jumps: a two-level and two image-relative switches whose index or base
+  register comes from another block in a way the chain does not connect.
+- 8 other: `jmp [r8+rax]` into an array of 232-byte structures (a method pointer), `cmovne rax,
+  r10; jmp rax` (two constant targets; and the C runtime's `cpuid` dispatch), `jmp rax` after `mov
+  rsp, r11` (MSVC's epilogue form `lea r11, [rsp+N] … mov rsp, r11`, which the depth analysis
+  does not follow), `jmp rdx` in `longjmp`, `jmp r8`/`jmp r10` in two runtime helpers. None is
+  a missed table.
+- 78 heuristic tables: 45 `switch` on a `signed char` field read with `movsx` and no check (an
+  enum whose values the compiler trusted: `default: NOT_REACHED()`), 10 indexed by an argument
+  without a check, 11 in `memcpy`/`memset` (computed from sizes), the rest guards in blocks the
+  chain does not reach. The heuristic marks them (`bound_proven = false`).
+- `int3` after a call of a function declared noreturn: 13,491 call sites of 308 callees
+  (`_invalid_parameter_noinfo_noreturn` 7,630, `_CxxThrowException` 1,017, OpenTTD's
+  `FatalErrorI` 625, `std::_Xlength_error` …); for 251 callees every call site has it. Not used
+  as evidence: MSVC emits it after calls of `[[noreturn]]`/`__declspec(noreturn)` functions, but
+  nothing documents it, and a hand-written function ending in a returning call followed by
+  padding would match. The block already ends at the `int3` (a breakpoint trap), so nothing
+  wrong is printed; the callers are only not proven noreturn.
+
+## fd-x86
+
+- `LiftOptions::through_rax`: a call or tail call of a function that is only `jmp rax` is lifted
+  as a call through `rax` (the same transfer: the stub pushes nothing). The 882 CFG dispatch calls
+  print as calls through the vtable slot they load.
+- Unlifted (31 → 23, all runtime code): x87 in `fmod` and `setjmp`/`longjmp` (`fld fstp fprem
+  fnstsw fnclex fldcw fnstcw`), `pcmpistri` (`strspn`), `vpermd` (AVX2 `memcpy`), `rdsspq`
+  (`longjmp`'s shadow-stack check). The 8 `pushfq` and 4 `int` were jump-table bytes decoded as
+  code by two false functions, now gone. `int 0x29` (`__fastfail`) ends its block as
+  `trap.abort`.
+
+## fd-analysis and fd-pipeline
+
+- **Stack protector.** `mov rax, [__security_cookie]; xor rax, rsp; mov [rsp+N], rax` …
+  `mov rcx, [rsp+N]; xor rcx, rsp; call __security_check_cookie`. The check is statically linked
+  and unnamed: a function whose first instruction is `cmp rcx, [SecurityCookie]` (the load
+  configuration's cookie) is it. The stack stage removes the protector under P9, and every call of
+  it is lifted with the helper's effect (reads `rcx`; clobbers `rcx` and the flags), not with its
+  summary, whose failing path ends in `TerminateProcess` and so "writes `rax`". OpenTTD: 3,831
+  functions load the cookie; 3,726 protectors are removed; 103 stay because the cookie slot's
+  address is also the end of a frame array, which escapes.
+- **`__chkstk`** (`mov eax, N; call __chkstk; sub rsp, rax`): its body saves and restores `r10`
+  and `r11` and never writes `rax`, so its own summary preserves `rax` and the frame is a
+  constant; all 78 callers have a proven frame. `__GSHandlerCheck*` are handlers: no code calls
+  them.
+- **Funclets.** A catch funclet starts `mov [rsp+10h], rdx; push rbp; sub rsp, 20h; mov rbp, rdx`
+  and reads and writes the parent's frame through `rbp`: `rdx` is the parent's establisher frame
+  (its `rsp` after the prologue, or the frame register minus its offset when the parent has one).
+  Those accesses are not derived from the funclet's stack pointer, so the stack stage never
+  takes them for the funclet's own slots: they stay memory accesses through a pointer parameter,
+  and the type stage describes them as a structure, which is the parent's frame layout. The header
+  says `funclet: catch block of sub_X; the exception handler calls it with that function's frame
+  in rdx`. A catch funclet returns the continuation address (FH4 with continuations in the
+  metadata: an index, printed `return 0`). **Recommendation** for printing funclets inside their
+  parent: map establisher-frame offsets to the parent's `entry_sp` offsets with the parent's unwind
+  codes (the fixed frame size, or the frame register's offset), name them as the parent's locals,
+  and print each catch funclet as a `catch` block at the try region the IP-to-state map gives;
+  that needs the continuations as exceptional edges in `FuncGraph` (DISCOVERY.md, known misses).
+- **Thunks.** `thunk to sub_X, this-adjust +0x50`, `thunk: jumps to X`, `vcall thunk: jumps to slot
+  N`; OpenTTD 837 jump, 86 adjustor, 203 `vcall` thunks.
+- **Calling conventions.** No LTCG in this build (`INTERPROCEDURAL_OPTIMIZATION` only for
+  `Release`), so no custom conventions are expected, and none was found. The export has 6,386
+  `__clobbered_*` reads in 1,942 functions (`rdx` 2,193, `r8` 2,034, `r9` 1,620, `rcx` 419): all
+  read in the samples are the upper bits of an argument register written with a byte move (`mov
+  dl, 1` after a call clobbered `rdx`), passed to a callee that reads only the low byte; MSVC
+  writes `bool`/`char` arguments that way, gcc with `mov edx`. Not wrong (the bits are really
+  there) but noise: printing an argument at the callee's proven parameter width would remove it.
+  Structures by value go by hidden reference (ordinary pointer arguments); `__vectorcall` does not
+  occur in this image.
+
+## fd-data
+
+- MSVC RTTI (`??_R4` complete object locators): 1,172 tables, 1,158 with a class name (1,154 also
+  installed by code). Ten checked against the source by their slot count: `Window` 48 (every
+  `*Window`), `Vehicle` 23, `ChunkHandler` 5, `PoolBase` 2 (every `Pool<…>`), `ScopeResolver` 5,
+  `ResolverObject` 5, `TextfileWindow` 51 (48 + 3), `BaseStation` 8, `NewGRFScanCallback` 2,
+  `BasePersistentStorageArray` 2: all equal.
+- Itanium's `layout` evidence is ignored in an image with MSVC tables: it had made 325 MSVC
+  initializer arrays and pointer tables "vtables".
+- Strings: 7,298 UTF-8 and 67 UTF-16 referenced (`u"Software\\Microsoft\\DirectMusic"`).
+- Constants: `__real@…`/`__xmm@…` live in `.rdata` and fold like any read-only constant.
+
+## What a second MSVC binary would confirm
+
+An image linked with `/OPT:REF,ICF` (most commercial builds): far fewer unreferenced functions,
+and ICF-folded functions called under many roles; LTCG (`/GL`): custom register conventions,
+which the summaries are computed for but which this image cannot test; an image that imports
+`VCRUNTIME140(_1).dll` (named handlers, `__C_specific_handler` by name) and one with real CFG
+(`GUARD_CF`, a guard function table, `__guard_dispatch_icall_fptr` patched by the loader: the
+file still holds `_guard_dispatch_icall_nop`, and the patched dispatch also ends in `jmp rax`, so a
+call through `rax` stays the right reading, but this is untested); FH3-only code (VS 2017); `__vectorcall`
+game code; and the `int3`-after-noreturn habit on another code base before using it as evidence.

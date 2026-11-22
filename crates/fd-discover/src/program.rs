@@ -5,6 +5,8 @@ use fd_core::{
     define_id,
 };
 
+use fd_image::FuncletKind;
+
 use crate::code::NONE;
 use crate::data::{Block, Call, IMPORT_TAG, Kind, TableRec};
 
@@ -227,8 +229,31 @@ pub struct Program {
     pub(crate) callers: Vec<CallEdge>,
     /// `(site RVA, import index)`, sorted by site.
     pub(crate) import_sites: Vec<(u32, u32)>,
+    /// `(function, parent, kind)` for the functions that are funclets, sorted by function.
+    pub(crate) funclets: Vec<(u32, u32, FuncletKind)>,
+    /// `(function, thunk)` for the functions that only forward to another, sorted by function.
+    pub(crate) thunks: Vec<(u32, Thunk)>,
     pub(crate) diagnostics: Vec<Diagnostic>,
     pub(crate) stats: Stats,
+}
+
+/// A function that only forwards to another (DISCOVERY.md, *Roles*).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Thunk {
+    /// `jmp target`.
+    Jump { target: Va },
+    /// `add rcx, delta; jmp target` (or `sub`, `lea rcx, [rcx + delta]`): the adjustor thunk
+    /// of a virtual function reached through a base class that is not at offset 0.
+    ThisAdjust { target: Va, delta: i32 },
+    /// `mov rax, [rcx]; jmp [rax + offset]`: calls the virtual function in slot `offset / 8`
+    /// of the object's vtable (MSVC's `vcall` thunk, the target of a pointer to a virtual
+    /// member function).
+    VirtualCall { offset: u32 },
+    /// `jmp rax`: forwards to the address its caller put in `rax`. MSVC's Control Flow Guard
+    /// dispatch without the check (`_guard_dispatch_icall_nop`), which an image built with
+    /// `/guard:cf` objects but linked without guard tables calls through
+    /// `__guard_dispatch_icall_fptr` for every indirect call.
+    JumpRax,
 }
 
 /// One function of a [`Program`].
@@ -329,6 +354,21 @@ impl Program {
             h.add(u64::from(t.jump));
         }
         self.table_targets.iter().for_each(|&t| h.add(u64::from(t)));
+        for &(f, parent, kind) in &self.funclets {
+            h.add(u64::from(f) | u64::from(parent) << 32);
+            h.add(kind as u64);
+        }
+        for (f, thunk) in &self.thunks {
+            let (kind, a, b) = match *thunk {
+                Thunk::Jump { target } => (1, target.0, 0),
+                Thunk::ThisAdjust { target, delta } => (2, target.0, delta as u64),
+                Thunk::VirtualCall { offset } => (3, u64::from(offset), 0),
+                Thunk::JumpRax => (4, 0, 0),
+            };
+            h.add(u64::from(*f) | kind << 32);
+            h.add(a);
+            h.add(b);
+        }
         self.names.bytes().for_each(|b| h.add(u64::from(b)));
         for list in [&self.callee_start, &self.caller_start] {
             list.iter().for_each(|&v| h.add(u64::from(v)));
@@ -437,6 +477,22 @@ impl<'p> Function<'p> {
         self.has(fflag::NORETURN)
     }
 
+    /// When the image's exception-handling data lists this function as a funclet: its parent
+    /// (the function whose frame it runs on, with that frame's address in `rdx`) and its kind.
+    pub fn funclet(&self) -> Option<(FuncId, FuncletKind)> {
+        let list = &self.program.funclets;
+        let at = list.partition_point(|f| f.0 < self.id.as_u32());
+        list.get(at).filter(|f| f.0 == self.id.as_u32()).map(|f| (FuncId::from_u32(f.1), f.2))
+    }
+
+    /// When the function only forwards to another (a jump, an adjustor or a `vcall` thunk).
+    /// Import thunks are [`Function::thunk_import`].
+    pub fn thunk(&self) -> Option<Thunk> {
+        let list = &self.program.thunks;
+        let at = list.partition_point(|t| t.0 < self.id.as_u32());
+        list.get(at).filter(|t| t.0 == self.id.as_u32()).map(|t| t.1)
+    }
+
     /// The import (index into `Image::imports()`) this function forwards to, when the whole
     /// function is one jump through an import slot.
     pub fn thunk_import(&self) -> Option<u32> {
@@ -540,7 +596,7 @@ impl<'p> Function<'p> {
                 Kind::TrapUndefined | Kind::TrapBreak => BlockEnd::Trap,
                 Kind::NoReturnCall => BlockEnd::NoReturnCall,
                 Kind::Invalid => BlockEnd::Invalid,
-                Kind::Unknown => BlockEnd::Unknown,
+                Kind::Unknown | Kind::CondOut => BlockEnd::Unknown,
             };
             let pending = builder.block(va(block.start), va(block.end()), end_kind);
             match block.kind() {

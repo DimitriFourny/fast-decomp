@@ -14,7 +14,8 @@ use crate::ctx::Ctx;
 use crate::data::{Block, Call, Diag, FuncData, IMPORT_TAG, Kind, MAX_BLOCK_LEN, TableRec, flag, unresolved};
 use crate::depth::Depths;
 use crate::isa::{
-    ChainBlock, ChainExit, Cursor, Flow, Isa, JumpProof, RegEffect, RegFact, StackOp, TargetCheck, Trap,
+    ChainBlock, ChainExit, Cursor, Flow, Isa, JumpProof, RegEffect, RegFact, StackOp, TableProof,
+    TargetCheck, Trap,
 };
 
 /// Bytes scanned ahead for the next boundary (function entry, already decoded code, data).
@@ -22,8 +23,12 @@ const WINDOW: u32 = 192;
 /// Longest chain handed to the jump-table prover.
 const MAX_CHAIN_BLOCKS: usize = 16;
 const MAX_CHAIN_BYTES: u32 = 2048;
+/// Most predecessors of a dispatch block whose ways in are proven one by one.
+const MAX_SPLIT_PREDECESSORS: usize = 4;
 /// A function with more blocks gets no whole-function register facts (cut-off).
 const MAX_FACT_BLOCKS: usize = 200_000;
+/// The same for a jump the heuristic for tables without a proven bound already resolved.
+const MAX_TRUNCATED_FACT_BLOCKS: usize = 4_000;
 /// Times a function is explored again after a jump-table proof failed on the final graph;
 /// after that it is explored once more without tables.
 const MAX_RESTARTS: usize = 4;
@@ -110,6 +115,10 @@ pub(crate) struct Explorer<'c, 'a, I: Isa> {
     blocks: Vec<Block>,
     block_calls: Vec<Call>,
     preds: Vec<(u32, u32)>,
+    /// Every predecessor of every block, grouped by block: those of block `b` are
+    /// `pred_list[pred_start[b]..pred_start[b + 1]]`.
+    pred_start: Vec<u32>,
+    pred_list: Vec<u32>,
     fact_cache: Vec<(u8, Vec<Option<RegFact>>)>,
     effect_cache: HashMap<(u32, u32, u8), RegEffect>,
     weak_hits: Vec<u32>,
@@ -155,6 +164,8 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
             blocks: Vec::new(),
             block_calls: Vec::new(),
             preds: Vec::new(),
+            pred_start: Vec::new(),
+            pred_list: Vec::new(),
             fact_cache: Vec::new(),
             effect_cache: HashMap::new(),
             weak_hits: Vec::new(),
@@ -587,6 +598,9 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
                 Kind::CondJump if !has(end) && other_function && has(block.payload) => {
                     (Kind::CondFallOut, "")
                 }
+                Kind::CondTail if !has(end) && other_function => {
+                    (Kind::CondOut, "both ways of a conditional jump leave the function")
+                }
                 Kind::CondJump | Kind::CondTail | Kind::Fallthrough if !has(end) => (
                     Kind::Unknown,
                     "the next instruction does not decode, or both ways of a conditional jump leave the function",
@@ -645,7 +659,27 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
                 preds[succ].1 = index as u32;
             });
         }
+        let (mut start, mut list) =
+            (std::mem::take(&mut self.pred_start), std::mem::take(&mut self.pred_list));
+        start.clear();
+        let mut total = 0;
+        for &(count, _) in &preds {
+            start.push(total);
+            total += count;
+        }
+        start.push(total);
+        list.clear();
+        list.resize(total as usize, 0);
+        let mut fill = start.clone();
+        for index in 0..self.blocks.len() {
+            self.for_successors(index, |succ| {
+                list[fill[succ] as usize] = index as u32;
+                fill[succ] += 1;
+            });
+        }
         self.preds = preds;
+        self.pred_start = start;
+        self.pred_list = list;
     }
 
     /// The block holding the instruction at `va` and the straight-line chain of sole
@@ -669,16 +703,71 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
             if bytes > MAX_CHAIN_BYTES || chain.iter().any(|c| c.start == block.start) {
                 break;
             }
-            let exit = match block.kind() {
-                Kind::CondJump if block.payload == to && block.end() == to => ChainExit::Plain,
-                Kind::CondJump | Kind::CondFallOut if block.payload == to => ChainExit::Taken,
-                Kind::CondJump | Kind::CondTail => ChainExit::NotTaken,
-                _ => ChainExit::Plain,
-            };
-            chain.insert(0, ChainBlock { start: block.start, end: block.end(), exit });
+            chain.insert(0, ChainBlock { start: block.start, end: block.end(), exit: exit_into(&block, to) });
             current = pred as usize;
         }
         chain
+    }
+
+    /// A jump whose chain of sole predecessors starts at a block with several predecessors (a
+    /// dispatch block that each way into it guards on its own: MSVC's `if (c == '\n') ...;
+    /// switch (c + 1)`) is proven once per predecessor, each time on that predecessor's chain
+    /// followed by `chain`. Every execution that reaches the jump enters the chain's first block
+    /// from one of them, so when each proof is a table with a proven bound, and all are the same
+    /// table read by the same instruction (each list of targets a prefix of the longest), the
+    /// longest is the table. Anything else proves nothing.
+    fn prove_by_predecessors(&mut self, chain: &[ChainBlock]) -> Option<JumpProof> {
+        let top_start = chain.first()?.start;
+        let top = self.block_at(top_start)?;
+        let count = self.preds[top].0 as usize;
+        if top_start == self.entry || !(2..=MAX_SPLIT_PREDECESSORS).contains(&count) {
+            return None;
+        }
+        let mut preds: Vec<usize> = self
+            .pred_list
+            .get(self.pred_start[top] as usize..self.pred_start[top + 1] as usize)?
+            .iter()
+            .map(|&p| p as usize)
+            .collect();
+        preds.dedup();
+        let mut best: Option<TableProof> = None;
+        let mut hits = Vec::new();
+        for pred in preds {
+            let block = self.blocks[pred];
+            let mut path = self.chain(block.start);
+            if path.iter().any(|p| chain.iter().any(|c| c.start == p.start)) {
+                return None;
+            }
+            if let Some(last) = path.last_mut() {
+                last.exit = exit_into(&block, top_start);
+            }
+            path.extend_from_slice(chain);
+            let JumpProof::Table(table) = self.prove_chain(&path, None) else { return None };
+            hits.extend_from_slice(&self.weak_hits);
+            if table.truncated {
+                return None;
+            }
+            best = match best {
+                None => Some(table),
+                Some(other) => {
+                    let (short, long) = if table.targets.len() <= other.targets.len() {
+                        (&table, &other)
+                    } else {
+                        (&other, &table)
+                    };
+                    let same = short.table_va == long.table_va
+                        && short.entry == long.entry
+                        && short.load_va == long.load_va
+                        && long.targets.starts_with(&short.targets);
+                    if !same {
+                        return None;
+                    }
+                    Some(if table.targets.len() > other.targets.len() { table } else { other })
+                }
+            };
+        }
+        self.weak_hits = hits;
+        best.map(JumpProof::Table)
     }
 
     /// For register `reg`: the fact that holds at the start of every block, by a forward
@@ -734,9 +823,9 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
     /// Proves what the indirect jump at `va` does on the current blocks.
     fn prove(&mut self, va: u32) -> JumpProof {
         let chain = self.chain(va);
-        let Some(first) = chain.first().and_then(|c| self.block_at(c.start)) else {
+        if chain.is_empty() {
             return JumpProof::Unresolved { table_like: false, needs: 0, settled: false, pointer: false };
-        };
+        }
         // The jump's own block first: most indirect jumps are tail calls through a pointer, which
         // it shows without replaying the whole chain. (A table is always proven on the whole
         // chain: a guard further up gives the exact bound.)
@@ -745,19 +834,57 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
         if matches!(quick, JumpProof::Constant(_) | JumpProof::Unresolved { settled: true, .. }) {
             return quick;
         }
-        let mut proof =
-            if chain.len() == 1 { quick } else { self.prove_with(&chain, &[RegFact::Unknown; 16]) };
-        if let JumpProof::Unresolved { needs, .. } = proof
-            && needs != 0
-            && self.blocks.len() <= MAX_FACT_BLOCKS
-        {
+        let proof = self.prove_chain(&chain, (chain.len() == 1).then_some(quick));
+        if matches!(&proof, JumpProof::Table(table) if !table.truncated) {
+            return proof;
+        }
+        let hits = self.weak_hits.clone();
+        match self.prove_by_predecessors(&chain) {
+            Some(split) => split,
+            None => {
+                self.weak_hits = hits;
+                proof
+            }
+        }
+    }
+
+    /// The proof over the whole chain; when it needs registers the chain does not set, again
+    /// with what the forward analysis knows about them at the chain's start.
+    /// `known` is that proof without facts when the caller has it already.
+    fn prove_chain(&mut self, chain: &[ChainBlock], known: Option<JumpProof>) -> JumpProof {
+        let Some(first) = chain.first().and_then(|c| self.block_at(c.start)) else {
+            return JumpProof::Unresolved { table_like: false, needs: 0, settled: false, pointer: false };
+        };
+        let mut proof = match known {
+            Some(proof) => proof,
+            None => self.prove_with(chain, &[RegFact::Unknown; 16]),
+        };
+        // (A heuristic table already explains the jump: facts are asked for it only in
+        // functions small enough that the forward analysis is cheap.)
+        let needs = match &proof {
+            JumpProof::Unresolved { needs, .. } => *needs,
+            JumpProof::Table(table) if table.truncated && self.blocks.len() <= MAX_TRUNCATED_FACT_BLOCKS => {
+                table.needs
+            }
+            _ => 0,
+        };
+        if needs != 0 && self.blocks.len() <= MAX_FACT_BLOCKS {
             let mut facts = [RegFact::Unknown; 16];
             for reg in (0..16u8).filter(|r| needs >> r & 1 != 0) {
                 let cache = self.reg_states(reg);
                 facts[usize::from(reg)] = self.fact_cache[cache].1[first].unwrap_or(RegFact::Unknown);
             }
             if facts.iter().any(|f| *f != RegFact::Unknown) {
-                proof = self.prove_with(&chain, &facts);
+                let hits = std::mem::take(&mut self.weak_hits);
+                let with_facts = self.prove_with(chain, &facts);
+                // A table without a proven bound stays unless the facts prove one.
+                if matches!(proof, JumpProof::Unresolved { .. })
+                    || matches!(&with_facts, JumpProof::Table(table) if !table.truncated)
+                {
+                    proof = with_facts;
+                } else {
+                    self.weak_hits = hits;
+                }
             }
         }
         proof
@@ -832,6 +959,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
                         targets_len: table.targets.len() as u32,
                         jump: run.last,
                         truncated: table.truncated,
+                        extent: table.extent,
                     });
                     progress = true;
                 }
@@ -910,7 +1038,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
         let ctx = self.ctx;
         let uses = |b: &Block| match b.kind() {
             Kind::IndirectJump | Kind::FallInto => true,
-            _ => b.exit_target().is_some_and(|target| !ctx.strong.get(target)),
+            _ => b.exit_targets().into_iter().flatten().any(|target| !ctx.strong.get(target)),
         };
         let entry = if ctx.strong.get(self.entry) && !self.blocks.iter().any(uses) {
             None
@@ -1017,11 +1145,9 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
         }
         let (mut exits, mut unknown, mut on_frame) = (Vec::new(), 0, 0);
         for (block, &depth) in self.blocks.iter().zip(&self.depths.at_end) {
-            let target = block.exit_target();
-            if let Some(target) = target {
-                exits.push((target, depth));
-            }
-            let leaves = target.is_some()
+            let targets = block.exit_targets();
+            exits.extend(targets.into_iter().flatten().map(|target| (target, depth)));
+            let leaves = targets[0].is_some()
                 || (matches!(block.kind(), Kind::IndirectJump | Kind::TailCall) && !block.is_import_jump());
             if self.depths.computed && leaves {
                 unknown += u32::from(depth == crate::depth::UNKNOWN);
@@ -1089,7 +1215,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
         for block in &data.blocks {
             match block.kind() {
                 Kind::Invalid => data.flags |= flag::INVALID,
-                Kind::Unknown => data.flags |= flag::UNKNOWN,
+                Kind::Unknown | Kind::CondOut => data.flags |= flag::UNKNOWN,
                 _ => {}
             }
         }
@@ -1103,6 +1229,16 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
 /// The diagnostic of a call that [`Explorer::cut_impossible_fall_ins`] took not to return.
 pub(crate) const CALL_CUT: &str =
     "call taken not to return: after it the code runs into another function with a frame on the stack";
+
+/// How the chain leaves `block` for the block that starts at `to`.
+fn exit_into(block: &Block, to: u32) -> ChainExit {
+    match block.kind() {
+        Kind::CondJump if block.payload == to && block.end() == to => ChainExit::Plain,
+        Kind::CondJump | Kind::CondFallOut if block.payload == to => ChainExit::Taken,
+        Kind::CondJump | Kind::CondTail => ChainExit::NotTaken,
+        _ => ChainExit::Plain,
+    }
+}
 
 /// Whether `bytes` are padding from start to end (an empty range is).
 fn only_padding<I: Isa>(bytes: Option<&[u8]>) -> bool {

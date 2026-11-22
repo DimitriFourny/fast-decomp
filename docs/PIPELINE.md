@@ -40,7 +40,11 @@ Opening also gathers, once, what the analysis is told about the image (`context.
 configuration's `security_cookie()`; symbols `__security_cookie` and `__stack_chk_guard` as
 globals, `.refptr.__stack_chk_guard` as a pointer to one) and the check functions (functions and
 import stubs named `__stack_chk_fail`, `__stack_chk_fail_local`, `__security_check_cookie`,
-`__report_gsfailure`); the escape rule is the default (whole frame).
+`__report_gsfailure`, and a function whose first instruction is `cmp rcx, [SecurityCookie]`: MSVC's
+statically linked `__security_check_cookie`, which also gets the helper's call effect in the
+resolver); the escape rule is the default (whole frame). The functions discovery marks
+`Thunk::JumpRax` go to the lifter as `LiftOptions::through_rax` (calls of them are calls through
+`rax`, MSVC.md).
 
 ## The per-function pipeline (`worker.rs`)
 
@@ -110,7 +114,8 @@ stack premises used, structure
 (`graph lift optimize analyze types structure emit verify`).
 
 The text is a C comment header (name and address; bytes, blocks, instructions, discovery source
-and confidence, state; discovery flags; every call site with its target named, `(import)` for
+and confidence, state; the function's role: `funclet: catch block of sub_X; …`, `thunk to sub_X,
+this-adjust -0x10`, `vcall thunk: …`; discovery flags; every call site with its target named, `(import)` for
 import calls; tail calls; structure counters; the premises the stack analysis relied on, from
 `FrameInfo::premises`: `P4/P8(a) calls keep the frame`, `P8(b) saved-register slots are
 private`, `P8(c) escape floor`, `P9 stack protector removed`; diagnostics; `*/` inside names is

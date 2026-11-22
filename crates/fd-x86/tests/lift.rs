@@ -921,3 +921,24 @@ fn host_dependent_instructions_are_intrinsics() {
     assert!(text.contains("intrinsic pause()"), "{text}");
     assert_eq!(text.matches("setreg zf").count(), 2);
 }
+
+/// A call or a tail call of a function that is only `jmp rax` (Control Flow Guard's
+/// `_guard_dispatch_icall_nop`) is a call through `rax`, with no static target.
+#[test]
+fn calls_of_a_jmp_rax_stub_are_calls_through_rax() {
+    let (graph, bytes) = call_graph(false);
+    let stub = [Va(0x40_2000)];
+    let options = LiftOptions { through_rax: &stub, ..LiftOptions::default() };
+    let text = body(&lift_graph_with(&graph, &bytes, &SYSV, &options).func);
+    assert!(text.contains("v4:64 = getreg rax\n  v5 = call v4 [rdi,"), "{text}");
+    assert!(!text.contains("direct=0x402000"), "{text}");
+    let bytes = asm(&[(&[0xE9, 0xFB, 0x0F, 0x00, 0x00], "jmp 0x0000000000402000")]);
+    let mut b = FuncGraphBuilder::new();
+    let mut graph = FuncGraph::new();
+    b.begin(Va(BASE));
+    b.block(Va(BASE), Va(BASE + 5), BlockEnd::TailCall { target: Some(Va(0x40_2000)) });
+    b.finish(&mut graph).unwrap();
+    let text = body(&lift_graph_with(&graph, &bytes, &SYSV, &options).func);
+    assert!(text.contains("getreg rax\n  tailcall v"), "{text}");
+    assert!(!text.contains("direct=0x402000"), "{text}");
+}

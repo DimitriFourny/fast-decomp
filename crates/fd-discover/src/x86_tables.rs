@@ -157,6 +157,9 @@ impl Machine<'_> {
             Node::Const(c) => self.constant(c & mask(bits)),
             Node::ZExt(inner, _) if u32::from(inner) <= bits => v,
             Node::ZExt(_, x) => self.zext(bits, x),
+            // The low bits of a sign extension are those of its source (`movsxd r10, r8d`, then
+            // `cmp r10d, 15`: the compared value is `r8d`).
+            Node::SExt(inner, x) if u32::from(inner) >= bits => self.zext(bits, x),
             Node::Load { size, .. } if u32::from(size) * 8 <= bits => v,
             _ => self.intern(Node::ZExt(bits as u8, v)),
         }
@@ -253,29 +256,32 @@ impl Machine<'_> {
         Some(out)
     }
 
-    /// The proven unsigned maximum of `v`, and whether a guard on the chain established it.
+    /// The proven unsigned maximum of `v`, and whether a guard on the chain established it. A
+    /// bound carried through an extension, an addition or a shift from a guarded value is
+    /// guarded too (`cmp ecx, 29; ja default; movsxd rax, ecx`: the guard bounds `rax`).
     fn bound(&self, v: V) -> Option<(u64, bool)> {
         let structural = match self.node(v) {
-            Node::Const(c) => Some(c),
+            Node::Const(c) => Some((c, false)),
             Node::ZExt(bits, x) => {
                 let cap = mask(u32::from(bits));
-                Some(self.bound(x).map_or(cap, |(m, _)| m.min(cap)))
+                Some(self.bound(x).filter(|&(m, _)| m <= cap).unwrap_or((cap, false)))
             }
             Node::SExt(bits, x) => {
                 // Not negative at `bits` wide: the extension changes nothing.
-                self.bound(x).map(|(m, _)| m).filter(|&m| m <= mask(u32::from(bits) - 1))
+                self.bound(x).filter(|&(m, _)| m <= mask(u32::from(bits) - 1))
             }
-            Node::Load { size, .. } if size < 8 => Some(mask(u32::from(size) * 8)),
-            Node::Add(x, c) if c < 1 << 63 => self.bound(x).and_then(|(m, _)| m.checked_add(c)),
+            Node::Load { size, .. } if size < 8 => Some((mask(u32::from(size) * 8), false)),
+            Node::Add(x, c) if c < 1 << 63 => self.bound(x).and_then(|(m, g)| Some((m.checked_add(c)?, g))),
             Node::Shl(x, n) => {
-                self.bound(x).and_then(|(m, _)| m.checked_mul(1u64.checked_shl(u32::from(n))?))
+                self.bound(x).and_then(|(m, g)| Some((m.checked_mul(1u64.checked_shl(u32::from(n))?)?, g)))
             }
             _ => None,
         };
         let fact = self.facts.iter().filter(|f| f.value == v).min_by_key(|f| (f.max, !f.guard));
         match (structural, fact) {
-            (Some(s), Some(f)) if f.max <= s => Some((f.max, f.guard)),
-            (Some(s), _) => Some((s, false)),
+            (Some((s, _)), Some(f)) if f.max < s => Some((f.max, f.guard)),
+            (Some((s, g)), Some(f)) if f.max == s => Some((s, g || f.guard)),
+            (Some(s), _) => Some(s),
             (None, Some(f)) => Some((f.max, f.guard)),
             (None, None) => None,
         }
@@ -644,6 +650,15 @@ impl Machine<'_> {
         let max = if strict { c.checked_sub(1) } else { Some(c) };
         if let Some(max) = max {
             self.facts.push(Fact { value, max, guard: true });
+            // `movsx r14, byte [rbx]; cmp r14d, 33; ja`: the low half is not negative, so the
+            // sign extension it was cut from has the same value.
+            if let Node::ZExt(bits, wide) = self.node(value)
+                && let Node::SExt(from, _) = self.node(wide)
+                && from <= bits
+                && max <= mask(u32::from(bits) - 1)
+            {
+                self.facts.push(Fact { value: wide, max, guard: true });
+            }
         }
     }
 
@@ -961,6 +976,8 @@ fn classify(m: &Machine<'_>, image: &Image, target: V, check: &mut dyn TargetChe
 
     let end = if guarded { None } else { check.next_table(load.table) };
     let mut targets = Vec::with_capacity(max as usize + 1);
+    // Highest entry of the target table that a selector value reads.
+    let mut last_entry = 0;
     for i in 0..=max {
         let at = load.table.wrapping_add(i.wrapping_mul(u64::from(encoding.size)));
         if first_level.is_none() && end.is_some_and(|end| at >= end) {
@@ -970,6 +987,7 @@ fn classify(m: &Machine<'_>, image: &Image, target: V, check: &mut dyn TargetChe
             Some(first) => read_entry(image, first.table, first.size, i),
             None => Some(i),
         };
+        last_entry = last_entry.max(entry_index.unwrap_or(0));
         let raw = entry_index.and_then(|k| {
             if encoding.size == 8 {
                 read_pointer_entry(image, load.table, k)
@@ -989,12 +1007,37 @@ fn classify(m: &Machine<'_>, image: &Image, target: V, check: &mut dyn TargetChe
     if truncated && targets.len() < MIN_UNPROVEN_ENTRIES {
         return unresolved;
     }
+    let size = u64::from(encoding.size);
+    let extent = match first_level {
+        Some(first) => [
+            (load.table, (last_entry + 1) * size),
+            (first.table, targets.len() as u64 * u64::from(first.size)),
+        ],
+        None => [(load.table, targets.len() as u64 * size), (0, 0)],
+    };
+    // What the bound would rest on: the registers whose value at the chain start the selector
+    // depends on, when a guard on the chain bounded a value that depends on one of them too (a
+    // narrower view of the selector, `cmp edi, 5` for `rdi`): only then can a fact about such
+    // a register at the chain start turn the guard into a bound.
+    let mut bound_needs = 0;
+    if truncated {
+        let mut guarded = 0;
+        m.facts.iter().filter(|f| f.guard).for_each(|f| m.needs(f.value, &mut guarded, 0));
+        if guarded != 0 {
+            m.needs(selector, &mut bound_needs, 0);
+            if bound_needs & guarded == 0 {
+                bound_needs = 0;
+            }
+        }
+    }
     JumpProof::Table(TableProof {
         table_va: load.table,
         entry: encoding,
         load_va: first_level.map_or(load.va, |first| first.va),
         targets,
         truncated,
+        extent,
+        needs: bound_needs,
     })
 }
 

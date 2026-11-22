@@ -416,6 +416,24 @@ impl Image {
         self.t.tls
     }
 
+    /// PE: the language-specific exception handlers that unwind records name, with what their
+    /// data shows them to be (`msvc_eh`); sorted by address.
+    pub fn exception_handlers(&self) -> &[ExceptionHandler] {
+        &self.t.exception_handlers
+    }
+
+    /// PE: the funclets the handlers' data lists (catch blocks, unwind actions, SEH filters and
+    /// `__finally` blocks), sorted by start; one start can belong to several parents.
+    pub fn funclets(&self) -> &[Funclet] {
+        &self.t.funclets
+    }
+
+    /// The first funclet record starting at `va`.
+    pub fn funclet_at(&self, va: u64) -> Option<&Funclet> {
+        let at = self.t.funclets.partition_point(|f| f.start < va);
+        self.t.funclets.get(at).filter(|f| f.start == va)
+    }
+
     /// PE: address of the stack cookie (`__security_cookie`) named by the load configuration.
     pub fn security_cookie(&self) -> Option<u64> {
         self.t.security_cookie

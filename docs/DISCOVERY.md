@@ -134,7 +134,9 @@ dispatches on the flow kind; nothing is allocated.
 - **Direct jump** to the entry of another function → `TailCall` / `CondTailCall`; to anything else in
   executable memory → an edge inside the function; outside executable memory → `Unknown`.
 - **Conditional jump** whose next address is another function's entry → `CondFallOut`; if both ways
-  leave the function → `Unknown` (no block end can say it).
+  leave the function → `Unknown` in the graph (no block end can say it), but internally `CondOut`,
+  whose two targets are exits for the boundary rules (MSVC's `ja cold_part` running into a
+  shrink-wrapped part: both parts then merge).
 - **Jump whose target has no block** (inside one of this function's instructions, or undecodable at its
   first byte) → the jump becomes an exit to that address (`TailCall` / `CondTailCall`, dangling,
   diagnostic).
@@ -178,7 +180,10 @@ depth at the end of every block and whether some instruction leaves a known nega
 (*underflow*). It runs only in functions where a rule below can use the result; elsewhere every depth
 is unknown.
 
-**Depth at the entry** follows the evidence for the entry: 0 for named and called entries and for an
+**Depth at the entry** follows the evidence for the entry: 0 for named and called entries, for an entry
+of a PE image with `.pdata` that lies outside every unwind range (the Win64 unwinder takes such code to
+be a leaf: return address at `[rsp]`; this covers the pointer, gap and shared-code candidates, see
+MSVC.md), for funclets of the exception-handling data, and for an
 unwind record that describes an entry (an ordinary `.pdata` record, an FDE whose frame at its start is the
 CIE's); for a PE record with `FRAME_AT_START` (a part split off a function, its unwind codes describing the
 parent's frame), the size of the frame its unwind codes describe (`UWOP_PUSH_NONVOL`, `ALLOC_SMALL`,
@@ -255,7 +260,10 @@ Applied in this order whenever functions changed, each pass re-exploring only th
    jumping function is explored again and absorbs it. A `Hinted` entry is merged through a jump table:
    if a table of function F is sound except that some targets are entries, and each of those fragments is
    referenced by F alone, they are part of F (the default case gcc moved to a frameless `.cold` part).
-   All fragments blocking one table merge together or not at all. A `Hinted` entry is also merged when
+   All fragments blocking one table merge together or not at all. References from a part whose PE
+   record is chained (`UnwindInfo::chain_root`) to a live function count as references of that
+   function, and do not revive a part of it as shared code: the unwind data says they are one
+   function (MSVC's parts reach each other). A `Hinted` entry is also merged when
    the stack depth says it is no function entry (rule D3: its one jumper enters it with a frame on the
    stack, or its code underflows), under the same conditions as a `Weak` one, unless the driver made it
    a function because two functions reached its code (a shared-code head, a revived part): whatever
@@ -279,6 +287,17 @@ Applied in this order whenever functions changed, each pass re-exploring only th
    (the bitmap is kept up to date by releasing a function's old blocks); the full rebuild happens only
    when an overlap was found.
 4. **noreturn** (below).
+
+Before 2, an entry of weak evidence (not `Strong`) inside the extent of a jump table another function
+proves is dropped: it is table bytes (MSVC places tables after the code, and chained records can
+start on them).
+
+**Roles.** `Function::funclet()` is the parent and kind of a function that the image's
+exception-handling data lists as a funclet (`fd_image::Image::funclets`, MSVC.md); funclet starts are
+seeded as strong entries (the runtime calls them). `Function::thunk()` names what a one-block function
+of at most 16 bytes ending in a tail call forwards to (`Isa::thunk_shape`): `Jump` (`jmp f`),
+`ThisAdjust { delta }` (`add`/`sub rcx, imm` or `lea rcx, [rcx+imm]`, then `jmp f`), `VirtualCall {
+offset }` (`mov rax, [rcx]; jmp [rax+offset]`), `JumpRax` (`jmp rax`, the CFG dispatch stub).
 
 Functions of a later stage never change earlier ones: for them the bytes owned by earlier functions are
 boundaries (a jump into such bytes is a dangling exit), and a call from them into the middle of an
@@ -349,10 +368,20 @@ non-writable, and decodes to a *plausible target*: executable, not in a data ran
 decodes. One implausible entry under a guard refutes the reading of the code: nothing is claimed.
 `load_va` is the instruction that reads the entry; the selector is its index operand.
 
+**Several ways into the dispatch block.** When the chain starts at a block with 2 to 4 predecessors and
+the proof is not a bounded table, the jump is proven once per predecessor, on that predecessor's chain
+followed by the jump's; when every proof is a bounded table read by the same instruction from the same
+table, each target list a prefix of the longest, the longest is the table (every execution enters
+through one of them). A guarded bound stays guarded through extensions, additions and shifts, the low
+half of a sign extension is its source, and a bound below the sign bit on the low half of a sign
+extension bounds the extension (`movsx r14, byte [rbx]; cmp r14d, 33; ja`).
+
 When the chain does not determine a register the proof needs (a table base loaded once at the function
 entry, an index zero-extended in another block), a forward must-analysis over the function's current
 blocks gives per-register facts at the chain start: constant, "only the low *n* bits set", or unknown;
-calls keep callee-saved registers (P1). This is how the Lua VM (`lea r13,[rip+disptab]` in the prologue,
+calls keep callee-saved registers (P1); a table without a proven bound is proven again with these facts
+when a guard on the chain bounded a value that depends on a register the selector depends on (`cmp
+edi, 5` for `[base + rdi*4]`), in functions of at most 4,000 blocks. This is how the Lua VM (`lea r13,[rip+disptab]` in the prologue,
 `jmp [r13+rax*8]` at five places) and clang's loop-hoisted table bases are resolved. Functions above
 200,000 blocks get no such facts.
 
@@ -376,7 +405,9 @@ plausible entries; a lifter must treat a selector at or beyond the entries as le
 place. With the option off these jumps stay `IndirectJump`.
 
 A table whose targets include entries of `Weak`/`Hinted` functions stays unresolved in that exploration
-and reports them; the fragment pass decides (see *Function boundaries* 2). Recovered tables that lie in
+and reports them; the fragment pass decides (see *Function boundaries* 2). A table occupies its target
+table up to the highest entry the selector reaches (for a two-level table: the highest index the index
+table names) and its index table. Recovered tables that lie in
 executable memory become data ranges for the later stages.
 
 ### Pointer candidates (stage 2)
@@ -481,6 +512,7 @@ differ, are in *Stack depth: what changed* below).
 | `sqlite-gcc-O2` | 1,646 | 1,599 symbol, 42 stub, 5 entry | 0 | 48 (0) | 0 / 0 | 94.5% | 5.5% | 0 | 0 |
 | `sqlite-pe-O2.exe` | 2,188 | 2,084 unwind, 47 pointer, 37 call, 17 gap, 3 entry | 8 | 100 (0) | 0 / 1 | 97.4% | 2.6% | 0 | 0 |
 | `lua-gcc-O2` | 778 | 691 symbol, 82 stub, 5 entry | 28 | 47 (5) | 0 / 0 | 90.8% | 8.3% | 0.45% | 0 |
+| `openttd-msvc.exe` (MSVC.md) | 112,712 | 42,781 unwind, 62,376 gap, 3,134 pointer, 2,479 call, 1,913 code-ref, 28 shared, 1 entry | 19 | 534 (78) | 3 / 8 | 92.3% | 7.3% | 0.04% | 553 B |
 
 `discover_stats --check` on all of them: every `FuncGraph` validates, every block decodes instruction by
 instruction exactly to its end, and no byte is owned by two functions (godot 3.0 M blocks, node 1.8 M,
@@ -670,9 +702,9 @@ does not anchor); callee-saved register not proven 286 → 297. Verifier and che
   bound checked on a memory cell while the index sits in a register loaded in another block (SQLite's
   `yy_reduce`, 348 cases, in the `-Os` build), an index bounded by a loop counter (V8), a dispatch block
   with several predecessors each of which checked. The unproven-table heuristic recovers them, marked.
-- **MSVC's hoisted image base** across several predecessors is covered by the register facts only when
-  one write of the register reaches the jump; more complex cases stay unresolved. No MSVC binary is in
-  the corpus: the image-relative and two-level shapes are tested on hand-assembled code only.
+- **MSVC** (`big/openttd-msvc.exe`, MSVC.md): 3 table-fed jumps stay unresolved and 78 tables
+  heuristic, read by hand there; `mov rsp, r11` (MSVC's epilogue through `r11`) makes the depth
+  unknown; an `int3` after a call of an unproven noreturn callee is not used as evidence.
 - **Unresolved tables hide code.** Blocks reached only through an unresolved jump are not in the graph.
   Inside a known function range they are counted (`bytes_unreached`) and nothing is made of them;
   without ranges (code-only images) the pointer and gap stages make functions of the case blocks.
@@ -691,8 +723,8 @@ does not anchor); callee-saved register not proven 286 → 297. Verifier and che
 - **Mutually recursive noreturn functions** are not proven; functions under exception handlers are
   never inferred noreturn. Rule D2 finds the call sites of such callees when the compiler wrote nothing
   after them (godot `std::terminate` / `__cxxabiv1::__terminate`).
-- **A conditional jump both of whose ways leave the function** ends its block `Unknown` (godot 0, node 1:
-  not worth a new block end).
+- **A conditional jump both of whose ways leave the function** ends its block `Unknown` in the graph
+  (godot 0, node 1, OpenTTD 1 after its parts merge: not worth a new block end); its targets are exits.
 - **Code-only images** (bun): every result of stages 2 and 3 is a heuristic. Targets of unresolved
   absolute tables are accepted as functions; data inside code that happens to decode cleanly is too.
 - **Images whose executable ranges lie beyond 2 GiB from the image base** are ignored with a diagnostic.

@@ -257,6 +257,21 @@ fn report(file: &str, program: &Program, threads: usize, load: f64, wall: f64, c
     println!("interior calls           {}", s.interior_calls);
     println!("rejected candidates      {}", s.rejected_candidates);
     println!("diagnostics              {}", program.diagnostics().len());
+    let funclets = program.functions().filter(|f| f.funclet().is_some()).count();
+    let mut thunks = [0usize; 4];
+    for t in program.functions().filter_map(|f| f.thunk()) {
+        thunks[match t {
+            fd_discover::Thunk::Jump { .. } => 0,
+            fd_discover::Thunk::ThisAdjust { .. } => 1,
+            fd_discover::Thunk::VirtualCall { .. } => 2,
+            fd_discover::Thunk::JumpRax => 3,
+        }] += 1;
+    }
+    println!("funclets                 {funclets}");
+    println!(
+        "thunks                   {} jump, {} this-adjust, {} vcall, {} jmp rax",
+        thunks[0], thunks[1], thunks[2], thunks[3]
+    );
 }
 
 fn phases(timings: &Timings) {

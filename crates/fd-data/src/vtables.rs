@@ -154,7 +154,11 @@ impl Vtables {
         }
         // The layout of a table without RTTI is two words; in an image with no sign of C++ a run
         // of function pointers behind two zero words is a C structure of callbacks.
-        if !is_cplusplus(view, &out) {
+        // Nor in an image whose C++ is MSVC's: its tables have a complete object locator in
+        // front, never an offset-to-top (MSVC images start their initializer arrays, function
+        // pointer tables in read-only data, with zero words).
+        let msvc = out.tables.iter().any(|t| t.evidence.0 & Evidence::MSVC.0 != 0);
+        if msvc || !is_cplusplus(view, &out) {
             for table in &mut out.tables {
                 table.evidence.0 &= !Evidence::LAYOUT.0;
             }
@@ -574,11 +578,14 @@ mod tests {
             bytes[0x20 + 4 * i..0x24 + 4 * i].copy_from_slice(&v.to_le_bytes());
         }
         bytes[0x50..0x5d].copy_from_slice(b".?AVWidget@@\0");
-        let view = view(&bytes, &[(0x2008, 0x2020), (0x2010, 0x1000)]);
+        // At 0x2070, behind two zero words, a pointer to a function: Itanium's layout, which
+        // in an MSVC image is no evidence.
+        let view = view(&bytes, &[(0x2008, 0x2020), (0x2010, 0x1000), (0x2070, 0x1010)]);
         let tables = Vtables::find(&view);
         let table = &tables.tables[0];
         assert_eq!((table.va, table.evidence), (0x2010, Evidence::MSVC));
         assert_eq!(class_name(&view, table.class), Some(&b".?AVWidget@@"[..]));
+        assert!(tables.tables[1..].iter().all(|t| t.evidence.is_empty()), "{:?}", tables.tables);
     }
 
     #[test]

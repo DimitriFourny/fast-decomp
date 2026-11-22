@@ -22,7 +22,7 @@ use std::fmt;
 use fd_image::{Arch, Image};
 
 pub use driver::Timings;
-pub use program::{CallEdge, Confidence, FuncId, Function, Program, Source, Stats};
+pub use program::{CallEdge, Confidence, FuncId, Function, Program, Source, Stats, Thunk};
 
 /// What the caller knows and wants.
 #[derive(Clone, Copy)]

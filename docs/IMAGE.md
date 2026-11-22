@@ -43,6 +43,7 @@ for w in image.warnings() { eprintln!("{w}"); }
 | `debug_info()` | CodeView (PDB path, GUID, age), build id, `.gnu_debuglink`, `has_dwarf`, Mach-O UUID |
 | `tls()` | `Tls { template_va, template_size, mem_size, align, index_va }` |
 | `security_cookie()` | PE load-config `SecurityCookie` address |
+| `exception_handlers()`, `funclets()`, `funclet_at(va)` | PE: language-specific handlers classified by their data (`CxxFh3`, `CxxFh4`, `Seh`) and the funclets their data lists (`Catch`, `Unwind`, `SehFilter`, `SehFinally`, with the parent); see [MSVC.md](MSVC.md) |
 
 Names are `&str` slices of the file, raw (no demangling, Mach-O keeps its leading `_`). A name that is
 not UTF-8 is cut at its first invalid byte. ELF `.symtab` names of versioned symbols contain the
@@ -250,7 +251,9 @@ exercised. `FD_IMAGE_MUTATION_ROUNDS=150000` runs the same with 1.8 million muta
 - Debug information (PDB, DWARF, STABS), demangling, strings, instruction decoding, PE thunk discovery.
 - PE: resources, bound imports, CLR metadata, certificates, the rich header, base relocation types other
   than `DIR64`, load-config fields other than the cookie and the guard function table, unwind codes,
-  VA-based (pre-2001) delay-import descriptors.
+  VA-based (pre-2001) delay-import descriptors. Of the MSVC exception data (`msvc_eh.rs`) only what
+  names funclets: try ranges, IP-to-state maps (validated, not exposed), catch types and
+  continuation addresses are not exposed; gcc's LSDA behind `__gxx_personality_seh0` is not read.
 - ELF: `REL` tables (x86-64 uses `RELA`), Android packed relocations, `SHN_XINDEX`, version definitions,
   TLS relocations (their slots read as raw bytes), `.gnu_debugdata`, compressed sections, PLT stubs of
   files without section headers.

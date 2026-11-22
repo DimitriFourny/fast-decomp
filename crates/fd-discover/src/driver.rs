@@ -119,6 +119,12 @@ pub(crate) struct Driver<'a, I: Isa> {
     /// by its static control flow (exception landing pads, cases of an unresolved jump table):
     /// no function is made of it.
     hint_ranges: Vec<(u32, u32)>,
+    /// PE chained unwind records: the start of each part and the start of the primary record
+    /// of its function (`UnwindInfo::chain_root`).
+    chain_roots: AddrMap<u32>,
+    /// A PE image with `.pdata`: code outside every unwind range is unwound as a leaf, with the
+    /// return address at `[rsp]` (see `entry_depth_outside_records`).
+    leaf_unwinding: bool,
     /// Candidate bytes that were tried and rejected.
     junk: Bits,
     /// Code that directly follows a call proven not to return and that nothing else reaches:
@@ -187,6 +193,19 @@ impl<'a, I: Isa> Driver<'a, I> {
             handler_ranges,
             unwind_unreliable: image.warnings().iter().any(|w| w.table == Table::Unwind),
             stub_ranges,
+            chain_roots: image
+                .function_hints()
+                .iter()
+                .filter(|h| options.use_hints && h.flags.contains(HintFlags::CHAINED))
+                .filter_map(|h| {
+                    let root = image.unwind_info(h)?.chain_root;
+                    Some((ctx.space.code_rva(h.start)?, ctx.space.code_rva(root)?))
+                })
+                .filter(|(part, root)| part != root)
+                .collect(),
+            leaf_unwinding: image.format() == Format::Pe
+                && options.use_hints
+                && image.function_hints().iter().any(|h| h.source == HintSource::Pdata),
             hint_ranges,
             junk,
             dead,
@@ -336,6 +355,13 @@ impl<'a, I: Isa> Driver<'a, I> {
                 HintSource::Symbol => continue,
             };
             self.add_function(rva, Source::UnwindHint, evidence);
+        }
+        // A funclet is called by the exception-handling runtime (`_CallSettingFrame`): it is
+        // entered like a function, whether or not it has an unwind record of its own.
+        for funclet in image.funclets() {
+            if let Some(rva) = code(self, funclet.start) {
+                self.add_function(rva, Source::UnwindHint, Evidence::Strong);
+            }
         }
         // A fragment runs on the frame of the function it was split off: its depth at the entry
         // is what its unwind record says, or unknown.
@@ -517,6 +543,7 @@ impl<'a, I: Isa> Driver<'a, I> {
                 break;
             }
             if self.timed("stale entries", Self::requeue_stale)
+                || self.timed("table entries", Self::drop_entries_in_tables)
                 || self.timed("merge fragments", Self::merge_weak)
                 || self.timed("shared code", Self::split_shared)
                 || self.timed("noreturn", Self::infer_noreturn)
@@ -529,6 +556,52 @@ impl<'a, I: Isa> Driver<'a, I> {
 
     fn live(&self) -> impl ParallelIterator<Item = (u32, &Func)> {
         self.funcs.par_iter().enumerate().filter(|(_, f)| f.alive && f.explored).map(|(i, f)| (i as u32, f))
+    }
+
+    /// An entry of weak evidence inside the bytes of a jump table whose bound another function
+    /// proves is no function: MSVC places tables in `.text` after the code, and a chained unwind
+    /// record of the function's last part can start on them (OpenTTD: two records whose
+    /// "code" was a table of image-relative offsets).
+    fn drop_entries_in_tables(&mut self) -> bool {
+        let ctx = &self.ctx;
+        let mut inside: Vec<u32> = self
+            .live()
+            .flat_map_iter(|(_, f)| {
+                f.data.tables.iter().filter(|t| !t.truncated).flat_map(|t| t.extent).filter(|e| e.1 != 0)
+            })
+            .filter_map(|(va, len)| Some((ctx.space.code_rva(va)?, ctx.space.rva(va.checked_add(len)?)?)))
+            .flat_map_iter(|(start, end)| {
+                let mut found = Vec::new();
+                let mut at = start;
+                while let Some(entry) = ctx.entries.next_set(at, end) {
+                    if !ctx.strong.get(entry) {
+                        found.push(entry);
+                    }
+                    at = entry + 1;
+                }
+                found
+            })
+            .collect();
+        if inside.is_empty() {
+            return false;
+        }
+        inside.sort_unstable();
+        inside.dedup();
+        for entry in inside {
+            let Some(&id) = self.by_entry.get(&entry) else { continue };
+            if !self.funcs[id as usize].alive {
+                continue;
+            }
+            self.release(id);
+            self.funcs[id as usize].alive = false;
+            self.ctx.entries.clear(entry);
+            self.diags.push(Diag {
+                code: DiagCode::FunctionBoundary,
+                at: entry,
+                what: "an entry inside a jump table that another function proves is no function",
+            });
+        }
+        true
     }
 
     /// A function explored before one of the entries inside it was known is explored again: it
@@ -585,11 +658,23 @@ impl<'a, I: Isa> Driver<'a, I> {
         // Every entry short of `Strong` may turn out to be a fragment; and a part merged into
         // one function that another one leaves for is reached from two functions.
         let wanted = |rva: u32| (ctx.entries.get(rva) && !ctx.strong.get(rva)) || ctx.parts.get(rva);
+        // A part of a function that a chained unwind record names refers to the function's
+        // other parts on that function's behalf: the unwind data says they are one function.
+        let (funcs, by_entry, roots) = (&self.funcs, &self.by_entry, &self.chain_roots);
+        let on_behalf_of = |id: u32, entry: u32| -> u32 {
+            roots
+                .get(&entry)
+                .and_then(|root| by_entry.get(root))
+                .filter(|&&root| funcs.get(root as usize).is_some_and(|f| f.alive))
+                .copied()
+                .unwrap_or(id)
+        };
         // (target, function, by a jump rather than a blocked table, on the jumper's frame), in
         // function order.
         let references: Vec<(u32, u32, bool, bool)> = self
             .live()
             .flat_map_iter(|(id, func)| {
+                let id = on_behalf_of(id, func.entry);
                 let data = &func.data;
                 let jumps = data
                     .exits
@@ -604,8 +689,13 @@ impl<'a, I: Isa> Driver<'a, I> {
             .collect();
         // Such a part becomes a function again (as shared code); merging waits until the
         // functions that contain it have been explored again.
-        let mut revived: Vec<u32> =
-            references.iter().map(|r| r.0).filter(|&t| ctx.parts.get(t) && !ctx.entries.get(t)).collect();
+        let owner_id =
+            |part: u32| ctx.part_owner.get(&part).and_then(|owner| self.by_entry.get(owner)).copied();
+        let mut revived: Vec<u32> = references
+            .iter()
+            .filter(|r| ctx.parts.get(r.0) && !ctx.entries.get(r.0) && owner_id(r.0) != Some(r.1))
+            .map(|r| r.0)
+            .collect();
         if !revived.is_empty() {
             revived.sort_unstable();
             revived.dedup();
@@ -786,7 +876,8 @@ impl<'a, I: Isa> Driver<'a, I> {
             self.add_function(head, Source::SharedTail, Evidence::Hinted);
             self.mark_shared(head);
             // Shared code may run on the frames of the functions that reach it.
-            self.ctx.entry_depth.entry(head).or_insert(depth::UNKNOWN);
+            let at = self.entry_depth_outside_records(head);
+            self.ctx.entry_depth.entry(head).or_insert(at);
         }
         self.dirty.extend(sharers.iter().map(|(id, _)| *id).filter(|id| !misaligned.contains(id)));
         true
@@ -885,10 +976,9 @@ impl<'a, I: Isa> Driver<'a, I> {
         let ctx = &self.ctx;
         let mut data = ctx.data.clone();
         for func in self.funcs.iter().filter(|f| f.alive) {
-            for table in &func.data.tables {
-                let bytes = u64::from(table.targets_len) * u64::from(table.entry.size);
-                let start = ctx.space.rva(table.table_va);
-                let end = table.table_va.checked_add(bytes).and_then(|end| ctx.space.rva(end));
+            for &(va, bytes) in func.data.tables.iter().flat_map(|t| &t.extent).filter(|e| e.1 != 0) {
+                let start = ctx.space.rva(va);
+                let end = va.checked_add(bytes).and_then(|end| ctx.space.rva(end));
                 if let (Some(start), Some(end)) = (start, end)
                     && ctx.space.is_code(start)
                 {
@@ -898,6 +988,20 @@ impl<'a, I: Isa> Driver<'a, I> {
         }
         normalize_ranges(&mut data);
         self.ctx.data = data;
+    }
+
+    /// The stack depth at an entry that nothing but its code evidences. Unknown, except in a PE
+    /// image with `.pdata` for an address outside every unwind range: the Win64 unwinder takes
+    /// such code to be a leaf, with the return address at `[rsp]` and every nonvolatile register
+    /// untouched (code that ran there with a frame on the stack could not be unwound through, and
+    /// the ABI requires a function table entry for every function that allocates stack, saves a
+    /// register or calls), so it is entered at depth 0.
+    fn entry_depth_outside_records(&self, rva: u32) -> i32 {
+        if self.leaf_unwinding && range_containing(&self.hint_ranges, rva).is_none() {
+            0
+        } else {
+            depth::UNKNOWN
+        }
     }
 
     /// In an image without relocations any data word may look like a code address; ask for a
@@ -975,7 +1079,8 @@ impl<'a, I: Isa> Driver<'a, I> {
                 self.add_function(rva, source, Evidence::Weak);
                 // A stored address is not always entered by a call (the targets of a label
                 // array run on the frame of the code that jumps to them).
-                self.ctx.entry_depth.insert(rva, depth::UNKNOWN);
+                let at = self.entry_depth_outside_records(rva);
+                self.ctx.entry_depth.insert(rva, at);
             }
             self.settle();
         }
@@ -1044,7 +1149,8 @@ impl<'a, I: Isa> Driver<'a, I> {
             for rva in accepted {
                 self.add_function(rva, Source::GapScan, Evidence::Weak);
                 // Nothing says how such code is entered.
-                self.ctx.entry_depth.insert(rva, depth::UNKNOWN);
+                let at = self.entry_depth_outside_records(rva);
+                self.ctx.entry_depth.insert(rva, at);
             }
             self.settle();
         }
@@ -1218,6 +1324,11 @@ fn may_return(func: &Func, ctx: &Ctx<'_>) -> bool {
                     return true;
                 }
                 follow(block.payload);
+            }
+            Kind::CondOut => {
+                if !never(block.payload) || !never(block.end()) {
+                    return true;
+                }
             }
             Kind::Fallthrough => follow(block.end()),
             Kind::Jump => follow(block.payload),

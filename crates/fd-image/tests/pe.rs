@@ -4,8 +4,8 @@
 mod support;
 
 use fd_image::{
-    Abi, Arch, Binding, Bytes, DataKind, EntryKind, Format, HintFlags, HintSource, Image, LoadError, Perm,
-    SectionKind, SymbolKind, SymbolSource, Table,
+    Abi, Arch, Binding, Bytes, DataKind, EntryKind, Format, FuncletKind, HandlerKind, HintFlags, HintSource,
+    Image, LoadError, Perm, SectionKind, SymbolKind, SymbolSource, Table,
 };
 use support::synth::{self, PE_BASE, Pe, PeSection, SCN_BSS, SCN_CODE, SCN_DATA, SCN_RDATA};
 use support::{binutils, fixtures};
@@ -701,4 +701,79 @@ fn broken_optional_tables_cost_a_warning_not_the_image() {
     intact(&image);
     assert!(warned(&image, Table::Exports));
     assert_eq!(image.exports().len(), 0);
+}
+
+/// The MSVC exception-handling data a handler is given names the funclets: FH4 (compressed),
+/// FH3 (with its magic) and SEH scope tables; `__GSHandlerCheck`'s cookie offset is none of
+/// them. A handler whose records do not all parse is not classified.
+#[test]
+fn msvc_exception_handler_data_names_the_funclets() {
+    let build = |broken: bool| {
+        let mut pdata = synth::Bytes::new();
+        for (start, unwind) in [(0x1000, 0x5000), (0x1100, 0x5010), (0x1200, 0x5020), (0x1300, 0x5060)] {
+            pdata.u32(start).u32(start + 0x40).u32(unwind);
+        }
+        if broken {
+            pdata.u32(0x1400).u32(0x1440).u32(0x5070);
+        }
+        let mut x = synth::Bytes::new();
+        let ehandler = 1 | 1 << 3;
+        x.u8(ehandler).u8(0).u8(0).u8(0).u32(0x1f00).u32(0x5100); // FH4
+        x.pad_to(0x10).u8(ehandler).u8(0).u8(0).u8(0).u32(0x1f10).u32(0x5200); // FH3
+        x.pad_to(0x20).u8(ehandler).u8(0).u8(0).u8(0).u32(0x1f20).u32(2); // SEH, two scopes
+        x.u32(0x1200).u32(0x1210).u32(0x1850).u32(0x1210); // filter, __except body
+        x.u32(0x1200).u32(0x1220).u32(0x1860).u32(0); // __finally
+        x.pad_to(0x60).u8(ehandler).u8(0).u8(0).u8(0).u32(0x1f30).u32(0x48); // GS cookie offset
+        x.pad_to(0x70).u8(ehandler).u8(0).u8(0).u8(0).u32(0x1f00).u32(0x1000); // FH4 data in code
+        // FuncInfo4: unwind map and try-block map present.
+        x.pad_to(0x100).u8(0x18).u32(0x5140).u32(0x5160).u32(0x5180);
+        // Unwind map: 2 entries, a destructor with its frame offset 0x20, then a funclet.
+        x.pad_to(0x140).u8(2 << 1).u8(1 << 1).u32(0x1820).u8(0x20 << 1).u8(3 << 1).u32(0x1810);
+        // Try-block map: 1 entry (0, 0, 1), handlers at 0x5170: one, the catch funclet.
+        x.pad_to(0x160).u8(1 << 1).u8(0).u8(0).u8(1 << 1).u32(0x5170);
+        x.pad_to(0x170).u8(1 << 1).u8(0).u32(0x1800);
+        // IP-to-state map: 2 entries.
+        x.pad_to(0x180).u8(2 << 1).u8(0x10 << 1).u8(1 << 1).u8(0x10 << 1).u8(0);
+        // FuncInfo (FH3) with one unwind entry and one try block of one catch.
+        x.pad_to(0x200).u32(0x1993_0522).u32(1).u32(0x5240).u32(1).u32(0x5250);
+        x.u32(0).u32(0).u32(0).u32(0).u32(0);
+        x.pad_to(0x240).u32(u32::MAX).u32(0x1840);
+        x.pad_to(0x250).u32(0).u32(0).u32(1).u32(1).u32(0x5270);
+        x.pad_to(0x270).u32(0).u32(0).u32(0).u32(0x1830).u32(0x38);
+        let mut pe = Pe::default();
+        let pdata_size = pdata.len() as u32;
+        pe.sections = vec![
+            PeSection::new(".text", 0x1000, SCN_CODE, vec![0xcc; 0x1000]),
+            PeSection::new(".pdata", 0x4000, SCN_RDATA, pdata.0),
+            PeSection::new(".rdata", 0x5000, SCN_RDATA, x.0),
+        ];
+        pe.dirs[3] = (0x4000, pdata_size);
+        parse(&pe)
+    };
+    let image = build(false);
+    let handlers: Vec<_> =
+        image.exception_handlers().iter().map(|h| (h.va - BASE, h.kind, h.functions)).collect();
+    assert_eq!(
+        handlers,
+        [(0x1f00, HandlerKind::CxxFh4, 1), (0x1f10, HandlerKind::CxxFh3, 1), (0x1f20, HandlerKind::Seh, 1)]
+    );
+    let funclets: Vec<_> =
+        image.funclets().iter().map(|f| (f.start - BASE, f.kind, f.parent - BASE)).collect();
+    assert_eq!(
+        funclets,
+        [
+            (0x1800, FuncletKind::Catch, 0x1000),
+            (0x1810, FuncletKind::Unwind, 0x1000),
+            (0x1830, FuncletKind::Catch, 0x1100),
+            (0x1840, FuncletKind::Unwind, 0x1100),
+            (0x1850, FuncletKind::SehFilter, 0x1200),
+            (0x1860, FuncletKind::SehFinally, 0x1200),
+        ]
+    );
+    assert_eq!(image.funclet_at(BASE + 0x1810).map(|f| f.parent), Some(BASE + 0x1000));
+    assert_eq!(image.funclet_at(BASE + 0x1820), None, "a destructor named with its object is no funclet");
+    // A second FH4 record whose data does not parse: the handler is not classified.
+    let image = build(true);
+    assert!(image.exception_handlers().iter().all(|h| h.va != BASE + 0x1f00));
+    assert!(image.funclets().iter().all(|f| f.parent != BASE + 0x1000));
 }

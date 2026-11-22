@@ -134,6 +134,10 @@ pub(crate) struct Tables {
     pub debug: DebugRows,
     pub tls: Option<Tls>,
     pub security_cookie: Option<u64>,
+    /// Sorted by handler address.
+    pub exception_handlers: Vec<ExceptionHandler>,
+    /// Sorted by `(start, parent, kind)`.
+    pub funclets: Vec<Funclet>,
     pub arena: String,
     pub warnings: Vec<LoadWarning>,
 }
@@ -164,6 +168,8 @@ impl Tables {
             debug: DebugRows::default(),
             tls: None,
             security_cookie: None,
+            exception_handlers: Vec::new(),
+            funclets: Vec::new(),
             arena: String::new(),
             warnings: Vec::new(),
         }

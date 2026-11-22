@@ -166,7 +166,7 @@ relocations), the raw value (images without), or an import slot of `__cxa_pure_v
 | `symbol` | a `_ZTV…` symbol covers the header; class name: the symbol without `_ZTV` |
 | `rtti` | Itanium: the word before points to a `type_info` (its first word points into a `__cxxabiv1` type-info vtable: an import, a slot into a `_ZTVN10__cxxabiv1` symbol, or without symbols a slot into read-only data; its second word points at a mangled type name: `6Object`, `N5Godot4NodeE`, `St9type_info`); the word before that an offset-to-top (not relocated, 0 or negative, above -16 MiB); class name: the type name |
 | `msvc` | the word before points to an `RTTICompleteObjectLocator` (signature 1, self RVA matching) whose type descriptor's name is `.?AV…`/`.?AU…` |
-| `layout` | Itanium without RTTI: an offset-to-top and a 0 typeinfo word in front; only in an image that shows C++ (a table with `symbol`/`rtti`/`msvc`, a `_Z` symbol, or a C++-only import such as `__cxa_pure_virtual`, `__gxx_personality_v0`) |
+| `layout` | Itanium without RTTI: an offset-to-top and a 0 typeinfo word in front; only in an image that shows C++ (a table with `symbol`/`rtti`, a `_Z` symbol, or a C++-only import such as `__cxa_pure_virtual`, `__gxx_personality_v0`) and has no table with `msvc` evidence (MSVC's C++ has no offset-to-top; its initializer arrays begin with zero words) |
 | `stored` | some function stores the address point into memory (the scan's `stored`) |
 
 Runs without evidence (C structures of callbacks) are kept but not listed. Entries: slot index →

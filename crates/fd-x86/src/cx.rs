@@ -89,6 +89,8 @@ pub(crate) struct Lifter<'a, 'f> {
     /// The selector of the block's jump table, captured at the table load.
     pub selector: Option<Inst>,
     pub resolver: Option<&'a dyn crate::lift::CallResolver>,
+    /// `LiftOptions::through_rax`.
+    pub through_rax: &'a [Va],
 }
 
 impl<'a, 'f> Lifter<'a, 'f> {
@@ -109,6 +111,7 @@ impl<'a, 'f> Lifter<'a, 'f> {
             class_of_last: Class::Exact,
             selector: None,
             resolver: None,
+            through_rax: &[],
         }
     }
 
