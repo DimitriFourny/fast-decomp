@@ -420,8 +420,11 @@ not the default (section 2).
   and reloaded (gcc's DRAP in realigned `main`) is an escape.
 - A canary is recognised only in the shapes of section 7; a protector with a canary slot whose address
   escapes stays.
-- MSVC's `__security_check_cookie` is kept until the call's register effect is supplied (pipeline
-  resolver); Win64 stack probes need the same to give a constant frame.
+- MSVC's `__security_check_cookie` is removed when the pipeline supplies its register effect (by
+  name, or for a statically linked one recognised by its `cmp rcx, [cookie]`, MSVC.md: OpenTTD
+  3,726 of 3,829 protectors); MSVC's `__chkstk` preserves `rax` by its own summary (all 78 callers
+  in OpenTTD have a constant frame). A cookie slot whose address is also the end of a frame
+  array escapes and stays (103 in OpenTTD).
 - The asynchronous zone below the stack pointer is checked only at calls (compiled code keeps nothing
   below `rsp - red_zone`).
 - Liveness has a size cut-off (section 3); `holds_entry` looks at 64 values at most.
