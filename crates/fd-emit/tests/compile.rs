@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use fd_emit::{EmitOptions, EmitScratch, Facts, NoNames, PRELUDE};
+use fd_emit::{AddressKind, EmitOptions, EmitScratch, Facts, Names, NoNames, PRELUDE};
 use fd_ir::test_isa::{ABI, ISA, R0};
 use fd_ir::{
     Builder, EventKind, Form, Function, HashOracle, IntCC, Interp, Memory, Op, RegState, Trace, Ty, Va,
@@ -34,8 +34,12 @@ fn scratch_dir(name: &str) -> PathBuf {
 }
 
 fn emit_text(prepared: &Prepared, scratch: &mut EmitScratch) -> String {
+    emit_named(prepared, &NoNames, scratch)
+}
+
+fn emit_named(prepared: &Prepared, names: &dyn Names, scratch: &mut EmitScratch) -> String {
     let facts = Facts::default();
-    let input = prepared.input(&ABI, &facts, &NoNames, EmitOptions::default());
+    let input = prepared.input(&ABI, &facts, names, EmitOptions::default());
     if let Err(error) = fd_emit::check_ast(&input, &[1, 2, 3]) {
         panic!("{error}\n{}", support::ir_text(&prepared.func));
     }
@@ -394,6 +398,24 @@ fn random_pure_programs_compute_what_the_ir_computes() {
     run_compiled("pure_programs", &random_functions(150, &GenOptions::PURE_INT, 90_000));
 }
 
+/// Names a third of the pointer-sized constants a string literal, a third data, a third code:
+/// symbols then stand wherever constants do (assignments, returns, arithmetic, stores,
+/// comparisons, call arguments) and must convert like any pointer.
+struct SymbolNames;
+
+impl Names for SymbolNames {
+    fn string_literal(&self, va: Va) -> Option<&[u8]> {
+        (va.0 % 3 == 0).then_some(b"text \"quoted\"\n")
+    }
+
+    fn address_kind(&self, va: Va) -> AddressKind {
+        match va.0 % 3 {
+            1 => AddressKind::Data,
+            _ => AddressKind::Code,
+        }
+    }
+}
+
 /// Functions with memory, calls, unknown effects and traps compile (`gcc -fsyntax-only -Wall`
 /// with a declaration of every callee).
 #[test]
@@ -407,10 +429,16 @@ fn integer_programs_compile() {
     let mut source = String::from("#include \"fd_prelude.h\"\n");
     let mut body = String::new();
     let mut callees = std::collections::BTreeSet::new();
+    let mut data = std::collections::BTreeSet::new();
     for func in random_functions(150, &GenOptions::INT, 95_000) {
         let prepared = prepare(func);
-        let text = emit_text(&prepared, &mut scratch);
+        let text = emit_named(&prepared, &SymbolNames, &mut scratch);
         let own = format!("sub_{:x}", prepared.func.va.0);
+        for (at, _) in text.match_indices("&g_") {
+            let name: String =
+                text[at + 1..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+            data.insert(name);
+        }
         for (at, _) in text.match_indices("sub_") {
             let name: String =
                 text[at..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
@@ -425,6 +453,9 @@ fn integer_programs_compile() {
     // The intrinsics of the test ISA.
     source.push_str("void cpuid();\nuint64_t rdtsc(void);\nuint32_t crc32(uint32_t, uint8_t);\n");
     source.push_str("extern const uint64_t __clobbered_r0, __clobbered_r2, __clobbered_r3;\n");
+    for name in &data {
+        writeln!(source, "extern uint8_t {name};").unwrap();
+    }
     for callee in &callees {
         writeln!(source, "uint64_t {callee}();").unwrap();
     }
