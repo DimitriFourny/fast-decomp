@@ -351,6 +351,16 @@ fn guarded_switch(
     head: impl Fn(&mut CodeAssembler, CodeLabel) -> Result<(), IcedError>,
     index: AsmRegister64,
 ) -> (fd_image::Image, Vec<u64>) {
+    guarded_switch_with(head, index, false)
+}
+
+/// [`guarded_switch`]; with `chained_table`, a chained unwind record also starts on the table
+/// (returned as the sixth address).
+fn guarded_switch_with(
+    head: impl Fn(&mut CodeAssembler, CodeLabel) -> Result<(), IcedError>,
+    index: AsmRegister64,
+    chained_table: bool,
+) -> (fd_image::Image, Vec<u64>) {
     let base = PE_TEXT - 0x1000;
     let build = |table: u64, cases: &[u64]| {
         asm_at(PE_TEXT, |a| -> R {
@@ -377,7 +387,10 @@ fn guarded_switch(
     let (text, at2) = build(at[6], &at[1..5]);
     assert_eq!(at, at2);
     let records = [Unwind { start: at[0], end: at[6], prolog: 0, codes: &[] }];
-    (mini_pe_chained(&text, &records, &[], at[0]), at[..5].to_vec())
+    let chained: &[(u64, u64, usize)] = if chained_table { &[(at[6], at[6] + 16, 0)] } else { &[] };
+    let mut addresses = at[..5].to_vec();
+    addresses.push(at[6]);
+    (mini_pe_chained(&text, &records, chained, at[0]), addresses)
 }
 
 fn assert_proven_switch(image: &fd_image::Image, at: &[u64]) {
@@ -534,4 +547,23 @@ fn funclets_and_thunks_are_marked() {
     assert_eq!(function(at[6]).thunk(), Some(Thunk::ThisAdjust { target: Va(at[0]), delta: -16 }));
     assert_eq!(function(at[7]).thunk(), Some(Thunk::VirtualCall { offset: 0x18 }));
     assert_eq!(function(at[2]).thunk(), None, "rdx is no `this`");
+}
+
+/// A chained unwind record that starts on a jump table the parent proves (MSVC places the
+/// table right after the code it belongs to) describes no function.
+#[test]
+fn an_unwind_record_on_a_proven_jump_table_is_no_function() {
+    let (image, at) = guarded_switch_with(
+        |a, default| {
+            a.cmp(ecx, 3)?;
+            a.ja(default)?;
+            a.mov(eax, ecx)
+        },
+        rax,
+        true,
+    );
+    let program = run(&image);
+    check_graphs(&image, &program);
+    assert!(!is_function(&program, at[5]), "{:?}", program.diagnostics());
+    assert_proven_switch(&image, &at[..5]);
 }

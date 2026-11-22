@@ -543,6 +543,7 @@ impl<'a, I: Isa> Driver<'a, I> {
                 break;
             }
             if self.timed("stale entries", Self::requeue_stale)
+                || self.timed("table entries", Self::drop_entries_in_tables)
                 || self.timed("merge fragments", Self::merge_weak)
                 || self.timed("shared code", Self::split_shared)
                 || self.timed("noreturn", Self::infer_noreturn)
@@ -555,6 +556,52 @@ impl<'a, I: Isa> Driver<'a, I> {
 
     fn live(&self) -> impl ParallelIterator<Item = (u32, &Func)> {
         self.funcs.par_iter().enumerate().filter(|(_, f)| f.alive && f.explored).map(|(i, f)| (i as u32, f))
+    }
+
+    /// An entry of weak evidence inside the bytes of a jump table whose bound another function
+    /// proves is no function: MSVC places tables in `.text` after the code, and a chained unwind
+    /// record of the function's last part can start on them (OpenTTD: two records whose
+    /// "code" was a table of image-relative offsets).
+    fn drop_entries_in_tables(&mut self) -> bool {
+        let ctx = &self.ctx;
+        let mut inside: Vec<u32> = self
+            .live()
+            .flat_map_iter(|(_, f)| {
+                f.data.tables.iter().filter(|t| !t.truncated).flat_map(|t| t.extent).filter(|e| e.1 != 0)
+            })
+            .filter_map(|(va, len)| Some((ctx.space.code_rva(va)?, ctx.space.rva(va.checked_add(len)?)?)))
+            .flat_map_iter(|(start, end)| {
+                let mut found = Vec::new();
+                let mut at = start;
+                while let Some(entry) = ctx.entries.next_set(at, end) {
+                    if !ctx.strong.get(entry) {
+                        found.push(entry);
+                    }
+                    at = entry + 1;
+                }
+                found
+            })
+            .collect();
+        if inside.is_empty() {
+            return false;
+        }
+        inside.sort_unstable();
+        inside.dedup();
+        for entry in inside {
+            let Some(&id) = self.by_entry.get(&entry) else { continue };
+            if !self.funcs[id as usize].alive {
+                continue;
+            }
+            self.release(id);
+            self.funcs[id as usize].alive = false;
+            self.ctx.entries.clear(entry);
+            self.diags.push(Diag {
+                code: DiagCode::FunctionBoundary,
+                at: entry,
+                what: "an entry inside a jump table that another function proves is no function",
+            });
+        }
+        true
     }
 
     /// A function explored before one of the entries inside it was known is explored again: it
