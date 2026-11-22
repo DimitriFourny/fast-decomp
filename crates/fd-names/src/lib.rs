@@ -17,6 +17,7 @@ mod itanium;
 mod msvc;
 pub mod pdb;
 mod rust;
+pub mod strnames;
 
 pub use fd_image::Format;
 pub use ident::{MAX_SPELLED, fnv1a, sanitize};
