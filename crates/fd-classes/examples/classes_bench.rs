@@ -224,6 +224,9 @@ fn main() {
     if args.iter().any(|a| a == "--eval-tables") {
         eval_tables(&view, &program, &image, &pool, args.iter().any(|a| a == "--list"));
     }
+    if args.iter().any(|a| a == "--headers") {
+        headers(&view, &vtables);
+    }
     if args.iter().any(|a| a == "--single") {
         single_slot(&view, &vtables);
     }
@@ -731,4 +734,21 @@ fn single_slot(view: &View<'_>, vtables: &Vtables) {
         let around = view.symbol_containing(t.va).map(|s| (s.name, s.va, s.size));
         println!("single {:#x} {:?} -> {:?} in {:?}", t.va, t.evidence, vtables.entries_of(t), around);
     }
+}
+
+/// The words in front of the tables with only code evidence (`--headers`): Itanium's
+/// offset-to-top and typeinfo look like `[0 or negative][0]`.
+fn headers(view: &View<'_>, vtables: &Vtables) {
+    let mut counts: std::collections::BTreeMap<&'static str, u64> = Default::default();
+    for t in vtables.tables.iter().filter(|t| t.evidence == Evidence::CODE) {
+        let w = |va: u64| view.word(va);
+        let kind = match (t.va.checked_sub(16).and_then(w), t.va.checked_sub(8).and_then(w)) {
+            (_, Some(fd_data::Word::Raw(0))) if t.primary != 0 => "secondary, zero word in front",
+            (Some(fd_data::Word::Raw(o)), Some(fd_data::Word::Raw(0))) if (o as i64) <= 0 => "an Itanium header in front",
+            (_, Some(fd_data::Word::Raw(0))) => "a zero word in front",
+            _ => "other",
+        };
+        *counts.entry(kind).or_default() += 1;
+    }
+    println!("code-only tables by what is in front: {counts:?}");
 }
