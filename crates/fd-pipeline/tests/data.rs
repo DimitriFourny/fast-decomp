@@ -149,7 +149,12 @@ fn the_export_has_the_data_files() {
         ("strings.tsv", "address\tencoding\tlength\treferenced\tsection\ttext\tfunctions"),
         ("globals.tsv", "address\tname\tsection\tsize\twidths\taccess\tfunctions\tdemangled"),
         ("xrefs.tsv", "function\tname\taddress\tkind\twidths\ttarget"),
-        ("vtables.tsv", "table\tclass\tevidence\tslot\tfunction\tname\tinstallers\tclass_raw\tc_name"),
+        ("vtables.tsv", "table\tclass\tevidence\tslot\tfunction\tname\tinstallers\tclass_raw\tc_name\tclass_id"),
+        (
+            "classes.tsv",
+            "id\tname\tname_source\thierarchy\tbases\ttables\tslots\tsize\tconstructors\tdestructors\tabstract\traw\tc_name",
+        ),
+        ("methods.tsv", "class_id\tclass\ttable\toffset\tslot\tfunction\tname\towner\tkind\tstatus\tfolded\ttarget"),
     ] {
         let text = std::fs::read_to_string(dir.join(file)).expect(file);
         assert_eq!(text.lines().next(), Some(header), "{file}");
