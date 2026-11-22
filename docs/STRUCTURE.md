@@ -332,7 +332,7 @@ A `goto` is what remains when the target of an edge is neither the follow of its
 printer with labelled breaks can use them) and counted separately; C prints them as `goto`.
 
 **On real code.** `cargo run --release -p fd-structure --example goto_census -- FILE [--list]` structures
-every function of a binary (the pipeline's optimized IR, printed and parsed back; no stack analysis yet),
+every function of a binary (the IR the pipeline structures, after stack analysis, printed and parsed back),
 checks every tree with `verify_regions`, and classifies every jump C prints as `goto` by the shape around
 it, first class that applies:
 
@@ -357,35 +357,35 @@ Measured on `sqlite-gcc-O2` (1,646 functions), before this package's work and af
 | --- | --- | --- |
 | `Irreducible` | 105 | 103 |
 | `Continue` | 52 | 45 |
-| `ExitSmall` + `ExitLarge` + `ExitChain` | 1,401 + 607 + 1,276 | 3 + 1 + 32 |
-| `MultiBreak` | 151 | 155 |
-| `CondShape` | 383 | 342 |
-| `ToLatch` | 406 | 153 |
-| `KnownTest` | 544 | 442 |
-| `Threaded` | 857 | 677 |
-| `SkipsTest` | 2,012 | 1,668 |
-| `Switch` | 361 | 343 |
-| `LoopExit` | 88 | 73 |
-| `Join` | 1,717 | 1,353 |
-| total C gotos | 9,960 | 5,390 |
+| `ExitSmall` + `ExitLarge` + `ExitChain` | 1,916 + 91 + 1,276 | 3 + 1 + 26 |
+| `MultiBreak` | 151 | 154 |
+| `CondShape` | 382 | 321 |
+| `ToLatch` | 406 | 150 |
+| `KnownTest` | 543 | 426 |
+| `Threaded` | 859 | 661 |
+| `SkipsTest` | 2,012 | 1,637 |
+| `Switch` | 361 | 341 |
+| `LoopExit` | 88 | 72 |
+| `Join` | 1,715 | 1,306 |
+| total C gotos | 9,957 | 5,246 |
 
 `KnownTest` and `Threaded` (21 % of what remains) are the compiler's jump threading by construction;
 `SkipsTest` (31 %) are joins that cross, mostly made by the same threading and by tail merging: at `-O0` the
 three classes hold 143 jumps, of which 94 are `goto` statements of the source. SQLite's own source has about 1,000 `goto` statements; the remaining gotos are
-concentrated: the top 1 % of the functions hold 42 %, the top 10 % hold 88 %, and 457 of 1,646 functions
-have any (809 before). `sqlite3VdbeExec` alone has 524 (771 before; its source has 250).
+concentrated: the top 1 % of the functions hold 43 %, the top 10 % hold 88 %, and 447 of 1,646 functions
+have any (807 before). `sqlite3VdbeExec` alone has 524 (771 before; its source has 250).
 
-At `-O0` (`sqlite-gcc-O0`, 2,678 functions): 1,843 C gotos before, 372 after, in 131 functions (608 before).
+At `-O0` (`sqlite-gcc-O0`, 2,678 functions): 1,841 C gotos before, 370 after, in 129 functions (608 before).
 Mapped to the source lines of the jumps (the same build with `-g`, `addr2line`): 113 are `goto` statements of
 the source, 34 `break`s and 3 `continue`s (mostly the jump out of a loop to an empty block that the loop's
 normal exit also passes through, `unixNextSystemCall`: a block between the two exits that prints nothing but
 is a different block), 31 `return`s whose exit is too large to copy or reached through a large chain, and
-191 other jumps. By class: 87 `CondShape` (a second test that stores, calls, or computes a value that a
+189 other jumps. By class: 85 `CondShape` (a second test that stores, calls, or computes a value that a
 call's register snapshot reads), 126 `Join`, 107 `SkipsTest`, 32 `KnownTest`, the rest below 10 each.
 
 **Rotated loops.** Compilers turn `while (c) body` into `if (c) do body while (c')`. A `do-while` whose
-guard `if` leads, on its other arm, exactly where the loop exits: 78 on `sqlite-gcc-O2` (of 1,247
-`do-while`s), 3 at `-O0`. Printing them as `while` needs proof that the guard and the latch test are the same
+guard `if` leads, on its other arm, exactly where the loop exits: 77 on `sqlite-gcc-O2` (of 1,245
+`do-while`s; 116 of 1,297 before), 3 at `-O0`. Printing them as `while` needs proof that the guard and the latch test are the same
 condition on the loop's header parameters (the guard on the entry arguments, the latch on the back-edge
 arguments); that is a comparison of expressions the emitter builds, so it belongs there. The tree gives what
 it needs: the guard is the `If` whose arm starts with (or falls into) the `Loop` node, and the latch is the
@@ -404,23 +404,24 @@ at the top of `dump.rs` and used by the tests.
 ## 7. Measured
 
 **Real code**, `goto_census` on every function (godot: the 20,000 functions with the smallest hash of their
-address, as `selfcheck --sample`, under `tools/heavy -m 6G`), main as of this work against this branch.
+address, as `selfcheck --sample`, under `tools/heavy -m 6G`), `main` at dda74f1 (stack analysis before
+structuring) against this branch.
 `verify_regions` passes on every function of every binary. No function of any of them has more gotos than
 before (compared function by function).
 
 | binary | C gotos | gotos | labels | ifs | loops while / do-while / endless | short-circuit | max depth | nested >=4 | copies (IR insts) | functions with a goto |
 |---|---|---|---|---|---|---|---|---|---|---|
-| sqlite-gcc-O2 | 9960 -> 5390 | 9550 -> 5103 | 4567 -> 2909 | 24229 -> 24884 | 171/1297/853 -> 222/1247/852 | 1612 -> 1631 | 24 -> 24 | 43% -> 31% | 8944 (114668) | 809 of 1646 -> 457 |
-| sqlite-clang-O2 | 9605 -> 5346 | 9158 -> 5021 | 4458 -> 2998 | 28267 -> 28817 | 163/1761/1010 -> 168/1773/993 | 1687 -> 1703 | 26 -> 23 | 46% -> 35% | 8610 (100283) | 900 of 1640 -> 571 |
-| sqlite-gcc-O0 | 1843 -> 372 | 1814 -> 359 | 871 -> 206 | 12992 -> 13113 | 806/87/509 -> 798/83/521 | 1465 -> 1473 | 18 -> 18 | 29% -> 24% | 3316 (29198) | 608 of 2678 -> 131 |
-| sqlite-pe-O2.exe | 10514 -> 5793 | 10029 -> 5448 | 4868 -> 3186 | 30690 -> 31157 | 172/2046/1063 -> 176/2044/1061 | 1955 -> 1968 | 26 -> 24 | 44% -> 33% | 9089 (93984) | 1062 of 2188 -> 627 |
-| lua-gcc-O2 | 1786 -> 1037 | 1718 -> 1018 | 666 -> 343 | 3741 -> 3800 | 11/203/160 -> 13/181/180 | 192 -> 194 | 12 -> 10 | 21% -> 17% | 1251 (13488) | 207 of 778 -> 88 |
-| m-gcc-O2 | 1 -> 0 | 1 -> 0 | 1 -> 0 | 50 -> 50 | 0/12/1 -> 0/11/2 | 0 -> 0 | 4 -> 4 | 1% -> 1% | 2 (22) | 1 of 34 -> 0 |
-| godot | 56920 -> 31903 | 55334 -> 30863 | 29876 -> 19347 | 211616 -> 214290 | 822/10033/5266 -> 860/9916/5345 | 26418 -> 26699 | 85 -> 85 | 37% -> 29% | 47127 (532750) | 7249 of 20000 -> 3903 |
+| sqlite-gcc-O2 | 9957 -> 5246 | 9547 -> 4963 | 4565 -> 2843 | 24226 -> 25078 | 171/1297/853 -> 223/1245/853 | 1615 -> 1641 | 24 -> 24 | 43% -> 31% | 9748 (87806) | 807 of 1646 -> 447 |
+| sqlite-clang-O2 | 9601 -> 5208 | 9154 -> 4892 | 4456 -> 2944 | 28259 -> 28940 | 163/1761/1010 -> 168/1770/996 | 1695 -> 1715 | 26 -> 23 | 46% -> 35% | 9164 (70466) | 900 of 1640 -> 565 |
+| sqlite-gcc-O0 | 1841 -> 370 | 1812 -> 357 | 869 -> 204 | 12993 -> 13131 | 791/86/524 -> 783/82/536 | 1463 -> 1472 | 18 -> 18 | 29% -> 24% | 3388 (22296) | 608 of 2678 -> 129 |
+| sqlite-pe-O2.exe | 10511 -> 5531 | 10026 -> 5193 | 4866 -> 3099 | 30679 -> 31383 | 172/2046/1063 -> 177/2038/1066 | 1965 -> 1984 | 26 -> 23 | 44% -> 33% | 10155 (56522) | 1062 of 2188 -> 620 |
+| lua-gcc-O2 | 1791 -> 1038 | 1723 -> 1019 | 668 -> 342 | 3741 -> 3809 | 11/203/160 -> 13/181/180 | 192 -> 194 | 12 -> 10 | 21% -> 17% | 1279 (9722) | 207 of 778 -> 86 |
+| m-gcc-O2 | 1 -> 0 | 1 -> 0 | 1 -> 0 | 50 -> 50 | 0/12/1 -> 0/11/2 | 0 -> 0 | 4 -> 4 | 1% -> 1% | 2 (18) | 1 of 34 -> 0 |
+| godot | 56927 -> 31485 | 55342 -> 30445 | 29885 -> 19136 | 211596 -> 216259 | 823/10033/5265 -> 867/9912/5342 | 26429 -> 26739 | 85 -> 85 | 37% -> 27% | 54192 (362304) | 7249 of 20000 -> 3862 |
 
 `ifs` and `short-circuit` count copies of `if`s too. "nested >=4" is the share of nodes nested four levels
-or deeper. The copies add about 23 % IR instructions to the printed tree on `sqlite-gcc-O2` (most are the
-loads and `rsp` arithmetic of callee-saved restores in return blocks, which stack analysis removes);
+or deeper. The copies add 19 % IR instructions to the printed tree on `sqlite-gcc-O2` (87,806 to 459,631;
+a copied block repeats its return or call snapshot);
 `fd-emit`'s `emit_corpus` prints 9 % more text (11.89 to 12.95 MB) and 5 % more statements, and its count of
 printed `goto` statements goes from 10,893 to 6,286 (`-O0`: 2,315 to 843), with 0 failures of its AST check
 (the emitted program interpreted against the IR) on `sqlite-gcc-O2`, `-O0`, `sqlite-pe-O2.exe`,
@@ -431,10 +432,10 @@ summed; CFG and dominator tree before; a loaded machine, load 8 to 10 on 6 cores
 
 | Binary | before | after |
 | --- | --- | --- |
-| `sqlite-gcc-O2`, 46,455 blocks | 17.0 ms, 2.73 M blocks/s | 20.4 ms, 2.28 M blocks/s |
-| godot sample, 424,432 blocks | 134 to 139 ms, 3.1 M blocks/s | 160.5 ms, 2.64 M blocks/s |
+| `sqlite-gcc-O2`, 46,455 blocks | 16.6 to 17.0 ms, 2.8 M blocks/s | 19.9 to 20.1 ms, 2.3 M blocks/s |
+| godot sample, 424,432 blocks | 129.6 to 130.1 ms, 3.3 M blocks/s | 154.9 to 156.0 ms, 2.7 M blocks/s |
 
-A factor of 1.15 to 1.2. Most of the extra time is the copies (more nodes) and the scan of instructions of
+A factor of 1.2. Most of the extra time is the copies (more nodes) and the scan of instructions of
 candidate tails.
 
 Tests (`cargo test -p fd-structure`): 42 shapes with their expected tree, 9 of copies and guards; loop

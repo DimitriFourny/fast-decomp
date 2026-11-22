@@ -1,5 +1,5 @@
 //! Why do gotos remain on real code? Structures every function of a binary (the pipeline's
-//! optimized IR, printed and parsed back) and classifies every jump that C has to print as
+//! IR after stack analysis, printed and parsed back) and classifies every jump that C has to print as
 //! `goto`: a `Goto`, or a `Break`/`Continue` of a construct that is not the innermost one.
 //!
 //! ```sh
@@ -231,7 +231,7 @@ fn analyse(session: &Session, ids: &[FuncId], show: bool) -> Vec<FuncResult> {
             sites: Vec::new(),
         };
         let options = TextOptions { addresses: true };
-        if let Err(error) = session.ir_text(id, IrStage::Optimized, options, &mut worker, &mut text) {
+        if let Err(error) = session.ir_text(id, IrStage::Analyzed, options, &mut worker, &mut text) {
             result.error = Some(error);
             results.push(result);
             continue;
