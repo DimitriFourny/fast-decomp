@@ -146,6 +146,11 @@ pub struct EquivOptions {
     /// Registers whose snapshot value a scribbling oracle must not write through (the stack
     /// pointer).
     pub scribble_skip: RegSet,
+    /// Registers both sides enter with a fixed value instead of a random one: the calling
+    /// convention's `AbiDesc::entry_values` when `after` was built with them (premise P3, the
+    /// direction flag clear). Calls change them on neither side (they are in no call's write
+    /// or clobber set), so after a call they keep what they held before it.
+    pub entry_values: &'static [(RegId, u64)],
 }
 
 impl Default for EquivOptions {
@@ -156,6 +161,7 @@ impl Default for EquivOptions {
             step_limit: 20_000,
             compare: TraceCompare::default(),
             scribble_skip: RegSet::EMPTY,
+            entry_values: &[],
         }
     }
 }
@@ -312,7 +318,10 @@ impl EquivChecker {
         if !core::ptr::eq(isa, after.isa()) {
             return Err("the functions are written against different instruction sets".to_string());
         }
-        let regs = edge_biased_state(isa, seed);
+        let mut regs = edge_biased_state(isa, seed);
+        for &(reg, value) in options.entry_values {
+            regs.set_u64(reg, value);
+        }
         let memory = self.memory.get_or_insert_with(|| Memory::new(seed));
         for (func, trace) in [(before, &mut self.before), (after, &mut self.after)] {
             memory.reset(seed);

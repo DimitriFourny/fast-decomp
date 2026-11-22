@@ -23,7 +23,7 @@ use fd_emit::{AstChecker, EmitInput, EmitOptions, EmitScratch};
 use fd_image::Bytes;
 use fd_ir::{Cfg, DomTree, Function, RegSet, Verifier, Violation};
 use fd_opt::equiv::{EquivChecker, EquivOptions};
-use fd_opt::{OptScratch, build_ssa, optimize_with};
+use fd_opt::{OptScratch, build_ssa_with, optimize_with};
 use fd_structure::{Metrics, Regions, StructureScratch, structure, verify_regions};
 use fd_x86::{LiftOptions, LiftScratch};
 
@@ -402,7 +402,7 @@ impl Worker {
             self.func.compact_into(&mut self.lifted);
             // SSA construction alone, on a copy, so that the checked pipeline is the real one.
             self.func.compact_into(&mut self.spare);
-            build_ssa(&mut self.spare, &mut self.opt.ssa);
+            build_ssa_with(&mut self.spare, &mut self.opt.ssa, session.abi().entry_values);
             drop(t);
             let ok = self.check_ir("ssa", entry, true);
             self.lap(&mut clock, Stage::Verify);
@@ -410,7 +410,7 @@ impl Worker {
                 return self.verify_failed(session, id);
             }
             let t = fd_core::phase!("optimize");
-            self.optimize_function(data.view);
+            self.optimize_function(data.view, session.abi());
             drop(t);
             self.lap(&mut clock, Stage::Optimize);
             if !self.check_ir("optimize", entry, false) {
@@ -425,7 +425,7 @@ impl Worker {
             self.lap(&mut clock, Stage::Verify);
         } else {
             let _t = fd_core::phase!("optimize");
-            self.optimize_function(data.view);
+            self.optimize_function(data.view, session.abi());
             self.lap(&mut clock, Stage::Optimize);
         }
 
@@ -802,10 +802,10 @@ impl Worker {
     }
 
     /// `fd_opt::optimize` with the image's constant memory (premise P5).
-    fn optimize_function(&mut self, view: &fd_data::View<'_>) {
+    fn optimize_function(&mut self, view: &fd_data::View<'_>, abi: &fd_ir::AbiDesc) {
         self.folded.borrow_mut().clear();
         let memory = Constants { view, reads: &self.folded };
-        let stats = optimize_with(&mut self.func, &mut self.opt, Some(&memory));
+        let stats = optimize_with(&mut self.func, &mut self.opt, Some(&memory), abi.entry_values);
         self.stats.ssa_insts = stats.ssa_insts;
         self.stats.opt_insts = stats.output_insts;
         self.stats.opt_blocks = stats.output_blocks;
@@ -856,6 +856,7 @@ impl Worker {
             seed: entry.0,
             step_limit: options.step_limit,
             scribble_skip: skip,
+            entry_values: session.abi().entry_values,
             ..EquivOptions::default()
         };
         match self.equiv.check(&self.lifted, &self.func, &equiv) {
@@ -889,10 +890,10 @@ impl Worker {
         let view = session.view();
         match stage {
             IrStage::Lifted => {}
-            IrStage::Ssa => build_ssa(&mut self.func, &mut self.opt.ssa),
-            IrStage::Optimized => self.optimize_function(&view),
+            IrStage::Ssa => build_ssa_with(&mut self.func, &mut self.opt.ssa, session.abi().entry_values),
+            IrStage::Optimized => self.optimize_function(&view, session.abi()),
             IrStage::Analyzed => {
-                self.optimize_function(&view);
+                self.optimize_function(&view, session.abi());
                 let mut clock = Instant::now();
                 let mut state = State::Ok;
                 self.analyze_function(

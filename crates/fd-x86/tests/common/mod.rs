@@ -18,9 +18,10 @@ use fd_x86::regs::{self, gpr, xmm, ymm_hi};
 use fd_x86::{CodeSlice, ISA, LiftOptions, LiftScratch, intrinsics, lift_with};
 
 /// The System V convention with calls that clobber nothing, so that the registers after a lifted
-/// `call` are the registers at the call and can be compared with the CPU's.
+/// `call` are the registers at the call and can be compared with the CPU's, and without premise
+/// values (the CPU runs with any direction flag).
 pub fn transparent_abi() -> AbiDesc {
-    AbiDesc { call_clobbers: RegSet::EMPTY, ..fd_x86::SYSV }
+    AbiDesc { call_clobbers: RegSet::EMPTY, entry_values: &[], ..fd_x86::SYSV }
 }
 
 const FLAG_REGS: [(RegId, u64); 7] = [
