@@ -151,8 +151,12 @@ members (P1 aside). Every round reads only the previous round's results (two sum
 member, by round parity), so the rounds, the fixpoint and the output are the same for any number
 of threads.
 
-Measured (`fast-decomp bench`, `tail-cycle fixpoints` line; section 7b): every cycle of the
-corpus reaches its fixpoint in at most 4 rounds; none needs the fallback.
+A round processes only the members one of whose tail callees in the cycle changed in the round
+before (the others would compute the same: their IR and assumptions did not change) and carries
+the others' summaries over. Measured (`fast-decomp bench`, `tail-cycle fixpoints` line;
+section 7b): every cycle of the corpus reaches its fixpoint, in at most 4 rounds on SQLite and
+5 on Godot, node and zig, 12 on bun (whose cycles of up to 68 fragments pass a register on one
+member per round); none needs the fallback.
 
 Also: `noreturn` (discovery's proof), `balanced` (`FrameInfo::balanced`), `stack_bytes` (incoming
 stack inputs from the first argument position).
@@ -385,6 +389,63 @@ What the disagreements are (read against `objdump -d -M intel` and the source, 3
 | result of an indirect call or of a callee with an undecided width | `pagerUnlockDb`, `sqlite3_msize`, `unixGetSystemCall` | unable: 64 bits |
 | partial register writes merged across paths (`setne r9b` style, `insert` of a byte kept in a 32-bit use) | `sqlite3_soft_heap_limit64` (`rdx` counted) | the IR's bits really flow; conservative |
 | our rule, fixed during the package | `sqlite3MutexInit(0->7)` (leftovers merged with entry values), `memIntValue`/`sqlite3Atoi64` (`r9` through a byte write), `sqlite3SelectNew` (stores of the arguments into a struct taken for `va_start`), `xmm0`–`xmm7` of every variadic function, `sqlite3_malloc` width through its tail call | fixed: likely marking stops at merges and at untouched forwards, bit-precise relevance, `va_start` needs the vector save area or the overflow area, save-area stores are no use, tail calls count for widths |
+
+## 7b. Exits without a summary: exposure and cost
+
+Measured with `fast-decomp bench --json --jobs 6` (one run per binary, quiet machine), the
+`cycles:` and `tail-cycle fixpoints:` lines (PIPELINE.md). *In cycles*: functions in a call-graph
+cycle (their machine instructions); *tail cycles*: members of a tail cycle; then the sites by
+kind (section 2, "Exits to code without a summary"): calls inside the component (premise P1),
+tail calls inside the component outside the tail cycle (exact since the units are ordered) and
+inside it (the fixpoint), direct calls and tail calls of an address that is no function entry
+or of a function without a known summary (`unknown`: a call keeps the defaults, a tail call
+takes `opaque_summary`), unresolved jumps of the lifted IR.
+
+| Binary | In cycles (insts) | Tail cycles (insts) | Calls in component | Tail calls in component / in tail cycle | Unknown calls / tails | Unresolved jumps | Fixpoints: cycles, rounds (max), functions processed in rounds | Calls in cycles: callee reads a volatile / callee-saved register beyond the arguments |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `sqlite-gcc-O2` | 232 (93,134) | 10 (1,278) | 752 | 27 / 10 | 0 / 0 | 0 | 5, 13 (3), 24 | 431: 0 / 0 |
+| `sqlite-pe-O2.exe` | 227 (104,464) | 6 (659) | 754 | 12 / 6 | 0 / 0 | 1 | 3, 9 (3) | 454: 40 / 171 |
+| `godot-win64.exe` | 1,770 (926,539) | 10 (5,514) | 6,392 | 102 / 11 | 5,425 / 0 | 232 | 4, 12 (5) | 2,238: 74 / 490 |
+| `openttd-msvc.exe` | 431 (63,449) | 3 (63) | 909 | 12 / 4 | 0 / 48 | 91 | 1, 3 (3) | 597: 19 / 315 |
+| `node` | 4,217 (1,084,452) | 73 (16,136) | 9,467 | 759 / 87 | 582 / 0 | 1,610 | 29, 85 (5) | 6,443: 540 / 2,714 |
+| `zig` | 25,892 (5,372,941) | 1,071 (118,785) | 73,971 | 11,490 / 1,853 | 17 / 0 | 12,337 | 149, 502 (5) | 53,823: 38,091 / 48,448 |
+| `bun` | 4,740 (1,697,442) | 1,772 (277,944) | 10,728 | 379 / 4,633 | 506 / 6,674 | 9,992 | 314, 1,225 (12), 5,653 | 5,624: 2,015 / 4,733 |
+
+What the main branch did with these (before this design): a tail call inside a component and an
+unresolved jump's continuation were assumed to read only the argument registers (P1), and the
+stack stage's removal of unchanged callee-saved registers from tail-call snapshots made a tail
+callee's reads of them invisible. With the direct check of section 6 applied to that computation,
+bun has 19,644 functions whose summary leaves out a register their own exits hand on (most:
+`tailcall hands entry rbx on unchanged`, 13,581 with only that fix missing; unresolved jumps:
+4,230); the routine check saw 137 of them, one call up, where a caller happened to put another
+register's value in the slot. The P1 assumption at calls inside a component is not checked (a
+premise): the last column counts how often the callees' final summaries read beyond it. Read by
+hand on SQLite and Godot these are the summary's over-approximations (upper vector bits kept by
+a partial write: `sqlite-clang-O2`'s 64 are `xmm11` and the like; callee-saved registers saved
+in a frame slot kept in memory: `sqlite-pe-O2.exe`'s `xmm14`; every general register at an
+unresolved jump), not arguments passed in a custom convention; on bun and zig they are mostly the
+last kind.
+
+**The alternatives.** (a) The opaque summary for every tail call inside a component (no
+fixpoint, no ordering): reads every register handed on, also the callee-saved registers that go
+round a cycle unchanged, and through the callers of the cycle everything above it (the
+`a_tail_cycle_converges_to_what_its_members_read` test: `r12` read under (a), not at the
+fixpoint). (b) The fixpoint over whole components, calls included: it would process every
+function of a call-graph cycle in rounds, 43 % of SQLite's instructions (232 functions; Godot 4.8
+%, node 10.8 %, bun 12.8 %, zig 19 %), at 2 to 3 processed rounds per member as measured on the
+tail cycles (a round is the summary half of a function's processing, about 60 % of its thread
+time): roughly +50 to +70 % of SQLite's function phase (inferred, not built); and the calls'
+lifted IR changes from round to round, so the monotonicity argument above would not hold as it
+stands. The design chosen orders the units of a component by their tail calls (no extra pass),
+runs the fixpoint only over tail cycles (24 functions processed in rounds on SQLite, 5,653 on
+bun), and keeps P1 for calls inside a component.
+
+(c) Fewer fragments in discovery: of bun's 1,772 tail-cycle members 1,591 are shared-code heads
+(`SharedTail`: two functions reached their code, which discovery keeps as a function on purpose,
+DISCOVERY.md "Function boundaries"), 173 pointer candidates and 8 call targets; 317 have one
+jumper and no caller, but shared tails among them would be shared again by a merge, and zig's
+858 such members are functions with their own unwind record. Not changed: the summaries are
+sound without it.
 
 ## 7a. Where the time goes
 

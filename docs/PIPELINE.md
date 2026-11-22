@@ -257,7 +257,8 @@ callee's summary decides what the caller reads and preserves (INTERFACE.md secti
 code without a summary"). A unit of several members, or one that tail-calls itself, is a *tail
 cycle* (`is_tail_cycle`). Per unit: its members in address order, the number of distinct units
 it depends on, the units that depend on it. Import thunks and functions without callees are
-leaves. Building it for godot (138,419 functions) takes about 48 ms.
+leaves. Building it for godot (137,813 functions) takes about 50 ms (38 ms with the components
+alone).
 
 `execute(pool, work, settle)` is a ready queue with dependency counters inside one
 `rayon::scope`: every unit without dependencies starts; each member of a started unit is its own
@@ -427,8 +428,7 @@ quiet 6-core VM (one selfcheck at a time, 4 seeds): 852 s in all, Godot 173 s, n
 OpenTTD 33 s, zig 410 s (188,846 functions), bun 111 s (87,793), the 17 binaries of `small/` and
 `bin/` 26 s together. `--quick` checks a deterministic sample of 20,000 functions of zig (44 s)
 and bun (27 s) (`selfcheck --sample`): about 400 s in all. With `--seeds 8` the times about
-double. Known failures (2026-11-22): 137 functions of bun, `verify(summary)`, see STATUS.md
-"Validity".
+double. Known failures: none (2026-11-22, summary-sound branch: 788 s in all, bun 97 s).
 
 ## Names (`names.rs`)
 
