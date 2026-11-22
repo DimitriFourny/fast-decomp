@@ -155,6 +155,27 @@ fn main() {
             let (ok, all) = e.by_evidence[k];
             println!("  {name}: {ok} / {all}");
         }
+        // Edges by their exact evidence set: direct (an RTTI edge), another ancestor, wrong.
+        let mut by_set: std::collections::BTreeMap<String, (u64, u64, u64)> = Default::default();
+        for c in without.ids() {
+            if index.class(c).hierarchy != fd_classes::Hierarchy::Rtti {
+                continue;
+            }
+            for b in without.bases(c).iter().filter(|b| b.status == fd_classes::Status::Likely) {
+                let key = b.evidence.names().collect::<Vec<_>>().join(",");
+                let e = by_set.entry(key).or_default();
+                if index.bases(c).iter().any(|t| t.class == b.class && t.offset == b.offset) {
+                    e.0 += 1;
+                } else if index.base_offset(c, b.class).is_some() {
+                    e.1 += 1;
+                } else {
+                    e.2 += 1;
+                }
+            }
+        }
+        for (k, (d, a, w)) in &by_set {
+            println!("  exactly [{k}]: direct {d}, ancestor {a}, wrong {w}");
+        }
         if args.iter().any(|a| a == "--missed") {
             missed_edges(&view, &program, &image, &pool, &index, &without);
         }
@@ -571,7 +592,9 @@ fn eval_tables(
             run_on += 1;
         }
     }
-    println!("  without the locators (/GR-): {run_on} of the found tables would run into an unreferenced next table");
+    println!(
+        "  without the locators (/GR-): {run_on} of the found tables would run into an unreferenced next table"
+    );
     println!("  missed: {}", missed.len());
     if list {
         for s in &false_samples {
@@ -583,7 +606,6 @@ fn eval_tables(
         for va in missed.iter().take(12) {
             println!("    missed: {va:#x} ({} slots)", truth_tables[va]);
         }
-
     }
     let _ = program;
 }
@@ -629,9 +651,25 @@ fn missed_edges(
                 if !stores_d {
                     continue;
                 }
-                let stores_b = events.iter().any(|e| matches!(e, Event::Store { table, .. } if Some(aps[*table as usize]) == bp));
-                let calls_this = events.iter().any(|e| matches!(e, Event::Call { target: Callee::Function(_), arg0: Val::This(0) | Val::New { offset: 0, .. }, .. }));
-                let calls_new = events.iter().any(|e| matches!(e, Event::Call { target: Callee::Function(_), arg0: Val::New { offset: 0, .. }, .. }));
+                let stores_b = events
+                    .iter()
+                    .any(|e| matches!(e, Event::Store { table, .. } if Some(aps[*table as usize]) == bp));
+                let calls_this = events.iter().any(|e| {
+                    matches!(
+                        e,
+                        Event::Call {
+                            target: Callee::Function(_),
+                            arg0: Val::This(0) | Val::New { offset: 0, .. },
+                            ..
+                        }
+                    )
+                });
+                let calls_new = events.iter().any(|e| {
+                    matches!(
+                        e,
+                        Event::Call { target: Callee::Function(_), arg0: Val::New { offset: 0, .. }, .. }
+                    )
+                });
                 let new_store = events.iter().any(|e| matches!(e, Event::Store { base: Base::New(_), table, .. } if class_of(*table).is_some_and(|x| x.0 == c)));
                 let v = if stores_b {
                     "stores the base's table too (another block or base register)"
@@ -650,7 +688,12 @@ fn missed_edges(
             *counts.entry(verdict).or_default() += 1;
             let list = samples.entry(verdict).or_default();
             if list.len() < 5 {
-                list.push(format!("{} -> {} ({:#x})", truth.class(c).name, truth.class(b.class).name, dp.address));
+                list.push(format!(
+                    "{} -> {} ({:#x})",
+                    truth.class(c).name,
+                    truth.class(b.class).name,
+                    dp.address
+                ));
             }
         }
     }
@@ -665,7 +708,9 @@ fn missed_edges(
 /// Tables of one slot whose only evidence is the layout, with the symbol around them
 /// (`--single`).
 fn single_slot(view: &View<'_>, vtables: &Vtables) {
-    for t in vtables.tables.iter().filter(|t| t.len == 1 && t.evidence.contains(Evidence::LAYOUT) && !t.evidence.contains(Evidence::SYMBOL)) {
+    for t in vtables.tables.iter().filter(|t| {
+        t.len == 1 && t.evidence.contains(Evidence::LAYOUT) && !t.evidence.contains(Evidence::SYMBOL)
+    }) {
         let around = view.symbol_containing(t.va).map(|s| (s.name, s.va, s.size));
         println!("single {:#x} {:?} -> {:?} in {:?}", t.va, t.evidence, vtables.entries_of(t), around);
     }

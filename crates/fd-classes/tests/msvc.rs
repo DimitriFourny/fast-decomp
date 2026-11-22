@@ -521,8 +521,13 @@ fn msvc_without_rtti_tables_come_from_the_code() {
         vtables.tables.iter().filter(|t| !t.evidence.is_empty()).map(|t| (t.va - BASE, t.len)).collect();
     let rdata = u64::from(RDATA);
     assert_eq!(found, [(rdata, 3), (rdata + 24, 3), (rdata + 48, 3), (rdata + 72, 1)]);
-    let input =
-        Input { view: &view, vtables: &vtables, program: &program, image: &image, options: BuildOptions::default() };
+    let input = Input {
+        view: &view,
+        vtables: &vtables,
+        program: &program,
+        image: &image,
+        options: BuildOptions::default(),
+    };
     let index = ClassIndex::build(&input);
     assert_eq!(index.classes().len(), 3, "{:?}", index.classes());
     let at = |rva: u64| index.table_at(BASE + rva).map(|(c, t)| (c, t.offset)).expect("a class table");

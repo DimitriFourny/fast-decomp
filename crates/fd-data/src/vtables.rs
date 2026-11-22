@@ -279,7 +279,9 @@ impl Vtables {
         let mut out = Vec::new();
         for t in self.tables.iter().filter(|t| !t.evidence.intersects(Evidence::METADATA)) {
             let nulls = (1..=2u64)
-                .take_while(|&k| t.va.checked_sub(8 * k).is_some_and(|va| view.word(va) == Some(Word::Raw(0))))
+                .take_while(|&k| {
+                    t.va.checked_sub(8 * k).is_some_and(|va| view.word(va) == Some(Word::Raw(0)))
+                })
                 .count() as u64;
             out.extend((0..nulls).rev().map(|k| t.va - 8 * (k + 1)));
             out.extend((0..u64::from(t.len)).map(|k| t.va + 8 * k));
@@ -314,7 +316,13 @@ impl Vtables {
             let lo = uses.partition_point(|u| u.va <= start);
             let mut cuts: Vec<u64> = Vec::new();
             if !metadata {
-                cuts.extend(uses[lo..].iter().take_while(|u| u.va < end).map(|u| u.va).filter(|&va| va.is_multiple_of(8)));
+                cuts.extend(
+                    uses[lo..]
+                        .iter()
+                        .take_while(|u| u.va < end)
+                        .map(|u| u.va)
+                        .filter(|&va| va.is_multiple_of(8)),
+                );
                 cuts.dedup();
             }
             let mut at = start;
@@ -367,7 +375,9 @@ fn symbol_cuts(view: &View<'_>, start: u64, end: u64) -> Vec<u64> {
     }
     let symbols = view.symbols();
     let lo = symbols.partition_point(|s| s.va <= start);
-    cuts.extend(symbols[lo..].iter().take_while(|s| s.va < end).map(|s| s.va).filter(|va| va.is_multiple_of(8)));
+    cuts.extend(
+        symbols[lo..].iter().take_while(|s| s.va < end).map(|s| s.va).filter(|va| va.is_multiple_of(8)),
+    );
     cuts.sort_unstable();
     cuts.dedup();
     cuts
@@ -785,7 +795,8 @@ mod tests {
         assert_eq!(got, [(0x2010, 2, 0), (0x2030, 3, -16)]);
         // Without the symbol, the two zero words are a header.
         let view = super::tests::view(&bytes, &[]).with_symbol(0x9000, 0, "_ZN5Multi1fEv", false);
-        let got: Vec<_> = Vtables::find(&view).tables.iter().map(|t| (t.va, t.len, t.offset_to_top)).collect();
+        let got: Vec<_> =
+            Vtables::find(&view).tables.iter().map(|t| (t.va, t.len, t.offset_to_top)).collect();
         assert_eq!(got, [(0x2010, 2, 0), (0x2040, 1, 0)]);
     }
 
@@ -794,12 +805,21 @@ mod tests {
         // `_ZTV4Base` (header + 2 slots), then a 2-slot handler array named by its own symbol.
         let words = [0, 0, 0x1000, 0x1010, 0x1020, 0x1030];
         let (bytes, slots) = image(&words, &[], &[]);
-        let view = view(&bytes, &slots)
-            .with_symbol(0x2000, 32, "_ZTV4Base", true)
-            .with_symbol(0x2020, 16, "_ZZN4Base1fEvE8handlers", true);
+        let view = view(&bytes, &slots).with_symbol(0x2000, 32, "_ZTV4Base", true).with_symbol(
+            0x2020,
+            16,
+            "_ZZN4Base1fEvE8handlers",
+            true,
+        );
         let tables = Vtables::find(&view);
         let got: Vec<_> = tables.tables.iter().map(|t| (t.va, t.len, t.evidence)).collect();
-        assert_eq!(got, [(0x2010, 2, Evidence(Evidence::SYMBOL.0 | Evidence::LAYOUT.0)), (0x2020, 2, Evidence::default())]);
+        assert_eq!(
+            got,
+            [
+                (0x2010, 2, Evidence(Evidence::SYMBOL.0 | Evidence::LAYOUT.0)),
+                (0x2020, 2, Evidence::default())
+            ]
+        );
         // A C structure {int, 0, fn, fn} in a C++ image: two zero words, no vtable.
         let words = [0, 0, 0x1000, 0x1010];
         let (bytes, slots) = image(&words, &[], &[]);
@@ -901,14 +921,18 @@ mod tests {
             image(&words, &[(0, 0x1000), (1, 0x1010), (2, 0x1020), (3, 0x1030), (5, 0x1000)], &[]);
         let view = view(&bytes, &slots);
         let mut tables = Vtables::find(&view);
-        assert_eq!(tables.tables.iter().map(|t| (t.va, t.len)).collect::<Vec<_>>(), [(0x2000, 4), (0x2028, 1)]);
+        assert_eq!(
+            tables.tables.iter().map(|t| (t.va, t.len)).collect::<Vec<_>>(),
+            [(0x2000, 4), (0x2028, 1)]
+        );
         assert_eq!(tables.candidate_words(&view), [0x2000, 0x2008, 0x2010, 0x2018, 0x2028]);
         tables.add_code_evidence(&[
             CodeUse { va: 0x2000, installed: true, secondary: None },
             CodeUse { va: 0x2010, installed: true, secondary: Some((0x2000, 16)) },
             CodeUse { va: 0x2028, installed: false, secondary: None },
         ]);
-        let got: Vec<_> = tables.tables.iter().map(|t| (t.va, t.len, t.evidence, t.primary, t.offset_to_top)).collect();
+        let got: Vec<_> =
+            tables.tables.iter().map(|t| (t.va, t.len, t.evidence, t.primary, t.offset_to_top)).collect();
         assert_eq!(
             got,
             [
@@ -917,7 +941,10 @@ mod tests {
                 (0x2028, 1, Evidence::default(), 0, 0)
             ]
         );
-        assert_eq!(tables.entries_of(&tables.tables[1]), &[VtableEntry { function: 0x1020 }, VtableEntry { function: 0x1030 }]);
+        assert_eq!(
+            tables.entries_of(&tables.tables[1]),
+            &[VtableEntry { function: 0x1020 }, VtableEntry { function: 0x1030 }]
+        );
         assert_eq!(tables.slots_of(0x1030).map(|(t, s)| (t.va, s)).collect::<Vec<_>>(), [(0x2010, 1)]);
         assert_eq!(tables.slots_of(0x1000).map(|(t, s)| (t.va, s)).collect::<Vec<_>>(), [(0x2000, 0)]);
     }
@@ -937,7 +964,10 @@ mod tests {
         ]);
         assert_eq!(tables.tables.len(), 1);
         assert_eq!(tables.tables[0].len, 2);
-        assert!(tables.tables[0].evidence.contains(Evidence::CODE) && tables.tables[0].evidence.contains(Evidence::SYMBOL));
+        assert!(
+            tables.tables[0].evidence.contains(Evidence::CODE)
+                && tables.tables[0].evidence.contains(Evidence::SYMBOL)
+        );
     }
 
     #[test]
@@ -950,7 +980,10 @@ mod tests {
         let mut tables = Vtables::find(&view);
         assert_eq!(tables.candidate_words(&view), [0x2010, 0x2018, 0x2020, 0x2028]);
         tables.add_code_evidence(&[CodeUse { va: 0x2010, installed: true, secondary: None }]);
-        assert_eq!(tables.tables.iter().map(|t| (t.va, t.len, t.evidence)).collect::<Vec<_>>(), [(0x2010, 4, Evidence::CODE)]);
+        assert_eq!(
+            tables.tables.iter().map(|t| (t.va, t.len, t.evidence)).collect::<Vec<_>>(),
+            [(0x2010, 4, Evidence::CODE)]
+        );
         let functions: Vec<u64> = tables.entries_of(&tables.tables[0]).iter().map(|e| e.function).collect();
         assert_eq!(functions, [0, 0, 0x1000, 0x1010]);
         // A run two words behind an installed table (an MSVC locator word between them): the

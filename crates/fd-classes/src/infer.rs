@@ -92,7 +92,8 @@ pub(crate) fn infer(ctx: &Ctx<'_>, hierarchy: &[Hierarchy]) -> Vec<Vec<Base>> {
         for ((base, _), stores) in &slots {
             let reverse = is_dtor && *base == StoreBase::This;
             for (k, later) in stores.iter().enumerate() {
-                let Some(earlier) = stores[..k].iter().rev().find(|e| e.block <= later.block && later.block <= e.dom_end)
+                let Some(earlier) =
+                    stores[..k].iter().rev().find(|e| e.block <= later.block && later.block <= e.dom_end)
                 else {
                     continue;
                 };
@@ -184,12 +185,14 @@ pub(crate) fn infer(ctx: &Ctx<'_>, hierarchy: &[Hierarchy]) -> Vec<Vec<Base>> {
 
 /// Code shows an ancestor, not always the direct base: a constructor that inlines its base's
 /// constructor (whose vtable store the compiler dropped) and calls the grandparent's shows the
-/// grandparent, a destructor the most-base class whose table store survived. So an edge D → A
-/// at offset 0 moves down to a class B whose primary table is at least as long as A's and no
-/// longer than D's, that inherits from A (holds one of A's distinctive functions at its slot),
-/// differs from A only where D does (in fewer slots when the tables have one length), and
-/// shares with D at least one distinctive function A does not have in that slot (B's own): the
-/// one sharing the most, when it is the only one; repeated while it moves.
+/// grandparent. So an edge D → A at offset 0 (not one only a destructor gives: that names the
+/// most-base class whose store survived, often far up) moves down to a class B whose primary
+/// table is at least as long as A's and no longer than D's, that inherits from A (holds one of
+/// A's distinctive functions at its slot), differs from A only where D does (with tables of
+/// one length: in fewer slots, and B's own edge to A comes from its constructors' calls or
+/// stores), and shares with D at least one, and at least half, of its distinctive functions A
+/// does not have in that slot (B's own; siblings share a few through identical-code folding):
+/// the one sharing the most, when it is the only one; repeated while it moves.
 fn descend(ctx: &Ctx<'_>, shape: &Shape, edges: &mut [Vec<Base>]) {
     let snapshot: Vec<Vec<Base>> = edges.to_vec();
     let is_descendant = |b: ClassId, of: ClassId| {
@@ -211,7 +214,11 @@ fn descend(ctx: &Ctx<'_>, shape: &Shape, edges: &mut [Vec<Base>]) {
         let class = ClassId(d as u32);
         let Some(dt) = ctx.primary(class) else { continue };
         let dlen = ctx.len(dt);
-        let Some(k) = list.iter().position(|b| b.offset == Some(0) && b.status == Status::Likely) else {
+        // An edge only a destructor gives names the most-base class whose store survived,
+        // often far up: moving down from there lands on siblings as often as on the base.
+        let Some(k) = list.iter().position(|b| {
+            b.offset == Some(0) && b.status == Status::Likely && b.evidence != EdgeEvidence::DESTRUCTOR
+        }) else {
             continue;
         };
         let mut a = list[k].class;
@@ -247,16 +254,30 @@ fn descend(ctx: &Ctx<'_>, shape: &Shape, edges: &mut [Vec<Base>]) {
                 if (0..blen).any(|s| differs(bt, s) && !differs(dt, s)) {
                     continue;
                 }
-                if blen == dlen && (0..dlen).filter(|&s| differs(dt, s)).count() <= (0..blen).filter(|&s| differs(bt, s)).count() {
+                // Tables of one length: only below a class whose own base the constructors or
+                // their store order give (siblings of one length that differ from their common
+                // base, all found through it by their destructors, would otherwise chain).
+                let by_code = snapshot[b.index()].iter().any(|e| {
+                    e.offset == Some(0)
+                        && e.class == a
+                        && (e.evidence.contains(EdgeEvidence::STRUCTOR_CALL)
+                            || e.evidence.contains(EdgeEvidence::STORE_ORDER))
+                });
+                if blen == dlen
+                    && (!by_code
+                        || (0..dlen).filter(|&s| differs(dt, s)).count()
+                            <= (0..blen).filter(|&s| differs(bt, s)).count())
+                {
                     continue;
                 }
                 // B inherits from A: by code (its own edges lead to A), or holding one of A's
                 // distinctive functions.
-                let inherits = is_descendant(b, a)
-                    || (0..alen).any(|s| {
-                        let f = ctx.entry(at, s);
-                        distinctive(f) && f == ctx.entry(bt, s)
-                    });
+                // B inherits from A: it holds one of A's distinctive functions at its slot (with
+                // tables of one length, also B's own edges must lead to A: below).
+                let inherits = (0..alen).any(|s| {
+                    let f = ctx.entry(at, s);
+                    distinctive(f) && f == ctx.entry(bt, s)
+                });
                 if !inherits {
                     continue;
                 }
@@ -266,7 +287,15 @@ fn descend(ctx: &Ctx<'_>, shape: &Shape, edges: &mut [Vec<Base>]) {
                         distinctive(f) && f == ctx.entry(dt, s) && (s >= alen || ctx.entry(at, s) != f)
                     })
                     .count();
-                if own_shared == 0 {
+                // D inherits at least half of B's own distinctive functions (siblings share a
+                // few, through identical-code folding).
+                let own = (0..blen)
+                    .filter(|&s| {
+                        let f = ctx.entry(bt, s);
+                        distinctive(f) && (s >= alen || ctx.entry(at, s) != f)
+                    })
+                    .count();
+                if own_shared == 0 || 2 * own_shared < own {
                     continue;
                 }
                 match best {

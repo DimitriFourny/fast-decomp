@@ -48,7 +48,12 @@ pub struct CodeStats {
 
 /// The code evidence of `vtables`' runs: splits and `code` evidence (see the module
 /// documentation). Runs on the current rayon pool; deterministic.
-pub fn add_code_evidence(view: &View<'_>, program: &Program, image: &Image, vtables: &mut Vtables) -> CodeStats {
+pub fn add_code_evidence(
+    view: &View<'_>,
+    program: &Program,
+    image: &Image,
+    vtables: &mut Vtables,
+) -> CodeStats {
     let mut stats = CodeStats::default();
     let candidates = vtables.candidate_words(view);
     stats.candidates = candidates.len() as u64;
@@ -127,7 +132,8 @@ pub fn add_code_evidence(view: &View<'_>, program: &Program, image: &Image, vtab
         {
             let primary = aps[*p as usize];
             let adjusts = entries(va).iter().any(|&f| {
-                code::this_thunk(view, program, this, f).is_some_and(|(_, adjust)| adjust == -i64::from(*offset))
+                code::this_thunk(view, program, this, f)
+                    .is_some_and(|(_, adjust)| adjust == -i64::from(*offset))
             });
             if adjusts {
                 secondary = Some((primary, i64::from(*offset)));

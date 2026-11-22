@@ -550,7 +550,10 @@ fn abi_of(image: &Image, vt: &Vtables) -> Abi {
         .any(|h| matches!(h.kind, fd_image::HandlerKind::CxxFh3 | fd_image::HandlerKind::CxxFh4));
     let imports = image.imports().any(|i| {
         i.name.starts_with("??")
-            || matches!(i.name, "_purecall" | "__CxxFrameHandler3" | "__CxxFrameHandler4" | "_CxxThrowException")
+            || matches!(
+                i.name,
+                "_purecall" | "__CxxFrameHandler3" | "__CxxFrameHandler4" | "_CxxThrowException"
+            )
     });
     let exports = image.exports().any(|e| e.name.starts_with("??"));
     if handlers || imports || exports || rich_header(image) { Abi::Msvc } else { Abi::Itanium }
@@ -1228,7 +1231,11 @@ impl<'a> Chains<'a> {
 
 /// A this-adjusting thunk at `va` (see [`code::this_thunk`]).
 fn this_thunk(ctx: &Ctx<'_>, va: u64) -> Option<(u64, i64)> {
-    let this = if ctx.input.image.format() == Format::Pe { iced_x86::Register::RCX } else { iced_x86::Register::RDI };
+    let this = if ctx.input.image.format() == Format::Pe {
+        iced_x86::Register::RCX
+    } else {
+        iced_x86::Register::RDI
+    };
     code::this_thunk(ctx.input.view, ctx.input.program, this, va)
 }
 

@@ -43,6 +43,10 @@ pub struct Options {
     pub pdb: Option<PathBuf>,
     /// Ignore debug information (PDB, DWARF): names come from the image's tables only.
     pub no_debug: bool,
+    /// Ignore what the image's metadata says about C++ classes (RTTI, `_ZTV` symbols, vtable
+    /// headers): vtables and classes come from the code alone, as for an image built without
+    /// RTTI and stripped (CLASSES.md section 4; for measuring that case on any image).
+    pub no_class_metadata: bool,
     /// Structure the IR as the analysis leaves it, without the CFG rewrites that undo jump
     /// threading and tail duplication (`fd_opt::unthread_structured`, OPT.md section 5).
     pub no_unthread: bool,
@@ -342,7 +346,7 @@ impl Session {
                 vtables: &statics.vtables,
                 program: &self.program,
                 image: &self.image,
-                options: fd_classes::BuildOptions::default(),
+                options: fd_classes::BuildOptions { use_rtti: !self.options.no_class_metadata },
             };
             let index = self.pool.install(|| ClassIndex::build(&input));
             let _ = self.classes_time.set(clock.elapsed());
@@ -459,6 +463,10 @@ impl Session {
             let clock = Instant::now();
             let statics = self.pool.install(|| {
                 let mut statics = Statics::build(view);
+                if self.options.no_class_metadata {
+                    statics.vtables =
+                        fd_data::Vtables::find_with(view, fd_data::FindOptions { metadata: false });
+                }
                 fd_classes::add_code_evidence(view, &self.program, &self.image, &mut statics.vtables);
                 statics
             });

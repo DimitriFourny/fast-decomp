@@ -665,9 +665,13 @@ impl<'a> Walker<'a> {
                     self.events.push(Event::Ref { table });
                 }
                 match base {
-                    Val::This(offset) => {
-                        self.events.push(Event::Store { base: Base::This, offset, table, block: self.block, dom_end: 0 })
-                    }
+                    Val::This(offset) => self.events.push(Event::Store {
+                        base: Base::This,
+                        offset,
+                        table,
+                        block: self.block,
+                        dom_end: 0,
+                    }),
                     Val::New { call, offset } => self.events.push(Event::Store {
                         base: Base::New(call),
                         offset,
@@ -911,7 +915,9 @@ pub fn this_thunk(view: &View<'_>, program: &Program, this: Register, va: u64) -
                 _ => return None,
             },
             Mnemonic::Lea
-                if ins.op0_register() == this && ins.memory_base() == this && ins.memory_index() == Register::None =>
+                if ins.op0_register() == this
+                    && ins.memory_base() == this
+                    && ins.memory_index() == Register::None =>
             {
                 adjust += ins.memory_displacement64() as i64;
             }
@@ -922,7 +928,8 @@ pub fn this_thunk(view: &View<'_>, program: &Program, this: Register, va: u64) -
                     && ins.memory_displacement64() == 0 => {}
             Mnemonic::Jmp if ins.op0_kind() == OpKind::NearBranch64 => {
                 let target = ins.near_branch_target();
-                return (program.function_at(Va(target)).is_some() && target != va).then_some((target, adjust));
+                return (program.function_at(Va(target)).is_some() && target != va)
+                    .then_some((target, adjust));
             }
             _ => return None,
         }
