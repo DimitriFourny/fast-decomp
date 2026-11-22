@@ -214,6 +214,8 @@ pub struct Effect {
     pub va: Va,
     /// A virtual call (from the call's fact).
     pub vcall: Option<crate::facts::VcallFact>,
+    /// The class the callee's first parameter points to (from the call's fact).
+    pub this_cast: Option<u32>,
 }
 
 /// An operand of an [`Effect`].

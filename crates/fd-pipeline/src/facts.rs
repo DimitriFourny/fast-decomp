@@ -34,7 +34,7 @@ use fd_ir::{Inst, RegId};
 
 /// Per call: the call, its ranges in `args`, `results`, `unset`, `stores` and `narrow`, likely,
 /// and what it is as a virtual call.
-type CallRanges = (Inst, [(u32, u32); 5], bool, Option<VcallFact>);
+type CallRanges = (Inst, [(u32, u32); 5], bool, Option<VcallFact>, Option<u32>);
 
 /// What the class model adds to the facts (CLASSES.md part 2).
 #[derive(Clone, Copy)]
@@ -250,7 +250,12 @@ impl FactBuffers {
                 [self.args.len(), self.results.len(), self.unset.len(), self.stores.len(), self.narrow.len()];
             let ranges = core::array::from_fn(|k| (starts[k] as u32, (ends[k] - starts[k]) as u32));
             let vcall = self.vcalls.binary_search_by_key(&call.call, |v| v.0).ok().map(|i| self.vcalls[i].1);
-            self.calls.push((call.call, ranges, likely, vcall));
+            // A method or structor of a class: its first argument is its object.
+            let this_cast = match (call.target, classes) {
+                (Some(target), Some(cx)) => cx.types.this_class(cx.index, target.0).map(|c| c.0),
+                _ => None,
+            };
+            self.calls.push((call.call, ranges, likely, vcall, this_cast));
         }
         self.copy_calls(copies);
         self.calls.sort_unstable_by_key(|c| c.0);
@@ -312,7 +317,7 @@ impl FactBuffers {
             let remap =
                 |value: Inst| map.iter().find(|&&(old, _)| old == value).map_or(value, |&(_, new)| new);
             for c in 0..originals {
-                let (call, [args, results, unset, stores, narrow], likely, vcall) = self.calls[c];
+                let (call, [args, results, unset, stores, narrow], likely, vcall, this_cast) = self.calls[c];
                 let Some(&(_, copy)) = map.iter().find(|&&(old, _)| old == call) else { continue };
                 let copied_range = |list: &mut Vec<Inst>, (from, n): (u32, u32)| {
                     let begin = list.len() as u32;
@@ -324,7 +329,7 @@ impl FactBuffers {
                 };
                 let args = copied_range(&mut self.args, args);
                 let stores = copied_range(&mut self.stores, stores);
-                self.calls.push((copy, [args, results, unset, stores, narrow], likely, vcall));
+                self.calls.push((copy, [args, results, unset, stores, narrow], likely, vcall, this_cast));
             }
         }
     }
@@ -383,7 +388,7 @@ impl FactBuffers {
         fn range<T>(list: &[T], (start, len): (u32, u32)) -> &[T] {
             list.get(start as usize..(start + len) as usize).unwrap_or(&[])
         }
-        for &(call, [args, results, unset, stores, narrow], likely, vcall) in &self.calls {
+        for &(call, [args, results, unset, stores, narrow], likely, vcall, this_cast) in &self.calls {
             calls.push(CallFact {
                 call,
                 args: range(&self.args, args),
@@ -393,6 +398,7 @@ impl FactBuffers {
                 removable_stores: range(&self.stores, stores),
                 narrow: range(&self.narrow, narrow),
                 vcall,
+                this_cast,
             });
         }
         structs.clear();
@@ -454,7 +460,9 @@ detach!(detach_vptrs, VptrFact);
 /// The C name of a structure: `s_<owner hex>_<index>`, or the library record's name.
 pub(crate) fn struct_name(out: &mut String, tag: Tag, library: Option<&str>) {
     match library {
-        Some(name) => out.push_str(name.strip_prefix("struct ").unwrap_or(name)),
+        Some(name) => {
+            out.push_str(name.strip_prefix("struct ").or_else(|| name.strip_prefix("union ")).unwrap_or(name))
+        }
         None if tag.class_id().is_some() => {
             let _ = write!(out, "class_{}", tag.class_id().unwrap_or(0));
         }

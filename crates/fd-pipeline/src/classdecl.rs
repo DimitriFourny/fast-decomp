@@ -63,30 +63,60 @@ impl ClassField {
     }
 }
 
-/// Per class: its fields (sorted by offset and width).
+/// Per class: its fields (sorted by offset and width) and its known size.
 struct Layouts {
     own: Vec<Vec<ClassField>>,
     size: Vec<Option<u32>>,
+    /// Per class, from the last [`Layouts::measure`]: where its macro of members ends.
+    ends: Vec<u32>,
 }
 
 impl Layouts {
-    /// The end of class `c`'s layout: its known size, else the end of its fields and of its
-    /// primary base's layout (at least the vtable pointer).
-    fn extent(&self, types: &ClassTypes, c: ClassId) -> u32 {
-        let mut end = 8u32;
-        let mut at = Some(c);
-        for _ in 0..MAX_ROUNDS {
-            let Some(x) = at else { break };
-            end = end.max(self.size[x.index()].unwrap_or(0));
-            end = end.max(self.own[x.index()].iter().map(ClassField::end).max().unwrap_or(0));
-            at = types.primary_base(x);
+    /// Which of class `c`'s fields its macro holds (the others lie beyond its known size: they
+    /// are declared in its own structure only, so that derived classes start at the size), and
+    /// where the macro ends, its members starting at `start`.
+    fn split(&self, c: ClassId, start: u32) -> (usize, u32) {
+        let size = self.size[c.index()];
+        let mut end = start.max(size.unwrap_or(0));
+        let mut count = 0;
+        // Sorted by offset: a field that starts inside the macro's extent belongs to it (one
+        // that straddles the size extends it).
+        for f in &self.own[c.index()] {
+            if size.is_some() && f.offset >= end {
+                break;
+            }
+            end = end.max(f.end());
+            count += 1;
         }
-        end
+        (count, end)
     }
 
-    /// Where class `c`'s own members start: after its primary base's layout.
+    /// `ends` for every class, bases first (`order`).
+    fn measure(&mut self, types: &ClassTypes, order: &[ClassId]) {
+        for &c in order {
+            let start = self.region_start(types, c);
+            let (_, end) = self.split(c, start);
+            self.ends[c.index()] = end;
+        }
+    }
+
+    /// Where class `c`'s own members start: after its primary base's macro.
     fn region_start(&self, types: &ClassTypes, c: ClassId) -> u32 {
-        types.primary_base(c).map_or(8, |b| self.extent(types, b))
+        let vptr = if types.is_polymorphic(c) { 8 } else { 0 };
+        types.primary_base(c).map_or(vptr, |b| self.ends[b.index()].max(vptr))
+    }
+
+    /// The size of class `c`'s structure: its macro, its fields beyond its size, its base
+    /// subobjects at other offsets.
+    fn struct_size(&self, types: &ClassTypes, c: ClassId, depth: usize) -> u32 {
+        let mut size = self.ends[c.index()];
+        size = size.max(self.own[c.index()].iter().map(ClassField::end).max().unwrap_or(0));
+        if depth < 8 {
+            for o in types.overlays(c) {
+                size = size.max(o.offset.saturating_add(self.struct_size(types, o.class, depth + 1)));
+            }
+        }
+        size
     }
 
     fn add(list: &mut Vec<ClassField>, f: ClassField) -> bool {
@@ -121,8 +151,11 @@ pub(crate) fn write_classes(
     if n == 0 {
         return stats;
     }
-    let mut layouts =
-        Layouts { own: vec![Vec::new(); n], size: classes.ids().map(|c| classes.class(c).size).collect() };
+    let mut layouts = Layouts {
+        own: vec![Vec::new(); n],
+        size: classes.ids().map(|c| classes.class(c).size).collect(),
+        ends: classes.ids().map(|c| if types.is_polymorphic(c) { 8 } else { 0 }).collect(),
+    };
     for st in &table.structs {
         let Some(c) = st.tag.class_id().filter(|&c| (c as usize) < n) else { continue };
         let list = &mut layouts.own[c as usize];
@@ -132,12 +165,13 @@ pub(crate) fn write_classes(
         }
     }
     let order = topological(classes, types);
-    attribute(&mut layouts, classes, types, &order, &mut stats);
+    attribute(&mut layouts, types, &order, &mut stats);
 
     out.push_str(
         "/* C++ classes (CLASSES.md part 2; likely): each class's vtable type, then its layout. A \
          derived class contains its primary base's members (FD_FIELDS_<base>) at their offsets; \
-         a base at another offset is the member <base>_base. */\n\n",
+         a base at another offset is the member <base>_base; fields beyond a class's known size \
+         are declared in its own structure only. */\n\n",
     );
     for &c in &order {
         write_vtable_type(out, types, c);
@@ -188,23 +222,17 @@ fn topological(classes: &ClassIndex, types: &ClassTypes) -> Vec<ClassId> {
     order
 }
 
-/// Moves each field to the class that owns its bytes, to a fixpoint; copies the fields inside
-/// overlaid base subobjects into those bases.
-fn attribute(
-    layouts: &mut Layouts,
-    classes: &ClassIndex,
-    types: &ClassTypes,
-    order: &[ClassId],
-    stats: &mut ClassLayoutStats,
-) {
-    let _ = classes;
+/// Moves each field to the class that owns its bytes, to a fixpoint: a field of `C` that starts
+/// inside its primary base's macro belongs to the base; a field inside a base subobject at
+/// another offset is copied into that base. Each round moves fields one level up and can only
+/// grow a base's macro, so the result does not depend on the order of the classes.
+fn attribute(layouts: &mut Layouts, types: &ClassTypes, order: &[ClassId], stats: &mut ClassLayoutStats) {
     for _ in 0..MAX_ROUNDS {
+        layouts.measure(types, order);
         let mut changed = false;
-        // Derived classes last in `order`: walk it backwards so a field climbs as far as it
-        // can in one round.
-        for &c in order.iter().rev() {
+        for &c in order {
             if let Some(b) = types.primary_base(c) {
-                let limit = layouts.extent(types, b);
+                let limit = layouts.ends[b.index()];
                 if layouts.own[c.index()].first().is_some_and(|f| f.offset < limit) {
                     let fields = std::mem::take(&mut layouts.own[c.index()]);
                     let (up, keep): (Vec<_>, Vec<_>) = fields.into_iter().partition(|f| f.offset < limit);
@@ -217,15 +245,17 @@ fn attribute(
                 }
             }
             for o in types.overlays(c) {
-                let limit = layouts.extent(types, o.class);
-                let inside: Vec<ClassField> = all_fields(layouts, types, c)
+                let limit = layouts.ends[o.class.index()];
+                let inside: Vec<ClassField> = chain_fields(layouts, types, c)
                     .filter(|f| {
                         f.offset >= o.offset && f.offset - o.offset < limit && f.offset - o.offset >= 8
                     })
                     .map(|f| ClassField { offset: f.offset - o.offset, ..f })
                     .collect();
                 for f in inside {
-                    if Layouts::add(&mut layouts.own[o.class.index()], f) {
+                    if !types.overlaps_vptr(o.class, f.offset, f.bits)
+                        && Layouts::add(&mut layouts.own[o.class.index()], f)
+                    {
                         stats.copied += 1;
                         changed = true;
                     }
@@ -236,10 +266,11 @@ fn attribute(
             break;
         }
     }
+    layouts.measure(types, order);
 }
 
 /// The fields of `c` and of its primary chain.
-fn all_fields<'l>(
+fn chain_fields<'l>(
     layouts: &'l Layouts,
     types: &ClassTypes,
     c: ClassId,
@@ -258,6 +289,9 @@ fn all_fields<'l>(
 fn write_vtable_type(out: &mut String, types: &ClassTypes, c: ClassId) {
     let tag = types.tag(c);
     let count = types.slot_count(c);
+    if !types.is_polymorphic(c) {
+        return;
+    }
     if count == 0 {
         let _ = writeln!(out, "struct {tag}_vtbl; /* no vtable of its own in the image */");
         return;
@@ -295,8 +329,9 @@ fn write_layout(
     let tag = types.tag(c);
     let class = classes.class(c);
     let start = layouts.region_start(types, c);
-    let extent = layouts.extent(types, c);
+    let (count, end) = layouts.split(c, start);
     let own = &layouts.own[c.index()];
+    let (inside, beyond) = own.split_at(count.min(own.len()));
     if !own.is_empty() {
         stats.classes += 1;
         stats.fields += own.len() as u64;
@@ -320,30 +355,36 @@ fn write_layout(
         }
         None => out.push_str("; size unknown"),
     }
-    let _ = writeln!(out, "; {} own fields */", own.len());
+    let _ = write!(out, "; {} own fields", own.len());
+    if !beyond.is_empty() {
+        let _ = write!(out, ", {} of them beyond its size", beyond.len());
+    }
+    out.push_str(" */\n");
     let _ = write!(out, "#define FD_FIELDS_{tag}");
     if let Some(b) = types.primary_base(c) {
         let _ = write!(out, " FD_FIELDS_{}", types.tag(b));
     }
-    write_region(out, table, types, records, own, start, extent);
+    write_region(out, table, types, records, inside, start, end, "_pad", " \\\n", 1);
     out.push('\n');
     let overlays = types.overlays(c);
-    let mut size = extent;
-    if overlays.is_empty() {
-        let _ = writeln!(
-            out,
-            "struct {tag} {{ struct {tag}_vtbl *vt; FD_FIELDS_{tag} }} __attribute__((packed));"
-        );
+    let size = layouts.struct_size(types, c, 0);
+    let vt = if types.is_polymorphic(c) { format!("struct {tag}_vtbl *vt; ") } else { String::new() };
+    if overlays.is_empty() && beyond.is_empty() {
+        let _ = writeln!(out, "struct {tag} {{ {vt}FD_FIELDS_{tag} }} __attribute__((packed));");
     } else {
         let _ = writeln!(out, "struct {tag} {{");
         out.push_str("    union {\n");
-        let _ = writeln!(
-            out,
-            "        struct __attribute__((packed)) {{ struct {tag}_vtbl *vt; FD_FIELDS_{tag} }};"
-        );
+        let _ = writeln!(out, "        struct __attribute__((packed)) {{ {vt}FD_FIELDS_{tag} }};");
+        if let Some(first) = beyond.first() {
+            // Fields beyond the known size: this class's structure only (its derived classes
+            // start their own members at the size).
+            let at = layouts.size[c.index()].unwrap_or(first.offset).min(first.offset);
+            let last = beyond.iter().map(ClassField::end).max().unwrap_or(at);
+            let _ = write!(out, "        struct __attribute__((packed)) {{ uint8_t _beyond_size[{at}];");
+            write_region(out, table, types, records, beyond, at, last, "_xpad", "\n", 3);
+            out.push_str("\n        };\n");
+        }
         for o in overlays {
-            let base = layouts.extent(types, o.class).max(overlay_size(layouts, types, o.class, 0));
-            size = size.max(o.offset + base);
             let _ = writeln!(
                 out,
                 "        struct __attribute__((packed)) {{ uint8_t _at_{name}[{}]; struct {} {name}; }};",
@@ -357,18 +398,6 @@ fn write_layout(
     let _ = writeln!(out, "_Static_assert(sizeof(struct {tag}) == {size}, \"\");\n");
 }
 
-/// The size of class `c`'s structure: its extent, or more when an overlaid base subobject
-/// reaches further.
-fn overlay_size(layouts: &Layouts, types: &ClassTypes, c: ClassId, depth: usize) -> u32 {
-    let mut size = layouts.extent(types, c);
-    if depth < 8 {
-        for o in types.overlays(c) {
-            size = size.max(o.offset + overlay_size(layouts, types, o.class, depth + 1));
-        }
-    }
-    size
-}
-
 /// The own members of a class from `start` to `end`: one sequence, or a union of sequences when
 /// fields overlap, padded; each line ends the macro line.
 fn write_region(
@@ -379,6 +408,9 @@ fn write_region(
     fields: &[ClassField],
     start: u32,
     end: u32,
+    pad: &str,
+    newline: &str,
+    indent: usize,
 ) {
     // Lanes: first fit of the fields (sorted by offset) into non-overlapping sequences.
     let mut lane_of = Vec::with_capacity(fields.len());
@@ -395,27 +427,27 @@ fn write_region(
             }
         }
     }
-    let line = |out: &mut String, indent: usize| {
-        out.push_str(" \\\n");
-        for _ in 0..indent {
+    let line = |out: &mut String, depth: usize| {
+        out.push_str(newline);
+        for _ in 0..indent + depth {
             out.push_str("    ");
         }
     };
     if ends.len() <= 1 {
-        write_lane(out, table, types, records, fields, &lane_of, 0, start, end, 1, &line);
+        write_lane(out, table, types, records, fields, &lane_of, 0, start, end, (pad, 0), &line);
         return;
     }
-    line(out, 1);
+    line(out, 0);
     out.push_str("union {");
     for lane in 0..ends.len() {
-        line(out, 2);
+        line(out, 1);
         out.push_str("struct __attribute__((packed)) {");
         let lane_end = if lane == 0 { end } else { ends[lane] };
-        write_lane(out, table, types, records, fields, &lane_of, lane, start, lane_end, 3, &line);
-        line(out, 2);
+        write_lane(out, table, types, records, fields, &lane_of, lane, start, lane_end, (pad, 2), &line);
+        line(out, 1);
         out.push_str("};");
     }
-    line(out, 1);
+    line(out, 0);
     out.push_str("};");
 }
 
@@ -430,13 +462,14 @@ fn write_lane(
     lane: usize,
     start: u32,
     end: u32,
-    indent: usize,
+    (prefix, indent): (&str, usize),
     line: &dyn Fn(&mut String, usize),
 ) {
     let pad = |out: &mut String, at: u32, len: u32| {
         if len > 0 {
             line(out, indent);
-            out.push_str("uint8_t _pad");
+            out.push_str("uint8_t ");
+            out.push_str(prefix);
             if lane != 0 {
                 let _ = write!(out, "{lane}");
             }

@@ -30,6 +30,10 @@ pub(crate) struct Overlay {
 pub(crate) struct ClassTypes {
     /// Per class: its non-virtual base at offset 0 (they share the vtable pointer).
     primary: Vec<Option<ClassId>>,
+    /// Per class: it has a vtable pointer at offset 0 (a table of its own, or it is some
+    /// class's base at offset 0); the other classes the model knows only from RTTI base lists
+    /// (MSVC lists non-polymorphic bases too).
+    polymorphic: Vec<bool>,
     /// Per class: its C structure tag, and its vtable type's.
     tag: Vec<(u32, u32)>,
     vtbl: Vec<(u32, u32)>,
@@ -71,6 +75,12 @@ impl ClassTypes {
             let vtbl = t.push(&format!("{tag}_vtbl"));
             t.vtbl.push(vtbl);
         }
+        t.polymorphic = classes.ids().map(|c| !classes.tables(c).is_empty()).collect();
+        for c in classes.ids() {
+            if let Some(b) = t.primary[c.index()] {
+                t.polymorphic[b.index()] = true;
+            }
+        }
         t.slot_range = vec![(0, 0); n];
         t.slot_base = vec![None; n];
         let mut done = vec![false; n];
@@ -85,8 +95,10 @@ impl ClassTypes {
         t.vptr_range = vec![(0, 0); n];
         for c in classes.ids() {
             let first = t.vptrs.len() as u32;
-            let vt = t.push("vt");
-            t.vptrs.push((0, vt, c));
+            if t.polymorphic[c.index()] {
+                let vt = t.push("vt");
+                t.vptrs.push((0, vt, c));
+            }
             let mut path = String::new();
             t.nested_vptrs(c, 0, &mut path, 0);
             t.vptr_range[c.index()] = (first, t.vptrs.len() as u32 - first);
@@ -223,9 +235,11 @@ impl ClassTypes {
             let name = self.str(o.name).to_string();
             path.push_str(&name);
             path.push('.');
-            let member = format!("{path}vt");
-            let member = self.push(&member);
-            self.vptrs.push((offset, member, o.class));
+            if self.polymorphic[o.class.index()] {
+                let member = format!("{path}vt");
+                let member = self.push(&member);
+                self.vptrs.push((offset, member, o.class));
+            }
             self.nested_vptrs(o.class, offset, path, depth + 1);
             path.truncate(keep);
         }
@@ -261,6 +275,11 @@ impl ClassTypes {
     /// The primary base whose vtable type the first slots of `c`'s are, and how many.
     pub(crate) fn slot_base(&self, c: ClassId) -> Option<(ClassId, u32)> {
         self.slot_base.get(c.index()).copied().flatten()
+    }
+
+    /// Whether class `c`'s layout starts with a vtable pointer.
+    pub(crate) fn is_polymorphic(&self, c: ClassId) -> bool {
+        self.polymorphic.get(c.index()).copied().unwrap_or(false)
     }
 
     pub(crate) fn primary_base(&self, c: ClassId) -> Option<ClassId> {

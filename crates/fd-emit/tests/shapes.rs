@@ -632,6 +632,7 @@ fn facts_and_names() {
             removable_stores: &[],
             narrow: &[],
             vcall: None,
+            this_cast: None,
         },
         CallFact {
             call: second,
@@ -642,6 +643,7 @@ fn facts_and_names() {
             removable_stores: &[],
             narrow: &[],
             vcall: None,
+            this_cast: None,
         },
     ];
     let values = [ValueFact {
@@ -1142,6 +1144,7 @@ fn variadic_narrow_unset_and_prepared_stores() {
         removable_stores: &stores,
         narrow: &[],
         vcall: None,
+        this_cast: None,
     }];
     let facts = Facts {
         params: Some(&params),
@@ -1207,6 +1210,7 @@ fn narrow_arguments_results_and_variables() {
             removable_stores: &[],
             narrow: &[],
             vcall: None,
+            this_cast: None,
         },
         CallFact {
             call: second,
@@ -1217,6 +1221,7 @@ fn narrow_arguments_results_and_variables() {
             removable_stores: &[],
             narrow: &[(R2, 8)],
             vcall: None,
+            this_cast: None,
         },
     ];
     let params = [ParamFact { loc: ParamLoc::Reg(fd_ir::test_isa::R1), ty: None, name: None, likely: false }];

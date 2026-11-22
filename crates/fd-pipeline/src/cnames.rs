@@ -449,6 +449,11 @@ impl fd_emit::Names for EmitNames<'_> {
         self.class_types.slot_name(fd_classes::ClassId(table), slot)
     }
 
+    fn class_type(&self, class: u32) -> Option<&str> {
+        let name = self.class_types.tag(fd_classes::ClassId(class));
+        (!name.is_empty()).then_some(name)
+    }
+
     fn vtable_type(&self, table: u32) -> Option<&str> {
         let name = self.class_types.vtbl(fd_classes::ClassId(table));
         (!name.is_empty()).then_some(name)

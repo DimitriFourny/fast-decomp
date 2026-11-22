@@ -1510,11 +1510,36 @@ impl Printer<'_> {
         let mut first = true;
         for &index in ast.effect_shown(effect) {
             let Some(arg) = args.get(index as usize) else { continue };
+            let leading = first;
             if !core::mem::take(&mut first) {
                 self.out.push_str(", ");
             }
             if !effect.from_fact && arg.reg != NO_REG {
                 write_reg_comment(self.out, "", isa.reg_name(arg.reg));
+            }
+            // A method's object: of its class's type (the cast changes no bits).
+            if leading
+                && effect.from_fact
+                && let Some(name) = effect.this_cast.and_then(|c| self.input.names.class_type(c))
+                && text::is_identifier(name)
+                && self.ast.ty(arg.value).bits() == 64
+            {
+                let typed = match ast.expr(arg.value) {
+                    Expr::Var(var) => match ast.vars[var].class {
+                        VarClass::Pointer(si) => {
+                            self.input.facts.structs.get(si as usize).is_some_and(|s| s.name == name)
+                        }
+                        _ => false,
+                    },
+                    _ => false,
+                };
+                if !typed {
+                    self.out.push_str("(struct ");
+                    self.out.push_str(name);
+                    self.out.push_str(" *)");
+                    self.expr(arg.value, Want::Arg, Ctx::UNARY);
+                    continue;
+                }
             }
             // A zero extension needs no cast: the operand's exact value is the same (a `double`
             // in the low lane of a vector register is passed as a `double`).

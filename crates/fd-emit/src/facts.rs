@@ -140,6 +140,10 @@ pub struct CallFact<'a> {
     /// The call is a virtual call: printed through the receiver's class (`p->vt->vf35(..)`),
     /// generically (`VCALL(p, 35)(..)`), or, resolved, as a call of the method.
     pub vcall: Option<VcallFact>,
+    /// The callee is a method or structor whose first parameter is a pointer to this class
+    /// (`Names::class_type`): a first argument of another type prints with a cast to it
+    /// (`Base__Base((struct Base *)v1)`, an upcast at offset 0: the same address).
+    pub this_cast: Option<u32>,
 }
 
 /// An argument whose value the analysis did not find.
@@ -272,6 +276,11 @@ pub trait Names {
 
     /// The structure tag of the vtable type `table` (`Derived_vtbl`).
     fn vtable_type(&self, _table: u32) -> Option<&str> {
+        None
+    }
+
+    /// The structure tag of class `class` (see [`CallFact::this_cast`]).
+    fn class_type(&self, _class: u32) -> Option<&str> {
         None
     }
 }
