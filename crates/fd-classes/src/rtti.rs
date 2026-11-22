@@ -176,7 +176,6 @@ fn vptr_of(view: &View<'_>, ti: u64) -> Option<Vptr> {
                 None => read_only(view, target).then_some(Vptr::Value(target)),
             }
         }
-        Word::Runtime(_) => None,
     }
 }
 

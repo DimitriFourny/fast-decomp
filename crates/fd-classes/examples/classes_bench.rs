@@ -79,14 +79,15 @@ fn main() {
         let ms = clock.elapsed().as_secs_f64() * 1e3;
         let e = Evaluation::compare(&index, &without);
         println!(
-            "eval ({ms:.0} ms): truth {} direct non-virtual edges between classes with tables ({} to a base with a table; {} RTTI edges in all)",
-            e.truth, e.truth_visible, e.truth_all
+            "eval ({ms:.0} ms): RTTI: {} direct non-virtual edges from classes with tables ({} to a base with a table); {} edges in all; visible hierarchy {} edges",
+            e.truth, e.truth_direct_visible, e.truth_all, e.visible
         );
         println!(
-            "  inferred {}: correct {} ({:.1} % precision), ancestor {}, wrong {}; recall {:.1} % of the visible edges",
+            "  inferred {}: correct {} ({:.1} % precision; {} of them direct RTTI edges), another ancestor {}, wrong {}; recall {:.1} % of the visible edges",
             e.inferred,
             e.correct,
             100.0 * e.precision(),
+            e.strict,
             e.ancestor,
             e.wrong,
             100.0 * e.recall()
@@ -274,25 +275,31 @@ fn truth(index: &ClassIndex, program: &fd_discover::Program) {
             }
             let Some(sym_class) = class_part(n.short).map(str::to_string) else { continue };
             let owner = slot.owner.map(|o| index.class(o).name.to_string()).unwrap_or_default();
-            let sym_ids: Vec<ClassId> = if sym_class.contains('\u{2026}') {
-                let key = skeleton(&sym_class);
-                index.ids().filter(|&k| skeleton(&index.class(k).name) == key).collect()
-            } else {
-                index.find(&sym_class)
+            // The symbol's short form abbreviates long template arguments and lambdas: when
+            // the name does not match exactly, the names without template arguments do.
+            let sym_ids: Vec<ClassId> = {
+                let exact = index.find(&sym_class);
+                if exact.is_empty() {
+                    let key = skeleton(&sym_class);
+                    index.ids().filter(|&k| skeleton(&index.class(k).name) == key).collect()
+                } else {
+                    exact
+                }
             };
-            let same = owner == sym_class || (sym_class.contains('\u{2026}') && skeleton(&owner) == skeleton(&sym_class));
+            let same = owner == sym_class || (index.find(&sym_class).is_empty() && skeleton(&owner) == skeleton(&sym_class));
+            let ancestor = |x: ClassId| index.base_offset(c, x).is_some() && x != c;
             let verdict: &'static str = if same {
                 "agree"
-            } else if slot.folded {
-                "folded (ambiguous owner)"
             } else if sym_ids.is_empty() {
-                "symbol class not in the model"
-            } else if sym_ids.iter().any(|&sc| slot.owner.is_some_and(|o| index.base_offset(o, sc).is_some())) {
-                "owner derives from the symbol's class (inheritance missed)"
-            } else if sym_ids.iter().any(|&sc| slot.owner.is_some_and(|o| index.base_offset(sc, o).is_some())) {
-                "owner is a base of the symbol's class"
+                "symbol's class not in the model"
+            } else if sym_ids.iter().any(|&sc| slot.owner.is_some_and(|o| index.base_offset(sc, o).is_some() && sc != o)) {
+                "owner is a base of the symbol's class (owner too high)"
+            } else if sym_ids.iter().any(|&sc| ancestor(sc)) {
+                "symbol's class is an ancestor, owner below it (a slot match missed)"
+            } else if slot.folded {
+                "symbol's class unrelated, function folded (identical code, or a missing edge)"
             } else {
-                "unrelated"
+                "symbol's class unrelated, not folded (a missing base edge)"
             };
             *counts.entry(verdict).or_default() += 1;
             let list = samples.entry(verdict).or_default();

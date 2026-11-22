@@ -92,7 +92,9 @@ pub enum Base {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Event {
-    Store { base: Base, offset: i32, table: u32 },
+    /// `block`: the basic block (index in the function's graph), so that stores on different
+    /// paths are not taken for one sequence.
+    Store { base: Base, offset: i32, table: u32, block: u32 },
     /// `number`: the call's index among the function's calls by address (what `Val::New`
     /// names); `u16::MAX` for a tail call.
     Call { site: u64, number: u16, target: Callee, tail: bool, arg0: Val, arg1: Val },
@@ -208,6 +210,8 @@ struct Walker<'a> {
     insns: Vec<Instruction>,
     block_insns: Vec<(u32, u32)>,
     color: Vec<u8>,
+    /// The block being walked.
+    block: u32,
 }
 
 impl<'a> Walker<'a> {
@@ -227,6 +231,7 @@ impl<'a> Walker<'a> {
             insns: Vec::new(),
             block_insns: Vec::new(),
             color: Vec::new(),
+            block: 0,
         }
     }
 
@@ -372,6 +377,7 @@ impl<'a> Walker<'a> {
     }
 
     fn run_block(&mut self, b: usize, end: Va, end_kind: BlockEnd, state: &mut State, record: bool) {
+        self.block = b as u32;
         let (first, last) = self.block_insns[b];
         for k in first..last {
             let ins = self.insns[k as usize];
@@ -487,8 +493,10 @@ impl<'a> Walker<'a> {
             let base = self.address(state, ins);
             if let Val::Table(table) = self.value(state, ins, 1) {
                 match base {
-                    Val::This(offset) => self.events.push(Event::Store { base: Base::This, offset, table }),
-                    Val::New { call, offset } => self.events.push(Event::Store { base: Base::New(call), offset, table }),
+                    Val::This(offset) => self.events.push(Event::Store { base: Base::This, offset, table, block: self.block }),
+                    Val::New { call, offset } => {
+                        self.events.push(Event::Store { base: Base::New(call), offset, table, block: self.block })
+                    }
                     _ => {}
                 }
             }

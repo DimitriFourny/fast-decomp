@@ -28,7 +28,7 @@
 
 use rustc_hash::FxHashMap;
 
-use crate::build::{Ctx, primary_base};
+use crate::build::Ctx;
 use crate::code::{Base as StoreBase, Callee, Event, Val};
 use crate::{Base, ClassId, ClassIndex, EdgeEvidence, Hierarchy, Status};
 
@@ -57,10 +57,11 @@ pub(crate) fn infer(ctx: &Ctx<'_>, hierarchy: &[Hierarchy]) -> Vec<Vec<Base>> {
     for &(entry, first, len) in &ctx.facts.functions {
         let events = &ctx.facts.events[first as usize..(first + len) as usize];
         let is_dtor = dtor_like.binary_search(&entry).is_ok();
-        // Stores per (base, offset), in order.
+        // Stores per (base, offset), in order; and the sequences of one block.
         let mut slots: Vec<((StoreBase, i32), Vec<u32>)> = Vec::new();
+        let mut sequences: Vec<((StoreBase, i32, u32), Vec<u32>)> = Vec::new();
         for e in events {
-            if let Event::Store { base, offset, table } = *e {
+            if let Event::Store { base, offset, table, block } = *e {
                 match slots.iter_mut().find(|s| s.0 == (base, offset)) {
                     Some(s) => {
                         if s.1.last() != Some(&table) {
@@ -69,9 +70,19 @@ pub(crate) fn infer(ctx: &Ctx<'_>, hierarchy: &[Hierarchy]) -> Vec<Vec<Base>> {
                     }
                     None => slots.push(((base, offset), vec![table])),
                 }
+                match sequences.iter_mut().find(|s| s.0 == (base, offset, block)) {
+                    Some(s) => {
+                        if s.1.last() != Some(&table) {
+                            s.1.push(table);
+                        }
+                    }
+                    None => sequences.push(((base, offset, block), vec![table])),
+                }
             }
         }
-        for ((base, _), tables) in &slots {
+        // Store order counts within one block: stores on two paths (an object built in one
+        // of several ways into one buffer) are no sequence.
+        for ((base, _, _), tables) in &sequences {
             let reverse = is_dtor && *base == StoreBase::This;
             for w in tables.windows(2) {
                 let (earlier, later) = (w[0], w[1]);
@@ -95,25 +106,15 @@ pub(crate) fn infer(ctx: &Ctx<'_>, hierarchy: &[Hierarchy]) -> Vec<Vec<Base>> {
             }
         }
     }
-    if let Some(want) = std::env::var_os("FD_CLASSES_TRACE") {
-        let want: Vec<u32> = want.to_string_lossy().split(',').filter_map(|x| x.parse().ok()).collect();
-        let mut all: Vec<_> = votes.iter().filter(|(k, _)| want.contains(&k.0.0) || want.contains(&k.1.0)).collect();
-        all.sort_by_key(|e| *e.0);
-        eprintln!("votes: {all:?}");
-    }
     let mut edges = resolve(n, votes);
-
-    // 3 and 4: shape.
     let shape = Shape::new(ctx);
+    descend(ctx, &shape, &mut edges);
+
+    // 4: secondary tables.
     for c in 0..n {
         let class = ClassId(c as u32);
         if !wanted(class) {
             continue;
-        }
-        if ctx.primary(class).is_some() && !edges[c].iter().any(|b| b.offset == Some(0)) {
-            if let Some(p) = shape.parent(ctx, class, &edges) {
-                edges[c].push(likely(p, 0, EdgeEvidence::SHAPE));
-            }
         }
         for &(offset, t) in ctx.protos[c].tables.iter().filter(|t| t.0 != 0) {
             if edges[c].iter().any(|b| b.offset == Some(offset)) {
@@ -128,6 +129,99 @@ pub(crate) fn infer(ctx: &Ctx<'_>, hierarchy: &[Hierarchy]) -> Vec<Vec<Base>> {
     edges
 }
 
+/// Code shows an ancestor, not always the direct base: a constructor that inlines its base's
+/// constructor (whose vtable store the compiler dropped) and calls the grandparent's shows the
+/// grandparent. So an edge D → A at offset 0 moves down to a class B whose primary table is at
+/// least as long as A's and shorter than D's, that inherits from A (holds one of A's
+/// distinctive functions at its slot) and shares with D at least one distinctive function A
+/// does not have in that slot (B's own): the one sharing the most, when it is the only one;
+/// repeated while it moves.
+fn descend(ctx: &Ctx<'_>, shape: &Shape, edges: &mut [Vec<Base>]) {
+    let n = edges.len();
+    let snapshot: Vec<Vec<Base>> = edges.to_vec();
+    let is_descendant = |b: ClassId, of: ClassId| {
+        let mut at = b;
+        for _ in 0..64 {
+            if at == of {
+                return true;
+            }
+            match snapshot[at.index()].iter().find(|e| e.offset == Some(0)) {
+                Some(e) => at = e.class,
+                None => return false,
+            }
+        }
+        false
+    };
+    let distinctive = |f: Option<u64>| f.is_some_and(|f| shape.holders.contains_key(&f));
+    let mut candidates: Vec<ClassId> = Vec::new();
+    for d in 0..n {
+        let class = ClassId(d as u32);
+        let Some(dt) = ctx.primary(class) else { continue };
+        let dlen = ctx.len(dt);
+        let Some(k) = edges[d].iter().position(|b| b.offset == Some(0) && b.status == Status::Likely) else { continue };
+        let mut a = edges[d][k].class;
+        for _ in 0..16 {
+            let Some(at) = ctx.primary(a) else { break };
+            let alen = ctx.len(at);
+            // D's distinctive functions that A does not have there; their holders.
+            candidates.clear();
+            for s in 0..dlen {
+                let f = ctx.entry(dt, s);
+                if !distinctive(f) || (s < alen && ctx.entry(at, s) == f) {
+                    continue;
+                }
+                if let Some((_, h)) = f.and_then(|f| shape.holders.get(&f)) {
+                    candidates.extend(h.iter().copied().take(256));
+                }
+            }
+            candidates.sort_unstable();
+            candidates.dedup();
+            let mut best: Option<(ClassId, usize)> = None;
+            let mut tie = false;
+            for &b in &candidates {
+                let Some(bt) = ctx.primary(b) else { continue };
+                let blen = ctx.len(bt);
+                if b == class || b == a || blen < alen || blen >= dlen || is_descendant(b, class) {
+                    continue;
+                }
+                // B inherits from A.
+                let inherits = (0..alen).any(|s| {
+                    let f = ctx.entry(at, s);
+                    distinctive(f) && f == ctx.entry(bt, s)
+                });
+                if !inherits {
+                    continue;
+                }
+                let own_shared = (0..blen)
+                    .filter(|&s| {
+                        let f = ctx.entry(bt, s);
+                        distinctive(f) && f == ctx.entry(dt, s) && (s >= alen || ctx.entry(at, s) != f)
+                    })
+                    .count();
+                if own_shared == 0 {
+                    continue;
+                }
+                match best {
+                    Some((_, m)) if own_shared == m => tie = true,
+                    Some((_, m)) if own_shared < m => {}
+                    _ => {
+                        best = Some((b, own_shared));
+                        tie = false;
+                    }
+                }
+            }
+            match best {
+                Some((b, _)) if !tie => a = b,
+                _ => break,
+            }
+        }
+        if a != edges[d][k].class {
+            edges[d][k].class = a;
+            edges[d][k].evidence = edges[d][k].evidence.union(EdgeEvidence::SHAPE);
+        }
+    }
+}
+
 fn likely(class: ClassId, offset: i64, evidence: EdgeEvidence) -> Base {
     Base { class, offset: Some(offset), is_virtual: false, public: true, status: Status::Likely, evidence }
 }
@@ -140,7 +234,7 @@ fn installed_class(ctx: &Ctx<'_>, g: u64, dtor: bool) -> Option<ClassId> {
         .of(g)
         .iter()
         .filter_map(|e| match *e {
-            Event::Store { base: StoreBase::This, offset: 0, table } => Some(table),
+            Event::Store { base: StoreBase::This, offset: 0, table, .. } => Some(table),
             _ => None,
         })
         .collect();
@@ -307,46 +401,40 @@ impl Shape {
         contains_all.then_some(*winner)
     }
 
-    fn parent(&self, ctx: &Ctx<'_>, c: ClassId, edges: &[Vec<Base>]) -> Option<ClassId> {
-        let t = ctx.primary(c)?;
-        let p = self.best(ctx, c, t, false)?;
-        // Not one of its own descendants.
-        let mut at = p;
-        for _ in 0..64 {
-            if at == c {
-                return None;
-            }
-            match primary_base(ctx, edges, at) {
-                Some(b) => at = b,
-                None => break,
-            }
-        }
-        Some(p)
-    }
-
     fn subobject(&self, ctx: &Ctx<'_>, c: ClassId, t: u32) -> Option<ClassId> {
         self.best(ctx, c, t, true)
     }
 }
 
 /// An inferred hierarchy against the RTTI one (same image, same class ids for the classes with
-/// tables): per direct base edge of the RTTI, whether the inference found it.
+/// tables), over the classes whose hierarchy RTTI gives.
+///
+/// Without RTTI, a class without a vtable of its own (an abstract base whose table the linker
+/// dropped, a base with no virtual function) does not exist for the inference: the best it can
+/// say for a class whose direct base is such a class is the nearest ancestor that has a table.
+/// So the reference is the *visible* hierarchy: each RTTI edge to a base with a table, and for
+/// an edge to a base without one, the edges to its nearest ancestors with tables (non-virtual,
+/// offsets added up). `strict` counts against the direct RTTI edges only.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Evaluation {
-    /// Direct non-virtual base edges of the RTTI hierarchy between classes with tables.
+    /// Direct non-virtual RTTI edges from classes with tables, and of those the ones whose base
+    /// has a table.
     pub truth: u64,
-    /// Of those, edges to a base that has a vtable of its own (what the inference can see).
-    pub truth_visible: u64,
-    /// Every RTTI edge, including those to bases without a table.
+    pub truth_direct_visible: u64,
+    /// Edges of the visible hierarchy.
+    pub visible: u64,
+    /// Every RTTI edge (virtual ones and those of classes without tables included).
     pub truth_all: u64,
     pub inferred: u64,
-    /// Inferred edges that are RTTI edges (same derived class, base and offset).
+    /// Inferred edges that are edges of the visible hierarchy (same derived class, base and
+    /// offset), and of those the ones that are direct RTTI edges.
     pub correct: u64,
-    /// Inferred edges whose base is an ancestor of the derived class, but not a direct one.
+    pub strict: u64,
+    /// Inferred edges whose base is another ancestor of the derived class.
     pub ancestor: u64,
     /// Inferred edges that are neither.
     pub wrong: u64,
-    /// Correct / inferred per evidence: store order, structor call, shape, subobject.
+    /// (correct, inferred) per evidence: store order, structor call, shape, subobject.
     pub by_evidence: [(u64, u64); 4],
 }
 
@@ -356,33 +444,59 @@ impl Evaluation {
     }
 
     pub fn recall(&self) -> f64 {
-        if self.truth_visible == 0 { 0.0 } else { self.correct as f64 / self.truth_visible as f64 }
+        if self.visible == 0 { 0.0 } else { self.correct as f64 / self.visible as f64 }
     }
 
     /// Compares the likely edges of `inferred` (built without RTTI) with the RTTI edges of
-    /// `truth`, over the classes whose hierarchy RTTI gives.
+    /// `truth`.
     pub fn compare(truth: &ClassIndex, inferred: &ClassIndex) -> Evaluation {
         let mut e = Evaluation::default();
         let n = inferred.classes().len().min(truth.classes().len());
         let has_table = |c: ClassId| !truth.tables(c).is_empty();
         let known = |c: ClassId| c.index() < n && truth.class(c).hierarchy == Hierarchy::Rtti;
+        // The visible hierarchy: (derived, base, offset), sorted.
+        let mut visible: Vec<(ClassId, ClassId, i64)> = Vec::new();
         for c in truth.ids() {
             if truth.class(c).hierarchy != Hierarchy::Rtti {
                 continue;
             }
+            e.truth_all += truth.bases(c).len() as u64;
+            if !has_table(c) || c.index() >= n {
+                continue;
+            }
+            // Through bases without tables, to the nearest ones with a table.
+            let mut work: Vec<(ClassId, i64, u32)> = Vec::new();
             for b in truth.bases(c) {
-                e.truth_all += 1;
-                if b.is_virtual || c.index() >= n {
+                if b.is_virtual {
                     continue;
                 }
-                if has_table(c) {
-                    e.truth += 1;
-                    if has_table(b.class) && b.class.index() < n {
-                        e.truth_visible += 1;
+                let Some(offset) = b.offset else { continue };
+                e.truth += 1;
+                if has_table(b.class) {
+                    e.truth_direct_visible += 1;
+                }
+                work.push((b.class, offset, 0));
+            }
+            while let Some((b, offset, depth)) = work.pop() {
+                if has_table(b) {
+                    if b.index() < n {
+                        visible.push((c, b, offset));
+                    }
+                    continue;
+                }
+                if depth >= 32 {
+                    continue;
+                }
+                for g in truth.bases(b) {
+                    if let (false, Some(o)) = (g.is_virtual, g.offset) {
+                        work.push((g.class, offset.saturating_add(o), depth + 1));
                     }
                 }
             }
         }
+        visible.sort_unstable();
+        visible.dedup();
+        e.visible = visible.len() as u64;
         for c in inferred.ids().take(n) {
             if !known(c) {
                 continue;
@@ -392,9 +506,16 @@ impl Evaluation {
                     continue;
                 }
                 e.inferred += 1;
-                let right = truth.bases(c).iter().any(|t| t.class == b.class && t.offset == b.offset);
+                let Some(offset) = b.offset else {
+                    e.wrong += 1;
+                    continue;
+                };
+                let right = visible.binary_search(&(c, b.class, offset)).is_ok();
                 if right {
                     e.correct += 1;
+                    if truth.bases(c).iter().any(|t| t.class == b.class && t.offset == b.offset) {
+                        e.strict += 1;
+                    }
                 } else if truth.base_offset(c, b.class).is_some() {
                     e.ancestor += 1;
                 } else {

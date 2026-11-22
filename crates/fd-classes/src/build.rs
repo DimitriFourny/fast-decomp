@@ -555,10 +555,6 @@ impl Ctx<'_> {
     pub fn primary(&self, c: ClassId) -> Option<u32> {
         self.protos[c.index()].tables.first().filter(|t| t.0 == 0).map(|t| t.1)
     }
-
-    pub fn table(&self, c: ClassId, offset: i64) -> Option<u32> {
-        self.protos[c.index()].tables.iter().find(|t| t.0 == offset).map(|t| t.1)
-    }
 }
 
 /// The address of an Itanium virtual base inside class `c`: the primary vtable holds it at
@@ -1419,7 +1415,7 @@ fn structors(ctx: &Ctx<'_>, tables: &[ClassTable], slots: &[Slot]) -> Vec<Struct
         let events = &facts.events[first as usize..(first + len) as usize];
         // The tables stored at `this + 0`, first and last.
         let mut stored = events.iter().filter_map(|e| match *e {
-            Event::Store { base: StoreBase::This, offset: 0, table } => Some(table),
+            Event::Store { base: StoreBase::This, offset: 0, table, .. } => Some(table),
             _ => None,
         });
         let Some(first_table) = stored.next() else { continue };
@@ -1503,7 +1499,7 @@ fn for_each_allocation(ctx: &Ctx<'_>, events: &[Event], mut f: impl FnMut(u32, A
                     allocs.push((number, size as u32, None));
                 }
             }
-            Event::Store { base: StoreBase::New(k), offset: 0, table } => {
+            Event::Store { base: StoreBase::New(k), offset: 0, table, .. } => {
                 if let Some(a) = allocs.iter_mut().find(|a| a.0 == k) {
                     a.2 = Some(table);
                 }
