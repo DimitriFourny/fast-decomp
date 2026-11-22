@@ -99,7 +99,12 @@ fn role(out: &mut String, session: &Session, id: FuncId) {
         Some(Thunk::ThisAdjust { target, delta }) => {
             out.push_str(" * thunk to ");
             name_at(out, target);
-            let _ = writeln!(out, ", this-adjust {}{:#x}", if delta < 0 { "-" } else { "+" }, delta.unsigned_abs());
+            let _ = writeln!(
+                out,
+                ", this-adjust {}{:#x}",
+                if delta < 0 { "-" } else { "+" },
+                delta.unsigned_abs()
+            );
         }
         Some(Thunk::VirtualCall { offset }) => {
             let _ = writeln!(
