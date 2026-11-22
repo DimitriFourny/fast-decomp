@@ -101,13 +101,15 @@ pub enum Base {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Event {
-    /// `block`: the basic block (index in the function's graph), so that stores on different
-    /// paths are not taken for one sequence.
+    /// `block`: the basic block, numbered in a preorder of the dominator tree, and `dom_end`
+    /// the last number of its subtree: the store's block dominates block `b` when `block <= b
+    /// <= dom_end` (so that stores on different paths are not taken for one sequence).
     Store {
         base: Base,
         offset: i32,
         table: u32,
         block: u32,
+        dom_end: u32,
     },
     /// `number`: the call's index among the function's calls by address (what `Val::New`
     /// names); `u16::MAX` for a tail call.
@@ -240,6 +242,12 @@ struct Walker<'a> {
     color: Vec<u8>,
     /// The block being walked.
     block: u32,
+    /// Dominators: per block its position in `order`, its immediate dominator, its preorder
+    /// interval; the predecessor pairs.
+    rpo_index: Vec<u32>,
+    idom: Vec<u32>,
+    dom: Vec<(u32, u32)>,
+    preds: Vec<(u32, u32)>,
 }
 
 impl<'a> Walker<'a> {
@@ -260,6 +268,10 @@ impl<'a> Walker<'a> {
             block_insns: Vec::new(),
             color: Vec::new(),
             block: 0,
+            rpo_index: Vec::new(),
+            idom: Vec::new(),
+            dom: Vec::new(),
+            preds: Vec::new(),
         }
     }
 
@@ -299,6 +311,7 @@ impl<'a> Walker<'a> {
         // before the block.
         if !loops {
             self.pass(true);
+            self.number_stores();
             return true;
         }
         // Height-2 lattice: a few rounds settle it. Each round records; the last one's events
@@ -306,12 +319,113 @@ impl<'a> Walker<'a> {
         for _ in 0..6 {
             self.events.clear();
             if !self.pass(true) {
+                self.number_stores();
                 return true;
             }
         }
         // Not settled (cannot happen with a height-2 lattice): nothing is claimed.
         self.events.clear();
         true
+    }
+
+    /// Renumbers the blocks of the store events by the dominator tree (see [`Event::Store`]).
+    fn number_stores(&mut self) {
+        if self.events.iter().filter(|e| matches!(e, Event::Store { .. })).count() < 2 {
+            return;
+        }
+        self.dominator_intervals();
+        for e in &mut self.events {
+            if let Event::Store { block, dom_end, .. } = e {
+                let (pre, last) = self.dom.get(*block as usize).copied().unwrap_or((u32::MAX, 0));
+                *block = pre;
+                *dom_end = last;
+            }
+        }
+    }
+
+    /// Per block, its preorder number in the dominator tree and the last number of its
+    /// subtree (unreachable blocks: `(u32::MAX, 0)`, dominating nothing). Cooper, Harvey and
+    /// Kennedy's iteration over the reverse postorder.
+    fn dominator_intervals(&mut self) {
+        let n = self.graph.num_blocks();
+        const NONE: u32 = u32::MAX;
+        // Position of each block in the reverse postorder.
+        let rpo = &mut self.rpo_index;
+        rpo.clear();
+        rpo.resize(n, NONE);
+        for (i, &b) in self.order.iter().enumerate() {
+            rpo[b] = i as u32;
+        }
+        // Predecessors, as (target, source) pairs sorted by target.
+        let preds = &mut self.preds;
+        preds.clear();
+        for b in 0..n {
+            for e in self.graph.succs(fd_core::FgBlock::from_u32(b as u32)) {
+                preds.push((e.target.index() as u32, b as u32));
+            }
+        }
+        preds.sort_unstable();
+        let idom = &mut self.idom;
+        idom.clear();
+        idom.resize(n, NONE);
+        let Some(&entry) = self.order.first() else { return };
+        idom[entry] = entry as u32;
+        let intersect = |idom: &[u32], mut a: u32, mut b: u32| {
+            while a != b {
+                while rpo[a as usize] > rpo[b as usize] {
+                    a = idom[a as usize];
+                }
+                while rpo[b as usize] > rpo[a as usize] {
+                    b = idom[b as usize];
+                }
+            }
+            a
+        };
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for &b in &self.order[1..] {
+                let lo = preds.partition_point(|p| (p.0 as usize) < b);
+                let mut new = NONE;
+                for &(_, p) in preds[lo..].iter().take_while(|p| p.0 as usize == b) {
+                    if idom[p as usize] == NONE {
+                        continue;
+                    }
+                    new = if new == NONE { p } else { intersect(idom, p, new) };
+                }
+                if new != NONE && idom[b] != new {
+                    idom[b] = new;
+                    changed = true;
+                }
+            }
+        }
+        // Preorder of the tree: children after their parent, in reverse postorder.
+        let dom = &mut self.dom;
+        dom.clear();
+        dom.resize(n, (NONE, 0));
+        let mut children: Vec<(u32, u32)> = self
+            .order
+            .iter()
+            .filter(|&&b| b != entry && idom[b] != NONE)
+            .map(|&b| (idom[b], b as u32))
+            .collect();
+        children.sort_by_key(|&(parent, b)| (parent, rpo[b as usize]));
+        let mut next = 0u32;
+        let mut stack: Vec<(u32, bool)> = vec![(entry as u32, false)];
+        while let Some((b, done)) = stack.pop() {
+            if done {
+                dom[b as usize].1 = next - 1;
+                continue;
+            }
+            dom[b as usize].0 = next;
+            next += 1;
+            stack.push((b, true));
+            let lo = children.partition_point(|c| c.0 < b);
+            let hi = children.partition_point(|c| c.0 <= b);
+            for &(_, c) in children[lo..hi].iter().rev() {
+                stack.push((c, false));
+            }
+        }
     }
 
     /// The blocks in reverse postorder; whether some edge goes back to a block on the depth
@@ -552,19 +666,21 @@ impl<'a> Walker<'a> {
                 }
                 match base {
                     Val::This(offset) => {
-                        self.events.push(Event::Store { base: Base::This, offset, table, block: self.block })
+                        self.events.push(Event::Store { base: Base::This, offset, table, block: self.block, dom_end: 0 })
                     }
                     Val::New { call, offset } => self.events.push(Event::Store {
                         base: Base::New(call),
                         offset,
                         table,
                         block: self.block,
+                        dom_end: 0,
                     }),
                     Val::Unknown if self.unknown_base(ins) => self.events.push(Event::Store {
                         base: Base::Other,
                         offset: ins.memory_displacement64() as i64 as i32,
                         table,
                         block: self.block,
+                        dom_end: 0,
                     }),
                     _ => {}
                 }

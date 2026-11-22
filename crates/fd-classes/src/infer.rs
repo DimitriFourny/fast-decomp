@@ -72,38 +72,32 @@ pub(crate) fn infer(ctx: &Ctx<'_>, hierarchy: &[Hierarchy]) -> Vec<Vec<Base>> {
             continue;
         }
         let is_dtor = dtor_like.binary_search(&entry).is_ok();
-        // Stores per (base, offset), in order; and the sequences of one block.
-        let mut slots: Vec<((StoreBase, i32), Vec<u32>)> = Vec::new();
-        let mut sequences: Vec<((StoreBase, i32, u32), Vec<u32>)> = Vec::new();
-        for e in events {
-            if let Event::Store { base, offset, table, block } = *e
+        // Stores per object slot (`this + k`, `new + k`), in order.
+        let mut slots: Vec<((StoreBase, i32), Vec<Stored>)> = Vec::new();
+        for (i, e) in events.iter().enumerate() {
+            if let Event::Store { base, offset, table, block, dom_end } = *e
                 && base != StoreBase::Other
             {
+                let stored = Stored { table, block, dom_end, at: i };
                 match slots.iter_mut().find(|s| s.0 == (base, offset)) {
-                    Some(s) => {
-                        if s.1.last() != Some(&table) {
-                            s.1.push(table);
-                        }
-                    }
-                    None => slots.push(((base, offset), vec![table])),
-                }
-                match sequences.iter_mut().find(|s| s.0 == (base, offset, block)) {
-                    Some(s) => {
-                        if s.1.last() != Some(&table) {
-                            s.1.push(table);
-                        }
-                    }
-                    None => sequences.push(((base, offset, block), vec![table])),
+                    Some(s) => s.1.push(stored),
+                    None => slots.push(((base, offset), vec![stored])),
                 }
             }
         }
-        // Store order counts within one block: stores on two paths (an object built in one
-        // of several ways into one buffer) are no sequence.
-        for ((base, _, _), tables) in &sequences {
+        // Store order: each store and the latest earlier store into the same slot whose
+        // block dominates its own (on every path to it, that one came first). Stores on
+        // different paths (an object built in one of several ways into one buffer) are no
+        // sequence.
+        for ((base, _), stores) in &slots {
             let reverse = is_dtor && *base == StoreBase::This;
-            for w in tables.windows(2) {
-                let (earlier, later) = (w[0], w[1]);
-                let (base_t, derived_t) = if reverse { (later, earlier) } else { (earlier, later) };
+            for (k, later) in stores.iter().enumerate() {
+                let Some(earlier) = stores[..k].iter().rev().find(|e| e.block <= later.block && later.block <= e.dom_end)
+                else {
+                    continue;
+                };
+                let (base_t, derived_t) =
+                    if reverse { (later.table, earlier.table) } else { (earlier.table, later.table) };
                 if let (Some((b, bo)), Some((d, d_o))) = (class_of(base_t), class_of(derived_t))
                     && b != d
                 {
@@ -111,15 +105,50 @@ pub(crate) fn infer(ctx: &Ctx<'_>, hierarchy: &[Hierarchy]) -> Vec<Vec<Base>> {
                 }
             }
         }
-        for e in events {
-            let Event::Call { target: Callee::Function(g), arg0: Val::This(j), .. } = *e else { continue };
-            // The class this function installs at `this + j`: its own there.
-            let Some((_, tables)) = slots.iter().find(|s| s.0 == (StoreBase::This, j)) else { continue };
-            let own_t = if is_dtor { tables[0] } else { tables[tables.len() - 1] };
-            let Some((x, x_off)) = class_of(own_t) else { continue };
+        // Structor calls: on `this + j`, or on an allocation's result before its table is
+        // stored (an inlined constructor that calls the base's).
+        for (i, e) in events.iter().enumerate() {
+            let Event::Call { target: Callee::Function(g), arg0, .. } = *e else { continue };
+            let slot = match arg0 {
+                Val::This(j) => (StoreBase::This, j),
+                Val::New { call, offset } => (StoreBase::New(call), offset),
+                _ => continue,
+            };
+            // The class this function installs there: its own.
+            let Some((_, stores)) = slots.iter().find(|s| s.0 == slot) else { continue };
+            let own = match slot.0 {
+                StoreBase::This if is_dtor => stores[0],
+                StoreBase::This => stores[stores.len() - 1],
+                _ => match stores.iter().rev().find(|s| s.at > i) {
+                    Some(&s) => s,
+                    None => continue,
+                },
+            };
+            let Some((x, x_off)) = class_of(own.table) else { continue };
             let Some(cb) = installed_class(ctx, g, dtor_like.binary_search(&g).is_ok()) else { continue };
             if cb != x {
                 vote(&mut votes, x, cb, x_off, EdgeEvidence::STRUCTOR_CALL);
+            }
+        }
+    }
+    // The destructor in a class's table: what it (or what it calls on `this`, two levels)
+    // stores into `this + 0` last is an ancestor's table, the class's own when the bases'
+    // stores were removed... or the class's own.
+    for c in 0..n {
+        let class = ClassId(c as u32);
+        if !wanted(class) {
+            continue;
+        }
+        let Some(p) = ctx.primary(class) else { continue };
+        for f in ctx.entries(p) {
+            if f == 0 || ctx.flags(f) & crate::build::Flags::FREES == 0 {
+                continue;
+            }
+            let Some(last) = last_installed(ctx, f, 2) else { continue };
+            if let Some((x, 0)) = class_of(last)
+                && x != class
+            {
+                vote(&mut votes, class, x, 0, EdgeEvidence::DESTRUCTOR);
             }
         }
     }
@@ -148,11 +177,12 @@ pub(crate) fn infer(ctx: &Ctx<'_>, hierarchy: &[Hierarchy]) -> Vec<Vec<Base>> {
 
 /// Code shows an ancestor, not always the direct base: a constructor that inlines its base's
 /// constructor (whose vtable store the compiler dropped) and calls the grandparent's shows the
-/// grandparent. So an edge D → A at offset 0 moves down to a class B whose primary table is at
-/// least as long as A's and shorter than D's, that inherits from A (holds one of A's
-/// distinctive functions at its slot) and shares with D at least one distinctive function A
-/// does not have in that slot (B's own): the one sharing the most, when it is the only one;
-/// repeated while it moves.
+/// grandparent, a destructor the most-base class whose table store survived. So an edge D → A
+/// at offset 0 moves down to a class B whose primary table is at least as long as A's and no
+/// longer than D's, that inherits from A (holds one of A's distinctive functions at its slot),
+/// differs from A only where D does (in fewer slots when the tables have one length), and
+/// shares with D at least one distinctive function A does not have in that slot (B's own): the
+/// one sharing the most, when it is the only one; repeated while it moves.
 fn descend(ctx: &Ctx<'_>, shape: &Shape, edges: &mut [Vec<Base>]) {
     let snapshot: Vec<Vec<Base>> = edges.to_vec();
     let is_descendant = |b: ClassId, of: ClassId| {
@@ -199,14 +229,27 @@ fn descend(ctx: &Ctx<'_>, shape: &Shape, edges: &mut [Vec<Base>]) {
             for &b in &candidates {
                 let Some(bt) = ctx.primary(b) else { continue };
                 let blen = ctx.len(bt);
-                if b == class || b == a || blen < alen || blen >= dlen || is_descendant(b, class) {
+                if b == class || b == a || blen < alen || blen > dlen || is_descendant(b, class) {
                     continue;
                 }
-                // B inherits from A.
-                let inherits = (0..alen).any(|s| {
-                    let f = ctx.entry(at, s);
-                    distinctive(f) && f == ctx.entry(bt, s)
-                });
+                // Every slot where B differs from A, D differs from A too (D inherits B's
+                // overrides or overrides them again; it never returns to A's function); with
+                // tables of one length, D differs in more slots (else the direction is not
+                // known: B could as well derive from D).
+                let differs = |t: u32, s: u32| s >= alen || ctx.entry(t, s) != ctx.entry(at, s);
+                if (0..blen).any(|s| differs(bt, s) && !differs(dt, s)) {
+                    continue;
+                }
+                if blen == dlen && (0..dlen).filter(|&s| differs(dt, s)).count() <= (0..blen).filter(|&s| differs(bt, s)).count() {
+                    continue;
+                }
+                // B inherits from A: by code (its own edges lead to A), or holding one of A's
+                // distinctive functions.
+                let inherits = is_descendant(b, a)
+                    || (0..alen).any(|s| {
+                        let f = ctx.entry(at, s);
+                        distinctive(f) && f == ctx.entry(bt, s)
+                    });
                 if !inherits {
                     continue;
                 }
@@ -242,6 +285,33 @@ fn descend(ctx: &Ctx<'_>, shape: &Shape, edges: &mut [Vec<Base>]) {
 
 fn likely(class: ClassId, offset: i64, evidence: EdgeEvidence) -> Base {
     Base { class, offset: Some(offset), is_virtual: false, public: true, status: Status::Likely, evidence }
+}
+
+/// A table store of one function (see [`Event::Store`]).
+#[derive(Clone, Copy)]
+struct Stored {
+    table: u32,
+    block: u32,
+    dom_end: u32,
+    /// Index of the event.
+    at: usize,
+}
+
+/// The table function `f` stores into `this + 0` last, counting the stores of the functions
+/// it calls on `this` (up to `depth` levels) where it calls them.
+fn last_installed(ctx: &Ctx<'_>, f: u64, depth: u32) -> Option<u32> {
+    for e in ctx.facts.of(f).iter().rev() {
+        match *e {
+            Event::Store { base: StoreBase::This, offset: 0, table, .. } => return Some(table),
+            Event::Call { target: Callee::Function(g), arg0: Val::This(0), .. } if depth > 0 && g != f => {
+                if let Some(t) = last_installed(ctx, g, depth - 1) {
+                    return Some(t);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// The class whose primary table function `g` stores at its own `this + 0` (last: a
@@ -460,8 +530,8 @@ pub struct Evaluation {
     pub ancestor: u64,
     /// Inferred edges that are neither.
     pub wrong: u64,
-    /// (correct, inferred) per evidence: store order, structor call, shape, subobject.
-    pub by_evidence: [(u64, u64); 4],
+    /// (correct, inferred) per evidence, in [`EdgeEvidence::NAMES`] order.
+    pub by_evidence: [(u64, u64); EdgeEvidence::NAMES.len()],
 }
 
 impl Evaluation {

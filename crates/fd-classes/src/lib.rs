@@ -114,12 +114,16 @@ impl EdgeEvidence {
     pub const SHAPE: EdgeEvidence = EdgeEvidence(4);
     /// A secondary vtable's subobject is the base (its slots are the base's or thunks).
     pub const SUBOBJECT: EdgeEvidence = EdgeEvidence(8);
+    /// The deleting destructor in the class's table installs the base's table last (a base
+    /// destructor's store; the class's own was removed as dead).
+    pub const DESTRUCTOR: EdgeEvidence = EdgeEvidence(16);
 
-    pub const NAMES: [(EdgeEvidence, &'static str); 4] = [
+    pub const NAMES: [(EdgeEvidence, &'static str); 5] = [
         (EdgeEvidence::STORE_ORDER, "store-order"),
         (EdgeEvidence::STRUCTOR_CALL, "structor-call"),
         (EdgeEvidence::SHAPE, "shape"),
         (EdgeEvidence::SUBOBJECT, "subobject"),
+        (EdgeEvidence::DESTRUCTOR, "destructor"),
     ];
 
     pub fn contains(self, other: EdgeEvidence) -> bool {

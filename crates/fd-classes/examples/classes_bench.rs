@@ -155,6 +155,9 @@ fn main() {
             let (ok, all) = e.by_evidence[k];
             println!("  {name}: {ok} / {all}");
         }
+        if args.iter().any(|a| a == "--missed") {
+            missed_edges(&view, &program, &image, &pool, &index, &without);
+        }
         if args.iter().any(|a| a == "--wrong") {
             for c in without.ids() {
                 for b in without.bases(c) {
@@ -488,6 +491,7 @@ fn eval_tables(
         .collect();
     let found = model.all_tables();
     let (mut exact, mut shorter, mut longer, mut other_meta, mut false_pos) = (0u64, 0u64, 0u64, 0u64, 0u64);
+    let (mut later_meta, mut later_samples) = (0u64, Vec::new());
     let mut secondary = (0u64, 0u64);
     let mut false_samples = Vec::new();
     let mut length_samples = Vec::new();
@@ -506,6 +510,12 @@ fn eval_tables(
                 }
             }
             None if metadata.contains(&t.address) => other_meta += 1,
+            None if metadata.contains(&(t.address + 8)) || metadata.contains(&(t.address + 16)) => {
+                later_meta += 1;
+                if later_samples.len() < 8 {
+                    later_samples.push(format!("{:#x}", t.address));
+                }
+            }
             None => {
                 false_pos += 1;
                 if false_samples.len() < 12 {
@@ -526,10 +536,11 @@ fn eval_tables(
     let missed: Vec<u64> = truth_tables.keys().copied().filter(|va| !found_at.contains(va)).collect();
     let pct = |a: u64, b: u64| if b == 0 { 0.0 } else { 100.0 * a as f64 / b as f64 };
     println!(
-        "tables from code alone: {} found; metadata tables {} (model {}); found and in the model {matched} (exact length {exact}, shorter {shorter}, longer {longer}), another metadata table {other_meta}, no metadata table {false_pos}",
+        "tables from code alone: {} found; metadata tables {} (model {}); found and in the model {matched} (exact length {exact}, shorter {shorter}, longer {longer}), another metadata table {other_meta}, a metadata table starts 1 or 2 words later {later_meta} ({}), no metadata table {false_pos}",
         found.len(),
         metadata.len(),
-        truth_tables.len()
+        truth_tables.len(),
+        later_samples.join(" ")
     );
     println!(
         "  precision {:.1} %, recall {:.1} % of the model's tables, length exact {:.1} %; secondaries {} ({} right; the model has {}); classes {} (the model {})",
@@ -572,4 +583,78 @@ fn eval_tables(
 
     }
     let _ = program;
+}
+
+/// Why the visible edges the inference misses are missed: what the code around the derived
+/// class's primary table does (`--missed`).
+fn missed_edges(
+    view: &View<'_>,
+    program: &fd_discover::Program,
+    image: &fd_image::Image,
+    pool: &rayon::ThreadPool,
+    truth: &ClassIndex,
+    inferred: &ClassIndex,
+) {
+    use fd_classes::code::{self, Base, Callee, Event, Val};
+    let aps: Vec<u64> = {
+        let mut v: Vec<u64> = truth.all_tables().iter().map(|t| t.address).collect();
+        v.sort_unstable();
+        v
+    };
+    let conv = if image.format() == fd_image::Format::Pe { code::WIN64 } else { code::SYSV };
+    let class_of = |k: u32| truth.table_at(aps[k as usize]).map(|(c, t)| (c, t.offset));
+    let mut counts: std::collections::BTreeMap<&'static str, u64> = Default::default();
+    let mut samples: std::collections::BTreeMap<&'static str, Vec<String>> = Default::default();
+    for c in truth.ids() {
+        let Some(dp) = truth.primary(c) else { continue };
+        for b in truth.bases(c) {
+            if b.is_virtual || b.offset != Some(0) || truth.primary(b.class).is_none() {
+                continue;
+            }
+            if inferred.bases(c).iter().any(|x| x.class == b.class && x.offset == Some(0)) {
+                continue;
+            }
+            let found_other = inferred.bases(c).iter().any(|x| x.offset == Some(0));
+            let refs: Vec<fd_discover::FuncId> =
+                truth.references(dp).filter_map(|f| program.function_at(fd_core::Va(f))).collect();
+            let facts = pool.install(|| code::walk(view, program, &aps, conv, &refs));
+            let bp = truth.primary(b.class).map(|t| t.address);
+            let mut verdict: &'static str = "no function stores the table into an object";
+            for &(_, first, len) in &facts.functions {
+                let events = &facts.events[first as usize..(first + len) as usize];
+                let stores_d = events.iter().any(|e| matches!(e, Event::Store { table, .. } if class_of(*table).is_some_and(|x| x.0 == c && x.1 == 0)));
+                if !stores_d {
+                    continue;
+                }
+                let stores_b = events.iter().any(|e| matches!(e, Event::Store { table, .. } if Some(aps[*table as usize]) == bp));
+                let calls_this = events.iter().any(|e| matches!(e, Event::Call { target: Callee::Function(_), arg0: Val::This(0) | Val::New { offset: 0, .. }, .. }));
+                let calls_new = events.iter().any(|e| matches!(e, Event::Call { target: Callee::Function(_), arg0: Val::New { offset: 0, .. }, .. }));
+                let new_store = events.iter().any(|e| matches!(e, Event::Store { base: Base::New(_), table, .. } if class_of(*table).is_some_and(|x| x.0 == c)));
+                let v = if stores_b {
+                    "stores the base's table too (another block or base register)"
+                } else if calls_new && new_store {
+                    "allocation site: calls something on the new object, stores the table"
+                } else if calls_this {
+                    "calls a function on this, which installs nothing known"
+                } else {
+                    "stores the table, calls nothing on the object"
+                };
+                if verdict == "no function stores the table into an object" || v < verdict {
+                    verdict = v;
+                }
+            }
+            let verdict = if found_other { "an edge to another class at 0 was inferred" } else { verdict };
+            *counts.entry(verdict).or_default() += 1;
+            let list = samples.entry(verdict).or_default();
+            if list.len() < 5 {
+                list.push(format!("{} -> {} ({:#x})", truth.class(c).name, truth.class(b.class).name, dp.address));
+            }
+        }
+    }
+    for (k, v) in &counts {
+        println!("missed: {k}: {v}");
+        for s in &samples[k] {
+            println!("    {s}");
+        }
+    }
 }

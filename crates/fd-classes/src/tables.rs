@@ -50,7 +50,7 @@ pub struct CodeStats {
 /// documentation). Runs on the current rayon pool; deterministic.
 pub fn add_code_evidence(view: &View<'_>, program: &Program, image: &Image, vtables: &mut Vtables) -> CodeStats {
     let mut stats = CodeStats::default();
-    let candidates = vtables.candidate_words();
+    let candidates = vtables.candidate_words(view);
     stats.candidates = candidates.len() as u64;
     if candidates.is_empty() {
         return stats;
@@ -136,6 +136,12 @@ pub fn add_code_evidence(view: &View<'_>, program: &Program, image: &Image, vtab
             }
         }
         let installed = s.at_zero || secondary.is_some();
+        if std::env::var("FD_DEBUG_TABLE").ok().and_then(|v| u64::from_str_radix(v.trim_start_matches("0x"), 16).ok()) == Some(va) {
+            let beside: Vec<_> = s.beside.iter().map(|b| b.map(|(p, o)| (aps[p as usize], o))).collect();
+            let thunks: Vec<_> = entries(va).iter().map(|&f| (f, code::this_thunk(view, program, this, f))).collect();
+            let own: Vec<_> = s.beside.first().copied().flatten().map(|(p, _)| entries(aps[p as usize])).unwrap_or_default();
+            eprintln!("DEBUG {va:#x}: at_zero {} beside {beside:x?} thunks {thunks:x?} primary entries {own:x?}", s.at_zero);
+        }
         stats.referenced += 1;
         stats.installed += u64::from(installed);
         stats.secondary += u64::from(secondary.is_some());
@@ -149,6 +155,15 @@ pub fn add_code_evidence(view: &View<'_>, program: &Program, image: &Image, vtab
 /// from `va` up to the next referenced address.
 fn table_entries(vtables: &Vtables, referenced: &[u64], va: u64) -> Vec<u64> {
     let i = vtables.tables.partition_point(|t| t.va <= va);
+    // Null slots in front of a run (`Vtables::candidate_words`) open it.
+    if let Some(t) = vtables.tables.get(i)
+        && t.va - va <= 16
+    {
+        let nulls = ((t.va - va) / 8) as usize;
+        let mut out = vec![0; nulls];
+        out.extend(table_entries(vtables, referenced, t.va));
+        return out;
+    }
     let Some(t) = i.checked_sub(1).map(|i| &vtables.tables[i]) else { return Vec::new() };
     let end = t.va + 8 * u64::from(t.len);
     if va >= end {

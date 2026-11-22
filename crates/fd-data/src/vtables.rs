@@ -259,51 +259,64 @@ impl Vtables {
         }
     }
 
-    /// The addresses of the words of the runs without metadata evidence: where code evidence
-    /// can find a table (sorted).
-    pub fn candidate_words(&self) -> Vec<u64> {
+    /// The addresses where code evidence can find a table (sorted): the words of the runs
+    /// without metadata evidence, and up to two zero words right in front of such a run (an
+    /// Itanium abstract class's null destructor slots, where its address point is).
+    pub fn candidate_words(&self, view: &View<'_>) -> Vec<u64> {
         let mut out = Vec::new();
         for t in self.tables.iter().filter(|t| !t.evidence.intersects(Evidence::METADATA)) {
+            let nulls = (1..=2u64)
+                .take_while(|&k| t.va.checked_sub(8 * k).is_some_and(|va| view.word(va) == Some(Word::Raw(0))))
+                .count() as u64;
+            out.extend((0..nulls).rev().map(|k| t.va - 8 * (k + 1)));
             out.extend((0..u64::from(t.len)).map(|k| t.va + 8 * k));
         }
         out
     }
 
-    /// What the machine code says (`uses`, sorted by address, at words of
+    /// What the machine code says (`uses`, sorted by address, at
     /// [`Vtables::candidate_words`] or at address points): a run without metadata evidence is
     /// split at every address the code uses inside it (the part from there on is another
-    /// table: the next class's vftable, without a header in between); an installed address
-    /// point gets `code` evidence, and a secondary table its primary and offset.
+    /// table: the next class's vftable, without a header in between) and starts at an
+    /// installed null word in front of it; an installed address point gets `code` evidence,
+    /// and a secondary table its primary and offset.
     pub fn add_code_evidence(&mut self, uses: &[CodeUse]) {
         let mut tables: Vec<Vtable> = Vec::with_capacity(self.tables.len());
+        let mut entries: Vec<VtableEntry> = Vec::with_capacity(self.entries.len());
         for t in &self.tables {
             let end = t.va + 8 * u64::from(t.len);
-            let lo = uses.partition_point(|u| u.va < t.va);
-            let inside = uses[lo..].iter().take_while(|u| u.va < end);
+            let metadata = t.evidence.intersects(Evidence::METADATA);
+            // Null slots in front that the code installs as the address point.
+            let lo = uses.partition_point(|u| u.va < t.va.saturating_sub(16));
+            let start = match uses[lo..].iter().take_while(|u| u.va < t.va).find(|u| u.installed) {
+                Some(u) if !metadata && u.va.is_multiple_of(8) => u.va,
+                _ => t.va,
+            };
+            let first = entries.len() as u32;
+            entries.extend((start..t.va).step_by(8).map(|_| VtableEntry { function: 0 }));
+            entries.extend_from_slice(self.entries_of(t));
+            let lo = uses.partition_point(|u| u.va <= start);
             let mut cuts: Vec<u64> = Vec::new();
-            if !t.evidence.intersects(Evidence::METADATA) {
-                cuts.extend(inside.map(|u| u.va).filter(|&va| va > t.va && va.is_multiple_of(8)));
+            if !metadata {
+                cuts.extend(uses[lo..].iter().take_while(|u| u.va < end).map(|u| u.va).filter(|&va| va.is_multiple_of(8)));
                 cuts.dedup();
             }
-            let mut start = t.va;
+            let mut at = start;
             for &cut in cuts.iter().chain(std::iter::once(&end)) {
-                let skip = ((start - t.va) / 8) as u32;
-                let len = ((cut - start) / 8) as u32;
-                let mut part = if start == t.va {
-                    Vtable { len, ..*t }
-                } else {
-                    Vtable {
-                        va: start,
-                        first: t.first + skip,
-                        len,
-                        offset_to_top: 0,
-                        typeinfo: 0,
-                        class: ClassName::None,
-                        evidence: Evidence(t.evidence.0 & Evidence::STORED.0),
-                        primary: 0,
-                    }
+                let mut part = Vtable {
+                    va: at,
+                    first: first + ((at - start) / 8) as u32,
+                    len: ((cut - at) / 8) as u32,
+                    offset_to_top: 0,
+                    typeinfo: 0,
+                    class: ClassName::None,
+                    evidence: Evidence(t.evidence.0 & Evidence::STORED.0),
+                    primary: 0,
                 };
-                if let Ok(k) = uses.binary_search_by_key(&start, |u| u.va)
+                if at == t.va {
+                    part = Vtable { first: part.first, len: part.len, ..*t };
+                }
+                if let Ok(k) = uses.binary_search_by_key(&at, |u| u.va)
                     && uses[k].installed
                 {
                     part.evidence.0 |= Evidence::CODE.0;
@@ -315,17 +328,19 @@ impl Vtables {
                     }
                 }
                 tables.push(part);
-                start = cut;
+                at = cut;
             }
         }
         self.tables = tables;
+        self.entries = entries;
         self.index();
     }
 }
 
 /// How many null slots (at most 2) open the Itanium table whose first function pointer is at
 /// `run`: the words just before it are 0, and before them is a header that a `_ZTV` symbol
-/// starting there names, or whose `type_info` word is a type_info. (A run of function pointers
+/// starting there names, whose `type_info` word is a type_info, or that is a secondary table's
+/// inside a `_ZTV` symbol. (A run of function pointers
 /// starts at the first non-null entry; without this the table's address point would be taken
 /// past its null slots, and the two zero words for an RTTI-less header.)
 fn null_prefix(view: &View<'_>, run: u64) -> u64 {
@@ -341,7 +356,15 @@ fn null_prefix(view: &View<'_>, run: u64) -> u64 {
         }
         let symbol = view.symbols_at(top).iter().any(|s| s.name.starts_with("_ZTV"));
         let rtti = pointer(view, ap - 8).is_some_and(|ti| itanium_type_name(view, ti).is_some());
-        if symbol || rtti {
+        // A secondary table inside its class's `_ZTV` symbol: a negative offset-to-top, a zero
+        // typeinfo, both destructor slots null. (A primary table of a class with virtual bases
+        // reads [vcall offset][offset-to-top 0][typeinfo 0] in front of its first slot: hence
+        // two null slots, not one.)
+        let secondary = k == 2
+            && raw(view, top).is_some_and(|v| (v as i64) < 0)
+            && view.word(ap - 8) == Some(Word::Raw(0))
+            && zt_symbol(view, top, run).is_some();
+        if symbol || rtti || secondary {
             return k;
         }
     }
@@ -709,6 +732,21 @@ mod tests {
     }
 
     #[test]
+    fn a_secondary_table_opens_with_null_slots() {
+        // `_ZTV` of a class with a secondary base: [0][0][f0][f1] [-16][0][0][0][f2].
+        let words: [u64; 9] = [0, 0, 0x1000, 0x1010, (-16i64) as u64, 0, 0, 0, 0x1020];
+        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let view = view(&bytes, &[]).with_symbol(0x2000, 72, "_ZTV5Multi", true);
+        let tables = Vtables::find(&view);
+        let got: Vec<_> = tables.tables.iter().map(|t| (t.va, t.len, t.offset_to_top)).collect();
+        assert_eq!(got, [(0x2010, 2, 0), (0x2030, 3, -16)]);
+        // Without the symbol, the two zero words are a header.
+        let view = super::tests::view(&bytes, &[]).with_symbol(0x9000, 0, "_ZN5Multi1fEv", false);
+        let got: Vec<_> = Vtables::find(&view).tables.iter().map(|t| (t.va, t.len, t.offset_to_top)).collect();
+        assert_eq!(got, [(0x2010, 2, 0), (0x2040, 1, 0)]);
+    }
+
+    #[test]
     fn type_names() {
         for good in ["6Object", "N5Godot4NodeE", "St9exception", "27CallableCustomMethodPointerI8ViewportJEE"]
         {
@@ -801,7 +839,7 @@ mod tests {
         let view = view(&bytes, &slots);
         let mut tables = Vtables::find(&view);
         assert_eq!(tables.tables.iter().map(|t| (t.va, t.len)).collect::<Vec<_>>(), [(0x2000, 4), (0x2028, 1)]);
-        assert_eq!(tables.candidate_words(), [0x2000, 0x2008, 0x2010, 0x2018, 0x2028]);
+        assert_eq!(tables.candidate_words(&view), [0x2000, 0x2008, 0x2010, 0x2018, 0x2028]);
         tables.add_code_evidence(&[
             CodeUse { va: 0x2000, installed: true, secondary: None },
             CodeUse { va: 0x2010, installed: true, secondary: Some((0x2000, 16)) },
@@ -829,7 +867,7 @@ mod tests {
         let (bytes, slots) = image(&words, &[(2, 0x1000), (3, 0x1010)], &[]);
         let view = view(&bytes, &slots).with_symbol(0x2000, 32, "_ZTV4Base", true);
         let mut tables = Vtables::find(&view);
-        assert!(tables.candidate_words().is_empty());
+        assert!(tables.candidate_words(&view).is_empty());
         tables.add_code_evidence(&[
             CodeUse { va: 0x2010, installed: true, secondary: None },
             CodeUse { va: 0x2018, installed: true, secondary: None },
@@ -837,6 +875,25 @@ mod tests {
         assert_eq!(tables.tables.len(), 1);
         assert_eq!(tables.tables[0].len, 2);
         assert!(tables.tables[0].evidence.contains(Evidence::CODE) && tables.tables[0].evidence.contains(Evidence::SYMBOL));
+    }
+
+    #[test]
+    fn an_installed_null_slot_opens_a_table() {
+        // -fno-rtti, stripped: [0 (offset-to-top)][0 (typeinfo)][0][0][f0][f1]: an abstract
+        // class whose destructor slots are null; the code stores the first null slot.
+        let words = [0, 0, 0, 0, 0x1000, 0x1010];
+        let (bytes, slots) = image(&words, &[(4, 0x1000), (5, 0x1010)], &[]);
+        let view = view(&bytes, &slots);
+        let mut tables = Vtables::find(&view);
+        assert_eq!(tables.candidate_words(&view), [0x2010, 0x2018, 0x2020, 0x2028]);
+        tables.add_code_evidence(&[CodeUse { va: 0x2010, installed: true, secondary: None }]);
+        assert_eq!(tables.tables.iter().map(|t| (t.va, t.len, t.evidence)).collect::<Vec<_>>(), [(0x2010, 4, Evidence::CODE)]);
+        let functions: Vec<u64> = tables.entries_of(&tables.tables[0]).iter().map(|e| e.function).collect();
+        assert_eq!(functions, [0, 0, 0x1000, 0x1010]);
+        // Only referenced, not installed: the run stays as it was.
+        let mut tables = Vtables::find(&view);
+        tables.add_code_evidence(&[CodeUse { va: 0x2010, installed: false, secondary: None }]);
+        assert_eq!(tables.tables.iter().map(|t| (t.va, t.len)).collect::<Vec<_>>(), [(0x2020, 2)]);
     }
 
     #[test]
@@ -848,6 +905,6 @@ mod tests {
         assert_eq!(tables.tables.len(), 1);
         assert!(tables.tables[0].evidence.is_empty());
         assert_eq!(tables.tables[0].class, ClassName::None);
-        assert_eq!(tables.candidate_words(), [0x2010, 0x2018]);
+        assert_eq!(tables.candidate_words(&view), [0x2000, 0x2008, 0x2010, 0x2018]);
     }
 }
