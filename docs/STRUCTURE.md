@@ -7,7 +7,7 @@ conditions, loops, `switch`es, and one *transfer* per CFG edge saying whether th
 This page is normative for the tree (sections 1 to 3): the emitter is written from it. Code:
 `crates/fd-structure/src/` (`regions.rs` the tree, `loops.rs` the loop forest, `purity.rs` condition blocks,
 `build.rs` placement and emission, `resolve.rs` transfers and loop forms, `verify.rs` the checker,
-`metrics.rs`, `dump.rs`, `tails.rs` the optional exit-block duplication).
+`metrics.rs`, `dump.rs`; `examples/goto_census.rs` classifies the gotos left on a corpus binary, section 5).
 
 ```rust
 let (mut regions, mut scratch) = (Regions::new(), StructureScratch::new());   // one pair per thread
@@ -18,7 +18,8 @@ println!("{}", dump(&func, &regions));                                        //
 ```
 
 `cfg` and `dom` (`fd_ir::Cfg`, `DomTree`) must be up to date. `structure_with` takes `Options`
-(`max_depth`, `max_blocks`, `short_circuit`). After a call `scratch.loops()` is the function's `LoopForest`.
+(`max_depth`, `max_blocks`, `short_circuit`, `tail_copies`). After a call `scratch.loops()` is the function's
+`LoopForest`.
 
 ## 1. The region tree
 
@@ -36,9 +37,35 @@ starts at `regions.root()`.
 | `Switch { head, .. }` | the instructions of `head`, then its `Switch` terminator over `regions.cases(node)` |
 | `Loop { index, body }` | `body`, again and again: `for (;;) { body }`. `regions.loops()[index]` is its `LoopInfo` |
 
-Every live block occurs **exactly once**: as a `Block` node, as the head of an `If` or `Switch`, or as a
-later operand of a condition. `regions.node_of(block)` is the node that holds it. A depth of nesting above
-`Options::max_depth` (96) does not occur, so the tree can be walked recursively.
+Every live block has **exactly one original occurrence**: as a `Block` node, as the head of an `If` or
+`Switch`, or as a later operand of a condition. `regions.node_of(block)` is the node that holds it. A block
+may in addition occur as **copies** (next section). A depth of nesting above `Options::max_depth` (96) does
+not occur, so the tree can be walked recursively.
+
+### Copies
+
+(Copies of blocks, not to be confused with the copies of an edge's block arguments, section 2.)
+`regions.is_copy(node)` marks a node that repeats blocks which also occur elsewhere: a `Block` node, or an
+`If` node (its head and every operand of its condition). Copies are made only of **tails**: a block that ends
+the function (`Return`, `TailCall`, `Trap`, `Unreachable`, `IndirectJump`), a block that jumps to a tail, or a
+test whose two outcomes lead to tails, each entered only from that test or a copyable tail itself; at most
+6 blocks, 6 instructions with an effect (anything but pure ops and loads) and 40 instructions (parameters and
+terminators not counted). Where control would otherwise jump to such a tail it runs a copy instead
+(`if (c) { …; return x; }`). Guarantees an emitter may rely on:
+
+- A copy executes exactly what its blocks execute; entering the copy is entering the block. Its edges have
+  the same `Transfer`s as the original's (there is one transfer per edge), and each of them is correct at
+  every occurrence: `verify_regions` checks every occurrence in its own place. In practice they are `Next`
+  (into an arm body, or to what follows) inside a copy, and the copy ends the function.
+- **Labels** stand in front of the original only (`has_label` is per block; never print it at a copy). A
+  `goto` to a copied block goes to the original, which executes the same code.
+- **Values.** A value defined in a copied block is used only in that block and in blocks it dominates; those
+  are entered only from it and are copied with it, in the same copy. So in every occurrence the definitions
+  come before their uses. Each occurrence assigns the block's values anew: declare variables once per
+  function (or per occurrence, in its own scope), never once per block assuming a single assignment site.
+  Block parameters of a copy are assigned by the copies of the edge that enters it, as everywhere.
+- Copies are bounded: in one function they add at most about as many blocks as the function has reachable
+  blocks. `Metrics::copies` and `copied_insts` count them. `Options::tail_copies = false` makes none.
 
 ### Conditions
 
@@ -131,7 +158,8 @@ loops and no bodies. This is also the shape every consumer can fall back on.
 - for the function body and the unreachable list: nothing.
 
 An edge with an arm or case body is always `Next` and its target is the first block of that body. A
-body-less arm or case edge is `Next` exactly when its target is the follow of its `If` / `Switch`.
+body-less arm or case edge is `Next` exactly when its target is the follow of its `If` / `Switch`. An edge into
+a copy is `Next` too: the copy is the body it enters, or the node that follows its place.
 
 In C a case does not leave its switch by itself, so a C printer ends every case body that is not marked
 `falls_through` with `break;` (it may leave it out when the body cannot complete), prints a body-less case
@@ -177,10 +205,10 @@ the CFG edge. It returns the first `RegionError { kind, node, block, edge }`:
 | Checked | `RegionErrorKind` |
 | --- | --- |
 | nodes form trees: valid ids, no node reached twice | `BadNode` |
-| every live block occurs exactly once; reachable blocks in the body, the others in the unreachable list | `BadBlock`, `MissingBlock` |
+| every live block occurs exactly once as an original, at the node `node_of` names; reachable blocks in the body, the others in the unreachable list; copies only as `Block` or `If` nodes, of live blocks of the right list | `BadBlock`, `MissingBlock` |
 | node kind matches the terminator (`Jump` or none, `Branch`, `Switch`) | `WrongTerminator` |
 | condition trees are well formed, at most `MAX_COND_DEPTH` high, first leaf = head | `BadCondition` |
-| operand blocks: no parameters, condition blocks, every in-edge is an operand entry of the same condition | `BadOperand` |
+| operand blocks: no parameters, condition blocks, every in-edge is an operand entry of the same condition (counted per occurrence) | `BadOperand` |
 | each transfer leads to the edge's target: `Next` to the follow, `Break(n)` to the follow of `n`, `Continue(n)` to `n`'s continue target; an edge inside a condition is `Operand`, without arguments, into the operand that short-circuit evaluation reaches | `WrongTarget`, `BadTransfer` |
 | `Break`/`Continue` name a loop or switch (a loop) that encloses the edge | `BadJumpScope` |
 | the edges of one arm or case agree on target and arguments | `MixedArm` |
@@ -192,8 +220,12 @@ the CFG edge. It returns the first `RegionError { kind, node, block, edge }`:
 
 Which branch outcome leads where is part of the check: a leaf's taken edge is followed for "true" (or
 "false" when negated) through `And`/`Or`/`Not`. Case values are not copied into the tree, so they cannot
-disagree with the function. The tests run the verifier on every tree, and the unit tests show that it rejects
-each kind of damage, including random single faults (1,200 trees, four faults each).
+disagree with the function. Copies are checked like any node: each occurrence's edges must lead to their
+targets from where that occurrence stands, and a copy, since it runs the block's own instructions, needs no
+other proof. The tests run the verifier on every tree, and the unit tests show that it rejects each kind of
+damage, including random single faults (1,200 trees, five faults each: a jump turned into a fallthrough, a
+fallthrough into a goto, a label added or removed, a node unlinked, a copy turned into an original or the
+original into a copy).
 
 Transfers are **derived, not chosen**: `resolve.rs` assigns them from the finished tree by the rules of
 section 2 (`Next` if the target is the follow; else the innermost enclosing construct that a `break` or
@@ -227,7 +259,16 @@ uses a union-find; the few searches up the dominator tree are capped at 256 step
    outcome going to the same target as the other outcome of the absorbing condition, with identical block
    arguments. `x true -> y` gives `x && y`, `x false -> y` gives `x || y`, with `Not` where the polarity
    needs it. Absorbed operands can be compound, which gives `a && (b || c)`.
-4. **Placement**, bottom-up. Each block is placed relative to the (head of the condition of the) block
+4. **Tails** (`find_tails`, successors first). A block is a tail as defined in section 1 (an exit, a jump
+   to a tail, or a test whose outcomes lead to tails entered only from it or copyable themselves, within
+   the bounds). A tail entered by two or more forward edges is *copyable*. A block that may occur several
+   times (a copyable tail, or a block of a tail entered only from one) is *in a copy*: inside it every jump
+   must lead the same way at every occurrence, so its arms and jumps get a copy of a copyable target
+   unconditionally unless they fall into it, and never use `break`/`continue` instead. Since nothing a tail
+   runs leads anywhere but to the end of the function, copying it changes no other block's dominators: the
+   per-block facts treat an edge into a copyable tail as entering a copy of the source's own (it does not
+   leave the source's subtree, it is no loop exit).
+5. **Placement**, bottom-up. Each block is placed relative to the (head of the condition of the) block
    that immediately dominates it, by the first rule that applies: loop tail, loop-exit candidate, arm,
    fallthrough case, follower.
    - *arm*: every forward edge into it comes from one arm of the `if`, or from the cases of the `switch`;
@@ -235,7 +276,10 @@ uses a union-find; the few searches up the dominator tree are capped at 256 step
    - *fallthrough case*: a case target whose other predecessors all lie in one other case's body, if some
      case needs the place after the switch for another block; it is laid out right after that case;
    - *follower*: a node after its dominator's node, in reverse postorder. A sink with several entries is
-     kept only if the node before it can fall into it; otherwise it is *deferred* to the end of the function;
+     kept only if the node before it can fall into it; otherwise it is *deferred* to the end of the function.
+     A copyable sink is never deferred: it gets no place of its own (`Place::Copy`) and every way into it
+     gets a copy, the first being the original; and it does not take the place after a node that also
+     completes into a join that is no copyable tail;
    - *loop tail*: when all back edges of a loop leave one block (other than the header), that block is the
      last node of the loop body, whatever dominates it: the step of a `for`, the test of a `do-while`;
    - *loop exits*: a block outside a loop whose dominator is inside is a candidate **follow** of the
@@ -245,9 +289,10 @@ uses a union-find; the few searches up the dominator tree are capped at 256 step
      a block that leads on rather than only returns, the larger continuation, the later block. A candidate that leads into another candidate is never the
      follow. Without a gain a loop gets a follow only if that reads as its exit, and not if the loop also
      leaves to a block its header does not dominate (only a loop with nothing after it reaches such a block
-     by `break`). Other candidates stay inside the loop as arms or joins, are deferred (sinks), or follow
-     the follow.
-5. **Emission**, top-down, writing nodes. Shape decisions that need to know what follows a node are made
+     by `break`). Gains are ranked first among candidates that are no copyable tails (a jump to a copyable
+     tail becomes a copy anyway), then the copyable tails' own. Other candidates stay inside the loop as arms
+     or joins, are copied (copyable tails), deferred (sinks), or follow the follow.
+6. **Emission**, top-down, writing nodes. Shape decisions that need to know what follows a node are made
    here, from a bounded summary of where each fragment can end:
    - an `if`/`else` whose one arm cannot reach what follows the `if` gives up the `else`: the other body
      follows the `if` (`if (c) return; rest`). The same for an arm that is the loop's `continue` in front
@@ -256,45 +301,99 @@ uses a union-find; the few searches up the dominator tree are capped at 256 step
      join of the case body (so jumps to it become `break`s), or the whole default body
      (`switch (x) { case 1: return a; } rest`);
    - a body that would nest deeper than `max_depth` is laid out at the end of the enclosing loop body or of
-     the function; a loop that would is not formed.
-6. **Resolution** (section 3), then loop forms and tails are read off the finished tree.
+     the function; a loop that would is not formed;
+   - **copies**, lazily: an arm, a case or a jump block whose target is a copyable tail gets a copy as its
+     body (respectively as the next node) unless control reaches the target anyway: it is what follows,
+     or the target of a plain `break`/`continue`. Copies come out of a budget of as many blocks as the
+     function has; the first occurrence of a tail without a place of its own is free. A copied test laid out
+     at `max_depth`, where its arms cannot nest, would resolve differently from its other copies: the
+     function is then structured again with chain tails only;
+   - **guards**: an `if` whose one arm goes on to a copyable tail that follows it anyway, opposite a body of
+     four or more blocks, gets a copy of the tail in that arm and lets the body follow:
+     `if (c) return 0; rest` rather than `if (!c) { rest } return 0;`;
+   - a **switch** whose cases jump more often to what comes after its followers (the joins its head
+     dominates) than to the first of them moves those followers to the end of the enclosing loop body or of
+     the function, so the jumps to what follows become `break`s (`sqlite3VdbeExec`: the `pOp++` after the
+     big `switch`, 234 gotos).
+7. **Resolution** (section 2), top down, then loop forms and tails are read off the finished tree. While it
+   resolves a body, an `if` without bodies whose one arm falls into the next node and whose other arm would
+   be a `goto` to a later node of the same body **adopts** the nodes in between as the falling arm's body
+   (when they fit under `max_depth`): only that arm falls into them, whatever else enters them jumps there
+   wherever they are, and they still fall into what followed them. The `goto` becomes the fallthrough
+   (`if (c) goto L; X; L:` becomes `if (!c) { X } L:`). Moved runs are resolved, and refined, in their new
+   place. Not done in flat bodies.
 
 Determinism: every order is reverse postorder or edge order; no hashing.
 
 ## 5. What produces gotos
 
 A `goto` is what remains when the target of an edge is neither the follow of its place nor reachable by
-`break`/`continue`. The cases, with what the pipeline could do beforehand (nothing here changes the IR):
+`break`/`continue`. `Break`/`Continue` of a construct that is not the innermost one are kept as such (a
+printer with labelled breaks can use them) and counted separately; C prints them as `goto`.
 
-| Cause | Example | Remedy outside this crate |
+**On real code.** `cargo run --release -p fd-structure --example goto_census -- FILE [--list]` structures
+every function of a binary (the pipeline's optimized IR, printed and parsed back; no stack analysis yet),
+checks every tree with `verify_regions`, and classifies every jump C prints as `goto` by the shape around
+it, first class that applies:
+
+| Class | The jump | Remedy |
 | --- | --- | --- |
-| irreducible cycles | a loop entered at two blocks | node splitting |
-| a join reached from the middle of a construct | `goto fail`; shared `return` blocks | `duplicate_exit_tails` before structuring (below) |
-| an operand with an effect and an `else` | `if (a && f()) A else B` after `f()` was not merged into the test | comma operands in the emitter |
-| leaving two constructs at once | `break` out of a loop from inside a `switch`; `break` right after an inner loop, once the empty block between is threaded away | exit flags in the emitter; not threading such jumps |
-| loops sharing a header | a `while` that starts the body of a `do-while`, after threading | splitting the header |
-| a case entered by fallthrough whose block has parameters | | critical-edge splitting of the case edges |
-| nesting beyond `max_depth`; flat fallback; unreachable blocks | | |
+| `Irreducible` | closes or enters a cycle with two entries | node splitting (not done) |
+| `Continue` | is a back edge that C cannot write as `continue` (an outer loop) | |
+| `ExitSmall`/`ExitLarge`/`ExitChain` | goes to a block that ends the function (with at most 8 instructions besides parameters and terminator, more, or through up to four jump blocks) | copies (section 1) |
+| `MultiBreak` | leaves two constructs at once (out of a loop from inside a `switch`, out of two loops) | exit flags in the emitter |
+| `CondShape` | is in an `&&`/`||` that did not form: the second test has an effect, computes a value used elsewhere (often a register a call snapshot reads, until analysis narrows snapshots), has parameters | comma operands in the emitter; snapshot narrowing |
+| `ToLatch` | goes to a latch that is not the loop's continue target (a loop with several back edges) | |
+| `KnownTest` | skips a test right after its place that also leads to the target: the compiler knew the outcome (jump threading) | un-threading in the simplifier |
+| `Threaded` | leaves a test that has the same two successors as another test of the function: a test the compiler copied into the paths that lead to it | merging such tests in the simplifier |
+| `SkipsTest` | skips code that contains a test with an edge to the target (two joins that cross) | duplicating the code in between |
+| `Switch` | leaves a switch head or a case body | |
+| `LoopExit` | leaves a loop to a block that is not its follow | |
+| `Join` | any other forward jump to a join | |
 
-`Break`/`Continue` of a construct that is not the innermost one are kept as such (a printer with labelled
-breaks can use them) and counted separately; C prints them as `goto`.
+Measured on `sqlite-gcc-O2` (1,646 functions), before this package's work and after:
 
-**Duplicating exit blocks.** The structurer never copies code. The one rewrite provided is a separate
-helper that changes the function *before* structuring:
-`duplicate_exit_tails(&mut func, &cfg, &TailLimits, &mut copies)` gives every edge into a small block
-without successors (`Return`, `TailCall`, `Trap`, `Unreachable`, `IndirectJump`) its own copy of the block:
-parameters, instructions with their provenance, own sites. Defaults: blocks of at most 4 instructions, at
-most 64 copies per function, all edges of a block or none. The function stays verifier-clean and every
-execution keeps its trace (tested with the interpreter). `copies` lists `(copy, original)`: that is the
-mark of a duplicated block, for the printer. The pipeline decides whether to call it (and recomputes the
-CFG after); it is off unless called. Measured only on small cases so far: a shared return reached from
-both arms of an `if` goes from 2 gotos to 0, one reached from three guards from nested inverted `if`s
-(depth 3) to flat early returns, and the 300 random graphs of its test (whose gotos are mostly irreducible
-and unreachable code) from 5,338 gotos to 5,257 with 227 copies. Its effect on real functions is open.
+| Class | before | after |
+| --- | --- | --- |
+| `Irreducible` | 105 | 103 |
+| `Continue` | 52 | 45 |
+| `ExitSmall` + `ExitLarge` + `ExitChain` | 1,401 + 607 + 1,276 | 3 + 1 + 32 |
+| `MultiBreak` | 151 | 155 |
+| `CondShape` | 383 | 342 |
+| `ToLatch` | 406 | 153 |
+| `KnownTest` | 544 | 442 |
+| `Threaded` | 857 | 677 |
+| `SkipsTest` | 2,012 | 1,668 |
+| `Switch` | 361 | 343 |
+| `LoopExit` | 88 | 73 |
+| `Join` | 1,717 | 1,353 |
+| total C gotos | 9,960 | 5,390 |
+
+`KnownTest` and `Threaded` (21 % of what remains) are the compiler's jump threading by construction;
+`SkipsTest` (31 %) are joins that cross, mostly made by the same threading and by tail merging: at `-O0` the
+three classes hold 143 jumps, of which 94 are `goto` statements of the source. SQLite's own source has about 1,000 `goto` statements; the remaining gotos are
+concentrated: the top 1 % of the functions hold 42 %, the top 10 % hold 88 %, and 457 of 1,646 functions
+have any (809 before). `sqlite3VdbeExec` alone has 524 (771 before; its source has 250).
+
+At `-O0` (`sqlite-gcc-O0`, 2,678 functions): 1,843 C gotos before, 372 after, in 131 functions (608 before).
+Mapped to the source lines of the jumps (the same build with `-g`, `addr2line`): 113 are `goto` statements of
+the source, 34 `break`s and 3 `continue`s (mostly the jump out of a loop to an empty block that the loop's
+normal exit also passes through, `unixNextSystemCall`: a block between the two exits that prints nothing but
+is a different block), 31 `return`s whose exit is too large to copy or reached through a large chain, and
+191 other jumps. By class: 87 `CondShape` (a second test that stores, calls, or computes a value that a
+call's register snapshot reads), 126 `Join`, 107 `SkipsTest`, 32 `KnownTest`, the rest below 10 each.
+
+**Rotated loops.** Compilers turn `while (c) body` into `if (c) do body while (c')`. A `do-while` whose
+guard `if` leads, on its other arm, exactly where the loop exits: 78 on `sqlite-gcc-O2` (of 1,247
+`do-while`s), 3 at `-O0`. Printing them as `while` needs proof that the guard and the latch test are the same
+condition on the loop's header parameters (the guard on the entry arguments, the latch on the back-edge
+arguments); that is a comparison of expressions the emitter builds, so it belongs there. The tree gives what
+it needs: the guard is the `If` whose arm starts with (or falls into) the `Loop` node, and the latch is the
+loop's last node.
 
 ## 6. Metrics
 
-`Metrics::of(func, regions)`: blocks, unreachable blocks, nodes, `if`s, switches, cases, case fallthroughs,
+`Metrics::of(func, regions)`: blocks (originals), copies and the instructions in them, unreachable blocks, nodes, `if`s, switches, cases, case fallthroughs,
 loops by form (`loops_endless`, `loops_while`, `loops_do_while`, and `loops_with_step`), short-circuit
 conditions and their operators, `gotos`, `labels`, plain `breaks` / `continues`, `labeled_breaks` /
 `labeled_continues`, `max_depth`. Jumps are counted per site: a `Jump`, one arm of an `if`, one case.
@@ -304,9 +403,43 @@ at the top of `dump.rs` and used by the tests.
 
 ## 7. Measured
 
-Tests (`cargo test -p fd-structure`): 42 shapes with their expected tree; loop forest against the
-definition on 600 random graphs; verifier fault tests; and the fuzzers below, every tree verified, the small
-ones also in flat mode, without short-circuit and with `max_depth` 0, 1, 2.
+**Real code**, `goto_census` on every function (godot: the 20,000 functions with the smallest hash of their
+address, as `selfcheck --sample`, under `tools/heavy -m 6G`), main as of this work against this branch.
+`verify_regions` passes on every function of every binary. No function of any of them has more gotos than
+before (compared function by function).
+
+| binary | C gotos | gotos | labels | ifs | loops while / do-while / endless | short-circuit | max depth | nested >=4 | copies (IR insts) | functions with a goto |
+|---|---|---|---|---|---|---|---|---|---|---|
+| sqlite-gcc-O2 | 9960 -> 5390 | 9550 -> 5103 | 4567 -> 2909 | 24229 -> 24884 | 171/1297/853 -> 222/1247/852 | 1612 -> 1631 | 24 -> 24 | 43% -> 31% | 8944 (114668) | 809 of 1646 -> 457 |
+| sqlite-clang-O2 | 9605 -> 5346 | 9158 -> 5021 | 4458 -> 2998 | 28267 -> 28817 | 163/1761/1010 -> 168/1773/993 | 1687 -> 1703 | 26 -> 23 | 46% -> 35% | 8610 (100283) | 900 of 1640 -> 571 |
+| sqlite-gcc-O0 | 1843 -> 372 | 1814 -> 359 | 871 -> 206 | 12992 -> 13113 | 806/87/509 -> 798/83/521 | 1465 -> 1473 | 18 -> 18 | 29% -> 24% | 3316 (29198) | 608 of 2678 -> 131 |
+| sqlite-pe-O2.exe | 10514 -> 5793 | 10029 -> 5448 | 4868 -> 3186 | 30690 -> 31157 | 172/2046/1063 -> 176/2044/1061 | 1955 -> 1968 | 26 -> 24 | 44% -> 33% | 9089 (93984) | 1062 of 2188 -> 627 |
+| lua-gcc-O2 | 1786 -> 1037 | 1718 -> 1018 | 666 -> 343 | 3741 -> 3800 | 11/203/160 -> 13/181/180 | 192 -> 194 | 12 -> 10 | 21% -> 17% | 1251 (13488) | 207 of 778 -> 88 |
+| m-gcc-O2 | 1 -> 0 | 1 -> 0 | 1 -> 0 | 50 -> 50 | 0/12/1 -> 0/11/2 | 0 -> 0 | 4 -> 4 | 1% -> 1% | 2 (22) | 1 of 34 -> 0 |
+| godot | 56920 -> 31903 | 55334 -> 30863 | 29876 -> 19347 | 211616 -> 214290 | 822/10033/5266 -> 860/9916/5345 | 26418 -> 26699 | 85 -> 85 | 37% -> 29% | 47127 (532750) | 7249 of 20000 -> 3903 |
+
+`ifs` and `short-circuit` count copies of `if`s too. "nested >=4" is the share of nodes nested four levels
+or deeper. The copies add about 23 % IR instructions to the printed tree on `sqlite-gcc-O2` (most are the
+loads and `rsp` arithmetic of callee-saved restores in return blocks, which stack analysis removes);
+`fd-emit`'s `emit_corpus` prints 9 % more text (11.89 to 12.95 MB) and 5 % more statements, and its count of
+printed `goto` statements goes from 10,893 to 6,286 (`-O0`: 2,315 to 843), with 0 failures of its AST check
+(the emitted program interpreted against the IR) on `sqlite-gcc-O2`, `-O0`, `sqlite-pe-O2.exe`,
+`lua-gcc-O2` and `m-gcc-O2`.
+
+**Throughput on real code**, `goto_census --jobs 1` (one thread; best of five `structure` calls per function,
+summed; CFG and dominator tree before; a loaded machine, load 8 to 10 on 6 cores):
+
+| Binary | before | after |
+| --- | --- | --- |
+| `sqlite-gcc-O2`, 46,455 blocks | 17.0 ms, 2.73 M blocks/s | 20.4 ms, 2.28 M blocks/s |
+| godot sample, 424,432 blocks | 134 to 139 ms, 3.1 M blocks/s | 160.5 ms, 2.64 M blocks/s |
+
+A factor of 1.15 to 1.2. Most of the extra time is the copies (more nodes) and the scan of instructions of
+candidate tails.
+
+Tests (`cargo test -p fd-structure`): 42 shapes with their expected tree, 9 of copies and guards; loop
+forest against the definition on 600 random graphs; verifier fault tests; and the fuzzers below, every tree
+verified, the small ones also in flat mode, without short-circuit and with `max_depth` 0, 1, 2.
 
 **Structured programs.** Random ASTs of `if`/`else`, `while`, `do-while`, `for`, `for (;;)`, `switch` with
 fallthrough and default, `break`, `continue`, `return`, `&&`/`||`/`!` conditions, lowered to a CFG directly
@@ -314,70 +447,67 @@ fallthrough and default, `break`, `continue`, `return`, `&&`/`||`/`!` conditions
 they have no goto-free form without changing the graph: programs with a loop that can never repeat (it is no
 loop in the graph, its `break` is a jump out of straight-line code), and, for simplified graphs, programs
 with a `break`/`continue` directly after a loop or switch or a loop that starts the body of a `do-while`
-or endless loop (section 5).
+or endless loop.
 
-| Corpus | Graphs counted | With a goto | Gotos |
+| Corpus | Graphs counted | With a goto (before) | Gotos (before) |
 | --- | --- | --- | --- |
-| depth-3 programs, raw (deep run, 30,000 programs) | 16,096 | 144 (0.9 %) | 157 |
-| depth-3 programs, simplified | 12,428 | 92 (0.7 %) | 123 |
-| depth-5 programs, raw (2,000 programs) | 426 | 4 | 4 |
-| depth-5 programs, simplified | 346 | 1 | 3 |
-| depth-3 programs in the default test run (1,500 programs), raw / simplified | 791 / 619 | 4 / 2 | 5 / 3 |
-| depth-4 programs with stores in half of the `&&`/`||` operands, raw / simplified | 1,613 / 1,189 | 509 / 234 | 1,422 / 530 |
+| depth-3 programs, raw (deep run, 30,000 programs) | 16,096 | 60 (144) | 67 (157) |
+| depth-3 programs, simplified | 12,428 | 53 (92) | 70 (123) |
+| depth-5 programs, raw (2,000 programs) | 426 | 2 (4) | 2 (4) |
+| depth-5 programs, simplified | 346 | 0 (1) | 0 (3) |
+| depth-3 programs in the default test run (1,500 programs), raw / simplified | 791 / 619 | 3 / 3 (4 / 2) | 4 / 4 (5 / 3) |
+| depth-4 programs with stores in half of the `&&`/`||` operands, raw / simplified | 1,613 / 1,189 | 441 / 178 (509 / 234) | 1,076 / 351 (1,422 / 530) |
 
 The test asserts at most 2 % of the graphs with a goto (`structured_programs_need_no_goto`); the last row is
-the "operand with an effect" cause of section 5 and has no bound.
-
-The remaining gotos are greedy choices: of the loop follow when an exit join is left in front of the loop's
-tail, and around switches whose edges all go to one block (the generator makes them; an optimiser folds
-them), where a `break` of the switch has nothing to leave. Each costs one goto where another layout would
-need none.
+the "operand with an effect" cause and has no bound.
 
 **Arbitrary graphs** (irreducible, unreachable blocks, parameters): 3,000 graphs of up to 40 blocks per test
 run; 300,000 graphs of up to 2,000 blocks (12.0 M blocks) in the deep run
 (`tools/heavy cargo test --release -p fd-structure --test fuzz -- --ignored`, about a minute). All verify.
 
-**Throughput**, `cargo run --release -p fd-structure --example structure_bench`, one core of the 6-core
-development VM, best of five, `structure` alone (CFG and dominator tree computed before):
+**Synthetic throughput**, `cargo run --release -p fd-structure --example structure_bench`, one core, best of
+five, `structure` alone (CFG and dominator tree computed before), load 9 on 6 cores:
 
 | Workload | Functions | Blocks | Insts/block | `structure`, M blocks/s | `Cfg`+`DomTree`, M blocks/s | C gotos | Max depth |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| programs, small | 4,000 | 62,980 | 3.2 | 2.10 | 5.35 | 4 | 6 |
-| programs, medium | 2,000 | 84,084 | 3.1 | 2.04 | 5.73 | 80 | 8 |
-| programs, large | 200 | 49,524 | 3.1 | 2.05 | 6.82 | 172 | 10 |
-| programs, unsimplified | 2,000 | 108,117 | 2.6 | 2.48 | 6.05 | 37 | 8 |
-| medium, 12 insts/block | 2,000 | 84,084 | 12.1 | 1.66 | 4.90 | 80 | 8 |
-| random, 5-64 blocks | 2,000 | 68,857 | 2.6 | 2.39 | 7.49 | 75,421 | 16 |
-| random, 10,000 blocks | 1 | 10,000 | 2.4 | 7.92 | 26.13 | 15,030 | 0 |
-| random, 100,000 blocks | 1 | 100,000 | 2.4 | 1.05 | 3.35 | 104,762 | 23 |
-| random non-local, 10,000 | 1 | 10,000 | 2.4 | 2.71 | 4.18 | 10,677 | 5 |
-| 10,000 sequential ifs | 1 | 20,001 | 3.0 | 6.24 | 15.31 | 0 | 1 |
-| 10,000 nested ifs | 1 | 10,002 | 4.0 | 4.84 | 0.06 | 9,905 | 96 |
-| 10,000 nested loops | 1 | 20,002 | 2.5 | 3.61 | 0.12 | 9,904 | 96 |
-| 5,000-case switch | 1 | 4,002 | 2.0 | 5.46 | 12.33 | 0 | 1 |
-| 50,000-case switch | 1 | 40,002 | 2.0 | 4.96 | 12.51 | 0 | 1 |
-| 3,000 irreducible cycles | 1 | 9,001 | 3.0 | 5.16 | 14.50 | 6,030 | 96 |
+| programs, small | 4,000 | 62,980 | 3.2 | 1.74 | 4.14 | 2 | 6 |
+| programs, medium | 2,000 | 84,084 | 3.1 | 1.86 | 4.80 | 68 | 8 |
+| programs, large | 200 | 49,524 | 3.1 | 1.80 | 4.97 | 121 | 10 |
+| programs, unsimplified | 2,000 | 108,117 | 2.6 | 1.85 | 5.14 | 27 | 8 |
+| medium, 12 insts/block | 2,000 | 84,084 | 12.1 | 1.43 | 3.89 | 68 | 8 |
+| random, 5-64 blocks | 2,000 | 68,857 | 2.6 | 1.95 | 7.72 | 73,439 | 15 |
+| random, 10,000 blocks | 1 | 10,000 | 2.4 | 4.64 | 26.51 | 15,030 | 0 |
+| random, 100,000 blocks | 1 | 100,000 | 2.4 | 0.94 | 3.98 | 100,348 | 23 |
+| random non-local, 10,000 | 1 | 10,000 | 2.4 | 1.76 | 4.15 | 9,380 | 6 |
+| 10,000 sequential ifs | 1 | 20,001 | 3.0 | 3.70 | 9.75 | 0 | 1 |
+| 10,000 nested ifs | 1 | 10,002 | 4.0 | 3.63 | 8.79 | 0 | 3 |
+| 10,000 nested loops | 1 | 20,002 | 2.5 | 2.51 | 10.44 | 9,904 | 96 |
+| 5,000-case switch | 1 | 4,002 | 2.0 | 4.22 | 7.69 | 0 | 1 |
+| 50,000-case switch | 1 | 40,002 | 2.0 | 3.85 | 8.45 | 0 | 1 |
+| 3,000 irreducible cycles | 1 | 9,001 | 3.0 | 2.15 | 10.04 | 6,024 | 96 |
 
 "programs" are the structured programs of the fuzzer (depth 2, 3, 5; all of them, the excluded classes
 included, hence the gotos); the "12 insts/block" row pads every block with pure instructions to the size
 blocks have in lifted code. The 10,000-block random graph is almost entirely unreachable from its entry, so
-it measures the flat list. Other agents were building on the machine during the run (load 6 to 7 on 6
-cores); between runs the first row was between 1.98 and 2.10. The two rows with 0.06 and 0.12 M blocks/s for the
-analyses are `DomTree::compute`, whose iteration is quadratic on 10,000 nested constructs; `structure` is
-not affected. Those two shapes also show the depth limit: one goto per level beyond 96.
+it measures the flat list. The nested `if`s share their exit, a return: each of them now returns on the spot
+(a guard with a copy). The nested loops show the depth limit: one goto per level beyond 96.
 
 Nothing is allocated in the steady state (counted by the example's allocator). Time per block grows with
-the number of instructions because of the one pass that finds condition blocks, and with function size
-because the per-block tables stop fitting the caches.
+the number of instructions because of the passes that find condition blocks and tails, and with function
+size because the per-block tables stop fitting the caches.
 
 ## 8. Limits
 
-- Irreducible cycles are not loops (section 5). Loops that share a header are one loop.
+- Irreducible cycles are not loops. Loops that share a header are one loop; a loop with several latches
+  continues at its header, so jumps to one of the latches are gotos (`ToLatch`).
 - The follow of a loop and the join of a switch are chosen greedily from local counts.
+- Copies are made only of tails, which end the function. Joins that cross (`SkipsTest`), mostly from jump
+  threading, would need copies of code that continues, with transfers that differ between occurrences;
+  the tree has one transfer per edge.
 - Unreachable blocks and flat functions are lists of labelled blocks.
 - `max_depth` (96) bounds nesting: code nested deeper in the source comes out with gotos.
-- `condition_blocks` scans every instruction once per function; the forms `While` and the short-circuit
-  operands depend on it, nothing else does.
-- `structure` duplicates no code and splits no block. Of the remedies in section 5 only
-  `duplicate_exit_tails` exists; header splitting and node splitting would be further passes in front of
-  `structure` that keep the function verifier-clean.
+- `condition_blocks` scans every instruction once per function, the tail search the instructions of
+  blocks that may end the function; the forms `While` and the short-circuit operands depend on the first.
+- `structure` changes no IR: header splitting and node splitting would be further passes in front of
+  `structure` that keep the function verifier-clean; un-threading jumps and merging copied tests belong to
+  the simplifier.
