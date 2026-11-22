@@ -72,7 +72,9 @@ agree.
 **The `rax`/`xmm0` tie** (INTERFACE.md section 3; in `decide_result`): when both are written at
 every exit, `xmm0` is the result if every return gives it a float (a float operation's result in
 the low lane, a constant or a loaded value), at least one is computed by a float operation, and
-`rax` is not a constant at every exit; otherwise `rax`. A callee's result in `xmm0` is no evidence
+`rax` holds at every exit a non-constant value nothing but the returns reads (a leftover: a
+flags word tested and then left there); otherwise `rax` (`node_new` stores through its `calloc`
+result in `rax` while a `double` is left in `xmm0`; `return 0;` is a result). A callee's result in `xmm0` is no evidence
 (a call leaves something there whatever it returns). `likely`, like the rule it refines.
 
 ## 2. Structures (`shapes.rs`)
@@ -177,8 +179,10 @@ are read). Before = `main` without the type stage (no pointer was ever printed).
 open-decomp: 2 of 195 pointer results printed as pointers on x86-64 SQLite. Integers of a known
 source type (`sqlite-gcc-O2` parameters): width agrees 706 of 1,017 (78 before the narrow
 parameters), signedness 422 (235 before). The result tie: `sqlite3_value_double` is now a
-`xmm0` result on `sqlite-gcc-O2` (no tie case went wrong there); on `-O0`, `unixCurrentTime`
-(an `int` result loaded from the frame next to a `double` in `xmm0`) went wrong.
+`xmm0` result on `sqlite-gcc-O2` (no tie decision went wrong on the four builds at `-O2`); on
+`-O0`, `unixCurrentTime` (an `int` result loaded from the frame and only returned, next to a
+`double` in `xmm0`) went wrong; `sqlite3MemRealValueNoRC` and `sqlite3_column_double` stay
+integer (one exit forwards a callee's `xmm0`, which is no evidence).
 
 Why pointers are missed: parameters only passed to indirect calls or not used
 (`sqlite3_mutex_enter(p)` → `xMutexEnter(p)`, `UNUSED_PARAMETER`), and results: a loaded field

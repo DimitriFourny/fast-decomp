@@ -171,7 +171,7 @@ first), those used other than by being returned unchanged (`semantic`; `likely_u
 | own prototype | likely (name) |
 | the primary integer and vector result registers each hold their entry value or a clobbered value at some returning exit | **void, proven** |
 | exactly one of `rax` / `xmm0` holds a value at every returning exit (DESIGN.md lesson 4) | value, likely |
-| both | `rax`, likely, with a note |
+| both | `rax`, likely, with a note; `xmm0` when every exit computes it as a float and `rax` holds a leftover nothing else reads (TYPES.md section 1) |
 | width: the widest of what the exits put there: an extension counts with its source width, a vector low-lane insertion with the lane's, a small constant as 32, a `select` with its wider arm, a `calldef` with the callee's result width | |
 | `forwarded`: at some exit the register holds another call's result | a candidate for return demand |
 
