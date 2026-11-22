@@ -1327,3 +1327,93 @@ fn wide_strings_and_jump_thunks() {
     );
     assert!(text.contains(r#"target(/*r1*/ u"\x00e9" u"1a\"b")"#), "{text}");
 }
+
+/// Virtual calls (CLASSES.md part 2): a call through slot 3 of the object in `r1` (its
+/// vtable pointer at offset 0), the vtable pointer read once more into a variable (slot 1 then
+/// prints through the vtable type), and a vtable pointer stored.
+const VIRTUAL: &str = r#"func @0x1000 isa=test form=ssa {
+b0:
+  v0:64 = entryreg r1
+  v1:64 = entryreg sp
+  v2:64 = load v0
+  v3:64 = const 24
+  v4:64 = add v2, v3
+  v5:64 = load v4
+  v6 = call v5 [r1=v0, sp=v1] -> {r0}
+  v7:64 = calldef v6, r0
+  v8:64 = load v0
+  v9:64 = const 0x5000
+  store v0, v9
+  v10:64 = const 8
+  v11:64 = add v8, v10
+  v12:64 = load v11
+  v13 = call v12 [r1=v0, sp=v1] -> {r0}
+  v14:64 = calldef v13, r0
+  v15:64 = add v7, v14
+  v16:64 = add v15, v8
+  return [r0=v16, sp=v1]
+}"#;
+
+struct VtableNames;
+
+impl Names for VtableNames {
+    fn vtable_slot(&self, table: u32, slot: u32) -> Option<&str> {
+        (table == 7 && slot == 3).then_some("vf3_get")
+    }
+
+    fn vtable_type(&self, table: u32) -> Option<&str> {
+        (table == 7).then_some("Shape_vtbl")
+    }
+
+    fn function_name(&self, va: Va) -> Option<&str> {
+        (va.0 == 0x7000).then_some("Rect__get")
+    }
+}
+
+#[test]
+fn virtual_calls_print_through_the_class_or_generically() {
+    // The store has an id of its own: `v13` is instruction 14.
+    let (first, second) = (Inst::from_u32(6), Inst::from_u32(14));
+    let vcall = |call, slot, resolved| CallFact {
+        call,
+        args: &[],
+        results: &[R0],
+        likely: true,
+        unset: &[],
+        removable_stores: &[],
+        narrow: &[],
+        vcall: Some(fd_emit::VcallFact { slot, resolved, table: Some(7) }),
+        this_cast: None,
+    };
+    let vptrs = [fd_emit::VptrFact { offset: 0, member: "vt", table: 7, slots: 4 }];
+    let structs = [StructFact { name: "Shape", fields: &[], vptrs: &vptrs }];
+    let params = [ParamFact {
+        loc: ParamLoc::Reg(R1),
+        ty: Some(TypeHint::Ptr { pointee: Some(0) }),
+        name: Some("this"),
+        likely: false,
+    }];
+    let calls = [vcall(first, 3, None), vcall(second, 1, None)];
+    let args = [CallFact { args: &[Inst::from_u32(0)], ..calls[0] }, CallFact { args: &[Inst::from_u32(0)], ..calls[1] }];
+    let facts = Facts {
+        params: Some(&params),
+        result: Some(ResultFact { regs: &[R0], ty: None, bits: 0, likely: false }),
+        calls: &args,
+        structs: &structs,
+        ..Facts::default()
+    };
+    let text = support::emit_with(VIRTUAL, &facts, &VtableNames, EmitOptions::default());
+    assert!(text.contains("this->vt->vf3_get(this) /* likely */"), "{text}");
+    assert!(text.contains("this->vt = (void *)0x5000;") || text.contains("this->vt = (void *)20480;"), "{text}");
+    assert!(text.contains("((struct Shape_vtbl *)v") && text.contains(")->vf1(this)"), "{text}");
+    // Without the class: the generic forms.
+    let untyped = Facts { params: None, structs: &[], ..facts };
+    let text = support::emit_with(VIRTUAL, &untyped, &VtableNames, EmitOptions::default());
+    assert!(text.contains("VCALL(r1, 3)(r1)"), "{text}");
+    // A proven receiver: the one target, marked.
+    let mut known = args;
+    known[0].vcall = Some(fd_emit::VcallFact { slot: 3, resolved: Some(Va(0x7000)), table: Some(7) });
+    let resolved = Facts { calls: &known, ..facts };
+    let text = support::emit_with(VIRTUAL, &resolved, &VtableNames, EmitOptions::default());
+    assert!(text.contains("Rect__get(this) /* virtual call, resolved"), "{text}");
+}
