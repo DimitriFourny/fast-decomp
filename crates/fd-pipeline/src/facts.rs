@@ -36,6 +36,9 @@ use fd_ir::{Inst, RegId};
 /// and what it is as a virtual call.
 type CallRanges = (Inst, [(u32, u32); 5], bool, Option<VcallFact>, Option<u32>);
 
+/// Per structure: its name's range in `names`, its fields' range in `fields`, its class.
+type StructEntry = ((u32, u32), (u32, u32), Option<ClassId>);
+
 /// What the class model adds to the facts (CLASSES.md part 2).
 #[derive(Clone, Copy)]
 pub(crate) struct ClassCtx<'a> {
@@ -60,7 +63,7 @@ pub(crate) struct FactBuffers {
     result_fact: Option<(bool, Option<TypeHint>, u16)>,
     values: Vec<ValueFact<'static>>,
     /// Per structure: its name's range in `names`, its fields' range in `fields`, its class.
-    structs: Vec<((u32, u32), (u32, u32), Option<ClassId>)>,
+    structs: Vec<StructEntry>,
     /// (call, virtual call) of the function's virtual calls, sorted.
     vcalls: Vec<(Inst, VcallFact)>,
     /// (call, its receiver: the object passed as the first argument), sorted.
@@ -107,6 +110,7 @@ impl FactBuffers {
     /// `debug_name` gives the name the debug information has for the parameter in an argument
     /// register (a prototype's name wins). `copies` are the blocks copied after the analysis
     /// (`fd_opt::UnthreadScratch::copies`): what is known of an instruction holds for its copy.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn fill<'d>(
         &mut self,
         func: &fd_ir::Function,

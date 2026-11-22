@@ -400,6 +400,7 @@ fn write_layout(
 
 /// The own members of a class from `start` to `end`: one sequence, or a union of sequences when
 /// fields overlap, padded; each line ends the macro line.
+#[allow(clippy::too_many_arguments)]
 fn write_region(
     out: &mut String,
     table: &TypeTable,
@@ -439,10 +440,10 @@ fn write_region(
     }
     line(out, 0);
     out.push_str("union {");
-    for lane in 0..ends.len() {
+    for (lane, &own_end) in ends.iter().enumerate() {
         line(out, 1);
         out.push_str("struct __attribute__((packed)) {");
-        let lane_end = if lane == 0 { end } else { ends[lane] };
+        let lane_end = if lane == 0 { end } else { own_end };
         write_lane(out, table, types, records, fields, &lane_of, lane, start, lane_end, (pad, 2), &line);
         line(out, 1);
         out.push_str("};");

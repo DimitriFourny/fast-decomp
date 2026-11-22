@@ -567,6 +567,20 @@ pub fn looks_like_export(path: &Path) -> bool {
     path.join("index.tsv").is_file()
 }
 
+/// `text` with `lines` inserted at the end of its header comment (before its closing line).
+pub(crate) fn with_header_lines(text: &str, lines: &str) -> String {
+    match text.find("\n */\n") {
+        Some(at) => {
+            let mut out = String::with_capacity(text.len() + lines.len());
+            out.push_str(&text[..at + 1]);
+            out.push_str(lines);
+            out.push_str(&text[at + 1..]);
+            out
+        }
+        None => text.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -585,19 +599,5 @@ mod tests {
         let path = function_file(Va(0x10), FuncName::Symbol(&long));
         assert_eq!(path.len(), "functions/0/10_".len() + MAX_NAME_IN_FILE + 2);
         assert_eq!(function_file(Va(0x10), FuncName::Symbol("../../etc")), "functions/0/10_.._.._etc.c");
-    }
-}
-
-/// `text` with `lines` inserted at the end of its header comment (before its closing line).
-pub(crate) fn with_header_lines(text: &str, lines: &str) -> String {
-    match text.find("\n */\n") {
-        Some(at) => {
-            let mut out = String::with_capacity(text.len() + lines.len());
-            out.push_str(&text[..at + 1]);
-            out.push_str(lines);
-            out.push_str(&text[at + 1..]);
-            out
-        }
-        None => text.to_string(),
     }
 }

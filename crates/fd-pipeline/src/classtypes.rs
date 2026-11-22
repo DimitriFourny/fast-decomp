@@ -434,24 +434,6 @@ fn identifier(out: &mut String, name: &str) {
     out.extend(name.chars().map(|ch| if ch.is_ascii_alphanumeric() || ch == '_' { ch } else { '_' }));
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn method_names_become_member_suffixes() {
-        assert_eq!(last_component("node::BaseObject::MemoryInfo"), "MemoryInfo");
-        assert_eq!(last_component("Rect::~Rect"), "~Rect");
-        assert_eq!(last_component("a::B<x::y>::f<int>"), "f");
-        let mut s = String::new();
-        identifier(&mut s, "~Rect");
-        assert_eq!(s, "dtor");
-        s.clear();
-        identifier(&mut s, "operator==");
-        assert_eq!(s, "operator___");
-    }
-}
-
 /// The class model as the type stage asks it (`fd_analysis::types::ClassFacts`).
 pub(crate) struct ClassModel<'a> {
     pub index: &'a ClassIndex,
@@ -488,5 +470,23 @@ impl ClassModel<'_> {
             (v.slot < self.types.slot_count(t)).then_some(t)
         });
         (resolved, table)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn method_names_become_member_suffixes() {
+        assert_eq!(last_component("node::BaseObject::MemoryInfo"), "MemoryInfo");
+        assert_eq!(last_component("Rect::~Rect"), "~Rect");
+        assert_eq!(last_component("a::B<x::y>::f<int>"), "f");
+        let mut s = String::new();
+        identifier(&mut s, "~Rect");
+        assert_eq!(s, "dtor");
+        s.clear();
+        identifier(&mut s, "operator==");
+        assert_eq!(s, "operator___");
     }
 }
