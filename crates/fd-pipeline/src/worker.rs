@@ -388,8 +388,9 @@ impl Worker {
             self.lap(&mut clock, Stage::Optimize);
         }
 
-        let (summary, well_formed) =
-            self.analyze_function(session, id, callees, component, verify, demand, &mut clock, &mut state);
+        let (summary, well_formed) = self.analyze_function(
+            session, id, callees, component, verify, demand, data.view, &mut clock, &mut state,
+        );
         self.analyzed = true;
         publish(summary);
         // Publishing releases callers (the driver's work, not a stage's).
@@ -457,6 +458,7 @@ impl Worker {
         component: Option<u32>,
         verify: Option<VerifyOptions>,
         demand: ResultDemand,
+        view: &fd_data::View<'_>,
         clock: &mut Instant,
         state: &mut State,
     ) -> (Summary, bool) {
@@ -470,6 +472,7 @@ impl Worker {
         let names = session.names();
         let strings = ImageStrings(&names);
         let own = session.own_proto(id).and_then(|i| session.imports.own(i)).map(|p| (p, Evidence::Likely));
+        let address = |at: Va, value: u64| data::in_image(view, value) && data::is_address(view, at, value);
         let ctx = fd_analysis::Context {
             stack: facts.context(&is_check).stack,
             interface: InterfaceContext {
@@ -487,6 +490,7 @@ impl Worker {
                 records: Some(session.imports.records()),
                 own: session.own_proto(id).and_then(|i| session.imports.own_types(i)),
                 disabled: session.options().no_types,
+                address: Some(&address),
             },
         };
         let abi = session.abi();
@@ -813,6 +817,7 @@ impl Worker {
                     None,
                     None,
                     ResultDemand::Unknown,
+                    &view,
                     &mut clock,
                     &mut state,
                 );

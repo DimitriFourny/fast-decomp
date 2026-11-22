@@ -191,6 +191,9 @@ pub(super) fn views(func: &Function, abi: &AbiDesc, ctx: &TypeContext, s: &mut T
         if adopted.is_none() && record.is_none() && distinct >= 2 && fields_of().all(|a| a.bits == 8) {
             continue;
         }
+        if adopted.is_none() && record.is_none() && array_like(s, root, group) {
+            continue;
+        }
         let library = record.and_then(|r| ctx.records.and_then(|records| records.get(r)).map(|rec| (r, rec)));
         // A class with no field of its own prints its callee's structure; one with fields has
         // its own tag, and the whole-program merge decides whether the two layouts agree.
@@ -253,7 +256,11 @@ pub(super) fn views(func: &Function, abi: &AbiDesc, ctx: &TypeContext, s: &mut T
                 let b = group[j];
                 let value_root = find(&mut s.parent, b.value.as_u32());
                 let vf = if is_const(func, b.value) { 0 } else { s.flags[value_root as usize] };
-                let (vk, _) = decide(vf, u32::from(b.bits));
+                let (mut vk, _) = decide(vf, u32::from(b.bits));
+                // A constant address stored there (a vtable, a global's address): a pointer.
+                if b.write && b.bits == 64 && is_const_address(func, ctx, b.value) {
+                    vk.kind = Kind::Ptr;
+                }
                 if vk.kind != Kind::Unknown {
                     mixed |= kinds != Kind::Unknown && kinds != vk.kind;
                     kinds = vk.kind;
@@ -318,6 +325,39 @@ pub(super) fn views(func: &Function, abi: &AbiDesc, ctx: &TypeContext, s: &mut T
     out.merges.dedup();
     s.accesses = accesses;
     s.shapes = sh;
+}
+
+/// Elements of an array rather than fields (`argv[1]` next to `argv[i]`): the base is also
+/// indexed with stride `w`, and every constant-offset access reads `w` bytes (4 or 8) at a
+/// multiple of `w`, none of them a pointer to the base's own class (a linked structure). Taken
+/// alone, "every element read is a pointer" also fires on about 1,000 SQLite views and loses
+/// real fields (`scripts/types_check.py --structs`); the index is the evidence kept.
+fn array_like(s: &mut TypeScratch, root: u32, group: &[Access]) -> bool {
+    let mut width = 0i64;
+    for a in group.iter().filter(|a| a.stride == 0 && (0..MAX_OFFSET).contains(&a.offset)) {
+        let w = i64::from(a.bits / 8);
+        if a.write || !matches!(w, 4 | 8) || (width != 0 && w != width) || a.offset % w != 0 {
+            return false;
+        }
+        width = w;
+        if find(&mut s.parent, a.value.as_u32()) == root {
+            return false;
+        }
+    }
+    width != 0
+        && group
+            .iter()
+            .any(|a| a.stride != 0 && i64::from(a.stride) == width && i64::from(a.bits / 8) == width)
+}
+
+/// `value` is a non-zero constant that the instruction it comes from materialises as an address
+/// of the image (`TypeContext::address`).
+fn is_const_address(func: &Function, ctx: &TypeContext, value: Inst) -> bool {
+    let Some(address) = ctx.address else { return false };
+    match func.const_u64(value) {
+        Some(c) if c != 0 && func.ty(value).bits() == 64 => address(func.inst_va(value), c),
+        _ => false,
+    }
 }
 
 /// The constant-offset accesses all have one width `w`, at multiples of `w`, and `step` is a

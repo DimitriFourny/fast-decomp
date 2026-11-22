@@ -117,6 +117,15 @@ fn id_of(body: &str, n: u32) -> Inst {
 }
 
 fn run_full(body: &str, callees: &Callees, records: Option<&Records>) -> Run {
+    run_with_address(body, callees, records, None)
+}
+
+fn run_with_address(
+    body: &str,
+    callees: &Callees,
+    records: Option<&Records>,
+    address: Option<&dyn Fn(Va, u64) -> bool>,
+) -> Run {
     let before = function(body);
     if let Err(v) = verify(&before) {
         panic!("input does not verify: {}\n{}", v[0], canonical(&before));
@@ -131,7 +140,7 @@ fn run_full(body: &str, callees: &Callees, records: Option<&Records>) -> Run {
             unknown_call: Some(fd_x86::call_sets(&SYSV)),
             ..InterfaceContext::default()
         },
-        types: TypeContext { facts: Some(callees), records, ..TypeContext::default() },
+        types: TypeContext { facts: Some(callees), records, address, ..TypeContext::default() },
     };
     analyze(&mut work, &SYSV, &ctx, &mut facts, &mut scratch);
     Run { text: canonical(&work), facts, body: body.to_string() }
@@ -473,6 +482,33 @@ fn an_array_cursor_is_no_structure() {
     assert_eq!(r.param(RDI).pointee, None);
 }
 
+/// `argv[1]` next to `argv[i]`: a base read at a constant multiple of the stride it is also
+/// indexed with is an array, not a structure.
+#[test]
+fn an_indexed_base_with_element_reads_is_an_array() {
+    let r = run("
+        b0:
+          v0:64 = entryreg rdi
+          v1:64 = entryreg rsp
+          v2:64 = entryreg rsi
+          v3:64 = const 8
+          v4:64 = add v0, v3
+          v5:64 = load v4
+          v6:64 = const 3
+          v7:64 = shl v2, v6
+          v8:64 = add v0, v7
+          v9:64 = load v8
+          v10:8 = load v5
+          v11:8 = load v9
+          v12:8 = add v10, v11
+          v13:64 = zext v12
+          v14:64 = add v1, v3
+          return [rax=v13, rsp=v14]
+        ");
+    assert_eq!(r.param(RDI).kind, Kind::Ptr);
+    assert_eq!(r.param(RDI).pointee, None, "{:#?}", r.types());
+}
+
 /// A register merged at a join and only returned (unrelated values left in `rax`) joins
 /// nothing: the size parameter stays an integer although a pointer reaches the same merge.
 #[test]
@@ -499,6 +535,37 @@ fn a_merge_that_is_only_returned_joins_nothing() {
         ");
     assert_ne!(r.param(RSI).kind, Kind::Ptr);
     assert_eq!(r.types().result.kind, Kind::Unknown);
+}
+
+/// A constant address stored into an object (a vtable pointer at offset 0, the address the
+/// simplifier folded from a pointer slot) makes that field a pointer field, and does not stop
+/// the other fields from making a structure; without address evidence the constant says nothing.
+#[test]
+fn a_stored_constant_address_is_a_pointer_field() {
+    let body = "
+        b0:
+          v0:64 = entryreg rdi
+          v1:64 = entryreg rsp
+          v2:64 = const 0x5d10 ; @0x1004
+          store v0, v2
+          v3:64 = const 8
+          v4:64 = add v0, v3
+          v5:64 = entryreg rsi
+          store v4, v5
+          v6:64 = add v1, v3
+          return [rsp=v6]
+        ";
+    let field0 = |r: &Run| {
+        let t = r.types();
+        let view = r.view_of_param(RDI);
+        t.view_fields(&t.views[view as usize])[0]
+    };
+    let address = |at: Va, value: u64| at == Va(0x1004) && value == 0x5d10;
+    let r = run_with_address(body, &Callees::default(), None, Some(&address));
+    assert_eq!(r.fields(r.view_of_param(RDI)), vec![(0, 64), (8, 64)]);
+    assert_eq!(field0(&r).kind, Kind::Ptr);
+    let r = run(body);
+    assert_eq!(field0(&r).kind, Kind::Unknown);
 }
 
 // ---------------------------------------------------------------------------------------------

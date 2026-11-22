@@ -331,6 +331,10 @@ pub struct TypeContext<'a> {
     pub own: Option<ProtoTypes<'a>>,
     /// Skip the stage (the summary's type shape stays empty).
     pub disabled: bool,
+    /// Whether the constant `value`, made by the machine instruction at the address given, is
+    /// an address of the image (`lea` of a global, a folded load of a pointer slot): a stored
+    /// constant address makes the field a pointer field (a vtable pointer at offset 0).
+    pub address: Option<&'a dyn Fn(Va, u64) -> bool>,
 }
 
 /// The field name the text uses for an access of `bits` at `offset`: a function of the two
