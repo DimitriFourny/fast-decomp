@@ -93,61 +93,29 @@ pub struct Reporter {
     pub stats: [PositionStats; MAX_ARGS],
 }
 
-/// How many calls and tail calls each of `callees` (sorted) has in the whole program.
-fn call_counts(program: &Program, callees: &[Callee]) -> Vec<u32> {
-    use rayon::prelude::*;
-    let index = |c: Callee| callees.binary_search(&c).ok();
-    let n = callees.len();
-    let import_counts = program
-        .import_sites()
-        .collect::<Vec<_>>()
-        .par_iter()
-        .fold(
-            || vec![0u32; n],
-            |mut acc, &(_, import)| {
-                if let Some(i) = index(Callee::Import(import)) {
-                    acc[i] += 1;
-                }
-                acc
-            },
-        )
-        .reduce(|| vec![0u32; n], add);
-    let function_counts = (0..program.num_functions() as u32)
-        .into_par_iter()
-        .fold(
-            || vec![0u32; n],
-            |mut acc, i| {
-                let id = FuncId::from_u32(i);
-                for (site, target) in program.function(id).call_sites() {
-                    if program.import_at(site).is_some() {
-                        continue;
-                    }
-                    let Some(target) = target.and_then(|t| program.function_at(t)) else { continue };
-                    let callee = match program.function(target).thunk_import() {
-                        Some(import) => Callee::Import(import),
-                        None => Callee::Function(target),
-                    };
-                    if let Some(k) = index(callee) {
-                        acc[k] += 1;
-                    }
-                }
-                for edge in program.callees(id).iter().filter(|e| e.is_tail()) {
-                    if let Some(k) = index(Callee::Function(edge.function())) {
-                        acc[k] += 1;
-                    }
-                }
-                acc
-            },
-        )
-        .reduce(|| vec![0u32; n], add);
-    add(import_counts, function_counts)
-}
-
-fn add(mut a: Vec<u32>, b: Vec<u32>) -> Vec<u32> {
-    for (x, y) in a.iter_mut().zip(b) {
-        *x += y;
+/// How many calls and tail calls `callee` has in the whole program: an import's sites, or
+/// the call sites of its callers that go to it and their tail edges to it.
+fn call_count(program: &Program, callee: Callee) -> u32 {
+    match callee {
+        Callee::Import(import) => program.import_sites().filter(|&(_, i)| i == import).count() as u32,
+        Callee::Function(id) => {
+            let entry = program.function(id).entry();
+            let mut callers: Vec<FuncId> = program.callers(id).iter().map(|e| e.function()).collect();
+            callers.dedup();
+            let calls: usize = callers
+                .iter()
+                .map(|&c| {
+                    program
+                        .function(c)
+                        .call_sites()
+                        .filter(|&(site, target)| target == Some(entry) && program.import_at(site).is_none())
+                        .count()
+                })
+                .sum();
+            let tails = program.callers(id).iter().filter(|e| e.is_tail()).count();
+            (calls + tails) as u32
+        }
     }
-    a
 }
 
 fn share(count: u32, total: u32) -> f64 {
@@ -156,20 +124,27 @@ fn share(count: u32, total: u32) -> f64 {
 
 /// The reporters among the callees of `sites` (sorted by callee then address), by callee.
 pub(crate) fn find(program: &Program, sites: &[Site], texts: &mut Texts<'_>) -> Vec<Reporter> {
-    let mut callees: Vec<Callee> = sites.iter().map(|s| s.callee).collect();
-    callees.sort_unstable();
-    callees.dedup();
-    let counts = call_counts(program, &callees);
-    let mut out = Vec::new();
+    // The callees with enough calls that pass a path to be one, and their calls (counted in
+    // parallel: a callee's callers can be thousands).
+    let mut groups: Vec<(usize, usize)> = Vec::new();
     let mut start = 0;
     while start < sites.len() {
         let callee = sites[start].callee;
         let end = start + sites[start..].partition_point(|s| s.callee == callee);
-        let calls = callees.binary_search(&callee).ok().map_or(0, |i| counts[i]);
-        if let Some(r) = classify(callee, calls, &sites[start..end], texts) {
-            out.push(r);
+        if end - start >= MIN_SITES as usize {
+            groups.push((start, end));
         }
         start = end;
+    }
+    let counts: Vec<u32> = {
+        use rayon::prelude::*;
+        groups.par_iter().map(|&(start, _)| call_count(program, sites[start].callee)).collect()
+    };
+    let mut out = Vec::new();
+    for (&(start, end), &calls) in groups.iter().zip(&counts) {
+        if let Some(r) = classify(sites[start].callee, calls, &sites[start..end], texts) {
+            out.push(r);
+        }
     }
     out
 }
@@ -292,6 +267,36 @@ impl<'a> Texts<'a> {
             texts: Vec::new(),
             kinds: Vec::new(),
             buf: String::new(),
+        }
+    }
+
+    /// Reads the texts of every address the arguments of `sites` hold, in parallel (on the
+    /// current pool); ids are given in address order.
+    pub fn read_all(&mut self, sites: &[Site]) {
+        use rayon::prelude::*;
+        let mut addrs: Vec<u64> = sites
+            .iter()
+            .flat_map(|s| s.args.iter())
+            .filter_map(|a| match *a {
+                Arg::Addr(va) => Some(va),
+                _ => None,
+            })
+            .collect();
+        addrs.par_sort_unstable();
+        addrs.dedup();
+        let (view, runs) = (self.view, self.runs);
+        let read: Vec<Option<String>> = addrs
+            .par_iter()
+            .map(|&va| {
+                let wide = strings::run_containing(runs, va).is_some_and(|r| r.encoding == Encoding::Utf16);
+                let mut text = String::new();
+                read_text(view, va, wide, &mut text).then_some(text)
+            })
+            .collect();
+        self.by_address.reserve(addrs.len());
+        for (va, text) in addrs.into_iter().zip(read) {
+            let id = text.map(|t| self.intern(&t));
+            self.by_address.insert(va, id);
         }
     }
 

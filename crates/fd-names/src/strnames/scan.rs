@@ -5,22 +5,23 @@
 //!    looks like a source path: `lea r64, [rip + d]` (REX.W `8D`, ModRM `00 r 101`) and, in an
 //!    image whose absolute addresses are not relocated, any 32-bit immediate. A match only
 //!    makes the function a candidate.
-//! 2. [`walk`]: each candidate's blocks are decoded with one abstract value per general
-//!    register and per stack argument slot (`[rsp + 8k]`): unknown, an integer constant, or an
-//!    address (`lea r, [rip + d]`, an immediate with address evidence, a load of a relocated
-//!    pointer slot). A block starts with nothing known, or, when it has at most [`MAX_PREDS`]
-//!    predecessors, once with the end state of each (itself from nothing known): compilers set
-//!    the arguments in the blocks that jump to a shared call. Every call and tail call to a
+//! 2. [`walk`]: the candidates' blocks that reference a path are decoded with one abstract
+//!    value per general register and per stack argument slot (`[rsp + 8k]`): unknown, an
+//!    integer constant, or an address (`lea r, [rip + d]`, an immediate with address evidence,
+//!    a load of a relocated pointer slot), from nothing known; then each of their successors
+//!    from their end state (compilers set the arguments in the blocks that jump to a shared
+//!    call). Every call and tail call to a
 //!    function or an import records its target and the values of its first [`MAX_ARGS`]
 //!    argument positions, when one of them addresses a source path. Calls (the ABI's volatile
 //!    registers) and anything not modelled make values unknown: an argument can be missed,
 //!    never invented.
 
-use fd_core::{FgBlock, FuncGraph, FuncGraphBuilder, Va};
+use fd_core::Va;
 use fd_data::{Run, View, Word};
 use fd_discover::{FuncId, Program};
 use iced_x86::{
-    Decoder, DecoderOptions, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register,
+    Decoder, DecoderOptions, FlowControl, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind,
+    Register,
 };
 use rayon::prelude::*;
 
@@ -86,6 +87,8 @@ pub struct Site {
 #[derive(Clone, Debug, Default)]
 pub struct PathRuns {
     ranges: Vec<(u64, u64)>,
+    /// The lowest start and the highest end.
+    bounds: Option<(u64, u64)>,
 }
 
 impl PathRuns {
@@ -102,7 +105,8 @@ impl PathRuns {
             .map(|r| (r.va, r.end()))
             .collect();
         ranges.sort_unstable();
-        PathRuns { ranges }
+        let bounds = ranges.first().map(|f| (f.0, ranges.iter().map(|r| r.1).max().unwrap_or(f.1)));
+        PathRuns { ranges, bounds }
     }
 
     pub fn len(&self) -> usize {
@@ -118,10 +122,6 @@ impl PathRuns {
         let i = self.ranges.partition_point(|r| r.0 <= va);
         // Runs of the two encodings may overlap: a few steps back.
         self.ranges[..i].iter().rev().take(4).any(|r| va < r.1)
-    }
-
-    fn bounds(&self) -> Option<(u64, u64)> {
-        Some((self.ranges.first()?.0, self.ranges.iter().map(|r| r.1).max()?))
     }
 }
 
@@ -167,11 +167,32 @@ pub fn absolute_addresses(view: &View<'_>) -> bool {
     !view.relocatable() && view.span().1 <= u64::from(u32::MAX)
 }
 
+/// Whether `bytes` (code at `va`) reference a path run: a `lea r64, [rip + d]` to one, or,
+/// with `absolute`, a 32-bit immediate equal to an address in one.
+fn references_path(bytes: &[u8], va: u64, paths: &PathRuns, absolute: bool) -> bool {
+    let Some((lo, hi)) = paths.bounds else { return false };
+    let hit = |target: u64| target >= lo && target < hi && paths.contains(target);
+    (0..bytes.len()).any(|at| {
+        let rest = &bytes[at..];
+        if rest.len() >= 7 && rest[0] & 0xfb == 0x48 && rest[1] == 0x8d && rest[2] & 0xc7 == 0x05 {
+            let disp = i32::from_le_bytes([rest[3], rest[4], rest[5], rest[6]]);
+            let next = va.wrapping_add(at as u64 + 7);
+            if hit(next.wrapping_add_signed(i64::from(disp))) {
+                return true;
+            }
+        }
+        absolute
+            && rest.len() >= 4
+            && hit(u64::from(u32::from_le_bytes([rest[0], rest[1], rest[2], rest[3]])))
+    })
+}
+
 /// The functions whose bytes reference a path run, by id.
 pub fn prescan(view: &View<'_>, program: &Program, paths: &PathRuns) -> Vec<FuncId> {
-    let Some((lo, hi)) = paths.bounds() else { return Vec::new() };
+    if paths.bounds.is_none() {
+        return Vec::new();
+    }
     let absolute = absolute_addresses(view);
-    let hit = |target: u64| target >= lo && target < hi && paths.contains(target);
     (0..program.num_functions() as u32)
         .into_par_iter()
         .map(FuncId::from_u32)
@@ -181,23 +202,7 @@ pub fn prescan(view: &View<'_>, program: &Program, paths: &PathRuns) -> Vec<Func
                 && f.block_ranges().any(|(start, end)| {
                     let bytes = view.bytes_from(start.0);
                     let bytes = &bytes[..bytes.len().min(end.0.saturating_sub(start.0) as usize)];
-                    (0..bytes.len()).any(|at| {
-                        let rest = &bytes[at..];
-                        if rest.len() >= 7
-                            && rest[0] & 0xfb == 0x48
-                            && rest[1] == 0x8d
-                            && rest[2] & 0xc7 == 0x05
-                        {
-                            let disp = i32::from_le_bytes([rest[3], rest[4], rest[5], rest[6]]);
-                            let next = start.0.wrapping_add(at as u64 + 7);
-                            if hit(next.wrapping_add_signed(i64::from(disp))) {
-                                return true;
-                            }
-                        }
-                        absolute
-                            && rest.len() >= 4
-                            && hit(u64::from(u32::from_le_bytes([rest[0], rest[1], rest[2], rest[3]])))
-                    })
+                    references_path(bytes, start.0, paths, absolute)
                 })
         })
         .collect()
@@ -220,9 +225,6 @@ fn reg_index(reg: Register) -> Option<usize> {
     (full.is_gpr64() && n < 16).then_some(n)
 }
 
-/// Predecessors of a block above which its entry is taken as unknown.
-const MAX_PREDS: usize = 8;
-
 /// Per-thread buffers of the walk.
 struct Walker<'a> {
     view: &'a View<'a>,
@@ -231,68 +233,50 @@ struct Walker<'a> {
     conv: Convention,
     absolute: bool,
     info: InstructionInfoFactory,
-    builder: FuncGraphBuilder,
-    graph: FuncGraph,
-    /// The function's instructions, decoded once; per block its range there.
-    insns: Vec<Instruction>,
-    block_insns: Vec<(u32, u32)>,
-    /// Per block: its state at the end when entered with nothing known.
-    exits: Vec<State>,
-    /// (block, predecessor), sorted.
-    preds: Vec<(u32, u32)>,
-    entries: Vec<State>,
+    /// The function's blocks, by address.
+    ranges: Vec<(u64, u64)>,
+    /// (block, entry state) of the successors of the blocks that reference a path.
+    pending: Vec<(usize, State)>,
     sites: Vec<Site>,
 }
 
 impl<'a> Walker<'a> {
-    /// Walks function `id`. A block is entered with nothing known, or, when it has a few
-    /// predecessors, once with each predecessor's end state (each from nothing known at the
-    /// predecessor's start): compilers set a call's arguments in the blocks that jump to a
-    /// shared call (one level of predecessors only, so the walk stays linear).
+    /// Walks function `id`: each block that references a path from nothing known, then each
+    /// successor of such a block from that block's end state (compilers set a call's
+    /// arguments in the blocks that jump to a shared call). Every recorded value holds on a
+    /// real path: the block's own, or the predecessor's into it.
     fn walk(&mut self, id: FuncId) {
         let f = self.program.function(id);
-        if f.num_instructions() > MAX_INSTRUCTIONS || f.graph(&mut self.builder, &mut self.graph).is_err() {
+        if f.num_instructions() > MAX_INSTRUCTIONS {
             return;
         }
         let entry = f.entry();
-        self.decode();
-        let n = self.graph.num_blocks();
-        self.exits.clear();
-        for b in 0..n {
-            let mut state = State::UNKNOWN;
-            self.run_block(id, entry, b, &mut state, false);
-            self.exits.push(state);
-        }
-        self.preds.clear();
-        for b in 0..n {
-            for edge in self.graph.succs(FgBlock::from_u32(b as u32)) {
-                self.preds.push((edge.target.index() as u32, b as u32));
-            }
-        }
-        self.preds.sort_unstable();
-        self.preds.dedup();
-        let entry_block = self.graph.entry_block().map(|b| b.index());
+        self.ranges.clear();
+        self.ranges.extend(f.block_ranges().map(|(s, e)| (s.0, e.0)));
+        self.pending.clear();
         let first = self.sites.len();
-        for b in 0..n {
-            let lo = self.preds.partition_point(|p| (p.0 as usize) < b);
-            let hi = self.preds.partition_point(|p| (p.0 as usize) <= b);
-            self.entries.clear();
-            if Some(b) == entry_block || hi == lo || hi - lo > MAX_PREDS {
-                self.entries.push(State::UNKNOWN);
-            } else {
-                for k in lo..hi {
-                    let exit = self.exits[self.preds[k].1 as usize];
-                    if !self.entries.contains(&exit) {
-                        self.entries.push(exit);
-                    }
-                }
+        for b in 0..self.ranges.len() {
+            let (start, end) = self.ranges[b];
+            if !self.references_path(start, end) {
+                continue;
             }
-            for k in 0..self.entries.len() {
-                let mut state = self.entries[k];
-                self.run_block(id, entry, b, &mut state, true);
+            let mut state = State::UNKNOWN;
+            if let Some(last) = self.run_block(id, entry, start, end, &mut state) {
+                self.successors(b, &last, state);
             }
         }
-        // A call reached with the same values from several predecessors is one site.
+        let mut pending = std::mem::take(&mut self.pending);
+        pending.sort_unstable_by_key(|p| p.0);
+        for k in 0..pending.len() {
+            let (b, mut state) = pending[k];
+            if pending[..k].iter().rev().take_while(|p| p.0 == b).any(|p| p.1 == state) {
+                continue;
+            }
+            let (start, end) = self.ranges[b];
+            self.run_block(id, entry, start, end, &mut state);
+        }
+        self.pending = pending;
+        // A call reached with the same values on several paths is one site.
         let mine = &mut self.sites[first..];
         mine.sort_unstable_by_key(|s| s.va);
         let mut unique: Vec<Site> = Vec::with_capacity(mine.len());
@@ -305,34 +289,61 @@ impl<'a> Walker<'a> {
         self.sites.extend(unique);
     }
 
-    /// Decodes every block of the graph once.
-    fn decode(&mut self) {
-        self.insns.clear();
-        self.block_insns.clear();
-        let mut ins = Instruction::default();
-        for b in self.graph.blocks().iter() {
-            let first = self.insns.len() as u32;
-            let bytes = self.view.bytes_from(b.start.0);
-            let len = bytes.len().min(b.end.0.saturating_sub(b.start.0) as usize);
-            let mut decoder = Decoder::with_ip(64, &bytes[..len], b.start.0, DecoderOptions::NONE);
-            while decoder.can_decode() {
-                decoder.decode_out(&mut ins);
-                if ins.is_invalid() {
-                    break;
-                }
-                self.insns.push(ins);
-            }
-            self.block_insns.push((first, self.insns.len() as u32));
+    /// Whether the bytes of a block reference a path run (the prescan's test).
+    fn references_path(&self, start: u64, end: u64) -> bool {
+        let bytes = self.view.bytes_from(start);
+        let bytes = &bytes[..bytes.len().min(end.saturating_sub(start) as usize)];
+        references_path(bytes, start, self.paths, self.absolute)
+    }
+
+    /// Queues the successors of block `b`, whose last instruction is `last`, with `state`.
+    fn successors(&mut self, b: usize, last: &Instruction, state: State) {
+        let block_at = |ranges: &[(u64, u64)], va: u64| ranges.binary_search_by_key(&va, |r| r.0).ok();
+        let fallthrough = self.ranges.get(b + 1).filter(|r| r.0 == self.ranges[b].1).map(|_| b + 1);
+        let target = match last.op0_kind() {
+            OpKind::NearBranch64 => block_at(&self.ranges, last.near_branch_target()),
+            _ => None,
+        };
+        let (a, c) = match last.flow_control() {
+            // A call ends a block only when it does not return.
+            FlowControl::Return
+            | FlowControl::Call
+            | FlowControl::IndirectCall
+            | FlowControl::Interrupt
+            | FlowControl::Exception
+            | FlowControl::IndirectBranch => (None, None),
+            FlowControl::UnconditionalBranch => (target, None),
+            FlowControl::ConditionalBranch => (target, fallthrough),
+            _ => (fallthrough, None),
+        };
+        for s in [a, c].into_iter().flatten() {
+            self.pending.push((s, state));
         }
     }
 
-    fn run_block(&mut self, function: FuncId, entry: Va, b: usize, state: &mut State, record: bool) {
-        let (first, last) = self.block_insns[b];
-        let end = self.graph.block(FgBlock::from_u32(b as u32)).end.0;
-        for k in first..last {
-            let ins = self.insns[k as usize];
-            self.step(function, entry, &ins, ins.next_ip() >= end, state, record);
+    /// Runs the block `start..end` from `state`, recording its calls; its last instruction.
+    fn run_block(
+        &mut self,
+        function: FuncId,
+        entry: Va,
+        start: u64,
+        end: u64,
+        state: &mut State,
+    ) -> Option<Instruction> {
+        let bytes = self.view.bytes_from(start);
+        let len = bytes.len().min(end.saturating_sub(start) as usize);
+        let mut decoder = Decoder::with_ip(64, &bytes[..len], start, DecoderOptions::NONE);
+        let mut ins = Instruction::default();
+        let mut last = None;
+        while decoder.can_decode() {
+            decoder.decode_out(&mut ins);
+            if ins.is_invalid() {
+                return None;
+            }
+            self.step(function, entry, &ins, ins.next_ip() >= end, state);
+            last = Some(ins);
         }
+        last
     }
 
     /// The value an immediate stands for: an address when the image's absolute values are
@@ -418,18 +429,10 @@ impl<'a> Walker<'a> {
         }
     }
 
-    fn step(
-        &mut self,
-        function: FuncId,
-        entry: Va,
-        ins: &Instruction,
-        last: bool,
-        state: &mut State,
-        record: bool,
-    ) {
+    fn step(&mut self, function: FuncId, entry: Va, ins: &Instruction, last: bool, state: &mut State) {
         match ins.mnemonic() {
             Mnemonic::Call => {
-                if record && let Some(callee) = self.callee(ins, entry) {
+                if let Some(callee) = self.callee(ins, entry) {
                     self.record(function, ins, callee, false, state);
                 }
                 for (r, v) in state.regs.iter_mut().enumerate() {
@@ -441,10 +444,7 @@ impl<'a> Walker<'a> {
                 return;
             }
             Mnemonic::Jmp => {
-                if record
-                    && last
-                    && let Some(callee) = self.callee(ins, entry)
-                {
+                if last && let Some(callee) = self.callee(ins, entry) {
                     self.record(function, ins, callee, true, state);
                 }
                 return;
@@ -574,13 +574,8 @@ pub fn walk(
                 conv,
                 absolute,
                 info: InstructionInfoFactory::new(),
-                builder: FuncGraphBuilder::new(),
-                graph: FuncGraph::new(),
-                insns: Vec::new(),
-                block_insns: Vec::new(),
-                exits: Vec::new(),
-                preds: Vec::new(),
-                entries: Vec::new(),
+                ranges: Vec::new(),
+                pending: Vec::new(),
                 sites: Vec::new(),
             },
             |w, &id| {

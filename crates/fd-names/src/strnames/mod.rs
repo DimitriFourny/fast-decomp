@@ -85,6 +85,7 @@ impl StringNames {
         let clock = Instant::now();
         sites.sort_unstable_by_key(|s| (s.callee, s.function, s.va));
         let mut texts = roles::Texts::new(input.view, input.runs);
+        texts.read_all(&sites);
         let reporters = roles::find(input.program, &sites, &mut texts);
         let functions = rules::facts(&reporters, &sites, &mut texts);
         let stats = Stats {
