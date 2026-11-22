@@ -149,7 +149,14 @@ pub(crate) fn write_header(
                     let _ = write!(out, "{target}");
                 }
             },
-            None => out.push_str("(through an import slot)"),
+            // `jmp [rip+slot]` is 6 bytes, 7 with a REX prefix.
+            None => match [6, 7].iter().find_map(|&n| names.import_at(Va(block.end.0.wrapping_sub(n)))) {
+                Some(import) => {
+                    comment(out, import);
+                    out.push_str(" (import)");
+                }
+                None => out.push_str("(through a pointer)"),
+            },
         }
         out.push('\n');
     }
@@ -353,7 +360,7 @@ fn end_name(end: &BlockEnd) -> &'static str {
         BlockEnd::Switch { .. } => "switch",
         BlockEnd::Return => "return",
         BlockEnd::TailCall { target: Some(_) } => "tail call",
-        BlockEnd::TailCall { target: None } => "tail call through an import slot",
+        BlockEnd::TailCall { target: None } => "tail call through a pointer",
         BlockEnd::FallOut { .. } => "falls into",
         BlockEnd::IndirectJump => "unresolved indirect jump",
         BlockEnd::Trap => "trap",
