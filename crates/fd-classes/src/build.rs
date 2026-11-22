@@ -321,7 +321,7 @@ pub(crate) fn build(input: &Input<'_>) -> ClassIndex {
         sized_dealloc: Vec::new(),
     };
     known_allocators(&mut funcs);
-    infer_deallocators(&mut funcs, &facts, &slot_functions);
+    infer_deallocators(&mut funcs, &facts, &slot_functions, abi);
     let installer_entries: Vec<u64> = installers.iter().map(|&f| program.function(f).entry().0).collect();
     infer_allocators(&mut funcs, &facts, &installer_entries);
 
@@ -970,16 +970,23 @@ fn known_allocators(funcs: &mut Funcs<'_>) {
 const MIN_VOTES: usize = 8;
 
 /// Deallocation functions without a name (a statically linked `operator delete`): a callee
-/// that at least [`MIN_VOTES`] slot functions call last with `this` as the first argument, and
+/// that at least [`MIN_VOTES`] slot functions call last with `this` as the first argument (on
+/// Itanium images, slot functions that return their first argument do not vote), and
 /// that is itself in no vtable (a base class's method called at the end of an override is in
 /// one) and stores no vtable into its argument. It is *sized* (its second argument is the
 /// object's size) when every such call passes a constant there, at least 8, and the constants
 /// take at least 3 values (Godot's `Memory::free_static(p, false)` passes a flag). `likely`.
-fn infer_deallocators(funcs: &mut Funcs<'_>, facts: &CodeFacts, slot_functions: &[u64]) {
+fn infer_deallocators(funcs: &mut Funcs<'_>, facts: &CodeFacts, slot_functions: &[u64], abi: Abi) {
     // Per callee: votes, and the second arguments seen (`None`: not a constant).
     let mut votes: FxHashMap<u64, (usize, Vec<Option<i64>>)> = FxHashMap::default();
     for &f in slot_functions {
         let events = facts.of(f);
+        // An Itanium deleting destructor returns nothing; a method returning its first
+        // argument returns a class by value through a slot that comes first (`toString()`
+        // ending in a call on its result is no destructor).
+        if abi == Abi::Itanium && events.iter().any(|e| matches!(e, Event::Return { this: true })) {
+            continue;
+        }
         let last_call = events.iter().rev().find(|e| matches!(e, Event::Call { .. }));
         if let Some(&Event::Call { target: Callee::Function(x), arg0: Val::This(0), arg1, .. }) = last_call
             && slot_functions.binary_search(&x).is_err()

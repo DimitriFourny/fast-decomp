@@ -141,7 +141,14 @@ pub(crate) fn infer(ctx: &Ctx<'_>, hierarchy: &[Hierarchy]) -> Vec<Vec<Base>> {
         }
         let Some(p) = ctx.primary(class) else { continue };
         for f in ctx.entries(p) {
-            if f == 0 || ctx.flags(f) & crate::build::Flags::FREES == 0 {
+            use crate::build::Flags;
+            let flags = ctx.flags(f);
+            // A deleting destructor frees `this`; on Itanium images it returns nothing (a
+            // method that returns its first argument returns a class through a slot).
+            if f == 0
+                || flags & Flags::FREES == 0
+                || (ctx.abi == crate::build::Abi::Itanium && flags & Flags::RETURNS_THIS != 0)
+            {
                 continue;
             }
             let Some(last) = last_installed(ctx, f, 2) else { continue };
