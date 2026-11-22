@@ -171,10 +171,11 @@ b3 return
 }
 
 /// `if (a && (store, b)) { A } else { B }`: without `&&` one of the two ways into B is a goto.
+/// (The code after it has seven stores: too much to copy in place of the goto.)
 #[test]
 fn impure_operand_with_else() {
     check(
-        "b0: if b1 b3\nb1: S; if b2 b3\nb2: S; jump b4\nb3: S; jump b4\nb4: ret",
+        "b0: if b1 b3\nb1: S; if b2 b3\nb2: S; jump b4\nb3: S; jump b4\nb4: S; S; S; S; S; S; S; ret",
         r"
 if (b0) {
   if (b1) {
@@ -319,7 +320,8 @@ b5 return
     );
 }
 
-/// An inner loop that can leave both loops at once: one jump needs a label.
+/// An inner loop that can leave both loops at once: one jump needs a label. The outer loop's
+/// test returns on the spot rather than nest the inner loop.
 #[test]
 fn nested_loops_two_level_break() {
     check(
@@ -327,14 +329,15 @@ fn nested_loops_two_level_break() {
         r"
 b0
 loop L0 continue=b5 {
-  if (b1) {
-    loop L1 continue=b4 {
-      if (b2) {} else continue L0
-      if (b3) break L1
-      b4
-    }
+  if (b1) {} else {
+    b6 return
   }
-  b6 return
+  loop L1 continue=b4 {
+    if (b2) {} else continue L0
+    if (b3) break L1
+    b4
+  }
+  b6 return (copy)
   b5:
   b5
 }
@@ -701,20 +704,21 @@ switch b0 {
     );
 }
 
-/// A cycle with two entries: no loop is formed, the retreating edge is a goto.
+/// A cycle with two entries: no loop is formed, the retreating edge is a goto (into the arm
+/// that holds the other entry).
 #[test]
 fn irreducible_two_entries() {
     check(
         "b0: if b1 b2\nb1: S; jump b2\nb2: S; if b1 b3\nb3: ret",
         r"
-if (b0) {} else goto b2
-b1:
-b1
-b2:
+if (b0) {
+  b1:
+  b1
+}
 if (b2) goto b1
 b3 return
 ",
-        2,
+        1,
     );
 }
 
@@ -726,16 +730,16 @@ fn irreducible_in_loop() {
         r"
 b0
 loop L0 do-while continue=b4 {
-  if (b1) {} else goto b3
-  b2:
-  b2
-  b3:
+  if (b1) {
+    b2:
+    b2
+  }
   if (b3) goto b2
   if (b4) {} else break L0
 }
 b5 return
 ",
-        2,
+        1,
     );
 }
 
@@ -761,21 +765,23 @@ switch b3 {
     );
 }
 
-/// Two guards jumping to a shared failure tail: expressed by inverting the guards.
+/// Two guards jumping to a shared failure tail: the first returns on the spot (a copy of the
+/// tail), so the rest does not nest in it; the second nests what is too small to bother.
 #[test]
 fn goto_fail_tail() {
     check(
         "b0: S; if b5 b1\nb1: S; if b5 b2\nb2: S; if b3 b4\nb3: S; jump b4\nb4: S; ret\nb5: S; ret",
         r"
-if (b0) {} else {
-  if (b1) {} else {
-    if (b2) {
-      b3
-    }
-    b4 return
-  }
+if (b0) {
+  b5 return
 }
-b5 return
+if (b1) {} else {
+  if (b2) {
+    b3
+  }
+  b4 return
+}
+b5 return (copy)
 ",
         0,
     );

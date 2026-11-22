@@ -496,11 +496,9 @@ uint64_t sub_1c00(uint64_t r1)
 {
     uint64_t v1;
 
-    if (!(r1 & 1)) {
-        goto L_b2;
+    if (r1 & 1) {
+    L_b1:;
     }
-L_b1:
-L_b2:
     v1 = r1 + 2;
     if (v1 < r1) {
         goto L_b1;

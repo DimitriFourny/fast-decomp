@@ -140,6 +140,8 @@ version = "0.1.0"
 dependencies = [
  "fd-core",
  "fd-ir",
+ "fd-pipeline",
+ "fd-x86",
 ]
 
 [[package]]

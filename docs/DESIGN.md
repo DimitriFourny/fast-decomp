@@ -250,8 +250,9 @@ including flags. Requirements carried over from open-decomp's findings:
 ### fd-structure and fd-emit
 
 Structuring turns the SSA CFG into a region tree (sequence, if/else, loops with break/continue,
-switch, and labelled gotos as the fallback), following the collapse rules documented in open-decomp's
-`docs/internals/structuring-emission.md`. Emission builds expression trees from single-use SSA values,
+switch, and labelled gotos as the fallback) by dominator-tree placement followed by lexical resolution
+of every edge into a transfer; `docs/STRUCTURE.md` is normative. Small tails that end the function may
+occur more than once as marked copies (`Regions::is_copy`), with labels on the original only. Emission builds expression trees from single-use SSA values,
 assigns variables to the remaining values (coalescing block parameters), and prints C-like text with
 one address comment per statement when asked. Every construct that is not proven (unknown effects,
 unresolved jumps, likely arguments) prints visibly.

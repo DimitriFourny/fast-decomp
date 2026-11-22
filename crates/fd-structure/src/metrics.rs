@@ -8,8 +8,12 @@ use crate::regions::{Cond, CondExit, CondId, LoopForm, Node, NodeId, Regions, Tr
 /// one arm of an `if` (whatever the number of condition edges it stands for) or one switch case.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Metrics {
-    /// Blocks in the tree, unreachable ones included.
+    /// Blocks in the tree, unreachable ones included; copies not counted.
     pub blocks: u32,
+    /// Copies of blocks ([`Regions::is_copy`]).
+    pub copies: u32,
+    /// Instructions in those copies (parameters and terminators included).
+    pub copied_insts: u32,
     pub unreachable_blocks: u32,
     pub nodes: u32,
     pub ifs: u32,
@@ -70,7 +74,7 @@ impl Metrics {
         macro_rules! sum {
             ($($field:ident)*) => { $(self.$field += other.$field;)* };
         }
-        sum!(blocks unreachable_blocks nodes ifs switches cases case_fallthroughs loops_endless loops_while
+        sum!(blocks copies copied_insts unreachable_blocks nodes ifs switches cases case_fallthroughs loops_endless loops_while
              loops_do_while loops_with_step short_circuit_conditions condition_operators gotos labels breaks
              continues labeled_breaks labeled_continues);
         self.max_depth = depth;
@@ -112,6 +116,15 @@ impl Counter<'_> {
         }
     }
 
+    /// The instructions of the blocks a condition evaluates.
+    fn cond_insts(&self, cond: CondId) -> u32 {
+        match self.r.cond(cond) {
+            Cond::Leaf { block, .. } => self.func.block_insts(block).count() as u32,
+            Cond::Not(inner) => self.cond_insts(inner),
+            Cond::And(a, b) | Cond::Or(a, b) => self.cond_insts(a) + self.cond_insts(b),
+        }
+    }
+
     fn body(&mut self, first: NodeId, scope: Scope) {
         let inner = Scope { depth: scope.depth + 1, ..scope };
         for node in self.r.body(first) {
@@ -119,7 +132,12 @@ impl Counter<'_> {
             self.m.max_depth = self.m.max_depth.max(scope.depth);
             match self.r.node(node) {
                 Node::Block { block } => {
-                    self.m.blocks += 1;
+                    if self.r.is_copy(node) {
+                        self.m.copies += 1;
+                        self.m.copied_insts += self.func.block_insts(block).count() as u32;
+                    } else {
+                        self.m.blocks += 1;
+                    }
                     if let Some(edge) = jump_edge(self.func, block) {
                         self.site(edge, scope);
                     }
@@ -127,7 +145,12 @@ impl Counter<'_> {
                 Node::If { cond, then_body, else_body, .. } => {
                     self.m.ifs += 1;
                     let operators = self.operators(cond);
-                    self.m.blocks += operators + 1;
+                    if self.r.is_copy(node) {
+                        self.m.copies += operators + 1;
+                        self.m.copied_insts += self.cond_insts(cond);
+                    } else {
+                        self.m.blocks += operators + 1;
+                    }
                     self.m.condition_operators += operators;
                     self.m.short_circuit_conditions += u32::from(operators > 0);
                     // One site per arm without a body.
