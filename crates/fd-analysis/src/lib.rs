@@ -120,7 +120,14 @@ pub fn analyze_stack_stage(
     stats.stack = stack::analyze_stack_with_cfg(func, abi, &ctx.stack, &mut out.frame, &mut scratch.stack);
     drop(t);
     if stats.stack.changed {
-        let _t = fd_core::phase!("analyze.stack.resimplify");
+        let only_exits = stats.dead_removed == 0
+            && stats.stack.canaries == 0
+            && stats.stack.loads_replaced + stats.stack.stores_removed + stats.stack.params_added == 0;
+        let _t = if only_exits {
+            fd_core::phase!("analyze.stack.resimplify (exits only)")
+        } else {
+            fd_core::phase!("analyze.stack.resimplify")
+        };
         stats.simplify = Some(simplify(func, &mut scratch.simplify));
         out.frame.retain_live(func);
     }

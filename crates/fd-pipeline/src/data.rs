@@ -136,7 +136,9 @@ pub(crate) fn write_header_lines(
     if n > 0 {
         out.push_str(" * strings:\n");
         for s in strings().take(HEADER_LIMIT) {
-            let _ = write!(out, " *   {} ", Va(s.va));
+            out.push_str(" *   ");
+            crate::text::push_va(out, Va(s.va));
+            out.push(' ');
             let text = view.bytes_from(s.va).get(..s.len as usize).unwrap_or(&[]);
             comment(out, Quoted(text, s.encoding, HEADER_TEXT));
             out.push('\n');
@@ -147,7 +149,9 @@ pub(crate) fn write_header_lines(
     if n > 0 {
         out.push_str(" * globals:\n");
         for u in globals().take(HEADER_LIMIT) {
-            let _ = write!(out, " *   {} ", Va(u.va));
+            out.push_str(" *   ");
+            crate::text::push_va(out, Va(u.va));
+            out.push(' ');
             comment(out, GlobalName(ctx, u.va));
             out.push(' ');
             access(out, u.kinds, u.widths);
