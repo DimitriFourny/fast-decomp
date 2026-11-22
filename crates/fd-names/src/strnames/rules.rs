@@ -6,8 +6,11 @@
 //! into it. A source function is identified by its file, its name as written
 //! (`scene/gui/control.cpp` + `get_minimum_size`; a `__PRETTY_FUNCTION__` text tells
 //! overloads apart) and its lines (two `"resize"` of one file in disjoint line ranges are two
-//! functions); its **users** are the functions whose calls carry it. Lambdas name nothing
-//! (they are inlined into the function that defines them). A function is named:
+//! functions); its **users** are the functions whose calls carry it. Names of functions in
+//! headers and lambdas name nothing: such code is inline (a header's function is inlined where
+//! it is used, a lambda into the function that defines it), so a function whose calls carry
+//! one is more often the function it was inlined into than that function itself (measured:
+//! `docs/NAMES.md`). A function is named:
 //!
 //! - [`Rule::Unique`]: its calls carry one name, and no other function's do;
 //! - [`Rule::UniqueAmong`]: they carry several, and exactly one of them no other function's
@@ -66,6 +69,8 @@ pub struct NameEvidence {
     pub sites: u32,
     /// The functions whose calls carry it (this one included).
     pub users: u32,
+    /// The file is an implementation file (`.c`, `.cpp`), not a header.
+    pub implementation: bool,
 }
 
 /// What the reporter calls say about one function.
@@ -125,7 +130,7 @@ pub(crate) fn facts(reporters: &[Reporter], sites: &[Site], texts: &mut Texts<'_
     }
     count_users(&mut out);
     for f in &mut out {
-        f.chosen = choose(&f.names, |n| !is_lambda(texts.get(n.text)));
+        f.chosen = choose(&f.names, |n| n.implementation && !is_lambda(texts.get(n.text)));
     }
     out
 }
@@ -228,6 +233,7 @@ fn function_facts(function: FuncId, said: &[Said]) -> FunctionFacts {
                 last: s.line,
                 sites: 1,
                 users: 1,
+                implementation: s.implementation,
             }),
         }
     }

@@ -196,6 +196,8 @@ fn evaluate(image: &Image, program: &Program, names: &StringNames, show: usize) 
     let mut own_among = 0u32;
     let mut own_among_named = 0u32;
     let mut missed: Vec<(u64, String, String)> = Vec::new();
+    // By the chosen name's file: implementation file, header; agree, disagree.
+    let mut by_file = [[0u32; 2]; 2];
     for f in &names.functions {
         let function = program.function(f.function);
         let Some(raw) = function.name() else {
@@ -221,6 +223,9 @@ fn evaluate(image: &Image, program: &Program, names: &StringNames, show: usize) 
         let rule = f.rule().unwrap_or(Rule::Unique) as usize;
         counts[rule][0] += 1;
         let text = names.text(name.text);
+        let header =
+            fd_names::strnames::source_path(names.text(name.file)).is_some_and(|p| !p.implementation);
+        by_file[usize::from(header)][usize::from(!agrees(text, &symbol))] += 1;
         if agrees(text, &symbol) {
             counts[rule][1] += 1;
         } else {
@@ -240,6 +245,10 @@ fn evaluate(image: &Image, program: &Program, names: &StringNames, show: usize) 
         );
     }
     println!("  named without a symbol: {no_symbol}");
+    println!(
+        "  by the name's file: implementation {} agree / {} disagree, header {} agree / {} disagree",
+        by_file[0][0], by_file[0][1], by_file[1][0], by_file[1][1]
+    );
     println!(
         "functions with a symbol whose calls carry names: {with_names}; own name among them {own_among}; of those named {own_among_named}"
     );

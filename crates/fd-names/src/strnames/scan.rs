@@ -5,16 +5,18 @@
 //!    looks like a source path: `lea r64, [rip + d]` (REX.W `8D`, ModRM `00 r 101`) and, in an
 //!    image whose absolute addresses are not relocated, any 32-bit immediate. A match only
 //!    makes the function a candidate.
-//! 2. [`walk`]: each candidate's blocks are decoded, one block at a time, with one abstract
-//!    value per general register and per stack argument slot (`[rsp + 8k]`): unknown, an
-//!    integer constant, or an address (`lea r, [rip + d]`, an immediate with address evidence,
-//!    a load of a relocated pointer slot). Every call and tail call to a function or an import
-//!    records its target and the values of its first [`MAX_ARGS`] argument positions, when
-//!    one of them addresses a source path. Block boundaries, calls (the ABI's volatile
+//! 2. [`walk`]: each candidate's blocks are decoded with one abstract value per general
+//!    register and per stack argument slot (`[rsp + 8k]`): unknown, an integer constant, or an
+//!    address (`lea r, [rip + d]`, an immediate with address evidence, a load of a relocated
+//!    pointer slot). A block starts with nothing known, or, when it has at most [`MAX_PREDS`]
+//!    predecessors, once with the end state of each (itself from nothing known): compilers set
+//!    the arguments in the blocks that jump to a shared call. Every call and tail call to a
+//!    function or an import records its target and the values of its first [`MAX_ARGS`]
+//!    argument positions, when one of them addresses a source path. Calls (the ABI's volatile
 //!    registers) and anything not modelled make values unknown: an argument can be missed,
 //!    never invented.
 
-use fd_core::Va;
+use fd_core::{FgBlock, FuncGraph, FuncGraphBuilder, Va};
 use fd_data::{Run, View, Word};
 use fd_discover::{FuncId, Program};
 use iced_x86::{
@@ -202,7 +204,7 @@ pub fn prescan(view: &View<'_>, program: &Program, paths: &PathRuns) -> Vec<Func
 }
 
 /// Registers and stack argument slots.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct State {
     regs: [Arg; 16],
     stack: [Arg; STACK_SLOTS],
@@ -218,6 +220,9 @@ fn reg_index(reg: Register) -> Option<usize> {
     (full.is_gpr64() && n < 16).then_some(n)
 }
 
+/// Predecessors of a block above which its entry is taken as unknown.
+const MAX_PREDS: usize = 8;
+
 /// Per-thread buffers of the walk.
 struct Walker<'a> {
     view: &'a View<'a>,
@@ -226,29 +231,107 @@ struct Walker<'a> {
     conv: Convention,
     absolute: bool,
     info: InstructionInfoFactory,
+    builder: FuncGraphBuilder,
+    graph: FuncGraph,
+    /// The function's instructions, decoded once; per block its range there.
+    insns: Vec<Instruction>,
+    block_insns: Vec<(u32, u32)>,
+    /// Per block: its state at the end when entered with nothing known.
+    exits: Vec<State>,
+    /// (block, predecessor), sorted.
+    preds: Vec<(u32, u32)>,
+    entries: Vec<State>,
     sites: Vec<Site>,
 }
 
 impl<'a> Walker<'a> {
+    /// Walks function `id`. A block is entered with nothing known, or, when it has a few
+    /// predecessors, once with each predecessor's end state (each from nothing known at the
+    /// predecessor's start): compilers set a call's arguments in the blocks that jump to a
+    /// shared call (one level of predecessors only, so the walk stays linear).
     fn walk(&mut self, id: FuncId) {
         let f = self.program.function(id);
-        if f.num_instructions() > MAX_INSTRUCTIONS {
+        if f.num_instructions() > MAX_INSTRUCTIONS || f.graph(&mut self.builder, &mut self.graph).is_err() {
             return;
         }
         let entry = f.entry();
-        let mut ins = Instruction::default();
-        for (start, end) in f.block_ranges() {
-            let bytes = self.view.bytes_from(start.0);
-            let len = bytes.len().min(end.0.saturating_sub(start.0) as usize);
-            let mut decoder = Decoder::with_ip(64, &bytes[..len], start.0, DecoderOptions::NONE);
+        self.decode();
+        let n = self.graph.num_blocks();
+        self.exits.clear();
+        for b in 0..n {
             let mut state = State::UNKNOWN;
+            self.run_block(id, entry, b, &mut state, false);
+            self.exits.push(state);
+        }
+        self.preds.clear();
+        for b in 0..n {
+            for edge in self.graph.succs(FgBlock::from_u32(b as u32)) {
+                self.preds.push((edge.target.index() as u32, b as u32));
+            }
+        }
+        self.preds.sort_unstable();
+        self.preds.dedup();
+        let entry_block = self.graph.entry_block().map(|b| b.index());
+        let first = self.sites.len();
+        for b in 0..n {
+            let lo = self.preds.partition_point(|p| (p.0 as usize) < b);
+            let hi = self.preds.partition_point(|p| (p.0 as usize) <= b);
+            self.entries.clear();
+            if Some(b) == entry_block || hi == lo || hi - lo > MAX_PREDS {
+                self.entries.push(State::UNKNOWN);
+            } else {
+                for k in lo..hi {
+                    let exit = self.exits[self.preds[k].1 as usize];
+                    if !self.entries.contains(&exit) {
+                        self.entries.push(exit);
+                    }
+                }
+            }
+            for k in 0..self.entries.len() {
+                let mut state = self.entries[k];
+                self.run_block(id, entry, b, &mut state, true);
+            }
+        }
+        // A call reached with the same values from several predecessors is one site.
+        let mine = &mut self.sites[first..];
+        mine.sort_unstable_by_key(|s| s.va);
+        let mut unique: Vec<Site> = Vec::with_capacity(mine.len());
+        for site in mine.iter() {
+            if !unique.iter().rev().take_while(|u| u.va == site.va).any(|u| u == site) {
+                unique.push(*site);
+            }
+        }
+        self.sites.truncate(first);
+        self.sites.extend(unique);
+    }
+
+    /// Decodes every block of the graph once.
+    fn decode(&mut self) {
+        self.insns.clear();
+        self.block_insns.clear();
+        let mut ins = Instruction::default();
+        for b in self.graph.blocks().iter() {
+            let first = self.insns.len() as u32;
+            let bytes = self.view.bytes_from(b.start.0);
+            let len = bytes.len().min(b.end.0.saturating_sub(b.start.0) as usize);
+            let mut decoder = Decoder::with_ip(64, &bytes[..len], b.start.0, DecoderOptions::NONE);
             while decoder.can_decode() {
                 decoder.decode_out(&mut ins);
                 if ins.is_invalid() {
                     break;
                 }
-                self.step(id, entry, &ins, ins.next_ip() >= end.0, &mut state);
+                self.insns.push(ins);
             }
+            self.block_insns.push((first, self.insns.len() as u32));
+        }
+    }
+
+    fn run_block(&mut self, function: FuncId, entry: Va, b: usize, state: &mut State, record: bool) {
+        let (first, last) = self.block_insns[b];
+        let end = self.graph.block(FgBlock::from_u32(b as u32)).end.0;
+        for k in first..last {
+            let ins = self.insns[k as usize];
+            self.step(function, entry, &ins, ins.next_ip() >= end, state, record);
         }
     }
 
@@ -335,10 +418,18 @@ impl<'a> Walker<'a> {
         }
     }
 
-    fn step(&mut self, function: FuncId, entry: Va, ins: &Instruction, last: bool, state: &mut State) {
+    fn step(
+        &mut self,
+        function: FuncId,
+        entry: Va,
+        ins: &Instruction,
+        last: bool,
+        state: &mut State,
+        record: bool,
+    ) {
         match ins.mnemonic() {
             Mnemonic::Call => {
-                if let Some(callee) = self.callee(ins, entry) {
+                if record && let Some(callee) = self.callee(ins, entry) {
                     self.record(function, ins, callee, false, state);
                 }
                 for (r, v) in state.regs.iter_mut().enumerate() {
@@ -350,7 +441,10 @@ impl<'a> Walker<'a> {
                 return;
             }
             Mnemonic::Jmp => {
-                if last && let Some(callee) = self.callee(ins, entry) {
+                if record
+                    && last
+                    && let Some(callee) = self.callee(ins, entry)
+                {
                     self.record(function, ins, callee, true, state);
                 }
                 return;
@@ -480,6 +574,13 @@ pub fn walk(
                 conv,
                 absolute,
                 info: InstructionInfoFactory::new(),
+                builder: FuncGraphBuilder::new(),
+                graph: FuncGraph::new(),
+                insns: Vec::new(),
+                block_insns: Vec::new(),
+                exits: Vec::new(),
+                preds: Vec::new(),
+                entries: Vec::new(),
                 sites: Vec::new(),
             },
             |w, &id| {
