@@ -244,10 +244,12 @@ understood: unlifted instructions by mnemonic, unresolved indirect jumps, unknow
 unproven jump tables, gotos and labels (`Metrics`), internal errors, verify failures, missing
 summaries.
 
-Measured (`fast-decomp bench --jobs 6`, shared 6-core VM; full table in [STATUS.md](STATUS.md)):
-the driver is 0.2–0.5 % of the thread time (sqlite 1.5 ms of 750 ms, godot 360 ms of 81 s).
-sqlite-gcc-O2: whole pipeline 0.15–0.2 s, export 0.2 s; godot: 12–15 s, peak RSS 0.7 GB; node:
-6–8 s, 0.5 GB.
+Measured (`fast-decomp bench --jobs 6`, shared 6-core VM under load from other agents, so upper
+bounds; full table in [STATUS.md](STATUS.md)): the driver is 0.1–0.4 % of the thread time.
+sqlite-gcc-O2: export 0.27 s on a quiet machine (0.5–0.76 s while loaded, 12.3 MB of C); godot:
+bench 17 s total (functions phase 14.8 s, thread time optimize 32.5 s, analyze 17.7 s, emit
+24.3 s), peak RSS 0.79 GB, 862 MB of C (the IR text was 1.66 GB); export 15.5 s as a directory,
+18.0 s as one file; node: functions phase 8.6 s, 627 MB of C, peak RSS 0.61 GB.
 
 ## How a new stage plugs in
 

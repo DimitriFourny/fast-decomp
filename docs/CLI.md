@@ -178,7 +178,7 @@ A summary line goes to standard error:
 
 ```
 $ fast-decomp export big/godot-win64.exe --out godot --jobs 6
-fast-decomp: 138419 functions in 14.20 s (11513 functions/s), 1659868893 bytes written, peak RSS 674 MB; 0 internal errors, 0 verify failures, 0 size cut-offs
+fast-decomp: 138419 functions in 15.52 s (10243 functions/s), 862367147 bytes written, peak RSS 770 MB; 0 internal errors, 0 verify failures, 0 size cut-offs
 ```
 
 The files are byte-identical for any `--jobs`.
@@ -197,25 +197,26 @@ $ fast-decomp bench bin/sqlite-gcc-O2 --jobs 6 --repeat 3
 bin/sqlite-gcc-O2
 functions 1646  (ok 1646, size-cutoff 0, verify-failed 0, internal-error 0)
 code 850670 bytes, 46340 blocks, 214508 machine instructions (214508 exact, 0 intrinsic, 0 unknown)
-IR instructions: 751149 lifted (3.50/insn), 793830 SSA (3.70), 613087 optimized (2.86)
+IR instructions: 751149 lifted (3.50/insn), 679412 SSA (3.17), 497113 optimized (2.32), 459631 analyzed (2.14)
 
 phase                 wall ms
-load                      0.5
-discover                 16.4
+load                      7.0
+discover                 81.6
 schedule                  0.4
-functions               150.8   (6 threads)
-finish                    2.6
+functions               459.2   (6 threads)
+finish                   12.3
 
 stage          thread ms   share
-graph                8.5    1.0%
-lift                71.0    8.7%
-optimize           387.3   47.5%
-structure           69.8    8.6%
-emit               276.6   33.9%
+graph               16.2    0.7%
+lift               172.0    7.4%
+optimize           779.3   33.4%
+analyze            434.7   18.6%
+structure          171.8    7.4%
+emit               759.9   32.5%
 verify               0.0    0.0%
-driver               2.1    0.3%
-critical path 120.3 ms (longest call chain, each function with all its stages)
-process CPU time during the function phase: 662.9 ms
+driver               1.8    0.1%
+critical path 365.6 ms (longest call chain, each function with all its stages)
+process CPU time during the function phase: 790.3 ms
 ...
 not understood: 0 unlifted instructions, 55 unresolved indirect jumps, 0 unknown block ends, 0 unproven jump tables, ...
 ```
@@ -233,6 +234,6 @@ section 7) on as many seeds. Prints each failing function with its diagnostics, 
 
 ```
 $ fast-decomp selfcheck big/godot-win64.exe --sample 20000 --jobs 6
-selfcheck big/godot-win64.exe: 20000 functions checked (2745089 machine instructions), 20000 passed, 0 verify failures, 0 internal errors, 0 size cut-offs; 5.09 s
+selfcheck big/godot-win64.exe: 20000 functions checked (2745089 machine instructions), 20000 passed, 0 verify failures, 0 internal errors, 0 size cut-offs; 170.06 s
 PASS
 ```
