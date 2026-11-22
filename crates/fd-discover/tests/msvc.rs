@@ -445,10 +445,8 @@ fn a_bound_on_the_low_half_of_a_sign_extended_byte_bounds_it() {
 fn funclets_and_thunks_are_marked() {
     let (text, at) = asm_at(PE_TEXT, |a| -> R {
         let mut l: Vec<CodeLabel> = (0..8).map(|_| a.create_label()).collect();
-        let mut pad = |a: &mut CodeAssembler| -> Result<(), IcedError> {
-            while a.instructions().len() % 4 != 0 {
-                a.int3()?;
-            }
+        let pad = |a: &mut CodeAssembler| -> Result<(), IcedError> {
+            a.int3()?;
             a.int3()
         };
         // 0: the parent
