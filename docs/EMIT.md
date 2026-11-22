@@ -267,11 +267,12 @@ value is ignored (except for the narrow parameters above).
 
 What the pipeline fills (`fd-pipeline/src/facts.rs`, from `fd_analysis::interface::Interface`):
 `params` from `Interface::params` (`Bits(p.bits)` for an integer register parameter of 8, 16 or 32
-bits), `variadic` from `Interface::variadic`, `result` from the result shape, one `CallFact` per
+bits), `variadic` from `Interface::variadic`, parameter names from the debug information
+(`Session::param_name_in`: DWARF or PDB, by argument register; a prototype's name wins), `result` from the result shape, one `CallFact` per
 call with `args` the found values in order, `unset` for each `Arg` with `value == None` (its `loc`,
 position = values before it), `removable_stores` the `Arg::store` of every `store_removable`
 argument. Not mapped: `CallArgs::variadic_from`. A name that is not a C identifier is ignored; one
-that looks like a generated name or a keyword gets a trailing `_`.
+that looks like a generated name, a keyword or a register name gets a trailing `_`.
 
 ### `Names` (every method optional)
 

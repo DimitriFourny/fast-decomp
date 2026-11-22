@@ -154,7 +154,9 @@ impl Printer<'_> {
                 self.s.named.push(id);
             }
             self.out.push_str(name);
-            if text::is_reserved_name(name) {
+            // A generated name, a keyword, or a register (the name of an input).
+            let register = self.input.func.isa().regs.iter().any(|reg| reg.name == name);
+            if text::is_reserved_name(name) || register {
                 self.out.push('_');
             }
             let suffix = self.s.suffix[id.index()];

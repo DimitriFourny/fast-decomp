@@ -29,7 +29,7 @@ use fd_x86::{LiftOptions, LiftScratch};
 
 use crate::cnames::{EmitNames, Mnemonics};
 use crate::data::{self, Constants, DataCtx};
-use crate::facts::{FactBuffers, Lists, detach_calls, detach_fields, detach_structs};
+use crate::facts::{FactBuffers, Lists, detach_calls, detach_fields, detach_params, detach_structs};
 use crate::resolver::{Resolver, ResolverBuffers};
 use crate::schedule::Schedule;
 use crate::session::Session;
@@ -575,6 +575,7 @@ impl Worker {
         f: impl FnOnce(&EmitInput<'_>, &mut EmitScratch, &mut AstChecker, &[u64], &mut String) -> R,
     ) -> R {
         self.mnemonics.fill(&self.func, session.image());
+        let id = session.program().function_at(self.func.va);
         let names = EmitNames {
             names: session.names(),
             image: session.image(),
@@ -589,12 +590,17 @@ impl Worker {
             &self.facts.interface,
             &self.facts.types,
             session.imports.records(),
+            |reg| id.and_then(|id| session.param_name_in(id, reg)),
         );
         let lists = self.fact_buffers.take_lists();
-        let (mut calls, mut fields, mut structs) =
-            (detach_calls(lists.calls), detach_fields(lists.fields), detach_structs(lists.structs));
+        let (mut params, mut calls, mut fields, mut structs) = (
+            detach_params(lists.params),
+            detach_calls(lists.calls),
+            detach_fields(lists.fields),
+            detach_structs(lists.structs),
+        );
         self.fact_buffers.fill_fields(&mut fields);
-        let facts = self.fact_buffers.facts(&mut calls, &fields, &mut structs, size);
+        let facts = self.fact_buffers.facts(&mut params, &mut calls, &fields, &mut structs, size);
         let input = EmitInput {
             func: &self.func,
             cfg: &self.cfg,
@@ -607,7 +613,12 @@ impl Worker {
         };
         let result = f(&input, &mut self.emit, &mut self.ast_checker, &self.seeds, &mut self.text);
         let structs = detach_structs(structs);
-        let lists = Lists { calls: detach_calls(calls), fields: detach_fields(fields), structs };
+        let lists = Lists {
+            params: detach_params(params),
+            calls: detach_calls(calls),
+            fields: detach_fields(fields),
+            structs,
+        };
         self.fact_buffers.return_lists(lists);
         result
     }
