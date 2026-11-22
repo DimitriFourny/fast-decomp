@@ -21,7 +21,7 @@ mod reads;
 pub use check::check_summary;
 
 use fd_core::Va;
-use fd_ir::{AbiDesc, Cfg, Function, Inst, Op, RegId, RegSet};
+use fd_ir::{AbiDesc, Cfg, Function, Inst, IsaDesc, Op, RegClass, RegId, RegSet};
 
 use crate::stack::FrameInfo;
 
@@ -200,6 +200,33 @@ impl Summary {
     }
 }
 
+/// The sound sets of code nothing is known about, as the target of a tail call: it may read
+/// every register a call may change or must preserve (the stack pointer and the status flags
+/// aside: compiled code reads no flag it did not set), and it may leave each register a call may
+/// change holding a new value. It preserves the callee-saved registers (premise P1, as an
+/// unknown callee) and the state no call changes (`df`, `mxcsr`, the segment bases: premises
+/// P2, P3); the status flags are clobbered.
+pub fn opaque_summary(isa: &IsaDesc, abi: &AbiDesc) -> Summary {
+    let mut reads = abi.call_clobbers.union(abi.callee_saved);
+    reads.remove(abi.sp);
+    let mut flags = RegSet::EMPTY;
+    for reg in reads.iter() {
+        if isa.reg(reg).is_some_and(|d| d.class == RegClass::Flag) {
+            flags.insert(reg);
+        }
+    }
+    let reads = reads.difference(flags);
+    let writes = abi.call_clobbers.difference(flags);
+    Summary { known: true, reads, writes, clobbers: flags, ..Summary::default() }
+}
+
+/// The first assumption of a tail cycle's fixpoint about each member (INTERFACE.md section 2):
+/// it reads nothing, preserves everything and reads as few bits as can be said. Every round
+/// only adds to it.
+pub fn bottom_summary(noreturn: bool) -> Summary {
+    Summary { known: true, noreturn, read_widths: u32::MAX, ..Summary::default() }
+}
+
 /// The read-width code of an argument register (`vector` or integer) of which the bits in `mask`
 /// matter.
 pub(crate) fn width_code(mask: u128, vector: bool) -> u32 {
@@ -286,13 +313,19 @@ pub enum Callee<'a> {
     Summary(&'a Summary, Evidence),
     /// An import with a prototype (identity of the import), or a runtime helper by name.
     Proto(Proto<'a>, Evidence),
+    /// Code of the image whose own summary the function cannot have (INTERFACE.md section 2,
+    /// "Exits to code without a summary"): a tail call to a member of the function's own tail
+    /// cycle, to a function whose processing failed, or to an address that is no function
+    /// entry. The summary gives the sound sets only: an assumption of the cycle's fixpoint
+    /// round, or [`opaque_summary`]. The presentation treats the callee as unknown.
+    Opaque(&'a Summary),
 }
 
 /// The pipeline's answer to "what is called here".
 pub trait CalleeFacts {
-    /// The callee of the call or tail call whose instruction is at `site`, with static target
-    /// `target`. Must agree with what the call was lifted with.
-    fn callee(&self, site: Va, target: Option<Va>) -> Callee<'_>;
+    /// The callee of the call (`tail`: the tail call) whose instruction is at `site`, with
+    /// static target `target`. Must agree with what the call was lifted with.
+    fn callee(&self, site: Va, target: Option<Va>, tail: bool) -> Callee<'_>;
 }
 
 /// String literals of the image.
@@ -510,6 +543,8 @@ pub struct InterfaceStats {
     pub return_operands_removed: u32,
     /// Call-snapshot operands removed at calls of variadic callees (`al`, format strings).
     pub variadic_operands_removed: u32,
+    /// Tail-call snapshot operands removed: registers the tail callee overwrites unread.
+    pub tail_operands_removed: u32,
     pub calls: u32,
     pub calls_summary: u32,
     pub calls_proto: u32,
@@ -527,6 +562,7 @@ pub struct InterfaceScratch {
     reads: reads::Relevance,
     present: present::PresentScratch,
     narrow: narrow::NarrowScratch,
+    dead: crate::dead::DeadScratch,
 }
 
 impl InterfaceScratch {
@@ -560,6 +596,12 @@ pub fn analyze_interface(
     let t = fd_core::phase!("interface.variadic");
     stats.variadic_operands_removed = narrow::narrow_variadic_calls(func, &s.cfg, abi, ctx, &mut s.narrow);
     drop(t);
+    let t = fd_core::phase!("interface.tails");
+    stats.tail_operands_removed = narrow::narrow_tail_calls(func, &s.cfg, abi, ctx, &mut s.narrow);
+    if stats.tail_operands_removed > 0 {
+        crate::dead::remove_dead_values(func, &s.cfg, &mut s.dead);
+    }
+    drop(t);
     let t = fd_core::phase!("interface.exits");
     let exits = exits::classify(func, &s.cfg, abi, ctx, frame, &mut s.exits);
     drop(t);
@@ -571,7 +613,8 @@ pub fn analyze_interface(
     summary.stack_bytes = stack_bytes(abi, frame);
     let t = fd_core::phase!("interface.reads");
     s.reads.sound(func, &s.cfg, abi, ctx, summary.writes, exits.has_ijump);
-    summary.reads = s.reads.read_set(func, abi, exits.has_ijump);
+    summary.reads =
+        s.reads.read_set(func, abi, exits.has_ijump).union(reads::passed_on_unchanged(func, abi, ctx, frame));
     if !exits.has_ijump {
         summary.read_widths = s.reads.read_widths(func, abi);
     }
@@ -598,7 +641,8 @@ pub fn analyze_interface(
     value_addresses(func, &mut out.addresses);
     stats.return_operands_removed =
         narrow::narrow_returns(func, &s.exits.exits, summary.writes, abi.sp, &mut s.narrow);
-    stats.changed = stats.return_operands_removed + stats.variadic_operands_removed > 0;
+    stats.changed =
+        stats.return_operands_removed + stats.variadic_operands_removed + stats.tail_operands_removed > 0;
     stats
 }
 

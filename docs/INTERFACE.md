@@ -31,7 +31,7 @@ narrowed snapshots (`analyze_stack_stage` / `analyze_interface_stage` split it f
 
 | Field | Meaning |
 | --- | --- |
-| `callees: &dyn CalleeFacts` | per call or tail call (site address, static target): `Callee::Summary(&Summary, evidence)`, `Callee::Proto(Proto, evidence)` or `Unknown`. Must say what the lifter used |
+| `callees: &dyn CalleeFacts` | per call or tail call (site address, static target, whether it is a tail call): `Callee::Summary(&Summary, evidence)`, `Callee::Proto(Proto, evidence)`, `Callee::Opaque(&Summary)` (code without a summary of its own, below) or `Unknown`. Must say what the lifter used |
 | `written: RegSet` | the registers the lifted (register-form) function may write: every `SetReg` target, every call's and unknown effect's write and clobber set (`written_registers`) |
 | `unknown_call` | the write/clobber sets the lifter gives an unknown callee (`fd_x86::call_sets`) |
 | `own` | the function's own prototype, by its symbol name (global symbols only; name evidence: `likely`) |
@@ -59,7 +59,10 @@ unresolved `IndirectJump` (unknown code that may return to the caller). Per regi
   leaves `EntryReg r` → `Entry`; leaves `EntryReg r` / `undef.clobber r` only → `Clobber`;
   anything else → `Value`;
 - a tail call: what the tail callee writes → `Value`, clobbers → `Clobber`; a register it
-  preserves → its value in the tail call's snapshot;
+  preserves → its value in the tail call's snapshot; for an `Opaque` callee assumed by a fixpoint
+  round (below), a register it clobbers takes the higher of `Clobber` and the snapshot's kind
+  (order `Entry < Clobber < Value, Unknown`), so that the exit state only grows with the
+  assumption;
 - not in the snapshot: removed by the stack stage as preserved, or outside `written` → `Entry`;
   otherwise `Unknown`; every register at an unresolved jump → `Unknown`.
 
@@ -89,14 +92,71 @@ parameters. Exit snapshots count as follows:
   passed back unchanged (through parameters): the caller gets a `calldef` there, an arbitrary
   value as far as its IR says, so those paths need nothing from its snapshot;
 - a tail call slot: when the tail callee reads it; when it preserves it and it is in `writes`, as
-  for a return;
-- an unresolved jump: the argument registers (an unknown continuation reads what an unknown
-  callee reads; the lifter lists every general register in the snapshot, and the vector argument
-  registers are added although it does not list them).
+  for a return (for an assumed `Opaque` callee: whenever it is in `writes`, whatever the
+  assumption says the callee does with it, again so that the marking only grows);
+- an unresolved jump: every register of the snapshot (the continuation is code nothing is known
+  about; the lifter lists every general register, and the vector argument registers are added to
+  `reads` although it does not list them).
 
 `reads` = the registers whose `EntryReg` is marked, without the stack pointer (always read) and
 the status flags (compiled code reads no flag at entry; the lifter never passes one, as for an
-unknown callee).
+unknown callee), plus the callee-saved registers the stack stage took out of a tail call's
+snapshot as holding their entry value (`ExitFrame::preserved`) that the tail callee may read: the
+function hands those entry values on unchanged.
+
+**Exits to code without a summary.** A summary is computed before its callers (PIPELINE.md,
+"Scheduling"), so most calls and tail calls have their callee's. Where they do not, what the
+callee may do is fixed by the kind of transfer:
+
+| Transfer | The callee | Reads | Preserves |
+| --- | --- | --- | --- |
+| a call (indirect, of an import without prototype, of a function in the caller's own call-graph component) | `Unknown`: the ABI's defaults (premise P1) | the argument registers (and `al` on System V) | the callee-saved registers |
+| a tail call of a function in the caller's component but outside its tail cycle | `Summary`: the units of a component are scheduled tail callees first | its summary's | its summary's |
+| a tail call of a member of the caller's own *tail cycle* (the strongly connected components of the tail calls inside a component) | `Opaque`: the summary of the previous fixpoint round (below) | the assumption's | the assumption's |
+| a tail call of a function whose processing failed, of an address that is no function entry (a jump into another function, a dangling exit), and a tail cycle without a fixpoint | `Opaque`: `opaque_summary` | every register a call may change or must preserve (not the status flags, nor the state premises P2 and P3 fix) | the callee-saved registers (P1) |
+| an unresolved jump | (no callee) | every register its snapshot lists, and the vector argument registers | the callee-saved registers (P1); every volatile register is the ABI's default |
+| a tail call through a pointer (rule D1) or an import slot | `Unknown` / `Proto` | as a call | as a call |
+
+The lifter is given read lists to match (section 4): a tail call of an `Opaque` callee lists
+every register of `opaque_summary` in a fixpoint round, the assumption's reads in the final pass.
+
+**Tail cycles: the fixpoint.** The members of a tail cycle are processed in rounds (PIPELINE.md),
+each round with the previous round's summaries of the others (`Callee::Opaque`), the first with
+`bottom_summary` (reads nothing, preserves everything, the narrowest read widths). A round lifts
+every tail call inside the cycle with every register, so its IR does not depend on the
+assumption: only the interface stage sees it, through the two growth rules above. With them the
+summary of a member is monotone in the summaries assumed for the others (more reads assumed:
+more snapshot slots marked; a register assumed less preserved: an exit kind at least as high,
+hence written or clobbered rather than preserved, and every slot of a register in `writes` is
+marked anyway), so the rounds climb a finite lattice (a bit set per register and member, two
+bits of width per argument register) from its bottom and stop. When a round changes no sound set
+(`reads`, `writes`, `clobbers`, `read_widths`, `noreturn`), the last summaries are a fixpoint;
+the final pass of every member takes them, with its tail calls inside the cycle lifted with
+their reads, and publishes what it computes. Rounds are bounded (`MAX_ROUNDS` = 32); a cycle still
+changing then takes `opaque_summary` for its members in the final pass.
+
+*Why the fixpoint is sound.* Take a fixpoint `S` (every member's summary computed with the
+others assumed `S`) and a run of the machine code entering member `f`. Consider the chain of
+tail transfers inside the cycle that run makes, `f → g → … → h`, until it returns or leaves the
+cycle; by induction on the number of transfers that follow a point of the chain, every suffix
+starting at a member `g` behaves as `S(g)` says (reads only registers of `S(g).reads` from its
+entry state, leaves the registers of `S(g)` preserved holding their entry value when it returns):
+the last member returns or leaves without such a transfer, and its own code is what its summary
+was computed from; a member followed by a suffix that behaves as `S` says behaves as its
+summary computed under that assumption says, which is `S`. A run that never returns reads its
+registers at finite points of the chain, so the same induction covers its reads. The final
+pass computes each member's published summary from its own code with the assumption `S`, sound
+for the others: it is sound. The opaque fallback is sound without any assumption about the
+members (P1 aside). Every round reads only the previous round's results (two summaries per
+member, by round parity), so the rounds, the fixpoint and the output are the same for any number
+of threads.
+
+A round processes only the members one of whose tail callees in the cycle changed in the round
+before (the others would compute the same: their IR and assumptions did not change) and carries
+the others' summaries over. Measured (`fast-decomp bench`, `tail-cycle fixpoints` line;
+section 7b): every cycle of the corpus reaches its fixpoint, in at most 4 rounds on SQLite and
+5 on Godot, node and zig, 12 on bun (whose cycles of up to 68 fragments pass a register on one
+member per round); none needs the fallback.
 
 Also: `noreturn` (discovery's proof), `balanced` (`FrameInfo::balanced`), `stack_bytes` (incoming
 stack inputs from the first argument position).
@@ -115,6 +175,14 @@ value (EMIT.md, "Narrow values"; MSVC's `mov dl, 1` after a call is `f(1)`, not
 `f((__clobbered_rdx & 0xffffffffffffff00) | 1)`).
 
 **Snapshot narrowing** (IR changes the stage proves):
+
+- *Tail calls.* A tail call of a function with a summary keeps only the registers its callee
+  reads or preserves (and the stack pointer): the lifter lists every callee-saved register at a
+  tail call, and one the callee overwrites unread (`writes ∪ clobbers` minus `reads`) can reach
+  nothing. What was computed only for it is removed at once (`dead::remove_dead_values`), so that
+  the summary and its check see the function as it is (bun's `sub bh, ch` before a jump to a
+  fragment that overwrites `rbx` reads nothing). An `Opaque` callee keeps the snapshot (a round's
+  IR must not depend on the assumption).
 
 - *Returns.* Every `Return` snapshot is narrowed to `writes` (and the stack pointer where the stack
   stage kept it): a caller sees the other registers as preserved (its own value) or clobbered.
@@ -209,13 +277,21 @@ first), those used other than by being returned unchanged (`semantic`; `likely_u
   `__chkstk`, `___chkstk_ms`, `__chkstk_ms`, `_alloca_probe`, `__alloca_probe` (read `rax`, clobber
   `r10 r11` and the flags), `__security_check_cookie` (reads `rcx`, clobbers `rcx` and the flags),
   `__stack_chk_fail` (noreturn). Helpers with a body in the image get their own summary;
-- a direct call (or tail call, fall-out) of a function outside the caller's call-graph component
-  whose summary is published and known: `reads` = `summary.reads` in ABI order (integer, vector,
-  the rest by id) + stack pointer, `writes`, `clobbers`, `noreturn`;
-- anything else: the ABI's defaults.
+- a direct call of a function outside the caller's call-graph component, or a tail call
+  (fall-out) of a function outside the caller's unit, whose summary is published and known:
+  `reads` = `summary.reads` in ABI order (integer, vector, the rest by id) + stack pointer,
+  `writes`, `clobbers`, `noreturn`;
+- a tail call (fall-out) without such a summary (section 2, "Exits to code without a summary"):
+  `Callee::Opaque` with the pass's assumption for a member of the caller's tail cycle (the
+  bottom summary, the previous round's, or in the final pass the fixpoint's), `opaque_summary`
+  for a target whose summary is not known or that is no function entry; the lifter's read list
+  is `opaque_summary`'s (every register) in a round and the assumption's in the final pass;
+- anything else (a direct call inside the caller's component included): the ABI's defaults.
 
 The read lists of the direct callees are built before lifting into the worker's buffers (no
-per-call allocation).
+per-call allocation). The answers are memoised per (site, target, tail call): the lifter and the
+analysis may name a fall-out by different addresses (its last instruction, the block's last
+byte), and a call and a fall-out can share a site.
 
 ## 5. Return demand
 
@@ -239,11 +315,19 @@ decision of those with direct callers none of which uses it):
 
 - `check_summary` (with `InterfaceContext::verify`, on the function after the call snapshots are
   narrowed and before the returns are): independent of how the summary was computed: every
-  `EntryReg` used by a non-exit instruction (or by an unresolved jump in an argument slot, or by an
-  exit in another register's slot) is in `reads`; a register called preserved is visible at every
-  return as its own entry value, or removed there by the stack stage, or never written; at a tail
-  call the tail callee preserves it; no volatile register is preserved in a function with an
-  unresolved jump; a result register that a return gives a plain value is not clobbered.
+  `EntryReg` used by a non-exit instruction, or by an exit in another register's slot, is in
+  `reads`; every entry value an exit hands to code that may read it is in `reads`: in a tail
+  call's slot of a register the tail callee reads (by its facts: a summary's, a prototype's,
+  the assumption's or `opaque_summary`'s for an `Opaque` callee, the argument registers for an
+  unknown one), among the callee-saved registers the stack stage took out of a tail call's
+  snapshot as unchanged when the tail callee reads them, and in any slot of an unresolved jump;
+  a register called preserved is visible at every return as its own entry value, or removed
+  there by the stack stage, or never written; at a tail call the tail callee preserves it; no
+  volatile register is preserved in a function with an unresolved jump; a result register that a
+  return gives a plain value is not clobbered. So a summary that leaves out what its own exits
+  hand on fails at the function itself (`tailcall hands entry rbx on unchanged to code that may
+  read it (at 0x…)`), not one call up where a caller's value reaches a slot its callee was
+  wrongly said not to read. What a premise (P1) says an unknown callee reads is not checked.
 - The frame checker (`fd_analysis::check`) between the stack stage's output and the interface
   stage's, with `independent_answers`: callees answer independently of their snapshot and do not
   write through pointers (a snapshot-hashing oracle would see a narrowed call as a different call).
@@ -306,6 +390,106 @@ What the disagreements are (read against `objdump -d -M intel` and the source, 3
 | partial register writes merged across paths (`setne r9b` style, `insert` of a byte kept in a 32-bit use) | `sqlite3_soft_heap_limit64` (`rdx` counted) | the IR's bits really flow; conservative |
 | our rule, fixed during the package | `sqlite3MutexInit(0->7)` (leftovers merged with entry values), `memIntValue`/`sqlite3Atoi64` (`r9` through a byte write), `sqlite3SelectNew` (stores of the arguments into a struct taken for `va_start`), `xmm0`–`xmm7` of every variadic function, `sqlite3_malloc` width through its tail call | fixed: likely marking stops at merges and at untouched forwards, bit-precise relevance, `va_start` needs the vector save area or the overflow area, save-area stores are no use, tail calls count for widths |
 
+## 7b. Exits without a summary: exposure and cost
+
+`cargo run --release -p fd-pipeline --example cycles -- FILE` prints, from discovery alone, an
+image's call-graph cycles, the tail calls inside them, its tail cycles and how discovery found
+their members.
+
+Measured with `fast-decomp bench --json --jobs 6` (one run per binary, quiet machine), the
+`cycles:` and `tail-cycle fixpoints:` lines (PIPELINE.md). *In cycles*: functions in a call-graph
+cycle (their machine instructions); *tail cycles*: members of a tail cycle; then the sites by
+kind (section 2, "Exits to code without a summary"): calls inside the component (premise P1),
+tail calls inside the component outside the tail cycle (exact since the units are ordered) and
+inside it (the fixpoint), direct calls and tail calls of an address that is no function entry
+or of a function without a known summary (`unknown`: a call keeps the defaults, a tail call
+takes `opaque_summary`), unresolved jumps of the lifted IR.
+
+| Binary | In cycles (insts) | Tail cycles (insts) | Calls in component | Tail calls in component / in tail cycle | Unknown calls / tails | Unresolved jumps | Fixpoints: cycles, rounds (max), functions processed in rounds | Calls in cycles: callee reads a volatile / callee-saved register beyond the arguments |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `sqlite-gcc-O2` | 232 (93,134) | 10 (1,278) | 752 | 27 / 10 | 0 / 0 | 0 | 5, 13 (3), 24 | 431: 0 / 0 |
+| `sqlite-pe-O2.exe` | 227 (104,464) | 6 (659) | 754 | 12 / 6 | 0 / 0 | 1 | 3, 9 (3), 16 | 454: 40 / 171 |
+| `godot-win64.exe` | 1,770 (926,539) | 10 (5,514) | 6,392 | 102 / 11 | 5,425 / 0 | 232 | 4, 12 (5), 26 | 2,238: 74 / 490 |
+| `openttd-msvc.exe` | 431 (63,449) | 3 (63) | 909 | 12 / 4 | 0 / 48 | 91 | 1, 3 (3), 7 | 597: 19 / 315 |
+| `node` | 4,217 (1,084,452) | 73 (16,136) | 9,467 | 759 / 87 | 582 / 0 | 1,610 | 29, 85 (5), 187 | 6,443: 540 / 2,714 |
+| `zig` | 25,892 (5,372,941) | 1,071 (118,785) | 73,971 | 11,490 / 1,853 | 17 / 0 | 12,337 | 149, 502 (5), 2,629 | 53,823: 38,091 / 48,448 |
+| `bun` | 4,740 (1,697,442) | 1,772 (277,944) | 10,728 | 379 / 4,633 | 506 / 6,674 | 9,992 | 314, 1,225 (12), 5,653 | 5,624: 2,015 / 4,733 |
+
+What the main branch did with these (before this design): a tail call inside a component and an
+unresolved jump's continuation were assumed to read only the argument registers (P1), and the
+stack stage's removal of unchanged callee-saved registers from tail-call snapshots made a tail
+callee's reads of them invisible. With the direct check of section 6 applied to that computation,
+bun has 19,644 functions whose summary leaves out a register their own exits hand on (most:
+`tailcall hands entry rbx on unchanged`, 13,581 with only that fix missing; unresolved jumps:
+4,230); the routine check saw 137 of them, one call up, where a caller happened to put another
+register's value in the slot. Those 137, by the code of the callee the failing slot leads to:
+90 a callee that hands a callee-saved register on unchanged to a tail callee reading it (the
+stack stage had taken it out of the snapshot; 63 of them confirmed by an experiment build with
+only that fix off), 20 a callee with a tail call inside its component, 16 a callee with an
+unresolved jump and 7 an unresolved jump in the failing function itself, 3 a tail call to an
+address that is no function entry, 1 other. The P1 assumption at calls inside a component is not checked (a
+premise): the last column counts how often the callees' final summaries read beyond it. Read by
+hand on SQLite and Godot these are the summary's over-approximations (upper vector bits kept by
+a partial write: `sqlite-clang-O2`'s 64 are `xmm11` and the like; callee-saved registers saved
+in a frame slot kept in memory: `sqlite-pe-O2.exe`'s `xmm14`; every general register at an
+unresolved jump), not arguments passed in a custom convention; on bun and zig they are mostly the
+last kind.
+
+**The alternatives.** (a) The opaque summary for every tail call inside a component (no
+fixpoint, no ordering): reads every register handed on, also the callee-saved registers that go
+round a cycle unchanged, and through the callers of the cycle everything above it (the
+`a_tail_cycle_converges_to_what_its_members_read` test: `r12` read under (a), not at the
+fixpoint). (b) The fixpoint over whole components, calls included: it would process every
+function of a call-graph cycle in rounds, 43 % of SQLite's instructions (232 functions; Godot 4.8
+%, node 10.8 %, bun 12.8 %, zig 19 %), at 2 to 3 processed rounds per member as measured on the
+tail cycles (a round is the summary half of a function's processing, about 60 % of its thread
+time): roughly +50 to +70 % of SQLite's function phase (inferred, not built); and the calls'
+lifted IR changes from round to round, so the monotonicity argument above would not hold as it
+stands. The design chosen orders the units of a component by their tail calls (no extra pass),
+runs the fixpoint only over tail cycles (24 functions processed in rounds on SQLite, 5,653 on
+bun), and keeps P1 for calls inside a component.
+
+**What it does to the text and the time.** Main and this design (`bench --json --jobs 6`;
+`scripts/noise.py` on single-file exports; times: the function phase, alternating runs on the
+quiet machine, SQLite the fastest of 10 per run):
+
+| Binary | Snapshot registers per call | Parameters proven / likely | `__clobbered_*` | Inputs read at entry (`entry_input`) | C gotos | Typed `this` | Text lines | Output bytes | Function phase wall |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `sqlite-gcc-O2` | 8.676 → 8.676 | 1,602 / 44 → 1,604 / 42 | 2,663 → 2,663 | 266 → 266 | 4,119 → 4,119 | 0 → 0 | 184,768 → 184,762 | −0.02 % | 251.9–262.0 → 249.3–261.5 ms |
+| `sqlite-pe-O2.exe` | 5.865 → 5.873 | 2,150 / 38 → 2,151 / 37 | 1,503 → 1,500 | 777 → 777 | 3,759 → 3,759 | 0 → 0 | 235,112 → 235,096 | −0.00 % | |
+| `lua-pe-O2.exe` | 5.028 → 5.280 | 1,315 / 23 → 1,316 / 22 | 3,440 → 3,440 | 991 → 990 | 2,616 → 2,616 | 0 → 0 | 85,351 → 85,357 | +0.03 % | |
+| `godot-win64.exe` | 4.187 → 4.204 | 136,807 / 1,006 → 136,810 / 1,003 | 21,092 → 21,125 | 10,481 → 10,486 | 167,939 → 167,923 | 49,176 → 49,178 | 12,787,353 → 12,787,541 | +0.01 % | 15.48–15.94 → 15.41–16.04 s |
+| `openttd-msvc.exe` | 4.833 → 6.536 | 112,222 / 490 → 112,258 / 454 | 1,992 → 1,992 | 1,909 → 2,143 | 8,316 → 8,327 | 5,852 → 5,863 | 1,821,129 → 1,823,206 | +0.54 % | 2.65–2.66 → 2.61–2.71 s |
+| `node` | 6.583 → 6.763 | 101,306 / 2,838 → 101,398 / 2,746 | 42,845 → 42,748 | 43,445 → 48,144 | 96,621 → 96,735 | 11,410 → 11,410 | 7,640,103 → 7,663,529 | +0.29 % | 10.23–10.24 → 10.22–10.58 s |
+| `zig` | 9.246 → 10.104 | 183,545 / 5,301 → 183,920 / 4,926 | | | 488,959 → 489,271 | 31,775 → 31,791 | | +0.55 % | 30.2 → 30.4 s (one run) |
+| `bun` | 8.413 → 9.410 | 85,090 / 2,703 → 85,188 / 2,605 | 83,455 → 82,848 | 130,294 → 135,558 | 155,303 → 155,818 | 0 → 0 | 10,921,230 → 10,938,387 | +0.77 % | 14.32–14.36 → 15.32–15.34 s |
+
+On SQLite and Godot nothing measurable changes in time. Read by hand (thirty changed functions
+of `sqlite-gcc-O2`, `sqlite-gcc-Os`, `sqlite-pe-O2.exe`, `lua-pe-O2.exe`): tail calls inside a
+component now print their callee's parameters, proven, instead of the prefix guess
+(`return sqlite3WalkExprNN(a1, a2);` for `sqlite3WalkExprNN() /* likely */`, `dbReallocFinish`,
+`sqlite3WhereExprUsageFull`), so the jumper's parameters are used and typed (`sqlite3ExprDelete`'s
+`a1` no longer unused) and result widths and pointer kinds come from the tail callee
+(`sqlite3DbRealloc` returns `void *`); one loop of `lua-pe-O2.exe` structures differently
+(`while` → `for (;;)` with the exit inside, same control flow) because its IR changed. The rest
+is the cost of the unresolved-jump rule: a function with an unresolved jump reads every general
+register it hands on, and every caller that does not touch a register before calling it hands
+its own entry value on, up the call graph (OpenTTD: 41,904 summaries read more, mostly `r12`–`r15`
+from MSVC switches whose table bound is unproven, snapshot registers per call +35 %; node: 14,800
+summaries, 4,699 more declared inputs such as `uint64_t r15; // = r15 at entry` that the text
+does not visibly use, since a call prints only its callee's parameters). Measured alternative,
+not chosen: at an unresolved jump, a callee-saved register that still holds its own entry value
+is not read (premise P1: unknown code uses callee-saved registers only to preserve them): OpenTTD
+4.840 snapshot registers per call, node 6.695 — but bun's interpreter dispatch keeps its state
+in callee-saved registers across such jumps, which that premise would get wrong.
+
+(c) Fewer fragments in discovery: of bun's 1,772 tail-cycle members 1,591 are shared-code heads
+(`SharedTail`: two functions reached their code, which discovery keeps as a function on purpose,
+DISCOVERY.md "Function boundaries"), 173 pointer candidates and 8 call targets; 317 have one
+jumper and no caller, but shared tails among them would be shared again by a merge, and zig's
+858 such members are functions with their own unwind record. Not changed: the summaries are
+sound without it.
+
 ## 7a. Where the time goes
 
 Measured with temporary per-phase timers (not kept), `fast-decomp bench --jobs 6`, thread time:
@@ -345,4 +529,21 @@ instead of once per block; fixed (output unchanged).
   them inherits that (`sqlite-pe-O2.exe`: 70 such functions make 213 summaries write a
   callee-saved register).
 - Records by value and `long double` make a prototype unusable (defaults).
+- A call of another member of the caller's own call-graph component keeps the ABI's defaults
+  (premise P1): its callee's summary is computed in parallel with the caller's. Measured after
+  each run (`calls inside cycles` in the statistics, section 7b): the summaries of those callees
+  read beyond the argument registers at a few percent of such calls on SQLite (upper bits of a
+  vector register a partial write keeps, a callee-saved register saved in memory, what an
+  unresolved jump's continuation may read: over-approximations, not values passed), none on
+  `sqlite-gcc-O2`. A real custom convention in a recursion (hand-written code calling, not
+  jumping, between labels) would be lost there; the fixpoint could cover calls too, at the cost
+  measured in section 7b.
+- An unresolved jump's continuation is assumed to read no vector register beyond the argument
+  registers (the lifter lists the general registers only), no x87 or upper-YMM state, and no
+  status flag; and to preserve the callee-saved registers (P1). The same holds for every exit:
+  no flag is passed.
+- A call's text shows the callee's parameters, not the other registers its summary reads: a
+  fragment that takes a value in `rbx` from `mov rbx, rdi; jmp frag` makes `a1` a used
+  parameter of the jumper, but the printed tail call does not say where it goes (presentation,
+  `fd-emit`).
 - Parameter types are widths and classes only; signedness and pointers are the type stage's.

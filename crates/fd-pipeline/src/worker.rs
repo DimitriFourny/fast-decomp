@@ -21,7 +21,7 @@ use fd_core::{BlockEnd, DiagCode, Diagnostic, FuncGraph, FuncGraphBuilder, Sever
 use fd_discover::FuncId;
 use fd_emit::{AstChecker, EmitInput, EmitOptions, EmitScratch};
 use fd_image::Bytes;
-use fd_ir::{Cfg, DomTree, Function, RegSet, Verifier, Violation};
+use fd_ir::{Cfg, DomTree, Function, Op, RegSet, Verifier, Violation};
 use fd_opt::equiv::{EquivChecker, EquivOptions};
 use fd_opt::{OptScratch, build_ssa_with, optimize_with};
 use fd_structure::{
@@ -34,7 +34,9 @@ use crate::data::{self, Constants, DataCtx};
 use crate::facts::{
     ClassCtx, FactBuffers, Lists, detach_calls, detach_fields, detach_params, detach_structs, detach_vptrs,
 };
+use crate::fixpoint::Rounds;
 use crate::resolver::{Resolver, ResolverBuffers};
+use crate::schedule::Pass;
 use crate::schedule::Schedule;
 use crate::session::Session;
 use crate::stats::{FuncStats, Stage, State};
@@ -146,6 +148,10 @@ pub enum Use {
 pub(crate) struct Callees<'a> {
     pub schedule: &'a Schedule,
     pub summaries: &'a [OnceLock<Summary>],
+    /// The fixpoint state of the tail cycles, and which pass of the function this is: what it
+    /// assumes about the other members of its tail cycle (`fixpoint::Rounds::assume`).
+    pub rounds: Option<&'a Rounds>,
+    pub pass: Pass,
 }
 
 /// All per-function scratch state of one thread.
@@ -435,8 +441,11 @@ impl Worker {
 
         let component = callees.and_then(|c| c.schedule.component_of(id));
         let t = fd_core::phase!("lift");
-        self.resolver.prepare(&self.graph, session.program(), session.abi(), callees, component);
+        self.resolver.prepare(&self.graph, id, session.program(), session.abi(), callees);
         self.lift_function(session, callees, component);
+        if let Some(callees) = callees {
+            self.count_exits(session, id, callees, component);
+        }
         drop(t);
         self.lap(&mut clock, Stage::Lift);
         #[cfg(test)]
@@ -983,6 +992,56 @@ impl Worker {
         self.diagnostics.extend(self.lift.diagnostics.iter().cloned());
     }
 
+    /// Counts the calls and exits of the lifted function whose target has no summary for it
+    /// (`FuncStats::exits`).
+    fn count_exits(&mut self, session: &Session, id: FuncId, callees: Callees<'_>, component: Option<u32>) {
+        let program = session.program();
+        let schedule = callees.schedule;
+        let c = &mut self.stats.exits;
+        if component.is_some_and(|own| schedule.is_cyclic(own)) {
+            c.cycle_functions = 1;
+            c.cycle_insts = self.stats.lift.machine_insts;
+        }
+        let unit = schedule.unit_of(id);
+        if unit.is_some_and(|u| schedule.is_tail_cycle(u)) {
+            c.tail_cycle_functions = 1;
+            c.tail_cycle_insts = self.stats.lift.machine_insts;
+        }
+        for block in self.func.blocks() {
+            for inst in self.func.block_insts(block) {
+                let op = self.func.op(inst);
+                if op == Op::IndirectJump {
+                    c.ijumps += 1;
+                    continue;
+                }
+                if !matches!(op, Op::Call | Op::TailCall) {
+                    continue;
+                }
+                let site = self.func.site(self.func.inst(inst).site());
+                let Some(target) = site.target else { continue };
+                if program.import_at(self.func.inst_va(inst)).is_some() {
+                    continue;
+                }
+                let tail = op == Op::TailCall;
+                let id = program.function_at(target);
+                if id.is_some_and(|id| program.function(id).thunk_import().is_some()) {
+                    continue;
+                }
+                let known = id.is_some_and(|id| callees.summaries[id.index()].get().is_some_and(|s| s.known));
+                match id {
+                    Some(id) if !tail && schedule.component_of(id) == component => c.component_calls += 1,
+                    Some(id) if tail && schedule.unit_of(id) == unit => c.cycle_tails += 1,
+                    Some(id) if tail && schedule.component_of(id) == component && known => {
+                        c.component_tails += 1
+                    }
+                    _ if known => {}
+                    _ if tail => c.unknown_tails += 1,
+                    _ => c.unknown_calls += 1,
+                }
+            }
+        }
+    }
+
     /// `fd_opt::optimize` with the image's constant memory (premise P5).
     fn optimize_function(&mut self, view: &fd_data::View<'_>, abi: &fd_ir::AbiDesc) {
         self.folded.borrow_mut().clear();
@@ -1089,7 +1148,7 @@ impl Worker {
     ) -> Result<(), String> {
         self.build_graph(session, id).map_err(|e| format!("discovery produced an invalid graph: {e}"))?;
         // Callees are not processed here: every call keeps the ABI's defaults.
-        self.resolver.prepare(&self.graph, session.program(), session.abi(), None, None);
+        self.resolver.prepare(&self.graph, id, session.program(), session.abi(), None);
         self.lift_function(session, None, None);
         let view = session.view();
         match stage {

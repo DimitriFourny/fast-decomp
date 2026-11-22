@@ -87,7 +87,7 @@ pub(crate) fn narrow_variadic_calls(
                 .and_then(|reg| snapshot(func, inst, reg))
                 .and_then(|v| func.const_u64(v))
                 .map(|c| c & 0xff);
-            let keep = match callees.callee(func.inst_va(inst), target) {
+            let keep = match callees.callee(func.inst_va(inst), target, false) {
                 Callee::Proto(proto, _) if proto.variadic && proto.lifted => {
                     let mut used = fixed_regs(&proto);
                     match counted_regs(func, ctx, inst, &proto, abi, s) {
@@ -172,6 +172,36 @@ fn counted_regs(
         }
     });
     Some(used)
+}
+
+/// Removes from every snapshot of a tail call to a function with a summary the registers its
+/// callee neither reads nor preserves: the callee overwrites them before anything can see them
+/// (the lifter lists the callee-saved registers at every tail call). The values computed only
+/// for them become dead, and the IR says what the function does. (A callee assumed by a
+/// fixpoint round keeps its snapshot: the round's IR must not depend on the assumption.)
+pub(crate) fn narrow_tail_calls(
+    func: &mut Function,
+    cfg: &Cfg,
+    abi: &AbiDesc,
+    ctx: &InterfaceContext,
+    s: &mut NarrowScratch,
+) -> u32 {
+    let Some(callees) = ctx.callees else { return 0 };
+    let mut removed = 0;
+    for &block in cfg.rpo() {
+        let Some(term) = func.terminator(block) else { continue };
+        if func.op(term) != Op::TailCall {
+            continue;
+        }
+        let target = func.site(func.inst(term).site()).target;
+        let Callee::Summary(summary, _) = callees.callee(func.inst_va(term), target, true) else { continue };
+        if !summary.known {
+            continue;
+        }
+        let gone = summary.writes.union(summary.clobbers).difference(summary.reads);
+        removed += retain_snapshot(func, term, |reg| reg == abi.sp || !gone.contains(reg), s);
+    }
+    removed
 }
 
 /// Removes from every `Return` snapshot the registers outside `keep` (other than the stack

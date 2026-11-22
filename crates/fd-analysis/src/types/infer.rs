@@ -426,7 +426,7 @@ fn call_evidence(
         let site = func.inst_va(call.call);
         let args = interface.call_args(call);
         let result = call.results[0].and_then(|reg| call_def(func, call.call, reg));
-        match callees.callee(site, call.target) {
+        match callees.callee(site, call.target, call.tail) {
             Callee::Summary(summary, evidence) => {
                 let shape = &summary.types;
                 for arg in args {
@@ -461,7 +461,7 @@ fn call_evidence(
                     proto_value(func, s, value, class, bits, ctype, likely);
                 }
             }
-            Callee::Unknown => {}
+            Callee::Opaque(_) | Callee::Unknown => {}
         }
     }
 }

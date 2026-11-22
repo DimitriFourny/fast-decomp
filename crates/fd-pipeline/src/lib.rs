@@ -12,6 +12,7 @@ mod data;
 mod debuginfo;
 mod demand;
 mod facts;
+mod fixpoint;
 mod json;
 mod names;
 mod resolver;
@@ -37,12 +38,13 @@ pub use data::{
     XrefQuery, quoted, target_name, write_files as write_data_files, write_strings, write_vtables,
     write_xref_report,
 };
+pub use fixpoint::{FixpointStats, RecursionStats};
 pub use json::{JsonWriter, escape as json_escape};
 pub use names::{
     FuncName, FunctionName, ImportName, MAX_STRING_LEN, MIN_STRING_LEN, NameForms, NameSource, Names,
 };
 pub use run::RunOptions;
-pub use schedule::Schedule;
+pub use schedule::{Pass, Schedule};
 pub use session::{Error, FuncInfo, FuncOptions, Options, SelectError, Selector, Session, load_image, open};
 pub use sink::{
     DirSink, Entry, FileSink, GLOBALS_FILE, MemorySink, NullSink, PRELUDE_FILE, Sink, TYPES_FILE,

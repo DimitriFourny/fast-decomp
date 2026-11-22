@@ -14,7 +14,8 @@ use fd_analysis::types::unify::{TypeRecord, unify};
 
 use crate::data::DataCtx;
 use crate::demand::{self, DemandRecord};
-use crate::schedule::Schedule;
+use crate::fixpoint::Rounds;
+use crate::schedule::{Pass, Schedule};
 use crate::session::{FuncOptions, Session};
 use crate::sink::{Entry, Sink};
 use crate::stats::{FuncStats, RunStats, State};
@@ -140,7 +141,9 @@ impl Session {
             (0..if with_demand { n } else { 0 }).map(|_| OnceLock::new()).collect();
         let text_lens: Vec<AtomicU64> = (0..n).map(|_| AtomicU64::new(0)).collect();
         let failure: Mutex<Option<io::Error>> = Mutex::new(None);
-        let callees = Callees { schedule: &schedule, summaries: &summaries };
+        let rounds = Rounds::new(&schedule, self.program());
+        let callees =
+            Callees { schedule: &schedule, summaries: &summaries, rounds: Some(&rounds), pass: Pass::Final };
         let declarations = sink.inline_declarations();
         let type_records: Vec<OnceLock<TypeRecord>> = (0..n).map(|_| OnceLock::new()).collect();
         let full = Work::Full {
@@ -153,13 +156,27 @@ impl Session {
         let durations: Vec<AtomicU64> = (0..n).map(|_| AtomicU64::new(0)).collect();
         let cpu_before = sys::process_cpu_nanos();
         let clock = Instant::now();
-        schedule.execute(self.pool(), |id, release| {
+        let work = |id: FuncId, pass: Pass, release: &mut dyn FnMut()| {
             let start = Instant::now();
             let index = rayon::current_thread_index().unwrap_or(0).min(workers - 1);
             // Each pool thread has its own slot: the lock is never contended (no stage uses
             // rayon, so a thread never starts another function while it holds its slot).
             let mut slot = slots[index].lock().unwrap_or_else(|e| e.into_inner());
             let slot = &mut *slot;
+            if let Pass::Round(round) = pass {
+                // A round of a tail cycle's fixpoint: the summary, for the next round.
+                if !rounds.needs(id, round) {
+                    return;
+                }
+                let callees = Callees { pass, ..callees };
+                let mut store = |summary| rounds.store(id, round, summary);
+                let output = slot.worker.run(self, id, Work::SummaryOnly, Some(callees), data, &mut store);
+                rounds.add_nanos(id, &output.stats.nanos);
+                let elapsed = start.elapsed();
+                slot.busy += elapsed;
+                durations[id.index()].fetch_add(elapsed.as_nanos() as u64, Ordering::Relaxed);
+                return;
+            }
             let wanted = wanted[id.index()];
             let work = if wanted { full } else { Work::SummaryOnly };
             let mut publish = |summary| {
@@ -175,8 +192,13 @@ impl Session {
             {
                 let _ = cell.set(output.vcalls.into());
             }
+            // The rounds' stage times count with the final pass's.
+            let mut func_stats = output.stats;
+            for (total, n) in func_stats.nanos.iter_mut().zip(rounds.nanos(id)) {
+                *total += n;
+            }
             if options.index_only {
-                let _ = records[id.index()].set((output.state, output.stats));
+                let _ = records[id.index()].set((output.state, func_stats));
             }
             if let Some(cell) = demand_records.get(id.index()) {
                 let kinds = output.types.map_or(&[][..], |t| &t.calls[..]);
@@ -194,7 +216,7 @@ impl Session {
             }
             text_lens[id.index()].store(output.text.len() as u64, Ordering::Relaxed);
             if wanted {
-                let _ = records[id.index()].set((output.state, output.stats));
+                let _ = records[id.index()].set((output.state, func_stats));
                 slot.diagnostics.extend(output.diagnostics.iter().map(|d| (id, d.clone())));
                 let function = self.program().function(id);
                 let entry = Entry {
@@ -212,8 +234,9 @@ impl Session {
             }
             let elapsed = start.elapsed();
             slot.busy += elapsed;
-            durations[id.index()].store(elapsed.as_nanos() as u64, Ordering::Relaxed);
-        });
+            durations[id.index()].fetch_add(elapsed.as_nanos() as u64, Ordering::Relaxed);
+        };
+        schedule.execute(self.pool(), work, |u, round| rounds.settle(&schedule, self.program(), u, round));
         checkpoint(&mut memory, "bottom-up pass done");
         // The virtual call sites (CLASSES.md part 2): their index, and the sites whose printed
         // arguments differ from their implementations' parameters (known now: every summary is).
@@ -374,10 +397,12 @@ impl Session {
             ..RunStats::default()
         };
         stats.set_unlifted(&unlifted);
-        // Members of a component run in parallel: a component costs its slowest member.
-        stats.critical_path = schedule.critical_path(|c| {
+        stats.fixpoint = rounds.stats();
+        stats.recursion = crate::fixpoint::recursive_calls(self, &schedule, &summaries);
+        // Members of a unit run in parallel: a unit costs its slowest member.
+        stats.critical_path = schedule.critical_path(|u| {
             schedule
-                .members(c)
+                .unit_members(u)
                 .iter()
                 .map(|f| durations[f.index()].load(Ordering::Relaxed))
                 .max()

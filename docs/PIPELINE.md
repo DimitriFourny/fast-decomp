@@ -244,48 +244,74 @@ worker is rebuilt from scratch (its unlifted-instruction counts are carried over
 continues. An invalid `FuncGraph` from discovery is also an internal error. Internal errors are
 bugs: the corpus tests assert there are none.
 
-## Scheduling (`schedule.rs`)
+## Scheduling (`schedule.rs`, `fixpoint.rs`)
 
 `Schedule::all(program)` (or `closure(program, roots)`: the roots and everything they reach)
 groups the functions into the strongly connected components of `Program::callees` (calls and
-tail calls; iterative Tarjan, so components are numbered callees first). Per component: its
-members in address order, the number of distinct components it calls, the components that call
-it. Import thunks and functions without callees are leaves. Building it for godot (138,419
-functions) takes about 48 ms.
+tail calls; iterative Tarjan, so components are numbered callees first), and each component
+further into *units*: the strongly connected components of the edges a function depends on, which
+are its calls and tail calls of other components and its tail calls inside its own (a second
+Tarjan over those edges, numbered dependencies first). A call from one member of a component to
+another is no dependency: it keeps the ABI's defaults (premise P1). A tail call is one: a tail
+callee's summary decides what the caller reads and preserves (INTERFACE.md section 2, "Exits to
+code without a summary"). A unit of several members, or one that tail-calls itself, is a *tail
+cycle* (`is_tail_cycle`). Per unit: its members in address order, the number of distinct units
+it depends on, the units that depend on it. Import thunks and functions without callees are
+leaves. Building it for godot (137,813 functions) takes about 50 ms (38 ms with the components
+alone).
 
-`execute(pool, work)` is a ready queue with dependency counters inside one `rayon::scope`: every
-component without dependencies starts; each member of a started component is its own task
-(`work(f, publish)`); a component is **released** when all of its members have published their
-summary, and releasing decrements the counters of its callers, starting those that reach zero.
-Two consequences:
+`execute(pool, work, settle)` is a ready queue with dependency counters inside one
+`rayon::scope`: every unit without dependencies starts; each member of a started unit is its own
+task (`work(f, pass, publish)`); a unit is **released** when all of its members have published
+their summary, and releasing decrements the counters of its dependents, starting those that
+reach zero. A unit of one member runs `Pass::Final` at once. A tail cycle first runs
+`Pass::Round(1)`, `Round(2)`, … for all its members (each round a task per member, summary only,
+into `fixpoint::Rounds`); when a round's last member is done, `settle(unit, round)` compares the
+round with the one before and either starts the next round or the final pass (INTERFACE.md,
+"Tail cycles: the fixpoint": a round that changes no sound set ends it; after `MAX_ROUNDS` = 32
+the final pass assumes `opaque_summary`). `execute_here` does the same on the calling thread, unit
+by unit in number order. Consequences:
 
 - A function's callers wait only for its summary, not for its structuring and text: `publish` is
   called right after the summary is computed (after `analyze`), so the long text stages of a big
   function do not hold up the chain above it.
-- The members of a cycle run in parallel. They see each other's summaries as unknown, so none
-  waits for another; on sqlite the largest component has 64 members (expression code
-  generation) and was the critical path while members ran one after the other (303 ms → 116 ms
-  for the parallel phase on 6 threads).
+- The members of a unit run in parallel, and so do the units of a component that only call each
+  other; on sqlite the largest component has 64 members (expression code generation) and was the
+  critical path while members ran one after the other (303 ms → 116 ms for the parallel phase on
+  6 threads). The tail calls inside a component order its units (the tail callee first).
+- Only the members of tail cycles are processed more than once (`Rounds` keeps two summaries per
+  member, by round parity, and the rounds' stage times, added to the final pass's in the
+  statistics).
 
 `publish` stores into a write-once cell (`OnceLock<Summary>` per function); the `AcqRel`
-counters order those writes before the reads of the functions they make ready. `FuncStats` counts
-per function the callees outside its component whose summary was there (`summaries_seen`), those
-missing (always 0: the tests check it) and callees in its own component (`recursive_callees`).
+counters order those writes before the reads of the functions they make ready (and a round's
+results before `settle` and the next round). `FuncStats` counts per function the callees outside
+its component whose summary was there (`summaries_seen`), those missing (always 0: the tests
+check it) and callees in its own component (`recursive_callees`); `FuncStats::exits` the calls
+and exits without a callee summary by kind (in a call-graph cycle, calls inside the component,
+tail calls inside it and inside the tail cycle, tail calls of targets without a known summary,
+unresolved jumps), printed as the `cycles:` line of the statistics; `RunStats::fixpoint` the
+cycles, rounds and fallbacks (`tail-cycle fixpoints:`), and `RunStats::recursion` the calls
+inside call-graph cycles compared with their callees' final summaries (premise P1).
 
 `Summary` is `fd_analysis::interface::Summary` (INTERFACE.md section 2: reads, writes,
 clobbers, `noreturn`, stack facts, and the compact parameter and result shape callers print
 from; about 170 bytes). A function whose processing fails (internal error, verify failure, size
-cut-off) publishes the empty one, which callers treat as unknown (ABI defaults).
+cut-off) publishes the empty one, which callers treat as unknown (ABI defaults; a tail call of
+it: `opaque_summary`).
 
-**Determinism.** A function's result depends only on the function and on the summaries of its
-callees outside its component, which are complete when it starts and unknown inside it. So the
-text, the states and every counter are the same for any thread count; only times differ. Tests:
-the whole output compared for 1, 2 and 6 threads on the fixture (`-O0`, `-O2`), on
-`sqlite-gcc-O2`, `sqlite-pe-O2.exe`, `m-pe-O2.exe` (`tests/corpus.rs`), and the export files
-byte for byte (`fd-cli/tests/cli.rs`).
+**Determinism.** A function's result depends only on the function, on the summaries of its
+callees outside its component and of its tail callees outside its unit, which are complete when
+it starts, and, for a member of a tail cycle, on the previous round's summaries of the others,
+which are complete when the round starts; the number of rounds depends only on those results.
+So the text, the states and every counter are the same for any thread count; only times differ.
+Tests: the whole output compared for 1, 2 and 6 threads on the fixture (`-O0`, `-O2`), on the
+tail-cycle fixture (`tests/cycles.rs`), on `sqlite-gcc-O2`, `sqlite-pe-O2.exe`, `m-pe-O2.exe`
+(`tests/corpus.rs`), and the export files byte for byte (`fd-cli/tests/cli.rs`).
 
-`decompile_one(id)` builds the closure schedule of `id` and runs it on the calling thread:
-callees summary-only, `id` in full. Its text is the text a whole run without return demand gives
+`decompile_one(id)` builds the closure schedule of `id` and runs it on the calling thread
+(`execute_here`, up to `id`'s unit): callees summary-only, their tail cycles in rounds, `id` in
+full. Its text is the text a whole run without return demand gives
 (tested for every function of the fixture): demand needs every caller.
 
 **Return demand** (`demand.rs`, INTERFACE.md section 5). In a run over every function
@@ -402,8 +428,7 @@ quiet 6-core VM (one selfcheck at a time, 4 seeds): 852 s in all, Godot 173 s, n
 OpenTTD 33 s, zig 410 s (188,846 functions), bun 111 s (87,793), the 17 binaries of `small/` and
 `bin/` 26 s together. `--quick` checks a deterministic sample of 20,000 functions of zig (44 s)
 and bun (27 s) (`selfcheck --sample`): about 400 s in all. With `--seeds 8` the times about
-double. Known failures (2026-11-22): 137 functions of bun, `verify(summary)`, see STATUS.md
-"Validity".
+double. Known failures: none (2026-11-22, summary-sound branch: 788 s in all, bun 97 s).
 
 ## Names (`names.rs`)
 

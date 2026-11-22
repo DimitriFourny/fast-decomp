@@ -45,12 +45,13 @@ pub(crate) fn tail_callee_sets(
     tail: Inst,
 ) -> (RegSet, RegSet, bool) {
     let site = func.site(func.inst(tail).site());
-    let callee = ctx.callees.map_or(Callee::Unknown, |c| c.callee(func.inst_va(tail), site.target));
+    let callee = ctx.callees.map_or(Callee::Unknown, |c| c.callee(func.inst_va(tail), site.target, true));
     let all = abi.call_clobbers.union(abi.callee_saved);
     match callee {
         Callee::Summary(s, _) if s.known => {
             (s.reads, all.difference(s.writes).difference(s.clobbers), !s.noreturn)
         }
+        Callee::Opaque(s) => (s.reads, all.difference(s.writes).difference(s.clobbers), !s.noreturn),
         Callee::Proto(p, _) => (p.reads, all.difference(p.writes).difference(p.clobbers), !p.noreturn),
         _ => {
             let (writes, clobbers) = unknown_sets(abi, ctx);
@@ -58,6 +59,24 @@ pub(crate) fn tail_callee_sets(
             (reads, all.difference(writes).difference(clobbers), true)
         }
     }
+}
+
+/// The callee-saved registers the stack stage removed from a tail call's snapshot as holding
+/// their entry value there (`ExitFrame::preserved`) and that the tail callee may read: the
+/// function hands their entry values on, so it reads them.
+pub(crate) fn passed_on_unchanged(
+    func: &Function,
+    abi: &AbiDesc,
+    ctx: &InterfaceContext,
+    frame: &crate::stack::FrameInfo,
+) -> RegSet {
+    let mut out = RegSet::EMPTY;
+    for exit in frame.exits.iter().filter(|e| e.tail_call && !e.preserved.is_empty()) {
+        if func.inst_block(exit.inst).is_some() && func.op(exit.inst) == Op::TailCall {
+            out = out.union(exit.preserved.intersection(tail_callee_sets(func, abi, ctx, exit.inst).0));
+        }
+    }
+    out
 }
 
 impl Relevance {
@@ -303,7 +322,7 @@ impl Relevance {
                         let site = func.site(func.inst(inst).site());
                         let callee = ctx
                             .callees
-                            .map_or(Callee::Unknown, |c| c.callee(func.inst_va(inst), site.target));
+                            .map_or(Callee::Unknown, |c| c.callee(func.inst_va(inst), site.target, false));
                         let regs = func.site_reads(func.inst(inst).site());
                         let head = func.args(inst).len() - regs.len();
                         for i in 0..func.args(inst).len() {
@@ -315,20 +334,10 @@ impl Relevance {
                         }
                     }
                     Op::IndirectJump => {
-                        // An unknown continuation reads the argument registers, as an unknown
-                        // callee does (the lifter lists every general register in the snapshot;
-                        // `read_set` adds the vector ones).
-                        let regs = func.site_reads(func.inst(inst).site());
-                        let head = func.args(inst).len() - regs.len();
-                        for i in 0..head {
-                            self.push(func.args(inst)[i], SOUND);
-                        }
-                        let args = RegSet::from_regs(abi.int_args).union(RegSet::from_regs(abi.vec_args));
-                        for (i, &reg) in regs.iter().enumerate() {
-                            if reg == abi.sp || args.contains(reg) {
-                                self.push(func.args(inst)[head + i], SOUND);
-                            }
-                        }
+                        // The continuation is code nothing is known about, which may read every
+                        // register the snapshot lists (every general register; `read_set` adds
+                        // the vector argument registers, which it does not list).
+                        self.push_args(func, inst, SOUND);
                     }
                     Op::Return => {
                         let reads = func.site_reads(func.inst(inst).site());
@@ -352,10 +361,14 @@ impl Relevance {
                         let site = func.site(func.inst(inst).site());
                         let callee = ctx
                             .callees
-                            .map_or(Callee::Unknown, |c| c.callee(func.inst_va(inst), site.target));
+                            .map_or(Callee::Unknown, |c| c.callee(func.inst_va(inst), site.target, true));
+                        // With an assumed callee (a fixpoint round), a register the function
+                        // writes counts as passed back whatever the assumption says the callee
+                        // does with it: the marking then only grows with the assumption.
+                        let assumed = matches!(callee, Callee::Opaque(_));
                         for (i, &reg) in regs.iter().enumerate() {
                             let value = func.args(inst)[head + i];
-                            let returned = preserves_t.contains(reg) && writes.contains(reg);
+                            let returned = (preserves_t.contains(reg) || assumed) && writes.contains(reg);
                             let narrow = callee_read_bits(abi, &callee, reg);
                             if reg == abi.sp || (reads_t.contains(reg) && (narrow.is_none() || returned)) {
                                 self.push(value, SOUND);
@@ -439,6 +452,7 @@ pub(crate) fn callee_read_bits(abi: &AbiDesc, callee: &Callee, reg: fd_ir::RegId
     let full = if vector { 128 } else { 64 };
     let bits = match callee {
         Callee::Summary(s, _) if s.known => s.read_bits(abi, reg),
+        Callee::Opaque(s) => s.read_bits(abi, reg),
         Callee::Proto(p, _) if p.lifted => {
             p.params.iter().find(|q| q.loc == super::Loc::Reg(reg)).map_or(full, |q| match q.class {
                 super::ValueClass::Int if abi.int_args.contains(&reg) => q.bits.clamp(32, 64),

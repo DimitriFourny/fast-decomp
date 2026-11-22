@@ -6,8 +6,8 @@ use fd_ir::{AbiDesc, Cfg, Function, Inst, Op, RegClass, RegId, RegSet, UndefReas
 use super::{Callee, InterfaceContext};
 use crate::stack::FrameInfo;
 
-/// What one register holds at one exit.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// What one register holds at one exit, from the least to the most a caller must allow for.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub(crate) enum Kind {
     /// Its value at function entry.
     Entry,
@@ -30,6 +30,10 @@ pub(crate) struct Exit {
     /// it does not preserve).
     pub(crate) callee_writes: RegSet,
     pub(crate) callee_clobbers: RegSet,
+    /// The tail callee's sets are an assumption of a fixpoint round (`Callee::Opaque`): a
+    /// register it clobbers keeps the kind of the snapshot's value when that is higher, so that
+    /// the exit state only grows with the assumption (INTERFACE.md section 2).
+    pub(crate) assumed: bool,
 }
 
 /// Buffers of [`kind_of`].
@@ -161,15 +165,17 @@ pub(crate) fn classify(
                 unknown: false,
                 callee_writes: RegSet::EMPTY,
                 callee_clobbers: RegSet::EMPTY,
+                assumed: false,
             }),
             Op::TailCall => {
                 let site = func.site(func.inst(term).site());
                 let callee =
-                    ctx.callees.map_or(Callee::Unknown, |c| c.callee(func.inst_va(term), site.target));
-                let (writes, clobbers, noreturn) = match callee {
-                    Callee::Summary(s, _) if s.known => (s.writes, s.clobbers, s.noreturn),
-                    Callee::Proto(p, _) => (p.writes, p.clobbers, p.noreturn),
-                    _ => (dflt_writes, dflt_clobbers, false),
+                    ctx.callees.map_or(Callee::Unknown, |c| c.callee(func.inst_va(term), site.target, true));
+                let (writes, clobbers, noreturn, assumed) = match callee {
+                    Callee::Summary(s, _) if s.known => (s.writes, s.clobbers, s.noreturn, false),
+                    Callee::Opaque(s) => (s.writes, s.clobbers, s.noreturn, true),
+                    Callee::Proto(p, _) => (p.writes, p.clobbers, p.noreturn, false),
+                    _ => (dflt_writes, dflt_clobbers, false, false),
                 };
                 if !noreturn {
                     scratch.exits.push(Exit {
@@ -178,6 +184,7 @@ pub(crate) fn classify(
                         unknown: false,
                         callee_writes: writes,
                         callee_clobbers: clobbers,
+                        assumed,
                     });
                 }
             }
@@ -190,6 +197,7 @@ pub(crate) fn classify(
                     unknown: true,
                     callee_writes: RegSet::EMPTY,
                     callee_clobbers: RegSet::EMPTY,
+                    assumed: false,
                 });
             }
             _ => {}
@@ -222,19 +230,25 @@ pub(crate) fn classify(
             );
         for reg in tracked.iter() {
             let mut forwarded = false;
+            // What the exit's own snapshot says `reg` holds.
+            let mut visible = |forwarded: &mut bool| {
+                if let Some(i) = reads.iter().position(|&r| r == reg) {
+                    kind_of(func, cfg, args[head + i], reg, &mut scratch.walk, forwarded)
+                } else if preserved_by_stack.contains(reg) || unwritten.contains(reg) {
+                    Kind::Entry
+                } else {
+                    Kind::Unknown
+                }
+            };
             let kind = if exit.unknown {
                 Kind::Unknown
             } else if exit.tail && exit.callee_writes.contains(reg) {
                 forwarded = true;
                 Kind::Value
             } else if exit.tail && exit.callee_clobbers.contains(reg) {
-                Kind::Clobber
-            } else if let Some(i) = reads.iter().position(|&r| r == reg) {
-                kind_of(func, cfg, args[head + i], reg, &mut scratch.walk, &mut forwarded)
-            } else if preserved_by_stack.contains(reg) || unwritten.contains(reg) {
-                Kind::Entry
+                if exit.assumed { visible(&mut forwarded).max(Kind::Clobber) } else { Kind::Clobber }
             } else {
-                Kind::Unknown
+                visible(&mut forwarded)
             };
             seen.record(reg, kind, forwarded);
         }
@@ -264,7 +278,8 @@ pub(crate) fn classify(
                 writes.insert(reg);
             }
             // Otherwise `Entry` at every visible exit and unknown only after an unresolved jump:
-            // preserved by P1 there, as for an unknown callee.
+            // preserved by P1 there (code nothing is known about preserves the callee-saved
+            // registers, as an unknown callee does).
         } else if dflt_writes.contains(reg) {
             if any_value.contains(reg) || any_unknown.contains(reg) {
                 writes.insert(reg);

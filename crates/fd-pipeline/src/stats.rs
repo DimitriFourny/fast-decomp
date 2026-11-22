@@ -122,6 +122,8 @@ pub struct FuncStats {
     /// What the analysis stages did.
     pub analysis: AnalysisStats,
     pub interface: InterfaceCounters,
+    /// Transfers to code whose summary the function cannot have (INTERFACE.md section 2).
+    pub exits: ExitCounters,
     /// What the type stage found (TYPES.md).
     pub types: fd_analysis::types::TypeStats,
     /// Loads from constant memory the simplifier replaced by their value (premise P5).
@@ -232,6 +234,33 @@ counters! {
         frame_proven,
         /// `Return` snapshot entries the summary made unnecessary.
         return_operands_removed,
+    }
+}
+
+counters! {
+    /// The calls and exits of the lifted function whose target's summary the function cannot
+    /// have, by kind (INTERFACE.md section 2, "Exits to code without a summary").
+    ExitCounters, ExitTotals {
+        /// The function is a member of a call-graph cycle (a component with an inner edge),
+        /// and its machine instructions.
+        cycle_functions,
+        cycle_insts,
+        /// The function is a member of a tail cycle (its unit's summaries are a fixpoint).
+        tail_cycle_functions,
+        tail_cycle_insts,
+        /// Calls of a function of the same component (recursion: the ABI's defaults, premise
+        /// P1).
+        component_calls,
+        /// Tail calls (and fall-outs) to a function of the same component outside the tail
+        /// cycle (its summary is done first), and to a member of the same tail cycle.
+        component_tails,
+        cycle_tails,
+        /// Direct calls and tail calls to an address that is no function entry, or to a
+        /// function whose summary is unknown (its processing failed).
+        unknown_calls,
+        unknown_tails,
+        /// Unresolved indirect jumps (`IndirectJump` terminators of the lifted IR).
+        ijumps,
     }
 }
 
@@ -358,6 +387,11 @@ pub struct RunStats {
     pub summaries_missing: u64,
     pub recursive_callees: u64,
     pub interface: InterfaceTotals,
+    pub exits: ExitTotals,
+    /// The fixpoints over the summaries of tail cycles (INTERFACE.md section 2).
+    pub fixpoint: crate::fixpoint::FixpointStats,
+    /// The calls inside call-graph cycles against premise P1.
+    pub recursion: crate::fixpoint::RecursionStats,
     /// Functions processed a second time because return demand changed their result.
     pub demand_reruns: u64,
     pub types: TypeTotals,
@@ -463,6 +497,7 @@ impl RunStats {
         self.summaries_missing += u64::from(stats.summaries_missing);
         self.recursive_callees += u64::from(stats.recursive_callees);
         self.interface.add(&stats.interface);
+        self.exits.add(&stats.exits);
         self.types.add(&stats.types);
         self.loads_folded += u64::from(stats.loads_folded);
         self.calls_made_direct += u64::from(stats.calls_made_direct);
@@ -763,6 +798,36 @@ impl RunStats {
             "callee summaries: {} seen, {} missing, {} recursive",
             self.summaries_seen, self.summaries_missing, self.recursive_callees
         );
+        let e = &self.exits;
+        let _ = writeln!(
+            s,
+            "cycles: {} functions in call-graph cycles ({} instructions), {} in tail cycles ({} instructions); calls {} in the component, {} unknown; tail calls {} in the component, {} in the tail cycle, {} unknown; {} unresolved jumps",
+            e.cycle_functions,
+            e.cycle_insts,
+            e.tail_cycle_functions,
+            e.tail_cycle_insts,
+            e.component_calls,
+            e.unknown_calls,
+            e.component_tails,
+            e.cycle_tails,
+            e.unknown_tails,
+            e.ijumps
+        );
+        let f = &self.fixpoint;
+        let _ = writeln!(
+            s,
+            "tail-cycle fixpoints: {} cycles of {} functions, {} rounds (at most {}), {} functions processed in rounds, {} without a fixpoint; calls inside cycles (premise P1): {}, of callees reading a volatile register beyond the arguments {}, a callee-saved register {}, not proven to preserve one {}",
+            f.cycles,
+            f.members,
+            f.rounds,
+            f.max_rounds,
+            f.passes,
+            f.unconverged,
+            self.recursion.calls,
+            self.recursion.reads_volatile,
+            self.recursion.reads_saved,
+            self.recursion.saved_unproven
+        );
         s
     }
 
@@ -945,6 +1010,20 @@ impl RunStats {
         j.u64_field("seen", self.summaries_seen);
         j.u64_field("missing", self.summaries_missing);
         j.u64_field("recursive", self.recursive_callees);
+        for (name, value) in self.exits.fields() {
+            j.u64_field(name, value);
+        }
+        let f = &self.fixpoint;
+        j.u64_field("fixpoint_cycles", f.cycles);
+        j.u64_field("fixpoint_members", f.members);
+        j.u64_field("fixpoint_rounds", f.rounds);
+        j.u64_field("fixpoint_max_rounds", f.max_rounds);
+        j.u64_field("fixpoint_passes", f.passes);
+        j.u64_field("fixpoint_unconverged", f.unconverged);
+        j.u64_field("recursive_calls", self.recursion.calls);
+        j.u64_field("recursive_reads_volatile", self.recursion.reads_volatile);
+        j.u64_field("recursive_reads_saved", self.recursion.reads_saved);
+        j.u64_field("recursive_saved_unproven", self.recursion.saved_unproven);
         j.end_object();
         j.end_object();
         j.finish()
