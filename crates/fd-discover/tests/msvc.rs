@@ -3,9 +3,9 @@
 mod support;
 
 use fd_core::{BlockEnd, Va};
-use iced_x86::IcedError;
+use iced_x86::{IcedError, Register};
 use iced_x86::code_asm::*;
-use support::{PE_TEXT, Unwind, asm_at, check_graphs, ends, graph_at, mini_pe_chained, run};
+use support::{PE_TEXT, Unwind, asm_at, check_graphs, ends, graph_at, lea_rip, mini_pe_chained, run};
 
 type R = Result<Vec<CodeLabel>, IcedError>;
 
@@ -63,4 +63,84 @@ fn a_conditional_jump_between_two_chained_parts_merges_both() {
     assert!(parent.block_at(Va(at[1])).is_some() && parent.block_at(Va(at[2])).is_some());
     assert!(!ends(&parent).iter().any(|e| e.1 == BlockEnd::Unknown));
     assert_eq!(program.stats().unknown_blocks, 0);
+}
+
+/// The code of [`a_two_level_switch_dispatched_from_two_guarded_ways`], with its tables in `.text` right behind it.
+fn two_level(tables: Option<(&[u64], &[u8])>) -> (Vec<u8>, Vec<u64>) {
+    let base = PE_TEXT - 0x1000;
+    asm_at(PE_TEXT, |a| -> R {
+        let mut l: Vec<CodeLabel> = (0..11).map(|_| a.create_label()).collect();
+        // 0: f(p): c = *p; if (c == 10) { ++p[2]; k = 11 } else if (c + 1 > 6) default; switch
+        a.set_label(&mut l[0])?;
+        a.mov(edx, dword_ptr(rcx))?;
+        a.lea(eax, dword_ptr(rdx + 1))?;
+        lea_rip(a, Register::R8, base)?;
+        a.cmp(edx, 10)?;
+        a.jne(l[1])?;
+        a.inc(qword_ptr(rcx + 8))?;
+        a.jmp(l[2])?;
+        a.set_label(&mut l[1])?;
+        a.cmp(eax, 6)?;
+        a.ja(l[7])?;
+        // 2: the dispatch block, reached from both guarded ways
+        a.set_label(&mut l[2])?;
+        a.cdqe()?;
+        a.movzx(eax, byte_ptr(r8 + rax + 0x7fff_0000))?;
+        a.mov(ecx, dword_ptr(r8 + rax * 4 + 0x7fff_0000))?;
+        a.add(rcx, r8)?;
+        a.jmp(rcx)?;
+        // 3..6: cases; 7: default
+        for (k, case) in l[3..8].iter_mut().enumerate() {
+            a.set_label(case)?;
+            a.mov(eax, k as u32)?;
+            a.ret()?;
+        }
+        // 8: the target table, 9: the index table; then a leaf function without a record
+        a.set_label(&mut l[8])?;
+        match tables {
+            Some((targets, index)) => {
+                for &t in targets {
+                    a.dd(&[(t - base) as u32])?;
+                }
+                a.db(index)?;
+            }
+            None => a.db(&[0; 4 * 4 + 12])?,
+        }
+        a.set_label(&mut l[9])?;
+        a.db(&[0xcc; 4])?;
+        a.set_label(&mut l[10])?;
+        a.mov(eax, 1)?;
+        a.ret()?;
+        Ok(l)
+    })
+}
+
+/// MSVC's two-level switch (a byte table of case numbers, then a table of image-relative
+/// targets, both in `.text` behind the function) whose dispatch block two guarded ways reach:
+/// each way bounds the selector on its own (11 on one, 6 on the other).
+#[test]
+fn a_two_level_switch_dispatched_from_two_guarded_ways() {
+    let (_, at) = two_level(None);
+    let index = [0u8, 1, 1, 3, 2, 0, 3, 0, 0, 0, 0, 2];
+    let (text, at2) = two_level(Some((&at[3..7], &index)));
+    assert_eq!(at, at2);
+    // Patch the two displacements now that the tables' addresses are known.
+    let base = PE_TEXT - 0x1000;
+    let mut text = text;
+    let patch = |text: &mut Vec<u8>, from: usize, value: u64| {
+        let at = text.windows(4).skip(from).position(|w| w == 0x7fff_0000u32.to_le_bytes()).unwrap() + from;
+        text[at..at + 4].copy_from_slice(&((value - base) as u32).to_le_bytes());
+        at + 4
+    };
+    let next = patch(&mut text, 0, at[8] + 16);
+    patch(&mut text, next, at[8]);
+    let records = [Unwind { start: at[0], end: at[8], prolog: 0, codes: &[] }];
+    let image = mini_pe_chained(&text, &records, &[], at[0]);
+    let program = run(&image);
+    check_graphs(&image, &program);
+    let graph = graph_at(&program, at[0]);
+    let id = graph.tables().ids().next().unwrap_or_else(|| panic!("no table: {:?}", program.diagnostics()));
+    let targets: Vec<u64> = graph.table_targets(id).iter().map(|t| t.0).collect();
+    assert_eq!(targets, index.iter().map(|&i| at[3 + usize::from(i)]).collect::<Vec<_>>());
+    assert!(graph.table(id).bound_proven);
 }

@@ -14,7 +14,7 @@ use crate::ctx::Ctx;
 use crate::data::{Block, Call, Diag, FuncData, IMPORT_TAG, Kind, MAX_BLOCK_LEN, TableRec, flag, unresolved};
 use crate::depth::Depths;
 use crate::isa::{
-    ChainBlock, ChainExit, Cursor, Flow, Isa, JumpProof, RegEffect, RegFact, StackOp, TargetCheck, Trap,
+    ChainBlock, ChainExit, Cursor, Flow, Isa, JumpProof, RegEffect, RegFact, StackOp, TableProof, TargetCheck, Trap,
 };
 
 /// Bytes scanned ahead for the next boundary (function entry, already decoded code, data).
@@ -22,6 +22,8 @@ const WINDOW: u32 = 192;
 /// Longest chain handed to the jump-table prover.
 const MAX_CHAIN_BLOCKS: usize = 16;
 const MAX_CHAIN_BYTES: u32 = 2048;
+/// Most predecessors of a dispatch block whose ways in are proven one by one.
+const MAX_SPLIT_PREDECESSORS: usize = 8;
 /// A function with more blocks gets no whole-function register facts (cut-off).
 const MAX_FACT_BLOCKS: usize = 200_000;
 /// Times a function is explored again after a jump-table proof failed on the final graph;
@@ -672,16 +674,69 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
             if bytes > MAX_CHAIN_BYTES || chain.iter().any(|c| c.start == block.start) {
                 break;
             }
-            let exit = match block.kind() {
-                Kind::CondJump if block.payload == to && block.end() == to => ChainExit::Plain,
-                Kind::CondJump | Kind::CondFallOut if block.payload == to => ChainExit::Taken,
-                Kind::CondJump | Kind::CondTail => ChainExit::NotTaken,
-                _ => ChainExit::Plain,
-            };
-            chain.insert(0, ChainBlock { start: block.start, end: block.end(), exit });
+            chain.insert(0, ChainBlock { start: block.start, end: block.end(), exit: exit_into(&block, to) });
             current = pred as usize;
         }
         chain
+    }
+
+    /// A jump whose chain of sole predecessors starts at a block with several predecessors (a
+    /// dispatch block that each way into it guards on its own: MSVC's `if (c == '\n') ...;
+    /// switch (c + 1)`) is proven once per predecessor, each time on that predecessor's chain
+    /// followed by `chain`. Every execution that reaches the jump enters the chain's first block
+    /// from one of them, so when each proof is a table with a proven bound, and all are the same
+    /// table read by the same instruction (each list of targets a prefix of the longest), the
+    /// longest is the table. Anything else proves nothing.
+    fn prove_by_predecessors(&mut self, chain: &[ChainBlock]) -> Option<JumpProof> {
+        let top_start = chain.first()?.start;
+        let top = self.block_at(top_start)?;
+        let count = self.preds[top].0 as usize;
+        if top_start == self.entry || !(2..=MAX_SPLIT_PREDECESSORS).contains(&count) {
+            return None;
+        }
+        let mut preds = Vec::with_capacity(count);
+        for index in 0..self.blocks.len() {
+            let mut into = false;
+            self.for_successors(index, |succ| into |= succ == top);
+            if into {
+                preds.push(index);
+            }
+        }
+        let mut best: Option<TableProof> = None;
+        let mut hits = Vec::new();
+        for pred in preds {
+            let block = self.blocks[pred];
+            let mut path = self.chain(block.start);
+            if path.iter().any(|p| chain.iter().any(|c| c.start == p.start)) {
+                return None;
+            }
+            if let Some(last) = path.last_mut() {
+                last.exit = exit_into(&block, top_start);
+            }
+            path.extend_from_slice(chain);
+            let JumpProof::Table(table) = self.prove_chain(&path, None) else { return None };
+            hits.extend_from_slice(&self.weak_hits);
+            if table.truncated {
+                return None;
+            }
+            best = match best {
+                None => Some(table),
+                Some(other) => {
+                    let (short, long) =
+                        if table.targets.len() <= other.targets.len() { (&table, &other) } else { (&other, &table) };
+                    let same = short.table_va == long.table_va
+                        && short.entry == long.entry
+                        && short.load_va == long.load_va
+                        && long.targets.starts_with(&short.targets);
+                    if !same {
+                        return None;
+                    }
+                    Some(if table.targets.len() > other.targets.len() { table } else { other })
+                }
+            };
+        }
+        self.weak_hits = hits;
+        best.map(JumpProof::Table)
     }
 
     /// For register `reg`: the fact that holds at the start of every block, by a forward
@@ -737,9 +792,9 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
     /// Proves what the indirect jump at `va` does on the current blocks.
     fn prove(&mut self, va: u32) -> JumpProof {
         let chain = self.chain(va);
-        let Some(first) = chain.first().and_then(|c| self.block_at(c.start)) else {
+        if chain.is_empty() {
             return JumpProof::Unresolved { table_like: false, needs: 0, settled: false, pointer: false };
-        };
+        }
         // The jump's own block first: most indirect jumps are tail calls through a pointer, which
         // it shows without replaying the whole chain. (A table is always proven on the whole
         // chain: a guard further up gives the exact bound.)
@@ -748,8 +803,31 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
         if matches!(quick, JumpProof::Constant(_) | JumpProof::Unresolved { settled: true, .. }) {
             return quick;
         }
-        let mut proof =
-            if chain.len() == 1 { quick } else { self.prove_with(&chain, &[RegFact::Unknown; 16]) };
+        let proof = self.prove_chain(&chain, (chain.len() == 1).then_some(quick));
+        if matches!(&proof, JumpProof::Table(table) if !table.truncated) {
+            return proof;
+        }
+        let hits = self.weak_hits.clone();
+        match self.prove_by_predecessors(&chain) {
+            Some(split) => split,
+            None => {
+                self.weak_hits = hits;
+                proof
+            }
+        }
+    }
+
+    /// The proof over the whole chain; when it needs registers the chain does not set, again
+    /// with what the forward analysis knows about them at the chain's start.
+    /// `known` is that proof without facts when the caller has it already.
+    fn prove_chain(&mut self, chain: &[ChainBlock], known: Option<JumpProof>) -> JumpProof {
+        let Some(first) = chain.first().and_then(|c| self.block_at(c.start)) else {
+            return JumpProof::Unresolved { table_like: false, needs: 0, settled: false, pointer: false };
+        };
+        let mut proof = match known {
+            Some(proof) => proof,
+            None => self.prove_with(chain, &[RegFact::Unknown; 16]),
+        };
         if let JumpProof::Unresolved { needs, .. } = proof
             && needs != 0
             && self.blocks.len() <= MAX_FACT_BLOCKS
@@ -760,7 +838,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
                 facts[usize::from(reg)] = self.fact_cache[cache].1[first].unwrap_or(RegFact::Unknown);
             }
             if facts.iter().any(|f| *f != RegFact::Unknown) {
-                proof = self.prove_with(&chain, &facts);
+                proof = self.prove_with(chain, &facts);
             }
         }
         proof
@@ -1104,6 +1182,16 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
 /// The diagnostic of a call that [`Explorer::cut_impossible_fall_ins`] took not to return.
 pub(crate) const CALL_CUT: &str =
     "call taken not to return: after it the code runs into another function with a frame on the stack";
+
+/// How the chain leaves `block` for the block that starts at `to`.
+fn exit_into(block: &Block, to: u32) -> ChainExit {
+    match block.kind() {
+        Kind::CondJump if block.payload == to && block.end() == to => ChainExit::Plain,
+        Kind::CondJump | Kind::CondFallOut if block.payload == to => ChainExit::Taken,
+        Kind::CondJump | Kind::CondTail => ChainExit::NotTaken,
+        _ => ChainExit::Plain,
+    }
+}
 
 /// Whether `bytes` are padding from start to end (an empty range is).
 fn only_padding<I: Isa>(bytes: Option<&[u8]>) -> bool {
