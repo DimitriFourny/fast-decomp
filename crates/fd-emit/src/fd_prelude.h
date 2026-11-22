@@ -76,6 +76,9 @@ FD_CLOBBERED_GPRS(FD_CLOBBERED)
     X(uint128_t, xmm14) X(uint128_t, xmm15)
 FD_CLOBBERED_XMM(FD_CLOBBERED)
 
+/* A call argument the analysis did not find written; `where` names its register or slot. */
+#define __unset(where) __undef64()
+
 /* Some value: architecturally undefined or not modelled (an `undef` of the IR). */
 uint8_t __undef8(void);
 uint16_t __undef16(void);

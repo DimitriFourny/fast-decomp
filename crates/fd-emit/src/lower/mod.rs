@@ -112,6 +112,13 @@ pub struct LowerScratch {
     pub(crate) block_stack_insts: Vec<Inst>,
     /// Worklist of the needed-instruction marking.
     pub(crate) work: Vec<Inst>,
+    /// Stores a call fact says the call's arguments carry (left out of the text).
+    pub(crate) removable: BitSet<Inst>,
+    /// Per register: how many low bits of its entry value the text reads (`u32::MAX`: all, in
+    /// a way no narrower variable can serve), and the width its input variable is declared with
+    /// when a parameter fact makes it narrower (0: not narrowed).
+    pub(crate) input_bits: Vec<u32>,
+    pub(crate) narrow_bits: Vec<u32>,
     // -- liveness and coalescing (indexed by candidate) --
     pub(crate) cand_value: Vec<Inst>,
     pub(crate) cand_key: Vec<u64>,
@@ -351,8 +358,9 @@ pub(crate) fn presented_facts<'a>(input: &EmitInput<'a>) -> Facts<'a> {
 }
 
 /// Writes into `out` the function of `input` with every snapshot entry the text leaves out
-/// ([`entry_shown`]) removed from its site: the program the text states. Returns whether
-/// anything was removed (otherwise `out` is not touched).
+/// ([`entry_shown`]) removed from its site, and without the prepared stack-argument stores the
+/// call facts state as arguments: the program the text states. Returns whether anything was
+/// removed (otherwise `out` is not touched).
 pub(crate) fn narrow(input: &EmitInput<'_>, out: &mut Function) -> bool {
     let func = input.func;
     let facts = presented_facts(input);
@@ -362,10 +370,18 @@ pub(crate) fn narrow(input: &EmitInput<'_>, out: &mut Function) -> bool {
     };
     let sites =
         || func.blocks().flat_map(|block| func.block_insts(block)).filter(|&inst| func.op(inst).has_site());
-    if !sites().any(hidden) {
+    let removable = || facts.calls.iter().flat_map(|call| call.removable_stores).copied();
+    let is_store = |inst: Inst| inst.index() < func.num_insts() && func.op(inst) == Op::Store;
+    if !sites().any(hidden) && !removable().any(is_store) {
         return false;
     }
     out.clone_from(func);
+    // The prepared stack-argument stores the text states as arguments.
+    for store in removable().filter(|&store| is_store(store)) {
+        if out.inst_block(store).is_some() {
+            out.remove(store);
+        }
+    }
     let (mut head, mut kept, mut regs) = (Vec::new(), Vec::new(), Vec::new());
     for inst in sites().filter(|&inst| hidden(inst)) {
         let data = *func.inst(inst);

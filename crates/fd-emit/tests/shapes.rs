@@ -623,8 +623,22 @@ fn facts_and_names() {
     let (string, first, call_value, second, sum) =
         (Inst::from_u32(3), Inst::from_u32(5), Inst::from_u32(6), Inst::from_u32(21), Inst::from_u32(18));
     let calls = [
-        CallFact { call: first, args: &[string, Inst::from_u32(0)], results: &[R0], likely: false },
-        CallFact { call: second, args: &[sum], results: &[R0], likely: true },
+        CallFact {
+            call: first,
+            args: &[string, Inst::from_u32(0)],
+            results: &[R0],
+            likely: false,
+            unset: &[],
+            removable_stores: &[],
+        },
+        CallFact {
+            call: second,
+            args: &[sum],
+            results: &[R0],
+            likely: true,
+            unset: &[],
+            removable_stores: &[],
+        },
     ];
     let values = [ValueFact {
         value: call_value,
@@ -640,6 +654,7 @@ fn facts_and_names() {
         structs: &structs,
         notes: &["a note"],
         size: Some(42),
+        variadic: false,
     };
     let text = support::emit_with(WITH_FACTS, &facts, &TestNames, EmitOptions::default());
     assert_eq!(
@@ -1068,4 +1083,75 @@ fn accessed_constant_addresses_are_named() {
     assert!(text.contains("*(uint64_u *)&g_20b0 = *(uint64_u *)&g_20a0;"), "{text}");
     // Only used as a number: stays a number.
     assert!(text.contains("return /*r0*/ 8384;"), "{text}");
+}
+
+/// The interface facts the analysis gives beyond values: a variadic definition, a parameter
+/// narrower than its register (declared with its width only while nothing reads more), an
+/// argument not found written, and a prepared stack-argument store the argument list states.
+#[test]
+fn variadic_narrow_unset_and_prepared_stores() {
+    const IR: &str = "func @0x1000 isa=test form=ssa {
+         b0:
+           v0:64 = entryreg r1
+           v1:64 = entryreg r2
+           v2:64 = entryreg sp
+           v3:32 = trunc v0
+           v4:32 = const 7
+           v5:32 = mul v3, v4
+           v6:64 = zext v5
+           v7:64 = const 0xfffffffffffffff0
+           v8:64 = add v2, v7
+           store v8, v6
+           v9:64 = const 0x401000
+           v10 = call v9 direct=0x401000 [r1=v1, sp=v8] -> {r0}
+           v11:64 = calldef v10, r0
+           v12:64 = add v11, v1
+           v13:64 = const 8
+           v14:64 = add v2, v13
+           return [r0=v12, sp=v14]
+         }";
+    let params = [
+        ParamFact {
+            loc: ParamLoc::Reg(R1),
+            ty: Some(TypeHint::Int { bits: 32, signed: true }),
+            name: None,
+            likely: false,
+        },
+        // Read whole: keeps its register's width.
+        ParamFact {
+            loc: ParamLoc::Reg(R2),
+            ty: Some(TypeHint::Int { bits: 32, signed: false }),
+            name: None,
+            likely: false,
+        },
+    ];
+    let unset = [fd_emit::UnsetArg { position: 1, loc: ParamLoc::Reg(fd_ir::test_isa::R3) }];
+    let (call, value, store) = (Inst::from_u32(11), Inst::from_u32(6), Inst::from_u32(9));
+    let stores = [store];
+    let calls = [CallFact {
+        call,
+        args: &[Inst::from_u32(1), value],
+        results: &[R0],
+        likely: false,
+        unset: &unset,
+        removable_stores: &stores,
+    }];
+    let facts = Facts {
+        params: Some(&params),
+        result: Some(ResultFact { regs: &[R0], ty: None, likely: false }),
+        calls: &calls,
+        variadic: true,
+        ..Facts::default()
+    };
+    let text = support::emit_with(IR, &facts, &fd_emit::NoNames, EmitOptions::default());
+    assert_eq!(
+        text,
+        "// 0x1000 sub_1000
+uint64_t sub_1000(int32_t a1, uint64_t a2, ...)
+{
+    return sub_401000(a2, __unset(r3), (uint64_t)(uint32_t)(a1 * 7)) + a2;
+}
+",
+        "\n--- got:\n{text}"
+    );
 }

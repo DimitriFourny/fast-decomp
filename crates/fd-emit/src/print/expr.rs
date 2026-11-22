@@ -462,6 +462,18 @@ impl Printer<'_> {
             Expr::FrameAddr(offset) => self.frame_address(offset, ctx),
             Expr::Load(addr) => self.load(addr, bits, Want::Z, ctx),
             Expr::Undef(site) => {
+                // An argument the analysis did not find written.
+                if let Some(loc) = ast.undefs.get(site as usize).and_then(|undef| undef.unset) {
+                    self.out.push_str("__unset(");
+                    match loc {
+                        crate::ParamLoc::Reg(reg) => self.out.push_str(self.input.func.isa().reg_name(reg)),
+                        crate::ParamLoc::Stack(offset) => {
+                            self.out.push_str(if offset < 0 { "stack_m" } else { "stack_" });
+                            text::hex_digits(self.out, offset.unsigned_abs());
+                        }
+                    }
+                    return self.out.push(')');
+                }
                 if let Some(undef) =
                     ast.undefs.get(site as usize).filter(|u| u.reason == UndefReason::Clobber)
                 {

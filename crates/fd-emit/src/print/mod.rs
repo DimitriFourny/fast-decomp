@@ -471,8 +471,13 @@ impl Printer<'_> {
                 }
             }
         }
-        if !any {
-            self.out.push_str("void");
+        // Further arguments after the fixed ones. With none fixed, C (before C23) has no
+        // prototype for it: the unprototyped `f()` says the same.
+        match (self.facts.variadic && self.facts.params.is_some(), any) {
+            (true, true) => self.out.push_str(", ..."),
+            (true, false) => self.out.push_str("/* ... */"),
+            (false, false) => self.out.push_str("void"),
+            (false, true) => {}
         }
         self.out.push_str(")\n{\n");
 

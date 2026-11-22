@@ -37,6 +37,18 @@ impl Lower<'_, '_> {
         t.cand.reset(n, NO_CAND);
         t.first_entry.clear();
         t.first_entry.resize(self.func.isa().regs.len(), Inst::NONE);
+        t.input_bits.clear();
+        t.input_bits.resize(self.func.isa().regs.len(), 0);
+        t.narrow_bits.clear();
+        t.narrow_bits.resize(self.func.isa().regs.len(), 0);
+        t.removable.reset(n);
+        for call in self.facts.calls {
+            for &store in call.removable_stores {
+                if store.index() < n && self.func.op(store) == Op::Store {
+                    t.removable.insert(store);
+                }
+            }
+        }
         self.count_uses();
         self.assign_classes();
     }
@@ -80,6 +92,8 @@ impl Lower<'_, '_> {
         let data = func.inst(inst);
         match data.op {
             Op::Param | Op::Load | Op::CallDef | Op::EffectDef | Op::Result => false,
+            // A prepared stack-argument store the call's argument list states.
+            Op::Store => !self.t.removable.contains(inst),
             Op::Intrinsic => !func.isa().intrinsics.get(data.aux() as usize).is_some_and(|desc| desc.pure),
             op if op.is_pure() => op.may_trap(),
             _ => true,
@@ -99,6 +113,18 @@ impl Lower<'_, '_> {
     fn read(&mut self, value: Inst, user: Inst, unreachable: Option<fd_ir::Block>) {
         self.t.uses[value] += 1;
         self.t.user[value] = user;
+        let func = self.func;
+        if func.op(value) == Op::EntryReg {
+            // How many low bits of the register this use reads.
+            let data = func.inst(user);
+            let bits = match data.op {
+                Op::Trunc if data.lane().is_scalar() => data.ty.bits(),
+                Op::Extract => data.aux() + data.ty.bits(),
+                _ => u32::MAX,
+            };
+            let slot = &mut self.t.input_bits[func.inst(value).reg().index()];
+            *slot = (*slot).max(bits);
+        }
         if let Some(block) = unreachable
             && self.func.inst_block(value) != Some(block)
         {

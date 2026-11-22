@@ -106,7 +106,7 @@ impl Lower<'_, '_> {
     }
 
     fn undef_expr(&mut self, ty: Ty, reason: UndefReason, va: Va) -> ExprId {
-        self.undef_site(ty, UndefSite { va, reason, reg: NO_REG })
+        self.undef_site(ty, UndefSite { va, reason, reg: NO_REG, unset: None })
     }
 
     fn undef_site(&mut self, ty: Ty, undef: UndefSite) -> ExprId {
@@ -143,7 +143,7 @@ impl Lower<'_, '_> {
             Op::Undef => {
                 let (va, reason) = (func.inst_va(value), data.undef_reason());
                 let reg = if reason == UndefReason::Clobber { data.reg() } else { NO_REG };
-                self.undef_site(ty, UndefSite { va, reason, reg })
+                self.undef_site(ty, UndefSite { va, reason, reg, unset: None })
             }
             Op::CallDef if self.t.class[value] == Class::Inline => {
                 let effect = self.gen_effect(func.args(value)[0]);
@@ -187,9 +187,34 @@ impl Lower<'_, '_> {
         ListRef { start, len }
     }
 
+    /// The narrowed input variable a `Trunc`/`Extract` of an `EntryReg` reads, and its width.
+    fn narrowed_operand(&self, value: Inst) -> Option<(VarId, u32)> {
+        let func = self.func;
+        let data = func.inst(value);
+        if !matches!(data.op, Op::Trunc | Op::Extract) || !data.lane().is_scalar() {
+            return None;
+        }
+        let operand = func.args(value)[0];
+        if func.op(operand) != Op::EntryReg {
+            return None;
+        }
+        let bits = *self.t.narrow_bits.get(func.inst(operand).reg().index())?;
+        (bits != 0).then(|| (self.t.var[self.through(operand)], bits))
+    }
+
     fn op_expr(&mut self, value: Inst) -> ExprId {
         let func = self.func;
         let data = *func.inst(value);
+        // Of a parameter declared narrower than its register: the variable holds the low bits.
+        if let Some((var, bits)) = self.narrowed_operand(value) {
+            let input = self.ast.push_expr(Ty::bits_of(bits), Expr::Var(var));
+            if data.ty.bits() == bits && (data.op == Op::Trunc || data.aux() == 0) {
+                return input;
+            }
+            let aux = if data.op == Op::Extract { data.aux() } else { 0 };
+            let args = [input, ExprId::NONE, ExprId::NONE];
+            return self.ast.push_expr(data.ty, Expr::Op { op: data.op, sub: data.sub, aux, args });
+        }
         let operands = func.args(value);
         let mut args = [ExprId::NONE; 3];
         for (slot, index) in args.iter_mut().zip(0..operands.len().min(3)) {
@@ -257,6 +282,16 @@ impl Lower<'_, '_> {
 
     // ---- effects ----
 
+    /// An argument the analysis did not find: some value, printed as `__unset(loc)`. It is no
+    /// snapshot entry, so the trace does not see it.
+    fn unset_arg(&mut self, loc: crate::ParamLoc, va: Va, arg_base: usize) {
+        let ty = self.func.isa().ptr_ty();
+        let value =
+            self.undef_site(ty, UndefSite { va, reason: UndefReason::Other, reg: NO_REG, unset: Some(loc) });
+        self.t.arg_stack.push(Arg { reg: NO_REG, value });
+        self.t.shown_stack.push((self.t.arg_stack.len() - arg_base - 1) as u32);
+    }
+
     /// Builds the [`Effect`] of a call, unknown effect or exit instruction.
     fn gen_effect(&mut self, inst: Inst) -> EffectId {
         let func = self.func;
@@ -294,7 +329,11 @@ impl Lower<'_, '_> {
             }
         }
         if let Some(fact) = fact {
-            for &arg in fact.args {
+            let mut unset = fact.unset.iter().peekable();
+            for (position, &arg) in fact.args.iter().enumerate() {
+                while let Some(missing) = unset.next_if(|missing| missing.position as usize <= position) {
+                    self.unset_arg(missing.loc, func.inst_va(inst), arg_base);
+                }
                 let kept = &self.t.arg_stack[arg_base..];
                 let position =
                     (0..count).filter(|&index| func.args(inst)[fixed + index] == arg).find_map(|index| {
@@ -310,6 +349,9 @@ impl Lower<'_, '_> {
                     }
                 };
                 self.t.shown_stack.push(index as u32);
+            }
+            for missing in unset {
+                self.unset_arg(missing.loc, func.inst_va(inst), arg_base);
             }
         }
         let args =
