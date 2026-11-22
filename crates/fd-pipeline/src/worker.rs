@@ -417,13 +417,21 @@ impl Worker {
             return (state, summary);
         }
 
-        if std::env::var("FD_UNTHREAD_PIPE").as_deref() == Ok("1") {
-            fd_opt::unthread(&mut self.func, &mut self.unthread);
-        }
         // `FrameInfo` holds instruction ids: the function is not compacted from here on.
-        self.cfg.compute(&self.func);
-        self.dom.compute(&self.func, &self.cfg);
-        structure(&self.func, &self.cfg, &self.dom, &mut self.regions, &mut self.structure);
+        if std::env::var("FD_UNTHREAD_PIPE").as_deref() == Ok("1") {
+            fd_opt::unthread_structured(
+                &mut self.func,
+                &mut self.unthread,
+                &mut self.cfg,
+                &mut self.dom,
+                &mut self.regions,
+                &mut self.structure,
+            );
+        } else {
+            self.cfg.compute(&self.func);
+            self.dom.compute(&self.func, &self.cfg);
+            structure(&self.func, &self.cfg, &self.dom, &mut self.regions, &mut self.structure);
+        }
         self.stats.structure = Metrics::of(&self.func, &self.regions);
         self.lap(&mut clock, Stage::Structure);
         if verify.is_some() {

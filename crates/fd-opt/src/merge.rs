@@ -8,6 +8,8 @@
 use fd_core::BitSet;
 use fd_ir::{Block, Edge, Function, Inst, InstData, Op, Sub, Ty};
 
+use crate::undo::UndoLog;
+
 /// Longest common end looked for, in instructions besides the branch.
 const MAX_SUFFIX: usize = 16;
 
@@ -30,8 +32,11 @@ pub(crate) struct MergeScratch {
     /// Per place: the parameter of the new block that replaces it, or `Inst::NONE`.
     slot_of: Vec<u32>,
     taken: BitSet<Block>,
+    /// Edges into each block.
+    in_edges: Vec<u32>,
     args: Vec<Inst>,
     params: Vec<Inst>,
+    slot_rows: Vec<usize>,
     moved: Vec<Inst>,
 }
 
@@ -46,8 +51,17 @@ enum Place {
 
 /// Moves the common end of branching blocks that test the same way into one new block. Returns
 /// the number of blocks that now jump to such a block.
-pub(crate) fn merge_tests(func: &mut Function, s: &mut MergeScratch) -> u32 {
+pub(crate) fn merge_tests(func: &mut Function, s: &mut MergeScratch, log: &mut UndoLog) -> u32 {
     compute_escapes(func, &mut s.escapes);
+    s.in_edges.clear();
+    s.in_edges.resize(func.num_blocks(), 0);
+    for block in func.blocks() {
+        if let Some(term) = func.terminator(block) {
+            for edge in func.succ_edges(term) {
+                s.in_edges[func.edge_target(edge).index()] += 1;
+            }
+        }
+    }
     s.keys.clear();
     for block in func.blocks() {
         let Some((_, a, b)) = branch_edges(func, block) else { continue };
@@ -69,7 +83,7 @@ pub(crate) fn merge_tests(func: &mut Function, s: &mut MergeScratch) -> u32 {
         for first in start..end {
             let representative = s.keys[first].2;
             if !s.taken.contains(representative) {
-                merged += merge_class(func, s, representative, first + 1..end);
+                merged += merge_class(func, s, log, representative, first + 1..end);
             }
         }
         start = end;
@@ -118,7 +132,13 @@ fn aligned_edges(func: &Function, representative: Block, member: Block) -> Optio
 
 /// Builds the class of `representative` from the candidates `others` (indices into `keys`) and
 /// merges it; returns the number of blocks merged.
-fn merge_class(func: &mut Function, s: &mut MergeScratch, representative: Block, others: core::ops::Range<usize>) -> u32 {
+fn merge_class(
+    func: &mut Function,
+    s: &mut MergeScratch,
+    log: &mut UndoLog,
+    representative: Block,
+    others: core::ops::Range<usize>,
+) -> u32 {
     s.members.clear();
     let mut length = MAX_SUFFIX;
     for index in others {
@@ -147,8 +167,18 @@ fn merge_class(func: &mut Function, s: &mut MergeScratch, representative: Block,
     if members.is_empty() {
         return 0;
     }
+    if std::env::var("FD_MERGE_ALL").as_deref() != Ok("1") {
+        // Only when one of the two targets is then entered from the new block alone: it becomes
+        // an arm of the merged test instead of a join.
+        let Some((_, e0, e1)) = branch_edges(func, representative) else { return 0 };
+        let class = members.len() as u32 + 1;
+        let single = |edge: Edge| s.in_edges[func.edge_target(edge).index()] == class;
+        if !single(e0) && !single(e1) {
+            return 0;
+        }
+    }
     collect_places(func, s, representative, &members, length);
-    rewrite(func, s, representative, &members, length);
+    rewrite(func, s, log, representative, &members, length);
     s.taken.insert(representative);
     for &member in &members {
         s.taken.insert(member);
@@ -337,9 +367,17 @@ fn collect_places(func: &mut Function, s: &mut MergeScratch, representative: Blo
 
 /// Moves the representative's end into a new block with one parameter per input slot; every
 /// member drops its end; all jump to the new block.
-fn rewrite(func: &mut Function, s: &mut MergeScratch, representative: Block, members: &[Block], len: usize) {
+fn rewrite(
+    func: &mut Function,
+    s: &mut MergeScratch,
+    log: &mut UndoLog,
+    representative: Block,
+    members: &[Block],
+    len: usize,
+) {
     let columns = members.len() + 1;
     let join = func.add_block();
+    log.block(join);
     // Parameters in slot order, with the type of the values they replace.
     s.params.clear();
     let mut last = None;
@@ -349,19 +387,27 @@ fn rewrite(func: &mut Function, s: &mut MergeScratch, representative: Block, mem
             continue;
         }
         let param = func.add_param_after(join, func.ty(s.values[row * columns]), last);
+        log.param(param);
         last = Some(param);
         s.params.push(param);
     }
     // The arguments each block passes, one per slot: the values of the slot's first row.
-    let slot_rows: Vec<usize> = (0..s.params.len())
-        .map(|slot| (0..s.places.len()).find(|&row| s.slot_of[row] == slot as u32).unwrap_or(0))
-        .collect();
+    s.slot_rows.clear();
+    for slot in 0..s.params.len() {
+        let row = (0..s.places.len()).find(|&row| s.slot_of[row] == slot as u32).unwrap_or(0);
+        s.slot_rows.push(row);
+    }
     let Some((term, r0, r1)) = branch_edges(func, representative) else { return };
     let rep_edges = [r0, r1];
+    log.edge(func, r0);
+    log.edge(func, r1);
     for row in 0..s.places.len() {
         let Some(&param) = s.params.get(s.slot_of[row] as usize) else { continue };
         match s.places[row] {
-            Place::Operand(inst, position) => func.args_mut(inst)[position as usize] = param,
+            Place::Operand(inst, position) => {
+                log.operand(func, inst, position as usize);
+                func.args_mut(inst)[position as usize] = param;
+            }
             Place::Arg(which, position) => func.edge_args_mut(rep_edges[which as usize])[position as usize] = param,
         }
     }
@@ -371,6 +417,7 @@ fn rewrite(func: &mut Function, s: &mut MergeScratch, representative: Block, mem
     for _ in 0..=len {
         let Some(inst) = cursor else { break };
         s.moved.push(inst);
+        log.moved(inst, representative);
         cursor = func.prev_inst(inst);
     }
     for i in (0..s.moved.len()).rev() {
@@ -379,16 +426,17 @@ fn rewrite(func: &mut Function, s: &mut MergeScratch, representative: Block, mem
         func.append(join, inst);
     }
     let rep_va = func.inst_va(term);
-    jump_to(func, s, representative, join, &slot_rows, columns, 0, rep_va);
+    jump_to(func, s, log, representative, join, columns, 0, rep_va);
     for (index, &member) in members.iter().enumerate() {
         let Some(member_term) = func.terminator(member) else { continue };
         let va = func.inst_va(member_term);
         // The member's end: its branch and the instructions paired with the representative's.
         for _ in 0..=len {
             let Some(inst) = func.last_inst(member) else { break };
-            func.remove(inst);
+            func.detach(inst);
+            log.moved(inst, member);
         }
-        jump_to(func, s, member, join, &slot_rows, columns, index + 1, va);
+        jump_to(func, s, log, member, join, columns, index + 1, va);
     }
 }
 
@@ -396,18 +444,19 @@ fn rewrite(func: &mut Function, s: &mut MergeScratch, representative: Block, mem
 fn jump_to(
     func: &mut Function,
     s: &mut MergeScratch,
+    log: &mut UndoLog,
     block: Block,
     join: Block,
-    slot_rows: &[usize],
     columns: usize,
     column: usize,
     va: fd_ir::Va,
 ) {
     s.args.clear();
-    for &row in slot_rows {
+    for &row in &s.slot_rows {
         s.args.push(s.values[row * columns + column]);
     }
     let edge = func.new_edge(join, 0, &s.args);
     let jump = func.create_inst(InstData::nullary(Op::Jump, Sub::NONE, Ty::VOID, edge.as_u32()), va);
     func.append(block, jump);
+    log.created(jump);
 }

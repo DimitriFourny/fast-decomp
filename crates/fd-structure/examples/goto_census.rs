@@ -211,6 +211,7 @@ struct FuncResult {
     blocks: usize,
     insts: usize,
     sites: Vec<Site>,
+    unthread: fd_opt::UnthreadStats,
 }
 
 fn analyse(session: &Session, ids: &[FuncId], show: bool, unthread: bool) -> Vec<FuncResult> {
@@ -234,6 +235,7 @@ fn analyse(session: &Session, ids: &[FuncId], show: bool, unthread: bool) -> Vec
             blocks: 0,
             insts: 0,
             sites: Vec::new(),
+            unthread: fd_opt::UnthreadStats::default(),
         };
         let options = TextOptions { addresses: true };
         if let Err(error) = session.ir_text(id, IrStage::Analyzed, options, &mut worker, &mut text) {
@@ -250,7 +252,15 @@ fn analyse(session: &Session, ids: &[FuncId], show: bool, unthread: bool) -> Vec
             if show {
                 { let mut t = String::new(); fd_ir::print(&func, &mut t); println!("{t}"); }
             }
-            fd_opt::unthread(&mut func, &mut unthread_scratch);
+            let stats = fd_opt::unthread_structured(
+                &mut func,
+                &mut unthread_scratch,
+                &mut cfg,
+                &mut dom,
+                &mut regions,
+                &mut scratch,
+            );
+            result.unthread = stats;
             if show {
                 { let mut t = String::new(); fd_ir::print(&func, &mut t); println!("{t}"); }
             }
@@ -911,6 +921,11 @@ fn report(session: &Session, args: &Args, results: &[FuncResult]) {
         total.copied_insts
     );
 
+    let changed = results.iter().filter(|r| r.unthread.merged + r.unthread.redirected > 0).count();
+    let reverted = results.iter().filter(|r| r.unthread.reverted).count();
+    let merged: u32 = results.iter().filter(|r| !r.unthread.reverted).map(|r| r.unthread.merged).sum();
+    let redirected: u32 = results.iter().filter(|r| !r.unthread.reverted).map(|r| r.unthread.redirected).sum();
+    println!("unthread: {changed} functions changed, {reverted} reverted; kept {merged} merged blocks, {redirected} redirects");
     println!("{rotated} do-while loops guarded by a test that leads where they exit to (rotated loops)");
     let sites: Vec<&Site> = results.iter().flat_map(|r| &r.sites).collect();
     let count = sites.len().max(1);

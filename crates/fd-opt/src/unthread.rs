@@ -9,6 +9,9 @@
 
 use fd_core::BitSet;
 use fd_ir::{Block, Cfg, DomTree, Edge, Function, Inst, InstData, Op, Ty, Value, eval_small};
+use fd_structure::{Metrics, Regions, StructureScratch, structure};
+
+use crate::undo::UndoLog;
 
 /// Largest test block considered: instructions besides its parameters and its branch.
 const MAX_TEST_INSTS: usize = 24;
@@ -16,6 +19,8 @@ const MAX_TEST_INSTS: usize = 24;
 const MAX_FACT_DEPTH: usize = 32;
 /// Most values tried for the parameter that decides a test.
 const MAX_TRIES: usize = 16;
+/// Most rounds of merges and redirects.
+const MAX_ROUNDS: u32 = 4;
 
 /// Reusable state of [`unthread`]: one per worker thread.
 #[derive(Default)]
@@ -39,6 +44,7 @@ pub struct UnthreadScratch {
     plan_reads: Vec<Block>,
     targets: BitSet<Block>,
     merge: crate::merge::MergeScratch,
+    log: UndoLog,
 }
 
 impl UnthreadScratch {
@@ -56,6 +62,10 @@ pub struct UnthreadStats {
     pub conflicts: u32,
     /// Blocks whose duplicated test was merged with others into a new block.
     pub merged: u32,
+    /// Rounds run (the last one changed nothing, unless the bound was reached).
+    pub rounds: u32,
+    /// [`unthread_structured`] took the rewrites back: they did not make the tree better.
+    pub reverted: bool,
 }
 
 /// An argument for one parameter of a test.
@@ -81,14 +91,77 @@ struct Redirect {
     reads: (u32, u32),
 }
 
-/// Sends edges that skip a test whose outcome is known on them back to the test. Returns what it
-/// did; the function stays verifier-clean and equivalent.
+/// Merges duplicated tests and sends edges that skip a test whose outcome is known on them back
+/// to the test. Returns what it did; the function stays verifier-clean and equivalent.
 pub fn unthread(func: &mut Function, scratch: &mut UnthreadScratch) -> UnthreadStats {
-    let mut stats = UnthreadStats::default();
-    let s = scratch;
-    if std::env::var("FD_MERGE").as_deref() != Ok("0") {
-        stats.merged = crate::merge::merge_tests(func, &mut s.merge);
+    let stats = rewrite(func, scratch);
+    scratch.log.commit(func);
+    stats
+}
+
+/// [`unthread`] where it makes the structured function better: structures `func` before and
+/// after the pass (into `regions`, with `cfg` and `dom`) and keeps the version with fewer jumps C
+/// prints as `goto` (then fewer labels). Afterwards `cfg`, `dom` and `regions` describe `func`.
+pub fn unthread_structured(
+    func: &mut Function,
+    scratch: &mut UnthreadScratch,
+    cfg: &mut Cfg,
+    dom: &mut DomTree,
+    regions: &mut Regions,
+    structure_scratch: &mut StructureScratch,
+) -> UnthreadStats {
+    let mut compute = |func: &Function, regions: &mut Regions| {
+        cfg.compute(func);
+        dom.compute(func, cfg);
+        structure(func, cfg, dom, regions, structure_scratch);
+        Metrics::of(func, regions)
+    };
+    let before = compute(func, regions);
+    if before.c_gotos() == 0 {
+        return UnthreadStats::default();
     }
+    let mut stats = rewrite(func, scratch);
+    if scratch.log.is_empty() {
+        return stats;
+    }
+    let after = compute(func, regions);
+    let better = (after.c_gotos(), after.labels) < (before.c_gotos(), before.labels);
+    if better {
+        scratch.log.commit(func);
+        return stats;
+    }
+    // Back to the function before; structured again, so that the scratch's loop forest is
+    // the function's too.
+    scratch.log.undo(func);
+    compute(func, regions);
+    stats.reverted = true;
+    stats
+}
+
+/// The rounds of the pass, logged in `scratch.log` (not yet committed).
+fn rewrite(func: &mut Function, scratch: &mut UnthreadScratch) -> UnthreadStats {
+    scratch.log.clear();
+    let mut stats = UnthreadStats::default();
+    // A merge can expose a redirect and the other way round: rounds until nothing changes.
+    for _ in 0..MAX_ROUNDS {
+        let merged = if std::env::var("FD_MERGE").as_deref() != Ok("0") {
+            crate::merge::merge_tests(func, &mut scratch.merge, &mut scratch.log)
+        } else {
+            0
+        };
+        let redirected = redirect_round(func, scratch, &mut stats);
+        stats.merged += merged;
+        stats.redirected += redirected;
+        stats.rounds += 1;
+        if merged == 0 && redirected == 0 {
+            break;
+        }
+    }
+    stats
+}
+
+/// One round of redirects: plans them on the current graph, then applies them all.
+fn redirect_round(func: &mut Function, s: &mut UnthreadScratch, stats: &mut UnthreadStats) -> u32 {
     s.cfg.compute(func);
     s.dom.compute(func, &s.cfg);
     fd_structure_condition_blocks(func, &mut s.tests, &mut s.escaped);
@@ -134,10 +207,9 @@ pub fn unthread(func: &mut Function, scratch: &mut UnthreadScratch) -> UnthreadS
     }
     for i in 0..s.plan.len() {
         let redirect = s.plan[i];
-        apply(func, s, redirect, &consts);
-        stats.redirected += 1;
+        apply(func, &s.plan_args, &mut s.log, redirect, &consts);
     }
-    stats
+    s.plan.len() as u32
 }
 
 fn fd_structure_condition_blocks(func: &Function, set: &mut BitSet<Block>, escaped: &mut BitSet<Block>) {
@@ -429,19 +501,21 @@ fn known_value(func: &Function, s: &UnthreadScratch, value: Inst) -> Option<u64>
     None
 }
 
-fn apply(func: &mut Function, s: &UnthreadScratch, redirect: Redirect, consts: &[(u32, Ty, u64)]) {
+fn apply(func: &mut Function, plan_args: &[Inst], log: &mut UndoLog, redirect: Redirect, consts: &[(u32, Ty, u64)]) {
     let Some(term) = func.terminator(redirect.source) else { return };
     let va = func.inst_va(term);
+    log.edge(func, redirect.edge);
     while !func.edge_args(redirect.edge).is_empty() {
         func.edge_remove_arg(redirect.edge, func.edge_args(redirect.edge).len() - 1);
     }
     for slot in redirect.args.0..redirect.args.1 {
-        let mut arg = s.plan_args[slot as usize];
+        let mut arg = plan_args[slot as usize];
         if arg.is_none() {
             let Some(&(_, ty, value)) = consts.iter().find(|&&(at, _, _)| at == slot) else { continue };
             let data = if ty.bits() <= 64 { InstData::konst(ty, value) } else { func.const_data(&Value::zero(ty)) };
             let inst = func.create_inst(data, va);
             func.insert_before(inst, term);
+            log.created(inst);
             arg = inst;
         }
         func.edge_push_arg(redirect.edge, arg);
