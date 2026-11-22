@@ -758,7 +758,7 @@ mod tests {
 
     #[test]
     fn number_writers_match_the_formatter() {
-        for v in [0u64, 1, 9, 10, 15, 16, 255, 4096, 0x1400_0100_0, u64::from(u32::MAX), u64::MAX] {
+        for v in [0u64, 1, 9, 10, 15, 16, 255, 4096, 0x1_4000_1000, u64::from(u32::MAX), u64::MAX] {
             let (mut hex, mut dec, mut va) = (String::new(), String::new(), String::new());
             push_hex(&mut hex, v);
             push_dec(&mut dec, v);
