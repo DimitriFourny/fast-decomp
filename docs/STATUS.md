@@ -160,7 +160,9 @@ declarations. EMIT.md section 8 has the table before and after the readability w
   (INTERFACE.md section 7: 26 % of the source's void functions on `sqlite-gcc-O2`).
 - **Indexed addresses** print with their casts (`(uint64_t)v7 + (uint64_t)((int64_t)(int32_t)(v8 -
   1) * 24)`): no array recognition yet.
-- **Gotos.** Structuring causes in STRUCTURE.md section 5.
+- **Gotos.** Structuring causes in STRUCTURE.md section 5; the CFG rewrites in front of
+  structuring (OPT.md section 5) remove 21 to 33 % of them on the optimised builds. (The tables
+  above predate them.)
 - **Unlifted instructions**: x87 and MMX in the mingw runtime and godot; AVX-512 in `node`.
 - **Unresolved indirect jumps**: tail calls through function pointers; discovery does not prove
   them (DISCOVERY.md, "Known misses").

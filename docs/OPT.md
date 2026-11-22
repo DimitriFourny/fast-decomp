@@ -622,7 +622,70 @@ points, verifier, V3 on 8 to 16 states, fixpoint, the tree left verified and not
 programs of each kind on 12 to 24 states. In the pipeline, `--verify` (and `selfcheck`) checks
 the function before and after the pass with V3 and the IR verifier (`verify(unthread)`).
 
+### Measured
+
+`goto_census` without and with `--unthread` (OPT.md's pass as the pipeline runs it; Godot and
+OpenTTD: the 20,000 functions `selfcheck --sample 20000` takes, through `tools/heavy -m 6G`), C
+gotos by the class of STRUCTURE.md section 5 (classes below 5 everywhere left out):
+
+| class | `sqlite-gcc-O2` | `sqlite-clang-O2` | `sqlite-gcc-O0` | `sqlite-pe-O2.exe` | `lua-gcc-O2` | `openttd-msvc.exe` | `godot-win64.exe` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Irreducible | 103 → 62 | 42 → 49 | 0 → 0 | 70 → 86 | 77 → 91 | 114 → 119 | 834 → 803 |
+| Continue | 45 → 52 | 17 → 25 | 4 → 6 | 16 → 25 | 8 → 8 | 11 → 11 | 137 → 184 |
+| ExitChain | 26 → 14 | 32 → 2 | 0 → 0 | 48 → 29 | 1 → 1 | 130 → 110 | 2,491 → 1,661 |
+| MultiBreak | 154 → 167 | 165 → 160 | 1 → 1 | 173 → 161 | 7 → 7 | 10 → 5 | 396 → 398 |
+| CondShape | 319 → 166 | 368 → 163 | 85 → 33 | 352 → 155 | 53 → 33 | 283 → 47 | 3,283 → 1,707 |
+| ToLatch | 150 → 135 | 169 → 175 | 5 → 0 | 232 → 202 | 60 → 89 | 117 → 120 | 607 → 573 |
+| KnownTest | 420 → 266 | 507 → 339 | 32 → 24 | 577 → 368 | 58 → 46 | 228 → 69 | 2,747 → 1,695 |
+| Threaded | 660 → 284 | 689 → 320 | 4 → 2 | 904 → 441 | 82 → 56 | 47 → 119 | 3,300 → 1,472 |
+| SkipsTest | 1,636 → 1,543 | 1,228 → 1,140 | 107 → 94 | 1,287 → 1,187 | 146 → 117 | 353 → 366 | 6,133 → 5,738 |
+| Switch | 341 → 308 | 410 → 285 | 0 → 0 | 339 → 241 | 410 → 392 | 85 → 66 | 1,273 → 756 |
+| LoopExit | 72 → 47 | 98 → 49 | 6 → 5 | 95 → 44 | 10 → 7 | 17 → 9 | 419 → 236 |
+| Join | 1,303 → 1,088 | 1,470 → 835 | 126 → 90 | 1,407 → 837 | 125 → 85 | 735 → 371 | 9,108 → 6,086 |
+| C gotos | 5,233 → 4,136 | 5,200 → 3,546 | 370 → 255 | 5,506 → 3,782 | 1,038 → 933 | 2,142 → 1,418 | 31,288 → 21,609 |
+| labels | 2,836 → 1,897 | 2,938 → 1,679 | 204 → 131 | 3,081 → 1,797 | 342 → 247 | 1,451 → 838 | 19,046 → 10,832 |
+| functions with a C goto | 445 → 370 of 1,646 | 565 → 442 of 1,640 | 129 → 96 of 2,678 | 615 → 483 of 2,188 | 86 → 68 of 778 | 380 → 266 of 20,000 | 3,866 → 2,710 of 20,000 |
+| IR instructions structured | +4.6 % | +5.2 % | +0.4 % | +3.9 % | +4.2 % | +0.9 % | +2.4 % |
+
+On every binary of `corpus/bin` and `corpus/small` and on both samples, compared function by
+function, no function has more C gotos (by construction: a phase is kept only when the tree
+improves). Other binaries: `sqlite-gcc-O3` 8,664 → 6,896, `sqlite-gcc-Os` 1,866 → 1,299,
+`lua-pe-O2.exe` 3,012 → 2,624, `minigzip-gcc-O2` 329 → 284, `m-pe-O2.exe` 307 → 211,
+`cpp-gcc-O2` 62 → 50. What the pass did on `sqlite-gcc-O2`: 274 functions changed (11 of which had
+their merges and redirects taken back), 278 blocks merged into common tests, 60 edges sent back,
+1,742 copies of joins; Godot sample: 2,706 functions, 1,357 merged, 315 redirected, 12,986 copies.
+Some gotos change class (copies inside an irreducible region repeat its entries: `Irreducible`
+grows on three binaries while the total falls).
+
+Printed text (`export --single-file`, with and without `--no-unthread`): `sqlite-gcc-O2` 9.70 →
+9.84 MB (+1.4 %), printed `goto` statements 6,107 → 5,053; `sqlite-pe-O2.exe` 13.29 → 13.52 MB
+(+1.7 %), 6,911 → 5,254; `sqlite-gcc-O0` +0.1 %, 758 → 651; `lua-gcc-O2` +1.3 %, 1,133 → 1,036.
+The growth is concentrated: `sqlite3VdbeExec` prints 10,671 lines instead of 7,991 (536 → 473
+gotos), most other functions grow by a few lines or shrink.
+
+Time (`fast-decomp bench --jobs 6 --repeat 5`, shared machine at load 2 to 3, thread ms):
+`sqlite-gcc-O2` structure 55 → 184, emit 298 → 310, all stages 1,177 → 1,328 (+13 %), functions
+phase 215 → 251 ms wall; `sqlite-pe-O2.exe` structure 74 → 216, emit 354 → 386, all stages
+1,485 → 1,650 (+11 %); `lua-gcc-O2` structure 13 → 45. `bench --profile` on `sqlite-gcc-O2`:
+`unthread.structure` 127 ms for 2,500 structurings (1,894 the pipeline does anyway, 132 trials of
+merges and redirects, 474 of copies), `unthread.split` 22, `unthread.redirect` 20,
+`unthread.merge` 5. One round of copies instead of two saves about 25 ms and costs 143 gotos.
+
+V3: `tests/unthread.rs` deep run, 100,000 threaded and 100,000 general programs, 3,611,652
+runs, 200,428 redirects, 66,782 merges, no difference, every result a fixpoint (48 s);
+`selfcheck` (with `verify(unthread)`) passes on every x86-64 binary of `corpus/bin` and
+`corpus/small` and on the Godot and OpenTTD samples.
+
 ## 6. Limits
+
+- The CFG rewrites (section 5) undo threading only where the copy still computes what its
+  original does: the threader also specialises its copies (a test folded, a constant
+  propagated), and those copies are not recognised. Compiling SQLite without threading gives
+  3,303 C gotos, the rewrites reach 4,136 from 5,233. Merging whole copied blocks (cross-jumping)
+  was tried and found 84 merges on `sqlite-gcc-O2`, for no fewer gotos; it is not kept.
+- The structured driver costs two to three structurings of each function that has gotos; the
+  phases are all-or-nothing per function (trying copies one at a time finds 3,991 C gotos on
+  `sqlite-gcc-O2` for six times the time).
 
 - Nothing here knows about the stack, calls or types: stack slots are not promoted (a `push`/`pop` pair
   stays a store and a load), snapshots are narrowed only by the P1 `call` rule, `rsp` arithmetic is only
