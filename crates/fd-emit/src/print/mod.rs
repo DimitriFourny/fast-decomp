@@ -729,7 +729,7 @@ impl Printer<'_> {
                                 self.out.push('&');
                                 self.var_name(out.var);
                             }
-                            None => self.out.push_str("NULL"),
+                            None => self.out.push_str("(void *)0"),
                         }
                     }
                 }
