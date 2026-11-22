@@ -23,6 +23,7 @@ pub(crate) struct MergeScratch {
     /// Candidates of the class being built and the length of their common end with the
     /// representative.
     members: Vec<(Block, usize)>,
+    member_blocks: Vec<Block>,
     /// Pairs of instructions of the representative and of one member, from the end.
     pairs: Vec<(Inst, Inst)>,
     /// The operand places of the representative's end outside it, and per place the value of
@@ -165,35 +166,39 @@ fn merge_class(
     // The common length must still hold every member's condition (`match_length` returned the
     // longest consistent end; a shorter one that holds the condition is consistent too, except
     // that it may cut the condition off).
-    let mut members: Vec<Block> = Vec::with_capacity(s.members.len());
+    let mut kept = 0;
     for i in 0..s.members.len() {
         let block = s.members[i].0;
         if match_at(func, s, representative, block, length) {
-            members.push(block);
+            s.members[kept] = (block, length);
+            kept += 1;
         }
     }
-    if members.is_empty() {
+    s.members.truncate(kept);
+    if kept == 0 {
         return 0;
     }
-    {
-        // Only when one of the two targets is then entered from the new block alone: it becomes
-        // an arm of the merged test instead of a join.
-        let Some((_, e0, e1)) = branch_edges(func, representative) else { return 0 };
-        let class = members.len() as u32 + 1;
-        let single = |edge: Edge| s.in_edges[func.edge_target(edge).index()] == class;
-        if !single(e0) && !single(e1) {
-            return 0;
+    // Only when one of the two targets is then entered from the new block alone: it becomes an
+    // arm of the merged test instead of a join.
+    let Some((_, e0, e1)) = branch_edges(func, representative) else { return 0 };
+    let class = kept as u32 + 1;
+    let single = |edge: Edge| s.in_edges[func.edge_target(edge).index()] == class;
+    if !single(e0) && !single(e1) {
+        return 0;
+    }
+    let mut members = core::mem::take(&mut s.member_blocks);
+    members.clear();
+    members.extend(s.members.iter().map(|&(block, _)| block));
+    let merged = collect_places(func, s, representative, &members, length);
+    if merged {
+        rewrite(func, s, log, representative, &members, length);
+        s.taken.insert(representative);
+        for &member in &members {
+            s.taken.insert(member);
         }
     }
-    if !collect_places(func, s, representative, &members, length) {
-        return 0;
-    }
-    rewrite(func, s, log, representative, &members, length);
-    s.taken.insert(representative);
-    for &member in &members {
-        s.taken.insert(member);
-    }
-    members.len() as u32 + 1
+    s.member_blocks = members;
+    if merged { kept as u32 + 1 } else { 0 }
 }
 
 /// Whether `inst` may move to the start of a new block that its own block jumps to right after

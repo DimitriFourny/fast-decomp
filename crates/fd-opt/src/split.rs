@@ -20,6 +20,7 @@ pub(crate) struct SplitScratch {
     /// Old instruction of the block being copied → its copy (pairs, in block order).
     map: Vec<(Inst, Inst)>,
     args: Vec<Inst>,
+    reads: Vec<fd_ir::RegId>,
     candidates: Vec<Block>,
     /// Every instruction copied (parameters included) and its copy, one range per copied block.
     pub(crate) copied: Vec<(Inst, Inst)>,
@@ -132,8 +133,9 @@ fn copy_block(func: &mut Function, s: &mut SplitScratch, log: &mut UndoLog, bloc
     s.map.clear();
     let first = s.copied.len() as u32;
     let mut last = None;
-    let params: Vec<Inst> = func.block_params(block).collect();
-    for param in params {
+    let mut params = func.first_inst(block).filter(|&first| func.op(first) == Op::Param);
+    while let Some(param) = params {
+        params = func.next_inst(param).filter(|&next| func.op(next) == Op::Param);
         let new = func.add_param_after(copy, func.ty(param), last);
         log.param(new);
         last = Some(new);
@@ -168,8 +170,9 @@ fn copy_block(func: &mut Function, s: &mut SplitScratch, log: &mut UndoLog, bloc
                 if data.op.has_site() {
                     let site = data.site();
                     let site_data = *func.site(site);
-                    let reads: Vec<fd_ir::RegId> = func.site_reads(site).to_vec();
-                    aux = func.new_site(site_data, &reads).as_u32();
+                    s.reads.clear();
+                    s.reads.extend_from_slice(func.site_reads(site));
+                    aux = func.new_site(site_data, &s.reads).as_u32();
                 }
                 let args = core::mem::take(&mut s.args);
                 data = func.variadic(data.op, data.sub, data.ty, &args, &[], aux);

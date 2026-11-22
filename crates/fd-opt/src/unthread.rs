@@ -56,6 +56,8 @@ pub struct UnthreadScratch {
     tries: Vec<u64>,
     plan: Vec<Redirect>,
     plan_keep: Vec<Redirect>,
+    /// Constants the planned redirects create: (index in `plan_args`, type, value).
+    consts: Vec<(u32, Ty, u64)>,
     /// Arguments of the planned redirects, `Redirect::args` indexes it.
     plan_args: Vec<Inst>,
     /// Blocks the facts of a planned redirect read a parameter of.
@@ -298,7 +300,8 @@ fn redirect_round(func: &mut Function, s: &mut UnthreadScratch, stats: &mut Unth
     s.plan.clear();
     s.plan_args.clear();
     s.plan_reads.clear();
-    let mut consts: Vec<(u32, Ty, u64)> = Vec::new();
+    let mut consts = core::mem::take(&mut s.consts);
+    consts.clear();
     for index in 0..s.cfg.rpo().len() {
         let source = s.cfg.rpo()[index];
         let Some(term) = func.terminator(source) else { continue };
@@ -345,6 +348,7 @@ fn redirect_round(func: &mut Function, s: &mut UnthreadScratch, stats: &mut Unth
         let redirect = s.plan[i];
         apply(func, &s.plan_args, &mut s.log, redirect, &consts);
     }
+    s.consts = consts;
     s.plan.len() as u32
 }
 
