@@ -253,29 +253,32 @@ impl Machine<'_> {
         Some(out)
     }
 
-    /// The proven unsigned maximum of `v`, and whether a guard on the chain established it.
+    /// The proven unsigned maximum of `v`, and whether a guard on the chain established it. A
+    /// bound carried through an extension, an addition or a shift from a guarded value is
+    /// guarded too (`cmp ecx, 29; ja default; movsxd rax, ecx`: the guard bounds `rax`).
     fn bound(&self, v: V) -> Option<(u64, bool)> {
         let structural = match self.node(v) {
-            Node::Const(c) => Some(c),
+            Node::Const(c) => Some((c, false)),
             Node::ZExt(bits, x) => {
                 let cap = mask(u32::from(bits));
-                Some(self.bound(x).map_or(cap, |(m, _)| m.min(cap)))
+                Some(self.bound(x).filter(|&(m, _)| m <= cap).unwrap_or((cap, false)))
             }
             Node::SExt(bits, x) => {
                 // Not negative at `bits` wide: the extension changes nothing.
-                self.bound(x).map(|(m, _)| m).filter(|&m| m <= mask(u32::from(bits) - 1))
+                self.bound(x).filter(|&(m, _)| m <= mask(u32::from(bits) - 1))
             }
-            Node::Load { size, .. } if size < 8 => Some(mask(u32::from(size) * 8)),
-            Node::Add(x, c) if c < 1 << 63 => self.bound(x).and_then(|(m, _)| m.checked_add(c)),
-            Node::Shl(x, n) => {
-                self.bound(x).and_then(|(m, _)| m.checked_mul(1u64.checked_shl(u32::from(n))?))
-            }
+            Node::Load { size, .. } if size < 8 => Some((mask(u32::from(size) * 8), false)),
+            Node::Add(x, c) if c < 1 << 63 => self.bound(x).and_then(|(m, g)| Some((m.checked_add(c)?, g))),
+            Node::Shl(x, n) => self
+                .bound(x)
+                .and_then(|(m, g)| Some((m.checked_mul(1u64.checked_shl(u32::from(n))?)?, g))),
             _ => None,
         };
         let fact = self.facts.iter().filter(|f| f.value == v).min_by_key(|f| (f.max, !f.guard));
         match (structural, fact) {
-            (Some(s), Some(f)) if f.max <= s => Some((f.max, f.guard)),
-            (Some(s), _) => Some((s, false)),
+            (Some((s, _)), Some(f)) if f.max < s => Some((f.max, f.guard)),
+            (Some((s, g)), Some(f)) if f.max == s => Some((s, g || f.guard)),
+            (Some(s), _) => Some(s),
             (None, Some(f)) => Some((f.max, f.guard)),
             (None, None) => None,
         }

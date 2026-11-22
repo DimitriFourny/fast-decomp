@@ -181,3 +181,62 @@ fn code_outside_every_unwind_range_is_entered_at_depth_zero() {
         assert_eq!(thunk, [(at[1], expected)], "with .pdata: {tail}");
     }
 }
+
+/// `cmp ecx, 2; ja default; movsxd rax, ecx`: the guard bounds the sign-extended index too, so
+/// the table is proven, and a case that MSVC placed in a chained part of the function (an entry
+/// of weak evidence, which a table without a proven bound may not lead to) is merged into it.
+#[test]
+fn a_guard_bounds_the_extended_index_and_a_case_in_a_chained_part_merges() {
+    let base = PE_TEXT - 0x1000;
+    let build = |table: u64, cases: &[u64]| {
+        asm_at(PE_TEXT, |a| -> R {
+            let mut l: Vec<CodeLabel> = (0..7).map(|_| a.create_label()).collect();
+            a.set_label(&mut l[0])?;
+            a.push(rbx)?;
+            a.sub(rsp, 0x20)?;
+            lea_rip(a, Register::R8, base)?;
+            a.dec(ecx)?;
+            a.cmp(ecx, 2)?;
+            a.ja(l[3])?;
+            a.movsxd(rax, ecx)?;
+            a.mov(ecx, dword_ptr(r8 + rax * 4 + (table - base) as u32))?;
+            a.add(rcx, r8)?;
+            a.jmp(rcx)?;
+            let exit = l[4];
+            for (k, case) in l[1..3].iter_mut().enumerate() {
+                a.set_label(case)?;
+                a.mov(eax, k as u32 + 1)?;
+                a.jmp(exit)?;
+            }
+            a.set_label(&mut l[3])?;
+            a.xor(eax, eax)?;
+            a.set_label(&mut l[4])?;
+            a.add(rsp, 0x20)?;
+            a.pop(rbx)?;
+            a.ret()?;
+            a.int3()?;
+            // 5: the third case, in a part with a chained record; 6: the table
+            a.set_label(&mut l[5])?;
+            a.mov(eax, 3)?;
+            a.jmp(l[4])?;
+            a.set_label(&mut l[6])?;
+            for &c in cases {
+                a.dd(&[(c - base) as u32])?;
+            }
+            Ok(l)
+        })
+    };
+    let (_, at) = build(PE_TEXT, &[PE_TEXT; 3]);
+    let cases = [at[1], at[2], at[5]];
+    let (text, at2) = build(at[6], &cases);
+    assert_eq!(at, at2);
+    let records = [Unwind { start: at[0], end: at[5] - 1, prolog: 5, codes: &PROLOGUE }];
+    let image = mini_pe_chained(&text, &records, &[(at[5], at[6], 0)], at[0]);
+    let program = run(&image);
+    check_graphs(&image, &program);
+    assert!(!is_function(&program, at[5]));
+    let graph = graph_at(&program, at[0]);
+    let id = graph.tables().ids().next().unwrap_or_else(|| panic!("no table: {:?}", program.diagnostics()));
+    assert_eq!(graph.table_targets(id).iter().map(|t| t.0).collect::<Vec<_>>(), cases);
+    assert!(graph.table(id).bound_proven);
+}
