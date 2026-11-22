@@ -134,6 +134,8 @@ impl Session {
         let mut data_time = data_clock.elapsed() + self.statics_time.get().copied().unwrap_or_default();
         let data_uses: Vec<OnceLock<Box<[fd_data::Use]>>> =
             (0..if with_data { n } else { 0 }).map(|_| OnceLock::new()).collect();
+        let vcall_sites: Vec<OnceLock<Box<[fd_data::VcallSite]>>> =
+            (0..if with_data { n } else { 0 }).map(|_| OnceLock::new()).collect();
         let demand_records: Vec<OnceLock<DemandRecord>> =
             (0..if with_demand { n } else { 0 }).map(|_| OnceLock::new()).collect();
         let text_lens: Vec<AtomicU64> = (0..n).map(|_| AtomicU64::new(0)).collect();
@@ -167,6 +169,11 @@ impl Session {
             let output = slot.worker.run(self, id, work, Some(callees), data, &mut publish);
             if let Some(cell) = data_uses.get(id.index()) {
                 let _ = cell.set(output.data_uses.into());
+            }
+            if let Some(cell) = vcall_sites.get(id.index())
+                && !output.vcalls.is_empty()
+            {
+                let _ = cell.set(output.vcalls.into());
             }
             if options.index_only {
                 let _ = records[id.index()].set((output.state, output.stats));
@@ -394,8 +401,13 @@ impl Session {
                 drop(lists);
                 let _ = self.data.set(index);
             }
+            if self.vcalls.get().is_none() {
+                stats.vcalls = crate::vcalls::build_index(self, &vcall_sites);
+                crate::vcalls::measure_arguments(self, &summaries, &durations, &mut stats.vcalls);
+            }
             checkpoint(&mut memory, "data index built");
             drop(data_uses);
+            drop(vcall_sites);
             drop(t);
             data_time += clock.elapsed();
             stats.data = self.data.get().map(crate::data::counts);

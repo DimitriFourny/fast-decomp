@@ -141,6 +141,8 @@ pub struct Session {
     statics: OnceLock<Statics>,
     /// The data index of the first run over every function.
     pub(crate) data: OnceLock<DataIndex>,
+    /// The virtual call sites of that run (CLASSES.md part 2).
+    pub(crate) vcalls: OnceLock<fd_data::VcallIndex>,
     pub(crate) statics_time: OnceLock<Duration>,
     /// The class model (`docs/CLASSES.md`), built on first use after the statics; and the wall
     /// time it took.
@@ -244,6 +246,7 @@ impl Session {
             class_index: OnceLock::new(),
             classes_time: OnceLock::new(),
             class_types: OnceLock::new(),
+            vcalls: OnceLock::new(),
             funclets: OnceLock::new(),
         })
     }

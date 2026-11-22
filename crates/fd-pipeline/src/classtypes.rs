@@ -449,3 +449,21 @@ impl fd_analysis::types::ClassFacts for ClassModel<'_> {
         self.types.is_primary_ancestor(ClassId(base), ClassId(derived))
     }
 }
+
+impl ClassModel<'_> {
+    /// What a virtual call reaches by the class model: the one function when its receiver is
+    /// proven (`exact`: the address point stored into its vtable pointer; the slot's own
+    /// content, a thunk included), and the vtable type of the receiver's static class there.
+    pub(crate) fn resolve(&self, v: &fd_analysis::types::VirtualCall) -> (Option<u64>, Option<ClassId>) {
+        let resolved = v.exact.and_then(|address| {
+            let (_, table) = self.index.table_at(address)?;
+            let slot = self.index.slots(table).get(v.slot as usize)?;
+            (slot.function != 0).then_some(slot.function)
+        });
+        let table = v.class.and_then(|c| {
+            let t = self.types.table_class(self.index, ClassId(c), v.offset)?;
+            (v.slot < self.types.slot_count(t)).then_some(t)
+        });
+        (resolved, table)
+    }
+}

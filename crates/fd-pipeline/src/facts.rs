@@ -124,15 +124,10 @@ impl FactBuffers {
         for v in &types.vcalls {
             // A proven receiver: the function its table's slot holds (the IR calls exactly that
             // slot's value, read-only memory: premise P5).
-            let resolved = v.exact.and_then(|address| {
-                let (_, table) = classes?.index.table_at(address)?;
-                let slot = classes?.index.slots(table).get(v.slot as usize)?;
-                (slot.function != 0).then_some(fd_core::Va(slot.function))
-            });
-            let table = v.class.zip(classes).and_then(|(c, cx)| {
-                let t = cx.types.table_class(cx.index, ClassId(c), v.offset)?;
-                (v.slot < cx.types.slot_count(t)).then_some(t.0)
-            });
+            let (resolved, table) = classes
+                .map(|cx| crate::classtypes::ClassModel { index: cx.index, types: cx.types }.resolve(v))
+                .unwrap_or((None, None));
+            let (resolved, table) = (resolved.map(fd_core::Va), table.map(|t| t.0));
             self.vcalls.push((v.call, VcallFact { slot: v.slot, resolved, table }));
             self.receivers.push((v.call, v.receiver));
         }

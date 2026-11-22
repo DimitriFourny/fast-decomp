@@ -619,7 +619,7 @@ fn facts_and_names() {
         ParamFact { loc: ParamLoc::Reg(R2), ty: None, name: None, likely: true },
     ];
     let fields = [FieldFact { offset: 0x10, bits: 32, name: Some("value"), float: false }];
-    let structs = [StructFact { name: "node", fields: &fields }];
+    let structs = [StructFact { name: "node", fields: &fields, vptrs: &[] }];
     let (string, first, call_value, second, sum) =
         (Inst::from_u32(3), Inst::from_u32(5), Inst::from_u32(6), Inst::from_u32(21), Inst::from_u32(18));
     let calls = [
@@ -631,6 +631,7 @@ fn facts_and_names() {
             unset: &[],
             removable_stores: &[],
             narrow: &[],
+            vcall: None,
         },
         CallFact {
             call: second,
@@ -640,6 +641,7 @@ fn facts_and_names() {
             unset: &[],
             removable_stores: &[],
             narrow: &[],
+            vcall: None,
         },
     ];
     let values = [ValueFact {
@@ -1139,6 +1141,7 @@ fn variadic_narrow_unset_and_prepared_stores() {
         unset: &unset,
         removable_stores: &stores,
         narrow: &[],
+        vcall: None,
     }];
     let facts = Facts {
         params: Some(&params),
@@ -1203,6 +1206,7 @@ fn narrow_arguments_results_and_variables() {
             unset: &[],
             removable_stores: &[],
             narrow: &[],
+            vcall: None,
         },
         CallFact {
             call: second,
@@ -1212,6 +1216,7 @@ fn narrow_arguments_results_and_variables() {
             unset: &[],
             removable_stores: &[],
             narrow: &[(R2, 8)],
+            vcall: None,
         },
     ];
     let params = [ParamFact { loc: ParamLoc::Reg(fd_ir::test_isa::R1), ty: None, name: None, likely: false }];

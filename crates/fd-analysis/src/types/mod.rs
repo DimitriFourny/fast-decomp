@@ -232,6 +232,13 @@ pub struct TypeStats {
     pub library_views: u32,
     /// Steensgaard rounds that changed something.
     pub field_rounds: u32,
+    /// `this` has its class's layout (by the function's roles); views of a class layout.
+    pub this_typed: u32,
+    pub class_views: u32,
+    /// Virtual calls, those whose receiver's class is known, and those with a proven receiver.
+    pub vcalls: u32,
+    pub vcalls_class: u32,
+    pub vcalls_exact: u32,
 }
 
 /// Everything the type stage found in one function. Instruction ids refer to the function after

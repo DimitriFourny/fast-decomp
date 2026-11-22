@@ -122,6 +122,8 @@ pub struct FuncOutput<'w> {
     pub types: Option<&'w fd_analysis::types::Types>,
     /// The addresses the function's final IR uses (`fd_data::scan_function`), by address.
     pub data_uses: &'w [fd_data::Use],
+    /// The function's virtual call sites (CLASSES.md part 2), by address.
+    pub vcalls: &'w [fd_data::VcallSite],
 }
 
 /// What a caller does with the result register of a callee.
@@ -186,6 +188,8 @@ pub struct Worker {
     /// What the simplifier read from constant memory: (address, bytes), for `--verify`.
     folded: RefCell<Vec<(u64, u8)>>,
     data_uses: Vec<fd_data::Use>,
+    /// The virtual call sites of the function (CLASSES.md part 2), by address.
+    vcall_sites: Vec<fd_data::VcallSite>,
     /// The classes of `data_uses`, for the header.
     targets: Vec<fd_data::index::Target>,
     text: String,
@@ -246,6 +250,7 @@ impl Worker {
             mnemonics: Mnemonics::default(),
             folded: RefCell::new(Vec::new()),
             data_uses: Vec::new(),
+            vcall_sites: Vec::new(),
             targets: Vec::new(),
             text: String::new(),
             diagnostics: Vec::new(),
@@ -334,6 +339,7 @@ impl Worker {
             demand_sensitive: ok && self.demand_sensitive,
             types: (ok && self.analyzed).then_some(&self.facts.types),
             data_uses: if ok { &self.data_uses } else { &[] },
+            vcalls: if ok { &self.vcall_sites } else { &[] },
         }
     }
 
@@ -348,6 +354,7 @@ impl Worker {
     ) -> (State, Summary) {
         self.text.clear();
         self.data_uses.clear();
+        self.vcall_sites.clear();
         self.diagnostics.clear();
         self.stats = FuncStats::default();
         self.uses.clear();
@@ -449,6 +456,7 @@ impl Worker {
         }
         let t = fd_core::phase!("data");
         data::scan(&self.func, data.view, &mut self.data_uses);
+        self.record_vcalls(session, id);
         drop(t);
         self.lap(&mut clock, Stage::Data);
         let Some(text_options) = text_options else { return (State::Ok, summary) };
@@ -745,10 +753,11 @@ impl Worker {
     }
 
     fn emit_function(&mut self, session: &Session, data: DataCtx<'_>, size: u64, options: TextOptions) {
-        self.with_emit_input(session, data, size, options, |input, scratch, _, _, text| {
+        let stats = self.with_emit_input(session, data, size, options, |input, scratch, _, _, text| {
             let _t = fd_core::phase!("emit");
-            fd_emit::emit(input, text, scratch);
+            fd_emit::emit(input, text, scratch)
         });
+        self.stats.vcalls_printed = [stats.vcalls_class, stats.vcalls_generic, stats.vcalls_resolved];
     }
 
     /// `fd_emit::check_ast` on `equiv_runs` seeds (from the entry address; odd seeds let calls
@@ -777,6 +786,42 @@ impl Worker {
                 false
             }
         }
+    }
+
+    /// The virtual call sites of the function, for the cross references: static class, slot,
+    /// the resolved target, and the arguments the text passes.
+    fn record_vcalls(&mut self, session: &Session, id: FuncId) {
+        let model =
+            crate::classtypes::ClassModel { index: session.class_index(), types: session.class_types() };
+        let abi = session.abi();
+        let interface = &self.facts.interface;
+        for v in &self.facts.types.vcalls {
+            let (resolved, _) = model.resolve(v);
+            let (mut ints, mut vecs) = (0u8, 0u8);
+            if let Some(call) = interface.calls.iter().find(|c| c.call == v.call) {
+                for arg in interface.call_args(call) {
+                    if let fd_analysis::interface::Loc::Reg(r) = arg.loc {
+                        if abi.int_args.contains(&r) {
+                            ints = ints.saturating_add(1);
+                        } else if abi.vec_args.contains(&r) {
+                            vecs = vecs.saturating_add(1);
+                        }
+                    }
+                }
+            }
+            self.vcall_sites.push(fd_data::VcallSite {
+                function: id.index() as u32,
+                site: self.func.inst_va(v.call).0,
+                class: v.class.unwrap_or(fd_data::VcallSite::NO_CLASS),
+                offset: v.offset,
+                slot: v.slot,
+                resolved: resolved.unwrap_or(0),
+                // The receiver is always passed (FactBuffers::fill adds it).
+                int_args: ints.max(1),
+                vec_args: vecs,
+            });
+        }
+        self.vcall_sites.sort_unstable_by_key(|s| s.site);
     }
 
     /// Fills `uses` and `demand_sensitive` from the interface (see [`FuncOutput::uses`]).

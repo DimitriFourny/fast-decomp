@@ -128,6 +128,8 @@ pub struct FuncStats {
     pub loads_folded: u32,
     /// Calls and tail calls those folds made direct.
     pub calls_made_direct: u32,
+    /// Virtual calls printed through the receiver's class, generically (`VCALL`), resolved.
+    pub vcalls_printed: [u32; 3],
 }
 
 /// What the data index of a run holds (`docs/DATA.md`).
@@ -298,6 +300,13 @@ pub struct TypeTotals {
     pub fields: u64,
     pub adopted: u64,
     pub library_views: u64,
+    /// Functions whose `this` has its class's layout; class layout views (CLASSES.md part 2).
+    pub this_typed: u64,
+    pub class_views: u64,
+    /// Virtual calls recognised, with the receiver's class known, with a proven receiver.
+    pub vcalls: u64,
+    pub vcalls_class: u64,
+    pub vcalls_exact: u64,
 }
 
 impl TypeTotals {
@@ -310,6 +319,11 @@ impl TypeTotals {
         self.fields += u64::from(t.fields);
         self.adopted += u64::from(t.adopted);
         self.library_views += u64::from(t.library_views);
+        self.this_typed += u64::from(t.this_typed);
+        self.class_views += u64::from(t.class_views);
+        self.vcalls += u64::from(t.vcalls);
+        self.vcalls_class += u64::from(t.vcalls_class);
+        self.vcalls_exact += u64::from(t.vcalls_exact);
     }
 }
 
@@ -353,6 +367,10 @@ pub struct RunStats {
     pub class_layouts: crate::classdecl::ClassLayoutStats,
     /// Bytes of the structure declarations (`types.h`), when the sink takes them.
     pub types_bytes: u64,
+    /// Virtual call sites (CLASSES.md part 2), of a run over every function.
+    pub vcalls: crate::vcalls::VcallCounts,
+    /// Virtual calls printed through the receiver's class, generically, resolved.
+    pub vcalls_printed: [u64; 3],
     /// Wall time of the merge and of writing the declarations.
     pub unify_time: Duration,
     pub loads_folded: u64,
@@ -448,6 +466,9 @@ impl RunStats {
         self.types.add(&stats.types);
         self.loads_folded += u64::from(stats.loads_folded);
         self.calls_made_direct += u64::from(stats.calls_made_direct);
+        for (total, &n) in self.vcalls_printed.iter_mut().zip(&stats.vcalls_printed) {
+            *total += u64::from(n);
+        }
         for (total, &nanos) in self.stage_nanos.iter_mut().zip(&stats.nanos) {
             *total += nanos;
         }
@@ -569,6 +590,37 @@ impl RunStats {
             u.tags,
             u.fields,
             ms(self.unify_time)
+        );
+        let (l, v, p) = (&self.class_layouts, &self.vcalls, &self.vcalls_printed);
+        let _ = writeln!(
+            s,
+            "classes in the text: {} functions with a typed this, {} class views; layouts: {} classes with fields, {} fields ({} moved to a base, {} copied into a base subobject, {} beyond a known size); types.h {} bytes",
+            t.this_typed,
+            t.class_views,
+            l.classes,
+            l.fields,
+            l.moved,
+            l.copied,
+            l.beyond_size,
+            self.types_bytes
+        );
+        let _ = writeln!(
+            s,
+            "virtual calls: {} ({} with the receiver's class, {} proven receivers); printed {} through the class, {} generic, {} resolved; sites {} in {} functions ({} with a class, {} resolved); arguments vs the implementations: {} agree, {} differ ({} functions, {:.1} ms of thread time)",
+            t.vcalls,
+            t.vcalls_class,
+            t.vcalls_exact,
+            p[0],
+            p[1],
+            p[2],
+            v.sites,
+            v.functions,
+            v.with_class,
+            v.resolved,
+            v.args_agree,
+            v.args_differ,
+            v.rerun_functions,
+            v.rerun_nanos as f64 / 1e6
         );
         let _ = write!(
             s,
@@ -815,7 +867,33 @@ impl RunStats {
         j.u64_field("structs", u64::from(self.unify.structs));
         j.u64_field("merged_fields", u64::from(self.unify.fields));
         j.u64_field("merges_refused", u64::from(self.unify.refused));
+        j.u64_field("merges_refused_classes", u64::from(self.unify.refused_classes));
         j.f64_field("merge_seconds", secs(self.unify_time), 6);
+        j.u64_field("types_h_bytes", self.types_bytes);
+        j.end_object();
+        let (l, v, p) = (&self.class_layouts, &self.vcalls, &self.vcalls_printed);
+        j.object_field("class_types");
+        j.u64_field("this_typed", t.this_typed);
+        j.u64_field("class_views", t.class_views);
+        j.u64_field("layouts", l.classes);
+        j.u64_field("layout_fields", l.fields);
+        j.u64_field("moved_to_base", l.moved);
+        j.u64_field("copied_to_subobject", l.copied);
+        j.u64_field("beyond_size", l.beyond_size);
+        j.u64_field("vcalls", t.vcalls);
+        j.u64_field("vcalls_class", t.vcalls_class);
+        j.u64_field("vcalls_exact", t.vcalls_exact);
+        j.u64_field("printed_class", p[0]);
+        j.u64_field("printed_generic", p[1]);
+        j.u64_field("printed_resolved", p[2]);
+        j.u64_field("sites", v.sites);
+        j.u64_field("site_functions", v.functions);
+        j.u64_field("sites_with_class", v.with_class);
+        j.u64_field("sites_resolved", v.resolved);
+        j.u64_field("args_agree", v.args_agree);
+        j.u64_field("args_differ", v.args_differ);
+        j.u64_field("rerun_functions", v.rerun_functions);
+        j.f64_field("rerun_seconds", v.rerun_nanos as f64 / 1e9, 6);
         j.end_object();
         j.object_field("data");
         j.u64_field("loads_folded", self.loads_folded);

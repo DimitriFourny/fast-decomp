@@ -54,6 +54,15 @@ pub(super) fn classes(s: &mut TypeScratch, out: &mut Types) {
         out.vcalls[i].class =
             s.shapes.view_of(root).and_then(|v| out.views.get(v as usize)).and_then(|v| v.tag.class_id());
     }
+    out.stats.vcalls = out.vcalls.len() as u32;
+    out.stats.vcalls_class = out.vcalls.iter().filter(|v| v.class.is_some()).count() as u32;
+    out.stats.vcalls_exact = out.vcalls.iter().filter(|v| v.exact.is_some()).count() as u32;
+    out.stats.class_views = out.views.iter().filter(|v| v.tag.class_id().is_some()).count() as u32;
+    if let Some((value, class)) = s.this_value {
+        let root = find(&mut s.parent, value.as_u32());
+        let view = s.shapes.view_of(root).and_then(|v| out.views.get(v as usize));
+        out.stats.this_typed = u32::from(view.is_some_and(|v| v.tag == super::Tag::class(class)));
+    }
 }
 
 /// `load(vptr + 8·k)` (64 bits) of a 64-bit `vptr = load(..)`: (the vptr's load, k).
