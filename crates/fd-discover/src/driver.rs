@@ -885,10 +885,9 @@ impl<'a, I: Isa> Driver<'a, I> {
         let ctx = &self.ctx;
         let mut data = ctx.data.clone();
         for func in self.funcs.iter().filter(|f| f.alive) {
-            for table in &func.data.tables {
-                let bytes = u64::from(table.targets_len) * u64::from(table.entry.size);
-                let start = ctx.space.rva(table.table_va);
-                let end = table.table_va.checked_add(bytes).and_then(|end| ctx.space.rva(end));
+            for &(va, bytes) in func.data.tables.iter().flat_map(|t| &t.extent).filter(|e| e.1 != 0) {
+                let start = ctx.space.rva(va);
+                let end = va.checked_add(bytes).and_then(|end| ctx.space.rva(end));
                 if let (Some(start), Some(end)) = (start, end)
                     && ctx.space.is_code(start)
                 {

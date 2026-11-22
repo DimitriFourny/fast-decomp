@@ -157,6 +157,9 @@ pub(crate) struct TableProof {
     /// only confined by a mask or a zero extension to more values than there are plausible
     /// entries), and the table was taken to end before the first implausible entry. Heuristic.
     pub truncated: bool,
+    /// The bytes the table occupies, `(address, length)`: the target table, and for a two-level
+    /// table the index table (`(0, 0)` otherwise).
+    pub extent: [(u64, u64); 2],
 }
 
 /// What the prover may ask about the function it works on.

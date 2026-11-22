@@ -913,6 +913,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
                         targets_len: table.targets.len() as u32,
                         jump: run.last,
                         truncated: table.truncated,
+                        extent: table.extent,
                     });
                     progress = true;
                 }

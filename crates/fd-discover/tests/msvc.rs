@@ -117,7 +117,9 @@ fn two_level(tables: Option<(&[u64], &[u8])>) -> (Vec<u8>, Vec<u64>) {
 
 /// MSVC's two-level switch (a byte table of case numbers, then a table of image-relative
 /// targets, both in `.text` behind the function) whose dispatch block two guarded ways reach:
-/// each way bounds the selector on its own (11 on one, 6 on the other).
+/// each way bounds the selector on its own (11 on one, 6 on the other). And the bytes the
+/// tables occupy are what the index and the selector read, not one entry per selector value
+/// of the second table: the leaf function behind them is found.
 #[test]
 fn a_two_level_switch_dispatched_from_two_guarded_ways() {
     let (_, at) = two_level(None);
@@ -143,4 +145,5 @@ fn a_two_level_switch_dispatched_from_two_guarded_ways() {
     let targets: Vec<u64> = graph.table_targets(id).iter().map(|t| t.0).collect();
     assert_eq!(targets, index.iter().map(|&i| at[3 + usize::from(i)]).collect::<Vec<_>>());
     assert!(graph.table(id).bound_proven);
+    assert!(is_function(&program, at[10]), "the leaf behind the tables: {:?}", program.diagnostics());
 }

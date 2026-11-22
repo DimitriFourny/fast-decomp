@@ -961,6 +961,8 @@ fn classify(m: &Machine<'_>, image: &Image, target: V, check: &mut dyn TargetChe
 
     let end = if guarded { None } else { check.next_table(load.table) };
     let mut targets = Vec::with_capacity(max as usize + 1);
+    // Highest entry of the target table that a selector value reads.
+    let mut last_entry = 0;
     for i in 0..=max {
         let at = load.table.wrapping_add(i.wrapping_mul(u64::from(encoding.size)));
         if first_level.is_none() && end.is_some_and(|end| at >= end) {
@@ -970,6 +972,7 @@ fn classify(m: &Machine<'_>, image: &Image, target: V, check: &mut dyn TargetChe
             Some(first) => read_entry(image, first.table, first.size, i),
             None => Some(i),
         };
+        last_entry = last_entry.max(entry_index.unwrap_or(0));
         let raw = entry_index.and_then(|k| {
             if encoding.size == 8 {
                 read_pointer_entry(image, load.table, k)
@@ -989,12 +992,21 @@ fn classify(m: &Machine<'_>, image: &Image, target: V, check: &mut dyn TargetChe
     if truncated && targets.len() < MIN_UNPROVEN_ENTRIES {
         return unresolved;
     }
+    let size = u64::from(encoding.size);
+    let extent = match first_level {
+        Some(first) => [
+            (load.table, (last_entry + 1) * size),
+            (first.table, targets.len() as u64 * u64::from(first.size)),
+        ],
+        None => [(load.table, targets.len() as u64 * size), (0, 0)],
+    };
     JumpProof::Table(TableProof {
         table_va: load.table,
         entry: encoding,
         load_va: first_level.map_or(load.va, |first| first.va),
         targets,
         truncated,
+        extent,
     })
 }
 

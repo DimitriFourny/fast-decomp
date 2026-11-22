@@ -149,6 +149,8 @@ pub(crate) struct TableRec {
     /// Address of the jump instruction.
     pub jump: u32,
     pub truncated: bool,
+    /// `TableProof::extent`.
+    pub extent: [(u64, u64); 2],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
