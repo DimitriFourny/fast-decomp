@@ -29,7 +29,7 @@ PATTERNS = [
     # 5. structures and fields
     ("field_addr_cast", r"\(void \*\)\(\(uint64_t\)\w+ \+ \d+\)"),
     ("int_ptr_plus", r"\(uint64_t\)a\d+ \+ (?:0x)?[0-9a-f]+"),
-    ("field_access", r"->field_0x"),
+    ("field_access", r"->(?:field_0x|f0x)"),
     ("raw_mem_access", r"\*\((?:u?int\d+|double|float)_u \*\)"),
     ("as_bits", r"\bas_(?:u64|u32|f64|f32)\("),
     ("as_roundtrip", r"\bas_(?:u64|u32)\(as_f(?:64|32)\(|\bas_f(?:64|32)\(as_u(?:64|32)\("),
@@ -158,9 +158,9 @@ def count_types(text, counts):
     """Structure declarations: total, empty ones, padding lines, bytes."""
     counts["types_bytes"] += len(text.encode())
     counts["structs"] += len(re.findall(r"^struct \w+ \{", text, re.M))
-    counts["structs_empty"] += len(re.findall(r"== 0, \"layout", text))
+    counts["structs_empty"] += len(re.findall(r"== 0, \"", text))
     counts["pad_lines"] += len(re.findall(r"^\s+uint8_t _pad_0x", text, re.M))
-    counts["field_lines"] += len(re.findall(r"^\s+u?int\d+_t field_", text, re.M))
+    counts["field_lines"] += len(re.findall(r"^\s+u?int\d+_t (?:field_|f0x)", text, re.M))
     counts["aliases"] += len(re.findall(r"^#define s_", text, re.M))
 
 

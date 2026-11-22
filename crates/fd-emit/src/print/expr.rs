@@ -141,6 +141,8 @@ impl Printer<'_> {
                 },
                 Expr::FrameAddr(_) => Repr::P,
                 Expr::Call(effect) if untyped_import_call(input, &ast.effects[effect]) => Repr::P,
+                // `p + c` where `p`'s structure has a field at `c`: `&p->field`.
+                Expr::Op { op: Op::Add, args, .. } if field_at(ast, input, args).is_some() => Repr::P,
                 Expr::Seq { value, .. } => get(value),
                 // A shift whose count may reach the width is a helper call.
                 Expr::Op { op: Op::Shl | Op::LShr | Op::AShr, sub, args, .. }
@@ -459,6 +461,14 @@ impl Printer<'_> {
                 }
             }
             Expr::Var(var) => self.var_name(var),
+            Expr::Op { op: Op::Add, args, .. } if self.repr(id) == Repr::P && field_at(ast, self.input, args).is_some() => {
+                let Some((var, offset, bits)) = field_at(ast, self.input, args) else { return };
+                let parens = ctx.prec > P_UNARY;
+                self.open(parens);
+                self.out.push('&');
+                self.field(var, offset, bits, true);
+                self.close(parens);
+            }
             Expr::FrameAddr(offset) => self.frame_address(offset, ctx),
             Expr::Load(addr) => self.load(addr, bits, Want::Z, ctx),
             Expr::Undef(site) => {
@@ -1403,6 +1413,16 @@ fn count_in_range(ast: &crate::Ast, count: ExprId, bits: u32) -> bool {
         }
         _ => false,
     }
+}
+
+/// The field `args` (of an `add`) is the address of: a pointer variable whose structure has a
+/// field at the constant offset (the first one there), as (variable, offset, width).
+fn field_at(ast: &crate::Ast, input: &crate::EmitInput<'_>, args: [ExprId; 3]) -> Option<(crate::VarId, u64, u32)> {
+    let (Expr::Var(var), Expr::Const(offset)) = (ast.expr(args[0]), ast.expr(args[1])) else { return None };
+    let VarClass::Pointer(index) = ast.vars[var].class else { return None };
+    let record = input.facts.structs.get(index as usize)?;
+    let field = record.fields.iter().find(|f| u64::from(f.offset) == offset)?;
+    Some((var, offset, u32::from(field.bits)))
 }
 
 fn get_or(reprs: &[Repr], id: ExprId) -> Repr {

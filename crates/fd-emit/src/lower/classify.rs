@@ -531,7 +531,7 @@ impl Lower<'_, '_> {
                 if self.t.uses[inst] == 0 {
                     // Kept for its trap alone.
                     Class::Stmt
-                } else if is_cast(op)
+                } else if (is_cast(op) || self.is_field_address(inst))
                     && data.lane().is_scalar()
                     && self.t.uses[inst] >= 2
                     && self.cast_operand_is_variable(func.args(inst)[0])
@@ -556,6 +556,30 @@ impl Lower<'_, '_> {
             *pending = Inst::NONE;
         }
         class
+    }
+
+    /// Whether `inst` is `p + c` for a pointer `p` whose structure has a field at offset `c`: the
+    /// address of that field, rebuilt at every use like a cast so that the accesses through it
+    /// print as `p->field` (it reads `p` wherever it is repeated, which liveness sees).
+    fn is_field_address(&self, inst: Inst) -> bool {
+        let func = self.func;
+        if func.op(inst) != Op::Add || self.facts.structs.is_empty() {
+            return false;
+        }
+        let (base, offset) = (func.args(inst)[0], func.args(inst)[1]);
+        let Some(offset) = func.const_u64(offset) else { return false };
+        let base = self.through(base);
+        let pointee = match func.op(base) {
+            Op::EntryReg => {
+                let reg = func.inst(base).reg();
+                self.facts.params.and_then(|params| {
+                    params.iter().find(|p| p.loc == crate::ParamLoc::Reg(reg)).and_then(|p| p.ty)
+                })
+            }
+            _ => self.facts.value_index(base).and_then(|i| self.facts.values.get(i as usize)?.ty),
+        };
+        let Some(crate::TypeHint::Ptr { pointee: Some(index) }) = pointee else { return false };
+        self.facts.structs.get(index as usize).is_some_and(|s| s.fields.iter().any(|f| u64::from(f.offset) == offset))
     }
 
     /// Whether the operand of a cast is a variable (directly, or as a repeated `EntryReg`), so
