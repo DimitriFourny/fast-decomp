@@ -203,12 +203,16 @@ Demangler, one thread, release build: 2.4 µs per Itanium name of node (105,295 
 0.5 µs, full form 1.0 µs, short form and identifier the rest).
 
 The session's table is built on first use, before a run's function phase, beside the data statics
-(both use the pool): node (180,000 symbol entries, about 140,000 distinct names), 6 threads on the
-shared VM under load from other agents: about 30 ms collecting, 90 ms demangling, 55 ms
-identifiers, 40 ms duplicates and indexes; `bench` reports what it adds as the `names` phase:
-0.23 s (load average 5–7 on 6 cores; the parallel part needs about 0.5 s of CPU). Peak RSS of a
-node bench: +50 MB (860 → 910 MB). Godot (2 symbols, 597 imports): 2 ms. Queries allocate nothing:
-a hash lookup or a binary search. The PDBs of the corpus read in 2–4 ms, node's DWARF in 13 ms.
+(both use the pool). `cargo run --release -p fd-pipeline --example names_bench -- FILE --jobs N`
+prints its wall and CPU time. node (104,144 functions, 77,848 of them demangled; about 140,000
+distinct names with the data symbols): 0.49–0.52 s of CPU in all; on 6 threads, under load from
+other agents, 0.23 s of wall time at a load average of 4 to 7, and 0.5–0.6 s at 10 to 14 (no
+parallel speed-up left). Its sequential part (identifier groups, the indexes, the address
+numbering) is about 0.1 s of that CPU, so an idle 6-core machine should take about 0.17 s: not
+measured, the VM was never idle. `bench` reports what the table adds to a run as the `names` phase.
+Peak RSS of a node bench: +40 to +60 MB (830–860 → 890–920 MB). Godot (2 symbols, 597 imports):
+7 ms of CPU; sqlite-pe-O2.exe with its PDB 3 ms. Queries allocate nothing: a hash lookup or a
+binary search. The corpus PDBs read in 2–4 ms, node's DWARF in 10–16 ms.
 
 ## 6. Corpus results
 
