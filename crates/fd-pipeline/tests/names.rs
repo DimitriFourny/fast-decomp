@@ -146,6 +146,11 @@ fn names_and_parameters_from_dwarf() {
     assert_eq!(session.param_name(scale, 0), Some("value"));
     assert_eq!(session.param_name(scale, 1), Some("factor"));
     assert_eq!(session.param_name(scale, 2), None);
+    // By argument register: System V's first and second integer registers.
+    let abi = session.abi();
+    assert_eq!(session.param_name_in(scale, abi.int_args[0]), Some("value"));
+    assert_eq!(session.param_name_in(scale, abi.int_args[1]), Some("factor"));
+    assert_eq!(session.param_name_in(scale, abi.vec_args[0]), None);
     assert_eq!(session.names().function_name(scale).source, Some(NameSource::Symbol));
     if !status.is_ok_and(|s| s.success()) {
         eprintln!("skipped the stripped part: no objcopy");

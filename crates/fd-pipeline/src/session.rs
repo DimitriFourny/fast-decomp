@@ -337,6 +337,44 @@ impl Session {
         (!p.name.is_empty()).then_some(p.name.as_str())
     }
 
+    /// The name the debug information gives the parameter function `id` receives in argument
+    /// register `reg`: on Win64 the parameter at the register's position (`rcx`/`xmm0` first),
+    /// on System V the `k`-th integer (or floating-point) parameter for the `k`-th integer (or
+    /// vector) argument register. `None` when a structure or `long double` comes first (its
+    /// registers are not known from its class), for stack arguments, and without debug names.
+    pub fn param_name_in(&self, id: FuncId, reg: fd_ir::RegId) -> Option<&str> {
+        use fd_names::debug::ParamClass;
+        let params = self.debug_function(id)?.params.as_ref()?;
+        let int = self.abi.int_args.iter().position(|&r| r == reg);
+        let vec = self.abi.vec_args.iter().position(|&r| r == reg);
+        let index = if self.abi.args_share_positions {
+            int.or(vec)?
+        } else {
+            let (k, class) = match (int, vec) {
+                (Some(k), _) => (k, ParamClass::Int),
+                (None, Some(k)) => (k, ParamClass::Float),
+                _ => return None,
+            };
+            let mut seen = 0;
+            let mut found = None;
+            for (j, p) in params.iter().enumerate() {
+                if p.class == ParamClass::Other {
+                    return None;
+                }
+                if p.class == class {
+                    if seen == k {
+                        found = Some(j);
+                        break;
+                    }
+                    seen += 1;
+                }
+            }
+            found?
+        };
+        let p = params.get(index)?;
+        (!p.name.is_empty()).then_some(p.name.as_str())
+    }
+
     /// The image as the data index reads it (`fd_data::View`): built in about a millisecond per
     /// 100,000 functions, so callers make one per run.
     pub fn view(&self) -> View<'_> {

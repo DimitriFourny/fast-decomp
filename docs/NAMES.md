@@ -189,10 +189,12 @@ functions whose location is one `DW_OP_addr`/`DW_OP_addrx`. Not read: line table
 type units, split DWARF, references to other units, `.gnu_debuglink` files; compressed sections are
 reported and skipped. 100,000 mutants of a fixture's debug sections: no panic, at most 2 ms.
 
-**Parameters for the emitter.** `Session::param_name(id, index)` (declaration order) and
-`Session::debug_function(id)` (all parameters with type text and a class: `Int`, `Float`, `Other`,
-for mapping declaration order to argument registers) expose them; `fd-pipeline/src/facts.rs`
-(owned by the emitter's work) would set `ParamFact::name` from them. The header prints the
+**Parameters for the emitter.** `Session::param_name(id, index)` (declaration order),
+`Session::param_name_in(id, reg)` (the parameter an argument register carries: Win64 by position,
+System V by position within the register's class, `None` past a structure passed by value) and
+`Session::debug_function(id)` (all parameters with type text and a class: `Int`, `Float`, `Other`)
+expose them; `fd-pipeline/src/facts.rs` (the emitter's facts) would take `ParamFact::name` from
+`param_name_in` when the interface gives none. The header prints the
 prototype: ` * debug info (dwarf): int scale(int value, int factor)`.
 
 ## 5. Performance

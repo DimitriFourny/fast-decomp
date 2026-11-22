@@ -755,8 +755,17 @@ fn function_type(ipi: Option<&Types>, item: u32) -> Option<u32> {
 }
 
 /// Parameter names from the `S_LOCAL` records: given to the procedure type's parameters when
-/// the counts agree; the list itself when the type is unknown.
+/// the counts agree (`this` added first for a member function); the list itself when the type is
+/// unknown.
 fn merge_parameters(f: &mut DebugFunction, locals: &[DebugParam]) {
+    // A member function's type lists its parameters without `this`, which its locals have
+    // first.
+    if let (Some(params), Some(this)) = (&mut f.params, locals.first())
+        && locals.len() == params.len() + 1
+        && this.name == "this"
+    {
+        params.insert(0, this.clone());
+    }
     match &mut f.params {
         Some(params) if params.len() == locals.len() => {
             for (p, l) in params.iter_mut().zip(locals) {
