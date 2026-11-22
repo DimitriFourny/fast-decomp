@@ -23,6 +23,8 @@ pub(crate) struct PresentScratch {
     semantic_slots: Vec<(RegSet, RegSet)>,
     likely_roots: Vec<Inst>,
     direct: Vec<u8>,
+    /// `FrameInfo::calls` by instruction: (call, index), sorted.
+    call_index: Vec<(Inst, u32)>,
     /// Per argument slot: the bits of the entry value the semantic and result markings demand.
     entry_bits: [u128; 16],
     /// The `va_start` register save area: first saved integer slot, and the area's entry offset.
@@ -57,6 +59,9 @@ pub(crate) fn present(
     stats: &mut InterfaceStats,
 ) {
     untouched_since_entry(func, cfg, &mut s.untouched);
+    s.call_index.clear();
+    s.call_index.extend(frame.calls.iter().enumerate().map(|(i, c)| (c.inst, i as u32)));
+    s.call_index.sort_unstable();
     let mut forwarded_params = RegSet::EMPTY;
     s.semantic_slots.clear();
     for &block in cfg.rpo() {
@@ -141,7 +146,7 @@ pub(crate) fn present(
     direct_uses(func, marks, out, &s.semantic_slots, &mut s.direct);
     call_results(func, abi, ctx, out, marks, &s.direct);
     params(func, cfg, abi, ctx, frame, out, marks, forwarded_params, RegSet::EMPTY, s);
-    self_calls(func, abi, frame, out);
+    self_calls(func, abi, frame, &s.call_index, out);
     summary.params = shape_of(abi, out);
     summary.result = out.result.shape;
     for call in &out.calls {
@@ -158,7 +163,13 @@ pub(crate) fn present(
 
 /// A call of the function itself (its own call-graph cycle: no summary) takes the arguments of
 /// the parameter list just decided, with that list's evidence, and returns its result.
-fn self_calls(func: &Function, abi: &AbiDesc, frame: &FrameInfo, out: &mut Interface) {
+fn self_calls(
+    func: &Function,
+    abi: &AbiDesc,
+    frame: &FrameInfo,
+    call_index: &[(Inst, u32)],
+    out: &mut Interface,
+) {
     let rab = i64::from(abi.return_address_bytes);
     for c in 0..out.calls.len() {
         let call = out.calls[c];
@@ -166,7 +177,7 @@ fn self_calls(func: &Function, abi: &AbiDesc, frame: &FrameInfo, out: &mut Inter
             continue;
         }
         let first = out.args.len() as u32;
-        let call_frame = frame.calls.iter().find(|f| f.inst == call.call);
+        let call_frame = call_frame_of(frame, call_index, call.call);
         for p in 0..out.params.len() {
             let param = out.params[p];
             let arg = match param.loc {
@@ -201,6 +212,16 @@ fn self_calls(func: &Function, abi: &AbiDesc, frame: &FrameInfo, out: &mut Inter
             _ => [None, None],
         };
     }
+}
+
+/// The stack facts of call `inst` (`index`: `FrameInfo::calls` by instruction).
+fn call_frame_of<'f>(
+    frame: &'f FrameInfo,
+    index: &[(Inst, u32)],
+    inst: Inst,
+) -> Option<&'f crate::stack::CallFrame> {
+    let at = index.binary_search_by_key(&inst, |e| e.0).ok()?;
+    frame.calls.get(index[at].1 as usize)
 }
 
 /// Forward "may still hold its entry value" over the blocks.
@@ -320,7 +341,7 @@ fn call_args(
     let target = site.target;
     let callee = ctx.callees.map_or(Callee::Unknown, |c| c.callee(func.inst_va(inst), target));
     let first = out.args.len() as u32;
-    let call_frame = if tail { None } else { frame.calls.iter().find(|c| c.inst == inst) };
+    let call_frame = if tail { None } else { call_frame_of(frame, &s.call_index, inst) };
     let call_sp = call_frame.and_then(|c| c.sp);
     let rab = i64::from(abi.return_address_bytes);
     // Pushes the argument at callee-relative stack offset `off`.
@@ -674,7 +695,7 @@ fn prefix(
         }
         last_int == Some(abi.int_args.len() - 1)
     };
-    if full && let Some(call) = frame.calls.iter().find(|c| c.inst == inst) {
+    if full && let Some(call) = call_frame_of(frame, &s.call_index, inst) {
         let rab = i64::from(abi.return_address_bytes);
         for arg in frame.call_args(call) {
             let off = call.sp.map_or(0, |sp| arg.offset - sp + rab);

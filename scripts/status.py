@@ -74,6 +74,28 @@ def tables(rows, jobs):
             f"| `{name}` | {n['unlifted_insts']:,} | {top} | {n['unresolved_jumps']:,} | {n['unknown_block_ends']:,} | "
             f"{n['unproven_tables']:,} | {n['c_gotos']:,} | {n['labels']:,} | {n['internal_errors']} |"
         )
+    out.append("\nInterfaces (`fd-analysis` interface stage; IR sizes per machine instruction):\n")
+    out.append(
+        "| Binary | IR optimized / analyzed | calldef / param share | Snapshot registers per call / per return | Calls: summary / prototype / unknown | Argument lists proven | Parameters proven / likely | Results void / value proven / likely / undecided | Variadic | Frame fully proven | Demand reruns |"
+    )
+    out.append("| --- | --- | --- | --- | --- | ---: | --- | --- | ---: | ---: | ---: |")
+    for name, r in rows:
+        i = r.get("interface")
+        if not i:
+            continue
+        insts = max(r["machine_insts"], 1)
+        analyzed = max(r.get("analyzed_insts", 0), 1)
+        calls = max(i["calls"], 1)
+        pct = lambda n, d: f"{100.0 * n / max(d, 1):.1f} %"
+        out.append(
+            f"| `{name}` | {r['opt_insts'] / insts:.2f} / {r.get('analyzed_insts', 0) / insts:.2f} | "
+            f"{pct(i['calldefs'], analyzed)} / {pct(i['params'], analyzed)} | "
+            f"{i['call_operands'] / calls:.2f} / {i['return_operands'] / max(i['returns'], 1):.2f} | "
+            f"{pct(i['calls_summary'], calls)} / {pct(i['calls_proto'], calls)} / {pct(i['calls_unknown'], calls)} | "
+            f"{i['calls_proven_args']:,} | {i['params_proven']:,} / {i['params_likely']:,} | "
+            f"{i['result_void']:,} / {i['result_value_proven']:,} / {i['result_value_likely']:,} / {i['result_unknown']:,} | "
+            f"{i['variadic']:,} | {i['frame_proven']:,} | {i.get('demand_reruns', 0):,} |"
+        )
     return "\n".join(out) + "\n"
 
 

@@ -201,13 +201,25 @@ pub(crate) fn classify(
     let unwritten = ctx.written.map_or(RegSet::EMPTY, |w| tracked.difference(w));
     // Per register: seen at some exit as each kind; `Entry` at every exit.
     let mut seen = Seen { all_entry: tracked, value_everywhere: tracked, ..Seen::default() };
+    // `FrameInfo::exits` lists the exits in the order this walk meets them, mostly: a cursor
+    // makes the lookup linear in the usual case.
+    let mut exit_cursor = 0;
     for exit in &scratch.exits {
         let data = func.inst(exit.inst);
         let reads = func.site_reads(data.site());
         let args = func.args(exit.inst);
         let head = args.len() - reads.len();
-        let preserved_by_stack =
-            frame.exits.iter().find(|e| e.inst == exit.inst).map_or(RegSet::EMPTY, |e| e.preserved);
+        let preserved_by_stack = frame
+            .exits
+            .get(exit_cursor..)
+            .and_then(|rest| rest.iter().position(|e| e.inst == exit.inst).map(|p| (p, rest[p].preserved)))
+            .map_or_else(
+                || frame.exits.iter().find(|e| e.inst == exit.inst).map_or(RegSet::EMPTY, |e| e.preserved),
+                |(p, preserved)| {
+                    exit_cursor += p + 1;
+                    preserved
+                },
+            );
         for reg in tracked.iter() {
             let mut forwarded = false;
             let kind = if exit.unknown {
