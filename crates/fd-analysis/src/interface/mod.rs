@@ -202,20 +202,22 @@ impl Summary {
 
 /// The sound sets of code nothing is known about, as the target of a tail call: it may read
 /// every register a call may change or must preserve (the stack pointer and the status flags
-/// aside: compiled code reads no flag it did not set), and it may leave each of them holding a
-/// new value. The state no call changes (`df`, `mxcsr`, the segment bases: premises P2, P3) is
-/// preserved; the status flags are clobbered.
+/// aside: compiled code reads no flag it did not set), and it may leave each register a call may
+/// change holding a new value. It preserves the callee-saved registers (premise P1, as an
+/// unknown callee) and the state no call changes (`df`, `mxcsr`, the segment bases: premises
+/// P2, P3); the status flags are clobbered.
 pub fn opaque_summary(isa: &IsaDesc, abi: &AbiDesc) -> Summary {
-    let mut all = abi.call_clobbers.union(abi.callee_saved);
-    all.remove(abi.sp);
+    let mut reads = abi.call_clobbers.union(abi.callee_saved);
+    reads.remove(abi.sp);
     let mut flags = RegSet::EMPTY;
-    for reg in all.iter() {
+    for reg in reads.iter() {
         if isa.reg(reg).is_some_and(|d| d.class == RegClass::Flag) {
             flags.insert(reg);
         }
     }
-    let all = all.difference(flags);
-    Summary { known: true, reads: all, writes: all, clobbers: flags, ..Summary::default() }
+    let reads = reads.difference(flags);
+    let writes = abi.call_clobbers.difference(flags);
+    Summary { known: true, reads, writes, clobbers: flags, ..Summary::default() }
 }
 
 /// The first assumption of a tail cycle's fixpoint about each member (INTERFACE.md section 2):

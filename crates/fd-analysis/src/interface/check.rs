@@ -148,10 +148,7 @@ pub fn check_summary(
             }
         }
     }
-    // After an unresolved jump nothing is proven about any register a call may change.
-    let mut changeable = tracked;
-    changeable.remove(abi.sp);
-    if has_ijump && let Some(reg) = preserved.intersection(changeable).iter().find(|&r| !flag(r)) {
+    if has_ijump && let Some(reg) = preserved.intersection(abi.call_clobbers).iter().next() {
         return Err(format!("{} called preserved in a function with an unresolved jump", name(reg)));
     }
     Ok(())

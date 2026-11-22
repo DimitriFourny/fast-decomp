@@ -15,7 +15,7 @@ pub(crate) enum Kind {
     Clobber,
     /// Anything else: a value a caller may read.
     Value,
-    /// Not visible (not in the snapshot, an unresolved jump): anything.
+    /// Not visible (not in the snapshot, an unresolved jump): the ABI's default applies.
     Unknown,
 }
 
@@ -253,7 +253,7 @@ pub(crate) fn classify(
             seen.record(reg, kind, forwarded);
         }
     }
-    let Seen { all_entry, any_value, any_unknown, any_void, value_everywhere, forwarded } = seen;
+    let Seen { all_entry, any_value, any_unknown, any_clobber, any_void, value_everywhere, forwarded } = seen;
 
     if out.returning == 0 {
         // No exit to look at (the function does not return, or returns only through an unresolved
@@ -265,9 +265,8 @@ pub(crate) fn classify(
     // The ABI's defaults (premise P1), refined only by what the exits prove: a register holding
     // its entry value at every exit is preserved; a result register that holds no value at any
     // exit is clobbered; a callee-saved register not proven preserved is written (whatever it
-    // holds, it is not claimed to be the caller's value; after an unresolved jump nothing is
-    // proven). A volatile register that is not a result is clobbered as for any callee: the
-    // code after a call does not depend on it.
+    // holds, it is not claimed to be the caller's value). A volatile register that is not a
+    // result is clobbered as for any callee: the code after a call does not depend on it.
     let mut writes = RegSet::EMPTY;
     let mut clobbers = RegSet::EMPTY;
     for reg in tracked.iter() {
@@ -275,7 +274,12 @@ pub(crate) fn classify(
             continue;
         }
         if abi.callee_saved.contains(reg) {
-            writes.insert(reg);
+            if any_value.contains(reg) || any_clobber.contains(reg) {
+                writes.insert(reg);
+            }
+            // Otherwise `Entry` at every visible exit and unknown only after an unresolved jump:
+            // preserved by P1 there (code nothing is known about preserves the callee-saved
+            // registers, as an unknown callee does).
         } else if dflt_writes.contains(reg) {
             if any_value.contains(reg) || any_unknown.contains(reg) {
                 writes.insert(reg);
@@ -305,6 +309,7 @@ struct Seen {
     all_entry: RegSet,
     any_value: RegSet,
     any_unknown: RegSet,
+    any_clobber: RegSet,
     any_void: RegSet,
     value_everywhere: RegSet,
     forwarded: RegSet,
@@ -321,7 +326,11 @@ impl Seen {
         match kind {
             Kind::Value => self.any_value.insert(reg),
             Kind::Unknown => self.any_unknown.insert(reg),
-            Kind::Clobber | Kind::Entry => self.any_void.insert(reg),
+            Kind::Clobber => {
+                self.any_void.insert(reg);
+                self.any_clobber.insert(reg)
+            }
+            Kind::Entry => self.any_void.insert(reg),
         };
         if forwarded {
             self.forwarded.insert(reg);

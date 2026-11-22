@@ -335,11 +335,12 @@ fn a_callee_saved_register_not_restored_is_written() {
     assert!(run.facts.summary.writes.contains(RBX));
 }
 
-/// An unresolved jump: its continuation reads the argument registers (the vector ones included,
-/// which its snapshot does not list) but not the other general registers, and every volatile
-/// register is the ABI's default there.
+/// An unresolved jump: its continuation is code nothing is known about. It may read every
+/// register its snapshot lists (and the vector argument registers, which the snapshot does not
+/// list); after it every register is the ABI's default (premise P1: the callee-saved ones are
+/// preserved).
 #[test]
-fn an_unresolved_jump_reads_the_argument_registers() {
+fn an_unresolved_jump_reads_every_listed_register() {
     let run = run_sysv(
         "
         b0:
@@ -353,7 +354,7 @@ fn an_unresolved_jump_reads_the_argument_registers() {
     );
     let s = &run.facts.summary;
     assert!(s.reads.contains(RDI) && s.reads.contains(XMM0) && s.reads.contains(R9));
-    assert!(!s.reads.contains(RBX) && !s.reads.contains(R10));
+    assert!(s.reads.contains(RBX) && s.reads.contains(R10), "{:?}", s.reads);
     assert!(s.writes.contains(RAX) && s.clobbers.contains(RCX));
     assert!(!s.writes.contains(RBX) && !s.clobbers.contains(RBX), "callee-saved: premise P1");
 }
