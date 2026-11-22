@@ -13,8 +13,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::code::{self, Base as StoreBase, Callee, CodeFacts, Event, Val};
 use crate::rtti::{self, Layout, Rtti};
 use crate::{
-    Base, Class, ClassId, ClassIndex, ClassTable, DerivedName, Hierarchy, MethodKind, NameSource, Role,
-    Slot, Stats, Status, Structor, StructorEvidence, StructorKind,
+    Base, Class, ClassId, ClassIndex, ClassTable, DerivedName, Hierarchy, MethodKind, NameSource, Role, Slot,
+    Stats, Status, Structor, StructorEvidence, StructorKind,
 };
 
 /// What the model is built from.
@@ -89,7 +89,8 @@ const DEALLOC: &[&str] = &[
     "??_V@YAXPEAX_K@Z",
 ];
 /// The deallocation functions whose second argument is the object's size.
-const SIZED_DEALLOC: &[&str] = &["_ZdlPvm", "_ZdlPvj", "_ZdlPvy", "_ZdlPvmSt11align_val_t", "??3@YAXPEAX_K@Z"];
+const SIZED_DEALLOC: &[&str] =
+    &["_ZdlPvm", "_ZdlPvj", "_ZdlPvy", "_ZdlPvmSt11align_val_t", "??3@YAXPEAX_K@Z"];
 const ALLOC: &[&str] = &[
     "_Znwm",
     "_Znwj",
@@ -172,7 +173,8 @@ pub(crate) fn build(input: &Input<'_>) -> ClassIndex {
     let view = input.view;
     let vt = input.vtables;
     let mut stats = Stats::default();
-    let abi = if vt.tables.iter().any(|t| t.evidence.contains(Evidence::MSVC)) { Abi::Msvc } else { Abi::Itanium };
+    let abi =
+        if vt.tables.iter().any(|t| t.evidence.contains(Evidence::MSVC)) { Abi::Msvc } else { Abi::Itanium };
     let conv = if input.image.format() == Format::Pe { code::WIN64 } else { code::SYSV };
 
     // 1. The tables the model uses, and the construction vtables it leaves out.
@@ -240,7 +242,9 @@ pub(crate) fn build(input: &Input<'_>) -> ClassIndex {
         }
     }
     // Ids by primary address (classes without a table after, by type record).
-    protos.sort_by_key(|p| (p.tables.first().map_or(u64::MAX, |&(_, i)| infos[i as usize].address), p.type_info));
+    protos.sort_by_key(|p| {
+        (p.tables.first().map_or(u64::MAX, |&(_, i)| infos[i as usize].address), p.type_info)
+    });
     let n = protos.len();
 
     drop(t);
@@ -250,7 +254,9 @@ pub(crate) fn build(input: &Input<'_>) -> ClassIndex {
         let mut all: Vec<u64> = protos
             .iter()
             .flat_map(|p| p.tables.iter())
-            .flat_map(|&(_, i)| vt.entries_of(&vt.tables[infos[i as usize].vtable as usize]).iter().map(|e| e.function))
+            .flat_map(|&(_, i)| {
+                vt.entries_of(&vt.tables[infos[i as usize].vtable as usize]).iter().map(|e| e.function)
+            })
             .filter(|&f| f != 0)
             .collect();
         all.sort_unstable();
@@ -328,8 +334,12 @@ pub(crate) fn build(input: &Input<'_>) -> ClassIndex {
     let mut edges: Vec<Vec<Base>> = vec![Vec::new(); n];
     let mut hierarchy = vec![Hierarchy::Unknown; n];
     if input.options.use_rtti {
-        let by_ti: FxHashMap<u64, ClassId> =
-            protos.iter().enumerate().filter(|(_, p)| p.type_info != 0).map(|(c, p)| (p.type_info, ClassId(c as u32))).collect();
+        let by_ti: FxHashMap<u64, ClassId> = protos
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.type_info != 0)
+            .map(|(c, p)| (p.type_info, ClassId(c as u32)))
+            .collect();
         for (c, p) in protos.iter().enumerate() {
             let Some(ty) = (p.type_info != 0).then(|| rtti.get(p.type_info)).flatten() else { continue };
             if ty.layout == Layout::Unknown {
@@ -434,9 +444,11 @@ pub(crate) fn build(input: &Input<'_>) -> ClassIndex {
         d.dedup();
         derived_flat.extend(d);
         let range = classes_tables[c].clone();
-        let is_abstract = tables[range.start as usize..range.end as usize]
-            .iter()
-            .any(|t| slots[t.first_slot as usize..(t.first_slot + t.len) as usize].iter().any(|s| s.kind == MethodKind::Pure));
+        let is_abstract = tables[range.start as usize..range.end as usize].iter().any(|t| {
+            slots[t.first_slot as usize..(t.first_slot + t.len) as usize]
+                .iter()
+                .any(|s| s.kind == MethodKind::Pure)
+        });
         classes.push(Class {
             name,
             ident,
@@ -597,7 +609,11 @@ fn construction_tables(view: &View<'_>, infos: &[TableInfo]) -> Vec<u64> {
     let mut out: Vec<u64> = Vec::new();
     for t in infos {
         let header = t.address.saturating_sub(16);
-        let named = view.symbols_at(header).iter().chain(view.symbol_containing(header)).any(|s| s.name.starts_with("_ZTC"));
+        let named = view
+            .symbols_at(header)
+            .iter()
+            .chain(view.symbol_containing(header))
+            .any(|s| s.name.starts_with("_ZTC"));
         if named {
             out.push(t.address);
         }
@@ -660,7 +676,8 @@ fn construction_tables(view: &View<'_>, infos: &[TableInfo]) -> Vec<u64> {
             // The owner's own group: its primary table and the secondaries right after it.
             let own_end = {
                 let mut j = owner + 1;
-                while j < infos.len() && infos[j].offset != 0 && infos[j].type_info == infos[owner].type_info {
+                while j < infos.len() && infos[j].offset != 0 && infos[j].type_info == infos[owner].type_info
+                {
                     j += 1;
                 }
                 j
@@ -677,7 +694,8 @@ fn construction_tables(view: &View<'_>, infos: &[TableInfo]) -> Vec<u64> {
                     // The whole construction group: its primary and the secondaries after it.
                     out.push(infos[i].address);
                     let mut j = i + 1;
-                    while j < infos.len() && infos[j].offset != 0 && infos[j].type_info == infos[i].type_info {
+                    while j < infos.len() && infos[j].offset != 0 && infos[j].type_info == infos[i].type_info
+                    {
                         out.push(infos[j].address);
                         j += 1;
                     }
@@ -822,7 +840,9 @@ fn infer_deallocators(funcs: &mut Funcs<'_>, facts: &CodeFacts, slot_functions: 
         })
         .collect();
     found.sort_unstable();
-    found.retain(|&(x, _)| !facts.of(x).iter().any(|e| matches!(e, Event::Store { base: StoreBase::This, .. })));
+    found.retain(|&(x, _)| {
+        !facts.of(x).iter().any(|e| matches!(e, Event::Store { base: StoreBase::This, .. }))
+    });
     funcs.dealloc.extend(found.iter().map(|f| f.0));
     funcs.sized_dealloc.extend(found.iter().filter(|f| f.1).map(|f| f.0));
     funcs.dealloc.sort_unstable();
@@ -938,10 +958,8 @@ fn subobject(ctx: &Ctx<'_>, edges: &[Vec<Base>], c: ClassId, offset: i64) -> Opt
             for b in &edges[k.index()] {
                 let Some(o) = b.offset else { continue };
                 let Some(here) = at.checked_add(o) else { continue };
-                if here == offset && (found.is_none() || ctx.primary(b.class).is_some()) {
-                    if found.is_none_or(|f| ctx.primary(f).is_none()) {
-                        found = Some(b.class);
-                    }
+                if here == offset && found.is_none_or(|f| ctx.primary(f).is_none()) {
+                    found = Some(b.class);
                 }
                 if seen.insert(b.class) {
                     next.push((b.class, here));
@@ -1022,7 +1040,11 @@ impl<'a> Chains<'a> {
     /// The bases a table of class `c` at `offset` inherits its slots from, nearest first.
     fn chain(&self, c: ClassId, offset: i64) -> Vec<ClassId> {
         let mut chain: Vec<ClassId> = Vec::new();
-        let mut at = if offset == 0 { primary_base(self.ctx, self.edges, c) } else { subobject(self.ctx, self.edges, c, offset) };
+        let mut at = if offset == 0 {
+            primary_base(self.ctx, self.edges, c)
+        } else {
+            subobject(self.ctx, self.edges, c, offset)
+        };
         while let Some(b) = at {
             if chain.contains(&b) || chain.len() >= 64 || b == c {
                 break;
@@ -1064,7 +1086,11 @@ fn this_thunk(ctx: &Ctx<'_>, va: u64) -> Option<(u64, i64)> {
                 OpKind::Memory if ins.memory_base() == Register::R10 => {}
                 _ => return None,
             },
-            Mnemonic::Lea if ins.op0_register() == this && ins.memory_base() == this && ins.memory_index() == Register::None => {
+            Mnemonic::Lea
+                if ins.op0_register() == this
+                    && ins.memory_base() == this
+                    && ins.memory_index() == Register::None =>
+            {
                 adjust += ins.memory_displacement64() as i64;
             }
             Mnemonic::Mov
@@ -1074,7 +1100,8 @@ fn this_thunk(ctx: &Ctx<'_>, va: u64) -> Option<(u64, i64)> {
                     && ins.memory_displacement64() == 0 => {}
             Mnemonic::Jmp if ins.op0_kind() == OpKind::NearBranch64 => {
                 let target = ins.near_branch_target();
-                return (ctx.input.program.function_at(Va(target)).is_some() && target != va).then_some((target, adjust));
+                return (ctx.input.program.function_at(Va(target)).is_some() && target != va)
+                    .then_some((target, adjust));
             }
             _ => return None,
         }
@@ -1096,7 +1123,8 @@ fn symbol_thunk<'a>(
     let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
     let adjust: i64 = rest.get(..digits)?.parse().ok()?;
     let target = format!("_Z{}", rest.get(digits..)?.strip_prefix('_')?);
-    let by_name = by_name.get_or_init(|| program.functions().filter_map(|f| Some((f.name()?, f.entry().0))).collect());
+    let by_name =
+        by_name.get_or_init(|| program.functions().filter_map(|f| Some((f.name()?, f.entry().0))).collect());
     let &entry = by_name.get(target.as_str())?;
     Some((entry, -adjust))
 }
@@ -1168,7 +1196,10 @@ fn slot_model(ctx: &Ctx<'_>, edges: &[Vec<Base>]) -> (Vec<ClassTable>, Vec<Slot>
                 if let Some(status) = is_pure(f) {
                     slot.kind = MethodKind::Pure;
                     slot.status = status;
-                } else if let Some((target, adjust)) = (offset != 0).then(|| this_thunk(ctx, f).or_else(|| symbol_thunk(ctx, &functions_by_name, f))).flatten() {
+                } else if let Some((target, adjust)) = (offset != 0)
+                    .then(|| this_thunk(ctx, f).or_else(|| symbol_thunk(ctx, &functions_by_name, f)))
+                    .flatten()
+                {
                     slot.kind = MethodKind::Thunk;
                     slot.target = target;
                     slot.adjust = adjust;
@@ -1217,7 +1248,8 @@ fn slot_model(ctx: &Ctx<'_>, edges: &[Vec<Base>]) -> (Vec<ClassTable>, Vec<Slot>
                         slot.kind = *kind;
                         slot.status = slot.status.max(*status);
                     }
-                    let inferred = chain.iter().any(|&b| edge_status(edges, class, b) == Some(Status::Likely));
+                    let inferred =
+                        chain.iter().any(|&b| edge_status(edges, class, b) == Some(Status::Likely));
                     if inferred && slot.kind != MethodKind::Introduced {
                         slot.status = Status::Likely;
                     }
@@ -1286,7 +1318,10 @@ fn mark_folded(tables: &[ClassTable], slots: &mut [Slot], _edges: &[Vec<Base>]) 
 /// the class's vtables into `this`; Itanium's deleting destructor calls the complete one).
 /// A slot's meaning is that of the class that introduces it: evidence found in any class of
 /// a primary chain holds for every class that inherits the slot.
-fn destructor_slots(ctx: &Ctx<'_>, edges: &[Vec<Base>]) -> FxHashMap<(ClassId, i64, u32), (MethodKind, Status)> {
+fn destructor_slots(
+    ctx: &Ctx<'_>,
+    edges: &[Vec<Base>],
+) -> FxHashMap<(ClassId, i64, u32), (MethodKind, Status)> {
     let program = ctx.input.program;
     let facts = ctx.facts;
     let n = ctx.protos.len();
@@ -1328,7 +1363,8 @@ fn destructor_slots(ctx: &Ctx<'_>, edges: &[Vec<Base>]) -> FxHashMap<(ClassId, i
         chain
     };
     // The introducer of slot `s`: the most-base member of the chain whose table has it.
-    let introducer = |chain: &[(ClassId, u32)], s: u32| chain.iter().rev().find(|x| x.1 > s).map_or(chain[0].0, |x| x.0);
+    let introducer =
+        |chain: &[(ClassId, u32)], s: u32| chain.iter().rev().find(|x| x.1 > s).map_or(chain[0].0, |x| x.0);
     // Evidence, by the slot's introducer.
     let mut by_intro: FxHashMap<(ClassId, u32), (MethodKind, Status)> = FxHashMap::default();
     let mut note = |intro: ClassId, s: u32, kind: MethodKind, status: Status| {
@@ -1357,7 +1393,12 @@ fn destructor_slots(ctx: &Ctx<'_>, edges: &[Vec<Base>]) -> FxHashMap<(ClassId, i
                         let pair = calls_this(g, f) || (has(g, Flags::FREES) && (fi || gi)) || (fi && gi);
                         if pair {
                             note(introducer(&chain, s), s, MethodKind::Destructor, Status::Likely);
-                            note(introducer(&chain, s + 1), s + 1, MethodKind::DeletingDestructor, Status::Likely);
+                            note(
+                                introducer(&chain, s + 1),
+                                s + 1,
+                                MethodKind::DeletingDestructor,
+                                Status::Likely,
+                            );
                         }
                     }
                     Abi::Msvc => {
@@ -1366,7 +1407,9 @@ fn destructor_slots(ctx: &Ctx<'_>, edges: &[Vec<Base>]) -> FxHashMap<(ClassId, i
                         }
                         let body = has(f, Flags::INSTALLS)
                             || facts.of(f).iter().any(|e| match *e {
-                                Event::Call { target: Callee::Function(x), arg0: Val::This(0), .. } => has(x, Flags::INSTALLS),
+                                Event::Call { target: Callee::Function(x), arg0: Val::This(0), .. } => {
+                                    has(x, Flags::INSTALLS)
+                                }
                                 _ => false,
                             });
                         if body {
@@ -1467,7 +1510,7 @@ fn structors(ctx: &Ctx<'_>, tables: &[ClassTable], slots: &[Slot]) -> Vec<Struct
             _ => None,
         });
         let Some(first_table) = stored.next() else { continue };
-        let last_table = stored.last().unwrap_or(first_table);
+        let last_table = stored.next_back().unwrap_or(first_table);
         let mut evidence = StructorEvidence::INSTALLS;
         if flags & Flags::RETURNS_THIS != 0 {
             evidence.0 |= StructorEvidence::RETURNS_THIS.0;
@@ -1586,7 +1629,8 @@ fn sizes(ctx: &Ctx<'_>, structors: &[Structor]) -> Vec<Option<u32>> {
     for c in 0..n {
         let class = ClassId(c as u32);
         let Some(primary) = ctx.primary(class) else { continue };
-        deleting.extend(ctx.entries(primary).filter(|&f| ctx.flags(f) & Flags::FREES != 0).map(|f| (f, class)));
+        deleting
+            .extend(ctx.entries(primary).filter(|&f| ctx.flags(f) & Flags::FREES != 0).map(|f| (f, class)));
     }
     deleting.sort_unstable();
     deleting.dedup();
@@ -1630,10 +1674,19 @@ fn sizes(ctx: &Ctx<'_>, structors: &[Structor]) -> Vec<Option<u32>> {
     (0..n).map(|c| pick(&mut from_delete[c]).or_else(|| pick(&mut from_new[c]))).collect()
 }
 
+/// A class's (name, identifier, raw name, source).
+type ClassName_ = (Box<str>, Box<str>, Box<str>, NameSource);
+
 /// Names of the classes: the RTTI type name demangled, else a `_ZTV` symbol's class, else
 /// `class_<hex of the primary address point>`; identifiers made unique by `_2`, `_3`, … in id
 /// order.
-fn class_names(view: &View<'_>, vt: &Vtables, infos: &[TableInfo], protos: &[Proto], rtti: &Rtti) -> Vec<(Box<str>, Box<str>, Box<str>, NameSource)> {
+fn class_names(
+    view: &View<'_>,
+    vt: &Vtables,
+    infos: &[TableInfo],
+    protos: &[Proto],
+    rtti: &Rtti,
+) -> Vec<ClassName_> {
     let mut demangler = fd_names::Demangler::new();
     let mut taken: FxHashMap<String, u32> = FxHashMap::default();
     let mut out = Vec::with_capacity(protos.len());
@@ -1648,10 +1701,16 @@ fn class_names(view: &View<'_>, vt: &Vtables, infos: &[TableInfo], protos: &[Pro
             let table = &vt.tables[t.vtable as usize];
             if let Some(bytes) = class_name(view, table.class) {
                 raw = bytes.to_vec();
-                source = if matches!(table.class, ClassName::Symbol(_)) { NameSource::Symbol } else { NameSource::Rtti };
+                source = if matches!(table.class, ClassName::Symbol(_)) {
+                    NameSource::Symbol
+                } else {
+                    NameSource::Rtti
+                };
             }
         }
-        let demangled = (!raw.is_empty()).then(|| demangler.rtti_class(&raw).map(|d| (d.full.to_string(), d.ident.to_string()))).flatten();
+        let demangled = (!raw.is_empty())
+            .then(|| demangler.rtti_class(&raw).map(|d| (d.full.to_string(), d.ident.to_string())))
+            .flatten();
         let address = p.tables.first().map_or(p.type_info, |&(_, i)| infos[i as usize].address);
         let (name, ident) = match demangled {
             Some(d) => d,
@@ -1709,11 +1768,17 @@ fn derived_names(index: &ClassIndex) -> Vec<(u64, DerivedName)> {
                     let s = index.structor(k);
                     Some((s.class, s.kind, s.number))
                 }
-                Role::Slot { class, table, slot } => index.slot(class, table, slot).and_then(|s| match s.kind {
-                    MethodKind::Destructor => Some((s.owner.unwrap_or(class), StructorKind::Destructor, 1)),
-                    MethodKind::DeletingDestructor => Some((s.owner.unwrap_or(class), StructorKind::DeletingDestructor, 1)),
-                    _ => None,
-                }),
+                Role::Slot { class, table, slot } => {
+                    index.slot(class, table, slot).and_then(|s| match s.kind {
+                        MethodKind::Destructor => {
+                            Some((s.owner.unwrap_or(class), StructorKind::Destructor, 1))
+                        }
+                        MethodKind::DeletingDestructor => {
+                            Some((s.owner.unwrap_or(class), StructorKind::DeletingDestructor, 1))
+                        }
+                        _ => None,
+                    })
+                }
             };
             if let Some(c) = candidate {
                 match structor {
@@ -1804,9 +1869,9 @@ fn counts(index: &ClassIndex, mut stats: Stats) -> Stats {
             stats.folded_slots += 1;
         }
     }
-    stats.constructors = index.structors.iter().filter(|s| s.kind == StructorKind::Constructor).count() as u64;
+    stats.constructors =
+        index.structors.iter().filter(|s| s.kind == StructorKind::Constructor).count() as u64;
     stats.destructors = index.structors.len() as u64 - stats.constructors;
     stats.sizes = index.classes.iter().filter(|c| c.size.is_some()).count() as u64;
     stats
 }
-

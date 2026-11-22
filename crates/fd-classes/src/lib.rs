@@ -567,7 +567,10 @@ impl ClassIndex {
     /// The functions whose code refers to the address point of `table` (constructors,
     /// destructors, functions that compare an object's vptr), by address.
     pub fn references(&self, table: &ClassTable) -> impl Iterator<Item = u64> + '_ {
-        let k = self.by_address.binary_search_by_key(&table.address, |e| e.0).map_or(u32::MAX, |i| self.by_address[i].1);
+        let k = self
+            .by_address
+            .binary_search_by_key(&table.address, |e| e.0)
+            .map_or(u32::MAX, |i| self.by_address[i].1);
         let lo = self.references.partition_point(|r| r.0 < k);
         self.references[lo..].iter().take_while(move |r| r.0 == k).map(|r| r.1)
     }

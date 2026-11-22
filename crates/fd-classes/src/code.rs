@@ -24,7 +24,9 @@
 use fd_core::{BlockEnd, FuncGraph, FuncGraphBuilder, Va};
 use fd_data::{View, Word};
 use fd_discover::{FuncId, Program};
-use iced_x86::{Decoder, DecoderOptions, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register};
+use iced_x86::{
+    Decoder, DecoderOptions, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register,
+};
 use rayon::prelude::*;
 
 /// Blocks of a function above which it is not walked (constructors are small).
@@ -58,7 +60,10 @@ pub enum Val {
     Table(u32),
     Const(i64),
     /// The result of the function's call number `call` (in address order), plus an offset.
-    New { call: u16, offset: i32 },
+    New {
+        call: u16,
+        offset: i32,
+    },
 }
 
 impl Val {
@@ -94,11 +99,25 @@ pub enum Base {
 pub enum Event {
     /// `block`: the basic block (index in the function's graph), so that stores on different
     /// paths are not taken for one sequence.
-    Store { base: Base, offset: i32, table: u32, block: u32 },
+    Store {
+        base: Base,
+        offset: i32,
+        table: u32,
+        block: u32,
+    },
     /// `number`: the call's index among the function's calls by address (what `Val::New`
     /// names); `u16::MAX` for a tail call.
-    Call { site: u64, number: u16, target: Callee, tail: bool, arg0: Val, arg1: Val },
-    Return { this: bool },
+    Call {
+        site: u64,
+        number: u16,
+        target: Callee,
+        tail: bool,
+        arg0: Val,
+        arg1: Val,
+    },
+    Return {
+        this: bool,
+    },
 }
 
 /// The events of the walked functions.
@@ -418,8 +437,7 @@ impl<'a> Walker<'a> {
 
     /// Whether an absolute immediate or displacement of `ins` may be an address.
     fn address_ok(&self, ins: &Instruction) -> bool {
-        self.absolute
-            || !self.view.slots_in(ins.ip(), ins.next_ip()).is_empty()
+        self.absolute || !self.view.slots_in(ins.ip(), ins.next_ip()).is_empty()
     }
 
     /// `[base + disp]` with no index and no segment: the base's value plus the displacement.
@@ -440,7 +458,11 @@ impl<'a> Walker<'a> {
         match ins.op0_kind() {
             OpKind::NearBranch64 => {
                 let target = ins.near_branch_target();
-                match self.program.function_at(Va(target)).and_then(|f| self.program.function(f).thunk_import()) {
+                match self
+                    .program
+                    .function_at(Va(target))
+                    .and_then(|f| self.program.function(f).thunk_import())
+                {
                     Some(import) => Callee::Import(import),
                     None => Callee::Function(target),
                 }
@@ -473,11 +495,20 @@ impl<'a> Walker<'a> {
                 state[0] = Val::New { call: number, offset: 0 };
                 return;
             }
-            Mnemonic::Jmp if last && matches!(end_kind, BlockEnd::TailCall { .. } | BlockEnd::CondTailCall { .. }) => {
+            Mnemonic::Jmp
+                if last && matches!(end_kind, BlockEnd::TailCall { .. } | BlockEnd::CondTailCall { .. }) =>
+            {
                 if record {
                     let target = self.call_target(ins);
                     let (arg0, arg1) = (state[conv.arg0], state[conv.arg1]);
-                    self.events.push(Event::Call { site: ins.ip(), number: u16::MAX, target, tail: true, arg0, arg1 });
+                    self.events.push(Event::Call {
+                        site: ins.ip(),
+                        number: u16::MAX,
+                        target,
+                        tail: true,
+                        arg0,
+                        arg1,
+                    });
                 }
                 return;
             }
@@ -489,14 +520,23 @@ impl<'a> Walker<'a> {
             }
             _ => {}
         }
-        if record && ins.mnemonic() == Mnemonic::Mov && ins.op0_kind() == OpKind::Memory && ins.memory_size().size() == 8 {
+        if record
+            && ins.mnemonic() == Mnemonic::Mov
+            && ins.op0_kind() == OpKind::Memory
+            && ins.memory_size().size() == 8
+        {
             let base = self.address(state, ins);
             if let Val::Table(table) = self.value(state, ins, 1) {
                 match base {
-                    Val::This(offset) => self.events.push(Event::Store { base: Base::This, offset, table, block: self.block }),
-                    Val::New { call, offset } => {
-                        self.events.push(Event::Store { base: Base::New(call), offset, table, block: self.block })
+                    Val::This(offset) => {
+                        self.events.push(Event::Store { base: Base::This, offset, table, block: self.block })
                     }
+                    Val::New { call, offset } => self.events.push(Event::Store {
+                        base: Base::New(call),
+                        offset,
+                        table,
+                        block: self.block,
+                    }),
                     _ => {}
                 }
             }
@@ -573,8 +613,10 @@ impl<'a> Walker<'a> {
         if implicit_writer(ins.mnemonic()) {
             let info = self.info.info(ins);
             for used in info.used_registers() {
-                if matches!(used.access(), OpAccess::Write | OpAccess::CondWrite | OpAccess::ReadWrite | OpAccess::ReadCondWrite)
-                    && let Some(r) = reg_index(used.register())
+                if matches!(
+                    used.access(),
+                    OpAccess::Write | OpAccess::CondWrite | OpAccess::ReadWrite | OpAccess::ReadCondWrite
+                ) && let Some(r) = reg_index(used.register())
                 {
                     state[r] = Val::Unknown;
                 }
@@ -604,18 +646,102 @@ fn implicit_writer(m: Mnemonic) -> bool {
     use Mnemonic::*;
     matches!(
         m,
-        Mul | Imul | Div | Idiv | Cwd | Cdq | Cqo | Cbw | Cwde | Cdqe | Xchg | Xadd | Cmpxchg | Cmpxchg8b | Cmpxchg16b
-            | Cpuid | Rdtsc | Rdtscp | Rdrand | Rdseed | Rdpid | Rdpmc | Rdmsr | Xgetbv | Syscall | Sysenter | Movsb
-            | Movsw | Movsd | Movsq | Stosb | Stosw | Stosd | Stosq | Lodsb | Lodsw | Lodsd | Lodsq | Scasb | Scasw
-            | Scasd | Scasq | Cmpsb | Cmpsw | Cmpsd | Cmpsq | Insb | Insw | Insd | Outsb | Outsw | Outsd | In | Lahf
-            | Loop | Loope | Loopne | Jrcxz | Jecxz | Enter | Leave | Pushf | Popf | Pushfq | Popfq | Xlatb
-            | Mulx | Rdfsbase | Rdgsbase | Pcmpistri | Pcmpestri | Pcmpistrm | Pcmpestrm | Vpcmpistri | Vpcmpestri
-            | Crc32 | Monitor | Mwait | Xsave | Xrstor | Xsaveopt | Xsavec | Xsaves | Xrstors | Rdsspq | Rdsspd
+        Mul | Imul
+            | Div
+            | Idiv
+            | Cwd
+            | Cdq
+            | Cqo
+            | Cbw
+            | Cwde
+            | Cdqe
+            | Xchg
+            | Xadd
+            | Cmpxchg
+            | Cmpxchg8b
+            | Cmpxchg16b
+            | Cpuid
+            | Rdtsc
+            | Rdtscp
+            | Rdrand
+            | Rdseed
+            | Rdpid
+            | Rdpmc
+            | Rdmsr
+            | Xgetbv
+            | Syscall
+            | Sysenter
+            | Movsb
+            | Movsw
+            | Movsd
+            | Movsq
+            | Stosb
+            | Stosw
+            | Stosd
+            | Stosq
+            | Lodsb
+            | Lodsw
+            | Lodsd
+            | Lodsq
+            | Scasb
+            | Scasw
+            | Scasd
+            | Scasq
+            | Cmpsb
+            | Cmpsw
+            | Cmpsd
+            | Cmpsq
+            | Insb
+            | Insw
+            | Insd
+            | Outsb
+            | Outsw
+            | Outsd
+            | In
+            | Lahf
+            | Loop
+            | Loope
+            | Loopne
+            | Jrcxz
+            | Jecxz
+            | Enter
+            | Leave
+            | Pushf
+            | Popf
+            | Pushfq
+            | Popfq
+            | Xlatb
+            | Mulx
+            | Rdfsbase
+            | Rdgsbase
+            | Pcmpistri
+            | Pcmpestri
+            | Pcmpistrm
+            | Pcmpestrm
+            | Vpcmpistri
+            | Vpcmpestri
+            | Crc32
+            | Monitor
+            | Mwait
+            | Xsave
+            | Xrstor
+            | Xsaveopt
+            | Xsavec
+            | Xsaves
+            | Xrstors
+            | Rdsspq
+            | Rdsspd
     )
 }
 
 /// Walks `functions` (any order, duplicates allowed) on the current rayon pool.
-pub fn walk(view: &View<'_>, program: &Program, aps: &[u64], conv: Convention, functions: &[FuncId]) -> CodeFacts {
+pub fn walk(
+    view: &View<'_>,
+    program: &Program,
+    aps: &[u64],
+    conv: Convention,
+    functions: &[FuncId],
+) -> CodeFacts {
     let mut ids = functions.to_vec();
     ids.sort_unstable();
     ids.dedup();

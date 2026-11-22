@@ -257,7 +257,9 @@ fn the_directory_sink_writes_one_file_per_function_and_the_indexes() {
         total += text.len() as u64;
     }
     // The data index's files and `types.h` count as output too.
-    for file in ["strings.tsv", "globals.tsv", "xrefs.tsv", "vtables.tsv", "classes.tsv", "methods.tsv", "globals.h"] {
+    for file in
+        ["strings.tsv", "globals.tsv", "xrefs.tsv", "vtables.tsv", "classes.tsv", "methods.tsv", "globals.h"]
+    {
         total += std::fs::metadata(dir.join(file)).expect(file).len();
     }
     total += std::fs::metadata(dir.join(fd_pipeline::TYPES_FILE)).map_or(0, |m| m.len());

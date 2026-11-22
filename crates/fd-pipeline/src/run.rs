@@ -118,8 +118,11 @@ impl Session {
         } else {
             Duration::ZERO
         };
-        let classes_wall =
-            if classes_built_here { self.classes_time.get().copied().unwrap_or_default() } else { Duration::ZERO };
+        let classes_wall = if classes_built_here {
+            self.classes_time.get().copied().unwrap_or_default()
+        } else {
+            Duration::ZERO
+        };
         // (And the debug information's reading, at open.)
         let names_time = if names_built {
             both.saturating_sub(statics_wall + classes_wall) + self.debug_time()

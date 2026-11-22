@@ -135,7 +135,9 @@ fn plain_type_name(rest: &str) -> Option<String> {
     for part in body.split('@') {
         let mut bytes = part.bytes();
         let first = bytes.next()?;
-        if !(first == b'_' || first.is_ascii_alphabetic()) || !bytes.all(|b| b == b'_' || b.is_ascii_alphanumeric()) {
+        if !(first == b'_' || first.is_ascii_alphabetic())
+            || !bytes.all(|b| b == b'_' || b.is_ascii_alphanumeric())
+        {
             return None;
         }
         parts.push(part);

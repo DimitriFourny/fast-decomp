@@ -3,7 +3,9 @@
 //! thunk, a scalar deleting destructor calling a sized `operator delete`, constructors that
 //! return `this`.
 
-use fd_classes::{BuildOptions, ClassId, ClassIndex, DerivedName, Hierarchy, Input, MethodKind, StructorKind};
+use fd_classes::{
+    BuildOptions, ClassId, ClassIndex, DerivedName, Hierarchy, Input, MethodKind, StructorKind,
+};
 use fd_data::{View, Vtables};
 use fd_image::Image;
 
@@ -116,7 +118,9 @@ fn build_image() -> Vec<u8> {
     // Scalar deleting destructors: push rbx; sub rsp, 32; mov rbx, rcx; lea rax, [vft];
     // mov [rcx], rax; test dl, 1; je +N; mov edx, SIZE; mov rcx, rbx; call delete; mov rax,
     // rbx; add rsp, 32; pop rbx; ret.
-    for (label, vft, size) in [("base_sdd", "base_vft", 16u32), ("derived_sdd", "derived_vft", 24), ("multi_sdd", "multi_vft", 32)] {
+    for (label, vft, size) in
+        [("base_sdd", "base_vft", 16u32), ("derived_sdd", "derived_vft", 24), ("multi_sdd", "multi_vft", 32)]
+    {
         c.label(label);
         c.raw(&[0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x89, 0xcb]);
         c.rel(&[0x48, 0x8d, 0x05], vft);
@@ -144,11 +148,21 @@ fn build_image() -> Vec<u8> {
     c.align();
 
     let mut d = Data::default();
-    for (label, name) in [("td_base", ".?AVBase@@"), ("td_derived", ".?AVDerived@@"), ("td_i2", ".?AVI2@@"), ("td_multi", ".?AVMulti@@")] {
+    for (label, name) in [
+        ("td_base", ".?AVBase@@"),
+        ("td_derived", ".?AVDerived@@"),
+        ("td_i2", ".?AVI2@@"),
+        ("td_multi", ".?AVMulti@@"),
+    ] {
         d.type_descriptor(label, name);
     }
     // Base class descriptors: {td, contained, mdisp, pdisp, vdisp, attributes (has chd), chd}.
-    let bcd = |d: &mut Data, label: &'static str, td: &'static str, contained: u32, mdisp: u32, chd: &'static str| {
+    let bcd = |d: &mut Data,
+               label: &'static str,
+               td: &'static str,
+               contained: u32,
+               mdisp: u32,
+               chd: &'static str| {
         d.label(label);
         d.rva(td);
         d.u32(contained);
@@ -164,7 +178,11 @@ fn build_image() -> Vec<u8> {
     bcd(&mut d, "bcd_i2_self", "td_i2", 0, 0, "chd_i2");
     bcd(&mut d, "bcd_multi", "td_multi", 2, 0, "chd_multi");
     // Base class arrays and hierarchy descriptors {0, attributes, count, array}.
-    let chd = |d: &mut Data, label: &'static str, array: &'static str, entries: &[&'static str], attributes: u32| {
+    let chd = |d: &mut Data,
+               label: &'static str,
+               array: &'static str,
+               entries: &[&'static str],
+               attributes: u32| {
         d.label(array);
         for &e in entries {
             d.rva(e);
@@ -338,7 +356,13 @@ fn model() -> (Image, fd_discover::Program, ClassIndex) {
     let index = {
         let view = View::of(&image, program.functions().map(|f| f.entry().0));
         let vtables = Vtables::find(&view);
-        let input = Input { view: &view, vtables: &vtables, program: &program, image: &image, options: BuildOptions::default() };
+        let input = Input {
+            view: &view,
+            vtables: &vtables,
+            program: &program,
+            image: &image,
+            options: BuildOptions::default(),
+        };
         ClassIndex::build(&input)
     };
     (image, program, index)
@@ -365,9 +389,16 @@ fn msvc_rtti_hierarchy_and_slots() {
     let secondary = index.table(multi, 8).expect("the I2-in-Multi vftable");
     let thunk = index.slots(secondary)[0];
     assert_eq!((thunk.kind, thunk.adjust), (MethodKind::Thunk, -8));
-    assert_eq!(index.derived_name(slots[1].function), Some(DerivedName::Virtual { class: derived, offset: 0, slot: 1 }));
+    assert_eq!(
+        index.derived_name(slots[1].function),
+        Some(DerivedName::Virtual { class: derived, offset: 0, slot: 1 })
+    );
     // Constructors return this; destructors free it, the sized delete gives the size.
-    let ctor = index.structors(derived).iter().find(|s| s.kind == StructorKind::Constructor).expect("Derived's constructor");
+    let ctor = index
+        .structors(derived)
+        .iter()
+        .find(|s| s.kind == StructorKind::Constructor)
+        .expect("Derived's constructor");
     assert!(ctor.evidence.contains(fd_classes::StructorEvidence::RETURNS_THIS));
     assert_eq!(index.class(base).size, Some(16));
     assert_eq!(index.class(derived).size, Some(24));
@@ -380,7 +411,13 @@ fn msvc_without_rtti_the_inference_finds_the_bases() {
     let view = View::of(&image, program.functions().map(|f| f.entry().0));
     let vtables = Vtables::find(&view);
     let build = |use_rtti| {
-        let input = Input { view: &view, vtables: &vtables, program: &program, image: &image, options: BuildOptions { use_rtti } };
+        let input = Input {
+            view: &view,
+            vtables: &vtables,
+            program: &program,
+            image: &image,
+            options: BuildOptions { use_rtti },
+        };
         ClassIndex::build(&input)
     };
     let (truth, inferred) = (build(true), build(false));
@@ -389,14 +426,17 @@ fn msvc_without_rtti_the_inference_finds_the_bases() {
     assert_eq!((e.correct, e.wrong), (2, 0), "{e:?}");
 }
 
-
-
 #[test]
 fn mutated_msvc_rtti_does_not_break_the_model() {
-    let rounds = std::env::var("FD_CLASSES_MUTATION_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(300u64);
+    let rounds =
+        std::env::var("FD_CLASSES_MUTATION_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(300u64);
     let bytes = build_image();
     let image = Image::parse(bytes.clone()).expect("load");
-    let (off, size) = image.sections().find(|s| s.name == ".rdata").map(|s| (s.file_off as usize, s.file_size as usize)).expect(".rdata");
+    let (off, size) = image
+        .sections()
+        .find(|s| s.name == ".rdata")
+        .map(|s| (s.file_off as usize, s.file_size as usize))
+        .expect(".rdata");
     let mut rng = fd_testkit::Rng::new(0xc0ffee);
     for round in 0..rounds {
         let mut copy = bytes.clone();
@@ -417,7 +457,13 @@ fn mutated_msvc_rtti_does_not_break_the_model() {
         let Ok(program) = fd_discover::discover(&image, &fd_discover::Options::default()) else { continue };
         let view = View::of(&image, program.functions().map(|f| f.entry().0));
         let vtables = Vtables::find(&view);
-        let input = Input { view: &view, vtables: &vtables, program: &program, image: &image, options: BuildOptions::default() };
+        let input = Input {
+            view: &view,
+            vtables: &vtables,
+            program: &program,
+            image: &image,
+            options: BuildOptions::default(),
+        };
         let index = ClassIndex::build(&input);
         for c in index.ids() {
             let _ = (index.bases(c), index.subtree(c), index.base_offset(c, ClassId(0)));

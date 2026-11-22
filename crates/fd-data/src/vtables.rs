@@ -569,8 +569,9 @@ mod tests {
         // typeinfo at 0x2028 {vptr import, name -> 0x2040 "*N12_GLOBAL__N_14SameE"}.
         let words = [0, 0x2028, 0x1000, 0, 0, 0, 0x2b00, 0x2040];
         let (bytes, slots) = image(&words, &[(1, 0x2028), (2, 0x1000)], b"*N12_GLOBAL__N_14SameE\0");
-        let view =
-            view(&bytes, &slots).with_import_slot(0x2028, "_ZTVN10__cxxabiv117__class_type_infoE").with_slot(0x2030, 0x2040);
+        let view = view(&bytes, &slots)
+            .with_import_slot(0x2028, "_ZTVN10__cxxabiv117__class_type_infoE")
+            .with_slot(0x2030, 0x2040);
         let tables = Vtables::find(&view);
         let table = tables.tables.iter().find(|t| t.va == 0x2010).expect("the table");
         assert_eq!(table.evidence, Evidence::RTTI);

@@ -26,7 +26,9 @@ mod worker;
 #[cfg(test)]
 mod tests;
 
-pub use classes::{matching as matching_classes, write_class_list, write_class_page, write_classes, write_methods};
+pub use classes::{
+    matching as matching_classes, write_class_list, write_class_page, write_classes, write_methods,
+};
 pub use data::{
     XrefQuery, quoted, target_name, write_files as write_data_files, write_strings, write_vtables,
     write_xref_report,
@@ -48,8 +50,8 @@ pub use text::image_info;
 pub use worker::{FuncOutput, IrStage, Summary, TextOptions, VerifyOptions, Worker};
 
 // What the command-line tool needs from the lower crates.
-pub use fd_core::{Diagnostic, Va, prof};
 pub use fd_classes;
+pub use fd_core::{Diagnostic, Va, prof};
 pub use fd_data;
 pub use fd_discover::FuncId;
 pub use fd_image::{Arch, Format, Image};

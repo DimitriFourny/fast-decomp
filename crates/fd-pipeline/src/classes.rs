@@ -69,7 +69,7 @@ pub(crate) fn spell(
             let c = classes.get(class)?;
             let short = last_component(&c.name);
             let (form, suffix, k) = match kind {
-                StructorKind::Constructor => (format!("{short}"), "ctor", Kind::CTOR),
+                StructorKind::Constructor => (short.to_string(), "ctor", Kind::CTOR),
                 StructorKind::Destructor => (format!("~{short}"), "dtor", Kind::DTOR),
                 StructorKind::DeletingDestructor => (format!("~{short}"), "deleting_dtor", Kind::DTOR),
             };
@@ -163,7 +163,11 @@ pub(crate) fn write_header_lines(out: &mut String, session: &Session, entry: Va)
                     out.push_str(" * class: thunk in slot ");
                     let _ = write!(out, "{slot} of the table of ");
                     comment(out, &classes.class(class).name);
-                    let _ = write!(out, " for its subobject at +{:#x}: adds {:#x} to this, then ", t.offset, s.adjust);
+                    let _ = write!(
+                        out,
+                        " for its subobject at +{:#x}: adds {:#x} to this, then ",
+                        t.offset, s.adjust
+                    );
                     function_display(out, session, s.target);
                     out.push('\n');
                     continue;
@@ -190,7 +194,11 @@ pub(crate) fn write_header_lines(out: &mut String, session: &Session, entry: Va)
                 if key.1 != 0 {
                     let _ = write!(out, " of its table at +{:#x}", key.1);
                 }
-                let owner_slot = classes.table(owner, key.1).and_then(|ot| classes.slots(ot).get(slot as usize)).copied().unwrap_or(*s);
+                let owner_slot = classes
+                    .table(owner, key.1)
+                    .and_then(|ot| classes.slots(ot).get(slot as usize))
+                    .copied()
+                    .unwrap_or(*s);
                 // A destructor slot is said by the destructor line.
                 if matches!(owner_slot.kind, MethodKind::Destructor | MethodKind::DeletingDestructor)
                     && classes.roles(entry.0).any(|r| matches!(r, Role::Structor(_)))
@@ -210,7 +218,11 @@ pub(crate) fn write_header_lines(out: &mut String, session: &Session, entry: Va)
                 }
                 let inheritors = inheritors(classes, entry.0, owner);
                 if inheritors > 0 {
-                    let _ = write!(out, "; also inherited by {inheritors} class{}", if inheritors == 1 { "" } else { "es" });
+                    let _ = write!(
+                        out,
+                        "; also inherited by {inheritors} class{}",
+                        if inheritors == 1 { "" } else { "es" }
+                    );
                 }
                 out.push(')');
                 out.push_str(mark(owner_slot.status.max(s.status)));
@@ -221,7 +233,9 @@ pub(crate) fn write_header_lines(out: &mut String, session: &Session, entry: Va)
     if !folded.is_empty() {
         folded.sort_unstable();
         folded.dedup();
-        out.push_str(" * class: one body in the slots of unrelated classes (identical code; owner ambiguous):");
+        out.push_str(
+            " * class: one body in the slots of unrelated classes (identical code; owner ambiguous):",
+        );
         for (i, &(c, slot)) in folded.iter().take(8).enumerate() {
             out.push_str(if i > 0 { ", " } else { " " });
             comment(out, &classes.class(c).name);
@@ -255,10 +269,21 @@ fn inheritors(classes: &ClassIndex, f: u64, owner: ClassId) -> usize {
 }
 
 /// What an override replaces: the function in the same slot of the nearest base that has it.
-fn overridden(out: &mut String, session: &Session, classes: &ClassIndex, owner: ClassId, offset: i64, slot: u32) {
+fn overridden(
+    out: &mut String,
+    session: &Session,
+    classes: &ClassIndex,
+    owner: ClassId,
+    offset: i64,
+    slot: u32,
+) {
     let mut at = owner;
     for _ in 0..64 {
-        let Some(b) = classes.bases(at).iter().find(|b| !b.is_virtual && b.offset == Some(if at == owner { offset } else { 0 })) else {
+        let Some(b) = classes
+            .bases(at)
+            .iter()
+            .find(|b| !b.is_virtual && b.offset == Some(if at == owner { offset } else { 0 }))
+        else {
             break;
         };
         if let Some(t) = classes.primary(b.class)
@@ -355,8 +380,10 @@ fn class_row(row: &mut String, session: &Session, classes: &ClassIndex, id: Clas
     }
     row.push('\t');
     let structors = classes.structors(id);
-    let ctors: Vec<u64> = structors.iter().filter(|s| s.kind == StructorKind::Constructor).map(|s| s.function).collect();
-    let dtors: Vec<u64> = structors.iter().filter(|s| s.kind != StructorKind::Constructor).map(|s| s.function).collect();
+    let ctors: Vec<u64> =
+        structors.iter().filter(|s| s.kind == StructorKind::Constructor).map(|s| s.function).collect();
+    let dtors: Vec<u64> =
+        structors.iter().filter(|s| s.kind != StructorKind::Constructor).map(|s| s.function).collect();
     joined(row, &ctors, |row, &f| c_name(row, session, f));
     row.push('\t');
     joined(row, &dtors, |row, &f| c_name(row, session, f));
@@ -371,8 +398,7 @@ fn class_row(row: &mut String, session: &Session, classes: &ClassIndex, id: Clas
     row.push('\n');
 }
 
-pub(crate) const CLASSES_HEADER: &str =
-    "id\tname\tname_source\thierarchy\tbases\ttables\tslots\tsize\tconstructors\tdestructors\tabstract\traw\tc_name\n";
+pub(crate) const CLASSES_HEADER: &str = "id\tname\tname_source\thierarchy\tbases\ttables\tslots\tsize\tconstructors\tdestructors\tabstract\traw\tc_name\n";
 
 /// `classes.tsv`: one line per class, by id.
 pub fn write_classes(out: &mut dyn Write, session: &Session) -> io::Result<()> {
@@ -390,7 +416,10 @@ pub fn write_classes(out: &mut dyn Write, session: &Session) -> io::Result<()> {
 /// `methods.tsv`: one line per slot of every class table, by class, table, slot.
 pub fn write_methods(out: &mut dyn Write, session: &Session) -> io::Result<()> {
     let classes = session.class_index();
-    writeln!(out, "class_id\tclass\ttable\toffset\tslot\tfunction\tname\towner\tkind\tstatus\tfolded\ttarget")?;
+    writeln!(
+        out,
+        "class_id\tclass\ttable\toffset\tslot\tfunction\tname\towner\tkind\tstatus\tfolded\ttarget"
+    )?;
     let mut row = String::new();
     for id in classes.ids() {
         for t in classes.tables(id) {
@@ -454,7 +483,12 @@ pub fn matching(session: &Session, filter: Option<&str>) -> Vec<ClassId> {
 /// an indented tree (each class under its first base; a class with several bases lists the
 /// others), slot counts and sizes. With a filter, the tree shows the matching classes' bases up
 /// to the roots and their derived classes.
-pub fn write_class_list(out: &mut dyn Write, session: &Session, ids: &[ClassId], tree: bool) -> io::Result<()> {
+pub fn write_class_list(
+    out: &mut dyn Write,
+    session: &Session,
+    ids: &[ClassId],
+    tree: bool,
+) -> io::Result<()> {
     let classes = session.class_index();
     if !tree {
         out.write_all(CLASSES_HEADER.as_bytes())?;
@@ -520,7 +554,9 @@ pub fn write_class_list(out: &mut dyn Write, session: &Session, ids: &[ClassId],
                 .bases(c)
                 .iter()
                 .skip(1)
-                .map(|b| format!("{}{}", if b.is_virtual { "virtual " } else { "" }, classes.class(b.class).name))
+                .map(|b| {
+                    format!("{}{}", if b.is_virtual { "virtual " } else { "" }, classes.class(b.class).name)
+                })
                 .collect();
             if !others.is_empty() {
                 let _ = write!(line, " (also derives from {})", others.join(", "));
@@ -531,7 +567,11 @@ pub fn write_class_list(out: &mut dyn Write, session: &Session, ids: &[ClassId],
                 .derived(c)
                 .iter()
                 .copied()
-                .filter(|&d| shown[d.index()] && classes.bases(d).iter().find(|b| shown[b.class.index()]).map(|b| b.class) == Some(c))
+                .filter(|&d| {
+                    shown[d.index()]
+                        && classes.bases(d).iter().find(|b| shown[b.class.index()]).map(|b| b.class)
+                            == Some(c)
+                })
                 .collect();
             kids.reverse();
             stack.extend(kids.into_iter().map(|d| (d, depth + 1)));
@@ -592,7 +632,8 @@ pub fn write_class_page(out: &mut dyn Write, session: &Session, id: ClassId) -> 
     }
     s.push('\n');
     for t in classes.tables(id) {
-        let _ = writeln!(s, "vtable {} for the subobject at +{:#x}: {} slots", Va(t.address), t.offset, t.len);
+        let _ =
+            writeln!(s, "vtable {} for the subobject at +{:#x}: {} slots", Va(t.address), t.offset, t.len);
         s.push_str("  slot\tfunction\tname\towner\tkind\n");
         for (k, slot) in classes.slots(t).iter().enumerate() {
             let _ = write!(s, "  {k}\t");

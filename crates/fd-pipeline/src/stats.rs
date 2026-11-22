@@ -836,10 +836,18 @@ impl RunStats {
             j.u64_field("tables", c.tables);
             j.u64_field("edges_rtti", c.edges_rtti);
             j.u64_field("edges_likely", c.edges_likely);
-            for (name, n) in
-                ["introduced", "override", "inherited", "pure", "destructor", "deleting_destructor", "thunk", "unknown"]
-                .iter()
-                .zip(c.methods)
+            for (name, n) in [
+                "introduced",
+                "override",
+                "inherited",
+                "pure",
+                "destructor",
+                "deleting_destructor",
+                "thunk",
+                "unknown",
+            ]
+            .iter()
+            .zip(c.methods)
             {
                 j.u64_field(name, n);
             }

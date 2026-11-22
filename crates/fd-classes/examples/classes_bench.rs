@@ -24,7 +24,9 @@ fn rss_mb(field: &str) -> u64 {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(path) = args.first() else {
-        eprintln!("usage: classes_bench FILE [--threads N] [--eval] [--tree NAME] [--class NAME] [--repeat N]");
+        eprintln!(
+            "usage: classes_bench FILE [--threads N] [--eval] [--tree NAME] [--class NAME] [--repeat N]"
+        );
         std::process::exit(2);
     };
     let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
@@ -32,12 +34,19 @@ fn main() {
     let repeat: usize = flag("--repeat").and_then(|v| v.parse().ok()).unwrap_or(1);
     let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().expect("pool");
     let image = fd_image::Image::open(path).expect("load");
-    let program = pool.install(|| fd_discover::discover(&image, &fd_discover::Options::default())).expect("discover");
+    let program =
+        pool.install(|| fd_discover::discover(&image, &fd_discover::Options::default())).expect("discover");
     let view = View::of(&image, program.functions().map(|f| f.entry().0));
     let vtables = pool.install(|| Vtables::find(&view));
     let before = rss_mb("VmRSS:");
     let build = |use_rtti: bool| {
-        let input = Input { view: &view, vtables: &vtables, program: &program, image: &image, options: BuildOptions { use_rtti } };
+        let input = Input {
+            view: &view,
+            vtables: &vtables,
+            program: &program,
+            image: &image,
+            options: BuildOptions { use_rtti },
+        };
         pool.install(|| ClassIndex::build(&input))
     };
     fd_core::prof::set_enabled(args.iter().any(|a| a == "--profile"));
@@ -50,17 +59,30 @@ fn main() {
     }
     let after = rss_mb("VmRSS:");
     for p in fd_core::prof::report() {
-        println!("  phase {:24} {:8.1} ms (own {:8.1} ms) x{}", p.name, p.total.as_secs_f64() * 1e3 / repeat as f64, p.own.as_secs_f64() * 1e3 / repeat as f64, p.count);
+        println!(
+            "  phase {:24} {:8.1} ms (own {:8.1} ms) x{}",
+            p.name,
+            p.total.as_secs_f64() * 1e3 / repeat as f64,
+            p.own.as_secs_f64() * 1e3 / repeat as f64,
+            p.count
+        );
     }
     fd_core::prof::set_enabled(false);
     let s = index.stats();
     println!("{path}");
-    println!("build {:.1} ms ({threads} threads, best of {repeat}); RSS {before} -> {after} MB, peak {} MB", best * 1e3, rss_mb("VmHWM:"));
+    println!(
+        "build {:.1} ms ({threads} threads, best of {repeat}); RSS {before} -> {after} MB, peak {} MB",
+        best * 1e3,
+        rss_mb("VmHWM:")
+    );
     println!(
         "classes {} ({} with rtti, {} only as bases), tables {} (left out: {} construction, {} duplicate)",
         s.classes, s.with_rtti, s.rtti_only, s.tables, s.construction_tables, s.duplicate_tables
     );
-    println!("edges rtti {} likely {}; cycles broken {}; rtti records rejected {}", s.edges_rtti, s.edges_likely, s.cycles_broken, s.rtti_rejected);
+    println!(
+        "edges rtti {} likely {}; cycles broken {}; rtti records rejected {}",
+        s.edges_rtti, s.edges_likely, s.cycles_broken, s.rtti_rejected
+    );
     let kinds = ["introduced", "override", "inherited", "pure", "destructor", "deleting", "thunk", "unknown"];
     let methods: Vec<String> = kinds.iter().zip(s.methods).map(|(k, n)| format!("{k} {n}")).collect();
     println!("slots: {}; folded {}", methods.join(", "), s.folded_slots);
@@ -102,7 +124,11 @@ fn main() {
                     let right = index.bases(c).iter().any(|t| t.class == b.class && t.offset == b.offset);
                     if !right {
                         let anc = index.base_offset(c, b.class).is_some();
-                        let truth: Vec<String> = index.bases(c).iter().map(|t| format!("{}@{:?}", index.class(t.class).name, t.offset)).collect();
+                        let truth: Vec<String> = index
+                            .bases(c)
+                            .iter()
+                            .map(|t| format!("{}@{:?}", index.class(t.class).name, t.offset))
+                            .collect();
                         println!(
                             "    {} {} -> {} @{:?} [{}] truth: {}",
                             if anc { "ANC" } else { "BAD" },
@@ -124,11 +150,23 @@ fn main() {
                 if index.tables(b.class).is_empty() && !index.tables(c).is_empty() && n < 30 {
                     n += 1;
                     let ti = index.class(b.class).type_info;
-                    println!("tableless base: {} -> {} ({}) @{:?} ti {ti:#x}", index.class(c).name, index.class(b.class).name, index.class(b.class).raw, b.offset);
+                    println!(
+                        "tableless base: {} -> {} ({}) @{:?} ti {ti:#x}",
+                        index.class(c).name,
+                        index.class(b.class).name,
+                        index.class(b.class).raw,
+                        b.offset
+                    );
                     for slot in view.pointer_slots().iter().filter(|s| s.target == ti) {
-                        let words: Vec<String> = (0..4u64).map(|k| format!("{:?}", view.word(slot.slot + 8 * k))).collect();
+                        let words: Vec<String> =
+                            (0..4u64).map(|k| format!("{:?}", view.word(slot.slot + 8 * k))).collect();
                         let t = vtables.tables.iter().find(|t| t.va.abs_diff(slot.slot) < 64);
-                        println!("   referenced from {:#x}: {} table {:?}", slot.slot, words.join(" "), t.map(|t| (t.va, t.len, t.evidence)));
+                        println!(
+                            "   referenced from {:#x}: {} table {:?}",
+                            slot.slot,
+                            words.join(" "),
+                            t.map(|t| (t.va, t.len, t.evidence))
+                        );
                     }
                 }
             }
@@ -141,7 +179,11 @@ fn main() {
                 for (s, slot) in index.slots(t).iter().enumerate() {
                     if slot.folded {
                         let owner = slot.owner.map_or("-".to_string(), |o| index.class(o).name.to_string());
-                        by_fn.entry(slot.function).or_default().push(format!("{}@{}#{s} owner {owner}", index.class(c).name, t.offset));
+                        by_fn.entry(slot.function).or_default().push(format!(
+                            "{}@{}#{s} owner {owner}",
+                            index.class(c).name,
+                            t.offset
+                        ));
                     }
                 }
             }
@@ -149,12 +191,19 @@ fn main() {
         println!("{} folded functions", by_fn.len());
         for (f, uses) in by_fn.iter().take(400).step_by(20) {
             let size = program.function_at(fd_core::Va(*f)).map_or(0, |id| program.function(id).code_size());
-            println!("  {f:#x} ({size} bytes, {} uses): {}", uses.len(), uses.iter().take(6).cloned().collect::<Vec<_>>().join("; "));
+            println!(
+                "  {f:#x} ({size} bytes, {} uses): {}",
+                uses.len(),
+                uses.iter().take(6).cloned().collect::<Vec<_>>().join("; ")
+            );
         }
     }
     if let Some(at) = flag("--table").and_then(|v| u64::from_str_radix(v.trim_start_matches("0x"), 16).ok()) {
         for t in vtables.tables.iter().filter(|t| t.va.abs_diff(at) < 0x200) {
-            println!("table {:#x} len {} ott {} ti {:#x} evidence {:?} class {:?}", t.va, t.len, t.offset_to_top, t.typeinfo, t.evidence, t.class);
+            println!(
+                "table {:#x} len {} ott {} ti {:#x} evidence {:?} class {:?}",
+                t.va, t.len, t.offset_to_top, t.typeinfo, t.evidence, t.class
+            );
         }
         for k in 0..6u64 {
             println!("  word {:#x}: {:?}", at - 16 + 8 * k, view.word(at - 16 + 8 * k));
@@ -163,7 +212,11 @@ fn main() {
             println!("  typeinfo {ti:#x}: {:?} {:?}", view.word(ti), view.word(ti + 8));
             if let Some(fd_data::Word::Slot(name)) = view.word(ti + 8) {
                 let bytes = view.bytes_from(name);
-                println!("  name {:?} len {:?}", String::from_utf8_lossy(&bytes[..bytes.len().min(40)]), fd_data::vtables::type_name_len(bytes));
+                println!(
+                    "  name {:?} len {:?}",
+                    String::from_utf8_lossy(&bytes[..bytes.len().min(40)]),
+                    fd_data::vtables::type_name_len(bytes)
+                );
             }
         }
     }
@@ -218,15 +271,33 @@ fn tree(index: &ClassIndex, c: ClassId, depth: usize, max: usize) {
 
 fn dump(index: &ClassIndex, c: ClassId) {
     let class = index.class(c);
-    println!("class {} #{} ({}; hierarchy {}; size {:?}; ti {:#x})", class.name, c.0, class.raw, class.hierarchy.name(), class.size, class.type_info);
+    println!(
+        "class {} #{} ({}; hierarchy {}; size {:?}; ti {:#x})",
+        class.name,
+        c.0,
+        class.raw,
+        class.hierarchy.name(),
+        class.size,
+        class.type_info
+    );
     for b in index.bases(c) {
-        println!("  base {} @{:?} virtual={} {}", index.class(b.class).name, b.offset, b.is_virtual, b.status.name());
+        println!(
+            "  base {} @{:?} virtual={} {}",
+            index.class(b.class).name,
+            b.offset,
+            b.is_virtual,
+            b.status.name()
+        );
     }
     for t in index.tables(c) {
         println!("  table {:#x} offset {}", t.address, t.offset);
         for (s, slot) in index.slots(t).iter().enumerate() {
             let owner = slot.owner.map_or("-".to_string(), |o| index.class(o).name.to_string());
-            let extra = if slot.kind == MethodKind::Thunk { format!(" -> {:#x} {:+}", slot.target, slot.adjust) } else { String::new() };
+            let extra = if slot.kind == MethodKind::Thunk {
+                format!(" -> {:#x} {:+}", slot.target, slot.adjust)
+            } else {
+                String::new()
+            };
             println!(
                 "    {s:3} {:#x} {} owner {owner}{}{extra} {:?}",
                 slot.function,
@@ -237,7 +308,13 @@ fn dump(index: &ClassIndex, c: ClassId) {
         }
     }
     for s in index.structors(c) {
-        println!("  {} {:#x} #{} [{}]", s.kind.name(), s.function, s.number, s.evidence.names().collect::<Vec<_>>().join(","));
+        println!(
+            "  {} {:#x} #{} [{}]",
+            s.kind.name(),
+            s.function,
+            s.number,
+            s.evidence.names().collect::<Vec<_>>().join(",")
+        );
     }
 }
 
@@ -293,13 +370,17 @@ fn truth(index: &ClassIndex, program: &fd_discover::Program) {
                     exact
                 }
             };
-            let same = owner == sym_class || (index.find(&sym_class).is_empty() && skeleton(&owner) == skeleton(&sym_class));
+            let same = owner == sym_class
+                || (index.find(&sym_class).is_empty() && skeleton(&owner) == skeleton(&sym_class));
             let ancestor = |x: ClassId| index.base_offset(c, x).is_some() && x != c;
             let verdict: &'static str = if same {
                 "agree"
             } else if sym_ids.is_empty() {
                 "symbol's class not in the model"
-            } else if sym_ids.iter().any(|&sc| slot.owner.is_some_and(|o| index.base_offset(sc, o).is_some() && sc != o)) {
+            } else if sym_ids
+                .iter()
+                .any(|&sc| slot.owner.is_some_and(|o| index.base_offset(sc, o).is_some() && sc != o))
+            {
                 "owner is a base of the symbol's class (owner too high)"
             } else if sym_ids.iter().any(|&sc| ancestor(sc)) {
                 "symbol's class is an ancestor, owner below it (a slot match missed)"

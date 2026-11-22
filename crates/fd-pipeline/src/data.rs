@@ -593,11 +593,21 @@ pub fn target_name(out: &mut String, session: &Session, view: &View<'_>, index: 
     }
 }
 
-fn write_all_classes(out: &mut dyn Write, session: &Session, _: DataCtx<'_>, _: &DataIndex) -> io::Result<()> {
+fn write_all_classes(
+    out: &mut dyn Write,
+    session: &Session,
+    _: DataCtx<'_>,
+    _: &DataIndex,
+) -> io::Result<()> {
     crate::classes::write_classes(out, session)
 }
 
-fn write_all_methods(out: &mut dyn Write, session: &Session, _: DataCtx<'_>, _: &DataIndex) -> io::Result<()> {
+fn write_all_methods(
+    out: &mut dyn Write,
+    session: &Session,
+    _: DataCtx<'_>,
+    _: &DataIndex,
+) -> io::Result<()> {
     crate::classes::write_methods(out, session)
 }
 

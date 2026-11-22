@@ -36,7 +36,10 @@ use crate::{Base, ClassId, ClassIndex, EdgeEvidence, Hierarchy, Status};
 pub const DISTINCTIVE_BYTES: u64 = 16;
 
 /// One proposed edge: derived, base, offset → (votes, evidence).
-type Votes = FxHashMap<(ClassId, ClassId, i64), (u32, EdgeEvidence)>;
+type Votes = FxHashMap<Edge, (u32, EdgeEvidence)>;
+
+/// (derived, base, offset).
+type Edge = (ClassId, ClassId, i64);
 
 pub(crate) fn infer(ctx: &Ctx<'_>, hierarchy: &[Hierarchy]) -> Vec<Vec<Base>> {
     let n = ctx.protos.len();
@@ -137,7 +140,6 @@ pub(crate) fn infer(ctx: &Ctx<'_>, hierarchy: &[Hierarchy]) -> Vec<Vec<Base>> {
 /// does not have in that slot (B's own): the one sharing the most, when it is the only one;
 /// repeated while it moves.
 fn descend(ctx: &Ctx<'_>, shape: &Shape, edges: &mut [Vec<Base>]) {
-    let n = edges.len();
     let snapshot: Vec<Vec<Base>> = edges.to_vec();
     let is_descendant = |b: ClassId, of: ClassId| {
         let mut at = b;
@@ -154,12 +156,14 @@ fn descend(ctx: &Ctx<'_>, shape: &Shape, edges: &mut [Vec<Base>]) {
     };
     let distinctive = |f: Option<u64>| f.is_some_and(|f| shape.holders.contains_key(&f));
     let mut candidates: Vec<ClassId> = Vec::new();
-    for d in 0..n {
+    for (d, list) in edges.iter_mut().enumerate() {
         let class = ClassId(d as u32);
         let Some(dt) = ctx.primary(class) else { continue };
         let dlen = ctx.len(dt);
-        let Some(k) = edges[d].iter().position(|b| b.offset == Some(0) && b.status == Status::Likely) else { continue };
-        let mut a = edges[d][k].class;
+        let Some(k) = list.iter().position(|b| b.offset == Some(0) && b.status == Status::Likely) else {
+            continue;
+        };
+        let mut a = list[k].class;
         for _ in 0..16 {
             let Some(at) = ctx.primary(a) else { break };
             let alen = ctx.len(at);
@@ -215,9 +219,9 @@ fn descend(ctx: &Ctx<'_>, shape: &Shape, edges: &mut [Vec<Base>]) {
                 _ => break,
             }
         }
-        if a != edges[d][k].class {
-            edges[d][k].class = a;
-            edges[d][k].evidence = edges[d][k].evidence.union(EdgeEvidence::SHAPE);
+        if a != list[k].class {
+            list[k].class = a;
+            list[k].evidence = list[k].evidence.union(EdgeEvidence::SHAPE);
         }
     }
 }
@@ -246,13 +250,21 @@ fn installed_class(ctx: &Ctx<'_>, g: u64, dtor: bool) -> Option<ClassId> {
 /// vtable into `this`, a function that frees `this`, and what such a slot function calls on
 /// `this`. Sorted entries.
 fn destructor_like(ctx: &Ctx<'_>) -> Vec<u64> {
-    let mut in_slot: Vec<u64> =
-        ctx.protos.iter().flat_map(|p| p.tables.iter()).flat_map(|&(_, i)| ctx.entries(i)).filter(|&f| f != 0).collect();
+    let mut in_slot: Vec<u64> = ctx
+        .protos
+        .iter()
+        .flat_map(|p| p.tables.iter())
+        .flat_map(|&(_, i)| ctx.entries(i))
+        .filter(|&f| f != 0)
+        .collect();
     in_slot.sort_unstable();
     in_slot.dedup();
-    let installs = |f: u64| ctx.facts.of(f).iter().any(|e| matches!(e, Event::Store { base: StoreBase::This, .. }));
+    let installs =
+        |f: u64| ctx.facts.of(f).iter().any(|e| matches!(e, Event::Store { base: StoreBase::This, .. }));
     let frees = |f: u64| {
-        ctx.facts.of(f).iter().any(|e| matches!(e, Event::Call { target, arg0: Val::This(0), .. } if ctx.funcs.is_dealloc(*target)))
+        ctx.facts.of(f).iter().any(
+            |e| matches!(e, Event::Call { target, arg0: Val::This(0), .. } if ctx.funcs.is_dealloc(*target)),
+        )
     };
     let mut out: Vec<u64> = Vec::new();
     for &(entry, _, _) in &ctx.facts.functions {
@@ -275,9 +287,9 @@ fn destructor_like(ctx: &Ctx<'_>) -> Vec<u64> {
 
 /// The edges the votes support (see the module documentation).
 fn resolve(n: usize, votes: Votes) -> Vec<Vec<Base>> {
-    let mut all: Vec<((ClassId, ClassId, i64), (u32, EdgeEvidence))> = votes.into_iter().collect();
+    let mut all: Vec<(Edge, (u32, EdgeEvidence))> = votes.into_iter().collect();
     all.sort_unstable_by_key(|e| e.0);
-    let has = |all: &[((ClassId, ClassId, i64), (u32, EdgeEvidence))], d: ClassId, b: ClassId| {
+    let has = |all: &[(Edge, (u32, EdgeEvidence))], d: ClassId, b: ClassId| {
         let i = all.partition_point(|e| e.0.0 < d);
         all[i..].iter().take_while(|e| e.0.0 == d).any(|e| e.0.1 == b)
     };
@@ -338,9 +350,9 @@ impl Shape {
             }
         }
         holders.retain(|&f, _| {
-            let sized = program
-                .function_at(fd_core::Va(f))
-                .is_some_and(|id| program.function(id).code_size() >= DISTINCTIVE_BYTES && !program.function(id).is_noreturn());
+            let sized = program.function_at(fd_core::Va(f)).is_some_and(|id| {
+                program.function(id).code_size() >= DISTINCTIVE_BYTES && !program.function(id).is_noreturn()
+            });
             f != 0 && sized && slot_of.get(&f).is_some_and(|s| s.is_some())
         });
         Shape { holders }

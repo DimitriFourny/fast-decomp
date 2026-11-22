@@ -386,7 +386,14 @@ impl NameTable {
                 let raw = self.push_text(&display);
                 let ident_span = self.push_text(&candidate);
                 let record = self.records.len() as u32;
-                self.records.push(Record { raw, full: raw, short: raw, ident: ident_span, scheme: Scheme::Plain, kind });
+                self.records.push(Record {
+                    raw,
+                    full: raw,
+                    short: raw,
+                    ident: ident_span,
+                    scheme: Scheme::Plain,
+                    kind,
+                });
                 self.functions[id.index()] = (record, Some(NameSource::Vtable));
             }
         }

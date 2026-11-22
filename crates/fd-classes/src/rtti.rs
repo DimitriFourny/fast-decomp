@@ -204,7 +204,12 @@ fn looks_like_ti(view: &View<'_>, ti: u64, vptrs: &[u64]) -> bool {
 /// Reads the base list of an `__si_class_type_info` at `ti`.
 fn si_bases(view: &View<'_>, ti: u64, vptrs: &[u64]) -> Option<BaseRec> {
     let base = pointer(view, ti.checked_add(16)?)?;
-    looks_like_ti(view, base, vptrs).then_some(BaseRec { ty: base, offset: Some(0), is_virtual: false, public: true })
+    looks_like_ti(view, base, vptrs).then_some(BaseRec {
+        ty: base,
+        offset: Some(0),
+        is_virtual: false,
+        public: true,
+    })
 }
 
 /// Reads the flags and base list of a `__vmi_class_type_info` at `ti` into `out`.
@@ -469,7 +474,8 @@ pub fn read_msvc(view: &View<'_>, cols: &[u64]) -> Rtti {
     let mut rtti = Rtti::default();
     // Type descriptor → its hierarchy descriptor (the first one found).
     let mut chd_of: FxHashMap<u64, u64> = FxHashMap::default();
-    let mut found: Vec<(u64, u64)> = cols.iter().filter_map(|&c| locator(view, c)).map(|l| (l.td, l.chd)).collect();
+    let mut found: Vec<(u64, u64)> =
+        cols.iter().filter_map(|&c| locator(view, c)).map(|l| (l.td, l.chd)).collect();
     found.sort_unstable();
     let mut work: Vec<u64> = Vec::new();
     let mut done: FxHashMap<u64, ()> = FxHashMap::default();
@@ -535,7 +541,15 @@ pub fn read_msvc(view: &View<'_>, cols: &[u64]) -> Rtti {
         }
         if let Some((name_va, name_len)) = td_name(view, td) {
             let first = rtti.bases.len() as u32;
-            rtti.types.push(TypeRec { va: td, name_va, name_len, layout: Layout::Unknown, first_base: first, num_bases: 0, flags: 0 });
+            rtti.types.push(TypeRec {
+                va: td,
+                name_va,
+                name_len,
+                layout: Layout::Unknown,
+                first_base: first,
+                num_bases: 0,
+                flags: 0,
+            });
         }
     }
     rtti.finish();

@@ -137,7 +137,15 @@ const COMMANDS: &[Command] = &[
                 `Window::vf12`); who uses the strings containing TEXT; who uses a class's vtables and\n\
                 calls its constructor and destructor candidates. Analyses every function (no text is\n\
                 written).",
-        flags: &[("--address", true), ("--function", true), ("--string", true), ("--class", true), JOBS, PDB, NO_DEBUG],
+        flags: &[
+            ("--address", true),
+            ("--function", true),
+            ("--string", true),
+            ("--class", true),
+            JOBS,
+            PDB,
+            NO_DEBUG,
+        ],
         run: cmd_xrefs,
     },
     Command {
@@ -854,13 +862,20 @@ fn cmd_strings(args: &Args) -> Result<ExitCode, Failure> {
 
 fn cmd_xrefs(args: &Args) -> Result<ExitCode, Failure> {
     let session = open_session(args)?;
-    let query = match (args.value("--address"), args.value("--function"), args.value("--string"), args.value("--class")) {
+    let query = match (
+        args.value("--address"),
+        args.value("--function"),
+        args.value("--string"),
+        args.value("--class"),
+    ) {
         (Some(text), None, None, None) => fd_pipeline::XrefQuery::Address(
             parse_number(text).ok_or_else(|| usage_error(format!("--address: not an address: {text}")))?,
         ),
         (None, Some(_), None, None) => fd_pipeline::XrefQuery::Function(select(&session, args)?),
         (None, None, Some(text), None) => fd_pipeline::XrefQuery::String(text),
-        (None, None, None, Some(name)) => fd_pipeline::XrefQuery::Class(select_class(&session, Some(name), None)?),
+        (None, None, None, Some(name)) => {
+            fd_pipeline::XrefQuery::Class(select_class(&session, Some(name), None)?)
+        }
         _ => {
             return Err(usage_error(
                 "xrefs: give exactly one of --address VA, --function NAME, --string TEXT and --class NAME",
@@ -905,7 +920,12 @@ fn select_class(
         several => {
             let mut message = format!("{} classes are named `{name}` (use --id):", several.len());
             for &c in several {
-                message.push_str(&format!("\n  id {}: {} ({})", c.0, classes.class(c).name, classes.class(c).ident));
+                message.push_str(&format!(
+                    "\n  id {}: {} ({})",
+                    c.0,
+                    classes.class(c).name,
+                    classes.class(c).ident
+                ));
             }
             Err(Failure { message, code: EXIT_USAGE })
         }

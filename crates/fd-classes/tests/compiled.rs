@@ -4,7 +4,9 @@
 
 use std::path::{Path, PathBuf};
 
-use fd_classes::{BuildOptions, ClassId, ClassIndex, DerivedName, Hierarchy, Input, MethodKind, Status, StructorKind};
+use fd_classes::{
+    BuildOptions, ClassId, ClassIndex, DerivedName, Hierarchy, Input, MethodKind, Status, StructorKind,
+};
 use fd_data::{View, Vtables};
 use fd_discover::Program;
 use fd_image::Image;
@@ -15,12 +17,18 @@ const SECOND: &str = include_str!("second_tu.cpp");
 /// The second translation unit, written where the compiler can read it (its name carries a hash
 /// of its text, so the fixture cache sees a change).
 fn second_tu() -> PathBuf {
-    let hash = SECOND.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+    let hash = SECOND
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
     let dir = fd_testkit::cc::scratch_dir();
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join(format!("classes-second-{hash:016x}.cpp"));
     if !path.is_file() {
-        let tmp = dir.join(format!("classes-second-{hash:016x}.{}.{:?}.tmp", std::process::id(), std::thread::current().id()));
+        let tmp = dir.join(format!(
+            "classes-second-{hash:016x}.{}.{:?}.tmp",
+            std::process::id(),
+            std::thread::current().id()
+        ));
         std::fs::write(&tmp, SECOND).expect("write the second translation unit");
         std::fs::rename(&tmp, &path).expect("rename");
     }
@@ -48,11 +56,18 @@ struct Built {
 fn build_with(path: &Path, threads: usize, use_rtti: bool) -> Built {
     let image = Image::open(path).expect("load");
     let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().expect("pool");
-    let program = pool.install(|| fd_discover::discover(&image, &fd_discover::Options::default())).expect("discover");
+    let program =
+        pool.install(|| fd_discover::discover(&image, &fd_discover::Options::default())).expect("discover");
     let index = {
         let view = View::of(&image, program.functions().map(|f| f.entry().0));
         let vtables = Vtables::find(&view);
-        let input = Input { view: &view, vtables: &vtables, program: &program, image: &image, options: BuildOptions { use_rtti } };
+        let input = Input {
+            view: &view,
+            vtables: &vtables,
+            program: &program,
+            image: &image,
+            options: BuildOptions { use_rtti },
+        };
         pool.install(|| ClassIndex::build(&input))
     };
     Built { image, program, index }
@@ -61,7 +76,9 @@ fn build_with(path: &Path, threads: usize, use_rtti: bool) -> Built {
 fn class(index: &ClassIndex, name: &str) -> ClassId {
     match index.find(name).as_slice() {
         [one] => *one,
-        other => panic!("{name}: {other:?} in {:?}", index.classes().iter().map(|c| &c.name).collect::<Vec<_>>()),
+        other => {
+            panic!("{name}: {other:?} in {:?}", index.classes().iter().map(|c| &c.name).collect::<Vec<_>>())
+        }
     }
 }
 
@@ -96,10 +113,16 @@ fn rtti_and_symbols() {
     let leaf = class(index, "Leaf");
     assert_eq!(index.class(mid).hierarchy, Hierarchy::Rtti);
     assert_eq!(bases(index, mid), vec![("Base".into(), Some(0), false)]);
-    assert_eq!(kinds(index, class(index, "Base")), vec![Destructor, DeletingDestructor, Introduced, Introduced]);
+    assert_eq!(
+        kinds(index, class(index, "Base")),
+        vec![Destructor, DeletingDestructor, Introduced, Introduced]
+    );
     assert_eq!(kinds(index, mid), vec![Destructor, DeletingDestructor, Override, Inherited, Introduced]);
     assert_eq!(owners(index, mid), ["Mid", "Mid", "Mid", "Base", "Mid"]);
-    assert_eq!(kinds(index, leaf), vec![Destructor, DeletingDestructor, Inherited, Inherited, Override, Introduced]);
+    assert_eq!(
+        kinds(index, leaf),
+        vec![Destructor, DeletingDestructor, Inherited, Inherited, Override, Introduced]
+    );
     assert_eq!(owners(index, leaf), ["Leaf", "Leaf", "Mid", "Base", "Leaf", "Leaf"]);
     assert_eq!(index.derived(mid), &[leaf]);
     // The destructor slots' statuses come from the symbols.
@@ -170,7 +193,10 @@ fn stripped_images_get_derived_names() {
         Some(DerivedName::Structor { class: mid, kind: StructorKind::DeletingDestructor, number: 1 })
     );
     let g = symbol(&named, "_ZN4Base1gEv");
-    assert_eq!(index.derived_name(g), Some(DerivedName::Virtual { class: class(index, "Base"), offset: 0, slot: 3 }));
+    assert_eq!(
+        index.derived_name(g),
+        Some(DerivedName::Virtual { class: class(index, "Base"), offset: 0, slot: 3 })
+    );
     // Destructor slots without symbols: from the code (likely).
     let base = class(index, "Base");
     assert_eq!(&kinds(index, base)[..2], &[MethodKind::Destructor, MethodKind::DeletingDestructor]);
@@ -268,7 +294,13 @@ pub fn mutate_and_build(bytes: &[u8], sections: &[&str], rounds: u64) {
         let view = View::of(&image, program.functions().map(|f| f.entry().0));
         let vtables = Vtables::find(&view);
         for use_rtti in [true, false] {
-            let input = Input { view: &view, vtables: &vtables, program: &program, image: &image, options: BuildOptions { use_rtti } };
+            let input = Input {
+                view: &view,
+                vtables: &vtables,
+                program: &program,
+                image: &image,
+                options: BuildOptions { use_rtti },
+            };
             let index = ClassIndex::build(&input);
             // Every query answers.
             for c in index.ids() {
