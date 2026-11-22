@@ -531,7 +531,8 @@ when
    outside `J` is *invariant*: computed only from constants, values of the entry block (when no
    edge enters the entry) and other invariant values of `J`;
 3. `J` does not dominate `S`, and `idom(J)` dominates `S`;
-4. the new edge closes no cycle without a back edge (`J` does not reach `S` along edges whose
+4. `eT` is not a back edge (`T` does not dominate `J`: the edge would enter a loop at its
+   latch), and the new edge closes no cycle without a back edge (`J` does not reach `S` along edges whose
    target does not dominate their source; a search of at most 512 blocks, refused when cut);
 5. on `e`, `J`'s branch takes `eT`, decided by `cond::CondEval`: `J`'s instructions are
    evaluated with `fd_ir::eval_small` from constants, the arguments `A`, and *facts* known at the

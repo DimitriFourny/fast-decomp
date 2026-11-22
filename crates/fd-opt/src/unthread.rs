@@ -420,6 +420,11 @@ fn plan_edge(
         if best.is_some_and(|(rpo, _)| rpo <= test_rpo) {
             continue;
         }
+        // Not through a back edge of the test: that would enter the loop at its latch (and the
+        // header, a test with an edge to the latch, could take the edge back the next round).
+        if s.dom.dominates(target, test, &s.cfg) {
+            continue;
+        }
         // The new edge must not close a cycle without a back edge (an irreducible one).
         if test_rpo <= source_rpo && reaches_forward(func, s, test, source) {
             continue;
