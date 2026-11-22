@@ -142,7 +142,7 @@ const ITANIUM: &[(&str, &str, &str, &str, &str)] = &[
         "_Z1fILi5ELb1ELm18446744073709551615EEvv",
         "void f<5, true, 18446744073709551615ul>()",
         "f<5, true, 18446744073709551615ul>",
-        "f_T8e2cf630",
+        "f_5_true_18446744073709551615ul",
         "function,template",
     ),
     ("_Z1fILin3EEvv", "void f<-3>()", "f<-3>", "f_neg_3", "function,template"),

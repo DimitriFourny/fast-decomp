@@ -9,7 +9,7 @@
 use std::fmt::Write as _;
 
 /// Longest text spelled out in an identifier (template arguments, types); longer text is hashed.
-pub const MAX_SPELLED: usize = 24;
+pub const MAX_SPELLED: usize = 32;
 
 /// FNV-1a, 32 bits: a fixed hash, the same on every machine and in every version.
 pub fn fnv1a(bytes: &[u8]) -> u32 {

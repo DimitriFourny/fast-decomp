@@ -27,10 +27,14 @@ use iced_x86::{Decoder, DecoderOptions, Formatter, IntelFormatter};
 use crate::data::DataCtx;
 use crate::names::{FuncName, Names};
 
-/// `name` with `_` appended until it is not reserved.
+/// `name` unless it is reserved: then with `_` after it (`v1_`, `rdi_`), and, for a reserved
+/// prefix that a suffix does not change (`local_x`, `fd_init`), `x_` before it.
 pub(crate) fn unreserved(mut name: String) -> String {
-    while is_reserved(&name) {
+    if is_reserved(&name) {
         name.push('_');
+    }
+    if is_reserved(&name) {
+        name.insert_str(0, "x_");
     }
     name
 }
@@ -442,6 +446,9 @@ mod tests {
         ] {
             assert!(!usable(name), "{name}");
         }
+        assert_eq!(unreserved("v1".to_string()), "v1_");
+        assert_eq!(unreserved("local_counter".to_string()), "x_local_counter_");
+        assert_eq!(unreserved("main".to_string()), "main");
         // Not the emitter's forms: no digits, or not hex.
         for name in ["v", "a1b", "sub_main", "g_xyz", "shl", "shlx"] {
             assert!(usable(name), "{name}");

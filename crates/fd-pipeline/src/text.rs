@@ -47,6 +47,14 @@ pub(crate) fn display_name(out: &mut String, names: crate::names::Names<'_>, id:
     }
 }
 
+/// An import as a header shows it: demangled, else its name (`ordinal_<n>`).
+fn import_name(out: &mut String, names: crate::names::Names<'_>, import: crate::names::ImportName<'_>) {
+    match names.forms(import.name) {
+        Some(forms) => comment(out, forms.full),
+        None => comment(out, import),
+    }
+}
+
 /// `/* name @ 0xaddr`, what the name is, and the size line shared by every header.
 fn title(out: &mut String, session: &Session, id: FuncId, state: State) {
     let function = session.program().function(id);
@@ -230,7 +238,7 @@ pub(crate) fn write_header(
         for call in calls {
             let _ = write!(out, " *   {} ", call.va);
             if let Some(import) = names.import_at(call.va) {
-                comment(out, import);
+                import_name(out, names, import);
                 out.push_str(" (import)");
             } else if let Some(target) = call.target {
                 match session.program().function_at(target) {
@@ -270,7 +278,7 @@ pub(crate) fn write_header(
             // `jmp [rip+slot]` is 6 bytes, 7 with a REX prefix.
             None => match [6, 7].iter().find_map(|&n| names.import_at(Va(block.end.0.wrapping_sub(n)))) {
                 Some(import) => {
-                    comment(out, import);
+                    import_name(out, names, import);
                     out.push_str(" (import)");
                 }
                 None => out.push_str("(through a pointer)"),
@@ -334,10 +342,7 @@ pub(crate) fn write_thunk(
         return;
     };
     out.push_str(" * import thunk: jumps to ");
-    match session.names().forms(row.name).filter(|f| f.full != f.raw) {
-        Some(forms) => comment(out, forms.full),
-        None => comment(out, crate::names::ImportName::of(row)),
-    }
+    import_name(out, session.names(), crate::names::ImportName::of(row));
     if !row.library.is_empty() {
         out.push_str(" from ");
         comment(out, row.library);

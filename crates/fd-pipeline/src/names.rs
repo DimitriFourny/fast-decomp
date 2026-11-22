@@ -361,9 +361,11 @@ impl NameTable {
             if is_fixed {
                 bases.push_str(canon);
             } else {
-                bases.push_str(self.str(r.ident));
-                if is_reserved(&bases[start as usize..]) {
-                    bases.push('_');
+                let ident = self.str(r.ident);
+                if is_reserved(ident) {
+                    bases.push_str(&unreserved(ident.to_string()));
+                } else {
+                    bases.push_str(ident);
                 }
             }
             base.push(Span { start, len: bases.len() as u32 - start });
@@ -505,6 +507,24 @@ impl NameTable {
         }
         by_address.sort_unstable_by_key(|e| e.0);
         self.by_address = by_address;
+    }
+}
+
+#[cfg(test)]
+impl NameTable {
+    /// A table of these raw names alone (no functions, no addresses).
+    fn of(raw: &[&str], format: Format) -> NameTable {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().expect("a pool");
+        let mut raw = raw.to_vec();
+        raw.sort_unstable();
+        raw.dedup();
+        let (mut table, params) = NameTable::demangle_all(&raw, format, &pool);
+        table.assign_identifiers(&params, format);
+        table
+    }
+
+    fn ident(&self, raw: &str) -> &str {
+        self.find(raw).and_then(|i| self.forms(i)).map_or("", |f| f.ident)
     }
 }
 
@@ -681,6 +701,87 @@ mod tests {
         assert_eq!(FuncName::Symbol("main").to_string(), "main");
         let ordinal = ImportName { name: "", ordinal: Some(17), library: "WS2_32.dll" };
         assert_eq!(FuncName::Import(ordinal).to_string(), "ordinal_17");
+    }
+
+    #[test]
+    fn identifiers_of_overloads_and_collisions() {
+        let names = [
+            "_ZN4Rect4areaEv",
+            "_ZN4Rect4areaEi",
+            "_ZNK4Rect4areaEv",
+            "_ZN4Rect5widthEv",
+            "_ZN4RectC1Eii",
+            "_ZN4RectC2Eii",
+            "_ZN4RectD0Ev",
+            "_ZN4RectD1Ev",
+            "Rect__height",
+            "_ZN4Rect6heightEv",
+            "stdout@GLIBC_2.2.5",
+            "stdout",
+            "v1",
+            "local_x",
+            "_ZN4core3ptr13drop_in_place17h0000000011111111E",
+            "_ZN4core3ptr13drop_in_place17h0000000022222222E",
+            "_ZN4core3ptr13drop_in_place17h1234567833333333E",
+        ];
+        let t = NameTable::of(&names, Format::Elf);
+        let expect = [
+            ("_ZN4Rect4areaEv", "Rect__area_void"),
+            ("_ZN4Rect4areaEi", "Rect__area_int"),
+            ("_ZNK4Rect4areaEv", "Rect__area_void_const"),
+            // Unique: no suffix.
+            ("_ZN4Rect5widthEv", "Rect__width"),
+            ("_ZN4RectC1Eii", "Rect__Rect"),
+            ("_ZN4RectC2Eii", "Rect__Rect_base"),
+            ("_ZN4RectD0Ev", "Rect__dtor_deleting"),
+            ("_ZN4RectD1Ev", "Rect__dtor"),
+            // A plain name keeps itself; the C++ name it collides with is suffixed.
+            ("Rect__height", "Rect__height"),
+            ("_ZN4Rect6heightEv", "Rect__height_void"),
+            // ELF versions of one name are one name.
+            ("stdout@GLIBC_2.2.5", "stdout"),
+            ("stdout", "stdout"),
+            ("v1", "v1_"),
+            ("local_x", "x_local_x_"),
+            // Rust instances: the hash, then a number for the hashes that start alike.
+            ("_ZN4core3ptr13drop_in_place17h0000000011111111E", "core__ptr__drop_in_place_h00000000"),
+            ("_ZN4core3ptr13drop_in_place17h0000000022222222E", "core__ptr__drop_in_place_h00000000_2"),
+            ("_ZN4core3ptr13drop_in_place17h1234567833333333E", "core__ptr__drop_in_place_h12345678"),
+        ];
+        for (raw, ident) in expect {
+            assert_eq!(t.ident(raw), ident, "{raw}");
+        }
+    }
+
+    #[test]
+    fn identifiers_are_stable_and_unique() {
+        let names = [
+            "_ZN4Rect4areaEv",
+            "_ZN4Rect4areaEi",
+            "_ZN5Shape4nameEv",
+            "main",
+            "main.cold",
+            "main_cold",
+            "_Z3foov",
+            "foo",
+            "_Z3foov.isra.0",
+        ];
+        let t = NameTable::of(&names, Format::Elf);
+        let idents: HashSet<&str> = names.iter().map(|n| t.ident(n)).collect();
+        assert_eq!(idents.len(), names.len(), "unique: {idents:?}");
+        // Input order and unrelated names do not change an identifier.
+        let mut more = names.to_vec();
+        more.reverse();
+        more.extend(["_ZN5Other4areaEv", "unrelated", "_ZN5Shape4sizeEv"]);
+        let u = NameTable::of(&more, Format::Elf);
+        for n in names {
+            assert_eq!(t.ident(n), u.ident(n), "{n}");
+        }
+        assert_eq!(t.ident("foo"), "foo");
+        assert_eq!(t.ident("_Z3foov"), "foo_void");
+        assert_eq!(t.ident("main_cold"), "main_cold");
+        // A rewritten plain name that collides gets the hash of its raw name.
+        assert_eq!(t.ident("main.cold"), format!("main_cold_h{:08x}", fd_names::fnv1a(b"main.cold")));
     }
 
     #[test]
