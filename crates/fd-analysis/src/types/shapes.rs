@@ -3,7 +3,7 @@
 //! structure have one type, so `p = p->next` makes the field point to its own structure), and
 //! one view per structured class with its tag.
 
-use fd_ir::{AbiDesc, Function, Inst};
+use fd_ir::{AbiDesc, Function, Inst, Op};
 
 use super::infer::{FLOAT, ORIGIN, POINTER, PTR_LIKELY, RETURNED, TypeScratch, decide, find, is_const};
 use super::{ArrayAccess, Field, Kind, StructView, Tag, TypeContext, Types};
@@ -40,6 +40,8 @@ pub(super) struct ShapeScratch {
     candidates: Vec<u32>,
     /// (field index in `Types::fields`, class of a value stored in or loaded from it).
     pointees: Vec<(u32, u32)>,
+    /// (class, step) of the classes that add a constant to themselves.
+    steps: Vec<(u32, u32)>,
 }
 
 impl ShapeScratch {
@@ -117,6 +119,29 @@ pub(super) fn views(func: &Function, abi: &AbiDesc, ctx: &TypeContext, s: &mut T
     sh.candidates.sort_unstable();
     sh.candidates.dedup();
 
+    // Classes that step themselves by a constant (`p = p + 16` in a loop): array cursors.
+    sh.steps.clear();
+    for block in func.blocks() {
+        for inst in func.block_insts(block) {
+            let data = func.inst(inst);
+            if !matches!(data.op, Op::Add | Op::Sub) || !data.lane().is_scalar() {
+                continue;
+            }
+            let (a, b) = (func.args(inst)[0], func.args(inst)[1]);
+            let (x, c) = match (func.const_u64(a), func.const_u64(b)) {
+                (None, Some(c)) => (a, c),
+                (Some(c), None) if data.op == Op::Add => (b, c),
+                _ => continue,
+            };
+            let step = if data.op == Op::Sub { c.wrapping_neg() } else { c } as i64;
+            let root = find(&mut s.parent, inst.as_u32());
+            if step != 0 && find(&mut s.parent, x.as_u32()) == root {
+                sh.steps.push((root, step.unsigned_abs().min(u64::from(u32::MAX)) as u32));
+            }
+        }
+    }
+    sh.steps.sort_unstable();
+
     let va = func.va;
     let mut locals = 0u16;
     for ci in 0..sh.candidates.len() {
@@ -151,6 +176,17 @@ pub(super) fn views(func: &Function, abi: &AbiDesc, ctx: &TypeContext, s: &mut T
         let record =
             s.records.get(s.records.partition_point(|r| r.0 < key)).filter(|r| r.0 == key).map(|r| r.1);
         if !field_like && adopted.is_none() && record.is_none() {
+            continue;
+        }
+        // A cursor stepping through an array of one element type, its accesses those of the
+        // elements an unrolled loop touches (`v[i]`, `v[i + 1]` with `p += 16`): no structure.
+        let step =
+            sh.steps.get(sh.steps.partition_point(|t| t.0 < root)).filter(|t| t.0 == root).map(|t| t.1);
+        if let Some(step) = step
+            && adopted.is_none()
+            && record.is_none()
+            && uniform_elements(group, step)
+        {
             continue;
         }
         let library = record.and_then(|r| ctx.records.and_then(|records| records.get(r)).map(|rec| (r, rec)));
@@ -263,6 +299,19 @@ pub(super) fn views(func: &Function, abi: &AbiDesc, ctx: &TypeContext, s: &mut T
     out.merges.dedup();
     s.accesses = accesses;
     s.shapes = sh;
+}
+
+/// The constant-offset accesses all have one width `w`, at multiples of `w`, and `step` is a
+/// multiple of `w`: elements of an array of `w`-byte values.
+fn uniform_elements(group: &[Access], step: u32) -> bool {
+    let mut width = None;
+    for a in group.iter().filter(|a| a.stride == 0) {
+        let w = i64::from(a.bits / 8);
+        if *width.get_or_insert(w) != w || w == 0 || a.offset.rem_euclid(w) != 0 {
+            return false;
+        }
+    }
+    width.is_some_and(|w| i64::from(step) % w == 0)
 }
 
 /// The lowest integer argument slot whose entry value is in class `root`.

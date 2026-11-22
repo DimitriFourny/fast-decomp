@@ -68,8 +68,9 @@ pub struct TextOptions {
 pub(crate) enum Work {
     /// Only what the callers need: the summary (graph, lift, optimize, analysis).
     SummaryOnly,
-    /// Every stage and the text.
-    Full { verify: Option<VerifyOptions>, text: TextOptions, demand: ResultDemand },
+    /// Every stage and the text; `declarations`: the text declares the structures the function
+    /// uses (TYPES.md), else they are collected once per image.
+    Full { verify: Option<VerifyOptions>, text: TextOptions, demand: ResultDemand, declarations: bool },
 }
 
 /// The IR stage `Session::ir_text` prints.
@@ -104,6 +105,9 @@ pub struct FuncOutput<'w> {
     pub addresses: &'w [u64],
     /// The function's result is a `likely` value that return demand may change.
     pub demand_sensitive: bool,
+    /// The type stage's facts (TYPES.md), for the whole-program merge; `None` when the analysis
+    /// did not run.
+    pub types: Option<&'w fd_analysis::types::Types>,
 }
 
 /// What a caller does with the result register of a callee.
@@ -148,6 +152,8 @@ pub struct Worker {
     fact_buffers: FactBuffers,
     uses: Vec<(Va, Use)>,
     demand_sensitive: bool,
+    /// The analysis ran on the current function (its `facts` describe it).
+    analyzed: bool,
     cfg: Cfg,
     dom: DomTree,
     regions: Regions,
@@ -191,6 +197,7 @@ impl Worker {
             fact_buffers: FactBuffers::default(),
             uses: Vec::new(),
             demand_sensitive: false,
+            analyzed: false,
             cfg: Cfg::new(),
             dom: DomTree::new(),
             regions: Regions::new(),
@@ -275,6 +282,7 @@ impl Worker {
             uses: if ok { &self.uses } else { &[] },
             addresses: if ok { &self.facts.interface.addresses } else { &[] },
             demand_sensitive: ok && self.demand_sensitive,
+            types: (ok && self.analyzed).then_some(&self.facts.types),
         }
     }
 
@@ -291,13 +299,15 @@ impl Worker {
         self.stats = FuncStats::default();
         self.uses.clear();
         self.demand_sensitive = false;
+        self.analyzed = false;
         self.facts.interface.clear();
+        self.facts.types.clear();
         if let Some(callees) = callees {
             self.count_callee_summaries(session, id, callees);
         }
-        let (verify, text_options, demand) = match work {
-            Work::Full { verify, text, demand } => (verify, Some(text), demand),
-            Work::SummaryOnly => (None, None, ResultDemand::Unknown),
+        let (verify, text_options, demand, declarations) = match work {
+            Work::Full { verify, text, demand, declarations } => (verify, Some(text), demand, declarations),
+            Work::SummaryOnly => (None, None, ResultDemand::Unknown, false),
         };
         let function = session.program().function(id);
         let entry = function.entry();
@@ -365,6 +375,7 @@ impl Worker {
 
         let (summary, well_formed) =
             self.analyze_function(session, id, callees, component, verify, demand, &mut clock, &mut state);
+        self.analyzed = true;
         publish(summary);
         if !well_formed {
             return self.verify_failed(session, id);
@@ -401,6 +412,9 @@ impl Worker {
         text::write_header(&mut self.text, session, id, state, &self.graph, &self.stats, &self.diagnostics);
         text::write_interface(&mut self.text, session, &self.func, &self.facts);
         text::close_header(&mut self.text);
+        if declarations && !self.facts.types.views.is_empty() {
+            crate::typedecl::write_views(&mut self.text, &self.facts.types, session.imports.records());
+        }
         self.emit_function(session, function.code_size(), text_options);
         self.lap(&mut clock, Stage::Emit);
         (state, summary)
@@ -466,6 +480,7 @@ impl Worker {
         self.record_uses();
         self.lap(clock, Stage::Analyze);
         analyze_types_stage(&self.func, abi, &ctx, &mut self.facts, &mut self.analysis);
+        self.stats.types = self.facts.types.stats;
         self.lap(clock, Stage::Types);
         let mut well_formed = true;
         if let Some(options) = verify {

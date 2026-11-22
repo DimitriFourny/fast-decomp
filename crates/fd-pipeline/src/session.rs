@@ -323,7 +323,12 @@ impl Session {
                 worker.run(self, member, Work::SummaryOnly, Some(callees), &mut publish(member));
             }
         }
-        let work = Work::Full { verify: options.verify, text: options.text, demand: ResultDemand::Unknown };
+        let work = Work::Full {
+            verify: options.verify,
+            text: options.text,
+            demand: ResultDemand::Unknown,
+            declarations: true,
+        };
         worker.run(self, id, work, Some(callees), &mut publish(id))
     }
 

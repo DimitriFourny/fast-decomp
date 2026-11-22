@@ -1,0 +1,176 @@
+//! C declarations of the recovered structures (TYPES.md section 4): one function's views before
+//! its text, and the whole program's merged structures (`types.h`).
+//!
+//! A declaration makes every field byte-exact, which is what lets the emitter print
+//! `p->field_0x8` for `*(uint64_t *)((char *)p + 8)`: the structure is packed (no padding the
+//! compiler chooses), gaps are explicit byte arrays, fields that overlap go into different
+//! members of an anonymous union of packed structures (each padded from offset 0), and a static
+//! assertion checks the size. Every field has the unsigned integer type of its width, the type
+//! the emitter reads and writes it as; what else is known (a pointer to another structure, a
+//! float) is a comment.
+
+use std::fmt::Write;
+
+use fd_analysis::types::unify::TypeTable;
+use fd_analysis::types::{Records, Tag, Types, field_name};
+
+use crate::facts::struct_name;
+
+/// One field to declare.
+#[derive(Clone, Copy, Debug)]
+struct DeclField<'a> {
+    offset: u32,
+    bits: u16,
+    name: Option<&'a str>,
+    float: bool,
+    /// The structure it points to (printed as a comment).
+    pointee: Option<Tag>,
+}
+
+/// The declarations of the structures `types` (one function's views) uses.
+pub(crate) fn write_views(out: &mut String, types: &Types, records: &Records) {
+    let mut fields = Vec::new();
+    for view in &types.views {
+        fields.clear();
+        for f in types.view_fields(view) {
+            let pointee = f.pointee.and_then(|p| types.views.get(p as usize)).map(|v| v.tag);
+            fields.push(DeclField { offset: f.offset, bits: f.bits, name: f.name, float: f.float, pointee });
+        }
+        write_struct(out, view.tag, records, &fields, view.size, "likely: the fields this function accesses");
+    }
+}
+
+/// `types.h`: every merged structure, the other tags of its component as aliases.
+pub(crate) fn write_table(out: &mut String, table: &TypeTable, records: &Records) {
+    let s = &table.stats;
+    let _ = writeln!(
+        out,
+        "/* Structures recovered from memory accesses (likely): {} structures from {} tags in {} function views. */",
+        s.structs, s.tags, s.views
+    );
+    out.push_str("#include \"fd_prelude.h\"\n\n");
+    // Forward declarations, so that the aliases and comments can name any structure.
+    let mut fields = Vec::new();
+    for st in &table.structs {
+        fields.clear();
+        for f in table.struct_fields(st) {
+            let pointee = f.pointee.and_then(|p| table.structs.get(p as usize)).map(|p| p.tag);
+            fields.push(DeclField { offset: f.offset, bits: f.bits, name: f.name, float: f.float, pointee });
+        }
+        let size = st.tag.record().and_then(|r| records.get(r)).map_or(0, |r| r.size);
+        let note = if table.struct_aliases(st).is_empty() {
+            "likely".to_string()
+        } else {
+            format!("likely; also {} other tags", table.struct_aliases(st).len())
+        };
+        write_struct(out, st.tag, records, &fields, size, &note);
+        for &alias in table.struct_aliases(st) {
+            out.push_str("#define ");
+            struct_name(out, alias, library_name(records, alias));
+            out.push(' ');
+            struct_name(out, st.tag, library_name(records, st.tag));
+            out.push('\n');
+        }
+        if !table.struct_aliases(st).is_empty() {
+            out.push('\n');
+        }
+    }
+}
+
+fn library_name(records: &Records, tag: Tag) -> Option<&str> {
+    tag.record().and_then(|r| records.get(r)).map(|r| r.name)
+}
+
+/// One structure: packed, padded, overlapping fields in union lanes, size asserted.
+fn write_struct(out: &mut String, tag: Tag, records: &Records, fields: &[DeclField], size: u32, note: &str) {
+    let mut name = String::new();
+    struct_name(&mut name, tag, library_name(records, tag));
+    // Lanes: first fit of the fields (sorted by offset) into non-overlapping sequences.
+    let mut lanes: Vec<Vec<DeclField>> = Vec::new();
+    let mut ends: Vec<u32> = Vec::new();
+    for &f in fields {
+        let end = f.offset + u32::from(f.bits / 8);
+        match ends.iter().position(|&e| e <= f.offset) {
+            Some(lane) => {
+                lanes[lane].push(f);
+                ends[lane] = end;
+            }
+            None => {
+                lanes.push(vec![f]);
+                ends.push(end);
+            }
+        }
+    }
+    let extent = ends.iter().copied().max().unwrap_or(0).max(size);
+    let _ = writeln!(out, "struct {name} {{ /* {note} */");
+    if lanes.len() <= 1 {
+        write_lane(out, lanes.first().map_or(&[][..], |l| l), 0, extent, 1, records);
+    } else {
+        out.push_str("    union {\n");
+        for (i, lane) in lanes.iter().enumerate() {
+            out.push_str("        struct __attribute__((packed)) {\n");
+            let end = if i == 0 { extent } else { ends[i] };
+            write_lane(out, lane, i, end, 3, records);
+            out.push_str("        };\n");
+        }
+        out.push_str("    };\n");
+    }
+    let _ = writeln!(out, "}} __attribute__((packed));");
+    let _ = writeln!(out, "_Static_assert(sizeof(struct {name}) == {extent}, \"layout of {name}\");\n");
+}
+
+/// The fields of one lane at their offsets, gaps as byte arrays, up to `end`.
+fn write_lane(
+    out: &mut String,
+    fields: &[DeclField],
+    lane: usize,
+    end: u32,
+    indent: usize,
+    records: &Records,
+) {
+    let pad = |out: &mut String, at: u32, len: u32| {
+        if len > 0 {
+            push_indent(out, indent);
+            let _ = writeln!(
+                out,
+                "uint8_t _pad{}_0x{at:x}[{len}];",
+                if lane == 0 { String::new() } else { lane.to_string() }
+            );
+        }
+    };
+    let mut at = 0u32;
+    for f in fields {
+        pad(out, at, f.offset - at);
+        push_indent(out, indent);
+        let ty = match f.bits {
+            8 => "uint8_t",
+            16 => "uint16_t",
+            32 => "uint32_t",
+            128 => "uint128_t",
+            _ => "uint64_t",
+        };
+        out.push_str(ty);
+        out.push(' ');
+        match f.name {
+            Some(name) => out.push_str(name),
+            None => field_name(out, f.offset, f.bits),
+        }
+        out.push(';');
+        if let Some(p) = f.pointee {
+            out.push_str(" /* struct ");
+            struct_name(out, p, library_name(records, p));
+            out.push_str(" * */");
+        } else if f.float {
+            out.push_str(if f.bits == 32 { " /* float */" } else { " /* double */" });
+        }
+        out.push('\n');
+        at = f.offset + u32::from(f.bits / 8);
+    }
+    pad(out, at, end.saturating_sub(at));
+}
+
+fn push_indent(out: &mut String, levels: usize) {
+    for _ in 0..levels {
+        out.push_str("    ");
+    }
+}

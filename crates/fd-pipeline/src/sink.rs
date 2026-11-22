@@ -42,6 +42,19 @@ pub trait Sink: Sync {
     /// [`function`](Self::function) call, concurrently, at most once per function.
     fn replace(&self, worker: usize, entry: &Entry<'_>, text: &str, old_len: u64) -> io::Result<()>;
 
+    /// Whether each function's text declares the structures it uses (TYPES.md). A sink that
+    /// puts every text into one file says no: [`types`](Self::types) gives it the declarations
+    /// once.
+    fn inline_declarations(&self) -> bool {
+        true
+    }
+
+    /// The image's structure declarations (the merged ones, `types.h`), once after every
+    /// function and before [`finish`](Self::finish); empty when there are none.
+    fn types(&mut self, _session: &Session, _declarations: &str) -> io::Result<()> {
+        Ok(())
+    }
+
     /// Called once after the run, with every delivered function in address order and the
     /// diagnostics of the run (per function, in address order). Returns the bytes written.
     fn finish(
@@ -86,9 +99,15 @@ pub struct MemorySink {
     /// Second texts (`Sink::replace`), which win.
     replaced: Vec<OnceLock<String>>,
     order: Vec<FuncId>,
+    declarations: String,
 }
 
 impl MemorySink {
+    /// The structure declarations of the image (`Sink::types`).
+    pub fn declarations(&self) -> &str {
+        &self.declarations
+    }
+
     /// The text of function `id`: its replacement, else its first text.
     pub fn text(&self, id: FuncId) -> Option<&str> {
         let i = id.index();
@@ -128,6 +147,11 @@ impl Sink for MemorySink {
         Ok(())
     }
 
+    fn types(&mut self, _: &Session, declarations: &str) -> io::Result<()> {
+        self.declarations = declarations.to_string();
+        Ok(())
+    }
+
     fn finish(&mut self, _: &Session, _: &[Entry<'_>], _: &[(FuncId, Diagnostic)]) -> io::Result<u64> {
         let ids = (0..self.texts.len() as u32).map(FuncId::from_u32);
         Ok(ids.filter_map(|id| self.text(id)).map(|t| t.len() as u64).sum())
@@ -136,6 +160,9 @@ impl Sink for MemorySink {
 
 /// The name of the C header every export ships with ([`fd_emit::PRELUDE`]).
 pub const PRELUDE_FILE: &str = "fd_prelude.h";
+
+/// The header of a directory export that declares the image's structures (TYPES.md).
+pub const TYPES_FILE: &str = "types.h";
 
 /// Bytes of address space per bucket directory: 64 KiB of code holds at most a few thousand
 /// functions, so no directory gets huge even with half a million functions.
@@ -198,6 +225,14 @@ impl Sink for DirSink {
     fn replace(&self, worker: usize, entry: &Entry<'_>, text: &str, old_len: u64) -> io::Result<()> {
         self.function(worker, entry, text)?;
         self.bytes.fetch_sub(old_len, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn types(&mut self, _: &Session, declarations: &str) -> io::Result<()> {
+        let mut text = String::from("#pragma once\n#include \"fd_prelude.h\"\n\n");
+        text.push_str(declarations);
+        fs::write(self.root.join(TYPES_FILE), text)?;
+        self.bytes.fetch_add(declarations.len() as u64, Ordering::Relaxed);
         Ok(())
     }
 
@@ -265,6 +300,8 @@ pub struct FileSink {
     places: Vec<OnceLock<(u32, u64, u64)>>,
     /// Where the second texts (`Sink::replace`) are, which win.
     replaced: Vec<OnceLock<(u32, u64, u64)>>,
+    /// The structure declarations, written after the prelude.
+    declarations: String,
 }
 
 struct Spool {
@@ -275,7 +312,13 @@ struct Spool {
 
 impl FileSink {
     pub fn new(path: impl Into<PathBuf>) -> FileSink {
-        FileSink { path: path.into(), spools: Vec::new(), places: Vec::new(), replaced: Vec::new() }
+        FileSink {
+            path: path.into(),
+            spools: Vec::new(),
+            places: Vec::new(),
+            replaced: Vec::new(),
+            declarations: String::new(),
+        }
     }
 
     fn spool_path(&self, worker: usize) -> PathBuf {
@@ -310,6 +353,15 @@ impl Sink for FileSink {
         Ok(())
     }
 
+    fn inline_declarations(&self) -> bool {
+        false
+    }
+
+    fn types(&mut self, _: &Session, declarations: &str) -> io::Result<()> {
+        self.declarations = declarations.to_string();
+        Ok(())
+    }
+
     fn finish(
         &mut self,
         session: &Session,
@@ -336,7 +388,8 @@ impl Sink for FileSink {
             fs::write(self.path.with_file_name(PRELUDE_FILE), fd_emit::PRELUDE)?;
         }
         out.write_all(header.as_bytes())?;
-        let mut written = header.len() as u64;
+        out.write_all(self.declarations.as_bytes())?;
+        let mut written = (header.len() + self.declarations.len()) as u64;
         let mut buffer = Vec::new();
         for f in functions {
             let place = self.replaced[f.id.index()].get().or_else(|| self.places[f.id.index()].get());

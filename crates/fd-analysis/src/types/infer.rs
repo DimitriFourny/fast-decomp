@@ -739,10 +739,21 @@ fn outputs(func: &Function, abi: &AbiDesc, interface: &Interface, s: &mut TypeSc
         }
     }
     for param in &interface.params {
-        let vt = match param.loc {
-            Loc::Reg(reg) => entry_reg(s, reg.0).and_then(|v| out.value(v)).unwrap_or(ValueType::UNKNOWN),
-            Loc::Stack(_) => ValueType::UNKNOWN,
+        let entry = match param.loc {
+            Loc::Reg(reg) => entry_reg(s, reg.0),
+            Loc::Stack(_) => None,
         };
+        let mut vt = entry.and_then(|v| out.value(v)).unwrap_or(ValueType::UNKNOWN);
+        // A parameter narrower than its register: the type of its truncation.
+        if let Some(entry) = entry
+            && param.class == ValueClass::Int
+            && u32::from(param.bits) < func.ty(entry).bits()
+        {
+            vt = narrow_use(func, entry, param.bits).and_then(|t| out.value(t)).unwrap_or(ValueType::UNKNOWN);
+            if vt.kind != Kind::Int {
+                vt = ValueType::UNKNOWN;
+            }
+        }
         let vt = if vt.kind == Kind::Unknown && param.class == ValueClass::Float {
             ValueType { kind: Kind::Float, ..vt }
         } else {
@@ -843,6 +854,18 @@ fn links(func: &Function, abi: &AbiDesc, interface: &Interface, s: &mut TypeScra
     }
     out.links.sort_unstable();
     out.links.dedup();
+}
+
+/// A truncation of `entry` to `bits` bits (the narrow parameter's own value).
+fn narrow_use(func: &Function, entry: Inst, bits: u16) -> Option<Inst> {
+    let block = func.inst_block(entry)?;
+    // Truncations of an entry value are usually in the entry block; look there first.
+    let search = |b| {
+        func.block_insts(b).find(|&i| {
+            func.op(i) == Op::Trunc && func.args(i)[0] == entry && func.ty(i).bits() == u32::from(bits)
+        })
+    };
+    search(block).or_else(|| func.blocks().filter(|&b| b != block).find_map(search))
 }
 
 pub(super) fn entry_reg(s: &TypeScratch, reg: u16) -> Option<Inst> {

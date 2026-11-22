@@ -17,6 +17,7 @@ mod sink;
 mod stats;
 mod sys;
 mod text;
+mod typedecl;
 mod worker;
 
 #[cfg(test)]
@@ -28,7 +29,8 @@ pub use run::RunOptions;
 pub use schedule::Schedule;
 pub use session::{Error, FuncInfo, FuncOptions, Options, SelectError, Selector, Session, load_image, open};
 pub use sink::{
-    DirSink, Entry, FileSink, MemorySink, NullSink, PRELUDE_FILE, Sink, function_file, looks_like_export,
+    DirSink, Entry, FileSink, MemorySink, NullSink, PRELUDE_FILE, Sink, TYPES_FILE, function_file,
+    looks_like_export,
 };
 pub use stats::{FuncStats, RunStats, Stage, State};
 pub use sys::{peak_rss_bytes, process_cpu_nanos};
