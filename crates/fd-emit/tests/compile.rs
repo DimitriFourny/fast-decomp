@@ -38,8 +38,17 @@ fn emit_text(prepared: &Prepared, scratch: &mut EmitScratch) -> String {
 }
 
 fn emit_named(prepared: &Prepared, names: &dyn Names, scratch: &mut EmitScratch) -> String {
+    emit_options(prepared, names, EmitOptions::default(), scratch)
+}
+
+fn emit_options(
+    prepared: &Prepared,
+    names: &dyn Names,
+    options: EmitOptions,
+    scratch: &mut EmitScratch,
+) -> String {
     let facts = Facts::default();
-    let input = prepared.input(&ABI, &facts, names, EmitOptions::default());
+    let input = prepared.input(&ABI, &facts, names, options);
     if let Err(error) = fd_emit::check_ast(&input, &[1, 2, 3]) {
         panic!("{error}\n{}", support::ir_text(&prepared.func));
     }
@@ -696,4 +705,138 @@ fn lane_and_float_ops_compute_what_the_ir_computes() {
     let funcs = lane_and_float_functions();
     assert!(funcs.len() > 300, "{}", funcs.len());
     run_compiled("lanes_floats", &funcs, true);
+}
+
+/// Where the compiled memory programs find their buffer: `r2` points `BUFFER_BASE_OFFSET` bytes
+/// into a page mapped at this address, so the IR and the C code see the same pointer values.
+const BUFFER: u64 = 0x100_0000_0000;
+const BUFFER_BASE_OFFSET: u64 = 256;
+/// The bytes around `r2` that the programs can reach (offsets up to 0x18 + 16 plus a 16-byte
+/// access), compared after each run.
+const WINDOW: std::ops::Range<u64> = BUFFER + 192..BUFFER + 448;
+
+/// Programs that load and store through `r2` and return `r0` and `r1` (`__regs_t`), compiled
+/// and run with `r2` pointing into a real buffer filled like the IR interpreter's memory; the
+/// results and the buffer afterwards must equal the IR's.
+fn run_memory(name: &str, funcs: &[Function]) {
+    use fd_ir::test_isa::{R1, R2};
+    if !gcc_available() {
+        println!("gcc not found: skipping the compiled-C memory comparison");
+        return;
+    }
+    let dir = scratch_dir(name);
+    let mut source = String::from(
+        "#define _GNU_SOURCE\n#include <stdio.h>\n#include <stdlib.h>\n#include <sys/mman.h>\n#include \"fd_prelude.h\"\n\n",
+    );
+    let mut drivers = String::new();
+    let mut main = format!(
+        "int main(void) {{\n    void *page = mmap((void *)0x{BUFFER:x}ull, 4096, PROT_READ | PROT_WRITE, \
+         MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);\n    if (page != (void *)0x{BUFFER:x}ull) return 2;\n"
+    );
+    let (mut expected, mut inputs) = (String::new(), Vec::<u64>::new());
+    let (mut interp, mut trace, mut scratch) = (Interp::new(), Trace::new(), EmitScratch::new());
+    let raw = EmitOptions { raw: true, ..EmitOptions::default() };
+    let mut runs = 0;
+    for (index, func) in funcs.iter().enumerate() {
+        let prepared = prepare(func.clone());
+        let text = emit_options(&prepared, &NoNames, raw, &mut scratch);
+        // A function without a reachable return (its loops never end) returns `void`.
+        if !text.contains("__regs_t sub_") {
+            continue;
+        }
+        let params = signature_params(&text);
+        source.push_str(&text);
+        source.push('\n');
+        let callee = format!("sub_{:x}", func.va.0);
+        writeln!(drivers, "static __attribute__((noinline)) void run_{index}(void) {{").unwrap();
+        writeln!(main, "    run_{index}();").unwrap();
+        for seed in 0..INPUTS {
+            let mut regs = input_state(seed, index as u64, false);
+            regs.set(R2, fd_ir::Value::new(Ty::I64, BUFFER + BUFFER_BASE_OFFSET));
+            let mut memory = Memory::new(1);
+            interp.run(func, &regs, &mut memory, &mut HashOracle::new(1), STEP_LIMIT, &mut trace);
+            let Some(EventKind::Return { snapshot }) = trace.events.last().map(|event| event.kind) else {
+                continue;
+            };
+            let value = |reg| {
+                let position = trace.regs(snapshot).iter().position(|&r| r == reg).unwrap();
+                trace.values(snapshot)[position].low_u64()
+            };
+            let (r0, r1) = (value(R0), value(R1));
+            let mut window = vec![0u8; (WINDOW.end - WINDOW.start) as usize];
+            memory.read(WINDOW.start, &mut window);
+            let args: Vec<String> = params
+                .iter()
+                .map(|&reg| {
+                    inputs.push(regs.get(reg).low_u64());
+                    format!("in[{}]", inputs.len() - 1)
+                })
+                .collect();
+            writeln!(
+                drivers,
+                "    fd_fill(); {{ __regs_t r = {callee}({}); printf(\"{index} {seed} %016llx %016llx \", \
+                 (unsigned long long)r.reg[0], (unsigned long long)r.reg[1]); }} fd_dump();",
+                args.join(", ")
+            )
+            .unwrap();
+            let bytes: String = window.iter().map(|byte| format!("{byte:02x}")).collect();
+            writeln!(expected, "{index} {seed} {r0:016x} {r1:016x} {bytes}").unwrap();
+            runs += 1;
+        }
+        drivers.push_str("}\n");
+        let _ = R1;
+    }
+    // The memory the IR interpreter starts from, and the window dump.
+    source.push_str("static const unsigned char fd_background[] = {");
+    for addr in WINDOW {
+        write!(source, "{},", Memory::background(1, addr)).unwrap();
+    }
+    source.push_str("};\n");
+    writeln!(
+        source,
+        "static void fd_fill(void) {{ for (unsigned i = 0; i < sizeof fd_background; i++) \
+         ((volatile unsigned char *)0x{:x}ull)[i] = fd_background[i]; }}",
+        WINDOW.start
+    )
+    .unwrap();
+    writeln!(
+        source,
+        "static void fd_dump(void) {{ for (unsigned i = 0; i < sizeof fd_background; i++) \
+         printf(\"%02x\", ((volatile unsigned char *)0x{:x}ull)[i]); printf(\"\\n\"); }}",
+        WINDOW.start
+    )
+    .unwrap();
+    source.push_str("static volatile const uint64_t in[] = {\n");
+    for value in &inputs {
+        writeln!(source, "    0x{value:x}ull,").unwrap();
+    }
+    source.push_str("    0\n};\n\n");
+    source.push_str(&drivers);
+    main.push_str("    return 0;\n}\n");
+    source.push_str(&main);
+    std::fs::write(dir.join("run.c"), &source).unwrap();
+    if let Err(error) = gcc(&dir, &[GCC_FLAGS, &["-O2", "run.c", "-o", "run", "-lm"]].concat()) {
+        panic!("gcc rejected {}:\n{error}", dir.join("run.c").display());
+    }
+    let out = Command::new("timeout").current_dir(&dir).args(["60", "./run"]).output().unwrap();
+    assert!(out.status.success(), "the compiled program failed: {:?}", out.status);
+    let actual = String::from_utf8(out.stdout).unwrap();
+    for (got, want) in actual.lines().zip(expected.lines()) {
+        if got != want {
+            let index: usize = want.split(' ').next().unwrap().parse().unwrap();
+            let prepared = prepare(funcs[index].clone());
+            panic!(
+                "compiled C differs from the IR:\n got `{got}`\nwant `{want}`\n{}\n{}",
+                support::ir_text(&funcs[index]),
+                emit_options(&prepared, &NoNames, raw, &mut scratch)
+            );
+        }
+    }
+    assert_eq!(actual.lines().count(), expected.lines().count());
+    println!("{name}: {} functions, {runs} runs agree with the IR (results and memory)", funcs.len());
+}
+
+#[test]
+fn memory_programs_compute_what_the_ir_computes() {
+    run_memory("memory_programs", &random_functions(150, &GenOptions::MEMORY, 97_000));
 }

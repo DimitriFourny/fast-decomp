@@ -1152,19 +1152,22 @@ impl Printer<'_> {
     /// `*(T *)(addr)`, or the name of the frame location or record field at `addr`. `want`
     /// picks the pointee type among unsigned, signed and float.
     pub(crate) fn load(&mut self, addr: ExprId, bits: u32, want: Want, ctx: Ctx) {
-        let ty = match want {
-            Want::F => float_type(bits),
-            Want::S => signed_type(bits),
-            _ => unsigned_type(container(bits)),
-        };
         let plain = !matches!(want, Want::F | Want::S);
         if plain && self.place(addr, bits, true) {
             return;
         }
+        // No C type has this size: the helper reads exactly `bits / 8` bytes.
+        if !matches!(bits, 8 | 16 | 32 | 64 | 128 | 256 | 512) {
+            self.out.push_str("load_w(");
+            self.expr(addr, Want::Arg, Ctx::NONE);
+            self.out.push_str(", ");
+            text::dec(self.out, u64::from(bits / 8));
+            return self.out.push(')');
+        }
         let parens = ctx.prec > P_UNARY;
         self.open(parens);
         self.out.push_str("*(");
-        self.out.push_str(ty);
+        self.out.push_str(memory_type(bits, want));
         self.out.push_str(" *)");
         self.pointer(addr);
         self.close(parens);
@@ -1454,4 +1457,24 @@ pub(crate) fn untyped_import_call(input: &crate::EmitInput<'_>, effect: &Effect)
     !effect.from_fact
         && (input.names.import_at(effect.va).is_some()
             || effect.direct.is_some_and(|va| input.names.import_name(va).is_some()))
+}
+
+/// The pointee type of a memory access of `bits` bits read as `want`: the prelude's types of
+/// alignment 1 (`uint32_u`), since machine code may access any address.
+fn memory_type(bits: u32, want: Want) -> &'static str {
+    match (want, bits) {
+        (Want::F, 32) => "float_u",
+        (Want::F, 64) => "double_u",
+        (Want::S, 8) => "int8_t",
+        (Want::S, 16) => "int16_u",
+        (Want::S, 32) => "int32_u",
+        (Want::S, 64) => "int64_u",
+        (_, 8) => "uint8_t",
+        (_, 16) => "uint16_u",
+        (_, 32) => "uint32_u",
+        (_, 64) => "uint64_u",
+        (_, 128) => "uint128_u",
+        (_, 256) => "v256_t",
+        _ => "v512_t",
+    }
 }

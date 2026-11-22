@@ -26,6 +26,16 @@ typedef uint128_t v128_t;
 typedef struct { uint64_t limb[4]; } v256_t;
 typedef struct { uint64_t limb[8]; } v512_t;
 typedef uint64_t (*fn_t)();
+/* Memory is accessed through types of alignment 1: machine code may use any address. */
+typedef uint16_t __attribute__((aligned(1))) uint16_u;
+typedef uint32_t __attribute__((aligned(1))) uint32_u;
+typedef uint64_t __attribute__((aligned(1))) uint64_u;
+typedef uint128_t __attribute__((aligned(1))) uint128_u;
+typedef int16_t __attribute__((aligned(1))) int16_u;
+typedef int32_t __attribute__((aligned(1))) int32_u;
+typedef int64_t __attribute__((aligned(1))) int64_u;
+typedef float __attribute__((aligned(1))) float_u;
+typedef double __attribute__((aligned(1))) double_u;
 typedef struct { uint128_t reg[16]; } __regs_t;
 
 #define FD_INLINE static inline __attribute__((unused))
@@ -35,11 +45,11 @@ typedef struct { uint128_t reg[16]; } __regs_t;
 FD_INLINE uint128_t u128(uint64_t high, uint64_t low) { return (uint128_t)high << 64 | low; }
 
 /* What the machine does is not modelled here; the arguments are what it reads. */
-void __fd_unknown(const char *what, ...);
-#define __unknown(...) __fd_unknown(__VA_ARGS__)
+void __fdp_unknown(const char *what, ...);
+#define __unknown(...) __fdp_unknown(__VA_ARGS__)
 _Noreturn void __indirect_jump(uint64_t target, ...);
-_Noreturn void __fd_trap(const char *kind);
-#define __trap(kind) __fd_trap(kind)
+_Noreturn void __fdp_trap(const char *kind);
+#define __trap(kind) __fdp_trap(kind)
 #define __unreachable() __builtin_unreachable()
 #define __regs(...) ((__regs_t){ { __VA_ARGS__ } })
 /* A tail call returns whatever the callee returns. When the callee's prototype in scope is
@@ -82,14 +92,19 @@ FD_INLINE uint64_t as_u64(double f) { uint64_t bits; __builtin_memcpy(&bits, &f,
 
 /* ---- widths without a C type ---- */
 
-FD_INLINE uint128_t fd_mask(unsigned bits) { return bits >= 128 ? ~(uint128_t)0 : ((uint128_t)1 << bits) - 1; }
+FD_INLINE uint128_t fdp_mask(unsigned bits) { return bits >= 128 ? ~(uint128_t)0 : ((uint128_t)1 << bits) - 1; }
 /* The low `bits` bits of `x` read as a signed number. */
 FD_INLINE int128_t sext(uint128_t x, unsigned bits) {
     return (int128_t)(x << (128 - bits)) >> (128 - bits);
 }
 FD_INLINE void store_w(void *addr, uint128_t value, unsigned bytes) { __builtin_memcpy(addr, &value, bytes); }
+FD_INLINE uint128_t load_w(const void *addr, unsigned bytes) {
+    uint128_t value = 0;
+    __builtin_memcpy(&value, addr, bytes);
+    return value;
+}
 FD_INLINE uint128_t insert128(uint128_t a, uint128_t b, unsigned lo, unsigned bits) {
-    uint128_t m = fd_mask(bits) << lo;
+    uint128_t m = fdp_mask(bits) << lo;
     return (a & ~m) | ((b << lo) & m);
 }
 
@@ -162,7 +177,7 @@ FD_INLINE uint128_t insert128(uint128_t a, uint128_t b, unsigned lo, unsigned bi
     FD_INLINE bool sub_overflow_s##W(U a, U b) { return sbb_overflow_s##W(a, b, 0); }           \
     FD_INLINE U truncsat_u##W(uint128_t a) { return a > (U)~(U)0 ? (U)~(U)0 : (U)a; }          \
     FD_INLINE U truncsat_s##W(int128_t a) {                                                      \
-        int128_t hi = (int128_t)fd_mask(W - 1), lo = -hi - 1;                                     \
+        int128_t hi = (int128_t)fdp_mask(W - 1), lo = -hi - 1;                                     \
         return (U)(a < lo ? lo : a > hi ? hi : a);                                               \
     }                                                                                            \
     FD_INLINE U truncsat_su##W(int128_t a) { return a < 0 ? 0 : (uint128_t)a > (U)~(U)0 ? (U)~(U)0 : (U)a; }
@@ -185,37 +200,37 @@ FD_INLINE bool parity8(uint128_t a) { return !(popcnt8((uint8_t)a) & 1); }
 
 /* ---- the same in a container: `bits` < the container's width ---- */
 
-FD_INLINE uint128_t shl_w(uint128_t a, uint128_t n, unsigned bits) { return n >= bits ? 0 : (a << n) & fd_mask(bits); }
-FD_INLINE uint128_t lshr_w(uint128_t a, uint128_t n, unsigned bits) { return n >= bits ? 0 : (a & fd_mask(bits)) >> n; }
+FD_INLINE uint128_t shl_w(uint128_t a, uint128_t n, unsigned bits) { return n >= bits ? 0 : (a << n) & fdp_mask(bits); }
+FD_INLINE uint128_t lshr_w(uint128_t a, uint128_t n, unsigned bits) { return n >= bits ? 0 : (a & fdp_mask(bits)) >> n; }
 FD_INLINE uint128_t ashr_w(uint128_t a, uint128_t n, unsigned bits) {
-    return (uint128_t)(sext(a, bits) >> (n >= bits ? bits - 1 : (unsigned)n)) & fd_mask(bits);
+    return (uint128_t)(sext(a, bits) >> (n >= bits ? bits - 1 : (unsigned)n)) & fdp_mask(bits);
 }
 FD_INLINE uint128_t rol_w(uint128_t a, uint128_t n, unsigned bits) {
     unsigned k = (unsigned)(n % bits);
-    a &= fd_mask(bits);
-    return k == 0 ? a : ((a << k) | (a >> (bits - k))) & fd_mask(bits);
+    a &= fdp_mask(bits);
+    return k == 0 ? a : ((a << k) | (a >> (bits - k))) & fdp_mask(bits);
 }
 FD_INLINE uint128_t ror_w(uint128_t a, uint128_t n, unsigned bits) { return rol_w(a, bits - n % bits, bits); }
-FD_INLINE uint128_t umin_w(uint128_t a, uint128_t b, unsigned bits) { a &= fd_mask(bits); b &= fd_mask(bits); return a < b ? a : b; }
-FD_INLINE uint128_t umax_w(uint128_t a, uint128_t b, unsigned bits) { a &= fd_mask(bits); b &= fd_mask(bits); return a > b ? a : b; }
-FD_INLINE uint128_t smin_w(uint128_t a, uint128_t b, unsigned bits) { return (sext(a, bits) < sext(b, bits) ? a : b) & fd_mask(bits); }
-FD_INLINE uint128_t smax_w(uint128_t a, uint128_t b, unsigned bits) { return (sext(a, bits) > sext(b, bits) ? a : b) & fd_mask(bits); }
+FD_INLINE uint128_t umin_w(uint128_t a, uint128_t b, unsigned bits) { a &= fdp_mask(bits); b &= fdp_mask(bits); return a < b ? a : b; }
+FD_INLINE uint128_t umax_w(uint128_t a, uint128_t b, unsigned bits) { a &= fdp_mask(bits); b &= fdp_mask(bits); return a > b ? a : b; }
+FD_INLINE uint128_t smin_w(uint128_t a, uint128_t b, unsigned bits) { return (sext(a, bits) < sext(b, bits) ? a : b) & fdp_mask(bits); }
+FD_INLINE uint128_t smax_w(uint128_t a, uint128_t b, unsigned bits) { return (sext(a, bits) > sext(b, bits) ? a : b) & fdp_mask(bits); }
 FD_INLINE uint128_t addsat_u_w(uint128_t a, uint128_t b, unsigned bits) {
-    uint128_t s = (a & fd_mask(bits)) + (b & fd_mask(bits));
-    return s > fd_mask(bits) ? fd_mask(bits) : s;
+    uint128_t s = (a & fdp_mask(bits)) + (b & fdp_mask(bits));
+    return s > fdp_mask(bits) ? fdp_mask(bits) : s;
 }
 FD_INLINE uint128_t subsat_u_w(uint128_t a, uint128_t b, unsigned bits) {
-    a &= fd_mask(bits); b &= fd_mask(bits);
+    a &= fdp_mask(bits); b &= fdp_mask(bits);
     return a > b ? a - b : 0;
 }
-FD_INLINE uint128_t fd_clamp_s(int128_t v, unsigned bits) {
-    int128_t hi = (int128_t)fd_mask(bits - 1), lo = -hi - 1;
-    return (uint128_t)(v < lo ? lo : v > hi ? hi : v) & fd_mask(bits);
+FD_INLINE uint128_t fdp_clamp_s(int128_t v, unsigned bits) {
+    int128_t hi = (int128_t)fdp_mask(bits - 1), lo = -hi - 1;
+    return (uint128_t)(v < lo ? lo : v > hi ? hi : v) & fdp_mask(bits);
 }
-FD_INLINE uint128_t addsat_s_w(uint128_t a, uint128_t b, unsigned bits) { return fd_clamp_s(sext(a, bits) + sext(b, bits), bits); }
-FD_INLINE uint128_t subsat_s_w(uint128_t a, uint128_t b, unsigned bits) { return fd_clamp_s(sext(a, bits) - sext(b, bits), bits); }
+FD_INLINE uint128_t addsat_s_w(uint128_t a, uint128_t b, unsigned bits) { return fdp_clamp_s(sext(a, bits) + sext(b, bits), bits); }
+FD_INLINE uint128_t subsat_s_w(uint128_t a, uint128_t b, unsigned bits) { return fdp_clamp_s(sext(a, bits) - sext(b, bits), bits); }
 FD_INLINE uint128_t popcnt_w(uint128_t a, unsigned bits) {
-    a &= fd_mask(bits);
+    a &= fdp_mask(bits);
     unsigned n = 0;
     for (; a; a &= a - 1) n++;
     return n;
@@ -237,25 +252,25 @@ FD_INLINE uint128_t bswap_w(uint128_t a, unsigned bits) {
 }
 FD_INLINE uint128_t mulhi_u_w(uint128_t a, uint128_t b, unsigned bits) {
     /* bits <= 63: the product fits 126 bits. */
-    return ((a & fd_mask(bits)) * (b & fd_mask(bits))) >> bits & fd_mask(bits);
+    return ((a & fdp_mask(bits)) * (b & fdp_mask(bits))) >> bits & fdp_mask(bits);
 }
 FD_INLINE uint128_t mulhi_s_w(uint128_t a, uint128_t b, unsigned bits) {
-    return (uint128_t)((sext(a, bits) * sext(b, bits)) >> bits) & fd_mask(bits);
+    return (uint128_t)((sext(a, bits) * sext(b, bits)) >> bits) & fdp_mask(bits);
 }
-FD_INLINE uint128_t truncsat_u_w(uint128_t a, unsigned bits) { return a > fd_mask(bits) ? fd_mask(bits) : a; }
-FD_INLINE uint128_t truncsat_s_w(int128_t a, unsigned bits) { return fd_clamp_s(a, bits); }
+FD_INLINE uint128_t truncsat_u_w(uint128_t a, unsigned bits) { return a > fdp_mask(bits) ? fdp_mask(bits) : a; }
+FD_INLINE uint128_t truncsat_s_w(int128_t a, unsigned bits) { return fdp_clamp_s(a, bits); }
 FD_INLINE uint128_t truncsat_su_w(int128_t a, unsigned bits) {
-    return a < 0 ? 0 : (uint128_t)a > fd_mask(bits) ? fd_mask(bits) : (uint128_t)a;
+    return a < 0 ? 0 : (uint128_t)a > fdp_mask(bits) ? fdp_mask(bits) : (uint128_t)a;
 }
 FD_INLINE bool add_carry_u_w(uint128_t a, uint128_t b, unsigned bits) {
-    return (a & fd_mask(bits)) + (b & fd_mask(bits)) > fd_mask(bits);
+    return (a & fdp_mask(bits)) + (b & fdp_mask(bits)) > fdp_mask(bits);
 }
 FD_INLINE bool adc_carry_u_w(uint128_t a, uint128_t b, bool c, unsigned bits) {
-    return (a & fd_mask(bits)) + (b & fd_mask(bits)) + c > fd_mask(bits);
+    return (a & fdp_mask(bits)) + (b & fdp_mask(bits)) + c > fdp_mask(bits);
 }
-FD_INLINE bool sub_borrow_u_w(uint128_t a, uint128_t b, unsigned bits) { return (a & fd_mask(bits)) < (b & fd_mask(bits)); }
+FD_INLINE bool sub_borrow_u_w(uint128_t a, uint128_t b, unsigned bits) { return (a & fdp_mask(bits)) < (b & fdp_mask(bits)); }
 FD_INLINE bool sbb_borrow_u_w(uint128_t a, uint128_t b, bool c, unsigned bits) {
-    return (a & fd_mask(bits)) < (b & fd_mask(bits)) + c;
+    return (a & fdp_mask(bits)) < (b & fdp_mask(bits)) + c;
 }
 FD_INLINE bool adc_overflow_s_w(uint128_t a, uint128_t b, bool c, unsigned bits) {
     int128_t s = sext(a, bits) + sext(b, bits) + c;
@@ -301,31 +316,31 @@ FD_INLINE uint128_t mulhi_s128(uint128_t a, uint128_t b) {
     /* x86 MINSS/MAXSS: the second operand when either is a NaN or both are zeros. */            \
     FD_INLINE T F##_min_x86(T a, T b) { return a < b ? a : b; }                                   \
     FD_INLINE T F##_max_x86(T a, T b) { return a > b ? a : b; }                                   \
-    FD_INLINE T F##_min_ieee(T a, T b) { return fd_##F##_nan2(a, b, F##_lt_ieee(a, b) ? a : b); } \
-    FD_INLINE T F##_max_ieee(T a, T b) { return fd_##F##_nan2(a, b, F##_lt_ieee(b, a) ? a : b); } \
-    FD_INLINE T F##_min_num(T a, T b) { return fd_##F##_num(a, b) ? fd_##F##_numpick(a, b) : F##_min_ieee(a, b); } \
-    FD_INLINE T F##_max_num(T a, T b) { return fd_##F##_num(a, b) ? fd_##F##_numpick(a, b) : F##_max_ieee(a, b); }
+    FD_INLINE T F##_min_ieee(T a, T b) { return fdp_##F##_nan2(a, b, F##_lt_ieee(a, b) ? a : b); } \
+    FD_INLINE T F##_max_ieee(T a, T b) { return fdp_##F##_nan2(a, b, F##_lt_ieee(b, a) ? a : b); } \
+    FD_INLINE T F##_min_num(T a, T b) { return fdp_##F##_num(a, b) ? fdp_##F##_numpick(a, b) : F##_min_ieee(a, b); } \
+    FD_INLINE T F##_max_num(T a, T b) { return fdp_##F##_num(a, b) ? fdp_##F##_numpick(a, b) : F##_max_ieee(a, b); }
 /* AArch64 FMIN/FMAX (`ieee`): a NaN operand gives a quiet NaN, a signalling one first, then the
  * first operand; -0 < +0. FMINNM/FMAXNM (`num`): exactly one quiet NaN operand is ignored. */
 #define FD_FLOAT_NAN(F, T, U, AS_U, AS_F, QUIET)                                                   \
-    FD_INLINE bool fd_##F##_snan(T a) { return __builtin_isnan(a) && !(AS_U(a) & QUIET); }        \
-    FD_INLINE T fd_##F##_quiet(T a) { return AS_F(AS_U(a) | QUIET); }                              \
-    FD_INLINE T fd_##F##_nan2(T a, T b, T otherwise) {                                             \
-        if (fd_##F##_snan(a)) return fd_##F##_quiet(a);                                           \
-        if (fd_##F##_snan(b)) return fd_##F##_quiet(b);                                           \
-        if (__builtin_isnan(a)) return fd_##F##_quiet(a);                                         \
-        if (__builtin_isnan(b)) return fd_##F##_quiet(b);                                         \
+    FD_INLINE bool fdp_##F##_snan(T a) { return __builtin_isnan(a) && !(AS_U(a) & QUIET); }        \
+    FD_INLINE T fdp_##F##_quiet(T a) { return AS_F(AS_U(a) | QUIET); }                              \
+    FD_INLINE T fdp_##F##_nan2(T a, T b, T otherwise) {                                             \
+        if (fdp_##F##_snan(a)) return fdp_##F##_quiet(a);                                           \
+        if (fdp_##F##_snan(b)) return fdp_##F##_quiet(b);                                           \
+        if (__builtin_isnan(a)) return fdp_##F##_quiet(a);                                         \
+        if (__builtin_isnan(b)) return fdp_##F##_quiet(b);                                         \
         return otherwise;                                                                        \
     }                                                                                            \
     /* a < b with -0 below +0 (neither is a NaN). */                                             \
     FD_INLINE bool F##_lt_ieee(T a, T b) {                                                       \
         return a < b || (a == b && __builtin_signbit(a) && !__builtin_signbit(b));                \
     }                                                                                            \
-    FD_INLINE bool fd_##F##_qnan(T a) { return __builtin_isnan(a) && !fd_##F##_snan(a); }        \
-    FD_INLINE bool fd_##F##_num(T a, T b) {                                                      \
-        return (fd_##F##_qnan(a) && !__builtin_isnan(b)) || (fd_##F##_qnan(b) && !__builtin_isnan(a)); \
+    FD_INLINE bool fdp_##F##_qnan(T a) { return __builtin_isnan(a) && !fdp_##F##_snan(a); }        \
+    FD_INLINE bool fdp_##F##_num(T a, T b) {                                                      \
+        return (fdp_##F##_qnan(a) && !__builtin_isnan(b)) || (fdp_##F##_qnan(b) && !__builtin_isnan(a)); \
     }                                                                                            \
-    FD_INLINE T fd_##F##_numpick(T a, T b) { return __builtin_isnan(a) ? b : a; }
+    FD_INLINE T fdp_##F##_numpick(T a, T b) { return __builtin_isnan(a) ? b : a; }
 FD_FLOAT_NAN(f32, float, uint32_t, as_u32, as_f32, 0x400000u)
 FD_FLOAT_NAN(f64, double, uint64_t, as_u64, as_f64, 0x8000000000000ull)
 
@@ -365,14 +380,14 @@ FD_FTOI(f64, double, 64, u, uint64_t, 0.0, 18446744073709551616.0, UINT64_MAX, U
  * to 128 bits and `bits_` is the lane width; the result is cut to the lane. 256- and 512-bit
  * vectors (AVX) are named in the text but not defined here. */
 
-#define FD_LANE(x_, i_, L) (((x_) >> ((L) * (i_))) & fd_mask(L))
+#define FD_LANE(x_, i_, L) (((x_) >> ((L) * (i_))) & fdp_mask(L))
 #define FD_V1(NAME, L, N, BODY)                                                                    \
     FD_INLINE uint128_t v_##NAME##L##x##N(uint128_t a_) {                                        \
         const unsigned bits_ = L;                                                                \
         uint128_t r_ = 0;                                                                        \
         for (unsigned i_ = 0; i_ < N; i_++) {                                                    \
             uint128_t a = FD_LANE(a_, i_, L);                                                    \
-            r_ |= ((uint128_t)(BODY) & fd_mask(L)) << (L * i_);                                  \
+            r_ |= ((uint128_t)(BODY) & fdp_mask(L)) << (L * i_);                                  \
         }                                                                                        \
         (void)bits_;                                                                             \
         return r_;                                                                               \
@@ -383,7 +398,7 @@ FD_FTOI(f64, double, 64, u, uint64_t, 0.0, 18446744073709551616.0, UINT64_MAX, U
         uint128_t r_ = 0;                                                                        \
         for (unsigned i_ = 0; i_ < N; i_++) {                                                    \
             uint128_t a = FD_LANE(a_, i_, L), b = FD_LANE(b_, i_, L);                            \
-            r_ |= ((uint128_t)(BODY) & fd_mask(L)) << (L * i_);                                  \
+            r_ |= ((uint128_t)(BODY) & fdp_mask(L)) << (L * i_);                                  \
         }                                                                                        \
         (void)bits_;                                                                             \
         return r_;                                                                               \
@@ -395,7 +410,7 @@ FD_FTOI(f64, double, 64, u, uint64_t, 0.0, 18446744073709551616.0, UINT64_MAX, U
         uint128_t r_ = 0;                                                                        \
         for (unsigned i_ = 0; i_ < N; i_++) {                                                    \
             uint128_t a = FD_LANE(a_, i_, L);                                                    \
-            r_ |= ((uint128_t)(BODY) & fd_mask(L)) << (L * i_);                                  \
+            r_ |= ((uint128_t)(BODY) & fdp_mask(L)) << (L * i_);                                  \
         }                                                                                        \
         return r_;                                                                               \
     }
@@ -417,16 +432,16 @@ FD_V_ALL(FD_V2, addsatu, addsat_u_w(a, b, bits_))
 FD_V_ALL(FD_V2, subsatu, subsat_u_w(a, b, bits_))
 FD_V_ALL(FD_V2, addsats, addsat_s_w(a, b, bits_))
 FD_V_ALL(FD_V2, subsats, subsat_s_w(a, b, bits_))
-FD_V_ALL(FD_V2, eq, a == b ? fd_mask(bits_) : 0)
-FD_V_ALL(FD_V2, ne, a != b ? fd_mask(bits_) : 0)
-FD_V_ALL(FD_V2, ult, a < b ? fd_mask(bits_) : 0)
-FD_V_ALL(FD_V2, ule, a <= b ? fd_mask(bits_) : 0)
-FD_V_ALL(FD_V2, ugt, a > b ? fd_mask(bits_) : 0)
-FD_V_ALL(FD_V2, uge, a >= b ? fd_mask(bits_) : 0)
-FD_V_ALL(FD_V2, slt, sext(a, bits_) < sext(b, bits_) ? fd_mask(bits_) : 0)
-FD_V_ALL(FD_V2, sle, sext(a, bits_) <= sext(b, bits_) ? fd_mask(bits_) : 0)
-FD_V_ALL(FD_V2, sgt, sext(a, bits_) > sext(b, bits_) ? fd_mask(bits_) : 0)
-FD_V_ALL(FD_V2, sge, sext(a, bits_) >= sext(b, bits_) ? fd_mask(bits_) : 0)
+FD_V_ALL(FD_V2, eq, a == b ? fdp_mask(bits_) : 0)
+FD_V_ALL(FD_V2, ne, a != b ? fdp_mask(bits_) : 0)
+FD_V_ALL(FD_V2, ult, a < b ? fdp_mask(bits_) : 0)
+FD_V_ALL(FD_V2, ule, a <= b ? fdp_mask(bits_) : 0)
+FD_V_ALL(FD_V2, ugt, a > b ? fdp_mask(bits_) : 0)
+FD_V_ALL(FD_V2, uge, a >= b ? fdp_mask(bits_) : 0)
+FD_V_ALL(FD_V2, slt, sext(a, bits_) < sext(b, bits_) ? fdp_mask(bits_) : 0)
+FD_V_ALL(FD_V2, sle, sext(a, bits_) <= sext(b, bits_) ? fdp_mask(bits_) : 0)
+FD_V_ALL(FD_V2, sgt, sext(a, bits_) > sext(b, bits_) ? fdp_mask(bits_) : 0)
+FD_V_ALL(FD_V2, sge, sext(a, bits_) >= sext(b, bits_) ? fdp_mask(bits_) : 0)
 FD_V_ALL(FD_V2, shlv, shl_w(a, b, bits_))
 FD_V_ALL(FD_V2, lshrv, lshr_w(a, b, bits_))
 FD_V_ALL(FD_V2, ashrv, ashr_w(a, b, bits_))
