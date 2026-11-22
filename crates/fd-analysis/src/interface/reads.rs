@@ -45,7 +45,7 @@ pub(crate) fn tail_callee_sets(
     tail: Inst,
 ) -> (RegSet, RegSet, bool) {
     let site = func.site(func.inst(tail).site());
-    let callee = ctx.callees.map_or(Callee::Unknown, |c| c.callee(func.inst_va(tail), site.target));
+    let callee = ctx.callees.map_or(Callee::Unknown, |c| c.callee(func.inst_va(tail), site.target, true));
     let all = abi.call_clobbers.union(abi.callee_saved);
     match callee {
         Callee::Summary(s, _) if s.known => {
@@ -304,7 +304,7 @@ impl Relevance {
                         let site = func.site(func.inst(inst).site());
                         let callee = ctx
                             .callees
-                            .map_or(Callee::Unknown, |c| c.callee(func.inst_va(inst), site.target));
+                            .map_or(Callee::Unknown, |c| c.callee(func.inst_va(inst), site.target, false));
                         let regs = func.site_reads(func.inst(inst).site());
                         let head = func.args(inst).len() - regs.len();
                         for i in 0..func.args(inst).len() {
@@ -343,7 +343,7 @@ impl Relevance {
                         let site = func.site(func.inst(inst).site());
                         let callee = ctx
                             .callees
-                            .map_or(Callee::Unknown, |c| c.callee(func.inst_va(inst), site.target));
+                            .map_or(Callee::Unknown, |c| c.callee(func.inst_va(inst), site.target, true));
                         // With an assumed callee (a fixpoint round), a register the function
                         // writes counts as passed back whatever the assumption says the callee
                         // does with it: the marking then only grows with the assumption.

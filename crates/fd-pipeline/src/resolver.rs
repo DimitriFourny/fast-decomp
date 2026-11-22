@@ -430,11 +430,11 @@ pub(crate) struct ResolverBuffers {
     /// `pool`), sorted by target.
     opaque: Vec<(Va, Summary, u32, u32)>,
     pool: Vec<RegId>,
-    /// What each (site, target) the lifter asked about calls: the analysis asks about every site
-    /// about a dozen times, and the answer takes two searches of program-wide tables. Valid for
+    /// What each (site, target, tail) calls: the lifter and the analysis ask about every site about a
+    /// dozen times, and the answer takes two searches of program-wide tables. Valid for
     /// the function `prepare` ran for (its callees' summaries do not change while it is
     /// processed: they are complete, or an assumption fixed for the pass).
-    memo: RefCell<FxHashMap<(u64, u64), Memo>>,
+    memo: RefCell<FxHashMap<(u64, u64, bool), Memo>>,
 }
 
 /// A [`Target`] without its references.
@@ -448,16 +448,6 @@ enum Memo {
     Unknown,
 }
 
-/// Which stage asks.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Asker {
-    /// The lifter: its answers fix what each site was lifted with.
-    Lift,
-    /// The analysis: it must hear what the lifter used, so a site the lifter did not ask about
-    /// (a call the simplifier made direct) calls no function the resolver knows.
-    Analysis,
-}
-
 /// The facts of one function's call sites.
 pub(crate) struct Resolver<'a> {
     program: &'a Program,
@@ -467,7 +457,6 @@ pub(crate) struct Resolver<'a> {
     /// The function's own call-graph component: a call into it keeps the ABI's defaults.
     component: Option<u32>,
     buffers: &'a ResolverBuffers,
-    asker: Asker,
 }
 
 /// What a site calls, before it is turned into one of the two answers.
@@ -585,20 +574,17 @@ impl<'a> Resolver<'a> {
         callees: Option<Callees<'a>>,
         component: Option<u32>,
         buffers: &'a ResolverBuffers,
-        asker: Asker,
     ) -> Self {
-        Resolver { program, abi, imports, callees, component, buffers, asker }
+        Resolver { program, abi, imports, callees, component, buffers }
     }
 
     fn target(&self, site: Va, target: Option<Va>, tail: bool) -> Target<'a> {
         // `u64::MAX` is no code address: it stands for "no static target".
-        let key = (site.0, target.map_or(u64::MAX, |t| t.0));
+        let key = (site.0, target.map_or(u64::MAX, |t| t.0), tail);
         let memo = self.buffers.memo.borrow().get(&key).copied();
         let memo = memo.unwrap_or_else(|| {
             let memo = self.classify(site, target, tail);
-            if self.asker == Asker::Lift {
-                self.buffers.memo.borrow_mut().insert(key, memo);
-            }
+            self.buffers.memo.borrow_mut().insert(key, memo);
             memo
         });
         match memo {
@@ -634,7 +620,7 @@ impl<'a> Resolver<'a> {
             }
         }
         // Only what `prepare` set up for the lifter.
-        if self.asker == Asker::Analysis || self.callees.is_none() {
+        if self.callees.is_none() {
             return Memo::Unknown;
         }
         if tail && let Ok(at) = self.buffers.opaque.binary_search_by_key(&target, |o| o.0) {
@@ -690,8 +676,8 @@ impl TypeFacts for Resolver<'_> {
 }
 
 impl CalleeFacts for Resolver<'_> {
-    fn callee(&self, site: Va, target: Option<Va>) -> Callee<'_> {
-        match self.target(site, target, false) {
+    fn callee(&self, site: Va, target: Option<Va>, tail: bool) -> Callee<'_> {
+        match self.target(site, target, tail) {
             Target::Import(spec) => {
                 let mut proto = self.imports.proto(spec);
                 if !spec.lift {

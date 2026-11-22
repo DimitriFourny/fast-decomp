@@ -170,7 +170,7 @@ pub(crate) fn classify(
             Op::TailCall => {
                 let site = func.site(func.inst(term).site());
                 let callee =
-                    ctx.callees.map_or(Callee::Unknown, |c| c.callee(func.inst_va(term), site.target));
+                    ctx.callees.map_or(Callee::Unknown, |c| c.callee(func.inst_va(term), site.target, true));
                 let (writes, clobbers, noreturn, assumed) = match callee {
                     Callee::Summary(s, _) if s.known => (s.writes, s.clobbers, s.noreturn, false),
                     Callee::Opaque(s) => (s.writes, s.clobbers, s.noreturn, true),

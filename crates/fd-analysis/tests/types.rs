@@ -33,7 +33,7 @@ struct Callees {
 }
 
 impl CalleeFacts for Callees {
-    fn callee(&self, _site: Va, target: Option<Va>) -> Callee<'_> {
+    fn callee(&self, _site: Va, target: Option<Va>, _tail: bool) -> Callee<'_> {
         let Some(t) = target else { return Callee::Unknown };
         if let Some((_, s)) = self.summaries.iter().find(|(a, _)| *a == t.0) {
             return Callee::Summary(s, Evidence::Proven);

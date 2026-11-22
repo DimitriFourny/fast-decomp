@@ -87,7 +87,7 @@ pub(crate) fn narrow_variadic_calls(
                 .and_then(|reg| snapshot(func, inst, reg))
                 .and_then(|v| func.const_u64(v))
                 .map(|c| c & 0xff);
-            let keep = match callees.callee(func.inst_va(inst), target) {
+            let keep = match callees.callee(func.inst_va(inst), target, false) {
                 Callee::Proto(proto, _) if proto.variadic && proto.lifted => {
                     let mut used = fixed_regs(&proto);
                     match counted_regs(func, ctx, inst, &proto, abi, s) {

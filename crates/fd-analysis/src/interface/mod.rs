@@ -323,9 +323,9 @@ pub enum Callee<'a> {
 
 /// The pipeline's answer to "what is called here".
 pub trait CalleeFacts {
-    /// The callee of the call or tail call whose instruction is at `site`, with static target
-    /// `target`. Must agree with what the call was lifted with.
-    fn callee(&self, site: Va, target: Option<Va>) -> Callee<'_>;
+    /// The callee of the call (`tail`: the tail call) whose instruction is at `site`, with
+    /// static target `target`. Must agree with what the call was lifted with.
+    fn callee(&self, site: Va, target: Option<Va>, tail: bool) -> Callee<'_>;
 }
 
 /// String literals of the image.

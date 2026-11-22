@@ -104,7 +104,7 @@ pub(crate) fn present(
                     call_index += 1;
                     let site = func.site(func.inst(inst).site());
                     let callee =
-                        ctx.callees.map_or(Callee::Unknown, |c| c.callee(func.inst_va(inst), site.target));
+                        ctx.callees.map_or(Callee::Unknown, |c| c.callee(func.inst_va(inst), site.target, func.op(inst) == Op::TailCall));
                     let regs = func.site_reads(func.inst(inst).site());
                     let head = func.args(inst).len() - regs.len();
                     for i in 0..head {
@@ -351,7 +351,7 @@ fn call_args(
     let tail = func.op(inst) == Op::TailCall;
     let site = func.site(func.inst(inst).site());
     let target = site.target;
-    let callee = ctx.callees.map_or(Callee::Unknown, |c| c.callee(func.inst_va(inst), target));
+    let callee = ctx.callees.map_or(Callee::Unknown, |c| c.callee(func.inst_va(inst), target, func.op(inst) == Op::TailCall));
     let first = out.args.len() as u32;
     let call_frame = if tail { None } else { call_frame_of(frame, &s.call_index, inst) };
     let call_sp = call_frame.and_then(|c| c.sp);
@@ -882,7 +882,7 @@ fn leftover_on_some_path(
 ) -> bool {
     let callee_void = |call: Inst| {
         let target = func.site(func.inst(call).site()).target;
-        match ctx.callees.map_or(Callee::Unknown, |c| c.callee(func.inst_va(call), target)) {
+        match ctx.callees.map_or(Callee::Unknown, |c| c.callee(func.inst_va(call), target, func.op(call) == Op::TailCall)) {
             Callee::Summary(s, _) => s.known && s.result.kind == ResultKind::Void,
             Callee::Proto(p, _) => p.result.is_none() && !p.noreturn,
             Callee::Opaque(_) | Callee::Unknown => false,
@@ -939,7 +939,7 @@ fn float_result_at_every_exit(
 ) -> bool {
     let callee_float = |call: Inst| {
         let target = func.site(func.inst(call).site()).target;
-        match ctx.callees.map_or(Callee::Unknown, |c| c.callee(func.inst_va(call), target)) {
+        match ctx.callees.map_or(Callee::Unknown, |c| c.callee(func.inst_va(call), target, func.op(call) == Op::TailCall)) {
             Callee::Summary(s, _) => {
                 s.known && s.result.kind == ResultKind::Value && s.result.reg == Some(reg)
             }
@@ -1035,7 +1035,7 @@ fn result_bits(func: &Function, cfg: &Cfg, ctx: &InterfaceContext, reg: RegId, w
             // A tail call returns what its callee does.
             Op::TailCall => {
                 let target = func.site(func.inst(term).site()).target;
-                let callee = ctx.callees.map_or(Callee::Unknown, |c| c.callee(func.inst_va(term), target));
+                let callee = ctx.callees.map_or(Callee::Unknown, |c| c.callee(func.inst_va(term), target, func.op(term) == Op::TailCall));
                 let tail_bits = match callee {
                     Callee::Summary(s, _) if s.known && s.noreturn => continue,
                     Callee::Summary(s, _) if s.known && s.result.reg == Some(reg) => s.result.bits,
@@ -1132,7 +1132,7 @@ fn value_bits(func: &Function, ctx: &InterfaceContext, value: Inst, full: u16) -
         Op::CallDef => {
             let call = func.args(value)[0];
             let target = func.site(func.inst(call).site()).target;
-            let callee = ctx.callees.map_or(Callee::Unknown, |c| c.callee(func.inst_va(call), target));
+            let callee = ctx.callees.map_or(Callee::Unknown, |c| c.callee(func.inst_va(call), target, func.op(call) == Op::TailCall));
             let bits = match callee {
                 Callee::Summary(s, _) if s.known && s.result.reg == Some(data.reg()) => s.result.bits,
                 Callee::Proto(p, _) => p.result.filter(|r| r.0 == data.reg()).map_or(0, |r| r.1),
@@ -1154,7 +1154,7 @@ fn call_results(
     direct: &[u8],
 ) {
     for call in &mut out.calls {
-        let callee = ctx.callees.map_or(Callee::Unknown, |c| c.callee(func.inst_va(call.call), call.target));
+        let callee = ctx.callees.map_or(Callee::Unknown, |c| c.callee(func.inst_va(call.call), call.target, call.tail));
         let mut candidates = [None, None];
         match callee {
             Callee::Summary(s, _) if s.known => {

@@ -35,7 +35,7 @@ use crate::facts::{
     ClassCtx, FactBuffers, Lists, detach_calls, detach_fields, detach_params, detach_structs, detach_vptrs,
 };
 use crate::fixpoint::Rounds;
-use crate::resolver::{Asker, Resolver, ResolverBuffers};
+use crate::resolver::{Resolver, ResolverBuffers};
 use crate::schedule::Pass;
 use crate::schedule::Schedule;
 use crate::session::Session;
@@ -656,7 +656,7 @@ impl Worker {
         let buffers = std::mem::take(&mut self.resolver);
         let virtual_args = std::mem::take(&mut self.virtual_args);
         let resolver =
-            Resolver::new(session.program(), session.abi(), &session.imports, callees, component, &buffers, Asker::Analysis);
+            Resolver::new(session.program(), session.abi(), &session.imports, callees, component, &buffers);
         let facts = session.analysis_facts();
         let is_check = |va: Va| facts.is_check(va);
         let names = session.names();
@@ -983,7 +983,6 @@ impl Worker {
             callees,
             component,
             &self.resolver,
-            Asker::Lift,
         );
         let options =
             LiftOptions { all_flags: false, resolver: Some(&resolver), through_rax: &session.through_rax };
