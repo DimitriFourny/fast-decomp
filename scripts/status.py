@@ -128,6 +128,21 @@ def tables(rows, jobs):
             f"{d['vtables']:,} ({d['vtables_rtti']:,} / {d['vtables_stored']:,}) | {d['vtable_entries']:,} | "
             f"{d['xrefs']:,} | {ms(d['index_seconds'])} |"
         )
+    out.append("\nClasses (`fd-classes`: the class model, built before the function phase, CLASSES.md):\n")
+    out.append(
+        "| Binary | Classes (RTTI / only bases) | Vtables | Base edges rtti / likely | Slots: introduced / override / inherited / pure / destructor / deleting / thunk / unknown | Folded | Constructor / destructor candidates | Sizes | Functions named | Build (ms) |"
+    )
+    out.append("| --- | --- | ---: | --- | --- | ---: | --- | ---: | ---: | ---: |")
+    for name, r in rows:
+        c = r.get("classes")
+        if not c or "classes" not in c:
+            continue
+        slots = " / ".join(f"{c[k]:,}" for k in ("introduced", "override", "inherited", "pure", "destructor", "deleting_destructor", "thunk", "unknown"))
+        out.append(
+            f"| `{name}` | {c['classes']:,} ({c['with_rtti']:,} / {c['rtti_only']:,}) | {c['tables']:,} | "
+            f"{c['edges_rtti']:,} / {c['edges_likely']:,} | {slots} | {c['folded']:,} | "
+            f"{c['constructors']:,} / {c['destructors']:,} | {c['sizes']:,} | {c['derived_names']:,} | {ms(c['seconds'])} |"
+        )
     return "\n".join(out) + "\n"
 
 

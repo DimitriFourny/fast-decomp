@@ -297,7 +297,8 @@ pub struct Structor {
 /// A role of a function in the class model.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Role {
-    /// The function is in slot `slot` of the class's table at subobject offset `offset`.
+    /// The function is in slot `slot` of table number `table` of the class (an index into
+    /// [`ClassIndex::tables`] of that class: 0 is the primary table when there is one).
     Slot { class: ClassId, table: u32, slot: u32 },
     /// A constructor or destructor candidate: index into [`ClassIndex::structors`].
     Structor(u32),
@@ -521,8 +522,8 @@ impl ClassIndex {
     /// The functions a virtual call through slot `slot` of the table at subobject `offset` of
     /// an object of static class `id` can reach: for every class of the subtree, the function
     /// in that slot of its table for the same base subobject (the derived classes' tables at
-    /// the offset where `id` sits in them). Distinct (class, function) pairs, the subtree's
-    /// order.
+    /// the offset where `id` sits in them; a thunk counts as its target). Each function once,
+    /// with the first class of the subtree's order that has it (0: a pure or null slot).
     pub fn implementations(&self, id: ClassId, offset: i64, slot: u32) -> Vec<(ClassId, u64)> {
         let mut out = Vec::new();
         for c in self.subtree(id) {
@@ -530,7 +531,7 @@ impl ClassIndex {
             let Some(t) = self.table(c, at.saturating_add(offset)) else { continue };
             if let Some(s) = self.slots(t).get(slot as usize) {
                 let f = if s.kind == MethodKind::Thunk { s.target } else { s.function };
-                if !out.iter().any(|&(_, g)| g == f) || f == 0 {
+                if !out.iter().any(|&(_, g)| g == f) {
                     out.push((c, f));
                 }
             }

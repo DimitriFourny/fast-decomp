@@ -223,7 +223,8 @@ pub(crate) fn build(input: &Input<'_>) -> ClassIndex {
     }
     // Tables split by null slots, joined again; the entries the model reads.
     let (infos, table_entries, renumber) = join_null_slots(view, vt, infos, abi);
-    let refs: Vec<(FuncId, u32)> = refs.into_iter().filter_map(|(f, k)| Some((f, renumber[k as usize]?))).collect();
+    let refs: Vec<(FuncId, u32)> =
+        refs.into_iter().filter_map(|(f, k)| Some((f, renumber[k as usize]?))).collect();
     let aps: Vec<u64> = infos.iter().map(|t| t.address).collect();
 
     drop(t);
@@ -673,10 +674,14 @@ fn join_null_slots(
                     continue;
                 }
                 // Not past the header of the next table.
-                if next.is_some_and(|n| n.address.checked_sub(header) == Some(at)) && !next.is_some_and(absorbable) {
+                if next.is_some_and(|n| n.address.checked_sub(header) == Some(at))
+                    && !next.is_some_and(absorbable)
+                {
                     break;
                 }
-                let code = |f: u64| view.is_function(f) || view.section_at(f).is_some_and(|s| s.kind == SectionKind::Code);
+                let code = |f: u64| {
+                    view.is_function(f) || view.section_at(f).is_some_and(|s| s.kind == SectionKind::Code)
+                };
                 let word = match view.word(at) {
                     Some(Word::Raw(0)) if abi == Abi::Itanium => 0,
                     Some(Word::Slot(f)) if code(f) => f,
