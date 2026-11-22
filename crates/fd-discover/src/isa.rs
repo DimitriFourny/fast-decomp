@@ -2,7 +2,7 @@
 //! [`crate::x86::X86`] is the one implementation (AArch64 would be the second).
 
 use fd_core::EntryEncoding;
-use fd_image::Image;
+use fd_image::{FuncHint, Image};
 
 /// What one instruction does to control flow.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -57,6 +57,39 @@ pub(crate) trait Cursor {
     /// contain (port I/O, privileged and far-control instructions, a zero-byte `add`). Used only
     /// to reject low-confidence function candidates.
     fn suspicious(&self) -> bool;
+    /// What the instruction just decoded does to the stack pointer and the frame register;
+    /// `None` when it changes neither. Calls are `None` (premise P4: a call returns with the
+    /// stack pointer where it was).
+    fn stack_op(&self) -> Option<StackOp>;
+}
+
+/// The effect of one instruction on the stack pointer and the frame register (x86: `rbp`), for
+/// the stack-depth analysis (`crate::depth`). Sizes are in bytes; the stack grows down.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum StackOp {
+    /// The stack pointer moves down by `n` bytes (up when negative): push, pop, `sub`/`add`/`lea`
+    /// of the stack pointer with a constant.
+    Grow(i32),
+    /// `pop` into the frame register: the stack pointer moves up by `n` bytes and the frame
+    /// register gets a value from memory.
+    PopFrame(i32),
+    /// Frame register := stack pointer + `n`.
+    SetFrame(i32),
+    /// Stack pointer := frame register + `n`.
+    FromFrame(i32),
+    /// Stack pointer := frame register, then pop the 8-byte frame register (`leave`).
+    Leave,
+    /// Push the 8-byte frame register, frame register := stack pointer, stack pointer moves
+    /// down by `n` (`enter n, 0`).
+    Enter(i32),
+    /// The frame register gets a value the analysis does not follow.
+    ClobberFrame,
+    /// The stack pointer gets a value the analysis does not follow.
+    Lost,
+    /// Not an instruction: the unwind tables say that the stack has grown by `n` bytes when
+    /// the instruction at this address runs (an *anchor*, placed before that instruction's own
+    /// effect).
+    Anchor(i32),
 }
 
 /// One block of the straight-line chain that ends in an indirect jump (see [`Isa::resolve_jump`]).
@@ -103,11 +136,14 @@ pub(crate) enum JumpProof {
     /// Not proven. `table_like` says a load from a table at a constant address feeds the target;
     /// `needs` is the set of registers (ISA numbering, bit per register) whose value at the
     /// chain start the proof was missing; `settled` says that no knowledge about earlier code
-    /// can change the answer (the target is a pointer read from a location that is no table).
+    /// can change the answer (the target is a pointer read from a location that is no table);
+    /// `pointer` says that the target has the shape of a code pointer and of nothing a switch
+    /// is made of (see `x86_tables`).
     Unresolved {
         table_like: bool,
         needs: u32,
         settled: bool,
+        pointer: bool,
     },
 }
 
@@ -140,6 +176,9 @@ pub(crate) trait TargetCheck {
     /// Whether a table whose bound the code does not prove may be recovered from where its
     /// plausible entries end.
     fn unproven_tables(&self) -> bool;
+
+    /// Whether `va` is the entry of a function that is entered by calls: not a fragment.
+    fn function_entry(&self, va: u64) -> bool;
 }
 
 pub(crate) trait Isa {
@@ -172,4 +211,10 @@ pub(crate) trait Isa {
     /// The effect of the block `bytes` (loaded at `va`) on register `reg`. `win64` selects the
     /// registers a call preserves.
     fn block_effect(bytes: &[u8], va: u64, reg: u8, win64: bool) -> RegEffect;
+
+    /// What an unwind record says about the stack: `(offset, depth)`, the stack has grown by
+    /// `depth` bytes since the function was entered when the instruction at `offset` from the
+    /// range's start runs (the end of the prologue; 0 for a record whose frame exists before
+    /// its first instruction, `FRAME_AT_START`). `None` when the record does not say it exactly.
+    fn unwind_depth(image: &Image, hint: &FuncHint) -> Option<(u32, i32)>;
 }
