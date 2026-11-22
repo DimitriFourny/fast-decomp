@@ -70,6 +70,9 @@ pub(crate) struct Ctx<'a> {
     /// Entries that are not entered with only the return address on the stack: the stack depth
     /// there (`depth::UNKNOWN` when not known). Every other entry has depth 0.
     pub entry_depth: AddrMap<i32>,
+    /// Entries whose unwind record gives the depth at the end of their prologue: `(offset of
+    /// the first instruction after it, depth)`.
+    pub prologue_depth: AddrMap<(u32, i32)>,
     /// Starts of fragments merged into another function ("parts"), with the entry they were
     /// merged into (itself possibly a part). Only their owner's code continues into them: for
     /// any other function a part is a boundary, like an entry.
@@ -109,6 +112,7 @@ impl<'a> Ctx<'a> {
             frozen: Bits::new(&space),
             noreturn: AddrSet::default(),
             entry_depth: AddrMap::default(),
+            prologue_depth: AddrMap::default(),
             parts: Bits::new(&space),
             part_owner: AddrMap::default(),
             imports,

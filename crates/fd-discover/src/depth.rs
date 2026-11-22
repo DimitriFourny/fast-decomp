@@ -50,6 +50,14 @@ impl State {
             }
             StackOp::ClobberFrame => self.fp = UNKNOWN,
             StackOp::Lost => self.sp = UNKNOWN,
+            // The tables fill in what the code does not say; where both say something they
+            // must agree.
+            StackOp::Anchor(n) if self.sp == UNKNOWN => self.sp = n,
+            StackOp::Anchor(n) => {
+                if self.sp != n {
+                    self.sp = UNKNOWN;
+                }
+            }
         }
     }
 
@@ -198,6 +206,18 @@ mod tests {
         // Lost first: nothing known, no underflow.
         let ops = [(0, Lost), (4, Grow(-8))];
         assert_eq!(depths(&[(0, 6)], &[], &ops), (vec![UNKNOWN], false));
+    }
+
+    #[test]
+    fn anchors_fill_in_unknown_depths_and_must_agree_with_known_ones() {
+        // sub rsp, rax (lost) | anchor 0x1008 | add rsp, 0x1000; pop rbx
+        let ops = [(0, Lost), (4, Anchor(0x1008)), (4, Grow(-0x1000)), (8, Grow(-8))];
+        assert_eq!(depths(&[(0, 10)], &[], &ops), (vec![0], false));
+        // A known depth that disagrees with the anchor becomes unknown.
+        let ops = [(0, Grow(8)), (4, Anchor(0x10)), (6, Grow(-8))];
+        assert_eq!(depths(&[(0, 10)], &[], &ops), (vec![UNKNOWN], false));
+        let ops = [(0, Grow(8)), (4, Anchor(8)), (6, Grow(-8))];
+        assert_eq!(depths(&[(0, 10)], &[], &ops), (vec![0], false));
     }
 
     #[test]

@@ -348,7 +348,7 @@ impl Isa for X86 {
         crate::x86_tables::resolve(image, code, chain, facts, check)
     }
 
-    fn depth_at_start(image: &Image, hint: &FuncHint) -> Option<i32> {
+    fn unwind_depth(image: &Image, hint: &FuncHint) -> Option<(u32, i32)> {
         if hint.source != HintSource::Pdata || hint.flags.contains(HintFlags::CHAINED) {
             return None;
         }
@@ -357,7 +357,7 @@ impl Isa for X86 {
         let Bytes::Mapped(codes) = image.bytes_at(record.checked_add(4)?, 2 * u64::from(header[2])) else {
             return None;
         };
-        win64_frame_size(codes)
+        Some((u32::from(header[1]), win64_frame_size(codes)?))
     }
 
     fn block_effect(bytes: &[u8], va: u64, reg: u8, win64: bool) -> RegEffect {

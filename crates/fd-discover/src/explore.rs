@@ -918,12 +918,37 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
             self.block_at(self.entry)
         };
         if entry.is_some() {
-            self.stack_ops.sort_unstable_by_key(|op| op.0);
+            self.add_anchors();
+            // An anchor comes before the effect of the instruction at its address.
+            self.stack_ops.sort_unstable_by_key(|op| (op.0, !matches!(op.1, StackOp::Anchor(_))));
         }
         let succs = |index: usize, f: &mut dyn FnMut(usize)| self.for_successors(index, f);
         let entry_depth = self.ctx.entry_depth.get(&self.entry).copied().unwrap_or(0);
         depths.analyze(&self.blocks, entry, entry_depth, &self.stack_ops, succs);
         self.depths = depths;
+    }
+
+    /// Adds what the unwind tables say about the depth inside this function: at the end of its
+    /// own prologue, and at the start of every part merged into it (its record's frame).
+    fn add_anchors(&mut self) {
+        let ctx = self.ctx;
+        if let Some(&(offset, at)) = ctx.prologue_depth.get(&self.entry)
+            && let Some(va) = self.entry.checked_add(offset).filter(|&va| self.starts.get(va))
+        {
+            self.stack_ops.push((va, StackOp::Anchor(at)));
+        }
+        if ctx.part_owner.is_empty() {
+            return;
+        }
+        for block in &self.blocks {
+            if ctx.parts.get(block.start)
+                && !ctx.foreign_part(block.start, self.entry)
+                && let Some(&at) =
+                    ctx.entry_depth.get(&block.start).filter(|&&at| at != crate::depth::UNKNOWN)
+            {
+                self.stack_ops.push((block.start, StackOp::Anchor(at)));
+            }
+        }
     }
 
     /// Classifies the unresolved indirect jumps whose target has the shape of a code pointer

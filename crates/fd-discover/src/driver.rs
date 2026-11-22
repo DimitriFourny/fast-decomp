@@ -342,8 +342,11 @@ impl<'a, I: Isa> Driver<'a, I> {
         let mut fragments: Vec<(u32, i32)> = cold.iter().map(|&rva| (rva, depth::UNKNOWN)).collect();
         for hint in image.function_hints() {
             let Some(rva) = code(self, hint.start) else { continue };
+            let unwind = I::unwind_depth(image, hint);
             if hint.flags.contains(HintFlags::FRAME_AT_START) || hint.flags.contains(HintFlags::CHAINED) {
-                fragments.push((rva, I::depth_at_start(image, hint).unwrap_or(depth::UNKNOWN)));
+                fragments.push((rva, unwind.filter(|u| u.0 == 0).map_or(depth::UNKNOWN, |u| u.1)));
+            } else if let Some((offset, at)) = unwind.filter(|u| u.0 > 0 && u.1 > 0) {
+                self.ctx.prologue_depth.insert(rva, (offset, at));
             }
         }
         // A known depth wins over an unknown one; two different ones make it unknown.

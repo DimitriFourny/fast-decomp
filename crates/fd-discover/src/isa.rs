@@ -86,6 +86,10 @@ pub(crate) enum StackOp {
     ClobberFrame,
     /// The stack pointer gets a value the analysis does not follow.
     Lost,
+    /// Not an instruction: the unwind tables say that the stack has grown by `n` bytes when
+    /// the instruction at this address runs (an *anchor*, placed before that instruction's own
+    /// effect).
+    Anchor(i32),
 }
 
 /// One block of the straight-line chain that ends in an indirect jump (see [`Isa::resolve_jump`]).
@@ -208,8 +212,9 @@ pub(crate) trait Isa {
     /// registers a call preserves.
     fn block_effect(bytes: &[u8], va: u64, reg: u8, win64: bool) -> RegEffect;
 
-    /// For an unwind record whose frame exists before its first instruction (`FRAME_AT_START`):
-    /// how many bytes the stack has grown at that instruction since the function the range was
-    /// split off was entered, when the record says it exactly.
-    fn depth_at_start(image: &Image, hint: &FuncHint) -> Option<i32>;
+    /// What an unwind record says about the stack: `(offset, depth)`, the stack has grown by
+    /// `depth` bytes since the function was entered when the instruction at `offset` from the
+    /// range's start runs (the end of the prologue; 0 for a record whose frame exists before
+    /// its first instruction, `FRAME_AT_START`). `None` when the record does not say it exactly.
+    fn unwind_depth(image: &Image, hint: &FuncHint) -> Option<(u32, i32)>;
 }

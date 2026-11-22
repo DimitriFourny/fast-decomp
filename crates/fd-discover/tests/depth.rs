@@ -435,3 +435,46 @@ fn a_fall_in_at_the_depth_the_next_entry_expects_is_cut_only_after_the_seh_marke
     assert_eq!(end_of(2, 7), BlockEnd::NoReturnCall);
     assert!(program.callers(program.function_at(Va(at[8])).unwrap()).is_empty());
 }
+
+#[test]
+fn the_unwind_record_gives_the_depth_after_a_stack_probe() {
+    let (text, at) = asm_at(PE_TEXT, |a| -> R {
+        let mut l: Vec<CodeLabel> = (0..6).map(|_| a.create_label()).collect();
+        // 0 and 2: `push rbx; mov eax, 0x2000; call probe; sub rsp, rax` (the probe preserves
+        // rax, which discovery does not assume), then a tail call through a pointer
+        for i in [0, 2] {
+            a.set_label(&mut l[i])?;
+            a.push(rbx)?;
+            a.mov(eax, 0x2000)?;
+            a.call(l[4])?;
+            a.sub(rsp, rax)?;
+            a.set_label(&mut l[i + 1])?;
+            a.mov(rax, qword_ptr(rcx))?;
+            a.add(rsp, 0x2000)?;
+            a.pop(rbx)?;
+            a.jmp(rax)?;
+        }
+        // 4: the probe
+        a.set_label(&mut l[4])?;
+        a.ret()?;
+        a.set_label(&mut l[5])?;
+        a.int3()?;
+        Ok(l)
+    });
+    const ALLOC_LARGE: u16 = 1;
+    let prolog = (at[1] - at[0]) as u8;
+    // 0's record: rbx pushed, 0x2000 allocated by the end of the prologue; 2's has a frame
+    // register, which says nothing about the stack pointer.
+    let codes = [code(prolog, ALLOC_LARGE, 0), 0x2000 / 8, code(1, PUSH_NONVOL, RBX)];
+    let with_fp = [code(prolog, SET_FPREG, 0), codes[0], codes[1], codes[2]];
+    let records = [
+        Unwind { start: at[0], end: at[2], prolog, codes: &codes },
+        Unwind { start: at[2], end: at[4], prolog, codes: &with_fp },
+        Unwind { start: at[4], end: at[5], prolog: 0, codes: &[] },
+    ];
+    let image = mini_pe(&text, &records, at[0]);
+    let program = run(&image);
+    check_graphs(&image, &program);
+    assert_eq!(kinds(&program, at[0]), [BlockEnd::TailCall { target: None }]);
+    assert_eq!(kinds(&program, at[2]), [BlockEnd::IndirectJump]);
+}
