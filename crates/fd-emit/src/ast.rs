@@ -207,6 +207,8 @@ pub struct Effect {
     pub from_fact: bool,
     /// The fact used is a heuristic and prints with a visible mark.
     pub likely: bool,
+    /// A fact says the callee returns nothing.
+    pub void_result: bool,
     /// Provenance, for the unknown-effect mnemonic lookup.
     pub va: Va,
 }

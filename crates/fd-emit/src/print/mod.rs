@@ -898,10 +898,19 @@ impl Printer<'_> {
         {
             self.var_name(out.var);
             self.out.push_str(" = ");
-            if let VarClass::Pointer(pointee) = ast.vars[out.var].class {
-                self.out.push('(');
-                self.pointer_type(pointee);
-                self.out.push(')');
+            match ast.vars[out.var].class {
+                VarClass::Pointer(pointee) => {
+                    self.out.push('(');
+                    self.pointer_type(pointee);
+                    self.out.push(')');
+                }
+                // The import's own prototype may return a pointer.
+                _ if self.untyped_import_call(effect) => {
+                    self.out.push('(');
+                    self.out.push_str(text::unsigned_type(ast.vars[out.var].ty.bits()));
+                    self.out.push(')');
+                }
+                _ => {}
             }
         }
         self.call(effect);
@@ -909,6 +918,12 @@ impl Printer<'_> {
         if effect.noreturn {
             self.out.push_str(" /* does not return */");
         }
+    }
+
+    /// A call of an import without a fact: its C type is the library's prototype, which the
+    /// text does not know (a pointer for `calloc`), so its value converts like a pointer.
+    pub(crate) fn untyped_import_call(&self, effect: &Effect) -> bool {
+        expr::untyped_import_call(self.input, effect)
     }
 
     /// `return`, a tail call or an unresolved indirect jump.
@@ -948,11 +963,22 @@ impl Printer<'_> {
                 }
             },
             EffectKind::TailCall => {
-                if self.returns == Returns::Nothing {
+                // An import's prototype comes from outside the binary and may be `void`: the
+                // macro returns its value either way. Other callees without a fact are
+                // declared from what the binary shows.
+                let import = self.untyped_import_call(effect);
+                if self.returns == Returns::Nothing || effect.void_result {
                     self.call(effect);
                     self.out.push_str("; return;");
                 } else if self.returns == Returns::Several {
                     self.out.push_str("return __tailcall(");
+                    self.call(effect);
+                    self.out.push_str(");");
+                } else if let (true, Returns::Reg(reg)) = (import, self.returns) {
+                    self.out.push_str("return __tailcall_value(");
+                    let bits = isa.reg_ty(reg).map_or(64, |ty| ty.bits());
+                    self.out.push_str(text::unsigned_type(bits));
+                    self.out.push_str(", ");
                     self.call(effect);
                     self.out.push_str(");");
                 } else {

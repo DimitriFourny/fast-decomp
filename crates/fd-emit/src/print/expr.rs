@@ -140,6 +140,7 @@ impl Printer<'_> {
                     VarClass::Unsigned => Repr::Z,
                 },
                 Expr::FrameAddr(_) => Repr::P,
+                Expr::Call(effect) if untyped_import_call(input, &ast.effects[effect]) => Repr::P,
                 Expr::Seq { value, .. } => get(value),
                 // A shift whose count may reach the width is a helper call.
                 Expr::Op { op: Op::Shl | Op::LShr | Op::AShr, sub, args, .. }
@@ -903,8 +904,10 @@ impl Printer<'_> {
         let bits = ast.ty(id).bits();
         let [a, b, c] = args;
         let source_bits = if a.is_some() { ast.ty(a).bits() } else { bits };
-        let suffix = |bits: u32| if bits == 32 { "f" } else { "" };
+        // Prelude helpers, not `math.h`: the output declares no library function.
+        let prefix = if bits == 32 { "f32_" } else { "f64_" };
         let call = |printer: &mut Self, name: &str, tail: &str, operands: &[ExprId]| {
+            printer.out.push_str(prefix);
             printer.out.push_str(name);
             printer.out.push_str(tail);
             printer.out.push('(');
@@ -936,18 +939,18 @@ impl Printer<'_> {
                 self.separate_minus(at);
                 self.close(parens);
             }
-            Op::FAbs => call(self, "fabs", suffix(bits), &[a]),
-            Op::FSqrt => call(self, "sqrt", suffix(bits), &[a]),
-            Op::FMulAdd => call(self, "fma", suffix(bits), &[a, b, c]),
+            Op::FAbs => call(self, "abs", "", &[a]),
+            Op::FSqrt => call(self, "sqrt", "", &[a]),
+            Op::FMulAdd => call(self, "fma", "", &[a, b, c]),
             Op::FRound => {
-                let name = match RoundMode::from_raw(kind).unwrap_or(RoundMode::NearestEven) {
-                    RoundMode::NearestEven => "rint",
+                let mode = match RoundMode::from_raw(kind).unwrap_or(RoundMode::NearestEven) {
+                    RoundMode::NearestEven => "nearest",
                     RoundMode::TowardZero => "trunc",
                     RoundMode::Down => "floor",
                     RoundMode::Up => "ceil",
-                    RoundMode::NearestAway => "round",
+                    RoundMode::NearestAway => "away",
                 };
-                call(self, name, suffix(bits), &[a]);
+                call(self, "round_", mode, &[a]);
             }
             Op::FMin | Op::FMax => {
                 let kind = match MinMaxKind::from_raw(kind).unwrap_or(MinMaxKind::X86) {
@@ -1019,20 +1022,23 @@ impl Printer<'_> {
             FloatCC::Oge => (" >= ", P_REL),
             FloatCC::One | FloatCC::Ord | FloatCC::Uno | FloatCC::Ueq => {
                 let (negate, name) = match cc {
-                    FloatCC::One => (false, "islessgreater("),
-                    FloatCC::Ueq => (true, "islessgreater("),
-                    FloatCC::Uno => (false, "isunordered("),
-                    _ => (true, "isunordered("),
+                    FloatCC::One => (false, "lessgreater("),
+                    FloatCC::Ueq => (true, "lessgreater("),
+                    FloatCC::Uno => (false, "unordered("),
+                    _ => (true, "unordered("),
                 };
+                let parens = negate && ctx.prec > P_UNARY;
+                self.open(parens);
                 if negate {
                     self.out.push('!');
                 }
+                self.out.push_str(if self.ast.ty(a).bits() == 32 { "f32_" } else { "f64_" });
                 self.out.push_str(name);
                 self.expr(a, Want::F, Ctx::NONE);
                 self.out.push_str(", ");
                 self.expr(b, Want::F, Ctx::NONE);
                 self.out.push(')');
-                return;
+                return self.close(parens);
             }
             FloatCC::Ult | FloatCC::Ule | FloatCC::Ugt | FloatCC::Uge => {
                 let parens = ctx.prec > P_UNARY;
@@ -1439,4 +1445,11 @@ fn is_symbol(input: &crate::EmitInput<'_>, imm: u64, bits: u32) -> bool {
             || names.import_name(va).is_some()
             || names.data_name(va).is_some()
             || names.address_kind(va) != AddressKind::Unknown)
+}
+
+/// A call of an import without a fact (see `Printer::untyped_import_call`).
+pub(crate) fn untyped_import_call(input: &crate::EmitInput<'_>, effect: &Effect) -> bool {
+    !effect.from_fact
+        && (input.names.import_at(effect.va).is_some()
+            || effect.direct.is_some_and(|va| input.names.import_name(va).is_some()))
 }

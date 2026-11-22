@@ -16,10 +16,9 @@
 #ifndef FD_PRELUDE_H
 #define FD_PRELUDE_H
 
-#include <math.h>
+/* Only headers that declare no function: decompiled functions may be named like libc's. */
 #include <stdbool.h>
 #include <stdint.h>
-#include <string.h>
 
 typedef unsigned __int128 uint128_t;
 typedef __int128 int128_t;
@@ -43,8 +42,15 @@ _Noreturn void __fd_trap(const char *kind);
 #define __trap(kind) __fd_trap(kind)
 #define __unreachable() __builtin_unreachable()
 #define __regs(...) ((__regs_t){ { __VA_ARGS__ } })
-/* A tail call from a function that returns several registers: whatever the callee returns. */
-#define __tailcall(call) ((__regs_t){ { (call) } })
+/* A tail call returns whatever the callee returns. When the callee's prototype in scope is
+ * `void` (a library function), the value is unknown; these forms compile either way and
+ * evaluate the call once: `__tailcall` in a function returning several registers,
+ * `__tailcall_value(T, ..)` in one returning an integer of type `T`. */
+#define __fd_is_void(call) __builtin_types_compatible_p(__typeof__(call), void)
+#define __fd_value(call) __builtin_choose_expr(__fd_is_void(call), 0, (call))
+#define __tailcall(call) \
+    __builtin_choose_expr(__fd_is_void(call), ((call), (__regs_t){ { 0 } }), ((__regs_t){ { __fd_value(call) } }))
+#define __tailcall_value(T, call) ((T)__builtin_choose_expr(__fd_is_void(call), ((call), 0), (call)))
 
 /* What a call or unknown effect left in a register it clobbers (premise P1): a value nothing
  * meaningful depends on, named after the register. The x86-64 ones; another ISA declares its own. */
@@ -69,10 +75,10 @@ uint128_t __undef128(void);
 
 /* ---- reinterpretation ---- */
 
-FD_INLINE float as_f32(uint32_t bits) { float f; memcpy(&f, &bits, 4); return f; }
-FD_INLINE double as_f64(uint64_t bits) { double f; memcpy(&f, &bits, 8); return f; }
-FD_INLINE uint32_t as_u32(float f) { uint32_t bits; memcpy(&bits, &f, 4); return bits; }
-FD_INLINE uint64_t as_u64(double f) { uint64_t bits; memcpy(&bits, &f, 8); return bits; }
+FD_INLINE float as_f32(uint32_t bits) { float f; __builtin_memcpy(&f, &bits, 4); return f; }
+FD_INLINE double as_f64(uint64_t bits) { double f; __builtin_memcpy(&f, &bits, 8); return f; }
+FD_INLINE uint32_t as_u32(float f) { uint32_t bits; __builtin_memcpy(&bits, &f, 4); return bits; }
+FD_INLINE uint64_t as_u64(double f) { uint64_t bits; __builtin_memcpy(&bits, &f, 8); return bits; }
 
 /* ---- widths without a C type ---- */
 
@@ -81,7 +87,7 @@ FD_INLINE uint128_t fd_mask(unsigned bits) { return bits >= 128 ? ~(uint128_t)0 
 FD_INLINE int128_t sext(uint128_t x, unsigned bits) {
     return (int128_t)(x << (128 - bits)) >> (128 - bits);
 }
-FD_INLINE void store_w(void *addr, uint128_t value, unsigned bytes) { memcpy(addr, &value, bytes); }
+FD_INLINE void store_w(void *addr, uint128_t value, unsigned bytes) { __builtin_memcpy(addr, &value, bytes); }
 FD_INLINE uint128_t insert128(uint128_t a, uint128_t b, unsigned lo, unsigned bits) {
     uint128_t m = fd_mask(bits) << lo;
     return (a & ~m) | ((b << lo) & m);
@@ -159,7 +165,7 @@ FD_INLINE uint128_t insert128(uint128_t a, uint128_t b, unsigned lo, unsigned bi
         int128_t hi = (int128_t)fd_mask(W - 1), lo = -hi - 1;                                     \
         return (U)(a < lo ? lo : a > hi ? hi : a);                                               \
     }                                                                                            \
-    FD_INLINE U truncsat_su##W(int128_t a) { return a < 0 ? 0 : a > (U)~(U)0 ? (U)~(U)0 : (U)a; }
+    FD_INLINE U truncsat_su##W(int128_t a) { return a < 0 ? 0 : (uint128_t)a > (U)~(U)0 ? (U)~(U)0 : (U)a; }
 
 FD_INT(8, uint8_t, int8_t)
 FD_INT(16, uint16_t, int16_t)
@@ -279,20 +285,28 @@ FD_INLINE uint128_t mulhi_s128(uint128_t a, uint128_t b) {
     return high;
 }
 
-/* ---- floats (IR semantics under the default environment) ---- */
+/* ---- floats (IR semantics under the default environment; compile with -ffp-contract=off) ---- */
 
-FD_INLINE float f32_min_x86(float a, float b) { return a < b ? a : b; }
-FD_INLINE float f32_max_x86(float a, float b) { return a > b ? a : b; }
-FD_INLINE double f64_min_x86(double a, double b) { return a < b ? a : b; }
-FD_INLINE double f64_max_x86(double a, double b) { return a > b ? a : b; }
-FD_INLINE float f32_min_ieee(float a, float b) { return isnan(a) || isnan(b) ? a + b : fminf(a, b); }
-FD_INLINE float f32_max_ieee(float a, float b) { return isnan(a) || isnan(b) ? a + b : fmaxf(a, b); }
-FD_INLINE double f64_min_ieee(double a, double b) { return isnan(a) || isnan(b) ? a + b : fmin(a, b); }
-FD_INLINE double f64_max_ieee(double a, double b) { return isnan(a) || isnan(b) ? a + b : fmax(a, b); }
-FD_INLINE float f32_min_num(float a, float b) { return fminf(a, b); }
-FD_INLINE float f32_max_num(float a, float b) { return fmaxf(a, b); }
-FD_INLINE double f64_min_num(double a, double b) { return fmin(a, b); }
-FD_INLINE double f64_max_num(double a, double b) { return fmax(a, b); }
+#define FD_FLOAT(F, T, SUFFIX)                                                                     \
+    FD_INLINE T F##_abs(T a) { return __builtin_fabs##SUFFIX(a); }                                \
+    FD_INLINE T F##_sqrt(T a) { return __builtin_sqrt##SUFFIX(a); }                               \
+    FD_INLINE T F##_fma(T a, T b, T c) { return __builtin_fma##SUFFIX(a, b, c); }                 \
+    FD_INLINE T F##_round_nearest(T a) { return __builtin_nearbyint##SUFFIX(a); }                 \
+    FD_INLINE T F##_round_trunc(T a) { return __builtin_trunc##SUFFIX(a); }                       \
+    FD_INLINE T F##_round_floor(T a) { return __builtin_floor##SUFFIX(a); }                       \
+    FD_INLINE T F##_round_ceil(T a) { return __builtin_ceil##SUFFIX(a); }                         \
+    FD_INLINE T F##_round_away(T a) { return __builtin_round##SUFFIX(a); }                        \
+    FD_INLINE bool F##_lessgreater(T a, T b) { return __builtin_islessgreater(a, b); }            \
+    FD_INLINE bool F##_unordered(T a, T b) { return __builtin_isunordered(a, b); }               \
+    /* x86 MINSS/MAXSS: the second operand when either is a NaN or both are zeros. */            \
+    FD_INLINE T F##_min_x86(T a, T b) { return a < b ? a : b; }                                   \
+    FD_INLINE T F##_max_x86(T a, T b) { return a > b ? a : b; }                                   \
+    FD_INLINE T F##_min_ieee(T a, T b) { return __builtin_isnan(a) || __builtin_isnan(b) ? a + b : __builtin_fmin##SUFFIX(a, b); } \
+    FD_INLINE T F##_max_ieee(T a, T b) { return __builtin_isnan(a) || __builtin_isnan(b) ? a + b : __builtin_fmax##SUFFIX(a, b); } \
+    FD_INLINE T F##_min_num(T a, T b) { return __builtin_fmin##SUFFIX(a, b); }                    \
+    FD_INLINE T F##_max_num(T a, T b) { return __builtin_fmax##SUFFIX(a, b); }
+FD_FLOAT(f32, float, f)
+FD_FLOAT(f64, double, )
 
 /* Float to integer: round with the named mode; out of range and NaN give the "integer
  * indefinite" value (x86), or with `_sat` the nearest bound and 0 for NaN. */
@@ -303,14 +317,14 @@ FD_INLINE double f64_max_num(double a, double b) { return fmax(a, b); }
     }                                                                                            \
     FD_INLINE T F##_to_##KIND##W##_##MODE##_sat(FN x) {                                           \
         FN r = ROUND(x);                                                                         \
-        return isnan(r) ? 0 : r < LO ? (T)(LO) : r >= HI ? MAX : (T)r;                           \
+        return __builtin_isnan(r) ? 0 : r < LO ? (T)(LO) : r >= HI ? MAX : (T)r;                           \
     }
 #define FD_FTOI(F, FN, W, KIND, T, LO, HI, MAX, INDEF)                                             \
-    FD_FTOI_MODE(F, FN, W, KIND, T, LO, HI, MAX, INDEF, trunc, trunc)                             \
-    FD_FTOI_MODE(F, FN, W, KIND, T, LO, HI, MAX, INDEF, nearest, nearbyint)                       \
-    FD_FTOI_MODE(F, FN, W, KIND, T, LO, HI, MAX, INDEF, floor, floor)                             \
-    FD_FTOI_MODE(F, FN, W, KIND, T, LO, HI, MAX, INDEF, ceil, ceil)                               \
-    FD_FTOI_MODE(F, FN, W, KIND, T, LO, HI, MAX, INDEF, away, round)
+    FD_FTOI_MODE(F, FN, W, KIND, T, LO, HI, MAX, INDEF, trunc, __builtin_trunc)                             \
+    FD_FTOI_MODE(F, FN, W, KIND, T, LO, HI, MAX, INDEF, nearest, __builtin_nearbyint)                       \
+    FD_FTOI_MODE(F, FN, W, KIND, T, LO, HI, MAX, INDEF, floor, __builtin_floor)                             \
+    FD_FTOI_MODE(F, FN, W, KIND, T, LO, HI, MAX, INDEF, ceil, __builtin_ceil)                               \
+    FD_FTOI_MODE(F, FN, W, KIND, T, LO, HI, MAX, INDEF, away, __builtin_round)
 FD_FTOI(f32, float, 32, i, int32_t, -2147483648.0f, 2147483648.0f, INT32_MAX, INT32_MIN)
 FD_FTOI(f64, double, 32, i, int32_t, -2147483648.0, 2147483648.0, INT32_MAX, INT32_MIN)
 FD_FTOI(f32, float, 64, i, int64_t, -9223372036854775808.0f, 9223372036854775808.0f, INT64_MAX, INT64_MIN)

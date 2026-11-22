@@ -407,6 +407,7 @@ impl Lower<'_, '_> {
             primary,
             from_fact: fact.is_some(),
             likely,
+            void_result: fact.is_some_and(|fact| fact.results.is_empty()),
             va: func.inst_va(inst),
         })
     }
