@@ -302,6 +302,13 @@ impl<'a, I: Isa> Driver<'a, I> {
     fn seed(&mut self, options: &Options<'_>) {
         let image = self.ctx.image;
         let code = |d: &Self, va: u64| d.ctx.space.code_rva(va);
+        // Most seeds are unwind records and symbols: room for them at once (godot: 141,000).
+        let expected = image.function_hints().len() + image.symbols().len() / 2;
+        self.funcs.reserve(expected);
+        self.by_entry.reserve(expected);
+        self.dirty.reserve(expected);
+        self.new_entries.reserve(expected);
+        self.ctx.prologue_depth.reserve(image.function_hints().len());
         for entry in image.entry_points() {
             if let Some(rva) = code(self, entry.va) {
                 self.add_function(rva, Source::EntryPoint, Evidence::Strong);
