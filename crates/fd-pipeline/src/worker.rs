@@ -452,7 +452,9 @@ impl Worker {
 
         // `FrameInfo` holds instruction ids: the function is not compacted from here on.
         let t = fd_core::phase!("structure.cfg");
-        self.cfg.compute(&self.func);
+        if !self.analysis.take_cfg(&self.stats.analysis, &mut self.cfg) {
+            self.cfg.compute(&self.func);
+        }
         self.dom.compute(&self.func, &self.cfg);
         drop(t);
         let t = fd_core::phase!("structure");

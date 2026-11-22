@@ -518,7 +518,7 @@ pub struct InterfaceStats {
 /// Reusable buffers: one per worker thread.
 #[derive(Default)]
 pub struct InterfaceScratch {
-    cfg: Cfg,
+    pub(crate) cfg: Cfg,
     exits: exits::ExitScratch,
     reads: reads::Relevance,
     present: present::PresentScratch,

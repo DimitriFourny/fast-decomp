@@ -54,6 +54,18 @@ impl AnalysisScratch {
     pub fn new() -> Self {
         Self::default()
     }
+
+    /// Hands over the control-flow graph the interface stage computed, when it still describes
+    /// the function: `stats` are those of the last [`analyze_interface_stage`], which leaves the
+    /// blocks and edges alone unless its re-simplification ran. Swapped into `cfg` (the
+    /// scratch gets `cfg`'s old buffers); returns whether it did.
+    pub fn take_cfg(&mut self, stats: &AnalysisStats, cfg: &mut fd_ir::Cfg) -> bool {
+        let current = stats.simplify_interface.is_none();
+        if current {
+            std::mem::swap(&mut self.interface.cfg, cfg);
+        }
+        current
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
