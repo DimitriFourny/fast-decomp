@@ -76,7 +76,9 @@ pub(crate) fn infer(ctx: &Ctx<'_>, hierarchy: &[Hierarchy]) -> Vec<Vec<Base>> {
         let mut slots: Vec<((StoreBase, i32), Vec<u32>)> = Vec::new();
         let mut sequences: Vec<((StoreBase, i32, u32), Vec<u32>)> = Vec::new();
         for e in events {
-            if let Event::Store { base, offset, table, block } = *e {
+            if let Event::Store { base, offset, table, block } = *e
+                && base != StoreBase::Other
+            {
                 match slots.iter_mut().find(|s| s.0 == (base, offset)) {
                     Some(s) => {
                         if s.1.last() != Some(&table) {

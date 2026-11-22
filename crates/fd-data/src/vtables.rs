@@ -13,11 +13,14 @@
 //! | `rtti` | Itanium: the word before is a pointer to a `type_info` object (its first word points into a `__cxxabiv1` class-type-info vtable, its second at a NUL-terminated name), the one before that an offset-to-top (0 or a small negative number, not relocated); class name: the type name (`6Object`) |
 //! | `msvc` | the word before points to an `RTTICompleteObjectLocator` (signature 1, its self RVA matches), whose type descriptor's name is `.?AV…`/`.?AU…` |
 //! | `layout` | Itanium without RTTI: the two words before are an offset-to-top and a 0 typeinfo (`-fno-rtti`) |
+//! | `code` | the machine code stores the address point into the first word of an object before the function phase (found by `fd-classes`, given to [`Vtables::add_code_evidence`]) |
 //! | `stored` | some function stores the address point into memory (set by the data index from the functions' IR) |
 //!
 //! A run without evidence is kept as a candidate (a table of callbacks, a C "interface" whose
-//! address is never stored); the index lists only tables with evidence. This is an index, not
-//! type recovery: no hierarchy is inferred.
+//! address is never stored); the index lists only tables with evidence. Code evidence also
+//! splits a run without header evidence at every address the code refers to (MSVC `/GR-`
+//! vftables follow each other without a header). This is an index, not type recovery: no
+//! hierarchy is inferred.
 
 use fd_image::SectionKind;
 use rayon::prelude::*;
@@ -37,13 +40,17 @@ impl Evidence {
     pub const MSVC: Evidence = Evidence(4);
     pub const LAYOUT: Evidence = Evidence(8);
     pub const STORED: Evidence = Evidence(16);
+    pub const CODE: Evidence = Evidence(32);
+    /// What the image's metadata says (the words in front of the table, a symbol).
+    pub const METADATA: Evidence = Evidence(1 | 2 | 4 | 8);
 
-    pub const NAMES: [(Evidence, &'static str); 5] = [
+    pub const NAMES: [(Evidence, &'static str); 6] = [
         (Evidence::SYMBOL, "symbol"),
         (Evidence::RTTI, "rtti"),
         (Evidence::MSVC, "msvc"),
         (Evidence::LAYOUT, "layout"),
         (Evidence::STORED, "stored"),
+        (Evidence::CODE, "code"),
     ];
 
     pub fn contains(self, other: Evidence) -> bool {
@@ -52,6 +59,11 @@ impl Evidence {
 
     pub fn is_empty(self) -> bool {
         self.0 == 0
+    }
+
+    /// Some evidence of `other` is in the set.
+    pub fn intersects(self, other: Evidence) -> bool {
+        self.0 & other.0 != 0
     }
 
     pub fn names(self) -> impl Iterator<Item = &'static str> {
@@ -92,6 +104,35 @@ pub struct Vtable {
     pub typeinfo: u64,
     pub class: ClassName,
     pub evidence: Evidence,
+    /// A secondary table found from code: the address point of its class's primary table (its
+    /// `offset_to_top` is minus the subobject's offset); 0 otherwise.
+    pub primary: u64,
+}
+
+/// How [`Vtables::find_with`] reads the image.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct FindOptions {
+    /// Read the words in front of the runs and the symbols (`symbol`, `rtti`, `msvc`, `layout`
+    /// evidence). Off: every run is a bare candidate, as in an image built without RTTI and
+    /// stripped (for measuring the code evidence alone).
+    pub metadata: bool,
+}
+
+impl Default for FindOptions {
+    fn default() -> Self {
+        FindOptions { metadata: true }
+    }
+}
+
+/// What the machine code does with an address inside a run (see
+/// [`Vtables::add_code_evidence`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct CodeUse {
+    pub va: u64,
+    /// Stored into the first word of an object (or beside another table stored there).
+    pub installed: bool,
+    /// For a secondary table: its primary table's address point and its subobject's offset.
+    pub secondary: Option<(u64, i64)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -112,6 +153,11 @@ pub struct Vtables {
 impl Vtables {
     /// The runs of `view` and the evidence their headers give.
     pub fn find(view: &View<'_>) -> Vtables {
+        Vtables::find_with(view, FindOptions::default())
+    }
+
+    /// The runs of `view`, with or without the evidence of the image's metadata.
+    pub fn find_with(view: &View<'_>, options: FindOptions) -> Vtables {
         let mut out = Vtables::default();
         let mut run_start = None;
         let mut next = 0u64;
@@ -119,7 +165,7 @@ impl Vtables {
             let first = out.entries.len() as u32;
             // Null slots in front (an abstract class's destructors, a construction vtable's):
             // they belong to the table.
-            let start = start - 8 * null_prefix(view, start);
+            let start = if options.metadata { start - 8 * null_prefix(view, start) } else { start };
             let mut at = start;
             while at < end {
                 let function = match view.word(at) {
@@ -137,8 +183,11 @@ impl Vtables {
                 typeinfo: 0,
                 class: ClassName::None,
                 evidence: Evidence::default(),
+                primary: 0,
             };
-            header(view, &mut table);
+            if options.metadata {
+                header(view, &mut table);
+            }
             out.tables.push(table);
         };
         for va in code_pointer_words(view) {
@@ -208,6 +257,69 @@ impl Vtables {
         if let Some(t) = self.at(va) {
             self.tables[t].evidence.0 |= Evidence::STORED.0;
         }
+    }
+
+    /// The addresses of the words of the runs without metadata evidence: where code evidence
+    /// can find a table (sorted).
+    pub fn candidate_words(&self) -> Vec<u64> {
+        let mut out = Vec::new();
+        for t in self.tables.iter().filter(|t| !t.evidence.intersects(Evidence::METADATA)) {
+            out.extend((0..u64::from(t.len)).map(|k| t.va + 8 * k));
+        }
+        out
+    }
+
+    /// What the machine code says (`uses`, sorted by address, at words of
+    /// [`Vtables::candidate_words`] or at address points): a run without metadata evidence is
+    /// split at every address the code uses inside it (the part from there on is another
+    /// table: the next class's vftable, without a header in between); an installed address
+    /// point gets `code` evidence, and a secondary table its primary and offset.
+    pub fn add_code_evidence(&mut self, uses: &[CodeUse]) {
+        let mut tables: Vec<Vtable> = Vec::with_capacity(self.tables.len());
+        for t in &self.tables {
+            let end = t.va + 8 * u64::from(t.len);
+            let lo = uses.partition_point(|u| u.va < t.va);
+            let inside = uses[lo..].iter().take_while(|u| u.va < end);
+            let mut cuts: Vec<u64> = Vec::new();
+            if !t.evidence.intersects(Evidence::METADATA) {
+                cuts.extend(inside.map(|u| u.va).filter(|&va| va > t.va && va.is_multiple_of(8)));
+                cuts.dedup();
+            }
+            let mut start = t.va;
+            for &cut in cuts.iter().chain(std::iter::once(&end)) {
+                let skip = ((start - t.va) / 8) as u32;
+                let len = ((cut - start) / 8) as u32;
+                let mut part = if start == t.va {
+                    Vtable { len, ..*t }
+                } else {
+                    Vtable {
+                        va: start,
+                        first: t.first + skip,
+                        len,
+                        offset_to_top: 0,
+                        typeinfo: 0,
+                        class: ClassName::None,
+                        evidence: Evidence(t.evidence.0 & Evidence::STORED.0),
+                        primary: 0,
+                    }
+                };
+                if let Ok(k) = uses.binary_search_by_key(&start, |u| u.va)
+                    && uses[k].installed
+                {
+                    part.evidence.0 |= Evidence::CODE.0;
+                    if let Some((primary, offset)) = uses[k].secondary
+                        && !part.evidence.intersects(Evidence::METADATA)
+                    {
+                        part.primary = primary;
+                        part.offset_to_top = offset.saturating_neg();
+                    }
+                }
+                tables.push(part);
+                start = cut;
+            }
+        }
+        self.tables = tables;
+        self.index();
     }
 }
 
@@ -677,5 +789,65 @@ mod tests {
             .with_function(0x1000)
             .with_slot(0x2010, 0x1000);
         assert!(Vtables::find(&view).tables.is_empty());
+    }
+
+    #[test]
+    fn code_evidence_splits_headerless_runs() {
+        // MSVC `/GR-`: two vftables back to back, [f0 f1][f2 f3], then a callback table [f0]
+        // after a version word, used by code but not installed.
+        let words = [0x1000, 0x1010, 0x1020, 0x1030, 7, 0x1000];
+        let (bytes, slots) =
+            image(&words, &[(0, 0x1000), (1, 0x1010), (2, 0x1020), (3, 0x1030), (5, 0x1000)], &[]);
+        let view = view(&bytes, &slots);
+        let mut tables = Vtables::find(&view);
+        assert_eq!(tables.tables.iter().map(|t| (t.va, t.len)).collect::<Vec<_>>(), [(0x2000, 4), (0x2028, 1)]);
+        assert_eq!(tables.candidate_words(), [0x2000, 0x2008, 0x2010, 0x2018, 0x2028]);
+        tables.add_code_evidence(&[
+            CodeUse { va: 0x2000, installed: true, secondary: None },
+            CodeUse { va: 0x2010, installed: true, secondary: Some((0x2000, 16)) },
+            CodeUse { va: 0x2028, installed: false, secondary: None },
+        ]);
+        let got: Vec<_> = tables.tables.iter().map(|t| (t.va, t.len, t.evidence, t.primary, t.offset_to_top)).collect();
+        assert_eq!(
+            got,
+            [
+                (0x2000, 2, Evidence::CODE, 0, 0),
+                (0x2010, 2, Evidence::CODE, 0x2000, -16),
+                (0x2028, 1, Evidence::default(), 0, 0)
+            ]
+        );
+        assert_eq!(tables.entries_of(&tables.tables[1]), &[VtableEntry { function: 0x1020 }, VtableEntry { function: 0x1030 }]);
+        assert_eq!(tables.slots_of(0x1030).map(|(t, s)| (t.va, s)).collect::<Vec<_>>(), [(0x2010, 1)]);
+        assert_eq!(tables.slots_of(0x1000).map(|(t, s)| (t.va, s)).collect::<Vec<_>>(), [(0x2000, 0)]);
+    }
+
+    #[test]
+    fn code_evidence_does_not_split_a_table_with_a_header() {
+        // [-16 or 0][0][f0][f1] behind a `_ZTV` symbol: a use of the second slot's address (some
+        // computed pointer) splits nothing; an installed address point adds `code`.
+        let words = [0, 0, 0x1000, 0x1010];
+        let (bytes, slots) = image(&words, &[(2, 0x1000), (3, 0x1010)], &[]);
+        let view = view(&bytes, &slots).with_symbol(0x2000, 32, "_ZTV4Base", true);
+        let mut tables = Vtables::find(&view);
+        assert!(tables.candidate_words().is_empty());
+        tables.add_code_evidence(&[
+            CodeUse { va: 0x2010, installed: true, secondary: None },
+            CodeUse { va: 0x2018, installed: true, secondary: None },
+        ]);
+        assert_eq!(tables.tables.len(), 1);
+        assert_eq!(tables.tables[0].len, 2);
+        assert!(tables.tables[0].evidence.contains(Evidence::CODE) && tables.tables[0].evidence.contains(Evidence::SYMBOL));
+    }
+
+    #[test]
+    fn metadata_can_be_ignored() {
+        let words = [0, 0, 0x1000, 0x1030];
+        let (bytes, slots) = image(&words, &[(2, 0x1000), (3, 0x1030)], &[]);
+        let view = view(&bytes, &slots).with_symbol(0x2000, 32, "_ZTV4Base", true);
+        let tables = Vtables::find_with(&view, FindOptions { metadata: false });
+        assert_eq!(tables.tables.len(), 1);
+        assert!(tables.tables[0].evidence.is_empty());
+        assert_eq!(tables.tables[0].class, ClassName::None);
+        assert_eq!(tables.candidate_words(), [0x2010, 0x2018]);
     }
 }

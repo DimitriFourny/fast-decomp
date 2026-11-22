@@ -19,9 +19,11 @@ mod build;
 pub mod code;
 mod infer;
 pub mod rtti;
+pub mod tables;
 
 pub use build::{BuildOptions, Input};
 pub use infer::Evaluation;
+pub use tables::{CodeStats, add_code_evidence};
 
 use std::ops::Range;
 

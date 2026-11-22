@@ -6,7 +6,7 @@ use std::ops::Range;
 use fd_core::Va;
 use fd_data::vtables::{ClassName, class_name};
 use fd_data::{Evidence, View, Vtables, Word};
-use fd_discover::{FuncId, Program, Thunk};
+use fd_discover::{FuncId, Program};
 use fd_image::{Format, Image, SectionKind};
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -64,6 +64,10 @@ pub(crate) struct TableInfo {
     pub symbol: bool,
     /// The table's only evidence is an RTTI-less Itanium header (two zero words).
     pub layout_only: bool,
+    /// A secondary table found from code: its class's primary table (else 0).
+    pub primary: u64,
+    /// The table's only evidence is the code's (no metadata).
+    pub from_code: bool,
     /// `[first, first + len)` in the build's entries (`Ctx::table_entries`).
     pub first: u32,
     pub len: u32,
@@ -178,19 +182,22 @@ pub(crate) fn build(input: &Input<'_>) -> ClassIndex {
     let view = input.view;
     let vt = input.vtables;
     let mut stats = Stats::default();
-    let abi =
-        if vt.tables.iter().any(|t| t.evidence.contains(Evidence::MSVC)) { Abi::Msvc } else { Abi::Itanium };
+    let abi = abi_of(input.image, vt);
     let conv = if input.image.format() == Format::Pe { code::WIN64 } else { code::SYSV };
 
     // 1. The tables the model uses, and the construction vtables it leaves out.
     let t = fd_core::phase!("classes.tables");
-    let strong = Evidence(Evidence::SYMBOL.0 | Evidence::RTTI.0 | Evidence::MSVC.0 | Evidence::LAYOUT.0);
+    let strong = Evidence(Evidence::METADATA.0 | Evidence::CODE.0);
     let mut infos: Vec<TableInfo> = Vec::new();
     for (i, t) in vt.tables.iter().enumerate() {
-        if t.evidence.0 & strong.0 == 0 || t.len == 0 {
+        if !t.evidence.intersects(strong) || t.len == 0 {
             continue;
         }
+        let from_code = !t.evidence.intersects(Evidence::METADATA);
         let (offset, type_info) = match abi {
+            // A table found from code: its offset is the one its stores give (0, or a
+            // secondary's), and it has no type record.
+            _ if from_code => (t.offset_to_top.saturating_neg(), 0),
             Abi::Msvc => match rtti::locator(view, t.typeinfo) {
                 Some(l) => (i64::from(l.offset), l.td),
                 None => continue,
@@ -205,6 +212,8 @@ pub(crate) fn build(input: &Input<'_>) -> ClassIndex {
             referenced: false,
             symbol: matches!(t.class, ClassName::Symbol(_)),
             layout_only: t.evidence == Evidence::LAYOUT,
+            primary: if from_code { t.primary } else { 0 },
+            from_code,
             first: 0,
             len: t.len,
         });
@@ -524,6 +533,28 @@ pub(crate) fn build(input: &Input<'_>) -> ClassIndex {
     index
 }
 
+/// Which ABI's tables the image has: MSVC's when a table has a complete object locator, or,
+/// without RTTI, in a PE image whose exception handling is MSVC's (`__CxxFrameHandler3/4`
+/// data), that imports MSVC-decorated names or the MSVC C++ runtime; else Itanium (ELF, and
+/// mingw's PE images).
+fn abi_of(image: &Image, vt: &Vtables) -> Abi {
+    if vt.tables.iter().any(|t| t.evidence.contains(Evidence::MSVC)) {
+        return Abi::Msvc;
+    }
+    if image.format() != Format::Pe {
+        return Abi::Itanium;
+    }
+    let handlers = image
+        .exception_handlers()
+        .iter()
+        .any(|h| matches!(h.kind, fd_image::HandlerKind::CxxFh3 | fd_image::HandlerKind::CxxFh4));
+    let imports = image.imports().any(|i| {
+        i.name.starts_with("??")
+            || matches!(i.name, "_purecall" | "__CxxFrameHandler3" | "__CxxFrameHandler4" | "_CxxThrowException")
+    });
+    if handlers || imports { Abi::Msvc } else { Abi::Itanium }
+}
+
 /// Read-only context of the rules.
 pub(crate) struct Ctx<'a> {
     pub input: &'a Input<'a>,
@@ -654,7 +685,7 @@ fn join_null_slots(
         // The words in front of an address point that belong to its table: the offset-to-top and
         // typeinfo (Itanium), the locator (MSVC).
         let header = if abi == Abi::Itanium { 16 } else { 8 };
-        if rtti_image || t.symbol {
+        if rtti_image || t.symbol || t.from_code {
             // The words after the run, up to the next table that is not a fragment.
             let mut at = t.address + 8 * u64::from(t.len);
             let mut pending: Vec<u64> = Vec::new();
@@ -682,8 +713,19 @@ fn join_null_slots(
                 let code = |f: u64| {
                     view.is_function(f) || view.section_at(f).is_some_and(|s| s.kind == SectionKind::Code)
                 };
+                // A table found from code ends where the code refers to the next address (a
+                // run the code evidence split), and takes no null slots (MSVC writes none).
+                if t.from_code
+                    && let Some(k) = vt.at(at)
+                    && k.checked_sub(1).is_some_and(|p| {
+                        let prev = &vt.tables[p];
+                        prev.va + 8 * u64::from(prev.len) == at
+                    })
+                {
+                    break;
+                }
                 let word = match view.word(at) {
-                    Some(Word::Raw(0)) if abi == Abi::Itanium => 0,
+                    Some(Word::Raw(0)) if abi == Abi::Itanium && !t.from_code => 0,
                     Some(Word::Slot(f)) if code(f) => f,
                     Some(Word::Raw(f)) if !view.relocatable() && code(f) => f,
                     Some(Word::Runtime(name)) if PURE.contains(&name) => 0,
@@ -831,9 +873,13 @@ fn group(abi: Abi, infos: &[TableInfo]) -> (Vec<Proto>, usize) {
     let mut groups: Vec<Group> = Vec::new();
     for (i, t) in infos.iter().enumerate() {
         let i = i as u32;
-        let key = |t: &TableInfo| if t.type_info != 0 { (t.type_info, 0) } else { (0, t.address) };
+        let key = |t: &TableInfo| match (t.type_info, t.primary) {
+            (0, 0) => (0, t.address),
+            (0, primary) => (0, primary),
+            (ti, _) => (ti, 0),
+        };
         let attach = match (abi, groups.last_mut()) {
-            (Abi::Itanium, Some(g)) if t.offset != 0 => {
+            (Abi::Itanium, Some(g)) if t.offset != 0 && t.primary == 0 => {
                 let last = *g.tables.last().map(|(_, j)| j).unwrap_or(&u32::MAX);
                 let contiguous = last.checked_add(1) == Some(i);
                 let same = if t.type_info != 0 { g.key.0 == t.type_info } else { g.key.0 == 0 };
@@ -1161,57 +1207,10 @@ impl<'a> Chains<'a> {
     }
 }
 
-/// A this-adjusting thunk at `va`: `add|sub|lea` of the first argument register, then `jmp
-/// target` (a non-virtual thunk, MSVC's adjustor), or Itanium's virtual thunk `mov r10,
-/// [rdi]; add rdi, [r10 + d]; jmp target` (adjustment unknown: 0). Returns (target, adjust).
+/// A this-adjusting thunk at `va` (see [`code::this_thunk`]).
 fn this_thunk(ctx: &Ctx<'_>, va: u64) -> Option<(u64, i64)> {
-    use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind, Register};
-    if let Some(id) = ctx.input.program.function_at(Va(va))
-        && let Some(Thunk::ThisAdjust { target, delta }) = ctx.input.program.function(id).thunk()
-    {
-        return Some((target.0, i64::from(delta)));
-    }
-    let bytes = ctx.input.view.bytes_from(va);
-    let bytes = &bytes[..bytes.len().min(24)];
-    let mut decoder = Decoder::with_ip(64, bytes, va, DecoderOptions::NONE);
-    let this = if ctx.input.image.format() == Format::Pe { Register::RCX } else { Register::RDI };
-    let mut adjust = 0i64;
-    for _ in 0..4 {
-        if !decoder.can_decode() {
-            return None;
-        }
-        let ins = decoder.decode();
-        match ins.mnemonic() {
-            Mnemonic::Add | Mnemonic::Sub if ins.op0_register() == this => match ins.op1_kind() {
-                OpKind::Immediate8to64 | OpKind::Immediate32to64 => {
-                    let v = ins.immediate32() as i32 as i64;
-                    adjust += if ins.mnemonic() == Mnemonic::Sub { -v } else { v };
-                }
-                // `add rdi, [r10 - 24]`: a virtual thunk's dynamic part.
-                OpKind::Memory if ins.memory_base() == Register::R10 => {}
-                _ => return None,
-            },
-            Mnemonic::Lea
-                if ins.op0_register() == this
-                    && ins.memory_base() == this
-                    && ins.memory_index() == Register::None =>
-            {
-                adjust += ins.memory_displacement64() as i64;
-            }
-            Mnemonic::Mov
-                if ins.op0_register() == Register::R10
-                    && ins.op1_kind() == OpKind::Memory
-                    && ins.memory_base() == this
-                    && ins.memory_displacement64() == 0 => {}
-            Mnemonic::Jmp if ins.op0_kind() == OpKind::NearBranch64 => {
-                let target = ins.near_branch_target();
-                return (ctx.input.program.function_at(Va(target)).is_some() && target != va)
-                    .then_some((target, adjust));
-            }
-            _ => return None,
-        }
-    }
-    None
+    let this = if ctx.input.image.format() == Format::Pe { iced_x86::Register::RCX } else { iced_x86::Register::RDI };
+    code::this_thunk(ctx.input.view, ctx.input.program, this, va)
 }
 
 /// A non-virtual thunk its symbol names, `_ZThn<k>_<target>` (the compiler may have merged it

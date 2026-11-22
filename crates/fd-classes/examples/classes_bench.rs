@@ -3,13 +3,17 @@
 //!
 //! ```sh
 //! cargo run --release -p fd-classes --example classes_bench -- FILE [--threads N] [--eval]
-//!     [--tree NAME] [--class NAME] [--repeat N]
+//!     [--tree NAME] [--class NAME] [--repeat N] [--no-code] [--no-metadata] [--eval-tables]
 //! ```
+//!
+//! `--no-code`: without the code evidence for vtables; `--no-metadata`: the vtables from code
+//! alone (no symbols, RTTI or headers); `--eval-tables`: the tables code alone finds against
+//! the tables the metadata gives.
 
 use std::time::Instant;
 
-use fd_classes::{BuildOptions, ClassId, ClassIndex, Evaluation, Input, MethodKind};
-use fd_data::{View, Vtables};
+use fd_classes::{BuildOptions, ClassId, ClassIndex, Evaluation, Input, MethodKind, add_code_evidence};
+use fd_data::{Evidence, FindOptions, View, Vtables};
 
 fn rss_mb(field: &str) -> u64 {
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
@@ -37,7 +41,40 @@ fn main() {
     let program =
         pool.install(|| fd_discover::discover(&image, &fd_discover::Options::default())).expect("discover");
     let view = View::of(&image, program.functions().map(|f| f.entry().0));
-    let vtables = pool.install(|| Vtables::find(&view));
+    let metadata = !args.iter().any(|a| a == "--no-metadata");
+    let code = !args.iter().any(|a| a == "--no-code");
+    let clock = Instant::now();
+    let mut vtables = pool.install(|| Vtables::find_with(&view, FindOptions { metadata }));
+    let find_ms = clock.elapsed().as_secs_f64() * 1e3;
+    let mut code_ms = f64::MAX;
+    if code {
+        let found = vtables.clone();
+        for _ in 0..repeat {
+            let clock = Instant::now();
+            vtables = found.clone();
+            let stats = pool.install(|| add_code_evidence(&view, &program, &image, &mut vtables));
+            code_ms = code_ms.min(clock.elapsed().as_secs_f64() * 1e3);
+            if code_ms.is_finite() {
+                println!("code evidence: {stats:?}");
+            }
+        }
+        println!("vtables: runs {find_ms:.1} ms, code evidence {code_ms:.1} ms (best of {repeat})");
+    }
+    let mut by_evidence: std::collections::BTreeMap<String, u64> = Default::default();
+    for t in vtables.tables.iter().filter(|t| !t.evidence.is_empty()) {
+        *by_evidence.entry(format!("{:?}", t.evidence)).or_default() += 1;
+    }
+    println!("tables by evidence: {by_evidence:?}");
+    if args.iter().any(|a| a == "--list") {
+        let only: Vec<String> = vtables
+            .tables
+            .iter()
+            .filter(|t| t.evidence == Evidence::CODE)
+            .take(24)
+            .map(|t| format!("{:#x} ({} slots)", t.va, t.len))
+            .collect();
+        println!("  code evidence only: {}", only.join(", "));
+    }
     let before = rss_mb("VmRSS:");
     let build = |use_rtti: bool| {
         let input = Input {
@@ -142,6 +179,9 @@ fn main() {
                 }
             }
         }
+    }
+    if args.iter().any(|a| a == "--eval-tables") {
+        eval_tables(&view, &program, &image, &pool, args.iter().any(|a| a == "--list"));
     }
     if args.iter().any(|a| a == "--tableless") {
         let mut n = 0;
@@ -419,4 +459,117 @@ fn skeleton(name: &str) -> String {
         }
     }
     out
+}
+
+/// The tables code evidence alone finds (`--no-metadata`) against those the metadata gives (the
+/// model built from them: its tables after joining, without duplicates and construction tables).
+fn eval_tables(
+    view: &View<'_>,
+    program: &fd_discover::Program,
+    image: &fd_image::Image,
+    pool: &rayon::ThreadPool,
+    list: bool,
+) {
+    // The truth: the model of the metadata's tables alone.
+    let with_metadata = &pool.install(|| Vtables::find(view));
+    let input = Input { view, vtables: with_metadata, program, image, options: BuildOptions::default() };
+    let truth = &pool.install(|| ClassIndex::build(&input));
+    let mut code = pool.install(|| Vtables::find_with(view, FindOptions { metadata: false }));
+    pool.install(|| add_code_evidence(view, program, image, &mut code));
+    let input = Input { view, vtables: &code, program, image, options: BuildOptions { use_rtti: false } };
+    let model = pool.install(|| ClassIndex::build(&input));
+    let truth_tables: std::collections::BTreeMap<u64, u32> =
+        truth.all_tables().iter().map(|t| (t.address, t.len)).collect();
+    let metadata: std::collections::BTreeSet<u64> = with_metadata
+        .tables
+        .iter()
+        .filter(|t| t.evidence.intersects(Evidence::METADATA))
+        .map(|t| t.va)
+        .collect();
+    let found = model.all_tables();
+    let (mut exact, mut shorter, mut longer, mut other_meta, mut false_pos) = (0u64, 0u64, 0u64, 0u64, 0u64);
+    let mut secondary = (0u64, 0u64);
+    let mut false_samples = Vec::new();
+    let mut length_samples = Vec::new();
+    let mut found_at: std::collections::BTreeSet<u64> = Default::default();
+    for t in found {
+        found_at.insert(t.address);
+        match truth_tables.get(&t.address) {
+            Some(&len) => {
+                match t.len.cmp(&len) {
+                    std::cmp::Ordering::Equal => exact += 1,
+                    std::cmp::Ordering::Less => shorter += 1,
+                    std::cmp::Ordering::Greater => longer += 1,
+                }
+                if t.len != len && length_samples.len() < 12 {
+                    length_samples.push(format!("{:#x}: {} for {}", t.address, t.len, len));
+                }
+            }
+            None if metadata.contains(&t.address) => other_meta += 1,
+            None => {
+                false_pos += 1;
+                if false_samples.len() < 12 {
+                    false_samples.push(format!("{:#x} ({} slots)", t.address, t.len));
+                }
+            }
+        }
+        if t.offset != 0 {
+            secondary.0 += 1;
+            let primary = model.primary(t.class).map(|p| p.address);
+            let right = truth.table_at(t.address).is_some_and(|(c, tt)| {
+                tt.offset == t.offset && truth.primary(c).map(|p| p.address) == primary
+            });
+            secondary.1 += u64::from(right);
+        }
+    }
+    let matched = exact + shorter + longer;
+    let missed: Vec<u64> = truth_tables.keys().copied().filter(|va| !found_at.contains(va)).collect();
+    let pct = |a: u64, b: u64| if b == 0 { 0.0 } else { 100.0 * a as f64 / b as f64 };
+    println!(
+        "tables from code alone: {} found; metadata tables {} (model {}); found and in the model {matched} (exact length {exact}, shorter {shorter}, longer {longer}), another metadata table {other_meta}, no metadata table {false_pos}",
+        found.len(),
+        metadata.len(),
+        truth_tables.len()
+    );
+    println!(
+        "  precision {:.1} %, recall {:.1} % of the model's tables, length exact {:.1} %; secondaries {} ({} right; the model has {}); classes {} (the model {})",
+        pct(matched + other_meta, found.len() as u64),
+        pct(matched, truth_tables.len() as u64),
+        pct(exact, matched),
+        secondary.0,
+        secondary.1,
+        truth.all_tables().iter().filter(|t| t.offset != 0).count(),
+        model.classes().len(),
+        truth.ids().filter(|&c| !truth.tables(c).is_empty()).count()
+    );
+    // In an MSVC image with RTTI the locator word ends every table; without RTTI the tables
+    // follow each other, and a table whose successor the code does not refer to would run on.
+    let mut run_on = 0u64;
+    for t in found.iter().filter(|t| truth_tables.contains_key(&t.address)) {
+        let end = t.address + 8 * u64::from(t.len);
+        let Some(fd_data::Word::Slot(col)) = view.word(end) else { continue };
+        if view.read_u32(col) != Some(1) {
+            continue;
+        }
+        let next = end + 8;
+        let referenced = code.tables.iter().any(|n| n.va == next && n.evidence.contains(Evidence::CODE));
+        if !referenced && code.at(next).is_some() {
+            run_on += 1;
+        }
+    }
+    println!("  without the locators (/GR-): {run_on} of the found tables would run into an unreferenced next table");
+    println!("  missed: {}", missed.len());
+    if list {
+        for s in &false_samples {
+            println!("    no metadata: {s}");
+        }
+        for s in &length_samples {
+            println!("    length: {s}");
+        }
+        for va in missed.iter().take(12) {
+            println!("    missed: {va:#x} ({} slots)", truth_tables[va]);
+        }
+
+    }
+    let _ = program;
 }

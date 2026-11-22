@@ -93,6 +93,10 @@ pub enum Callee {
 pub enum Base {
     This,
     New(u16),
+    /// A general register (not the stack pointer) whose value the walk does not know: some
+    /// object, at the instruction's displacement. Only evidence that a table is installed
+    /// (two such stores need not be into one object).
+    Other,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -117,6 +121,11 @@ pub enum Event {
     },
     Return {
         this: bool,
+    },
+    /// An address point loaded into a register (`lea`, `mov` of an immediate or of a pointer
+    /// slot): the code refers to it.
+    Ref {
+        table: u32,
     },
 }
 
@@ -451,6 +460,17 @@ impl<'a> Walker<'a> {
         }
     }
 
+    /// `[r + disp32]` through a general register other than the stack pointer, with no index
+    /// and no segment.
+    fn unknown_base(&self, ins: &Instruction) -> bool {
+        let base = ins.memory_base();
+        base.is_gpr64()
+            && base != Register::RSP
+            && ins.memory_index() == Register::None
+            && ins.segment_prefix() == Register::None
+            && i32::try_from(ins.memory_displacement64() as i64).is_ok()
+    }
+
     fn call_target(&self, ins: &Instruction) -> Callee {
         if let Some(import) = self.program.import_at(Va(ins.ip())) {
             return Callee::Import(import);
@@ -527,6 +547,9 @@ impl<'a> Walker<'a> {
         {
             let base = self.address(state, ins);
             if let Val::Table(table) = self.value(state, ins, 1) {
+                if ins.op1_kind() != OpKind::Register {
+                    self.events.push(Event::Ref { table });
+                }
                 match base {
                     Val::This(offset) => {
                         self.events.push(Event::Store { base: Base::This, offset, table, block: self.block })
@@ -534,6 +557,12 @@ impl<'a> Walker<'a> {
                     Val::New { call, offset } => self.events.push(Event::Store {
                         base: Base::New(call),
                         offset,
+                        table,
+                        block: self.block,
+                    }),
+                    Val::Unknown if self.unknown_base(ins) => self.events.push(Event::Store {
+                        base: Base::Other,
+                        offset: ins.memory_displacement64() as i64 as i32,
                         table,
                         block: self.block,
                     }),
@@ -602,6 +631,9 @@ impl<'a> Walker<'a> {
                 return;
             }
         };
+        if record && let Val::Table(table) = new {
+            self.events.push(Event::Ref { table });
+        }
         // Other registers the instruction writes (none for these forms).
         state[d] = new;
     }
@@ -732,6 +764,54 @@ fn implicit_writer(m: Mnemonic) -> bool {
             | Rdsspq
             | Rdsspd
     )
+}
+
+/// A this-adjusting thunk at `va`: `add|sub|lea` of the first argument register `this`, then
+/// `jmp target` (a non-virtual thunk, MSVC's adjustor), or Itanium's virtual thunk `mov r10,
+/// [rdi]; add rdi, [r10 + d]; jmp target` (adjustment unknown: 0). Returns (target, adjust).
+pub fn this_thunk(view: &View<'_>, program: &Program, this: Register, va: u64) -> Option<(u64, i64)> {
+    if let Some(id) = program.function_at(Va(va))
+        && let Some(fd_discover::Thunk::ThisAdjust { target, delta }) = program.function(id).thunk()
+    {
+        return Some((target.0, i64::from(delta)));
+    }
+    let bytes = view.bytes_from(va);
+    let bytes = &bytes[..bytes.len().min(24)];
+    let mut decoder = Decoder::with_ip(64, bytes, va, DecoderOptions::NONE);
+    let mut adjust = 0i64;
+    for _ in 0..4 {
+        if !decoder.can_decode() {
+            return None;
+        }
+        let ins = decoder.decode();
+        match ins.mnemonic() {
+            Mnemonic::Add | Mnemonic::Sub if ins.op0_register() == this => match ins.op1_kind() {
+                OpKind::Immediate8to64 | OpKind::Immediate32to64 => {
+                    let v = ins.immediate32() as i32 as i64;
+                    adjust += if ins.mnemonic() == Mnemonic::Sub { -v } else { v };
+                }
+                // `add rdi, [r10 - 24]`: a virtual thunk's dynamic part.
+                OpKind::Memory if ins.memory_base() == Register::R10 => {}
+                _ => return None,
+            },
+            Mnemonic::Lea
+                if ins.op0_register() == this && ins.memory_base() == this && ins.memory_index() == Register::None =>
+            {
+                adjust += ins.memory_displacement64() as i64;
+            }
+            Mnemonic::Mov
+                if ins.op0_register() == Register::R10
+                    && ins.op1_kind() == OpKind::Memory
+                    && ins.memory_base() == this
+                    && ins.memory_displacement64() == 0 => {}
+            Mnemonic::Jmp if ins.op0_kind() == OpKind::NearBranch64 => {
+                let target = ins.near_branch_target();
+                return (program.function_at(Va(target)).is_some() && target != va).then_some((target, adjust));
+            }
+            _ => return None,
+        }
+    }
+    None
 }
 
 /// Walks `functions` (any order, duplicates allowed) on the current rayon pool.
