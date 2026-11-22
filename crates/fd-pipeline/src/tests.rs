@@ -74,6 +74,18 @@ pub(crate) fn maybe_panic(entry: Va) {
     }
 }
 
+/// The function entry whose region tree is replaced by an empty one before its check (0: none,
+/// `u64::MAX`: every function), and whether only a tree that un-threading changed is.
+static DAMAGE_AT: AtomicU64 = AtomicU64::new(0);
+static DAMAGE_UNTHREADED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn maybe_damage(entry: Va, regions: &mut fd_structure::Regions, unthreaded: bool) {
+    let at = DAMAGE_AT.load(Ordering::Relaxed);
+    if (at == entry.0 || at == u64::MAX) && (unthreaded || !DAMAGE_UNTHREADED.load(Ordering::Relaxed)) {
+        regions.clear();
+    }
+}
+
 fn fixture_session(jobs: usize) -> Option<Session> {
     if !fd_testkit::cc::cc_available() {
         eprintln!("skipped: no host cc");
@@ -209,4 +221,80 @@ fn a_wrong_fold_fails_verification() {
         assert!(text.contains("state verify-failed") && text.contains("verify(equiv)"), "{name}:\n{text}");
     }
     assert!(lying.verify_failures() >= 2);
+}
+
+/// A tree that fails its check is never printed. Every function's tree is damaged: each prints
+/// flat, with an internal error and the header line saying so, and the flat text is what the
+/// function does (the AST check of `--verify` passes on it).
+#[test]
+fn a_tree_that_fails_its_check_prints_flat() {
+    let Some(session) = fixture_session(2) else { return };
+    let _guard = PANIC_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            DAMAGE_AT.store(0, Ordering::Relaxed);
+        }
+    }
+    let _reset = Reset;
+    DAMAGE_UNTHREADED.store(false, Ordering::Relaxed);
+    DAMAGE_AT.store(u64::MAX, Ordering::Relaxed);
+    let options = RunOptions {
+        func: crate::FuncOptions { verify: Some(crate::VerifyOptions::default()), ..Default::default() },
+        ..RunOptions::default()
+    };
+    let mut sink = MemorySink::default();
+    let stats = session.run(&options, &mut sink).expect("run");
+    let decompiled = session.program().functions().filter(|f| f.thunk_import().is_none()).count();
+    assert_eq!(stats.internal_errors(), decompiled as u64);
+    assert_eq!(stats.verify_failures(), 0);
+    let id = session.select(crate::Selector::Name("classify")).expect("classify");
+    let text = sink.text(id).expect("text");
+    assert!(text.contains("state internal-error"), "{text}");
+    assert!(text.contains("structure: the region tree failed its check: MissingBlock"), "{text}");
+    assert!(text.contains("printed flat instead: the blocks in order, every jump a goto"), "{text}");
+    assert!(!text.contains("verify("), "{text}");
+    assert!(text.contains("goto L_"), "{text}");
+}
+
+/// When the tree un-threading produced fails its check, the function is structured again
+/// without un-threading and prints that tree: the text of a `--no-unthread` run, under a header
+/// that says what happened.
+#[test]
+fn a_failed_unthreaded_tree_is_structured_again_without_unthreading() {
+    let dir = fd_testkit::skip_without_corpus!();
+    let path = dir.join("bin/sqlite-gcc-O2");
+    let session = crate::open(&path, &Options { jobs: 2, ..Options::default() }).expect("open");
+    let plain =
+        crate::open(&path, &Options { jobs: 2, no_unthread: true, ..Options::default() }).expect("open");
+    let _guard = PANIC_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            DAMAGE_AT.store(0, Ordering::Relaxed);
+            DAMAGE_UNTHREADED.store(false, Ordering::Relaxed);
+        }
+    }
+    let _reset = Reset;
+    let mut expected = MemorySink::default();
+    plain.run(&RunOptions::default(), &mut expected).expect("run");
+    DAMAGE_UNTHREADED.store(true, Ordering::Relaxed);
+    DAMAGE_AT.store(u64::MAX, Ordering::Relaxed);
+    let mut sink = MemorySink::default();
+    let stats = session.run(&RunOptions::default(), &mut sink).expect("run");
+    assert!(stats.internal_errors() > 100, "{} internal errors", stats.internal_errors());
+    let body = |text: &str| text.split_once("\n */\n").map(|(_, body)| body.to_owned()).unwrap_or_default();
+    let mut retried = 0;
+    for f in session.program().functions() {
+        let (Some(text), Some(plain_text)) = (sink.text(f.id()), expected.text(f.id())) else { continue };
+        if text.contains("structured again without un-threading") {
+            retried += 1;
+            assert!(text.contains("state internal-error"), "{text}");
+            assert!(!text.contains("printed flat"), "{text}");
+            assert_eq!(body(text), body(plain_text), "{text}");
+        } else {
+            assert_eq!(text, plain_text, "only the functions un-threading changed differ");
+        }
+    }
+    assert_eq!(retried, stats.internal_errors());
 }
