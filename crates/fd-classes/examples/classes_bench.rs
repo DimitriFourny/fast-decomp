@@ -204,6 +204,20 @@ fn main() {
             }
         }
     }
+    if args.iter().any(|a| a == "--fingerprint") {
+        // The whole model and the vtables, hashed through their Debug forms (for comparing
+        // thread counts).
+        struct Hasher(std::collections::hash_map::DefaultHasher);
+        impl std::fmt::Write for Hasher {
+            fn write_str(&mut self, s: &str) -> std::fmt::Result {
+                std::hash::Hasher::write(&mut self.0, s.as_bytes());
+                Ok(())
+            }
+        }
+        let mut h = Hasher(Default::default());
+        let _ = std::fmt::Write::write_fmt(&mut h, format_args!("{index:?}{:?}{:?}", vtables.tables, vtables.entries));
+        println!("fingerprint {:016x}", std::hash::Hasher::finish(&h.0));
+    }
     if args.iter().any(|a| a == "--eval-tables") {
         eval_tables(&view, &program, &image, &pool, args.iter().any(|a| a == "--list"));
     }
