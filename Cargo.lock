@@ -140,6 +140,7 @@ dependencies = [
  "fd-discover",
  "fd-image",
  "fd-ir",
+ "fd-structure",
  "fd-x86",
 ]
 
@@ -171,6 +172,7 @@ version = "0.1.0"
 dependencies = [
  "fd-core",
  "fd-ir",
+ "fd-opt",
  "fd-pipeline",
  "fd-x86",
 ]

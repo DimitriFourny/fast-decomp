@@ -26,12 +26,15 @@ use crate::undo::UndoLog;
 const MAX_TEST_INSTS: usize = 24;
 /// Most values tried for the parameter that decides a test.
 const MAX_TRIES: usize = 16;
-/// Most rounds of merges and redirects.
+/// Most rounds of merges and redirects in [`unthread`] (a fixpoint in practice).
 const MAX_ROUNDS: u32 = 8;
+/// Rounds of merges and redirects in [`unthread_structured`]: the second finds little
+/// (measured: one goto less on `sqlite-gcc-O2`) for a third more of the pass's own time.
+const STRUCTURED_ROUNDS: u32 = 1;
 /// Rounds of node splitting in [`unthread_structured`] (one structuring each).
 const SPLIT_ROUNDS: usize = 2;
 /// The instructions node splitting may add to a function, as a fraction of its own.
-const SPLIT_BUDGET_DIVISOR: usize = 8;
+const SPLIT_BUDGET_DIVISOR: usize = 4;
 
 /// Reusable state of [`unthread`]: one per worker thread.
 #[derive(Default)]
@@ -132,7 +135,7 @@ struct Redirect {
 /// to the test. Returns what it did; the function stays verifier-clean and equivalent.
 pub fn unthread(func: &mut Function, scratch: &mut UnthreadScratch) -> UnthreadStats {
     scratch.use_focus = false;
-    let stats = rewrite(func, scratch);
+    let stats = rewrite(func, scratch, MAX_ROUNDS);
     scratch.log.commit(func);
     stats
 }
@@ -172,7 +175,7 @@ pub fn unthread_structured(
         }
     }
     scratch.use_focus = true;
-    let phase = rewrite(func, scratch);
+    let phase = rewrite(func, scratch, STRUCTURED_ROUNDS);
     scratch.use_focus = false;
     if !scratch.log.is_empty() {
         let after = compute(func, &mut scratch.regions);
@@ -248,11 +251,11 @@ fn find_crossed_joins(func: &Function, scratch: &mut UnthreadScratch, regions: &
 }
 
 /// The rounds of the pass, logged in `scratch.log` (not yet committed).
-fn rewrite(func: &mut Function, scratch: &mut UnthreadScratch) -> UnthreadStats {
+fn rewrite(func: &mut Function, scratch: &mut UnthreadScratch, rounds: u32) -> UnthreadStats {
     scratch.log.clear();
     let mut stats = UnthreadStats::default();
     // A merge can expose a redirect and the other way round: rounds until nothing changes.
-    for _ in 0..MAX_ROUNDS {
+    for _ in 0..rounds {
         let focus = scratch.use_focus.then_some(&scratch.focus);
         let merged = crate::merge::merge_tests(func, &mut scratch.merge, &mut scratch.log, focus);
         let redirected = redirect_round(func, scratch, &mut stats);
