@@ -123,16 +123,32 @@ pub struct Unwind<'c> {
 /// `.rdata` and their `RUNTIME_FUNCTION`s in `.pdata`. No imports, relocations or symbols; the
 /// entry point is `entry`.
 pub fn mini_pe(text: &[u8], unwind: &[Unwind<'_>], entry: u64) -> Image {
+    mini_pe_chained(text, unwind, &[], entry)
+}
+
+/// [`mini_pe`] plus chained records (`UNW_FLAG_CHAININFO`, as MSVC writes for the parts of a
+/// function it splits): `(start, end, parent)`, `parent` an index into `unwind`.
+pub fn mini_pe_chained(text: &[u8], unwind: &[Unwind<'_>], chained: &[(u64, u64, usize)], entry: u64) -> Image {
     const BASE: u64 = PE_TEXT - 0x1000;
     let rdata_rva = 0x1000 + (text.len() as u32).next_multiple_of(0x1000);
     let mut rdata = Vec::new();
     let mut pdata = Vec::new();
+    let mut primary = Vec::new();
     for record in unwind {
         let at = rdata_rva + rdata.len() as u32;
         rdata.extend_from_slice(&[1, record.prolog, record.codes.len() as u8, 0]);
         record.codes.iter().for_each(|c| rdata.extend_from_slice(&c.to_le_bytes()));
         rdata.resize(rdata.len().next_multiple_of(4), 0);
-        for value in [(record.start - BASE) as u32, (record.end - BASE) as u32, at] {
+        let entry = [(record.start - BASE) as u32, (record.end - BASE) as u32, at];
+        entry.iter().for_each(|value| pdata.extend_from_slice(&value.to_le_bytes()));
+        primary.push(entry);
+    }
+    for &(start, end, parent) in chained {
+        let at = rdata_rva + rdata.len() as u32;
+        // Version 1, UNW_FLAG_CHAININFO, no codes; then the parent's RUNTIME_FUNCTION.
+        rdata.extend_from_slice(&[1 | 4 << 3, 0, 0, 0]);
+        primary[parent].iter().for_each(|value| rdata.extend_from_slice(&value.to_le_bytes()));
+        for value in [(start - BASE) as u32, (end - BASE) as u32, at] {
             pdata.extend_from_slice(&value.to_le_bytes());
         }
     }

@@ -540,7 +540,7 @@ impl<'p> Function<'p> {
                 Kind::TrapUndefined | Kind::TrapBreak => BlockEnd::Trap,
                 Kind::NoReturnCall => BlockEnd::NoReturnCall,
                 Kind::Invalid => BlockEnd::Invalid,
-                Kind::Unknown => BlockEnd::Unknown,
+                Kind::Unknown | Kind::CondOut => BlockEnd::Unknown,
             };
             let pending = builder.block(va(block.start), va(block.end()), end_kind);
             match block.kind() {

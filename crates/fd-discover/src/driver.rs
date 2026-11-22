@@ -1219,6 +1219,11 @@ fn may_return(func: &Func, ctx: &Ctx<'_>) -> bool {
                 }
                 follow(block.payload);
             }
+            Kind::CondOut => {
+                if !never(block.payload) || !never(block.end()) {
+                    return true;
+                }
+            }
             Kind::Fallthrough => follow(block.end()),
             Kind::Jump => follow(block.payload),
             Kind::CondJump => {

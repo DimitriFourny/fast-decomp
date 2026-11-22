@@ -587,6 +587,9 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
                 Kind::CondJump if !has(end) && other_function && has(block.payload) => {
                     (Kind::CondFallOut, "")
                 }
+                Kind::CondTail if !has(end) && other_function => {
+                    (Kind::CondOut, "both ways of a conditional jump leave the function")
+                }
                 Kind::CondJump | Kind::CondTail | Kind::Fallthrough if !has(end) => (
                     Kind::Unknown,
                     "the next instruction does not decode, or both ways of a conditional jump leave the function",
@@ -910,7 +913,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
         let ctx = self.ctx;
         let uses = |b: &Block| match b.kind() {
             Kind::IndirectJump | Kind::FallInto => true,
-            _ => b.exit_target().is_some_and(|target| !ctx.strong.get(target)),
+            _ => b.exit_targets().into_iter().flatten().any(|target| !ctx.strong.get(target)),
         };
         let entry = if ctx.strong.get(self.entry) && !self.blocks.iter().any(uses) {
             None
@@ -1017,11 +1020,9 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
         }
         let (mut exits, mut unknown, mut on_frame) = (Vec::new(), 0, 0);
         for (block, &depth) in self.blocks.iter().zip(&self.depths.at_end) {
-            let target = block.exit_target();
-            if let Some(target) = target {
-                exits.push((target, depth));
-            }
-            let leaves = target.is_some()
+            let targets = block.exit_targets();
+            exits.extend(targets.into_iter().flatten().map(|target| (target, depth)));
+            let leaves = targets[0].is_some()
                 || (matches!(block.kind(), Kind::IndirectJump | Kind::TailCall) && !block.is_import_jump());
             if self.depths.computed && leaves {
                 unknown += u32::from(depth == crate::depth::UNKNOWN);
@@ -1089,7 +1090,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
         for block in &data.blocks {
             match block.kind() {
                 Kind::Invalid => data.flags |= flag::INVALID,
-                Kind::Unknown => data.flags |= flag::UNKNOWN,
+                Kind::Unknown | Kind::CondOut => data.flags |= flag::UNKNOWN,
                 _ => {}
             }
         }

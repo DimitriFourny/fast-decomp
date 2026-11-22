@@ -37,11 +37,15 @@ pub(crate) enum Kind {
     NoReturnCall,
     Invalid,
     Unknown,
+    /// Conditional jump both of whose ways leave the function: payload: the taken target; the
+    /// not-taken successor, the block's end, belongs to another function. `Unknown` in the
+    /// graph (no block end says it), but both targets are exits for the boundary rules.
+    CondOut,
 }
 
 impl Kind {
     fn from_u8(raw: u8) -> Kind {
-        const ALL: [Kind; 15] = [
+        const ALL: [Kind; 16] = [
             Kind::Fallthrough,
             Kind::Jump,
             Kind::CondJump,
@@ -57,6 +61,7 @@ impl Kind {
             Kind::NoReturnCall,
             Kind::Invalid,
             Kind::Unknown,
+            Kind::CondOut,
         ];
         ALL.get(usize::from(raw)).copied().unwrap_or(Kind::Unknown)
     }
@@ -100,15 +105,15 @@ impl Block {
         self.kind() == Kind::TailCall && self.payload != NONE && self.payload & IMPORT_TAG != 0
     }
 
-    /// The address a direct jump, tail call or fall-in of this block leads to outside the
-    /// function, if it has one.
-    pub fn exit_target(&self) -> Option<u32> {
+    /// The addresses a direct jump, tail call or fall-in of this block leads to outside the
+    /// function: none, one, or two for a conditional jump both of whose ways leave.
+    pub fn exit_targets(&self) -> [Option<u32>; 2] {
+        let payload = (self.payload != NONE && self.payload & IMPORT_TAG == 0).then_some(self.payload);
         match self.kind() {
-            Kind::CondFallOut => Some(self.end()),
-            Kind::CondTail | Kind::TailCall | Kind::FallInto => {
-                (self.payload != NONE && self.payload & IMPORT_TAG == 0).then_some(self.payload)
-            }
-            _ => None,
+            Kind::CondFallOut => [Some(self.end()), None],
+            Kind::CondTail | Kind::TailCall | Kind::FallInto => [payload, None],
+            Kind::CondOut => [payload, Some(self.end())],
+            _ => [None, None],
         }
     }
 }
