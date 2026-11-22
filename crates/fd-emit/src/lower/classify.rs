@@ -37,6 +37,18 @@ impl Lower<'_, '_> {
         t.cand.reset(n, NO_CAND);
         t.first_entry.clear();
         t.first_entry.resize(self.func.isa().regs.len(), Inst::NONE);
+        t.input_bits.clear();
+        t.input_bits.resize(self.func.isa().regs.len(), 0);
+        t.narrow_bits.clear();
+        t.narrow_bits.resize(self.func.isa().regs.len(), 0);
+        t.removable.reset(n);
+        for call in self.facts.calls {
+            for &store in call.removable_stores {
+                if store.index() < n && self.func.op(store) == Op::Store {
+                    t.removable.insert(store);
+                }
+            }
+        }
         self.count_uses();
         self.assign_classes();
     }
@@ -46,8 +58,12 @@ impl Lower<'_, '_> {
     /// arguments a call fact names beyond the snapshot. Valid once `mark_needed` has run.
     fn for_each_read(&self, inst: Inst, mut f: impl FnMut(Inst)) {
         let func = self.func;
-        for &arg in func.args(inst) {
-            f(arg);
+        let site = func.op(inst).has_site();
+        for (index, &arg) in func.args(inst).iter().enumerate() {
+            // A snapshot entry the text leaves out is no read.
+            if !site || self.shown(inst, index) {
+                f(arg);
+            }
         }
         for edge in func.succ_edges(inst) {
             let params = func.block_params(func.edge_target(edge));
@@ -76,6 +92,8 @@ impl Lower<'_, '_> {
         let data = func.inst(inst);
         match data.op {
             Op::Param | Op::Load | Op::CallDef | Op::EffectDef | Op::Result => false,
+            // A prepared stack-argument store the call's argument list states.
+            Op::Store => !self.t.removable.contains(inst),
             Op::Intrinsic => !func.isa().intrinsics.get(data.aux() as usize).is_some_and(|desc| desc.pure),
             op if op.is_pure() => op.may_trap(),
             _ => true,
@@ -89,12 +107,27 @@ impl Lower<'_, '_> {
         }
     }
 
-    /// Records that the needed instruction `user` (in `block`) reads `value`, which is needed
-    /// therefore. A value used from a block the entry does not reach must be a variable.
-    fn read(&mut self, value: Inst, user: Inst, block: Option<fd_ir::Block>) {
+    /// Records that the needed instruction `user` reads `value`, which is needed therefore.
+    /// `unreachable` is the user's block when the entry does not reach it: a value it uses from
+    /// another block must be a variable.
+    fn read(&mut self, value: Inst, user: Inst, unreachable: Option<fd_ir::Block>) {
         self.t.uses[value] += 1;
         self.t.user[value] = user;
-        if block.is_some_and(|block| !self.cfg.is_reachable(block)) && self.func.inst_block(value) != block {
+        let func = self.func;
+        if func.op(value) == Op::EntryReg {
+            // How many low bits of the register this use reads.
+            let data = func.inst(user);
+            let bits = match data.op {
+                Op::Trunc if data.lane().is_scalar() => data.ty.bits(),
+                Op::Extract => data.aux() + data.ty.bits(),
+                _ => u32::MAX,
+            };
+            let slot = &mut self.t.input_bits[func.inst(value).reg().index()];
+            *slot = (*slot).max(bits);
+        }
+        if let Some(block) = unreachable
+            && self.func.inst_block(value) != Some(block)
+        {
             self.t.flags[value] |= FORCE_VAR;
         }
         self.mark(value);
@@ -122,10 +155,19 @@ impl Lower<'_, '_> {
                 }
             }
         }
+        let all_reachable = func.num_live_blocks() == cfg.rpo().len();
+        let unreachable_block =
+            |block: fd_ir::Block| (!all_reachable && !cfg.is_reachable(block)).then_some(block);
         while let Some(inst) = self.t.work.pop() {
             let block = func.inst_block(inst);
-            for &arg in func.args(inst) {
-                self.read(arg, inst, block);
+            let unreachable = block.and_then(unreachable_block);
+            let site = func.op(inst).has_site();
+            for (index, &arg) in func.args(inst).iter().enumerate() {
+                // A snapshot entry the text leaves out is no use: what only it reads is not
+                // emitted (`docs/EMIT.md`, "Hidden snapshot entries").
+                if !site || self.shown(inst, index) {
+                    self.read(arg, inst, unreachable);
+                }
             }
             match func.op(inst) {
                 Op::Call | Op::TailCall if !self.facts.calls.is_empty() => {
@@ -133,7 +175,7 @@ impl Lower<'_, '_> {
                     let snapshot = func.args(inst).get(1..).unwrap_or(&[]);
                     for &arg in fact.args {
                         if !snapshot.contains(&arg) {
-                            self.read(arg, inst, block);
+                            self.read(arg, inst, unreachable);
                         }
                     }
                 }
@@ -146,7 +188,7 @@ impl Lower<'_, '_> {
                         else {
                             continue;
                         };
-                        self.read(arg, term, Some(pred));
+                        self.read(arg, term, unreachable_block(pred));
                     }
                 }
                 _ => {}
@@ -204,33 +246,13 @@ impl Lower<'_, '_> {
                     if user_op == Op::Select && index > 0 && self.func.inst(user).lane().is_scalar() {
                         return false;
                     }
-                    if self.operand_hidden_by_fact(user, index) {
+                    if !self.shown(user, index) {
                         return false;
                     }
                 }
             }
         }
         true
-    }
-
-    /// Whether operand `index` of the site instruction `user` is left out of the text because a
-    /// fact says it is no argument or result.
-    pub(crate) fn operand_hidden_by_fact(&self, user: Inst, index: usize) -> bool {
-        let func = self.func;
-        match func.op(user) {
-            Op::Call | Op::TailCall if index > 0 => match self.facts.call(user) {
-                Some(fact) => !fact.args.contains(&func.args(user)[index]),
-                None => false,
-            },
-            Op::Return => match self.facts.result {
-                Some(result) => {
-                    let reads = func.site_reads(func.inst(user).site());
-                    !reads.get(index).is_some_and(|reg| result.regs.contains(reg))
-                }
-                None => false,
-            },
-            _ => false,
-        }
     }
 
     /// The only needed projection of `call`, if there is exactly one.
@@ -570,8 +592,11 @@ impl Lower<'_, '_> {
                     self.t.block_stack_insts = values;
                     continue;
                 }
-                for &value in func.args(inst) {
-                    record(self, value);
+                let site = func.op(inst).has_site();
+                for (index, &value) in func.args(inst).iter().enumerate() {
+                    if !site || self.shown(inst, index) {
+                        record(self, value);
+                    }
                 }
                 for edge in func.succ_edges(inst) {
                     let params = func.block_params(func.edge_target(edge));

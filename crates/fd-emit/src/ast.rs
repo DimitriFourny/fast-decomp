@@ -207,6 +207,8 @@ pub struct Effect {
     pub from_fact: bool,
     /// The fact used is a heuristic and prints with a visible mark.
     pub likely: bool,
+    /// A fact says the callee returns nothing.
+    pub void_result: bool,
     /// Provenance, for the unknown-effect mnemonic lookup.
     pub va: Va,
 }
@@ -282,6 +284,8 @@ pub struct UndefSite {
     /// The register of an `undef.clobber`: the value it holds after a call or unknown effect
     /// that clobbers it.
     pub reg: RegId,
+    /// A call argument the analysis did not find written: where it is passed.
+    pub unset: Option<crate::ParamLoc>,
 }
 
 /// The lowered function. See the module documentation.

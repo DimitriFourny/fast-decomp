@@ -15,6 +15,9 @@ pub enum TypeHint {
         bits: u16,
         signed: bool,
     },
+    /// An integer of this width whose signedness is not known: declared signed or unsigned by
+    /// its uses, as a variable without a fact.
+    Bits(u16),
     Bool,
     /// `float` for 32 bits, `double` for 64.
     Float,
@@ -52,6 +55,9 @@ pub enum ParamLoc {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ParamFact<'a> {
     pub loc: ParamLoc,
+    /// The parameter's type. An `Int` narrower than its register (a 32-bit `int` in `rdi`) is
+    /// declared with that width when the function reads only those bits of the register;
+    /// otherwise the register's width is kept.
     pub ty: Option<TypeHint>,
     /// `None` prints `a<position>`.
     pub name: Option<&'a str>,
@@ -80,6 +86,20 @@ pub struct CallFact<'a> {
     /// that is used still prints, as an explicit output.
     pub results: &'a [RegId],
     pub likely: bool,
+    /// Arguments whose value was not found (a location the function does not write before the
+    /// call): each is inserted into the printed list at its position, as `__unset(rcx)`.
+    pub unset: &'a [UnsetArg],
+    /// Prepared stack-argument stores whose values `args` passes and that nothing else reads:
+    /// the text leaves them out (the argument list says it).
+    pub removable_stores: &'a [Inst],
+}
+
+/// An argument whose value the analysis did not find.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct UnsetArg {
+    /// Its position in the printed argument list (counting the `args` before it).
+    pub position: u32,
+    pub loc: ParamLoc,
 }
 
 /// A type and a name for the variable that holds a value.
@@ -106,6 +126,8 @@ pub struct Facts<'a> {
     pub structs: &'a [StructFact<'a>],
     /// Lines for the header comment: diagnostics, premise notes.
     pub notes: &'a [&'a str],
+    /// The function takes further arguments after `params` (`...`).
+    pub variadic: bool,
     /// The function's size in bytes, for the header comment.
     pub size: Option<u64>,
 }
@@ -166,6 +188,14 @@ pub trait Names {
     /// What an unnamed address is.
     fn address_kind(&self, _va: Va) -> AddressKind {
         AddressKind::Unknown
+    }
+
+    /// What the constant address `va` is when the code reads or writes memory there (the
+    /// constant is then an address by its use, unlike a constant that only might be one). A
+    /// resolver answers `Data` for an address in the image's data (`*(double_u *)&g_20a0`); the
+    /// default is [`address_kind`](Self::address_kind).
+    fn accessed_address(&self, va: Va) -> AddressKind {
+        self.address_kind(va)
     }
 
     /// The mnemonic of the machine instruction at `va`, for the marker of an unknown effect.

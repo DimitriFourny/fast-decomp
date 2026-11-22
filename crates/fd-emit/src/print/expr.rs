@@ -122,6 +122,7 @@ impl Printer<'_> {
     /// created bottom-up, so id order is enough).
     pub(crate) fn compute_reprs(&mut self) {
         let ast = self.ast;
+        let input = self.input;
         let reprs = &mut self.s.reprs;
         reprs.clear();
         reprs.reserve(ast.exprs.len());
@@ -129,6 +130,8 @@ impl Printer<'_> {
             let bits = node.ty.bits();
             let get = |id: ExprId| get_or(reprs, id);
             let repr = match node.expr {
+                // A constant the resolver names is an address: a pointer like any other.
+                Expr::Const(imm) if is_symbol(input, imm, bits) => Repr::P,
                 Expr::Const(_) => Repr::Lit,
                 Expr::Var(var) => match ast.vars[var].class {
                     VarClass::Signed => Repr::S,
@@ -137,6 +140,7 @@ impl Printer<'_> {
                     VarClass::Unsigned => Repr::Z,
                 },
                 Expr::FrameAddr(_) => Repr::P,
+                Expr::Call(effect) if untyped_import_call(input, &ast.effects[effect]) => Repr::P,
                 Expr::Seq { value, .. } => get(value),
                 // A shift whose count may reach the width is a helper call.
                 Expr::Op { op: Op::Shl | Op::LShr | Op::AShr, sub, args, .. }
@@ -150,6 +154,27 @@ impl Printer<'_> {
                 _ => Repr::Z,
             };
             reprs.push(repr);
+        }
+        // A constant the code reads or writes through is an address by its use: named when the
+        // resolver knows what is there.
+        let accessed = |reprs: &mut Vec<Repr>, addr: ExprId| {
+            if let Expr::Const(imm) = ast.expr(addr)
+                && reprs.get(addr.index()) == Some(&Repr::Lit)
+                && ast.ty(addr).bits() == u32::from(input.func.isa().ptr_bits)
+                && input.names.accessed_address(Va(imm)) != AddressKind::Unknown
+            {
+                reprs[addr.index()] = Repr::P;
+            }
+        };
+        for node in ast.exprs.iter() {
+            if let Expr::Load(addr) = node.expr {
+                accessed(reprs, addr);
+            }
+        }
+        for node in ast.stmts.iter() {
+            if let crate::ast::Stmt::Store { addr, .. } = node.stmt {
+                accessed(reprs, addr);
+            }
         }
     }
 
@@ -176,7 +201,9 @@ impl Printer<'_> {
         let bits = node.ty.bits();
         // Nodes that print in the wanted representation directly.
         match node.expr {
-            Expr::Const(imm) => return self.constant(imm, node.ty, want, ctx),
+            Expr::Const(imm) if want == Want::F || self.repr(id) != Repr::P => {
+                return self.constant(imm, node.ty, want, ctx);
+            }
             Expr::Op { op: op @ (Op::SExt | Op::Trunc), sub, args, .. }
                 if sub.lane().is_scalar() && is_standard(bits) && self.ast.ty(args[0]).bits() <= 128 =>
             {
@@ -320,10 +347,6 @@ impl Printer<'_> {
     /// literal in the wanted representation.
     fn constant(&mut self, imm: u64, ty: Ty, want: Want, ctx: Ctx) {
         let bits = ty.bits();
-        let pointer_sized = bits == u32::from(self.input.func.isa().ptr_bits);
-        if pointer_sized && imm >= 0x100 && want != Want::F && self.address(imm, want, ctx) {
-            return;
-        }
         match want {
             Want::F => self.float_literal(imm, bits),
             // Above 64 bits the immediate is the low limb of a non-negative value.
@@ -339,62 +362,27 @@ impl Printer<'_> {
         }
     }
 
-    /// Whether a constant of `bits` bits prints as a name (and carries its own cast).
-    fn is_symbol(&self, imm: u64, bits: u32) -> bool {
+    /// The name of the address `imm` (a constant whose representation is `P`): a string
+    /// literal, a function, an import, `&data`, `sub_<hex>` or `&g_<hex>`. Converting it to an
+    /// integer is the caller's cast, as for every pointer.
+    fn symbol(&mut self, imm: u64) {
         let names = self.input.names;
         let va = Va(imm);
-        bits == u32::from(self.input.func.isa().ptr_bits)
-            && imm >= 0x100
-            && (names.string_literal(va).is_some()
-                || names.function_name(va).is_some()
-                || names.import_name(va).is_some()
-                || names.data_name(va).is_some()
-                || names.address_kind(va) != AddressKind::Unknown)
-    }
-
-    /// Prints the constant `imm` symbolically when it is a known address. Returns whether it did.
-    fn address(&mut self, imm: u64, want: Want, ctx: Ctx) -> bool {
-        let names = self.input.names;
-        let va = Va(imm);
-        // The symbol is a pointer: cast where a number is needed.
-        let numeric = matches!(want, Want::Z | Want::S | Want::Low);
-        let emit = |printer: &mut Self, prefix: &str, name: &str, hex: Option<u64>| {
-            let parens = numeric && ctx.prec > P_UNARY;
-            printer.open(parens);
-            if numeric {
-                printer.out.push_str(if want == Want::S { "(int64_t)" } else { "(uint64_t)" });
-            }
-            printer.out.push_str(prefix);
-            printer.out.push_str(name);
-            if let Some(value) = hex {
-                text::hex_digits(printer.out, value);
-            }
-            printer.close(parens);
-        };
         if let Some(bytes) = names.string_literal(va) {
-            let parens = numeric && ctx.prec > P_UNARY;
-            self.open(parens);
-            if numeric {
-                self.out.push_str(if want == Want::S { "(int64_t)" } else { "(uint64_t)" });
-            }
-            text::c_string(self.out, bytes);
-            self.close(parens);
-            return true;
+            return text::c_string(self.out, bytes);
         }
         if let Some(name) = names.function_name(va).or_else(|| names.import_name(va)) {
-            emit(self, "", name, None);
-            return true;
+            return self.out.push_str(name);
         }
         if let Some(name) = names.data_name(va) {
-            emit(self, "&", name, None);
-            return true;
+            self.out.push('&');
+            return self.out.push_str(name);
         }
         match names.address_kind(va) {
-            AddressKind::Code => emit(self, "", "sub_", Some(imm)),
-            AddressKind::Data => emit(self, "&", "g_", Some(imm)),
-            AddressKind::Unknown => return false,
+            AddressKind::Code => self.out.push_str("sub_"),
+            _ => self.out.push_str("&g_"),
         }
-        true
+        text::hex_digits(self.out, imm);
     }
 
     /// The float whose bits are `imm`, as a literal when it has an exact short one.
@@ -446,6 +434,7 @@ impl Printer<'_> {
         let node = ast.exprs[id];
         let bits = node.ty.bits();
         match node.expr {
+            Expr::Const(imm) if self.repr(id) == Repr::P => self.symbol(imm),
             Expr::Const(imm) => self.constant(imm, node.ty, Want::Z, ctx),
             Expr::ConstWide(start) => {
                 let limbs = ast.wide.get(start as usize..).unwrap_or(&[]);
@@ -473,6 +462,18 @@ impl Printer<'_> {
             Expr::FrameAddr(offset) => self.frame_address(offset, ctx),
             Expr::Load(addr) => self.load(addr, bits, Want::Z, ctx),
             Expr::Undef(site) => {
+                // An argument the analysis did not find written.
+                if let Some(loc) = ast.undefs.get(site as usize).and_then(|undef| undef.unset) {
+                    self.out.push_str("__unset(");
+                    match loc {
+                        crate::ParamLoc::Reg(reg) => self.out.push_str(self.input.func.isa().reg_name(reg)),
+                        crate::ParamLoc::Stack(offset) => {
+                            self.out.push_str(if offset < 0 { "stack_m" } else { "stack_" });
+                            text::hex_digits(self.out, offset.unsigned_abs());
+                        }
+                    }
+                    return self.out.push(')');
+                }
                 if let Some(undef) =
                     ast.undefs.get(site as usize).filter(|u| u.reason == UndefReason::Clobber)
                 {
@@ -558,8 +559,7 @@ impl Printer<'_> {
     /// a shift, an operand of a unary operator, both operands of a binary one).
     fn typed(&mut self, id: ExprId, want: Want, ctx: Ctx) {
         let bits = self.ast.ty(id).bits();
-        let symbol = matches!(self.ast.expr(id), Expr::Const(imm) if self.is_symbol(imm, bits));
-        if self.repr(id) != Repr::Lit || bits < 32 || symbol {
+        if self.repr(id) != Repr::Lit || bits < 32 {
             return self.expr(id, want, ctx);
         }
         let parens = ctx.prec > P_UNARY;
@@ -937,8 +937,10 @@ impl Printer<'_> {
         let bits = ast.ty(id).bits();
         let [a, b, c] = args;
         let source_bits = if a.is_some() { ast.ty(a).bits() } else { bits };
-        let suffix = |bits: u32| if bits == 32 { "f" } else { "" };
+        // Prelude helpers, not `math.h`: the output declares no library function.
+        let prefix = if bits == 32 { "f32_" } else { "f64_" };
         let call = |printer: &mut Self, name: &str, tail: &str, operands: &[ExprId]| {
+            printer.out.push_str(prefix);
             printer.out.push_str(name);
             printer.out.push_str(tail);
             printer.out.push('(');
@@ -970,18 +972,18 @@ impl Printer<'_> {
                 self.separate_minus(at);
                 self.close(parens);
             }
-            Op::FAbs => call(self, "fabs", suffix(bits), &[a]),
-            Op::FSqrt => call(self, "sqrt", suffix(bits), &[a]),
-            Op::FMulAdd => call(self, "fma", suffix(bits), &[a, b, c]),
+            Op::FAbs => call(self, "abs", "", &[a]),
+            Op::FSqrt => call(self, "sqrt", "", &[a]),
+            Op::FMulAdd => call(self, "fma", "", &[a, b, c]),
             Op::FRound => {
-                let name = match RoundMode::from_raw(kind).unwrap_or(RoundMode::NearestEven) {
-                    RoundMode::NearestEven => "rint",
+                let mode = match RoundMode::from_raw(kind).unwrap_or(RoundMode::NearestEven) {
+                    RoundMode::NearestEven => "nearest",
                     RoundMode::TowardZero => "trunc",
                     RoundMode::Down => "floor",
                     RoundMode::Up => "ceil",
-                    RoundMode::NearestAway => "round",
+                    RoundMode::NearestAway => "away",
                 };
-                call(self, name, suffix(bits), &[a]);
+                call(self, "round_", mode, &[a]);
             }
             Op::FMin | Op::FMax => {
                 let kind = match MinMaxKind::from_raw(kind).unwrap_or(MinMaxKind::X86) {
@@ -989,13 +991,7 @@ impl Printer<'_> {
                     MinMaxKind::Ieee => "_ieee",
                     MinMaxKind::Num => "_num",
                 };
-                let name = match (op, bits) {
-                    (Op::FMin, 32) => "f32_min",
-                    (Op::FMin, _) => "f64_min",
-                    (_, 32) => "f32_max",
-                    (_, _) => "f64_max",
-                };
-                call(self, name, kind, &[a, b]);
+                call(self, if op == Op::FMin { "min" } else { "max" }, kind, &[a, b]);
             }
             Op::FCmp => self.fcmp(FloatCC::from_raw(kind).unwrap_or(FloatCC::Oeq), a, b, ctx),
             Op::FConvert => {
@@ -1053,20 +1049,23 @@ impl Printer<'_> {
             FloatCC::Oge => (" >= ", P_REL),
             FloatCC::One | FloatCC::Ord | FloatCC::Uno | FloatCC::Ueq => {
                 let (negate, name) = match cc {
-                    FloatCC::One => (false, "islessgreater("),
-                    FloatCC::Ueq => (true, "islessgreater("),
-                    FloatCC::Uno => (false, "isunordered("),
-                    _ => (true, "isunordered("),
+                    FloatCC::One => (false, "lessgreater("),
+                    FloatCC::Ueq => (true, "lessgreater("),
+                    FloatCC::Uno => (false, "unordered("),
+                    _ => (true, "unordered("),
                 };
+                let parens = negate && ctx.prec > P_UNARY;
+                self.open(parens);
                 if negate {
                     self.out.push('!');
                 }
+                self.out.push_str(if self.ast.ty(a).bits() == 32 { "f32_" } else { "f64_" });
                 self.out.push_str(name);
                 self.expr(a, Want::F, Ctx::NONE);
                 self.out.push_str(", ");
                 self.expr(b, Want::F, Ctx::NONE);
                 self.out.push(')');
-                return;
+                return self.close(parens);
             }
             FloatCC::Ult | FloatCC::Ule | FloatCC::Ugt | FloatCC::Uge => {
                 let parens = ctx.prec > P_UNARY;
@@ -1088,6 +1087,14 @@ impl Printer<'_> {
         let lane = sub.lane().bits().max(1);
         self.out.push_str("v_");
         self.op_name(op, sub.kind());
+        // A shift by one count per lane (`VPSLLVD`) differs from a shift of every lane by one
+        // count (`PSLLD`).
+        if matches!(op, Op::Shl | Op::LShr | Op::AShr | Op::Rol | Op::Ror) && ast.ty(args[1]) == node.ty {
+            self.out.push('v');
+        }
+        if self.out.ends_with(|c: char| c.is_ascii_digit()) {
+            self.out.push('_');
+        }
         // A conversion names the lane width of its operand too.
         let operand_bits = if args[0].is_some() { ast.ty(args[0]).bits() } else { node.ty.bits() };
         let lanes = node.ty.bits() / lane;
@@ -1178,19 +1185,22 @@ impl Printer<'_> {
     /// `*(T *)(addr)`, or the name of the frame location or record field at `addr`. `want`
     /// picks the pointee type among unsigned, signed and float.
     pub(crate) fn load(&mut self, addr: ExprId, bits: u32, want: Want, ctx: Ctx) {
-        let ty = match want {
-            Want::F => float_type(bits),
-            Want::S => signed_type(bits),
-            _ => unsigned_type(container(bits)),
-        };
         let plain = !matches!(want, Want::F | Want::S);
         if plain && self.place(addr, bits, true) {
             return;
         }
+        // No C type has this size: the helper reads exactly `bits / 8` bytes.
+        if !matches!(bits, 8 | 16 | 32 | 64 | 128 | 256 | 512) {
+            self.out.push_str("load_w(");
+            self.expr(addr, Want::Arg, Ctx::NONE);
+            self.out.push_str(", ");
+            text::dec(self.out, u64::from(bits / 8));
+            return self.out.push(')');
+        }
         let parens = ctx.prec > P_UNARY;
         self.open(parens);
         self.out.push_str("*(");
-        self.out.push_str(ty);
+        self.out.push_str(memory_type(bits, want));
         self.out.push_str(" *)");
         self.pointer(addr);
         self.close(parens);
@@ -1459,5 +1469,45 @@ fn op_repr(op: Op, bits: u32, a: Repr, b: Repr, c: Repr) -> Repr {
         | Op::SIToF
         | Op::UIToF => Repr::F,
         _ => Repr::Z,
+    }
+}
+
+/// Whether a constant of `bits` bits is an address the resolver names.
+fn is_symbol(input: &crate::EmitInput<'_>, imm: u64, bits: u32) -> bool {
+    let names = input.names;
+    let va = Va(imm);
+    bits == u32::from(input.func.isa().ptr_bits)
+        && imm >= 0x100
+        && (names.string_literal(va).is_some()
+            || names.function_name(va).is_some()
+            || names.import_name(va).is_some()
+            || names.data_name(va).is_some()
+            || names.address_kind(va) != AddressKind::Unknown)
+}
+
+/// A call of an import without a fact (see `Printer::untyped_import_call`).
+pub(crate) fn untyped_import_call(input: &crate::EmitInput<'_>, effect: &Effect) -> bool {
+    !effect.from_fact
+        && (input.names.import_at(effect.va).is_some()
+            || effect.direct.is_some_and(|va| input.names.import_name(va).is_some()))
+}
+
+/// The pointee type of a memory access of `bits` bits read as `want`: the prelude's types of
+/// alignment 1 (`uint32_u`), since machine code may access any address.
+fn memory_type(bits: u32, want: Want) -> &'static str {
+    match (want, bits) {
+        (Want::F, 32) => "float_u",
+        (Want::F, 64) => "double_u",
+        (Want::S, 8) => "int8_t",
+        (Want::S, 16) => "int16_u",
+        (Want::S, 32) => "int32_u",
+        (Want::S, 64) => "int64_u",
+        (_, 8) => "uint8_t",
+        (_, 16) => "uint16_u",
+        (_, 32) => "uint32_u",
+        (_, 64) => "uint64_u",
+        (_, 128) => "uint128_u",
+        (_, 256) => "v256_t",
+        _ => "v512_t",
     }
 }

@@ -62,6 +62,14 @@ impl Names for ImageNames<'_> {
         identifier(symbol.name)
     }
 
+    fn accessed_address(&self, va: Va) -> fd_emit::AddressKind {
+        match self.image.mapping_at(va.0) {
+            Some(mapping) if mapping.perm.executable() => fd_emit::AddressKind::Code,
+            Some(_) => fd_emit::AddressKind::Data,
+            None => fd_emit::AddressKind::Unknown,
+        }
+    }
+
     fn string_literal(&self, va: Va) -> Option<&[u8]> {
         let mapping = self.image.mapping_at(va.0)?;
         if !mapping.perm.readable() || mapping.perm.writable() || mapping.perm.executable() {
@@ -231,6 +239,7 @@ fn main() {
             (&mut totals.gotos, stats.gotos),
             (&mut totals.unknowns, stats.unknowns),
             (&mut totals.indirect_jumps, stats.indirect_jumps),
+            (&mut totals.rotated, stats.rotated),
             (&mut totals.undefs, stats.undefs),
         ] {
             *total += value;
@@ -260,7 +269,7 @@ fn main() {
          {unbalanced} unbalanced"
     );
     println!(
-        "statements {} vars {} copies {} coalesced {} temps {} gotos {} unknowns {} indirect jumps {} undefs {}",
+        "statements {} vars {} copies {} coalesced {} temps {} gotos {} unknowns {} indirect jumps {} undefs {} rotated loops {}",
         totals.statements,
         totals.vars,
         totals.copies,
@@ -269,7 +278,8 @@ fn main() {
         totals.gotos,
         totals.unknowns,
         totals.indirect_jumps,
-        totals.undefs
+        totals.undefs,
+        totals.rotated
     );
     println!(
         "emit {:.1} ms ({:.2} M IR instructions/s), AST check {:.1} ms",

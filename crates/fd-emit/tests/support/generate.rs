@@ -26,6 +26,10 @@ pub struct GenOptions {
     pub wide: bool,
     /// Lane-wise operations, shuffles and floats.
     pub vector: bool,
+    /// Without `effects`: loads and stores, all through the base pointer `r2`.
+    pub memory: bool,
+    /// Without `effects`: returns `r0` and `r1`.
+    pub two_results: bool,
     /// Widths C has no type for (9, 17, 33 bits).
     pub odd: bool,
     /// Deepest generated expression.
@@ -33,18 +37,62 @@ pub struct GenOptions {
 }
 
 impl GenOptions {
-    pub const FULL: GenOptions =
-        GenOptions { effects: true, traps: true, wide: true, vector: true, odd: true, depth: 3 };
+    pub const FULL: GenOptions = GenOptions {
+        effects: true,
+        traps: true,
+        wide: true,
+        vector: true,
+        memory: false,
+        two_results: false,
+        odd: true,
+        depth: 3,
+    };
     /// Integer computation only: no memory, no calls, nothing that traps.
-    pub const PURE: GenOptions =
-        GenOptions { effects: false, traps: false, wide: false, vector: false, odd: false, depth: 4 };
+    pub const PURE: GenOptions = GenOptions {
+        effects: false,
+        traps: false,
+        wide: false,
+        vector: false,
+        memory: false,
+        two_results: false,
+        odd: false,
+        depth: 4,
+    };
     /// Scalar integers of every width, 128 bits and odd widths included, without effects:
     /// what the compiled-C test runs.
-    pub const PURE_INT: GenOptions =
-        GenOptions { effects: false, traps: false, wide: true, vector: false, odd: true, depth: 4 };
+    pub const PURE_INT: GenOptions = GenOptions {
+        effects: false,
+        traps: false,
+        wide: true,
+        vector: false,
+        memory: false,
+        two_results: false,
+        odd: true,
+        depth: 4,
+    };
+    /// Scalar integers, loads and stores through `r2`, two results: what the compiled-C test
+    /// runs with a buffer at `r2`.
+    pub const MEMORY: GenOptions = GenOptions {
+        effects: false,
+        traps: false,
+        wide: true,
+        vector: false,
+        memory: true,
+        two_results: true,
+        odd: true,
+        depth: 3,
+    };
     /// Scalar integers with memory, calls and traps: what the C syntax check compiles.
-    pub const INT: GenOptions =
-        GenOptions { effects: true, traps: true, wide: true, vector: false, odd: true, depth: 3 };
+    pub const INT: GenOptions = GenOptions {
+        effects: true,
+        traps: true,
+        wide: true,
+        vector: false,
+        memory: false,
+        two_results: false,
+        odd: true,
+        depth: 3,
+    };
 }
 
 struct Gen<'f> {
@@ -469,7 +517,7 @@ impl Gen<'_> {
                 let call = self.b.intrinsic(CRC32, &[a, c]);
                 self.b.result(call, 0)
             }
-            33 if self.opts.effects && bits.is_multiple_of(8) => {
+            33 if (self.opts.effects || self.opts.memory) && bits.is_multiple_of(8) => {
                 let addr = self.address(depth);
                 self.b.load(ty, addr)
             }
@@ -552,7 +600,10 @@ impl Gen<'_> {
 
     /// One of a few addresses, so that loads meet stores: off a base pointer, or in the frame.
     fn address(&mut self, depth: u32) -> Inst {
-        match self.rng.below(10) {
+        // Without other effects only addresses off the base pointer: a buffer the compiled-C
+        // test owns.
+        let choice = if self.opts.effects { self.rng.below(10) } else { [0, 1, 2, 3, 8][self.rng.below(5)] };
+        match choice {
             0..=3 => {
                 let offset = [0u64, 4, 8, 16, 1][self.rng.below(5)];
                 let offset = self.b.iconst(Ty::I64, offset);
@@ -586,22 +637,16 @@ impl Gen<'_> {
 
     fn statement(&mut self) {
         if !self.opts.effects {
-            return self.assign();
+            // Loads and stores only (`memory`): the choices 10..=14 below.
+            let choice = if self.opts.memory { self.rng.below(15) } else { 0 };
+            return match choice {
+                10..=14 => self.memory_statement(choice),
+                _ => self.assign(),
+            };
         }
         match self.rng.below(24) {
+            choice @ 10..=14 => self.memory_statement(choice),
             0..=9 => self.assign(),
-            10..=12 => {
-                let ty = [Ty::I8, Ty::I16, Ty::I32, Ty::I64, Ty::I64][self.rng.below(5)];
-                let ty = if self.opts.wide && self.rng.chance(10) { Ty::I128 } else { ty };
-                let addr = self.address(1);
-                let value = self.value(ty, 2);
-                self.b.store(addr, value);
-            }
-            13 | 14 => {
-                let Some(k) = self.random_var(|ty| ty.bits().is_multiple_of(8)) else { return self.assign() };
-                let addr = self.address(1);
-                self.cur[k] = self.b.load(self.var_tys[k], addr);
-            }
             15..=17 => self.call(),
             18 => self.unknown(),
             19 => self.intrinsic(),
@@ -619,6 +664,21 @@ impl Gen<'_> {
                 self.cur[k] = self.b.undef(ty, UndefReason::Flag);
             }
             _ => self.assign(),
+        }
+    }
+
+    /// A store (`choice` 10..=12) or a load into a variable (13, 14).
+    fn memory_statement(&mut self, choice: usize) {
+        if choice <= 12 {
+            let ty = [Ty::I8, Ty::I16, Ty::I32, Ty::I64, Ty::I64][self.rng.below(5)];
+            let ty = if self.opts.wide && self.rng.chance(10) { Ty::I128 } else { ty };
+            let addr = self.address(1);
+            let value = self.value(ty, 2);
+            self.b.store(addr, value);
+        } else {
+            let Some(k) = self.random_var(|ty| ty.bits().is_multiple_of(8)) else { return self.assign() };
+            let addr = self.address(1);
+            self.cur[k] = self.b.load(self.var_tys[k], addr);
         }
     }
 
@@ -766,6 +826,9 @@ impl Gen<'_> {
                 let sp = self.b.add(self.entry_sp, delta);
                 if self.opts.effects {
                     self.b.ret(&[R0, R4, SP], &[result, saved, sp]);
+                } else if self.opts.two_results {
+                    let second = self.value(Ty::I64, 1);
+                    self.b.ret(&[R0, R1], &[result, second]);
                 } else {
                     self.b.ret(&[R0], &[result]);
                 }
