@@ -215,7 +215,10 @@ fn main() {
             }
         }
         let mut h = Hasher(Default::default());
-        let _ = std::fmt::Write::write_fmt(&mut h, format_args!("{index:?}{:?}{:?}", vtables.tables, vtables.entries));
+        let _ = std::fmt::Write::write_fmt(
+            &mut h,
+            format_args!("{index:?}{:?}{:?}", vtables.tables, vtables.entries),
+        );
         println!("fingerprint {:016x}", std::hash::Hasher::finish(&h.0));
     }
     if args.iter().any(|a| a == "--eval-tables") {
