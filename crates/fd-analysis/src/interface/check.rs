@@ -133,6 +133,17 @@ pub fn check_summary(
                     }
                 }
                 Op::TailCall => {
+                    // The stack stage removed the callee-saved registers that hold their entry
+                    // value here from the snapshot: the tail callee still gets them.
+                    let unchanged =
+                        frame.exits.iter().find(|e| e.inst == inst).map_or(RegSet::EMPTY, |e| e.preserved);
+                    if let Some(reg) = unchanged.intersection(continuation_reads).difference(summary.reads).iter().next() {
+                        return Err(format!(
+                            "tailcall hands entry {} on unchanged to code that may read it (at {}) but the summary does not read it",
+                            name(reg),
+                            func.inst_va(inst)
+                        ));
+                    }
                     let (_, callee_preserves, returns) = tail_callee_sets(func, abi, ctx, inst);
                     if let Some(reg) =
                         preserved.difference(callee_preserves).iter().next().filter(|_| returns)

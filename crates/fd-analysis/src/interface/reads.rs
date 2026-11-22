@@ -61,6 +61,24 @@ pub(crate) fn tail_callee_sets(
     }
 }
 
+/// The callee-saved registers the stack stage removed from a tail call's snapshot as holding
+/// their entry value there (`ExitFrame::preserved`) and that the tail callee may read: the
+/// function hands their entry values on, so it reads them.
+pub(crate) fn passed_on_unchanged(
+    func: &Function,
+    abi: &AbiDesc,
+    ctx: &InterfaceContext,
+    frame: &crate::stack::FrameInfo,
+) -> RegSet {
+    let mut out = RegSet::EMPTY;
+    for exit in frame.exits.iter().filter(|e| e.tail_call && !e.preserved.is_empty()) {
+        if func.inst_block(exit.inst).is_some() && func.op(exit.inst) == Op::TailCall {
+            out = out.union(exit.preserved.intersection(tail_callee_sets(func, abi, ctx, exit.inst).0));
+        }
+    }
+    out
+}
+
 impl Relevance {
     pub(crate) fn reset(&mut self, func: &Function) {
         self.marks.clear();
