@@ -263,6 +263,7 @@ skipped). Unstripped builds, whole export (return demand on):
 | `sqlite-clang-O2` | 1,559 | 1,452 (93.1 %) / 89 / 18 | 143 of 588 (24.3 %; 55.8 % before) | 33 (26) | 802 of 938 | 4 |
 | `sqlite-gcc-O0` | 2,586 | 2,549 (98.6 %) / 32 / 5 | 225 of 944 (23.8 %; 38.1 % before) | 52 (49) | 1,474 of 1,590 | 5 |
 | `lua-gcc-O2` | 654 | 638 (97.6 %) / 16 / 0 | 24 of 220 (10.9 %; 12.7 % before) | 7 (7) | 407 of 422 | 0 |
+| `sqlite-pe-O2.exe` (with its PDB, `--pdb`) | 285 | 260 (91.2 %) / 11 / 14 | 20 of 47 (42.6 %; 78.7 % before) | 1 (1) | | |
 | open-decomp (od-work HANDOFF 3.5) | 1,426–1,460 | 80–83 % | 44–45 % | | | 22 |
 
 (In parentheses: before the leftover rule.) The value-printed-void cases that the rule added on
@@ -283,8 +284,12 @@ scratch value of their last statement (`sqlite3_result_int`: `return 4;` is the 
 stored just before, `measureAllocationSize` the size it adds) or the result of a tail callee of
 the same kind (`sqlite3_result_text` → `setResultStrOrError`, `deleteTable` → `sqlite3DbFreeNN` →
 `sqlite3_free`), or `memcpy`'s result forwarded by a tail call (`sqlite3_str_append`). Nothing in
-the code says these values are no results; they stay `likely` values. `sqlite-pe-O2.exe` is not compared: it has no symbols and matching by address needs a
-PDB reader the project does not have.
+the code says these values are no results; they stay `likely` values. On Win64 (`sqlite-pe-O2.exe`, names from its PDB) the exported API functions have callers
+return demand cannot see, so the leftover rule is most of what decides; parameter pointer recall
+there went from 70.1 % to 68.7 % (302 → 296 of 431, precision 100 %): a parameter passed on only
+through a register that holds a call's leftover on another path (`sqlite3_exec`'s `zSql` into
+`sqlite3_prepare_v2`) is no longer a guessed argument, so it no longer borrows the callee's
+pointer kind. Result pointer recall 7.4 % → 17.6 %.
 
 What the disagreements are (read against `objdump -d -M intel` and the source, 38 cases):
 
