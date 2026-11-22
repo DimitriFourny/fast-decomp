@@ -384,6 +384,21 @@ impl fd_emit::Names for EmitNames<'_> {
         }
     }
 
+    /// A UTF-16LE string of the data index that this function uses as an address, in read-only
+    /// data (the emitter prints `u"..."`).
+    fn wide_literal(&self, va: Va) -> Option<&[u8]> {
+        if self.program.function_at(va).is_some() || self.uses.binary_search_by_key(&va.0, |u| u.va).is_err() {
+            return None;
+        }
+        let view = self.data.view;
+        match fd_data::index::string_at(view, va.0) {
+            Some((len, fd_data::Encoding::Utf16)) if fd_data::index::read_only_data(view, va.0) => {
+                view.bytes_from(va.0).get(..len as usize)
+            }
+            _ => None,
+        }
+    }
+
     /// `Code` for a function entry; `Data` for an address in a data section that this function
     /// uses as an address (`fd_data::scan`: an access, or a value its instruction materialises as
     /// an address), except inside a named object (the emitter has no `name + offset` form).

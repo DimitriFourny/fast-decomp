@@ -423,6 +423,9 @@ impl Printer<'_> {
         if let Some(bytes) = names.string_literal(va) {
             return text::c_string(self.out, bytes);
         }
+        if let Some(bytes) = names.wide_literal(va) {
+            return text::c_wide_string(self.out, bytes);
+        }
         if let Some(name) = names.function_name(va).or_else(|| names.import_name(va)) {
             return self.out.push_str(name);
         }
@@ -1636,6 +1639,7 @@ fn is_symbol(input: &crate::EmitInput<'_>, imm: u64, bits: u32) -> bool {
     bits == u32::from(input.func.isa().ptr_bits)
         && imm >= 0x100
         && (names.string_literal(va).is_some()
+            || names.wide_literal(va).is_some()
             || names.function_name(va).is_some()
             || names.import_name(va).is_some()
             || names.data_name(va).is_some()

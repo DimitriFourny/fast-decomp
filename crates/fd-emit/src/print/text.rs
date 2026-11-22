@@ -83,6 +83,40 @@ pub(crate) fn c_string(out: &mut String, bytes: &[u8]) {
     out.push('"');
 }
 
+/// A `u"..."` literal of UTF-16LE code units (`bytes`, an odd last byte ignored): printable
+/// ASCII as it is (with the escapes of [`c_string`]), every other unit as `\x` and four hex
+/// digits, closed and reopened when a hex digit follows (`u"\x00e9" u"t"`), so the literal holds
+/// exactly these units.
+pub(crate) fn c_wide_string(out: &mut String, bytes: &[u8]) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    out.push_str("u\"");
+    let mut after_hex = false;
+    for pair in bytes.chunks_exact(2) {
+        let unit = u16::from_le_bytes([pair[0], pair[1]]);
+        if after_hex && u8::try_from(unit).is_ok_and(|b| b.is_ascii_hexdigit()) {
+            out.push_str("\" u\"");
+        }
+        after_hex = false;
+        match unit {
+            0x22 => out.push_str("\\\""),
+            0x5c => out.push_str("\\\\"),
+            0x3f => out.push_str("\\?"),
+            0x0a => out.push_str("\\n"),
+            0x09 => out.push_str("\\t"),
+            0x0d => out.push_str("\\r"),
+            0x20..=0x7e => out.push(unit as u8 as char),
+            _ => {
+                out.push_str("\\x");
+                for shift in [12, 8, 4, 0] {
+                    out.push(HEX[usize::from((unit >> shift) & 0xf)] as char);
+                }
+                after_hex = true;
+            }
+        }
+    }
+    out.push('"');
+}
+
 /// The standard C width that holds `bits` bits.
 pub(crate) fn container(bits: u32) -> u32 {
     match bits {

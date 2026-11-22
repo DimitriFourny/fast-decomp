@@ -200,6 +200,13 @@ pub trait Names {
         None
     }
 
+    /// The UTF-16LE code units (as bytes, without the terminator) of the wide string that starts
+    /// at `va`, when the address is known to hold one. A constant with this value prints as a
+    /// `u"..."` literal.
+    fn wide_literal(&self, _va: Va) -> Option<&[u8]> {
+        None
+    }
+
     /// What an unnamed address is.
     fn address_kind(&self, _va: Va) -> AddressKind {
         AddressKind::Unknown
