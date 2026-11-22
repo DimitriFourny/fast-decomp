@@ -220,7 +220,8 @@ impl Session {
                 let _ = type_records[id.index()].set(record);
             }
             if let Some(cell) = flow_records.get(id.index())
-                && let Some(record) = output.types.and_then(|t| FlowRecord::of(self.program(), t))
+                && let Some(record) =
+                    output.types.and_then(|t| FlowRecord::of(self.program(), self.image(), t))
             {
                 let _ = cell.set(record);
             }
@@ -286,6 +287,7 @@ impl Session {
             drop(flows);
             drop(complete);
             flow_stats = solution.stats;
+            let mut flow_only = 0u64;
             let reruns: Vec<(FuncId, Demand)> = (0..n)
                 .filter_map(|f| {
                     // Only "nobody uses it" changes a decision: a caller's use proving a value
@@ -300,12 +302,15 @@ impl Session {
                     let kinds = demand::new_kinds(self.abi(), summary, kinds[f]);
                     let virtual_args = !virtual_args[f].is_empty();
                     let flow = solution.of(FuncId::from_u32(f as u32)).next().is_some();
-                    (result.is_some() || kinds != Default::default() || virtual_args || flow).then(|| {
+                    let others = result.is_some() || kinds != Default::default() || virtual_args;
+                    flow_only += u64::from(flow && !others);
+                    (others || flow).then(|| {
                         (FuncId::from_u32(f as u32), Demand { result: result.unwrap_or_default(), kinds })
                     })
                 })
                 .collect();
             drop(t);
+            flow_stats.functions_only = flow_only;
             demand_reruns = reruns.len() as u64;
             rerun_types = (0..reruns.len()).map(|_| OnceLock::new()).collect();
             let rerun_types = &rerun_types;

@@ -140,7 +140,11 @@ fn callers(
 }
 
 /// [`callers`]' first half: the functions whose callers are all known.
-pub(crate) fn complete_callers(program: &Program, image: &Image, records: &[Option<&DemandRecord>]) -> Vec<bool> {
+pub(crate) fn complete_callers(
+    program: &Program,
+    image: &Image,
+    records: &[Option<&DemandRecord>],
+) -> Vec<bool> {
     callers(program, image, records).0
 }
 

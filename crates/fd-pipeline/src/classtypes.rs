@@ -51,6 +51,8 @@ pub(crate) struct ClassTypes {
     /// Per class: its vtable pointers (offset, member, vtable type), `vptrs[first .. first + len]`.
     vptr_range: Vec<(u32, u32)>,
     vptrs: Vec<(u32, (u32, u32), ClassId)>,
+    /// (RTTI record address, class), sorted.
+    type_infos: Vec<(u64, ClassId)>,
     text: String,
 }
 
@@ -80,6 +82,13 @@ impl ClassTypes {
             t.vtbl.push(vtbl);
         }
         t.polymorphic = classes.ids().map(|c| !classes.tables(c).is_empty()).collect();
+        t.type_infos = classes
+            .ids()
+            .map(|c| (classes.class(c).type_info, c))
+            .filter(|&(address, _)| address != 0)
+            .collect();
+        t.type_infos.sort_unstable();
+        t.type_infos.dedup_by_key(|t| t.0);
         for c in classes.ids() {
             if let Some(b) = t.primary[c.index()] {
                 t.polymorphic[b.index()] = true;
@@ -456,6 +465,11 @@ impl fd_analysis::types::ClassFacts for ClassModel<'_> {
 
     fn size(&self, class: u32) -> Option<u32> {
         self.index.get(ClassId(class))?.size
+    }
+
+    fn type_info_class(&self, address: u64) -> Option<u32> {
+        let at = self.types.type_infos.binary_search_by_key(&address, |t| t.0).ok()?;
+        Some(self.types.type_infos[at].1.0)
     }
 
     fn constructs(&self, entry: fd_core::Va) -> Option<u32> {

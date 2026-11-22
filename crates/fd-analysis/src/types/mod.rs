@@ -348,6 +348,8 @@ pub struct FlowLocal {
     /// The text shows its class: it has a structure view, is a parameter or the result, or is
     /// the object of a virtual call.
     pub printed: bool,
+    /// It is a parameter's entry value or the function's result (the signature shows it).
+    pub signature: bool,
     /// The end of its furthest constant-offset access (bytes from the object's start), and one
     /// more than the largest slot of a virtual call through its vtable pointer at offset 0: a
     /// class smaller than this is no class of the object (a downcast the code makes).
@@ -559,6 +561,14 @@ pub trait ClassFacts {
     /// as `this` is built as one (an allocation site, CLASSES.md part 2). The default: none.
     fn constructs(&self, entry: Va) -> Option<u32> {
         let _ = entry;
+        None
+    }
+    /// The class whose RTTI record (Itanium `type_info`, MSVC type descriptor) is at `address`:
+    /// a call passing two of them and getting an object back is a `dynamic_cast` to the second
+    /// (`__dynamic_cast(p, &typeid(From), &typeid(To), hint)`, `__RTDynamicCast(p, delta,
+    /// &From, &To, is_reference)`). The default: none.
+    fn type_info_class(&self, address: u64) -> Option<u32> {
+        let _ = address;
         None
     }
 }

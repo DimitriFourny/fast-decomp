@@ -26,6 +26,10 @@ pub(super) struct FlowScratch {
     /// Per local: it has a source; it is needed.
     sourced: Vec<bool>,
     needed: Vec<bool>,
+    /// The frame offsets loaded, stored and passed.
+    loads: Vec<i32>,
+    stores: Vec<i32>,
+    passed: Vec<i32>,
 }
 
 /// Fills `out.flow_locals` and `out.flow` (after the views and the virtual calls are built).
@@ -72,6 +76,17 @@ pub(super) fn record(
             let (Loc::Reg(reg), Some(value)) = (arg.loc, arg.value) else { continue };
             let Some(slot) = ParamShape::slot_of(abi, reg).filter(|&k| k < 6) else { continue };
             let slot = slot as u8;
+            // `object + c`: the address of a field (`&this->member`).
+            if let Some((base, offset)) = constant_offset(func, value)
+                && offset != 0
+                && (1..MAX_OFFSET).contains(&offset)
+                && !is_frame(func, abi, base)
+                && let Some(local) = candidate(func, s, base)
+            {
+                let kind = FlowKind::ArgField { callee: target, slot, offset: offset as u32 };
+                facts.push(FlowFact { value: local, kind });
+                continue;
+            }
             if let Some(local) = candidate(func, s, value) {
                 facts.push(FlowFact { value: local, kind: FlowKind::Arg { callee: target, slot } });
                 if let (Some(class), 0) = (built, slot) {
@@ -96,11 +111,6 @@ pub(super) fn record(
                         kind: FlowKind::ArgFrame { callee: target, slot, offset },
                     });
                 }
-            } else if (1..MAX_OFFSET).contains(&offset)
-                && let Some(local) = candidate(func, s, base)
-            {
-                let kind = FlowKind::ArgField { callee: target, slot, offset: offset as u32 };
-                facts.push(FlowFact { value: local, kind });
             }
         }
     }
@@ -163,6 +173,7 @@ pub(super) fn record(
     }
     facts.sort_unstable();
     facts.dedup();
+    prune_frame(facts, &mut fs);
 
     // The locals: every value and base the facts name, and `this`.
     let this = s.this_value.map(|(v, _)| s.find(v));
@@ -208,6 +219,7 @@ pub(super) fn record(
             && let Some(i) = at(locals, f.value)
         {
             locals[i].printed = true;
+            locals[i].signature = true;
         }
     }
 
@@ -282,13 +294,67 @@ pub(super) fn record(
     s.flow = fs;
 }
 
+/// Bytes after a frame address passed to a callee that the callee's accesses through it are
+/// taken to reach (a structure returned through a hidden slot, an object filled in).
+const FRAME_SPAN: i32 = 256;
+
+/// Drops the frame facts that can say nothing: a load from a slot nothing stores to (no store
+/// of the function there, no callee given an address before it), an address passed whose
+/// slots the function neither reads, writes nor passes again, a store to a slot nothing reads.
+fn prune_frame(facts: &mut Vec<FlowFact>, fs: &mut FlowScratch) {
+    fs.loads.clear();
+    fs.stores.clear();
+    fs.passed.clear();
+    for f in facts.iter() {
+        match f.kind {
+            FlowKind::FrameLoad(o) => fs.loads.push(o),
+            FlowKind::FrameStore(o) => fs.stores.push(o),
+            FlowKind::ArgFrame { offset, .. } => fs.passed.push(offset),
+            _ => {}
+        }
+    }
+    if fs.loads.is_empty() && fs.stores.is_empty() && fs.passed.is_empty() {
+        return;
+    }
+    fs.loads.sort_unstable();
+    fs.stores.sort_unstable();
+    fs.passed.sort_unstable();
+    let any_in = |list: &[i32], from: i32, to: i32| {
+        let at = list.partition_point(|&o| o < from);
+        list.get(at).is_some_and(|&o| o < to)
+    };
+    // An address passed at or below `o` within the span.
+    let covered =
+        |passed: &[i32], o: i32| any_in(passed, o.saturating_sub(FRAME_SPAN - 1), o.saturating_add(1));
+    let twice =
+        |passed: &[i32], o: i32| passed.partition_point(|&p| p <= o) - passed.partition_point(|&p| p < o) > 1;
+    facts.retain(|f| match f.kind {
+        FlowKind::FrameLoad(o) => fs.stores.binary_search(&o).is_ok() || covered(&fs.passed, o),
+        FlowKind::FrameStore(o) => fs.loads.binary_search(&o).is_ok() || covered(&fs.passed, o),
+        FlowKind::ArgFrame { offset, .. } => {
+            let end = offset.saturating_add(FRAME_SPAN);
+            any_in(&fs.loads, offset, end) || any_in(&fs.stores, offset, end) || twice(&fs.passed, offset)
+        }
+        _ => true,
+    });
+}
+
 /// `v` is the entry stack pointer.
 fn is_frame(func: &Function, abi: &AbiDesc, v: Inst) -> bool {
     func.op(v) == Op::EntryReg && func.inst(v).reg() == abi.sp
 }
 
 fn local(value: Inst) -> FlowLocal {
-    FlowLocal { value, class: None, this: false, printed: false, extent: 0, slots: 0, vcalls: 0 }
+    FlowLocal {
+        value,
+        class: None,
+        this: false,
+        printed: false,
+        signature: false,
+        extent: 0,
+        slots: 0,
+        vcalls: 0,
+    }
 }
 
 /// The class of `v` when it may hold an object: 64 bits, not a frame address, not decided an

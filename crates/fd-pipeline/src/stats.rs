@@ -670,7 +670,7 @@ impl RunStats {
         let f = &self.classflow;
         let _ = writeln!(
             s,
-            "class flow: {} records ({} locals, {} facts, {:.1} MB), {} evaluations ({} capped), {:.1} ms; classes of {} parameters ({} conflicting), {} results ({} conflicting), {} fields ({} conflicting); {} values typed, {} refined, {} narrowed, {} downcasts left untyped, {} loads beyond a size; {} virtual calls through them; {} functions processed again; {} class views",
+            "class flow: {} records ({} locals, {} facts, {:.1} MB), {} evaluations ({} capped), {:.1} ms; classes of {} parameters ({} conflicting), {} results ({} conflicting), {} fields ({} conflicting), {} globals, {} parameter pointees; {} values typed, {} refined, {} narrowed, {} downcasts left untyped, {} loads beyond a size; {} virtual calls through them; {} functions processed again ({} for a receiver, {} for nothing else); {} class views",
             f.records,
             f.locals,
             f.facts,
@@ -684,6 +684,8 @@ impl RunStats {
             f.results_conflict,
             f.fields,
             f.fields_conflict,
+            f.globals,
+            f.derefs,
             f.typed,
             f.refined,
             f.narrowed,
@@ -691,6 +693,8 @@ impl RunStats {
             f.beyond,
             f.receivers,
             f.functions,
+            f.functions_receivers,
+            f.functions_only,
             t.flow_views
         );
         let _ = write!(s, "virtual calls without the receiver's class, by its origin:");
@@ -1016,6 +1020,8 @@ impl RunStats {
         j.u64_field("results_conflict", f.results_conflict);
         j.u64_field("fields", f.fields);
         j.u64_field("fields_conflict", f.fields_conflict);
+        j.u64_field("globals", f.globals);
+        j.u64_field("derefs", f.derefs);
         j.u64_field("typed", f.typed);
         j.u64_field("refined", f.refined);
         j.u64_field("narrowed", f.narrowed);
@@ -1023,6 +1029,8 @@ impl RunStats {
         j.u64_field("beyond", f.beyond);
         j.u64_field("receivers", f.receivers);
         j.u64_field("functions", f.functions);
+        j.u64_field("functions_receivers", f.functions_receivers);
+        j.u64_field("functions_only", f.functions_only);
         j.u64_field("flow_views", t.flow_views);
         j.object_field("untyped_receivers");
         for (o, &n) in fd_analysis::types::Origin::ALL.iter().zip(&t.untyped_receivers) {

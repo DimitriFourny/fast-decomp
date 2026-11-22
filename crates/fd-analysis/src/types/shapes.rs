@@ -141,7 +141,23 @@ pub(super) fn views(func: &Function, abi: &AbiDesc, ctx: &TypeContext, s: &mut T
     // `this` of a method has its class's layout even when the function accesses nothing.
     let this = s.this_value.map(|(v, class)| (find(&mut s.parent, v.as_u32()), class));
     sh.candidates.extend(this.map(|t| t.0));
-    // So do the values the whole-program flow gives a class.
+    // So do the results of `dynamic_cast`s (several to different classes: none) and the
+    // values the whole-program flow gives a class.
+    for c in s.casts.iter_mut() {
+        c.0 = find(&mut s.parent, c.0);
+    }
+    s.casts.sort_unstable();
+    s.casts.dedup();
+    let mut i = 0;
+    while i < s.casts.len() {
+        let j = i + s.casts[i..].iter().take_while(|c| c.0 == s.casts[i].0).count();
+        if j - i > 1 {
+            s.casts.drain(i..j);
+        } else {
+            i = j;
+        }
+    }
+    sh.candidates.extend(s.casts.iter().map(|c| c.0));
     for f in s.flow_roots.iter_mut() {
         f.0 = find(&mut s.parent, f.0);
     }
@@ -221,10 +237,15 @@ pub(super) fn views(func: &Function, abi: &AbiDesc, ctx: &TypeContext, s: &mut T
             let at = s.flow_roots.partition_point(|f| f.0 < root);
             s.flow_roots.get(at).filter(|f| f.0 == root).map(|f| (f.1, ClassSource::Flow))
         };
+        let cast = || {
+            let at = s.casts.partition_point(|c| c.0 < root);
+            s.casts.get(at).filter(|c| c.0 == root).map(|c| (c.1, ClassSource::Built))
+        };
         let class = this
             .filter(|t| t.0 == root)
             .map(|t| (t.1, ClassSource::This))
             .or_else(|| stored_class(func, ctx, group).map(|c| (c, ClassSource::Built)))
+            .or_else(cast)
             .or_else(flow)
             .or_else(|| {
                 let adopted = s.adopted[tags.clone()].iter().map(|t| t.1);

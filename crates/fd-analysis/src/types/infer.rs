@@ -80,6 +80,8 @@ pub struct TypeScratch {
     /// views are built.
     pub(super) flow_roots: Vec<(u32, u32)>,
     pub(super) flow: super::flow::FlowScratch,
+    /// (value, class) of the results of `dynamic_cast`s (`ClassFacts::type_info_class`).
+    pub(super) casts: Vec<(u32, u32)>,
 }
 
 impl TypeScratch {
@@ -427,11 +429,16 @@ fn call_evidence(
     interface: &Interface,
     s: &mut TypeScratch,
 ) {
+    s.casts.clear();
     let Some(callees) = interface_ctx.callees else { return };
     for call in &interface.calls {
         let site = func.inst_va(call.call);
         let args = interface.call_args(call);
         let result = call.results[0].and_then(|reg| call_def(func, call.call, reg));
+        if let (Some(value), Some(class)) = (result, cast_class(func, abi, ctx, interface, call)) {
+            s.mark(func, value, PTR_LIKELY);
+            s.casts.push((value.as_u32(), class));
+        }
         match callees.callee(site, call.target, call.tail) {
             Callee::Summary(summary, evidence) => {
                 let shape = &summary.types;
@@ -469,6 +476,31 @@ fn call_evidence(
             }
             Callee::Opaque(_) | Callee::Unknown => {}
         }
+    }
+}
+
+/// The class a call casts to, when it is a `dynamic_cast` (`ClassFacts::type_info_class`): the
+/// RTTI records of two classes in the integer argument slots 1 and 2 (Itanium) or 2 and 3
+/// (MSVC), the target the second.
+fn cast_class(
+    func: &Function,
+    abi: &AbiDesc,
+    ctx: &TypeContext,
+    interface: &Interface,
+    call: &crate::interface::CallArgs,
+) -> Option<u32> {
+    let classes = ctx.classes?;
+    call.target?;
+    let mut infos = [None; 4];
+    for arg in interface.call_args(call) {
+        let (Loc::Reg(reg), Some(value)) = (arg.loc, arg.value) else { continue };
+        let Some(slot) = ParamShape::slot_of(abi, reg).filter(|&k| k < 4) else { continue };
+        infos[slot] = func.const_u64(value).filter(|&c| c != 0).and_then(|c| classes.type_info_class(c));
+    }
+    match infos {
+        [_, Some(_), Some(to), _] => Some(to),
+        [_, _, Some(_), Some(to)] => Some(to),
+        _ => None,
     }
 }
 
