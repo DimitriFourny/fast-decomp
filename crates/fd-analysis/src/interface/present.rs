@@ -114,7 +114,9 @@ pub(crate) fn present(
                         if slots.contains(reg) {
                             match callee_read_bits(abi, &callee, reg) {
                                 None => marks.push(func.args(inst)[head + i], SEMANTIC),
-                                Some(bits) => marks.push_low(func.args(inst)[head + i], SEMANTIC, u32::from(bits)),
+                                Some(bits) => {
+                                    marks.push_low(func.args(inst)[head + i], SEMANTIC, u32::from(bits))
+                                }
                             }
                         } else if likely.contains(reg) {
                             s.likely_roots.push(func.args(inst)[head + i]);

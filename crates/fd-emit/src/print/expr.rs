@@ -211,6 +211,13 @@ impl Printer<'_> {
             {
                 return self.int_cast(op, bits, args[0], want, ctx);
             }
+            // A float read through a structure's float field.
+            Expr::Load(addr)
+                if want == Want::F && matches!(bits, 32 | 64) && self.float_place(addr, bits, false) =>
+            {
+                self.float_place(addr, bits, true);
+                return;
+            }
             // A load is typed by its use, unless the location has a name.
             Expr::Load(addr)
                 if (want == Want::S || (want == Want::F && matches!(bits, 32 | 64)))
@@ -317,6 +324,49 @@ impl Printer<'_> {
                 self.close(parens);
             }
         }
+    }
+
+    /// Whether `id` is `p + c` (or `p - c`) of a pointer `p` and a constant `c` of a field-like
+    /// size (-64 KiB to 1 MiB), 64 bits: as a pointer it prints `(char *)p + c`, byte arithmetic
+    /// on the pointer that stays near the object.
+    pub(crate) fn is_pointer_offset(&self, id: ExprId) -> bool {
+        let node = self.ast.exprs[id];
+        match node.expr {
+            Expr::Op { op: Op::Add | Op::Sub, sub, args, .. }
+                if sub.lane().is_scalar() && node.ty.bits() == 64 =>
+            {
+                let near = matches!(self.ast.expr(args[1]), Expr::Const(c) if (-0x10000..0x10_0000).contains(&(c as i64)));
+                near && (self.repr(args[0]) == Repr::P || self.is_pointer_offset(args[0]))
+            }
+            _ => false,
+        }
+    }
+
+    /// `(char *)p + n` for an [`is_pointer_offset`](Self::is_pointer_offset) expression.
+    pub(crate) fn pointer_offset(&mut self, id: ExprId, ctx: Ctx) {
+        let Expr::Op { op, args, .. } = self.ast.expr(id) else { return };
+        let (a, b) = (args[0], args[1]);
+        let parens = needs_parens(ctx, P_ADD, Op::Nop);
+        self.open(parens);
+        if self.is_pointer_offset(a) {
+            self.pointer_offset(a, Ctx::of(P_ADD, false));
+        } else {
+            self.out.push_str("(char *)");
+            self.natural(a, Ctx::UNARY);
+        }
+        // `p + 0xff..f8` is `p - 8`.
+        let mut symbol = if op == Op::Add { " + " } else { " - " };
+        if let Expr::Const(imm) = self.ast.expr(b)
+            && (-0x10000..0).contains(&(imm as i64))
+        {
+            symbol = if op == Op::Add { " - " } else { " + " };
+            self.out.push_str(symbol);
+            text::unsigned(self.out, (imm as i64).unsigned_abs(), false);
+        } else {
+            self.out.push_str(symbol);
+            self.expr(b, Want::Z, Ctx::of(P_ADD, true));
+        }
+        self.close(parens);
     }
 
     /// After a unary `-` written just before `at`: an operand that starts with `-` too must not
@@ -461,7 +511,9 @@ impl Printer<'_> {
                 }
             }
             Expr::Var(var) => self.var_name(var),
-            Expr::Op { op: Op::Add, args, .. } if self.repr(id) == Repr::P && field_at(ast, self.input, args).is_some() => {
+            Expr::Op { op: Op::Add, args, .. }
+                if self.repr(id) == Repr::P && field_at(ast, self.input, args).is_some() =>
+            {
                 let Some((var, offset, bits)) = field_at(ast, self.input, args) else { return };
                 let parens = ctx.prec > P_UNARY;
                 self.open(parens);
@@ -1242,6 +1294,34 @@ impl Printer<'_> {
     }
 
     /// `var->field` when `var` points to a record with a field of `bits` bits at `offset`.
+    /// The float member of the field at `addr` (see [`crate::FieldFact::float`]), as [`place`]
+    /// for the integer one.
+    pub(crate) fn float_place(&mut self, addr: ExprId, bits: u32, emit: bool) -> bool {
+        let ast = self.ast;
+        let (var, offset) = match ast.expr(addr) {
+            Expr::Var(var) => (var, 0),
+            Expr::Op { op: Op::Add, args, .. } => match (ast.expr(args[0]), ast.expr(args[1])) {
+                (Expr::Var(var), Expr::Const(offset)) => (var, offset),
+                _ => return false,
+            },
+            _ => return false,
+        };
+        let VarClass::Pointer(index) = ast.vars[var].class else { return false };
+        let Some(record) = self.input.facts.structs.get(index as usize) else { return false };
+        let float = record
+            .fields
+            .iter()
+            .any(|f| u64::from(f.offset) == offset && u32::from(f.bits) == bits && f.float);
+        if float && emit {
+            self.var_name(var);
+            self.out.push_str("->f0x");
+            text::hex_digits(self.out, offset);
+            self.out.push_str("_f");
+            text::dec(self.out, u64::from(bits));
+        }
+        float
+    }
+
     fn field(&mut self, var: crate::VarId, offset: u64, bits: u32, emit: bool) -> bool {
         let VarClass::Pointer(index) = self.ast.vars[var].class else { return false };
         let Some(record) = self.input.facts.structs.get(index as usize) else { return false };
@@ -1385,6 +1465,7 @@ impl Printer<'_> {
                     let float = self.repr(args[0]) == Repr::F && ast.ty(arg.value).bits() == 128;
                     self.expr(args[0], if float { Want::Arg } else { Want::Z }, Ctx::NONE)
                 }
+                _ if self.is_pointer_offset(arg.value) => self.pointer_offset(arg.value, Ctx::NONE),
                 _ => self.expr(arg.value, Want::Arg, Ctx::NONE),
             }
         }
@@ -1419,7 +1500,11 @@ fn count_in_range(ast: &crate::Ast, count: ExprId, bits: u32) -> bool {
 
 /// The field `args` (of an `add`) is the address of: a pointer variable whose structure has a
 /// field at the constant offset (the first one there), as (variable, offset, width).
-fn field_at(ast: &crate::Ast, input: &crate::EmitInput<'_>, args: [ExprId; 3]) -> Option<(crate::VarId, u64, u32)> {
+fn field_at(
+    ast: &crate::Ast,
+    input: &crate::EmitInput<'_>,
+    args: [ExprId; 3],
+) -> Option<(crate::VarId, u64, u32)> {
     let (Expr::Var(var), Expr::Const(offset)) = (ast.expr(args[0]), ast.expr(args[1])) else { return None };
     let VarClass::Pointer(index) = ast.vars[var].class else { return None };
     let record = input.facts.structs.get(index as usize)?;

@@ -633,7 +633,10 @@ impl Lower<'_, '_> {
             _ => self.facts.value_index(base).and_then(|i| self.facts.values.get(i as usize)?.ty),
         };
         let Some(crate::TypeHint::Ptr { pointee: Some(index) }) = pointee else { return false };
-        self.facts.structs.get(index as usize).is_some_and(|s| s.fields.iter().any(|f| u64::from(f.offset) == offset))
+        self.facts
+            .structs
+            .get(index as usize)
+            .is_some_and(|s| s.fields.iter().any(|f| u64::from(f.offset) == offset))
     }
 
     /// Whether the operand of a cast is a variable (directly, or as a repeated `EntryReg`), so

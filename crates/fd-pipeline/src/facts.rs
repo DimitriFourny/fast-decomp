@@ -47,8 +47,8 @@ pub(crate) struct FactBuffers {
     values: Vec<ValueFact<'static>>,
     /// Per structure: its name's range in `names`, its fields' range in `fields`.
     structs: Vec<((u32, u32), (u32, u32))>,
-    /// Per field: offset, width, name range in `names`.
-    fields: Vec<(u32, u16, (u32, u32))>,
+    /// Per field: offset, width, name range in `names`, a float.
+    fields: Vec<(u32, u16, (u32, u32), bool)>,
     names: String,
     /// The allocations of the lists `facts` fills, kept across functions.
     spare: Lists<'static>,
@@ -207,7 +207,9 @@ impl FactBuffers {
                     Some(name) => out.push_str(name),
                     None => field_name(out, field.offset, field.bits),
                 });
-                self.fields.push((field.offset, field.bits, name));
+                let float =
+                    field.kind == Kind::Float && field.name.is_none() && matches!(field.bits, 32 | 64);
+                self.fields.push((field.offset, field.bits, name, float));
             }
             self.structs.push((name, (f0, self.fields.len() as u32 - f0)));
         }
@@ -227,8 +229,8 @@ impl FactBuffers {
     /// then borrows).
     pub(crate) fn fill_fields<'a>(&'a self, fields: &mut Vec<FieldFact<'a>>) {
         fields.clear();
-        for &(offset, bits, name) in &self.fields {
-            fields.push(FieldFact { offset, bits, name: Some(self.name(name)) });
+        for &(offset, bits, name, float) in &self.fields {
+            fields.push(FieldFact { offset, bits, name: Some(self.name(name)), float });
         }
     }
 
@@ -264,7 +266,12 @@ impl FactBuffers {
         }
         Facts {
             params: Some(&self.params),
-            result: self.result_fact.map(|(likely, ty, bits)| ResultFact { regs: &self.result, ty, bits, likely }),
+            result: self.result_fact.map(|(likely, ty, bits)| ResultFact {
+                regs: &self.result,
+                ty,
+                bits,
+                likely,
+            }),
             calls,
             values: &self.values,
             structs,

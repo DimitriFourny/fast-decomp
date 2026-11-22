@@ -439,13 +439,13 @@ pub(crate) fn callee_read_bits(abi: &AbiDesc, callee: &Callee, reg: fd_ir::RegId
     let full = if vector { 128 } else { 64 };
     let bits = match callee {
         Callee::Summary(s, _) if s.known => s.read_bits(abi, reg),
-        Callee::Proto(p, _) if p.lifted => p.params.iter().find(|q| q.loc == super::Loc::Reg(reg)).map_or(full, |q| {
-            match q.class {
+        Callee::Proto(p, _) if p.lifted => {
+            p.params.iter().find(|q| q.loc == super::Loc::Reg(reg)).map_or(full, |q| match q.class {
                 super::ValueClass::Int if abi.int_args.contains(&reg) => q.bits.clamp(32, 64),
                 super::ValueClass::Float if vector && matches!(q.bits, 32 | 64) => q.bits,
                 _ => full,
-            }
-        }),
+            })
+        }
         _ => full,
     };
     (bits < full).then_some(bits)

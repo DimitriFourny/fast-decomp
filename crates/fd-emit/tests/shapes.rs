@@ -618,7 +618,7 @@ fn facts_and_names() {
         },
         ParamFact { loc: ParamLoc::Reg(R2), ty: None, name: None, likely: true },
     ];
-    let fields = [FieldFact { offset: 0x10, bits: 32, name: Some("value") }];
+    let fields = [FieldFact { offset: 0x10, bits: 32, name: Some("value"), float: false }];
     let structs = [StructFact { name: "node", fields: &fields }];
     let (string, first, call_value, second, sum) =
         (Inst::from_u32(3), Inst::from_u32(5), Inst::from_u32(6), Inst::from_u32(21), Inst::from_u32(18));

@@ -417,7 +417,9 @@ pub(crate) fn narrow_result(func: &Function, facts: &Facts<'_>) -> Option<(fd_ir
             (u32::from(bits), if signed { NarrowKind::Signed } else { NarrowKind::Unsigned })
         }
         crate::TypeHint::Bits(bits) => (u32::from(bits), NarrowKind::Unsigned),
-        crate::TypeHint::Float if matches!(result.bits, 32 | 64) => (u32::from(result.bits), NarrowKind::Float),
+        crate::TypeHint::Float if matches!(result.bits, 32 | 64) => {
+            (u32::from(result.bits), NarrowKind::Float)
+        }
         _ => return None,
     };
     let reg_bits = func.isa().reg_ty(reg)?.bits();
@@ -454,7 +456,10 @@ pub(crate) fn low_arg(func: &Function, facts: &Facts<'_>, inst: Inst, index: usi
     let reg = *func.site_reads(func.inst(inst).site()).get(index - 1)?;
     let bits = u32::from(fact.narrow.iter().find(|&&(r, _)| r == reg)?.1);
     let value = *func.args(inst).get(index)?;
-    if !matches!(bits, 8 | 16 | 32 | 64) || func.ty(value).bits() <= bits || !func.inst(value).lane().is_scalar() {
+    if !matches!(bits, 8 | 16 | 32 | 64)
+        || func.ty(value).bits() <= bits
+        || !func.inst(value).lane().is_scalar()
+    {
         return None;
     }
     let low = low_part(func, value, bits, |_| true, |_| true);

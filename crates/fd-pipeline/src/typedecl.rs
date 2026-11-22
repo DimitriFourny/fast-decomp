@@ -28,6 +28,8 @@ struct DeclField {
     /// The library record's name for the member at this place, when the field keeps another
     /// name (printed as a comment).
     library: Option<&'static str>,
+    /// Some function reads or writes it as a float: a float member over the same bytes.
+    float: bool,
 }
 
 /// Reused buffers of the declarations (one per worker): no allocation in steady state.
@@ -60,6 +62,7 @@ pub(crate) fn write_views(out: &mut String, types: &Types, records: &Records, s:
                     kind: f.kind,
                     pointee,
                     library: None,
+                    float: f.kind == Kind::Float,
                 });
             }
         }
@@ -108,6 +111,7 @@ pub(crate) fn write_table(out: &mut String, table: &TypeTable, records: &Records
                 kind: f.kind,
                 pointee,
                 library,
+                float: f.float,
             });
         }
         let size = st.tag.record().and_then(|r| records.get(r)).map_or(0, |r| r.size);
@@ -122,7 +126,9 @@ pub(crate) fn write_table(out: &mut String, table: &TypeTable, records: &Records
             let hash = hash_of(&out[body.clone()]) ^ u64::from(extent);
             let same = layouts.get(&hash).and_then(|seen| {
                 seen.iter()
-                    .find(|&&(_, at, len, size)| size == extent && out.get(at..at + len) == out.get(body.clone()))
+                    .find(|&&(_, at, len, size)| {
+                        size == extent && out.get(at..at + len) == out.get(body.clone())
+                    })
                     .map(|s| s.0)
             });
             match same {
@@ -234,6 +240,11 @@ fn write_lane(out: &mut String, s: &DeclScratch, lane: u32, end: u32, indent: us
             128 => "uint128_t",
             _ => "uint64_t",
         };
+        // A float field: the integer member and the float member share the bytes.
+        let float = f.float && f.name.is_none() && matches!(f.bits, 32 | 64);
+        if float {
+            out.push_str("union { ");
+        }
         out.push_str(ty);
         out.push(' ');
         match f.name {
@@ -241,11 +252,20 @@ fn write_lane(out: &mut String, s: &DeclScratch, lane: u32, end: u32, indent: us
             None => field_name(out, f.offset, f.bits),
         }
         out.push(';');
+        if float {
+            let _ = write!(
+                out,
+                " {} f0x{:x}_f{}; }};",
+                if f.bits == 32 { "float" } else { "double" },
+                f.offset,
+                f.bits
+            );
+        }
         if let Some(p) = f.pointee {
             out.push_str(" /* struct ");
             struct_name(out, p, library_name(records, p));
             out.push_str(" * */");
-        } else if f.kind == Kind::Float {
+        } else if f.kind == Kind::Float && !float {
             out.push_str(if f.bits == 32 { " /* float */" } else { " /* double */" });
         } else if f.kind == Kind::Ptr {
             out.push_str(" /* pointer */");

@@ -89,6 +89,8 @@ pub struct MergedField {
     pub offset: u32,
     pub bits: u16,
     pub kind: Kind,
+    /// Some function reads or writes the field as a float (its declaration has a float member).
+    pub float: bool,
     /// The merged structure (index into `TypeTable::structs`) the field points to.
     pub pointee: Option<u32>,
     pub name: Option<&'static str>,
@@ -135,6 +137,7 @@ struct CompField {
     offset: u32,
     bits: u16,
     kind: Kind,
+    float: bool,
     pointee: u32,
     name: Option<&'static str>,
 }
@@ -193,6 +196,7 @@ pub fn unify<'r>(
                         offset: f.offset,
                         bits: f.bits,
                         kind: f.kind,
+                        float: f.kind == Kind::Float,
                         pointee,
                         name: f.name,
                     });
@@ -286,6 +290,7 @@ pub fn unify<'r>(
                 offset: f.offset,
                 bits: f.bits,
                 kind: f.kind,
+                float: f.float,
                 pointee,
                 name: f.name,
             });
@@ -325,6 +330,7 @@ fn combine(g: &mut CompField, f: &CompField) {
     if g.pointee == NO_TAG {
         g.pointee = f.pointee;
     }
+    g.float |= f.float;
     g.name = g.name.or(f.name);
 }
 

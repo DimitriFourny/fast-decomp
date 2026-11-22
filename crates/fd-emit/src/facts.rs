@@ -41,6 +41,10 @@ pub struct FieldFact<'a> {
     pub bits: u16,
     /// `None` prints `f0x<offset>_<bits>`.
     pub name: Option<&'a str>,
+    /// The function reads and writes the field (32 or 64 bits, unnamed) as a `float`/`double`:
+    /// its declaration has a floating-point member over the same bytes, `f0x<offset>_f<bits>`,
+    /// which the text uses where it wants a float.
+    pub float: bool,
 }
 
 /// Where a parameter arrives.

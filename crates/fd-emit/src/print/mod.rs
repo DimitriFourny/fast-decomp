@@ -651,6 +651,18 @@ impl Printer<'_> {
         {
             return self.natural(value, Ctx::NONE);
         }
+        // Byte arithmetic on a pointer: `(char *)p + 8`, a `void *` as it is.
+        if self.is_pointer_offset(value) {
+            if pointee == u32::MAX || self.facts.structs.get(pointee as usize).is_none() {
+                return self.pointer_offset(value, Ctx::NONE);
+            }
+            self.out.push('(');
+            self.pointer_type(pointee);
+            self.out.push(')');
+            self.out.push('(');
+            self.pointer_offset(value, Ctx::NONE);
+            return self.out.push(')');
+        }
         self.out.push('(');
         self.pointer_type(pointee);
         self.out.push(')');
@@ -899,7 +911,10 @@ impl Printer<'_> {
             text::dec(self.out, u64::from(bits / 8));
             return self.out.push_str(");");
         }
-        if self.place(addr, bits, true) {
+        if float && self.float_place(addr, bits, true) {
+            self.out.push_str(" = ");
+            self.expr(value, Want::F, Ctx::NONE);
+        } else if self.place(addr, bits, true) {
             self.out.push_str(" = ");
             self.expr(value, Want::Int, Ctx::NONE);
         } else if float {
@@ -1017,8 +1032,14 @@ impl Printer<'_> {
                                 }
                                 // Narrower than the register: the low part, which C converts
                                 // to the declared type.
-                                _ if let Some((_, _, kind)) = crate::lower::narrow_result(self.input.func, &self.facts) => {
-                                    let want = if kind == crate::lower::NarrowKind::Float { Want::F } else { Want::Low };
+                                _ if let Some((_, _, kind)) =
+                                    crate::lower::narrow_result(self.input.func, &self.facts) =>
+                                {
+                                    let want = if kind == crate::lower::NarrowKind::Float {
+                                        Want::F
+                                    } else {
+                                        Want::Low
+                                    };
                                     self.narrow_return(arg.value, want)
                                 }
                                 _ => self.expr(arg.value, Want::Int, Ctx::NONE),
