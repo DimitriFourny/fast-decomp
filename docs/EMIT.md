@@ -63,13 +63,20 @@ text shows (`shown`), the outputs (`outs`: register → variable), the primary o
 
 ## 2. The dialect
 
-The text is C as gcc compiles it for x86-64 with `-std=gnu17 -fwrapv -fno-strict-aliasing`, with
-`fd_prelude.h` (shipped in the crate as `fd_emit::PRELUDE`). Rules the printer follows:
+The text is C as gcc compiles it for x86-64 with `-std=gnu17 -fwrapv -fno-strict-aliasing
+-ffp-contract=off`, with `fd_prelude.h` (shipped in the crate as `fd_emit::PRELUDE`). The prelude
+includes only `<stdint.h>` and `<stdbool.h>` and uses `__builtin_*` otherwise, so it declares no
+library function a decompiled function could be named like; its internal names start with `fdp_`.
+Rules the printer follows:
 
 - **Types.** Widths print as `bool` (1 bit), `uint8_t … uint64_t`, `uint128_t`; signed variables
   `int8_t … int64_t`, `int128_t`; `float`/`double` for float values; a width C has no type for
   (9, 33 bits) lives in the next container (`uint16_t`, `uint64_t`) and is kept exact by masking.
   Lane-wise values are `uint128_t` (`v128_t`), `v256_t`, `v512_t`.
+- **Memory** is read and written through the prelude's types of alignment 1 (`*(uint32_u *)p`,
+  `uint16_u … uint128_u`, `int16_u … int64_u`, `float_u`, `double_u`; bytes as `uint8_t`), since
+  machine code may use any address (gcc -O2 compiles a 16-byte access through `uint128_t *` with an
+  aligned SSE move); sizes without a C type through `load_w(p, bytes)` / `store_w(p, v, bytes)`.
 - **Arithmetic is modular on the printed type** (`-fwrapv`); a conversion to a narrower or signed
   type keeps the low bits (gcc's definition); `>>` of a signed value is arithmetic. A signed reading
   is always an explicit cast or a signed-typed operand. Integer promotion is handled by the
@@ -93,7 +100,10 @@ The text is C as gcc compiles it for x86-64 with `-std=gnu17 -fwrapv -fno-strict
   signed literals in signed contexts (`INT64_MIN` for the one without a literal). A pointer-sized
   constant that the resolver knows prints as its name: a string literal (`"..."`, every byte
   outside printable ASCII as a three-digit octal escape, `?` escaped), `name`, `&data_name`,
-  `sub_401230`, `&g_14000a0c0`.
+  `sub_401230`, `&g_14000a0c0`. Such a name has the pointer representation: where an integer is
+  needed it gets the cast any pointer gets (`v = (uint64_t)"select 1";`, `(uint64_t)&g_table + 8`).
+  So does the value of a call of an import without a fact (its library prototype may return a
+  pointer): `v = (uint64_t)calloc(..)`.
 - **Readability.** `else if` chains; a condition is negated rather than leaving an empty `then`
   arm, comparisons are negated by their inverse (`x < 10`, not `!(x >= 10)`); constants on the
   right; `x - 8` for `x + 0xff..f8`; `a < b == c` and similar mixes get parentheses; switch cases
@@ -109,8 +119,10 @@ The text is C as gcc compiles it for x86-64 with `-std=gnu17 -fwrapv -fno-strict
 | products | `mulhi_uW mulhi_sW` |
 | flags | `add_carry_uW adc_carry_uW(a, b, c) sub_borrow_uW sbb_borrow_uW add_overflow_sW adc_overflow_sW sub_overflow_sW sbb_overflow_sW` |
 | bits | `sext(x, bits)`, `insert128(a, b, lo, bits)`, `store_w(addr, value, bytes)`, `u128(hi, lo)` |
-| floats | `as_f32 as_f64 as_u32 as_u64` (bit reinterpretation), `f32_min_x86` / `_ieee` / `_num` and `max`, `f64_to_i32_trunc` (`_nearest _floor _ceil _away`, `_sat`; `i`/`u`, 32/64), `math.h` (`sqrt fma rint trunc floor ceil round fabs islessgreater isunordered`) |
-| lanes, wide ops | `v_<op><lane>x<lanes>(..)` (`v_add32x4`, `v_sgt16x8`, `v_shuffle32x4(a, b, i..)`, `-1` = zero lane), `<op><bits>(..)` above 128 bits: named in the text, **not defined** in the prelude |
+| floats | `as_f32 as_f64 as_u32 as_u64` (bit reinterpretation); `f32_`/`f64_` + `abs sqrt fma round_nearest round_trunc round_floor round_ceil round_away lessgreater unordered min_x86 max_x86 min_ieee max_ieee min_num max_num` (exact IR semantics: x86 `MINSS` order, AArch64 NaN and signed-zero rules, a NaN result is the NaN operand quieted); `f64_to_i32_trunc` (`_nearest _floor _ceil _away`, `_sat`; `i`/`u`, 32/64; the result is unsigned like every helper's) |
+| lanes (128-bit vectors) | `v_<op><lane>x<lanes>(..)`: `add sub mul mulhiu mulhis and or xor umin umax smin smax addsatu subsatu addsats subsats`, the ten integer comparisons (`v_slt32x4`: all-ones lanes), shifts and rotates by one count (`v_shl32x4(a, n)`) or one count per lane (`v_shlv32x4(a, b)`), `not neg clz ctz popcnt bswap`, `v_select32x4(m, a, b)` (lane of `a` where the mask lane's top bit is set), `v_shuffle32x4(a, b, t0..t3)` (`-1` = zero lane), integer conversions `v_zext8to16x8 … v_truncsats64to32x2` (exact result types), float lanes (`v_fadd32x4`, `v_fmin_x86_32x4`, `v_fcmp_olt64x2`, `v_fsqrt32x4`, `v_sitof32x4`, `v_ftosi_rtz32x4`, `v_fconvert32to64x2` …) |
+| not defined | 256- and 512-bit vectors (`v256_t`, AVX), scalar operations above 128 bits (`<op><bits>(..)`), lane `fround`, `fmuladd`, saturating float conversions and the narrowing `f64 → i32` lane conversion: named in the text only |
+| tail calls | `__tailcall(call)` (a function returning `__regs_t`), `__tailcall_value(T, call)` (a call of an import without a fact: compiles whether the library prototype in scope is `void`, an integer or a pointer, and evaluates the call once) |
 
 Integer helpers are exact for every input (counts at or above the width, the most negative
 value, zero for bit counts) and are tested against `fd_ir::eval` by compiling them (section 7).
@@ -201,12 +213,28 @@ value at entry, so when the entry block is entered again it keeps its own variab
 - **`break`/`continue`/`goto`.** As the transfers say, with C's own meaning checked: `continue` is
   printed only where C's `continue` reaches the loop's continue target (the header, or a tail that
   prints nothing, or the `for` step, or the `do-while` test that prints nothing else); otherwise a
-  `goto` to a label the emitter adds. A label is placed once per block, also when the tree holds a
-  block twice (a duplicated exit).
+  `goto` to a label the emitter adds.
 - **Switch.** Cases sorted by value with their fallthrough runs kept together; a case that completes
   ends with `break;` unless it ends in a jump; `default: break;` alone is dropped.
-- **Exits.** `return expr;`, `return f(args);` for a tail call, `__indirect_jump(..)`, from the
-  instruction itself.
+- **Exits.** `return expr;`, `return f(args);` for a tail call (`f(args); return;` when a fact says
+  the callee returns nothing, `return __tailcall_value(uint64_t, f(args));` for an import without a
+  fact), `__indirect_jump(..)`, from the instruction itself.
+- **Copied blocks** (STRUCTURE.md, "Copies"). A copy prints the whole block at its place, with its
+  statements, address comments and the copies of the edge entering it; its values are assigned anew
+  (variables are declared once per function). Labels stand in front of the original only.
+- **Rotated loops.** Compilers turn `while (c(x)) body` into `if (c(x0)) do body while (c(x'))`.
+  The `if` prints as `copies; while (c) { body }` (`lower/rotate.rs`) when, on the lowered
+  expressions: the guard's arm is the `do-while` (between blocks that print nothing but its entry
+  copies) and nothing runs after it in the arm; the guard's test equals the latch test with every
+  variable an entry copy assigns replaced by the copy's source (a comparison may be written the
+  other way round, `n > i` for `i < n`); no copy reads a variable another one assigns; the other arm
+  runs nothing or only some of the same copies; and every other entry-copy variable is dead where the
+  other arm goes (no live range of its class enters that block, no parameter of it shares the
+  variable; without live ranges nothing is rotated). The latch test reads at the end of an iteration
+  what the next one starts with (a `do-while` has no back-edge copies), and between the guard and the
+  loop only the copies run, which touch no memory: so the `while` test computes the guard's value
+  first and the latch's after. The AST check is the oracle: 84 rotated loops on `sqlite-gcc-O2`, 80
+  on `sqlite-clang-O2`, 105 on `sqlite-pe-O2.exe`, 10 on `lua-gcc-O2`, all checked.
 
 ## 6. Facts, names, presentation
 
@@ -276,20 +304,33 @@ one C integer width is a scalar named by its offset (`local_18` below the entry 
   emitted, compiled with `gcc -O2 -fwrapv -fno-strict-aliasing` against the prelude, run on random
   inputs and compared with the IR interpreter (70,495 runs, all equal). What it found while being
   written: missing 128-bit and odd-width helpers, `--` from nested negations, pointers assigned to
-  integers, wide constants read as negative (`x + 0xff..f3` at 127 bits printed as `x - 13`). 150 random programs with memory, calls, unknown
-  effects, traps and clobbers pass `gcc -fsyntax-only -Wall` (warnings remain: generated code
-  compares constants with themselves; stores to stack slots nothing reads are "set but not used").
+  integers, wide constants read as negative (`x + 0xff..f3` at 127 bits printed as `x - 13`).
+  Also run, compiled with `-lm`: 455 lane-wise and scalar float functions (every helper of the lanes
+  row, scalar float arithmetic, comparisons, rounding, conversions; inputs include NaNs of both kinds,
+  signed zeros, infinities and conversion bounds; 10,920 runs equal), and 150 random programs that
+  load and store through `r2` and return two registers (`__regs_t`, raw presentation), run with `r2`
+  pointing into a page mapped at the address the IR interpreter used and filled with its background
+  memory: results and the memory window afterwards equal on 1,708 runs. Inputs reach the compiled
+  functions through a volatile array (gcc folding a NaN operation at compile time gives another NaN
+  than the CPU), and float inputs carry at most one NaN per lane: with two NaN operands C leaves open
+  which propagates (gcc commutes `+` and `*`), so the text does not promise the IR's choice there.
+  150 random programs with memory, calls, unknown effects, traps and clobbers, whose constants a test
+  resolver names strings, data and code by thirds, pass `gcc -fsyntax-only -Wall`.
 - **Random functions (`tests/fuzz.rs`).** Structured programs and arbitrary graphs from
   `fd-structure`'s generators, filled with typed computation, loads and stores on a few shared
   addresses (frame slots of mixed width among them), calls with outputs and clobbers, unknown
   effects, intrinsics, traps, undefs, wide and vector values, and block parameters that rotate on
   every edge; each is verified, structured four ways (default, flat, no short-circuit, depth 1),
-  emitted in three presentations, trace-checked on 8 seeds and checked for balanced brackets.
+  emitted in three presentations, trace-checked on 8 seeds and checked for balanced brackets and
+  labels printed once. The default structuring copies exit tails: 247 of the 900 emissions of
+  `structured_programs_behave_like_their_ir` have trees with copies.
   Deep run: `FD_EMIT_FUZZ=N tools/heavy cargo test --release -p fd-emit --test fuzz -- --ignored`
   (`N = 1000`: 25,200 emissions, 6.3 M statements, no difference, 18 minutes). The default test run
   checks 4,800 emissions. Every generated function is bounded (graph generators of bounded size,
   expressions of depth 3 to 4, a few statements per block) and every run by the step limits.
-- **Shapes (`tests/shapes.rs`).** Hand-written functions with their exact text.
+- **Shapes (`tests/shapes.rs`).** Hand-written functions with their exact text, among them copied
+  exit tails and rotated loops (64 rotated-loop variants all become `while` and pass the AST check;
+  a guard on another value keeps its `do-while`).
 - **Real code.** `tests/corpus.rs` (with `FD_CORPUS`: the small binaries and 300 SQLite functions)
   and `examples/emit_corpus.rs` (any binary, `--show ADDR`, `--dump DIR`): discovery, lift,
   `optimize`, `structure`, `emit` and the AST check on every function.
@@ -301,32 +342,49 @@ AST check over whole binaries (`cargo run --release -p fd-emit --example emit_co
 
 | Binary | Functions | IR instructions | Text | Check failures |
 | --- | --- | --- | --- | --- |
-| `sqlite-gcc-O2` | 1,646 | 497,113 | 11.9 MB | 0 |
-| `sqlite-clang-O2` | 1,640 | 589,721 | 13.9 MB | 0 |
-| `sqlite-pe-O2.exe` | 2,188 | 641,471 | 14.0 MB | 0 |
-| `lua-gcc-O2` | 778 | 106,058 | 2.3 MB | 0 |
+| `sqlite-gcc-O2` | 1,646 | 497,113 | 13.0 MB | 0 |
+| `sqlite-clang-O2` | 1,640 | 589,721 | 14.7 MB | 0 |
+| `sqlite-pe-O2.exe` | 2,188 | 641,471 | 14.7 MB | 0 |
+| `lua-gcc-O2` | 778 | 106,058 | 2.4 MB | 0 |
 | `m-gcc-O2` / `m-pe-O2.exe` | 34 / 561 | 1,896 / 102,479 | | 0 |
 
+Compiled alone with the prelude (`gcc -fsyntax-only -std=gnu17 -fwrapv -w`, the integrator's
+`compile_check.py` on a `fast-decomp export --single-file`, no facts): 24 of 34 `m-gcc-O2`
+functions (21 before the fixes of this page's string, void-tail-call and header rules) and 206 of
+the first 300 `sqlite-gcc-O2` functions (192 before). What remains needs declarations of callees and
+globals and matching prototypes (interface facts): undeclared callees (57), undeclared globals
+(43), calls that do not match a prototype in scope (28: builtins like `strcmp` take pointers; raw
+snapshots pass 14 arguments), and self-recursive calls of a function returning `__regs_t` (8).
+
 Throughput (`cargo run --release -p fd-emit --example emit_bench`, one core of the shared
-6-core VM, best of five, scratch reused): `sqlite-gcc-O2` lowering + printing 2.6 to 2.7 M IR
-instructions/s (63 MB/s of text), lowering alone 3.7 to 3.9 M/s; one allocation per pass over all 1,646
-functions (none per function in the steady state). A synthetic function of chained loops with
-rotating parameters (120,000 instructions, 20,000 blocks, 10,000 copy cycles): 1.5 M/s; time grows
-linearly from 30,000 to 480,000 instructions (1.52 → 1.33 M/s).
+6-core VM at load 4 to 8, best of five, scratch reused): `sqlite-gcc-O2` (13.0 MB of raw text)
+lowering + printing 2.6 to 2.75 M IR instructions/s (70 MB/s of text), lowering alone 3.65 to 3.9
+M/s; one allocation per pass over all 1,646 functions (none per function in the steady state). Per
+pass (timers added for the measurement, not kept): classify 37 ms (use counting 19, classes 17),
+coalesce 46 ms (effective uses 15, live ranges 12, merging 15), variables 5, region walk 44 (calls
+12, edge copies 10), finishing 7; printing 52 (statements 40). A synthetic function of chained loops
+with rotating parameters (120,000 instructions, 20,000 blocks, 10,000 copy cycles): 2.2 M/s; time
+grows linearly with size.
 
 ## 9. Limits
 
 - Throughput is below the 3 M IR instructions/s target for lowering + printing: printing the raw
-  presentation (24 bytes of text per IR instruction, mostly call snapshots) takes a third of the
-  time. The heaviest lowering passes are coalescing and the region walk.
+  presentation (26 bytes of text per IR instruction, mostly call snapshots) takes 30 % of the time;
+  no pass dominates the rest.
 - Without facts the text is the raw presentation: snapshots of six to fourteen candidate argument
   registers at calls, `__regs_t` returns, inputs named after registers. It is valid, not concise;
   `fd-analysis` facts are what make it read like source.
-- Lane-wise, float-environment and wider-than-128-bit helpers are named but not defined in the
-  prelude; float helpers are defined but not executed by the tests.
-- `__clobbered_<reg>` is declared in the prelude for x86-64 registers only.
+- 256/512-bit vector and wider-than-128-bit scalar helpers, lane `fround`/`fmuladd` and a few lane
+  float conversions are named but not defined in the prelude (the "not defined" row).
+- Float results agree with the IR up to which NaN propagates when both operands are NaNs, and up to
+  NaN bits of operations gcc evaluates at compile time (C leaves both open).
+- `__clobbered_<reg>` is declared in the prelude for x86-64 registers only. Linking float helpers
+  may need `-lm` (gcc lowers some `__builtin_` rounding to libm calls).
 - Values used only by hidden snapshot entries still get a variable (gcc's "set but not used").
-- The printer is checked by compilation for scalar integer code only; the AST check covers
-  everything else in the lowering.
+- Compilation covers scalar integers, memory through one buffer, two-register returns, 128-bit lanes
+  and scalar floats; calls, frame locals and unknown effects are only syntax-checked.
+- Rotated loops: a guard and a latch written with different predicates (`n != 0` for `0 < n`
+  unsigned) are not recognised; neither are loops whose skip arm runs copies other than the entry
+  ones.
 - Coalescing is greedy (back edges first) and capped (section 4); the remaining copies are correct,
   sometimes avoidable.
