@@ -299,3 +299,44 @@ fn the_chained_parts_of_one_function_refer_to_each_other_on_its_behalf() {
     let id = graph.tables().ids().next().unwrap_or_else(|| panic!("no table: {:?}", program.diagnostics()));
     assert_eq!(graph.table_targets(id).iter().map(|t| t.0).collect::<Vec<_>>(), cases);
 }
+
+/// `movsxd r10, r8d; cmp r10d, 3; ja default`: the guard compares the low half of the
+/// sign-extended index, which is the source itself, so it bounds the index.
+#[test]
+fn a_guard_on_the_low_half_of_a_sign_extended_index_bounds_it() {
+    let base = PE_TEXT - 0x1000;
+    let build = |table: u64, cases: &[u64]| {
+        asm_at(PE_TEXT, |a| -> R {
+            let mut l: Vec<CodeLabel> = (0..7).map(|_| a.create_label()).collect();
+            a.set_label(&mut l[0])?;
+            a.movsxd(r10, r8d)?;
+            a.cmp(r10d, 3)?;
+            a.ja(l[5])?;
+            lea_rip(a, Register::RDX, base)?;
+            a.mov(r9d, dword_ptr(rdx + r10 * 4 + (table - base) as u32))?;
+            a.add(r9, rdx)?;
+            a.jmp(r9)?;
+            for (k, case) in l[1..6].iter_mut().enumerate() {
+                a.set_label(case)?;
+                a.mov(eax, k as u32)?;
+                a.ret()?;
+            }
+            a.set_label(&mut l[6])?;
+            for &c in cases {
+                a.dd(&[(c - base) as u32])?;
+            }
+            Ok(l)
+        })
+    };
+    let (_, at) = build(PE_TEXT, &[PE_TEXT; 4]);
+    let (text, at2) = build(at[6], &at[1..5]);
+    assert_eq!(at, at2);
+    let records = [Unwind { start: at[0], end: at[6], prolog: 0, codes: &[] }];
+    let image = mini_pe_chained(&text, &records, &[], at[0]);
+    let program = run(&image);
+    check_graphs(&image, &program);
+    let graph = graph_at(&program, at[0]);
+    let id = graph.tables().ids().next().unwrap_or_else(|| panic!("no table: {:?}", program.diagnostics()));
+    assert_eq!(graph.table_targets(id).iter().map(|t| t.0).collect::<Vec<_>>(), &at[1..5]);
+    assert!(graph.table(id).bound_proven);
+}

@@ -157,6 +157,9 @@ impl Machine<'_> {
             Node::Const(c) => self.constant(c & mask(bits)),
             Node::ZExt(inner, _) if u32::from(inner) <= bits => v,
             Node::ZExt(_, x) => self.zext(bits, x),
+            // The low bits of a sign extension are those of its source (`movsxd r10, r8d`, then
+            // `cmp r10d, 15`: the compared value is `r8d`).
+            Node::SExt(inner, x) if u32::from(inner) >= bits => self.zext(bits, x),
             Node::Load { size, .. } if u32::from(size) * 8 <= bits => v,
             _ => self.intern(Node::ZExt(bits as u8, v)),
         }
