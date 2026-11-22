@@ -97,9 +97,14 @@ pub fn analyze_stack_stage(
     scratch: &mut AnalysisScratch,
 ) -> AnalysisStats {
     let mut stats = AnalysisStats { input_insts: func.num_live_insts() as u32, ..AnalysisStats::default() };
+    let t = fd_core::phase!("analyze.dead");
     stats.dead_removed = dead::remove_dead_values(func, &mut scratch.dead);
+    drop(t);
+    let t = fd_core::phase!("analyze.stack");
     stats.stack = analyze_stack(func, abi, &ctx.stack, &mut out.frame, &mut scratch.stack);
+    drop(t);
     if stats.stack.changed {
+        let _t = fd_core::phase!("analyze.stack.resimplify");
         stats.simplify = Some(simplify(func, &mut scratch.simplify));
         out.frame.retain_live(func);
     }
@@ -117,6 +122,7 @@ pub fn analyze_interface_stage(
     scratch: &mut AnalysisScratch,
     stats: &mut AnalysisStats,
 ) {
+    let t = fd_core::phase!("analyze.interface");
     stats.interface = analyze_interface(
         func,
         abi,
@@ -126,7 +132,9 @@ pub fn analyze_interface_stage(
         &mut out.interface,
         &mut scratch.interface,
     );
+    drop(t);
     if stats.interface.changed {
+        let _t = fd_core::phase!("analyze.interface.resimplify");
         stats.simplify_interface = Some(simplify(func, &mut scratch.simplify));
         out.frame.retain_live(func);
         out.interface.refresh(func, &out.frame);

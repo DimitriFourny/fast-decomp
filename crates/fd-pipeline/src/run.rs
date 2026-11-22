@@ -179,6 +179,7 @@ impl Session {
         // Return demand: the functions whose result decision the callers' use changes get their
         // text again (their summaries are unchanged).
         let mut demand_reruns = 0u64;
+        let demand_clock = Instant::now();
         // The type records of the second texts: a function whose result became `void` may
         // number its structure tags differently, and its new text uses those.
         let mut rerun_types: Vec<OnceLock<TypeRecord>> = Vec::new();
@@ -258,6 +259,7 @@ impl Session {
             }
         }
         let wall = clock.elapsed();
+        let demand_time = if with_demand { demand_clock.elapsed() } else { Duration::ZERO };
         // The structures of connected functions, merged (TYPES.md section 3).
         let unify_clock = Instant::now();
         let all_types = type_records.iter().chain(&rerun_types).filter_map(OnceLock::get);
@@ -285,6 +287,8 @@ impl Session {
             discover: self.discover_time,
             schedule: schedule_time,
             names: names_time,
+            statics: statics_wall,
+            demand: demand_time,
             wall,
             cpu,
             threads: workers,

@@ -46,7 +46,7 @@ pub use text::image_info;
 pub use worker::{FuncOutput, IrStage, Summary, TextOptions, VerifyOptions, Worker};
 
 // What the command-line tool needs from the lower crates.
-pub use fd_core::{Diagnostic, Va};
+pub use fd_core::{Diagnostic, Va, prof};
 pub use fd_data;
 pub use fd_discover::FuncId;
 pub use fd_image::{Arch, Format, Image};

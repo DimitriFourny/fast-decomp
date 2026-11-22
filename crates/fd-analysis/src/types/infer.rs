@@ -159,16 +159,23 @@ pub fn analyze_types(
         }
     }
 
+    let t = fd_core::phase!("types.evidence");
     copies(func, interface, s);
     mark_steps(func, s);
     op_evidence(func, abi, s);
     call_evidence(func, abi, ctx, interface_ctx, interface, s);
     own_evidence(func, ctx, interface_ctx, s);
     demand_evidence(func, abi, ctx, interface, s);
+    drop(t);
+    let t = fd_core::phase!("types.memory");
     memory(func, s);
     arithmetic(func, s);
+    drop(t);
+    let t = fd_core::phase!("types.fields");
     out.stats.field_rounds = shapes::unify_fields(func, s);
     shapes::views(func, abi, ctx, s, out);
+    drop(t);
+    let _t = fd_core::phase!("types.outputs");
     outputs(func, abi, interface, s, out);
     call_kinds(func, abi, interface, s, out);
     shape(func, abi, interface, s, out, summary);

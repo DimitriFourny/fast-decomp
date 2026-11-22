@@ -66,9 +66,14 @@ pub fn optimize_with(
         input_blocks: func.num_live_blocks() as u32,
         ..OptStats::default()
     };
+    let t = fd_core::phase!("opt.ssa");
     build_ssa(func, &mut scratch.ssa);
+    drop(t);
     stats.ssa_insts = func.num_live_insts() as u32;
+    let t = fd_core::phase!("opt.simplify");
     stats.simplify = simplify_with(func, &mut scratch.simplify, memory);
+    drop(t);
+    let _t = fd_core::phase!("opt.compact");
     stats.output_insts = func.num_live_insts() as u32;
     stats.output_blocks = func.num_live_blocks() as u32;
     // Construction and simplification leave tombstones for more than a third of the ids of any

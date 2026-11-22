@@ -234,7 +234,10 @@ pub fn lift_with<'c>(
     out.reset(&ISA);
     out.va = graph.entry();
     scratch.diagnostics.clear();
+    let t = fd_core::phase!("lift.decode");
     decode(graph, code, scratch);
+    drop(t);
+    let t = fd_core::phase!("lift.flags");
     if options.all_flags {
         scratch.live.clear();
         scratch.live.resize(scratch.insts.len(), flags::ALL);
@@ -245,6 +248,8 @@ pub fn lift_with<'c>(
     abi.return_reads(&mut scratch.return_reads);
     abi.tail_call_reads(&mut scratch.tail_reads);
     (scratch.call_writes, scratch.call_clobbers) = crate::abi::call_sets(abi);
+    drop(t);
+    let _t = fd_core::phase!("lift.blocks");
 
     let mut stats = LiftStats::default();
     {

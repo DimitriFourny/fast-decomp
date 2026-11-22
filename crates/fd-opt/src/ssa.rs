@@ -113,11 +113,16 @@ pub fn build_ssa(func: &mut Function, scratch: &mut SsaScratch) {
     func.form = Form::Ssa;
     let Some(entry) = func.entry().expand() else { return };
     let mut build = Build { func, s: scratch };
+    let t = fd_core::phase!("ssa.prepare");
     build.prepare(entry);
+    drop(t);
+    let t = fd_core::phase!("ssa.fill");
     for i in 0..build.s.cfg.rpo().len() {
         let block = build.s.cfg.rpo()[i];
         build.fill(block);
     }
+    drop(t);
+    let _t = fd_core::phase!("ssa.finish");
     build.finish();
 }
 

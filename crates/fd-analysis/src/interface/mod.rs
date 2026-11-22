@@ -550,20 +550,29 @@ pub fn analyze_interface(
         return stats;
     }
     let s = scratch;
+    let t = fd_core::phase!("interface.cfg");
     s.cfg.compute(func);
+    drop(t);
+    let t = fd_core::phase!("interface.variadic");
     stats.variadic_operands_removed = narrow::narrow_variadic_calls(func, &s.cfg, abi, ctx, &mut s.narrow);
+    drop(t);
+    let t = fd_core::phase!("interface.exits");
     let exits = exits::classify(func, &s.cfg, abi, ctx, frame, &mut s.exits);
+    drop(t);
     summary.known = true;
     summary.writes = exits.writes;
     summary.clobbers = exits.clobbers;
     summary.noreturn = ctx.noreturn;
     summary.balanced = frame.balanced;
     summary.stack_bytes = stack_bytes(abi, frame);
+    let t = fd_core::phase!("interface.reads");
     s.reads.sound(func, &s.cfg, abi, ctx, summary.writes, exits.has_ijump);
     summary.reads = s.reads.read_set(func, abi, exits.has_ijump);
     if !exits.has_ijump {
         summary.read_widths = s.reads.read_widths(func, abi);
     }
+    drop(t);
+    let t = fd_core::phase!("interface.present");
     present::present(
         func,
         &s.cfg,
@@ -577,6 +586,8 @@ pub fn analyze_interface(
         &mut s.present,
         &mut stats,
     );
+    drop(t);
+    let _t = fd_core::phase!("interface.rest");
     if ctx.verify {
         out.check = check_summary(func, abi, ctx, frame, summary).err();
     }

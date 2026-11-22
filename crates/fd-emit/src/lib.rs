@@ -170,6 +170,7 @@ pub fn print(input: &EmitInput<'_>, ast: &Ast, out: &mut String, scratch: &mut P
 pub fn emit(input: &EmitInput<'_>, out: &mut String, scratch: &mut EmitScratch) -> EmitStats {
     let mut stats = lower(input, scratch);
     let before = out.len();
+    let _t = fd_core::phase!("emit.print");
     print::print(input, &scratch.ast, out, &mut scratch.print);
     stats.bytes = (out.len() - before) as u32;
     stats

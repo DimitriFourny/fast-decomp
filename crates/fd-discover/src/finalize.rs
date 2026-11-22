@@ -31,7 +31,7 @@ impl<I: Isa> Driver<'_, I> {
     pub fn finish(mut self) -> (Program, Timings) {
         let start = Instant::now();
         let [in_functions, padding, data_bytes, unreached, unreachable, unexplained] = self.coverage();
-        self.timings.add("coverage", start.elapsed().as_secs_f64());
+        self.timings.add("discover.coverage", start.elapsed().as_secs_f64());
         let start = Instant::now();
         let mut timings = std::mem::take(&mut self.timings);
         let ctx = &self.ctx;
@@ -264,7 +264,7 @@ impl<I: Isa> Driver<'_, I> {
         }
         program.diagnostics.sort_by_key(|d| (d.va, d.code));
         program.stats = stats;
-        timings.add("build program", start.elapsed().as_secs_f64());
+        timings.add("discover.build program", start.elapsed().as_secs_f64());
         (program, timings)
     }
 }
