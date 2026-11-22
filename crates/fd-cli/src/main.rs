@@ -359,7 +359,8 @@ fn candidate(session: &Session, id: FuncId) -> String {
     let names = session.names();
     let entry = session.program().function(id).entry();
     match names.function_name(id).forms {
-        Some(n) if n.full != n.raw => format!("  {entry} {} ({})", n.full, n.raw),
+        Some(n) if n.full != n.raw => format!("  {entry} {} ({}, C name {})", n.full, n.raw, n.ident),
+        Some(n) if n.ident != n.raw => format!("  {entry} {} (C name {})", n.raw, n.ident),
         _ => format!("  {entry} {}", names.function(id)),
     }
 }
@@ -395,7 +396,7 @@ fn select(session: &Session, args: &Args) -> Result<FuncId, Failure> {
             SelectError::Ambiguous(ids) => {
                 let list: Vec<String> = ids.iter().map(|&id| candidate(session, id)).collect();
                 usage_error(format!(
-                    "{} functions are named `{name}`; choose one with --address:\n{}",
+                    "{} functions are named `{name}`; choose one with --address or its C name:\n{}",
                     ids.len(),
                     list.join("\n")
                 ))

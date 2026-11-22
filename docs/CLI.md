@@ -29,8 +29,8 @@ of its forms, exactly (case-sensitive): raw (the symbol, export or debug name, t
 an import thunk, `sub_<hex>`), demangled (`Rect::area() const`), short (`Rect::area`) or the C
 identifier (`Rect__area`). When no function has the name, the error lists up to ten functions
 whose name, in any form, contains it; when several do (overloads by their short name, static
-functions of two files), it lists their addresses and demangled names (use `--address` or a
-longer form). `--address VA` is the entry or any address inside the function.
+functions of two files), it lists their addresses, demangled names and C names (use `--address`
+or a form that is unique, such as the C name). `--address VA` is the entry or any address inside the function.
 
 ## info
 
