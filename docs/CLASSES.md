@@ -398,7 +398,12 @@ header lines; `data.rs` cross references; `run.rs`), `crates/fd-emit/src/print/e
 implementation it is: `Node::vf35` inherited by 300 classes is a `Node` method); for `k ≠ 0`
 the base subobject's class at `k` (`subobject_class`: the most derived base at that offset; a
 this-adjusting thunk's target is in the primary table and gets the full object); a constructor
-or destructor candidate its class; pure slots nothing. With several roles, the class every other
+or destructor candidate its class; pure slots nothing. `this` arrives in the first integer
+argument register, except that on an Itanium image (System V, mingw: no MSVC RTTI) a method
+that returns its first argument's entry value returns a class or structure by value through a
+hidden slot that comes first: its `this` is the second argument (`TypeContext::
+return_slot_first`; before this rule Godot printed about 3,000 `this->vt = (void *)0x3f800000;`
+stores of results, and `Object` collected 394 fields). With several roles, the class every other
 role's class derives from at offset 0; when the roles disagree beyond that (folded code shared
 by unrelated classes), nothing. The type stage gets it as `TypeContext::this_class`: the entry
 value of the first integer argument (`rdi`, `rcx`) gets `PTR_LIKELY` and its view the class tag
@@ -564,7 +569,7 @@ Counters (`fast-decomp bench --jobs 6`; `class_types` of `--json`):
 
 | Binary | typed `this` | class views | layouts with fields / fields | moved to a base / copied to a subobject / beyond a known size | virtual calls: with class / proven | printed through the class / generic | argument lists redone (functions) |
 | --- | ---: | ---: | --- | --- | --- | --- | --- |
-| `big/godot-win64.exe` | 52,730 | 77,977 | 7,310 / 64,100 | 61,662 / 4,893 / 2,123 | 53,637: 4,722 / 0 | 1,834 / 35,955 | 1,193 sites (900) |
+| `big/godot-win64.exe` | 49,176 | 74,401 | 7,682 / 74,362 | 34,357 / 4,652 / 1,945 | 53,637: 4,822 / 0 | 1,890 / 35,899 | 1,213 sites (917) |
 | `big/openttd-msvc.exe` | 5,852 | 9,805 | 653 / 4,734 | 3,653 / 0 / 428 | 7,262: 832 / 0 | 809 / 6,665 | 330 sites (311) |
 
 Most virtual calls go through an object that is not `this` (a parameter, a field): their class
@@ -573,8 +578,8 @@ variable first (`v5 = (uint64_t)this->vt->vf34; … ((fn_t)v5)(this)`: gcc's spe
 devirtualization compares the slot with a known function). No receiver was proven in the two
 optimized programs (the compilers devirtualize those calls themselves); the IR tests cover the
 rule. Argument lists: of the class-known sites whose implementations all have summaries,
-Godot 3,467 agreed with the union of the implementations' parameters and 1,193 did not
-(OpenTTD 429 / 330); their 900 functions (311) are reprocessed in the second pass: 1.9 s of
+Godot 3,549 agreed with the union of the implementations' parameters and 1,213 did not
+(OpenTTD 429 / 330); their 917 functions (311) are reprocessed in the second pass: 1.9 s of
 thread time on Godot (about 2 % of the function phase), 94 ms on OpenTTD (0.6 %). Measured
 before deciding; a pass over every function with a virtual call (22,612 on Godot) was not
 considered further.
@@ -608,6 +613,47 @@ for a vtable), 73 a return slot (a method returning a class by value has its res
 `rdi`, passed to that class's constructor: typed, no longer named `this`), 24 thunks whose base
 link the model lacks, 2 integer constants read as one-slot vtables, 2 others.
 
+**Against the sources, by hand** (Godot 4.3-stable and OpenTTD 14.1 headers; offsets worked out
+from the members). OpenTTD, 10 classes (`Window`, `Vehicle`, `Train`, `RoadVehicle`,
+`BaseStation`, `Station`, `Blitter_32bppAnim`, `VideoDriver`, `ScriptInstance`,
+`NetworkTCPSocketHandler`): all good (`Window`'s 38 fields are 24 of its 25 members; `Vehicle`'s
+split from `BaseConsist` exact; `Station`'s `goods[64]` array not recovered, as expected).
+Godot, before the return-slot rule: good from `Viewport` down the GUI chain (`Viewport`,
+`Window`, `Label`, `Button`, `BaseButton`: members where the source puts them, `GDVIRTUAL`
+triples at their stride), partly right for `Node`, `CanvasItem`, `Control` (exact tails, wrong
+starts), wrong at the root (`Object`, `RefCounted`, `Resource`, `Node2D`): the return slots taken
+for `this` (fixed: `Object` 394 → 109 own fields, constant stores into `this->vt` 3,048 → 18) and a
+field straddling a size that chained the macro on (fixed: a straddler extends the macro, the
+fields after it go beyond the size). Still wrong: `CanvasItem`'s size (1,352 bytes, from a
+derived class's allocation) is larger than `Node2D`'s (1,272), so `Node2D`'s members are
+`CanvasItem`'s. Virtual calls: 13 Godot and 16 OpenTTD functions with class-typed calls, every
+slot the method the source calls there (`Control::get_combined_minimum_size` calls
+`get_minimum_size` as `this->vt->vf90(this)`, `Window::popup` five calls, OpenTTD's
+`Window::Close` `OnFocusLost(true)` as `vf16(this, 1)`, MSVC's reversed order of overloaded
+virtuals included).
+
+**Text** (`scripts/noise.py` on single-file exports, `main` → this package):
+
+| Binary | raw `((fn_t)*(uint64_u *)(*(uint64_u *)` calls | through the class / generic | `p->field` | raw accesses | casts | declaration bytes |
+| --- | --- | --- | --- | --- | --- | --- |
+| `small/cpp-gcc-O2` | 5 → 0 | 0 / 5 | 111 → 110 | 129 → 118 | 370 → 370 | 6,012 → 6,706 |
+| `big/openttd-msvc.exe` | 2,689 → 12 | 809 / 6,665 | 339,373 → 331,798 | 263,470 → 252,050 | 423,193 → 430,699 | 7,835,749 → 7,793,256 |
+| `big/godot-win64.exe` | 15,374 → 2,142 | 1,834 / 35,955 | 1,629,727 → 1,544,487 | 2,016,930 → 1,988,751 | 3,501,756 → 3,543,979 | 44,509,916 → 44,653,387 |
+| `big/node` | 11,552 → 357 | 1,507 / 19,086 | 1,239,308 → 1,218,916 | 1,207,281 → 1,177,433 | 2,575,278 → 2,606,319 | 27,507,535 → 29,959,421 |
+
+(Before the return-slot rule for Godot and node.) Fewer field accesses: a field of a class
+overlapping a vtable pointer is none, and values that used to have one function's structure now
+have a class whose fields may be elsewhere. More casts: `(uint64_t)this->vt->vf34` and
+`(struct Base *)` upcasts. `types.h` does not shrink: the class section (every class's vtable
+type and macro) replaces nothing in it, the per-function texts' declarations shrink (Godot's
+directory export 20 MB smaller).
+
+**Cost** (`fast-decomp bench --jobs 6`, through `tools/heavy -m 6G`, two alternating pairs
+against `main`, machine at load 1.5 to 3): Godot process CPU time of the function phase
+88.0–89.9 s → 91.4–91.9 s (+3 %), its wall time 15.2–15.5 s → 15.8 s, peak RSS 1,049–1,108 MB →
+1,020–1,024 MB (within the noise); OpenTTD 14.7–15.8 s → 15.5–15.6 s CPU, 314–321 → 323–324 MB.
+The class types are built once (milliseconds); the second pass grows by 917 functions on Godot.
+
 **Validity.** `fast-decomp selfcheck`: 0 failures on the 6 x86-64 binaries of `small/` and the
 11 of `bin/`, and on 20,000-function samples of Godot and OpenTTD; node's sample has the 2
 failures `main` has too (an AST difference in `RecordVirtualExternalStringDetails`, a
@@ -622,6 +668,10 @@ structuring condition in ICU's `doLoadFromCommonData`). OpenTTD exported with 1 
 - Without RTTI, a secondary base the model does not find is no overlay: its vtable pointer is
   an ordinary field, its calls generic.
 - Tail-padding reuse attributes a derived class's first members to its base (section 18).
+- A wrong `likely` size (an abstract class's size from a derived class's allocation: Godot's
+  `CanvasItem`) gives a derived class's members to the base.
+- Pointer fields whose pointee is a class are not typed (`Window::parent`): calls through them
+  stay generic.
 - A return slot passed to a constructor, a false vtable (a table of member-function pointers):
   wrong classes, measured on node.
 - A method's object passed to a base method that the text calls with a prototype in scope
