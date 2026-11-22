@@ -88,7 +88,7 @@ fn constant_loads_fold_and_writable_data_does_not() {
     assert!(body(&second).contains("\"beta\""), "a pointer slot in .data.rel.ro (RELRO) folds:\n{second}");
     let apply = text_of(&session, &sink, "apply_second");
     assert!(
-        body(&apply).contains("return thrice("),
+        body(&apply).contains("thrice(a1)"),
         "the tail call through the constant table is direct:\n{apply}"
     );
     let bump = text_of(&session, &sink, "bump");
@@ -240,16 +240,14 @@ fn vtables_without_rtti() {
     session.run(&RunOptions::default(), &mut sink).expect("run");
     let area = text_of(&session, &sink, "_ZNK4Rect4areaEv");
     assert!(area.contains("slot 0 of") && area.contains("_ZTV4Rect"), "{area}");
-    // Stripped and without RTTI: only the layout, the C++ runtime and the stores tell.
+    // Stripped and without RTTI nothing shows C++ (the image defines its own
+    // `__cxa_pure_virtual`): the layout is no evidence there, the stores are.
     let mut stripped_flags = flags.to_vec();
     stripped_flags.push("-s");
     let Some(path) = compile(CXX_SOURCE, &stripped_flags) else { return };
     let stripped = tables(&open(&path));
     let shapes: Vec<(String, Vec<&str>)> = stripped.iter().map(|t| (t.1.clone(), t.2.clone())).collect();
-    assert_eq!(
-        shapes,
-        vec![(String::new(), vec!["layout", "stored"]), (String::new(), vec!["layout", "stored"])]
-    );
+    assert_eq!(shapes, vec![(String::new(), vec!["stored"]), (String::new(), vec!["stored"])]);
 }
 
 #[test]
