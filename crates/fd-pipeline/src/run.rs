@@ -2,7 +2,7 @@
 //! parallel, text to a sink, statistics out.
 
 use std::io;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -212,40 +212,53 @@ impl Session {
             let rerun_types = &rerun_types;
             let rerun_records: Vec<OnceLock<(State, FuncStats)>> =
                 (0..reruns.len()).map(|_| OnceLock::new()).collect();
+            // Longest first (by the first pass's time), each thread taking the next one: the
+            // slowest functions do not end up together at the end. The order changes no result
+            // (everything is indexed by `k`).
+            let mut order: Vec<usize> = (0..reruns.len()).collect();
+            order.sort_by_key(|&k| std::cmp::Reverse(durations[reruns[k].0.index()].load(Ordering::Relaxed)));
+            let next = AtomicUsize::new(0);
             self.pool().install(|| {
-                use rayon::prelude::*;
-                reruns.par_iter().enumerate().for_each(|(k, &(id, demand))| {
-                    let _t = fd_core::phase!("rerun");
-                    let start = Instant::now();
-                    let index = rayon::current_thread_index().unwrap_or(0).min(workers - 1);
-                    let mut slot = slots[index].lock().unwrap_or_else(|e| e.into_inner());
-                    let slot = &mut *slot;
-                    let work = Work::Full {
-                        verify: options.func.verify,
-                        text: options.func.text,
-                        demand,
-                        declarations,
-                    };
-                    let output = slot.worker.run(self, id, work, Some(callees), data, &mut |_| {});
-                    let _ = rerun_records[k].set((output.state, output.stats));
-                    if let Some(record) = output.types.and_then(TypeRecord::of) {
-                        let _ = rerun_types[k].set(record);
+                rayon::scope(|scope| {
+                    for _ in 0..workers {
+                        scope.spawn(|_| {
+                            while let Some(&k) = order.get(next.fetch_add(1, Ordering::Relaxed)) {
+                                let (id, demand) = reruns[k];
+                                let _t = fd_core::phase!("rerun");
+                                let start = Instant::now();
+                                let index = rayon::current_thread_index().unwrap_or(0).min(workers - 1);
+                                let mut slot = slots[index].lock().unwrap_or_else(|e| e.into_inner());
+                                let slot = &mut *slot;
+                                let work = Work::Full {
+                                    verify: options.func.verify,
+                                    text: options.func.text,
+                                    demand,
+                                    declarations,
+                                };
+                                let output =
+                                    slot.worker.run(self, id, work, Some(callees), data, &mut |_| {});
+                                let _ = rerun_records[k].set((output.state, output.stats));
+                                if let Some(record) = output.types.and_then(TypeRecord::of) {
+                                    let _ = rerun_types[k].set(record);
+                                }
+                                let function = self.program().function(id);
+                                let entry = Entry {
+                                    id,
+                                    entry: function.entry(),
+                                    size: function.code_size(),
+                                    name: self.names().function(id),
+                                    names: self.names().function_name(id),
+                                    state: output.state,
+                                };
+                                let old = text_lens[id.index()].load(Ordering::Relaxed);
+                                if let Err(error) = shared.replace(index, &entry, output.text, old) {
+                                    let mut failure = failure.lock().unwrap_or_else(|e| e.into_inner());
+                                    failure.get_or_insert(error);
+                                }
+                                slot.busy += start.elapsed();
+                            }
+                        });
                     }
-                    let function = self.program().function(id);
-                    let entry = Entry {
-                        id,
-                        entry: function.entry(),
-                        size: function.code_size(),
-                        name: self.names().function(id),
-                        names: self.names().function_name(id),
-                        state: output.state,
-                    };
-                    let old = text_lens[id.index()].load(Ordering::Relaxed);
-                    if let Err(error) = shared.replace(index, &entry, output.text, old) {
-                        let mut failure = failure.lock().unwrap_or_else(|e| e.into_inner());
-                        failure.get_or_insert(error);
-                    }
-                    slot.busy += start.elapsed();
                 });
             });
             // The second texts' counters replace the first ones (stage times add up).

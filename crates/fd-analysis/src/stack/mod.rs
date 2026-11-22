@@ -42,7 +42,7 @@ pub struct StackContext<'a> {
 /// Reusable buffers: one per worker thread.
 #[derive(Default)]
 pub struct StackScratch {
-    cfg: Cfg,
+    pub(crate) cfg: Cfg,
     dom: DomTree,
     classifier: Classifier,
     scan: Scan,
@@ -91,15 +91,26 @@ pub fn analyze_stack(
     out: &mut FrameInfo,
     scratch: &mut StackScratch,
 ) -> StackStats {
+    let t = fd_core::phase!("stack.cfg");
+    scratch.cfg.compute(func);
+    drop(t);
+    analyze_stack_with_cfg(func, abi, ctx, out, scratch)
+}
+
+/// [`analyze_stack`] when `scratch.cfg` is already the control-flow graph of `func`.
+pub(crate) fn analyze_stack_with_cfg(
+    func: &mut Function,
+    abi: &AbiDesc,
+    ctx: &StackContext,
+    out: &mut FrameInfo,
+    scratch: &mut StackScratch,
+) -> StackStats {
     out.clear();
     let mut stats = StackStats::default();
     if func.terminator(func.entry()).is_none() {
         return stats;
     }
     let s = scratch;
-    let t = fd_core::phase!("stack.cfg");
-    s.cfg.compute(func);
-    drop(t);
     let t = fd_core::phase!("stack.classify");
     s.classifier.run(func, &s.cfg, abi.sp, &mut out.aligned_bases);
     drop(t);

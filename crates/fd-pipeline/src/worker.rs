@@ -181,6 +181,8 @@ pub struct Worker {
     /// What the simplifier read from constant memory: (address, bytes), for `--verify`.
     folded: RefCell<Vec<(u64, u8)>>,
     data_uses: Vec<fd_data::Use>,
+    /// The classes of `data_uses`, for the header.
+    targets: Vec<fd_data::index::Target>,
     text: String,
     diagnostics: Vec<Diagnostic>,
     stats: FuncStats,
@@ -228,6 +230,7 @@ impl Worker {
             mnemonics: Mnemonics::default(),
             folded: RefCell::new(Vec::new()),
             data_uses: Vec::new(),
+            targets: Vec::new(),
             text: String::new(),
             diagnostics: Vec::new(),
             stats: FuncStats::default(),
@@ -458,7 +461,7 @@ impl Worker {
 
         let t = fd_core::phase!("text.header");
         text::write_header(&mut self.text, session, id, state, &self.graph, &self.stats, &self.diagnostics);
-        data::write_header_lines(&mut self.text, data, entry, &self.data_uses);
+        data::write_header_lines(&mut self.text, data, entry, &self.data_uses, &mut self.targets);
         drop(t);
         let t = fd_core::phase!("text.interface");
         text::write_interface(&mut self.text, session, &self.func, &self.facts);

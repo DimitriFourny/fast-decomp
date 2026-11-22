@@ -13,7 +13,6 @@ use fd_ir::{Cfg, Function, Inst, Op};
 
 #[derive(Default)]
 pub struct DeadScratch {
-    cfg: Cfg,
     live: Vec<bool>,
     work: Vec<Inst>,
     dead: Vec<Inst>,
@@ -31,9 +30,9 @@ impl DeadScratch {
 }
 
 /// Removes the dead parameters (with the arguments their edges pass) and the dead pure
-/// instructions of `func`; returns how many instructions went.
-pub fn remove_dead_values(func: &mut Function, s: &mut DeadScratch) -> u32 {
-    s.cfg.compute(func);
+/// instructions of `func`; returns how many instructions went. `cfg` is the control-flow graph
+/// of `func`, and stays it (no block or edge is removed).
+pub fn remove_dead_values(func: &mut Function, cfg: &Cfg, s: &mut DeadScratch) -> u32 {
     s.live.clear();
     s.live.resize(func.num_insts(), false);
     s.work.clear();
@@ -52,8 +51,8 @@ pub fn remove_dead_values(func: &mut Function, s: &mut DeadScratch) -> u32 {
         if func.op(value) == Op::Param {
             let Some(block) = func.inst_block(value) else { continue };
             let Some(index) = func.block_params(block).position(|p| p == value) else { continue };
-            for i in 0..s.cfg.pred_edges(block).len() {
-                let edge = s.cfg.pred_edges(block)[i];
+            for i in 0..cfg.pred_edges(block).len() {
+                let edge = cfg.pred_edges(block)[i];
                 if let Some(&arg) = func.edge_args(edge).get(index) {
                     s.mark(arg);
                 }
@@ -85,8 +84,8 @@ pub fn remove_dead_values(func: &mut Function, s: &mut DeadScratch) -> u32 {
         }
         let Some(block) = func.inst_block(param) else { continue };
         let Some(index) = func.block_params(block).position(|p| p == param) else { continue };
-        for j in 0..s.cfg.pred_edges(block).len() {
-            let edge = s.cfg.pred_edges(block)[j];
+        for j in 0..cfg.pred_edges(block).len() {
+            let edge = cfg.pred_edges(block)[j];
             if index < func.edge_args(edge).len() {
                 func.edge_remove_arg(edge, index);
             }
