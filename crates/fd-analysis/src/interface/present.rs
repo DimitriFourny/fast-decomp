@@ -768,9 +768,19 @@ fn decide_result(
             }
         }
     } else if exits.returning > 0 {
+        // The integer result register holds a value at every exit, but on some path into an exit
+        // only what it held anyway: a leftover merged with values (one return block for paths
+        // that compute something in `rax` and paths that leave it). Compiled code sets the result
+        // on every path, so that is no result; a heuristic (`likely` void).
+        let leftover = int.is_some_and(|reg| leftover_on_some_path(func, cfg, ctx, reg, walk));
         let value = |reg: Option<RegId>| reg.is_some_and(|r| exits.value_everywhere.contains(r));
         let void = |reg: Option<RegId>| reg.is_none_or(|r| exits.void_somewhere.contains(r));
-        let reg = if value(int) && !value(vec) {
+        let reg = if leftover {
+            // The vector register then is the result only when every exit computes it as a
+            // float.
+            let float = vec.is_some_and(|reg| float_result_at_every_exit(func, cfg, ctx, reg, walk));
+            if value(vec) && float { vec } else { None }
+        } else if value(int) && !value(vec) {
             int
         } else if value(vec) && !value(int) {
             vec
@@ -801,6 +811,10 @@ fn decide_result(
                 shape.kind = ResultKind::Void;
                 shape.evidence = Evidence::Proven;
             }
+            None if leftover => {
+                shape.kind = ResultKind::Void;
+                shape.evidence = Evidence::Likely;
+            }
             None => {}
         }
     }
@@ -828,6 +842,153 @@ fn decide_result(
         regs.insert(reg);
     }
     OwnResult { regs }
+}
+
+/// Whether, on some path into a returning exit, `reg` holds only what it held anyway: its entry
+/// value, what a call left there (clobbered, or the result of a callee that returns nothing), or
+/// the result of a tail callee that returns nothing; walked through block parameters (at most 64
+/// values; beyond, no).
+fn leftover_on_some_path(
+    func: &Function,
+    cfg: &Cfg,
+    ctx: &InterfaceContext,
+    reg: RegId,
+    walk: &mut Walk,
+) -> bool {
+    let callee_void = |call: Inst| {
+        let target = func.site(func.inst(call).site()).target;
+        match ctx.callees.map_or(Callee::Unknown, |c| c.callee(func.inst_va(call), target)) {
+            Callee::Summary(s, _) => s.known && s.result.kind == ResultKind::Void,
+            Callee::Proto(p, _) => p.result.is_none() && !p.noreturn,
+            Callee::Unknown => false,
+        }
+    };
+    walk.visited.clear();
+    walk.stack.clear();
+    for &block in cfg.rpo() {
+        let Some(term) = func.terminator(block) else { continue };
+        match func.op(term) {
+            Op::Return => walk.stack.extend(snapshot_value(func, term, reg)),
+            Op::TailCall if callee_void(term) => return true,
+            _ => {}
+        }
+    }
+    while let Some(v) = walk.stack.pop() {
+        if walk.visited.contains(&v) {
+            continue;
+        }
+        if walk.visited.len() >= 64 {
+            return false;
+        }
+        walk.visited.push(v);
+        let data = func.inst(v);
+        match data.op {
+            Op::EntryReg if data.reg() == reg => return true,
+            Op::Undef if data.undef_reason() == UndefReason::Clobber && data.reg() == reg => return true,
+            Op::CallDef if data.reg() == reg && callee_void(func.args(v)[0]) => return true,
+            Op::Param => {
+                let Some(block) = func.inst_block(v) else { return false };
+                let Some(index) = func.block_params(block).position(|p| p == v) else { return false };
+                for &edge in cfg.pred_edges(block) {
+                    match func.edge_args(edge).get(index) {
+                        Some(&arg) => walk.stack.push(arg),
+                        None => return false,
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether every returning exit gives `reg` (a vector register) a float: computed by a float
+/// operation, a constant or a loaded value in its low lane, or the result a callee returns there
+/// (a summary's or a prototype's float result); through block parameters (at most 64 values).
+fn float_result_at_every_exit(
+    func: &Function,
+    cfg: &Cfg,
+    ctx: &InterfaceContext,
+    reg: RegId,
+    walk: &mut Walk,
+) -> bool {
+    let callee_float = |call: Inst| {
+        let target = func.site(func.inst(call).site()).target;
+        match ctx.callees.map_or(Callee::Unknown, |c| c.callee(func.inst_va(call), target)) {
+            Callee::Summary(s, _) => {
+                s.known && s.result.kind == ResultKind::Value && s.result.reg == Some(reg)
+            }
+            Callee::Proto(p, _) => {
+                p.result.is_some_and(|(r, _, class)| r == reg && class == ValueClass::Float)
+            }
+            Callee::Unknown => false,
+        }
+    };
+    walk.visited.clear();
+    walk.stack.clear();
+    for &block in cfg.rpo() {
+        let Some(term) = func.terminator(block) else { continue };
+        match func.op(term) {
+            Op::Return => match snapshot_value(func, term, reg) {
+                Some(v) => walk.stack.push(v),
+                None => return false,
+            },
+            Op::TailCall if !callee_float(term) => return false,
+            _ => {}
+        }
+    }
+    while let Some(v) = walk.stack.pop() {
+        if walk.visited.contains(&v) {
+            continue;
+        }
+        if walk.visited.len() >= 64 {
+            return false;
+        }
+        walk.visited.push(v);
+        let data = func.inst(v);
+        let float = match data.op {
+            Op::Const | Op::ConstWide | Op::Load => true,
+            Op::ZExt => {
+                walk.stack.push(func.args(v)[0]);
+                true
+            }
+            Op::Insert if data.aux() == 0 => {
+                walk.stack.push(func.args(v)[1]);
+                true
+            }
+            Op::CallDef => data.reg() == reg && callee_float(func.args(v)[0]),
+            Op::Param => {
+                let Some(block) = func.inst_block(v) else { return false };
+                let Some(index) = func.block_params(block).position(|p| p == v) else { return false };
+                for &edge in cfg.pred_edges(block) {
+                    match func.edge_args(edge).get(index) {
+                        Some(&arg) => walk.stack.push(arg),
+                        None => return false,
+                    }
+                }
+                true
+            }
+            Op::FAdd
+            | Op::FSub
+            | Op::FMul
+            | Op::FDiv
+            | Op::FSqrt
+            | Op::FNeg
+            | Op::FAbs
+            | Op::FMin
+            | Op::FMax
+            | Op::FRound
+            | Op::FMulAdd
+            | Op::FConvert
+            | Op::SIToF
+            | Op::UIToF => data.lane().is_scalar(),
+            _ => false,
+        };
+        if !float {
+            return false;
+        }
+    }
+    true
 }
 
 /// The width of the value returned in `reg`: the widest of what the exits put there, where a
