@@ -159,12 +159,15 @@ A **run** is a maximal sequence of consecutive 8-byte words in non-writable read
 data that each hold a function entry: a pointer slot whose target is a function (images with
 relocations), the raw value (images without), or an import slot of `__cxa_pure_virtual`,
 `__cxa_deleted_virtual`, `_purecall` (pure virtual, entry 0). Its first word is the table's
-*address point*. Evidence, from the words in front of it and from the code:
+*address point*, except that up to two zero words in front of the run belong to the table (null
+slots: gcc leaves an abstract class's destructor slots null) when a `_ZTV` symbol starts at the
+header before them or the header's `type_info` word reads. (Null slots *inside* a table end the
+run here; the class model joins the pieces again, CLASSES.md section 2.) Evidence, from the words in front of it and from the code:
 
 | Evidence | Rule |
 | --- | --- |
 | `symbol` | a `_ZTV…` symbol covers the header; class name: the symbol without `_ZTV` |
-| `rtti` | Itanium: the word before points to a `type_info` (its first word points into a `__cxxabiv1` type-info vtable: an import, a slot into a `_ZTVN10__cxxabiv1` symbol, or without symbols a slot into read-only data; its second word points at a mangled type name: `6Object`, `N5Godot4NodeE`, `St9type_info`); the word before that an offset-to-top (not relocated, 0 or negative, above -16 MiB); class name: the type name |
+| `rtti` | Itanium: the word before points to a `type_info` (its first word points into a `__cxxabiv1` type-info vtable: an import, a slot into a `_ZTVN10__cxxabiv1` symbol, or without symbols a slot into read-only data; its second word points at a mangled type name: `6Object`, `N5Godot4NodeE`, `St9type_info`, after a `*` for a type with internal linkage); the word before that an offset-to-top (not relocated, 0 or negative, above -16 MiB); class name: the type name |
 | `msvc` | the word before points to an `RTTICompleteObjectLocator` (signature 1, self RVA matching) whose type descriptor's name is `.?AV…`/`.?AU…` |
 | `layout` | Itanium without RTTI: an offset-to-top and a 0 typeinfo word in front; only in an image that shows C++ (a table with `symbol`/`rtti`, a `_Z` symbol, or a C++-only import such as `__cxa_pure_virtual`, `__gxx_personality_v0`) and has no table with `msvc` evidence (MSVC's C++ has no offset-to-top; its initializer arrays begin with zero words) |
 | `stored` | some function stores the address point into memory (the scan's `stored`) |
@@ -175,7 +178,8 @@ candidates). Tables with a class name are named `vtable_<class>` in the C text a
 (`*(uint64_u *)v1 = (uint64_t)&vtable_4Rect;`; a secondary table adds its offset, a duplicate the
 address). A function's header lists the tables that hold it (`vtable slots: slot 2 of 0x5d10
 _ZTV4Rect [symbol,rtti]`) for the tables whose evidence the image alone gives (all but `stored`,
-which is known only after every function ran). No hierarchy is inferred.
+which is known only after every function ran). Classes, their hierarchy and their methods are the
+class model's (CLASSES.md).
 
 ## 3. Pipeline integration
 
@@ -283,5 +287,5 @@ smaller on PE images.
   table) are not referenced by *code*: they are listed as scanned strings, and the table is a
   global of the function that indexes it.
 - Jump tables in data sections appear as globals (`addr` uses of the switch code).
-- No types beyond access widths, no class hierarchies. Names are demangled and spelled as C identifiers by the session (NAMES.md); `fd-data` itself keeps raw class names.
+- No types beyond access widths; class hierarchies are the class model's (CLASSES.md). Names are demangled and spelled as C identifiers by the session (NAMES.md); `fd-data` itself keeps raw class names.
 - Headers of PIE images are not indexed (the scan counts only addresses inside sections).

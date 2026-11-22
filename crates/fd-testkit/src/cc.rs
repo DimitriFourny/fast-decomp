@@ -55,7 +55,19 @@ pub(crate) fn unique_name(stem: &str) -> String {
 /// source is kept next to it as `src.c`. Concurrent callers are safe: each compiles to a private
 /// name and renames into place.
 pub fn compile_c(source: &str, flags: &[&str]) -> Result<PathBuf, CompileError> {
-    let mut parts: Vec<&[u8]> = vec![source.as_bytes()];
+    compile("cc", "src.c", source, flags)
+}
+
+/// [`compile_c`] for one C++ translation unit, with the host `c++` (cached the same way, the
+/// source kept as `src.cpp`).
+pub fn compile_cxx(source: &str, flags: &[&str]) -> Result<PathBuf, CompileError> {
+    compile("c++", "src.cpp", source, flags)
+}
+
+fn compile(compiler: &str, file: &str, source: &str, flags: &[&str]) -> Result<PathBuf, CompileError> {
+    // The C fixtures' cache keys stay what they were: the source and the flags.
+    let mut parts: Vec<&[u8]> = if compiler == "cc" { vec![] } else { vec![compiler.as_bytes()] };
+    parts.push(source.as_bytes());
     parts.extend(flags.iter().map(|f| f.as_bytes()));
     let dir = scratch_dir().join("cc").join(format!("{:016x}", fnv1a64(&parts)));
     let out = dir.join("out");
@@ -63,12 +75,12 @@ pub fn compile_c(source: &str, flags: &[&str]) -> Result<PathBuf, CompileError> 
         return Ok(out);
     }
     std::fs::create_dir_all(&dir).map_err(CompileError::Io)?;
-    let src = dir.join("src.c");
-    let tmp_src = dir.join(unique_name("src.c"));
+    let src = dir.join(file);
+    let tmp_src = dir.join(unique_name(file));
     let tmp_out = dir.join(unique_name("out"));
     std::fs::write(&tmp_src, source).map_err(CompileError::Io)?;
     std::fs::rename(&tmp_src, &src).map_err(CompileError::Io)?;
-    let result = Command::new("cc").args(flags).arg("-o").arg(&tmp_out).arg(&src).output();
+    let result = Command::new(compiler).args(flags).arg("-o").arg(&tmp_out).arg(&src).output();
     let output = result.map_err(CompileError::NoCompiler)?;
     if !output.status.success() {
         let _ = std::fs::remove_file(&tmp_out);
@@ -82,4 +94,9 @@ pub fn compile_c(source: &str, flags: &[&str]) -> Result<PathBuf, CompileError> 
 /// and return when it is missing.
 pub fn cc_available() -> bool {
     Command::new("cc").arg("--version").output().is_ok_and(|o| o.status.success())
+}
+
+/// Whether the host has a C++ compiler (`c++`) on the path.
+pub fn cxx_available() -> bool {
+    Command::new("c++").arg("--version").output().is_ok_and(|o| o.status.success())
 }

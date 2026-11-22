@@ -16,6 +16,7 @@ use crate::context::AnalysisFacts;
 use crate::data::DataCtx;
 use crate::names::{FuncName, NameTable, Names};
 use crate::resolver::ImportSpecs;
+use fd_classes::ClassIndex;
 use fd_data::DataIndex;
 use fd_data::View;
 use fd_data::index::Statics;
@@ -141,6 +142,10 @@ pub struct Session {
     /// The data index of the first run over every function.
     pub(crate) data: OnceLock<DataIndex>,
     pub(crate) statics_time: OnceLock<Duration>,
+    /// The class model (`docs/CLASSES.md`), built on first use after the statics; and the wall
+    /// time it took.
+    class_index: OnceLock<ClassIndex>,
+    pub(crate) classes_time: OnceLock<Duration>,
     /// (parent, funclet, kind) of the funclets of the image, by parent; built on first use.
     funclets: OnceLock<Vec<(FuncId, FuncId, fd_image::FuncletKind)>>,
 }
@@ -234,6 +239,8 @@ impl Session {
             statics: OnceLock::new(),
             data: OnceLock::new(),
             statics_time: OnceLock::new(),
+            class_index: OnceLock::new(),
+            classes_time: OnceLock::new(),
             funclets: OnceLock::new(),
         })
     }
@@ -306,10 +313,34 @@ impl Session {
         Names::new(&self.image, &self.program, self.name_table())
     }
 
-    /// The session's name table, built on first use (on the session's pool).
+    /// The session's name table, built on first use (on the session's pool), with the names the
+    /// class model gives functions that have none.
     pub(crate) fn name_table(&self) -> &NameTable {
-        self.name_table
-            .get_or_init(|| NameTable::build(&self.image, &self.program, self.debug.as_ref(), &self.pool))
+        self.name_table.get_or_init(|| {
+            let mut table = NameTable::build(&self.image, &self.program, self.debug.as_ref(), &self.pool);
+            table.add_derived(&self.program, self.class_index());
+            table
+        })
+    }
+
+    /// The class model of the image (`docs/CLASSES.md`): built on first use, from the image's
+    /// vtables and RTTI and the code of the functions around them, on the session's pool.
+    pub fn class_index(&self) -> &ClassIndex {
+        self.class_index.get_or_init(|| {
+            let view = self.view();
+            let statics = self.statics(&view);
+            let clock = Instant::now();
+            let input = fd_classes::Input {
+                view: &view,
+                vtables: &statics.vtables,
+                program: &self.program,
+                image: &self.image,
+                options: fd_classes::BuildOptions::default(),
+            };
+            let index = self.pool.install(|| ClassIndex::build(&input));
+            let _ = self.classes_time.set(clock.elapsed());
+            index
+        })
     }
 
     /// Builds the name table if no query did yet; whether this call built it.

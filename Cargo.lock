@@ -53,6 +53,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "fd-classes"
+version = "0.1.0"
+dependencies = [
+ "fd-core",
+ "fd-data",
+ "fd-discover",
+ "fd-image",
+ "fd-names",
+ "fd-testkit",
+ "iced-x86",
+ "rayon",
+ "rustc-hash",
+]
+
+[[package]]
 name = "fd-cli"
 version = "0.1.0"
 dependencies = [
@@ -149,6 +164,7 @@ name = "fd-pipeline"
 version = "0.1.0"
 dependencies = [
  "fd-analysis",
+ "fd-classes",
  "fd-core",
  "fd-data",
  "fd-discover",

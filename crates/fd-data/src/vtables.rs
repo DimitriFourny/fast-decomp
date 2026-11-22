@@ -117,6 +117,9 @@ impl Vtables {
         let mut next = 0u64;
         let push_run = |start: u64, end: u64, out: &mut Vtables| {
             let first = out.entries.len() as u32;
+            // Null slots in front (an abstract class's destructors, a construction vtable's):
+            // they belong to the table.
+            let start = start - 8 * null_prefix(view, start);
             let mut at = start;
             while at < end {
                 let function = match view.word(at) {
@@ -206,6 +209,31 @@ impl Vtables {
             self.tables[t].evidence.0 |= Evidence::STORED.0;
         }
     }
+}
+
+/// How many null slots (at most 2) open the Itanium table whose first function pointer is at
+/// `run`: the words just before it are 0, and before them is a header that a `_ZTV` symbol
+/// starting there names, or whose `type_info` word is a type_info. (A run of function pointers
+/// starts at the first non-null entry; without this the table's address point would be taken
+/// past its null slots, and the two zero words for an RTTI-less header.)
+fn null_prefix(view: &View<'_>, run: u64) -> u64 {
+    for k in 1..=2u64 {
+        let Some(ap) = run.checked_sub(8 * k) else { return 0 };
+        if (ap..run).step_by(8).any(|va| view.word(va) != Some(Word::Raw(0))) {
+            return 0;
+        }
+        let Some(top) = ap.checked_sub(16) else { return 0 };
+        let offset_ok = raw(view, top).map(|v| v as i64).is_some_and(|v| v <= 0 && v > -(1 << 24));
+        if !offset_ok {
+            continue;
+        }
+        let symbol = view.symbols_at(top).iter().any(|s| s.name.starts_with("_ZTV"));
+        let rtti = pointer(view, ap - 8).is_some_and(|ti| itanium_type_name(view, ti).is_some());
+        if symbol || rtti {
+            return k;
+        }
+    }
+    0
 }
 
 /// Whether the image shows C++: a table with a symbol or RTTI, a mangled symbol or import, or
@@ -389,7 +417,12 @@ fn itanium_type_name(view: &View<'_>, typeinfo: u64) -> Option<ClassName> {
     if !vptr_ok {
         return None;
     }
-    let name = pointer(view, typeinfo + 8)?;
+    let mut name = pointer(view, typeinfo + 8)?;
+    // gcc marks the name of a type with internal linkage (an anonymous namespace's) with `*`:
+    // compared by address, not by text. The class name is what follows.
+    if view.bytes_from(name).first() == Some(&b'*') {
+        name += 1;
+    }
     let len = type_name_len(view.bytes_from(name))?;
     Some(ClassName::Text { va: name, len })
 }
@@ -401,7 +434,7 @@ fn read_only(view: &View<'_>, va: u64) -> bool {
 /// The length of a mangled type name (`6Object`, `N5Godot4NodeE`, `St9exception`) at the start of
 /// `bytes`, terminated by NUL: a source name (digits, then that many characters), a nested name
 /// (`N…E`) or a standard abbreviation (`St`, `Sa`, …), with only identifier characters.
-fn type_name_len(bytes: &[u8]) -> Option<u32> {
+pub fn type_name_len(bytes: &[u8]) -> Option<u32> {
     let len = bytes.iter().take(4096).position(|&b| b == 0)?;
     let text = &bytes[..len];
     let identifier = text.iter().all(|&b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b == b'.');
@@ -529,6 +562,38 @@ mod tests {
         let table = tables.tables.iter().find(|t| t.va == 0x2010).expect("the table");
         assert_eq!(table.evidence, Evidence::RTTI);
         assert_eq!(class_name(&view, table.class), Some(&b"8Somebody"[..]));
+    }
+
+    #[test]
+    fn a_local_type_name_starts_with_a_star() {
+        // typeinfo at 0x2028 {vptr import, name -> 0x2040 "*N12_GLOBAL__N_14SameE"}.
+        let words = [0, 0x2028, 0x1000, 0, 0, 0, 0x2b00, 0x2040];
+        let (bytes, slots) = image(&words, &[(1, 0x2028), (2, 0x1000)], b"*N12_GLOBAL__N_14SameE\0");
+        let view = view(&bytes, &slots)
+            .with_import_slot(0x2028, "_ZTVN10__cxxabiv117__class_type_infoE")
+            .with_slot(0x2030, 0x2040);
+        let tables = Vtables::find(&view);
+        let table = tables.tables.iter().find(|t| t.va == 0x2010).expect("the table");
+        assert_eq!(table.evidence, Evidence::RTTI);
+        assert_eq!(class_name(&view, table.class), Some(&b"N12_GLOBAL__N_14SameE"[..]));
+    }
+
+    #[test]
+    fn null_slots_open_a_table() {
+        // [ott 0][typeinfo 0][0][0][f0][f1] behind a `_ZTV` symbol: an abstract class whose
+        // destructor slots are null. The address point is the first null slot.
+        let words: [u64; 6] = [0, 0, 0, 0, 0x1000, 0x1010];
+        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let view = view(&bytes, &[]).with_symbol(0x2000, 48, "_ZTV4Base", true);
+        let tables = Vtables::find(&view);
+        let table = &tables.tables[0];
+        assert_eq!((table.va, table.len), (0x2010, 4));
+        assert_eq!(tables.entries_of(table)[0], VtableEntry { function: 0 });
+        assert!(table.evidence.contains(Evidence::SYMBOL));
+        // Without the symbol (and without RTTI), the zero words are the header.
+        let view = super::tests::view(&bytes, &[]).with_symbol(0x9000, 0, "_ZN4Base1fEv", false);
+        let tables = Vtables::find(&view);
+        assert_eq!((tables.tables[0].va, tables.tables[0].len), (0x2020, 2));
     }
 
     #[test]

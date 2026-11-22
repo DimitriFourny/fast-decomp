@@ -1,0 +1,772 @@
+//! What functions do with vtables and `this`, read from their machine code before the
+//! function phase (the class model must exist before any function is decompiled: names,
+//! headers and the next stages use it).
+//!
+//! Two steps:
+//!
+//! 1. [`prescan`]: the bytes of every function are searched for references to an address
+//!    point: `lea r64, [rip + d]` (REX.W `8D`, ModRM `00 r 101`), and in an image whose absolute
+//!    addresses are not relocated, any 32-bit immediate equal to one. A match only makes the
+//!    function a candidate; step 2 decodes it.
+//! 2. [`walk`]: the candidates (and whatever else the caller asks for) are decoded block by
+//!    block over their control-flow graph, with a small abstract state per general register:
+//!    unknown, `this + k` (the first argument register's entry value), an address point, a
+//!    constant, or `new + k` (the result of the function's `n`-th call). The state at a block's
+//!    start is the meet over its predecessors (equal or unknown), iterated to a fixpoint (the
+//!    lattice has height 2). Recorded, in reverse postorder and instruction order:
+//!    - `Store`: an address point written as 8 bytes to `this + k` or `new + k`;
+//!    - `Call`: every call and tail call with its target and its first two argument values;
+//!    - `Return`: a `ret`, and whether `rax` holds `this` there.
+//!
+//! What is not followed (values through the stack, vector registers, memory) becomes unknown:
+//! an event can be missed, never invented. Calls clobber the ABI's volatile registers.
+
+use fd_core::{BlockEnd, FuncGraph, FuncGraphBuilder, Va};
+use fd_data::{View, Word};
+use fd_discover::{FuncId, Program};
+use iced_x86::{
+    Decoder, DecoderOptions, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register,
+};
+use rayon::prelude::*;
+
+/// Blocks of a function above which it is not walked (constructors are small).
+pub const MAX_BLOCKS: usize = 2048;
+/// Machine instructions of a function above which it is not walked.
+pub const MAX_INSTRUCTIONS: u32 = 40_000;
+
+/// The registers of a call the walker reads: the first two integer arguments, the volatile set.
+#[derive(Clone, Copy, Debug)]
+pub struct Convention {
+    pub arg0: usize,
+    pub arg1: usize,
+    /// General registers a call may change (by number: rax 0, rcx 1, rdx 2, rbx 3, rsp 4,
+    /// rbp 5, rsi 6, rdi 7, r8..r15).
+    pub volatile: u16,
+}
+
+/// System V: `rdi`, `rsi`; rax rcx rdx rsi rdi r8-r11 volatile.
+pub const SYSV: Convention = Convention { arg0: 7, arg1: 6, volatile: 0b0000_1111_1100_0111 };
+/// Win64: `rcx`, `rdx`; rax rcx rdx r8-r11 volatile.
+pub const WIN64: Convention = Convention { arg0: 1, arg1: 2, volatile: 0b0000_1111_0000_0111 };
+
+/// An abstract register value.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Val {
+    #[default]
+    Unknown,
+    /// The entry value of the first argument register, plus an offset.
+    This(i32),
+    /// An address point: index into the walk's address points.
+    Table(u32),
+    Const(i64),
+    /// The result of the function's call number `call` (in address order), plus an offset.
+    New {
+        call: u16,
+        offset: i32,
+    },
+}
+
+impl Val {
+    fn plus(self, delta: i64) -> Val {
+        let add = |k: i32| i32::try_from(i64::from(k).checked_add(delta)?).ok();
+        match self {
+            Val::This(k) => add(k).map_or(Val::Unknown, Val::This),
+            Val::New { call, offset } => add(offset).map_or(Val::Unknown, |offset| Val::New { call, offset }),
+            Val::Const(c) => c.checked_add(delta).map_or(Val::Unknown, Val::Const),
+            _ => Val::Unknown,
+        }
+    }
+}
+
+/// What a call goes to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Callee {
+    /// A function of the program (its entry).
+    Function(u64),
+    /// An import (index into `Image::imports`), called through its slot or a thunk.
+    Import(u32),
+    Indirect,
+}
+
+/// Where a stored address point goes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Base {
+    This,
+    New(u16),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Event {
+    /// `block`: the basic block (index in the function's graph), so that stores on different
+    /// paths are not taken for one sequence.
+    Store {
+        base: Base,
+        offset: i32,
+        table: u32,
+        block: u32,
+    },
+    /// `number`: the call's index among the function's calls by address (what `Val::New`
+    /// names); `u16::MAX` for a tail call.
+    Call {
+        site: u64,
+        number: u16,
+        target: Callee,
+        tail: bool,
+        arg0: Val,
+        arg1: Val,
+    },
+    Return {
+        this: bool,
+    },
+}
+
+/// The events of the walked functions.
+#[derive(Clone, Debug, Default)]
+pub struct CodeFacts {
+    /// (function entry, first event, number of events), sorted by entry.
+    pub functions: Vec<(u64, u32, u32)>,
+    pub events: Vec<Event>,
+    /// Functions not walked: too large, or a graph that does not build.
+    pub skipped: u32,
+}
+
+impl CodeFacts {
+    /// The events of the function at `entry` (empty when it was not walked).
+    pub fn of(&self, entry: u64) -> &[Event] {
+        match self.functions.binary_search_by_key(&entry, |f| f.0) {
+            Ok(i) => {
+                let (_, first, len) = self.functions[i];
+                &self.events[first as usize..(first + len) as usize]
+            }
+            Err(_) => &[],
+        }
+    }
+
+    pub fn walked(&self, entry: u64) -> bool {
+        self.functions.binary_search_by_key(&entry, |f| f.0).is_ok()
+    }
+}
+
+/// Whether the absolute 32-bit immediates of `view`'s code can be addresses (no relocations to
+/// apply, addresses below 4 GiB).
+fn absolute_addresses(view: &View<'_>) -> bool {
+    !view.relocatable() && view.span().1 <= u64::from(u32::MAX)
+}
+
+/// The functions whose bytes reference one of `aps` (sorted address points): (function,
+/// address point index), sorted, without duplicates. See the module documentation.
+pub fn prescan(view: &View<'_>, program: &Program, aps: &[u64]) -> Vec<(FuncId, u32)> {
+    let (Some(&lo), Some(&hi)) = (aps.first(), aps.last()) else { return Vec::new() };
+    let absolute = absolute_addresses(view);
+    let find = |target: u64| -> Option<u32> {
+        if target < lo || target > hi {
+            return None;
+        }
+        aps.binary_search(&target).ok().map(|i| i as u32)
+    };
+    let mut out: Vec<(FuncId, u32)> = (0..program.num_functions())
+        .into_par_iter()
+        .flat_map_iter(|i| {
+            let f = program.function(FuncId::from_u32(i as u32));
+            let mut hits: Vec<(FuncId, u32)> = Vec::new();
+            for (start, end) in f.block_ranges() {
+                let bytes = view.bytes_from(start.0);
+                let len = bytes.len().min(end.0.saturating_sub(start.0) as usize);
+                let bytes = &bytes[..len];
+                for at in 0..len {
+                    let rest = &bytes[at..];
+                    if rest.len() >= 7
+                        && (rest[0] == 0x48 || rest[0] == 0x4c)
+                        && rest[1] == 0x8d
+                        && rest[2] & 0xc7 == 0x05
+                    {
+                        let disp = i32::from_le_bytes([rest[3], rest[4], rest[5], rest[6]]);
+                        let next = start.0.wrapping_add(at as u64 + 7);
+                        if let Some(k) = find(next.wrapping_add_signed(i64::from(disp))) {
+                            hits.push((f.id(), k));
+                        }
+                    }
+                    if absolute && rest.len() >= 4 {
+                        let value = u32::from_le_bytes([rest[0], rest[1], rest[2], rest[3]]);
+                        if let Some(k) = find(u64::from(value)) {
+                            hits.push((f.id(), k));
+                        }
+                    }
+                }
+            }
+            hits.sort_unstable();
+            hits.dedup();
+            hits
+        })
+        .collect();
+    out.sort_unstable();
+    out
+}
+
+/// The state of the 16 general registers.
+type State = [Val; 16];
+
+fn reg_index(reg: Register) -> Option<usize> {
+    let full = reg.full_register();
+    let n = full.number();
+    (full.is_gpr64() && n < 16).then_some(n)
+}
+
+/// Per-thread buffers of the walk.
+struct Walker<'a> {
+    view: &'a View<'a>,
+    program: &'a Program,
+    aps: &'a [u64],
+    conv: Convention,
+    absolute: bool,
+    builder: FuncGraphBuilder,
+    graph: FuncGraph,
+    info: InstructionInfoFactory,
+    order: Vec<usize>,
+    entry_state: Vec<Option<State>>,
+    events: Vec<Event>,
+    /// The function's instructions, decoded once; per block its range there.
+    insns: Vec<Instruction>,
+    block_insns: Vec<(u32, u32)>,
+    color: Vec<u8>,
+    /// The block being walked.
+    block: u32,
+}
+
+impl<'a> Walker<'a> {
+    fn new(view: &'a View<'a>, program: &'a Program, aps: &'a [u64], conv: Convention) -> Self {
+        Walker {
+            view,
+            program,
+            aps,
+            conv,
+            absolute: absolute_addresses(view),
+            builder: FuncGraphBuilder::new(),
+            graph: FuncGraph::new(),
+            info: InstructionInfoFactory::new(),
+            order: Vec::new(),
+            entry_state: Vec::new(),
+            events: Vec::new(),
+            insns: Vec::new(),
+            block_insns: Vec::new(),
+            color: Vec::new(),
+            block: 0,
+        }
+    }
+
+    fn table(&self, value: u64) -> Option<u32> {
+        let (&lo, &hi) = (self.aps.first()?, self.aps.last()?);
+        if value < lo || value > hi {
+            return None;
+        }
+        self.aps.binary_search(&value).ok().map(|i| i as u32)
+    }
+
+    /// Walks function `id`; `false` when it is not walked.
+    fn walk(&mut self, id: FuncId) -> bool {
+        self.events.clear();
+        let f = self.program.function(id);
+        if f.num_blocks() > MAX_BLOCKS || f.num_instructions() > MAX_INSTRUCTIONS {
+            return false;
+        }
+        let t = fd_core::phase!("classes.walk.graph");
+        if f.graph(&mut self.builder, &mut self.graph).is_err() {
+            return false;
+        }
+        let loops = self.reverse_postorder();
+        drop(t);
+        let t = fd_core::phase!("classes.walk.decode");
+        self.decode();
+        drop(t);
+        let _t = fd_core::phase!("classes.walk.passes");
+        let n = self.graph.num_blocks();
+        self.entry_state.clear();
+        self.entry_state.resize(n, None);
+        let Some(entry) = self.graph.entry_block() else { return false };
+        let mut start = [Val::Unknown; 16];
+        start[self.conv.arg0] = Val::This(0);
+        self.entry_state[entry.index()] = Some(start);
+        // Without a loop, one pass in reverse postorder sees every predecessor of a block
+        // before the block.
+        if !loops {
+            self.pass(true);
+            return true;
+        }
+        // Height-2 lattice: a few rounds settle it. Each round records; the last one's events
+        // stand (states only fall, so a round without change is the fixpoint).
+        for _ in 0..6 {
+            self.events.clear();
+            if !self.pass(true) {
+                return true;
+            }
+        }
+        // Not settled (cannot happen with a height-2 lattice): nothing is claimed.
+        self.events.clear();
+        true
+    }
+
+    /// The blocks in reverse postorder; whether some edge goes back to a block on the depth
+    /// first path (a loop: one pass in this order does not settle the states).
+    fn reverse_postorder(&mut self) -> bool {
+        self.order.clear();
+        let n = self.graph.num_blocks();
+        let Some(entry) = self.graph.entry_block() else { return false };
+        // 0 new, 1 on the path, 2 done.
+        let color = &mut self.color;
+        color.clear();
+        color.resize(n, 0);
+        let mut back = false;
+        let mut stack: Vec<(usize, usize)> = vec![(entry.index(), 0)];
+        color[entry.index()] = 1;
+        while let Some(&mut (block, ref mut next)) = stack.last_mut() {
+            let succs = self.graph.succs(fd_core::FgBlock::from_u32(block as u32));
+            if let Some(edge) = succs.get(*next) {
+                *next += 1;
+                let t = edge.target.index();
+                match color[t] {
+                    0 => {
+                        color[t] = 1;
+                        stack.push((t, 0));
+                    }
+                    1 => back = true,
+                    _ => {}
+                }
+            } else {
+                color[block] = 2;
+                self.order.push(block);
+                stack.pop();
+            }
+        }
+        self.order.reverse();
+        back
+    }
+
+    /// One pass over the blocks in reverse postorder; whether a block's entry state changed.
+    /// With `record`, the events are recorded.
+    fn pass(&mut self, record: bool) -> bool {
+        let mut changed = false;
+        for k in 0..self.order.len() {
+            let b = self.order[k];
+            let Some(mut state) = self.entry_state[b] else { continue };
+            let block = fd_core::FgBlock::from_u32(b as u32);
+            let data = *self.graph.block(block);
+            self.run_block(b, data.end, data.end_kind, &mut state, record);
+            for i in 0..self.graph.succs(block).len() {
+                let t = self.graph.succs(block)[i].target.index();
+                let merged = match self.entry_state[t] {
+                    None => state,
+                    Some(old) => {
+                        let mut m = old;
+                        for (r, v) in m.iter_mut().enumerate() {
+                            if *v != state[r] {
+                                *v = Val::Unknown;
+                            }
+                        }
+                        m
+                    }
+                };
+                if self.entry_state[t] != Some(merged) {
+                    self.entry_state[t] = Some(merged);
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    /// Decodes every block once.
+    fn decode(&mut self) {
+        self.insns.clear();
+        self.block_insns.clear();
+        let mut ins = Instruction::default();
+        for b in self.graph.blocks().iter() {
+            let first = self.insns.len() as u32;
+            let bytes = self.view.bytes_from(b.start.0);
+            let len = bytes.len().min(b.end.0.saturating_sub(b.start.0) as usize);
+            let mut decoder = Decoder::with_ip(64, &bytes[..len], b.start.0, DecoderOptions::NONE);
+            while decoder.can_decode() {
+                decoder.decode_out(&mut ins);
+                if ins.is_invalid() {
+                    break;
+                }
+                self.insns.push(ins);
+            }
+            self.block_insns.push((first, self.insns.len() as u32));
+        }
+    }
+
+    fn run_block(&mut self, b: usize, end: Va, end_kind: BlockEnd, state: &mut State, record: bool) {
+        self.block = b as u32;
+        let (first, last) = self.block_insns[b];
+        for k in first..last {
+            let ins = self.insns[k as usize];
+            let is_last = ins.next_ip() >= end.0;
+            self.step(&ins, is_last, end_kind, state, record);
+        }
+    }
+
+    fn value(&self, state: &State, ins: &Instruction, op: u32) -> Val {
+        match ins.op_kind(op) {
+            OpKind::Register => match reg_index(ins.op_register(op)) {
+                Some(r) if ins.op_register(op).is_gpr64() => state[r],
+                Some(r) if ins.op_register(op).is_gpr32() => match state[r] {
+                    Val::Const(c) => Val::Const(c & 0xffff_ffff),
+                    _ => Val::Unknown,
+                },
+                _ => Val::Unknown,
+            },
+            OpKind::Immediate8
+            | OpKind::Immediate16
+            | OpKind::Immediate32
+            | OpKind::Immediate64
+            | OpKind::Immediate8to16
+            | OpKind::Immediate8to32
+            | OpKind::Immediate8to64
+            | OpKind::Immediate32to64 => {
+                let imm = ins.immediate(op);
+                if let Some(t) = self.table(imm)
+                    && self.address_ok(ins)
+                {
+                    return Val::Table(t);
+                }
+                Val::Const(imm as i64)
+            }
+            _ => Val::Unknown,
+        }
+    }
+
+    /// Whether an absolute immediate or displacement of `ins` may be an address.
+    fn address_ok(&self, ins: &Instruction) -> bool {
+        self.absolute || !self.view.slots_in(ins.ip(), ins.next_ip()).is_empty()
+    }
+
+    /// `[base + disp]` with no index and no segment: the base's value plus the displacement.
+    fn address(&self, state: &State, ins: &Instruction) -> Val {
+        if ins.memory_index() != Register::None || ins.segment_prefix() != Register::None {
+            return Val::Unknown;
+        }
+        match reg_index(ins.memory_base()) {
+            Some(r) if ins.memory_base().is_gpr64() => state[r].plus(ins.memory_displacement64() as i64),
+            _ => Val::Unknown,
+        }
+    }
+
+    fn call_target(&self, ins: &Instruction) -> Callee {
+        if let Some(import) = self.program.import_at(Va(ins.ip())) {
+            return Callee::Import(import);
+        }
+        match ins.op0_kind() {
+            OpKind::NearBranch64 => {
+                let target = ins.near_branch_target();
+                match self
+                    .program
+                    .function_at(Va(target))
+                    .and_then(|f| self.program.function(f).thunk_import())
+                {
+                    Some(import) => Callee::Import(import),
+                    None => Callee::Function(target),
+                }
+            }
+            _ => Callee::Indirect,
+        }
+    }
+
+    fn call_index(&self, site: u64) -> u16 {
+        let calls = self.graph.all_calls();
+        let i = calls.partition_point(|c| c.va.0 < site);
+        u16::try_from(i).unwrap_or(u16::MAX)
+    }
+
+    fn step(&mut self, ins: &Instruction, last: bool, end_kind: BlockEnd, state: &mut State, record: bool) {
+        let conv = self.conv;
+        match ins.mnemonic() {
+            Mnemonic::Call => {
+                let target = self.call_target(ins);
+                let (arg0, arg1) = (state[conv.arg0], state[conv.arg1]);
+                let number = self.call_index(ins.ip());
+                if record {
+                    self.events.push(Event::Call { site: ins.ip(), number, target, tail: false, arg0, arg1 });
+                }
+                for (r, v) in state.iter_mut().enumerate() {
+                    if conv.volatile & (1 << r) != 0 {
+                        *v = Val::Unknown;
+                    }
+                }
+                state[0] = Val::New { call: number, offset: 0 };
+                return;
+            }
+            Mnemonic::Jmp
+                if last && matches!(end_kind, BlockEnd::TailCall { .. } | BlockEnd::CondTailCall { .. }) =>
+            {
+                if record {
+                    let target = self.call_target(ins);
+                    let (arg0, arg1) = (state[conv.arg0], state[conv.arg1]);
+                    self.events.push(Event::Call {
+                        site: ins.ip(),
+                        number: u16::MAX,
+                        target,
+                        tail: true,
+                        arg0,
+                        arg1,
+                    });
+                }
+                return;
+            }
+            Mnemonic::Ret => {
+                if record {
+                    self.events.push(Event::Return { this: state[0] == Val::This(0) });
+                }
+                return;
+            }
+            _ => {}
+        }
+        if record
+            && ins.mnemonic() == Mnemonic::Mov
+            && ins.op0_kind() == OpKind::Memory
+            && ins.memory_size().size() == 8
+        {
+            let base = self.address(state, ins);
+            if let Val::Table(table) = self.value(state, ins, 1) {
+                match base {
+                    Val::This(offset) => {
+                        self.events.push(Event::Store { base: Base::This, offset, table, block: self.block })
+                    }
+                    Val::New { call, offset } => self.events.push(Event::Store {
+                        base: Base::New(call),
+                        offset,
+                        table,
+                        block: self.block,
+                    }),
+                    _ => {}
+                }
+            }
+        }
+        // Register writes.
+        if ins.op_count() == 0 || ins.op0_kind() != OpKind::Register {
+            self.clobber_written(ins, state);
+            return;
+        }
+        let dst = ins.op0_register();
+        let Some(d) = reg_index(dst) else {
+            self.clobber_written(ins, state);
+            return;
+        };
+        let wide = dst.is_gpr64();
+        let narrow32 = dst.is_gpr32();
+        let new = match (ins.mnemonic(), ins.op_count()) {
+            (Mnemonic::Mov, 2) if ins.op1_kind() == OpKind::Memory => {
+                // A load of a pointer slot holding an address point (`mov rax, [rip+got]`).
+                if wide && ins.is_ip_rel_memory_operand() {
+                    match self.view.word(ins.ip_rel_memory_address()) {
+                        Some(Word::Slot(t)) => self.table(t).map_or(Val::Unknown, Val::Table),
+                        _ => Val::Unknown,
+                    }
+                } else {
+                    Val::Unknown
+                }
+            }
+            (Mnemonic::Mov, 2) if wide => self.value(state, ins, 1),
+            (Mnemonic::Mov, 2) if narrow32 => match self.value(state, ins, 1) {
+                Val::Const(c) => Val::Const(c & 0xffff_ffff),
+                Val::Table(t) if ins.op1_kind() != OpKind::Register => Val::Table(t),
+                _ => Val::Unknown,
+            },
+            (Mnemonic::Lea, 2) if wide => {
+                if ins.is_ip_rel_memory_operand() {
+                    self.table(ins.ip_rel_memory_address()).map_or(Val::Unknown, Val::Table)
+                } else if ins.memory_base() == Register::None
+                    && ins.memory_index() == Register::None
+                    && self.address_ok(ins)
+                {
+                    self.table(ins.memory_displacement64()).map_or(Val::Unknown, Val::Table)
+                } else {
+                    self.address(state, ins)
+                }
+            }
+            (Mnemonic::Add | Mnemonic::Sub, 2) if wide => match self.value(state, ins, 1) {
+                Val::Const(c) if ins.op1_kind() != OpKind::Register => {
+                    let delta = if ins.mnemonic() == Mnemonic::Sub { c.checked_neg() } else { Some(c) };
+                    delta.map_or(Val::Unknown, |delta| state[d].plus(delta))
+                }
+                _ => Val::Unknown,
+            },
+            (Mnemonic::Xor | Mnemonic::Sub, 2)
+                if ins.op1_kind() == OpKind::Register
+                    && reg_index(ins.op1_register()) == Some(d)
+                    && (wide || narrow32) =>
+            {
+                Val::Const(0)
+            }
+            _ => {
+                self.clobber_written(ins, state);
+                return;
+            }
+        };
+        // Other registers the instruction writes (none for these forms).
+        state[d] = new;
+    }
+
+    /// Every general register `ins` writes becomes unknown: its first operand when that is a
+    /// register, and for the few instructions that write others implicitly, what iced's
+    /// instruction information lists.
+    fn clobber_written(&mut self, ins: &Instruction, state: &mut State) {
+        if implicit_writer(ins.mnemonic()) {
+            let info = self.info.info(ins);
+            for used in info.used_registers() {
+                if matches!(
+                    used.access(),
+                    OpAccess::Write | OpAccess::CondWrite | OpAccess::ReadWrite | OpAccess::ReadCondWrite
+                ) && let Some(r) = reg_index(used.register())
+                {
+                    state[r] = Val::Unknown;
+                }
+            }
+            return;
+        }
+        if ins.op_count() > 0
+            && ins.op0_kind() == OpKind::Register
+            && !reads_only_first(ins.mnemonic())
+            && let Some(r) = reg_index(ins.op0_register())
+        {
+            state[r] = Val::Unknown;
+        }
+    }
+}
+
+/// Instructions whose first operand, a general register, is only read.
+fn reads_only_first(m: Mnemonic) -> bool {
+    use Mnemonic::*;
+    matches!(m, Cmp | Test | Bt | Push | Out | Jmp | Verr | Verw | Lldt | Ltr | Lmsw | Clflush | Prefetchw)
+}
+
+/// Instructions that write a general register other than their first operand (or have no
+/// explicit operand and write one): the rest write at most their first operand
+/// ([`reads_only_first`]: not even that).
+fn implicit_writer(m: Mnemonic) -> bool {
+    use Mnemonic::*;
+    matches!(
+        m,
+        Mul | Imul
+            | Div
+            | Idiv
+            | Cwd
+            | Cdq
+            | Cqo
+            | Cbw
+            | Cwde
+            | Cdqe
+            | Xchg
+            | Xadd
+            | Cmpxchg
+            | Cmpxchg8b
+            | Cmpxchg16b
+            | Cpuid
+            | Rdtsc
+            | Rdtscp
+            | Rdrand
+            | Rdseed
+            | Rdpid
+            | Rdpmc
+            | Rdmsr
+            | Xgetbv
+            | Syscall
+            | Sysenter
+            | Movsb
+            | Movsw
+            | Movsd
+            | Movsq
+            | Stosb
+            | Stosw
+            | Stosd
+            | Stosq
+            | Lodsb
+            | Lodsw
+            | Lodsd
+            | Lodsq
+            | Scasb
+            | Scasw
+            | Scasd
+            | Scasq
+            | Cmpsb
+            | Cmpsw
+            | Cmpsd
+            | Cmpsq
+            | Insb
+            | Insw
+            | Insd
+            | Outsb
+            | Outsw
+            | Outsd
+            | In
+            | Lahf
+            | Loop
+            | Loope
+            | Loopne
+            | Jrcxz
+            | Jecxz
+            | Enter
+            | Leave
+            | Pushf
+            | Popf
+            | Pushfq
+            | Popfq
+            | Xlatb
+            | Mulx
+            | Rdfsbase
+            | Rdgsbase
+            | Pcmpistri
+            | Pcmpestri
+            | Pcmpistrm
+            | Pcmpestrm
+            | Vpcmpistri
+            | Vpcmpestri
+            | Crc32
+            | Monitor
+            | Mwait
+            | Xsave
+            | Xrstor
+            | Xsaveopt
+            | Xsavec
+            | Xsaves
+            | Xrstors
+            | Rdsspq
+            | Rdsspd
+    )
+}
+
+/// Walks `functions` (any order, duplicates allowed) on the current rayon pool.
+pub fn walk(
+    view: &View<'_>,
+    program: &Program,
+    aps: &[u64],
+    conv: Convention,
+    functions: &[FuncId],
+) -> CodeFacts {
+    let mut ids = functions.to_vec();
+    ids.sort_unstable();
+    ids.dedup();
+    let results: Vec<Option<(u64, Vec<Event>)>> = ids
+        .par_iter()
+        .map_init(
+            || Walker::new(view, program, aps, conv),
+            |w, &id| {
+                if !w.walk(id) {
+                    return None;
+                }
+                Some((program.function(id).entry().0, w.events.clone()))
+            },
+        )
+        .collect();
+    let mut facts = CodeFacts::default();
+    for r in results {
+        match r {
+            Some((entry, events)) => {
+                let first = facts.events.len() as u32;
+                facts.events.extend(events);
+                facts.functions.push((entry, first, facts.events.len() as u32 - first));
+            }
+            None => facts.skipped += 1,
+        }
+    }
+    facts
+}

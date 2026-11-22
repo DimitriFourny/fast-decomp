@@ -131,12 +131,42 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "xrefs",
-        usage: "xrefs FILE (--address VA | --function NAME | --string TEXT) [--jobs N]",
+        usage: "xrefs FILE (--address VA | --function NAME | --string TEXT | --class NAME) [--jobs N]",
         about: "Cross references: who uses an address (and calls it, when it is a function); what a\n\
-                function uses and who calls it; who uses the strings containing TEXT. Analyses every\n\
-                function (no text is written).",
-        flags: &[("--address", true), ("--function", true), ("--string", true), JOBS, PDB, NO_DEBUG],
+                function uses and who calls it (NAME may be a name the class model gives,\n\
+                `Window::vf12`); who uses the strings containing TEXT; who uses a class's vtables and\n\
+                calls its constructor and destructor candidates. Analyses every function (no text is\n\
+                written).",
+        flags: &[
+            ("--address", true),
+            ("--function", true),
+            ("--string", true),
+            ("--class", true),
+            JOBS,
+            PDB,
+            NO_DEBUG,
+        ],
         run: cmd_xrefs,
+    },
+    Command {
+        name: "classes",
+        usage: "classes FILE [--name SUBSTR] [--tree] [--jobs N]",
+        about: "The C++ classes of the image (classes.tsv's rows): bases, vtables, slot count, size,\n\
+                constructor and destructor candidates. --name keeps the classes whose name contains\n\
+                SUBSTR (case-insensitive); --tree prints the hierarchy as an indented tree (with\n\
+                --name: the matching classes, their bases and their derived classes). Needs no\n\
+                decompilation (docs/CLASSES.md).",
+        flags: &[("--name", true), ("--tree", false), JOBS, PDB, NO_DEBUG],
+        run: cmd_classes,
+    },
+    Command {
+        name: "class",
+        usage: "class FILE (--name NAME | --id N) [--jobs N]",
+        about: "One class: bases, derived classes, vtables, every slot with its function and owner,\n\
+                constructor and destructor candidates, and the functions that refer to its vtables.\n\
+                NAME is the demangled name, the C identifier or the RTTI name, exactly.",
+        flags: &[("--name", true), ("--id", true), JOBS, PDB, NO_DEBUG],
+        run: cmd_class,
     },
     Command {
         name: "vtables",
@@ -832,21 +862,91 @@ fn cmd_strings(args: &Args) -> Result<ExitCode, Failure> {
 
 fn cmd_xrefs(args: &Args) -> Result<ExitCode, Failure> {
     let session = open_session(args)?;
-    let query = match (args.value("--address"), args.value("--function"), args.value("--string")) {
-        (Some(text), None, None) => fd_pipeline::XrefQuery::Address(
+    let query = match (
+        args.value("--address"),
+        args.value("--function"),
+        args.value("--string"),
+        args.value("--class"),
+    ) {
+        (Some(text), None, None, None) => fd_pipeline::XrefQuery::Address(
             parse_number(text).ok_or_else(|| usage_error(format!("--address: not an address: {text}")))?,
         ),
-        (None, Some(_), None) => fd_pipeline::XrefQuery::Function(select(&session, args)?),
-        (None, None, Some(text)) => fd_pipeline::XrefQuery::String(text),
+        (None, Some(_), None, None) => fd_pipeline::XrefQuery::Function(select(&session, args)?),
+        (None, None, Some(text), None) => fd_pipeline::XrefQuery::String(text),
+        (None, None, None, Some(name)) => {
+            fd_pipeline::XrefQuery::Class(select_class(&session, Some(name), None)?)
+        }
         _ => {
             return Err(usage_error(
-                "xrefs: give exactly one of --address VA, --function NAME and --string TEXT",
+                "xrefs: give exactly one of --address VA, --function NAME, --string TEXT and --class NAME",
             ));
         }
     };
     let index = data_index(&session)?;
     let view = session.view();
     print_with(|buffer| fd_pipeline::write_xref_report(buffer, &session, &view, index, query))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The class `--name` (exactly: demangled, identifier or raw) or `--id` names.
+fn select_class(
+    session: &Session,
+    name: Option<&str>,
+    id: Option<u64>,
+) -> Result<fd_pipeline::fd_classes::ClassId, Failure> {
+    let classes = session.class_index();
+    if let Some(id) = id {
+        let id = fd_pipeline::fd_classes::ClassId(u32::try_from(id).unwrap_or(u32::MAX));
+        return match classes.get(id) {
+            Some(_) => Ok(id),
+            None => Err(usage_error(format!("{}: no class with id {}", "class", id.0))),
+        };
+    }
+    let Some(name) = name else { return Err(usage_error("class: give --name NAME or --id N")) };
+    let found = classes.find(name);
+    match found.as_slice() {
+        [one] => Ok(*one),
+        [] => {
+            let similar = fd_pipeline::matching_classes(session, Some(name));
+            let mut message = format!("no class named `{name}`");
+            if !similar.is_empty() {
+                message.push_str("; classes whose name contains it:");
+                for &c in similar.iter().take(10) {
+                    message.push_str(&format!("\n  {} (id {})", classes.class(c).name, c.0));
+                }
+            }
+            Err(Failure { message, code: EXIT_USAGE })
+        }
+        several => {
+            let mut message = format!("{} classes are named `{name}` (use --id):", several.len());
+            for &c in several {
+                message.push_str(&format!(
+                    "\n  id {}: {} ({})",
+                    c.0,
+                    classes.class(c).name,
+                    classes.class(c).ident
+                ));
+            }
+            Err(Failure { message, code: EXIT_USAGE })
+        }
+    }
+}
+
+fn cmd_classes(args: &Args) -> Result<ExitCode, Failure> {
+    let session = open_session(args)?;
+    let ids = fd_pipeline::matching_classes(&session, args.value("--name"));
+    print_with(|buffer| fd_pipeline::write_class_list(buffer, &session, &ids, args.has("--tree")))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_class(args: &Args) -> Result<ExitCode, Failure> {
+    let session = open_session(args)?;
+    let id = match args.value("--id") {
+        Some(_) => Some(args.number("--id", 0)?),
+        None => None,
+    };
+    let class = select_class(&session, args.value("--name"), id)?;
+    print_with(|buffer| fd_pipeline::write_class_page(buffer, &session, class))?;
     Ok(ExitCode::SUCCESS)
 }
 

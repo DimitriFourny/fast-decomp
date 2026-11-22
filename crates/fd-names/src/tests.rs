@@ -389,7 +389,7 @@ fn msvc_names() {
 #[test]
 fn rtti_class_names() {
     let mut d = Demangler::new();
-    let cases: [(&[u8], &str, &str); 7] = [
+    let cases: [(&[u8], &str, &str); 10] = [
         (b"9Separator", "Separator", "Separator"),
         (b"N5Godot4NodeE", "Godot::Node", "Godot__Node"),
         (b"St9type_info", "std::type_info", "std__type_info"),
@@ -397,6 +397,10 @@ fn rtti_class_names() {
         (b"6VectorIiE", "Vector<int>", "Vector_int"),
         (b".?AVWindow@@", "Window", "Window"),
         (b".?AV?$Pool@UStation@@$0BAA@@@", "Pool<struct Station, 256>", "Pool_struct_Station_256"),
+        // Plain names, read without the demangler (it refuses a name ending in a digit).
+        (b".?AVI2@@", "I2", "I2"),
+        (b".?AUInner@Outer@ns@@", "ns::Outer::Inner", "ns__Outer__Inner"),
+        (b".?AVSpriteLoader8bpp@@", "SpriteLoader8bpp", "SpriteLoader8bpp"),
     ];
     for (raw, full, ident) in cases {
         let n = d.rtti_class(raw).unwrap_or_else(|| panic!("{}", String::from_utf8_lossy(raw)));

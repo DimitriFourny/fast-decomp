@@ -1,7 +1,7 @@
 # fast-decomp: the command-line tool
 
 `crates/fd-cli` builds the `fast-decomp` binary on top of `fd-pipeline` ([PIPELINE.md](PIPELINE.md)).
-Arguments are parsed by hand (eleven commands with a few flags each; no dependency).
+Arguments are parsed by hand (thirteen commands with a few flags each; no dependency).
 
 ```sh
 cargo build --release -p fd-cli          # target/release/fast-decomp
@@ -26,8 +26,9 @@ x86-64 only, the image is Aarch64`.
 
 **Function selection** (`disasm`, `ir`, `decompile`, `xrefs`): `--function NAME` is a name in any
 of its forms, exactly (case-sensitive): raw (the symbol, export or debug name, the import name of
-an import thunk, `sub_<hex>`), demangled (`Rect::area() const`), short (`Rect::area`) or the C
-identifier (`Rect__area`). When no function has the name, the error lists up to ten functions
+an import thunk, `sub_<hex>`, a name the class model gives: `Window::vf12`, `Label::~Label`),
+demangled (`Rect::area() const`), short (`Rect::area`) or the C identifier (`Rect__area`,
+`Window__vf12`). When no function has the name, the error lists up to ten functions
 whose name, in any form, contains it; when several do (overloads by their short name, static
 functions of two files), it lists their addresses, demangled names and C names (use `--address`
 or a form that is unique, such as the C name). `--address VA` is the entry or any address inside the function.
@@ -65,7 +66,8 @@ Mach-O arm64 images are described; their functions are not discovered yet.
 code in its blocks), instructions, name (raw), flags (`noreturn`, `import-thunk`, `invalid-code`,
 `unknown-flow`, `unresolved-jump`, `dangling-exit`, `unproven-table`, `overlaps-other`), `c_name`
 (the identifier the C text uses), `demangled`, `source` (`symbol`, `export`, `import`, `pdb`,
-`dwarf`; `-` without a name). `--name` keeps functions whose name in any form (raw, demangled,
+`dwarf`, `vtable` for a name the class model derives, [CLASSES.md](CLASSES.md); `-` without a
+name). `--name` keeps functions whose name in any form (raw, demangled,
 short, identifier) contains `SUBSTR`, case-insensitive. JSON adds `c_name`, `demangled`, `short`,
 `source`.
 
@@ -191,7 +193,8 @@ every function (or those whose name contains `SUBSTR`, case-insensitive).
   recovered structures of the image, merged; each function file also declares the views it
   uses, docs/TYPES.md); when every function is exported (no `--name`), also the data index
   ([DATA.md](DATA.md)): `strings.tsv`, `globals.tsv`, `xrefs.tsv`, `vtables.tsv` and
-  `globals.h` (below). Exporting into an earlier export
+  `globals.h`, and the class model ([CLASSES.md](CLASSES.md)): `classes.tsv` and `methods.tsv`
+  (below). Exporting into an earlier export
   replaces its `functions/` tree; a non-empty directory without `index.tsv` is refused.
 - `--single-file`: `PATH` is one `.c` file with every function in address order, starting with
   `#include "fd_prelude.h"`, `#include "globals.h"` (when every function is exported) and the
@@ -219,17 +222,22 @@ C-escaped and quoted (`"…"`, `u"…"` for UTF-16); a field never holds a tab o
 | `strings.tsv` | `address`, `encoding` (`utf8`/`utf16`), `length` (bytes, without the terminator), `referenced` (`yes`: some function uses the address; `no`: plausible text found by scanning), `section` (`rodata`, `data`, `relro`), `text`, `functions` (those using the address) |
 | `globals.tsv` | `address`, `name` (the identifier of the data symbol, `vtable_<class>`, else `g_<hex>`), `section` (`rodata`, `data`, `relro`, `bss`), `size` (of the symbol, 0 when unknown), `widths` (access sizes in bytes, `-` for address uses only), `access` (`read`, `write`, `addr`, `arg`, `stored`, `indexed`, joined by `\|`), `functions`, `demangled` (of a mangled symbol, `vtable for <class>`, else `-`) |
 | `xrefs.tsv` | `function` (address), `name`, `address` (what it uses or calls), `kind` (as `access`, plus `call` and `tail` from discovery's call graph and from calls a fold made direct), `widths`, `target` (the function, the quoted string, the vtable's class, the global's name, `name+0x…` inside an object, else `-`) |
-| `vtables.tsv` | `table` (address point), `class` (demangled: `Rect`, `Godot::Node`, `Widget`; else as written; `-` when unknown), `evidence` (`symbol`, `rtti`, `msvc`, `layout`, `stored`, comma-joined), `slot`, `function` (address; `-` for a pure-virtual import), `name` (the function's short demangled name, `Rect::area`), `installers` (functions storing the table into an object), `class_raw` (`4Rect`, `N5Godot4NodeE`, `.?AVWidget@@`), `c_name` (`vtable_Rect`) |
+| `vtables.tsv` | `table` (address point), `class` (demangled: `Rect`, `Godot::Node`, `Widget`; else as written; `-` when unknown), `evidence` (`symbol`, `rtti`, `msvc`, `layout`, `stored`, comma-joined), `slot`, `function` (address; `-` for a pure-virtual import), `name` (the function's short demangled name, `Rect::area`), `installers` (functions storing the table into an object), `class_raw` (`4Rect`, `N5Godot4NodeE`, `.?AVWidget@@`), `c_name` (`vtable_Rect`), `class_id` (the class of `classes.tsv` the table belongs to; `-` for a table the class model leaves out: a construction vtable, a duplicate, the continuation of a table split by null slots) |
+| `classes.tsv` | one line per class, by id: `id`, `name` (demangled; `class_<hex of the primary vtable>` without one), `name_source` (`rtti`, `symbol`: a `_ZTV` symbol, `address`), `hierarchy` (`rtti`: the RTTI lists the bases; `likely`: inferred; `unknown`), `bases` (`id@0xoffset`, `virtual id@?` for a virtual base at a run-time offset, `(likely:evidence)` after an inferred one: `store-order`, `structor-call`, `shape`, `subobject`), `tables` (`address@0xsubobject offset`), `slots` (of the primary table), `size` (bytes, `likely`; `-`), `constructors`, `destructors` (C names of the candidates, all `likely`), `abstract` (`yes`: a slot is pure or null), `raw` (the RTTI or `_ZTV` name), `c_name` (the class's identifier) |
+| `methods.tsv` | one line per slot of every class table, by class, table, slot: `class_id`, `class`, `table` (address point), `offset` (subobject), `slot`, `function` (address; `-` for a pure-virtual import or a null slot), `name` (its C name), `owner` (class id of the most-base class with the same function in that slot; `-` for pure slots, thunks and unknown ones), `kind` (`introduced`, `override`, `inherited`, `pure`, `destructor`, `deleting-destructor`, `thunk-0x10` with the adjustment it adds to `this`, `unknown`), `status` (`rtti` or `likely`), `folded` (`yes`: one body in the slots of unrelated classes, owner ambiguous), `target` (a thunk's target, C name; `-`) |
 
 `globals.h` declares every global as the C text uses it: `extern [const] uint32_t name;` by access
 width, `uint8_t name[size]` (or `[]`) for several widths or indexed access, with its address and
 section in a comment; it includes `fd_prelude.h`.
 
 Function headers gain, when they apply: `strings:` and `globals:` (at most 16 each, with the
-address, the text or name, the kinds and widths), `vtable slots:` (`slot 2 of 0x5d10 Rect
-[symbol,rtti]`), for a function without a name ` * known as (from vtables, not a symbol): slot 36
-of VSeparator`, for one that stores a vtable ` * installs the vtable of (likely a constructor or
-destructor): Label`, and the premise `P5 N loads from read-only memory folded`.
+address, the text or name, the kinds and widths), the class model's roles (at most 4:
+` * class: Control (slot 35, overrides Node::vf35; also inherited by 313 classes)`, ` * class:
+thunk in slot 2 of the table of Multi for its subobject at +0x10: adds -0x10 to this, then
+Multi::a2()`, ` * constructor candidate of Label [likely: installs, after-alloc]`, ` * destructor
+of Label (deleting) [likely: installs, slot, frees]`, ` * class: one body in the slots of unrelated
+classes (identical code; owner ambiguous): A slot 3, B slot 7, …`), `vtable slots:` (`slot 2 of
+0x5d10 Rect [symbol,rtti]`), and the premise `P5 N loads from read-only memory folded`.
 
 ## strings
 
@@ -251,7 +259,7 @@ from code: `referenced no`.)
 
 ## xrefs
 
-`xrefs FILE (--address VA | --function NAME | --string TEXT) [--jobs N]`: rows `direction`
+`xrefs FILE (--address VA | --function NAME | --string TEXT | --class NAME) [--jobs N]`: rows `direction`
 (`from`: a function using the address; `to`: what the function uses), `function` (address),
 `name`, `address`, `kind`, `widths`, `target`, as in `xrefs.tsv`.
 
@@ -260,6 +268,9 @@ from code: `referenced no`.)
 - `--function NAME`: its callees and everything it uses, then its callers.
 - `--string TEXT`: the functions using each string whose text contains `TEXT` (ignoring ASCII
   case).
+- `--class NAME`: every function using one of the class's vtables (constructors, destructors,
+  vptr comparisons), then the callers of its constructor and destructor candidates. `NAME` as for
+  `class`. A virtual method by the name the model gives it: `--function Window::vf12`.
 
 ## vtables
 
@@ -272,11 +283,42 @@ table	class	evidence	slot	function	name	installers	class_raw	c_name
 ...
 ```
 
+## classes
+
+`classes FILE [--name SUBSTR] [--tree] [--jobs N]`: the C++ classes of the image, the rows of
+`classes.tsv` (with its header line); `--name` keeps the classes whose name (demangled, C
+identifier or raw) contains `SUBSTR`, ignoring ASCII case. `--tree` prints the hierarchy as an
+indented tree instead: each class under its first base, with its slot count, its size when known,
+`bases likely` for an inferred hierarchy, `abstract`, and its other bases; with `--name`, the
+matching classes, their ancestors and their descendants. The class model needs no decompilation
+(discovery, the vtables and a scan of the code around them: [CLASSES.md](CLASSES.md)), so this is
+about the time of `info`.
+
+```
+$ fast-decomp classes big/godot-win64.exe --tree --name HSeparator
+Object [38 slots, 336 bytes]
+  Node [51 slots, 992 bytes]
+    CanvasItem [87 slots, 1352 bytes, abstract]
+      Control [102 slots, 2360 bytes]
+        Separator [102 slots, 2384 bytes]
+          HSeparator [102 slots, 2384 bytes]
+```
+
+## class
+
+`class FILE (--name NAME | --id N) [--jobs N]`: one class: its names and RTTI, hierarchy status,
+size, bases (offset, status and evidence), derived classes, and per vtable (address point,
+subobject offset) every slot with its function, name, owner and kind, the functions that refer
+to the table, then the constructor and destructor candidates with their evidence. `NAME` is the
+demangled name, the C identifier or the RTTI name, exactly; when several classes have it (two
+anonymous namespaces), the error lists their ids.
+
 ## bench
 
 `bench FILE [--jobs N] [--repeat N] [--json] [--no-demand] [--no-types] [--no-unthread] [--profile]`: load, discovery and every function into a null
 sink; prints the wall time per phase (`names`: reading debug information and building the name
-table, what it adds to the run; `statics`: the data statics built beside it; `of which demand`:
+table, what it adds to the run; `statics`: the data statics built beside it; `classes`: the
+class model, after the statics; `of which demand`:
 return demand's second pass; `merge types`: the structure merge), the thread time per stage and of the driver, the critical
 path, the process CPU time, functions/s, machine instructions/s, peak RSS, output size, and the
 counters of what was not understood. `--repeat N` reports the fastest of N complete runs. `--json`

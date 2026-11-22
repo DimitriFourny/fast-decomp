@@ -41,7 +41,9 @@ fn s(path: &Path) -> &str {
 #[test]
 fn help_and_usage_errors() {
     let help = ok(&["--help"]);
-    for command in ["info", "functions", "disasm", "ir", "decompile", "export", "bench", "selfcheck"] {
+    for command in
+        ["info", "functions", "disasm", "ir", "decompile", "export", "classes", "class", "bench", "selfcheck"]
+    {
         assert!(help.contains(&format!("  {command} FILE")), "{command} missing from the help");
         let text = ok(&[command, "--help"]);
         assert!(text.starts_with(&format!("usage: fast-decomp {command} FILE")), "{text}");
@@ -201,4 +203,62 @@ fn bench_and_selfcheck() {
     assert!(check.ends_with("PASS\n"), "{check}");
     let sample = ok(&["selfcheck", s(&file), "--sample", "5"]);
     assert!(sample.contains(": 5 functions checked"), "{sample}");
+}
+
+/// A small C++ program: a chain `Shape` → `Rect` → `Square` and a class with two bases.
+const CXX: &str = r#"
+#include <cstdio>
+struct Shape { int id; Shape(); virtual ~Shape(); virtual int area(); virtual int sides(); };
+__attribute__((noinline)) Shape::Shape() : id(1) {}
+Shape::~Shape() { std::puts("~Shape"); }
+int Shape::area() { return id * 3; }
+int Shape::sides() { return id * 5 + 1; }
+struct Rect : Shape { int w; Rect(); ~Rect() override; int area() override; virtual int width(); };
+__attribute__((noinline)) Rect::Rect() : w(2) { std::puts("Rect"); }
+Rect::~Rect() { std::puts("~Rect"); }
+int Rect::area() { return w * 7 + 2; }
+int Rect::width() { return w * 9 + 3; }
+struct Named { virtual ~Named() {} virtual const char *name() { return "named"; } };
+struct Square : Rect, Named { const char *name() override { return "square"; } };
+__attribute__((noinline)) Shape *make(int i) { if (i == 1) return new Rect; if (i == 2) return new Square; return new Shape; }
+int main(int argc, char **) { Shape *s = make(argc); int r = s->area() + s->sides(); delete s; std::printf("%d\n", r); }
+"#;
+
+fn cxx_fixture(flags: &[&str]) -> Option<PathBuf> {
+    if !fd_testkit::cc::cxx_available() {
+        eprintln!("skipped: no host c++");
+        return None;
+    }
+    Some(fd_testkit::cc::compile_cxx(CXX, flags).expect("compile the C++ fixture"))
+}
+
+#[test]
+fn classes_class_and_their_names() {
+    let (Some(full), Some(stripped)) = (cxx_fixture(&["-O2"]), cxx_fixture(&["-O2", "-s"])) else { return };
+    let tree = ok(&["classes", s(&full), "--tree"]);
+    assert!(tree.contains("Shape [4 slots"), "{tree}");
+    assert!(tree.contains("\n  Rect [5 slots"), "{tree}");
+    // Itanium repeats the override of `Named::name` in Square's primary table: 6 slots.
+    assert!(tree.contains("\n    Square [6 slots, 24 bytes] (also derives from Named)"), "{tree}");
+    let rows = ok(&["classes", s(&full), "--name", "rect"]);
+    assert!(rows.starts_with("id\tname\tname_source\thierarchy\tbases"), "{rows}");
+    assert_eq!(rows.lines().count(), 2, "{rows}");
+    let page = ok(&["class", s(&full), "--name", "Square"]);
+    assert!(page.contains("  Rect at +0x0 [rtti]") && page.contains("  Named at +0x10 [rtti]"), "{page}");
+    assert!(page.contains("for the subobject at +0x10"), "{page}");
+    let missing = fast_decomp(&["class", s(&full), "--name", "Squar"]);
+    assert_eq!(missing.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("Square (id"));
+    // Stripped: the functions only the vtables know get the model's names, which select them.
+    let functions = ok(&["functions", s(&stripped), "--name", "Rect::"]);
+    assert!(functions.lines().any(|l| l.contains("\tRect__vf4\tRect::vf4\tvtable")), "{functions}");
+    let text = ok(&["decompile", s(&stripped), "--function", "Rect::vf4"]);
+    assert!(text.starts_with("/* Rect::vf4 @ "), "{text}");
+    assert!(text.contains(" * name: Rect::vf4 (vtable); C name Rect__vf4"), "{text}");
+    assert!(text.contains(" * class: Rect (slot 4, introduced; also inherited by 1 class)"), "{text}");
+    let dtor = ok(&["decompile", s(&stripped), "--function", "Rect__deleting_dtor"]);
+    assert!(dtor.contains(" * destructor of Rect (deleting) [likely:"), "{dtor}");
+    // A class's cross references: who installs its vtables, who calls its constructor.
+    let xrefs = ok(&["xrefs", s(&stripped), "--class", "Rect"]);
+    assert!(xrefs.lines().any(|l| l.starts_with("from\t") && l.contains("Rect__ctor")), "{xrefs}");
 }

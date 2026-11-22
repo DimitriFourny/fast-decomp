@@ -3,6 +3,7 @@
 //! the call graph and in parallel, and delivers the results in address order.
 //! See `docs/PIPELINE.md`.
 
+mod classes;
 mod cnames;
 mod context;
 mod data;
@@ -25,6 +26,9 @@ mod worker;
 #[cfg(test)]
 mod tests;
 
+pub use classes::{
+    matching as matching_classes, write_class_list, write_class_page, write_classes, write_methods,
+};
 pub use data::{
     XrefQuery, quoted, target_name, write_files as write_data_files, write_strings, write_vtables,
     write_xref_report,
@@ -40,12 +44,13 @@ pub use sink::{
     DirSink, Entry, FileSink, GLOBALS_FILE, MemorySink, NullSink, PRELUDE_FILE, Sink, TYPES_FILE,
     function_file, looks_like_export,
 };
-pub use stats::{DataCounts, FuncStats, RunStats, Stage, State};
+pub use stats::{ClassCounts, DataCounts, FuncStats, RunStats, Stage, State};
 pub use sys::{peak_rss_bytes, process_cpu_nanos};
 pub use text::image_info;
 pub use worker::{FuncOutput, IrStage, Summary, TextOptions, VerifyOptions, Worker};
 
 // What the command-line tool needs from the lower crates.
+pub use fd_classes;
 pub use fd_core::{Diagnostic, Va, prof};
 pub use fd_data;
 pub use fd_discover::FuncId;

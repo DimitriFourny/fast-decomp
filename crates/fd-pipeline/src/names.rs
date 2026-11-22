@@ -38,6 +38,8 @@ pub enum FuncName<'s> {
     Symbol(&'s str),
     /// An import stub or thunk: the name of the import it forwards to.
     Import(ImportName<'s>),
+    /// No name in the image: the one the class model gives it (`Window::vf12`).
+    Derived(&'s str),
     /// No name: `sub_<hex address>`.
     Sub(Va),
 }
@@ -53,7 +55,7 @@ pub struct ImportName<'s> {
 impl fmt::Display for FuncName<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            FuncName::Symbol(name) => f.write_str(name),
+            FuncName::Symbol(name) | FuncName::Derived(name) => f.write_str(name),
             FuncName::Import(import) => import.fmt(f),
             FuncName::Sub(va) => write!(f, "sub_{:x}", va.0),
         }
@@ -87,6 +89,9 @@ pub enum NameSource {
     Import,
     Pdb,
     Dwarf,
+    /// The class model: a function only vtables know (`docs/CLASSES.md`, "Names"). Trusted
+    /// below every other source, above `sub_<hex>`.
+    Vtable,
 }
 
 impl NameSource {
@@ -97,6 +102,7 @@ impl NameSource {
             NameSource::Import => "import",
             NameSource::Pdb => "pdb",
             NameSource::Dwarf => "dwarf",
+            NameSource::Vtable => "vtable",
         }
     }
 }
@@ -159,6 +165,8 @@ pub(crate) struct NameTable {
     by_address: Vec<(u64, Span)>,
     /// Data names from the debug information, by address: their records.
     debug_data: Vec<(u64, u32)>,
+    /// The hashes of every identifier given (what a new one must not be).
+    taken: FxHashSet<u64>,
 }
 
 /// The parameter list of a function as an identifier suffix: `(int, char const*)` →
@@ -331,7 +339,64 @@ impl NameTable {
         };
         items.extend(table.debug_data.iter().map(|&(va, record)| (record, va)));
         table.number_duplicates(&mut items, &mut taken, pool);
+        table.taken = taken;
         table
+    }
+
+    /// Gives the functions without a name the names the class model derives for them
+    /// (`docs/CLASSES.md`, "Names"): `Window::vf12` / `Window__vf12`, `Label::~Label` /
+    /// `Label__dtor`, `Label::~Label (deleting)` / `Label__deleting_dtor`, `Label::Label` /
+    /// `Label__ctor` (`_2`, `_3` for the further candidates of a class, by address), a thunk
+    /// `<target>_thunk`. An identifier already taken gets `_2`, `_3`, … (in address order).
+    pub(crate) fn add_derived(&mut self, program: &Program, classes: &fd_classes::ClassIndex) {
+        let mut display = String::new();
+        let mut ident = String::new();
+        // Thunks last: their name is their target's.
+        for thunks in [false, true] {
+            for &(entry, name) in classes.derived_names() {
+                if matches!(name, fd_classes::DerivedName::Thunk { .. }) != thunks {
+                    continue;
+                }
+                let Some(id) = program.function_at(Va(entry)) else { continue };
+                if self.functions.get(id.index()).is_none_or(|f| f.0 != NONE || f.1.is_some()) {
+                    continue;
+                }
+                display.clear();
+                ident.clear();
+                let kind = match crate::classes::spell(classes, name, &mut display, &mut ident, |target| {
+                    let t = program.function_at(Va(target))?;
+                    let (record, _) = *self.functions.get(t.index())?;
+                    self.forms(record).map(|f| f.ident.to_string())
+                }) {
+                    Some(kind) => kind,
+                    None => continue,
+                };
+                let mut candidate = unreserved(std::mem::take(&mut ident));
+                if !self.taken.insert(hash_str(&candidate)) {
+                    let mut k = 2;
+                    loop {
+                        let next = unreserved(format!("{candidate}_{k}"));
+                        if self.taken.insert(hash_str(&next)) {
+                            candidate = next;
+                            break;
+                        }
+                        k += 1;
+                    }
+                }
+                let raw = self.push_text(&display);
+                let ident_span = self.push_text(&candidate);
+                let record = self.records.len() as u32;
+                self.records.push(Record {
+                    raw,
+                    full: raw,
+                    short: raw,
+                    ident: ident_span,
+                    scheme: Scheme::Plain,
+                    kind,
+                });
+                self.functions[id.index()] = (record, Some(NameSource::Vtable));
+            }
+        }
     }
 
     /// Demangles every name, in chunks on the pool; the records keep the input's order. Also
@@ -640,7 +705,7 @@ impl<'s> Names<'s> {
     }
 
     /// The name of function `id`: its symbol, else the import its thunk forwards to, else its
-    /// debug name, else `sub_<hex>`.
+    /// debug name, else the class model's name, else `sub_<hex>`.
     pub fn function(&self, id: FuncId) -> FuncName<'s> {
         let function = self.program.function(id);
         match self.table.functions.get(id.index()).copied() {
@@ -649,6 +714,11 @@ impl<'s> Names<'s> {
                     function.thunk_import().and_then(|index| self.image.import_by_index(index))
                 {
                     return FuncName::Import(ImportName::of(import));
+                }
+            }
+            Some((record, Some(NameSource::Vtable))) => {
+                if let Some(forms) = self.table.forms(record) {
+                    return FuncName::Derived(forms.raw);
                 }
             }
             Some((record, _)) if record != NONE => {

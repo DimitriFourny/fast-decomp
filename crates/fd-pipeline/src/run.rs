@@ -99,17 +99,36 @@ impl Session {
         // independent: built side by side before the function phase. The names' time is what
         // they add to the run: the wall time beyond the data statics'.
         let statics_built_here = self.statics_time.get().is_none();
-        let (names_built, statics) =
-            self.pool().install(|| rayon::join(|| self.build_names(), || self.statics(&view)));
+        let classes_built_here = self.classes_time.get().is_none();
+        // The class model needs the statics, and the name table the class model (it names the
+        // functions only vtables know): the names' demangling runs beside both.
+        let (names_built, statics) = self.pool().install(|| {
+            rayon::join(
+                || self.build_names(),
+                || {
+                    let statics = self.statics(&view);
+                    self.class_index();
+                    statics
+                },
+            )
+        });
         let both = data_clock.elapsed();
         let statics_wall = if statics_built_here {
             self.statics_time.get().copied().unwrap_or_default()
         } else {
             Duration::ZERO
         };
+        let classes_wall = if classes_built_here {
+            self.classes_time.get().copied().unwrap_or_default()
+        } else {
+            Duration::ZERO
+        };
         // (And the debug information's reading, at open.)
-        let names_time =
-            if names_built { both.saturating_sub(statics_wall) + self.debug_time() } else { Duration::ZERO };
+        let names_time = if names_built {
+            both.saturating_sub(statics_wall + classes_wall) + self.debug_time()
+        } else {
+            Duration::ZERO
+        };
         let data = DataCtx { view: &view, statics, names: self.names(), classes: self.classes(&view) };
         checkpoint(&mut memory, "names and data statics built");
         let mut data_time = data_clock.elapsed() + self.statics_time.get().copied().unwrap_or_default();
@@ -317,6 +336,8 @@ impl Session {
             schedule: schedule_time,
             names: names_time,
             statics: statics_wall,
+            classes: Some(crate::classes::counts(self)),
+            classes_time: classes_wall,
             demand: demand_time,
             wall,
             cpu,

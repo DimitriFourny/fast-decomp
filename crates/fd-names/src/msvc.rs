@@ -127,6 +127,25 @@ fn parameters(out: &mut Out, short: &str) {
 
 /// `.?AVWindow@@` → `Window` (`V` class, `U` struct, `T` union, `W4` enum): demangled as the
 /// type of a variable, `?x@@3VWindow@@A`, whose declaration is then cut to the type's name.
+/// `V`/`U` and `@`-terminated identifiers ending in `@@` (no template, no back reference, no
+/// special name): `Outer::Inner` for `VInner@Outer@@`.
+fn plain_type_name(rest: &str) -> Option<String> {
+    let body = rest.strip_prefix(['V', 'U'])?.strip_suffix("@@")?;
+    let mut parts: Vec<&str> = Vec::new();
+    for part in body.split('@') {
+        let mut bytes = part.bytes();
+        let first = bytes.next()?;
+        if !(first == b'_' || first.is_ascii_alphabetic())
+            || !bytes.all(|b| b == b'_' || b.is_ascii_alphanumeric())
+        {
+            return None;
+        }
+        parts.push(part);
+    }
+    parts.reverse();
+    Some(parts.join("::"))
+}
+
 pub fn type_name(raw: &[u8], out: &mut Out) -> bool {
     out.clear();
     let Some(rest) = raw.strip_prefix(b".?A") else { return false };
@@ -134,6 +153,14 @@ pub fn type_name(raw: &[u8], out: &mut Out) -> bool {
         return false;
     }
     let Ok(rest) = std::str::from_utf8(rest) else { return false };
+    // A plain class name (`VWindow@@`, `VInner@Outer@@`): the components, outermost first.
+    // `msvc-demangler` refuses some of these (names that end in a digit: `VI2@@`).
+    if let Some(text) = plain_type_name(rest) {
+        out.full.push_str(&text);
+        abbreviate(&text, &mut out.short);
+        from_qualified(&text, &mut out.ident, &mut out.tmp);
+        return true;
+    }
     let mut probe = String::with_capacity(rest.len() + 8);
     probe.push_str("?x@@3");
     probe.push_str(rest);
