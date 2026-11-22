@@ -3,6 +3,9 @@
 //! the call graph and in parallel, and delivers the results in address order.
 //! See `docs/PIPELINE.md`.
 
+mod cnames;
+mod context;
+mod facts;
 mod json;
 mod names;
 mod resolver;
@@ -23,7 +26,9 @@ pub use names::{FuncName, ImportName, MAX_STRING_LEN, MIN_STRING_LEN, Names};
 pub use run::RunOptions;
 pub use schedule::Schedule;
 pub use session::{Error, FuncInfo, FuncOptions, Options, SelectError, Selector, Session, load_image, open};
-pub use sink::{DirSink, Entry, FileSink, MemorySink, NullSink, Sink, function_file, looks_like_export};
+pub use sink::{
+    DirSink, Entry, FileSink, MemorySink, NullSink, PRELUDE_FILE, Sink, function_file, looks_like_export,
+};
 pub use stats::{FuncStats, RunStats, Stage, State};
 pub use sys::{peak_rss_bytes, process_cpu_nanos};
 pub use text::image_info;

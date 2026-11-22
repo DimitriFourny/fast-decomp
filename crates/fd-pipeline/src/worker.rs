@@ -1,6 +1,6 @@
 //! The per-function pipeline and the reusable state of one worker thread.
 //!
-//! graph → lift → optimize → [analysis] → `Cfg`/`DomTree` → structure → text.
+//! graph → lift → optimize → analyze → `Cfg`/`DomTree` → structure → emit (C text).
 //! A [`Worker`] owns every buffer these stages use; after the first functions it allocates
 //! nothing per function (tested with a counting allocator).
 
@@ -12,11 +12,12 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 use fd_analysis::check::{FrameCheckOptions, FrameChecker};
-use fd_analysis::interface::{Evidence, InterfaceContext, written_registers};
-use fd_analysis::stack::{CanaryFacts, EscapeRule, StackContext};
-use fd_analysis::{AnalysisScratch, Context, Facts, analyze_interface_stage, analyze_stack_stage};
+use fd_analysis::interface::{Evidence, InterfaceContext, ResultDemand, written_registers};
+use fd_analysis::stack::EscapeRule;
+use fd_analysis::{AnalysisScratch, analyze_interface_stage, analyze_stack_stage};
 use fd_core::{BlockEnd, DiagCode, Diagnostic, FuncGraph, FuncGraphBuilder, Severity, Va};
 use fd_discover::FuncId;
+use fd_emit::{AstChecker, EmitInput, EmitOptions, EmitScratch};
 use fd_image::Bytes;
 use fd_ir::{Cfg, DomTree, Function, RegSet, Verifier, Violation};
 use fd_opt::equiv::{EquivChecker, EquivOptions};
@@ -24,6 +25,8 @@ use fd_opt::{OptScratch, build_ssa, optimize};
 use fd_structure::{Metrics, Regions, StructureScratch, structure, verify_regions};
 use fd_x86::{LiftOptions, LiftScratch};
 
+use crate::cnames::{EmitNames, Mnemonics};
+use crate::facts::FactBuffers;
 use crate::resolver::{Resolver, ResolverBuffers};
 use crate::schedule::Schedule;
 use crate::session::Session;
@@ -54,7 +57,8 @@ impl Default for VerifyOptions {
 /// How a function is presented.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct TextOptions {
-    /// Keep the machine address of every statement (`; @0x…` in the IR text).
+    /// Keep the machine address of every statement (`// 0x…` after each C statement,
+    /// `; @0x…` in the IR text).
     pub addresses: bool,
 }
 
@@ -64,7 +68,7 @@ pub(crate) enum Work {
     /// Only what the callers need: the summary (graph, lift, optimize, analysis).
     SummaryOnly,
     /// Every stage and the text.
-    Full { verify: Option<VerifyOptions>, text: TextOptions },
+    Full { verify: Option<VerifyOptions>, text: TextOptions, demand: ResultDemand },
 }
 
 /// The IR stage `Session::ir_text` prints.
@@ -76,6 +80,8 @@ pub enum IrStage {
     Ssa,
     /// After `fd_opt::optimize`.
     Optimized,
+    /// After `fd_analysis::analyze` (what the emitter prints).
+    Analyzed,
 }
 
 /// The result of one function, borrowed from the worker that produced it.
@@ -106,17 +112,18 @@ pub struct Worker {
     func: Function,
     /// The lifted function, kept for V3 in verify mode.
     lifted: Function,
-    /// A second function for the SSA check in verify mode.
+    /// A second function for the SSA check in verify mode, then the function before analysis.
     spare: Function,
     opt: OptScratch,
+    analysis: AnalysisScratch,
+    facts: fd_analysis::Facts,
+    frame_checker: FrameChecker,
     /// The optimized function, kept for the frame checker in verify mode.
     optimized: Function,
     resolver: ResolverBuffers,
     /// The registers the lifted function may write (`fd_analysis::interface::written_registers`).
     written: RegSet,
-    analysis: AnalysisScratch,
-    facts: Facts,
-    frame_checker: FrameChecker,
+    fact_buffers: FactBuffers,
     cfg: Cfg,
     dom: DomTree,
     regions: Regions,
@@ -124,6 +131,10 @@ pub struct Worker {
     verifier: Verifier,
     violations: Vec<Violation>,
     equiv: EquivChecker,
+    emit: EmitScratch,
+    ast_checker: AstChecker,
+    seeds: Vec<u64>,
+    mnemonics: Mnemonics,
     text: String,
     diagnostics: Vec<Diagnostic>,
     stats: FuncStats,
@@ -147,12 +158,13 @@ impl Worker {
             lifted: Function::new(&fd_x86::ISA),
             spare: Function::new(&fd_x86::ISA),
             opt: OptScratch::new(),
+            analysis: AnalysisScratch::new(),
+            facts: fd_analysis::Facts::default(),
+            frame_checker: FrameChecker::new(),
             optimized: Function::new(&fd_x86::ISA),
             resolver: ResolverBuffers::default(),
             written: RegSet::EMPTY,
-            analysis: AnalysisScratch::new(),
-            facts: Facts::default(),
-            frame_checker: FrameChecker::new(),
+            fact_buffers: FactBuffers::default(),
             cfg: Cfg::new(),
             dom: DomTree::new(),
             regions: Regions::new(),
@@ -160,6 +172,10 @@ impl Worker {
             verifier: Verifier::new(),
             violations: Vec::new(),
             equiv: EquivChecker::new(),
+            emit: EmitScratch::new(),
+            ast_checker: AstChecker::new(),
+            seeds: Vec::new(),
+            mnemonics: Mnemonics::default(),
             text: String::new(),
             diagnostics: Vec::new(),
             stats: FuncStats::default(),
@@ -239,9 +255,9 @@ impl Worker {
         if let Some(callees) = callees {
             self.count_callee_summaries(session, id, callees);
         }
-        let (verify, text_options) = match work {
-            Work::Full { verify, text } => (verify, Some(text)),
-            Work::SummaryOnly => (None, None),
+        let (verify, text_options, demand) = match work {
+            Work::Full { verify, text, demand } => (verify, Some(text), demand),
+            Work::SummaryOnly => (None, None, ResultDemand::Unknown),
         };
         let function = session.program().function(id);
         let entry = function.entry();
@@ -299,6 +315,7 @@ impl Worker {
             if !self.check_equiv(session, entry, &options) {
                 state = State::VerifyFailed;
             }
+            // The function before the analysis, for the frame-aware equivalence checks.
             self.optimized.clone_from(&self.func);
             self.lap(&mut clock, Stage::Verify);
         } else {
@@ -307,13 +324,14 @@ impl Worker {
         }
 
         let (summary, well_formed) =
-            self.analyze_function(session, id, callees, component, verify, &mut clock, &mut state);
+            self.analyze_function(session, id, callees, component, verify, demand, &mut clock, &mut state);
         publish(summary);
         if !well_formed {
             return self.verify_failed(session, id);
         }
         let Some(text_options) = text_options else { return (State::Ok, summary) };
 
+        // `FrameInfo` holds instruction ids: the function is not compacted from here on.
         self.cfg.compute(&self.func);
         self.dom.compute(&self.func, &self.cfg);
         structure(&self.func, &self.cfg, &self.dom, &mut self.regions, &mut self.structure);
@@ -327,16 +345,176 @@ impl Worker {
             self.lap(&mut clock, Stage::Verify);
         }
 
+        if let Some(options) = verify {
+            // Before the header, which shows the state and the diagnostics.
+            if !self.check_ast(session, entry, &options) {
+                state = State::VerifyFailed;
+            }
+            self.lap(&mut clock, Stage::Verify);
+        }
+
         text::write_header(&mut self.text, session, id, state, &self.graph, &self.stats, &self.diagnostics);
         text::write_interface(&mut self.text, session, &self.func, &self.facts);
         text::close_header(&mut self.text);
-        let start = self.text.len();
-        fd_ir::print(&self.func, &mut self.text);
-        if !text_options.addresses {
-            text::strip_provenance(&mut self.text, start);
-        }
+        self.emit_function(session, function.code_size(), text_options);
         self.lap(&mut clock, Stage::Emit);
         (state, summary)
+    }
+
+    /// The stack and interface stages (`fd_analysis`), with their checkers in verify mode;
+    /// returns the summary to publish (empty when a checker failed) and whether the IR is still
+    /// well formed.
+    #[allow(clippy::too_many_arguments)]
+    fn analyze_function(
+        &mut self,
+        session: &Session,
+        id: FuncId,
+        callees: Option<Callees<'_>>,
+        component: Option<u32>,
+        verify: Option<VerifyOptions>,
+        demand: ResultDemand,
+        clock: &mut Instant,
+        state: &mut State,
+    ) -> (Summary, bool) {
+        let entry = session.program().function(id).entry();
+        // Taken out for the duration (its buffers keep their capacity), so that `self` stays free.
+        let buffers = std::mem::take(&mut self.resolver);
+        let resolver =
+            Resolver::new(session.program(), session.abi(), &session.imports, callees, component, &buffers);
+        let facts = session.analysis_facts();
+        let is_check = |va: Va| facts.is_check(va);
+        let names = session.names();
+        let strings = ImageStrings(&names);
+        let own = session.own_proto(id).and_then(|i| session.imports.own(i)).map(|p| (p, Evidence::Likely));
+        let ctx = fd_analysis::Context {
+            stack: facts.context(&is_check).stack,
+            interface: InterfaceContext {
+                callees: Some(&resolver),
+                own,
+                noreturn: session.program().function(id).is_noreturn(),
+                strings: Some(&strings),
+                unknown_call: Some(fd_x86::call_sets(session.abi())),
+                written: Some(self.written),
+                verify: verify.is_some(),
+                result_demand: demand,
+            },
+        };
+        let abi = session.abi();
+        let mut stats = analyze_stack_stage(&mut self.func, abi, &ctx, &mut self.facts, &mut self.analysis);
+        if verify.is_some() {
+            self.lap(clock, Stage::Analyze);
+            self.spare.clone_from(&self.func);
+            self.lap(clock, Stage::Verify);
+        }
+        analyze_interface_stage(&mut self.func, abi, &ctx, &mut self.facts, &mut self.analysis, &mut stats);
+        self.diagnostics.extend(self.facts.frame.diagnostics.iter().cloned());
+        self.stats.analysis = stats;
+        self.stats.analyzed_insts = stats.output_insts;
+        self.stats.premises = self.facts.frame.premises;
+        self.stats.count_interface(&self.func, abi, &self.facts);
+        self.lap(clock, Stage::Analyze);
+        let mut well_formed = true;
+        if let Some(options) = verify {
+            well_formed = self.check_ir("analyze", entry, false);
+            if !well_formed {
+                *state = State::VerifyFailed;
+            } else {
+                let mut frame_options = FrameCheckOptions {
+                    runs: options.equiv_runs,
+                    seed: entry.0,
+                    step_limit: options.step_limit,
+                    sp: abi.sp,
+                    shadow_space: abi.shadow_space,
+                    object_bytes: 64,
+                    escape_rule: EscapeRule::WholeFrame,
+                    frame: &self.facts.frame,
+                    is_check: Some(&is_check),
+                    canary: facts.sources(),
+                    independent_answers: false,
+                };
+                // The stack stage, then the interface stage (which narrows call snapshots: callees
+                // answer independently of them there).
+                if let Err(mismatch) = self.frame_checker.check(&self.optimized, &self.spare, &frame_options)
+                {
+                    self.diagnostics.push(internal(entry, format!("verify(stack): {mismatch}")));
+                    *state = State::VerifyFailed;
+                }
+                frame_options.independent_answers = true;
+                if let Err(mismatch) = self.frame_checker.check(&self.spare, &self.func, &frame_options) {
+                    self.diagnostics.push(internal(entry, format!("verify(interface): {mismatch}")));
+                    *state = State::VerifyFailed;
+                }
+                if let Some(problem) = self.facts.interface.check.take() {
+                    self.diagnostics.push(internal(entry, format!("verify(summary): {problem}")));
+                    *state = State::VerifyFailed;
+                }
+            }
+            self.lap(clock, Stage::Verify);
+        }
+        let summary = if *state == State::VerifyFailed { Summary::default() } else { self.facts.summary };
+        drop(resolver);
+        self.resolver = buffers;
+        (summary, well_formed)
+    }
+
+    /// The emitter's input for the working function: the interface stage's facts, the session's
+    /// names. Calls `f` with it and the emitter's scratch.
+    fn with_emit_input<R>(
+        &mut self,
+        session: &Session,
+        size: u64,
+        options: TextOptions,
+        f: impl FnOnce(&EmitInput<'_>, &mut EmitScratch, &mut AstChecker, &[u64], &mut String) -> R,
+    ) -> R {
+        self.mnemonics.fill(&self.func, session.image());
+        let names = EmitNames {
+            names: session.names(),
+            image: session.image(),
+            program: session.program(),
+            spellings: session.spellings(),
+            mnemonics: &self.mnemonics,
+        };
+        self.fact_buffers.fill(&self.facts.interface);
+        let mut calls = self.fact_buffers.take_calls();
+        let facts = self.fact_buffers.facts(&mut calls, size);
+        let input = EmitInput {
+            func: &self.func,
+            cfg: &self.cfg,
+            dom: &self.dom,
+            regions: &self.regions,
+            abi: session.abi(),
+            facts: &facts,
+            names: &names,
+            options: EmitOptions { addr_comments: options.addresses, ..EmitOptions::default() },
+        };
+        let result = f(&input, &mut self.emit, &mut self.ast_checker, &self.seeds, &mut self.text);
+        let calls = crate::facts::recycle(calls);
+        self.fact_buffers.return_calls(calls);
+        result
+    }
+
+    fn emit_function(&mut self, session: &Session, size: u64, options: TextOptions) {
+        self.with_emit_input(session, size, options, |input, scratch, _, _, text| {
+            fd_emit::emit(input, text, scratch);
+        });
+    }
+
+    /// `fd_emit::check_ast` on `equiv_runs` seeds (from the entry address; odd seeds let calls
+    /// scribble over memory).
+    fn check_ast(&mut self, session: &Session, entry: Va, options: &VerifyOptions) -> bool {
+        self.seeds.clear();
+        self.seeds.extend((0..u64::from(options.equiv_runs)).map(|i| entry.0.wrapping_add(i)));
+        let result =
+            self.with_emit_input(session, 0, TextOptions::default(), |input, scratch, checker, seeds, _| {
+                checker.check(input, scratch, seeds)
+            });
+        match result {
+            Ok(()) => true,
+            Err(error) => {
+                self.diagnostics.push(internal(entry, format!("verify(emit): {error}")));
+                false
+            }
+        }
     }
 
     fn lap(&mut self, clock: &mut Instant, stage: Stage) {
@@ -395,101 +573,6 @@ impl Worker {
             fd_x86::lift_with(&self.graph, &code, session.abi(), &options, &mut self.func, &mut self.lift);
         self.written = written_registers(&self.func);
         self.diagnostics.extend(self.lift.diagnostics.iter().cloned());
-    }
-
-    /// The stack and interface stages (`fd_analysis`), with their checkers in verify mode;
-    /// returns the summary to publish (empty when a checker failed) and whether the IR is still
-    /// well formed.
-    #[allow(clippy::too_many_arguments)]
-    fn analyze_function(
-        &mut self,
-        session: &Session,
-        id: FuncId,
-        callees: Option<Callees<'_>>,
-        component: Option<u32>,
-        verify: Option<VerifyOptions>,
-        clock: &mut Instant,
-        state: &mut State,
-    ) -> (Summary, bool) {
-        let entry = session.program().function(id).entry();
-        // Taken out for the duration (its buffers keep their capacity), so that `self` stays free.
-        let buffers = std::mem::take(&mut self.resolver);
-        let resolver =
-            Resolver::new(session.program(), session.abi(), &session.imports, callees, component, &buffers);
-        let is_check = |va: Va| session.canary_checks.binary_search(&va).is_ok();
-        let names = session.names();
-        let strings = ImageStrings(&names);
-        let own = session.own_proto(id).and_then(|i| session.imports.own(i)).map(|p| (p, Evidence::Likely));
-        let ctx = Context {
-            stack: StackContext {
-                canary: CanaryFacts { sources: &session.canary_sources, is_check: Some(&is_check) },
-                escape_rule: EscapeRule::WholeFrame,
-            },
-            interface: InterfaceContext {
-                callees: Some(&resolver),
-                own,
-                noreturn: session.program().function(id).is_noreturn(),
-                strings: Some(&strings),
-                unknown_call: Some(fd_x86::call_sets(session.abi())),
-                written: Some(self.written),
-                verify: verify.is_some(),
-                result_demand: Default::default(),
-            },
-        };
-        let abi = session.abi();
-        let mut stats = analyze_stack_stage(&mut self.func, abi, &ctx, &mut self.facts, &mut self.analysis);
-        if verify.is_some() {
-            self.lap(clock, Stage::Analyze);
-            self.spare.clone_from(&self.func);
-            self.lap(clock, Stage::Verify);
-        }
-        analyze_interface_stage(&mut self.func, abi, &ctx, &mut self.facts, &mut self.analysis, &mut stats);
-        self.diagnostics.extend(self.facts.frame.diagnostics.iter().cloned());
-        self.stats.analysis = stats;
-        self.stats.count_interface(&self.func, abi, &self.facts);
-        self.lap(clock, Stage::Analyze);
-        let mut well_formed = true;
-        if let Some(options) = verify {
-            well_formed = self.check_ir("analyze", entry, false);
-            if !well_formed {
-                *state = State::VerifyFailed;
-            } else {
-                let mut frame_options = FrameCheckOptions {
-                    runs: options.equiv_runs,
-                    seed: entry.0,
-                    step_limit: options.step_limit,
-                    sp: abi.sp,
-                    shadow_space: abi.shadow_space,
-                    object_bytes: 64,
-                    escape_rule: EscapeRule::WholeFrame,
-                    frame: &self.facts.frame,
-                    is_check: Some(&is_check),
-                    canary: &session.canary_sources,
-                    independent_answers: false,
-                };
-                // The stack stage, then the interface stage (which narrows call snapshots: callees
-                // answer independently of them there).
-                if let Err(mismatch) = self.frame_checker.check(&self.optimized, &self.spare, &frame_options)
-                {
-                    self.diagnostics.push(internal(entry, format!("verify(stack): {mismatch}")));
-                    *state = State::VerifyFailed;
-                }
-                frame_options.independent_answers = true;
-                if let Err(mismatch) = self.frame_checker.check(&self.spare, &self.func, &frame_options) {
-                    self.diagnostics.push(internal(entry, format!("verify(interface): {mismatch}")));
-                    *state = State::VerifyFailed;
-                }
-                if let Some(problem) = self.facts.interface.check.take() {
-                    self.diagnostics.push(internal(entry, format!("verify(summary): {problem}")));
-                    *state = State::VerifyFailed;
-                }
-            }
-            self.lap(clock, Stage::Verify);
-        }
-        let summary = if *state == State::VerifyFailed { Summary::default() } else { self.facts.summary };
-        drop(resolver);
-        self.resolver = buffers;
-        (summary, well_formed)
     }
 
     fn optimize_function(&mut self) {
@@ -557,6 +640,21 @@ impl Worker {
             IrStage::Lifted => {}
             IrStage::Ssa => build_ssa(&mut self.func, &mut self.opt.ssa),
             IrStage::Optimized => self.optimize_function(),
+            IrStage::Analyzed => {
+                self.optimize_function();
+                let mut clock = Instant::now();
+                let mut state = State::Ok;
+                self.analyze_function(
+                    session,
+                    id,
+                    None,
+                    None,
+                    None,
+                    ResultDemand::Unknown,
+                    &mut clock,
+                    &mut state,
+                );
+            }
         }
         let start = out.len();
         fd_ir::print(&self.func, out);

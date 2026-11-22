@@ -101,10 +101,12 @@ block 0x15e0 .. 0x15e5:
 
 ## ir
 
-`ir FILE (--function NAME | --address VA) [--stage lifted|ssa|opt] [--addresses]`: the IR of one
-function in `fd-ir`'s text form ([IR.md](IR.md) section 5): `lifted` (register form), `ssa` (after
-SSA construction), `opt` (default, after simplification). `--addresses` keeps the `; @0x…`
-provenance of every instruction.
+`ir FILE (--function NAME | --address VA) [--stage lifted|ssa|opt|analyzed] [--addresses]`: the
+IR of one function in `fd-ir`'s text form ([IR.md](IR.md) section 5): `lifted` (register form),
+`ssa` (after SSA construction), `opt` (default, after simplification), `analyzed` (after
+`fd_analysis::analyze`: the stack frame promoted, what the C text is printed from; instruction
+numbers have gaps, the function is not compacted). `--addresses` keeps the `; @0x…` provenance
+of every instruction.
 
 ```
 $ fast-decomp ir small/m-gcc-O2 --function smod7
@@ -121,23 +123,40 @@ b0:
 ## decompile
 
 `decompile FILE (--function NAME | --address VA) [--verify] [--seeds N] [--addresses]`: one
-function to standard output, exactly the text `export` writes for it. Today the body is the
-optimized IR under a C comment header (`fd-emit` is not integrated yet):
+function to standard output, exactly the text `export` writes for it: a C comment header (calls,
+tail calls, structure counters, the premises the stack analysis used, diagnostics), then the
+function in C from `fd-emit` ([EMIT.md](EMIT.md)), in the raw presentation (no analysis facts
+yet: inputs named after registers, register snapshots at calls and returns). The types and
+helpers it uses are in `fd_prelude.h`, which `export` writes. `--addresses` ends every statement
+with `// 0x…`, the address of its machine instruction.
 
 ```
-$ fast-decomp decompile bin/sqlite-gcc-O2 --function sqlite3_open16
-/* sqlite3_open16 @ 0xb0190
- * 355 bytes, 21 blocks, 100 instructions; found by Symbol (High confidence); state ok
- * calls:
- *   0xb01d3 sqlite3Malloc
- *   0xb0219 sqlite3VdbeMemSetStr
- *   ...
- * structure: 10 ifs, 0 switches, 0 loops, 4 gotos, 2 labels
- * body: optimized IR (SSA form)
+$ fast-decomp decompile small/m-gcc-O2 --function list_sum
+/* list_sum @ 0x14d0
+ * 29 bytes, 5 blocks, 10 instructions; found by Symbol (High confidence); state ok
+ * structure: 2 ifs, 0 switches, 1 loops, 0 gotos, 0 labels
+ * body: C, raw presentation (types and helpers: fd_prelude.h)
  */
-func @0xb0190 isa=x86-64 form=ssa {
-...
+// 0x14d0 list_sum (29 bytes)
+uint64_t list_sum(uint64_t rdi)
+{
+    uint64_t v1;
+
+    if (rdi == 0) {
+        return /*rax*/ 0;
+    }
+    v1 = 0;
+    do {
+        v1 = (uint64_t)((uint32_t)v1 + *(uint32_t *)rdi);
+        rdi = *(uint64_t *)(rdi + 8);
+    } while (rdi != 0);
+    return /*rax*/ v1;
+}
 ```
+
+Names in the C text are C identifiers: symbols that are not (`yy_reduce.isra.0`) are spelled
+`yy_reduce_isra_0`, names the emitter uses itself (`v1`, `rdi`) get a trailing `_`
+([PIPELINE.md](PIPELINE.md), "C names").
 
 `--verify` runs every checker after every stage (see `selfcheck`); a failure is listed in the
 header's diagnostics, the state is `verify-failed` and the exit code 1.
@@ -149,16 +168,17 @@ every function (or those whose name contains `SUBSTR`, case-insensitive).
 
 - Default: `PATH` is a directory receiving `functions/<bucket>/<address>_<name>.c` (bucket = the
   address shifted right by 16, in hex: 64 KiB of address space per directory), `index.tsv`
-  (`address size name state file`, by address) and `diagnostics.tsv` (`function address severity
-  code message`; discovery's diagnostics have function `-`). Exporting into an earlier export
+  (`address size name state file`, by address), `diagnostics.tsv` (`function address severity
+  code message`; discovery's diagnostics have function `-`) and `fd_prelude.h`. Exporting into an earlier export
   replaces its `functions/` tree; a non-empty directory without `index.tsv` is refused.
-- `--single-file`: `PATH` is one `.c` file with every function in address order.
+- `--single-file`: `PATH` is one `.c` file with every function in address order, starting with
+  `#include "fd_prelude.h"`; `fd_prelude.h` is written next to it.
 
 A summary line goes to standard error:
 
 ```
 $ fast-decomp export big/godot-win64.exe --out godot --jobs 6
-fast-decomp: 138419 functions in 14.20 s (11513 functions/s), 1659868893 bytes written, peak RSS 674 MB; 0 internal errors, 0 verify failures, 0 size cut-offs
+fast-decomp: 138419 functions in 15.52 s (10243 functions/s), 862367147 bytes written, peak RSS 770 MB; 0 internal errors, 0 verify failures, 0 size cut-offs
 ```
 
 The files are byte-identical for any `--jobs`.
@@ -177,25 +197,26 @@ $ fast-decomp bench bin/sqlite-gcc-O2 --jobs 6 --repeat 3
 bin/sqlite-gcc-O2
 functions 1646  (ok 1646, size-cutoff 0, verify-failed 0, internal-error 0)
 code 850670 bytes, 46340 blocks, 214508 machine instructions (214508 exact, 0 intrinsic, 0 unknown)
-IR instructions: 751149 lifted (3.50/insn), 793830 SSA (3.70), 613087 optimized (2.86)
+IR instructions: 751149 lifted (3.50/insn), 679412 SSA (3.17), 497113 optimized (2.32), 459631 analyzed (2.14)
 
 phase                 wall ms
-load                      0.5
-discover                 16.4
+load                      7.0
+discover                 81.6
 schedule                  0.4
-functions               150.8   (6 threads)
-finish                    2.6
+functions               459.2   (6 threads)
+finish                   12.3
 
 stage          thread ms   share
-graph                8.5    1.0%
-lift                71.0    8.7%
-optimize           387.3   47.5%
-structure           69.8    8.6%
-emit               276.6   33.9%
+graph               16.2    0.7%
+lift               172.0    7.4%
+optimize           779.3   33.4%
+analyze            434.7   18.6%
+structure          171.8    7.4%
+emit               759.9   32.5%
 verify               0.0    0.0%
-driver               2.1    0.3%
-critical path 120.3 ms (longest call chain, each function with all its stages)
-process CPU time during the function phase: 662.9 ms
+driver               1.8    0.1%
+critical path 365.6 ms (longest call chain, each function with all its stages)
+process CPU time during the function phase: 790.3 ms
 ...
 not understood: 0 unlifted instructions, 55 unresolved indirect jumps, 0 unknown block ends, 0 unproven jump tables, ...
 ```
@@ -204,13 +225,15 @@ not understood: 0 unlifted instructions, 55 unresolved indirect jumps, 0 unknown
 
 `selfcheck FILE [--sample N] [--seeds N]`: the checked pipeline over every function, or over a
 deterministic sample of N (the functions with the smallest hash of their address): the IR
-verifier after lifting, after SSA construction and after simplification; the equivalence of the
-lifted and the optimized IR in the interpreter on `--seeds` random states (default 4; V3); the
-region-tree verifier. Prints each failing function with its diagnostics, then a summary and
+verifier after lifting, after SSA construction, after simplification and after the analysis; the
+equivalence of the lifted and the optimized IR in the interpreter on `--seeds` random states
+(default 4; V3); the frame-aware equivalence of the optimized and the analyzed IR (STACK.md
+section 9) on as many states; the region-tree verifier; the AST check of the emitter (EMIT.md
+section 7) on as many seeds. Prints each failing function with its diagnostics, then a summary and
 `PASS` or `FAIL`; exit code 1 on any failure or internal error.
 
 ```
 $ fast-decomp selfcheck big/godot-win64.exe --sample 20000 --jobs 6
-selfcheck big/godot-win64.exe: 20000 functions checked (2745089 machine instructions), 20000 passed, 0 verify failures, 0 internal errors, 0 size cut-offs; 5.09 s
+selfcheck big/godot-win64.exe: 20000 functions checked (2745089 machine instructions), 20000 passed, 0 verify failures, 0 internal errors, 0 size cut-offs; 170.06 s
 PASS
 ```

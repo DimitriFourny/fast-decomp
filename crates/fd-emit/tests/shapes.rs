@@ -1,0 +1,740 @@
+//! Hand-written functions and the exact text they emit. Every case also passes the AST-vs-IR
+//! trace check (`support::emit` runs it).
+
+mod support;
+
+use fd_core::Va;
+use fd_emit::{
+    AddressKind, CallFact, EmitOptions, Facts, FieldFact, Names, ParamFact, ParamLoc, ResultFact, StructFact,
+    TypeHint, ValueFact,
+};
+use fd_ir::Inst;
+use fd_ir::test_isa::{R0, R1, R2};
+
+#[track_caller]
+fn check(ir: &str, expected: &str) {
+    let text = support::emit(ir);
+    assert_eq!(text, expected, "\n--- got:\n{text}");
+}
+
+/// A loop counter and an accumulator: each block parameter shares the variable of its arguments, the step is a `for` clause.
+#[test]
+fn counter_loop_sums_into_one_variable_each() {
+    check(
+        r#"func @0x1100 isa=test form=ssa {
+b0:
+  v0:64 = entryreg r1
+  v1:64 = const 0
+  jump b1(v1, v1)
+b1(v2:64, v3:64):
+  v4:1 = ult v2, v0
+  branch v4, b2, b3
+b2:
+  v5:64 = add v3, v2
+  v6:64 = const 1
+  v7:64 = add v2, v6
+  jump b1(v7, v5)
+b3:
+  return [r0=v3]
+}"#,
+        r#"// 0x1100 sub_1100
+uint64_t sub_1100(uint64_t r1)
+{
+    uint64_t v1, v2;
+
+    v1 = 0;
+    for (v2 = 0; v1 < r1; v2 = v2 + v1, v1 = v1 + 1) {
+    }
+    return /*r0*/ v2;
+}
+"#,
+    );
+}
+
+/// Two parameters swapped on the back edge: a cycle of copies, broken with one temporary.
+#[test]
+fn rotating_parameters_need_a_temporary() {
+    check(
+        r#"func @0x1200 isa=test form=ssa {
+b0:
+  v0:64 = entryreg r1
+  v1:64 = entryreg r2
+  v2:64 = const 0
+  jump b1(v0, v1, v2)
+b1(v3:64, v4:64, v5:64):
+  v6:64 = const 5
+  v7:1 = ult v5, v6
+  branch v7, b2, b3
+b2:
+  v8:64 = const 1
+  v9:64 = add v5, v8
+  jump b1(v4, v3, v9)
+b3:
+  v10:64 = sub v3, v4
+  return [r0=v10]
+}"#,
+        r#"// 0x1200 sub_1200
+uint64_t sub_1200(uint64_t r1, uint64_t r2)
+{
+    uint64_t v1, v2;
+
+    for (v1 = 0; v1 < 5; v1 = v1 + 1, v2 = r2, r2 = r1, r1 = v2) {
+    }
+    return /*r0*/ r1 - r2;
+}
+"#,
+    );
+}
+
+/// Nested conditions print as an `else if` chain; a value used only signed is compared through a signed cast.
+#[test]
+fn else_if_chain() {
+    check(
+        r#"func @0x1300 isa=test form=ssa {
+b0:
+  v0:64 = entryreg r1
+  v1:32 = trunc v0
+  v2:32 = const 10
+  v3:1 = slt v1, v2
+  branch v3, b1, b2
+b1:
+  v4:32 = const 1
+  jump b5(v4)
+b2:
+  v5:32 = const 20
+  v6:1 = slt v1, v5
+  branch v6, b3, b4
+b3:
+  v7:32 = const 2
+  jump b5(v7)
+b4:
+  v8:32 = const 3
+  jump b5(v8)
+b5(v9:32):
+  v10:64 = zext v9
+  return [r0=v10]
+}"#,
+        r#"// 0x1300 sub_1300
+uint64_t sub_1300(uint64_t r1)
+{
+    uint32_t v1;
+
+    if ((int32_t)r1 < 10) {
+        v1 = 1;
+    } else if ((int32_t)r1 < 20) {
+        v1 = 2;
+    } else {
+        v1 = 3;
+    }
+    return /*r0*/ (uint64_t)v1;
+}
+"#,
+    );
+}
+
+/// Cases with one target share a label line; values print in the selector's signedness.
+#[test]
+fn switch_groups_cases_sorted_by_value() {
+    check(
+        r#"func @0x1400 isa=test form=ssa {
+b0:
+  v0:64 = entryreg r1
+  v1:32 = trunc v0
+  switch v1, 1 => b1, 2 => b1, 4 => b2, 0xffffffff => b3, default => b4
+b1:
+  v2:64 = const 10
+  jump b5(v2)
+b2:
+  v3:64 = const 20
+  jump b5(v3)
+b3:
+  v4:64 = const 30
+  jump b5(v4)
+b4:
+  v5:64 = const 0
+  jump b5(v5)
+b5(v6:64):
+  return [r0=v6]
+}"#,
+        r#"// 0x1400 sub_1400
+uint64_t sub_1400(uint64_t r1)
+{
+    uint64_t v1;
+
+    switch ((uint32_t)r1) {
+    case 1: case 2:
+        v1 = 10;
+        break;
+    case 4:
+        v1 = 20;
+        break;
+    case 0xffffffff:
+        v1 = 30;
+        break;
+    default:
+        v1 = 0;
+        break;
+    }
+    return /*r0*/ v1;
+}
+"#,
+    );
+}
+
+/// An operand block with a load is part of the condition, evaluated only when the first test passes.
+#[test]
+fn short_circuit_condition_with_a_load() {
+    check(
+        r#"func @0x1500 isa=test form=ssa {
+b0:
+  v0:64 = entryreg r1
+  v1:64 = const 0
+  v2:1 = ne v0, v1
+  branch v2, b1, b3
+b1:
+  v3:32 = load v0
+  v4:32 = const 7
+  v5:1 = eq v3, v4
+  branch v5, b2, b3
+b2:
+  v6:64 = const 1
+  return [r0=v6]
+b3:
+  v7:64 = const 0
+  return [r0=v7]
+}"#,
+        r#"// 0x1500 sub_1500
+uint64_t sub_1500(uint64_t r1)
+{
+    if (r1 != 0 && *(uint32_t *)r1 == 7) {
+        return /*r0*/ 1;
+    }
+    return /*r0*/ 0;
+}
+"#,
+    );
+}
+
+/// A load before a store to the same address keeps a variable; the one after the store is inlined.
+#[test]
+fn loads_and_stores_keep_their_order() {
+    check(
+        r#"func @0x1600 isa=test form=ssa {
+b0:
+  v0:64 = entryreg r1
+  v1:64 = entryreg r2
+  v2:64 = load v0
+  v3:64 = const 5
+  store v0, v3
+  v4:64 = load v1
+  v5:64 = add v2, v4
+  store v1, v5
+  return [r0=v5]
+}"#,
+        r#"// 0x1600 sub_1600
+uint64_t sub_1600(uint64_t r1, uint64_t r2)
+{
+    uint64_t v1, v2;
+
+    v1 = *(uint64_t *)r1;
+    *(uint64_t *)r1 = 5;
+    v2 = v1 + *(uint64_t *)r2;
+    *(uint64_t *)r2 = v2;
+    return /*r0*/ v2;
+}
+"#,
+    );
+}
+
+/// A call result used once moves into its user; two calls never share an expression when C would leave their order open.
+#[test]
+fn calls_inline_into_the_next_statement_only() {
+    check(
+        r#"func @0x1700 isa=test form=ssa {
+b0:
+  v0:64 = entryreg r1
+  v9:64 = entryreg sp
+  v1:64 = const 0x401000
+  v2 = call v1 direct=0x401000 [r1=v0, sp=v9] -> {r0}
+  v3:64 = calldef v2, r0
+  v4:64 = const 0x402000
+  v5 = call v4 direct=0x402000 [r1=v3, sp=v9] -> {r0}
+  v6:64 = calldef v5, r0
+  v7 = call v4 direct=0x402000 [r1=v0, sp=v9] -> {r0}
+  v8:64 = calldef v7, r0
+  v10:64 = add v6, v8
+  v11:64 = const 8
+  v12:64 = add v9, v11
+  return [r0=v10, sp=v12]
+}"#,
+        r#"// 0x1700 sub_1700
+uint64_t sub_1700(uint64_t r1)
+{
+    uint64_t v1;
+
+    v1 = sub_402000(/*r1*/ sub_401000(/*r1*/ r1));
+    return /*r0*/ v1 + sub_402000(/*r1*/ r1);
+}
+"#,
+    );
+}
+
+/// Frame accesses print as named locals; an address passed to a call as `&local`; above the entry stack pointer, the caller's frame.
+#[test]
+fn stack_locals_and_incoming_arguments() {
+    check(
+        r#"func @0x1800 isa=test form=ssa {
+b0:
+  v0:64 = entryreg sp
+  v1:64 = entryreg r1
+  v2:64 = const 0xfffffffffffffff0
+  v3:64 = add v0, v2
+  store v3, v1
+  v4:64 = const 0xfffffffffffffff8
+  v5:64 = add v0, v4
+  v6:32 = trunc v1
+  store v5, v6
+  v7:64 = const 0x401000
+  v8 = call v7 direct=0x401000 [r1=v3, sp=v3] -> {r0}
+  v9:64 = load v3
+  v10:32 = load v5
+  v11:64 = zext v10
+  v12:64 = add v9, v11
+  v13:64 = const 16
+  v14:64 = add v0, v13
+  v15:64 = load v14
+  v16:64 = add v12, v15
+  v17:64 = const 8
+  v18:64 = add v0, v17
+  return [r0=v16, sp=v18]
+}"#,
+        r#"// 0x1800 sub_1800
+uint64_t sub_1800(uint64_t r1)
+{
+    uint64_t local_10;
+    uint32_t local_8;
+    uint64_t stack_arg_1; // in the caller's frame: entry sp + 16
+
+    local_10 = r1;
+    local_8 = (uint32_t)r1;
+    sub_401000(/*r1*/ &local_10);
+    return /*r0*/ local_10 + (uint64_t)local_8 + stack_arg_1;
+}
+"#,
+    );
+}
+
+/// `slt`, `ashr`, `sdiv` and `sext` print with the casts that give them their IR meaning; 8-bit arithmetic is cut back to 8 bits.
+#[test]
+fn signed_operations_cast_exactly() {
+    check(
+        r#"func @0x1900 isa=test form=ssa {
+b0:
+  v0:64 = entryreg r1
+  v1:32 = trunc v0
+  v2:32 = const 3
+  v3:1 = slt v1, v2
+  v4:1 = ult v1, v2
+  v5:1 = and v3, v4
+  v6:32 = ashr v1, v2
+  v7:32 = sdiv v1, v2
+  v8:8 = trunc v0
+  v9:8 = const 200
+  v10:8 = add v8, v9
+  v11:8 = const 4
+  v12:8 = lshr v10, v11
+  v13:16 = sext v12
+  v14:64 = sext v13
+  v15:64 = zext v5
+  v16:64 = sext v6
+  v17:64 = sext v7
+  v18:64 = add v14, v15
+  v19:64 = add v18, v16
+  v20:64 = add v19, v17
+  return [r0=v20]
+}"#,
+        r#"// 0x1900 sub_1900
+uint64_t sub_1900(uint64_t r1)
+{
+    return /*r0*/ (uint64_t)(int16_t)(int8_t)((uint8_t)((uint8_t)r1 - 56) >> 4) + (uint64_t)(((int32_t)r1 < 3) & ((uint32_t)r1 < 3)) + (uint64_t)((int32_t)r1 >> 3) + (uint64_t)((int32_t)r1 / 3);
+}
+"#,
+    );
+}
+
+/// Every non-proven thing is visible: traps, an unresolved jump to an undefined target, an unknown effect with its outputs, a call that does not return.
+#[test]
+fn traps_unknown_effects_and_undefs() {
+    check(
+        r#"func @0x1a00 isa=test form=ssa {
+b0:
+  v0:64 = entryreg r1
+  v1:64 = const 0
+  v2:1 = eq v0, v1
+  branch v2, b1, b2
+b1:
+  trap.ud
+b2:
+  v3:64 = const 1
+  v4:1 = eq v0, v3
+  branch v4, b3, b4
+b3:
+  v5:64 = undef.value
+  ijump v5 [r1=v0]
+b4:
+  v6 = unknown unlifted mem=rw [r1=v0] -> {r2}
+  v7:64 = effectdef v6, r2
+  v8:64 = udiv v7, v0
+  trapif.of v4
+  v9:64 = const 0x401000
+  v10 = call v9 direct=0x401000 noreturn [r1=v8] -> {r0}
+  unreachable
+}"#,
+        r#"// 0x1a00 sub_1a00
+void sub_1a00(uint64_t r1)
+{
+    bool v1;
+    uint64_t v2, v3;
+
+    if (r1 == 0) {
+        __trap("ud");
+    }
+    v1 = r1 == 1;
+    if (v1) {
+        __indirect_jump(__undef64(), /*r1*/ r1);
+    }
+    __unknown("unlifted mem=rw", /*r1*/ r1, /*out r2*/ &v2);
+    v3 = v2 / r1;
+    if (v1) __trap("of");
+    sub_401000(/*r1*/ v3); /* does not return */
+}
+"#,
+    );
+}
+
+/// A jump to the loop tail that C cannot write as `continue` becomes a `goto`; leaving the loop is `break`.
+#[test]
+fn break_and_goto_in_a_loop() {
+    check(
+        r#"func @0x1b00 isa=test form=ssa {
+b0:
+  v0:64 = entryreg r1
+  v1:64 = const 0
+  jump b1(v1)
+b1(v2:64):
+  v3:64 = load v2
+  v4:64 = const 0
+  v5:1 = eq v3, v4
+  branch v5, b4, b2
+b2:
+  v6:64 = const 1
+  v7:1 = eq v3, v6
+  branch v7, b5, b3
+b3:
+  store v2, v6
+  jump b4
+b4:
+  v8:64 = const 8
+  v9:64 = add v2, v8
+  v10:1 = ult v9, v0
+  branch v10, b1(v9), b5
+b5:
+  return [r0=v2]
+}"#,
+        r#"// 0x1b00 sub_1b00
+uint64_t sub_1b00(uint64_t r1)
+{
+    uint64_t v1, v2, v3;
+
+    v1 = 0;
+    for (;;) {
+        v2 = *(uint64_t *)v1;
+        if (v2 == 0) {
+            goto L_b4;
+        }
+        if (v2 == 1) {
+            break;
+        }
+        *(uint64_t *)v1 = 1;
+    L_b4:
+        v3 = v1 + 8;
+        if (v3 < r1) {
+            v1 = v3;
+        } else {
+            break;
+        }
+    }
+    return /*r0*/ v1;
+}
+"#,
+    );
+}
+
+/// A cycle entered at two blocks is no loop: labels and gotos.
+#[test]
+fn irreducible_cycle_uses_labels() {
+    check(
+        r#"func @0x1c00 isa=test form=ssa {
+b0:
+  v0:64 = entryreg r1
+  v1:1 = trunc v0
+  branch v1, b1, b2
+b1:
+  v2:64 = const 1
+  v3:64 = add v0, v2
+  jump b2
+b2:
+  v4:64 = const 2
+  v5:64 = add v0, v4
+  v6:1 = ult v5, v0
+  branch v6, b1, b3
+b3:
+  return [r0=v5]
+}"#,
+        r#"// 0x1c00 sub_1c00
+uint64_t sub_1c00(uint64_t r1)
+{
+    uint64_t v1;
+
+    if (!(r1 & 1)) {
+        goto L_b2;
+    }
+L_b1:
+L_b2:
+    v1 = r1 + 2;
+    if (v1 < r1) {
+        goto L_b1;
+    }
+    return /*r0*/ v1;
+}
+"#,
+    );
+}
+
+/// 128-bit values, lane-wise operations, shuffles and floats as named helpers; registers named like generated variables get a suffix.
+#[test]
+fn wide_and_vector_values() {
+    check(
+        r#"func @0x1d00 isa=test form=ssa {
+b0:
+  v0:128 = entryreg v0
+  v1:128 = entryreg v1
+  v2:128 = add.x32 v0, v1
+  v3:128 = shuffle.x32 v2, v0, [3, 2, 1, z]
+  v4:64 = trunc v3
+  v5:64 = extract v3, 64
+  v6:128 = concat v4, v5
+  v7:128 = const 0x10000000000000000
+  v8:128 = mul v6, v7
+  v9:32 = extract v8, 32
+  v10:32 = fadd v9, v9
+  v11:64 = fconvert v10
+  v12:64 = zext v10
+  return [r0=v12, v0=v8]
+}"#,
+        r#"// 0x1d00 sub_1d00
+__regs_t sub_1d00(uint128_t v0_, uint128_t v1_)
+{
+    uint128_t v1, v2;
+
+    v1 = v_shuffle32x4(v_add32x4(v0_, v1_), v0_, 3, 2, 1, -1);
+    v2 = (((uint128_t)(uint64_t)v1 << 64) | (uint64_t)(v1 >> 64)) * u128(0x1, 0x0);
+    return __regs(/*r0*/ (uint64_t)as_u32(as_f32((uint32_t)(v2 >> 32)) + as_f32((uint32_t)(v2 >> 32))), /*v0*/ v2);
+}
+"#,
+    );
+}
+
+struct TestNames;
+
+impl Names for TestNames {
+    fn function_name(&self, va: Va) -> Option<&str> {
+        match va.0 {
+            0x1000 => Some("main_loop"),
+            0x401000 => Some("lookup"),
+            _ => None,
+        }
+    }
+
+    fn import_name(&self, va: Va) -> Option<&str> {
+        (va.0 == 0x403000).then_some("malloc")
+    }
+
+    fn data_name(&self, va: Va) -> Option<&str> {
+        (va.0 == 0x404000).then_some("g_table")
+    }
+
+    fn string_literal(&self, va: Va) -> Option<&[u8]> {
+        (va.0 == 0x405000).then_some(b"hi \"there\"\n")
+    }
+
+    fn address_kind(&self, va: Va) -> AddressKind {
+        match va.0 {
+            0x406000 => AddressKind::Data,
+            0x407000 => AddressKind::Code,
+            _ => AddressKind::Unknown,
+        }
+    }
+}
+
+const WITH_FACTS: &str = r#"func @0x1000 isa=test form=ssa {
+b0:
+  v0:64 = entryreg r1
+  v1:64 = entryreg r2
+  v2:64 = entryreg sp
+  v3:64 = const 0x405000
+  v4:64 = const 0x401000
+  v5 = call v4 direct=0x401000 [r1=v3, r2=v0, r3=v1, sp=v2] -> {r0, r1}
+  v6:64 = calldef v5, r0
+  v7:64 = const 0x10
+  v8:64 = add v6, v7
+  v9:32 = load v8
+  v10:64 = const 0x404000
+  v11:64 = const 0x406000
+  v12:64 = const 0x407000
+  v13:64 = load v12
+  v14:64 = add v10, v11
+  v15:64 = add v14, v13
+  v16:32 = trunc v15
+  v17:32 = add v9, v16
+  v18:64 = zext v17
+  v19:64 = const 0x403000
+  v20:64 = load v19
+  v21 = call v20 [r1=v18, sp=v2] -> {r0}
+  v22:64 = calldef v21, r0
+  v23:64 = const 8
+  v24:64 = add v2, v23
+  return [r0=v22, r1=v0, sp=v24]
+}"#;
+
+/// Parameters, result, call arguments, a typed and named value with a record field, names,
+/// strings and symbols, likely marks; then the same function in the raw presentation.
+#[test]
+fn facts_and_names() {
+    let params = [
+        ParamFact {
+            loc: ParamLoc::Reg(R1),
+            ty: Some(TypeHint::Int { bits: 64, signed: true }),
+            name: Some("count"),
+            likely: false,
+        },
+        ParamFact { loc: ParamLoc::Reg(R2), ty: None, name: None, likely: true },
+    ];
+    let fields = [FieldFact { offset: 0x10, bits: 32, name: Some("value") }];
+    let structs = [StructFact { name: "node", fields: &fields }];
+    let (string, first, call_value, second, sum) =
+        (Inst::from_u32(3), Inst::from_u32(5), Inst::from_u32(6), Inst::from_u32(21), Inst::from_u32(18));
+    let calls = [
+        CallFact { call: first, args: &[string, Inst::from_u32(0)], results: &[R0], likely: false },
+        CallFact { call: second, args: &[sum], results: &[R0], likely: true },
+    ];
+    let values = [ValueFact {
+        value: call_value,
+        ty: Some(TypeHint::Ptr { pointee: Some(0) }),
+        name: Some("found"),
+        likely: false,
+    }];
+    let facts = Facts {
+        params: Some(&params),
+        result: Some(ResultFact { regs: &[R0], ty: None, likely: false }),
+        calls: &calls,
+        values: &values,
+        structs: &structs,
+        notes: &["a note"],
+        size: Some(42),
+    };
+    let text = support::emit_with(WITH_FACTS, &facts, &TestNames, EmitOptions::default());
+    assert_eq!(
+        text,
+        r#"// 0x1000 main_loop (42 bytes)
+// a note
+uint64_t main_loop(int64_t count, uint64_t a2 /* likely */)
+{
+    struct node *found;
+
+    found = (struct node *)lookup("hi \"there\"\n", count);
+    return malloc((uint64_t)(found->value + (uint32_t)((uint64_t)&g_table + (uint64_t)&g_406000 + *(uint64_t *)sub_407000))) /* likely */;
+}
+"#,
+        "\n--- got:\n{text}"
+    );
+    let options = EmitOptions { raw: true, addr_comments: true, ..EmitOptions::default() };
+    let text = support::emit_with(WITH_FACTS, &facts, &TestNames, options);
+    assert_eq!(
+        text,
+        r#"// 0x1000 main_loop (42 bytes)
+// a note
+__regs_t main_loop(uint64_t r1, uint64_t r2)
+{
+    uint64_t v1;
+    uint8_t ret_addr[8]; // in the caller's frame: entry sp + 0
+    uint8_t stack_arg_0[8]; // in the caller's frame: entry sp + 8
+
+    v1 = lookup(/*r1*/ "hi \"there\"\n", /*r2*/ r1, /*r3*/ r2, /*sp*/ ret_addr);
+    return __regs(/*r0*/ malloc(/*r1*/ (uint64_t)(*(uint32_t *)(v1 + 16) + (uint32_t)((uint64_t)&g_table + (uint64_t)&g_406000 + *(uint64_t *)sub_407000)), /*sp*/ ret_addr), /*r1*/ r1, /*sp*/ (uint64_t)stack_arg_0);
+}
+"#,
+        "\n--- got:\n{text}"
+    );
+}
+
+/// Every parallel copy of four variables onto themselves (all 256 maps, permutations with
+/// cycles and duplicated sources among them) on a loop's back edge behaves like the IR, and a
+/// permutation with a cycle costs exactly one temporary per cycle.
+#[test]
+fn every_parallel_copy_of_four_variables() {
+    for map in 0..256u32 {
+        let source = |k: u32| (map >> (2 * k)) & 3;
+        let args: Vec<String> = (0..4).map(|k| format!("v{}", 10 + source(k))).collect();
+        let ir = format!(
+            "func @0x1000 isa=test form=ssa {{
+             b0:
+               v0:64 = entryreg r1
+               v1:64 = entryreg r2
+               v2:64 = entryreg r3
+               v3:64 = const 0
+               jump b1(v0, v1, v2, v3, v3)
+             b1(v10:64, v11:64, v12:64, v13:64, v14:64):
+               v15:64 = const 1
+               v16:64 = add v14, v15
+               v17:64 = const 4
+               v18:64 = mul v10, v17
+               v19:64 = add v18, v11
+               v20:64 = mul v19, v17
+               v21:64 = add v20, v12
+               v22:64 = mul v21, v17
+               v23:64 = add v22, v13
+               store v0, v23
+               v24:64 = const 5
+               v25:1 = ult v16, v24
+               branch v25, b1({}, v16), b2
+             b2:
+               return [r0=v23]
+             }}",
+            args.join(", ")
+        );
+        let text = support::emit(&ir);
+        let is_permutation = (0..4).map(source).collect::<std::collections::BTreeSet<_>>().len() == 4;
+        if is_permutation {
+            let mut cycles = 0;
+            let mut seen = [false; 4];
+            for start in 0..4 {
+                if seen[start as usize] || source(start) == start {
+                    continue;
+                }
+                cycles += 1;
+                let mut at = start;
+                while !seen[at as usize] {
+                    seen[at as usize] = true;
+                    at = source(at);
+                }
+            }
+            let prepared = support::prepare(support::parse(&ir));
+            let facts = Facts::default();
+            let input =
+                prepared.input(&fd_ir::test_isa::ABI, &facts, &fd_emit::NoNames, EmitOptions::default());
+            let stats = fd_emit::lower(&input, &mut fd_emit::EmitScratch::new());
+            assert_eq!(stats.temps, cycles, "map {map:#x}:\n{text}");
+        }
+    }
+}

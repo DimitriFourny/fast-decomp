@@ -19,11 +19,11 @@ pub enum Stage {
     Lift,
     /// SSA construction and simplification (`fd_opt::optimize`).
     Optimize,
-    /// `fd_analysis`: stack frame and interface, with their re-simplifications.
+    /// `fd_analysis::analyze`: stack frame and interface, with their re-simplifications.
     Analyze,
     /// `Cfg`, `DomTree` and `structure`.
     Structure,
-    /// Writing the text.
+    /// Writing the text: the header and `fd_emit::emit`.
     Emit,
     /// The checkers of `--verify` (all of them together).
     Verify,
@@ -96,6 +96,10 @@ pub struct FuncStats {
     pub ssa_insts: u32,
     pub opt_insts: u32,
     pub opt_blocks: u32,
+    /// Live IR instructions after the analysis.
+    pub analyzed_insts: u32,
+    /// The premises the stack analysis relied on (printed in the header).
+    pub premises: fd_analysis::stack::Premises,
     pub structure: Metrics,
     /// Direct callees outside the function's call-graph component whose summary was
     /// available, and those whose summary was missing (a scheduling bug: always 0 in a run).
@@ -142,8 +146,6 @@ macro_rules! counters {
 counters! {
     /// Counters of the analysis stages over the final IR of one function.
     InterfaceCounters, InterfaceTotals {
-        /// IR instructions after the analysis stages.
-        analyzed_insts,
         /// `calldef` and block `param` instructions after the analysis stages.
         calldefs,
         params,
@@ -184,10 +186,7 @@ impl FuncStats {
     /// Counts the final IR of the analysed function and its interface.
     pub(crate) fn count_interface(&mut self, func: &Function, abi: &AbiDesc, facts: &Facts) {
         let c = &mut self.interface;
-        *c = InterfaceCounters {
-            analyzed_insts: func.num_live_insts() as u32,
-            ..InterfaceCounters::default()
-        };
+        *c = InterfaceCounters { ..InterfaceCounters::default() };
         for block in func.blocks() {
             for inst in func.block_insts(block) {
                 match func.op(inst) {
@@ -249,6 +248,7 @@ pub struct RunStats {
     pub lifted_insts: u64,
     pub ssa_insts: u64,
     pub opt_insts: u64,
+    pub analyzed_insts: u64,
     pub unresolved_jumps: u64,
     pub unknown_ends: u64,
     pub unproven_tables: u64,
@@ -299,6 +299,7 @@ impl RunStats {
         self.lifted_insts += u64::from(stats.lift.ir_insts);
         self.ssa_insts += u64::from(stats.ssa_insts);
         self.opt_insts += u64::from(stats.opt_insts);
+        self.analyzed_insts += u64::from(stats.analyzed_insts);
         self.unresolved_jumps += u64::from(stats.unresolved_jumps);
         self.unknown_ends += u64::from(stats.unknown_ends);
         self.unproven_tables += u64::from(stats.unproven_tables);
@@ -373,23 +374,23 @@ impl RunStats {
         let per = |n: u64| n as f64 / self.machine_insts.max(1) as f64;
         let _ = writeln!(
             s,
-            "IR instructions: {} lifted ({:.2}/insn), {} SSA ({:.2}), {} optimized ({:.2})",
+            "IR instructions: {} lifted ({:.2}/insn), {} SSA ({:.2}), {} optimized ({:.2}), {} analyzed ({:.2})",
             self.lifted_insts,
             per(self.lifted_insts),
             self.ssa_insts,
             per(self.ssa_insts),
             self.opt_insts,
-            per(self.opt_insts)
+            per(self.opt_insts),
+            self.analyzed_insts,
+            per(self.analyzed_insts)
         );
         let i = &self.interface;
         let share = |n: u64, of: u64| 100.0 * n as f64 / of.max(1) as f64;
         let _ = writeln!(
             s,
-            "after analysis: {} IR instructions ({:.2}/insn; calldef {:.1}%, param {:.1}%); {:.2} snapshot registers per call, {:.2} per return",
-            i.analyzed_insts,
-            per(i.analyzed_insts),
-            share(i.calldefs, i.analyzed_insts),
-            share(i.params, i.analyzed_insts),
+            "after analysis: calldef {:.1}%, param {:.1}% of the IR; {:.2} snapshot registers per call, {:.2} per return",
+            share(i.calldefs, self.analyzed_insts),
+            share(i.params, self.analyzed_insts),
             i.call_operands as f64 / i.calls.max(1) as f64,
             i.return_operands as f64 / i.returns.max(1) as f64
         );
@@ -516,6 +517,7 @@ impl RunStats {
         j.u64_field("lifted_insts", self.lifted_insts);
         j.u64_field("ssa_insts", self.ssa_insts);
         j.u64_field("opt_insts", self.opt_insts);
+        j.u64_field("analyzed_insts", self.analyzed_insts);
         j.u64_field("threads", self.threads as u64);
         j.object_field("wall_seconds");
         j.f64_field("load", secs(self.load), 6);

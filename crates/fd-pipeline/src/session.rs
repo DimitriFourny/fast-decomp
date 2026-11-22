@@ -11,10 +11,12 @@ use fd_image::{Abi, Image, LoadError};
 use fd_ir::AbiDesc;
 use fd_libdata::Library;
 
-use fd_analysis::stack::CanarySource;
-
+use crate::cnames::Spellings;
+use crate::context::AnalysisFacts;
 use crate::names::{FuncName, Names};
 use crate::resolver::ImportSpecs;
+use fd_analysis::interface::ResultDemand;
+
 use crate::schedule::Schedule;
 use crate::worker::{Callees, FuncOutput, IrStage, Summary, TextOptions, VerifyOptions, Work, Worker};
 
@@ -93,61 +95,15 @@ pub struct Session {
     library: Option<&'static Library>,
     options: Options,
     pool: rayon::ThreadPool,
+    analysis: AnalysisFacts,
+    /// C spellings of the names that are not identifiers, built on first use.
+    spellings: OnceLock<Spellings>,
     pub(crate) load_time: Duration,
     pub(crate) discover_time: Duration,
     /// Call facts of the imports, and the prototypes of own functions named like library ones.
     pub(crate) imports: ImportSpecs,
     /// (function, index into `imports`' own prototypes), sorted by function.
     pub(crate) own_protos: Vec<(FuncId, u32)>,
-    /// Stack-protector facts: the canary sources and the entries of the check functions (sorted).
-    pub(crate) canary_sources: Vec<CanarySource>,
-    pub(crate) canary_checks: Vec<Va>,
-}
-
-/// The stack-protector facts of an image: where canary values come from (System V: `fs:0x28`;
-/// PE: the `__security_cookie` of the load configuration; symbols `__stack_chk_guard` and mingw's
-/// `.refptr.__stack_chk_guard`), and the entries of the functions that check or fail
-/// (`__stack_chk_fail`, `__security_check_cookie`, their import thunks).
-fn canary_facts(image: &Image, program: &Program, abi: &AbiDesc) -> (Vec<CanarySource>, Vec<Va>) {
-    let mut sources = Vec::new();
-    if !abi.args_share_positions {
-        sources.push(CanarySource::Tls { base: fd_x86::regs::FS_BASE, offset: 0x28 });
-    }
-    if let Some(cookie) = image.security_cookie() {
-        sources.push(CanarySource::Global(cookie));
-    }
-    for symbol in image.symbols() {
-        match symbol.name {
-            "__stack_chk_guard" => sources.push(CanarySource::Global(symbol.va)),
-            ".refptr.__stack_chk_guard" => sources.push(CanarySource::Indirect(symbol.va)),
-            _ => {}
-        }
-    }
-    sources.sort_unstable_by_key(|s| format!("{s:?}"));
-    sources.dedup();
-    let is_check_name = |name: &str| {
-        let name = name.strip_prefix("__imp_").unwrap_or(name);
-        let name = name.split('@').next().unwrap_or(name);
-        matches!(name, "__stack_chk_fail" | "__security_check_cookie")
-    };
-    let mut checks = Vec::new();
-    for f in program.functions() {
-        let named = f.name().is_some_and(is_check_name)
-            || f.thunk_import().and_then(|i| image.import_by_index(i)).is_some_and(|i| is_check_name(i.name));
-        if named {
-            checks.push(f.entry());
-        }
-    }
-    for import in image.imports() {
-        if is_check_name(import.name)
-            && let Some(stub) = import.stub
-        {
-            checks.push(Va(stub));
-        }
-    }
-    checks.sort_unstable();
-    checks.dedup();
-    (sources, checks)
 }
 
 /// Loads only the image (any supported format and architecture, no discovery).
@@ -185,9 +141,9 @@ impl Session {
             fd_discover::Options { noreturn_import: &noreturn, ..fd_discover::Options::default() };
         let program =
             pool.install(|| fd_discover::discover(&image, &discover_options)).map_err(Error::Discover)?;
+        let analysis = AnalysisFacts::new(&image, &program);
         let mut imports = ImportSpecs::build(&image, library, abi);
         let own_protos = imports.own_prototypes(&program, &image, library, abi);
-        let (canary_sources, canary_checks) = canary_facts(&image, &program, abi);
         Ok(Session {
             image,
             program,
@@ -195,12 +151,12 @@ impl Session {
             library,
             options: *options,
             pool,
+            analysis,
+            spellings: OnceLock::new(),
             load_time,
             discover_time: clock.elapsed(),
             imports,
             own_protos,
-            canary_sources,
-            canary_checks,
         })
     }
 
@@ -234,6 +190,16 @@ impl Session {
 
     pub fn names(&self) -> Names<'_> {
         Names::new(&self.image, &self.program)
+    }
+
+    /// The image facts of the analysis context (stack-protector sources and check functions).
+    pub(crate) fn analysis_facts(&self) -> &AnalysisFacts {
+        &self.analysis
+    }
+
+    /// The C spellings of names (`cnames.rs`), computed on first use.
+    pub(crate) fn spellings(&self) -> &Spellings {
+        self.spellings.get_or_init(|| Spellings::new(&self.image, &self.program))
     }
 
     pub fn threads(&self) -> usize {
@@ -334,7 +300,7 @@ impl Session {
                 worker.run(self, member, Work::SummaryOnly, Some(callees), &mut publish(member));
             }
         }
-        let work = Work::Full { verify: options.verify, text: options.text };
+        let work = Work::Full { verify: options.verify, text: options.text, demand: ResultDemand::Unknown };
         worker.run(self, id, work, Some(callees), &mut publish(id))
     }
 

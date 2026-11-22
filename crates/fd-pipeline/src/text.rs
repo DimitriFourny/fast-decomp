@@ -163,12 +163,29 @@ pub(crate) fn write_header(
         m.c_gotos(),
         m.labels
     );
+    let premises = &stats.premises;
+    let used = [
+        (premises.call_frame, "P4/P8(a) calls keep the frame"),
+        (premises.compiler_slots, "P8(b) saved-register slots are private"),
+        (premises.escape_floor, "P8(c) escape floor"),
+        (premises.protector, "P9 stack protector removed"),
+    ];
+    if used.iter().any(|&(on, _)| on) {
+        out.push_str(" * premises:");
+        let mut first = true;
+        for (_, note) in used.iter().filter(|&&(on, _)| on) {
+            out.push_str(if first { " " } else { "; " });
+            out.push_str(note);
+            first = false;
+        }
+        out.push('\n');
+    }
     diagnostics(out, diags);
 }
 
 /// Ends the header [`write_header`] (and [`write_interface`]) began.
 pub(crate) fn close_header(out: &mut String) {
-    out.push_str(" * body: optimized IR (SSA form)\n */\n");
+    out.push_str(" * body: C (types and helpers: fd_prelude.h)\n */\n");
 }
 
 /// The header of a function whose stages did not all run: identity, state and why.

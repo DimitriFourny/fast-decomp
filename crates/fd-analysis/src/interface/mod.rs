@@ -526,6 +526,10 @@ pub fn analyze_interface(
         &mut s.present,
         &mut stats,
     );
+    if ctx.verify {
+        out.check = check_summary(func, abi, ctx, frame, summary).err();
+    }
+    value_addresses(func, &mut out.addresses);
     stats.return_operands_removed =
         narrow::narrow_returns(func, &s.exits.exits, summary.writes, abi.sp, &mut s.narrow);
     stats.changed = stats.return_operands_removed + stats.variadic_operands_removed > 0;

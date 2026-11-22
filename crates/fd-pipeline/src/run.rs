@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 use fd_core::Diagnostic;
 use fd_discover::FuncId;
 
+use fd_analysis::interface::ResultDemand;
+
 use crate::schedule::Schedule;
 use crate::session::{FuncOptions, Session};
 use crate::sink::{Entry, Sink};
@@ -66,7 +68,11 @@ impl Session {
         let records: Vec<OnceLock<(State, FuncStats)>> = (0..n).map(|_| OnceLock::new()).collect();
         let failure: Mutex<Option<io::Error>> = Mutex::new(None);
         let callees = Callees { schedule: &schedule, summaries: &summaries };
-        let full = Work::Full { verify: options.func.verify, text: options.func.text };
+        let full = Work::Full {
+            verify: options.func.verify,
+            text: options.func.text,
+            demand: ResultDemand::Unknown,
+        };
 
         let durations: Vec<AtomicU64> = (0..n).map(|_| AtomicU64::new(0)).collect();
         let cpu_before = sys::process_cpu_nanos();

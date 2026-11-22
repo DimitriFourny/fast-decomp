@@ -144,7 +144,7 @@ fn decompile_one_gives_the_text_of_the_whole_run() {
 }
 
 #[test]
-fn the_text_has_a_header_and_the_ir() {
+fn the_text_has_a_header_and_the_c_function() {
     let Some(path) = fixture(&["-O2"]) else { return };
     let session = open(&path, 2);
     let mut worker = session.new_worker();
@@ -154,12 +154,16 @@ fn the_text_has_a_header_and_the_ir() {
     assert!(text.starts_with("/* main @ "), "{text}");
     assert!(text.contains(" printf (import)"), "{text}");
     assert!(text.contains(" fact\n"), "{text}");
-    assert!(text.contains("\n */\nfunc @"), "{text}");
-    assert!(!text.contains("; @0x"), "addresses are off by default");
+    // The header comment is closed exactly once, at its end; the C function follows.
+    let (header, body) = text.split_once("\n */\n").expect("the header");
+    assert!(!header.contains("*/"), "{header}");
+    assert!(body.starts_with("// 0x") && body.contains(" main("), "{body}");
+    assert!(body.contains("printf(") && body.contains("fact(") && body.contains("return "), "{body}");
+    assert!(body.contains("\"hello pipeline fixture\""), "the string literal: {body}");
+    assert!(body.ends_with("}\n"), "{body}");
+    assert!(!body.contains("; // 0x"), "addresses are off by default");
     let with = FuncOptions { text: fd_pipeline::TextOptions { addresses: true }, ..FuncOptions::default() };
-    assert!(session.decompile_one(main, &mut worker, &with).text.contains("; @0x"));
-    // The header comment is closed exactly once, at its end.
-    assert_eq!(text.matches("*/").count(), 1);
+    assert!(session.decompile_one(main, &mut worker, &with).text.contains("; // 0x"));
 }
 
 #[test]
@@ -241,6 +245,7 @@ fn the_directory_sink_writes_one_file_per_function_and_the_indexes() {
         total += text.len() as u64;
     }
     assert_eq!(total, stats.output_bytes);
+    assert!(dir.join(fd_pipeline::PRELUDE_FILE).is_file());
     let diagnostics = std::fs::read_to_string(dir.join("diagnostics.tsv")).expect("diagnostics.tsv");
     assert!(diagnostics.starts_with("function\taddress\tseverity\tcode\tmessage\n"));
 }
@@ -255,12 +260,16 @@ fn the_single_file_sink_writes_every_function_in_address_order() {
     let text = std::fs::read_to_string(&file).expect("out.c");
     let mut memory = MemorySink::default();
     session.run(&RunOptions::default(), &mut memory).expect("run");
-    // The file is a header line, then each function's text followed by an empty line.
+    // The file is a header line and the include of the prelude, then each function's text
+    // followed by an empty line.
     let expected: String = memory.texts().map(|(_, t)| format!("{t}\n")).collect();
-    let body = text.split_once("*/\n\n").map(|(_, rest)| rest).expect("file header");
+    let body =
+        text.split_once("*/\n#include \"fd_prelude.h\"\n\n").map(|(_, rest)| rest).expect("file header");
     assert!(body == expected, "the single file is not the functions in address order");
-    let spools = std::fs::read_dir(&dir).expect("dir").count();
-    assert_eq!(spools, 1, "the spool files are removed");
+    let prelude = std::fs::read_to_string(dir.join(fd_pipeline::PRELUDE_FILE)).expect("the prelude");
+    assert!(prelude.contains("#ifndef FD_PRELUDE_H"));
+    let files = std::fs::read_dir(&dir).expect("dir").count();
+    assert_eq!(files, 2, "the output and the prelude; the spool files are removed");
 }
 
 #[test]
@@ -334,7 +343,12 @@ fn ir_and_disassembly_of_one_function() {
     let session = open(&path, 1);
     let classify = id(&session, "classify");
     let mut worker = session.new_worker();
-    for stage in [fd_pipeline::IrStage::Lifted, fd_pipeline::IrStage::Ssa, fd_pipeline::IrStage::Optimized] {
+    for stage in [
+        fd_pipeline::IrStage::Lifted,
+        fd_pipeline::IrStage::Ssa,
+        fd_pipeline::IrStage::Optimized,
+        fd_pipeline::IrStage::Analyzed,
+    ] {
         let mut text = String::new();
         session.ir_text(classify, stage, Default::default(), &mut worker, &mut text).expect("ir");
         let form = if stage == fd_pipeline::IrStage::Lifted { "form=reg" } else { "form=ssa" };

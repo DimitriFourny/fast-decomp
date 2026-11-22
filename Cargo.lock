@@ -75,6 +75,16 @@ dependencies = [
 [[package]]
 name = "fd-emit"
 version = "0.1.0"
+dependencies = [
+ "fd-core",
+ "fd-discover",
+ "fd-image",
+ "fd-ir",
+ "fd-libdata",
+ "fd-opt",
+ "fd-structure",
+ "fd-x86",
+]
 
 [[package]]
 name = "fd-image"
@@ -112,6 +122,7 @@ dependencies = [
  "fd-analysis",
  "fd-core",
  "fd-discover",
+ "fd-emit",
  "fd-image",
  "fd-ir",
  "fd-libdata",
