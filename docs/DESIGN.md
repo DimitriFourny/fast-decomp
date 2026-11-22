@@ -67,6 +67,7 @@ crates/
   fd-image      PE / ELF / Mach-O  ->  Image (zero-copy view: mappings, sections, symbols, imports, hints)
   fd-libdata    library knowledge: import prototypes, record layouts, noreturn set, named constants
   fd-data       program-level data: read-only constants, globals, strings, cross references, vtables
+  fd-names      demangling (Itanium, MSVC, Rust), C identifiers, names from PDB and DWARF
   fd-discover   function discovery, CFG recovery, jump tables, noreturn, call graph  ->  Program
   fd-x86        x86-64 register model, ABIs (SysV, Win64), lifter: FuncGraph -> IR (register form)
   fd-opt        SSA construction and simplification passes
@@ -86,7 +87,9 @@ analysis; library types live in per-family tables and are copied into the analys
 `fd_core::FuncGraph` and code bytes). A later `fd-arm64` mirrors `fd-x86`.
 
 External crates (pinned in the root `Cargo.toml`): `iced-x86` (decoder, instruction info, formatter),
-`memmap2`, `rayon`, `rustc-hash`, `smallvec`, and `libc` (only for `fd-testkit`'s native executor). A new
+`memmap2`, `rayon`, `rustc-hash`, `smallvec`, `libc` (only for `fd-testkit`'s native executor), and for
+`fd-names`: `msvc-demangler`, `rustc-demangle`, `gimli` (the Itanium demangler and the PDB reader are
+our own: the established crates failed the malformed-input bar). A new
 dependency must be pure Rust, permissively licensed, and justified in the commit that adds it.
 
 ## Data flow

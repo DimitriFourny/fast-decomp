@@ -117,7 +117,7 @@ fn a_worker_allocates_nothing_in_steady_state() {
     let _guard = PANIC_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut worker = session.new_worker();
     let view = session.view();
-    let data = crate::data::DataCtx { view: &view, statics: session.statics(&view) };
+    let data = crate::data::DataCtx::new(&session, &view);
     let work =
         Work::Full { verify: None, text: Default::default(), demand: Default::default(), declarations: true };
     let pass = |worker: &mut crate::Worker| {
@@ -147,7 +147,7 @@ fn a_worker_allocates_little_on_the_corpus() {
         let session = crate::open(dir.join(name), &Options { jobs: 1, ..Options::default() }).expect("open");
         let mut worker = session.new_worker();
         let view = session.view();
-        let data = crate::data::DataCtx { view: &view, statics: session.statics(&view) };
+        let data = crate::data::DataCtx::new(&session, &view);
         let work = Work::Full {
             verify: None,
             text: Default::default(),

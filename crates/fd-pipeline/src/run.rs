@@ -84,8 +84,22 @@ impl Session {
         let with_data = select.is_none();
         let data_clock = Instant::now();
         let view = self.view();
-        let statics = self.statics(&view);
-        let data = DataCtx { view: &view, statics };
+        // The name table (the headers use it) and what the image says about its data are
+        // independent: built side by side before the function phase. The names' time is what
+        // they add to the run: the wall time beyond the data statics'.
+        let statics_built_here = self.statics_time.get().is_none();
+        let (names_built, statics) =
+            self.pool().install(|| rayon::join(|| self.build_names(), || self.statics(&view)));
+        let both = data_clock.elapsed();
+        let statics_wall = if statics_built_here {
+            self.statics_time.get().copied().unwrap_or_default()
+        } else {
+            Duration::ZERO
+        };
+        // (And the debug information's reading, at open.)
+        let names_time =
+            if names_built { both.saturating_sub(statics_wall) + self.debug_time() } else { Duration::ZERO };
+        let data = DataCtx { view: &view, statics, names: self.names(), classes: self.classes(&view) };
         let mut data_time = data_clock.elapsed() + self.statics_time.get().copied().unwrap_or_default();
         let data_uses: Vec<OnceLock<Box<[fd_data::Use]>>> =
             (0..if with_data { n } else { 0 }).map(|_| OnceLock::new()).collect();
@@ -150,6 +164,7 @@ impl Session {
                     entry: function.entry(),
                     size: function.code_size(),
                     name: self.names().function(id),
+                    names: self.names().function_name(id),
                     state: output.state,
                 };
                 if let Err(error) = shared.function(index, &entry, output.text) {
@@ -218,6 +233,7 @@ impl Session {
                         entry: function.entry(),
                         size: function.code_size(),
                         name: self.names().function(id),
+                        names: self.names().function_name(id),
                         state: output.state,
                     };
                     let old = text_lens[id.index()].load(Ordering::Relaxed);
@@ -268,6 +284,7 @@ impl Session {
             load: self.load_time,
             discover: self.discover_time,
             schedule: schedule_time,
+            names: names_time,
             wall,
             cpu,
             threads: workers,
@@ -334,6 +351,7 @@ impl Session {
                 entry: function.entry(),
                 size: function.code_size(),
                 name: self.names().function(id),
+                names: self.names().function_name(id),
                 state,
             });
         }

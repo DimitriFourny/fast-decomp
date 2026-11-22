@@ -5,8 +5,9 @@ per-function pipeline bottom-up over the call graph and in parallel, and hands t
 sink in address order. It is the library behind `fast-decomp` ([CLI.md](CLI.md)). Code:
 `crates/fd-pipeline/src/` (`session.rs` opening and queries, `schedule.rs` components and the
 ready queue, `worker.rs` the per-function pipeline, `run.rs` the whole run, `sink.rs` outputs,
-`names.rs` the name resolver, `cnames.rs` the emitter's C names, `context.rs` the analysis
-context, `stats.rs`, `text.rs` headers / disassembly / image summary, `json.rs`, `sys.rs`).
+`names.rs` the name resolver and the session's name table, `cnames.rs` the emitter's C names,
+`debuginfo.rs` finding the PDB or DWARF, `context.rs` the analysis context, `stats.rs`, `text.rs`
+headers / disassembly / image summary, `json.rs`, `sys.rs`).
 
 ```rust
 let session = fd_pipeline::open(path, &Options { jobs: 6, ..Options::default() })?;
@@ -27,13 +28,22 @@ pool with the library's `is_noreturn` as the import predicate. `noreturn_symbol`
 it is name evidence for functions defined in the image, which discovery's own inference covers
 without guessing. Errors (`Error`): `Load` (unsupported format, with what was found; malformed
 headers; I/O), `Discover` (an architecture other than x86-64: Mach-O arm64 loads but is refused
-here), `ThreadPool`. `load_image` loads without discovering (the `info` command).
+here), `ThreadPool`, `Debug` (the PDB `Options::pdb` names cannot be used: missing, not a PDB, not
+the image's GUID and age). `load_image` loads without discovering (the `info` command);
+`Session::open_image` discovers an image already loaded, looking for its PDB in a directory.
+
+Opening reads the debug information first (`debuginfo.rs`, [NAMES.md](NAMES.md) section 4): the
+PDB of a PE (`Options::pdb`, else the CodeView record's path, else its file name next to the
+image; a mismatch is an error for `Options::pdb` and a message in `debug_messages()` otherwise),
+the DWARF of an ELF; `Options::no_debug` skips it.
 
 `Session` gives `image()`, `program()`, `abi()`, `library()`, `names()`, `functions()` (id,
-entry, size, instructions, name), `flags(id)`, `select(Selector::Name | Address)` (an exact
-display name, or an address anywhere in the function's blocks; `SelectError::Ambiguous` lists the
-candidates), `disassemble`, `ir_text(id, IrStage::{Lifted, Ssa, Optimized, Analyzed})`,
-`decompile_one`, `run`.
+entry, size, instructions, name), `flags(id)`, `select(Selector::Name | Address)` (a name in any
+form: raw, demangled, short or C identifier, or an address anywhere in the function's blocks;
+`SelectError::Ambiguous` lists the candidates), `disassemble`, `ir_text(id,
+IrStage::{Lifted, Ssa, Optimized, Analyzed})`, `decompile_one`, `run`; and from the debug
+information `debug_info()`, `debug_file()`, `debug_messages()`, `debug_function(id)` (parameters
+in declaration order with type text and class, return type, `...`) and `param_name(id, index)`.
 
 Opening also gathers, once, what the analysis is told about the image (`context.rs`,
 `fd_analysis::Context`): the stack-protector canary sources (System V: `fs:0x28`; PE: the load
@@ -113,9 +123,11 @@ stack premises used, structure
 `Metrics`, summaries seen / missing / recursive, the type stage's counters, nanoseconds per `Stage`
 (`graph lift optimize analyze types structure emit verify`).
 
-The text is a C comment header (name and address; bytes, blocks, instructions, discovery source
+The text is a C comment header (demangled name and address; the raw name, its source and the C
+name when they differ from it, ` * name: _ZNK4Rect4areaEv (symbol); C name Rect__area`; the debug
+information's prototype, ` * debug info (pdb): int f(int a, char* s)`; bytes, blocks, instructions, discovery source
 and confidence, state; the function's role: `funclet: catch block of sub_X; …`, `thunk to sub_X,
-this-adjust -0x10`, `vcall thunk: …`; discovery flags; every call site with its target named, `(import)` for
+this-adjust -0x10`, `vcall thunk: …`; discovery flags; every call site with its target named (demangled), `(import)` for
 import calls; tail calls; structure counters; the premises the stack analysis relied on, from
 `FrameInfo::premises`: `P4/P8(a) calls keep the frame`, `P8(b) saved-register slots are
 private`, `P8(c) escape floor`, `P9 stack protector removed`; diagnostics; `*/` inside names is
@@ -132,37 +144,28 @@ says so.
 ### C names (`cnames.rs`)
 
 `EmitNames` implements `fd_emit::Names` for one function on top of [`Names`](#names-namesrs):
-`function_name` (the function starting at the address), `import_name` (an import slot or stub),
-`import_at` (a call or jump site), `data_name` (an object symbol, else the `vtable_<class>` name
-of a vtable's address point), `string_literal` (the data index's runs in read-only data sections,
-4 to 4,096 bytes, or a referenced string of 2 characters or more that the function uses with
-address evidence; never at a function entry), `address_kind` and `accessed_address` (`Code` for
-an unnamed function entry; `Data` for an address in a data section that the function's scan
-records, except inside a named object; nothing else: an arbitrary constant is not claimed to be
-an address), `mnemonic` (the iced formatter's mnemonic of the instruction at the address, prefixes
-included, collected per function for its `Unknown` instructions; one formatter per thread).
+`function_name` (the identifier of the function starting at the address), `import_name` (an
+import slot or stub), `import_at` (a call or jump site), `data_name` (an object symbol's or debug
+data name's identifier, else the `vtable_<class>` name of a vtable's address point),
+`string_literal` (the data index's runs in read-only data sections, 4 to 4,096 bytes, or a
+referenced string of 2 characters or more that the function uses with address evidence; never at a
+function entry), `address_kind` and `accessed_address` (`Code` for an unnamed function entry;
+`Data` for an address in a data section that the function's scan records, except inside a named
+object; nothing else: an arbitrary constant is not claimed to be an address), `mnemonic` (the
+iced formatter's mnemonic of the instruction at the address, prefixes included, collected per
+function for its `Unknown` instructions; one formatter per thread).
 
-Every name returned is a C identifier the emitter cannot mistake for one of its own:
-
-1. no name, `sub_<hex>` (no symbol), an import by ordinal only: `None`, and the emitter prints its
-   own form;
-2. an identifier that is not reserved: the name itself (C++ mangled names are identifiers);
-3. otherwise the name is rewritten: each character outside `[A-Za-z0-9_]` becomes `_`
-   (`yy_reduce.isra.0` → `yy_reduce_isra_0`, `main.cold` → `main_cold`, `memcpy@plt` →
-   `memcpy_plt`), a leading digit gets a `_` in front, a reserved result gets a trailing `_`
-   (`v1` → `v1_`, `rdi` → `rdi_`, `int` → `int_`); when that spelling is the name of another
-   symbol of the image or of an earlier rewrite (raw names in byte order), `_2`, `_3`, … is
-   appended. Reserved: C keywords and the dialect's type names (`uint64_t`, `v128_t`, `fn_t`,
-   `INT64_MIN`, …); the emitter's locals, inputs and frame objects (`v<n>`, `a<n>`, register
-   names, `local_*`, `stack_arg_*`, `shadow_*`, `ret_addr`); its address forms (`sub_<hex>`,
-   `g_<hex>`); the prelude's markers and helpers (`__unknown`, `__trap`, `__undef*`,
-   `__clobbered_*`, `fd_*`, `FD_*`, `sext`, `u128`, `as_f64`, `v_*`, `f32_*`, `f64_*`, and the
-   helper families `shl32`, `clz_w`, `mulhi_s64`, … of EMIT.md section 2).
-
-The rewrites are computed once per session, on first use (`Session::spellings`: every function,
-import and data symbol name; a hash set of the names kept as they are detects collisions); a
-lookup of a name that needs none is a scan of its bytes. Names of the C library (`floor`,
-`memcpy`) are kept: they are what the code calls.
+Every identifier comes from the session's name table ([NAMES.md](NAMES.md) section 2): unique in
+the image, never one the emitter could mistake for its own. Reserved (`is_reserved`, a sorted word
+list and a few prefix and number rules): C keywords and the dialect's type names (`uint64_t`,
+`v128_t`, `fn_t`, `INT64_MIN`, …); the emitter's locals, inputs and frame objects (`v<n>`, `a<n>`,
+register names, `local_*`, `stack_arg_*`, `shadow_*`, `ret_addr`); its address forms
+(`sub_<hex>`, `g_<hex>`); the prelude's markers and helpers (`__unknown`, `__trap`, `__undef*`,
+`__clobbered_*`, `fd_*`, `FD_*`, `sext`, `u128`, `as_f64`, `v_*`, `f32_*`, `f64_*`, and the helper
+families `shl32`, `clz_w`, `mulhi_s64`, … of EMIT.md section 2); `vtable_*`. A reserved name gets
+`_` after it (`v1_`, `rdi_`, `int_`) and, when its prefix stays reserved, `x_` before it
+(`x_local_x_`). Names of the C library (`floor`, `memcpy`) are kept: they are what the code calls.
+`Classes` names the vtables after their demangled class (`vtable_Separator`).
 
 **Panics.** Each function runs inside `catch_unwind`. A panic becomes an `internal` diagnostic
 `panic: <message>` at the function's entry, state `internal-error`, a header-only text; the
@@ -254,12 +257,12 @@ prelude); `takes_types()` (default yes; `NullSink` no) whether the declarations 
 all. After the bottom-up pass (and return demand) the run merges every function's `TypeRecord`
 (`fd_analysis::types::unify`; `RunStats::unify`, `unify_time`).
 
-- `DirSink`: `functions/<entry >> 16, hex>/<entry hex>_<name>.c` (name characters outside
+- `DirSink`: `functions/<entry >> 16, hex>/<entry hex>_<C name>.c` (characters outside
   `[A-Za-z0-9_.-]` become `_`, at most 96 kept), `fd_prelude.h` (`fd_emit::PRELUDE`) and
   `types.h` (the merged structures) at the root. A bucket is 64 KiB of address space: godot's
   138,419 functions land in 1,366 directories of at most 1,656 files, node's 104,144 in 649 of at
   most 2,486. Workers write their files directly. `finish` writes `index.tsv` (`address size name
-  state file`) and `diagnostics.tsv` (`function address severity code message`: discovery's
+  state file c_name demangled short source`: `name` raw, `file` from the C name) and `diagnostics.tsv` (`function address severity code message`: discovery's
   diagnostics first with function `-`, then the run's by function; tabs and newlines in messages
   become spaces). `data` writes `strings.tsv`, `globals.tsv`, `xrefs.tsv`, `vtables.tsv` and
   `globals.h` (CLI.md); `types` writes `types.h`.
@@ -298,20 +301,33 @@ stages would run on ill-formed IR). The output of a verified run is byte-identic
 
 ## Names (`names.rs`)
 
-`Names` borrows the image and the program and caches nothing. `function(id)`: the symbol or export
-name at the entry (raw, no demangling yet), else the import a thunk forwards to, else
-`sub_<hex>`; `FuncName` and `ImportName` implement `Display` without allocating (`ordinal_<n>`
-for a PE import by ordinal). `import_at(site)` (calls and jumps through import slots or to stubs,
-`Program::import_at`), `import_slot(va)`, `data(va)` (an object symbol at exactly `va`),
-`string_literal(va)`: bytes from `va` up to the first NUL, in a readable non-writable mapping, 4
-to 4,096 bytes, printable ASCII (tab, newline, carriage return allowed) or UTF-8 above ASCII
-without control characters. It will implement `fd-emit`'s `Names` trait.
+`Names` borrows the image, the program and the session's `NameTable`. `function(id)`: the raw name
+(`FuncName`: the symbol or export name at the entry, else the import a thunk forwards to, else the
+debug information's name, else `sub_<hex>`), `function_name(id)`: every form (`NameForms`: raw,
+full, short, identifier, scheme, kind) and the source (`NameSource`: `symbol`, `export`, `import`,
+`pdb`, `dwarf`); `forms(raw)` for an import's or data symbol's name; `import_at(site)` (calls and
+jumps through import slots or to stubs, `Program::import_at`), `import_slot(va)`, `import_ident`,
+`data(va)` / `data_ident(va)` (an object symbol at exactly `va`, else a debug data name),
+`symbol_forms(va)` / `symbol_ident(va)` (any symbol but a function's, objects first: the names of
+`globals.tsv` and headers), `string_literal(va)`: bytes from `va` up to the first NUL, in a
+readable non-writable mapping, 4 to 4,096 bytes, printable ASCII (tab, newline, carriage return
+allowed) or UTF-8 above ASCII without control characters. `FuncName` and `ImportName` implement
+`Display` without allocating (`ordinal_<n>` for a PE import by ordinal).
+
+**The name table** is built once per session, on first use, on the session's pool: every function
+name, import name, non-function symbol name and debug data name, deduplicated, demangled in chunks
+of 2,048 per task (`fd_names::Demangler`, one per task), its forms in one text arena (equal forms
+share bytes), then identifiers by the four rules of NAMES.md section 2 (hash maps keyed by
+candidate, fresh names checked by hash) and the numbering of names several addresses share. Queries
+are a hash lookup (raw name) or a binary search (by address) and allocate nothing. A run builds the
+table before the function phase beside the data statics (`rayon::join`); `RunStats::names` is what
+it adds to the run (its wall time beyond the statics', plus reading the debug information at open).
 
 ## Statistics (`stats.rs`)
 
 `RunStats` is one struct, printed by `table()` and `json(file)`: functions per state; code bytes,
 blocks, machine instructions (exact / intrinsic / unknown); IR sizes lifted / SSA / optimized;
-wall time of load, discover, schedule, the function phase and finish; thread time per stage
+wall time of load, discover, schedule, names, the function phase and finish; thread time per stage
 summed over workers, and the **driver** time (thread time of the function tasks outside the
 stages: panic guard, publishing, the sink call, the ready queue); the critical path (the longest
 call-graph chain of components, each weighing its slowest member: about the least time the
@@ -346,8 +362,8 @@ bench 17 s total (functions phase 14.8 s, thread time optimize 32.5 s, analyze 1
   stores, missing arguments) shows only in the header (`facts.rs`).
 - Return demand runs only in whole-program runs; a selected function's result keeps its
   first-pass decision.
-- A sanitised name (`foo_cold`) is distinct from every other name of the image, but names are
-  not checked against the C library's (a static binary's own `floor` prints as `floor`).
+- Identifiers are distinct from every other name of the image, but not checked against the C
+  library's (a static binary's own `floor` prints as `floor`).
 - `decompile_one` processes callees on the calling thread: a single function of a large program
   costs its callee closure (lift, optimize, analysis of each callee).
 - Process CPU time sums `/proc/self/task/*/schedstat` of live threads; elsewhere than Linux CPU

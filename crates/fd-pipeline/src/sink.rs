@@ -14,7 +14,7 @@ use std::sync::{Mutex, OnceLock};
 use fd_core::{Diagnostic, Va};
 use fd_discover::FuncId;
 
-use crate::names::FuncName;
+use crate::names::{FuncName, FunctionName};
 use crate::session::Session;
 use crate::stats::State;
 
@@ -24,8 +24,30 @@ pub struct Entry<'s> {
     pub id: FuncId,
     pub entry: Va,
     pub size: u64,
+    /// The raw name (or `sub_<hex>`).
     pub name: FuncName<'s>,
+    /// Every form of the name and its source.
+    pub names: FunctionName<'s>,
     pub state: State,
+}
+
+impl Entry<'_> {
+    /// The name in file names and lists: the C identifier, else `sub_<hex>`.
+    pub fn c_name(&self) -> CName<'_> {
+        CName(self)
+    }
+}
+
+/// See [`Entry::c_name`].
+pub struct CName<'a>(&'a Entry<'a>);
+
+impl std::fmt::Display for CName<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0.names.forms {
+            Some(forms) => f.write_str(forms.ident),
+            None => self.0.name.fmt(f),
+        }
+    }
 }
 
 pub trait Sink: Sync {
@@ -204,8 +226,9 @@ const BUCKET_SHIFT: u32 = 16;
 const MAX_NAME_IN_FILE: usize = 96;
 
 /// The path of a function's file relative to the export directory:
-/// `functions/<address >> 16, hex>/<address hex>_<sanitized name>.c`.
-pub fn function_file(entry: Va, name: FuncName<'_>) -> String {
+/// `functions/<address >> 16, hex>/<address hex>_<sanitized name>.c` (the C identifier is the
+/// name used).
+pub fn function_file(entry: Va, name: impl std::fmt::Display) -> String {
     use std::fmt::Write as _;
     let mut path = String::new();
     let _ = write!(path, "functions/{:x}/{:x}_", entry.0 >> BUCKET_SHIFT, entry.0);
@@ -249,7 +272,7 @@ impl Sink for DirSink {
     }
 
     fn function(&self, _: usize, entry: &Entry<'_>, text: &str) -> io::Result<()> {
-        let path = self.root.join(function_file(entry.entry, entry.name));
+        let path = self.root.join(function_file(entry.entry, entry.c_name()));
         fs::write(&path, text)?;
         self.bytes.fetch_add(text.len() as u64, Ordering::Relaxed);
         Ok(())
@@ -281,16 +304,21 @@ impl Sink for DirSink {
         diagnostics: &[(FuncId, Diagnostic)],
     ) -> io::Result<u64> {
         let mut index = BufWriter::new(File::create(self.root.join("index.tsv"))?);
-        writeln!(index, "address\tsize\tname\tstate\tfile")?;
+        writeln!(index, "address\tsize\tname\tstate\tfile\tc_name\tdemangled\tshort\tsource")?;
         for f in functions {
+            let (full, short) = f.names.forms.map_or(("-", "-"), |n| (n.full, n.short));
             writeln!(
                 index,
-                "{}\t{}\t{}\t{}\t{}",
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                 f.entry,
                 f.size,
                 tsv(&f.name.to_string()),
                 f.state.name(),
-                function_file(f.entry, f.name)
+                function_file(f.entry, f.c_name()),
+                tsv(&f.c_name().to_string()),
+                tsv(full),
+                tsv(short),
+                f.names.source.map_or("-", crate::names::NameSource::name)
             )?;
         }
         index.flush()?;
