@@ -31,7 +31,7 @@ narrowed snapshots (`analyze_stack_stage` / `analyze_interface_stage` split it f
 
 | Field | Meaning |
 | --- | --- |
-| `callees: &dyn CalleeFacts` | per call or tail call (site address, static target): `Callee::Summary(&Summary, evidence)`, `Callee::Proto(Proto, evidence)` or `Unknown`. Must say what the lifter used |
+| `callees: &dyn CalleeFacts` | per call or tail call (site address, static target, whether it is a tail call): `Callee::Summary(&Summary, evidence)`, `Callee::Proto(Proto, evidence)`, `Callee::Opaque(&Summary)` (code without a summary of its own, below) or `Unknown`. Must say what the lifter used |
 | `written: RegSet` | the registers the lifted (register-form) function may write: every `SetReg` target, every call's and unknown effect's write and clobber set (`written_registers`) |
 | `unknown_call` | the write/clobber sets the lifter gives an unknown callee (`fd_x86::call_sets`) |
 | `own` | the function's own prototype, by its symbol name (global symbols only; name evidence: `likely`) |
@@ -59,7 +59,10 @@ unresolved `IndirectJump` (unknown code that may return to the caller). Per regi
   leaves `EntryReg r` → `Entry`; leaves `EntryReg r` / `undef.clobber r` only → `Clobber`;
   anything else → `Value`;
 - a tail call: what the tail callee writes → `Value`, clobbers → `Clobber`; a register it
-  preserves → its value in the tail call's snapshot;
+  preserves → its value in the tail call's snapshot; for an `Opaque` callee assumed by a fixpoint
+  round (below), a register it clobbers takes the higher of `Clobber` and the snapshot's kind
+  (order `Entry < Clobber < Value, Unknown`), so that the exit state only grows with the
+  assumption;
 - not in the snapshot: removed by the stack stage as preserved, or outside `written` → `Entry`;
   otherwise `Unknown`; every register at an unresolved jump → `Unknown`.
 
@@ -89,14 +92,67 @@ parameters. Exit snapshots count as follows:
   passed back unchanged (through parameters): the caller gets a `calldef` there, an arbitrary
   value as far as its IR says, so those paths need nothing from its snapshot;
 - a tail call slot: when the tail callee reads it; when it preserves it and it is in `writes`, as
-  for a return;
-- an unresolved jump: the argument registers (an unknown continuation reads what an unknown
-  callee reads; the lifter lists every general register in the snapshot, and the vector argument
-  registers are added although it does not list them).
+  for a return (for an assumed `Opaque` callee: whenever it is in `writes`, whatever the
+  assumption says the callee does with it, again so that the marking only grows);
+- an unresolved jump: every register of the snapshot (the continuation is code nothing is known
+  about; the lifter lists every general register, and the vector argument registers are added to
+  `reads` although it does not list them).
 
 `reads` = the registers whose `EntryReg` is marked, without the stack pointer (always read) and
 the status flags (compiled code reads no flag at entry; the lifter never passes one, as for an
-unknown callee).
+unknown callee), plus the callee-saved registers the stack stage took out of a tail call's
+snapshot as holding their entry value (`ExitFrame::preserved`) that the tail callee may read: the
+function hands those entry values on unchanged.
+
+**Exits to code without a summary.** A summary is computed before its callers (PIPELINE.md,
+"Scheduling"), so most calls and tail calls have their callee's. Where they do not, what the
+callee may do is fixed by the kind of transfer:
+
+| Transfer | The callee | Reads | Preserves |
+| --- | --- | --- | --- |
+| a call (indirect, of an import without prototype, of a function in the caller's own call-graph component) | `Unknown`: the ABI's defaults (premise P1) | the argument registers (and `al` on System V) | the callee-saved registers |
+| a tail call of a function in the caller's component but outside its tail cycle | `Summary`: the units of a component are scheduled tail callees first | its summary's | its summary's |
+| a tail call of a member of the caller's own *tail cycle* (the strongly connected components of the tail calls inside a component) | `Opaque`: the summary of the previous fixpoint round (below) | the assumption's | the assumption's |
+| a tail call of a function whose processing failed, of an address that is no function entry (a jump into another function, a dangling exit), and a tail cycle without a fixpoint | `Opaque`: `opaque_summary` | every register a call may change or must preserve (not the status flags, P3/P2 state) | the callee-saved registers (P1) |
+| an unresolved jump | (no callee) | every register its snapshot lists, and the vector argument registers | the callee-saved registers (P1); every volatile register is the ABI's default |
+| a tail call through a pointer (rule D1) or an import slot | `Unknown` / `Proto` | as a call | as a call |
+
+The lifter is given read lists to match (section 4): a tail call of an `Opaque` callee lists
+every register of `opaque_summary` in a fixpoint round, the assumption's reads in the final pass.
+
+**Tail cycles: the fixpoint.** The members of a tail cycle are processed in rounds (PIPELINE.md),
+each round with the previous round's summaries of the others (`Callee::Opaque`), the first with
+`bottom_summary` (reads nothing, preserves everything, the narrowest read widths). A round lifts
+every tail call inside the cycle with every register, so its IR does not depend on the
+assumption: only the interface stage sees it, through the two growth rules above. With them the
+summary of a member is monotone in the summaries assumed for the others (more reads assumed:
+more snapshot slots marked; a register assumed less preserved: an exit kind at least as high,
+hence written or clobbered rather than preserved, and every slot of a register in `writes` is
+marked anyway), so the rounds climb a finite lattice (a bit set per register and member, two
+bits of width per argument register) from its bottom and stop. When a round changes no sound set
+(`reads`, `writes`, `clobbers`, `read_widths`, `noreturn`), the last summaries are a fixpoint;
+the final pass of every member takes them, with its tail calls inside the cycle lifted with
+their reads, and publishes what it computes. Rounds are bounded (`MAX_ROUNDS` = 8); a cycle still
+changing then takes `opaque_summary` for its members in the final pass.
+
+*Why the fixpoint is sound.* Take a fixpoint `S` (every member's summary computed with the
+others assumed `S`) and a run of the machine code entering member `f`. Consider the chain of
+tail transfers inside the cycle that run makes, `f → g → … → h`, until it returns or leaves the
+cycle; by induction on the number of transfers that follow a point of the chain, every suffix
+starting at a member `g` behaves as `S(g)` says (reads only registers of `S(g).reads` from its
+entry state, leaves the registers of `S(g)` preserved holding their entry value when it returns):
+the last member returns or leaves without such a transfer, and its own code is what its summary
+was computed from; a member followed by a suffix that behaves as `S` says behaves as its
+summary computed under that assumption says, which is `S`. A run that never returns reads its
+registers at finite points of the chain, so the same induction covers its reads. The final
+pass computes each member's published summary from its own code with the assumption `S`, sound
+for the others: it is sound. The opaque fallback is sound without any assumption about the
+members (P1 aside). Every round reads only the previous round's results (two summaries per
+member, by round parity), so the rounds, the fixpoint and the output are the same for any number
+of threads.
+
+Measured (`fast-decomp bench`, `tail-cycle fixpoints` line; section 7b): every cycle of the
+corpus reaches its fixpoint in at most 4 rounds; none needs the fallback.
 
 Also: `noreturn` (discovery's proof), `balanced` (`FrameInfo::balanced`), `stack_bytes` (incoming
 stack inputs from the first argument position).
@@ -115,6 +171,14 @@ value (EMIT.md, "Narrow values"; MSVC's `mov dl, 1` after a call is `f(1)`, not
 `f((__clobbered_rdx & 0xffffffffffffff00) | 1)`).
 
 **Snapshot narrowing** (IR changes the stage proves):
+
+- *Tail calls.* A tail call of a function with a summary keeps only the registers its callee
+  reads or preserves (and the stack pointer): the lifter lists every callee-saved register at a
+  tail call, and one the callee overwrites unread (`writes ∪ clobbers` minus `reads`) can reach
+  nothing. What was computed only for it is removed at once (`dead::remove_dead_values`), so that
+  the summary and its check see the function as it is (bun's `sub bh, ch` before a jump to a
+  fragment that overwrites `rbx` reads nothing). An `Opaque` callee keeps the snapshot (a round's
+  IR must not depend on the assumption).
 
 - *Returns.* Every `Return` snapshot is narrowed to `writes` (and the stack pointer where the stack
   stage kept it): a caller sees the other registers as preserved (its own value) or clobbered.
@@ -209,13 +273,21 @@ first), those used other than by being returned unchanged (`semantic`; `likely_u
   `__chkstk`, `___chkstk_ms`, `__chkstk_ms`, `_alloca_probe`, `__alloca_probe` (read `rax`, clobber
   `r10 r11` and the flags), `__security_check_cookie` (reads `rcx`, clobbers `rcx` and the flags),
   `__stack_chk_fail` (noreturn). Helpers with a body in the image get their own summary;
-- a direct call (or tail call, fall-out) of a function outside the caller's call-graph component
-  whose summary is published and known: `reads` = `summary.reads` in ABI order (integer, vector,
-  the rest by id) + stack pointer, `writes`, `clobbers`, `noreturn`;
-- anything else: the ABI's defaults.
+- a direct call of a function outside the caller's call-graph component, or a tail call
+  (fall-out) of a function outside the caller's unit, whose summary is published and known:
+  `reads` = `summary.reads` in ABI order (integer, vector, the rest by id) + stack pointer,
+  `writes`, `clobbers`, `noreturn`;
+- a tail call (fall-out) without such a summary (section 2, "Exits to code without a summary"):
+  `Callee::Opaque` with the pass's assumption for a member of the caller's tail cycle (the
+  bottom summary, the previous round's, or in the final pass the fixpoint's), `opaque_summary`
+  for a target whose summary is not known or that is no function entry; the lifter's read list
+  is `opaque_summary`'s (every register) in a round and the assumption's in the final pass;
+- anything else (a direct call inside the caller's component included): the ABI's defaults.
 
 The read lists of the direct callees are built before lifting into the worker's buffers (no
-per-call allocation).
+per-call allocation). The answers are memoised per (site, target, tail call): the lifter and the
+analysis may name a fall-out by different addresses (its last instruction, the block's last
+byte), and a call and a fall-out can share a site.
 
 ## 5. Return demand
 
@@ -239,11 +311,19 @@ decision of those with direct callers none of which uses it):
 
 - `check_summary` (with `InterfaceContext::verify`, on the function after the call snapshots are
   narrowed and before the returns are): independent of how the summary was computed: every
-  `EntryReg` used by a non-exit instruction (or by an unresolved jump in an argument slot, or by an
-  exit in another register's slot) is in `reads`; a register called preserved is visible at every
-  return as its own entry value, or removed there by the stack stage, or never written; at a tail
-  call the tail callee preserves it; no volatile register is preserved in a function with an
-  unresolved jump; a result register that a return gives a plain value is not clobbered.
+  `EntryReg` used by a non-exit instruction, or by an exit in another register's slot, is in
+  `reads`; every entry value an exit hands to code that may read it is in `reads`: in a tail
+  call's slot of a register the tail callee reads (by its facts: a summary's, a prototype's,
+  the assumption's or `opaque_summary`'s for an `Opaque` callee, the argument registers for an
+  unknown one), among the callee-saved registers the stack stage took out of a tail call's
+  snapshot as unchanged when the tail callee reads them, and in any slot of an unresolved jump;
+  a register called preserved is visible at every return as its own entry value, or removed
+  there by the stack stage, or never written; at a tail call the tail callee preserves it; no
+  volatile register is preserved in a function with an unresolved jump; a result register that a
+  return gives a plain value is not clobbered. So a summary that leaves out what its own exits
+  hand on fails at the function itself (`tailcall hands entry rbx on unchanged to code that may
+  read it (at 0x…)`), not one call up where a caller's value reaches a slot its callee was
+  wrongly said not to read. What a premise (P1) says an unknown callee reads is not checked.
 - The frame checker (`fd_analysis::check`) between the stack stage's output and the interface
   stage's, with `independent_answers`: callees answer independently of their snapshot and do not
   write through pointers (a snapshot-hashing oracle would see a narrowed call as a different call).
@@ -345,4 +425,21 @@ instead of once per block; fixed (output unchanged).
   them inherits that (`sqlite-pe-O2.exe`: 70 such functions make 213 summaries write a
   callee-saved register).
 - Records by value and `long double` make a prototype unusable (defaults).
+- A call of another member of the caller's own call-graph component keeps the ABI's defaults
+  (premise P1): its callee's summary is computed in parallel with the caller's. Measured after
+  each run (`calls inside cycles` in the statistics, section 7b): the summaries of those callees
+  read beyond the argument registers at a few percent of such calls on SQLite (upper bits of a
+  vector register a partial write keeps, a callee-saved register saved in memory, what an
+  unresolved jump's continuation may read: over-approximations, not values passed), none on
+  `sqlite-gcc-O2`. A real custom convention in a recursion (hand-written code calling, not
+  jumping, between labels) would be lost there; the fixpoint could cover calls too, at the cost
+  measured in section 7b.
+- An unresolved jump's continuation is assumed to read no vector register beyond the argument
+  registers (the lifter lists the general registers only), no x87 or upper-YMM state, and no
+  status flag; and to preserve the callee-saved registers (P1). The same holds for every exit:
+  no flag is passed.
+- A call's text shows the callee's parameters, not the other registers its summary reads: a
+  fragment that takes a value in `rbx` from `mov rbx, rdi; jmp frag` makes `a1` a used
+  parameter of the jumper, but the printed tail call does not say where it goes (presentation,
+  `fd-emit`).
 - Parameter types are widths and classes only; signedness and pointers are the type stage's.

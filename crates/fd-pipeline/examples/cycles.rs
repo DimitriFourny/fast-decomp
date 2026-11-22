@@ -73,6 +73,28 @@ fn main() {
         let _ = s;
     }
     let self_tail = (0..n).filter(|&f| succ[f].contains(&(f as u32))).count();
+    // The members of tail cycles: how discovery found them, and how many functions call or jump
+    // to them (one jumper and no call: what the fragment rule could merge).
+    let mut by_source = std::collections::BTreeMap::new();
+    let (mut one_jumper, mut called) = (0, 0);
+    for f in 0..n {
+        let in_cycle = size[scc[f] as usize] > 1 || succ[f].contains(&(f as u32));
+        if !in_cycle {
+            continue;
+        }
+        let id = FuncId::from_u32(f as u32);
+        *by_source.entry(format!("{:?}", program.function(id).source())).or_insert(0) += 1;
+        let callers = program.callers(id);
+        if callers.iter().any(|e| !e.is_tail()) {
+            called += 1;
+        }
+        let mut jumpers: Vec<_> = callers.iter().filter(|e| e.is_tail()).map(|e| e.function()).collect();
+        jumpers.dedup();
+        if jumpers.len() == 1 && callers.iter().all(|e| e.is_tail()) {
+            one_jumper += 1;
+        }
+    }
+    println!("tail-cycle members by source: {by_source:?}; {called} also called, {one_jumper} with one jumper and no call");
     println!(
         "{path}: {n} functions; {cyc_components} cyclic components with {cyc_functions} functions (largest {largest}); \
          edges inside components: {calls} calls, {tails} tail calls; tail cycles: {tail_cycles} (largest {largest_tail}) and {self_tail} self tail calls, \
