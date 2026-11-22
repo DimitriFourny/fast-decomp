@@ -57,6 +57,17 @@ static PANIC_AT: AtomicU64 = AtomicU64::new(0);
 /// `PANIC_AT`.
 static PANIC_LOCK: Mutex<()> = Mutex::new(());
 
+/// Makes the simplifier's constant memory answer wrong bytes (a deliberate mutation).
+static LIE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn maybe_lie(out: &mut [u8]) {
+    if LIE.load(Ordering::Relaxed)
+        && let Some(byte) = out.first_mut()
+    {
+        *byte ^= 1;
+    }
+}
+
 pub(crate) fn maybe_panic(entry: Va) {
     if PANIC_AT.load(Ordering::Relaxed) == entry.0 {
         panic!("injected failure at {entry}");
@@ -105,10 +116,12 @@ fn a_worker_allocates_nothing_in_steady_state() {
     let Some(session) = fixture_session(1) else { return };
     let _guard = PANIC_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut worker = session.new_worker();
+    let view = session.view();
+    let data = crate::data::DataCtx { view: &view, statics: session.statics(&view) };
     let work = Work::Full { verify: None, text: Default::default(), demand: Default::default() };
     let pass = |worker: &mut crate::Worker| {
         for f in session.program().functions() {
-            let output = worker.run(&session, f.id(), work, None, &mut |_| {});
+            let output = worker.run(&session, f.id(), work, None, data, &mut |_| {});
             assert_eq!(output.state, State::Ok);
         }
     };
@@ -132,10 +145,12 @@ fn a_worker_allocates_little_on_the_corpus() {
     for name in ["bin/sqlite-gcc-O2", "bin/sqlite-pe-O2.exe", "small/m-pe-O2.exe"] {
         let session = crate::open(dir.join(name), &Options { jobs: 1, ..Options::default() }).expect("open");
         let mut worker = session.new_worker();
+        let view = session.view();
+        let data = crate::data::DataCtx { view: &view, statics: session.statics(&view) };
         let work = Work::Full { verify: None, text: Default::default(), demand: Default::default() };
         let pass = |worker: &mut crate::Worker| {
             for f in session.program().functions() {
-                worker.run(&session, f.id(), work, None, &mut |_| {});
+                worker.run(&session, f.id(), work, None, data, &mut |_| {});
             }
         };
         pass(&mut worker);

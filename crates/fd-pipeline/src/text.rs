@@ -13,7 +13,7 @@ use crate::stats::{FuncStats, State};
 
 /// Appends `value` with every `*/` broken (`* /`), so that it cannot end the comment it is
 /// written in.
-fn comment(out: &mut String, value: impl std::fmt::Display) {
+pub(crate) fn comment(out: &mut String, value: impl std::fmt::Display) {
     let _ = write!(CommentWriter { out, star: false }, "{value}");
 }
 

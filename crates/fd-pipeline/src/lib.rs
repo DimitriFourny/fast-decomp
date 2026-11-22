@@ -5,6 +5,7 @@
 
 mod cnames;
 mod context;
+mod data;
 mod demand;
 mod facts;
 mod json;
@@ -22,6 +23,7 @@ mod worker;
 #[cfg(test)]
 mod tests;
 
+pub use data::{quoted, target_name, write_files as write_data_files};
 pub use json::{JsonWriter, escape as json_escape};
 pub use names::{FuncName, ImportName, MAX_STRING_LEN, MIN_STRING_LEN, Names};
 pub use run::RunOptions;
@@ -30,12 +32,13 @@ pub use session::{Error, FuncInfo, FuncOptions, Options, SelectError, Selector, 
 pub use sink::{
     DirSink, Entry, FileSink, MemorySink, NullSink, PRELUDE_FILE, Sink, function_file, looks_like_export,
 };
-pub use stats::{FuncStats, RunStats, Stage, State};
+pub use stats::{DataCounts, FuncStats, RunStats, Stage, State};
 pub use sys::{peak_rss_bytes, process_cpu_nanos};
 pub use text::image_info;
 pub use worker::{FuncOutput, IrStage, Summary, TextOptions, VerifyOptions, Worker};
 
 // What the command-line tool needs from the lower crates.
 pub use fd_core::{Diagnostic, Va};
+pub use fd_data;
 pub use fd_discover::FuncId;
 pub use fd_image::{Arch, Format, Image};

@@ -304,16 +304,19 @@ impl DataIndex {
     }
 }
 
-enum Target {
+/// What a referenced address is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Target {
     String(StringEntry),
     Global(Global),
+    /// Code, loader data, or a call target.
     Other,
 }
 
 /// What a referenced address is: a string (in a data section, text up to a NUL, and not the
 /// inside of a data object symbol), a global (an address in a data section), or neither (code,
-/// loader data).
-fn classify(view: &View<'_>, va: u64, kinds: RefKinds, widths: u8) -> Target {
+/// loader data). `kinds` and `widths` are the uses of `va`.
+pub fn classify(view: &View<'_>, va: u64, kinds: RefKinds, widths: u8) -> Target {
     let Some(section) = view.section_at(va) else { return Target::Other };
     let data_like = RefKinds::READ
         .union(RefKinds::WRITE)

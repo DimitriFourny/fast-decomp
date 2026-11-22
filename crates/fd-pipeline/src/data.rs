@@ -1,0 +1,567 @@
+//! Program-level data in the pipeline (`docs/DATA.md`): the simplifier's constant memory, the
+//! per-function scan and its evidence that a constant is an address, the lines a function's
+//! header gets, and the files of the data index in an export.
+
+use std::cell::RefCell;
+use std::fmt::Write as _;
+use std::fs::File;
+use std::io::{self, BufWriter, Write};
+use std::path::Path;
+
+use fd_core::Va;
+use fd_data::index::{Statics, Target, classify};
+use fd_data::scan::widths;
+use fd_data::vtables::{ClassName, class_name};
+use fd_data::{DataIndex, Encoding, RefKinds, Use, View, Vtable, Word};
+use fd_discover::FuncId;
+use fd_image::SectionKind;
+use iced_x86::{Decoder, DecoderOptions, OpKind};
+
+use crate::session::Session;
+use crate::text::comment;
+
+/// What the worker gets for the data stages of one run: the image view and what it says alone.
+#[derive(Clone, Copy)]
+pub(crate) struct DataCtx<'a> {
+    pub view: &'a View<'a>,
+    pub statics: &'a Statics,
+}
+
+/// The simplifier's constant memory: the image's rule (`View::read_constant`), and a record of
+/// what was read, for the equivalence check of `--verify`.
+pub(crate) struct Constants<'a> {
+    pub view: &'a View<'a>,
+    pub reads: &'a RefCell<Vec<(u64, u8)>>,
+}
+
+impl fd_opt::ConstMemory for Constants<'_> {
+    fn read(&self, va: u64, out: &mut [u8]) -> bool {
+        if !self.view.read_constant(va, out) {
+            return false;
+        }
+        #[cfg(test)]
+        crate::tests::maybe_lie(out);
+        self.reads.borrow_mut().push((va, out.len() as u8));
+        true
+    }
+}
+
+/// Whether `value` is an address in the image.
+pub(crate) fn in_image(view: &View<'_>, value: u64) -> bool {
+    let (lo, hi) = view.span();
+    lo <= value && value < hi && view.region_at(value).is_some()
+}
+
+/// Whether the machine instruction at `at` materialises the address `value`: a RIP-relative
+/// operand that is `value` (`lea`) or a pointer slot holding it (a load the simplifier folded);
+/// an immediate or displacement equal to `value` where absolute addresses are addresses (an
+/// image without relocations, or a relocation inside the instruction).
+pub(crate) fn is_address(view: &View<'_>, at: Va, value: u64) -> bool {
+    let bytes = view.bytes_from(at.0);
+    if bytes.is_empty() {
+        return false;
+    }
+    let mut decoder = Decoder::with_ip(64, &bytes[..bytes.len().min(15)], at.0, DecoderOptions::NONE);
+    let ins = decoder.decode();
+    if ins.is_invalid() {
+        return false;
+    }
+    if ins.is_ip_rel_memory_operand() {
+        let operand = ins.ip_rel_memory_address();
+        return operand == value || view.word(operand) == Some(Word::Slot(value));
+    }
+    let absolute = !view.relocatable() || !view.slots_in(at.0, at.0 + ins.len() as u64).is_empty();
+    if !absolute {
+        return false;
+    }
+    (0..ins.op_count()).any(|i| match ins.op_kind(i) {
+        OpKind::Immediate32 | OpKind::Immediate32to64 | OpKind::Immediate64 => ins.immediate(i) == value,
+        OpKind::Memory => ins.memory_displacement64() == value,
+        _ => false,
+    })
+}
+
+/// Fills `out` with the uses of the working function.
+pub(crate) fn scan(func: &fd_ir::Function, view: &View<'_>, out: &mut Vec<Use>) {
+    fd_data::scan_function(func, &|c| in_image(view, c), &|at, c| is_address(view, at, c), out);
+}
+
+/// Strings and globals listed in a header, at most.
+const HEADER_LIMIT: usize = 16;
+/// Characters of a string shown in a header.
+const HEADER_TEXT: usize = 60;
+
+/// The header lines of a function about data: the strings and globals it uses (at most
+/// [`HEADER_LIMIT`] each), and the vtable slots that hold it.
+pub(crate) fn write_header_lines(out: &mut String, session: &Session, ctx: DataCtx<'_>, entry: Va, uses: &[Use]) {
+    let view = ctx.view;
+    let mut strings = Vec::new();
+    let mut globals = Vec::new();
+    for u in uses {
+        match classify(view, u.va, u.kinds, u.widths) {
+            Target::String(s) => strings.push(s),
+            Target::Global(_) => globals.push(u),
+            Target::Other => {}
+        }
+    }
+    if !strings.is_empty() {
+        out.push_str(" * strings:\n");
+        for s in strings.iter().take(HEADER_LIMIT) {
+            let _ = write!(out, " *   {} ", Va(s.va));
+            let mut text = String::new();
+            quoted(&mut text, view.bytes_from(s.va).get(..s.len as usize).unwrap_or(&[]), s.encoding, HEADER_TEXT);
+            comment(out, text);
+            out.push('\n');
+        }
+        more(out, strings.len());
+    }
+    if !globals.is_empty() {
+        out.push_str(" * globals:\n");
+        for u in globals.iter().take(HEADER_LIMIT) {
+            let _ = write!(out, " *   {} ", Va(u.va));
+            comment(out, GlobalName(view, u.va));
+            out.push(' ');
+            access(out, u.kinds, u.widths);
+            out.push('\n');
+        }
+        more(out, globals.len());
+    }
+    let mut slots = ctx.statics.vtables.slots_of(entry.0).peekable();
+    if slots.peek().is_some() {
+        out.push_str(" * vtable slots:\n");
+        for (table, slot) in slots.take(HEADER_LIMIT) {
+            let _ = write!(out, " *   slot {slot} of {} ", Va(table.va));
+            comment(out, TableName(view, table));
+            out.push_str(" [");
+            evidence(out, table);
+            out.push_str("]\n");
+        }
+    }
+}
+
+fn more(out: &mut String, n: usize) {
+    if n > HEADER_LIMIT {
+        let _ = writeln!(out, " *   ({} more)", n - HEADER_LIMIT);
+    }
+}
+
+fn evidence(out: &mut String, table: &Vtable) {
+    for (i, name) in table.evidence.names().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(name);
+    }
+}
+
+/// `read|write 4,8`: the kinds of a use and its access widths.
+fn access(out: &mut String, kinds: RefKinds, mask: u8) {
+    for (i, name) in kinds.names().enumerate() {
+        if i > 0 {
+            out.push('|');
+        }
+        out.push_str(name);
+    }
+    let mut first = true;
+    for w in widths(mask) {
+        out.push(if first { ' ' } else { ',' });
+        let _ = write!(out, "{w}");
+        first = false;
+    }
+}
+
+/// The name a global has in the index: the data symbol at its address, else `g_<hex>`.
+struct GlobalName<'a, 'v>(&'a View<'v>, u64);
+
+impl std::fmt::Display for GlobalName<'_, '_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match symbol_name(self.0, self.1) {
+            Some(name) => f.write_str(name),
+            None => write!(f, "g_{:x}", self.1),
+        }
+    }
+}
+
+/// The object (else any non-function) symbol that starts at `va`, or that contains it.
+fn symbol_name<'v>(view: &View<'v>, va: u64) -> Option<&'v str> {
+    let at = view.symbols_at(va);
+    at.iter().find(|s| s.object).or(at.first()).map(|s| s.name)
+}
+
+/// A table's name: its class (raw, mangled), else `vtable_<hex>`.
+struct TableName<'a, 'v>(&'a View<'v>, &'a Vtable);
+
+impl std::fmt::Display for TableName<'_, '_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match class_name(self.0, self.1.class) {
+            Some(name) => {
+                let prefix = if matches!(self.1.class, ClassName::Symbol(_)) { "_ZTV" } else { "" };
+                write!(f, "{prefix}{}", String::from_utf8_lossy(name))
+            }
+            None => write!(f, "vtable_{:x}", self.1.va),
+        }
+    }
+}
+
+/// `"text"` (`u"…"` for UTF-16) with C escapes, cut after `limit` characters (`...` marks a cut).
+pub fn quoted(out: &mut String, text: &[u8], encoding: Encoding, limit: usize) {
+    if encoding == Encoding::Utf16 {
+        out.push('u');
+    }
+    out.push('"');
+    let mut n = 0;
+    for c in fd_data::strings::chars(text, encoding) {
+        if n == limit {
+            out.push_str("...");
+            break;
+        }
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            c if (c as u32) < 0x20 || c == '\u{7f}' => {
+                let _ = write!(out, "\\x{:02x}", c as u32);
+            }
+            c => out.push(c),
+        }
+        n += 1;
+    }
+    out.push('"');
+}
+
+// ---- the export's data files ---------------------------------------------------------------
+
+/// Functions listed per string or global row in the TSV files, at most.
+const ROW_FUNCTIONS: usize = 32;
+
+/// Writes `strings.tsv`, `globals.tsv`, `xrefs.tsv`, `vtables.tsv` and `globals.h` into `dir`;
+/// returns the bytes written.
+pub fn write_files(dir: &Path, session: &Session, index: &DataIndex) -> io::Result<u64> {
+    let view = session.view();
+    let mut total = 0;
+    for (name, write) in [
+        ("strings.tsv", write_strings as Writer),
+        ("globals.tsv", write_globals),
+        ("xrefs.tsv", write_xrefs),
+        ("vtables.tsv", write_vtables),
+        ("globals.h", write_globals_h),
+    ] {
+        let mut out = Counting { inner: BufWriter::with_capacity(1 << 20, File::create(dir.join(name))?), bytes: 0 };
+        write(&mut out, session, &view, index)?;
+        out.inner.flush()?;
+        total += out.bytes;
+    }
+    Ok(total)
+}
+
+type Writer = fn(&mut dyn Write, &Session, &View<'_>, &DataIndex) -> io::Result<()>;
+
+struct Counting<W> {
+    inner: W,
+    bytes: u64,
+}
+
+impl<W: Write> Write for Counting<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.bytes += n as u64;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+fn section_name(kind: SectionKind, relro: bool) -> &'static str {
+    match kind {
+        SectionKind::ReadOnlyData => "rodata",
+        SectionKind::Data if relro => "relro",
+        SectionKind::Data => "data",
+        SectionKind::Bss => "bss",
+        SectionKind::Code => "code",
+        SectionKind::Other => "other",
+    }
+}
+
+/// `name@0xaddr,name@0xaddr,... (+N)`: the functions of a row.
+fn function_list(out: &mut String, session: &Session, functions: impl Iterator<Item = u32>) {
+    let names = session.names();
+    let mut n = 0;
+    let mut last = None;
+    for f in functions {
+        if last == Some(f) {
+            continue;
+        }
+        last = Some(f);
+        if n < ROW_FUNCTIONS {
+            if n > 0 {
+                out.push(',');
+            }
+            let id = FuncId::from_u32(f);
+            let _ = write!(out, "{}", names.function(id));
+        }
+        n += 1;
+    }
+    if n > ROW_FUNCTIONS {
+        let _ = write!(out, ",(+{})", n - ROW_FUNCTIONS);
+    }
+}
+
+fn tsv_clean(text: &mut String, start: usize) {
+    let tail: String = text[start..].chars().map(|c| if matches!(c, '\t' | '\n' | '\r') { ' ' } else { c }).collect();
+    text.truncate(start);
+    text.push_str(&tail);
+}
+
+fn write_strings(out: &mut dyn Write, session: &Session, view: &View<'_>, index: &DataIndex) -> io::Result<()> {
+    writeln!(out, "address\tencoding\tlength\treferenced\tsection\ttext\tfunctions")?;
+    let mut row = String::new();
+    for s in &index.strings {
+        row.clear();
+        let section = view.section_at(s.va).map_or(SectionKind::Other, |sec| sec.kind);
+        let relro = view.region_at(s.va).is_some_and(|r| r.perm.contains(fd_image::Perm::RELRO));
+        let _ = write!(
+            row,
+            "{}\t{}\t{}\t{}\t{}\t",
+            Va(s.va),
+            s.encoding.name(),
+            s.len,
+            if s.referenced { "yes" } else { "no" },
+            section_name(section, relro)
+        );
+        quoted(&mut row, view.bytes_from(s.va).get(..s.len as usize).unwrap_or(&[]), s.encoding, usize::MAX);
+        row.push('\t');
+        let start = row.len();
+        function_list(&mut row, session, index.uses_at(s.va).map(|x| x.function));
+        tsv_clean(&mut row, start);
+        row.push('\n');
+        out.write_all(row.as_bytes())?;
+    }
+    Ok(())
+}
+
+fn write_globals(out: &mut dyn Write, session: &Session, view: &View<'_>, index: &DataIndex) -> io::Result<()> {
+    writeln!(out, "address\tname\tsection\tsize\twidths\taccess\tfunctions")?;
+    let mut row = String::new();
+    for g in &index.globals {
+        row.clear();
+        let _ = write!(row, "{}\t", Va(g.va));
+        let start = row.len();
+        let _ = write!(row, "{}", GlobalName(view, g.va));
+        tsv_clean(&mut row, start);
+        let _ = write!(row, "\t{}\t{}\t", section_name(g.section, g.relro), g.size);
+        let mut first = true;
+        for w in widths(g.widths) {
+            if !first {
+                row.push(',');
+            }
+            let _ = write!(row, "{w}");
+            first = false;
+        }
+        if first {
+            row.push('-');
+        }
+        row.push('\t');
+        let mut first = true;
+        for name in g.kinds.names() {
+            if !first {
+                row.push('|');
+            }
+            row.push_str(name);
+            first = false;
+        }
+        row.push('\t');
+        let end = if g.size > 0 { g.va + g.size } else { g.va + 1 };
+        let mut functions: Vec<u32> = index.uses_in(g.va, end).map(|x| x.function).collect();
+        functions.sort_unstable();
+        function_list(&mut row, session, functions.into_iter());
+        row.push('\n');
+        out.write_all(row.as_bytes())?;
+    }
+    Ok(())
+}
+
+/// One row per (function, address it uses), and per call-graph edge of discovery.
+fn write_xrefs(out: &mut dyn Write, session: &Session, view: &View<'_>, index: &DataIndex) -> io::Result<()> {
+    writeln!(out, "function\tname\taddress\tkind\twidths\ttarget")?;
+    let names = session.names();
+    let program = session.program();
+    let mut row = String::new();
+    let mut edges = Vec::new();
+    for f in program.functions() {
+        // Discovery's call edges, plus calls the data stage found (through constant tables).
+        edges.clear();
+        for edge in program.callees(f.id()) {
+            let kind = if edge.is_tail() { RefKinds::TAIL } else { RefKinds::CALL };
+            edges.push((program.function(edge.function()).entry().0, kind, 0u8));
+        }
+        for x in index.uses_of(f.id().index() as u32) {
+            edges.push((x.va, x.kinds, x.widths));
+        }
+        edges.sort_unstable_by_key(|e| e.0);
+        edges.dedup_by(|later, kept| {
+            if later.0 != kept.0 {
+                return false;
+            }
+            kept.1 = kept.1.union(later.1);
+            kept.2 |= later.2;
+            true
+        });
+        for &(va, kinds, mask) in &edges {
+            row.clear();
+            let _ = write!(row, "{}\t", f.entry());
+            let start = row.len();
+            let _ = write!(row, "{}", names.function(f.id()));
+            tsv_clean(&mut row, start);
+            let _ = write!(row, "\t{}\t", Va(va));
+            access(&mut row, kinds, 0);
+            row.push('\t');
+            let mut first = true;
+            for w in widths(mask) {
+                if !first {
+                    row.push(',');
+                }
+                let _ = write!(row, "{w}");
+                first = false;
+            }
+            if first {
+                row.push('-');
+            }
+            row.push('\t');
+            let start = row.len();
+            target_name(&mut row, session, view, index, va);
+            tsv_clean(&mut row, start);
+            row.push('\n');
+            out.write_all(row.as_bytes())?;
+        }
+    }
+    Ok(())
+}
+
+/// What is at `va`: a function, a string (quoted), a global or a vtable, else `-`.
+pub fn target_name(out: &mut String, session: &Session, view: &View<'_>, index: &DataIndex, va: u64) {
+    if let Some(name) = session.names().function_at(Va(va)) {
+        let _ = write!(out, "{name}");
+    } else if let Some(s) = index.string(va) {
+        quoted(out, view.bytes_from(va).get(..s.len as usize).unwrap_or(&[]), s.encoding, HEADER_TEXT);
+    } else if let Some(t) = index.vtables.at(va).map(|t| &index.vtables.tables[t]).filter(|t| !t.evidence.is_empty())
+    {
+        let _ = write!(out, "{}", TableName(view, t));
+    } else if let Some(g) = index.global_containing(va) {
+        let _ = write!(out, "{}", GlobalName(view, g.va));
+        if g.va != va {
+            let _ = write!(out, "+{:#x}", va - g.va);
+        }
+    } else {
+        out.push('-');
+    }
+}
+
+fn write_vtables(out: &mut dyn Write, session: &Session, view: &View<'_>, index: &DataIndex) -> io::Result<()> {
+    writeln!(out, "table\tclass\tevidence\tslot\tfunction\tname\tinstallers")?;
+    let names = session.names();
+    let mut row = String::new();
+    let mut installers = String::new();
+    for table in index.listed_vtables() {
+        installers.clear();
+        function_list(&mut installers, session, index.installers(table.va));
+        if installers.is_empty() {
+            installers.push('-');
+        }
+        for (slot, entry) in index.vtables.entries_of(table).iter().enumerate() {
+            row.clear();
+            let _ = write!(row, "{}\t", Va(table.va));
+            let start = row.len();
+            match class_name(view, table.class) {
+                Some(name) => row.push_str(&String::from_utf8_lossy(name)),
+                None => row.push('-'),
+            }
+            tsv_clean(&mut row, start);
+            row.push('\t');
+            evidence(&mut row, table);
+            let _ = write!(row, "\t{slot}\t");
+            if entry.function == 0 {
+                row.push_str("-\t(pure virtual)");
+            } else {
+                let _ = write!(row, "{}\t", Va(entry.function));
+                let start = row.len();
+                match names.function_at(Va(entry.function)) {
+                    Some(name) => {
+                        let _ = write!(row, "{name}");
+                    }
+                    None => row.push('-'),
+                }
+                tsv_clean(&mut row, start);
+            }
+            row.push('\t');
+            row.push_str(&installers);
+            row.push('\n');
+            out.write_all(row.as_bytes())?;
+        }
+    }
+    Ok(())
+}
+
+/// `extern` declarations of every global, typed by its access width: the names the C text uses.
+fn write_globals_h(out: &mut dyn Write, session: &Session, view: &View<'_>, index: &DataIndex) -> io::Result<()> {
+    writeln!(out, "/* fast-decomp: the globals the functions use, typed by their access width only */")?;
+    writeln!(out, "#include \"{}\"\n", crate::sink::PRELUDE_FILE)?;
+    let spellings = session.spellings();
+    let mut line = String::new();
+    for g in &index.globals {
+        line.clear();
+        let named = symbol_name(view, g.va).and_then(|name| spellings.spell(name));
+        let mut sizes = widths(g.widths);
+        let single = match (sizes.next(), sizes.next()) {
+            (Some(w), None) => Some(w),
+            _ => None,
+        };
+        let ty = match single {
+            Some(16) => "v128_t",
+            Some(32) => "v256_t",
+            Some(64) => "v512_t",
+            Some(8) => "uint64_t",
+            Some(4) => "uint32_t",
+            Some(2) => "uint16_t",
+            _ => "uint8_t",
+        };
+        let constant = g.section == SectionKind::ReadOnlyData || g.relro;
+        let _ = write!(line, "extern {}{ty} ", if constant { "const " } else { "" });
+        match named {
+            Some(name) => line.push_str(name),
+            None => {
+                let _ = write!(line, "g_{:x}", g.va);
+            }
+        }
+        if single.is_none() || g.kinds.contains(RefKinds::INDEXED) {
+            if g.size > 0 {
+                let _ = write!(line, "[{}]", g.size);
+            } else {
+                line.push_str("[]");
+            }
+        }
+        let _ = writeln!(line, "; /* {} {} */", Va(g.va), section_name(g.section, g.relro));
+        out.write_all(line.as_bytes())?;
+    }
+    Ok(())
+}
+
+/// The number of functions of the export that use the data index (for reports).
+pub(crate) fn counts(index: &DataIndex) -> crate::stats::DataCounts {
+    let (referenced, scanned) = index.string_counts();
+    let (vtables, by) = index.vtable_counts();
+    let entries = index.listed_vtables().map(|t| u64::from(t.len)).sum();
+    crate::stats::DataCounts {
+        strings_referenced: referenced as u64,
+        strings_scanned: scanned as u64,
+        globals: index.globals.len() as u64,
+        vtables: vtables as u64,
+        vtables_rtti: (by[1] + by[2]) as u64,
+        vtables_stored: by[4] as u64,
+        vtable_entries: entries,
+        xrefs: index.xrefs.len() as u64,
+    }
+}

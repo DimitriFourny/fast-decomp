@@ -26,10 +26,11 @@ use std::fmt::Write as _;
 
 use fd_core::Va;
 use fd_discover::Program;
-use fd_image::{Bytes, Image, SymbolKind};
+use fd_image::{Bytes, Image, SectionKind, SymbolKind};
 use fd_ir::{Function, Op};
 use iced_x86::{Decoder, DecoderOptions, Formatter, IntelFormatter};
 
+use crate::data::DataCtx;
 use crate::names::{FuncName, Names};
 
 /// The rewritten spellings of the names that need one (rule 3), sorted by raw name.
@@ -326,6 +327,9 @@ pub(crate) struct EmitNames<'a> {
     pub program: &'a Program,
     pub spellings: &'a Spellings,
     pub mnemonics: &'a Mnemonics,
+    pub data: DataCtx<'a>,
+    /// The addresses the function uses (`fd_data::scan_function`), by address.
+    pub uses: &'a [fd_data::Use],
 }
 
 impl fd_emit::Names for EmitNames<'_> {
@@ -354,19 +358,30 @@ impl fd_emit::Names for EmitNames<'_> {
     }
 
     fn string_literal(&self, va: Va) -> Option<&[u8]> {
-        // Not in code: bytes of a function that happen to look like text are not a string.
-        let mapping = self.image.mapping_at(va.0)?;
-        if mapping.perm.executable() || self.program.function_at(va).is_some() {
+        // The data index's runs, in read-only data sections only: bytes of code that happen to
+        // look like text are not a string.
+        if self.program.function_at(va).is_some() {
             return None;
         }
-        self.names.string_literal(va)
+        self.data.statics.string_literal(self.data.view, va.0)
     }
 
+    /// `Code` for a function entry; `Data` for an address in a data section that this function
+    /// uses as an address (`fd_data::scan`: an access, or a value its instruction materialises as
+    /// an address), except inside a named object (the emitter has no `name + offset` form).
     fn address_kind(&self, va: Va) -> fd_emit::AddressKind {
-        match self.program.function_at(va) {
-            Some(_) => fd_emit::AddressKind::Code,
-            None => fd_emit::AddressKind::Unknown,
+        if self.program.function_at(va).is_some() {
+            return fd_emit::AddressKind::Code;
         }
+        if self.uses.binary_search_by_key(&va.0, |u| u.va).is_err() {
+            return fd_emit::AddressKind::Unknown;
+        }
+        let view = self.data.view;
+        let data = view
+            .section_at(va.0)
+            .is_some_and(|s| matches!(s.kind, SectionKind::ReadOnlyData | SectionKind::Data | SectionKind::Bss));
+        let inside_named = view.symbol_containing(va.0).is_some_and(|s| s.va != va.0);
+        if data && !inside_named { fd_emit::AddressKind::Data } else { fd_emit::AddressKind::Unknown }
     }
 
     fn mnemonic(&self, va: Va) -> Option<&str> {

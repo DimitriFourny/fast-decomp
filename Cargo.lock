@@ -132,6 +132,7 @@ version = "0.1.0"
 dependencies = [
  "fd-analysis",
  "fd-core",
+ "fd-data",
  "fd-discover",
  "fd-emit",
  "fd-image",
