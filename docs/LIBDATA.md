@@ -113,7 +113,7 @@ The set is the union of:
   by the mingw-w64 headers):
   `kernel32`: `RaiseFailFastException`, `FatalAppExitA`, `FatalAppExitW`, `FatalExit` (documented
   to terminate the process); `ntdll`: `RtlExitUserProcess`, `RtlExitUserThread`, `RtlRaiseStatus`;
-  `crt`: `_CxxThrowException`, `_amsg_exit`.
+  `crt`: `_CxxThrowException`, `_amsg_exit`, `_assert` (msvcrt's assertion failure behind mingw-w64's `assert`: prints the message and calls `abort`).
 
 `is_noreturn_symbol(name)` is for functions that are *not* imports (statically linked runtimes
 that kept their symbols). It is name evidence only and must be treated as such: any C name some
