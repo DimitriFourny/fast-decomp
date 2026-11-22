@@ -5,37 +5,99 @@ can be read and modded. It continues [open-decomp](https://github.com/DimitriFou
 two priorities, in this order: the output is **valid** (it never states what the machine code does not
 do), and the tool is **fast** (whole-program, parallel, no cache needed).
 
-Status: early development. Targets: x86-64 PE and ELF first, AArch64 Mach-O after.
-
 - [Design](docs/DESIGN.md): goals, architecture, crate contracts, premises, validity checks.
-- [Status](docs/STATUS.md): what the pipeline does on the test corpus, measured.
+- [Status](docs/STATUS.md): what the pipeline does on the test corpus, measured. [Performance](docs/PERF.md):
+  where the time goes.
+- [Command line](docs/CLI.md): every command and option.
 
 ```sh
-cargo build --release
-cargo test
+cargo build --release            # target/release/fast-decomp
+cargo test                       # FD_CORPUS=<corpus dir> also runs the corpus tests
 ```
 
-## Usage
+## What it does
 
-What works today, on x86-64 ELF and PE images: loading, function discovery, lifting, SSA and
-simplification, stack-frame analysis, function interfaces (callee summaries, library prototypes:
-parameters, call arguments and results, each proven or marked `likely`), control-flow
-structuring, C-like output, and a whole-program parallel driver. Mach-O arm64 images can be
-inspected with `info` only.
+x86-64 ELF and PE images (gcc, clang, mingw and MSVC builds): function discovery (symbols, unwind
+records, call targets, jump tables, `noreturn`, cold parts, MSVC funclets and thunks), lifting to an IR
+with exact flag semantics, SSA and simplification, stack frames, function interfaces (parameters, call
+arguments and results from callee summaries and library prototypes), types (pointers, floats,
+signedness) and structures merged over the whole program (`types.h`), control-flow structuring, and
+C text. Names come from symbols, PDB and DWARF debug information, demangled (Itanium, MSVC, Rust) and
+made into unique C identifiers. A data index lists the strings, globals, cross references and vtables
+of the image. Everything runs bottom-up over the call graph on all cores; the output is the same for
+any number of threads. Mach-O arm64 images can be inspected with `info` only.
 
 ```sh
 fast-decomp info ./app                                  # format, sections, imports, hints, debug pointers
 fast-decomp functions ./app --name parse                # address, size, instructions, name, flags
 fast-decomp disasm ./app --function main                # blocks, instructions, edges
-fast-decomp ir ./app --address 0x401230 --stage lifted  # IR at a stage (lifted, ssa, opt)
-fast-decomp decompile ./app --function main             # one function to stdout
-fast-decomp export ./app --out ./app-decomp --jobs 6    # one file per function + index.tsv
-fast-decomp bench ./app                                 # time per stage, functions/s, peak RSS
+fast-decomp ir ./app --address 0x401230 --stage ssa     # IR at a stage (lifted, ssa, opt, analyzed)
+fast-decomp decompile ./app --function main             # one function, C, to stdout
+fast-decomp export ./app --out ./app-decomp             # one file per function, index.tsv, types.h,
+                                                        # strings.tsv, globals.tsv, xrefs.tsv, vtables.tsv
+fast-decomp strings ./app --grep error                  # the strings and the functions using them
+fast-decomp xrefs ./app --address 0x4c2a10              # who uses an address, what a function uses
+fast-decomp vtables ./app                               # vtables, their classes and slots
+fast-decomp bench ./app --profile                       # time per stage and phase, memory
 fast-decomp selfcheck ./app --sample 2000               # every checker after every stage
 ```
 
-Speed on a 6-core VM: SQLite (1,646 functions) exports in about 0.25 s; the Godot editor (133 MB,
-137,813 functions) in about 25 s with 0.9 GB peak memory (measured on a shared, loaded machine). See [docs/CLI.md](docs/CLI.md) for every
-command and option.
+`list_find` of the test corpus's `small/m.c` (gcc -O2), and what `decompile` prints for it (the
+comment header is cut):
+
+```c
+struct node { int key; int flags; struct node *next; char name[16]; double w; };
+struct node *list_find(struct node *p, const char *name) {
+    while (p) { if (strcmp(p->name, name) == 0) return p; p = p->next; }
+    return NULL;
+}
+```
+
+```c
+struct s_1500_0 { /* likely: the fields this function accesses */
+    uint8_t _pad_0x0[8];
+    uint64_t f0x8_64; /* struct s_1500_0 * */
+} __attribute__((packed));
+
+// 0x1500 list_find (66 bytes)
+// likely: the result (heuristic)
+struct s_1500_0 *list_find(struct s_1500_0 *a1, void *a2)
+{
+    if (a1 == NULL) {
+        return NULL;
+    }
+    do {
+        if ((uint32_t)strcmp((char *)a1 + 16, a2) == 0) {
+            return a1;
+        }
+        a1 = (struct s_1500_0 *)a1->f0x8_64;
+    } while (a1 != NULL);
+    return NULL;
+}
+```
+
+## Status
+
+On a 6-core VM ([STATUS.md](docs/STATUS.md) has the tables): SQLite (1,646 functions) exports in
+about 0.3 s; the Godot editor (133 MB, 137,813 functions) is decompiled in about 15 s with under 1 GB
+of memory; OpenTTD (MSVC, 112,712 functions) in about 3 s. Every corpus binary passes `selfcheck`
+(IR verifier after every stage, equivalence of the IR before and after each stage on random
+states, the emitted program against the IR) with no failure and no internal error.
+
+What is marked: every fact that is a heuristic prints `likely` (most results, recovered structures,
+pointer kinds from names); unknown instructions print as `__unknown(...)` effects, unresolved
+jumps and undecided values visibly. What is not handled: exception handlers (try/catch is shown as
+funclets and calls, not as C), x87 floating point (bounded unknown effects), AVX-512, AArch64 (only
+loaded), packed or self-modifying code. Output does not recompile as a whole yet (declarations of
+callees and globals are missing in places).
+
+**Premises.** The output relies on a few facts it does not prove per function, listed in
+[DESIGN.md](docs/DESIGN.md#premises): callees follow the calling convention (callee-saved
+registers, stack pointer, which registers carry arguments and results), the floating-point
+environment and the direction flag are the convention's defaults, calls return to their caller
+with its frame intact, code does not modify itself and read-only memory does not change, pointers
+not derived from the stack pointer do not touch the function's private stack slots, unused loads
+may be dropped, and the stack protector check passes. A function whose code visibly breaks one is
+flagged.
 
 License: [MIT](LICENSE).
