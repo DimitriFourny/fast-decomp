@@ -99,7 +99,7 @@ dependency must be pure Rust, permissively licensed, and justified in the commit
 ```
 file ──fd-image──▶ Image ──fd-discover──▶ Program { functions: [FuncGraph], call graph, imports, xrefs }
                                              │
-            for each function, bottom-up over call-graph SCCs, in parallel (fd-pipeline):
+            for each function, bottom-up over units of the call graph, in parallel (fd-pipeline):
                                              ▼
    FuncGraph ─fd-x86─▶ IR (register form) ─fd-opt─▶ SSA, simplified ─fd-analysis─▶ + frame, calls, types
         ─fd-structure─▶ region tree ─fd-emit─▶ text      and a Summary published for the callers
@@ -279,8 +279,9 @@ unresolved jumps, likely arguments) prints visibly.
 
 ### fd-pipeline and fd-cli
 
-`Program` in, results out. Call-graph SCCs are processed bottom-up; independent SCCs run in parallel on
-a `rayon` pool; each worker owns reusable scratch state (`Function`, analysis buffers, output buffer).
+`Program` in, results out. The call graph is processed bottom-up over *units* (a call-graph component
+cut by its inner tail calls, so that a tail callee is ready before its caller; a cycle of tail calls is
+solved as a fixpoint of its members' summaries); independent units run in parallel on a `rayon` pool; each worker owns reusable scratch state (`Function`, analysis buffers, output buffer).
 A function's result is its text, its `Summary` and its diagnostics. A panic in one function is caught,
 recorded as an internal error for that function (a bug to fix, never an accepted state) and does not
 stop the run. Output is ordered by address, so it does not depend on scheduling. The CLI writes
@@ -292,14 +293,21 @@ index (address, size, name, state).
 Facts the output relies on without proving them per function. They are few, fixed, listed here and
 reported by the CLI; a function whose code visibly violates one (e.g. writes MXCSR) is flagged.
 
-- **P1 ABI conformance.** An unknown, imported or indirect callee preserves the callee-saved registers
-  of the platform ABI and returns with the stack pointer where the ABI says; after such a call the
-  registers the ABI lets it clobber, other than its result registers, hold no meaningful value (the
-  code does not depend on them), and it reads no register other than the ABI's argument registers (and
-  `al` at System V variadic calls). A direct callee's summary is the ABI default plus proven
-  refinements: registers proven preserved, argument registers proven unread, result registers proven
-  never to hold a value. A direct callee that hands back a value in a non-result caller-saved register
-  (a custom convention) therefore shows up as a visible `__clobbered_<reg>` read, not as a wrong value.
+- **P1 ABI conformance.** A callee the summaries cannot describe when it is *called* (an indirect
+  callee, an import without a prototype, or a direct callee in the caller's own call-graph component,
+  whose summary is computed alongside the caller's) preserves the callee-saved registers of the
+  platform ABI and returns with the stack pointer where the ABI says; after such a call the registers
+  the ABI lets it clobber, other than its result registers, hold no meaningful value (the code does not
+  depend on them), and it reads no register other than the ABI's argument registers (and `al` at System
+  V variadic calls). Code reached by a transfer that is *not* a call and has no summary (the
+  continuation of an unresolved jump, a tail-call target whose summary is not known or that is not a
+  function entry) may read any register its snapshot lists, but likewise preserves the callee-saved
+  registers. No code reads a status flag it did not set. A direct callee's summary is the ABI default
+  plus proven refinements: registers proven preserved, argument registers proven unread, result
+  registers proven never to hold a value; a tail callee in the caller's own cycle of tail calls is
+  described by the fixpoint of that cycle's summaries. A direct callee that hands back a value in a
+  non-result caller-saved register (a custom convention) therefore shows up as a visible
+  `__clobbered_<reg>` read, not as a wrong value.
 - **P2 Default FP environment.** MXCSR (and FPCR on AArch64) hold the ABI default at entry: round to
   nearest, exceptions masked, no DAZ/FTZ.
 - **P3 Direction flag clear** at function entry and at calls, as both x86-64 ABIs require. It takes
