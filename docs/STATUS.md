@@ -140,6 +140,14 @@ Classes (`fd-classes`: the class model, built before the function phase, CLASSES
 | `big/openttd-msvc.exe` | 1,163 (1,163 / 31) | 1,158 | 1,101 / 0 | 1,635 / 2,800 / 8,004 / 0 / 0 / 736 / 29 / 0 | 255 | 2,142 / 380 | 1,103 | 7,208 | 50.1 |
 <!-- status:end -->
 
+**Names from strings** (NAMES.md sections 5 and 6, strnames branch, 2026-11-22, not yet in the
+generated tables above; `scripts/status.py` now prints them): Godot 19 reporters, 75,108
+reporter calls, 34,201 functions with a source file, 8,359 named by strings (5,711 had no name,
+2,648 had the class model's `Class::vfN`), 1 registration table (16 names); `sub_<hex>` 75,131 →
+69,404; 0.3–0.5 s beside the class model, C text +1.1 %. OpenTTD: 684 functions with a source
+file. Lua (any build): 115 functions named by its `luaL_Reg` tables. Precision of the string
+names against symbols: 92.6–97.4 % (unique), 92.4–100 % (unique-among).
+
 ## Validity
 
 **Full selfcheck** (`scripts/selfcheck_all.sh`, every function of every x86-64 corpus binary,
