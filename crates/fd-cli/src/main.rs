@@ -672,6 +672,7 @@ fn cmd_bench(args: &Args) -> Result<ExitCode, Failure> {
     }
     if profile {
         out(&profile_table(&phases))?;
+        out(&memory_table(&stats.memory))?;
     }
     Ok(if stats.internal_errors() > 0 { ExitCode::from(EXIT_FAILURES) } else { ExitCode::SUCCESS })
 }
@@ -699,6 +700,17 @@ fn profile_table(phases: &[fd_pipeline::prof::PhaseTime]) -> String {
             ms(p.total),
             p.count
         );
+    }
+    s
+}
+
+/// The resident memory at points of the run (`--profile`).
+fn memory_table(points: &[(&str, u64, u64)]) -> String {
+    use std::fmt::Write as _;
+    let mb = |b: u64| b as f64 / 1e6;
+    let mut s = String::from("\nresident memory                        anon MB    file MB\n");
+    for &(point, anon, file) in points {
+        let _ = writeln!(s, "{point:<36} {:>10.1} {:>10.1}", mb(anon), mb(file));
     }
     s
 }

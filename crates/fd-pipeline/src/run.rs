@@ -46,12 +46,23 @@ struct Slot {
     busy: Duration,
 }
 
+/// Records the resident memory at `point` when the phase timers are on.
+fn checkpoint(memory: &mut Vec<(&'static str, u64, u64)>, point: &'static str) {
+    if fd_core::prof::enabled()
+        && let Some((anon, file)) = sys::rss_now()
+    {
+        memory.push((point, anon, file));
+    }
+}
+
 impl Session {
     /// Processes every selected function and hands the text to `sink`. The text, the order in
     /// which `finish` sees the functions, and every counter of the statistics are the same for
     /// any number of threads.
     pub fn run(&self, options: &RunOptions, sink: &mut dyn Sink) -> io::Result<RunStats> {
         let n = self.program().num_functions();
+        let mut memory = Vec::new();
+        checkpoint(&mut memory, "start of the run (image, program)");
         let clock = Instant::now();
         let select = if options.index_only { &None } else { &options.select };
         let (schedule, wanted) = match select {
@@ -100,6 +111,7 @@ impl Session {
         let names_time =
             if names_built { both.saturating_sub(statics_wall) + self.debug_time() } else { Duration::ZERO };
         let data = DataCtx { view: &view, statics, names: self.names(), classes: self.classes(&view) };
+        checkpoint(&mut memory, "names and data statics built");
         let mut data_time = data_clock.elapsed() + self.statics_time.get().copied().unwrap_or_default();
         let data_uses: Vec<OnceLock<Box<[fd_data::Use]>>> =
             (0..if with_data { n } else { 0 }).map(|_| OnceLock::new()).collect();
@@ -176,6 +188,7 @@ impl Session {
             slot.busy += elapsed;
             durations[id.index()].store(elapsed.as_nanos() as u64, Ordering::Relaxed);
         });
+        checkpoint(&mut memory, "bottom-up pass done");
         // Return demand: the functions whose result decision the callers' use changes get their
         // text again (their summaries are unchanged).
         let mut demand_reruns = 0u64;
@@ -275,29 +288,27 @@ impl Session {
             }
         }
         let wall = clock.elapsed();
+        checkpoint(&mut memory, "return demand done");
         let demand_time = if with_demand { demand_clock.elapsed() } else { Duration::ZERO };
-        // The structures of connected functions, merged (TYPES.md section 3).
-        let unify_clock = Instant::now();
-        let t = fd_core::phase!("run.unify");
-        let all_types = type_records.iter().chain(&rerun_types).filter_map(OnceLock::get);
-        let table = unify(all_types, |va| {
-            let id = self.program().function_at(va)?;
-            summaries.get(id.index())?.get().map(|s| s.types)
-        });
-        let mut declarations = String::new();
-        if !table.structs.is_empty() && sink.takes_types() {
-            crate::typedecl::write_table(&mut declarations, &table, self.imports.records());
-        }
-        drop(type_records);
-        drop(rerun_types);
-        drop(t);
-        let unify_time = unify_clock.elapsed();
         let cpu = sys::process_cpu_nanos()
             .zip(cpu_before)
             .map(|(after, before)| Duration::from_nanos(after.saturating_sub(before)));
         if let Some(error) = failure.into_inner().unwrap_or_else(|e| e.into_inner()) {
             return Err(error);
         }
+        // The workers' buffers (sized for the largest function each one saw), the demand
+        // records and then the data uses go before the structure merge, the peak of the run.
+        let mut unlifted = Vec::new();
+        let mut diagnostics = Vec::new();
+        let mut busy = Duration::ZERO;
+        for slot in slots {
+            let slot = slot.into_inner().unwrap_or_else(|e| e.into_inner());
+            slot.worker.unlifted(&mut unlifted);
+            diagnostics.extend(slot.diagnostics);
+            busy += slot.busy;
+        }
+        drop(demand_records);
+        checkpoint(&mut memory, "workers dropped");
 
         let clock = Instant::now();
         let mut stats = RunStats {
@@ -310,19 +321,9 @@ impl Session {
             wall,
             cpu,
             threads: workers,
-            unify: table.stats,
-            unify_time,
+            demand_reruns,
             ..RunStats::default()
         };
-        let mut unlifted = Vec::new();
-        let mut diagnostics = Vec::new();
-        let mut busy = Duration::ZERO;
-        for slot in slots {
-            let slot = slot.into_inner().unwrap_or_else(|e| e.into_inner());
-            slot.worker.unlifted(&mut unlifted);
-            diagnostics.extend(slot.diagnostics);
-            busy += slot.busy;
-        }
         stats.set_unlifted(&unlifted);
         // Members of a component run in parallel: a component costs its slowest member.
         stats.critical_path = schedule.critical_path(|c| {
@@ -336,25 +337,6 @@ impl Session {
         // One function's diagnostics come from one worker, in order: a stable sort by function
         // keeps that order.
         diagnostics.sort_by_key(|&(id, _)| id);
-        stats.demand_reruns = demand_reruns;
-        if with_data {
-            let clock = Instant::now();
-            let _t = fd_core::phase!("run.index");
-            if self.data.get().is_none() {
-                let lists: Vec<&[fd_data::Use]> =
-                    data_uses.iter().map(|cell| cell.get().map_or(&[][..], |b| &b[..])).collect();
-                let index = self.pool().install(|| DataIndex::build(&view, statics.clone(), &lists));
-                drop(lists);
-                let _ = self.data.set(index);
-            }
-            drop(data_uses);
-            data_time += clock.elapsed();
-            if let Some(index) = self.data.get() {
-                stats.data = Some(crate::data::counts(index));
-                stats.output_bytes += sink.data(self, index)?;
-            }
-            stats.data_time = data_time;
-        }
         if options.index_only {
             // Every function was analysed; none was selected for text.
             for f in self.program().functions() {
@@ -378,6 +360,50 @@ impl Session {
                 state,
             });
         }
+        drop(records);
+        drop(overrides);
+
+        if with_data {
+            let clock = Instant::now();
+            let t = fd_core::phase!("run.index");
+            if self.data.get().is_none() {
+                let lists: Vec<&[fd_data::Use]> =
+                    data_uses.iter().map(|cell| cell.get().map_or(&[][..], |b| &b[..])).collect();
+                let index = self.pool().install(|| DataIndex::build(&view, statics.clone(), &lists));
+                drop(lists);
+                let _ = self.data.set(index);
+            }
+            checkpoint(&mut memory, "data index built");
+            drop(data_uses);
+            drop(t);
+            data_time += clock.elapsed();
+            stats.data = self.data.get().map(crate::data::counts);
+            stats.data_time = data_time;
+        }
+
+        // The structures of connected functions, merged (TYPES.md section 3).
+        let unify_clock = Instant::now();
+        let t = fd_core::phase!("run.unify");
+        let all_types = type_records.iter().chain(&rerun_types).filter_map(OnceLock::get);
+        let table = unify(all_types, |va| {
+            let id = self.program().function_at(va)?;
+            summaries.get(id.index())?.get().map(|s| s.types)
+        });
+        let mut declarations = String::new();
+        if !table.structs.is_empty() && sink.takes_types() {
+            crate::typedecl::write_table(&mut declarations, &table, self.imports.records());
+        }
+        checkpoint(&mut memory, "structures merged");
+        stats.unify = table.stats;
+        drop(table);
+        drop(type_records);
+        drop(rerun_types);
+        drop(t);
+        stats.unify_time = unify_clock.elapsed();
+
+        if let Some(index) = self.data.get().filter(|_| with_data) {
+            stats.output_bytes += sink.data(self, index)?;
+        }
         let stage_nanos: u64 = stats.stage_nanos.iter().sum();
         stats.driver_nanos = (busy.as_nanos() as u64).saturating_sub(stage_nanos);
         if !declarations.is_empty() {
@@ -386,7 +412,10 @@ impl Session {
         let t = fd_core::phase!("run.finish");
         stats.output_bytes += sink.finish(self, &entries, &diagnostics)?;
         drop(t);
-        stats.finish = clock.elapsed();
+        // The index, the data files, the declarations and the sink's end (the merge is apart).
+        stats.finish = clock.elapsed().saturating_sub(stats.unify_time);
+        checkpoint(&mut memory, "finished");
+        stats.memory = memory;
         stats.peak_rss = sys::peak_rss_bytes();
         Ok(stats)
     }

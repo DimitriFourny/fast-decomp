@@ -478,6 +478,7 @@ impl<'a, I: Isa> Driver<'a, I> {
         ids.sort_unstable_by_key(|&id| funcs[id as usize].entry);
         ids.dedup();
         let ctx = &self.ctx;
+        let t = fd_core::phase!("discover.explore (parallel part)");
         let results: Vec<FuncData> = ids
             .par_iter()
             .map_init(
@@ -488,6 +489,8 @@ impl<'a, I: Isa> Driver<'a, I> {
                 },
             )
             .collect();
+        drop(t);
+        let _t = fd_core::phase!("discover.explore (merge)");
         let mut called = Vec::new();
         for (&id, data) in ids.iter().zip(results) {
             self.work.explorations += 1;

@@ -188,7 +188,16 @@ pub struct Worker {
     stats: FuncStats,
     /// Unlifted counts of the lifter scratch a panic threw away.
     carried_unlifted: Vec<(fd_x86::Mnemonic, u32)>,
+    /// The last function was larger than [`LARGE_FUNCTION`]: the buffers are rebuilt before the
+    /// next one.
+    oversized: bool,
 }
+
+/// Lifted IR instructions above which a function's buffers are not kept for the next function:
+/// every buffer of a worker grows to its largest function, and a run's few huge functions
+/// (100,000 to 300,000 IR instructions on godot) would otherwise keep several hundred MB alive
+/// in the workers. Below it, a worker reuses everything (no allocation per function).
+const LARGE_FUNCTION: u32 = 100_000;
 
 impl Default for Worker {
     fn default() -> Self {
@@ -235,7 +244,16 @@ impl Worker {
             diagnostics: Vec::new(),
             stats: FuncStats::default(),
             carried_unlifted: Vec::new(),
+            oversized: false,
         }
+    }
+
+    /// A fresh worker that keeps the unlifted counts of this one.
+    fn rebuild(&mut self) {
+        let mut carried = std::mem::take(&mut self.carried_unlifted);
+        carried.extend_from_slice(self.lift.unlifted());
+        *self = Worker::new();
+        self.carried_unlifted = carried;
     }
 
     /// Appends the instructions that became `Unknown` since this worker was created, per
@@ -262,6 +280,9 @@ impl Worker {
         publish: &mut dyn FnMut(Summary),
     ) -> FuncOutput<'w> {
         let _t = fd_core::phase!("function");
+        if self.oversized {
+            self.rebuild();
+        }
         let mut published = false;
         let outcome = {
             let mut once = |summary: Summary| {
@@ -278,10 +299,7 @@ impl Worker {
         let (state, summary) = match outcome {
             Ok(result) => result,
             Err(payload) => {
-                let mut carried = std::mem::take(&mut self.carried_unlifted);
-                carried.extend_from_slice(self.lift.unlifted());
-                *self = Worker::new();
-                self.carried_unlifted = carried;
+                self.rebuild();
                 let message = format!("panic: {}", panic_message(&*payload));
                 self.diagnostics.push(internal(session.program().function(id).entry(), message));
                 self.text.clear();
@@ -296,6 +314,7 @@ impl Worker {
             }
         };
         let ok = state != State::InternalError;
+        self.oversized = self.stats.lift.ir_insts > LARGE_FUNCTION;
         FuncOutput {
             id,
             state,

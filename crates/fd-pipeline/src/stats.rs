@@ -361,6 +361,9 @@ pub struct RunStats {
     pub threads: usize,
     /// Bytes written by the sink.
     pub output_bytes: u64,
+    /// With the phase timers on (`fd_core::prof`): resident memory at points of the run,
+    /// (point, anonymous bytes, file-backed bytes).
+    pub memory: Vec<(&'static str, u64, u64)>,
 }
 
 impl RunStats {
