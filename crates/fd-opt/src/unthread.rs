@@ -24,6 +24,8 @@ use crate::undo::UndoLog;
 
 /// Largest test block considered: instructions besides its parameters and its branch.
 const MAX_TEST_INSTS: usize = 24;
+/// Most blocks searched for a cycle a redirect would close.
+const MAX_SEARCH: usize = 512;
 /// Most values tried for the parameter that decides a test.
 const MAX_TRIES: usize = 16;
 /// Most rounds of merges and redirects in [`unthread`] (a fixpoint in practice).
@@ -46,6 +48,8 @@ pub struct UnthreadScratch {
     escapes: BitSet<Inst>,
     invariant: Vec<Inst>,
     eval: CondEval,
+    seen: BitSet<Block>,
+    stack: Vec<Block>,
     /// The arguments chosen for the test's parameters.
     args: Vec<Arg>,
     params: Vec<Inst>,
@@ -359,7 +363,11 @@ fn plan_edge(
             continue;
         }
         let Some(test_rpo) = s.cfg.rpo_index(test) else { continue };
-        if test_rpo <= source_rpo || best.is_some_and(|(rpo, _)| rpo <= test_rpo) {
+        if best.is_some_and(|(rpo, _)| rpo <= test_rpo) {
+            continue;
+        }
+        // The new edge must not close a cycle without a back edge (an irreducible one).
+        if test_rpo <= source_rpo && reaches_forward(func, s, test, source) {
             continue;
         }
         // The new edge must keep every dominance relation: the test's dominators must dominate
@@ -416,6 +424,28 @@ fn plan_edge(
         args: (args_start, s.plan_args.len() as u32),
         reads: (reads_start, s.plan_reads.len() as u32),
     });
+}
+
+/// Whether `to` can be reached from `from` along edges that are not back edges (whose target
+/// does not dominate their source); also true when the search is cut off.
+fn reaches_forward(func: &Function, s: &mut UnthreadScratch, from: Block, to: Block) -> bool {
+    s.seen.reset(func.num_blocks());
+    s.stack.clear();
+    s.stack.push(from);
+    s.seen.insert(from);
+    let mut count = 0;
+    while let Some(block) = s.stack.pop() {
+        count += 1;
+        if block == to || count > MAX_SEARCH {
+            return true;
+        }
+        for next in func.block_succs(block).map(|edge| func.edge_target(edge)) {
+            if !s.dom.dominates(next, block, &s.cfg) && s.seen.insert(next) {
+                s.stack.push(next);
+            }
+        }
+    }
+    false
 }
 
 fn body_len(func: &Function, block: Block) -> usize {

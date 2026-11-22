@@ -1,0 +1,379 @@
+//! The CFG rewrites in front of structuring (`fd_opt::unthread`, OPT.md section 5), one case
+//! each: the text before, the text expected after, and cases where a side condition fails.
+//! Every case is also checked the way random programs are: the result verifies, behaves like
+//! the input (V3) and is a fixpoint.
+
+use fd_ir::{Cfg, DomTree, Function, parse, print_canonical, test_isa, verify};
+use fd_opt::equiv::{EquivChecker, EquivOptions};
+use fd_opt::{UnthreadScratch, unthread, unthread_structured};
+use fd_structure::{Metrics, Regions, StructureScratch, structure, verify_regions};
+
+fn function(text: &str) -> Function {
+    let text = format!("func @0x0 isa=test form=ssa {{\n{}\n}}\n", text.trim());
+    parse(&text, &test_isa::ISA).unwrap_or_else(|error| panic!("{error}\n{text}"))
+}
+
+fn canonical(func: &Function) -> String {
+    let mut text = String::new();
+    print_canonical(func, &mut text);
+    text
+}
+
+fn equivalent(before: &Function, after: &Function) {
+    if let Err(violations) = verify(after) {
+        panic!("the result does not verify: {}\n{}", violations[0], canonical(after));
+    }
+    let options = EquivOptions { runs: 64, ..EquivOptions::default() };
+    if let Err(mismatch) = EquivChecker::new().check(before, after, &options) {
+        panic!("{mismatch}\n--- before\n{}--- after\n{}", canonical(before), canonical(after));
+    }
+}
+
+/// `unthread` on `before`, checked; returns the result.
+fn unthreaded(before: &str) -> Function {
+    let before = function(before);
+    if let Err(violations) = verify(&before) {
+        panic!("the test input does not verify: {}\n{}", violations[0], canonical(&before));
+    }
+    let mut scratch = UnthreadScratch::new();
+    let mut after = before.clone();
+    unthread(&mut after, &mut scratch);
+    equivalent(&before, &after);
+    let mut again = after.clone();
+    let stats = unthread(&mut again, &mut scratch);
+    assert!(!stats.changed() && again.structural_eq(&after), "not a fixpoint:\n{}", canonical(&again));
+    after
+}
+
+#[track_caller]
+fn rewrites(before: &str, expected: &str) {
+    let after = unthreaded(before);
+    let expected = function(expected);
+    assert!(
+        after.structural_eq(&expected),
+        "unexpected result:\n--- got\n{}--- expected\n{}",
+        canonical(&after),
+        canonical(&expected)
+    );
+}
+
+#[track_caller]
+fn kept(body: &str) {
+    rewrites(body, body);
+}
+
+/// C gotos of the tree of `func`.
+fn gotos(func: &Function) -> u32 {
+    let (mut cfg, mut dom, mut regions, mut scratch) = (Cfg::new(), DomTree::new(), Regions::new(), StructureScratch::new());
+    cfg.compute(func);
+    dom.compute(func, &cfg);
+    structure(func, &cfg, &dom, &mut regions, &mut scratch);
+    Metrics::of(func, &regions).c_gotos()
+}
+
+/// `unthread_structured` on `before`: checked, the tree it leaves verified and with fewer gotos
+/// than before (or as many, when nothing was kept). Returns the result and its gotos.
+fn structured(before: &str) -> (Function, u32) {
+    let before = function(before);
+    let mut after = before.clone();
+    let (mut cfg, mut dom, mut regions, mut scratch) = (Cfg::new(), DomTree::new(), Regions::new(), StructureScratch::new());
+    let stats = unthread_structured(&mut after, &mut UnthreadScratch::new(), &mut cfg, &mut dom, &mut regions, &mut scratch);
+    equivalent(&before, &after);
+    verify_regions(&after, &cfg, &regions).unwrap_or_else(|error| panic!("{error}\n{}", canonical(&after)));
+    let (old, new) = (gotos(&before), gotos(&after));
+    assert_eq!(new, Metrics::of(&after, &regions).c_gotos(), "the tree left is not the function's");
+    assert!(new < old || (new == old && !stats.changed()), "{old} gotos before, {new} after: {stats:?}");
+    (after, new)
+}
+
+/// `if (a) { if (b) { store; goto T } x = load } else x = r0;  if (x != 0) T else F` with the
+/// first arm's test of `x` threaded away (it knew `x` was 1). A loop after the join keeps the
+/// arms from being tails.
+const THREADED: &str = "
+b0:
+  v0:64 = entryreg r0
+  v1:64 = entryreg r1
+  v2:64 = const 0
+  v3:1 = eq v0, v2
+  branch v3, b1, b6
+b1:
+  v4:1 = ult v0, v1
+  branch v4, b8, b9
+b8:
+  store v1, v0
+  jump b4
+b9:
+  v5:64 = load v1
+  jump b3(v5)
+b6:
+  jump b3(v0)
+b3(v6:64):
+  v7:1 = ne v6, v2
+  branch v7, b4, b5
+b4:
+  store v1, v2
+  jump b10(v0)
+b5:
+  jump b10(v1)
+b10(v20:64):
+  store v20, v1
+  v21:64 = const 1
+  v22:64 = add v20, v21
+  v23:1 = ult v22, v1
+  branch v23, b10(v22), b11
+b11:
+  return [r0=v20]";
+
+#[test]
+fn an_edge_that_skipped_a_known_test_goes_back_to_it() {
+    // The threaded edge passes `x = 1` again (the test's parameter decides it: 0 fails, 1 is
+    // the first value tried that takes the edge).
+    let expected = THREADED.replace("  store v1, v0\n  jump b4", "  store v1, v0\n  v30:64 = const 1\n  jump b3(v30)");
+    rewrites(THREADED, &expected);
+}
+
+#[test]
+fn the_known_test_also_structures_better() {
+    let (after, new) = structured(THREADED);
+    assert!(new < gotos(&function(THREADED)), "{}", canonical(&after));
+}
+
+#[test]
+fn a_test_with_an_effect_is_not_run_again() {
+    kept(&THREADED.replace("  v7:1 = ne v6, v2\n", "  store v1, v1\n  v7:1 = ne v6, v2\n"));
+}
+
+#[test]
+fn a_test_on_a_load_is_not_decided() {
+    kept(&THREADED.replace("  v7:1 = ne v6, v2\n", "  v40:64 = load v6\n  v7:1 = ne v40, v2\n"));
+}
+
+#[test]
+fn the_test_must_pass_on_what_the_edge_passes() {
+    // The arm gives `b4` a different value than the test would.
+    let text = THREADED
+        .replace("  store v1, v0\n  jump b4", "  store v1, v0\n  jump b4(v1)")
+        .replace("  branch v7, b4, b5", "  branch v7, b4(v0), b5")
+        .replace("b4:\n  store v1, v2\n  jump b10(v0)", "b4(v41:64):\n  store v1, v41\n  jump b10(v0)");
+    kept(&text);
+}
+
+#[test]
+fn a_fact_of_a_dominating_branch_decides_a_test_of_the_same_value() {
+    // `if (a == 0) { ... }` twice: the first arm knows the second test's outcome.
+    let text = "
+b0:
+  v0:64 = entryreg r0
+  v1:64 = entryreg r1
+  v2:64 = const 0
+  v3:1 = eq v0, v2
+  branch v3, b1, b2
+b1:
+  v4:1 = ult v1, v0
+  branch v4, b7, b8
+b7:
+  store v1, v0
+  jump b4
+b8:
+  jump b3
+b2:
+  jump b3
+b3:
+  v5:1 = eq v0, v2
+  branch v5, b4, b5
+b4:
+  store v0, v1
+  jump b10(v0)
+b5:
+  jump b10(v1)
+b10(v20:64):
+  store v20, v1
+  v21:64 = const 1
+  v22:64 = add v20, v21
+  v23:1 = ult v22, v1
+  branch v23, b10(v22), b11
+b11:
+  return [r0=v20]";
+    let expected = text.replace("  store v1, v0\n  jump b4", "  store v1, v0\n  jump b3");
+    rewrites(text, &expected);
+}
+
+#[test]
+fn a_test_that_dominates_the_edge_is_left_alone() {
+    // The jump comes from inside the test's own arm: its parameter would be live there.
+    let text = "
+b0:
+  v0:64 = entryreg r0
+  v1:64 = entryreg r1
+  v2:64 = const 0
+  jump b3(v0)
+b3(v6:64):
+  v7:1 = ne v6, v2
+  branch v7, b4, b5
+b5:
+  v8:1 = ult v1, v6
+  branch v8, b4, b6
+b6:
+  store v6, v1
+  jump b4
+b4:
+  store v1, v2
+  jump b10(v0)
+b10(v20:64):
+  store v20, v1
+  v21:64 = const 1
+  v22:64 = add v20, v21
+  v23:1 = ult v22, v1
+  branch v23, b10(v22), b11
+b11:
+  return [r0=v20]";
+    kept(text);
+}
+
+/// The same test copied into both arms of an `if`: `x = f(); if (x == 9) A else B` and
+/// `y = *p; if (y != 9) B else A`.
+const DUPLICATED: &str = "
+b0:
+  v0:64 = entryreg r0
+  v1:64 = entryreg r1
+  v2:64 = const 0
+  v3:1 = eq v0, v2
+  branch v3, b1, b2
+b1:
+  v4 = call v0 [r1=v1] -> {r0}
+  v5:64 = calldef v4, r0
+  v6:64 = const 9
+  v7:1 = eq v5, v6
+  branch v7, b3(v5), b4
+b2:
+  v8:64 = load v1
+  v9:64 = const 9
+  v10:1 = ne v8, v9
+  branch v10, b4, b3(v8)
+b3(v11:64):
+  store v1, v11
+  return [r0=v11]
+b4:
+  return [r0=v2]";
+
+#[test]
+fn duplicated_tests_get_one_common_end() {
+    let expected = "
+b0:
+  v0:64 = entryreg r0
+  v1:64 = entryreg r1
+  v2:64 = const 0
+  v3:1 = eq v0, v2
+  branch v3, b1, b2
+b1:
+  v4 = call v0 [r1=v1] -> {r0}
+  v5:64 = calldef v4, r0
+  jump b5(v5)
+b2:
+  v8:64 = load v1
+  jump b5(v8)
+b3(v11:64):
+  store v1, v11
+  return [r0=v11]
+b4:
+  return [r0=v2]
+b5(v12:64):
+  v6:64 = const 9
+  v7:1 = eq v12, v6
+  branch v7, b3(v12), b4";
+    rewrites(DUPLICATED, expected);
+}
+
+#[test]
+fn tests_of_different_constants_are_not_merged() {
+    // The common end would compare with a parameter that only says which path came in.
+    kept(&DUPLICATED.replace("  v9:64 = const 9\n", "  v9:64 = const 8\n"));
+}
+
+#[test]
+fn an_effect_between_a_test_and_its_branch_keeps_it_apart() {
+    kept(&DUPLICATED.replace("  v10:1 = ne v8, v9\n", "  v10:1 = ne v8, v9\n  store v1, v1\n"));
+}
+
+#[test]
+fn equal_constants_read_from_outside_are_copied_into_the_common_end() {
+    // The compared constants are defined before the ends: the common end gets its own.
+    let text = DUPLICATED
+        .replace("  v6:64 = const 9\n", "")
+        .replace("  v9:64 = const 9\n", "")
+        .replace("  v4 = call v0", "  v6:64 = const 9\n  v4 = call v0")
+        .replace("  v8:64 = load v1\n", "  v9:64 = const 9\n  v8:64 = load v1\n");
+    let after = unthreaded(&text);
+    assert!(after.num_live_blocks() > function(&text).num_live_blocks(), "{}", canonical(&after));
+}
+
+/// `if (a) { x; if (b) goto T; y } else z;  join: w;  T: loop`: the jump to `T` skips the join
+/// that the two other paths share. Copying the join per way in un-crosses them.
+const CROSSED: &str = "
+b0:
+  v0:64 = entryreg r0
+  v1:64 = entryreg r1
+  v2:64 = const 0
+  v3:1 = eq v0, v2
+  branch v3, b1, b2
+b1:
+  store v0, v1
+  v4:1 = ult v0, v1
+  branch v4, b3(v0), b5
+b5:
+  store v1, v1
+  jump b6
+b2:
+  store v1, v0
+  jump b6
+b6:
+  v7:64 = load v0
+  store v7, v1
+  jump b3(v7)
+b3(v20:64):
+  store v20, v1
+  v21:64 = const 1
+  v22:64 = add v20, v21
+  v23:1 = ult v22, v1
+  branch v23, b3(v22), b11
+b11:
+  return [r0=v20]";
+
+#[test]
+fn a_join_a_goto_skips_is_copied() {
+    let before = function(CROSSED);
+    assert!(gotos(&before) > 0, "the test shape must need a goto");
+    let (after, new) = structured(CROSSED);
+    assert_eq!(new, 0, "{}", canonical(&after));
+    assert!(after.num_live_blocks() > before.num_live_blocks());
+}
+
+#[test]
+fn a_join_whose_values_are_used_after_it_is_not_copied() {
+    // The join's load is read by the loop without being passed: the copies could not provide it.
+    let text = CROSSED.replace("  store v20, v1\n  v21", "  store v20, v7\n  v21");
+    let before = function(&text);
+    if verify(&before).is_err() {
+        return; // the use is not dominated: nothing to test
+    }
+    let (after, _) = structured(&text);
+    assert_eq!(after.num_live_blocks(), before.num_live_blocks());
+}
+
+#[test]
+fn nothing_changes_without_a_goto() {
+    let text = "
+b0:
+  v0:64 = entryreg r0
+  v1:64 = const 0
+  v2:1 = eq v0, v1
+  branch v2, b1, b2
+b1:
+  store v0, v0
+  jump b2
+b2:
+  return [r0=v0]";
+    let (after, new) = structured(text);
+    assert_eq!(new, 0);
+    assert!(after.structural_eq(&function(text)));
+}

@@ -185,7 +185,9 @@ fn merge_class(
             return 0;
         }
     }
-    collect_places(func, s, representative, &members, length);
+    if !collect_places(func, s, representative, &members, length) {
+        return 0;
+    }
     rewrite(func, s, log, representative, &members, length);
     s.taken.insert(representative);
     for &member in &members {
@@ -311,7 +313,7 @@ fn consistent(func: &Function, s: &MergeScratch, representative: Block, member: 
 
 /// The operand places of the representative's end that read a value from outside it, with the
 /// value each block reads there; then one parameter per distinct column of values that differ.
-fn collect_places(func: &mut Function, s: &mut MergeScratch, representative: Block, members: &[Block], len: usize) {
+fn collect_places(func: &mut Function, s: &mut MergeScratch, representative: Block, members: &[Block], len: usize) -> bool {
     s.places.clear();
     s.values.clear();
     let columns = members.len() + 1;
@@ -339,7 +341,7 @@ fn collect_places(func: &mut Function, s: &mut MergeScratch, representative: Blo
                 }
             }
         }
-        let Some(edges) = aligned_edges(func, representative, member) else { return };
+        let Some(edges) = aligned_edges(func, representative, member) else { return false };
         for (which, &(re, me)) in edges.iter().enumerate() {
             for position in 0..func.edge_args(re).len() {
                 let (x, y) = (func.edge_args(re)[position], func.edge_args(me)[position]);
@@ -350,7 +352,10 @@ fn collect_places(func: &mut Function, s: &mut MergeScratch, representative: Blo
         }
     }
     // A place where every block reads the same value keeps it (its definition dominates every
-    // block of the class, hence the new one); the others get a parameter per distinct column.
+    // block of the class, hence the new one); one where they read equal constants reads a copy
+    // of the constant made in the new block; different constants are not merged (the new block
+    // would test a parameter that only says which path came in). The others get a parameter
+    // per distinct column.
     let rows = s.places.len();
     s.slot_of.clear();
     s.slot_of.resize(rows, u32::MAX);
@@ -358,6 +363,16 @@ fn collect_places(func: &mut Function, s: &mut MergeScratch, representative: Blo
     for row in 0..rows {
         let column = &s.values[row * columns..(row + 1) * columns];
         if column.iter().all(|&value| value == column[0]) {
+            continue;
+        }
+        let constant = |value: Inst| (func.op(value) == Op::Const).then(|| (func.ty(value), func.inst(value).imm()));
+        if let Some(first) = constant(column[0])
+            && column.iter().all(|&value| constant(value).is_some())
+        {
+            if column.iter().any(|&value| constant(value) != Some(first)) {
+                return false;
+            }
+            s.slot_of[row] = CONSTANT;
             continue;
         }
         let same = (0..row).find(|&earlier| {
@@ -371,7 +386,11 @@ fn collect_places(func: &mut Function, s: &mut MergeScratch, representative: Blo
             }
         };
     }
+    true
 }
+
+/// `slot_of` for a place that reads equal constants.
+const CONSTANT: u32 = u32::MAX - 1;
 
 /// Moves the representative's end into a new block with one parameter per input slot; every
 /// member drops its end; all jump to the new block.
@@ -391,7 +410,7 @@ fn rewrite(
     let mut last = None;
     for row in 0..s.places.len() {
         let slot = s.slot_of[row];
-        if slot == u32::MAX || (slot as usize) < s.params.len() {
+        if slot >= CONSTANT || (slot as usize) < s.params.len() {
             continue;
         }
         let param = func.add_param_after(join, func.ty(s.values[row * columns]), last);
@@ -409,8 +428,21 @@ fn rewrite(
     let rep_edges = [r0, r1];
     log.edge(func, r0);
     log.edge(func, r1);
+    let va = func.inst_va(term);
     for row in 0..s.places.len() {
-        let Some(&param) = s.params.get(s.slot_of[row] as usize) else { continue };
+        let param = match s.slot_of[row] {
+            CONSTANT => {
+                let value = s.values[row * columns];
+                let constant = func.create_inst(*func.inst(value), va);
+                func.append(join, constant);
+                log.created(constant);
+                constant
+            }
+            slot => match s.params.get(slot as usize) {
+                Some(&param) => param,
+                None => continue,
+            },
+        };
         match s.places[row] {
             Place::Operand(inst, position) => {
                 log.operand(func, inst, position as usize);
@@ -433,8 +465,7 @@ fn rewrite(
         func.detach(inst);
         func.append(join, inst);
     }
-    let rep_va = func.inst_va(term);
-    jump_to(func, s, log, representative, join, columns, 0, rep_va);
+    jump_to(func, s, log, representative, join, columns, 0, va);
     for (index, &member) in members.iter().enumerate() {
         let Some(member_term) = func.terminator(member) else { continue };
         let va = func.inst_va(member_term);
