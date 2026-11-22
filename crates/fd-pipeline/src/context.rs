@@ -74,6 +74,7 @@ impl AnalysisFacts {
                 canary: CanaryFacts { sources: &self.sources, is_check: Some(is_check) },
                 escape_rule: EscapeRule::WholeFrame,
             },
+            interface: Default::default(),
         }
     }
 }

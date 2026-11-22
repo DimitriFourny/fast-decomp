@@ -105,7 +105,7 @@ fn a_worker_allocates_nothing_in_steady_state() {
     let Some(session) = fixture_session(1) else { return };
     let _guard = PANIC_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut worker = session.new_worker();
-    let work = Work::Full { verify: None, text: Default::default() };
+    let work = Work::Full { verify: None, text: Default::default(), demand: Default::default() };
     let pass = |worker: &mut crate::Worker| {
         for f in session.program().functions() {
             let output = worker.run(&session, f.id(), work, None, &mut |_| {});
@@ -132,7 +132,7 @@ fn a_worker_allocates_little_on_the_corpus() {
     for name in ["bin/sqlite-gcc-O2", "bin/sqlite-pe-O2.exe", "small/m-pe-O2.exe"] {
         let session = crate::open(dir.join(name), &Options { jobs: 1, ..Options::default() }).expect("open");
         let mut worker = session.new_worker();
-        let work = Work::Full { verify: None, text: Default::default() };
+        let work = Work::Full { verify: None, text: Default::default(), demand: Default::default() };
         let pass = |worker: &mut crate::Worker| {
             for f in session.program().functions() {
                 worker.run(&session, f.id(), work, None, &mut |_| {});

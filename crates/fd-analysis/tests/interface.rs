@@ -1,0 +1,1126 @@
+//! Rules of the interface stage (INTERFACE.md) on functions in the IR text form, x86-64 registers:
+//! the summary's sound sets, the parameters, the arguments of each call, the results. Every case
+//! is verified, checked by `check_summary`, and compared with its input under the frame checker
+//! with snapshot-independent callees.
+
+mod support;
+
+use fd_analysis::check::{FrameCheckOptions, FrameChecker};
+use fd_analysis::interface::{
+    Callee, CalleeFacts, CalleeKind, Evidence, InterfaceContext, Loc, ParamShape, Proto, ProtoParam,
+    ResultKind, ResultShape, Strings, Summary, ValueClass, VarRule,
+};
+use fd_analysis::stack::StackContext;
+use fd_analysis::{AnalysisScratch, Context, Facts, analyze};
+use fd_ir::{AbiDesc, RegId, RegSet, Va, verify};
+use fd_x86::regs::*;
+use support::{SYSV, WIN64, canonical, function};
+
+/// What the tests' callees are, by static target.
+#[derive(Default)]
+struct Callees {
+    summaries: Vec<(u64, Summary)>,
+    protos: Vec<(u64, OwnedProto)>,
+}
+
+struct OwnedProto {
+    params: Vec<ProtoParam>,
+    variadic: bool,
+    rule: Option<VarRule>,
+    result: Option<(RegId, u16, ValueClass)>,
+    reads: RegSet,
+    writes: RegSet,
+    clobbers: RegSet,
+}
+
+impl CalleeFacts for Callees {
+    fn callee(&self, _site: Va, target: Option<Va>) -> Callee<'_> {
+        let Some(t) = target else { return Callee::Unknown };
+        if let Some((_, s)) = self.summaries.iter().find(|(a, _)| *a == t.0) {
+            return Callee::Summary(s, Evidence::Proven);
+        }
+        if let Some((_, p)) = self.protos.iter().find(|(a, _)| *a == t.0) {
+            let proto = Proto {
+                name: "proto",
+                params: &p.params,
+                variadic: p.variadic,
+                rule: p.rule,
+                result: p.result,
+                noreturn: false,
+                lifted: true,
+                reads: p.reads,
+                writes: p.writes,
+                clobbers: p.clobbers,
+            };
+            return Callee::Proto(proto, Evidence::Proven);
+        }
+        Callee::Unknown
+    }
+}
+
+/// A prototype placed on System V: integer and pointer parameters in order, `int` result.
+fn sysv_proto(params: &[(&'static str, ValueClass)], variadic: bool, rule: Option<VarRule>) -> OwnedProto {
+    let mut placed = Vec::new();
+    let (mut ints, mut vecs) = (0, 0);
+    let mut reads = RegSet::EMPTY;
+    for &(name, class) in params {
+        let reg = if class == ValueClass::Float {
+            vecs += 1;
+            SYSV.vec_args[vecs - 1]
+        } else {
+            ints += 1;
+            SYSV.int_args[ints - 1]
+        };
+        reads.insert(reg);
+        placed.push(ProtoParam { loc: Loc::Reg(reg), bits: 64, class, name });
+    }
+    if variadic {
+        for &reg in SYSV.int_args[ints..].iter().chain(&SYSV.vec_args[vecs..]) {
+            reads.insert(reg);
+        }
+        reads.insert(RAX);
+    }
+    let writes = RegSet::from_regs(&[RAX]);
+    OwnedProto {
+        params: placed,
+        variadic,
+        rule,
+        result: Some((RAX, 32, ValueClass::Int)),
+        reads,
+        writes,
+        clobbers: SYSV.call_clobbers.difference(writes),
+    }
+}
+
+struct TestStrings;
+
+impl Strings for TestStrings {
+    fn string_at(&self, va: u64) -> Option<&[u8]> {
+        match va {
+            0x5000 => Some(b"%d %s %f\n"),
+            0x5100 => Some(b"plain\n"),
+            0x5200 => Some(b"%1$d"),
+            _ => None,
+        }
+    }
+}
+
+struct Run {
+    facts: Facts,
+    after: String,
+}
+
+/// Analyses `body` with `abi` and the callees; checks the result (verifier, summary check, frame
+/// checker with snapshot-independent callees).
+fn run_with(body: &str, abi: &AbiDesc, callees: &Callees, written: Option<RegSet>) -> Run {
+    let before = function(body);
+    if let Err(v) = verify(&before) {
+        panic!("input does not verify: {}\n{}", v[0], canonical(&before));
+    }
+    let mut work = before.clone();
+    let mut facts = Facts::default();
+    let mut scratch = AnalysisScratch::new();
+    let strings = TestStrings;
+    let ctx = Context {
+        stack: StackContext::default(),
+        interface: InterfaceContext {
+            callees: Some(callees),
+            strings: Some(&strings),
+            unknown_call: Some(fd_x86::call_sets(abi)),
+            written,
+            verify: true,
+            ..InterfaceContext::default()
+        },
+    };
+    analyze(&mut work, abi, &ctx, &mut facts, &mut scratch);
+    if let Err(v) = verify(&work) {
+        panic!("result does not verify: {}\n{}", v[0], canonical(&work));
+    }
+    if let Some(problem) = facts.interface.check.take() {
+        panic!("summary check: {problem}\n{}", canonical(&work));
+    }
+    let options = FrameCheckOptions {
+        runs: 32,
+        seed: 3,
+        step_limit: 10_000,
+        sp: abi.sp,
+        shadow_space: abi.shadow_space,
+        object_bytes: 64,
+        escape_rule: Default::default(),
+        frame: &facts.frame,
+        is_check: None,
+        canary: &[],
+        independent_answers: true,
+    };
+    if let Err(m) = FrameChecker::new().check(&before, &work, &options) {
+        panic!("{m}\n--- before\n{}--- after\n{}", canonical(&before), canonical(&work));
+    }
+    Run { after: canonical(&work), facts }
+}
+
+fn run_sysv(body: &str) -> Run {
+    run_with(body, &SYSV, &Callees::default(), None)
+}
+
+impl Run {
+    fn param_regs(&self) -> Vec<RegId> {
+        self.facts
+            .interface
+            .params
+            .iter()
+            .filter_map(|p| match p.loc {
+                Loc::Reg(r) => Some(r),
+                Loc::Stack(_) => None,
+            })
+            .collect()
+    }
+
+    fn result(&self) -> ResultShape {
+        self.facts.interface.result.shape
+    }
+
+    fn call(&self, i: usize) -> &fd_analysis::interface::CallArgs {
+        &self.facts.interface.calls[i]
+    }
+
+    fn arg_regs(&self, i: usize) -> Vec<Loc> {
+        let call = self.call(i);
+        self.facts.interface.call_args(call).iter().map(|a| a.loc).collect()
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The summary (sound part).
+
+/// A leaf that touches only `rax` and `rdi`: reads `rdi`, writes `rax`, preserves every other
+/// volatile register (the register-form write set says nothing else changes). DESIGN.md lesson 5:
+/// a caller may keep values in `rcx`, `r9`, `xmm2` … across a call to it.
+#[test]
+fn leaf_preserves_what_it_does_not_write() {
+    let written = RegSet::from_regs(&[RAX, RSP]);
+    let run = run_with(
+        "
+        b0:
+          v0:64 = entryreg rdi
+          v1:64 = entryreg rsp
+          v2:64 = const 1
+          v3:64 = add v0, v2
+          v4:64 = const 8
+          v5:64 = add v1, v4
+          return [rax=v3, rsp=v5]
+        ",
+        &SYSV,
+        &Callees::default(),
+        Some(written),
+    );
+    let s = &run.facts.summary;
+    assert!(s.known);
+    assert_eq!(s.reads, RegSet::from_regs(&[RDI]));
+    assert!(s.writes.contains(RAX));
+    for reg in [RCX, RDX, RSI, RDI, R8, R9, R10, R11, XMM0, XMM2, XMM15, FPR0, YMM0H] {
+        assert!(!s.writes.contains(reg) && !s.clobbers.contains(reg), "{reg:?} not preserved");
+    }
+    assert!(s.clobbers.contains(ZF), "the flags are always clobbered");
+    assert_eq!(run.param_regs(), [RDI]);
+    assert_eq!(run.result().kind, ResultKind::Value);
+    assert_eq!(run.result().reg, Some(RAX));
+}
+
+/// Without the write set, a volatile register that is not listed at the return is not claimed
+/// preserved: the ABI's default applies (clobbered, or written for a result register).
+#[test]
+fn without_the_write_set_nothing_unlisted_is_preserved() {
+    let run = run_sysv(
+        "
+        b0:
+          v0:64 = entryreg rdi
+          v1:64 = entryreg rsp
+          v4:64 = const 8
+          v5:64 = add v1, v4
+          return [rax=v0, rsp=v5]
+        ",
+    );
+    let s = &run.facts.summary;
+    assert!(s.clobbers.contains(R9) && s.clobbers.contains(RCX));
+    assert!(s.writes.contains(RAX));
+    assert!(s.writes.contains(FPR0), "x87 state: written by default (long double results)");
+    assert_eq!(s.reads, RegSet::from_regs(&[RDI]));
+}
+
+/// IPA-RA, the caller's side: `r9` is kept across a call whose callee preserves it (the call's
+/// sets do not list it), so `r9` at the return is the entry value and `r9` stays preserved
+/// through this function too.
+#[test]
+fn a_value_kept_in_r9_across_a_preserving_call() {
+    let run = run_with(
+        "
+        b0:
+          v0:64 = entryreg rdi
+          v1:64 = entryreg rsp
+          v2:64 = entryreg r9
+          v3:64 = const 0xfffffffffffffff8
+          v4:64 = add v1, v3
+          v5:64 = const 0x2000
+          v6 = call v5 direct=0x2000 [rdi=v0, rsp=v4] -> {rax} clobbers {rcx, zf}
+          v7:64 = calldef v6, rax
+          v8:64 = add v7, v2
+          v9:64 = const 8
+          v10:64 = add v1, v9
+          return [rax=v8, rsp=v10]
+        ",
+        &SYSV,
+        &Callees::default(),
+        Some(RegSet::from_regs(&[RAX, RCX, ZF, RSP])),
+    );
+    let s = &run.facts.summary;
+    assert!(s.reads.contains(R9), "r9 is read: it is added to the result");
+    assert!(!s.writes.contains(R9) && !s.clobbers.contains(R9), "r9 preserved");
+    assert!(s.clobbers.contains(RCX));
+    assert!(!s.writes.contains(RDX) && !s.clobbers.contains(RDX), "rdx: nothing writes it");
+}
+
+/// A result register that holds a value at some exit is written; a register that holds its entry
+/// value on one path and a clobbered value on another is clobbered (not preserved).
+#[test]
+fn join_over_exits() {
+    let run = run_sysv(
+        "
+        b0:
+          v0:64 = entryreg rdi
+          v1:64 = entryreg rsp
+          v2:64 = entryreg rdx
+          v3:64 = entryreg rcx
+          v20:64 = undef.clobber rcx
+          v4:64 = const 0
+          v5:1 = eq v0, v4
+          v6:64 = const 8
+          v7:64 = add v1, v6
+          branch v5, b1, b2
+        b1:
+          return [rax=v4, rdx=v2, rcx=v3, rsp=v7]
+        b2:
+          v8:64 = const 0xfffffffffffffff8
+          v9:64 = add v1, v8
+          v10:64 = const 0x2000
+          v11 = call v10 direct=0x2000 [rdi=v0, rsp=v9] -> {rax, rdx} clobbers {rcx}
+          v12:64 = calldef v11, rax
+          v13:64 = calldef v11, rdx
+          return [rax=v12, rdx=v13, rcx=v20, rsp=v7]
+        ",
+    );
+    let s = &run.facts.summary;
+    assert!(s.writes.contains(RAX) && s.writes.contains(RDX));
+    assert!(s.clobbers.contains(RCX));
+    // `rdx` comes back unchanged on one path: that is no read of `rdx`.
+    assert_eq!(s.reads, RegSet::from_regs(&[RDI]));
+    // The return snapshots keep only what a caller can read.
+    assert!(!run.after.contains("rcx="), "{}", run.after);
+}
+
+/// A callee-saved register whose value at an exit is not its entry value is not claimed
+/// preserved: it is written (whatever it holds).
+#[test]
+fn a_callee_saved_register_not_restored_is_written() {
+    let run = run_sysv(
+        "
+        b0:
+          v0:64 = entryreg rdi
+          v1:64 = entryreg rsp
+          v6:64 = const 8
+          v7:64 = add v1, v6
+          return [rax=v0, rbx=v0, rsp=v7]
+        ",
+    );
+    assert!(run.facts.summary.writes.contains(RBX));
+}
+
+/// An unresolved jump: its continuation reads the argument registers (the vector ones included,
+/// which its snapshot does not list) but not the other general registers, and every volatile
+/// register is the ABI's default there.
+#[test]
+fn an_unresolved_jump_reads_the_argument_registers() {
+    let run = run_sysv(
+        "
+        b0:
+          v0:64 = entryreg rdi
+          v1:64 = entryreg rsp
+          v2:64 = entryreg rbx
+          v3:64 = entryreg r10
+          v4:64 = load v0
+          ijump v4 [rdi=v0, rbx=v2, r10=v3, rsp=v1]
+        ",
+    );
+    let s = &run.facts.summary;
+    assert!(s.reads.contains(RDI) && s.reads.contains(XMM0) && s.reads.contains(R9));
+    assert!(!s.reads.contains(RBX) && !s.reads.contains(R10));
+    assert!(s.writes.contains(RAX) && s.clobbers.contains(RCX));
+    assert!(!s.writes.contains(RBX) && !s.clobbers.contains(RBX), "callee-saved: premise P1");
+}
+
+/// A tail call: the exit state is the tail callee's (its summary writes `rax`, clobbers `rcx`,
+/// preserves `r8`); a preserved register passes through.
+#[test]
+fn tail_call_through_a_summary() {
+    let mut callees = Callees::default();
+    let callee = Summary {
+        known: true,
+        reads: RegSet::from_regs(&[RDI]),
+        writes: RegSet::from_regs(&[RAX]),
+        clobbers: SYSV.call_clobbers.difference(RegSet::from_regs(&[RAX, R8])),
+        ..Summary::default()
+    };
+    callees.summaries.push((0x2000, callee));
+    let run = run_with(
+        "
+        b0:
+          v0:64 = entryreg rdi
+          v1:64 = entryreg rsp
+          v2:64 = entryreg r8
+          v3:64 = const 0x2000
+          tailcall v3 direct=0x2000 [rdi=v0, r8=v2, rsp=v1]
+        ",
+        &SYSV,
+        &callees,
+        Some(RegSet::EMPTY),
+    );
+    let s = &run.facts.summary;
+    assert!(s.writes.contains(RAX) && s.clobbers.contains(RCX));
+    assert!(!s.writes.contains(R8) && !s.clobbers.contains(R8), "r8 preserved through the tail callee");
+    assert_eq!(s.reads, RegSet::from_regs(&[RDI]));
+    assert_eq!(run.call(0).callee, CalleeKind::Summary);
+    assert!(run.call(0).tail && run.call(0).forwards_result);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Parameters.
+
+/// A parameter used only through its low 32 bits is a 32-bit parameter; an unknown callee's
+/// arguments end at the last prepared register.
+#[test]
+fn parameter_widths_and_unprepared_forwards() {
+    let run = run_sysv(
+        "
+        b0:
+          v0:64 = entryreg rdi
+          v1:64 = entryreg rsp
+          v2:64 = entryreg rsi
+          v3:32 = trunc v0
+          v4:32 = const 3
+          v5:32 = add v3, v4
+          v6:64 = zext v5
+          v7:64 = const 0xfffffffffffffff8
+          v8:64 = add v1, v7
+          v9:64 = load v2
+          v10 = call v9 [rdi=v6, rsi=v2, rsp=v8] -> {rax} clobbers {rcx}
+          v11:64 = calldef v10, rax
+          v12:64 = const 8
+          v13:64 = add v1, v12
+          return [rax=v11, rsp=v13]
+        ",
+    );
+    let params = &run.facts.interface.params;
+    assert_eq!(params.len(), 2, "{params:?}");
+    assert_eq!((params[0].loc, params[0].bits, params[0].evidence), (Loc::Reg(RDI), 32, Evidence::Proven));
+    // `rsi` is used as the call target's address: proven.
+    assert_eq!((params[1].loc, params[1].evidence), (Loc::Reg(RSI), Evidence::Proven));
+    // The unknown callee's prepared prefix ends at `rdi`, the last prepared slot: `rsi` holds
+    // its entry value, untouched.
+    assert_eq!(run.arg_regs(0), [Loc::Reg(RDI)]);
+    assert_eq!(run.call(0).evidence, Evidence::Likely);
+}
+
+/// HANDOFF 4.1, `list_find(p, name)` → `strcmp(p->name, name)`: `name` stays in a callee-saved
+/// register across the loop and is passed to `strcmp` (a prototype) in `rsi`: a proven parameter.
+#[test]
+fn forwarded_through_a_callee_saved_register() {
+    let mut callees = Callees::default();
+    callees
+        .protos
+        .push((0x1080, sysv_proto(&[("s1", ValueClass::Pointer), ("s2", ValueClass::Pointer)], false, None)));
+    let run = run_with(
+        "
+        b0:
+          v0:64 = entryreg rdi
+          v2:64 = entryreg rsp
+          v3:64 = entryreg rsi
+          v55:64 = const 0x0
+          v56:1 = eq v0, v55
+          branch v56, b6, b1
+        b1:
+          v64:64 = const 0xffffffffffffffe8
+          v65:64 = add v2, v64
+          jump b3(v0)
+        b2:
+          v67:64 = const 0x8
+          v68:64 = add v72, v67
+          v69:64 = load v68
+          v70:1 = eq v69, v55
+          branch v70, b5, b3(v69)
+        b3(v72:64):
+          v73:64 = const 0x10
+          v74:64 = add v72, v73
+          v75:64 = const 0x1080
+          v76 = call v75 direct=0x1080 [rdi=v74, rsi=v3, rsp=v65] -> {rax} clobbers {rcx, rdx, rsi, rdi, r8, r9, r10, r11, zf}
+          v77:64 = calldef v76, rax
+          v78:32 = trunc v77
+          v79:32 = const 0x0
+          v80:1 = ne v78, v79
+          branch v80, b2, b4
+        b4:
+          v81:64 = const 0x8
+          v82:64 = add v2, v81
+          return [rax=v72, rsp=v82]
+        b5:
+          v85:64 = const 0x8
+          v83:64 = add v2, v85
+          return [rax=v55, rsp=v83]
+        b6:
+          v86:64 = const 0x8
+          v84:64 = add v2, v86
+          return [rax=v55, rsp=v84]
+        ",
+        &SYSV,
+        &callees,
+        None,
+    );
+    assert_eq!(run.param_regs(), [RDI, RSI]);
+    assert!(run.facts.interface.params.iter().all(|p| p.evidence == Evidence::Proven));
+    let args = run.facts.interface.call_args(run.call(0));
+    assert_eq!(args.iter().map(|a| a.name).collect::<Vec<_>>(), [Some("s1"), Some("s2")]);
+    assert_eq!(run.call(0).evidence, Evidence::Proven);
+    assert_eq!(run.call(0).results, [Some(RAX), None]);
+}
+
+/// An unused parameter before a used one is present (the ABI places the second one after it).
+#[test]
+fn a_gap_before_a_used_parameter() {
+    let run = run_sysv(
+        "
+        b0:
+          v1:64 = entryreg rsp
+          v2:64 = entryreg rdx
+          v6:64 = const 8
+          v7:64 = add v1, v6
+          return [rax=v2, rsp=v7]
+        ",
+    );
+    let params = &run.facts.interface.params;
+    assert_eq!(run.param_regs(), [RDI, RSI, RDX]);
+    assert!(!params[0].used && !params[1].used && params[2].used);
+}
+
+/// Stack parameters: the incoming slots the function reads (System V: from `entry_sp + 8`).
+#[test]
+fn stack_parameters() {
+    let run = run_sysv(
+        "
+        b0:
+          v1:64 = entryreg rsp
+          v2:64 = const 0x10
+          v3:64 = add v1, v2
+          v4:64 = load v3
+          v6:64 = const 8
+          v7:64 = add v1, v6
+          return [rax=v4, rsp=v7]
+        ",
+    );
+    let stack: Vec<_> =
+        run.facts.interface.params.iter().filter(|p| matches!(p.loc, Loc::Stack(_))).collect();
+    assert_eq!(stack.len(), 2, "slots at +8 (unused) and +0x10");
+    assert!(!stack[0].used && stack[1].used);
+    assert_eq!(run.facts.summary.stack_bytes, 16);
+}
+
+/// Win64: positional parameters; a `double` in `xmm1` is the second position.
+#[test]
+fn win64_positions() {
+    let run = run_with(
+        "
+        b0:
+          v0:64 = entryreg rcx
+          v1:64 = entryreg rsp
+          v2:128 = entryreg xmm1
+          v3:64 = trunc v2
+          v4:64 = sitof v0
+          v5:64 = fadd v3, v4
+          v6:128 = zext v5
+          v7:64 = const 8
+          v8:64 = add v1, v7
+          return [xmm0=v6, rsp=v8]
+        ",
+        &WIN64,
+        &Callees::default(),
+        None,
+    );
+    let params = &run.facts.interface.params;
+    assert_eq!(run.param_regs(), [RCX, XMM1]);
+    assert_eq!((params[1].class, params[1].bits), (ValueClass::Float, 64));
+    assert_eq!(run.result().reg, Some(XMM0));
+    assert_eq!(run.result().bits, 64);
+}
+
+/// Win64 fifth and later arguments: on the stack after the 32-byte home area, prepared stores the
+/// call claims as arguments (and that may be hidden from the statement list).
+#[test]
+fn win64_fifth_argument() {
+    let mut callees = Callees::default();
+    let five = Summary {
+        known: true,
+        reads: RegSet::from_regs(&[RCX, RDX, R8, R9]),
+        writes: RegSet::from_regs(&[RAX]),
+        clobbers: WIN64.call_clobbers.difference(RegSet::from_regs(&[RAX])),
+        stack_bytes: 8,
+        params: ParamShape { present: 0b1111, stack_slots: 1, ..ParamShape::default() },
+        result: ResultShape { kind: ResultKind::Value, reg: Some(RAX), bits: 32, ..ResultShape::default() },
+        ..Summary::default()
+    };
+    callees.summaries.push((0x2000, five));
+    let run = run_with(
+        "
+        b0:
+          v0:64 = entryreg rcx
+          v1:64 = entryreg rsp
+          v2:64 = const 0xffffffffffffffc8
+          v3:64 = add v1, v2
+          v4:64 = const 0x20
+          v5:64 = add v3, v4
+          v6:64 = const 5
+          store v5, v6
+          v7:64 = const 1
+          v8:64 = const 2
+          v9:64 = const 3
+          v10:64 = const 0x2000
+          v11 = call v10 direct=0x2000 [rcx=v0, rdx=v7, r8=v8, r9=v9, rsp=v3] -> {rax} clobbers {r10, r11, zf}
+          v12:64 = calldef v11, rax
+          v13:64 = const 8
+          v14:64 = add v1, v13
+          return [rax=v12, rsp=v14]
+        ",
+        &WIN64,
+        &callees,
+        None,
+    );
+    let args = run.facts.interface.call_args(run.call(0));
+    assert_eq!(args.len(), 5, "{args:?}");
+    assert_eq!(args[4].loc, Loc::Stack(0x28));
+    assert!(args[4].store.is_some() && args[4].store_removable);
+    assert_eq!(run.call(0).evidence, Evidence::Proven);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Variadic functions.
+
+/// The System V `va_start` prologue (gcc): `rsi`..`r9` saved at consecutive offsets, the vector
+/// registers saved under `test al, al`, the area's address in the `va_list`: one fixed parameter
+/// and `...`, and a summary that says the vector registers are read only when `al` is not zero.
+#[test]
+fn variadic_definition_sysv() {
+    let run = run_sysv(
+        "
+        b0:
+          v0:64 = entryreg rdi
+          v1:64 = entryreg rsp
+          v2:64 = entryreg rsi
+          v3:64 = entryreg rdx
+          v4:64 = entryreg rcx
+          v5:64 = entryreg r8
+          v6:64 = entryreg r9
+          v7:64 = entryreg rax
+          v8:128 = entryreg xmm0
+          v9:128 = entryreg xmm1
+          v100:128 = entryreg xmm2
+          v103:128 = entryreg xmm3
+          v106:128 = entryreg xmm4
+          v109:128 = entryreg xmm5
+          v112:128 = entryreg xmm6
+          v115:128 = entryreg xmm7
+          v10:64 = const 0xffffffffffffff28
+          v11:64 = add v1, v10
+          store v11, v2
+          v12:64 = const 0xffffffffffffff30
+          v13:64 = add v1, v12
+          store v13, v3
+          v14:64 = const 0xffffffffffffff38
+          v15:64 = add v1, v14
+          store v15, v4
+          v16:64 = const 0xffffffffffffff40
+          v17:64 = add v1, v16
+          store v17, v5
+          v18:64 = const 0xffffffffffffff48
+          v19:64 = add v1, v18
+          store v19, v6
+          v20:8 = trunc v7
+          v21:8 = const 0
+          v22:1 = eq v20, v21
+          branch v22, b2, b1
+        b1:
+          v23:64 = const 0xffffffffffffff50
+          v24:64 = add v1, v23
+          store v24, v8
+          v25:64 = const 0xffffffffffffff60
+          v26:64 = add v1, v25
+          store v26, v9
+          v101:64 = const 0xffffffffffffff70
+          v102:64 = add v1, v101
+          store v102, v100
+          v104:64 = const 0xffffffffffffff80
+          v105:64 = add v1, v104
+          store v105, v103
+          v107:64 = const 0xffffffffffffff90
+          v108:64 = add v1, v107
+          store v108, v106
+          v110:64 = const 0xffffffffffffffa0
+          v111:64 = add v1, v110
+          store v111, v109
+          v113:64 = const 0xffffffffffffffb0
+          v114:64 = add v1, v113
+          store v114, v112
+          v116:64 = const 0xffffffffffffffc0
+          v117:64 = add v1, v116
+          store v117, v115
+          jump b2
+        b2:
+          v27:64 = const 0xffffffffffffff20
+          v28:64 = add v1, v27
+          v29:64 = const 0xfffffffffffffff0
+          v30:64 = add v1, v29
+          store v30, v28
+          v31:64 = const 0xffffffffffffff00
+          v32:64 = add v1, v31
+          v38:8 = load v0
+          store v0, v38
+          v33:64 = const 0x3000
+          v34 = call v33 direct=0x3000 [rdi=v0, rsi=v30, rsp=v32] -> {rax} clobbers {rcx, rdx, rsi, rdi, r8, r9, r10, r11, xmm0, xmm1, zf}
+          v35:64 = calldef v34, rax
+          v36:64 = const 8
+          v37:64 = add v1, v36
+          return [rax=v35, rsp=v37]
+        ",
+    );
+    assert!(run.facts.interface.variadic);
+    assert_eq!(run.param_regs(), [RDI], "{:?}", run.facts.interface.params);
+    assert!(run.facts.summary.params.variadic && run.facts.summary.params.al_guarded);
+}
+
+/// Win64: the unnamed registers homed into the caller's home area, whose address is taken.
+#[test]
+fn variadic_definition_win64() {
+    let run = run_with(
+        "
+        b0:
+          v0:64 = entryreg rcx
+          v1:64 = entryreg rsp
+          v2:64 = entryreg rdx
+          v3:64 = entryreg r8
+          v4:64 = entryreg r9
+          v5:64 = const 0x10
+          v6:64 = add v1, v5
+          store v6, v2
+          v7:64 = const 0x18
+          v8:64 = add v1, v7
+          store v8, v3
+          v9:64 = const 0x20
+          v10:64 = add v1, v9
+          store v10, v4
+          v11:64 = const 0xffffffffffffffd8
+          v12:64 = add v1, v11
+          v18:8 = load v0
+          store v0, v18
+          v13:64 = const 0x3000
+          v14 = call v13 direct=0x3000 [rcx=v0, rdx=v6, rsp=v12] -> {rax} clobbers {rcx, rdx, r8, r9, r10, r11, zf}
+          v15:64 = calldef v14, rax
+          v16:64 = const 8
+          v17:64 = add v1, v16
+          return [rax=v15, rsp=v17]
+        ",
+        &WIN64,
+        &Callees::default(),
+        None,
+    );
+    assert!(run.facts.interface.variadic);
+    assert_eq!(run.param_regs(), [RCX]);
+}
+
+/// -O0-style homing of every register parameter is no `va_start`: the home area's address is
+/// not used as a value.
+#[test]
+fn homing_without_va_start_is_not_variadic() {
+    let run = run_with(
+        "
+        b0:
+          v0:64 = entryreg rcx
+          v1:64 = entryreg rsp
+          v2:64 = entryreg rdx
+          v5:64 = const 0x8
+          v6:64 = add v1, v5
+          store v6, v0
+          v7:64 = const 0x10
+          v8:64 = add v1, v7
+          store v8, v2
+          v9:64 = load v8
+          v16:64 = const 8
+          v17:64 = add v1, v16
+          return [rax=v9, rsp=v17]
+        ",
+        &WIN64,
+        &Callees::default(),
+        None,
+    );
+    assert!(!run.facts.interface.variadic);
+}
+
+/// `printf` with a constant format: the argument count comes from the format (proven), the
+/// vector argument in `xmm0`; `al = 1` and the format remove every other candidate register
+/// from the snapshot.
+#[test]
+fn printf_with_a_constant_format() {
+    let mut callees = Callees::default();
+    callees
+        .protos
+        .push((0x1030, sysv_proto(&[("format", ValueClass::Pointer)], true, Some(VarRule::Printf(0)))));
+    let run = run_with(
+        "
+        b0:
+          v1:64 = entryreg rsp
+          v2:64 = entryreg rsi
+          v3:64 = entryreg rdx
+          v4:64 = entryreg rcx
+          v5:128 = entryreg xmm0
+          v6:128 = entryreg xmm1
+          v7:64 = const 0x5000
+          v8:64 = const 1
+          v9:64 = const 0xfffffffffffffff8
+          v10:64 = add v1, v9
+          v11:64 = const 0x1030
+          v12 = call v11 direct=0x1030 [rdi=v7, rsi=v2, rdx=v3, rcx=v4, xmm0=v5, xmm1=v6, rax=v8, rsp=v10] -> {rax} clobbers {rcx, rdx, rsi, rdi, r8, r9, r10, r11, xmm0, xmm1, zf}
+          v13:64 = calldef v12, rax
+          v14:64 = const 8
+          v15:64 = add v1, v14
+          return [rax=v13, rsp=v15]
+        ",
+        &SYSV,
+        &callees,
+        None,
+    );
+    let call = run.call(0);
+    assert_eq!(call.evidence, Evidence::Proven);
+    assert_eq!(call.variadic_from, Some(1));
+    assert_eq!(run.arg_regs(0), [Loc::Reg(RDI), Loc::Reg(RSI), Loc::Reg(RDX), Loc::Reg(XMM0)]);
+    assert!(!run.after.contains("rcx=") && !run.after.contains("xmm1="), "{}", run.after);
+    assert_eq!(run.facts.summary.reads, RegSet::from_regs(&[RSI, RDX, XMM0]));
+}
+
+/// A format the rules do not read (positional): the prepared prefix, `likely`; `al = 0` still
+/// removes the vector registers.
+#[test]
+fn printf_with_an_unreadable_format() {
+    let mut callees = Callees::default();
+    callees
+        .protos
+        .push((0x1030, sysv_proto(&[("format", ValueClass::Pointer)], true, Some(VarRule::Printf(0)))));
+    let run = run_with(
+        "
+        b0:
+          v1:64 = entryreg rsp
+          v4:64 = entryreg rcx
+          v5:128 = entryreg xmm0
+          v7:64 = const 0x5200
+          v8:64 = const 0
+          v2:64 = const 7
+          v9:64 = const 0xfffffffffffffff8
+          v10:64 = add v1, v9
+          v11:64 = const 0x1030
+          v12 = call v11 direct=0x1030 [rdi=v7, rsi=v2, rcx=v4, xmm0=v5, rax=v8, rsp=v10] -> {rax} clobbers {rcx, rdx, rsi, rdi, r8, r9, r10, r11, xmm0, xmm1, zf}
+          v13:64 = calldef v12, rax
+          v14:64 = const 8
+          v15:64 = add v1, v14
+          return [rax=v13, rsp=v15]
+        ",
+        &SYSV,
+        &callees,
+        None,
+    );
+    assert_eq!(run.call(0).evidence, Evidence::Likely);
+    assert_eq!(run.arg_regs(0), [Loc::Reg(RDI), Loc::Reg(RSI)]);
+    assert!(!run.after.contains("xmm0="), "{}", run.after);
+    assert!(run.facts.summary.reads.contains(RCX), "rcx stays: printf may read it");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Results.
+
+/// HANDOFF's `node_new`: the callee returns a pointer in `rax` while `xmm0` holds a leftover
+/// double at the exit: with both written everywhere the integer register is chosen (and noted);
+/// `xmm0` alone written is a float result.
+#[test]
+fn rax_or_xmm0() {
+    let run = run_sysv(
+        "
+        b0:
+          v0:64 = entryreg rdi
+          v1:64 = entryreg rsp
+          v2:64 = sitof v0
+          v3:128 = zext v2
+          v4:64 = const 8
+          v5:64 = add v1, v4
+          return [rax=v0, xmm0=v3, rsp=v5]
+        ",
+    );
+    assert_eq!(run.result().reg, Some(RAX));
+    assert!(!run.facts.interface.notes.is_empty());
+    let run = run_sysv(
+        "
+        b0:
+          v0:64 = entryreg rdi
+          v1:64 = entryreg rsp
+          v6:64 = entryreg rax
+          v2:64 = sitof v0
+          v3:128 = zext v2
+          v4:64 = const 8
+          v5:64 = add v1, v4
+          return [rax=v6, xmm0=v3, rsp=v5]
+        ",
+    );
+    assert_eq!((run.result().reg, run.result().bits), (Some(XMM0), 64));
+}
+
+/// A void function ending in a call: `rax` holds the callee's result at the exit (forwarded),
+/// `likely`; a function whose `rax` is its entry value at some exit is proven void.
+#[test]
+fn void_and_forwarded_results() {
+    let run = run_sysv(
+        "
+        b0:
+          v0:64 = entryreg rdi
+          v1:64 = entryreg rsp
+          v2:64 = const 0xfffffffffffffff8
+          v3:64 = add v1, v2
+          v4:64 = const 0x2000
+          v5 = call v4 direct=0x2000 [rdi=v0, rsp=v3] -> {rax} clobbers {rcx, xmm0, zf}
+          v6:64 = calldef v5, rax
+          v7:64 = const 8
+          v8:64 = add v1, v7
+          return [rax=v6, rsp=v8]
+        ",
+    );
+    let r = run.result();
+    assert_eq!((r.kind, r.evidence, r.forwarded), (ResultKind::Value, Evidence::Likely, true));
+    assert!(run.call(0).forwards_result);
+    let run = run_sysv(
+        "
+        b0:
+          v0:64 = entryreg rdi
+          v1:64 = entryreg rsp
+          v6:64 = entryreg rax
+          v9:128 = undef.clobber xmm0
+          v7:64 = const 8
+          v8:64 = add v1, v7
+          store v0, v7
+          return [rax=v6, xmm0=v9, rsp=v8]
+        ",
+    );
+    assert_eq!((run.result().kind, run.result().evidence), (ResultKind::Void, Evidence::Proven));
+}
+
+/// Result widths: a zero extension of 32 bits at every exit (and a constant that fits) is a
+/// 32-bit result.
+#[test]
+fn result_width() {
+    let run = run_sysv(
+        "
+        b0:
+          v0:64 = entryreg rdi
+          v1:64 = entryreg rsp
+          v2:32 = trunc v0
+          v3:64 = zext v2
+          v4:64 = const 0
+          v5:1 = eq v0, v4
+          v6:64 = const 8
+          v7:64 = add v1, v6
+          branch v5, b1, b2
+        b1:
+          return [rax=v4, rsp=v7]
+        b2:
+          return [rax=v3, rsp=v7]
+        ",
+    );
+    assert_eq!(run.result().bits, 32);
+}
+
+/// Per call: which results are used, and whether only by being returned.
+#[test]
+fn call_results_semantic_or_forwarded() {
+    let run = run_sysv(
+        "
+        b0:
+          v0:64 = entryreg rdi
+          v1:64 = entryreg rsp
+          v2:64 = const 0xfffffffffffffff8
+          v3:64 = add v1, v2
+          v4:64 = const 0x2000
+          v5 = call v4 direct=0x2000 [rdi=v0, rsp=v3] -> {rax} clobbers {rcx, zf}
+          v6:64 = calldef v5, rax
+          v9 = call v4 direct=0x2000 [rdi=v6, rsp=v3] -> {rax} clobbers {rcx, zf}
+          v10:64 = calldef v9, rax
+          v7:64 = const 8
+          v8:64 = add v1, v7
+          return [rax=v10, rsp=v8]
+        ",
+    );
+    assert!(run.call(0).semantic.contains(RAX) && !run.call(0).forwards_result);
+    assert!(!run.call(1).semantic.contains(RAX) && run.call(1).forwards_result);
+    assert_eq!(run.call(0).results, [Some(RAX), None]);
+}
+
+/// `sqlite3MutexInit`: an indirect call whose argument registers hold the caller's entry values
+/// on one path and leftovers of a copy on the other. The prepared-prefix rule takes them as
+/// arguments (`likely`); the caller's entry values reach them only through that rule, so they
+/// are at most `likely` parameters, never proven ones.
+#[test]
+fn leftovers_make_only_likely_parameters() {
+    let run = run_sysv(
+        "
+        b0:
+          v0:64 = entryreg rsp
+          v2:64 = entryreg rdi
+          v3:64 = entryreg rsi
+          v21:64 = const 0xfffffffffffffff8
+          v22:64 = add v0, v21
+          v23:64 = const 0x113210
+          v24:64 = load v23
+          v25:64 = const 0x0
+          v26:1 = eq v24, v25
+          branch v26, b2, b1(v2, v3)
+        b1(v28:64, v29:64):
+          v35:64 = const 0x113200
+          v36:64 = load v35
+          v37 = call v36 [rdi=v28, rsi=v29, rsp=v22] -> {rax} clobbers {rcx, rdx, rsi, rdi, zf}
+          v41:64 = calldef v37, rax
+          v42:64 = const 8
+          v43:64 = add v0, v42
+          return [rax=v41, rsp=v43]
+        b2:
+          v50:64 = const 0x16330
+          v51:64 = const 0x162b0
+          v77:64 = const 0x113208
+          store v77, v50
+          jump b1(v50, v51)
+        ",
+    );
+    assert_eq!(run.arg_regs(0), [Loc::Reg(RDI), Loc::Reg(RSI)]);
+    let params = &run.facts.interface.params;
+    assert!(params.iter().all(|p| p.evidence == Evidence::Likely), "{params:?}");
+}
+
+/// clang's `setne r9b` in a loop, then only `r9b` used: the bits of the caller's `r9` the byte
+/// write leaves in place are never used, so `r9` is no parameter and no read.
+#[test]
+fn a_byte_write_does_not_read_the_old_register() {
+    let run = run_sysv(
+        "
+        b0:
+          v0:64 = entryreg rdi
+          v1:64 = entryreg rsp
+          v6:64 = entryreg r9
+          v40:64 = const 0
+          jump b4(v40, v6)
+        b4(v44:64, v45:64):
+          v46:64 = add v0, v44
+          v47:8 = load v46
+          v48:8 = const 0x0
+          v49:1 = ne v47, v48
+          v50:8 = zext v49
+          v51:64 = insert v45, v50, 0
+          v52:64 = const 1
+          v54:64 = add v44, v52
+          branch v49, b4(v54, v51), b5
+        b5:
+          v60:8 = trunc v51
+          v64:8 = const 1
+          v65:8 = or v60, v64
+          v66:1 = eq v65, v64
+          v61:64 = zext v66
+          v62:64 = const 8
+          v63:64 = add v1, v62
+          return [rax=v61, rsp=v63]
+        ",
+    );
+    assert_eq!(run.param_regs(), [RDI]);
+    assert!(!run.facts.summary.reads.contains(R9), "{:?}", run.facts.summary.reads);
+}
+
+/// mingw's `___chkstk_ms`: `push rcx; push rax; …probe loop…; pop rax; pop rcx; ret`. The probes'
+/// loads go (P7) and leave a dead cycle of frame addresses, which the stage removes before the
+/// stack stage: the pushes are promoted and the probe preserves `rax` and `rcx` (the caller's
+/// `sub rsp, rax` then has a constant frame).
+#[test]
+fn stack_probe_preserves_rax() {
+    let run = run_with(
+        "
+        b0:
+          v0:64 = entryreg rcx
+          v1:64 = entryreg rsp
+          v2:64 = entryreg rax
+          v22:64 = const 0xfffffffffffffff8
+          v23:64 = add v1, v22
+          store v23, v0
+          v25:64 = const 0xfffffffffffffff0
+          v26:64 = add v1, v25
+          store v26, v2
+          v28:64 = const 0x1000
+          v29:64 = const 0x8
+          v30:64 = add v1, v29
+          v31:1 = ult v2, v28
+          branch v31, b2, b1(v30, v2)
+        b1(v33:64, v34:64):
+          v35:64 = const 0xfffffffffffff000
+          v36:64 = add v33, v35
+          v37:64 = add v34, v35
+          v38:1 = ugt v37, v28
+          branch v38, b1(v36, v37), b2
+        b2:
+          v40:64 = load v26
+          v41:64 = load v23
+          return [rax=v40, rcx=v41, rsp=v30]
+        ",
+        &WIN64,
+        &Callees::default(),
+        Some(RegSet::from_regs(&[RAX, RCX, RSP])),
+    );
+    let s = &run.facts.summary;
+    assert!(!s.writes.contains(RAX) && !s.clobbers.contains(RAX), "rax preserved: {s:?}");
+    assert!(!s.writes.contains(RCX) && !s.clobbers.contains(RCX));
+    assert_eq!(s.reads, RegSet::from_regs(&[RAX]));
+}
+
+/// A recursive function's call of itself (its own cycle: no summary) takes the function's own
+/// parameter list.
+#[test]
+fn a_self_call_uses_the_own_parameter_list() {
+    let run = run_sysv(
+        "
+        b0:
+          v0:64 = entryreg rdi
+          v1:64 = entryreg rsp
+          v2:64 = const 1
+          v3:1 = ule v0, v2
+          v4:64 = const 8
+          v5:64 = add v1, v4
+          branch v3, b1, b2
+        b1:
+          return [rax=v2, rsp=v5]
+        b2:
+          v6:64 = sub v0, v2
+          v7:64 = const 0xfffffffffffffff8
+          v8:64 = add v1, v7
+          v9:64 = const 0x1000
+          v10 = call v9 direct=0x1000 [rdi=v6, rsi=v0, rsp=v8] -> {rax} clobbers {rcx, rsi, rdi, zf}
+          v11:64 = calldef v10, rax
+          v12:64 = mul v11, v0
+          return [rax=v12, rsp=v5]
+        ",
+    );
+    assert_eq!(run.param_regs(), [RDI]);
+    assert_eq!(run.arg_regs(0), [Loc::Reg(RDI)], "not the prefix rule's guess (rdi, rsi)");
+    assert_eq!(run.call(0).results, [Some(RAX), None]);
+}

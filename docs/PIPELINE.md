@@ -45,15 +45,37 @@ import stubs named `__stack_chk_fail`, `__stack_chk_fail_local`, `__security_che
 ## The per-function pipeline (`worker.rs`)
 
 ```
-FuncGraph (Function::graph) → fd_x86::lift (ABI of the image, bytes by Va from the image)
-  → fd_opt::optimize → [summary published here] → fd_analysis::analyze (stack frame, re-simplification)
-  → Cfg, DomTree → fd_structure::structure → text: comment header + fd_emit::emit (C)
+FuncGraph (Function::graph) → fd_x86::lift (ABI of the image, bytes by Va, the call resolver)
+  → fd_opt::optimize → fd_analysis::analyze (dead cycles, stack frame, interface, re-simplifications)
+  → [summary published here] → Cfg, DomTree → fd_structure::structure
+  → text: comment header (with the signature line) + fd_emit::emit (C, with the interface's Facts)
 ```
 
-`analyze` runs with the session's context; its `FrameInfo` holds instruction ids, so the function
-is not compacted after it (STACK.md section 1). Its `unproven-stack` warnings join the function's
-diagnostics. The summary is still the empty one and is published right after `optimize`, as
-before; the interface stage of `fd-analysis` will compute it.
+**The call resolver** (`resolver.rs`, INTERFACE.md section 4) answers the lifter
+(`fd_x86::CallResolver`) and the interface stage (`fd_analysis::interface::CalleeFacts`) from one
+table: the session's `ImportSpecs` (every import's prototype placed on the ABI, built at open: a
+call of an import with an identity-bound prototype reads its parameters' registers, writes its
+result register, clobbers the rest; runtime helpers by name) and, per function, the read lists of
+its direct callees whose summary is published and which are outside its own call-graph component
+(`ResolverBuffers::prepare`, before lifting, into the worker's buffers). The registers the lifted
+function may write (`written_registers`) go to the interface stage too.
+
+`analyze` runs in two halves (`analyze_stack_stage`, `analyze_interface_stage`) with the
+session's context (`context.rs`: canary sources and check functions) and the interface context
+(resolver, string literals, the function's own prototype by its global symbol name, discovery's
+`noreturn`, the written registers, the return demand of the second pass). Its `FrameInfo` holds
+instruction ids, so the function is not compacted after it (STACK.md section 1). The summary is
+published right after it: callers wait for their callees' lift, optimize and analysis (not for
+their structuring and text). `Work::SummaryOnly` (callees of a selection) runs exactly that and
+stops.
+
+**Text.** The header gains the interface: a signature line with the parameters and result and
+their evidence (`[parameters proven; result likely, forwarded from a callee]`: what
+`scripts/sig.py` reads) and the summary's sets. The C body gets `fd_emit::Facts` converted from the
+`Interface` (`facts.rs`: parameters, result, every call's argument values and results, `likely`
+marks; what does not map is listed there). An import thunk (`Function::thunk_import`: a PLT stub, a
+`jmp [rip+IAT]` thunk) is not decompiled: its text is the header saying which import it jumps to
+and that import's C declaration when the library knows it (marked when only the name binds it).
 
 A `Worker` owns every buffer of these stages: `FuncGraphBuilder`, `FuncGraph`, `LiftScratch`, the
 working `Function` and two spares (verify mode), `OptScratch`, `AnalysisScratch` and its `Facts`,
@@ -144,8 +166,8 @@ summary, and releasing decrements the counters of its callers, starting those th
 Two consequences:
 
 - A function's callers wait only for its summary, not for its structuring and text: `publish` is
-  called right after the summary is computed (today right after `optimize`), so the long text
-  stages of a big function do not hold up the chain above it.
+  called right after the summary is computed (after `analyze`), so the long text stages of a big
+  function do not hold up the chain above it.
 - The members of a cycle run in parallel. They see each other's summaries as unknown, so none
   waits for another; on sqlite the largest component has 64 members (expression code
   generation) and was the critical path while members ran one after the other (303 ms → 116 ms
@@ -156,8 +178,10 @@ counters order those writes before the reads of the functions they make ready. `
 per function the callees outside its component whose summary was there (`summaries_seen`), those
 missing (always 0: the tests check it) and callees in its own component (`recursive_callees`).
 
-`Summary` carries nothing yet. `Work::SummaryOnly` (what callees of a selection get) therefore
-runs no stage today; when `fd-analysis` lands it runs lift, optimize and analysis.
+`Summary` is `fd_analysis::interface::Summary` (INTERFACE.md section 2: reads, writes,
+clobbers, `noreturn`, stack facts, and the compact parameter and result shape callers print
+from; about 170 bytes). A function whose processing fails (internal error, verify failure, size
+cut-off) publishes the empty one, which callers treat as unknown (ABI defaults).
 
 **Determinism.** A function's result depends only on the function and on the summaries of its
 callees outside its component, which are complete when it starts and unknown inside it. So the
@@ -167,8 +191,21 @@ the whole output compared for 1, 2 and 6 threads on the fixture (`-O0`, `-O2`), 
 byte for byte (`fd-cli/tests/cli.rs`).
 
 `decompile_one(id)` builds the closure schedule of `id` and runs it on the calling thread:
-callees summary-only, `id` in full. Its text is the text a whole run gives (tested for every
-function of the fixture).
+callees summary-only, `id` in full. Its text is the text a whole run without return demand gives
+(tested for every function of the fixture): demand needs every caller.
+
+**Return demand** (`demand.rs`, INTERFACE.md section 5). In a run over every function
+(`select: None`, unless `RunOptions::no_demand`), each function records, per direct call and tail
+call, what it does with the callee's result (`Use`: none, returned unchanged, a likely argument,
+semantic) and the function addresses it uses as values. After the bottom-up pass the demand of
+every function is computed: a function whose callers are all known (not exported, not an entry
+point, not the target of a relocated pointer or of an address used as a value, at least one direct
+caller) and none of which uses its result (a forwarding caller counts as its own callers' use, to a
+fixpoint) is `Unused`. Every function whose result was a `likely` value (not from a prototype) and
+is `Unused` is processed again, in parallel, with that demand: its result becomes `void`
+(`likely`, by demand). Its summary does not change (callers were lifted with it already); its text
+replaces the first one (`Sink::replace`). The statistics keep the second run's counters and add
+up both runs' stage times; `demand_reruns` counts them.
 
 ## Runs and sinks (`run.rs`, `sink.rs`)
 
@@ -182,7 +219,10 @@ address order, diagnostics are sorted by function (stable: one function's diagno
 order) and the sink's `finish` gets every function in address order.
 
 `Sink`: `start(session, functions, workers)`, `function(worker, entry, text)` (concurrent, any
-order), `finish(session, entries, diagnostics) -> bytes`.
+order), `replace(worker, entry, text, old_len)` (return demand's second texts, after every
+`function` call), `finish(session, entries, diagnostics) -> bytes`. `DirSink` rewrites the file,
+`FileSink` and `MemorySink` keep the second text in a second table that wins, `NullSink` corrects
+its byte count.
 
 - `DirSink`: `functions/<entry >> 16, hex>/<entry hex>_<name>.c` (name characters outside
   `[A-Za-z0-9_.-]` become `_`, at most 96 kept), and `fd_prelude.h` (`fd_emit::PRELUDE`) at the
@@ -210,8 +250,12 @@ the verifier (so the checked pipeline is the real `optimize`); the verifier afte
 `fd_opt::equiv` (V3) between the lifted and the optimized function on `equiv_runs` states (seed:
 the entry address, stack pointer excluded from scribbling, `step_limit` 4,000 by default); the
 verifier after `analyze`; `fd_analysis::check::FrameChecker` (V3 of the stack stage, STACK.md
-section 9) between the function before and after `analyze`, on `equiv_runs` states with the
-session's canary facts and the whole-frame rule (`verify(stack)`); `verify_regions` on the region
+section 9) between the function before and after the stack stage, on `equiv_runs` states with the
+session's canary facts and the whole-frame rule (`verify(stack)`), and again between the stack
+stage's and the interface stage's output with snapshot-independent callees
+(`independent_answers`: the interface stage narrows call snapshots) (`verify(interface)`); the
+summary's structural check, `check_summary` (INTERFACE.md section 6, `verify(summary)`); a failing
+check publishes the empty summary; `verify_regions` on the region
 tree; `fd_emit::AstChecker` (AST against IR, EMIT.md section 7) on `equiv_runs` seeds `entry,
 entry + 1, …` (odd seeds scribble), run before the header is written so that the header shows
 its result (`verify(emit)`). A failure is an `internal` diagnostic `verify(<stage>): <first
@@ -265,12 +309,14 @@ bench 17 s total (functions phase 14.8 s, thread time optimize 32.5 s, analyze 1
 
 ## Limits
 
-- The C text is the raw presentation (no parameters, results or call arguments from analysis);
-  summaries are empty until the interface stage of `fd-analysis`.
+- What `fd_emit::Facts` cannot say yet (narrow parameter types, `...`, hidden prepared
+  stores, missing arguments) shows only in the header (`facts.rs`).
+- Return demand runs only in whole-program runs; a selected function's result keeps its
+  first-pass decision.
 - A sanitised name (`foo_cold`) is distinct from every other name of the image, but names are
   not checked against the C library's (a static binary's own `floor` prints as `floor`).
-- `decompile_one` processes callees on the calling thread (free today; with real summaries a
-  single function of a large program will cost its callee closure).
+- `decompile_one` processes callees on the calling thread: a single function of a large program
+  costs its callee closure (lift, optimize, analysis of each callee).
 - Process CPU time sums `/proc/self/task/*/schedstat` of live threads; elsewhere than Linux CPU
   time and peak RSS are reported as unknown.
 - Spool files of `FileSink` need as much free disk as the output.

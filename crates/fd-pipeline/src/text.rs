@@ -149,7 +149,14 @@ pub(crate) fn write_header(
                     let _ = write!(out, "{target}");
                 }
             },
-            None => out.push_str("(through an import slot)"),
+            // `jmp [rip+slot]` is 6 bytes, 7 with a REX prefix.
+            None => match [6, 7].iter().find_map(|&n| names.import_at(Va(block.end.0.wrapping_sub(n)))) {
+                Some(import) => {
+                    comment(out, import);
+                    out.push_str(" (import)");
+                }
+                None => out.push_str("(through a pointer)"),
+            },
         }
         out.push('\n');
     }
@@ -181,7 +188,39 @@ pub(crate) fn write_header(
         out.push('\n');
     }
     diagnostics(out, diags);
-    out.push_str(" * body: C, raw presentation (types and helpers: fd_prelude.h)\n */\n");
+}
+
+/// Ends the header [`write_header`] (and [`write_interface`]) began.
+pub(crate) fn close_header(out: &mut String) {
+    out.push_str(" * body: C (types and helpers: fd_prelude.h)\n */\n");
+}
+
+/// The text of an import thunk (a PLT stub, a `jmp [rip+IAT]` thunk): its identity, the import it
+/// jumps to, and the import's declaration when the library knows it (bound by the import's
+/// identity, else marked as name evidence).
+pub(crate) fn write_thunk(
+    out: &mut String,
+    session: &Session,
+    id: FuncId,
+    import: u32,
+    state: State,
+    diags: &[Diagnostic],
+) {
+    title(out, session, id, state);
+    let Some(row) = session.image().import_by_index(import) else {
+        out.push_str(" * import thunk\n */\n");
+        return;
+    };
+    out.push_str(" * import thunk: jumps to ");
+    comment(out, crate::names::ImportName::of(row));
+    if !row.library.is_empty() {
+        out.push_str(" from ");
+        comment(out, row.library);
+    }
+    out.push('\n');
+    diagnostics(out, diags);
+    out.push_str(" */\n");
+    out.push_str(session.thunk_declaration(import));
 }
 
 /// The header of a function whose stages did not all run: identity, state and why.
@@ -321,7 +360,7 @@ fn end_name(end: &BlockEnd) -> &'static str {
         BlockEnd::Switch { .. } => "switch",
         BlockEnd::Return => "return",
         BlockEnd::TailCall { target: Some(_) } => "tail call",
-        BlockEnd::TailCall { target: None } => "tail call through an import slot",
+        BlockEnd::TailCall { target: None } => "tail call through a pointer",
         BlockEnd::FallOut { .. } => "falls into",
         BlockEnd::IndirectJump => "unresolved indirect jump",
         BlockEnd::Trap => "trap",
@@ -399,6 +438,115 @@ pub fn image_info(image: &Image, out: &mut String) {
     for warning in image.warnings() {
         let _ = writeln!(out, "warning      {warning}");
     }
+}
+
+/// The interface lines of the header (until `fd-emit` prints them as C): the signature with its
+/// evidence, the summary's sets, and every call's argument list.
+pub(crate) fn write_interface(
+    out: &mut String,
+    session: &Session,
+    func: &fd_ir::Function,
+    facts: &fd_analysis::Facts,
+) {
+    use fd_analysis::interface::{Evidence, Loc, ResultKind, ValueClass};
+    let isa = func.isa();
+    let reg_name = |reg: fd_ir::RegId| isa.reg(reg).map_or("?", |d| d.name);
+    let ty = |class: ValueClass, bits: u16| match (class, bits) {
+        (ValueClass::Pointer, _) => "ptr",
+        (ValueClass::Float, 32) => "f32",
+        (ValueClass::Float, 64) => "f64",
+        (ValueClass::Float, _) => "v128",
+        (ValueClass::Int, 8) => "i8",
+        (ValueClass::Int, 16) => "i16",
+        (ValueClass::Int, 32) => "i32",
+        (ValueClass::Int, _) => "i64",
+    };
+    let names = session.names();
+    let i = &facts.interface;
+    let s = &facts.summary;
+    if !s.known {
+        return;
+    }
+    out.push_str(" * interface:\n *   signature: ");
+    let result = i.result.shape;
+    match (result.kind, result.reg) {
+        (ResultKind::Void, _) => out.push_str("void"),
+        (ResultKind::Value, Some(reg)) => {
+            let class =
+                if isa.reg(reg).is_some_and(|d| d.bits > 64) { ValueClass::Float } else { ValueClass::Int };
+            let _ = write!(out, "{}@{}", ty(class, result.bits), reg_name(reg));
+        }
+        _ => out.push('?'),
+    }
+    out.push(' ');
+    comment(
+        out,
+        names.function(session.program().function_at(Va(func.va.0)).unwrap_or_else(|| FuncId::from_u32(0))),
+    );
+    out.push('(');
+    for (k, p) in i.params.iter().enumerate() {
+        if k > 0 {
+            out.push_str(", ");
+        }
+        let _ = write!(out, "{} ", ty(p.class, p.bits));
+        match p.name {
+            Some(name) => comment(out, name),
+            None => {
+                let _ = write!(out, "a{k}");
+            }
+        }
+        match p.loc {
+            Loc::Reg(reg) => {
+                let _ = write!(out, "@{}", reg_name(reg));
+            }
+            Loc::Stack(off) => {
+                let _ = write!(out, "@stack+{off:#x}");
+            }
+        }
+        match (p.used, p.evidence) {
+            (false, Evidence::Likely) => out.push_str(" (unused, likely)"),
+            (false, Evidence::Proven) => out.push_str(" (unused)"),
+            (true, Evidence::Likely) => out.push_str(" (likely)"),
+            (true, Evidence::Proven) => {}
+        }
+    }
+    if i.variadic {
+        out.push_str(if i.params.is_empty() { "..." } else { ", ..." });
+    }
+    let _ = writeln!(
+        out,
+        ")  [parameters {}; result {}{}{}]",
+        i.params_evidence.name(),
+        if result.kind == ResultKind::Unknown { "undecided" } else { result.evidence.name() },
+        if result.forwarded { ", forwarded from a callee" } else { "" },
+        if i.result.from_prototype { ", from the prototype of its name" } else { "" }
+    );
+    let set = |out: &mut String, label: &str, set: fd_ir::RegSet| {
+        let _ = write!(out, "{label} {{");
+        for (n, reg) in set.iter().enumerate() {
+            if n > 0 {
+                out.push_str(", ");
+            }
+            out.push_str(reg_name(reg));
+        }
+        out.push('}');
+    };
+    let abi = session.abi();
+    let visible = abi.call_clobbers.union(abi.callee_saved);
+    out.push_str(" *   summary: ");
+    set(out, "reads", s.reads);
+    set(out, "; writes", s.writes.intersection(visible));
+    set(out, "; preserves", s.preserved(visible).difference(abi.callee_saved));
+    if s.noreturn {
+        out.push_str("; noreturn");
+    }
+    if !s.balanced {
+        out.push_str("; stack not proven balanced");
+    }
+    if s.stack_bytes > 0 {
+        let _ = write!(out, "; {} bytes of stack arguments", s.stack_bytes);
+    }
+    out.push('\n');
 }
 
 #[cfg(test)]

@@ -14,6 +14,9 @@ use fd_libdata::Library;
 use crate::cnames::Spellings;
 use crate::context::AnalysisFacts;
 use crate::names::{FuncName, Names};
+use crate::resolver::ImportSpecs;
+use fd_analysis::interface::ResultDemand;
+
 use crate::schedule::Schedule;
 use crate::worker::{Callees, FuncOutput, IrStage, Summary, TextOptions, VerifyOptions, Work, Worker};
 
@@ -97,6 +100,12 @@ pub struct Session {
     spellings: OnceLock<Spellings>,
     pub(crate) load_time: Duration,
     pub(crate) discover_time: Duration,
+    /// Call facts of the imports, and the prototypes of own functions named like library ones.
+    pub(crate) imports: ImportSpecs,
+    /// (function, index into `imports`' own prototypes), sorted by function.
+    pub(crate) own_protos: Vec<(FuncId, u32)>,
+    /// Per import: the C declaration line an import thunk's text shows, built on first use.
+    thunk_decls: Vec<OnceLock<String>>,
 }
 
 /// Loads only the image (any supported format and architecture, no discovery).
@@ -135,6 +144,9 @@ impl Session {
         let program =
             pool.install(|| fd_discover::discover(&image, &discover_options)).map_err(Error::Discover)?;
         let analysis = AnalysisFacts::new(&image, &program);
+        let image_imports = image.imports().len();
+        let mut imports = ImportSpecs::build(&image, library, abi);
+        let own_protos = imports.own_prototypes(&program, &image, library, abi);
         Ok(Session {
             image,
             program,
@@ -146,7 +158,35 @@ impl Session {
             spellings: OnceLock::new(),
             load_time,
             discover_time: clock.elapsed(),
+            thunk_decls: (0..image_imports).map(|_| OnceLock::new()).collect(),
+            imports,
+            own_protos,
         })
+    }
+
+    /// The declaration of import `import` as an import thunk's text shows it (`size_t strlen(const
+    /// char *s);`, marked when only the name binds it), or nothing when the library does not know
+    /// it.
+    pub(crate) fn thunk_declaration(&self, import: u32) -> &str {
+        let Some(cell) = self.thunk_decls.get(import as usize) else { return "" };
+        cell.get_or_init(|| {
+            let Some(row) = self.image.import_by_index(import) else { return String::new() };
+            let lib = (!row.library.is_empty()).then_some(row.library);
+            // The library name (an ELF version's file, a DLL) binds the import.
+            match self.library.and_then(|library| library.lookup(row.name, lib).map(|p| (library, p))) {
+                Some((library, proto)) => {
+                    let mark = if lib.is_none() { "/* likely (by name) */ " } else { "" };
+                    format!("{mark}{};\n", library.declaration(proto))
+                }
+                None => String::new(),
+            }
+        })
+    }
+
+    /// The index of function `id`'s own prototype, if it has one.
+    pub(crate) fn own_proto(&self, id: FuncId) -> Option<u32> {
+        let at = self.own_protos.binary_search_by_key(&id, |p| p.0).ok()?;
+        Some(self.own_protos[at].1)
     }
 
     pub fn image(&self) -> &Image {
@@ -283,7 +323,7 @@ impl Session {
                 worker.run(self, member, Work::SummaryOnly, Some(callees), &mut publish(member));
             }
         }
-        let work = Work::Full { verify: options.verify, text: options.text };
+        let work = Work::Full { verify: options.verify, text: options.text, demand: ResultDemand::Unknown };
         worker.run(self, id, work, Some(callees), &mut publish(id))
     }
 

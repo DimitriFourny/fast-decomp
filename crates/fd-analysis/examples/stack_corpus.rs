@@ -157,6 +157,7 @@ fn run_file(
             canary: CanaryFacts { sources: &sources, is_check: Some(&is_check) },
             escape_rule: rule,
         },
+        interface: Default::default(),
     };
 
     let code = |va: Va, len: usize| image.bytes_from(va.0).and_then(|bytes| bytes.get(..len));
@@ -248,6 +249,7 @@ fn run_file(
                 frame,
                 is_check: Some(&is_check),
                 canary: &sources,
+                independent_answers: false,
             };
             if dump.is_some() {
                 let result = checker.check_run(&optimized, &lifted, function.entry().0, false, &options);

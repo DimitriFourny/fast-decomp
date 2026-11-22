@@ -83,11 +83,13 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "export",
-        usage: "export FILE --out PATH [--single-file] [--name SUBSTR] [--verify] [--seeds N] [--addresses] [--jobs N]",
+        usage: "export FILE --out PATH [--single-file] [--name SUBSTR] [--verify] [--seeds N] [--addresses] [--no-demand] [--jobs N]",
         about: "Decompiles every function. PATH is a directory receiving functions/<bucket>/<address>_<name>.c,\n\
                 index.tsv, diagnostics.tsv and fd_prelude.h; with --single-file PATH is one .c file\n\
                 holding every function in address order (fd_prelude.h is written next to it).\n\
-                --name restricts to names containing SUBSTR.",
+                --name restricts to names containing SUBSTR. --no-demand skips return demand (the second\n\
+                pass over the functions whose result the callers' use decides; only when every\n\
+                function is exported).",
         flags: &[
             ("--out", true),
             ("--single-file", false),
@@ -95,17 +97,18 @@ const COMMANDS: &[Command] = &[
             ("--verify", false),
             ("--seeds", true),
             ("--addresses", false),
+            ("--no-demand", false),
             JOBS,
         ],
         run: cmd_export,
     },
     Command {
         name: "bench",
-        usage: "bench FILE [--jobs N] [--repeat N] [--json]",
+        usage: "bench FILE [--jobs N] [--repeat N] [--json] [--no-demand]",
         about: "Runs the whole pipeline (load, discovery, every function) into a null sink and prints\n\
                 the time per stage, functions/s, machine instructions/s, peak RSS and the counters of\n\
                 what was not understood. --repeat N reports the fastest of N complete runs.",
-        flags: &[("--repeat", true), ("--json", false), JOBS],
+        flags: &[("--repeat", true), ("--json", false), ("--no-demand", false), JOBS],
         run: cmd_bench,
     },
     Command {
@@ -505,7 +508,11 @@ fn cmd_export(args: &Args) -> Result<ExitCode, Failure> {
         }
     }
     let session = open_session(args)?;
-    let options = RunOptions { func: args.func_options()?, select: selection(&session, args) };
+    let options = RunOptions {
+        func: args.func_options()?,
+        select: selection(&session, args),
+        no_demand: args.has("--no-demand"),
+    };
     let mut sink: Box<dyn Sink> =
         if single { Box::new(FileSink::new(target)) } else { Box::new(DirSink::new(target)) };
     let stats = session.run(&options, sink.as_mut()).map_err(|e| Failure {
@@ -522,7 +529,10 @@ fn cmd_bench(args: &Args) -> Result<ExitCode, Failure> {
         let clock = Instant::now();
         let session = open_session(args)?;
         let stats = session
-            .run(&RunOptions::default(), &mut NullSink::default())
+            .run(
+                &RunOptions { no_demand: args.has("--no-demand"), ..RunOptions::default() },
+                &mut NullSink::default(),
+            )
             .map_err(|e| Failure { message: e.to_string(), code: EXIT_FAILURES })?;
         let total = clock.elapsed();
         if best.as_ref().is_none_or(|b| total < b.load + b.discover + b.schedule + b.wall + b.finish) {
@@ -550,6 +560,10 @@ impl Sink for FailureSink {
     }
 
     fn function(&self, _: usize, _: &Entry<'_>, _: &str) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn replace(&self, _: usize, _: &Entry<'_>, _: &str, _: u64) -> io::Result<()> {
         Ok(())
     }
 
@@ -590,7 +604,7 @@ fn cmd_selfcheck(args: &Args) -> Result<ExitCode, Failure> {
         Some(_) => Some(sample(&session, args.number("--sample", 0)? as usize)),
         None => None,
     };
-    let options = RunOptions { func: args.func_options()?, select };
+    let options = RunOptions { func: args.func_options()?, select, no_demand: false };
     let mut sink = FailureSink::default();
     let stats = session
         .run(&options, &mut sink)
