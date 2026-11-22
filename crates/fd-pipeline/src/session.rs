@@ -11,6 +11,8 @@ use fd_image::{Abi, Image, LoadError};
 use fd_ir::AbiDesc;
 use fd_libdata::Library;
 
+use crate::cnames::Spellings;
+use crate::context::AnalysisFacts;
 use crate::names::{FuncName, Names};
 use crate::schedule::Schedule;
 use crate::worker::{Callees, FuncOutput, IrStage, Summary, TextOptions, VerifyOptions, Work, Worker};
@@ -90,6 +92,9 @@ pub struct Session {
     library: Option<&'static Library>,
     options: Options,
     pool: rayon::ThreadPool,
+    analysis: AnalysisFacts,
+    /// C spellings of the names that are not identifiers, built on first use.
+    spellings: OnceLock<Spellings>,
     pub(crate) load_time: Duration,
     pub(crate) discover_time: Duration,
 }
@@ -129,6 +134,7 @@ impl Session {
             fd_discover::Options { noreturn_import: &noreturn, ..fd_discover::Options::default() };
         let program =
             pool.install(|| fd_discover::discover(&image, &discover_options)).map_err(Error::Discover)?;
+        let analysis = AnalysisFacts::new(&image, &program);
         Ok(Session {
             image,
             program,
@@ -136,6 +142,8 @@ impl Session {
             library,
             options: *options,
             pool,
+            analysis,
+            spellings: OnceLock::new(),
             load_time,
             discover_time: clock.elapsed(),
         })
@@ -165,6 +173,16 @@ impl Session {
 
     pub fn names(&self) -> Names<'_> {
         Names::new(&self.image, &self.program)
+    }
+
+    /// The image facts of the analysis context (stack-protector sources and check functions).
+    pub(crate) fn analysis_facts(&self) -> &AnalysisFacts {
+        &self.analysis
+    }
+
+    /// The C spellings of names (`cnames.rs`), computed on first use.
+    pub(crate) fn spellings(&self) -> &Spellings {
+        self.spellings.get_or_init(|| Spellings::new(&self.image, &self.program))
     }
 
     pub fn threads(&self) -> usize {

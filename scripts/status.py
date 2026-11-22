@@ -48,14 +48,14 @@ def tables(rows, jobs):
     out = []
     out.append(f"Speed (`fast-decomp bench --json --jobs {jobs}`, one run each; times in ms, wall unless noted):\n")
     out.append(
-        "| Binary | Functions | Instructions | Load | Discover | Functions phase | Total | lift / optimize / structure / emit (thread ms) | Driver (thread ms) | Functions/s | M insns/s | Peak RSS |"
+        "| Binary | Functions | Instructions | Load | Discover | Functions phase | Total | lift / optimize / analyze / structure / emit (thread ms) | Driver (thread ms) | Functions/s | M insns/s | Peak RSS |"
     )
     out.append("| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: |")
     for name, r in rows:
         w = r["wall_seconds"]
         t = r["thread_seconds"]
         rss = r["peak_rss_bytes"]
-        stages = " / ".join(ms(t[s]) for s in ("lift", "optimize", "structure", "emit"))
+        stages = " / ".join(ms(t.get(s, 0.0)) for s in ("lift", "optimize", "analyze", "structure", "emit"))
         out.append(
             f"| `{name}` | {r['functions']:,} | {r['machine_insts']:,} | {ms(w['load'])} | {ms(w['discover'])} | "
             f"{ms(w['functions'])} | {ms(w['total'])} | {stages} | {ms(t['driver'])} | "
