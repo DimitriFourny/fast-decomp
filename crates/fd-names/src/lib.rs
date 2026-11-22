@@ -155,6 +155,8 @@ pub struct Out {
     pub params: String,
     pub kind: Kind,
     tmp: String,
+    /// Where `full` has each template's arguments (`itanium`).
+    spans: Vec<(u32, u32, u32)>,
 }
 
 impl Out {

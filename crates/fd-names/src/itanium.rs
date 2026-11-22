@@ -521,9 +521,15 @@ impl Itanium {
         }
         let Some(root) = self.parse(raw.as_bytes()) else { return false };
         let kind = self.kind(root);
+        let function = self.function_of(root);
+        out.spans.clear();
         let mut p = Printer::new(self, &mut out.full, Mode::Full);
+        p.capture = function;
+        p.spans = Some(&mut out.spans);
         let full_ok = p.print(root).is_ok();
         let full_truncated = p.truncated;
+        let captured = p.captured;
+        let captured_name = p.captured_name;
         if !full_ok && !full_truncated {
             out.clear();
             return false;
@@ -531,11 +537,35 @@ impl Itanium {
         if full_truncated {
             out.full.push('\u{2026}');
         }
-        let mut p = Printer::new(self, &mut out.short, Mode::Short);
-        let _ = p.print_short(root);
+        // The short form is the name as the full form printed it when nothing in the name
+        // prints differently in it (templates, ABI tags, lambdas, abbreviations, local names).
+        let name = if function == NONE { root } else { self.function_name(function) };
+        let reused = match (function == NONE, captured_name) {
+            (true, _) if !full_truncated && self.same_in_short(name, 0) => Some((0, out.full.len())),
+            (false, Some(span)) if root == function && self.same_in_short(name, 0) => Some(span),
+            _ => None,
+        };
+        match reused.and_then(|(start, end)| out.full.get(start..end)) {
+            Some(text) => {
+                out.short.clear();
+                out.short.push_str(text);
+            }
+            None => {
+                let mut p = Printer::new(self, &mut out.short, Mode::Short);
+                let _ = p.print_short(root);
+            }
+        }
         let mut spell = Ident::new(&mut out.ident);
-        self.ident(root, &mut spell, &mut out.tmp, 0);
-        self.parameters(root, &mut out.params);
+        let printed = Printed { full: &out.full, spans: &out.spans };
+        self.ident(root, &mut spell, &mut out.tmp, &printed, 0);
+        // The parameter list as the full form printed it, and the function's qualifiers.
+        if let (Some((start, end)), Node::Function { cv, ref_q, .. }) = (captured, self.node(function)) {
+            out.params.push_str(out.full.get(start..end).unwrap_or(""));
+            let mut p = Printer::new(self, &mut out.tmp, Mode::Full);
+            if p.quals(cv).and_then(|_| p.ref_qual(ref_q)).is_ok() {
+                out.params.push_str(&out.tmp);
+            }
+        }
         out.kind = kind | if full_truncated { Kind::TRUNCATED } else { Kind::empty() };
         true
     }
@@ -560,7 +590,7 @@ impl Itanium {
         let mut p = Printer::new(self, &mut out.short, Mode::Short);
         let _ = p.print(ty);
         let mut spell = Ident::new(&mut out.ident);
-        self.ident_type(ty, &mut spell, &mut out.tmp, 0);
+        self.ident_type(ty, &mut spell, &mut out.tmp, &Printed::default(), 0);
         true
     }
 
@@ -2028,6 +2058,12 @@ struct Printer<'a> {
     /// The last list printed ended with an empty pack whose separator was taken back (then
     /// `c++filt` does not separate the closing `>`).
     dropped_separator: bool,
+    /// The function whose parameter list is wanted, and where the output has it.
+    capture: Id,
+    captured: Option<(usize, usize)>,
+    captured_name: Option<(usize, usize)>,
+    /// Where the output has the arguments of each template printed (first occurrence).
+    spans: Option<&'a mut Vec<(Id, u32, u32)>>,
 }
 
 /// Nesting of function-template scopes followed by the printer (deeper ones fall back to what
@@ -2054,6 +2090,10 @@ impl<'a> Printer<'a> {
             scope_count: 0,
             in_lambda: false,
             dropped_separator: false,
+            capture: NONE,
+            captured: None,
+            captured_name: None,
+            spans: None,
         }
     }
 
@@ -2247,13 +2287,34 @@ impl<'a> Printer<'a> {
         Ok(())
     }
 
-    fn template_args(&mut self, args: List) -> R {
+    /// `<args>`; returns where the list is in the output. The short form stops printing
+    /// arguments as soon as they are too long for it.
+    fn template_args(&mut self, args: List) -> Result<(usize, usize), Stop> {
         if self.out.ends_with('<') {
             self.push(" ")?;
         }
         let open = self.out.len();
         self.push("<")?;
-        self.list(args, ", ")?;
+        let (saved_limit, saved_truncated) = (self.limit, self.truncated);
+        let bound = open + SHORT_TEMPLATE_ARGS + 3;
+        if self.mode == Mode::Short {
+            self.limit = self.limit.min(bound);
+        }
+        let printed = self.list(args, ", ");
+        self.limit = saved_limit;
+        let end = self.out.len();
+        if printed.is_err()
+            && self.mode == Mode::Short
+            && !saved_truncated
+            && bound < saved_limit
+            && self.truncated
+        {
+            self.truncated = false;
+            self.out.truncate(open);
+            self.push("<\u{2026}>")?;
+            return Ok((open + 1, open + 1));
+        }
+        printed?;
         if self.out.ends_with('>') && !self.dropped_separator {
             self.push(" ")?;
         }
@@ -2262,7 +2323,7 @@ impl<'a> Printer<'a> {
             self.out.truncate(open);
             self.push("<\u{2026}>")?;
         }
-        Ok(())
+        Ok((open + 1, end))
     }
 
     fn quals(&mut self, cv: u8) -> R {
@@ -2488,7 +2549,13 @@ impl<'a> Printer<'a> {
             }
             Node::Template { name, args } => {
                 self.print(name)?;
-                self.template_args(args)
+                let (start, end) = self.template_args(args)?;
+                if let Some(spans) = self.spans.as_deref_mut()
+                    && !spans.iter().any(|s| s.0 == id)
+                {
+                    spans.push((id, start as u32, end as u32));
+                }
+                Ok(())
             }
             Node::AbiTag { name, tag } => {
                 self.print(name)?;
@@ -2564,8 +2631,14 @@ impl<'a> Printer<'a> {
                         p.push(" ")?;
                     }
                 }
+                let name_start = p.out.len();
                 p.print(name)?;
+                let start = p.out.len();
                 p.function_params(params)?;
+                if id == p.capture {
+                    p.captured = Some((start, p.out.len()));
+                    p.captured_name = Some((name_start, start));
+                }
                 if ret != NONE {
                     p.right(ret)?;
                 }
@@ -2941,6 +3014,20 @@ impl<'a> Printer<'a> {
 
 // ---- identifiers, kinds, parameters -------------------------------------------------------
 
+/// What the full form printed: its text and where it has each template's arguments.
+#[derive(Default)]
+struct Printed<'a> {
+    full: &'a str,
+    spans: &'a [(Id, u32, u32)],
+}
+
+impl Printed<'_> {
+    fn args(&self, id: Id) -> Option<&str> {
+        let &(_, start, end) = self.spans.iter().find(|s| s.0 == id)?;
+        self.full.get(start as usize..end as usize)
+    }
+}
+
 impl Itanium {
     /// Prints `id` in `mode` into `tmp` (cleared); `false` if it did not fit.
     fn text_of(&self, id: Id, mode: Mode, tmp: &mut String) -> bool {
@@ -2949,7 +3036,7 @@ impl Itanium {
     }
 
     /// The C identifier of a name (`docs/NAMES.md`, "Identifiers").
-    fn ident(&self, id: Id, spell: &mut Ident<'_>, tmp: &mut String, depth: u32) {
+    fn ident(&self, id: Id, spell: &mut Ident<'_>, tmp: &mut String, printed: &Printed<'_>, depth: u32) {
         if depth > MAX_DEPTH {
             spell.word("x");
             return;
@@ -2970,20 +3057,26 @@ impl Itanium {
                 }
             }
             Node::Nested { prefix, name } => {
-                self.ident(prefix, spell, tmp, depth);
+                self.ident(prefix, spell, tmp, printed, depth);
                 spell.component();
-                self.ident(name, spell, tmp, depth);
+                self.ident(name, spell, tmp, printed, depth);
             }
             Node::Template { name, args } => {
-                self.ident(name, spell, tmp, depth);
-                tmp.clear();
-                let mut p = Printer::new(self, tmp, Mode::Full);
-                let ok = p.list(args, ", ").is_ok();
-                spell.arguments(tmp, ok);
+                self.ident(name, spell, tmp, printed, depth);
+                // The arguments as the full form printed them, else printed now.
+                match printed.args(id) {
+                    Some(text) => spell.arguments(text, true),
+                    None => {
+                        tmp.clear();
+                        let mut p = Printer::new(self, tmp, Mode::Full);
+                        let ok = p.list(args, ", ").is_ok();
+                        spell.arguments(tmp, ok);
+                    }
+                }
             }
-            Node::AbiTag { name, .. } => self.ident(name, spell, tmp, depth),
+            Node::AbiTag { name, .. } => self.ident(name, spell, tmp, printed, depth),
             Node::Ctor { class, variant } => {
-                self.base_ident(class, spell, tmp, depth);
+                self.base_ident(class, spell, tmp, printed, depth);
                 spell.raw(match variant {
                     b'2' => "_base",
                     b'3' => "_alloc",
@@ -3032,31 +3125,31 @@ impl Itanium {
                 spell.raw("binding");
                 for &item in self.items(list) {
                     spell.raw("_");
-                    self.ident(item, spell, tmp, depth);
+                    self.ident(item, spell, tmp, printed, depth);
                 }
             }
             Node::Local { encoding, entity } => {
-                self.ident(encoding, spell, tmp, depth);
+                self.ident(encoding, spell, tmp, printed, depth);
                 spell.component();
-                self.ident(entity, spell, tmp, depth);
+                self.ident(entity, spell, tmp, printed, depth);
             }
             Node::DefaultArg { number, entity } => {
                 spell.raw("default_arg_");
                 spell.number(number);
                 spell.component();
-                self.ident(entity, spell, tmp, depth);
+                self.ident(entity, spell, tmp, printed, depth);
             }
             Node::StringLiteral => spell.raw("string_literal"),
-            Node::Function { name, .. } => self.ident(name, spell, tmp, depth),
+            Node::Function { name, .. } => self.ident(name, spell, tmp, printed, depth),
             Node::Special { what, a, b } => {
                 if what == Special::ConstructionVtable {
-                    self.ident_type(a, spell, tmp, depth);
+                    self.ident_type(a, spell, tmp, printed, depth);
                     spell.raw("_in_");
-                    self.ident_type(b, spell, tmp, depth);
+                    self.ident_type(b, spell, tmp, printed, depth);
                 } else if what.of_encoding() {
-                    self.ident(a, spell, tmp, depth);
+                    self.ident(a, spell, tmp, printed, depth);
                 } else {
-                    self.ident_type(a, spell, tmp, depth);
+                    self.ident_type(a, spell, tmp, printed, depth);
                 }
                 spell.component();
                 spell.raw(what.ident());
@@ -3066,7 +3159,7 @@ impl Itanium {
                 }
             }
             Node::CloneSuffix { inner, suffix } => {
-                self.ident(inner, spell, tmp, depth);
+                self.ident(inner, spell, tmp, printed, depth);
                 let text = self
                     .input
                     .get(suffix.start as usize..(suffix.start + suffix.len) as usize)
@@ -3075,21 +3168,21 @@ impl Itanium {
                 spell.sanitized(std::str::from_utf8(text).unwrap_or("x"));
             }
             Node::TParam { parsed, .. } | Node::Forward { target: parsed, .. } if parsed != NONE => {
-                self.ident(parsed, spell, tmp, depth)
+                self.ident(parsed, spell, tmp, printed, depth)
             }
-            _ => self.ident_type(id, spell, tmp, depth),
+            _ => self.ident_type(id, spell, tmp, printed, depth),
         }
     }
 
     /// A type as part of an identifier: a name spells as a name, anything else as its text.
-    fn ident_type(&self, id: Id, spell: &mut Ident<'_>, tmp: &mut String, depth: u32) {
+    fn ident_type(&self, id: Id, spell: &mut Ident<'_>, tmp: &mut String, printed: &Printed<'_>, depth: u32) {
         match self.node(id) {
             Node::Source(_)
             | Node::Nested { .. }
             | Node::Template { .. }
             | Node::Std(_)
             | Node::AbiTag { .. }
-            | Node::Local { .. } => self.ident(id, spell, tmp, depth),
+            | Node::Local { .. } => self.ident(id, spell, tmp, printed, depth),
             Node::Text("(anonymous namespace)") => spell.word("anon"),
             _ => {
                 let ok = self.text_of(id, Mode::Full, tmp);
@@ -3098,16 +3191,16 @@ impl Itanium {
         }
     }
 
-    fn base_ident(&self, id: Id, spell: &mut Ident<'_>, tmp: &mut String, depth: u32) {
+    fn base_ident(&self, id: Id, spell: &mut Ident<'_>, tmp: &mut String, printed: &Printed<'_>, depth: u32) {
         match self.node(id) {
             Node::Nested { name, .. } | Node::Template { name, .. } | Node::AbiTag { name, .. } => {
-                self.base_ident(name, spell, tmp, depth + 1)
+                self.base_ident(name, spell, tmp, printed, depth + 1)
             }
             Node::Std(s) => spell.word(s.base()),
             Node::TParam { parsed: target, .. } | Node::Forward { target, .. } if target != NONE => {
-                self.base_ident(target, spell, tmp, depth + 1)
+                self.base_ident(target, spell, tmp, printed, depth + 1)
             }
-            _ => self.ident(id, spell, tmp, depth + 1),
+            _ => self.ident(id, spell, tmp, printed, depth + 1),
         }
     }
 
@@ -3166,29 +3259,40 @@ impl Itanium {
         kind
     }
 
-    /// The parameter list of a function (`int, char const*`), its qualifiers after it; empty
-    /// for anything else.
-    fn parameters(&self, root: Id, out: &mut String) {
-        out.clear();
+    /// The name of a `Function` node.
+    fn function_name(&self, function: Id) -> Id {
+        match self.node(function) {
+            Node::Function { name, .. } => name,
+            _ => NONE,
+        }
+    }
+
+    /// Whether name `id` prints the same in the short form as in the full one.
+    fn same_in_short(&self, id: Id, depth: u32) -> bool {
+        if depth > 16 {
+            return false;
+        }
+        match self.node(id) {
+            Node::Source(_) | Node::Text(_) | Node::Operator(_) | Node::Unnamed(_) => true,
+            Node::Nested { prefix, name } => {
+                self.same_in_short(prefix, depth + 1) && self.same_in_short(name, depth + 1)
+            }
+            Node::Ctor { class, .. } | Node::Dtor { class, .. } => self.same_in_short(class, depth + 1),
+            _ => false,
+        }
+    }
+
+    /// The function a name is the encoding of (through clone suffixes and thunks), or `NONE`.
+    fn function_of(&self, root: Id) -> Id {
         let mut id = root;
         for _ in 0..MAX_DEPTH {
             match self.node(id) {
                 Node::CloneSuffix { inner, .. } => id = inner,
                 Node::Special { what, a, .. } if what.of_encoding() => id = a,
-                Node::Function { name, params, cv, ref_q, .. } => {
-                    let mut p = Printer::new(self, out, Mode::Full);
-                    let ok = p.in_scope(name, |p| {
-                        p.function_params(params)?;
-                        p.quals(cv)?;
-                        p.ref_qual(ref_q)
-                    });
-                    if ok.is_err() {
-                        out.clear();
-                    }
-                    return;
-                }
-                _ => return,
+                Node::Function { .. } => return id,
+                _ => return NONE,
             }
         }
+        NONE
     }
 }

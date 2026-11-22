@@ -290,6 +290,15 @@ impl Session {
             .get_or_init(|| NameTable::build(&self.image, &self.program, self.debug.as_ref(), &self.pool))
     }
 
+    /// Builds the name table if no query did yet; whether this call built it.
+    pub(crate) fn build_names(&self) -> bool {
+        if self.name_table.get().is_some() {
+            return false;
+        }
+        self.name_table();
+        true
+    }
+
     /// The vtables' demangled classes and C names (built once, with [`statics`](Self::statics)).
     pub(crate) fn classes(&self, view: &View<'_>) -> &Classes {
         self.classes.get_or_init(|| Classes::build(view, self.statics(view)))

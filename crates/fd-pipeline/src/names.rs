@@ -5,7 +5,7 @@
 //! The table is built on first use, in parallel; afterwards every answer is a binary search or
 //! an index, and allocates nothing.
 
-use std::collections::HashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::fmt;
 
 use fd_core::Va;
@@ -147,8 +147,11 @@ const NONE: u32 = u32::MAX;
 #[derive(Debug, Default)]
 pub(crate) struct NameTable {
     text: String,
-    /// Every distinct raw name, sorted.
+    /// Every distinct raw name, in the order they were collected.
     records: Vec<Record>,
+    /// Raw name hash → its record; `collisions` has the other records of a hash.
+    lookup: FxHashMap<u64, u32>,
+    collisions: Vec<(u64, u32)>,
     /// Per function: its record (`NONE`: no name) and source.
     functions: Vec<(u32, Option<NameSource>)>,
     /// The identifiers of functions and data objects that share their raw name with another
@@ -217,7 +220,17 @@ impl NameTable {
     }
 
     fn find(&self, raw: &str) -> Option<u32> {
-        self.records.binary_search_by(|r| self.str(r.raw).cmp(raw)).ok().map(|i| i as u32)
+        let hash = hash_str(raw);
+        let &first = self.lookup.get(&hash)?;
+        if self.records.get(first as usize).is_some_and(|r| self.str(r.raw) == raw) {
+            return Some(first);
+        }
+        // Another name with the same 64-bit hash.
+        self.collisions
+            .iter()
+            .filter(|&&(h, _)| h == hash)
+            .map(|&(_, i)| i)
+            .find(|&i| self.records.get(i as usize).is_some_and(|r| self.str(r.raw) == raw))
     }
 
     fn override_at(&self, va: u64) -> Option<&str> {
@@ -235,38 +248,60 @@ impl NameTable {
         pool: &rayon::ThreadPool,
     ) -> NameTable {
         let format = image.format();
-        // Each function's raw name and its source.
-        let mut function_names: Vec<(Option<&str>, Option<NameSource>)> =
-            Vec::with_capacity(program.num_functions());
-        for f in program.functions() {
-            let entry = f.entry().0;
-            let named = if let Some(name) = f.name() {
-                let symbol = image.symbols_at(entry).any(|s| s.name == name);
-                (Some(name), Some(if symbol { NameSource::Symbol } else { NameSource::Export }))
-            } else if let Some(import) = f.thunk_import().and_then(|i| image.import_by_index(i)) {
-                ((!import.name.is_empty()).then_some(import.name), Some(NameSource::Import))
-            } else if let Some(d) = debug.and_then(|d| d.function_at(entry)) {
-                (Some(d.name.as_str()), Some(debug_source(debug)))
-            } else {
-                (None, None)
-            };
-            function_names.push(named);
-        }
-        let mut raw: Vec<&str> = function_names.iter().filter_map(|(n, _)| *n).collect();
-        raw.extend(image.imports().map(|i| i.name).filter(|n| !n.is_empty()));
-        raw.extend(image.symbols().filter(|s| s.kind != SymbolKind::Function).map(|s| s.name));
-        if let Some(debug) = debug {
-            raw.extend(debug.data.iter().map(|d| d.name.as_str()));
-        }
-        raw.retain(|n| !n.is_empty());
-        {
+        let profile = std::env::var("FD_NAMES_PROFILE").is_ok();
+        let clock = std::time::Instant::now();
+        let lap = |what: &str| {
+            if profile {
+                eprintln!("names: {what} at {:.1} ms", clock.elapsed().as_secs_f64() * 1e3);
+            }
+        };
+        // Each function's raw name and its source (in parallel: a binary search each). ELF and
+        // Mach-O exports are symbols; a PE export is an export unless a COFF symbol names it.
+        let function_names: Vec<(Option<&str>, Option<NameSource>)> = {
             use rayon::prelude::*;
-            pool.install(|| raw.par_sort_unstable());
-        }
-        raw.dedup();
-
+            pool.install(|| {
+                (0..program.num_functions())
+                    .into_par_iter()
+                    .map(|i| {
+                        let f = program.function(FuncId::from_u32(i as u32));
+                        let entry = f.entry().0;
+                        if let Some(name) = f.name() {
+                            let symbol =
+                                format != Format::Pe || image.symbols_at(entry).any(|s| s.name == name);
+                            (Some(name), Some(if symbol { NameSource::Symbol } else { NameSource::Export }))
+                        } else if let Some(import) = f.thunk_import().and_then(|i| image.import_by_index(i)) {
+                            ((!import.name.is_empty()).then_some(import.name), Some(NameSource::Import))
+                        } else if let Some(d) = debug.and_then(|d| d.function_at(entry)) {
+                            (Some(d.name.as_str()), Some(debug_source(debug)))
+                        } else {
+                            (None, None)
+                        }
+                    })
+                    .collect()
+            })
+        };
+        let symbols: Vec<(&str, u64)> =
+            image.symbols().filter(|s| s.kind != SymbolKind::Function).map(|s| (s.name, s.va)).collect();
+        // Distinct names (a hash set, then a sort of what is left: what `find` searches).
+        let mut seen: FxHashSet<&str> =
+            FxHashSet::with_capacity_and_hasher(program.num_functions() + symbols.len(), Default::default());
+        let all = function_names
+            .iter()
+            .filter_map(|(n, _)| *n)
+            .chain(image.imports().map(|i| i.name))
+            .chain(symbols.iter().map(|s| s.0))
+            .chain(debug.into_iter().flat_map(|d| d.data.iter().map(|d| d.name.as_str())));
+        // Collection order (functions by address, imports, symbols, debug data): identifiers do
+        // not depend on it.
+        let raw: Vec<&str> = all.filter(|n| !n.is_empty() && seen.insert(n)).collect();
+        drop(seen);
+        lap("collected");
         let (mut table, params) = NameTable::demangle_all(&raw, format, pool);
-        let mut taken = table.assign_identifiers(&params, format);
+        lap("demangled");
+        let mut taken = table.assign_identifiers(&params, format, pool);
+        lap("identifiers");
+        // Raw name → record, by hash (queries use it too).
+        table.index(&raw);
         table.functions = function_names
             .iter()
             .map(|&(name, source)| (name.and_then(|n| table.find(n)).unwrap_or(NONE), source))
@@ -274,7 +309,24 @@ impl NameTable {
         if let Some(debug) = debug {
             table.debug_data = debug.data.iter().filter_map(|d| Some((d.va, table.find(&d.name)?))).collect();
         }
-        table.number_duplicates(image, program, &mut taken);
+        // Everything with an address and a name, for the names several addresses share.
+        let mut items: Vec<(u32, u64)> = {
+            use rayon::prelude::*;
+            let table = &table;
+            let functions = &table.functions;
+            pool.install(|| {
+                let from_functions = (0..functions.len()).into_par_iter().filter_map(|i| {
+                    let (record, source) = functions[i];
+                    let entry = program.function(FuncId::from_u32(i as u32)).entry().0;
+                    (record != NONE && source != Some(NameSource::Import)).then_some((record, entry))
+                });
+                let from_symbols = symbols.par_iter().filter_map(|&(name, va)| Some((table.find(name)?, va)));
+                from_functions.chain(from_symbols).collect()
+            })
+        };
+        items.extend(table.debug_data.iter().map(|&(va, record)| (record, va)));
+        table.number_duplicates(&mut items, &mut taken, pool);
+        lap("duplicates");
         table
     }
 
@@ -333,178 +385,215 @@ impl NameTable {
         (table, params)
     }
 
-    /// Gives every record its C identifier (`docs/NAMES.md`, "Identifiers"); returns the set
-    /// of identifiers given.
+    /// Gives every record its C identifier (`docs/NAMES.md`, "Identifiers").
     ///
     /// 1. A plain name that is a usable identifier is its own (`main`, `memcpy`).
-    /// 2. Any other name gets the identifier its demangler spelled (`Rect__area`), with a `_`
-    ///    after a reserved one.
+    /// 2. Any other name gets the identifier its demangler spelled (`Rect__area`), made
+    ///    unreserved (`v1_`, `x_local_x_`).
     /// 3. When several names (other than ELF versions of one name) give the same identifier,
     ///    each one not of rule 1 gets `_` and its disambiguator: its parameter list spelled
     ///    (`Rect__area_int`, `Rect__area_void_const`), else a hash of the raw name.
-    /// 4. What still collides gets `_2`, `_3`, … in the order of (identifier, rule 1 first,
-    ///    name).
+    /// 4. What still collides gets `_2`, `_3`, … in the order of (rule 1 first, canonical name).
     ///
     /// Each step depends only on the names that give the same identifier, never on addresses or
-    /// on unrelated names.
-    fn assign_identifiers(&mut self, params: &[Span], format: Format) -> HashSet<String> {
-        let n = self.records.len();
-        // Per record: canonical name, candidate (in `bases`), whether rule 1 applies.
-        let mut bases = String::new();
-        let mut base: Vec<Span> = Vec::with_capacity(n);
-        let mut fixed: Vec<bool> = Vec::with_capacity(n);
-        for r in &self.records {
-            let raw = self.str(r.raw);
-            let canon = fd_names::canonical(raw, format);
-            let is_fixed = r.scheme == Scheme::Plain && usable(canon);
-            let start = bases.len() as u32;
-            if is_fixed {
-                bases.push_str(canon);
-            } else {
-                let ident = self.str(r.ident);
-                if is_reserved(ident) {
-                    bases.push_str(&unreserved(ident.to_string()));
-                } else {
-                    bases.push_str(ident);
-                }
+    /// on unrelated names. The common case (a unique candidate) costs one hash insertion.
+    fn assign_identifiers(
+        &mut self,
+        params: &[Span],
+        format: Format,
+        pool: &rayon::ThreadPool,
+    ) -> FxHashSet<u64> {
+        let profile = std::env::var("FD_NAMES_PROFILE").is_ok();
+        let clock = std::time::Instant::now();
+        let lap = |what: &str| {
+            if profile {
+                eprintln!("  identifiers: {what} at {:.1} ms", clock.elapsed().as_secs_f64() * 1e3);
             }
-            base.push(Span { start, len: bases.len() as u32 - start });
-            fixed.push(is_fixed);
-        }
-        let base_of = |i: usize| {
-            bases.get(base[i].start as usize..(base[i].start + base[i].len) as usize).unwrap_or("")
         };
-        let canon_of = |i: usize| fd_names::canonical(self.str(self.records[i].raw), format);
-        let mut order: Vec<usize> = (0..n).collect();
-        order.sort_unstable_by(|&a, &b| {
-            (base_of(a), canon_of(a), self.str(self.records[a].raw)).cmp(&(
-                base_of(b),
-                canon_of(b),
-                self.str(self.records[b].raw),
-            ))
+        use rayon::prelude::*;
+        // Per record, in parallel: its canonical name (a part of the raw one), rule 1, and the
+        // candidate of rules 1 and 2 (a new name when it had to be made unreserved).
+        let this = &*self;
+        let per_record: Vec<(Span, bool, Span, Option<String>)> = pool.install(|| {
+            this.records
+                .par_iter()
+                .map(|r| {
+                    let raw = this.str(r.raw);
+                    let c = fd_names::canonical(raw, format);
+                    let offset = c.as_ptr() as usize - raw.as_ptr() as usize;
+                    let canon = Span { start: r.raw.start + offset as u32, len: c.len() as u32 };
+                    let fixed = r.scheme == Scheme::Plain && usable(c);
+                    let span = if fixed { canon } else { r.ident };
+                    let text = this.str(span);
+                    let renamed = (!fixed && is_reserved(text)).then(|| unreserved(text.to_string()));
+                    (canon, fixed, span, renamed)
+                })
+                .collect()
         });
-        // Rules 1 to 3, per group of equal candidates; members with one canonical name are one
-        // entity and share the identifier.
-        let mut chosen: Vec<String> = vec![String::new(); n];
-        let mut group = 0;
-        while group < n {
-            let b = base_of(order[group]);
-            let mut end = group;
-            while end < n && base_of(order[end]) == b {
-                end += 1;
-            }
-            let members = &order[group..end];
-            let entities = 1 + members.windows(2).filter(|w| canon_of(w[0]) != canon_of(w[1])).count();
-            let mut k = 0;
-            while k < members.len() {
-                let first = members[k];
-                let canon = canon_of(first);
-                let mut name = String::from(b);
-                if entities > 1 && !fixed[first] {
-                    name.push('_');
-                    disambiguator(self.str(params[first]), canon, &mut name);
-                }
-                let name = unreserved(name);
-                while k < members.len() && canon_of(members[k]) == canon {
-                    chosen[members[k]].clone_from(&name);
-                    k += 1;
-                }
-            }
-            group = end;
+        let mut canon: Vec<Span> = Vec::with_capacity(per_record.len());
+        let mut fixed: Vec<bool> = Vec::with_capacity(per_record.len());
+        let mut chosen: Vec<Span> = Vec::with_capacity(per_record.len());
+        for (c, f, span, renamed) in per_record {
+            canon.push(c);
+            fixed.push(f);
+            chosen.push(match renamed {
+                Some(name) => self.push_text(&name),
+                None => span,
+            });
         }
-        // Rule 4. Entities: the records of one canonical name (ELF versions of one symbol).
-        let mut by_canon: Vec<usize> = (0..n).collect();
-        by_canon.sort_unstable_by(|&a, &b| canon_of(a).cmp(canon_of(b)).then(a.cmp(&b)));
-        let mut entities: Vec<(usize, usize)> = Vec::new();
-        let mut start = 0;
-        while start < n {
-            let mut end = start + 1;
-            while end < n && canon_of(by_canon[end]) == canon_of(by_canon[start]) {
-                end += 1;
+        lap("candidates");
+        // Rule 3, for the candidates several records share.
+        let mut renamed: Vec<(usize, String)> = Vec::new();
+        for group in self.groups(&chosen) {
+            let mut members = group;
+            members.sort_unstable_by(|&a, &b| self.str(canon[a]).cmp(self.str(canon[b])).then(a.cmp(&b)));
+            let entities =
+                1 + members.windows(2).filter(|w| self.str(canon[w[0]]) != self.str(canon[w[1]])).count();
+            if entities < 2 {
+                continue;
             }
-            entities.push((start, end));
-            start = end;
+            for &m in &members {
+                if fixed[m] {
+                    continue;
+                }
+                let mut name = self.str(chosen[m]).to_string();
+                name.push('_');
+                disambiguator(self.str(params[m]), self.str(canon[m]), &mut name);
+                renamed.push((m, unreserved(name)));
+            }
         }
-        let rep = |e: &(usize, usize)| by_canon[e.0];
-        entities.sort_unstable_by(|x, y| {
-            let (a, b) = (rep(x), rep(y));
-            (chosen[a].as_str(), !fixed[a], canon_of(a)).cmp(&(chosen[b].as_str(), !fixed[b], canon_of(b)))
-        });
-        let mut taken: HashSet<String> = chosen.iter().cloned().collect();
-        let mut i = 0;
-        while i < entities.len() {
-            let name = chosen[rep(&entities[i])].clone();
-            let mut j = i + 1;
-            let mut suffix = 2;
-            while j < entities.len() && chosen[rep(&entities[j])] == name {
-                let fresh = loop {
-                    let candidate = unreserved(format!("{name}_{suffix}"));
-                    suffix += 1;
-                    if !taken.contains(&candidate) {
-                        break candidate;
+        for (m, name) in renamed {
+            chosen[m] = self.push_text(&name);
+        }
+        lap("rule 3");
+        // Rule 4, for the identifiers several entities still share. A fresh name is one whose
+        // hash no identifier has (a hash collision only skips a number).
+        let mut renamed: Vec<(usize, String)> = Vec::new();
+        let this = &*self;
+        let mut taken: FxHashSet<u64> =
+            pool.install(|| chosen.par_iter().map(|&s| hash_str(this.str(s))).collect());
+        let groups = self.groups(&chosen);
+        if !groups.is_empty() {
+            for group in groups {
+                let mut members = group;
+                members.sort_unstable_by(|&a, &b| {
+                    (!fixed[a], self.str(canon[a]), a).cmp(&(!fixed[b], self.str(canon[b]), b))
+                });
+                let name = self.str(chosen[members[0]]);
+                let mut suffix = 2;
+                let mut previous = self.str(canon[members[0]]);
+                let mut current: Option<String> = None;
+                for &m in &members[1..] {
+                    let c = self.str(canon[m]);
+                    if c != previous {
+                        previous = c;
+                        let fresh = loop {
+                            let candidate = unreserved(format!("{name}_{suffix}"));
+                            suffix += 1;
+                            if taken.insert(hash_str(&candidate)) {
+                                break candidate;
+                            }
+                        };
+                        current = Some(fresh);
                     }
-                };
-                let (start, end) = entities[j];
-                for &m in &by_canon[start..end] {
-                    chosen[m].clone_from(&fresh);
+                    if let Some(fresh) = &current {
+                        renamed.push((m, fresh.clone()));
+                    }
                 }
-                taken.insert(fresh);
-                j += 1;
             }
-            i = j;
         }
-        for (r, name) in self.records.iter_mut().zip(&chosen) {
-            let current = self.text.get(r.ident.start as usize..(r.ident.start + r.ident.len) as usize);
-            if current != Some(name.as_str()) {
-                r.ident = Span { start: self.text.len() as u32, len: name.len() as u32 };
-                self.text.push_str(name);
-            }
+        for (m, name) in renamed {
+            chosen[m] = self.push_text(&name);
+        }
+        lap("rule 4");
+        for (r, span) in self.records.iter_mut().zip(chosen) {
+            r.ident = span;
         }
         taken
+    }
+
+    /// The records that share an identifier with another one, by identifier (each group in
+    /// record order).
+    fn groups(&self, chosen: &[Span]) -> Vec<Vec<usize>> {
+        let mut first: FxHashMap<&str, usize> =
+            FxHashMap::with_capacity_and_hasher(chosen.len(), Default::default());
+        let mut groups: FxHashMap<usize, Vec<usize>> = FxHashMap::default();
+        for (i, &span) in chosen.iter().enumerate() {
+            match first.entry(self.str(span)) {
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    e.insert(i);
+                }
+                std::collections::hash_map::Entry::Occupied(e) => {
+                    groups.entry(*e.get()).or_insert_with(|| vec![*e.get()]).push(i);
+                }
+            }
+        }
+        // Each group is resolved on its own, so their order does not matter; sorted anyway.
+        let mut out: Vec<Vec<usize>> = groups.into_values().collect();
+        out.sort_unstable_by_key(|g| g[0]);
+        out
+    }
+
+    /// The query index of the records of `raw` (in record order).
+    fn index(&mut self, raw: &[&str]) {
+        self.lookup = FxHashMap::with_capacity_and_hasher(raw.len(), Default::default());
+        for (i, &n) in raw.iter().enumerate() {
+            let hash = hash_str(n);
+            match self.lookup.entry(hash) {
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    e.insert(i as u32);
+                }
+                std::collections::hash_map::Entry::Occupied(_) => self.collisions.push((hash, i as u32)),
+            }
+        }
+    }
+
+    fn push_text(&mut self, text: &str) -> Span {
+        let span = Span { start: self.text.len() as u32, len: text.len() as u32 };
+        self.text.push_str(text);
+        span
     }
 
     /// Functions and data objects at different addresses with the same raw name (static
     /// functions of two files): the one at the lowest address keeps the identifier, the others
     /// get `_2`, `_3`, … by address. Import thunks are the import and keep its identifier.
-    fn number_duplicates(&mut self, image: &Image, program: &Program, taken: &mut HashSet<String>) {
-        let mut items: Vec<(u32, u64)> = Vec::new();
-        for f in program.functions() {
-            let (record, source) = self.functions[f.id().index()];
-            if record != NONE && source != Some(NameSource::Import) {
-                items.push((record, f.entry().0));
-            }
+    fn number_duplicates(
+        &mut self,
+        items: &mut Vec<(u32, u64)>,
+        taken: &mut FxHashSet<u64>,
+        pool: &rayon::ThreadPool,
+    ) {
+        {
+            use rayon::prelude::*;
+            pool.install(|| items.par_sort_unstable());
         }
-        for s in image.symbols().filter(|s| s.kind != SymbolKind::Function) {
-            if let Some(record) = self.find(s.name) {
-                items.push((record, s.va));
-            }
-        }
-        items.extend(self.debug_data.iter().map(|&(va, record)| (record, va)));
-        items.sort_unstable();
         items.dedup();
-        let mut by_address = Vec::new();
+        let duplicated = items.windows(2).any(|w| w[0].0 == w[1].0);
+        if !duplicated {
+            return;
+        }
+        let mut by_address: Vec<(u64, String)> = Vec::new();
         let mut i = 0;
         while i < items.len() {
             let record = items[i].0;
             let mut j = i + 1;
             let mut suffix = 2;
             while j < items.len() && items[j].0 == record {
-                let ident = self.forms(record).map_or("", |f| f.ident).to_string();
+                let ident = self.forms(record).map_or("", |f| f.ident);
                 let fresh = loop {
                     let candidate = unreserved(format!("{ident}_{suffix}"));
                     suffix += 1;
-                    if !taken.contains(&candidate) {
+                    if taken.insert(hash_str(&candidate)) {
                         break candidate;
                     }
                 };
-                let span = Span { start: self.text.len() as u32, len: fresh.len() as u32 };
-                self.text.push_str(&fresh);
-                taken.insert(fresh);
-                by_address.push((items[j].1, span));
+                by_address.push((items[j].1, fresh));
                 j += 1;
             }
             i = j;
         }
+        let mut by_address: Vec<(u64, Span)> =
+            by_address.into_iter().map(|(va, name)| (va, self.push_text(&name))).collect();
         by_address.sort_unstable_by_key(|e| e.0);
         self.by_address = by_address;
     }
@@ -519,13 +608,22 @@ impl NameTable {
         raw.sort_unstable();
         raw.dedup();
         let (mut table, params) = NameTable::demangle_all(&raw, format, &pool);
-        table.assign_identifiers(&params, format);
+        let _ = table.assign_identifiers(&params, format, &pool);
+        table.index(&raw);
         table
     }
 
     fn ident(&self, raw: &str) -> &str {
         self.find(raw).and_then(|i| self.forms(i)).map_or("", |f| f.ident)
     }
+}
+
+/// FxHash of a string: fixed, the same in every run.
+fn hash_str(text: &str) -> u64 {
+    use std::hash::Hasher;
+    let mut h = rustc_hash::FxHasher::default();
+    h.write(text.as_bytes());
+    h.finish()
 }
 
 fn debug_source(debug: Option<&DebugInfo>) -> NameSource {
@@ -767,7 +865,7 @@ mod tests {
             "_Z3foov.isra.0",
         ];
         let t = NameTable::of(&names, Format::Elf);
-        let idents: HashSet<&str> = names.iter().map(|n| t.ident(n)).collect();
+        let idents: FxHashSet<&str> = names.iter().map(|n| t.ident(n)).collect();
         assert_eq!(idents.len(), names.len(), "unique: {idents:?}");
         // Input order and unrelated names do not change an identifier.
         let mut more = names.to_vec();

@@ -24,6 +24,7 @@ fd-names.workspace = true
 # The decoder and the Intel-syntax formatter, for `Session::disassemble`.
 iced-x86 = { workspace = true, features = ["decoder", "intel"] }
 rayon.workspace = true
+rustc-hash.workspace = true
 
 [dev-dependencies]
 fd-testkit.workspace = true

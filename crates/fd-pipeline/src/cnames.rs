@@ -191,14 +191,23 @@ pub(crate) fn is_reserved(name: &str) -> bool {
     };
     let decimal = |b: u8| b.is_ascii_digit();
     let hex = |b: u8| b.is_ascii_hexdigit();
-    WORDS.contains(&name)
+    // The words and register names, sorted once: this runs for every name of the image.
+    static EXACT: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    let exact = EXACT.get_or_init(|| {
+        let mut all: Vec<&'static str> = WORDS.to_vec();
+        all.extend(fd_x86::ISA.regs.iter().map(|reg| reg.name));
+        all.sort_unstable();
+        all
+    });
+    let family_like = name.ends_with(|c: char| c.is_ascii_digit()) || name.ends_with("_w");
+    exact.binary_search(&name).is_ok()
         || PREFIXES.iter().any(|prefix| name.starts_with(prefix))
         || numbered("v", decimal)
         || numbered("a", decimal)
         || numbered("sub_", hex)
         || numbered("g_", hex)
-        || FAMILIES.iter().any(|stem| numbered(stem, decimal) || name.strip_prefix(stem) == Some("_w"))
-        || fd_x86::ISA.regs.iter().any(|reg| reg.name == name)
+        || (family_like
+            && FAMILIES.iter().any(|stem| numbered(stem, decimal) || name.strip_prefix(stem) == Some("_w")))
 }
 
 thread_local! {

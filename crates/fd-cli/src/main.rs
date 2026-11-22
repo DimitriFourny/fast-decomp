@@ -588,7 +588,7 @@ fn run_summary(stats: &RunStats) -> ExitCode {
     eprintln!(
         "fast-decomp: {} functions in {:.2} s ({:.0} functions/s), {} bytes written, peak RSS {}; {} internal errors, {} verify failures, {} size cut-offs",
         stats.functions,
-        (stats.load + stats.discover + stats.schedule + stats.wall + stats.finish).as_secs_f64(),
+        stats.total().as_secs_f64(),
         stats.functions_per_second(),
         stats.output_bytes,
         stats.peak_rss.map_or_else(|| "unknown".to_string(), |rss| format!("{:.0} MB", rss as f64 / 1e6)),
@@ -652,7 +652,7 @@ fn cmd_bench(args: &Args) -> Result<ExitCode, Failure> {
             )
             .map_err(|e| Failure { message: e.to_string(), code: EXIT_FAILURES })?;
         let total = clock.elapsed();
-        if best.as_ref().is_none_or(|b| total < b.load + b.discover + b.schedule + b.wall + b.finish) {
+        if best.as_ref().is_none_or(|b| total < b.total()) {
             best = Some(stats);
         }
     }
