@@ -68,24 +68,60 @@ impl Run {
 
 /// Every run of the view's data sections, sorted by address (UTF-8 before UTF-16 at one address).
 pub fn scan(view: &View<'_>) -> Vec<Run> {
-    let sections: Vec<_> = view
-        .sections()
-        .iter()
-        .filter(|s| matches!(s.kind, SectionKind::ReadOnlyData | SectionKind::Data))
-        .collect();
-    let mut runs: Vec<Run> = sections
+    // Pieces of about `CHUNK` bytes, cut right after a terminator, where both scans are in their
+    // initial state: the pieces are scanned in parallel with the result of one sequential pass.
+    let mut pieces: Vec<(u64, &[u8], Encoding)> = Vec::new();
+    for section in view.sections().iter().filter(|s| matches!(s.kind, SectionKind::ReadOnlyData | SectionKind::Data)) {
+        let bytes = view.bytes_from(section.va);
+        let bytes = &bytes[..bytes.len().min(section.size as usize)];
+        for encoding in [Encoding::Utf8, Encoding::Utf16] {
+            let mut start = 0;
+            while start < bytes.len() {
+                let end = piece_end(section.va, bytes, start, encoding);
+                pieces.push((section.va + start as u64, &bytes[start..end], encoding));
+                start = end;
+            }
+        }
+    }
+    let mut runs: Vec<Run> = pieces
         .par_iter()
-        .flat_map_iter(|section| {
-            let bytes = view.bytes_from(section.va);
-            let bytes = &bytes[..bytes.len().min(section.size as usize)];
+        .flat_map_iter(|&(va, bytes, encoding)| {
             let mut out = Vec::new();
-            utf8_runs(section.va, bytes, &mut out);
-            utf16_runs(section.va, bytes, &mut out);
+            match encoding {
+                Encoding::Utf8 => utf8_runs(va, bytes, &mut out),
+                Encoding::Utf16 => utf16_runs(va, bytes, &mut out),
+            }
             out
         })
         .collect();
     runs.sort_unstable_by_key(|r| (r.va, r.encoding));
     runs
+}
+
+/// Bytes per piece of a parallel scan, at least.
+const CHUNK: usize = 1 << 20;
+
+/// The end of the piece that starts at `start`: just after the first terminator from
+/// `start + CHUNK` on (a 0 byte; for UTF-16 a 0 unit at an even address), else the end.
+fn piece_end(base: u64, bytes: &[u8], start: usize, encoding: Encoding) -> usize {
+    let from = start.saturating_add(CHUNK);
+    if from >= bytes.len() {
+        return bytes.len();
+    }
+    match encoding {
+        Encoding::Utf8 => bytes[from..].iter().position(|&b| b == 0).map_or(bytes.len(), |i| from + i + 1),
+        Encoding::Utf16 => {
+            // Units are at even addresses.
+            let mut i = from + ((base as usize + from) & 1);
+            while i + 1 < bytes.len() {
+                if bytes[i] == 0 && bytes[i + 1] == 0 {
+                    return i + 2;
+                }
+                i += 2;
+            }
+            bytes.len()
+        }
+    }
 }
 
 /// The length of the UTF-8 text character at the start of `bytes`, if it is one.
@@ -265,6 +301,34 @@ mod tests {
         bytes.extend("ab\u{4e2d}cdef".encode_utf16().flat_map(u16::to_le_bytes));
         bytes.extend([0, 0]);
         assert_eq!(runs_of(&bytes), vec![(0x1002, 10, Encoding::Utf16), (0x1014, 8, Encoding::Utf16)]);
+    }
+
+    #[test]
+    fn pieces_give_the_runs_of_one_pass() {
+        // Several megabytes of text, binary noise and wide strings: the parallel pieces must
+        // find exactly what one sequential pass finds.
+        let mut bytes = Vec::new();
+        let mut state = 0x1234_5678u64;
+        while bytes.len() < 3 * CHUNK + 1000 {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            match state >> 61 {
+                0 | 1 => bytes.extend_from_slice(b"some text\0"),
+                2 => bytes.extend("wide".encode_utf16().flat_map(u16::to_le_bytes).chain([0, 0])),
+                3 => bytes.extend_from_slice("caf\u{e9}\u{2192}".as_bytes()),
+                _ => bytes.push((state >> 13) as u8),
+            }
+        }
+        let base = 0x1001;
+        let view = View::new(0)
+            .with_region(base, bytes.len() as u64, &bytes, Perm::R)
+            .with_section(".rodata", base, bytes.len() as u64, SectionKind::ReadOnlyData);
+        let mut sequential = Vec::new();
+        utf8_runs(base, &bytes, &mut sequential);
+        utf16_runs(base, &bytes, &mut sequential);
+        sequential.sort_unstable_by_key(|r| (r.va, r.encoding));
+        let parallel = scan(&view);
+        assert!(parallel.len() > 1000);
+        assert_eq!(parallel, sequential);
     }
 
     #[test]

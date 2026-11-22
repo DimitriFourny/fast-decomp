@@ -20,6 +20,7 @@
 //! type recovery: no hierarchy is inferred.
 
 use fd_image::SectionKind;
+use rayon::prelude::*;
 
 use crate::view::{View, Word};
 
@@ -137,10 +138,7 @@ impl Vtables {
             header(view, &mut table);
             out.tables.push(table);
         };
-        for va in candidate_words(view) {
-            if !is_code_pointer(view, va) {
-                continue;
-            }
+        for va in code_pointer_words(view) {
             match run_start {
                 Some(_) if va == next => {}
                 Some(start) => {
@@ -235,9 +233,11 @@ const CXX_RUNTIME: &[&str] = &[
     "__CxxFrameHandler4",
 ];
 
-/// The words that may be table entries, in address order: in data that is not writable.
-fn candidate_words<'v>(view: &'v View<'_>) -> Box<dyn Iterator<Item = u64> + 'v> {
-    let allowed = move |va: u64| {
+/// The words that hold table entries (see [`is_code_pointer`]), in address order: in data that
+/// is not writable. Checked in parallel: an image without relocations has every aligned word of
+/// its data to look at (node: 7.5 million).
+fn code_pointer_words(view: &View<'_>) -> Vec<u64> {
+    let allowed = |va: u64| {
         let region_ok = view.region_at(va).is_some_and(|r| r.perm.readable() && !r.perm.writable());
         let section_ok = view
             .section_at(va)
@@ -245,28 +245,49 @@ fn candidate_words<'v>(view: &'v View<'_>) -> Box<dyn Iterator<Item = u64> + 'v>
         region_ok && section_ok
     };
     if view.relocatable() {
-        // Pointer slots and import slots, merged in address order.
-        let slots = view.pointer_slots().iter().map(|s| s.slot);
-        let mut imports: Vec<u64> = view
-            .runtime_slots_in(0, u64::MAX)
-            .iter()
-            .filter(|(_, name)| PURE_VIRTUAL.contains(name))
-            .map(|&(slot, _)| slot)
-            .collect();
-        imports.sort_unstable();
-        let mut merged: Vec<u64> = slots.chain(imports).collect();
-        merged.sort_unstable();
+        // Pointer slots and import slots of pure-virtual helpers, merged in address order.
+        let mut merged: Vec<u64> = view.pointer_slots().iter().map(|s| s.slot).collect();
+        merged.extend(
+            view.runtime_slots_in(0, u64::MAX).iter().filter(|(_, name)| PURE_VIRTUAL.contains(name)).map(|&(slot, _)| slot),
+        );
+        merged.par_sort_unstable();
         merged.dedup();
-        Box::new(merged.into_iter().filter(move |&va| va % 8 == 0 && allowed(va)))
-    } else {
-        Box::new(
-            view.sections()
-                .iter()
-                .filter(|s| matches!(s.kind, SectionKind::ReadOnlyData | SectionKind::Data))
-                .flat_map(|s| (s.va.next_multiple_of(8)..s.end().saturating_sub(7)).step_by(8))
-                .filter(move |&va| allowed(va)),
-        )
+        return merged
+            .into_par_iter()
+            .filter(|&va| va.is_multiple_of(8) && allowed(va) && is_code_pointer(view, va))
+            .collect();
     }
+    let (Some(&lowest), Some(&highest)) = (view.functions().first(), view.functions().last()) else {
+        return Vec::new();
+    };
+    const WORDS: u64 = 1 << 17;
+    let mut pieces: Vec<(u64, u64)> = Vec::new();
+    for s in view.sections().iter().filter(|s| matches!(s.kind, SectionKind::ReadOnlyData | SectionKind::Data)) {
+        let mut at = s.va.next_multiple_of(8);
+        while at.saturating_add(8) <= s.end() {
+            let end = at.saturating_add(8 * WORDS).min(s.end());
+            pieces.push((at, end));
+            at = end;
+        }
+    }
+    pieces
+        .par_iter()
+        .flat_map_iter(|&(start, end)| {
+            let bytes = view.bytes_from(start);
+            let len = bytes.len().min((end - start) as usize);
+            bytes[..len]
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .enumerate()
+                .filter_map(move |(i, &word)| {
+                    let value = u64::from_le_bytes(word);
+                    (lowest <= value && value <= highest).then_some(start + 8 * i as u64)
+                })
+                .filter(|&va| allowed(va) && is_code_pointer(view, va))
+                .collect::<Vec<_>>()
+        })
+        .collect()
 }
 
 fn is_code_pointer(view: &View<'_>, va: u64) -> bool {
