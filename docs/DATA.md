@@ -212,13 +212,15 @@ sizes are the optimized / analyzed instructions):
 | `bin/sqlite-gcc-Os` | 84 | 0 | 815 / 493 | 263 | 0 | 9,444 | -0.03 % | -0.03 % |
 | `bin/sqlite-clang-O2` | 591 | 0 | 907 / 489 | 292 | 0 | 10,766 | -0.17 % | -0.18 % |
 | `bin/sqlite-pe-O2.exe` | 1,442 | 1 | 949 / 715 | 578 | 0 | 11,545 | -0.31 % | -0.37 % |
-| `big/godot-win64.exe` | 331,671 | 6 | 131,186 / 55,772 | 46,105 | 9,663 (8,251 rtti, 8,177 stored) / 185,814 | 1,292,862 | -1.5 % | -1.7 % |
+| `big/godot-win64.exe` | 331,671 | 6 | 131,186 / 55,772 | 46,105 | 9,663 (8,251, 8,177) / 185,814 | 1,292,861 | -1.5 % | -1.7 % |
+| `big/node` | 38,241 | 15 | 30,659 / 305,245 | 20,357 | 4,610 (301, 3,679) / 34,293 | 541,257 | -0.30 % | -0.33 % |
 
 (The sqlite-gcc-O0 table is a C structure whose first function pointer is stored: `stored`
-only. The godot table counts are of the final build, the other godot counts of the build before
-RTTI without symbols was recognised.) Few calls become direct: discovery already resolves
-`call [rip+slot]` through a constant, non-writable pointer slot; the fold then only gives the
-target operand its value (godot: 6 calls whose target only the fold made constant).
+only.) Few calls become direct: discovery already resolves `call [rip+slot]` through a constant,
+non-writable pointer slot; the fold then only gives the target operand its value (godot: 6 calls
+whose target only the fold made constant). node is not position-independent and has 305,245
+scanned strings: its `.rodata` holds V8's and ICU's tables of names that code reaches through
+pointer tables.
 
 **Cross-checks.**
 
@@ -233,6 +235,11 @@ target operand its value (godot: 6 calls whose target only the fold made constan
   13 others are not used by code through a constant address (linker symbols `_DYNAMIC`,
   `__TMC_END__`, `__abi_tag`, …; `zMagicHeader`, `last_valueName`, the `*IoFinder` objects reached
   through other data). 65 globals have no symbol: one-character strings, jump tables, constants.
+- Vtables of `big/node` against its 3,861 sized `_ZTV` symbols: 3,849 contain a listed table;
+  the 12 others are `R_X86_64_COPY` objects in `.bss` (`_ZTVN10__cxxabiv117__class_type_infoE`
+  and libstdc++ stream classes, filled from the library at load time), correctly no table.
+  Evidence of the 4,610 tables: `symbol,layout,stored` 3,366, `layout` 534, `symbol,layout` 366,
+  `symbol,rtti,stored` 271, `symbol,stored` 33, `symbol,rtti` 30, `layout,stored` 6, `stored` 3.
 - Vtables of `small/cpp-gcc-O2` against `nm -C`: `vtable for Rect` (0x5d00) and `vtable for
   Circle` (0x5d30) are the two tables found, at address points 0x5d10 and 0x5d40, `symbol, rtti,
   stored`, class names `4Rect` / `6Circle`, installed by `main` (the inlined constructors).
@@ -246,12 +253,18 @@ target operand its value (godot: 6 calls whose target only the fold made constan
 internal errors on the 11 x86-64 binaries of `small/` and the 11 of `bin/`, and on a 20,000-function
 sample of godot (2.75 M machine instructions, 124 s).
 
-**Cost** (godot, 6 jobs, through `tools/heavy -m 6G`, machine loaded by other agents): the data
-scan 2.3 s of thread time (1.8 % of the stages), the image scan and the merge 0.71 s wall
-(strings and vtable runs before the function phase, the index after it); peak RSS 993 MB against
-953 MB on `main` (+40 MB); text 771 MB against 751 MB (+2.7 %, the header lines). sqlite-gcc-O2:
-scan 18 ms of thread time (1.5 %), index 3 ms. Folding itself is cheaper than it costs: the IR is
-1.5–2 % smaller on PE images.
+**Cost.** godot, 6 jobs, through `tools/heavy -m 6G`, against `main` at 8dab1a8, two alternating
+pairs on a machine loaded by other agents (load average 6 to 9, so wall times move by seconds):
+process CPU time of the function phase 68.0–68.8 s → 72.3–72.8 s (+4.4 s, +6 %: the data scan
+1.9–2.2 s of thread time, the rest the header lines and name lookups in `emit`, whose text grew
+4.6 %, 674 → 705 MB); wall time of the function phase 18.7 → 19.5 s in the quieter pair; the
+image scan and the merge (strings and vtable runs before the phase, the index after it) 0.42 s
+wall; peak RSS 933–951 → 977–1,018 MB (+26 to +85 MB). node: index 0.37 s, scan 1.09 s of thread
+time, peak RSS 680 → 703 MB. Image-only part (`cargo run --release -p fd-data --example
+data_bench -- FILE --threads 6`): node 60.5 MB of data, strings 118 ms (387,358 runs), vtable runs
+27 ms (7.5 M words: an image without relocations); godot 40 MB, strings 126 ms, vtable runs 74 ms.
+sqlite-gcc-O2: scan 18 ms of thread time (1.5 % of the stages), index 3 ms. The IR is 1.5–2 %
+smaller on PE images.
 
 ## 5. Limits
 
