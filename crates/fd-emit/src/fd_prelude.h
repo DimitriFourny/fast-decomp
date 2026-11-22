@@ -20,6 +20,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+/* <stddef.h>'s null pointer constant (<stddef.h> declares no function either). */
+#include <stddef.h>
+
 typedef unsigned __int128 uint128_t;
 typedef __int128 int128_t;
 typedef uint128_t v128_t;

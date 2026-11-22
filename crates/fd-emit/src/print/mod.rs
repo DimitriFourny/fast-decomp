@@ -651,6 +651,9 @@ impl Printer<'_> {
         {
             return self.natural(value, Ctx::NONE);
         }
+        if matches!(ast.expr(value), crate::ast::Expr::Const(0)) {
+            return self.out.push_str("NULL");
+        }
         // Byte arithmetic on a pointer: `(char *)p + 8`, a `void *` as it is.
         if self.is_pointer_offset(value) {
             if pointee == u32::MAX || self.facts.structs.get(pointee as usize).is_none() {

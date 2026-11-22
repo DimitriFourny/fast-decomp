@@ -988,7 +988,47 @@ impl Printer<'_> {
             self.open(parens);
             self.natural(a, Ctx::of(prec, false));
             self.out.push_str(symbol);
-            self.out.push('0');
+            self.out.push_str("NULL");
+            return self.close(parens);
+        }
+        // Two pointers compare as pointers: the addresses are the integers. Pointers to different
+        // types need a common one.
+        if matches!(cc, IntCC::Eq | IntCC::Ne) && self.repr(a) == Repr::P && self.repr(b) == Repr::P {
+            let class = |id: ExprId| match ast.expr(id) {
+                Expr::Var(var) => match ast.vars[var].class {
+                    VarClass::Pointer(pointee) => Some(pointee),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let same = match (class(a), class(b)) {
+                (Some(x), Some(y)) => x == y || x == u32::MAX || y == u32::MAX,
+                _ => false,
+            };
+            let parens = needs_parens(ctx, prec, Op::Nop);
+            self.open(parens);
+            if !same {
+                self.out.push_str("(void *)");
+            }
+            self.natural(a, Ctx::of(if same { prec } else { P_UNARY }, false));
+            self.out.push_str(symbol);
+            self.natural(b, Ctx::of(prec, true));
+            return self.close(parens);
+        }
+        // An unsigned comparison for equality with a small negative number: the number as it is
+        // written (C converts it to the unsigned type of 32 or 64 bits the comparison is in).
+        if matches!(cc, IntCC::Eq | IntCC::Ne)
+            && want == Want::Z
+            && matches!(bits, 32 | 64)
+            && self.repr(a) == Repr::Z
+            && let Expr::Const(imm) = ast.expr(b)
+            && (-0x10000..0).contains(&sext64(imm, bits))
+        {
+            let parens = needs_parens(ctx, prec, Op::Nop);
+            self.open(parens);
+            self.expr(a, Want::Z, Ctx::of(prec, false));
+            self.out.push_str(symbol);
+            text::signed(self.out, sext64(imm, bits));
             return self.close(parens);
         }
         self.binary(symbol, prec, Op::Nop, a, b, want, ctx);
