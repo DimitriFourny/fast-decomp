@@ -359,7 +359,9 @@ pub fn natural_bits(offset: u32) -> u16 {
 pub fn float_at_every_exit(func: &fd_ir::Function, reg: fd_ir::RegId) -> bool {
     use fd_ir::Op;
     let mut float = false;
-    let mut stack: Vec<(Inst, u32)> = Vec::new();
+    // A bounded stack (no allocation: this runs inside the interface stage).
+    let mut stack = [(Inst::NONE, 0u32); 64];
+    let mut len;
     for block in func.blocks() {
         let Some(term) = func.terminator(block) else { continue };
         if func.op(term) != Op::Return {
@@ -371,16 +373,24 @@ pub fn float_at_every_exit(func: &fd_ir::Function, reg: fd_ir::RegId) -> bool {
         let Some(value) = regs.iter().position(|&r| r == reg).and_then(|i| args.get(head + i)) else {
             return false;
         };
-        stack.clear();
-        stack.push((*value, 0));
-        while let Some((v, depth)) = stack.pop() {
+        stack[0] = (*value, 0);
+        len = 1;
+        while len > 0 {
+            len -= 1;
+            let (v, depth) = stack[len];
             if depth > 16 {
                 return false;
             }
             let data = func.inst(v);
             match data.op {
-                Op::ZExt => stack.push((func.args(v)[0], depth + 1)),
-                Op::Insert if data.aux() == 0 => stack.push((func.args(v)[1], depth + 1)),
+                Op::ZExt | Op::Insert if len < stack.len() => {
+                    let from = if data.op == Op::ZExt { func.args(v)[0] } else { func.args(v)[1] };
+                    if data.op == Op::Insert && data.aux() != 0 {
+                        return false;
+                    }
+                    stack[len] = (from, depth + 1);
+                    len += 1;
+                }
                 Op::Const | Op::ConstWide | Op::Load => {}
                 Op::FAdd
                 | Op::FSub
@@ -409,15 +419,16 @@ pub fn float_at_every_exit(func: &fd_ir::Function, reg: fd_ir::RegId) -> bool {
                             if func.edge_target(edge) == block
                                 && let Some(&arg) = func.edge_args(edge).get(index)
                             {
-                                stack.push((arg, depth + 1));
+                                if len == stack.len() {
+                                    return false;
+                                }
+                                stack[len] = (arg, depth + 1);
+                                len += 1;
                             }
                         }
                     }
                 }
                 _ => return false,
-            }
-            if stack.len() > 64 {
-                return false;
             }
         }
     }
@@ -428,7 +439,9 @@ pub fn float_at_every_exit(func: &fd_ir::Function, reg: fd_ir::RegId) -> bool {
 /// next to a `double` in `xmm0`; not a constant: `return 0;` is a result).
 pub fn leftover_at_every_exit(func: &fd_ir::Function, reg: fd_ir::RegId) -> bool {
     use fd_ir::Op;
-    let mut values: Vec<Inst> = Vec::new();
+    // The values of at most 16 exits (no allocation: this runs inside the interface stage).
+    let mut values = [Inst::NONE; 16];
+    let mut n = 0;
     for block in func.blocks() {
         let Some(term) = func.terminator(block) else { continue };
         if func.op(term) != Op::Return {
@@ -438,26 +451,28 @@ pub fn leftover_at_every_exit(func: &fd_ir::Function, reg: fd_ir::RegId) -> bool
         let args = func.args(term);
         let head = args.len() - regs.len();
         match regs.iter().position(|&r| r == reg).and_then(|i| args.get(head + i)) {
-            Some(&v) if func.const_u64(v).is_none() => values.push(v),
+            Some(&v) if func.const_u64(v).is_none() && n < values.len() => {
+                values[n] = v;
+                n += 1;
+            }
             _ => return false,
         }
     }
+    let values = &values[..n];
     if values.is_empty() {
         return false;
     }
-    values.sort_unstable();
-    values.dedup();
     for block in func.blocks() {
         for inst in func.block_insts(block) {
             if func.op(inst) == Op::Return {
                 continue;
             }
-            if func.args(inst).iter().any(|a| values.binary_search(a).is_ok()) {
+            if func.args(inst).iter().any(|a| values.contains(a)) {
                 return false;
             }
         }
         for edge in func.block_succs(block) {
-            if func.edge_args(edge).iter().any(|a| values.binary_search(a).is_ok()) {
+            if func.edge_args(edge).iter().any(|a| values.contains(a)) {
                 return false;
             }
         }

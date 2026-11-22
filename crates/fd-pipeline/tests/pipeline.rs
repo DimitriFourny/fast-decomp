@@ -158,6 +158,11 @@ fn the_text_has_a_header_and_the_c_function() {
     // The header comment is closed exactly once, at its end; the C function follows.
     let (header, body) = text.split_once("\n */\n").expect("the header");
     assert!(!header.contains("*/"), "{header}");
+    // The structures the function uses are declared before it (TYPES.md).
+    let body = match body.rfind("\");\n\n// 0x") {
+        Some(at) => &body[at + 5..],
+        None => body,
+    };
     assert!(body.starts_with("// 0x") && body.contains(" main("), "{body}");
     assert!(body.contains("printf(") && body.contains("fact(") && body.contains("return "), "{body}");
     assert!(body.contains("\"hello pipeline fixture\""), "the string literal: {body}");
@@ -247,7 +252,9 @@ fn the_directory_sink_writes_one_file_per_function_and_the_indexes() {
         assert!(text.starts_with(&format!("/* {} @ {}", fields[2], fields[0])), "{}", fields[4]);
         total += text.len() as u64;
     }
-    assert_eq!(total, stats.output_bytes);
+    // The function files and `types.h`.
+    let types = std::fs::read_to_string(dir.join(fd_pipeline::TYPES_FILE)).unwrap_or_default();
+    assert_eq!(total + types.len() as u64, stats.output_bytes);
     assert!(dir.join(fd_pipeline::PRELUDE_FILE).is_file());
     let diagnostics = std::fs::read_to_string(dir.join("diagnostics.tsv")).expect("diagnostics.tsv");
     assert!(diagnostics.starts_with("function\taddress\tseverity\tcode\tmessage\n"));
@@ -261,11 +268,12 @@ fn the_single_file_sink_writes_every_function_in_address_order() {
     let file = dir.join("out.c");
     session.run(&RunOptions::default(), &mut FileSink::new(&file)).expect("export");
     let text = std::fs::read_to_string(&file).expect("out.c");
-    let mut memory = MemorySink::default();
+    let mut memory = MemorySink::like_single_file();
     session.run(&RunOptions::default(), &mut memory).expect("run");
-    // The file is a header line and the include of the prelude, then each function's text
-    // followed by an empty line.
-    let expected: String = memory.texts().map(|(_, t)| format!("{t}\n")).collect();
+    // The file is a header line and the include of the prelude, the structure declarations,
+    // then each function's text followed by an empty line.
+    let mut expected = memory.declarations().to_string();
+    expected.extend(memory.texts().map(|(_, t)| format!("{t}\n")));
     let body =
         text.split_once("*/\n#include \"fd_prelude.h\"\n\n").map(|(_, rest)| rest).expect("file header");
     assert!(body == expected, "the single file is not the functions in address order");

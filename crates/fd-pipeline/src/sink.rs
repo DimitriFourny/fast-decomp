@@ -110,9 +110,17 @@ pub struct MemorySink {
     replaced: Vec<OnceLock<String>>,
     order: Vec<FuncId>,
     declarations: String,
+    /// Texts without their own structure declarations, as a single-file export has them.
+    single_file: bool,
 }
 
 impl MemorySink {
+    /// A sink whose texts are those of a single-file export (the structures are declared once,
+    /// in [`declarations`](Self::declarations), not in each text).
+    pub fn like_single_file() -> MemorySink {
+        MemorySink { single_file: true, ..MemorySink::default() }
+    }
+
     /// The structure declarations of the image (`Sink::types`).
     pub fn declarations(&self) -> &str {
         &self.declarations
@@ -155,6 +163,10 @@ impl Sink for MemorySink {
     fn replace(&self, _: usize, entry: &Entry<'_>, text: &str, _: u64) -> io::Result<()> {
         let _ = self.replaced[entry.id.index()].set(text.to_string());
         Ok(())
+    }
+
+    fn inline_declarations(&self) -> bool {
+        !self.single_file
     }
 
     fn types(&mut self, _: &Session, declarations: &str) -> io::Result<()> {
@@ -241,8 +253,8 @@ impl Sink for DirSink {
     fn types(&mut self, _: &Session, declarations: &str) -> io::Result<()> {
         let mut text = String::from("#pragma once\n#include \"fd_prelude.h\"\n\n");
         text.push_str(declarations);
-        fs::write(self.root.join(TYPES_FILE), text)?;
-        self.bytes.fetch_add(declarations.len() as u64, Ordering::Relaxed);
+        fs::write(self.root.join(TYPES_FILE), &text)?;
+        self.bytes.fetch_add(text.len() as u64, Ordering::Relaxed);
         Ok(())
     }
 

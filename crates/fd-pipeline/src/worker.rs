@@ -150,6 +150,7 @@ pub struct Worker {
     /// The registers the lifted function may write (`fd_analysis::interface::written_registers`).
     written: RegSet,
     fact_buffers: FactBuffers,
+    decl: crate::typedecl::DeclScratch,
     uses: Vec<(Va, Use)>,
     demand_sensitive: bool,
     /// The analysis ran on the current function (its `facts` describe it).
@@ -195,6 +196,7 @@ impl Worker {
             resolver: ResolverBuffers::default(),
             written: RegSet::EMPTY,
             fact_buffers: FactBuffers::default(),
+            decl: Default::default(),
             uses: Vec::new(),
             demand_sensitive: false,
             analyzed: false,
@@ -413,7 +415,12 @@ impl Worker {
         text::write_interface(&mut self.text, session, &self.func, &self.facts);
         text::close_header(&mut self.text);
         if declarations && !self.facts.types.views.is_empty() {
-            crate::typedecl::write_views(&mut self.text, &self.facts.types, session.imports.records());
+            crate::typedecl::write_views(
+                &mut self.text,
+                &self.facts.types,
+                session.imports.records(),
+                &mut self.decl,
+            );
         }
         self.emit_function(session, function.code_size(), text_options);
         self.lap(&mut clock, Stage::Emit);
