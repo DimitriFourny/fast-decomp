@@ -149,6 +149,12 @@ pub struct Session {
     /// time it took.
     class_index: OnceLock<ClassIndex>,
     pub(crate) classes_time: OnceLock<Duration>,
+    /// What the reporter calls say (NAMES.md, "Names from strings"), built on first use after
+    /// the statics; its wall time; how many functions it named that had no name, and that had
+    /// the class model's.
+    string_names: OnceLock<fd_names::strnames::StringNames>,
+    pub(crate) strnames_time: OnceLock<Duration>,
+    pub(crate) strings_named: OnceLock<(u32, u32)>,
     /// The C types of the class model (CLASSES.md part 2), built on first use after it.
     class_types: OnceLock<crate::classtypes::ClassTypes>,
     /// (parent, funclet, kind) of the funclets of the image, by parent; built on first use.
@@ -247,6 +253,9 @@ impl Session {
             class_index: OnceLock::new(),
             classes_time: OnceLock::new(),
             class_types: OnceLock::new(),
+            string_names: OnceLock::new(),
+            strnames_time: OnceLock::new(),
+            strings_named: OnceLock::new(),
             vcalls: OnceLock::new(),
             funclets: OnceLock::new(),
         })
@@ -326,6 +335,8 @@ impl Session {
         self.name_table.get_or_init(|| {
             let mut table = NameTable::build(&self.image, &self.program, self.debug.as_ref(), &self.pool);
             table.add_derived(&self.program, self.class_index());
+            let named = table.add_strings(&self.program, self.string_names(), self.class_index());
+            let _ = self.strings_named.set(named);
             table
         })
     }
@@ -347,6 +358,22 @@ impl Session {
             let index = self.pool.install(|| ClassIndex::build(&input));
             let _ = self.classes_time.set(clock.elapsed());
             index
+        })
+    }
+
+    /// What the program's reporter calls say about its functions (`docs/NAMES.md`, "Names
+    /// from strings"): source files and lines, names, the reporters. Built on first use from the
+    /// machine code (no function is decompiled), on the session's pool.
+    pub fn string_names(&self) -> &fd_names::strnames::StringNames {
+        self.string_names.get_or_init(|| {
+            let view = self.view();
+            let statics = self.statics(&view);
+            let clock = Instant::now();
+            let names = self
+                .pool
+                .install(|| crate::strnames::build(&self.image, &self.program, &view, &statics.runs));
+            let _ = self.strnames_time.set(clock.elapsed());
+            names
         })
     }
 

@@ -46,10 +46,22 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "functions",
-        usage: "functions FILE [--name SUBSTR] [--json] [--jobs N]",
-        about: "Lists the discovered functions: address, size in bytes, instructions, name, flags.\n\
-                --name keeps the functions whose name contains SUBSTR (case-insensitive).",
-        flags: &[("--name", true), ("--json", false), JOBS, PDB, NO_DEBUG],
+        usage: "functions FILE [--name SUBSTR] [--source PATH] [--reporters] [--json] [--jobs N]",
+        about: "Lists the discovered functions: address, size in bytes, instructions, name, flags, the\n\
+                name's source and the source file the function's reporter calls name (likely).\n\
+                --name keeps the functions whose name contains SUBSTR (case-insensitive); --source\n\
+                those whose reporter calls name a file containing PATH (case-insensitive);\n\
+                --reporters prints the reporters found instead (functions passing their source\n\
+                file, line and name) with the roles of their arguments and the statistics behind them.",
+        flags: &[
+            ("--name", true),
+            ("--source", true),
+            ("--reporters", false),
+            ("--json", false),
+            JOBS,
+            PDB,
+            NO_DEBUG,
+        ],
         run: cmd_functions,
     },
     Command {
@@ -514,12 +526,19 @@ fn name_filter(args: &Args) -> Option<String> {
 
 fn cmd_functions(args: &Args) -> Result<ExitCode, Failure> {
     let session = open_session(args)?;
-    let filter = name_filter(args);
-    let names = session.names();
-    let functions = session
-        .functions()
-        .filter(|f| filter.as_ref().is_none_or(|sub| name_contains(&session, f, sub.as_str())));
     let mut text = String::new();
+    if args.has("--reporters") {
+        fd_pipeline::write_reporters(&session, &mut text);
+        out(&text)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let filter = name_filter(args);
+    let from_source = args.value("--source").map(|p| fd_pipeline::functions_from_source(&session, p));
+    let names = session.names();
+    let functions = session.functions().filter(|f| {
+        filter.as_ref().is_none_or(|sub| name_contains(&session, f, sub.as_str()))
+            && from_source.as_ref().is_none_or(|ids| ids.binary_search(&f.id).is_ok())
+    });
     if args.has("--json") {
         let mut j = JsonWriter::new();
         j.begin_array();
@@ -538,6 +557,9 @@ fn cmd_functions(args: &Args) -> Result<ExitCode, Failure> {
             if let Some(source) = name.source {
                 j.str_field("source", source.name());
             }
+            if let Some(file) = fd_pipeline::source_of(&session, f.id) {
+                j.str_field("source_file", &file);
+            }
             j.array_field("flags");
             for flag in session.flags(f.id) {
                 j.str_element(flag);
@@ -548,13 +570,13 @@ fn cmd_functions(args: &Args) -> Result<ExitCode, Failure> {
         j.end_array();
         text = j.finish();
     } else {
-        text.push_str("address\tsize\tinstructions\tname\tflags\tc_name\tdemangled\tsource\n");
+        text.push_str("address\tsize\tinstructions\tname\tflags\tc_name\tdemangled\tsource\tsource_file\n");
         for f in functions {
             let flags: Vec<&str> = session.flags(f.id).collect();
             let name = names.function_name(f.id);
             let (ident, full) = name.forms.map_or(("-", "-"), |n| (n.ident, n.full));
             text.push_str(&format!(
-                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
                 f.entry,
                 f.size,
                 f.instructions,
@@ -562,7 +584,9 @@ fn cmd_functions(args: &Args) -> Result<ExitCode, Failure> {
                 flags.join(","),
                 ident,
                 full.replace(['\t', '\n'], " "),
-                name.source.map_or("-", |s| s.name())
+                name.source.map_or("-", |s| s.name()),
+                fd_pipeline::source_of(&session, f.id)
+                    .map_or_else(|| "-".to_string(), |s| s.replace(['\t', '\n'], " "))
             ));
         }
     }

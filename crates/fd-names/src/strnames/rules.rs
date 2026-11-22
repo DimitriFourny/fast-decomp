@@ -3,9 +3,11 @@
 //!
 //! The function-name argument names the function *whose source text holds the reporting
 //! macro*: after inlining, a function's calls also carry the names of the functions inlined
-//! into it. A name is identified by its file and its text (`scene/gui/control.cpp` +
-//! `get_minimum_size`; a `__PRETTY_FUNCTION__` text tells overloads apart); its **users** are
-//! the functions whose calls carry it. A function is named:
+//! into it. A source function is identified by its file, its name as written
+//! (`scene/gui/control.cpp` + `get_minimum_size`; a `__PRETTY_FUNCTION__` text tells
+//! overloads apart) and its lines (two `"resize"` of one file in disjoint line ranges are two
+//! functions); its **users** are the functions whose calls carry it. Lambdas name nothing
+//! (they are inlined into the function that defines them). A function is named:
 //!
 //! - [`Rule::Unique`]: its calls carry one name, and no other function's do;
 //! - [`Rule::UniqueAmong`]: they carry several, and exactly one of them no other function's
@@ -113,27 +115,77 @@ pub(crate) fn facts(reporters: &[Reporter], sites: &[Site], texts: &mut Texts<'_
         said.push(Said { function: site.function, file, implementation, line, name });
     }
     said.sort_unstable_by_key(|s| (s.function, s.file, s.name, s.line));
-    // Users of each (file, name).
-    let mut users: FxHashMap<(u32, u32), u32> = FxHashMap::default();
-    {
-        let mut last: Option<(FuncId, u32, u32)> = None;
-        for s in &said {
-            let Some(name) = s.name else { continue };
-            if last != Some((s.function, s.file, name)) {
-                *users.entry((s.file, name)).or_default() += 1;
-                last = Some((s.function, s.file, name));
-            }
-        }
-    }
     let mut out: Vec<FunctionFacts> = Vec::new();
     let mut start = 0;
     while start < said.len() {
         let function = said[start].function;
         let end = start + said[start..].partition_point(|s| s.function == function);
-        out.push(function_facts(function, &said[start..end], &users));
+        out.push(function_facts(function, &said[start..end]));
         start = end;
     }
+    count_users(&mut out);
+    for f in &mut out {
+        f.chosen = choose(&f.names, |n| !is_lambda(texts.get(n.text)));
+    }
     out
+}
+
+/// Whether a function name is a lambda's (`…::<lambda(int)>`, `{lambda()#1}`, `<lambda_1>`):
+/// a lambda is inlined into the function that defines it so often that its name names
+/// neither.
+fn is_lambda(text: &str) -> bool {
+    text.contains("<lambda") || text.contains("{lambda")
+}
+
+/// The users of every name: the functions whose calls carry the same text from the same file
+/// in overlapping line ranges. Two functions of one name in one file (`Widget::resize` and
+/// `Label::resize`, both `"resize"` to `__FUNCTION__`) are told apart by their lines; a copy
+/// inlined elsewhere carries lines of the original. When some call of the name has no line,
+/// all its functions are one group.
+fn count_users(out: &mut [FunctionFacts]) {
+    // (file, text) → (first, last, function index, name index).
+    let mut groups: FxHashMap<(u32, u32), Vec<(u32, u32, usize, usize)>> = FxHashMap::default();
+    for (i, f) in out.iter().enumerate() {
+        for (k, n) in f.names.iter().enumerate() {
+            groups.entry((n.file, n.text)).or_default().push((n.first, n.last, i, k));
+        }
+    }
+    for members in groups.values_mut() {
+        if members.iter().any(|m| m.0 == 0) {
+            let users = members.len() as u32;
+            for m in members.iter() {
+                out[m.2].names[m.3].users = users;
+            }
+            continue;
+        }
+        members.sort_unstable();
+        let mut start = 0;
+        while start < members.len() {
+            let mut end = start + 1;
+            let mut hull = members[start].1;
+            while end < members.len() && members[end].0 <= hull {
+                hull = hull.max(members[end].1);
+                end += 1;
+            }
+            let users = (end - start) as u32;
+            for m in &members[start..end] {
+                out[m.2].names[m.3].users = users;
+            }
+            start = end;
+        }
+    }
+}
+
+/// The name the rules give: [`Rule::Unique`] or [`Rule::UniqueAmong`] over the names
+/// `eligible` accepts.
+fn choose(names: &[NameEvidence], eligible: impl Fn(&NameEvidence) -> bool) -> Option<(usize, Rule)> {
+    let unique: Vec<usize> =
+        (0..names.len()).filter(|&i| names[i].users == 1 && eligible(&names[i])).collect();
+    match (names.len(), unique.as_slice()) {
+        (1, [only]) => Some((*only, Rule::Unique)),
+        (_, [only]) => Some((*only, Rule::UniqueAmong)),
+        _ => None,
+    }
 }
 
 fn widen(first: &mut u32, last: &mut u32, line: u32) {
@@ -146,7 +198,7 @@ fn widen(first: &mut u32, last: &mut u32, line: u32) {
     *last = (*last).max(line);
 }
 
-fn function_facts(function: FuncId, said: &[Said], users: &FxHashMap<(u32, u32), u32>) -> FunctionFacts {
+fn function_facts(function: FuncId, said: &[Said]) -> FunctionFacts {
     let mut files: Vec<FileLines> = Vec::new();
     let mut names: Vec<NameEvidence> = Vec::new();
     for s in said {
@@ -175,18 +227,12 @@ fn function_facts(function: FuncId, said: &[Said], users: &FxHashMap<(u32, u32),
                 first: s.line,
                 last: s.line,
                 sites: 1,
-                users: users.get(&(s.file, name)).copied().unwrap_or(1),
+                users: 1,
             }),
         }
     }
     // Implementation files first, then by the number of calls, then by text order.
     files.sort_by_key(|f| (!f.implementation, std::cmp::Reverse(f.sites), f.file));
-    let unique: Vec<usize> = (0..names.len()).filter(|&i| names[i].users == 1).collect();
-    let chosen = match (names.len(), unique.as_slice()) {
-        (1, [only]) => Some((*only, Rule::Unique)),
-        (_, [only]) => Some((*only, Rule::UniqueAmong)),
-        _ => None,
-    };
     let sites = said.len() as u32;
-    FunctionFacts { function, files, names, chosen, sites }
+    FunctionFacts { function, files, names, chosen: None, sites }
 }

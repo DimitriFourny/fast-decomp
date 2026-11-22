@@ -7,7 +7,8 @@
 //! that some calls give `__FILE__` is not one). Over the calls that pass the path there:
 //!
 //! - **line**: a position holding an integer from 1 to [`MAX_LINE`] at [`LINE_SHARE`] of them,
-//!   with at least two values when there are [`MIN_SITES`] calls;
+//!   with at least two values when there are [`MIN_SITES`] calls (of several, the one with the
+//!   most distinct values: a level or a flag takes few);
 //! - **function**: a position holding a string that reads as a function's name
 //!   ([`function_text`]) at [`FUNCTION_SHARE`] of them, with at least two values when there
 //!   are [`MIN_SITES`] calls (the best one when several qualify);
@@ -31,7 +32,7 @@ pub const MIN_CALLERS: u32 = 2;
 /// Share of all the callee's calls that pass the path, at least.
 pub const PATH_SHARE: f64 = 0.5;
 /// Share of the path calls with a line number at the line position, at least.
-pub const LINE_SHARE: f64 = 0.9;
+pub const LINE_SHARE: f64 = 0.8;
 /// Largest line number.
 pub const MAX_LINE: i64 = 1_000_000;
 /// Share of the path calls with a function's name at the function position, at least.
@@ -238,7 +239,7 @@ fn classify(callee: Callee, calls: u32, sites: &[Site], texts: &mut Texts<'_>) -
     roles[file] = Role::File;
     let line = (0..MAX_ARGS)
         .filter(|&k| k != file && share(stats[k].lines, n) >= LINE_SHARE && varied(&stats[k]))
-        .max_by_key(|&k| (stats[k].lines, std::cmp::Reverse(k)));
+        .max_by_key(|&k| (stats[k].distinct, stats[k].lines, std::cmp::Reverse(k)));
     if let Some(k) = line {
         roles[k] = Role::Line;
     }
