@@ -1,11 +1,19 @@
-//! Un-threading: undoing the compiler's jump threading before structuring.
+//! Un-threading: undoing what compilers do to control flow before it is structured.
 //!
 //! Jump threading turns `if (a) x = 1; else x = f(); if (x) T; else F;` into a jump from the
 //! first arm straight to `T`: the second test is skipped on a path where its outcome was known.
-//! The result has two joins that cross, which C can only print with a `goto`. This pass sends
-//! such an edge back to the test, whose outcome on that edge is still known, so that the
-//! diamond-then-test shape comes back. `docs/OPT.md` section 5 states the conditions and why the
-//! rewrite preserves the semantics of the function.
+//! Tail duplication copies a test into the paths that lead to it. Both leave joins that cross,
+//! which C prints with `goto`. Three rewrites take them back:
+//!
+//! - *merging duplicated tests* ([`crate::merge`]): blocks that end with the same computation and
+//!   branch the same way get one common end;
+//! - *redirects*: an edge that skips a test whose outcome is known on it goes back to the test,
+//!   which re-creates the diamond-then-test shape;
+//! - *node splitting* ([`crate::split`], only in [`unthread_structured`]): a small join that a
+//!   `goto` jumps past is copied once per way in.
+//!
+//! `docs/OPT.md` section 5 states the conditions and why each rewrite preserves the semantics
+//! of the function.
 
 use fd_core::BitSet;
 use fd_ir::{Block, Cfg, DomTree, Edge, Function, Inst, InstData, Op, Ty, Value};
@@ -19,23 +27,28 @@ const MAX_TEST_INSTS: usize = 24;
 /// Most values tried for the parameter that decides a test.
 const MAX_TRIES: usize = 16;
 /// Most rounds of merges and redirects.
-const MAX_ROUNDS: u32 = 16;
+const MAX_ROUNDS: u32 = 8;
+/// Rounds of node splitting in [`unthread_structured`] (one structuring each).
+const SPLIT_ROUNDS: usize = 2;
+/// The instructions node splitting may add to a function, as a fraction of its own.
+const SPLIT_BUDGET_DIVISOR: usize = 8;
 
 /// Reusable state of [`unthread`]: one per worker thread.
 #[derive(Default)]
 pub struct UnthreadScratch {
     cfg: Cfg,
     dom: DomTree,
+    /// The blocks an edge may be sent back to (`cond::retestable`).
     tests: BitSet<Block>,
     escapes: BitSet<Inst>,
     invariant: Vec<Inst>,
-    escaped: BitSet<Block>,
     eval: CondEval,
     /// The arguments chosen for the test's parameters.
     args: Vec<Arg>,
     params: Vec<Inst>,
     tries: Vec<u64>,
     plan: Vec<Redirect>,
+    plan_keep: Vec<Redirect>,
     /// Arguments of the planned redirects, `Redirect::args` indexes it.
     plan_args: Vec<Inst>,
     /// Blocks the facts of a planned redirect read a parameter of.
@@ -48,7 +61,6 @@ pub struct UnthreadScratch {
     /// Targets of jumps C prints as `goto`.
     entered: BitSet<Block>,
     joins: Vec<Block>,
-    ranges: Vec<(usize, usize)>,
     log: UndoLog,
     /// With `use_focus`: the targets of jumps C prints as `goto`, the only ones rewritten.
     focus: BitSet<Block>,
@@ -60,6 +72,12 @@ impl UnthreadScratch {
         Self::default()
     }
 
+    /// The blocks [`unthread_structured`] copied in its last call, as (instruction, copy)
+    /// pairs (parameters included) with one range of the pairs per copy: what facts about the
+    /// originals say holds for the copies.
+    pub fn copies(&self) -> (&[(Inst, Inst)], &[(u32, u32)]) {
+        (&self.split.copied, &self.split.copy_ranges)
+    }
 }
 
 /// What [`unthread`] did.
@@ -75,10 +93,16 @@ pub struct UnthreadStats {
     pub rounds: u32,
     /// Copies of join blocks made.
     pub split: u32,
-    /// Time per phase (experiment): merge, cross, redirect, split, structure.
-    pub nanos: [u64; 5],
-    /// [`unthread_structured`] took the rewrites back: they did not make the tree better.
+    /// [`unthread_structured`] took the merges and redirects back: they did not make the tree
+    /// better.
     pub reverted: bool,
+}
+
+impl UnthreadStats {
+    /// Whether the function was changed.
+    pub fn changed(&self) -> bool {
+        self.merged + self.redirected + self.split > 0
+    }
 }
 
 /// An argument for one parameter of a test.
@@ -113,10 +137,11 @@ pub fn unthread(func: &mut Function, scratch: &mut UnthreadScratch) -> UnthreadS
     stats
 }
 
-/// [`unthread`] where it makes the structured function better: structures `func` before and
-/// after each phase of the pass and keeps a phase only when the tree gets fewer jumps that C
-/// prints as `goto` (then fewer labels). Afterwards `cfg`, `dom` and `regions` describe `func`
-/// (the loop forest in `structure_scratch` need not).
+/// [`unthread`] and node splitting where they make the structured function better: structures
+/// `func` before and after each phase and keeps a phase only when the tree gets fewer jumps that
+/// C prints as `goto` (then fewer labels). The merges and redirects are limited to the targets
+/// of such jumps. Afterwards `cfg`, `dom` and `regions` describe `func` (the loop forest in
+/// `structure_scratch` need not), and [`UnthreadScratch::copies`] lists the blocks copied.
 pub fn unthread_structured(
     func: &mut Function,
     scratch: &mut UnthreadScratch,
@@ -125,19 +150,18 @@ pub fn unthread_structured(
     regions: &mut Regions,
     structure_scratch: &mut StructureScratch,
 ) -> UnthreadStats {
-    let structure_nanos = core::cell::Cell::new(0u64);
     let mut compute = |func: &Function, regions: &mut Regions| {
-        let _t = Defer(&structure_nanos, std::time::Instant::now());
         cfg.compute(func);
         dom.compute(func, cfg);
         structure(func, cfg, dom, regions, structure_scratch);
         let metrics = Metrics::of(func, regions);
         (metrics.c_gotos(), metrics.labels)
     };
+    scratch.split.copied.clear();
+    scratch.split.copy_ranges.clear();
     let mut best = compute(func, regions);
     let mut stats = UnthreadStats::default();
     if best.0 == 0 {
-        stats.nanos[4] = structure_nanos.get();
         return stats;
     }
     // Phase A: merges and redirects, of what the jumps C prints as `goto` go to.
@@ -147,85 +171,50 @@ pub fn unthread_structured(
             scratch.focus.insert(block);
         }
     }
-    scratch.use_focus = crate::knobs::knob("FD_FOCUS") != Some("0");
+    scratch.use_focus = true;
     let phase = rewrite(func, scratch);
     scratch.use_focus = false;
     if !scratch.log.is_empty() {
         let after = compute(func, &mut scratch.regions);
-        if after < best || crate::knobs::knob("FD_TRIAL") == Some("0") {
+        if after < best {
             scratch.log.commit(func);
             core::mem::swap(regions, &mut scratch.regions);
             best = after;
-            let nanos = stats.nanos;
             stats = phase;
-            stats.nanos = nanos;
-            stats.nanos[0] = phase.nanos[0];
-            stats.nanos[2] = phase.nanos[2];
         } else {
             scratch.log.undo(func);
             stats.reverted = true;
         }
     }
-    // Phase B: copies of joins that a jump C prints as `goto` crosses.
-    let t_b = std::time::Instant::now();
-    let rounds: usize = crate::knobs::knob("FD_ROUNDS").and_then(|v| v.parse().ok()).unwrap_or(1);
-    let mut budget = func.num_live_insts() / 8;
-    for _ in 0..rounds {
-    if crate::knobs::knob("FD_SPLIT") == Some("1") {
-        let before_round = best;
+    // Phase B: copies of the joins that jumps C prints as `goto` cross, in rounds (a copy can
+    // make the next one worth it), all of a round tried at once.
+    let mut budget = func.num_live_insts() / SPLIT_BUDGET_DIVISOR;
+    for _ in 0..SPLIT_ROUNDS {
         find_crossed_joins(func, scratch, regions);
-        let max_trials: usize = crate::knobs::knob("FD_TRIALS").and_then(|v| v.parse().ok()).unwrap_or(1);
-        // All of them at once; when that is no better, each half on its own, and so on, within
-        // a bounded number of structurings.
-        scratch.ranges.clear();
-        if crate::knobs::knob("FD_SINGLE") == Some("1") {
-            for i in (0..scratch.joins.len()).rev() {
-                scratch.ranges.push((i, i + 1));
-            }
-        } else {
-            scratch.ranges.push((0, scratch.joins.len()));
+        scratch.log.clear();
+        let mut round_budget = budget;
+        let mut copies = 0;
+        for i in 0..scratch.joins.len() {
+            let block = scratch.joins[i];
+            copies += crate::split::split_one(func, &mut scratch.split, &mut scratch.log, block, &mut round_budget);
         }
-        let mut trials = 0;
-        while trials < max_trials {
-            let Some((start, end)) = scratch.ranges.pop() else { break };
-            scratch.log.clear();
-            let mut trial_budget = budget;
-            let mut copies = 0;
-            for i in start..end {
-                let block = scratch.joins[i];
-                copies += crate::split::split_one(func, &mut scratch.split, &mut scratch.log, block, &mut trial_budget);
-            }
-            if copies == 0 {
-                continue;
-            }
-            trials += 1;
-            let after = compute(func, &mut scratch.regions);
-            if after < best {
-                scratch.log.commit(func);
-                core::mem::swap(regions, &mut scratch.regions);
-                best = after;
-                budget = trial_budget;
-                stats.split += copies;
-                crate::split::refresh(func, &mut scratch.split);
-            } else {
-                scratch.log.undo(func);
-                if end - start > 1 {
-                    let middle = (start + end) / 2;
-                    scratch.ranges.push((middle, end));
-                    scratch.ranges.push((start, middle));
-                }
-            }
-        }
-        if best == before_round {
+        if copies == 0 {
             break;
         }
+        let after = compute(func, &mut scratch.regions);
+        if after >= best {
+            scratch.log.undo(func);
+            scratch.split.drop_last(copies as usize);
+            break;
+        }
+        scratch.log.commit(func);
+        core::mem::swap(regions, &mut scratch.regions);
+        best = after;
+        budget = round_budget;
+        stats.split += copies;
     }
-    }
-    stats.nanos[3] = t_b.elapsed().as_nanos() as u64;
     cfg.compute(func);
     dom.compute(func, cfg);
-    stats.nanos[4] = structure_nanos.get();
-    stats.nanos[3] -= stats.nanos[3].min(stats.nanos[4]);
     stats
 }
 
@@ -238,7 +227,7 @@ fn find_crossed_joins(func: &Function, scratch: &mut UnthreadScratch, regions: &
         Transfer::Break(_) | Transfer::Continue(_) => regions.has_label(func.edge_target(edge)),
         _ => false,
     };
-    crate::split::find_candidates(func, &mut scratch.split, None);
+    crate::split::find_candidates(func, &mut scratch.split);
     scratch.entered.reset(func.num_blocks());
     for block in func.blocks() {
         let Some(term) = func.terminator(block) else { continue };
@@ -264,16 +253,9 @@ fn rewrite(func: &mut Function, scratch: &mut UnthreadScratch) -> UnthreadStats 
     let mut stats = UnthreadStats::default();
     // A merge can expose a redirect and the other way round: rounds until nothing changes.
     for _ in 0..MAX_ROUNDS {
-        let t0 = std::time::Instant::now();
-        let merged = if crate::knobs::knob("FD_MERGE") != Some("0") {
-            crate::merge::merge_tests(func, &mut scratch.merge, &mut scratch.log, scratch.use_focus.then_some(&scratch.focus))
-        } else {
-            0
-        };
-        stats.nanos[0] += t0.elapsed().as_nanos() as u64;
-        let t2 = std::time::Instant::now();
+        let focus = scratch.use_focus.then_some(&scratch.focus);
+        let merged = crate::merge::merge_tests(func, &mut scratch.merge, &mut scratch.log, focus);
         let redirected = redirect_round(func, scratch, &mut stats);
-        stats.nanos[2] += t2.elapsed().as_nanos() as u64;
         stats.merged += merged;
         stats.redirected += redirected;
         stats.rounds += 1;
@@ -318,17 +300,23 @@ fn redirect_round(func: &mut Function, s: &mut UnthreadScratch, stats: &mut Unth
         kept += 1;
     }
     s.plan.truncate(kept);
-    if crate::knobs::knob("FD_UNTHREAD") != Some("all") {
-        // Only where every other way into the target goes through the same test: the target
-        // becomes single-entry, an arm of the test.
-        let plan = s.plan.clone();
-        s.plan.retain(|r| {
-            let target = func.edge_target(r.edge);
-            s.cfg.preds(target).iter().zip(s.cfg.pred_edges(target)).all(|(&pred, &edge)| {
-                pred == r.test || plan.iter().any(|o| o.edge == edge && o.test == r.test)
-            })
+    // Only where every other way into the target goes through the same test: the target then
+    // has a single way in and becomes an arm of the test (measured: redirecting edges to targets
+    // that keep other ways in makes more gotos than it removes).
+    s.plan.sort_unstable_by_key(|r| r.edge);
+    s.plan_keep.clear();
+    for i in 0..s.plan.len() {
+        let r = s.plan[i];
+        let target = func.edge_target(r.edge);
+        let single = s.cfg.preds(target).iter().zip(s.cfg.pred_edges(target)).all(|(&pred, &edge)| {
+            pred == r.test
+                || s.plan.binary_search_by_key(&edge, |o| o.edge).is_ok_and(|at| s.plan[at].test == r.test)
         });
+        if single {
+            s.plan_keep.push(r);
+        }
     }
+    core::mem::swap(&mut s.plan, &mut s.plan_keep);
     for i in 0..s.plan.len() {
         let redirect = s.plan[i];
         apply(func, &s.plan_args, &mut s.log, redirect, &consts);
@@ -346,10 +334,6 @@ fn retestable_blocks(func: &Function, s: &mut UnthreadScratch) {
             s.tests.insert(block);
         }
     }
-}
-
-fn fd_structure_condition_blocks(func: &Function, set: &mut BitSet<Block>, escaped: &mut BitSet<Block>) {
-    fd_structure::condition_blocks_with(func, set, escaped);
 }
 
 /// Looks for a test `edge` (from `source`) can be sent to, and records the redirect.
@@ -436,7 +420,8 @@ fn body_len(func: &Function, block: Block) -> usize {
 }
 
 /// For a parameter whose value does not matter: an argument another edge into `test` passes at
-/// `position` that is available at the end of `source` (its block dominates it), so that the copy most likely coalesces with what is there anyway.
+/// `position` that is available at the end of `source` (its block dominates it), so that the
+/// copy most likely coalesces with what is there anyway.
 fn available_arg(func: &Function, s: &UnthreadScratch, test: Block, position: usize, source: Block) -> Option<Inst> {
     s.cfg.pred_edges(test).iter().find_map(|&edge| {
         let value = *func.edge_args(edge).get(position)?;
@@ -447,7 +432,7 @@ fn available_arg(func: &Function, s: &UnthreadScratch, test: Block, position: us
 
 /// Whether `edge` (from `source`, to a successor of `test`) can be sent to `test`: arguments for
 /// the test's parameters exist under which the test takes the edge to that successor with the
-/// same block arguments. Leaves them in `s.args` (and the facts used in `s.facts`).
+/// same block arguments. Leaves them in `s.args` (and the facts used in `s.eval`).
 fn decide(func: &Function, s: &mut UnthreadScratch, source: Block, edge: Edge, test: Block) -> bool {
     let target = func.edge_target(edge);
     let Some(branch) = func.terminator(test) else { return false };
@@ -588,62 +573,10 @@ fn is_tail(func: &Function, s: &UnthreadScratch, block: Block) -> bool {
     true
 }
 
-/// Debugging aid (temporary): why `edge` is not redirected. 0 ok, 1 no branching pred, 2 no
-/// condition block, 3 order/dominance, 4 tail, 5 too big, 6 undecided.
-#[allow(clippy::all)]
-pub fn explain(func: &Function, s: &mut UnthreadScratch, edge: Edge, source: Block) -> u32 {
-    s.cfg.compute(func);
-    s.dom.compute(func, &s.cfg);
-    fd_structure_condition_blocks(func, &mut s.tests, &mut s.escaped);
-    let target = func.edge_target(edge);
-    let mut best = 1;
-    let Some(source_rpo) = s.cfg.rpo_index(source) else { return 1 };
-    for i in 0..s.cfg.preds(target).len() {
-        let test = s.cfg.preds(target)[i];
-        if test == source {
-            continue;
-        }
-        let branch = func.terminator(test).is_some_and(|t| func.op(t) == Op::Branch);
-        if !branch {
-            continue;
-        }
-        best = best.max(2);
-        if !s.tests.contains(test) {
-            continue;
-        }
-        best = best.max(3);
-        let Some(test_rpo) = s.cfg.rpo_index(test) else { continue };
-        let Some(idom) = s.dom.idom(test) else { continue };
-        if test_rpo <= source_rpo || !s.dom.dominates(idom, source, &s.cfg) || s.dom.dominates(test, source, &s.cfg) {
-            continue;
-        }
-        if is_tail(func, s, target) {
-            return 4;
-        }
-        best = best.max(5);
-        if body_len(func, test) > MAX_TEST_INSTS {
-            continue;
-        }
-        best = best.max(6);
-        if decide(func, s, source, edge, test) {
-            return 0;
-        }
-    }
-    best
-}
-
 /// A value from outside the test whose value is known: a constant or a fact.
 fn known_value(func: &Function, eval: &CondEval, value: Inst) -> Option<u64> {
     if func.ty(value).bits() > 64 {
         return None;
     }
     func.const_u64(value).or_else(|| eval.facts().iter().find(|&&(fact, _)| fact == value).map(|&(_, known)| known))
-}
-
-struct Defer<'a>(&'a core::cell::Cell<u64>, std::time::Instant);
-
-impl Drop for Defer<'_> {
-    fn drop(&mut self) {
-        self.0.set(self.0.get() + self.1.elapsed().as_nanos() as u64);
-    }
 }

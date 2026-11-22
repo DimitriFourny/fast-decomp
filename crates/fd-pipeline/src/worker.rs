@@ -172,6 +172,8 @@ pub struct Worker {
     regions: Regions,
     structure: StructureScratch,
     unthread: fd_opt::UnthreadScratch,
+    /// `unthread` ran on the current function (its copies are in `unthread`).
+    unthreaded: bool,
     verifier: Verifier,
     violations: Vec<Violation>,
     equiv: EquivChecker,
@@ -221,6 +223,7 @@ impl Worker {
             regions: Regions::new(),
             structure: StructureScratch::new(),
             unthread: fd_opt::UnthreadScratch::new(),
+            unthreaded: false,
             verifier: Verifier::new(),
             violations: Vec::new(),
             equiv: EquivChecker::new(),
@@ -325,6 +328,7 @@ impl Worker {
         self.uses.clear();
         self.demand_sensitive = false;
         self.analyzed = false;
+        self.unthreaded = false;
         self.facts.interface.clear();
         self.facts.types.clear();
         if let Some(callees) = callees {
@@ -417,9 +421,14 @@ impl Worker {
             return (state, summary);
         }
 
-        // `FrameInfo` holds instruction ids: the function is not compacted from here on.
-        if std::env::var("FD_UNTHREAD_PIPE").as_deref() == Ok("1") {
-            let _stats = fd_opt::unthread_structured(
+        // `FrameInfo` holds instruction ids: the function is not compacted from here on (the
+        // CFG rewrites in front of structuring add instructions and blocks, they renumber none).
+        self.unthreaded = !session.options().no_unthread;
+        if self.unthreaded {
+            if verify.is_some() {
+                self.spare.clone_from(&self.func);
+            }
+            let stats = fd_opt::unthread_structured(
                 &mut self.func,
                 &mut self.unthread,
                 &mut self.cfg,
@@ -427,8 +436,19 @@ impl Worker {
                 &mut self.regions,
                 &mut self.structure,
             );
-            if std::env::var("FD_UNTHREAD_DEBUG").is_ok() {
-                eprintln!("{:#x}: {_stats:?}", entry.0);
+            self.stats.unthread = stats;
+            if let Some(options) = verify
+                && stats.changed()
+            {
+                self.lap(&mut clock, Stage::Structure);
+                if !self.check_ir("unthread", entry, false) {
+                    self.lap(&mut clock, Stage::Verify);
+                    return self.verify_failed(session, id);
+                }
+                if !self.check_unthread(session, entry, &options) {
+                    state = State::VerifyFailed;
+                }
+                self.lap(&mut clock, Stage::Verify);
             }
         } else {
             self.cfg.compute(&self.func);
@@ -607,6 +627,7 @@ impl Worker {
             &self.facts.types,
             session.imports.records(),
             |reg| id.and_then(|id| session.param_name_in(id, reg)),
+            if self.unthreaded { self.unthread.copies() } else { (&[], &[]) },
         );
         let lists = self.fact_buffers.take_lists();
         let (mut params, mut calls, mut fields, mut structs) = (
@@ -814,6 +835,27 @@ impl Worker {
             Ok(_) => true,
             Err(mismatch) => {
                 self.diagnostics.push(internal(entry, format!("verify(equiv): {mismatch}")));
+                false
+            }
+        }
+    }
+
+    /// V3 of the CFG rewrites in front of structuring: the function before them (in `spare`)
+    /// and after.
+    fn check_unthread(&mut self, session: &Session, entry: Va, options: &VerifyOptions) -> bool {
+        let mut skip = RegSet::EMPTY;
+        skip.insert(session.abi().sp);
+        let equiv = EquivOptions {
+            runs: options.equiv_runs,
+            seed: entry.0,
+            step_limit: options.step_limit,
+            scribble_skip: skip,
+            ..EquivOptions::default()
+        };
+        match self.equiv.check(&self.spare, &self.func, &equiv) {
+            Ok(_) => true,
+            Err(mismatch) => {
+                self.diagnostics.push(internal(entry, format!("verify(unthread): {mismatch}")));
                 false
             }
         }

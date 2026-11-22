@@ -4,8 +4,11 @@
 //!
 //! ```sh
 //! cargo run --release -p fd-structure --example goto_census -- FILE [--sample N] [--list]
-//!     [--function NAME|0xADDR] [--top N] [--jobs N]
+//!     [--function NAME|0xADDR] [--top N] [--jobs N] [--unthread]
 //! ```
+//!
+//! `--unthread` runs `fd_opt::unthread_structured` (OPT.md section 5) on each function first, as
+//! the pipeline does; without it the census shows the tree of the IR as the analysis leaves it.
 //!
 //! `--list` prints every classified jump; `--function` dumps one function's blocks and tree.
 //! The classes are documented at [`Class`] and in `docs/STRUCTURE.md`.
@@ -144,7 +147,6 @@ struct Site {
     /// When everything reachable from the target ends the function within 8 blocks: those
     /// blocks and their effects.
     target_region: Option<(usize, usize)>,
-    why: u32,
 }
 
 struct Args {
@@ -154,7 +156,7 @@ struct Args {
     function: Option<String>,
     top: usize,
     jobs: usize,
-    /// Run `fd_opt::unthread` before structuring.
+    /// Run `fd_opt::unthread_structured` before structuring, as the pipeline does.
     unthread: bool,
 }
 
@@ -252,9 +254,6 @@ fn analyse(session: &Session, ids: &[FuncId], show: bool, unthread: bool) -> Vec
             continue;
         }
         if unthread {
-            if show {
-                { let mut t = String::new(); fd_ir::print(&func, &mut t); println!("{t}"); }
-            }
             let clock = std::time::Instant::now();
             let stats = fd_opt::unthread_structured(
                 &mut func,
@@ -266,9 +265,6 @@ fn analyse(session: &Session, ids: &[FuncId], show: bool, unthread: bool) -> Vec
             );
             result.unthread = stats;
             result.unthread_nanos = clock.elapsed().as_nanos() as u64;
-            if show {
-                { let mut t = String::new(); fd_ir::print(&func, &mut t); println!("{t}"); }
-            }
             if let Err(violations) = fd_ir::verify(&func) {
                 result.error = Some(format!("unthread: {:?}", violations.first()));
             }
@@ -420,7 +416,6 @@ impl<'a> Classifier<'a> {
                 jump_va: 0,
                 target_effects: 0,
                 target_region: None,
-                why: 0,
             });
             self.parent[node.index()] = parent;
             self.body_of[node.index()] = first;
@@ -578,7 +573,6 @@ impl<'a> Classifier<'a> {
             jump_va: self.func.terminator(source).map_or(0, |t| self.func.inst_va(t).0),
             target_effects: effects(self.func, target),
             target_region: self.region(target),
-            why: fd_opt::explain(self.func, &mut fd_opt::UnthreadScratch::new(), edge, source),
         });
     }
 
@@ -926,29 +920,19 @@ fn report(session: &Session, args: &Args, results: &[FuncResult]) {
         total.copied_insts
     );
 
-    let changed = results.iter().filter(|r| r.unthread.merged + r.unthread.redirected + r.unthread.split > 0).count();
-    let split: u32 = results.iter().filter(|r| !r.unthread.reverted).map(|r| r.unthread.split).sum();
-
-    let reverted = results.iter().filter(|r| r.unthread.reverted).count();
-    let merged: u32 = results.iter().filter(|r| !r.unthread.reverted).map(|r| r.unthread.merged).sum();
-    let redirected: u32 = results.iter().filter(|r| !r.unthread.reverted).map(|r| r.unthread.redirected).sum();
-    let unthread_ms = results.iter().map(|r| r.unthread_nanos).sum::<u64>() as f64 / 1e6;
-    println!("unthread: {unthread_ms:.1} ms (with the structurings it does)");
-    let mut phases = [0u64; 5];
-    for r in results {
-        for (t, n) in phases.iter_mut().zip(r.unthread.nanos) {
-            *t += n;
-        }
+    if args.unthread {
+        let changed = results.iter().filter(|r| r.unthread.changed()).count();
+        let reverted = results.iter().filter(|r| r.unthread.reverted).count();
+        let merged: u32 = results.iter().map(|r| r.unthread.merged).sum();
+        let redirected: u32 = results.iter().map(|r| r.unthread.redirected).sum();
+        let split: u32 = results.iter().map(|r| r.unthread.split).sum();
+        let unthread_ms = results.iter().map(|r| r.unthread_nanos).sum::<u64>() as f64 / 1e6;
+        println!(
+            "unthread: {changed} functions changed ({reverted} with merges and redirects taken back): \
+             {merged} blocks merged, {redirected} edges redirected, {split} copies; {unthread_ms:.1} ms \
+             (the structurings it does included)"
+        );
     }
-    println!(
-        "  merge {:.1} cross {:.1} redirect {:.1} split {:.1} structure {:.1} ms",
-        phases[0] as f64 / 1e6,
-        phases[1] as f64 / 1e6,
-        phases[2] as f64 / 1e6,
-        phases[3] as f64 / 1e6,
-        phases[4] as f64 / 1e6
-    );
-    println!("unthread: {changed} functions changed, {reverted} reverted; kept {merged} merged blocks, {redirected} redirects, {split} copies");
     println!("{rotated} do-while loops guarded by a test that leads where they exit to (rotated loops)");
     let sites: Vec<&Site> = results.iter().flat_map(|r| &r.sites).collect();
     let count = sites.len().max(1);
@@ -956,14 +940,6 @@ fn report(session: &Session, args: &Args, results: &[FuncResult]) {
     for class in CLASSES {
         let n = sites.iter().filter(|s| s.class == class).count();
         println!("{:<13} {n:>6} {:>6.1}%", format!("{class:?}"), 100.0 * n as f64 / count as f64);
-        if n > 0 {
-            let mut line = String::from("   unthread:");
-            for why in 0..7 {
-                let m = sites.iter().filter(|s| s.class == class && s.why == why).count();
-                let _ = write!(line, " {why}={m}");
-            }
-            println!("{line}");
-        }
         if n > 0 && matches!(class, Class::Join | Class::Switch | Class::ExitSmall | Class::ExitChain) {
             let mut line = String::from("   ");
             for rel in RELS {
@@ -1057,7 +1033,6 @@ fn report(session: &Session, args: &Args, results: &[FuncResult]) {
                     s.class,
                     s.cond_why.map_or(String::new(), |w| format!(" {w:?}"))
                 );
-                println!("  why {}", s.why);
             }
         }
     }

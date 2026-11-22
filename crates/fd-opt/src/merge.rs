@@ -175,7 +175,7 @@ fn merge_class(
     if members.is_empty() {
         return 0;
     }
-    if crate::knobs::knob("FD_MERGE_ALL") != Some("1") {
+    {
         // Only when one of the two targets is then entered from the new block alone: it becomes
         // an arm of the merged test instead of a join.
         let Some((_, e0, e1)) = branch_edges(func, representative) else { return 0 };

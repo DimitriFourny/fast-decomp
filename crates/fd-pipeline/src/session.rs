@@ -41,6 +41,9 @@ pub struct Options {
     pub pdb: Option<PathBuf>,
     /// Ignore debug information (PDB, DWARF): names come from the image's tables only.
     pub no_debug: bool,
+    /// Structure the IR as the analysis leaves it, without the CFG rewrites that undo jump
+    /// threading and tail duplication (`fd_opt::unthread_structured`, OPT.md section 5).
+    pub no_unthread: bool,
 }
 
 /// Per-function processing options shared by `decompile_one` and `run`.

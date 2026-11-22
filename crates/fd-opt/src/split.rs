@@ -9,7 +9,7 @@ use fd_ir::{Block, Cfg, Function, Inst, InstData, Op};
 use crate::undo::UndoLog;
 
 /// Largest block copied: instructions besides its parameters and its terminator.
-pub(crate) const MAX_SPLIT_INSTS: usize = 8;
+const MAX_SPLIT_INSTS: usize = 16;
 /// Most predecessors of a block that is copied.
 const MAX_SPLIT_PREDS: usize = 8;
 
@@ -21,41 +21,21 @@ pub(crate) struct SplitScratch {
     map: Vec<(Inst, Inst)>,
     args: Vec<Inst>,
     candidates: Vec<Block>,
+    /// Every instruction copied (parameters included) and its copy, one range per copied block.
+    pub(crate) copied: Vec<(Inst, Inst)>,
+    pub(crate) copy_ranges: Vec<(u32, u32)>,
 }
 
 /// Copies every small side-effect-free join block that jumps to another join once per
 /// predecessor beyond the first; returns the number of copies made. `budget` bounds the
 /// instructions copied.
-pub(crate) fn split_joins(
-    func: &mut Function,
-    s: &mut SplitScratch,
-    log: &mut UndoLog,
-    budget: &mut usize,
-    focus: Option<&BitSet<Block>>,
-) -> u32 {
-    find_candidates(func, s, focus);
-    let mut copies = 0;
-    for i in 0..s.candidates.len() {
-        let block = s.candidates[i];
-        copies += split_one(func, s, log, block, budget);
-    }
-    copies
-}
-
-/// The blocks [`split_joins`] would copy, into `s.candidates` (and `s.cfg` current).
-pub(crate) fn find_candidates(func: &Function, s: &mut SplitScratch, focus: Option<&BitSet<Block>>) {
+/// The blocks that may be copied, into `s.candidates` (and `s.cfg` current).
+pub(crate) fn find_candidates(func: &Function, s: &mut SplitScratch) {
     s.cfg.compute(func);
     crate::merge::compute_escapes(func, &mut s.escapes);
     s.candidates.clear();
     for &block in s.cfg.rpo() {
         if block == func.entry() || !splittable(func, s, block) {
-            continue;
-        }
-        // With a focus, only blocks that jump to a target of a `goto`.
-        let jumps_to = func.terminator(block).and_then(|t| func.succ_edges(t).next()).map(|e| func.edge_target(e));
-        if let (Some(focus), Some(target)) = (focus, jumps_to)
-            && !focus.contains(target)
-        {
             continue;
         }
         s.candidates.push(block);
@@ -64,6 +44,16 @@ pub(crate) fn find_candidates(func: &Function, s: &mut SplitScratch, focus: Opti
 
 pub(crate) fn candidates(s: &SplitScratch) -> &[Block] {
     &s.candidates
+}
+
+impl SplitScratch {
+    /// Forgets the last `count` copies recorded (taken back).
+    pub(crate) fn drop_last(&mut self, count: usize) {
+        let keep = self.copy_ranges.len().saturating_sub(count);
+        let first = self.copy_ranges.get(keep).map_or(self.copied.len(), |&(start, _)| start as usize);
+        self.copy_ranges.truncate(keep);
+        self.copied.truncate(first);
+    }
 }
 
 /// Copies `block` once per predecessor beyond the first (its predecessors as `s.cfg` has them).
@@ -118,13 +108,11 @@ fn splittable(func: &Function, s: &SplitScratch, block: Block) -> bool {
             continue;
         }
         body += 1;
-        let mode = crate::knobs::knob("FD_SPLIT_EFFECTS").unwrap_or_default();
-        let effects_ok = (mode == "1" || (mode == "nocall" && !op.has_site() && op != Op::Intrinsic))
-            && !matches!(op, Op::Undef | Op::Shuffle | Op::EntryReg | Op::Param);
-        let free = effects_ok
-            || op == Op::Load
-            || (func.is_removable_when_unused(inst) && !matches!(op, Op::Undef | Op::Shuffle));
-        if !free || body > max_split_insts() || s.escapes.contains(inst) {
+        // Anything runs once per path in a copy as in the original, effects included; an
+        // `undef` is one unknown value per instruction (a copy would be another), a shuffle's
+        // table is not copied.
+        let copyable = !matches!(op, Op::Undef | Op::Shuffle | Op::EntryReg);
+        if !copyable || body > MAX_SPLIT_INSTS || s.escapes.contains(inst) {
             return false;
         }
     }
@@ -136,6 +124,7 @@ fn copy_block(func: &mut Function, s: &mut SplitScratch, log: &mut UndoLog, bloc
     let copy = func.add_block();
     log.block(copy);
     s.map.clear();
+    let first = s.copied.len() as u32;
     let mut last = None;
     let params: Vec<Inst> = func.block_params(block).collect();
     for param in params {
@@ -195,6 +184,8 @@ fn copy_block(func: &mut Function, s: &mut SplitScratch, log: &mut UndoLog, bloc
         func.append(copy, new);
         log.created(new);
     }
+    s.copied.extend_from_slice(&s.map);
+    s.copy_ranges.push((first, s.copied.len() as u32 - first));
     copy
 }
 
@@ -202,11 +193,3 @@ fn remap(map: &[(Inst, Inst)], value: Inst) -> Inst {
     map.iter().find(|&&(old, _)| old == value).map_or(value, |&(_, new)| new)
 }
 
-/// Recomputes the graph `split_one` reads.
-pub(crate) fn refresh(func: &Function, s: &mut SplitScratch) {
-    s.cfg.compute(func);
-}
-
-fn max_split_insts() -> usize {
-    crate::knobs::knob("FD_SPLIT_MAX").and_then(|v| v.parse().ok()).unwrap_or(MAX_SPLIT_INSTS)
-}
