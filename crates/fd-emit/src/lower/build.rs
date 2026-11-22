@@ -408,7 +408,9 @@ impl Lower<'_, '_> {
             primary,
             from_fact: fact.is_some(),
             likely,
-            void_result: fact.is_some_and(|fact| fact.results.is_empty()),
+            // A tail call has no `calldef` for its caller to use: its callee's result is the
+            // function's own, whatever the facts list as used results.
+            void_result: kind != EffectKind::TailCall && fact.is_some_and(|fact| fact.results.is_empty()),
             va: func.inst_va(inst),
         })
     }
