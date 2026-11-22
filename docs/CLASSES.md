@@ -431,6 +431,12 @@ descendants, `Train` (664 bytes) below `GroundVehicle<Train>` (608) as in the so
 `GroundVehicle`s and `SpecializedVehicle`s directly below `Vehicle` (the source has
 `SpecializedVehicle` in between: an ancestor edge).
 
+`big/bun` (stripped, C++ built `-fno-rtti`, and showing C++ neither by symbols nor by imports, so
+that the header layout is no evidence there): 0 classes before, 1,735 now from code (1,738
+tables, 1,440 of them behind an Itanium `[0][0]` header; 401 likely edges); its code evidence
+costs 0.64 s (best of 3), `big/zig`'s 0.39 s for no table (its 9,070 `layout` tables already
+explain the runs code refers to). Neither has a truth to measure against.
+
 Godot's build, by phase (thread 0's wall time, before this package): tables 9 ms, prescan 48,
 RTTI 28, walk 175 (45,281 functions, 5.2 M instructions; thread time 0.68 s), hierarchy 62
 (inference over the 137 classes without RTTI), slots 91, constructors and sizes 34, names 34. The
