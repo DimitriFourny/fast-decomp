@@ -27,10 +27,12 @@ fn msvc_shapes_in_openttd() {
     // A catch funclet of sub_14024cee0 (FH4 handler data).
     let funclet = text(&session, 0x140aadb30);
     assert!(funclet.contains(" * funclet: catch block of sub_14024cee0;"), "{funclet}");
-    // `add rcx, 0x50; jmp sub_1400f31d0`: an adjustor thunk, which returns what its target does.
+    // `add rcx, 0x50; jmp sub_1400f31d0`: an adjustor thunk, which returns what its target does
+    // (nothing: the target leaves only leftovers in rax).
     let thunk = text(&session, 0x140142b80);
     assert!(thunk.contains(" * thunk to sub_1400f31d0, this-adjust +0x50"), "{thunk}");
-    assert!(thunk.contains("return sub_1400f31d0("), "{thunk}");
+    assert!(thunk.contains("void sub_140142b80("), "{thunk}");
+    assert!(thunk.contains("sub_1400f31d0((char *)a1 + 80, a2); return;"), "{thunk}");
     // `call [__guard_dispatch_icall_fptr]` with the method in rax: a virtual call.
     let dispatch = text(&session, 0x1409e3e84);
     assert!(dispatch.contains("((fn_t)*(uint64_u *)(*(uint64_u *)v1 + 16))(v1)"), "{dispatch}");
