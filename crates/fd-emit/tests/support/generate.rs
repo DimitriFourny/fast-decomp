@@ -109,6 +109,12 @@ struct Gen<'f> {
     saved: Inst,
     exports: Vec<Vec<Inst>>,
     effect_counter: u64,
+    /// Decisions about chained calls and narrow-shaped arguments, drawn apart from `rng` so
+    /// that the rest of each program stays what it was before they existed.
+    chain_rng: Rng,
+    /// A call result to pass to the call made right after it (once, so that it is inlined),
+    /// and the pointer that call was given (it may write there).
+    chained: Option<(Inst, Inst)>,
 }
 
 const INT_TYS: [Ty; 5] = [Ty::I64, Ty::I32, Ty::I8, Ty::I16, Ty::I1];
@@ -162,6 +168,8 @@ pub fn build_function(graph: &Graph, seed: u64, opts: &GenOptions) -> Function {
         saved,
         exports: vec![Vec::new(); graph.blocks.len()],
         effect_counter: 0,
+        chain_rng: Rng::new(seed ^ 0xc4a1),
+        chained: None,
     };
     let order: Vec<usize> = cfg.rpo().iter().map(|block| block.index()).collect();
     let unreachable: Vec<usize> =
@@ -693,21 +701,60 @@ impl Gen<'_> {
     }
 
     fn snapshot(&mut self) -> [Inst; 4] {
-        let first = if self.rng.chance(25) {
+        // A chained call's result next to a load in an argument that may be narrowed (with
+        // nothing else in the call that C must order): the load must not come first.
+        let chained = self.chained.take();
+        let first = if chained.is_some() {
+            self.leaf(Ty::I64)
+        } else if self.rng.chance(25) {
             // The address of a frame location escapes.
             let offset = self.b.iconst(Ty::I64, (-16i64) as u64);
             self.b.add(self.entry_sp, offset)
         } else {
             self.value(Ty::I64, 2)
         };
-        let second = if self.rng.chance(30) { self.base } else { self.value(Ty::I64, 1) };
-        let third = self.value(Ty::I64, 1);
+        let mut second = if self.rng.chance(30) { self.base } else { self.value(Ty::I64, 1) };
+        let mut third = self.value(Ty::I64, 1);
+        if let Some((result, pointer)) = chained {
+            // `f(.., *p, g(p))`: the load from what the call may have written comes first in
+            // the order of the arguments, which is the order the AST check evaluates them in.
+            second = self.narrow_shaped(Some(pointer));
+            third = result;
+        } else if self.chain_rng.chance(30) {
+            third = self.narrow_shaped(None);
+        }
         let delta = self.b.iconst(Ty::I64, (-40i64) as u64);
         let sp = self.b.add(self.entry_sp, delta);
         [first, second, third, sp]
     }
 
+    /// An argument whose low 8, 16 or 32 bits are another value than itself, as a register
+    /// written with `mov dl, 1` or `movzx`: a narrowed argument prints that value, which the
+    /// call's snapshot does not hold. Here it is a load made just now (after any earlier call)
+    /// from `addr`, or from a new address.
+    fn narrow_shaped(&mut self, addr: Option<Inst>) -> Inst {
+        let addr = addr.unwrap_or_else(|| self.address(1));
+        let loaded = self.b.load(Ty::I64, addr);
+        let ty = [Ty::I8, Ty::I16, Ty::I32][self.chain_rng.below(3)];
+        let low = self.b.trunc(ty, loaded);
+        if self.chain_rng.chance(50) {
+            self.b.zext(Ty::I64, low)
+        } else {
+            let other = self.value(Ty::I64, 0);
+            self.b.insert(other, low, 0)
+        }
+    }
+
     fn call(&mut self) {
+        // Sometimes the result goes straight into the next call, which is made at once.
+        if self.chained.is_none() && self.chain_rng.chance(25) {
+            let (target, direct) = self.call_target();
+            let mut snapshot = self.snapshot();
+            snapshot[0] = self.address(1);
+            let site = SiteData::call(direct, false, RegSet::from_regs(&[R0, R1, ZF, V0]));
+            let call = self.b.call(target, site, &[R1, R2, R3, SP], &snapshot);
+            self.chained = Some((self.b.call_def(call, R0), snapshot[0]));
+        }
         let (target, direct) = self.call_target();
         let snapshot = self.snapshot();
         let writes = RegSet::from_regs(&[R0, R1, ZF, V0]);

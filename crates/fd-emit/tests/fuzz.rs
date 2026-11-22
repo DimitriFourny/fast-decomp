@@ -3,9 +3,9 @@
 
 mod support;
 
-use fd_emit::{AstChecker, EmitOptions, EmitScratch, Facts, NoNames};
-use fd_ir::test_isa::ABI;
-use fd_ir::{Cfg, DomTree, Function};
+use fd_emit::{AstChecker, CallFact, EmitOptions, EmitScratch, Facts, NoNames, ResultFact, TypeHint};
+use fd_ir::test_isa::{ABI, R0, SP};
+use fd_ir::{Cfg, DomTree, Function, Inst, Op, RegId};
 use fd_structure::{Options, Regions, StructureScratch, structure_with, verify_regions};
 use support::generate::{GenOptions, Graph, Rng, build_function};
 use support::structure_generate::{ProgramOptions, random_graph, random_program};
@@ -45,8 +45,8 @@ impl Harness {
     }
 
     /// Structures, lowers, checks and prints `func` under several structuring and emission
-    /// options.
-    fn check(&mut self, func: &Function, seeds: &[u64], what: &str) {
+    /// options, each structuring also with the random analysis facts `facts`.
+    fn check(&mut self, func: &Function, seeds: &[u64], what: &str, facts: &RandomFacts) {
         if let Err(violations) = fd_ir::verify(func) {
             panic!("{what}: generator produced invalid IR: {violations:?}\n{}", ir_text(func));
         }
@@ -69,17 +69,22 @@ impl Harness {
                 EmitOptions { raw: true, addr_comments: true, ..EmitOptions::default() },
                 EmitOptions { no_coalesce: true, ..EmitOptions::default() },
             ];
-            // The default structuring gets every presentation, the others the default one.
+            // The default structuring gets every presentation, the others the default one;
+            // each also the default presentation with facts.
             let count = if mode == 0 { presentations.len() } else { 1 };
-            for options in &presentations[..count] {
-                let facts = Facts::default();
+            let none = Facts::default();
+            let calls = facts.call_facts();
+            let with_facts =
+                Facts { calls: &calls, result: facts.result.map(narrow_result), ..Facts::default() };
+            let runs = presentations[..count].iter().map(|options| (options, &none));
+            for (options, facts) in runs.chain([(&presentations[0], &with_facts)]) {
                 let input = fd_emit::EmitInput {
                     func,
                     cfg: &self.cfg,
                     dom: &self.dom,
                     regions: &self.regions,
                     abi: &ABI,
-                    facts: &facts,
+                    facts,
                     names: &NoNames,
                     options: *options,
                 };
@@ -87,8 +92,9 @@ impl Harness {
                 self.text.clear();
                 let stats = fd_emit::emit(&input, &mut self.text, &mut self.scratch);
                 if let Err(error) = checked {
+                    let facts = if facts.calls.is_empty() && facts.result.is_none() { "" } else { ", facts" };
                     panic!(
-                        "{what} (structuring {mode}, {options:?}): {error}\n{}\n{}\n{}",
+                        "{what} (structuring {mode}, {options:?}{facts}): {error}\n{}\n{}\n{}",
                         ir_text(func),
                         fd_structure::dump(func, &self.regions),
                         self.text
@@ -118,6 +124,65 @@ impl Harness {
 
 const SEEDS: &[u64] = &[1, 2, 3, 4, 5, 6, 7, 8];
 
+/// What an analysis may say about a function, drawn at random: per call, its arguments (the
+/// snapshot's registers but the stack pointer, a few of them left out: hidden entries), the
+/// argument registers the callee reads only in their low 8, 16 or 32 bits (narrowed arguments),
+/// the primary result; and sometimes a result narrower than its register. The AST check gives
+/// the IR the same narrowing and hiding (EMIT.md section 6), so every claim is checkable.
+struct RandomFacts {
+    calls: Vec<(Inst, Vec<Inst>, Vec<(RegId, u16)>, bool)>,
+    result: Option<u16>,
+}
+
+impl RandomFacts {
+    fn new(func: &Function, rng: &mut Rng) -> RandomFacts {
+        let mut calls = Vec::new();
+        for block in func.blocks() {
+            for inst in func.block_insts(block) {
+                if !matches!(func.op(inst), Op::Call | Op::TailCall) {
+                    continue;
+                }
+                let regs = func.site_reads(func.inst(inst).site());
+                let (mut args, mut narrow) = (Vec::new(), Vec::new());
+                for (&reg, &value) in regs.iter().zip(&func.args(inst)[1..]) {
+                    if reg == SP || rng.chance(20) {
+                        continue;
+                    }
+                    args.push(value);
+                    if rng.chance(40) {
+                        narrow.push((reg, [8, 16, 32][rng.below(3)]));
+                    }
+                }
+                calls.push((inst, args, narrow, rng.chance(20)));
+            }
+        }
+        calls.sort_by_key(|call| call.0);
+        let result = rng.chance(30).then(|| [8, 16, 32][rng.below(3)]);
+        RandomFacts { calls, result }
+    }
+
+    fn call_facts(&self) -> Vec<CallFact<'_>> {
+        self.calls
+            .iter()
+            .map(|(call, args, narrow, likely)| CallFact {
+                call: *call,
+                args,
+                results: &[R0],
+                likely: *likely,
+                unset: &[],
+                removable_stores: &[],
+                narrow,
+                vcall: None,
+                this_cast: None,
+            })
+            .collect()
+    }
+}
+
+fn narrow_result(bits: u16) -> ResultFact<'static> {
+    ResultFact { regs: &[R0], ty: Some(TypeHint::Bits(bits)), bits: 0, likely: false }
+}
+
 fn program_graph(rng: &mut Rng, depth: usize) -> Graph {
     let options = ProgramOptions { max_depth: depth, ..ProgramOptions::DEFAULT };
     let mut graph = random_program(rng, options).graph;
@@ -133,7 +198,8 @@ fn run_programs(count: u64, depth: usize, opts: &GenOptions, base: u64) -> Harne
     for index in 0..count {
         let graph = program_graph(&mut rng, depth);
         let func = build_function(&graph, base + index, opts);
-        harness.check(&func, SEEDS, &format!("program {index} of base {base}"));
+        let facts = RandomFacts::new(&func, &mut Rng::new((base + index) ^ 0xfac7));
+        harness.check(&func, SEEDS, &format!("program {index} of base {base}"), &facts);
     }
     harness
 }
@@ -145,7 +211,8 @@ fn run_graphs(count: u64, max_blocks: usize, opts: &GenOptions, base: u64) -> Ha
         let blocks = 1 + rng.below(max_blocks);
         let graph = random_graph(&mut rng, blocks, index % 4 != 0, false);
         let func = build_function(&graph, base + index, opts);
-        harness.check(&func, SEEDS, &format!("graph {index} of base {base}"));
+        let facts = RandomFacts::new(&func, &mut Rng::new((base + index) ^ 0xfac7));
+        harness.check(&func, SEEDS, &format!("graph {index} of base {base}"), &facts);
     }
     harness
 }
