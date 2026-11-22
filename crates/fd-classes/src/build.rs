@@ -7,7 +7,7 @@ use fd_core::Va;
 use fd_data::vtables::{ClassName, class_name};
 use fd_data::{Evidence, View, Vtables, Word};
 use fd_discover::{FuncId, Program, Thunk};
-use fd_image::{Format, Image};
+use fd_image::{Format, Image, SectionKind};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::code::{self, Base as StoreBase, Callee, CodeFacts, Event, Val};
@@ -621,13 +621,14 @@ fn vbase_offset(view: &View<'_>, ctx: &Ctx<'_>, c: usize, position: Option<i64>)
     }
 }
 
-/// Joins the Itanium tables that null slots split. A run of function pointers ends at a null
-/// entry (gcc leaves an abstract class's destructor slots null) or at a pure-virtual entry that
-/// is no function of the image, and what follows two zero words reads as a table with an
-/// RTTI-less header. So a table extends over the words after its run that are null or function
-/// pointers, through the tables found there whose only evidence is that header, that no code
-/// refers to and no symbol names, and up to the header of the next other table, in an image
-/// whose tables have RTTI or when the table has a `_ZTV` symbol (in an image with neither, a
+/// Joins the tables that entries fd-data does not take for function pointers split. A run of
+/// function pointers ends at a null entry (gcc leaves an abstract class's destructor slots
+/// null), at a pure-virtual entry or an entry into code that is no function discovery found;
+/// what follows reads as another table (Itanium: two zero words read as an RTTI-less header) or
+/// as nothing. So a table extends over the words after its run that are null or point into
+/// code, through the tables found there whose only evidence is an RTTI-less header, that no
+/// code refers to and no symbol names, up to the header of the next other table; in an image
+/// whose tables have RTTI, or when the table has a `_ZTV` symbol (in an image with neither, a
 /// fragment cannot be told from a class nothing constructs). At most [`MAX_EXTENSION`] words.
 /// Returns the tables, their entries, and each old index's new one.
 fn join_null_slots(
@@ -649,7 +650,10 @@ fn join_null_slots(
         entries.extend(vt.entries_of(&vt.tables[t.vtable as usize]).iter().map(|e| e.function));
         renumber[k] = Some(out.len() as u32);
         k += 1;
-        if abi == Abi::Itanium && (rtti_image || t.symbol) {
+        // The words in front of an address point that belong to its table: the offset-to-top and
+        // typeinfo (Itanium), the locator (MSVC).
+        let header = if abi == Abi::Itanium { 16 } else { 8 };
+        if rtti_image || t.symbol {
             // The words after the run, up to the next table that is not a fragment.
             let mut at = t.address + 8 * u64::from(t.len);
             let mut pending: Vec<u64> = Vec::new();
@@ -669,12 +673,14 @@ fn join_null_slots(
                     continue;
                 }
                 // Not past the header of the next table.
-                if next.is_some_and(|n| n.address.checked_sub(16) == Some(at)) && !next.is_some_and(absorbable) {
+                if next.is_some_and(|n| n.address.checked_sub(header) == Some(at)) && !next.is_some_and(absorbable) {
                     break;
                 }
+                let code = |f: u64| view.is_function(f) || view.section_at(f).is_some_and(|s| s.kind == SectionKind::Code);
                 let word = match view.word(at) {
-                    Some(Word::Raw(0)) => 0,
-                    Some(Word::Slot(f) | Word::Raw(f)) if view.is_function(f) => f,
+                    Some(Word::Raw(0)) if abi == Abi::Itanium => 0,
+                    Some(Word::Slot(f)) if code(f) => f,
+                    Some(Word::Raw(f)) if !view.relocatable() && code(f) => f,
                     Some(Word::Runtime(name)) if PURE.contains(&name) => 0,
                     _ => break,
                 };
@@ -688,9 +694,8 @@ fn join_null_slots(
             }
             entries.extend(pending);
             t.len = entries.len() as u32 - t.first;
-        } else {
-            t.len = entries.len() as u32 - t.first;
         }
+        t.len = entries.len() as u32 - t.first;
         out.push(t);
     }
     (out, entries, renumber)
