@@ -15,6 +15,7 @@
 mod infer;
 mod shapes;
 pub mod unify;
+mod vcalls;
 
 use fd_core::Va;
 use fd_ir::Inst;
@@ -81,13 +82,25 @@ impl Tag {
         Tag(u64::from(record) + 1)
     }
 
+    /// The layout of C++ class number `class` of the class model (`fd-classes`): every method,
+    /// constructor and destructor of the class describes it (CLASSES.md part 2). No function or
+    /// library tag has bit 63 set.
+    pub fn class(class: u32) -> Tag {
+        Tag(1 << 63 | u64::from(class))
+    }
+
+    /// The class this tag names, for a [`Tag::class`] tag.
+    pub fn class_id(self) -> Option<u32> {
+        (self.0 >> 63 == 1).then_some(self.0 as u32)
+    }
+
     pub fn is_none(self) -> bool {
         self.0 == 0
     }
 
-    /// The owner function (0 for a library record).
+    /// The owner function (0 for a library record or a class).
     pub fn owner(self) -> Va {
-        Va(self.0 >> 16)
+        if self.class_id().is_some() { Va(0) } else { Va(self.0 >> 16) }
     }
 
     pub fn index(self) -> u16 {
@@ -97,6 +110,11 @@ impl Tag {
     /// The library record this tag names.
     pub fn record(self) -> Option<u32> {
         (self.0 != 0 && self.0 >> 16 == 0).then(|| (self.0 - 1) as u32)
+    }
+
+    /// A tag of a structure some function owns (neither a library record nor a class).
+    pub fn is_local(self) -> bool {
+        self.0 >> 16 != 0 && self.class_id().is_none()
     }
 }
 
@@ -238,7 +256,25 @@ pub struct Types {
     /// Per direct call: the kinds of what the function passes and of how it uses the result,
     /// for the callee's kind demand (TYPES.md section 3a).
     pub calls: Vec<CallKinds>,
+    /// The virtual calls, in instruction order of the blocks.
+    pub vcalls: Vec<VirtualCall>,
     pub stats: TypeStats,
+}
+
+/// A call through a vtable slot (CLASSES.md part 2): `load(load(object + offset) + 8 * slot)`
+/// with the object, or a pointer into it, as the first argument.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct VirtualCall {
+    pub call: Inst,
+    pub object: Inst,
+    /// Where the vtable pointer is in the object (the subobject whose table is used).
+    pub offset: i64,
+    pub slot: u32,
+    /// The object's class: its structure is a class layout ([`Tag::class`]).
+    pub class: Option<u32>,
+    /// The address point this function stored into that vtable pointer just before (same
+    /// block, nothing in between that can change it): the object's dynamic type is proven.
+    pub exact: Option<u64>,
 }
 
 /// What one direct call passes and how its result is used, by the caller's own evidence.
@@ -276,6 +312,7 @@ impl Types {
         self.merges.clear();
         self.links.clear();
         self.calls.clear();
+        self.vcalls.clear();
         self.stats = TypeStats::default();
     }
 
@@ -368,6 +405,11 @@ pub struct TypeContext<'a> {
     pub address: Option<&'a dyn Fn(Va, u64) -> bool>,
     /// What the callers show about the result and the parameters (a second pass supplies it).
     pub demand: KindDemand,
+    /// The class the function's first integer argument points to, from its roles in the class
+    /// model (a virtual method, a constructor or destructor candidate: CLASSES.md part 2):
+    /// `likely` pointer evidence for the entry value, and its structure is the class's layout
+    /// ([`Tag::class`]).
+    pub this_class: Option<u32>,
 }
 
 /// The field name the text uses for an access of `bits` at `offset`: a function of the two

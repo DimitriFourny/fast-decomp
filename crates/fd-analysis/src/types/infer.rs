@@ -71,6 +71,8 @@ pub struct TypeScratch {
     used: Vec<bool>,
     /// The non-constant values the returns hand back in the result register.
     returned: Vec<Inst>,
+    /// The entry value of `this` and its class (`TypeContext::this_class`).
+    pub(super) this_value: Option<(Inst, u32)>,
 }
 
 impl TypeScratch {
@@ -166,6 +168,7 @@ pub fn analyze_types(
     call_evidence(func, abi, ctx, interface_ctx, interface, s);
     own_evidence(func, ctx, interface_ctx, s);
     demand_evidence(func, abi, ctx, interface, s);
+    this_evidence(func, abi, ctx, s);
     drop(t);
     let t = fd_core::phase!("types.memory");
     memory(func, s);
@@ -178,6 +181,7 @@ pub fn analyze_types(
     let _t = fd_core::phase!("types.outputs");
     outputs(func, abi, interface, s, out);
     call_kinds(func, abi, interface, s, out);
+    super::vcalls::virtual_calls(func, abi, s, out);
     shape(func, abi, interface, s, out, summary);
     links(func, abi, interface, s, out);
 }
@@ -545,6 +549,20 @@ fn demand_evidence(
             s.mark(func, value, PTR_LIKELY);
         }
     }
+}
+
+/// The class model's `this` (CLASSES.md part 2): the first integer argument of a method, a
+/// constructor or a destructor points to an object of the class. Name-like evidence
+/// (`likely`): a conflict with what the code proves (a float) still makes an integer.
+fn this_evidence(func: &Function, abi: &AbiDesc, ctx: &TypeContext, s: &mut TypeScratch) {
+    s.this_value = None;
+    let Some(class) = ctx.this_class else { return };
+    let Some(value) = abi.int_args.first().and_then(|reg| entry_reg(s, reg.0)) else { return };
+    if func.ty(value).bits() != 64 {
+        return;
+    }
+    s.mark(func, value, PTR_LIKELY);
+    s.this_value = Some((value, class));
 }
 
 /// What every direct call passes and how its result is used, by this function's own decisions:

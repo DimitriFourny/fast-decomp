@@ -119,6 +119,8 @@ pub struct UnifyStats {
     pub merged: u32,
     /// Candidate pairs refused because the layouts conflict.
     pub refused: u32,
+    /// Candidate pairs refused because they would make two classes one structure.
+    pub refused_classes: u32,
 }
 
 impl TypeTable {
@@ -222,6 +224,11 @@ pub fn unify<'r>(
     let mut queue: VecDeque<(u32, u32, bool)> =
         candidates.iter().map(|&(a, b)| (index(a), index(b), false)).collect();
     let mut parent: Vec<u32> = (0..tags.len() as u32).collect();
+    // Per component (at its root): its class tag, if it has one. Two classes are never one
+    // structure (a derived class contains its base, CLASSES.md part 2); a component with a class
+    // is named after it.
+    let mut class: Vec<u32> =
+        tags.iter().enumerate().map(|(i, t)| if t.class_id().is_some() { i as u32 } else { NO_TAG }).collect();
     while let Some((a, b, field)) = queue.pop_front() {
         if a == NO_TAG || b == NO_TAG {
             continue;
@@ -237,6 +244,11 @@ pub fn unify<'r>(
             core::cmp::Ordering::Equal if ra < rb => (ra, rb),
             core::cmp::Ordering::Equal => (rb, ra),
         };
+        let (cb, cs) = (class[big as usize], class[small as usize]);
+        if cb != NO_TAG && cs != NO_TAG {
+            stats.refused_classes += 1;
+            continue;
+        }
         if !compatible(&maps[big as usize], &maps[small as usize])
             || !(field || common(&maps[big as usize], &maps[small as usize]))
         {
@@ -254,6 +266,12 @@ pub fn unify<'r>(
         });
         parent[small as usize] = big;
         least[big as usize] = least[big as usize].min(least[small as usize]);
+        class[big as usize] = cb.min(cs);
+    }
+    for (root, &c) in class.iter().enumerate() {
+        if c != NO_TAG && super::infer::find(&mut parent, root as u32) == root as u32 {
+            least[root] = c;
+        }
     }
 
     // Components, named by their smallest tag, in tag order.
