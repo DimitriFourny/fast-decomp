@@ -104,6 +104,9 @@ impl Sink for MemorySink {
     }
 }
 
+/// The name of the C header every export ships with ([`fd_emit::PRELUDE`]).
+pub const PRELUDE_FILE: &str = "fd_prelude.h";
+
 /// Bytes of address space per bucket directory: 64 KiB of code holds at most a few thousand
 /// functions, so no directory gets huge even with half a million functions.
 const BUCKET_SHIFT: u32 = 16;
@@ -129,7 +132,8 @@ pub fn function_file(entry: Va, name: FuncName<'_>) -> String {
     path
 }
 
-/// One file per function under bucketed directories, plus `index.tsv` and `diagnostics.tsv`.
+/// One file per function under bucketed directories, plus `index.tsv`, `diagnostics.tsv` and
+/// `fd_prelude.h`.
 pub struct DirSink {
     root: PathBuf,
     bytes: AtomicU64,
@@ -181,6 +185,7 @@ impl Sink for DirSink {
             )?;
         }
         index.flush()?;
+        fs::write(self.root.join(PRELUDE_FILE), fd_emit::PRELUDE)?;
         let mut diag = BufWriter::new(File::create(self.root.join("diagnostics.tsv"))?);
         write_diagnostics(&mut diag, session, diagnostics)?;
         diag.flush()?;
@@ -214,7 +219,8 @@ fn tsv(text: &str) -> String {
     text.replace(['\t', '\n', '\r'], " ")
 }
 
-/// One `.c` file for the whole image, functions in address order. Workers append to a spool
+/// One `.c` file for the whole image, functions in address order, starting with
+/// `#include "fd_prelude.h"` (the header is written next to it). Workers append to a spool
 /// file each; `finish` copies the texts in address order and removes the spools.
 pub struct FileSink {
     path: PathBuf,
@@ -283,11 +289,15 @@ impl Sink for FileSink {
         }
         let mut out = BufWriter::with_capacity(1 << 20, File::create(&self.path)?);
         let header = format!(
-            "/* fast-decomp output: {} functions of a {:?} {:?} image, in address order */\n\n",
+            "/* fast-decomp output: {} functions of a {:?} {:?} image, in address order */\n\
+             #include \"{PRELUDE_FILE}\"\n\n",
             functions.len(),
             session.image().format(),
             session.image().arch()
         );
+        if self.path.file_name().is_some_and(|name| name != PRELUDE_FILE) {
+            fs::write(self.path.with_file_name(PRELUDE_FILE), fd_emit::PRELUDE)?;
+        }
         out.write_all(header.as_bytes())?;
         let mut written = header.len() as u64;
         let mut buffer = Vec::new();

@@ -57,17 +57,20 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "ir",
-        usage: "ir FILE (--function NAME | --address VA) [--stage lifted|ssa|opt] [--addresses] [--jobs N]",
-        about: "The IR of one function at a stage (default: opt, after simplification).\n\
-                --addresses keeps the machine address of every instruction.",
+        usage: "ir FILE (--function NAME | --address VA) [--stage lifted|ssa|opt|analyzed] [--addresses] [--jobs N]",
+        about: "The IR of one function at a stage (default: opt, after simplification; analyzed: after the\n\
+                stack analysis, what the C text is printed from). --addresses keeps the machine address\n\
+                of every instruction.",
         flags: &[("--function", true), ("--address", true), ("--stage", true), ("--addresses", false), JOBS],
         run: cmd_ir,
     },
     Command {
         name: "decompile",
         usage: "decompile FILE (--function NAME | --address VA) [--verify] [--seeds N] [--addresses] [--jobs N]",
-        about: "Decompiles one function to standard output. --verify runs every checker after\n\
-                every stage (--seeds N random states for the equivalence check, default 4).",
+        about: "Decompiles one function to C on standard output (the types and helpers it uses are\n\
+                in fd_prelude.h, which export writes). --verify runs every checker after every stage\n\
+                (--seeds N random states for the equivalence checks, default 4). --addresses ends\n\
+                every statement with the address of its machine instruction.",
         flags: &[
             ("--function", true),
             ("--address", true),
@@ -82,8 +85,9 @@ const COMMANDS: &[Command] = &[
         name: "export",
         usage: "export FILE --out PATH [--single-file] [--name SUBSTR] [--verify] [--seeds N] [--addresses] [--jobs N]",
         about: "Decompiles every function. PATH is a directory receiving functions/<bucket>/<address>_<name>.c,\n\
-                index.tsv and diagnostics.tsv; with --single-file PATH is one .c file holding every\n\
-                function in address order. --name restricts to names containing SUBSTR.",
+                index.tsv, diagnostics.tsv and fd_prelude.h; with --single-file PATH is one .c file\n\
+                holding every function in address order (fd_prelude.h is written next to it).\n\
+                --name restricts to names containing SUBSTR.",
         flags: &[
             ("--out", true),
             ("--single-file", false),
@@ -107,9 +111,11 @@ const COMMANDS: &[Command] = &[
     Command {
         name: "selfcheck",
         usage: "selfcheck FILE [--sample N] [--seeds N] [--jobs N]",
-        about: "Runs every checker (IR verifier after lift, SSA and simplification; equivalence of\n\
-                lifted and optimized IR on --seeds random states, default 4; region verifier) over\n\
-                all functions, or a deterministic sample of N. Exit code 1 on any failure.",
+        about: "Runs every checker (IR verifier after lift, SSA, simplification and analysis;\n\
+                equivalence of lifted and optimized IR, frame-aware equivalence of optimized and\n\
+                analyzed IR, AST against IR, each on --seeds random states, default 4; region\n\
+                verifier) over all functions, or a deterministic sample of N. Exit code 1 on any\n\
+                failure.",
         flags: &[("--sample", true), ("--seeds", true), JOBS],
         run: cmd_selfcheck,
     },
@@ -413,7 +419,12 @@ fn cmd_ir(args: &Args) -> Result<ExitCode, Failure> {
         "lifted" => IrStage::Lifted,
         "ssa" => IrStage::Ssa,
         "opt" => IrStage::Optimized,
-        other => return Err(usage_error(format!("--stage: expected lifted, ssa or opt, found `{other}`"))),
+        "analyzed" => IrStage::Analyzed,
+        other => {
+            return Err(usage_error(format!(
+                "--stage: expected lifted, ssa, opt or analyzed, found `{other}`"
+            )));
+        }
     };
     let session = open_session(args)?;
     let id = select(&session, args)?;

@@ -119,8 +119,10 @@ dependencies = [
 name = "fd-pipeline"
 version = "0.1.0"
 dependencies = [
+ "fd-analysis",
  "fd-core",
  "fd-discover",
+ "fd-emit",
  "fd-image",
  "fd-ir",
  "fd-libdata",
