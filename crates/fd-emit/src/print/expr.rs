@@ -155,6 +155,27 @@ impl Printer<'_> {
             };
             reprs.push(repr);
         }
+        // A constant the code reads or writes through is an address by its use: named when the
+        // resolver knows what is there.
+        let accessed = |reprs: &mut Vec<Repr>, addr: ExprId| {
+            if let Expr::Const(imm) = ast.expr(addr)
+                && reprs.get(addr.index()) == Some(&Repr::Lit)
+                && ast.ty(addr).bits() == u32::from(input.func.isa().ptr_bits)
+                && input.names.accessed_address(Va(imm)) != AddressKind::Unknown
+            {
+                reprs[addr.index()] = Repr::P;
+            }
+        };
+        for node in ast.exprs.iter() {
+            if let Expr::Load(addr) = node.expr {
+                accessed(reprs, addr);
+            }
+        }
+        for node in ast.stmts.iter() {
+            if let crate::ast::Stmt::Store { addr, .. } = node.stmt {
+                accessed(reprs, addr);
+            }
+        }
     }
 
     #[inline]

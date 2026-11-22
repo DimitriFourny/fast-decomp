@@ -62,6 +62,14 @@ impl Names for ImageNames<'_> {
         identifier(symbol.name)
     }
 
+    fn accessed_address(&self, va: Va) -> fd_emit::AddressKind {
+        match self.image.mapping_at(va.0) {
+            Some(mapping) if mapping.perm.executable() => fd_emit::AddressKind::Code,
+            Some(_) => fd_emit::AddressKind::Data,
+            None => fd_emit::AddressKind::Unknown,
+        }
+    }
+
     fn string_literal(&self, va: Va) -> Option<&[u8]> {
         let mapping = self.image.mapping_at(va.0)?;
         if !mapping.perm.readable() || mapping.perm.writable() || mapping.perm.executable() {

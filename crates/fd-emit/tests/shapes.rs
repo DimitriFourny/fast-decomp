@@ -1040,3 +1040,32 @@ fn rotated_loop_variants() {
     }
     assert_eq!(rotated, 64);
 }
+
+/// A constant the code loads from or stores to is an address by that use: with a resolver that
+/// knows the address is data, it prints as `&g_<hex>` (cast where an integer is needed).
+#[test]
+fn accessed_constant_addresses_are_named() {
+    struct Mapped;
+    impl Names for Mapped {
+        fn accessed_address(&self, va: Va) -> AddressKind {
+            if (0x20a0..0x3000).contains(&va.0) { AddressKind::Data } else { AddressKind::Unknown }
+        }
+    }
+    let text = support::emit_with(
+        "func @0x1000 isa=test form=ssa {
+         b0:
+           v0:64 = const 0x20a0
+           v1:64 = load v0
+           v2:64 = const 0x20b0
+           store v2, v1
+           v3:64 = const 0x20c0
+           return [r0=v3]
+         }",
+        &Facts::default(),
+        &Mapped,
+        EmitOptions::default(),
+    );
+    assert!(text.contains("*(uint64_u *)&g_20b0 = *(uint64_u *)&g_20a0;"), "{text}");
+    // Only used as a number: stays a number.
+    assert!(text.contains("return /*r0*/ 8384;"), "{text}");
+}

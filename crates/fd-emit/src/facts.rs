@@ -168,6 +168,14 @@ pub trait Names {
         AddressKind::Unknown
     }
 
+    /// What the constant address `va` is when the code reads or writes memory there (the
+    /// constant is then an address by its use, unlike a constant that only might be one). A
+    /// resolver answers `Data` for an address in the image's data (`*(double_u *)&g_20a0`); the
+    /// default is [`address_kind`](Self::address_kind).
+    fn accessed_address(&self, va: Va) -> AddressKind {
+        self.address_kind(va)
+    }
+
     /// The mnemonic of the machine instruction at `va`, for the marker of an unknown effect.
     fn mnemonic(&self, _va: Va) -> Option<&str> {
         None
