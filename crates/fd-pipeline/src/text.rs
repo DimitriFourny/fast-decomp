@@ -113,6 +113,9 @@ fn role(out: &mut String, session: &Session, id: FuncId) {
                 offset / 8
             );
         }
+        Some(Thunk::JumpRax) => out.push_str(
+            " * thunk: jumps to the address in rax (Control Flow Guard's dispatch without the check); calls of it are shown as calls through rax\n",
+        ),
         None => {}
     }
 }

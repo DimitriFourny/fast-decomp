@@ -111,6 +111,9 @@ pub struct Session {
     pub(crate) imports: ImportSpecs,
     /// (function, index into `imports`' own prototypes), sorted by function.
     pub(crate) own_protos: Vec<(FuncId, u32)>,
+    /// Entries of the functions that are `jmp rax` (`fd_discover::Thunk::JumpRax`), sorted: calls
+    /// of them are lifted as calls through `rax`.
+    pub(crate) through_rax: Vec<Va>,
     /// Per import: the C declaration line an import thunk's text shows, built on first use.
     thunk_decls: Vec<OnceLock<String>>,
     /// What the image alone says about its data (string runs, vtable runs), built on first use.
@@ -160,6 +163,11 @@ impl Session {
         let mut imports = ImportSpecs::build(&image, library, abi);
         imports.recognise_helpers(&program, analysis.cookie_checks(), abi);
         let own_protos = imports.own_prototypes(&program, &image, library, abi);
+        let through_rax: Vec<Va> = program
+            .functions()
+            .filter(|f| f.thunk() == Some(fd_discover::Thunk::JumpRax))
+            .map(|f| f.entry())
+            .collect();
         Ok(Session {
             image,
             program,
@@ -174,6 +182,7 @@ impl Session {
             thunk_decls: (0..image_imports).map(|_| OnceLock::new()).collect(),
             imports,
             own_protos,
+            through_rax,
             statics: OnceLock::new(),
             data: OnceLock::new(),
             statics_time: OnceLock::new(),

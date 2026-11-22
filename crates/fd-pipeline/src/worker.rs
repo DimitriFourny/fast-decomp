@@ -711,7 +711,8 @@ impl Worker {
             component,
             &self.resolver,
         );
-        let options = LiftOptions { all_flags: false, resolver: Some(&resolver) };
+        let options =
+            LiftOptions { all_flags: false, resolver: Some(&resolver), through_rax: &session.through_rax };
         self.stats.lift =
             fd_x86::lift_with(&self.graph, &code, session.abi(), &options, &mut self.func, &mut self.lift);
         self.written = written_registers(&self.func);
