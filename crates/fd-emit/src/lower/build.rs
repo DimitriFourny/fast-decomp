@@ -42,6 +42,7 @@ impl Lower<'_, '_> {
         t.frame_uses.clear();
         t.read_count.clear();
         self.ast.label_refs.resize(func.num_blocks(), 0);
+        self.ast.label_kinds.resize(func.num_blocks(), 0);
         for block in func.blocks() {
             for edge in func.block_succs(block) {
                 if let Transfer::Break(node) = regions.transfer(edge)
@@ -589,6 +590,12 @@ impl Lower<'_, '_> {
         }
     }
 
+    fn label_kind(&mut self, block: Block, kind: u8) {
+        if let Some(kinds) = self.ast.label_kinds.get_mut(block.index()) {
+            *kinds |= kind;
+        }
+    }
+
     fn goto(&mut self, block: Block, va: Va, out: &mut Body) {
         if let Some(count) = self.ast.label_refs.get_mut(block.index()) {
             *count += 1;
@@ -736,8 +743,16 @@ impl Lower<'_, '_> {
             Transfer::Continue(node) => {
                 let target = self.regions.loop_info(node).map_or(target, |info| info.continue_target);
                 self.goto(target, va, out);
+                self.label_kind(target, crate::ast::LABEL_CONTINUE);
             }
-            Transfer::Break(_) | Transfer::Goto | Transfer::Unset => self.goto(target, va, out),
+            Transfer::Break(_) => {
+                self.goto(target, va, out);
+                self.label_kind(target, crate::ast::LABEL_BREAK);
+            }
+            Transfer::Goto | Transfer::Unset => {
+                self.goto(target, va, out);
+                self.label_kind(target, crate::ast::LABEL_PLAIN);
+            }
         }
     }
 

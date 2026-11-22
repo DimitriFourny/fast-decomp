@@ -366,7 +366,10 @@ parameters with `// = rbx at entry`, locals grouped by type in order of first ap
 objects), a blank line, the body, the blocks the entry does not reach under
 `// not reached from the entry:`. Locals are `v1, v2, …` in order of first appearance in the text;
 inputs are named after their register (`rdi`) or `a<n>`/the fact name; labels `L_<hex address>`
-(`_b<n>` when two blocks share an address, `L_b<n>` for synthetic blocks). No trailing whitespace.
+(`_b<n>` when two blocks share an address, `L_b<n>` for synthetic blocks), `break_<hex address>`
+when every jump to the label is a `break` out of more than the innermost loop or switch (the
+label stands right after the construct it leaves), `continue_<hex address>` when every one is a
+`continue` C cannot write (C labels have their own name space). No trailing whitespace.
 
 **The frame.** `entry sp + c` is the address of frame offset `c`. Accesses through such an address
 form objects: overlapping or mixed-width accesses merge into one byte array (`uint8_t local_20[12]`,

@@ -135,7 +135,7 @@ b0:
 
 ## decompile
 
-`decompile FILE (--function NAME | --address VA) [--verify] [--seeds N] [--addresses]`: one
+`decompile FILE (--function NAME | --address VA) [--verify] [--seeds N] [--addresses] [--no-unthread]`: one
 function to standard output, exactly the text `export` writes for it: a C comment header (calls,
 tail calls, structure counters, the premises the stack analysis used, diagnostics), then the
 function in C from `fd-emit` ([EMIT.md](EMIT.md)), in the raw presentation (no analysis facts
@@ -173,11 +173,14 @@ for names the emitter uses itself (`v1_`, `rdi_`); the header shows the demangle
 one with its source and the C name, and the debug information's prototype when there is one.
 
 `--verify` runs every checker after every stage (see `selfcheck`); a failure is listed in the
-header's diagnostics, the state is `verify-failed` and the exit code 1.
+header's diagnostics, the state is `verify-failed` and the exit code 1. `--no-unthread` (also on
+`export`, `bench` and `selfcheck`) structures the IR without the rewrites that undo jump
+threading (OPT.md section 5), for comparisons.
 
 ## export
 
-`export FILE --out PATH [--single-file] [--name SUBSTR] [--verify] [--seeds N] [--addresses]`:
+`export FILE --out PATH [--single-file] [--name SUBSTR] [--verify] [--seeds N] [--addresses]
+[--no-unthread]`:
 every function (or those whose name contains `SUBSTR`, case-insensitive).
 
 - Default: `PATH` is a directory receiving `functions/<bucket>/<address>_<name>.c` (bucket = the
@@ -271,7 +274,7 @@ table	class	evidence	slot	function	name	installers	class_raw	c_name
 
 ## bench
 
-`bench FILE [--jobs N] [--repeat N] [--json] [--no-demand] [--no-types]`: load, discovery and every function into a null
+`bench FILE [--jobs N] [--repeat N] [--json] [--no-demand] [--no-types] [--no-unthread]`: load, discovery and every function into a null
 sink; prints the wall time per phase (`names`: reading debug information and building the name
 table, what it adds to the run), the thread time per stage and of the driver, the critical
 path, the process CPU time, functions/s, machine instructions/s, peak RSS, output size, and the
@@ -310,7 +313,7 @@ not understood: 0 unlifted instructions, 55 unresolved indirect jumps, 0 unknown
 
 ## selfcheck
 
-`selfcheck FILE [--sample N] [--seeds N]`: the checked pipeline over every function, or over a
+`selfcheck FILE [--sample N] [--seeds N] [--no-unthread]`: the checked pipeline over every function, or over a
 deterministic sample of N (the functions with the smallest hash of their address): the IR
 verifier after lifting, after SSA construction, after simplification and after the analysis; the
 equivalence of the lifted and the optimized IR in the interpreter on `--seeds` random states

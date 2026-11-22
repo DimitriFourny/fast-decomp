@@ -6,7 +6,8 @@ the premises of [DESIGN.md](DESIGN.md) where stated. The crate is ISA-neutral: e
 registers comes from the function's `IsaDesc` and its sites.
 
 Code: `crates/fd-opt/src/` (`ssa.rs` construction, `params.rs` redundant parameters, `simplify/` the
-rules by family, `equiv.rs` equivalence checking, `gen.rs` random programs).
+rules by family, `equiv.rs` equivalence checking, `gen.rs` random programs; `unthread.rs`,
+`merge.rs`, `split.rs`, `cond.rs`, `undo.rs` the CFG rewrites in front of structuring, section 5).
 
 ```rust
 let mut scratch = OptScratch::new();                 // one per worker thread, reused for every function
@@ -449,7 +450,162 @@ a wrapping global allocator; column `allocs`). Memory: the function itself (IR.m
 instruction plus pools) and for construction `4 × blocks × registers` bytes of definition table plus
 4 bytes per instruction.
 
-## 5. Limits
+## 5. CFG rewrites in front of structuring (`unthread`)
+
+Compilers thread jumps (a path on which the outcome of a later test is known jumps straight to
+the arm that test would take) and duplicate tails (a test is copied into the paths that lead to
+it). Both leave joins that cross, which C prints with `goto`. Measured on SQLite 3.54.1 built
+with the corpus' own command line and gcc 14: `-O2` gives 5,233 C gotos, `-O2 -fno-thread-jumps`
+3,303, `-O2` without threading, DOM/VRP threading and cross-jumping 3,074 (STRUCTURE.md section
+5). This section's pass takes the compiler's transformations back where that makes the tree
+better. Code: `unthread.rs` (the driver and the redirects), `merge.rs`, `split.rs`, `cond.rs`
+(deciding a test on a path), `undo.rs` (taking rewrites back).
+
+```rust
+let mut scratch = UnthreadScratch::new();                      // one per worker thread, reused
+let stats = fd_opt::unthread(&mut func, &mut scratch);         // merges and redirects, to a fixpoint
+// what the pipeline runs: rewrites kept only when the tree improves; cfg, dom, regions left current
+let stats = fd_opt::unthread_structured(&mut func, &mut scratch, &mut cfg, &mut dom, &mut regions, &mut st);
+for pairs in scratch.copies().blocks() { /* (instruction, copy) of each copied block */ }
+```
+
+The input is any verifier-clean SSA function; the output is verifier-clean and equivalent
+(IR.md section 8; no trace relaxation is needed). Instructions are added and removed, none is
+renumbered: the pass runs after the analysis, whose facts are keyed by instruction id, and the
+pipeline gives each copy made by node splitting the facts of its original
+(`UnthreadScratch::copies`). In steady state nothing is allocated.
+
+### Merging duplicated tests (`merge.rs`)
+
+Two or more blocks whose terminators are `branch`es to the same two blocks (in either order) and
+whose ends compute the same thing are given one common end: a new block `J` receives the end
+of the first of them (moved, ids kept), the others lose theirs, all jump to `J`, and `J` takes
+as parameters the values in which the ends differ. The end is the longest run of instructions
+before the branch, paired from the branch up, such that
+
+- paired instructions have the same operation, sub-kind, type and aux word (constants: the same
+  value); the two conditions may be comparisons with inverse predicates when the targets are the
+  other way round;
+- every instruction is pure and cannot trap, or is a `Load` (`Undef`, projections, `EntryReg`,
+  `Shuffle` are not moved), and no value it defines is used outside its block except as an
+  argument of the block's own branch;
+- the branch condition is in the end (a merged block that tests a parameter would only say which
+  path came in);
+- operands correspond: values of the end pair with the paired instruction's, values from outside
+  are the same in all blocks, or become a parameter of `J` (one per distinct column of values;
+  equal constants defined outside are copied into `J`, different constants are refused).
+
+It is done only when one of the two targets then has `J` as its only way in (it becomes an arm
+of the merged test). **Validity**: each block executes its own instructions up to the cut, then
+jumps to `J`, which executes the same operations on the same values (the parameters receive
+exactly the values the moved instructions read) in the same order, then the same branch with
+the same arguments. Nothing executes between the cut and `J`, so a `Load` reads the same memory.
+The moved values were used only in their block and its branch, so nothing else sees them move.
+Every operand of `J` is a parameter, a value of `J`, or a value used by all blocks of the class,
+whose definition dominates all of them and therefore `J`.
+
+### Redirects (`unthread.rs`)
+
+An edge `e: S → T` is sent to a block `J` (instead of `T`) with arguments `A` for `J`'s parameters
+when
+
+1. `J` ends in a `branch` with an edge `eT` to `T` (and not both edges to `T`);
+2. `J` may run again on a path that skipped it (`cond::retestable`): every instruction before
+   its branch is pure and cannot trap or is a `Load`, and every value it defines that is used
+   outside `J` is *invariant*: computed only from constants, values of the entry block (when no
+   edge enters the entry) and other invariant values of `J`;
+3. `J` does not dominate `S`, and `idom(J)` dominates `S`;
+4. the new edge closes no cycle without a back edge (`J` does not reach `S` along edges whose
+   target does not dominate their source; a search of at most 512 blocks, refused when cut);
+5. on `e`, `J`'s branch takes `eT`, decided by `cond::CondEval`: `J`'s instructions are
+   evaluated with `fd_ir::eval_small` from constants, the arguments `A`, and *facts* known at the
+   end of `S`: the outcome of `S`'s own branch when `e` is one of its edges, and the outcome of
+   every branch whose edge enters a block that dominates `S` and is entered only from that edge
+   (back edges into it aside). An instruction equal to a fact's (same operation and operands) has
+   its value. A `Load` is never evaluated;
+6. `eT` passes what `e` passes: at each position, the same value from outside `J`, or a
+   parameter of `J` whose argument in `A` is `e`'s value there. Parameters this does not fix are
+   chosen: one that decides the branch gets the first of 0, 1, all ones and the constants of `J`
+   (and their neighbours) that gives `eT`; one that does not matter gets an argument another edge
+   into `J` passes and that dominates `S` (so that it coalesces), else 0;
+7. `T` is not a tail (everything reachable from it within 8 blocks ends the function: jumps there
+   are copies already), and every other way into `T` is `J`'s edge or another redirect to `J`
+   (`T` becomes an arm of `J`; measured, redirects to targets that keep other ways in add more
+   gotos than they remove).
+
+All redirects of a round are planned on one graph and applied together; one whose decision read
+a parameter of another redirect's test is dropped.
+
+**Validity.** On an execution that takes `e`, the old program goes to `T` with `e`'s arguments.
+The new one goes to `J` with `A`; `J`'s instructions read nothing that changes (pure, its loads
+are dead or feed only the branch, and only memory is read), its branch takes `eT` by 5 (the
+facts are true there: a branch value is defined in a block dominating the branch, and every path
+to `S` crosses the fact's edge after the branch last ran), and `eT` passes `e`'s arguments by 6;
+so `T` is entered with the same values. What `J` defined differs from what the old program had:
+its invariant values are equal anyway; its other values are used only in `J`; its parameters are
+read only where `J` dominates, and by 3 any path from `T` to such a read re-enters `J` first
+(else, prefixed with a path to `S` that avoids `J`, it would reach the read without `J`), and the
+re-entry assigns them as in the old program. Dominance: adding `S → J` keeps every dominance
+relation when `idom(J)` dominates `S` (a new path is a path to `S`, then `J`, then an old path;
+a block that dominated `J` dominates `idom(J)`, hence `S`; one that did not lies on every old
+path from `J` onwards); removing `e` only adds relations. For a batch the same holds by
+induction on the new edges of a path, with every condition checked on the original graph; the
+argument about parameters needs only that no read of a redirect target's parameter is new,
+which the dropped conflicts ensure. Condition 4 keeps the graph reducible where it was: the new
+edge is not a back edge and the forward graph stays acyclic.
+
+### Node splitting (`split.rs`, in `unthread_structured` only)
+
+A *join* is copied once per predecessor beyond the first, each copy entered by one of them, when
+it has 2 to 8 predecessors, all by forward edges; it ends in a `jump` to another join; it holds
+at most 16 instructions besides parameters and its jump, none an `Undef` (one unknown value per
+instruction: a copy would be another), a `Shuffle` or an `EntryReg`; and none of its values or
+parameters is used outside it except by its jump. Effects are allowed: in every execution a copy
+runs exactly when the original would have, once. Calls and other site instructions get their own
+site and operand storage. **Validity**: an execution entering through predecessor `P` runs the
+copy for `P`, the same instructions on the same values in the same order, and jumps to the same
+target with the corresponding arguments; no use of the join's values outside it exists to
+re-route. Each copy has one predecessor, which dominates it, so every value it reads still
+dominates it.
+
+Only joins a `goto` crosses are copied: in the tree before the round, a block that a jump C
+prints as `goto` enters, or one that jumps to the target of such a jump without being that jump
+(the `goto` skips it). Measured on `sqlite-gcc-O2` with every candidate tried alone: the other
+candidates help one time in thirty, a join whose own jump is the `goto` one time in eight, these
+one time in two.
+
+### The structured driver (`unthread_structured`)
+
+1. Structure the function; without a jump C prints as `goto`, stop.
+2. *Phase A*: one round of merges and redirects, limited to what jumps C prints as `goto` go to
+   (the labelled blocks). Structure again; keep the round when the tree has fewer C gotos (then
+   fewer labels), else take it back.
+3. *Phase B*, at most two rounds: copy every crossed join of the current tree (budget: a quarter
+   of the function's instructions in all), structure, keep when the tree is better, else take it
+   back and stop.
+
+Every rewrite is logged (`undo.rs`: edge targets and arguments, replaced operands, created
+instructions, parameters and blocks, instructions moved out of a block); taking a phase back
+replays the log backwards, keeping it turns the detached instructions into tombstones. So no
+function's tree gets more gotos (or, at as many, more labels) than without the pass, by
+construction; the price is one or two more structurings of the functions that have gotos.
+`structure` stays total and deterministic: every order is block or edge order.
+
+### Tests
+
+`tests/unthread_rules.rs`: each rewrite in the text form, positive and negative (an effect in
+the test, a test on a load, arguments that differ, a test dominating the edge, different
+constants, an effect between test and branch, a join without a goto), each verified, compared
+on 64 states and checked to be a fixpoint. `tests/unthread.rs`: 1,500 programs of `fd_opt::gen`
+and 2,000 generated *threaded programs* (chains of `if`s that set a flag tested after the join,
+with arms threaded to the arm their flag decides or the test copied into them), both entry
+points, verifier, V3 on 8 to 16 states, fixpoint, the tree left verified and not worse; with
+`FD_CORPUS`, the same on every function of `sqlite-gcc-O2`, `lua-gcc-O2` and `m-pe-O2.exe`
+(2,985 functions). The deep run (`deep_sweep`, ignored, through `tools/heavy`) does 100,000
+programs of each kind on 12 to 24 states. In the pipeline, `--verify` (and `selfcheck`) checks
+the function before and after the pass with V3 and the IR verifier (`verify(unthread)`).
+
+## 6. Limits
 
 - Nothing here knows about the stack, calls or types: stack slots are not promoted (a `push`/`pop` pair
   stays a store and a load), snapshots are narrowed only by the P1 `call` rule, `rsp` arithmetic is only
