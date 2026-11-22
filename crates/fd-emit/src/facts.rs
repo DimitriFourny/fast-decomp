@@ -39,7 +39,7 @@ pub struct StructFact<'a> {
 pub struct FieldFact<'a> {
     pub offset: u32,
     pub bits: u16,
-    /// `None` prints `field_0x<offset>`.
+    /// `None` prints `f0x<offset>_<bits>`.
     pub name: Option<&'a str>,
 }
 

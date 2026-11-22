@@ -863,10 +863,10 @@ fn field_names() {
         fd_analysis::types::field_name(&mut s, offset, bits);
         s
     };
-    assert_eq!(name(8, 64), "field_0x8");
-    assert_eq!(name(8, 32), "field_0x8_32");
-    assert_eq!(name(0xc, 32), "field_0xc");
-    assert_eq!(name(0, 64), "field_0x0");
-    assert_eq!(name(3, 8), "field_0x3");
-    assert_eq!(name(2, 8), "field_0x2_8");
+    assert_eq!(name(8, 64), "f0x8_64");
+    assert_eq!(name(8, 32), "f0x8_32");
+    assert_eq!(name(0xc, 32), "f0xc_32");
+    assert_eq!(name(0, 64), "f0x0_64");
+    assert_eq!(name(3, 8), "f0x3_8");
+    assert_eq!(name(0x2e, 16), "f0x2e_16");
 }

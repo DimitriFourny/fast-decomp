@@ -367,21 +367,11 @@ pub struct TypeContext<'a> {
 }
 
 /// The field name the text uses for an access of `bits` at `offset`: a function of the two
-/// only, so that every function's view of one structure agrees with every other's.
-/// `field_0x<offset>` when the width is the natural one for the offset's alignment (64 bits at a
-/// multiple of 8, 32 at a multiple of 4, ...), `field_0x<offset>_<bits>` otherwise.
+/// only, so that every function's view of one structure agrees with every other's, and the same
+/// form for every field: `f0x<offset>_<bits>` (`p->f0x20_64`, `p->f0x0_32`, `p->f0x2e_8`).
 pub fn field_name(out: &mut String, offset: u32, bits: u16) {
     use core::fmt::Write;
-    let _ = write!(out, "field_0x{offset:x}");
-    if bits != natural_bits(offset) {
-        let _ = write!(out, "_{bits}");
-    }
-}
-
-/// See [`field_name`].
-pub fn natural_bits(offset: u32) -> u16 {
-    let align = if offset == 0 { 8 } else { 1u32 << offset.trailing_zeros().min(3) };
-    (align * 8) as u16
+    let _ = write!(out, "f0x{offset:x}_{bits}");
 }
 
 /// The tie between the integer and the vector result register (INTERFACE.md section 3): every

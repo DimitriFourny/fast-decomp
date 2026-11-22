@@ -2,7 +2,7 @@
 //! stage (`fd_analysis::interface::Interface`, INTERFACE.md section 3) the parameters, the
 //! result, every call's arguments and results and the `likely` marks; from the type stage
 //! (`fd_analysis::types::Types`, TYPES.md) the types of the parameters, the result and the values
-//! the text keeps in variables, and the structures their pointers reach (`p->field_0x8`).
+//! the text keeps in variables, and the structures their pointers reach (`p->f0x8_64`).
 //!
 //! A parameter narrower than its register gets `TypeHint::Int` of its width (fd-emit declares
 //! it so when nothing reads more; signed when the type stage says so, else `Bits`), an argument

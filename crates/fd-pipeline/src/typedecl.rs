@@ -2,7 +2,7 @@
 //! its text, and the whole program's merged structures (`types.h`).
 //!
 //! A declaration makes every field byte-exact, which is what lets the emitter print
-//! `p->field_0x8` for `*(uint64_t *)((char *)p + 8)`: the structure is packed (no padding the
+//! `p->f0x8_64` for `*(uint64_t *)((char *)p + 8)`: the structure is packed (no padding the
 //! compiler chooses), gaps are explicit byte arrays, fields that overlap go into different
 //! members of an anonymous union of packed structures (each padded from offset 0), and a static
 //! assertion checks the size. Every field has the unsigned integer type of its width, the type
@@ -65,6 +65,14 @@ pub(crate) fn write_views(out: &mut String, types: &Types, records: &Records, s:
         }
         s.fields.sort_unstable_by_key(|f| (f.offset, f.bits));
         s.fields.dedup_by_key(|f| (f.offset, f.bits));
+        // A structure the function only passes on (its tag comes from a callee): its fields are
+        // where it is accessed, so here it is declared, not defined.
+        if s.fields.is_empty() && size == 0 {
+            out.push_str("struct ");
+            struct_name(out, view.tag, library_name(records, view.tag));
+            out.push_str("; /* likely: accessed elsewhere (types.h) */\n\n");
+            continue;
+        }
         write_struct(out, view.tag, records, s, size, "likely: the fields this function accesses");
     }
 }
@@ -79,6 +87,9 @@ pub(crate) fn write_table(out: &mut String, table: &TypeTable, records: &Records
     );
     out.push('\n');
     let mut scratch = DeclScratch::default();
+    // Structures of identical layout (different components the merge kept apart): the first one
+    // is declared, the others name it. By the hash of the body, then its bytes.
+    let mut layouts: std::collections::HashMap<u64, Vec<(Tag, usize, usize, u32)>> = Default::default();
     for st in &table.structs {
         scratch.fields.clear();
         for f in table.struct_fields(st) {
@@ -105,7 +116,27 @@ pub(crate) fn write_table(out: &mut String, table: &TypeTable, records: &Records
         } else {
             format!("likely; also {} other tags", table.struct_aliases(st).len())
         };
-        write_struct(out, st.tag, records, &mut scratch, size, &note);
+        let start = out.len();
+        let (body, extent) = write_struct(out, st.tag, records, &mut scratch, size, &note);
+        if st.tag.record().is_none() {
+            let hash = hash_of(&out[body.clone()]) ^ u64::from(extent);
+            let same = layouts.get(&hash).and_then(|seen| {
+                seen.iter()
+                    .find(|&&(_, at, len, size)| size == extent && out.get(at..at + len) == out.get(body.clone()))
+                    .map(|s| s.0)
+            });
+            match same {
+                Some(first) => {
+                    out.truncate(start);
+                    out.push_str("#define ");
+                    struct_name(out, st.tag, None);
+                    out.push(' ');
+                    struct_name(out, first, None);
+                    out.push_str(" /* same layout */\n");
+                }
+                None => layouts.entry(hash).or_default().push((st.tag, body.start, body.len(), extent)),
+            }
+        }
         for &alias in table.struct_aliases(st) {
             out.push_str("#define ");
             struct_name(out, alias, library_name(records, alias));
@@ -123,8 +154,23 @@ fn library_name(records: &Records, tag: Tag) -> Option<&str> {
     tag.record().and_then(|r| records.get(r)).map(|r| r.name)
 }
 
-/// One structure: packed, padded, overlapping fields in union lanes, size asserted.
-fn write_struct(out: &mut String, tag: Tag, records: &Records, s: &mut DeclScratch, size: u32, note: &str) {
+fn hash_of(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// One structure: packed, padded, overlapping fields in union lanes, size asserted. Returns the
+/// range of `out` that holds the members, and the size: what makes the layout.
+fn write_struct(
+    out: &mut String,
+    tag: Tag,
+    records: &Records,
+    s: &mut DeclScratch,
+    size: u32,
+    note: &str,
+) -> (std::ops::Range<usize>, u32) {
     // Lanes: first fit of the fields (sorted by offset) into non-overlapping sequences.
     s.lane_of.clear();
     s.ends.clear();
@@ -145,6 +191,7 @@ fn write_struct(out: &mut String, tag: Tag, records: &Records, s: &mut DeclScrat
     out.push_str("struct ");
     struct_name(out, tag, library_name(records, tag));
     let _ = writeln!(out, " {{ /* {note} */");
+    let body = out.len();
     if s.ends.len() <= 1 {
         write_lane(out, s, 0, extent, 1, records);
     } else {
@@ -157,11 +204,11 @@ fn write_struct(out: &mut String, tag: Tag, records: &Records, s: &mut DeclScrat
         }
         out.push_str("    };\n");
     }
+    let members = body..out.len();
     out.push_str("} __attribute__((packed));\n_Static_assert(sizeof(struct ");
     struct_name(out, tag, library_name(records, tag));
-    let _ = write!(out, ") == {extent}, \"layout of ");
-    struct_name(out, tag, library_name(records, tag));
-    out.push_str("\");\n\n");
+    let _ = writeln!(out, ") == {extent}, \"\");\n");
+    (members, extent)
 }
 
 /// The fields of one lane at their offsets, gaps as byte arrays, up to `end`.

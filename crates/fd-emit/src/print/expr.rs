@@ -1245,8 +1245,10 @@ impl Printer<'_> {
         match field.name.filter(|name| text::is_identifier(name)) {
             Some(name) => self.out.push_str(name),
             None => {
-                self.out.push_str("field_0x");
+                self.out.push_str("f0x");
                 text::hex_digits(self.out, offset);
+                self.out.push('_');
+                text::dec(self.out, u64::from(bits));
             }
         }
         true

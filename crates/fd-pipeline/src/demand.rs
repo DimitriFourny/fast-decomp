@@ -18,10 +18,15 @@ pub(crate) struct DemandRecord {
     /// Functions whose address the function uses as a value.
     pub(crate) taken: Box<[FuncId]>,
     pub(crate) sensitive: bool,
-    /// Per direct call of a callee with a summary: what the function passes and how it uses the
-    /// result (kind demand, TYPES.md section 3a).
-    pub(crate) kinds: Box<[(FuncId, CallKinds)]>,
+    /// Per direct call of a callee with a summary that shows something: what the function passes
+    /// and how it uses the result (kind demand, TYPES.md section 3a).
+    pub(crate) kinds: Box<[CallKind]>,
 }
+
+/// [`CallKinds`] in the record's compact form: callee, pointer and other argument slots, result
+/// use (1 pointer, 2 other, 0 none).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CallKind(FuncId, u16, u16, u8);
 
 impl DemandRecord {
     pub(crate) fn new(
@@ -33,7 +38,18 @@ impl DemandRecord {
     ) -> Self {
         let uses = uses.iter().filter_map(|&(t, u)| program.function_at(t).map(|f| (f, u))).collect();
         let taken = addresses.iter().filter_map(|&a| program.function_at(Va(a))).collect();
-        let kinds = kinds.iter().filter_map(|k| program.function_at(k.target).map(|f| (f, *k))).collect();
+        let kinds = kinds
+            .iter()
+            .filter(|k| k.ptr_args | k.other_args != 0 || k.result.is_some())
+            .filter_map(|k| {
+                let result = match k.result {
+                    Some(true) => 1,
+                    Some(false) => 2,
+                    None => 0,
+                };
+                program.function_at(k.target).map(|f| CallKind(f, k.ptr_args, k.other_args, result))
+            })
+            .collect();
         DemandRecord { uses, taken, sensitive, kinds }
     }
 }
@@ -48,18 +64,18 @@ pub(crate) fn kinds(n: usize, records: &[Option<&DemandRecord>]) -> Vec<KindDema
     let mut ptr = vec![0u16; n];
     let mut other = vec![0u16; n];
     for record in records.iter().flatten() {
-        for &(callee, kinds) in record.kinds.iter() {
+        for &CallKind(callee, ptr_args, other_args, use_) in record.kinds.iter() {
             let f = callee.index();
             if f >= n {
                 continue;
             }
-            match kinds.result {
-                Some(true) => result[f].0 += 1,
-                Some(false) => result[f].1 += 1,
-                None => {}
+            match use_ {
+                1 => result[f].0 += 1,
+                2 => result[f].1 += 1,
+                _ => {}
             }
-            ptr[f] |= kinds.ptr_args;
-            other[f] |= kinds.other_args;
+            ptr[f] |= ptr_args;
+            other[f] |= other_args;
         }
     }
     (0..n)
