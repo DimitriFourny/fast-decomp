@@ -193,3 +193,39 @@ fn win64_stack_arguments_shared_calls_and_wide_strings() {
     let parse = parse.expect("parse_digit");
     assert_eq!((parse.sites, parse.files[0].first, parse.files[0].last), (2, 28, 29));
 }
+
+/// Mutants of the Win64 fixture (bytes of the file replaced at random, 300 mutants of 64 bytes
+/// each): the scan and the rules never panic.
+#[test]
+fn mutants_do_not_panic() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/reporters_pe.exe");
+    let bytes = std::fs::read(&path).expect("read");
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().expect("a pool");
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    let mut built = 0;
+    for _ in 0..300 {
+        let mut copy = bytes.clone();
+        // Past the headers, so that most mutants still load.
+        for _ in 0..64 {
+            let at = 0x400 + (next() as usize) % (copy.len() - 0x400);
+            copy[at] = next() as u8;
+        }
+        let Ok(image) = Image::parse(copy) else { continue };
+        let Ok(program) = pool.install(|| fd_discover::discover(&image, &fd_discover::Options::default())) else {
+            continue;
+        };
+        let view = fd_data::View::of(&image, program.functions().map(|f| f.entry().0));
+        let runs = pool.install(|| fd_data::strings::scan(&view));
+        let input = Input { view: &view, runs: &runs, program: &program, convention: fd_names::strnames::WIN64 };
+        let names = pool.install(|| StringNames::build(&input));
+        built += 1;
+        assert!(names.functions.windows(2).all(|w| w[0].function < w[1].function));
+    }
+    assert!(built > 100, "{built} mutants built");
+}

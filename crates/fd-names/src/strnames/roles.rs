@@ -339,3 +339,95 @@ impl<'a> Texts<'a> {
         id
     }
 }
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use fd_image::Perm;
+
+    /// A read-only region at 0x1000 holding `texts`, NUL-terminated, and their addresses.
+    pub(crate) fn strings(texts: &[&str]) -> (Vec<u8>, Vec<u64>) {
+        let mut bytes = Vec::new();
+        let mut at = Vec::new();
+        for t in texts {
+            at.push(0x1000 + bytes.len() as u64);
+            bytes.extend_from_slice(t.as_bytes());
+            bytes.push(0);
+        }
+        (bytes, at)
+    }
+
+    pub(crate) fn view(bytes: &[u8]) -> View<'_> {
+        View::new(0).with_region(0x1000, bytes.len() as u64, bytes, Perm::R)
+    }
+
+    pub(crate) fn site(function: u32, va: u64, args: &[Arg]) -> Site {
+        let mut all = [Arg::Unknown; MAX_ARGS];
+        all[..args.len()].copy_from_slice(args);
+        Site { function: FuncId::from_u32(function), va, callee: Callee::Function(FuncId::from_u32(99)), tail: false, args: all }
+    }
+
+    #[test]
+    fn roles_of_an_error_function() {
+        let (bytes, at) = strings(&["scene/gui/control.cpp", "get_size", "set_size", "Condition is true.", "x.h"]);
+        let view = view(&bytes);
+        let mut texts = Texts::new(&view, &[]);
+        let sites: Vec<Site> = (0..6)
+            .map(|i| {
+                let name = if i % 2 == 0 { at[1] } else { at[2] };
+                let file = if i == 5 { at[4] } else { at[0] };
+                site(i / 2, 0x10 * u64::from(i), &[Arg::Addr(name), Arg::Addr(file), Arg::Int(100 + i64::from(i)), Arg::Addr(at[3]), Arg::Int(1)])
+            })
+            .collect();
+        let r = classify(sites[0].callee, 6, &sites, &mut texts).expect("a reporter");
+        assert_eq!((r.file, r.line, r.function), (1, Some(2), Some(0)));
+        assert_eq!(&r.roles[..5], &[Role::Function, Role::File, Role::Line, Role::Message, Role::Other]);
+        assert_eq!(r.stats[1], PositionStats { paths: 6, lines: 0, strings: 6, functions: 0, distinct: 2 });
+        // A constant flag is in the line range but takes one value: no line.
+        assert_eq!(r.stats[4].lines, 6);
+        assert_eq!(r.stats[4].distinct, 1);
+        // Most of its calls pass no path: not a reporter.
+        assert!(classify(sites[0].callee, 13, &sites, &mut texts).is_none());
+        // Too few calls, or all from one function.
+        assert!(classify(sites[0].callee, 3, &sites[..3], &mut texts).is_none());
+        let one: Vec<Site> = sites.iter().map(|s| Site { function: FuncId::from_u32(0), ..*s }).collect();
+        assert!(classify(one[0].callee, 6, &one, &mut texts).is_none());
+    }
+
+    #[test]
+    fn the_line_is_the_most_varied_position() {
+        let (bytes, at) = strings(&["a.c"]);
+        let view = view(&bytes);
+        let mut texts = Texts::new(&view, &[]);
+        // A level (2 values) before the file, the line (6 values) after it.
+        let sites: Vec<Site> = (0..6)
+            .map(|i| site(i, u64::from(i), &[Arg::Int(1 + i64::from(i % 2)), Arg::Addr(at[0]), Arg::Int(40 + i64::from(i))]))
+            .collect();
+        let r = classify(sites[0].callee, 6, &sites, &mut texts).expect("a reporter");
+        assert_eq!((r.file, r.line, r.function), (1, Some(2), None));
+        assert_eq!(r.roles[0], Role::Other);
+    }
+
+    #[test]
+    fn texts_are_read_once_and_classified() {
+        let (bytes, at) = strings(&["dir\\file.cpp", "Foo::bar", "not a name"]);
+        let view = view(&bytes);
+        let mut texts = Texts::new(&view, &[]);
+        let ids: Vec<u32> = at.iter().map(|&va| texts.text(Arg::Addr(va)).expect("a text")).collect();
+        assert!(texts.is_path(ids[0]) && !texts.is_function(ids[0]));
+        assert!(texts.is_function(ids[1]) && !texts.is_path(ids[1]));
+        assert!(!texts.is_function(ids[2]) && !texts.is_path(ids[2]));
+        assert_eq!(texts.text(Arg::Addr(at[1])), Some(ids[1]));
+        assert_eq!(texts.text(Arg::Int(5)), None);
+        // Outside any mapping, or not terminated within the mapping.
+        assert_eq!(texts.text(Arg::Addr(0x10)), None);
+        let unterminated = b"abc";
+        let v2 = View::new(0).with_region(0x1000, 3, unterminated, Perm::R);
+        let mut t2 = Texts::new(&v2, &[]);
+        assert_eq!(t2.text(Arg::Addr(0x1000)), None);
+        // Writable memory holds no constant string.
+        let v3 = View::new(0).with_region(0x1000, bytes.len() as u64, &bytes, Perm::R.union(Perm::W));
+        let mut t3 = Texts::new(&v3, &[]);
+        assert_eq!(t3.text(Arg::Addr(at[0])), None);
+    }
+}
