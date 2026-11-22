@@ -1,0 +1,327 @@
+//! Builds the class model of an image and prints its counters and timings; with `--eval`, also
+//! builds it without RTTI and compares the inferred hierarchy with the RTTI one.
+//!
+//! ```sh
+//! cargo run --release -p fd-classes --example classes_bench -- FILE [--threads N] [--eval]
+//!     [--tree NAME] [--class NAME] [--repeat N]
+//! ```
+
+use std::time::Instant;
+
+use fd_classes::{BuildOptions, ClassId, ClassIndex, Evaluation, Input, MethodKind};
+use fd_data::{View, Vtables};
+
+fn rss_mb(field: &str) -> u64 {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    status
+        .lines()
+        .find(|l| l.starts_with(field))
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|v| v.parse::<u64>().ok())
+        .map_or(0, |kb| kb / 1024)
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Some(path) = args.first() else {
+        eprintln!("usage: classes_bench FILE [--threads N] [--eval] [--tree NAME] [--class NAME] [--repeat N]");
+        std::process::exit(2);
+    };
+    let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+    let threads: usize = flag("--threads").and_then(|v| v.parse().ok()).unwrap_or(6);
+    let repeat: usize = flag("--repeat").and_then(|v| v.parse().ok()).unwrap_or(1);
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().expect("pool");
+    let image = fd_image::Image::open(path).expect("load");
+    let program = pool.install(|| fd_discover::discover(&image, &fd_discover::Options::default())).expect("discover");
+    let view = View::of(&image, program.functions().map(|f| f.entry().0));
+    let vtables = pool.install(|| Vtables::find(&view));
+    let before = rss_mb("VmRSS:");
+    let build = |use_rtti: bool| {
+        let input = Input { view: &view, vtables: &vtables, program: &program, image: &image, options: BuildOptions { use_rtti } };
+        pool.install(|| ClassIndex::build(&input))
+    };
+    fd_core::prof::set_enabled(args.iter().any(|a| a == "--profile"));
+    let mut best = f64::MAX;
+    let mut index = ClassIndex::default();
+    for _ in 0..repeat {
+        let clock = Instant::now();
+        index = build(true);
+        best = best.min(clock.elapsed().as_secs_f64());
+    }
+    let after = rss_mb("VmRSS:");
+    for p in fd_core::prof::report() {
+        println!("  phase {:24} {:8.1} ms (own {:8.1} ms) x{}", p.name, p.total.as_secs_f64() * 1e3 / repeat as f64, p.own.as_secs_f64() * 1e3 / repeat as f64, p.count);
+    }
+    fd_core::prof::set_enabled(false);
+    let s = index.stats();
+    println!("{path}");
+    println!("build {:.1} ms ({threads} threads, best of {repeat}); RSS {before} -> {after} MB, peak {} MB", best * 1e3, rss_mb("VmHWM:"));
+    println!(
+        "classes {} ({} with rtti, {} only as bases), tables {} (left out: {} construction, {} duplicate)",
+        s.classes, s.with_rtti, s.rtti_only, s.tables, s.construction_tables, s.duplicate_tables
+    );
+    println!("edges rtti {} likely {}; cycles broken {}; rtti records rejected {}", s.edges_rtti, s.edges_likely, s.cycles_broken, s.rtti_rejected);
+    let kinds = ["introduced", "override", "inherited", "pure", "destructor", "deleting", "thunk"];
+    let methods: Vec<String> = kinds.iter().zip(s.methods).map(|(k, n)| format!("{k} {n}")).collect();
+    println!("slots: {}; folded {}", methods.join(", "), s.folded_slots);
+    println!(
+        "constructors {} destructors {}; sizes {}; walked {} (skipped {}); derived names {}",
+        s.constructors,
+        s.destructors,
+        s.sizes,
+        s.walked,
+        s.walk_skipped,
+        index.derived_names().len()
+    );
+    if args.iter().any(|a| a == "--eval") {
+        let clock = Instant::now();
+        let without = build(false);
+        let ms = clock.elapsed().as_secs_f64() * 1e3;
+        let e = Evaluation::compare(&index, &without);
+        println!(
+            "eval ({ms:.0} ms): truth {} direct non-virtual edges between classes with tables ({} to a base with a table; {} RTTI edges in all)",
+            e.truth, e.truth_visible, e.truth_all
+        );
+        println!(
+            "  inferred {}: correct {} ({:.1} % precision), ancestor {}, wrong {}; recall {:.1} % of the visible edges",
+            e.inferred,
+            e.correct,
+            100.0 * e.precision(),
+            e.ancestor,
+            e.wrong,
+            100.0 * e.recall()
+        );
+        for (k, &(_, name)) in fd_classes::EdgeEvidence::NAMES.iter().enumerate() {
+            let (ok, all) = e.by_evidence[k];
+            println!("  {name}: {ok} / {all}");
+        }
+        if args.iter().any(|a| a == "--wrong") {
+            for c in without.ids() {
+                for b in without.bases(c) {
+                    let right = index.bases(c).iter().any(|t| t.class == b.class && t.offset == b.offset);
+                    if !right {
+                        let anc = index.base_offset(c, b.class).is_some();
+                        let truth: Vec<String> = index.bases(c).iter().map(|t| format!("{}@{:?}", index.class(t.class).name, t.offset)).collect();
+                        println!(
+                            "    {} {} -> {} @{:?} [{}] truth: {}",
+                            if anc { "ANC" } else { "BAD" },
+                            index.class(c).name,
+                            index.class(b.class).name,
+                            b.offset,
+                            b.evidence.names().collect::<Vec<_>>().join(","),
+                            truth.join(", ")
+                        );
+                    }
+                }
+            }
+        }
+    }
+    if args.iter().any(|a| a == "--tableless") {
+        let mut n = 0;
+        for c in index.ids() {
+            for b in index.bases(c) {
+                if index.tables(b.class).is_empty() && !index.tables(c).is_empty() && n < 30 {
+                    n += 1;
+                    let ti = index.class(b.class).type_info;
+                    println!("tableless base: {} -> {} ({}) @{:?} ti {ti:#x}", index.class(c).name, index.class(b.class).name, index.class(b.class).raw, b.offset);
+                    for slot in view.pointer_slots().iter().filter(|s| s.target == ti) {
+                        let words: Vec<String> = (0..4u64).map(|k| format!("{:?}", view.word(slot.slot + 8 * k))).collect();
+                        let t = vtables.tables.iter().find(|t| t.va.abs_diff(slot.slot) < 64);
+                        println!("   referenced from {:#x}: {} table {:?}", slot.slot, words.join(" "), t.map(|t| (t.va, t.len, t.evidence)));
+                    }
+                }
+            }
+        }
+    }
+    if args.iter().any(|a| a == "--folded") {
+        let mut by_fn: std::collections::BTreeMap<u64, Vec<String>> = Default::default();
+        for c in index.ids() {
+            for t in index.tables(c) {
+                for (s, slot) in index.slots(t).iter().enumerate() {
+                    if slot.folded {
+                        let owner = slot.owner.map_or("-".to_string(), |o| index.class(o).name.to_string());
+                        by_fn.entry(slot.function).or_default().push(format!("{}@{}#{s} owner {owner}", index.class(c).name, t.offset));
+                    }
+                }
+            }
+        }
+        println!("{} folded functions", by_fn.len());
+        for (f, uses) in by_fn.iter().take(400).step_by(20) {
+            let size = program.function_at(fd_core::Va(*f)).map_or(0, |id| program.function(id).code_size());
+            println!("  {f:#x} ({size} bytes, {} uses): {}", uses.len(), uses.iter().take(6).cloned().collect::<Vec<_>>().join("; "));
+        }
+    }
+    if let Some(at) = flag("--table").and_then(|v| u64::from_str_radix(v.trim_start_matches("0x"), 16).ok()) {
+        for t in vtables.tables.iter().filter(|t| t.va.abs_diff(at) < 0x100) {
+            println!("table {:#x} len {} ott {} ti {:#x} evidence {:?} class {:?}", t.va, t.len, t.offset_to_top, t.typeinfo, t.evidence, t.class);
+        }
+        for k in 0..6u64 {
+            println!("  word {:#x}: {:?}", at - 16 + 8 * k, view.word(at - 16 + 8 * k));
+        }
+    }
+    if args.iter().any(|a| a == "--truth") {
+        truth(&index, &program);
+    }
+    if let Some(name) = flag("--tree") {
+        for id in index.find(&name) {
+            let mut up = Vec::new();
+            let mut at = id;
+            while let Some(b) = index.bases(at).first() {
+                up.push(b.class);
+                at = b.class;
+                if up.len() > 32 {
+                    break;
+                }
+            }
+            for (depth, &c) in up.iter().rev().enumerate() {
+                println!("{}{} [{} slots]", "  ".repeat(depth), index.class(c).name, slots(&index, c));
+            }
+            tree(&index, id, up.len(), 3);
+        }
+    }
+    if let Some(name) = flag("--class") {
+        for id in index.find(&name) {
+            dump(&index, id);
+        }
+    }
+}
+
+fn slots(index: &ClassIndex, c: ClassId) -> u32 {
+    index.primary(c).map_or(0, |t| t.len)
+}
+
+fn tree(index: &ClassIndex, c: ClassId, depth: usize, max: usize) {
+    let class = index.class(c);
+    let size = class.size.map_or(String::new(), |s| format!(", {s} bytes"));
+    println!("{}{} [{} slots{size}]", "  ".repeat(depth), class.name, slots(index, c));
+    if max == 0 {
+        if !index.derived(c).is_empty() {
+            println!("{}… {} derived", "  ".repeat(depth + 1), index.derived(c).len());
+        }
+        return;
+    }
+    for &d in index.derived(c).iter().take(12) {
+        tree(index, d, depth + 1, max - 1);
+    }
+    if index.derived(c).len() > 12 {
+        println!("{}… {} more", "  ".repeat(depth + 1), index.derived(c).len() - 12);
+    }
+}
+
+fn dump(index: &ClassIndex, c: ClassId) {
+    let class = index.class(c);
+    println!("class {} #{} ({}; hierarchy {}; size {:?}; ti {:#x})", class.name, c.0, class.raw, class.hierarchy.name(), class.size, class.type_info);
+    for b in index.bases(c) {
+        println!("  base {} @{:?} virtual={} {}", index.class(b.class).name, b.offset, b.is_virtual, b.status.name());
+    }
+    for t in index.tables(c) {
+        println!("  table {:#x} offset {}", t.address, t.offset);
+        for (s, slot) in index.slots(t).iter().enumerate() {
+            let owner = slot.owner.map_or("-".to_string(), |o| index.class(o).name.to_string());
+            let extra = if slot.kind == MethodKind::Thunk { format!(" -> {:#x} {:+}", slot.target, slot.adjust) } else { String::new() };
+            println!(
+                "    {s:3} {:#x} {} owner {owner}{}{extra} {:?}",
+                slot.function,
+                slot.kind.name(),
+                if slot.folded { " folded" } else { "" },
+                index.derived_name(slot.function)
+            );
+        }
+    }
+    for s in index.structors(c) {
+        println!("  {} {:#x} #{} [{}]", s.kind.name(), s.function, s.number, s.evidence.names().collect::<Vec<_>>().join(","));
+    }
+}
+
+/// The class part of a demangled short name (`a::B<c::D>::f` → `a::B<c::D>`).
+fn class_part(short: &str) -> Option<&str> {
+    let bytes = short.as_bytes();
+    let mut depth = 0i32;
+    let mut cut = None;
+    let mut i = 0;
+    while i + 1 < bytes.len() {
+        match bytes[i] {
+            b'<' | b'(' => depth += 1,
+            b'>' | b')' => depth -= 1,
+            b':' if bytes[i + 1] == b':' && depth == 0 => {
+                cut = Some(i);
+                i += 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    cut.map(|c| &short[..c])
+}
+
+/// Method ownership against the symbols: per primary-table slot whose function has a C++
+/// symbol, is the class in the symbol the slot's owner?
+fn truth(index: &ClassIndex, program: &fd_discover::Program) {
+    let mut d = fd_names::Demangler::new();
+    let mut counts: std::collections::BTreeMap<&'static str, u64> = Default::default();
+    let mut samples: std::collections::BTreeMap<&'static str, Vec<String>> = Default::default();
+    for c in index.ids() {
+        let Some(t) = index.primary(c) else { continue };
+        for (s, slot) in index.slots(t).iter().enumerate() {
+            if matches!(slot.kind, MethodKind::Pure | MethodKind::Thunk) {
+                continue;
+            }
+            let Some(id) = program.function_at(fd_core::Va(slot.function)) else { continue };
+            let Some(name) = program.function(id).name() else { continue };
+            let n = d.demangle(name, fd_image::Format::Elf);
+            if n.scheme != fd_names::Scheme::Itanium || n.kind.contains(fd_names::Kind::THUNK) {
+                continue;
+            }
+            let Some(sym_class) = class_part(n.short).map(str::to_string) else { continue };
+            let owner = slot.owner.map(|o| index.class(o).name.to_string()).unwrap_or_default();
+            let sym_ids: Vec<ClassId> = if sym_class.contains('\u{2026}') {
+                let key = skeleton(&sym_class);
+                index.ids().filter(|&k| skeleton(&index.class(k).name) == key).collect()
+            } else {
+                index.find(&sym_class)
+            };
+            let same = owner == sym_class || (sym_class.contains('\u{2026}') && skeleton(&owner) == skeleton(&sym_class));
+            let verdict: &'static str = if same {
+                "agree"
+            } else if slot.folded {
+                "folded (ambiguous owner)"
+            } else if sym_ids.is_empty() {
+                "symbol class not in the model"
+            } else if sym_ids.iter().any(|&sc| slot.owner.is_some_and(|o| index.base_offset(o, sc).is_some())) {
+                "owner derives from the symbol's class (inheritance missed)"
+            } else if sym_ids.iter().any(|&sc| slot.owner.is_some_and(|o| index.base_offset(sc, o).is_some())) {
+                "owner is a base of the symbol's class"
+            } else {
+                "unrelated"
+            };
+            *counts.entry(verdict).or_default() += 1;
+            let list = samples.entry(verdict).or_default();
+            if list.len() < 6 {
+                list.push(format!("{}#{s} owner {owner} symbol {}", index.class(c).name, n.short));
+            }
+        }
+    }
+    for (k, v) in &counts {
+        println!("truth: {k}: {v}");
+        if *k != "agree" {
+            for sample in &samples[k] {
+                println!("    {sample}");
+            }
+        }
+    }
+}
+
+/// A name without its template arguments (`a::B<x>::C<y, z>` → `a::B::C`).
+fn skeleton(name: &str) -> String {
+    let mut out = String::new();
+    let mut depth = 0;
+    for ch in name.chars() {
+        match ch {
+            '<' => depth += 1,
+            '>' => depth -= 1,
+            _ if depth == 0 => out.push(ch),
+            _ => {}
+        }
+    }
+    out
+}
