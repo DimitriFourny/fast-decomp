@@ -245,7 +245,10 @@ including flags. Requirements carried over from open-decomp's findings:
 - **Calls.** Direct calls use the callee's `Summary` (computed earlier, bottom-up): parameters really
   read, result registers really written, preserved registers, `noreturn`, stack behaviour. Imports use
   library prototypes. Indirect and unknown calls keep an open argument list; a *prepared-register*
-  heuristic may propose arguments, marked `likely`.
+  heuristic may propose arguments, marked `likely`. Sound facts (the `Summary`, what the lifter's
+  `CallResolver` is given) and presentation facts (the `Interface`: what to print, proven or `likely`)
+  are kept apart; `docs/INTERFACE.md` is normative. *Return demand* is a whole-program presentation
+  pass: after the bottom-up pass, a function whose `likely` result no caller uses is printed `void`.
 - **Summary** of the current function for its callers: used argument registers (in ABI order, with
   widths), written result registers and their width, proven-preserved registers, `noreturn`,
   variadic evidence.
@@ -280,8 +283,11 @@ reported by the CLI; a function whose code visibly violates one (e.g. writes MXC
 - **P1 ABI conformance.** An unknown, imported or indirect callee preserves the callee-saved registers
   of the platform ABI and returns with the stack pointer where the ABI says; after such a call the
   registers the ABI lets it clobber, other than its result registers, hold no meaningful value (the
-  code does not depend on them). Direct callees are checked instead (their summary proves or refutes
-  it and replaces the ABI sets).
+  code does not depend on them), and it reads no register other than the ABI's argument registers (and
+  `al` at System V variadic calls). A direct callee's summary is the ABI default plus proven
+  refinements: registers proven preserved, argument registers proven unread, result registers proven
+  never to hold a value. A direct callee that hands back a value in a non-result caller-saved register
+  (a custom convention) therefore shows up as a visible `__clobbered_<reg>` read, not as a wrong value.
 - **P2 Default FP environment.** MXCSR (and FPCR on AArch64) hold the ABI default at entry: round to
   nearest, exceptions masked, no DAZ/FTZ.
 - **P3 Direction flag clear** at function entry and at calls, as both x86-64 ABIs require.
