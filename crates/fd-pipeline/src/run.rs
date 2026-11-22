@@ -276,17 +276,26 @@ impl Session {
         let mut rerun_types: Vec<OnceLock<TypeRecord>> = Vec::new();
         let mut overrides: Vec<(FuncId, (State, FuncStats))> = Vec::new();
         let mut flow_stats = classflow::FlowStats::default();
+        let mut flow_fields = Vec::new();
         if with_demand {
             let t = fd_core::phase!("run.demand");
             let all: Vec<Option<&DemandRecord>> = demand_records.iter().map(OnceLock::get).collect();
             let demands = demand::compute(self.program(), self.image(), &all);
             let kinds = demand::kinds(n, &all);
-            let complete = demand::complete_callers(self.program(), self.image(), &all);
+            let mut known = demand::complete_callers(self.program(), self.image(), &all);
+            for (f, known) in known.iter_mut().enumerate() {
+                let entry = self.program().function(FuncId::from_u32(f as u32)).entry();
+                *known |=
+                    self.class_index().roles(entry.0).any(|r| matches!(r, fd_classes::Role::Slot { .. }));
+            }
             let flows: Vec<Option<&FlowRecord>> = flow_records.iter().map(OnceLock::get).collect();
-            let solution = classflow::solve(&flows, &complete, self.class_index(), self.class_types());
+            let function_at = |va: u64| self.program().function_at(fd_core::Va(va));
+            let program = classflow::ProgramFacts { known_callers: &known, function_at: &function_at };
+            let mut solution = classflow::solve(&flows, &program, self.class_index(), self.class_types());
             drop(flows);
-            drop(complete);
+            drop(known);
             flow_stats = solution.stats;
+            flow_fields = std::mem::take(&mut solution.fields);
             let mut flow_only = 0u64;
             let reruns: Vec<(FuncId, Demand)> = (0..n)
                 .filter_map(|f| {
@@ -498,6 +507,7 @@ impl Session {
                 &table,
                 self.imports.records(),
                 Some(classes),
+                &flow_fields,
             );
             stats.types_bytes = declarations.len() as u64;
         } else {
@@ -509,6 +519,7 @@ impl Session {
                 classes.0,
                 classes.1,
                 self.imports.records(),
+                &flow_fields,
             );
         }
         checkpoint(&mut memory, "structures merged");

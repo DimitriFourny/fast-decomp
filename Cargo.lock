@@ -177,6 +177,7 @@ dependencies = [
  "fd-structure",
  "fd-testkit",
  "fd-x86",
+ "gimli",
  "iced-x86",
  "rayon",
  "rustc-hash",

@@ -639,7 +639,7 @@ impl RunStats {
         let (l, v, p) = (&self.class_layouts, &self.vcalls, &self.vcalls_printed);
         let _ = writeln!(
             s,
-            "classes in the text: {} functions with a typed this, {} class views; layouts: {} classes with fields, {} fields ({} moved to a base, {} copied into a base subobject, {} beyond a known size); types.h {} bytes",
+            "classes in the text: {} functions with a typed this, {} class views; layouts: {} classes with fields, {} fields ({} moved to a base, {} copied into a base subobject, {} beyond a known size, {} pointers to a class); types.h {} bytes",
             t.this_typed,
             t.class_views,
             l.classes,
@@ -647,6 +647,7 @@ impl RunStats {
             l.moved,
             l.copied,
             l.beyond_size,
+            l.pointer_fields,
             self.types_bytes
         );
         let _ = writeln!(
@@ -990,6 +991,7 @@ impl RunStats {
         j.u64_field("moved_to_base", l.moved);
         j.u64_field("copied_to_subobject", l.copied);
         j.u64_field("beyond_size", l.beyond_size);
+        j.u64_field("pointer_fields", l.pointer_fields);
         j.u64_field("vcalls", t.vcalls);
         j.u64_field("vcalls_class", t.vcalls_class);
         j.u64_field("vcalls_exact", t.vcalls_exact);
@@ -1024,6 +1026,7 @@ impl RunStats {
         j.u64_field("derefs", f.derefs);
         j.u64_field("typed", f.typed);
         j.u64_field("refined", f.refined);
+        j.u64_field("results_typed", f.results_typed);
         j.u64_field("narrowed", f.narrowed);
         j.u64_field("downcasts", f.downcasts);
         j.u64_field("beyond", f.beyond);

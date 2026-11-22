@@ -327,6 +327,8 @@ pub struct Types {
     pub vcalls: Vec<VirtualCall>,
     /// The register `this` arrives in (`TypeContext::this_class`).
     pub this_reg: Option<fd_ir::RegId>,
+    /// The class of the result's structure, when it is a class layout.
+    pub result_class: Option<u32>,
     /// The function's evidence for the whole-program class flow (CLASSES.md part 2): the
     /// values that may hold an object, sorted by value, and where their class comes from and
     /// goes to, sorted by value.
@@ -369,48 +371,148 @@ pub struct FlowFact {
 /// Where a value's class comes from and where it goes. Memory holding objects is named by
 /// *cells*: a field of an object (`base`, `offset`), a frame slot of the function (an offset
 /// from the entry stack pointer), a global (its address), and what a parameter points to
-/// (a load or store through a value that is a parameter's entry value).
+/// (a load or store through a value that is a parameter's entry value). The `…Other` facts
+/// say that something else reaches a parameter, a cell or the result (a constant, a number,
+/// an address): no class there.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord)]
 pub enum FlowKind {
     /// The entry value of the integer argument slot (`ParamShape` numbering).
     Param(u8),
     /// The primary result of a direct call of the function at this address.
     Result(Va),
+    /// The result of a virtual call through slot `slot` of the vtable at `offset` of `object`.
+    VResult {
+        object: Inst,
+        offset: i32,
+        slot: u32,
+    },
     /// A 64-bit load at constant `offset` from the object `base` (a [`FlowLocal`]).
-    Load { base: Inst, offset: u32 },
+    Load {
+        base: Inst,
+        offset: u32,
+    },
     /// A 64-bit load from the function's frame at this offset from the entry stack pointer.
     FrameLoad(i32),
     /// A 64-bit load from a constant address.
     GlobalLoad(Va),
-    /// An object built here as this class: its vtable pointer stored, or passed as `this` to
-    /// a constructor candidate of the class.
+    /// An object known to be of this class: built here (its vtable pointer stored, passed as
+    /// `this` to a constructor candidate of the class) or a `dynamic_cast` to it.
     Built(u32),
     /// Passed in the integer argument slot of a direct call (or tail call).
-    Arg { callee: Va, slot: u8 },
+    Arg {
+        callee: Va,
+        slot: u8,
+    },
+    /// Passed in integer argument slot `arg` of a virtual call (`VResult`'s operands).
+    VArg {
+        object: Inst,
+        offset: i32,
+        slot: u32,
+        arg: u8,
+    },
+    /// Something other than an object passed there (`value` is the call).
+    VArgOther {
+        object: Inst,
+        offset: i32,
+        slot: u32,
+        arg: u8,
+    },
     /// `value + offset` (`offset` not 0) passed in the slot: the address of a field of the
     /// object `value` (what the callee reads and writes through that parameter is there).
-    ArgField { callee: Va, slot: u8, offset: u32 },
+    ArgField {
+        callee: Va,
+        slot: u8,
+        offset: u32,
+    },
     /// The address of the frame slot at this offset passed in the slot (`value` is the call).
-    ArgFrame { callee: Va, slot: u8, offset: i32 },
+    ArgFrame {
+        callee: Va,
+        slot: u8,
+        offset: i32,
+    },
     /// A constant address passed in the slot (`value` is the call).
-    ArgGlobal { callee: Va, slot: u8, address: Va },
+    ArgGlobal {
+        callee: Va,
+        slot: u8,
+        address: Va,
+    },
+    /// Something other than an object passed in the slot (`value` is the call).
+    ArgOther {
+        callee: Va,
+        slot: u8,
+    },
     /// Stored (64 bits) at constant `offset` into the object `base`.
-    Store { base: Inst, offset: u32 },
+    Store {
+        base: Inst,
+        offset: u32,
+    },
+    /// Something other than an object stored there (`value` is what is stored).
+    StoreOther {
+        base: Inst,
+        offset: u32,
+    },
     /// Stored (64 bits) into the frame slot at this offset.
     FrameStore(i32),
+    FrameStoreOther(i32),
     /// Stored (64 bits) at a constant address.
     GlobalStore(Va),
+    GlobalStoreOther(Va),
     /// Returned as the function's result.
     Return,
+    /// Something other than an object returned (`value` is what is returned).
+    ReturnOther,
     /// The function's result is the result of a tail call of this function (`value` is the
     /// tail call).
     Forward(Va),
 }
 
 impl FlowKind {
-    /// The fact's `value` is no local of the function (it names the call).
+    /// The fact's `value` is no local of the function (it names the call or the instruction).
     pub fn without_local(self) -> bool {
-        matches!(self, FlowKind::Forward(_) | FlowKind::ArgFrame { .. } | FlowKind::ArgGlobal { .. })
+        matches!(
+            self,
+            FlowKind::Forward(_)
+                | FlowKind::ArgFrame { .. }
+                | FlowKind::ArgGlobal { .. }
+                | FlowKind::ArgOther { .. }
+                | FlowKind::VArgOther { .. }
+                | FlowKind::StoreOther { .. }
+                | FlowKind::FrameStoreOther(_)
+                | FlowKind::GlobalStoreOther(_)
+                | FlowKind::ReturnOther
+        )
+    }
+
+    /// The object (a [`FlowLocal`]) whose field or vtable the fact names.
+    pub fn object(self) -> Option<Inst> {
+        match self {
+            FlowKind::Load { base, .. }
+            | FlowKind::Store { base, .. }
+            | FlowKind::StoreOther { base, .. } => Some(base),
+            FlowKind::VResult { object, .. }
+            | FlowKind::VArg { object, .. }
+            | FlowKind::VArgOther { object, .. } => Some(object),
+            _ => None,
+        }
+    }
+
+    /// Where the value's class may come from.
+    pub fn is_source(self) -> bool {
+        matches!(
+            self,
+            FlowKind::Param(_)
+                | FlowKind::Result(_)
+                | FlowKind::VResult { .. }
+                | FlowKind::Load { .. }
+                | FlowKind::FrameLoad(_)
+                | FlowKind::GlobalLoad(_)
+                | FlowKind::Built(_)
+        )
+    }
+
+    /// Where the value goes (a local's facts that are neither sources nor sinks: none).
+    pub fn is_sink(self) -> bool {
+        !self.is_source() && !self.without_local()
     }
 }
 
@@ -469,6 +571,7 @@ impl Types {
         self.calls.clear();
         self.vcalls.clear();
         self.this_reg = None;
+        self.result_class = None;
         self.flow_locals.clear();
         self.flow.clear();
         self.stats = TypeStats::default();
@@ -602,6 +705,8 @@ pub struct TypeContext<'a> {
     /// supplies them, CLASSES.md part 2): (a value of the first pass's [`Types::flow_locals`],
     /// class), sorted. `likely` pointer evidence, and the value's structure is the class's
     /// layout unless the function's own code says what the object is (`this`, a stored vtable).
+    /// An entry for `Inst::NONE` (last) is the class of the result: the returned objects'
+    /// classes all derive from it (`make()` returning a `Rect` or a `Circle` returns a `Shape`).
     pub flow: &'a [(Inst, u32)],
 }
 

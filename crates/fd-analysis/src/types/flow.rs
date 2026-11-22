@@ -26,6 +26,8 @@ pub(super) struct FlowScratch {
     /// Per local: it has a source; it is needed.
     sourced: Vec<bool>,
     needed: Vec<bool>,
+    /// (object, class) of the vtables stored into objects.
+    vtables: Vec<(Inst, u32)>,
     /// The frame offsets loaded, stored and passed.
     loads: Vec<i32>,
     stores: Vec<i32>,
@@ -76,41 +78,35 @@ pub(super) fn record(
             let (Loc::Reg(reg), Some(value)) = (arg.loc, arg.value) else { continue };
             let Some(slot) = ParamShape::slot_of(abi, reg).filter(|&k| k < 6) else { continue };
             let slot = slot as u8;
-            // `object + c`: the address of a field (`&this->member`).
-            if let Some((base, offset)) = constant_offset(func, value)
-                && offset != 0
-                && (1..MAX_OFFSET).contains(&offset)
-                && !is_frame(func, abi, base)
-                && let Some(local) = candidate(func, s, base)
-            {
-                let kind = FlowKind::ArgField { callee: target, slot, offset: offset as u32 };
-                facts.push(FlowFact { value: local, kind });
+            // A callee's parameter it proves an integer or a float holds no object.
+            if matches!(call_param_kind(s, call, slot), Kind::Int | Kind::Float) {
                 continue;
             }
-            if let Some(local) = candidate(func, s, value) {
-                facts.push(FlowFact { value: local, kind: FlowKind::Arg { callee: target, slot } });
-                if let (Some(class), 0) = (built, slot) {
-                    facts.push(FlowFact { value: local, kind: FlowKind::Built(class) });
-                }
-                continue;
-            }
-            // The address of a cell: a field, a frame slot, a global.
-            if let Some(address) = func.const_u64(value) {
-                let materialised = ctx.address.is_some_and(|is| is(func.inst_va(value), address));
-                if materialised && func.ty(value).bits() == 64 {
-                    let kind = FlowKind::ArgGlobal { callee: target, slot, address: Va(address) };
-                    facts.push(FlowFact { value: call.call, kind });
-                }
-                continue;
-            }
-            let Some((base, offset)) = constant_offset(func, value) else { continue };
-            if is_frame(func, abi, base) {
-                if let Ok(offset) = i32::try_from(offset) {
-                    facts.push(FlowFact {
-                        value: call.call,
-                        kind: FlowKind::ArgFrame { callee: target, slot, offset },
-                    });
-                }
+            arg_fact(func, abi, ctx, s, facts, call.call, target, slot, value, built);
+        }
+    }
+    // Virtual calls: the arguments of the slot's implementations, and their results.
+    for i in 0..out.vcalls.len() {
+        let v = out.vcalls[i];
+        let Some(object) = candidate(func, s, v.object) else { continue };
+        let Ok(offset) = i32::try_from(v.offset) else { continue };
+        let Some(call) = interface.call(v.call) else { continue };
+        if let Some(r) = call.results[0].and_then(|reg| call_def(func, v.call, reg))
+            && let Some(local) = candidate(func, s, r)
+        {
+            facts.push(FlowFact { value: local, kind: FlowKind::VResult { object, offset, slot: v.slot } });
+        }
+        for arg in interface.call_args(call) {
+            let (Loc::Reg(reg), Some(value)) = (arg.loc, arg.value) else { continue };
+            let Some(k) = ParamShape::slot_of(abi, reg).filter(|&k| (1..6).contains(&k)) else { continue };
+            let kind = FlowKind::VArg { object, offset, slot: v.slot, arg: k as u8 };
+            match candidate(func, s, value) {
+                Some(local) => facts.push(FlowFact { value: local, kind }),
+                None if func.const_u64(value) == Some(0) => {}
+                None => facts.push(FlowFact {
+                    value: v.call,
+                    kind: FlowKind::VArgOther { object, offset, slot: v.slot, arg: k as u8 },
+                }),
             }
         }
     }
@@ -122,7 +118,7 @@ pub(super) fn record(
                 Op::Store => (func.args(inst)[0], func.args(inst)[1], true),
                 _ => continue,
             };
-            if func.ty(value).bits() != 64 || (write && is_const(func, value)) {
+            if func.ty(value).bits() != 64 || (write && func.const_u64(value) == Some(0)) {
                 continue;
             }
             let cell = if let Some(address) = func.const_u64(addr) {
@@ -137,40 +133,77 @@ pub(super) fn record(
                     _ => continue,
                 }
             };
-            if let Some(local) = candidate(func, s, value) {
-                facts.push(FlowFact { value: local, kind: cell });
+            match candidate(func, s, value) {
+                Some(local) => facts.push(FlowFact { value: local, kind: cell }),
+                // Something else stored there (a constant, a number): the cell holds no class.
+                None if write => facts.push(FlowFact { value: inst, kind: other(cell) }),
+                None => {}
             }
         }
     }
     // Fields: 64-bit loads and stores at constant offsets (the accesses are sorted by base class
-    // now, their roots filled).
+    // now, their roots filled), and the vtables stored into objects (an object built here; per
+    // object value, the most derived of the classes stored: a constructor stores its bases'
+    // tables first).
+    fs.vtables.clear();
     for i in 0..s.accesses.len() {
         let a = s.accesses[i];
         if a.stride != 0 || a.bits != 64 || !(0..MAX_OFFSET).contains(&a.offset) {
             continue;
         }
         let base = Inst::from_u32(a.root);
-        if candidate(func, s, base).is_none() || (a.write && is_const(func, a.value)) {
+        if candidate(func, s, base).is_none() {
             continue;
         }
-        let Some(local) = candidate(func, s, a.value) else { continue };
+        if a.write
+            && a.offset == 0
+            && let Some(class) = func.const_u64(a.value).and_then(|c| classes.vtable_class(c))
+        {
+            fs.vtables.push((a.base, class));
+            continue;
+        }
         let offset = a.offset as u32;
-        let kind = if a.write { FlowKind::Store { base, offset } } else { FlowKind::Load { base, offset } };
-        facts.push(FlowFact { value: local, kind });
+        match candidate(func, s, a.value) {
+            Some(local) => {
+                let kind =
+                    if a.write { FlowKind::Store { base, offset } } else { FlowKind::Load { base, offset } };
+                facts.push(FlowFact { value: local, kind });
+            }
+            None if a.write && func.const_u64(a.value) != Some(0) => {
+                facts.push(FlowFact { value: a.value, kind: FlowKind::StoreOther { base, offset } });
+            }
+            None => {}
+        }
+    }
+    fs.vtables.sort_unstable();
+    let mut i = 0;
+    while i < fs.vtables.len() {
+        let object = fs.vtables[i].0;
+        let mut best = Some(fs.vtables[i].1);
+        let mut j = i + 1;
+        while j < fs.vtables.len() && fs.vtables[j].0 == object {
+            let c = fs.vtables[j].1;
+            best = match best {
+                Some(b) if classes.derives(c, b) => Some(c),
+                Some(b) if classes.derives(b, c) => Some(b),
+                _ => None,
+            };
+            j += 1;
+        }
+        if let (Some(class), Some(local)) = (best, candidate(func, s, object)) {
+            facts.push(FlowFact { value: local, kind: FlowKind::Built(class) });
+        }
+        i = j;
     }
     for i in 0..s.returned.len() {
-        if let Some(local) = candidate(func, s, s.returned[i]) {
-            facts.push(FlowFact { value: local, kind: FlowKind::Return });
+        match candidate(func, s, s.returned[i]) {
+            Some(local) => facts.push(FlowFact { value: local, kind: FlowKind::Return }),
+            None => facts.push(FlowFact { value: s.returned[i], kind: FlowKind::ReturnOther }),
         }
     }
     fs.classed.clear();
     fs.classed.extend_from_slice(&s.shapes.classed);
     fs.classed.sort_unstable_by_key(|c| c.0);
-    for &(root, class, why) in &fs.classed {
-        if why == ClassSource::Built {
-            facts.push(FlowFact { value: Inst::from_u32(root), kind: FlowKind::Built(class) });
-        }
-    }
     facts.sort_unstable();
     facts.dedup();
     prune_frame(facts, &mut fs);
@@ -182,7 +215,7 @@ pub(super) fn record(
         if !f.kind.without_local() {
             locals.push(local(f.value));
         }
-        if let FlowKind::Load { base, .. } | FlowKind::Store { base, .. } = f.kind {
+        if let Some(base) = f.kind.object() {
             locals.push(local(base));
         }
     }
@@ -223,68 +256,39 @@ pub(super) fn record(
         }
     }
 
-    // What can matter: a local with a source of its class, needed when it has a sink, is
-    // printed, or is the object of another needed local's field.
+    // What can matter. A local with a source of its class (a parameter counts: what it points
+    // to is a cell of its callers) is needed when it is printed, flows somewhere, or is the
+    // object of a field; a local without one is needed only where it flows (what it holds is
+    // not known: no class for what it reaches).
     fs.sourced.clear();
     fs.sourced.extend(locals.iter().map(|l| l.this || l.class.is_some()));
     for f in facts.iter() {
-        let source = matches!(
-            f.kind,
-            FlowKind::Param(_)
-                | FlowKind::Result(_)
-                | FlowKind::Load { .. }
-                | FlowKind::FrameLoad(_)
-                | FlowKind::GlobalLoad(_)
-                | FlowKind::Built(_)
-        );
-        if source && let Some(i) = at(locals, f.value) {
-            fs.sourced[i] = true;
-        }
-    }
-    let sourced =
-        |fs: &FlowScratch, locals: &[FlowLocal], v: Inst| at(locals, v).is_some_and(|i| fs.sourced[i]);
-    // A local that is a parameter's entry value matters as an object even without a class:
-    // what it points to is a cell (the callers' frame slot, field or global).
-    for f in facts.iter() {
-        if let FlowKind::Param(_) = f.kind
+        if f.kind.is_source()
             && let Some(i) = at(locals, f.value)
         {
             fs.sourced[i] = true;
         }
     }
-    facts.retain(|f| {
-        // Facts about cells hold whatever the local's class turns out to be: a store into a
-        // frame slot, a global or a field, and an address argument, need the stored value's
-        // source; the cells themselves need none.
-        let value = f.kind.without_local() || sourced(&fs, locals, f.value);
-        let base = match f.kind {
-            FlowKind::Load { base, .. } | FlowKind::Store { base, .. } => sourced(&fs, locals, base),
-            _ => true,
-        };
-        value && base
-    });
+    let sourced =
+        |fs: &FlowScratch, locals: &[FlowLocal], v: Inst| at(locals, v).is_some_and(|i| fs.sourced[i]);
+    // A field of an object without a source is no cell anyone can name.
+    facts.retain(|f| f.kind.object().is_none_or(|base| sourced(&fs, locals, base)));
     fs.needed.clear();
     // (`this` keeps its class whatever flows: it matters only as an object or a source.)
     fs.needed.extend(locals.iter().enumerate().map(|(i, l)| fs.sourced[i] && l.printed && !l.this));
     for f in facts.iter() {
-        let sink = matches!(
-            f.kind,
-            FlowKind::Arg { .. }
-                | FlowKind::ArgField { .. }
-                | FlowKind::Store { .. }
-                | FlowKind::FrameStore(_)
-                | FlowKind::GlobalStore(_)
-                | FlowKind::Return
-        );
-        if sink && let Some(i) = at(locals, f.value) {
+        if f.kind.is_sink()
+            && let Some(i) = at(locals, f.value)
+        {
             fs.needed[i] = true;
         }
-        if let FlowKind::Load { base, .. } | FlowKind::Store { base, .. } = f.kind
+        if let Some(base) = f.kind.object()
             && let Some(i) = at(locals, base)
         {
             fs.needed[i] = true;
         }
     }
+    // The sources of a local without any are none; the sinks of every needed local stay.
     facts.retain(|f| f.kind.without_local() || at(locals, f.value).is_some_and(|i| fs.needed[i]));
     let mut i = 0;
     locals.retain(|_| {
@@ -292,6 +296,92 @@ pub(super) fn record(
         fs.needed[i - 1]
     });
     s.flow = fs;
+}
+
+/// The kind the callee of `call` gives its parameter in `slot`, by its published shape (what
+/// the type stage read for its arguments); `Unknown` when there is none.
+fn call_param_kind(s: &TypeScratch, call: &crate::interface::CallArgs, slot: u8) -> Kind {
+    match s.call_shapes.binary_search_by_key(&call.call, |c| c.0) {
+        Ok(i) => s.call_shapes[i].1.kind(usize::from(slot)),
+        Err(_) => Kind::Unknown,
+    }
+}
+
+/// The fact for an argument `value` in `slot` of a direct call of `target`.
+#[allow(clippy::too_many_arguments)]
+fn arg_fact(
+    func: &Function,
+    abi: &AbiDesc,
+    ctx: &TypeContext,
+    s: &mut TypeScratch,
+    facts: &mut Vec<FlowFact>,
+    call: Inst,
+    target: Va,
+    slot: u8,
+    value: Inst,
+    built: Option<u32>,
+) {
+    if let Some(address) = func.const_u64(value) {
+        if address == 0 {
+            return;
+        }
+        // The address of a global (a cell), or another constant: no object of a class.
+        let materialised = ctx.address.is_some_and(|is| is(func.inst_va(value), address));
+        if materialised && func.ty(value).bits() == 64 {
+            facts.push(FlowFact {
+                value: call,
+                kind: FlowKind::ArgGlobal { callee: target, slot, address: Va(address) },
+            });
+        }
+        facts.push(FlowFact { value: call, kind: FlowKind::ArgOther { callee: target, slot } });
+        return;
+    }
+    if let Some((base, offset)) = constant_offset(func, value)
+        && offset != 0
+    {
+        // The address of a frame slot or of a field (`&local`, `&this->member`).
+        if is_frame(func, abi, base) {
+            if let Ok(offset) = i32::try_from(offset) {
+                facts.push(FlowFact {
+                    value: call,
+                    kind: FlowKind::ArgFrame { callee: target, slot, offset },
+                });
+            }
+            facts.push(FlowFact { value: call, kind: FlowKind::ArgOther { callee: target, slot } });
+            return;
+        }
+        if (1..MAX_OFFSET).contains(&offset)
+            && let Some(local) = candidate(func, s, base)
+        {
+            let kind = FlowKind::ArgField { callee: target, slot, offset: offset as u32 };
+            facts.push(FlowFact { value: local, kind });
+            facts.push(FlowFact { value: call, kind: FlowKind::ArgOther { callee: target, slot } });
+            return;
+        }
+    }
+    if is_frame(func, abi, value) {
+        facts.push(FlowFact { value: call, kind: FlowKind::ArgFrame { callee: target, slot, offset: 0 } });
+        facts.push(FlowFact { value: call, kind: FlowKind::ArgOther { callee: target, slot } });
+        return;
+    }
+    match candidate(func, s, value) {
+        Some(local) => {
+            facts.push(FlowFact { value: local, kind: FlowKind::Arg { callee: target, slot } });
+            if let (Some(class), 0) = (built, slot) {
+                facts.push(FlowFact { value: local, kind: FlowKind::Built(class) });
+            }
+        }
+        None => facts.push(FlowFact { value: call, kind: FlowKind::ArgOther { callee: target, slot } }),
+    }
+}
+
+/// The fact that something other than an object is stored in the cell.
+fn other(cell: FlowKind) -> FlowKind {
+    match cell {
+        FlowKind::FrameStore(o) => FlowKind::FrameStoreOther(o),
+        FlowKind::GlobalStore(a) => FlowKind::GlobalStoreOther(a),
+        k => k,
+    }
 }
 
 /// Bytes after a frame address passed to a callee that the callee's accesses through it are
@@ -308,7 +398,7 @@ fn prune_frame(facts: &mut Vec<FlowFact>, fs: &mut FlowScratch) {
     for f in facts.iter() {
         match f.kind {
             FlowKind::FrameLoad(o) => fs.loads.push(o),
-            FlowKind::FrameStore(o) => fs.stores.push(o),
+            FlowKind::FrameStore(o) | FlowKind::FrameStoreOther(o) => fs.stores.push(o),
             FlowKind::ArgFrame { offset, .. } => fs.passed.push(offset),
             _ => {}
         }
@@ -330,7 +420,9 @@ fn prune_frame(facts: &mut Vec<FlowFact>, fs: &mut FlowScratch) {
         |passed: &[i32], o: i32| passed.partition_point(|&p| p <= o) - passed.partition_point(|&p| p < o) > 1;
     facts.retain(|f| match f.kind {
         FlowKind::FrameLoad(o) => fs.stores.binary_search(&o).is_ok() || covered(&fs.passed, o),
-        FlowKind::FrameStore(o) => fs.loads.binary_search(&o).is_ok() || covered(&fs.passed, o),
+        FlowKind::FrameStore(o) | FlowKind::FrameStoreOther(o) => {
+            fs.loads.binary_search(&o).is_ok() || covered(&fs.passed, o)
+        }
         FlowKind::ArgFrame { offset, .. } => {
             let end = offset.saturating_add(FRAME_SPAN);
             any_in(&fs.loads, offset, end) || any_in(&fs.stores, offset, end) || twice(&fs.passed, offset)

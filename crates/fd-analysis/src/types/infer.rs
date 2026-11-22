@@ -82,6 +82,8 @@ pub struct TypeScratch {
     pub(super) flow: super::flow::FlowScratch,
     /// (value, class) of the results of `dynamic_cast`s (`ClassFacts::type_info_class`).
     pub(super) casts: Vec<(u32, u32)>,
+    /// (call, the callee's type shape) of the calls of callees with a summary, sorted.
+    pub(super) call_shapes: Vec<(Inst, TypeShape)>,
 }
 
 impl TypeScratch {
@@ -199,6 +201,7 @@ pub fn analyze_types(
     drop(t);
     let _t = fd_core::phase!("types.outputs");
     outputs(func, abi, interface, s, out);
+    flow_result(ctx, s, out);
     call_kinds(func, abi, interface, s, out);
     shape(func, abi, interface, s, out, summary);
     links(func, abi, interface, s, out);
@@ -430,6 +433,7 @@ fn call_evidence(
     s: &mut TypeScratch,
 ) {
     s.casts.clear();
+    s.call_shapes.clear();
     let Some(callees) = interface_ctx.callees else { return };
     for call in &interface.calls {
         let site = func.inst_va(call.call);
@@ -442,6 +446,7 @@ fn call_evidence(
         match callees.callee(site, call.target, call.tail) {
             Callee::Summary(summary, evidence) => {
                 let shape = &summary.types;
+                s.call_shapes.push((call.call, *shape));
                 for arg in args {
                     let (Loc::Reg(reg), Some(value)) = (arg.loc, arg.value) else { continue };
                     let Some(slot) = ParamShape::slot_of(abi, reg) else { continue };
@@ -477,6 +482,7 @@ fn call_evidence(
             Callee::Opaque(_) | Callee::Unknown => {}
         }
     }
+    s.call_shapes.sort_unstable_by_key(|c| c.0);
 }
 
 /// The class a call casts to, when it is a `dynamic_cast` (`ClassFacts::type_info_class`): the
@@ -1055,6 +1061,43 @@ fn outputs(func: &Function, abi: &AbiDesc, interface: &Interface, s: &mut TypeSc
     {
         out.result.kind = Kind::Float;
     }
+}
+
+/// The class the whole-program flow gives the result (`TypeContext::flow`'s `Inst::NONE`
+/// entry): the result points to its layout when every returned object's class derives from it
+/// (or has none), and `Types::result_class` says what the result's structure is.
+fn flow_result(ctx: &TypeContext, s: &mut TypeScratch, out: &mut Types) {
+    if let Some(&(_, class)) = ctx.flow.last().filter(|f| f.0 == Inst::NONE)
+        && out.result.kind == Kind::Ptr
+        && let Some(classes) = ctx.classes
+    {
+        let mut derived = true;
+        for i in 0..s.returned.len() {
+            let root = s.find(s.returned[i]);
+            let view = s.shapes.view_of(root).and_then(|v| out.views.get(v as usize));
+            derived &= view.is_none_or(|v| v.tag.class_id().is_some_and(|c| classes.derives(c, class)));
+        }
+        if derived {
+            let tag = Tag::class(class);
+            let view = match out.views.iter().position(|v| v.tag == tag) {
+                Some(i) => i as u32,
+                None => {
+                    let at = (out.fields.len() as u32, 0);
+                    out.views.push(super::StructView {
+                        tag,
+                        fields: at,
+                        arrays: (out.arrays.len() as u32, 0),
+                        size: 0,
+                    });
+                    out.stats.views += 1;
+                    out.views.len() as u32 - 1
+                }
+            };
+            out.result.pointee = Some(view);
+        }
+    }
+    out.result_class =
+        out.result.pointee.and_then(|v| out.views.get(v as usize)).and_then(|v| v.tag.class_id());
 }
 
 /// The type of a returned value and its sign evidence (`SIGNED`, `UNSIGNED`). A result

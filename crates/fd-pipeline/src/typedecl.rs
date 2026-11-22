@@ -132,6 +132,7 @@ pub(crate) fn write_table(
     table: &TypeTable,
     records: &Records,
     classes: Option<(&ClassIndex, &ClassTypes)>,
+    flow_fields: &[((u32, u32), ClassId)],
 ) -> ClassLayoutStats {
     let s = &table.stats;
     let _ = writeln!(
@@ -141,7 +142,9 @@ pub(crate) fn write_table(
     );
     out.push('\n');
     let class_stats = match classes {
-        Some((index, types)) => crate::classdecl::write_classes(out, table, index, types, records),
+        Some((index, types)) => {
+            crate::classdecl::write_classes(out, table, index, types, records, flow_fields)
+        }
         None => ClassLayoutStats::default(),
     };
     let name_of = |tag: Tag| -> Option<&str> {
