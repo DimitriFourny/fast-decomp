@@ -185,8 +185,14 @@ cannot change the trace:
   taken), into an arm of a `?:`, or into a snapshot operand a fact hides.
 
 Because of these rules every statement has at most one effect-sensitive operation, so C's
-unspecified evaluation order of operands cannot change what the text does. Everything else is a
-variable assigned where the instruction stands.
+unspecified evaluation order of operands cannot change what the text does. The rules look at the
+operands a statement *prints*, which are not always the instruction's own: a narrowed call
+argument (section 6) is the low part of its snapshot value, and a call fact may name arguments
+beyond the snapshot (`for_each_operand_read`). Looking only at the instruction's operands let a
+load in a narrowed argument stand next to an inlined call in one statement (node,
+`RecordVirtualExternalStringDetails`: `f(.., (uint32_t)(*(uint64_u *)p ..), g(p))`, the load
+after the call in the code; the AST check found it). Everything else is a variable assigned where
+the instruction stands.
 
 ## 4. Out of SSA
 
@@ -417,11 +423,17 @@ one C integer width is a scalar named by its offset (`local_18` below the entry 
   resolver names strings, data and code by thirds, pass `gcc -fsyntax-only -Wall`.
 - **Random functions (`tests/fuzz.rs`).** Structured programs and arbitrary graphs from
   `fd-structure`'s generators, filled with typed computation, loads and stores on a few shared
-  addresses (frame slots of mixed width among them), calls with outputs and clobbers, unknown
+  addresses (frame slots of mixed width among them), calls with outputs and clobbers, chained calls
+  (`f(.., *p, g(p))`: a result passed straight to the next call next to a load from what that call
+  may write, in an argument shaped like a register written in its low bits), unknown
   effects, intrinsics, traps, undefs, wide and vector values, and block parameters that rotate on
   every edge; each is verified, structured four ways (default, flat, no short-circuit, depth 1),
-  emitted in three presentations, trace-checked on 8 seeds and checked for balanced brackets and
-  labels printed once. The default structuring copies exit tails: 247 of the 900 emissions of
+  emitted in three presentations and, in each structuring, once more with random analysis facts
+  (per call: arguments with some snapshot entries hidden, argument registers the callee reads in
+  their low 8, 16 or 32 bits, the primary result, `likely` marks; sometimes a result narrower than
+  its register), trace-checked on 8 seeds and checked for balanced brackets and labels printed
+  once. Without facts nothing exercised the narrowed and hidden operands; the default run fails on
+  the inlining bug above without its fix. The default structuring copies exit tails: 247 of the 900 emissions of
   `structured_programs_behave_like_their_ir` have trees with copies.
   Deep run: `FD_EMIT_FUZZ=N tools/heavy cargo test --release -p fd-emit --test fuzz -- --ignored`
   (`N = 1000`: 25,200 emissions, 6.3 M statements, no difference, 18 minutes). The default test run

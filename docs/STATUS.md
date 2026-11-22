@@ -14,6 +14,11 @@ python3 scripts/status.py --write docs/STATUS.md \
 (files under `big/` run through `tools/heavy -m 6G`). Everything outside the markers is written by
 hand.
 
+After every merge, also run the routine validity check, `scripts/selfcheck_all.sh` (the full
+`selfcheck` of every x86-64 binary of `small/`, `bin/` and `big/`, one `PASS`/`FAIL` line per
+binary with the failing functions, exit status 1 on any failure; about 20 minutes, `--quick`
+samples zig and bun: PIPELINE.md, "The routine check"). Its result goes in "Validity" below.
+
 Pipeline today: load → discover → the class model (`fd-classes`, CLASSES.md: classes, hierarchy,
 virtual slots and their owners, constructor and destructor candidates, names for the functions
 only vtables know; built once before the function phase) → lift (with callee summaries and library prototypes) → SSA +

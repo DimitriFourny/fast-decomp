@@ -71,6 +71,7 @@ FuncGraph (Function::graph) → fd_x86::lift (ABI of the image, bytes by Va, the
   → fd_opt::unthread_structured (CFG rewrites that undo jump threading, OPT.md section 5; it
     structures, so Cfg, DomTree and the region tree come out of it) [Options::no_unthread: plain
     Cfg, DomTree → fd_structure::structure]
+  → fd_structure::verify_regions_with on every tree (below: "The tree check")
   → text: comment header (with the signature line, strings, globals, vtable slots)
     + the structures the function uses + fd_emit::emit (C, with the interface's and the type
     stage's Facts)
@@ -129,6 +130,31 @@ and remove instructions but renumber none, so the analysis' facts stay valid; a 
 the facts of its original (`FactBuffers::fill` duplicates the call and value facts through
 `UnthreadScratch::copies`). `FuncStats::unthread` and the `unthread_*` counters of `RunStats`
 say what it did. `Options::no_unthread` (`--no-unthread`) skips it.
+
+**The tree check.** Every region tree is checked by `fd_structure::verify_regions_with`
+(STRUCTURE.md section 3) before the text is printed from it, in every run, not only under
+`--verify` (phase `structure.check`; the worker's `VerifyScratch`, nothing allocated): a tree
+that does not represent the function's CFG would print control flow the code does not have. A
+tree that fails is never printed. The function becomes an internal error (state
+`internal-error`, counted and listed like any; its summary, uses, types and data uses still go
+to the run: the analysis is sound) with the check's message, which names the check and the
+blocks' addresses (`structure: the region tree failed its check: WrongTarget: the transfer leads
+to another block than the edge's target; at if n12 (b4 @0x401a2c); edge e17 b6 @0x401a40 ->
+b9 @0x401a80, reaches b7 @0x401a52; ...`), and then:
+
+- when un-threading changed the function, the worker processes it once more (`Worker::run`:
+  the same IR up to there, the same summary, published once) and structures it without
+  un-threading; the message ends `structured again without un-threading`;
+- otherwise, or when that tree fails too, the function is structured flat (`Options {
+  max_blocks: 0 }`: the blocks in reverse postorder, every jump a `goto`), the form every
+  consumer handles; the message ends `printed flat instead: the blocks in order, every jump a
+  goto`. If even the flat tree failed its check the text is the header alone.
+
+Measured (`bench --profile`, 6 threads): `structure.check` is 1.2 % of the function phase's
+thread time on `sqlite-gcc-O2` (18.8 ms of 1,519 ms process CPU) and 1.1 % on Godot (1.10 s).
+Tests (`src/tests.rs`) inject an empty tree: every fixture function prints flat and passes the
+AST check of `--verify`; on `sqlite-gcc-O2`, every function un-threading changed prints exactly
+its `--no-unthread` text, every other function its usual one.
 
 **Text.** The header gains the interface: a signature line with the parameters and result and
 their evidence (`[parameters proven; result likely, forwarded from a callee]`: what
@@ -353,15 +379,27 @@ session's canary facts and the whole-frame rule (`verify(stack)`), and again bet
 stage's and the interface stage's output with snapshot-independent callees
 (`independent_answers`: the interface stage narrows call snapshots) (`verify(interface)`); the
 summary's structural check, `check_summary` (INTERFACE.md section 6, `verify(summary)`); a failing
-check publishes the empty summary; `verify_regions` on the region
-tree; V3 and the IR verifier between the function before and after
-`unthread_structured` when it changed something (`verify(unthread)`); `fd_emit::AstChecker` (AST
+check publishes the empty summary; V3 and the IR verifier between the function before and after
+`unthread_structured` when it changed something (`verify(unthread)`); the region tree's check,
+which every run makes (above: a failure is an internal error, `structure: ...`, with the
+fallback); `fd_emit::AstChecker` (AST
 against IR, EMIT.md section 7) on `equiv_runs` seeds `entry,
 entry + 1, …` (odd seeds scribble), run before the header is written so that the header shows
 its result (`verify(emit)`). A failure is an `internal` diagnostic `verify(<stage>): <first
 violation>` and the state `verify-failed`; after a verifier failure the function stops (later
 stages would run on ill-formed IR). The output of a verified run is byte-identical to a plain one
 (tested).
+
+**The routine check.** `scripts/selfcheck_all.sh [--quick] [--seeds N] [FAST_DECOMP]` runs
+`fast-decomp selfcheck` (every function, every checker) on every x86-64 binary of the corpus
+tiers `small/`, `bin/` and `big/` (`$FD_CORPUS`), each under `tools/heavy` (`big/` with `-m
+6G`), and prints one `PASS`/`FAIL` line per binary with its counts and time, the failing
+functions with their first internal error under a `FAIL`, and a last `PASS all`/`FAIL all`
+line; exit status 1 on any failure. The coordinator runs it after every merge. The whole run
+takes about 20 minutes on 6 threads (measured one binary at a time: Godot 145 s, node 84 s,
+OpenTTD 27 s, zig 459 s, bun 133 s, `small/` and `bin/` 40 s together); `--quick` checks a
+deterministic sample of 20,000 functions of zig and bun (`selfcheck --sample`), about 6 minutes
+in all.
 
 ## Names (`names.rs`)
 

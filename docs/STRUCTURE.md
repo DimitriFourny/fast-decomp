@@ -12,7 +12,8 @@ This page is normative for the tree (sections 1 to 3): the emitter is written fr
 ```rust
 let (mut regions, mut scratch) = (Regions::new(), StructureScratch::new());   // one pair per thread
 structure(&func, &cfg, &dom, &mut regions, &mut scratch);                     // never fails
-verify_regions(&func, &cfg, &regions)?;                                       // tests, --verify
+verify_regions(&func, &cfg, &regions)?;                                       // every run checks
+verify_regions_with(&func, &cfg, &regions, &mut verify_scratch)?;            // the same, no allocation
 let metrics = Metrics::of(&func, &regions);
 println!("{}", dump(&func, &regions));                                        // debug text form
 ```
@@ -92,7 +93,7 @@ So an operand block prints as one expression. Stores, calls, unknown effects, `T
 block out of conditions. A `Load` is allowed: it is evaluated exactly when the original block runs, and no
 instruction with an effect can stand between the loads of an operand block and its branch; a load whose value
 does not reach the condition is dead and may be dropped (premise P7). The height of a condition tree is at
-most `MAX_COND_DEPTH` (24).
+most `MAX_COND_DEPTH` (24), every node counted, `Not` included (a leaf is 1).
 
 An **arm** of an `If` is entered by all edges that leave leaves when the condition has that outcome.
 `regions.for_each_cond_exit(func, cond, f)` lists every leaf edge with `CondExit::Then`, `Else` or
@@ -200,14 +201,20 @@ here.
 `verify_regions(func, cfg, regions)` proves that the tree represents the CFG exactly. It shares no code with
 the builder or the resolver except `condition_blocks`. From the tree alone it computes `follow` for every
 node, then for every edge of every block the block its transfer leads to, and compares it with the target of
-the CFG edge. It returns the first `RegionError { kind, node, block, edge }`:
+the CFG edge. It returns the first `RegionError { kind, node, block, edge, detail, reached }`: `detail` says
+which check of the kind failed, `reached` is where a wrong transfer leads instead of the edge's target, and
+`error.describe(func, regions)` prints it with the node's kind and head and every block's machine address
+(`WrongTarget: the transfer leads to another block than the edge's target; at block n3 (b2 @0x401020); edge
+e4 b2 @0x401020 -> b4 @0x401040, reaches b3 @0x401030`). `verify_regions_with` takes a `VerifyScratch` and
+allocates nothing in the steady state: the pipeline checks every tree it prints (PIPELINE.md, "The tree
+check").
 
 | Checked | `RegionErrorKind` |
 | --- | --- |
 | nodes form trees: valid ids, no node reached twice | `BadNode` |
 | every live block occurs exactly once as an original, at the node `node_of` names; reachable blocks in the body, the others in the unreachable list; copies only as `Block` or `If` nodes, of live blocks of the right list | `BadBlock`, `MissingBlock` |
 | node kind matches the terminator (`Jump` or none, `Branch`, `Switch`) | `WrongTerminator` |
-| condition trees are well formed, at most `MAX_COND_DEPTH` high, first leaf = head | `BadCondition` |
+| condition trees are well formed (valid ids), at most `MAX_COND_DEPTH` high counting `Not`s, first leaf = head | `BadCondition` |
 | operand blocks: no parameters, condition blocks, every in-edge is an operand entry of the same condition (counted per occurrence) | `BadOperand` |
 | each transfer leads to the edge's target: `Next` to the follow, `Break(n)` to the follow of `n`, `Continue(n)` to `n`'s continue target; an edge inside a condition is `Operand`, without arguments, into the operand that short-circuit evaluation reaches | `WrongTarget`, `BadTransfer` |
 | `Break`/`Continue` name a loop or switch (a loop) that encloses the edge | `BadJumpScope` |
@@ -258,7 +265,10 @@ uses a union-find; the few searches up the dominator tree are capped at 256 step
    (a) is entered only by edges of that outcome, (b) is a condition block without parameters, (c) has an
    outcome going to the same target as the other outcome of the absorbing condition, with identical block
    arguments. `x true -> y` gives `x && y`, `x false -> y` gives `x || y`, with `Not` where the polarity
-   needs it. Absorbed operands can be compound, which gives `a && (b || c)`.
+   needs it. Absorbed operands can be compound, which gives `a && (b || c)`. Absorbing stops where the
+   condition would grow higher than `MAX_COND_DEPTH`; a compound operand that enters negated counts its
+   `Not` (`a && !(b || !(c && ..))` adds two levels per test: before this was counted such chains reached
+   47 levels in Godot and node, and the verifier rejected the trees).
 4. **Tails** (`find_tails`, successors first). A block is a tail as defined in section 1 (an exit, a jump
    to a tail, or a test whose outcomes lead to tails entered only from it or copyable themselves, within
    the bounds). A tail entered by two or more forward edges is *copyable*. A block that may occur several
@@ -464,12 +474,15 @@ summed; CFG and dominator tree before; a loaded machine, load 8 to 10 on 6 cores
 A factor of 1.2. Most of the extra time is the copies (more nodes) and the scan of instructions of
 candidate tails.
 
-Tests (`cargo test -p fd-structure`): 42 shapes with their expected tree, 9 of copies and guards; loop
-forest against the definition on 600 random graphs; verifier fault tests; and the fuzzers below, every tree
-verified, the small ones also in flat mode, without short-circuit and with `max_depth` 0, 1, 2.
+Tests (`cargo test -p fd-structure`): 43 shapes with their expected tree (one a chain of thirty negated
+tests), 9 of copies and guards; loop forest against the definition on 600 random graphs; verifier fault
+tests and its messages; and the fuzzers below, every tree verified, the small ones also in flat mode,
+without short-circuit and with `max_depth` 0, 1, 2.
 
 **Structured programs.** Random ASTs of `if`/`else`, `while`, `do-while`, `for`, `for (;;)`, `switch` with
-fallthrough and default, `break`, `continue`, `return`, `&&`/`||`/`!` conditions, lowered to a CFG directly
+fallthrough and default, `break`, `continue`, `return`, `&&`/`||`/`!` conditions (with
+`ProgramOptions::long_conditions` also chains of 8 to 40 tests whose operands mostly enter negated, higher
+than `MAX_COND_DEPTH`: `long_conditions_verify` and the deep run), lowered to a CFG directly
 ("raw") and after jump threading and block merging ("simplified"). Excluded from the goto count, because
 they have no goto-free form without changing the graph: programs with a loop that can never repeat (it is no
 loop in the graph, its `break` is a jump out of straight-line code), and, for simplified graphs, programs
