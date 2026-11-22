@@ -117,7 +117,20 @@ region-tree verifier) on every x86-64 binary of `small/` and `bin/` passes with 
 failures and 0 internal errors (the 17 binaries, 18,485 functions; `cargo test -p fd-pipeline
 --test corpus` with `FD_CORPUS` checks the brief's list on every run). `selfcheck --sample 20000`
 on `big/godot-win64.exe`: 20,000 functions (2.7 M machine instructions), all pass, 170 s on the
-loaded machine (5.1 s before the stack and AST checks joined).
+loaded machine (5.1 s before the stack and AST checks joined); every function of
+`big/openttd-msvc.exe` (112,712) passes too.
+
+## MSVC (`big/openttd-msvc.exe`, MSVC.md)
+
+Not in the generated tables yet (add it to the `status.py` list). `fast-decomp bench --jobs 6`,
+quiet machine: 112,712 functions, 2,724,539 machine instructions (19 unlifted: x87, `pcmpistri`,
+`vpermd`, `rdsspq` in the C runtime), discover 366 ms, functions phase 2.30 s, peak RSS 332 MB;
+11 unresolved indirect jumps, 1 unknown block end, 78 heuristic tables; 12,818 C gotos (0.11 per
+function: godot 1.7, sqlite-pe 2.5; most OpenTTD functions are tiny dead leaf functions, MSVC.md);
+calls 91.8 % summary, 0.9 % prototype, 7.3 % unknown; results 10,629 void, 101,206 likely, 877
+undecided; frame fully proven 111,384 of 112,712 (98.8 %); 3,726 stack protectors removed; 6,386
+`__clobbered_*` reads (upper bits of byte-written arguments). `selfcheck` on every function: 0
+failures, 0 internal errors (326 s).
 
 ## Known problems
 
