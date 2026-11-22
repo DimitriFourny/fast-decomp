@@ -76,6 +76,9 @@ fn signature_params(text: &str) -> Vec<fd_ir::RegId> {
 /// Runs gcc; errors fail, warnings are printed (generated programs compare constants with
 /// themselves and assign values nobody reads, which `-Wall` points out).
 fn gcc(dir: &Path, args: &[&str]) -> Result<(), String> {
+    // One compile at a time: several large -O2 compiles at once outgrow the tests' memory cap.
+    static GCC: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = GCC.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let out = Command::new("gcc").current_dir(dir).args(args).output().map_err(|e| e.to_string())?;
     let stderr = String::from_utf8_lossy(&out.stderr);
     if !out.status.success() {
