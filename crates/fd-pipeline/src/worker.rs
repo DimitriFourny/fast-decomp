@@ -378,6 +378,8 @@ impl Worker {
         let (summary, well_formed) =
             self.analyze_function(session, id, callees, component, verify, demand, &mut clock, &mut state);
         publish(summary);
+        // Publishing releases callers (the driver's work, not a stage's).
+        clock = Instant::now();
         if !well_formed {
             return self.verify_failed(session, id);
         }

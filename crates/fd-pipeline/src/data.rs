@@ -46,10 +46,14 @@ impl fd_opt::ConstMemory for Constants<'_> {
     }
 }
 
-/// Whether `value` is an address in the image.
+/// Whether `value` is an address in a section of the image (not in its headers: a PIE is mapped
+/// from address 0, where small numbers are).
 pub(crate) fn in_image(view: &View<'_>, value: u64) -> bool {
     let (lo, hi) = view.span();
-    lo <= value && value < hi && view.region_at(value).is_some()
+    lo <= value
+        && value < hi
+        && view.section_at(value).is_some_and(|s| s.kind != SectionKind::Other)
+        && view.region_at(value).is_some()
 }
 
 /// Whether the machine instruction at `at` materialises the address `value`: a RIP-relative
