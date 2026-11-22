@@ -37,6 +37,7 @@ fn selfcheck_passes_on_the_corpus() {
             ..Default::default()
         },
         select: None,
+        no_demand: false,
     };
     let mut failures = Vec::new();
     for binary in &files {

@@ -58,10 +58,6 @@ impl CalleeFacts for Callees {
     }
 }
 
-fn int_param(reg: RegId, name: &'static str) -> ProtoParam {
-    ProtoParam { loc: Loc::Reg(reg), bits: 64, class: ValueClass::Pointer, name }
-}
-
 /// A prototype placed on System V: integer and pointer parameters in order, `int` result.
 fn sysv_proto(params: &[(&'static str, ValueClass)], variadic: bool, rule: Option<VarRule>) -> OwnedProto {
     let mut placed = Vec::new();
@@ -1095,4 +1091,36 @@ fn stack_probe_preserves_rax() {
     assert!(!s.writes.contains(RAX) && !s.clobbers.contains(RAX), "rax preserved: {s:?}");
     assert!(!s.writes.contains(RCX) && !s.clobbers.contains(RCX));
     assert_eq!(s.reads, RegSet::from_regs(&[RAX]));
+}
+
+/// A recursive function's call of itself (its own cycle: no summary) takes the function's own
+/// parameter list.
+#[test]
+fn a_self_call_uses_the_own_parameter_list() {
+    let run = run_sysv(
+        "
+        b0:
+          v0:64 = entryreg rdi
+          v1:64 = entryreg rsp
+          v2:64 = const 1
+          v3:1 = ule v0, v2
+          v4:64 = const 8
+          v5:64 = add v1, v4
+          branch v3, b1, b2
+        b1:
+          return [rax=v2, rsp=v5]
+        b2:
+          v6:64 = sub v0, v2
+          v7:64 = const 0xfffffffffffffff8
+          v8:64 = add v1, v7
+          v9:64 = const 0x1000
+          v10 = call v9 direct=0x1000 [rdi=v6, rsi=v0, rsp=v8] -> {rax} clobbers {rcx, rsi, rdi, zf}
+          v11:64 = calldef v10, rax
+          v12:64 = mul v11, v0
+          return [rax=v12, rsp=v5]
+        ",
+    );
+    assert_eq!(run.param_regs(), [RDI]);
+    assert_eq!(run.arg_regs(0), [Loc::Reg(RDI)], "not the prefix rule's guess (rdi, rsi)");
+    assert_eq!(run.call(0).results, [Some(RAX), None]);
 }

@@ -129,12 +129,13 @@ fn output_is_identical_for_any_thread_count() {
     }
 }
 
+/// A single function's text is the whole run's, return demand aside (it needs every caller).
 #[test]
 fn decompile_one_gives_the_text_of_the_whole_run() {
     let Some(path) = fixture(&["-O2"]) else { return };
     let session = open(&path, 3);
     let mut sink = MemorySink::default();
-    session.run(&RunOptions::default(), &mut sink).expect("run");
+    session.run(&RunOptions { no_demand: true, ..RunOptions::default() }, &mut sink).expect("run");
     let mut worker = session.new_worker();
     for (id, text) in sink.texts() {
         let output = session.decompile_one(id, &mut worker, &FuncOptions::default());
@@ -177,7 +178,7 @@ fn verify_mode_passes_and_changes_nothing() {
                 verify: Some(VerifyOptions { equiv_runs: 8, ..VerifyOptions::default() }),
                 ..Default::default()
             },
-            select: None,
+            ..Default::default()
         };
         let (checked, stats) = run_text(&session, &verify);
         assert_eq!(stats.verify_failures(), 0);
@@ -359,4 +360,35 @@ fn ir_and_disassembly_of_one_function() {
     assert!(text.starts_with("; classify @ "));
     assert!(text.contains("\nblock "));
     assert!(text.contains("end: "));
+}
+
+/// Return demand: `die` (void, ends in a noreturn call) and a function whose callers ignore a
+/// value it leaves in `rax` print as `void`; texts with and without demand differ only for those,
+/// and the run is deterministic with it.
+#[test]
+fn return_demand_reruns_only_what_it_changes() {
+    let Some(path) = fixture(&["-O2"]) else { return };
+    let session = open(&path, 3);
+    let (without, plain) = run_text(&session, &RunOptions { no_demand: true, ..RunOptions::default() });
+    let (with, stats) = run_text(&session, &RunOptions::default());
+    assert_eq!(plain.demand_reruns, 0);
+    assert!(stats.interface.result_void >= plain.interface.result_void);
+    if stats.demand_reruns == 0 {
+        assert_eq!(with, without);
+    }
+    let (again, _) = run_text(&open(&path, 1), &RunOptions::default());
+    assert_eq!(with, again, "return demand depends on the thread count");
+}
+
+/// An import thunk (a PLT stub) is listed with its import's declaration, not decompiled.
+#[test]
+fn import_thunks_are_listed() {
+    let Some(path) = fixture(&["-O2"]) else { return };
+    let session = open(&path, 2);
+    let mut sink = MemorySink::default();
+    session.run(&RunOptions::default(), &mut sink).expect("run");
+    let thunk = session.program().functions().find(|f| f.thunk_import().is_some()).expect("a PLT stub");
+    let text = sink.text(thunk.id()).expect("its text");
+    assert!(text.contains(" * import thunk: jumps to "), "{text}");
+    assert!(!text.contains('{'), "no body: {text}");
 }

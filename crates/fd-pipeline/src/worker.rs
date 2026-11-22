@@ -497,7 +497,7 @@ impl Worker {
             self.lap(clock, Stage::Verify);
         }
         let summary = if *state == State::VerifyFailed { Summary::default() } else { self.facts.summary };
-        drop(resolver);
+        let _ = resolver;
         self.resolver = buffers;
         (summary, well_formed)
     }

@@ -93,8 +93,7 @@ pub fn remove_dead_values(func: &mut Function, s: &mut DeadScratch) -> u32 {
         }
         func.remove_param(param);
     }
-    for i in 0..s.dead.len() {
-        let inst = s.dead[i];
+    for &inst in &s.dead {
         if func.inst_block(inst).is_some() {
             func.remove(inst);
         }

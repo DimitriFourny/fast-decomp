@@ -118,8 +118,8 @@ pub(crate) fn present(
     marks.propagate(func, cfg, SEMANTIC);
     record_entry_bits(func, abi, marks, &mut s.entry_bits, true);
     // Separately: a work list holds the roots of one marking at a time.
-    for i in 0..s.likely_roots.len() {
-        marks.push(s.likely_roots[i], LIKELY);
+    for &root in &s.likely_roots {
+        marks.push(root, LIKELY);
     }
     marks.propagate(func, cfg, LIKELY);
     record_entry_bits(func, abi, marks, &mut s.entry_bits, false);
@@ -643,8 +643,7 @@ fn prefix(
         }
         out.args.push(Arg { loc: Loc::Reg(reg), value, store: None, store_removable: false, name: None });
     };
-    let full;
-    if abi.args_share_positions {
+    let full = if abi.args_share_positions {
         let n = abi.int_args.len().min(abi.vec_args.len());
         let mut last = None;
         for pos in fixed.0..n {
@@ -659,22 +658,22 @@ fn prefix(
                 push(if use_vec { vec } else { int }, out, &mut s.walk);
             }
         }
-        full = last == Some(n - 1);
+        last == Some(n - 1)
     } else {
         let last_int = (fixed.0..abi.int_args.len()).rev().find(|&k| prepared(abi.int_args[k], &mut s.walk));
         if let Some(last) = last_int {
-            for k in fixed.0..=last {
-                push(abi.int_args[k], out, &mut s.walk);
+            for &reg in &abi.int_args[fixed.0..=last] {
+                push(reg, out, &mut s.walk);
             }
         }
         let last_vec = (fixed.1..abi.vec_args.len()).rev().find(|&k| prepared(abi.vec_args[k], &mut s.walk));
         if let Some(last) = last_vec {
-            for k in fixed.1..=last {
-                push(abi.vec_args[k], out, &mut s.walk);
+            for &reg in &abi.vec_args[fixed.1..=last] {
+                push(reg, out, &mut s.walk);
             }
         }
-        full = last_int == Some(abi.int_args.len() - 1);
-    }
+        last_int == Some(abi.int_args.len() - 1)
+    };
     if full && let Some(call) = frame.calls.iter().find(|c| c.inst == inst) {
         let rab = i64::from(abi.return_address_bytes);
         for arg in frame.call_args(call) {

@@ -213,17 +213,7 @@ pub(crate) fn write_thunk(
     out.push('\n');
     diagnostics(out, diags);
     out.push_str(" */\n");
-    let lib = (!row.library.is_empty()).then_some(row.library);
-    let named = if row.version.is_empty() { None } else { Some(format!("{}@{}", row.name, row.version)) };
-    let lookup = named.as_deref().unwrap_or(row.name);
-    if let Some(library) = session.library()
-        && let Some(proto) = library.lookup(lookup, lib)
-    {
-        if lib.is_none() && row.version.is_empty() {
-            out.push_str("/* likely (by name) */ ");
-        }
-        let _ = writeln!(out, "{};", library.declaration(proto));
-    }
+    out.push_str(session.thunk_declaration(import));
 }
 
 /// The header of a function whose stages did not all run: identity, state and why.
@@ -443,27 +433,6 @@ pub fn image_info(image: &Image, out: &mut String) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn provenance_is_stripped() {
-        let mut text =
-            String::from("keep ; @0x1\n  v1:64 = add v0, v0 ; @0x401abc\n  return [] ; @0x401abf\nend");
-        strip_provenance(&mut text, 10);
-        assert_eq!(text, "keep ; @0x1\n  v1:64 = add v0, v0\n  return []\nend");
-    }
-
-    #[test]
-    fn comments_cannot_close() {
-        let mut out = String::new();
-        comment(&mut out, "a*/b*/");
-        comment(&mut out, format_args!("{}{}", "*", "/"));
-        assert_eq!(out, "a* /b* /* /");
-    }
-}
-
 /// The interface lines of the header (until `fd-emit` prints them as C): the signature with its
 /// evidence, the summary's sets, and every call's argument list.
 pub(crate) fn write_interface(
@@ -500,7 +469,7 @@ pub(crate) fn write_interface(
                 if isa.reg(reg).is_some_and(|d| d.bits > 64) { ValueClass::Float } else { ValueClass::Int };
             let _ = write!(out, "{}@{}", ty(class, result.bits), reg_name(reg));
         }
-        _ => out.push_str("?"),
+        _ => out.push('?'),
     }
     out.push(' ');
     comment(
@@ -571,4 +540,25 @@ pub(crate) fn write_interface(
         let _ = write!(out, "; {} bytes of stack arguments", s.stack_bytes);
     }
     out.push('\n');
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provenance_is_stripped() {
+        let mut text =
+            String::from("keep ; @0x1\n  v1:64 = add v0, v0 ; @0x401abc\n  return [] ; @0x401abf\nend");
+        strip_provenance(&mut text, 10);
+        assert_eq!(text, "keep ; @0x1\n  v1:64 = add v0, v0\n  return []\nend");
+    }
+
+    #[test]
+    fn comments_cannot_close() {
+        let mut out = String::new();
+        comment(&mut out, "a*/b*/");
+        comment(&mut out, format_args!("{}{}", "*", "/"));
+        assert_eq!(out, "a* /b* /* /");
+    }
 }

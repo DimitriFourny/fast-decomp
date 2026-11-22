@@ -17,12 +17,14 @@ use fd_analysis::interface::{CalleeKind, Evidence, Interface, Loc, ResultKind, V
 use fd_emit::{CallFact, Facts, ParamFact, ParamLoc, ResultFact, TypeHint};
 use fd_ir::{Inst, RegId};
 
+/// Per call: the call, its argument range in `args`, its result range in `results`, likely.
+type CallRanges = (Inst, (u32, u32), (u32, u32), bool);
+
 /// Reused buffers of the conversion (one per worker): no allocation in steady state.
 #[derive(Default)]
 pub(crate) struct FactBuffers {
     params: Vec<ParamFact<'static>>,
-    /// Per call: the call, its argument range in `args`, its result range in `results`, likely.
-    calls: Vec<(Inst, (u32, u32), (u32, u32), bool)>,
+    calls: Vec<CallRanges>,
     args: Vec<Inst>,
     results: Vec<RegId>,
     result: Vec<RegId>,

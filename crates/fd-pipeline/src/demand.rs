@@ -38,7 +38,7 @@ pub(crate) fn compute(
 ) -> Vec<ResultDemand> {
     let n = program.num_functions();
     let mut open = vec![false; n];
-    let mut mark = |va: u64, open: &mut Vec<bool>| {
+    let mark = |va: u64, open: &mut Vec<bool>| {
         if let Some(f) = program.function_at(Va(va)) {
             open[f.index()] = true;
         }
