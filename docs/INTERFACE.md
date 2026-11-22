@@ -267,6 +267,25 @@ What the disagreements are (read against `objdump -d -M intel` and the source, 3
 | partial register writes merged across paths (`setne r9b` style, `insert` of a byte kept in a 32-bit use) | `sqlite3_soft_heap_limit64` (`rdx` counted) | the IR's bits really flow; conservative |
 | our rule, fixed during the package | `sqlite3MutexInit(0->7)` (leftovers merged with entry values), `memIntValue`/`sqlite3Atoi64` (`r9` through a byte write), `sqlite3SelectNew` (stores of the arguments into a struct taken for `va_start`), `xmm0`–`xmm7` of every variadic function, `sqlite3_malloc` width through its tail call | fixed: likely marking stops at merges and at untouched forwards, bit-precise relevance, `va_start` needs the vector save area or the overflow area, save-area stores are no use, tail calls count for widths |
 
+## 7a. Where the time goes
+
+Measured with temporary per-phase timers (not kept), `fast-decomp bench --jobs 6`, thread time:
+
+| Phase of `analyze_interface` | `sqlite-gcc-O2` | `godot-win64.exe` |
+| --- | ---: | ---: |
+| `Cfg` | 4 ms | 0.22 s |
+| `narrow_variadic_calls` | 5 ms | 0.59 s |
+| exit classification | 6 ms | 0.37 s |
+| sound `reads` marking and `read_set` | 31 ms | 1.55 s |
+| `present` (calls 1.14 s, semantic marking 1.40 s, parameters and call results 1.19 s, the rest 0.98 s on Godot) | 74 ms | 4.71 s |
+| `value_addresses` | 17 ms | 1.03 s (before the fix below) |
+| `narrow_returns` | 0.5 ms | 0.03 s |
+| re-simplification after narrowing | 4 ms | 1.37 s |
+
+About 10 s of Godot's 22 s of `analyze` thread time is this stage (the rest is the stack stage
+and its re-simplification). `value_addresses` looked at the edge arguments once per instruction
+instead of once per block; fixed (output unchanged).
+
 ## 8. Limits
 
 - Reads are noisy through unknown callees: an indirect call reads every argument register, so a
