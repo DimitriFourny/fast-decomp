@@ -62,13 +62,18 @@ fn typed_and_untyped_texts_compute_the_same() {
                 assert!(!body.contains("struct s_"), "{body}");
             }
             // One translation unit per function: each declares its own view of a structure.
-            let renamed = body.replace(&format!(" {name}("), &format!(" {name}_{version}("));
+            let renamed = body
+                .replace(&format!(" {name}("), &format!(" {name}_{version}("))
+                .replace(&format!("*{name}("), &format!("*{name}_{version}("));
             let file = format!("{name}_{version}.c");
             std::fs::write(dir.join(&file), format!("#include \"fd_prelude.h\"\n{renamed}\n")).unwrap();
             files.push(file);
         }
     }
     assert!(structured >= 4, "the typed texts use fields in {structured} functions");
+    // `p->w = p->w * 2 + p->key`: the double field is read and written as a double.
+    let bump = text(&typed, "bump");
+    assert!(bump.contains("double f0x20_f64;") && bump.contains("->f0x20_f64 = "), "{bump}");
     // The driver: every function, both versions, on the same arenas.
     let mut main = String::from(
         "#include <stdio.h>\n#include <string.h>\n#include <stdint.h>\n\

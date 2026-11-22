@@ -297,7 +297,23 @@ impl Relevance {
                     continue;
                 }
                 match func.op(inst) {
-                    Op::Call => self.push_args(func, inst, SOUND),
+                    Op::Call => {
+                        // A callee that reads only the low bits of an argument register needs
+                        // nothing more of the value passed there.
+                        let site = func.site(func.inst(inst).site());
+                        let callee = ctx
+                            .callees
+                            .map_or(Callee::Unknown, |c| c.callee(func.inst_va(inst), site.target));
+                        let regs = func.site_reads(func.inst(inst).site());
+                        let head = func.args(inst).len() - regs.len();
+                        for i in 0..func.args(inst).len() {
+                            let bits = match i.checked_sub(head).and_then(|k| regs.get(k)) {
+                                Some(&reg) => callee_read_bits(abi, &callee, reg).map_or(128, u32::from),
+                                None => 128,
+                            };
+                            self.push_low(func.args(inst)[i], SOUND, bits);
+                        }
+                    }
                     Op::IndirectJump => {
                         // An unknown continuation reads the argument registers, as an unknown
                         // callee does (the lifter lists every general register in the snapshot;
@@ -333,11 +349,19 @@ impl Relevance {
                             let value = func.args(inst)[i];
                             self.push(value, SOUND);
                         }
+                        let site = func.site(func.inst(inst).site());
+                        let callee = ctx
+                            .callees
+                            .map_or(Callee::Unknown, |c| c.callee(func.inst_va(inst), site.target));
                         for (i, &reg) in regs.iter().enumerate() {
                             let value = func.args(inst)[head + i];
-                            if reg == abi.sp || reads_t.contains(reg) {
+                            let returned = preserves_t.contains(reg) && writes.contains(reg);
+                            let narrow = callee_read_bits(abi, &callee, reg);
+                            if reg == abi.sp || (reads_t.contains(reg) && (narrow.is_none() || returned)) {
                                 self.push(value, SOUND);
-                            } else if preserves_t.contains(reg) && writes.contains(reg) {
+                            } else if let (true, Some(narrow)) = (reads_t.contains(reg), narrow) {
+                                self.push_low(value, SOUND, u32::from(narrow));
+                            } else if returned {
                                 self.push_returned(func, cfg, value, reg);
                             }
                         }
@@ -372,4 +396,57 @@ impl Relevance {
         }
         reads
     }
+
+    /// The summary's `read_widths` from the sound marking just finished (before any other
+    /// marking starts): per argument register, the low bits of its entry value that matter,
+    /// rounded up to a width of [`super::INT_READ_WIDTHS`] / [`super::VEC_READ_WIDTHS`].
+    pub(crate) fn read_widths(&self, func: &Function, abi: &AbiDesc) -> u32 {
+        let mut masks = [0u128; 16];
+        for inst in func.block_insts(func.entry()) {
+            let data = func.inst(inst);
+            if data.op != Op::EntryReg {
+                continue;
+            }
+            if let Some(k) = super::ParamShape::slot_of(abi, data.reg())
+                && let Some(slot) = masks.get_mut(k)
+            {
+                *slot |= self.mask(inst);
+            }
+        }
+        let slots = (abi.int_args.len() + abi.vec_args.len()).min(16);
+        let mut widths = 0u32;
+        for (k, &mask) in masks.iter().enumerate().take(slots) {
+            widths |= super::width_code(mask, k >= abi.int_args.len()) << (2 * k);
+        }
+        widths
+    }
+
+    /// Marks the low `bits` bits of `value` for `bit`.
+    pub(crate) fn push_low(&mut self, value: Inst, bit: u8, bits: u32) {
+        self.select(bit);
+        self.demand(value, low(bits));
+    }
+}
+
+/// How many low bits of the argument register `reg` the callee of the call `inst` may read: the
+/// callee summary's `read_widths`, or a parameter of a prototype the call was lifted with (an
+/// integer: at least 32 bits, compilers extend `bool`, `char` and `short` arguments to 32 bits
+/// and rely on it; a `double` or `float` in a vector register: its width); the register's width
+/// when nothing narrower is known (64 for a register that is no argument register). Sound in
+/// the way the lifter's read sets are.
+pub(crate) fn callee_read_bits(abi: &AbiDesc, callee: &Callee, reg: fd_ir::RegId) -> Option<u16> {
+    let vector = abi.vec_args.contains(&reg);
+    let full = if vector { 128 } else { 64 };
+    let bits = match callee {
+        Callee::Summary(s, _) if s.known => s.read_bits(abi, reg),
+        Callee::Proto(p, _) if p.lifted => {
+            p.params.iter().find(|q| q.loc == super::Loc::Reg(reg)).map_or(full, |q| match q.class {
+                super::ValueClass::Int if abi.int_args.contains(&reg) => q.bits.clamp(32, 64),
+                super::ValueClass::Float if vector && matches!(q.bits, 32 | 64) => q.bits,
+                _ => full,
+            })
+        }
+        _ => full,
+    };
+    (bits < full).then_some(bits)
 }

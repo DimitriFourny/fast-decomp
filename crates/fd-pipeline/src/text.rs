@@ -155,6 +155,25 @@ fn role(out: &mut String, session: &Session, id: FuncId) {
         display_name(out, names, parent);
         out.push_str("; the exception handler calls it with that function's frame in rdx\n");
     }
+    let funclets = session.funclets_of(id);
+    if !funclets.is_empty() {
+        out.push_str(" * funclets:");
+        for (i, &(_, funclet, kind)) in funclets.iter().enumerate() {
+            if i == 8 {
+                let _ = write!(out, " (+{})", funclets.len() - 8);
+                break;
+            }
+            let what = match kind {
+                FuncletKind::Catch => "catch",
+                FuncletKind::Unwind => "unwind",
+                FuncletKind::SehFilter => "__except filter",
+                FuncletKind::SehFinally => "__finally",
+            };
+            let _ = write!(out, "{} {what} ", if i == 0 { "" } else { "," });
+            comment(out, names.function(funclet));
+        }
+        out.push('\n');
+    }
     let name_at = |out: &mut String, va: Va| match program.function_at(va) {
         Some(target) => display_name(out, names, target),
         None => {

@@ -232,7 +232,33 @@ pub struct Types {
     /// structures); the first is the one it prints.
     pub merges: Vec<(Tag, Tag)>,
     pub links: Vec<Link>,
+    /// Per direct call: the kinds of what the function passes and of how it uses the result,
+    /// for the callee's kind demand (TYPES.md section 3a).
+    pub calls: Vec<CallKinds>,
     pub stats: TypeStats,
+}
+
+/// What one direct call passes and how its result is used, by the caller's own evidence.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct CallKinds {
+    pub target: Va,
+    /// Argument slots (`ParamShape` numbering) passed a value with proven pointer evidence...
+    pub ptr_args: u16,
+    /// ... and passed a value the caller decides is an integer or a float.
+    pub other_args: u16,
+    /// The primary result as the caller uses it: `Some(true)` as a proven pointer, `Some(false)`
+    /// as an integer or a float, `None` unused or undecided.
+    pub result: Option<bool>,
+}
+
+/// What every caller of a function shows about its result and parameters (TYPES.md section 3a):
+/// computed after the bottom-up pass; presentation evidence (`likely`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct KindDemand {
+    /// Every caller that uses the result uses it as a pointer, and some does.
+    pub result_ptr: bool,
+    /// Argument slots every caller passes a pointer in.
+    pub param_ptr: u16,
 }
 
 impl Types {
@@ -245,6 +271,7 @@ impl Types {
         self.arrays.clear();
         self.merges.clear();
         self.links.clear();
+        self.calls.clear();
         self.stats = TypeStats::default();
     }
 
@@ -335,24 +362,16 @@ pub struct TypeContext<'a> {
     /// an address of the image (`lea` of a global, a folded load of a pointer slot): a stored
     /// constant address makes the field a pointer field (a vtable pointer at offset 0).
     pub address: Option<&'a dyn Fn(Va, u64) -> bool>,
+    /// What the callers show about the result and the parameters (a second pass supplies it).
+    pub demand: KindDemand,
 }
 
 /// The field name the text uses for an access of `bits` at `offset`: a function of the two
-/// only, so that every function's view of one structure agrees with every other's.
-/// `field_0x<offset>` when the width is the natural one for the offset's alignment (64 bits at a
-/// multiple of 8, 32 at a multiple of 4, ...), `field_0x<offset>_<bits>` otherwise.
+/// only, so that every function's view of one structure agrees with every other's, and the same
+/// form for every field: `f0x<offset>_<bits>` (`p->f0x20_64`, `p->f0x0_32`, `p->f0x2e_8`).
 pub fn field_name(out: &mut String, offset: u32, bits: u16) {
     use core::fmt::Write;
-    let _ = write!(out, "field_0x{offset:x}");
-    if bits != natural_bits(offset) {
-        let _ = write!(out, "_{bits}");
-    }
-}
-
-/// See [`field_name`].
-pub fn natural_bits(offset: u32) -> u16 {
-    let align = if offset == 0 { 8 } else { 1u32 << offset.trailing_zeros().min(3) };
-    (align * 8) as u16
+    let _ = write!(out, "f0x{offset:x}_{bits}");
 }
 
 /// The tie between the integer and the vector result register (INTERFACE.md section 3): every

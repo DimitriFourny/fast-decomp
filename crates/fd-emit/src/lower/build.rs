@@ -5,7 +5,7 @@ use fd_core::{ListRef, Va};
 use fd_ir::{Block, Edge, Inst, IntCC, Op, SYNTHETIC, Sub, Ty, UndefReason};
 use fd_structure::{Cond, CondExit, CondId, LoopForm, LoopInfo, Node, NodeId, Transfer};
 
-use super::{CALL, Class, FrameUse, Lower, Move, ONCE};
+use super::{CALL, Class, FrameUse, LowArg, Lower, Move, ONCE, low_arg};
 use crate::ast::{
     Arg, Body, Case, Effect, EffectId, EffectKind, Expr, ExprId, NO_REG, Out, Stmt, StmtId, UndefSite, VarId,
     VarKind, op_arity,
@@ -90,7 +90,7 @@ impl Lower<'_, '_> {
         if self.t.class[value].is_variable() {
             let var = self.t.var[value];
             if var.is_some() {
-                return self.ast.push_expr(self.func.ty(value), Expr::Var(var));
+                return self.ast.push_expr(self.ast.vars[var].ty, Expr::Var(var));
             }
         }
         self.def_expr(value)
@@ -99,7 +99,7 @@ impl Lower<'_, '_> {
     fn var_expr(&mut self, value: Inst) -> ExprId {
         let ty = self.func.ty(value);
         match self.t.var[value].expand() {
-            Some(var) => self.ast.push_expr(ty, Expr::Var(var)),
+            Some(var) => self.ast.push_expr(self.ast.vars[var].ty, Expr::Var(var)),
             // Not reachable for IR the verifier accepts; an explicit unknown keeps the text honest.
             None => self.undef_expr(ty, UndefReason::Other, self.func.inst_va(value)),
         }
@@ -187,7 +187,8 @@ impl Lower<'_, '_> {
         ListRef { start, len }
     }
 
-    /// The narrowed input variable a `Trunc`/`Extract` of an `EntryReg` reads, and its width.
+    /// The narrowed variable a `Trunc`/`Extract` reads (an input declared narrower than its
+    /// register, or a variable of which only the low bits are read), and its width.
     fn narrowed_operand(&self, value: Inst) -> Option<(VarId, u32)> {
         let func = self.func;
         let data = func.inst(value);
@@ -196,10 +197,45 @@ impl Lower<'_, '_> {
         }
         let operand = func.args(value)[0];
         if func.op(operand) != Op::EntryReg {
-            return None;
+            let bits = self.t.narrow[operand];
+            return (bits != 0 && self.t.class[operand].is_variable()).then(|| (self.t.var[operand], bits));
         }
         let bits = *self.t.narrow_bits.get(func.inst(operand).reg().index())?;
         (bits != 0).then(|| (self.t.var[self.through(operand)], bits))
+    }
+
+    /// The low `bits` bits of `value` as an expression of that width, for the definition
+    /// (`define`) or a copy of a narrowed variable: the low part where the expression of `value`
+    /// shows it (operands the statement evaluates anyway), truncated or extended to `bits`.
+    fn narrow_expr(&mut self, value: Inst, bits: u32, define: bool) -> ExprId {
+        let t = &*self.t;
+        let enter = |v: Inst| (define && v == value) || matches!(t.class[v], Class::Inline | Class::Cast);
+        let drop = |v: Inst| t.class[v] != Class::Inline || t.flags[v] & (ONCE | CALL) == 0;
+        let low = super::low_part(self.func, value, bits, enter, drop);
+        let ty = Ty::bits_of(bits);
+        let Some(part) = low.value else { return self.ast.push_expr(ty, Expr::Const(low.konst)) };
+        let expr = if define && part == value { self.def_expr(value) } else { self.use_expr(part) };
+        self.resize(expr, bits)
+    }
+
+    /// What the assignment of the variable of the `Var`-class value `inst` assigns.
+    fn var_def(&mut self, inst: Inst) -> ExprId {
+        match self.t.narrow[inst] {
+            0 => self.def_expr(inst),
+            bits => self.narrow_expr(inst, bits, true),
+        }
+    }
+
+    /// `expr` truncated or zero-extended to `bits` (as it is when it has that width).
+    fn resize(&mut self, expr: ExprId, bits: u32) -> ExprId {
+        let width = self.ast.ty(expr).bits();
+        let op = match width.cmp(&bits) {
+            core::cmp::Ordering::Equal => return expr,
+            core::cmp::Ordering::Greater => Op::Trunc,
+            core::cmp::Ordering::Less => Op::ZExt,
+        };
+        let args = [expr, ExprId::NONE, ExprId::NONE];
+        self.ast.push_expr(Ty::bits_of(bits), Expr::Op { op, sub: Sub::NONE, aux: 0, args })
     }
 
     fn op_expr(&mut self, value: Inst) -> ExprId {
@@ -292,6 +328,42 @@ impl Lower<'_, '_> {
         self.t.shown_stack.push((self.t.arg_stack.len() - arg_base - 1) as u32);
     }
 
+    /// A low part reached through a sign extension of a variable (`return (int64_t)a1` of an
+    /// `int32_t` result): the variable is read as signed there, as the extension it replaces did.
+    fn note_signed_low(&mut self, value: Inst, low: LowArg) {
+        let Some(part) = low.value else { return };
+        let func = self.func;
+        let (mut at, mut signed) = (value, false);
+        for _ in 0..8 {
+            if at == part {
+                break;
+            }
+            let op = func.op(at);
+            if !matches!(op, Op::SExt | Op::ZExt | Op::Trunc) {
+                return;
+            }
+            signed |= op == Op::SExt;
+            at = func.args(at)[0];
+        }
+        let var = self.through(part);
+        if signed && at == part && self.t.class[var].is_variable() {
+            self.t.signed_reads.push(self.t.var[var]);
+        }
+    }
+
+    /// The argument expression of a [`LowArg`], of the register's type `ty`.
+    fn low_arg_expr(&mut self, ty: Ty, low: LowArg) -> ExprId {
+        let Some(value) = low.value else {
+            let part = self.ast.push_expr(Ty::bits_of(low.bits), Expr::Const(low.konst));
+            return self.resize(part, ty.bits());
+        };
+        let mut expr = self.use_expr(value);
+        if self.ast.ty(expr).bits() > low.bits {
+            expr = self.resize(expr, low.bits);
+        }
+        self.resize(expr, ty.bits())
+    }
+
     /// Builds the [`Effect`] of a call, unknown effect or exit instruction.
     fn gen_effect(&mut self, inst: Inst) -> EffectId {
         let func = self.func;
@@ -322,7 +394,13 @@ impl Lower<'_, '_> {
             }
             let value = func.args(inst)[fixed + index];
             let reg = func.site_reads(data.site())[index];
-            let expr = self.use_expr(value);
+            let expr = match low_arg(func, &self.facts, inst, fixed + index) {
+                Some(low) => {
+                    self.note_signed_low(value, low);
+                    self.low_arg_expr(func.ty(value), low)
+                }
+                None => self.use_expr(value),
+            };
             self.t.arg_stack.push(Arg { reg, value: expr });
             if fact.is_none() {
                 self.t.shown_stack.push((self.t.arg_stack.len() - arg_base - 1) as u32);
@@ -430,7 +508,7 @@ impl Lower<'_, '_> {
         for inst in func.block_insts(block) {
             match self.t.class[inst] {
                 Class::Var => {
-                    let value = self.def_expr(inst);
+                    let value = self.var_def(inst);
                     self.push(out, Stmt::Assign { var: self.t.var[inst], value }, func.inst_va(inst));
                 }
                 Class::Stmt => self.inst_stmt(inst, out),
@@ -560,13 +638,20 @@ impl Lower<'_, '_> {
             if self.t.class[param] != Class::Param || self.same_variable(param, arg) {
                 continue;
             }
-            let src = self.use_expr(arg);
+            let dst = self.t.var[param];
+            let src = match self.t.narrow[param] {
+                0 => self.use_expr(arg),
+                bits => self.narrow_expr(arg, bits, false),
+            };
+            // A narrowed argument into a parameter that is not: the parameter's reads read no
+            // more than the argument's.
+            let src = self.resize(src, self.ast.vars[dst].ty.bits());
             let start = self.t.move_reads.len() as u32;
             let mut reads = core::mem::take(&mut self.t.move_reads);
             collect_reads(self.ast, src, &mut reads);
             self.t.move_reads = reads;
             let end = self.t.move_reads.len() as u32;
-            self.t.moves.push(Move { dst: self.t.var[param], src, reads: (start, end), done: false });
+            self.t.moves.push(Move { dst, src, reads: (start, end), done: false });
         }
         self.stats.copies += self.t.moves.len() as u32;
         if self.t.moves.len() == 1 {
@@ -789,7 +874,7 @@ impl Lower<'_, '_> {
         let base = self.t.seq_stack.len();
         for inst in func.block_insts(block) {
             if self.t.class[inst] == Class::Var {
-                let value = self.def_expr(inst);
+                let value = self.var_def(inst);
                 self.t.seq_stack.push((self.t.var[inst], value));
             }
         }

@@ -29,7 +29,7 @@ use fd_x86::{LiftOptions, LiftScratch};
 
 use crate::cnames::{EmitNames, Mnemonics};
 use crate::data::{self, Constants, DataCtx};
-use crate::facts::{FactBuffers, Lists, detach_calls, detach_fields, detach_structs};
+use crate::facts::{FactBuffers, Lists, detach_calls, detach_fields, detach_params, detach_structs};
 use crate::resolver::{Resolver, ResolverBuffers};
 use crate::schedule::Schedule;
 use crate::session::Session;
@@ -72,7 +72,15 @@ pub(crate) enum Work {
     SummaryOnly,
     /// Every stage and the text; `declarations`: the text declares the structures the function
     /// uses (TYPES.md), else they are collected once per image.
-    Full { verify: Option<VerifyOptions>, text: TextOptions, demand: ResultDemand, declarations: bool },
+    Full { verify: Option<VerifyOptions>, text: TextOptions, demand: Demand, declarations: bool },
+}
+
+/// What the callers show about a function, known after the bottom-up pass: the use of its
+/// result (return demand) and the kinds of its result and parameters (kind demand).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) struct Demand {
+    pub result: ResultDemand,
+    pub kinds: fd_analysis::types::KindDemand,
 }
 
 /// The IR stage `Session::ir_text` prints.
@@ -322,7 +330,7 @@ impl Worker {
         }
         let (verify, text_options, demand, declarations) = match work {
             Work::Full { verify, text, demand, declarations } => (verify, Some(text), demand, declarations),
-            Work::SummaryOnly => (None, None, ResultDemand::Unknown, false),
+            Work::SummaryOnly => (None, None, Demand::default(), false),
         };
         let function = session.program().function(id);
         let entry = function.entry();
@@ -457,7 +465,7 @@ impl Worker {
         callees: Option<Callees<'_>>,
         component: Option<u32>,
         verify: Option<VerifyOptions>,
-        demand: ResultDemand,
+        demand: Demand,
         view: &fd_data::View<'_>,
         clock: &mut Instant,
         state: &mut State,
@@ -483,7 +491,7 @@ impl Worker {
                 unknown_call: Some(fd_x86::call_sets(session.abi())),
                 written: Some(self.written),
                 verify: verify.is_some(),
-                result_demand: demand,
+                result_demand: demand.result,
             },
             types: TypeContext {
                 facts: Some(&resolver),
@@ -491,6 +499,7 @@ impl Worker {
                 own: session.own_proto(id).and_then(|i| session.imports.own_types(i)),
                 disabled: session.options().no_types,
                 address: Some(&address),
+                demand: demand.kinds,
             },
         };
         let abi = session.abi();
@@ -566,6 +575,7 @@ impl Worker {
         f: impl FnOnce(&EmitInput<'_>, &mut EmitScratch, &mut AstChecker, &[u64], &mut String) -> R,
     ) -> R {
         self.mnemonics.fill(&self.func, session.image());
+        let id = session.program().function_at(self.func.va);
         let names = EmitNames {
             names: session.names(),
             image: session.image(),
@@ -580,12 +590,17 @@ impl Worker {
             &self.facts.interface,
             &self.facts.types,
             session.imports.records(),
+            |reg| id.and_then(|id| session.param_name_in(id, reg)),
         );
         let lists = self.fact_buffers.take_lists();
-        let (mut calls, mut fields, mut structs) =
-            (detach_calls(lists.calls), detach_fields(lists.fields), detach_structs(lists.structs));
+        let (mut params, mut calls, mut fields, mut structs) = (
+            detach_params(lists.params),
+            detach_calls(lists.calls),
+            detach_fields(lists.fields),
+            detach_structs(lists.structs),
+        );
         self.fact_buffers.fill_fields(&mut fields);
-        let facts = self.fact_buffers.facts(&mut calls, &fields, &mut structs, size);
+        let facts = self.fact_buffers.facts(&mut params, &mut calls, &fields, &mut structs, size);
         let input = EmitInput {
             func: &self.func,
             cfg: &self.cfg,
@@ -598,7 +613,12 @@ impl Worker {
         };
         let result = f(&input, &mut self.emit, &mut self.ast_checker, &self.seeds, &mut self.text);
         let structs = detach_structs(structs);
-        let lists = Lists { calls: detach_calls(calls), fields: detach_fields(fields), structs };
+        let lists = Lists {
+            params: detach_params(params),
+            calls: detach_calls(calls),
+            fields: detach_fields(fields),
+            structs,
+        };
         self.fact_buffers.return_lists(lists);
         result
     }
@@ -817,7 +837,7 @@ impl Worker {
                     None,
                     None,
                     None,
-                    ResultDemand::Unknown,
+                    Demand::default(),
                     &view,
                     &mut clock,
                     &mut state,

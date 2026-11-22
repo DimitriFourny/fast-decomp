@@ -5,11 +5,13 @@ mod expr;
 mod text;
 
 use fd_core::Va;
-use fd_ir::{Block, RegId, RegSet, SYNTHETIC};
+use fd_ir::{Block, Op, RegId, RegSet, SYNTHETIC};
 
 use self::expr::{Ctx, Repr, Want};
 use self::text::{float_type, signed_type, unsigned_type};
-use crate::ast::{Ast, Effect, EffectKind, FrameObject, NO_REG, Stmt, StmtId, Var, VarClass, VarId, VarKind};
+use crate::ast::{
+    Ast, Effect, EffectKind, Expr, ExprId, FrameObject, NO_REG, Stmt, StmtId, Var, VarClass, VarId, VarKind,
+};
 use crate::facts::{ParamLoc, TypeHint};
 use crate::{EmitInput, Facts};
 
@@ -152,7 +154,9 @@ impl Printer<'_> {
                 self.s.named.push(id);
             }
             self.out.push_str(name);
-            if text::is_reserved_name(name) {
+            // A generated name, a keyword, or a register (the name of an input).
+            let register = self.input.func.isa().regs.iter().any(|reg| reg.name == name);
+            if text::is_reserved_name(name) || register {
                 self.out.push('_');
             }
             let suffix = self.s.suffix[id.index()];
@@ -327,6 +331,54 @@ impl Printer<'_> {
         }
     }
 
+    /// One comment line naming what the signature and the declarations take from heuristics
+    /// (`likely` facts): the result, parameters, how many variables' types. In the body only a
+    /// call whose argument list is a guess carries a mark.
+    fn likely_line(&mut self) {
+        let ast = self.ast;
+        let result = self.facts.result.is_some_and(|result| result.likely);
+        let params = self.facts.params.unwrap_or(&[]);
+        let likely_var = |var: &Var| {
+            var.fact.and_then(|fact| self.facts.values.get(fact as usize)).is_some_and(|fact| fact.likely)
+                && var.param.is_none()
+        };
+        let vars = ast.vars.iter().filter(|var| likely_var(var)).count();
+        if !result && !params.iter().any(|p| p.likely) && vars == 0 {
+            return;
+        }
+        self.out.push_str("// likely:");
+        let mut sep = " ";
+        if result {
+            let void = self.facts.result.is_some_and(|result| result.regs.is_empty());
+            self.out.push_str(if void { " that there is no result" } else { " the result" });
+            sep = "; ";
+        }
+        let mut first = true;
+        for (index, param) in params.iter().enumerate().filter(|(_, p)| p.likely) {
+            self.out.push_str(if first { sep } else { ", " });
+            if first {
+                self.out.push_str("parameter ");
+                sep = "; ";
+            }
+            first = false;
+            match param.name.filter(|name| text::is_identifier(name)) {
+                Some(name) => self.out.push_str(name),
+                None => {
+                    self.out.push('a');
+                    text::dec(self.out, index as u64 + 1);
+                }
+            }
+        }
+        if vars != 0 {
+            // (Variables are numbered by their first use in the text, after this line.)
+            self.out.push_str(sep);
+            self.out.push_str("the types of ");
+            text::dec(self.out, vars as u64);
+            self.out.push_str(if vars == 1 { " variable" } else { " variables" });
+        }
+        self.out.push_str(" (heuristic)\n");
+    }
+
     fn hint_type(&mut self, hint: Option<TypeHint>, bits: u32) {
         match hint {
             Some(TypeHint::Int { bits: hint_bits, signed: true }) if u32::from(hint_bits) == bits => {
@@ -386,16 +438,22 @@ impl Printer<'_> {
             }
             self.out.push('\n');
         }
+        self.likely_line();
         // Signature.
         match self.returns {
             Returns::Nothing => self.out.push_str("void"),
             Returns::Several => self.out.push_str("__regs_t"),
             Returns::Reg(reg) => {
-                let bits = isa.reg_ty(reg).map_or(64, |ty| ty.bits());
-                let hint = self.facts.result.and_then(|result| result.ty);
-                self.hint_type(hint, bits);
-                if self.facts.result.is_some_and(|result| result.likely) {
-                    self.out.push_str(" /* likely */");
+                use crate::lower::NarrowKind;
+                match crate::lower::narrow_result(func, &self.facts) {
+                    Some((_, bits, NarrowKind::Signed)) => self.out.push_str(signed_type(bits)),
+                    Some((_, bits, NarrowKind::Unsigned)) => self.out.push_str(unsigned_type(bits)),
+                    Some((_, bits, NarrowKind::Float)) => self.out.push_str(float_type(bits)),
+                    None => {
+                        let bits = isa.reg_ty(reg).map_or(64, |ty| ty.bits());
+                        let hint = self.facts.result.and_then(|result| result.ty);
+                        self.hint_type(hint, bits);
+                    }
                 }
             }
         }
@@ -445,9 +503,6 @@ impl Printer<'_> {
                                 }
                             }
                         }
-                    }
-                    if param.likely {
-                        self.out.push_str(" /* likely */");
                     }
                 }
             }
@@ -566,13 +621,6 @@ impl Printer<'_> {
                     }
                 }
                 self.var_name(var);
-                let likely = ast.vars[var]
-                    .fact
-                    .and_then(|fact| self.facts.values.get(fact as usize))
-                    .is_some_and(|fact| fact.likely);
-                if likely {
-                    self.out.push_str(" /* likely */");
-                }
                 self.s.number[var.index()] = 0;
             }
             self.out.push_str(";\n");
@@ -640,6 +688,36 @@ impl Printer<'_> {
             && ast.vars[v].class == VarClass::Pointer(pointee)
         {
             return self.natural(value, Ctx::NONE);
+        }
+        if matches!(ast.expr(value), crate::ast::Expr::Const(0)) {
+            return self.out.push_str("NULL");
+        }
+        // A choice between two pointers: each arm as the pointer.
+        if let crate::ast::Expr::Op { op: Op::Select, sub, args, .. } = ast.expr(value)
+            && sub.lane().is_scalar()
+            && [args[1], args[2]].iter().all(|&arm| {
+                self.s.reprs.get(arm.index()) == Some(&Repr::P)
+                    || matches!(ast.expr(arm), crate::ast::Expr::Const(0))
+            })
+        {
+            self.condition(args[0], expr::Ctx::of(expr::P_COND + 1, false));
+            self.out.push_str(" ? ");
+            self.as_pointer(pointee, args[1]);
+            self.out.push_str(" : ");
+            self.as_pointer(pointee, args[2]);
+            return;
+        }
+        // Byte arithmetic on a pointer: `(char *)p + 8`, a `void *` as it is.
+        if self.is_pointer_offset(value) {
+            if pointee == u32::MAX || self.facts.structs.get(pointee as usize).is_none() {
+                return self.pointer_offset(value, Ctx::NONE);
+            }
+            self.out.push('(');
+            self.pointer_type(pointee);
+            self.out.push(')');
+            self.out.push('(');
+            self.pointer_offset(value, Ctx::NONE);
+            return self.out.push(')');
         }
         self.out.push('(');
         self.pointer_type(pointee);
@@ -889,7 +967,10 @@ impl Printer<'_> {
             text::dec(self.out, u64::from(bits / 8));
             return self.out.push_str(");");
         }
-        if self.place(addr, bits, true) {
+        if float && self.float_place(addr, bits, true) {
+            self.out.push_str(" = ");
+            self.expr(value, Want::F, Ctx::NONE);
+        } else if self.place(addr, bits, true) {
             self.out.push_str(" = ");
             self.expr(value, Want::Int, Ctx::NONE);
         } else if float {
@@ -963,6 +1044,22 @@ impl Printer<'_> {
         expr::untyped_import_call(self.input, effect)
     }
 
+    /// The value of a `return` of a narrow result: the low part the lowering built, its
+    /// extension and truncation left to the conversion to the declared type.
+    fn narrow_return(&mut self, value: ExprId, want: Want) {
+        let ast = self.ast;
+        let mut inner = value;
+        if let Expr::Op { op: Op::ZExt, args, .. } = ast.expr(inner) {
+            inner = args[0];
+            if let Expr::Op { op: Op::Trunc, args, .. } = ast.expr(inner)
+                && ast.ty(args[0]).bits() <= 64
+            {
+                inner = args[0];
+            }
+        }
+        self.expr(inner, want, Ctx::NONE);
+    }
+
     /// `return`, a tail call or an unresolved indirect jump.
     fn exit(&mut self, effect: &Effect) {
         let ast = self.ast;
@@ -988,6 +1085,18 @@ impl Printer<'_> {
                                         .filter(|&index| (index as usize) < self.facts.structs.len())
                                         .unwrap_or(u32::MAX);
                                     self.as_pointer(pointee, arg.value);
+                                }
+                                // Narrower than the register: the low part, which C converts
+                                // to the declared type.
+                                _ if let Some((_, _, kind)) =
+                                    crate::lower::narrow_result(self.input.func, &self.facts) =>
+                                {
+                                    let want = if kind == crate::lower::NarrowKind::Float {
+                                        Want::F
+                                    } else {
+                                        Want::Low
+                                    };
+                                    self.narrow_return(arg.value, want)
                                 }
                                 _ => self.expr(arg.value, Want::Int, Ctx::NONE),
                             }

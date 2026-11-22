@@ -3,7 +3,7 @@
 
 use fd_ir::{Block, Inst, Op};
 
-use super::{CALL, Class, FORCE_VAR, Lower, MAX_EXPR_DEPTH, NEEDED, NO_CAND, NO_SENS, ONCE};
+use super::{CALL, Class, FORCE_VAR, Lower, MAX_EXPR_DEPTH, NEEDED, NO_CAND, NO_SENS, ONCE, PART};
 
 /// An instruction no load or trapping operation may be moved across: it changes memory or is an
 /// event of its own.
@@ -42,6 +42,7 @@ impl Lower<'_, '_> {
         t.narrow_bits.clear();
         t.narrow_bits.resize(self.func.isa().regs.len(), 0);
         t.removable.reset(n);
+        t.signed_reads.clear();
         for call in self.facts.calls {
             for &store in call.removable_stores {
                 if store.index() < n && self.func.op(store) == Op::Store {
@@ -51,6 +52,148 @@ impl Lower<'_, '_> {
         }
         self.count_uses();
         self.assign_classes();
+        self.demanded_bits();
+    }
+
+    /// How many low bits of `arg` (what the text reads for operand `index` of `inst`) that read
+    /// reads: a truncation or a low extraction those, a narrowed call argument or result its
+    /// width, anything else everything.
+    fn read_width(&self, inst: Inst, index: usize, arg: Inst) -> u32 {
+        let func = self.func;
+        let data = func.inst(inst);
+        match data.op {
+            Op::Trunc if data.lane().is_scalar() => data.ty.bits(),
+            Op::Extract if data.lane().is_scalar() => data.aux() + data.ty.bits(),
+            Op::Call | Op::TailCall | Op::Return => match super::low_arg(func, &self.facts, inst, index) {
+                Some(low) if func.ty(arg).bits() > low.bits => low.bits,
+                _ => u32::MAX,
+            },
+            _ => u32::MAX,
+        }
+    }
+
+    /// How many low bits of every value the text reads: a truncation or a low extraction reads
+    /// those, a narrowed call argument or result its width, an edge argument what the
+    /// parameter's reads need (to a fixpoint), anything else everything.
+    fn demanded_bits(&mut self) {
+        let func = self.func;
+        let cfg = self.cfg;
+        self.t.need.reset(func.num_insts(), 0);
+        self.t.need_pairs.clear();
+        self.t.need_inserts.clear();
+        for block in func.blocks() {
+            let reachable = cfg.is_reachable(block);
+            for inst in func.block_insts(block) {
+                if self.t.flags[inst] & NEEDED == 0 {
+                    continue;
+                }
+                let data = *func.inst(inst);
+                // A variable-like insertion into the low bits: what its base and its part must
+                // give depends on how much of it is read (`v = insert128(v, x, 0, 64)` read only
+                // as a `double` reads nothing of the old `v`).
+                let insertion = data.op == Op::Insert
+                    && data.aux() == 0
+                    && data.lane().is_scalar()
+                    && reachable
+                    && (matches!(self.t.class[inst], Class::Var | Class::Param) || self.is_edge_copy(inst));
+                for index in 0..func.args(inst).len() {
+                    let Some(arg) = self.operand_read(inst, index) else { continue };
+                    if insertion && index < 2 {
+                        let part = func.ty(func.args(inst)[1]).bits();
+                        self.t.need_inserts.push((arg, inst, part | if index == 1 { PART } else { 0 }));
+                        continue;
+                    }
+                    let bits = if reachable { self.read_width(inst, index, arg) } else { u32::MAX };
+                    let need = &mut self.t.need[arg];
+                    *need = (*need).max(bits);
+                }
+                if matches!(data.op, Op::Call | Op::TailCall)
+                    && let Some(fact) = self.facts.call(inst)
+                {
+                    let snapshot = func.args(inst).get(1..).unwrap_or(&[]);
+                    for &arg in fact.args {
+                        if !snapshot.contains(&arg) {
+                            self.t.need[arg] = u32::MAX;
+                        }
+                    }
+                }
+                for edge in func.succ_edges(inst) {
+                    let params = func.block_params(func.edge_target(edge));
+                    for (param, &arg) in params.zip(func.edge_args(edge)) {
+                        if self.t.flags[param] & NEEDED == 0 {
+                            continue;
+                        }
+                        if reachable {
+                            self.t.need_pairs.push((arg, param));
+                        } else {
+                            self.t.need[arg] = u32::MAX;
+                        }
+                    }
+                }
+            }
+        }
+        // An argument needs what its parameter's reads need; the base of an insertion of `w` bits
+        // nothing when at most `w` bits of it are read, else that; its part at most `w` bits.
+        // Bounded, then everything.
+        let mut changed = true;
+        for _ in 0..16 {
+            changed = false;
+            let t = &mut *self.t;
+            for &(arg, param) in &t.need_pairs {
+                let need = t.need[param];
+                if need > t.need[arg] {
+                    t.need[arg] = need;
+                    changed = true;
+                }
+            }
+            for &(operand, insert, code) in &t.need_inserts {
+                let (width, part) = (code & !PART, code & PART != 0);
+                let read = t.need[insert];
+                let need = match (part, read <= width) {
+                    (false, true) => 0,
+                    (true, true) => read,
+                    (false, false) => read,
+                    (true, false) => width,
+                };
+                if need > t.need[operand] {
+                    t.need[operand] = need;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        if changed {
+            let t = &mut *self.t;
+            for &(arg, param) in &t.need_pairs {
+                t.need[arg] = u32::MAX;
+                t.need[param] = u32::MAX;
+            }
+            for &(operand, insert, _) in &t.need_inserts {
+                t.need[operand] = u32::MAX;
+                t.need[insert] = u32::MAX;
+            }
+        }
+        // The parameter each inlined insertion is copied into.
+        let t = &mut *self.t;
+        t.insert_params.clear();
+        for &(arg, param) in &t.need_pairs {
+            if t.class[arg] == Class::Inline && func.op(arg) == Op::Insert {
+                t.insert_params.push((arg, param));
+            }
+        }
+        t.insert_params.sort_unstable();
+    }
+
+    /// Whether the inlined value `inst` is evaluated only as the argument of an edge (its copy
+    /// into a block parameter).
+    fn is_edge_copy(&self, inst: Inst) -> bool {
+        if self.t.class[inst] != Class::Inline {
+            return false;
+        }
+        let user = self.t.user[inst];
+        user.is_some() && self.func.op(user).is_terminator() && !self.func.args(user).contains(&inst)
     }
 
     /// Calls `f` with every value the emitted form of `inst` reads: its operands, the arguments
@@ -58,10 +201,9 @@ impl Lower<'_, '_> {
     /// arguments a call fact names beyond the snapshot. Valid once `mark_needed` has run.
     fn for_each_read(&self, inst: Inst, mut f: impl FnMut(Inst)) {
         let func = self.func;
-        let site = func.op(inst).has_site();
-        for (index, &arg) in func.args(inst).iter().enumerate() {
+        for index in 0..func.args(inst).len() {
             // A snapshot entry the text leaves out is no read.
-            if !site || self.shown(inst, index) {
+            if let Some(arg) = self.operand_read(inst, index) {
                 f(arg);
             }
         }
@@ -110,18 +252,12 @@ impl Lower<'_, '_> {
     /// Records that the needed instruction `user` reads `value`, which is needed therefore.
     /// `unreachable` is the user's block when the entry does not reach it: a value it uses from
     /// another block must be a variable.
-    fn read(&mut self, value: Inst, user: Inst, unreachable: Option<fd_ir::Block>) {
+    fn read(&mut self, value: Inst, user: Inst, unreachable: Option<fd_ir::Block>, bits: u32) {
         self.t.uses[value] += 1;
         self.t.user[value] = user;
         let func = self.func;
         if func.op(value) == Op::EntryReg {
             // How many low bits of the register this use reads.
-            let data = func.inst(user);
-            let bits = match data.op {
-                Op::Trunc if data.lane().is_scalar() => data.ty.bits(),
-                Op::Extract => data.aux() + data.ty.bits(),
-                _ => u32::MAX,
-            };
             let slot = &mut self.t.input_bits[func.inst(value).reg().index()];
             *slot = (*slot).max(bits);
         }
@@ -161,12 +297,12 @@ impl Lower<'_, '_> {
         while let Some(inst) = self.t.work.pop() {
             let block = func.inst_block(inst);
             let unreachable = block.and_then(unreachable_block);
-            let site = func.op(inst).has_site();
-            for (index, &arg) in func.args(inst).iter().enumerate() {
+            for index in 0..func.args(inst).len() {
                 // A snapshot entry the text leaves out is no use: what only it reads is not
                 // emitted (`docs/EMIT.md`, "Hidden snapshot entries").
-                if !site || self.shown(inst, index) {
-                    self.read(arg, inst, unreachable);
+                if let Some(arg) = self.operand_read(inst, index) {
+                    let bits = self.read_width(inst, index, arg);
+                    self.read(arg, inst, unreachable, bits);
                 }
             }
             match func.op(inst) {
@@ -175,7 +311,7 @@ impl Lower<'_, '_> {
                     let snapshot = func.args(inst).get(1..).unwrap_or(&[]);
                     for &arg in fact.args {
                         if !snapshot.contains(&arg) {
-                            self.read(arg, inst, unreachable);
+                            self.read(arg, inst, unreachable, u32::MAX);
                         }
                     }
                 }
@@ -188,7 +324,7 @@ impl Lower<'_, '_> {
                         else {
                             continue;
                         };
-                        self.read(arg, term, unreachable_block(pred));
+                        self.read(arg, term, unreachable_block(pred), u32::MAX);
                     }
                 }
                 _ => {}
@@ -449,7 +585,7 @@ impl Lower<'_, '_> {
                 if self.t.uses[inst] == 0 {
                     // Kept for its trap alone.
                     Class::Stmt
-                } else if is_cast(op)
+                } else if (is_cast(op) || self.is_field_address(inst))
                     && data.lane().is_scalar()
                     && self.t.uses[inst] >= 2
                     && self.cast_operand_is_variable(func.args(inst)[0])
@@ -474,6 +610,33 @@ impl Lower<'_, '_> {
             *pending = Inst::NONE;
         }
         class
+    }
+
+    /// Whether `inst` is `p + c` for a pointer `p` whose structure has a field at offset `c`: the
+    /// address of that field, rebuilt at every use like a cast so that the accesses through it
+    /// print as `p->field` (it reads `p` wherever it is repeated, which liveness sees).
+    fn is_field_address(&self, inst: Inst) -> bool {
+        let func = self.func;
+        if func.op(inst) != Op::Add || self.facts.structs.is_empty() {
+            return false;
+        }
+        let (base, offset) = (func.args(inst)[0], func.args(inst)[1]);
+        let Some(offset) = func.const_u64(offset) else { return false };
+        let base = self.through(base);
+        let pointee = match func.op(base) {
+            Op::EntryReg => {
+                let reg = func.inst(base).reg();
+                self.facts.params.and_then(|params| {
+                    params.iter().find(|p| p.loc == crate::ParamLoc::Reg(reg)).and_then(|p| p.ty)
+                })
+            }
+            _ => self.facts.value_index(base).and_then(|i| self.facts.values.get(i as usize)?.ty),
+        };
+        let Some(crate::TypeHint::Ptr { pointee: Some(index) }) = pointee else { return false };
+        self.facts
+            .structs
+            .get(index as usize)
+            .is_some_and(|s| s.fields.iter().any(|f| u64::from(f.offset) == offset))
     }
 
     /// Whether the operand of a cast is a variable (directly, or as a repeated `EntryReg`), so
@@ -592,9 +755,8 @@ impl Lower<'_, '_> {
                     self.t.block_stack_insts = values;
                     continue;
                 }
-                let site = func.op(inst).has_site();
-                for (index, &value) in func.args(inst).iter().enumerate() {
-                    if !site || self.shown(inst, index) {
+                for index in 0..func.args(inst).len() {
+                    if let Some(value) = self.operand_read(inst, index) {
                         record(self, value);
                     }
                 }

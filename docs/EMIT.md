@@ -96,8 +96,16 @@ Rules the printer follows:
   everything else unsigned. A type fact overrides.
 - **Shifts.** `<<`/`>>` only when the count is provably below the width (a constant, or masked
   by a constant below it); otherwise `shl32(x, n)`, which is exact for every count.
+- **Pointers.** Two pointers compare as they are (`(void *)` on one side when their types
+  differ), a pointer and 0 as `p == NULL` (the prelude includes `<stddef.h>`), and a pointer
+  variable assigned 0 is assigned `NULL`. Where a pointer is wanted (an argument, a pointer
+  variable), `p + c` of a pointer and a constant of -64 KiB to 1 MiB prints as byte arithmetic,
+  `(char *)p + c`, and `&p->field` when `p`'s structure has a field at `c`. A zero-extended
+  argument prints without the cast (its value is the operand's).
 - **Constants.** Small values decimal, masks and large values hex, `u128(hi, lo)` above 64 bits,
-  signed literals in signed contexts (`INT64_MIN` for the one without a literal). A pointer-sized
+  signed literals in signed contexts (`INT64_MIN` for the one without a literal), and in an
+  equality with an exact 32- or 64-bit unsigned value a small negative number as it is written
+  (`x == -1`: C converts it to that type). A pointer-sized
   constant that the resolver knows prints as its name: a string literal (`"..."`, every byte
   outside printable ASCII as a three-digit octal escape, `?` escaped), `name`, `&data_name`,
   `sub_401230`, `&g_14000a0c0`. Such a name has the pointer representation: where an integer is
@@ -137,7 +145,7 @@ value, zero for bit counts) and are tested against `fd_ir::eval` by compiling th
 | `undef.clobber r` | `__clobbered_rcx` (what a call left in `rcx`, premise P1) |
 | `Trap`, `TrapIf` | `__trap("ud");`, `if (c) __trap("de");` |
 | `Unreachable` | `__unreachable();`, or `/* does not return */` after a `noreturn` call |
-| a `likely` fact | `/* likely */` after the parameter, result type, declaration or call |
+| a `likely` fact | a call whose argument list is a guess: `/* likely */` after it; the signature's and the declarations' heuristic facts: one line under the address line, `// likely: the result; parameter a2; the types of 3 variables (heuristic)` |
 | diagnostics, notes | `// ...` lines of the header comment |
 
 ## 3. Lowering (`lower/`), in four linear passes
@@ -148,7 +156,9 @@ value, zero for bit counts) and are tested against `fd_ir::eval` by compiling th
    into its block. Values that only feed dead parameters, and dead cycles of parameters, vanish.
    The same pass counts uses. Then, per block in reverse postorder, every needed instruction gets a
    class: `Leaf` (constants, `entry sp + c`, `undef.clobber`: rebuilt at each use), `Cast` (a width
-   cast of a variable used several times: rebuilt), `Alias` (a repeated `EntryReg`), `Inline` (part
+   cast of a variable used several times, or `p + c` where `p`'s structure has a field at `c`:
+   rebuilt, so that accesses through it print `p->field`; it reads `p` wherever it is repeated,
+   which liveness sees), `Alias` (a repeated `EntryReg`), `Inline` (part
    of its only user's expression), `Var`, `Out` (a projection), `Param`, `Input`, `Stmt`.
 2. **`coalesce`** (out of SSA, section 4).
 3. **`assign_vars`**: one variable per coalescing class or lone variable-like value, in position
@@ -244,10 +254,10 @@ value at entry, so when the entry block is entered again it keeps its own variab
 | --- | --- |
 | `params: Option<&[ParamFact]>` | the parameter list in order: `loc` (`Reg(r)`: the function's `EntryReg r`; `Stack(off)`: the frame location at `entry sp + off`), `ty`, `name` (else `a<n>`), `likely`. `None`: the ABI's argument registers the text reads, in ABI order, named after the register. A `ty` of `Int { bits }` or `Bits(bits)` narrower than the register (8, 16 or 32 bits) declares the parameter with that width when the text reads at most those low bits of the register (only `trunc`/`extract` within them); otherwise the register's width stays |
 | `variadic: bool` | the function takes further arguments after `params`: `, ...` closes the signature (`/* ... */` when there is no fixed parameter: C before C23 has no prototype for that) |
-| `result: Option<ResultFact>` | which registers of the `Return` snapshot are the result (`regs`, empty = `void`), `ty`, `likely`. `None`: the shown candidate registers decide: none → `void`, one → that register's type, several → `__regs_t` with `return __regs(/*rax*/ a, /*rdx*/ b);` |
-| `calls: &[CallFact]` (sorted by `call`) | per `Call`/`TailCall`: `args` (values in order: snapshot operands or any dominating value, e.g. a stack argument), `results` (primary first; empty: the callee returns nothing, a tail call prints `f(..); return;`), `likely`; `unset` (`UnsetArg { position, loc }`: an argument whose value was not found, inserted before the `args` value of index `position`, printed `__unset(rcx)` / `__unset(stack_m10)`; it is no snapshot entry); `removable_stores` (prepared stack-argument stores whose values `args` passes and that nothing else reads: left out of the text). Without a fact the call prints its snapshot: `f(/*rdi*/ a, /*rsi*/ b)` |
+| `result: Option<ResultFact>` | which registers of the `Return` snapshot are the result (`regs`, empty = `void`), `ty`, `bits`, `likely`. A `ty` of `Int`/`Bits` narrower than the register (8, 16, 32), or `Float` with `bits` 32/64 in a 128-bit register, declares the result with that width (`uint8_t f(..)`, `double f(..)`): every `return` gives the low part (section 6, "Narrow values"). `None`: the shown candidate registers decide: none → `void`, one → that register's type, several → `__regs_t` with `return __regs(/*rax*/ a, /*rdx*/ b);` |
+| `calls: &[CallFact]` (sorted by `call`) | per `Call`/`TailCall`: `args` (values in order: snapshot operands or any dominating value, e.g. a stack argument), `results` (primary first; empty: the callee returns nothing, a tail call prints `f(..); return;`), `likely`; `unset` (`UnsetArg { position, loc }`: an argument whose value was not found, inserted before the `args` value of index `position`, printed `__unset(rcx)` / `__unset(stack_m10)`; it is no snapshot entry); `removable_stores` (prepared stack-argument stores whose values `args` passes and that nothing else reads: left out of the text); `narrow` (`(register, bits)`: the callee reads only the low 8, 16, 32 or, of a vector register, 64 bits: the argument prints as the low part of its value, section 6). Without a fact the call prints its snapshot: `f(/*rdi*/ a, /*rsi*/ b)` |
 | `values: &[ValueFact]` (sorted by `value`) | per value: `ty`, `name`, `likely` for the variable that holds it |
-| `structs: &[StructFact]` | `name` and `fields` (`offset`, `bits`, `name`): a pointer-typed variable prints `p->field` for an access of a field's width at its offset |
+| `structs: &[StructFact]` | `name` and `fields` (`offset`, `bits`, `name`, `float`): a pointer-typed variable prints `p->field` for an access of a field's width at its offset, and `p + c` with a field at `c` prints `&p->field`; a `float` field's declaration has a float member over the same bytes, `f0x<offset>_f<bits>`, which loads wanted as a float and stores of a float value use (`p->f0x20_f64 = x * 1.5`) |
 | `notes: &[&str]` | header comment lines (diagnostics, premise notes) |
 | `size: Option<u64>` | bytes, for the header |
 
@@ -257,11 +267,12 @@ value is ignored (except for the narrow parameters above).
 
 What the pipeline fills (`fd-pipeline/src/facts.rs`, from `fd_analysis::interface::Interface`):
 `params` from `Interface::params` (`Bits(p.bits)` for an integer register parameter of 8, 16 or 32
-bits), `variadic` from `Interface::variadic`, `result` from the result shape, one `CallFact` per
+bits), `variadic` from `Interface::variadic`, parameter names from the debug information
+(`Session::param_name_in`: DWARF or PDB, by argument register; a prototype's name wins), `result` from the result shape, one `CallFact` per
 call with `args` the found values in order, `unset` for each `Arg` with `value == None` (its `loc`,
 position = values before it), `removable_stores` the `Arg::store` of every `store_removable`
 argument. Not mapped: `CallArgs::variadic_from`. A name that is not a C identifier is ignored; one
-that looks like a generated name or a keyword gets a trailing `_`.
+that looks like a generated name, a keyword or a register name gets a trailing `_`.
 
 ### `Names` (every method optional)
 
@@ -272,7 +283,10 @@ pointer-sized constant, so a resolver answers only what it is sure is an address
 `accessed_address(va)` (asked for a constant the code loads from or stores to, which is an address
 by that use: answer `Data` for any address in the image's data, and `*(double_u *)8352` becomes
 `*(double_u *)&g_20a0`; defaults to `address_kind`),
-`mnemonic(va)` (for `__unknown`). Names must be C identifiers.
+`mnemonic(va)` (for `__unknown`), `wide_literal(va)` (the UTF-16LE units of a wide string: prints
+`u"..."`, units outside printable ASCII as `\x` and four hex digits, the literal closed and
+reopened before a hex digit), `forwards_to(va)` (the target of a thunk that is a plain `jmp`: a
+call of the thunk prints as a call of the target). Names must be C identifiers.
 
 ### Snapshots in the readable presentation
 
@@ -284,6 +298,41 @@ return), and at exits a register that still holds its entry value when the calle
 jump). A call keeps an argument register that holds the caller's own entry value (a wrapper passes
 its arguments on). With facts, a call shows its fact's arguments and a return its result registers.
 `raw` shows everything. One predicate decides (`lower::entry_shown`).
+
+### Narrow values
+
+A register holds more bits than the value the source meant: MSVC writes a `bool` argument with
+`mov dl, 1` and leaves in the rest of `rdx` what an earlier call left there; a `bool` result is
+`mov al, 1`; a `double` lives in the low lane of `xmm0`. Three mechanisms print the value at its
+width (`lower/mod.rs`: `low_arg`, `low_part`; `classify.rs`: `demanded_bits`; `vars.rs`:
+`narrow_vars`):
+
+- **Arguments.** A call fact's `narrow` says the callee reads only the low `w` bits of a
+  register (the callee summary's sound read width, INTERFACE.md section 2; a prototype's
+  parameter). The argument is the *low part* of the snapshot value: through constants, masks that
+  keep or clear the low bits, `or`/`xor` with a side whose low bits are zero, insertions at bit 0,
+  extensions and truncations, so `(x & 0xffffffffffffff00) | 1` is `1`; zero-extended to the
+  register (printed without the cast). When nothing simplifies the full value stays (it is just as
+  right), except for a parameter declared that narrow, passed on (`f(a2)` for `uint32_t a2`).
+- **Results.** A narrow result fact: every `return` gives the low part (`return 1;` in a
+  `uint8_t` function), and a `double` result is the low lane (`return v1 * 2.0;`).
+- **Variables.** A variable all of whose reads in the text read only its low 8, 16, 32 or (of a
+  128-bit value) 64 bits is declared that wide; its definitions and copies assign the low part.
+  The reads: a truncation or low extraction reads its width, a narrowed argument or result its
+  width, a block argument what its parameter's reads need, and the base of an insertion into the
+  low `w` bits of a value read in at most `w` bits nothing (the old lane of
+  `v = insert128(v, x, 0, 64)`): a fixpoint over these (16 rounds, else everything). An
+  insertion's base or part is left out only when the insertion itself is narrowed to at most the
+  part (checked after the variables are decided, un-narrowing to a fixpoint); a variable holding
+  an input or a call output is not narrowed (a narrowed input is the parameter rule of the facts
+  table).
+
+Validity: the text states less than the register holds only in bits that are not read: by the
+callee (the summary's read width is sound: the bit-precise marking proves the other bits
+matter to nothing a caller of it can observe), by the callers of a narrow result (a `likely`
+width, the result's fact), or by the text itself (variables). `lower::narrow` gives the AST check
+the same program: each narrowed argument and result operand of a site becomes
+`zext(trunc(v, w))` in the IR it runs; the variables need nothing, the traces compare in full.
 
 ### Hidden snapshot entries
 
@@ -405,6 +454,42 @@ coalesce 46 ms (effective uses 15, live ranges 12, merging 15), variables 5, reg
 with rotating parameters (120,000 instructions, 20,000 blocks, 10,000 copy cycles): 2.2 M/s; time
 grows linearly with size.
 
+### Readability noise
+
+`scripts/noise.py` counts noise patterns over the function bodies of an export (and the
+declarations): before and after the narrow values, the field addresses and float members, the
+pointer printing, the quieter `likely` convention, `types.h` deduplication and the interface
+and type rules of INTERFACE.md / TYPES.md (single-file exports of the whole program, return and
+kind demand on):
+
+| Pattern (occurrences, functions) | `sqlite-gcc-O2` | `sqlite-pe-O2.exe` | `openttd-msvc.exe` | `godot-win64.exe` |
+| --- | --- | --- | --- | --- |
+| `__clobbered_` reads | 6,959 (208) → 648 (71) | 4,031 (349) → 1,367 (176) | 6,386 (1,942) → 1,928 (802) | 58,471 (8,315) → 19,205 (1,683) |
+| `(x & 0xff..00) \| c` merges | 197 (107) → 131 (74) | 1,406 (410) → 848 (274) | 25,373 (10,486) → 3,586 (1,910) | 22,461 (6,058) → 17,831 (4,203) |
+| `/* likely */` marks | 4,342 (1,377) → 3,130 (717) | 6,327 (1,818) → 4,683 (826) | 101,560 (88,066) → 14,776 (8,200) | 237,311 (103,216) → 146,540 (36,781) |
+| `(void *)((uint64_t)p + c)` | 5,364 (997) → 0 | 6,460 (1,047) → 1 (1) | 48,165 (17,692) → 0 | 273,514 (58,641) → 7 (5) |
+| `(uint64_t)aN + c` | 2,549 (788) → 216 (87) | 2,993 (857) → 444 (131) | 50,744 (28,242) → 5,447 (2,248) | 206,402 (52,681) → 36,493 (12,951) |
+| raw accesses `*(T_u *)` | 33,703 (1,257) → 24,600 (1,118) | 37,254 (1,505) → 26,268 (1,389) | 353,717 (50,460) → 261,710 (45,857) | 2,455,241 (95,742) → 1,987,148 (91,042) |
+| `as_u64`/`as_f64`… | 232 (53) → 142 (43) | 1,562 (155) → 1,561 (193) | 1,697 (200) → 1,367 (218) | 220,821 (8,194) → 144,543 (7,630) |
+| `(uint64_t)(uint32_t)` | 5,356 (665) → 1,230 (294) | 5,318 (831) → 1,480 (447) | 12,339 (4,224) → 2,466 (1,018) | 124,681 (21,976) → 36,499 (10,477) |
+| casts | 94,268 (1,477) → 61,811 (1,420) | 115,178 (1,871) → 78,140 (1,787) | 690,888 (61,570) → 425,199 (42,022) | 4,881,702 (120,237) → 3,453,209 (106,619) |
+| `(T *)0` | 491 (179) → 0 | 950 (266) → 0 | 4,055 (2,518) → 19 (5) | 12,840 (4,843) → 93 (16) |
+| casts on both sides of a comparison | 570 (250) → 260 (140) | 450 (208) → 205 (116) | 11,355 (4,717) → 1,343 (648) | 57,978 (15,080) → 14,867 (6,302) |
+| 16-digit hex literals | 1,102 (342) → 1,013 (322) | 3,646 (642) → 3,001 (539) | 45,506 (16,513) → 22,986 (8,268) | 97,932 (18,284) → 89,292 (15,142) |
+| `0xffffXXXX` literals | 910 (322) → 777 (300) | 1,131 (401) → 1,051 (384) | 8,912 (3,938) → 7,491 (3,400) | 46,126 (12,160) → 31,873 (8,785) |
+| inputs `// = reg at entry` | 505 (201) → 323 (117) | 923 (291) → 777 (175) | 6,830 (6,080) → 1,855 (1,328) | 16,573 (9,398) → 11,101 (4,240) |
+| `__unset(..)` | 394 (109) → 225 (87) | 647 (151) → 603 (141) | 6,396 (2,719) → 5,204 (2,385) | 73,004 (13,038) → 72,488 (12,902) |
+| body lines | 194,110 → 180,817 | 242,316 → 232,596 | 1,882,099 → 1,810,902 | 13,074,048 → 12,738,242 |
+| declaration bytes | 1,108,543 → 759,700 | 1,230,029 → 861,439 | 16,627,045 → 7,830,373 | 88,415,265 → 44,497,341 |
+| structure definitions | 3,836 → 1,946 | 3,770 → 1,943 | 61,275 → 16,099 | 296,268 → 84,371 |
+| `u"…"` literals | 15 (6) → 20 (8) | 22 (6) → 26 (8) | 1 (1) → 171 (105) | 165 (74) → 518 (201) |
+
+No function's signature disagrees with its returns (`value_sig_void_body`, `void_sig_value_body`:
+0 before and after: a tail call of a callee whose fact says it returns nothing prints
+`f(..); return;` only in a `void` function). Frequent and left: indexed address arithmetic with
+its casts (`(uint64_t)((int64_t)(int32_t)i * 24)`), unnamed globals (`&g_…`), `sub_…` names of
+stripped images, `__unset` arguments of guessed lists, pointer fields declared as integers.
+
 ## 9. Limits
 
 - Throughput is below the 3 M IR instructions/s target for lowering + printing: printing the raw
@@ -427,3 +512,10 @@ grows linearly with size.
   ones.
 - Coalescing is greedy (back edges first) and capped (section 4); the remaining copies are correct,
   sometimes avoidable.
+- Narrow values: a variable that holds a call's output or an input is not narrowed (`v1 =
+  f(); if ((uint8_t)v1 ...)`); a low part is found through masks, insertions and extensions,
+  not through arithmetic (`trunc(a + b)` stays a truncation of the 64-bit sum), so a `double`
+  negated with a 128-bit `xorpd` keeps its vector type. A narrow result's width is the
+  interface's `likely` width.
+- Assignments of variables nothing reads are left out only when no value of the variable is
+  read anywhere; one dead assignment of a variable shared with live values stays.

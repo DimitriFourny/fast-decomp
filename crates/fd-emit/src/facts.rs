@@ -39,8 +39,12 @@ pub struct StructFact<'a> {
 pub struct FieldFact<'a> {
     pub offset: u32,
     pub bits: u16,
-    /// `None` prints `field_0x<offset>`.
+    /// `None` prints `f0x<offset>_<bits>`.
     pub name: Option<&'a str>,
+    /// The function reads and writes the field (32 or 64 bits, unnamed) as a `float`/`double`:
+    /// its declaration has a floating-point member over the same bytes, `f0x<offset>_f<bits>`,
+    /// which the text uses where it wants a float.
+    pub float: bool,
 }
 
 /// Where a parameter arrives.
@@ -70,7 +74,13 @@ pub struct ParamFact<'a> {
 pub struct ResultFact<'a> {
     /// Empty: the function returns nothing (`void`).
     pub regs: &'a [RegId],
+    /// An `Int`/`Bits` narrower than the register (8, 16 or 32 bits), or a `Float` with `bits`
+    /// 32 or 64 in a vector register, declares the result with that width: the returns give
+    /// the low part of the register, which is all a caller of that type reads.
     pub ty: Option<TypeHint>,
+    /// The result's width when it is narrower than its register and `ty` does not say it (a
+    /// `float` or `double` in a vector register); 0 otherwise.
+    pub bits: u16,
     pub likely: bool,
 }
 
@@ -92,6 +102,11 @@ pub struct CallFact<'a> {
     /// Prepared stack-argument stores whose values `args` passes and that nothing else reads:
     /// the text leaves them out (the argument list says it).
     pub removable_stores: &'a [Inst],
+    /// Argument registers of which the callee reads only the low bits: (register, bits), bits
+    /// 8, 16 or 32. Such an argument prints as the low part of its value when that is simpler
+    /// (`f(1)` for a `mov dl, 1` whose upper bits are what an earlier call left in `rdx`). That
+    /// the callee reads no more is the analysis' claim (a sound summary width).
+    pub narrow: &'a [(RegId, u16)],
 }
 
 /// An argument whose value the analysis did not find.
@@ -162,6 +177,12 @@ pub trait Names {
         None
     }
 
+    /// The function that the function at `va` only jumps to (a thunk that is a plain `jmp`): a
+    /// call of `va` prints as a call of that function.
+    fn forwards_to(&self, _va: Va) -> Option<Va> {
+        None
+    }
+
     /// The name of the import whose slot (IAT entry, GOT entry) or stub is at `va`. A call
     /// through the slot prints as a call of the name.
     fn import_name(&self, _va: Va) -> Option<&str> {
@@ -182,6 +203,13 @@ pub trait Names {
     /// The bytes of the string that starts at `va` (without terminator), when the address is
     /// known to hold one. A constant with this value prints as a C string literal.
     fn string_literal(&self, _va: Va) -> Option<&[u8]> {
+        None
+    }
+
+    /// The UTF-16LE code units (as bytes, without the terminator) of the wide string that starts
+    /// at `va`, when the address is known to hold one. A constant with this value prints as a
+    /// `u"..."` literal.
+    fn wide_literal(&self, _va: Va) -> Option<&[u8]> {
         None
     }
 

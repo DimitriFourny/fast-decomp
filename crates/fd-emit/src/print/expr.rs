@@ -74,7 +74,7 @@ impl Ctx {
     pub(crate) const NONE: Ctx = Ctx { prec: P_NONE, right: false, chain: Op::Nop };
     pub(crate) const UNARY: Ctx = Ctx { prec: P_UNARY, right: false, chain: Op::Nop };
 
-    const fn of(prec: u8, right: bool) -> Ctx {
+    pub(crate) const fn of(prec: u8, right: bool) -> Ctx {
         Ctx { prec, right, chain: Op::Nop }
     }
 }
@@ -141,6 +141,8 @@ impl Printer<'_> {
                 },
                 Expr::FrameAddr(_) => Repr::P,
                 Expr::Call(effect) if untyped_import_call(input, &ast.effects[effect]) => Repr::P,
+                // `p + c` where `p`'s structure has a field at `c`: `&p->field`.
+                Expr::Op { op: Op::Add, args, .. } if field_at(ast, input, args).is_some() => Repr::P,
                 Expr::Seq { value, .. } => get(value),
                 // A shift whose count may reach the width is a helper call.
                 Expr::Op { op: Op::Shl | Op::LShr | Op::AShr, sub, args, .. }
@@ -208,6 +210,13 @@ impl Printer<'_> {
                 if sub.lane().is_scalar() && is_standard(bits) && self.ast.ty(args[0]).bits() <= 128 =>
             {
                 return self.int_cast(op, bits, args[0], want, ctx);
+            }
+            // A float read through a structure's float field.
+            Expr::Load(addr)
+                if want == Want::F && matches!(bits, 32 | 64) && self.float_place(addr, bits, false) =>
+            {
+                self.float_place(addr, bits, true);
+                return;
             }
             // A load is typed by its use, unless the location has a name.
             Expr::Load(addr)
@@ -317,6 +326,49 @@ impl Printer<'_> {
         }
     }
 
+    /// Whether `id` is `p + c` (or `p - c`) of a pointer `p` and a constant `c` of a field-like
+    /// size (-64 KiB to 1 MiB), 64 bits: as a pointer it prints `(char *)p + c`, byte arithmetic
+    /// on the pointer that stays near the object.
+    pub(crate) fn is_pointer_offset(&self, id: ExprId) -> bool {
+        let node = self.ast.exprs[id];
+        match node.expr {
+            Expr::Op { op: Op::Add | Op::Sub, sub, args, .. }
+                if sub.lane().is_scalar() && node.ty.bits() == 64 =>
+            {
+                let near = matches!(self.ast.expr(args[1]), Expr::Const(c) if (-0x10000..0x10_0000).contains(&(c as i64)));
+                near && (self.repr(args[0]) == Repr::P || self.is_pointer_offset(args[0]))
+            }
+            _ => false,
+        }
+    }
+
+    /// `(char *)p + n` for an [`is_pointer_offset`](Self::is_pointer_offset) expression.
+    pub(crate) fn pointer_offset(&mut self, id: ExprId, ctx: Ctx) {
+        let Expr::Op { op, args, .. } = self.ast.expr(id) else { return };
+        let (a, b) = (args[0], args[1]);
+        let parens = needs_parens(ctx, P_ADD, Op::Nop);
+        self.open(parens);
+        if self.is_pointer_offset(a) {
+            self.pointer_offset(a, Ctx::of(P_ADD, false));
+        } else {
+            self.out.push_str("(char *)");
+            self.natural(a, Ctx::UNARY);
+        }
+        // `p + 0xff..f8` is `p - 8`.
+        let mut symbol = if op == Op::Add { " + " } else { " - " };
+        if let Expr::Const(imm) = self.ast.expr(b)
+            && (-0x10000..0).contains(&(imm as i64))
+        {
+            symbol = if op == Op::Add { " - " } else { " + " };
+            self.out.push_str(symbol);
+            text::unsigned(self.out, (imm as i64).unsigned_abs(), false);
+        } else {
+            self.out.push_str(symbol);
+            self.expr(b, Want::Z, Ctx::of(P_ADD, true));
+        }
+        self.close(parens);
+    }
+
     /// After a unary `-` written just before `at`: an operand that starts with `-` too must not
     /// make `--`.
     fn separate_minus(&mut self, at: usize) {
@@ -370,6 +422,9 @@ impl Printer<'_> {
         let va = Va(imm);
         if let Some(bytes) = names.string_literal(va) {
             return text::c_string(self.out, bytes);
+        }
+        if let Some(bytes) = names.wide_literal(va) {
+            return text::c_wide_string(self.out, bytes);
         }
         if let Some(name) = names.function_name(va).or_else(|| names.import_name(va)) {
             return self.out.push_str(name);
@@ -459,6 +514,16 @@ impl Printer<'_> {
                 }
             }
             Expr::Var(var) => self.var_name(var),
+            Expr::Op { op: Op::Add, args, .. }
+                if self.repr(id) == Repr::P && field_at(ast, self.input, args).is_some() =>
+            {
+                let Some((var, offset, bits)) = field_at(ast, self.input, args) else { return };
+                let parens = ctx.prec > P_UNARY;
+                self.open(parens);
+                self.out.push('&');
+                self.field(var, offset, bits, true);
+                self.close(parens);
+            }
             Expr::FrameAddr(offset) => self.frame_address(offset, ctx),
             Expr::Load(addr) => self.load(addr, bits, Want::Z, ctx),
             Expr::Undef(site) => {
@@ -926,7 +991,47 @@ impl Printer<'_> {
             self.open(parens);
             self.natural(a, Ctx::of(prec, false));
             self.out.push_str(symbol);
-            self.out.push('0');
+            self.out.push_str("NULL");
+            return self.close(parens);
+        }
+        // Two pointers compare as pointers: the addresses are the integers. Pointers to different
+        // types need a common one.
+        if matches!(cc, IntCC::Eq | IntCC::Ne) && self.repr(a) == Repr::P && self.repr(b) == Repr::P {
+            let class = |id: ExprId| match ast.expr(id) {
+                Expr::Var(var) => match ast.vars[var].class {
+                    VarClass::Pointer(pointee) => Some(pointee),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let same = match (class(a), class(b)) {
+                (Some(x), Some(y)) => x == y || x == u32::MAX || y == u32::MAX,
+                _ => false,
+            };
+            let parens = needs_parens(ctx, prec, Op::Nop);
+            self.open(parens);
+            if !same {
+                self.out.push_str("(void *)");
+            }
+            self.natural(a, Ctx::of(if same { prec } else { P_UNARY }, false));
+            self.out.push_str(symbol);
+            self.natural(b, Ctx::of(prec, true));
+            return self.close(parens);
+        }
+        // An unsigned comparison for equality with a small negative number: the number as it is
+        // written (C converts it to the unsigned type of 32 or 64 bits the comparison is in).
+        if matches!(cc, IntCC::Eq | IntCC::Ne)
+            && want == Want::Z
+            && matches!(bits, 32 | 64)
+            && self.repr(a) == Repr::Z
+            && let Expr::Const(imm) = ast.expr(b)
+            && (-0x10000..0).contains(&sext64(imm, bits))
+        {
+            let parens = needs_parens(ctx, prec, Op::Nop);
+            self.open(parens);
+            self.expr(a, Want::Z, Ctx::of(prec, false));
+            self.out.push_str(symbol);
+            text::signed(self.out, sext64(imm, bits));
             return self.close(parens);
         }
         self.binary(symbol, prec, Op::Nop, a, b, want, ctx);
@@ -1232,6 +1337,34 @@ impl Printer<'_> {
     }
 
     /// `var->field` when `var` points to a record with a field of `bits` bits at `offset`.
+    /// The float member of the field at `addr` (see [`crate::FieldFact::float`]), as [`place`]
+    /// for the integer one.
+    pub(crate) fn float_place(&mut self, addr: ExprId, bits: u32, emit: bool) -> bool {
+        let ast = self.ast;
+        let (var, offset) = match ast.expr(addr) {
+            Expr::Var(var) => (var, 0),
+            Expr::Op { op: Op::Add, args, .. } => match (ast.expr(args[0]), ast.expr(args[1])) {
+                (Expr::Var(var), Expr::Const(offset)) => (var, offset),
+                _ => return false,
+            },
+            _ => return false,
+        };
+        let VarClass::Pointer(index) = ast.vars[var].class else { return false };
+        let Some(record) = self.input.facts.structs.get(index as usize) else { return false };
+        let float = record
+            .fields
+            .iter()
+            .any(|f| u64::from(f.offset) == offset && u32::from(f.bits) == bits && f.float);
+        if float && emit {
+            self.var_name(var);
+            self.out.push_str("->f0x");
+            text::hex_digits(self.out, offset);
+            self.out.push_str("_f");
+            text::dec(self.out, u64::from(bits));
+        }
+        float
+    }
+
     fn field(&mut self, var: crate::VarId, offset: u64, bits: u32, emit: bool) -> bool {
         let VarClass::Pointer(index) = self.ast.vars[var].class else { return false };
         let Some(record) = self.input.facts.structs.get(index as usize) else { return false };
@@ -1245,8 +1378,10 @@ impl Printer<'_> {
         match field.name.filter(|name| text::is_identifier(name)) {
             Some(name) => self.out.push_str(name),
             None => {
-                self.out.push_str("field_0x");
+                self.out.push_str("f0x");
                 text::hex_digits(self.out, offset);
+                self.out.push('_');
+                text::dec(self.out, u64::from(bits));
             }
         }
         true
@@ -1310,6 +1445,8 @@ impl Printer<'_> {
     fn callee(&mut self, effect: &Effect) {
         let names = self.input.names;
         if let Some(va) = effect.direct {
+            // Through a thunk that only jumps: its target.
+            let va = names.forwards_to(va).unwrap_or(va);
             match names.function_name(va).or_else(|| names.import_name(va)) {
                 Some(name) => self.out.push_str(name),
                 None => {
@@ -1364,7 +1501,18 @@ impl Printer<'_> {
             if !effect.from_fact && arg.reg != NO_REG {
                 write_reg_comment(self.out, "", isa.reg_name(arg.reg));
             }
-            self.expr(arg.value, Want::Arg, Ctx::NONE);
+            // A zero extension needs no cast: the operand's exact value is the same (a `double`
+            // in the low lane of a vector register is passed as a `double`).
+            match ast.expr(arg.value) {
+                Expr::Op { op: Op::ZExt, sub, args, .. }
+                    if sub.lane().is_scalar() && ast.ty(args[0]).bits() <= 64 =>
+                {
+                    let float = self.repr(args[0]) == Repr::F && ast.ty(arg.value).bits() == 128;
+                    self.expr(args[0], if float { Want::Arg } else { Want::Z }, Ctx::NONE)
+                }
+                _ if self.is_pointer_offset(arg.value) => self.pointer_offset(arg.value, Ctx::NONE),
+                _ => self.expr(arg.value, Want::Arg, Ctx::NONE),
+            }
         }
         if !with_outs {
             return;
@@ -1393,6 +1541,20 @@ fn count_in_range(ast: &crate::Ast, count: ExprId, bits: u32) -> bool {
         }
         _ => false,
     }
+}
+
+/// The field `args` (of an `add`) is the address of: a pointer variable whose structure has a
+/// field at the constant offset (the first one there), as (variable, offset, width).
+fn field_at(
+    ast: &crate::Ast,
+    input: &crate::EmitInput<'_>,
+    args: [ExprId; 3],
+) -> Option<(crate::VarId, u64, u32)> {
+    let (Expr::Var(var), Expr::Const(offset)) = (ast.expr(args[0]), ast.expr(args[1])) else { return None };
+    let VarClass::Pointer(index) = ast.vars[var].class else { return None };
+    let record = input.facts.structs.get(index as usize)?;
+    let field = record.fields.iter().find(|f| u64::from(f.offset) == offset)?;
+    Some((var, offset, u32::from(field.bits)))
 }
 
 fn get_or(reprs: &[Repr], id: ExprId) -> Repr {
@@ -1479,6 +1641,7 @@ fn is_symbol(input: &crate::EmitInput<'_>, imm: u64, bits: u32) -> bool {
     bits == u32::from(input.func.isa().ptr_bits)
         && imm >= 0x100
         && (names.string_literal(va).is_some()
+            || names.wide_literal(va).is_some()
             || names.function_name(va).is_some()
             || names.import_name(va).is_some()
             || names.data_name(va).is_some()

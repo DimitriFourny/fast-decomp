@@ -2,7 +2,7 @@
 //! stage (`fd_analysis::interface::Interface`, INTERFACE.md section 3) the parameters, the
 //! result, every call's arguments and results and the `likely` marks; from the type stage
 //! (`fd_analysis::types::Types`, TYPES.md) the types of the parameters, the result and the values
-//! the text keeps in variables, and the structures their pointers reach (`p->field_0x8`).
+//! the text keeps in variables, and the structures their pointers reach (`p->f0x8_64`).
 //!
 //! A parameter narrower than its register gets `TypeHint::Int` of its width (fd-emit declares
 //! it so when nothing reads more; signed when the type stage says so, else `Bits`), an argument
@@ -28,26 +28,29 @@ use fd_emit::{
 };
 use fd_ir::{Inst, RegId};
 
-/// Per call: the call, its ranges in `args`, `results`, `unset` and `stores`, likely.
-type CallRanges = (Inst, [(u32, u32); 4], bool);
+/// Per call: the call, its ranges in `args`, `results`, `unset`, `stores` and `narrow`, likely.
+type CallRanges = (Inst, [(u32, u32); 5], bool);
 
 /// Reused buffers of the conversion (one per worker): no allocation in steady state.
 #[derive(Default)]
 pub(crate) struct FactBuffers {
     params: Vec<ParamFact<'static>>,
+    /// Per parameter: the range in `names` of its name from the debug information (empty: none).
+    param_names: Vec<(u32, u32)>,
     calls: Vec<CallRanges>,
     args: Vec<Inst>,
     results: Vec<RegId>,
     unset: Vec<UnsetArg>,
     stores: Vec<Inst>,
+    narrow: Vec<(RegId, u16)>,
     variadic: bool,
     result: Vec<RegId>,
-    result_fact: Option<(bool, Option<TypeHint>)>,
+    result_fact: Option<(bool, Option<TypeHint>, u16)>,
     values: Vec<ValueFact<'static>>,
     /// Per structure: its name's range in `names`, its fields' range in `fields`.
     structs: Vec<((u32, u32), (u32, u32))>,
-    /// Per field: offset, width, name range in `names`.
-    fields: Vec<(u32, u16, (u32, u32))>,
+    /// Per field: offset, width, name range in `names`, a float.
+    fields: Vec<(u32, u16, (u32, u32), bool)>,
     names: String,
     /// The allocations of the lists `facts` fills, kept across functions.
     spare: Lists<'static>,
@@ -56,6 +59,7 @@ pub(crate) struct FactBuffers {
 /// The lists a `Facts` borrows that borrow the buffers themselves.
 #[derive(Default)]
 pub(crate) struct Lists<'a> {
+    pub params: Vec<ParamFact<'a>>,
     pub calls: Vec<CallFact<'a>>,
     pub fields: Vec<FieldFact<'a>>,
     pub structs: Vec<StructFact<'a>>,
@@ -82,15 +86,20 @@ fn value_hint(vt: &ValueType, bits: u32) -> Option<TypeHint> {
 }
 
 impl FactBuffers {
-    /// Converts `interface` and `types` (instruction ids of the analysed function `func`).
-    pub(crate) fn fill(
+    /// Converts `interface` and `types` (instruction ids of the analysed function `func`);
+    /// `debug_name` gives the name the debug information has for the parameter in an argument
+    /// register (a prototype's name wins).
+    pub(crate) fn fill<'d>(
         &mut self,
         func: &fd_ir::Function,
         interface: &Interface,
         types: &Types,
         records: &Records,
+        debug_name: impl Fn(RegId) -> Option<&'d str>,
     ) {
+        self.names.clear();
         self.params.clear();
+        self.param_names.clear();
         for (i, p) in interface.params.iter().enumerate() {
             let loc = match p.loc {
                 Loc::Reg(reg) => ParamLoc::Reg(reg),
@@ -113,6 +122,15 @@ impl FactBuffers {
             };
             let likely = p.evidence == Evidence::Likely;
             self.params.push(ParamFact { loc, ty, name: p.name, likely });
+            let debug = match (p.name, p.loc) {
+                (None, Loc::Reg(reg)) => debug_name(reg),
+                _ => None,
+            };
+            let range = match debug {
+                Some(name) => self.push_name(|out| out.push_str(name)),
+                None => (0, 0),
+            };
+            self.param_names.push(range);
         }
         let shape = interface.result.shape;
         self.result.clear();
@@ -127,12 +145,22 @@ impl FactBuffers {
                         ValueClass::Int
                     };
                     type_hint(class, shape.bits)
+                } else if matches!(shape.bits, 8 | 16 | 32) && u32::from(shape.bits) < reg_bits {
+                    // An integer narrower than the register: its own width.
+                    let signed = types.result.kind == Kind::Int && types.result.signed;
+                    Some(if signed {
+                        TypeHint::Int { bits: shape.bits, signed }
+                    } else {
+                        TypeHint::Bits(shape.bits)
+                    })
                 } else {
                     value_hint(&types.result, reg_bits)
                 };
-                Some((shape.evidence == Evidence::Likely, ty))
+                // A float in a vector register: its own width.
+                let bits = if reg_is_vector(reg) && matches!(shape.bits, 32 | 64) { shape.bits } else { 0 };
+                Some((shape.evidence == Evidence::Likely, ty, bits))
             }
-            (ResultKind::Void, _) => Some((shape.evidence == Evidence::Likely, None)),
+            (ResultKind::Void, _) => Some((shape.evidence == Evidence::Likely, None, 0)),
             _ => None,
         };
         self.variadic = interface.variadic;
@@ -140,10 +168,12 @@ impl FactBuffers {
         self.results.clear();
         self.unset.clear();
         self.stores.clear();
+        self.narrow.clear();
         self.calls.clear();
         for call in &interface.calls {
             let args = interface.call_args(call);
-            let starts = [self.args.len(), self.results.len(), self.unset.len(), self.stores.len()];
+            let starts =
+                [self.args.len(), self.results.len(), self.unset.len(), self.stores.len(), self.narrow.len()];
             for arg in args {
                 match arg.value {
                     Some(value) => self.args.push(value),
@@ -159,10 +189,14 @@ impl FactBuffers {
                 if let (true, Some(store)) = (arg.store_removable, arg.store) {
                     self.stores.push(store);
                 }
+                if let (Loc::Reg(reg), 8 | 16 | 32 | 64) = (arg.loc, arg.bits) {
+                    self.narrow.push((reg, arg.bits));
+                }
             }
             self.results.extend(call.results.iter().flatten());
             let likely = call.evidence == Evidence::Likely || call.callee == CalleeKind::Unknown;
-            let ends = [self.args.len(), self.results.len(), self.unset.len(), self.stores.len()];
+            let ends =
+                [self.args.len(), self.results.len(), self.unset.len(), self.stores.len(), self.narrow.len()];
             let ranges = core::array::from_fn(|k| (starts[k] as u32, (ends[k] - starts[k]) as u32));
             self.calls.push((call.call, ranges, likely));
         }
@@ -178,7 +212,6 @@ impl FactBuffers {
                 likely: vt.evidence == Evidence::Likely,
             });
         }
-        self.names.clear();
         self.structs.clear();
         self.fields.clear();
         for view in &types.views {
@@ -190,7 +223,9 @@ impl FactBuffers {
                     Some(name) => out.push_str(name),
                     None => field_name(out, field.offset, field.bits),
                 });
-                self.fields.push((field.offset, field.bits, name));
+                let float =
+                    field.kind == Kind::Float && field.name.is_none() && matches!(field.bits, 32 | 64);
+                self.fields.push((field.offset, field.bits, name, float));
             }
             self.structs.push((name, (f0, self.fields.len() as u32 - f0)));
         }
@@ -210,8 +245,8 @@ impl FactBuffers {
     /// then borrows).
     pub(crate) fn fill_fields<'a>(&'a self, fields: &mut Vec<FieldFact<'a>>) {
         fields.clear();
-        for &(offset, bits, name) in &self.fields {
-            fields.push(FieldFact { offset, bits, name: Some(self.name(name)) });
+        for &(offset, bits, name, float) in &self.fields {
+            fields.push(FieldFact { offset, bits, name: Some(self.name(name)), float });
         }
     }
 
@@ -220,16 +255,22 @@ impl FactBuffers {
     /// bytes.
     pub(crate) fn facts<'a: 'c, 'c: 'b, 'b>(
         &'a self,
+        params: &'b mut Vec<ParamFact<'a>>,
         calls: &'b mut Vec<CallFact<'a>>,
         fields: &'c [FieldFact<'a>],
         structs: &'b mut Vec<StructFact<'c>>,
         size: u64,
     ) -> Facts<'b> {
+        params.clear();
+        for (p, &name) in self.params.iter().zip(&self.param_names) {
+            let debug = (name.1 != 0).then(|| self.name(name));
+            params.push(ParamFact { name: p.name.or(debug), ..*p });
+        }
         calls.clear();
         fn range<T>(list: &[T], (start, len): (u32, u32)) -> &[T] {
             list.get(start as usize..(start + len) as usize).unwrap_or(&[])
         }
-        for &(call, [args, results, unset, stores], likely) in &self.calls {
+        for &(call, [args, results, unset, stores, narrow], likely) in &self.calls {
             calls.push(CallFact {
                 call,
                 args: range(&self.args, args),
@@ -237,6 +278,7 @@ impl FactBuffers {
                 likely,
                 unset: range(&self.unset, unset),
                 removable_stores: range(&self.stores, stores),
+                narrow: range(&self.narrow, narrow),
             });
         }
         structs.clear();
@@ -245,8 +287,13 @@ impl FactBuffers {
             structs.push(StructFact { name: self.name(name), fields });
         }
         Facts {
-            params: Some(&self.params),
-            result: self.result_fact.map(|(likely, ty)| ResultFact { regs: &self.result, ty, likely }),
+            params: Some(params),
+            result: self.result_fact.map(|(likely, ty, bits)| ResultFact {
+                regs: &self.result,
+                ty,
+                bits,
+                likely,
+            }),
             calls,
             values: &self.values,
             structs,
@@ -277,6 +324,7 @@ macro_rules! detach {
         }
     };
 }
+detach!(detach_params, ParamFact);
 detach!(detach_calls, CallFact);
 detach!(detach_fields, FieldFact);
 detach!(detach_structs, StructFact);

@@ -50,6 +50,139 @@ impl Lower<'_, '_> {
                 }
             }
         }
+        self.narrow_vars();
+    }
+
+    /// A variable of which every read reads only the low 8, 16 or 32 bits is declared that
+    /// wide; its definitions and copies assign the low part (`v = 1` for `v = (v1 & ~0xff) | 1`
+    /// read only as `(uint8_t)v`). Only variables whose values are all computed or copied by the
+    /// text itself (no input, no call output) are narrowed.
+    fn narrow_vars(&mut self) {
+        let func = self.func;
+        let t = &mut *self.t;
+        t.narrow.reset(func.num_insts(), 0);
+        t.var_need.clear();
+        t.var_need.resize(self.ast.vars.len(), 0);
+        let insts = || func.blocks().flat_map(|block| func.block_insts(block));
+        for inst in insts() {
+            let Some(var) = t.var[inst].expand() else { continue };
+            let narrowable = matches!(t.class[inst], Class::Var | Class::Param)
+                && func.inst(inst).lane().is_scalar()
+                && func.ty(inst).bits() <= 128;
+            let need = if narrowable { t.need[inst] } else { u32::MAX };
+            let slot = &mut t.var_need[var.index()];
+            *slot = (*slot).max(need);
+        }
+        for (var, need) in self.ast.vars.iter_mut().zip(t.var_need.iter_mut()) {
+            let bits = match *need {
+                1..=8 => 8,
+                9..=16 => 16,
+                17..=32 => 32,
+                // A vector register's low lane: a `double`.
+                33..=64 => 64,
+                _ => 0,
+            };
+            if bits != 0 && bits < var.ty.bits() && var.kind == VarKind::Local {
+                var.ty = Ty::bits_of(bits);
+                *need = bits;
+            } else {
+                *need = 0;
+            }
+        }
+        // An insertion's base and part are left out of its definition only when it is narrowed
+        // to at most the part: otherwise a narrowed base or part would be read whole.
+        loop {
+            let mut changed = false;
+            for &(operand, insert, code) in &t.need_inserts {
+                let width = code & !super::PART;
+                let Some(var) = t.var[operand].expand() else { continue };
+                // An inlined insertion is narrowed with the parameter it is copied into.
+                let user = t.var[insert].expand().or_else(|| {
+                    let at = t.insert_params.binary_search_by_key(&insert, |p| p.0).ok()?;
+                    t.var[t.insert_params[at].1].expand()
+                });
+                let user_bits = user.map_or(0, |v| t.var_need[v.index()]);
+                if t.var_need[var.index()] != 0 && (user_bits == 0 || user_bits > width) {
+                    t.var_need[var.index()] = 0;
+                    self.ast.vars[var].ty = func.ty(operand);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        for inst in insts() {
+            if let Some(var) = t.var[inst].expand() {
+                t.narrow[inst] = t.var_need[var.index()];
+            }
+        }
+    }
+
+    /// Leaves out the assignments of local variables nothing reads (left behind by narrowed
+    /// definitions, which read less than the IR does): a pure value whose evaluation can neither
+    /// trap nor call. Reads are counted over every expression node, so this only errs on the
+    /// side of keeping an assignment.
+    pub(crate) fn prune_dead_assigns(&mut self) {
+        let ast = &*self.ast;
+        let votes = &mut self.t.var_votes;
+        votes.clear();
+        votes.resize(ast.vars.len(), 0);
+        for node in ast.exprs.iter() {
+            if let Expr::Var(var) = node.expr {
+                votes[var.index()] = 1;
+            }
+        }
+        let dead = |ast: &crate::Ast, stmt: crate::StmtId| match ast.stmt(stmt) {
+            Stmt::Assign { var, value } => {
+                votes[var.index()] == 0 && ast.vars[var].kind == VarKind::Local && quiet(ast, value, 16)
+            }
+            _ => false,
+        };
+        let mut removed = core::mem::take(&mut self.t.dead);
+        removed.clear();
+        for id in ast.stmts.ids() {
+            if dead(ast, id) {
+                removed.push(id);
+            }
+        }
+        if removed.is_empty() {
+            self.t.dead = removed;
+            return;
+        }
+        let is_removed = |id: crate::StmtId| removed.binary_search(&id).is_ok();
+        // Relink every body: a body is named by its first statement, kept in its parent.
+        let ast = &mut *self.ast;
+        let skip = |ast: &crate::Ast, mut at: crate::StmtId| {
+            while at.is_some() && is_removed(at) {
+                at = ast.stmts[at].next;
+            }
+            at
+        };
+        ast.body = skip(ast, ast.body);
+        ast.unreachable_body = skip(ast, ast.unreachable_body);
+        for id in ast.stmts.ids() {
+            let next = skip(ast, ast.stmts[id].next);
+            ast.stmts[id].next = next;
+            let stmt = match ast.stmts[id].stmt {
+                Stmt::If { cond, then_body, else_body } => {
+                    Stmt::If { cond, then_body: skip(ast, then_body), else_body: skip(ast, else_body) }
+                }
+                Stmt::Loop { body } => Stmt::Loop { body: skip(ast, body) },
+                Stmt::While { cond, body } => Stmt::While { cond, body: skip(ast, body) },
+                Stmt::DoWhile { body, cond } => Stmt::DoWhile { body: skip(ast, body), cond },
+                Stmt::For { init, cond, step, body } => {
+                    Stmt::For { init: skip(ast, init), cond, step: skip(ast, step), body: skip(ast, body) }
+                }
+                other => other,
+            };
+            ast.stmts[id].stmt = stmt;
+        }
+        for i in 0..ast.cases.len() {
+            ast.cases[i].body = skip(ast, ast.cases[i].body);
+        }
+        self.stats.dead_assigns += removed.len() as u32;
+        self.t.dead = removed;
     }
 
     pub(crate) fn new_var(&mut self, ty: Ty, kind: VarKind) -> VarId {
@@ -67,15 +200,22 @@ impl Lower<'_, '_> {
             // A parameter narrower than its register, of which nothing reads more: declared
             // with its own width.
             let hint = slot.param.and_then(|index| self.facts.params?.get(index as usize)?.ty);
-            if let Some(TypeHint::Int { bits, .. } | TypeHint::Bits(bits)) = hint {
-                let bits = u32::from(bits);
-                if matches!(bits, 8 | 16 | 32)
-                    && bits < slot.ty.bits()
-                    && self.t.input_bits[reg.index()] <= bits
-                {
-                    slot.ty = Ty::bits_of(bits);
-                    self.t.narrow_bits[reg.index()] = bits;
+            let read = self.t.input_bits[reg.index()];
+            let bits = match hint {
+                Some(TypeHint::Int { bits, .. } | TypeHint::Bits(bits)) => u32::from(bits),
+                // A `float` or `double` in a vector register: the low lane the text reads.
+                Some(TypeHint::Float) if slot.ty.bits() == 128 => {
+                    if read <= 32 {
+                        32
+                    } else {
+                        64
+                    }
                 }
+                _ => 0,
+            };
+            if matches!(bits, 8 | 16 | 32 | 64) && bits < slot.ty.bits() && read <= bits {
+                slot.ty = Ty::bits_of(bits);
+                self.t.narrow_bits[reg.index()] = bits;
             }
             self.ast.inputs.push(var);
         }
@@ -119,6 +259,11 @@ impl Lower<'_, '_> {
                     }
                 }
                 _ => {}
+            }
+        }
+        for var in self.t.signed_reads.drain(..) {
+            if let Some(vote) = votes.get_mut(var.index()) {
+                *vote |= SIGNED_USE;
             }
         }
         for id in ast.stmts.ids() {
@@ -260,6 +405,28 @@ impl Lower<'_, '_> {
                 }
             }
         }
+    }
+}
+
+/// Whether evaluating `expr` has no effect: no call, nothing that can trap (bounded depth; deeper
+/// is not quiet).
+fn quiet(ast: &crate::Ast, expr: crate::ExprId, depth: u32) -> bool {
+    if depth == 0 {
+        return false;
+    }
+    match ast.expr(expr) {
+        Expr::Const(_) | Expr::ConstWide(_) | Expr::Var(_) | Expr::FrameAddr(_) | Expr::Undef(_) => true,
+        Expr::Op { op, args, .. } => {
+            !op.may_trap()
+                && args
+                    .iter()
+                    .take(crate::ast::op_arity(op))
+                    .all(|&arg| arg.is_none() || quiet(ast, arg, depth - 1))
+        }
+        Expr::Load(addr) => quiet(ast, addr, depth - 1),
+        Expr::Not(a) => quiet(ast, a, depth - 1),
+        Expr::And(a, b) | Expr::Or(a, b) => quiet(ast, a, depth - 1) && quiet(ast, b, depth - 1),
+        Expr::Call(_) | Expr::Intrinsic { .. } | Expr::Seq { .. } => false,
     }
 }
 

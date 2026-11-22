@@ -5,7 +5,7 @@ use fd_ir::{AbiDesc, Block, Cfg, Function, Inst, Op, RegId, RegSet, UndefReason}
 
 use super::exits::{Exits, Walk};
 use super::format::{printf_args, scanf_args};
-use super::reads::{LIKELY, RESULT, Relevance, SEMANTIC};
+use super::reads::{LIKELY, RESULT, Relevance, SEMANTIC, callee_read_bits};
 use super::{
     Arg, CallArgs, Callee, CalleeKind, Evidence, FuncResult, Interface, InterfaceContext, InterfaceStats,
     Loc, Param, ParamShape, Proto, ResultDemand, ResultKind, ResultShape, Summary, ValueClass, VarRule,
@@ -102,6 +102,9 @@ pub(crate) fn present(
                     let (slots, likely) =
                         s.semantic_slots.get(call_index).copied().unwrap_or((RegSet::EMPTY, RegSet::EMPTY));
                     call_index += 1;
+                    let site = func.site(func.inst(inst).site());
+                    let callee =
+                        ctx.callees.map_or(Callee::Unknown, |c| c.callee(func.inst_va(inst), site.target));
                     let regs = func.site_reads(func.inst(inst).site());
                     let head = func.args(inst).len() - regs.len();
                     for i in 0..head {
@@ -109,7 +112,12 @@ pub(crate) fn present(
                     }
                     for (i, &reg) in regs.iter().enumerate() {
                         if slots.contains(reg) {
-                            marks.push(func.args(inst)[head + i], SEMANTIC);
+                            match callee_read_bits(abi, &callee, reg) {
+                                None => marks.push(func.args(inst)[head + i], SEMANTIC),
+                                Some(bits) => {
+                                    marks.push_low(func.args(inst)[head + i], SEMANTIC, u32::from(bits))
+                                }
+                            }
                         } else if likely.contains(reg) {
                             s.likely_roots.push(func.args(inst)[head + i]);
                         }
@@ -187,6 +195,7 @@ fn self_calls(
                     store: None,
                     store_removable: false,
                     name: param.name,
+                    bits: 0,
                 },
                 Loc::Stack(off) => {
                     let position = call_frame.and_then(|f| f.sp).map(|sp| sp + off - rab);
@@ -198,6 +207,7 @@ fn self_calls(
                         store: found.map(|a| a.store),
                         store_removable: false,
                         name: param.name,
+                        bits: 0,
                     }
                 }
             };
@@ -268,8 +278,10 @@ fn all_regs(func: &Function) -> RegSet {
 }
 
 /// Whether `value` in `reg`'s slot is what `reg` held anyway: its entry value while possibly
-/// untouched, a value a call left in it, its clobbered value, or a merge of those (through block
-/// parameters, at most 64 values).
+/// untouched, a value a call left in it, its clobbered value, or a merge with one of those on
+/// some path (through block parameters, at most 64 values). A compiler prepares an argument on
+/// every path to its call; a register that holds a leftover on one path is no argument, whatever
+/// it holds on the others (`xmm2` zeroed for a `memset` on one path, left by a call on another).
 fn unprepared(
     func: &Function,
     cfg: &Cfg,
@@ -303,15 +315,15 @@ fn unprepared(
                         None => return false,
                     }
                 }
-                true
+                false
             }
             _ => false,
         };
-        if !own {
-            return false;
+        if own {
+            return true;
         }
     }
-    true
+    false
 }
 
 /// The snapshot value of `reg` at site instruction `inst`.
@@ -365,6 +377,7 @@ fn call_args(
             store: found.map(|a| a.store),
             store_removable: removable,
             name,
+            bits: 0,
         });
     };
     let reg_arg = |reg: RegId, name: Option<&'static str>, out: &mut Interface| {
@@ -374,6 +387,7 @@ fn call_args(
             store: None,
             store_removable: false,
             name,
+            bits: callee_read_bits(abi, &callee, reg).unwrap_or(0),
         });
     };
     let mut semantic = RegSet::EMPTY;
@@ -435,6 +449,7 @@ fn call_args(
                     inst,
                     untouched,
                     fixed,
+                    true,
                     out,
                     s,
                     &mut likely_slots,
@@ -480,6 +495,7 @@ fn call_args(
                             inst,
                             untouched,
                             fixed,
+                            true,
                             out,
                             s,
                             &mut likely_slots,
@@ -500,6 +516,7 @@ fn call_args(
                 inst,
                 untouched,
                 (0, 0),
+                false,
                 out,
                 s,
                 &mut likely_slots,
@@ -643,11 +660,20 @@ fn prefix(
     inst: Inst,
     untouched: RegSet,
     fixed: (usize, usize),
+    variadic: bool,
     out: &mut Interface,
     s: &mut PresentScratch,
     semantic: &mut RegSet,
     forwarded: &mut RegSet,
 ) {
+    // System V: a variadic callee gets in `al` the number of vector registers the call passes;
+    // a constant there bounds the vector arguments.
+    let vec_limit = match (variadic, abi.args_share_positions, abi.int_results.first()) {
+        (true, false, Some(&al)) => snapshot_value(func, inst, al)
+            .and_then(|v| func.const_u64(v))
+            .map_or(abi.vec_args.len(), |n| ((n & 0xff) as usize).min(abi.vec_args.len())),
+        _ => abi.vec_args.len(),
+    };
     let prepared = |reg: RegId, walk: &mut Walk| match snapshot_value(func, inst, reg) {
         Some(v) => !unprepared(func, cfg, v, reg, untouched, walk),
         None => false,
@@ -662,7 +688,14 @@ fn prefix(
         {
             forwarded.insert(reg);
         }
-        out.args.push(Arg { loc: Loc::Reg(reg), value, store: None, store_removable: false, name: None });
+        out.args.push(Arg {
+            loc: Loc::Reg(reg),
+            value,
+            store: None,
+            store_removable: false,
+            name: None,
+            bits: 0,
+        });
     };
     let full = if abi.args_share_positions {
         let n = abi.int_args.len().min(abi.vec_args.len());
@@ -687,7 +720,7 @@ fn prefix(
                 push(reg, out, &mut s.walk);
             }
         }
-        let last_vec = (fixed.1..abi.vec_args.len()).rev().find(|&k| prepared(abi.vec_args[k], &mut s.walk));
+        let last_vec = (fixed.1..vec_limit).rev().find(|&k| prepared(abi.vec_args[k], &mut s.walk));
         if let Some(last) = last_vec {
             for &reg in &abi.vec_args[fixed.1..=last] {
                 push(reg, out, &mut s.walk);
@@ -705,6 +738,7 @@ fn prefix(
                 store: Some(arg.store),
                 store_removable: false,
                 name: None,
+                bits: 0,
             });
         }
     }
@@ -736,9 +770,19 @@ fn decide_result(
             }
         }
     } else if exits.returning > 0 {
+        // The integer result register holds a value at every exit, but on some path into an exit
+        // only what it held anyway: a leftover merged with values (one return block for paths
+        // that compute something in `rax` and paths that leave it). Compiled code sets the result
+        // on every path, so that is no result; a heuristic (`likely` void).
         let value = |reg: Option<RegId>| reg.is_some_and(|r| exits.value_everywhere.contains(r));
+        let leftover = value(int) && int.is_some_and(|reg| leftover_on_some_path(func, cfg, ctx, reg, walk));
         let void = |reg: Option<RegId>| reg.is_none_or(|r| exits.void_somewhere.contains(r));
-        let reg = if value(int) && !value(vec) {
+        let reg = if leftover {
+            // The vector register then is the result only when every exit computes it as a
+            // float.
+            let float = vec.is_some_and(|reg| float_result_at_every_exit(func, cfg, ctx, reg, walk));
+            if value(vec) && float { vec } else { None }
+        } else if value(int) && !value(vec) {
             int
         } else if value(vec) && !value(int) {
             vec
@@ -769,6 +813,10 @@ fn decide_result(
                 shape.kind = ResultKind::Void;
                 shape.evidence = Evidence::Proven;
             }
+            None if leftover => {
+                shape.kind = ResultKind::Void;
+                shape.evidence = Evidence::Likely;
+            }
             None => {}
         }
     }
@@ -796,6 +844,153 @@ fn decide_result(
         regs.insert(reg);
     }
     OwnResult { regs }
+}
+
+/// Whether, on some path into a returning exit, `reg` holds only what it held anyway: its entry
+/// value, what a call left there (clobbered, or the result of a callee that returns nothing), or
+/// the result of a tail callee that returns nothing; walked through block parameters (at most 64
+/// values; beyond, no).
+fn leftover_on_some_path(
+    func: &Function,
+    cfg: &Cfg,
+    ctx: &InterfaceContext,
+    reg: RegId,
+    walk: &mut Walk,
+) -> bool {
+    let callee_void = |call: Inst| {
+        let target = func.site(func.inst(call).site()).target;
+        match ctx.callees.map_or(Callee::Unknown, |c| c.callee(func.inst_va(call), target)) {
+            Callee::Summary(s, _) => s.known && s.result.kind == ResultKind::Void,
+            Callee::Proto(p, _) => p.result.is_none() && !p.noreturn,
+            Callee::Unknown => false,
+        }
+    };
+    walk.visited.clear();
+    walk.stack.clear();
+    for &block in cfg.rpo() {
+        let Some(term) = func.terminator(block) else { continue };
+        match func.op(term) {
+            Op::Return => walk.stack.extend(snapshot_value(func, term, reg)),
+            Op::TailCall if callee_void(term) => return true,
+            _ => {}
+        }
+    }
+    while let Some(v) = walk.stack.pop() {
+        if walk.visited.contains(&v) {
+            continue;
+        }
+        if walk.visited.len() >= 64 {
+            return false;
+        }
+        walk.visited.push(v);
+        let data = func.inst(v);
+        match data.op {
+            Op::EntryReg if data.reg() == reg => return true,
+            Op::Undef if data.undef_reason() == UndefReason::Clobber && data.reg() == reg => return true,
+            Op::CallDef if data.reg() == reg && callee_void(func.args(v)[0]) => return true,
+            Op::Param => {
+                let Some(block) = func.inst_block(v) else { return false };
+                let Some(index) = func.block_params(block).position(|p| p == v) else { return false };
+                for &edge in cfg.pred_edges(block) {
+                    match func.edge_args(edge).get(index) {
+                        Some(&arg) => walk.stack.push(arg),
+                        None => return false,
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether every returning exit gives `reg` (a vector register) a float: computed by a float
+/// operation, a constant or a loaded value in its low lane, or the result a callee returns there
+/// (a summary's or a prototype's float result); through block parameters (at most 64 values).
+fn float_result_at_every_exit(
+    func: &Function,
+    cfg: &Cfg,
+    ctx: &InterfaceContext,
+    reg: RegId,
+    walk: &mut Walk,
+) -> bool {
+    let callee_float = |call: Inst| {
+        let target = func.site(func.inst(call).site()).target;
+        match ctx.callees.map_or(Callee::Unknown, |c| c.callee(func.inst_va(call), target)) {
+            Callee::Summary(s, _) => {
+                s.known && s.result.kind == ResultKind::Value && s.result.reg == Some(reg)
+            }
+            Callee::Proto(p, _) => {
+                p.result.is_some_and(|(r, _, class)| r == reg && class == ValueClass::Float)
+            }
+            Callee::Unknown => false,
+        }
+    };
+    walk.visited.clear();
+    walk.stack.clear();
+    for &block in cfg.rpo() {
+        let Some(term) = func.terminator(block) else { continue };
+        match func.op(term) {
+            Op::Return => match snapshot_value(func, term, reg) {
+                Some(v) => walk.stack.push(v),
+                None => return false,
+            },
+            Op::TailCall if !callee_float(term) => return false,
+            _ => {}
+        }
+    }
+    while let Some(v) = walk.stack.pop() {
+        if walk.visited.contains(&v) {
+            continue;
+        }
+        if walk.visited.len() >= 64 {
+            return false;
+        }
+        walk.visited.push(v);
+        let data = func.inst(v);
+        let float = match data.op {
+            Op::Const | Op::ConstWide | Op::Load => true,
+            Op::ZExt => {
+                walk.stack.push(func.args(v)[0]);
+                true
+            }
+            Op::Insert if data.aux() == 0 => {
+                walk.stack.push(func.args(v)[1]);
+                true
+            }
+            Op::CallDef => data.reg() == reg && callee_float(func.args(v)[0]),
+            Op::Param => {
+                let Some(block) = func.inst_block(v) else { return false };
+                let Some(index) = func.block_params(block).position(|p| p == v) else { return false };
+                for &edge in cfg.pred_edges(block) {
+                    match func.edge_args(edge).get(index) {
+                        Some(&arg) => walk.stack.push(arg),
+                        None => return false,
+                    }
+                }
+                true
+            }
+            Op::FAdd
+            | Op::FSub
+            | Op::FMul
+            | Op::FDiv
+            | Op::FSqrt
+            | Op::FNeg
+            | Op::FAbs
+            | Op::FMin
+            | Op::FMax
+            | Op::FRound
+            | Op::FMulAdd
+            | Op::FConvert
+            | Op::SIToF
+            | Op::UIToF => data.lane().is_scalar(),
+            _ => false,
+        };
+        if !float {
+            return false;
+        }
+    }
+    true
 }
 
 /// The width of the value returned in `reg`: the widest of what the exits put there, where a
@@ -833,7 +1028,11 @@ fn result_bits(func: &Function, cfg: &Cfg, ctx: &InterfaceContext, reg: RegId, w
             _ => {}
         }
     }
-    // Through block parameters (at most 64 values): the widest leaf.
+    // Through block parameters (at most 64 values): the widest leaf. A function that writes
+    // only the low part of the register at some exit (`mov al, 1`, `setne al`: a `bool` or `char`
+    // result) returns that part: there, its constants count with the bits they need.
+    let (mut constants, mut constants_partial) = (0u16, 0u16);
+    let mut partial = false;
     while let Some(v) = walk.stack.pop() {
         if walk.visited.contains(&v) {
             continue;
@@ -853,11 +1052,25 @@ fn result_bits(func: &Function, cfg: &Cfg, ctx: &InterfaceContext, reg: RegId, w
             }
             continue;
         }
+        if let Some(c) = func.const_u64(v).filter(|_| full <= 64) {
+            let plain = value_bits(func, ctx, v, full);
+            constants = constants.max(plain);
+            constants_partial = constants_partial.max(match c {
+                _ if plain == full => full,
+                0..=0xff => 8,
+                0x100..=0xffff => 16,
+                _ => plain,
+            });
+            continue;
+        }
+        let data = func.inst(v);
+        partial |= data.op == Op::Insert && data.aux() == 0 && full <= 64;
         bits = bits.max(value_bits(func, ctx, v, full));
         if bits >= full {
             return full;
         }
     }
+    bits = bits.max(if partial { constants_partial } else { constants });
     if bits == 0 { full } else { bits }
 }
 
@@ -877,10 +1090,15 @@ fn value_bits(func: &Function, ctx: &InterfaceContext, value: Inst, full: u16) -
     };
     match data.op {
         Op::ZExt | Op::SExt => round(func.ty(func.args(value)[0]).bits() as u16),
-        Op::Insert if data.aux() == 0 && full > 64 => round(func.ty(func.args(value)[1]).bits() as u16),
+        // The low part written last: in a vector register a scalar lane, in a general one the
+        // byte or word a `bool`/`char` result is written as (`mov al, 1`; the ABI leaves the
+        // other bits undefined).
+        Op::Insert if data.aux() == 0 => round(func.ty(func.args(value)[1]).bits() as u16),
         // A small number fits an `int`; a larger one may be an address (a PIE image is mapped at
         // small addresses).
+        // A string literal's address is an address, however small (a small image).
         Op::Const => match func.const_u64(value) {
+            Some(c) if ctx.strings.is_some_and(|s| s.string_at(c).is_some()) => full,
             Some(c) if c < 0x1_0000 || c >= 0xffff_0000 && c >> 32 == 0 => 32,
             _ => full,
         },

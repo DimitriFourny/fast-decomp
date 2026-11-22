@@ -2,7 +2,8 @@
 //! once every function has been analysed. A function's result decision can then change: a
 //! `likely` value nobody reads becomes `void`, one a caller computes with becomes proven.
 
-use fd_analysis::interface::ResultDemand;
+use fd_analysis::interface::{ResultDemand, ResultKind, Summary};
+use fd_analysis::types::{CallKinds, KindDemand};
 use fd_core::Va;
 use fd_discover::{FuncId, Program};
 use fd_image::Image;
@@ -17,14 +18,72 @@ pub(crate) struct DemandRecord {
     /// Functions whose address the function uses as a value.
     pub(crate) taken: Box<[FuncId]>,
     pub(crate) sensitive: bool,
+    /// Per direct call of a callee with a summary that shows something: what the function passes
+    /// and how it uses the result (kind demand, TYPES.md section 3a).
+    pub(crate) kinds: Box<[CallKind]>,
 }
 
+/// [`CallKinds`] in the record's compact form: callee, pointer and other argument slots, result
+/// use (1 pointer, 2 other, 0 none).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CallKind(FuncId, u16, u16, u8);
+
 impl DemandRecord {
-    pub(crate) fn new(program: &Program, uses: &[(Va, Use)], addresses: &[u64], sensitive: bool) -> Self {
+    pub(crate) fn new(
+        program: &Program,
+        uses: &[(Va, Use)],
+        addresses: &[u64],
+        sensitive: bool,
+        kinds: &[CallKinds],
+    ) -> Self {
         let uses = uses.iter().filter_map(|&(t, u)| program.function_at(t).map(|f| (f, u))).collect();
         let taken = addresses.iter().filter_map(|&a| program.function_at(Va(a))).collect();
-        DemandRecord { uses, taken, sensitive }
+        let kinds = kinds
+            .iter()
+            .filter(|k| k.ptr_args | k.other_args != 0 || k.result.is_some())
+            .filter_map(|k| {
+                let result = match k.result {
+                    Some(true) => 1,
+                    Some(false) => 2,
+                    None => 0,
+                };
+                program.function_at(k.target).map(|f| CallKind(f, k.ptr_args, k.other_args, result))
+            })
+            .collect();
+        DemandRecord { uses, taken, sensitive, kinds }
     }
+}
+
+/// Kind demand (TYPES.md section 3a): per function, the result is a pointer when some caller
+/// uses it as one (proven in the caller) and none as an integer or a float; a parameter slot
+/// likewise from what the callers pass. Callers outside the image are not seen, so this is
+/// presentation evidence only (`likely`).
+pub(crate) fn kinds(n: usize, records: &[Option<&DemandRecord>]) -> Vec<KindDemand> {
+    // Per function: result (pointer votes, other votes), slots (pointer, other) masks.
+    let mut result = vec![(0u32, 0u32); n];
+    let mut ptr = vec![0u16; n];
+    let mut other = vec![0u16; n];
+    for record in records.iter().flatten() {
+        for &CallKind(callee, ptr_args, other_args, use_) in record.kinds.iter() {
+            let f = callee.index();
+            if f >= n {
+                continue;
+            }
+            match use_ {
+                1 => result[f].0 += 1,
+                2 => result[f].1 += 1,
+                _ => {}
+            }
+            ptr[f] |= ptr_args;
+            other[f] |= other_args;
+        }
+    }
+    (0..n)
+        .map(|f| KindDemand {
+            result_ptr: result[f].0 > 0 && result[f].1 == 0,
+            param_ptr: ptr[f] & !other[f],
+        })
+        .collect()
 }
 
 /// The demand of every function (by id) from the records of all of them (`None`: the function
@@ -117,4 +176,27 @@ pub(crate) fn compute(
             _ => ResultDemand::Unknown,
         })
         .collect()
+}
+
+/// The part of `demand` the function's own evidence left open: the result when its kind is
+/// undecided (an integer register's 64-bit value), the parameter slots of undecided kind.
+pub(crate) fn new_kinds(abi: &fd_ir::AbiDesc, summary: &Summary, demand: KindDemand) -> KindDemand {
+    use fd_analysis::types::Kind;
+    let shape = &summary.types;
+    let result = summary.result;
+    let result_ptr = demand.result_ptr
+        && shape.result == Kind::Unknown
+        && result.kind == ResultKind::Value
+        && result.bits == 64
+        && result.reg.is_some_and(|reg| abi.int_results.contains(&reg));
+    let mut param_ptr = 0u16;
+    for slot in 0..abi.int_args.len().min(16) {
+        if demand.param_ptr & (1 << slot) != 0
+            && summary.params.present & (1 << slot) != 0
+            && shape.kind(slot) == Kind::Unknown
+        {
+            param_ptr |= 1 << slot;
+        }
+    }
+    KindDemand { result_ptr, param_ptr }
 }

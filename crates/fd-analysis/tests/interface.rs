@@ -1008,9 +1008,9 @@ fn call_results_semantic_or_forwarded() {
 }
 
 /// `sqlite3MutexInit`: an indirect call whose argument registers hold the caller's entry values
-/// on one path and leftovers of a copy on the other. The prepared-prefix rule takes them as
-/// arguments (`likely`); the caller's entry values reach them only through that rule, so they
-/// are at most `likely` parameters, never proven ones.
+/// on one path and leftovers of a copy on the other (the source calls `xMutexInit()` without
+/// arguments). A register that holds what it held anyway on some path is no prepared argument:
+/// the prepared-prefix rule takes none, and the caller's entry values are no proven parameters.
 #[test]
 fn leftovers_make_only_likely_parameters() {
     let run = run_sysv(
@@ -1042,7 +1042,7 @@ fn leftovers_make_only_likely_parameters() {
           jump b1(v50, v51)
         ",
     );
-    assert_eq!(run.arg_regs(0), [Loc::Reg(RDI), Loc::Reg(RSI)]);
+    assert_eq!(run.arg_regs(0), []);
     let params = &run.facts.interface.params;
     assert!(params.iter().all(|p| p.evidence == Evidence::Likely), "{params:?}");
 }
@@ -1158,4 +1158,140 @@ fn a_self_call_uses_the_own_parameter_list() {
     assert_eq!(run.param_regs(), [RDI]);
     assert_eq!(run.arg_regs(0), [Loc::Reg(RDI)], "not the prefix rule's guess (rdi, rsi)");
     assert_eq!(run.call(0).results, [Some(RAX), None]);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Read widths, leftovers, `al`.
+
+/// A function that uses only the low byte of `rsi` (a `bool`) reads 8 bits of it; a wrapper that
+/// passes its own `rdx` there reads 8 bits of `rdx` too (the callee's width bounds the marking),
+/// and its call argument says so. A register passed to an unknown callee is read whole.
+#[test]
+fn read_widths_follow_the_callees() {
+    let leaf = run_sysv(
+        "
+        b0:
+          v0:64 = entryreg rdi
+          v1:64 = entryreg rsp
+          v2:64 = entryreg rsi
+          v3:8 = trunc v2
+          v4:64 = zext v3
+          store v0, v4
+          v5:64 = const 8
+          v6:64 = add v1, v5
+          return [rsp=v6]
+        ",
+    );
+    let s = leaf.facts.summary;
+    assert_eq!(s.read_bits(&SYSV, RSI), 8);
+    assert_eq!(s.read_bits(&SYSV, RDI), 64);
+    let mut callees = Callees::default();
+    callees.summaries.push((0x2000, s));
+    let wrapper = run_with(
+        "
+        b0:
+          v0:64 = entryreg rdi
+          v1:64 = entryreg rsp
+          v2:64 = entryreg rdx
+          v3:64 = const 0xfffffffffffffff8
+          v4:64 = add v1, v3
+          v5:64 = const 0x2000
+          v6 = call v5 direct=0x2000 [rdi=v0, rsi=v2, rsp=v4] -> {} clobbers {rax, rcx, rdx, rsi, rdi}
+          v7:64 = load v0
+          v8 = call v7 [rdi=v2, rsp=v4] -> {rax} clobbers {rcx, rdx, rsi, rdi}
+          v9:64 = const 8
+          v10:64 = add v1, v9
+          return [rsp=v10]
+        ",
+        &SYSV,
+        &callees,
+        None,
+    );
+    let args = wrapper.facts.interface.call_args(wrapper.call(0));
+    assert_eq!(args.iter().find(|a| a.loc == Loc::Reg(RSI)).map(|a| a.bits), Some(8));
+    // rdx also reaches the indirect call whole.
+    assert_eq!(wrapper.facts.summary.read_bits(&SYSV, RDX), 64);
+}
+
+/// One return block for a path that computes `rax` and a path that leaves what a void callee
+/// left there: no result (likely), whatever the other path computes.
+#[test]
+fn a_leftover_on_some_path_is_no_result() {
+    let mut callees = Callees::default();
+    let void = Summary {
+        known: true,
+        reads: RegSet::from_regs(&[RDI]),
+        writes: RegSet::from_regs(&[RAX]),
+        clobbers: SYSV.call_clobbers.difference(RegSet::from_regs(&[RAX])),
+        result: ResultShape { kind: ResultKind::Void, ..ResultShape::default() },
+        ..Summary::default()
+    };
+    callees.summaries.push((0x2000, void));
+    let run = run_with(
+        "
+        b0:
+          v0:64 = entryreg rdi
+          v1:64 = entryreg rsp
+          v2:64 = const 0xfffffffffffffff8
+          v3:64 = add v1, v2
+          v4:64 = const 0
+          v5:1 = eq v0, v4
+          branch v5, b1, b2
+        b1:
+          v6:64 = const 0x2000
+          v7 = call v6 direct=0x2000 [rdi=v0, rsp=v3] -> {rax} clobbers {rcx, rdx, rsi, rdi}
+          v8:64 = calldef v7, rax
+          jump b3(v8)
+        b2:
+          v9:64 = load v0
+          jump b3(v9)
+        b3(v10:64):
+          v11:64 = const 8
+          v12:64 = add v1, v11
+          return [rax=v10, rsp=v12]
+        ",
+        &SYSV,
+        &callees,
+        None,
+    );
+    let shape = run.facts.interface.result.shape;
+    assert_eq!((shape.kind, shape.evidence), (ResultKind::Void, Evidence::Likely));
+}
+
+/// A System V call of a variadic function with `al = 0` passes no vector argument, whatever the
+/// vector registers hold.
+#[test]
+fn al_bounds_the_vector_arguments_of_a_variadic_call() {
+    let mut callees = Callees::default();
+    let variadic = Summary {
+        known: true,
+        reads: RegSet::from_regs(&[RDI, RAX, XMM0, XMM1]),
+        writes: RegSet::from_regs(&[RAX]),
+        clobbers: SYSV.call_clobbers.difference(RegSet::from_regs(&[RAX])),
+        params: fd_analysis::interface::ParamShape { present: 1, variadic: true, ..Default::default() },
+        ..Summary::default()
+    };
+    callees.summaries.push((0x2000, variadic));
+    let run = run_with(
+        "
+        b0:
+          v0:64 = entryreg rdi
+          v1:64 = entryreg rsp
+          v2:64 = const 0xfffffffffffffff8
+          v3:64 = add v1, v2
+          v4:64 = const 0x3ff0000000000000
+          v5:128 = zext v4
+          v6:64 = const 0
+          v7:64 = const 0x2000
+          v8 = call v7 direct=0x2000 [rdi=v0, rax=v6, xmm0=v5, xmm1=v5, rsp=v3] -> {rax} clobbers {rcx, rdx, rsi, rdi}
+          v9:64 = const 8
+          v10:64 = add v1, v9
+          return [rsp=v10]
+        ",
+        &SYSV,
+        &callees,
+        None,
+    );
+    let regs: Vec<Loc> = run.facts.interface.call_args(run.call(0)).iter().map(|a| a.loc).collect();
+    assert!(!regs.contains(&Loc::Reg(XMM0)) && !regs.contains(&Loc::Reg(XMM1)), "{regs:?}");
 }

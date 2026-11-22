@@ -101,6 +101,19 @@ unknown callee).
 Also: `noreturn` (discovery's proof), `balanced` (`FrameInfo::balanced`), `stack_bytes` (incoming
 stack inputs from the first argument position).
 
+**Read widths** (`Summary::read_widths`, `Summary::read_bits`): per argument register, how many
+low bits of its entry value the function may use, from the masks of the sound marking (it is
+bit-precise): 64, 32, 16 or 8 bits of an integer register, 128, 64 or 32 of a vector register
+(rounded up). At a call the marking demands of each snapshot entry only the bits its callee reads
+(`reads::callee_read_bits`: the callee summary's width, or a parameter of a prototype the call
+was lifted with: an integer at least 32 bits, as compilers extend `bool`, `char` and `short`
+arguments to 32 bits and rely on it; a float its width), so widths pass through wrappers. All
+widths are full in a function with an unresolved jump. Sound like `reads`: the other bits of the
+register matter to nothing a caller can observe. The presentation passes them on
+(`Arg::bits`): an argument of which the callee reads fewer bits prints as the low part of its
+value (EMIT.md, "Narrow values"; MSVC's `mov dl, 1` after a call is `f(1)`, not
+`f((__clobbered_rdx & 0xffffffffffffff00) | 1)`).
+
 **Snapshot narrowing** (IR changes the stage proves):
 
 - *Returns.* Every `Return` snapshot is narrowed to `writes` (and the stack pointer where the stack
@@ -119,7 +132,12 @@ stack inputs from the first argument position).
 **Prepared values.** A call slot `r` holds an *unprepared* value when it is what `r` held anyway:
 `EntryReg r` while `r` may be untouched since entry (no call or unknown effect wrote or clobbered
 it on some path: a forward dataflow), a `calldef` of `r` (left by the previous call), its clobber,
-or a merge of those.
+or a merge with one of those on some path: a compiler prepares an argument on every path to its
+call, so a register that holds a leftover on one path is no argument whatever it holds on the
+others (`xmm2` zeroed for a `memset` on one path and left by a call on another;
+`sqlite3VdbeExec`'s `__clobbered_` reads went from 3,391 to 282). For a System V variadic callee
+whose format is not read, `al` bounds the guessed vector arguments: a constant `n` there passes
+at most `n` vector registers.
 
 **Semantic marking.** The same backward marking as `reads`, with narrower roots: no return slots;
 call slots only where the callee proves the argument (a summary's proven parameters and its
@@ -170,9 +188,10 @@ first), those used other than by being returned unchanged (`semantic`; `likely_u
 | --- | --- |
 | own prototype | likely (name) |
 | the primary integer and vector result registers each hold their entry value or a clobbered value at some returning exit | **void, proven** |
+| `rax` holds a value at every returning exit, but on some path into an exit only what it held anyway (its entry value, a clobber, the result of a void callee, a void tail callee): one return block for paths that compute something there and paths that leave it | **void, likely**, unless every exit gives `xmm0` a float (computed, a constant, a load, a callee's float result): then `xmm0` |
 | exactly one of `rax` / `xmm0` holds a value at every returning exit (DESIGN.md lesson 4) | value, likely |
 | both | `rax`, likely, with a note; `xmm0` when every exit computes it as a float and `rax` holds a leftover nothing else reads (TYPES.md section 1) |
-| width: the widest of what the exits put there: an extension counts with its source width, a vector low-lane insertion with the lane's, a small constant as 32, a `select` with its wider arm, a `calldef` with the callee's result width | |
+| width: the widest of what the exits put there: an extension counts with its source width, a low-lane insertion with the lane's (in a general register too: `mov al, 1` is a `bool`, whose upper bits the ABI leaves undefined), a small constant as 32 (as 8 or 16 when some exit writes only the low part; a string literal's address in full), a `select` with its wider arm, a `calldef` with the callee's result width | |
 | `forwarded`: at some exit the register holds another call's result | a candidate for return demand |
 
 ## 4. The call resolver (pipeline)
@@ -238,19 +257,39 @@ decision of those with direct callers none of which uses it):
 compare: functions with a unique definition in the source and in the export, local clones
 skipped). Unstripped builds, whole export (return demand on):
 
-| Build | Compared | Parameter count equal / fewer / more | Void in the source printed with a value | Result width agrees (both a value) | Pointer printed narrower than 64 bits |
-| --- | ---: | --- | --- | --- | ---: |
-| `sqlite-gcc-O2` | 1,435 | 1,341 (93.4 %) / 79 / 15 | 219 of 530 (41.3 %); without demand 446 (84 %) | 789 of 897 | 4 |
-| `sqlite-clang-O2` | 1,559 | 1,452 (93.1 %) / 89 / 18 | 328 of 588 (55.8 %) | 800 of 945 | 5 |
-| `sqlite-gcc-O0` | 2,586 | 2,549 (98.6 %) / 32 / 5 | 360 of 944 (38.1 %); without demand 934 (99 %) | 1,476 of 1,595 | 5 |
-| `lua-gcc-O2` | 654 | 638 (97.6 %) / 16 / 0 | 28 of 220 (12.7 %) | 406 of 422 | 0 |
-| open-decomp (od-work HANDOFF 3.5) | 1,426–1,460 | 80–83 % | 44–45 % | | 22 |
+| Build | Compared | Parameter count equal / fewer / more | Void in the source printed with a value | Value in the source printed void | Result width agrees (both a value) | Pointer printed narrower than 64 bits |
+| --- | ---: | --- | --- | ---: | --- | ---: |
+| `sqlite-gcc-O2` | 1,435 | 1,341 (93.4 %) / 79 / 15 | 140 of 530 (26.4 %; 41.3 % before the leftover rule; without demand 84 %) | 9 (9) | 788 of 896 | 4 |
+| `sqlite-clang-O2` | 1,559 | 1,452 (93.1 %) / 89 / 18 | 143 of 588 (24.3 %; 55.8 % before) | 33 (26) | 802 of 938 | 4 |
+| `sqlite-gcc-O0` | 2,586 | 2,549 (98.6 %) / 32 / 5 | 225 of 944 (23.8 %; 38.1 % before) | 52 (49) | 1,474 of 1,590 | 5 |
+| `lua-gcc-O2` | 654 | 638 (97.6 %) / 16 / 0 | 24 of 220 (10.9 %; 12.7 % before) | 7 (7) | 407 of 422 | 0 |
+| `sqlite-pe-O2.exe` (with its PDB, `--pdb`) | 285 | 260 (91.2 %) / 11 / 14 | 20 of 47 (42.6 %; 78.7 % before) | 1 (1) | | |
+| open-decomp (od-work HANDOFF 3.5) | 1,426–1,460 | 80–83 % | 44–45 % | | | 22 |
+
+(In parentheses: before the leftover rule.) The value-printed-void cases that the rule added on
+clang are compiler output: clang drops the return value of a static function nobody uses
+(`sqlite3VdbeChangeToNoop`, `invalidateTempStorage`, `codeCompare` below), so the code returns
+nothing there.
 
 By evidence (`sqlite-gcc-O2`): parameter lists printed proven: 1,317 equal, 69 fewer, 8 more;
 marked incomplete (`likely`): 24 / 10 / 7. Results printed proven void: 70, all void in the source;
-value printed `likely`: 897 right, 222 void in the source; void by demand: 241 right, 8 a value in
-the source. `sqlite-pe-O2.exe` is not compared: it has no symbols and matching by address needs a
-PDB reader the project does not have.
+value printed `likely`: 896 right, 140 void in the source; void (`likely`: demand or the leftover
+rule): 320 right, 9 a value in the source.
+
+The void functions still printed with a value (`sqlite-gcc-O2`, 140, read by hand: the first
+thirty and every name): most are callbacks and API functions whose callers are not all known
+(the `*Func`, `*Step`, `*Finalize` SQL functions of the `FuncDef` tables, `sqlite3_result_*`,
+`sqlite3_str_*`), so demand cannot decide; they leave in `rax` a value at every exit that is a
+scratch value of their last statement (`sqlite3_result_int`: `return 4;` is the `MEM_Int` flag
+stored just before, `measureAllocationSize` the size it adds) or the result of a tail callee of
+the same kind (`sqlite3_result_text` → `setResultStrOrError`, `deleteTable` → `sqlite3DbFreeNN` →
+`sqlite3_free`), or `memcpy`'s result forwarded by a tail call (`sqlite3_str_append`). Nothing in
+the code says these values are no results; they stay `likely` values. On Win64 (`sqlite-pe-O2.exe`, names from its PDB) the exported API functions have callers
+return demand cannot see, so the leftover rule is most of what decides; parameter pointer recall
+there went from 70.1 % to 68.7 % (302 → 296 of 431, precision 100 %): a parameter passed on only
+through a register that holds a call's leftover on another path (`sqlite3_exec`'s `zSql` into
+`sqlite3_prepare_v2`) is no longer a guessed argument, so it no longer borrows the callee's
+pointer kind. Result pointer recall 7.4 % → 17.6 %.
 
 What the disagreements are (read against `objdump -d -M intel` and the source, 38 cases):
 

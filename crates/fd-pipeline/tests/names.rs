@@ -164,7 +164,27 @@ fn names_and_parameters_from_dwarf() {
     let text = text_of(&session, &sink, "scale");
     assert!(text.contains(" * name: scale (dwarf)\n"), "{text}");
     assert!(text.contains(" * debug info (dwarf): int scale(int value, int factor)\n"), "{text}");
+    // The parameters carry their debug names in the C text.
+    assert!(
+        text.contains("scale(uint32_t value, uint32_t factor)")
+            || text.contains("scale(int32_t value, int32_t factor)"),
+        "{text}"
+    );
     let _ = std::fs::remove_file(&stripped);
+}
+
+/// A debug name that is one of the emitter's own (`v1`, a register) goes through the spelling
+/// rules of every name: it gets a trailing `_`.
+#[test]
+fn debug_parameter_names_follow_the_spelling_rules() {
+    let source = "__attribute__((noinline)) long add2(long v1, long rdx) { return v1 * 3 + rdx; }\n\
+                  int main(int argc, char **argv) { return (int)add2(argc, (long)argv[0][0]); }\n";
+    let Some(path) = compile(source, &["-g", "-O1"]) else { return };
+    let session = open(&path);
+    let mut sink = MemorySink::default();
+    session.run(&RunOptions::default(), &mut sink).expect("run");
+    let text = text_of(&session, &sink, "add2");
+    assert!(text.contains("add2(uint64_t v1_, uint64_t rdx_)"), "{text}");
 }
 
 #[test]

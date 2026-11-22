@@ -863,10 +863,52 @@ fn field_names() {
         fd_analysis::types::field_name(&mut s, offset, bits);
         s
     };
-    assert_eq!(name(8, 64), "field_0x8");
-    assert_eq!(name(8, 32), "field_0x8_32");
-    assert_eq!(name(0xc, 32), "field_0xc");
-    assert_eq!(name(0, 64), "field_0x0");
-    assert_eq!(name(3, 8), "field_0x3");
-    assert_eq!(name(2, 8), "field_0x2_8");
+    assert_eq!(name(8, 64), "f0x8_64");
+    assert_eq!(name(8, 32), "f0x8_32");
+    assert_eq!(name(0xc, 32), "f0xc_32");
+    assert_eq!(name(0, 64), "f0x0_64");
+    assert_eq!(name(3, 8), "f0x3_8");
+    assert_eq!(name(0x2e, 16), "f0x2e_16");
+}
+
+/// Kind demand: `return p->db` is a pointer only for the callers (`sqlite3_db_handle`); with the
+/// callers' demand the returned value and the parameter they pass pointers in are `likely`
+/// pointers, and the calls this function makes report what it passes and uses.
+#[test]
+fn kind_demand_makes_likely_pointers() {
+    const BODY: &str = "
+        b0:
+          v0:64 = entryreg rdi
+          v1:64 = entryreg rsp
+          v2:64 = entryreg rsi
+          v3:64 = load v0
+          v4:64 = const 8
+          v5:64 = add v1, v4
+          return [rax=v3, rsp=v5]
+        ";
+    let without = run(BODY);
+    assert_ne!(without.types().result.kind, Kind::Ptr);
+    let before = function(BODY);
+    let mut work = before.clone();
+    let mut facts = Facts::default();
+    let mut scratch = AnalysisScratch::new();
+    let callees = Callees::default();
+    let ctx = Context {
+        stack: StackContext::default(),
+        interface: InterfaceContext {
+            callees: Some(&callees),
+            unknown_call: Some(fd_x86::call_sets(&SYSV)),
+            ..InterfaceContext::default()
+        },
+        types: TypeContext {
+            facts: Some(&callees),
+            demand: fd_analysis::types::KindDemand { result_ptr: true, param_ptr: 1 << 1 },
+            ..TypeContext::default()
+        },
+    };
+    analyze(&mut work, &SYSV, &ctx, &mut facts, &mut scratch);
+    let result = facts.types.result;
+    assert_eq!((result.kind, result.evidence), (Kind::Ptr, Evidence::Likely));
+    // rsi (slot 1) is no parameter of the function (unread): nothing to type.
+    assert_eq!(facts.types.params.len(), 1);
 }

@@ -161,6 +161,12 @@ pub struct Summary {
     /// Bytes of incoming stack arguments the function reads, from the first argument position
     /// (above the return address and the shadow space).
     pub stack_bytes: u32,
+    /// Per argument slot ([`ParamShape`] numbering: integer registers, then vector registers;
+    /// 2 bits at `2k`): how many low bits of the register's entry value the function may use,
+    /// by the code of [`INT_READ_WIDTHS`] / [`VEC_READ_WIDTHS`] (0: all). Sound, like `reads`: the
+    /// bit-precise marking proves the other bits matter to nothing a caller can observe. See
+    /// [`Summary::read_bits`].
+    pub read_widths: u32,
     /// Presentation: the parameter list (`proven` unless marked in `likely`).
     pub params: ParamShape,
     /// Presentation: the result.
@@ -170,10 +176,46 @@ pub struct Summary {
     pub types: crate::types::TypeShape,
 }
 
+/// The widths [`Summary::read_widths`] encodes for an integer argument register, by code.
+pub const INT_READ_WIDTHS: [u16; 4] = [64, 32, 16, 8];
+/// The same for a vector argument register (a `double` or a `float` in the low lane).
+pub const VEC_READ_WIDTHS: [u16; 4] = [128, 64, 32, 32];
+
 impl Summary {
     /// Registers the function provably preserves, among `of`.
     pub fn preserved(&self, of: RegSet) -> RegSet {
         of.difference(self.writes).difference(self.clobbers)
+    }
+
+    /// How many low bits of the entry value of the argument register `reg` the function may use
+    /// (the register's width for any other register, and when nothing narrower is proven; 64
+    /// for a register that is no argument register).
+    pub fn read_bits(&self, abi: &AbiDesc, reg: RegId) -> u16 {
+        let code = |k: usize| if k < 16 { ((self.read_widths >> (2 * k)) & 3) as usize } else { 0 };
+        match ParamShape::slot_of(abi, reg) {
+            Some(k) if k < abi.int_args.len() => INT_READ_WIDTHS[code(k)],
+            Some(k) => VEC_READ_WIDTHS[code(k)],
+            None => 64,
+        }
+    }
+}
+
+/// The read-width code of an argument register (`vector` or integer) of which the bits in `mask`
+/// matter.
+pub(crate) fn width_code(mask: u128, vector: bool) -> u32 {
+    let top = 128 - mask.leading_zeros();
+    if vector {
+        return match top {
+            0..=32 => 2,
+            33..=64 => 1,
+            _ => 0,
+        };
+    }
+    match top {
+        0..=8 => 3,
+        9..=16 => 2,
+        17..=32 => 1,
+        _ => 0,
     }
 }
 
@@ -330,6 +372,9 @@ pub struct Arg {
     /// The store may be left out of the statement list (see INTERFACE.md, "Prepared stores").
     pub store_removable: bool,
     pub name: Option<&'static str>,
+    /// How many low bits of the register the callee may read ([`Summary::read_bits`]); 0 when
+    /// nothing narrower than the register is proven, and for stack arguments.
+    pub bits: u16,
 }
 
 /// What the callee of a call is, for the presentation.
@@ -516,6 +561,9 @@ pub fn analyze_interface(
     summary.stack_bytes = stack_bytes(abi, frame);
     s.reads.sound(func, &s.cfg, abi, ctx, summary.writes, exits.has_ijump);
     summary.reads = s.reads.read_set(func, abi, exits.has_ijump);
+    if !exits.has_ijump {
+        summary.read_widths = s.reads.read_widths(func, abi);
+    }
     present::present(
         func,
         &s.cfg,
