@@ -25,7 +25,7 @@ fn is_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
-/// Appends `text` with `*` as `ptr`, `&` as `ref`, every other character outside
+/// Appends `text` with `*` as `ptr`, `&` as `ref`, `-` as `neg`, every other character outside
 /// `[A-Za-z0-9_]` as `_`, runs of `_` collapsed and no `_` at either end.
 pub fn sanitize(text: &str, out: &mut String) {
     let start = out.len();
@@ -34,6 +34,7 @@ pub fn sanitize(text: &str, out: &mut String) {
         let word = match c {
             '*' => "ptr",
             '&' => "ref",
+            '-' => "neg",
             c if c.is_ascii_alphanumeric() => {
                 if gap && out.len() > start {
                     out.push('_');
@@ -77,8 +78,12 @@ impl<'a> Ident<'a> {
         }
     }
 
-    /// A name from the input: kept, characters outside `[A-Za-z0-9_]` as `_`.
+    /// A name from the input: kept, characters outside `[A-Za-z0-9_]` as `_`; the leading
+    /// underscores of a component after the first are dropped (`std::__cxx11` is
+    /// `std__cxx11`, not `std____cxx11`).
     pub fn word(&mut self, text: &str) {
+        let text = if self.out.ends_with("__") { text.trim_start_matches('_') } else { text };
+        let text = if text.is_empty() { "x" } else { text };
         for b in text.bytes() {
             self.out.push(if is_ident_byte(b) { b as char } else { '_' });
         }
@@ -191,6 +196,59 @@ pub fn from_qualified(text: &str, out: &mut String, tmp: &mut String) {
     }
 }
 
+/// Template or generic arguments longer than this become `<…>` in a short form.
+pub const SHORT_ARGUMENTS: usize = 40;
+/// Longest short form, in bytes.
+pub const MAX_SHORT: usize = 1024;
+
+/// Appends `text` with every outermost `<…>` group longer than [`SHORT_ARGUMENTS`] replaced by
+/// `<…>`, cut at [`MAX_SHORT`] bytes (the short form of a name a demangler gives as text).
+pub fn abbreviate(text: &str, out: &mut String) {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if out.len() >= MAX_SHORT {
+            out.push('\u{2026}');
+            return;
+        }
+        if text[i..].starts_with("operator") {
+            let rest = &text[i + 8..];
+            if let Some(&(op, _)) = OPERATORS.iter().find(|(op, _)| rest.starts_with(op)) {
+                out.push_str(&text[i..i + 8 + op.len()]);
+                i += 8 + op.len();
+                continue;
+            }
+        }
+        if bytes[i] == b'<' {
+            let mut depth = 0;
+            let mut end = None;
+            for (j, &b) in bytes.iter().enumerate().skip(i) {
+                match b {
+                    b'<' => depth += 1,
+                    b'>' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = Some(j);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(end) = end
+                && end - i > SHORT_ARGUMENTS
+            {
+                out.push_str("<\u{2026}>");
+                i = end + 1;
+                continue;
+            }
+        }
+        let c = text[i..].chars().next().unwrap_or(' ');
+        out.push(c);
+        i += c.len_utf8();
+    }
+}
+
 /// The text split at `::` outside brackets and quotes.
 fn split_components(text: &str) -> impl Iterator<Item = &str> {
     let bytes = text.as_bytes();
@@ -202,9 +260,9 @@ fn split_components(text: &str) -> impl Iterator<Item = &str> {
     while i < bytes.len() {
         let b = bytes[i];
         // `operator<` and friends: the operator's characters are not brackets.
-        if depth == 0 && !quote && text[i..].starts_with("operator") {
-            let rest = &text[i + 8..];
-            if let Some(&(op, _)) = OPERATORS.iter().find(|(op, _)| rest.starts_with(op)) {
+        if depth == 0 && !quote && bytes[i..].starts_with(b"operator") {
+            let rest = &bytes[i + 8..];
+            if let Some(&(op, _)) = OPERATORS.iter().find(|(op, _)| rest.starts_with(op.as_bytes())) {
                 i += 8 + op.len();
                 continue;
             }
@@ -260,6 +318,11 @@ fn spell_component(component: &str, spell: &mut Ident<'_>, tmp: &mut String) {
         "{{constant}}" => return spell.raw("constant"),
         "`anonymous namespace'" => return spell.raw("anon"),
         _ => {}
+    }
+    // MSVC special names: `` `vftable' ``, `` `scalar deleting destructor' ``.
+    if let Some(inner) = component.strip_prefix('`').and_then(|c| c.strip_suffix('\'')) {
+        spell.sanitized(inner);
+        return;
     }
     if let Some(inner) = component.strip_prefix('<').and_then(|c| c.strip_suffix('>')) {
         // A qualified path: `<A as B>`.
@@ -320,8 +383,34 @@ mod tests {
         check("`anonymous namespace'::f", "anon__f");
         check("std::rt::lang_start::{{closure}}", "std__rt__lang_start__closure");
         check("<i32 as core::fmt::Display>::fmt", "i32_as_core_fmt_Display__fmt");
-        check("core::ptr::drop_in_place::<alloc::string::String>", "core__ptr__drop_in_placeT2a43b1f7");
-        check("std::vector<int,std::allocator<int> >::push_back", "std__vector_T0e31f8f5__push_back");
+        check(
+            "core::ptr::drop_in_place::<alloc::string::String>",
+            "core__ptr__drop_in_place_alloc_string_String",
+        );
+        check(
+            "std::vector<int,std::allocator<int> >::push_back",
+            "std__vector_int_std_allocator_int__push_back",
+        );
+        // Long arguments are hashed (FNV-1a of their text).
+        let args = "std::basic_string<char, std::char_traits<char> >";
+        check(&format!("std::map<{args}>::find"), &format!("std__map_T{:08x}__find", fnv1a(args.as_bytes())));
         check("Pool<int>::Get", "Pool_int__Get");
+    }
+
+    #[test]
+    fn abbreviated_text() {
+        let mut out = String::new();
+        abbreviate("r::total::<r::Rect>", &mut out);
+        assert_eq!(out, "r::total::<r::Rect>");
+        out.clear();
+        let long = format!("Pool<{}>::Get", "x".repeat(50));
+        abbreviate(&long, &mut out);
+        assert_eq!(out, "Pool<\u{2026}>::Get");
+        out.clear();
+        abbreviate("std::operator<<<char>", &mut out);
+        assert_eq!(out, "std::operator<<<char>");
+        out.clear();
+        abbreviate(&"a::".repeat(1000), &mut out);
+        assert!(out.len() <= MAX_SHORT + 3 && out.ends_with('\u{2026}'));
     }
 }

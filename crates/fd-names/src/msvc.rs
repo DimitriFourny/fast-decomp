@@ -3,11 +3,14 @@
 
 use msvc_demangler::{DemangleFlags, Name, Operator, ParseResult, Type};
 
-use crate::ident::from_qualified;
+use crate::ident::{abbreviate, from_qualified};
 use crate::{Kind, Out};
 
-/// Longest MSVC name parsed, in bytes.
-const MAX_INPUT: usize = 4096;
+/// Longest MSVC name parsed, in bytes. `msvc-demangler` recurses once per nesting level
+/// (pointer, template, function type) without a limit of its own and uses up to about 530 bytes
+/// of stack per input byte (measured, release build: `PEA` repeated 800 times needs 1 MiB): 1 KiB
+/// of input stays far below the 2 MiB stack of a worker thread. Longer names stay raw.
+const MAX_INPUT: usize = 1024;
 
 /// The full form: as `undname` prints it, without access specifiers and calling conventions.
 fn full_flags() -> DemangleFlags {
@@ -24,16 +27,20 @@ pub fn demangle(name: &str, out: &mut Out) -> bool {
         return false;
     }
     let Ok(parsed) = msvc_demangler::parse(name) else { return false };
-    out.full.push_str(&msvc_demangler::serialize(&parsed, full_flags()));
-    let short = msvc_demangler::serialize(&parsed, DemangleFlags::NAME_ONLY | DemangleFlags::NO_MS_KEYWORDS);
-    out.short.push_str(short.trim());
-    if out.full.is_empty() || out.short.is_empty() {
+    out.full.push_str(msvc_demangler::serialize(&parsed, full_flags()).trim());
+    let short = msvc_demangler::serialize(
+        &parsed,
+        DemangleFlags::NAME_ONLY | DemangleFlags::NO_MS_KEYWORDS | DemangleFlags::SPACE_AFTER_COMMA,
+    );
+    let short = short.trim();
+    if out.full.is_empty() || short.is_empty() {
         out.clear();
         return false;
     }
     out.kind = kind(&parsed);
-    from_qualified(&out.short, &mut out.ident, &mut out.tmp);
-    parameters(out);
+    from_qualified(short, &mut out.ident, &mut out.tmp);
+    parameters(out, short);
+    abbreviate(short, &mut out.short);
     true
 }
 
@@ -87,13 +94,13 @@ fn kind(parsed: &ParseResult<'_>) -> Kind {
 
 /// The parameter list of a function: the parenthesised text after the short name in the full
 /// form.
-fn parameters(out: &mut Out) {
+fn parameters(out: &mut Out, short: &str) {
     out.params.clear();
     if !out.kind.contains(Kind::FUNCTION) {
         return;
     }
-    let Some(at) = out.full.find(out.short.as_str()) else { return };
-    let rest = &out.full[at + out.short.len()..];
+    let Some(at) = out.full.find(short) else { return };
+    let rest = &out.full[at + short.len()..];
     if !rest.starts_with('(') {
         return;
     }
@@ -144,7 +151,7 @@ pub fn type_name(raw: &[u8], out: &mut Out) -> bool {
         return false;
     }
     out.full.push_str(text);
-    out.short.push_str(text);
+    abbreviate(text, &mut out.short);
     from_qualified(text, &mut out.ident, &mut out.tmp);
     true
 }

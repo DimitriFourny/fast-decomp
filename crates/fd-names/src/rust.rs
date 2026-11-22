@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 
-use crate::ident::from_qualified;
+use crate::ident::{abbreviate, from_qualified};
 use crate::{Kind, Out};
 
 /// Longest Rust name parsed, in bytes.
@@ -37,15 +37,18 @@ impl std::fmt::Write for Bounded<'_> {
 
 pub fn demangle(name: &str, out: &mut Out) -> bool {
     out.clear();
+    out.tmp.clear();
     if name.len() > MAX_INPUT {
         return false;
     }
     let Ok(d) = rustc_demangle::try_demangle(name) else { return false };
-    if write!(Bounded(&mut out.full), "{d}").is_err() || write!(Bounded(&mut out.short), "{d:#}").is_err() {
+    if write!(Bounded(&mut out.full), "{d}").is_err() || write!(Bounded(&mut out.tmp), "{d:#}").is_err() {
         out.clear();
         return false;
     }
-    from_qualified(&out.short, &mut out.ident, &mut out.tmp);
+    from_qualified(&out.tmp, &mut out.ident, &mut out.short);
+    out.short.clear();
+    abbreviate(&out.tmp, &mut out.short);
     // The legacy hash tells instances of one generic function apart.
     if let Some(at) = out.full.rfind("::h")
         && out.full.len() - at == 19

@@ -164,6 +164,24 @@ impl Out {
     }
 }
 
+/// Longest full form, in bytes (longer ones are cut and end with `…`).
+pub const MAX_FULL: usize = 4096;
+
+/// Cuts `text` at `limit` bytes (at a character boundary) and marks the cut with `…`;
+/// whether it was cut.
+fn cap(text: &mut String, limit: usize) -> bool {
+    if text.len() <= limit + '\u{2026}'.len_utf8() {
+        return false;
+    }
+    let mut end = limit;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+    text.push('\u{2026}');
+    true
+}
+
 /// One demangled name, borrowed from the [`Demangler`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Demangled<'a> {
@@ -230,6 +248,9 @@ impl Demangler {
             self.plain(base);
         }
         let out = &mut self.out;
+        if cap(&mut out.full, MAX_FULL) {
+            out.kind |= Kind::TRUNCATED;
+        }
         out.full.push_str(version);
         if import_slot {
             out.kind |= Kind::IMPORT_SLOT;
@@ -309,3 +330,6 @@ impl Demangler {
         Some(self.view())
     }
 }
+
+#[cfg(test)]
+mod tests;

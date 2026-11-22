@@ -933,7 +933,7 @@ impl Itanium {
         if self.peek() == Some(b'I') {
             self.subs.push(name);
             let args = self.parse_template_args(tag)?;
-            if let Some(state) = state.as_deref_mut() {
+            if let Some(state) = state {
                 state.ends_with_template_args = true;
             }
             return self.make(Node::Template { name, args });
@@ -3088,7 +3088,8 @@ impl Itanium {
             | Node::Nested { .. }
             | Node::Template { .. }
             | Node::Std(_)
-            | Node::AbiTag { .. } => self.ident(id, spell, tmp, depth),
+            | Node::AbiTag { .. }
+            | Node::Local { .. } => self.ident(id, spell, tmp, depth),
             Node::Text("(anonymous namespace)") => spell.word("anon"),
             _ => {
                 let ok = self.text_of(id, Mode::Full, tmp);
