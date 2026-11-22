@@ -268,7 +268,7 @@ reach zero. A unit of one member runs `Pass::Final` at once. A tail cycle first 
 `Pass::Round(1)`, `Round(2)`, … for all its members (each round a task per member, summary only,
 into `fixpoint::Rounds`); when a round's last member is done, `settle(unit, round)` compares the
 round with the one before and either starts the next round or the final pass (INTERFACE.md,
-"Tail cycles: the fixpoint": a round that changes no sound set ends it; after `MAX_ROUNDS` = 8
+"Tail cycles: the fixpoint": a round that changes no sound set ends it; after `MAX_ROUNDS` = 32
 the final pass assumes `opaque_summary`). `execute_here` does the same on the calling thread, unit
 by unit in number order. Consequences:
 

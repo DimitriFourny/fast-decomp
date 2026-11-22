@@ -113,7 +113,7 @@ callee may do is fixed by the kind of transfer:
 | a call (indirect, of an import without prototype, of a function in the caller's own call-graph component) | `Unknown`: the ABI's defaults (premise P1) | the argument registers (and `al` on System V) | the callee-saved registers |
 | a tail call of a function in the caller's component but outside its tail cycle | `Summary`: the units of a component are scheduled tail callees first | its summary's | its summary's |
 | a tail call of a member of the caller's own *tail cycle* (the strongly connected components of the tail calls inside a component) | `Opaque`: the summary of the previous fixpoint round (below) | the assumption's | the assumption's |
-| a tail call of a function whose processing failed, of an address that is no function entry (a jump into another function, a dangling exit), and a tail cycle without a fixpoint | `Opaque`: `opaque_summary` | every register a call may change or must preserve (not the status flags, P3/P2 state) | the callee-saved registers (P1) |
+| a tail call of a function whose processing failed, of an address that is no function entry (a jump into another function, a dangling exit), and a tail cycle without a fixpoint | `Opaque`: `opaque_summary` | every register a call may change or must preserve (not the status flags, nor the state premises P2 and P3 fix) | the callee-saved registers (P1) |
 | an unresolved jump | (no callee) | every register its snapshot lists, and the vector argument registers | the callee-saved registers (P1); every volatile register is the ABI's default |
 | a tail call through a pointer (rule D1) or an import slot | `Unknown` / `Proto` | as a call | as a call |
 
@@ -132,7 +132,7 @@ marked anyway), so the rounds climb a finite lattice (a bit set per register and
 bits of width per argument register) from its bottom and stop. When a round changes no sound set
 (`reads`, `writes`, `clobbers`, `read_widths`, `noreturn`), the last summaries are a fixpoint;
 the final pass of every member takes them, with its tail calls inside the cycle lifted with
-their reads, and publishes what it computes. Rounds are bounded (`MAX_ROUNDS` = 8); a cycle still
+their reads, and publishes what it computes. Rounds are bounded (`MAX_ROUNDS` = 32); a cycle still
 changing then takes `opaque_summary` for its members in the final pass.
 
 *Why the fixpoint is sound.* Take a fixpoint `S` (every member's summary computed with the
