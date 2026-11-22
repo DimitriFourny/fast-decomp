@@ -95,7 +95,12 @@ impl Lower<'_, '_> {
             let mut changed = false;
             for &(operand, insert, code) in &t.need_inserts {
                 let width = code & !super::PART;
-                let (Some(var), user) = (t.var[operand].expand(), t.var[insert].expand()) else { continue };
+                let Some(var) = t.var[operand].expand() else { continue };
+                // An inlined insertion is narrowed with the parameter it is copied into.
+                let user = t.var[insert].expand().or_else(|| {
+                    let at = t.insert_params.binary_search_by_key(&insert, |p| p.0).ok()?;
+                    t.var[t.insert_params[at].1].expand()
+                });
                 let user_bits = user.map_or(0, |v| t.var_need[v.index()]);
                 if t.var_need[var.index()] != 0 && (user_bits == 0 || user_bits > width) {
                     t.var_need[var.index()] = 0;

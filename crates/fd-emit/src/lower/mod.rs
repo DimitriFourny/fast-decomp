@@ -129,6 +129,8 @@ pub struct LowerScratch {
     /// (base or part, insertion, width of the part | `PART` for the part) of the insertions
     /// into the low bits of a variable-like value.
     pub(crate) need_inserts: Vec<(Inst, Inst, u32)>,
+    /// (inlined insertion, the parameter it is copied into), sorted.
+    pub(crate) insert_params: Vec<(Inst, Inst)>,
     /// The width a variable-like value is declared with when every read of it reads only its
     /// low bits (0: its own width); per variable, the widest read of its values.
     pub(crate) narrow: IdxVec<Inst, u32>,

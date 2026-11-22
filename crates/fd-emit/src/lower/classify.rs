@@ -95,7 +95,7 @@ impl Lower<'_, '_> {
                     && data.aux() == 0
                     && data.lane().is_scalar()
                     && reachable
-                    && matches!(self.t.class[inst], Class::Var | Class::Param);
+                    && (matches!(self.t.class[inst], Class::Var | Class::Param) || self.is_edge_copy(inst));
                 for index in 0..func.args(inst).len() {
                     let Some(arg) = self.operand_read(inst, index) else { continue };
                     if insertion && index < 2 {
@@ -175,6 +175,25 @@ impl Lower<'_, '_> {
                 t.need[insert] = u32::MAX;
             }
         }
+        // The parameter each inlined insertion is copied into.
+        let t = &mut *self.t;
+        t.insert_params.clear();
+        for &(arg, param) in &t.need_pairs {
+            if t.class[arg] == Class::Inline && func.op(arg) == Op::Insert {
+                t.insert_params.push((arg, param));
+            }
+        }
+        t.insert_params.sort_unstable();
+    }
+
+    /// Whether the inlined value `inst` is evaluated only as the argument of an edge (its copy
+    /// into a block parameter).
+    fn is_edge_copy(&self, inst: Inst) -> bool {
+        if self.t.class[inst] != Class::Inline {
+            return false;
+        }
+        let user = self.t.user[inst];
+        user.is_some() && self.func.op(user).is_terminator() && !self.func.args(user).contains(&inst)
     }
 
     /// Calls `f` with every value the emitted form of `inst` reads: its operands, the arguments
