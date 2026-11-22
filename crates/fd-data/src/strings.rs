@@ -135,8 +135,8 @@ fn utf16_runs(base: u64, bytes: &[u8], out: &mut Vec<Run>) {
     let Some(bytes) = bytes.get(skip..) else { return };
     let base = base + skip as u64;
     let mut start = 0usize;
-    for (k, pair) in bytes.chunks_exact(2).enumerate() {
-        let unit = u16::from_le_bytes([pair[0], pair[1]]);
+    for (k, &pair) in bytes.as_chunks::<2>().0.iter().enumerate() {
+        let unit = u16::from_le_bytes(pair);
         if unit == 0 {
             let units = k - start;
             if units >= MIN_RUN as usize && units * 2 <= MAX_RUN as usize {
@@ -158,14 +158,14 @@ fn utf16_runs(base: u64, bytes: &[u8], out: &mut Vec<Run>) {
 pub fn chars(text: &[u8], encoding: Encoding) -> Chars<'_> {
     match encoding {
         Encoding::Utf8 => Chars::Utf8(std::str::from_utf8(text).unwrap_or("").chars()),
-        Encoding::Utf16 => Chars::Utf16(text.chunks_exact(2)),
+        Encoding::Utf16 => Chars::Utf16(text.as_chunks::<2>().0.iter()),
     }
 }
 
 /// See [`chars`].
 pub enum Chars<'a> {
     Utf8(std::str::Chars<'a>),
-    Utf16(std::slice::ChunksExact<'a, u8>),
+    Utf16(std::slice::Iter<'a, [u8; 2]>),
 }
 
 impl Iterator for Chars<'_> {
@@ -175,8 +175,8 @@ impl Iterator for Chars<'_> {
         match self {
             Chars::Utf8(chars) => chars.next(),
             Chars::Utf16(units) => {
-                let pair = units.next()?;
-                Some(char::from_u32(u32::from(u16::from_le_bytes([pair[0], pair[1]]))).unwrap_or('?'))
+                let &pair = units.next()?;
+                Some(char::from_u32(u32::from(u16::from_le_bytes(pair))).unwrap_or('?'))
             }
         }
     }
@@ -209,7 +209,11 @@ pub fn run_containing(runs: &[Run], va: u64) -> Option<&Run> {
     let i = runs.partition_point(|r| r.va <= va);
     // UTF-8 and UTF-16 runs never overlap each other at more than their edges in practice, but
     // a few steps back cover a UTF-8 run inside the span of a UTF-16 one.
-    runs[..i].iter().rev().take(4).find(|r| va < r.end() && (va - r.va) % u64::from(r.encoding.unit()) == 0)
+    runs[..i]
+        .iter()
+        .rev()
+        .take(4)
+        .find(|r| va < r.end() && (va - r.va).is_multiple_of(u64::from(r.encoding.unit())))
 }
 
 #[cfg(test)]

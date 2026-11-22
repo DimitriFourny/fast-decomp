@@ -36,8 +36,7 @@ fn selfcheck_passes_on_the_corpus() {
             verify: Some(VerifyOptions { equiv_runs: 2, ..VerifyOptions::default() }),
             ..Default::default()
         },
-        select: None,
-        no_demand: false,
+        ..RunOptions::default()
     };
     let mut failures = Vec::new();
     for binary in &files {

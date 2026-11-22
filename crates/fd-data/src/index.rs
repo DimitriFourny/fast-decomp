@@ -72,19 +72,18 @@ pub fn string_at(view: &View<'_>, va: u64) -> Option<(u32, Encoding)> {
         i += n;
         chars += 1;
     }
-    if va % 2 != 0 {
+    if !va.is_multiple_of(2) {
         return None;
     }
-    let units = bytes.chunks_exact(2).map(|p| u16::from_le_bytes([p[0], p[1]]));
-    let mut count = 0u32;
-    for unit in units {
+    let units = bytes.as_chunks::<2>().0.iter().map(|&p| u16::from_le_bytes(p));
+    for (count, unit) in units.enumerate() {
+        let count = count as u32;
         if unit == 0 {
             return (count >= MIN_REFERENCED).then_some((2 * count, Encoding::Utf16));
         }
         if !matches!(unit, 0x09 | 0x0a | 0x0d | 0x20..=0x7e | 0xa0..=0xff) {
             return None;
         }
-        count += 1;
     }
     None
 }

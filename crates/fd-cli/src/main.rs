@@ -661,7 +661,7 @@ fn cmd_selfcheck(args: &Args) -> Result<ExitCode, Failure> {
     Ok(if failures == 0 { ExitCode::SUCCESS } else { ExitCode::from(EXIT_FAILURES) })
 }
 
-fn data_index<'s>(session: &'s Session) -> Result<&'s fd_pipeline::fd_data::DataIndex, Failure> {
+fn data_index(session: &Session) -> Result<&fd_pipeline::fd_data::DataIndex, Failure> {
     session.data_index().map_err(|e| Failure { message: e.to_string(), code: EXIT_FAILURES })
 }
 

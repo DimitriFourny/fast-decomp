@@ -30,7 +30,7 @@ impl Simplifier<'_> {
         let Some(memory) = self.memory else { return };
         let bits = data.ty.bits();
         let len = (bits / 8) as usize;
-        if bits % 8 != 0 || len == 0 || len > MAX_BYTES {
+        if !bits.is_multiple_of(8) || len == 0 || len > MAX_BYTES {
             return;
         }
         let Some(address) = self.konst(self.func.args(inst)[0]) else { return };

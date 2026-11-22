@@ -628,6 +628,9 @@ pub(crate) fn counts(index: &DataIndex) -> crate::stats::DataCounts {
     }
 }
 
+/// Writes one row of the xrefs report: direction, function, address, kinds, widths.
+type XrefLine<'a> = dyn FnMut(&mut dyn Write, &str, FuncId, u64, RefKinds, u8) -> io::Result<()> + 'a;
+
 /// What `fast-decomp xrefs` asks about.
 #[derive(Clone, Copy, Debug)]
 pub enum XrefQuery<'a> {
@@ -681,30 +684,26 @@ pub fn write_xref_report(
             row.push('\n');
             out.write_all(row.as_bytes())
         };
-    let callers =
-        |out: &mut dyn Write,
-         line: &mut dyn FnMut(&mut dyn Write, &str, FuncId, u64, RefKinds, u8) -> io::Result<()>,
-         id: FuncId|
-         -> io::Result<()> {
-            let mut seen: Vec<(FuncId, RefKinds)> = program
-                .callers(id)
-                .iter()
-                .map(|e| (e.function(), if e.is_tail() { RefKinds::TAIL } else { RefKinds::CALL }))
-                .collect();
-            seen.sort_unstable_by_key(|e| e.0);
-            seen.dedup_by(|later, kept| {
-                if later.0 != kept.0 {
-                    return false;
-                }
-                kept.1 = kept.1.union(later.1);
-                true
-            });
-            let entry = program.function(id).entry().0;
-            for (caller, kinds) in seen {
-                line(out, "from", caller, entry, kinds, 0)?;
+    let callers = |out: &mut dyn Write, line: &mut XrefLine<'_>, id: FuncId| -> io::Result<()> {
+        let mut seen: Vec<(FuncId, RefKinds)> = program
+            .callers(id)
+            .iter()
+            .map(|e| (e.function(), if e.is_tail() { RefKinds::TAIL } else { RefKinds::CALL }))
+            .collect();
+        seen.sort_unstable_by_key(|e| e.0);
+        seen.dedup_by(|later, kept| {
+            if later.0 != kept.0 {
+                return false;
             }
-            Ok(())
-        };
+            kept.1 = kept.1.union(later.1);
+            true
+        });
+        let entry = program.function(id).entry().0;
+        for (caller, kinds) in seen {
+            line(out, "from", caller, entry, kinds, 0)?;
+        }
+        Ok(())
+    };
     match query {
         XrefQuery::Address(va) => {
             let end = index.global(va).filter(|g| g.size > 0).map_or(va + 1, |g| va + g.size);
