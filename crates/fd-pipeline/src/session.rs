@@ -29,6 +29,9 @@ pub struct Options {
     /// `size-cutoff` diagnostic and state. `None` (the default): no cut-off. No stage needs one
     /// today (every stage is near-linear; discovery itself cuts at 16 M instructions).
     pub max_function_insts: Option<u32>,
+    /// Skip the type stage (TYPES.md): the text has no types and no structures beyond what the
+    /// interface stage gives (for comparisons and measurements).
+    pub no_types: bool,
 }
 
 /// Per-function processing options shared by `decompile_one` and `run`.

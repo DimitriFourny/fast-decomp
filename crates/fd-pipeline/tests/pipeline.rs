@@ -207,7 +207,9 @@ fn a_selection_outputs_only_the_selected_functions() {
 #[test]
 fn the_size_cutoff_is_explicit() {
     let Some(path) = fixture(&["-O2"]) else { return };
-    let session = fd_pipeline::open(&path, &Options { jobs: 1, max_function_insts: Some(3) }).expect("open");
+    let session =
+        fd_pipeline::open(&path, &Options { jobs: 1, max_function_insts: Some(3), ..Options::default() })
+            .expect("open");
     let (text, stats) = run_text(&session, &RunOptions::default());
     assert!(stats.states[State::SizeCutoff as usize] > 0);
     assert!(stats.states[State::Ok as usize] > 0, "small stubs stay under the cut-off");

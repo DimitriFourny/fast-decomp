@@ -461,7 +461,7 @@ impl Worker {
                 facts: Some(&resolver),
                 records: Some(session.imports.records()),
                 own: session.own_proto(id).and_then(|i| session.imports.own_types(i)),
-                disabled: false,
+                disabled: session.options().no_types,
             },
         };
         let abi = session.abi();
