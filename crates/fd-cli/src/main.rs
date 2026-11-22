@@ -32,6 +32,7 @@ struct Command {
 const JOBS: (&str, bool) = ("--jobs", true);
 const PDB: (&str, bool) = ("--pdb", true);
 const NO_DEBUG: (&str, bool) = ("--no-debug", false);
+const NO_UNTHREAD: (&str, bool) = ("--no-unthread", false);
 const PROFILE: (&str, bool) = ("--profile", false);
 
 const COMMANDS: &[Command] = &[
@@ -77,7 +78,7 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "decompile",
-        usage: "decompile FILE (--function NAME | --address VA) [--verify] [--seeds N] [--addresses] [--jobs N]",
+        usage: "decompile FILE (--function NAME | --address VA) [--verify] [--seeds N] [--addresses] [--no-unthread] [--jobs N]",
         about: "Decompiles one function to C on standard output (the types and helpers it uses are\n\
                 in fd_prelude.h, which export writes). --verify runs every checker after every stage\n\
                 (--seeds N random states for the equivalence checks, default 4). --addresses ends\n\
@@ -88,6 +89,7 @@ const COMMANDS: &[Command] = &[
             ("--verify", false),
             ("--seeds", true),
             ("--addresses", false),
+            NO_UNTHREAD,
             JOBS,
             PDB,
             NO_DEBUG,
@@ -96,7 +98,7 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "export",
-        usage: "export FILE --out PATH [--single-file] [--name SUBSTR] [--verify] [--seeds N] [--addresses] [--no-demand] [--jobs N]",
+        usage: "export FILE --out PATH [--single-file] [--name SUBSTR] [--verify] [--seeds N] [--addresses] [--no-demand] [--no-unthread] [--jobs N]",
         about: "Decompiles every function. PATH is a directory receiving functions/<bucket>/<address>_<name>.c,\n\
                 index.tsv, diagnostics.tsv and fd_prelude.h; with --single-file PATH is one .c file\n\
                 holding every function in address order (fd_prelude.h is written next to it).\n\
@@ -111,6 +113,7 @@ const COMMANDS: &[Command] = &[
             ("--seeds", true),
             ("--addresses", false),
             ("--no-demand", false),
+            NO_UNTHREAD,
             JOBS,
             PDB,
             NO_DEBUG,
@@ -146,18 +149,20 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "bench",
-        usage: "bench FILE [--jobs N] [--repeat N] [--json] [--no-demand] [--no-types] [--profile]",
+        usage: "bench FILE [--jobs N] [--repeat N] [--json] [--no-demand] [--no-types] [--no-unthread] [--profile]",
         about: "Runs the whole pipeline (load, discovery, every function) into a null sink and prints\n\
                 the time per stage, functions/s, machine instructions/s, peak RSS and the counters of\n\
                 what was not understood. --repeat N reports the fastest of N complete runs. --no-types\n\
-                skips the type stage (to measure it). --profile also times the phases inside each\n\
-                stage and prints them ranked by thread time (docs/PERF.md).",
+                skips the type stage (to measure it). --no-unthread structures the IR without the\n\
+                rewrites that undo jump threading (docs/OPT.md section 5). --profile also times the\n\
+                phases inside each stage and prints them ranked by thread time (docs/PERF.md).",
         flags: &[
             ("--repeat", true),
             PROFILE,
             ("--json", false),
             ("--no-demand", false),
             ("--no-types", false),
+            NO_UNTHREAD,
             JOBS,
             PDB,
             NO_DEBUG,
@@ -166,13 +171,13 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "selfcheck",
-        usage: "selfcheck FILE [--sample N] [--seeds N] [--jobs N] [--profile]",
+        usage: "selfcheck FILE [--sample N] [--seeds N] [--no-unthread] [--jobs N] [--profile]",
         about: "Runs every checker (IR verifier after lift, SSA, simplification and analysis;\n\
                 equivalence of lifted and optimized IR, frame-aware equivalence of optimized and\n\
                 analyzed IR, AST against IR, each on --seeds random states, default 4; region\n\
                 verifier) over all functions, or a deterministic sample of N. Exit code 1 on any\n\
                 failure. --profile prints the thread time of every phase and checker.",
-        flags: &[("--sample", true), ("--seeds", true), PROFILE, JOBS, PDB, NO_DEBUG],
+        flags: &[("--sample", true), ("--seeds", true), NO_UNTHREAD, PROFILE, JOBS, PDB, NO_DEBUG],
         run: cmd_selfcheck,
     },
 ];
@@ -215,6 +220,7 @@ impl Args {
         Ok(Options {
             jobs: self.number("--jobs", 0)? as usize,
             no_types: self.has("--no-types"),
+            no_unthread: self.has("--no-unthread"),
             pdb: self.value("--pdb").map(std::path::PathBuf::from),
             no_debug: self.has("--no-debug"),
             ..Options::default()

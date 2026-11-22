@@ -4,8 +4,11 @@
 //!
 //! ```sh
 //! cargo run --release -p fd-structure --example goto_census -- FILE [--sample N] [--list]
-//!     [--function NAME|0xADDR] [--top N] [--jobs N]
+//!     [--function NAME|0xADDR] [--top N] [--jobs N] [--unthread]
 //! ```
+//!
+//! `--unthread` runs `fd_opt::unthread_structured` (OPT.md section 5) on each function first, as
+//! the pipeline does; without it the census shows the tree of the IR as the analysis leaves it.
 //!
 //! `--list` prints every classified jump; `--function` dumps one function's blocks and tree.
 //! The classes are documented at [`Class`] and in `docs/STRUCTURE.md`.
@@ -153,10 +156,20 @@ struct Args {
     function: Option<String>,
     top: usize,
     jobs: usize,
+    /// Run `fd_opt::unthread_structured` before structuring, as the pipeline does.
+    unthread: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args { file: String::new(), sample: None, list: false, function: None, top: 15, jobs: 3 };
+    let mut args = Args {
+        file: String::new(),
+        sample: None,
+        list: false,
+        function: None,
+        top: 15,
+        jobs: 3,
+        unthread: false,
+    };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         let mut value = || it.next().ok_or_else(|| format!("{arg} needs a value"));
@@ -166,6 +179,7 @@ fn parse_args() -> Result<Args, String> {
             "--jobs" => args.jobs = value()?.parse().map_err(|e| format!("{e}"))?,
             "--function" => args.function = Some(value()?),
             "--list" => args.list = true,
+            "--unthread" => args.unthread = true,
             _ if args.file.is_empty() => args.file = arg,
             _ => return Err(format!("unexpected argument {arg}")),
         }
@@ -207,14 +221,18 @@ struct FuncResult {
     blocks: usize,
     insts: usize,
     sites: Vec<Site>,
+    unthread: fd_opt::UnthreadStats,
+    /// `unthread_structured` (both structurings included), in nanoseconds.
+    unthread_nanos: u64,
 }
 
-fn analyse(session: &Session, ids: &[FuncId], show: bool) -> Vec<FuncResult> {
+fn analyse(session: &Session, ids: &[FuncId], show: bool, unthread: bool) -> Vec<FuncResult> {
     let mut worker = session.new_worker();
     let mut text = String::new();
     let (mut cfg, mut dom) = (Cfg::new(), DomTree::new());
     let (mut regions, mut scratch) = (Regions::new(), StructureScratch::new());
     let mut func = Function::new(&fd_x86::ISA);
+    let mut unthread_scratch = fd_opt::UnthreadScratch::new();
     let mut results = Vec::with_capacity(ids.len());
     for &id in ids {
         text.clear();
@@ -229,6 +247,8 @@ fn analyse(session: &Session, ids: &[FuncId], show: bool) -> Vec<FuncResult> {
             blocks: 0,
             insts: 0,
             sites: Vec::new(),
+            unthread: fd_opt::UnthreadStats::default(),
+            unthread_nanos: 0,
         };
         let options = TextOptions { addresses: true };
         if let Err(error) = session.ir_text(id, IrStage::Analyzed, options, &mut worker, &mut text) {
@@ -240,6 +260,22 @@ fn analyse(session: &Session, ids: &[FuncId], show: bool) -> Vec<FuncResult> {
             result.error = Some(format!("parse: {error}"));
             results.push(result);
             continue;
+        }
+        if unthread {
+            let clock = std::time::Instant::now();
+            let stats = fd_opt::unthread_structured(
+                &mut func,
+                &mut unthread_scratch,
+                &mut cfg,
+                &mut dom,
+                &mut regions,
+                &mut scratch,
+            );
+            result.unthread = stats;
+            result.unthread_nanos = clock.elapsed().as_nanos() as u64;
+            if let Err(violations) = fd_ir::verify(&func) {
+                result.error = Some(format!("unthread: {:?}", violations.first()));
+            }
         }
         cfg.compute(&func);
         dom.compute(&func, &cfg);
@@ -827,7 +863,7 @@ fn main() -> ExitCode {
             eprintln!("no single function {name}");
             return ExitCode::from(2);
         };
-        analyse(&session, &[id], true);
+        analyse(&session, &[id], true, args.unthread);
         return ExitCode::SUCCESS;
     }
     let ids: Vec<FuncId> = match args.sample {
@@ -836,8 +872,10 @@ fn main() -> ExitCode {
     };
     let chunk = ids.len().div_ceil(args.jobs.max(1)).max(1);
     let results: Vec<FuncResult> = std::thread::scope(|scope| {
-        let handles: Vec<_> =
-            ids.chunks(chunk).map(|part| scope.spawn(|| analyse(&session, part, false))).collect();
+        let handles: Vec<_> = ids
+            .chunks(chunk)
+            .map(|part| scope.spawn(|| analyse(&session, part, false, args.unthread)))
+            .collect();
         handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
     });
     report(&session, &args, &results);
@@ -892,6 +930,19 @@ fn report(session: &Session, args: &Args, results: &[FuncResult]) {
         total.copied_insts
     );
 
+    if args.unthread {
+        let changed = results.iter().filter(|r| r.unthread.changed()).count();
+        let reverted = results.iter().filter(|r| r.unthread.reverted).count();
+        let merged: u32 = results.iter().map(|r| r.unthread.merged).sum();
+        let redirected: u32 = results.iter().map(|r| r.unthread.redirected).sum();
+        let split: u32 = results.iter().map(|r| r.unthread.split).sum();
+        let unthread_ms = results.iter().map(|r| r.unthread_nanos).sum::<u64>() as f64 / 1e6;
+        println!(
+            "unthread: {changed} functions changed ({reverted} with merges and redirects taken back): \
+             {merged} blocks merged, {redirected} edges redirected, {split} copies; {unthread_ms:.1} ms \
+             (the structurings it does included)"
+        );
+    }
     println!("{rotated} do-while loops guarded by a test that leads where they exit to (rotated loops)");
     let sites: Vec<&Site> = results.iter().flat_map(|r| &r.sites).collect();
     let count = sites.len().max(1);

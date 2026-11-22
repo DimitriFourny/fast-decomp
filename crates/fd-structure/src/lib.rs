@@ -54,7 +54,7 @@ pub use build::{MAX_COND_DEPTH, StructureScratch};
 pub use dump::dump;
 pub use loops::{LoopForest, LoopId};
 pub use metrics::Metrics;
-pub use purity::condition_blocks;
+pub use purity::{condition_blocks, condition_blocks_with};
 pub use regions::{Case, Cond, CondExit, CondId, LoopForm, LoopInfo, Node, NodeId, Regions, Transfer};
 pub use verify::{RegionError, RegionErrorKind, verify_regions};
 

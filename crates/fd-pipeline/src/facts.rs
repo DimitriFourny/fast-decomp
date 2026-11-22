@@ -88,7 +88,8 @@ fn value_hint(vt: &ValueType, bits: u32) -> Option<TypeHint> {
 impl FactBuffers {
     /// Converts `interface` and `types` (instruction ids of the analysed function `func`);
     /// `debug_name` gives the name the debug information has for the parameter in an argument
-    /// register (a prototype's name wins).
+    /// register (a prototype's name wins). `copies` are the blocks copied after the analysis
+    /// (`fd_opt::UnthreadScratch::copies`): what is known of an instruction holds for its copy.
     pub(crate) fn fill<'d>(
         &mut self,
         func: &fd_ir::Function,
@@ -96,6 +97,7 @@ impl FactBuffers {
         types: &Types,
         records: &Records,
         debug_name: impl Fn(RegId) -> Option<&'d str>,
+        copies: fd_opt::Copies<'_>,
     ) {
         self.names.clear();
         self.params.clear();
@@ -202,6 +204,7 @@ impl FactBuffers {
             let ranges = core::array::from_fn(|k| (starts[k] as u32, (ends[k] - starts[k]) as u32));
             self.calls.push((call.call, ranges, likely));
         }
+        self.copy_calls(copies);
         self.calls.sort_unstable_by_key(|c| c.0);
 
         self.values.clear();
@@ -213,6 +216,18 @@ impl FactBuffers {
                 name: None,
                 likely: vt.evidence == Evidence::Likely,
             });
+        }
+        let originals = self.values.len();
+        for map in copies.blocks() {
+            for i in 0..originals {
+                let fact = self.values[i];
+                if let Some(&(_, copy)) = map.iter().find(|&&(old, _)| old == fact.value) {
+                    self.values.push(ValueFact { value: copy, ..fact });
+                }
+            }
+        }
+        if self.values.len() > originals {
+            self.values.sort_unstable_by_key(|fact| fact.value);
         }
         self.structs.clear();
         self.fields.clear();
@@ -230,6 +245,30 @@ impl FactBuffers {
                 self.fields.push((field.offset, field.bits, name, float));
             }
             self.structs.push((name, (f0, self.fields.len() as u32 - f0)));
+        }
+    }
+
+    /// One more call fact per copied call, its values those of the copy.
+    fn copy_calls(&mut self, copies: fd_opt::Copies<'_>) {
+        let originals = self.calls.len();
+        for map in copies.blocks() {
+            let remap =
+                |value: Inst| map.iter().find(|&&(old, _)| old == value).map_or(value, |&(_, new)| new);
+            for c in 0..originals {
+                let (call, [args, results, unset, stores, narrow], likely) = self.calls[c];
+                let Some(&(_, copy)) = map.iter().find(|&&(old, _)| old == call) else { continue };
+                let copied_range = |list: &mut Vec<Inst>, (from, n): (u32, u32)| {
+                    let begin = list.len() as u32;
+                    for i in from..from + n {
+                        let value = remap(list[i as usize]);
+                        list.push(value);
+                    }
+                    (begin, n)
+                };
+                let args = copied_range(&mut self.args, args);
+                let stores = copied_range(&mut self.stores, stores);
+                self.calls.push((copy, [args, results, unset, stores, narrow], likely));
+            }
         }
     }
 

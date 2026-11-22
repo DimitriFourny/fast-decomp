@@ -289,6 +289,11 @@ pub struct UndefSite {
     pub unset: Option<crate::ParamLoc>,
 }
 
+/// Kinds of the jumps to a label (`Ast::label_kinds`), or-ed together.
+pub const LABEL_PLAIN: u8 = 1;
+pub const LABEL_BREAK: u8 = 2;
+pub const LABEL_CONTINUE: u8 = 4;
+
 /// The lowered function. See the module documentation.
 #[derive(Debug)]
 pub struct Ast {
@@ -311,6 +316,9 @@ pub struct Ast {
     pub frame: Vec<FrameObject>,
     /// Number of `Goto`s per block id: a `Label` nobody jumps to is not printed.
     pub label_refs: Vec<u32>,
+    /// Per block id: what the `Goto`s to it stand for (`LABEL_BREAK`, `LABEL_CONTINUE`, both
+    /// or `LABEL_PLAIN`), which names the label.
+    pub label_kinds: Vec<u8>,
     /// The function body, then the blocks the entry does not reach.
     pub body: StmtId,
     pub unreachable_body: StmtId,
@@ -343,6 +351,7 @@ impl Ast {
             undefs: Vec::new(),
             frame: Vec::new(),
             label_refs: Vec::new(),
+            label_kinds: Vec::new(),
             body: StmtId::NONE,
             unreachable_body: StmtId::NONE,
             inputs: Vec::new(),
@@ -367,6 +376,7 @@ impl Ast {
         self.undefs.clear();
         self.frame.clear();
         self.label_refs.clear();
+        self.label_kinds.clear();
         self.body = StmtId::NONE;
         self.unreachable_body = StmtId::NONE;
         self.inputs.clear();
@@ -463,6 +473,16 @@ impl Ast {
 
     pub fn label_is_used(&self, block: Block) -> bool {
         self.label_refs.get(block.index()).is_some_and(|&count| count != 0)
+    }
+
+    /// What every `Goto` to `block` stands for: `LABEL_BREAK` (a `break` out of more than the
+    /// innermost loop or switch), `LABEL_CONTINUE` (a `continue` C cannot write), or 0 when
+    /// some are plain jumps.
+    pub fn label_kind(&self, block: Block) -> u8 {
+        match self.label_kinds.get(block.index()).copied().unwrap_or(LABEL_PLAIN) {
+            kind @ (LABEL_BREAK | LABEL_CONTINUE) => kind,
+            _ => 0,
+        }
     }
 
     // ---- construction ----

@@ -63,7 +63,10 @@ FuncGraph (Function::graph) → fd_x86::lift (ABI of the image, bytes by Va, the
   → fd_opt::optimize_with (the image's read-only bytes as ConstMemory, premise P5)
   → fd_analysis::analyze (dead cycles, stack frame, interface, re-simplifications)
   → fd_analysis::analyze_types_stage (TYPES.md; `Options::no_types` skips it)
-  → [summary published here] → data scan (fd_data::scan_function) → Cfg, DomTree → fd_structure::structure
+  → [summary published here] → data scan (fd_data::scan_function)
+  → fd_opt::unthread_structured (CFG rewrites that undo jump threading, OPT.md section 5; it
+    structures, so Cfg, DomTree and the region tree come out of it) [Options::no_unthread: plain
+    Cfg, DomTree → fd_structure::structure]
   → text: comment header (with the signature line, strings, globals, vtable slots)
     + the structures the function uses + fd_emit::emit (C, with the interface's and the type
     stage's Facts)
@@ -94,6 +97,15 @@ instruction ids, so the function is not compacted after it (STACK.md section 1).
 published right after it: callers wait for their callees' lift, optimize and analysis (not for
 their structuring and text). `Work::SummaryOnly` (callees of a selection) runs exactly that and
 stops.
+
+**Unthread.** In front of structuring, `fd_opt::unthread_structured` merges duplicated tests,
+sends threaded edges back to their test and copies small joins that a `goto` crosses, each phase
+kept only when the tree gets fewer C gotos (OPT.md section 5). Its time is counted in the
+`structure` stage (it structures the function once more per phase it tries). The rewrites add
+and remove instructions but renumber none, so the analysis' facts stay valid; a block copy gets
+the facts of its original (`FactBuffers::fill` duplicates the call and value facts through
+`UnthreadScratch::copies`). `FuncStats::unthread` and the `unthread_*` counters of `RunStats`
+say what it did. `Options::no_unthread` (`--no-unthread`) skips it.
 
 **Text.** The header gains the interface: a signature line with the parameters and result and
 their evidence (`[parameters proven; result likely, forwarded from a callee]`: what
@@ -317,7 +329,9 @@ stage's and the interface stage's output with snapshot-independent callees
 (`independent_answers`: the interface stage narrows call snapshots) (`verify(interface)`); the
 summary's structural check, `check_summary` (INTERFACE.md section 6, `verify(summary)`); a failing
 check publishes the empty summary; `verify_regions` on the region
-tree; `fd_emit::AstChecker` (AST against IR, EMIT.md section 7) on `equiv_runs` seeds `entry,
+tree; V3 and the IR verifier between the function before and after
+`unthread_structured` when it changed something (`verify(unthread)`); `fd_emit::AstChecker` (AST
+against IR, EMIT.md section 7) on `equiv_runs` seeds `entry,
 entry + 1, …` (odd seeds scribble), run before the header is written so that the header shows
 its result (`verify(emit)`). A failure is an `internal` diagnostic `verify(<stage>): <first
 violation>` and the state `verify-failed`; after a verifier failure the function stops (later

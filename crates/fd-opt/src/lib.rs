@@ -8,16 +8,22 @@
 //!   and for every other crate with a pass.
 //! - [`gen`](mod@r#gen): random lifter-shaped functions, for tests and benchmarks.
 
+mod cond;
 pub mod equiv;
 pub mod r#gen;
+mod merge;
 mod params;
 mod simplify;
+mod split;
 mod ssa;
+mod undo;
+mod unthread;
 
 use fd_ir::{Function, RegId};
 
 pub use simplify::{ConstMemory, RuleKind, SimplifyScratch, SimplifyStats, simplify, simplify_with};
 pub use ssa::{SsaScratch, build_ssa, build_ssa_with};
+pub use unthread::{Copies, UnthreadScratch, UnthreadStats, unthread, unthread_structured};
 
 /// Reusable state of [`optimize`]: one per worker thread serves every function, and in steady
 /// state nothing is allocated.

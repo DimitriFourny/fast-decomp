@@ -26,7 +26,7 @@ pub fn condition_blocks(func: &Function, set: &mut BitSet<Block>) {
 }
 
 /// [`condition_blocks`] with a caller-provided scratch set, so that nothing is allocated.
-pub(crate) fn condition_blocks_with(func: &Function, set: &mut BitSet<Block>, escaped: &mut BitSet<Block>) {
+pub fn condition_blocks_with(func: &Function, set: &mut BitSet<Block>, escaped: &mut BitSet<Block>) {
     set.reset(func.num_blocks());
     escaped.reset(func.num_blocks());
     // One pass: a block is a candidate when its body is pure; the block of a value used in

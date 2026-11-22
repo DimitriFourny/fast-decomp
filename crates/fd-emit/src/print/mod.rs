@@ -273,7 +273,13 @@ impl Printer<'_> {
         let labels = &self.s.labels;
         let start = labels.partition_point(|&(other, _)| other < va.0);
         let shared = labels.get(start + 1).is_some_and(|&(other, _)| other == va.0);
-        self.out.push_str("L_");
+        // A label only `break`s out of several constructs (or `continue`s C cannot write) jump
+        // to says so; it stands right after the construct (STRUCTURE.md section 2).
+        self.out.push_str(match self.ast.label_kind(block) {
+            crate::ast::LABEL_BREAK => "break_",
+            crate::ast::LABEL_CONTINUE => "continue_",
+            _ => "L_",
+        });
         if va == SYNTHETIC {
             self.out.push('b');
             text::dec(self.out, u64::from(block.as_u32()));

@@ -109,6 +109,8 @@ pub struct FuncStats {
     /// The premises the stack analysis relied on (printed in the header).
     pub premises: fd_analysis::stack::Premises,
     pub structure: Metrics,
+    /// What the CFG rewrites in front of structuring did (OPT.md section 5).
+    pub unthread: fd_opt::UnthreadStats,
     /// Direct callees outside the function's call-graph component whose summary was
     /// available, and those whose summary was missing (a scheduling bug: always 0 in a run).
     pub summaries_seen: u32,
@@ -309,6 +311,12 @@ pub struct RunStats {
     pub unknown_ends: u64,
     pub unproven_tables: u64,
     pub structure: Metrics,
+    /// Functions the CFG rewrites in front of structuring changed, blocks merged into a common
+    /// test, edges sent back to a test, copies of joins.
+    pub unthread_functions: u64,
+    pub unthread_merged: u64,
+    pub unthread_redirected: u64,
+    pub unthread_copies: u64,
     pub summaries_seen: u64,
     pub summaries_missing: u64,
     pub recursive_callees: u64,
@@ -397,6 +405,10 @@ impl RunStats {
         self.unknown_ends += u64::from(stats.unknown_ends);
         self.unproven_tables += u64::from(stats.unproven_tables);
         self.structure.add(&stats.structure);
+        self.unthread_functions += u64::from(stats.unthread.changed());
+        self.unthread_merged += u64::from(stats.unthread.merged);
+        self.unthread_redirected += u64::from(stats.unthread.redirected);
+        self.unthread_copies += u64::from(stats.unthread.split);
         self.summaries_seen += u64::from(stats.summaries_seen);
         self.summaries_missing += u64::from(stats.summaries_missing);
         self.recursive_callees += u64::from(stats.recursive_callees);
@@ -631,6 +643,11 @@ impl RunStats {
         );
         let _ = writeln!(
             s,
+            "unthread: {} functions changed: {} blocks merged into a common test, {} edges sent back to a test, {} copies of joins",
+            self.unthread_functions, self.unthread_merged, self.unthread_redirected, self.unthread_copies
+        );
+        let _ = writeln!(
+            s,
             "callee summaries: {} seen, {} missing, {} recursive",
             self.summaries_seen, self.summaries_missing, self.recursive_callees
         );
@@ -712,6 +729,10 @@ impl RunStats {
         j.u64_field("switches", u64::from(m.switches));
         j.u64_field("loops", u64::from(m.loops_endless + m.loops_while + m.loops_do_while));
         j.u64_field("short_circuit_conditions", u64::from(m.short_circuit_conditions));
+        j.u64_field("unthread_functions", self.unthread_functions);
+        j.u64_field("unthread_merged", self.unthread_merged);
+        j.u64_field("unthread_redirected", self.unthread_redirected);
+        j.u64_field("unthread_copies", self.unthread_copies);
         j.end_object();
         j.object_field("interface");
         for (name, value) in self.interface.fields() {
