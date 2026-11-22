@@ -235,6 +235,28 @@ impl Lower<'_, '_> {
         if self.t.class_size[root_a as usize] + self.t.class_size[root_b as usize] > MAX_CLASS {
             return;
         }
+        // Two lone values (most attempts): one test, no walk.
+        if self.t.class_size[root_a as usize] == 1 && self.t.class_size[root_b as usize] == 1 {
+            let (first, second) =
+                if self.sorts_before(root_a, root_b) { (root_a, root_b) } else { (root_b, root_a) };
+            if self.def_dominates(first, second) && self.interferes(first, second) {
+                return;
+            }
+            self.t.class_next[first as usize] = second;
+            self.t.class_next[second as usize] = NONE;
+            self.t.uf_parent[root_b as usize] = root_a;
+            self.t.class_head[root_a as usize] = first;
+            self.t.class_size[root_a as usize] = 2;
+            self.stats.coalesced += 1;
+            return;
+        }
+        // A lone value joining a class (the next most common case).
+        if self.t.class_size[root_b as usize] == 1 {
+            return self.insert_single(root_a, root_b);
+        }
+        if self.t.class_size[root_a as usize] == 1 {
+            return self.insert_single(root_b, root_a);
+        }
         // Walk the union in dominance order, keeping the chain of dominating members on a
         // stack. It is enough to test each member against the nearest dominating member when
         // that one belongs to the other class: a farther member of the other class that is live
@@ -285,6 +307,56 @@ impl Lower<'_, '_> {
         }
         self.t.walk_stack = stack;
         self.t.merged = merged;
+    }
+
+    /// Merges the lone candidate `single` into the class `big` when they do not interfere: the
+    /// walk of `try_merge` restricted to where it can find something. `single` meets only its
+    /// nearest dominating member (the last member before it in preorder that dominates it) and
+    /// the members of its dominator subtree whose nearest dominating member it becomes; every
+    /// other member keeps its nearest dominating member, of its own class.
+    fn insert_single(&mut self, big: u32, single: u32) {
+        let (mut previous, mut at, mut dominator) = (NONE, self.t.class_head[big as usize], NONE);
+        while at != NONE && self.sorts_before(at, single) {
+            if self.def_dominates(at, single) {
+                dominator = at;
+            }
+            previous = at;
+            at = self.t.class_next[at as usize];
+        }
+        if dominator != NONE && self.interferes(dominator, single) {
+            return;
+        }
+        let mut stack = core::mem::take(&mut self.t.walk_stack);
+        stack.clear();
+        let mut member = at;
+        let mut clash = false;
+        while member != NONE && self.def_dominates(single, member) {
+            while let Some(&(top, _)) = stack.last() {
+                if self.def_dominates(top, member) {
+                    break;
+                }
+                stack.pop();
+            }
+            if stack.is_empty() && self.interferes(single, member) {
+                clash = true;
+                break;
+            }
+            stack.push((member, true));
+            member = self.t.class_next[member as usize];
+        }
+        self.t.walk_stack = stack;
+        if clash {
+            return;
+        }
+        self.t.class_next[single as usize] = at;
+        if previous == NONE {
+            self.t.class_head[big as usize] = single;
+        } else {
+            self.t.class_next[previous as usize] = single;
+        }
+        self.t.uf_parent[single as usize] = big;
+        self.t.class_size[big as usize] += 1;
+        self.stats.coalesced += 1;
     }
 
     /// Tries every (parameter, argument) pair: the edges that close loops first, because those

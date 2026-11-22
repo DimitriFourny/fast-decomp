@@ -38,6 +38,9 @@ pub(crate) struct Tables {
     /// (address, block) of every label that is jumped to, sorted: labels are named by address,
     /// and by block index when two share one.
     labels: Vec<(u64, u32)>,
+    /// Per register: 0 not decided, 1 its name is usable, 2 it needs a suffix (ISA-wide,
+    /// kept across functions).
+    reg_reserved: Vec<u8>,
 }
 
 /// What the function's `return` statements carry.
@@ -123,8 +126,14 @@ impl Printer<'_> {
     // ---- names ----
 
     pub(crate) fn var_name(&mut self, id: VarId) {
+        // The common case first: a local already numbered.
+        let number = self.s.number[id.index()];
+        if number != 0 && number != NAMED {
+            self.out.push('v');
+            return text::dec(self.out, u64::from(number));
+        }
         let var = self.ast.vars[id];
-        let first_use = self.s.number[id.index()] == 0;
+        let first_use = number == 0;
         if first_use && !matches!(var.kind, VarKind::Input(_)) {
             self.s.locals.push(id);
         }
@@ -164,8 +173,16 @@ impl Printer<'_> {
                     self.s.number[id.index()] = NAMED;
                     let name = self.input.func.isa().reg_name(reg);
                     self.out.push_str(name);
-                    // A register named like a generated name (`v1`) must not meet it.
-                    if text::is_reserved_name(name) {
+                    // A register named like a generated name (`v1`) must not meet it. Decided
+                    // once per register: inputs are printed at every snapshot.
+                    let index = reg.index();
+                    if self.s.reg_reserved.len() <= index {
+                        self.s.reg_reserved.resize(index + 1, 0);
+                    }
+                    if self.s.reg_reserved[index] == 0 {
+                        self.s.reg_reserved[index] = 1 + u8::from(text::is_reserved_name(name));
+                    }
+                    if self.s.reg_reserved[index] == 2 {
                         self.out.push('_');
                     }
                 }

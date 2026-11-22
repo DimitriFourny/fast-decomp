@@ -89,12 +89,15 @@ impl Lower<'_, '_> {
         }
     }
 
-    /// Records that the needed instruction `user` (in `block`) reads `value`, which is needed
-    /// therefore. A value used from a block the entry does not reach must be a variable.
-    fn read(&mut self, value: Inst, user: Inst, block: Option<fd_ir::Block>) {
+    /// Records that the needed instruction `user` reads `value`, which is needed therefore.
+    /// `unreachable` is the user's block when the entry does not reach it: a value it uses from
+    /// another block must be a variable.
+    fn read(&mut self, value: Inst, user: Inst, unreachable: Option<fd_ir::Block>) {
         self.t.uses[value] += 1;
         self.t.user[value] = user;
-        if block.is_some_and(|block| !self.cfg.is_reachable(block)) && self.func.inst_block(value) != block {
+        if let Some(block) = unreachable
+            && self.func.inst_block(value) != Some(block)
+        {
             self.t.flags[value] |= FORCE_VAR;
         }
         self.mark(value);
@@ -122,10 +125,14 @@ impl Lower<'_, '_> {
                 }
             }
         }
+        let all_reachable = func.num_live_blocks() == cfg.rpo().len();
+        let unreachable_block =
+            |block: fd_ir::Block| (!all_reachable && !cfg.is_reachable(block)).then_some(block);
         while let Some(inst) = self.t.work.pop() {
             let block = func.inst_block(inst);
+            let unreachable = block.and_then(unreachable_block);
             for &arg in func.args(inst) {
-                self.read(arg, inst, block);
+                self.read(arg, inst, unreachable);
             }
             match func.op(inst) {
                 Op::Call | Op::TailCall if !self.facts.calls.is_empty() => {
@@ -133,7 +140,7 @@ impl Lower<'_, '_> {
                     let snapshot = func.args(inst).get(1..).unwrap_or(&[]);
                     for &arg in fact.args {
                         if !snapshot.contains(&arg) {
-                            self.read(arg, inst, block);
+                            self.read(arg, inst, unreachable);
                         }
                     }
                 }
@@ -146,7 +153,7 @@ impl Lower<'_, '_> {
                         else {
                             continue;
                         };
-                        self.read(arg, term, Some(pred));
+                        self.read(arg, term, unreachable_block(pred));
                     }
                 }
                 _ => {}
