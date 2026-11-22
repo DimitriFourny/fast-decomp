@@ -650,6 +650,15 @@ impl Machine<'_> {
         let max = if strict { c.checked_sub(1) } else { Some(c) };
         if let Some(max) = max {
             self.facts.push(Fact { value, max, guard: true });
+            // `movsx r14, byte [rbx]; cmp r14d, 33; ja`: the low half is not negative, so the
+            // sign extension it was cut from has the same value.
+            if let Node::ZExt(bits, wide) = self.node(value)
+                && let Node::SExt(from, _) = self.node(wide)
+                && from <= bits
+                && max <= mask(u32::from(bits) - 1)
+            {
+                self.facts.push(Fact { value: wide, max, guard: true });
+            }
         }
     }
 

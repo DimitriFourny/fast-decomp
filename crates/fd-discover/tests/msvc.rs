@@ -407,3 +407,17 @@ fn a_bound_on_the_low_half_holds_where_the_upper_half_is_known_zero() {
     );
     assert_proven_switch(&image, &at);
 }
+/// `movsx r14, byte [rcx]; cmp r14d, 3; ja default`: the low half is at most 3, so it is not
+/// negative and the sign-extended register has the same value.
+#[test]
+fn a_bound_on_the_low_half_of_a_sign_extended_byte_bounds_it() {
+    let (image, at) = guarded_switch(
+        |a, default| {
+            a.movsx(r14, byte_ptr(rcx))?;
+            a.cmp(r14d, 3)?;
+            a.ja(default)
+        },
+        r14,
+    );
+    assert_proven_switch(&image, &at);
+}
