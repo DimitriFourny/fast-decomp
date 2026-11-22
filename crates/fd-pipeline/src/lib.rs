@@ -38,7 +38,7 @@ pub use data::{
     XrefQuery, quoted, target_name, write_files as write_data_files, write_strings, write_vtables,
     write_xref_report,
 };
-pub use fixpoint::FixpointStats;
+pub use fixpoint::{FixpointStats, RecursionStats};
 pub use json::{JsonWriter, escape as json_escape};
 pub use names::{
     FuncName, FunctionName, ImportName, MAX_STRING_LEN, MIN_STRING_LEN, NameForms, NameSource, Names,

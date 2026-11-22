@@ -188,3 +188,57 @@ fn same_sound_sets(a: &Summary, b: &Summary) -> bool {
         && a.noreturn == b.noreturn
         && a.read_widths == b.read_widths
 }
+
+/// The calls inside call-graph components against premise P1 (DESIGN.md: a direct callee in
+/// the caller's own component reads only the argument registers and preserves the callee-saved
+/// ones; such calls are lifted with the ABI's defaults). Measured once every summary is known.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct RecursionStats {
+    /// Direct calls (call-graph edges) from a function to another member of its component.
+    pub calls: u64,
+    /// Calls of a callee whose summary reads a volatile register beyond the argument registers
+    /// (and `al` on System V), and one whose summary reads a callee-saved register. Both are
+    /// what the summary over-approximates (upper vector bits a partial write keeps, the save of
+    /// a callee-saved register kept in memory, everything an unresolved jump's continuation
+    /// may read) as well as what a custom convention would pass.
+    pub reads_volatile: u64,
+    pub reads_saved: u64,
+    /// Calls of a callee whose summary does not prove a callee-saved register preserved.
+    pub saved_unproven: u64,
+}
+
+/// [`RecursionStats`] of a run.
+pub(crate) fn recursive_calls(
+    session: &crate::session::Session,
+    schedule: &Schedule,
+    summaries: &[std::sync::OnceLock<Summary>],
+) -> RecursionStats {
+    let program = session.program();
+    let abi = session.abi();
+    let mut allowed = fd_ir::RegSet::from_regs(abi.int_args).union(fd_ir::RegSet::from_regs(abi.vec_args));
+    if !abi.args_share_positions {
+        allowed.insert(fd_x86::regs::RAX);
+    }
+    let mut out = RecursionStats::default();
+    for f in program.functions() {
+        let own = schedule.component_of(f.id());
+        if own.is_none_or(|c| !schedule.is_cyclic(c)) {
+            continue;
+        }
+        for edge in program.callees(f.id()).iter().filter(|e| !e.is_tail()) {
+            let g = edge.function();
+            if schedule.component_of(g) != own {
+                continue;
+            }
+            out.calls += 1;
+            let Some(summary) = summaries.get(g.index()).and_then(|s| s.get()).filter(|s| s.known) else {
+                continue;
+            };
+            let beyond = summary.reads.difference(allowed);
+            out.reads_volatile += u64::from(!beyond.intersection(abi.call_clobbers).is_empty());
+            out.reads_saved += u64::from(!beyond.intersection(abi.callee_saved).is_empty());
+            out.saved_unproven += u64::from(!summary.writes.intersection(abi.callee_saved).is_empty());
+        }
+    }
+    out
+}

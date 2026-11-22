@@ -390,6 +390,8 @@ pub struct RunStats {
     pub exits: ExitTotals,
     /// The fixpoints over the summaries of tail cycles (INTERFACE.md section 2).
     pub fixpoint: crate::fixpoint::FixpointStats,
+    /// The calls inside call-graph cycles against premise P1.
+    pub recursion: crate::fixpoint::RecursionStats,
     /// Functions processed a second time because return demand changed their result.
     pub demand_reruns: u64,
     pub types: TypeTotals,
@@ -814,8 +816,16 @@ impl RunStats {
         let f = &self.fixpoint;
         let _ = writeln!(
             s,
-            "tail-cycle fixpoints: {} cycles of {} functions, {} rounds (at most {}), {} without a fixpoint",
-            f.cycles, f.members, f.rounds, f.max_rounds, f.unconverged
+            "tail-cycle fixpoints: {} cycles of {} functions, {} rounds (at most {}), {} without a fixpoint; calls inside cycles (premise P1): {}, of callees reading a volatile register beyond the arguments {}, a callee-saved register {}, not proven to preserve one {}",
+            f.cycles,
+            f.members,
+            f.rounds,
+            f.max_rounds,
+            f.unconverged,
+            self.recursion.calls,
+            self.recursion.reads_volatile,
+            self.recursion.reads_saved,
+            self.recursion.saved_unproven
         );
         s
     }
@@ -1008,6 +1018,10 @@ impl RunStats {
         j.u64_field("fixpoint_rounds", f.rounds);
         j.u64_field("fixpoint_max_rounds", f.max_rounds);
         j.u64_field("fixpoint_unconverged", f.unconverged);
+        j.u64_field("recursive_calls", self.recursion.calls);
+        j.u64_field("recursive_reads_volatile", self.recursion.reads_volatile);
+        j.u64_field("recursive_reads_saved", self.recursion.reads_saved);
+        j.u64_field("recursive_saved_unproven", self.recursion.saved_unproven);
         j.end_object();
         j.end_object();
         j.finish()

@@ -395,6 +395,7 @@ impl Session {
         };
         stats.set_unlifted(&unlifted);
         stats.fixpoint = rounds.stats();
+        stats.recursion = crate::fixpoint::recursive_calls(self, &schedule, &summaries);
         // Members of a unit run in parallel: a unit costs its slowest member.
         stats.critical_path = schedule.critical_path(|u| {
             schedule
