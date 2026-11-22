@@ -128,8 +128,9 @@ dispatches on the flow kind; nothing is allocated.
   the entry of another function (→ `FallOut`), the start of a *part* merged into another function
   (→ `FallOut`, dangling; see *Function boundaries* 2), a data range (→ `Unknown`, diagnostic), the end
   of the executable range (→ `Unknown`), and for stage 2/3 functions a byte owned by an earlier function
-  (→ `FallOut`, dangling). A part merged into this function is no boundary: decoding continues into it. An instruction that would *overlap* a boundary is not part of the function:
-  the block ends before it as `Unknown` with a diagnostic. Instructions never overlap inside a function.
+  (→ `FallOut`, dangling). A part merged into this function is no boundary: decoding continues into
+  it. An instruction that would *overlap* a boundary is not part of the function: the block ends before
+  it as `Unknown` with a diagnostic. Instructions never overlap inside a function.
 - **Direct jump** to the entry of another function → `TailCall` / `CondTailCall`; to anything else in
   executable memory → an edge inside the function; outside executable memory → `Unknown`.
 - **Conditional jump** whose next address is another function's entry → `CondFallOut`; if both ways
@@ -174,8 +175,8 @@ decoded again: the analysis reads the recorded effects.
 the address in rbp)*, each known or unknown, the meet keeping a value only where both agree. The state
 of a block's start changes at most twice, so the analysis is linear in blocks plus effects. It yields the
 depth at the end of every block and whether some instruction leaves a known negative depth
-(*underflow*). It is not run when the entry is `Strong` and no block leaves the function other than by a
-return: nothing would use it.
+(*underflow*). It runs only in functions where a rule below can use the result; elsewhere every depth
+is unknown.
 
 **Depth at the entry** follows the evidence for the entry: 0 for named and called entries and for an
 unwind record that describes an entry (an ordinary `.pdata` record, an FDE whose frame at its start is the
@@ -234,8 +235,11 @@ covered: a fall-in at a non-zero depth with code after the last call (left as `F
 **Rule D3, code on its jumper's frame** (used by *Function boundaries* 2): a jump or fall-in into an entry
 at a known non-zero depth, or an entry whose code underflows, says that the entry is no function entry.
 
-*Cost:* recording is a match on the decoded instruction; the analysis visits each block a bounded number
-of times without decoding. godot: 1.6 M effects recorded, 0.19 s of 3.7 s single-thread CPU.
+*Cost:* recording is one bit test per decoded instruction (a table over `Code` of the instructions that
+move the stack pointer) and a register compare; the analysis visits each block a bounded number of
+times without decoding, and runs only in functions where a rule can use its result (an unresolved
+indirect jump, a fall-in, an exit to an entry that is not `Strong`, or an entry that is not `Strong`).
+godot: 1.6 M effects recorded; see *Speed and memory* for the total.
 
 ### Function boundaries
 
@@ -409,9 +413,8 @@ rebuild (`O(b)`, only on an overlap), the reverse call index for noreturn (`O(ca
 when something was proven) and building the `Program` (`O(b)`); the fragment pass reads each function's
 list of exits, not its blocks. The depth analysis is linear in blocks and recorded effects. Instructions
 decoded in total, as a multiple of the instructions in the final graphs: godot 1.15, node 1.27, zig
-1.15, sqlite 1.20; bun (almost no hints, so most code is first met as a candidate) 2.66. Settle
-iterations: godot 18 explore rounds (9 without the depth rules: merges and the parts they leave behind
-take a few small rounds), node 12 (10), zig 6, bun 181 (148).
+1.15, sqlite 1.20; bun (almost no hints, so most code is first met as a candidate) 2.66. Explore rounds
+of the settle loop: godot 9, node 10, zig 6, bun 146, as without the depth rules (9, 10, 6, 148).
 
 Memory: the explorer's per-function state is a paged bitmap (1 bit per code byte, only touched pages)
 and a few vectors, all reused. Program-wide: bitmaps of 1 bit per executable byte (entries, strong
@@ -428,7 +431,7 @@ so the multi-thread numbers are upper bounds.
 Best of 3 runs per cell (20 for sqlite), two campaigns; where they differ the range is given. Peak RSS is
 of a single run and includes the mapped file. "Decoded" counts every instruction decoded, including
 explorations that were redone; the rate per CPU second is decoded instructions over user+system time of
-the single-thread run.
+the single-thread run. (Measured before the stack-depth rules; their cost is in the second table.)
 
 | Image | Code | Functions | Wall, 6 threads | 4 | 2 | 1 thread | Decoded | per CPU second | Peak RSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -445,7 +448,20 @@ sequential (seeding from 180,000 symbols in node: 0.34 s; building the `Program`
 machine was shared. The `Program` is the same for every thread count (equal fingerprints in every row;
 `==` on whole programs in the tests).
 
-Where the time goes (godot, 6 threads, one run of 1.35 s): explore 0.56 s in 9 rounds, build program
+The cost of the stack-depth rules, measured on one campaign with both builds alternating (load average 8
+to 14 on the 6 cores, so only the minima mean anything; peak RSS is the range over the runs):
+
+| Image | Wall, 6 threads, before → after | 1 thread | Peak RSS before → after |
+| --- | --- | --- | --- |
+| `bin/sqlite-gcc-O2` | 10.6 → 11.7 ms (best of 12 × 20) | 33.5 → 37.4 ms (best of 30) | 14–21 → 15–23 MB |
+| `big/godot-win64.exe` | 1.15 → 1.19 s (best of 5 × 3; another campaign 0.97 → 0.99 s) | 3.30–3.43 → 3.77–3.88 s CPU | 549–658 → 521–605 MB |
+| `big/node` | 1.07 → 1.03 s (best of 5 × 3) | – | 425–495 → 419–497 MB |
+
+The added work is the recording of stack effects while decoding, the depth analysis, about 2 % more
+decoded instructions on godot (re-explorations after merges and cuts) and the fragment pass reading
+every non-`Strong` exit.
+
+Where the time goes (godot, 6 threads, one run of 1.35 s, before the depth rules): explore 0.56 s in 9 rounds, build program
 0.14 s, shared code 0.12 s, gap scan 0.10 s, fragments 0.08 s, noreturn 0.08 s, freeze 0.05 s, seed
 0.05 s, coverage 0.04 s, stale entries 0.03 s, thunk scan 0.02 s. bun spends 1.3 s exploring in 148
 rounds (the call graph is discovered breadth-first from 17 entry points), 1.3 s validating 40,000
@@ -458,10 +474,10 @@ differ, are in *Stack depth: what changed* below).
 
 | Image | Functions | by source | noreturn | Tables (unproven bound) | Unresolved: table-fed / other | Code in functions | Padding | Unreached in functions | Unexplained |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `godot-win64.exe` | 137,832 | 137,145 unwind, 163 call, 17 shared, 62 pointer, 440 gap, 5 entry | 265 | 2,861 (345) | 4 / 30 | 96.57% | 3.23% | 0.20% | 2,076 B |
+| `godot-win64.exe` | 137,813 | 137,134 unwind, 163 call, 9 shared, 62 pointer, 440 gap, 5 entry | 246 | 2,861 (345) | 4 / 30 | 96.57% | 3.23% | 0.20% | 2,076 B |
 | `node` | 104,144 | 71,281 symbol, 31,306 export, 952 entry, 542 stub, 36 shared, 12 call, 9 gap, 6 unwind | 2,447 | 3,400 (712) | 7 / 1,033 | 94.41% | 5.40% | 0.18% | 421 B |
 | `zig` | 188,846 | 188,143 unwind, 679 entry, 20 call, 3 gap, 1 code-ref | 1,780 | 22,341 (12,001) | 121 / 300 | 97.08% | 2.18% | 0.74% | 0 |
-| `bun` (551 exports, no other hints) | 88,076 | 37,353 call, 27,789 pointer, 8,765 shared, 7,205 gap, 5,988 code-ref, 551 export, 408 stub, 17 entry | 2,120 | 6,741 (2,620) | 3,196 / 1,964 | 98.05% | 1.56% | 0 | 0.38% |
+| `bun` (551 exports, no other hints) | 89,052 | 37,364 call, 27,831 pointer, 9,814 shared, 7,079 gap, 5,988 code-ref, 551 export, 408 stub, 17 entry | 2,598 | 6,736 (2,614) | 3,207 / 1,966 | 98.07% | 1.56% | 0 | 0.36% |
 | `sqlite-gcc-O2` | 1,646 | 1,599 symbol, 42 stub, 5 entry | 0 | 48 (0) | 0 / 0 | 94.5% | 5.5% | 0 | 0 |
 | `sqlite-pe-O2.exe` | 2,188 | 2,084 unwind, 47 pointer, 37 call, 17 gap, 3 entry | 8 | 100 (0) | 0 / 1 | 97.4% | 2.6% | 0 | 0 |
 | `lua-gcc-O2` | 778 | 691 symbol, 82 stub, 5 entry | 28 | 47 (5) | 0 / 0 | 90.8% | 8.3% | 0.45% | 0 |
@@ -578,7 +594,7 @@ after the change; before it, the stack stage's count of functions with a tail ca
 | Binary | Functions | Merged fragments | noreturn | Tail exits | Unresolved table-fed / other | Tail calls through a pointer | Calls taken not to return | Exits on a frame (depth unknown) | Unreached in functions |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `godot-win64.exe` | 138,419 → 137,813 | 3,411 → 3,859 | 503 → 246 | 51,420 → 46,678 | 18 / 6,036 → 4 / 30 | 6,013 | 2,404 | 2,966 functions → 14 (71) | 179,123 → 189,267 B |
-| `node` | 104,144 → 104,144 | 1,766 → 1,766 | 2,433 → 2,447 | 29,887 → 29,693 | 9 / 3,814 → 7 / 1,033 | 2,783 | 30 | 613 (246) | 76,592 → 76,788 B |
+| `node` | 104,144 → 104,144 | 1,766 → 1,766 | 2,433 → 2,447 | 29,887 → 29,693 | 9 / 3,814 → 7 / 1,033 | 2,783 | 30 | 450 (195) | 76,592 → 76,788 B |
 | `zig` | 188,851 → 188,846 | 1 → 6 | 571 → 1,780 | 64,040 → 62,401 | 122 / 4,894 → 121 / 300 | 4,594 | 1,336 | 783 (11) | 781,395 → 786,079 B |
 | `bun` | 89,013 → 89,052 | 7,012 → 7,379 | 2,590 → 2,598 | 83,191 → 83,123 | 3,205 / 3,384 → 3,207 / 1,966 | 1,419 | 91 | 6,207 (75,421) | 27 → 27 B |
 | `sqlite-*`, `lua-*`, `minigzip`, `m-*`, `cpp-gcc-O2` | unchanged | unchanged | unchanged | unchanged | see the table above | see above | 0 (1 in `cpp-gcc-O2`) | 0 (≤ 1) | unchanged |
@@ -617,7 +633,7 @@ callee-saved register preserved, every exit balanced):
 
 | Binary | Fully proven before | after | Checker: violations / differences |
 | --- | --- | --- | --- |
-| `godot-win64.exe` | 128,650 (92.9 %) | 136,781 (99.2 %) | 0 / 0 (273,410 runs) |
+| `godot-win64.exe` | 128,650 (92.9 %) | 136,779 (99.2 %) | 0 / 0 (273,372 runs) |
 | `sqlite-gcc-O2` | 1,596 (97.0 %) | 1,645 (99.9 %) | 0 / 0 |
 | `sqlite-clang-O2` | 1,576 (96.1 %) | 1,636 (99.8 %) | 0 / 0 |
 | `sqlite-pe-O2.exe` | 2,111 (96.5 %) | 2,171 (99.2 %) | 0 / 0 |
@@ -625,17 +641,17 @@ callee-saved register preserved, every exit balanced):
 | `lua-gcc-O2` | 748 (96.1 %) | 754 (96.9 %) | 0 / 0 |
 | `sqlite-gcc-O0`, `m-*` | unchanged | unchanged | 0 / 0 |
 
-godot, the functions not fully proven by first reason, before → after: exit at another offset 2,966 → 12;
+godot, the functions not fully proven by first reason, before → after: exit at another offset 2,966 → 2;
 unresolved indirect jump 4,923 → 204 (the rest are unproven-bound tables, whose default the lifter
-leaves unresolved); no exit at all 1,319 → 270 (functions whose only exits were unresolved jumps, and
-noreturn fragments now merged); stack pointer unknown 275 → 268 (stack probes); callee-saved register not
-proven 286 → 297. Verifier and checker found nothing on any binary; `fast-decomp selfcheck` passes on the
+leaves unresolved); no exit at all 1,319 → 263 (functions whose only exits were unresolved jumps, and
+noreturn fragments now merged); stack pointer unknown 275 → 268 (stack probes, which the stack stage
+does not anchor); callee-saved register not proven 286 → 297. Verifier and checker found nothing on any binary; `fast-decomp selfcheck` passes on the
 17 x86-64 binaries of `small/` and `bin/` and on a 20,000-function sample of godot.
 
 
 ## Known misses and limits
 
-- **Indirect jumps rule D1 leaves alone** (godot 30, node 1,033, zig 300, bun 1,964): at a non-zero
+- **Indirect jumps rule D1 leaves alone** (godot 30, node 1,033, zig 300, bun 1,966): at a non-zero
   depth (switches whose table base is in a register from another block, interpreter dispatch), at an
   unknown depth (below), or with a target that is not only a pointer (`[base + i*56 + 0x18]`: a method
   pointer in an array of structures; a value through `cmov` or returned by a call; godot 16 at depth 0).
@@ -648,7 +664,7 @@ proven 286 → 297. Verifier and checker found nothing on any binary; `fast-deco
   because the code after it is impossible; and the fall-in into a fragment at the depth it expects relies
   on gcc's SEH `nop`. Both are marked (`heuristic` diagnostic) unless the callee is proven noreturn.
 - **Shared code on a frame**: cold code that two parents jump to stays a function of its own (`Weak` or
-  `Hinted` with two jumpers), entered at a non-zero depth (godot: 30 exits, 7 functions the stack stage
+  `Hinted` with two jumpers), entered at a non-zero depth (godot: 14 exits, 2 functions the stack stage
   sees "at another offset"). It is shared code, not a function; `FuncGraph` has no way to say so yet.
 - **Guards that the chain does not connect to the index** make a table unproven instead of proven: a
   bound checked on a memory cell while the index sits in a register loaded in another block (SQLite's
