@@ -57,6 +57,8 @@ struct Exec<'a> {
     effects: u64,
     steps: u64,
     step_limit: u64,
+    /// Events after which the run stops as if at the step limit.
+    event_limit: usize,
     va: Va,
 }
 
@@ -79,6 +81,25 @@ impl AstInterp {
         memory: &mut Memory,
         oracle: &mut dyn Oracle,
         step_limit: u64,
+        trace: &mut Trace,
+    ) -> u64 {
+        self.run_until(ast, isa, sp, regs, memory, oracle, step_limit, usize::MAX, trace)
+    }
+
+    /// [`run`](Self::run) that also stops, ending with `StepLimit`, once the trace holds
+    /// `event_limit` events: when the run it is compared with was cut there, the events after it
+    /// are compared with nothing.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_until(
+        &mut self,
+        ast: &Ast,
+        isa: &'static IsaDesc,
+        sp: RegId,
+        regs: &RegState,
+        memory: &mut Memory,
+        oracle: &mut dyn Oracle,
+        step_limit: u64,
+        event_limit: usize,
         trace: &mut Trace,
     ) -> u64 {
         trace.clear();
@@ -107,6 +128,7 @@ impl AstInterp {
             effects: 0,
             steps: 0,
             step_limit,
+            event_limit,
             va: fd_ir::SYNTHETIC,
         };
         let end = loop {
@@ -200,7 +222,7 @@ impl Exec<'_> {
 
     fn stmt(&mut self, id: StmtId, resume: &[(StmtId, u32)]) -> Flow {
         self.steps += 1;
-        if self.steps > self.step_limit {
+        if self.steps > self.step_limit || self.trace.events.len() >= self.event_limit {
             return Flow::End(EventKind::StepLimit);
         }
         let ast = self.ast;
@@ -373,7 +395,8 @@ impl Exec<'_> {
     /// statement).
     fn tick(&mut self) -> Option<Flow> {
         self.steps += 1;
-        (self.steps > self.step_limit).then_some(Flow::End(EventKind::StepLimit))
+        (self.steps > self.step_limit || self.trace.events.len() >= self.event_limit)
+            .then_some(Flow::End(EventKind::StepLimit))
     }
 
     fn eval(&mut self, id: ExprId) -> Eval {
