@@ -221,25 +221,32 @@ links carry the pairs to the whole-program pass.
 position where the printed list has the source's length; the C declarations of the function files
 are read). Before = `main` without the type stage (no pointer was ever printed).
 
-| Build | params: pointer recall | precision | results: pointer recall | precision | before (recall) |
+| Build | params: pointer recall | precision | results: pointer recall | precision | before kind demand (results) |
 | --- | --- | --- | --- | --- | --- |
-| `sqlite-gcc-O2` | 2,218 / 2,599 (85.3 %) | 2,218 / 2,218 (100 %) | 38 / 187 (20.3 %) | 38 / 64 (59.4 %; 25 of the others are void in the source) | 0 % |
-| `sqlite-clang-O2` | 2,462 / 2,836 (86.8 %) | 99.9 % | 29 / 201 (14.4 %) | 55.8 % | 0 % |
-| `sqlite-gcc-O0` | 2,792 / 4,507 (61.9 %) | 100 % | 53 / 335 (15.8 %) | 55.8 % | 0 % |
-| `lua-gcc-O2` | 898 / 979 (91.7 %) | 98.7 % | 25 / 83 (30.1 %) | 80.6 % | 0 % |
+| `sqlite-gcc-O2` | 2,275 / 2,599 (87.5 %) | 2,275 / 2,275 (100 %) | 107 / 187 (57.2 %) | 107 / 132 (81.1 %) | 20.3 % / 59.4 % |
+| `sqlite-clang-O2` | 2,496 / 2,837 (88.0 %) | 99.8 % | 99 / 201 (49.3 %) | 80.5 % | 14.4 % / 55.8 % |
+| `sqlite-gcc-O0` | 3,101 / 4,507 (68.8 %) | 100 % | 160 / 335 (47.8 %) | 79.6 % | 15.8 % / 55.2 % |
+| `lua-gcc-O2` | 924 / 979 (94.4 %) | 98.6 % | 53 / 83 (63.9 %) | 91.4 % | 30.1 % / 80.6 % |
+
+Before kind demand the parameters read 85.3 %, 86.8 %, 61.9 % and 91.7 % (precision unchanged).
+Integer widths of known type agree, `sqlite-gcc-O2`: parameters 749 of 1,018 (707 before the
+narrow arguments, section 4 of INTERFACE.md), results 576 of 705 (19 before narrow results: every
+integer result was declared 64 bits wide).
 
 open-decomp: 2 of 195 pointer results printed as pointers on x86-64 SQLite. Integers of a known
-source type (`sqlite-gcc-O2` parameters): width agrees 706 of 1,017 (78 before the narrow
-parameters), signedness 422 (235 before). The result tie: `sqlite3_value_double` is now a
+source type (`sqlite-gcc-O2` parameters): signedness agrees 427 (235 before the narrow
+parameters). The result tie: `sqlite3_value_double` is now a
 `xmm0` result on `sqlite-gcc-O2` (no tie decision went wrong on the four builds at `-O2`); on
 `-O0`, `unixCurrentTime` (an `int` result loaded from the frame and only returned, next to a
 `double` in `xmm0`) went wrong; `sqlite3MemRealValueNoRC` and `sqlite3_column_double` stay
 integer (one exit forwards a callee's `xmm0`, which is no evidence).
 
 Why pointers are missed: parameters only passed to indirect calls or not used
-(`sqlite3_mutex_enter(p)` → `xMutexEnter(p)`, `UNUSED_PARAMETER`), and results: a loaded field
-returned unchanged (`sqlite3_db_handle`: `return p->db`) is a pointer only for its callers;
-the bottom-up order cannot see that (a top-down "kind demand" pass like return demand would).
+(`sqlite3_mutex_enter(p)` → `xMutexEnter(p)`, `UNUSED_PARAMETER`), and results of API functions
+whose callers are outside the image (`sqlite3_db_handle`: `return p->db`): kind demand sees
+only the image's callers. Result signedness is still mostly wrong (30 of 677 on
+`sqlite-gcc-O2`): a returned value is signed only when its own uses are, and an `int` result
+is rarely used in the function that computes it.
 
 **Structures** (`--structs`, DWARF of the amalgamation built `-g` with the corpus's defaults;
 the recovered structure is the merged one printed most often for parameters declared `T *`):

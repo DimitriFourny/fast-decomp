@@ -8,7 +8,7 @@ python3 scripts/status.py --write docs/STATUS.md \
     $FD_CORPUS/small/m-gcc-O2 $FD_CORPUS/small/m-pe-O2.exe $FD_CORPUS/small/cpp-gcc-O2 \
     $FD_CORPUS/bin/sqlite-gcc-O2 $FD_CORPUS/bin/sqlite-clang-O2 $FD_CORPUS/bin/sqlite-pe-O2.exe \
     $FD_CORPUS/bin/lua-gcc-O2 $FD_CORPUS/bin/lua-pe-O2.exe $FD_CORPUS/bin/minigzip-gcc-O2 \
-    $FD_CORPUS/big/godot-win64.exe $FD_CORPUS/big/node
+    $FD_CORPUS/big/godot-win64.exe $FD_CORPUS/big/node $FD_CORPUS/big/openttd-msvc.exe
 ```
 
 (files under `big/` run through `tools/heavy -m 6G`). Everything outside the markers is written by
@@ -132,24 +132,26 @@ undecided; frame fully proven 111,384 of 112,712 (98.8 %); 3,726 stack protector
 `__clobbered_*` reads (upper bits of byte-written arguments). `selfcheck` on every function: 0
 failures, 0 internal errors (326 s).
 
+## Readability (scripts/noise.py)
+
+`python3 scripts/noise.py EXPORT...` counts the noise patterns of exports (single-file or
+directory): `__clobbered_` reads, masks merged into narrow values, `/* likely */` marks, casts,
+raw memory accesses, field addresses, signatures that disagree with their returns, structure
+declarations. EMIT.md section 8 has the table before and after the readability work.
+
 ## Known problems
 
-- **The C is the raw presentation.** Without interface facts every call prints its register
-  snapshot (`f(/*rdi*/ a, /*rsi*/ b, ... /*xmm7*/ xmm7)`), functions take the argument registers
-  they read and return `__regs_t` when several result registers are candidates; summaries are
-  scheduled and delivered (`callee summaries: N seen, 0 missing`) but carry nothing yet.
-- **Compiling the output** (`gcc -fsyntax-only -std=gnu17 -fwrapv -w`, each function alone with
-  the prelude): `m-gcc-O2` 21 of 34 functions, the first 300 of `sqlite-gcc-O2` 192. The rest
-  fail on missing declarations of callees and globals (expected: no declarations header yet), on
-  calls that disagree with a prototype in scope (the function itself when it recurses, libc
-  prototypes of `<string.h>`/`<math.h>` that the prelude includes, import thunks defined under a
-  libc name), and on pointer constants where an integer is needed (`v = "select 1";`,
-  `return /*rax*/ "3.54.1";`, `__regs(/*rax*/ "many")`: a printer issue of `fd-emit`).
-- **Gotos.** godot: 427,048 C gotos for 1.5 M `if`s; most come from stack and call noise that
-  analysis will remove, the rest from the causes listed in STRUCTURE.md section 5.
-- **Unlifted instructions**: x87 and MMX in the mingw runtime and godot; AVX-512 in `node`
-  (105,689, mostly crypto code: `vpclmulqdq`, `vpxorq`, `vaesenc`).
-- **Unresolved indirect jumps**: tail calls through function pointers (godot 6,054, node 3,823);
-  discovery does not prove them (DISCOVERY.md, "Known misses").
-- Steady-state allocations of a worker: 0 per function on the fixture; on the corpus about one
-  per 20 functions, almost all in `fd-discover`'s `Function::graph` (PIPELINE.md).
+- **Compiling the output** (`gcc -fsyntax-only -std=gnu17 -fwrapv`, each function alone after
+  the export's declarations): 235 of the first 300 `sqlite-gcc-O2` functions; the rest need
+  declarations of globals and callees and prototypes that match.
+- **Void functions with a value**: callbacks and API functions whose callers are not all known
+  keep the scratch value their last statement leaves in `rax` as a `likely` result
+  (INTERFACE.md section 7: 26 % of the source's void functions on `sqlite-gcc-O2`).
+- **Indexed addresses** print with their casts (`(uint64_t)v7 + (uint64_t)((int64_t)(int32_t)(v8 -
+  1) * 24)`): no array recognition yet.
+- **The direction flag**: `rep movs` loops read `df` as an input (`bool df; // = df at entry`,
+  `v = df ? -8 : 8`); premise P3 says it is clear at entry (fd-x86 / fd-opt).
+- **Gotos.** Structuring causes in STRUCTURE.md section 5.
+- **Unlifted instructions**: x87 and MMX in the mingw runtime and godot; AVX-512 in `node`.
+- **Unresolved indirect jumps**: tail calls through function pointers; discovery does not prove
+  them (DISCOVERY.md, "Known misses").

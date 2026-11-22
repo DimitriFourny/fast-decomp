@@ -257,18 +257,33 @@ decision of those with direct callers none of which uses it):
 compare: functions with a unique definition in the source and in the export, local clones
 skipped). Unstripped builds, whole export (return demand on):
 
-| Build | Compared | Parameter count equal / fewer / more | Void in the source printed with a value | Result width agrees (both a value) | Pointer printed narrower than 64 bits |
-| --- | ---: | --- | --- | --- | ---: |
-| `sqlite-gcc-O2` | 1,435 | 1,341 (93.4 %) / 79 / 15 | 219 of 530 (41.3 %); without demand 446 (84 %) | 789 of 897 | 4 |
-| `sqlite-clang-O2` | 1,559 | 1,452 (93.1 %) / 89 / 18 | 328 of 588 (55.8 %) | 800 of 945 | 5 |
-| `sqlite-gcc-O0` | 2,586 | 2,549 (98.6 %) / 32 / 5 | 360 of 944 (38.1 %); without demand 934 (99 %) | 1,476 of 1,595 | 5 |
-| `lua-gcc-O2` | 654 | 638 (97.6 %) / 16 / 0 | 28 of 220 (12.7 %) | 406 of 422 | 0 |
-| open-decomp (od-work HANDOFF 3.5) | 1,426–1,460 | 80–83 % | 44–45 % | | 22 |
+| Build | Compared | Parameter count equal / fewer / more | Void in the source printed with a value | Value in the source printed void | Result width agrees (both a value) | Pointer printed narrower than 64 bits |
+| --- | ---: | --- | --- | ---: | --- | ---: |
+| `sqlite-gcc-O2` | 1,435 | 1,341 (93.4 %) / 79 / 15 | 140 of 530 (26.4 %; 41.3 % before the leftover rule; without demand 84 %) | 9 (9) | 788 of 896 | 4 |
+| `sqlite-clang-O2` | 1,559 | 1,452 (93.1 %) / 89 / 18 | 143 of 588 (24.3 %; 55.8 % before) | 33 (26) | 802 of 938 | 4 |
+| `sqlite-gcc-O0` | 2,586 | 2,549 (98.6 %) / 32 / 5 | 225 of 944 (23.8 %; 38.1 % before) | 52 (49) | 1,474 of 1,590 | 5 |
+| `lua-gcc-O2` | 654 | 638 (97.6 %) / 16 / 0 | 24 of 220 (10.9 %; 12.7 % before) | 7 (7) | 407 of 422 | 0 |
+| open-decomp (od-work HANDOFF 3.5) | 1,426–1,460 | 80–83 % | 44–45 % | | | 22 |
+
+(In parentheses: before the leftover rule.) The value-printed-void cases that the rule added on
+clang are compiler output: clang drops the return value of a static function nobody uses
+(`sqlite3VdbeChangeToNoop`, `invalidateTempStorage`, `codeCompare` below), so the code returns
+nothing there.
 
 By evidence (`sqlite-gcc-O2`): parameter lists printed proven: 1,317 equal, 69 fewer, 8 more;
 marked incomplete (`likely`): 24 / 10 / 7. Results printed proven void: 70, all void in the source;
-value printed `likely`: 897 right, 222 void in the source; void by demand: 241 right, 8 a value in
-the source. `sqlite-pe-O2.exe` is not compared: it has no symbols and matching by address needs a
+value printed `likely`: 896 right, 140 void in the source; void (`likely`: demand or the leftover
+rule): 320 right, 9 a value in the source.
+
+The void functions still printed with a value (`sqlite-gcc-O2`, 140, read by hand: the first
+thirty and every name): most are callbacks and API functions whose callers are not all known
+(the `*Func`, `*Step`, `*Finalize` SQL functions of the `FuncDef` tables, `sqlite3_result_*`,
+`sqlite3_str_*`), so demand cannot decide; they leave in `rax` a value at every exit that is a
+scratch value of their last statement (`sqlite3_result_int`: `return 4;` is the `MEM_Int` flag
+stored just before, `measureAllocationSize` the size it adds) or the result of a tail callee of
+the same kind (`sqlite3_result_text` → `setResultStrOrError`, `deleteTable` → `sqlite3DbFreeNN` →
+`sqlite3_free`), or `memcpy`'s result forwarded by a tail call (`sqlite3_str_append`). Nothing in
+the code says these values are no results; they stay `likely` values. `sqlite-pe-O2.exe` is not compared: it has no symbols and matching by address needs a
 PDB reader the project does not have.
 
 What the disagreements are (read against `objdump -d -M intel` and the source, 38 cases):

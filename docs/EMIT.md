@@ -453,6 +453,42 @@ coalesce 46 ms (effective uses 15, live ranges 12, merging 15), variables 5, reg
 with rotating parameters (120,000 instructions, 20,000 blocks, 10,000 copy cycles): 2.2 M/s; time
 grows linearly with size.
 
+### Readability noise
+
+`scripts/noise.py` counts noise patterns over the function bodies of an export (and the
+declarations): before and after the narrow values, the field addresses and float members, the
+pointer printing, the quieter `likely` convention, `types.h` deduplication and the interface
+and type rules of INTERFACE.md / TYPES.md (single-file exports of the whole program, return and
+kind demand on):
+
+| Pattern (occurrences, functions) | `sqlite-gcc-O2` | `sqlite-pe-O2.exe` | `openttd-msvc.exe` | `godot-win64.exe` |
+| --- | --- | --- | --- | --- |
+| `__clobbered_` reads | 6,959 (208) → 648 (71) | 4,031 (349) → 1,367 (176) | 6,386 (1,942) → 1,928 (802) | 58,471 (8,315) → 19,205 (1,683) |
+| `(x & 0xff..00) \| c` merges | 197 (107) → 131 (74) | 1,406 (410) → 848 (274) | 25,373 (10,486) → 3,586 (1,910) | 22,461 (6,058) → 17,831 (4,203) |
+| `/* likely */` marks | 4,342 (1,377) → 3,130 (717) | 6,327 (1,818) → 4,683 (826) | 101,560 (88,066) → 14,776 (8,200) | 237,311 (103,216) → 146,540 (36,781) |
+| `(void *)((uint64_t)p + c)` | 5,364 (997) → 0 | 6,460 (1,047) → 1 (1) | 48,165 (17,692) → 0 | 273,514 (58,641) → 7 (5) |
+| `(uint64_t)aN + c` | 2,549 (788) → 216 (87) | 2,993 (857) → 444 (131) | 50,744 (28,242) → 5,447 (2,248) | 206,402 (52,681) → 36,493 (12,951) |
+| raw accesses `*(T_u *)` | 33,703 (1,257) → 24,600 (1,118) | 37,254 (1,505) → 26,268 (1,389) | 353,717 (50,460) → 261,710 (45,857) | 2,455,241 (95,742) → 1,987,148 (91,042) |
+| `as_u64`/`as_f64`… | 232 (53) → 142 (43) | 1,562 (155) → 1,561 (193) | 1,697 (200) → 1,367 (218) | 220,821 (8,194) → 144,543 (7,630) |
+| `(uint64_t)(uint32_t)` | 5,356 (665) → 1,230 (294) | 5,318 (831) → 1,480 (447) | 12,339 (4,224) → 2,466 (1,018) | 124,681 (21,976) → 36,499 (10,477) |
+| casts | 94,268 (1,477) → 61,811 (1,420) | 115,178 (1,871) → 78,140 (1,787) | 690,888 (61,570) → 425,199 (42,022) | 4,881,702 (120,237) → 3,453,209 (106,619) |
+| `(T *)0` | 491 (179) → 0 | 950 (266) → 0 | 4,055 (2,518) → 19 (5) | 12,840 (4,843) → 93 (16) |
+| casts on both sides of a comparison | 570 (250) → 260 (140) | 450 (208) → 205 (116) | 11,355 (4,717) → 1,343 (648) | 57,978 (15,080) → 14,867 (6,302) |
+| 16-digit hex literals | 1,102 (342) → 1,013 (322) | 3,646 (642) → 3,001 (539) | 45,506 (16,513) → 22,986 (8,268) | 97,932 (18,284) → 89,292 (15,142) |
+| `0xffffXXXX` literals | 910 (322) → 777 (300) | 1,131 (401) → 1,051 (384) | 8,912 (3,938) → 7,491 (3,400) | 46,126 (12,160) → 31,873 (8,785) |
+| inputs `// = reg at entry` | 505 (201) → 323 (117) | 923 (291) → 777 (175) | 6,830 (6,080) → 1,855 (1,328) | 16,573 (9,398) → 11,101 (4,240) |
+| `__unset(..)` | 394 (109) → 225 (87) | 647 (151) → 603 (141) | 6,396 (2,719) → 5,204 (2,385) | 73,004 (13,038) → 72,488 (12,902) |
+| body lines | 194,110 → 180,817 | 242,316 → 232,596 | 1,882,099 → 1,810,902 | 13,074,048 → 12,738,242 |
+| declaration bytes | 1,108,543 → 759,700 | 1,230,029 → 861,439 | 16,627,045 → 7,830,373 | 88,415,265 → 44,497,341 |
+| structure definitions | 3,836 → 1,946 | 3,770 → 1,943 | 61,275 → 16,099 | 296,268 → 84,371 |
+| `u"…"` literals | 15 (6) → 20 (8) | 22 (6) → 26 (8) | 1 (1) → 171 (105) | 165 (74) → 518 (201) |
+
+No function's signature disagrees with its returns (`value_sig_void_body`, `void_sig_value_body`:
+0 before and after: a tail call of a callee whose fact says it returns nothing prints
+`f(..); return;` only in a `void` function). Frequent and left: indexed address arithmetic with
+its casts (`(uint64_t)((int64_t)(int32_t)i * 24)`), unnamed globals (`&g_…`), `sub_…` names of
+stripped images, `__unset` arguments of guessed lists, pointer fields declared as integers.
+
 ## 9. Limits
 
 - Throughput is below the 3 M IR instructions/s target for lowering + printing: printing the raw
@@ -475,3 +511,10 @@ grows linearly with size.
   ones.
 - Coalescing is greedy (back edges first) and capped (section 4); the remaining copies are correct,
   sometimes avoidable.
+- Narrow values: a variable that holds a call's output or an input is not narrowed (`v1 =
+  f(); if ((uint8_t)v1 ...)`); a low part is found through masks, insertions and extensions,
+  not through arithmetic (`trunc(a + b)` stays a truncation of the 64-bit sum), so a `double`
+  negated with a 128-bit `xorpd` keeps its vector type. A narrow result's width is the
+  interface's `likely` width.
+- Assignments of variables nothing reads are left out only when no value of the variable is
+  read anywhere; one dead assignment of a variable shared with live values stays.
