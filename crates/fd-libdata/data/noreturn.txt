@@ -12,7 +12,6 @@ RtlRaiseStatus|raises a noncontinuable exception
 !noreturn crt
 _CxxThrowException|the MSVC C++ throw entry: raises the exception, control resumes in a handler
 _amsg_exit|prints the runtime error message and exits
-_assert|msvcrt's assertion failure (mingw-w64 `assert`): prints the message and calls abort
 !names noreturn-symbols
 __stack_chk_fail|GCC/clang stack-protector failure handler (statically linked copies: libssp, mingw-w64)
 runtime.throw|Go runtime: fatal error, never returns
