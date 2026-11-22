@@ -53,12 +53,24 @@ pub(crate) fn infer(ctx: &Ctx<'_>, hierarchy: &[Hierarchy]) -> Vec<Vec<Base>> {
         v.0 += 1;
         v.1 = v.1.union(e);
     };
+    // Nothing to infer (every class with a table has its RTTI hierarchy).
+    if !(0..n).any(|c| wanted(ClassId(c as u32)) && !ctx.protos[c].tables.is_empty()) {
+        return vec![Vec::new(); n];
+    }
     let dtor_like = destructor_like(ctx);
     let class_of = |t: u32| ctx.table_class.get(t as usize).copied().filter(|c| c.0.index() < n);
 
     // 1 and 2: code.
     for &(entry, first, len) in &ctx.facts.functions {
         let events = &ctx.facts.events[first as usize..(first + len) as usize];
+        // Only a function that stores a table of a class without RTTI says something here.
+        let relevant = events.iter().any(|e| match *e {
+            Event::Store { table, .. } => class_of(table).is_some_and(|c| wanted(c.0)),
+            _ => false,
+        });
+        if !relevant {
+            continue;
+        }
         let is_dtor = dtor_like.binary_search(&entry).is_ok();
         // Stores per (base, offset), in order; and the sequences of one block.
         let mut slots: Vec<((StoreBase, i32), Vec<u32>)> = Vec::new();

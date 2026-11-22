@@ -62,6 +62,11 @@ pub(crate) struct TableInfo {
     /// Some function's code refers to the address point.
     pub referenced: bool,
     pub symbol: bool,
+    /// The table's only evidence is an RTTI-less Itanium header (two zero words).
+    pub layout_only: bool,
+    /// `[first, first + len)` in the build's entries (`Ctx::table_entries`).
+    pub first: u32,
+    pub len: u32,
 }
 
 /// A class while the model is built.
@@ -199,6 +204,9 @@ pub(crate) fn build(input: &Input<'_>) -> ClassIndex {
             type_info,
             referenced: false,
             symbol: matches!(t.class, ClassName::Symbol(_)),
+            layout_only: t.evidence == Evidence::LAYOUT,
+            first: 0,
+            len: t.len,
         });
     }
     let construction = if abi == Abi::Itanium { construction_tables(view, &infos) } else { Vec::new() };
@@ -213,6 +221,10 @@ pub(crate) fn build(input: &Input<'_>) -> ClassIndex {
     for &(_, k) in &refs {
         infos[k as usize].referenced = true;
     }
+    // Tables split by null slots, joined again; the entries the model reads.
+    let (infos, table_entries, renumber) = join_null_slots(view, vt, infos, abi);
+    let refs: Vec<(FuncId, u32)> = refs.into_iter().filter_map(|(f, k)| Some((f, renumber[k as usize]?))).collect();
+    let aps: Vec<u64> = infos.iter().map(|t| t.address).collect();
 
     drop(t);
     // 3. Tables into classes.
@@ -255,7 +267,8 @@ pub(crate) fn build(input: &Input<'_>) -> ClassIndex {
             .iter()
             .flat_map(|p| p.tables.iter())
             .flat_map(|&(_, i)| {
-                vt.entries_of(&vt.tables[infos[i as usize].vtable as usize]).iter().map(|e| e.function)
+                let t = &infos[i as usize];
+                table_entries[t.first as usize..(t.first + t.len) as usize].iter().copied()
             })
             .filter(|&f| f != 0)
             .collect();
@@ -323,6 +336,7 @@ pub(crate) fn build(input: &Input<'_>) -> ClassIndex {
         protos: &protos,
         table_class: &table_class,
         facts: &facts,
+        entries: &table_entries,
         flags: &flags,
         funcs: &funcs,
         abi,
@@ -517,6 +531,8 @@ pub(crate) struct Ctx<'a> {
     /// Per table of `infos`: its class and subobject offset.
     pub table_class: &'a [(ClassId, i64)],
     pub facts: &'a CodeFacts,
+    /// The tables' entries (see [`TableInfo::first`]).
+    pub entries: &'a [u64],
     /// Per walked function (aligned with `facts.functions`): [`Flags`].
     pub flags: &'a [u8],
     pub funcs: &'a Funcs<'a>,
@@ -565,20 +581,24 @@ impl Ctx<'_> {
         }
     }
 
+    /// The functions of the table `infos[i]` (0: a pure-virtual import or a null slot).
+    pub fn table_entries(&self, i: u32) -> &[u64] {
+        let t = &self.infos[i as usize];
+        self.entries.get(t.first as usize..(t.first + t.len) as usize).unwrap_or(&[])
+    }
+
     /// The function in slot `s` of table `infos[i]`.
     pub fn entry(&self, i: u32, s: u32) -> Option<u64> {
-        let vt = self.input.vtables;
-        vt.entries_of(&vt.tables[self.infos[i as usize].vtable as usize]).get(s as usize).map(|e| e.function)
+        self.table_entries(i).get(s as usize).copied()
     }
 
     /// The functions of the table `infos[i]`.
     pub fn entries(&self, i: u32) -> impl ExactSizeIterator<Item = u64> + '_ {
-        let vt = self.input.vtables;
-        vt.entries_of(&vt.tables[self.infos[i as usize].vtable as usize]).iter().map(|e| e.function)
+        self.table_entries(i).iter().copied()
     }
 
     pub fn len(&self, i: u32) -> u32 {
-        self.input.vtables.tables[self.infos[i as usize].vtable as usize].len
+        self.infos[i as usize].len
     }
 
     /// The primary table of class `c` (index into `infos`).
@@ -599,6 +619,81 @@ fn vbase_offset(view: &View<'_>, ctx: &Ctx<'_>, c: usize, position: Option<i64>)
         }
         _ => None,
     }
+}
+
+/// Joins the Itanium tables that null slots split. A run of function pointers ends at a null
+/// entry (gcc leaves an abstract class's destructor slots null) or at a pure-virtual entry that
+/// is no function of the image, and what follows two zero words reads as a table with an
+/// RTTI-less header. So a table extends over the words after its run that are null or function
+/// pointers, through the tables found there whose only evidence is that header, that no code
+/// refers to and no symbol names, and up to the header of the next other table, in an image
+/// whose tables have RTTI or when the table has a `_ZTV` symbol (in an image with neither, a
+/// fragment cannot be told from a class nothing constructs). At most [`MAX_EXTENSION`] words.
+/// Returns the tables, their entries, and each old index's new one.
+fn join_null_slots(
+    view: &View<'_>,
+    vt: &Vtables,
+    infos: Vec<TableInfo>,
+    abi: Abi,
+) -> (Vec<TableInfo>, Vec<u64>, Vec<Option<u32>>) {
+    const MAX_EXTENSION: u64 = 4096;
+    let rtti_image = infos.iter().any(|t| t.type_info != 0);
+    let absorbable = |t: &TableInfo| t.layout_only && !t.referenced && !t.symbol;
+    let mut entries: Vec<u64> = Vec::new();
+    let mut out: Vec<TableInfo> = Vec::with_capacity(infos.len());
+    let mut renumber = vec![None; infos.len()];
+    let mut k = 0;
+    while k < infos.len() {
+        let mut t = infos[k];
+        t.first = entries.len() as u32;
+        entries.extend(vt.entries_of(&vt.tables[t.vtable as usize]).iter().map(|e| e.function));
+        renumber[k] = Some(out.len() as u32);
+        k += 1;
+        if abi == Abi::Itanium && (rtti_image || t.symbol) {
+            // The words after the run, up to the next table that is not a fragment.
+            let mut at = t.address + 8 * u64::from(t.len);
+            let mut pending: Vec<u64> = Vec::new();
+            for _ in 0..MAX_EXTENSION {
+                let next = infos.get(k);
+                if let Some(n) = next
+                    && n.address == at
+                {
+                    if !absorbable(n) {
+                        break;
+                    }
+                    // A fragment: its entries (the zero words before it are pending).
+                    entries.extend(pending.drain(..));
+                    entries.extend(vt.entries_of(&vt.tables[n.vtable as usize]).iter().map(|e| e.function));
+                    at = n.address + 8 * u64::from(n.len);
+                    k += 1;
+                    continue;
+                }
+                // Not past the header of the next table.
+                if next.is_some_and(|n| n.address.checked_sub(16) == Some(at)) && !next.is_some_and(absorbable) {
+                    break;
+                }
+                let word = match view.word(at) {
+                    Some(Word::Raw(0)) => 0,
+                    Some(Word::Slot(f) | Word::Raw(f)) if view.is_function(f) => f,
+                    Some(Word::Runtime(name)) if PURE.contains(&name) => 0,
+                    _ => break,
+                };
+                pending.push(word);
+                at += 8;
+            }
+            // Trailing null words are padding or the next header, not slots: only what a
+            // fragment or a function pointer ends counts.
+            while pending.last() == Some(&0) {
+                pending.pop();
+            }
+            entries.extend(pending);
+            t.len = entries.len() as u32 - t.first;
+        } else {
+            t.len = entries.len() as u32 - t.first;
+        }
+        out.push(t);
+    }
+    (out, entries, renumber)
 }
 
 /// Itanium construction vtables (a class's tables as seen while one of its bases is built):
@@ -1365,14 +1460,10 @@ fn destructor_slots(
     // The introducer of slot `s`: the most-base member of the chain whose table has it.
     let introducer =
         |chain: &[(ClassId, u32)], s: u32| chain.iter().rev().find(|x| x.1 > s).map_or(chain[0].0, |x| x.0);
-    // Evidence, by the slot's introducer.
-    let mut by_intro: FxHashMap<(ClassId, u32), (MethodKind, Status)> = FxHashMap::default();
-    let mut note = |intro: ClassId, s: u32, kind: MethodKind, status: Status| {
-        let e = by_intro.entry((intro, s)).or_insert((kind, status));
-        if status < e.1 {
-            *e = (kind, status);
-        }
-    };
+    // Evidence, by the slot's introducer: what symbols say; and per candidate pair (Itanium)
+    // or slot (MSVC), a score summed over the classes that show it.
+    let mut named: FxHashMap<(ClassId, u32), MethodKind> = FxHashMap::default();
+    let mut scores: FxHashMap<(ClassId, u32), u32> = FxHashMap::default();
     let mut chains: Vec<Vec<(ClassId, u32)>> = Vec::with_capacity(n);
     for c in 0..n {
         let class = ClassId(c as u32);
@@ -1382,24 +1473,22 @@ fn destructor_slots(
             for s in 0..len {
                 let Some(f) = ctx.entry(p, s).filter(|&f| f != 0) else { continue };
                 if let Some(kind) = symbol_kind(f) {
-                    note(introducer(&chain, s), s, kind, Status::Rtti);
+                    named.insert((introducer(&chain, s), s), kind);
                     continue;
                 }
-                match ctx.abi {
+                let score = match ctx.abi {
                     Abi::Itanium => {
-                        // The pair (s, s + 1): complete, deleting.
+                        // The pair (s, s + 1): complete, deleting; introduced by one class.
                         let Some(g) = ctx.entry(p, s + 1).filter(|&g| g != 0 && g != f) else { continue };
-                        let (fi, gi) = (has(f, Flags::INSTALLS), has(g, Flags::INSTALLS));
-                        let pair = calls_this(g, f) || (has(g, Flags::FREES) && (fi || gi)) || (fi && gi);
-                        if pair {
-                            note(introducer(&chain, s), s, MethodKind::Destructor, Status::Likely);
-                            note(
-                                introducer(&chain, s + 1),
-                                s + 1,
-                                MethodKind::DeletingDestructor,
-                                Status::Likely,
-                            );
+                        if introducer(&chain, s) != introducer(&chain, s + 1) {
+                            continue;
                         }
+                        let (fi, gi) = (has(f, Flags::INSTALLS), has(g, Flags::INSTALLS));
+                        let (calls, frees) = (calls_this(g, f), has(g, Flags::FREES));
+                        if !(calls || (frees && (fi || gi)) || (fi && gi)) {
+                            continue;
+                        }
+                        3 * u32::from(calls) + 2 * u32::from(frees) + u32::from(fi) + u32::from(gi)
                     }
                     Abi::Msvc => {
                         if !has(f, Flags::FREES) {
@@ -1412,19 +1501,46 @@ fn destructor_slots(
                                 }
                                 _ => false,
                             });
-                        if body {
-                            note(introducer(&chain, s), s, MethodKind::DeletingDestructor, Status::Likely);
+                        if !body {
+                            continue;
                         }
+                        1
                     }
-                }
+                };
+                *scores.entry((introducer(&chain, s), s)).or_default() += score;
             }
         }
         chains.push(chain);
     }
-    // Per introducer, its destructor slots.
+    // Per introducer: the named slots, else its best candidate (a class has one virtual
+    // destructor; ties: the lower slot).
     let mut at_intro: FxHashMap<ClassId, Vec<(u32, MethodKind, Status)>> = FxHashMap::default();
-    for (&(intro, s), &(kind, status)) in &by_intro {
-        at_intro.entry(intro).or_default().push((s, kind, status));
+    let mut named_sorted: Vec<((ClassId, u32), MethodKind)> = named.into_iter().collect();
+    named_sorted.sort_unstable_by_key(|e| e.0);
+    for ((intro, s), kind) in named_sorted {
+        at_intro.entry(intro).or_default().push((s, kind, Status::Rtti));
+    }
+    let mut best: FxHashMap<ClassId, (u32, u32)> = FxHashMap::default();
+    for (&(intro, s), &score) in &scores {
+        if at_intro.contains_key(&intro) {
+            continue;
+        }
+        let e = best.entry(intro).or_insert((s, score));
+        if score > e.1 || (score == e.1 && s < e.0) {
+            *e = (s, score);
+        }
+    }
+    let mut best: Vec<(ClassId, (u32, u32))> = best.into_iter().collect();
+    best.sort_unstable();
+    for (intro, (s, _)) in best {
+        let list = at_intro.entry(intro).or_default();
+        match ctx.abi {
+            Abi::Itanium => {
+                list.push((s, MethodKind::Destructor, Status::Likely));
+                list.push((s + 1, MethodKind::DeletingDestructor, Status::Likely));
+            }
+            Abi::Msvc => list.push((s, MethodKind::DeletingDestructor, Status::Likely)),
+        }
     }
     let mut out = FxHashMap::default();
     for c in 0..n {
@@ -1687,39 +1803,45 @@ fn class_names(
     protos: &[Proto],
     rtti: &Rtti,
 ) -> Vec<ClassName_> {
-    let mut demangler = fd_names::Demangler::new();
+    use rayon::prelude::*;
+    // Demangled in parallel, made unique in id order.
+    let spelled: Vec<(String, String, Vec<u8>, NameSource)> = protos
+        .par_iter()
+        .map_init(fd_names::Demangler::new, |demangler, p| {
+            let mut raw: Vec<u8> = Vec::new();
+            let mut source = NameSource::Address;
+            if let Some(ty) = (p.type_info != 0).then(|| rtti.get(p.type_info)).flatten() {
+                raw = rtti.name(view, ty).to_vec();
+                source = NameSource::Rtti;
+            } else if let Some(&(_, i)) = p.tables.first() {
+                let table = &vt.tables[infos[i as usize].vtable as usize];
+                if let Some(bytes) = class_name(view, table.class) {
+                    raw = bytes.to_vec();
+                    source = if matches!(table.class, ClassName::Symbol(_)) {
+                        NameSource::Symbol
+                    } else {
+                        NameSource::Rtti
+                    };
+                }
+            }
+            let demangled = (!raw.is_empty())
+                .then(|| demangler.rtti_class(&raw).map(|d| (d.full.to_string(), d.ident.to_string())))
+                .flatten();
+            let address = p.tables.first().map_or(p.type_info, |&(_, i)| infos[i as usize].address);
+            let (name, ident) = match demangled {
+                Some(d) => d,
+                None => {
+                    source = NameSource::Address;
+                    let s = format!("class_{address:x}");
+                    (s.clone(), s)
+                }
+            };
+            (name, ident, raw, source)
+        })
+        .collect();
     let mut taken: FxHashMap<String, u32> = FxHashMap::default();
     let mut out = Vec::with_capacity(protos.len());
-    for p in protos {
-        let primary = p.tables.first().map(|&(_, i)| infos[i as usize]);
-        let mut raw: Vec<u8> = Vec::new();
-        let mut source = NameSource::Address;
-        if let Some(ty) = (p.type_info != 0).then(|| rtti.get(p.type_info)).flatten() {
-            raw = rtti.name(view, ty).to_vec();
-            source = NameSource::Rtti;
-        } else if let Some(t) = primary.or_else(|| p.tables.first().map(|&(_, i)| infos[i as usize])) {
-            let table = &vt.tables[t.vtable as usize];
-            if let Some(bytes) = class_name(view, table.class) {
-                raw = bytes.to_vec();
-                source = if matches!(table.class, ClassName::Symbol(_)) {
-                    NameSource::Symbol
-                } else {
-                    NameSource::Rtti
-                };
-            }
-        }
-        let demangled = (!raw.is_empty())
-            .then(|| demangler.rtti_class(&raw).map(|d| (d.full.to_string(), d.ident.to_string())))
-            .flatten();
-        let address = p.tables.first().map_or(p.type_info, |&(_, i)| infos[i as usize].address);
-        let (name, ident) = match demangled {
-            Some(d) => d,
-            None => {
-                source = NameSource::Address;
-                let s = format!("class_{address:x}");
-                (s.clone(), s)
-            }
-        };
+    for (name, ident, raw, source) in spelled {
         let ident = match taken.get_mut(&ident) {
             Some(count) => {
                 *count += 1;
