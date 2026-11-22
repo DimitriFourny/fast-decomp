@@ -24,7 +24,9 @@ use fd_image::Bytes;
 use fd_ir::{Cfg, DomTree, Function, RegSet, Verifier, Violation};
 use fd_opt::equiv::{EquivChecker, EquivOptions};
 use fd_opt::{OptScratch, build_ssa_with, optimize_with};
-use fd_structure::{Metrics, Regions, StructureScratch, structure, verify_regions};
+use fd_structure::{
+    Metrics, Regions, StructureScratch, VerifyScratch, structure, structure_with, verify_regions_with,
+};
 use fd_x86::{LiftOptions, LiftScratch};
 
 use crate::cnames::{EmitNames, Mnemonics};
@@ -178,6 +180,16 @@ pub struct Worker {
     unthread: fd_opt::UnthreadScratch,
     /// `unthread` ran on the current function (its copies are in `unthread`).
     unthreaded: bool,
+    /// The buffers of the region tree's check, which runs on every tree printed.
+    region_check: VerifyScratch,
+    /// The tree after un-threading failed its check: the note for the header of the function's
+    /// second run, which structures without un-threading (`Worker::run`).
+    retry_note: Option<Diagnostic>,
+    /// This run of the function structures without un-threading (the second run).
+    without_unthread: bool,
+    /// The function's tree failed its check (an internal error, but the analysis and its facts
+    /// are sound and go to the run as for any function).
+    structure_failed: bool,
     verifier: Verifier,
     violations: Vec<Violation>,
     equiv: EquivChecker,
@@ -244,6 +256,10 @@ impl Worker {
             structure: StructureScratch::new(),
             unthread: fd_opt::UnthreadScratch::new(),
             unthreaded: false,
+            region_check: VerifyScratch::new(),
+            retry_note: None,
+            without_unthread: false,
+            structure_failed: false,
             verifier: Verifier::new(),
             violations: Vec::new(),
             equiv: EquivChecker::new(),
@@ -307,7 +323,18 @@ impl Worker {
                     publish(summary);
                 }
             };
-            catch_unwind(AssertUnwindSafe(|| self.process(session, id, work, callees, data, &mut once)))
+            catch_unwind(AssertUnwindSafe(|| {
+                let first = self.process(session, id, work, callees, data, &mut once);
+                if self.retry_note.is_none() {
+                    return first;
+                }
+                // The tree after un-threading failed its check: the function once more, structured
+                // without un-threading (the same IR up to there, so the same summary).
+                self.without_unthread = true;
+                let second = self.process(session, id, work, callees, data, &mut |_| {});
+                self.without_unthread = false;
+                second
+            }))
         };
         if !published {
             publish(Summary::default());
@@ -329,7 +356,7 @@ impl Worker {
                 (State::InternalError, Summary::default())
             }
         };
-        let ok = state != State::InternalError;
+        let ok = state != State::InternalError || self.structure_failed;
         self.oversized = self.stats.lift.ir_insts > LARGE_FUNCTION;
         FuncOutput {
             id,
@@ -360,6 +387,10 @@ impl Worker {
         self.data_uses.clear();
         self.vcall_sites.clear();
         self.diagnostics.clear();
+        // The second run of a function whose un-threaded tree failed its check says so.
+        let retried = self.retry_note.is_some();
+        self.diagnostics.extend(self.retry_note.take());
+        self.structure_failed = retried;
         self.stats = FuncStats::default();
         self.uses.clear();
         self.demand_sensitive = false;
@@ -410,7 +441,7 @@ impl Worker {
         self.lap(&mut clock, Stage::Lift);
         #[cfg(test)]
         crate::tests::maybe_panic(entry);
-        let mut state = State::Ok;
+        let mut state = if retried { State::InternalError } else { State::Ok };
         if let Some(options) = verify {
             let ok = self.check_ir("lift", entry, false);
             self.lap(&mut clock, Stage::Verify);
@@ -472,7 +503,7 @@ impl Worker {
 
         // `FrameInfo` holds instruction ids: the function is not compacted from here on (the
         // CFG rewrites in front of structuring add instructions and blocks, they renumber none).
-        self.unthreaded = !session.options().no_unthread;
+        self.unthreaded = !session.options().no_unthread && !self.without_unthread;
         if self.unthreaded {
             let t = fd_core::phase!("unthread");
             if verify.is_some() {
@@ -512,21 +543,60 @@ impl Worker {
             structure(&self.func, &self.cfg, &self.dom, &mut self.regions, &mut self.structure);
             drop(t);
         }
+        #[cfg(test)]
+        crate::tests::maybe_damage(
+            entry,
+            &mut self.regions,
+            self.unthreaded && self.stats.unthread.changed(),
+        );
+        // Every tree is checked before it is printed (linear, STRUCTURE.md section 3): the text
+        // must not state control flow the function does not have.
+        let t = fd_core::phase!("structure.check");
+        let checked = verify_regions_with(&self.func, &self.cfg, &self.regions, &mut self.region_check);
+        drop(t);
+        if let Err(error) = checked {
+            self.structure_failed = true;
+            let message = format!(
+                "structure: the region tree failed its check: {}",
+                error.describe(&self.func, &self.regions)
+            );
+            if self.unthreaded && self.stats.unthread.changed() {
+                self.retry_note =
+                    Some(internal(entry, format!("{message}; structured again without un-threading")));
+                return (State::InternalError, summary);
+            }
+            self.diagnostics.push(internal(
+                entry,
+                format!("{message}; printed flat instead: the blocks in order, every jump a goto"),
+            ));
+            let flat = fd_structure::Options { max_blocks: 0, ..fd_structure::Options::DEFAULT };
+            structure_with(&self.func, &self.cfg, &self.dom, &flat, &mut self.regions, &mut self.structure);
+            let checked = verify_regions_with(&self.func, &self.cfg, &self.regions, &mut self.region_check);
+            if let Err(error) = checked {
+                let message = format!(
+                    "structure: the flat form failed its check too: {}",
+                    error.describe(&self.func, &self.regions)
+                );
+                self.diagnostics.push(internal(entry, message));
+                text::write_failed_header(
+                    &mut self.text,
+                    session,
+                    id,
+                    State::InternalError,
+                    &self.diagnostics,
+                );
+                return (State::InternalError, summary);
+            }
+            state = State::InternalError;
+        }
         let t = fd_core::phase!("structure.metrics");
         self.stats.structure = Metrics::of(&self.func, &self.regions);
         drop(t);
         self.lap(&mut clock, Stage::Structure);
-        if verify.is_some() {
-            if let Err(error) = verify_regions(&self.func, &self.cfg, &self.regions) {
-                self.diagnostics.push(internal(entry, format!("verify(structure): {error}")));
-                state = State::VerifyFailed;
-            }
-            self.lap(&mut clock, Stage::Verify);
-        }
 
         if let Some(options) = verify {
             // Before the header, which shows the state and the diagnostics.
-            if !self.check_ast(session, data, entry, &options) {
+            if !self.check_ast(session, data, entry, &options) && state == State::Ok {
                 state = State::VerifyFailed;
             }
             self.lap(&mut clock, Stage::Verify);

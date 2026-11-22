@@ -206,6 +206,7 @@ struct CondState {
     edge: [Edge; 2],
     /// Number of CFG edges of each outcome.
     n: [u32; 2],
+    /// The height of `cond` (a leaf is 1), every `Not` counted: at most `MAX_COND_DEPTH`.
     depth: u8,
     op_first: Block,
     op_last: Block,
@@ -714,11 +715,15 @@ impl Builder<'_> {
         if func.edge_args(inner.edge[to_shared]) != func.edge_args(state.edge[1 - side]) {
             return None;
         }
-        let depth = state.depth.max(inner.depth) + 1;
+        let onward = 1 - to_shared;
+        // The operand's condition enters negated when its onward (`&&`) or shared (`||`)
+        // outcome is "false"; `negate` wraps a compound condition in a `Not`, one level more.
+        let negated = if side == 0 { onward == 1 } else { to_shared == 1 };
+        let wraps = negated && matches!(self.out.conds[inner.cond], Cond::And(..) | Cond::Or(..));
+        let depth = state.depth.max(inner.depth + u8::from(wraps)) + 1;
         if depth > MAX_COND_DEPTH {
             return None;
         }
-        let onward = 1 - to_shared;
         let mut merged = *state;
         merged.depth = depth;
         if side == 0 {

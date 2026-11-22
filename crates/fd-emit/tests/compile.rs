@@ -457,7 +457,7 @@ fn random_functions(count: u64, opts: &GenOptions, base: u64) -> Vec<Function> {
     let mut rng = Rng::new(base);
     (0..count)
         .map(|index| {
-            let options = ProgramOptions { max_depth: 3, impure_operands: 0, switches: true };
+            let options = ProgramOptions { max_depth: 3, ..ProgramOptions::DEFAULT };
             let mut graph = random_program(&mut rng, options).graph;
             if rng.chance(50) {
                 graph.simplify();

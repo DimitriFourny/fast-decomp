@@ -56,7 +56,7 @@ pub use loops::{LoopForest, LoopId};
 pub use metrics::Metrics;
 pub use purity::{condition_blocks, condition_blocks_with};
 pub use regions::{Case, Cond, CondExit, CondId, LoopForm, LoopInfo, Node, NodeId, Regions, Transfer};
-pub use verify::{RegionError, RegionErrorKind, verify_regions};
+pub use verify::{RegionError, RegionErrorKind, VerifyScratch, verify_regions, verify_regions_with};
 
 /// Knobs of [`structure_with`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

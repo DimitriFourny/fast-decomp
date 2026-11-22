@@ -287,10 +287,14 @@ pub struct ProgramOptions {
     /// Percentage of `&&`/`||` operands that get a store, which keeps them out of conditions.
     pub impure_operands: usize,
     pub switches: bool,
+    /// Percentage of conditions that are a long chain, `a && !(b || !(c && ..))` of 8 to 40
+    /// tests: higher than `MAX_COND_DEPTH` once its `!`s are counted.
+    pub long_conditions: usize,
 }
 
 impl ProgramOptions {
-    pub const DEFAULT: ProgramOptions = ProgramOptions { max_depth: 5, impure_operands: 0, switches: true };
+    pub const DEFAULT: ProgramOptions =
+        ProgramOptions { max_depth: 5, impure_operands: 0, switches: true, long_conditions: 0 };
 }
 
 struct ProgramGen<'a> {
@@ -300,6 +304,11 @@ struct ProgramGen<'a> {
 
 impl ProgramGen<'_> {
     fn cond(&mut self, depth: usize) -> Cond {
+        // Drawn only when asked for, so that the other options keep their programs.
+        if depth == 0 && self.options.long_conditions != 0 && self.rng.chance(self.options.long_conditions) {
+            let length = 8 + self.rng.below(33);
+            return self.chain(length);
+        }
         if depth >= 3 || self.rng.chance(60) {
             return Cond::Leaf;
         }
@@ -309,6 +318,21 @@ impl ProgramGen<'_> {
             1 | 2 => Cond::And(a, Box::new(self.cond(depth + 1))),
             _ => Cond::Or(a, Box::new(self.cond(depth + 1))),
         }
+    }
+
+    /// `length` tests nested to the right, each operator `&&` or `||`, the rest mostly negated.
+    fn chain(&mut self, length: usize) -> Cond {
+        let mut cond = Cond::Leaf;
+        for _ in 1..length {
+            let rest = if self.rng.chance(80) { Cond::Not(Box::new(cond)) } else { cond };
+            let first = Box::new(Cond::Leaf);
+            cond = if self.rng.chance(50) {
+                Cond::And(first, Box::new(rest))
+            } else {
+                Cond::Or(first, Box::new(rest))
+            };
+        }
+        cond
     }
 
     /// A statement that leaves the current list: only generated last in a list.

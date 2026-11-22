@@ -14,6 +14,11 @@ python3 scripts/status.py --write docs/STATUS.md \
 (files under `big/` run through `tools/heavy -m 6G`). Everything outside the markers is written by
 hand.
 
+After every merge, also run the routine validity check, `scripts/selfcheck_all.sh` (the full
+`selfcheck` of every x86-64 binary of `small/`, `bin/` and `big/`, one `PASS`/`FAIL` line per
+binary with the failing functions, exit status 1 on any failure; about 20 minutes, `--quick`
+samples zig and bun: PIPELINE.md, "The routine check"). Its result goes in "Validity" below.
+
 Pipeline today: load → discover → the class model (`fd-classes`, CLASSES.md: classes, hierarchy,
 virtual slots and their owners, constructor and destructor candidates, names for the functions
 only vtables know; built once before the function phase) → lift (with callee summaries and library prototypes) → SSA +
@@ -136,6 +141,26 @@ Classes (`fd-classes`: the class model, built before the function phase, CLASSES
 <!-- status:end -->
 
 ## Validity
+
+**Full selfcheck** (`scripts/selfcheck_all.sh`, every function of every x86-64 corpus binary,
+2026-11-22, verify-fix branch): every binary of `small/` and `bin/` passes, and so do all of
+Godot (137,813 functions), node (104,144), OpenTTD (112,712) and zig (188,846), with 4 seeds and
+again with 8 (zig sampled at 8). bun: 137 of 87,793 functions fail `verify(summary)` (`<op> reads
+entry <reg> but the summary does not`), not fixed: fragments of one machine function that
+discovery made separate functions (`SharedTail`, `GapScan`) pass values to each other in any
+register, and the interface stage models a tail call to a callee whose summary is not known yet
+(same call-graph component) and the continuation of an unresolved jump (an unrecovered jump
+table, a graph mismatch) as ABI-conformant (premise P1: they read only the argument registers).
+The summaries of such fragments miss registers their continuations read; the check sees it one
+step up, where a value reaches a register slot the callee's summary says it neither reads nor
+preserves. The texts of these functions omit that data flow (e.g. `mov rbx, rdi; jmp frag`
+prints without `a1`). The fix belongs to discovery (merging the fragments into their function)
+or to the summaries of a component (a fixpoint, or no P1 for in-component jumps); see the
+verify-fix report. The earlier failures of Godot (4) and node (4) and one of bun are fixed: a
+condition tree higher than its bound (STRUCTURE.md section 4, step 3) and an inlined call next
+to a load in a narrowed argument (EMIT.md section 3).
+
+Older measurements:
 
 `fast-decomp selfcheck` (IR verifier after lift, after SSA construction, after simplification and
 after the analysis; V3 equivalence of the lifted and the optimized IR, the frame-aware equivalence

@@ -201,18 +201,27 @@ impl Lower<'_, '_> {
     /// arguments a call fact names beyond the snapshot. Valid once `mark_needed` has run.
     fn for_each_read(&self, inst: Inst, mut f: impl FnMut(Inst)) {
         let func = self.func;
-        for index in 0..func.args(inst).len() {
-            // A snapshot entry the text leaves out is no read.
-            if let Some(arg) = self.operand_read(inst, index) {
-                f(arg);
-            }
-        }
+        self.for_each_operand_read(inst, &mut f);
         for edge in func.succ_edges(inst) {
             let params = func.block_params(func.edge_target(edge));
             for (param, &arg) in params.zip(func.edge_args(edge)) {
                 if self.t.flags[param] & NEEDED != 0 {
                     f(arg);
                 }
+            }
+        }
+    }
+
+    /// The reads of [`for_each_read`](Self::for_each_read) that are part of the statement of
+    /// `inst` (not the copies on its edges): its operands as printed (a narrowed argument is
+    /// the low part of its snapshot value, a value the snapshot need not hold) and the
+    /// arguments a call fact names beyond the snapshot.
+    fn for_each_operand_read(&self, inst: Inst, mut f: impl FnMut(Inst)) {
+        let func = self.func;
+        for index in 0..func.args(inst).len() {
+            // A snapshot entry the text leaves out is no read.
+            if let Some(arg) = self.operand_read(inst, index) {
+                f(arg);
             }
         }
         if self.facts.calls.is_empty() || !matches!(func.op(inst), Op::Call | Op::TailCall) {
@@ -333,12 +342,13 @@ impl Lower<'_, '_> {
     }
 
     /// Depth, sensitivity and flags that the inlined operands of `inst` pass on to it, and
-    /// whether one of them holds a call.
+    /// whether one of them holds a call. The operands are those the statement prints, which
+    /// are not always the instruction's own (narrowed arguments, a call fact's arguments).
     fn operand_summary(&self, inst: Inst) -> (u8, u32, u8, u32, bool) {
         let (mut depth, mut sens, mut flags, mut calls, mut other_sens) = (0u8, NO_SENS, 0u8, 0u32, false);
-        for &arg in self.func.args(inst) {
+        self.for_each_operand_read(inst, |arg| {
             if self.t.class[arg] != Class::Inline {
-                continue;
+                return;
             }
             depth = depth.max(self.t.depth[arg]);
             sens = sens.min(self.t.sens[arg]);
@@ -349,7 +359,7 @@ impl Lower<'_, '_> {
             } else if self.t.sens[arg] != NO_SENS {
                 other_sens = true;
             }
-        }
+        });
         (depth, sens, flags, calls, other_sens)
     }
 

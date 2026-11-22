@@ -243,6 +243,28 @@ b4 return
     );
 }
 
+/// `if (b0 && !(b1 && !(b2 && ..)))`, thirty tests: every operand after the first enters
+/// negated, so each `&&` adds two levels to the condition (the `&&` and the `!`). Absorbing stops
+/// when the height, `!`s counted, would pass `MAX_COND_DEPTH`; the verifier rejected the tree when
+/// only the operators were counted (four functions of Godot, three of node).
+#[test]
+fn negated_chain_within_the_condition_height() {
+    use std::fmt::Write;
+    let (n, t, f) = (30, 30, 31);
+    let mut spec = String::new();
+    for i in 0..n - 1 {
+        let shared = if (n - 2 - i) % 2 == 0 { t } else { f };
+        writeln!(spec, "b{i}: if b{} b{shared}", i + 1).unwrap();
+    }
+    writeln!(spec, "b{}: if b{t} b{f}\nb{t}: S; ret\nb{f}: S; ret", n - 1).unwrap();
+    let structured = structure_spec(&spec);
+    assert_eq!(structured.metrics.c_gotos(), 0, "{}", structured.text);
+    // The longest condition takes as many tests as fit: 13, 12 `&&` and 11 `!(..)` on
+    // the way down to a negated leaf, height 24.
+    let longest = structured.text.lines().map(|line| line.matches(" && ").count()).max();
+    assert_eq!(longest, Some(12), "{}", structured.text);
+}
+
 /// `do { A; B } while (c)`: the test is the tail of the body.
 #[test]
 fn do_while_loop() {
