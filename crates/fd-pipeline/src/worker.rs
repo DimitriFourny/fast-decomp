@@ -6,6 +6,7 @@
 
 use std::any::Any;
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::fmt::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::OnceLock;
@@ -22,11 +23,12 @@ use fd_emit::{AstChecker, EmitInput, EmitOptions, EmitScratch};
 use fd_image::Bytes;
 use fd_ir::{Cfg, DomTree, Function, RegSet, Verifier, Violation};
 use fd_opt::equiv::{EquivChecker, EquivOptions};
-use fd_opt::{OptScratch, build_ssa, optimize};
+use fd_opt::{OptScratch, build_ssa, optimize_with};
 use fd_structure::{Metrics, Regions, StructureScratch, structure, verify_regions};
 use fd_x86::{LiftOptions, LiftScratch};
 
 use crate::cnames::{EmitNames, Mnemonics};
+use crate::data::{self, Constants, DataCtx};
 use crate::facts::{FactBuffers, Lists, detach_calls, detach_fields, detach_structs};
 use crate::resolver::{Resolver, ResolverBuffers};
 use crate::schedule::Schedule;
@@ -108,6 +110,8 @@ pub struct FuncOutput<'w> {
     /// The type stage's facts (TYPES.md), for the whole-program merge; `None` when the analysis
     /// did not run.
     pub types: Option<&'w fd_analysis::types::Types>,
+    /// The addresses the function's final IR uses (`fd_data::scan_function`), by address.
+    pub data_uses: &'w [fd_data::Use],
 }
 
 /// What a caller does with the result register of a callee.
@@ -166,6 +170,9 @@ pub struct Worker {
     ast_checker: AstChecker,
     seeds: Vec<u64>,
     mnemonics: Mnemonics,
+    /// What the simplifier read from constant memory: (address, bytes), for `--verify`.
+    folded: RefCell<Vec<(u64, u8)>>,
+    data_uses: Vec<fd_data::Use>,
     text: String,
     diagnostics: Vec<Diagnostic>,
     stats: FuncStats,
@@ -211,6 +218,8 @@ impl Worker {
             ast_checker: AstChecker::new(),
             seeds: Vec::new(),
             mnemonics: Mnemonics::default(),
+            folded: RefCell::new(Vec::new()),
+            data_uses: Vec::new(),
             text: String::new(),
             diagnostics: Vec::new(),
             stats: FuncStats::default(),
@@ -238,6 +247,7 @@ impl Worker {
         id: FuncId,
         work: Work,
         callees: Option<Callees<'_>>,
+        data: DataCtx<'_>,
         publish: &mut dyn FnMut(Summary),
     ) -> FuncOutput<'w> {
         let mut published = false;
@@ -248,7 +258,7 @@ impl Worker {
                     publish(summary);
                 }
             };
-            catch_unwind(AssertUnwindSafe(|| self.process(session, id, work, callees, &mut once)))
+            catch_unwind(AssertUnwindSafe(|| self.process(session, id, work, callees, data, &mut once)))
         };
         if !published {
             publish(Summary::default());
@@ -285,6 +295,7 @@ impl Worker {
             addresses: if ok { &self.facts.interface.addresses } else { &[] },
             demand_sensitive: ok && self.demand_sensitive,
             types: (ok && self.analyzed).then_some(&self.facts.types),
+            data_uses: if ok { &self.data_uses } else { &[] },
         }
     }
 
@@ -294,9 +305,11 @@ impl Worker {
         id: FuncId,
         work: Work,
         callees: Option<Callees<'_>>,
+        data: DataCtx<'_>,
         publish: &mut dyn FnMut(Summary),
     ) -> (State, Summary) {
         self.text.clear();
+        self.data_uses.clear();
         self.diagnostics.clear();
         self.stats = FuncStats::default();
         self.uses.clear();
@@ -358,20 +371,20 @@ impl Worker {
             if !ok {
                 return self.verify_failed(session, id);
             }
-            self.optimize_function();
+            self.optimize_function(data.view);
             self.lap(&mut clock, Stage::Optimize);
             if !self.check_ir("optimize", entry, false) {
                 self.lap(&mut clock, Stage::Verify);
                 return self.verify_failed(session, id);
             }
-            if !self.check_equiv(session, entry, &options) {
+            if !self.check_equiv(session, data.view, entry, &options) {
                 state = State::VerifyFailed;
             }
             // The function before the analysis, for the frame-aware equivalence checks.
             self.optimized.clone_from(&self.func);
             self.lap(&mut clock, Stage::Verify);
         } else {
-            self.optimize_function();
+            self.optimize_function(data.view);
             self.lap(&mut clock, Stage::Optimize);
         }
 
@@ -379,9 +392,13 @@ impl Worker {
             self.analyze_function(session, id, callees, component, verify, demand, &mut clock, &mut state);
         self.analyzed = true;
         publish(summary);
+        // Publishing releases callers (the driver's work, not a stage's).
+        clock = Instant::now();
         if !well_formed {
             return self.verify_failed(session, id);
         }
+        data::scan(&self.func, data.view, &mut self.data_uses);
+        self.lap(&mut clock, Stage::Data);
         let Some(text_options) = text_options else { return (State::Ok, summary) };
         // An import thunk is listed, not decompiled: its body is one jump to the import.
         if let Some(import) = session.program().function(id).thunk_import() {
@@ -405,13 +422,14 @@ impl Worker {
 
         if let Some(options) = verify {
             // Before the header, which shows the state and the diagnostics.
-            if !self.check_ast(session, entry, &options) {
+            if !self.check_ast(session, data, entry, &options) {
                 state = State::VerifyFailed;
             }
             self.lap(&mut clock, Stage::Verify);
         }
 
         text::write_header(&mut self.text, session, id, state, &self.graph, &self.stats, &self.diagnostics);
+        data::write_header_lines(&mut self.text, data, entry, &self.data_uses);
         text::write_interface(&mut self.text, session, &self.func, &self.facts);
         text::close_header(&mut self.text);
         if declarations && !self.facts.types.views.is_empty() {
@@ -422,7 +440,7 @@ impl Worker {
                 &mut self.decl,
             );
         }
-        self.emit_function(session, function.code_size(), text_options);
+        self.emit_function(session, data, function.code_size(), text_options);
         self.lap(&mut clock, Stage::Emit);
         (state, summary)
     }
@@ -538,6 +556,7 @@ impl Worker {
     fn with_emit_input<R>(
         &mut self,
         session: &Session,
+        data: DataCtx<'_>,
         size: u64,
         options: TextOptions,
         f: impl FnOnce(&EmitInput<'_>, &mut EmitScratch, &mut AstChecker, &[u64], &mut String) -> R,
@@ -549,6 +568,8 @@ impl Worker {
             program: session.program(),
             spellings: session.spellings(),
             mnemonics: &self.mnemonics,
+            data,
+            uses: &self.data_uses,
         };
         self.fact_buffers.fill(
             &self.func,
@@ -578,21 +599,30 @@ impl Worker {
         result
     }
 
-    fn emit_function(&mut self, session: &Session, size: u64, options: TextOptions) {
-        self.with_emit_input(session, size, options, |input, scratch, _, _, text| {
+    fn emit_function(&mut self, session: &Session, data: DataCtx<'_>, size: u64, options: TextOptions) {
+        self.with_emit_input(session, data, size, options, |input, scratch, _, _, text| {
             fd_emit::emit(input, text, scratch);
         });
     }
 
     /// `fd_emit::check_ast` on `equiv_runs` seeds (from the entry address; odd seeds let calls
     /// scribble over memory).
-    fn check_ast(&mut self, session: &Session, entry: Va, options: &VerifyOptions) -> bool {
+    fn check_ast(
+        &mut self,
+        session: &Session,
+        data: DataCtx<'_>,
+        entry: Va,
+        options: &VerifyOptions,
+    ) -> bool {
         self.seeds.clear();
         self.seeds.extend((0..u64::from(options.equiv_runs)).map(|i| entry.0.wrapping_add(i)));
-        let result =
-            self.with_emit_input(session, 0, TextOptions::default(), |input, scratch, checker, seeds, _| {
-                checker.check(input, scratch, seeds)
-            });
+        let result = self.with_emit_input(
+            session,
+            data,
+            0,
+            TextOptions::default(),
+            |input, scratch, checker, seeds, _| checker.check(input, scratch, seeds),
+        );
         match result {
             Ok(()) => true,
             Err(error) => {
@@ -684,11 +714,16 @@ impl Worker {
         self.diagnostics.extend(self.lift.diagnostics.iter().cloned());
     }
 
-    fn optimize_function(&mut self) {
-        let stats = optimize(&mut self.func, &mut self.opt);
+    /// `fd_opt::optimize` with the image's constant memory (premise P5).
+    fn optimize_function(&mut self, view: &fd_data::View<'_>) {
+        self.folded.borrow_mut().clear();
+        let memory = Constants { view, reads: &self.folded };
+        let stats = optimize_with(&mut self.func, &mut self.opt, Some(&memory));
         self.stats.ssa_insts = stats.ssa_insts;
         self.stats.opt_insts = stats.output_insts;
         self.stats.opt_blocks = stats.output_blocks;
+        self.stats.loads_folded = stats.simplify.loads_folded;
+        self.stats.calls_made_direct = stats.simplify.calls_made_direct;
     }
 
     /// Runs the IR verifier on the working function (or the SSA copy); records the first
@@ -707,7 +742,24 @@ impl Worker {
         false
     }
 
-    fn check_equiv(&mut self, session: &Session, entry: Va, options: &VerifyOptions) -> bool {
+    /// V3 between the lifted and the optimized function, with the image's bytes at every address
+    /// the simplifier read as constant (read from the image again, not from what was folded).
+    fn check_equiv(
+        &mut self,
+        session: &Session,
+        view: &fd_data::View<'_>,
+        entry: Va,
+        options: &VerifyOptions,
+    ) -> bool {
+        let fixed = self.equiv.fixed_memory();
+        fixed.clear();
+        let mut bytes = [0u8; 64];
+        for &(va, len) in self.folded.borrow().iter() {
+            let out = &mut bytes[..usize::from(len)];
+            if view.read_constant(va, out) {
+                fixed.add(va, out);
+            }
+        }
         let mut skip = RegSet::EMPTY;
         skip.insert(session.abi().sp);
         let equiv = EquivOptions {
@@ -745,12 +797,13 @@ impl Worker {
         // Callees are not processed here: every call keeps the ABI's defaults.
         self.resolver.prepare(&self.graph, session.program(), session.abi(), None, None);
         self.lift_function(session, None, None);
+        let view = session.view();
         match stage {
             IrStage::Lifted => {}
             IrStage::Ssa => build_ssa(&mut self.func, &mut self.opt.ssa),
-            IrStage::Optimized => self.optimize_function(),
+            IrStage::Optimized => self.optimize_function(&view),
             IrStage::Analyzed => {
-                self.optimize_function();
+                self.optimize_function(&view);
                 let mut clock = Instant::now();
                 let mut state = State::Ok;
                 self.analyze_function(

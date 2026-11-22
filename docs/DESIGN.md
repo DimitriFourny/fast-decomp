@@ -66,6 +66,7 @@ crates/
   fd-ir         IR data model, builder, text printer/parser, verifier, interpreter, register/ABI descriptors
   fd-image      PE / ELF / Mach-O  ->  Image (zero-copy view: mappings, sections, symbols, imports, hints)
   fd-libdata    library knowledge: import prototypes, record layouts, noreturn set, named constants
+  fd-data       program-level data: read-only constants, globals, strings, cross references, vtables
   fd-discover   function discovery, CFG recovery, jump tables, noreturn, call graph  ->  Program
   fd-x86        x86-64 register model, ABIs (SysV, Win64), lifter: FuncGraph -> IR (register form)
   fd-opt        SSA construction and simplification passes
@@ -293,7 +294,10 @@ reported by the CLI; a function whose code visibly violates one (e.g. writes MXC
 - **P3 Direction flag clear** at function entry and at calls, as both x86-64 ABIs require.
 - **P4 Calls return.** A call that is not proven `noreturn` returns to the next instruction with the
   caller's frame intact; the return address slot is not read or written by the function body.
-- **P5 Static code.** Code is not self-modifying; bytes in read-only mappings do not change.
+- **P5 Static code.** Code is not self-modifying; bytes in read-only mappings do not change. The
+  simplifier folds loads from such memory through a `ConstMemory` hook the pipeline supplies (never
+  from writable data, import slots or unknown relocated slots), and the equivalence check gives both
+  sides the image's bytes at the folded addresses.
 - **P6 Stack discipline.** Memory accesses through pointers not derived from the stack pointer do not
   touch the function's non-escaped stack slots.
 - **P7 Dead reads.** A memory read whose value is never used may be dropped: the output does not

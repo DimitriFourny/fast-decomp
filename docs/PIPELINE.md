@@ -46,12 +46,22 @@ import stubs named `__stack_chk_fail`, `__stack_chk_fail_local`, `__security_che
 
 ```
 FuncGraph (Function::graph) → fd_x86::lift (ABI of the image, bytes by Va, the call resolver)
-  → fd_opt::optimize → fd_analysis::analyze (dead cycles, stack frame, interface, re-simplifications)
+  → fd_opt::optimize_with (the image's read-only bytes as ConstMemory, premise P5)
+  → fd_analysis::analyze (dead cycles, stack frame, interface, re-simplifications)
   → fd_analysis::analyze_types_stage (TYPES.md; `Options::no_types` skips it)
-  → [summary published here] → Cfg, DomTree → fd_structure::structure
-  → text: comment header (with the signature line) + the structures the function uses
-    + fd_emit::emit (C, with the interface's and the type stage's Facts)
+  → [summary published here] → data scan (fd_data::scan_function) → Cfg, DomTree → fd_structure::structure
+  → text: comment header (with the signature line, strings, globals, vtable slots)
+    + the structures the function uses + fd_emit::emit (C, with the interface's and the type
+    stage's Facts)
 ```
+
+**Data** ([DATA.md](DATA.md), `data.rs`). A run (and `decompile_one`, `ir_text`) builds the
+image's `fd_data::View` and, once per session, its `Statics` (string runs, vtable runs) before
+the function phase and hands the worker a `DataCtx`. The simplifier folds loads through
+`Constants` (the view's `read_constant`, recording what it read for `--verify`); after the
+analysis the worker scans the final IR for the addresses it uses (stage `data`); the header gets
+`strings:` / `globals:` (at most 16 each) and `vtable slots:` lines; the emitter's names come
+from the view, the statics and those uses. `FuncOutput::data_uses` carries the uses to the run.
 
 **The call resolver** (`resolver.rs`, INTERFACE.md section 4) answers the lifter
 (`fd_x86::CallResolver`) and the interface stage (`fd_analysis::interface::CalleeFacts`) from one
@@ -118,10 +128,13 @@ says so.
 
 `EmitNames` implements `fd_emit::Names` for one function on top of [`Names`](#names-namesrs):
 `function_name` (the function starting at the address), `import_name` (an import slot or stub),
-`import_at` (a call or jump site), `data_name` (an object symbol), `string_literal` (as `Names`,
-but not in an executable mapping nor at a function entry), `address_kind` (`Code` for an unnamed
-function entry, nothing else: an arbitrary constant inside a data section is not claimed to be an
-address), `mnemonic` (the iced formatter's mnemonic of the instruction at the address, prefixes
+`import_at` (a call or jump site), `data_name` (an object symbol, else the `vtable_<class>` name
+of a vtable's address point), `string_literal` (the data index's runs in read-only data sections,
+4 to 4,096 bytes, or a referenced string of 2 characters or more that the function uses with
+address evidence; never at a function entry), `address_kind` and `accessed_address` (`Code` for
+an unnamed function entry; `Data` for an address in a data section that the function's scan
+records, except inside a named object; nothing else: an arbitrary constant is not claimed to be
+an address), `mnemonic` (the iced formatter's mnemonic of the instruction at the address, prefixes
 included, collected per function for its `Unknown` instructions; one formatter per thread).
 
 Every name returned is a C identifier the emitter cannot mistake for one of its own:
@@ -211,25 +224,30 @@ up both runs' stage times; `demand_reruns` counts them.
 
 ## Runs and sinks (`run.rs`, `sink.rs`)
 
-`run(&RunOptions { func: FuncOptions { verify, text }, select }, &mut dyn Sink)`. `select` limits
-the text to some functions (their callees are processed summary-only). Each pool thread has a slot
+`run(&RunOptions { func: FuncOptions { verify, text }, select, no_demand, index_only }, &mut dyn
+Sink)`. `select` limits the text to some functions (their callees are processed summary-only);
+`index_only` processes every function summary-only to build the data index (what
+`Session::data_index` runs when no full run built it). Each pool thread has a slot
 (its worker, its diagnostics, its busy time) behind an uncontended mutex indexed by
 `rayon::current_thread_index` (no stage uses rayon, so a thread never starts a second function
 while holding its slot). A finished function's text goes straight to the sink; its state and
 stats go to a preallocated per-function cell. After the pool is done, the records are summed in
 address order, diagnostics are sorted by function (stable: one function's diagnostics keep their
-order) and the sink's `finish` gets every function in address order.
+order). A run over every function then merges the per-function data uses (kept in write-once
+cells) into the `DataIndex`, stores it in the session and gives it to `Sink::data`; then the
+sink's `finish` gets every function in address order.
 
 `Sink`: `start(session, functions, workers)`, `function(worker, entry, text)` (concurrent, any
 order), `replace(worker, entry, text, old_len)` (return demand's second texts, after every
-`function` call), `types(session, declarations)` (the merged structure declarations of the image,
-once, before `finish`; TYPES.md), `finish(session, entries, diagnostics) -> bytes`. `DirSink`
-rewrites the file, `FileSink` and `MemorySink` keep the second text in a second table that wins,
-`NullSink` corrects its byte count. `inline_declarations()` (default yes) says whether each
-function text declares the structures it uses (`FileSink` says no: the declarations come once,
-after the prelude); `takes_types()` (default yes; `NullSink` no) whether the declarations are
-written at all. After the bottom-up pass (and return demand) the run merges every function's
-`TypeRecord` (`fd_analysis::types::unify`; `RunStats::unify`, `unify_time`).
+`function` call), `data(session, index) -> bytes` (default: nothing), `types(session,
+declarations)` (the merged structure declarations of the image, once, after `data` and before
+`finish`; TYPES.md), `finish(session, entries, diagnostics) -> bytes`. `DirSink` rewrites the
+file, `FileSink` and `MemorySink` keep the second text in a second table that wins, `NullSink`
+corrects its byte count. `inline_declarations()` (default yes) says whether each function text
+declares the structures it uses (`FileSink` says no: the declarations come once, after the
+prelude); `takes_types()` (default yes; `NullSink` no) whether the declarations are written at
+all. After the bottom-up pass (and return demand) the run merges every function's `TypeRecord`
+(`fd_analysis::types::unify`; `RunStats::unify`, `unify_time`).
 
 - `DirSink`: `functions/<entry >> 16, hex>/<entry hex>_<name>.c` (name characters outside
   `[A-Za-z0-9_.-]` become `_`, at most 96 kept), `fd_prelude.h` (`fd_emit::PRELUDE`) and
@@ -238,9 +256,11 @@ written at all. After the bottom-up pass (and return demand) the run merges ever
   most 2,486. Workers write their files directly. `finish` writes `index.tsv` (`address size name
   state file`) and `diagnostics.tsv` (`function address severity code message`: discovery's
   diagnostics first with function `-`, then the run's by function; tabs and newlines in messages
-  become spaces).
+  become spaces). `data` writes `strings.tsv`, `globals.tsv`, `xrefs.tsv`, `vtables.tsv` and
+  `globals.h` (CLI.md); `types` writes `types.h`.
 - `FileSink`: one `.c` file, functions in address order, after a comment line,
-  `#include "fd_prelude.h"` and the structure declarations; the prelude is written next to the file. Each worker appends to its own spool file
+  `#include "fd_prelude.h"`, `#include "globals.h"` (written next to the file by `data`) and the
+  structure declarations; the prelude is written next to the file. Each worker appends to its own spool file
   (`<file>.spool<N>`, 1 MiB buffered); the sink records (worker, offset, length) per function, and
   `finish` copies the texts in address order into the file and deletes the spools. Memory is
   bounded whatever the output size (godot: 1.66 GB written, peak RSS 690 MB, the same as the
@@ -255,7 +275,8 @@ written at all. After the bottom-up pass (and return demand) the run merges ever
 `fd_ir` verifier after lifting; SSA construction alone on a copy of the lifted function, then
 the verifier (so the checked pipeline is the real `optimize`); the verifier after `optimize`;
 `fd_opt::equiv` (V3) between the lifted and the optimized function on `equiv_runs` states (seed:
-the entry address, stack pointer excluded from scribbling, `step_limit` 4,000 by default); the
+the entry address, stack pointer excluded from scribbling, `step_limit` 4,000 by default; the
+image's bytes fixed at every address the simplifier read as constant, DATA.md section 1); the
 verifier after `analyze`; `fd_analysis::check::FrameChecker` (V3 of the stack stage, STACK.md
 section 9) between the function before and after the stack stage, on `equiv_runs` states with the
 session's canary facts and the whole-frame rule (`verify(stack)`), and again between the stack

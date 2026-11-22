@@ -21,8 +21,8 @@
 use core::fmt;
 
 use fd_ir::{
-    EventKind, Function, HashOracle, Interp, IsaDesc, Memory, RegId, RegSet, RegState, Trace, TraceCompare,
-    Ty, Value,
+    Effect, EventKind, Function, HashOracle, Interp, IsaDesc, Memory, Oracle, RegId, RegSet, RegState, Trace,
+    TraceCompare, Ty, UndefReason, Va, Value,
 };
 
 /// SplitMix64: the generator behind every random choice of this crate's test support.
@@ -189,6 +189,69 @@ pub struct EquivStats {
     pub step_limited: u32,
 }
 
+/// Bytes at fixed addresses that both sides of a check read and nothing changes: the memory a
+/// [`ConstMemory`](crate::ConstMemory) folded loads from (premise P5). They are written after the
+/// memory is reset and again after every call or unknown effect, so a scribbling oracle cannot
+/// change them either.
+#[derive(Clone, Debug, Default)]
+pub struct FixedMemory {
+    /// (address, start in `bytes`, length).
+    ranges: Vec<(u64, u32, u32)>,
+    bytes: Vec<u8>,
+}
+
+impl FixedMemory {
+    pub fn clear(&mut self) {
+        self.ranges.clear();
+        self.bytes.clear();
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.ranges.is_empty()
+    }
+
+    /// `bytes` are at `va`. A later range that overlaps an earlier one wins where they overlap.
+    pub fn add(&mut self, va: u64, bytes: &[u8]) {
+        self.ranges.push((va, self.bytes.len() as u32, bytes.len() as u32));
+        self.bytes.extend_from_slice(bytes);
+    }
+
+    fn apply(&self, memory: &mut Memory) {
+        for &(va, start, len) in &self.ranges {
+            memory.write(va, &self.bytes[start as usize..(start + len) as usize]);
+        }
+    }
+}
+
+/// An oracle that restores the fixed memory after every effect it models.
+struct Fixing<'a> {
+    inner: HashOracle,
+    fixed: &'a FixedMemory,
+}
+
+impl Oracle for Fixing<'_> {
+    fn begin_effect(&mut self, effect: &Effect<'_>, memory: &mut Memory) {
+        self.inner.begin_effect(effect, memory);
+        self.fixed.apply(memory);
+    }
+
+    fn reg_after(&mut self, effect: &Effect<'_>, reg: RegId, ty: Ty) -> Value {
+        self.inner.reg_after(effect, reg, ty)
+    }
+
+    fn intrinsic(&mut self, isa: &IsaDesc, id: u32, index: u64, args: &[Value], results: &mut [Value]) {
+        self.inner.intrinsic(isa, id, index, args, results);
+    }
+
+    fn undef(&mut self, va: Va, reason: UndefReason, ty: Ty) -> Value {
+        self.inner.undef(va, reason, ty)
+    }
+
+    fn clobbered(&mut self, reg: RegId, ty: Ty) -> Value {
+        self.inner.clobbered(reg, ty)
+    }
+}
+
 /// Reusable interpreter, memory and trace buffers for equivalence checks.
 #[derive(Default)]
 pub struct EquivChecker {
@@ -196,11 +259,19 @@ pub struct EquivChecker {
     memory: Option<Memory>,
     before: Trace,
     after: Trace,
+    fixed: FixedMemory,
 }
 
 impl EquivChecker {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The fixed memory every later run sees (empty unless the caller fills it): what the
+    /// optimised function may have read as constants. Fill it with the true bytes, not with what
+    /// the folding rule produced, so that a wrong fold shows as a difference.
+    pub fn fixed_memory(&mut self) -> &mut FixedMemory {
+        &mut self.fixed
     }
 
     /// Runs both functions on `options.runs` register states and compares the traces.
@@ -245,9 +316,11 @@ impl EquivChecker {
         let memory = self.memory.get_or_insert_with(|| Memory::new(seed));
         for (func, trace) in [(before, &mut self.before), (after, &mut self.after)] {
             memory.reset(seed);
-            let mut oracle = HashOracle::new(seed);
-            oracle.scribble = scribble;
-            oracle.scribble_skip = options.scribble_skip;
+            self.fixed.apply(memory);
+            let mut inner = HashOracle::new(seed);
+            inner.scribble = scribble;
+            inner.scribble_skip = options.scribble_skip;
+            let mut oracle = Fixing { inner, fixed: &self.fixed };
             self.interp.run(func, &regs, memory, &mut oracle, options.step_limit, trace);
         }
         let limited =

@@ -23,6 +23,8 @@ pub enum Stage {
     Analyze,
     /// `fd_analysis::analyze_types_stage`: kinds, structures (TYPES.md).
     Types,
+    /// The data scan of the final IR (`fd_data::scan_function`).
+    Data,
     /// `Cfg`, `DomTree` and `structure`.
     Structure,
     /// Writing the text: the header and `fd_emit::emit`.
@@ -32,12 +34,13 @@ pub enum Stage {
 }
 
 impl Stage {
-    pub const ALL: [Stage; 8] = [
+    pub const ALL: [Stage; 9] = [
         Stage::Graph,
         Stage::Lift,
         Stage::Optimize,
         Stage::Analyze,
         Stage::Types,
+        Stage::Data,
         Stage::Structure,
         Stage::Emit,
         Stage::Verify,
@@ -51,6 +54,7 @@ impl Stage {
             Stage::Optimize => "optimize",
             Stage::Analyze => "analyze",
             Stage::Types => "types",
+            Stage::Data => "data",
             Stage::Structure => "structure",
             Stage::Emit => "emit",
             Stage::Verify => "verify",
@@ -118,6 +122,26 @@ pub struct FuncStats {
     pub interface: InterfaceCounters,
     /// What the type stage found (TYPES.md).
     pub types: fd_analysis::types::TypeStats,
+    /// Loads from constant memory the simplifier replaced by their value (premise P5).
+    pub loads_folded: u32,
+    /// Calls and tail calls those folds made direct.
+    pub calls_made_direct: u32,
+}
+
+/// What the data index of a run holds (`docs/DATA.md`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct DataCounts {
+    pub strings_referenced: u64,
+    pub strings_scanned: u64,
+    pub globals: u64,
+    /// Tables listed (with evidence), those with a class name from RTTI (Itanium or MSVC), those
+    /// some function installs, and their entries.
+    pub vtables: u64,
+    pub vtables_rtti: u64,
+    pub vtables_stored: u64,
+    pub vtable_entries: u64,
+    /// (function, address) records.
+    pub xrefs: u64,
 }
 
 macro_rules! counters {
@@ -296,6 +320,12 @@ pub struct RunStats {
     pub unify: fd_analysis::types::unify::UnifyStats,
     /// Wall time of the merge and of writing the declarations.
     pub unify_time: Duration,
+    pub loads_folded: u64,
+    pub calls_made_direct: u64,
+    /// The data index, when the run built one; and the wall time of building it (the image
+    /// scan before the function phase and the merge after it).
+    pub data: Option<DataCounts>,
+    pub data_time: Duration,
     /// Unlifted machine instructions per mnemonic, most frequent first (ties by name).
     pub unlifted: Vec<(String, u64)>,
     /// Thread time per [`Stage`], summed over workers.
@@ -348,6 +378,8 @@ impl RunStats {
         self.recursive_callees += u64::from(stats.recursive_callees);
         self.interface.add(&stats.interface);
         self.types.add(&stats.types);
+        self.loads_folded += u64::from(stats.loads_folded);
+        self.calls_made_direct += u64::from(stats.calls_made_direct);
         for (total, &nanos) in self.stage_nanos.iter_mut().zip(&stats.nanos) {
             *total += nanos;
         }
@@ -470,6 +502,27 @@ impl RunStats {
             u.fields,
             ms(self.unify_time)
         );
+        let _ = write!(
+            s,
+            "data: {} loads from read-only memory folded, {} calls made direct",
+            self.loads_folded, self.calls_made_direct
+        );
+        if let Some(d) = &self.data {
+            let _ = write!(
+                s,
+                "; {} strings referenced, {} found by scanning; {} globals; {} vtables ({} with RTTI, {} installed) with {} entries; {} xrefs; index {:.1} ms",
+                d.strings_referenced,
+                d.strings_scanned,
+                d.globals,
+                d.vtables,
+                d.vtables_rtti,
+                d.vtables_stored,
+                d.vtable_entries,
+                d.xrefs,
+                ms(self.data_time)
+            );
+        }
+        s.push('\n');
         let _ = writeln!(s, "\nphase                 wall ms");
         let _ = writeln!(s, "load               {:>10.1}", ms(self.load));
         let _ = writeln!(s, "discover           {:>10.1}", ms(self.discover));
@@ -638,6 +691,21 @@ impl RunStats {
         j.u64_field("type_fields", self.types.fields);
         j.u64_field("type_structs", u64::from(self.unify.structs));
         j.u64_field("type_tags", u64::from(self.unify.tags));
+        j.end_object();
+        j.object_field("data");
+        j.u64_field("loads_folded", self.loads_folded);
+        j.u64_field("calls_made_direct", self.calls_made_direct);
+        if let Some(d) = &self.data {
+            j.u64_field("strings_referenced", d.strings_referenced);
+            j.u64_field("strings_scanned", d.strings_scanned);
+            j.u64_field("globals", d.globals);
+            j.u64_field("vtables", d.vtables);
+            j.u64_field("vtables_rtti", d.vtables_rtti);
+            j.u64_field("vtables_stored", d.vtables_stored);
+            j.u64_field("vtable_entries", d.vtable_entries);
+            j.u64_field("xrefs", d.xrefs);
+            j.f64_field("index_seconds", secs(self.data_time), 6);
+        }
         j.end_object();
         j.object_field("summaries");
         j.u64_field("seen", self.summaries_seen);

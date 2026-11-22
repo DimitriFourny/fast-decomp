@@ -13,9 +13,13 @@ use fd_libdata::Library;
 
 use crate::cnames::Spellings;
 use crate::context::AnalysisFacts;
+use crate::data::DataCtx;
 use crate::names::{FuncName, Names};
 use crate::resolver::ImportSpecs;
 use fd_analysis::interface::ResultDemand;
+use fd_data::DataIndex;
+use fd_data::View;
+use fd_data::index::Statics;
 
 use crate::schedule::Schedule;
 use crate::worker::{Callees, FuncOutput, IrStage, Summary, TextOptions, VerifyOptions, Work, Worker};
@@ -109,6 +113,11 @@ pub struct Session {
     pub(crate) own_protos: Vec<(FuncId, u32)>,
     /// Per import: the C declaration line an import thunk's text shows, built on first use.
     thunk_decls: Vec<OnceLock<String>>,
+    /// What the image alone says about its data (string runs, vtable runs), built on first use.
+    statics: OnceLock<Statics>,
+    /// The data index of the first run over every function.
+    pub(crate) data: OnceLock<DataIndex>,
+    pub(crate) statics_time: OnceLock<Duration>,
 }
 
 /// Loads only the image (any supported format and architecture, no discovery).
@@ -164,6 +173,9 @@ impl Session {
             thunk_decls: (0..image_imports).map(|_| OnceLock::new()).collect(),
             imports,
             own_protos,
+            statics: OnceLock::new(),
+            data: OnceLock::new(),
+            statics_time: OnceLock::new(),
         })
     }
 
@@ -216,6 +228,35 @@ impl Session {
 
     pub fn names(&self) -> Names<'_> {
         Names::new(&self.image, &self.program)
+    }
+
+    /// The image as the data index reads it (`fd_data::View`): built in about a millisecond per
+    /// 100,000 functions, so callers make one per run.
+    pub fn view(&self) -> View<'_> {
+        View::of(&self.image, self.program.functions().map(|f| f.entry().0))
+    }
+
+    /// The string and vtable runs of the image (built on first use from `view`, which must be
+    /// [`view`](Self::view)'s).
+    pub fn statics(&self, view: &View<'_>) -> &Statics {
+        self.statics.get_or_init(|| {
+            let clock = Instant::now();
+            let statics = self.pool.install(|| Statics::build(view));
+            let _ = self.statics_time.set(clock.elapsed());
+            statics
+        })
+    }
+
+    /// The data index (strings, globals, vtables, cross references) of the whole program: the
+    /// one the first run over every function built, else built now by a run that analyses every
+    /// function without writing text.
+    pub fn data_index(&self) -> std::io::Result<&DataIndex> {
+        if let Some(index) = self.data.get() {
+            return Ok(index);
+        }
+        let options = crate::RunOptions { index_only: true, ..crate::RunOptions::default() };
+        self.run(&options, &mut crate::NullSink::default())?;
+        self.data.get().ok_or_else(|| std::io::Error::other("the data index was not built"))
     }
 
     /// The image facts of the analysis context (stack-protector sources and check functions).
@@ -310,6 +351,8 @@ impl Session {
         options: &FuncOptions,
     ) -> FuncOutput<'w> {
         let schedule = Schedule::closure(&self.program, &[id]);
+        let view = self.view();
+        let data = DataCtx { view: &view, statics: self.statics(&view) };
         let summaries: Vec<OnceLock<Summary>> =
             (0..self.program.num_functions()).map(|_| OnceLock::new()).collect();
         let callees = Callees { schedule: &schedule, summaries: &summaries };
@@ -323,7 +366,7 @@ impl Session {
         };
         for component in 0..=last {
             for &member in schedule.members(component).iter().filter(|&&m| m != id) {
-                worker.run(self, member, Work::SummaryOnly, Some(callees), &mut publish(member));
+                worker.run(self, member, Work::SummaryOnly, Some(callees), data, &mut publish(member));
             }
         }
         let work = Work::Full {
@@ -332,7 +375,7 @@ impl Session {
             demand: ResultDemand::Unknown,
             declarations: true,
         };
-        worker.run(self, id, work, Some(callees), &mut publish(id))
+        worker.run(self, id, work, Some(callees), data, &mut publish(id))
     }
 
     /// Appends the IR of function `id` at `stage` to `out`.

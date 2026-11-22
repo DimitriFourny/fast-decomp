@@ -103,6 +103,33 @@ const COMMANDS: &[Command] = &[
         run: cmd_export,
     },
     Command {
+        name: "strings",
+        usage: "strings FILE [--grep TEXT] [--jobs N]",
+        about: "The strings of the data index (strings.tsv's rows): those code references and, marked\n\
+                `referenced no`, plausible text found by scanning. --grep keeps the strings whose text\n\
+                contains TEXT (ignoring ASCII case). Analyses every function (no text is written).",
+        flags: &[("--grep", true), JOBS],
+        run: cmd_strings,
+    },
+    Command {
+        name: "xrefs",
+        usage: "xrefs FILE (--address VA | --function NAME | --string TEXT) [--jobs N]",
+        about: "Cross references: who uses an address (and calls it, when it is a function); what a\n\
+                function uses and who calls it; who uses the strings containing TEXT. Analyses every\n\
+                function (no text is written).",
+        flags: &[("--address", true), ("--function", true), ("--string", true), JOBS],
+        run: cmd_xrefs,
+    },
+    Command {
+        name: "vtables",
+        usage: "vtables FILE [--jobs N]",
+        about: "The tables of virtual functions (vtables.tsv's rows): address point, class name when\n\
+                known, evidence, slot, function, installers. Analyses every function (no text is\n\
+                written).",
+        flags: &[JOBS],
+        run: cmd_vtables,
+    },
+    Command {
         name: "bench",
         usage: "bench FILE [--jobs N] [--repeat N] [--json] [--no-demand] [--no-types]",
         about: "Runs the whole pipeline (load, discovery, every function) into a null sink and prints\n\
@@ -517,6 +544,7 @@ fn cmd_export(args: &Args) -> Result<ExitCode, Failure> {
         func: args.func_options()?,
         select: selection(&session, args),
         no_demand: args.has("--no-demand"),
+        ..RunOptions::default()
     };
     let mut sink: Box<dyn Sink> =
         if single { Box::new(FileSink::new(target)) } else { Box::new(DirSink::new(target)) };
@@ -609,7 +637,7 @@ fn cmd_selfcheck(args: &Args) -> Result<ExitCode, Failure> {
         Some(_) => Some(sample(&session, args.number("--sample", 0)? as usize)),
         None => None,
     };
-    let options = RunOptions { func: args.func_options()?, select, no_demand: false };
+    let options = RunOptions { func: args.func_options()?, select, ..RunOptions::default() };
     let mut sink = FailureSink::default();
     let stats = session
         .run(&options, &mut sink)
@@ -636,4 +664,51 @@ fn cmd_selfcheck(args: &Args) -> Result<ExitCode, Failure> {
     text.push_str(if failures == 0 { "PASS\n" } else { "FAIL\n" });
     out(&text)?;
     Ok(if failures == 0 { ExitCode::SUCCESS } else { ExitCode::from(EXIT_FAILURES) })
+}
+
+fn data_index(session: &Session) -> Result<&fd_pipeline::fd_data::DataIndex, Failure> {
+    session.data_index().map_err(|e| Failure { message: e.to_string(), code: EXIT_FAILURES })
+}
+
+/// Runs `write` into a buffer and prints it.
+fn print_with(write: impl FnOnce(&mut Vec<u8>) -> io::Result<()>) -> Result<(), Failure> {
+    let mut buffer = Vec::new();
+    write(&mut buffer).map_err(|e| Failure { message: e.to_string(), code: EXIT_FAILURES })?;
+    out(&String::from_utf8_lossy(&buffer))
+}
+
+fn cmd_strings(args: &Args) -> Result<ExitCode, Failure> {
+    let session = open_session(args)?;
+    let index = data_index(&session)?;
+    let view = session.view();
+    print_with(|buffer| fd_pipeline::write_strings(buffer, &session, &view, index, args.value("--grep")))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_xrefs(args: &Args) -> Result<ExitCode, Failure> {
+    let session = open_session(args)?;
+    let query = match (args.value("--address"), args.value("--function"), args.value("--string")) {
+        (Some(text), None, None) => fd_pipeline::XrefQuery::Address(
+            parse_number(text).ok_or_else(|| usage_error(format!("--address: not an address: {text}")))?,
+        ),
+        (None, Some(_), None) => fd_pipeline::XrefQuery::Function(select(&session, args)?),
+        (None, None, Some(text)) => fd_pipeline::XrefQuery::String(text),
+        _ => {
+            return Err(usage_error(
+                "xrefs: give exactly one of --address VA, --function NAME and --string TEXT",
+            ));
+        }
+    };
+    let index = data_index(&session)?;
+    let view = session.view();
+    print_with(|buffer| fd_pipeline::write_xref_report(buffer, &session, &view, index, query))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_vtables(args: &Args) -> Result<ExitCode, Failure> {
+    let session = open_session(args)?;
+    let index = data_index(&session)?;
+    let view = session.view();
+    print_with(|buffer| fd_pipeline::write_vtables(buffer, &session, &view, index))?;
+    Ok(ExitCode::SUCCESS)
 }

@@ -18,6 +18,7 @@ mod control;
 mod cse;
 mod divide;
 mod known;
+mod memory;
 mod sink;
 mod width;
 
@@ -26,6 +27,7 @@ use fd_ir::{Cfg, DomTree, Form, Function, Inst, InstData, Op, Sub, Ty, Uses, Val
 
 use crate::params::{Forward, ParamScratch};
 use known::Bits;
+pub use memory::ConstMemory;
 
 /// The families rules are counted by.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -106,6 +108,10 @@ pub struct SimplifyStats {
     pub cse_runs: u32,
     /// Rewrites applied, by [`RuleKind`].
     pub fired: [u32; RuleKind::COUNT],
+    /// Loads from constant memory replaced by their value (counted under `const-fold` too).
+    pub loads_folded: u32,
+    /// Calls and tail calls whose target became a constant and that got it as static target.
+    pub calls_made_direct: u32,
 }
 
 impl SimplifyStats {
@@ -182,6 +188,16 @@ use Rewrite::Keep;
 /// nothing. Unreachable blocks are removed. Tombstones are left behind; see
 /// [`optimize`](crate::optimize) for compaction.
 pub fn simplify(func: &mut Function, scratch: &mut SimplifyScratch) -> SimplifyStats {
+    simplify_with(func, scratch, None)
+}
+
+/// [`simplify`] with the bytes `memory` proves constant: a load of such bytes becomes their
+/// value (premise P5), and a call whose target that makes constant gets it as static target.
+pub fn simplify_with(
+    func: &mut Function,
+    scratch: &mut SimplifyScratch,
+    memory: Option<&dyn ConstMemory>,
+) -> SimplifyStats {
     assert_eq!(func.form, Form::Ssa, "simplify works on SSA form");
     scratch.stats = SimplifyStats::default();
     if func.entry().is_none() {
@@ -199,7 +215,7 @@ pub fn simplify(func: &mut Function, scratch: &mut SimplifyScratch) -> SimplifyS
     scratch.stamp.clear();
     scratch.stamp.resize(func.num_insts(), 0);
     scratch.uses.compute(func);
-    let mut simplifier = Simplifier { func, s: scratch };
+    let mut simplifier = Simplifier { func, s: scratch, memory };
     simplifier.control_flow();
     loop {
         simplifier.s.stats.rounds += 1;
@@ -235,6 +251,8 @@ pub fn simplify(func: &mut Function, scratch: &mut SimplifyScratch) -> SimplifyS
 pub(crate) struct Simplifier<'a> {
     pub(crate) func: &'a mut Function,
     pub(crate) s: &'a mut SimplifyScratch,
+    /// What loads may read as constants (none: no load is folded).
+    pub(crate) memory: Option<&'a dyn ConstMemory>,
 }
 
 impl Simplifier<'_> {

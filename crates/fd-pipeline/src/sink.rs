@@ -42,6 +42,12 @@ pub trait Sink: Sync {
     /// [`function`](Self::function) call, concurrently, at most once per function.
     fn replace(&self, worker: usize, entry: &Entry<'_>, text: &str, old_len: u64) -> io::Result<()>;
 
+    /// Called once after the function phase of a run over every function, before
+    /// [`finish`](Self::finish), with the program's data index. Returns the bytes written.
+    fn data(&mut self, _session: &Session, _index: &fd_data::DataIndex) -> io::Result<u64> {
+        Ok(0)
+    }
+
     /// Whether each function's text declares the structures it uses (TYPES.md). A sink that
     /// puts every text into one file says no: [`types`](Self::types) gives it the declarations
     /// once.
@@ -56,7 +62,8 @@ pub trait Sink: Sync {
     }
 
     /// The image's structure declarations (the merged ones, `types.h`), once after every
-    /// function and before [`finish`](Self::finish); empty when there are none.
+    /// function, after [`data`](Self::data) and before [`finish`](Self::finish); not called
+    /// when there are none.
     fn types(&mut self, _session: &Session, _declarations: &str) -> io::Result<()> {
         Ok(())
     }
@@ -186,6 +193,10 @@ pub const PRELUDE_FILE: &str = "fd_prelude.h";
 /// The header of a directory export that declares the image's structures (TYPES.md).
 pub const TYPES_FILE: &str = "types.h";
 
+/// The header that declares the globals the texts name (DATA.md); a single-file export
+/// includes it.
+pub const GLOBALS_FILE: &str = "globals.h";
+
 /// Bytes of address space per bucket directory: 64 KiB of code holds at most a few thousand
 /// functions, so no directory gets huge even with half a million functions.
 const BUCKET_SHIFT: u32 = 16;
@@ -248,6 +259,11 @@ impl Sink for DirSink {
         self.function(worker, entry, text)?;
         self.bytes.fetch_sub(old_len, Ordering::Relaxed);
         Ok(())
+    }
+
+    /// `strings.tsv`, `globals.tsv`, `xrefs.tsv`, `vtables.tsv` and `globals.h` (CLI.md).
+    fn data(&mut self, session: &Session, index: &fd_data::DataIndex) -> io::Result<u64> {
+        crate::data::write_files(&self.root, session, index)
     }
 
     fn types(&mut self, _: &Session, declarations: &str) -> io::Result<()> {
@@ -324,6 +340,8 @@ pub struct FileSink {
     replaced: Vec<OnceLock<(u32, u64, u64)>>,
     /// The structure declarations, written after the prelude.
     declarations: String,
+    /// `globals.h` was written next to the file (`Sink::data`): the file includes it.
+    globals: bool,
 }
 
 struct Spool {
@@ -340,6 +358,7 @@ impl FileSink {
             places: Vec::new(),
             replaced: Vec::new(),
             declarations: String::new(),
+            globals: false,
         }
     }
 
@@ -384,6 +403,17 @@ impl Sink for FileSink {
         Ok(())
     }
 
+    /// `globals.h` next to the file (the declarations of the globals the texts name), included
+    /// after the prelude.
+    fn data(&mut self, session: &Session, index: &fd_data::DataIndex) -> io::Result<u64> {
+        let path = self.path.with_file_name(GLOBALS_FILE);
+        if self.path.file_name().is_some_and(|name| name == GLOBALS_FILE) {
+            return Ok(0);
+        }
+        self.globals = true;
+        crate::data::write_globals_file(&path, session, index)
+    }
+
     fn finish(
         &mut self,
         session: &Session,
@@ -399,13 +429,17 @@ impl Sink for FileSink {
             readers.push(if spool.len > 0 { Some(File::open(&spool.path)?) } else { None });
         }
         let mut out = BufWriter::with_capacity(1 << 20, File::create(&self.path)?);
-        let header = format!(
+        let mut header = format!(
             "/* fast-decomp output: {} functions of a {:?} {:?} image, in address order */\n\
-             #include \"{PRELUDE_FILE}\"\n\n",
+             #include \"{PRELUDE_FILE}\"\n",
             functions.len(),
             session.image().format(),
             session.image().arch()
         );
+        if self.globals {
+            header.push_str(&format!("#include \"{GLOBALS_FILE}\"\n"));
+        }
+        header.push('\n');
         if self.path.file_name().is_some_and(|name| name != PRELUDE_FILE) {
             fs::write(self.path.with_file_name(PRELUDE_FILE), fd_emit::PRELUDE)?;
         }

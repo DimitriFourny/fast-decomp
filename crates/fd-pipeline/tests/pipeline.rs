@@ -252,9 +252,12 @@ fn the_directory_sink_writes_one_file_per_function_and_the_indexes() {
         assert!(text.starts_with(&format!("/* {} @ {}", fields[2], fields[0])), "{}", fields[4]);
         total += text.len() as u64;
     }
-    // The function files and `types.h`.
-    let types = std::fs::read_to_string(dir.join(fd_pipeline::TYPES_FILE)).unwrap_or_default();
-    assert_eq!(total + types.len() as u64, stats.output_bytes);
+    // The data index's files and `types.h` count as output too.
+    for file in ["strings.tsv", "globals.tsv", "xrefs.tsv", "vtables.tsv", "globals.h"] {
+        total += std::fs::metadata(dir.join(file)).expect(file).len();
+    }
+    total += std::fs::metadata(dir.join(fd_pipeline::TYPES_FILE)).map_or(0, |m| m.len());
+    assert_eq!(total, stats.output_bytes);
     assert!(dir.join(fd_pipeline::PRELUDE_FILE).is_file());
     let diagnostics = std::fs::read_to_string(dir.join("diagnostics.tsv")).expect("diagnostics.tsv");
     assert!(diagnostics.starts_with("function\taddress\tseverity\tcode\tmessage\n"));
@@ -270,17 +273,19 @@ fn the_single_file_sink_writes_every_function_in_address_order() {
     let text = std::fs::read_to_string(&file).expect("out.c");
     let mut memory = MemorySink::like_single_file();
     session.run(&RunOptions::default(), &mut memory).expect("run");
-    // The file is a header line and the include of the prelude, the structure declarations,
-    // then each function's text followed by an empty line.
+    // The file is a header line, the includes of the prelude and of the globals, the structure
+    // declarations, then each function's text followed by an empty line.
     let mut expected = memory.declarations().to_string();
     expected.extend(memory.texts().map(|(_, t)| format!("{t}\n")));
-    let body =
-        text.split_once("*/\n#include \"fd_prelude.h\"\n\n").map(|(_, rest)| rest).expect("file header");
+    let includes = "*/\n#include \"fd_prelude.h\"\n#include \"globals.h\"\n\n";
+    let body = text.split_once(includes).map(|(_, rest)| rest).expect("file header");
     assert!(body == expected, "the single file is not the functions in address order");
     let prelude = std::fs::read_to_string(dir.join(fd_pipeline::PRELUDE_FILE)).expect("the prelude");
     assert!(prelude.contains("#ifndef FD_PRELUDE_H"));
+    let globals = std::fs::read_to_string(dir.join(fd_pipeline::GLOBALS_FILE)).expect("globals.h");
+    assert!(globals.contains("extern "), "{globals}");
     let files = std::fs::read_dir(&dir).expect("dir").count();
-    assert_eq!(files, 2, "the output and the prelude; the spool files are removed");
+    assert_eq!(files, 3, "the output, the prelude and globals.h; the spool files are removed");
 }
 
 #[test]

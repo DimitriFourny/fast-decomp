@@ -14,6 +14,7 @@ fd-core = { path = "crates/fd-core" }
 fd-ir = { path = "crates/fd-ir" }
 fd-image = { path = "crates/fd-image" }
 fd-libdata = { path = "crates/fd-libdata" }
+fd-data = { path = "crates/fd-data" }
 fd-discover = { path = "crates/fd-discover" }
 fd-x86 = { path = "crates/fd-x86" }
 fd-opt = { path = "crates/fd-opt" }
