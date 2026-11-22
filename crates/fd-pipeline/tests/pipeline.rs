@@ -245,6 +245,10 @@ fn the_directory_sink_writes_one_file_per_function_and_the_indexes() {
         assert!(text.starts_with(&format!("/* {} @ {}", fields[2], fields[0])), "{}", fields[4]);
         total += text.len() as u64;
     }
+    // The data index's files count as output too.
+    for file in ["strings.tsv", "globals.tsv", "xrefs.tsv", "vtables.tsv", "globals.h"] {
+        total += std::fs::metadata(dir.join(file)).expect(file).len();
+    }
     assert_eq!(total, stats.output_bytes);
     assert!(dir.join(fd_pipeline::PRELUDE_FILE).is_file());
     let diagnostics = std::fs::read_to_string(dir.join("diagnostics.tsv")).expect("diagnostics.tsv");
