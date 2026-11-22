@@ -120,6 +120,8 @@ pub struct Session {
     /// The data index of the first run over every function.
     pub(crate) data: OnceLock<DataIndex>,
     pub(crate) statics_time: OnceLock<Duration>,
+    /// (parent, funclet, kind) of the funclets of the image, by parent; built on first use.
+    funclets: OnceLock<Vec<(FuncId, FuncId, fd_image::FuncletKind)>>,
 }
 
 /// Loads only the image (any supported format and architecture, no discovery).
@@ -185,7 +187,25 @@ impl Session {
             statics: OnceLock::new(),
             data: OnceLock::new(),
             statics_time: OnceLock::new(),
+            funclets: OnceLock::new(),
         })
+    }
+
+    /// The funclets whose parent is `parent` (catch blocks, unwind actions, SEH filters and
+    /// `__finally` blocks of its exception-handling data), by address.
+    pub(crate) fn funclets_of(&self, parent: FuncId) -> &[(FuncId, FuncId, fd_image::FuncletKind)] {
+        let all = self.funclets.get_or_init(|| {
+            let mut all: Vec<_> = self
+                .program
+                .functions()
+                .filter_map(|f| f.funclet().map(|(p, kind)| (p, f.id(), kind)))
+                .collect();
+            all.sort_unstable_by_key(|&(p, f, _)| (p, f));
+            all
+        });
+        let start = all.partition_point(|f| f.0 < parent);
+        let end = start + all[start..].partition_point(|f| f.0 == parent);
+        &all[start..end]
     }
 
     /// The declaration of import `import` as an import thunk's text shows it (`size_t strlen(const

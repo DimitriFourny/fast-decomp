@@ -1445,6 +1445,8 @@ impl Printer<'_> {
     fn callee(&mut self, effect: &Effect) {
         let names = self.input.names;
         if let Some(va) = effect.direct {
+            // Through a thunk that only jumps: its target.
+            let va = names.forwards_to(va).unwrap_or(va);
             match names.function_name(va).or_else(|| names.import_name(va)) {
                 Some(name) => self.out.push_str(name),
                 None => {

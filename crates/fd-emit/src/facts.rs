@@ -177,6 +177,12 @@ pub trait Names {
         None
     }
 
+    /// The function that the function at `va` only jumps to (a thunk that is a plain `jmp`): a
+    /// call of `va` prints as a call of that function.
+    fn forwards_to(&self, _va: Va) -> Option<Va> {
+        None
+    }
+
     /// The name of the import whose slot (IAT entry, GOT entry) or stub is at `va`. A call
     /// through the slot prints as a call of the name.
     fn import_name(&self, _va: Va) -> Option<&str> {

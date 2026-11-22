@@ -384,10 +384,19 @@ impl fd_emit::Names for EmitNames<'_> {
         }
     }
 
+    /// The target of a thunk that is a plain `jmp` (DISCOVERY.md, *Roles*).
+    fn forwards_to(&self, va: Va) -> Option<Va> {
+        match self.program.function_at(va).map(|f| self.program.function(f).thunk()) {
+            Some(Some(fd_discover::Thunk::Jump { target })) => Some(target),
+            _ => None,
+        }
+    }
+
     /// A UTF-16LE string of the data index that this function uses as an address, in read-only
     /// data (the emitter prints `u"..."`).
     fn wide_literal(&self, va: Va) -> Option<&[u8]> {
-        if self.program.function_at(va).is_some() || self.uses.binary_search_by_key(&va.0, |u| u.va).is_err() {
+        if self.program.function_at(va).is_some() || self.uses.binary_search_by_key(&va.0, |u| u.va).is_err()
+        {
             return None;
         }
         let view = self.data.view;
