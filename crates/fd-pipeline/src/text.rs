@@ -4,8 +4,8 @@
 use std::fmt::Write;
 
 use fd_core::{BlockEnd, Diagnostic, EdgeKind, FuncGraph, FuncGraphBuilder, Va};
-use fd_discover::FuncId;
-use fd_image::{Bytes, Image, SectionKind};
+use fd_discover::{FuncId, Thunk};
+use fd_image::{Bytes, FuncletKind, Image, SectionKind};
 use iced_x86::{Decoder, DecoderOptions, Formatter, Instruction, IntelFormatter};
 
 use crate::session::Session;
@@ -54,6 +54,7 @@ fn title(out: &mut String, session: &Session, id: FuncId, state: State) {
         function.confidence(),
         state.name()
     );
+    role(out, session, id);
     let mut flags = flag_names(session, id).peekable();
     if flags.peek().is_some() {
         out.push_str(" * flags:");
@@ -62,6 +63,52 @@ fn title(out: &mut String, session: &Session, id: FuncId, state: State) {
             out.push_str(flag);
         }
         out.push('\n');
+    }
+}
+
+/// What the function is beyond a function: a funclet of another one, or a thunk.
+fn role(out: &mut String, session: &Session, id: FuncId) {
+    let program = session.program();
+    let function = program.function(id);
+    let names = session.names();
+    if let Some((parent, kind)) = function.funclet() {
+        let what = match kind {
+            FuncletKind::Catch => "catch block",
+            FuncletKind::Unwind => "unwind action (destroys objects of the parent's frame)",
+            FuncletKind::SehFilter => "SEH __except filter",
+            FuncletKind::SehFinally => "SEH __finally block",
+        };
+        out.push_str(" * funclet: ");
+        out.push_str(what);
+        out.push_str(" of ");
+        comment(out, names.function(parent));
+        out.push_str("; the exception handler calls it with that function's frame in rdx\n");
+    }
+    let name_at = |out: &mut String, va: Va| match program.function_at(va) {
+        Some(target) => comment(out, names.function(target)),
+        None => {
+            let _ = write!(out, "{va}");
+        }
+    };
+    match function.thunk() {
+        Some(Thunk::Jump { target }) => {
+            out.push_str(" * thunk: jumps to ");
+            name_at(out, target);
+            out.push('\n');
+        }
+        Some(Thunk::ThisAdjust { target, delta }) => {
+            out.push_str(" * thunk to ");
+            name_at(out, target);
+            let _ = writeln!(out, ", this-adjust {}{:#x}", if delta < 0 { "-" } else { "+" }, delta.unsigned_abs());
+        }
+        Some(Thunk::VirtualCall { offset }) => {
+            let _ = writeln!(
+                out,
+                " * vcall thunk: jumps to slot {} (offset {offset:#x}) of the vtable of the object in rcx",
+                offset / 8
+            );
+        }
+        None => {}
     }
 }
 
