@@ -191,8 +191,10 @@ argument (section 6) is the low part of its snapshot value, and a call fact may 
 beyond the snapshot (`for_each_operand_read`). Looking only at the instruction's operands let a
 load in a narrowed argument stand next to an inlined call in one statement (node,
 `RecordVirtualExternalStringDetails`: `f(.., (uint32_t)(*(uint64_u *)p ..), g(p))`, the load
-after the call in the code; the AST check found it). Everything else is a variable assigned where
-the instruction stands.
+after the call in the code; the AST check found it). The other way round, a snapshot entry the
+text hides is no operand of the statement and no longer keeps a call out of it. On exports this
+changed 1 of 1,646 functions of `sqlite-gcc-O2`, 67 of 112,712 of OpenTTD and 167 of 137,813 of
+Godot, both ways. Everything else is a variable assigned where the instruction stands.
 
 ## 4. Out of SSA
 
