@@ -91,8 +91,8 @@ pub(crate) fn c_wide_string(out: &mut String, bytes: &[u8]) {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     out.push_str("u\"");
     let mut after_hex = false;
-    for pair in bytes.chunks_exact(2) {
-        let unit = u16::from_le_bytes([pair[0], pair[1]]);
+    for pair in bytes.as_chunks::<2>().0 {
+        let unit = u16::from_le_bytes(*pair);
         if after_hex && u8::try_from(unit).is_ok_and(|b| b.is_ascii_hexdigit()) {
             out.push_str("\" u\"");
         }
