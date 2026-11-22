@@ -147,3 +147,37 @@ fn a_two_level_switch_dispatched_from_two_guarded_ways() {
     assert!(graph.table(id).bound_proven);
     assert!(is_function(&program, at[10]), "the leaf behind the tables: {:?}", program.diagnostics());
 }
+
+/// Code outside every `.pdata` range of a PE image is unwound as a leaf (the return address at
+/// `[rsp]`), so a function found there by the gap scan is entered at depth 0, and its jump
+/// through a method pointer is a tail call (MSVC's vcall thunk `mov rax, [rcx]; jmp [rax+8]`).
+/// Without `.pdata` nothing is known about that depth and the jump stays unresolved.
+#[test]
+fn code_outside_every_unwind_range_is_entered_at_depth_zero() {
+    let (text, at) = asm_at(PE_TEXT, |a| -> R {
+        let mut l: Vec<CodeLabel> = (0..2).map(|_| a.create_label()).collect();
+        a.set_label(&mut l[0])?;
+        a.push(rbx)?;
+        a.sub(rsp, 0x20)?;
+        a.call(qword_ptr(rcx))?;
+        a.add(rsp, 0x20)?;
+        a.pop(rbx)?;
+        a.ret()?;
+        a.int3()?;
+        a.int3()?;
+        // 1: reached by nothing but the gap scan
+        a.set_label(&mut l[1])?;
+        a.mov(rax, qword_ptr(rcx))?;
+        a.jmp(qword_ptr(rax + 8))?;
+        Ok(l)
+    });
+    let records = [Unwind { start: at[0], end: at[1] - 2, prolog: 5, codes: &PROLOGUE }];
+    for (records, tail) in [(&records[..], true), (&[][..], false)] {
+        let image = mini_pe_chained(&text, records, &[], at[0]);
+        let program = run(&image);
+        check_graphs(&image, &program);
+        let thunk = ends(&graph_at(&program, at[1]));
+        let expected = if tail { BlockEnd::TailCall { target: None } } else { BlockEnd::IndirectJump };
+        assert_eq!(thunk, [(at[1], expected)], "with .pdata: {tail}");
+    }
+}

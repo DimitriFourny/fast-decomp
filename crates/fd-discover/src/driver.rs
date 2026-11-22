@@ -119,6 +119,9 @@ pub(crate) struct Driver<'a, I: Isa> {
     /// by its static control flow (exception landing pads, cases of an unresolved jump table):
     /// no function is made of it.
     hint_ranges: Vec<(u32, u32)>,
+    /// A PE image with `.pdata`: code outside every unwind range is unwound as a leaf, with the
+    /// return address at `[rsp]` (see `entry_depth_outside_records`).
+    leaf_unwinding: bool,
     /// Candidate bytes that were tried and rejected.
     junk: Bits,
     /// Code that directly follows a call proven not to return and that nothing else reaches:
@@ -187,6 +190,9 @@ impl<'a, I: Isa> Driver<'a, I> {
             handler_ranges,
             unwind_unreliable: image.warnings().iter().any(|w| w.table == Table::Unwind),
             stub_ranges,
+            leaf_unwinding: image.format() == Format::Pe
+                && options.use_hints
+                && image.function_hints().iter().any(|h| h.source == HintSource::Pdata),
             hint_ranges,
             junk,
             dead,
@@ -786,7 +792,8 @@ impl<'a, I: Isa> Driver<'a, I> {
             self.add_function(head, Source::SharedTail, Evidence::Hinted);
             self.mark_shared(head);
             // Shared code may run on the frames of the functions that reach it.
-            self.ctx.entry_depth.entry(head).or_insert(depth::UNKNOWN);
+            let at = self.entry_depth_outside_records(head);
+            self.ctx.entry_depth.entry(head).or_insert(at);
         }
         self.dirty.extend(sharers.iter().map(|(id, _)| *id).filter(|id| !misaligned.contains(id)));
         true
@@ -899,6 +906,16 @@ impl<'a, I: Isa> Driver<'a, I> {
         self.ctx.data = data;
     }
 
+    /// The stack depth at an entry that nothing but its code evidences. Unknown, except in a PE
+    /// image with `.pdata` for an address outside every unwind range: the Win64 unwinder takes
+    /// such code to be a leaf, with the return address at `[rsp]` and every nonvolatile register
+    /// untouched (code that ran there with a frame on the stack could not be unwound through, and
+    /// the ABI requires a function table entry for every function that allocates stack, saves a
+    /// register or calls), so it is entered at depth 0.
+    fn entry_depth_outside_records(&self, rva: u32) -> i32 {
+        if self.leaf_unwinding && range_containing(&self.hint_ranges, rva).is_none() { 0 } else { depth::UNKNOWN }
+    }
+
     /// In an image without relocations any data word may look like a code address; ask for a
     /// sign that a function starts there.
     fn plausible_start(&self, rva: u32) -> bool {
@@ -974,7 +991,8 @@ impl<'a, I: Isa> Driver<'a, I> {
                 self.add_function(rva, source, Evidence::Weak);
                 // A stored address is not always entered by a call (the targets of a label
                 // array run on the frame of the code that jumps to them).
-                self.ctx.entry_depth.insert(rva, depth::UNKNOWN);
+                let at = self.entry_depth_outside_records(rva);
+                self.ctx.entry_depth.insert(rva, at);
             }
             self.settle();
         }
@@ -1043,7 +1061,8 @@ impl<'a, I: Isa> Driver<'a, I> {
             for rva in accepted {
                 self.add_function(rva, Source::GapScan, Evidence::Weak);
                 // Nothing says how such code is entered.
-                self.ctx.entry_depth.insert(rva, depth::UNKNOWN);
+                let at = self.entry_depth_outside_records(rva);
+                self.ctx.entry_depth.insert(rva, at);
             }
             self.settle();
         }
