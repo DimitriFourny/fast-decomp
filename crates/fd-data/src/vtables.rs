@@ -154,6 +154,13 @@ impl Vtables {
         if let Some(start) = run_start {
             push_run(start, next, &mut out);
         }
+        // The layout of a table without RTTI is two words; in an image with no sign of C++ a run
+        // of function pointers behind two zero words is a C structure of callbacks.
+        if !is_cplusplus(view, &out) {
+            for table in &mut out.tables {
+                table.evidence.0 &= !Evidence::LAYOUT.0;
+            }
+        }
         out.index();
         out
     }
@@ -197,6 +204,18 @@ impl Vtables {
             self.tables[t].evidence.0 |= Evidence::STORED.0;
         }
     }
+}
+
+/// Whether the image shows C++: a table with a symbol or RTTI, a mangled symbol or import, or
+/// an import of the C++ runtime.
+fn is_cplusplus(view: &View<'_>, tables: &Vtables) -> bool {
+    let strong = Evidence(Evidence::SYMBOL.0 | Evidence::RTTI.0 | Evidence::MSVC.0);
+    tables.tables.iter().any(|t| t.evidence.0 & strong.0 != 0)
+        || view.symbols().iter().any(|s| s.name.starts_with("_Z"))
+        || view
+            .runtime_slots_in(0, u64::MAX)
+            .iter()
+            .any(|(_, name)| name.starts_with("_Z") || name.starts_with("__cxa_") || name.starts_with("??"))
 }
 
 /// The words that may be table entries, in address order: in data that is not writable.
@@ -398,7 +417,10 @@ mod tests {
         // [0][0][f0][f1] [0x7fff (no function)] [-16][0][f2]
         let words = [0, 0, 0x1000, 0x1010, 0x7fff, (-16i64) as u64, 0, 0x1020];
         let (bytes, slots) = image(&words, &[(2, 0x1000), (3, 0x1010), (7, 0x1020)], &[]);
-        let view = view(&bytes, &slots);
+        let c_view = view(&bytes, &slots);
+        // In a C image the layout is no evidence.
+        assert!(Vtables::find(&c_view).tables.iter().all(|t| t.evidence.is_empty()));
+        let view = c_view.with_import_slot(0x9000, "__cxa_pure_virtual");
         let tables = Vtables::find(&view);
         assert_eq!(tables.tables.len(), 2);
         let (a, b) = (&tables.tables[0], &tables.tables[1]);
@@ -475,10 +497,13 @@ mod tests {
     fn without_relocations_raw_words_are_pointers() {
         let words = [0u64, 0, 0x1000, 0x1020];
         let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-        let view = view(&bytes, &[]);
+        let view = view(&bytes, &[]).with_symbol(0x9000, 0, "_ZN4Base1fEv", false);
         let tables = Vtables::find(&view);
         assert_eq!(tables.tables.len(), 1);
-        assert_eq!((tables.tables[0].va, tables.tables[0].len), (0x2010, 2));
+        assert_eq!(
+            (tables.tables[0].va, tables.tables[0].len, tables.tables[0].evidence),
+            (0x2010, 2, Evidence::LAYOUT)
+        );
     }
 
     #[test]

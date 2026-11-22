@@ -162,3 +162,45 @@ fn a_worker_allocates_little_on_the_corpus() {
         assert!(allocations <= functions, "{name}: {allocations} allocations for {functions} functions");
     }
 }
+
+/// Deliberate mutation of the constant memory (the first byte of every answer flipped): the
+/// equivalence check of `--verify`, which reads the image's bytes again, catches every function
+/// whose fold the mutation changed.
+#[test]
+fn a_wrong_fold_fails_verification() {
+    if !fd_testkit::cc::cc_available() {
+        eprintln!("skipped: no host cc");
+        return;
+    }
+    let source = "__attribute__((weak)) const double scale = 0.5;\n\
+                  __attribute__((weak)) const int table[4] = {10, 20, 30, 40};\n\
+                  __attribute__((noinline)) double half(double x) { return x * scale; }\n\
+                  __attribute__((noinline)) int third(void) { return table[2]; }\n\
+                  int main(int argc, char **argv) { (void)argv; return (int)half(argc) + third(); }\n";
+    let path = fd_testkit::cc::compile_c(source, &["-O2"]).expect("compile");
+    let session = crate::open(path, &Options { jobs: 1, ..Options::default() }).expect("open");
+    let _guard = PANIC_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            LIE.store(false, Ordering::Relaxed);
+        }
+    }
+    let _reset = Reset;
+    let options = RunOptions {
+        func: crate::FuncOptions { verify: Some(crate::VerifyOptions::default()), ..Default::default() },
+        ..RunOptions::default()
+    };
+    let honest = session.run(&options, &mut MemorySink::default()).expect("run");
+    assert_eq!(honest.verify_failures(), 0);
+    assert!(honest.loads_folded >= 2);
+    LIE.store(true, Ordering::Relaxed);
+    let mut sink = MemorySink::default();
+    let lying = session.run(&options, &mut sink).expect("run");
+    for name in ["half", "third"] {
+        let id = session.select(crate::Selector::Name(name)).expect(name);
+        let text = sink.text(id).expect("text");
+        assert!(text.contains("state verify-failed") && text.contains("verify(equiv)"), "{name}:\n{text}");
+    }
+    assert!(lying.verify_failures() >= 2);
+}

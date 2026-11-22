@@ -177,13 +177,17 @@ pub(crate) fn write_header(
         (premises.escape_floor, "P8(c) escape floor"),
         (premises.protector, "P9 stack protector removed"),
     ];
-    if used.iter().any(|&(on, _)| on) {
+    if used.iter().any(|&(on, _)| on) || stats.loads_folded > 0 {
         out.push_str(" * premises:");
         let mut first = true;
         for (_, note) in used.iter().filter(|&&(on, _)| on) {
             out.push_str(if first { " " } else { "; " });
             out.push_str(note);
             first = false;
+        }
+        if stats.loads_folded > 0 {
+            out.push_str(if first { " " } else { "; " });
+            let _ = write!(out, "P5 {} loads from read-only memory folded", stats.loads_folded);
         }
         out.push('\n');
     }

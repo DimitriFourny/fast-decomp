@@ -95,41 +95,37 @@ const HEADER_TEXT: usize = 60;
 /// [`HEADER_LIMIT`] each), and the vtable slots that hold it.
 pub(crate) fn write_header_lines(out: &mut String, ctx: DataCtx<'_>, entry: Va, uses: &[Use]) {
     let view = ctx.view;
-    let mut strings = Vec::new();
-    let mut globals = Vec::new();
-    for u in uses {
-        match classify(view, u.va, u.kinds, u.widths) {
-            Target::String(s) => strings.push(s),
-            Target::Global(_) => globals.push(u),
-            Target::Other => {}
-        }
-    }
-    if !strings.is_empty() {
+    // Two passes over the uses rather than lists: a header allocates nothing.
+    let class = |u: &&Use| classify(view, u.va, u.kinds, u.widths);
+    let strings = || {
+        uses.iter().filter_map(move |u| match class(&u) {
+            Target::String(s) => Some(s),
+            _ => None,
+        })
+    };
+    let globals = || uses.iter().filter(move |u| matches!(class(u), Target::Global(_)));
+    let n = strings().count();
+    if n > 0 {
         out.push_str(" * strings:\n");
-        for s in strings.iter().take(HEADER_LIMIT) {
+        for s in strings().take(HEADER_LIMIT) {
             let _ = write!(out, " *   {} ", Va(s.va));
-            let mut text = String::new();
-            quoted(
-                &mut text,
-                view.bytes_from(s.va).get(..s.len as usize).unwrap_or(&[]),
-                s.encoding,
-                HEADER_TEXT,
-            );
-            comment(out, text);
+            let text = view.bytes_from(s.va).get(..s.len as usize).unwrap_or(&[]);
+            comment(out, Quoted(text, s.encoding, HEADER_TEXT));
             out.push('\n');
         }
-        more(out, strings.len());
+        more(out, n);
     }
-    if !globals.is_empty() {
+    let n = globals().count();
+    if n > 0 {
         out.push_str(" * globals:\n");
-        for u in globals.iter().take(HEADER_LIMIT) {
+        for u in globals().take(HEADER_LIMIT) {
             let _ = write!(out, " *   {} ", Va(u.va));
             comment(out, GlobalName(view, u.va));
             out.push(' ');
             access(out, u.kinds, u.widths);
             out.push('\n');
         }
-        more(out, globals.len());
+        more(out, n);
     }
     let mut slots = ctx.statics.vtables.slots_of(entry.0).peekable();
     if slots.peek().is_some() {
@@ -210,30 +206,36 @@ impl std::fmt::Display for TableName<'_, '_> {
 
 /// `"text"` (`u"…"` for UTF-16) with C escapes, cut after `limit` characters (`...` marks a cut).
 pub fn quoted(out: &mut String, text: &[u8], encoding: Encoding, limit: usize) {
-    if encoding == Encoding::Utf16 {
-        out.push('u');
-    }
-    out.push('"');
-    let mut n = 0;
-    for c in fd_data::strings::chars(text, encoding) {
-        if n == limit {
-            out.push_str("...");
-            break;
+    let _ = write!(out, "{}", Quoted(text, encoding, limit));
+}
+
+/// See [`quoted`].
+struct Quoted<'a>(&'a [u8], Encoding, usize);
+
+impl std::fmt::Display for Quoted<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Quoted(text, encoding, limit) = *self;
+        if encoding == Encoding::Utf16 {
+            f.write_str("u")?;
         }
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
-            '\r' => out.push_str("\\r"),
-            c if (c as u32) < 0x20 || c == '\u{7f}' => {
-                let _ = write!(out, "\\x{:02x}", c as u32);
+        f.write_str("\"")?;
+        for (n, c) in fd_data::strings::chars(text, encoding).enumerate() {
+            if n == limit {
+                f.write_str("...")?;
+                break;
             }
-            c => out.push(c),
+            match c {
+                '"' => f.write_str("\\\"")?,
+                '\\' => f.write_str("\\\\")?,
+                '\n' => f.write_str("\\n")?,
+                '\t' => f.write_str("\\t")?,
+                '\r' => f.write_str("\\r")?,
+                c if (c as u32) < 0x20 || c == '\u{7f}' => write!(f, "\\x{:02x}", c as u32)?,
+                c => write!(f, "{c}")?,
+            }
         }
-        n += 1;
+        f.write_str("\"")
     }
-    out.push('"');
 }
 
 // ---- the export's data files ---------------------------------------------------------------
