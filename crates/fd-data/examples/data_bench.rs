@@ -12,7 +12,12 @@ fn main() {
         eprintln!("usage: data_bench FILE [--threads N]");
         std::process::exit(2);
     };
-    let threads = args.iter().position(|a| a == "--threads").and_then(|i| args.get(i + 1)).and_then(|n| n.parse().ok()).unwrap_or(0);
+    let threads = args
+        .iter()
+        .position(|a| a == "--threads")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0);
     let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().expect("pool");
     let image = fd_image::Image::open(path).expect("load");
     let clock = Instant::now();

@@ -250,7 +250,7 @@ pointer tables.
   `20GodotPhysicsServer3D`, `24PhysicsServer3DExtension` (227), `17RendererSceneCull` (214).
 
 **Validity.** `fast-decomp selfcheck` (every checker, V3 with the fixed memory): 0 failures and 0
-internal errors on the 11 x86-64 binaries of `small/` and the 11 of `bin/`, and on a 20,000-function
+internal errors on the 6 x86-64 binaries of `small/` and the 11 of `bin/`, and on a 20,000-function
 sample of godot (2.75 M machine instructions, 124 s).
 
 **Cost.** godot, 6 jobs, through `tools/heavy -m 6G`, against `main` at 8dab1a8, two alternating

@@ -71,7 +71,9 @@ pub fn scan(view: &View<'_>) -> Vec<Run> {
     // Pieces of about `CHUNK` bytes, cut right after a terminator, where both scans are in their
     // initial state: the pieces are scanned in parallel with the result of one sequential pass.
     let mut pieces: Vec<(u64, &[u8], Encoding)> = Vec::new();
-    for section in view.sections().iter().filter(|s| matches!(s.kind, SectionKind::ReadOnlyData | SectionKind::Data)) {
+    for section in
+        view.sections().iter().filter(|s| matches!(s.kind, SectionKind::ReadOnlyData | SectionKind::Data))
+    {
         let bytes = view.bytes_from(section.va);
         let bytes = &bytes[..bytes.len().min(section.size as usize)];
         for encoding in [Encoding::Utf8, Encoding::Utf16] {
@@ -319,9 +321,12 @@ mod tests {
             }
         }
         let base = 0x1001;
-        let view = View::new(0)
-            .with_region(base, bytes.len() as u64, &bytes, Perm::R)
-            .with_section(".rodata", base, bytes.len() as u64, SectionKind::ReadOnlyData);
+        let view = View::new(0).with_region(base, bytes.len() as u64, &bytes, Perm::R).with_section(
+            ".rodata",
+            base,
+            bytes.len() as u64,
+            SectionKind::ReadOnlyData,
+        );
         let mut sequential = Vec::new();
         utf8_runs(base, &bytes, &mut sequential);
         utf16_runs(base, &bytes, &mut sequential);

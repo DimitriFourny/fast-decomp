@@ -248,7 +248,10 @@ fn code_pointer_words(view: &View<'_>) -> Vec<u64> {
         // Pointer slots and import slots of pure-virtual helpers, merged in address order.
         let mut merged: Vec<u64> = view.pointer_slots().iter().map(|s| s.slot).collect();
         merged.extend(
-            view.runtime_slots_in(0, u64::MAX).iter().filter(|(_, name)| PURE_VIRTUAL.contains(name)).map(|&(slot, _)| slot),
+            view.runtime_slots_in(0, u64::MAX)
+                .iter()
+                .filter(|(_, name)| PURE_VIRTUAL.contains(name))
+                .map(|&(slot, _)| slot),
         );
         merged.par_sort_unstable();
         merged.dedup();
@@ -262,7 +265,9 @@ fn code_pointer_words(view: &View<'_>) -> Vec<u64> {
     };
     const WORDS: u64 = 1 << 17;
     let mut pieces: Vec<(u64, u64)> = Vec::new();
-    for s in view.sections().iter().filter(|s| matches!(s.kind, SectionKind::ReadOnlyData | SectionKind::Data)) {
+    for s in
+        view.sections().iter().filter(|s| matches!(s.kind, SectionKind::ReadOnlyData | SectionKind::Data))
+    {
         let mut at = s.va.next_multiple_of(8);
         while at.saturating_add(8) <= s.end() {
             let end = at.saturating_add(8 * WORDS).min(s.end());
