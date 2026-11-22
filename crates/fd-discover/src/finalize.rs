@@ -147,6 +147,8 @@ impl<I: Isa> Driver<'_, I> {
             caller_start: Vec::new(),
             callers: Vec::new(),
             import_sites: Vec::new(),
+            func_index: Default::default(),
+            site_index: Default::default(),
             funclets,
             thunks: forwarders,
             diagnostics: Vec::new(),
@@ -264,6 +266,7 @@ impl<I: Isa> Driver<'_, I> {
         }
         program.diagnostics.sort_by_key(|d| (d.va, d.code));
         program.stats = stats;
+        program.index();
         timings.add("discover.build program", start.elapsed().as_secs_f64());
         (program, timings)
     }
