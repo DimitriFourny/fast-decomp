@@ -85,6 +85,16 @@ frees]`), folded code (` * class: one body in the slots of unrelated classes …
 replace the data stage's ` * known as (from vtables, not a symbol)` and ` * installs the vtable
 of` lines.
 
+**Classes in the text** (CLASSES.md part 2, `classtypes.rs`, `classdecl.rs`, `vcalls.rs`). The
+session's `ClassTypes` (built after the class model: C names, vtable types and their slot names,
+overlays, and each function's `this` class) gives the type stage `TypeContext::this_class` and
+the class model (`ClassFacts`), the facts their class layouts' vtable pointers, virtual calls and
+`this` casts, and the end of the run the class section of `types.h`. Each function's virtual call
+sites (`FuncOutput::vcalls`) are indexed after the bottom-up pass (`Session::vcall_index`): a
+site whose printed arguments differ from its implementations' parameters puts its function into
+the second pass (with `Worker::virtual_args`), and after the data files the sink adds each
+method's virtual callers to its header (`Sink::annotate`).
+
 **Data** ([DATA.md](DATA.md), `data.rs`). A run (and `decompile_one`, `ir_text`) builds the
 image's `fd_data::View` and, once per session, its `Statics` (string runs, vtable runs) before
 the function phase and hands the worker a `DataCtx`. The simplifier folds loads through
@@ -295,7 +305,9 @@ memory peak low: after return demand the workers and the demand records are drop
 per-function statistics are summed (their records go), the data index is built (the data uses
 go), and only then are the structures merged (godot: peak RSS 1.34 GB before, 0.96 GB after).
 
-`Sink`: `start(session, functions, workers)`, `function(worker, entry, text)` (concurrent, any
+`Sink::annotate(session, entry, lines)` (after `types`, before `finish`) adds header lines known
+only at the end (a method's virtual callers): `DirSink` rewrites the file, `FileSink` splices them
+while copying, `MemorySink` keeps the new text. `Sink`: `start(session, functions, workers)`, `function(worker, entry, text)` (concurrent, any
 order), `replace(worker, entry, text, old_len)` (return demand's second texts, after every
 `function` call), `data(session, index) -> bytes` (default: nothing), `types(session,
 declarations)` (the merged structure declarations of the image, once, after `data` and before

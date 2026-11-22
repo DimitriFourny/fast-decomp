@@ -144,6 +144,13 @@ contribute their records too (a function whose result became `void` numbers that
 local one). A library record keeps its name (`struct tm`), its size and, as comments, the names of
 its members at the recovered fields.
 
+**Classes** (CLASSES.md part 2). A class tag (`Tag::class(id)`, bit 63 set) names the layout of
+a C++ class: the view of a method's `this`, of an object whose vtable pointer the function
+stores, and of a value passed as `this` to a method whose fields fit the class's known size. The
+merge treats it like any tag, except that two classes are never merged (`refused_classes`) and
+a component with a class is named after it. The pipeline turns class components into class
+layouts (`classdecl.rs`: ownership by the primary chain, sizes, macro chains).
+
 ## 3a. Kind demand (`demand.rs`, `infer.rs`)
 
 Results are typed bottom-up, but a loaded field returned unchanged (`return p->db`) is a pointer
@@ -212,6 +219,10 @@ records, results, links, the merge's compatibility test, Steensgaard across func
 order independence, field names, kind demand. The fixture's `bump` (`p->w = p->w * 2 + p->key`)
 checks the float member end to end (declared, written as a `double`, compiled and run). `types.h`
 of SQLite compiles (`gcc -fsyntax-only -Wall`).
+
+**Virtual calls** (`vcalls.rs`): `Types::vcalls` lists the calls through a vtable slot (object,
+vtable pointer offset, slot, the object's class, a proven receiver); a function's text declares
+no class layout, only a one-line reminder of the fields it uses (CLASSES.md section 13).
 
 ## 5. `Summary` additions
 

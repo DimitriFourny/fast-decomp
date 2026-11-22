@@ -45,6 +45,12 @@ pub(super) struct ShapeScratch {
 }
 
 impl ShapeScratch {
+    /// No class has a view (for a function whose views are not built).
+    pub(super) fn clear_views(&mut self, n: usize) {
+        self.view.clear();
+        self.view.resize(n, u32::MAX);
+    }
+
     pub(super) fn view_of(&self, root: u32) -> Option<u32> {
         self.view.get(root as usize).copied().filter(|&v| v != u32::MAX)
     }
@@ -116,6 +122,9 @@ pub(super) fn views(func: &Function, abi: &AbiDesc, ctx: &TypeContext, s: &mut T
     sh.candidates.extend(accesses.iter().map(|a| a.root));
     sh.candidates.extend(s.adopted.iter().map(|a| a.0.as_u32()));
     sh.candidates.extend(s.records.iter().map(|a| a.0.as_u32()));
+    // `this` of a method has its class's layout even when the function accesses nothing.
+    let this = s.this_value.map(|(v, class)| (find(&mut s.parent, v.as_u32()), class));
+    sh.candidates.extend(this.map(|t| t.0));
     sh.candidates.sort_unstable();
     sh.candidates.dedup();
 
@@ -146,6 +155,10 @@ pub(super) fn views(func: &Function, abi: &AbiDesc, ctx: &TypeContext, s: &mut T
     let mut locals = 0u16;
     for ci in 0..sh.candidates.len() {
         let root = sh.candidates[ci];
+        // A vtable pointer of a virtual call: the table is the class's, not a structure.
+        if s.vptr_roots.binary_search(&root).is_ok() {
+            continue;
+        }
         let flags = s.flags[root as usize];
         let (vt, _) = decide(flags, 64);
         if vt.kind != Kind::Ptr || flags & ORIGIN == 0 && flags & RETURNED == 0 {
@@ -171,6 +184,32 @@ pub(super) fn views(func: &Function, abi: &AbiDesc, ctx: &TypeContext, s: &mut T
         let adopted = s.adopted[tags.clone()].first().map_or(Tag::NONE, |t| t.1);
         let record =
             s.records.get(s.records.partition_point(|r| r.0 < key)).filter(|r| r.0 == key).map(|r| r.1);
+        // A class (CLASSES.md part 2): `this` by the function's roles, else an object whose
+        // vtable pointer the function installs, else a value passed as `this` to a method or
+        // structor of a class (the smallest such tag) whose fields all lie inside the class's
+        // known size, or that has none. The first two are the object's own class, and its
+        // fields are evidence about the class's layout, whatever their pattern; the last is
+        // only a lower bound (a derived class's destructor passes `this` to its base's), so a
+        // value with fields beyond it keeps its own structure and the whole-program merge
+        // decides.
+        let class = this
+            .filter(|t| t.0 == root)
+            .map(|t| Tag::class(t.1))
+            .or_else(|| stored_class(func, ctx, group).map(Tag::class))
+            .or_else(|| {
+                let adopted = s.adopted[tags.clone()].iter().map(|t| t.1);
+                adopted.filter(|t| t.class_id().is_some()).find(|t| distinct == 0 || fits(ctx, *t, group))
+            });
+        if let Some(class) = class {
+            out.merges.extend(
+                s.adopted[tags.clone()].iter().filter(|t| t.1.class_id().is_none()).map(|t| (class, t.1)),
+            );
+            if this.is_none_or(|t| t.0 != root) {
+                out.stats.adopted += 1;
+            }
+            push_view(func, ctx, s, &mut sh, out, root, group, class, None);
+            continue;
+        }
         if !field_like && adopted.is_none() && record.is_none() {
             continue;
         }
@@ -226,92 +265,7 @@ pub(super) fn views(func: &Function, abi: &AbiDesc, ctx: &TypeContext, s: &mut T
                 None => continue,
             }
         };
-        let view = out.views.len() as u32;
-        sh.view[root as usize] = view;
-        let f0 = out.fields.len() as u32;
-        let mut i = 0;
-        while i < group.len() {
-            let a = group[i];
-            if a.stride != 0 || !(0..MAX_OFFSET).contains(&a.offset) {
-                i += 1;
-                continue;
-            }
-            let mut field = Field {
-                offset: a.offset as u32,
-                bits: a.bits,
-                kind: Kind::Unknown,
-                read: false,
-                written: false,
-                pointee: None,
-                name: None,
-            };
-            let mut kinds = Kind::Unknown;
-            let mut mixed = false;
-            let mut j = i;
-            while j < group.len()
-                && group[j].stride == 0
-                && group[j].offset == a.offset
-                && group[j].bits == a.bits
-            {
-                let b = group[j];
-                let value_root = find(&mut s.parent, b.value.as_u32());
-                let vf = if is_const(func, b.value) { 0 } else { s.flags[value_root as usize] };
-                let (mut vk, _) = decide(vf, u32::from(b.bits));
-                // A constant address stored there (a vtable, a global's address): a pointer.
-                if b.write && b.bits == 64 && is_const_address(func, ctx, b.value) {
-                    vk.kind = Kind::Ptr;
-                }
-                if vk.kind != Kind::Unknown {
-                    mixed |= kinds != Kind::Unknown && kinds != vk.kind;
-                    kinds = vk.kind;
-                }
-                if b.write {
-                    field.written = true;
-                } else {
-                    field.read = true;
-                }
-                if b.bits == 64 && !is_const(func, b.value) && vf & (POINTER | PTR_LIKELY) != 0 {
-                    sh.pointees.push((out.fields.len() as u32, value_root));
-                }
-                j += 1;
-            }
-            field.kind = if mixed { Kind::Unknown } else { kinds };
-            if let Some((_, rec)) = library {
-                let records = ctx.records.map(|r| r.fields(rec)).unwrap_or(&[]);
-                field.name =
-                    records.iter().find(|f| f.offset == field.offset && f.bits == field.bits).map(|f| f.name);
-            }
-            out.fields.push(field);
-            i = j;
-        }
-        let a0 = out.arrays.len() as u32;
-        for a in group.iter().filter(|a| a.stride != 0) {
-            let entry = ArrayAccess { offset: a.offset, stride: a.stride, bits: a.bits };
-            if out.arrays[a0 as usize..].last() != Some(&entry) {
-                out.arrays.push(entry);
-            }
-        }
-        out.arrays[a0 as usize..].sort_unstable_by_key(|a| (a.offset, a.stride, a.bits));
-        let mut arrays_end = a0 as usize;
-        for k in a0 as usize..out.arrays.len() {
-            if k == a0 as usize || out.arrays[k] != out.arrays[arrays_end - 1] {
-                out.arrays[arrays_end] = out.arrays[k];
-                arrays_end += 1;
-            }
-        }
-        out.arrays.truncate(arrays_end);
-        let size = library.map_or(0, |(_, rec)| rec.size);
-        out.views.push(StructView {
-            tag,
-            fields: (f0, out.fields.len() as u32 - f0),
-            arrays: (a0, out.arrays.len() as u32 - a0),
-            size,
-        });
-        out.stats.views += 1;
-        out.stats.fields += out.fields.len() as u32 - f0;
-        if library.is_some() {
-            out.stats.library_views += 1;
-        }
+        push_view(func, ctx, s, &mut sh, out, root, group, tag, library);
     }
     for &(field, root) in &sh.pointees {
         let view = sh.view.get(root as usize).copied().filter(|&v| v != u32::MAX);
@@ -325,6 +279,107 @@ pub(super) fn views(func: &Function, abi: &AbiDesc, ctx: &TypeContext, s: &mut T
     out.merges.dedup();
     s.accesses = accesses;
     s.shapes = sh;
+}
+
+/// Appends the view of class `root` with the fields of its accesses `group`.
+#[allow(clippy::too_many_arguments)]
+fn push_view(
+    func: &Function,
+    ctx: &TypeContext,
+    s: &mut TypeScratch,
+    sh: &mut ShapeScratch,
+    out: &mut Types,
+    root: u32,
+    group: &[Access],
+    tag: Tag,
+    library: Option<(u32, &super::Record)>,
+) {
+    let view = out.views.len() as u32;
+    sh.view[root as usize] = view;
+    let f0 = out.fields.len() as u32;
+    let mut i = 0;
+    while i < group.len() {
+        let a = group[i];
+        if a.stride != 0 || !(0..MAX_OFFSET).contains(&a.offset) {
+            i += 1;
+            continue;
+        }
+        let mut field = Field {
+            offset: a.offset as u32,
+            bits: a.bits,
+            kind: Kind::Unknown,
+            read: false,
+            written: false,
+            pointee: None,
+            name: None,
+        };
+        let mut kinds = Kind::Unknown;
+        let mut mixed = false;
+        let mut j = i;
+        while j < group.len()
+            && group[j].stride == 0
+            && group[j].offset == a.offset
+            && group[j].bits == a.bits
+        {
+            let b = group[j];
+            let value_root = find(&mut s.parent, b.value.as_u32());
+            let vf = if is_const(func, b.value) { 0 } else { s.flags[value_root as usize] };
+            let (mut vk, _) = decide(vf, u32::from(b.bits));
+            // A constant address stored there (a vtable, a global's address): a pointer.
+            if b.write && b.bits == 64 && is_const_address(func, ctx, b.value) {
+                vk.kind = Kind::Ptr;
+            }
+            if vk.kind != Kind::Unknown {
+                mixed |= kinds != Kind::Unknown && kinds != vk.kind;
+                kinds = vk.kind;
+            }
+            if b.write {
+                field.written = true;
+            } else {
+                field.read = true;
+            }
+            if b.bits == 64 && !is_const(func, b.value) && vf & (POINTER | PTR_LIKELY) != 0 {
+                sh.pointees.push((out.fields.len() as u32, value_root));
+            }
+            j += 1;
+        }
+        field.kind = if mixed { Kind::Unknown } else { kinds };
+        if let Some((_, rec)) = library {
+            let records = ctx.records.map(|r| r.fields(rec)).unwrap_or(&[]);
+            field.name =
+                records.iter().find(|f| f.offset == field.offset && f.bits == field.bits).map(|f| f.name);
+        }
+        out.fields.push(field);
+        i = j;
+    }
+    let a0 = out.arrays.len() as u32;
+    for a in group.iter().filter(|a| a.stride != 0) {
+        let entry = ArrayAccess { offset: a.offset, stride: a.stride, bits: a.bits };
+        if out.arrays[a0 as usize..].last() != Some(&entry) {
+            out.arrays.push(entry);
+        }
+    }
+    out.arrays[a0 as usize..].sort_unstable_by_key(|a| (a.offset, a.stride, a.bits));
+    let mut arrays_end = a0 as usize;
+    for k in a0 as usize..out.arrays.len() {
+        if k == a0 as usize || out.arrays[k] != out.arrays[arrays_end - 1] {
+            out.arrays[arrays_end] = out.arrays[k];
+            arrays_end += 1;
+        }
+    }
+    out.arrays.truncate(arrays_end);
+    let size = library.map_or(0, |(_, rec)| rec.size);
+    out.views.push(StructView {
+        tag,
+        fields: (f0, out.fields.len() as u32 - f0),
+        arrays: (a0, out.arrays.len() as u32 - a0),
+        size,
+    });
+    out.stats.views += 1;
+    out.stats.fields += out.fields.len() as u32 - f0;
+    if library.is_some() {
+        out.stats.library_views += 1;
+    }
 }
 
 /// Elements of an array rather than fields (`argv[1]` next to `argv[i]`): the base is also
@@ -348,6 +403,33 @@ fn array_like(s: &mut TypeScratch, root: u32, group: &[Access]) -> bool {
         && group
             .iter()
             .any(|a| a.stride != 0 && i64::from(a.stride) == width && i64::from(a.bits / 8) == width)
+}
+
+/// Every constant-offset access of `group` lies inside the known size of class `tag`.
+fn fits(ctx: &TypeContext, tag: Tag, group: &[Access]) -> bool {
+    let Some(size) = tag.class_id().and_then(|c| ctx.classes?.size(c)) else { return false };
+    group
+        .iter()
+        .filter(|a| a.stride == 0)
+        .all(|a| a.offset >= 0 && a.offset.saturating_add(i64::from(a.bits / 8)) <= i64::from(size))
+}
+
+/// The class of an object whose vtable pointer (offset 0) the function stores a constant
+/// vtable address into: the most derived of the classes stored (a constructor stores its
+/// bases' tables first, a destructor last); none when they are unrelated.
+fn stored_class(func: &Function, ctx: &TypeContext, group: &[Access]) -> Option<u32> {
+    let classes = ctx.classes?;
+    let mut best: Option<u32> = None;
+    for a in group.iter().filter(|a| a.write && a.offset == 0 && a.bits == 64 && a.stride == 0) {
+        let Some(class) = func.const_u64(a.value).and_then(|c| classes.vtable_class(c)) else { continue };
+        best = match best {
+            None => Some(class),
+            Some(b) if classes.derives(class, b) => Some(class),
+            Some(b) if classes.derives(b, class) => Some(b),
+            Some(_) => return None,
+        };
+    }
+    best
 }
 
 /// `value` is a non-zero constant that the instruction it comes from materialises as an address

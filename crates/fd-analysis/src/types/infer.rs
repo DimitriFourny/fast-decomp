@@ -71,6 +71,11 @@ pub struct TypeScratch {
     used: Vec<bool>,
     /// The non-constant values the returns hand back in the result register.
     returned: Vec<Inst>,
+    /// The entry value of `this` and its class (`TypeContext::this_class`), and its register.
+    pub(super) this_value: Option<(Inst, u32)>,
+    pub(super) this_reg: Option<fd_ir::RegId>,
+    /// The classes of the vtable pointers of virtual calls (no structure views), sorted.
+    pub(super) vptr_roots: Vec<u32>,
 }
 
 impl TypeScratch {
@@ -141,12 +146,19 @@ pub fn analyze_types(
 ) {
     out.clear();
     summary.types = TypeShape::default();
-    if ctx.disabled || func.terminator(func.entry()).is_none() {
+    if func.terminator(func.entry()).is_none() {
         return;
     }
     let n = func.num_insts();
     s.parent.clear();
     s.parent.extend(0..n as u32);
+    if ctx.disabled {
+        // Without types the virtual calls are still calls through a slot (their receiver is
+        // the first argument); only their classes are unknown.
+        s.shapes.clear_views(n);
+        super::vcalls::virtual_calls(func, abi, s, out);
+        return;
+    }
     s.flags.clear();
     s.flags.resize(n, 0);
     s.accesses.clear();
@@ -166,6 +178,7 @@ pub fn analyze_types(
     call_evidence(func, abi, ctx, interface_ctx, interface, s);
     own_evidence(func, ctx, interface_ctx, s);
     demand_evidence(func, abi, ctx, interface, s);
+    this_evidence(func, abi, ctx, s);
     drop(t);
     let t = fd_core::phase!("types.memory");
     memory(func, s);
@@ -173,7 +186,9 @@ pub fn analyze_types(
     drop(t);
     let t = fd_core::phase!("types.fields");
     out.stats.field_rounds = shapes::unify_fields(func, s);
+    super::vcalls::virtual_calls(func, abi, s, out);
     shapes::views(func, abi, ctx, s, out);
+    super::vcalls::classes(s, out);
     drop(t);
     let _t = fd_core::phase!("types.outputs");
     outputs(func, abi, interface, s, out);
@@ -545,6 +560,32 @@ fn demand_evidence(
             s.mark(func, value, PTR_LIKELY);
         }
     }
+}
+
+/// The class model's `this` (CLASSES.md part 2): the first integer argument of a method, a
+/// constructor or a destructor points to an object of the class. Name-like evidence
+/// (`likely`): a conflict with what the code proves (a float) still makes an integer.
+fn this_evidence(func: &Function, abi: &AbiDesc, ctx: &TypeContext, s: &mut TypeScratch) {
+    s.this_value = None;
+    s.this_reg = None;
+    let Some(class) = ctx.this_class else { return };
+    let first = abi.int_args.first().and_then(|reg| entry_reg(s, reg.0).map(|v| (*reg, v)));
+    // A method returning a class or structure by value returns the address of its hidden
+    // result, which comes first: `this` is the next argument.
+    let returns_first =
+        first.is_some_and(|(_, v)| !s.returned.is_empty() && s.returned.iter().all(|&r| r == v));
+    let chosen = if ctx.return_slot_first && returns_first {
+        abi.int_args.get(1).and_then(|reg| entry_reg(s, reg.0).map(|v| (*reg, v)))
+    } else {
+        first
+    };
+    let Some((reg, value)) = chosen else { return };
+    if func.ty(value).bits() != 64 {
+        return;
+    }
+    s.mark(func, value, PTR_LIKELY);
+    s.this_value = Some((value, class));
+    s.this_reg = Some(reg);
 }
 
 /// What every direct call passes and how its result is used, by this function's own decisions:

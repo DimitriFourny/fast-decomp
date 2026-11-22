@@ -23,13 +23,28 @@ use std::fmt::Write;
 
 use fd_analysis::interface::{CalleeKind, Evidence, Interface, Loc, ResultKind, ValueClass};
 use fd_analysis::types::{Kind, Records, Tag, Types, ValueType, field_name};
+use fd_classes::{ClassId, ClassIndex};
 use fd_emit::{
     CallFact, Facts, FieldFact, ParamFact, ParamLoc, ResultFact, StructFact, TypeHint, UnsetArg, ValueFact,
+    VcallFact, VptrFact,
 };
+
+use crate::classtypes::ClassTypes;
 use fd_ir::{Inst, RegId};
 
-/// Per call: the call, its ranges in `args`, `results`, `unset`, `stores` and `narrow`, likely.
-type CallRanges = (Inst, [(u32, u32); 5], bool);
+/// Per call: the call, its ranges in `args`, `results`, `unset`, `stores` and `narrow`, likely,
+/// and what it is as a virtual call.
+type CallRanges = (Inst, [(u32, u32); 5], bool, Option<VcallFact>, Option<u32>);
+
+/// Per structure: its name's range in `names`, its fields' range in `fields`, its class.
+type StructEntry = ((u32, u32), (u32, u32), Option<ClassId>);
+
+/// What the class model adds to the facts (CLASSES.md part 2).
+#[derive(Clone, Copy)]
+pub(crate) struct ClassCtx<'a> {
+    pub index: &'a ClassIndex,
+    pub types: &'a ClassTypes,
+}
 
 /// Reused buffers of the conversion (one per worker): no allocation in steady state.
 #[derive(Default)]
@@ -47,8 +62,12 @@ pub(crate) struct FactBuffers {
     result: Vec<RegId>,
     result_fact: Option<(bool, Option<TypeHint>, u16)>,
     values: Vec<ValueFact<'static>>,
-    /// Per structure: its name's range in `names`, its fields' range in `fields`.
-    structs: Vec<((u32, u32), (u32, u32))>,
+    /// Per structure: its name's range in `names`, its fields' range in `fields`, its class.
+    structs: Vec<StructEntry>,
+    /// (call, virtual call) of the function's virtual calls, sorted.
+    vcalls: Vec<(Inst, VcallFact)>,
+    /// (call, its receiver: the object passed as the first argument), sorted.
+    receivers: Vec<(Inst, Inst)>,
     /// Per field: offset, width, name range in `names`, a float.
     fields: Vec<(u32, u16, (u32, u32), bool)>,
     names: String,
@@ -63,6 +82,7 @@ pub(crate) struct Lists<'a> {
     pub calls: Vec<CallFact<'a>>,
     pub fields: Vec<FieldFact<'a>>,
     pub structs: Vec<StructFact<'a>>,
+    pub vptrs: Vec<VptrFact<'a>>,
 }
 
 fn type_hint(class: ValueClass, bits: u16) -> Option<TypeHint> {
@@ -90,16 +110,33 @@ impl FactBuffers {
     /// `debug_name` gives the name the debug information has for the parameter in an argument
     /// register (a prototype's name wins). `copies` are the blocks copied after the analysis
     /// (`fd_opt::UnthreadScratch::copies`): what is known of an instruction holds for its copy.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn fill<'d>(
         &mut self,
         func: &fd_ir::Function,
+        abi: &fd_ir::AbiDesc,
         interface: &Interface,
         types: &Types,
         records: &Records,
+        classes: Option<ClassCtx<'_>>,
         debug_name: impl Fn(RegId) -> Option<&'d str>,
         copies: fd_opt::Copies<'_>,
     ) {
         self.names.clear();
+        self.vcalls.clear();
+        self.receivers.clear();
+        for v in &types.vcalls {
+            // A proven receiver: the function its table's slot holds (the IR calls exactly that
+            // slot's value, read-only memory: premise P5).
+            let (resolved, table) = classes
+                .map(|cx| crate::classtypes::ClassModel { index: cx.index, types: cx.types }.resolve(v))
+                .unwrap_or((None, None));
+            let (resolved, table) = (resolved.map(fd_core::Va), table.map(|t| t.0));
+            self.vcalls.push((v.call, VcallFact { slot: v.slot, resolved, table }));
+            self.receivers.push((v.call, v.receiver));
+        }
+        self.receivers.sort_unstable_by_key(|v| v.0);
+        self.vcalls.sort_unstable_by_key(|v| v.0);
         self.params.clear();
         self.param_names.clear();
         for (i, p) in interface.params.iter().enumerate() {
@@ -123,7 +160,15 @@ impl FactBuffers {
                 _ => vt.and_then(|vt| value_hint(vt, bits)).or_else(|| type_hint(p.class, p.bits)),
             };
             let likely = p.evidence == Evidence::Likely;
-            self.params.push(ParamFact { loc, ty, name: p.name, likely });
+            // The object a method works on (its class by its roles in the class model): `this`.
+            // (A value only passed to a constructor, the return slot of a method returning a
+            // class by value, has a class too but is no `this`.)
+            let this = types.this_reg.is_some_and(|r| p.loc == Loc::Reg(r))
+                && classes.is_some_and(|cx| cx.types.this_class(cx.index, func.va.0).is_some())
+                && matches!(ty, Some(TypeHint::Ptr { pointee: Some(view) })
+                    if types.views.get(view as usize).is_some_and(|v| v.tag.class_id().is_some()));
+            let name = if this { Some("this") } else { p.name };
+            self.params.push(ParamFact { loc, ty, name, likely });
             let debug = match (p.name, p.loc) {
                 (None, Loc::Reg(reg)) => debug_name(reg),
                 _ => None,
@@ -174,10 +219,19 @@ impl FactBuffers {
         self.stores.clear();
         self.narrow.clear();
         self.calls.clear();
+        let first_reg = abi.int_args.first().copied();
         for call in &interface.calls {
             let args = interface.call_args(call);
             let starts =
                 [self.args.len(), self.results.len(), self.unset.len(), self.stores.len(), self.narrow.len()];
+            // A virtual call passes its receiver (the analysis found the object in the first
+            // argument register): when the prepared-register guess left it out (it holds the
+            // caller's own parameter, passed on), it is the first argument.
+            if let Ok(i) = self.receivers.binary_search_by_key(&call.call, |r| r.0)
+                && !args.iter().any(|a| matches!(a.loc, Loc::Reg(r) if Some(r) == first_reg))
+            {
+                self.args.push(self.receivers[i].1);
+            }
             for arg in args {
                 match arg.value {
                     Some(value) => self.args.push(value),
@@ -202,7 +256,13 @@ impl FactBuffers {
             let ends =
                 [self.args.len(), self.results.len(), self.unset.len(), self.stores.len(), self.narrow.len()];
             let ranges = core::array::from_fn(|k| (starts[k] as u32, (ends[k] - starts[k]) as u32));
-            self.calls.push((call.call, ranges, likely));
+            let vcall = self.vcalls.binary_search_by_key(&call.call, |v| v.0).ok().map(|i| self.vcalls[i].1);
+            // A method or structor of a class: its first argument is its object.
+            let this_cast = match (call.target, classes) {
+                (Some(target), Some(cx)) => cx.types.this_class(cx.index, target.0).map(|c| c.0),
+                _ => None,
+            };
+            self.calls.push((call.call, ranges, likely, vcall, this_cast));
         }
         self.copy_calls(copies);
         self.calls.sort_unstable_by_key(|c| c.0);
@@ -233,9 +293,18 @@ impl FactBuffers {
         self.fields.clear();
         for view in &types.views {
             let library = view.tag.record().and_then(|r| records.get(r)).map(|r| r.name);
-            let name = self.push_name(|out| struct_name(out, view.tag, library));
+            let class = view.tag.class_id().map(ClassId).filter(|_| classes.is_some());
+            let class_name = class.zip(classes).map(|(c, cx)| cx.types.tag(c));
+            let name = self.push_name(|out| struct_name(out, view.tag, library.or(class_name)));
             let f0 = self.fields.len() as u32;
             for field in types.view_fields(view) {
+                // The vtable pointer of a class layout is no integer field (the text reads and
+                // writes it through `p->vt`); narrower accesses there print raw.
+                if let (Some(c), Some(cx)) = (class, classes)
+                    && cx.types.overlaps_vptr(c, field.offset, field.bits)
+                {
+                    continue;
+                }
                 let name = self.push_name(|out| match field.name {
                     Some(name) => out.push_str(name),
                     None => field_name(out, field.offset, field.bits),
@@ -244,7 +313,7 @@ impl FactBuffers {
                     field.kind == Kind::Float && field.name.is_none() && matches!(field.bits, 32 | 64);
                 self.fields.push((field.offset, field.bits, name, float));
             }
-            self.structs.push((name, (f0, self.fields.len() as u32 - f0)));
+            self.structs.push((name, (f0, self.fields.len() as u32 - f0), class));
         }
     }
 
@@ -255,7 +324,7 @@ impl FactBuffers {
             let remap =
                 |value: Inst| map.iter().find(|&&(old, _)| old == value).map_or(value, |&(_, new)| new);
             for c in 0..originals {
-                let (call, [args, results, unset, stores, narrow], likely) = self.calls[c];
+                let (call, [args, results, unset, stores, narrow], likely, vcall, this_cast) = self.calls[c];
                 let Some(&(_, copy)) = map.iter().find(|&&(old, _)| old == call) else { continue };
                 let copied_range = |list: &mut Vec<Inst>, (from, n): (u32, u32)| {
                     let begin = list.len() as u32;
@@ -267,7 +336,7 @@ impl FactBuffers {
                 };
                 let args = copied_range(&mut self.args, args);
                 let stores = copied_range(&mut self.stores, stores);
-                self.calls.push((copy, [args, results, unset, stores, narrow], likely));
+                self.calls.push((copy, [args, results, unset, stores, narrow], likely, vcall, this_cast));
             }
         }
     }
@@ -291,14 +360,29 @@ impl FactBuffers {
         }
     }
 
+    /// The vtable pointers of the class layouts last filled, into `vptrs` (which
+    /// [`facts`](Self::facts) then borrows), in structure order.
+    pub(crate) fn fill_vptrs<'a>(&self, classes: Option<&'a ClassTypes>, vptrs: &mut Vec<VptrFact<'a>>) {
+        vptrs.clear();
+        let Some(types) = classes else { return };
+        for &(_, _, class) in &self.structs {
+            if let Some(c) = class {
+                types.vptr_facts(c, vptrs);
+            }
+        }
+    }
+
     /// The facts last filled; `calls` and `structs` are filled with the lists they borrow,
-    /// `fields` must come from [`fill_fields`](Self::fill_fields); `size` is the function's size in
-    /// bytes.
+    /// `fields` must come from [`fill_fields`](Self::fill_fields) and `vptrs` from
+    /// [`fill_vptrs`](Self::fill_vptrs); `size` is the function's size in bytes.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn facts<'a: 'c, 'c: 'b, 'b>(
         &'a self,
         params: &'b mut Vec<ParamFact<'a>>,
         calls: &'b mut Vec<CallFact<'a>>,
         fields: &'c [FieldFact<'a>],
+        vptrs: &'c [VptrFact<'c>],
+        classes: Option<&ClassTypes>,
         structs: &'b mut Vec<StructFact<'c>>,
         size: u64,
     ) -> Facts<'b> {
@@ -311,7 +395,7 @@ impl FactBuffers {
         fn range<T>(list: &[T], (start, len): (u32, u32)) -> &[T] {
             list.get(start as usize..(start + len) as usize).unwrap_or(&[])
         }
-        for &(call, [args, results, unset, stores, narrow], likely) in &self.calls {
+        for &(call, [args, results, unset, stores, narrow], likely, vcall, this_cast) in &self.calls {
             calls.push(CallFact {
                 call,
                 args: range(&self.args, args),
@@ -320,12 +404,21 @@ impl FactBuffers {
                 unset: range(&self.unset, unset),
                 removable_stores: range(&self.stores, stores),
                 narrow: range(&self.narrow, narrow),
+                vcall,
+                this_cast,
             });
         }
         structs.clear();
-        for &(name, (f, n)) in &self.structs {
+        let mut at = 0usize;
+        for &(name, (f, n), class) in &self.structs {
             let fields = fields.get(f as usize..(f + n) as usize).unwrap_or(&[]);
-            structs.push(StructFact { name: self.name(name), fields });
+            let count = match (class, classes) {
+                (Some(c), Some(types)) => types.vptr_count(c),
+                _ => 0,
+            };
+            let own = vptrs.get(at..at + count).unwrap_or(&[]);
+            at += count;
+            structs.push(StructFact { name: self.name(name), fields, vptrs: own });
         }
         Facts {
             params: Some(params),
@@ -369,11 +462,17 @@ detach!(detach_params, ParamFact);
 detach!(detach_calls, CallFact);
 detach!(detach_fields, FieldFact);
 detach!(detach_structs, StructFact);
+detach!(detach_vptrs, VptrFact);
 
 /// The C name of a structure: `s_<owner hex>_<index>`, or the library record's name.
 pub(crate) fn struct_name(out: &mut String, tag: Tag, library: Option<&str>) {
     match library {
-        Some(name) => out.push_str(name.strip_prefix("struct ").unwrap_or(name)),
+        Some(name) => {
+            out.push_str(name.strip_prefix("struct ").or_else(|| name.strip_prefix("union ")).unwrap_or(name))
+        }
+        None if tag.class_id().is_some() => {
+            let _ = write!(out, "class_{}", tag.class_id().unwrap_or(0));
+        }
         None => {
             let _ = write!(out, "s_{:x}_{}", tag.owner().0, tag.index());
         }

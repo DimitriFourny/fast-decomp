@@ -306,6 +306,10 @@ pub trait Strings {
 #[derive(Clone, Copy, Default)]
 pub struct InterfaceContext<'a> {
     pub callees: Option<&'a dyn CalleeFacts>,
+    /// Presentation only: the argument slots (`ParamShape` numbering) to print for the virtual
+    /// call at a site, by site (the union of the parameters of the functions it can reach,
+    /// CLASSES.md part 2), instead of the prepared-register guess. Changes no sound fact.
+    pub virtual_args: &'a [(Va, u16)],
     /// The function's own prototype (its symbol name has one), with how it is bound.
     pub own: Option<(Proto<'a>, Evidence)>,
     /// Discovery proved that the function does not return.

@@ -137,6 +137,10 @@ pub(crate) fn is_reserved(name: &str) -> bool {
         "__regs",
         "__regs_t",
         "__tailcall",
+        "VCALL",
+        "VTCALL",
+        // The emitter's name of a method's first parameter.
+        "this",
     ];
     /// Helper families of the prelude: `<stem><width>` and `<stem>_w`.
     const FAMILIES: &[&str] = &[
@@ -332,6 +336,8 @@ pub(crate) struct EmitNames<'a> {
     pub data: DataCtx<'a>,
     /// The addresses the function uses (`fd_data::scan_function`), by address.
     pub uses: &'a [fd_data::Use],
+    /// The class layouts' vtable types (CLASSES.md part 2).
+    pub class_types: &'a crate::classtypes::ClassTypes,
 }
 
 impl fd_emit::Names for EmitNames<'_> {
@@ -437,6 +443,20 @@ impl fd_emit::Names for EmitNames<'_> {
 
     fn mnemonic(&self, va: Va) -> Option<&str> {
         self.mnemonics.get(va)
+    }
+
+    fn vtable_slot(&self, table: u32, slot: u32) -> Option<&str> {
+        self.class_types.slot_name(fd_classes::ClassId(table), slot)
+    }
+
+    fn class_type(&self, class: u32) -> Option<&str> {
+        let name = self.class_types.tag(fd_classes::ClassId(class));
+        (!name.is_empty()).then_some(name)
+    }
+
+    fn vtable_type(&self, table: u32) -> Option<&str> {
+        let name = self.class_types.vtbl(fd_classes::ClassId(table));
+        (!name.is_empty()).then_some(name)
     }
 }
 

@@ -134,6 +134,8 @@ impl Session {
         let mut data_time = data_clock.elapsed() + self.statics_time.get().copied().unwrap_or_default();
         let data_uses: Vec<OnceLock<Box<[fd_data::Use]>>> =
             (0..if with_data { n } else { 0 }).map(|_| OnceLock::new()).collect();
+        let vcall_sites: Vec<OnceLock<Box<[fd_data::VcallSite]>>> =
+            (0..if with_data { n } else { 0 }).map(|_| OnceLock::new()).collect();
         let demand_records: Vec<OnceLock<DemandRecord>> =
             (0..if with_demand { n } else { 0 }).map(|_| OnceLock::new()).collect();
         let text_lens: Vec<AtomicU64> = (0..n).map(|_| AtomicU64::new(0)).collect();
@@ -167,6 +169,11 @@ impl Session {
             let output = slot.worker.run(self, id, work, Some(callees), data, &mut publish);
             if let Some(cell) = data_uses.get(id.index()) {
                 let _ = cell.set(output.data_uses.into());
+            }
+            if let Some(cell) = vcall_sites.get(id.index())
+                && !output.vcalls.is_empty()
+            {
+                let _ = cell.set(output.vcalls.into());
             }
             if options.index_only {
                 let _ = records[id.index()].set((output.state, output.stats));
@@ -208,6 +215,24 @@ impl Session {
             durations[id.index()].store(elapsed.as_nanos() as u64, Ordering::Relaxed);
         });
         checkpoint(&mut memory, "bottom-up pass done");
+        // The virtual call sites (CLASSES.md part 2): their index, and the sites whose printed
+        // arguments differ from their implementations' parameters (known now: every summary is).
+        let mut vcall_counts = crate::vcalls::VcallCounts::default();
+        let mut differing = Vec::new();
+        if with_data && self.vcalls.get().is_none() {
+            vcall_counts = crate::vcalls::build_index(self, &vcall_sites);
+            crate::vcalls::measure_arguments(self, &summaries, &durations, &mut vcall_counts, &mut differing);
+        }
+        drop(vcall_sites);
+        // Per function, (site, argument slots), sorted.
+        let mut virtual_args: Vec<Vec<(fd_core::Va, u16)>> =
+            vec![Vec::new(); if with_demand { n } else { 0 }];
+        for &(f, site, args) in &differing {
+            if let Some(list) = virtual_args.get_mut(f as usize) {
+                list.push((fd_core::Va(site), args));
+            }
+        }
+        drop(differing);
         // Return demand: the functions whose result decision the callers' use changes get their
         // text again (their summaries are unchanged).
         let mut demand_reruns = 0u64;
@@ -233,7 +258,8 @@ impl Session {
                     // Kind demand where the function's own evidence decided nothing.
                     let summary = summaries[f].get().filter(|_| all[f].is_some())?;
                     let kinds = demand::new_kinds(self.abi(), summary, kinds[f]);
-                    (result.is_some() || kinds != Default::default()).then(|| {
+                    let virtual_args = !virtual_args[f].is_empty();
+                    (result.is_some() || kinds != Default::default() || virtual_args).then(|| {
                         (FuncId::from_u32(f as u32), Demand { result: result.unwrap_or_default(), kinds })
                     })
                 })
@@ -267,6 +293,7 @@ impl Session {
                                     demand,
                                     declarations,
                                 };
+                                slot.worker.virtual_args.clone_from(&virtual_args[id.index()]);
                                 let output =
                                     slot.worker.run(self, id, work, Some(callees), data, &mut |_| {});
                                 let _ = rerun_records[k].set((output.state, output.stats));
@@ -337,6 +364,7 @@ impl Session {
             names: names_time,
             statics: statics_wall,
             classes: Some(crate::classes::counts(self)),
+            vcalls: vcall_counts,
             classes_time: classes_wall,
             demand: demand_time,
             wall,
@@ -411,8 +439,25 @@ impl Session {
             summaries.get(id.index())?.get().map(|s| s.types)
         });
         let mut declarations = String::new();
+        let classes = (self.class_index(), self.class_types());
         if !table.structs.is_empty() && sink.takes_types() {
-            crate::typedecl::write_table(&mut declarations, &table, self.imports.records());
+            stats.class_layouts = crate::typedecl::write_table(
+                &mut declarations,
+                &table,
+                self.imports.records(),
+                Some(classes),
+            );
+            stats.types_bytes = declarations.len() as u64;
+        } else {
+            // The class layouts' counters (a sink without declarations: a benchmark).
+            let mut scratch = String::new();
+            stats.class_layouts = crate::classdecl::write_classes(
+                &mut scratch,
+                &table,
+                classes.0,
+                classes.1,
+                self.imports.records(),
+            );
         }
         checkpoint(&mut memory, "structures merged");
         stats.unify = table.stats;
@@ -429,6 +474,19 @@ impl Session {
         stats.driver_nanos = (busy.as_nanos() as u64).saturating_sub(stage_nanos);
         if !declarations.is_empty() {
             sink.types(self, &declarations)?;
+        }
+        // The virtual callers of the methods (known once every function ran).
+        if with_data && self.vcalls.get().is_some() {
+            let mut lines = String::new();
+            for entry in &entries {
+                if self.class_index().roles(entry.entry.0).next().is_none() {
+                    continue;
+                }
+                crate::vcalls::caller_lines(self, entry.entry.0, &mut lines);
+                if !lines.is_empty() {
+                    sink.annotate(self, entry, &lines)?;
+                }
+            }
         }
         let t = fd_core::phase!("run.finish");
         stats.output_bytes += sink.finish(self, &entries, &diagnostics)?;

@@ -90,6 +90,14 @@ pub trait Sink: Sync {
         Ok(())
     }
 
+    /// Header lines known only after every function ran (a method's virtual callers,
+    /// CLASSES.md part 2), for a function already delivered: they go at the end of its header
+    /// comment. Called after [`replace`](Self::replace), before [`finish`](Self::finish), at most
+    /// once per function.
+    fn annotate(&mut self, _session: &Session, _entry: &Entry<'_>, _lines: &str) -> io::Result<()> {
+        Ok(())
+    }
+
     /// Called once after the run, with every delivered function in address order and the
     /// diagnostics of the run (per function, in address order). Returns the bytes written.
     fn finish(
@@ -123,6 +131,11 @@ impl Sink for NullSink {
     fn replace(&self, _: usize, _: &Entry<'_>, text: &str, old_len: u64) -> io::Result<()> {
         self.bytes.fetch_add(text.len() as u64, Ordering::Relaxed);
         self.bytes.fetch_sub(old_len, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn annotate(&mut self, _: &Session, _: &Entry<'_>, lines: &str) -> io::Result<()> {
+        self.bytes.fetch_add(lines.len() as u64, Ordering::Relaxed);
         Ok(())
     }
 
@@ -200,6 +213,14 @@ impl Sink for MemorySink {
 
     fn types(&mut self, _: &Session, declarations: &str) -> io::Result<()> {
         self.declarations = declarations.to_string();
+        Ok(())
+    }
+
+    fn annotate(&mut self, _: &Session, entry: &Entry<'_>, lines: &str) -> io::Result<()> {
+        if let Some(text) = self.text(entry.id) {
+            let new = with_header_lines(text, lines);
+            self.replaced[entry.id.index()] = OnceLock::from(new);
+        }
         Ok(())
     }
 
@@ -281,6 +302,14 @@ impl Sink for DirSink {
     fn replace(&self, worker: usize, entry: &Entry<'_>, text: &str, old_len: u64) -> io::Result<()> {
         self.function(worker, entry, text)?;
         self.bytes.fetch_sub(old_len, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn annotate(&mut self, _: &Session, entry: &Entry<'_>, lines: &str) -> io::Result<()> {
+        let path = self.root.join(function_file(entry.entry, entry.c_name()));
+        let text = fs::read_to_string(&path)?;
+        fs::write(&path, with_header_lines(&text, lines))?;
+        self.bytes.fetch_add(lines.len() as u64, Ordering::Relaxed);
         Ok(())
     }
 
@@ -370,6 +399,8 @@ pub struct FileSink {
     declarations: String,
     /// `globals.h` was written next to the file (`Sink::data`): the file includes it.
     globals: bool,
+    /// Header lines to add to functions' texts (`Sink::annotate`).
+    annotations: Vec<(FuncId, String)>,
 }
 
 struct Spool {
@@ -387,6 +418,7 @@ impl FileSink {
             replaced: Vec::new(),
             declarations: String::new(),
             globals: false,
+            annotations: Vec::new(),
         }
     }
 
@@ -424,6 +456,11 @@ impl Sink for FileSink {
 
     fn inline_declarations(&self) -> bool {
         false
+    }
+
+    fn annotate(&mut self, _: &Session, entry: &Entry<'_>, lines: &str) -> io::Result<()> {
+        self.annotations.push((entry.id, lines.to_string()));
+        Ok(())
     }
 
     fn types(&mut self, _: &Session, declarations: &str) -> io::Result<()> {
@@ -475,6 +512,7 @@ impl Sink for FileSink {
         out.write_all(self.declarations.as_bytes())?;
         let mut written = (header.len() + self.declarations.len()) as u64;
         let mut buffer = Vec::new();
+        self.annotations.sort_unstable_by_key(|a| a.0);
         for f in functions {
             let place = self.replaced[f.id.index()].get().or_else(|| self.places[f.id.index()].get());
             let Some(&(worker, offset, len)) = place else { continue };
@@ -482,9 +520,18 @@ impl Sink for FileSink {
             reader.seek(SeekFrom::Start(offset))?;
             buffer.resize(len as usize, 0);
             reader.read_exact(&mut buffer)?;
-            out.write_all(&buffer)?;
+            match self.annotations.binary_search_by_key(&f.id, |a| a.0) {
+                Ok(i) => {
+                    let text = with_header_lines(&String::from_utf8_lossy(&buffer), &self.annotations[i].1);
+                    out.write_all(text.as_bytes())?;
+                    written += text.len() as u64 + 1;
+                }
+                Err(_) => {
+                    out.write_all(&buffer)?;
+                    written += len + 1;
+                }
+            }
             out.write_all(b"\n")?;
-            written += len + 1;
         }
         out.flush()?;
         drop(readers);
@@ -518,6 +565,20 @@ impl FileSink {
 /// replaces an earlier export and refuses to write into any other non-empty directory.
 pub fn looks_like_export(path: &Path) -> bool {
     path.join("index.tsv").is_file()
+}
+
+/// `text` with `lines` inserted at the end of its header comment (before its closing line).
+pub(crate) fn with_header_lines(text: &str, lines: &str) -> String {
+    match text.find("\n */\n") {
+        Some(at) => {
+            let mut out = String::with_capacity(text.len() + lines.len());
+            out.push_str(&text[..at + 1]);
+            out.push_str(lines);
+            out.push_str(&text[at + 1..]);
+            out
+        }
+        None => text.to_string(),
+    }
 }
 
 #[cfg(test)]

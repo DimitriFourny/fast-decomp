@@ -29,7 +29,9 @@ use fd_x86::{LiftOptions, LiftScratch};
 
 use crate::cnames::{EmitNames, Mnemonics};
 use crate::data::{self, Constants, DataCtx};
-use crate::facts::{FactBuffers, Lists, detach_calls, detach_fields, detach_params, detach_structs};
+use crate::facts::{
+    ClassCtx, FactBuffers, Lists, detach_calls, detach_fields, detach_params, detach_structs, detach_vptrs,
+};
 use crate::resolver::{Resolver, ResolverBuffers};
 use crate::schedule::Schedule;
 use crate::session::Session;
@@ -120,6 +122,8 @@ pub struct FuncOutput<'w> {
     pub types: Option<&'w fd_analysis::types::Types>,
     /// The addresses the function's final IR uses (`fd_data::scan_function`), by address.
     pub data_uses: &'w [fd_data::Use],
+    /// The function's virtual call sites (CLASSES.md part 2), by address.
+    pub vcalls: &'w [fd_data::VcallSite],
 }
 
 /// What a caller does with the result register of a callee.
@@ -184,6 +188,11 @@ pub struct Worker {
     /// What the simplifier read from constant memory: (address, bytes), for `--verify`.
     folded: RefCell<Vec<(u64, u8)>>,
     data_uses: Vec<fd_data::Use>,
+    /// The virtual call sites of the function (CLASSES.md part 2), by address.
+    vcall_sites: Vec<fd_data::VcallSite>,
+    /// For the second pass: the argument slots of virtual calls by site (their implementations'
+    /// parameters), sorted (`InterfaceContext::virtual_args`).
+    pub(crate) virtual_args: Vec<(Va, u16)>,
     /// The classes of `data_uses`, for the header.
     targets: Vec<fd_data::index::Target>,
     text: String,
@@ -244,6 +253,8 @@ impl Worker {
             mnemonics: Mnemonics::default(),
             folded: RefCell::new(Vec::new()),
             data_uses: Vec::new(),
+            vcall_sites: Vec::new(),
+            virtual_args: Vec::new(),
             targets: Vec::new(),
             text: String::new(),
             diagnostics: Vec::new(),
@@ -332,6 +343,7 @@ impl Worker {
             demand_sensitive: ok && self.demand_sensitive,
             types: (ok && self.analyzed).then_some(&self.facts.types),
             data_uses: if ok { &self.data_uses } else { &[] },
+            vcalls: if ok { &self.vcall_sites } else { &[] },
         }
     }
 
@@ -346,6 +358,7 @@ impl Worker {
     ) -> (State, Summary) {
         self.text.clear();
         self.data_uses.clear();
+        self.vcall_sites.clear();
         self.diagnostics.clear();
         self.stats = FuncStats::default();
         self.uses.clear();
@@ -447,6 +460,7 @@ impl Worker {
         }
         let t = fd_core::phase!("data");
         data::scan(&self.func, data.view, &mut self.data_uses);
+        self.record_vcalls(session, id);
         drop(t);
         self.lap(&mut clock, Stage::Data);
         let Some(text_options) = text_options else { return (State::Ok, summary) };
@@ -532,6 +546,7 @@ impl Worker {
                 &mut self.text,
                 &self.facts.types,
                 session.imports.records(),
+                Some(session.class_types()),
                 &mut self.decl,
             );
         }
@@ -560,6 +575,7 @@ impl Worker {
         let entry = session.program().function(id).entry();
         // Taken out for the duration (its buffers keep their capacity), so that `self` stays free.
         let buffers = std::mem::take(&mut self.resolver);
+        let virtual_args = std::mem::take(&mut self.virtual_args);
         let resolver =
             Resolver::new(session.program(), session.abi(), &session.imports, callees, component, &buffers);
         let facts = session.analysis_facts();
@@ -568,6 +584,8 @@ impl Worker {
         let strings = ImageStrings(&names);
         let own = session.own_proto(id).and_then(|i| session.imports.own(i)).map(|p| (p, Evidence::Likely));
         let address = |at: Va, value: u64| data::in_image(view, value) && data::is_address(view, at, value);
+        let class_model =
+            crate::classtypes::ClassModel { index: session.class_index(), types: session.class_types() };
         let ctx = fd_analysis::Context {
             stack: facts.context(&is_check).stack,
             interface: InterfaceContext {
@@ -579,6 +597,7 @@ impl Worker {
                 written: Some(self.written),
                 verify: verify.is_some(),
                 result_demand: demand.result,
+                virtual_args: &virtual_args,
             },
             types: TypeContext {
                 facts: Some(&resolver),
@@ -587,6 +606,9 @@ impl Worker {
                 disabled: session.options().no_types,
                 address: Some(&address),
                 demand: demand.kinds,
+                this_class: session.class_types().this_class(session.class_index(), entry.0).map(|c| c.0),
+                classes: Some(&class_model),
+                return_slot_first: session.class_types().itanium,
             },
         };
         let abi = session.abi();
@@ -657,6 +679,7 @@ impl Worker {
         let summary = if *state == State::VerifyFailed { Summary::default() } else { self.facts.summary };
         let _ = resolver;
         self.resolver = buffers;
+        self.virtual_args = virtual_args;
         (summary, well_formed)
     }
 
@@ -681,24 +704,38 @@ impl Worker {
             mnemonics: &self.mnemonics,
             data,
             uses: &self.data_uses,
+            class_types: session.class_types(),
         };
+        let classes = ClassCtx { index: session.class_index(), types: session.class_types() };
         self.fact_buffers.fill(
             &self.func,
+            session.abi(),
             &self.facts.interface,
             &self.facts.types,
             session.imports.records(),
+            Some(classes),
             |reg| id.and_then(|id| session.param_name_in(id, reg)),
             if self.unthreaded { self.unthread.copies() } else { fd_opt::Copies::default() },
         );
         let lists = self.fact_buffers.take_lists();
-        let (mut params, mut calls, mut fields, mut structs) = (
+        let (mut params, mut calls, mut fields, mut structs, mut vptrs) = (
             detach_params(lists.params),
             detach_calls(lists.calls),
             detach_fields(lists.fields),
             detach_structs(lists.structs),
+            detach_vptrs(lists.vptrs),
         );
         self.fact_buffers.fill_fields(&mut fields);
-        let facts = self.fact_buffers.facts(&mut params, &mut calls, &fields, &mut structs, size);
+        self.fact_buffers.fill_vptrs(Some(classes.types), &mut vptrs);
+        let facts = self.fact_buffers.facts(
+            &mut params,
+            &mut calls,
+            &fields,
+            &vptrs,
+            Some(classes.types),
+            &mut structs,
+            size,
+        );
         drop(t);
         let input = EmitInput {
             func: &self.func,
@@ -717,16 +754,18 @@ impl Worker {
             calls: detach_calls(calls),
             fields: detach_fields(fields),
             structs,
+            vptrs: detach_vptrs(vptrs),
         };
         self.fact_buffers.return_lists(lists);
         result
     }
 
     fn emit_function(&mut self, session: &Session, data: DataCtx<'_>, size: u64, options: TextOptions) {
-        self.with_emit_input(session, data, size, options, |input, scratch, _, _, text| {
+        let stats = self.with_emit_input(session, data, size, options, |input, scratch, _, _, text| {
             let _t = fd_core::phase!("emit");
-            fd_emit::emit(input, text, scratch);
+            fd_emit::emit(input, text, scratch)
         });
+        self.stats.vcalls_printed = [stats.vcalls_class, stats.vcalls_generic, stats.vcalls_resolved];
     }
 
     /// `fd_emit::check_ast` on `equiv_runs` seeds (from the entry address; odd seeds let calls
@@ -755,6 +794,40 @@ impl Worker {
                 false
             }
         }
+    }
+
+    /// The virtual call sites of the function, for the cross references: static class, slot,
+    /// the resolved target, and the arguments the text passes.
+    fn record_vcalls(&mut self, session: &Session, id: FuncId) {
+        let model =
+            crate::classtypes::ClassModel { index: session.class_index(), types: session.class_types() };
+        let abi = session.abi();
+        let interface = &self.facts.interface;
+        for v in &self.facts.types.vcalls {
+            let (resolved, _) = model.resolve(v);
+            // The receiver is always passed (`FactBuffers::fill` adds it).
+            let mut args = 1u16;
+            if let Some(call) = interface.calls.iter().find(|c| c.call == v.call) {
+                for arg in interface.call_args(call) {
+                    if let fd_analysis::interface::Loc::Reg(r) = arg.loc
+                        && let Some(k) =
+                            fd_analysis::interface::ParamShape::slot_of(abi, r).filter(|&k| k < 16)
+                    {
+                        args |= 1 << k;
+                    }
+                }
+            }
+            self.vcall_sites.push(fd_data::VcallSite {
+                function: id.index() as u32,
+                site: self.func.inst_va(v.call).0,
+                class: v.class.unwrap_or(fd_data::VcallSite::NO_CLASS),
+                offset: v.offset,
+                slot: v.slot,
+                resolved: resolved.unwrap_or(0),
+                args,
+            });
+        }
+        self.vcall_sites.sort_unstable_by_key(|s| s.site);
     }
 
     /// Fills `uses` and `demand_sensitive` from the interface (see [`FuncOutput::uses`]).

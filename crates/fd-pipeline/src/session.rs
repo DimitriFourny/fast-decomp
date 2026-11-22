@@ -141,11 +141,15 @@ pub struct Session {
     statics: OnceLock<Statics>,
     /// The data index of the first run over every function.
     pub(crate) data: OnceLock<DataIndex>,
+    /// The virtual call sites of that run (CLASSES.md part 2).
+    pub(crate) vcalls: OnceLock<fd_data::VcallIndex>,
     pub(crate) statics_time: OnceLock<Duration>,
     /// The class model (`docs/CLASSES.md`), built on first use after the statics; and the wall
     /// time it took.
     class_index: OnceLock<ClassIndex>,
     pub(crate) classes_time: OnceLock<Duration>,
+    /// The C types of the class model (CLASSES.md part 2), built on first use after it.
+    class_types: OnceLock<crate::classtypes::ClassTypes>,
     /// (parent, funclet, kind) of the funclets of the image, by parent; built on first use.
     funclets: OnceLock<Vec<(FuncId, FuncId, fd_image::FuncletKind)>>,
 }
@@ -241,6 +245,8 @@ impl Session {
             statics_time: OnceLock::new(),
             class_index: OnceLock::new(),
             classes_time: OnceLock::new(),
+            class_types: OnceLock::new(),
+            vcalls: OnceLock::new(),
             funclets: OnceLock::new(),
         })
     }
@@ -340,6 +346,17 @@ impl Session {
             let index = self.pool.install(|| ClassIndex::build(&input));
             let _ = self.classes_time.set(clock.elapsed());
             index
+        })
+    }
+
+    /// The C names and vtable types of the class model's classes (CLASSES.md part 2).
+    pub(crate) fn class_types(&self) -> &crate::classtypes::ClassTypes {
+        self.class_types.get_or_init(|| {
+            let records = self.imports.records();
+            let taken = |name: &str| {
+                records.records.iter().any(|r| r.name.strip_prefix("struct ").unwrap_or(r.name) == name)
+            };
+            crate::classtypes::ClassTypes::build(self.class_index(), &self.program, &self.names(), &taken)
         })
     }
 

@@ -3,7 +3,9 @@
 //! the call graph and in parallel, and delivers the results in address order.
 //! See `docs/PIPELINE.md`.
 
+mod classdecl;
 mod classes;
+mod classtypes;
 mod cnames;
 mod context;
 mod data;
@@ -21,11 +23,13 @@ mod stats;
 mod sys;
 mod text;
 mod typedecl;
+mod vcalls;
 mod worker;
 
 #[cfg(test)]
 mod tests;
 
+pub use classdecl::ClassLayoutStats;
 pub use classes::{
     matching as matching_classes, write_class_list, write_class_page, write_classes, write_methods,
 };
@@ -47,6 +51,7 @@ pub use sink::{
 pub use stats::{ClassCounts, DataCounts, FuncStats, RunStats, Stage, State};
 pub use sys::{peak_rss_bytes, process_cpu_nanos};
 pub use text::image_info;
+pub use vcalls::VcallCounts;
 pub use worker::{FuncOutput, IrStage, Summary, TextOptions, VerifyOptions, Worker};
 
 // What the command-line tool needs from the lower crates.

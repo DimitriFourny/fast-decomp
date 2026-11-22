@@ -29,6 +29,11 @@ typedef uint128_t v128_t;
 typedef struct { uint64_t limb[4]; } v256_t;
 typedef struct { uint64_t limb[8]; } v512_t;
 typedef uint64_t (*fn_t)();
+/* A virtual call through slot k of the vtable of the object at p (its vtable pointer is the
+   8 bytes at p), when the object's class is not known; VTCALL takes the vtable pointer itself.
+   With a known class the text calls through the class layout instead: p->vt->vf35(p, ..). */
+#define VCALL(p, k) ((fn_t)*(uint64_u *)(*(uint64_u *)(p) + 8 * (k)))
+#define VTCALL(vt, k) ((fn_t)*(uint64_u *)((char *)(vt) + 8 * (k)))
 /* Memory is accessed through types of alignment 1: machine code may use any address. */
 typedef uint16_t __attribute__((aligned(1))) uint16_u;
 typedef uint32_t __attribute__((aligned(1))) uint32_u;

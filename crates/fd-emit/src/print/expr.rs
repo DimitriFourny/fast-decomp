@@ -525,6 +525,7 @@ impl Printer<'_> {
                 self.close(parens);
             }
             Expr::FrameAddr(offset) => self.frame_address(offset, ctx),
+            Expr::Load(addr) if bits == 64 && self.vtable_read(addr, ctx) => {}
             Expr::Load(addr) => self.load(addr, bits, Want::Z, ctx),
             Expr::Undef(site) => {
                 // An argument the analysis did not find written.
@@ -1389,7 +1390,7 @@ impl Printer<'_> {
 
     /// An address as the operand of a pointer cast: a pointer as it is, a number in parentheses
     /// unless it is a single token.
-    fn pointer(&mut self, addr: ExprId) {
+    pub(crate) fn pointer(&mut self, addr: ExprId) {
         let node = self.ast.exprs[addr];
         match (node.expr, self.repr(addr)) {
             (_, Repr::P) => self.natural(addr, Ctx::UNARY),
@@ -1432,17 +1433,31 @@ impl Printer<'_> {
 
     /// `name(args)` of a call or tail call, without the assignment of its result.
     pub(crate) fn call(&mut self, effect: &Effect) {
-        self.callee(effect);
+        let resolved = self.callee(effect);
         self.out.push('(');
         self.effect_args(effect, true);
         self.out.push(')');
+        if resolved {
+            self.out.push_str(" /* virtual call, resolved: the receiver's vtable is stored above */");
+        }
         // The argument list is a heuristic of the analysis.
         if effect.likely {
             self.out.push_str(" /* likely */");
         }
     }
 
-    fn callee(&mut self, effect: &Effect) {
+    /// Prints the callee; returns whether it is a virtual call printed as its one target.
+    fn callee(&mut self, effect: &Effect) -> bool {
+        if let Some(vcall) = effect.vcall
+            && let Some(resolved) = self.virtual_callee(effect, vcall)
+        {
+            return resolved;
+        }
+        self.plain_callee(effect);
+        false
+    }
+
+    fn plain_callee(&mut self, effect: &Effect) {
         let names = self.input.names;
         if let Some(va) = effect.direct {
             // Through a thunk that only jumps: its target.
@@ -1495,11 +1510,36 @@ impl Printer<'_> {
         let mut first = true;
         for &index in ast.effect_shown(effect) {
             let Some(arg) = args.get(index as usize) else { continue };
+            let leading = first;
             if !core::mem::take(&mut first) {
                 self.out.push_str(", ");
             }
             if !effect.from_fact && arg.reg != NO_REG {
                 write_reg_comment(self.out, "", isa.reg_name(arg.reg));
+            }
+            // A method's object: of its class's type (the cast changes no bits).
+            if leading
+                && effect.from_fact
+                && let Some(name) = effect.this_cast.and_then(|c| self.input.names.class_type(c))
+                && text::is_identifier(name)
+                && self.ast.ty(arg.value).bits() == 64
+            {
+                let typed = match ast.expr(arg.value) {
+                    Expr::Var(var) => match ast.vars[var].class {
+                        VarClass::Pointer(si) => {
+                            self.input.facts.structs.get(si as usize).is_some_and(|s| s.name == name)
+                        }
+                        _ => false,
+                    },
+                    _ => false,
+                };
+                if !typed {
+                    self.out.push_str("(struct ");
+                    self.out.push_str(name);
+                    self.out.push_str(" *)");
+                    self.expr(arg.value, Want::Arg, Ctx::UNARY);
+                    continue;
+                }
             }
             // A zero extension needs no cast: the operand's exact value is the same (a `double`
             // in the low lane of a vector register is passed as a `double`).
@@ -1528,6 +1568,162 @@ impl Printer<'_> {
             self.out.push('&');
             self.var_name(out.var);
         }
+    }
+}
+
+impl<'a> Printer<'a> {
+    // ---- virtual calls (CLASSES.md part 2) ----
+
+    /// The vtable pointer at `addr` (`p` or `p + offset`) of a pointer variable whose class
+    /// layout declares one there.
+    pub(crate) fn vptr_at(&self, addr: ExprId) -> Option<(crate::VarId, crate::VptrFact<'a>)> {
+        let ast = self.ast;
+        let (var, offset) = match ast.expr(addr) {
+            Expr::Var(var) => (var, 0),
+            Expr::Op { op: Op::Add, sub, args, .. } if sub.lane().is_scalar() => {
+                match (ast.expr(args[0]), ast.expr(args[1])) {
+                    (Expr::Var(var), Expr::Const(offset)) => (var, offset),
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+        let VarClass::Pointer(index) = ast.vars[var].class else { return None };
+        let record = self.input.facts.structs.get(index as usize)?;
+        let vptr = *record.vptrs.iter().find(|p| u64::from(p.offset) == offset)?;
+        Some((var, vptr))
+    }
+
+    /// `slot_addr` is `vptr + 8 * k` (or `vptr`) of a vtable pointer loaded from a class layout,
+    /// slot `k` of its table: (variable, vtable pointer, k).
+    fn class_slot_at(&self, slot_addr: ExprId) -> Option<(crate::VarId, crate::VptrFact<'a>, u32)> {
+        let (vptr, byte) = self.slot_parts(slot_addr)?;
+        let Expr::Load(addr) = self.ast.expr(vptr) else { return None };
+        let (var, fact) = self.vptr_at(addr)?;
+        let slot = u32::try_from(byte / 8).ok().filter(|&k| k < fact.slots)?;
+        Some((var, fact, slot))
+    }
+
+    /// `vptr + byte` (or `vptr`, byte 0) of a 64-bit value, `byte` a multiple of 8.
+    fn slot_parts(&self, slot_addr: ExprId) -> Option<(ExprId, u64)> {
+        let ast = self.ast;
+        let (vptr, byte) = match ast.expr(slot_addr) {
+            Expr::Op { op: Op::Add, sub, args, .. } if sub.lane().is_scalar() => match ast.expr(args[1]) {
+                Expr::Const(c) => (args[0], c),
+                _ => return None,
+            },
+            _ => (slot_addr, 0),
+        };
+        (ast.ty(vptr).bits() == 64 && byte % 8 == 0 && byte < 8 << 14).then_some((vptr, byte))
+    }
+
+    /// `p->vt->vf35` (`p->B_base.vt->vf35` for a secondary table).
+    fn slot_member(&mut self, var: crate::VarId, fact: crate::VptrFact<'a>, slot: u32) {
+        let (member, table) = (fact.member, fact.table);
+        self.var_name(var);
+        self.out.push_str("->");
+        self.out.push_str(member);
+        self.out.push_str("->");
+        match self.input.names.vtable_slot(table, slot).filter(|name| text::is_identifier(name)) {
+            Some(name) => self.out.push_str(name),
+            None => {
+                self.out.push_str("vf");
+                text::dec(self.out, u64::from(slot));
+            }
+        }
+    }
+
+    /// A 64-bit load of a class layout's vtable pointer (`(uint64_t)p->vt`) or of a slot of the
+    /// table it points to (`(uint64_t)p->vt->vf35`): the same bytes, read through the declared
+    /// pointer types.
+    fn vtable_read(&mut self, addr: ExprId, ctx: Ctx) -> bool {
+        let parens = ctx.prec > P_UNARY;
+        if let Some((var, fact, slot)) = self.class_slot_at(addr) {
+            self.open(parens);
+            self.out.push_str("(uint64_t)");
+            self.slot_member(var, fact, slot);
+            self.close(parens);
+            return true;
+        }
+        let Some((var, fact)) = self.vptr_at(addr) else { return false };
+        let member = fact.member;
+        self.open(parens);
+        self.out.push_str("(uint64_t)");
+        self.var_name(var);
+        self.out.push_str("->");
+        self.out.push_str(member);
+        self.close(parens);
+        true
+    }
+
+    /// The callee of a virtual call: its one target when resolved (returns `Some(true)`),
+    /// `p->vt->vf35` through the receiver's class, else `VCALL(p, 35)` (the vtable pointer
+    /// loaded in the call) or `VTCALL(vt, 35)` (a vtable pointer in a variable). `None` when the
+    /// target does not have the shape (it prints as any indirect call).
+    fn virtual_callee(&mut self, effect: &Effect, vcall: crate::VcallFact) -> Option<bool> {
+        let ast = self.ast;
+        let names = self.input.names;
+        if let Some(va) = vcall.resolved {
+            match names.function_name(va) {
+                Some(name) => self.out.push_str(name),
+                None => {
+                    self.out.push_str("sub_");
+                    text::hex_digits(self.out, va.0);
+                }
+            }
+            self.s.vcalls[2] += 1;
+            return Some(true);
+        }
+        let Expr::Load(slot_addr) = ast.expr(effect.target) else { return None };
+        if ast.ty(effect.target).bits() != 64 {
+            return None;
+        }
+        if let Some((var, fact, slot)) = self.class_slot_at(slot_addr)
+            && slot == vcall.slot
+        {
+            self.slot_member(var, fact, slot);
+            self.s.vcalls[0] += 1;
+            return Some(false);
+        }
+        let (vptr, byte) = self.slot_parts(slot_addr)?;
+        if byte / 8 != u64::from(vcall.slot) {
+            return None;
+        }
+        match ast.expr(vptr) {
+            Expr::Load(object) => {
+                self.out.push_str("VCALL(");
+                self.expr(object, Want::Arg, Ctx::NONE);
+            }
+            Expr::Var(var) => {
+                // A vtable pointer in a variable: through the receiver's vtable type when known.
+                if let Some(table) = vcall.table
+                    && let Some(name) = names.vtable_type(table).filter(|n| text::is_identifier(n))
+                {
+                    self.out.push_str("((struct ");
+                    self.out.push_str(name);
+                    self.out.push_str(" *)");
+                    self.var_name(var);
+                    self.out.push_str(")->");
+                    match names.vtable_slot(table, vcall.slot).filter(|n| text::is_identifier(n)) {
+                        Some(slot) => self.out.push_str(slot),
+                        None => {
+                            self.out.push_str("vf");
+                            text::dec(self.out, u64::from(vcall.slot));
+                        }
+                    }
+                    self.s.vcalls[0] += 1;
+                    return Some(false);
+                }
+                self.out.push_str("VTCALL(");
+                self.expr(vptr, Want::Arg, Ctx::NONE);
+            }
+            _ => return None,
+        }
+        self.out.push_str(", ");
+        text::dec(self.out, u64::from(vcall.slot));
+        self.out.push(')');
+        self.s.vcalls[1] += 1;
+        Some(false)
     }
 }
 

@@ -28,8 +28,12 @@ made into unique C identifiers. A data index lists the strings, globals, cross r
 of the image. C++ classes are recovered from the vtables, RTTI (Itanium and MSVC) and the code of
 constructors and destructors: the hierarchy (inferred, and marked `likely`, without RTTI), every
 virtual slot with its function and the class that owns it, constructor and destructor candidates,
-object sizes, and names for the functions only vtables know (`Window::vf12`, `Label::~Label`). Everything runs bottom-up over the call graph on all cores; the output is the same for
-any number of threads. Mach-O arm64 images can be inspected with `info` only.
+object sizes, and names for the functions only vtables know (`Window::vf12`, `Label::~Label`). In
+the text a method takes `struct Control *this`, every class has one layout in `types.h` that
+contains its bases' members, and virtual calls print through the class (`this->vt->vf35(this)`)
+or generically (`VCALL(p, 35)(p)`); `xrefs --function Control::vf35` lists the virtual call sites
+that can reach a method. Everything runs bottom-up over the call graph on all cores; the output is
+the same for any number of threads. Mach-O arm64 images can be inspected with `info` only.
 
 ```sh
 fast-decomp info ./app                                  # format, sections, imports, hints, debug pointers
@@ -81,6 +85,41 @@ struct s_1500_0 *list_find(struct s_1500_0 *a1, void *a2)
     } while (a1 != NULL);
     return NULL;
 }
+```
+
+A C++ method (`tests/classes_fixture.cpp` of `fd-pipeline`, `c++ -O2`), what `export` writes for
+it and its class in `types.h` (comment header cut; the virtual call's arguments are its
+implementations' parameters, known once the whole program ran):
+
+```c++
+struct Derived : Base {   // Base { long a; int b; virtual ~Base(); virtual long get(long) const; ... }
+    long c; double d;
+    void put(long v) override { c = v + b; d = d * 2; a = this->get(v); }
+};
+```
+
+```c
+uint64_t Derived__put(struct Derived *this, uint64_t a2)
+{
+    double v1, v2;
+    void *v3;
+    uint64_t v4;
+
+    v1 = this->f0x20_f64;
+    v2 = v1 + v1;
+    this->f0x18_64 = (uint64_t)(int32_t)this->f0x10_32 + a2;
+    v3 = (void *)(uint64_t)this->vt;
+    this->f0x20_f64 = v2;
+    v4 = ((struct Derived_vtbl *)v3)->vf2_get(this, a2) /* likely */;
+    this->f0x8_64 = v4;
+    return v4;
+}
+
+/* class Derived: Base at +0; 40 bytes; 1 own fields */
+#define FD_FIELDS_Derived FD_FIELDS_Base \
+    union { uint64_t f0x20_64; double f0x20_f64; };
+struct Derived { struct Derived_vtbl *vt; FD_FIELDS_Derived } __attribute__((packed));
+_Static_assert(sizeof(struct Derived) == 40, "");
 ```
 
 ## Status

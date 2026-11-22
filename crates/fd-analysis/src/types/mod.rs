@@ -15,6 +15,7 @@
 mod infer;
 mod shapes;
 pub mod unify;
+mod vcalls;
 
 use fd_core::Va;
 use fd_ir::Inst;
@@ -81,13 +82,25 @@ impl Tag {
         Tag(u64::from(record) + 1)
     }
 
+    /// The layout of C++ class number `class` of the class model (`fd-classes`): every method,
+    /// constructor and destructor of the class describes it (CLASSES.md part 2). No function or
+    /// library tag has bit 63 set.
+    pub fn class(class: u32) -> Tag {
+        Tag(1 << 63 | u64::from(class))
+    }
+
+    /// The class this tag names, for a [`Tag::class`] tag.
+    pub fn class_id(self) -> Option<u32> {
+        (self.0 >> 63 == 1).then_some(self.0 as u32)
+    }
+
     pub fn is_none(self) -> bool {
         self.0 == 0
     }
 
-    /// The owner function (0 for a library record).
+    /// The owner function (0 for a library record or a class).
     pub fn owner(self) -> Va {
-        Va(self.0 >> 16)
+        if self.class_id().is_some() { Va(0) } else { Va(self.0 >> 16) }
     }
 
     pub fn index(self) -> u16 {
@@ -97,6 +110,11 @@ impl Tag {
     /// The library record this tag names.
     pub fn record(self) -> Option<u32> {
         (self.0 != 0 && self.0 >> 16 == 0).then(|| (self.0 - 1) as u32)
+    }
+
+    /// A tag of a structure some function owns (neither a library record nor a class).
+    pub fn is_local(self) -> bool {
+        self.0 >> 16 != 0 && self.class_id().is_none()
     }
 }
 
@@ -214,6 +232,13 @@ pub struct TypeStats {
     pub library_views: u32,
     /// Steensgaard rounds that changed something.
     pub field_rounds: u32,
+    /// `this` has its class's layout (by the function's roles); views of a class layout.
+    pub this_typed: u32,
+    pub class_views: u32,
+    /// Virtual calls, those whose receiver's class is known, and those with a proven receiver.
+    pub vcalls: u32,
+    pub vcalls_class: u32,
+    pub vcalls_exact: u32,
 }
 
 /// Everything the type stage found in one function. Instruction ids refer to the function after
@@ -238,7 +263,29 @@ pub struct Types {
     /// Per direct call: the kinds of what the function passes and of how it uses the result,
     /// for the callee's kind demand (TYPES.md section 3a).
     pub calls: Vec<CallKinds>,
+    /// The virtual calls, in instruction order of the blocks.
+    pub vcalls: Vec<VirtualCall>,
+    /// The register `this` arrives in (`TypeContext::this_class`).
+    pub this_reg: Option<fd_ir::RegId>,
     pub stats: TypeStats,
+}
+
+/// A call through a vtable slot (CLASSES.md part 2): `load(load(object + offset) + 8 * slot)`
+/// with the object, or a pointer into it, as the first argument.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct VirtualCall {
+    pub call: Inst,
+    /// The first argument (the object or a pointer into it).
+    pub receiver: Inst,
+    pub object: Inst,
+    /// Where the vtable pointer is in the object (the subobject whose table is used).
+    pub offset: i64,
+    pub slot: u32,
+    /// The object's class: its structure is a class layout ([`Tag::class`]).
+    pub class: Option<u32>,
+    /// The address point this function stored into that vtable pointer just before (same
+    /// block, nothing in between that can change it): the object's dynamic type is proven.
+    pub exact: Option<u64>,
 }
 
 /// What one direct call passes and how its result is used, by the caller's own evidence.
@@ -276,6 +323,8 @@ impl Types {
         self.merges.clear();
         self.links.clear();
         self.calls.clear();
+        self.vcalls.clear();
+        self.this_reg = None;
         self.stats = TypeStats::default();
     }
 
@@ -353,6 +402,17 @@ pub trait TypeFacts {
     fn call_types(&self, site: Va, target: Option<Va>) -> Option<ProtoTypes<'_>>;
 }
 
+/// What the class model says (CLASSES.md part 2), for the type stage.
+pub trait ClassFacts {
+    /// The class whose vtable for its own (offset 0) subobject has its address point at
+    /// `address`: an object whose vtable pointer gets that value is (being built as) one.
+    fn vtable_class(&self, address: u64) -> Option<u32>;
+    /// `derived` is `base`, or derives from it with `base` at offset 0.
+    fn derives(&self, derived: u32, base: u32) -> bool;
+    /// The object size of the class, when the class model knows it (`likely`).
+    fn size(&self, class: u32) -> Option<u32>;
+}
+
 /// What the type stage is told about the image and the function.
 #[derive(Clone, Copy, Default)]
 pub struct TypeContext<'a> {
@@ -368,6 +428,16 @@ pub struct TypeContext<'a> {
     pub address: Option<&'a dyn Fn(Va, u64) -> bool>,
     /// What the callers show about the result and the parameters (a second pass supplies it).
     pub demand: KindDemand,
+    /// The class the function's first integer argument points to, from its roles in the class
+    /// model (a virtual method, a constructor or destructor candidate: CLASSES.md part 2):
+    /// `likely` pointer evidence for the entry value, and its structure is the class's layout
+    /// ([`Tag::class`]).
+    pub this_class: Option<u32>,
+    /// The ABI passes a method's hidden return slot before `this` (Itanium: System V and
+    /// mingw): a method that returns its first argument's entry value has `this` in the second.
+    pub return_slot_first: bool,
+    /// The class model, for the classes of objects whose vtable pointer the function stores.
+    pub classes: Option<&'a dyn ClassFacts>,
 }
 
 /// The field name the text uses for an access of `bits` at `offset`: a function of the two

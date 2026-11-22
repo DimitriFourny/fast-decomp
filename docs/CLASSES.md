@@ -373,3 +373,311 @@ MB (845.0 → 856.6 MB, the header lines). Export: `classes.tsv` 2.2 MB, `method
   primary table (the complete object's layout).
 - Derived names use the model built before the run; slot numbers change when a base gains a
   virtual function.
+
+# Part 2: classes in the text
+
+The class model of part 1 is used by the type stage, the emitter and the cross references: a
+method takes `struct Control *this`, every method, constructor and destructor of a class adds to
+one layout per class in `types.h`, a virtual call prints `this->vt->vf35(this, a, b)`, and
+`fast-decomp xrefs --function Control::vf35` lists the sites that can reach it. Everything here
+is presentation (DESIGN.md): no IR, no `Summary` and no sound set changes, every fact derived
+from the class model is `likely`, and the text stays byte-exact (the AST check and the compiled
+tests below).
+
+Code: `crates/fd-analysis/src/types/` (`shapes.rs` class views, `vcalls.rs` recognition,
+`unify.rs` the class rule of the merge), `crates/fd-analysis/src/interface/present.rs` (virtual
+call arguments), `crates/fd-pipeline/src/` (`classtypes.rs` C names, `this`, vtable types;
+`classdecl.rs` layouts; `facts.rs`, `typedecl.rs`; `vcalls.rs` the site index, arguments,
+header lines; `data.rs` cross references; `run.rs`), `crates/fd-emit/src/print/expr.rs`
+(printing), `crates/fd-data/src/vcalls.rs` (`VcallIndex`).
+
+## 12. `this`
+
+`ClassTypes::this_class(entry)` (before the function phase, from the roles): a slot of class
+`C`'s table for subobject `k` gives, for `k = 0`, the slot's **owner** (the class whose
+implementation it is: `Node::vf35` inherited by 300 classes is a `Node` method); for `k ≠ 0`
+the base subobject's class at `k` (`subobject_class`: the most derived base at that offset; a
+this-adjusting thunk's target is in the primary table and gets the full object); a constructor
+or destructor candidate its class; pure slots nothing. `this` arrives in the first integer
+argument register, except that on an Itanium image (System V, mingw: no MSVC RTTI) a method
+that returns its first argument's entry value returns a class or structure by value through a
+hidden slot that comes first: its `this` is the second argument (`TypeContext::
+return_slot_first`; before this rule Godot printed about 3,000 `this->vt = (void *)0x3f800000;`
+stores of results, and `Object` collected 394 fields). With several roles, the class every other
+role's class derives from at offset 0; when the roles disagree beyond that (folded code shared
+by unrelated classes), nothing. The type stage gets it as `TypeContext::this_class`: the entry
+value of the first integer argument (`rdi`, `rcx`) gets `PTR_LIKELY` and its view the class tag
+`Tag::class(id)` (bit 63 set: no function or library tag has it), even without field accesses.
+It composes with the lattice: a `this` the code proves to be a float is a conflict and stays an
+integer. The parameter is named `this` (reserved in `cnames.rs`), and the text names the class:
+`uint64_t Control__vf35(struct Control *this, uint64_t a2)`.
+
+Two more sources give an object its class (`shapes.rs`): an object whose vtable pointer
+(offset 0) the function stores a constant address point into (an inlined constructor:
+`ClassFacts::vtable_class`; of several, the most derived one, none when unrelated), and a value
+passed as `this` to a method or structor of a class (its summary's tag), when the value has no
+field of its own or all its fields lie inside that class's known size. The last one is a lower
+bound: a derived class's destructor passes `this` to its base's, and before the size rule
+OpenTTD's `Window` (192 bytes) collected 307 fields of derived windows; a value with fields
+beyond the class keeps its own structure, and the merge decides (it may join the class's
+component; a structure of a component with a class is named after the class:
+`#define s_1408_0 Control`).
+
+## 13. One layout per class
+
+**Collecting.** Every function's views with a class tag have that tag, so the whole-program
+merge (TYPES.md section 3) unions them like any tag's views; merges with other tags pass its
+compatibility test, and **two classes are never one structure** (`refused_classes`: a derived
+method passing `this` to a base method would otherwise glue `Control` and `CanvasItem`).
+
+**Ownership** (`classdecl.rs`). A field of class `C` at offset `o` belongs to `C`'s primary base
+`B` (its non-virtual base at offset 0) when `o` lies inside `B`'s macro: `B`'s known size, else
+the end of `B`'s fields (grown by what moved into it). Fields move up to a fixpoint, one level per
+round; a move only grows a base, so the result does not depend on the order of the classes,
+and every class derived from `B` sees the same fields of `B`. A field inside a base subobject
+at a non-zero offset (multiple inheritance) is copied into that base, relative to it, and kept in
+`C`. Risks: with sizes unknown, a field of a derived class that no method of the base touches,
+below the end of the base's evidence, is the base's; with Itanium's reuse of a base's tail
+padding (a derived class's first member inside the padding of its non-POD base), a derived member
+below the base's size is the base's. Measured below (section 18).
+
+**Sizes.** The model's sizes (`likely`) bound a class's macro: a field that starts beyond it is
+counted (`beyond_size`, it measures how wrong a size or an ownership is) and declared in the
+class's own structure only (the `_beyond_size` lane), so derived classes still start their own
+members at the size. No field a function's text prints is ever dropped.
+
+**Declarations** (`types.h`, classes first, bases before derived classes). Choice: macro chains.
+The plan-9 / Microsoft extension (`struct Control { struct CanvasItem; ... }`) needs
+`-fms-extensions` (the dialect has none) and still types `vt` with the root class's vtable type;
+explicit nesting makes every access `ctl->base.base.f0x18_64` and needs a cast at every upcast;
+flattening repeats every inherited field in every class (Godot: 8,743 classes, chains of 10).
+A macro of a class's *own* members that starts with its base's keeps names short and the same
+along the chain, compiles in plain gnu17, and keeps `types.h` small:
+
+```c
+#define FD_SLOTS_Rect \
+    fn_t vf0_dtor; \
+    fn_t vf1_deleting_dtor; \
+    fn_t vf2_area; \
+    fn_t vf3_name;
+struct Rect_vtbl { FD_SLOTS_Rect } __attribute__((packed));
+_Static_assert(sizeof(struct Rect_vtbl) == 32, "");
+
+/* class Rect: Shape at +0; 24 bytes; 2 own fields */
+#define FD_FIELDS_Rect FD_FIELDS_Shape \
+    union { uint64_t f0x8_64; double f0x8_f64; }; \
+    union { uint64_t f0x10_64; double f0x10_f64; };
+struct Rect { struct Rect_vtbl *vt; FD_FIELDS_Rect } __attribute__((packed));
+_Static_assert(sizeof(struct Rect) == 24, "");
+```
+
+Every structure is packed, gaps are padding members, overlapping fields are union lanes, sizes
+are asserted (TYPES.md section 4). The vtable pointer is the first member, typed with the
+class's own vtable type (`ctl->vt->vf35`); the vtable type is again a macro chain whose slot `k`
+is at byte `8 * k`. A base at a non-zero offset is an overlaid member: `union { struct { vt;
+FD_FIELDS_Multi }; struct { uint8_t _at_Other_base[40]; struct Other Other_base; }; }`, so
+`&w->Other_base` is `(char *)w + 40` and `w->Other_base.vt` its vtable pointer. A class the
+model knows only from RTTI base lists (MSVC lists non-polymorphic bases too) that is no class's
+base at offset 0 has no `vt`. Upcasts at offset 0 are plain casts (the same address); the text
+casts a method's object to its class when it passes another type
+(`Base__Base((struct Base *)v1)`, `CallFact::this_cast`). Field names stay offset-based.
+
+A function's own text declares no class layout: a one-line reminder,
+`struct Control; /* likely: a class, its layout is in types.h; fields used here: f0x18_64, … */`.
+Fields that overlap a vtable pointer are no fields (the text reads and writes it through `vt`).
+
+## 14. Virtual calls
+
+**Recognition** (`vcalls.rs`, on the SSA form after the analysis): a call or tail call whose
+target is `load(load(object + d) + 8·k)` (64-bit loads, `k` below 16,384) with the object, or
+`object + c`, in the first argument register. The vtable pointer's value gets no structure view
+(it is a table, not an object). Without the type stage (`--no-types`) the calls are recognised
+too, without classes. The receiver's class is its view's class tag.
+
+**Printing** (the emitter checks the shape on its own expressions, so the text is exact whatever
+the facts say):
+
+| Case | Text |
+| --- | --- |
+| the object is a class pointer, the vtable pointer loaded in the call | `this->vt->vf35(this, a2)`; a secondary table `w->Other_base.vt->vf2(..)` |
+| the vtable pointer in a variable (read before a store), class known | `((struct Derived_vtbl *)v2)->vf2_get(this, a2)` |
+| the class is not known | `VCALL(p, 35)(p, ..)`, `VTCALL(v, 35)(..)` (prelude macros: the same two loads) |
+| a slot read into a variable (gcc's speculative devirtualization compares it) | `v5 = (uint64_t)this->vt->vf34;` then `((fn_t)v5)(this)` |
+| a vtable pointer stored (constructors, destructors) | `this->vt = (void *)&vtable_Label;` |
+| a proven receiver | `Label__vf35(this, a2) /* virtual call, resolved: the receiver's vtable is stored above */` |
+
+Slot members are named `vf<k>`, with the method's name when the introducing class's function
+has one (`vf2_area`, `vf12_MemoryInfo`, `vf0_dtor`, `vf1_deleting_dtor`).
+
+**Arguments.** An indirect call's list is the prepared-register guess (INTERFACE.md section 3),
+which drops an argument the caller passes on untouched; the receiver is always added. For a call
+whose class is known, the implementations in the receiver's subtree (`Descendants::
+implementations`: the slot of every class whose primary chain contains it) have summaries, but
+the schedule is bottom-up over *direct* calls: whether an implementation's summary exists when
+its virtual caller runs depends on the threads. So the decision waits for the end of the
+bottom-up pass: a site whose printed argument registers differ from the union of its
+implementations' parameters gets its function reprocessed in the second pass (with return and
+kind demand), printing those registers (`InterfaceContext::virtual_args`, presentation only).
+Measured (section 18): few sites have a class, so it is cheap.
+
+**Exact receivers.** The vtable pointer was stored by this function, in the same block, with a
+constant address point, and between the store and the load only pure operations, loads, stores
+to other bytes of the same object and stores to the frame (premise P6) happen: no call (a
+constructor *call* proves nothing), no unknown effect, no store through another pointer. The call
+then reaches exactly the function in that slot of that table (read-only memory, premise P5): it
+prints by name and the cross references record a direct call. Compilers usually devirtualize
+these themselves (gcc `-O2` even with `-fno-devirtualize`), so they are rare in optimized code.
+
+## 15. Cross references
+
+Each function's sites (`fd_data::VcallSite`: site, class, vtable pointer offset, slot, resolved
+target, printed argument slots) are indexed after the bottom-up pass (`VcallIndex`, by caller and
+by (class, offset, slot)). `xrefs.tsv` gets a row per site with a class: kind `vcall`, address
+the class's vtable, target `Control::vf35` (`Multi::vf2_off40` through a secondary table); a
+resolved site a `call` row. `fast-decomp xrefs FILE --function Control::vf35` lists, after the
+direct callers, the sites that can reach the function (`from … vcall … (likely)`): for each slot
+it holds in class `D`'s table at subobject `o`, the sites through that slot of a class of `D`'s
+primary chain at `o`, and for `o ≠ 0` of the subobject's class and its chain at 0. A method's
+header lists up to 8 of them (` * virtual caller (likely): Derived::put(long) at 0x1330, through
+Derived::vf2 (vf2_get)`): known only after every function ran, they are added by the sink at the
+end of the run (`Sink::annotate`); `decompile` of one function does not show them.
+
+## 16. Constructors and destructors
+
+A vtable store prints through the layout (`this->vt = (void *)&vtable_Label;`), base
+constructor calls by their derived names (`Base__Base(this)`), and the header's
+` * constructor candidate of Label [likely: installs, after-alloc]` line is part 1's.
+
+## 17. Validity
+
+- The AST check (EMIT.md section 7) is unaffected by construction (printing only) and stays at
+  zero failures (selfcheck below).
+- `fd-pipeline/tests/classes.rs`: the C++ fixture `classes_fixture.cpp` (single and multiple
+  inheritance, overrides, calls through `this`, a base pointer and a secondary base, an object
+  constructed inline, constructors and destructors) built with and without RTTI: the expected
+  texts (structural), `types.h` compiled with `-Wall -Werror`, the same output for 1 and 4
+  threads, and the typed texts compiled against the prelude and `types.h` and run against the
+  untyped ones on objects in an arena whose vtable pointers point to recording functions:
+  results, memory and the log of virtual calls (slot, receiver) equal.
+- `fd-analysis/tests/classes.rs`: `this` typing, the conflict rule, stored vtables, recognition
+  with and without a class, proven receivers and the barriers that cancel them, the merge's class
+  rule. `fd-emit/tests/shapes.rs`: every printed form, AST-checked.
+
+## 18. Measured
+
+Counters (`fast-decomp bench --jobs 6`; `class_types` of `--json`):
+
+| Binary | typed `this` | class views | layouts with fields / fields | moved to a base / copied to a subobject / beyond a known size | virtual calls: with class / proven | printed through the class / generic | argument lists redone (functions) |
+| --- | ---: | ---: | --- | --- | --- | --- | --- |
+| `big/godot-win64.exe` | 49,176 | 74,401 | 7,682 / 74,362 | 34,357 / 4,652 / 1,945 | 53,637: 4,822 / 0 | 1,890 / 35,899 | 1,213 sites (917) |
+| `big/openttd-msvc.exe` | 5,852 | 9,805 | 653 / 4,734 | 3,653 / 0 / 428 | 7,262: 832 / 0 | 809 / 6,665 | 330 sites (311) |
+
+Most virtual calls go through an object that is not `this` (a parameter, a field): their class
+is unknown, they print `VCALL`. The calls printed neither way are calls of a slot read into a
+variable first (`v5 = (uint64_t)this->vt->vf34; … ((fn_t)v5)(this)`: gcc's speculative
+devirtualization compares the slot with a known function). No receiver was proven in the two
+optimized programs (the compilers devirtualize those calls themselves); the IR tests cover the
+rule. Argument lists: of the class-known sites whose implementations all have summaries,
+Godot 3,549 agreed with the union of the implementations' parameters and 1,213 did not
+(OpenTTD 429 / 330); their 917 functions (311) are reprocessed in the second pass: 1.9 s of
+thread time on Godot (about 2 % of the function phase), 94 ms on OpenTTD (0.6 %). Measured
+before deciding; a pass over every function with a virtual call (22,612 on Godot) was not
+considered further.
+
+**Layouts against DWARF** (`scripts/class_layouts.py BIN EXPORT`, `readelf --debug-dump=info`;
+`tests/classes_fixture.cpp`, `corpus/small/cpp.cpp` and `scripts/twenty_classes.cpp`, 21
+classes in a game-object shape with two secondary interfaces, `g++ -g -O2`, with and without
+RTTI; own fields of each class against the members the class itself declares):
+
+| Binary | classes | own fields | exact | inside a member | owner: a base's member | owner: a derived class's | wrong | beyond the size |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| fixture (RTTI / none) | 5 / 5 | 7 / 8 | 7 / 7 | 0 / 0 | 0 / 1 | 0 / 0 | 0 / 0 | 0 / 0 |
+| `cpp.cpp` | 3 | 3 | 3 | 0 | 0 | 0 | 0 | 0 |
+| twenty classes (RTTI / none) | 21 / 21 | 89 / 88 | 44 / 44 | 25 / 25 | 3 / 5 | 12 / 9 | 5 / 5 | 8 / 6 |
+
+79 % of the recovered fields are exact or inside a member. Every "derived class's" field is
+Itanium's tail-padding reuse (section 13): `Spatial` is 88 bytes with its data ending at 0x54,
+and `Entity`, `Camera` and `Light` place their first members at 0x54, so the size rule gives them
+to `Spatial` (and its structure grows to 92 bytes: beyond its size). A base's *data* size instead
+of its object size would fix it; neither image says it. The "base's member" fields are the
+copies kept in a class for a secondary base (intended) and, without RTTI, a secondary base the
+model does not know. The wrong ones are compiler-merged accesses (two adjacent members stored as
+one word), none in padding. Sizes agree with DWARF for every class with a vtable.
+
+**`this` against node's symbols** (`big/node`, unstripped, no RTTI): of 11,102 functions with a
+class-typed `this` and a qualified C++ name, the class is the symbol's for 10,333 (93.1 %), a
+base of it for 151 (115 at another offset: non-virtual thunks, which do receive the secondary
+base), not in the model for 150, unrelated for 468: 367 from one false vtable (V8's
+`kOpcodeHandlers`, a table of 256 member-function pointers in read-only data that fd-data takes
+for a vtable), 73 a return slot (a method returning a class by value has its result's address in
+`rdi`, passed to that class's constructor: typed, no longer named `this`), 24 thunks whose base
+link the model lacks, 2 integer constants read as one-slot vtables, 2 others.
+
+**Against the sources, by hand** (Godot 4.3-stable and OpenTTD 14.1 headers; offsets worked out
+from the members). OpenTTD, 10 classes (`Window`, `Vehicle`, `Train`, `RoadVehicle`,
+`BaseStation`, `Station`, `Blitter_32bppAnim`, `VideoDriver`, `ScriptInstance`,
+`NetworkTCPSocketHandler`): all good (`Window`'s 38 fields are 24 of its 25 members; `Vehicle`'s
+split from `BaseConsist` exact; `Station`'s `goods[64]` array not recovered, as expected).
+Godot, before the return-slot rule: good from `Viewport` down the GUI chain (`Viewport`,
+`Window`, `Label`, `Button`, `BaseButton`: members where the source puts them, `GDVIRTUAL`
+triples at their stride), partly right for `Node`, `CanvasItem`, `Control` (exact tails, wrong
+starts), wrong at the root (`Object`, `RefCounted`, `Resource`, `Node2D`): the return slots taken
+for `this` (fixed: `Object` 394 → 109 own fields, constant stores into `this->vt` 3,048 → 18) and a
+field straddling a size that chained the macro on (fixed: a straddler extends the macro, the
+fields after it go beyond the size). Still wrong: `CanvasItem`'s size (1,352 bytes, from a
+derived class's allocation) is larger than `Node2D`'s (1,272), so `Node2D`'s members are
+`CanvasItem`'s. Virtual calls: 13 Godot and 16 OpenTTD functions with class-typed calls, every
+slot the method the source calls there (`Control::get_combined_minimum_size` calls
+`get_minimum_size` as `this->vt->vf90(this)`, `Window::popup` five calls, OpenTTD's
+`Window::Close` `OnFocusLost(true)` as `vf16(this, 1)`, MSVC's reversed order of overloaded
+virtuals included).
+
+**Text** (`scripts/noise.py` on single-file exports, `main` → this package):
+
+| Binary | raw `((fn_t)*(uint64_u *)(*(uint64_u *)` calls | through the class / generic | `p->field` | raw accesses | casts | declaration bytes |
+| --- | --- | --- | --- | --- | --- | --- |
+| `small/cpp-gcc-O2` | 5 → 0 | 0 / 5 | 111 → 110 | 129 → 118 | 370 → 370 | 6,012 → 6,706 |
+| `big/openttd-msvc.exe` | 2,689 → 12 | 809 / 6,665 | 339,373 → 331,798 | 263,470 → 252,050 | 423,193 → 430,699 | 7,835,749 → 7,793,256 |
+| `big/godot-win64.exe` | 15,374 → 2,142 | 1,834 / 35,955 | 1,629,727 → 1,544,487 | 2,016,930 → 1,988,751 | 3,501,756 → 3,543,979 | 44,509,916 → 44,653,387 |
+| `big/node` | 11,552 → 357 | 1,507 / 19,086 | 1,239,308 → 1,218,916 | 1,207,281 → 1,177,433 | 2,575,278 → 2,606,319 | 27,507,535 → 29,959,421 |
+
+(Before the return-slot rule for Godot and node.) Fewer field accesses: a field of a class
+overlapping a vtable pointer is none, and values that used to have one function's structure now
+have a class whose fields may be elsewhere. More casts: `(uint64_t)this->vt->vf34` and
+`(struct Base *)` upcasts. `types.h` does not shrink: the class section (every class's vtable
+type and macro) replaces nothing in it, the per-function texts' declarations shrink (Godot's
+directory export 20 MB smaller).
+
+**Cost** (`fast-decomp bench --jobs 6`, through `tools/heavy -m 6G`, two alternating pairs
+against `main`, machine at load 1.5 to 3): Godot process CPU time of the function phase
+88.0–89.9 s → 91.4–91.9 s (+3 %), its wall time 15.2–15.5 s → 15.8 s, peak RSS 1,049–1,108 MB →
+1,020–1,024 MB (within the noise); OpenTTD 14.7–15.8 s → 15.5–15.6 s CPU, 314–321 → 323–324 MB.
+The class types are built once (milliseconds); the second pass grows by 917 functions on Godot.
+
+**Validity.** `fast-decomp selfcheck`: 0 failures on the 6 x86-64 binaries of `small/` and the
+11 of `bin/`, and on 20,000-function samples of Godot and OpenTTD; node's sample has the 2
+failures `main` has too (an AST difference in `RecordVirtualExternalStringDetails`, a
+structuring condition in ICU's `doLoadFromCommonData`). OpenTTD exported with 1 and 6 threads:
+112,723 files identical.
+
+## 19. Limits
+
+- Only the receivers whose class the type stage knows print through the class (`this`, objects
+  built here, values passed to methods): 9 % of Godot's virtual calls, 11 % of OpenTTD's. A
+  parameter or a field holding an object stays generic.
+- Without RTTI, a secondary base the model does not find is no overlay: its vtable pointer is
+  an ordinary field, its calls generic.
+- Tail-padding reuse attributes a derived class's first members to its base (section 18).
+- A wrong `likely` size (an abstract class's size from a derived class's allocation: Godot's
+  `CanvasItem`) gives a derived class's members to the base.
+- Pointer fields whose pointee is a class are not typed (`Window::parent`): calls through them
+  stay generic.
+- A return slot passed to a constructor, a false vtable (a table of member-function pointers):
+  wrong classes, measured on node.
+- A method's object passed to a base method that the text calls with a prototype in scope
+  gets a cast to the base (`this_cast`); other pointer mismatches between structures are
+  `types.h` and the texts' own (TYPES.md).
+- Virtual callers in headers need a run over the whole program (`decompile` of one function
+  has none); so do the argument lists from the implementations.
+- Multiple-inheritance downcasts (`static_cast` from a secondary base back to the class)
+  print as pointer arithmetic, not as class casts.

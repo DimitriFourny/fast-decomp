@@ -35,6 +35,6 @@ fn msvc_shapes_in_openttd() {
     assert!(thunk.contains("sub_1400f31d0((char *)a1 + 80, a2); return;"), "{thunk}");
     // `call [__guard_dispatch_icall_fptr]` with the method in rax: a virtual call.
     let dispatch = text(&session, 0x1409e3e84);
-    assert!(dispatch.contains("((fn_t)*(uint64_u *)(*(uint64_u *)v1 + 16))(v1)"), "{dispatch}");
+    assert!(dispatch.contains("VCALL(v1, 2)(v1)"), "{dispatch}");
     assert!(!dispatch.contains("sub_140a9a940("), "{dispatch}");
 }
