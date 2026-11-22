@@ -353,7 +353,10 @@ impl Lower<'_, '_> {
 
     /// The argument expression of a [`LowArg`], of the register's type `ty`.
     fn low_arg_expr(&mut self, ty: Ty, low: LowArg) -> ExprId {
-        let Some(value) = low.value else { return self.ast.push_expr(ty, Expr::Const(low.konst)) };
+        let Some(value) = low.value else {
+            let part = self.ast.push_expr(Ty::bits_of(low.bits), Expr::Const(low.konst));
+            return self.resize(part, ty.bits());
+        };
         let mut expr = self.use_expr(value);
         if self.ast.ty(expr).bits() > low.bits {
             expr = self.resize(expr, low.bits);
@@ -635,16 +638,20 @@ impl Lower<'_, '_> {
             if self.t.class[param] != Class::Param || self.same_variable(param, arg) {
                 continue;
             }
+            let dst = self.t.var[param];
             let src = match self.t.narrow[param] {
                 0 => self.use_expr(arg),
                 bits => self.narrow_expr(arg, bits, false),
             };
+            // A narrowed argument into a parameter that is not: the parameter's reads read no
+            // more than the argument's.
+            let src = self.resize(src, self.ast.vars[dst].ty.bits());
             let start = self.t.move_reads.len() as u32;
             let mut reads = core::mem::take(&mut self.t.move_reads);
             collect_reads(self.ast, src, &mut reads);
             self.t.move_reads = reads;
             let end = self.t.move_reads.len() as u32;
-            self.t.moves.push(Move { dst: self.t.var[param], src, reads: (start, end), done: false });
+            self.t.moves.push(Move { dst, src, reads: (start, end), done: false });
         }
         self.stats.copies += self.t.moves.len() as u32;
         if self.t.moves.len() == 1 {

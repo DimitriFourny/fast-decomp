@@ -70,7 +70,13 @@ pub struct ParamFact<'a> {
 pub struct ResultFact<'a> {
     /// Empty: the function returns nothing (`void`).
     pub regs: &'a [RegId],
+    /// An `Int`/`Bits` narrower than the register (8, 16 or 32 bits), or a `Float` with `bits`
+    /// 32 or 64 in a vector register, declares the result with that width: the returns give
+    /// the low part of the register, which is all a caller of that type reads.
     pub ty: Option<TypeHint>,
+    /// The result's width when it is narrower than its register and `ty` does not say it (a
+    /// `float` or `double` in a vector register); 0 otherwise.
+    pub bits: u16,
     pub likely: bool,
 }
 

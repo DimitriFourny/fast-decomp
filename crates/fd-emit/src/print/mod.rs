@@ -393,9 +393,11 @@ impl Printer<'_> {
             Returns::Nothing => self.out.push_str("void"),
             Returns::Several => self.out.push_str("__regs_t"),
             Returns::Reg(reg) => {
+                use crate::lower::NarrowKind;
                 match crate::lower::narrow_result(func, &self.facts) {
-                    Some((_, bits, true)) => self.out.push_str(signed_type(bits)),
-                    Some((_, bits, false)) => self.out.push_str(unsigned_type(bits)),
+                    Some((_, bits, NarrowKind::Signed)) => self.out.push_str(signed_type(bits)),
+                    Some((_, bits, NarrowKind::Unsigned)) => self.out.push_str(unsigned_type(bits)),
+                    Some((_, bits, NarrowKind::Float)) => self.out.push_str(float_type(bits)),
                     None => {
                         let bits = isa.reg_ty(reg).map_or(64, |ty| ty.bits());
                         let hint = self.facts.result.and_then(|result| result.ty);
@@ -973,7 +975,7 @@ impl Printer<'_> {
 
     /// The value of a `return` of a narrow result: the low part the lowering built, its
     /// extension and truncation left to the conversion to the declared type.
-    fn narrow_return(&mut self, value: ExprId) {
+    fn narrow_return(&mut self, value: ExprId, want: Want) {
         let ast = self.ast;
         let mut inner = value;
         if let Expr::Op { op: Op::ZExt, args, .. } = ast.expr(inner) {
@@ -984,7 +986,7 @@ impl Printer<'_> {
                 inner = args[0];
             }
         }
-        self.expr(inner, Want::Low, Ctx::NONE);
+        self.expr(inner, want, Ctx::NONE);
     }
 
     /// `return`, a tail call or an unresolved indirect jump.
@@ -1015,8 +1017,9 @@ impl Printer<'_> {
                                 }
                                 // Narrower than the register: the low part, which C converts
                                 // to the declared type.
-                                _ if crate::lower::narrow_result(self.input.func, &self.facts).is_some() => {
-                                    self.narrow_return(arg.value)
+                                _ if let Some((_, _, kind)) = crate::lower::narrow_result(self.input.func, &self.facts) => {
+                                    let want = if kind == crate::lower::NarrowKind::Float { Want::F } else { Want::Low };
+                                    self.narrow_return(arg.value, want)
                                 }
                                 _ => self.expr(arg.value, Want::Int, Ctx::NONE),
                             }

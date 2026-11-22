@@ -308,10 +308,7 @@ impl Relevance {
                         let head = func.args(inst).len() - regs.len();
                         for i in 0..func.args(inst).len() {
                             let bits = match i.checked_sub(head).and_then(|k| regs.get(k)) {
-                                Some(&reg) => match callee_read_bits(abi, &callee, reg) {
-                                    64 => 128,
-                                    narrow => u32::from(narrow),
-                                },
+                                Some(&reg) => callee_read_bits(abi, &callee, reg).map_or(128, u32::from),
                                 None => 128,
                             };
                             self.push_low(func.args(inst)[i], SOUND, bits);
@@ -360,9 +357,9 @@ impl Relevance {
                             let value = func.args(inst)[head + i];
                             let returned = preserves_t.contains(reg) && writes.contains(reg);
                             let narrow = callee_read_bits(abi, &callee, reg);
-                            if reg == abi.sp || (reads_t.contains(reg) && (narrow == 64 || returned)) {
+                            if reg == abi.sp || (reads_t.contains(reg) && (narrow.is_none() || returned)) {
                                 self.push(value, SOUND);
-                            } else if reads_t.contains(reg) {
+                            } else if let (true, Some(narrow)) = (reads_t.contains(reg), narrow) {
                                 self.push_low(value, SOUND, u32::from(narrow));
                             } else if returned {
                                 self.push_returned(func, cfg, value, reg);
@@ -401,24 +398,25 @@ impl Relevance {
     }
 
     /// The summary's `read_widths` from the sound marking just finished (before any other
-    /// marking starts): per integer argument register, the low bits of its entry value that
-    /// matter, rounded up to 8, 16, 32 or 64.
-    pub(crate) fn read_widths(&self, func: &Function, abi: &AbiDesc) -> u16 {
-        let mut masks = [0u128; 8];
+    /// marking starts): per argument register, the low bits of its entry value that matter,
+    /// rounded up to a width of [`super::INT_READ_WIDTHS`] / [`super::VEC_READ_WIDTHS`].
+    pub(crate) fn read_widths(&self, func: &Function, abi: &AbiDesc) -> u32 {
+        let mut masks = [0u128; 16];
         for inst in func.block_insts(func.entry()) {
             let data = func.inst(inst);
             if data.op != Op::EntryReg {
                 continue;
             }
-            if let Some(k) = abi.int_args.iter().position(|&r| r == data.reg())
+            if let Some(k) = super::ParamShape::slot_of(abi, data.reg())
                 && let Some(slot) = masks.get_mut(k)
             {
                 *slot |= self.mask(inst);
             }
         }
-        let mut widths = 0u16;
-        for (k, &mask) in masks.iter().enumerate().take(abi.int_args.len()) {
-            widths |= super::width_code(mask) << (2 * k);
+        let slots = (abi.int_args.len() + abi.vec_args.len()).min(16);
+        let mut widths = 0u32;
+        for (k, &mask) in masks.iter().enumerate().take(slots) {
+            widths |= super::width_code(mask, k >= abi.int_args.len()) << (2 * k);
         }
         widths
     }
@@ -431,18 +429,24 @@ impl Relevance {
 }
 
 /// How many low bits of the argument register `reg` the callee of the call `inst` may read: the
-/// callee summary's `read_widths`, or an integer parameter of a prototype the call was lifted
-/// with (at least 32 bits: compilers extend `bool`, `char` and `short` arguments to 32 bits and
-/// rely on it); 64 when nothing narrower is known. Sound in the way the lifter's read sets are.
-pub(crate) fn callee_read_bits(abi: &AbiDesc, callee: &Callee, reg: fd_ir::RegId) -> u16 {
-    match callee {
+/// callee summary's `read_widths`, or a parameter of a prototype the call was lifted with (an
+/// integer: at least 32 bits, compilers extend `bool`, `char` and `short` arguments to 32 bits
+/// and rely on it; a `double` or `float` in a vector register: its width); the register's width
+/// when nothing narrower is known (64 for a register that is no argument register). Sound in
+/// the way the lifter's read sets are.
+pub(crate) fn callee_read_bits(abi: &AbiDesc, callee: &Callee, reg: fd_ir::RegId) -> Option<u16> {
+    let vector = abi.vec_args.contains(&reg);
+    let full = if vector { 128 } else { 64 };
+    let bits = match callee {
         Callee::Summary(s, _) if s.known => s.read_bits(abi, reg),
-        Callee::Proto(p, _) if p.lifted => p
-            .params
-            .iter()
-            .find(|q| q.loc == super::Loc::Reg(reg))
-            .filter(|q| q.class == super::ValueClass::Int && abi.int_args.contains(&reg))
-            .map_or(64, |q| q.bits.clamp(32, 64)),
-        _ => 64,
-    }
+        Callee::Proto(p, _) if p.lifted => p.params.iter().find(|q| q.loc == super::Loc::Reg(reg)).map_or(full, |q| {
+            match q.class {
+                super::ValueClass::Int if abi.int_args.contains(&reg) => q.bits.clamp(32, 64),
+                super::ValueClass::Float if vector && matches!(q.bits, 32 | 64) => q.bits,
+                _ => full,
+            }
+        }),
+        _ => full,
+    };
+    (bits < full).then_some(bits)
 }

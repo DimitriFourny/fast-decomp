@@ -113,8 +113,8 @@ pub(crate) fn present(
                     for (i, &reg) in regs.iter().enumerate() {
                         if slots.contains(reg) {
                             match callee_read_bits(abi, &callee, reg) {
-                                64 => marks.push(func.args(inst)[head + i], SEMANTIC),
-                                bits => marks.push_low(func.args(inst)[head + i], SEMANTIC, u32::from(bits)),
+                                None => marks.push(func.args(inst)[head + i], SEMANTIC),
+                                Some(bits) => marks.push_low(func.args(inst)[head + i], SEMANTIC, u32::from(bits)),
                             }
                         } else if likely.contains(reg) {
                             s.likely_roots.push(func.args(inst)[head + i]);
@@ -193,7 +193,7 @@ fn self_calls(
                     store: None,
                     store_removable: false,
                     name: param.name,
-                    bits: 64,
+                    bits: 0,
                 },
                 Loc::Stack(off) => {
                     let position = call_frame.and_then(|f| f.sp).map(|sp| sp + off - rab);
@@ -205,7 +205,7 @@ fn self_calls(
                         store: found.map(|a| a.store),
                         store_removable: false,
                         name: param.name,
-                        bits: 64,
+                        bits: 0,
                     }
                 }
             };
@@ -375,7 +375,7 @@ fn call_args(
             store: found.map(|a| a.store),
             store_removable: removable,
             name,
-            bits: 64,
+            bits: 0,
         });
     };
     let reg_arg = |reg: RegId, name: Option<&'static str>, out: &mut Interface| {
@@ -385,7 +385,7 @@ fn call_args(
             store: None,
             store_removable: false,
             name,
-            bits: callee_read_bits(abi, &callee, reg),
+            bits: callee_read_bits(abi, &callee, reg).unwrap_or(0),
         });
     };
     let mut semantic = RegSet::EMPTY;
@@ -692,7 +692,7 @@ fn prefix(
             store: None,
             store_removable: false,
             name: None,
-            bits: 64,
+            bits: 0,
         });
     };
     let full = if abi.args_share_positions {
@@ -736,7 +736,7 @@ fn prefix(
                 store: Some(arg.store),
                 store_removable: false,
                 name: None,
-                bits: 64,
+                bits: 0,
             });
         }
     }

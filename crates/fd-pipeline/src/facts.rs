@@ -43,7 +43,7 @@ pub(crate) struct FactBuffers {
     narrow: Vec<(RegId, u16)>,
     variadic: bool,
     result: Vec<RegId>,
-    result_fact: Option<(bool, Option<TypeHint>)>,
+    result_fact: Option<(bool, Option<TypeHint>, u16)>,
     values: Vec<ValueFact<'static>>,
     /// Per structure: its name's range in `names`, its fields' range in `fields`.
     structs: Vec<((u32, u32), (u32, u32))>,
@@ -139,9 +139,11 @@ impl FactBuffers {
                 } else {
                     value_hint(&types.result, reg_bits)
                 };
-                Some((shape.evidence == Evidence::Likely, ty))
+                // A float in a vector register: its own width.
+                let bits = if reg_is_vector(reg) && matches!(shape.bits, 32 | 64) { shape.bits } else { 0 };
+                Some((shape.evidence == Evidence::Likely, ty, bits))
             }
-            (ResultKind::Void, _) => Some((shape.evidence == Evidence::Likely, None)),
+            (ResultKind::Void, _) => Some((shape.evidence == Evidence::Likely, None, 0)),
             _ => None,
         };
         self.variadic = interface.variadic;
@@ -170,7 +172,7 @@ impl FactBuffers {
                 if let (true, Some(store)) = (arg.store_removable, arg.store) {
                     self.stores.push(store);
                 }
-                if let (Loc::Reg(reg), 8 | 16 | 32) = (arg.loc, arg.bits) {
+                if let (Loc::Reg(reg), 8 | 16 | 32 | 64) = (arg.loc, arg.bits) {
                     self.narrow.push((reg, arg.bits));
                 }
             }
@@ -262,7 +264,7 @@ impl FactBuffers {
         }
         Facts {
             params: Some(&self.params),
-            result: self.result_fact.map(|(likely, ty)| ResultFact { regs: &self.result, ty, likely }),
+            result: self.result_fact.map(|(likely, ty, bits)| ResultFact { regs: &self.result, ty, bits, likely }),
             calls,
             values: &self.values,
             structs,

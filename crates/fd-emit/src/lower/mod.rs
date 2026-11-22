@@ -70,6 +70,9 @@ pub(crate) const ONCE: u8 = 4;
 /// The value's expression holds a call.
 pub(crate) const CALL: u8 = 8;
 
+/// Marks the part (not the base) in `LowerScratch::need_inserts`.
+pub(crate) const PART: u32 = 1 << 31;
+
 pub(crate) const NO_SENS: u32 = u32::MAX;
 pub(crate) const NO_CAND: u32 = u32::MAX;
 
@@ -123,6 +126,9 @@ pub struct LowerScratch {
     /// or all), and the (argument, parameter) pairs of the edges whose parameter's reads decide.
     pub(crate) need: IdxVec<Inst, u32>,
     pub(crate) need_pairs: Vec<(Inst, Inst)>,
+    /// (base or part, insertion, width of the part | `PART` for the part) of the insertions
+    /// into the low bits of a variable-like value.
+    pub(crate) need_inserts: Vec<(Inst, Inst, u32)>,
     /// The width a variable-like value is declared with when every read of it reads only its
     /// low bits (0: its own width); per variable, the widest read of its values.
     pub(crate) narrow: IdxVec<Inst, u32>,
@@ -391,18 +397,33 @@ pub(crate) struct LowArg {
     pub bits: u32,
 }
 
-/// The result register and width of a function whose result fact is an integer narrower than
-/// its register (`uint8_t f(..)`), and whether it is signed.
-pub(crate) fn narrow_result(func: &Function, facts: &Facts<'_>) -> Option<(fd_ir::RegId, u32, bool)> {
+/// How a narrow result is declared.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum NarrowKind {
+    Unsigned,
+    Signed,
+    Float,
+}
+
+/// The result register and width of a function whose result fact is narrower than its register
+/// (`uint8_t f(..)`, `double f(..)` for `xmm0`), and how it is declared.
+pub(crate) fn narrow_result(func: &Function, facts: &Facts<'_>) -> Option<(fd_ir::RegId, u32, NarrowKind)> {
     let result = facts.result?;
     let &[reg] = result.regs else { return None };
-    let (bits, signed) = match result.ty? {
-        crate::TypeHint::Int { bits, signed } => (u32::from(bits), signed),
-        crate::TypeHint::Bits(bits) => (u32::from(bits), false),
+    let (bits, kind) = match result.ty? {
+        crate::TypeHint::Int { bits, signed } => {
+            (u32::from(bits), if signed { NarrowKind::Signed } else { NarrowKind::Unsigned })
+        }
+        crate::TypeHint::Bits(bits) => (u32::from(bits), NarrowKind::Unsigned),
+        crate::TypeHint::Float if matches!(result.bits, 32 | 64) => (u32::from(result.bits), NarrowKind::Float),
         _ => return None,
     };
     let reg_bits = func.isa().reg_ty(reg)?.bits();
-    (matches!(bits, 8 | 16 | 32) && bits < reg_bits && reg_bits <= 64).then_some((reg, bits, signed))
+    let ok = match kind {
+        NarrowKind::Float => reg_bits == 128,
+        _ => matches!(bits, 8 | 16 | 32) && reg_bits <= 64,
+    };
+    (ok && bits < reg_bits).then_some((reg, bits, kind))
 }
 
 /// The [`LowArg`] of operand `index` of the call or tail call `inst`, if the callee reads only the
@@ -431,7 +452,7 @@ pub(crate) fn low_arg(func: &Function, facts: &Facts<'_>, inst: Inst, index: usi
     let reg = *func.site_reads(func.inst(inst).site()).get(index - 1)?;
     let bits = u32::from(fact.narrow.iter().find(|&&(r, _)| r == reg)?.1);
     let value = *func.args(inst).get(index)?;
-    if !matches!(bits, 8 | 16 | 32) || func.ty(value).bits() <= bits || !func.inst(value).lane().is_scalar() {
+    if !matches!(bits, 8 | 16 | 32 | 64) || func.ty(value).bits() <= bits || !func.inst(value).lane().is_scalar() {
         return None;
     }
     let low = low_part(func, value, bits, |_| true, |_| true);
@@ -467,7 +488,8 @@ pub(crate) fn low_part(
     drop: impl Fn(Inst) -> bool,
 ) -> LowArg {
     let m = low_mask(bits);
-    let konst = |v: Inst| func.const_u64(v).filter(|_| func.ty(v).bits() <= 64);
+    // The low 64 bits of a constant (of any width: `bits` is at most 64).
+    let konst = |v: Inst| func.const_value(v).and_then(|c| c.limbs().first().copied());
     // The low `bits` bits of `v` are provably zero.
     let low_zero = |v: Inst| {
         let data = func.inst(v);

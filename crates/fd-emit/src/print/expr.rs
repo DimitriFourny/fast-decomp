@@ -1376,12 +1376,14 @@ impl Printer<'_> {
             if !effect.from_fact && arg.reg != NO_REG {
                 write_reg_comment(self.out, "", isa.reg_name(arg.reg));
             }
-            // A zero extension needs no cast: the operand's exact unsigned value is the same.
+            // A zero extension needs no cast: the operand's exact value is the same (a `double`
+            // in the low lane of a vector register is passed as a `double`).
             match ast.expr(arg.value) {
                 Expr::Op { op: Op::ZExt, sub, args, .. }
                     if sub.lane().is_scalar() && ast.ty(args[0]).bits() <= 64 =>
                 {
-                    self.expr(args[0], Want::Z, Ctx::NONE)
+                    let float = self.repr(args[0]) == Repr::F && ast.ty(arg.value).bits() == 128;
+                    self.expr(args[0], if float { Want::Arg } else { Want::Z }, Ctx::NONE)
                 }
                 _ => self.expr(arg.value, Want::Arg, Ctx::NONE),
             }

@@ -3,7 +3,7 @@
 
 use fd_ir::{Block, Inst, Op};
 
-use super::{CALL, Class, FORCE_VAR, Lower, MAX_EXPR_DEPTH, NEEDED, NO_CAND, NO_SENS, ONCE};
+use super::{CALL, Class, FORCE_VAR, Lower, MAX_EXPR_DEPTH, NEEDED, NO_CAND, NO_SENS, ONCE, PART};
 
 /// An instruction no load or trapping operation may be moved across: it changes memory or is an
 /// event of its own.
@@ -80,6 +80,7 @@ impl Lower<'_, '_> {
         let cfg = self.cfg;
         self.t.need.reset(func.num_insts(), 0);
         self.t.need_pairs.clear();
+        self.t.need_inserts.clear();
         for block in func.blocks() {
             let reachable = cfg.is_reachable(block);
             for inst in func.block_insts(block) {
@@ -87,8 +88,21 @@ impl Lower<'_, '_> {
                     continue;
                 }
                 let data = *func.inst(inst);
+                // A variable-like insertion into the low bits: what its base and its part must
+                // give depends on how much of it is read (`v = insert128(v, x, 0, 64)` read only
+                // as a `double` reads nothing of the old `v`).
+                let insertion = data.op == Op::Insert
+                    && data.aux() == 0
+                    && data.lane().is_scalar()
+                    && reachable
+                    && matches!(self.t.class[inst], Class::Var | Class::Param);
                 for index in 0..func.args(inst).len() {
                     let Some(arg) = self.operand_read(inst, index) else { continue };
+                    if insertion && index < 2 {
+                        let part = func.ty(func.args(inst)[1]).bits();
+                        self.t.need_inserts.push((arg, inst, part | if index == 1 { PART } else { 0 }));
+                        continue;
+                    }
                     let bits = if reachable { self.read_width(inst, index, arg) } else { u32::MAX };
                     let need = &mut self.t.need[arg];
                     *need = (*need).max(bits);
@@ -118,14 +132,31 @@ impl Lower<'_, '_> {
                 }
             }
         }
-        // An argument needs what its parameter's reads need; bounded, then everything.
+        // An argument needs what its parameter's reads need; the base of an insertion of `w` bits
+        // nothing when at most `w` bits of it are read, else that; its part at most `w` bits.
+        // Bounded, then everything.
         let mut changed = true;
         for _ in 0..16 {
             changed = false;
-            for &(arg, param) in &self.t.need_pairs {
-                let need = self.t.need[param];
-                if need > self.t.need[arg] {
-                    self.t.need[arg] = need;
+            let t = &mut *self.t;
+            for &(arg, param) in &t.need_pairs {
+                let need = t.need[param];
+                if need > t.need[arg] {
+                    t.need[arg] = need;
+                    changed = true;
+                }
+            }
+            for &(operand, insert, code) in &t.need_inserts {
+                let (width, part) = (code & !PART, code & PART != 0);
+                let read = t.need[insert];
+                let need = match (part, read <= width) {
+                    (false, true) => 0,
+                    (true, true) => read,
+                    (false, false) => read,
+                    (true, false) => width,
+                };
+                if need > t.need[operand] {
+                    t.need[operand] = need;
                     changed = true;
                 }
             }
@@ -134,10 +165,14 @@ impl Lower<'_, '_> {
             }
         }
         if changed {
-            for i in 0..self.t.need_pairs.len() {
-                let (arg, param) = self.t.need_pairs[i];
-                self.t.need[arg] = u32::MAX;
-                self.t.need[param] = u32::MAX;
+            let t = &mut *self.t;
+            for &(arg, param) in &t.need_pairs {
+                t.need[arg] = u32::MAX;
+                t.need[param] = u32::MAX;
+            }
+            for &(operand, insert, _) in &t.need_inserts {
+                t.need[operand] = u32::MAX;
+                t.need[insert] = u32::MAX;
             }
         }
     }

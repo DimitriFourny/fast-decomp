@@ -68,7 +68,7 @@ impl Lower<'_, '_> {
             let Some(var) = t.var[inst].expand() else { continue };
             let narrowable = matches!(t.class[inst], Class::Var | Class::Param)
                 && func.inst(inst).lane().is_scalar()
-                && func.ty(inst).bits() <= 64;
+                && func.ty(inst).bits() <= 128;
             let need = if narrowable { t.need[inst] } else { u32::MAX };
             let slot = &mut t.var_need[var.index()];
             *slot = (*slot).max(need);
@@ -78,6 +78,8 @@ impl Lower<'_, '_> {
                 1..=8 => 8,
                 9..=16 => 16,
                 17..=32 => 32,
+                // A vector register's low lane: a `double`.
+                33..=64 => 64,
                 _ => 0,
             };
             if bits != 0 && bits < var.ty.bits() && var.kind == VarKind::Local {
@@ -85,6 +87,24 @@ impl Lower<'_, '_> {
                 *need = bits;
             } else {
                 *need = 0;
+            }
+        }
+        // An insertion's base and part are left out of its definition only when it is narrowed
+        // to at most the part: otherwise a narrowed base or part would be read whole.
+        loop {
+            let mut changed = false;
+            for &(operand, insert, code) in &t.need_inserts {
+                let width = code & !super::PART;
+                let (Some(var), user) = (t.var[operand].expand(), t.var[insert].expand()) else { continue };
+                let user_bits = user.map_or(0, |v| t.var_need[v.index()]);
+                if t.var_need[var.index()] != 0 && (user_bits == 0 || user_bits > width) {
+                    t.var_need[var.index()] = 0;
+                    self.ast.vars[var].ty = func.ty(operand);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
             }
         }
         for inst in insts() {
@@ -109,15 +129,22 @@ impl Lower<'_, '_> {
             // A parameter narrower than its register, of which nothing reads more: declared
             // with its own width.
             let hint = slot.param.and_then(|index| self.facts.params?.get(index as usize)?.ty);
-            if let Some(TypeHint::Int { bits, .. } | TypeHint::Bits(bits)) = hint {
-                let bits = u32::from(bits);
-                if matches!(bits, 8 | 16 | 32)
-                    && bits < slot.ty.bits()
-                    && self.t.input_bits[reg.index()] <= bits
-                {
-                    slot.ty = Ty::bits_of(bits);
-                    self.t.narrow_bits[reg.index()] = bits;
+            let read = self.t.input_bits[reg.index()];
+            let bits = match hint {
+                Some(TypeHint::Int { bits, .. } | TypeHint::Bits(bits)) => u32::from(bits),
+                // A `float` or `double` in a vector register: the low lane the text reads.
+                Some(TypeHint::Float) if slot.ty.bits() == 128 => {
+                    if read <= 32 {
+                        32
+                    } else {
+                        64
+                    }
                 }
+                _ => 0,
+            };
+            if matches!(bits, 8 | 16 | 32 | 64) && bits < slot.ty.bits() && read <= bits {
+                slot.ty = Ty::bits_of(bits);
+                self.t.narrow_bits[reg.index()] = bits;
             }
             self.ast.inputs.push(var);
         }

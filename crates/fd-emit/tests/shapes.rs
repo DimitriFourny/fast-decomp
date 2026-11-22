@@ -650,7 +650,7 @@ fn facts_and_names() {
     }];
     let facts = Facts {
         params: Some(&params),
-        result: Some(ResultFact { regs: &[R0], ty: None, likely: false }),
+        result: Some(ResultFact { regs: &[R0], ty: None, bits: 0, likely: false }),
         calls: &calls,
         values: &values,
         structs: &structs,
@@ -1141,7 +1141,7 @@ fn variadic_narrow_unset_and_prepared_stores() {
     }];
     let facts = Facts {
         params: Some(&params),
-        result: Some(ResultFact { regs: &[R0], ty: None, likely: false }),
+        result: Some(ResultFact { regs: &[R0], ty: None, bits: 0, likely: false }),
         calls: &calls,
         variadic: true,
         ..Facts::default()
