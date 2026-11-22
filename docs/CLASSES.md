@@ -557,3 +557,77 @@ constructor calls by their derived names (`Base__Base(this)`), and the header's
 - `fd-analysis/tests/classes.rs`: `this` typing, the conflict rule, stored vtables, recognition
   with and without a class, proven receivers and the barriers that cancel them, the merge's class
   rule. `fd-emit/tests/shapes.rs`: every printed form, AST-checked.
+
+## 18. Measured
+
+Counters (`fast-decomp bench --jobs 6`; `class_types` of `--json`):
+
+| Binary | typed `this` | class views | layouts with fields / fields | moved to a base / copied to a subobject / beyond a known size | virtual calls: with class / proven | printed through the class / generic | argument lists redone (functions) |
+| --- | ---: | ---: | --- | --- | --- | --- | --- |
+| `big/godot-win64.exe` | 52,730 | 77,977 | 7,310 / 64,100 | 61,662 / 4,893 / 2,123 | 53,637: 4,722 / 0 | 1,834 / 35,955 | 1,193 sites (900) |
+| `big/openttd-msvc.exe` | 5,852 | 9,805 | 653 / 4,734 | 3,653 / 0 / 428 | 7,262: 832 / 0 | 809 / 6,665 | 330 sites (311) |
+
+Most virtual calls go through an object that is not `this` (a parameter, a field): their class
+is unknown, they print `VCALL`. The calls printed neither way are calls of a slot read into a
+variable first (`v5 = (uint64_t)this->vt->vf34; … ((fn_t)v5)(this)`: gcc's speculative
+devirtualization compares the slot with a known function). No receiver was proven in the two
+optimized programs (the compilers devirtualize those calls themselves); the IR tests cover the
+rule. Argument lists: of the class-known sites whose implementations all have summaries,
+Godot 3,467 agreed with the union of the implementations' parameters and 1,193 did not
+(OpenTTD 429 / 330); their 900 functions (311) are reprocessed in the second pass: 1.9 s of
+thread time on Godot (about 2 % of the function phase), 94 ms on OpenTTD (0.6 %). Measured
+before deciding; a pass over every function with a virtual call (22,612 on Godot) was not
+considered further.
+
+**Layouts against DWARF** (`scripts/class_layouts.py BIN EXPORT`, `readelf --debug-dump=info`;
+`tests/classes_fixture.cpp`, `corpus/small/cpp.cpp` and `scripts/twenty_classes.cpp`, 21
+classes in a game-object shape with two secondary interfaces, `g++ -g -O2`, with and without
+RTTI; own fields of each class against the members the class itself declares):
+
+| Binary | classes | own fields | exact | inside a member | owner: a base's member | owner: a derived class's | wrong | beyond the size |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| fixture (RTTI / none) | 5 / 5 | 7 / 8 | 7 / 7 | 0 / 0 | 0 / 1 | 0 / 0 | 0 / 0 | 0 / 0 |
+| `cpp.cpp` | 3 | 3 | 3 | 0 | 0 | 0 | 0 | 0 |
+| twenty classes (RTTI / none) | 21 / 21 | 89 / 88 | 44 / 44 | 25 / 25 | 3 / 5 | 12 / 9 | 5 / 5 | 8 / 6 |
+
+79 % of the recovered fields are exact or inside a member. Every "derived class's" field is
+Itanium's tail-padding reuse (section 13): `Spatial` is 88 bytes with its data ending at 0x54,
+and `Entity`, `Camera` and `Light` place their first members at 0x54, so the size rule gives them
+to `Spatial` (and its structure grows to 92 bytes: beyond its size). A base's *data* size instead
+of its object size would fix it; neither image says it. The "base's member" fields are the
+copies kept in a class for a secondary base (intended) and, without RTTI, a secondary base the
+model does not know. The wrong ones are compiler-merged accesses (two adjacent members stored as
+one word), none in padding. Sizes agree with DWARF for every class with a vtable.
+
+**`this` against node's symbols** (`big/node`, unstripped, no RTTI): of 11,102 functions with a
+class-typed `this` and a qualified C++ name, the class is the symbol's for 10,333 (93.1 %), a
+base of it for 151 (115 at another offset: non-virtual thunks, which do receive the secondary
+base), not in the model for 150, unrelated for 468: 367 from one false vtable (V8's
+`kOpcodeHandlers`, a table of 256 member-function pointers in read-only data that fd-data takes
+for a vtable), 73 a return slot (a method returning a class by value has its result's address in
+`rdi`, passed to that class's constructor: typed, no longer named `this`), 24 thunks whose base
+link the model lacks, 2 integer constants read as one-slot vtables, 2 others.
+
+**Validity.** `fast-decomp selfcheck`: 0 failures on the 6 x86-64 binaries of `small/` and the
+11 of `bin/`, and on 20,000-function samples of Godot and OpenTTD; node's sample has the 2
+failures `main` has too (an AST difference in `RecordVirtualExternalStringDetails`, a
+structuring condition in ICU's `doLoadFromCommonData`). OpenTTD exported with 1 and 6 threads:
+112,723 files identical.
+
+## 19. Limits
+
+- Only the receivers whose class the type stage knows print through the class (`this`, objects
+  built here, values passed to methods): 9 % of Godot's virtual calls, 11 % of OpenTTD's. A
+  parameter or a field holding an object stays generic.
+- Without RTTI, a secondary base the model does not find is no overlay: its vtable pointer is
+  an ordinary field, its calls generic.
+- Tail-padding reuse attributes a derived class's first members to its base (section 18).
+- A return slot passed to a constructor, a false vtable (a table of member-function pointers):
+  wrong classes, measured on node.
+- A method's object passed to a base method that the text calls with a prototype in scope
+  gets a cast to the base (`this_cast`); other pointer mismatches between structures are
+  `types.h` and the texts' own (TYPES.md).
+- Virtual callers in headers need a run over the whole program (`decompile` of one function
+  has none); so do the argument lists from the implementations.
+- Multiple-inheritance downcasts (`static_cast` from a secondary base back to the class)
+  print as pointer arithmetic, not as class casts.
