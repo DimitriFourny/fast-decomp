@@ -296,11 +296,14 @@ impl Vtables {
     pub fn add_code_evidence(&mut self, uses: &[CodeUse]) {
         let mut tables: Vec<Vtable> = Vec::with_capacity(self.tables.len());
         let mut entries: Vec<VtableEntry> = Vec::with_capacity(self.entries.len());
+        let mut prev_end = 0;
         for t in &self.tables {
             let end = t.va + 8 * u64::from(t.len);
             let metadata = t.evidence.intersects(Evidence::METADATA);
-            // Null slots in front that the code installs as the address point.
-            let lo = uses.partition_point(|u| u.va < t.va.saturating_sub(16));
+            // Null slots in front (between the previous run and this one) that the code
+            // installs as the address point.
+            let lo = uses.partition_point(|u| u.va < t.va.saturating_sub(16).max(prev_end));
+            prev_end = end;
             let start = match uses[lo..].iter().take_while(|u| u.va < t.va).find(|u| u.installed) {
                 Some(u) if !metadata && u.va.is_multiple_of(8) => u.va,
                 _ => t.va,
@@ -950,6 +953,17 @@ mod tests {
         assert_eq!(tables.tables.iter().map(|t| (t.va, t.len, t.evidence)).collect::<Vec<_>>(), [(0x2010, 4, Evidence::CODE)]);
         let functions: Vec<u64> = tables.entries_of(&tables.tables[0]).iter().map(|e| e.function).collect();
         assert_eq!(functions, [0, 0, 0x1000, 0x1010]);
+        // A run two words behind an installed table (an MSVC locator word between them): the
+        // table in front is no null slot of the next one.
+        let words = [0x1000, 0x7fff, 0x1010];
+        let (bytes, slots) = image(&words, &[(0, 0x1000), (2, 0x1010)], &[]);
+        let tables_view = super::tests::view(&bytes, &slots);
+        let mut two = Vtables::find(&tables_view);
+        two.add_code_evidence(&[
+            CodeUse { va: 0x2000, installed: true, secondary: None },
+            CodeUse { va: 0x2010, installed: true, secondary: None },
+        ]);
+        assert_eq!(two.tables.iter().map(|t| (t.va, t.len)).collect::<Vec<_>>(), [(0x2000, 1), (0x2010, 1)]);
         // Only referenced, not installed: the run stays as it was.
         let mut tables = Vtables::find(&view);
         tables.add_code_evidence(&[CodeUse { va: 0x2010, installed: false, secondary: None }]);

@@ -54,13 +54,20 @@ struct Built {
 }
 
 fn build_with(path: &Path, threads: usize, use_rtti: bool) -> Built {
+    build_from(path, threads, use_rtti, true)
+}
+
+/// The model as the pipeline builds it (the vtables' code evidence added); without `metadata`
+/// from the code evidence alone.
+fn build_from(path: &Path, threads: usize, use_rtti: bool, metadata: bool) -> Built {
     let image = Image::open(path).expect("load");
     let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().expect("pool");
     let program =
         pool.install(|| fd_discover::discover(&image, &fd_discover::Options::default())).expect("discover");
     let index = {
         let view = View::of(&image, program.functions().map(|f| f.entry().0));
-        let vtables = Vtables::find(&view);
+        let mut vtables = Vtables::find_with(&view, fd_data::FindOptions { metadata });
+        pool.install(|| fd_classes::add_code_evidence(&view, &program, &image, &mut vtables));
         let input = Input {
             view: &view,
             vtables: &vtables,
@@ -232,6 +239,49 @@ fn without_rtti_the_hierarchy_is_inferred() {
     let stripped = build_with(&bare, 2, true);
     assert_eq!(stripped.index.classes().len(), index.classes().len());
     assert!(stripped.index.classes().iter().all(|c| c.name.starts_with("class_")));
+}
+
+/// `-fno-rtti -s`, and the headers ignored too: the tables the code installs are the ones the
+/// header layout gives, at the same addresses and of the same lengths; every inferred edge is
+/// a true ancestry.
+#[test]
+fn tables_from_code_alone() {
+    let (Some(rtti), Some(plain), Some(bare)) =
+        (compile(&["-O2"]), compile(&["-O2", "-fno-rtti"]), compile(&["-O2", "-fno-rtti", "-s"]))
+    else {
+        return;
+    };
+    let truth = build_with(&rtti, 2, true);
+    let named = build_with(&plain, 2, true);
+    let layout = build_with(&bare, 2, true);
+    let code = build_from(&bare, 2, true, false);
+    let tables = |b: &Built| -> Vec<(u64, u32, i64)> {
+        let mut v: Vec<_> = b.index.all_tables().iter().map(|t| (t.address, t.len, t.offset)).collect();
+        v.sort_unstable();
+        v
+    };
+    let (by_layout, by_code) = (tables(&layout), tables(&code));
+    for t in &by_code {
+        assert!(by_layout.contains(t), "{t:x?} not in {by_layout:x?}");
+    }
+    assert!(by_code.len() >= 8, "{by_code:x?}");
+    // `-s` drops only the symbols: the classes are named by the `-fno-rtti` build's `_ZTV`
+    // symbols at the same addresses, and known to the RTTI build by those names.
+    let name = |c: ClassId| -> Option<String> {
+        let at = code.index.primary(c)?.address;
+        let (k, _) = named.index.table_at(at)?;
+        Some(named.index.class(k).name.to_string())
+    };
+    let mut edges = 0;
+    for c in code.index.ids() {
+        for b in code.index.bases(c) {
+            let (Some(d), Some(a)) = (name(c), name(b.class)) else { continue };
+            let (td, ta) = (class(&truth.index, &d), class(&truth.index, &a));
+            assert!(truth.index.base_offset(td, ta).is_some(), "{d} -> {a} is no ancestry");
+            edges += 1;
+        }
+    }
+    assert!(edges >= 1);
 }
 
 #[test]
