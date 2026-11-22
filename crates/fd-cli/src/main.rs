@@ -30,6 +30,8 @@ struct Command {
 }
 
 const JOBS: (&str, bool) = ("--jobs", true);
+const PDB: (&str, bool) = ("--pdb", true);
+const NO_DEBUG: (&str, bool) = ("--no-debug", false);
 
 const COMMANDS: &[Command] = &[
     Command {
@@ -37,7 +39,7 @@ const COMMANDS: &[Command] = &[
         usage: "info FILE",
         about: "Format, architecture, sections, imports, function hints, debug pointers; and the\n\
                 discovery counters when the image is x86-64.",
-        flags: &[JOBS],
+        flags: &[JOBS, PDB, NO_DEBUG],
         run: cmd_info,
     },
     Command {
@@ -45,14 +47,14 @@ const COMMANDS: &[Command] = &[
         usage: "functions FILE [--name SUBSTR] [--json] [--jobs N]",
         about: "Lists the discovered functions: address, size in bytes, instructions, name, flags.\n\
                 --name keeps the functions whose name contains SUBSTR (case-insensitive).",
-        flags: &[("--name", true), ("--json", false), JOBS],
+        flags: &[("--name", true), ("--json", false), JOBS, PDB, NO_DEBUG],
         run: cmd_functions,
     },
     Command {
         name: "disasm",
         usage: "disasm FILE (--function NAME | --address VA) [--jobs N]",
         about: "Disassembly of one function, block by block, with each block's end and edges.",
-        flags: &[("--function", true), ("--address", true), JOBS],
+        flags: &[("--function", true), ("--address", true), JOBS, PDB, NO_DEBUG],
         run: cmd_disasm,
     },
     Command {
@@ -61,7 +63,15 @@ const COMMANDS: &[Command] = &[
         about: "The IR of one function at a stage (default: opt, after simplification; analyzed: after the\n\
                 stack analysis, what the C text is printed from). --addresses keeps the machine address\n\
                 of every instruction.",
-        flags: &[("--function", true), ("--address", true), ("--stage", true), ("--addresses", false), JOBS],
+        flags: &[
+            ("--function", true),
+            ("--address", true),
+            ("--stage", true),
+            ("--addresses", false),
+            JOBS,
+            PDB,
+            NO_DEBUG,
+        ],
         run: cmd_ir,
     },
     Command {
@@ -78,6 +88,8 @@ const COMMANDS: &[Command] = &[
             ("--seeds", true),
             ("--addresses", false),
             JOBS,
+            PDB,
+            NO_DEBUG,
         ],
         run: cmd_decompile,
     },
@@ -99,6 +111,8 @@ const COMMANDS: &[Command] = &[
             ("--addresses", false),
             ("--no-demand", false),
             JOBS,
+            PDB,
+            NO_DEBUG,
         ],
         run: cmd_export,
     },
@@ -108,7 +122,7 @@ const COMMANDS: &[Command] = &[
         about: "The strings of the data index (strings.tsv's rows): those code references and, marked\n\
                 `referenced no`, plausible text found by scanning. --grep keeps the strings whose text\n\
                 contains TEXT (ignoring ASCII case). Analyses every function (no text is written).",
-        flags: &[("--grep", true), JOBS],
+        flags: &[("--grep", true), JOBS, PDB, NO_DEBUG],
         run: cmd_strings,
     },
     Command {
@@ -117,7 +131,7 @@ const COMMANDS: &[Command] = &[
         about: "Cross references: who uses an address (and calls it, when it is a function); what a\n\
                 function uses and who calls it; who uses the strings containing TEXT. Analyses every\n\
                 function (no text is written).",
-        flags: &[("--address", true), ("--function", true), ("--string", true), JOBS],
+        flags: &[("--address", true), ("--function", true), ("--string", true), JOBS, PDB, NO_DEBUG],
         run: cmd_xrefs,
     },
     Command {
@@ -126,7 +140,7 @@ const COMMANDS: &[Command] = &[
         about: "The tables of virtual functions (vtables.tsv's rows): address point, class name when\n\
                 known, evidence, slot, function, installers. Analyses every function (no text is\n\
                 written).",
-        flags: &[JOBS],
+        flags: &[JOBS, PDB, NO_DEBUG],
         run: cmd_vtables,
     },
     Command {
@@ -136,7 +150,15 @@ const COMMANDS: &[Command] = &[
                 the time per stage, functions/s, machine instructions/s, peak RSS and the counters of\n\
                 what was not understood. --repeat N reports the fastest of N complete runs. --no-types\n\
                 skips the type stage (to measure it).",
-        flags: &[("--repeat", true), ("--json", false), ("--no-demand", false), ("--no-types", false), JOBS],
+        flags: &[
+            ("--repeat", true),
+            ("--json", false),
+            ("--no-demand", false),
+            ("--no-types", false),
+            JOBS,
+            PDB,
+            NO_DEBUG,
+        ],
         run: cmd_bench,
     },
     Command {
@@ -147,7 +169,7 @@ const COMMANDS: &[Command] = &[
                 analyzed IR, AST against IR, each on --seeds random states, default 4; region\n\
                 verifier) over all functions, or a deterministic sample of N. Exit code 1 on any\n\
                 failure.",
-        flags: &[("--sample", true), ("--seeds", true), JOBS],
+        flags: &[("--sample", true), ("--seeds", true), JOBS, PDB, NO_DEBUG],
         run: cmd_selfcheck,
     },
 ];
@@ -190,6 +212,8 @@ impl Args {
         Ok(Options {
             jobs: self.number("--jobs", 0)? as usize,
             no_types: self.has("--no-types"),
+            pdb: self.value("--pdb").map(std::path::PathBuf::from),
+            no_debug: self.has("--no-debug"),
             ..Options::default()
         })
     }
@@ -308,7 +332,36 @@ fn main() -> ExitCode {
 }
 
 fn open_session(args: &Args) -> Result<Session, Failure> {
-    fd_pipeline::open(&args.file, &args.options()?).map_err(|e| usage_error(format!("{}: {e}", args.file)))
+    let session = fd_pipeline::open(&args.file, &args.options()?)
+        .map_err(|e| usage_error(format!("{}: {e}", args.file)))?;
+    for message in session.debug_messages() {
+        eprintln!("fast-decomp: {}: {message}", args.file);
+    }
+    Ok(session)
+}
+
+/// Whether function `f`'s name, in any form (raw, demangled, short, C identifier), contains
+/// `lower` (lower case), ignoring ASCII case.
+fn name_contains(session: &Session, f: &fd_pipeline::FuncInfo<'_>, lower: &str) -> bool {
+    let raw = f.name.to_string().to_lowercase();
+    if raw.contains(lower) {
+        return true;
+    }
+    session
+        .names()
+        .function_name(f.id)
+        .forms
+        .is_some_and(|n| [n.full, n.short, n.ident].iter().any(|t| t.to_lowercase().contains(lower)))
+}
+
+/// `0x… name` for a list of candidates: the address and the demangled name.
+fn candidate(session: &Session, id: FuncId) -> String {
+    let names = session.names();
+    let entry = session.program().function(id).entry();
+    match names.function_name(id).forms {
+        Some(n) if n.full != n.raw => format!("  {entry} {} ({})", n.full, n.raw),
+        _ => format!("  {entry} {}", names.function(id)),
+    }
 }
 
 /// Writes to standard output; a closed pipe (`| head`) ends the program quietly.
@@ -328,9 +381,9 @@ fn select(session: &Session, args: &Args) -> Result<FuncId, Failure> {
                 let lower = name.to_lowercase();
                 let similar: Vec<String> = session
                     .functions()
-                    .filter(|f| f.name.to_string().to_lowercase().contains(&lower))
+                    .filter(|f| name_contains(session, f, &lower))
                     .take(10)
-                    .map(|f| format!("  {} {}", f.entry, f.name))
+                    .map(|f| candidate(session, f.id))
                     .collect();
                 let hint = if similar.is_empty() {
                     String::new()
@@ -340,8 +393,7 @@ fn select(session: &Session, args: &Args) -> Result<FuncId, Failure> {
                 usage_error(format!("no function is named `{name}`{hint}"))
             }
             SelectError::Ambiguous(ids) => {
-                let list: Vec<String> =
-                    ids.iter().map(|&id| format!("  {}", session.program().function(id).entry())).collect();
+                let list: Vec<String> = ids.iter().map(|&id| candidate(session, id)).collect();
                 usage_error(format!(
                     "{} functions are named `{name}`; choose one with --address:\n{}",
                     ids.len(),
@@ -369,8 +421,12 @@ fn cmd_info(args: &Args) -> Result<ExitCode, Failure> {
     let mut text = String::new();
     fd_pipeline::image_info(&image, &mut text);
     if image.arch() == fd_pipeline::Arch::X86_64 {
-        let session = Session::from_image(image, &args.options()?, Default::default())
+        let dir = Path::new(&args.file).parent();
+        let session = Session::open_image(image, &args.options()?, Default::default(), dir)
             .map_err(|e| usage_error(format!("{}: {e}", args.file)))?;
+        for message in session.debug_messages() {
+            eprintln!("fast-decomp: {}: {message}", args.file);
+        }
         let s = session.program().stats();
         text.push_str(&format!(
             "\nfunctions    {} ({} noreturn, {} import thunks), {} blocks, {} instructions\n\
@@ -386,6 +442,25 @@ fn cmd_info(args: &Args) -> Result<ExitCode, Failure> {
             s.unresolved_table_like + s.unresolved_other,
             session.discover_time().as_secs_f64() * 1e3
         ));
+        match session.debug_info() {
+            Some(debug) => {
+                let with_params = debug
+                    .functions
+                    .iter()
+                    .filter(|f| f.params.as_ref().is_some_and(|p| !p.is_empty()))
+                    .count();
+                let from =
+                    session.debug_file().map_or_else(String::new, |p| format!(" from {}", p.display()));
+                text.push_str(&format!(
+                    "debug names  {}{from}: {} functions ({with_params} with parameters), {} data; {:.1} ms\n",
+                    debug.source.name(),
+                    debug.functions.len(),
+                    debug.data.len(),
+                    session.debug_time().as_secs_f64() * 1e3
+                ));
+            }
+            None => text.push_str("debug names  none\n"),
+        }
     } else {
         text.push_str("\nfunctions    not discovered: only x86-64 images are decompiled so far\n");
     }
@@ -400,9 +475,10 @@ fn name_filter(args: &Args) -> Option<String> {
 fn cmd_functions(args: &Args) -> Result<ExitCode, Failure> {
     let session = open_session(args)?;
     let filter = name_filter(args);
-    let functions = session.functions().filter(|f| {
-        filter.as_ref().is_none_or(|sub| f.name.to_string().to_lowercase().contains(sub.as_str()))
-    });
+    let names = session.names();
+    let functions = session
+        .functions()
+        .filter(|f| filter.as_ref().is_none_or(|sub| name_contains(&session, f, sub.as_str())));
     let mut text = String::new();
     if args.has("--json") {
         let mut j = JsonWriter::new();
@@ -413,6 +489,15 @@ fn cmd_functions(args: &Args) -> Result<ExitCode, Failure> {
             j.u64_field("size", f.size);
             j.u64_field("instructions", u64::from(f.instructions));
             j.str_field("name", &f.name.to_string());
+            let name = names.function_name(f.id);
+            if let Some(forms) = name.forms {
+                j.str_field("c_name", forms.ident);
+                j.str_field("demangled", forms.full);
+                j.str_field("short", forms.short);
+            }
+            if let Some(source) = name.source {
+                j.str_field("source", source.name());
+            }
             j.array_field("flags");
             for flag in session.flags(f.id) {
                 j.str_element(flag);
@@ -423,16 +508,21 @@ fn cmd_functions(args: &Args) -> Result<ExitCode, Failure> {
         j.end_array();
         text = j.finish();
     } else {
-        text.push_str("address\tsize\tinstructions\tname\tflags\n");
+        text.push_str("address\tsize\tinstructions\tname\tflags\tc_name\tdemangled\tsource\n");
         for f in functions {
             let flags: Vec<&str> = session.flags(f.id).collect();
+            let name = names.function_name(f.id);
+            let (ident, full) = name.forms.map_or(("-", "-"), |n| (n.ident, n.full));
             text.push_str(&format!(
-                "{}\t{}\t{}\t{}\t{}\n",
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
                 f.entry,
                 f.size,
                 f.instructions,
                 f.name,
-                flags.join(",")
+                flags.join(","),
+                ident,
+                full.replace(['\t', '\n'], " "),
+                name.source.map_or("-", |s| s.name())
             ));
         }
     }
@@ -490,13 +580,7 @@ fn cmd_decompile(args: &Args) -> Result<ExitCode, Failure> {
 /// The functions selected by `--name`, or `None` for all.
 fn selection(session: &Session, args: &Args) -> Option<Vec<FuncId>> {
     let filter = name_filter(args)?;
-    Some(
-        session
-            .functions()
-            .filter(|f| f.name.to_string().to_lowercase().contains(&filter))
-            .map(|f| f.id)
-            .collect(),
-    )
+    Some(session.functions().filter(|f| name_contains(session, f, &filter)).map(|f| f.id).collect())
 }
 
 /// One line on standard error summing up a run, and the exit code it deserves.

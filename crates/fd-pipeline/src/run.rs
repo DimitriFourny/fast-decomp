@@ -85,7 +85,7 @@ impl Session {
         let data_clock = Instant::now();
         let view = self.view();
         let statics = self.statics(&view);
-        let data = DataCtx { view: &view, statics };
+        let data = DataCtx { view: &view, statics, names: self.names(), classes: self.classes(&view) };
         let mut data_time = data_clock.elapsed() + self.statics_time.get().copied().unwrap_or_default();
         let data_uses: Vec<OnceLock<Box<[fd_data::Use]>>> =
             (0..if with_data { n } else { 0 }).map(|_| OnceLock::new()).collect();
@@ -144,6 +144,7 @@ impl Session {
                     entry: function.entry(),
                     size: function.code_size(),
                     name: self.names().function(id),
+                    names: self.names().function_name(id),
                     state: output.state,
                 };
                 if let Err(error) = shared.function(index, &entry, output.text) {
@@ -202,6 +203,7 @@ impl Session {
                         entry: function.entry(),
                         size: function.code_size(),
                         name: self.names().function(id),
+                        names: self.names().function_name(id),
                         state: output.state,
                     };
                     let old = text_lens[id.index()].load(Ordering::Relaxed);
@@ -318,6 +320,7 @@ impl Session {
                 entry: function.entry(),
                 size: function.code_size(),
                 name: self.names().function(id),
+                names: self.names().function_name(id),
                 state,
             });
         }

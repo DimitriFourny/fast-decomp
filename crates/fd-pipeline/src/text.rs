@@ -8,6 +8,7 @@ use fd_discover::{FuncId, Thunk};
 use fd_image::{Bytes, FuncletKind, Image, SectionKind};
 use iced_x86::{Decoder, DecoderOptions, Formatter, Instruction, IntelFormatter};
 
+use crate::names::NameSource;
 use crate::session::Session;
 use crate::stats::{FuncStats, State};
 
@@ -37,13 +38,44 @@ impl std::fmt::Write for CommentWriter<'_> {
     }
 }
 
-/// `/* name @ 0xaddr` and the size line shared by every header.
+/// Appends the name a header shows for function `id`: demangled (`Rect::area() const`), else
+/// as the image writes it (`sub_<hex>` without a name).
+pub(crate) fn display_name(out: &mut String, names: crate::names::Names<'_>, id: FuncId) {
+    match names.function_name(id).forms {
+        Some(forms) => comment(out, forms.full),
+        None => comment(out, names.function(id)),
+    }
+}
+
+/// `/* name @ 0xaddr`, what the name is, and the size line shared by every header.
 fn title(out: &mut String, session: &Session, id: FuncId, state: State) {
     let function = session.program().function(id);
+    let names = session.names();
     out.push_str("/* ");
-    let name = session.names().function(id);
-    comment(out, name);
+    display_name(out, names, id);
     let _ = writeln!(out, " @ {}", function.entry());
+    let name = names.function_name(id);
+    if let Some(forms) = name.forms {
+        // The raw name and its source when they say more than the title, the C name when the
+        // text spells it otherwise.
+        let trusted =
+            matches!(name.source, Some(NameSource::Symbol | NameSource::Export | NameSource::Import));
+        if forms.full != forms.raw || !trusted {
+            out.push_str(" * name: ");
+            comment(out, forms.raw);
+            let _ = write!(out, " ({})", name.source.map_or("unknown", NameSource::name));
+            if forms.ident != forms.raw {
+                out.push_str("; C name ");
+                comment(out, forms.ident);
+            }
+            out.push('\n');
+        } else if forms.ident != forms.raw {
+            out.push_str(" * C name: ");
+            comment(out, forms.ident);
+            out.push('\n');
+        }
+    }
+    debug_prototype(out, session, id);
     let _ = writeln!(
         out,
         " * {} bytes, {} blocks, {} instructions; found by {:?} ({:?} confidence); state {}",
@@ -66,6 +98,37 @@ fn title(out: &mut String, session: &Session, id: FuncId, state: State) {
     }
 }
 
+/// The prototype the debug information gives: ` * debug info (pdb): int f(int a, char* s)`.
+fn debug_prototype(out: &mut String, session: &Session, id: FuncId) {
+    let Some(debug) = session.debug_function(id) else { return };
+    let Some(params) = &debug.params else { return };
+    let source = session.debug_info().map_or("debug", |d| d.source.name());
+    let _ = write!(out, " * debug info ({source}): ");
+    if !debug.ret.is_empty() {
+        comment(out, &debug.ret);
+        out.push(' ');
+    }
+    match session.names().function_name(id).forms {
+        Some(forms) => comment(out, forms.short),
+        None => comment(out, &debug.name),
+    }
+    out.push('(');
+    for (i, p) in params.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        comment(out, if p.ty.is_empty() { "?" } else { &p.ty });
+        if !p.name.is_empty() {
+            out.push(' ');
+            comment(out, &p.name);
+        }
+    }
+    if debug.variadic {
+        out.push_str(if params.is_empty() { "..." } else { ", ..." });
+    }
+    out.push_str(")\n");
+}
+
 /// What the function is beyond a function: a funclet of another one, or a thunk.
 fn role(out: &mut String, session: &Session, id: FuncId) {
     let program = session.program();
@@ -81,11 +144,11 @@ fn role(out: &mut String, session: &Session, id: FuncId) {
         out.push_str(" * funclet: ");
         out.push_str(what);
         out.push_str(" of ");
-        comment(out, names.function(parent));
+        display_name(out, names, parent);
         out.push_str("; the exception handler calls it with that function's frame in rdx\n");
     }
     let name_at = |out: &mut String, va: Va| match program.function_at(va) {
-        Some(target) => comment(out, names.function(target)),
+        Some(target) => display_name(out, names, target),
         None => {
             let _ = write!(out, "{va}");
         }
@@ -170,8 +233,8 @@ pub(crate) fn write_header(
                 comment(out, import);
                 out.push_str(" (import)");
             } else if let Some(target) = call.target {
-                match names.function_at(target) {
-                    Some(name) => comment(out, name),
+                match session.program().function_at(target) {
+                    Some(callee) => display_name(out, names, callee),
                     None => {
                         let _ = write!(out, "{target}");
                     }
@@ -198,8 +261,8 @@ pub(crate) fn write_header(
         }
         out.push_str(" *   ");
         match target {
-            Some(target) => match names.function_at(target) {
-                Some(name) => comment(out, name),
+            Some(target) => match session.program().function_at(target) {
+                Some(callee) => display_name(out, names, callee),
                 None => {
                     let _ = write!(out, "{target}");
                 }
@@ -271,7 +334,10 @@ pub(crate) fn write_thunk(
         return;
     };
     out.push_str(" * import thunk: jumps to ");
-    comment(out, crate::names::ImportName::of(row));
+    match session.names().forms(row.name).filter(|f| f.full != f.raw) {
+        Some(forms) => comment(out, forms.full),
+        None => comment(out, crate::names::ImportName::of(row)),
+    }
     if !row.library.is_empty() {
         out.push_str(" from ");
         comment(out, row.library);
@@ -538,10 +604,12 @@ pub(crate) fn write_interface(
         _ => out.push('?'),
     }
     out.push(' ');
-    comment(
-        out,
-        names.function(session.program().function_at(Va(func.va.0)).unwrap_or_else(|| FuncId::from_u32(0))),
-    );
+    // The C name, as the text declares the function.
+    let id = session.program().function_at(Va(func.va.0)).unwrap_or_else(|| FuncId::from_u32(0));
+    match names.function_name(id).forms {
+        Some(forms) => comment(out, forms.ident),
+        None => comment(out, names.function(id)),
+    }
     out.push('(');
     for (k, p) in i.params.iter().enumerate() {
         if k > 0 {

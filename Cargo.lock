@@ -155,6 +155,7 @@ dependencies = [
  "fd-image",
  "fd-ir",
  "fd-libdata",
+ "fd-names",
  "fd-opt",
  "fd-structure",
  "fd-testkit",

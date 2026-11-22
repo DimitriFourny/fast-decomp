@@ -17,14 +17,30 @@ use fd_discover::FuncId;
 use fd_image::SectionKind;
 use iced_x86::{Decoder, DecoderOptions, OpKind};
 
+use crate::cnames::Classes;
+use crate::names::Names;
 use crate::session::Session;
 use crate::text::comment;
 
-/// What the worker gets for the data stages of one run: the image view and what it says alone.
+/// What the worker gets for the data stages of one run: the image view, what it says alone,
+/// and the names.
 #[derive(Clone, Copy)]
 pub(crate) struct DataCtx<'a> {
     pub view: &'a View<'a>,
     pub statics: &'a Statics,
+    pub names: Names<'a>,
+    pub classes: &'a Classes,
+}
+
+impl<'a> DataCtx<'a> {
+    pub(crate) fn new(session: &'a Session, view: &'a View<'a>) -> DataCtx<'a> {
+        DataCtx {
+            view,
+            statics: session.statics(view),
+            names: session.names(),
+            classes: session.classes(view),
+        }
+    }
 }
 
 /// The simplifier's constant memory: the image's rule (`View::read_constant`), and a record of
@@ -124,19 +140,43 @@ pub(crate) fn write_header_lines(out: &mut String, ctx: DataCtx<'_>, entry: Va, 
         out.push_str(" * globals:\n");
         for u in globals().take(HEADER_LIMIT) {
             let _ = write!(out, " *   {} ", Va(u.va));
-            comment(out, GlobalName(view, ctx.statics, u.va));
+            comment(out, GlobalName(ctx, u.va));
             out.push(' ');
             access(out, u.kinds, u.widths);
             out.push('\n');
         }
         more(out, n);
     }
+    // A function only a vtable knows gets the name of its slot, marked as derived: several
+    // classes can share an inherited function, so it is never an identifier.
+    if let Some(id) = ctx.names.program().function_at(entry)
+        && ctx.names.function_name(id).forms.is_none()
+    {
+        let mut known = ctx
+            .statics
+            .vtables
+            .slots_of(entry.0)
+            .filter_map(|(t, slot)| Some((ctx.classes.class(t.va)?, slot)))
+            .peekable();
+        if known.peek().is_some() {
+            out.push_str(" * known as (from vtables, not a symbol):");
+            for (i, (class, slot)) in known.by_ref().take(4).enumerate() {
+                out.push_str(if i > 0 { ";" } else { "" });
+                let _ = write!(out, " slot {slot} of ");
+                comment(out, class);
+            }
+            if known.next().is_some() {
+                out.push_str("; …");
+            }
+            out.push('\n');
+        }
+    }
     let mut slots = ctx.statics.vtables.slots_of(entry.0).peekable();
     if slots.peek().is_some() {
         out.push_str(" * vtable slots:\n");
         for (table, slot) in slots.take(HEADER_LIMIT) {
             let _ = write!(out, " *   slot {slot} of {} ", Va(table.va));
-            comment(out, TableName(view, table));
+            comment(out, TableName(ctx, table));
             out.push_str(" [");
             evidence(out, table);
             out.push_str("]\n");
@@ -175,40 +215,47 @@ fn access(out: &mut String, kinds: RefKinds, mask: u8) {
     }
 }
 
-/// The name a global has in the index: the data symbol at its address, else `g_<hex>`.
-struct GlobalName<'a, 'v>(&'a View<'v>, &'a Statics, u64);
+/// The C name a global has in the index and the text: the identifier of the data symbol (else
+/// any symbol but a function's) at its address, else the vtable's name, else `g_<hex>`.
+struct GlobalName<'a>(DataCtx<'a>, u64);
 
-impl std::fmt::Display for GlobalName<'_, '_> {
+impl std::fmt::Display for GlobalName<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (view, statics, va) = (self.0, self.1, self.2);
-        if let Some(name) = symbol_name(view, va).or_else(|| statics.vtable_name(va)) {
+        let (ctx, va) = (self.0, self.1);
+        if let Some(name) = global_ident(ctx, va) {
             return f.write_str(name);
         }
         // Inside a sized object (a field, an element): the object and the offset.
-        match view.symbol_containing(va).filter(|s| s.object) {
-            Some(s) => write!(f, "{}+{:#x}", s.name, va - s.va),
+        match ctx.view.symbol_containing(va).filter(|s| s.object) {
+            Some(s) => {
+                let name = ctx.names.symbol_ident(Va(s.va)).unwrap_or(s.name);
+                write!(f, "{name}+{:#x}", va - s.va)
+            }
             None => write!(f, "g_{va:x}"),
         }
     }
 }
 
-/// The object (else any non-function) symbol that starts at `va`, or that contains it.
-fn symbol_name<'v>(view: &View<'v>, va: u64) -> Option<&'v str> {
-    let at = view.symbols_at(va);
-    at.iter().find(|s| s.object).or(at.first()).map(|s| s.name)
+/// The identifier of the global at `va`: its symbol's (an object's first), else its vtable's.
+fn global_ident<'a>(ctx: DataCtx<'a>, va: u64) -> Option<&'a str> {
+    ctx.names.symbol_ident(Va(va)).or_else(|| ctx.classes.ident(va))
 }
 
-/// A table's name: its class (raw, mangled), else `vtable_<hex>`.
-struct TableName<'a, 'v>(&'a View<'v>, &'a Vtable);
+/// A table's name: its class (demangled), else `vtable_<hex>`.
+struct TableName<'a>(DataCtx<'a>, &'a Vtable);
 
-impl std::fmt::Display for TableName<'_, '_> {
+impl std::fmt::Display for TableName<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match class_name(self.0, self.1.class) {
-            Some(name) => {
-                let prefix = if matches!(self.1.class, ClassName::Symbol(_)) { "_ZTV" } else { "" };
-                write!(f, "{prefix}{}", String::from_utf8_lossy(name))
-            }
-            None => write!(f, "vtable_{:x}", self.1.va),
+        match self.0.classes.class(self.1.va) {
+            Some(class) => f.write_str(class),
+            None => match class_name(self.0.view, self.1.class) {
+                // A class name no demangler reads: as the image writes it.
+                Some(name) => {
+                    let prefix = if matches!(self.1.class, ClassName::Symbol(_)) { "_ZTV" } else { "" };
+                    write!(f, "{prefix}{}", String::from_utf8_lossy(name))
+                }
+                None => write!(f, "vtable_{:x}", self.1.va),
+            },
         }
     }
 }
@@ -256,17 +303,18 @@ const ROW_FUNCTIONS: usize = 32;
 /// returns the bytes written.
 pub fn write_files(dir: &Path, session: &Session, index: &DataIndex) -> io::Result<u64> {
     let view = session.view();
+    let ctx = DataCtx::new(session, &view);
     let mut total = 0;
     for (name, write) in [
         ("strings.tsv", write_all_strings as Writer),
         ("globals.tsv", write_globals),
         ("xrefs.tsv", write_xrefs),
-        ("vtables.tsv", write_vtables),
+        ("vtables.tsv", write_all_vtables),
         (crate::sink::GLOBALS_FILE, write_globals_h),
     ] {
         let mut out =
             Counting { inner: BufWriter::with_capacity(1 << 20, File::create(dir.join(name))?), bytes: 0 };
-        write(&mut out, session, &view, index)?;
+        write(&mut out, session, ctx, index)?;
         out.inner.flush()?;
         total += out.bytes;
     }
@@ -276,13 +324,14 @@ pub fn write_files(dir: &Path, session: &Session, index: &DataIndex) -> io::Resu
 /// `globals.h` alone, at `path` (next to a single-file export); returns the bytes written.
 pub(crate) fn write_globals_file(path: &Path, session: &Session, index: &DataIndex) -> io::Result<u64> {
     let view = session.view();
+    let ctx = DataCtx::new(session, &view);
     let mut out = Counting { inner: BufWriter::with_capacity(1 << 20, File::create(path)?), bytes: 0 };
-    write_globals_h(&mut out, session, &view, index)?;
+    write_globals_h(&mut out, session, ctx, index)?;
     out.inner.flush()?;
     Ok(out.bytes)
 }
 
-type Writer = fn(&mut dyn Write, &Session, &View<'_>, &DataIndex) -> io::Result<()>;
+type Writer = fn(&mut dyn Write, &Session, DataCtx<'_>, &DataIndex) -> io::Result<()>;
 
 struct Counting<W> {
     inner: W,
@@ -312,7 +361,7 @@ fn section_name(kind: SectionKind, relro: bool) -> &'static str {
     }
 }
 
-/// `name@0xaddr,name@0xaddr,... (+N)`: the functions of a row.
+/// `name,name,... (+N)`: the functions of a row, by their C identifiers.
 fn function_list(out: &mut String, session: &Session, functions: impl Iterator<Item = u32>) {
     let names = session.names();
     let mut n = 0;
@@ -327,7 +376,7 @@ fn function_list(out: &mut String, session: &Session, functions: impl Iterator<I
                 out.push(',');
             }
             let id = FuncId::from_u32(f);
-            let _ = write!(out, "{}", names.function(id));
+            c_name(out, names, id);
         }
         n += 1;
     }
@@ -343,13 +392,23 @@ fn tsv_clean(text: &mut String, start: usize) {
     text.push_str(&tail);
 }
 
+/// The C identifier of function `id` (`sub_<hex>` without a name).
+fn c_name(out: &mut String, names: Names<'_>, id: FuncId) {
+    match names.function_name(id).forms {
+        Some(forms) => out.push_str(forms.ident),
+        None => {
+            let _ = write!(out, "{}", names.function(id));
+        }
+    }
+}
+
 fn write_all_strings(
     out: &mut dyn Write,
     session: &Session,
-    view: &View<'_>,
+    ctx: DataCtx<'_>,
     index: &DataIndex,
 ) -> io::Result<()> {
-    write_strings(out, session, view, index, None)
+    write_strings(out, session, ctx.view, index, None)
 }
 
 /// The rows of `strings.tsv`; with `grep`, only the strings whose text contains it (ignoring
@@ -400,16 +459,16 @@ pub fn write_strings(
 fn write_globals(
     out: &mut dyn Write,
     session: &Session,
-    view: &View<'_>,
+    ctx: DataCtx<'_>,
     index: &DataIndex,
 ) -> io::Result<()> {
-    writeln!(out, "address\tname\tsection\tsize\twidths\taccess\tfunctions")?;
+    writeln!(out, "address\tname\tsection\tsize\twidths\taccess\tfunctions\tdemangled")?;
     let mut row = String::new();
     for g in &index.globals {
         row.clear();
         let _ = write!(row, "{}\t", Va(g.va));
         let start = row.len();
-        let _ = write!(row, "{}", GlobalName(view, session.statics(view), g.va));
+        let _ = write!(row, "{}", GlobalName(ctx, g.va));
         tsv_clean(&mut row, start);
         let _ = write!(row, "\t{}\t{}\t", section_name(g.section, g.relro), g.size);
         let mut first = true;
@@ -437,6 +496,19 @@ fn write_globals(
         let mut functions: Vec<u32> = index.uses_in(g.va, end).map(|x| x.function).collect();
         functions.sort_unstable();
         function_list(&mut row, session, functions.into_iter());
+        // The demangled name of the symbol, when it is mangled.
+        row.push('\t');
+        let start = row.len();
+        match ctx.names.symbol_forms(Va(g.va)) {
+            Some(forms) if forms.full != forms.raw => row.push_str(forms.full),
+            _ => match ctx.classes.class(g.va) {
+                Some(class) => {
+                    let _ = write!(row, "vtable for {class}");
+                }
+                None => row.push('-'),
+            },
+        }
+        tsv_clean(&mut row, start);
         row.push('\n');
         out.write_all(row.as_bytes())?;
     }
@@ -444,7 +516,13 @@ fn write_globals(
 }
 
 /// One row per (function, address it uses), and per call-graph edge of discovery.
-fn write_xrefs(out: &mut dyn Write, session: &Session, view: &View<'_>, index: &DataIndex) -> io::Result<()> {
+fn write_xrefs(
+    out: &mut dyn Write,
+    session: &Session,
+    ctx: DataCtx<'_>,
+    index: &DataIndex,
+) -> io::Result<()> {
+    let view = ctx.view;
     writeln!(out, "function\tname\taddress\tkind\twidths\ttarget")?;
     let names = session.names();
     let program = session.program();
@@ -473,7 +551,7 @@ fn write_xrefs(out: &mut dyn Write, session: &Session, view: &View<'_>, index: &
             row.clear();
             let _ = write!(row, "{}\t", f.entry());
             let start = row.len();
-            let _ = write!(row, "{}", names.function(f.id()));
+            c_name(&mut row, names, f.id());
             tsv_clean(&mut row, start);
             let _ = write!(row, "\t{}\t", Va(va));
             access(&mut row, kinds, 0);
@@ -500,24 +578,35 @@ fn write_xrefs(out: &mut dyn Write, session: &Session, view: &View<'_>, index: &
     Ok(())
 }
 
-/// What is at `va`: a function, a string (quoted), a global or a vtable, else `-`.
+/// What is at `va`: a function (its C identifier), a string (quoted), a vtable (its class), a
+/// global, else `-`.
 pub fn target_name(out: &mut String, session: &Session, view: &View<'_>, index: &DataIndex, va: u64) {
-    if let Some(name) = session.names().function_at(Va(va)) {
-        let _ = write!(out, "{name}");
+    let ctx = DataCtx::new(session, view);
+    if let Some(id) = session.program().function_at(Va(va)) {
+        c_name(out, session.names(), id);
     } else if let Some(s) = index.string(va) {
         quoted(out, view.bytes_from(va).get(..s.len as usize).unwrap_or(&[]), s.encoding, HEADER_TEXT);
     } else if let Some(t) =
         index.vtables.at(va).map(|t| &index.vtables.tables[t]).filter(|t| !t.evidence.is_empty())
     {
-        let _ = write!(out, "{}", TableName(view, t));
+        let _ = write!(out, "{}", TableName(ctx, t));
     } else if let Some(g) = index.global_containing(va) {
-        let _ = write!(out, "{}", GlobalName(view, session.statics(view), g.va));
+        let _ = write!(out, "{}", GlobalName(ctx, g.va));
         if g.va != va {
             let _ = write!(out, "+{:#x}", va - g.va);
         }
     } else {
         out.push('-');
     }
+}
+
+fn write_all_vtables(
+    out: &mut dyn Write,
+    session: &Session,
+    ctx: DataCtx<'_>,
+    index: &DataIndex,
+) -> io::Result<()> {
+    write_vtables(out, session, ctx.view, index)
 }
 
 /// The rows of `vtables.tsv`: one per slot of every table with evidence.
@@ -527,7 +616,8 @@ pub fn write_vtables(
     view: &View<'_>,
     index: &DataIndex,
 ) -> io::Result<()> {
-    writeln!(out, "table\tclass\tevidence\tslot\tfunction\tname\tinstallers")?;
+    let ctx = DataCtx::new(session, view);
+    writeln!(out, "table\tclass\tevidence\tslot\tfunction\tname\tinstallers\tclass_raw\tc_name")?;
     let names = session.names();
     let mut row = String::new();
     let mut installers = String::new();
@@ -541,9 +631,12 @@ pub fn write_vtables(
             row.clear();
             let _ = write!(row, "{}\t", Va(table.va));
             let start = row.len();
-            match class_name(view, table.class) {
-                Some(name) => row.push_str(&String::from_utf8_lossy(name)),
-                None => row.push('-'),
+            match ctx.classes.class(table.va) {
+                Some(class) => row.push_str(class),
+                None => match class_name(view, table.class) {
+                    Some(name) => row.push_str(&String::from_utf8_lossy(name)),
+                    None => row.push('-'),
+                },
             }
             tsv_clean(&mut row, start);
             row.push('\t');
@@ -553,17 +646,29 @@ pub fn write_vtables(
                 row.push_str("-\t(pure virtual)");
             } else {
                 let _ = write!(row, "{}\t", Va(entry.function));
+                // The function's short demangled name (`Rect::area`).
                 let start = row.len();
-                match names.function_at(Va(entry.function)) {
-                    Some(name) => {
-                        let _ = write!(row, "{name}");
-                    }
+                match session
+                    .program()
+                    .function_at(Va(entry.function))
+                    .and_then(|id| names.function_name(id).forms)
+                {
+                    Some(forms) => row.push_str(forms.short),
                     None => row.push('-'),
                 }
                 tsv_clean(&mut row, start);
             }
             row.push('\t');
             row.push_str(&installers);
+            row.push('\t');
+            let start = row.len();
+            match class_name(view, table.class) {
+                Some(name) => row.push_str(&String::from_utf8_lossy(name)),
+                None => row.push('-'),
+            }
+            tsv_clean(&mut row, start);
+            row.push('\t');
+            row.push_str(ctx.classes.ident(table.va).unwrap_or("-"));
             row.push('\n');
             out.write_all(row.as_bytes())?;
         }
@@ -574,20 +679,17 @@ pub fn write_vtables(
 /// `extern` declarations of every global, typed by its access width: the names the C text uses.
 fn write_globals_h(
     out: &mut dyn Write,
-    session: &Session,
-    view: &View<'_>,
+    _session: &Session,
+    ctx: DataCtx<'_>,
     index: &DataIndex,
 ) -> io::Result<()> {
     writeln!(out, "/* fast-decomp: the globals the functions use, typed by their access width only */")?;
     writeln!(out, "#include \"{}\"\n", crate::sink::PRELUDE_FILE)?;
-    let spellings = session.spellings();
     let mut line = String::new();
     for g in &index.globals {
         line.clear();
-        let named = match symbol_name(view, g.va) {
-            Some(name) => spellings.spell(name),
-            None => session.statics(view).vtable_name(g.va),
-        };
+        // The names the text uses: object symbols and vtables.
+        let named = ctx.names.data_ident(Va(g.va)).or_else(|| ctx.classes.ident(g.va));
         let mut sizes = widths(g.widths);
         let single = match (sizes.next(), sizes.next()) {
             (Some(w), None) => Some(w),
@@ -673,7 +775,7 @@ pub fn write_xref_report(
             let entry = program.function(f).entry();
             let _ = write!(row, "{dir}\t{entry}\t");
             let start = row.len();
-            let _ = write!(row, "{}", names.function(f));
+            c_name(&mut row, names, f);
             tsv_clean(&mut row, start);
             let _ = write!(row, "\t{}\t", Va(va));
             access(&mut row, kinds, 0);

@@ -237,19 +237,23 @@ fn the_directory_sink_writes_one_file_per_function_and_the_indexes() {
     let stats = session.run(&RunOptions::default(), &mut DirSink::new(&dir)).expect("export");
     let index = std::fs::read_to_string(dir.join("index.tsv")).expect("index.tsv");
     let rows: Vec<&str> = index.lines().collect();
-    assert_eq!(rows[0], "address\tsize\tname\tstate\tfile");
+    assert_eq!(rows[0], "address\tsize\tname\tstate\tfile\tc_name\tdemangled\tshort\tsource");
     assert_eq!(rows.len() - 1, session.program().num_functions());
     let mut total = 0;
     let mut last = 0u64;
     for row in &rows[1..] {
         let fields: Vec<&str> = row.split('\t').collect();
-        assert_eq!(fields.len(), 5, "{row}");
+        assert_eq!(fields.len(), 9, "{row}");
         let address = u64::from_str_radix(fields[0].trim_start_matches("0x"), 16).expect("address");
         assert!(address > last || last == 0, "rows in address order");
         last = address;
         assert_eq!(fields[3], "ok");
         let text = std::fs::read_to_string(dir.join(fields[4])).expect("function file");
-        assert!(text.starts_with(&format!("/* {} @ {}", fields[2], fields[0])), "{}", fields[4]);
+        // The title shows the demangled name (a C program's names are their own).
+        assert!(text.starts_with(&format!("/* {} @ {}", fields[6], fields[0])), "{}", fields[4]);
+        if fields[6] != "-" {
+            assert_eq!(fields[2], fields[6], "{row}");
+        }
         total += text.len() as u64;
     }
     // The data index's files and `types.h` count as output too.
