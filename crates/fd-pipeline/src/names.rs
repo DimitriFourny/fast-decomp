@@ -248,13 +248,6 @@ impl NameTable {
         pool: &rayon::ThreadPool,
     ) -> NameTable {
         let format = image.format();
-        let profile = std::env::var("FD_NAMES_PROFILE").is_ok();
-        let clock = std::time::Instant::now();
-        let lap = |what: &str| {
-            if profile {
-                eprintln!("names: {what} at {:.1} ms", clock.elapsed().as_secs_f64() * 1e3);
-            }
-        };
         // Each function's raw name and its source (in parallel: a binary search each). ELF and
         // Mach-O exports are symbols; a PE export is an export unless a COFF symbol names it.
         let function_names: Vec<(Option<&str>, Option<NameSource>)> = {
@@ -295,11 +288,8 @@ impl NameTable {
         // not depend on it.
         let raw: Vec<&str> = all.filter(|n| !n.is_empty() && seen.insert(n)).collect();
         drop(seen);
-        lap("collected");
         let (mut table, params) = NameTable::demangle_all(&raw, format, pool);
-        lap("demangled");
         let mut taken = table.assign_identifiers(&params, format, pool);
-        lap("identifiers");
         // Raw name → record, by hash (queries use it too).
         table.index(&raw);
         table.functions = function_names
@@ -326,7 +316,6 @@ impl NameTable {
         };
         items.extend(table.debug_data.iter().map(|&(va, record)| (record, va)));
         table.number_duplicates(&mut items, &mut taken, pool);
-        lap("duplicates");
         table
     }
 
@@ -403,13 +392,6 @@ impl NameTable {
         format: Format,
         pool: &rayon::ThreadPool,
     ) -> FxHashSet<u64> {
-        let profile = std::env::var("FD_NAMES_PROFILE").is_ok();
-        let clock = std::time::Instant::now();
-        let lap = |what: &str| {
-            if profile {
-                eprintln!("  identifiers: {what} at {:.1} ms", clock.elapsed().as_secs_f64() * 1e3);
-            }
-        };
         use rayon::prelude::*;
         // Per record, in parallel: its canonical name (a part of the raw one), rule 1, and the
         // candidate of rules 1 and 2 (a new name when it had to be made unreserved).
@@ -441,7 +423,6 @@ impl NameTable {
                 None => span,
             });
         }
-        lap("candidates");
         // Rule 3, for the candidates several records share.
         let mut renamed: Vec<(usize, String)> = Vec::new();
         for group in self.groups(&chosen) {
@@ -465,7 +446,6 @@ impl NameTable {
         for (m, name) in renamed {
             chosen[m] = self.push_text(&name);
         }
-        lap("rule 3");
         // Rule 4, for the identifiers several entities still share. A fresh name is one whose
         // hash no identifier has (a hash collision only skips a number).
         let mut renamed: Vec<(usize, String)> = Vec::new();
@@ -505,7 +485,6 @@ impl NameTable {
         for (m, name) in renamed {
             chosen[m] = self.push_text(&name);
         }
-        lap("rule 4");
         for (r, span) in self.records.iter_mut().zip(chosen) {
             r.ident = span;
         }

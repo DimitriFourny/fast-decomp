@@ -147,6 +147,24 @@ pub(crate) fn write_header_lines(out: &mut String, ctx: DataCtx<'_>, entry: Va, 
         }
         more(out, n);
     }
+    // A function that stores a vtable's address point into memory is most likely a constructor
+    // or a destructor of the class (or inlines one): said, marked as derived.
+    let mut installs = uses
+        .iter()
+        .filter(|u| u.kinds.contains(RefKinds::STORED))
+        .filter_map(|u| ctx.classes.class(u.va))
+        .peekable();
+    if installs.peek().is_some() {
+        out.push_str(" * installs the vtable of (likely a constructor or destructor):");
+        for (i, class) in installs.by_ref().take(4).enumerate() {
+            out.push_str(if i > 0 { ", " } else { " " });
+            comment(out, class);
+        }
+        if installs.next().is_some() {
+            out.push_str(", …");
+        }
+        out.push('\n');
+    }
     // A function only a vtable knows gets the name of its slot, marked as derived: several
     // classes can share an inherited function, so it is never an identifier.
     if let Some(id) = ctx.names.program().function_at(entry)

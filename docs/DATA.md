@@ -283,5 +283,5 @@ smaller on PE images.
   table) are not referenced by *code*: they are listed as scanned strings, and the table is a
   global of the function that indexes it.
 - Jump tables in data sections appear as globals (`addr` uses of the switch code).
-- No types beyond access widths, no class hierarchies, no demangling (raw names everywhere).
+- No types beyond access widths, no class hierarchies. Names are demangled and spelled as C identifiers by the session (NAMES.md); `fd-data` itself keeps raw class names.
 - Headers of PIE images are not indexed (the scan counts only addresses inside sections).

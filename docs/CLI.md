@@ -12,7 +12,10 @@ fast-decomp export --help                # one command
 General form: `fast-decomp COMMAND FILE [OPTIONS]`; options may come before or after `FILE`,
 `--flag value` and `--flag=value` are both accepted. Addresses are hexadecimal with `0x` or
 decimal. Every command that discovers functions takes `--jobs N` (worker threads; default one per
-CPU). Nothing is interactive.
+CPU), `--pdb PATH` (the PDB of a PE image; it must match the image's CodeView GUID and age, else
+exit code 2) and `--no-debug` (ignore PDB and DWARF). Without `--pdb` the PDB the image names is
+looked for next to it; one that does not match is reported on standard error and not used
+([NAMES.md](NAMES.md)). Nothing is interactive.
 
 **Exit codes**: 0 success; 1 the command ran and found problems (an internal error or a
 verification failure in `decompile`, `export`, `bench` or `selfcheck`, or an output it could not
@@ -21,17 +24,20 @@ write); 2 bad usage or an input that cannot be processed. Errors go to standard 
 x86-64, ELF64 x86-64, Mach-O 64 arm64)` or `unsupported architecture: function discovery handles
 x86-64 only, the image is Aarch64`.
 
-**Function selection** (`disasm`, `ir`, `decompile`): `--function NAME` is the exact display name
-(the symbol or export name, the import name of an import thunk, or `sub_<hex>` for a function
-without a name; case-sensitive). When no function has the name, the error lists up to ten
-functions whose name contains it; when several do, it lists their addresses (use `--address`).
-`--address VA` is the entry or any address inside the function.
+**Function selection** (`disasm`, `ir`, `decompile`, `xrefs`): `--function NAME` is a name in any
+of its forms, exactly (case-sensitive): raw (the symbol, export or debug name, the import name of
+an import thunk, `sub_<hex>`), demangled (`Rect::area() const`), short (`Rect::area`) or the C
+identifier (`Rect__area`). When no function has the name, the error lists up to ten functions
+whose name, in any form, contains it; when several do (overloads by their short name, static
+functions of two files), it lists their addresses and demangled names (use `--address` or a
+longer form). `--address VA` is the entry or any address inside the function.
 
 ## info
 
 Format, architecture, ABI, image base, entry points, sections, imports per library, exports,
 symbols, function hints by source, debug pointers (PDB, build id, debuglink, Mach-O UUID, DWARF),
-loader warnings; for x86-64 images also the discovery counters.
+loader warnings; for x86-64 images also the discovery counters and the debug names read
+(`debug names  pdb from …/sqlite-pe-O2.pdb: 890 functions (481 with parameters), 185 data`).
 
 ```
 $ fast-decomp info bin/sqlite-gcc-O2
@@ -56,16 +62,23 @@ Mach-O arm64 images are described; their functions are not discovered yet.
 ## functions
 
 `functions FILE [--name SUBSTR] [--json]`: every function by address: address, size (bytes of
-code in its blocks), instructions, name, flags (`noreturn`, `import-thunk`, `invalid-code`,
-`unknown-flow`, `unresolved-jump`, `dangling-exit`, `unproven-table`, `overlaps-other`). `--name`
-keeps names containing `SUBSTR`, case-insensitive.
+code in its blocks), instructions, name (raw), flags (`noreturn`, `import-thunk`, `invalid-code`,
+`unknown-flow`, `unresolved-jump`, `dangling-exit`, `unproven-table`, `overlaps-other`), `c_name`
+(the identifier the C text uses), `demangled`, `source` (`symbol`, `export`, `import`, `pdb`,
+`dwarf`; `-` without a name). `--name` keeps functions whose name in any form (raw, demangled,
+short, identifier) contains `SUBSTR`, case-insensitive. JSON adds `c_name`, `demangled`, `short`,
+`source`.
 
 ```
 $ fast-decomp functions bin/sqlite-gcc-O2 --name sqlite3_open
-address	size	instructions	name	flags
-0xb0170	12	3	sqlite3_open
-0xb0180	5	1	sqlite3_open_v2
-0xb0190	355	100	sqlite3_open16
+address	size	instructions	name	flags	c_name	demangled	source
+0xb0170	12	3	sqlite3_open		sqlite3_open	sqlite3_open	symbol
+0xb0180	5	1	sqlite3_open_v2		sqlite3_open_v2	sqlite3_open_v2	symbol
+0xb0190	355	100	sqlite3_open16		sqlite3_open16	sqlite3_open16	symbol
+$ fast-decomp functions small/cpp-gcc-O2 --name rect::
+address	size	instructions	name	flags	c_name	demangled	source
+0x3a60	11	3	_ZNK4Rect4areaEv		Rect__area	Rect::area() const	symbol
+...
 $ fast-decomp functions small/m-gcc-O2 --json --name abort
 [
   {
@@ -154,9 +167,10 @@ uint64_t list_sum(uint64_t rdi)
 }
 ```
 
-Names in the C text are C identifiers: symbols that are not (`yy_reduce.isra.0`) are spelled
-`yy_reduce_isra_0`, names the emitter uses itself (`v1`, `rdi`) get a trailing `_`
-([PIPELINE.md](PIPELINE.md), "C names").
+Names in the C text are C identifiers, unique in the image ([NAMES.md](NAMES.md) section 2):
+`Rect__area` for `Rect::area() const`, `yy_reduce_isra_0` for `yy_reduce.isra.0`, a trailing `_`
+for names the emitter uses itself (`v1_`, `rdi_`); the header shows the demangled name, the raw
+one with its source and the C name, and the debug information's prototype when there is one.
 
 `--verify` runs every checker after every stage (see `selfcheck`); a failure is listed in the
 header's diagnostics, the state is `verify-failed` and the exit code 1.
@@ -168,7 +182,8 @@ every function (or those whose name contains `SUBSTR`, case-insensitive).
 
 - Default: `PATH` is a directory receiving `functions/<bucket>/<address>_<name>.c` (bucket = the
   address shifted right by 16, in hex: 64 KiB of address space per directory), `index.tsv`
-  (`address size name state file`, by address), `diagnostics.tsv` (`function address severity
+  (`address size name state file c_name demangled short source`, by address: `name` raw,
+  `file` from the C name), `diagnostics.tsv` (`function address severity
   code message`; discovery's diagnostics have function `-`), `fd_prelude.h` and `types.h` (the
   recovered structures of the image, merged; each function file also declares the views it
   uses, docs/TYPES.md); when every function is exported (no `--name`), also the data index
@@ -191,24 +206,27 @@ The files are byte-identical for any `--jobs`.
 ### Data files
 
 Tab-separated, one record per line, a header line first, ordered by address (`xrefs.tsv`: by
-function address, then target address). Addresses are `0x…`; names are raw (not demangled); a
-list of functions is `name,name,…` (at most 32, then `(+N)`); `-` is an empty field. Texts are
+function address, then target address). Addresses are `0x…`; functions are named by their C
+identifier (the name the text uses; `sub_<hex>` without one), a list of functions is
+`name,name,…` (at most 32, then `(+N)`); `-` is an empty field. Texts are
 C-escaped and quoted (`"…"`, `u"…"` for UTF-16); a field never holds a tab or a newline.
 
 | File | Columns |
 | --- | --- |
 | `strings.tsv` | `address`, `encoding` (`utf8`/`utf16`), `length` (bytes, without the terminator), `referenced` (`yes`: some function uses the address; `no`: plausible text found by scanning), `section` (`rodata`, `data`, `relro`), `text`, `functions` (those using the address) |
-| `globals.tsv` | `address`, `name` (data symbol, `vtable_<class>`, else `g_<hex>`), `section` (`rodata`, `data`, `relro`, `bss`), `size` (of the symbol, 0 when unknown), `widths` (access sizes in bytes, `-` for address uses only), `access` (`read`, `write`, `addr`, `arg`, `stored`, `indexed`, joined by `\|`), `functions` |
-| `xrefs.tsv` | `function` (address), `name`, `address` (what it uses or calls), `kind` (as `access`, plus `call` and `tail` from discovery's call graph and from calls a fold made direct), `widths`, `target` (the function, the quoted string, the vtable or global name, `name+0x…` inside an object, else `-`) |
-| `vtables.tsv` | `table` (address point), `class` (raw: `4Rect`, `N5Godot4NodeE`, `.?AVWidget@@`; `-` when unknown), `evidence` (`symbol`, `rtti`, `msvc`, `layout`, `stored`, comma-joined), `slot`, `function` (address; `-` for a pure-virtual import), `name`, `installers` (functions storing the table into an object) |
+| `globals.tsv` | `address`, `name` (the identifier of the data symbol, `vtable_<class>`, else `g_<hex>`), `section` (`rodata`, `data`, `relro`, `bss`), `size` (of the symbol, 0 when unknown), `widths` (access sizes in bytes, `-` for address uses only), `access` (`read`, `write`, `addr`, `arg`, `stored`, `indexed`, joined by `\|`), `functions`, `demangled` (of a mangled symbol, `vtable for <class>`, else `-`) |
+| `xrefs.tsv` | `function` (address), `name`, `address` (what it uses or calls), `kind` (as `access`, plus `call` and `tail` from discovery's call graph and from calls a fold made direct), `widths`, `target` (the function, the quoted string, the vtable's class, the global's name, `name+0x…` inside an object, else `-`) |
+| `vtables.tsv` | `table` (address point), `class` (demangled: `Rect`, `Godot::Node`, `Widget`; else as written; `-` when unknown), `evidence` (`symbol`, `rtti`, `msvc`, `layout`, `stored`, comma-joined), `slot`, `function` (address; `-` for a pure-virtual import), `name` (the function's short demangled name, `Rect::area`), `installers` (functions storing the table into an object), `class_raw` (`4Rect`, `N5Godot4NodeE`, `.?AVWidget@@`), `c_name` (`vtable_Rect`) |
 
 `globals.h` declares every global as the C text uses it: `extern [const] uint32_t name;` by access
 width, `uint8_t name[size]` (or `[]`) for several widths or indexed access, with its address and
 section in a comment; it includes `fd_prelude.h`.
 
 Function headers gain, when they apply: `strings:` and `globals:` (at most 16 each, with the
-address, the text or name, the kinds and widths), `vtable slots:` (`slot 2 of 0x5d10 _ZTV4Rect
-[symbol,rtti]`) and the premise `P5 N loads from read-only memory folded`.
+address, the text or name, the kinds and widths), `vtable slots:` (`slot 2 of 0x5d10 Rect
+[symbol,rtti]`), for a function without a name ` * known as (from vtables, not a symbol): slot 36
+of VSeparator`, for one that stores a vtable ` * installs the vtable of (likely a constructor or
+destructor): Label`, and the premise `P5 N loads from read-only memory folded`.
 
 ## strings
 
@@ -246,15 +264,16 @@ from code: `referenced no`.)
 
 ```
 $ fast-decomp vtables small/cpp-gcc-O2
-table	class	evidence	slot	function	name	installers
-0x5d10	4Rect	symbol,rtti,stored	0	0x3aa0	_ZN4RectD2Ev	main
+table	class	evidence	slot	function	name	installers	class_raw	c_name
+0x5d10	Rect	symbol,rtti,stored	0	0x3aa0	Rect::~Rect	main	4Rect	vtable_Rect
 ...
 ```
 
 ## bench
 
 `bench FILE [--jobs N] [--repeat N] [--json] [--no-demand] [--no-types]`: load, discovery and every function into a null
-sink; prints the wall time per phase, the thread time per stage and of the driver, the critical
+sink; prints the wall time per phase (`names`: reading debug information and building the name
+table, what it adds to the run), the thread time per stage and of the driver, the critical
 path, the process CPU time, functions/s, machine instructions/s, peak RSS, output size, and the
 counters of what was not understood. `--repeat N` reports the fastest of N complete runs. `--json`
 prints the same as one JSON object; `--no-types` skips the type stage (to measure it) (the input of `scripts/status.py`, which generates

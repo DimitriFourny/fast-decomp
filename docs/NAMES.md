@@ -1,0 +1,239 @@
+# Names: demangling, C identifiers, debug names
+
+Names are most of what makes decompiled code navigable. `crates/fd-names` turns a raw symbol name
+into its demangled forms and a C identifier, gives RTTI class names, and reads the names of debug
+information (PDB, DWARF); `fd-pipeline` builds one name table per session from it and uses it in
+every output ([PIPELINE.md](PIPELINE.md), [CLI.md](CLI.md)).
+
+```rust
+let mut d = fd_names::Demangler::new();                      // one per thread, buffers reused
+let n = d.demangle("_ZNK4Rect4areaEv", fd_names::Format::Elf);
+// n.full "Rect::area() const", n.short "Rect::area", n.ident "Rect__area",
+// n.params "() const", n.scheme Itanium, n.kind {function}
+let class = d.rtti_class(b"N5Godot4NodeE");                  // "Godot::Node", "Godot__Node"
+let (id, info) = fd_names::pdb::read(&pdb_bytes, image_base, &section_rvas)?;
+let info = fd_names::dwarf::read(elf_file_bytes)?;           // DebugInfo { functions, data, notes }
+```
+
+## 1. Schemes
+
+| Scheme | Recognised by | Demangler | Input limit |
+| --- | --- | --- | --- |
+| Itanium C++ (gcc, clang, mingw) | `_Z` | own (`itanium.rs`) | 16 KiB |
+| MSVC C++ | `?` | `msvc-demangler` 0.11.0 | 1 KiB |
+| Rust legacy | `_ZN…17h<16 hex>E` (the hash component tells it from C++) | `rustc-demangle` 0.1.28 | 4 KiB |
+| Rust v0 | `_R` | `rustc-demangle` | 4 KiB |
+| Plain | anything else, and every name a demangler refuses | — | — |
+
+Decorations handled before demangling: the leading `_` of Mach-O names (`__ZN…`, `_main`), PE
+`__imp_` (an import slot: kind `import-slot`, `__imp_` kept in front of each form), ELF versions
+(`@GLIBC_2.2.5`, `@@VER`: kept at the end of the full form only; not for names starting with `?`,
+whose `@` is MSVC syntax). gcc clone suffixes (`.cold`, `.isra.0`, `.part.0`, `.constprop.0`,
+`.lto_priv.0`, numbers) are part of the Itanium grammar here, printed as `c++filt` does
+(`bar() [clone .constprop.0] [clone .isra.0]`); a plain name keeps them as written.
+
+**Forms** of every name (`Demangled`):
+
+- `full`: as `c++filt` (binutils, verbose: `std::basic_string<char, std::char_traits<char>,
+  std::allocator<char> >` for `Ss`) prints it; `undname`-style for MSVC without access
+  specifiers and calling conventions (`int Rect::area(void) const`); `rustc-demangle`'s with hash.
+  At most 4 KiB, then cut and ended with `…` (kind `truncated`).
+- `short`: the qualified name without parameters, return type and ABI tags; template and generic
+  arguments longer than 40 characters as `<…>`; `std::string` for `Ss`; lambdas as
+  `{lambda#1}`; the special-name prefix kept (`vtable for Rect`). At most 1 KiB.
+- `ident`: the C identifier, before uniqueness (section 2).
+- `params`: the parameter list and qualifiers as `full` prints them (`(int, char const*) const`),
+  or a Rust legacy hash: what tells overloads apart.
+- `kind`: a set of `function ctor dtor operator conversion vtable vtt typeinfo typeinfo-name thunk
+  guard tls lambda local clone template truncated import-slot string`.
+
+**RTTI class names** (`rtti_class`): an Itanium `<type>` as `type_info` stores it (`9Separator`,
+`N5Godot4NodeE`, `St9type_info`, `6VectorIiE`; also the class part of a `_ZTV` symbol), or an
+MSVC type descriptor name (`.?AVWindow@@`, demangled as the type of a variable `?x@@3VWindow@@A`
+and cut to the type).
+
+### The Itanium demangler
+
+A recursive-descent parser over the grammar of the Itanium C++ ABI into a tree of `Copy` nodes in
+reused arrays (nodes, lists, substitutions, template arguments), then three printers over the
+tree. Per name it allocates nothing once the arrays have grown. Template parameters stay symbolic
+until printed and are resolved in the innermost function template being printed (as `c++filt`
+does: a substitution of `T_` is "`T_`" wherever it is used), with forward references for
+conversion operators (`cv T_` before the arguments), packs and pack expansions (`Dp`, `sp`,
+`sZ` counted), reference collapsing (`T&&` with `T = int&`), `auto:N` inside generic lambdas,
+literals as `c++filt` writes them (`5`, `5u`, `5ul`, `(char)97`, `(Enum)0`), `decltype`,
+the common expressions (operators, calls, casts, `sizeof`, member access, folds, `sr` names),
+`I…E` argument packs of older compilers, special names (vtables, VTT, typeinfo, thunks with their
+call offsets, guard variables, reference temporaries, construction vtables, TLS init and wrapper,
+transaction clones, hidden aliases, template parameter objects).
+
+Bounds: recursion depth 160 in the parser and the printers, 32,768 nodes, 131,072 node visits per
+print (substitutions make the tree a DAG whose printing can be exponential), and the output
+limits above. A name over a bound is not demangled (or is cut, for the output limit).
+
+**Against `c++filt`** (binutils 2.44), all 105,295 distinct Itanium names of `big/node`: 105,231
+identical. Of the 64 others, 41 are cut at 4 KiB, 6 are names `c++filt` cannot read
+(`_ZGR…_` reference temporaries of internal-linkage names), 17 differ: 16 local entities whose
+template parameters `c++filt` resolves in the scope where it first printed a substitution
+(`std::once_flag::_Prepare_execution::_Prepare_execution<…>(void (&)())` there, `(…lambda…&)`
+here, which is the parameter type of that constructor) and one expression (`std::addressof<…>(…)`
+dropped). `small/cpp-gcc-O2`: 62 of 62 identical. Spacing follows `c++filt` (`> >`, `void (*)(int)`,
+`char const (&) [24]`), also its `>>` after an empty trailing pack.
+
+**Why not `cpp_demangle`** (0.5.1, measured on node's names): one mutated name took 252 ms and
+92 MB; it drops parameters (`pair<char const (&) [24], …>(node::builtins::BuiltinSource&&)` lacks
+the first), prints vtables as `{vtable(…)}`, puts return types inside template arguments of local
+names, and failed on 1,272 of node's names (nesting limit). 4.2 µs per name against 2.4 here.
+
+**MSVC and Rust crates**: 1,000,000 mutants (and explosive names) through every scheme, no panic,
+at most 1.6 ms and 384 KB per name (debug build, 1 MiB stack). `msvc-demangler` recurses without
+a limit (`PEA` repeated 800 times, 2.4 KB, overflows 1 MiB of stack: measured), hence the 1 KiB
+limit for MSVC names; MSVC itself replaces names over 4 KiB by an MD5 form. Rust v0 on a rustc
+1.100 build (661 names): identical to `c++filt -s rust` except 15 where `rustc-demangle` keeps a
+`.0` suffix. No corpus binary has Rust symbols (`zig` has no symbol table, `bun` no Rust).
+
+## 2. Identifiers
+
+The body of a decompiled function is C: every name it prints is an identifier, unique in the
+image, the same in every run and as stable as possible across versions of the image (a mod's notes
+refer to these names). The demangler spells the candidate (`Demangled::ident`) from the tree
+(Itanium) or from the short text (MSVC, Rust):
+
+| Name | Identifier |
+| --- | --- |
+| `a::b::c` | `a__b__c` (components joined by `__`; leading `_` of a later component dropped: `std::__cxx11` → `std__cxx11`) |
+| `name<args>` | `name_` and the arguments' text with `*` → `ptr`, `&` → `ref`, `-` → `neg`, anything else outside `[A-Za-z0-9_]` → `_`, runs collapsed (`std__vector_int_std_allocator_int`); over 32 characters `T` and the FNV-1a hash of the text (`std__map_T1e76f84a`) |
+| constructors `C1`/`C2`/`C3` | `Rect__Rect`, `Rect__Rect_base`, `Rect__Rect_alloc` |
+| destructors `D1`/`D2`/`D0` | `Rect__dtor`, `Rect__dtor_base`, `Rect__dtor_deleting` |
+| operators | `operator_add`, `operator_shl`, `operator_call`, `operator_index`, `operator_new_array`, `operator_int` (conversions), `operator_lit_km` |
+| `(anonymous namespace)`, lambdas, unnamed types | `anon`, `lambda_1`, `unnamed_1` |
+| local names `f()::x` | `f__x`; string literal `f__string_literal` |
+| special names | `Rect__vtable`, `Rect__typeinfo`, `Rect__typeinfo_name`, `Rect__VTT`, `f__x__guard`, `Derived__f__thunk` (`vthunk`, `covariant_thunk`), `x__tls_init`, `A_in_B__construction_vtable` |
+| clone suffixes | `bar_cold`, `bar_constprop_0_isra_0` |
+| MSVC specials | `` `vftable' `` → `vftable`, `` `scalar deleting destructor' `` → `scalar_deleting_destructor`, `` `anonymous namespace' `` → `anon` |
+| Rust | `core__fmt__write`, `{{closure}}` → `closure`, `<A as B>::f` → `A_as_B__f` |
+| plain | the name, characters outside `[A-Za-z0-9_]` as `_`, `_` before a leading digit |
+
+The session's table (`fd-pipeline/src/names.rs`) then applies four rules to all the names of the
+image (functions, imports, data symbols, debug names):
+
+1. A plain name that is a usable C identifier is its own (`main`, `memcpy`, `sqlite3_open`).
+2. Every other name takes its candidate; a reserved one (the emitter's names, `v1`, `rdi`,
+   `sub_<hex>`, the prelude's helpers, C keywords: PIPELINE.md, "C names") gets `_` after it
+   (`v1_`), and when its prefix is reserved whatever follows (`local_x`, `fd_init`) `x_` before it.
+3. When several names, other than ELF versions of one name, give the same candidate, each one not
+   of rule 1 gets `_` and its disambiguator: its parameter list spelled (`Rect__area_int`,
+   `Rect__area_void`, `Rect__area_void_const`) up to 64 characters, a Rust legacy hash's first 8
+   digits (`drop_in_place_h1a2b3c4d`), else `h` and the FNV-1a hash of the raw name.
+4. What still collides gets `_2`, `_3`, … in the order (rule 1 first, canonical name).
+
+Then names that several functions or data objects at different addresses share (static functions
+of two files: `helper`) are numbered by address: the lowest keeps the identifier, the next ones get
+`_2`, `_3`. Import thunks are their import and keep its identifier.
+
+**Stability.** Each identifier depends only on the names that give the same candidate: adding,
+removing or moving unrelated functions changes nothing, and the order of the symbol table does not
+matter (tested). What can change an identifier: a new overload of the same name (rule 3 then
+suffixes every non-plain member, so `Rect__area` becomes `Rect__area_void`; the bare form is not
+kept for one of them because which one would be arbitrary), identical parameter lists in one
+group (rule 4), and two functions of one raw name at different addresses (numbered by address:
+the only key there is). Hashes are FNV-1a of text, fixed across machines and versions.
+
+## 3. Name sources and trust
+
+A function's name comes from, in this order (the first that has one): its symbol or export
+(`symbol`, `export`), the import its thunk jumps to (`import`), the debug information (`pdb`,
+`dwarf`). A name from the image's own tables wins over debug information: symbols are what the
+linker resolves; a DWARF name of a clone (`foo` for `foo.part.0`, 165 of 1,973 functions on a `-g`
+SQLite) is less precise than the symbol. The source is in each header (` * name: _ZNK4Rect4areaEv
+(symbol); C name Rect__area`, ` * name: sqlite3_open16 (pdb)`), in `index.tsv` (`source`) and in
+`fast-decomp functions`.
+
+Derived knowledge is never a name: a function only a vtable knows gets ` * known as (from vtables,
+not a symbol): slot 36 of VSeparator` in its header (several classes can share an inherited
+function, so it is not an identifier), a function that stores a vtable's address point gets
+` * installs the vtable of (likely a constructor or destructor): Label`. Vtables themselves are
+named after their demangled RTTI or `_ZTV` class (`vtable_Separator`, `vtable_Godot__Node`, a
+secondary table `vtable_Rect_16`, a repeated name with the address).
+
+## 4. Debug information
+
+**PDB** (`pdb.rs`, own reader): the PE's CodeView record names the PDB (path, GUID, age). It is
+looked for at the path the linker wrote when absolute, then by its file name next to the image;
+`--pdb PATH` (`Options::pdb`) names it explicitly. The GUID and age of the PDB's information stream
+must equal the record's: an explicit PDB that does not match is an error (the session does not
+open), one found by itself is reported (`fast-decomp: FILE: … does not match the image: …: not
+used`) and ignored; an image without a record cannot be checked and refuses `--pdb`. Read: the MSF
+directory, the information stream, the DBI header and module list, the section headers stream
+(section number and offset to address; without it, the image's sections), the symbol record stream
+(`S_PUB32` functions and data, `S_GDATA32`/`S_LDATA32`), each module's `S_GPROC32`/`S_LPROC32`
+(and `_ID` forms through the IPI stream) with the `S_LOCAL` records flagged as parameters directly
+in the procedure (nested blocks and inline sites skipped), and procedure types (`LF_PROCEDURE`,
+`LF_MFUNCTION`, `LF_ARGLIST`, names of simple types, pointers, modifiers, structures, unions, enums,
+arrays). A public symbol's (decorated) name wins over the procedure's; the procedure gives the
+parameters. Refused: PDBs whose addresses need OMAP (post-processed images). Not read: line
+information, type layouts, the hash streams, `S_REGREL32` parameters of unoptimised MSVC code, old
+`_ST` records. Robustness: every offset and count checked; streams at most the file's size, all
+copies together at most 4 × the file (a directory can name one block many times); 20,000 mutants
+of a PDB the test writes and 2,000 of each corpus PDB: no panic, at most 9.4 ms. The `pdb` crate
+(0.8.0, last release 2022) panicked on 2 of 3,000 mutants of `lua-pe-O2.pdb` (an addition overflow
+in `omap.rs`), hence the own reader.
+
+**DWARF** (`dwarf.rs`, through `gimli` 0.34.0): the `.debug_*` sections of an ELF, found through its
+section headers (`fd-image` keeps only loaded sections). Read: every compilation unit's
+`DW_TAG_subprogram` with code (`DW_AT_low_pc`, else the first range: gcc lists the main part before
+`.cold`), named by `DW_AT_linkage_name` (`DW_AT_MIPS_linkage_name`) else `DW_AT_name`, directly or
+through `DW_AT_specification`/`DW_AT_abstract_origin`; its `DW_TAG_formal_parameter` children
+(names, type text, `this` included) and `DW_TAG_unspecified_parameters` (`...`); variables outside
+functions whose location is one `DW_OP_addr`/`DW_OP_addrx`. Not read: line tables, other locations,
+type units, split DWARF, references to other units, `.gnu_debuglink` files; compressed sections are
+reported and skipped. 100,000 mutants of a fixture's debug sections: no panic, at most 2 ms.
+
+**Parameters for the emitter.** `Session::param_name(id, index)` (declaration order) and
+`Session::debug_function(id)` (all parameters with type text and a class: `Int`, `Float`, `Other`,
+for mapping declaration order to argument registers) expose them; `fd-pipeline/src/facts.rs`
+(owned by the emitter's work) would set `ParamFact::name` from them. The header prints the
+prototype: ` * debug info (dwarf): int scale(int value, int factor)`.
+
+## 5. Performance
+
+Demangler, one thread, release build: 2.4 µs per Itanium name of node (105,295 names: parse
+0.5 µs, full form 1.0 µs, short form and identifier the rest).
+
+The session's table is built on first use, before a run's function phase, beside the data statics
+(both use the pool): node (180,000 symbol entries, about 140,000 distinct names), 6 threads on the
+shared VM under load from other agents: about 30 ms collecting, 90 ms demangling, 55 ms
+identifiers, 40 ms duplicates and indexes; `bench` reports what it adds as the `names` phase:
+0.23 s (load average 5–7 on 6 cores; the parallel part needs about 0.5 s of CPU). Peak RSS of a
+node bench: +50 MB (860 → 910 MB). Godot (2 symbols, 597 imports): 2 ms. Queries allocate nothing:
+a hash lookup or a binary search. The PDBs of the corpus read in 2–4 ms, node's DWARF in 13 ms.
+
+## 6. Corpus results
+
+- **PDB names on the PE builds** (`--pdb corpus/bin/pdb/…`): `sqlite-pe-O2.exe` 2,188 functions,
+  788 named from the PDB, 98 import thunks; the PDB has 890 functions: the other 102 are the
+  thunks (named by their import) and 4 unreferenced `jmp [IAT]` thunks discovery does not find (no
+  call, no `.pdata`). `lua-pe-O2.exe` 1,338 functions, 919 from the PDB, 112 thunks, 2 PDB
+  functions not discovered (unreferenced thunks). These PDBs come from `zig cc -g0`: the program's
+  own objects have no debug records, only public symbols, so static functions stay `sub_<hex>`
+  (1,302 in SQLite); the procedure records with parameters (482) are the runtime's. Against the
+  ELF builds of the same sources, 277 of sqlite-gcc-O2's 1,604 symbol names (338 of Lua's 696) are
+  PDB names in the PE; the rest are static.
+- **`scripts/sig.py` on `sqlite-pe-O2.exe`**, Win64, with the PDB's names (the first time): 285
+  functions compared (exported API functions), parameter count equal for 260 (256 of 275 proven,
+  4 of 10 likely), 11 fewer, 14 more; void in the source but a value printed for 37 of 47 (78.7 %:
+  exported functions have unknown callers, so return demand cannot make them `void`); result width
+  agrees for 220 of 237.
+- **DWARF against the symbol table** (`gcc -g -O2` SQLite and Lua): 1,973 / 688 functions; the
+  same name as the symbol at the address for 1,808 / 670, a clone's symbol (`.part.0`, `.isra.0`,
+  `.constprop.0`) for the other 165 / 18; no DWARF function without a symbol; symbols without a
+  DWARF function: `.cold` parts and the C runtime's.
+
+## 7. Limits
+
+- MSVC names over 1 KiB, Itanium over 16 KiB, Rust over 4 KiB stay raw; full forms over 4 KiB are
+  cut.
+- 17 of node's names differ from `c++filt` (section 1).
+- Swift, Objective-C, Mach-O dSYM, `.gnu_debuglink` files, D, other languages' manglings: plain.
+- Debug information gives names and parameters only; types beyond their text are not read.
+- A new overload changes the identifiers of its group (section 2).
