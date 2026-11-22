@@ -26,6 +26,8 @@ const MAX_CHAIN_BYTES: u32 = 2048;
 const MAX_SPLIT_PREDECESSORS: usize = 4;
 /// A function with more blocks gets no whole-function register facts (cut-off).
 const MAX_FACT_BLOCKS: usize = 200_000;
+/// The same for a jump the heuristic for tables without a proven bound already resolved.
+const MAX_TRUNCATED_FACT_BLOCKS: usize = 4_000;
 /// Times a function is explored again after a jump-table proof failed on the final graph;
 /// after that it is explored once more without tables.
 const MAX_RESTARTS: usize = 4;
@@ -852,9 +854,13 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
             Some(proof) => proof,
             None => self.prove_with(chain, &[RegFact::Unknown; 16]),
         };
+        // (A heuristic table already explains the jump: facts are asked for it only in
+        // functions small enough that the forward analysis is cheap.)
         let needs = match &proof {
             JumpProof::Unresolved { needs, .. } => *needs,
-            JumpProof::Table(table) if table.truncated => table.needs,
+            JumpProof::Table(table) if table.truncated && self.blocks.len() <= MAX_TRUNCATED_FACT_BLOCKS => {
+                table.needs
+            }
             _ => 0,
         };
         if needs != 0 && self.blocks.len() <= MAX_FACT_BLOCKS {

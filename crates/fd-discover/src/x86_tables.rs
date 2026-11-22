@@ -1016,10 +1016,19 @@ fn classify(m: &Machine<'_>, image: &Image, target: V, check: &mut dyn TargetChe
         None => [(load.table, targets.len() as u64 * size), (0, 0)],
     };
     // What the bound would rest on: the registers whose value at the chain start the selector
-    // depends on.
+    // depends on, when a guard on the chain bounded a value that depends on one of them too (a
+    // narrower view of the selector, `cmp edi, 5` for `rdi`): only then can a fact about such
+    // a register at the chain start turn the guard into a bound.
     let mut bound_needs = 0;
     if truncated {
-        m.needs(selector, &mut bound_needs, 0);
+        let mut guarded = 0;
+        m.facts.iter().filter(|f| f.guard).for_each(|f| m.needs(f.value, &mut guarded, 0));
+        if guarded != 0 {
+            m.needs(selector, &mut bound_needs, 0);
+            if bound_needs & guarded == 0 {
+                bound_needs = 0;
+            }
+        }
     }
     JumpProof::Table(TableProof {
         table_va: load.table,
