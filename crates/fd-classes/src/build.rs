@@ -110,6 +110,12 @@ const SMALL_SLOT_FUNCTION: u32 = 48;
 /// Callers of installers up to this many instructions are walked (allocation sites).
 const SMALL_CALLER: u32 = 1024;
 
+/// A symbol's name without an ELF version (`free@GLIBC_2.2.5`); an MSVC name (`?…@…`) keeps its
+/// `@`s.
+fn unversioned(name: &str) -> &str {
+    if name.starts_with('?') { name } else { fd_names::split_version(name).0 }
+}
+
 /// Program-level facts about functions the rules use.
 pub(crate) struct Funcs<'a> {
     pub program: &'a Program,
@@ -150,7 +156,7 @@ impl Funcs<'_> {
             Callee::Import(i) => self.image.import_by_index(i).map(|imp| imp.name),
             Callee::Indirect => None,
         };
-        name.is_some_and(|n| SIZED_DEALLOC.contains(&fd_names::split_version(n).0))
+        name.is_some_and(|n| SIZED_DEALLOC.contains(&unversioned(n)))
     }
 
     pub fn is_alloc(&self, callee: Callee) -> bool {
@@ -765,7 +771,7 @@ fn known_allocators(funcs: &mut Funcs<'_>) {
     }
     for f in funcs.program.functions() {
         if let Some(name) = f.name() {
-            let base = fd_names::split_version(name).0;
+            let base = unversioned(name);
             if DEALLOC.contains(&base) {
                 funcs.dealloc.push(f.entry().0);
             }
@@ -1122,7 +1128,7 @@ fn slot_model(ctx: &Ctx<'_>, edges: &[Vec<Base>]) -> (Vec<ClassTable>, Vec<Slot>
         let id = program.function_at(Va(f))?;
         let func = program.function(id);
         if let Some(name) = func.name()
-            && PURE.contains(&fd_names::split_version(name).0)
+            && PURE.contains(&unversioned(name))
         {
             return Some(Status::Rtti);
         }
@@ -1291,7 +1297,7 @@ fn destructor_slots(ctx: &Ctx<'_>, edges: &[Vec<Base>]) -> FxHashMap<(ClassId, i
     };
     let symbol_kind = |f: u64| -> Option<MethodKind> {
         let name = program.function(program.function_at(Va(f))?).name()?;
-        let base = fd_names::split_version(name).0;
+        let base = unversioned(name);
         let base = base.split('.').next().unwrap_or(base);
         if base.starts_with("_Z") {
             if base.ends_with("D0Ev") {
