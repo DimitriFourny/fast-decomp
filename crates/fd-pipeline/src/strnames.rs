@@ -49,59 +49,54 @@ pub(crate) fn counts(session: &Session) -> crate::stats::StringCounts {
     }
 }
 
-/// How a function's string-derived name is shown: `display` (`Control::get_minimum_size`) and
-/// the text its identifier is spelled from.
-pub(crate) struct Spelled {
-    pub display: String,
-    /// The class the class model gave the name (`Control` from `Control::vf91`).
-    pub class_from_vtable: bool,
+/// The class a string-derived name is placed in: the class of the virtual slot the class model
+/// found (`Control::vf91`), when the string's name is not qualified itself. `Err(())` when the
+/// class model's name is a constructor, destructor or thunk: it says what the function is, and a
+/// string there is code inlined into it.
+fn slot_class<'c>(
+    classes: &'c ClassIndex,
+    text: &fd_names::strnames::FunctionText<'_>,
+    derived: Option<DerivedName>,
+) -> Result<Option<&'c str>, ()> {
+    match derived {
+        None => Ok(None),
+        Some(DerivedName::Virtual { class, .. }) if text.scope().is_none() => {
+            Ok(classes.get(class).map(|c| &*c.name))
+        }
+        Some(DerivedName::Virtual { .. }) => Ok(None),
+        Some(DerivedName::Structor { .. } | DerivedName::Thunk { .. }) => Err(()),
+    }
 }
 
 /// The name function `id` gets from its strings, given the class model's name for it
 /// (`derived`): the string's qualified name, short (`Foo<…>::bar`); an unqualified one inside
-/// the class of the virtual slot the class model found (`Control` + `get_minimum_size`). `None`
-/// when the strings name nothing, or when the class model's name is a constructor, destructor or
-/// thunk (it says what the function is; a string there is code inlined into it).
+/// the class of the virtual slot (`Control` + `get_minimum_size`). `None` when the strings
+/// name nothing, or when the class model's name says what the function is ([`slot_class`]).
 pub(crate) fn spell(
     strings: &StringNames,
     classes: &ClassIndex,
     id: FuncId,
     derived: Option<DerivedName>,
-) -> Option<Spelled> {
-    let facts = strings.of(id)?;
-    let name = facts.name()?;
+) -> Option<String> {
+    let name = strings.of(id)?.name()?;
     let text = function_text(strings.text(name.text))?;
     let mut display = String::new();
-    let mut class_from_vtable = false;
-    match derived {
-        None => {}
-        Some(DerivedName::Virtual { class, .. }) => {
-            if text.scope().is_none()
-                && let Some(c) = classes.get(class)
-            {
-                display.push_str(&c.name);
-                display.push_str("::");
-                class_from_vtable = true;
-            }
-        }
-        Some(DerivedName::Structor { .. } | DerivedName::Thunk { .. }) => return None,
+    if let Some(class) = slot_class(classes, &text, derived).ok()? {
+        display.push_str(class);
+        display.push_str("::");
     }
     fd_names::abbreviate(text.qualified, &mut display);
-    Some(Spelled { display, class_from_vtable })
+    Some(display)
 }
 
 /// The class the class model's vtable slot gave function `id`'s string-derived name, if it
 /// did.
 fn vtable_class(session: &Session, id: FuncId) -> Option<&str> {
     let classes = session.class_index();
-    let entry = session.program().function(id).entry().0;
-    let derived = classes.derived_name(entry)?;
-    let spelled = spell(session.string_names(), classes, id, Some(derived))?;
-    let DerivedName::Virtual { class, .. } = derived else { return None };
-    if !spelled.class_from_vtable {
-        return None;
-    }
-    classes.get(class).map(|c| &*c.name)
+    let strings = session.string_names();
+    let derived = classes.derived_name(session.program().function(id).entry().0)?;
+    let text = function_text(strings.text(strings.of(id)?.name()?.text))?;
+    slot_class(classes, &text, Some(derived)).ok()?
 }
 
 fn push_lines(out: &mut String, first: u32, last: u32) {

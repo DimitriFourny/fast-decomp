@@ -149,7 +149,8 @@ fn is_lambda(text: &str) -> bool {
 /// all its functions are one group.
 fn count_users(out: &mut [FunctionFacts]) {
     // (file, text) → (first, last, function index, name index).
-    let mut groups: FxHashMap<(u32, u32), Vec<(u32, u32, usize, usize)>> = FxHashMap::default();
+    type Occurrence = (u32, u32, usize, usize);
+    let mut groups: FxHashMap<(u32, u32), Vec<Occurrence>> = FxHashMap::default();
     for (i, f) in out.iter().enumerate() {
         for (k, n) in f.names.iter().enumerate() {
             groups.entry((n.file, n.text)).or_default().push((n.first, n.last, i, k));
@@ -279,7 +280,15 @@ mod tests {
     #[test]
     fn unique_names_inlined_helpers_and_lines() {
         let (bytes, at) = strings(&[
-            "w.cpp", "own_a", "own_b", "helper", "resize", "util.h", "inline_fn", "f::<lambda(int)>", "lonely",
+            "w.cpp",
+            "own_a",
+            "own_b",
+            "helper",
+            "resize",
+            "util.h",
+            "inline_fn",
+            "f::<lambda(int)>",
+            "lonely",
         ]);
         let view = view(&bytes);
         let mut texts = Texts::new(&view, &[]);
@@ -335,7 +344,9 @@ mod tests {
         let (bytes, at) = strings(&["w.cpp", "get"]);
         let view = view(&bytes);
         let mut texts = Texts::new(&view, &[]);
-        let call = |function: u32, line: i64| site(function, u64::from(function), &[Arg::Addr(at[1]), Arg::Addr(at[0]), Arg::Int(line)]);
+        let call = |function: u32, line: i64| {
+            site(function, u64::from(function), &[Arg::Addr(at[1]), Arg::Addr(at[0]), Arg::Int(line)])
+        };
         // 0 holds lines 10..20, 1 a copy of line 15: one source function, two users.
         let sites = vec![call(0, 10), call(0, 20), call(1, 15)];
         let f = facts(&[reporter()], &sites, &mut texts);

@@ -364,19 +364,36 @@ pub(crate) mod tests {
     pub(crate) fn site(function: u32, va: u64, args: &[Arg]) -> Site {
         let mut all = [Arg::Unknown; MAX_ARGS];
         all[..args.len()].copy_from_slice(args);
-        Site { function: FuncId::from_u32(function), va, callee: Callee::Function(FuncId::from_u32(99)), tail: false, args: all }
+        Site {
+            function: FuncId::from_u32(function),
+            va,
+            callee: Callee::Function(FuncId::from_u32(99)),
+            tail: false,
+            args: all,
+        }
     }
 
     #[test]
     fn roles_of_an_error_function() {
-        let (bytes, at) = strings(&["scene/gui/control.cpp", "get_size", "set_size", "Condition is true.", "x.h"]);
+        let (bytes, at) =
+            strings(&["scene/gui/control.cpp", "get_size", "set_size", "Condition is true.", "x.h"]);
         let view = view(&bytes);
         let mut texts = Texts::new(&view, &[]);
         let sites: Vec<Site> = (0..6)
             .map(|i| {
                 let name = if i % 2 == 0 { at[1] } else { at[2] };
                 let file = if i == 5 { at[4] } else { at[0] };
-                site(i / 2, 0x10 * u64::from(i), &[Arg::Addr(name), Arg::Addr(file), Arg::Int(100 + i64::from(i)), Arg::Addr(at[3]), Arg::Int(1)])
+                site(
+                    i / 2,
+                    0x10 * u64::from(i),
+                    &[
+                        Arg::Addr(name),
+                        Arg::Addr(file),
+                        Arg::Int(100 + i64::from(i)),
+                        Arg::Addr(at[3]),
+                        Arg::Int(1),
+                    ],
+                )
             })
             .collect();
         let r = classify(sites[0].callee, 6, &sites, &mut texts).expect("a reporter");
@@ -401,7 +418,13 @@ pub(crate) mod tests {
         let mut texts = Texts::new(&view, &[]);
         // A level (2 values) before the file, the line (6 values) after it.
         let sites: Vec<Site> = (0..6)
-            .map(|i| site(i, u64::from(i), &[Arg::Int(1 + i64::from(i % 2)), Arg::Addr(at[0]), Arg::Int(40 + i64::from(i))]))
+            .map(|i| {
+                site(
+                    i,
+                    u64::from(i),
+                    &[Arg::Int(1 + i64::from(i % 2)), Arg::Addr(at[0]), Arg::Int(40 + i64::from(i))],
+                )
+            })
             .collect();
         let r = classify(sites[0].callee, 6, &sites, &mut texts).expect("a reporter");
         assert_eq!((r.file, r.line, r.function), (1, Some(2), None));

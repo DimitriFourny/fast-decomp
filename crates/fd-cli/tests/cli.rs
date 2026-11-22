@@ -78,6 +78,41 @@ fn bad_input_says_what_was_found() {
     assert_eq!(output.status.code(), Some(2));
 }
 
+/// fd-names' fixture of reporter calls, stripped (`docs/NAMES.md`, "Names from strings").
+fn reporters_fixture() -> Option<PathBuf> {
+    if !fd_testkit::cc::cxx_available() {
+        eprintln!("skipped: no host c++");
+        return None;
+    }
+    let source = include_str!("../../fd-names/tests/reporters.cpp");
+    Some(fd_testkit::cc::compile_cxx(source, &["-O2", "-s"]).expect("compile the fixture"))
+}
+
+#[test]
+fn functions_by_source_file_and_reporters() {
+    let Some(file) = reporters_fixture() else { return };
+    let list = ok(&["functions", s(&file), "--source", "widget.CPP"]);
+    let rows: Vec<Vec<&str>> = list.lines().skip(1).map(|l| l.split('\t').collect()).collect();
+    assert!(rows.len() >= 8, "{list}");
+    assert!(rows.iter().all(|r| r[8].starts_with("engine/widget.cpp")), "{list}");
+    let area = rows.iter().find(|r| r[3] == "Widget::area").expect("Widget::area");
+    assert_eq!((area[5], area[7], area[8]), ("Widget__area", "string", "engine/widget.cpp:57-58"));
+    let header = ok(&["functions", s(&file), "--source", "container.h"]);
+    assert!(header.lines().count() >= 3, "{header}");
+    let none = ok(&["functions", s(&file), "--source", "no-such-file.cpp"]);
+    assert_eq!(none.lines().count(), 1);
+    let reporters = ok(&["functions", s(&file), "--reporters"]);
+    assert!(reporters.starts_with("# 2 reporters;"), "{reporters}");
+    assert!(
+        reporters.contains("\nreporter\taddress\tcalls\tfile_calls\tcallers\tfile\tline\tfunction\troles\n")
+    );
+    let decompiled = ok(&["decompile", s(&file), "--function", "Label::resize"]);
+    assert!(
+        decompiled.contains(" * name: Label::resize (string, likely); C name Label__resize\n"),
+        "{decompiled}"
+    );
+}
+
 #[test]
 fn info_and_functions() {
     let Some(file) = fixture() else { return };
@@ -87,9 +122,12 @@ fn info_and_functions() {
     }
     let list = ok(&["functions", s(&file)]);
     let mut lines = list.lines();
-    assert_eq!(lines.next(), Some("address\tsize\tinstructions\tname\tflags\tc_name\tdemangled\tsource"));
+    assert_eq!(
+        lines.next(),
+        Some("address\tsize\tinstructions\tname\tflags\tc_name\tdemangled\tsource\tsource_file")
+    );
     let rows: Vec<Vec<&str>> = lines.map(|l| l.split('\t').collect()).collect();
-    assert!(rows.iter().all(|r| r.len() == 8));
+    assert!(rows.iter().all(|r| r.len() == 9));
     assert!(rows.iter().any(|r| r[3] == "main" && r[5] == "main" && r[6] == "main" && r[7] == "symbol"));
     assert!(rows.iter().any(|r| r[3] == "die" && r[4].contains("noreturn")));
     let filtered = ok(&["functions", s(&file), "--name", "RING"]);

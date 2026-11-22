@@ -429,10 +429,10 @@ impl NameTable {
                 Some(NameSource::Vtable) => classes.derived_name(program.function(f.function).entry().0),
                 _ => continue,
             };
-            let Some(spelled) = crate::strnames::spell(strings, classes, f.function, derived) else {
+            let Some(display) = crate::strnames::spell(strings, classes, f.function, derived) else {
                 continue;
             };
-            fd_names::from_qualified(&spelled.display, &mut ident, &mut tmp);
+            fd_names::from_qualified(&display, &mut ident, &mut tmp);
             let mut candidate = unreserved(std::mem::take(&mut ident));
             if !self.taken.insert(hash_str(&candidate)) {
                 let mut k = 2;
@@ -445,7 +445,7 @@ impl NameTable {
                     k += 1;
                 }
             }
-            let raw = self.push_text(&spelled.display);
+            let raw = self.push_text(&display);
             let ident_span = self.push_text(&candidate);
             let record_index = self.records.len() as u32;
             self.records.push(Record {

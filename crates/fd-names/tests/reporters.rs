@@ -161,7 +161,9 @@ fn win64_stack_arguments_shared_calls_and_wide_strings() {
     let runs = pool.install(|| fd_data::strings::scan(&view));
     let input = Input { view: &view, runs: &runs, program: &program, convention: fd_names::strnames::WIN64 };
     let names = pool.install(|| StringNames::build(&input));
-    let mut reporters: Vec<(Option<String>, usize, Option<usize>, Option<usize>)> = names
+    // (import name, file, line, function positions).
+    type Roles = (Option<String>, usize, Option<usize>, Option<usize>);
+    let mut reporters: Vec<Roles> = names
         .reporters
         .iter()
         .map(|r| {
@@ -217,12 +219,14 @@ fn mutants_do_not_panic() {
             copy[at] = next() as u8;
         }
         let Ok(image) = Image::parse(copy) else { continue };
-        let Ok(program) = pool.install(|| fd_discover::discover(&image, &fd_discover::Options::default())) else {
+        let Ok(program) = pool.install(|| fd_discover::discover(&image, &fd_discover::Options::default()))
+        else {
             continue;
         };
         let view = fd_data::View::of(&image, program.functions().map(|f| f.entry().0));
         let runs = pool.install(|| fd_data::strings::scan(&view));
-        let input = Input { view: &view, runs: &runs, program: &program, convention: fd_names::strnames::WIN64 };
+        let input =
+            Input { view: &view, runs: &runs, program: &program, convention: fd_names::strnames::WIN64 };
         let names = pool.install(|| StringNames::build(&input));
         built += 1;
         assert!(names.functions.windows(2).all(|w| w[0].function < w[1].function));

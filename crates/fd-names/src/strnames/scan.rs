@@ -138,8 +138,8 @@ pub fn read_text(view: &View<'_>, va: u64, wide: bool, out: &mut String) -> bool
         if !va.is_multiple_of(2) {
             return false;
         }
-        for unit in bytes.chunks_exact(2).take(MAX_TEXT + 1) {
-            let u = u16::from_le_bytes([unit[0], unit[1]]);
+        for unit in bytes.as_chunks::<2>().0.iter().take(MAX_TEXT + 1) {
+            let u = u16::from_le_bytes(*unit);
             if u == 0 {
                 return !out.is_empty();
             }
@@ -451,16 +451,17 @@ impl<'a> Walker<'a> {
             }
             _ => {}
         }
-        if ins.mnemonic() == Mnemonic::Mov && ins.op0_kind() == OpKind::Memory {
-            if let Some(slot) = Self::stack_slot(ins) {
-                let size = ins.memory_size().size();
-                state.stack[slot] = match self.operand(state, ins, 1) {
-                    Arg::Int(c) if ins.op1_kind() != OpKind::Register => Arg::Int(c),
-                    v if size >= 4 => v,
-                    _ => Arg::Unknown,
-                };
-                return;
-            }
+        if ins.mnemonic() == Mnemonic::Mov
+            && ins.op0_kind() == OpKind::Memory
+            && let Some(slot) = Self::stack_slot(ins)
+        {
+            let size = ins.memory_size().size();
+            state.stack[slot] = match self.operand(state, ins, 1) {
+                Arg::Int(c) if ins.op1_kind() != OpKind::Register => Arg::Int(c),
+                v if size >= 4 => v,
+                _ => Arg::Unknown,
+            };
+            return;
         }
         let new = if ins.op_count() == 2 && ins.op0_kind() == OpKind::Register {
             let dst = ins.op0_register();
