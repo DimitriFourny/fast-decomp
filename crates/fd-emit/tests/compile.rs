@@ -476,7 +476,7 @@ struct SymbolNames;
 
 impl Names for SymbolNames {
     fn string_literal(&self, va: Va) -> Option<&[u8]> {
-        (va.0 % 3 == 0).then_some(b"text \"quoted\"\n")
+        va.0.is_multiple_of(3).then_some(b"text \"quoted\"\n")
     }
 
     fn address_kind(&self, va: Va) -> AddressKind {
