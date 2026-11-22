@@ -70,6 +70,11 @@ impl VcallIndex {
     /// The sites that call through slot `slot` of the table at `offset` of an object of static
     /// class `class`, by caller.
     pub fn at_slot(&self, class: u32, offset: i64, slot: u32) -> impl Iterator<Item = &VcallSite> + '_ {
+        self.slot_positions(class, offset, slot).map(|i| &self.sites[i])
+    }
+
+    /// As [`at_slot`](Self::at_slot), the sites' positions in [`sites`](Self::sites).
+    pub fn slot_positions(&self, class: u32, offset: i64, slot: u32) -> impl Iterator<Item = usize> + '_ {
         let key = (class, offset, slot);
         let of = |i: &u32| {
             let s = &self.sites[*i as usize];
@@ -77,7 +82,7 @@ impl VcallIndex {
         };
         let lo = self.by_slot.partition_point(|i| of(i) < key);
         let hi = self.by_slot.partition_point(|i| of(i) <= key);
-        self.by_slot[lo..hi].iter().map(|&i| &self.sites[i as usize])
+        self.by_slot[lo..hi].iter().map(|&i| i as usize)
     }
 }
 

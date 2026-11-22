@@ -521,6 +521,7 @@ fn write_xrefs(
     let program = session.program();
     let mut row = String::new();
     let mut edges = Vec::new();
+    let mut vrows = Vec::new();
     for f in program.functions() {
         // Discovery's call edges, plus calls the data stage found (through constant tables).
         edges.clear();
@@ -540,7 +541,15 @@ fn write_xrefs(
             kept.2 |= later.2;
             true
         });
+        vcall_rows(session, f.id(), &mut vrows);
+        let mut v = 0;
         for &(va, kinds, mask) in &edges {
+            // The function's virtual call rows, at their place in address order.
+            while let Some((at, text)) = vrows.get(v).filter(|r| r.0 < va) {
+                let _ = at;
+                out.write_all(text.as_bytes())?;
+                v += 1;
+            }
             row.clear();
             let _ = write!(row, "{}\t", f.entry());
             let start = row.len();
@@ -567,8 +576,49 @@ fn write_xrefs(
             row.push('\n');
             out.write_all(row.as_bytes())?;
         }
+        for (_, text) in &vrows[v..] {
+            out.write_all(text.as_bytes())?;
+        }
     }
     Ok(())
+}
+
+/// The `xrefs.tsv` rows of function `f`'s virtual calls (CLASSES.md part 2), by address: a
+/// call through a slot of a known class (`vcall`, the address of that class's vtable, the slot
+/// as `Control::vf35`), and the direct call a proven receiver resolves to (`call`).
+fn vcall_rows(session: &Session, f: FuncId, rows: &mut Vec<(u64, String)>) {
+    rows.clear();
+    let Some(index) = session.vcalls.get() else { return };
+    let classes = session.class_index();
+    let types = session.class_types();
+    let names = session.names();
+    let program = session.program();
+    for site in index.of_function(f.index() as u32) {
+        let mut row = String::new();
+        let _ = write!(row, "{}\t", program.function(f).entry());
+        let start = row.len();
+        c_name(&mut row, names, f);
+        tsv_clean(&mut row, start);
+        if site.resolved != 0 {
+            let _ = write!(row, "\t{}\tcall\t-\t", Va(site.resolved));
+            match program.function_at(Va(site.resolved)) {
+                Some(id) => c_name(&mut row, names, id),
+                None => row.push('-'),
+            }
+            row.push('\n');
+            rows.push((site.resolved, row));
+            continue;
+        }
+        let Some(class) = site.class() else { continue };
+        let Some(table) = classes.table(fd_classes::ClassId(class), site.offset) else { continue };
+        let _ = write!(row, "\t{}\tvcall\t-\t", Va(table.address));
+        let start = row.len();
+        crate::vcalls::slot_display(&mut row, classes, types, site);
+        tsv_clean(&mut row, start);
+        row.push('\n');
+        rows.push((table.address, row));
+    }
+    rows.sort();
 }
 
 /// What is at `va`: a function (its C identifier), a string (quoted), a vtable (its class), a
@@ -866,6 +916,7 @@ pub fn write_xref_report(
                 line(out, "to", id, x.va, x.kinds, x.widths)?;
             }
             callers(out, &mut line, id)?;
+            virtual_callers(out, session, id)?;
         }
         XrefQuery::Class(class) => {
             let classes = session.class_index();
@@ -895,6 +946,34 @@ pub fn write_xref_report(
                 }
             }
         }
+    }
+    Ok(())
+}
+
+/// The `xrefs --function` rows of the virtual call sites that can reach function `id`
+/// (CLASSES.md part 2): a site through slot `k` of a class whose objects may be one that holds
+/// `id` in that slot (`likely`: the hierarchy below the static class may be incomplete).
+fn virtual_callers(out: &mut dyn Write, session: &Session, id: FuncId) -> io::Result<()> {
+    let program = session.program();
+    let names = session.names();
+    let classes = session.class_index();
+    let types = session.class_types();
+    let index = session.vcall_index();
+    let mut row = String::new();
+    for site in crate::vcalls::sites_reaching(session, program.function(id).entry().0, usize::MAX) {
+        let site = &index.sites()[site];
+        row.clear();
+        let caller = FuncId::from_u32(site.function);
+        let _ = write!(row, "from\t{}\t", program.function(caller).entry());
+        let start = row.len();
+        c_name(&mut row, names, caller);
+        tsv_clean(&mut row, start);
+        let _ = write!(row, "\t{}\tvcall\t-\t", Va(site.site));
+        let start = row.len();
+        crate::vcalls::slot_display(&mut row, classes, types, site);
+        tsv_clean(&mut row, start);
+        row.push_str(" (likely)\n");
+        out.write_all(row.as_bytes())?;
     }
     Ok(())
 }

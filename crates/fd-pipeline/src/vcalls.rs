@@ -173,3 +173,74 @@ pub(crate) fn slot_display(out: &mut String, classes: &ClassIndex, types: &Class
         let _ = write!(out, " ({member})");
     }
 }
+
+/// The virtual call sites (indexes into the index's sites, by caller and address) that can
+/// reach the function at `entry`, at most `limit`: for each slot it holds in class `D`'s table
+/// at subobject `o`, the sites through that slot of `D` or a class of `D`'s primary chain at
+/// `o`, and, for `o` other than 0, of the subobject's class and its primary chain at 0.
+pub(crate) fn sites_reaching(session: &Session, entry: u64, limit: usize) -> Vec<usize> {
+    let classes = session.class_index();
+    let types = session.class_types();
+    let Some(index) = session.vcalls.get() else { return Vec::new() };
+    let mut keys: Vec<(u32, i64, u32)> = Vec::new();
+    for role in classes.roles(entry) {
+        let fd_classes::Role::Slot { class, table, slot } = role else { continue };
+        let Some(t) = classes.tables(class).get(table as usize) else { continue };
+        let chain = |start: ClassId, offset: i64, keys: &mut Vec<(u32, i64, u32)>| {
+            let mut at = Some(start);
+            for _ in 0..64 {
+                let Some(c) = at else { break };
+                keys.push((c.0, offset, slot));
+                at = types.primary_base(c);
+            }
+        };
+        chain(class, t.offset, &mut keys);
+        if t.offset != 0
+            && let Some(s) = crate::classtypes::subobject_class(classes, class, t.offset)
+        {
+            chain(s, 0, &mut keys);
+        }
+    }
+    keys.sort_unstable();
+    keys.dedup();
+    let mut out: Vec<usize> = Vec::new();
+    for (class, offset, slot) in keys {
+        out.extend(index.slot_positions(class, offset, slot));
+    }
+    out.sort_unstable();
+    out.dedup();
+    out.truncate(limit);
+    out
+}
+
+/// Virtual callers a method's header lists, at most.
+const HEADER_CALLERS: usize = 8;
+
+/// The header lines of a method's virtual callers (` * virtual caller (likely): f at 0x.., through
+/// Control::vf35`), at most [`HEADER_CALLERS`] and then a count; empty when it has none.
+pub(crate) fn caller_lines(session: &Session, entry: u64, out: &mut String) {
+    use std::fmt::Write;
+    out.clear();
+    let sites = sites_reaching(session, entry, usize::MAX);
+    let Some(index) = session.vcalls.get() else { return };
+    let classes = session.class_index();
+    let types = session.class_types();
+    let program = session.program();
+    for &i in sites.iter().take(HEADER_CALLERS) {
+        let s = &index.sites()[i];
+        out.push_str(" * virtual caller (likely): ");
+        let caller = fd_discover::FuncId::from_u32(s.function);
+        let mut name = String::new();
+        crate::text::display_name(&mut name, session.names(), caller);
+        crate::text::comment(out, &name);
+        let _ = write!(out, " at {}, through ", Va(s.site));
+        let mut slot = String::new();
+        slot_display(&mut slot, classes, types, s);
+        crate::text::comment(out, &slot);
+        out.push('\n');
+    }
+    if sites.len() > HEADER_CALLERS {
+        let _ = writeln!(out, " * virtual callers: {} more (xrefs --function)", sites.len() - HEADER_CALLERS);
+    }
+    let _ = program;
+}

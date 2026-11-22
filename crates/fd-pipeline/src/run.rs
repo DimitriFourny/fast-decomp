@@ -459,6 +459,19 @@ impl Session {
         if !declarations.is_empty() {
             sink.types(self, &declarations)?;
         }
+        // The virtual callers of the methods (known once every function ran).
+        if with_data && self.vcalls.get().is_some() {
+            let mut lines = String::new();
+            for entry in &entries {
+                if self.class_index().roles(entry.entry.0).next().is_none() {
+                    continue;
+                }
+                crate::vcalls::caller_lines(self, entry.entry.0, &mut lines);
+                if !lines.is_empty() {
+                    sink.annotate(self, entry, &lines)?;
+                }
+            }
+        }
         let t = fd_core::phase!("run.finish");
         stats.output_bytes += sink.finish(self, &entries, &diagnostics)?;
         drop(t);

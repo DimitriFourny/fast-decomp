@@ -185,19 +185,20 @@ pub(super) fn views(func: &Function, abi: &AbiDesc, ctx: &TypeContext, s: &mut T
         let record =
             s.records.get(s.records.partition_point(|r| r.0 < key)).filter(|r| r.0 == key).map(|r| r.1);
         // A class (CLASSES.md part 2): `this` by the function's roles, else an object whose
-        // vtable pointer the function installs, else a value without fields of its own passed
-        // as `this` to a method or structor of a class (the smallest such tag). The first two
-        // are the object's own class, and its fields are evidence about the class's layout,
-        // whatever their pattern; the last is only a lower bound (a derived class's destructor
-        // passes `this` to its base's), so a value with fields keeps its own structure and
-        // the whole-program merge decides.
+        // vtable pointer the function installs, else a value passed as `this` to a method or
+        // structor of a class (the smallest such tag) whose fields all lie inside the class's
+        // known size, or that has none. The first two are the object's own class, and its
+        // fields are evidence about the class's layout, whatever their pattern; the last is
+        // only a lower bound (a derived class's destructor passes `this` to its base's), so a
+        // value with fields beyond it keeps its own structure and the whole-program merge
+        // decides.
         let class = this
             .filter(|t| t.0 == root)
             .map(|t| Tag::class(t.1))
             .or_else(|| stored_class(func, ctx, group).map(Tag::class))
             .or_else(|| {
                 let adopted = s.adopted[tags.clone()].iter().map(|t| t.1);
-                adopted.filter(|t| t.class_id().is_some()).find(|_| distinct == 0)
+                adopted.filter(|t| t.class_id().is_some()).find(|t| distinct == 0 || fits(ctx, *t, group))
             });
         if let Some(class) = class {
             out.merges.extend(
@@ -402,6 +403,15 @@ fn array_like(s: &mut TypeScratch, root: u32, group: &[Access]) -> bool {
         && group
             .iter()
             .any(|a| a.stride != 0 && i64::from(a.stride) == width && i64::from(a.bits / 8) == width)
+}
+
+/// Every constant-offset access of `group` lies inside the known size of class `tag`.
+fn fits(ctx: &TypeContext, tag: Tag, group: &[Access]) -> bool {
+    let Some(size) = tag.class_id().and_then(|c| ctx.classes?.size(c)) else { return false };
+    group
+        .iter()
+        .filter(|a| a.stride == 0)
+        .all(|a| a.offset >= 0 && a.offset.saturating_add(i64::from(a.bits / 8)) <= i64::from(size))
 }
 
 /// The class of an object whose vtable pointer (offset 0) the function stores a constant

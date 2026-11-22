@@ -467,6 +467,10 @@ impl fd_analysis::types::ClassFacts for ClassModel<'_> {
     fn derives(&self, derived: u32, base: u32) -> bool {
         self.types.is_primary_ancestor(ClassId(base), ClassId(derived))
     }
+
+    fn size(&self, class: u32) -> Option<u32> {
+        self.index.get(ClassId(class))?.size
+    }
 }
 
 impl ClassModel<'_> {

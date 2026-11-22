@@ -406,6 +406,8 @@ pub trait ClassFacts {
     fn vtable_class(&self, address: u64) -> Option<u32>;
     /// `derived` is `base`, or derives from it with `base` at offset 0.
     fn derives(&self, derived: u32, base: u32) -> bool;
+    /// The object size of the class, when the class model knows it (`likely`).
+    fn size(&self, class: u32) -> Option<u32>;
 }
 
 /// What the type stage is told about the image and the function.
