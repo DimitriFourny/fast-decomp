@@ -541,3 +541,121 @@ pub fn read_msvc(view: &View<'_>, cols: &[u64]) -> Rtti {
     rtti.finish();
     rtti
 }
+
+#[cfg(test)]
+mod tests {
+    use fd_image::{Perm, SectionKind};
+
+    use super::*;
+
+    /// A read-only data section at 0x2000 holding `words`, with the relocated words listed in
+    /// `slots` (index, target) and import slots (index, name).
+    fn view<'a>(bytes: &'a [u8], slots: &[(usize, u64)], imports: &[(usize, &'a str)]) -> View<'a> {
+        let mut v = View::new(0)
+            .with_region(0x1000, 0x100, &[], Perm::R.union(Perm::X))
+            .with_section(".text", 0x1000, 0x100, SectionKind::Code)
+            .with_function(0x1000)
+            .with_region(0x2000, bytes.len() as u64, bytes, Perm::R)
+            .with_section(".rodata", 0x2000, bytes.len() as u64, SectionKind::ReadOnlyData);
+        for &(i, t) in slots {
+            v = v.with_slot(0x2000 + 8 * i as u64, t);
+        }
+        for &(i, name) in imports {
+            v = v.with_import_slot(0x2000 + 8 * i as u64, name);
+        }
+        v
+    }
+
+    fn words(w: &[u64], tail: &[u8]) -> Vec<u8> {
+        let mut b: Vec<u8> = w.iter().flat_map(|x| x.to_le_bytes()).collect();
+        b.extend_from_slice(tail);
+        b
+    }
+
+    const CLASS: &str = "_ZTVN10__cxxabiv117__class_type_infoE";
+    const SI: &str = "_ZTVN10__cxxabiv120__si_class_type_infoE";
+    const VMI: &str = "_ZTVN10__cxxabiv121__vmi_class_type_infoE";
+
+    #[test]
+    fn itanium_kinds_by_name_and_bases() {
+        // 0x2000 A {class, name}; 0x2010 B {si, name, &A}; 0x2028 C {vmi, name, flags 0 count 2,
+        // &A off 0 public, &B (16 << 8) | public}; names at 0x2060.
+        let w = [0, 0x2060, 0, 0x2063, 0x2000, 0, 0x2066, 2 << 32, 0x2000, 2, 0x2010, (16 << 8) | 2];
+        let bytes = words(&w, b"1A\x001B\x001C\x00");
+        let slots = [(1, 0x2060), (3, 0x2063), (4, 0x2000), (6, 0x2066), (8, 0x2000), (10, 0x2010)];
+        let v = view(&bytes, &slots, &[(0, CLASS), (2, SI), (5, VMI)]);
+        let r = read_itanium(&v, &[0x2028]);
+        assert_eq!(r.rejected, 0);
+        let c = r.get(0x2028).expect("C");
+        let bases: Vec<(u64, Option<i64>)> = r.bases_of(c).iter().map(|b| (b.ty, b.offset)).collect();
+        assert_eq!(bases, vec![(0x2000, Some(0)), (0x2010, Some(16))]);
+        assert_eq!(r.get(0x2010).map(|t| t.layout), Some(Layout::Bases));
+        assert_eq!(r.get(0x2000).map(|t| t.layout), Some(Layout::NoBase));
+    }
+
+    #[test]
+    fn itanium_adversarial_records_terminate() {
+        // An si whose base is itself; a vmi claiming 2^31 bases; a base pointing outside.
+        let w = [0, 0x2050, 0x2000, 0, 0x2053, (1u64 << 31) << 32, 0, 0x2056, 0x9_0000, 2];
+        let bytes = words(&w, b"1A\x001B\x001C\x00");
+        let slots = [(1, 0x2050), (2, 0x2000), (4, 0x2053), (7, 0x2056), (8, 0x9_0000)];
+        let v = view(&bytes, &slots, &[(0, SI), (3, VMI), (6, VMI)]);
+        let r = read_itanium(&v, &[0x2000, 0x2018, 0x2030, 0x2000]);
+        // The self-cycle reads as a base list (the class model breaks the cycle); the others
+        // do not read.
+        assert_eq!(r.get(0x2000).map(|t| t.layout), Some(Layout::Bases));
+        assert_eq!(r.get(0x2018).map(|t| t.layout), Some(Layout::Unknown));
+        assert_eq!(r.get(0x2030).map(|t| t.layout), Some(Layout::Unknown));
+        assert_eq!(r.types.len(), 3);
+    }
+
+    /// MSVC records with image base 0: a COL at 0x2000 for a type descriptor at 0x2100, its
+    /// hierarchy at 0x2200 (count `n`, array at 0x2300 of BCDs at 0x2400 + 32 k).
+    fn msvc(n: u32, bcds: &[(u32, u32, u32)], array: &[u32]) -> Vec<u8> {
+        let mut b = vec![0u8; 0x600];
+        let put = |b: &mut Vec<u8>, at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        for (i, v) in [1u32, 0, 0, 0x2100, 0x2200, 0x2000].iter().enumerate() {
+            put(&mut b, 4 * i, *v);
+        }
+        b[0x110..0x11d].copy_from_slice(b".?AVWidget@@\0");
+        b[0x150..0x15b].copy_from_slice(b".?AVBase@@\0");
+        for (i, v) in [0u32, 0, n, 0x2300].iter().enumerate() {
+            put(&mut b, 0x200 + 4 * i, *v);
+        }
+        for (k, &rva) in array.iter().enumerate() {
+            put(&mut b, 0x300 + 4 * k, rva);
+        }
+        for (k, &(td, contained, chd)) in bcds.iter().enumerate() {
+            let at = 0x400 + 32 * k;
+            for (i, v) in [td, contained, 0, u32::MAX, 0, 0x40, chd].iter().enumerate() {
+                put(&mut b, at + 4 * i, *v);
+            }
+        }
+        b
+    }
+
+    #[test]
+    fn msvc_hierarchies_read_and_adversarial_ones_terminate() {
+        // Widget : Base, Base's own hierarchy at 0x2200 too (a cycle: Base's array is
+        // Widget's): read, the cycle is left to the class model.
+        let good = msvc(2, &[(0x2100, 1, 0x2200), (0x2140, 0, 0x2200)], &[0x2400, 0x2420]);
+        let v = view(&good, &[], &[]);
+        let r = read_msvc(&v, &[0x2000]);
+        let widget = r.get(0x2100).expect("Widget");
+        assert_eq!(r.bases_of(widget).iter().map(|b| b.ty).collect::<Vec<_>>(), vec![0x2140]);
+        // Base read with Widget's hierarchy: its first entry is not Base, so not read.
+        assert_eq!(r.get(0x2140).map(|t| t.layout), Some(Layout::Unknown));
+        for (n, bcds, array) in [
+            (4_000_000u32, vec![(0x2100, 1, 0x2200)], vec![0x2400]),
+            (2, vec![(0x2100, 7, 0x2200), (0x2140, 0, 0x2200)], vec![0x2400, 0x2420]),
+            (2, vec![(0x2100, 1, 0x2200)], vec![0x2400, 0x9_9999]),
+            (1, vec![(0x9_0000, 0, 0x2200)], vec![0x2400]),
+        ] {
+            let bytes = msvc(n, &bcds, &array);
+            let v = view(&bytes, &[], &[]);
+            let r = read_msvc(&v, &[0x2000]);
+            assert!(r.types.len() <= 2, "{r:?}");
+            assert_eq!(r.get(0x2100).map(|t| t.layout), Some(Layout::Unknown), "{n} {bcds:?}");
+        }
+    }
+}

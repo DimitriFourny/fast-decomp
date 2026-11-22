@@ -227,3 +227,68 @@ fn the_inference_alone_against_rtti() {
     assert_eq!(e.wrong, 0, "{e:?}");
     assert!(e.correct >= 1, "{e:?}");
 }
+
+/// Mutants of an image's data (`sections`, named): a word of one of them replaced; each mutant
+/// loads (or is refused), discovers and builds its model within a time bound, without a panic.
+pub fn mutate_and_build(bytes: &[u8], sections: &[&str], rounds: u64) {
+    let image = Image::parse(bytes.to_vec()).expect("the original loads");
+    let ranges: Vec<(usize, usize)> = image
+        .sections()
+        .filter(|s| sections.contains(&s.name))
+        .map(|s| (s.file_off as usize, s.file_size as usize))
+        .filter(|&(_, size)| size >= 8)
+        .collect();
+    assert!(!ranges.is_empty());
+    let mut rng = fd_testkit::Rng::new(0x5eed_c1a5);
+    for round in 0..rounds {
+        let mut copy = bytes.to_vec();
+        for _ in 0..1 + rng.below(4) {
+            let (off, size) = ranges[rng.below(ranges.len() as u64) as usize];
+            let at = off + 8 * rng.below((size / 8) as u64) as usize;
+            let value: u64 = match rng.below(6) {
+                0 => 0,
+                1 => u64::MAX,
+                2 => rng.next_u64(),
+                3 => (-(rng.below(64) as i64) * 8) as u64,
+                4 => (2u64 << 32) | rng.below(4),
+                _ => {
+                    // Another word of the same data (a pointer to a neighbour, a count).
+                    let (o2, s2) = ranges[rng.below(ranges.len() as u64) as usize];
+                    let from = o2 + 8 * rng.below((s2 / 8) as u64) as usize;
+                    u64::from_le_bytes(bytes[from..from + 8].try_into().unwrap_or_default())
+                }
+            };
+            if let Some(slot) = copy.get_mut(at..at + 8) {
+                slot.copy_from_slice(&value.to_le_bytes());
+            }
+        }
+        let clock = std::time::Instant::now();
+        let Ok(image) = Image::parse(copy) else { continue };
+        let Ok(program) = fd_discover::discover(&image, &fd_discover::Options::default()) else { continue };
+        let view = View::of(&image, program.functions().map(|f| f.entry().0));
+        let vtables = Vtables::find(&view);
+        for use_rtti in [true, false] {
+            let input = Input { view: &view, vtables: &vtables, program: &program, image: &image, options: BuildOptions { use_rtti } };
+            let index = ClassIndex::build(&input);
+            // Every query answers.
+            for c in index.ids() {
+                let _ = (index.bases(c), index.derived(c), index.structors(c), index.subtree(c));
+                for t in index.tables(c) {
+                    let _ = index.implementations(c, t.offset, 0);
+                }
+            }
+        }
+        assert!(clock.elapsed().as_secs() < 10, "round {round}: {:?}", clock.elapsed());
+    }
+}
+
+fn rounds() -> u64 {
+    std::env::var("FD_CLASSES_MUTATION_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(150)
+}
+
+#[test]
+fn mutated_rtti_and_vtables_do_not_break_the_model() {
+    let Some(path) = compile(&["-O2"]) else { return };
+    let bytes = std::fs::read(&path).expect("read");
+    mutate_and_build(&bytes, &[".data.rel.ro", ".rodata", ".rela.dyn"], rounds());
+}

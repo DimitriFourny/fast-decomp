@@ -3,7 +3,7 @@
 //! thunk, a scalar deleting destructor calling a sized `operator delete`, constructors that
 //! return `this`.
 
-use fd_classes::{BuildOptions, ClassIndex, DerivedName, Hierarchy, Input, MethodKind, StructorKind};
+use fd_classes::{BuildOptions, ClassId, ClassIndex, DerivedName, Hierarchy, Input, MethodKind, StructorKind};
 use fd_data::{View, Vtables};
 use fd_image::Image;
 
@@ -390,3 +390,38 @@ fn msvc_without_rtti_the_inference_finds_the_bases() {
 }
 
 
+
+#[test]
+fn mutated_msvc_rtti_does_not_break_the_model() {
+    let rounds = std::env::var("FD_CLASSES_MUTATION_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(300u64);
+    let bytes = build_image();
+    let image = Image::parse(bytes.clone()).expect("load");
+    let (off, size) = image.sections().find(|s| s.name == ".rdata").map(|s| (s.file_off as usize, s.file_size as usize)).expect(".rdata");
+    let mut rng = fd_testkit::Rng::new(0xc0ffee);
+    for round in 0..rounds {
+        let mut copy = bytes.clone();
+        for _ in 0..1 + rng.below(3) {
+            // A 32-bit field: RVAs, counts, offsets, signatures.
+            let at = off + 4 * rng.below((size / 4) as u64) as usize;
+            let value: u32 = match rng.below(5) {
+                0 => 0,
+                1 => u32::MAX,
+                2 => rng.next_u32(),
+                3 => RDATA + 4 * rng.below((size / 4) as u64) as u32,
+                _ => 4_000_000,
+            };
+            copy[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        let clock = std::time::Instant::now();
+        let Ok(image) = Image::parse(copy) else { continue };
+        let Ok(program) = fd_discover::discover(&image, &fd_discover::Options::default()) else { continue };
+        let view = View::of(&image, program.functions().map(|f| f.entry().0));
+        let vtables = Vtables::find(&view);
+        let input = Input { view: &view, vtables: &vtables, program: &program, image: &image, options: BuildOptions::default() };
+        let index = ClassIndex::build(&input);
+        for c in index.ids() {
+            let _ = (index.bases(c), index.subtree(c), index.base_offset(c, ClassId(0)));
+        }
+        assert!(clock.elapsed().as_secs() < 5, "round {round}");
+    }
+}
