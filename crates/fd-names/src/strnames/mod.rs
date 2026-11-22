@@ -92,7 +92,7 @@ impl StringNames {
         let reporters = roles::find(input.program, &sites, &mut texts);
         let functions = rules::facts(&reporters, &sites, &mut texts);
         let mut registrations = tables::find(input.view);
-        registrations.sort_by(|a, b| (a.function, a.table).cmp(&(b.function, b.table)));
+        registrations.sort_by_key(|r| (r.function, r.table));
         let stats = Stats {
             path_strings: paths.len() as u32,
             candidates: candidates.len() as u32,
