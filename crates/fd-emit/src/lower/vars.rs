@@ -163,6 +163,11 @@ impl Lower<'_, '_> {
                 _ => {}
             }
         }
+        for var in self.t.signed_reads.drain(..) {
+            if let Some(vote) = votes.get_mut(var.index()) {
+                *vote |= SIGNED_USE;
+            }
+        }
         for id in ast.stmts.ids() {
             if let Stmt::Assign { var, value } = ast.stmt(id)
                 && let Expr::Op { op, sub, .. } = ast.expr(value)

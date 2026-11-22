@@ -167,6 +167,9 @@ pub struct LowerScratch {
     pub(crate) value_stack: Vec<u64>,
     pub(crate) frame_uses: Vec<FrameUse>,
     pub(crate) var_votes: Vec<u8>,
+    /// Variables a narrowed argument or result reads as signed (through a sign extension the
+    /// text leaves out).
+    pub(crate) signed_reads: Vec<VarId>,
 }
 
 /// One pending assignment of a parallel copy.
@@ -432,7 +435,18 @@ pub(crate) fn low_arg(func: &Function, facts: &Facts<'_>, inst: Inst, index: usi
         return None;
     }
     let low = low_part(func, value, bits, |_| true, |_| true);
-    (low.value != Some(value)).then_some(low)
+    // Unchanged: kept as it is, except a parameter declared at most that wide (passed on).
+    let narrow_param = || {
+        let data = func.inst(value);
+        data.op == Op::EntryReg
+            && facts.params.is_some_and(|params| {
+                params.iter().any(|p| {
+                    p.loc == crate::ParamLoc::Reg(data.reg())
+                        && matches!(p.ty, Some(crate::TypeHint::Int { bits: b, .. } | crate::TypeHint::Bits(b)) if u32::from(b) <= bits)
+                })
+            })
+    };
+    (low.value != Some(value) || narrow_param()).then_some(low)
 }
 
 fn low_mask(bits: u32) -> u64 {

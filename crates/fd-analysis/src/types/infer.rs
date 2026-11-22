@@ -804,12 +804,22 @@ fn outputs(func: &Function, abi: &AbiDesc, interface: &Interface, s: &mut TypeSc
             Loc::Stack(_) => None,
         };
         let mut vt = entry.map_or(ValueType::UNKNOWN, |v| type_of(func, s, v));
-        // A parameter narrower than its register: the type of its truncation.
+        // A parameter narrower than its register: the type of its truncation, else (a value only
+        // passed on to callees that read as many bits) the entry value's own.
         if let Some(entry) = entry
             && param.class == ValueClass::Int
             && u32::from(param.bits) < func.ty(entry).bits()
         {
-            vt = narrow_use(func, entry, param.bits).map_or(ValueType::UNKNOWN, |t| type_of(func, s, t));
+            vt = match narrow_use(func, entry, param.bits) {
+                // The truncation's uses, and the signedness the entry value is read with by
+                // callees it is passed to whole.
+                Some(t) => {
+                    let (entry_root, own_root) = (s.find(entry) as usize, s.find(t) as usize);
+                    let flags = s.flags[own_root] | (s.flags[entry_root] & (SIGNED | UNSIGNED));
+                    decide(flags, u32::from(param.bits)).0
+                }
+                None => vt,
+            };
             if vt.kind != Kind::Int {
                 vt = ValueType::UNKNOWN;
             }

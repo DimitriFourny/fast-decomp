@@ -42,6 +42,7 @@ impl Lower<'_, '_> {
         t.narrow_bits.clear();
         t.narrow_bits.resize(self.func.isa().regs.len(), 0);
         t.removable.reset(n);
+        t.signed_reads.clear();
         for call in self.facts.calls {
             for &store in call.removable_stores {
                 if store.index() < n && self.func.op(store) == Op::Store {
@@ -52,6 +53,23 @@ impl Lower<'_, '_> {
         self.count_uses();
         self.assign_classes();
         self.demanded_bits();
+    }
+
+    /// How many low bits of `arg` (what the text reads for operand `index` of `inst`) that read
+    /// reads: a truncation or a low extraction those, a narrowed call argument or result its
+    /// width, anything else everything.
+    fn read_width(&self, inst: Inst, index: usize, arg: Inst) -> u32 {
+        let func = self.func;
+        let data = func.inst(inst);
+        match data.op {
+            Op::Trunc if data.lane().is_scalar() => data.ty.bits(),
+            Op::Extract if data.lane().is_scalar() => data.aux() + data.ty.bits(),
+            Op::Call | Op::TailCall | Op::Return => match super::low_arg(func, &self.facts, inst, index) {
+                Some(low) if func.ty(arg).bits() > low.bits => low.bits,
+                _ => u32::MAX,
+            },
+            _ => u32::MAX,
+        }
     }
 
     /// How many low bits of every value the text reads: a truncation or a low extraction reads
@@ -71,18 +89,7 @@ impl Lower<'_, '_> {
                 let data = *func.inst(inst);
                 for index in 0..func.args(inst).len() {
                     let Some(arg) = self.operand_read(inst, index) else { continue };
-                    let bits = match data.op {
-                        _ if !reachable => u32::MAX,
-                        Op::Trunc if data.lane().is_scalar() => data.ty.bits(),
-                        Op::Extract if data.lane().is_scalar() => data.aux() + data.ty.bits(),
-                        Op::Call | Op::TailCall | Op::Return => {
-                            match super::low_arg(func, &self.facts, inst, index) {
-                                Some(low) if func.ty(arg).bits() > low.bits => low.bits,
-                                _ => u32::MAX,
-                            }
-                        }
-                        _ => u32::MAX,
-                    };
+                    let bits = if reachable { self.read_width(inst, index, arg) } else { u32::MAX };
                     let need = &mut self.t.need[arg];
                     *need = (*need).max(bits);
                 }
@@ -191,18 +198,12 @@ impl Lower<'_, '_> {
     /// Records that the needed instruction `user` reads `value`, which is needed therefore.
     /// `unreachable` is the user's block when the entry does not reach it: a value it uses from
     /// another block must be a variable.
-    fn read(&mut self, value: Inst, user: Inst, unreachable: Option<fd_ir::Block>) {
+    fn read(&mut self, value: Inst, user: Inst, unreachable: Option<fd_ir::Block>, bits: u32) {
         self.t.uses[value] += 1;
         self.t.user[value] = user;
         let func = self.func;
         if func.op(value) == Op::EntryReg {
             // How many low bits of the register this use reads.
-            let data = func.inst(user);
-            let bits = match data.op {
-                Op::Trunc if data.lane().is_scalar() => data.ty.bits(),
-                Op::Extract => data.aux() + data.ty.bits(),
-                _ => u32::MAX,
-            };
             let slot = &mut self.t.input_bits[func.inst(value).reg().index()];
             *slot = (*slot).max(bits);
         }
@@ -246,7 +247,8 @@ impl Lower<'_, '_> {
                 // A snapshot entry the text leaves out is no use: what only it reads is not
                 // emitted (`docs/EMIT.md`, "Hidden snapshot entries").
                 if let Some(arg) = self.operand_read(inst, index) {
-                    self.read(arg, inst, unreachable);
+                    let bits = self.read_width(inst, index, arg);
+                    self.read(arg, inst, unreachable, bits);
                 }
             }
             match func.op(inst) {
@@ -255,7 +257,7 @@ impl Lower<'_, '_> {
                     let snapshot = func.args(inst).get(1..).unwrap_or(&[]);
                     for &arg in fact.args {
                         if !snapshot.contains(&arg) {
-                            self.read(arg, inst, unreachable);
+                            self.read(arg, inst, unreachable, u32::MAX);
                         }
                     }
                 }
@@ -268,7 +270,7 @@ impl Lower<'_, '_> {
                         else {
                             continue;
                         };
-                        self.read(arg, term, unreachable_block(pred));
+                        self.read(arg, term, unreachable_block(pred), u32::MAX);
                     }
                 }
                 _ => {}

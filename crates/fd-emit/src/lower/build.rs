@@ -328,6 +328,29 @@ impl Lower<'_, '_> {
         self.t.shown_stack.push((self.t.arg_stack.len() - arg_base - 1) as u32);
     }
 
+    /// A low part reached through a sign extension of a variable (`return (int64_t)a1` of an
+    /// `int32_t` result): the variable is read as signed there, as the extension it replaces did.
+    fn note_signed_low(&mut self, value: Inst, low: LowArg) {
+        let Some(part) = low.value else { return };
+        let func = self.func;
+        let (mut at, mut signed) = (value, false);
+        for _ in 0..8 {
+            if at == part {
+                break;
+            }
+            let op = func.op(at);
+            if !matches!(op, Op::SExt | Op::ZExt | Op::Trunc) {
+                return;
+            }
+            signed |= op == Op::SExt;
+            at = func.args(at)[0];
+        }
+        let var = self.through(part);
+        if signed && at == part && self.t.class[var].is_variable() {
+            self.t.signed_reads.push(self.t.var[var]);
+        }
+    }
+
     /// The argument expression of a [`LowArg`], of the register's type `ty`.
     fn low_arg_expr(&mut self, ty: Ty, low: LowArg) -> ExprId {
         let Some(value) = low.value else { return self.ast.push_expr(ty, Expr::Const(low.konst)) };
@@ -369,7 +392,10 @@ impl Lower<'_, '_> {
             let value = func.args(inst)[fixed + index];
             let reg = func.site_reads(data.site())[index];
             let expr = match low_arg(func, &self.facts, inst, fixed + index) {
-                Some(low) => self.low_arg_expr(func.ty(value), low),
+                Some(low) => {
+                    self.note_signed_low(value, low);
+                    self.low_arg_expr(func.ty(value), low)
+                }
                 None => self.use_expr(value),
             };
             self.t.arg_stack.push(Arg { reg, value: expr });

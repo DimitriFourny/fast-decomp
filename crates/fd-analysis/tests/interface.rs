@@ -1008,9 +1008,9 @@ fn call_results_semantic_or_forwarded() {
 }
 
 /// `sqlite3MutexInit`: an indirect call whose argument registers hold the caller's entry values
-/// on one path and leftovers of a copy on the other. The prepared-prefix rule takes them as
-/// arguments (`likely`); the caller's entry values reach them only through that rule, so they
-/// are at most `likely` parameters, never proven ones.
+/// on one path and leftovers of a copy on the other (the source calls `xMutexInit()` without
+/// arguments). A register that holds what it held anyway on some path is no prepared argument:
+/// the prepared-prefix rule takes none, and the caller's entry values are no proven parameters.
 #[test]
 fn leftovers_make_only_likely_parameters() {
     let run = run_sysv(
@@ -1042,7 +1042,7 @@ fn leftovers_make_only_likely_parameters() {
           jump b1(v50, v51)
         ",
     );
-    assert_eq!(run.arg_regs(0), [Loc::Reg(RDI), Loc::Reg(RSI)]);
+    assert_eq!(run.arg_regs(0), []);
     let params = &run.facts.interface.params;
     assert!(params.iter().all(|p| p.evidence == Evidence::Likely), "{params:?}");
 }

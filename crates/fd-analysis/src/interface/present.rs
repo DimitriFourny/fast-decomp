@@ -276,8 +276,10 @@ fn all_regs(func: &Function) -> RegSet {
 }
 
 /// Whether `value` in `reg`'s slot is what `reg` held anyway: its entry value while possibly
-/// untouched, a value a call left in it, its clobbered value, or a merge of those (through block
-/// parameters, at most 64 values).
+/// untouched, a value a call left in it, its clobbered value, or a merge with one of those on
+/// some path (through block parameters, at most 64 values). A compiler prepares an argument on
+/// every path to its call; a register that holds a leftover on one path is no argument, whatever
+/// it holds on the others (`xmm2` zeroed for a `memset` on one path, left by a call on another).
 fn unprepared(
     func: &Function,
     cfg: &Cfg,
@@ -311,15 +313,15 @@ fn unprepared(
                         None => return false,
                     }
                 }
-                true
+                false
             }
             _ => false,
         };
-        if !own {
-            return false;
+        if own {
+            return true;
         }
     }
-    true
+    false
 }
 
 /// The snapshot value of `reg` at site instruction `inst`.
@@ -445,6 +447,7 @@ fn call_args(
                     inst,
                     untouched,
                     fixed,
+                    true,
                     out,
                     s,
                     &mut likely_slots,
@@ -490,6 +493,7 @@ fn call_args(
                             inst,
                             untouched,
                             fixed,
+                            true,
                             out,
                             s,
                             &mut likely_slots,
@@ -510,6 +514,7 @@ fn call_args(
                 inst,
                 untouched,
                 (0, 0),
+                false,
                 out,
                 s,
                 &mut likely_slots,
@@ -653,11 +658,20 @@ fn prefix(
     inst: Inst,
     untouched: RegSet,
     fixed: (usize, usize),
+    variadic: bool,
     out: &mut Interface,
     s: &mut PresentScratch,
     semantic: &mut RegSet,
     forwarded: &mut RegSet,
 ) {
+    // System V: a variadic callee gets in `al` the number of vector registers the call passes;
+    // a constant there bounds the vector arguments.
+    let vec_limit = match (variadic, abi.args_share_positions, abi.int_results.first()) {
+        (true, false, Some(&al)) => snapshot_value(func, inst, al)
+            .and_then(|v| func.const_u64(v))
+            .map_or(abi.vec_args.len(), |n| ((n & 0xff) as usize).min(abi.vec_args.len())),
+        _ => abi.vec_args.len(),
+    };
     let prepared = |reg: RegId, walk: &mut Walk| match snapshot_value(func, inst, reg) {
         Some(v) => !unprepared(func, cfg, v, reg, untouched, walk),
         None => false,
@@ -704,7 +718,7 @@ fn prefix(
                 push(reg, out, &mut s.walk);
             }
         }
-        let last_vec = (fixed.1..abi.vec_args.len()).rev().find(|&k| prepared(abi.vec_args[k], &mut s.walk));
+        let last_vec = (fixed.1..vec_limit).rev().find(|&k| prepared(abi.vec_args[k], &mut s.walk));
         if let Some(last) = last_vec {
             for &reg in &abi.vec_args[fixed.1..=last] {
                 push(reg, out, &mut s.walk);
