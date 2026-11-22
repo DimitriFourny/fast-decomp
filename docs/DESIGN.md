@@ -34,7 +34,7 @@ Changed (these were the cost):
 | Per-function, on demand, cached in SQLite, callee units recomputed per request | One whole-program pass, bottom-up over the call graph, each function processed once, in parallel |
 | Work budgets and partial states everywhere | No budgets. Algorithms are near-linear; a pathological function gets a size cut-off with an explicit diagnostic |
 | Content-hash (SHA-256) identities, zod-validated JSON records, evidence graph | Dense `u32` indices into arenas, plain structs, addresses as provenance |
-| IR verifier on every pass in production | Verifier in tests, debug builds and `--verify`; release trusts tested passes |
+| IR verifier on every pass in production | Verifier in tests, debug builds and `--verify`; release trusts tested passes, except the region tree, which is checked on every function before it is printed (about 1 % of the run) with a flat fallback |
 | A runtime guard block around every FP instruction and every division | Documented *premises* (below) and trap semantics inside the IR ops |
 | Eager x86 flags (6 writes per ALU instruction) | Flags written only when a later instruction may read them (flag liveness from the decoder's flag sets) |
 | Three complete targets, refuse the rest | Same three, staged: **x86-64 PE and ELF first** (games), AArch64 Mach-O after the x86 pipeline is solid |
@@ -338,6 +338,9 @@ reported by the CLI; a function whose code visibly violates one (e.g. writes MXC
 - **V2 Verifier.** Every test runs the IR verifier after every pass; `--verify` does it in the CLI.
 - **V3 Pass equivalence.** For corpus functions, the interpreter runs the IR before and after each
   pass on random inputs with a shared memory model; observable traces must match.
+- **Routine check.** `scripts/selfcheck_all.sh` runs every checker on *every* function of every corpus
+  binary (about 15 minutes); it is run after each merge. Samples are not enough: eight failing
+  functions in 242,000 went unseen for several merges because the 20,000-function samples missed them.
 - **V4 Corpus.** Every corpus binary (SQLite, Lua, zlib at several optimisation levels and compilers,
   ELF and PE; later large C++ binaries) exports with zero internal errors; counters (unknown effects,
   unresolved jumps, gotos, likely facts) are tracked over time in `docs/STATUS.md`.
