@@ -544,9 +544,12 @@ fn header(view: &View<'_>, table: &mut Vtable) {
     // Offset-to-top: the subobject's offset in the complete object, never positive.
     let offset = raw(view, top).map(|v| v as i64).filter(|&v| v <= 0 && v > -(1 << 24));
     match view.word(p - 8) {
-        // Not inside an object a symbol names that is no vtable group (a C structure whose
-        // function pointers follow two zero fields: OpenSSL's method tables in node).
-        Some(Word::Raw(0)) if offset.is_some() && !in_other_object(view, top) => {
+        // Neither header nor table inside an object a symbol names that is no vtable group (a
+        // C structure whose function pointers follow two zero fields: OpenSSL's method tables in
+        // node; V8's `kOpcodeHandlers`, 256 handlers behind two words of padding).
+        Some(Word::Raw(0))
+            if offset.is_some() && !in_other_object(view, top) && !in_other_object(view, p) =>
+        {
             table.offset_to_top = offset.unwrap_or(0);
             table.evidence.0 |= Evidence::LAYOUT.0;
         }
@@ -825,6 +828,11 @@ mod tests {
         let (bytes, slots) = image(&words, &[], &[]);
         let view = super::tests::view(&bytes, &slots)
             .with_symbol(0x2000, 32, "aes_256_ocb", true)
+            .with_symbol(0x9000, 0, "_ZN4Base1fEv", false);
+        assert!(Vtables::find(&view).tables.iter().all(|t| t.evidence.is_empty()));
+        // Two words of padding, then a named array of handlers.
+        let view = super::tests::view(&bytes, &slots)
+            .with_symbol(0x2010, 16, "_ZZN1D7handlerEhE8handlers", true)
             .with_symbol(0x9000, 0, "_ZN4Base1fEv", false);
         assert!(Vtables::find(&view).tables.iter().all(|t| t.evidence.is_empty()));
     }
