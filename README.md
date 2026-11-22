@@ -18,10 +18,10 @@ cargo test
 ## Usage
 
 What works today, on x86-64 ELF and PE images: loading, function discovery, lifting, SSA and
-simplification, control-flow structuring, and a whole-program parallel driver. The output of a
-function is its **optimized IR** under a C comment header (name, address, calls with their
-targets, structure counters, diagnostics); C-like pseudocode, stack and call analysis are being
-written. Mach-O arm64 images can be inspected with `info` only.
+simplification, stack-frame analysis, function interfaces (callee summaries, library prototypes:
+parameters, call arguments and results, each proven or marked `likely`), control-flow
+structuring, C-like output, and a whole-program parallel driver. Mach-O arm64 images can be
+inspected with `info` only.
 
 ```sh
 fast-decomp info ./app                                  # format, sections, imports, hints, debug pointers
@@ -34,8 +34,8 @@ fast-decomp bench ./app                                 # time per stage, functi
 fast-decomp selfcheck ./app --sample 2000               # every checker after every stage
 ```
 
-Speed on a 6-core VM: SQLite (1,646 functions) exports in about 0.2 s; the Godot editor (133 MB,
-138,419 functions) in 12 to 15 s with 0.7 GB peak memory. See [docs/CLI.md](docs/CLI.md) for every
+Speed on a 6-core VM: SQLite (1,646 functions) exports in about 0.25 s; the Godot editor (133 MB,
+137,813 functions) in about 25 s with 0.9 GB peak memory (measured on a shared, loaded machine). See [docs/CLI.md](docs/CLI.md) for every
 command and option.
 
 License: [MIT](LICENSE).
