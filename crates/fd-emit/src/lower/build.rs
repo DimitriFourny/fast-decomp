@@ -31,7 +31,6 @@ impl Lower<'_, '_> {
         let regions = self.regions;
         let t = &mut *self.t;
         t.extra_label.reset(func.num_blocks());
-        t.labelled.reset(func.num_blocks());
         t.break_count.reset(regions.num_nodes(), 0);
         t.node_stack.clear();
         t.arg_stack.clear();
@@ -498,13 +497,12 @@ impl Lower<'_, '_> {
         self.func.terminator(block).map_or(SYNTHETIC, |inst| self.func.inst_va(inst))
     }
 
-    /// The label of `block` in front of its instructions. A block the tree holds more than
-    /// once (a duplicated exit) gets its label at the first place only: a jump to it reaches
-    /// one copy, which behaves like any other.
-    fn label(&mut self, block: Block, out: &mut Body) {
-        if (self.regions.has_label(block) || self.t.extra_label.contains(block))
-            && self.t.labelled.insert(block)
-        {
+    /// The label of `block` in front of its instructions, at its original occurrence only: a
+    /// copy of the block (STRUCTURE.md, "Copies") runs the same code, and a jump goes to the
+    /// original.
+    fn label(&mut self, block: Block, node: NodeId, out: &mut Body) {
+        let wanted = self.regions.has_label(block) || self.t.extra_label.contains(block);
+        if wanted && !self.regions.is_copy(node) {
             self.push(out, Stmt::Label(block), SYNTHETIC);
         }
     }
@@ -665,9 +663,9 @@ impl Lower<'_, '_> {
 
     fn gen_node(&mut self, node: NodeId, ctx: Ctx, out: &mut Body) {
         match self.regions.node(node) {
-            Node::Block { block } => self.gen_block(block, ctx, out),
+            Node::Block { block } => self.gen_block(block, node, ctx, out),
             Node::If { head, cond, then_body, else_body } => {
-                self.label(head, out);
+                self.label(head, node, out);
                 self.block_stmts(head, out);
                 self.gen_if(head, cond, then_body, else_body, ctx, out);
             }
@@ -676,9 +674,9 @@ impl Lower<'_, '_> {
         }
     }
 
-    fn gen_block(&mut self, block: Block, ctx: Ctx, out: &mut Body) {
+    fn gen_block(&mut self, block: Block, node: NodeId, ctx: Ctx, out: &mut Body) {
         let func = self.func;
-        self.label(block, out);
+        self.label(block, node, out);
         self.block_stmts(block, out);
         let Some(term) = func.terminator(block) else { return };
         let va = func.inst_va(term);
@@ -855,7 +853,7 @@ impl Lower<'_, '_> {
     fn gen_switch(&mut self, node: NodeId, head: Block, ctx: Ctx, out: &mut Body) {
         let func = self.func;
         let regions = self.regions;
-        self.label(head, out);
+        self.label(head, node, out);
         self.block_stmts(head, out);
         let Some(term) = func.terminator(head) else { return };
         let va = func.inst_va(term);
@@ -1039,7 +1037,7 @@ impl Lower<'_, '_> {
         }
         let inner = Ctx { breakable: node, loop_node: node, continue_ok };
 
-        self.label(head, out);
+        self.label(head, first, out);
         let mut test = self.cond_expr(cond, Block::NONE);
         if exit_is_then {
             test = self.negate(test);
@@ -1114,7 +1112,7 @@ impl Lower<'_, '_> {
             }
             self.gen_node(member, inner, &mut list);
         }
-        self.label(head, &mut list);
+        self.label(head, last, &mut list);
         self.block_stmts(head, &mut list);
         let mut test = self.cond_expr(cond, head);
         if exit_is_then {

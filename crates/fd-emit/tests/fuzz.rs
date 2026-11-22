@@ -21,6 +21,8 @@ struct Harness {
     text: String,
     functions: u64,
     statements: u64,
+    /// Region trees with copied blocks among those checked.
+    with_copies: u64,
 }
 
 impl Harness {
@@ -35,6 +37,7 @@ impl Harness {
             text: String::new(),
             functions: 0,
             statements: 0,
+            with_copies: 0,
         }
     }
 
@@ -57,6 +60,7 @@ impl Harness {
             if let Err(error) = verify_regions(func, &self.cfg, &self.regions) {
                 panic!("{what}: {error}\n{}", ir_text(func));
             }
+            self.with_copies += u64::from(fd_structure::Metrics::of(func, &self.regions).copies != 0);
             let presentations = [
                 EmitOptions::default(),
                 EmitOptions { raw: true, addr_comments: true, ..EmitOptions::default() },
@@ -90,6 +94,17 @@ impl Harness {
                 if let Err(error) = balanced(&self.text) {
                     panic!("{what}: {error}\n{}", self.text);
                 }
+                // Every label once (copies print none).
+                let mut labels: Vec<&str> = self
+                    .text
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| line.starts_with("L_") && line.contains(':'))
+                    .collect();
+                let count = labels.len();
+                labels.sort_unstable();
+                labels.dedup();
+                assert_eq!(labels.len(), count, "{what}: a label printed twice\n{}", self.text);
                 self.functions += 1;
                 self.statements += u64::from(stats.statements);
             }
@@ -134,7 +149,11 @@ fn run_graphs(count: u64, max_blocks: usize, opts: &GenOptions, base: u64) -> Ha
 #[test]
 fn structured_programs_behave_like_their_ir() {
     let harness = run_programs(150, 3, &GenOptions::FULL, 1);
-    println!("{} emissions, {} statements", harness.functions, harness.statements);
+    println!(
+        "{} emissions, {} statements, {} trees with copies",
+        harness.functions, harness.statements, harness.with_copies
+    );
+    assert!(harness.with_copies > 50, "{}", harness.with_copies);
 }
 
 #[test]

@@ -206,7 +206,7 @@ b3:
         r#"// 0x1500 sub_1500
 uint64_t sub_1500(uint64_t r1)
 {
-    if (r1 != 0 && *(uint32_t *)r1 == 7) {
+    if (r1 != 0 && *(uint32_u *)r1 == 7) {
         return /*r0*/ 1;
     }
     return /*r0*/ 0;
@@ -236,10 +236,10 @@ uint64_t sub_1600(uint64_t r1, uint64_t r2)
 {
     uint64_t v1, v2;
 
-    v1 = *(uint64_t *)r1;
-    *(uint64_t *)r1 = 5;
-    v2 = v1 + *(uint64_t *)r2;
-    *(uint64_t *)r2 = v2;
+    v1 = *(uint64_u *)r1;
+    *(uint64_u *)r1 = 5;
+    v2 = v1 + *(uint64_u *)r2;
+    *(uint64_u *)r2 = v2;
     return /*r0*/ v2;
 }
 "#,
@@ -448,14 +448,14 @@ uint64_t sub_1b00(uint64_t r1)
 
     v1 = 0;
     for (;;) {
-        v2 = *(uint64_t *)v1;
+        v2 = *(uint64_u *)v1;
         if (v2 == 0) {
             goto L_b4;
         }
         if (v2 == 1) {
             break;
         }
-        *(uint64_t *)v1 = 1;
+        *(uint64_u *)v1 = 1;
     L_b4:
         v3 = v1 + 8;
         if (v3 < r1) {
@@ -651,7 +651,7 @@ uint64_t main_loop(int64_t count, uint64_t a2 /* likely */)
     struct node *found;
 
     found = (struct node *)lookup("hi \"there\"\n", count);
-    return malloc((uint64_t)(found->value + (uint32_t)((uint64_t)&g_table + (uint64_t)&g_406000 + *(uint64_t *)sub_407000))) /* likely */;
+    return malloc((uint64_t)(found->value + (uint32_t)((uint64_t)&g_table + (uint64_t)&g_406000 + *(uint64_u *)sub_407000))) /* likely */;
 }
 "#,
         "\n--- got:\n{text}"
@@ -669,7 +669,7 @@ __regs_t main_loop(uint64_t r1, uint64_t r2)
     uint8_t stack_arg_0[8]; // in the caller's frame: entry sp + 8
 
     v1 = lookup(/*r1*/ "hi \"there\"\n", /*r2*/ r1, /*r3*/ r2, /*sp*/ ret_addr);
-    return __regs(/*r0*/ malloc(/*r1*/ (uint64_t)(*(uint32_t *)(v1 + 16) + (uint32_t)((uint64_t)&g_table + (uint64_t)&g_406000 + *(uint64_t *)sub_407000)), /*sp*/ ret_addr), /*r1*/ r1, /*sp*/ (uint64_t)stack_arg_0);
+    return __regs(/*r0*/ malloc(/*r1*/ (uint64_t)(*(uint32_u *)(v1 + 16) + (uint32_t)((uint64_t)&g_table + (uint64_t)&g_406000 + *(uint64_u *)sub_407000)), /*sp*/ ret_addr), /*r1*/ r1, /*sp*/ (uint64_t)stack_arg_0);
 }
 "#,
         "\n--- got:\n{text}"
@@ -735,4 +735,104 @@ fn every_parallel_copy_of_four_variables() {
             assert_eq!(stats.temps, cycles, "map {map:#x}:\n{text}");
         }
     }
+}
+
+/// Exit tails the structurer copies (STRUCTURE.md, "Copies"): every occurrence prints the whole
+/// block with its address comments, a value defined in the copied block is assigned anew in each
+/// occurrence (one declaration), and the copy's parameter gets the copy of the edge entering it.
+#[test]
+fn copied_exit_tails_print_whole() {
+    let ir = r#"func @0x1000 isa=test form=ssa {
+b0:
+  v0:64 = entryreg r1
+  v1:64 = entryreg r2
+  v2:64 = const 1
+  v3:1 = eq v0, v2 ; @0x1001
+  branch v3, b1, b3 ; @0x1002
+b1:
+  store v0, v0 ; @0x1010
+  v4:64 = const 2
+  v5:1 = eq v1, v4 ; @0x1011
+  branch v5, b5(v0), b2 ; @0x1012
+b2:
+  store v0, v1 ; @0x1020
+  jump b8 ; @0x1021
+b3:
+  store v1, v0 ; @0x1030
+  v6:64 = const 3
+  v7:1 = eq v1, v6 ; @0x1031
+  branch v7, b5(v1), b4 ; @0x1032
+b4:
+  store v1, v1 ; @0x1040
+  jump b8 ; @0x1041
+b5(v20:64):
+  v8:64 = const 8 ; @0x1050
+  v9:64 = add v20, v8 ; @0x1050
+  v10:64 = load v9 ; @0x1051
+  v11:64 = add v10, v2 ; @0x1052
+  v12:1 = ult v11, v20 ; @0x1053
+  branch v12, b6, b7 ; @0x1054
+b6:
+  store v20, v11 ; @0x1060
+  return [r0=v11] ; @0x1061
+b7:
+  v13:64 = mul v11, v11 ; @0x1070
+  return [r0=v13] ; @0x1071
+b8:
+  v14:64 = const 4
+  v15:1 = eq v0, v14 ; @0x1080
+  branch v15, b5(v14), b9 ; @0x1081
+b9:
+  return [r0=v0] ; @0x1090
+}"#;
+    let options = EmitOptions { addr_comments: true, ..EmitOptions::default() };
+    let text = support::emit_with(ir, &Facts::default(), &fd_emit::NoNames, options);
+    let prepared = support::prepare(support::parse(ir));
+    assert_eq!(fd_structure::Metrics::of(&prepared.func, &prepared.regions).copies, 6);
+    assert_eq!(
+        text,
+        r#"// 0x1000 sub_1000
+uint64_t sub_1000(uint64_t r1, uint64_t r2)
+{
+    uint64_t v1;
+
+    if (r1 == 1) { // 0x1002
+        *(uint64_u *)r1 = r1; // 0x1010
+        if (r2 == 2) { // 0x1012
+            v1 = *(uint64_u *)(r1 + 8) + 1; // 0x1052
+            if (v1 < r1) { // 0x1054
+                *(uint64_u *)r1 = v1; // 0x1060
+                return /*r0*/ v1; // 0x1061
+            }
+            return /*r0*/ v1 * v1; // 0x1071
+        }
+        *(uint64_u *)r1 = r2; // 0x1020
+    } else {
+        *(uint64_u *)r2 = r1; // 0x1030
+        if (r2 == 3) { // 0x1032
+            r1 = r2; // 0x1032
+            v1 = *(uint64_u *)(r1 + 8) + 1; // 0x1052
+            if (v1 < r1) { // 0x1054
+                *(uint64_u *)r1 = v1; // 0x1060
+                return /*r0*/ v1; // 0x1061
+            }
+            return /*r0*/ v1 * v1; // 0x1071
+        }
+        *(uint64_u *)r2 = r2; // 0x1040
+    }
+    if (r1 == 4) { // 0x1081
+        r1 = 4; // 0x1081
+    } else {
+        return /*r0*/ r1; // 0x1090
+    }
+    v1 = *(uint64_u *)(r1 + 8) + 1; // 0x1052
+    if (v1 < r1) { // 0x1054
+        *(uint64_u *)r1 = v1; // 0x1060
+        return /*r0*/ v1; // 0x1061
+    }
+    return /*r0*/ v1 * v1; // 0x1071
+}
+"#,
+        "\n--- got:\n{text}"
+    );
 }
