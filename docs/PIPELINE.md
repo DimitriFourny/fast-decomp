@@ -150,8 +150,10 @@ b9 @0x401a80, reaches b7 @0x401a52; ...`), and then:
   consumer handles; the message ends `printed flat instead: the blocks in order, every jump a
   goto`. If even the flat tree failed its check the text is the header alone.
 
-Measured (`bench --profile`, 6 threads): `structure.check` is 1.2 % of the function phase's
-thread time on `sqlite-gcc-O2` (18.8 ms of 1,519 ms process CPU) and 1.1 % on Godot (1.10 s).
+Measured (`bench --profile`, 6 threads): `structure.check` is 1.2 to 1.3 % of the function
+phase's thread time on `sqlite-gcc-O2` (19 to 21 ms) and 1.1 % on Godot (1.10 s of about 100 s);
+process CPU of Godot's function phase, three interleaved runs each, 102.4 to 106.0 s before and
+104.6 to 107.4 s with it.
 Tests (`src/tests.rs`) inject an empty tree: every fixture function prints flat and passes the
 AST check of `--verify`; on `sqlite-gcc-O2`, every function un-threading changed prints exactly
 its `--no-unthread` text, every other function its usual one.
@@ -395,11 +397,13 @@ stages would run on ill-formed IR). The output of a verified run is byte-identic
 tiers `small/`, `bin/` and `big/` (`$FD_CORPUS`), each under `tools/heavy` (`big/` with `-m
 6G`), and prints one `PASS`/`FAIL` line per binary with its counts and time, the failing
 functions with their first internal error under a `FAIL`, and a last `PASS all`/`FAIL all`
-line; exit status 1 on any failure. The coordinator runs it after every merge. The whole run
-takes about 20 minutes on 6 threads (measured one binary at a time: Godot 145 s, node 84 s,
-OpenTTD 27 s, zig 459 s, bun 133 s, `small/` and `bin/` 40 s together); `--quick` checks a
-deterministic sample of 20,000 functions of zig and bun (`selfcheck --sample`), about 6 minutes
-in all.
+line; exit status 1 on any failure. The coordinator runs it after every merge. Measured on the
+quiet 6-core VM (one selfcheck at a time, 4 seeds): 852 s in all, Godot 173 s, node 99 s,
+OpenTTD 33 s, zig 410 s (188,846 functions), bun 111 s (87,793), the 17 binaries of `small/` and
+`bin/` 26 s together. `--quick` checks a deterministic sample of 20,000 functions of zig (44 s)
+and bun (27 s) (`selfcheck --sample`): about 400 s in all. With `--seeds 8` the times about
+double. Known failures (2026-11-22): 137 functions of bun, `verify(summary)`, see STATUS.md
+"Validity".
 
 ## Names (`names.rs`)
 

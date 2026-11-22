@@ -217,6 +217,13 @@ the frame check is the largest (34 %); its runs cannot be cut the same way (it d
 from the traces and compares the callees' observations), and the seeds of a function run one after
 the other while the functions run in parallel.
 
+**The tree check on every function** (verify-fix package, PIPELINE.md "The tree check"):
+`structure.check` 19–21 ms of thread time on `sqlite-gcc-O2` (1.2–1.3 %), 1.10 s on Godot
+(1.1 %); allocation-free (`VerifyScratch`). The emitter's inlining rule now walks the operands a
+statement prints (`for_each_operand_read`): `emit.classify` 84–87 → 92–96 ms on `sqlite-gcc-O2`.
+Process CPU of the function phase, interleaved runs before / after: `sqlite-gcc-O2` 1.51–1.61 /
+1.56–1.69 s (`bench --repeat 3`, noisy), Godot 102.4–106.0 / 104.6–107.4 s.
+
 ## 5. Targets
 
 | Target | Reached? |
