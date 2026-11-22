@@ -5,20 +5,34 @@ use fd_ir::{EventKind, HashOracle, Interp, Memory, RegSet, RegState, Trace, Trac
 use crate::{AstInterp, EmitInput, EmitScratch};
 
 /// Reusable state of [`AstChecker::check`].
-#[derive(Default)]
 pub struct AstChecker {
     interp: Interp,
     ast_interp: AstInterp,
     ir_trace: Trace,
     ast_trace: Trace,
+    /// The function with the snapshot entries the text leaves out removed.
+    narrowed: fd_ir::Function,
     /// Instructions the IR interpreter may execute per run. A run that needs more is compared up
     /// to the events it produced.
     pub step_limit: u64,
 }
 
+impl Default for AstChecker {
+    fn default() -> AstChecker {
+        AstChecker::new()
+    }
+}
+
 impl AstChecker {
     pub fn new() -> AstChecker {
-        AstChecker { step_limit: 20_000, ..AstChecker::default() }
+        AstChecker {
+            interp: Interp::default(),
+            ast_interp: AstInterp::default(),
+            ir_trace: Trace::default(),
+            ast_trace: Trace::default(),
+            narrowed: fd_ir::Function::new(&fd_ir::test_isa::ISA),
+            step_limit: 20_000,
+        }
     }
 
     /// Lowers the function of `input` into `scratch.ast` and runs it and the IR on one random
@@ -32,6 +46,9 @@ impl AstChecker {
     ) -> Result<(), String> {
         crate::lower(input, scratch);
         let isa = input.func.isa();
+        // The text states the IR minus the snapshot entries it leaves out (facts, and registers
+        // that provably carry nothing): that program is what the AST must match.
+        let func = if crate::lower::narrow(input, &mut self.narrowed) { &self.narrowed } else { input.func };
         for &seed in seeds {
             let regs = RegState::random(isa, seed);
             let oracle = || {
@@ -41,14 +58,7 @@ impl AstChecker {
                 oracle
             };
             let mut memory = Memory::new(seed);
-            self.interp.run(
-                input.func,
-                &regs,
-                &mut memory,
-                &mut oracle(),
-                self.step_limit,
-                &mut self.ir_trace,
-            );
+            self.interp.run(func, &regs, &mut memory, &mut oracle(), self.step_limit, &mut self.ir_trace);
             memory.reset(seed);
             // The AST executes fewer, larger steps than the IR: the same budget is ample.
             self.ast_interp.run(

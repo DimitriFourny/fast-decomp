@@ -31,7 +31,6 @@ impl Lower<'_, '_> {
         let regions = self.regions;
         let t = &mut *self.t;
         t.extra_label.reset(func.num_blocks());
-        t.labelled.reset(func.num_blocks());
         t.break_count.reset(regions.num_nodes(), 0);
         t.node_stack.clear();
         t.arg_stack.clear();
@@ -63,7 +62,7 @@ impl Lower<'_, '_> {
 
     // ---- expressions ----
 
-    fn push(&mut self, out: &mut Body, stmt: Stmt, va: Va) -> StmtId {
+    pub(crate) fn push(&mut self, out: &mut Body, stmt: Stmt, va: Va) -> StmtId {
         let id = self.ast.push_stmt(stmt, va);
         out.push(self.ast, id);
         id
@@ -107,7 +106,7 @@ impl Lower<'_, '_> {
     }
 
     fn undef_expr(&mut self, ty: Ty, reason: UndefReason, va: Va) -> ExprId {
-        self.undef_site(ty, UndefSite { va, reason, reg: NO_REG })
+        self.undef_site(ty, UndefSite { va, reason, reg: NO_REG, unset: None })
     }
 
     fn undef_site(&mut self, ty: Ty, undef: UndefSite) -> ExprId {
@@ -144,7 +143,7 @@ impl Lower<'_, '_> {
             Op::Undef => {
                 let (va, reason) = (func.inst_va(value), data.undef_reason());
                 let reg = if reason == UndefReason::Clobber { data.reg() } else { NO_REG };
-                self.undef_site(ty, UndefSite { va, reason, reg })
+                self.undef_site(ty, UndefSite { va, reason, reg, unset: None })
             }
             Op::CallDef if self.t.class[value] == Class::Inline => {
                 let effect = self.gen_effect(func.args(value)[0]);
@@ -188,9 +187,34 @@ impl Lower<'_, '_> {
         ListRef { start, len }
     }
 
+    /// The narrowed input variable a `Trunc`/`Extract` of an `EntryReg` reads, and its width.
+    fn narrowed_operand(&self, value: Inst) -> Option<(VarId, u32)> {
+        let func = self.func;
+        let data = func.inst(value);
+        if !matches!(data.op, Op::Trunc | Op::Extract) || !data.lane().is_scalar() {
+            return None;
+        }
+        let operand = func.args(value)[0];
+        if func.op(operand) != Op::EntryReg {
+            return None;
+        }
+        let bits = *self.t.narrow_bits.get(func.inst(operand).reg().index())?;
+        (bits != 0).then(|| (self.t.var[self.through(operand)], bits))
+    }
+
     fn op_expr(&mut self, value: Inst) -> ExprId {
         let func = self.func;
         let data = *func.inst(value);
+        // Of a parameter declared narrower than its register: the variable holds the low bits.
+        if let Some((var, bits)) = self.narrowed_operand(value) {
+            let input = self.ast.push_expr(Ty::bits_of(bits), Expr::Var(var));
+            if data.ty.bits() == bits && (data.op == Op::Trunc || data.aux() == 0) {
+                return input;
+            }
+            let aux = if data.op == Op::Extract { data.aux() } else { 0 };
+            let args = [input, ExprId::NONE, ExprId::NONE];
+            return self.ast.push_expr(data.ty, Expr::Op { op: data.op, sub: data.sub, aux, args });
+        }
         let operands = func.args(value);
         let mut args = [ExprId::NONE; 3];
         for (slot, index) in args.iter_mut().zip(0..operands.len().min(3)) {
@@ -226,7 +250,7 @@ impl Lower<'_, '_> {
     }
 
     /// The logical negation of a 1-bit expression, pushed inwards where that reads better.
-    fn negate(&mut self, expr: ExprId) -> ExprId {
+    pub(crate) fn negate(&mut self, expr: ExprId) -> ExprId {
         let node = self.ast.exprs[expr];
         let negated = match node.expr {
             Expr::Not(inner) => return inner,
@@ -258,46 +282,14 @@ impl Lower<'_, '_> {
 
     // ---- effects ----
 
-    /// Whether the text shows the snapshot entry `reg = value` of the site instruction `inst`
-    /// (operand `index`). The readable presentation leaves out entries that provably carry
-    /// nothing: what a call left in the register (premise P1), the stack pointer where the
-    /// call model expects it, and at exits a register that still holds its value at entry when
-    /// the caller expects it preserved (any register at a `Return`).
-    fn snapshot_shown(&self, inst: Inst, index: usize, value: Inst) -> bool {
-        if self.opts.raw {
-            return true;
-        }
-        if self.operand_hidden_by_fact(inst, index) {
-            return false;
-        }
-        let func = self.func;
-        let op = func.op(inst);
-        let fixed = usize::from(op != Op::Return && op != Op::Unknown);
-        let Some(&reg) = func.site_reads(func.inst(inst).site()).get(index.wrapping_sub(fixed)) else {
-            return true;
-        };
-        let data = func.inst(self.through(value));
-        if data.op == Op::Undef && data.undef_reason() == UndefReason::Clobber && data.reg() == reg {
-            return false;
-        }
-        if op == Op::Unknown {
-            return true;
-        }
-        if reg == self.abi.sp {
-            return match (self.frame_offset(value), op) {
-                (Some(offset), Op::Return) => offset != i64::from(self.abi.return_address_bytes),
-                (Some(offset), Op::TailCall) => offset != 0,
-                (Some(_), _) => false,
-                (None, _) => true,
-            };
-        }
-        let unchanged = data.op == Op::EntryReg && data.reg() == reg;
-        let preserved = match op {
-            Op::Return => true,
-            Op::TailCall | Op::IndirectJump => self.abi.callee_saved.contains(reg),
-            _ => false,
-        };
-        !(unchanged && preserved)
+    /// An argument the analysis did not find: some value, printed as `__unset(loc)`. It is no
+    /// snapshot entry, so the trace does not see it.
+    fn unset_arg(&mut self, loc: crate::ParamLoc, va: Va, arg_base: usize) {
+        let ty = self.func.isa().ptr_ty();
+        let value =
+            self.undef_site(ty, UndefSite { va, reason: UndefReason::Other, reg: NO_REG, unset: Some(loc) });
+        self.t.arg_stack.push(Arg { reg: NO_REG, value });
+        self.t.shown_stack.push((self.t.arg_stack.len() - arg_base - 1) as u32);
     }
 
     /// Builds the [`Effect`] of a call, unknown effect or exit instruction.
@@ -322,26 +314,32 @@ impl Lower<'_, '_> {
 
         let (arg_base, shown_base) = (self.t.arg_stack.len(), self.t.shown_stack.len());
         let count = func.args(inst).len().saturating_sub(fixed).min(reads_len);
+        // Only the printed entries: a hidden one is no use of its value (its instructions may
+        // not be emitted at all), and `AstChecker` narrows the IR's snapshot alike.
         for index in 0..count {
+            if !self.shown(inst, fixed + index) {
+                continue;
+            }
             let value = func.args(inst)[fixed + index];
             let reg = func.site_reads(data.site())[index];
-            let frame_uses = self.t.frame_uses.len();
             let expr = self.use_expr(value);
             self.t.arg_stack.push(Arg { reg, value: expr });
-            let shown = match fact {
-                Some(fact) => fact.args.contains(&value),
-                None => self.snapshot_shown(inst, fixed + index, value),
-            };
-            if !shown {
-                // Not printed: its frame addresses name nothing.
-                self.t.frame_uses.truncate(frame_uses);
-            } else if fact.is_none() {
-                self.t.shown_stack.push(index as u32);
+            if fact.is_none() {
+                self.t.shown_stack.push((self.t.arg_stack.len() - arg_base - 1) as u32);
             }
         }
         if let Some(fact) = fact {
-            for &arg in fact.args {
-                let position = func.args(inst)[fixed..fixed + count].iter().position(|&value| value == arg);
+            let mut unset = fact.unset.iter().peekable();
+            for (position, &arg) in fact.args.iter().enumerate() {
+                while let Some(missing) = unset.next_if(|missing| missing.position as usize <= position) {
+                    self.unset_arg(missing.loc, func.inst_va(inst), arg_base);
+                }
+                let kept = &self.t.arg_stack[arg_base..];
+                let position =
+                    (0..count).filter(|&index| func.args(inst)[fixed + index] == arg).find_map(|index| {
+                        let reg = func.site_reads(data.site())[index];
+                        kept.iter().position(|kept| kept.reg == reg)
+                    });
                 let index = match position {
                     Some(index) => index,
                     None => {
@@ -351,6 +349,9 @@ impl Lower<'_, '_> {
                     }
                 };
                 self.t.shown_stack.push(index as u32);
+            }
+            for missing in unset {
+                self.unset_arg(missing.loc, func.inst_va(inst), arg_base);
             }
         }
         let args =
@@ -407,6 +408,7 @@ impl Lower<'_, '_> {
             primary,
             from_fact: fact.is_some(),
             likely,
+            void_result: fact.is_some_and(|fact| fact.results.is_empty()),
             va: func.inst_va(inst),
         })
     }
@@ -497,13 +499,12 @@ impl Lower<'_, '_> {
         self.func.terminator(block).map_or(SYNTHETIC, |inst| self.func.inst_va(inst))
     }
 
-    /// The label of `block` in front of its instructions. A block the tree holds more than
-    /// once (a duplicated exit) gets its label at the first place only: a jump to it reaches
-    /// one copy, which behaves like any other.
-    fn label(&mut self, block: Block, out: &mut Body) {
-        if (self.regions.has_label(block) || self.t.extra_label.contains(block))
-            && self.t.labelled.insert(block)
-        {
+    /// The label of `block` in front of its instructions, at its original occurrence only: a
+    /// copy of the block (STRUCTURE.md, "Copies") runs the same code, and a jump goes to the
+    /// original.
+    fn label(&mut self, block: Block, node: NodeId, out: &mut Body) {
+        let wanted = self.regions.has_label(block) || self.t.extra_label.contains(block);
+        if wanted && !self.regions.is_copy(node) {
             self.push(out, Stmt::Label(block), SYNTHETIC);
         }
     }
@@ -664,9 +665,9 @@ impl Lower<'_, '_> {
 
     fn gen_node(&mut self, node: NodeId, ctx: Ctx, out: &mut Body) {
         match self.regions.node(node) {
-            Node::Block { block } => self.gen_block(block, ctx, out),
+            Node::Block { block } => self.gen_block(block, node, ctx, out),
             Node::If { head, cond, then_body, else_body } => {
-                self.label(head, out);
+                self.label(head, node, out);
                 self.block_stmts(head, out);
                 self.gen_if(head, cond, then_body, else_body, ctx, out);
             }
@@ -675,9 +676,9 @@ impl Lower<'_, '_> {
         }
     }
 
-    fn gen_block(&mut self, block: Block, ctx: Ctx, out: &mut Body) {
+    fn gen_block(&mut self, block: Block, node: NodeId, ctx: Ctx, out: &mut Body) {
         let func = self.func;
-        self.label(block, out);
+        self.label(block, node, out);
         self.block_stmts(block, out);
         let Some(term) = func.terminator(block) else { return };
         let va = func.inst_va(term);
@@ -829,6 +830,9 @@ impl Lower<'_, '_> {
         let (mut then_list, mut else_list) = (Body::new(), Body::new());
         self.gen_arm(edges[0], then_body, ctx, va, &mut then_list);
         self.gen_arm(edges[1], else_body, ctx, va, &mut else_list);
+        if self.rotated_while(then_body, else_body, test, [then_list, else_list], edges, out) {
+            return;
+        }
         let stmt = match (then_list.is_empty(), else_list.is_empty()) {
             (true, true) => {
                 // Nothing depends on the test. It is still evaluated when it can trap or calls.
@@ -854,7 +858,7 @@ impl Lower<'_, '_> {
     fn gen_switch(&mut self, node: NodeId, head: Block, ctx: Ctx, out: &mut Body) {
         let func = self.func;
         let regions = self.regions;
-        self.label(head, out);
+        self.label(head, node, out);
         self.block_stmts(head, out);
         let Some(term) = func.terminator(head) else { return };
         let va = func.inst_va(term);
@@ -981,7 +985,12 @@ impl Lower<'_, '_> {
     /// The exit arm and the arm that stays in the loop of the `if` that tests a `while` or
     /// `do-while` loop: `(exit edge, stay edge, exit is the then arm)`, when the copies of the
     /// arms allow the form (STRUCTURE.md, "Loop forms").
-    fn loop_test(&self, node: NodeId, cond: CondId, stay_may_copy: bool) -> Option<(Edge, Edge, bool)> {
+    pub(crate) fn loop_test(
+        &self,
+        node: NodeId,
+        cond: CondId,
+        stay_may_copy: bool,
+    ) -> Option<(Edge, Edge, bool)> {
         let (edges, counts) = self.arm_edges(cond);
         let (then_edge, else_edge) = (edges[0]?, edges[1]?);
         let breaks = |edge: Edge| self.regions.transfer(edge) == Transfer::Break(node);
@@ -1038,7 +1047,7 @@ impl Lower<'_, '_> {
         }
         let inner = Ctx { breakable: node, loop_node: node, continue_ok };
 
-        self.label(head, out);
+        self.label(head, first, out);
         let mut test = self.cond_expr(cond, Block::NONE);
         if exit_is_then {
             test = self.negate(test);
@@ -1113,7 +1122,7 @@ impl Lower<'_, '_> {
             }
             self.gen_node(member, inner, &mut list);
         }
-        self.label(head, &mut list);
+        self.label(head, last, &mut list);
         self.block_stmts(head, &mut list);
         let mut test = self.cond_expr(cond, head);
         if exit_is_then {
@@ -1126,7 +1135,7 @@ impl Lower<'_, '_> {
 }
 
 /// Appends the variables `expr` reads to `out`.
-fn collect_reads(ast: &crate::Ast, expr: ExprId, out: &mut Vec<VarId>) {
+pub(crate) fn collect_reads(ast: &crate::Ast, expr: ExprId, out: &mut Vec<VarId>) {
     match ast.expr(expr) {
         Expr::Var(var) => out.push(var),
         Expr::Op { op, args, .. } => {
