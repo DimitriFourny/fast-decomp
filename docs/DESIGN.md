@@ -196,7 +196,12 @@ table in read-only data). A table the code does not bound (computed `goto`, e.g.
 dispatch) is recovered heuristically up to its first implausible entry and marked
 (`JumpTable::bound_proven == false`, a `heuristic` diagnostic, an unresolved default); everything else
 stays `IndirectJump`. Unwind records whose frame already exists at their start are fragments (cold
-parts) of the function that jumps to them, not functions. ISA specifics sit behind one small
+parts) of the function that jumps to them, not functions. Discovery tracks the stack depth while
+decoding and uses it as evidence: an indirect jump through a code pointer at depth zero is a tail
+call, at another depth it stays unresolved; a jump made with a live frame into an "entry" means that
+code belongs to the jumping function; and a fall-through into another function at an impossible depth,
+with only padding after the last call, is cut at that call (marked heuristic: the callee is assumed not
+to return there). ISA specifics sit behind one small
 trait so AArch64 can be added; the x86 implementation uses `iced-x86` directly.
 
 ### fd-x86
