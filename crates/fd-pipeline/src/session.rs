@@ -16,7 +16,6 @@ use crate::context::AnalysisFacts;
 use crate::data::DataCtx;
 use crate::names::{FuncName, Names};
 use crate::resolver::ImportSpecs;
-use fd_analysis::interface::ResultDemand;
 use fd_data::DataIndex;
 use fd_data::View;
 use fd_data::index::Statics;
@@ -382,7 +381,7 @@ impl Session {
         let work = Work::Full {
             verify: options.verify,
             text: options.text,
-            demand: ResultDemand::Unknown,
+            demand: Default::default(),
             declarations: true,
         };
         worker.run(self, id, work, Some(callees), data, &mut publish(id))

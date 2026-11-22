@@ -19,7 +19,7 @@ use crate::session::{FuncOptions, Session};
 use crate::sink::{Entry, Sink};
 use crate::stats::{FuncStats, RunStats, State};
 use crate::sys;
-use crate::worker::{Callees, Summary, Work, Worker};
+use crate::worker::{Callees, Demand, Summary, Work, Worker};
 use fd_data::DataIndex;
 
 /// What a run processes and how.
@@ -99,7 +99,7 @@ impl Session {
         let full = Work::Full {
             verify: options.func.verify,
             text: options.func.text,
-            demand: ResultDemand::Unknown,
+            demand: Demand::default(),
             declarations,
         };
 
@@ -127,8 +127,14 @@ impl Session {
                 let _ = records[id.index()].set((output.state, output.stats));
             }
             if let Some(cell) = demand_records.get(id.index()) {
-                let record =
-                    DemandRecord::new(self.program(), output.uses, output.addresses, output.demand_sensitive);
+                let kinds = output.types.map_or(&[][..], |t| &t.calls[..]);
+                let record = DemandRecord::new(
+                    self.program(),
+                    output.uses,
+                    output.addresses,
+                    output.demand_sensitive,
+                    kinds,
+                );
                 let _ = cell.set(record);
             }
             if let Some(record) = output.types.and_then(TypeRecord::of) {
@@ -165,13 +171,23 @@ impl Session {
         if with_demand {
             let all: Vec<Option<&DemandRecord>> = demand_records.iter().map(OnceLock::get).collect();
             let demands = demand::compute(self.program(), self.image(), &all);
-            let reruns: Vec<(FuncId, ResultDemand)> = (0..n)
-                .filter(|&f| all[f].is_some_and(|r| r.sensitive))
-                // Only "nobody uses it" changes a decision: a caller's use proving a value was
-                // measured 83 % right on sqlite-clang-O2 (leftovers in `rax` merged across paths),
-                // not good enough for "proven".
-                .filter(|&f| demands[f] == ResultDemand::Unused)
-                .map(|f| (FuncId::from_u32(f as u32), demands[f]))
+            let kinds = demand::kinds(n, &all);
+            let reruns: Vec<(FuncId, Demand)> = (0..n)
+                .filter_map(|f| {
+                    // Only "nobody uses it" changes a decision: a caller's use proving a value
+                    // was measured 83 % right on sqlite-clang-O2 (leftovers in `rax` merged
+                    // across paths), not good enough for "proven".
+                    let result = all[f]
+                        .is_some_and(|r| r.sensitive)
+                        .then_some(demands[f])
+                        .filter(|&d| d == ResultDemand::Unused);
+                    // Kind demand where the function's own evidence decided nothing.
+                    let summary = summaries[f].get().filter(|_| all[f].is_some())?;
+                    let kinds = demand::new_kinds(self.abi(), summary, kinds[f]);
+                    (result.is_some() || kinds != Default::default()).then(|| {
+                        (FuncId::from_u32(f as u32), Demand { result: result.unwrap_or_default(), kinds })
+                    })
+                })
                 .collect();
             demand_reruns = reruns.len() as u64;
             rerun_types = (0..reruns.len()).map(|_| OnceLock::new()).collect();

@@ -72,7 +72,15 @@ pub(crate) enum Work {
     SummaryOnly,
     /// Every stage and the text; `declarations`: the text declares the structures the function
     /// uses (TYPES.md), else they are collected once per image.
-    Full { verify: Option<VerifyOptions>, text: TextOptions, demand: ResultDemand, declarations: bool },
+    Full { verify: Option<VerifyOptions>, text: TextOptions, demand: Demand, declarations: bool },
+}
+
+/// What the callers show about a function, known after the bottom-up pass: the use of its
+/// result (return demand) and the kinds of its result and parameters (kind demand).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) struct Demand {
+    pub result: ResultDemand,
+    pub kinds: fd_analysis::types::KindDemand,
 }
 
 /// The IR stage `Session::ir_text` prints.
@@ -322,7 +330,7 @@ impl Worker {
         }
         let (verify, text_options, demand, declarations) = match work {
             Work::Full { verify, text, demand, declarations } => (verify, Some(text), demand, declarations),
-            Work::SummaryOnly => (None, None, ResultDemand::Unknown, false),
+            Work::SummaryOnly => (None, None, Demand::default(), false),
         };
         let function = session.program().function(id);
         let entry = function.entry();
@@ -457,7 +465,7 @@ impl Worker {
         callees: Option<Callees<'_>>,
         component: Option<u32>,
         verify: Option<VerifyOptions>,
-        demand: ResultDemand,
+        demand: Demand,
         view: &fd_data::View<'_>,
         clock: &mut Instant,
         state: &mut State,
@@ -483,7 +491,7 @@ impl Worker {
                 unknown_call: Some(fd_x86::call_sets(session.abi())),
                 written: Some(self.written),
                 verify: verify.is_some(),
-                result_demand: demand,
+                result_demand: demand.result,
             },
             types: TypeContext {
                 facts: Some(&resolver),
@@ -491,6 +499,7 @@ impl Worker {
                 own: session.own_proto(id).and_then(|i| session.imports.own_types(i)),
                 disabled: session.options().no_types,
                 address: Some(&address),
+                demand: demand.kinds,
             },
         };
         let abi = session.abi();
@@ -817,7 +826,7 @@ impl Worker {
                     None,
                     None,
                     None,
-                    ResultDemand::Unknown,
+                    Demand::default(),
                     &view,
                     &mut clock,
                     &mut state,

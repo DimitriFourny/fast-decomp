@@ -11,7 +11,9 @@
 use fd_ir::{AbiDesc, Function, Inst, IntCC, Op};
 
 use super::shapes::{self, Access};
-use super::{CType, Kind, Link, ProtoTypes, RESULT_SLOT, Tag, TypeContext, TypeShape, Types, ValueType};
+use super::{
+    CType, CallKinds, Kind, Link, ProtoTypes, RESULT_SLOT, Tag, TypeContext, TypeShape, Types, ValueType,
+};
 use crate::interface::{
     Callee, CalleeKind, Evidence, Interface, InterfaceContext, Loc, ParamShape, ResultKind, Summary,
     ValueClass,
@@ -162,11 +164,13 @@ pub fn analyze_types(
     op_evidence(func, abi, s);
     call_evidence(func, abi, ctx, interface_ctx, interface, s);
     own_evidence(func, ctx, interface_ctx, s);
+    demand_evidence(func, abi, ctx, interface, s);
     memory(func, s);
     arithmetic(func, s);
     out.stats.field_rounds = shapes::unify_fields(func, s);
     shapes::views(func, abi, ctx, s, out);
     outputs(func, abi, interface, s, out);
+    call_kinds(func, abi, interface, s, out);
     shape(func, abi, interface, s, out, summary);
     links(func, abi, interface, s, out);
 }
@@ -495,6 +499,86 @@ fn own_evidence(func: &Function, ctx: &TypeContext, interface_ctx: &InterfaceCon
             let value = s.returned[i];
             proto_value(func, s, value, class, bits, ctype, likely);
         }
+    }
+}
+
+/// Kind demand (TYPES.md section 3a): the callers use the result as a pointer, or pass
+/// pointers in a parameter: name-like evidence (`likely`) for the returned values and the
+/// entry values.
+fn demand_evidence(
+    func: &Function,
+    abi: &AbiDesc,
+    ctx: &TypeContext,
+    interface: &Interface,
+    s: &mut TypeScratch,
+) {
+    let demand = ctx.demand;
+    if demand.param_ptr != 0 {
+        for param in &interface.params {
+            let Loc::Reg(reg) = param.loc else { continue };
+            let Some(slot) = ParamShape::slot_of(abi, reg) else { continue };
+            if demand.param_ptr & (1 << slot) != 0
+                && let Some(value) = entry_reg(s, reg.0)
+            {
+                s.mark(func, value, PTR_LIKELY);
+            }
+        }
+    }
+    if demand.result_ptr {
+        for i in 0..s.returned.len() {
+            let value = s.returned[i];
+            s.mark(func, value, PTR_LIKELY);
+        }
+    }
+}
+
+/// What every direct call passes and how its result is used, by this function's own decisions:
+/// a pointer only with proven evidence.
+fn call_kinds(func: &Function, abi: &AbiDesc, interface: &Interface, s: &mut TypeScratch, out: &mut Types) {
+    let kind = |s: &mut TypeScratch, v: Inst| {
+        let vt = type_of(func, s, v);
+        match vt.kind {
+            Kind::Ptr if vt.evidence == Evidence::Proven => Some(true),
+            Kind::Int | Kind::Float => Some(false),
+            _ => None,
+        }
+    };
+    for call in &interface.calls {
+        let Some(target) = call.target else { continue };
+        if call.callee != crate::interface::CalleeKind::Summary {
+            continue;
+        }
+        let (mut ptr_args, mut other_args) = (0u16, 0u16);
+        for arg in interface.call_args(call) {
+            let (Loc::Reg(reg), Some(value)) = (arg.loc, arg.value) else { continue };
+            let Some(slot) = ParamShape::slot_of(abi, reg) else { continue };
+            // A constant says nothing here (0 is a null pointer or a number, an address a
+            // pointer or a key).
+            if func.ty(value).bits() != 64 || is_const(func, value) {
+                continue;
+            }
+            match kind(s, value) {
+                Some(true) => ptr_args |= 1 << slot,
+                Some(false) => other_args |= 1 << slot,
+                None => {}
+            }
+        }
+        let mut result = None;
+        if !call.tail
+            && let Some(reg) = call.results[0]
+        {
+            let mut cursor = func.next_inst(call.call);
+            while let Some(inst) = cursor {
+                if func.op(inst) != Op::CallDef || func.args(inst).first() != Some(&call.call) {
+                    break;
+                }
+                if func.inst(inst).reg() == reg && func.ty(inst).bits() == 64 {
+                    result = kind(s, inst);
+                }
+                cursor = func.next_inst(inst);
+            }
+        }
+        out.calls.push(CallKinds { target, ptr_args, other_args, result });
     }
 }
 
