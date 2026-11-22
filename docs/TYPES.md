@@ -116,9 +116,8 @@ prototype's record pointer (`struct tm *`) is that library record: the record's 
 field names.
 
 **Field names** depend on the offset and width only, so that every function's view of one
-structure agrees with every other's: `field_0x<offset>` when the width is the natural one for the
-offset's alignment (64 bits at a multiple of 8, 32 at a multiple of 4, 16 at a multiple of 2, 8
-otherwise), `field_0x<offset>_<bits>` for other widths. Library fields keep their names.
+structure agrees with every other's, and have one form: `f0x<offset>_<bits>` (`p->f0x20_64`,
+`p->f0x0_32`, `p->f0x2e_8`). Library fields keep their names.
 
 ## 3. The whole-program merge (`unify.rs`)
 
@@ -141,6 +140,24 @@ contribute their records too (a function whose result became `void` numbers that
 local one). A library record keeps its name (`struct tm`), its size and, as comments, the names of
 its members at the recovered fields.
 
+## 3a. Kind demand (`demand.rs`, `infer.rs`)
+
+Results are typed bottom-up, but a loaded field returned unchanged (`return p->db`) is a pointer
+only for its callers. The mirror of return demand: each function records, per direct call of a
+callee with a summary, the argument slots it passes a *proven* pointer in, those it passes a
+value it decides is an integer or a float in, and whether it uses the result as a proven pointer
+or as an integer/float (`Types::calls`, `CallKinds`; constants say nothing). After the bottom-up
+pass (`demand::kinds`) a function's result is demanded a pointer when some caller uses it as
+one and none as an integer or a float, a parameter slot when some caller passes a pointer there
+and none passes something else (`KindDemand`). Where the function's own evidence decided nothing
+(its published `TypeShape` says `Unknown` for that result or slot, `demand::new_kinds`), it is
+processed again in return demand's second pass with `TypeContext::demand`, which adds
+`PTR_LIKELY` to the returned values and the entry values (`demand_evidence`): `likely`, like
+every name-only fact, and a conflict with integer evidence still makes an integer. The summary
+does not change (callers were lifted with it). Callers outside the image are not seen.
+Measured in section 6; on sqlite-gcc-O2 the second pass runs 301 functions (327 before: fewer
+`likely` results to reconsider, section 3 of INTERFACE.md, and the kind reruns).
+
 ## 4. Text (`facts.rs`, `typedecl.rs`)
 
 `Facts` gets: per parameter `TypeHint::Ptr { pointee }`, `Float`, `Int { signed: true }` (narrow
@@ -157,10 +174,26 @@ a `_Static_assert` checks the size, and every field has the **unsigned integer t
 declaring it `struct s *` would make `p->f + 1` pointer arithmetic). Every declaration is marked
 `likely` (a recovered layout is a presentation fact).
 
+**Float fields.** A field that a function reads and writes as a float (its view's kind is
+`Float`, 32 or 64 bits, no library name) has a second member over the same bytes:
+`union { uint64_t f0x20_64; double f0x20_f64; };` (a packed member of the packed structure). The
+function's `FieldFact::float` tells the emitter, which reads the float member where it wants a
+float and stores a float value through it (`a1->f0x20_f64 = v1 + v1 + (double)v2;`), and uses
+the integer member elsewhere. The merge keeps the float member when any view had it
+(`MergedField::float`), so every text that uses it finds it declared.
+
 Where declarations go: a function's text (`decompile`, directory exports) declares the views it
-uses, with the fields it accesses, before the function. The merged structures go once per image
+uses, with the fields it accesses, before the function; a view without fields (a structure the
+function only passes on, its tag from a callee) is declared, not defined
+(`struct s_ff40_1; /* likely: accessed elsewhere (types.h) */`): it used to be an empty
+structure asserted to have size 0. The merged structures go once per image
 to the sink (`Sink::types`): `types.h` in a directory export, after the prelude in a single-file
-export (whose function texts then declare nothing: `Sink::inline_declarations`).
+export (whose function texts then declare nothing: `Sink::inline_declarations`). In `types.h`
+a structure whose layout (members and size, not names) equals an earlier one's is not declared
+again but named after it (`#define s_b s_a /* same layout */`: different components the merge
+kept apart, often one field at one offset), and the size assertion has an empty message. Godot:
+88.4 MB of declarations (296,268 structures, 212,000 of them repeating one of 84,319 layouts)
+become 44.3 MB (84,372 definitions).
 
 **Validity checks.** `fd-pipeline/tests/types.rs` decompiles the functions of a fixture with and
 without the type stage (`Options::no_types`), compiles both texts with `gcc`, runs both on the same
@@ -170,7 +203,9 @@ on `m-gcc-O2`, `sqlite-gcc-O2`, `sqlite-pe-O2.exe`, `lua-gcc-O2`. `tests/types.r
 `fd-analysis` covers every inference rule and conflict, gaps, overlaps, negative offsets, arrays,
 nested pointer fields, the `p = p->next` loop, array cursors, adoption, prototypes and library
 records, results, links, the merge's compatibility test, Steensgaard across functions and its
-order independence, field names. `types.h` of SQLite compiles (`gcc -fsyntax-only -Wall`).
+order independence, field names, kind demand. The fixture's `bump` (`p->w = p->w * 2 + p->key`)
+checks the float member end to end (declared, written as a `double`, compiled and run). `types.h`
+of SQLite compiles (`gcc -fsyntax-only -Wall`).
 
 ## 5. `Summary` additions
 
@@ -249,16 +284,19 @@ from callees, 10,769 library records), 4.1 M pointer values, 11,929 conflicts.
 ## 8. Limits
 
 - Pointee types other than structures are not printed (`void *`, not `uint32_t *` or
-  `const char *`): `TypeHint::Ptr` names a structure or nothing. Library typedef names
-  (`size_t`, `HANDLE`) are not printed either.
-- A field is always declared as an unsigned integer; a float field loaded as a float prints as a
-  raw access (`*(double_u *)...`), and a field read through a variable holding `p + c` prints raw.
-- 128-bit vector registers used as `double` (parameters, results) keep `uint128_t`.
+  `const char *`): `TypeHint::Ptr` names a structure or nothing; byte arithmetic on a pointer
+  prints `(char *)p + c` (EMIT.md). Library typedef names (`size_t`, `HANDLE`) are not printed
+  either.
+- A pointer field is declared as an unsigned integer (`p->f0x8_64 + 1` must stay integer
+  arithmetic); its pointee is a comment. A field whose views disagree (an integer and a double
+  in the source's union) has no float member.
+- A field read through a variable holding `p + c` prints raw unless `p`'s structure has a field
+  at `c` (then `p + c` is rebuilt at its uses, EMIT.md).
+- Kind demand sees only callers in the image, and only direct calls of callees with a summary.
 - Frame objects (`local_48`) have no structure type: the emitter owns the frame layout and
   `Facts` has no frame types.
 - Arrays are recorded, not printed; a pointer that walks an array of structures merges the
   following elements' fields into the structure (see `Mem` above).
-- Results are typed bottom-up only (see section 6); a structure's size is unknown unless it is a
-  library record.
+- A structure's size is unknown unless it is a library record.
 - Steensgaard within a function trusts the class: a block parameter that really holds two kinds
   of objects merges their structures.

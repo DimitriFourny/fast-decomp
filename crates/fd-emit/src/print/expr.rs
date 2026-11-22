@@ -74,7 +74,7 @@ impl Ctx {
     pub(crate) const NONE: Ctx = Ctx { prec: P_NONE, right: false, chain: Op::Nop };
     pub(crate) const UNARY: Ctx = Ctx { prec: P_UNARY, right: false, chain: Op::Nop };
 
-    const fn of(prec: u8, right: bool) -> Ctx {
+    pub(crate) const fn of(prec: u8, right: bool) -> Ctx {
         Ctx { prec, right, chain: Op::Nop }
     }
 }

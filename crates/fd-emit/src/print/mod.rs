@@ -690,6 +690,21 @@ impl Printer<'_> {
         if matches!(ast.expr(value), crate::ast::Expr::Const(0)) {
             return self.out.push_str("NULL");
         }
+        // A choice between two pointers: each arm as the pointer.
+        if let crate::ast::Expr::Op { op: Op::Select, sub, args, .. } = ast.expr(value)
+            && sub.lane().is_scalar()
+            && [args[1], args[2]].iter().all(|&arm| {
+                self.s.reprs.get(arm.index()) == Some(&Repr::P)
+                    || matches!(ast.expr(arm), crate::ast::Expr::Const(0))
+            })
+        {
+            self.condition(args[0], expr::Ctx::of(expr::P_COND + 1, false));
+            self.out.push_str(" ? ");
+            self.as_pointer(pointee, args[1]);
+            self.out.push_str(" : ");
+            self.as_pointer(pointee, args[2]);
+            return;
+        }
         // Byte arithmetic on a pointer: `(char *)p + 8`, a `void *` as it is.
         if self.is_pointer_offset(value) {
             if pointee == u32::MAX || self.facts.structs.get(pointee as usize).is_none() {
