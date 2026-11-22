@@ -56,7 +56,8 @@ impl TypeRecord {
             let fields = types.view_fields(view);
             record.views.push((view.tag, fields.len() as u32));
             for f in fields {
-                let pointee = f.pointee.and_then(|p| types.views.get(p as usize)).map_or(Tag::NONE, |v| v.tag);
+                let pointee =
+                    f.pointee.and_then(|p| types.views.get(p as usize)).map_or(Tag::NONE, |v| v.tag);
                 record.fields.push(RecordedField {
                     offset: f.offset,
                     bits: f.bits,
@@ -162,7 +163,8 @@ pub fn unify<'r>(
         stats.views += r.views.len() as u64;
         for link in &r.links {
             let Some(shape) = shape_of(link.callee) else { continue };
-            let other = if link.slot == RESULT_SLOT { shape.result_tag } else { shape.tag(link.slot as usize) };
+            let other =
+                if link.slot == RESULT_SLOT { shape.result_tag } else { shape.tag(link.slot as usize) };
             if !other.is_none() && other != link.tag {
                 candidates.push((link.tag, other));
             }
@@ -185,7 +187,13 @@ pub fn unify<'r>(
             if let Some(list) = comp.get_mut(index(tag) as usize) {
                 for f in r.fields.iter().skip(at).take(count as usize) {
                     let pointee = index(f.pointee);
-                    list.push(CompField { offset: f.offset, bits: f.bits, kind: f.kind, pointee, name: f.name });
+                    list.push(CompField {
+                        offset: f.offset,
+                        bits: f.bits,
+                        kind: f.kind,
+                        pointee,
+                        name: f.name,
+                    });
                 }
             }
             at += count as usize;
@@ -269,7 +277,13 @@ pub fn unify<'r>(
         let f0 = table.fields.len() as u32;
         for f in comp.get(root).map_or(&[][..], |c| c) {
             let pointee = (f.pointee != NO_TAG).then(|| struct_of[roots[f.pointee as usize] as usize]);
-            table.fields.push(MergedField { offset: f.offset, bits: f.bits, kind: f.kind, pointee, name: f.name });
+            table.fields.push(MergedField {
+                offset: f.offset,
+                bits: f.bits,
+                kind: f.kind,
+                pointee,
+                name: f.name,
+            });
         }
         table.structs[s].fields = (f0, table.fields.len() as u32 - f0);
     }

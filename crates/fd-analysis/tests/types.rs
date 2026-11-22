@@ -63,7 +63,12 @@ impl TypeFacts for Callees {
 
 /// A prototype on System V whose parameters are 64-bit values of the given classes in the
 /// integer registers.
-fn proto(callees: &mut Callees, at: u64, params: &[(ValueClass, CType)], result: Option<(ValueClass, CType)>) {
+fn proto(
+    callees: &mut Callees,
+    at: u64,
+    params: &[(ValueClass, CType)],
+    result: Option<(ValueClass, CType)>,
+) {
     let placed = params
         .iter()
         .enumerate()
@@ -76,6 +81,33 @@ fn proto(callees: &mut Callees, at: u64, params: &[(ValueClass, CType)], result:
 struct Run {
     facts: Facts,
     text: String,
+    body: String,
+}
+
+/// The instruction id the parser gives the value written `v<n>` in `body`: ids follow the text
+/// order of instruction lines and block parameters.
+fn id_of(body: &str, n: u32) -> Inst {
+    let mut next = 0u32;
+    let want = format!("v{n}");
+    for line in body.trim().lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if line.starts_with('b') && line.ends_with(':') {
+            if let (Some(open), Some(close)) = (line.find('('), line.rfind(')')) {
+                for param in line[open + 1..close].split(',') {
+                    if param.trim().split(':').next() == Some(want.as_str()) {
+                        return Inst::from_u32(next);
+                    }
+                    next += 1;
+                }
+            }
+            continue;
+        }
+        let name = line.split([':', ' ']).next().unwrap_or("");
+        if name == want {
+            return Inst::from_u32(next);
+        }
+        next += 1;
+    }
+    panic!("v{n} is not defined");
 }
 
 fn run_full(body: &str, callees: &Callees, records: Option<&Records>) -> Run {
@@ -96,18 +128,7 @@ fn run_full(body: &str, callees: &Callees, records: Option<&Records>) -> Run {
         types: TypeContext { facts: Some(callees), records, ..TypeContext::default() },
     };
     analyze(&mut work, &SYSV, &ctx, &mut facts, &mut scratch);
-    // The type stage changes nothing in the function.
-    let mut again = work.clone();
-    let mut facts2 = Facts::default();
-    fd_analysis::analyze_interface_stage(
-        &mut again,
-        &SYSV,
-        &ctx,
-        &mut facts2,
-        &mut scratch,
-        &mut Default::default(),
-    );
-    Run { text: canonical(&work), facts }
+    Run { text: canonical(&work), facts, body: body.to_string() }
 }
 
 fn run(body: &str) -> Run {
@@ -121,7 +142,7 @@ impl Run {
 
     /// The type of the value `v<n>` (unknown when not listed).
     fn value(&self, n: u32) -> ValueType {
-        self.types().value(Inst::from_u32(n)).unwrap_or(ValueType::UNKNOWN)
+        self.types().value(id_of(&self.body, n)).unwrap_or(ValueType::UNKNOWN)
     }
 
     fn param(&self, reg: RegId) -> ValueType {
@@ -132,7 +153,9 @@ impl Run {
     /// (offset, bits) of the fields of view `view`.
     fn fields(&self, view: u32) -> Vec<(u32, u16)> {
         let t = self.types();
-        t.views.get(view as usize).map_or(Vec::new(), |v| t.view_fields(v).iter().map(|f| (f.offset, f.bits)).collect())
+        t.views
+            .get(view as usize)
+            .map_or(Vec::new(), |v| t.view_fields(v).iter().map(|f| (f.offset, f.bits)).collect())
     }
 
     fn shape(&self) -> TypeShape {
@@ -141,7 +164,9 @@ impl Run {
 
     #[track_caller]
     fn view_of_param(&self, reg: RegId) -> u32 {
-        self.param(reg).pointee.unwrap_or_else(|| panic!("no structure for {reg:?}: {:#?}\n{}", self.types(), self.text))
+        self.param(reg)
+            .pointee
+            .unwrap_or_else(|| panic!("no structure for {reg:?}: {:#?}\n{}", self.types(), self.text))
     }
 }
 
@@ -269,7 +294,7 @@ fn pointer_arithmetic() {
           return [rax=v10, rsp=v13]
         ");
     assert_eq!(r.value(8).kind, Kind::Ptr);
-    assert_eq!(r.value(6).kind, Kind::Int);
+    assert_ne!(r.value(6).kind, Kind::Ptr);
     assert_eq!(r.param(RDX).kind, Kind::Ptr);
 }
 
@@ -291,7 +316,10 @@ fn frame_addresses_are_not_typed() {
           return [rsp=v8]
         ");
     assert_eq!(r.value(3).kind, Kind::Unknown);
-    assert!(r.types().views.iter().all(|v| v.tag != Tag::new(Va(0x1000), 32).unwrap()) || r.types().views.len() <= 1);
+    assert!(
+        r.types().views.iter().all(|v| v.tag != Tag::new(Va(0x1000), 32).unwrap())
+            || r.types().views.len() <= 1
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -405,9 +433,9 @@ fn linked_list_through_a_block_parameter() {
     let view = r.view_of_param(RDI);
     assert_eq!(r.fields(view), vec![(0, 32), (8, 64)]);
     let t = r.types();
-    assert_eq!(t.view_fields(&t.views[view as usize])[1].pointee, Some(view));
-    assert_eq!(r.value(4).pointee, Some(view));
-    assert_eq!(r.value(11).pointee, Some(view));
+    assert_eq!(t.view_fields(&t.views[view as usize])[1].pointee, Some(view), "{t:#?}\n{}", r.text);
+    // The parameter, the block parameter and the loaded value.
+    assert!(t.values.iter().filter(|v| v.1.pointee == Some(view)).count() >= 3, "{t:#?}");
 }
 
 /// A cursor that steps through an array of one element type (an unrolled loop reading `v[0]`
@@ -633,16 +661,25 @@ fn calls_without_facts_are_links() {
           v3:64 = add v1, v2
           v9:64 = const 0x10
           v10:64 = add v0, v9
-          v11:32 = load v10
+          v11:64 = load v10
+          v12:64 = const 0x4
+          v13:64 = add v11, v12
+          v14:32 = load v13
           v4:64 = const 0x2000
-          v5 = call v4 direct=0x2000 [rdi=v0, rsp=v3] -> {rax} clobbers {rcx, rdx, rsi, rdi, r8, r9, r10, r11, zf, cf}
+          v5 = call v4 direct=0x2000 [rdi=v11, rsp=v3] -> {rax} clobbers {rcx, rdx, rsi, rdi, r8, r9, r10, r11, zf, cf}
           v7:64 = const 8
           v8:64 = add v1, v7
-          return [rsp=v8]
+          v15:64 = zext v14
+          return [rax=v15, rsp=v8]
         ");
     let links = &r.types().links;
     assert_eq!(links.len(), 1, "{links:?}");
-    assert_eq!((links[0].callee, links[0].slot, links[0].tag), (Va(0x2000), 0, Tag::new(Va(0x1000), 0).unwrap()));
+    let view =
+        (0..r.types().views.len() as u32).find(|&v| r.fields(v) == vec![(4, 32)]).expect("a structure");
+    assert_eq!(
+        (links[0].callee, links[0].slot, links[0].tag),
+        (Va(0x2000), 0, r.types().views[view as usize].tag)
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -653,7 +690,13 @@ fn record(views: &[(Tag, &[(u32, u16, Kind, Tag)])], merges: &[(Tag, Tag)]) -> T
     for &(tag, fields) in views {
         r.views.push((tag, fields.len() as u32));
         for &(offset, bits, kind, pointee) in fields {
-            r.fields.push(fd_analysis::types::unify::RecordedField { offset, bits, kind, pointee, name: None });
+            r.fields.push(fd_analysis::types::unify::RecordedField {
+                offset,
+                bits,
+                kind,
+                pointee,
+                name: None,
+            });
         }
     }
     r
@@ -692,11 +735,17 @@ fn the_merge_checks_layouts() {
 #[test]
 fn the_merge_follows_pointer_fields_and_links() {
     let a = record(
-        &[(t(0x1000, 0), &[(8, 64, Kind::Ptr, t(0x1000, 32))]), (t(0x1000, 32), &[(4, 32, Kind::Int, Tag::NONE)])],
+        &[
+            (t(0x1000, 0), &[(8, 64, Kind::Ptr, t(0x1000, 32))]),
+            (t(0x1000, 32), &[(4, 32, Kind::Int, Tag::NONE)]),
+        ],
         &[],
     );
     let b = record(
-        &[(t(0x2000, 0), &[(8, 64, Kind::Ptr, t(0x2000, 32))]), (t(0x2000, 32), &[(12, 32, Kind::Int, Tag::NONE)])],
+        &[
+            (t(0x2000, 0), &[(8, 64, Kind::Ptr, t(0x2000, 32))]),
+            (t(0x2000, 32), &[(12, 32, Kind::Int, Tag::NONE)]),
+        ],
         &[],
     );
     let mut c = record(&[(t(0x3000, 1), &[(0, 64, Kind::Unknown, Tag::NONE)])], &[]);

@@ -620,7 +620,10 @@ fn arithmetic(func: &Function, s: &mut TypeScratch) {
             for inst in func.block_insts(block) {
                 let data = *func.inst(inst);
                 // Two values compared for equality, one a pointer: the other is one too.
-                if data.op == Op::ICmp && data.lane().is_scalar() && matches!(data.int_cc(), IntCC::Eq | IntCC::Ne) {
+                if data.op == Op::ICmp
+                    && data.lane().is_scalar()
+                    && matches!(data.int_cc(), IntCC::Eq | IntCC::Ne)
+                {
                     let (a, b) = (func.args(inst)[0], func.args(inst)[1]);
                     if func.ty(a).bits() == ptr_bits && !is_const(func, a) && !is_const(func, b) {
                         let (fa, fb) = (s.flags_of(a), s.flags_of(b));
@@ -799,13 +802,13 @@ fn outputs(func: &Function, abi: &AbiDesc, interface: &Interface, s: &mut TypeSc
             Loc::Reg(reg) => entry_reg(s, reg.0),
             Loc::Stack(_) => None,
         };
-        let mut vt = entry.and_then(|v| out.value(v)).unwrap_or(ValueType::UNKNOWN);
+        let mut vt = entry.map_or(ValueType::UNKNOWN, |v| type_of(func, s, v));
         // A parameter narrower than its register: the type of its truncation.
         if let Some(entry) = entry
             && param.class == ValueClass::Int
             && u32::from(param.bits) < func.ty(entry).bits()
         {
-            vt = narrow_use(func, entry, param.bits).and_then(|t| out.value(t)).unwrap_or(ValueType::UNKNOWN);
+            vt = narrow_use(func, entry, param.bits).map_or(ValueType::UNKNOWN, |t| type_of(func, s, t));
             if vt.kind != Kind::Int {
                 vt = ValueType::UNKNOWN;
             }
@@ -819,8 +822,8 @@ fn outputs(func: &Function, abi: &AbiDesc, interface: &Interface, s: &mut TypeSc
     }
     // The meet of the returned values: one type when they all agree.
     out.result = ValueType::UNKNOWN;
-    for (i, &value) in s.returned.iter().enumerate() {
-        let vt = out.value(value).unwrap_or(ValueType::UNKNOWN);
+    for i in 0..s.returned.len() {
+        let vt = type_of(func, s, s.returned[i]);
         if i == 0 {
             out.result = vt;
         } else if vt.kind != out.result.kind || vt.signed != out.result.signed {
@@ -842,6 +845,16 @@ fn outputs(func: &Function, abi: &AbiDesc, interface: &Interface, s: &mut TypeSc
     {
         out.result.kind = Kind::Float;
     }
+}
+
+/// The type of one value, from its class.
+fn type_of(func: &Function, s: &mut TypeScratch, v: Inst) -> ValueType {
+    let root = s.find(v);
+    let mut vt = decide(s.flags[root as usize], func.ty(v).bits()).0;
+    if vt.kind == Kind::Ptr {
+        vt.pointee = s.shapes.view_of(root);
+    }
+    vt
 }
 
 /// The summary's type shape: what callers read about the parameters and the result.
