@@ -181,7 +181,7 @@ impl Lower<'_, '_> {
         true
     }
 
-    fn live_entry(&self, cand: u32, block: Block) -> Option<&LiveEntry> {
+    pub(crate) fn live_entry(&self, cand: u32, block: Block) -> Option<&LiveEntry> {
         let t = &*self.t;
         let range = t.live_start[cand as usize] as usize..t.live_start[cand as usize + 1] as usize;
         let entries = &t.live[range];

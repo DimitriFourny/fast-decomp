@@ -23,6 +23,8 @@ struct Harness {
     statements: u64,
     /// Region trees with copied blocks among those checked.
     with_copies: u64,
+    /// Guarded `do-while` loops printed as `while`.
+    rotated: u64,
 }
 
 impl Harness {
@@ -38,6 +40,7 @@ impl Harness {
             functions: 0,
             statements: 0,
             with_copies: 0,
+            rotated: 0,
         }
     }
 
@@ -105,6 +108,7 @@ impl Harness {
                 labels.sort_unstable();
                 labels.dedup();
                 assert_eq!(labels.len(), count, "{what}: a label printed twice\n{}", self.text);
+                self.rotated += u64::from(stats.rotated);
                 self.functions += 1;
                 self.statements += u64::from(stats.statements);
             }
@@ -150,8 +154,8 @@ fn run_graphs(count: u64, max_blocks: usize, opts: &GenOptions, base: u64) -> Ha
 fn structured_programs_behave_like_their_ir() {
     let harness = run_programs(150, 3, &GenOptions::FULL, 1);
     println!(
-        "{} emissions, {} statements, {} trees with copies",
-        harness.functions, harness.statements, harness.with_copies
+        "{} emissions, {} statements, {} trees with copies, {} rotated loops",
+        harness.functions, harness.statements, harness.with_copies, harness.rotated
     );
     assert!(harness.with_copies > 50, "{}", harness.with_copies);
 }

@@ -836,3 +836,207 @@ uint64_t sub_1000(uint64_t r1, uint64_t r2)
         "\n--- got:\n{text}"
     );
 }
+
+/// A guarded `do-while` whose guard is the latch test on the entry values prints as `while`: the counter is dead after the loop, the accumulator gets the same copy on both paths.
+#[test]
+fn rotated_loop_with_entry_copies_is_a_while() {
+    check(
+        r#"func @0x1000 isa=test form=ssa {
+b0:
+  v0:64 = entryreg r1
+  v1:64 = entryreg r2
+  v2:64 = const 0
+  v3:1 = ult v2, v0
+  branch v3, b1(v2, v2), b3(v2)
+b1(v4:64, v5:64):
+  v6:64 = load v1
+  v7:64 = add v5, v6
+  v8:64 = const 8
+  v9:64 = add v1, v8
+  store v9, v7
+  v10:64 = const 1
+  v11:64 = add v4, v10
+  v12:1 = ult v11, v0
+  branch v12, b1(v11, v7), b2
+b2:
+  jump b3(v7)
+b3(v13:64):
+  return [r0=v13]
+}"#,
+        r#"// 0x1000 sub_1000
+uint64_t sub_1000(uint64_t r1, uint64_t r2)
+{
+    uint64_t v1, v2;
+
+    v1 = 0;
+    v2 = 0;
+    while (v1 < r1) {
+        v2 = v2 + *(uint64_u *)r2;
+        *(uint64_u *)(r2 + 8) = v2;
+        v1 = v1 + 1;
+    }
+    return /*r0*/ v2;
+}
+"#,
+    );
+}
+
+/// `if (0 < n) do { i = i + 1 } while (i < n)` is `i = 0; while (i < n)`: the guard is the latch test with the counter replaced by its start.
+#[test]
+fn rotated_counter_loop_is_a_while() {
+    check(
+        r#"func @0x2000 isa=test form=ssa {
+b0:
+  v0:64 = entryreg r1
+  v1:64 = entryreg r2
+  v2:64 = const 0
+  v3:1 = ult v2, v0
+  branch v3, b1(v2), b3
+b1(v4:64):
+  v10:64 = const 1
+  v11:64 = add v4, v10
+  v12:1 = ult v11, v0
+  branch v12, b1(v11), b2
+b2:
+  jump b3
+b3:
+  return [r0=v0]
+}"#,
+        r#"// 0x2000 sub_2000
+uint64_t sub_2000(uint64_t r1)
+{
+    uint64_t v1;
+
+    v1 = 0;
+    while (v1 < r1) {
+        v1 = v1 + 1;
+    }
+    return /*r0*/ r1;
+}
+"#,
+    );
+}
+
+/// A guard and a latch that load through the loop variable: the load is part of both tests.
+#[test]
+fn rotated_load_loop_is_a_while() {
+    check(
+        r#"func @0x3000 isa=test form=ssa {
+b0:
+  v0:64 = entryreg r1
+  v1:64 = entryreg r2
+  v2:8 = load v0
+  v3:8 = const 0
+  v4:1 = ne v2, v3
+  branch v4, b1(v0), b3(v0)
+b1(v5:64):
+  v6:64 = const 1
+  v7:64 = add v5, v6
+  v8:8 = load v7
+  v9:1 = ne v8, v3
+  branch v9, b1(v7), b3(v7)
+b3(v10:64):
+  v11:64 = sub v10, v0
+  return [r0=v11]
+}"#,
+        r#"// 0x3000 sub_3000
+uint64_t sub_3000(uint64_t r1)
+{
+    uint64_t v1;
+
+    v1 = r1;
+    while (*(uint8_t *)v1 != 0) {
+        v1 = v1 + 1;
+    }
+    return /*r0*/ v1 - r1;
+}
+"#,
+    );
+}
+
+/// A guard on another value than the latch tests stays an `if` around a `do-while`.
+#[test]
+fn guard_on_another_value_keeps_the_do_while() {
+    let text = support::emit(
+        "func @0x1000 isa=test form=ssa {
+         b0:
+           v0:64 = entryreg r1
+           v1:64 = entryreg r2
+           v2:64 = const 0
+           v3:1 = ult v2, v1
+           branch v3, b1(v2), b3
+         b1(v4:64):
+           v10:64 = const 1
+           v11:64 = add v4, v10
+           v12:1 = ult v11, v0
+           branch v12, b1(v11), b2
+         b2:
+           jump b3
+         b3:
+           return [r0=v0]
+         }",
+    );
+    assert!(text.contains("if (r2 > 0) {") && text.contains("} while (v1 < r1);"), "{text}");
+}
+
+/// Rotated loops in many variants (comparison, start value, a value live after the loop, a
+/// test through memory, a guard on the swapped operands): every one behaves like its IR (the
+/// AST check), and the ones whose guard is the latch test become `while` loops.
+#[test]
+fn rotated_loop_variants() {
+    let mut rotated = 0;
+    for cc in ["ult", "slt", "ne", "sle"] {
+        for start_input in [false, true] {
+            for live_after in [false, true] {
+                for through_memory in [false, true] {
+                    for swapped_guard in [false, true] {
+                        let start = if start_input { "v1" } else { "v2" };
+                        // The tested value: the counter itself or the byte it points to.
+                        let (guard_value, latch_value, loads) = if through_memory {
+                            ("v20", "v21", format!("  v20:64 = load {start}\n"))
+                        } else {
+                            (start, "v11", String::new())
+                        };
+                        let latch_load = if through_memory { "  v21:64 = load v11\n" } else { "" };
+                        let guard = if swapped_guard {
+                            let swapped = match cc {
+                                "ult" => "ugt",
+                                "slt" => "sgt",
+                                "sle" => "sge",
+                                other => other,
+                            };
+                            format!("v3:1 = {swapped} v0, {guard_value}")
+                        } else {
+                            format!("v3:1 = {cc} {guard_value}, v0")
+                        };
+                        let result = if live_after { "v13" } else { "v0" };
+                        let ir = format!(
+                            "func @0x1000 isa=test form=ssa {{
+                             b0:
+                               v0:64 = entryreg r1
+                               v1:64 = entryreg r2
+                               v2:64 = const 0
+                             {loads}  {guard}
+                               branch v3, b1({start}, v2), b3(v2)
+                             b1(v4:64, v5:64):
+                               store v4, v5
+                               v10:64 = const 1
+                               v11:64 = add v4, v10
+                               v7:64 = add v5, v11
+                             {latch_load}  v12:1 = {cc} {latch_value}, v0
+                               branch v12, b1(v11, v7), b2
+                             b2:
+                               jump b3(v7)
+                             b3(v13:64):
+                               return [r0={result}]
+                             }}"
+                        );
+                        let text = support::emit(&ir);
+                        rotated += usize::from(!text.contains("do {"));
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(rotated, 64);
+}

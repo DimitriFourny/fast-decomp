@@ -126,6 +126,8 @@ pub struct EmitStats {
     /// Things printed as explicit unknowns.
     pub unknowns: u32,
     pub indirect_jumps: u32,
+    /// Guarded `do-while` loops printed as `while` (rotated loops).
+    pub rotated: u32,
     pub undefs: u32,
     /// Facts printed with a `likely` mark.
     pub likely: u32,

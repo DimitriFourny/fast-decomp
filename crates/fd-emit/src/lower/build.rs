@@ -62,7 +62,7 @@ impl Lower<'_, '_> {
 
     // ---- expressions ----
 
-    fn push(&mut self, out: &mut Body, stmt: Stmt, va: Va) -> StmtId {
+    pub(crate) fn push(&mut self, out: &mut Body, stmt: Stmt, va: Va) -> StmtId {
         let id = self.ast.push_stmt(stmt, va);
         out.push(self.ast, id);
         id
@@ -225,7 +225,7 @@ impl Lower<'_, '_> {
     }
 
     /// The logical negation of a 1-bit expression, pushed inwards where that reads better.
-    fn negate(&mut self, expr: ExprId) -> ExprId {
+    pub(crate) fn negate(&mut self, expr: ExprId) -> ExprId {
         let node = self.ast.exprs[expr];
         let negated = match node.expr {
             Expr::Not(inner) => return inner,
@@ -828,6 +828,9 @@ impl Lower<'_, '_> {
         let (mut then_list, mut else_list) = (Body::new(), Body::new());
         self.gen_arm(edges[0], then_body, ctx, va, &mut then_list);
         self.gen_arm(edges[1], else_body, ctx, va, &mut else_list);
+        if self.rotated_while(then_body, else_body, test, [then_list, else_list], edges, out) {
+            return;
+        }
         let stmt = match (then_list.is_empty(), else_list.is_empty()) {
             (true, true) => {
                 // Nothing depends on the test. It is still evaluated when it can trap or calls.
@@ -980,7 +983,12 @@ impl Lower<'_, '_> {
     /// The exit arm and the arm that stays in the loop of the `if` that tests a `while` or
     /// `do-while` loop: `(exit edge, stay edge, exit is the then arm)`, when the copies of the
     /// arms allow the form (STRUCTURE.md, "Loop forms").
-    fn loop_test(&self, node: NodeId, cond: CondId, stay_may_copy: bool) -> Option<(Edge, Edge, bool)> {
+    pub(crate) fn loop_test(
+        &self,
+        node: NodeId,
+        cond: CondId,
+        stay_may_copy: bool,
+    ) -> Option<(Edge, Edge, bool)> {
         let (edges, counts) = self.arm_edges(cond);
         let (then_edge, else_edge) = (edges[0]?, edges[1]?);
         let breaks = |edge: Edge| self.regions.transfer(edge) == Transfer::Break(node);
@@ -1125,7 +1133,7 @@ impl Lower<'_, '_> {
 }
 
 /// Appends the variables `expr` reads to `out`.
-fn collect_reads(ast: &crate::Ast, expr: ExprId, out: &mut Vec<VarId>) {
+pub(crate) fn collect_reads(ast: &crate::Ast, expr: ExprId, out: &mut Vec<VarId>) {
     match ast.expr(expr) {
         Expr::Var(var) => out.push(var),
         Expr::Op { op, args, .. } => {

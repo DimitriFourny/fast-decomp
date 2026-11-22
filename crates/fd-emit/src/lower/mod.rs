@@ -16,6 +16,7 @@
 mod build;
 mod classify;
 mod coalesce;
+mod rotate;
 mod vars;
 
 use fd_core::{BitSet, IdxVec};
@@ -133,6 +134,8 @@ pub struct LowerScratch {
     pub(crate) class_var: Vec<VarId>,
     pub(crate) walk_stack: Vec<(u32, bool)>,
     pub(crate) merged: Vec<u32>,
+    pub(crate) rotate_copies: Vec<(VarId, ExprId)>,
+    pub(crate) rotate_skipped: Vec<VarId>,
     // -- building --
     pub(crate) break_count: IdxVec<NodeId, u32>,
     pub(crate) extra_label: BitSet<Block>,
