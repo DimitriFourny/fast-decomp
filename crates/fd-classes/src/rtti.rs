@@ -181,7 +181,11 @@ fn vptr_of(view: &View<'_>, ti: u64) -> Option<Vptr> {
 
 /// The mangled name of the `type_info` at `ti`: its second word points at it.
 fn ti_name(view: &View<'_>, ti: u64) -> Option<(u64, u32)> {
-    let name = pointer(view, ti.checked_add(8)?)?;
+    let mut name = pointer(view, ti.checked_add(8)?)?;
+    // A type with internal linkage: `*` and the name (gcc).
+    if view.bytes_from(name).first() == Some(&b'*') {
+        name += 1;
+    }
     let len = fd_data::vtables::type_name_len(view.bytes_from(name))?;
     Some((name, len))
 }

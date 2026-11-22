@@ -1076,6 +1076,25 @@ fn this_thunk(ctx: &Ctx<'_>, va: u64) -> Option<(u64, i64)> {
     None
 }
 
+/// A non-virtual thunk its symbol names, `_ZThn<k>_<target>` (the compiler may have merged it
+/// with a copy of its target, so that its code is no `jmp`): (target, -k), when the target is
+/// a function of the image.
+fn symbol_thunk<'a>(
+    ctx: &Ctx<'a>,
+    by_name: &std::cell::OnceCell<FxHashMap<&'a str, u64>>,
+    va: u64,
+) -> Option<(u64, i64)> {
+    let program = ctx.input.program;
+    let name = program.function(program.function_at(Va(va))?).name()?;
+    let rest = name.strip_prefix("_ZThn")?;
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let adjust: i64 = rest.get(..digits)?.parse().ok()?;
+    let target = format!("_Z{}", rest.get(digits..)?.strip_prefix('_')?);
+    let by_name = by_name.get_or_init(|| program.functions().filter_map(|f| Some((f.name()?, f.entry().0))).collect());
+    let &entry = by_name.get(target.as_str())?;
+    Some((entry, -adjust))
+}
+
 /// Slots of every class table: owners, kinds, destructors, pure virtuals, thunks. Returns the
 /// tables (grouped by class, by offset), the slots and the address index.
 fn slot_model(ctx: &Ctx<'_>, edges: &[Vec<Base>]) -> (Vec<ClassTable>, Vec<Slot>, Vec<(u64, u32)>) {
@@ -1115,6 +1134,7 @@ fn slot_model(ctx: &Ctx<'_>, edges: &[Vec<Base>]) -> (Vec<ClassTable>, Vec<Slot>
     drop(t);
     let t = fd_core::phase!("classes.slots.chains");
     let chains = Chains::new(ctx, edges);
+    let functions_by_name = std::cell::OnceCell::new();
     drop(t);
     let _t = fd_core::phase!("classes.slots.model");
 
@@ -1142,7 +1162,7 @@ fn slot_model(ctx: &Ctx<'_>, edges: &[Vec<Base>]) -> (Vec<ClassTable>, Vec<Slot>
                 if let Some(status) = is_pure(f) {
                     slot.kind = MethodKind::Pure;
                     slot.status = status;
-                } else if let Some((target, adjust)) = (offset != 0).then(|| this_thunk(ctx, f)).flatten() {
+                } else if let Some((target, adjust)) = (offset != 0).then(|| this_thunk(ctx, f).or_else(|| symbol_thunk(ctx, &functions_by_name, f))).flatten() {
                     slot.kind = MethodKind::Thunk;
                     slot.target = target;
                     slot.adjust = adjust;
@@ -1162,10 +1182,17 @@ fn slot_model(ctx: &Ctx<'_>, edges: &[Vec<Base>]) -> (Vec<ClassTable>, Vec<Slot>
                     // enters overrides with `this` at the subobject, without a thunk.
                     let owner = match (owner, ctx.abi) {
                         (Some(o), _) => Some(o),
-                        (None, Abi::Itanium) => chain.first().copied(),
+                        (None, Abi::Itanium) => chain.first().copied().filter(|&b| ctx.primary(b).is_some()),
                         (None, Abi::Msvc) => Some(class),
                     };
                     slot.owner = owner;
+                    if owner.is_none() {
+                        // Itanium, a secondary table of a base without a table: not known.
+                        slot.kind = MethodKind::Unknown;
+                        slot.status = Status::Likely;
+                        slots.push(slot);
+                        continue;
+                    }
                     let base_has = offset != 0 || chain.first().is_some_and(|&b| chains.has(b, s32));
                     slot.kind = if owner != Some(class) {
                         MethodKind::Inherited
@@ -1174,7 +1201,10 @@ fn slot_model(ctx: &Ctx<'_>, edges: &[Vec<Base>]) -> (Vec<ClassTable>, Vec<Slot>
                     } else {
                         MethodKind::Introduced
                     };
-                    if offset != 0 && (chain.is_empty() || ctx.primary(chain[0]).is_none()) {
+                    // Against a base without a table (or no known base of a secondary table)
+                    // the kind is a guess: the base's slots are not known.
+                    let unknown_base = chain.first().is_some_and(|&b| ctx.primary(b).is_none());
+                    if (offset != 0 && chain.is_empty()) || (unknown_base && owner == Some(class)) {
                         slot.status = Status::Likely;
                     }
                     if let Some((kind, status)) = dtors.get(&(class, offset, s32)) {
@@ -1761,6 +1791,7 @@ fn counts(index: &ClassIndex, mut stats: Stats) -> Stats {
             MethodKind::Destructor => 4,
             MethodKind::DeletingDestructor => 5,
             MethodKind::Thunk => 6,
+            MethodKind::Unknown => 7,
         };
         stats.methods[k] += 1;
         if s.folded {

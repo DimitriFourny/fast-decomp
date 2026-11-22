@@ -158,8 +158,8 @@ pub struct ClassCounts {
     pub edges_rtti: u64,
     pub edges_likely: u64,
     /// Slots by kind: introduced, override, inherited, pure, destructor, deleting destructor,
-    /// thunk.
-    pub methods: [u64; 7],
+    /// thunk, unknown.
+    pub methods: [u64; 8],
     /// Slots whose function is one body in unrelated classes.
     pub folded: u64,
     pub constructors: u64,
@@ -591,7 +591,7 @@ impl RunStats {
             let m = &c.methods;
             let _ = writeln!(
                 s,
-                "classes: {} ({} with RTTI, {} only as bases) with {} vtables; base edges {} rtti, {} likely; slots: {} introduced, {} override, {} inherited, {} pure, {} destructor, {} deleting, {} thunk ({} folded); {} constructor and {} destructor candidates; {} sizes; {} functions named; {:.1} ms",
+                "classes: {} ({} with RTTI, {} only as bases) with {} vtables; base edges {} rtti, {} likely; slots: {} introduced, {} override, {} inherited, {} pure, {} destructor, {} deleting, {} thunk, {} unknown ({} folded); {} constructor and {} destructor candidates; {} sizes; {} functions named; {:.1} ms",
                 c.classes,
                 c.with_rtti,
                 c.rtti_only,
@@ -605,6 +605,7 @@ impl RunStats {
                 m[4],
                 m[5],
                 m[6],
+                m[7],
                 c.folded,
                 c.constructors,
                 c.destructors,
@@ -835,7 +836,8 @@ impl RunStats {
             j.u64_field("tables", c.tables);
             j.u64_field("edges_rtti", c.edges_rtti);
             j.u64_field("edges_likely", c.edges_likely);
-            for (name, n) in ["introduced", "override", "inherited", "pure", "destructor", "deleting_destructor", "thunk"]
+            for (name, n) in
+                ["introduced", "override", "inherited", "pure", "destructor", "deleting_destructor", "thunk", "unknown"]
                 .iter()
                 .zip(c.methods)
             {

@@ -61,7 +61,7 @@ fn main() {
         s.classes, s.with_rtti, s.rtti_only, s.tables, s.construction_tables, s.duplicate_tables
     );
     println!("edges rtti {} likely {}; cycles broken {}; rtti records rejected {}", s.edges_rtti, s.edges_likely, s.cycles_broken, s.rtti_rejected);
-    let kinds = ["introduced", "override", "inherited", "pure", "destructor", "deleting", "thunk"];
+    let kinds = ["introduced", "override", "inherited", "pure", "destructor", "deleting", "thunk", "unknown"];
     let methods: Vec<String> = kinds.iter().zip(s.methods).map(|(k, n)| format!("{k} {n}")).collect();
     println!("slots: {}; folded {}", methods.join(", "), s.folded_slots);
     println!(
@@ -153,11 +153,18 @@ fn main() {
         }
     }
     if let Some(at) = flag("--table").and_then(|v| u64::from_str_radix(v.trim_start_matches("0x"), 16).ok()) {
-        for t in vtables.tables.iter().filter(|t| t.va.abs_diff(at) < 0x100) {
+        for t in vtables.tables.iter().filter(|t| t.va.abs_diff(at) < 0x200) {
             println!("table {:#x} len {} ott {} ti {:#x} evidence {:?} class {:?}", t.va, t.len, t.offset_to_top, t.typeinfo, t.evidence, t.class);
         }
         for k in 0..6u64 {
             println!("  word {:#x}: {:?}", at - 16 + 8 * k, view.word(at - 16 + 8 * k));
+        }
+        if let Some(fd_data::Word::Slot(ti)) = view.word(at - 8) {
+            println!("  typeinfo {ti:#x}: {:?} {:?}", view.word(ti), view.word(ti + 8));
+            if let Some(fd_data::Word::Slot(name)) = view.word(ti + 8) {
+                let bytes = view.bytes_from(name);
+                println!("  name {:?} len {:?}", String::from_utf8_lossy(&bytes[..bytes.len().min(40)]), fd_data::vtables::type_name_len(bytes));
+            }
         }
     }
     if args.iter().any(|a| a == "--truth") {

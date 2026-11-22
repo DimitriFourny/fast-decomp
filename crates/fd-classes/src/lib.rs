@@ -181,6 +181,10 @@ pub enum MethodKind {
     DeletingDestructor,
     /// A thunk that adjusts `this` and jumps to `target` (a secondary table's entry).
     Thunk,
+    /// The slot of a base subobject whose own table is not in the image: whether the function
+    /// is the base's or an override cannot be told (an Itanium thunk the compiler merged with a
+    /// copy of its target looks like any function).
+    Unknown,
 }
 
 impl MethodKind {
@@ -193,6 +197,7 @@ impl MethodKind {
             MethodKind::Destructor => "destructor",
             MethodKind::DeletingDestructor => "deleting-destructor",
             MethodKind::Thunk => "thunk",
+            MethodKind::Unknown => "unknown",
         }
     }
 }
@@ -346,7 +351,7 @@ pub struct Stats {
     pub edges_rtti: u64,
     pub edges_likely: u64,
     /// Methods by kind, in [`MethodKind`] order.
-    pub methods: [u64; 7],
+    pub methods: [u64; 8],
     pub folded_slots: u64,
     pub constructors: u64,
     pub destructors: u64,

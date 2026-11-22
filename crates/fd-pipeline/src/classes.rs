@@ -191,6 +191,13 @@ pub(crate) fn write_header_lines(out: &mut String, session: &Session, entry: Va)
                     let _ = write!(out, " of its table at +{:#x}", key.1);
                 }
                 let owner_slot = classes.table(owner, key.1).and_then(|ot| classes.slots(ot).get(slot as usize)).copied().unwrap_or(*s);
+                // A destructor slot is said by the destructor line.
+                if matches!(owner_slot.kind, MethodKind::Destructor | MethodKind::DeletingDestructor)
+                    && classes.roles(entry.0).any(|r| matches!(r, Role::Structor(_)))
+                {
+                    lines -= 1;
+                    continue;
+                }
                 match owner_slot.kind {
                     MethodKind::Introduced => out.push_str(", introduced"),
                     MethodKind::Override => {
