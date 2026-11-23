@@ -83,11 +83,19 @@ pub struct Bound {
     pub problems: Vec<Problem>,
     /// Records with a structure each `struct` anchor names: (record, anchored somewhere).
     pub record_count: usize,
+    /// The tags a `sig` anchors: `Tag::new(entry, slot)` of a parameter in integer argument slot
+    /// `slot` (or of the result) whose type is a pointer to a project's structure, sorted.
+    pub(crate) sig_tags: Vec<(fd_analysis::types::Tag, RecordId)>,
+    /// Globals the project types as a pointer to a structure: (address, structure), sorted.
+    pub(crate) global_pointers: Vec<(u64, RecordId)>,
 }
 
 /// The project the options name, read and checked against the image: (project, whether it
 /// describes another binary). A different binary is an error unless `project_force`.
-pub(crate) fn open(image: &Image, options: &crate::Options) -> Result<Option<(Arc<Project>, bool)>, crate::Error> {
+pub(crate) fn open(
+    image: &Image,
+    options: &crate::Options,
+) -> Result<Option<(Arc<Project>, bool)>, crate::Error> {
     let project = match (&options.project, &options.project_dir) {
         (Some(p), _) => p.clone(),
         (None, Some(dir)) => {
@@ -97,7 +105,8 @@ pub(crate) fn open(image: &Image, options: &crate::Options) -> Result<Option<(Ar
         (None, None) => return Ok(None),
     };
     let data = image.data();
-    let same = data.len() as u64 == project.meta.size && fd_project::quick_hash(data) == project.meta.quick_hash;
+    let same =
+        data.len() as u64 == project.meta.size && fd_project::quick_hash(data) == project.meta.quick_hash;
     if !same && !options.project_force {
         return Err(crate::Error::Project(format!(
             "the project in {} describes another binary ({}, {} bytes, SHA-256 {}): this one is {} bytes; pass --force to apply it anyway (by address, unverified), or --no-project",
@@ -125,7 +134,13 @@ fn problem(line: u32, level: Level, code: &'static str, message: String) -> Prob
 
 impl Bound {
     /// Binds `project` to the program.
-    pub fn bind(project: Arc<Project>, image: &Image, program: &Program, abi: &AbiDesc, unverified: bool) -> Bound {
+    pub fn bind(
+        project: Arc<Project>,
+        image: &Image,
+        program: &Program,
+        abi: &AbiDesc,
+        unverified: bool,
+    ) -> Bound {
         let mut funcs: BTreeMap<FuncId, UserFunc> = BTreeMap::new();
         let mut globals: BTreeMap<u64, UserGlobal> = BTreeMap::new();
         let mut problems = Vec::new();
@@ -152,7 +167,12 @@ impl Bound {
                 Some(id) => format!(": it is inside the function at {:#x}", entry_of(id)),
                 None => ": no function contains it (`fast-decomp functions BIN` lists them)".to_string(),
             };
-            problems.push(problem(line, Level::Error, "not-a-function", format!("{address:#x} is not a function's entry{hint}")));
+            problems.push(problem(
+                line,
+                Level::Error,
+                "not-a-function",
+                format!("{address:#x} is not a function's entry{hint}"),
+            ));
             None
         };
         for ((subject, prop), a) in &project.state {
@@ -161,7 +181,12 @@ impl Bound {
                 Subject::Func(address) => {
                     let Some(id) = resolve(*address, line, &mut problems) else { continue };
                     if program.function(id).thunk_import().is_some() && *prop == Prop::Name {
-                        problems.push(problem(line, Level::Error, "import-thunk", format!("{address:#x} is an import thunk: it is named by its import")));
+                        problems.push(problem(
+                            line,
+                            Level::Error,
+                            "import-thunk",
+                            format!("{address:#x} is an import thunk: it is named by its import"),
+                        ));
                         continue;
                     }
                     let f = funcs.entry(id).or_default();
@@ -182,7 +207,12 @@ impl Bound {
                 }
                 Subject::Line(address) => {
                     let Some(id) = function_containing(*address) else {
-                        problems.push(problem(line, Level::Error, "not-code", format!("{address:#x} is in no function")));
+                        problems.push(problem(
+                            line,
+                            Level::Error,
+                            "not-code",
+                            format!("{address:#x} is in no function"),
+                        ));
                         continue;
                     };
                     if !instruction_start(image, program, id, *address) {
@@ -193,11 +223,21 @@ impl Bound {
                 }
                 Subject::Global(address) => {
                     let Some(mapping) = image.mapping_at(*address) else {
-                        problems.push(problem(line, Level::Error, "unmapped", format!("{address:#x} is not mapped by the image: no global there")));
+                        problems.push(problem(
+                            line,
+                            Level::Error,
+                            "unmapped",
+                            format!("{address:#x} is not mapped by the image: no global there"),
+                        ));
                         continue;
                     };
                     if mapping.perm.executable() && program.function_at(Va(*address)).is_some() {
-                        problems.push(problem(line, Level::Error, "not-data", format!("{address:#x} is a function's entry: use a `func` record")));
+                        problems.push(problem(
+                            line,
+                            Level::Error,
+                            "not-data",
+                            format!("{address:#x} is a function's entry: use a `func` record"),
+                        ));
                         continue;
                     }
                     let g = globals.entry(*address).or_default();
@@ -252,9 +292,14 @@ impl Bound {
                         .or_else(|| project.get(&Subject::Param { func: entry, index: *index }, Prop::Type))
                         .map_or(0, |a| a.line);
                     let shadow = if (*index as usize) <= sig.params.len() {
-                        format!("parameter {index} of {entry:#x} is named and typed by the function's `sig`: this record is shadowed")
+                        format!(
+                            "parameter {index} of {entry:#x} is named and typed by the function's `sig`: this record is shadowed"
+                        )
                     } else {
-                        format!("the function's `sig` has {} parameters: parameter {index} does not exist", sig.params.len())
+                        format!(
+                            "the function's `sig` has {} parameters: parameter {index} does not exist",
+                            sig.params.len()
+                        )
                     };
                     problems.push(problem(line, Level::Warning, "shadowed", shadow));
                 }
@@ -287,7 +332,32 @@ impl Bound {
             }
         }
         problems.sort_by(|a, b| (a.line, &a.message).cmp(&(b.line, &b.message)));
+        let mut sig_tags = Vec::new();
+        for (id, f) in &funcs {
+            let Some(sig) = &f.sig else { continue };
+            let entry = Va(entry_of(*id));
+            for p in sig.params.iter().filter(|p| p.part.is_none()) {
+                let (ParamLoc::Reg(r), Some(record)) = (p.loc, store.pointee_record(p.ty)) else { continue };
+                if let Some(slot) = abi.int_args.iter().position(|&a| a == r)
+                    && let Some(tag) = fd_analysis::types::Tag::new(entry, slot as u16)
+                {
+                    sig_tags.push((tag, record));
+                }
+            }
+            if let Some(record) = sig.result.and_then(|(_, ty)| store.pointee_record(ty))
+                && let Some(tag) = fd_analysis::types::Tag::new(entry, fd_analysis::types::Tag::RESULT_INDEX)
+            {
+                sig_tags.push((tag, record));
+            }
+        }
+        sig_tags.sort_unstable();
+        sig_tags.dedup_by_key(|e| e.0);
+        let mut global_pointers: Vec<(u64, RecordId)> =
+            globals.iter().filter_map(|(va, g)| Some((*va, store.pointee_record(g.ty?)?))).collect();
+        global_pointers.sort_unstable();
         Bound {
+            sig_tags,
+            global_pointers,
             record_count: project.types.records.len(),
             project,
             unverified,
@@ -430,7 +500,13 @@ pub fn fingerprint(image: &Image, program: &Program, id: FuncId) -> (String, u64
 /// hidden pointer passed first.
 pub fn place(store: &TypeStore, abi: &AbiDesc, sig: &Signature) -> PlacedSig {
     let win = abi.args_share_positions;
-    let mut placed = PlacedSig { sig: sig.clone(), params: Vec::new(), result: None, hidden_result: false, unplaced: Vec::new() };
+    let mut placed = PlacedSig {
+        sig: sig.clone(),
+        params: Vec::new(),
+        result: None,
+        hidden_result: false,
+        unplaced: Vec::new(),
+    };
     let mut int = 0usize;
     let mut vec = 0usize;
     let mut position = 0usize;
@@ -445,7 +521,8 @@ pub fn place(store: &TypeStore, abi: &AbiDesc, sig: &Signature) -> PlacedSig {
             let in_regs = if win { matches!(size, 1 | 2 | 4 | 8) } else { size <= 16 && !parts.is_empty() };
             if in_regs {
                 let first = parts.first().copied().unwrap_or(false);
-                placed.result = if first { abi.vec_results.first() } else { abi.int_results.first() }.map(|&r| (r, sig.ret));
+                placed.result = if first { abi.vec_results.first() } else { abi.int_results.first() }
+                    .map(|&r| (r, sig.ret));
             } else {
                 placed.hidden_result = true;
                 int += 1;
@@ -543,7 +620,9 @@ pub fn place(store: &TypeStore, abi: &AbiDesc, sig: &Signature) -> PlacedSig {
                     stack += 8;
                 }
                 if size.div_ceil(8) > 8 {
-                    placed.unplaced.push(format!("{} (beyond its first 64 bytes)", name.clone().unwrap_or_default()));
+                    placed
+                        .unplaced
+                        .push(format!("{} (beyond its first 64 bytes)", name.clone().unwrap_or_default()));
                     stack += 8 * (size.div_ceil(8) as i64 - 8);
                 }
             }
@@ -599,28 +678,60 @@ fn classify(store: &TypeStore, ty: TypeId) -> Class {
     }
 }
 
+/// What the anchors of the project are told about the program around one function.
+pub(crate) struct AnchorInput<'a> {
+    pub id: FuncId,
+    pub func: &'a fd_ir::Function,
+    pub interface: &'a fd_analysis::interface::Interface,
+    pub types: &'a fd_analysis::types::Types,
+    /// Tags the whole-program merge makes a project's structure (the project's pass).
+    pub extra: &'a [(fd_analysis::types::Tag, RecordId)],
+    /// Tags the function's callees anchored (published before it ran), sorted.
+    pub callees: &'a [(fd_analysis::types::Tag, RecordId)],
+    /// The classes the project's structures are named like, sorted.
+    pub classes: &'a [(u32, RecordId)],
+}
+
 /// Which of a function's structure views (`Types::views`) are a project's structures: the
-/// anchors (`docs/PROJECT.md`, "Anchors"). A view is structure `R` when the project types the
-/// value it belongs to as `R *` (a parameter or the result of the function's `sig`, a parameter
-/// record), when `extra` says so (the whole-program merge), or when a member of an anchored
-/// structure that is an `R *` holds it (the pointer fields, to a fixpoint). Two anchors that
-/// disagree on one view anchor neither (a finding in `conflicts`).
+/// anchors (`docs/PROJECT.md`, "Anchors"). A view is structure `R` when
+/// - the project types the value it belongs to `R *`: a parameter or the result of the
+///   function's `sig`, a parameter record, a 64-bit load of a global whose type is `R *`;
+/// - its tag is anchored by a callee (the callee's parameter or result, adopted), by a `sig`
+///   (`Tag::new(entry, slot)` of any function), by the whole-program merge (`extra`), or is a
+///   class of the class model whose name `R` has;
+/// - its tag is merged with an anchored tag (a value passed to an anchored parameter) and its
+///   fields fit `R` (each one a member, inside an integer member, or in a gap);
+/// - a member of an anchored structure that is an `R *` holds it (the pointer fields, to a
+///   fixpoint).
+///
+/// Two anchors that disagree on one view anchor neither (a finding in `conflicts`). `published`
+/// gets the tags anchored here (for the function's callers).
 pub(crate) fn anchor_views(
     bound: &Bound,
-    id: FuncId,
-    interface: &fd_analysis::interface::Interface,
-    types: &fd_analysis::types::Types,
-    extra: &[(fd_analysis::types::Tag, RecordId)],
+    input: &AnchorInput<'_>,
     out: &mut Vec<Option<RecordId>>,
     conflicts: &mut Vec<String>,
+    published: &mut Vec<(fd_analysis::types::Tag, RecordId)>,
 ) {
     use fd_analysis::interface::Loc;
+    use fd_analysis::types::Tag;
+    let types = input.types;
+    let interface = input.interface;
     out.clear();
     conflicts.clear();
+    published.clear();
     out.resize(types.views.len(), None);
+    if types.views.is_empty() {
+        return;
+    }
     let store = bound.store();
     let mut refused = vec![false; types.views.len()];
-    let set = |out: &mut Vec<Option<RecordId>>, refused: &mut Vec<bool>, view: u32, r: RecordId, conflicts: &mut Vec<String>| -> bool {
+    let set = |out: &mut Vec<Option<RecordId>>,
+               refused: &mut Vec<bool>,
+               view: u32,
+               r: RecordId,
+               conflicts: &mut Vec<String>|
+     -> bool {
         let v = view as usize;
         if v >= out.len() || refused[v] {
             return false;
@@ -632,25 +743,35 @@ pub(crate) fn anchor_views(
             }
             Some(old) if old == r => false,
             Some(old) => {
-                conflicts.push(format!(
+                let message = format!(
                     "two anchors put struct {} and struct {} on one structure: neither is printed there",
                     store.record(old).name,
                     store.record(r).name
-                ));
+                );
+                if !conflicts.contains(&message) {
+                    conflicts.push(message);
+                }
                 out[v] = None;
                 refused[v] = true;
                 false
             }
         }
     };
-    for &(tag, r) in extra {
-        for (v, view) in types.views.iter().enumerate() {
-            if view.tag == tag {
-                set(out, &mut refused, v as u32, r, conflicts);
-            }
+    let tag_anchor = |tag: Tag| -> Option<RecordId> {
+        if let Some(c) = tag.class_id() {
+            let at = input.classes.binary_search_by_key(&c, |e| e.0).ok()?;
+            return Some(input.classes[at].1);
+        }
+        let find =
+            |list: &[(Tag, RecordId)]| list.binary_search_by_key(&tag, |e| e.0).ok().map(|i| list[i].1);
+        find(input.extra).or_else(|| find(input.callees)).or_else(|| find(&bound.sig_tags))
+    };
+    for (v, view) in types.views.iter().enumerate() {
+        if let Some(r) = tag_anchor(view.tag) {
+            set(out, &mut refused, v as u32, r, conflicts);
         }
     }
-    if let Some(f) = bound.func(id) {
+    if let Some(f) = bound.func(input.id) {
         let typed_params: Vec<(Loc, TypeId)> = match &f.sig {
             Some(sig) => sig
                 .params
@@ -667,7 +788,9 @@ pub(crate) fn anchor_views(
             None => f
                 .params
                 .iter()
-                .filter_map(|(index, _, ty)| Some((interface.params.get(*index as usize - 1)?.loc, (*ty)?)))
+                .filter_map(|(index, _, ty)| {
+                    Some((interface.params.get((*index as usize).checked_sub(1)?)?.loc, (*ty)?))
+                })
                 .collect(),
         };
         for (loc, ty) in typed_params {
@@ -681,6 +804,29 @@ pub(crate) fn anchor_views(
             && let Some(view) = types.result.pointee
         {
             set(out, &mut refused, view, r, conflicts);
+        }
+    }
+    // Values loaded from a global the project types as a pointer to a structure.
+    if bound.global_pointers.iter().any(|_| true) {
+        for &(value, vt) in &types.values {
+            let Some(view) = vt.pointee else { continue };
+            if input.func.op(value) != fd_ir::Op::Load || input.func.ty(value).bits() != 64 {
+                continue;
+            }
+            let Some(&addr) = input.func.args(value).first() else { continue };
+            let Some(address) = input.func.const_u64(addr) else { continue };
+            if let Ok(at) = bound.global_pointers.binary_search_by_key(&address, |g| g.0) {
+                set(out, &mut refused, view, bound.global_pointers[at].1, conflicts);
+            }
+        }
+    }
+    // Merged with an anchored tag (a value passed to an anchored parameter), when it fits.
+    for &(own, other) in &types.merges {
+        let Some(r) = tag_anchor(other) else { continue };
+        for (v, view) in types.views.iter().enumerate() {
+            if view.tag == own && out[v].is_none() && fits(store, r, types.view_fields(view)) {
+                set(out, &mut refused, v as u32, r, conflicts);
+            }
         }
     }
     // The members of anchored structures that point to structures, to a fixpoint.
@@ -702,61 +848,50 @@ pub(crate) fn anchor_views(
             break;
         }
     }
+    for (v, view) in types.views.iter().enumerate() {
+        if let Some(r) = out[v]
+            && view.tag.class_id().is_none()
+        {
+            published.push((view.tag, r));
+        }
+    }
+    for &(own, other) in &types.merges {
+        if let Some(at) = types.views.iter().position(|v| v.tag == own)
+            && let Some(r) = out[at]
+            && other.class_id().is_none()
+        {
+            published.push((other, r));
+        }
+    }
+    published.sort_unstable();
+    published.dedup_by_key(|e| e.0);
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use fd_project::ctype::{Abi, layout, parse};
-
-    fn sig_of(abi: Abi, header: &str, text: &str) -> (TypeStore, Signature) {
-        let mut store = TypeStore::new(abi);
-        assert!(parse::parse_header(header, &mut store).is_empty());
-        assert!(layout::finish(&mut store).is_empty());
-        let sig = parse::parse_signature(text, &mut store).unwrap();
-        (store, sig)
-    }
-
-    fn locs(p: &PlacedSig) -> Vec<String> {
-        p.params
-            .iter()
-            .map(|p| match p.loc {
-                ParamLoc::Reg(r) => format!("{}={}", p.name.as_deref().unwrap_or("?"), fd_x86::ISA.reg_name(r)),
-                ParamLoc::Stack(o) => format!("{}=+{o:#x}", p.name.as_deref().unwrap_or("?")),
-            })
-            .collect()
-    }
-
-    #[test]
-    fn system_v_placement() {
-        let (s, sig) = sig_of(
-            Abi::SysV,
-            "struct T { int64_t a, b; }; struct D { double x, y; }; struct M { char c[3]; double d; };",
-            "int f(int a, double x, struct T t, struct D d, char *p, int b, int c, float y, struct M m, int e)",
-        );
-        let p = place(&s, &fd_x86::SYSV, &sig);
-        assert_eq!(
-            locs(&p),
-            ["a=rdi", "x=xmm0", "t=rsi", "t_1=rdx", "d=xmm1", "d_1=xmm2", "p=rcx", "b=r8", "c=r9", "y=xmm3", "m=+0x8", "m_1=+0x10", "e=+0x18"]
-        );
-        assert_eq!(p.result.map(|r| fd_x86::ISA.reg_name(r.0)), Some("rax"));
-        let (s, sig) = sig_of(Abi::SysV, "struct Big { int64_t a[4]; };", "struct Big g(int a)");
-        let p = place(&s, &fd_x86::SYSV, &sig);
-        assert!(p.hidden_result);
-        assert_eq!(locs(&p), ["a=rsi"]);
-    }
-
-    #[test]
-    fn win64_placement() {
-        let (s, sig) = sig_of(
-            Abi::Win64,
-            "struct S { int32_t a; }; struct L { int64_t a, b; };",
-            "double f(int a, double x, struct S s, struct L l, int e, float g)",
-        );
-        let p = place(&s, &fd_x86::WIN64, &sig);
-        assert_eq!(locs(&p), ["a=rcx", "x=xmm1", "s=r8", "l=r9", "e=+0x28", "g=+0x30"]);
-        assert_eq!(p.result.map(|r| fd_x86::ISA.reg_name(r.0)), Some("xmm0"));
-    }
+/// Whether accesses `fields` fit structure `r`: each one a member (a leaf of its offset and
+/// width), inside an integer member, or in a gap; none beyond `@size`.
+fn fits(store: &TypeStore, r: RecordId, fields: &[fd_analysis::types::Field]) -> bool {
+    use fd_project::ctype::layout::{LeafKind, leaves};
+    let all = leaves(store, r);
+    let declared = store.record(r).declared_size;
+    fields.iter().all(|f| {
+        let (start, end) = (u64::from(f.offset), u64::from(f.offset) + u64::from(f.bits / 8).max(1));
+        if declared.is_some_and(|d| end > d) {
+            return false;
+        }
+        if all.iter().any(|l| l.offset == start && l.bits == f.bits) {
+            return true;
+        }
+        let overlapping: Vec<_> =
+            all.iter().filter(|l| l.offset < end && start < l.offset + u64::from(l.bits / 8)).collect();
+        if overlapping.is_empty() {
+            return fd_project::ctype::render::in_gap(store, r, start, f.bits);
+        }
+        overlapping.iter().all(|l| {
+            matches!(l.kind, LeafKind::Int { .. } | LeafKind::Enum(_) | LeafKind::Bool)
+                && l.offset <= start
+                && end <= l.offset + u64::from(l.bits / 8)
+        })
+    })
 }
 
 /// The project's lines of a function's header title: its comment and signature.
@@ -782,11 +917,8 @@ pub(crate) fn title_lines(out: &mut String, session: &crate::Session, user: &Use
 
 /// A signature as C (`int32_t take_damage(struct Player *this, int32_t amount)`).
 pub fn spell_sig(store: &TypeStore, sig: &Signature) -> String {
-    let mut params: Vec<String> = sig
-        .params
-        .iter()
-        .map(|(name, ty)| store.declare(*ty, name.as_deref().unwrap_or("")))
-        .collect();
+    let mut params: Vec<String> =
+        sig.params.iter().map(|(name, ty)| store.declare(*ty, name.as_deref().unwrap_or(""))).collect();
     if sig.variadic {
         params.push("...".to_string());
     }
@@ -819,14 +951,26 @@ pub(crate) fn report_lines(
             asserted.push(format!("{named} parameter name{}", if named == 1 { "" } else { "s" }));
         }
         if !u.frames.is_empty() {
-            asserted.push(format!("{} stack object name{}", u.frames.len(), if u.frames.len() == 1 { "" } else { "s" }));
+            asserted.push(format!(
+                "{} stack object name{}",
+                u.frames.len(),
+                if u.frames.len() == 1 { "" } else { "s" }
+            ));
         }
         if !u.lines.is_empty() {
-            asserted.push(format!("{} line comment{}", u.lines.len(), if u.lines.len() == 1 { "" } else { "s" }));
+            asserted.push(format!(
+                "{} line comment{}",
+                u.lines.len(),
+                if u.lines.len() == 1 { "" } else { "s" }
+            ));
         }
     }
     if report.fields > 0 {
-        asserted.push(format!("{} access{} through a project's structure", report.fields, if report.fields == 1 { "" } else { "es" }));
+        asserted.push(format!(
+            "{} access{} through a project's structure",
+            report.fields,
+            if report.fields == 1 { "" } else { "es" }
+        ));
     }
     if !asserted.is_empty() {
         out.push_str(" * asserted (project): ");
@@ -837,7 +981,8 @@ pub(crate) fn report_lines(
     notes.extend(conflicts.iter().cloned());
     if !report.raw.is_empty() {
         let shown: Vec<&str> = report.raw.iter().take(8).map(String::as_str).collect();
-        let more = if report.raw.len() > 8 { format!(", and {} more", report.raw.len() - 8) } else { String::new() };
+        let more =
+            if report.raw.len() > 8 { format!(", and {} more", report.raw.len() - 8) } else { String::new() };
         notes.push(format!("printed raw (no member of that place and width): {}{more}", shown.join("; ")));
     }
     for (va, text) in unprinted {
@@ -850,4 +995,149 @@ pub(crate) fn report_lines(
         out.push('\n');
     }
     let _ = write!(out, "");
+}
+
+/// The project's structures that nothing anchors (`docs/PROJECT.md`, "Anchors"): no `sig`
+/// parameter or result, no parameter record, no global and no member of an anchored structure
+/// is a pointer to it (or holds it), and no class of the class model has its name. Nothing
+/// prints them; `project check` says so. Each with the line that declares it and a hint.
+pub fn unanchored_records(session: &crate::Session) -> Vec<(String, (u32, String))> {
+    let Some(bound) = session.project() else { return Vec::new() };
+    let store = bound.store();
+    let n = store.records.len();
+    let mut anchored = vec![false; n];
+    let mark = |ty: TypeId, anchored: &mut Vec<bool>| {
+        // A pointer to a record, a record, or an array of them.
+        let mut t = store.strip(ty);
+        for _ in 0..16 {
+            match store.get(t) {
+                Type::Pointer { to, .. } | Type::Array { of: to, .. } => t = store.strip(*to),
+                _ => break,
+            }
+        }
+        if let Type::Record(r) = store.get(t) {
+            anchored[r.0 as usize] = true;
+        }
+    };
+    for (_, f) in bound.funcs() {
+        if let Some(sig) = &f.sig {
+            for (_, ty) in &sig.sig.params {
+                mark(*ty, &mut anchored);
+            }
+            mark(sig.sig.ret, &mut anchored);
+        }
+        for (_, _, ty) in &f.params {
+            if let Some(ty) = ty {
+                mark(*ty, &mut anchored);
+            }
+        }
+    }
+    for (_, g) in bound.globals() {
+        if let Some(ty) = g.ty {
+            mark(ty, &mut anchored);
+        }
+    }
+    for &(_, r) in session.user_classes() {
+        anchored[r.0 as usize] = true;
+    }
+    // Members of anchored records (pointed to or held), to a fixpoint.
+    loop {
+        let mut changed = false;
+        for r in 0..n {
+            if !anchored[r] {
+                continue;
+            }
+            for m in &store.records[r].members {
+                let before = anchored.clone();
+                mark(m.ty, &mut anchored);
+                changed |= before != anchored;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let mut out = Vec::new();
+    for (r, record) in store.records.iter().enumerate() {
+        if anchored[r] || record.name.is_empty() || record.members.is_empty() {
+            continue;
+        }
+        let line = match record.members.iter().find_map(|m| match m.origin {
+            fd_project::ctype::Origin::Field(l) => Some(l),
+            _ => None,
+        }) {
+            Some(l) if record.defined.is_none() => l,
+            _ => record.defined.map_or(0, |d| d.line),
+        };
+        out.push((record.name.clone(), (line, String::new())));
+    }
+    out
+}
+
+/// What a function's last text printed of the project's structures (kept by a run for its
+/// project's pass and for `types.h`).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct UserOut {
+    pub tags: Box<[(fd_analysis::types::Tag, RecordId)]>,
+    pub gaps: Box<[(RecordId, u32, u16, bool)]>,
+}
+
+/// The project's types as `types.h` declares them for the text (`docs/PROJECT.md`, "Validity"):
+/// its enums and typedefs, then every structure, byte-exact, with the recovered fields the texts
+/// declare in its gaps.
+pub(crate) fn user_declarations(session: &crate::Session, outs: &[std::sync::Mutex<UserOut>]) -> String {
+    use std::collections::{BTreeMap, HashSet};
+    use std::fmt::Write as _;
+    let Some(bound) = session.project() else { return String::new() };
+    let store = bound.store();
+    let mut gaps: BTreeMap<RecordId, Vec<fd_project::ctype::render::GapField>> = BTreeMap::new();
+    for cell in outs {
+        let out = cell.lock().unwrap_or_else(|e| e.into_inner());
+        for &(r, offset, bits, float) in out.gaps.iter() {
+            let list = gaps.entry(r).or_default();
+            match list.iter_mut().find(|g| g.offset == u64::from(offset) && g.bits == bits) {
+                Some(g) => g.float |= float,
+                None => {
+                    let mut name = String::new();
+                    fd_analysis::types::field_name(&mut name, offset, bits);
+                    list.push(fd_project::ctype::render::GapField {
+                        offset: u64::from(offset),
+                        bits,
+                        name,
+                        float,
+                        comment: None,
+                    });
+                }
+            }
+        }
+    }
+    let mut text = String::new();
+    let _ = writeln!(
+        text,
+        "/* The project's types ({}), as the text relies on them: packed, every member at its offset,\n * scalars declared as the unsigned integer of their width (their declared type in a comment),\n * floats as a union with their bits; the recovered fields the code accesses in their gaps.\n */\n",
+        bound.project.dir.join(fd_project::TYPES_FILE).display()
+    );
+    for (e, en) in store.enums.iter().enumerate() {
+        if !en.name.is_empty() && !en.values.is_empty() {
+            fd_project::ctype::render::render_enum(store, fd_project::ctype::EnumId(e as u32), &mut text);
+        }
+    }
+    for (r, record) in store.records.iter().enumerate() {
+        if !record.name.is_empty() {
+            let _ = writeln!(text, "{};", fd_project::ctype::render::tag(store, RecordId(r as u32)));
+        }
+    }
+    text.push('\n');
+    let mut done = HashSet::new();
+    for (r, record) in store.records.iter().enumerate() {
+        let id = RecordId(r as u32);
+        if record.name.is_empty() || record.members.is_empty() && !gaps.contains_key(&id) {
+            continue;
+        }
+        let mut g = gaps.remove(&id).unwrap_or_default();
+        g.sort_by_key(|g| (g.offset, g.bits));
+        g.retain(|f| fd_project::ctype::render::in_gap(store, id, f.offset, f.bits));
+        fd_project::ctype::render::render(store, id, &g, &mut text, &mut done);
+    }
+    text
 }

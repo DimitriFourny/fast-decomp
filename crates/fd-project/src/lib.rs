@@ -171,7 +171,8 @@ impl Meta {
 /// 20 ms for 133 MB): what every command compares against `project.toml` to know the project
 /// is this binary's. Not cryptographic; SHA-256 is the identity `init` and `check` verify.
 pub fn quick_hash(data: &[u8]) -> String {
-    const K: [u64; 4] = [0x9e37_79b9_7f4a_7c15, 0xc2b2_ae3d_27d4_eb4f, 0x1656_67b1_9e37_79f9, 0x27d4_eb2f_1656_67c5];
+    const K: [u64; 4] =
+        [0x9e37_79b9_7f4a_7c15, 0xc2b2_ae3d_27d4_eb4f, 0x1656_67b1_9e37_79f9, 0x27d4_eb2f_1656_67c5];
     let mut h = [K[0] ^ data.len() as u64, K[1], K[2], K[3]];
     let mut chunks = data.chunks_exact(32);
     for chunk in &mut chunks {
@@ -815,8 +816,13 @@ not json
             compact,
             "{\"func\":\"0x10\",\"name\":\"a2\",\"comment\":\"first\"}\n{\"global\":\"0x30\",\"name\":\"g\",\"type\":\"int32_t\"}\n{\"field\":{\"struct\":\"P\",\"offset\":\"0x4\"},\"name\":\"hp\",\"type\":\"int32_t\"}\n"
         );
-        let again =
-            Project::from_texts(PathBuf::from("."), meta(), Abi::SysV, "struct P { int32_t id; int32_t h; };", &compact);
+        let again = Project::from_texts(
+            PathBuf::from("."),
+            meta(),
+            Abi::SysV,
+            "struct P { int32_t id; int32_t h; };",
+            &compact,
+        );
         assert_eq!(again.compacted(), compact);
         assert_eq!(again.state, {
             let mut s = p.state.clone();

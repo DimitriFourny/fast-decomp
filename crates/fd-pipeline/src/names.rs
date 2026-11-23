@@ -553,7 +553,10 @@ impl NameTable {
                 && record != NONE
             {
                 let entry = program.function(id).entry().0;
-                let old = self.override_at(entry).map(str::to_string).or_else(|| self.forms(record).map(|f| f.ident.to_string()));
+                let old = self
+                    .override_at(entry)
+                    .map(str::to_string)
+                    .or_else(|| self.forms(record).map(|f| f.ident.to_string()));
                 if let Some(old) = old {
                     self.taken.remove(&hash_str(&old));
                 }
@@ -579,7 +582,10 @@ impl NameTable {
             let wanted = ident.clone();
             let mut candidate = unreserved(ident.clone());
             if candidate != wanted {
-                this.user_issues.push((line, format!("`{wanted}` is a name the decompiled text uses itself: printed as `{candidate}`")));
+                this.user_issues.push((
+                    line,
+                    format!("`{wanted}` is a name the decompiled text uses itself: printed as `{candidate}`"),
+                ));
             }
             if !this.taken.insert(hash_str(&candidate)) {
                 let base = candidate.clone();
@@ -601,7 +607,14 @@ impl NameTable {
             let ident_span = spell(self, display, line);
             let raw = self.push_text(display);
             let record = self.records.len() as u32;
-            self.records.push(Record { raw, full: raw, short: raw, ident: ident_span, scheme: Scheme::Plain, kind: Kind::FUNCTION });
+            self.records.push(Record {
+                raw,
+                full: raw,
+                short: raw,
+                ident: ident_span,
+                scheme: Scheme::Plain,
+                kind: Kind::FUNCTION,
+            });
             if let Some(slot) = self.functions.get_mut(id.index()) {
                 self.replaced.push((id.index() as u32, slot.0, slot.1));
                 *slot = (record, Some(NameSource::User));
@@ -612,7 +625,14 @@ impl NameTable {
             let ident_span = spell(self, display, line);
             let raw = self.push_text(display);
             let record = self.records.len() as u32;
-            self.records.push(Record { raw, full: raw, short: raw, ident: ident_span, scheme: Scheme::Plain, kind: Kind::empty() });
+            self.records.push(Record {
+                raw,
+                full: raw,
+                short: raw,
+                ident: ident_span,
+                scheme: Scheme::Plain,
+                kind: Kind::empty(),
+            });
             self.user_data.push((va, record));
         }
         self.user_data.sort_unstable_by_key(|e| e.0);

@@ -661,6 +661,8 @@ fn facts_and_names() {
         notes: &["a note"],
         size: Some(42),
         variadic: false,
+        comments: &[],
+        frame_names: &[],
     };
     let text = support::emit_with(WITH_FACTS, &facts, &TestNames, EmitOptions::default());
     assert_eq!(
@@ -1467,4 +1469,91 @@ fn virtual_calls_print_through_the_class_or_generically() {
     let resolved = Facts { calls: &known, ..facts };
     let text = support::emit_with(VIRTUAL, &resolved, &VtableNames, EmitOptions::default());
     assert!(text.contains("Rect__get(this) /* virtual call, resolved"), "{text}");
+}
+
+/// A project's facts (PROJECT.md): comments above the statements of their addresses (once, and
+/// none for an address no statement carries), names of frame objects, member paths and a named
+/// float member of a structure, a pointer type spelled as the project writes it.
+#[test]
+fn project_comments_frame_names_members_and_spelled_pointers() {
+    let ir = r#"func @0x1800 isa=test form=ssa {
+b0:
+  v0:64 = entryreg sp ; @0x1800
+  v1:64 = entryreg r1 ; @0x1800
+  v2:64 = entryreg r2 ; @0x1800
+  v3:64 = const 0xfffffffffffffff0 ; @0x1804
+  v4:64 = add v0, v3 ; @0x1804
+  store v4, v1 ; @0x1804
+  v5:64 = const 0x401000 ; @0x1808
+  v6 = call v5 direct=0x401000 [r1=v4, sp=v4] -> {r0} ; @0x1808
+  v7:64 = const 8 ; @0x180c
+  v8:64 = add v1, v7 ; @0x180c
+  v9:32 = load v8 ; @0x180c
+  v10:64 = const 12 ; @0x1810
+  v11:64 = add v1, v10 ; @0x1810
+  v12:32 = load v11 ; @0x1810
+  v13:32 = fadd v12, v12 ; @0x1810
+  store v11, v13 ; @0x1814
+  v14:64 = zext v9 ; @0x1818
+  v15:64 = const 8 ; @0x1818
+  v16:64 = add v0, v15 ; @0x1818
+  return [r0=v14, sp=v16] ; @0x1818
+}"#;
+    let fields = [
+        FieldFact { offset: 8, bits: 32, name: Some("pos.x_bits"), float_name: None, float: false },
+        FieldFact { offset: 12, bits: 32, name: Some("pos.y_bits"), float_name: Some("pos.y"), float: true },
+    ];
+    let structs = [
+        StructFact { name: "Player", pointer: None, fields: &fields, vptrs: &[] },
+        StructFact { name: "", pointer: Some("const char *"), fields: &[], vptrs: &[] },
+    ];
+    let params = [
+        ParamFact {
+            loc: ParamLoc::Reg(R1),
+            ty: Some(TypeHint::Ptr { pointee: Some(0) }),
+            name: Some("player"),
+            likely: false,
+        },
+        ParamFact {
+            loc: ParamLoc::Reg(R2),
+            ty: Some(TypeHint::Ptr { pointee: Some(1) }),
+            name: Some("label"),
+            likely: false,
+        },
+    ];
+    let comments = [
+        (Va(0x1804), "keep the player for the callback"),
+        (Va(0x180c), "two lines:\nthe x coordinate"),
+        (Va(0x1900), "no statement here"),
+    ];
+    let facts = Facts {
+        params: Some(&params),
+        structs: &structs,
+        comments: &comments,
+        frame_names: &[(-16, "saved")],
+        ..Facts::default()
+    };
+    let text = support::emit_with(ir, &facts, &TestNames, EmitOptions::default());
+    assert_eq!(
+        text,
+        r#"// 0x1800 sub_1800
+uint64_t sub_1800(struct Player *player, const char *label)
+{
+    uint32_t v1;
+    float v2;
+    uint64_t saved;
+
+    // keep the player for the callback
+    saved = (uint64_t)player;
+    lookup(/*r1*/ &saved);
+    // two lines:
+    // the x coordinate
+    v1 = player->pos.x_bits;
+    v2 = player->pos.y;
+    player->pos.y = v2 + v2;
+    return /*r0*/ (uint64_t)v1;
+}
+"#,
+        "\n--- got:\n{text}"
+    );
 }

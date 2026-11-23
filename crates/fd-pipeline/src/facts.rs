@@ -139,7 +139,36 @@ fn value_hint(vt: &ValueType, bits: u32) -> Option<TypeHint> {
     }
 }
 
+impl std::fmt::Debug for FactBuffers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FactBuffers")
+    }
+}
+
+/// A parameter as the text declares it.
+#[derive(Clone, Debug)]
+pub(crate) struct PrintedParam<'a> {
+    pub loc: ParamLoc,
+    pub name: Option<&'a str>,
+    pub likely: bool,
+}
+
 impl FactBuffers {
+    /// The parameters of the last function filled, as the text declares them.
+    pub(crate) fn printed_params(&self) -> impl Iterator<Item = PrintedParam<'_>> {
+        self.params.iter().zip(&self.param_names).map(|(p, &name)| PrintedParam {
+            loc: p.loc,
+            name: p.name.or_else(|| (name.1 != 0).then(|| self.name(name))),
+            likely: p.likely,
+        })
+    }
+
+    /// The result of the last function filled: its registers (empty: `void`) and whether it is
+    /// `likely`; `None` when the analysis said nothing.
+    pub(crate) fn printed_result(&self) -> Option<(&[RegId], bool)> {
+        self.result_fact.map(|(likely, _, _)| (&self.result[..], likely))
+    }
+
     /// Converts `interface` and `types` (instruction ids of the analysed function `func`);
     /// `debug_name` gives the name the debug information has for the parameter in an argument
     /// register (a prototype's name wins). `copies` are the blocks copied after the analysis
@@ -367,12 +396,19 @@ impl FactBuffers {
 
     /// A view that is a project's structure: its accesses named by the structure's members
     /// (the leaf of their offset and width), recovered names in its gaps, the rest raw.
-    fn user_struct(&mut self, u: UserCtx<'_>, r: fd_project::ctype::RecordId, types: &Types, view: &fd_analysis::types::StructView) {
+    fn user_struct(
+        &mut self,
+        u: UserCtx<'_>,
+        r: fd_project::ctype::RecordId,
+        types: &Types,
+        view: &fd_analysis::types::StructView,
+    ) {
         use fd_project::ctype::layout::{LeafKind, extent, leaves};
         let store = u.bound.store();
         let name = self.push_name(|out| out.push_str(&fd_project::ctype::ident_of(&store.record(r).name)));
         let size = extent(store, r);
-        let sized = store.record(r).size.is_some() || store.record(r).declared_size.is_some();
+        // Only `@size(N)` makes an access beyond the members wrong.
+        let sized = store.record(r).declared_size.is_some();
         let all = leaves(store, r);
         let f0 = self.fields.len() as u32;
         for field in types.view_fields(view) {
@@ -385,7 +421,8 @@ impl FactBuffers {
             if let Some(leaf) = int_leaf.or(float_leaf) {
                 // A float member is declared as a union of `<name>_bits` and the float.
                 let lane = float_leaf.filter(|f| !f.path.ends_with(']')).map(|f| {
-                    let (parent, last) = f.path.rsplit_once('.').map_or(("", f.path.as_str()), |(p, l)| (p, l));
+                    let (parent, last) =
+                        f.path.rsplit_once('.').map_or(("", f.path.as_str()), |(p, l)| (p, l));
                     let siblings: Vec<&str> = Vec::new();
                     let lane = fd_project::ctype::render::lane_name(last, &siblings);
                     if parent.is_empty() { lane } else { format!("{parent}.{lane}") }
@@ -407,13 +444,21 @@ impl FactBuffers {
             let beyond = sized && end > size;
             if beyond || !fd_project::ctype::render::in_gap(store, r, offset, bits) {
                 let what = if beyond {
-                    format!("{} bytes at {offset:#x} of struct {} (beyond its {size} bytes)", bits / 8, store.record(r).name)
+                    format!(
+                        "{} bytes at {offset:#x} of struct {} (beyond its {size} bytes)",
+                        bits / 8,
+                        store.record(r).name
+                    )
                 } else {
                     let member = all
                         .iter()
                         .find(|l| l.offset < end && offset < l.offset + u64::from(l.bits / 8))
                         .map_or_else(|| "a member".to_string(), |l| format!("`{}`", l.path));
-                    format!("{} bytes at {offset:#x} of struct {} (inside {member})", bits / 8, store.record(r).name)
+                    format!(
+                        "{} bytes at {offset:#x} of struct {} (inside {member})",
+                        bits / 8,
+                        store.record(r).name
+                    )
                 };
                 if !self.user.raw.contains(&what) {
                     self.user.raw.push(what);
@@ -429,14 +474,20 @@ impl FactBuffers {
     }
 
     /// A project's signature, parameter names and types, frame names and comments.
-    fn apply_user(&mut self, func: &fd_ir::Function, abi: &fd_ir::AbiDesc, interface: &Interface, types: &Types, u: UserCtx<'_>) {
+    fn apply_user(
+        &mut self,
+        func: &fd_ir::Function,
+        abi: &fd_ir::AbiDesc,
+        interface: &Interface,
+        types: &Types,
+        u: UserCtx<'_>,
+    ) {
         let Some(user) = u.func else { return };
         let store = u.bound.store();
         // Names the text can print: identifiers that are not reserved and shadow nothing the
         // text may name.
-        let usable = |name: &str| -> bool {
-            crate::cnames::usable(name) && !(u.taken)(name) || name == "this"
-        };
+        let usable =
+            |name: &str| -> bool { crate::cnames::usable(name) && !(u.taken)(name) || name == "this" };
         if let Some(sig) = &user.sig {
             let mut params = Vec::with_capacity(sig.params.len());
             let mut names = Vec::with_capacity(sig.params.len());
@@ -452,11 +503,7 @@ impl FactBuffers {
                     ParamLoc::Reg(r) => func.isa().reg(r).map_or(64, |d| u32::from(d.bits)),
                     ParamLoc::Stack(_) => 64,
                 };
-                let ty = if p.part.is_some() {
-                    None
-                } else {
-                    self.user_hint(store, p.ty, view, reg_bits)
-                };
+                let ty = if p.part.is_some() { None } else { self.user_hint(store, p.ty, view, reg_bits) };
                 params.push(ParamFact { loc: p.loc, ty, name: None, likely: false });
                 let range = match &p.name {
                     Some(name) if usable(name) && !seen.contains(name) => {
@@ -483,7 +530,9 @@ impl FactBuffers {
                         Loc::Reg(r) => fd_x86::ISA.reg_name(r).to_string(),
                         Loc::Stack(o) => format!("the stack at entry+{o:#x}"),
                     };
-                    self.user.notes.push(format!("the signature leaves out a parameter the code reads ({at}): printed as an input"));
+                    self.user.notes.push(format!(
+                        "the signature leaves out a parameter the code reads ({at}): printed as an input"
+                    ));
                 }
             }
             self.params = params;
@@ -503,8 +552,12 @@ impl FactBuffers {
                     Some((false, hint, bits))
                 }
                 None => {
-                    if interface.result.shape.kind == ResultKind::Value && interface.result.shape.evidence == Evidence::Proven {
-                        self.user.notes.push("the signature returns void; the code returns a value: not printed".to_string());
+                    if interface.result.shape.kind == ResultKind::Value
+                        && interface.result.shape.evidence == Evidence::Proven
+                    {
+                        self.user.notes.push(
+                            "the signature returns void; the code returns a value: not printed".to_string(),
+                        );
                     }
                     Some((false, None, 0))
                 }
@@ -513,7 +566,10 @@ impl FactBuffers {
             for (index, name, ty) in &user.params {
                 let k = *index as usize - 1;
                 if k >= self.params.len() {
-                    self.user.notes.push(format!("parameter {index} is named, but the function has {} parameters", self.params.len()));
+                    self.user.notes.push(format!(
+                        "parameter {index} is named, but the function has {} parameters",
+                        self.params.len()
+                    ));
                     continue;
                 }
                 if let Some(name) = name {
@@ -541,7 +597,10 @@ impl FactBuffers {
                 let range = self.push_name(|out| out.push_str(name));
                 self.frame_names.push((*offset, range));
             } else {
-                self.user.notes.push(format!("the name `{name}` of the stack object at {} is reserved or taken", fd_project::record::signed_hex(*offset)));
+                self.user.notes.push(format!(
+                    "the name `{name}` of the stack object at {} is reserved or taken",
+                    fd_project::record::signed_hex(*offset)
+                ));
             }
         }
         for (va, text) in &user.lines {
@@ -567,7 +626,9 @@ impl FactBuffers {
             Scalar::Enum(e) => {
                 let u = store.enumeration(e).underlying;
                 match store.scalar(u) {
-                    Some(Scalar::Int { bits: b, signed }) => Some(TypeHint::Int { bits: b.min(bits as u16), signed }),
+                    Some(Scalar::Int { bits: b, signed }) => {
+                        Some(TypeHint::Int { bits: b.min(bits as u16), signed })
+                    }
                     _ => None,
                 }
             }
@@ -701,7 +762,12 @@ impl FactBuffers {
             };
             let own = vptrs.get(at..at + count).unwrap_or(&[]);
             at += count;
-            structs.push(StructFact { name: self.name(name), pointer: pointer.map(|p| self.name(p)), fields, vptrs: own });
+            structs.push(StructFact {
+                name: self.name(name),
+                pointer: pointer.map(|p| self.name(p)),
+                fields,
+                vptrs: own,
+            });
         }
         Facts {
             params: Some(params),

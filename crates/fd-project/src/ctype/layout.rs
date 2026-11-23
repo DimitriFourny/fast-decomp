@@ -283,11 +283,13 @@ pub fn add_field(
     if record.is_union {
         return Err(format!("{} is a union: field records name structure members", record.name));
     }
-    if let Some(known) = record.size.filter(|_| record.defined.is_some())
+    // Only `@size(N)` fixes a structure's size; without it the members may go beyond C's
+    // layout of the ones declared.
+    if let Some(known) = record.declared_size
         && end > known
     {
         return Err(format!(
-            "the field ends at {end:#x}, beyond the size of struct {} ({known:#x})",
+            "the field ends at {end:#x}, beyond @size({known:#x}) of struct {}",
             record.name
         ));
     }
@@ -340,6 +342,11 @@ pub fn add_field(
     if r.defined.is_none() {
         // Known from field records alone: the members' extent, alignment one (packed).
         r.align = 1;
+    } else if r.declared_size.is_none()
+        && let Some(size) = r.size
+        && end > size
+    {
+        r.size = Some(end);
     }
     Ok(effect)
 }
@@ -559,7 +566,12 @@ mod tests {
         let int = s.named("int32_t").unwrap();
         assert!(matches!(add_field(&mut s, p, 4, "health", int, 7, None), Ok(FieldEffect::Replaced { .. })));
         assert!(add_field(&mut s, p, 6, "x", int, 8, None).unwrap_err().contains("overlaps"));
-        assert!(add_field(&mut s, p, 16, "y", int, 9, None).unwrap_err().contains("beyond"));
+        assert_eq!(add_field(&mut s, p, 16, "y", int, 9, None), Ok(FieldEffect::Added));
+        assert_eq!(extent(&s, p), 20);
+        let (mut t, _) = laid_out("struct Q @size(8) { int32_t a; };", Abi::SysV);
+        let q = t.record_by_name("Q").unwrap();
+        let int = t.named("int32_t").unwrap();
+        assert!(add_field(&mut t, q, 8, "b", int, 9, None).unwrap_err().contains("beyond @size"));
         assert!(add_field(&mut s, p, 0, "health", int, 10, None).unwrap_err().contains("already has"));
         let q = super::super::parse::record_for_field(&mut s, "Enemy", 11).unwrap();
         assert_eq!(add_field(&mut s, q, 0x30, "armor", int, 11, None), Ok(FieldEffect::Added));

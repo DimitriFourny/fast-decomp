@@ -129,6 +129,12 @@ pub struct FuncOutput<'w> {
     pub data_uses: &'w [fd_data::Use],
     /// The function's virtual call sites (CLASSES.md part 2), by address.
     pub vcalls: &'w [fd_data::VcallSite],
+    /// The emitter's facts of the text (its parameters and result as printed).
+    pub(crate) facts: &'w FactBuffers,
+    /// The tags the function anchored to the project's structures (`docs/PROJECT.md`), and the
+    /// recovered fields its text declares in their gaps: (structure, offset, bits, float).
+    pub(crate) user_tags: &'w [(fd_analysis::types::Tag, fd_project::ctype::RecordId)],
+    pub(crate) user_gaps: &'w [(fd_project::ctype::RecordId, u32, u16, bool)],
 }
 
 /// What a caller does with the result register of a callee.
@@ -153,7 +159,13 @@ pub(crate) struct Callees<'a> {
     /// assumes about the other members of its tail cycle (`fixpoint::Rounds::assume`).
     pub rounds: Option<&'a Rounds>,
     pub pass: Pass,
+    /// Per function: the tags it anchored to a project's structures (`docs/PROJECT.md`,
+    /// "Anchors"), published with its summary for its callers; `None` without a project.
+    pub anchors: Option<&'a [OnceLock<AnchorList>]>,
 }
+
+/// The tags one function anchored to a project's structures, sorted.
+pub(crate) type AnchorList = Box<[(fd_analysis::types::Tag, fd_project::ctype::RecordId)]>;
 
 /// All per-function scratch state of one thread.
 pub struct Worker {
@@ -224,6 +236,9 @@ pub struct Worker {
     /// Per view of the current function: the project's structure it is; and what disagreed.
     user_views: Vec<Option<fd_project::ctype::RecordId>>,
     user_conflicts: Vec<String>,
+    /// The anchors of the current function's callees, and its own (`anchor`).
+    callee_anchors: Vec<(fd_analysis::types::Tag, fd_project::ctype::RecordId)>,
+    published_anchors: Vec<(fd_analysis::types::Tag, fd_project::ctype::RecordId)>,
     /// The classes of `data_uses`, for the header.
     targets: Vec<fd_data::index::Target>,
     text: String,
@@ -295,6 +310,8 @@ impl Worker {
             user_tags: Vec::new(),
             user_views: Vec::new(),
             user_conflicts: Vec::new(),
+            callee_anchors: Vec::new(),
+            published_anchors: Vec::new(),
             targets: Vec::new(),
             text: String::new(),
             diagnostics: Vec::new(),
@@ -421,6 +438,9 @@ impl Worker {
             types: (ok && self.analyzed).then_some(&self.facts.types),
             data_uses: if ok { &self.data_uses } else { &[] },
             vcalls: if ok { &self.vcall_sites } else { &[] },
+            facts: &self.fact_buffers,
+            user_tags: if ok { &self.published_anchors } else { &[] },
+            user_gaps: &self.fact_buffers.user.gaps,
         }
     }
 
@@ -672,6 +692,7 @@ impl Worker {
                 &self.facts.types,
                 session.imports.records(),
                 Some(session.class_types()),
+                session.project().map(|b| (b, &self.user_views[..])),
                 &mut self.decl,
             );
         }
@@ -687,7 +708,13 @@ impl Worker {
                 .filter(|&(k, _)| !printed.get(k).copied().unwrap_or(false))
                 .map(|(_, (va, text))| (*va, text.clone()));
             let mut lines = String::new();
-            crate::project::report_lines(&mut lines, user, &self.fact_buffers.user, &self.user_conflicts, unprinted);
+            crate::project::report_lines(
+                &mut lines,
+                user,
+                &self.fact_buffers.user,
+                &self.user_conflicts,
+                unprinted,
+            );
             self.text.insert_str(report_at, &lines);
         }
         self.lap(&mut clock, Stage::Emit);
@@ -775,6 +802,7 @@ impl Worker {
         analyze_types_stage(&self.func, abi, &ctx, &mut self.facts, &mut self.analysis);
         drop(t);
         self.stats.types = self.facts.types.stats;
+        self.anchor(session, id, callees, component);
         self.lap(clock, Stage::Types);
         let mut well_formed = true;
         if let Some(options) = verify {
@@ -827,6 +855,60 @@ impl Worker {
         (summary, well_formed)
     }
 
+    /// Which of the function's structures are the project's (`docs/PROJECT.md`, "Anchors"), from
+    /// its own facts and its callees' anchors (outside its call-graph component: those are
+    /// complete before it starts, whatever the threads); published for its callers.
+    fn anchor(
+        &mut self,
+        session: &Session,
+        id: FuncId,
+        callees: Option<Callees<'_>>,
+        component: Option<u32>,
+    ) {
+        self.user_views.clear();
+        self.user_conflicts.clear();
+        let Some(bound) = session.project().filter(|b| b.record_count > 0) else { return };
+        let _t = fd_core::phase!("types.project");
+        self.callee_anchors.clear();
+        if let Some(c) = callees
+            && let Some(lists) = c.anchors
+        {
+            for edge in session.program().callees(id) {
+                let g = edge.function();
+                if c.schedule.component_of(g) == component && component.is_some() {
+                    continue;
+                }
+                if let Some(list) = lists.get(g.index()).and_then(OnceLock::get) {
+                    self.callee_anchors.extend_from_slice(list);
+                }
+            }
+            self.callee_anchors.sort_unstable();
+            self.callee_anchors.dedup_by_key(|e| e.0);
+        }
+        let input = crate::project::AnchorInput {
+            id,
+            func: &self.func,
+            interface: &self.facts.interface,
+            types: &self.facts.types,
+            extra: &self.user_tags,
+            callees: &self.callee_anchors,
+            classes: session.user_classes(),
+        };
+        crate::project::anchor_views(
+            bound,
+            &input,
+            &mut self.user_views,
+            &mut self.user_conflicts,
+            &mut self.published_anchors,
+        );
+        if let Some(c) = callees
+            && let Some(lists) = c.anchors
+            && let Some(cell) = lists.get(id.index())
+        {
+            let _ = cell.set(self.published_anchors.clone().into_boxed_slice());
+        }
+    }
+
     /// The emitter's input for the working function: the interface stage's facts, the session's
     /// names. Calls `f` with it and the emitter's scratch.
     fn with_emit_input<R>(
@@ -853,18 +935,12 @@ impl Worker {
         let classes = ClassCtx { index: session.class_index(), types: session.class_types() };
         let taken = |name: &str| session.name_table().is_taken(name);
         let user = match (session.project(), id) {
-            (Some(bound), Some(id)) => {
-                crate::project::anchor_views(
-                    bound,
-                    id,
-                    &self.facts.interface,
-                    &self.facts.types,
-                    &self.user_tags,
-                    &mut self.user_views,
-                    &mut self.user_conflicts,
-                );
-                Some(crate::facts::UserCtx { bound, func: bound.func(id), views: &self.user_views, taken: &taken })
-            }
+            (Some(bound), Some(id)) => Some(crate::facts::UserCtx {
+                bound,
+                func: bound.func(id),
+                views: &self.user_views,
+                taken: &taken,
+            }),
             _ => None,
         };
         self.fact_buffers.fill(

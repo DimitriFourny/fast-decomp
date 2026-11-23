@@ -181,6 +181,8 @@ pub struct Session {
     funclets: OnceLock<Vec<(FuncId, FuncId, fd_image::FuncletKind)>>,
     /// The project, bound to the program (`docs/PROJECT.md`).
     project: Option<crate::project::Bound>,
+    /// The classes the project's structures are named like (`user_classes`).
+    user_classes: OnceLock<Vec<(u32, fd_project::ctype::RecordId)>>,
 }
 
 /// Loads only the image (any supported format and architecture, no discovery).
@@ -254,7 +256,9 @@ impl Session {
             .zip(crate::sys::process_cpu_nanos())
             .map(|(before, after)| Duration::from_nanos(after.saturating_sub(before)));
         let project = match crate::project::open(&image, options)? {
-            Some((project, unverified)) => Some(crate::project::Bound::bind(project, &image, &program, abi, unverified)),
+            Some((project, unverified)) => {
+                Some(crate::project::Bound::bind(project, &image, &program, abi, unverified))
+            }
             None => None,
         };
         Ok(Session {
@@ -292,6 +296,7 @@ impl Session {
             vcalls: OnceLock::new(),
             funclets: OnceLock::new(),
             project,
+            user_classes: OnceLock::new(),
         })
     }
 
@@ -344,6 +349,115 @@ impl Session {
     /// The project the session shows, bound to its program.
     pub fn project(&self) -> Option<&crate::project::Bound> {
         self.project.as_ref()
+    }
+
+    /// Shows `project` instead of the current one (or none): binds it and forgets what depends
+    /// on names (the name table, the class types). What a long-lived process does after a
+    /// record changes; discovery, the class model and the data statics stay.
+    pub fn set_project(&mut self, project: Option<std::sync::Arc<fd_project::Project>>, unverified: bool) {
+        self.project =
+            project.map(|p| crate::project::Bound::bind(p, &self.image, &self.program, self.abi, unverified));
+        self.name_table.take();
+        self.class_types.take();
+        self.user_classes.take();
+    }
+
+    /// What the project's names could not be as written (reserved, already another name's):
+    /// (line of the record, message).
+    pub fn name_issues(&self) -> &[(u32, String)] {
+        &self.name_table().user_issues
+    }
+
+    /// The C identifier a project's name gets when it is free (`Player::take_damage` →
+    /// `Player__take_damage`).
+    pub fn spell_identifier(&self, name: &str) -> String {
+        let (mut ident, mut tmp) = (String::new(), String::new());
+        fd_names::from_qualified(name, &mut ident, &mut tmp);
+        ident
+    }
+
+    /// Why identifier `ident` cannot be a new name: reserved by the text, or the name of
+    /// another function or global of the image (the owner said). `None`: it is free.
+    pub fn identifier_problem(&self, ident: &str, except: Option<Va>) -> Option<String> {
+        if !crate::cnames::usable(ident) {
+            return Some(format!(
+                "`{ident}` is a name the decompiled text uses itself (a keyword, a type, or the emitter's `v1`, `a1`, `local_18`, `sub_...`, `g_...` forms)"
+            ));
+        }
+        if !self.name_table().is_taken(ident) {
+            return None;
+        }
+        let names = self.names();
+        for f in self.program.functions() {
+            if Some(f.entry()) == except {
+                continue;
+            }
+            if names.function_name(f.id()).forms.is_some_and(|n| n.ident == ident) {
+                return Some(format!(
+                    "`{ident}` is already the name of the function at {} ({})",
+                    f.entry(),
+                    names.function(f.id())
+                ));
+            }
+        }
+        for symbol in self.image.symbols() {
+            if Some(Va(symbol.va)) != except && names.symbol_ident(Va(symbol.va)) == Some(ident) {
+                return Some(format!("`{ident}` is already the name of the symbol at {:#x}", symbol.va));
+            }
+        }
+        if let Some(bound) = &self.project {
+            for (va, _) in bound.globals() {
+                if Some(Va(va)) != except && names.data_ident(Va(va)) == Some(ident) {
+                    return Some(format!("`{ident}` is already the project's name of the global at {va:#x}"));
+                }
+            }
+        }
+        match except {
+            Some(at)
+                if self
+                    .program
+                    .function_at(at)
+                    .is_some_and(|id| names.function_name(id).forms.is_some_and(|n| n.ident == ident)) =>
+            {
+                None
+            }
+            Some(at) if names.data_ident(at) == Some(ident) => None,
+            _ => Some(format!(
+                "`{ident}` is already the name of something in the image (an import or a data name)"
+            )),
+        }
+    }
+
+    /// One cell per function for the anchors it publishes, when the project has structures.
+    pub(crate) fn anchor_cells(&self) -> Option<Vec<OnceLock<crate::worker::AnchorList>>> {
+        self.project
+            .as_ref()
+            .filter(|b| b.record_count > 0)
+            .map(|_| (0..self.program.num_functions()).map(|_| OnceLock::new()).collect())
+    }
+
+    /// The classes of the class model a project's structure is named like (its demangled
+    /// name or its identifier): (class, structure), sorted by class.
+    pub(crate) fn user_classes(&self) -> &[(u32, fd_project::ctype::RecordId)] {
+        self.user_classes.get_or_init(|| {
+            let Some(bound) = &self.project else { return Vec::new() };
+            let index = self.class_index();
+            let mut out = Vec::new();
+            for (r, record) in bound.store().records.iter().enumerate() {
+                if record.name.is_empty() {
+                    continue;
+                }
+                let mut found = index.find(&record.name);
+                if found.is_empty() {
+                    found = index.find(&fd_project::ctype::ident_of(&record.name));
+                }
+                if let [one] = found.as_slice() {
+                    out.push((one.0, fd_project::ctype::RecordId(r as u32)));
+                }
+            }
+            out.sort_unstable();
+            out
+        })
     }
 
     pub fn program(&self) -> &Program {
@@ -655,8 +769,14 @@ impl Session {
         let summaries: Vec<OnceLock<Summary>> =
             (0..self.program.num_functions()).map(|_| OnceLock::new()).collect();
         let rounds = Rounds::new(&schedule, &self.program);
-        let callees =
-            Callees { schedule: &schedule, summaries: &summaries, rounds: Some(&rounds), pass: Pass::Final };
+        let anchors = self.anchor_cells();
+        let callees = Callees {
+            schedule: &schedule,
+            summaries: &summaries,
+            rounds: Some(&rounds),
+            pass: Pass::Final,
+            anchors: anchors.as_deref(),
+        };
         let summaries = &summaries;
         let work = Work::Full {
             verify: options.verify,

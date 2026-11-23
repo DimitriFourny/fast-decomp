@@ -497,6 +497,8 @@ pub struct RunStats {
     /// With the phase timers on: the run's wall-clock sections in order, from the start of
     /// discovery, with the CPU time the process used in each (how many cores were busy).
     pub timeline: Vec<Section>,
+    /// Functions printed again by the project's pass (`docs/PROJECT.md`, "Anchors").
+    pub project_reruns: u64,
 }
 
 /// One wall-clock section of a run (`RunStats::timeline`).

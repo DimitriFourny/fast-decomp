@@ -43,6 +43,91 @@ pub struct RunOptions {
 /// What the run keeps of a function's second text: its state, statistics and type record.
 type SecondRun = (State, FuncStats, Option<TypeRecord>);
 
+use crate::project::UserOut;
+use fd_analysis::types::Tag;
+use fd_project::ctype::RecordId;
+
+/// What the project's pass needs of the run.
+struct ProjectPassInputs<'a> {
+    work: Work,
+    callees: Callees<'a>,
+    data: DataCtx<'a>,
+    /// The second pass's demand and class-flow values of the functions it processed.
+    second: &'a [Mutex<Option<(Demand, Box<[(fd_ir::Inst, u32)]>)>>],
+    virtual_args: &'a [Vec<(fd_core::Va, u16)>],
+    text_lens: &'a [AtomicU64],
+    user_out: &'a [Mutex<UserOut>],
+}
+
+/// The functions to print again for the project (`docs/PROJECT.md`, "Anchors"), with the tags
+/// to print as which structure: a component of the structure merge whose tags some text printed
+/// as one project structure (and none as another) is that structure; a function with a view of
+/// such a component that its text did not print as it is printed again.
+fn project_reruns(
+    table: &fd_analysis::types::unify::TypeTable,
+    first: &[OnceLock<TypeRecord>],
+    second: &[OnceLock<TypeRecord>],
+    second_ids: &[FuncId],
+    user_out: &[Mutex<UserOut>],
+) -> Vec<(FuncId, Vec<(Tag, RecordId)>)> {
+    use rustc_hash::FxHashMap;
+    // Tag → component.
+    let mut component: FxHashMap<Tag, u32> = FxHashMap::default();
+    for (c, st) in table.structs.iter().enumerate() {
+        component.insert(st.tag, c as u32);
+        for &alias in table.struct_aliases(st) {
+            component.insert(alias, c as u32);
+        }
+    }
+    // Component → the one structure the texts printed it as (`None`: two disagree).
+    let mut anchored: FxHashMap<u32, Option<RecordId>> = FxHashMap::default();
+    for cell in user_out {
+        let out = cell.lock().unwrap_or_else(|e| e.into_inner());
+        for &(tag, r) in out.tags.iter() {
+            let Some(&c) = component.get(&tag) else { continue };
+            anchored
+                .entry(c)
+                .and_modify(|e| {
+                    if *e != Some(r) {
+                        *e = None;
+                    }
+                })
+                .or_insert(Some(r));
+        }
+    }
+    if anchored.is_empty() {
+        return Vec::new();
+    }
+    // Each function's last type record.
+    let mut last: Vec<Option<&TypeRecord>> = first.iter().map(OnceLock::get).collect();
+    for (k, &id) in second_ids.iter().enumerate() {
+        if let Some(slot) = last.get_mut(id.index()) {
+            *slot = second.get(k).and_then(OnceLock::get);
+        }
+    }
+    let mut out = Vec::new();
+    for (f, record) in last.iter().enumerate() {
+        let Some(record) = record else { continue };
+        let Some(cell) = user_out.get(f) else { continue };
+        let printed = cell.lock().unwrap_or_else(|e| e.into_inner()).tags.clone();
+        let mut tags: Vec<(Tag, RecordId)> = Vec::new();
+        for &(tag, _) in &record.views {
+            if tag.class_id().is_some() {
+                continue;
+            }
+            let Some(Some(r)) = component.get(&tag).and_then(|c| anchored.get(c)) else { continue };
+            if !printed.iter().any(|&(t, p)| t == tag && p == *r) && !tags.iter().any(|e| e.0 == tag) {
+                tags.push((tag, *r));
+            }
+        }
+        if !tags.is_empty() {
+            tags.sort_unstable();
+            out.push((FuncId::from_u32(f as u32), tags));
+        }
+    }
+    out
+}
+
 /// One worker thread's state during a run.
 struct Slot {
     worker: Worker,
@@ -61,6 +146,71 @@ fn checkpoint(memory: &mut Vec<(&'static str, u64, u64)>, point: &'static str) {
 }
 
 impl Session {
+    /// Prints again the functions of `list` with their anchored tags (the project's pass);
+    /// returns how many.
+    fn project_pass(
+        &self,
+        list: &[(FuncId, Vec<(Tag, RecordId)>)],
+        inputs: &ProjectPassInputs<'_>,
+        sink: &dyn Sink,
+    ) -> io::Result<u64> {
+        use rayon::prelude::*;
+        if list.is_empty() {
+            return Ok(0);
+        }
+        let workers = self.threads();
+        let slots: Vec<Mutex<Worker>> = (0..workers).map(|_| Mutex::new(Worker::new())).collect();
+        let failure: Mutex<Option<io::Error>> = Mutex::new(None);
+        self.pool().install(|| {
+            list.par_iter().for_each(|(id, tags)| {
+                let index = rayon::current_thread_index().unwrap_or(0).min(workers - 1);
+                let mut worker = slots[index].lock().unwrap_or_else(|e| e.into_inner());
+                let second = inputs
+                    .second
+                    .get(id.index())
+                    .and_then(|c| c.lock().unwrap_or_else(|e| e.into_inner()).clone());
+                let (demand, flow) = second.unwrap_or_default();
+                worker.flow_values.clear();
+                worker.flow_values.extend_from_slice(&flow);
+                worker.virtual_args.clear();
+                if let Some(args) = inputs.virtual_args.get(id.index()) {
+                    worker.virtual_args.extend_from_slice(args);
+                }
+                worker.user_tags.clone_from(tags);
+                let work = match inputs.work {
+                    Work::Full { verify, text, declarations, .. } => {
+                        Work::Full { verify, text, demand, declarations }
+                    }
+                    other => other,
+                };
+                let output = worker.run(self, *id, work, Some(inputs.callees), inputs.data, &mut |_| {});
+                if let Some(cell) = inputs.user_out.get(id.index()) {
+                    let mut cell = cell.lock().unwrap_or_else(|e| e.into_inner());
+                    cell.tags = output.user_tags.into();
+                    cell.gaps = output.user_gaps.into();
+                }
+                let function = self.program().function(*id);
+                let entry = Entry {
+                    id: *id,
+                    entry: function.entry(),
+                    size: function.code_size(),
+                    name: self.names().function(*id),
+                    names: self.names().function_name(*id),
+                    state: output.state,
+                };
+                let old = inputs.text_lens[id.index()].swap(output.text.len() as u64, Ordering::Relaxed);
+                if let Err(error) = sink.replace(index, &entry, output.text, old) {
+                    failure.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(error);
+                }
+                worker.user_tags.clear();
+            });
+        });
+        match failure.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            Some(error) => Err(error),
+            None => Ok(list.len() as u64),
+        }
+    }
+
     /// Processes every selected function and hands the text to `sink`. The text, the order in
     /// which `finish` sees the functions, and every counter of the statistics are the same for
     /// any number of threads.
@@ -169,10 +319,33 @@ impl Session {
         let text_lens: Vec<AtomicU64> = (0..n).map(|_| AtomicU64::new(0)).collect();
         let failure: Mutex<Option<io::Error>> = Mutex::new(None);
         let rounds = Rounds::new(&schedule, self.program());
-        let callees =
-            Callees { schedule: &schedule, summaries: &summaries, rounds: Some(&rounds), pass: Pass::Final };
+        let anchors = self.anchor_cells();
+        let callees = Callees {
+            schedule: &schedule,
+            summaries: &summaries,
+            rounds: Some(&rounds),
+            pass: Pass::Final,
+            anchors: anchors.as_deref(),
+        };
         let declarations = sink.inline_declarations();
+        let inline_declarations = declarations;
         let type_records: Vec<OnceLock<TypeRecord>> = (0..n).map(|_| OnceLock::new()).collect();
+        // The project's structures (`docs/PROJECT.md`, "Anchors"): what each function's last text
+        // printed as one, for the project's pass after the structure merge; and the second pass's
+        // inputs of each function it processed (the project's pass reproduces them).
+        let with_project =
+            select.is_none() && !options.index_only && self.project().is_some_and(|b| b.record_count > 0);
+        let user_out: Vec<Mutex<UserOut>> =
+            (0..if with_project { n } else { 0 }).map(|_| Mutex::new(UserOut::default())).collect();
+        let second_inputs: Vec<Mutex<Option<(Demand, Box<[(fd_ir::Inst, u32)]>)>>> =
+            (0..if with_project { n } else { 0 }).map(|_| Mutex::new(None)).collect();
+        let keep_user = |id: FuncId, output: &crate::worker::FuncOutput<'_>| {
+            if let Some(cell) = user_out.get(id.index()) {
+                let mut cell = cell.lock().unwrap_or_else(|e| e.into_inner());
+                cell.tags = output.user_tags.into();
+                cell.gaps = output.user_gaps.into();
+            }
+        };
         let full = Work::Full {
             verify: options.func.verify,
             text: options.func.text,
@@ -250,6 +423,7 @@ impl Session {
             }
             text_lens[id.index()].store(output.text.len() as u64, Ordering::Relaxed);
             if wanted {
+                keep_user(id, &output);
                 let _ = records[id.index()].set((output.state, func_stats));
                 slot.diagnostics.extend(output.diagnostics.iter().map(|d| (id, d.clone())));
                 let function = self.program().function(id);
@@ -300,6 +474,7 @@ impl Session {
         // The type records of the second texts: a function whose result became `void` may
         // number its structure tags differently, and its new text uses those.
         let mut rerun_types: Vec<OnceLock<TypeRecord>> = Vec::new();
+        let mut rerun_ids: Vec<FuncId> = Vec::new();
         let mut overrides: Vec<(FuncId, (State, FuncStats))> = Vec::new();
         let mut flow_stats = classflow::FlowStats::default();
         let mut flow_fields = Vec::new();
@@ -385,7 +560,12 @@ impl Session {
                 }
                 // (Its unlifted instructions were counted by its first run.)
                 let unlifted = slot.worker.unlifted_counts();
+                if let Some(cell) = second_inputs.get(id.index()) {
+                    *cell.lock().unwrap_or_else(|e| e.into_inner()) =
+                        Some((demand, slot.worker.flow_values.clone().into_boxed_slice()));
+                }
                 let output = slot.worker.run(self, id, work, Some(callees), data, &mut |_| {});
+                keep_user(id, &output);
                 let mut result =
                     Box::new((output.state, output.stats, output.types.and_then(TypeRecord::of)));
                 let function = self.program().function(id);
@@ -433,6 +613,7 @@ impl Session {
                     overrides.push((id, (state, stats)));
                 }
                 rerun_types.push(types.map_or_else(OnceLock::new, OnceLock::from));
+                rerun_ids.push(id);
             }
             timeline.mark("class flow solve and second pass");
         }
@@ -492,6 +673,12 @@ impl Session {
                 let id = self.program().function_at(va)?;
                 summaries.get(id.index())?.get().map(|s| s.types)
             });
+            let project_reruns = if with_project {
+                let _t = fd_core::phase!("run.project");
+                project_reruns(&table, &type_records, &rerun_types, &rerun_ids, &user_out)
+            } else {
+                Vec::new()
+            };
             let mut declarations = String::new();
             let classes = (self.class_index(), self.class_types());
             // The records (hundreds of thousands of small vectors) are freed beside the text.
@@ -525,7 +712,7 @@ impl Session {
             let unify_stats = table.stats;
             drop(table);
             drop(t);
-            (declarations, layouts, unify_stats, unify_clock.elapsed())
+            (declarations, layouts, unify_stats, unify_clock.elapsed(), project_reruns)
         };
         let mut caller_lines: Vec<(usize, String)> = Vec::new();
         let rest = |stats: &mut RunStats| {
@@ -601,8 +788,35 @@ impl Session {
             }
             entries
         };
-        let ((declarations, layouts, unify_stats, unify_time), entries) =
+        let ((mut declarations, layouts, unify_stats, unify_time, project_reruns), entries) =
             self.pool().install(|| rayon::join(merge_types, || rest(&mut stats)));
+        // The project's pass: the functions that share an anchored structure the whole-program
+        // merge found, and whose text did not print it, are printed again with it.
+        if with_project {
+            let t = fd_core::phase!("run.project");
+            let full = Work::Full {
+                verify: options.func.verify,
+                text: options.func.text,
+                demand: Demand::default(),
+                declarations: inline_declarations,
+            };
+            let inputs = ProjectPassInputs {
+                work: full,
+                callees,
+                data,
+                second: &second_inputs,
+                virtual_args: &virtual_args,
+                text_lens: &text_lens,
+                user_out: &user_out,
+            };
+            let reran = self.project_pass(&project_reruns, &inputs, shared)?;
+            stats.project_reruns = reran;
+            drop(t);
+            let user = crate::project::user_declarations(self, &user_out);
+            if !user.is_empty() && takes_types {
+                declarations.insert_str(0, &user);
+            }
+        }
         stats.class_layouts = layouts;
         stats.types_bytes = declarations.len() as u64;
         stats.unify = unify_stats;
