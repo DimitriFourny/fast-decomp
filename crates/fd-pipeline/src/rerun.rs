@@ -136,3 +136,69 @@ fn longest_first(items: &mut [(FuncId, Demand)], durations: &[AtomicU64]) {
         (std::cmp::Reverse(d), f)
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicU64;
+
+    use fd_discover::FuncId;
+
+    use super::Pass;
+    use crate::classflow::FlowSolution;
+    use crate::worker::Demand;
+
+    /// Every function ends with one run whose flow is the solution's for it, whatever the
+    /// threads do: a run before the solve (`None`) is final only when the solution gives the
+    /// function nothing; the functions the solve alone sends are run after it.
+    #[test]
+    fn last_run_of_every_function_sees_its_flow() {
+        let n = 64u32;
+        let durations: Vec<AtomicU64> = (0..n).map(|f| AtomicU64::new(u64::from(f % 7))).collect();
+        // Functions 0..40 have a demand; the flow gives a class to every third function.
+        let known: Vec<(FuncId, Demand)> =
+            (0..40).map(|f| (FuncId::from_u32(f), Demand::default())).collect();
+        let flowing: Vec<u32> = (0..n).filter(|f| f % 3 == 0).collect();
+        for threads in [1, 2, 4] {
+            for delay in [0u64, 2] {
+                let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().expect("pool");
+                let runs: Mutex<Vec<(u32, Option<bool>)>> = Mutex::new(Vec::new());
+                let solve = || {
+                    std::thread::sleep(std::time::Duration::from_millis(delay));
+                    let solution = FlowSolution {
+                        assignments: flowing.iter().map(|&f| (f, 1, 2)).collect(),
+                        ..FlowSolution::default()
+                    };
+                    let more = flowing
+                        .iter()
+                        .filter(|&&f| f >= 40)
+                        .map(|&f| (FuncId::from_u32(f), Demand::default()))
+                        .collect();
+                    (solution, more)
+                };
+                let process = |f: FuncId, _: Demand, flow: Option<&FlowSolution>| {
+                    let has = flow.map(|s| s.of(f).next().is_some());
+                    std::thread::sleep(std::time::Duration::from_micros(200));
+                    runs.lock().unwrap().push((f.as_u32(), has));
+                };
+                let solution = Pass::new(known.clone(), &durations).run(&pool, threads, solve, &process);
+                assert_eq!(solution.assignments.len(), flowing.len());
+                let runs = runs.into_inner().unwrap();
+                for f in 0..n {
+                    let last = runs.iter().rev().find(|r| r.0 == f).map(|r| r.1);
+                    let ok = if flowing.contains(&f) {
+                        last == Some(Some(true))
+                    } else if f < 40 {
+                        // Before the solve (None) or after it without a class.
+                        matches!(last, Some(None | Some(false)))
+                    } else {
+                        last.is_none()
+                    };
+                    assert!(ok, "function {f}: last run {last:?}, {threads} threads, delay {delay}");
+                    // A function runs at most twice: once before the solve, once with its flow.
+                    assert!(runs.iter().filter(|r| r.0 == f).count() <= 2);
+                }
+            }
+        }
+    }
+}
