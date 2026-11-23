@@ -391,6 +391,8 @@ pub struct ClassIndex {
     names: Vec<(u64, DerivedName)>,
     /// (index into `tables`, function whose code refers to its address point), sorted.
     references: Vec<(u32, u64)>,
+    /// Entries of the allocation functions of the image (known by name or inferred), sorted.
+    allocators: Vec<u64>,
     stats: Stats,
 }
 
@@ -402,6 +404,12 @@ impl ClassIndex {
 
     pub fn classes(&self) -> &[Class] {
         &self.classes
+    }
+
+    /// The function at `entry` is an allocation function (section 4: by name, or inferred
+    /// from the objects built in what it returns): its result is fresh memory.
+    pub fn is_allocator(&self, entry: u64) -> bool {
+        self.allocators.binary_search(&entry).is_ok()
     }
 
     pub fn ids(&self) -> impl ExactSizeIterator<Item = ClassId> + use<> {

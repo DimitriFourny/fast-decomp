@@ -813,6 +813,13 @@ impl RunStats {
             f.functions_only,
             t.flow_views
         );
+        let _ = write!(s, "class flow: virtual calls through values without a class, by why:");
+        for (u, &n) in crate::classflow::Untyped::ALL.iter().zip(&f.untyped) {
+            if n != 0 {
+                let _ = write!(s, " {} {n};", u.name());
+            }
+        }
+        s.push('\n');
         let _ = write!(s, "virtual calls without the receiver's class, by its origin:");
         for (o, &n) in fd_analysis::types::Origin::ALL.iter().zip(&t.untyped_receivers) {
             let _ = write!(s, " {} {n};", o.name());
@@ -1175,6 +1182,11 @@ impl RunStats {
             j.u64_element(n);
         }
         j.end_array();
+        j.object_field("untyped_by_cause");
+        for (u, &n) in crate::classflow::Untyped::ALL.iter().zip(&f.untyped) {
+            j.u64_field(u.name(), n);
+        }
+        j.end_object();
         j.u64_field("flow_views", t.flow_views);
         j.object_field("untyped_receivers");
         for (o, &n) in fd_analysis::types::Origin::ALL.iter().zip(&t.untyped_receivers) {

@@ -287,5 +287,137 @@ fn a_value_that_may_come_from_elsewhere_has_an_unknown_source() {
     let t = run(body, None, &[]);
     let object = local_of(&t, |k| k == FlowKind::GlobalLoad(Va(0x7000)));
     assert!(object.is_some(), "{:?}", t.flow);
-    assert!(has(&t, object, FlowKind::Unknown), "{:?}", t.flow);
+    assert!(
+        t.flow.iter().any(|f| Some(f.value) == object && matches!(f.kind, FlowKind::Unknown(_))),
+        "{:?}",
+        t.flow
+    );
+}
+
+/// A frame load takes what the store reaching it stored (the slot written once and read back
+/// after a call that is given no frame address), not the join of every store to the slot; a
+/// call given the slot's address in between leaves it to the flow-insensitive frame cell.
+#[test]
+fn a_frame_load_takes_what_its_reaching_store_stored() {
+    let body = |passed: i64| {
+        format!(
+            "
+        b0:
+          v0:64 = entryreg rsp
+          v1:64 = entryreg rdi
+          v2:64 = entryreg rsi
+          v3:64 = const 16
+          v4:64 = sub v0, v3
+          store v4, v1
+          v5:64 = const {passed}
+          v6:64 = sub v0, v5
+          v7:64 = const 0x5000
+          v8 = call v7 direct=0x5000 [rdi=v6, rsp=v0] -> {{rax}} clobbers {{rcx, rdx, rsi, rdi, r8, r9, r10, r11, zf, cf}}
+          v9:64 = load v4
+          v10:64 = load v9
+          v11:64 = const 8
+          v12:64 = add v10, v11
+          v13:64 = load v12
+          v14 = call v13 [rdi=v9, rsp=v0] -> {{rax}} clobbers {{rcx, rdx, rsi, rdi, r8, r9, r10, r11, zf, cf}}
+          store v4, v2
+          v15:64 = const 8
+          v16:64 = add v0, v15
+          return [rsp=v16]
+        "
+        )
+    };
+    // The callee gets the address of another slot above this one: the load reads `rdi`.
+    let t = run(&body(8), None, &[]);
+    let first = local_of(&t, |k| k == FlowKind::Param(0));
+    let loaded = t.vcalls.first().map(|v| v.object).expect("a virtual call");
+    let copy = t.flow.iter().find(|f| matches!(f.kind, FlowKind::Copy(_))).expect("a copy");
+    assert_eq!(Some(copy.kind), first.map(FlowKind::Copy), "{:?}", t.flow);
+    assert!(!t.flow.iter().any(|f| matches!(f.kind, FlowKind::FrameLoad(_))), "{:?}", t.flow);
+    let _ = loaded;
+    // The callee gets the slot's own address (it may store there): the frame cell.
+    let t = run(&body(16), None, &[]);
+    assert!(t.flow.iter().any(|f| f.kind == FlowKind::FrameLoad(-16)), "{:?}", t.flow);
+    assert!(!t.flow.iter().any(|f| matches!(f.kind, FlowKind::Copy(_))), "{:?}", t.flow);
+}
+
+/// A load above the entry stack pointer that no store of the function reaches is a stack
+/// argument (flow slots 6 and 7 for the first two); one a store reaches holds what it stored
+/// (a parameter spilled to its home slot and read back after a call that got the address of
+/// an object of the function's own frame, which does not reach the caller's part).
+#[test]
+fn a_load_above_the_stack_pointer_is_a_stack_parameter_or_a_spill() {
+    let body = "
+        b0:
+          v0:64 = entryreg rsp
+          v1:64 = entryreg rdi
+          v2:64 = const 8
+          v3:64 = add v0, v2
+          v4:64 = load v3
+          v5:64 = load v4
+          v6:64 = const 16
+          v7:64 = add v5, v6
+          v8:64 = load v7
+          v9 = call v8 [rdi=v4, rsp=v0] -> {rax} clobbers {rcx, rdx, rsi, rdi, r8, r9, r10, r11, zf, cf}
+          v10:64 = const 16
+          v11:64 = add v0, v10
+          store v11, v1
+          v17:64 = const 0x5000
+          v19:64 = const 64
+          v20:64 = sub v0, v19
+          v18 = call v17 direct=0x5000 [rdi=v20, rsp=v0] -> {rax} clobbers {rcx, rdx, rsi, rdi, r8, r9, r10, r11, zf, cf}
+          v12:64 = load v11
+          v13:64 = load v12
+          v14:64 = add v13, v6
+          v15:64 = load v14
+          v16 = call v15 [rdi=v12, rsp=v0] -> {rax} clobbers {rcx, rdx, rsi, rdi, r8, r9, r10, r11, zf, cf}
+          return [rsp=v3]
+        ";
+    let t = run(body, None, &[]);
+    let objects: Vec<Inst> = t.vcalls.iter().map(|v| v.object).collect();
+    assert_eq!(objects.len(), 2);
+    assert!(has(&t, local_of(&t, |k| k == FlowKind::Param(6)), FlowKind::Param(6)), "{:?}", t.flow);
+    let first = local_of(&t, |k| k == FlowKind::Param(0));
+    assert!(t.flow.iter().any(|f| Some(f.kind) == first.map(FlowKind::Copy)), "{:?}", t.flow);
+    assert!(!t.flow.iter().any(|f| f.kind == FlowKind::Param(7)), "{:?}", t.flow);
+}
+
+/// An object of the frame (a vtable stored into its first word) is an object of that class:
+/// its address passed to a callee and stored into a global carries the class (an object on the
+/// stack that makes itself a singleton).
+#[test]
+fn an_object_of_the_frame_is_an_object() {
+    let body = "
+        b0:
+          v0:64 = entryreg rsp
+          v1:64 = const 32
+          v2:64 = sub v0, v1
+          v3:64 = const 0x9100
+          store v2, v3
+          v4:64 = const 0x7000
+          store v4, v2
+          v5:64 = const 0x5000
+          v6 = call v5 direct=0x5000 [rdi=v2, rsp=v0] -> {rax} clobbers {rcx, rdx, rsi, rdi, r8, r9, r10, r11, zf, cf}
+          v7:64 = const 8
+          v8:64 = add v0, v7
+          return [rsp=v8]
+        ";
+    let t = run(body, None, &[]);
+    let object = local_of(&t, |k| k == FlowKind::Built(1));
+    assert!(object.is_some(), "{:?}", t.flow);
+    assert!(has(&t, object, FlowKind::GlobalStore(Va(0x7000))), "{:?}", t.flow);
+    assert!(
+        t.flow
+            .iter()
+            .any(|f| Some(f.value) == object && f.kind == FlowKind::Arg { callee: Va(0x5000), slot: 0 }),
+        "{:?}",
+        t.flow
+    );
+    // Without the vtable store, the frame address is no object.
+    let plain = body.replace("store v2, v3\n", "");
+    let t = run(&plain, None, &[]);
+    assert!(
+        !t.flow.iter().any(|f| matches!(f.kind, FlowKind::Built(_) | FlowKind::GlobalStore(_))),
+        "{:?}",
+        t.flow
+    );
 }

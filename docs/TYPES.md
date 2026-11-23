@@ -153,8 +153,10 @@ layouts (`classdecl.rs`: ownership by the primary chain, sizes, macro chains).
 
 **The class flow** (CLASSES.md section 14a). The type stage also records, per function, which
 of its values may hold an object and where their class comes from and goes to
-(`Types::flow_locals`, `Types::flow`: parameters, call results, fields, frame slots, globals,
-what a pointer parameter points to, `dynamic_cast` results). The pipeline solves the whole
+(`Types::flow_locals`, `Types::flow`: parameters (the integer argument registers and the first
+two stack arguments), call results, calls through a global's code pointer, fields, frame slots
+(a load explained by the store reaching it copies the stored value), globals, what a pointer
+parameter points to, objects of the function's own frame, `dynamic_cast` results). The pipeline solves the whole
 program's records after the bottom-up pass and processes again the functions whose virtual
 calls or signature get a class, with `TypeContext::flow`: the listed values are `likely`
 pointers whose views are the classes' layouts, and the result points to the class every

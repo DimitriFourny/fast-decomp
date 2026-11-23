@@ -43,6 +43,11 @@ pub(super) struct FlowScratch {
     /// Per value: its position in the locals (`u32::MAX`: none); every entry is `u32::MAX`
     /// between two functions.
     position: Vec<u32>,
+    /// Per block: (its number of predecessors, the last one), for the walks back from frame
+    /// loads; empty until the first walk of a function.
+    preds: Vec<(u32, u32)>,
+    /// (start, end) offsets of the frame stores of something other than an address point.
+    other_stores: Vec<(i64, i64)>,
 }
 
 /// Fills `out.flow_locals` and `out.flow` (after the views and the virtual calls are built).
@@ -64,9 +69,11 @@ pub(super) fn record(
     // may come from).
     fs.covered.clear();
     fs.covered.resize(func.num_insts(), false);
+    fs.preds.clear();
+    frame_objects(func, abi, ctx, interface, s, facts, &mut fs);
 
     // Sources: the parameters, the results of direct calls, objects built by a constructor.
-    let mut params = [Inst::NONE; 6];
+    let mut params = [Inst::NONE; super::FLOW_SLOTS];
     for (k, reg) in abi.int_args.iter().enumerate().take(6) {
         if ParamShape::slot_of(abi, *reg) == Some(k)
             && let Some(v) = entry_reg(s, reg.0)
@@ -77,6 +84,83 @@ pub(super) fn record(
             params[k] = local;
         }
     }
+    // Frame slots and globals: 64-bit loads and stores at constant addresses.
+    for block in func.blocks() {
+        for inst in func.block_insts(block) {
+            let (addr, value, write) = match func.op(inst) {
+                Op::Load => (func.args(inst)[0], inst, false),
+                Op::Store => (func.args(inst)[0], func.args(inst)[1], true),
+                _ => continue,
+            };
+            if func.ty(value).bits() != 64 || (write && func.const_u64(value) == Some(0)) {
+                continue;
+            }
+            let cell = if let Some(address) = func.const_u64(addr) {
+                if write { FlowKind::GlobalStore(Va(address)) } else { FlowKind::GlobalLoad(Va(address)) }
+            } else {
+                match constant_offset(func, addr) {
+                    // The slots of the function's own frame (the frame cells, flow-insensitive);
+                    // above the entry stack pointer are the caller's (the return address, the
+                    // home area, stack arguments), which no cell holds.
+                    Some((base, offset)) if is_frame(func, abi, base) => match i32::try_from(offset) {
+                        Ok(o) if write && o < 0 => FlowKind::FrameStore(o),
+                        Ok(_) if write => continue,
+                        // A load the store reaching it explains holds what was stored; one that
+                        // reaches the entry above the stack pointer is a stack argument.
+                        Ok(o) => match reaching_store(func, abi, inst, o, &mut fs) {
+                            Reach::Store(stored) => {
+                                fs.covered[inst.index()] = true;
+                                let Some(local) = candidate(func, s, inst) else { continue };
+                                match candidate(func, s, stored) {
+                                    Some(from) if from == local => {}
+                                    Some(from) => {
+                                        facts.push(FlowFact { value: local, kind: FlowKind::Copy(from) })
+                                    }
+                                    None if func.const_u64(stored) == Some(0) => {}
+                                    None => facts.push(FlowFact {
+                                        value: local,
+                                        kind: FlowKind::Unknown(super::UNKNOWN_LOAD),
+                                    }),
+                                }
+                                continue;
+                            }
+                            Reach::Entry if o >= 0 => match stack_slot(abi, o) {
+                                Some(k) => {
+                                    if let Some(local) = candidate(func, s, inst) {
+                                        facts.push(FlowFact { value: local, kind: FlowKind::Param(k as u8) });
+                                        fs.covered[inst.index()] = true;
+                                        params[k] = local;
+                                    }
+                                    continue;
+                                }
+                                None => continue,
+                            },
+                            _ if o >= 0 => continue,
+                            _ => FlowKind::FrameLoad(o),
+                        },
+                        Err(_) => continue,
+                    },
+                    _ => continue,
+                }
+            };
+            match candidate(func, s, value) {
+                Some(local) => {
+                    facts.push(FlowFact { value: local, kind: cell });
+                    fs.covered[inst.index()] = !write;
+                }
+                // Something else stored there (a constant, a number): the cell holds no class.
+                // (A constant stored into a global may be a code pointer: the pipeline knows.)
+                None if write => match (cell, func.const_u64(value)) {
+                    (FlowKind::GlobalStore(global), Some(c)) => facts.push(FlowFact {
+                        value: inst,
+                        kind: FlowKind::GlobalStoreConst { global, constant: Va(c) },
+                    }),
+                    _ => facts.push(FlowFact { value: inst, kind: other(cell) }),
+                },
+                None => {}
+            }
+        }
+    }
     // The slots whose pointee the function reads or writes 64 bits in (`TypeShape::points`).
     shape.points = 0;
     shape.writes = 0;
@@ -85,12 +169,26 @@ pub(super) fn record(
     };
     let returns_value = interface.result.shape.kind == ResultKind::Value;
     for call in &interface.calls {
-        let Some(target) = call.target else { continue };
-        if call.callee == CalleeKind::Proto {
-            // A library function's result: no object of a class of the image (fresh memory
-            // gets its class from the constructor called on it).
+        let Some(target) = call.target else {
+            // A call through a code pointer a global holds.
+            let pointer = func.args(call.call).first().copied().filter(|&t| func.op(t) == Op::Load);
+            if let Some(global) = pointer.and_then(|t| func.const_u64(func.args(t)[0]))
+                && let Some(v) = call.results[0].and_then(|reg| call_def(func, call.call, reg))
+                && let Some(local) = candidate(func, s, v)
+            {
+                facts.push(FlowFact { value: local, kind: FlowKind::CodeResult(Va(global)) });
+                fs.covered[v.index()] = true;
+            }
+            continue;
+        };
+        if call.callee == CalleeKind::Proto || (!call.tail && classes.allocates(target)) {
+            // A library function's or an allocation function's result: no object of a class
+            // of the image yet (fresh memory gets its class from the constructor called on it).
             if let Some(v) = call.results[0].and_then(|reg| call_def(func, call.call, reg)) {
                 fs.covered[v.index()] = true;
+                if let Some(local) = candidate(func, s, v) {
+                    facts.push(FlowFact { value: local, kind: FlowKind::Fresh });
+                }
             }
             continue;
         }
@@ -105,8 +203,8 @@ pub(super) fn record(
             fs.covered[v.index()] = true;
         }
         for arg in interface.call_args(call) {
-            let (Loc::Reg(reg), Some(value)) = (arg.loc, arg.value) else { continue };
-            let Some(slot) = ParamShape::slot_of(abi, reg).filter(|&k| k < 6) else { continue };
+            let Some(value) = arg.value else { continue };
+            let Some(slot) = flow_slot(abi, arg.loc) else { continue };
             let slot = slot as u8;
             // A callee's parameter it proves an integer or a float holds no object.
             let (kind, points, writes) = callee_param(s, call, slot);
@@ -147,8 +245,8 @@ pub(super) fn record(
             fs.covered[r.index()] = true;
         }
         for arg in interface.call_args(call) {
-            let (Loc::Reg(reg), Some(value)) = (arg.loc, arg.value) else { continue };
-            let Some(k) = ParamShape::slot_of(abi, reg).filter(|&k| (1..6).contains(&k)) else { continue };
+            let Some(value) = arg.value else { continue };
+            let Some(k) = flow_slot(abi, arg.loc).filter(|&k| k >= 1) else { continue };
             let kind = FlowKind::VArg { object, offset, slot: v.slot, arg: k as u8 };
             match candidate(func, s, value) {
                 Some(local) => facts.push(FlowFact { value: local, kind }),
@@ -157,45 +255,6 @@ pub(super) fn record(
                     value: v.call,
                     kind: FlowKind::VArgOther { object, offset, slot: v.slot, arg: k as u8 },
                 }),
-            }
-        }
-    }
-    // Frame slots and globals: 64-bit loads and stores at constant addresses.
-    for block in func.blocks() {
-        for inst in func.block_insts(block) {
-            let (addr, value, write) = match func.op(inst) {
-                Op::Load => (func.args(inst)[0], inst, false),
-                Op::Store => (func.args(inst)[0], func.args(inst)[1], true),
-                _ => continue,
-            };
-            if func.ty(value).bits() != 64 || (write && func.const_u64(value) == Some(0)) {
-                continue;
-            }
-            let cell = if let Some(address) = func.const_u64(addr) {
-                if write { FlowKind::GlobalStore(Va(address)) } else { FlowKind::GlobalLoad(Va(address)) }
-            } else {
-                match constant_offset(func, addr) {
-                    // The slots of the function's own frame: above the entry stack pointer are
-                    // the caller's (the return address, the home area, stack arguments), whose
-                    // values at entry no store of the function says (the frame cells are
-                    // flow-insensitive).
-                    Some((base, offset)) if is_frame(func, abi, base) => match i32::try_from(offset) {
-                        Ok(o) if o >= 0 => continue,
-                        Ok(o) if write => FlowKind::FrameStore(o),
-                        Ok(o) => FlowKind::FrameLoad(o),
-                        Err(_) => continue,
-                    },
-                    _ => continue,
-                }
-            };
-            match candidate(func, s, value) {
-                Some(local) => {
-                    facts.push(FlowFact { value: local, kind: cell });
-                    fs.covered[inst.index()] = !write;
-                }
-                // Something else stored there (a constant, a number): the cell holds no class.
-                None if write => facts.push(FlowFact { value: inst, kind: other(cell) }),
-                None => {}
             }
         }
     }
@@ -279,16 +338,25 @@ pub(super) fn record(
     // the caller's frame area), another call's result, a register's entry value.
     for block in func.blocks() {
         for inst in func.block_insts(block) {
-            let origin = match func.op(inst) {
-                Op::Load | Op::CallDef => true,
-                Op::EntryReg => func.inst(inst).reg() != abi.sp,
-                _ => false,
+            let why = match func.op(inst) {
+                Op::Load => match constant_offset(func, func.args(inst)[0]) {
+                    Some((base, _)) if is_frame(func, abi, base) => super::UNKNOWN_CALLER_FRAME,
+                    Some((base, _)) if matches!(func.op(base), Op::Add | Op::Sub | Op::Shl | Op::Mul) => {
+                        super::UNKNOWN_ELEMENT
+                    }
+                    _ => super::UNKNOWN_LOAD,
+                },
+                Op::CallDef => match func.const_u64(func.args(func.args(inst)[0])[0]) {
+                    None => super::UNKNOWN_INDIRECT,
+                    Some(_) => super::UNKNOWN_CALL,
+                },
+                Op::EntryReg if func.inst(inst).reg() != abi.sp => super::UNKNOWN_ENTRY,
+                _ => continue,
             };
-            if origin
-                && !fs.covered[inst.index()]
+            if !fs.covered[inst.index()]
                 && let Some(local) = candidate(func, s, inst)
             {
-                facts.push(FlowFact { value: local, kind: FlowKind::Unknown });
+                facts.push(FlowFact { value: local, kind: FlowKind::Unknown(why) });
             }
         }
     }
@@ -373,10 +441,12 @@ pub(super) fn record(
     // A field of an object without a source is no cell anyone can name: what is loaded there
     // comes from an unknown place.
     for f in facts.iter_mut() {
-        if let FlowKind::Load { base, .. } = f.kind
-            && !sourced(&fs, base)
-        {
-            f.kind = FlowKind::Unknown;
+        match f.kind {
+            FlowKind::Load { base, .. } if !sourced(&fs, base) => {
+                f.kind = FlowKind::Unknown(super::UNKNOWN_FIELD)
+            }
+            FlowKind::Copy(from) if !sourced(&fs, from) => f.kind = FlowKind::Unknown(super::UNKNOWN_LOAD),
+            _ => {}
         }
     }
     facts.retain(|f| f.kind.object().is_none_or(|base| sourced(&fs, base)));
@@ -429,7 +499,9 @@ fn callee_param(s: &TypeScratch, call: &crate::interface::CallArgs, slot: u8) ->
         Ok(i) => {
             let shape = &s.call_shapes[i].1;
             let bit = 1 << slot.min(7);
-            (shape.kind(usize::from(slot)), shape.points & bit != 0, shape.writes & bit != 0)
+            // (The shape's kinds past the integer registers are the vector registers'.)
+            let kind = if slot < 6 { shape.kind(usize::from(slot)) } else { Kind::Unknown };
+            (kind, shape.points & bit != 0, shape.writes & bit != 0)
         }
         Err(_) => (Kind::Unknown, true, true),
     }
@@ -487,7 +559,15 @@ fn arg_fact(
                     kind: FlowKind::ArgFrame { callee: target, slot, offset, writes },
                 });
             }
-            facts.push(FlowFact { value: call, kind: FlowKind::ArgOther { callee: target, slot } });
+            // An object of the frame is passed as one (its slots are frame cells all the same).
+            match candidate(func, s, value) {
+                Some(local) => {
+                    facts.push(FlowFact { value: local, kind: FlowKind::Arg { callee: target, slot } })
+                }
+                None => {
+                    facts.push(FlowFact { value: call, kind: FlowKind::ArgOther { callee: target, slot } })
+                }
+            }
             return;
         }
         if (1..MAX_OFFSET).contains(&offset)
@@ -605,16 +685,258 @@ fn local(value: Inst) -> FlowLocal {
     }
 }
 
-/// The class of `v` when it may hold an object: 64 bits, not a frame address, not decided an
-/// integer or a float (a value only passed on has no kind yet).
+/// The class of `v` when it may hold an object: 64 bits, not a frame address (other than an
+/// object of the frame, [`frame_objects`]), not decided an integer or a float (a value only
+/// passed on has no kind yet).
 fn candidate(func: &Function, s: &mut TypeScratch, v: Inst) -> Option<Inst> {
     if v.is_none() || v.index() >= s.parent.len() || is_const(func, v) || func.ty(v).bits() != 64 {
         return None;
     }
     let root = s.find(v);
     let flags = s.flags[root as usize];
-    if flags & FRAME != 0 || matches!(decide(flags, 64).0.kind, Kind::Int | Kind::Float) {
+    if flags & FRAME != 0 {
+        return frame_object(func, s, v).map(|_| Inst::from_u32(root));
+    }
+    if matches!(decide(flags, 64).0.kind, Kind::Int | Kind::Float) {
         return None;
     }
     Some(Inst::from_u32(root))
+}
+
+/// The class of the frame object whose address `v` is (`entry sp + offset`, [`frame_objects`]).
+fn frame_object(func: &Function, s: &TypeScratch, v: Inst) -> Option<u32> {
+    let (base, offset) = constant_offset(func, v)?;
+    if func.op(base) != Op::EntryReg {
+        return None;
+    }
+    let at = s.frame_objects.binary_search_by_key(&offset, |o| o.0).ok()?;
+    Some(s.frame_objects[at].1)
+}
+
+/// The objects of the function's own frame (`TypeScratch::frame_objects`): a constant address
+/// point stored into the 8 bytes at `entry sp + offset` (below the entry stack pointer), or the
+/// address passed as `this` to a constructor candidate; of several classes the most derived
+/// (none when unrelated). Their addresses get the class (`Built`): an object on the stack
+/// (`OS_Windows os;` in `main`, whose constructor stores `this` into the singleton) is an object
+/// like any other.
+fn frame_objects(
+    func: &Function,
+    abi: &AbiDesc,
+    ctx: &TypeContext,
+    interface: &Interface,
+    s: &mut TypeScratch,
+    facts: &mut Vec<FlowFact>,
+    fs: &mut FlowScratch,
+) {
+    let Some(classes) = ctx.classes else { return };
+    s.frame_objects.clear();
+    fs.other_stores.clear();
+    let frame_offset =
+        |v: Inst| constant_offset(func, v).filter(|&(b, o)| is_frame(func, abi, b) && o < 0).map(|(_, o)| o);
+    for block in func.blocks() {
+        for inst in func.block_insts(block) {
+            if func.op(inst) != Op::Store {
+                continue;
+            }
+            let (addr, value) = (func.args(inst)[0], func.args(inst)[1]);
+            let Some(o) = frame_offset(addr) else { continue };
+            let constant = func.const_u64(value).filter(|_| func.ty(value).bits() == 64);
+            match constant.and_then(|c| classes.vtable_class(c)) {
+                Some(class) => s.frame_objects.push((o, class)),
+                // (An address of the image: the table of a class the model does not have, an
+                // abstract base's whose constructor is inlined.)
+                None if constant
+                    .is_some_and(|c| ctx.address.is_some_and(|is| is(func.inst_va(value), c))) => {}
+                // Other bytes stored there: the (start, end) of the store.
+                None => fs.other_stores.push((o, o.saturating_add(i64::from(func.ty(value).bits() / 8)))),
+            }
+        }
+    }
+    for call in &interface.calls {
+        let Some(class) = call.target.and_then(|t| classes.constructs(t)) else { continue };
+        let this = interface
+            .call_args(call)
+            .iter()
+            .find(|a| matches!(a.loc, Loc::Reg(r) if ParamShape::slot_of(abi, r) == Some(0)));
+        if let Some(o) = this.and_then(|a| a.value).and_then(frame_offset) {
+            s.frame_objects.push((o, class));
+        }
+    }
+    if s.frame_objects.is_empty() {
+        return;
+    }
+    s.frame_objects.sort_unstable();
+    fs.other_stores.sort_unstable();
+    // One class per offset: the most derived, none when two are unrelated, and none when
+    // something other than an address point is stored over the vtable pointer (the compiler
+    // reuses the slot for another variable on another path).
+    let mut out = 0;
+    let mut i = 0;
+    while i < s.frame_objects.len() {
+        let (o, mut best) = (s.frame_objects[i].0, Some(s.frame_objects[i].1));
+        let overwritten = fs.other_stores.iter().take_while(|w| w.0 < o + 8).any(|w| w.1 > o);
+        if overwritten {
+            best = None;
+        }
+        let mut j = i + 1;
+        while j < s.frame_objects.len() && s.frame_objects[j].0 == o {
+            let c = s.frame_objects[j].1;
+            best = match best {
+                Some(b) if classes.derives(c, b) => Some(c),
+                Some(b) if classes.derives(b, c) => Some(b),
+                _ => None,
+            };
+            j += 1;
+        }
+        if let Some(class) = best {
+            s.frame_objects[out] = (o, class);
+            out += 1;
+        }
+        i = j;
+    }
+    s.frame_objects.truncate(out);
+    // The values that are their addresses.
+    for block in func.blocks() {
+        for inst in func.block_insts(block) {
+            if func.ty(inst).bits() == 64
+                && matches!(func.op(inst), Op::Add | Op::Sub)
+                && let Some(class) = frame_object(func, s, inst)
+                && let Some(local) = candidate(func, s, inst)
+            {
+                facts.push(FlowFact { value: local, kind: FlowKind::Built(class) });
+                fs.covered[inst.index()] = true;
+            }
+        }
+    }
+}
+
+/// What a 64-bit frame load at `offset` from the entry stack pointer reads, by the store that
+/// reaches it.
+enum Reach {
+    /// The value of the last store to the same 8 bytes on the one path back to it.
+    Store(Inst),
+    /// Nothing on the way back to the function's entry wrote them: the value they had at entry.
+    Entry,
+    /// Not known: a merge of paths, a store of other bytes over them, a callee given an address
+    /// at or below them, an effect the walk does not see through, or the walk's bound.
+    Unknown,
+}
+
+/// Instructions and blocks the walk back from a frame load visits at most.
+const REACH_STEPS: usize = 512;
+const REACH_BLOCKS: usize = 16;
+
+/// The store reaching the frame load `load` of the 8 bytes at `offset`: back through its block
+/// and then the chain of blocks with one predecessor. A store through a pointer not derived from
+/// the stack pointer does not touch the frame (premise P6); a call that is given the address of a
+/// frame byte within `FRAME_SPAN` below the slot (an object there it may fill; for a slot of the
+/// caller's part, any address of that part below it), or an unknown effect, ends the walk.
+fn reaching_store(func: &Function, abi: &AbiDesc, load: Inst, offset: i32, fs: &mut FlowScratch) -> Reach {
+    let Some(mut block) = func.inst_block(load) else { return Reach::Unknown };
+    // A frame address an object there may reach the slot from: within `FRAME_SPAN` below it
+    // (an object of the function's own frame, below the entry stack pointer, does not reach
+    // the caller's part above it).
+    let slot = i64::from(offset);
+    let lowest = if slot >= 0 { 0 } else { slot - i64::from(FRAME_SPAN) + 1 };
+    let reaches = |v: Inst| {
+        constant_offset(func, v)
+            .is_some_and(|(b, at)| is_frame(func, abi, b) && (lowest..=slot).contains(&at))
+    };
+    let mut cursor = func.prev_inst(load);
+    let mut steps = 0;
+    for _ in 0..REACH_BLOCKS {
+        while let Some(inst) = cursor {
+            steps += 1;
+            if steps > REACH_STEPS {
+                return Reach::Unknown;
+            }
+            cursor = func.prev_inst(inst);
+            match func.op(inst) {
+                Op::Store => {
+                    let (addr, value) = (func.args(inst)[0], func.args(inst)[1]);
+                    // The slot's address stored somewhere (a stack argument of a call after
+                    // it): it may be written through.
+                    if reaches(value) {
+                        return Reach::Unknown;
+                    }
+                    let Some((_, at)) = constant_offset(func, addr).filter(|(b, _)| is_frame(func, abi, *b))
+                    else {
+                        continue;
+                    };
+                    let bytes = i64::from(func.ty(value).bits() / 8);
+                    let slot = i64::from(offset);
+                    if at == slot && bytes == 8 {
+                        return Reach::Store(value);
+                    }
+                    if at < slot + 8 && at + bytes > slot {
+                        return Reach::Unknown;
+                    }
+                }
+                Op::Call | Op::TailCall => {
+                    // (The call's own stack pointer is no address it is given.)
+                    let args = func.args(inst);
+                    let regs = func.site_reads(func.inst(inst).site());
+                    let head = args.len() - regs.len();
+                    let passed =
+                        args[head..].iter().zip(regs.iter()).any(|(&a, &reg)| reg != abi.sp && reaches(a));
+                    if passed {
+                        return Reach::Unknown;
+                    }
+                }
+                Op::Unknown => return Reach::Unknown,
+                Op::Intrinsic if !func.is_removable_when_unused(inst) => return Reach::Unknown,
+                _ => {}
+            }
+        }
+        if block == func.entry() {
+            return Reach::Entry;
+        }
+        match single_pred(func, block, fs) {
+            Some(pred) => {
+                block = pred;
+                cursor = func.terminator(pred);
+                // (The terminator itself is a jump or a branch: no effect on memory, but a call
+                // ending a block is visited like any instruction.)
+            }
+            None => return Reach::Unknown,
+        }
+    }
+    Reach::Unknown
+}
+
+/// The one predecessor of `block`, if it has exactly one (the counts are computed once per
+/// function, on first use).
+fn single_pred(func: &Function, block: fd_ir::Block, fs: &mut FlowScratch) -> Option<fd_ir::Block> {
+    if fs.preds.is_empty() {
+        fs.preds.resize(func.num_blocks(), (0, u32::MAX));
+        for b in func.blocks() {
+            for edge in func.block_succs(b) {
+                if let Some(p) = fs.preds.get_mut(func.edge_target(edge).index()) {
+                    p.0 += 1;
+                    p.1 = b.as_u32();
+                }
+            }
+        }
+    }
+    match fs.preds.get(block.index()) {
+        Some(&(1, pred)) => Some(fd_ir::Block::from_u32(pred)),
+        _ => None,
+    }
+}
+
+/// The flow's parameter slot of an argument at `loc`: an integer argument register's
+/// `ParamShape` slot, or a stack argument's ([`stack_slot`]).
+fn flow_slot(abi: &AbiDesc, loc: Loc) -> Option<usize> {
+    match loc {
+        Loc::Reg(reg) => ParamShape::slot_of(abi, reg).filter(|&k| k < 6),
+        Loc::Stack(offset) => stack_slot(abi, i32::try_from(offset).ok()?),
+    }
+}
+
+/// The flow's parameter slot of the stack argument at `offset` from the entry stack pointer
+/// (the first [`super::FLOW_STACK_SLOTS`] stack arguments: slots 6 and 7).
+fn stack_slot(abi: &AbiDesc, offset: i32) -> Option<usize> {
+    let first = 8 + i64::from(abi.shadow_space);
+    let at = i64::from(offset) - first;
+    (at >= 0 && at % 8 == 0 && at / 8 < super::FLOW_STACK_SLOTS as i64).then(|| 6 + (at / 8) as usize)
 }

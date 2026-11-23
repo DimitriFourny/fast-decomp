@@ -514,6 +514,7 @@ pub(crate) fn build(input: &Input<'_>) -> ClassIndex {
     references.sort_unstable();
     references.dedup();
     let mut index = ClassIndex {
+        allocators: funcs.alloc.clone(),
         references,
         classes,
         bases: bases_flat,

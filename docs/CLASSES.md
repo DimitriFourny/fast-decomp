@@ -555,7 +555,11 @@ argument register, except that on an Itanium image (System V, mingw: no MSVC RTT
 that returns its first argument's entry value returns a class or structure by value through a
 hidden slot that comes first: its `this` is the second argument (`TypeContext::
 return_slot_first`; before this rule Godot printed about 3,000 `this->vt = (void *)0x3f800000;`
-stores of results, and `Object` collected 394 fields). With several roles, the class every other
+stores of results, and `Object` collected 394 fields). Not for a constructor or destructor
+candidate: the object it builds is its first argument, returned or not (node's
+`DecimalQuantity::toScientificString` builds the `UnicodeString` it returns in its hidden
+slot, is a constructor candidate of `UnicodeString`, and its `DecimalQuantity` was typed a
+`UnicodeString`, which the flow carried to nine parameters of ICU's number formatting). With several roles, the class every other
 role's class derives from at offset 0; when the roles disagree beyond that (folded code shared
 by unrelated classes), nothing. The type stage gets it as `TypeContext::this_class`: the entry
 value of the first integer argument (`rdi`, `rcx`) gets `PTR_LIKELY` and its view the class tag
@@ -692,25 +696,67 @@ to. Presentation only and `likely`, like every class.
 *locals* of a function are its lattice classes (TYPES.md section 1) that may hold an object
 (64 bits, not a frame address, not decided an integer or a float), named by their smallest
 instruction id (the same value in the second pass). Per local, where its class comes from:
-a parameter slot, a direct call's result (`Result`), a virtual call's result (`VResult`: the
-object and the slot), a 64-bit load at a constant offset of another local (`Load`), from a
-frame slot (`FrameLoad`) or a global (`GlobalLoad`), and objects known to be of a class
-(`Built`: a vtable stored into it, the most derived per object value; passed as `this` to a
-constructor candidate; the result of a `dynamic_cast`, below); and where it goes: an
-argument of a direct call (`Arg`) or of a virtual call (`VArg`), a store into a field, a frame
-slot or a global, the result (`Return`, or `Forward` for a tail call). An address passed as an
+a parameter slot (the flow's slots: the six integer argument registers, then the first two
+stack arguments, slots 6 and 7), a direct call's result (`Result`), a virtual call's result
+(`VResult`: the object and the slot), the result of a call through a global's code pointer
+(`CodeResult`, below), a library or allocation function's result (`Fresh`: memory of no
+class yet, a source of nothing), a 64-bit load at a constant offset of another local
+(`Load`), from a frame slot (`FrameLoad`, or `Copy` of the local the store reaching it stored,
+below) or a global (`GlobalLoad`), and objects known to be of a class (`Built`: a vtable stored
+into it, the most derived per object value; passed as `this` to a constructor candidate; the
+result of a `dynamic_cast`, below; an object of the function's own frame, below); and where it
+goes: an argument of a direct call (`Arg`) or of a virtual call (`VArg`), a store into a
+field, a frame slot or a global (a constant stored into a global: `GlobalStoreConst`, a code
+pointer when it is a function's entry), the result (`Return`, or `Forward` for a tail call). An address passed as an
 argument names a *cell*: `&local` (`ArgFrame`), `&obj->member` (`ArgField`), `&global`
 (`ArgGlobal`). Something else reaching a parameter, a cell or the result (a constant, a number,
 a value with no source) is recorded too (`…Other`): it makes them unknown. So is a local
-one of whose values comes from where no fact says (`Unknown`: a load from memory no cell names,
-an array element, the caller's part of the frame, an indirect call's result, a register's
-entry value): measured on OpenTTD before the rule, `GetLogData` picked `Game::instance` (a
-`GameInstance`) or a company's AI instance from a pool, and the value was typed
-`GameInstance`; a library function's result is no such source (fresh memory gets its class
-from the constructor called on it). Frame cells are the function's own frame only (below the
-entry stack pointer): above it lie the caller's home area and stack arguments, whose values at
-entry no store says, and the cells are flow-insensitive (OpenTTD's `WindowDesc::WindowDesc`
-stores `this` into its fifth argument's home slot after reading the argument). Each record also
+one of whose values comes from where no fact says (`Unknown`, with why: a load from memory no
+cell names, an array element, the caller's part of the frame, a field of an object without a
+source, an indirect call's result, a register's entry value): measured on OpenTTD before the
+rule, `GetLogData` picked `Game::instance` (a `GameInstance`) or a company's AI instance from
+a pool, and the value was typed `GameInstance`; a library or allocation function's result is
+no such source (fresh memory gets its class from the constructor called on it) but no class
+either: what it reaches without one is unknown at the end like any value without a class (a
+factory whose constructor the model does not know returns an object of unknown class).
+
+**Frame loads by their reaching store** (`reaching_store`). A 64-bit frame load takes what
+the store reaching it stored (`Copy`): the last store to the same 8 bytes back through its
+block and then the chain of blocks with one predecessor (at most 512 instructions, 16
+blocks); a store over part of the slot, a call given the address of a frame byte within 256
+bytes below the slot (an object there it may fill; for a slot of the caller's part, any
+address of that part below it: an object of the function's own frame does not reach above the
+entry stack pointer), such an address stored, an unknown effect or a non-removable intrinsic
+end the walk. A store through a pointer not derived from the stack pointer does not touch the
+frame (premise P6); the call's own stack pointer is no address it is given. A load the walk
+does not explain reads the flow-insensitive frame cell (the function's own frame) or is unknown
+(the caller's part). A load above the entry stack pointer that reaches the entry is a **stack
+argument**: the first two (Win64 `entry sp + 0x28`, `+ 0x30`; System V `+ 8`, `+ 16`) are the
+flow's parameter slots 6 and 7, and the callers' arguments there (`Loc::Stack` of the
+interface) flow in. So a parameter spilled to its home slot and read back after a call
+(MSVC and mingw spill the parameters around calls in large functions: Godot's
+`MethodBind*::call` reload `p_object` from the home area) is the parameter, and OpenTTD's
+`WindowDesc::WindowDesc` storing `this` into its fifth argument's home slot after reading it
+no longer needs the caller's part to be no cell.
+
+**Objects of the frame** (`frame_objects`). A frame address `entry sp + o` (`o < 0`) whose 8
+bytes get a constant address point (or that is passed as `this` to a constructor candidate) is
+an object of that class, the most derived of several (none when two are unrelated): its
+address values are locals with a `Built` source, passed, stored and returned like any object
+(Godot's `OS_Windows os(hInstance);` in `main`, whose inlined constructor stores `this` into
+`OS::singleton`; MSVC's `std::function` callables built in the frame and their `_Impl`
+pointer; ANGLE's traversers built on the stack and passed to `traverse`). A frame slot that
+also gets anything other than an address point or an address of the image over its vtable
+pointer is none: the compiler reuses slots for other variables on other paths (OpenTTD's
+nlohmann `parse_error::create` callers keep an exception object and a source position in one
+slot).
+
+**Code pointers** (`code_pointers`). A call through a code pointer a global holds
+(`call [rip + g]`) returns the join of the results of the functions stored into the global
+(`GlobalStoreConst` facts whose constant is a function entry, and the value the image holds
+there before the program runs); anything else stored there, or the global's address passed
+to a callee, leaves the result unknown. Godot registers its rendering compositor factories in
+`RendererCompositor::_create_func`. Each record also
 says which locals the text shows (a view, a parameter, the result, a virtual call's object),
 how far their accesses and slots reach, and `TypeShape::points` (the parameter slots whose
 pointee the function reads or writes, itself or through its callees) lets callers leave out
@@ -755,7 +801,11 @@ a class at an earlier state of this package, the strict one 12,391 (about 13 % f
 exported, not an entry point, not address-taken, a direct caller) or the function is a virtual
 method: its parameters then come from its direct callers and from the virtual calls through its
 slot whose receiver's class is known (`implementations`: the slot is the contract of every
-override). A virtual call's result is the join of its implementations' results.
+override). A virtual call's result is the join of its implementations' results. A slot past
+the end of the receiver's class's own table reaches no implementation in the solve: the object
+is of a more derived class the solve does not know (a downcast), not of every class of the
+subtree whose table is that long (on node it gave ICU's unrelated `operator==` overrides the
+`UnicodeString` a call through a `UObject` passed).
 **`dynamic_cast`**: a call passing two RTTI records of classes (`__dynamic_cast(p, &typeid(A),
 &typeid(B), hint)`, Itanium; `__RTDynamicCast(p, delta, &A, &B, ref)`, MSVC) returns a `B` or
 null: the type stage gives its result the class at once (first pass; `ClassFacts::
@@ -994,19 +1044,144 @@ the second pass +177 MB (its type records, the records' freed memory not returne
 budget of the package (+10 % time, +100 MB): PERF.md section 5a has the candidates. OpenTTD
 exported with 1 and 6 threads: byte-identical.
 
+## 18b. More cells for the class flow, measured (cells package)
+
+What the flow gained from frame loads by their reaching store, stack arguments, objects of the
+frame, code pointers and allocation functions (section 14a), and from two fixes (a structor's
+`this` with a hidden result slot, section 12; no implementations past a class's table, section
+14a). `fast-decomp bench --jobs 6 --json`, `main` (012c918) against the package; each lever's
+gain is what switching it off in the final build loses.
+
+| Lever | Godot receivers typed | OpenTTD receivers typed | Wrong classes found by the checks | Cost |
+| --- | ---: | ---: | --- | --- |
+| frame loads by their reaching store, stack arguments (slots 6, 7) | +61 | +5 | none | within the noise |
+| objects of the frame | +584 | +208 | 1 field (OpenTTD, a reused slot): fixed by the rule on other stores | within the noise |
+| calls through a global's code pointer | +52 | 0 | none | within the noise |
+| allocation functions' results fresh | +8 | +19 | none (its lenient form typed a factory result; not kept) | within the noise |
+| no implementations past a class's table; a structor's `this` | −24 | 0 | node: 9 of 15 wrong parameters were these; ICU's `operator==` | — |
+| **all** | 12,333 → 13,014 (23.0 → 24.3 %) | 1,078 → 1,310 (14.8 → 18.0 %) | | process CPU +2.8 %, peak RSS within the noise |
+
+Printed through the class: Godot 6,582 → 6,819, OpenTTD 998 → 1,207, node 2,964 → 3,103 (with
+a class 3,889 → 4,001). Pointer fields in `types.h`: Godot 4,125 → 4,163, OpenTTD 42 → 55.
+Without the class metadata (`--no-class-metadata`): Godot 9,352 → 9,964, OpenTTD 853 → 1,067,
+ninja 13 → 14. Functions processed again for the flow: Godot 4,991 → 5,388, OpenTTD 843 → 984.
+
+**Measured and not kept.** *Results that follow an argument* (a function returning its
+argument, or a field of it, gives each call its own argument's class): Godot has 16,493 such
+functions (mostly methods returning a class through their hidden slot, which return it) and
+1,524 field accessors, OpenTTD 29,286 (MSVC constructors return `this`) and 5,353; per call
+it typed 3 receivers fewer on Godot and none more on OpenTTD (a call whose argument the flow
+does not know lost the class the other calls give the result), for 74,000 more facts. *Fresh
+memory as a leniency* (a library or allocation function's result without a class makes
+nothing it reaches unknown): +115 / +9 receivers, but Godot's `RasterizerGLES3::_create_current`
+returns such an object (its constructor is no candidate the model knows), and the join with
+`RendererCompositorRD`'s factory would have typed the compositor singleton the RD class on a
+machine that runs GLES3. *A unique fit for parameters with unknown callers* (the classes whose
+known size and table hold the parameter's accesses and slots, when exactly one subtree's root
+fits): no untyped receiver of Godot has fewer than 141 fitting roots, 145 or more for nearly all
+(classes of unknown size fit everything; restricted to classes of known size, still five or
+more for all but 279 receivers): no class.
+
+**Where the untyped receivers come from** (`untyped_by_cause` of `--json`: the first source
+of the object that gives the top, else the first giving nothing; the virtual calls through
+each). Godot: a parameter with no caller giving a class 10,654 (9,800 of them in Godot's 3,300
+`MethodBindT*`/`MethodBindTR*`/`MethodBindTRC*` instances: `p_object->get_class_name()` in their
+`call`, `ptrcall` and `validated_call`, which only virtual calls through `MethodBind *`s taken
+from `ClassDB`'s hash maps reach), a parameter some caller passes an unknown object 5,066, a
+field holding an unknown or conflicting value 3,466, a field of an object without a class
+3,411, a frame slot 3,255, a parameter's pointee none 2,539, an array or container element
+2,160, a parameter of a function with unknown callers 1,390, a virtual call's result through an
+untyped object 1,349, a downcast without one fitting class 1,066, a global 1,034. OpenTTD: a
+parameter's pointee 1,488 (its `shared_ptr` control blocks and `std::function` impls passed by
+reference to functions with unknown callers), a parameter of a function with unknown callers
+678 (Squirrel's script callbacks), a field of an object without a class 546, a frame slot 502,
+a parameter 471, a call's result 376, an element 343 (the pools). The unknown sources are not
+what limits it: letting every one of them give nothing instead of the top types 6 more
+receivers on OpenTTD and 55 on Godot. What limits it is the paths the flow does not model at all: containers
+(`HashMap`, `Vector`, pools), fields of plain structures, and parameters reached only through
+data.
+
+**Precision.**
+
+- DWARF fixture (`tests/classflow.rs`, now also with an object on the stack made the singleton,
+  a function returning its argument, a non-virtual accessor, a seventh argument and callbacks
+  through a table): with RTTI every parameter and result declared a class pointer is typed
+  except the callbacks' (no known caller, by design) and the seventh argument (gcc pushes it:
+  no prepared argument), 15 of 15 the declared class or one derived from it; members 3 of 3;
+  without RTTI nothing unrelated. `use_app`'s singleton is `App`, `via_accessor`'s result
+  `Square`.
+- node, parameters against the demangled signatures (`scripts/class_params.py`): `main` 75
+  typed, 15 unrelated to the declared class by the model's hierarchy; now 80 typed, 7
+  unrelated by the model, none of them wrong by hand: 9 of the 15 came from the structor's
+  `this` (section 12) and are gone; `ImportJWKEcKey`/`ImportJWKRsaKey` return a `KeyObjectData`
+  by value and `DateIntervalFormat::create` is static (the script misaligns the parameters:
+  the classes are right), `EmbedderGraphImpl` and `BackReferenceNode` derive from the
+  declared classes in V8 (no RTTI: the model lacks the edges), `CreatePlatform`'s
+  `v8::TracingController` is an ancestor of the declared `node::tracing::TracingController`
+  through a level the model lacks, and `FormatToJSArray`'s `UMemory` is a base of every
+  object passed but not of the declared interface `FormattedValue` (multiple inheritance at
+  offset 0: weak, not wrong). Precision by the model 73 of 80 (91 %; `main` 80 %), by hand 80
+  of 80 true, 2 weak.
+- By hand against the sources, receivers typed by the new levers (the functions whose text
+  gains a `->vt->` call; named functions sampled): Godot 37 receivers in 37 functions, all
+  right: 19 through `OS::singleton`, the `OS_Windows` on `main`'s stack (the slot names its
+  method: `get_entropy` vf10, `set_low_processor_usage_mode` vf19, `get_process_id` vf32,
+  `shell_open` vf36, `has_environment` vf39, `get_main_loop` vf51, `delay_usec` vf56,
+  `get_ticks_usec` vf58, `move_to_trash` vf77, `get_processor_count` vf80,
+  `get_default_thread_pool_size` vf82, `is_sandboxed` vf84, each at its call in the source),
+  4 through `ProjectSettings::singleton` typed `Object` (weak: its constructor is no candidate
+  of the model, `this` is `Object` from the base constructor call), 10 of ANGLE's traversers'
+  node parameters (`TIntermDeclaration`, `TIntermTraverser`; the traversers are built on the
+  stack), `WSLPeer`, `DTLSServerMbedTLS`,
+  `NetSocketPosix` behind `Ref<>` members, a `shared_ptr` control block reloaded from the
+  frame. OpenTTD 30 receivers in 30 functions, all right: MSVC `std::function` impls of the
+  windows' `IntervalTimer` lambdas built in the frame, `fmt::basic_memory_buffer`s in the
+  frame passed as `fmt::detail::buffer &`, `TileIterator`s from `TileIterator::Create`'s
+  hidden result slot, `SQInstance`s. Fields: Godot all 40 new pointer fields read against the
+  members (38 right, 6 of them weak: `ProjectSettings *` typed `Object`, `Ref<NetSocket>`
+  `RefCounted`, a `CallableCustomMethodPointer`'s instance typed the base of its class; 2 in
+  ANGLE not checked: no source in the tree); `EditorProperty`'s subclasses start at 0xac0 and
+  each typed member is the source's (`assign`, `property`, `locale_edit`, `warning`, `edit`),
+  `AnimationTrackEdit::timeline` at 0x938, `Control`'s size. OpenTTD has 13 new pointer fields,
+  all right: the `_Impl` pointers of the windows' `IntervalTimer` callbacks and
+  `SelectStationWindow`'s `std::function` (typed `_Func_base`). One was wrong before the rule
+  on other stores (a `size_t` member of nlohmann's `parse_error` typed `parse_error`: a frame
+  slot reused for a position and an exception object); a Godot field (`Node3DEditor`'s
+  popups) lost by the dropped per-call results came back.
+
+**Cost** (Godot, `bench --jobs 6`, two alternating pairs at load 5 to 6): process CPU of the
+function phase 98.8–99.0 s → 101.7–101.8 s (+2.8 %: 397 more functions processed again),
+total 19.56–19.60 s → 19.86–20.13 s, peak RSS 1,067–1,082 → 1,034–1,064 MB (within the noise);
+the solve 2.4 s → 2.5–2.8 s; `sqlite-gcc-O2` 0.279–0.282 → 0.275–0.276 s; facts 4.39 M → 4.33 M (a
+`Copy` replaces a frame load's facts). The frame walks run only for 64-bit frame loads and stop
+after 512 instructions or 16 blocks. Deterministic: Godot exported with 6 and 3 threads, node
+with 6 and 3, OpenTTD with 6 and 1: identical.
+
 ## 19. Limits
 
 - Only the receivers whose class the type stage or the class flow knows print through the
-  class: 23 % of Godot's virtual calls, 15 % of OpenTTD's (section 18a for what blocks the
-  rest). The flow is context-insensitive: a generic function's parameter that callers give
+  class: 24 % of Godot's virtual calls have one, 18 % of OpenTTD's (sections 18a and 18b for
+  what blocks the rest). The flow is context-insensitive: a generic function's parameter that callers give
   unrelated classes has none, and nothing it returns or stores from it has one either.
 - The flow leaves no class where one contributor is unknown; the exceptions are leniencies:
   a library function's result (fresh memory), a null constant, and a virtual method's
   parameters, which come from its direct callers and the virtual calls through its slot whose
   receiver's class is known (calls through receivers of unknown class are not seen).
-- Array and container elements are no cells: `Vector<Node *>`, OpenTTD's pools.
+- Array and container elements are no cells: `Vector<Node *>`, OpenTTD's pools, Godot's
+  `HashMap`s (its `MethodBind`s come out of `ClassDB`'s: section 18b).
 - Fields of plain structures (a non-class tag) have cells only where they are what a pointer
   parameter points to (`DerefIn`/`DerefOut`).
+- Frame loads are flow-sensitive only along one path (the chain of single predecessors);
+  after a merge, or past a call given an address near the slot, they read the
+  flow-insensitive frame cell. A stack argument a caller pushes (`push`, gcc) is no prepared
+  argument of the interface: its class does not reach the callee.
+- An object of the frame is one class per offset for the whole function; a slot reused for
+  two objects of unrelated classes is none, one reused for a non-object is none only when the
+  function itself stores the other bytes (a callee filling the slot is not seen).
+- Parameters of functions called only through data (script bindings, callbacks, `MethodBind`)
+  get nothing: the evidence that needs no caller (a unique fit of the parameter's accesses and
+  slots among the classes) was measured and fits more than a hundred unrelated roots for every
+  untyped receiver on Godot (section 18b).
 - The texts keep the integer member of a pointer field and cast it (`(struct Square
   *)this->f0x10_64`); only `types.h` declares the pointer member. A flow-typed argument
   passed to a callee whose parameter has another class prints without a cast (the texts

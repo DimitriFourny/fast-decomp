@@ -322,10 +322,15 @@ fn classes_flow_into_parameters_results_and_fields() {
             println!("  {f} {what}: {declared} -> {v:?} ({ours:?})");
         }
         assert!(!sigs.iter().any(|s| s.3 == Verdict::Unrelated), "{sigs:#?}");
-        let typed = sigs.iter().filter(|s| s.3 != Verdict::Missing).count();
+        // The callbacks called through a table have no known caller: no class, by design.
+        // `seventh`'s caller pushes the stack argument, which the interface does not take for
+        // a prepared argument (`__unset(stack_8)`): no class either (Win64 code stores them).
+        let unknowable = |f: &str| matches!(f, "cb_area" | "cb_id" | "seventh");
+        let typed = sigs.iter().filter(|s| s.3 != Verdict::Missing || unknowable(&s.0)).count();
         // (Without RTTI the class model has neither `Shape`, whose vtable the linker dropped,
         // nor `Square : Rect`: what meets there has no class.)
         assert!(!rtti || typed == sigs.len(), "{sigs:#?}");
+        assert!(sigs.iter().filter(|s| unknowable(&s.0)).all(|s| s.3 == Verdict::Missing), "{sigs:#?}");
 
         // Pointer fields against the DWARF members.
         let ours = pointer_fields(types);
@@ -370,6 +375,13 @@ fn classes_flow_into_parameters_results_and_fields() {
         has("use_fill", "struct Circle *v1;");
         has("make_shape", "struct Shape *make_shape(");
         has("Holder::get", "struct Shape *Holder__get(");
+        // An object on the stack made the singleton by its constructor.
+        has("use_app", "struct App *v1;");
+        // `pass` returns what its callers give it, a Rect and a Circle: a Shape at every call
+        // (context-insensitive; Shape has no vtable in the image, its calls stay generic). A
+        // non-virtual accessor's result is the field's class.
+        has("via_pass", "struct Shape *v3;");
+        has("via_accessor", "->vt->vf4_perimeter(");
         // An array of base pointers: its elements are no cell, no class.
         let total = text(&session, &sink, "Scene::total");
         assert!(total.contains("VCALL("), "{total}");

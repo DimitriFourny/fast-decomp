@@ -37,7 +37,7 @@ pub use classdecl::ClassLayoutStats;
 pub use classes::{
     matching as matching_classes, write_class_list, write_class_page, write_classes, write_methods,
 };
-pub use classflow::FlowStats;
+pub use classflow::{FlowStats, Untyped};
 pub use data::{
     XrefQuery, quoted, target_name, write_files as write_data_files, write_strings, write_vtables,
     write_xref_report,

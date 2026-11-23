@@ -80,6 +80,9 @@ pub struct TypeScratch {
     /// views are built.
     pub(super) flow_roots: Vec<(u32, u32)>,
     pub(super) flow: super::flow::FlowScratch,
+    /// (offset from the entry stack pointer, class) of the objects of the function's own frame
+    /// whose vtable pointer it stores, sorted: their addresses are objects for the class flow.
+    pub(super) frame_objects: Vec<(i64, u32)>,
     /// (value, class) of the results of `dynamic_cast`s (`ClassFacts::type_info_class`).
     pub(super) casts: Vec<(u32, u32)>,
     /// (call, the callee's type shape) of the calls of callees with a summary, sorted.

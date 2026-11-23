@@ -383,8 +383,19 @@ pub struct FlowFact {
 /// an address): no class there.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord)]
 pub enum FlowKind {
-    /// The entry value of the integer argument slot (`ParamShape` numbering).
+    /// The entry value of the parameter in this slot of the flow: the integer argument
+    /// registers (`ParamShape` numbering, 0 to 5), then the first [`FLOW_STACK_SLOTS`] stack
+    /// arguments (6, 7).
     Param(u8),
+    /// The primary result of a call through the code pointer held by the global at this
+    /// address (a factory registered in a global: `RendererCompositor::_create_func`).
+    CodeResult(Va),
+    /// A library function's result: memory of no class of the image yet (fresh memory gets
+    /// its class from the constructor called on it), no evidence either way.
+    Fresh,
+    /// A 64-bit load from the frame whose reaching store (in the function, on its one path to
+    /// the load) stored this local: it holds what the local holds.
+    Copy(Inst),
     /// The primary result of a direct call of the function at this address.
     Result(Va),
     /// The result of a virtual call through slot `slot` of the vtable at `offset` of `object`.
@@ -403,12 +414,13 @@ pub enum FlowKind {
     /// A 64-bit load from a constant address.
     GlobalLoad(Va),
     /// A value that may hold an object of unknown class (a load from memory no cell names,
-    /// the result of an indirect call, a register's entry value): no class for the local.
-    Unknown,
+    /// the result of an indirect call, a register's entry value): no class for the local. Why
+    /// (one of the `UNKNOWN_…` constants: for the statistics only).
+    Unknown(u8),
     /// An object known to be of this class: built here (its vtable pointer stored, passed as
     /// `this` to a constructor candidate of the class) or a `dynamic_cast` to it.
     Built(u32),
-    /// Passed in the integer argument slot of a direct call (or tail call).
+    /// Passed in the slot (the flow's slots: [`FLOW_SLOTS`]) of a direct call (or tail call).
     Arg {
         callee: Va,
         slot: u8,
@@ -469,6 +481,12 @@ pub enum FlowKind {
     /// Stored (64 bits) at a constant address.
     GlobalStore(Va),
     GlobalStoreOther(Va),
+    /// A constant other than 0 stored at the address `global` (`value` is the store): a code
+    /// pointer when it is a function's entry, else something other than an object.
+    GlobalStoreConst {
+        global: Va,
+        constant: Va,
+    },
     /// Returned as the function's result.
     Return,
     /// Something other than an object returned (`value` is what is returned).
@@ -477,6 +495,22 @@ pub enum FlowKind {
     /// tail call).
     Forward(Va),
 }
+
+/// Why a value's origin is unknown ([`FlowKind::Unknown`]): a load at a computed address (an
+/// array or container element), from the caller's part of the frame, another load no cell
+/// names, a field of an object whose own class has no source, the result of an indirect call,
+/// another call result, a register's entry value that is no parameter.
+pub const UNKNOWN_ELEMENT: u8 = 0;
+/// The parameter slots of the class flow: the integer argument registers (`ParamShape`
+/// numbering), then this many stack arguments.
+pub const FLOW_SLOTS: usize = 8;
+pub const FLOW_STACK_SLOTS: usize = 2;
+pub const UNKNOWN_CALLER_FRAME: u8 = 1;
+pub const UNKNOWN_LOAD: u8 = 2;
+pub const UNKNOWN_FIELD: u8 = 3;
+pub const UNKNOWN_INDIRECT: u8 = 4;
+pub const UNKNOWN_CALL: u8 = 5;
+pub const UNKNOWN_ENTRY: u8 = 6;
 
 impl FlowKind {
     /// The fact's `value` is no local of the function (it names the call or the instruction).
@@ -491,11 +525,13 @@ impl FlowKind {
                 | FlowKind::StoreOther { .. }
                 | FlowKind::FrameStoreOther(_)
                 | FlowKind::GlobalStoreOther(_)
+                | FlowKind::GlobalStoreConst { .. }
                 | FlowKind::ReturnOther
         )
     }
 
-    /// The object (a [`FlowLocal`]) whose field or vtable the fact names.
+    /// The object (a [`FlowLocal`]) whose field or vtable the fact names, or the local a frame
+    /// load copies.
     pub fn object(self) -> Option<Inst> {
         match self {
             FlowKind::Load { base, .. }
@@ -504,6 +540,7 @@ impl FlowKind {
             FlowKind::VResult { object, .. }
             | FlowKind::VArg { object, .. }
             | FlowKind::VArgOther { object, .. } => Some(object),
+            FlowKind::Copy(from) => Some(from),
             _ => None,
         }
     }
@@ -519,7 +556,10 @@ impl FlowKind {
                 | FlowKind::FrameLoad(_)
                 | FlowKind::GlobalLoad(_)
                 | FlowKind::Built(_)
-                | FlowKind::Unknown
+                | FlowKind::Copy(_)
+                | FlowKind::CodeResult(_)
+                | FlowKind::Fresh
+                | FlowKind::Unknown(_)
         )
     }
 
@@ -678,6 +718,13 @@ pub trait ClassFacts {
     fn constructs(&self, entry: Va) -> Option<u32> {
         let _ = entry;
         None
+    }
+    /// The function at `entry` is an allocation function of the image (`operator new`,
+    /// Godot's `Memory::alloc_static`): its result is fresh memory, like a library
+    /// allocator's. The default: none.
+    fn allocates(&self, entry: Va) -> bool {
+        let _ = entry;
+        false
     }
     /// The class whose RTTI record (Itanium `type_info`, MSVC type descriptor) is at `address`:
     /// a call passing two of them and getting an object back is a `dynamic_cast` to the second

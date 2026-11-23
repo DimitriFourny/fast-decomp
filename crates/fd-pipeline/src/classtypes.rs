@@ -356,6 +356,13 @@ impl ClassTypes {
     /// destructor candidate receives its class. Several roles: the one class every other role's
     /// class derives from at offset 0; none when they disagree beyond that (folded code shared
     /// by unrelated classes).
+    /// The function is a constructor or destructor candidate: the object it builds or tears
+    /// down is its first argument (the one it stores a vtable into), even when it returns it;
+    /// a method returning a class by value through a hidden first slot is not one.
+    pub(crate) fn is_structor(&self, classes: &ClassIndex, entry: u64) -> bool {
+        classes.roles(entry).any(|r| matches!(r, Role::Structor(_)))
+    }
+
     pub(crate) fn this_class(&self, classes: &ClassIndex, entry: u64) -> Option<ClassId> {
         // Distinct classes, at most 8 (no allocation: this runs for every function).
         let mut candidates = [ClassId(0); 8];
@@ -470,6 +477,10 @@ impl fd_analysis::types::ClassFacts for ClassModel<'_> {
     fn type_info_class(&self, address: u64) -> Option<u32> {
         let at = self.types.type_infos.binary_search_by_key(&address, |t| t.0).ok()?;
         Some(self.types.type_infos[at].1.0)
+    }
+
+    fn allocates(&self, entry: fd_core::Va) -> bool {
+        self.index.is_allocator(entry.0)
     }
 
     fn constructs(&self, entry: fd_core::Va) -> Option<u32> {
