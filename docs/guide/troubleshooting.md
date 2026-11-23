@@ -68,6 +68,9 @@ there are none ([STATUS.md](../STATUS.md)).
 A project records the binary's size and hashes. When the binary is rebuilt, commands refuse the
 project:
 
+<!-- run: cc -O2 -o demo crates/fd-cli/tests/project_fixture.c && fast-decomp project init demo && fast-decomp annotate demo func 0x12c0 --name sum_keys && fast-decomp annotate demo func 0x1280 --name count_items -->
+<!-- run: cc -O1 -o demo crates/fd-cli/tests/project_fixture.c -->
+<!-- output: fast-decomp decompile demo --function main 2>&1 || true -->
 ```
 fast-decomp: demo: the project in demo.fdproj describes another binary (demo, 16432 bytes, SHA-256 ...): this one is 16392 bytes; pass --force to apply it anyway (by address, unverified), or --no-project
 ```
@@ -77,6 +80,7 @@ fast-decomp: demo: the project in demo.fdproj describes another binary (demo, 16
 function entry (`not-a-function`) and every function whose code changed (`fingerprint`, from the
 fingerprint stored with each record):
 
+<!-- output: fast-decomp project check demo --force || true -->
 ```
 annotations.jsonl:2: error [not-a-function]: 0x1280 is not a function's entry: it is inside the function at 0x1268
 annotations.jsonl:2: warning [fingerprint]: the function at 0x1268 is not the one the record was written for (...)

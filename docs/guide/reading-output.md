@@ -16,6 +16,7 @@ Three words come back throughout:
 
 Every function starts with a comment. From the Lua 5.4 interpreter (`lua-gcc-O2`):
 
+<!-- output-corpus: fast-decomp decompile "$FD_CORPUS/bin/lua-gcc-O2" --function block -->
 ```c
 /* block @ 0x21290
  * 159 bytes, 9 blocks, 47 instructions; found by Symbol (High confidence); state ok
@@ -74,6 +75,8 @@ the printed type: `(uint32_t)(a3 + v1)` is exactly the 32-bit sum the processor 
 Structures are `__attribute__((packed))`, with explicit padding and a `_Static_assert` of their
 size, so their offsets are exactly the ones the code uses:
 
+<!-- run: cc -O2 -o demo crates/fd-cli/tests/project_fixture.c -->
+<!-- output: fast-decomp decompile demo --function list_sum -->
 ```c
 struct s_12c0_0 { /* likely: the fields this function accesses */
     uint32_t f0x0_32;
@@ -88,6 +91,7 @@ float is a `union`. A function declares only the structures it uses; an export's
 merges them over the whole program (the structures that flow between functions become one), and
 a function's text then points there:
 
+<!-- output-big: echo '{"id":1,"op":"decompile","address":"0x142563820","facts":false}' | fast-decomp serve "$FD_CORPUS/big/godot-win64.exe" 2>/dev/null | python3 -c 'import json,sys; print(json.loads(sys.stdin.readline())["result"]["text"])' -->
 ```c
 struct Control; /* likely: a class, its layout is in types.h; fields used here: f0x2d5_8, f0x578_64, f0x580_8, f0x5a4_64 */
 ```
@@ -111,6 +115,7 @@ something the analysis did not model or could not decide:
 
 An example from the mingw runtime of `m-pe-O2.exe`, which uses x87 floating point:
 
+<!-- output-corpus: fast-decomp decompile "$FD_CORPUS/small/m-pe-O2.exe" --address 0x1400207d0 -->
 ```c
 __unknown("unlifted fldz", /*fpr0*/ fpr0, /*fpr1*/ fpr1, ..., /*out fpr0*/ &v17);
 ```
@@ -118,6 +123,7 @@ __unknown("unlifted fldz", /*fpr0*/ fpr0, /*fpr1*/ fpr1, ..., /*out fpr0*/ &v17)
 and from Lua's parser, where `statement` takes one parameter but the caller's `rsi` is passed
 along by the convention:
 
+<!-- output-corpus: fast-decomp decompile "$FD_CORPUS/bin/lua-gcc-O2" --function block -->
 ```c
     continue_21323:
         statement(a1, rsi, v7) /* likely */;
@@ -139,12 +145,14 @@ For C++ programs the class model (from RTTI, vtables and constructor code) names
 it), types `this`, and gives every class one layout in `types.h` that contains its bases'
 fields. A virtual call whose object's class is known prints through the class:
 
+<!-- output-big: echo '{"id":1,"op":"decompile","address":"0x142563820","facts":false}' | fast-decomp serve "$FD_CORPUS/big/godot-win64.exe" 2>/dev/null | python3 -c 'import json,sys; print(json.loads(sys.stdin.readline())["result"]["text"])' -->
 ```c
 v1 = this->vt->vf90_get_minimum_size(this) /* likely */;
 ```
 
 Otherwise it prints generically: slot 3 of the vtable of the object at `v32`.
 
+<!-- output-corpus: fast-decomp decompile "$FD_CORPUS/small/cpp-gcc-O2" --function main -->
 ```c
 v33 = VCALL(v32, 3)(v32) /* likely */;
 ```
@@ -157,8 +165,9 @@ describe the hierarchy.
 
 Structuring prints `if`/`else`, `while`, `do`/`while`, `for (;;)`, `switch` and `break` /
 `continue`. When the control flow has no such form (often after compiler optimisations that
-duplicate or thread code), a `goto` remains, with a label named after the address of its block:
+duplicate or thread code), a `goto` remains, with a label named after the address of its block (Lua's `luaH_resize`):
 
+<!-- output-corpus: fast-decomp decompile "$FD_CORPUS/bin/lua-gcc-O2" --function luaH_resize -->
 ```c
                 goto L_b10;
 ...
@@ -174,6 +183,8 @@ programs keeps more of them: see [STATUS.md](../STATUS.md) for the counts per co
 Tab-separated, a header line first, `-` for an empty field, addresses as `0x...`, functions by
 their C identifier. From the export of the demo program of [getting started](getting-started.md):
 
+<!-- run: fast-decomp export demo --out demo-decomp -->
+<!-- output: head -1 demo-decomp/index.tsv; grep -P '\tlist_sum\t' demo-decomp/index.tsv -->
 ```
 address	size	name	state	file	c_name	demangled	short	source	source_file	source_lines	other_files
 0x12c0	29	list_sum	ok	functions/0/12c0_list_sum.c	list_sum	list_sum	list_sum	symbol	-	-	-

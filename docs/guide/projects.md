@@ -22,6 +22,7 @@ cc -O2 -o demo crates/fd-cli/tests/project_fixture.c
 fast-decomp project init demo
 ```
 
+<!-- skip: the output of the command above -->
 ```
 created demo.fdproj: project.toml (binary demo, 16432 bytes, SHA-256 ...), annotations.jsonl, types.h, AGENTS.md
 read demo.fdproj/AGENTS.md first: it explains the format and the commands with examples from this binary
@@ -44,8 +45,8 @@ appending, never by editing earlier lines.
 {"func":"0x12c0","name":"sum_keys","note":"loops over ->next adding ->key"}
 {"func":"0x12c0","sig":"int32_t sum_keys(struct node *list)"}
 {"func":"0x12c0","comment":"used by player_score"}
-{"line":"0x12c4","comment":"empty list"}
-{"global":"0x4034","name":"g_counter","type":"int32_t"}
+{"line":"0x12c0","comment":"an empty list sums to 0"}
+{"global":"0x4034","name":"nodes_created","type":"int32_t"}
 {"local":{"func":"0x12c0","param":1},"name":"list"}
 {"field":{"struct":"node","offset":"0x10"},"name":"name","type":"char[16]"}
 {"func":"0x12c0","name":"sum_keys","delete":true}
@@ -61,7 +62,7 @@ concluded something, the next reader needs it. You rarely write these lines your
 fast-decomp annotate demo func 0x12c0 --name sum_keys --note "loops over ->next adding ->key"
 fast-decomp annotate demo types --decl "struct node { int32_t key; int32_t flags; struct node *next; char name[16]; double weight; };"
 fast-decomp annotate demo func 0x12c0 --sig "int32_t sum_keys(struct node *list)"
-fast-decomp annotate demo line 0x12c4 --comment "empty list"
+fast-decomp annotate demo line 0x12c0 --comment "an empty list sums to 0"
 ```
 
 Each command validates before writing: the address is a function's entry (otherwise it says
@@ -73,8 +74,10 @@ refused record changes nothing:
 fast-decomp annotate demo func 0x12c1 --name inside || true
 ```
 
+<!-- output: fast-decomp annotate demo func 0x12c1 --name inside || true -->
 ```
-refused func 0x12c1: [not-a-function] 0x12c1 is inside sum_keys (0x12c0), not its entry
+refused the command line: [not-a-function] 0x12c1 is not a function's entry: it is inside the function at 0x12c0
+0 written, 1 refused
 ```
 
 `--batch FILE` (or `-` for standard input) takes many records in one call, which matters

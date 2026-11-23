@@ -42,8 +42,10 @@ answer per line on standard output, in order; progress goes to standard error. A
 
 Answers (cut):
 
+<!-- output: fast-decomp serve demo < "$PREV" 2>/dev/null -->
 ```jsonl
 {"id":2,"ok":true,"token":0,"result":{"root":"0x12c0","root_name":"list_sum","callers":[{"address":"0x1090","name":"main","depth":1,"kind":"call","from":"0x12c0"},{"address":"0x13c0","name":"player_score","depth":1,"kind":"call","from":"0x12c0"}],"truncated":false}}
+...
 {"id":6,"ok":true,"token":1,"result":{"since":0,"functions":[{"address":"0x1090","name":"main","changed_in":1},{"address":"0x1280","name":"count_items","changed_in":1}],"total":2,"next":null}}
 {"id":7,"ok":false,"token":1,"error":{"code":"not-found","message":"no function is named `nope` (functions with `name` or `regex` searches names)","exit":2,"candidates":[]}}
 ```
@@ -70,6 +72,7 @@ hand are applied at the next request.
 An MCP client is configured with the command line. For Claude Code, from the directory that
 holds the binary:
 
+<!-- skip: needs the claude command line; run once by hand, it wrote the file below -->
 ```sh
 claude mcp add --scope project fast-decomp -- fast-decomp mcp ./demo
 ```

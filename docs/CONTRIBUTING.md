@@ -1,0 +1,172 @@
+# Contributing
+
+How to build and test fast-decomp, how the test corpus is obtained, and how the routine checks
+run. Read [ARCHITECTURE.md](ARCHITECTURE.md) first: it gives the crates, the contracts between
+them, the premises and the performance rules every change follows; each stage's page under
+[internals/](internals/) is the description its code follows.
+
+## Build and test
+
+```sh
+cargo build --release                         # target/release/fast-decomp
+cargo test --workspace                        # all tests that need no corpus
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+The toolchain is pinned by `rust-toolchain.toml` (Rust 1.100 with clippy and rustfmt). The tests
+need, besides Rust:
+
+- a C compiler as `cc` and `c++` (gcc or clang): small programs are compiled from the sources in
+  `crates/*/tests/` and decompiled; the C helpers of `fd_prelude.h` are compiled and run;
+- `objdump` (GNU binutils), used as an independent disassembler in some tests;
+- for the tests that execute instructions natively (validity check V1): x86-64 Linux with
+  `ptrace` of the process's own children, seccomp and `memfd` (they skip with a message
+  elsewhere, [internals/TESTKIT.md](internals/TESTKIT.md#requirements)).
+
+Tests that need a tool or the corpus print `skipped: ...` and pass when it is missing, so
+`cargo test --workspace` passes on a fresh clone. The PE and Mach-O fixtures the tests need are
+committed (under 100 KB each, with their source and build command); the ELF fixtures are built by
+the tests with the host `cc` into `target/fd-testkit/`.
+
+### Test tiers
+
+| Tier | What | How to run |
+| --- | --- | --- |
+| unit and integration tests | every rule and edge case of each crate, on hand-written IR, generated programs and the committed fixtures; the V1 check of every instruction form against the CPU; property tests of the simplifier, structuring and emitter on random programs | `cargo test --workspace` (a few minutes) |
+| corpus tests | the checked pipeline on the corpus binaries (zero internal errors, zero verification failures), output identical for 1, 2 and 6 threads, the session's texts identical to an export, the projects of the DWARF of SQLite and Lua, MSVC shapes in OpenTTD | `FD_CORPUS=/path/to/corpus cargo test --workspace` |
+| deep sweeps | the same property tests with 10 to 100 times more inputs | `cargo test --release -p CRATE --test NAME -- --ignored` (each test file says how; several minutes to an hour on all cores) |
+| routine check | `selfcheck` on every function of every corpus binary | `scripts/selfcheck_all.sh` (below) |
+
+Run the memory-hungry tiers with a memory cap if the machine is shared: a bug that allocates
+without bound should fail alone, not take the machine down. On Linux with systemd:
+`systemd-run --user --scope -q -p MemoryMax=3G -p MemorySwapMax=0 cargo test ...`. Cargo can run
+every test binary that way through a runner in `.cargo/config.toml`
+(`[target.x86_64-unknown-linux-gnu] runner = "..."`).
+
+## The corpus
+
+The corpus is a directory of real binaries the corpus tests, `selfcheck_all.sh` and
+`status.py` read through `FD_CORPUS`. **None of it is distributed with the repository**: the
+binaries are built from public sources or downloaded from the projects' releases, as below.
+
+```
+$FD_CORPUS/
+  small/   m-gcc-O2 m-gcc-O0 m-gcc-O2-stripped m-clang-O2 m-pe-O2.exe m-macho-arm64-O2
+           cpp-gcc-O2 cpp-macho-arm64-O2  pdb/m-pe-O2.pdb
+  bin/     sqlite-gcc-O2 sqlite-gcc-O0 sqlite-gcc-O3 sqlite-gcc-Os sqlite-gcc-O2-stripped
+           sqlite-gcc-O2-distro sqlite-clang-O2 sqlite-pe-O2.exe sqlite-macho-arm64-O2
+           lua-gcc-O2 lua-pe-O2.exe lua-macho-arm64-O2 minigzip-gcc-O2
+           pdb/sqlite-pe-O2.pdb pdb/lua-pe-O2.pdb
+  big/     godot-win64.exe openttd-msvc.exe ninja-msvc-nortti.exe   (optional: node bun zig)
+```
+
+With `FD_CORPUS` set, the tests expect every file of `small/` and `bin/`; the files of `big/` are
+used when present and skipped otherwise.
+
+### `small/` and `bin/`: built from source
+
+`scripts/corpus/build.sh [--zig ZIG] [OUT]` downloads the sources (SQLite 3.54.1 amalgamation
+from sqlite.org, Lua 5.4.7 from the `v5.4.7` tag of github.com/lua/lua, zlib 1.3.1 from its
+GitHub release), checks their SHA-256, and builds into `OUT` (default `./corpus`). The test
+programs `m.c` and `cpp.cpp` (written for this project) and SQLite's three-line driver are in
+`scripts/corpus/`. The commands, all with `-O2` unless the name says otherwise:
+
+| Files | Compiler | Command |
+| --- | --- | --- |
+| `small/m-gcc-O2`, `m-gcc-O0` | host gcc | `gcc -O2 -o m-gcc-O2 m.c` |
+| `small/m-gcc-O2-stripped` | | `strip` of `m-gcc-O2` |
+| `small/cpp-gcc-O2` | host g++ | `g++ -O2 -o cpp-gcc-O2 cpp.cpp` |
+| `bin/sqlite-gcc-O0`, `-O2`, `-O3`, `-Os` | host gcc | `gcc -O2 -c sqlite3.c && gcc -O2 -o sqlite-gcc-O2 main.c sqlite3.o` |
+| `bin/sqlite-gcc-O2-stripped` | | `strip` of `sqlite-gcc-O2` |
+| `bin/sqlite-gcc-O2-distro` | host gcc | `gcc -O2 -fstack-protector-strong -fcf-protection -fno-omit-frame-pointer -D_FORTIFY_SOURCE=2 -o sqlite-gcc-O2-distro sqlite3.c shell.c -lm` (the SQLite shell) |
+| `bin/lua-gcc-O2` | host gcc | `gcc -O2 -DLUA_USE_POSIX -o lua-gcc-O2 <every .c but ltests.c and onelua.c> -lm` |
+| `bin/minigzip-gcc-O2` | host gcc | `gcc -O2 -D_LARGEFILE64_SOURCE=1 -DZ_HAVE_UNISTD_H -I. -o minigzip-gcc-O2 test/minigzip.c <the 15 library .c files>` |
+| `small/m-clang-O2`, `bin/sqlite-clang-O2` | zig 0.17.1 (clang) | `zig cc -target x86_64-linux-gnu -O2 ...`, then `strip --strip-debug` |
+| `small/m-pe-O2.exe`, `bin/sqlite-pe-O2.exe`, `bin/lua-pe-O2.exe` (and their `.pdb`) | zig 0.17.1 (mingw) | `zig cc -target x86_64-windows-gnu -O2 ...` |
+| `*-macho-arm64-O2` | zig 0.17.1 | `zig cc -target aarch64-macos -O2 -g0 ...` |
+
+The zig builds run when `--zig` names a zig executable. The script compares what it built with
+the SHA-256 of the files the tests were written against (`scripts/corpus/SHA256SUMS`). With gcc
+14.2.0 (Debian 14.2.0-19) and zig 0.17.1, every gcc-built file and the Mach-O files came out
+byte-identical, except `sqlite-gcc-O2-distro` (the same functions at the same addresses, string
+constants placed differently); the zig-built ELF and PE files differ in build identifiers, time
+stamps and PDB identifiers. With another compiler version the code differs, and tests that check
+a specific address in a corpus binary can fail: they were written against these builds.
+
+One more input of a test, `small/exp-m-macho-arm64-O2/`, is open-decomp's export of the Mach-O
+test program (its imports and exports, used as an independent reading of the format); without
+it, that test is skipped.
+
+### `big/`: release downloads
+
+| File | Source | SHA-256 of the file |
+| --- | --- | --- |
+| `godot-win64.exe` | Godot 4.3, `Godot_v4.3-stable_win64.exe` from `Godot_v4.3-stable_win64.exe.zip` of github.com/godotengine/godot/releases/tag/4.3-stable | `b554ba80fb2ad8f1817bc21242ac8adbb9e41f806c49ad5cc73603db71fee32f` |
+| `openttd-msvc.exe` | OpenTTD 14.1, `openttd.exe` of the official Windows 64-bit release (`openttd-14.1-windows-win64.zip`, cdn.openttd.org) | `d8ef27fb59b57a4a0de4829d7a985b44e879679d886ee804acded9b95fd23434` |
+| `ninja-msvc-nortti.exe` | ninja 1.12.1, `ninja.exe` of `ninja-win.zip` from github.com/ninja-build/ninja/releases/tag/v1.12.1 (zip SHA-256 `f550fec705b6d6ff58f2db3c374c2277a37691678d6aba463adcbb129108467a`) | `68865c3276d449d746cea5065fdec2baf755d7813e161ab04205b0907b2629b8` |
+| `node`, `bun`, `zig` (optional) | any release of node (v24.22.2 measured), bun (1.3.11) and zig (0.17.1) for Linux x86-64: large inputs for scale | |
+
+OpenTTD is the main MSVC-compiled input (no PDB is used); ninja is the only real binary built
+without RTTI (`/GR-`).
+
+## The routine check and the status page
+
+After a change that may affect output, run the full check and regenerate the status tables:
+
+```sh
+export FD_CORPUS=/path/to/corpus
+cargo build --release
+scripts/selfcheck_all.sh                         # every function of every corpus binary
+python3 scripts/status.py --write docs/STATUS.md \
+    $FD_CORPUS/small/m-gcc-O2 $FD_CORPUS/small/m-pe-O2.exe $FD_CORPUS/small/cpp-gcc-O2 \
+    $FD_CORPUS/bin/sqlite-gcc-O2 $FD_CORPUS/bin/sqlite-clang-O2 $FD_CORPUS/bin/sqlite-pe-O2.exe \
+    $FD_CORPUS/bin/lua-gcc-O2 $FD_CORPUS/bin/lua-pe-O2.exe $FD_CORPUS/bin/minigzip-gcc-O2 \
+    $FD_CORPUS/big/godot-win64.exe $FD_CORPUS/big/node $FD_CORPUS/big/openttd-msvc.exe
+```
+
+`selfcheck_all.sh` prints one `PASS`/`FAIL` line per binary and a last `PASS all` or `FAIL all`
+line (exit status 1 on a failure); it takes about 15 minutes on 6 cores with `big/`, under a
+minute without (`--tiers "small bin"`), and `--quick` samples the two largest inputs. Memory
+caps are given by command prefixes: `FD_WRAP` for `small/` and `bin/`, `FD_WRAP_BIG` for `big/`,
+for example `FD_WRAP_BIG="systemd-run --user --scope -q -p MemoryMax=6G"`; `status.py` takes
+`--capped` and `--heavy` likewise. Both default to running the binary directly.
+
+`status.py` rewrites the generated part of [STATUS.md](STATUS.md) (between the
+`status:begin`/`status:end` markers); the rest of that page is written by hand. Timings depend
+on the machine: compare runs made on the same one.
+
+### The routine check
+
+The check is the project's main defence against wrong output: unit tests cover the rules,
+`selfcheck` covers the combinations real compilers produce. Samples are not enough (eight
+failing functions out of 242,000 once went unseen through several changes checked on samples of
+20,000), so the full run is the one that counts. A failure names the function and its first
+diagnostic; `fast-decomp decompile BIN --address ADDR --verify` reproduces it on that function.
+
+## Other scripts
+
+| Script | What |
+| --- | --- |
+| `scripts/check_links.py` | every relative link of the Markdown files and every `docs/` path cited in code resolves |
+| `scripts/check_docs.py` | runs the shell blocks of the README and the guide, checks the outputs they show and parses their JSON |
+| `scripts/export_diff.sh OLD NEW WORKDIR FILE...` | exports with two builds and compares them file by file (for changes that must not change the output) |
+| `scripts/serve_bench.py`, `scripts/serve_identity.py` | the session's latencies, and its texts against an export |
+| `scripts/noise.py`, `scripts/sig.py`, `scripts/types_check.py`, `scripts/project_truth.py`, `scripts/class_layouts.py`, `scripts/class_params.py` | quality measurements against the sources or debug information of the corpus (each script's header says what it measures) |
+| `scripts/sampler/` | a sampling profiler for when `perf` is not available ([internals/PERF.md](internals/PERF.md)) |
+
+## Conventions
+
+- Validity first: whatever a stage produces must be true of the input; what it does not
+  understand is represented explicitly (an unknown effect, an unresolved jump, a diagnostic),
+  never dropped or guessed. Heuristics are allowed only where marked `likely` in the output.
+- No panic on input: no `unwrap`, unchecked indexing or overflow on anything derived from the file
+  being analysed; test with truncated and corrupted inputs.
+- Deterministic: no output may depend on hash-map iteration order, thread scheduling, pointer
+  values or time.
+- Fast by construction: the [performance rules](ARCHITECTURE.md#performance-rules); measure with
+  `fast-decomp bench` before and after.
+- Every rule has a test; a stage documents its data model, algorithm and limits in its page under
+  [internals/](internals/).
+- Dependencies: pure Rust, permissive license, pinned in the root `Cargo.toml`, justified in the
+  commit that adds one; list it in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

@@ -35,6 +35,7 @@ fast-decomp info demo
 where function starts come from (`hints`: symbols, unwind records), and at the end what
 function discovery found:
 
+<!-- output: fast-decomp info demo -->
 ```
 format       Elf, X86_64, ABI SysV
 ...
@@ -48,6 +49,7 @@ jump tables  0 (0 with a heuristic bound); unresolved indirect jumps 0
 fast-decomp functions demo --name list
 ```
 
+<!-- output: fast-decomp functions demo --name list -->
 ```
 address	size	instructions	name	flags	c_name	demangled	source	source_file
 0x1280	54	14	list_count		list_count	list_count	symbol	-
@@ -134,8 +136,9 @@ machine code and as the intermediate representation.
 fast-decomp export demo --out demo-decomp
 ```
 
+<!-- output: fast-decomp export demo --out demo-decomp -->
 ```
-fast-decomp: 20 functions in 0.01 s (6821 functions/s), 21938 bytes written, peak RSS 13 MB; 0 internal errors, 0 verify failures, 0 size cut-offs
+fast-decomp: 20 functions in ... s (... functions/s), 21938 bytes written, peak RSS ... MB; 0 internal errors, 0 verify failures, 0 size cut-offs
 ```
 
 The directory holds one file per function, `functions/<bucket>/<address>_<name>.c` (a bucket

@@ -385,7 +385,7 @@ destination of 16-bit `shld` / `shrd` with a count above 16.
   binaries directly under `small/`, `bin/` and `big/` as `CorpusBinary { path, name, tier, target }`,
   sorted by tier then name, with `target` (`ElfX64`, `PeX64`, `MachoArm64`) read from the file
   header; sources, PDBs and subdirectories are skipped. `binaries_for(&dir, target, &tiers)`
-  filters. Use `Tier::Big` only in runs that go.
+  filters. `Tier::Big` holds the large inputs: a test that uses them needs much more time and memory.
 - `cc::compile_c(source, &flags)` compiles one C translation unit with the host `cc` into
   `target/fd-testkit/cc/<hash of source and flags>/out` and returns the path; the second request
   for the same source and flags returns the cached file. `cc::cc_available()` tells whether to

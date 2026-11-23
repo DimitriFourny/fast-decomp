@@ -30,6 +30,8 @@ SQLITE_API void sqlite3_str_append(sqlite3_str *p, const char *z, int N){
 `fast-decomp decompile sqlite-gcc-O2-stripped --address 0x36fd0` on a stripped `gcc -O2`
 build (no symbols, no debug information; the comment header is cut):
 
+<!-- run-corpus: cp "$FD_CORPUS/bin/sqlite-gcc-O2-stripped" . -->
+<!-- output-corpus: fast-decomp decompile sqlite-gcc-O2-stripped --address 0x36fd0 -->
 ```c
 struct s_36fd0_0 { /* likely: the fields this function accesses */
     uint8_t _pad_0x0[8];
@@ -65,6 +67,7 @@ The structure layout, the comparison and the copy are recovered; what is a guess
 value, and callers outside the program could use it). Three commands record what a reader
 worked out, in a project directory next to the binary:
 
+<!-- corpus -->
 ```sh
 fast-decomp project init sqlite-gcc-O2-stripped
 fast-decomp annotate sqlite-gcc-O2-stripped types --decl "struct sqlite3_str { void *db; char *zText; uint32_t nAlloc; uint32_t mxAlloc; uint32_t nChar; uint8_t accError; uint8_t printfFlags; };"
@@ -73,6 +76,7 @@ fast-decomp annotate sqlite-gcc-O2-stripped func 0x36fd0 --name sqlite3_str_appe
 
 after which the same command prints:
 
+<!-- output-corpus: fast-decomp decompile sqlite-gcc-O2-stripped --address 0x36fd0 -->
 ```c
 struct sqlite3_str; /* the project's type (declared in types.h); members used here: zText, nAlloc, nChar */
 
@@ -123,6 +127,7 @@ Size2 Control::get_combined_minimum_size() const {
 fast-decomp's text for the function at `0x142563820` (from `serve`, the whole program analysed;
 the 58-line header is cut):
 
+<!-- output-big: echo '{"id":1,"op":"decompile","address":"0x142563820","facts":false}' | fast-decomp serve "$FD_CORPUS/big/godot-win64.exe" 2>/dev/null | python3 -c 'import json,sys; print(json.loads(sys.stdin.readline())["result"]["text"])' -->
 ```c
 // 0x142563820 Control__get_combined_minimum_size (334 bytes)
 // likely: the result (heuristic)
