@@ -618,8 +618,8 @@ fn facts_and_names() {
         },
         ParamFact { loc: ParamLoc::Reg(R2), ty: None, name: None, likely: true },
     ];
-    let fields = [FieldFact { offset: 0x10, bits: 32, name: Some("value"), float: false }];
-    let structs = [StructFact { name: "node", fields: &fields, vptrs: &[] }];
+    let fields = [FieldFact { offset: 0x10, bits: 32, name: Some("value"), float_name: None, float: false }];
+    let structs = [StructFact { name: "node", pointer: None, fields: &fields, vptrs: &[] }];
     let (string, first, call_value, second, sum) =
         (Inst::from_u32(3), Inst::from_u32(5), Inst::from_u32(6), Inst::from_u32(21), Inst::from_u32(18));
     let calls = [
@@ -1431,7 +1431,7 @@ fn virtual_calls_print_through_the_class_or_generically() {
         this_cast: None,
     };
     let vptrs = [fd_emit::VptrFact { offset: 0, member: "vt", table: 7, slots: 4 }];
-    let structs = [StructFact { name: "Shape", fields: &[], vptrs: &vptrs }];
+    let structs = [StructFact { name: "Shape", pointer: None, fields: &[], vptrs: &vptrs }];
     let params = [ParamFact {
         loc: ParamLoc::Reg(R1),
         ty: Some(TypeHint::Ptr { pointee: Some(0) }),

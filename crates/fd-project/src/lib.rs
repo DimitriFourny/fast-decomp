@@ -98,7 +98,9 @@ pub struct Meta {
     pub binary: String,
     pub size: u64,
     pub sha256: String,
-    pub abi: Abi,
+    /// [`quick_hash`] of the binary: what every command checks (SHA-256 takes 0.7 s on a
+    /// 133 MB game; `init` and `project check` verify it).
+    pub quick_hash: String,
     /// The tool version that created the project.
     pub created_by: String,
 }
@@ -107,15 +109,12 @@ impl Meta {
     pub fn to_toml(&self) -> String {
         format!(
             "# A fast-decomp project: what is known about one binary. See AGENTS.md.\n\
-             format = {}\nbinary = {}\nsize = {}\nsha256 = \"{}\"\nabi = \"{}\"\ncreated_by = {}\n",
+             format = {}\nbinary = {}\nsize = {}\nsha256 = \"{}\"\nquick_hash = \"{}\"\ncreated_by = {}\n",
             self.format,
             toml_string(&self.binary),
             self.size,
             self.sha256,
-            match self.abi {
-                Abi::SysV => "sysv",
-                Abi::Win64 => "win64",
-            },
+            self.quick_hash,
             toml_string(&self.created_by)
         )
     }
@@ -149,12 +148,10 @@ impl Meta {
         if format != u64::from(FORMAT) {
             return Err((get("format")?.0, format!("format {format}: this version reads format {FORMAT}")));
         }
-        let (n, abi) = get("abi")?;
-        let abi = match abi.as_str() {
-            "sysv" => Abi::SysV,
-            "win64" => Abi::Win64,
-            other => return Err((*n, format!("`abi` is \"sysv\" or \"win64\", not \"{other}\""))),
-        };
+        let (n, quick) = get("quick_hash")?;
+        if quick.len() != 16 || !quick.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err((*n, "`quick_hash` is 16 hexadecimal digits".to_string()));
+        }
         let (n, sha) = get("sha256")?;
         if sha.len() != 64 || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
             return Err((*n, "`sha256` is 64 hexadecimal digits".to_string()));
@@ -164,10 +161,39 @@ impl Meta {
             binary: get("binary")?.1.clone(),
             size: number("size")?,
             sha256: sha.to_ascii_lowercase(),
-            abi,
+            quick_hash: quick.to_ascii_lowercase(),
             created_by: values.get("created_by").map(|v| v.1.clone()).unwrap_or_default(),
         })
     }
+}
+
+/// A fast 64-bit hash of a binary's bytes (four multiply-rotate lanes over 64-bit words, about
+/// 20 ms for 133 MB): what every command compares against `project.toml` to know the project
+/// is this binary's. Not cryptographic; SHA-256 is the identity `init` and `check` verify.
+pub fn quick_hash(data: &[u8]) -> String {
+    const K: [u64; 4] = [0x9e37_79b9_7f4a_7c15, 0xc2b2_ae3d_27d4_eb4f, 0x1656_67b1_9e37_79f9, 0x27d4_eb2f_1656_67c5];
+    let mut h = [K[0] ^ data.len() as u64, K[1], K[2], K[3]];
+    let mut chunks = data.chunks_exact(32);
+    for chunk in &mut chunks {
+        for (i, lane) in h.iter_mut().enumerate() {
+            let mut word = [0u8; 8];
+            word.copy_from_slice(&chunk[8 * i..8 * i + 8]);
+            *lane = (*lane ^ u64::from_le_bytes(word)).wrapping_mul(K[i]).rotate_left(29);
+        }
+    }
+    let mut tail = [0u8; 32];
+    let rest = chunks.remainder();
+    tail[..rest.len()].copy_from_slice(rest);
+    for (i, lane) in h.iter_mut().enumerate() {
+        let mut word = [0u8; 8];
+        word.copy_from_slice(&tail[8 * i..8 * i + 8]);
+        *lane = (*lane ^ u64::from_le_bytes(word)).wrapping_mul(K[i]).rotate_left(29);
+    }
+    let mut x = h[0] ^ h[1].rotate_left(17) ^ h[2].rotate_left(31) ^ h[3].rotate_left(47);
+    x ^= x >> 33;
+    x = x.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    x ^= x >> 33;
+    format!("{x:016x}")
 }
 
 fn toml_string(s: &str) -> String {
@@ -293,8 +319,9 @@ fn read_bounded(path: &Path) -> Result<Option<String>, OpenError> {
 }
 
 impl Project {
-    /// Reads the project in `dir`.
-    pub fn load(dir: &Path) -> Result<Project, OpenError> {
+    /// Reads the project in `dir`; `abi` is its binary's (it fixes the sizes of `long`,
+    /// `wchar_t`, `long double`).
+    pub fn load(dir: &Path, abi: Abi) -> Result<Project, OpenError> {
         let meta_path = dir.join(META_FILE);
         let Some(meta_text) = read_bounded(&meta_path)? else {
             return Err(OpenError::Missing(dir.to_path_buf()));
@@ -302,15 +329,15 @@ impl Project {
         let meta = Meta::parse(&meta_text).map_err(|(l, m)| OpenError::Meta(meta_path.clone(), l, m))?;
         let types = read_bounded(&dir.join(TYPES_FILE))?.unwrap_or_default();
         let annotations = read_bounded(&dir.join(ANNOTATIONS_FILE))?.unwrap_or_default();
-        Ok(Project::from_texts(dir.to_path_buf(), meta, &types, &annotations))
+        Ok(Project::from_texts(dir.to_path_buf(), meta, abi, &types, &annotations))
     }
 
     /// A project from the texts of its files (`load` reads them; tests and `annotate` build
     /// one in memory).
-    pub fn from_texts(dir: PathBuf, meta: Meta, types_h: &str, annotations: &str) -> Project {
+    pub fn from_texts(dir: PathBuf, meta: Meta, abi: Abi, types_h: &str, annotations: &str) -> Project {
         let mut project = Project {
             dir,
-            types: TypeStore::new(meta.abi),
+            types: TypeStore::new(abi),
             meta,
             state: BTreeMap::new(),
             records: 0,
@@ -745,7 +772,7 @@ mod tests {
             binary: "game \"x\".exe".into(),
             size: 42,
             sha256: "ab".repeat(32),
-            abi: Abi::Win64,
+            quick_hash: "0123456789abcdef".into(),
             created_by: "fast-decomp 0.1.0".into(),
         }
     }
@@ -773,6 +800,7 @@ not json
         let p = Project::from_texts(
             PathBuf::from("."),
             meta(),
+            Abi::SysV,
             "struct P { int32_t id; int32_t h; };",
             annotations,
         );
@@ -788,7 +816,7 @@ not json
             "{\"func\":\"0x10\",\"name\":\"a2\",\"comment\":\"first\"}\n{\"global\":\"0x30\",\"name\":\"g\",\"type\":\"int32_t\"}\n{\"field\":{\"struct\":\"P\",\"offset\":\"0x4\"},\"name\":\"hp\",\"type\":\"int32_t\"}\n"
         );
         let again =
-            Project::from_texts(PathBuf::from("."), meta(), "struct P { int32_t id; int32_t h; };", &compact);
+            Project::from_texts(PathBuf::from("."), meta(), Abi::SysV, "struct P { int32_t id; int32_t h; };", &compact);
         assert_eq!(again.compacted(), compact);
         assert_eq!(again.state, {
             let mut s = p.state.clone();
@@ -804,6 +832,7 @@ not json
         let p = Project::from_texts(
             PathBuf::from("."),
             meta(),
+            Abi::SysV,
             "struct Player { int32_t hp; };",
             "{\"func\":\"0x10\",\"sig\":\"void f(struct Playr *p, int n)\"}\n{\"global\":\"0x20\",\"type\":\"struct Player\"}\n{\"local\":{\"func\":\"0x10\",\"param\":1},\"type\":\"struct Player\"}\n",
         );

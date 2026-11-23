@@ -181,6 +181,7 @@ dependencies = [
  "fd-libdata",
  "fd-names",
  "fd-opt",
+ "fd-project",
  "fd-structure",
  "fd-testkit",
  "fd-x86",

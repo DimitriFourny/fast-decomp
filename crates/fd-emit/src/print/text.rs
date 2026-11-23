@@ -183,6 +183,30 @@ pub(crate) fn is_reserved_name(name: &str) -> bool {
         || KEYWORDS.contains(&name)
 }
 
+/// Whether `name` is a member path: identifiers joined by `.`, each followed by any number of
+/// `[index]` (`health`, `pos.x`, `items[2].count`, `m[1][3]`).
+pub(crate) fn is_member_path(name: &str) -> bool {
+    !name.is_empty()
+        && name.split('.').all(|part| {
+            let (head, mut rest) = part.split_once('[').map_or((part, ""), |(h, r)| (h, r));
+            if !is_identifier(head) {
+                return false;
+            }
+            while !rest.is_empty() {
+                let Some((index, after)) = rest.split_once(']') else { return false };
+                if index.is_empty() || !index.bytes().all(|b| b.is_ascii_digit()) {
+                    return false;
+                }
+                rest = match after.strip_prefix('[') {
+                    Some(next) => next,
+                    None if after.is_empty() => "",
+                    None => return false,
+                };
+            }
+            true
+        })
+}
+
 /// Whether `name` is a C identifier.
 pub(crate) fn is_identifier(name: &str) -> bool {
     let mut bytes = name.bytes();
@@ -193,6 +217,16 @@ pub(crate) fn is_identifier(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn member_paths() {
+        for ok in ["a", "pos.x", "items[2].count", "m[1][3]", "_a.b_c[0]"] {
+            assert!(is_member_path(ok), "{ok}");
+        }
+        for bad in ["", "a.", ".a", "a[]", "a[x]", "a[1]b", "1a", "a b", "a[1"] {
+            assert!(!is_member_path(bad), "{bad}");
+        }
+    }
 
     #[test]
     fn numbers() {

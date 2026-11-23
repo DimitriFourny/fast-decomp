@@ -16,6 +16,7 @@ mod facts;
 mod fixpoint;
 mod json;
 mod names;
+mod project;
 mod rerun;
 mod resolver;
 mod run;
@@ -47,6 +48,7 @@ pub use json::{JsonWriter, escape as json_escape};
 pub use names::{
     FuncName, FunctionName, ImportName, MAX_STRING_LEN, MIN_STRING_LEN, NameForms, NameSource, Names,
 };
+pub use project::{Bound, PlacedParam, PlacedSig, UserFunc, UserGlobal, abi_of, fingerprint, spell_sig};
 pub use run::RunOptions;
 pub use schedule::{Pass, Schedule};
 pub use session::{Error, FuncInfo, FuncOptions, Options, SelectError, Selector, Session, load_image, open};
@@ -68,3 +70,4 @@ pub use fd_data;
 pub use fd_discover::FuncId;
 pub use fd_image::{Arch, Format, Image};
 pub use fd_names;
+pub use fd_project;

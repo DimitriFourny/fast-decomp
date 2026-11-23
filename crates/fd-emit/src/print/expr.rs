@@ -1358,10 +1358,24 @@ impl Printer<'_> {
             .any(|f| u64::from(f.offset) == offset && u32::from(f.bits) == bits && f.float);
         if float && emit {
             self.var_name(var);
-            self.out.push_str("->f0x");
-            text::hex_digits(self.out, offset);
-            self.out.push_str("_f");
-            text::dec(self.out, u64::from(bits));
+            let named = record
+                .fields
+                .iter()
+                .find(|f| u64::from(f.offset) == offset && u32::from(f.bits) == bits && f.float)
+                .and_then(|f| f.float_name)
+                .filter(|name| text::is_member_path(name));
+            match named {
+                Some(name) => {
+                    self.out.push_str("->");
+                    self.out.push_str(name);
+                }
+                None => {
+                    self.out.push_str("->f0x");
+                    text::hex_digits(self.out, offset);
+                    self.out.push_str("_f");
+                    text::dec(self.out, u64::from(bits));
+                }
+            }
         }
         float
     }
@@ -1376,7 +1390,7 @@ impl Printer<'_> {
         }
         self.var_name(var);
         self.out.push_str("->");
-        match field.name.filter(|name| text::is_identifier(name)) {
+        match field.name.filter(|name| text::is_member_path(name)) {
             Some(name) => self.out.push_str(name),
             None => {
                 self.out.push_str("f0x");

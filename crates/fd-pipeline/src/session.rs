@@ -50,6 +50,14 @@ pub struct Options {
     /// Structure the IR as the analysis leaves it, without the CFG rewrites that undo jump
     /// threading and tail duplication (`fd_opt::unthread_structured`, OPT.md section 5).
     pub no_unthread: bool,
+    /// The project whose names, types and comments the output shows (`docs/PROJECT.md`),
+    /// already read; else `project_dir`, read at open.
+    pub project: Option<std::sync::Arc<fd_project::Project>>,
+    /// The directory of the project to read at open (the image's ABI fixes its layouts).
+    pub project_dir: Option<PathBuf>,
+    /// Apply a project that describes another binary (by address, every record unverified)
+    /// instead of refusing to open.
+    pub project_force: bool,
 }
 
 /// Per-function processing options shared by `decompile_one` and `run`.
@@ -69,6 +77,8 @@ pub enum Error {
     /// The debug information the user named cannot be used (missing, not a PDB, not the
     /// image's).
     Debug(String),
+    /// The project cannot be read, or describes another binary.
+    Project(String),
 }
 
 impl fmt::Display for Error {
@@ -77,7 +87,7 @@ impl fmt::Display for Error {
             Error::Load(e) => e.fmt(f),
             Error::Discover(e) => e.fmt(f),
             Error::ThreadPool(e) => write!(f, "cannot start the worker threads: {e}"),
-            Error::Debug(e) => f.write_str(e),
+            Error::Debug(e) | Error::Project(e) => f.write_str(e),
         }
     }
 }
@@ -169,6 +179,8 @@ pub struct Session {
     class_types: OnceLock<crate::classtypes::ClassTypes>,
     /// (parent, funclet, kind) of the funclets of the image, by parent; built on first use.
     funclets: OnceLock<Vec<(FuncId, FuncId, fd_image::FuncletKind)>>,
+    /// The project, bound to the program (`docs/PROJECT.md`).
+    project: Option<crate::project::Bound>,
 }
 
 /// Loads only the image (any supported format and architecture, no discovery).
@@ -241,6 +253,10 @@ impl Session {
         let discover_cpu = cpu_before
             .zip(crate::sys::process_cpu_nanos())
             .map(|(before, after)| Duration::from_nanos(after.saturating_sub(before)));
+        let project = match crate::project::open(&image, options)? {
+            Some((project, unverified)) => Some(crate::project::Bound::bind(project, &image, &program, abi, unverified)),
+            None => None,
+        };
         Ok(Session {
             image,
             program,
@@ -275,6 +291,7 @@ impl Session {
             class_hints: OnceLock::new(),
             vcalls: OnceLock::new(),
             funclets: OnceLock::new(),
+            project,
         })
     }
 
@@ -324,6 +341,11 @@ impl Session {
         &self.image
     }
 
+    /// The project the session shows, bound to its program.
+    pub fn project(&self) -> Option<&crate::project::Bound> {
+        self.project.as_ref()
+    }
+
     pub fn program(&self) -> &Program {
         &self.program
     }
@@ -356,6 +378,9 @@ impl Session {
                 table.add_strings(&self.program, self.string_names(), self.class_index());
             let from_tables = table.add_tables(&self.program, self.string_names());
             let _ = self.strings_named.set((from_sub, from_vtable, from_tables));
+            if let Some(bound) = &self.project {
+                table.add_user(&self.program, bound);
+            }
             table
         })
     }

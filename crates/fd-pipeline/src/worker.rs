@@ -32,7 +32,8 @@ use fd_x86::{LiftOptions, LiftScratch};
 use crate::cnames::{EmitNames, Mnemonics};
 use crate::data::{self, Constants, DataCtx};
 use crate::facts::{
-    ClassCtx, FactBuffers, Lists, detach_calls, detach_fields, detach_params, detach_structs, detach_vptrs,
+    ClassCtx, FactBuffers, Lists, detach_calls, detach_fields, detach_named, detach_params, detach_structs,
+    detach_vptrs,
 };
 use crate::fixpoint::Rounds;
 use crate::resolver::{Resolver, ResolverBuffers};
@@ -217,6 +218,12 @@ pub struct Worker {
     /// For the second pass: the classes the whole-program class flow gives values of the
     /// function, sorted (`TypeContext::flow`).
     pub(crate) flow_values: Vec<(fd_ir::Inst, u32)>,
+    /// For the project's pass: the structures the whole-program merge makes a project's
+    /// (`docs/PROJECT.md`, "Anchors").
+    pub(crate) user_tags: Vec<(fd_analysis::types::Tag, fd_project::ctype::RecordId)>,
+    /// Per view of the current function: the project's structure it is; and what disagreed.
+    user_views: Vec<Option<fd_project::ctype::RecordId>>,
+    user_conflicts: Vec<String>,
     /// The classes of `data_uses`, for the header.
     targets: Vec<fd_data::index::Target>,
     text: String,
@@ -285,6 +292,9 @@ impl Worker {
             vcall_sites: Vec::new(),
             virtual_args: Vec::new(),
             flow_values: Vec::new(),
+            user_tags: Vec::new(),
+            user_views: Vec::new(),
+            user_conflicts: Vec::new(),
             targets: Vec::new(),
             text: String::new(),
             diagnostics: Vec::new(),
@@ -303,10 +313,12 @@ impl Worker {
         carried.extend_from_slice(self.lift.unlifted());
         let virtual_args = std::mem::take(&mut self.virtual_args);
         let flow_values = std::mem::take(&mut self.flow_values);
+        let user_tags = std::mem::take(&mut self.user_tags);
         *self = Worker::new();
         self.carried_unlifted = carried;
         self.virtual_args = virtual_args;
         self.flow_values = flow_values;
+        self.user_tags = user_tags;
     }
 
     /// The worker's counts of unlifted instructions, to be put back with
@@ -649,6 +661,8 @@ impl Worker {
         drop(t);
         let t = fd_core::phase!("text.interface");
         text::write_interface(&mut self.text, session, &self.func, &self.facts);
+        // The project's report goes here once the text is printed.
+        let report_at = self.text.len();
         text::close_header(&mut self.text);
         drop(t);
         let _t = fd_core::phase!("text.declarations");
@@ -663,6 +677,19 @@ impl Worker {
         }
         drop(_t);
         self.emit_function(session, data, function.code_size(), text_options);
+        if let Some(bound) = session.project() {
+            let user = bound.func(id);
+            let printed = self.emit.print.comments_printed();
+            let unprinted = user
+                .map_or(&[][..], |u| &u.lines[..])
+                .iter()
+                .enumerate()
+                .filter(|&(k, _)| !printed.get(k).copied().unwrap_or(false))
+                .map(|(_, (va, text))| (*va, text.clone()));
+            let mut lines = String::new();
+            crate::project::report_lines(&mut lines, user, &self.fact_buffers.user, &self.user_conflicts, unprinted);
+            self.text.insert_str(report_at, &lines);
+        }
         self.lap(&mut clock, Stage::Emit);
         (state, summary)
     }
@@ -824,6 +851,22 @@ impl Worker {
             class_types: session.class_types(),
         };
         let classes = ClassCtx { index: session.class_index(), types: session.class_types() };
+        let taken = |name: &str| session.name_table().is_taken(name);
+        let user = match (session.project(), id) {
+            (Some(bound), Some(id)) => {
+                crate::project::anchor_views(
+                    bound,
+                    id,
+                    &self.facts.interface,
+                    &self.facts.types,
+                    &self.user_tags,
+                    &mut self.user_views,
+                    &mut self.user_conflicts,
+                );
+                Some(crate::facts::UserCtx { bound, func: bound.func(id), views: &self.user_views, taken: &taken })
+            }
+            _ => None,
+        };
         self.fact_buffers.fill(
             &self.func,
             session.abi(),
@@ -833,14 +876,17 @@ impl Worker {
             Some(classes),
             |reg| id.and_then(|id| session.param_name_in(id, reg)),
             if self.unthreaded { self.unthread.copies() } else { fd_opt::Copies::default() },
+            user,
         );
         let lists = self.fact_buffers.take_lists();
-        let (mut params, mut calls, mut fields, mut structs, mut vptrs) = (
+        let (mut params, mut calls, mut fields, mut structs, mut vptrs, mut comments, mut frame_names) = (
             detach_params(lists.params),
             detach_calls(lists.calls),
             detach_fields(lists.fields),
             detach_structs(lists.structs),
             detach_vptrs(lists.vptrs),
+            detach_named(lists.comments),
+            detach_named(lists.frame_names),
         );
         self.fact_buffers.fill_fields(&mut fields);
         self.fact_buffers.fill_vptrs(Some(classes.types), &mut vptrs);
@@ -851,6 +897,8 @@ impl Worker {
             &vptrs,
             Some(classes.types),
             &mut structs,
+            &mut comments,
+            &mut frame_names,
             size,
         );
         drop(t);
@@ -872,6 +920,8 @@ impl Worker {
             fields: detach_fields(fields),
             structs,
             vptrs: detach_vptrs(vptrs),
+            comments: detach_named(comments),
+            frame_names: detach_named(frame_names),
         };
         self.fact_buffers.return_lists(lists);
         result

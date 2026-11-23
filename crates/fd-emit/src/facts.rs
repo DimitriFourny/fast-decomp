@@ -31,6 +31,10 @@ pub enum TypeHint {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct StructFact<'a> {
     pub name: &'a str,
+    /// The full spelling of a pointer to it when it is no structure the text can name with
+    /// `struct name *` (`const char *`, `int32_t **`: a project's type, `docs/PROJECT.md`). Such
+    /// an entry has no fields; the pointer prints with this type and nothing else changes.
+    pub pointer: Option<&'a str>,
     /// Sorted by offset.
     pub fields: &'a [FieldFact<'a>],
     /// The vtable pointers of a C++ class layout (CLASSES.md part 2), by offset.
@@ -69,8 +73,11 @@ pub struct VcallFact {
 pub struct FieldFact<'a> {
     pub offset: u32,
     pub bits: u16,
-    /// `None` prints `f0x<offset>_<bits>`.
+    /// `None` prints `f0x<offset>_<bits>`. A member path of a project's structure is allowed
+    /// (`pos.x`, `items[2].count`): the declaration must have that member at that offset.
     pub name: Option<&'a str>,
+    /// The name of the float member (with `float`): `None` prints `f0x<offset>_f<bits>`.
+    pub float_name: Option<&'a str>,
     /// The function reads and writes the field (32 or 64 bits, unnamed) as a `float`/`double`:
     /// its declaration has a floating-point member over the same bytes, `f0x<offset>_f<bits>`,
     /// which the text uses where it wants a float.
@@ -182,6 +189,12 @@ pub struct Facts<'a> {
     pub variadic: bool,
     /// The function's size in bytes, for the header comment.
     pub size: Option<u64>,
+    /// Comments to print above the first statement that carries each address, sorted by
+    /// address (a project's `line` records). A comment may hold several lines.
+    pub comments: &'a [(Va, &'a str)],
+    /// Names of frame objects by their offset from the stack pointer at entry, sorted (a
+    /// project's names for `local_18`).
+    pub frame_names: &'a [(i64, &'a str)],
 }
 
 impl<'a> Facts<'a> {
