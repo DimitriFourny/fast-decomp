@@ -1,4 +1,4 @@
-//! `fast-decomp mcp` (docs/SERVE.md): the resident session of `serve` as a Model Context
+//! `fast-decomp mcp` (docs/reference/SERVE.md): the resident session of `serve` as a Model Context
 //! Protocol server on standard input and output (JSON-RPC 2.0, one message per line, nothing
 //! else on standard output), tools only. Every operation of `serve::OPS` but `help` and
 //! `batch` is a tool, with the same parameters as its JSON schema and the same handler.

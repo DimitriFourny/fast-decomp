@@ -118,7 +118,7 @@ impl Image {
         self.t.map.is_executable(va)
     }
 
-    /// Reads `len` bytes at `va`. See [`Bytes`] for the possible outcomes and `docs/IMAGE.md` for
+    /// Reads `len` bytes at `va`. See [`Bytes`] for the possible outcomes and `docs/internals/IMAGE.md` for
     /// the exact rules at mapping boundaries.
     pub fn bytes_at(&self, va: u64, len: u64) -> Bytes<'_> {
         self.t.map.bytes(self.data(), va, len)

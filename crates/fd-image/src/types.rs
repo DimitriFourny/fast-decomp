@@ -1,4 +1,4 @@
-//! The public data model. See `docs/IMAGE.md` for what each format contributes to each table.
+//! The public data model. See `docs/internals/IMAGE.md` for what each format contributes to each table.
 
 use std::fmt;
 

@@ -1,6 +1,6 @@
 //! Expressions as C text.
 //!
-//! The dialect (see `docs/EMIT.md`): C as gcc and clang compile it with `-fwrapv
+//! The dialect (see `docs/internals/EMIT.md`): C as gcc and clang compile it with `-fwrapv
 //! -fno-strict-aliasing` for a target with 32-bit `int`. An expression node of `w` bits is printed
 //! in one of a few *representations*, and the printer converts where an operator needs another:
 //!

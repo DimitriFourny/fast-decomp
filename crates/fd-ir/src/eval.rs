@@ -1,7 +1,7 @@
 //! The evaluation function: the one definition of what every pure operation computes.
 //!
 //! The interpreter and constant folding both call [`eval`] (or [`eval_small`], its fast path for
-//! values of at most 64 bits). `docs/IR.md` states the semantics in prose; where the two disagree,
+//! values of at most 64 bits). `docs/internals/IR.md` states the semantics in prose; where the two disagree,
 //! that is a bug in one of them.
 
 use core::cmp::Ordering;
@@ -27,7 +27,7 @@ const fn sx(value: u64, bits: u32) -> i64 {
 /// types of the first two operands, `ty` the result type, `sub` and `aux` the instruction's
 /// sub-kind and aux word. The result is zero-extended. Lane-wise instructions and `Shuffle` go
 /// through [`eval`]. An op that is not pure evaluates to 0. The instruction must be well typed
-/// (`docs/IR.md`): this function is the interpreter's inner loop and does not re-check.
+/// (`docs/internals/IR.md`): this function is the interpreter's inner loop and does not re-check.
 #[inline]
 #[allow(clippy::too_many_arguments)]
 pub fn eval_small(
@@ -433,7 +433,7 @@ fn float_to_int(signed: bool, mode: FToIMode, bits: u32, from_bits: u32, a: u64)
 /// `args` are the operand values in operand order, each carrying its type; `ty` is the result
 /// type, `sub` the sub-kind and lane, `aux` the aux word (bit offset of `Extract`/`Insert`).
 /// `shuffle` is the lane table of a `Shuffle` and ignored otherwise. The operands must satisfy the
-/// op's typing rules (`docs/IR.md`). The only possible trap is `DivideError` from the division ops.
+/// op's typing rules (`docs/internals/IR.md`). The only possible trap is `DivideError` from the division ops.
 pub fn eval(op: Op, sub: Sub, ty: Ty, aux: u32, args: &[Value], shuffle: &[u8]) -> Result<Value, TrapKind> {
     let zero = Value::zero(Ty::I1);
     let a = args.first().unwrap_or(&zero);

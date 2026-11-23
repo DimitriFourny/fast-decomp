@@ -42,7 +42,7 @@ image without them takes anyway), `unproven_tables`, `pointer_scan`, `gap_scan`.
 - **Graphs.** A function is stored as 16-byte block records and 8-byte call records in the program-wide
   arrays (godot: 3.0 M blocks and 2.0 M call sites in 64 MB, against about 350 MB as `FuncGraph`s).
   `Function::graph(&mut FuncGraphBuilder, &mut FuncGraph)` materialises the `fd_core::FuncGraph`
-  (docs/CORE.md) into buffers a worker reuses; it costs a sort of already sorted blocks and one binary
+  (docs/internals/CORE.md) into buffers a worker reuses; it costs a sort of already sorted blocks and one binary
   search per edge. `block_ranges()`, `call_sites()`, `code_size()`, `num_blocks()` read the records
   directly.
 - **Call graph**, CSR: `program.callees(id)` and `program.callers(id)` give sorted `CallEdge`s
@@ -68,7 +68,7 @@ image without them takes anyway), `unproven_tables`, `pointer_scan`, `gap_scan`.
   `indirect_tail_calls`, `exits_on_frame` and `exits_depth_unknown` (exits at a known non-zero and at an
   unknown depth), `calls_cut` (calls taken not to return, not counting callees proven noreturn).
 
-What the graph says, beyond docs/CORE.md:
+What the graph says, beyond docs/internals/CORE.md:
 
 - `TailCall { target: Some(t) }`, `CondTailCall`, `FallOut`, `CondFallOut` name an address that is
   normally a function entry. When the function has `has_dangling_exit`, some such address is not: it

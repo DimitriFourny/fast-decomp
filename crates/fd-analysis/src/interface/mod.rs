@@ -1,5 +1,5 @@
 //! Function interfaces: what a function's callers may assume about it (the sound [`Summary`]) and
-//! what to print (the [`Interface`]: parameters, per-call arguments, results). `docs/INTERFACE.md`
+//! what to print (the [`Interface`]: parameters, per-call arguments, results). `docs/internals/INTERFACE.md`
 //! is the description; it states which facts are proven and which are heuristics (`likely`).
 //!
 //! The two parts have different standards:
@@ -172,7 +172,7 @@ pub struct Summary {
     /// Presentation: the result.
     pub result: ResultShape,
     /// Presentation: the kinds of the parameters and the result, and the structures their
-    /// pointers reach (`docs/TYPES.md`).
+    /// pointers reach (`docs/internals/TYPES.md`).
     pub types: crate::types::TypeShape,
 }
 

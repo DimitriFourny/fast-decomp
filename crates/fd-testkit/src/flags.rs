@@ -1,7 +1,7 @@
 //! What an instruction does to the status flags, as RFLAGS bit masks.
 //!
 //! The per-instruction sets come from `iced-x86`; [`undefined_after`] refines the undefined set
-//! with the operand values, following the Intel SDM. `docs/TESTKIT.md` lists how the host CPU
+//! with the operand values, following the Intel SDM. `docs/internals/TESTKIT.md` lists how the host CPU
 //! was observed to behave where the two differ.
 
 use iced_x86::{Instruction, Mnemonic, OpKind, Register, RflagsBits};

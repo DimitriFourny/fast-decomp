@@ -38,7 +38,7 @@ regs! {
     48 YMM9H "ymm9h" 128 Vector; 49 YMM10H "ymm10h" 128 Vector; 50 YMM11H "ymm11h" 128 Vector;
     51 YMM12H "ymm12h" 128 Vector; 52 YMM13H "ymm13h" 128 Vector; 53 YMM14H "ymm14h" 128 Vector;
     54 YMM15H "ymm15h" 128 Vector;
-    // SSE control and status. Only the control bits are modelled (see docs/X86.md).
+    // SSE control and status. Only the control bits are modelled (see docs/internals/X86.md).
     55 MXCSR "mxcsr" 32 Control;
     56 FS_BASE "fs_base" 64 Segment; 57 GS_BASE "gs_base" 64 Segment;
     // x87 / MMX state, coarse: the eight physical data registers (MMn is the low half of

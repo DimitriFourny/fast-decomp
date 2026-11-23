@@ -3,7 +3,7 @@
 // instruction pointer and the return addresses found by walking the frame-pointer chain (build
 // with RUSTFLAGS="-C force-frame-pointers=yes"); a thread in a library function (memcpy, malloc,
 // a futex wait) is recorded as "lib" followed by its caller. Offsets are from the executable's load
-// base; scripts/sampler/report.py symbolises them with addr2line. docs/PERF.md has the recipe.
+// base; scripts/sampler/report.py symbolises them with addr2line. docs/internals/PERF.md has the recipe.
 //
 // usage: gcc -O2 -o sampler scripts/sampler/sampler.c
 //        sampler INTERVAL_US OUT -- fast-decomp bench FILE --jobs 6

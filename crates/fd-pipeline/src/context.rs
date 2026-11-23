@@ -1,5 +1,5 @@
 //! What the per-function analysis is told about the image, gathered once per session: the
-//! stack-protector canary sources and the check functions (`docs/STACK.md` section 7).
+//! stack-protector canary sources and the check functions (`docs/internals/STACK.md` section 7).
 
 use fd_analysis::Context;
 use fd_analysis::stack::{CanaryFacts, CanarySource, EscapeRule, StackContext};

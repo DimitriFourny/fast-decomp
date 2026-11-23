@@ -1,4 +1,4 @@
-//! Finding and reading the debug information of an image (`docs/NAMES.md`, "Debug
+//! Finding and reading the debug information of an image (`docs/internals/NAMES.md`, "Debug
 //! information"): the PDB a PE's CodeView record names, the DWARF inside an ELF.
 
 use std::path::{Path, PathBuf};

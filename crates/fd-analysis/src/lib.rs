@@ -1,7 +1,7 @@
-//! Per-function analysis after `fd_opt::optimize`: the stack frame (`stack`, see `docs/STACK.md`),
-//! then the function's interface (`interface`, see `docs/INTERFACE.md`): the summary its callers are
+//! Per-function analysis after `fd_opt::optimize`: the stack frame (`stack`, see `docs/internals/STACK.md`),
+//! then the function's interface (`interface`, see `docs/internals/INTERFACE.md`): the summary its callers are
 //! lifted with, and the parameters, arguments and results to print. Types follow in the same
-//! driver. `docs/DESIGN.md` gives this crate's role.
+//! driver. `docs/ARCHITECTURE.md` gives this crate's role.
 //!
 //! - [`analyze`]: the driver the pipeline calls per function.
 //! - [`stack`]: frame addresses, slot promotion, saved registers, balance, call-site stack facts,

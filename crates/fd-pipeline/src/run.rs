@@ -50,7 +50,7 @@ use fd_project::ctype::RecordId;
 /// The second pass's demand and class-flow values of one function.
 pub(crate) type SecondInputs = (Demand, Box<[(fd_ir::Inst, u32)]>);
 
-/// What a resident session keeps of a run over every function (`docs/SERVE.md`): every input
+/// What a resident session keeps of a run over every function (`docs/reference/SERVE.md`): every input
 /// of each function's last text beyond the function itself, so that processing the function
 /// again gives that text.
 pub(crate) struct Kept {
@@ -100,7 +100,7 @@ struct ProjectPassInputs<'a> {
     user_out: &'a [Mutex<UserOut>],
 }
 
-/// The functions to print again for the project (`docs/PROJECT.md`, "Anchors"), with the tags
+/// The functions to print again for the project (`docs/reference/PROJECT.md`, "Anchors"), with the tags
 /// to print as which structure: a component of the structure merge whose tags some text printed
 /// as one project structure (and none as another) is that structure; a function with a view of
 /// such a component that its text did not print as it is printed again.
@@ -426,7 +426,7 @@ impl Session {
         let declarations = sink.inline_declarations();
         let inline_declarations = declarations;
         let type_records: Vec<OnceLock<TypeRecord>> = (0..n).map(|_| OnceLock::new()).collect();
-        // The project's structures (`docs/PROJECT.md`, "Anchors"): what each function's last text
+        // The project's structures (`docs/reference/PROJECT.md`, "Anchors"): what each function's last text
         // printed as one, for the project's pass after the structure merge; and the second pass's
         // inputs of each function it processed (the project's pass reproduces them).
         let with_project =

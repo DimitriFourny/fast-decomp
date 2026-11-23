@@ -1,5 +1,5 @@
 //! The records of `annotations.jsonl`: one JSON object per line, one subject (what it is about,
-//! by a stable identity) and its properties. `docs/PROJECT.md` has the schema; this module reads
+//! by a stable identity) and its properties. `docs/reference/PROJECT.md` has the schema; this module reads
 //! a line into a [`Record`] (reporting every mistake with its column) and writes a record back in
 //! the canonical form `compact` and `annotate` use.
 

@@ -1,5 +1,5 @@
 //! Building the [`ClassIndex`]: tables → classes → hierarchy → slots → constructors,
-//! destructors and sizes → names. `docs/CLASSES.md` describes each rule.
+//! destructors and sizes → names. `docs/internals/CLASSES.md` describes each rule.
 
 use std::ops::Range;
 
@@ -1609,7 +1609,7 @@ fn destructor_slots(
 }
 
 /// Constructor and destructor candidates: the functions that store one of a class's vtables
-/// into `this` (see `docs/CLASSES.md`, "Constructors and destructors").
+/// into `this` (see `docs/internals/CLASSES.md`, "Constructors and destructors").
 fn structors(ctx: &Ctx<'_>, tables: &[ClassTable], slots: &[Slot]) -> Vec<Structor> {
     let facts = ctx.facts;
     // Destructor slots' functions, and every slot function.

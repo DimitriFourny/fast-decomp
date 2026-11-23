@@ -50,13 +50,13 @@ pub struct Options {
     /// Structure the IR as the analysis leaves it, without the CFG rewrites that undo jump
     /// threading and tail duplication (`fd_opt::unthread_structured`, OPT.md section 5).
     pub no_unthread: bool,
-    /// The project whose names, types and comments the output shows (`docs/PROJECT.md`),
+    /// The project whose names, types and comments the output shows (`docs/reference/PROJECT.md`),
     /// already read; else `project_dir`, read at open.
     pub project: Option<std::sync::Arc<fd_project::Project>>,
     /// The directory of the project to read at open (the image's ABI fixes its layouts).
     pub project_dir: Option<PathBuf>,
     /// Keep the image's own names demangled for the life of the session, so that a project
-    /// change rebuilds the name table from a copy (a resident session, `docs/SERVE.md`).
+    /// change rebuilds the name table from a copy (a resident session, `docs/reference/SERVE.md`).
     pub keep_names: bool,
     /// Apply a project that describes another binary (by address, every record unverified)
     /// instead of refusing to open.
@@ -174,7 +174,7 @@ pub struct Session {
     /// The virtual call sites of that run (CLASSES.md part 2).
     pub(crate) vcalls: OnceLock<fd_data::VcallIndex>,
     pub(crate) statics_time: OnceLock<Duration>,
-    /// The class model (`docs/CLASSES.md`), built on first use after the statics; and the wall
+    /// The class model (`docs/internals/CLASSES.md`), built on first use after the statics; and the wall
     /// time it took.
     class_index: OnceLock<ClassIndex>,
     pub(crate) classes_time: OnceLock<Duration>,
@@ -190,7 +190,7 @@ pub struct Session {
     class_types: OnceLock<crate::classtypes::ClassTypes>,
     /// (parent, funclet, kind) of the funclets of the image, by parent; built on first use.
     funclets: OnceLock<Vec<(FuncId, FuncId, fd_image::FuncletKind)>>,
-    /// The project, bound to the program (`docs/PROJECT.md`).
+    /// The project, bound to the program (`docs/reference/PROJECT.md`).
     project: Option<crate::project::Bound>,
     /// The classes the project's structures are named like (`user_classes`).
     user_classes: OnceLock<Vec<(u32, fd_project::ctype::RecordId)>>,
@@ -586,7 +586,7 @@ impl Session {
         })
     }
 
-    /// The class model of the image (`docs/CLASSES.md`): built on first use, from the image's
+    /// The class model of the image (`docs/internals/CLASSES.md`): built on first use, from the image's
     /// vtables and RTTI and the code of the functions around them, on the session's pool.
     pub fn class_index(&self) -> &ClassIndex {
         self.class_index.get_or_init(|| {
@@ -606,7 +606,7 @@ impl Session {
         })
     }
 
-    /// What the program's reporter calls say about its functions (`docs/NAMES.md`, "Names
+    /// What the program's reporter calls say about its functions (`docs/internals/NAMES.md`, "Names
     /// from strings"): source files and lines, names, the reporters. Built on first use from the
     /// machine code (no function is decompiled), on the session's pool.
     pub fn string_names(&self) -> &fd_names::strnames::StringNames {

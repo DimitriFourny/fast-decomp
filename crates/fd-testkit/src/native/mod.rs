@@ -212,7 +212,7 @@ impl From<MapError> for Error {
 }
 
 /// Executes single instructions on the host CPU. See the module documentation and
-/// `docs/TESTKIT.md`.
+/// `docs/internals/TESTKIT.md`.
 ///
 /// A runner owns one long-lived child process and must stay on the thread that created it (the
 /// kernel ties a ptrace tracee to the tracing thread), hence it is not `Send`. Create one per

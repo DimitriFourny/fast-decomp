@@ -1,5 +1,5 @@
 //! One name resolver for the whole program: functions, imports, data symbols, string literals;
-//! and the session's name table (`docs/NAMES.md`): every name demangled once, its short form and
+//! and the session's name table (`docs/internals/NAMES.md`): every name demangled once, its short form and
 //! the C identifier the text spells it as.
 //!
 //! The table is built on first use, in parallel; afterwards every answer is a binary search or
@@ -38,7 +38,7 @@ pub enum FuncName<'s> {
     Symbol(&'s str),
     /// An import stub or thunk: the name of the import it forwards to.
     Import(ImportName<'s>),
-    /// The project's name (`docs/PROJECT.md`), as written (`Player::take_damage`).
+    /// The project's name (`docs/reference/PROJECT.md`), as written (`Player::take_damage`).
     User(&'s str),
     /// No name in the image: the one its strings or the class model give it
     /// (`Control::get_minimum_size`, `Window::vf12`).
@@ -84,7 +84,7 @@ impl<'s> ImportName<'s> {
 /// Where a function's name comes from (its trust: the image's own tables first).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NameSource {
-    /// The project (`docs/PROJECT.md`): what the user asserts, trusted above everything.
+    /// The project (`docs/reference/PROJECT.md`): what the user asserts, trusted above everything.
     User,
     /// The symbol table (ELF `.symtab`/`.dynsym`, COFF).
     Symbol,
@@ -94,14 +94,14 @@ pub enum NameSource {
     Import,
     Pdb,
     Dwarf,
-    /// The function's own reporter calls (`docs/NAMES.md`, "Names from strings"): `likely`.
+    /// The function's own reporter calls (`docs/internals/NAMES.md`, "Names from strings"): `likely`.
     /// Trusted below the image's tables and debug information, above the class model's slot
     /// names (a string-derived method name is combined with the slot's class).
     String,
     /// A registration table binds the function to this name (`{"print", luaB_print}`, `docs/
     /// NAMES.md`, "Registration tables"): `likely`, trusted below the reporter calls' names.
     Table,
-    /// The class model: a function only vtables know (`docs/CLASSES.md`, "Names"). Trusted
+    /// The class model: a function only vtables know (`docs/internals/CLASSES.md`, "Names"). Trusted
     /// below every other source, above `sub_<hex>`.
     Vtable,
 }
@@ -366,7 +366,7 @@ impl NameTable {
     }
 
     /// Gives the functions without a name the names the class model derives for them
-    /// (`docs/CLASSES.md`, "Names"): `Window::vf12` / `Window__vf12`, `Label::~Label` /
+    /// (`docs/internals/CLASSES.md`, "Names"): `Window::vf12` / `Window__vf12`, `Label::~Label` /
     /// `Label__dtor`, `Label::~Label (deleting)` / `Label__deleting_dtor`, `Label::Label` /
     /// `Label__ctor` (`_2`, `_3` for the further candidates of a class, by address), a thunk
     /// `<target>_thunk`. An identifier already taken gets `_2`, `_3`, … (in address order).
@@ -422,7 +422,7 @@ impl NameTable {
     }
 
     /// Gives the functions that have no name of their own the names their reporter calls give
-    /// them (`docs/NAMES.md`, "Names from strings"), replacing the class model's slot name
+    /// them (`docs/internals/NAMES.md`, "Names from strings"), replacing the class model's slot name
     /// (`Control::vf91` becomes `Control::get_minimum_size`); an identifier already taken gets
     /// `_2`, `_3`, … (in address order). Returns how many had no name before and how many had
     /// the class model's.
@@ -535,7 +535,7 @@ impl NameTable {
         named
     }
 
-    /// Gives the functions and globals the project names their names (`docs/PROJECT.md`): the
+    /// Gives the functions and globals the project names their names (`docs/reference/PROJECT.md`): the
     /// most trusted source. A name's identifier is its C++-qualified form spelled as C
     /// (`Player::take_damage` → `Player__take_damage`); one that is reserved or that another
     /// name of the image has gets `_2`, `_3`, … (in address order) and is reported (`annotate`
@@ -724,7 +724,7 @@ impl NameTable {
         (table, params)
     }
 
-    /// Gives every record its C identifier (`docs/NAMES.md`, "Identifiers").
+    /// Gives every record its C identifier (`docs/internals/NAMES.md`, "Identifiers").
     ///
     /// 1. A plain name that is a usable identifier is its own (`main`, `memcpy`).
     /// 2. Any other name gets the identifier its demangler spelled (`Rect__area`), made

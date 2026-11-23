@@ -1,4 +1,4 @@
-//! A project (`fd-project`, `docs/PROJECT.md`) bound to the session's binary: each record
+//! A project (`fd-project`, `docs/reference/PROJECT.md`) bound to the session's binary: each record
 //! resolved to the function, instruction, global or parameter it names; signatures placed on the
 //! ABI's argument locations; the fingerprints of the functions records depend on. What cannot be
 //! bound is a located finding (`project check` lists them; the text never applies them).
@@ -680,7 +680,7 @@ fn classify(store: &TypeStore, ty: TypeId) -> Class {
 
 /// What the anchors of one function read of its type stage's facts (`Types`, `Interface`, the
 /// IR), kept compact: the worker builds it for every function it anchors, and a resident session
-/// keeps it per function to anchor again after the project changed (`docs/SERVE.md`) without
+/// keeps it per function to anchor again after the project changed (`docs/reference/SERVE.md`) without
 /// processing the function again. One code path for both: [`anchor_views`] reads only this.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct AnchorRecord {
@@ -775,7 +775,7 @@ pub(crate) struct AnchorInput<'a> {
 }
 
 /// Which of a function's structure views (`Types::views`) are a project's structures: the
-/// anchors (`docs/PROJECT.md`, "Anchors"). A view is structure `R` when
+/// anchors (`docs/reference/PROJECT.md`, "Anchors"). A view is structure `R` when
 /// - the project types the value it belongs to `R *`: a parameter or the result of the
 ///   function's `sig`, a parameter record, a 64-bit load of a global whose type is `R *`;
 /// - its tag is anchored by a callee (the callee's parameter or result, adopted), by a `sig`
@@ -1077,7 +1077,7 @@ pub(crate) fn report_lines(
     let _ = write!(out, "");
 }
 
-/// The project's structures that nothing anchors (`docs/PROJECT.md`, "Anchors"): no `sig`
+/// The project's structures that nothing anchors (`docs/reference/PROJECT.md`, "Anchors"): no `sig`
 /// parameter or result, no parameter record, no global and no member of an anchored structure
 /// is a pointer to it (or holds it), and no class of the class model has its name. Nothing
 /// prints them; `project check` says so. Each with the line that declares it and a hint.
@@ -1162,7 +1162,7 @@ pub(crate) struct UserOut {
     pub gaps: Box<[(RecordId, u32, u16, bool)]>,
 }
 
-/// The project's types as `types.h` declares them for the text (`docs/PROJECT.md`, "Validity"):
+/// The project's types as `types.h` declares them for the text (`docs/reference/PROJECT.md`, "Validity"):
 /// its enums and typedefs, then every structure, byte-exact, with the recovered fields the texts
 /// declare in its gaps.
 pub(crate) fn user_declarations(session: &crate::Session, outs: &[std::sync::Mutex<UserOut>]) -> String {

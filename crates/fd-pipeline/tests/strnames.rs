@@ -1,4 +1,4 @@
-//! Names and source files from reporter calls in the pipeline (`docs/NAMES.md`, "Names from
+//! Names and source files from reporter calls in the pipeline (`docs/internals/NAMES.md`, "Names from
 //! strings"): fd-names' C++ fixture compiled stripped, so that only its strings and its vtables
 //! name its functions.
 

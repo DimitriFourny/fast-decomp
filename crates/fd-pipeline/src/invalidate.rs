@@ -1,4 +1,4 @@
-//! What a project change invalidates in a resident session (`docs/SERVE.md`, PROJECT.md
+//! What a project change invalidates in a resident session (`docs/reference/SERVE.md`, PROJECT.md
 //! section 13): which parts of the session to recompute, and which functions' texts may have
 //! changed. The rules are conservative: a function they list may print the same text again
 //! (`Resident::changes_since` prints it to know), a function they miss is a bug that the

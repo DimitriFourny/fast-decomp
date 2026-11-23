@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reports the samples of scripts/sampler/sampler.c (docs/PERF.md).
+"""Reports the samples of scripts/sampler/sampler.c (docs/internals/PERF.md).
 
 usage: report.py BINARY SAMPLES [--top N] [--line] [--within FUNC] [--children FUNC] [--callers FUNC]
 

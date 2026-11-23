@@ -1,4 +1,4 @@
-//! Shapes of MSVC-compiled code (docs/MSVC.md), on hand-assembled PE images.
+//! Shapes of MSVC-compiled code (docs/internals/MSVC.md), on hand-assembled PE images.
 
 mod support;
 

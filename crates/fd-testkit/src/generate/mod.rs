@@ -206,7 +206,7 @@ impl Generator {
     /// region (unless constrained) and the instance's constraints applied. The data and stack
     /// regions hold random bytes; half the time the memory operand holds values chosen for its
     /// type. A few instruction families get help reaching their interesting paths: see
-    /// `docs/TESTKIT.md`.
+    /// `docs/internals/TESTKIT.md`.
     pub fn scenario(&self, instance: &Instance, variant: u32) -> Scenario {
         let layout = &self.layout;
         let ins = &instance.instruction;

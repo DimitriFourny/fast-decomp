@@ -1,5 +1,5 @@
 //! Printing: [`Ast`] -> C-like text. Formatting only: nothing here decides what the function
-//! does. `docs/EMIT.md` describes the dialect.
+//! does. `docs/internals/EMIT.md` describes the dialect.
 
 mod expr;
 mod text;

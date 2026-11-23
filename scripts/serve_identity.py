@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The identity guarantee on a large binary (docs/SERVE.md): every function's text from a
+"""The identity guarantee on a large binary (docs/reference/SERVE.md): every function's text from a
 `fast-decomp serve` session (or a deterministic sample) against the files of a full export of
 the same binary and project.
 

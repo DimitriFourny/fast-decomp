@@ -78,7 +78,7 @@ fn bad_input_says_what_was_found() {
     assert_eq!(output.status.code(), Some(2));
 }
 
-/// fd-names' fixture of reporter calls, stripped (`docs/NAMES.md`, "Names from strings").
+/// fd-names' fixture of reporter calls, stripped (`docs/internals/NAMES.md`, "Names from strings").
 fn reporters_fixture() -> Option<PathBuf> {
     if !fd_testkit::cc::cxx_available() {
         eprintln!("skipped: no host c++");

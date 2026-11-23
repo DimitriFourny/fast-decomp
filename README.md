@@ -5,13 +5,13 @@ can be read and modded. It continues [open-decomp](https://github.com/DimitriFou
 two priorities, in this order: the output is **valid** (it never states what the machine code does not
 do), and the tool is **fast** (whole-program, parallel, no cache needed).
 
-- [Design](docs/DESIGN.md): goals, architecture, crate contracts, premises, validity checks.
-- [Status](docs/STATUS.md): what the pipeline does on the test corpus, measured. [Performance](docs/PERF.md):
+- [Design](docs/ARCHITECTURE.md): goals, architecture, crate contracts, premises, validity checks.
+- [Status](docs/STATUS.md): what the pipeline does on the test corpus, measured. [Performance](docs/internals/PERF.md):
   where the time goes.
-- [Command line](docs/CLI.md): every command and option.
-- [C++ classes](docs/CLASSES.md): the class model, its accuracy, its API.
-- [The project](docs/PROJECT.md): names, signatures, types and comments that survive re-runs.
-- [The session](docs/SERVE.md): `serve` and `mcp`, the whole program analysed once and queried
+- [Command line](docs/reference/CLI.md): every command and option.
+- [C++ classes](docs/internals/CLASSES.md): the class model, its accuracy, its API.
+- [The project](docs/reference/PROJECT.md): names, signatures, types and comments that survive re-runs.
+- [The session](docs/reference/SERVE.md): `serve` and `mcp`, the whole program analysed once and queried
   from memory by agents.
 
 ```sh
@@ -147,7 +147,7 @@ loaded), packed or self-modifying code. Output does not recompile as a whole yet
 callees and globals are missing in places).
 
 **Premises.** The output relies on a few facts it does not prove per function, listed in
-[DESIGN.md](docs/DESIGN.md#premises): callees follow the calling convention (callee-saved
+[ARCHITECTURE.md](docs/ARCHITECTURE.md#premises): callees follow the calling convention (callee-saved
 registers, stack pointer, which registers carry arguments and results), the floating-point
 environment and the direction flag are the convention's defaults, calls return to their caller
 with its frame intact, code does not modify itself and read-only memory does not change, pointers
@@ -162,7 +162,7 @@ License: [MIT](LICENSE).
 Keep a session open on the binary: `fast-decomp serve BIN` analyses the whole program once (a
 game takes about 20 s) and then answers one JSON request per line in milliseconds, with the text
 a full export writes, kept exact while you annotate. `fast-decomp mcp BIN` offers the same
-operations as MCP tools ([SERVE.md](docs/SERVE.md)).
+operations as MCP tools ([SERVE.md](docs/reference/SERVE.md)).
 
 ```sh
 fast-decomp project init BIN          # once: BIN.fdproj/ with an AGENTS.md written for this binary

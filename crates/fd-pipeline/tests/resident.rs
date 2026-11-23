@@ -1,4 +1,4 @@
-//! The identity guarantee of a resident session (`docs/SERVE.md`): for every function, the text
+//! The identity guarantee of a resident session (`docs/reference/SERVE.md`): for every function, the text
 //! the session prints equals the text a full export writes, byte for byte, for the same project
 //! state; and again after the project changes, against a fresh export with the changed project.
 //! On the fixtures built by the host compilers, and with `FD_CORPUS` on the corpus binaries.

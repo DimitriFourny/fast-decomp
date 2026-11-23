@@ -1,4 +1,4 @@
-//! Names and source files from the program's reporter calls (`docs/NAMES.md`, "Names from
+//! Names and source files from the program's reporter calls (`docs/internals/NAMES.md`, "Names from
 //! strings"): the session's [`StringNames`], how a string-derived name combines with the class
 //! model's, the header lines, the `index.tsv` columns and the reporters' report.
 

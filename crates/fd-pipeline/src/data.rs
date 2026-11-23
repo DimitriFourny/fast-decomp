@@ -1,4 +1,4 @@
-//! Program-level data in the pipeline (`docs/DATA.md`): the simplifier's constant memory, the
+//! Program-level data in the pipeline (`docs/internals/DATA.md`): the simplifier's constant memory, the
 //! per-function scan and its evidence that a constant is an address, the lines a function's
 //! header gets, and the files of the data index in an export.
 

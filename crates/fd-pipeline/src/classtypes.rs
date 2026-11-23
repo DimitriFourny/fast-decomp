@@ -54,7 +54,7 @@ pub(crate) struct ClassTypes {
     /// (RTTI record address, class), sorted.
     type_infos: Vec<(u64, ClassId)>,
     text: String,
-    /// The project's names of class fields (`docs/PROJECT.md`, "Anchors": a structure named like
+    /// The project's names of class fields (`docs/reference/PROJECT.md`, "Anchors": a structure named like
     /// a class): (class, offset, bits, name, float member's name), sorted. A class's own
     /// structure names its fields; a base without one takes the names its derived classes'
     /// structures agree on (the base's members are theirs).

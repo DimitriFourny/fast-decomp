@@ -3,7 +3,7 @@
 //! The algorithm is Braun, Buchwald, Hack, Leißa, Mallon, Zwinkau, "Simple and Efficient
 //! Construction of Static Single Assignment Form" (2013), adapted to a control-flow graph that is
 //! complete before construction starts and to block parameters instead of phi functions.
-//! `docs/OPT.md` describes it; `docs/IR.md` section 4 is the specification of the result.
+//! `docs/internals/OPT.md` describes it; `docs/internals/IR.md` section 4 is the specification of the result.
 
 use fd_ir::{Block, Cfg, Form, Function, Inst, InstData, Op, RegId, RegSet, SYNTHETIC, Sub, Ty};
 
@@ -102,7 +102,7 @@ impl SsaScratch {
     }
 }
 
-/// Rewrites `func` from register form into SSA form (`docs/IR.md` section 4).
+/// Rewrites `func` from register form into SSA form (`docs/internals/IR.md` section 4).
 ///
 /// `func` must be a register-form function the verifier accepts. Blocks that cannot be reached
 /// from the entry are removed. A function that is already in SSA form is left alone.

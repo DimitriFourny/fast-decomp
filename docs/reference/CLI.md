@@ -1,6 +1,6 @@
 # fast-decomp: the command-line tool
 
-`crates/fd-cli` builds the `fast-decomp` binary on top of `fd-pipeline` ([PIPELINE.md](PIPELINE.md)).
+`crates/fd-cli` builds the `fast-decomp` binary on top of `fd-pipeline` ([PIPELINE.md](../internals/PIPELINE.md)).
 Arguments are parsed by hand (thirteen commands with a few flags each; no dependency).
 
 ```sh
@@ -17,7 +17,7 @@ exit code 2), `--no-debug` (ignore PDB and DWARF) and `--no-class-metadata` (ign
 symbols and vtable headers: vtables, classes and their hierarchy come from the code alone, as for
 an MSVC `/GR-` build without symbols; CLASSES.md section 4). Without `--pdb` the PDB the image names is
 looked for next to it; one that does not match is reported on standard error and not used
-([NAMES.md](NAMES.md)). Nothing is interactive.
+([NAMES.md](../internals/NAMES.md)). Nothing is interactive.
 
 **The project** ([PROJECT.md](PROJECT.md)): every command that reads a binary (`functions`,
 `disasm`, `ir`, `decompile`, `export`, `strings`, `xrefs`, `classes`, `class`, `vtables`, `bench`,
@@ -80,8 +80,8 @@ address: address, size (bytes of code in its blocks), instructions, name (raw), 
 (`noreturn`, `import-thunk`, `invalid-code`, `unknown-flow`, `unresolved-jump`, `dangling-exit`,
 `unproven-table`, `overlaps-other`), `c_name` (the identifier the C text uses), `demangled`,
 `source` (`symbol`, `export`, `import`, `pdb`, `dwarf`, `string` for a name from the function's
-reporter calls and `table` for one from a registration table ([NAMES.md](NAMES.md) sections 5
-and 6, `likely`), `vtable` for a name the class model derives, [CLASSES.md](CLASSES.md); `-`
+reporter calls and `table` for one from a registration table ([NAMES.md](../internals/NAMES.md) sections 5
+and 6, `likely`), `vtable` for a name the class model derives, [CLASSES.md](../internals/CLASSES.md); `-`
 without a name), `source_file` (the source file and lines its reporter calls name, `likely`:
 `scene/gui/control.cpp:1689-1702`; `-`). `--name` keeps functions whose name in any form (raw,
 demangled, short, identifier) contains `SUBSTR`, case-insensitive; `--source` those whose
@@ -146,7 +146,7 @@ block 0x15e0 .. 0x15e5:
 ## ir
 
 `ir FILE (--function NAME | --address VA) [--stage lifted|ssa|opt|analyzed] [--addresses]`: the
-IR of one function in `fd-ir`'s text form ([IR.md](IR.md) section 5): `lifted` (register form),
+IR of one function in `fd-ir`'s text form ([IR.md](../internals/IR.md) section 5): `lifted` (register form),
 `ssa` (after SSA construction), `opt` (default, after simplification), `analyzed` (after
 `fd_analysis::analyze`: the stack frame promoted, what the C text is printed from; instruction
 numbers have gaps, the function is not compacted). `--addresses` keeps the `; @0x…` provenance
@@ -176,7 +176,7 @@ lines) is missing, and the header says so (` * text: local (this function and it
 ...`); `--json` has `exact`. A session (`serve`, below) prints the exact text in milliseconds
 after analysing once. The text: a C comment header (calls,
 tail calls, structure counters, the premises the stack analysis used, diagnostics), then the
-function in C from `fd-emit` ([EMIT.md](EMIT.md)), in the raw presentation (no analysis facts
+function in C from `fd-emit` ([EMIT.md](../internals/EMIT.md)), in the raw presentation (no analysis facts
 yet: inputs named after registers, register snapshots at calls and returns). The types and
 helpers it uses are in `fd_prelude.h`, which `export` writes. `--addresses` ends every statement
 with `// 0x…`, the address of its machine instruction.
@@ -205,7 +205,7 @@ uint64_t list_sum(uint64_t rdi)
 }
 ```
 
-Names in the C text are C identifiers, unique in the image ([NAMES.md](NAMES.md) section 2):
+Names in the C text are C identifiers, unique in the image ([NAMES.md](../internals/NAMES.md) section 2):
 `Rect__area` for `Rect::area() const`, `yy_reduce_isra_0` for `yy_reduce.isra.0`, a trailing `_`
 for names the emitter uses itself (`v1_`, `rdi_`); the header shows the demangled name, the raw
 one with its source and the C name, and the debug information's prototype when there is one.
@@ -326,9 +326,9 @@ written) with `--exact` or on images of at most 25,000 functions, else local, sa
   the calls name none), `diagnostics.tsv` (`function address severity
   code message`; discovery's diagnostics have function `-`), `fd_prelude.h` and `types.h` (the
   recovered structures of the image, merged; each function file also declares the views it
-  uses, docs/TYPES.md); when every function is exported (no `--name`), also the data index
-  ([DATA.md](DATA.md)): `strings.tsv`, `globals.tsv`, `xrefs.tsv`, `vtables.tsv` and
-  `globals.h`, and the class model ([CLASSES.md](CLASSES.md)): `classes.tsv` and `methods.tsv`
+  uses, docs/internals/TYPES.md); when every function is exported (no `--name`), also the data index
+  ([DATA.md](../internals/DATA.md)): `strings.tsv`, `globals.tsv`, `xrefs.tsv`, `vtables.tsv` and
+  `globals.h`, and the class model ([CLASSES.md](../internals/CLASSES.md)): `classes.tsv` and `methods.tsv`
   (below). With a project, `types.h` starts with the project's types (byte-exact, PROJECT.md
   section 9), `index.tsv`'s `source` is `user` for the project's names, `globals.h` shows the
   project's types and comments of globals. Exporting into an earlier export
@@ -437,7 +437,7 @@ identifier or raw) contains `SUBSTR`, ignoring ASCII case. `--tree` prints the h
 indented tree instead: each class under its first base, with its slot count, its size when known,
 `bases likely` for an inferred hierarchy, `abstract`, and its other bases; with `--name`, the
 matching classes, their ancestors and their descendants. The class model needs no decompilation
-(discovery, the vtables and a scan of the code around them: [CLASSES.md](CLASSES.md)), so this is
+(discovery, the vtables and a scan of the code around them: [CLASSES.md](../internals/CLASSES.md)), so this is
 about the time of `info`.
 
 ```
@@ -469,12 +469,12 @@ return demand's second pass; `merge types`: the structure merge), the thread tim
 path, the process CPU time, functions/s, machine instructions/s, peak RSS, output size, and the
 counters of what was not understood. `--repeat N` reports the fastest of N complete runs. `--json`
 prints the same as one JSON object; `--no-types` skips the type stage (to measure it) (the input of `scripts/status.py`, which generates
-[STATUS.md](STATUS.md)). `--profile` turns on the phase timers (`fd_core::prof`) and prints, after
+[STATUS.md](../STATUS.md)). `--profile` turns on the phase timers (`fd_core::prof`) and prints, after
 the table, discovery's phases (wall time) and every phase inside the stages ranked by its own
 thread time (time not spent in a phase opened inside it), with its share, inclusive time and
 count, then the resident memory at points of the run and the run's wall-clock timeline (each
 section from the start of discovery: start, wall and CPU time, the cores it kept busy, the most
-resident memory in it) ([PERF.md](PERF.md)).
+resident memory in it) ([PERF.md](../internals/PERF.md)).
 
 ```
 $ fast-decomp bench bin/sqlite-gcc-O2 --jobs 6 --repeat 3

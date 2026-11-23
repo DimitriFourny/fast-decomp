@@ -1,6 +1,6 @@
 //! The region tree: the output of structuring and the input of emission.
 //!
-//! `docs/STRUCTURE.md` is the normative description. In short: a *body* is a list of nodes
+//! `docs/internals/STRUCTURE.md` is the normative description. In short: a *body* is a list of nodes
 //! executed in order; a node is a block, an `if`, a `switch` or a loop; every CFG edge has one
 //! [`Transfer`] saying how the tree expresses it.
 

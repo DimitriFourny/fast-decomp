@@ -27,7 +27,7 @@ Kept (these worked):
 - Three statuses for what the output says: *proven* from the code (under the premises), *likely*
   (a marked heuristic), and *asserted* (stated by the user's project: names, types, comments). Likely
   and asserted facts are presentation only: they may misname, they never change what the text computes
-  (`docs/PROJECT.md`).
+  (`docs/reference/PROJECT.md`).
 - Determinism: same input and same version give byte-identical output, for any thread count.
 - Its measured lessons (see `Lessons` at the end): each one is a requirement here.
 
@@ -178,7 +178,7 @@ One IR, used in two forms. The same data structure serves both; a flag says whic
   class, result registers, callee-saved set, stack pointer, shadow space and red zone, registers
   clobbered by an unknown call. `fd-x86` provides the SysV and Win64 instances.
 
-The normative description is `docs/IR.md` (and `docs/CORE.md` for `FuncGraph`); where this overview
+The normative description is `docs/internals/IR.md` (and `docs/internals/CORE.md` for `FuncGraph`); where this overview
 and those pages differ, they win. Notable refinements made there: site-carrying instructions keep
 their snapshot register list in a *site* that the lifter fills (so the SSA builder needs no ABI),
 projections (`CallDef`, `EffectDef`, `Result`) directly follow their instruction, vector operations
@@ -259,7 +259,7 @@ including flags. Requirements carried over from open-decomp's findings:
   library prototypes. Indirect and unknown calls keep an open argument list; a *prepared-register*
   heuristic may propose arguments, marked `likely`. Sound facts (the `Summary`, what the lifter's
   `CallResolver` is given) and presentation facts (the `Interface`: what to print, proven or `likely`)
-  are kept apart; `docs/INTERFACE.md` is normative. *Return demand* and *kind demand* are whole-program
+  are kept apart; `docs/internals/INTERFACE.md` is normative. *Return demand* and *kind demand* are whole-program
   presentation passes: after the bottom-up pass, a function whose `likely` result no caller uses is
   printed `void`, and a function whose own code decided nothing about its result or parameter kinds
   takes `likely` pointer evidence from how its callers use them.
@@ -271,13 +271,13 @@ including flags. Requirements carried over from open-decomp's findings:
   and a whole-program *class flow* (per-function evidence records solved after the bottom-up pass;
   two classes meeting give their nearest common ancestor, a value of unknown origin gives no class)
   that types fields, parameters, results and virtual-call receivers. All of it is `likely`
-  presentation (`docs/TYPES.md`, `docs/CLASSES.md`).
+  presentation (`docs/internals/TYPES.md`, `docs/internals/CLASSES.md`).
 
 ### fd-structure and fd-emit
 
 Structuring turns the SSA CFG into a region tree (sequence, if/else, loops with break/continue,
 switch, and labelled gotos as the fallback) by dominator-tree placement followed by lexical resolution
-of every edge into a transfer; `docs/STRUCTURE.md` is normative. Small tails that end the function may
+of every edge into a transfer; `docs/internals/STRUCTURE.md` is normative. Small tails that end the function may
 occur more than once as marked copies (`Regions::is_copy`), with labels on the original only. Before
 structuring, `fd_opt::unthread_structured` undoes what compiler jump threading did to the CFG where it
 can prove it (duplicated tests merged, threaded edges sent back to the test they skipped) and copies
@@ -340,7 +340,7 @@ reported by the CLI; a function whose code visibly violates one (e.g. writes MXC
   a function saves callee-saved registers, and its stack-protector slot, are accessed only by the
   function's own loads and stores. (c) A pointer to a frame object that escapes may reach every other
   slot of the frame except those of (b): after an escape nothing else in the frame is treated as
-  private. (d) A stack pointer moved by a run-time amount moves down. `docs/STACK.md` has the argument.
+  private. (d) A stack pointer moved by a run-time amount moves down. `docs/internals/STACK.md` has the argument.
 - **P9 Stack protector.** The stack-protector check passes; its store, test and failing branch are
   removed and the function is marked as protected.
 
@@ -376,7 +376,7 @@ reported by the CLI; a function whose code visibly violates one (e.g. writes MXC
 - Near-linear algorithms. Anything super-linear in function size needs a cut-off and a diagnostic.
 - Measure before optimising: `fast-decomp bench` reports time per stage and functions per second
   (`--profile` ranks about sixty phases inside the stages); numbers go in `docs/STATUS.md`, the
-  profile and what each optimisation bought in `docs/PERF.md`.
+  profile and what each optimisation bought in `docs/internals/PERF.md`.
 - `unsafe` is denied workspace-wide. A crate that needs it (`fd-image` for the memory map,
   `fd-testkit` for native execution) allows it locally with a comment on each block.
 - No `unwrap`/indexing panics on data derived from the input file. Internal invariants may assert.

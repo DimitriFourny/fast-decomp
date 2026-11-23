@@ -1,6 +1,6 @@
 //! Control-flow structuring: the CFG of an SSA function becomes a region tree (sequences, `if`,
 //! loops, `switch`, and labelled `goto`s as the fallback) that an emitter prints as structured
-//! code. `docs/STRUCTURE.md` describes the tree, the algorithm and the guarantees.
+//! code. `docs/internals/STRUCTURE.md` describes the tree, the algorithm and the guarantees.
 //!
 //! ```
 //! use fd_ir::{Cfg, DomTree, test_isa::ISA};

@@ -3,7 +3,7 @@
 //! `x = f(); if (x != 0) A; else B;` copied into both arms of an `if` before it gives two blocks
 //! that end with the same computation and the same branch to `A` and `B`, from different inputs.
 //! The common end is moved into one new block whose parameters are those inputs; the blocks jump
-//! there. `docs/OPT.md` section 5 states the conditions.
+//! there. `docs/internals/OPT.md` section 5 states the conditions.
 
 use fd_core::BitSet;
 use fd_ir::{Block, Edge, Function, Inst, InstData, Op, Sub, Ty};

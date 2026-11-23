@@ -1,5 +1,5 @@
 //! `fast-decomp serve` and `fast-decomp mcp` through their wire protocols, as a client speaks
-//! them (docs/SERVE.md): every operation, malformed input, the identity of every function's
+//! them (docs/reference/SERVE.md): every operation, malformed input, the identity of every function's
 //! text with the files `export` writes (before and after annotations made through the session
 //! and behind its back), and the MCP conformance of both protocol eras.
 

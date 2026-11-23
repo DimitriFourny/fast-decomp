@@ -1,4 +1,4 @@
-/* fd_prelude.h: the types and helpers of fast-decomp's C-like output (docs/EMIT.md).
+/* fd_prelude.h: the types and helpers of fast-decomp's C-like output (docs/internals/EMIT.md).
  *
  * The dialect is C as gcc compiles it for x86-64 with -fwrapv -fno-strict-aliasing: arithmetic
  * on a printed type is modular, a conversion to a signed type keeps the low bits, `>>` of a

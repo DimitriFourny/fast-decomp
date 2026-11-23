@@ -1,4 +1,4 @@
-//! [`Program`]: what discovery found in one image. See `docs/DISCOVERY.md`.
+//! [`Program`]: what discovery found in one image. See `docs/internals/DISCOVERY.md`.
 
 use fd_core::{
     BlockEnd, CallSite, Diagnostic, EdgeKind, FgTable, FuncGraph, FuncGraphBuilder, FuncGraphError, Va,
@@ -195,7 +195,7 @@ pub struct Stats {
     pub indirect_tail_calls: u64,
     /// Exits (tail calls, fall-ins, unresolved indirect jumps) at a stack depth discovery does
     /// not know, and at a known depth other than zero; counted in the functions whose depths
-    /// are computed (those where a rule can use them, see `docs/DISCOVERY.md`).
+    /// are computed (those where a rule can use them, see `docs/internals/DISCOVERY.md`).
     pub exits_depth_unknown: u64,
     pub exits_on_frame: u64,
     /// Calls taken not to return because what follows them runs into another function with a
@@ -540,7 +540,7 @@ impl<'p> Function<'p> {
         self.has(fflag::OVERLAP)
     }
 
-    /// The evidence says "function start" whatever jumps lead here (see `docs/DISCOVERY.md`).
+    /// The evidence says "function start" whatever jumps lead here (see `docs/internals/DISCOVERY.md`).
     pub fn is_strong(&self) -> bool {
         self.has(fflag::STRONG)
     }

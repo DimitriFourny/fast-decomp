@@ -1,5 +1,5 @@
 //! Type recovery: what each value of a function is (an integer, a pointer, a float), which
-//! structures its pointers reach and where their fields are. `docs/TYPES.md` is the description.
+//! structures its pointers reach and where their fields are. `docs/internals/TYPES.md` is the description.
 //!
 //! Everything here is **presentation**: it changes no IR and no sound summary set. The emitter
 //! keeps the text exact whatever the types say (it prints the conversions a declared type needs),

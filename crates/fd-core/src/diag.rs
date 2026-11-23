@@ -34,7 +34,7 @@ pub enum DiagCode {
     UnresolvedIndirectJump,
     /// A function overlaps another or has no consistent boundary.
     FunctionBoundary,
-    /// The code visibly violates a documented premise (DESIGN.md "Premises").
+    /// The code visibly violates a documented premise (ARCHITECTURE.md "Premises").
     PremiseViolated,
     /// The item exceeds a size cut-off and was not processed further.
     SizeCutoff,

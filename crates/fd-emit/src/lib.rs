@@ -1,6 +1,6 @@
 //! The C-like emitter: an SSA function and its region tree become text.
 //!
-//! Two layers, so that validity is checkable (`docs/EMIT.md`):
+//! Two layers, so that validity is checkable (`docs/internals/EMIT.md`):
 //!
 //! 1. [`lower`]: IR + regions -> [`Ast`], a small statement/expression tree. This is where the
 //!    decisions with a meaning are taken: block parameters become variables and parallel copies,

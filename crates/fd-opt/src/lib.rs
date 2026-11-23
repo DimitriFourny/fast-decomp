@@ -1,5 +1,5 @@
-//! SSA construction and simplification. `docs/OPT.md` describes the algorithms and lists every
-//! rewrite rule with its side condition; `docs/DESIGN.md` gives this crate's role.
+//! SSA construction and simplification. `docs/internals/OPT.md` describes the algorithms and lists every
+//! rewrite rule with its side condition; `docs/ARCHITECTURE.md` gives this crate's role.
 //!
 //! - [`build_ssa`]: register form to SSA form.
 //! - [`simplify`]: SSA form to a fixpoint of the rewrite rules.

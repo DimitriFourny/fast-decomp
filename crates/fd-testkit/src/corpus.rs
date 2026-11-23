@@ -22,7 +22,7 @@ macro_rules! skip_without_corpus {
         match $crate::corpus::corpus_dir() {
             Some(dir) => dir,
             None => {
-                eprintln!("skipped: FD_CORPUS is not set (see docs/TESTKIT.md)");
+                eprintln!("skipped: FD_CORPUS is not set (see docs/internals/TESTKIT.md)");
                 return;
             }
         }

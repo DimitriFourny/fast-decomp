@@ -70,7 +70,7 @@ The join keeps the ABI's defaults (premise P1) and refines them only by what the
 
 | Register | Rule |
 | --- | --- |
-| any | `Entry` at every exit → **preserved** (DESIGN.md lesson 5: gcc IPA-RA keeps values in `rcx`, `r9`, `xmm2`… across such a call) |
+| any | `Entry` at every exit → **preserved** (ARCHITECTURE.md lesson 5: gcc IPA-RA keeps values in `rcx`, `r9`, `xmm2`… across such a call) |
 | callee-saved | a `Value` or `Clobber` at some exit → **written** (not claimed to be the caller's value); `Unknown` only at unresolved jumps → preserved by P1 there, as for any unknown callee |
 | a default result register (`rax rdx xmm0 xmm1`, the x87 data registers, `ymm0h ymm1h`) | a `Value` or `Unknown` at some exit → **written**; otherwise → **clobbered** (proven: never a result) |
 | any other volatile register | **clobbered**: the code after a call does not depend on a non-result volatile register (P1, unchanged from the default) |
@@ -230,7 +230,7 @@ its entry value, at consecutive 8-byte offsets of one frame area whose address i
 (the `va_list`): `k` fixed integer parameters, then `...`; the vector registers saved whole say
 nothing about named float parameters (they are not parameters unless used otherwise). Win64: the
 same into the caller's home area (`entry_sp + 8 + 8k`). The save stores are no use of the
-registers. Never 14 parameters (DESIGN.md lesson 6). An -O0 function that homes its registers
+registers. Never 14 parameters (ARCHITECTURE.md lesson 6). An -O0 function that homes its registers
 without taking the area's address is not variadic.
 
 **Arguments per call** (`Interface::calls`, `CallArgs`):
@@ -257,7 +257,7 @@ first), those used other than by being returned unchanged (`semantic`; `likely_u
 | own prototype | likely (name) |
 | the primary integer and vector result registers each hold their entry value or a clobbered value at some returning exit | **void, proven** |
 | `rax` holds a value at every returning exit, but on some path into an exit only what it held anyway (its entry value, a clobber, the result of a void callee, a void tail callee): one return block for paths that compute something there and paths that leave it | **void, likely**, unless every exit gives `xmm0` a float (computed, a constant, a load, a callee's float result): then `xmm0` |
-| exactly one of `rax` / `xmm0` holds a value at every returning exit (DESIGN.md lesson 4) | value, likely |
+| exactly one of `rax` / `xmm0` holds a value at every returning exit (ARCHITECTURE.md lesson 4) | value, likely |
 | both | `rax`, likely, with a note; `xmm0` when every exit computes it as a float and `rax` holds a leftover nothing else reads (TYPES.md section 1) |
 | width: the widest of what the exits put there: an extension counts with its source width, a low-lane insertion with the lane's (in a general register too: `mov al, 1` is a `bool`, whose upper bits the ABI leaves undefined), a small constant as 32 (as 8 or 16 when some exit writes only the low part; a string literal's address in full), a `select` with its wider arm, a `calldef` with the callee's result width | |
 | `forwarded`: at some exit the register holds another call's result | a candidate for return demand |

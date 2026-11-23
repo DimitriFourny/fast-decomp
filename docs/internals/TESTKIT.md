@@ -2,7 +2,7 @@
 
 `crates/fd-testkit` is a dev-only crate: other crates list it under `[dev-dependencies]` and use it
 from their tests. It contains no decompiler logic and knows nothing about the IR. Its main job is
-validity check V1 of `DESIGN.md`: execute one machine instruction on the real CPU from a chosen
+validity check V1 of `ARCHITECTURE.md`: execute one machine instruction on the real CPU from a chosen
 state and report exactly what happened, so that a lifter plus the IR interpreter can be compared
 with it.
 

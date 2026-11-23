@@ -4,7 +4,7 @@ What a modder of a C++ game thinks in: classes, their bases, their virtual metho
 class overrides which. `crates/fd-classes` builds one `ClassIndex` per program from what the image
 says (the vtables `fd-data` finds, RTTI) and from a scan of the machine code of the functions
 around the vtables; `fd-pipeline` names functions with it, writes it into headers and the export,
-and `fast-decomp classes | class | xrefs --class` query it ([CLI.md](CLI.md)).
+and `fast-decomp classes | class | xrefs --class` query it ([CLI.md](../reference/CLI.md)).
 
 The model is **index and naming**: it changes no IR, no `Summary`, nothing the C text means.
 What the binary's own metadata (RTTI, symbols) states is `rtti`; everything inferred is `likely`,
@@ -395,7 +395,7 @@ also inherited by 1,422 classes)`, ` * class: thunk in slot 1 of the table of Mu
 +0x10: adds -0x10 to this, then Multi::a2()`, ` * constructor candidate of Label [likely: installs,
 after-alloc]`, ` * destructor of Label (deleting) [likely: installs, slot, frees]`, ` * class: one
 body in the slots of unrelated classes (identical code; owner ambiguous): …`; at most 4 roles. The
-export writes `classes.tsv` and `methods.tsv`, and `vtables.tsv` gains `class_id` ([CLI.md](CLI.md)).
+export writes `classes.tsv` and `methods.tsv`, and `vtables.tsv` gains `class_id` ([CLI.md](../reference/CLI.md)).
 `fast-decomp classes`, `class`, `xrefs --class` and `--function Window::vf12` read the model
 without decompiling anything.
 
@@ -532,7 +532,7 @@ The class model of part 1 is used by the type stage, the emitter and the cross r
 method takes `struct Control *this`, every method, constructor and destructor of a class adds to
 one layout per class in `types.h`, a virtual call prints `this->vt->vf35(this, a, b)`, and
 `fast-decomp xrefs --function Control::vf35` lists the sites that can reach it. Everything here
-is presentation (DESIGN.md): no IR, no `Summary` and no sound set changes, every fact derived
+is presentation (ARCHITECTURE.md): no IR, no `Summary` and no sound set changes, every fact derived
 from the class model is `likely`, and the text stays byte-exact (the AST check and the compiled
 tests below).
 

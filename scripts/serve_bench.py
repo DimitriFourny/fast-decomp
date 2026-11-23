@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Latency and memory of `fast-decomp serve` (docs/SERVE.md), measured as a client sees them.
+"""Latency and memory of `fast-decomp serve` (docs/reference/SERVE.md), measured as a client sees them.
 
 usage: serve_bench.py FAST_DECOMP BINARY [--project DIR|-] [--jobs N] [--sample N] [--long N]
 

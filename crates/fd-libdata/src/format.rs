@@ -1,5 +1,5 @@
 //! The text format of the data files: a line reader that decodes rows into typed items and the
-//! writer that prints an item back to the exact line it came from. docs/LIBDATA.md describes the
+//! writer that prints an item back to the exact line it came from. docs/internals/LIBDATA.md describes the
 //! format; the round-trip test in `tests/` holds reader and writer to each other.
 
 use std::fmt::Write as _;

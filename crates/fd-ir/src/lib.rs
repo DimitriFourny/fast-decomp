@@ -1,5 +1,5 @@
 //! The fast-decomp IR: data model, builder, text form, verifier, evaluation function and
-//! interpreter. `docs/IR.md` is the normative description; this crate implements it.
+//! interpreter. `docs/internals/IR.md` is the normative description; this crate implements it.
 
 mod builder;
 mod cfg;

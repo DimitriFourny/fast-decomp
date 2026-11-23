@@ -1,7 +1,7 @@
 //! MSVC exception-handling data behind PE unwind records: which language-specific handler each
 //! record names, recognised by the data it is given, and the *funclets* that data lists (catch
 //! blocks, unwind actions, SEH filters and `__finally` blocks: code the handler calls with the
-//! parent function's frame in `rdx`). See docs/MSVC.md.
+//! parent function's frame in `rdx`). See docs/internals/MSVC.md.
 //!
 //! The handlers are statically linked functions without a name, so a handler is classified by
 //! its data: every record that names it must parse as one format, with every address it holds

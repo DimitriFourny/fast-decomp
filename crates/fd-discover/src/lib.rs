@@ -3,7 +3,7 @@
 //! graph, import call sites, noreturn facts, diagnostics and counters).
 //!
 //! The algorithms, their rules and their measured results are documented in
-//! `docs/DISCOVERY.md`.
+//! `docs/internals/DISCOVERY.md`.
 
 mod code;
 mod ctx;

@@ -2,7 +2,7 @@
 
 `fd-opt` takes the register-form IR a lifter writes ([IR.md](IR.md)), puts it in SSA form and
 simplifies it to a fixpoint. Every rewrite is an equivalence of the IR semantics (IR.md section 8), under
-the premises of [DESIGN.md](DESIGN.md) where stated. The crate is ISA-neutral: everything it knows about
+the premises of [ARCHITECTURE.md](../ARCHITECTURE.md) where stated. The crate is ISA-neutral: everything it knows about
 registers comes from the function's `IsaDesc` and its sites.
 
 Code: `crates/fd-opt/src/` (`ssa.rs` construction, `params.rs` redundant parameters, `simplify/` the

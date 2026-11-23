@@ -132,7 +132,7 @@ pub struct FuncStats {
     pub vcalls_printed: [u32; 3],
 }
 
-/// What the data index of a run holds (`docs/DATA.md`).
+/// What the data index of a run holds (`docs/internals/DATA.md`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct DataCounts {
     pub strings_referenced: u64,
@@ -148,7 +148,7 @@ pub struct DataCounts {
     pub xrefs: u64,
 }
 
-/// What the class model of a run holds (`docs/CLASSES.md`).
+/// What the class model of a run holds (`docs/internals/CLASSES.md`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct ClassCounts {
     pub classes: u64,
@@ -171,7 +171,7 @@ pub struct ClassCounts {
     pub derived_names: u64,
 }
 
-/// What the reporter calls say (`docs/NAMES.md`, "Names from strings").
+/// What the reporter calls say (`docs/internals/NAMES.md`, "Names from strings").
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct StringCounts {
     pub reporters: u64,
@@ -497,7 +497,7 @@ pub struct RunStats {
     /// With the phase timers on: the run's wall-clock sections in order, from the start of
     /// discovery, with the CPU time the process used in each (how many cores were busy).
     pub timeline: Vec<Section>,
-    /// Functions printed again by the project's pass (`docs/PROJECT.md`, "Anchors").
+    /// Functions printed again by the project's pass (`docs/reference/PROJECT.md`, "Anchors").
     pub project_reruns: u64,
     /// The machine code of those functions, in bytes.
     pub project_rerun_bytes: u64,

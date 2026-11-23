@@ -1,5 +1,5 @@
 //! Program-level data knowledge: which bytes are constant, the strings, globals and vtables of
-//! an image, and the cross references between them and the functions. See `docs/DATA.md`.
+//! an image, and the cross references between them and the functions. See `docs/internals/DATA.md`.
 //!
 //! - [`View`]: what is read of the image (mappings, sections, slots, functions, symbols);
 //! - [`View::read_constant`]: the bytes a running program reads as the image holds them

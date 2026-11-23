@@ -9,7 +9,7 @@ writes this global", "what are this class's virtual functions". Two parts:
 2. **The data index** (`crates/fd-data`, integrated by `fd-pipeline`): strings, globals, vtables
    and cross references for the whole program, built from the image and from one cheap scan of
    each function's final IR during the function phase. The export writes it as TSV files and
-   `globals.h`; `fast-decomp strings | xrefs | vtables` query it ([CLI.md](CLI.md)).
+   `globals.h`; `fast-decomp strings | xrefs | vtables` query it ([CLI.md](../reference/CLI.md)).
 
 Code: `crates/fd-opt/src/simplify/memory.rs` (the rule), `crates/fd-data/src/` (`view.rs` what is
 read of the image, `constant.rs` the constant-bytes rule, `strings.rs`, `vtables.rs`, `scan.rs`
@@ -18,7 +18,7 @@ simplifier's memory, address evidence, header lines, files and reports).
 
 ## 1. Read-only constant loads
 
-**Premise P5** (DESIGN.md): code is not self-modifying and bytes in read-only mappings do not
+**Premise P5** (ARCHITECTURE.md): code is not self-modifying and bytes in read-only mappings do not
 change. A load whose address is a constant and whose bytes are such bytes reads the value the
 image holds.
 
@@ -210,7 +210,7 @@ class model's (CLASSES.md).
   session (`Session::data_index()`, which otherwise runs every function summary-only to build
   it: `RunOptions::index_only`), counts it in `RunStats::data`, and calls `Sink::data` before
   `finish`: `DirSink` writes `strings.tsv`, `globals.tsv`, `xrefs.tsv`, `vtables.tsv` and
-  `globals.h` (formats in [CLI.md](CLI.md)).
+  `globals.h` (formats in [CLI.md](../reference/CLI.md)).
 
 ## 4. Measured
 

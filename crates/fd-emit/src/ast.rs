@@ -4,7 +4,7 @@
 //! for every function. Its meaning is that of the C-like text printed from it, with one
 //! difference that makes it checkable: an expression node keeps the IR operation and the bit
 //! width it computes, so [`AstInterp`](crate::AstInterp) evaluates it with `fd_ir::eval`
-//! and the trace of a run can be compared with the IR interpreter's. `docs/EMIT.md` describes
+//! and the trace of a run can be compared with the IR interpreter's. `docs/internals/EMIT.md` describes
 //! every node.
 
 use fd_core::{IdxVec, ListRef, Va, define_id};

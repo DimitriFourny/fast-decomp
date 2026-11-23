@@ -1,6 +1,6 @@
 //! Symbol names for fast-decomp: demangling (Itanium C++, MSVC C++, Rust), the C identifier a
 //! name is printed as, RTTI class names, and names from debug information (PDB, DWARF).
-//! See `docs/NAMES.md`.
+//! See `docs/internals/NAMES.md`.
 //!
 //! ```
 //! let mut d = fd_names::Demangler::new();

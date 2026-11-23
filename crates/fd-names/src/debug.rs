@@ -1,6 +1,6 @@
 //! Names from debug information: what the PDB and DWARF readers give, by address.
 //!
-//! Only names and parameters are read (`docs/NAMES.md`, "Debug information"): function names
+//! Only names and parameters are read (`docs/internals/NAMES.md`, "Debug information"): function names
 //! and their parameter names, counts and type names, and the names of global variables.
 
 /// Where a debug name comes from.

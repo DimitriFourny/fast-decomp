@@ -2,7 +2,7 @@
 //!
 //! Everything is index-based and lives in a handful of vectors, so a `Function` can be
 //! [`clear`](Function::clear)ed and reused without giving memory back. The layout is described in
-//! `docs/IR.md` ("Data model").
+//! `docs/internals/IR.md` ("Data model").
 
 use fd_core::{IdxVec, ListRef, Va, define_id};
 

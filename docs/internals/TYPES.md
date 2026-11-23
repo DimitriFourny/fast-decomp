@@ -238,7 +238,7 @@ no class layout, only a one-line reminder of the fields it uses (CLASSES.md sect
 
 ## 4a. The project's structures
 
-A project ([PROJECT.md](PROJECT.md)) declares structures in C (`types.h`, field records) and
+A project ([PROJECT.md](../reference/PROJECT.md)) declares structures in C (`types.h`, field records) and
 anchors them to values (a `sig` parameter or result typed `struct Player *`, a global, a structure
 named like a class). After the type stage, `fd-pipeline/src/project.rs` (`anchor_views`) decides
 which views of the function are a project's structure (its own anchors, its callees' published

@@ -57,7 +57,7 @@ pub struct CallSpec<'a> {
 }
 
 /// Supplies better facts than the ABI for the calls of a function, for instance from the
-/// summaries of callees processed earlier (DESIGN.md lesson 5: compilers keep values in
+/// summaries of callees processed earlier (ARCHITECTURE.md lesson 5: compilers keep values in
 /// caller-saved registers across calls to local functions that do not touch them).
 pub trait CallResolver {
     /// Asked once per `call` and per tail call: `site` is the address of the instruction that

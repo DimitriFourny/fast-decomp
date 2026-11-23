@@ -1,4 +1,4 @@
-//! A resident session (`docs/SERVE.md`): the whole program analysed once, then any function's
+//! A resident session (`docs/reference/SERVE.md`): the whole program analysed once, then any function's
 //! text printed on demand, identical to what a full export writes for it, and kept identical
 //! when the project changes.
 //!

@@ -1250,7 +1250,7 @@ impl Lifter<'_, '_> {
 
     /// `bsf` / `bsr`. A zero source leaves the destination unchanged: Intel documents it as
     /// undefined, AMD as unchanged, and both leave the whole 64-bit register alone even in the
-    /// 32-bit form (measured, see docs/TESTKIT.md).
+    /// 32-bit form (measured, see docs/internals/TESTKIT.md).
     fn bit_scan(&mut self, reverse: bool) -> R {
         let s = self.read(1)?;
         let ty = self.b.ty(s);

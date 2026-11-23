@@ -1,4 +1,4 @@
-//! `fast-decomp`: the command-line tool. See `docs/CLI.md`.
+//! `fast-decomp`: the command-line tool. See `docs/reference/CLI.md`.
 //!
 //! Arguments are parsed by hand: eight commands with a handful of flags each do not justify a
 //! dependency.
@@ -128,7 +128,7 @@ const COMMANDS: &[Command] = &[
                 every statement with the address of its machine instruction. --json prints one JSON\n\
                 object: the text and the facts an agent wants without parsing C (names by source,\n\
                 signature, callees and callers, strings, globals, classes, the project's facts,\n\
-                diagnostics; docs/CLI.md has the schema).",
+                diagnostics; docs/reference/CLI.md has the schema).",
         flags: &[
             ("--function", true),
             ("--address", true),
@@ -220,7 +220,7 @@ const COMMANDS: &[Command] = &[
                 constructor and destructor candidates. --name keeps the classes whose name contains\n\
                 SUBSTR (case-insensitive); --tree prints the hierarchy as an indented tree (with\n\
                 --name: the matching classes, their bases and their derived classes). Needs no\n\
-                decompilation (docs/CLASSES.md).",
+                decompilation (docs/internals/CLASSES.md).",
         flags: &[
             ("--name", true),
             ("--tree", false),
@@ -269,8 +269,8 @@ const COMMANDS: &[Command] = &[
                 the time per stage, functions/s, machine instructions/s, peak RSS and the counters of\n\
                 what was not understood. --repeat N reports the fastest of N complete runs. --no-types\n\
                 skips the type stage (to measure it). --no-unthread structures the IR without the\n\
-                rewrites that undo jump threading (docs/OPT.md section 5). --profile also times the\n\
-                phases inside each stage and prints them ranked by thread time (docs/PERF.md).",
+                rewrites that undo jump threading (docs/internals/OPT.md section 5). --profile also times the\n\
+                phases inside each stage and prints them ranked by thread time (docs/internals/PERF.md).",
         flags: &[
             ("--repeat", true),
             PROFILE,
@@ -314,7 +314,7 @@ const COMMANDS: &[Command] = &[
     Command {
         name: "serve",
         usage: "serve FILE [--project DIR] [--jobs N]",
-        about: "A resident session for agents (docs/SERVE.md): analyses the whole program once, then answers\n\
+        about: "A resident session for agents (docs/reference/SERVE.md): analyses the whole program once, then answers\n\
                 newline-delimited JSON requests on standard input with one JSON line each on standard\n\
                 output ({\"id\":1,\"op\":\"decompile\",\"function\":\"main\"}; {\"op\":\"help\"} lists the\n\
                 operations). Every decompiled text equals what a full export writes with the current\n\
@@ -327,7 +327,7 @@ const COMMANDS: &[Command] = &[
         name: "mcp",
         usage: "mcp FILE [--project DIR] [--jobs N]",
         about: "The resident session of `serve` as a Model Context Protocol server over standard input and\n\
-                output (JSON-RPC, one message per line): every operation is a tool (docs/SERVE.md).",
+                output (JSON-RPC, one message per line): every operation is a tool (docs/reference/SERVE.md).",
         flags: &[JOBS, PDB, NO_DEBUG, NO_CLASS_METADATA, PROJECT, NO_PROJECT, FORCE],
         run: mcp::cmd_mcp,
     },
@@ -337,7 +337,7 @@ const COMMANDS: &[Command] = &[
         about: "Creates the project of FILE: FILE.fdproj/ next to it (or DIR) with project.toml (the\n\
                 binary's name, size and SHA-256), annotations.jsonl (empty), types.h and AGENTS.md (how\n\
                 to work with the project, with examples from this binary). Every command that reads\n\
-                FILE then shows the project's names, types and comments (docs/PROJECT.md).",
+                FILE then shows the project's names, types and comments (docs/reference/PROJECT.md).",
         flags: &[("--dir", true), JOBS, PDB, NO_DEBUG, NO_CLASS_METADATA],
         run: project::cmd_init,
     },
@@ -347,7 +347,7 @@ const COMMANDS: &[Command] = &[
         about: "Validates the project against FILE: every record and declaration, with its file and\n\
                 line (malformed, dangling, conflicting and shadowed records, names that collide,\n\
                 fingerprints that do not match, structures nothing anchors), and the binary's\n\
-                SHA-256. Exit code 1 when there is an error. --json: one object (docs/CLI.md).",
+                SHA-256. Exit code 1 when there is an error. --json: one object (docs/reference/CLI.md).",
         flags: &[("--json", false), PROJECT, FORCE, JOBS, PDB, NO_DEBUG, NO_CLASS_METADATA],
         run: project::cmd_check,
     },
@@ -508,7 +508,7 @@ fn general_help() -> String {
         s.push_str(&format!("  {}\n", c.usage.replace('\n', "\n      ")));
     }
     s.push_str(
-        "\nEvery command that reads FILE also reads its project (docs/PROJECT.md): --project DIR, else\n\
+        "\nEvery command that reads FILE also reads its project (docs/reference/PROJECT.md): --project DIR, else\n\
          FILE.fdproj when it exists; --no-project reads none; --force opens a project made for\n\
          another build of FILE.\n\
          \n`fast-decomp COMMAND --help` describes a command. Exit codes: 0 success, 1 the command\n\

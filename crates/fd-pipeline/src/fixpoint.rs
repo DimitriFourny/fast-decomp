@@ -227,7 +227,7 @@ fn same_sound_sets(a: &Summary, b: &Summary) -> bool {
         && a.read_widths == b.read_widths
 }
 
-/// The calls inside call-graph components against premise P1 (DESIGN.md: a direct callee in
+/// The calls inside call-graph components against premise P1 (ARCHITECTURE.md: a direct callee in
 /// the caller's own component reads only the argument registers and preserves the callee-saved
 /// ones; such calls are lifted with the ABI's defaults). Measured once every summary is known.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]

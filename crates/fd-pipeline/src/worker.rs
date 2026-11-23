@@ -131,7 +131,7 @@ pub struct FuncOutput<'w> {
     pub vcalls: &'w [fd_data::VcallSite],
     /// The emitter's facts of the text (its parameters and result as printed).
     pub(crate) facts: &'w FactBuffers,
-    /// The tags the function anchored to the project's structures (`docs/PROJECT.md`), and the
+    /// The tags the function anchored to the project's structures (`docs/reference/PROJECT.md`), and the
     /// recovered fields its text declares in their gaps: (structure, offset, bits, float).
     pub(crate) user_tags: &'w [(fd_analysis::types::Tag, fd_project::ctype::RecordId)],
     pub(crate) user_gaps: &'w [(fd_project::ctype::RecordId, u32, u16, bool)],
@@ -161,7 +161,7 @@ pub(crate) struct Callees<'a> {
     /// assumes about the other members of its tail cycle (`fixpoint::Rounds::assume`).
     pub rounds: Option<&'a Rounds>,
     pub pass: Pass,
-    /// Per function: the tags it anchored to a project's structures (`docs/PROJECT.md`,
+    /// Per function: the tags it anchored to a project's structures (`docs/reference/PROJECT.md`,
     /// "Anchors"), published with its summary for its callers; `None` without a project.
     pub anchors: Option<&'a [OnceLock<AnchorList>]>,
     /// A resident session's capture: per function, the anchor record of the run that published
@@ -236,7 +236,7 @@ pub struct Worker {
     /// function, sorted (`TypeContext::flow`).
     pub(crate) flow_values: Vec<(fd_ir::Inst, u32)>,
     /// For the project's pass: the structures the whole-program merge makes a project's
-    /// (`docs/PROJECT.md`, "Anchors").
+    /// (`docs/reference/PROJECT.md`, "Anchors").
     pub(crate) user_tags: Vec<(fd_analysis::types::Tag, fd_project::ctype::RecordId)>,
     /// Per view of the current function: the project's structure it is; and what disagreed.
     user_views: Vec<Option<fd_project::ctype::RecordId>>,
@@ -869,7 +869,7 @@ impl Worker {
         (summary, well_formed)
     }
 
-    /// Which of the function's structures are the project's (`docs/PROJECT.md`, "Anchors"), from
+    /// Which of the function's structures are the project's (`docs/reference/PROJECT.md`, "Anchors"), from
     /// its own facts and its callees' anchors (outside its call-graph component: those are
     /// complete before it starts, whatever the threads); published for its callers.
     fn anchor(

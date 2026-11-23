@@ -1,5 +1,5 @@
 //! Validity check V1 over every instruction code the host can execute: the lifter and the IR
-//! interpreter against the CPU. See `docs/X86.md` ("Validity check V1").
+//! interpreter against the CPU. See `docs/internals/X86.md` ("Validity check V1").
 //!
 //! ```sh
 //! cargo test -p fd-x86 --test v1                              # the regular sweep

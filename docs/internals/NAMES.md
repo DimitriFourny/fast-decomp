@@ -3,7 +3,7 @@
 Names are most of what makes decompiled code navigable. `crates/fd-names` turns a raw symbol name
 into its demangled forms and a C identifier, gives RTTI class names, and reads the names of debug
 information (PDB, DWARF); `fd-pipeline` builds one name table per session from it and uses it in
-every output ([PIPELINE.md](PIPELINE.md), [CLI.md](CLI.md)).
+every output ([PIPELINE.md](PIPELINE.md), [CLI.md](../reference/CLI.md)).
 
 ```rust
 let mut d = fd_names::Demangler::new();                      // one per thread, buffers reused
@@ -141,7 +141,7 @@ the only key there is). Hashes are FNV-1a of text, fixed across machines and ver
 
 ## 3. Name sources and trust
 
-**The project** ([PROJECT.md](PROJECT.md)) comes first: a function or global the project names
+**The project** ([PROJECT.md](../reference/PROJECT.md)) comes first: a function or global the project names
 has that name (source `user`), spelled as an identifier by the rules of section 2 (`Player::
 take_damage` → `Player__take_damage`). The project's names are given right after the image's own
 names and before the class model's, the strings' and the registration tables' (which then avoid
