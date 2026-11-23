@@ -65,7 +65,7 @@ pub use sink::{
 };
 pub use stats::{ClassCounts, DataCounts, FuncStats, RunStats, Section, Stage, State, StringCounts};
 pub use strnames::{functions_from_source, source_of, write_reporters};
-pub use sys::{peak_rss_bytes, process_cpu_nanos};
+pub use sys::{peak_rss_bytes, process_cpu_nanos, release_free_memory, rss_now};
 pub use text::image_info;
 pub use vcalls::VcallCounts;
 pub use worker::{FuncOutput, IrStage, Summary, TextOptions, VerifyOptions, Worker};
