@@ -70,7 +70,7 @@ pub(super) fn record(
     fs.covered.clear();
     fs.covered.resize(func.num_insts(), false);
     fs.preds.clear();
-    frame_objects(func, abi, ctx, interface, classes, s, facts, &mut fs);
+    frame_objects(func, abi, ctx, interface, s, facts, &mut fs);
 
     // Sources: the parameters, the results of direct calls, objects built by a constructor.
     let mut params = [Inst::NONE; super::FLOW_SLOTS];
@@ -113,7 +113,9 @@ pub(super) fn record(
                                 let Some(local) = candidate(func, s, inst) else { continue };
                                 match candidate(func, s, stored) {
                                     Some(from) if from == local => {}
-                                    Some(from) => facts.push(FlowFact { value: local, kind: FlowKind::Copy(from) }),
+                                    Some(from) => {
+                                        facts.push(FlowFact { value: local, kind: FlowKind::Copy(from) })
+                                    }
                                     None if func.const_u64(stored) == Some(0) => {}
                                     None => facts.push(FlowFact {
                                         value: local,
@@ -440,7 +442,9 @@ pub(super) fn record(
     // comes from an unknown place.
     for f in facts.iter_mut() {
         match f.kind {
-            FlowKind::Load { base, .. } if !sourced(&fs, base) => f.kind = FlowKind::Unknown(super::UNKNOWN_FIELD),
+            FlowKind::Load { base, .. } if !sourced(&fs, base) => {
+                f.kind = FlowKind::Unknown(super::UNKNOWN_FIELD)
+            }
             FlowKind::Copy(from) if !sourced(&fs, from) => f.kind = FlowKind::Unknown(super::UNKNOWN_LOAD),
             _ => {}
         }
@@ -557,8 +561,12 @@ fn arg_fact(
             }
             // An object of the frame is passed as one (its slots are frame cells all the same).
             match candidate(func, s, value) {
-                Some(local) => facts.push(FlowFact { value: local, kind: FlowKind::Arg { callee: target, slot } }),
-                None => facts.push(FlowFact { value: call, kind: FlowKind::ArgOther { callee: target, slot } }),
+                Some(local) => {
+                    facts.push(FlowFact { value: local, kind: FlowKind::Arg { callee: target, slot } })
+                }
+                None => {
+                    facts.push(FlowFact { value: call, kind: FlowKind::ArgOther { callee: target, slot } })
+                }
             }
             return;
         }
@@ -716,16 +724,15 @@ fn frame_objects(
     abi: &AbiDesc,
     ctx: &TypeContext,
     interface: &Interface,
-    classes: &dyn super::ClassFacts,
     s: &mut TypeScratch,
     facts: &mut Vec<FlowFact>,
     fs: &mut FlowScratch,
 ) {
+    let Some(classes) = ctx.classes else { return };
     s.frame_objects.clear();
     fs.other_stores.clear();
-    let frame_offset = |v: Inst| {
-        constant_offset(func, v).filter(|&(b, o)| is_frame(func, abi, b) && o < 0).map(|(_, o)| o)
-    };
+    let frame_offset =
+        |v: Inst| constant_offset(func, v).filter(|&(b, o)| is_frame(func, abi, b) && o < 0).map(|(_, o)| o);
     for block in func.blocks() {
         for inst in func.block_insts(block) {
             if func.op(inst) != Op::Store {
@@ -738,7 +745,8 @@ fn frame_objects(
                 Some(class) => s.frame_objects.push((o, class)),
                 // (An address of the image: the table of a class the model does not have, an
                 // abstract base's whose constructor is inlined.)
-                None if constant.is_some_and(|c| ctx.address.is_some_and(|is| is(func.inst_va(value), c))) => {}
+                None if constant
+                    .is_some_and(|c| ctx.address.is_some_and(|is| is(func.inst_va(value), c))) => {}
                 // Other bytes stored there: the (start, end) of the store.
                 None => fs.other_stores.push((o, o.saturating_add(i64::from(func.ty(value).bits() / 8)))),
             }
@@ -746,7 +754,10 @@ fn frame_objects(
     }
     for call in &interface.calls {
         let Some(class) = call.target.and_then(|t| classes.constructs(t)) else { continue };
-        let this = interface.call_args(call).iter().find(|a| matches!(a.loc, Loc::Reg(r) if ParamShape::slot_of(abi, r) == Some(0)));
+        let this = interface
+            .call_args(call)
+            .iter()
+            .find(|a| matches!(a.loc, Loc::Reg(r) if ParamShape::slot_of(abi, r) == Some(0)));
         if let Some(o) = this.and_then(|a| a.value).and_then(frame_offset) {
             s.frame_objects.push((o, class));
         }
@@ -828,7 +839,8 @@ fn reaching_store(func: &Function, abi: &AbiDesc, load: Inst, offset: i32, fs: &
     let slot = i64::from(offset);
     let lowest = if slot >= 0 { 0 } else { slot - i64::from(FRAME_SPAN) + 1 };
     let reaches = |v: Inst| {
-        constant_offset(func, v).is_some_and(|(b, at)| is_frame(func, abi, b) && (lowest..=slot).contains(&at))
+        constant_offset(func, v)
+            .is_some_and(|(b, at)| is_frame(func, abi, b) && (lowest..=slot).contains(&at))
     };
     let mut cursor = func.prev_inst(load);
     let mut steps = 0;
@@ -865,7 +877,8 @@ fn reaching_store(func: &Function, abi: &AbiDesc, load: Inst, offset: i32, fs: &
                     let args = func.args(inst);
                     let regs = func.site_reads(func.inst(inst).site());
                     let head = args.len() - regs.len();
-                    let passed = args[head..].iter().zip(regs.iter()).any(|(&a, &reg)| reg != abi.sp && reaches(a));
+                    let passed =
+                        args[head..].iter().zip(regs.iter()).any(|(&a, &reg)| reg != abi.sp && reaches(a));
                     if passed {
                         return Reach::Unknown;
                     }

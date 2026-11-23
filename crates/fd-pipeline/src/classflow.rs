@@ -1236,7 +1236,9 @@ impl State<'_, '_> {
     }
 
     fn write_param(&mut self, g: u32, slot: u8, class: u32) {
-        let Some(old) = self.params.get(g as usize * FLOW_SLOTS + usize::from(slot.min(7))).copied() else { return };
+        let Some(old) = self.params.get(g as usize * FLOW_SLOTS + usize::from(slot.min(7))).copied() else {
+            return;
+        };
         let joined = self.h.join(old, class);
         if joined != old {
             self.params[g as usize * FLOW_SLOTS + usize::from(slot.min(7))] = joined;
@@ -1632,7 +1634,11 @@ impl State<'_, '_> {
                     return (BOTTOM, Untyped::ParamCallers);
                 }
                 let v = self.params[f as usize * FLOW_SLOTS + slot];
-                let other = self.program.unknown.get(f as usize).is_some_and(|u| u.load(Ordering::Relaxed) & (1 << slot) != 0);
+                let other = self
+                    .program
+                    .unknown
+                    .get(f as usize)
+                    .is_some_and(|u| u.load(Ordering::Relaxed) & (1 << slot) != 0);
                 top_none(v, if other { Untyped::ParamOther } else { Untyped::ParamTop }, Untyped::ParamNone)
             }
             K_RESULT => {
@@ -1679,7 +1685,9 @@ impl State<'_, '_> {
                     (v, Untyped::FieldUntypedBase)
                 }
             }
-            K_FRAME_LOAD => top_none(frame_at(&self.frame, fact.b as i32), Untyped::FrameTop, Untyped::FrameNone),
+            K_FRAME_LOAD => {
+                top_none(frame_at(&self.frame, fact.b as i32), Untyped::FrameTop, Untyped::FrameNone)
+            }
             K_GLOBAL_LOAD => {
                 let v = self.read(Node::Global(fact.b));
                 top_none(v, Untyped::GlobalTop, Untyped::GlobalNone)

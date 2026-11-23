@@ -287,7 +287,11 @@ fn a_value_that_may_come_from_elsewhere_has_an_unknown_source() {
     let t = run(body, None, &[]);
     let object = local_of(&t, |k| k == FlowKind::GlobalLoad(Va(0x7000)));
     assert!(object.is_some(), "{:?}", t.flow);
-    assert!(t.flow.iter().any(|f| Some(f.value) == object && matches!(f.kind, FlowKind::Unknown(_))), "{:?}", t.flow);
+    assert!(
+        t.flow.iter().any(|f| Some(f.value) == object && matches!(f.kind, FlowKind::Unknown(_))),
+        "{:?}",
+        t.flow
+    );
 }
 
 /// A frame load takes what the store reaching it stored (the slot written once and read back
@@ -402,13 +406,18 @@ fn an_object_of_the_frame_is_an_object() {
     assert!(object.is_some(), "{:?}", t.flow);
     assert!(has(&t, object, FlowKind::GlobalStore(Va(0x7000))), "{:?}", t.flow);
     assert!(
-        t.flow.iter().any(|f| Some(f.value) == object
-            && f.kind == FlowKind::Arg { callee: Va(0x5000), slot: 0 }),
+        t.flow
+            .iter()
+            .any(|f| Some(f.value) == object && f.kind == FlowKind::Arg { callee: Va(0x5000), slot: 0 }),
         "{:?}",
         t.flow
     );
     // Without the vtable store, the frame address is no object.
     let plain = body.replace("store v2, v3\n", "");
     let t = run(&plain, None, &[]);
-    assert!(!t.flow.iter().any(|f| matches!(f.kind, FlowKind::Built(_) | FlowKind::GlobalStore(_))), "{:?}", t.flow);
+    assert!(
+        !t.flow.iter().any(|f| matches!(f.kind, FlowKind::Built(_) | FlowKind::GlobalStore(_))),
+        "{:?}",
+        t.flow
+    );
 }
