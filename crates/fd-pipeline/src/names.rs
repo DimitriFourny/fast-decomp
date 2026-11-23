@@ -165,7 +165,7 @@ struct Record {
 const NONE: u32 = u32::MAX;
 
 /// The names of the image, demangled, with their identifiers.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct NameTable {
     text: String,
     /// Every distinct raw name, in the order they were collected.

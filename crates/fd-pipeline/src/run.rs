@@ -48,7 +48,42 @@ use fd_analysis::types::Tag;
 use fd_project::ctype::RecordId;
 
 /// The second pass's demand and class-flow values of one function.
-type SecondInputs = (Demand, Box<[(fd_ir::Inst, u32)]>);
+pub(crate) type SecondInputs = (Demand, Box<[(fd_ir::Inst, u32)]>);
+
+/// What a resident session keeps of a run over every function (`docs/SERVE.md`): every input
+/// of each function's last text beyond the function itself, so that processing the function
+/// again gives that text.
+pub(crate) struct Kept {
+    pub schedule: Schedule,
+    pub summaries: Vec<OnceLock<Summary>>,
+    pub rounds: Rounds,
+    /// The second pass's demand and class-flow values of the functions it processed.
+    pub second: Vec<Option<SecondInputs>>,
+    /// Per function, (site, argument slots) of its virtual calls (empty without demand).
+    pub virtual_args: Vec<Vec<(fd_core::Va, u16)>>,
+    /// The anchor record of each function's first run (the run that publishes its anchors).
+    pub anchor_records: Vec<OnceLock<crate::project::AnchorRecord>>,
+    /// The anchor record of each function's last run before the project's pass, when it is
+    /// not the first run's (`same_record`: it is).
+    pub text_records: Vec<Option<crate::project::AnchorRecord>>,
+    pub same_record: Vec<bool>,
+    /// Tag → component of the structure merge.
+    pub components: rustc_hash::FxHashMap<Tag, u32>,
+    /// What the project's pass printed again, with which tags.
+    pub user_tags: Vec<(FuncId, Vec<(Tag, RecordId)>)>,
+}
+
+/// Tag → component of the structure merge (aliases included).
+pub(crate) fn components_of(table: &fd_analysis::types::unify::TypeTable) -> rustc_hash::FxHashMap<Tag, u32> {
+    let mut component = rustc_hash::FxHashMap::default();
+    for (c, st) in table.structs.iter().enumerate() {
+        component.insert(st.tag, c as u32);
+        for &alias in table.struct_aliases(st) {
+            component.insert(alias, c as u32);
+        }
+    }
+    component
+}
 
 /// A text the project's pass printed again whose state is not `Ok`: its state, diagnostics.
 type Rerun = (FuncId, State, Vec<Diagnostic>);
@@ -76,20 +111,43 @@ fn project_reruns(
     second_ids: &[FuncId],
     user_out: &[Mutex<UserOut>],
 ) -> Vec<(FuncId, Vec<(Tag, RecordId)>)> {
-    use rustc_hash::FxHashMap;
-    // Tag → component.
-    let mut component: FxHashMap<Tag, u32> = FxHashMap::default();
-    for (c, st) in table.structs.iter().enumerate() {
-        component.insert(st.tag, c as u32);
-        for &alias in table.struct_aliases(st) {
-            component.insert(alias, c as u32);
+    let component = components_of(table);
+    // Each function's last type record.
+    let mut last: Vec<Option<&TypeRecord>> = first.iter().map(OnceLock::get).collect();
+    for (k, &id) in second_ids.iter().enumerate() {
+        if let Some(slot) = last.get_mut(id.index()) {
+            *slot = second.get(k).and_then(OnceLock::get);
         }
     }
+    let views = |f: usize, each: &mut dyn FnMut(Tag)| -> bool {
+        let Some(Some(record)) = last.get(f) else { return false };
+        record.views.iter().for_each(|v| each(v.0));
+        true
+    };
+    let printed = |f: usize, out: &mut Vec<(Tag, RecordId)>| {
+        out.clear();
+        if let Some(cell) = user_out.get(f) {
+            out.extend_from_slice(&cell.lock().unwrap_or_else(|e| e.into_inner()).tags);
+        }
+    };
+    reruns_of(&component, user_out.len(), &views, &printed)
+}
+
+/// [`project_reruns`] from its inputs: the merge's components, per function the tags of its last
+/// text's views (`false`: no record) and the tags that text printed as a project structure.
+pub(crate) fn reruns_of(
+    component: &rustc_hash::FxHashMap<Tag, u32>,
+    n: usize,
+    views: &dyn Fn(usize, &mut dyn FnMut(Tag)) -> bool,
+    printed: &dyn Fn(usize, &mut Vec<(Tag, RecordId)>),
+) -> Vec<(FuncId, Vec<(Tag, RecordId)>)> {
+    use rustc_hash::FxHashMap;
     // Component → the one structure the texts printed it as (`None`: two disagree).
     let mut anchored: FxHashMap<u32, Option<RecordId>> = FxHashMap::default();
-    for cell in user_out {
-        let out = cell.lock().unwrap_or_else(|e| e.into_inner());
-        for &(tag, r) in out.tags.iter() {
+    let mut tags_printed = Vec::new();
+    for f in 0..n {
+        printed(f, &mut tags_printed);
+        for &(tag, r) in &tags_printed {
             let Some(&c) = component.get(&tag) else { continue };
             anchored
                 .entry(c)
@@ -104,29 +162,20 @@ fn project_reruns(
     if anchored.is_empty() {
         return Vec::new();
     }
-    // Each function's last type record.
-    let mut last: Vec<Option<&TypeRecord>> = first.iter().map(OnceLock::get).collect();
-    for (k, &id) in second_ids.iter().enumerate() {
-        if let Some(slot) = last.get_mut(id.index()) {
-            *slot = second.get(k).and_then(OnceLock::get);
-        }
-    }
     let mut out = Vec::new();
-    for (f, record) in last.iter().enumerate() {
-        let Some(record) = record else { continue };
-        let Some(cell) = user_out.get(f) else { continue };
-        let printed = cell.lock().unwrap_or_else(|e| e.into_inner()).tags.clone();
+    for f in 0..n {
+        printed(f, &mut tags_printed);
         let mut tags: Vec<(Tag, RecordId)> = Vec::new();
-        for &(tag, _) in &record.views {
+        let has = views(f, &mut |tag| {
             if tag.class_id().is_some() {
-                continue;
+                return;
             }
-            let Some(Some(r)) = component.get(&tag).and_then(|c| anchored.get(c)) else { continue };
-            if !printed.iter().any(|&(t, p)| t == tag && p == *r) && !tags.iter().any(|e| e.0 == tag) {
+            let Some(Some(r)) = component.get(&tag).and_then(|c| anchored.get(c)) else { return };
+            if !tags_printed.iter().any(|&(t, p)| t == tag && p == *r) && !tags.iter().any(|e| e.0 == tag) {
                 tags.push((tag, *r));
             }
-        }
-        if !tags.is_empty() {
+        });
+        if has && !tags.is_empty() {
             tags.sort_unstable();
             out.push((FuncId::from_u32(f as u32), tags));
         }
@@ -233,6 +282,17 @@ impl Session {
     /// which `finish` sees the functions, and every counter of the statistics are the same for
     /// any number of threads.
     pub fn run(&self, options: &RunOptions, sink: &mut dyn Sink) -> io::Result<RunStats> {
+        self.run_kept(options, sink, false).map(|(stats, _)| stats)
+    }
+
+    /// [`run`](Self::run); with `keep`, a run over every function also returns what a resident
+    /// session needs to print any function's text again exactly as this run did (`Kept`).
+    pub(crate) fn run_kept(
+        &self,
+        options: &RunOptions,
+        sink: &mut dyn Sink,
+        keep: bool,
+    ) -> io::Result<(RunStats, Option<Kept>)> {
         let n = self.program().num_functions();
         let mut memory = Vec::new();
         checkpoint(&mut memory, "start of the run (image, program)");
@@ -241,6 +301,7 @@ impl Session {
         timeline.mark("between discovery and the run");
         let clock = Instant::now();
         let select = if options.index_only { &None } else { &options.select };
+        let keep = keep && select.is_none() && !options.index_only;
         let (schedule, wanted) = match select {
             None if options.index_only => (Schedule::all(self.program()), vec![false; n]),
             None => (Schedule::all(self.program()), vec![true; n]),
@@ -338,12 +399,24 @@ impl Session {
         let failure: Mutex<Option<io::Error>> = Mutex::new(None);
         let rounds = Rounds::new(&schedule, self.program());
         let anchors = self.anchor_cells();
+        // A resident session's capture: the anchor record of each function's first run and of
+        // its last run before the project's pass.
+        let anchor_records: Vec<OnceLock<crate::project::AnchorRecord>> =
+            (0..if keep { n } else { 0 }).map(|_| OnceLock::new()).collect();
+        let text_records: Vec<Mutex<Option<crate::project::AnchorRecord>>> =
+            (0..if keep { n } else { 0 }).map(|_| Mutex::new(None)).collect();
+        let keep_record = |id: FuncId, output: &crate::worker::FuncOutput<'_>| {
+            if let Some(cell) = text_records.get(id.index()) {
+                *cell.lock().unwrap_or_else(|e| e.into_inner()) = output.anchor_record.cloned();
+            }
+        };
         let callees = Callees {
             schedule: &schedule,
             summaries: &summaries,
             rounds: Some(&rounds),
             pass: Pass::Final,
             anchors: anchors.as_deref(),
+            anchor_records: keep.then_some(&anchor_records[..]),
         };
         let declarations = sink.inline_declarations();
         let inline_declarations = declarations;
@@ -356,7 +429,7 @@ impl Session {
         let user_out: Vec<Mutex<UserOut>> =
             (0..if with_project { n } else { 0 }).map(|_| Mutex::new(UserOut::default())).collect();
         let second_inputs: Vec<Mutex<Option<SecondInputs>>> =
-            (0..if with_project { n } else { 0 }).map(|_| Mutex::new(None)).collect();
+            (0..if with_project || keep { n } else { 0 }).map(|_| Mutex::new(None)).collect();
         let keep_user = |id: FuncId, output: &crate::worker::FuncOutput<'_>| {
             if let Some(cell) = user_out.get(id.index()) {
                 let mut cell = cell.lock().unwrap_or_else(|e| e.into_inner());
@@ -442,6 +515,7 @@ impl Session {
             text_lens[id.index()].store(output.text.len() as u64, Ordering::Relaxed);
             if wanted {
                 keep_user(id, &output);
+                keep_record(id, &output);
                 let _ = records[id.index()].set((output.state, func_stats));
                 slot.diagnostics.extend(output.diagnostics.iter().map(|d| (id, d.clone())));
                 let function = self.program().function(id);
@@ -584,6 +658,7 @@ impl Session {
                 }
                 let output = slot.worker.run(self, id, work, Some(callees), data, &mut |_| {});
                 keep_user(id, &output);
+                keep_record(id, &output);
                 let mut result =
                     Box::new((output.state, output.stats, output.types.and_then(TypeRecord::of)));
                 let function = self.program().function(id);
@@ -691,6 +766,7 @@ impl Session {
                 let id = self.program().function_at(va)?;
                 summaries.get(id.index())?.get().map(|s| s.types)
             });
+            let components = if keep { components_of(&table) } else { Default::default() };
             let project_reruns = if with_project {
                 let _t = fd_core::phase!("run.project");
                 project_reruns(&table, &type_records, &rerun_types, &rerun_ids, &user_out)
@@ -730,7 +806,7 @@ impl Session {
             let unify_stats = table.stats;
             drop(table);
             drop(t);
-            (declarations, layouts, unify_stats, unify_clock.elapsed(), project_reruns)
+            (declarations, layouts, unify_stats, unify_clock.elapsed(), project_reruns, components)
         };
         let mut caller_lines: Vec<(usize, String)> = Vec::new();
         let rest = |stats: &mut RunStats| {
@@ -806,7 +882,7 @@ impl Session {
             }
             entries
         };
-        let ((mut declarations, layouts, unify_stats, unify_time, project_reruns), mut entries) =
+        let ((mut declarations, layouts, unify_stats, unify_time, project_reruns, components), mut entries) =
             self.pool().install(|| rayon::join(merge_types, || rest(&mut stats)));
         // The project's pass: the functions that share an anchored structure the whole-program
         // merge found, and whose text did not print it, are printed again with it.
@@ -883,6 +959,37 @@ impl Session {
         stats.memory = memory;
         stats.timeline = std::mem::take(&mut timeline.sections);
         stats.peak_rss = sys::peak_rss_bytes();
-        Ok(stats)
+        let kept = keep.then(|| {
+            let take = |m: Mutex<Option<SecondInputs>>| m.into_inner().unwrap_or_else(|e| e.into_inner());
+            let same_record: Vec<bool> = text_records
+                .iter()
+                .zip(&anchor_records)
+                .map(|(m, first)| {
+                    let last = m.lock().unwrap_or_else(|e| e.into_inner());
+                    last.is_some() && last.as_ref() == first.get()
+                })
+                .collect();
+            let text_records: Vec<Option<crate::project::AnchorRecord>> = text_records
+                .into_iter()
+                .zip(&anchor_records)
+                .map(|(m, first)| {
+                    let last = m.into_inner().unwrap_or_else(|e| e.into_inner());
+                    last.filter(|r| Some(r) != first.get())
+                })
+                .collect();
+            Kept {
+                summaries,
+                rounds,
+                second: second_inputs.into_iter().map(take).collect(),
+                virtual_args,
+                anchor_records,
+                same_record,
+                text_records,
+                components,
+                user_tags: project_reruns,
+                schedule,
+            }
+        });
+        Ok((stats, kept))
     }
 }

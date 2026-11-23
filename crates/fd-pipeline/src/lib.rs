@@ -19,6 +19,7 @@ mod json;
 mod names;
 mod project;
 mod rerun;
+mod resident;
 mod resolver;
 mod run;
 mod schedule;
@@ -53,6 +54,7 @@ pub use names::{
 pub use project::{
     Bound, PlacedParam, PlacedSig, UserFunc, UserGlobal, abi_of, fingerprint, spell_sig, unanchored_records,
 };
+pub use resident::{OpenStats, Rendered, Resident, Update};
 pub use run::RunOptions;
 pub use schedule::{Pass, Schedule};
 pub use session::{Error, FuncInfo, FuncOptions, Options, SelectError, Selector, Session, load_image, open};
