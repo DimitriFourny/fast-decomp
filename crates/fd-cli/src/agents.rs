@@ -157,6 +157,43 @@ fn result_type(signature: &str) -> &'static str {
 }
 
 /// The text of `AGENTS.md` for the project of `file` that `session` shows.
+/// The example requests of a session on this binary (`jsonl`: one request per line, run in
+/// order by a test, each answering `ok`).
+fn session_examples(example: Option<&Example>) -> String {
+    let (entry, name) = example.map_or((Va(0x1000), "sub_1000".to_string()), |e| (e.entry, e.name.clone()));
+    let part: String = name.chars().take(6).collect();
+    let (_, fields) = example.and_then(|e| e.param.clone()).unwrap_or((1, vec![(0, 32, 0), (8, 64, 0)]));
+    let ret = example.map_or("int64_t", |e| result_type(&e.signature));
+    let member = |(off, bits, _): (u32, u16, u8), name: &str| {
+        format!("{} {name} @ {off:#x};", if bits == 32 { "uint32_t" } else { "uint64_t" })
+    };
+    let first = member(fields.first().copied().unwrap_or((0, 32, 0)), "first");
+    let mut out = String::new();
+    let lines = [
+        r#"{"id":1,"op":"info"}"#.to_string(),
+        format!(r#"{{"id":2,"op":"functions","name":"{part}","limit":5}}"#),
+        format!(r#"{{"id":3,"op":"decompile","address":"{entry}"}}"#),
+        format!(r#"{{"id":4,"op":"callers","address":"{entry}","depth":2}}"#),
+        format!(r#"{{"id":5,"op":"xrefs","function":"{entry}"}}"#),
+        r#"{"id":6,"op":"strings","grep":"e","limit":5}"#.to_string(),
+        format!(
+            r#"{{"id":7,"op":"annotate","record":{{"func":"{entry}","name":"session_item","note":"why you think so"}}}}"#
+        ),
+        format!(r#"{{"id":8,"op":"annotate","types":"struct SessionItem {{ {first} }};"}}"#),
+        format!(
+            r#"{{"id":9,"op":"annotate","record":{{"func":"{entry}","sig":"{ret} session_item(struct SessionItem *item)"}}}}"#
+        ),
+        r#"{"id":10,"op":"changes_since","token":0}"#.to_string(),
+        r#"{"id":11,"op":"decompile","function":"session_item"}"#.to_string(),
+        r#"{"id":12,"op":"batch","requests":[{"op":"project_status"},{"op":"project_check"}]}"#.to_string(),
+    ];
+    for line in lines {
+        out.push_str(&line);
+        out.push('\n');
+    }
+    out
+}
+
 pub(crate) fn generate(session: &Session, file: &str) -> String {
     let bin =
         std::path::Path::new(file).file_name().map_or(file.to_string(), |n| n.to_string_lossy().into_owned());
@@ -164,6 +201,7 @@ pub(crate) fn generate(session: &Session, file: &str) -> String {
     let meta = session.project().map(|b| b.project.meta.clone());
     let (size, sha) = meta.as_ref().map_or((0, String::new()), |m| (m.size, m.sha256.clone()));
     let example = find_example(session);
+    let requests = session_examples(example.as_ref());
     let _ = write!(
         s,
         "# The fast-decomp project of `{bin}`
@@ -179,6 +217,31 @@ what the code does. The text stays exact whatever the records say: a member acce
 structure does not describe exactly prints raw (`*(uint32_u *)((char *)p + 0x14)`), a wrong
 name makes the output misnamed, never wrong. Facts the tool derives itself are `proven` or
 `likely`; yours are `asserted`, and the headers say which is which.
+
+## Work in a session
+
+For more than a few commands, **start a session** and keep it running: `fast-decomp serve {bin}`
+analyses the whole program once (seconds to a few tens of seconds on a game) and then answers
+each request in milliseconds, from memory. Its decompiled text is exactly what a full `export`
+writes with the current project, before and after your annotations; a one-shot `decompile` of a
+large binary prints a local approximation and says so in its header. The session reads one JSON
+request per line on standard input and answers one JSON line each on standard output:
+
+```
+{{\"id\": 1, \"op\": \"decompile\", \"function\": \"main\"}}
+{{\"id\": 1, \"ok\": true, \"token\": 0, \"result\": {{\"address\": ..., \"signature\": ..., \"text\": ...}}}}
+```
+
+`{{\"op\": \"help\"}}` lists every operation and its parameters; errors are
+`{{\"ok\": false, \"error\": {{\"code\", \"message\"}}}}` and the session goes on. Every answer
+carries a `token`: after annotating, `changes_since` with the token of your last reads lists the
+functions whose text changed (re-read those). `fast-decomp mcp {bin}` serves the same operations
+as MCP tools. Records written through the session go to the same `annotations.jsonl` (and
+`types.h`) as the commands below; you can also edit those files yourself: the session notices.
+Example requests on this binary (each answers `\"ok\": true`, in this order):
+
+```jsonl
+{requests}```
 
 ## The loop
 
@@ -360,8 +423,11 @@ fast-decomp xrefs {bin} --address {entry}
   breaks a record.
 - The C text needs unique identifiers: a name is spelled as one (`A::b` → `A__b`) and must be
   free; `annotate` says which name has it. Parameter and stack names must not hide a global's.
-- `decompile` of one function shows your structure where its own code or its callees connect the
-  value to an anchor; `export` (the whole program) applies it everywhere the structure is shared.
+- The session's texts and `export`'s apply your structure everywhere the program shares it. A
+  one-shot `decompile` prints the same text on binaries of up to 25,000 functions (or with
+  `--exact`, after analysing the whole program); on larger ones it prints the function with its
+  callees only (`--local`), which shows your structure only where its own code or its callees
+  connect the value to an anchor, and its header says so.
 - Facts printed `/* likely */` or listed on a `// likely:` line are the analysis's guesses: a good
   place to look for things to confirm and record.
 ",

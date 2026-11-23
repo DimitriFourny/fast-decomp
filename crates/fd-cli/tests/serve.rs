@@ -484,3 +484,53 @@ fn listings_agree_with_the_command_line() {
     }
     c.finish();
 }
+
+/// The `jsonl` block of AGENTS.md: each request, in order, through a session on a fresh project.
+fn run_agents_session(dir: &Path, binary: &str) {
+    run(dir, &["project", "init", binary]);
+    let agents =
+        std::fs::read_to_string(dir.join(format!("{binary}.fdproj")).join("AGENTS.md")).expect("AGENTS.md");
+    let block = agents.split("```jsonl\n").nth(1).and_then(|b| b.split("```").next()).expect("a jsonl block");
+    let mut c = Client::start(dir, &["serve", binary]);
+    let mut count = 0;
+    for line in block.lines().filter(|l| !l.trim().is_empty()) {
+        let result = c.ok(line);
+        if let Some(Json::Array(responses)) = result.get("responses") {
+            for r in responses {
+                assert_eq!(r.get("ok"), Some(&Json::Bool(true)), "{line} -> {}", show(r));
+            }
+        }
+        if let Some(r) = result.get("result") {
+            assert_eq!(r.get("refused").and_then(Json::as_u64), Some(0), "{line} -> {}", show(&result));
+        }
+        count += 1;
+    }
+    assert!(count >= 10, "{count} requests in AGENTS.md");
+    let text = c.ok(r#"{"op":"decompile","function":"session_item"}"#);
+    assert!(str_of(&text, "text").contains("struct SessionItem *item"), "{}", str_of(&text, "text"));
+    c.finish();
+}
+
+#[test]
+fn every_request_of_agents_md_runs() {
+    let dir = scratch("agents");
+    let Some(_) = project_fixture(&dir) else { return };
+    run_agents_session(&dir, "prog");
+}
+
+#[test]
+fn every_request_of_agents_md_runs_on_the_corpus() {
+    let Ok(corpus) = std::env::var("FD_CORPUS") else {
+        eprintln!("skipped: FD_CORPUS is not set");
+        return;
+    };
+    for (bin, name) in [
+        ("small/cpp-gcc-O2", "cpp"),
+        ("bin/sqlite-gcc-O2-stripped", "sqlite"),
+        ("bin/sqlite-pe-O2.exe", "sqlite.exe"),
+    ] {
+        let dir = scratch(&format!("agents-{name}"));
+        std::fs::copy(Path::new(&corpus).join(bin), dir.join(name)).expect("copy");
+        run_agents_session(&dir, name);
+    }
+}

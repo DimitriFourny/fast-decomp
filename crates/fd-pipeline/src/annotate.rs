@@ -241,9 +241,9 @@ pub fn annotate(
         inputs.iter().map(|i| i.record.as_ref().err().cloned().into_iter().collect()).collect();
     let abi = crate::project::abi_of(session.image());
     let mut table = NameTable::default();
-    let needs_names = inputs
-        .iter()
-        .any(|i| i.record.as_ref().is_ok_and(|r| r.props.iter().any(|p| matches!(p.0, Prop::Name | Prop::Sig))));
+    let needs_names = inputs.iter().any(|i| {
+        i.record.as_ref().is_ok_and(|r| r.props.iter().any(|p| matches!(p.0, Prop::Name | Prop::Sig)))
+    });
     for _round in 0..4 {
         let live: Vec<usize> = (0..inputs.len()).filter(|&k| problems[k].is_empty()).collect();
         let mut candidate = format!("{annotations_text}{separator}");
