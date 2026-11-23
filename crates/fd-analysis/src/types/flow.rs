@@ -46,6 +46,8 @@ pub(super) struct FlowScratch {
     /// Per block: (its number of predecessors, the last one), for the walks back from frame
     /// loads; empty until the first walk of a function.
     preds: Vec<(u32, u32)>,
+    /// (start, end) offsets of the frame stores of something other than an address point.
+    other_stores: Vec<(i64, i64)>,
 }
 
 /// Fills `out.flow_locals` and `out.flow` (after the views and the virtual calls are built).
@@ -68,7 +70,7 @@ pub(super) fn record(
     fs.covered.clear();
     fs.covered.resize(func.num_insts(), false);
     fs.preds.clear();
-    frame_objects(func, abi, interface, classes, s, facts, &mut fs);
+    frame_objects(func, abi, ctx, interface, classes, s, facts, &mut fs);
 
     // Sources: the parameters, the results of direct calls, objects built by a constructor.
     let mut params = [Inst::NONE; super::FLOW_SLOTS];
@@ -712,6 +714,7 @@ fn frame_object(func: &Function, s: &TypeScratch, v: Inst) -> Option<u32> {
 fn frame_objects(
     func: &Function,
     abi: &AbiDesc,
+    ctx: &TypeContext,
     interface: &Interface,
     classes: &dyn super::ClassFacts,
     s: &mut TypeScratch,
@@ -719,6 +722,7 @@ fn frame_objects(
     fs: &mut FlowScratch,
 ) {
     s.frame_objects.clear();
+    fs.other_stores.clear();
     let frame_offset = |v: Inst| {
         constant_offset(func, v).filter(|&(b, o)| is_frame(func, abi, b) && o < 0).map(|(_, o)| o)
     };
@@ -728,11 +732,15 @@ fn frame_objects(
                 continue;
             }
             let (addr, value) = (func.args(inst)[0], func.args(inst)[1]);
-            if func.ty(value).bits() == 64
-                && let Some(class) = func.const_u64(value).and_then(|c| classes.vtable_class(c))
-                && let Some(o) = frame_offset(addr)
-            {
-                s.frame_objects.push((o, class));
+            let Some(o) = frame_offset(addr) else { continue };
+            let constant = func.const_u64(value).filter(|_| func.ty(value).bits() == 64);
+            match constant.and_then(|c| classes.vtable_class(c)) {
+                Some(class) => s.frame_objects.push((o, class)),
+                // (An address of the image: the table of a class the model does not have, an
+                // abstract base's whose constructor is inlined.)
+                None if constant.is_some_and(|c| ctx.address.is_some_and(|is| is(func.inst_va(value), c))) => {}
+                // Other bytes stored there: the (start, end) of the store.
+                None => fs.other_stores.push((o, o.saturating_add(i64::from(func.ty(value).bits() / 8)))),
             }
         }
     }
@@ -747,11 +755,18 @@ fn frame_objects(
         return;
     }
     s.frame_objects.sort_unstable();
-    // One class per offset: the most derived, none when two are unrelated.
+    fs.other_stores.sort_unstable();
+    // One class per offset: the most derived, none when two are unrelated, and none when
+    // something other than an address point is stored over the vtable pointer (the compiler
+    // reuses the slot for another variable on another path).
     let mut out = 0;
     let mut i = 0;
     while i < s.frame_objects.len() {
         let (o, mut best) = (s.frame_objects[i].0, Some(s.frame_objects[i].1));
+        let overwritten = fs.other_stores.iter().take_while(|w| w.0 < o + 8).any(|w| w.1 > o);
+        if overwritten {
+            best = None;
+        }
         let mut j = i + 1;
         while j < s.frame_objects.len() && s.frame_objects[j].0 == o {
             let c = s.frame_objects[j].1;
