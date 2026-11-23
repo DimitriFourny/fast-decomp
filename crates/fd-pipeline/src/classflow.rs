@@ -684,6 +684,8 @@ pub(crate) fn solve(
         follow_args: FxHashMap::default(),
         follow_linked: vec![false; n],
         dbg_kind: 255,
+        dbg_local: 0,
+        dbg_causes: FxHashMap::default(),
         dbg_top: FxHashMap::default(),
         dbg_param_top: FxHashMap::default(),
         dbg_result_top: FxHashMap::default(),
@@ -751,6 +753,10 @@ pub(crate) fn solve(
         let before = assignments.len();
         let (mut receiver, mut signature) = (false, false);
         for (i, l) in r.locals.iter().enumerate() {
+            if explain.is_some() && state.classes[i] == TOP {
+                let why = state.untyped(f as u32, r, i);
+                state.dbg_causes.insert((f as u32, i as u32), why);
+            }
             if l.vcalls > 0 && l.class == NONE && l.flags & THIS == 0 && state.classes[i] < 2 {
                 let why = state.untyped(f as u32, r, i);
                 state.stats.untyped[why as usize] += u64::from(l.vcalls);
@@ -832,7 +838,22 @@ pub(crate) fn solve(
         }
     }
     if let Some(path) = &explain {
-        let _ = std::fs::write(path, &explain_out);
+        // Resolve `who=Some((writer, kind, local*4+t))` one level: the writer local's cause.
+        let mut out = String::new();
+        for line in explain_out.lines() {
+            out.push_str(line);
+            let mut rest = line;
+            while let Some(at) = rest.find("who=Some((") {
+                rest = &rest[at + 10..];
+                let nums: Vec<u32> = rest.split(')').next().unwrap_or("").split(", ").filter_map(|x| x.parse().ok()).collect();
+                if let [w, _, lt] = nums[..] {
+                    let cause = state.dbg_causes.get(&(w, lt / 4)).map_or("-", |c| c.name());
+                    out.push_str(&format!(" <{w}:{cause}>"));
+                }
+            }
+            out.push('\n');
+        }
+        let _ = std::fs::write(path, &out);
     }
     assignments.sort_unstable();
     for (k, &v) in state.params.iter().enumerate() {
@@ -1097,6 +1118,8 @@ struct State<'a, 's> {
     follow_args: FxHashMap<(u32, u32, u8), u32>,
     follow_linked: Vec<bool>,
     dbg_kind: u8,
+    dbg_local: u32,
+    dbg_causes: FxHashMap<(u32, u32), Untyped>,
     dbg_top: FxHashMap<Node, (u32, u8, u32)>,
     dbg_param_top: FxHashMap<(u32, u8), (u32, u8, u32)>,
     dbg_result_top: FxHashMap<u32, (u32, u8, u32)>,
@@ -1292,7 +1315,7 @@ impl State<'_, '_> {
             return;
         }
         if joined == TOP {
-            let who = (self.reading.unwrap_or(u32::MAX), self.dbg_kind, if class == TOP { 1 } else { old * 0 + 2 });
+            let who = (self.reading.unwrap_or(u32::MAX), self.dbg_kind, self.dbg_local.wrapping_mul(4) + if class == TOP { 1 } else { old * 0 + 2 });
             self.dbg_top.entry(node).or_insert(who);
         }
         self.cells.insert(node, joined);
@@ -1304,7 +1327,7 @@ impl State<'_, '_> {
         let joined = self.h.join(old, class);
         if joined != old {
             if joined == TOP {
-                let who = (self.reading.unwrap_or(u32::MAX), self.dbg_kind, if class == TOP { 1 } else { 2 });
+                let who = (self.reading.unwrap_or(u32::MAX), self.dbg_kind, self.dbg_local.wrapping_mul(4) + if class == TOP { 1 } else { 2 });
                 self.dbg_param_top.entry((g, slot)).or_insert(who);
             }
             self.params[g as usize * FLOW_SLOTS + usize::from(slot.min(7))] = joined;
@@ -1317,7 +1340,7 @@ impl State<'_, '_> {
         let joined = self.h.join(old, class);
         if joined != old {
             if joined == TOP {
-                let who = (self.reading.unwrap_or(u32::MAX), self.dbg_kind, if class == TOP { 1 } else { 2 });
+                let who = (self.reading.unwrap_or(u32::MAX), self.dbg_kind, self.dbg_local.wrapping_mul(4) + if class == TOP { 1 } else { 2 });
                 self.dbg_result_top.entry(f).or_insert(who);
             }
             self.results[f as usize] = joined;
@@ -1454,7 +1477,9 @@ impl State<'_, '_> {
                             joined
                         }
                         K_BUILT => value(ClassId(fact.a)),
-                        K_UNKNOWN => TOP,
+                        K_UNKNOWN => {
+                            if std::env::var("FD_LENIENT").is_ok_and(|v| v.split(',').any(|x| x.parse::<u32>() == Ok(fact.a))) { BOTTOM } else { TOP }
+                        }
                         K_LOAD => self.read_object(f, r, fact.a, fact.b),
                         K_FRAME_LOAD => frame_at(&self.frame, fact.b as i32),
                         K_GLOBAL_LOAD => self.read(Node::Global(fact.b)),
@@ -1572,6 +1597,7 @@ impl State<'_, '_> {
         for k in 0..r.sinks.len() {
             let fact = r.sinks[k];
             self.dbg_kind = fact.kind() | if self.unknown_is_none { 128 } else { 0 };
+            self.dbg_local = fact.local();
             let mut class = self.classes.get(fact.local() as usize).copied().unwrap_or(BOTTOM);
             if class == BOTTOM && fact.local() != NONE {
                 unknown |= matches!(

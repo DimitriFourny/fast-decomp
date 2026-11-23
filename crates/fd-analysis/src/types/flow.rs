@@ -68,6 +68,7 @@ pub(super) fn record(
     fs.covered.clear();
     fs.covered.resize(func.num_insts(), false);
     fs.preds.clear();
+    frame_objects(func, abi, interface, classes, s, facts, &mut fs);
 
     // Sources: the parameters, the results of direct calls, objects built by a constructor.
     let mut params = [Inst::NONE; super::FLOW_SLOTS];
@@ -531,7 +532,11 @@ fn arg_fact(
                     kind: FlowKind::ArgFrame { callee: target, slot, offset, writes },
                 });
             }
-            facts.push(FlowFact { value: call, kind: FlowKind::ArgOther { callee: target, slot } });
+            // An object of the frame is passed as one (its slots are frame cells all the same).
+            match candidate(func, s, value) {
+                Some(local) => facts.push(FlowFact { value: local, kind: FlowKind::Arg { callee: target, slot, call } }),
+                None => facts.push(FlowFact { value: call, kind: FlowKind::ArgOther { callee: target, slot } }),
+            }
             return;
         }
         if (1..MAX_OFFSET).contains(&offset)
@@ -649,18 +654,113 @@ fn local(value: Inst) -> FlowLocal {
     }
 }
 
-/// The class of `v` when it may hold an object: 64 bits, not a frame address, not decided an
-/// integer or a float (a value only passed on has no kind yet).
+/// The class of `v` when it may hold an object: 64 bits, not a frame address (other than an
+/// object of the frame, [`frame_objects`]), not decided an integer or a float (a value only
+/// passed on has no kind yet).
 fn candidate(func: &Function, s: &mut TypeScratch, v: Inst) -> Option<Inst> {
     if v.is_none() || v.index() >= s.parent.len() || is_const(func, v) || func.ty(v).bits() != 64 {
         return None;
     }
     let root = s.find(v);
     let flags = s.flags[root as usize];
-    if flags & FRAME != 0 || matches!(decide(flags, 64).0.kind, Kind::Int | Kind::Float) {
+    if flags & FRAME != 0 {
+        return frame_object(func, s, v).map(|_| Inst::from_u32(root));
+    }
+    if matches!(decide(flags, 64).0.kind, Kind::Int | Kind::Float) {
         return None;
     }
     Some(Inst::from_u32(root))
+}
+
+/// The class of the frame object whose address `v` is (`entry sp + offset`, [`frame_objects`]).
+fn frame_object(func: &Function, s: &TypeScratch, v: Inst) -> Option<u32> {
+    let (base, offset) = constant_offset(func, v)?;
+    if func.op(base) != Op::EntryReg {
+        return None;
+    }
+    let at = s.frame_objects.binary_search_by_key(&offset, |o| o.0).ok()?;
+    Some(s.frame_objects[at].1)
+}
+
+/// The objects of the function's own frame (`TypeScratch::frame_objects`): a constant address
+/// point stored into the 8 bytes at `entry sp + offset` (below the entry stack pointer), or the
+/// address passed as `this` to a constructor candidate; of several classes the most derived
+/// (none when unrelated). Their addresses get the class (`Built`): an object on the stack
+/// (`OS_Windows os;` in `main`, whose constructor stores `this` into the singleton) is an object
+/// like any other.
+fn frame_objects(
+    func: &Function,
+    abi: &AbiDesc,
+    interface: &Interface,
+    classes: &dyn super::ClassFacts,
+    s: &mut TypeScratch,
+    facts: &mut Vec<FlowFact>,
+    fs: &mut FlowScratch,
+) {
+    s.frame_objects.clear();
+    let frame_offset = |v: Inst| {
+        constant_offset(func, v).filter(|&(b, o)| is_frame(func, abi, b) && o < 0).map(|(_, o)| o)
+    };
+    for block in func.blocks() {
+        for inst in func.block_insts(block) {
+            if func.op(inst) != Op::Store {
+                continue;
+            }
+            let (addr, value) = (func.args(inst)[0], func.args(inst)[1]);
+            if func.ty(value).bits() == 64
+                && let Some(class) = func.const_u64(value).and_then(|c| classes.vtable_class(c))
+                && let Some(o) = frame_offset(addr)
+            {
+                s.frame_objects.push((o, class));
+            }
+        }
+    }
+    for call in &interface.calls {
+        let Some(class) = call.target.and_then(|t| classes.constructs(t)) else { continue };
+        let this = interface.call_args(call).iter().find(|a| matches!(a.loc, Loc::Reg(r) if ParamShape::slot_of(abi, r) == Some(0)));
+        if let Some(o) = this.and_then(|a| a.value).and_then(frame_offset) {
+            s.frame_objects.push((o, class));
+        }
+    }
+    if s.frame_objects.is_empty() {
+        return;
+    }
+    s.frame_objects.sort_unstable();
+    // One class per offset: the most derived, none when two are unrelated.
+    let mut out = 0;
+    let mut i = 0;
+    while i < s.frame_objects.len() {
+        let (o, mut best) = (s.frame_objects[i].0, Some(s.frame_objects[i].1));
+        let mut j = i + 1;
+        while j < s.frame_objects.len() && s.frame_objects[j].0 == o {
+            let c = s.frame_objects[j].1;
+            best = match best {
+                Some(b) if classes.derives(c, b) => Some(c),
+                Some(b) if classes.derives(b, c) => Some(b),
+                _ => None,
+            };
+            j += 1;
+        }
+        if let Some(class) = best {
+            s.frame_objects[out] = (o, class);
+            out += 1;
+        }
+        i = j;
+    }
+    s.frame_objects.truncate(out);
+    // The values that are their addresses.
+    for block in func.blocks() {
+        for inst in func.block_insts(block) {
+            if func.ty(inst).bits() == 64
+                && matches!(func.op(inst), Op::Add | Op::Sub)
+                && let Some(class) = frame_object(func, s, inst)
+                && let Some(local) = candidate(func, s, inst)
+            {
+                facts.push(FlowFact { value: local, kind: FlowKind::Built(class) });
+                fs.covered[inst.index()] = true;
+            }
+        }
+    }
 }
 
 /// What a 64-bit frame load at `offset` from the entry stack pointer reads, by the store that
