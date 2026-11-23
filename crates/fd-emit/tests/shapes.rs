@@ -5,8 +5,8 @@ mod support;
 
 use fd_core::Va;
 use fd_emit::{
-    AddressKind, CallFact, EmitOptions, Facts, FieldFact, Names, ParamFact, ParamLoc, ResultFact, StructFact,
-    TypeHint, ValueFact,
+    AddressKind, CallFact, EmitOptions, EnumFact, Facts, FieldFact, Names, ParamFact, ParamLoc, ResultFact,
+    StructFact, TypeHint, ValueFact,
 };
 use fd_ir::Inst;
 use fd_ir::test_isa::{R0, R1, R2};
@@ -618,8 +618,8 @@ fn facts_and_names() {
         },
         ParamFact { loc: ParamLoc::Reg(R2), ty: None, name: None, likely: true },
     ];
-    let fields = [FieldFact { offset: 0x10, bits: 32, name: Some("value"), float: false }];
-    let structs = [StructFact { name: "node", fields: &fields, vptrs: &[] }];
+    let fields = [FieldFact { offset: 0x10, bits: 32, name: Some("value"), float_name: None, float: false }];
+    let structs = [StructFact { name: "node", pointer: None, fields: &fields, vptrs: &[] }];
     let (string, first, call_value, second, sum) =
         (Inst::from_u32(3), Inst::from_u32(5), Inst::from_u32(6), Inst::from_u32(21), Inst::from_u32(18));
     let calls = [
@@ -661,6 +661,11 @@ fn facts_and_names() {
         notes: &["a note"],
         size: Some(42),
         variadic: false,
+        comments: &[],
+        frame_names: &[],
+        enums: &[],
+        enum_inputs: &[],
+        enum_fields: &[],
     };
     let text = support::emit_with(WITH_FACTS, &facts, &TestNames, EmitOptions::default());
     assert_eq!(
@@ -1431,7 +1436,7 @@ fn virtual_calls_print_through_the_class_or_generically() {
         this_cast: None,
     };
     let vptrs = [fd_emit::VptrFact { offset: 0, member: "vt", table: 7, slots: 4 }];
-    let structs = [StructFact { name: "Shape", fields: &[], vptrs: &vptrs }];
+    let structs = [StructFact { name: "Shape", pointer: None, fields: &[], vptrs: &vptrs }];
     let params = [ParamFact {
         loc: ParamLoc::Reg(R1),
         ty: Some(TypeHint::Ptr { pointee: Some(0) }),
@@ -1467,4 +1472,146 @@ fn virtual_calls_print_through_the_class_or_generically() {
     let resolved = Facts { calls: &known, ..facts };
     let text = support::emit_with(VIRTUAL, &resolved, &VtableNames, EmitOptions::default());
     assert!(text.contains("Rect__get(this) /* virtual call, resolved"), "{text}");
+}
+
+/// A project's facts (PROJECT.md): comments above the statements of their addresses (once, and
+/// none for an address no statement carries), names of frame objects, member paths and a named
+/// float member of a structure, a pointer type spelled as the project writes it.
+#[test]
+fn project_comments_frame_names_members_and_spelled_pointers() {
+    let ir = r#"func @0x1800 isa=test form=ssa {
+b0:
+  v0:64 = entryreg sp ; @0x1800
+  v1:64 = entryreg r1 ; @0x1800
+  v2:64 = entryreg r2 ; @0x1800
+  v3:64 = const 0xfffffffffffffff0 ; @0x1804
+  v4:64 = add v0, v3 ; @0x1804
+  store v4, v1 ; @0x1804
+  v5:64 = const 0x401000 ; @0x1808
+  v6 = call v5 direct=0x401000 [r1=v4, sp=v4] -> {r0} ; @0x1808
+  v7:64 = const 8 ; @0x180c
+  v8:64 = add v1, v7 ; @0x180c
+  v9:32 = load v8 ; @0x180c
+  v10:64 = const 12 ; @0x1810
+  v11:64 = add v1, v10 ; @0x1810
+  v12:32 = load v11 ; @0x1810
+  v13:32 = fadd v12, v12 ; @0x1810
+  store v11, v13 ; @0x1814
+  v14:64 = zext v9 ; @0x1818
+  v15:64 = const 8 ; @0x1818
+  v16:64 = add v0, v15 ; @0x1818
+  return [r0=v14, sp=v16] ; @0x1818
+}"#;
+    let fields = [
+        FieldFact { offset: 8, bits: 32, name: Some("pos.x_bits"), float_name: None, float: false },
+        FieldFact { offset: 12, bits: 32, name: Some("pos.y_bits"), float_name: Some("pos.y"), float: true },
+    ];
+    let structs = [
+        StructFact { name: "Player", pointer: None, fields: &fields, vptrs: &[] },
+        StructFact { name: "", pointer: Some("const char *"), fields: &[], vptrs: &[] },
+    ];
+    let params = [
+        ParamFact {
+            loc: ParamLoc::Reg(R1),
+            ty: Some(TypeHint::Ptr { pointee: Some(0) }),
+            name: Some("player"),
+            likely: false,
+        },
+        ParamFact {
+            loc: ParamLoc::Reg(R2),
+            ty: Some(TypeHint::Ptr { pointee: Some(1) }),
+            name: Some("label"),
+            likely: false,
+        },
+    ];
+    let comments = [
+        (Va(0x1804), "keep the player for the callback"),
+        (Va(0x180c), "two lines:\nthe x coordinate"),
+        (Va(0x1900), "no statement here"),
+    ];
+    let facts = Facts {
+        params: Some(&params),
+        structs: &structs,
+        comments: &comments,
+        frame_names: &[(-16, "saved")],
+        ..Facts::default()
+    };
+    let text = support::emit_with(ir, &facts, &TestNames, EmitOptions::default());
+    assert_eq!(
+        text,
+        r#"// 0x1800 sub_1800
+uint64_t sub_1800(struct Player *player, const char *label)
+{
+    uint32_t v1;
+    float v2;
+    uint64_t saved;
+
+    // keep the player for the callback
+    saved = (uint64_t)player;
+    lookup(/*r1*/ &saved);
+    // two lines:
+    // the x coordinate
+    v1 = player->pos.x_bits;
+    v2 = player->pos.y;
+    player->pos.y = v2 + v2;
+    return /*r0*/ (uint64_t)v1;
+}
+"#,
+        "\n--- got:\n{text}"
+    );
+}
+
+/// A project's enum (PROJECT.md): an input of its type compared with a constant prints the
+/// constant's name, a flags enum the names that make it; a value no name has stays a number.
+#[test]
+fn enum_constants_print_by_name() {
+    let ir = r#"func @0x1300 isa=test form=ssa {
+b0:
+  v0:64 = entryreg r1
+  v1:64 = entryreg r2
+  v2:32 = trunc v0
+  v3:32 = const 2
+  v4:1 = eq v2, v3
+  branch v4, b1, b2
+b1:
+  v5:32 = trunc v1
+  v6:32 = const 5
+  v7:1 = eq v5, v6
+  branch v7, b3, b2
+b2:
+  v8:32 = const 9
+  v9:1 = ne v2, v8
+  branch v9, b3, b4
+b3:
+  v10:64 = const 1
+  return [r0=v10]
+b4:
+  v11:64 = const 0
+  return [r0=v11]
+}"#;
+    let modes = [(0, "IDLE"), (1, "RUN"), (2, "STOP")];
+    let flags = [(1, "A"), (4, "C"), (8, "D")];
+    let enums = [EnumFact { values: &modes, flags: false }, EnumFact { values: &flags, flags: true }];
+    let params = [
+        ParamFact {
+            loc: ParamLoc::Reg(R1),
+            ty: Some(TypeHint::Int { bits: 32, signed: false }),
+            name: Some("mode"),
+            likely: false,
+        },
+        ParamFact {
+            loc: ParamLoc::Reg(R2),
+            ty: Some(TypeHint::Int { bits: 32, signed: false }),
+            name: Some("mask"),
+            likely: false,
+        },
+    ];
+    let facts =
+        Facts { params: Some(&params), enums: &enums, enum_inputs: &[(R1, 0), (R2, 1)], ..Facts::default() };
+    let text = support::emit_with(ir, &facts, &TestNames, EmitOptions::default());
+    assert!(text.contains("mode == STOP"), "{text}");
+    assert!(text.contains("mask == (A | C)"), "{text}");
+    assert!(text.contains("mode != 9"), "{text}");
+    let mut out = String::new();
+    assert!(!enums[1].spell(2, &mut out) && !enums[1].spell(0x8000_0000, &mut out) && out.is_empty());
 }

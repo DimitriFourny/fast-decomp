@@ -38,6 +38,8 @@ pub enum FuncName<'s> {
     Symbol(&'s str),
     /// An import stub or thunk: the name of the import it forwards to.
     Import(ImportName<'s>),
+    /// The project's name (`docs/PROJECT.md`), as written (`Player::take_damage`).
+    User(&'s str),
     /// No name in the image: the one its strings or the class model give it
     /// (`Control::get_minimum_size`, `Window::vf12`).
     Derived(&'s str),
@@ -56,7 +58,7 @@ pub struct ImportName<'s> {
 impl fmt::Display for FuncName<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            FuncName::Symbol(name) | FuncName::Derived(name) => f.write_str(name),
+            FuncName::Symbol(name) | FuncName::Derived(name) | FuncName::User(name) => f.write_str(name),
             FuncName::Import(import) => import.fmt(f),
             FuncName::Sub(va) => write!(f, "sub_{:x}", va.0),
         }
@@ -82,6 +84,8 @@ impl<'s> ImportName<'s> {
 /// Where a function's name comes from (its trust: the image's own tables first).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NameSource {
+    /// The project (`docs/PROJECT.md`): what the user asserts, trusted above everything.
+    User,
     /// The symbol table (ELF `.symtab`/`.dynsym`, COFF).
     Symbol,
     /// The export table.
@@ -105,6 +109,7 @@ pub enum NameSource {
 impl NameSource {
     pub fn name(self) -> &'static str {
         match self {
+            NameSource::User => "user",
             NameSource::Symbol => "symbol",
             NameSource::Export => "export",
             NameSource::Import => "import",
@@ -177,6 +182,13 @@ pub(crate) struct NameTable {
     debug_data: Vec<(u64, u32)>,
     /// The hashes of every identifier given (what a new one must not be).
     taken: FxHashSet<u64>,
+    /// The project's names of globals: (address, record), sorted.
+    user_data: Vec<(u64, u32)>,
+    /// What the project's names replaced: (function index, its earlier record and source),
+    /// sorted.
+    replaced: Vec<(u32, u32, Option<NameSource>)>,
+    /// The project's names that could not be used as written: (line of the record, message).
+    pub(crate) user_issues: Vec<(u32, String)>,
 }
 
 /// The parameter list of a function as an identifier suffix: `(int, char const*)` →
@@ -523,6 +535,137 @@ impl NameTable {
         named
     }
 
+    /// Gives the functions and globals the project names their names (`docs/PROJECT.md`): the
+    /// most trusted source. A name's identifier is its C++-qualified form spelled as C
+    /// (`Player::take_damage` → `Player__take_damage`); one that is reserved or that another
+    /// name of the image has gets `_2`, `_3`, … (in address order) and is reported (`annotate`
+    /// refuses such names before they are written).
+    pub(crate) fn add_user(
+        &mut self,
+        program: &Program,
+        bound: &crate::project::Bound,
+        pool: &rayon::ThreadPool,
+    ) {
+        let line_of = |subject: fd_project::Subject| {
+            bound.project.get(&subject, fd_project::Prop::Name).map_or(0, |a| a.line)
+        };
+        // The identifiers the project's names replace are free again (a swap of two names
+        // must work).
+        let mut functions: Vec<(FuncId, &str)> = Vec::new();
+        for (id, f) in bound.funcs() {
+            let Some(name) = f.name.as_deref() else { continue };
+            if let Some(&(record, _)) = self.functions.get(id.index())
+                && record != NONE
+            {
+                let entry = program.function(id).entry().0;
+                let old = self
+                    .override_at(entry)
+                    .map(str::to_string)
+                    .or_else(|| self.forms(record).map(|f| f.ident.to_string()));
+                if let Some(old) = old {
+                    self.taken.remove(&hash_str(&old));
+                }
+            }
+            functions.push((id, name));
+        }
+        let mut globals: Vec<(u64, &str)> = Vec::new();
+        for (va, g) in bound.globals() {
+            let Some(name) = g.name.as_deref() else { continue };
+            if let Some(old) = self.override_at(va).map(str::to_string).or_else(|| {
+                let at = self.debug_data.binary_search_by_key(&va, |e| e.0).ok();
+                at.and_then(|i| self.forms(self.debug_data[i].1)).map(|f| f.ident.to_string())
+            }) {
+                self.taken.remove(&hash_str(&old));
+            }
+            globals.push((va, name));
+        }
+        // The identifiers as spelled (in parallel: the names' spelling is most of the cost).
+        let spelled: Vec<String> = {
+            use rayon::prelude::*;
+            let displays: Vec<&str> =
+                functions.iter().map(|f| f.1).chain(globals.iter().map(|g| g.1)).collect();
+            pool.install(|| {
+                displays
+                    .par_iter()
+                    .map_init(
+                        || (String::new(), String::new()),
+                        |(ident, tmp), display| {
+                            ident.clear();
+                            fd_names::from_qualified(display, ident, tmp);
+                            ident.clone()
+                        },
+                    )
+                    .collect()
+            })
+        };
+        let mut next = spelled.into_iter();
+        let mut spell = |this: &mut NameTable, _display: &str, line: u32| -> Span {
+            let wanted = next.next().unwrap_or_default();
+            let mut candidate = unreserved(wanted.clone());
+            if candidate != wanted {
+                this.user_issues.push((
+                    line,
+                    format!("`{wanted}` is a name the decompiled text uses itself: printed as `{candidate}`"),
+                ));
+            }
+            if !this.taken.insert(hash_str(&candidate)) {
+                let base = candidate.clone();
+                let mut k = 2;
+                loop {
+                    let next = unreserved(format!("{base}_{k}"));
+                    if this.taken.insert(hash_str(&next)) {
+                        candidate = next;
+                        break;
+                    }
+                    k += 1;
+                }
+                this.user_issues.push((line, format!("`{base}` is already the identifier of another name of the image: printed as `{candidate}`")));
+            }
+            this.push_text(&candidate)
+        };
+        for (id, display) in functions {
+            let line = line_of(fd_project::Subject::Func(program.function(id).entry().0));
+            let ident_span = spell(self, display, line);
+            let raw = self.push_text(display);
+            let record = self.records.len() as u32;
+            self.records.push(Record {
+                raw,
+                full: raw,
+                short: raw,
+                ident: ident_span,
+                scheme: Scheme::Plain,
+                kind: Kind::FUNCTION,
+            });
+            if let Some(slot) = self.functions.get_mut(id.index()) {
+                self.replaced.push((id.index() as u32, slot.0, slot.1));
+                *slot = (record, Some(NameSource::User));
+            }
+        }
+        for (va, display) in globals {
+            let line = line_of(fd_project::Subject::Global(va));
+            let ident_span = spell(self, display, line);
+            let raw = self.push_text(display);
+            let record = self.records.len() as u32;
+            self.records.push(Record {
+                raw,
+                full: raw,
+                short: raw,
+                ident: ident_span,
+                scheme: Scheme::Plain,
+                kind: Kind::empty(),
+            });
+            self.user_data.push((va, record));
+        }
+        self.user_data.sort_unstable_by_key(|e| e.0);
+        self.replaced.sort_unstable_by_key(|e| e.0);
+    }
+
+    /// Whether `ident` is the identifier of some name of the image (functions, imports, data,
+    /// the project's names): what a new name must not be.
+    pub(crate) fn is_taken(&self, ident: &str) -> bool {
+        self.taken.contains(&hash_str(ident))
+    }
+
     /// Demangles every name, in chunks on the pool; the records keep the input's order. Also
     /// gives each record's parameter text (in the table's text).
     fn demangle_all(raw: &[&str], format: Format, pool: &rayon::ThreadPool) -> (NameTable, Params) {
@@ -845,6 +988,11 @@ impl<'s> Names<'s> {
                     return FuncName::Derived(forms.raw);
                 }
             }
+            Some((record, Some(NameSource::User))) => {
+                if let Some(forms) = self.table.forms(record) {
+                    return FuncName::User(forms.raw);
+                }
+            }
             Some((record, _)) if record != NONE => {
                 if let Some(forms) = self.table.forms(record) {
                     return FuncName::Symbol(forms.raw);
@@ -862,12 +1010,32 @@ impl<'s> Names<'s> {
         };
         let mut forms = self.table.forms(record);
         if let Some(f) = forms.as_mut()
-            && source != Some(NameSource::Import)
+            && !matches!(source, Some(NameSource::Import | NameSource::User))
             && let Some(ident) = self.table.override_at(self.program.function(id).entry().0)
         {
             f.ident = ident;
         }
         FunctionName { forms, source }
+    }
+
+    /// The name function `id` had before the project's name replaced it.
+    pub fn replaced_name(&self, id: FuncId) -> Option<FunctionName<'s>> {
+        let at = self.table.replaced.binary_search_by_key(&(id.index() as u32), |e| e.0).ok()?;
+        let &(_, record, source) = self.table.replaced.get(at)?;
+        let mut forms = self.table.forms(record);
+        if let Some(f) = forms.as_mut()
+            && source != Some(NameSource::Import)
+            && let Some(ident) = self.table.override_at(self.program.function(id).entry().0)
+        {
+            f.ident = ident;
+        }
+        Some(FunctionName { forms, source })
+    }
+
+    /// The project's name of the global at `va`: its forms (raw as written, identifier).
+    pub fn user_data(&self, va: Va) -> Option<NameForms<'s>> {
+        let at = self.table.user_data.binary_search_by_key(&va.0, |e| e.0).ok()?;
+        self.table.forms(self.table.user_data.get(at)?.1)
     }
 
     /// The forms of a raw name the image uses (an import's, a data symbol's).
@@ -894,6 +1062,9 @@ impl<'s> Names<'s> {
     /// The raw name of the data object that starts exactly at `va`: a symbol, else a name from
     /// the debug information.
     pub fn data(&self, va: Va) -> Option<&'s str> {
+        if let Some(user) = self.user_data(va) {
+            return Some(user.raw);
+        }
         if let Some(symbol) = self.image.symbols_at(va.0).find(|symbol| symbol.kind == SymbolKind::Object) {
             return Some(symbol.name);
         }
@@ -904,6 +1075,9 @@ impl<'s> Names<'s> {
 
     /// The C identifier of the data object at `va`.
     pub fn data_ident(&self, va: Va) -> Option<&'s str> {
+        if let Some(user) = self.user_data(va) {
+            return Some(user.ident);
+        }
         let raw = self.data(va)?;
         if let Some(ident) = self.table.override_at(va.0) {
             return Some(ident);
@@ -914,6 +1088,9 @@ impl<'s> Names<'s> {
     /// The forms of the name of the symbol at `va` that is not a function's (an object's
     /// first), else of the debug information's data name there.
     pub fn symbol_forms(&self, va: Va) -> Option<NameForms<'s>> {
+        if let Some(user) = self.user_data(va) {
+            return Some(user);
+        }
         let mut at = self.image.symbols_at(va.0).filter(|s| s.kind != SymbolKind::Function);
         let first = at.next();
         let symbol =

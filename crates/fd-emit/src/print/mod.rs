@@ -27,6 +27,14 @@ pub struct PrintScratch {
     tables: Tables,
 }
 
+impl PrintScratch {
+    /// Per entry of `Facts::comments` of the last function printed: whether a statement
+    /// carried its address (the others were not printed).
+    pub fn comments_printed(&self) -> &[bool] {
+        &self.tables.comments_printed
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Tables {
     reprs: Vec<Repr>,
@@ -36,6 +44,8 @@ pub(crate) struct Tables {
     suffix: Vec<u32>,
     /// Locals in the order they first appear in the text.
     locals: Vec<VarId>,
+    /// Per entry of `Facts::comments`: printed already.
+    comments_printed: Vec<bool>,
     named: Vec<VarId>,
     /// (address, block) of every label that is jumped to, sorted: labels are named by address,
     /// and by block index when two share one.
@@ -85,6 +95,8 @@ pub(crate) fn print(input: &EmitInput<'_>, ast: &Ast, out: &mut String, scratch:
     tables.suffix.resize(ast.vars.len(), 0);
     tables.locals.clear();
     tables.named.clear();
+    tables.comments_printed.clear();
+    tables.comments_printed.resize(if input.options.raw { 0 } else { input.facts.comments.len() }, false);
     tables.vcalls = [0; 3];
     let facts = if input.options.raw {
         Facts { notes: input.facts.notes, size: input.facts.size, ..Facts::default() }
@@ -229,6 +241,16 @@ impl Printer<'_> {
                     self.out.push('a');
                     text::dec(self.out, u64::from(param) + 1);
                 }
+            }
+            return;
+        }
+        if let Ok(at) = self.facts.frame_names.binary_search_by_key(&object.offset, |n| n.0)
+            && text::is_identifier(self.facts.frame_names[at].1)
+        {
+            let name = self.facts.frame_names[at].1;
+            self.out.push_str(name);
+            if text::is_reserved_name(name) {
+                self.out.push('_');
             }
             return;
         }
@@ -410,6 +432,9 @@ impl Printer<'_> {
     }
 
     fn pointer_type(&mut self, pointee: u32) {
+        if let Some(spelled) = self.facts.structs.get(pointee as usize).and_then(|record| record.pointer) {
+            return self.out.push_str(spelled);
+        }
         match self.facts.structs.get(pointee as usize).filter(|record| text::is_identifier(record.name)) {
             Some(record) => {
                 self.out.push_str("struct ");
@@ -809,9 +834,30 @@ impl Printer<'_> {
         }
     }
 
+    /// The comments for the address of the statement about to print (each once).
+    fn comments(&mut self, va: Va) {
+        let comments = self.facts.comments;
+        let start = comments.partition_point(|c| c.0 < va);
+        for k in start..comments.len() {
+            if comments[k].0 != va || self.s.comments_printed.get(k).copied().unwrap_or(true) {
+                continue;
+            }
+            self.s.comments_printed[k] = true;
+            for line in comments[k].1.lines() {
+                self.begin();
+                self.out.push_str("// ");
+                self.out.push_str(line.trim_end());
+                self.out.push('\n');
+            }
+        }
+    }
+
     fn stmt(&mut self, id: StmtId, last: bool) {
         let ast = self.ast;
         let node = ast.stmts[id];
+        if !self.facts.comments.is_empty() && node.va != SYNTHETIC && !matches!(node.stmt, Stmt::Label(_)) {
+            self.comments(node.va);
+        }
         if let Stmt::Label(block) = node.stmt {
             if !ast.label_is_used(block) {
                 return;
@@ -923,6 +969,8 @@ impl Printer<'_> {
             Stmt::Switch { value, cases } => {
                 let signed = self.s.reprs.get(value.index()) == Some(&Repr::S);
                 let bits = ast.ty(value).bits();
+                let enumeration =
+                    self.enum_of(value).and_then(|e| self.input.facts.enums.get(e as usize).copied());
                 self.out.push_str("switch (");
                 self.expr(value, if signed { Want::S } else { Want::Z }, Ctx::NONE);
                 self.out.push_str(") {");
@@ -935,7 +983,10 @@ impl Printer<'_> {
                             self.out.push(' ');
                         }
                         self.out.push_str("case ");
-                        if signed && bits <= 64 {
+                        let named = enumeration.is_some_and(|e| e.spell(case_value, self.out));
+                        if named {
+                            // The case's constant by name.
+                        } else if signed && bits <= 64 {
                             let shift = 64 - bits.max(1);
                             text::signed(self.out, ((case_value << shift) as i64) >> shift);
                         } else {
@@ -1001,7 +1052,17 @@ impl Printer<'_> {
             self.expr(value, Want::F, Ctx::NONE);
         } else if self.place(addr, bits, true) {
             self.out.push_str(" = ");
-            self.expr(value, Want::Int, Ctx::NONE);
+            // A constant stored into a field of an enum's type: by name.
+            let named = match self.ast.expr(value) {
+                crate::ast::Expr::Const(imm) => self
+                    .enum_at(addr, bits)
+                    .and_then(|e| self.input.facts.enums.get(e as usize).copied())
+                    .is_some_and(|e| e.spell(imm, self.out)),
+                _ => false,
+            };
+            if !named {
+                self.expr(value, Want::Int, Ctx::NONE);
+            }
         } else if float {
             self.load(addr, bits, Want::F, Ctx::NONE);
             self.out.push_str(" = ");

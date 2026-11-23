@@ -124,6 +124,13 @@ fn title(out: &mut String, session: &Session, id: FuncId, state: State) {
                 out.push_str("; C name ");
                 comment(out, forms.ident);
             }
+            if name.source == Some(NameSource::User)
+                && let Some(old) = names.replaced_name(id).and_then(|n| Some((n.forms?, n.source)))
+            {
+                out.push_str("; replaces ");
+                comment(out, old.0.raw);
+                let _ = write!(out, " ({})", old.1.map_or("unknown", NameSource::name));
+            }
             out.push('\n');
         } else if forms.ident != forms.raw {
             out.push_str(" * C name: ");
@@ -132,6 +139,9 @@ fn title(out: &mut String, session: &Session, id: FuncId, state: State) {
         }
     }
     debug_prototype(out, session, id);
+    if let Some(user) = session.project().and_then(|b| b.func(id)) {
+        crate::project::title_lines(out, session, user);
+    }
     crate::strnames::header(out, session, id);
     let _ = writeln!(
         out,

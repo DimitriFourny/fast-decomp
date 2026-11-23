@@ -71,8 +71,8 @@ pub use ast::{
 };
 pub use check::{AstChecker, check_ast};
 pub use facts::{
-    AddressKind, CallFact, Facts, FieldFact, Names, NoNames, ParamFact, ParamLoc, ResultFact, StructFact,
-    TypeHint, UnsetArg, ValueFact, VcallFact, VptrFact,
+    AddressKind, CallFact, EnumFact, Facts, FieldFact, Names, NoNames, ParamFact, ParamLoc, ResultFact,
+    StructFact, TypeHint, UnsetArg, ValueFact, VcallFact, VptrFact,
 };
 pub use interp::AstInterp;
 pub use lower::LowerScratch;

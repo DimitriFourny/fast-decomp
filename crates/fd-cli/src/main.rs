@@ -29,12 +29,20 @@ struct Command {
     run: fn(&Args) -> Result<ExitCode, Failure>,
 }
 
+/// Positional arguments after FILE that a command takes (`annotate FILE func 0x1234`).
+fn extra_positionals(command: &Command) -> usize {
+    if command.name == "annotate" { 3 } else { 0 }
+}
+
 const JOBS: (&str, bool) = ("--jobs", true);
 const PDB: (&str, bool) = ("--pdb", true);
 const NO_DEBUG: (&str, bool) = ("--no-debug", false);
 const NO_CLASS_METADATA: (&str, bool) = ("--no-class-metadata", false);
 const NO_UNTHREAD: (&str, bool) = ("--no-unthread", false);
 const PROFILE: (&str, bool) = ("--profile", false);
+const PROJECT: (&str, bool) = ("--project", true);
+const NO_PROJECT: (&str, bool) = ("--no-project", false);
+const FORCE: (&str, bool) = ("--force", false);
 
 const COMMANDS: &[Command] = &[
     Command {
@@ -63,6 +71,9 @@ const COMMANDS: &[Command] = &[
             PDB,
             NO_DEBUG,
             NO_CLASS_METADATA,
+            PROJECT,
+            NO_PROJECT,
+            FORCE,
         ],
         run: cmd_functions,
     },
@@ -70,7 +81,17 @@ const COMMANDS: &[Command] = &[
         name: "disasm",
         usage: "disasm FILE (--function NAME | --address VA) [--jobs N]",
         about: "Disassembly of one function, block by block, with each block's end and edges.",
-        flags: &[("--function", true), ("--address", true), JOBS, PDB, NO_DEBUG, NO_CLASS_METADATA],
+        flags: &[
+            ("--function", true),
+            ("--address", true),
+            JOBS,
+            PDB,
+            NO_DEBUG,
+            NO_CLASS_METADATA,
+            PROJECT,
+            NO_PROJECT,
+            FORCE,
+        ],
         run: cmd_disasm,
     },
     Command {
@@ -88,19 +109,26 @@ const COMMANDS: &[Command] = &[
             PDB,
             NO_DEBUG,
             NO_CLASS_METADATA,
+            PROJECT,
+            NO_PROJECT,
+            FORCE,
         ],
         run: cmd_ir,
     },
     Command {
         name: "decompile",
-        usage: "decompile FILE (--function NAME | --address VA) [--verify] [--seeds N] [--addresses] [--no-unthread] [--jobs N]",
+        usage: "decompile FILE (--function NAME | --address VA) [--json] [--verify] [--seeds N] [--addresses] [--no-unthread] [--jobs N]",
         about: "Decompiles one function to C on standard output (the types and helpers it uses are\n\
                 in fd_prelude.h, which export writes). --verify runs every checker after every stage\n\
                 (--seeds N random states for the equivalence checks, default 4). --addresses ends\n\
-                every statement with the address of its machine instruction.",
+                every statement with the address of its machine instruction. --json prints one JSON\n\
+                object: the text and the facts an agent wants without parsing C (names by source,\n\
+                signature, callees and callers, strings, globals, classes, the project's facts,\n\
+                diagnostics; docs/CLI.md has the schema).",
         flags: &[
             ("--function", true),
             ("--address", true),
+            ("--json", false),
             ("--verify", false),
             ("--seeds", true),
             ("--addresses", false),
@@ -109,6 +137,9 @@ const COMMANDS: &[Command] = &[
             PDB,
             NO_DEBUG,
             NO_CLASS_METADATA,
+            PROJECT,
+            NO_PROJECT,
+            FORCE,
         ],
         run: cmd_decompile,
     },
@@ -134,6 +165,9 @@ const COMMANDS: &[Command] = &[
             PDB,
             NO_DEBUG,
             NO_CLASS_METADATA,
+            PROJECT,
+            NO_PROJECT,
+            FORCE,
         ],
         run: cmd_export,
     },
@@ -143,7 +177,7 @@ const COMMANDS: &[Command] = &[
         about: "The strings of the data index (strings.tsv's rows): those code references and, marked\n\
                 `referenced no`, plausible text found by scanning. --grep keeps the strings whose text\n\
                 contains TEXT (ignoring ASCII case). Analyses every function (no text is written).",
-        flags: &[("--grep", true), JOBS, PDB, NO_DEBUG, NO_CLASS_METADATA],
+        flags: &[("--grep", true), JOBS, PDB, NO_DEBUG, NO_CLASS_METADATA, PROJECT, NO_PROJECT, FORCE],
         run: cmd_strings,
     },
     Command {
@@ -163,6 +197,9 @@ const COMMANDS: &[Command] = &[
             PDB,
             NO_DEBUG,
             NO_CLASS_METADATA,
+            PROJECT,
+            NO_PROJECT,
+            FORCE,
         ],
         run: cmd_xrefs,
     },
@@ -174,7 +211,17 @@ const COMMANDS: &[Command] = &[
                 SUBSTR (case-insensitive); --tree prints the hierarchy as an indented tree (with\n\
                 --name: the matching classes, their bases and their derived classes). Needs no\n\
                 decompilation (docs/CLASSES.md).",
-        flags: &[("--name", true), ("--tree", false), JOBS, PDB, NO_DEBUG, NO_CLASS_METADATA],
+        flags: &[
+            ("--name", true),
+            ("--tree", false),
+            JOBS,
+            PDB,
+            NO_DEBUG,
+            NO_CLASS_METADATA,
+            PROJECT,
+            NO_PROJECT,
+            FORCE,
+        ],
         run: cmd_classes,
     },
     Command {
@@ -183,7 +230,17 @@ const COMMANDS: &[Command] = &[
         about: "One class: bases, derived classes, vtables, every slot with its function and owner,\n\
                 constructor and destructor candidates, and the functions that refer to its vtables.\n\
                 NAME is the demangled name, the C identifier or the RTTI name, exactly.",
-        flags: &[("--name", true), ("--id", true), JOBS, PDB, NO_DEBUG, NO_CLASS_METADATA],
+        flags: &[
+            ("--name", true),
+            ("--id", true),
+            JOBS,
+            PDB,
+            NO_DEBUG,
+            NO_CLASS_METADATA,
+            PROJECT,
+            NO_PROJECT,
+            FORCE,
+        ],
         run: cmd_class,
     },
     Command {
@@ -192,7 +249,7 @@ const COMMANDS: &[Command] = &[
         about: "The tables of virtual functions (vtables.tsv's rows): address point, class name when\n\
                 known, evidence, slot, function, installers. Analyses every function (no text is\n\
                 written).",
-        flags: &[JOBS, PDB, NO_DEBUG, NO_CLASS_METADATA],
+        flags: &[JOBS, PDB, NO_DEBUG, NO_CLASS_METADATA, PROJECT, NO_PROJECT, FORCE],
         run: cmd_vtables,
     },
     Command {
@@ -215,6 +272,9 @@ const COMMANDS: &[Command] = &[
             PDB,
             NO_DEBUG,
             NO_CLASS_METADATA,
+            PROJECT,
+            NO_PROJECT,
+            FORCE,
         ],
         run: cmd_bench,
     },
@@ -235,14 +295,90 @@ const COMMANDS: &[Command] = &[
             PDB,
             NO_DEBUG,
             NO_CLASS_METADATA,
+            PROJECT,
+            NO_PROJECT,
+            FORCE,
         ],
         run: cmd_selfcheck,
+    },
+    Command {
+        name: "project init",
+        usage: "project init FILE [--dir DIR] [--jobs N]",
+        about: "Creates the project of FILE: FILE.fdproj/ next to it (or DIR) with project.toml (the\n\
+                binary's name, size and SHA-256), annotations.jsonl (empty), types.h and AGENTS.md (how\n\
+                to work with the project, with examples from this binary). Every command that reads\n\
+                FILE then shows the project's names, types and comments (docs/PROJECT.md).",
+        flags: &[("--dir", true), JOBS, PDB, NO_DEBUG, NO_CLASS_METADATA],
+        run: project::cmd_init,
+    },
+    Command {
+        name: "project check",
+        usage: "project check FILE [--json] [--project DIR] [--force] [--jobs N]",
+        about: "Validates the project against FILE: every record and declaration, with its file and\n\
+                line (malformed, dangling, conflicting and shadowed records, names that collide,\n\
+                fingerprints that do not match, structures nothing anchors), and the binary's\n\
+                SHA-256. Exit code 1 when there is an error. --json: one object (docs/CLI.md).",
+        flags: &[("--json", false), PROJECT, FORCE, JOBS, PDB, NO_DEBUG, NO_CLASS_METADATA],
+        run: project::cmd_check,
+    },
+    Command {
+        name: "project status",
+        usage: "project status FILE [--json] [--project DIR] [--jobs N]",
+        about: "Counts of the project's records by kind, and coverage: functions and globals named by\n\
+                the project, by the image or its debug information, and unnamed; the types declared.",
+        flags: &[("--json", false), PROJECT, FORCE, JOBS, PDB, NO_DEBUG, NO_CLASS_METADATA],
+        run: project::cmd_status,
+    },
+    Command {
+        name: "project compact",
+        usage: "project compact FILE [--project DIR] [--force]",
+        about: "Rewrites annotations.jsonl with one line per subject (the current value of each\n\
+                property), in a stable order, without retracted and replaced records. Refuses while\n\
+                a line does not read (it would be lost) unless --force.",
+        flags: &[PROJECT, FORCE, JOBS, PDB, NO_DEBUG, NO_CLASS_METADATA],
+        run: project::cmd_compact,
+    },
+    Command {
+        name: "annotate",
+        usage: "annotate FILE (func ADDR | global ADDR | line ADDR | field STRUCT OFFSET | param FUNC N | frame FUNC OFFSET | types)\n\
+                [--name NAME] [--sig PROTOTYPE] [--type TYPE] [--comment TEXT] [--decl C] [--delete]\n\
+                [--by WHO] [--note WHY] [--json] [--dry-run]\n\
+         or: annotate FILE --batch RECORDS.jsonl [--json] [--dry-run]",
+        about: "Adds records to the project after validating them against the binary: the address is\n\
+                a function, an instruction, a global; the C reads against types.h; a name is a free\n\
+                identifier (else the error says what it collides with and suggests another). Writes\n\
+                nothing that does not validate. `types --decl \"struct X {...};\"` appends declarations to\n\
+                types.h. --batch reads one record per line (the annotations.jsonl format; `--batch -`:\n\
+                standard input): the valid ones are written, each line gets its result. --dry-run\n\
+                validates without writing. Exit code 1 when a record was refused.",
+        flags: &[
+            ("--name", true),
+            ("--sig", true),
+            ("--type", true),
+            ("--comment", true),
+            ("--decl", true),
+            ("--delete", false),
+            ("--by", true),
+            ("--note", true),
+            ("--batch", true),
+            ("--json", false),
+            ("--dry-run", false),
+            PROJECT,
+            FORCE,
+            JOBS,
+            PDB,
+            NO_DEBUG,
+            NO_CLASS_METADATA,
+        ],
+        run: project::cmd_annotate,
     },
 ];
 
 struct Args {
     command: &'static Command,
     file: String,
+    /// Positional arguments after FILE (`annotate FILE func 0x1234`).
+    rest: Vec<String>,
     flags: BTreeMap<&'static str, String>,
 }
 
@@ -282,8 +418,33 @@ impl Args {
             pdb: self.value("--pdb").map(std::path::PathBuf::from),
             no_debug: self.has("--no-debug"),
             no_class_metadata: self.has("--no-class-metadata"),
+            project_dir: self.project_dir()?,
+            project_force: self.has("--force"),
             ..Options::default()
         })
+    }
+
+    /// The project directory the command uses: `--project DIR`, else `<FILE>.fdproj` when it
+    /// holds a project; none with `--no-project`.
+    fn project_dir(&self) -> Result<Option<std::path::PathBuf>, Failure> {
+        if self.has("--no-project") {
+            if self.has("--project") {
+                return Err(usage_error("--project and --no-project exclude each other"));
+            }
+            return Ok(None);
+        }
+        if let Some(dir) = self.value("--project") {
+            let dir = std::path::PathBuf::from(dir);
+            if !dir.join(fd_pipeline::fd_project::META_FILE).exists() {
+                return Err(usage_error(format!(
+                    "--project {}: no project there (fast-decomp project init FILE creates one)",
+                    dir.display()
+                )));
+            }
+            return Ok(Some(dir));
+        }
+        let dir = fd_pipeline::fd_project::default_dir(Path::new(&self.file));
+        Ok(dir.join(fd_pipeline::fd_project::META_FILE).exists().then_some(dir))
     }
 
     fn func_options(&self) -> Result<FuncOptions, Failure> {
@@ -303,15 +464,21 @@ fn parse_number(text: &str) -> Option<u64> {
     }
 }
 
+mod agents;
+mod project;
+
 fn general_help() -> String {
     let mut s = String::from(
         "fast-decomp: a fast static decompiler for x86-64 PE and ELF images\n\nusage: fast-decomp COMMAND FILE [OPTIONS]\n\ncommands:\n",
     );
     for c in COMMANDS {
-        s.push_str(&format!("  {}\n", c.usage));
+        s.push_str(&format!("  {}\n", c.usage.replace('\n', "\n      ")));
     }
     s.push_str(
-        "\n`fast-decomp COMMAND --help` describes a command. Exit codes: 0 success, 1 the command\n\
+        "\nEvery command that reads FILE also reads its project (docs/PROJECT.md): --project DIR, else\n\
+         FILE.fdproj when it exists; --no-project reads none; --force opens a project made for\n\
+         another build of FILE.\n\
+         \n`fast-decomp COMMAND --help` describes a command. Exit codes: 0 success, 1 the command\n\
          found problems (internal errors, verification failures), 2 bad usage or input.\n",
     );
     s
@@ -327,16 +494,29 @@ enum Parsed {
 }
 
 fn parse(argv: &[String]) -> Result<Parsed, Failure> {
-    let Some(name) = argv.first() else { return Err(usage_error(general_help())) };
-    if matches!(name.as_str(), "help" | "--help" | "-h") {
+    let Some(first) = argv.first() else { return Err(usage_error(general_help())) };
+    if matches!(first.as_str(), "help" | "--help" | "-h") {
         return Ok(Parsed::Help(general_help()));
     }
+    // `project init`, `project check`...: a command of two words.
+    let (name, skip) = match (first.as_str(), argv.get(1)) {
+        ("project", Some(sub)) if !sub.starts_with('-') => (format!("project {sub}"), 2),
+        ("project", _) => {
+            return Err(usage_error(format!(
+                "project: give a subcommand: init, check, status or compact\n\n{}",
+                general_help()
+            )));
+        }
+        _ => (first.clone(), 1),
+    };
+    let name = name.as_str();
     let Some(command) = COMMANDS.iter().find(|c| c.name == name) else {
         return Err(usage_error(format!("unknown command `{name}`\n\n{}", general_help())));
     };
     let mut file = None;
+    let mut positionals = Vec::new();
     let mut flags = BTreeMap::new();
-    let mut rest = argv[1..].iter();
+    let mut rest = argv[skip..].iter();
     while let Some(arg) = rest.next() {
         if arg == "--help" || arg == "-h" {
             return Ok(Parsed::Help(command_help(command)));
@@ -365,6 +545,8 @@ fn parse(argv: &[String]) -> Result<Parsed, Failure> {
             flags.insert(flag, value);
         } else if file.is_none() {
             file = Some(arg.clone());
+        } else if positionals.len() < extra_positionals(command) {
+            positionals.push(arg.clone());
         } else {
             return Err(usage_error(format!(
                 "{name}: unexpected argument `{arg}`\n\n{}",
@@ -375,7 +557,7 @@ fn parse(argv: &[String]) -> Result<Parsed, Failure> {
     let Some(file) = file else {
         return Err(usage_error(format!("{name}: no FILE given\n\n{}", command_help(command))));
     };
-    Ok(Parsed::Run(Args { command, file, flags }))
+    Ok(Parsed::Run(Args { command, file, rest: positionals, flags }))
 }
 
 fn main() -> ExitCode {
@@ -649,7 +831,11 @@ fn cmd_decompile(args: &Args) -> Result<ExitCode, Failure> {
     let id = select(&session, args)?;
     let mut worker = session.new_worker();
     let output = session.decompile_one(id, &mut worker, &args.func_options()?);
-    out(output.text)?;
+    if args.has("--json") {
+        out(&fd_pipeline::decompile_json(&session, &output))?;
+    } else {
+        out(output.text)?;
+    }
     Ok(if output.state == State::Ok || output.state == State::SizeCutoff {
         ExitCode::SUCCESS
     } else {
@@ -900,6 +1086,12 @@ fn cmd_selfcheck(args: &Args) -> Result<ExitCode, Failure> {
         stats.states[State::SizeCutoff as usize],
         (stats.wall + stats.finish).as_secs_f64(),
     ));
+    if stats.project_reruns > 0 {
+        text.push_str(&format!(
+            "{} functions printed again with the project's structures (checked too)\n",
+            stats.project_reruns
+        ));
+    }
     text.push_str(if failures == 0 { "PASS\n" } else { "FAIL\n" });
     if profile {
         text.push_str(&profile_table(&fd_pipeline::prof::report()));

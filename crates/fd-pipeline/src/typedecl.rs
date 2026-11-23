@@ -56,12 +56,54 @@ pub(crate) fn write_views(
     types: &Types,
     records: &Records,
     classes: Option<&ClassTypes>,
+    user: Option<(&crate::project::Bound, &[Option<fd_project::ctype::RecordId>])>,
     s: &mut DeclScratch,
 ) {
+    let mut reminded: Vec<fd_project::ctype::RecordId> = Vec::new();
     for (i, view) in types.views.iter().enumerate() {
         // Several classes may print one tag (adopted from one callee): one declaration, with
         // the fields of all of them.
         if types.views[..i].iter().any(|v| v.tag == view.tag) {
+            continue;
+        }
+        // A project's structure is declared in `types.h`: a reminder of the members used here.
+        if let Some((bound, views)) = user
+            && let Some(Some(r)) = views.get(i)
+            && view.tag.class_id().is_none()
+        {
+            if reminded.contains(r) {
+                continue;
+            }
+            reminded.push(*r);
+            let store = bound.store();
+            let leaves = fd_project::ctype::layout::leaves(store, *r);
+            let mut used: Vec<String> = Vec::new();
+            for (k, same) in types.views.iter().enumerate().filter(|(k, _)| views.get(*k) == Some(&Some(*r)))
+            {
+                let _ = same;
+                for f in types.view_fields(&types.views[k]) {
+                    let name = leaves
+                        .iter()
+                        .find(|l| l.offset == u64::from(f.offset) && l.bits == f.bits)
+                        .map(|l| l.path.clone());
+                    if let Some(name) = name
+                        && !used.contains(&name)
+                    {
+                        used.push(name);
+                    }
+                }
+            }
+            out.push_str("struct ");
+            out.push_str(&fd_project::ctype::ident_of(&store.record(*r).name));
+            out.push_str("; /* the project's type (declared in types.h)");
+            for (k, name) in used.iter().take(REMINDER_FIELDS).enumerate() {
+                out.push_str(if k == 0 { "; members used here: " } else { ", " });
+                out.push_str(name);
+            }
+            if used.len() > REMINDER_FIELDS {
+                let _ = write!(out, ", … ({} in all)", used.len());
+            }
+            out.push_str(" */\n\n");
             continue;
         }
         if let (Some(class), Some(names)) = (view.tag.class_id(), classes) {
@@ -86,7 +128,10 @@ pub(crate) fn write_views(
             out.push_str("; /* likely: a class, its layout is in types.h");
             for (k, f) in s.fields.iter().take(REMINDER_FIELDS).enumerate() {
                 out.push_str(if k == 0 { "; fields used here: " } else { ", " });
-                field_name(out, f.offset, f.bits);
+                match names.user_field(ClassId(class), f.offset, f.bits) {
+                    Some((name, float)) => out.push_str(float.unwrap_or(name)),
+                    None => field_name(out, f.offset, f.bits),
+                }
             }
             if s.fields.len() > REMINDER_FIELDS {
                 let _ = write!(out, ", … ({} in all)", s.fields.len());

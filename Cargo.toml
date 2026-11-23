@@ -24,6 +24,7 @@ fd-structure = { path = "crates/fd-structure" }
 fd-emit = { path = "crates/fd-emit" }
 fd-pipeline = { path = "crates/fd-pipeline" }
 fd-names = { path = "crates/fd-names" }
+fd-project = { path = "crates/fd-project" }
 fd-testkit = { path = "crates/fd-testkit" }
 iced-x86 = { version = "=1.22.0", default-features = false, features = ["std"] }
 gimli = { version = "=0.34.0", default-features = false, features = ["read", "std"] }

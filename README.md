@@ -10,6 +10,7 @@ do), and the tool is **fast** (whole-program, parallel, no cache needed).
   where the time goes.
 - [Command line](docs/CLI.md): every command and option.
 - [C++ classes](docs/CLASSES.md): the class model, its accuracy, its API.
+- [The project](docs/PROJECT.md): names, signatures, types and comments that survive re-runs.
 
 ```sh
 cargo build --release            # target/release/fast-decomp
@@ -153,3 +154,26 @@ may be dropped, and the stack protector check passes. A function whose code visi
 flagged.
 
 License: [MIT](LICENSE).
+
+## Working with a project (for agents)
+
+What you learn about a binary goes into its **project**, `BIN.fdproj/` next to it: plain text that
+every command then shows (names, signatures, types, comments). `fast-decomp project init BIN`
+creates it with an `AGENTS.md` that explains everything with examples on that binary: read it
+first. The loop:
+
+```sh
+fast-decomp decompile BIN --address 0x14d0 --json        # the text and its facts
+fast-decomp annotate BIN func 0x14d0 --name list_sum --note "sums ->key over ->next"
+fast-decomp annotate BIN types --decl "struct Node { int32_t key @ 0x0; struct Node *next @ 0x8; };"
+fast-decomp annotate BIN func 0x14d0 --sig "int32_t list_sum(struct Node *head)"
+fast-decomp decompile BIN --function list_sum            # read again: names and types everywhere
+fast-decomp annotate BIN --batch records.jsonl           # many records in one call
+fast-decomp project check BIN                            # what does not apply, with its line
+```
+
+`annotate` validates against the binary before writing (an address that is no function says
+which function holds it; a taken name says what has it and a free one). Records are JSON lines in
+`annotations.jsonl`, the last one for a key wins; `types.h` is C with `@ offset` on members and
+`@size(N)` on structures. A record is an *assertion*: it names and types what the code does,
+never changes it — a member that does not match an access prints the access raw.

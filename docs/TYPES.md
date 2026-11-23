@@ -236,6 +236,21 @@ of SQLite compiles (`gcc -fsyntax-only -Wall`).
 vtable pointer offset, slot, the object's class, a proven receiver); a function's text declares
 no class layout, only a one-line reminder of the fields it uses (CLASSES.md section 13).
 
+## 4a. The project's structures
+
+A project ([PROJECT.md](PROJECT.md)) declares structures in C (`types.h`, field records) and
+anchors them to values (a `sig` parameter or result typed `struct Player *`, a global, a structure
+named like a class). After the type stage, `fd-pipeline/src/project.rs` (`anchor_views`) decides
+which views of the function are a project's structure (its own anchors, its callees' published
+anchors, `sig` tags, merges whose fields fit, pointer members of anchored structures); the facts
+then name the view's accesses by the structure's leaves (`p->pos.x`), keep the recovered names in
+its gaps and print the rest raw. After the whole-program merge, the components some text printed
+as a project structure are printed so everywhere (the project's pass, PROJECT.md section 6), and
+`types.h` begins with the project's types declared byte-exact under the same rule as this
+section's (packed, scalars as the unsigned integer of their width, floats as a union with their
+bits, gaps padded with the recovered fields the texts use, the size asserted). Nothing of it
+changes a view, a tag, a type record or the merge.
+
 ## 5. `Summary` additions
 
 `Summary::types: TypeShape` (72 bytes): 2 bits of `Kind` per argument slot, the slots used signed

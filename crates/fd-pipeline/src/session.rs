@@ -50,6 +50,14 @@ pub struct Options {
     /// Structure the IR as the analysis leaves it, without the CFG rewrites that undo jump
     /// threading and tail duplication (`fd_opt::unthread_structured`, OPT.md section 5).
     pub no_unthread: bool,
+    /// The project whose names, types and comments the output shows (`docs/PROJECT.md`),
+    /// already read; else `project_dir`, read at open.
+    pub project: Option<std::sync::Arc<fd_project::Project>>,
+    /// The directory of the project to read at open (the image's ABI fixes its layouts).
+    pub project_dir: Option<PathBuf>,
+    /// Apply a project that describes another binary (by address, every record unverified)
+    /// instead of refusing to open.
+    pub project_force: bool,
 }
 
 /// Per-function processing options shared by `decompile_one` and `run`.
@@ -69,6 +77,8 @@ pub enum Error {
     /// The debug information the user named cannot be used (missing, not a PDB, not the
     /// image's).
     Debug(String),
+    /// The project cannot be read, or describes another binary.
+    Project(String),
 }
 
 impl fmt::Display for Error {
@@ -77,7 +87,7 @@ impl fmt::Display for Error {
             Error::Load(e) => e.fmt(f),
             Error::Discover(e) => e.fmt(f),
             Error::ThreadPool(e) => write!(f, "cannot start the worker threads: {e}"),
-            Error::Debug(e) => f.write_str(e),
+            Error::Debug(e) | Error::Project(e) => f.write_str(e),
         }
     }
 }
@@ -124,6 +134,10 @@ pub struct Session {
     analysis: AnalysisFacts,
     /// Every name demangled, with its C identifier: built on first use.
     name_table: OnceLock<NameTable>,
+    /// The image's own names and the project's, without the names the class model and the
+    /// strings derive (which yield to the project's): what `annotate` checks a new name against,
+    /// without building the class model.
+    base_names: OnceLock<NameTable>,
     /// The demangled classes of the vtables and their C names, built with `statics`.
     classes: OnceLock<Classes>,
     /// The names of the debug information, when there is some.
@@ -169,6 +183,10 @@ pub struct Session {
     class_types: OnceLock<crate::classtypes::ClassTypes>,
     /// (parent, funclet, kind) of the funclets of the image, by parent; built on first use.
     funclets: OnceLock<Vec<(FuncId, FuncId, fd_image::FuncletKind)>>,
+    /// The project, bound to the program (`docs/PROJECT.md`).
+    project: Option<crate::project::Bound>,
+    /// The classes the project's structures are named like (`user_classes`).
+    user_classes: OnceLock<Vec<(u32, fd_project::ctype::RecordId)>>,
 }
 
 /// Loads only the image (any supported format and architecture, no discovery).
@@ -241,6 +259,9 @@ impl Session {
         let discover_cpu = cpu_before
             .zip(crate::sys::process_cpu_nanos())
             .map(|(before, after)| Duration::from_nanos(after.saturating_sub(before)));
+        let project = crate::project::open(&image, options)?.map(|(project, unverified)| {
+            crate::project::Bound::bind(project, &image, &program, abi, unverified)
+        });
         Ok(Session {
             image,
             program,
@@ -250,6 +271,7 @@ impl Session {
             pool,
             analysis,
             name_table: OnceLock::new(),
+            base_names: OnceLock::new(),
             classes: OnceLock::new(),
             debug: debug.info,
             debug_file: debug.file,
@@ -275,6 +297,8 @@ impl Session {
             class_hints: OnceLock::new(),
             vcalls: OnceLock::new(),
             funclets: OnceLock::new(),
+            project,
+            user_classes: OnceLock::new(),
         })
     }
 
@@ -324,6 +348,142 @@ impl Session {
         &self.image
     }
 
+    /// The project the session shows, bound to its program.
+    pub fn project(&self) -> Option<&crate::project::Bound> {
+        self.project.as_ref()
+    }
+
+    /// Shows `project` instead of the current one (or none): binds it and forgets what depends
+    /// on names (the name table, the class types). What a long-lived process does after a
+    /// record changes; discovery, the class model and the data statics stay.
+    pub fn set_project(&mut self, project: Option<std::sync::Arc<fd_project::Project>>, unverified: bool) {
+        self.project =
+            project.map(|p| crate::project::Bound::bind(p, &self.image, &self.program, self.abi, unverified));
+        self.name_table.take();
+        self.base_names.take();
+        self.class_types.take();
+        self.user_classes.take();
+    }
+
+    /// The image's own names and the project's (see `base_names`).
+    fn base_names(&self) -> &NameTable {
+        if let Some(full) = self.name_table.get() {
+            return full;
+        }
+        self.base_names.get_or_init(|| {
+            let mut table = NameTable::build(&self.image, &self.program, self.debug.as_ref(), &self.pool);
+            if let Some(bound) = &self.project {
+                table.add_user(&self.program, bound, &self.pool);
+            }
+            table
+        })
+    }
+
+    /// The name of function `id` among the image's own names and the project's (no class model
+    /// is built for it).
+    pub fn plain_name(&self, id: FuncId) -> String {
+        Names::new(&self.image, &self.program, self.base_names()).function(id).to_string()
+    }
+
+    /// What the project's names could not be as written (reserved, already another name's):
+    /// (line of the record, message).
+    pub fn name_issues(&self) -> &[(u32, String)] {
+        &self.base_names().user_issues
+    }
+
+    /// The C identifier a project's name gets when it is free (`Player::take_damage` →
+    /// `Player__take_damage`).
+    pub fn spell_identifier(&self, name: &str) -> String {
+        let (mut ident, mut tmp) = (String::new(), String::new());
+        fd_names::from_qualified(name, &mut ident, &mut tmp);
+        ident
+    }
+
+    /// Why identifier `ident` cannot be a new name: reserved by the text, or the name of
+    /// another function or global of the image (the owner said). `None`: it is free.
+    pub fn identifier_problem(&self, ident: &str, except: Option<Va>) -> Option<String> {
+        if !crate::cnames::usable(ident) {
+            return Some(format!(
+                "`{ident}` is a name the decompiled text uses itself (a keyword, a type, or the emitter's `v1`, `a1`, `local_18`, `sub_...`, `g_...` forms)"
+            ));
+        }
+        let table = self.base_names();
+        if !table.is_taken(ident) {
+            return None;
+        }
+        let names = Names::new(&self.image, &self.program, table);
+        for f in self.program.functions() {
+            if Some(f.entry()) == except {
+                continue;
+            }
+            if names.function_name(f.id()).forms.is_some_and(|n| n.ident == ident) {
+                return Some(format!(
+                    "`{ident}` is already the name of the function at {} ({})",
+                    f.entry(),
+                    names.function(f.id())
+                ));
+            }
+        }
+        for symbol in self.image.symbols() {
+            if Some(Va(symbol.va)) != except && names.symbol_ident(Va(symbol.va)) == Some(ident) {
+                return Some(format!("`{ident}` is already the name of the symbol at {:#x}", symbol.va));
+            }
+        }
+        if let Some(bound) = &self.project {
+            for (va, _) in bound.globals() {
+                if Some(Va(va)) != except && names.data_ident(Va(va)) == Some(ident) {
+                    return Some(format!("`{ident}` is already the project's name of the global at {va:#x}"));
+                }
+            }
+        }
+        match except {
+            Some(at)
+                if self
+                    .program
+                    .function_at(at)
+                    .is_some_and(|id| names.function_name(id).forms.is_some_and(|n| n.ident == ident)) =>
+            {
+                None
+            }
+            Some(at) if names.data_ident(at) == Some(ident) => None,
+            _ => Some(format!(
+                "`{ident}` is already the name of something in the image (an import or a data name)"
+            )),
+        }
+    }
+
+    /// One cell per function for the anchors it publishes, when the project has structures.
+    pub(crate) fn anchor_cells(&self) -> Option<Vec<OnceLock<crate::worker::AnchorList>>> {
+        self.project
+            .as_ref()
+            .filter(|b| b.record_count > 0)
+            .map(|_| (0..self.program.num_functions()).map(|_| OnceLock::new()).collect())
+    }
+
+    /// The classes of the class model a project's structure is named like (its demangled
+    /// name or its identifier): (class, structure), sorted by class.
+    pub(crate) fn user_classes(&self) -> &[(u32, fd_project::ctype::RecordId)] {
+        self.user_classes.get_or_init(|| {
+            let Some(bound) = &self.project else { return Vec::new() };
+            let index = self.class_index();
+            let mut out = Vec::new();
+            for (r, record) in bound.store().records.iter().enumerate() {
+                if record.name.is_empty() {
+                    continue;
+                }
+                let mut found = index.find(&record.name);
+                if found.is_empty() {
+                    found = index.find(&fd_project::ctype::ident_of(&record.name));
+                }
+                if let [one] = found.as_slice() {
+                    out.push((one.0, fd_project::ctype::RecordId(r as u32)));
+                }
+            }
+            out.sort_unstable();
+            out
+        })
+    }
+
     pub fn program(&self) -> &Program {
         &self.program
     }
@@ -351,6 +511,12 @@ impl Session {
     pub(crate) fn name_table(&self) -> &NameTable {
         self.name_table.get_or_init(|| {
             let mut table = NameTable::build(&self.image, &self.program, self.debug.as_ref(), &self.pool);
+            // The project's names first: they are the most trusted, and the names the class
+            // model and the strings derive take what is left (`_2` where a project's name took
+            // theirs).
+            if let Some(bound) = &self.project {
+                table.add_user(&self.program, bound, &self.pool);
+            }
             table.add_derived(&self.program, self.class_index());
             let (from_sub, from_vtable) =
                 table.add_strings(&self.program, self.string_names(), self.class_index());
@@ -409,7 +575,16 @@ impl Session {
             let taken = |name: &str| {
                 records.records.iter().any(|r| r.name.strip_prefix("struct ").unwrap_or(r.name) == name)
             };
-            crate::classtypes::ClassTypes::build(self.class_index(), &self.program, &self.names(), &taken)
+            let mut types = crate::classtypes::ClassTypes::build(
+                self.class_index(),
+                &self.program,
+                &self.names(),
+                &taken,
+            );
+            if let Some(bound) = &self.project {
+                types.set_user_fields(bound.store(), self.user_classes());
+            }
+            types
         })
     }
 
@@ -630,8 +805,14 @@ impl Session {
         let summaries: Vec<OnceLock<Summary>> =
             (0..self.program.num_functions()).map(|_| OnceLock::new()).collect();
         let rounds = Rounds::new(&schedule, &self.program);
-        let callees =
-            Callees { schedule: &schedule, summaries: &summaries, rounds: Some(&rounds), pass: Pass::Final };
+        let anchors = self.anchor_cells();
+        let callees = Callees {
+            schedule: &schedule,
+            summaries: &summaries,
+            rounds: Some(&rounds),
+            pass: Pass::Final,
+            anchors: anchors.as_deref(),
+        };
         let summaries = &summaries;
         let work = Work::Full {
             verify: options.verify,

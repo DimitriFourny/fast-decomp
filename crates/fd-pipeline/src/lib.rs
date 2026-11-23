@@ -12,10 +12,12 @@ mod context;
 mod data;
 mod debuginfo;
 mod demand;
+mod describe;
 mod facts;
 mod fixpoint;
 mod json;
 mod names;
+mod project;
 mod rerun;
 mod resolver;
 mod run;
@@ -42,10 +44,14 @@ pub use data::{
     XrefQuery, quoted, target_name, write_files as write_data_files, write_strings, write_vtables,
     write_xref_report,
 };
+pub use describe::decompile_json;
 pub use fixpoint::{FixpointStats, RecursionStats};
 pub use json::{JsonWriter, escape as json_escape};
 pub use names::{
     FuncName, FunctionName, ImportName, MAX_STRING_LEN, MIN_STRING_LEN, NameForms, NameSource, Names,
+};
+pub use project::{
+    Bound, PlacedParam, PlacedSig, UserFunc, UserGlobal, abi_of, fingerprint, spell_sig, unanchored_records,
 };
 pub use run::RunOptions;
 pub use schedule::{Pass, Schedule};
@@ -66,5 +72,6 @@ pub use fd_classes;
 pub use fd_core::{Diagnostic, Va, prof};
 pub use fd_data;
 pub use fd_discover::FuncId;
-pub use fd_image::{Arch, Format, Image};
+pub use fd_image::{Arch, Format, Image, SectionKind, SymbolKind};
 pub use fd_names;
+pub use fd_project;

@@ -1019,6 +1019,22 @@ impl Printer<'_> {
             self.natural(b, Ctx::of(prec, true));
             return self.close(parens);
         }
+        // A value of an enum's type and a constant: the constant by name.
+        if matches!(cc, IntCC::Eq | IntCC::Ne)
+            && let Expr::Const(imm) = ast.expr(b)
+            && let Some(en) = self.enum_of(a)
+            && let Some(fact) = self.input.facts.enums.get(en as usize)
+        {
+            let mut name = String::new();
+            if fact.spell(imm, &mut name) {
+                let parens = needs_parens(ctx, prec, Op::Nop);
+                self.open(parens);
+                self.expr(a, want, Ctx::of(prec, false));
+                self.out.push_str(symbol);
+                self.out.push_str(&name);
+                return self.close(parens);
+            }
+        }
         // An unsigned comparison for equality with a small negative number: the number as it is
         // written (C converts it to the unsigned type of 32 or 64 bits the comparison is in).
         if matches!(cc, IntCC::Eq | IntCC::Ne)
@@ -1036,6 +1052,49 @@ impl Printer<'_> {
             return self.close(parens);
         }
         self.binary(symbol, prec, Op::Nop, a, b, want, ctx);
+    }
+
+    /// The enum (index in `Facts::enums`) whose type `e` has: an input of that type, a field
+    /// of that type, through extensions and truncations.
+    pub(crate) fn enum_of(&self, mut e: ExprId) -> Option<u32> {
+        let ast = self.ast;
+        let facts = self.input.facts;
+        if facts.enums.is_empty() {
+            return None;
+        }
+        for _ in 0..4 {
+            match ast.expr(e) {
+                Expr::Op { op: Op::Trunc | Op::ZExt | Op::SExt, args, .. } => e = args[0],
+                Expr::Var(var) => {
+                    let crate::ast::VarKind::Input(reg) = ast.vars[var].kind else { return None };
+                    let at = facts.enum_inputs.binary_search_by_key(&reg, |x| x.0).ok()?;
+                    return Some(facts.enum_inputs[at].1);
+                }
+                Expr::Load(addr) => return self.enum_at(addr, ast.ty(e).bits()),
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// The enum whose type the field of `bits` bits at `addr` has.
+    pub(crate) fn enum_at(&self, addr: ExprId, bits: u32) -> Option<u32> {
+        let ast = self.ast;
+        let (var, offset) = match ast.expr(addr) {
+            Expr::Var(var) => (var, 0),
+            Expr::Op { op: Op::Add, args, .. } => match (ast.expr(args[0]), ast.expr(args[1])) {
+                (Expr::Var(var), Expr::Const(offset)) => (var, offset),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let VarClass::Pointer(index) = ast.vars[var].class else { return None };
+        self.input
+            .facts
+            .enum_fields
+            .iter()
+            .find(|f| f.0 == index && u64::from(f.1) == offset && u32::from(f.2) == bits)
+            .map(|f| f.3)
     }
 
     fn float_op(&mut self, id: ExprId, op: Op, kind: u8, args: [ExprId; 3], ctx: Ctx) {
@@ -1358,10 +1417,24 @@ impl Printer<'_> {
             .any(|f| u64::from(f.offset) == offset && u32::from(f.bits) == bits && f.float);
         if float && emit {
             self.var_name(var);
-            self.out.push_str("->f0x");
-            text::hex_digits(self.out, offset);
-            self.out.push_str("_f");
-            text::dec(self.out, u64::from(bits));
+            let named = record
+                .fields
+                .iter()
+                .find(|f| u64::from(f.offset) == offset && u32::from(f.bits) == bits && f.float)
+                .and_then(|f| f.float_name)
+                .filter(|name| text::is_member_path(name));
+            match named {
+                Some(name) => {
+                    self.out.push_str("->");
+                    self.out.push_str(name);
+                }
+                None => {
+                    self.out.push_str("->f0x");
+                    text::hex_digits(self.out, offset);
+                    self.out.push_str("_f");
+                    text::dec(self.out, u64::from(bits));
+                }
+            }
         }
         float
     }
@@ -1376,7 +1449,7 @@ impl Printer<'_> {
         }
         self.var_name(var);
         self.out.push_str("->");
-        match field.name.filter(|name| text::is_identifier(name)) {
+        match field.name.filter(|name| text::is_member_path(name)) {
             Some(name) => self.out.push_str(name),
             None => {
                 self.out.push_str("f0x");

@@ -22,6 +22,7 @@ fd-emit.workspace = true
 fd-data.workspace = true
 fd-classes.workspace = true
 fd-names.workspace = true
+fd-project.workspace = true
 # The decoder and the Intel-syntax formatter, for `Session::disassemble`.
 iced-x86 = { workspace = true, features = ["decoder", "intel"] }
 rayon.workspace = true

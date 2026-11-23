@@ -31,6 +31,10 @@ pub enum TypeHint {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct StructFact<'a> {
     pub name: &'a str,
+    /// The full spelling of a pointer to it when it is no structure the text can name with
+    /// `struct name *` (`const char *`, `int32_t **`: a project's type, `docs/PROJECT.md`). Such
+    /// an entry has no fields; the pointer prints with this type and nothing else changes.
+    pub pointer: Option<&'a str>,
     /// Sorted by offset.
     pub fields: &'a [FieldFact<'a>],
     /// The vtable pointers of a C++ class layout (CLASSES.md part 2), by offset.
@@ -69,8 +73,11 @@ pub struct VcallFact {
 pub struct FieldFact<'a> {
     pub offset: u32,
     pub bits: u16,
-    /// `None` prints `f0x<offset>_<bits>`.
+    /// `None` prints `f0x<offset>_<bits>`. A member path of a project's structure is allowed
+    /// (`pos.x`, `items[2].count`): the declaration must have that member at that offset.
     pub name: Option<&'a str>,
+    /// The name of the float member (with `float`): `None` prints `f0x<offset>_f<bits>`.
+    pub float_name: Option<&'a str>,
     /// The function reads and writes the field (32 or 64 bits, unnamed) as a `float`/`double`:
     /// its declaration has a floating-point member over the same bytes, `f0x<offset>_f<bits>`,
     /// which the text uses where it wants a float.
@@ -182,6 +189,64 @@ pub struct Facts<'a> {
     pub variadic: bool,
     /// The function's size in bytes, for the header comment.
     pub size: Option<u64>,
+    /// Comments to print above the first statement that carries each address, sorted by
+    /// address (a project's `line` records). A comment may hold several lines.
+    pub comments: &'a [(Va, &'a str)],
+    /// Names of frame objects by their offset from the stack pointer at entry, sorted (a
+    /// project's names for `local_18`).
+    pub frame_names: &'a [(i64, &'a str)],
+    /// Enums whose constants print by name where a value has their type (a project's enum).
+    pub enums: &'a [EnumFact<'a>],
+    /// Inputs (the register at entry) of an enum's type: (register, index in `enums`), sorted.
+    pub enum_inputs: &'a [(RegId, u32)],
+    /// Fields of an enum's type: (index in `structs`, offset, bits, index in `enums`), sorted.
+    pub enum_fields: &'a [(u32, u32, u16, u32)],
+}
+
+/// An enum: its constants by value. A comparison for equality of a value of its type with a
+/// constant, and a switch's case labels on one, print the constant's name (`mode == MODE_RUN`),
+/// or for a `flags` enum the names whose values combine into it (`(A | C)`). Only names whose
+/// value is in `0..=i32::MAX` are used: in C they are `int` constants, which convert to the
+/// compared type with the same value.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct EnumFact<'a> {
+    /// Sorted by value; the first name of a value is used.
+    pub values: &'a [(u64, &'a str)],
+    pub flags: bool,
+}
+
+impl EnumFact<'_> {
+    /// The name of `value`, or for a flags enum the names that make it, separated by ` | `.
+    pub fn spell(&self, value: u64, out: &mut String) -> bool {
+        if value > i32::MAX as u64 {
+            return false;
+        }
+        if let Ok(at) = self.values.binary_search_by_key(&value, |v| v.0) {
+            let first = self.values.partition_point(|v| v.0 < self.values[at].0);
+            out.push_str(self.values[first].1);
+            return true;
+        }
+        if !self.flags || value == 0 {
+            return false;
+        }
+        // The largest flags first, each once, covering exactly the value.
+        let mut rest = value;
+        let mut parts: Vec<&str> = Vec::new();
+        for &(v, name) in self.values.iter().rev() {
+            if v != 0 && v <= i32::MAX as u64 && rest & v == v {
+                rest &= !v;
+                parts.push(name);
+            }
+        }
+        if rest != 0 || parts.len() < 2 {
+            return false;
+        }
+        parts.reverse();
+        out.push('(');
+        out.push_str(&parts.join(" | "));
+        out.push(')');
+        true
+    }
 }
 
 impl<'a> Facts<'a> {

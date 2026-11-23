@@ -409,7 +409,7 @@ fn write_layout(
     if let Some(b) = types.primary_base(c) {
         let _ = write!(out, " FD_FIELDS_{}", types.tag(b));
     }
-    write_region(out, table, types, records, lanes, inside, start, end, "_pad", " \\\n", 1);
+    write_region(out, table, types, records, lanes, c, inside, start, end, "_pad", " \\\n", 1);
     out.push('\n');
     let overlays = types.overlays(c);
     let size = layouts.struct_size(types, c, 0);
@@ -426,7 +426,7 @@ fn write_layout(
             let at = layouts.size[c.index()].unwrap_or(first.offset).min(first.offset);
             let last = beyond.iter().map(ClassField::end).max().unwrap_or(at);
             let _ = write!(out, "        struct __attribute__((packed)) {{ uint8_t _beyond_size[{at}];");
-            write_region(out, table, types, records, lanes, beyond, at, last, "_xpad", "\n", 3);
+            write_region(out, table, types, records, lanes, c, beyond, at, last, "_xpad", "\n", 3);
             out.push_str("\n        };\n");
         }
         for o in overlays {
@@ -452,6 +452,7 @@ fn write_region(
     types: &ClassTypes,
     records: &Records,
     lanes: &[(u32, Option<ClassId>)],
+    class: ClassId,
     fields: &[ClassField],
     start: u32,
     end: u32,
@@ -481,7 +482,21 @@ fn write_region(
         }
     };
     if ends.len() <= 1 {
-        write_lane(out, table, types, records, lanes, fields, &lane_of, 0, start, end, (pad, 0), &line);
+        write_lane(
+            out,
+            table,
+            types,
+            records,
+            lanes,
+            class,
+            fields,
+            &lane_of,
+            0,
+            start,
+            end,
+            (pad, 0),
+            &line,
+        );
         return;
     }
     line(out, 0);
@@ -496,6 +511,7 @@ fn write_region(
             types,
             records,
             lanes,
+            class,
             fields,
             &lane_of,
             lane,
@@ -518,6 +534,7 @@ fn write_lane(
     types: &ClassTypes,
     records: &Records,
     lanes: &[(u32, Option<ClassId>)],
+    class: ClassId,
     fields: &[ClassField],
     lane_of: &[usize],
     lane: usize,
@@ -553,21 +570,29 @@ fn write_lane(
         let lane = (f.bits == 64 && !float)
             .then(|| lanes.binary_search_by_key(&f.offset, |l| l.0).ok().and_then(|i| lanes[i].1))
             .flatten();
+        // The project's name of the field (a structure named like the class).
+        let user = types.user_field(class, f.offset, f.bits);
+        let float = float || user.is_some_and(|u| u.1.is_some());
         if float || lane.is_some() {
             out.push_str("union { ");
         }
         out.push_str(ty);
         out.push(' ');
-        field_name(out, f.offset, f.bits);
+        match user {
+            Some((name, _)) => out.push_str(name),
+            None => field_name(out, f.offset, f.bits),
+        }
         out.push(';');
         if float {
-            let _ = write!(
-                out,
-                " {} f0x{:x}_f{}; }};",
-                if f.bits == 32 { "float" } else { "double" },
-                f.offset,
-                f.bits
-            );
+            let flt = if f.bits == 32 { "float" } else { "double" };
+            match user.and_then(|u| u.1) {
+                Some(name) => {
+                    let _ = write!(out, " {flt} {name}; }};");
+                }
+                None => {
+                    let _ = write!(out, " {flt} f0x{:x}_f{}; }};", f.offset, f.bits);
+                }
+            }
         }
         if let Some(class) = lane {
             let _ = write!(out, " struct {} *f0x{:x}_p; }};", types.tag(class), f.offset);

@@ -64,6 +64,15 @@ resolver); the escape rule is the default (whole frame). The functions discovery
 `Thunk::JumpRax` go to the lifter as `LiftOptions::through_rax` (calls of them are calls through
 `rax`, MSVC.md).
 
+**The project** ([PROJECT.md](PROJECT.md), `project.rs`). `Options::project_dir` (or an already
+read `Options::project`) names a project; `open` reads it (`fd_project::Project::load`, with the
+image's ABI), checks the image's size and quick hash against it (another binary is
+`Error::Project` unless `Options::project_force`) and binds it to the program (`Bound`: the
+records by function, global and instruction, the signatures placed on the ABI, the fingerprints
+checked, the `sig` tags). The name table takes its names first (`NameTable::add_user`).
+`Session::set_project` rebinds a changed project and forgets the name table and the class types:
+what a long-lived process needs (PROJECT.md section 13).
+
 ## The per-function pipeline (`worker.rs`)
 
 ```
@@ -99,6 +108,19 @@ sites (`FuncOutput::vcalls`) are indexed after the bottom-up pass (`Session::vca
 site whose printed arguments differ from its implementations' parameters puts its function into
 the second pass (with `Worker::virtual_args`), and after the data files the sink adds each
 method's virtual callers to its header (`Sink::annotate`).
+
+**The project's facts** (`project.rs`, `facts.rs`). After the type stage the worker decides
+which structure views are the project's (`Worker::anchor`, phase `types.project`: the function's
+own anchors, its callees' published ones from `Callees::anchors` (only callees outside its
+call-graph component), the `sig` tags, merges that fit, pointer members) and publishes its anchored
+tags beside its summary. The emitter's facts get the project's signature, parameter names and
+types, structure members, frame names, line comments and enums (`facts::UserCtx`); after the text
+the header gets the ` * asserted (project): …` and ` * project: …` lines (what could not apply).
+After the structure merge a run over every function prints again, with `Worker::user_tags`, the
+functions whose views belong to a component some text printed as a project structure but whose
+own text did not (`run::project_reruns`, `Session::project_pass`, the second pass's demand and
+flow values reproduced; `RunStats::project_reruns`), and `types.h` begins with the project's types
+(`project::user_declarations`).
 
 **Data** ([DATA.md](DATA.md), `data.rs`). A run (and `decompile_one`, `ir_text`) builds the
 image's `fd_data::View` and, once per session, its `Statics` (string runs, vtable runs) before

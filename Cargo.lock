@@ -181,6 +181,7 @@ dependencies = [
  "fd-libdata",
  "fd-names",
  "fd-opt",
+ "fd-project",
  "fd-structure",
  "fd-testkit",
  "fd-x86",
@@ -190,6 +191,10 @@ dependencies = [
  "rayon",
  "rustc-hash",
 ]
+
+[[package]]
+name = "fd-project"
+version = "0.1.0"
 
 [[package]]
 name = "fd-structure"
