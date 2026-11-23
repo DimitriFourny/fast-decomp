@@ -548,7 +548,16 @@ impl Session {
             let taken = |name: &str| {
                 records.records.iter().any(|r| r.name.strip_prefix("struct ").unwrap_or(r.name) == name)
             };
-            crate::classtypes::ClassTypes::build(self.class_index(), &self.program, &self.names(), &taken)
+            let mut types = crate::classtypes::ClassTypes::build(
+                self.class_index(),
+                &self.program,
+                &self.names(),
+                &taken,
+            );
+            if let Some(bound) = &self.project {
+                types.set_user_fields(bound.store(), self.user_classes());
+            }
+            types
         })
     }
 

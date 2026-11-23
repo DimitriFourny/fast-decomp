@@ -54,6 +54,11 @@ pub(crate) struct ClassTypes {
     /// (RTTI record address, class), sorted.
     type_infos: Vec<(u64, ClassId)>,
     text: String,
+    /// The project's names of class fields (`docs/PROJECT.md`, "Anchors": a structure named like
+    /// a class): (class, offset, bits, name, float member's name), sorted. A class's own
+    /// structure names its fields; a base without one takes the names its derived classes'
+    /// structures agree on (the base's members are theirs).
+    user_fields: Vec<(u32, u32, u16, Box<str>, Option<Box<str>>)>,
 }
 
 impl ClassTypes {
@@ -293,6 +298,79 @@ impl ClassTypes {
     /// Whether class `c`'s layout starts with a vtable pointer.
     pub(crate) fn is_polymorphic(&self, c: ClassId) -> bool {
         self.polymorphic.get(c.index()).copied().unwrap_or(false)
+    }
+
+    /// Sets the project's names of class fields from the structures named like classes.
+    pub(crate) fn set_user_fields(
+        &mut self,
+        store: &fd_project::ctype::TypeStore,
+        classes: &[(u32, fd_project::ctype::RecordId)],
+    ) {
+        use fd_project::ctype::layout::{LeafKind, leaves};
+        type Entry = (u32, u32, u16, Box<str>, Option<Box<str>>);
+        let mut own: Vec<Entry> = Vec::new();
+        for &(c, r) in classes {
+            for leaf in leaves(store, r) {
+                let (Ok(offset), true) = (u32::try_from(leaf.offset), leaf.path.len() < 512) else {
+                    continue;
+                };
+                let float = leaf.kind == LeafKind::Float && !leaf.path.ends_with(']');
+                let (int, flt) = if float {
+                    let (parent, last) =
+                        leaf.path.rsplit_once('.').map_or(("", leaf.path.as_str()), |(p, l)| (p, l));
+                    let lane = fd_project::ctype::render::lane_name(last, &[]);
+                    let lane = if parent.is_empty() { lane } else { format!("{parent}.{lane}") };
+                    (lane, Some(leaf.path.clone().into_boxed_str()))
+                } else {
+                    (leaf.path.clone(), None)
+                };
+                own.push((c, offset, leaf.bits, int.into_boxed_str(), flt));
+            }
+        }
+        own.sort();
+        own.dedup_by(|a, b| (a.0, a.1, a.2) == (b.0, b.1, b.2));
+        // Bases without a structure of their own: the names their derived classes agree on.
+        let with_own: Vec<u32> = classes.iter().map(|c| c.0).collect();
+        let mut derived: Vec<(u32, u32, u16, Box<str>, Option<Box<str>>)> = Vec::new();
+        for e in &own {
+            let mut b = self.primary_base(ClassId(e.0));
+            for _ in 0..64 {
+                let Some(base) = b else { break };
+                if with_own.contains(&base.0) {
+                    break;
+                }
+                derived.push((base.0, e.1, e.2, e.3.clone(), e.4.clone()));
+                b = self.primary_base(base);
+            }
+        }
+        derived.sort();
+        let mut agreed: Vec<Entry> = Vec::new();
+        for group in derived.chunk_by(|a, b| (a.0, a.1, a.2) == (b.0, b.1, b.2)) {
+            if group.iter().all(|g| g.3 == group[0].3 && g.4 == group[0].4) {
+                agreed.push(group[0].clone());
+            }
+        }
+        own.extend(agreed);
+        own.sort();
+        self.user_fields = own;
+    }
+
+    /// The project's name of the field of `bits` bits at `offset` of class `c` (or of the base
+    /// that holds it): (the integer member's name, the float member's name).
+    pub(crate) fn user_field(&self, c: ClassId, offset: u32, bits: u16) -> Option<(&str, Option<&str>)> {
+        if self.user_fields.is_empty() {
+            return None;
+        }
+        let mut class = Some(c);
+        for _ in 0..64 {
+            let k = class?;
+            if let Ok(i) = self.user_fields.binary_search_by(|e| (e.0, e.1, e.2).cmp(&(k.0, offset, bits))) {
+                let e = &self.user_fields[i];
+                return Some((&e.3, e.4.as_deref()));
+            }
+            class = self.primary_base(k);
+        }
+        None
     }
 
     pub(crate) fn primary_base(&self, c: ClassId) -> Option<ClassId> {

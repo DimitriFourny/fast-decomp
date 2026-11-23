@@ -128,7 +128,10 @@ pub(crate) fn write_views(
             out.push_str("; /* likely: a class, its layout is in types.h");
             for (k, f) in s.fields.iter().take(REMINDER_FIELDS).enumerate() {
                 out.push_str(if k == 0 { "; fields used here: " } else { ", " });
-                field_name(out, f.offset, f.bits);
+                match names.user_field(ClassId(class), f.offset, f.bits) {
+                    Some((name, float)) => out.push_str(float.unwrap_or(name)),
+                    None => field_name(out, f.offset, f.bits),
+                }
             }
             if s.fields.len() > REMINDER_FIELDS {
                 let _ = write!(out, ", … ({} in all)", s.fields.len());

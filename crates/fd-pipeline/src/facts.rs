@@ -379,13 +379,21 @@ impl FactBuffers {
                 {
                     continue;
                 }
-                let name = self.push_name(|out| match field.name {
-                    Some(name) => out.push_str(name),
-                    None => field_name(out, field.offset, field.bits),
+                // A class whose structure the project declares names its fields.
+                let user =
+                    class.zip(classes).and_then(|(c, cx)| cx.types.user_field(c, field.offset, field.bits));
+                let name = self.push_name(|out| match (user, field.name) {
+                    (Some((name, _)), _) => out.push_str(name),
+                    (None, Some(name)) => out.push_str(name),
+                    (None, None) => field_name(out, field.offset, field.bits),
                 });
-                let float =
-                    field.kind == Kind::Float && field.name.is_none() && matches!(field.bits, 32 | 64);
-                self.fields.push((field.offset, field.bits, name, float, None));
+                let float_name = user.and_then(|u| u.1).map(|f| self.push_name(|out| out.push_str(f)));
+                let float = float_name.is_some()
+                    || field.kind == Kind::Float
+                        && field.name.is_none()
+                        && user.is_none()
+                        && matches!(field.bits, 32 | 64);
+                self.fields.push((field.offset, field.bits, name, float, float_name));
             }
             self.structs.push((name, (f0, self.fields.len() as u32 - f0), class, None));
         }
