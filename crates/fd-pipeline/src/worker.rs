@@ -294,12 +294,19 @@ impl Worker {
         }
     }
 
-    /// A fresh worker that keeps the unlifted counts of this one.
+    /// A fresh worker that keeps the unlifted counts of this one, and the inputs the driver set
+    /// for the next function (`virtual_args`, `flow_values`: `run` rebuilds before processing
+    /// it, after a huge function; losing them made the second pass's texts depend on which
+    /// function the thread had processed before).
     fn rebuild(&mut self) {
         let mut carried = std::mem::take(&mut self.carried_unlifted);
         carried.extend_from_slice(self.lift.unlifted());
+        let virtual_args = std::mem::take(&mut self.virtual_args);
+        let flow_values = std::mem::take(&mut self.flow_values);
         *self = Worker::new();
         self.carried_unlifted = carried;
+        self.virtual_args = virtual_args;
+        self.flow_values = flow_values;
     }
 
     /// Appends the instructions that became `Unknown` since this worker was created, per
