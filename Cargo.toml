@@ -6,6 +6,9 @@ members = ["crates/*"]
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
+description = "A static decompiler for whole x86-64 PE and ELF programs, producing C-like pseudocode"
+keywords = ["decompiler", "reverse-engineering", "x86-64", "disassembler", "binary-analysis"]
+categories = ["command-line-utilities", "development-tools"]
 
 # Versions are pinned once here; crates use `name.workspace = true`.
 # Adding a dependency: pure Rust, permissive license, justified in the commit message.

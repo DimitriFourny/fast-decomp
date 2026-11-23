@@ -15,7 +15,8 @@ blocks of a page are handled in order:
 - any block right after `<!-- output: COMMAND -->`: COMMAND is run (bash, in the page's
   directory; `$PREV` names a file holding the previous block) and the block must appear in its
   output: its lines consecutively (indentation aside), a line `...` standing for any number of
-  lines and `...` inside a line for any text.
+  lines, `...` inside a line for any text, and a line `$ command` (the command shown above its
+  output) for a gap as well.
 - `<!-- run: COMMAND -->` runs COMMAND (setup the page does not show); `<!-- skip: why -->`
   before a block skips it.
 
@@ -80,7 +81,8 @@ def appears(block, output):
     while want and not want[-1].strip():
         want.pop()
     have = output.split("\n")
-    pats = [None if w.strip() == "..." else line_pattern(w) for w in want]
+    # `$ command` lines show the command that printed the output: they stand for a gap too.
+    pats = [None if w.strip() == "..." or w.startswith("$ ") else line_pattern(w) for w in want]
     memo = {}
 
     def match(p, o):

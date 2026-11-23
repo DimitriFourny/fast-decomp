@@ -1,7 +1,7 @@
 # fast-decomp: the command-line tool
 
 `crates/fd-cli` builds the `fast-decomp` binary on top of `fd-pipeline` ([PIPELINE.md](../internals/PIPELINE.md)).
-Arguments are parsed by hand (thirteen commands with a few flags each; no dependency).
+Arguments are parsed by hand (no dependency).
 
 ```sh
 cargo build --release -p fd-cli          # target/release/fast-decomp
@@ -53,6 +53,7 @@ symbols, function hints by source, debug pointers (PDB, build id, debuglink, Mac
 loader warnings; for x86-64 images also the discovery counters and the debug names read
 (`debug names  pdb from …/sqlite-pe-O2.pdb: 890 functions (481 with parameters), 185 data`).
 
+<!-- output-corpus: fast-decomp info "$FD_CORPUS/bin/sqlite-gcc-O2" -->
 ```
 $ fast-decomp info bin/sqlite-gcc-O2
 format       Elf, X86_64, ABI SysV
@@ -63,15 +64,19 @@ entry        0xa570 (Main)
 imports      68 from 1 libraries
   libc.so.6: 65
   (no library recorded): 3
+exports      0
 symbols      1857
 hints        Symbol 1637, EhFrame 1633
 build id     12931876ed5d567fbe715cf7e260292faa64f180
+dwarf        no
 
 functions    1646 (0 noreturn, 42 import thunks), 46340 blocks, 214508 instructions
-jump tables  48 (0 with a heuristic bound); unresolved indirect jumps 55
+jump tables  48 (0 with a heuristic bound); unresolved indirect jumps 0
+...
 ```
 
-Mach-O arm64 images are described; their functions are not discovered yet.
+Mach-O arm64 images are described; their functions are not discovered (AArch64 is not
+decompiled).
 
 ## functions
 
@@ -92,6 +97,7 @@ position its role and the counts behind it: paths, line numbers, strings, functi
 distinct values), after the synthetic classes (`class_<hex>`) whose methods' qualified string
 names agree on a class name. JSON adds `c_name`, `demangled`, `short`, `source`, `source_file`.
 
+<!-- output-big: fast-decomp functions "$FD_CORPUS/big/godot-win64.exe" --source scene/gui/control.cpp -->
 ```
 $ fast-decomp functions big/godot-win64.exe --source scene/gui/control.cpp
 address	size	instructions	name	flags	c_name	demangled	source	source_file
@@ -100,16 +106,25 @@ address	size	instructions	name	flags	c_name	demangled	source	source_file
 ...
 ```
 
+<!-- output-corpus: fast-decomp functions "$FD_CORPUS/bin/sqlite-gcc-O2" --name sqlite3_open -->
 ```
 $ fast-decomp functions bin/sqlite-gcc-O2 --name sqlite3_open
-address	size	instructions	name	flags	c_name	demangled	source
-0xb0170	12	3	sqlite3_open		sqlite3_open	sqlite3_open	symbol
-0xb0180	5	1	sqlite3_open_v2		sqlite3_open_v2	sqlite3_open_v2	symbol
-0xb0190	355	100	sqlite3_open16		sqlite3_open16	sqlite3_open16	symbol
+address	size	instructions	name	flags	c_name	demangled	source	source_file
+0xb0170	12	3	sqlite3_open		sqlite3_open	sqlite3_open	symbol	-
+0xb0180	5	1	sqlite3_open_v2		sqlite3_open_v2	sqlite3_open_v2	symbol	-
+0xb0190	355	100	sqlite3_open16		sqlite3_open16	sqlite3_open16	symbol	-
+```
+
+<!-- output-corpus: fast-decomp functions "$FD_CORPUS/small/cpp-gcc-O2" --name rect:: -->
+```
 $ fast-decomp functions small/cpp-gcc-O2 --name rect::
-address	size	instructions	name	flags	c_name	demangled	source
-0x3a60	11	3	_ZNK4Rect4areaEv		Rect__area	Rect::area() const	symbol
+address	size	instructions	name	flags	c_name	demangled	source	source_file
+0x3a60	11	3	_ZNK4Rect4areaEv		Rect__area	Rect::area() const	symbol	-
 ...
+```
+
+<!-- output-corpus: fast-decomp functions "$FD_CORPUS/small/m-gcc-O2" --json --name abort -->
+```
 $ fast-decomp functions small/m-gcc-O2 --json --name abort
 [
   {
@@ -117,6 +132,10 @@ $ fast-decomp functions small/m-gcc-O2 --json --name abort
     "size": 6,
     "instructions": 1,
     "name": "abort",
+    "c_name": "abort",
+    "demangled": "abort",
+    "short": "abort",
+    "source": "import",
     "flags": [
       "noreturn",
       "import-thunk"
@@ -131,6 +150,7 @@ $ fast-decomp functions small/m-gcc-O2 --json --name abort
 range, its instructions (bytes and Intel syntax, call targets named), how it ends and its
 successor edges.
 
+<!-- output-corpus: fast-decomp disasm "$FD_CORPUS/small/m-gcc-O2" --function classify -->
 ```
 $ fast-decomp disasm small/m-gcc-O2 --function classify
 ; classify @ 0x15e0
@@ -152,6 +172,7 @@ IR of one function in `fd-ir`'s text form ([IR.md](../internals/IR.md) section 5
 numbers have gaps, the function is not compacted). `--addresses` keeps the `; @0x…` provenance
 of every instruction.
 
+<!-- output-corpus: fast-decomp ir "$FD_CORPUS/small/m-gcc-O2" --function smod7 -->
 ```
 $ fast-decomp ir small/m-gcc-O2 --function smod7
 func @0x1840 isa=x86-64 form=ssa {
@@ -168,40 +189,59 @@ b0:
 
 `decompile FILE (--function NAME | --address VA) [--exact | --local] [--json] [--verify] [--seeds N] [--addresses] [--no-unthread]`: one
 function to standard output, exactly the text `export` writes for it when the whole program is
-analysed first: with `--exact`, and by default when the image has at most 25,000 functions (about
-a second). With `--local` (and by default on larger images) only the function and its callees are
+analysed first: with `--exact`, and by default when the image has at most 25,000 functions
+(under a second on SQLite). With `--local` (and by default on larger images) only the function and its callees are
 analysed: what the whole program decides (return and kind demand from the callers, the class
 flow, structures shared across functions, the project's anchors elsewhere, the virtual callers'
 lines) is missing, and the header says so (` * text: local (this function and its callees only):
 ...`); `--json` has `exact`. A session (`serve`, below) prints the exact text in milliseconds
-after analysing once. The text: a C comment header (calls,
-tail calls, structure counters, the premises the stack analysis used, diagnostics), then the
-function in C from `fd-emit` ([EMIT.md](../internals/EMIT.md)), in the raw presentation (no analysis facts
-yet: inputs named after registers, register snapshots at calls and returns). The types and
+after analysing once. The text: a C comment header (how the function was found, its state,
+calls, tail calls, structure counters, the premises the stack analysis used, the signature with
+its evidence and the summary's register sets, strings, globals, class roles, diagnostics), the
+structures the function uses, then the function in C from `fd-emit`
+([EMIT.md](../internals/EMIT.md)) with the analysis's facts: parameters, call arguments and
+results, types, `likely` marks ([reading the output](../guide/reading-output.md)). The types and
 helpers it uses are in `fd_prelude.h`, which `export` writes. `--addresses` ends every statement
 with `// 0x…`, the address of its machine instruction.
 
+<!-- output-corpus: fast-decomp decompile "$FD_CORPUS/small/m-gcc-O2" --function list_sum -->
 ```
 $ fast-decomp decompile small/m-gcc-O2 --function list_sum
 /* list_sum @ 0x14d0
  * 29 bytes, 5 blocks, 10 instructions; found by Symbol (High confidence); state ok
  * structure: 2 ifs, 0 switches, 1 loops, 0 gotos, 0 labels
- * body: C, raw presentation (types and helpers: fd_prelude.h)
+ * interface:
+ *   signature: i32@rax list_sum(i64 a0@rdi)  [parameters proven; result likely]
+ *   summary: reads {rdi}; writes {rax}; preserves {rcx, rdx, rsi, r8, r9, r10, r11, xmm0, ...}
+ * body: C (types and helpers: fd_prelude.h)
  */
-// 0x14d0 list_sum (29 bytes)
-uint64_t list_sum(uint64_t rdi)
-{
-    uint64_t v1;
+struct s_14d0_0 { /* likely: the fields this function accesses */
+    uint32_t f0x0_32;
+    uint8_t _pad_0x4[4];
+    uint64_t f0x8_64; /* struct s_14d0_0 * */
+} __attribute__((packed));
+_Static_assert(sizeof(struct s_14d0_0) == 16, "");
 
-    if (rdi == 0) {
-        return /*rax*/ 0;
+// 0x14d0 list_sum (29 bytes)
+// likely: the result (heuristic)
+int32_t list_sum(struct s_14d0_0 *a1)
+{
+    uint32_t v1, v2;
+
+    if (a1 == NULL) {
+        return 0;
     }
     v1 = 0;
-    do {
-        v1 = (uint64_t)((uint32_t)v1 + *(uint32_t *)rdi);
-        rdi = *(uint64_t *)(rdi + 8);
-    } while (rdi != 0);
-    return /*rax*/ v1;
+    for (;;) {
+        v2 = v1 + a1->f0x0_32;
+        a1 = (struct s_14d0_0 *)a1->f0x8_64;
+        if (a1 != NULL) {
+            v1 = v2;
+        } else {
+            break;
+        }
+    }
+    return v2;
 }
 ```
 
@@ -339,9 +379,10 @@ written) with `--exact` or on images of at most 25,000 functions, else local, sa
 
 A summary line goes to standard error:
 
+<!-- output-corpus: fast-decomp export "$FD_CORPUS/bin/sqlite-gcc-O2" --out sqlite-export 2>&1 -->
 ```
-$ fast-decomp export big/godot-win64.exe --out godot --jobs 6
-fast-decomp: 138419 functions in 15.52 s (10243 functions/s), 862367147 bytes written, peak RSS 770 MB; 0 internal errors, 0 verify failures, 0 size cut-offs
+$ fast-decomp export bin/sqlite-gcc-O2 --out sqlite-export
+fast-decomp: 1646 functions in ... s (... functions/s), 12686608 bytes written, peak RSS ... MB; 0 internal errors, 0 verify failures, 0 size cut-offs
 ```
 
 The files are byte-identical for any `--jobs`.
@@ -390,6 +431,7 @@ classes (identical code; owner ambiguous): A slot 3, B slot 7, …`), `vtable sl
 `vtables` it analyses every function (summary-only, no text) to build the index: about the time
 of a `bench` without the structuring and emission stages.
 
+<!-- output-corpus: fast-decomp strings "$FD_CORPUS/bin/sqlite-gcc-O2" --grep "unable to open" -->
 ```
 $ fast-decomp strings bin/sqlite-gcc-O2 --grep "unable to open"
 address	encoding	length	referenced	section	text	functions
@@ -422,10 +464,11 @@ from code: `referenced no`.)
 
 `vtables FILE [--jobs N]`: the rows of `vtables.tsv`.
 
+<!-- output-corpus: fast-decomp vtables "$FD_CORPUS/small/cpp-gcc-O2" -->
 ```
 $ fast-decomp vtables small/cpp-gcc-O2
-table	class	evidence	slot	function	name	installers	class_raw	c_name
-0x5d10	Rect	symbol,rtti,stored	0	0x3aa0	Rect::~Rect	main	4Rect	vtable_Rect
+table	class	evidence	slot	function	name	installers	class_raw	c_name	class_id
+0x5d10	Rect	symbol,rtti,stored	0	0x3aa0	Rect::~Rect	main	4Rect	vtable_Rect	0
 ...
 ```
 
@@ -440,6 +483,7 @@ matching classes, their ancestors and their descendants. The class model needs n
 (discovery, the vtables and a scan of the code around them: [CLASSES.md](../internals/CLASSES.md)), so this is
 about the time of `info`.
 
+<!-- output-big: fast-decomp classes "$FD_CORPUS/big/godot-win64.exe" --tree --name HSeparator -->
 ```
 $ fast-decomp classes big/godot-win64.exe --tree --name HSeparator
 Object [38 slots, 336 bytes]
@@ -518,8 +562,9 @@ diagnostics, then a summary and `PASS` or `FAIL`; exit code 1 on any failure or 
 `scripts/selfcheck_all.sh` runs it on every corpus binary (PIPELINE.md, "The routine check"). `--profile` adds the phase table
 of `bench --profile`, the checkers among the phases (`verify.ast`, `verify.stack`, ...).
 
+<!-- output-big: fast-decomp selfcheck "$FD_CORPUS/big/godot-win64.exe" --sample 20000 --jobs 6 -->
 ```
 $ fast-decomp selfcheck big/godot-win64.exe --sample 20000 --jobs 6
-selfcheck big/godot-win64.exe: 20000 functions checked (2753203 machine instructions), 20000 passed, 0 verify failures, 0 internal errors, 0 size cut-offs; 31.73 s
+selfcheck .../godot-win64.exe: 20000 functions checked (2753203 machine instructions), 20000 passed, 0 verify failures, 0 internal errors, 0 size cut-offs; ... s
 PASS
 ```
