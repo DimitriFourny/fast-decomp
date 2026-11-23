@@ -12,7 +12,8 @@
 # PE (mingw CRT, with their PDB files) and Mach-O arm64 files: small/m-clang-O2, m-pe-O2.exe,
 # m-macho-arm64-O2, cpp-macho-arm64-O2, small/pdb/m-pe-O2.pdb, bin/sqlite-clang-O2,
 # sqlite-pe-O2.exe, sqlite-macho-arm64-O2, lua-pe-O2.exe, lua-macho-arm64-O2, bin/pdb/*.pdb.
-# The files under big/ are release downloads, not builds (docs/CONTRIBUTING.md lists them).
+# The files under big/ are release downloads, not builds (docs/CONTRIBUTING.md lists them): the
+# script creates the directory empty.
 #
 # Sources: the SQLite 3.54.1 amalgamation, Lua 5.4.7 (the v5.4.7 tag of github.com/lua/lua) and
 # zlib 1.3.1, as archives in DIR (--src) or downloaded into OUT/src; each archive is checked
@@ -35,13 +36,13 @@ while [ $# -gt 0 ]; do
     case $1 in
         --src) src=$2; shift ;;
         --zig) zig=$2; shift ;;
-        -h|--help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         -*) echo "build.sh: unknown option $1" >&2; exit 2 ;;
         *) out=$1 ;;
     esac
     shift
 done
-mkdir -p "$out/small/pdb" "$out/bin/pdb"
+mkdir -p "$out/small/pdb" "$out/bin/pdb" "$out/big"
 out=$(cd "$out" && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/fd-corpus.XXXXXX")
 trap 'rm -rf "$work"' EXIT

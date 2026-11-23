@@ -3,10 +3,10 @@
 
 usage: python3 scripts/check_docs.py [--big] [--keep] [PAGE...]
 
-Pages default to README.md and docs/guide/*.md. Each page runs in a new scratch directory that
-holds a link to the repository's `crates/` (so `cc ... crates/...` works as written), with
-`target/release` first in PATH (built first with `cargo build --release -p fd-cli`). The fenced
-blocks of a page are handled in order:
+Pages default to README.md, docs/guide/*.md and docs/reference/CLI.md. Each page runs in a new
+scratch directory that holds a link to the repository's `crates/` (so `cc ... crates/...` works
+as written), with `target/release` first in PATH (built first with `cargo build --release -p
+fd-cli`). The fenced blocks of a page are handled in order:
 
 - `sh`: run with `bash -e -o pipefail`, after dropping the lines `cargo build --release` and
   `export PATH=...` (done already). `0x12c0`, the address of `list_sum` in the demo program with
@@ -213,7 +213,11 @@ def main():
     parser.add_argument("--keep", action="store_true", help="keep the scratch directories")
     parser.add_argument("pages", nargs="*")
     args = parser.parse_args()
-    pages = args.pages or [os.path.join(ROOT, "README.md")] + sorted(glob.glob(os.path.join(ROOT, "docs/guide/*.md")))
+    pages = args.pages or (
+        [os.path.join(ROOT, "README.md")]
+        + sorted(glob.glob(os.path.join(ROOT, "docs/guide/*.md")))
+        + [os.path.join(ROOT, "docs/reference/CLI.md")]
+    )
     subprocess.run(["cargo", "build", "--release", "-q", "-p", "fd-cli"], cwd=ROOT, check=True)
     env = dict(os.environ)
     env["PATH"] = os.path.join(ROOT, "target", "release") + os.pathsep + env.get("PATH", "")

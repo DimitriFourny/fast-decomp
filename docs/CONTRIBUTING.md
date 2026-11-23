@@ -61,8 +61,8 @@ $FD_CORPUS/
   big/     godot-win64.exe openttd-msvc.exe ninja-msvc-nortti.exe   (optional: node bun zig)
 ```
 
-With `FD_CORPUS` set, the tests expect every file of `small/` and `bin/`; the files of `big/` are
-used when present and skipped otherwise.
+With `FD_CORPUS` set, the tests expect every file of `small/` and `bin/`, and the directory
+`big/` (it may be empty: its files are used when present and skipped otherwise).
 
 ### `small/` and `bin/`: built from source
 
