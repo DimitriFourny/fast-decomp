@@ -279,16 +279,25 @@ pub(super) fn record(
     // the caller's frame area), another call's result, a register's entry value.
     for block in func.blocks() {
         for inst in func.block_insts(block) {
-            let origin = match func.op(inst) {
-                Op::Load | Op::CallDef => true,
-                Op::EntryReg => func.inst(inst).reg() != abi.sp,
-                _ => false,
+            let why = match func.op(inst) {
+                Op::Load => match constant_offset(func, func.args(inst)[0]) {
+                    Some((base, _)) if is_frame(func, abi, base) => super::UNKNOWN_CALLER_FRAME,
+                    Some((base, _)) if matches!(func.op(base), Op::Add | Op::Sub | Op::Shl | Op::Mul) => {
+                        super::UNKNOWN_ELEMENT
+                    }
+                    _ => super::UNKNOWN_LOAD,
+                },
+                Op::CallDef => match func.const_u64(func.args(func.args(inst)[0])[0]) {
+                    None => super::UNKNOWN_INDIRECT,
+                    Some(_) => super::UNKNOWN_CALL,
+                },
+                Op::EntryReg if func.inst(inst).reg() != abi.sp => super::UNKNOWN_ENTRY,
+                _ => continue,
             };
-            if origin
-                && !fs.covered[inst.index()]
+            if !fs.covered[inst.index()]
                 && let Some(local) = candidate(func, s, inst)
             {
-                facts.push(FlowFact { value: local, kind: FlowKind::Unknown });
+                facts.push(FlowFact { value: local, kind: FlowKind::Unknown(why) });
             }
         }
     }
@@ -376,7 +385,7 @@ pub(super) fn record(
         if let FlowKind::Load { base, .. } = f.kind
             && !sourced(&fs, base)
         {
-            f.kind = FlowKind::Unknown;
+            f.kind = FlowKind::Unknown(super::UNKNOWN_FIELD);
         }
     }
     facts.retain(|f| f.kind.object().is_none_or(|base| sourced(&fs, base)));

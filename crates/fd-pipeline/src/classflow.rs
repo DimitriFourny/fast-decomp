@@ -239,7 +239,7 @@ impl FlowRecord {
                 FlowKind::FrameStoreOther(o) => (K_FRAME_STORE_OTHER, 0, 0, o as u32),
                 FlowKind::GlobalStoreOther(va) => (K_GLOBAL_STORE_OTHER, 0, 0, rva(va).unwrap_or(NONE)),
                 FlowKind::ReturnOther => (K_RETURN_OTHER, 0, 0, 0),
-                FlowKind::Unknown => (K_UNKNOWN, 0, 0, 0),
+                FlowKind::Unknown(why) => (K_UNKNOWN, 0, u32::from(why), 0),
             };
             match kind {
                 K_ARG_OTHER => {
@@ -363,6 +363,119 @@ pub struct FlowStats {
     pub rounds_phase1: u64,
     pub rounds: [u64; 8],
     pub seconds: f64,
+    /// The virtual calls through a value of the records that has no class at the end (and no
+    /// class of the function's own), by why ([`Untyped`]).
+    pub untyped: [u64; Untyped::COUNT],
+}
+
+/// Why a virtual call's object has no class at the end of the solve: the first of its sources
+/// that gives the top (or, when none does, that gives nothing), as the statistics count them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Untyped {
+    /// A class flows in, but the object is used beyond it and no single derived class fits.
+    Downcast,
+    /// Sources of unrelated classes.
+    Conflict,
+    /// The value comes from where no cell names ([`fd_analysis::types::FlowKind::Unknown`]).
+    Element,
+    CallerFrame,
+    Load,
+    UnsourcedField,
+    Indirect,
+    Call,
+    Entry,
+    /// A parameter: callers not all known; a caller passing something that is no object; the
+    /// callers' classes conflict or one is unknown; no caller passes a class.
+    ParamCallers,
+    ParamOther,
+    ParamTop,
+    ParamNone,
+    /// A field of an object whose class is not known (and that is no parameter's pointee).
+    FieldUntypedBase,
+    FieldBeyond,
+    FieldTop,
+    FieldNone,
+    PointeeTop,
+    PointeeNone,
+    FrameTop,
+    FrameNone,
+    GlobalTop,
+    GlobalNone,
+    ResultTop,
+    ResultNone,
+    VResultObject,
+    VResultTop,
+    VResultNone,
+    NoSource,
+}
+
+impl Untyped {
+    pub const COUNT: usize = 29;
+    pub const ALL: [Untyped; Untyped::COUNT] = [
+        Untyped::Downcast,
+        Untyped::Conflict,
+        Untyped::Element,
+        Untyped::CallerFrame,
+        Untyped::Load,
+        Untyped::UnsourcedField,
+        Untyped::Indirect,
+        Untyped::Call,
+        Untyped::Entry,
+        Untyped::ParamCallers,
+        Untyped::ParamOther,
+        Untyped::ParamTop,
+        Untyped::ParamNone,
+        Untyped::FieldUntypedBase,
+        Untyped::FieldBeyond,
+        Untyped::FieldTop,
+        Untyped::FieldNone,
+        Untyped::PointeeTop,
+        Untyped::PointeeNone,
+        Untyped::FrameTop,
+        Untyped::FrameNone,
+        Untyped::GlobalTop,
+        Untyped::GlobalNone,
+        Untyped::ResultTop,
+        Untyped::ResultNone,
+        Untyped::VResultObject,
+        Untyped::VResultTop,
+        Untyped::VResultNone,
+        Untyped::NoSource,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Untyped::Downcast => "downcast",
+            Untyped::Conflict => "conflict",
+            Untyped::Element => "element",
+            Untyped::CallerFrame => "caller-frame",
+            Untyped::Load => "load",
+            Untyped::UnsourcedField => "field-of-unsourced",
+            Untyped::Indirect => "indirect-result",
+            Untyped::Call => "call-result",
+            Untyped::Entry => "entry-register",
+            Untyped::ParamCallers => "param-callers-unknown",
+            Untyped::ParamOther => "param-non-object",
+            Untyped::ParamTop => "param-top",
+            Untyped::ParamNone => "param-none",
+            Untyped::FieldUntypedBase => "field-untyped-base",
+            Untyped::FieldBeyond => "field-beyond-size",
+            Untyped::FieldTop => "field-top",
+            Untyped::FieldNone => "field-none",
+            Untyped::PointeeTop => "pointee-top",
+            Untyped::PointeeNone => "pointee-none",
+            Untyped::FrameTop => "frame-top",
+            Untyped::FrameNone => "frame-none",
+            Untyped::GlobalTop => "global-top",
+            Untyped::GlobalNone => "global-none",
+            Untyped::ResultTop => "result-top",
+            Untyped::ResultNone => "result-none",
+            Untyped::VResultObject => "vresult-untyped-object",
+            Untyped::VResultTop => "vresult-top",
+            Untyped::VResultNone => "vresult-none",
+            Untyped::NoSource => "no-source",
+        }
+    }
 }
 
 /// The solution: per function, the values of its first pass to give a class in the second.
@@ -611,6 +724,10 @@ pub(crate) fn solve(
         let before = assignments.len();
         let (mut receiver, mut signature) = (false, false);
         for (i, l) in r.locals.iter().enumerate() {
+            if l.vcalls > 0 && l.class == NONE && l.flags & THIS == 0 && state.classes[i] < 2 {
+                let why = state.untyped(f as u32, r, i);
+                state.stats.untyped[why as usize] += u64::from(l.vcalls);
+            }
             let Some(c) = class_of(state.classes[i]) else { continue };
             if l.flags & PRINTED == 0 || l.flags & THIS != 0 {
                 continue;
@@ -639,6 +756,9 @@ pub(crate) fn solve(
                     }
                     _ => {
                         state.stats.downcasts += 1;
+                        if first.is_none() {
+                            state.stats.untyped[Untyped::Downcast as usize] += u64::from(l.vcalls);
+                        }
                         continue;
                     }
                 }
@@ -1352,6 +1472,97 @@ impl State<'_, '_> {
         }
         unknown |= r.frame;
         self.unknown_sinks[f as usize] = unknown;
+    }
+
+    /// Why record `f`'s local `i` has no class (after its evaluation): the first source giving
+    /// the top, else a conflict of classes, else the first source (none gives anything).
+    fn untyped(&mut self, f: u32, r: &FlowRecord, i: usize) -> Untyped {
+        let start = r.sources.partition_point(|x| x.local() < i as u32);
+        let mut joined = BOTTOM;
+        let mut first = None;
+        for k in start..r.sources.len() {
+            let fact = r.sources[k];
+            if fact.local() != i as u32 {
+                break;
+            }
+            let (v, why) = self.source_cause(f, r, fact);
+            if v == TOP {
+                return why;
+            }
+            joined = self.h.join(joined, v);
+            first.get_or_insert(why);
+        }
+        match (joined, first) {
+            (TOP, _) => Untyped::Conflict,
+            (_, Some(why)) => why,
+            (_, None) => Untyped::NoSource,
+        }
+    }
+
+    /// What one source fact gives (the state after the record's evaluation) and why it gives
+    /// no class when it gives none.
+    fn source_cause(&mut self, f: u32, r: &FlowRecord, fact: FactRec) -> (u32, Untyped) {
+        let top_none = |v: u32, top: Untyped, none: Untyped| (v, if v == TOP { top } else { none });
+        match fact.kind() {
+            K_PARAM => {
+                let slot = usize::from(fact.slot().min(5));
+                if !self.known(f) {
+                    return (BOTTOM, Untyped::ParamCallers);
+                }
+                let v = self.params[f as usize * 6 + slot];
+                let other = self.program.unknown.get(f as usize).is_some_and(|u| u.load(Ordering::Relaxed) & (1 << slot) != 0);
+                top_none(v, if other { Untyped::ParamOther } else { Untyped::ParamTop }, Untyped::ParamNone)
+            }
+            K_RESULT => {
+                let v = self.results.get(fact.a as usize).copied().unwrap_or(BOTTOM);
+                top_none(v, Untyped::ResultTop, Untyped::ResultNone)
+            }
+            K_VRESULT => {
+                let object = self.classes.get(fact.a as usize).copied().unwrap_or(BOTTOM);
+                if object < 2 {
+                    return (BOTTOM, Untyped::VResultObject);
+                }
+                let mut joined = BOTTOM;
+                for i in self.implementations(object, fact.b) {
+                    joined = self.h.join(joined, self.results[self.pool[i] as usize]);
+                }
+                top_none(joined, Untyped::VResultTop, Untyped::VResultNone)
+            }
+            K_BUILT => (value(ClassId(fact.a)), Untyped::Conflict),
+            K_UNKNOWN => {
+                let why = match fact.a as u8 {
+                    fd_analysis::types::UNKNOWN_ELEMENT => Untyped::Element,
+                    fd_analysis::types::UNKNOWN_CALLER_FRAME => Untyped::CallerFrame,
+                    fd_analysis::types::UNKNOWN_FIELD => Untyped::UnsourcedField,
+                    fd_analysis::types::UNKNOWN_INDIRECT => Untyped::Indirect,
+                    fd_analysis::types::UNKNOWN_CALL => Untyped::Call,
+                    fd_analysis::types::UNKNOWN_ENTRY => Untyped::Entry,
+                    _ => Untyped::Load,
+                };
+                (TOP, why)
+            }
+            K_LOAD => {
+                let v = self.read_object(f, r, fact.a, fact.b);
+                let base = self.classes.get(fact.a as usize).copied().unwrap_or(BOTTOM);
+                let params = r.locals.get(fact.a as usize).map_or(0, |x| x.params);
+                if base >= 2 {
+                    if self.field(base, fact.b).is_none() {
+                        return (v, Untyped::FieldBeyond);
+                    }
+                    top_none(v, Untyped::FieldTop, Untyped::FieldNone)
+                } else if params != 0 {
+                    top_none(v, Untyped::PointeeTop, Untyped::PointeeNone)
+                } else {
+                    (v, Untyped::FieldUntypedBase)
+                }
+            }
+            K_FRAME_LOAD => top_none(frame_at(&self.frame, fact.b as i32), Untyped::FrameTop, Untyped::FrameNone),
+            K_GLOBAL_LOAD => {
+                let v = self.read(Node::Global(fact.b));
+                top_none(v, Untyped::GlobalTop, Untyped::GlobalNone)
+            }
+            _ => (BOTTOM, Untyped::NoSource),
+        }
     }
 
     /// A call of `g` passing, in `slot`, the address `offset` bytes into record `f`'s local

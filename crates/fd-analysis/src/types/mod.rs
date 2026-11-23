@@ -403,8 +403,9 @@ pub enum FlowKind {
     /// A 64-bit load from a constant address.
     GlobalLoad(Va),
     /// A value that may hold an object of unknown class (a load from memory no cell names,
-    /// the result of an indirect call, a register's entry value): no class for the local.
-    Unknown,
+    /// the result of an indirect call, a register's entry value): no class for the local. Why
+    /// (one of the `UNKNOWN_…` constants: for the statistics only).
+    Unknown(u8),
     /// An object known to be of this class: built here (its vtable pointer stored, passed as
     /// `this` to a constructor candidate of the class) or a `dynamic_cast` to it.
     Built(u32),
@@ -478,6 +479,18 @@ pub enum FlowKind {
     Forward(Va),
 }
 
+/// Why a value's origin is unknown ([`FlowKind::Unknown`]): a load at a computed address (an
+/// array or container element), from the caller's part of the frame, another load no cell
+/// names, a field of an object whose own class has no source, the result of an indirect call,
+/// another call result, a register's entry value that is no parameter.
+pub const UNKNOWN_ELEMENT: u8 = 0;
+pub const UNKNOWN_CALLER_FRAME: u8 = 1;
+pub const UNKNOWN_LOAD: u8 = 2;
+pub const UNKNOWN_FIELD: u8 = 3;
+pub const UNKNOWN_INDIRECT: u8 = 4;
+pub const UNKNOWN_CALL: u8 = 5;
+pub const UNKNOWN_ENTRY: u8 = 6;
+
 impl FlowKind {
     /// The fact's `value` is no local of the function (it names the call or the instruction).
     pub fn without_local(self) -> bool {
@@ -519,7 +532,7 @@ impl FlowKind {
                 | FlowKind::FrameLoad(_)
                 | FlowKind::GlobalLoad(_)
                 | FlowKind::Built(_)
-                | FlowKind::Unknown
+                | FlowKind::Unknown(_)
         )
     }
 

@@ -287,5 +287,5 @@ fn a_value_that_may_come_from_elsewhere_has_an_unknown_source() {
     let t = run(body, None, &[]);
     let object = local_of(&t, |k| k == FlowKind::GlobalLoad(Va(0x7000)));
     assert!(object.is_some(), "{:?}", t.flow);
-    assert!(has(&t, object, FlowKind::Unknown), "{:?}", t.flow);
+    assert!(t.flow.iter().any(|f| Some(f.value) == object && matches!(f.kind, FlowKind::Unknown(_))), "{:?}", t.flow);
 }
