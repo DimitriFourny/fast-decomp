@@ -40,6 +40,9 @@ pub struct RunOptions {
     pub index_only: bool,
 }
 
+/// What the run keeps of a function's second text: its state, statistics and type record.
+type SecondRun = (State, FuncStats, Option<TypeRecord>);
+
 /// One worker thread's state during a run.
 struct Slot {
     worker: Worker,
@@ -338,7 +341,7 @@ impl Session {
                 let flows: Vec<Option<&FlowRecord>> = flow_records.iter().map(OnceLock::get).collect();
                 let function_at = |va: u64| self.program().function_at(fd_core::Va(va));
                 let program = classflow::ProgramFacts {
-                    unknown: &flow_unknown,
+                    unknown: flow_unknown,
                     known_callers: &known,
                     function_at: &function_at,
                 };
@@ -358,9 +361,8 @@ impl Session {
                 solution.stats.functions_only = flow_only.len() as u64;
                 (solution, flow_only)
             };
-            // The final run of each function processed again: (state, statistics, type record).
-            let second: Vec<Mutex<Option<Box<(State, FuncStats, Option<TypeRecord>)>>>> =
-                (0..n).map(|_| Mutex::new(None)).collect();
+            // The final run of each function processed again.
+            let second: Vec<Mutex<Option<Box<SecondRun>>>> = (0..n).map(|_| Mutex::new(None)).collect();
             let process = |id: FuncId, demand: Demand, flow: Option<&classflow::FlowSolution>| {
                 let _t = fd_core::phase!("rerun");
                 let start = Instant::now();
