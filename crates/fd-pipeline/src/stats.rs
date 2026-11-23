@@ -1034,6 +1034,13 @@ impl RunStats {
         j.u64_field("functions", f.functions);
         j.u64_field("functions_receivers", f.functions_receivers);
         j.u64_field("functions_only", f.functions_only);
+        j.u64_field("rounds_total", f.rounds_total);
+        j.u64_field("rounds_phase1", f.rounds_phase1);
+        j.array_field("receivers_by_round");
+        for &n in &f.rounds {
+            j.u64_element(n);
+        }
+        j.end_array();
         j.u64_field("flow_views", t.flow_views);
         j.object_field("untyped_receivers");
         for (o, &n) in fd_analysis::types::Origin::ALL.iter().zip(&t.untyped_receivers) {

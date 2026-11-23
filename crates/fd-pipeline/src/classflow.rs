@@ -301,6 +301,12 @@ pub struct FlowStats {
     pub downcasts: u64,
     /// Loads and stores at a field beyond the base's known size (no field of that class).
     pub beyond: u64,
+    /// Rounds of the solve (each evaluates the records whose inputs changed in the round
+    /// before), those of its first phase, and per round (the first 8) the virtual calls whose
+    /// object has a class at its end (before the checks of the final pass).
+    pub rounds_total: u64,
+    pub rounds_phase1: u64,
+    pub rounds: [u64; 8],
     pub seconds: f64,
 }
 
@@ -444,26 +450,6 @@ pub(crate) fn solve(
         stats.facts += r.facts.len() as u64;
         stats.bytes += r.bytes() as u64;
     }
-    if std::env::var_os("FD_FLOW_DEBUG").is_some() {
-        let mut kinds = [0u64; 24];
-        let mut unsourced = 0u64;
-        for r in records.iter().flatten() {
-            for f in r.facts.iter() {
-                kinds[f.kind as usize] += 1;
-            }
-            for (i, _) in r.locals.iter().enumerate() {
-                let has_source = r.facts.iter().any(|f| {
-                    f.local == i as u32
-                        && matches!(
-                            f.kind,
-                            K_PARAM | K_RESULT | K_LOAD | K_FRAME_LOAD | K_GLOBAL_LOAD | K_BUILT | K_VRESULT
-                        )
-                });
-                unsourced += u64::from(!has_source && r.locals[i].class == NONE);
-            }
-        }
-        eprintln!("flow facts by kind: {kinds:?}; unsourced locals {unsourced}");
-    }
     let mut state = State {
         h: &h,
         records,
@@ -487,6 +473,9 @@ pub(crate) fn solve(
         reading: None,
         unknown_is_none: false,
         counting: false,
+        round: 0,
+        typed_receivers: vec![0; n],
+        receivers_typed: 0,
         stats: &mut stats,
     };
     // Phase 1: what flows from the sources (a value without a class says nothing yet). Phase
@@ -511,15 +500,27 @@ pub(crate) fn solve(
                 state.push(f as u32);
             }
         }
-        while let Some(f) = state.queue.pop_front() {
-            state.queued[f as usize] = false;
-            if state.evaluations[f as usize] >= MAX_EVALUATIONS {
-                continue;
+        // In rounds: the records queued when a round starts (what changed in the round before
+        // reaches its readers in the next).
+        while !state.queue.is_empty() {
+            for _ in 0..state.queue.len() {
+                let Some(f) = state.queue.pop_front() else { break };
+                state.queued[f as usize] = false;
+                if state.evaluations[f as usize] >= MAX_EVALUATIONS {
+                    continue;
+                }
+                state.evaluations[f as usize] += 1;
+                state.evaluate(f, true);
             }
-            state.evaluations[f as usize] += 1;
-            state.evaluate(f, true);
+            if let Some(slot) = state.stats.rounds.get_mut(state.round) {
+                *slot = state.receivers_typed;
+            }
+            state.round += 1;
         }
+        state.stats.rounds_phase1 =
+            state.stats.rounds_phase1.max(if phase == 0 { state.round as u64 } else { 0 });
     }
+    state.stats.rounds_total = state.round as u64;
     state.stats.evaluations = state.evaluations.iter().map(|&e| u64::from(e)).sum();
     state.stats.capped = state.evaluations.iter().filter(|&&e| e >= MAX_EVALUATIONS).count() as u64;
 
@@ -765,6 +766,11 @@ struct State<'a, 's> {
     unknown_is_none: bool,
     /// The final evaluation: count what it finds.
     counting: bool,
+    /// The round of the solve; per record, the virtual calls through its objects that have a
+    /// class at its last evaluation, and their sum.
+    round: usize,
+    typed_receivers: Vec<u32>,
+    receivers_typed: u64,
     stats: &'s mut FlowStats,
 }
 
@@ -1000,6 +1006,15 @@ impl State<'_, '_> {
         }
         if propagate {
             self.propagate(f, r);
+            let typed: u32 = r
+                .locals
+                .iter()
+                .zip(&self.classes)
+                .filter(|(_, c)| **c >= 2)
+                .map(|(l, _)| u32::from(l.vcalls))
+                .sum();
+            let old = std::mem::replace(&mut self.typed_receivers[f as usize], typed);
+            self.receivers_typed = self.receivers_typed + u64::from(typed) - u64::from(old);
         }
         self.reading = None;
     }

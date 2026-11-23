@@ -528,6 +528,93 @@ then reaches exactly the function in that slot of that table (read-only memory, 
 prints by name and the cross references record a direct call. Compilers usually devirtualize
 these themselves (gcc `-O2` even with `-fno-devirtualize`), so they are rare in optimized code.
 
+## 14a. The class flow
+
+A value's class from its own function (`this`, a stored vtable, a value passed as `this`) is
+what sections 12 and 13 give. The class flow (`fd-analysis/src/types/flow.rs`, the evidence;
+`fd-pipeline/src/classflow.rs`, the solve) gives classes to what the program moves objects
+through: parameters, results, fields, globals, frame slots and what a pointer parameter points
+to. Presentation only and `likely`, like every class.
+
+**Evidence records** (first pass, type stage: `Types::flow_locals`, `Types::flow`). The
+*locals* of a function are its lattice classes (TYPES.md section 1) that may hold an object
+(64 bits, not a frame address, not decided an integer or a float), named by their smallest
+instruction id (the same value in the second pass). Per local, where its class comes from:
+a parameter slot, a direct call's result (`Result`), a virtual call's result (`VResult`: the
+object and the slot), a 64-bit load at a constant offset of another local (`Load`), from a
+frame slot (`FrameLoad`) or a global (`GlobalLoad`), and objects known to be of a class
+(`Built`: a vtable stored into it, the most derived per object value; passed as `this` to a
+constructor candidate; the result of a `dynamic_cast`, below); and where it goes: an
+argument of a direct call (`Arg`) or of a virtual call (`VArg`), a store into a field, a frame
+slot or a global, the result (`Return`, or `Forward` for a tail call). An address passed as an
+argument names a *cell*: `&local` (`ArgFrame`), `&obj->member` (`ArgField`), `&global`
+(`ArgGlobal`). Something else reaching a parameter, a cell or the result (a constant, a number,
+a value with no source) is recorded too (`…Other`): it makes them unknown. Each record also
+says which locals the text shows (a view, a parameter, the result, a virtual call's object),
+how far their accesses and slots reach, and `TypeShape::points` (the parameter slots whose
+pointee the function reads or writes, itself or through its callees) lets callers leave out
+address arguments nobody reads through. The pipeline keeps a compact copy per function
+(`FlowRecord`: 20 bytes per local, 16 per fact; arguments and results that are no object are
+one bit per callee slot, not facts) until the solve.
+
+**Cells and the join.** The solve's unknowns are per function its parameter slots and its
+result, and the cells: `Field(owner, offset)` (the class whose layout holds the offset: the
+most-base class of the object's primary chain whose known size the field starts in, as
+`classdecl.rs` attributes fields; none beyond the object's own known size), `Global(address)`,
+and per function and slot `DerefIn` (what the callers' cells hold where the parameter points:
+read by the function) and `DerefOut` (what it stores there: given back to every caller's
+cell). A frame slot is private to its function's record. A load through a parameter's entry
+value reads `DerefIn ⊔ DerefOut` there, a store writes `DerefOut`; a call passing a cell's
+address links the callee's offsets (`derefs`: those it reads or writes through the parameter,
+transitively through the callees it passes the pointer to, at most 32 per slot) with the cell
+at the same offsets. So `Ref<T> f()` returning through a hidden slot types the caller's frame
+slot, `fill(&p)` types `p`, and a setter's `this->m = v` types the field from the setter's
+callers. Two classes meet as their nearest common ancestor through primary bases; unrelated
+classes give the lattice's top, no class.
+
+**Unknown evidence leaves no class.** The solve runs to a fixpoint in rounds (a round
+evaluates the records whose inputs changed in the round before; a record's locals are a small
+local fixpoint over its loads and frame slots), then a second phase gives every value still
+without a class the top where it flows: a parameter one caller passes an object of unknown
+class, a field one function stores an unknown value into, a result one return gives an unknown
+value, have no class. A conflict flows on as well (a local reading a top cell is a top). Only
+null constants are no evidence. Measured on the fixture, the lenient join (ignoring unknown
+values) typed `cast_width(Shape *s)` as `Square *` because its other caller passes an untyped
+field: a wrong class, which the rule removes; on Godot it costs 13 % of the typed receivers.
+
+**Parameters** take the flow only when their callers are all known (demand's rule: not
+exported, not an entry point, not address-taken, a direct caller) or the function is a virtual
+method: its parameters then come from its direct callers and from the virtual calls through its
+slot whose receiver's class is known (`implementations`: the slot is the contract of every
+override). A virtual call's result is the join of its implementations' results.
+**`dynamic_cast`**: a call passing two RTTI records of classes (`__dynamic_cast(p, &typeid(A),
+&typeid(B), hint)`, Itanium; `__RTDynamicCast(p, delta, &A, &B, ref)`, MSVC) returns a `B` or
+null: the type stage gives its result the class at once (first pass; `ClassFacts::
+type_info_class`), Godot's `Object::cast_to<T>` among them (8,617 calls).
+
+**Downcasts are not proven.** A value the flow types `B` whose own accesses or virtual calls
+reach beyond `B` (offsets past its known size, slots past its table) is used as a more derived
+class: it gets the one class of `B`'s subtree they fit when there is exactly one (counted,
+`narrowed`), else no class (`downcasts`). A class whose vtable the image lacks (an abstract
+base: `Shape` in the fixture) says nothing about slots.
+
+**The second pass.** A function is processed again (with return and kind demand, PIPELINE.md)
+when the flow gives a class to a virtual call's object or to a parameter or the result; the
+other values' new classes change only the name of their declared structure and wait for a
+rerun that happens anyway. The worker hands the type stage the (value, class) list
+(`TypeContext::flow`; the class of the result as the entry for `Inst::NONE`): the values become
+`likely` pointers whose views are the classes' layouts (after `this`, a stored vtable and a
+`dynamic_cast`, before the lower bound of a value passed as `this`), a result whose returned
+objects all derive from the result's class points to it (`make()` returning a `Rect` or a
+`Circle` is `struct Shape *make(..)`), and the vcalls print through the class when the slot is
+in the class's table. Rounds of reruns are not needed: the solve's rounds run on the records.
+
+**`types.h`.** A field the flow gives a class is a pointer member over the same bytes:
+`union { uint64_t f0x10_64; struct Square *f0x10_p; };` (on the class whose layout declares the
+field; the join of what the flow says of the classes it is attributed from). The texts keep
+the integer member and their casts (`v3 = (struct Square *)this->f0x10_64;`): which class
+declares a field is known only once every text exists.
+
 ## 15. Cross references
 
 Each function's sites (`fd_data::VcallSite`: site, class, vtable pointer offset, slot, resolved

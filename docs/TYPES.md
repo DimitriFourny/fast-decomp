@@ -151,6 +151,16 @@ merge treats it like any tag, except that two classes are never merged (`refused
 a component with a class is named after it. The pipeline turns class components into class
 layouts (`classdecl.rs`: ownership by the primary chain, sizes, macro chains).
 
+**The class flow** (CLASSES.md section 14a). The type stage also records, per function, which
+of its values may hold an object and where their class comes from and goes to
+(`Types::flow_locals`, `Types::flow`: parameters, call results, fields, frame slots, globals,
+what a pointer parameter points to, `dynamic_cast` results). The pipeline solves the whole
+program's records after the bottom-up pass and processes again the functions whose virtual
+calls or signature get a class, with `TypeContext::flow`: the listed values are `likely`
+pointers whose views are the classes' layouts, and the result points to the class every
+returned object derives from. A `dynamic_cast` (a call passing two classes' RTTI records) gives
+its result the target class in the first pass.
+
 ## 3a. Kind demand (`demand.rs`, `infer.rs`)
 
 Results are typed bottom-up, but a loaded field returned unchanged (`return p->db`) is a pointer
@@ -227,8 +237,11 @@ no class layout, only a one-line reminder of the fields it uses (CLASSES.md sect
 ## 5. `Summary` additions
 
 `Summary::types: TypeShape` (72 bytes): 2 bits of `Kind` per argument slot, the slots used signed
-and the slots only `likely`, the result's kind, signedness and evidence, and the tags of the
-pointer parameters in the six integer slots and of the result. Callers read kinds for their
+and the slots only `likely`, the result's kind, signedness and evidence, the tags of the
+pointer parameters in the six integer slots and of the result, and `points`: the integer slots
+whose pointee the function reads or writes 64-bit values in, itself or through the callees it
+passes the pointer to (a caller records the cells whose address it passes there, for the class
+flow). Callers read kinds for their
 arguments and call results, and adopt or pair tags. Within a call-graph cycle nothing is known:
 links carry the pairs to the whole-program pass.
 

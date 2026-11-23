@@ -335,6 +335,17 @@ uses (or passes) a pointer and none anything else, is processed again with `Dema
 (`likely` pointers).
 A function is processed again once for both demands together.
 
+**The class flow** (CLASSES.md section 14a, `classflow.rs`) rides on the same pass: each
+function's first pass leaves a compact `FlowRecord` (its type stage's `Types::flow`, callees by
+id; what reaches a parameter or the result that is no object is a bit per callee slot); after
+the bottom-up pass the records are solved once, serially, in rounds of a worklist
+(`classflow::solve`, with the callers-known rule of return demand, the virtual methods' slots
+and the class model), and the records are dropped. A function whose virtual calls' objects,
+parameters or result get a class from it is processed again with `Worker::flow_values`
+(`TypeContext::flow`), together with its demands; the field classes go to the class layouts of
+`types.h` (pointer members). The counters are the `class flow:` line of the statistics
+(`class_flow` in `--json`).
+
 The second pass hands the functions to the pool's threads longest first (by the first pass's
 time; each thread takes the next one), so that the slowest functions do not end up together at
 the end; the results are indexed by position, so the order changes nothing. On godot it

@@ -110,8 +110,7 @@ pub(super) fn record(
         fs.calls.extend(interface.calls.iter().enumerate().map(|(i, c)| (c.call, i as u32)));
         fs.calls.sort_unstable();
     }
-    for i in 0..out.vcalls.len() {
-        let v = out.vcalls[i];
+    for v in &out.vcalls {
         let Some(object) = candidate(func, s, v.object) else { continue };
         let Ok(offset) = i32::try_from(v.offset) else { continue };
         let Ok(at) = fs.calls.binary_search_by_key(&v.call, |c| c.0) else { continue };
@@ -150,7 +149,12 @@ pub(super) fn record(
                 if write { FlowKind::GlobalStore(Va(address)) } else { FlowKind::GlobalLoad(Va(address)) }
             } else {
                 match constant_offset(func, addr) {
+                    // The slots of the function's own frame: above the entry stack pointer are
+                    // the caller's (the return address, the home area, stack arguments), whose
+                    // values at entry no store of the function says (the frame cells are
+                    // flow-insensitive).
                     Some((base, offset)) if is_frame(func, abi, base) => match i32::try_from(offset) {
+                        Ok(o) if o >= 0 => continue,
                         Ok(o) if write => FlowKind::FrameStore(o),
                         Ok(o) => FlowKind::FrameLoad(o),
                         Err(_) => continue,
@@ -383,7 +387,10 @@ fn arg_fact(
     {
         // The address of a frame slot or of a field (`&local`, `&this->member`).
         if is_frame(func, abi, base) {
-            if let Ok(offset) = i32::try_from(offset) {
+            // (Only the function's own frame, below the entry stack pointer: see `FRAME`.)
+            if let (true, Ok(offset)) = (points, i32::try_from(offset))
+                && offset < 0
+            {
                 facts.push(FlowFact {
                     value: call,
                     kind: FlowKind::ArgFrame { callee: target, slot, offset },
@@ -404,10 +411,6 @@ fn arg_fact(
         }
     }
     if is_frame(func, abi, value) {
-        if points {
-            facts
-                .push(FlowFact { value: call, kind: FlowKind::ArgFrame { callee: target, slot, offset: 0 } });
-        }
         facts.push(FlowFact { value: call, kind: FlowKind::ArgOther { callee: target, slot } });
         return;
     }

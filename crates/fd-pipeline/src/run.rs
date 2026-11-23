@@ -300,6 +300,8 @@ impl Session {
             };
             let mut solution = classflow::solve(&flows, &program, self.class_index(), self.class_types());
             drop(flows);
+            // The records go before the second pass (its texts are the peak of the run).
+            drop(flow_records);
             drop(known);
             flow_stats = solution.stats;
             flow_fields = std::mem::take(&mut solution.fields);
@@ -418,7 +420,6 @@ impl Session {
             busy += slot.busy;
         }
         drop(demand_records);
-        drop(flow_records);
         checkpoint(&mut memory, "workers dropped");
 
         let clock = Instant::now();

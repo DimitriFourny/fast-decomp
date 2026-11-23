@@ -127,6 +127,12 @@ impl JsonWriter {
         self.element();
         escape(value, &mut self.out);
     }
+
+    /// A number element of an array.
+    pub fn u64_element(&mut self, value: u64) {
+        self.element();
+        self.out.push_str(&value.to_string());
+    }
 }
 
 /// Appends `text` as a JSON string literal.

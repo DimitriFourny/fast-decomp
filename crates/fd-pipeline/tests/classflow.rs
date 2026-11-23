@@ -56,7 +56,7 @@ fn signature(text: &str) -> Option<(String, Vec<String>)> {
     let sig = lines.get(at.checked_sub(1)?)?;
     let open = sig.find('(')?;
     let head = &sig[..open];
-    let result = head.rsplit_once(|c: char| c == ' ' || c == '*').map_or("", |(r, _)| r);
+    let result = head.rsplit_once([' ', '*']).map_or("", |(r, _)| r);
     let result =
         if head.contains('*') { format!("{}*", result.trim_end_matches(' ')) } else { result.to_string() };
     let params = sig[open + 1..sig.rfind(')')?].trim();
@@ -66,7 +66,7 @@ fn signature(text: &str) -> Option<(String, Vec<String>)> {
         params
             .split(", ")
             .map(|p| {
-                p.rsplit_once(|c: char| c == ' ' || c == '*').map_or(p, |(t, _)| t).to_string()
+                p.rsplit_once([' ', '*']).map_or(p, |(t, _)| t).to_string()
                     + if p.contains('*') { "*" } else { "" }
             })
             .collect()

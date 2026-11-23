@@ -436,15 +436,18 @@ fn call_evidence(
 ) {
     s.casts.clear();
     s.call_shapes.clear();
-    let Some(callees) = interface_ctx.callees else { return };
     for call in &interface.calls {
-        let site = func.inst_va(call.call);
-        let args = interface.call_args(call);
         let result = call.results[0].and_then(|reg| call_def(func, call.call, reg));
         if let (Some(value), Some(class)) = (result, cast_class(func, abi, ctx, interface, call)) {
             s.mark(func, value, PTR_LIKELY);
             s.casts.push((value.as_u32(), class));
         }
+    }
+    let Some(callees) = interface_ctx.callees else { return };
+    for call in &interface.calls {
+        let site = func.inst_va(call.call);
+        let args = interface.call_args(call);
+        let result = call.results[0].and_then(|reg| call_def(func, call.call, reg));
         match callees.callee(site, call.target, call.tail) {
             Callee::Summary(summary, evidence) => {
                 let shape = &summary.types;
