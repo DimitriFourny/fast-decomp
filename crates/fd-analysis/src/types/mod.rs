@@ -387,6 +387,9 @@ pub enum FlowKind {
     /// registers (`ParamShape` numbering, 0 to 5), then the first [`FLOW_STACK_SLOTS`] stack
     /// arguments (6, 7).
     Param(u8),
+    /// A library function's result: memory of no class of the image yet (fresh memory gets
+    /// its class from the constructor called on it), no evidence either way.
+    Fresh,
     /// A 64-bit load from the frame whose reaching store (in the function, on its one path to
     /// the load) stored this local: it holds what the local holds.
     Copy(Inst),
@@ -548,6 +551,7 @@ impl FlowKind {
                 | FlowKind::GlobalLoad(_)
                 | FlowKind::Built(_)
                 | FlowKind::Copy(_)
+                | FlowKind::Fresh
                 | FlowKind::Unknown(_)
         )
     }

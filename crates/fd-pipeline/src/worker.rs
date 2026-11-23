@@ -720,7 +720,10 @@ impl Worker {
                 demand: demand.kinds,
                 this_class: session.class_types().this_class(session.class_index(), entry.0).map(|c| c.0),
                 classes: Some(&class_model),
-                return_slot_first: session.class_types().itanium,
+                // (A structor's object is its first argument, returned or not: a function
+                // that builds the class in its hidden result slot is a candidate of it.)
+                return_slot_first: session.class_types().itanium
+                    && !session.class_types().is_structor(session.class_index(), entry.0),
                 flow: &flow_values,
             },
         };

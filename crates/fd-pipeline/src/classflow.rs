@@ -75,6 +75,9 @@ struct LocalRec {
 
 const THIS: u8 = 1;
 const PRINTED: u8 = 2;
+/// Its only sources are library results (fresh memory): without a class, it is no evidence
+/// where it goes either.
+const FRESH: u8 = 8;
 /// A parameter or the result (its class changes the signature).
 const SIGNATURE: u8 = 4;
 
@@ -144,6 +147,8 @@ const K_GLOBAL_STORE_OTHER: u8 = 21;
 const K_RETURN_OTHER: u8 = 22;
 const K_UNKNOWN: u8 = 23;
 const K_COPY: u8 = 24;
+/// Only while a record is built (`FRESH`).
+const K_FRESH: u8 = 25;
 
 /// A virtual call's slot and vtable pointer offset in a fact's `b`: (slot, offset / 8).
 fn vslot(slot: u32, offset: i32) -> Option<u32> {
@@ -183,6 +188,7 @@ fn is_source(kind: u8) -> bool {
             | K_FRAME_LOAD
             | K_GLOBAL_LOAD
             | K_COPY
+            | K_FRESH
     )
 }
 
@@ -252,6 +258,7 @@ impl FlowRecord {
                 FlowKind::ReturnOther => (K_RETURN_OTHER, 0, 0, 0),
                 FlowKind::Unknown(why) => (K_UNKNOWN, 0, u32::from(why), 0),
                 FlowKind::Copy(from) => (K_COPY, 0, local(from), 0),
+                FlowKind::Fresh => (K_FRESH, 0, 0, 0),
             };
             match kind {
                 K_ARG_OTHER => {
@@ -287,16 +294,35 @@ impl FlowRecord {
             facts.extend(FactRec::new(local, kind, slot, a, b));
         }
         facts.sort_by_key(|f| f.local());
+        // The locals whose every source is a library result.
+        let mut fresh = vec![false; types.flow_locals.len()];
+        let mut i = 0;
+        while i < facts.len() {
+            let l = facts[i].local();
+            let j = i + facts[i..].iter().take_while(|f| f.local() == l).count();
+            let sources = facts[i..j].iter().filter(|f| is_source(f.kind()));
+            let mut any = false;
+            if sources.clone().all(|f| f.kind() == K_FRESH) {
+                any = sources.count() > 0;
+            }
+            if let Some(x) = fresh.get_mut(l as usize) {
+                *x = any;
+            }
+            i = j;
+        }
+        facts.retain(|f| f.kind() != K_FRESH);
         let locals = types
             .flow_locals
             .iter()
             .zip(&params)
-            .map(|(l, &params)| LocalRec {
+            .enumerate()
+            .map(|(i, (l, &params))| LocalRec {
                 value: l.value.as_u32(),
                 class: l.class.unwrap_or(NONE),
                 flags: if l.this { THIS } else { 0 }
                     | if l.printed { PRINTED } else { 0 }
-                    | if l.signature { SIGNATURE } else { 0 },
+                    | if l.signature { SIGNATURE } else { 0 }
+                    | if fresh[i] { FRESH } else { 0 },
                 // What a parameter with a class of its own points to is that class's fields.
                 params: if l.class.is_none() { params } else { 0 },
                 extent: l.extent.min(u32::from(u16::MAX)) as u16,
@@ -750,6 +776,13 @@ pub(crate) fn solve(
     for f in 0..n {
         let Some(r) = records[f] else { continue };
         state.evaluate(f as u32, false);
+        if std::env::var("FD_FLOW_TRACE_FN").is_ok_and(|t| t == f.to_string()) {
+            for (i, l) in r.locals.iter().enumerate() {
+                let d = state.dbg_detail(f as u32, r, i);
+                eprintln!("fn {f} local {i} v{} class {} own {} flags {} ext {} slots {}: {d}", l.value, state.classes[i] as i64 - 2, l.class as i64, l.flags, l.extent, l.slots);
+            }
+            for x in r.sinks.iter() { eprintln!("  sink kind {} local {} a {} b {} slot {}", x.kind(), x.local(), x.a, x.b, x.slot()); }
+        }
         let before = assignments.len();
         let (mut receiver, mut signature) = (false, false);
         for (i, l) in r.locals.iter().enumerate() {
@@ -1314,6 +1347,9 @@ impl State<'_, '_> {
         if joined == old {
             return;
         }
+        if let Ok(t) = std::env::var("FD_FLOW_TRACE_CELL") && format!("{node:?}") == t {
+            eprintln!("trace cell {node:?}: {} -> {} by {:?} kind {} local {}", old as i64 - 2, joined as i64 - 2, self.reading, self.dbg_kind, self.dbg_local);
+        }
         if joined == TOP {
             let who = (self.reading.unwrap_or(u32::MAX), self.dbg_kind, self.dbg_local.wrapping_mul(4) + if class == TOP { 1 } else { old * 0 + 2 });
             self.dbg_top.entry(node).or_insert(who);
@@ -1325,6 +1361,9 @@ impl State<'_, '_> {
     fn write_param(&mut self, g: u32, slot: u8, class: u32) {
         let Some(old) = self.params.get(g as usize * FLOW_SLOTS + usize::from(slot.min(7))).copied() else { return };
         let joined = self.h.join(old, class);
+        if joined != old && std::env::var("FD_FLOW_TRACE").is_ok_and(|t| t == format!("{g}:{slot}")) {
+            eprintln!("trace param {g}:{slot}: {} -> {} by {:?} kind {} local {}", old as i64 - 2, joined as i64 - 2, self.reading, self.dbg_kind, self.dbg_local);
+        }
         if joined != old {
             if joined == TOP {
                 let who = (self.reading.unwrap_or(u32::MAX), self.dbg_kind, self.dbg_local.wrapping_mul(4) + if class == TOP { 1 } else { 2 });
@@ -1374,6 +1413,14 @@ impl State<'_, '_> {
         }
         let (slot, offset) = (vslot & 0xffff, i64::from(vslot >> 16) * 8);
         let start = self.pool.len();
+        // A slot past the end of the class's own table: the object is of a more derived class
+        // the solve does not know (a downcast in the code), not of every class of the subtree
+        // whose table is that long (unrelated classes have unrelated methods there).
+        let table = if offset == 0 { self.h.types.slot_count(c) } else { u32::MAX };
+        if table != 0 && slot >= table {
+            self.implementations.insert((c.0, vslot), (start as u32, 0));
+            return start..start;
+        }
         let program = self.program;
         self.pool.extend(
             self.h
@@ -1540,7 +1587,8 @@ impl State<'_, '_> {
             match fact.kind() {
                 K_FRAME_STORE => {
                     let class = self.classes.get(fact.local() as usize).copied().unwrap_or(BOTTOM);
-                    let class = if class == BOTTOM && self.unknown_is_none { TOP } else { class };
+                    let fresh = r.locals.get(fact.local() as usize).is_some_and(|l| l.flags & FRESH != 0);
+                    let class = if class == BOTTOM && self.unknown_is_none && !fresh { TOP } else { class };
                     put(&mut next, self.h, fact.b as i32, class);
                 }
                 K_FRAME_STORE_OTHER => put(&mut next, self.h, fact.b as i32, TOP),
@@ -1599,7 +1647,8 @@ impl State<'_, '_> {
             self.dbg_kind = fact.kind() | if self.unknown_is_none { 128 } else { 0 };
             self.dbg_local = fact.local();
             let mut class = self.classes.get(fact.local() as usize).copied().unwrap_or(BOTTOM);
-            if class == BOTTOM && fact.local() != NONE {
+            let fresh = r.locals.get(fact.local() as usize).is_some_and(|l| l.flags & FRESH != 0);
+            if class == BOTTOM && fact.local() != NONE && !fresh {
                 unknown |= matches!(
                     fact.kind(),
                     K_ARG | K_VARG | K_STORE | K_FRAME_STORE | K_GLOBAL_STORE | K_RETURN

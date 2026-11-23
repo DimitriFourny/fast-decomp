@@ -164,6 +164,9 @@ pub(super) fn record(
             // gets its class from the constructor called on it).
             if let Some(v) = call.results[0].and_then(|reg| call_def(func, call.call, reg)) {
                 fs.covered[v.index()] = true;
+                if let Some(local) = candidate(func, s, v) {
+                    facts.push(FlowFact { value: local, kind: FlowKind::Fresh });
+                }
             }
             continue;
         }
