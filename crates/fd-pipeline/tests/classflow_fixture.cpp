@@ -2,7 +2,8 @@
 // stored in members and used later, a base-typed member holding derived objects, a member
 // holding unrelated classes, factories, getters, parameters passed down several calls, a
 // singleton in a global, an object returned through a hidden slot, an out-parameter, an array
-// of base pointers and a `dynamic_cast`. Built by the test with the host `c++` (`-O2 -g
+// of base pointers, a `dynamic_cast`, an object on the stack made the singleton, results that
+// follow an argument, an object passed on the stack and callbacks called through a table. Built by the test with the host `c++` (`-O2 -g
 // -fno-devirtualize -fno-devirtualize-speculatively`, with and without RTTI); the test
 // compares the classes the text gives parameters, results and fields with the DWARF.
 #define NOINLINE __attribute__((noinline))
@@ -49,6 +50,8 @@ struct Holder {
     NOINLINE virtual void set_rect(Rect *r) { rect = r; }
     NOINLINE virtual long use() const { return shape->area() + rect->perimeter(); }
     NOINLINE virtual Shape *get() const { return shape; }
+    // A non-virtual accessor: its result is a field of its argument, whatever the caller.
+    __attribute__((noipa)) Rect *rect_of() const { return rect; }
 };
 
 // A singleton.
@@ -108,6 +111,37 @@ struct Scene {
     }
 };
 
+// An object on the stack that makes itself the singleton (Godot's `OS_Windows os;` in main).
+struct App {
+    long state = 1;
+    NOINLINE App();
+    NOINLINE virtual ~App() {}
+    NOINLINE virtual long run() { return state; }
+};
+static App *the_app;
+NOINLINE App::App() { the_app = this; }
+extern "C" NOINLINE long use_app() { return the_app->run(); }
+
+// A function returning its argument, called with unrelated classes: each call's result is its
+// argument (`noipa`: the compiler must not see through it).
+extern "C" __attribute__((noipa)) Shape *pass(Shape *s) { return s; }
+extern "C" NOINLINE long via_pass(long k) {
+    Rect *r = new Rect;
+    Circle *c = new Circle;
+    return pass(r)->area() + static_cast<Rect *>(pass(r))->perimeter() + pass(c)->id() + k;
+}
+extern "C" NOINLINE long via_accessor(Holder *h) { return h->rect_of()->perimeter(); }
+
+// An object passed on the stack (the seventh integer argument, System V).
+extern "C" NOINLINE long seventh(long a, long b, long c, long d, long e, long f, Rect *r) {
+    return r->perimeter() + a + b + c + d + e + f;
+}
+
+// Callbacks called through a table: their callers are not known, no class.
+extern "C" NOINLINE long cb_area(Shape *s) { return s->area(); }
+extern "C" NOINLINE long cb_id(Shape *s) { return s->id() + 1; }
+long (*volatile callbacks[2])(Shape *) = {cb_area, cb_id};
+
 #ifdef __GXX_RTTI
 extern "C" NOINLINE long cast_width(Shape *s) {
     if (Rect *r = dynamic_cast<Rect *>(s)) return r->perimeter();
@@ -134,6 +168,9 @@ int main(int argc, char **argv) {
     scene->add(new Rect);
     scene->add(new Circle);
     r += scene->total() + cast_width(h->shape) + cast_width(new Square);
+    App app;
+    r += use_app() + via_pass(argc) + via_accessor(h) + seventh(1, 2, 3, 4, 5, argc, new Square);
+    r += callbacks[argc & 1](h->shape);
     delete scene;
     delete h->next;
     delete h;

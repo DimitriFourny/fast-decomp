@@ -789,6 +789,14 @@ const REACH_BLOCKS: usize = 16;
 /// caller's part, any address of that part below it), or an unknown effect, ends the walk.
 fn reaching_store(func: &Function, abi: &AbiDesc, load: Inst, offset: i32, fs: &mut FlowScratch) -> Reach {
     let Some(mut block) = func.inst_block(load) else { return Reach::Unknown };
+    // A frame address an object there may reach the slot from: within `FRAME_SPAN` below it
+    // (an object of the function's own frame, below the entry stack pointer, does not reach
+    // the caller's part above it).
+    let slot = i64::from(offset);
+    let lowest = if slot >= 0 { 0 } else { slot - i64::from(FRAME_SPAN) + 1 };
+    let reaches = |v: Inst| {
+        constant_offset(func, v).is_some_and(|(b, at)| is_frame(func, abi, b) && (lowest..=slot).contains(&at))
+    };
     let mut cursor = func.prev_inst(load);
     let mut steps = 0;
     for _ in 0..REACH_BLOCKS {
@@ -801,13 +809,17 @@ fn reaching_store(func: &Function, abi: &AbiDesc, load: Inst, offset: i32, fs: &
             match func.op(inst) {
                 Op::Store => {
                     let (addr, value) = (func.args(inst)[0], func.args(inst)[1]);
-                    let Some((base, at)) = constant_offset(func, addr).filter(|(b, _)| is_frame(func, abi, *b))
+                    // The slot's address stored somewhere (a stack argument of a call after
+                    // it): it may be written through.
+                    if reaches(value) {
+                        return Reach::Unknown;
+                    }
+                    let Some((_, at)) = constant_offset(func, addr).filter(|(b, _)| is_frame(func, abi, *b))
                     else {
                         continue;
                     };
                     let bytes = i64::from(func.ty(value).bits() / 8);
-                    let (at, slot) = (at, i64::from(offset));
-                    let _ = base;
+                    let slot = i64::from(offset);
                     if at == slot && bytes == 8 {
                         return Reach::Store(value);
                     }
@@ -816,14 +828,11 @@ fn reaching_store(func: &Function, abi: &AbiDesc, load: Inst, offset: i32, fs: &
                     }
                 }
                 Op::Call | Op::TailCall => {
-                    // (An object of the function's own frame, below the entry stack pointer,
-                    // does not reach the caller's part above it.)
-                    let slot = i64::from(offset);
-                    let lowest = if slot >= 0 { 0 } else { slot - i64::from(FRAME_SPAN) + 1 };
-                    let passed = func.args(inst).iter().any(|&a| {
-                        constant_offset(func, a)
-                            .is_some_and(|(b, at)| is_frame(func, abi, b) && (lowest..=slot).contains(&at))
-                    });
+                    // (The call's own stack pointer is no address it is given.)
+                    let args = func.args(inst);
+                    let regs = func.site_reads(func.inst(inst).site());
+                    let head = args.len() - regs.len();
+                    let passed = args[head..].iter().zip(regs.iter()).any(|(&a, &reg)| reg != abi.sp && reaches(a));
                     if passed {
                         return Reach::Unknown;
                     }
