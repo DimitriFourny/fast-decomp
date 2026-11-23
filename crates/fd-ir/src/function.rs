@@ -458,8 +458,13 @@ impl Function {
 
     /// Successor edges of `block`'s terminator (none when the block has no terminator yet).
     pub fn block_succs(&self, block: Block) -> impl Iterator<Item = Edge> + use<> {
-        let range = self.terminator(block).map_or(0..0, |inst| self.succ_range(inst));
-        range.map(Edge::from_u32)
+        self.block_succ_range(block).map(Edge::from_u32)
+    }
+
+    /// The ids of [`block_succs`](Self::block_succs): successor edges are numbered
+    /// consecutively.
+    pub fn block_succ_range(&self, block: Block) -> core::ops::Range<u32> {
+        self.terminator(block).map_or(0..0, |inst| self.succ_range(inst))
     }
 
     // ---- instructions ----

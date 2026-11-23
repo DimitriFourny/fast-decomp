@@ -236,7 +236,12 @@ pub fn plausible(text: &[u8], encoding: Encoding) -> bool {
 /// The run that contains `va` (its start or a later character), if any: `runs` sorted as
 /// [`scan`] returns them.
 pub fn run_containing(runs: &[Run], va: u64) -> Option<&Run> {
-    let i = runs.partition_point(|r| r.va <= va);
+    // (The emitter asks about every pointer-sized constant: most lie outside the runs' span.)
+    let i = match (runs.first(), runs.last()) {
+        (Some(first), _) if va < first.va => return None,
+        (_, Some(last)) if va >= last.va => runs.len(),
+        _ => runs.partition_point(|r| r.va <= va),
+    };
     // UTF-8 and UTF-16 runs never overlap each other at more than their edges in practice, but
     // a few steps back cover a UTF-8 run inside the span of a UTF-16 one.
     runs[..i]

@@ -179,6 +179,11 @@ pub struct LowerScratch {
     /// Variables a narrowed argument or result reads as signed (through a sign extension the
     /// text leaves out).
     pub(crate) signed_reads: Vec<VarId>,
+    /// Per site instruction in a block, where its operands start in `operands` (`u32::MAX`:
+    /// not there); per operand, whether the text shows it ([`entry_shown`]) and its
+    /// [`low_arg`]: asked about every operand by classification, coalescing and building.
+    pub(crate) operand_start: IdxVec<Inst, u32>,
+    pub(crate) operands: Vec<(bool, Option<LowArg>)>,
 }
 
 /// One pending assignment of a parallel copy.
@@ -229,6 +234,7 @@ pub(crate) fn lower(input: &EmitInput<'_>, t: &mut LowerScratch, ast: &mut Ast, 
         stats,
     };
     let t = fd_core::phase!("emit.classify");
+    lower.site_operands();
     lower.classify();
     drop(t);
     let t = fd_core::phase!("emit.coalesce");
@@ -274,10 +280,50 @@ impl Lower<'_, '_> {
         }
     }
 
+    /// Fills `operand_start` and `operands` for the site instructions in blocks.
+    fn site_operands(&mut self) {
+        let func = self.func;
+        let t = &mut *self.t;
+        t.operand_start.reset(func.num_insts(), u32::MAX);
+        t.operands.clear();
+        for block in func.blocks() {
+            for inst in func.block_insts(block).filter(|&inst| func.op(inst).has_site()) {
+                t.operand_start[inst] = t.operands.len() as u32;
+                for index in 0..func.args(inst).len() {
+                    let shown = entry_shown(func, self.abi, &self.facts, self.opts.raw, inst, index);
+                    let low = low_arg(func, &self.facts, inst, index);
+                    t.operands.push((shown, low));
+                }
+            }
+        }
+    }
+
+    /// `entry_shown` and `low_arg` of operand `index` of a site instruction, from the table.
+    #[inline]
+    fn site_operand(&self, inst: Inst, index: usize) -> Option<(bool, Option<LowArg>)> {
+        let start = *self.t.operand_start.get(inst)?;
+        if start == u32::MAX || index >= self.func.args(inst).len() {
+            return None;
+        }
+        self.t.operands.get(start as usize + index).copied()
+    }
+
     /// Whether operand `index` of `inst` is printed ([`entry_shown`]).
     #[inline]
     pub(crate) fn shown(&self, inst: Inst, index: usize) -> bool {
-        entry_shown(self.func, self.abi, &self.facts, self.opts.raw, inst, index)
+        match self.site_operand(inst, index) {
+            Some((shown, _)) => shown,
+            None => entry_shown(self.func, self.abi, &self.facts, self.opts.raw, inst, index),
+        }
+    }
+
+    /// [`low_arg`] of operand `index` of `inst`.
+    #[inline]
+    pub(crate) fn low_arg(&self, inst: Inst, index: usize) -> Option<LowArg> {
+        match self.site_operand(inst, index) {
+            Some((_, low)) => low,
+            None => low_arg(self.func, &self.facts, inst, index),
+        }
     }
 
     /// The value the text reads for operand `index` of `inst`: `None` when the text leaves the
@@ -292,7 +338,7 @@ impl Lower<'_, '_> {
         if !self.shown(inst, index) {
             return None;
         }
-        match low_arg(self.func, &self.facts, inst, index) {
+        match self.low_arg(inst, index) {
             Some(low) => low.value,
             None => Some(arg),
         }

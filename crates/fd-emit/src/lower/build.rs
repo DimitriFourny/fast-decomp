@@ -5,7 +5,7 @@ use fd_core::{ListRef, Va};
 use fd_ir::{Block, Edge, Inst, IntCC, Op, SYNTHETIC, Sub, Ty, UndefReason};
 use fd_structure::{Cond, CondExit, CondId, LoopForm, LoopInfo, Node, NodeId, Transfer};
 
-use super::{CALL, Class, FrameUse, LowArg, Lower, Move, ONCE, low_arg};
+use super::{CALL, Class, FrameUse, LowArg, Lower, Move, ONCE};
 use crate::ast::{
     Arg, Body, Case, Effect, EffectId, EffectKind, Expr, ExprId, NO_REG, Out, Stmt, StmtId, UndefSite, VarId,
     VarKind, op_arity,
@@ -395,7 +395,7 @@ impl Lower<'_, '_> {
             }
             let value = func.args(inst)[fixed + index];
             let reg = func.site_reads(data.site())[index];
-            let expr = match low_arg(func, &self.facts, inst, fixed + index) {
+            let expr = match self.low_arg(inst, fixed + index) {
                 Some(low) => {
                     self.note_signed_low(value, low);
                     self.low_arg_expr(func.ty(value), low)

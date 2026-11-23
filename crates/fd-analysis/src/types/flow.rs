@@ -40,6 +40,9 @@ pub(super) struct FlowScratch {
     passed: Vec<(i32, bool)>,
     written: Vec<i32>,
     any: Vec<i32>,
+    /// Per value: its position in the locals (`u32::MAX`: none); every entry is `u32::MAX`
+    /// between two functions.
+    position: Vec<u32>,
 }
 
 /// Fills `out.flow_locals` and `out.flow` (after the views and the virtual calls are built).
@@ -331,10 +334,22 @@ pub(super) fn record(
             }
         }
     }
-    let at = |locals: &[FlowLocal], v: Inst| locals.binary_search_by_key(&v, |l| l.value).ok();
+    // The locals are final until the end: their positions by value, read in every pass below.
+    if fs.position.len() < func.num_insts() {
+        fs.position.resize(func.num_insts(), u32::MAX);
+    }
+    for (i, l) in locals.iter().enumerate() {
+        if let Some(p) = fs.position.get_mut(l.value.index()) {
+            *p = i as u32;
+        }
+    }
+    let at = |fs: &FlowScratch, v: Inst| match fs.position.get(v.index()) {
+        Some(&p) if p != u32::MAX => Some(p as usize),
+        _ => None,
+    };
     for f in facts.iter() {
         if matches!(f.kind, FlowKind::Param(_) | FlowKind::Return)
-            && let Some(i) = at(locals, f.value)
+            && let Some(i) = at(&fs, f.value)
         {
             locals[i].printed = true;
             locals[i].signature = true;
@@ -349,27 +364,26 @@ pub(super) fn record(
     fs.sourced.extend(locals.iter().map(|l| l.this || l.class.is_some()));
     for f in facts.iter() {
         if f.kind.is_source()
-            && let Some(i) = at(locals, f.value)
+            && let Some(i) = at(&fs, f.value)
         {
             fs.sourced[i] = true;
         }
     }
-    let sourced =
-        |fs: &FlowScratch, locals: &[FlowLocal], v: Inst| at(locals, v).is_some_and(|i| fs.sourced[i]);
+    let sourced = |fs: &FlowScratch, v: Inst| at(fs, v).is_some_and(|i| fs.sourced[i]);
     // A field of an object without a source is no cell anyone can name: what is loaded there
     // comes from an unknown place.
     for f in facts.iter_mut() {
         if let FlowKind::Load { base, .. } = f.kind
-            && !sourced(&fs, locals, base)
+            && !sourced(&fs, base)
         {
             f.kind = FlowKind::Unknown;
         }
     }
-    facts.retain(|f| f.kind.object().is_none_or(|base| sourced(&fs, locals, base)));
+    facts.retain(|f| f.kind.object().is_none_or(|base| sourced(&fs, base)));
     // A local without a source: what it holds is not known, and an argument or a result it
     // gives has no class (`…Other`, which name no local); its other sinks stay.
     for f in facts.iter_mut() {
-        if at(locals, f.value).is_some_and(|i| !fs.sourced[i]) {
+        if at(&fs, f.value).is_some_and(|i| !fs.sourced[i]) {
             match f.kind {
                 FlowKind::Arg { callee, slot } => f.kind = FlowKind::ArgOther { callee, slot },
                 FlowKind::Return => f.kind = FlowKind::ReturnOther,
@@ -382,18 +396,23 @@ pub(super) fn record(
     fs.needed.extend(locals.iter().enumerate().map(|(i, l)| fs.sourced[i] && l.printed && !l.this));
     for f in facts.iter() {
         if f.kind.is_sink()
-            && let Some(i) = at(locals, f.value)
+            && let Some(i) = at(&fs, f.value)
         {
             fs.needed[i] = true;
         }
         if let Some(base) = f.kind.object()
-            && let Some(i) = at(locals, base)
+            && let Some(i) = at(&fs, base)
         {
             fs.needed[i] = true;
         }
     }
-    facts.retain(|f| f.kind.without_local() || at(locals, f.value).is_some_and(|i| fs.needed[i]));
+    facts.retain(|f| f.kind.without_local() || at(&fs, f.value).is_some_and(|i| fs.needed[i]));
     facts.dedup();
+    for l in locals.iter() {
+        if let Some(p) = fs.position.get_mut(l.value.index()) {
+            *p = u32::MAX;
+        }
+    }
     let mut i = 0;
     locals.retain(|_| {
         i += 1;

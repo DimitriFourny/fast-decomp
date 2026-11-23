@@ -64,7 +64,7 @@ impl Lower<'_, '_> {
         match data.op {
             Op::Trunc if data.lane().is_scalar() => data.ty.bits(),
             Op::Extract if data.lane().is_scalar() => data.aux() + data.ty.bits(),
-            Op::Call | Op::TailCall | Op::Return => match super::low_arg(func, &self.facts, inst, index) {
+            Op::Call | Op::TailCall | Op::Return => match self.low_arg(inst, index) {
                 Some(low) if func.ty(arg).bits() > low.bits => low.bits,
                 _ => u32::MAX,
             },

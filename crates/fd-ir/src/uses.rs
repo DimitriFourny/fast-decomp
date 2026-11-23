@@ -40,7 +40,8 @@ impl Uses {
         self.nodes.clear();
         for block in func.blocks() {
             for inst in func.block_insts(block) {
-                self.add_uses_of(func, inst);
+                // (The tables are sized for every instruction already.)
+                func.for_each_use(inst, |value| self.add_use(value, inst));
             }
         }
     }

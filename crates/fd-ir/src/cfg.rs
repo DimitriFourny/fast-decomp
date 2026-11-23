@@ -18,6 +18,8 @@ pub struct Cfg {
     rpo_index: IdxVec<Block, u32>,
     stack: Vec<(Block, u32)>,
     cursor: Vec<u32>,
+    /// Per block, its successor edges (`Function::block_succ_range`), read once.
+    succs: Vec<(u32, u32)>,
 }
 
 const UNREACHABLE: u32 = u32::MAX;
@@ -33,9 +35,13 @@ impl Cfg {
         // Predecessors by counting sort over the edges, in (source block id, edge order).
         self.pred_start.clear();
         self.pred_start.resize(n + 1, 0);
+        self.succs.clear();
+        self.succs.resize(n, (0, 0));
         for block in func.blocks() {
-            for edge in func.block_succs(block) {
-                self.pred_start[func.edge_target(edge).index() + 1] += 1;
+            let range = func.block_succ_range(block);
+            self.succs[block.index()] = (range.start, range.end);
+            for edge in range {
+                self.pred_start[func.edge_target(Edge::from_u32(edge)).index() + 1] += 1;
             }
         }
         for i in 0..n {
@@ -49,7 +55,8 @@ impl Cfg {
         self.cursor.clear();
         self.cursor.extend_from_slice(&self.pred_start[..n]);
         for block in func.blocks() {
-            for edge in func.block_succs(block) {
+            let (start, end) = self.succs[block.index()];
+            for edge in (start..end).map(Edge::from_u32) {
                 let slot = &mut self.cursor[func.edge_target(edge).index()];
                 self.preds[*slot as usize] = block;
                 self.pred_edges[*slot as usize] = edge;
@@ -67,8 +74,8 @@ impl Cfg {
             self.stack.push((entry, 0));
         }
         while let Some(&mut (block, ref mut next)) = self.stack.last_mut() {
-            let mut succs = func.block_succs(block);
-            match succs.nth(*next as usize) {
+            let (start, end) = self.succs[block.index()];
+            match (start + *next < end).then(|| Edge::from_u32(start + *next)) {
                 Some(edge) => {
                     *next += 1;
                     let target = func.edge_target(edge);
