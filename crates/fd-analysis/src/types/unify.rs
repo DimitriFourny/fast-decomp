@@ -153,6 +153,9 @@ impl CompField {
     }
 }
 
+/// What a chunk of records contributes before the merge: tags, candidate pairs, views.
+type Contribution = (Vec<Tag>, Vec<(Tag, Tag)>, u64);
+
 /// Records per task of the parallel parts (their results are put together in record order).
 const CHUNK: usize = 2048;
 
@@ -166,7 +169,7 @@ pub fn unify<'r>(
     let records: Vec<&TypeRecord> = records.into_iter().collect();
     let mut stats = UnifyStats::default();
     // Every tag, sorted and distinct; the candidate pairs (sorted below).
-    let parts: Vec<(Vec<Tag>, Vec<(Tag, Tag)>, u64)> = records
+    let parts: Vec<Contribution> = records
         .par_chunks(CHUNK)
         .map(|chunk| {
             let (mut tags, mut candidates, mut views) = (Vec::new(), Vec::new(), 0u64);
