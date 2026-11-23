@@ -1059,7 +1059,7 @@ gain is what switching it off in the final build loses.
 | calls through a global's code pointer | +52 | 0 | none | within the noise |
 | allocation functions' results fresh | +8 | +19 | none (its lenient form typed a factory result; not kept) | within the noise |
 | no implementations past a class's table; a structor's `this` | −24 | 0 | node: 9 of 15 wrong parameters were these; ICU's `operator==` | — |
-| **all** | 12,333 → 13,014 (23.0 → 24.3 %) | 1,078 → 1,310 (14.8 → 18.0 %) | | process CPU +2 %, peak RSS +10 MB |
+| **all** | 12,333 → 13,014 (23.0 → 24.3 %) | 1,078 → 1,310 (14.8 → 18.0 %) | | process CPU +2.8 %, peak RSS within the noise |
 
 Printed through the class: Godot 6,582 → 6,819, OpenTTD 998 → 1,207, node 2,964 → 3,103 (with
 a class 3,889 → 4,001). Pointer fields in `types.h`: Godot 4,125 → 4,163, OpenTTD 42 → 55.
@@ -1149,9 +1149,10 @@ data.
   slot reused for a position and an exception object); a Godot field (`Node3DEditor`'s
   popups) lost by the dropped per-call results came back.
 
-**Cost** (Godot, `bench --jobs 6`, alternating runs, load 2 to 5): process CPU of the function
-phase 100.0–100.8 s → 102.0–102.9 s (+2 %), total 19.6–19.9 s → 19.8–20.0 s, peak RSS
-1,024–1,045 → 1,032–1,047 MB; the solve 2.2–2.3 s → 2.5–2.6 s; facts 4.39 M → 4.33 M (a
+**Cost** (Godot, `bench --jobs 6`, two alternating pairs at load 5 to 6): process CPU of the
+function phase 98.8–99.0 s → 101.7–101.8 s (+2.8 %: 397 more functions processed again),
+total 19.56–19.60 s → 19.86–20.13 s, peak RSS 1,067–1,082 → 1,034–1,064 MB (within the noise);
+the solve 2.4 s → 2.5–2.8 s; `sqlite-gcc-O2` 0.279–0.282 → 0.275–0.276 s; facts 4.39 M → 4.33 M (a
 `Copy` replaces a frame load's facts). The frame walks run only for 64-bit frame loads and stop
 after 512 instructions or 16 blocks. Deterministic: Godot exported with 6 and 3 threads, node
 with 6 and 3, OpenTTD with 6 and 1: identical.
