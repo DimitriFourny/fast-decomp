@@ -81,7 +81,8 @@ for `Below`, unknown otherwise.
 Promotion and store removal are not provable from the IR's semantics alone: a `mem=rw` call may write any
 byte of memory. They rest on ARCHITECTURE.md's P4 (calls return with the caller's frame intact; the return
 address slot is not accessed by the body) and P6 (accesses through pointers not derived from the stack
-pointer do not touch non-escaped slots), and on two new premises, proposed for ARCHITECTURE.md:
+pointer do not touch non-escaped slots), and on two premises specific to the frame (P8 and P9 of
+ARCHITECTURE.md):
 
 - **P8 Frame ownership.**
   (a) *Arguments.* A callee reads and writes only its stack arguments, which occupy one contiguous range
