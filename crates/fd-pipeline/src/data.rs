@@ -747,7 +747,7 @@ pub fn write_vtables(
 /// `extern` declarations of every global, typed by its access width: the names the C text uses.
 fn write_globals_h(
     out: &mut dyn Write,
-    _session: &Session,
+    session: &Session,
     ctx: DataCtx<'_>,
     index: &DataIndex,
 ) -> io::Result<()> {
@@ -787,7 +787,18 @@ fn write_globals_h(
                 line.push_str("[]");
             }
         }
-        let _ = writeln!(line, "; /* {} {} */", Va(g.va), section_name(g.section, g.relro));
+        let _ = write!(line, "; /* {} {}", Va(g.va), section_name(g.section, g.relro));
+        // What the project says of it: its declared type, its comment.
+        if let Some(user) = session.project().and_then(|b| b.global(g.va).map(|u| (b, u))) {
+            let (bound, u) = user;
+            if let Some(ty) = u.ty {
+                let _ = write!(line, "; project's type {}", bound.store().spell(ty).replace("*/", "* /"));
+            }
+            if let Some(c) = &u.comment {
+                let _ = write!(line, "; {}", c.replace("*/", "* /").replace('\n', " "));
+            }
+        }
+        line.push_str(" */\n");
         out.write_all(line.as_bytes())?;
     }
     Ok(())
