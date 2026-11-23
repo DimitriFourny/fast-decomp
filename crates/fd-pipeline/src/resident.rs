@@ -21,7 +21,12 @@ use fd_analysis::types::Tag;
 use fd_discover::FuncId;
 use fd_project::ctype::RecordId;
 
+use std::collections::BTreeSet;
+
+use fd_core::Va;
+
 use crate::data::DataCtx;
+use crate::invalidate::{self, Key};
 use crate::project::AnchorRecord;
 use crate::run::{Kept, RunOptions};
 use crate::schedule::Pass;
@@ -125,6 +130,15 @@ pub struct Resident {
     /// One worker per pool thread (confirmations run in parallel), and one for the caller.
     workers: Vec<Mutex<Worker>>,
     open_stats: OpenStats,
+    /// Per function: the key of what the anchors decided for its text, and of its names
+    /// (`invalidate`); the project's named globals; the fingerprints of the project's
+    /// structures by record id and of its whole store.
+    anchor_keys: Vec<u64>,
+    name_keys: Vec<u64>,
+    global_names: Vec<(u64, String)>,
+    fingerprints: Vec<u64>,
+    store_key: u64,
+    missed: AtomicU64,
 }
 
 impl Resident {
@@ -160,9 +174,25 @@ impl Resident {
             generation: 0,
             workers,
             open_stats: OpenStats { run, ..OpenStats::default() },
+            anchor_keys: Vec::new(),
+            name_keys: Vec::new(),
+            global_names: Vec::new(),
+            fingerprints: Vec::new(),
+            store_key: 0,
+            missed: AtomicU64::new(0),
         };
+        resident.name_keys = invalidate::name_keys(&resident.session);
+        resident.global_names = invalidate::global_names(&resident.session);
+        if let Some(bound) = resident.session.project() {
+            resident.fingerprints = invalidate::record_fingerprints(bound.store());
+            resident.store_key = invalidate::store_fingerprint(bound.store(), &resident.fingerprints);
+        }
         let solve = Instant::now();
         resident.solve_anchors();
+        debug_assert!(
+            resident.user_tags == resident.kept.user_tags,
+            "the project pass's tags solved again differ from the run's"
+        );
         resident.open_stats.anchors = solve.elapsed();
         resident.open_stats.record_bytes = resident.record_bytes();
         resident.open_stats.total = clock.elapsed();
@@ -199,15 +229,20 @@ impl Resident {
 
     /// The anchors of every function (in the run's order: dependencies first) and the project
     /// pass's tags, from the kept records and the current project: what the run computes, by
-    /// the same function (`project::anchor_views`).
+    /// the same function (`project::anchor_views`). Also each function's anchor key: a hash of
+    /// what the anchors decided for its text (`invalidate`).
     fn solve_anchors(&mut self) {
         let n = self.session.program().num_functions();
         self.anchors = (0..n).map(|_| OnceLock::new()).collect();
         self.user_tags.clear();
+        self.anchor_keys = vec![0; n];
         let Some(bound) = self.session.project().filter(|b| b.record_count > 0) else { return };
+        let store = bound.store();
+        let records = &self.fingerprints;
         let schedule = &self.kept.schedule;
         let program = self.session.program();
         let classes = self.session.user_classes();
+        let class_types = self.session.class_types();
         let mut callees: Vec<(Tag, RecordId)> = Vec::new();
         let (mut out, mut conflicts, mut published) = (Vec::new(), Vec::new(), Vec::new());
         let gather = |f: FuncId, anchors: &[OnceLock<AnchorList>], into: &mut Vec<(Tag, RecordId)>| {
@@ -234,8 +269,43 @@ impl Resident {
                 let _ = self.anchors[f.index()].set(published.clone().into_boxed_slice());
             }
         }
-        // What each function's last text printed as a project's structure.
+        // A structure as a key part: its name and fingerprint (record ids differ between stores).
+        let structure = |key: &mut Key, r: RecordId| {
+            key.text(&store.record(r).name);
+            key.add(records.get(r.0 as usize).copied().unwrap_or(0));
+        };
+        // What each function's last text printed as a project's structure, and its key.
         let mut printed: Vec<Box<[(Tag, RecordId)]>> = vec![Box::default(); n];
+        let mut keys = vec![0u64; n];
+        let key_of = |record: &AnchorRecord,
+                      callees: &[(Tag, RecordId)],
+                      out: &[Option<RecordId>],
+                      conflicts: &[String],
+                      extra: &[(Tag, RecordId)]| {
+            let mut key = Key::default();
+            for &(tag, r) in callees.iter().chain(extra) {
+                key.add(tag.0);
+                structure(&mut key, r);
+            }
+            for (v, r) in out.iter().enumerate() {
+                if let Some(r) = r {
+                    key.add(v as u64);
+                    structure(&mut key, *r);
+                }
+            }
+            for c in conflicts {
+                key.text(c);
+            }
+            for view in record.views.iter() {
+                if let Some(c) = view.0.class_id() {
+                    let h = class_types.user_fields_hash(fd_classes::ClassId(c));
+                    if h != 0 {
+                        key.add(h);
+                    }
+                }
+            }
+            key.finish()
+        };
         for (f, slot) in printed.iter_mut().enumerate() {
             let Some(record) = self.text_record(f) else { continue };
             let id = FuncId::from_u32(f as u32);
@@ -243,6 +313,7 @@ impl Resident {
             let input = crate::project::AnchorInput { id, record, extra: &[], callees: &callees, classes };
             crate::project::anchor_views(bound, &input, &mut out, &mut conflicts, &mut published);
             *slot = published.clone().into_boxed_slice();
+            keys[f] = key_of(record, &callees, &out, &conflicts, &[]);
         }
         let views = |f: usize, each: &mut dyn FnMut(Tag)| -> bool {
             let Some(record) = self.text_record(f) else { return false };
@@ -253,7 +324,109 @@ impl Resident {
             into.clear();
             into.extend_from_slice(&printed[f]);
         };
-        self.user_tags = crate::run::reruns_of(&self.kept.components, n, &views, &tags);
+        let user_tags = crate::run::reruns_of(&self.kept.components, n, &views, &tags);
+        // The functions the project's pass prints again: their anchors with its tags.
+        for (id, extra) in &user_tags {
+            let Some(record) = self.text_record(id.index()) else { continue };
+            gather(*id, &self.anchors, &mut callees);
+            let input = crate::project::AnchorInput { id: *id, record, extra, callees: &callees, classes };
+            crate::project::anchor_views(bound, &input, &mut out, &mut conflicts, &mut published);
+            keys[id.index()] = key_of(record, &callees, &out, &conflicts, extra);
+        }
+        self.anchor_keys = keys;
+        self.user_tags = user_tags;
+    }
+
+    /// The keys of the functions' own records (`invalidate::own_key`), for every function the
+    /// project has records about.
+    fn own_keys(&self) -> Vec<(FuncId, u64)> {
+        let Some(bound) = self.session.project() else { return Vec::new() };
+        bound.funcs().map(|(id, _)| (id, invalidate::own_key(&self.session, &self.fingerprints, id))).collect()
+    }
+
+    /// Shows `project` (or none) from now on: rebinds it, recomputes what depends on what
+    /// changed (the names, the class types, the anchors and the project pass), and marks the
+    /// texts that may have changed (`changes_since` confirms them).
+    pub fn set_project(&mut self, project: Option<std::sync::Arc<fd_project::Project>>, unverified: bool) -> Update {
+        let clock = Instant::now();
+        let old = self.session.project().map(|b| b.project.clone());
+        let diff = invalidate::diff(old.as_deref(), project.as_deref());
+        let had_records = self.session.project().is_some_and(|b| b.record_count > 0);
+        let old_own = self.own_keys();
+        let old_store = self.store_key;
+        // The types: fingerprints of the new store's structures.
+        let fingerprints = project.as_ref().map(|p| invalidate::record_fingerprints(&p.types)).unwrap_or_default();
+        let store_key = project.as_ref().map_or(0, |p| invalidate::store_fingerprint(&p.types, &fingerprints));
+        let has_records = project.as_ref().is_some_and(|p| !p.types.records.is_empty());
+        let types = diff.types || old_store != store_key || had_records != has_records;
+        self.session.rebind_project(project, unverified, diff.names, types);
+        self.fingerprints = fingerprints;
+        self.store_key = store_key;
+        self.generation += 1;
+        let mut update = Update { generation: self.generation, ..Update::default() };
+        let mut dirty: BTreeSet<FuncId> = BTreeSet::new();
+        let program = self.session.program();
+        for &a in &diff.functions {
+            dirty.extend(program.function_at(Va(a)));
+        }
+        for &a in &diff.lines {
+            dirty.extend(self.session.select(crate::Selector::Address(Va(a))).ok());
+        }
+        // Own records: those that changed, and with new types every function's (the types
+        // they name may print otherwise).
+        if types {
+            let new_own = self.own_keys();
+            let mut all: std::collections::BTreeMap<FuncId, (u64, u64)> = Default::default();
+            for (id, k) in old_own {
+                all.entry(id).or_default().0 = k;
+            }
+            for (id, k) in new_own {
+                all.entry(id).or_default().1 = k;
+            }
+            dirty.extend(all.into_iter().filter(|(_, (a, b))| a != b).map(|(id, _)| id));
+        }
+        if diff.names {
+            update.recomputed.push("names");
+            let names = invalidate::name_keys(&self.session);
+            let changed: Vec<FuncId> = (0..names.len())
+                .filter(|&f| names[f] != self.name_keys[f])
+                .map(|f| FuncId::from_u32(f as u32))
+                .collect();
+            let globals = invalidate::global_names(&self.session);
+            let mut moved: BTreeSet<u64> = BTreeSet::new();
+            for (va, name) in self.global_names.iter().chain(&globals) {
+                let before = self.global_names.iter().find(|g| g.0 == *va).map(|g| &g.1);
+                let after = globals.iter().find(|g| g.0 == *va).map(|g| &g.1);
+                if before != after || before != Some(name) && after != Some(name) {
+                    moved.insert(*va);
+                }
+            }
+            let moved: Vec<u64> = moved.into_iter().collect();
+            dirty.extend(invalidate::name_mentions(&self.session, &changed, &moved));
+            self.name_keys = names;
+            self.global_names = globals;
+        }
+        if types || diff.names {
+            update.recomputed.push("class types");
+        }
+        if types {
+            update.recomputed.push("anchors");
+            let old_keys = std::mem::take(&mut self.anchor_keys);
+            self.solve_anchors();
+            dirty.extend(
+                (0..self.anchor_keys.len())
+                    .filter(|&f| old_keys.get(f).copied().unwrap_or(0) != self.anchor_keys[f])
+                    .map(|f| FuncId::from_u32(f as u32)),
+            );
+        }
+        update.affected = self.mark_dirty(dirty);
+        update.time = clock.elapsed();
+        update
+    }
+
+    /// Texts that changed although no rule listed them (a missed invalidation: a bug).
+    pub fn missed(&self) -> u64 {
+        self.missed.load(Ordering::Relaxed)
     }
 
     /// The tags the project's pass prints `id` with.
@@ -319,6 +492,7 @@ impl Resident {
                 dirty
             } else {
                 if self.generation > 0 {
+                    self.missed.fetch_add(1, Ordering::Relaxed);
                     eprintln!(
                         "fast-decomp: the text of {} changed although no rule invalidated it (reported as changed now)",
                         self.session.program().function(FuncId::from_u32(f as u32)).entry()
@@ -372,7 +546,7 @@ impl Resident {
         (self.hashes[id.index()].load(Ordering::Relaxed), self.changed[id.index()].load(Ordering::Relaxed))
     }
 
-    pub(crate) fn mark_dirty(&self, ids: impl IntoIterator<Item = FuncId>) -> usize {
+    fn mark_dirty(&self, ids: impl IntoIterator<Item = FuncId>) -> usize {
         let mut count = 0;
         for id in ids {
             if let Some(cell) = self.dirty.get(id.index()) {

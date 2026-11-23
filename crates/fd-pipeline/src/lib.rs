@@ -15,6 +15,7 @@ mod demand;
 mod describe;
 mod facts;
 mod fixpoint;
+mod invalidate;
 mod json;
 mod names;
 mod project;

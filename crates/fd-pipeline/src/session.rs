@@ -365,12 +365,31 @@ impl Session {
     /// on names (the name table, the class types). What a long-lived process does after a
     /// record changes; discovery, the class model and the data statics stay.
     pub fn set_project(&mut self, project: Option<std::sync::Arc<fd_project::Project>>, unverified: bool) {
+        self.rebind_project(project, unverified, true, true);
+    }
+
+    /// [`set_project`](Self::set_project), forgetting the names only when `names` (the
+    /// project's names changed) and the class types only when `names` or `types` (its
+    /// structures changed): what a resident session does after a smaller change.
+    pub(crate) fn rebind_project(
+        &mut self,
+        project: Option<std::sync::Arc<fd_project::Project>>,
+        unverified: bool,
+        names: bool,
+        types: bool,
+    ) {
         self.project =
             project.map(|p| crate::project::Bound::bind(p, &self.image, &self.program, self.abi, unverified));
-        self.name_table.take();
-        self.base_names.take();
-        self.class_types.take();
-        self.user_classes.take();
+        if names {
+            self.name_table.take();
+            self.base_names.take();
+        }
+        if names || types {
+            self.class_types.take();
+        }
+        if types {
+            self.user_classes.take();
+        }
     }
 
     /// The image's own names and the project's (see `base_names`).
