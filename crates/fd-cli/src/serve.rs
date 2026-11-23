@@ -581,6 +581,9 @@ impl Server {
         let (project, unverified) = fd_pipeline::read_project(session, &self.dir, self.force)
             .map_err(|e| failed("project", format!("the project could not be read again: {e}")))?;
         let update = self.resident.set_project(Some(Arc::new(project)), unverified);
+        // The tables the change rebuilt (names, class types) leave their old copies free:
+        // returned to the system, so that hours of annotations do not keep them resident.
+        fd_pipeline::release_free_memory();
         eprintln!(
             "fast-decomp: project read again ({} texts may have changed; {:.1} ms; token {})",
             update.affected,
