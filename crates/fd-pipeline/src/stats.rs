@@ -1,7 +1,7 @@
 //! Statistics of one function and of a whole run, printable as a table and as JSON.
 
 use std::fmt::Write;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use fd_analysis::interface::{CalleeKind, Evidence, ResultKind};
 use fd_analysis::{AnalysisStats, Facts};
@@ -490,6 +490,61 @@ pub struct RunStats {
     /// With the phase timers on (`fd_core::prof`): resident memory at points of the run,
     /// (point, anonymous bytes, file-backed bytes).
     pub memory: Vec<(&'static str, u64, u64)>,
+    /// With the phase timers on: the run's wall-clock sections in order, from the start of
+    /// discovery, with the CPU time the process used in each (how many cores were busy).
+    pub timeline: Vec<Section>,
+}
+
+/// One wall-clock section of a run (`RunStats::timeline`).
+#[derive(Clone, Copy, Debug)]
+pub struct Section {
+    pub name: &'static str,
+    /// From the start of discovery.
+    pub start: Duration,
+    pub wall: Duration,
+    /// CPU time of every thread of the process during the section.
+    pub cpu: Option<Duration>,
+}
+
+/// Records [`Section`]s: each `mark` closes the section that began at the previous one.
+pub(crate) struct Timeline {
+    enabled: bool,
+    origin: Instant,
+    last: Instant,
+    last_cpu: Option<u64>,
+    pub(crate) sections: Vec<Section>,
+}
+
+impl Timeline {
+    /// A timeline whose sections start now (`origin` is where its times count from); records
+    /// nothing unless the phase timers are on.
+    pub(crate) fn new(origin: Instant) -> Timeline {
+        let enabled = fd_core::prof::enabled();
+        let now = Instant::now();
+        let last_cpu = if enabled { crate::sys::process_cpu_nanos() } else { None };
+        Timeline { enabled, origin, last: now, last_cpu, sections: Vec::new() }
+    }
+
+    /// Adds a section measured elsewhere (`start` from the origin).
+    pub(crate) fn add(&mut self, name: &'static str, start: Duration, wall: Duration, cpu: Option<Duration>) {
+        if self.enabled {
+            self.sections.push(Section { name, start, wall, cpu });
+        }
+    }
+
+    /// Closes the current section as `name`.
+    pub(crate) fn mark(&mut self, name: &'static str) {
+        if !self.enabled {
+            return;
+        }
+        let now = Instant::now();
+        let cpu = crate::sys::process_cpu_nanos();
+        let used = cpu.zip(self.last_cpu).map(|(a, b)| Duration::from_nanos(a.saturating_sub(b)));
+        let start = self.last.saturating_duration_since(self.origin);
+        self.sections.push(Section { name, start, wall: now - self.last, cpu: used });
+        self.last = now;
+        self.last_cpu = cpu;
+    }
 }
 
 impl RunStats {

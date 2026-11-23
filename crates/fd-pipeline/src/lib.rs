@@ -53,7 +53,7 @@ pub use sink::{
     DirSink, Entry, FileSink, GLOBALS_FILE, MemorySink, NullSink, PRELUDE_FILE, Sink, TYPES_FILE,
     function_file, looks_like_export,
 };
-pub use stats::{ClassCounts, DataCounts, FuncStats, RunStats, Stage, State, StringCounts};
+pub use stats::{ClassCounts, DataCounts, FuncStats, RunStats, Section, Stage, State, StringCounts};
 pub use strnames::{functions_from_source, source_of, write_reporters};
 pub use sys::{peak_rss_bytes, process_cpu_nanos};
 pub use text::image_info;

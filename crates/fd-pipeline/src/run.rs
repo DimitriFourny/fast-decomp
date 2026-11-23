@@ -19,7 +19,7 @@ use crate::fixpoint::Rounds;
 use crate::schedule::{Pass, Schedule};
 use crate::session::{FuncOptions, Session};
 use crate::sink::{Entry, Sink};
-use crate::stats::{FuncStats, RunStats, State};
+use crate::stats::{FuncStats, RunStats, State, Timeline};
 use crate::sys;
 use crate::worker::{Callees, Demand, Summary, Work, Worker};
 use fd_data::DataIndex;
@@ -65,6 +65,9 @@ impl Session {
         let n = self.program().num_functions();
         let mut memory = Vec::new();
         checkpoint(&mut memory, "start of the run (image, program)");
+        let mut timeline = Timeline::new(self.discover_start);
+        timeline.add("discover", Duration::ZERO, self.discover_time, self.discover_cpu);
+        timeline.mark("between discovery and the run");
         let clock = Instant::now();
         let select = if options.index_only { &None } else { &options.select };
         let (schedule, wanted) = match select {
@@ -81,6 +84,7 @@ impl Session {
         let selected: Vec<FuncId> =
             (0..n as u32).map(FuncId::from_u32).filter(|id| wanted[id.index()]).collect();
         let schedule_time = clock.elapsed();
+        timeline.mark("schedule");
 
         let workers = self.threads();
         sink.start(self, &selected, workers)?;
@@ -140,6 +144,7 @@ impl Session {
             Duration::ZERO
         };
         let data = DataCtx { view: &view, statics, names: self.names(), classes: self.classes(&view) };
+        timeline.mark("names, data statics, class model, string names");
         checkpoint(&mut memory, "names and data statics built");
         let mut data_time = data_clock.elapsed() + self.statics_time.get().copied().unwrap_or_default();
         let data_uses: Vec<OnceLock<Box<[fd_data::Use]>>> =
@@ -258,7 +263,9 @@ impl Session {
             slot.busy += elapsed;
             durations[id.index()].fetch_add(elapsed.as_nanos() as u64, Ordering::Relaxed);
         };
+        timeline.mark("function phase: set-up");
         schedule.execute(self.pool(), work, |u, round| rounds.settle(&schedule, self.program(), u, round));
+        timeline.mark("bottom-up pass");
         checkpoint(&mut memory, "bottom-up pass done");
         // The virtual call sites (CLASSES.md part 2): their index, and the sites whose printed
         // arguments differ from their implementations' parameters (known now: every summary is).
@@ -278,6 +285,7 @@ impl Session {
             }
         }
         drop(differing);
+        timeline.mark("virtual call index and arguments");
         // Return demand: the functions whose result decision the callers' use changes get their
         // text again (their summaries are unchanged).
         let mut demand_reruns = 0u64;
@@ -299,6 +307,7 @@ impl Session {
                 *known |=
                     self.class_index().roles(entry.0).any(|r| matches!(r, fd_classes::Role::Slot { .. }));
             }
+            timeline.mark("return and kind demand, known callers");
             let flows: Vec<Option<&FlowRecord>> = flow_records.iter().map(OnceLock::get).collect();
             let function_at = |va: u64| self.program().function_at(fd_core::Va(va));
             let program = classflow::ProgramFacts {
@@ -311,6 +320,7 @@ impl Session {
             // The records go before the second pass (its texts are the peak of the run).
             drop(flow_records);
             drop(known);
+            timeline.mark("class flow solve");
             flow_stats = solution.stats;
             flow_fields = std::mem::take(&mut solution.fields);
             let mut flow_only = 0u64;
@@ -348,6 +358,7 @@ impl Session {
             let mut order: Vec<usize> = (0..reruns.len()).collect();
             order.sort_by_key(|&k| std::cmp::Reverse(durations[reruns[k].0.index()].load(Ordering::Relaxed)));
             let next = AtomicUsize::new(0);
+            timeline.mark("second pass: selection");
             self.pool().install(|| {
                 rayon::scope(|scope| {
                     for _ in 0..workers {
@@ -406,6 +417,7 @@ impl Session {
                 }
                 overrides.push((id, (state, second)));
             }
+            timeline.mark("second pass");
         }
         let wall = clock.elapsed();
         checkpoint(&mut memory, "return demand done");
@@ -428,6 +440,7 @@ impl Session {
             busy += slot.busy;
         }
         drop(demand_records);
+        timeline.mark("workers dropped");
         checkpoint(&mut memory, "workers dropped");
 
         let clock = Instant::now();
@@ -490,6 +503,7 @@ impl Session {
         }
         drop(records);
         drop(overrides);
+        timeline.mark("statistics, entries");
 
         if with_data {
             let clock = Instant::now();
@@ -507,6 +521,7 @@ impl Session {
             data_time += clock.elapsed();
             stats.data = self.data.get().map(crate::data::counts);
             stats.data_time = data_time;
+            timeline.mark("data index");
         }
 
         // The structures of connected functions, merged (TYPES.md section 3).
@@ -547,14 +562,17 @@ impl Session {
         drop(rerun_types);
         drop(t);
         stats.unify_time = unify_clock.elapsed();
+        timeline.mark("structure merge, types.h text");
 
         if let Some(index) = self.data.get().filter(|_| with_data) {
             stats.output_bytes += sink.data(self, index)?;
+            timeline.mark("data files");
         }
         let stage_nanos: u64 = stats.stage_nanos.iter().sum();
         stats.driver_nanos = (busy.as_nanos() as u64).saturating_sub(stage_nanos);
         if !declarations.is_empty() {
             sink.types(self, &declarations)?;
+            timeline.mark("types.h");
         }
         // The virtual callers of the methods (known once every function ran).
         if with_data && self.vcalls.get().is_some() {
@@ -568,14 +586,17 @@ impl Session {
                     sink.annotate(self, entry, &lines)?;
                 }
             }
+            timeline.mark("virtual callers");
         }
         let t = fd_core::phase!("run.finish");
         stats.output_bytes += sink.finish(self, &entries, &diagnostics)?;
         drop(t);
+        timeline.mark("finish");
         // The index, the data files, the declarations and the sink's end (the merge is apart).
         stats.finish = clock.elapsed().saturating_sub(stats.unify_time);
         checkpoint(&mut memory, "finished");
         stats.memory = memory;
+        stats.timeline = timeline.sections;
         stats.peak_rss = sys::peak_rss_bytes();
         Ok(stats)
     }
