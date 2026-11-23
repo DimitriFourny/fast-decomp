@@ -153,11 +153,12 @@ impl Session {
         list: &[(FuncId, Vec<(Tag, RecordId)>)],
         inputs: &ProjectPassInputs<'_>,
         sink: &dyn Sink,
-    ) -> io::Result<u64> {
+    ) -> io::Result<(u64, Vec<(FuncId, State, Vec<Diagnostic>)>)> {
         use rayon::prelude::*;
         if list.is_empty() {
-            return Ok(0);
+            return Ok((0, Vec::new()));
         }
+        let changed: Mutex<Vec<(FuncId, State, Vec<Diagnostic>)>> = Mutex::new(Vec::new());
         let workers = self.threads();
         let slots: Vec<Mutex<Worker>> = (0..workers).map(|_| Mutex::new(Worker::new())).collect();
         let failure: Mutex<Option<io::Error>> = Mutex::new(None);
@@ -189,6 +190,13 @@ impl Session {
                     cell.tags = output.user_tags.into();
                     cell.gaps = output.user_gaps.into();
                 }
+                if output.state != State::Ok {
+                    changed.lock().unwrap_or_else(|e| e.into_inner()).push((
+                        *id,
+                        output.state,
+                        output.diagnostics.to_vec(),
+                    ));
+                }
                 let function = self.program().function(*id);
                 let entry = Entry {
                     id: *id,
@@ -207,7 +215,11 @@ impl Session {
         });
         match failure.into_inner().unwrap_or_else(|e| e.into_inner()) {
             Some(error) => Err(error),
-            None => Ok(list.len() as u64),
+            None => {
+                let mut changed = changed.into_inner().unwrap_or_else(|e| e.into_inner());
+                changed.sort_by_key(|c| c.0);
+                Ok((list.len() as u64, changed))
+            }
         }
     }
 
@@ -788,7 +800,7 @@ impl Session {
             }
             entries
         };
-        let ((mut declarations, layouts, unify_stats, unify_time, project_reruns), entries) =
+        let ((mut declarations, layouts, unify_stats, unify_time, project_reruns), mut entries) =
             self.pool().install(|| rayon::join(merge_types, || rest(&mut stats)));
         // The project's pass: the functions that share an anchored structure the whole-program
         // merge found, and whose text did not print it, are printed again with it.
@@ -809,8 +821,20 @@ impl Session {
                 text_lens: &text_lens,
                 user_out: &user_out,
             };
-            let reran = self.project_pass(&project_reruns, &inputs, shared)?;
+            let (reran, changed) = self.project_pass(&project_reruns, &inputs, shared)?;
             stats.project_reruns = reran;
+            // A text printed again that failed (a checker under `--verify`): its state and
+            // diagnostics replace the earlier ones.
+            for (id, state, diags) in changed {
+                if let Some(entry) = entries.iter_mut().find(|e| e.id == id) {
+                    stats.states[entry.state as usize] = stats.states[entry.state as usize].saturating_sub(1);
+                    stats.states[state as usize] += 1;
+                    entry.state = state;
+                }
+                diagnostics.retain(|(f, _)| *f != id);
+                diagnostics.extend(diags.into_iter().map(|d| (id, d)));
+            }
+            diagnostics.sort_by_key(|&(id, _)| id);
             drop(t);
             let user = crate::project::user_declarations(self, &user_out);
             if !user.is_empty() && takes_types {

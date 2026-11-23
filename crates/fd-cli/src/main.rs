@@ -1083,6 +1083,12 @@ fn cmd_selfcheck(args: &Args) -> Result<ExitCode, Failure> {
         stats.states[State::SizeCutoff as usize],
         (stats.wall + stats.finish).as_secs_f64(),
     ));
+    if stats.project_reruns > 0 {
+        text.push_str(&format!(
+            "{} functions printed again with the project's structures (checked too)\n",
+            stats.project_reruns
+        ));
+    }
     text.push_str(if failures == 0 { "PASS\n" } else { "FAIL\n" });
     if profile {
         text.push_str(&profile_table(&fd_pipeline::prof::report()));

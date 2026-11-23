@@ -632,8 +632,12 @@ impl<'a> Parser<'a> {
     fn member(&mut self, members: &mut Vec<super::Member>) -> PResult<()> {
         let loc = self.loc();
         let spec = self.specifiers(false)?;
-        if self.eat_punct(";") {
-            // An anonymous structure or union: its members belong to the enclosing record.
+        // An anonymous structure or union (`union { ... };`, `union { ... } @ 0x10;`): its
+        // members belong to the enclosing record.
+        let anonymous = self.is_punct(";") || self.is_punct("@");
+        if anonymous {
+            let explicit = if self.eat_punct("@") { Some(self.extent("an offset")?) } else { None };
+            self.expect(";", "after the anonymous member")?;
             if let Type::Record(r) = self.store.get(spec.ty).clone()
                 && self.store.record(r).name.is_empty()
             {
@@ -641,7 +645,7 @@ impl<'a> Parser<'a> {
                     name: None,
                     ty: spec.ty,
                     offset: 0,
-                    explicit: None,
+                    explicit,
                     origin: Origin::Header(loc),
                     comment: None,
                 });
