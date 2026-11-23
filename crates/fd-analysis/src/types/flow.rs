@@ -30,6 +30,8 @@ pub(super) struct FlowScratch {
     vtables: Vec<(Inst, u32)>,
     /// (call, its index in `Interface::calls`), sorted.
     calls: Vec<(Inst, u32)>,
+    /// Per value: a fact says where it comes from.
+    covered: Vec<bool>,
     /// The frame offsets loaded, stored and passed.
     loads: Vec<i32>,
     stores: Vec<i32>,
@@ -55,6 +57,10 @@ pub(super) fn record(
     let Some(classes) = ctx.classes else { return };
     let mut fs = core::mem::take(&mut s.flow);
     let facts = &mut out.flow;
+    // The values whose origin a fact says (the others are where an object of unknown class
+    // may come from).
+    fs.covered.clear();
+    fs.covered.resize(func.num_insts(), false);
 
     // Sources: the parameters, the results of direct calls, objects built by a constructor.
     let mut params = [Inst::NONE; 6];
@@ -64,6 +70,7 @@ pub(super) fn record(
             && let Some(local) = candidate(func, s, v)
         {
             facts.push(FlowFact { value: local, kind: FlowKind::Param(k as u8) });
+            fs.covered[v.index()] = true;
             params[k] = local;
         }
     }
@@ -77,6 +84,11 @@ pub(super) fn record(
     for call in &interface.calls {
         let Some(target) = call.target else { continue };
         if call.callee == CalleeKind::Proto {
+            // A library function's result: no object of a class of the image (fresh memory
+            // gets its class from the constructor called on it).
+            if let Some(v) = call.results[0].and_then(|reg| call_def(func, call.call, reg)) {
+                fs.covered[v.index()] = true;
+            }
             continue;
         }
         if call.tail {
@@ -87,6 +99,7 @@ pub(super) fn record(
             && let Some(local) = candidate(func, s, v)
         {
             facts.push(FlowFact { value: local, kind: FlowKind::Result(target) });
+            fs.covered[v.index()] = true;
         }
         for arg in interface.call_args(call) {
             let (Loc::Reg(reg), Some(value)) = (arg.loc, arg.value) else { continue };
@@ -128,6 +141,7 @@ pub(super) fn record(
             && let Some(local) = candidate(func, s, r)
         {
             facts.push(FlowFact { value: local, kind: FlowKind::VResult { object, offset, slot: v.slot } });
+            fs.covered[r.index()] = true;
         }
         for arg in interface.call_args(call) {
             let (Loc::Reg(reg), Some(value)) = (arg.loc, arg.value) else { continue };
@@ -172,7 +186,10 @@ pub(super) fn record(
                 }
             };
             match candidate(func, s, value) {
-                Some(local) => facts.push(FlowFact { value: local, kind: cell }),
+                Some(local) => {
+                    facts.push(FlowFact { value: local, kind: cell });
+                    fs.covered[inst.index()] = !write;
+                }
                 // Something else stored there (a constant, a number): the cell holds no class.
                 None if write => facts.push(FlowFact { value: inst, kind: other(cell) }),
                 None => {}
@@ -209,6 +226,9 @@ pub(super) fn record(
             Some(local) => {
                 let kind =
                     if a.write { FlowKind::Store { base, offset } } else { FlowKind::Load { base, offset } };
+                if !a.write {
+                    fs.covered[a.value.index()] = true;
+                }
                 facts.push(FlowFact { value: local, kind });
             }
             None if a.write && func.const_u64(a.value) != Some(0) => {
@@ -246,6 +266,29 @@ pub(super) fn record(
     fs.classed.clear();
     fs.classed.extend_from_slice(&s.shapes.classed);
     fs.classed.sort_unstable_by_key(|c| c.0);
+    // The results of `dynamic_cast`s have their class.
+    for c in &s.casts {
+        if let Some(v) = fs.covered.get_mut(c.0 as usize) {
+            *v = true;
+        }
+    }
+    // Where else an object may come from: a load from memory no cell names (an array element,
+    // the caller's frame area), another call's result, a register's entry value.
+    for block in func.blocks() {
+        for inst in func.block_insts(block) {
+            let origin = match func.op(inst) {
+                Op::Load | Op::CallDef => true,
+                Op::EntryReg => func.inst(inst).reg() != abi.sp,
+                _ => false,
+            };
+            if origin
+                && !fs.covered[inst.index()]
+                && let Some(local) = candidate(func, s, inst)
+            {
+                facts.push(FlowFact { value: local, kind: FlowKind::Unknown });
+            }
+        }
+    }
     facts.sort_unstable();
     facts.dedup();
     prune_frame(facts, &mut fs);
@@ -313,7 +356,15 @@ pub(super) fn record(
     }
     let sourced =
         |fs: &FlowScratch, locals: &[FlowLocal], v: Inst| at(locals, v).is_some_and(|i| fs.sourced[i]);
-    // A field of an object without a source is no cell anyone can name.
+    // A field of an object without a source is no cell anyone can name: what is loaded there
+    // comes from an unknown place.
+    for f in facts.iter_mut() {
+        if let FlowKind::Load { base, .. } = f.kind
+            && !sourced(&fs, locals, base)
+        {
+            f.kind = FlowKind::Unknown;
+        }
+    }
     facts.retain(|f| f.kind.object().is_none_or(|base| sourced(&fs, locals, base)));
     // A local without a source: what it holds is not known, and an argument or a result it
     // gives has no class (`…Other`, which name no local); its other sinks stay.

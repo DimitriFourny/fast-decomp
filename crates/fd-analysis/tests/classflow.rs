@@ -249,3 +249,43 @@ fn the_callers_part_of_the_frame_is_no_cell() {
         t.flow
     );
 }
+
+/// A value that is one of two loads, one from a global and one from an array element (no cell
+/// names it): the second is an unknown source, so the value gets no class from the first
+/// (OpenTTD's `GetLogData` picks `Game::instance` or a company's AI instance from a pool).
+#[test]
+fn a_value_that_may_come_from_elsewhere_has_an_unknown_source() {
+    let body = "
+        b0:
+          v0:64 = entryreg rsp
+          v1:64 = entryreg rdi
+          v2:64 = entryreg rsi
+          v3:64 = const 0
+          v4:1 = icmp.eq v2, v3
+          branch v4, b1, b2
+        b1:
+          v5:64 = const 0x7000
+          v6:64 = load v5
+          jump b3(v6)
+        b2:
+          v7:64 = const 8
+          v8:64 = mul v2, v7
+          v9:64 = add v1, v8
+          v10:64 = load v9
+          jump b3(v10)
+        b3(v11:64):
+          v12:64 = load v11
+          v13:64 = const 16
+          v14:64 = add v12, v13
+          v15:64 = load v14
+          v16 = call v15 [rdi=v11, rsp=v0] -> {rax} clobbers {rcx, rdx, rsi, rdi, r8, r9, r10, r11, zf, cf}
+          v17:64 = calldef v16, rax
+          v18:64 = const 8
+          v19:64 = add v0, v18
+          return [rax=v17, rsp=v19]
+        ";
+    let t = run(body, None, &[]);
+    let object = local_of(&t, |k| k == FlowKind::GlobalLoad(Va(0x7000)));
+    assert!(object.is_some(), "{:?}", t.flow);
+    assert!(has(&t, object, FlowKind::Unknown), "{:?}", t.flow);
+}

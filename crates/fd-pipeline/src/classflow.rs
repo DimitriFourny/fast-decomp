@@ -140,6 +140,7 @@ const K_STORE_OTHER: u8 = 19;
 const K_FRAME_STORE_OTHER: u8 = 20;
 const K_GLOBAL_STORE_OTHER: u8 = 21;
 const K_RETURN_OTHER: u8 = 22;
+const K_UNKNOWN: u8 = 23;
 
 /// A virtual call's slot and vtable pointer offset in a fact's `b`: (slot, offset / 8).
 fn vslot(slot: u32, offset: i32) -> Option<u32> {
@@ -225,6 +226,7 @@ impl FlowRecord {
                 FlowKind::FrameStoreOther(o) => (K_FRAME_STORE_OTHER, 0, 0, o as u32),
                 FlowKind::GlobalStoreOther(va) => (K_GLOBAL_STORE_OTHER, 0, 0, rva(va).unwrap_or(NONE)),
                 FlowKind::ReturnOther => (K_RETURN_OTHER, 0, 0, 0),
+                FlowKind::Unknown => (K_UNKNOWN, 0, 0, 0),
             };
             match kind {
                 K_ARG_OTHER => {
@@ -1063,6 +1065,7 @@ impl State<'_, '_> {
                             joined
                         }
                         K_BUILT => value(ClassId(fact.a)),
+                        K_UNKNOWN => TOP,
                         K_LOAD => self.read_object(f, r, fact.a, fact.b),
                         K_FRAME_LOAD => frame_at(&self.frame, fact.b as i32),
                         K_GLOBAL_LOAD => self.read(Node::Global(fact.b)),

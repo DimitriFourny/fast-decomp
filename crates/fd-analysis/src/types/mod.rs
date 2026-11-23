@@ -402,6 +402,9 @@ pub enum FlowKind {
     FrameLoad(i32),
     /// A 64-bit load from a constant address.
     GlobalLoad(Va),
+    /// A value that may hold an object of unknown class (a load from memory no cell names,
+    /// the result of an indirect call, a register's entry value): no class for the local.
+    Unknown,
     /// An object known to be of this class: built here (its vtable pointer stored, passed as
     /// `this` to a constructor candidate of the class) or a `dynamic_cast` to it.
     Built(u32),
@@ -516,6 +519,7 @@ impl FlowKind {
                 | FlowKind::FrameLoad(_)
                 | FlowKind::GlobalLoad(_)
                 | FlowKind::Built(_)
+                | FlowKind::Unknown
         )
     }
 
