@@ -6,7 +6,7 @@
 # per-file checksums (cached in WORKDIR per binary checksum and input, so the old build's exports
 # are made once) and deleted. Prints the differing files per input; exit status 1 if any differ.
 # FD_EXPORT_FLAGS adds flags to both exports (e.g. "--single-file" is not supported: directory
-# exports only). Run inputs from corpus/big through tools/heavy -m 6G.
+# exports only). An export of a large input (corpus big/) takes about a gigabyte of memory.
 set -euo pipefail
 old=$1 new=$2 work=$3
 shift 3

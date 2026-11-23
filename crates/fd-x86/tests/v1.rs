@@ -5,7 +5,7 @@
 //! cargo test -p fd-x86 --test v1                              # the regular sweep
 //! FD_V1_FILTER=shl cargo test -p fd-x86 --test v1 -- --nocapture   # one mnemonic, with the report
 //! FD_V1_BLESS=1 cargo test -p fd-x86 --test v1               # rewrite tests/lifted_codes.txt
-//! tools/heavy cargo test --release -p fd-x86 --test v1 -- --ignored deep_sweep --nocapture
+//! cargo test --release -p fd-x86 --test v1 -- --ignored deep_sweep --nocapture
 //! ```
 
 mod common;
@@ -193,7 +193,7 @@ fn every_host_code() {
     assert!(new.is_empty(), "newly lifted (run with FD_V1_BLESS=1 to record): {new:?}");
 }
 
-/// Millions of runs; through `tools/heavy`.
+/// Millions of runs: release mode, all cores.
 #[test]
 #[ignore]
 fn deep_sweep() {

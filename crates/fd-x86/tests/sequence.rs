@@ -5,7 +5,7 @@
 //!
 //! ```sh
 //! cargo test -p fd-x86 --test sequence
-//! FD_SEQUENCES=200000 tools/heavy cargo test --release -p fd-x86 --test sequence -- --nocapture
+//! FD_SEQUENCES=200000 cargo test --release -p fd-x86 --test sequence -- --nocapture
 //! ```
 
 mod common;

@@ -4,12 +4,12 @@
 usage: scripts/status.py [--write docs/STATUS.md] [--jobs N] [--heavy HEAVY] [--capped CAPPED] FILE...
 
 Builds `fast-decomp` (`cargo build --release -p fd-cli`), runs `fast-decomp bench --json --jobs
-N FILE` for every FILE and prints the dashboard tables as Markdown. Every run has a memory cap:
-files under a `big/` directory run with HEAVY in front (default:
-`/home/debian/fd-work/tools/heavy -m 6G`), the others with CAPPED (default:
-`/home/debian/fd-work/tools/capped`); an empty string runs the binary directly. With --write, the tables replace what stands between the
-`<!-- status:begin -->` and `<!-- status:end -->` markers of that file; the rest (the known
-problems) is kept as written.
+N FILE` for every FILE (N: default one per CPU) and prints the dashboard tables as Markdown.
+Files under a `big/` directory run with the command HEAVY in front, the others with CAPPED: a
+memory cap, for example `systemd-run --user --scope -q -p MemoryMax=6G` (default: none, the
+binary runs directly). With --write, the tables replace what stands between the
+`<!-- status:begin -->` and `<!-- status:end -->` markers of that file; the rest is kept as
+written.
 """
 
 import argparse
@@ -163,9 +163,9 @@ def tables(rows, jobs):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--write")
-    parser.add_argument("--jobs", type=int, default=6)
-    parser.add_argument("--heavy", default="/home/debian/fd-work/tools/heavy -m 6G")
-    parser.add_argument("--capped", default="/home/debian/fd-work/tools/capped")
+    parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
+    parser.add_argument("--heavy", default="")
+    parser.add_argument("--capped", default="")
     parser.add_argument("files", nargs="+")
     args = parser.parse_args()
     root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")

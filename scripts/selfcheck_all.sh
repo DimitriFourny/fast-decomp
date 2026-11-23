@@ -1,25 +1,30 @@
 #!/bin/bash
-# usage: selfcheck_all.sh [--quick] [--seeds N] [--tiers "small bin big"] [--log DIR] [FAST_DECOMP]
+# usage: selfcheck_all.sh [--quick] [--seeds N] [--jobs N] [--tiers "small bin big"] [--log DIR] [FAST_DECOMP]
 #
-# The routine validity check, run after every merge: `fast-decomp selfcheck` (every checker on
-# every function, PIPELINE.md "Verify mode") on every x86-64 binary of the corpus tiers small/,
-# bin/ and big/ ($FD_CORPUS, default /home/debian/fd-work/corpus). Prints one line per binary,
+# The routine validity check, run after every change that is merged: `fast-decomp selfcheck` (every
+# checker on every function, docs/internals/PIPELINE.md "Verify mode") on every x86-64 binary of the
+# corpus tiers small/, bin/ and big/ ($FD_CORPUS, default ./corpus of the checkout; see
+# docs/CONTRIBUTING.md for what the corpus holds). Prints one line per binary,
 # PASS or FAIL with the counts and the time, and under a FAIL line the failing functions with
 # their first diagnostic; the full output of each selfcheck goes to the log directory. Exit
 # status 1 if any binary fails, 2 on bad usage.
 #
-# Every selfcheck runs under the memory wrapper ($FD_HEAVY, default fd-work's tools/heavy; big/
-# with -m 6G). --quick checks a deterministic sample of 20,000 functions of the two largest
-# inputs, big/zig and big/bun (`selfcheck --sample`), and everything else in full. --seeds N
-# passes the number of random states per checker (default 4); --tiers limits the run to some
-# tiers.
+# $FD_WRAP, when set, is a command put in front of every selfcheck of small/ and bin/ (a memory
+# cap, e.g. "systemd-run --user --scope -q -p MemoryMax=3G"); $FD_WRAP_BIG likewise for big/
+# (default: $FD_WRAP), where a larger cap may be needed. --quick checks a deterministic
+# sample of 20,000 functions of the two largest inputs, big/zig and big/bun (`selfcheck
+# --sample`), and everything else in full. --seeds N passes the number of random states per
+# checker (default 4), --jobs N the number of threads (default one per CPU); --tiers limits the
+# run to some tiers.
 #
 # FAST_DECOMP defaults to target/release/fast-decomp of the checkout the script is in.
 set -uo pipefail
 
-corpus=${FD_CORPUS:-/home/debian/fd-work/corpus}
-heavy=${FD_HEAVY:-/home/debian/fd-work/tools/heavy}
 here=$(cd "$(dirname "$0")/.." && pwd)
+corpus=${FD_CORPUS:-$here/corpus}
+read -ra wrap <<<"${FD_WRAP:-}"
+read -ra wrap_big <<<"${FD_WRAP_BIG:-${FD_WRAP:-}}"
+jobs=()
 bin=$here/target/release/fast-decomp
 quick=0
 tiers="small bin big"
@@ -29,9 +34,10 @@ while [ $# -gt 0 ]; do
     case $1 in
         --quick) quick=1 ;;
         --seeds) seeds=(--seeds "$2"); shift ;;
+        --jobs) jobs=(--jobs "$2"); shift ;;
         --log) log=$2; shift ;;
         --tiers) tiers=$2; shift ;;
-        -h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         -*) echo "selfcheck_all.sh: unknown option $1" >&2; exit 2 ;;
         *) bin=$1 ;;
     esac
@@ -70,15 +76,15 @@ for tier in $tiers; do
     for file in "$corpus/$tier"/*; do
         [ -f "$file" ] && is_x86_64 "$file" || continue
         name=$tier/$(basename "$file")
-        memory=()
-        [ "$tier" = big ] && memory=(-m 6G)
+        wrapper=("${wrap[@]}")
+        [ "$tier" = big ] && wrapper=("${wrap_big[@]}")
         sample=()
         if [ $quick = 1 ] && { [ "$name" = big/zig ] || [ "$name" = big/bun ]; }; then
             sample=(--sample 20000)
         fi
         out=$log/$(basename "$file").log
         t0=$(date +%s)
-        "$heavy" "${memory[@]}" "$bin" selfcheck "$file" --jobs 6 "${sample[@]}" "${seeds[@]}" >"$out" 2>&1
+        "${wrapper[@]}" "$bin" selfcheck "$file" "${jobs[@]}" "${sample[@]}" "${seeds[@]}" >"$out" 2>&1
         code=$?
         t=$(($(date +%s) - t0))
         summary=$(grep "^selfcheck " "$out" | tail -n 1 | sed 's/^selfcheck [^:]*: //; s/; [0-9.]* s$//')

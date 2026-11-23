@@ -1,0 +1,188 @@
+# Reading the output
+
+fast-decomp prints each function as C. The text is meant to be read, not compiled, but it is
+written in a well-defined dialect: C as gcc compiles it for x86-64 with `-fwrapv
+-fno-strict-aliasing`, plus the types and helpers of `fd_prelude.h`, which every export
+contains. This page goes through what you will see, with examples from real outputs.
+
+Three words come back throughout:
+
+- **proven**: derived from the machine code alone, under the [premises](validity.md);
+- **likely**: a heuristic. It is always marked (`/* likely */`, `// likely: ...`, `(likely)` in
+  a header) and only affects names and types, never what the text computes;
+- **asserted**: stated by your [project](projects.md) (a name, a prototype, a type).
+
+## The function header
+
+Every function starts with a comment. From the Lua 5.4 interpreter (`lua-gcc-O2`):
+
+```c
+/* block @ 0x21290
+ * 159 bytes, 9 blocks, 47 instructions; found by Symbol (High confidence); state ok
+ * calls:
+ *   0x21305 leaveblock
+ *   0x21323 statement
+ *   0x21333 statement
+ * structure: 4 ifs, 0 switches, 1 loops, 0 gotos, 0 labels
+ * premises: P4/P8(a) calls keep the frame; P8(b) saved-register slots are private
+ * interface:
+ *   signature: void block(i64 a0@rdi)  [parameters proven; result likely, forwarded from a callee]
+ *   summary: reads {rcx, rsi, rdi, r8, r9, xmm2, xmm3, xmm4, xmm5, xmm6, xmm7}; writes {rax, rdx, xmm0, xmm1, ymm0h, ymm1h, fpr0, fpr1, fpr2, fpr3, fpr4, fpr5, fpr6, fpr7, fpsw, fptw}; preserves {}
+ * body: C (types and helpers: fd_prelude.h)
+ */
+```
+
+| Line | Meaning |
+| --- | --- |
+| `block @ 0x21290` | the name (demangled) and the entry address |
+| `found by Symbol (High confidence)` | how discovery found the entry: a symbol, an unwind record (`UnwindHint`), a call target, a scan of code nobody references (lower confidence) |
+| `state ok` | `ok`; `internal-error` (a bug: the text is a fallback, the reason follows); `verify-failed` (only under `--verify`); `size-cutoff` |
+| `calls:`, `tail calls:` | every call site with its target; `(indirect)` when the target is computed, `(import)` for a library function |
+| `structure:` | how the control flow was printed: `if`s, `switch`es, loops, and the `goto`s and labels left |
+| `premises:` | the [premises](validity.md#the-premises) this function's text relies on beyond the always-assumed ones |
+| `signature:` | parameters and result with their registers (`a0@rdi`) and the evidence for each part: `proven`, `likely` and why |
+| `summary:` | registers the function reads, writes, and provably preserves, as its callers see it |
+
+Other lines appear when they apply: `name:` (where the name comes from, and the C identifier when
+it differs), `debug info (pdb):` (the prototype the debug information gives), `source (likely, ...)`
+(the source file and lines its error messages name), `class:` (its role in a C++ class: a
+virtual slot, a constructor or destructor candidate), `strings:` and `globals:` it uses,
+`asserted (project):` (what your project states about it), diagnostics, and `virtual caller
+(likely):` (call sites that may reach it through a vtable).
+
+## Names in the text
+
+| Form | What it is |
+| --- | --- |
+| `a1`, `a2` | parameters, in order; a register name (`rdi`) for an input that is not a parameter |
+| `v1`, `v2` | values the function computes, numbered in order of appearance |
+| `local_30` | a stack object 0x30 bytes below the stack pointer at entry; `stack_arg_8` above it (in the caller's frame) |
+| `sub_1423902c0` | a function without a name, by address |
+| `g_145814ca0` | a global without a name, by address |
+| `Control__get_combined_minimum_size` | the C identifier of `Control::get_combined_minimum_size` (`::` becomes `__`); a name C reserves or that is already taken gets `_` or `_2` |
+| `s_36fd0_0` | a structure recovered from one function's accesses (from the function at `0x36fd0`); renamed when your project anchors it |
+| `f0x18_32` | a field: its offset (`0x18`) and width in bits (`32`; `f0x20_f64` when it holds a double) |
+
+## Types
+
+Integers print as `uint8_t` ... `uint64_t`, `uint128_t` (signed `int*_t` when every use is
+signed), `float` and `double` for floating-point values, `bool` for one bit, `v128_t`/`uint128_t`
+for SSE vector registers. Memory is read through types of alignment 1 (`*(uint32_u *)p`,
+`uint64_u`, `double_u`, ...) because machine code may use any address. Arithmetic is modular on
+the printed type: `(uint32_t)(a3 + v1)` is exactly the 32-bit sum the processor computed.
+
+Structures are `__attribute__((packed))`, with explicit padding and a `_Static_assert` of their
+size, so their offsets are exactly the ones the code uses:
+
+```c
+struct s_12c0_0 { /* likely: the fields this function accesses */
+    uint32_t f0x0_32;
+    uint8_t _pad_0x4[4];
+    uint64_t f0x8_64; /* struct s_12c0_0 * */
+} __attribute__((packed));
+_Static_assert(sizeof(struct s_12c0_0) == 16, "");
+```
+
+A field that holds a pointer says to what in a comment; a field read both as an integer and as a
+float is a `union`. A function declares only the structures it uses; an export's `types.h`
+merges them over the whole program (the structures that flow between functions become one), and
+a function's text then points there:
+
+```c
+struct Control; /* likely: a class, its layout is in types.h; fields used here: f0x2d5_8, f0x578_64, f0x580_8, f0x5a4_64 */
+```
+
+## Markers: what is not proven is visible
+
+Nothing that is not understood is left out. Each of these marks a place where the code does
+something the analysis did not model or could not decide:
+
+| Marker | Meaning | What to do |
+| --- | --- | --- |
+| `__unknown("unlifted fld", /*fpr0*/ v1, ..., /*out fpr0*/ &v2)` | an instruction without semantics (x87, MMX, AVX-512, rare system instructions): the arguments are the registers it reads, the `/*out ...*/` ones those it may write | read the instruction (`disasm`); the effect is bounded: nothing outside the listed registers and, when it says `mem=rw`, memory changes |
+| `__clobbered_rsi` | the value a call left in a register the calling convention lets it destroy; the code reads it anyway | usually a parameter the callee does not take or a value the compiler knew to be dead; a callee with a custom convention also shows up this way (premise P1) |
+| `__indirect_jump(target, ...)` | a jump through a computed address whose targets could not be proven (not a recognised switch) | the function ends there in the text; `disasm` shows the code after it |
+| `__undef64()` | a value nothing defines (an architecturally undefined result, a register read before any write) | |
+| `__unset(rdx)` | a call argument the analysis did not find written | |
+| `__trap("ud")`, `if (c) __trap("de");` | an instruction that faults (`ud2`, `int3`), or a division that faults on a zero divisor | |
+| `/* does not return */` | after a call to a function proven not to return (`abort`, `exit`, error reporters) | |
+| `/* likely */` after a call | the argument list is a guess: the callee's parameters are not proven at this call (an indirect or virtual call, or a callee in the same call cycle) | check the callee |
+| `// likely: the result (heuristic)` | under the address line: which parts of the signature and declarations are heuristic | |
+
+An example from the mingw runtime of `m-pe-O2.exe`, which uses x87 floating point:
+
+```c
+__unknown("unlifted fldz", /*fpr0*/ fpr0, /*fpr1*/ fpr1, ..., /*out fpr0*/ &v17);
+```
+
+and from Lua's parser, where `statement` takes one parameter but the caller's `rsi` is passed
+along by the convention:
+
+```c
+    continue_21323:
+        statement(a1, rsi, v7) /* likely */;
+        rsi = __clobbered_rsi;
+```
+
+## Calls
+
+A direct call prints with the arguments the callee's own code reads (`proven`), or those of its
+library prototype (`memcpy(dst, src, n)`). An indirect call prints the registers that may carry
+arguments, marked `/* likely */`. Results in other registers than `rax` come back through
+`/*out xmm0*/ &v34` arguments. A tail call is `return f(...);`, or `f(...); return;` in a `void`
+function.
+
+## C++ classes and virtual calls
+
+For C++ programs the class model (from RTTI, vtables and constructor code) names methods
+(`Control::get_combined_minimum_size`, or `Window::vf12` for slot 12 when only the vtable knows
+it), types `this`, and gives every class one layout in `types.h` that contains its bases'
+fields. A virtual call whose object's class is known prints through the class:
+
+```c
+v1 = this->vt->vf90_get_minimum_size(this) /* likely */;
+```
+
+Otherwise it prints generically: slot 3 of the vtable of the object at `v32`.
+
+```c
+v33 = VCALL(v32, 3)(v32) /* likely */;
+```
+
+`VCALL(p, k)` is defined in `fd_prelude.h`. `fast-decomp xrefs BIN --function Control::vf35`
+lists the virtual call sites that may reach a method; `classes --tree` and `class --name`
+describe the hierarchy.
+
+## Control flow, labels and `goto`
+
+Structuring prints `if`/`else`, `while`, `do`/`while`, `for (;;)`, `switch` and `break` /
+`continue`. When the control flow has no such form (often after compiler optimisations that
+duplicate or thread code), a `goto` remains, with a label named after the address of its block:
+
+```c
+                goto L_b10;
+...
+L_b10:
+```
+
+`continue_21323:` and `break_...:` labels mark a `continue` or `break` that C cannot write
+directly (out of a nested loop). The header counts gotos and labels. Optimised code from large
+programs keeps more of them: see [STATUS.md](../STATUS.md) for the counts per corpus binary.
+
+## The index files of an export
+
+Tab-separated, a header line first, `-` for an empty field, addresses as `0x...`, functions by
+their C identifier. From the export of the demo program of [getting started](getting-started.md):
+
+```
+address	size	name	state	file	c_name	demangled	short	source	source_file	source_lines	other_files
+0x12c0	29	list_sum	ok	functions/0/12c0_list_sum.c	list_sum	list_sum	list_sum	symbol	-	-	-
+```
+
+`strings.tsv` lists every string with the functions that use it (`referenced no` for text found
+by scanning that no code addresses directly), `globals.tsv` every global with its access widths
+and users, `xrefs.tsv` every reference from a function (`read`, `write`, `addr`, `call`, `tail`,
+`vcall`), `vtables.tsv`, `classes.tsv` and `methods.tsv` the C++ class model, `diagnostics.tsv`
+what each stage could not do. [The command reference](../reference/CLI.md#data-files) gives
+every column. They are made for `grep`: `grep -P '\t"invalid header' strings.tsv` finds a
+message and the functions printing it.
