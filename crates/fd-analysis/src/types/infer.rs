@@ -70,12 +70,20 @@ pub struct TypeScratch {
     /// Per value: read by something other than a snapshot (see `used_values`).
     used: Vec<bool>,
     /// The non-constant values the returns hand back in the result register.
-    returned: Vec<Inst>,
+    pub(super) returned: Vec<Inst>,
     /// The entry value of `this` and its class (`TypeContext::this_class`), and its register.
     pub(super) this_value: Option<(Inst, u32)>,
     pub(super) this_reg: Option<fd_ir::RegId>,
     /// The classes of the vtable pointers of virtual calls (no structure views), sorted.
     pub(super) vptr_roots: Vec<u32>,
+    /// (value, class) of `TypeContext::flow`; the values become their classes' roots when the
+    /// views are built.
+    pub(super) flow_roots: Vec<(u32, u32)>,
+    pub(super) flow: super::flow::FlowScratch,
+    /// (value, class) of the results of `dynamic_cast`s (`ClassFacts::type_info_class`).
+    pub(super) casts: Vec<(u32, u32)>,
+    /// (call, the callee's type shape) of the calls of callees with a summary, sorted.
+    pub(super) call_shapes: Vec<(Inst, TypeShape)>,
 }
 
 impl TypeScratch {
@@ -179,6 +187,7 @@ pub fn analyze_types(
     own_evidence(func, ctx, interface_ctx, s);
     demand_evidence(func, abi, ctx, interface, s);
     this_evidence(func, abi, ctx, s);
+    flow_evidence(func, ctx, s);
     drop(t);
     let t = fd_core::phase!("types.memory");
     memory(func, s);
@@ -188,13 +197,17 @@ pub fn analyze_types(
     out.stats.field_rounds = shapes::unify_fields(func, s);
     super::vcalls::virtual_calls(func, abi, s, out);
     shapes::views(func, abi, ctx, s, out);
-    super::vcalls::classes(s, out);
+    super::vcalls::classes(func, s, out);
     drop(t);
     let _t = fd_core::phase!("types.outputs");
     outputs(func, abi, interface, s, out);
+    flow_result(ctx, s, out);
     call_kinds(func, abi, interface, s, out);
     shape(func, abi, interface, s, out, summary);
     links(func, abi, interface, s, out);
+    drop(_t);
+    let _t = fd_core::phase!("types.flow");
+    super::flow::record(func, abi, ctx, interface, s, out, &mut summary.types);
 }
 
 /// Classes from copies: block parameters with their arguments, `select` with its arms. A block
@@ -421,6 +434,15 @@ fn call_evidence(
     interface: &Interface,
     s: &mut TypeScratch,
 ) {
+    s.casts.clear();
+    s.call_shapes.clear();
+    for call in &interface.calls {
+        let result = call.results[0].and_then(|reg| call_def(func, call.call, reg));
+        if let (Some(value), Some(class)) = (result, cast_class(func, abi, ctx, interface, call)) {
+            s.mark(func, value, PTR_LIKELY);
+            s.casts.push((value.as_u32(), class));
+        }
+    }
     let Some(callees) = interface_ctx.callees else { return };
     for call in &interface.calls {
         let site = func.inst_va(call.call);
@@ -429,6 +451,7 @@ fn call_evidence(
         match callees.callee(site, call.target, call.tail) {
             Callee::Summary(summary, evidence) => {
                 let shape = &summary.types;
+                s.call_shapes.push((call.call, *shape));
                 for arg in args {
                     let (Loc::Reg(reg), Some(value)) = (arg.loc, arg.value) else { continue };
                     let Some(slot) = ParamShape::slot_of(abi, reg) else { continue };
@@ -463,6 +486,32 @@ fn call_evidence(
             }
             Callee::Opaque(_) | Callee::Unknown => {}
         }
+    }
+    s.call_shapes.sort_unstable_by_key(|c| c.0);
+}
+
+/// The class a call casts to, when it is a `dynamic_cast` (`ClassFacts::type_info_class`): the
+/// RTTI records of two classes in the integer argument slots 1 and 2 (Itanium) or 2 and 3
+/// (MSVC), the target the second.
+fn cast_class(
+    func: &Function,
+    abi: &AbiDesc,
+    ctx: &TypeContext,
+    interface: &Interface,
+    call: &crate::interface::CallArgs,
+) -> Option<u32> {
+    let classes = ctx.classes?;
+    call.target?;
+    let mut infos = [None; 4];
+    for arg in interface.call_args(call) {
+        let (Loc::Reg(reg), Some(value)) = (arg.loc, arg.value) else { continue };
+        let Some(slot) = ParamShape::slot_of(abi, reg).filter(|&k| k < 4) else { continue };
+        infos[slot] = func.const_u64(value).filter(|&c| c != 0).and_then(|c| classes.type_info_class(c));
+    }
+    match infos {
+        [_, Some(_), Some(to), _] => Some(to),
+        [_, _, Some(_), Some(to)] => Some(to),
+        _ => None,
     }
 }
 
@@ -586,6 +635,18 @@ fn this_evidence(func: &Function, abi: &AbiDesc, ctx: &TypeContext, s: &mut Type
     s.mark(func, value, PTR_LIKELY);
     s.this_value = Some((value, class));
     s.this_reg = Some(reg);
+}
+
+/// The whole-program class flow's classes (a second pass): `likely` pointers, whose views are
+/// the classes' layouts (`shapes::views`).
+fn flow_evidence(func: &Function, ctx: &TypeContext, s: &mut TypeScratch) {
+    s.flow_roots.clear();
+    for &(value, class) in ctx.flow {
+        if value.index() < s.parent.len() && func.inst_block(value).is_some() && func.ty(value).bits() == 64 {
+            s.mark(func, value, PTR_LIKELY);
+            s.flow_roots.push((value.as_u32(), class));
+        }
+    }
 }
 
 /// What every direct call passes and how its result is used, by this function's own decisions:
@@ -1007,6 +1068,43 @@ fn outputs(func: &Function, abi: &AbiDesc, interface: &Interface, s: &mut TypeSc
     }
 }
 
+/// The class the whole-program flow gives the result (`TypeContext::flow`'s `Inst::NONE`
+/// entry): the result points to its layout when every returned object's class derives from it
+/// (or has none), and `Types::result_class` says what the result's structure is.
+fn flow_result(ctx: &TypeContext, s: &mut TypeScratch, out: &mut Types) {
+    if let Some(&(_, class)) = ctx.flow.last().filter(|f| f.0 == Inst::NONE)
+        && out.result.kind == Kind::Ptr
+        && let Some(classes) = ctx.classes
+    {
+        let mut derived = true;
+        for i in 0..s.returned.len() {
+            let root = s.find(s.returned[i]);
+            let view = s.shapes.view_of(root).and_then(|v| out.views.get(v as usize));
+            derived &= view.is_none_or(|v| v.tag.class_id().is_some_and(|c| classes.derives(c, class)));
+        }
+        if derived {
+            let tag = Tag::class(class);
+            let view = match out.views.iter().position(|v| v.tag == tag) {
+                Some(i) => i as u32,
+                None => {
+                    let at = (out.fields.len() as u32, 0);
+                    out.views.push(super::StructView {
+                        tag,
+                        fields: at,
+                        arrays: (out.arrays.len() as u32, 0),
+                        size: 0,
+                    });
+                    out.stats.views += 1;
+                    out.views.len() as u32 - 1
+                }
+            };
+            out.result.pointee = Some(view);
+        }
+    }
+    out.result_class =
+        out.result.pointee.and_then(|v| out.views.get(v as usize)).and_then(|v| v.tag.class_id());
+}
+
 /// The type of a returned value and its sign evidence (`SIGNED`, `UNSIGNED`). A result
 /// narrower than its register is the narrow value the register is extended from (the `int` in
 /// `eax` is zero-extended into `rax`), as for a narrow parameter; a sign extension reads its
@@ -1136,7 +1234,7 @@ fn snapshot_value(func: &Function, inst: Inst, reg: fd_ir::RegId) -> Option<Inst
 }
 
 /// The `calldef` of `reg` after `call` (projections follow their instruction).
-fn call_def(func: &Function, call: Inst, reg: fd_ir::RegId) -> Option<Inst> {
+pub(super) fn call_def(func: &Function, call: Inst, reg: fd_ir::RegId) -> Option<Inst> {
     let mut next = func.next_inst(call);
     while let Some(inst) = next {
         if func.op(inst) != Op::CallDef {

@@ -5,6 +5,7 @@
 
 mod classdecl;
 mod classes;
+mod classflow;
 mod classtypes;
 mod cnames;
 mod context;
@@ -35,6 +36,7 @@ pub use classdecl::ClassLayoutStats;
 pub use classes::{
     matching as matching_classes, write_class_list, write_class_page, write_classes, write_methods,
 };
+pub use classflow::FlowStats;
 pub use data::{
     XrefQuery, quoted, target_name, write_files as write_data_files, write_strings, write_vtables,
     write_xref_report,

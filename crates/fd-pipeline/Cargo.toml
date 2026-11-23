@@ -29,3 +29,5 @@ rustc-hash.workspace = true
 
 [dev-dependencies]
 fd-testkit.workspace = true
+# The class-flow test reads the fixture's DWARF (member and parameter types).
+gimli.workspace = true

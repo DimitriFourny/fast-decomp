@@ -44,6 +44,8 @@ pub struct ClassLayoutStats {
     pub copied: u64,
     /// Fields that end beyond the class's known size (`likely`): wrong sizes or ownership.
     pub beyond_size: u64,
+    /// Fields declared as pointers to a class (the class flow).
+    pub pointer_fields: u64,
 }
 
 /// One field of a class layout, at an offset relative to the class.
@@ -146,6 +148,7 @@ pub(crate) fn write_classes(
     classes: &ClassIndex,
     types: &ClassTypes,
     records: &Records,
+    flow_fields: &[((u32, u32), ClassId)],
 ) -> ClassLayoutStats {
     let n = classes.classes().len();
     let mut stats = ClassLayoutStats::default();
@@ -167,6 +170,8 @@ pub(crate) fn write_classes(
     }
     let order = topological(classes, types);
     attribute(&mut layouts, types, &order, &mut stats);
+    let lanes = pointer_lanes(&layouts, types, flow_fields);
+    stats.pointer_fields = lanes.iter().map(|l| l.len() as u64).sum();
 
     out.push_str(
         "/* C++ classes (CLASSES.md part 2; likely): each class's vtable type, then its layout. A \
@@ -179,13 +184,51 @@ pub(crate) fn write_classes(
     }
     out.push('\n');
     for &c in &order {
-        write_layout(out, table, classes, types, records, &layouts, c, &mut stats);
+        write_layout(out, table, classes, types, records, &layouts, &lanes[c.index()], c, &mut stats);
     }
     stats
 }
 
 fn field_of(f: &MergedField) -> ClassField {
     ClassField { offset: f.offset, bits: f.bits, kind: f.kind, float: f.float, pointee: f.pointee }
+}
+
+/// Per class, the pointer fields the class flow gives a class (CLASSES.md part 2), (offset,
+/// class) sorted: a flow field of `x` at `o` is the field at `o` that `x`'s chain declares (the
+/// nearest class from `x` up whose own fields have 64 bits there), its class the join of what
+/// the flow says of every class whose field it is.
+fn pointer_lanes(
+    layouts: &Layouts,
+    types: &ClassTypes,
+    flow_fields: &[((u32, u32), ClassId)],
+) -> Vec<Vec<(u32, Option<ClassId>)>> {
+    let mut lanes: Vec<Vec<(u32, Option<ClassId>)>> = vec![Vec::new(); layouts.own.len()];
+    for &((x, o), v) in flow_fields {
+        let mut at = Some(ClassId(x));
+        for _ in 0..MAX_ROUNDS {
+            let Some(a) = at.filter(|a| a.index() < layouts.own.len()) else { break };
+            let own = &layouts.own[a.index()];
+            // (A field beyond the class's known size is its own structure's only: no lane.)
+            let inside = layouts.size[a.index()].is_none_or(|size| u64::from(o) + 8 <= u64::from(size));
+            if own.binary_search_by_key(&(o, 64), |f| (f.offset, f.bits)).is_ok() {
+                if !inside {
+                    break;
+                }
+                let list = &mut lanes[a.index()];
+                match list.iter_mut().find(|l| l.0 == o) {
+                    Some(l) => l.1 = l.1.and_then(|w| crate::classflow::join(types, w, v)),
+                    None => list.push((o, Some(v))),
+                }
+                break;
+            }
+            at = types.primary_base(a);
+        }
+    }
+    for list in &mut lanes {
+        list.retain(|l| l.1.is_some());
+        list.sort_unstable_by_key(|l| l.0);
+    }
+    lanes
 }
 
 /// Classes with their bases first (primary bases and the bases of overlays), each once.
@@ -324,6 +367,7 @@ fn write_layout(
     types: &ClassTypes,
     records: &Records,
     layouts: &Layouts,
+    lanes: &[(u32, Option<ClassId>)],
     c: ClassId,
     stats: &mut ClassLayoutStats,
 ) {
@@ -365,7 +409,7 @@ fn write_layout(
     if let Some(b) = types.primary_base(c) {
         let _ = write!(out, " FD_FIELDS_{}", types.tag(b));
     }
-    write_region(out, table, types, records, inside, start, end, "_pad", " \\\n", 1);
+    write_region(out, table, types, records, lanes, inside, start, end, "_pad", " \\\n", 1);
     out.push('\n');
     let overlays = types.overlays(c);
     let size = layouts.struct_size(types, c, 0);
@@ -382,7 +426,7 @@ fn write_layout(
             let at = layouts.size[c.index()].unwrap_or(first.offset).min(first.offset);
             let last = beyond.iter().map(ClassField::end).max().unwrap_or(at);
             let _ = write!(out, "        struct __attribute__((packed)) {{ uint8_t _beyond_size[{at}];");
-            write_region(out, table, types, records, beyond, at, last, "_xpad", "\n", 3);
+            write_region(out, table, types, records, lanes, beyond, at, last, "_xpad", "\n", 3);
             out.push_str("\n        };\n");
         }
         for o in overlays {
@@ -407,6 +451,7 @@ fn write_region(
     table: &TypeTable,
     types: &ClassTypes,
     records: &Records,
+    lanes: &[(u32, Option<ClassId>)],
     fields: &[ClassField],
     start: u32,
     end: u32,
@@ -436,7 +481,7 @@ fn write_region(
         }
     };
     if ends.len() <= 1 {
-        write_lane(out, table, types, records, fields, &lane_of, 0, start, end, (pad, 0), &line);
+        write_lane(out, table, types, records, lanes, fields, &lane_of, 0, start, end, (pad, 0), &line);
         return;
     }
     line(out, 0);
@@ -445,7 +490,20 @@ fn write_region(
         line(out, 1);
         out.push_str("struct __attribute__((packed)) {");
         let lane_end = if lane == 0 { end } else { own_end };
-        write_lane(out, table, types, records, fields, &lane_of, lane, start, lane_end, (pad, 2), &line);
+        write_lane(
+            out,
+            table,
+            types,
+            records,
+            lanes,
+            fields,
+            &lane_of,
+            lane,
+            start,
+            lane_end,
+            (pad, 2),
+            &line,
+        );
         line(out, 1);
         out.push_str("};");
     }
@@ -459,6 +517,7 @@ fn write_lane(
     table: &TypeTable,
     types: &ClassTypes,
     records: &Records,
+    lanes: &[(u32, Option<ClassId>)],
     fields: &[ClassField],
     lane_of: &[usize],
     lane: usize,
@@ -490,7 +549,11 @@ fn write_lane(
             _ => "uint64_t",
         };
         let float = f.float && matches!(f.bits, 32 | 64);
-        if float {
+        // A pointer to a class by the class flow: a pointer member over the same bytes.
+        let lane = (f.bits == 64 && !float)
+            .then(|| lanes.binary_search_by_key(&f.offset, |l| l.0).ok().and_then(|i| lanes[i].1))
+            .flatten();
+        if float || lane.is_some() {
             out.push_str("union { ");
         }
         out.push_str(ty);
@@ -506,7 +569,9 @@ fn write_lane(
                 f.bits
             );
         }
-        if let Some(p) = f.pointee.and_then(|p| table.structs.get(p as usize)) {
+        if let Some(class) = lane {
+            let _ = write!(out, " struct {} *f0x{:x}_p; }};", types.tag(class), f.offset);
+        } else if let Some(p) = f.pointee.and_then(|p| table.structs.get(p as usize)) {
             out.push_str(" /* struct ");
             let library = p.tag.record().and_then(|r| records.get(r)).map(|r| r.name);
             let class = p.tag.class_id().map(|c| types.tag(ClassId(c)));

@@ -86,15 +86,15 @@ pub(crate) fn kinds(n: usize, records: &[Option<&DemandRecord>]) -> Vec<KindDema
         .collect()
 }
 
-/// The demand of every function (by id) from the records of all of them (`None`: the function
-/// was not processed). Callers are complete only for a function that is not exported, not an
-/// entry point, not the target of a relocated pointer and whose address no function uses as a
-/// value, and that has at least one direct caller.
-pub(crate) fn compute(
+/// Per function, whether every caller is known and there is one: the function is not
+/// exported, not an entry point, not the target of a relocated pointer, its address is used as a
+/// value by no function, every function calling it was processed, and it has a direct caller.
+/// Also the call edges (callee, caller, use), sorted.
+fn callers(
     program: &Program,
     image: &Image,
     records: &[Option<&DemandRecord>],
-) -> Vec<ResultDemand> {
+) -> (Vec<bool>, Vec<(FuncId, FuncId, Use)>) {
     let n = program.num_functions();
     let mut open = vec![false; n];
     let mark = |va: u64, open: &mut Vec<bool>| {
@@ -135,6 +135,30 @@ pub(crate) fn compute(
         }
     }
     edges.sort_unstable();
+    let complete = (0..n).map(|f| !open[f] && has_callers[f]).collect();
+    (complete, edges)
+}
+
+/// [`callers`]' first half: the functions whose callers are all known.
+pub(crate) fn complete_callers(
+    program: &Program,
+    image: &Image,
+    records: &[Option<&DemandRecord>],
+) -> Vec<bool> {
+    callers(program, image, records).0
+}
+
+/// The demand of every function (by id) from the records of all of them (`None`: the function
+/// was not processed). Callers are complete only for a function that is not exported, not an
+/// entry point, not the target of a relocated pointer and whose address no function uses as a
+/// value, and that has at least one direct caller.
+pub(crate) fn compute(
+    program: &Program,
+    image: &Image,
+    records: &[Option<&DemandRecord>],
+) -> Vec<ResultDemand> {
+    let n = program.num_functions();
+    let (complete, edges) = callers(program, image, records);
     // Uses, to a fixpoint: a forwarding caller passes its own demand on.
     let mut level = vec![Use::None; n];
     for &(callee, _, use_) in &edges {
@@ -155,7 +179,7 @@ pub(crate) fn compute(
         }
     }
     // Unused: no use, complete callers, and every forwarding caller unused (greatest fixpoint).
-    let mut unused: Vec<bool> = (0..n).map(|f| level[f] == Use::None && !open[f] && has_callers[f]).collect();
+    let mut unused: Vec<bool> = (0..n).map(|f| level[f] == Use::None && complete[f]).collect();
     loop {
         let mut changed = false;
         for &(callee, caller, use_) in &edges {

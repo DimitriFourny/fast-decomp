@@ -5,8 +5,8 @@
 
 use fd_ir::{AbiDesc, Function, Inst, Op, RegId};
 
-use super::infer::{TypeScratch, find, is_const};
-use super::{Types, VirtualCall};
+use super::infer::{FRAME, TypeScratch, find, is_const};
+use super::{Origin, Types, VirtualCall};
 
 /// Slots beyond this are not taken for a vtable slot (the largest tables have a few hundred).
 const MAX_SLOT: u64 = 1 << 14;
@@ -48,11 +48,17 @@ pub(super) fn virtual_calls(func: &Function, abi: &AbiDesc, s: &mut TypeScratch,
 }
 
 /// The class of each virtual call's object: its view's class (after the views are built).
-pub(super) fn classes(s: &mut TypeScratch, out: &mut Types) {
+pub(super) fn classes(func: &Function, s: &mut TypeScratch, out: &mut Types) {
     for i in 0..out.vcalls.len() {
         let root = find(&mut s.parent, out.vcalls[i].object.as_u32());
         out.vcalls[i].class =
             s.shapes.view_of(root).and_then(|v| out.views.get(v as usize)).and_then(|v| v.tag.class_id());
+    }
+    for i in 0..out.vcalls.len() {
+        if out.vcalls[i].class.is_none() {
+            let origin = origin(func, s, out.vcalls[i].object);
+            out.stats.untyped_receivers[origin as usize] += 1;
+        }
     }
     out.stats.vcalls = out.vcalls.len() as u32;
     out.stats.vcalls_class = out.vcalls.iter().filter(|v| v.class.is_some()).count() as u32;
@@ -65,6 +71,44 @@ pub(super) fn classes(s: &mut TypeScratch, out: &mut Types) {
         if out.stats.this_typed == 1 {
             out.this_reg = s.this_reg;
         }
+    }
+}
+
+/// Where the object of a virtual call without a class comes from (`TypeStats::untyped_receivers`).
+fn origin(func: &Function, s: &mut TypeScratch, object: Inst) -> Origin {
+    match func.op(object) {
+        Op::EntryReg => Origin::Parameter,
+        Op::Param => Origin::Merge,
+        Op::CallDef => {
+            let call = func.args(object)[0];
+            let target = func.args(call)[0];
+            if is_const(func, target) {
+                Origin::DirectResult
+            } else if slot_load(func, target).is_some() {
+                Origin::VirtualResult
+            } else {
+                Origin::IndirectResult
+            }
+        }
+        Op::Load => {
+            let addr = func.args(object)[0];
+            match constant_offset(func, addr) {
+                None => Origin::Global,
+                Some((base, _)) if s.flags_of(base) & FRAME != 0 => Origin::Stack,
+                Some((base, _)) => {
+                    let root = find(&mut s.parent, base.as_u32());
+                    let class = s.shapes.view_of(root).is_some();
+                    if matches!(func.op(base), Op::Add | Op::Sub | Op::Shl | Op::Mul) {
+                        Origin::Element
+                    } else if class {
+                        Origin::FieldOfTyped
+                    } else {
+                        Origin::Field
+                    }
+                }
+            }
+        }
+        _ => Origin::Other,
     }
 }
 

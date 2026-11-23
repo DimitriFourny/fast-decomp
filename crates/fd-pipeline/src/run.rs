@@ -12,6 +12,7 @@ use fd_discover::FuncId;
 use fd_analysis::interface::ResultDemand;
 use fd_analysis::types::unify::{TypeRecord, unify};
 
+use crate::classflow::{self, FlowRecord};
 use crate::data::DataCtx;
 use crate::demand::{self, DemandRecord};
 use crate::fixpoint::Rounds;
@@ -147,6 +148,12 @@ impl Session {
             (0..if with_data { n } else { 0 }).map(|_| OnceLock::new()).collect();
         let demand_records: Vec<OnceLock<DemandRecord>> =
             (0..if with_demand { n } else { 0 }).map(|_| OnceLock::new()).collect();
+        // The class flow's records (CLASSES.md part 2): solved with the demands, after the
+        // bottom-up pass.
+        let flow_records: Vec<OnceLock<FlowRecord>> =
+            (0..if with_demand { n } else { 0 }).map(|_| OnceLock::new()).collect();
+        let flow_unknown: Vec<std::sync::atomic::AtomicU8> =
+            (0..if with_demand { n } else { 0 }).map(|_| Default::default()).collect();
         let text_lens: Vec<AtomicU64> = (0..n).map(|_| AtomicU64::new(0)).collect();
         let failure: Mutex<Option<io::Error>> = Mutex::new(None);
         let rounds = Rounds::new(&schedule, self.program());
@@ -222,6 +229,13 @@ impl Session {
             if let Some(record) = output.types.and_then(TypeRecord::of) {
                 let _ = type_records[id.index()].set(record);
             }
+            if let Some(cell) = flow_records.get(id.index())
+                && let Some(record) = output
+                    .types
+                    .and_then(|t| FlowRecord::of(self.program(), self.image(), id, t, &flow_unknown))
+            {
+                let _ = cell.set(record);
+            }
             text_lens[id.index()].store(output.text.len() as u64, Ordering::Relaxed);
             if wanted {
                 let _ = records[id.index()].set((output.state, func_stats));
@@ -272,11 +286,34 @@ impl Session {
         // number its structure tags differently, and its new text uses those.
         let mut rerun_types: Vec<OnceLock<TypeRecord>> = Vec::new();
         let mut overrides: Vec<(FuncId, (State, FuncStats))> = Vec::new();
+        let mut flow_stats = classflow::FlowStats::default();
+        let mut flow_fields = Vec::new();
         if with_demand {
             let t = fd_core::phase!("run.demand");
             let all: Vec<Option<&DemandRecord>> = demand_records.iter().map(OnceLock::get).collect();
             let demands = demand::compute(self.program(), self.image(), &all);
             let kinds = demand::kinds(n, &all);
+            let mut known = demand::complete_callers(self.program(), self.image(), &all);
+            for (f, known) in known.iter_mut().enumerate() {
+                let entry = self.program().function(FuncId::from_u32(f as u32)).entry();
+                *known |=
+                    self.class_index().roles(entry.0).any(|r| matches!(r, fd_classes::Role::Slot { .. }));
+            }
+            let flows: Vec<Option<&FlowRecord>> = flow_records.iter().map(OnceLock::get).collect();
+            let function_at = |va: u64| self.program().function_at(fd_core::Va(va));
+            let program = classflow::ProgramFacts {
+                unknown: &flow_unknown,
+                known_callers: &known,
+                function_at: &function_at,
+            };
+            let mut solution = classflow::solve(&flows, &program, self.class_index(), self.class_types());
+            drop(flows);
+            // The records go before the second pass (its texts are the peak of the run).
+            drop(flow_records);
+            drop(known);
+            flow_stats = solution.stats;
+            flow_fields = std::mem::take(&mut solution.fields);
+            let mut flow_only = 0u64;
             let reruns: Vec<(FuncId, Demand)> = (0..n)
                 .filter_map(|f| {
                     // Only "nobody uses it" changes a decision: a caller's use proving a value
@@ -290,12 +327,16 @@ impl Session {
                     let summary = summaries[f].get().filter(|_| all[f].is_some())?;
                     let kinds = demand::new_kinds(self.abi(), summary, kinds[f]);
                     let virtual_args = !virtual_args[f].is_empty();
-                    (result.is_some() || kinds != Default::default() || virtual_args).then(|| {
+                    let flow = solution.of(FuncId::from_u32(f as u32)).next().is_some();
+                    let others = result.is_some() || kinds != Default::default() || virtual_args;
+                    flow_only += u64::from(flow && !others);
+                    (others || flow).then(|| {
                         (FuncId::from_u32(f as u32), Demand { result: result.unwrap_or_default(), kinds })
                     })
                 })
                 .collect();
             drop(t);
+            flow_stats.functions_only = flow_only;
             demand_reruns = reruns.len() as u64;
             rerun_types = (0..reruns.len()).map(|_| OnceLock::new()).collect();
             let rerun_types = &rerun_types;
@@ -325,6 +366,8 @@ impl Session {
                                     declarations,
                                 };
                                 slot.worker.virtual_args.clone_from(&virtual_args[id.index()]);
+                                slot.worker.flow_values.clear();
+                                slot.worker.flow_values.extend(solution.of(id));
                                 let output =
                                     slot.worker.run(self, id, work, Some(callees), data, &mut |_| {});
                                 let _ = rerun_records[k].set((output.state, output.stats));
@@ -404,6 +447,7 @@ impl Session {
             cpu,
             threads: workers,
             demand_reruns,
+            classflow: flow_stats,
             ..RunStats::default()
         };
         stats.set_unlifted(&unlifted);
@@ -481,6 +525,7 @@ impl Session {
                 &table,
                 self.imports.records(),
                 Some(classes),
+                &flow_fields,
             );
             stats.types_bytes = declarations.len() as u64;
         } else {
@@ -492,6 +537,7 @@ impl Session {
                 classes.0,
                 classes.1,
                 self.imports.records(),
+                &flow_fields,
             );
         }
         checkpoint(&mut memory, "structures merged");

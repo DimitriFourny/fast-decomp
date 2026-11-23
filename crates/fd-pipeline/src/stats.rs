@@ -357,6 +357,10 @@ pub struct TypeTotals {
     pub vcalls: u64,
     pub vcalls_class: u64,
     pub vcalls_exact: u64,
+    /// Class views from the whole-program class flow (second texts).
+    pub flow_views: u64,
+    /// Virtual calls without the receiver's class, by where the receiver comes from.
+    pub untyped_receivers: [u64; fd_analysis::types::Origin::COUNT],
 }
 
 impl TypeTotals {
@@ -374,6 +378,10 @@ impl TypeTotals {
         self.vcalls += u64::from(t.vcalls);
         self.vcalls_class += u64::from(t.vcalls_class);
         self.vcalls_exact += u64::from(t.vcalls_exact);
+        self.flow_views += u64::from(t.flow_views);
+        for (total, &n) in self.untyped_receivers.iter_mut().zip(&t.untyped_receivers) {
+            *total += u64::from(n);
+        }
     }
 }
 
@@ -424,6 +432,8 @@ pub struct RunStats {
     pub types_bytes: u64,
     /// Virtual call sites (CLASSES.md part 2), of a run over every function.
     pub vcalls: crate::vcalls::VcallCounts,
+    /// The whole-program class flow (CLASSES.md part 2), of a run over every function.
+    pub classflow: crate::classflow::FlowStats,
     /// Virtual calls printed through the receiver's class, generically, resolved.
     pub vcalls_printed: [u64; 3],
     /// Wall time of the merge and of writing the declarations.
@@ -654,7 +664,7 @@ impl RunStats {
         let (l, v, p) = (&self.class_layouts, &self.vcalls, &self.vcalls_printed);
         let _ = writeln!(
             s,
-            "classes in the text: {} functions with a typed this, {} class views; layouts: {} classes with fields, {} fields ({} moved to a base, {} copied into a base subobject, {} beyond a known size); types.h {} bytes",
+            "classes in the text: {} functions with a typed this, {} class views; layouts: {} classes with fields, {} fields ({} moved to a base, {} copied into a base subobject, {} beyond a known size, {} pointers to a class); types.h {} bytes",
             t.this_typed,
             t.class_views,
             l.classes,
@@ -662,6 +672,7 @@ impl RunStats {
             l.moved,
             l.copied,
             l.beyond_size,
+            l.pointer_fields,
             self.types_bytes
         );
         let _ = writeln!(
@@ -682,6 +693,41 @@ impl RunStats {
             v.rerun_functions,
             v.rerun_nanos as f64 / 1e6
         );
+        let f = &self.classflow;
+        let _ = writeln!(
+            s,
+            "class flow: {} records ({} locals, {} facts, {:.1} MB), {} evaluations ({} capped), {:.1} ms; classes of {} parameters ({} conflicting), {} results ({} conflicting), {} fields ({} conflicting), {} globals, {} parameter pointees; {} values typed, {} refined, {} narrowed, {} downcasts left untyped, {} loads beyond a size; {} virtual calls through them; {} functions processed again ({} for a receiver, {} for nothing else); {} class views",
+            f.records,
+            f.locals,
+            f.facts,
+            f.bytes as f64 / 1e6,
+            f.evaluations,
+            f.capped,
+            f.seconds * 1e3,
+            f.params,
+            f.params_conflict,
+            f.results,
+            f.results_conflict,
+            f.fields,
+            f.fields_conflict,
+            f.globals,
+            f.derefs,
+            f.typed,
+            f.refined,
+            f.narrowed,
+            f.downcasts,
+            f.beyond,
+            f.receivers,
+            f.functions,
+            f.functions_receivers,
+            f.functions_only,
+            t.flow_views
+        );
+        let _ = write!(s, "virtual calls without the receiver's class, by its origin:");
+        for (o, &n) in fd_analysis::types::Origin::ALL.iter().zip(&t.untyped_receivers) {
+            let _ = write!(s, " {} {n};", o.name());
+        }
+        s.push('\n');
         let _ = write!(
             s,
             "data: {} loads from read-only memory folded, {} calls made direct",
@@ -989,6 +1035,7 @@ impl RunStats {
         j.u64_field("moved_to_base", l.moved);
         j.u64_field("copied_to_subobject", l.copied);
         j.u64_field("beyond_size", l.beyond_size);
+        j.u64_field("pointer_fields", l.pointer_fields);
         j.u64_field("vcalls", t.vcalls);
         j.u64_field("vcalls_class", t.vcalls_class);
         j.u64_field("vcalls_exact", t.vcalls_exact);
@@ -1003,6 +1050,47 @@ impl RunStats {
         j.u64_field("args_differ", v.args_differ);
         j.u64_field("rerun_functions", v.rerun_functions);
         j.f64_field("rerun_seconds", v.rerun_nanos as f64 / 1e9, 6);
+        j.end_object();
+        let f = &self.classflow;
+        j.object_field("class_flow");
+        j.u64_field("records", f.records);
+        j.u64_field("locals", f.locals);
+        j.u64_field("facts", f.facts);
+        j.u64_field("bytes", f.bytes);
+        j.u64_field("evaluations", f.evaluations);
+        j.u64_field("capped", f.capped);
+        j.f64_field("seconds", f.seconds, 6);
+        j.u64_field("params", f.params);
+        j.u64_field("params_conflict", f.params_conflict);
+        j.u64_field("results", f.results);
+        j.u64_field("results_conflict", f.results_conflict);
+        j.u64_field("fields", f.fields);
+        j.u64_field("fields_conflict", f.fields_conflict);
+        j.u64_field("globals", f.globals);
+        j.u64_field("derefs", f.derefs);
+        j.u64_field("typed", f.typed);
+        j.u64_field("refined", f.refined);
+        j.u64_field("results_typed", f.results_typed);
+        j.u64_field("narrowed", f.narrowed);
+        j.u64_field("downcasts", f.downcasts);
+        j.u64_field("beyond", f.beyond);
+        j.u64_field("receivers", f.receivers);
+        j.u64_field("functions", f.functions);
+        j.u64_field("functions_receivers", f.functions_receivers);
+        j.u64_field("functions_only", f.functions_only);
+        j.u64_field("rounds_total", f.rounds_total);
+        j.u64_field("rounds_phase1", f.rounds_phase1);
+        j.array_field("receivers_by_round");
+        for &n in &f.rounds {
+            j.u64_element(n);
+        }
+        j.end_array();
+        j.u64_field("flow_views", t.flow_views);
+        j.object_field("untyped_receivers");
+        for (o, &n) in fd_analysis::types::Origin::ALL.iter().zip(&t.untyped_receivers) {
+            j.u64_field(o.name(), n);
+        }
+        j.end_object();
         j.end_object();
         j.object_field("data");
         j.u64_field("loads_folded", self.loads_folded);
