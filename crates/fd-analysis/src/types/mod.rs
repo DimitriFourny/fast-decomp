@@ -136,6 +136,9 @@ pub struct TypeShape {
     /// offsets, itself or through the callees it passes the pointer to): for the class flow,
     /// what a caller's frame slot, field or global passed there may receive or give.
     pub points: u8,
+    /// Of them, the slots whose pointee it writes (a callee storing there gives its callers'
+    /// cells what it stores).
+    pub writes: u8,
     /// The structure a pointer parameter in integer slot `k` points to (`Tag::NONE`: none).
     pub tags: [Tag; 6],
     /// The structure a pointer result points to.
@@ -433,6 +436,8 @@ pub enum FlowKind {
         callee: Va,
         slot: u8,
         offset: i32,
+        /// The callee writes through the address (else it only reads).
+        writes: bool,
     },
     /// A constant address passed in the slot (`value` is the call).
     ArgGlobal {

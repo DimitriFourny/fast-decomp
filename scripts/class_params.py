@@ -99,6 +99,9 @@ def main():
         col = {h: i for i, h in enumerate(header)}
         for line in f:
             r = line.rstrip('\n').split('\t')
+            # A thunk receives an adjusted `this`; its signature is its target's.
+            if 'thunk to ' in r[col['demangled']]:
+                continue
             parts = signature_parts(r[col['demangled']])
             if not parts:
                 continue
@@ -126,6 +129,9 @@ def main():
                     break
                 declared = pointee(p)
                 if declared not in classes:
+                    continue
+                # `this` (and a parameter the roles name so) is the class model's, not the flow's.
+                if printed[k].endswith('*this'):
                     continue
                 m = re.match(r'struct (\w+) \*', printed[k])
                 ours = c_name.get(m.group(1)) if m else None

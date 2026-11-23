@@ -169,7 +169,9 @@ fn allocation_sites_globals_and_frame_slots() {
     assert!(has(&t, object, FlowKind::GlobalStore(Va(0x7000))), "{:?}", t.flow);
     // The frame slot's address goes to a callee; the slot read back is an object.
     assert!(
-        t.flow.iter().any(|f| f.kind == FlowKind::ArgFrame { callee: Va(0x5000), slot: 0, offset: -16 }),
+        t.flow
+            .iter()
+            .any(|f| matches!(f.kind, FlowKind::ArgFrame { callee: Va(0x5000), slot: 0, offset: -16, .. })),
         "{:?}",
         t.flow
     );

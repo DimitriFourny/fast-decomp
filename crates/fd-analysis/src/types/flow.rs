@@ -33,7 +33,11 @@ pub(super) struct FlowScratch {
     /// The frame offsets loaded, stored and passed.
     loads: Vec<i32>,
     stores: Vec<i32>,
-    passed: Vec<i32>,
+    /// (offset, the callee writes there) of the frame addresses passed; the offsets of those
+    /// written, and of all.
+    passed: Vec<(i32, bool)>,
+    written: Vec<i32>,
+    any: Vec<i32>,
 }
 
 /// Fills `out.flow_locals` and `out.flow` (after the views and the virtual calls are built).
@@ -65,6 +69,7 @@ pub(super) fn record(
     }
     // The slots whose pointee the function reads or writes 64 bits in (`TypeShape::points`).
     shape.points = 0;
+    shape.writes = 0;
     let slots_of = |v: Inst| {
         params.iter().enumerate().filter(|p| *p.1 == v && !v.is_none()).fold(0u8, |m, p| m | 1 << p.0)
     };
@@ -88,7 +93,7 @@ pub(super) fn record(
             let Some(slot) = ParamShape::slot_of(abi, reg).filter(|&k| k < 6) else { continue };
             let slot = slot as u8;
             // A callee's parameter it proves an integer or a float holds no object.
-            let (kind, points) = callee_param(s, call, slot);
+            let (kind, points, writes) = callee_param(s, call, slot);
             if matches!(kind, Kind::Int | Kind::Float) {
                 continue;
             }
@@ -99,9 +104,13 @@ pub(super) fn record(
                 if func.ty(base).bits() == 64 && !is_const(func, base) {
                     let root = Inst::from_u32(s.find(base));
                     shape.points |= slots_of(root);
+                    if writes {
+                        shape.writes |= slots_of(root);
+                    }
                 }
             }
-            arg_fact(func, abi, ctx, s, facts, call.call, target, slot, value, classes, points);
+            let through = Through { points, writes };
+            arg_fact(func, abi, ctx, s, facts, call.call, target, slot, value, classes, through);
         }
     }
     // Virtual calls: the arguments of the slot's implementations, and their results.
@@ -193,6 +202,9 @@ pub(super) fn record(
         }
         let offset = a.offset as u32;
         shape.points |= slots_of(base);
+        if a.write {
+            shape.writes |= slots_of(base);
+        }
         match candidate(func, s, a.value) {
             Some(local) => {
                 let kind =
@@ -342,14 +354,22 @@ pub(super) fn record(
 /// The kind the callee of `call` gives its parameter in `slot`, and whether it reads or writes
 /// through it (`TypeShape::points`), by its published shape; `Unknown` and yes when there is
 /// none (a callee in the function's own cycle).
-fn callee_param(s: &TypeScratch, call: &crate::interface::CallArgs, slot: u8) -> (Kind, bool) {
+fn callee_param(s: &TypeScratch, call: &crate::interface::CallArgs, slot: u8) -> (Kind, bool, bool) {
     match s.call_shapes.binary_search_by_key(&call.call, |c| c.0) {
         Ok(i) => {
             let shape = &s.call_shapes[i].1;
-            (shape.kind(usize::from(slot)), shape.points & (1 << slot.min(7)) != 0)
+            let bit = 1 << slot.min(7);
+            (shape.kind(usize::from(slot)), shape.points & bit != 0, shape.writes & bit != 0)
         }
-        Err(_) => (Kind::Unknown, true),
+        Err(_) => (Kind::Unknown, true, true),
     }
+}
+
+/// What a callee does through a parameter: reads or writes there, writes there.
+#[derive(Clone, Copy)]
+struct Through {
+    points: bool,
+    writes: bool,
 }
 
 /// The fact for an argument `value` in `slot` of a direct call of `target`.
@@ -365,8 +385,9 @@ fn arg_fact(
     slot: u8,
     value: Inst,
     classes: &dyn super::ClassFacts,
-    points: bool,
+    through: Through,
 ) {
+    let Through { points, writes } = through;
     if let Some(address) = func.const_u64(value) {
         if address == 0 {
             return;
@@ -393,7 +414,7 @@ fn arg_fact(
             {
                 facts.push(FlowFact {
                     value: call,
-                    kind: FlowKind::ArgFrame { callee: target, slot, offset },
+                    kind: FlowKind::ArgFrame { callee: target, slot, offset, writes },
                 });
             }
             facts.push(FlowFact { value: call, kind: FlowKind::ArgOther { callee: target, slot } });
@@ -449,7 +470,7 @@ fn prune_frame(facts: &mut Vec<FlowFact>, fs: &mut FlowScratch) {
         match f.kind {
             FlowKind::FrameLoad(o) => fs.loads.push(o),
             FlowKind::FrameStore(o) | FlowKind::FrameStoreOther(o) => fs.stores.push(o),
-            FlowKind::ArgFrame { offset, .. } => fs.passed.push(offset),
+            FlowKind::ArgFrame { offset, writes, .. } => fs.passed.push((offset, writes)),
             _ => {}
         }
     }
@@ -463,19 +484,34 @@ fn prune_frame(facts: &mut Vec<FlowFact>, fs: &mut FlowScratch) {
         let at = list.partition_point(|&o| o < from);
         list.get(at).is_some_and(|&o| o < to)
     };
+    // The addresses passed to callees that write through them, and to any.
+    fs.written.clear();
+    fs.written.extend(fs.passed.iter().filter(|p| p.1).map(|p| p.0));
+    fs.written.sort_unstable();
+    fs.any.clear();
+    fs.any.extend(fs.passed.iter().map(|p| p.0));
+    fs.any.sort_unstable();
     // An address passed at or below `o` within the span.
     let covered =
         |passed: &[i32], o: i32| any_in(passed, o.saturating_sub(FRAME_SPAN - 1), o.saturating_add(1));
-    let twice =
-        |passed: &[i32], o: i32| passed.partition_point(|&p| p <= o) - passed.partition_point(|&p| p < o) > 1;
     facts.retain(|f| match f.kind {
-        FlowKind::FrameLoad(o) => fs.stores.binary_search(&o).is_ok() || covered(&fs.passed, o),
+        // What a slot holds comes from a store or a callee writing there.
+        FlowKind::FrameLoad(o) => fs.stores.binary_search(&o).is_ok() || covered(&fs.written, o),
+        // What is stored matters to a load or a callee reading it.
         FlowKind::FrameStore(o) | FlowKind::FrameStoreOther(o) => {
-            fs.loads.binary_search(&o).is_ok() || covered(&fs.passed, o)
+            fs.loads.binary_search(&o).is_ok() || covered(&fs.any, o)
         }
-        FlowKind::ArgFrame { offset, .. } => {
+        // A callee writing there matters to a load or another callee; one reading, to a store
+        // or a callee writing there before.
+        FlowKind::ArgFrame { offset, writes, .. } => {
             let end = offset.saturating_add(FRAME_SPAN);
-            any_in(&fs.loads, offset, end) || any_in(&fs.stores, offset, end) || twice(&fs.passed, offset)
+            let others =
+                fs.any.partition_point(|&p| p <= offset) - fs.any.partition_point(|&p| p < offset) > 1;
+            if writes {
+                any_in(&fs.loads, offset, end) || others
+            } else {
+                any_in(&fs.stores, offset, end) || any_in(&fs.written, offset, end)
+            }
         }
         _ => true,
     });

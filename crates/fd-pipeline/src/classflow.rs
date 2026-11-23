@@ -63,7 +63,8 @@ const UNKNOWN_RESULT: u8 = 1 << 6;
 struct LocalRec {
     value: u32,
     class: u32,
-    extent: u32,
+    /// (Saturated at `u16::MAX`: an access that far fits no class smaller than that.)
+    extent: u16,
     slots: u16,
     vcalls: u16,
     flags: u8,
@@ -79,11 +80,41 @@ const SIGNATURE: u8 = 4;
 /// operands (slot; callee, class or base local; offset or address).
 #[derive(Clone, Copy, Debug)]
 struct FactRec {
-    local: u32,
-    kind: u8,
-    slot: u8,
+    /// The local (`LOCAL_NONE` for the facts about a call) in the low 24 bits, the kind in
+    /// the next 5, the slot in the top 3.
+    head: u32,
     a: u32,
     b: u32,
+}
+
+/// No local, in `FactRec::head`.
+const LOCAL_NONE: u32 = (1 << 24) - 1;
+
+impl FactRec {
+    fn new(local: u32, kind: u8, slot: u8, a: u32, b: u32) -> Option<FactRec> {
+        let local = if local == NONE { LOCAL_NONE } else { local };
+        (local <= LOCAL_NONE && slot < 8 && kind < 32).then(|| FactRec {
+            head: local | u32::from(kind) << 24 | u32::from(slot) << 29,
+            a,
+            b,
+        })
+    }
+
+    /// The local (`NONE` for none).
+    fn local(&self) -> u32 {
+        match self.head & LOCAL_NONE {
+            LOCAL_NONE => NONE,
+            l => l,
+        }
+    }
+
+    fn kind(&self) -> u8 {
+        (self.head >> 24 & 31) as u8
+    }
+
+    fn slot(&self) -> u8 {
+        (self.head >> 29) as u8
+    }
 }
 
 const K_PARAM: u8 = 0;
@@ -169,7 +200,7 @@ impl FlowRecord {
                 FlowKind::ArgField { callee, slot, offset } => {
                     (K_ARG_FIELD, slot, func(callee).unwrap_or(NONE), offset)
                 }
-                FlowKind::ArgFrame { callee, slot, offset } => {
+                FlowKind::ArgFrame { callee, slot, offset, .. } => {
                     (K_ARG_FRAME, slot, func(callee).unwrap_or(NONE), offset as u32)
                 }
                 FlowKind::ArgGlobal { callee, slot, address } => {
@@ -226,9 +257,9 @@ impl FlowRecord {
             {
                 *p |= 1 << slot.min(7);
             }
-            facts.push(FactRec { local, kind, slot, a, b });
+            facts.extend(FactRec::new(local, kind, slot, a, b));
         }
-        facts.sort_by_key(|f| f.local);
+        facts.sort_by_key(|f| f.local());
         let locals = types
             .flow_locals
             .iter()
@@ -241,13 +272,14 @@ impl FlowRecord {
                     | if l.signature { SIGNATURE } else { 0 },
                 // What a parameter with a class of its own points to is that class's fields.
                 params: if l.class.is_none() { params } else { 0 },
-                extent: l.extent,
+                extent: l.extent.min(u32::from(u16::MAX)) as u16,
                 slots: l.slots.min(u32::from(u16::MAX)) as u16,
                 vcalls: l.vcalls.min(u32::from(u16::MAX)) as u16,
             })
             .collect();
-        let returns = facts.iter().any(|f| matches!(f.kind, K_RETURN | K_FORWARD));
-        let frame = facts.iter().any(|f| matches!(f.kind, K_FRAME_STORE | K_FRAME_STORE_OTHER | K_ARG_FRAME));
+        let returns = facts.iter().any(|f| matches!(f.kind(), K_RETURN | K_FORWARD));
+        let frame =
+            facts.iter().any(|f| matches!(f.kind(), K_FRAME_STORE | K_FRAME_STORE_OTHER | K_ARG_FRAME));
         Some(FlowRecord {
             result_class: types.result_class.unwrap_or(NONE),
             returns,
@@ -400,7 +432,7 @@ impl Hierarchy<'_> {
             0 if self.types.is_polymorphic(c) => u32::MAX,
             n => n,
         };
-        self.size(c).is_none_or(|s| l.extent <= s) && u32::from(l.slots) <= slots
+        self.size(c).is_none_or(|s| u32::from(l.extent) <= s) && u32::from(l.slots) <= slots
     }
 }
 
@@ -460,6 +492,8 @@ pub(crate) fn solve(
         readers: FxHashMap::default(),
         subscribed: FxHashSet::default(),
         result_readers: result_readers(records),
+        global_readers: FxHashMap::default(),
+        callers: vec![Vec::new(); n],
         derefs: derefs(records),
         implementations: FxHashMap::default(),
         pool: Vec::new(),
@@ -481,6 +515,7 @@ pub(crate) fn solve(
     // Phase 1: what flows from the sources (a value without a class says nothing yet). Phase
     // 2: what has no class at the fixpoint is not known, and a cell, parameter or result it
     // reaches has none either (the lattice's top, which then flows on).
+    state.static_readers();
     for (f, u) in program.unknown.iter().enumerate() {
         let u = u.load(Ordering::Relaxed);
         for k in 0..6 {
@@ -642,7 +677,7 @@ fn result_readers(records: &[Option<&FlowRecord>]) -> Vec<Vec<u32>> {
     let mut readers = vec![Vec::new(); records.len()];
     for (f, r) in records.iter().enumerate() {
         let Some(r) = r else { continue };
-        for fact in r.facts.iter().filter(|x| matches!(x.kind, K_RESULT | K_FORWARD)) {
+        for fact in r.facts.iter().filter(|x| matches!(x.kind(), K_RESULT | K_FORWARD)) {
             if let Some(list) = readers.get_mut(fact.a as usize)
                 && list.last() != Some(&(f as u32))
             {
@@ -664,8 +699,8 @@ fn derefs(records: &[Option<&FlowRecord>]) -> Vec<Box<[(u8, u32)]>> {
     for (f, r) in records.iter().enumerate() {
         let Some(r) = r else { continue };
         for fact in r.facts.iter() {
-            let Some(base) = r.locals.get(fact.local as usize) else { continue };
-            let (into, offset) = match fact.kind {
+            let Some(base) = r.locals.get(fact.local() as usize) else { continue };
+            let (into, offset) = match fact.kind() {
                 K_LOAD | K_STORE | K_STORE_OTHER => match r.locals.get(fact.a as usize) {
                     Some(b) => {
                         for k in 0..6u8 {
@@ -683,7 +718,7 @@ fn derefs(records: &[Option<&FlowRecord>]) -> Vec<Box<[(u8, u32)]>> {
             };
             for k in 0..6u8 {
                 if base.params & (1 << k) != 0 {
-                    passes.push((f as u32, k, into, fact.slot, offset));
+                    passes.push((f as u32, k, into, fact.slot(), offset));
                 }
             }
         }
@@ -747,6 +782,11 @@ struct State<'a, 's> {
     subscribed: FxHashSet<(Node, u32)>,
     result_readers: Vec<Vec<u32>>,
     derefs: Vec<Box<[(u8, u32)]>>,
+    /// The records reading a global (a load, an address passed to a callee reading through
+    /// it), and per function the records passing it an address (what it stores there is
+    /// theirs).
+    global_readers: FxHashMap<u32, Vec<u32>>,
+    callers: Vec<Vec<u32>>,
     /// Per (class, vtable slot and offset): the functions a call through it can reach, a range
     /// of `pool`.
     implementations: FxHashMap<(u32, u32), (u32, u32)>,
@@ -775,6 +815,35 @@ struct State<'a, 's> {
 }
 
 impl State<'_, '_> {
+    /// `global_readers` and `callers`, from the records.
+    fn static_readers(&mut self) {
+        for (f, r) in self.records.iter().enumerate() {
+            let Some(r) = r else { continue };
+            let f = f as u32;
+            for fact in r.facts.iter() {
+                match fact.kind() {
+                    K_GLOBAL_LOAD => self.global_readers.entry(fact.b).or_default().push(f),
+                    K_ARG | K_ARG_FIELD | K_ARG_FRAME | K_ARG_GLOBAL => {
+                        if let Some(list) = self.callers.get_mut(fact.a as usize) {
+                            list.push(f);
+                        }
+                        if fact.kind() == K_ARG_GLOBAL {
+                            for i in self.slot_derefs(fact.a, fact.slot()) {
+                                let (_, o) = self.deref(fact.a, i);
+                                self.global_readers.entry(fact.b.wrapping_add(o)).or_default().push(f);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for list in self.global_readers.values_mut().chain(self.callers.iter_mut()) {
+            list.sort_unstable();
+            list.dedup();
+        }
+    }
+
     fn push(&mut self, f: u32) {
         if let Some(q) = self.queued.get_mut(f as usize)
             && !*q
@@ -793,8 +862,8 @@ impl State<'_, '_> {
     /// cell a fact reads is the same at every evaluation: it is subscribed at the first.
     fn subscribe(&mut self, node: Node) {
         let Some(f) = self.reading else { return };
-        let fixed = matches!(node, Node::Global(_) | Node::DerefOut(..));
-        if fixed && self.evaluations.get(f as usize).is_some_and(|&e| e > 1) {
+        // A global's and a parameter cell's readers are known from the records (`wake`).
+        if matches!(node, Node::Global(_) | Node::DerefOut(..) | Node::DerefIn(..)) {
             return;
         }
         if self.subscribed.insert((node, f)) {
@@ -811,10 +880,29 @@ impl State<'_, '_> {
     }
 
     fn wake(&mut self, node: Node) {
-        let Some(readers) = self.readers.get(&node) else { return };
-        for i in 0..readers.len() {
-            let reader = self.readers[&node][i];
-            self.push(reader);
+        match node {
+            Node::Global(a) => {
+                let Some(readers) = self.global_readers.get(&a) else { return };
+                for i in 0..readers.len() {
+                    let reader = self.global_readers[&a][i];
+                    self.push(reader);
+                }
+            }
+            // The function itself (its loads through the parameter) and its callers.
+            Node::DerefOut(g, ..) => {
+                self.push(g);
+                for i in 0..self.callers.get(g as usize).map_or(0, Vec::len) {
+                    let reader = self.callers[g as usize][i];
+                    self.push(reader);
+                }
+            }
+            _ => {
+                let Some(readers) = self.readers.get(&node) else { return };
+                for i in 0..readers.len() {
+                    let reader = self.readers[&node][i];
+                    self.push(reader);
+                }
+            }
         }
     }
 
@@ -953,16 +1041,16 @@ impl State<'_, '_> {
             let mut changed = r.frame && self.fill_frame(r);
             let mut at = 0;
             for (i, l) in r.locals.iter().enumerate() {
-                while at < r.facts.len() && r.facts[at].local < i as u32 {
+                while at < r.facts.len() && r.facts[at].local() < i as u32 {
                     at += 1;
                 }
                 let mut sources = BOTTOM;
                 let mut k = at;
-                while k < r.facts.len() && r.facts[k].local == i as u32 {
+                while k < r.facts.len() && r.facts[k].local() == i as u32 {
                     let fact = r.facts[k];
                     k += 1;
-                    let from = match fact.kind {
-                        K_PARAM if known => self.params[f as usize * 6 + usize::from(fact.slot.min(5))],
+                    let from = match fact.kind() {
+                        K_PARAM if known => self.params[f as usize * 6 + usize::from(fact.slot().min(5))],
                         K_RESULT => self.results.get(fact.a as usize).copied().unwrap_or(BOTTOM),
                         K_VRESULT => {
                             let object = self.classes.get(fact.a as usize).copied().unwrap_or(BOTTOM);
@@ -1032,16 +1120,16 @@ impl State<'_, '_> {
             let _ = h;
         };
         for fact in r.facts.iter() {
-            match fact.kind {
+            match fact.kind() {
                 K_FRAME_STORE => {
-                    let class = self.classes.get(fact.local as usize).copied().unwrap_or(BOTTOM);
+                    let class = self.classes.get(fact.local() as usize).copied().unwrap_or(BOTTOM);
                     let class = if class == BOTTOM && self.unknown_is_none { TOP } else { class };
                     put(&mut next, self.h, fact.b as i32, class);
                 }
                 K_FRAME_STORE_OTHER => put(&mut next, self.h, fact.b as i32, TOP),
                 K_ARG_FRAME => {
                     let g = fact.a;
-                    for i in self.slot_derefs(g, fact.slot) {
+                    for i in self.slot_derefs(g, fact.slot()) {
                         let (k, o) = self.deref(g, i);
                         let v = self.read(Node::DerefOut(g, k, o));
                         put(&mut next, self.h, (fact.b as i32).wrapping_add(o as i32), v);
@@ -1084,24 +1172,26 @@ impl State<'_, '_> {
         let mut unknown = false;
         for k in 0..r.facts.len() {
             let fact = r.facts[k];
-            let mut class = self.classes.get(fact.local as usize).copied().unwrap_or(BOTTOM);
-            if class == BOTTOM && fact.local != NONE {
-                unknown |=
-                    matches!(fact.kind, K_ARG | K_VARG | K_STORE | K_FRAME_STORE | K_GLOBAL_STORE | K_RETURN);
+            let mut class = self.classes.get(fact.local() as usize).copied().unwrap_or(BOTTOM);
+            if class == BOTTOM && fact.local() != NONE {
+                unknown |= matches!(
+                    fact.kind(),
+                    K_ARG | K_VARG | K_STORE | K_FRAME_STORE | K_GLOBAL_STORE | K_RETURN
+                );
                 if self.unknown_is_none {
                     class = TOP;
                 }
             }
-            match fact.kind {
+            match fact.kind() {
                 K_ARG => {
-                    self.write_param(fact.a, fact.slot, class);
-                    self.connect_object(f, r, fact.a, fact.slot, fact.local, 0);
+                    self.write_param(fact.a, fact.slot(), class);
+                    self.connect_object(f, r, fact.a, fact.slot(), fact.local(), 0);
                 }
-                K_ARG_FIELD => self.connect_object(f, r, fact.a, fact.slot, fact.local, fact.b),
-                K_ARG_OTHER => self.write_param(fact.a, fact.slot, TOP),
+                K_ARG_FIELD => self.connect_object(f, r, fact.a, fact.slot(), fact.local(), fact.b),
+                K_ARG_OTHER => self.write_param(fact.a, fact.slot(), TOP),
                 K_ARG_FRAME => {
                     let g = fact.a;
-                    for i in self.slot_derefs(g, fact.slot) {
+                    for i in self.slot_derefs(g, fact.slot()) {
                         let (k, o) = self.deref(g, i);
                         let at = (fact.b as i32).wrapping_add(o as i32);
                         let v = frame_at(&self.frame, at);
@@ -1110,7 +1200,7 @@ impl State<'_, '_> {
                 }
                 K_ARG_GLOBAL => {
                     let g = fact.a;
-                    for i in self.slot_derefs(g, fact.slot) {
+                    for i in self.slot_derefs(g, fact.slot()) {
                         let (k, o) = self.deref(g, i);
                         let cell = Node::Global(fact.b.wrapping_add(o));
                         let v = self.read(cell);
@@ -1121,10 +1211,10 @@ impl State<'_, '_> {
                 }
                 K_VARG | K_VARG_OTHER => {
                     let object = self.classes.get(fact.a as usize).copied().unwrap_or(BOTTOM);
-                    let class = if fact.kind == K_VARG_OTHER { TOP } else { class };
+                    let class = if fact.kind() == K_VARG_OTHER { TOP } else { class };
                     for i in self.implementations(object, fact.b) {
                         let g = self.pool[i];
-                        self.write_param(g, fact.slot, class);
+                        self.write_param(g, fact.slot(), class);
                     }
                 }
                 K_STORE => self.write_object(f, r, fact.a, fact.b, class),

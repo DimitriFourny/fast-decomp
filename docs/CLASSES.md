@@ -706,7 +706,7 @@ says which locals the text shows (a view, a parameter, the result, a virtual cal
 how far their accesses and slots reach, and `TypeShape::points` (the parameter slots whose
 pointee the function reads or writes, itself or through its callees) lets callers leave out
 address arguments nobody reads through. The pipeline keeps a compact copy per function
-(`FlowRecord`: 20 bytes per local, 16 per fact; arguments and results that are no object are
+(`FlowRecord`: 16 bytes per local, 12 per fact; arguments and results that are no object are
 one bit per callee slot, not facts) until the solve.
 
 **Cells and the join.** The solve's unknowns are per function its parameter slots and its
