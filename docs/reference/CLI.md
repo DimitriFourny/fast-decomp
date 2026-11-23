@@ -488,7 +488,7 @@ about the time of `info`.
 $ fast-decomp classes big/godot-win64.exe --tree --name HSeparator
 Object [38 slots, 336 bytes]
   Node [51 slots, 992 bytes]
-    CanvasItem [87 slots, 1352 bytes, abstract]
+    CanvasItem [87 slots, abstract]
       Control [102 slots, 2360 bytes]
         Separator [102 slots, 2384 bytes]
           HSeparator [102 slots, 2384 bytes]

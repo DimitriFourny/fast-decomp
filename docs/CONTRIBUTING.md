@@ -61,8 +61,11 @@ $FD_CORPUS/
   big/     godot-win64.exe openttd-msvc.exe ninja-msvc-nortti.exe   (optional: node bun zig)
 ```
 
-With `FD_CORPUS` set, the tests expect every file of `small/` and `bin/`, and the directory
-`big/` (it may be empty: its files are used when present and skipped otherwise).
+With `FD_CORPUS` set, the tests expect every file of `small/` and `bin/`, and at least one
+binary in `big/` (`fd-image`'s `corpus_big` test fails on an empty `big/`: ninja, 0.6 MB, is
+enough); the other files of `big/` are used when present and skipped otherwise. Measured: with
+`small/` and `bin/` rebuilt by the script below (gcc and zig) and an empty `big/`, every other
+test of `cargo test --workspace` passed (1,002 tests).
 
 ### `small/` and `bin/`: built from source
 
