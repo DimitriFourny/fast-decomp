@@ -240,6 +240,28 @@ facts; what remains is spread over some forty passes of 1 to 8 % each, most of t
 allocation-free. The duplicated work this package found and removed (call-site classification, address
 lookups, two control-flow graphs, the header's classifications) was 5 to 6 % of the thread time.
 
+## 5a. The class flow (classflow package)
+
+What the class flow (CLASSES.md section 14a) costs on Godot (merged `main` against the package,
+alternating `bench` runs on a machine at load 12 to 15, so upper bounds): process CPU of the
+function phase 95.1–96.4 s → 110.0–111.2 s (+15 %; OpenTTD +10 %), peak RSS +70 to +85 MB. It
+is three parts:
+
+- the type stage's evidence (`types.flow`, about 3 % of the thread time): one more linear pass
+  over the function's values, accesses and calls, with binary searches over its locals;
+- the solve (`classflow::solve`, serial, 2.7 s under load 10, 6.8 s under load 15): 416,000
+  record evaluations; the cost is hash lookups of cells and of field subscriptions. Reading a
+  global's or a parameter cell's readers from the records instead of subscribing them cut the
+  subscription set (and the peak RSS, which the solve had set: 1,300 → 1,180 MB); ranges of
+  the callees' offsets instead of copies, and a second phase only over the records a value
+  without a class flowed out of, halved it. Rounds: the second round gives 98 % of the gain;
+  capping the first phase at a few rounds would save little (most evaluations are early);
+- the second pass's 3,791 more functions (every stage again, PIPELINE.md): the largest part.
+
+Candidates: parallel rounds (Jacobi: every record of a round evaluated against the round
+before, the writes applied in record order: deterministic) for the solve; the second pass from
+the type stage (section 6, item 1) for the reruns; records in one arena per worker.
+
 ## 6. Next candidates
 
 In order of expected gain:

@@ -701,7 +701,16 @@ argument of a direct call (`Arg`) or of a virtual call (`VArg`), a store into a 
 slot or a global, the result (`Return`, or `Forward` for a tail call). An address passed as an
 argument names a *cell*: `&local` (`ArgFrame`), `&obj->member` (`ArgField`), `&global`
 (`ArgGlobal`). Something else reaching a parameter, a cell or the result (a constant, a number,
-a value with no source) is recorded too (`…Other`): it makes them unknown. Each record also
+a value with no source) is recorded too (`…Other`): it makes them unknown. So is a local
+one of whose values comes from where no fact says (`Unknown`: a load from memory no cell names,
+an array element, the caller's part of the frame, an indirect call's result, a register's
+entry value): measured on OpenTTD before the rule, `GetLogData` picked `Game::instance` (a
+`GameInstance`) or a company's AI instance from a pool, and the value was typed
+`GameInstance`; a library function's result is no such source (fresh memory gets its class
+from the constructor called on it). Frame cells are the function's own frame only (below the
+entry stack pointer): above it lie the caller's home area and stack arguments, whose values at
+entry no store says, and the cells are flow-insensitive (OpenTTD's `WindowDesc::WindowDesc`
+stores `this` into its fifth argument's home slot after reading the argument). Each record also
 says which locals the text shows (a view, a parameter, the result, a virtual call's object),
 how far their accesses and slots reach, and `TypeShape::points` (the parameter slots whose
 pointee the function reads or writes, itself or through its callees) lets callers leave out
@@ -732,7 +741,8 @@ class, a field one function stores an unknown value into, a result one return gi
 value, have no class. A conflict flows on as well (a local reading a top cell is a top). Only
 null constants are no evidence. Measured on the fixture, the lenient join (ignoring unknown
 values) typed `cast_width(Shape *s)` as `Square *` because its other caller passes an untyped
-field: a wrong class, which the rule removes; on Godot it costs 13 % of the typed receivers.
+field: a wrong class, which the rule removes; on Godot the lenient join gave 14,230 receivers
+a class at an earlier state of this package, the strict one 12,391 (about 13 % fewer).
 
 **Parameters** take the flow only when their callers are all known (demand's rule: not
 exported, not an entry point, not address-taken, a direct caller) or the function is a virtual
@@ -907,19 +917,98 @@ failures `main` has too (an AST difference in `RecordVirtualExternalStringDetail
 structuring condition in ICU's `doLoadFromCommonData`). OpenTTD exported with 1 and 6 threads:
 112,723 files identical.
 
+## 18a. The class flow, measured
+
+`fast-decomp bench --jobs 6 --json` (`class_flow`, `class_types`), merged `main` (09fb04e)
+against this package, two alternating pairs through `tools/heavy -m 6G` on a machine at load 12
+to 15 (two other agents' selfchecks):
+
+| Binary | virtual calls | with the receiver's class | printed through the class | pointer fields in `types.h` | functions processed again for the flow (only for it) |
+| --- | ---: | --- | --- | ---: | --- |
+| `big/godot-win64.exe` | 53,637 | 4,812 (9.0 %) → 12,305–12,332 (23.0 %) | 1,888 → 6,571–6,582 | 4,125 | 4,991 (3,791) |
+| `big/openttd-msvc.exe` | 7,262 | 830 (11.4 %) → 1,078 (14.8 %) | 805 → 998 | 42 | 843 (599) |
+| Godot `--no-class-metadata` | 53,637 | 4,345 → 9,350 | 1,665 → 4,903 | | 4,205 |
+| OpenTTD `--no-class-metadata` | 7,262 | 643 → 853 | 622 → 794 | 133 | 744 |
+| `big/ninja-msvc-nortti.exe` | 180 | 13 → 14 | 12 → 13 | | 9 |
+
+Godot's solve, of 133,117 records (1.59 M locals, 4.39 M facts, 78 MB): 416,125 record
+evaluations in 28 rounds (18 in the first phase), 4,454 parameters, 1,463 results, 4,198
+fields, 239 globals and 7,735 parameter pointees with a class (79,215, 60,629, 36,462 conflicting
+or unknown); 31,084 printed values typed (1,227 refined from a lower bound, 94 results joined
+over their returns), 1,054 downcasts left untyped, 2 narrowed to the one fitting class.
+**Rounds** (the virtual calls whose object has a class at the end of each round of the first
+phase, before the second phase's unknown rule and the final checks): 7,630, 13,882, 13,971,
+14,134, 14,201, 14,214, 14,221: a second round gives 98 % of the fixpoint's gain, the rest
+moves 2 %. Rounds run on the records, so their cost is the solve's (one rerun per function
+whatever their number).
+
+**Where the untyped receivers come from** (`untyped_receivers` of `--json`, Godot): a
+parameter 13,656 (its callers pass an object of unknown class, or it has none in the image:
+the methods ClassDB binds and calls through pointers), a field of a structure 8,499 (a plain
+structure, a `Ref<T>`, a container, or a field some function stores an unknown value into), a
+frame slot 7,668, a merge 3,894, a global 2,454, a field of an untyped object 2,192, a computed
+address 1,553 (array and container elements: no cell), a virtual call's result 858, a direct
+call's result 437. OpenTTD: a field of a structure 1,870, a parameter 1,282, a frame slot 548,
+a computed address 342 (its pools: `Vehicle::Get(i)` is an element), a global 292.
+
+**Against DWARF** (`tests/classflow.rs`, `classflow_fixture.cpp`, `g++ -O2 -g`): with RTTI every
+parameter and result the source declares a pointer to a class of the model is typed (12 of
+12: 9 the declared class, 3 the class derived from it that all callers pass, e.g. `level1(Rect
+*)` called with a `Square` and a `Rect` is `Rect`, `set_rect(Rect *)` called only with
+`Square`s is `Square`), and the three pointer members: `Holder::shape` (a `Rect` and a
+`Circle` stored) is `Shape`, `Holder::rect` `Square`, `Holder::next` `Holder`, `Holder::any`
+(`void *`: a `Circle` and an `Unrelated`) none. Without RTTI the model has neither `Shape`
+(its vtable is dropped) nor `Square : Rect`: what meets there is untyped, nothing is wrong
+(3 of 6 parameters and results typed, 2 of 3 members). Precision counts the declared class or
+one derived from it as right: what flows is what objects are there.
+
+**By hand** against the sources (OpenTTD 14.1, Godot 4.3-stable; offsets worked out from the
+members). OpenTTD, 15 of its 42 pointer fields: `Window::nested_focus` (+0x68, `NWidgetCore`)
+and `shade_select` (+0x98, `NWidgetStacked`), `ResolverObject::default_scope.ro` (+0x10), the
+resolvers' scope back-references (`AirportResolverObject` +0x58: the object itself, declared
+`ResolverObject &`) and town scopes (`std::unique_ptr<TownScopeResolver>`), `WaypointWindow::
+wp`, `GameSettingsWindow`'s four `SettingEntry *`, `NWidgetSmallmapDisplay::smallmap_window`:
+all right. One was wrong before the caller's-frame rule (`WindowDesc` +0x20, `ini_key`, typed
+`WindowDesc` from the home slot `this` was stored into) and one receiver before the unknown
+rule (`GetLogData`'s `Game::instance` or an AI instance, typed `GameInstance`); both are tests
+now. Godot: `AcceptDialog`'s `bg_panel`, `message_label`, `buttons_hbox`, `ok_button` (`Panel`,
+`Label`, `HBoxContainer`, `Button`), `ScrollBar`'s theme cache (5 `Ref<StyleBox>`, 6
+`Ref<Texture2D>` at their offsets) right; `ScrollBar::drag_node` (`Node *`) is `Control`, the
+class every visible store gives it.
+
+**Cost** (same runs): Godot process CPU of the function phase 95.1–96.4 s → 110.0–111.2 s
+(+15 %), peak RSS 1,054–1,097 → 1,122–1,182 MB; OpenTTD 16.0–16.9 → 18.1 s (+10 %), 351–358 →
+383–387 MB. The parts (Godot, `--profile`): the type stage's evidence (`types.flow`) about 3 %
+of the thread time, the solve 2.7–6.8 s of wall time on one thread (serial; most of it hash
+lookups of cells and subscriptions), and the 3,791 functions processed again for the flow
+alone (the second pass grows from 11,453 to about 15,400 functions). The records are dropped
+before the second pass. OpenTTD exported with 1 and 6 threads: byte-identical.
+
 ## 19. Limits
 
-- Only the receivers whose class the type stage knows print through the class (`this`, objects
-  built here, values passed to methods): 9 % of Godot's virtual calls, 11 % of OpenTTD's. A
-  parameter or a field holding an object stays generic.
+- Only the receivers whose class the type stage or the class flow knows print through the
+  class: 23 % of Godot's virtual calls, 15 % of OpenTTD's (section 18a for what blocks the
+  rest). The flow is context-insensitive: a generic function's parameter that callers give
+  unrelated classes has none, and nothing it returns or stores from it has one either.
+- The flow leaves no class where one contributor is unknown; the exceptions are leniencies:
+  a library function's result (fresh memory), a null constant, and a virtual method's
+  parameters, which come from its direct callers and the virtual calls through its slot whose
+  receiver's class is known (calls through receivers of unknown class are not seen).
+- Array and container elements are no cells: `Vector<Node *>`, OpenTTD's pools.
+- Fields of plain structures (a non-class tag) have cells only where they are what a pointer
+  parameter points to (`DerefIn`/`DerefOut`).
+- The texts keep the integer member of a pointer field and cast it (`(struct Square
+  *)this->f0x10_64`); only `types.h` declares the pointer member. A flow-typed argument
+  passed to a callee whose parameter has another class prints without a cast (the texts
+  declare no prototypes of their callees; a method's object keeps `this_cast`).
 - Without RTTI, a secondary base the model does not find is no overlay: its vtable pointer is
   an ordinary field, its calls generic.
 - Tail-padding reuse attributes a derived class's first members to its base (section 18).
 - A wrong `likely` size gives a derived class's members to the base (Godot's `CanvasItem` had
   `Node2D`'s allocation before the size rules of section 7; a base larger than a derived class
   is dropped now, an equal one is not).
-- Pointer fields whose pointee is a class are not typed (`Window::parent`): calls through them
-  stay generic.
+- A pointer field holding an unknown value somewhere is not typed (`Window::parent`): calls
+  through it stay generic.
 - A return slot passed to a constructor: wrong classes, measured on node (7 functions).
 - A method's object passed to a base method that the text calls with a prototype in scope
   gets a cast to the base (`this_cast`); other pointer mismatches between structures are
