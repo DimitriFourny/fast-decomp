@@ -60,7 +60,7 @@ pub(crate) struct Ctx<'a> {
     /// Function entries.
     pub entries: Bits,
     /// Entries whose evidence says "function start" whatever the jump structure (see
-    /// `docs/DISCOVERY.md`); a jump table may not target them.
+    /// `docs/internals/DISCOVERY.md`); a jump table may not target them.
     pub strong: Bits,
     /// Bytes owned by functions of earlier, more trusted stages. Functions found later stop at
     /// them instead of sharing or splitting them.

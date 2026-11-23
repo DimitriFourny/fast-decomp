@@ -308,7 +308,7 @@ impl Lower<'_, '_> {
             let unreachable = block.and_then(unreachable_block);
             for index in 0..func.args(inst).len() {
                 // A snapshot entry the text leaves out is no use: what only it reads is not
-                // emitted (`docs/EMIT.md`, "Hidden snapshot entries").
+                // emitted (`docs/internals/EMIT.md`, "Hidden snapshot entries").
                 if let Some(arg) = self.operand_read(inst, index) {
                     let bits = self.read_width(inst, index, arg);
                     self.read(arg, inst, unreachable, bits);

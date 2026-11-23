@@ -1,7 +1,7 @@
 //! The whole-program driver of fast-decomp: loads an image, discovers its functions, runs every
 //! function through the per-function pipeline (lift, optimize, structure, text) bottom-up over
 //! the call graph and in parallel, and delivers the results in address order.
-//! See `docs/PIPELINE.md`.
+//! See `docs/internals/PIPELINE.md`.
 
 mod annotate;
 mod classdecl;

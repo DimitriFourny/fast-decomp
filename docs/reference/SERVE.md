@@ -184,9 +184,9 @@ start is within its budget without it; it was not built.
 ## 6. Measured
 
 (`scripts/serve_bench.py FAST_DECOMP BINARY --project DIR --jobs 6 --long N`, release build,
-6-core VM, the only work running; Godot and node through `tools/heavy -m 6G`.)
+6-core VM, the only work running; Godot and node with a 6 GB memory cap.)
 
-The machine was otherwise idle except where said; one-shot commands of `main` for comparison:
+The machine was otherwise idle except where said; one-shot commands for comparison:
 Godot `decompile` 2.5 s, `xrefs --string` 11.4 s, `annotate` 1.5 s, a full `bench` 21.4 s.
 
 | | SQLite (`sqlite-gcc-O2`) | OpenTTD | node | Godot |

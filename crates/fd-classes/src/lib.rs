@@ -6,7 +6,7 @@
 //! says (vtables found by `fd-data`, RTTI) and from a scan of the machine code of the
 //! functions that touch vtables (`code`). Facts the binary's own metadata states are
 //! [`Status::Rtti`]; everything inferred is [`Status::Likely`] and carries its evidence. See
-//! `docs/CLASSES.md` (the model, the algorithms, their measured accuracy and the API contract).
+//! `docs/internals/CLASSES.md` (the model, the algorithms, their measured accuracy and the API contract).
 //!
 //! ```ignore
 //! let index = ClassIndex::build(&Input { view: &view, vtables: &statics.vtables, program, image, options });
@@ -397,7 +397,7 @@ pub struct ClassIndex {
 }
 
 impl ClassIndex {
-    /// Builds the model (see `docs/CLASSES.md`); runs on the current rayon pool.
+    /// Builds the model (see `docs/internals/CLASSES.md`); runs on the current rayon pool.
     pub fn build(input: &Input<'_>) -> ClassIndex {
         build::build(input)
     }

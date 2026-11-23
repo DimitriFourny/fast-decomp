@@ -1,4 +1,4 @@
-//! `fast-decomp serve` (docs/SERVE.md): a resident session answering newline-delimited JSON
+//! `fast-decomp serve` (docs/reference/SERVE.md): a resident session answering newline-delimited JSON
 //! requests on standard input, one JSON response per line on standard output. The operations
 //! are the command line's vocabulary (same names and fields), plus what a long loop needs:
 //! index-backed searches, call graphs to a depth, functions referencing several things,

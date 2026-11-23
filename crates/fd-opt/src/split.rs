@@ -1,7 +1,7 @@
 //! Node splitting: a small join block that computes nothing observable is copied once per
 //! predecessor, so that each copy has a single way in. Two joins that cross (a jump past a
 //! block that other paths share) then no longer cross.
-//! `docs/OPT.md` section 5 states the conditions.
+//! `docs/internals/OPT.md` section 5 states the conditions.
 
 use fd_core::BitSet;
 use fd_ir::{Block, Cfg, Function, Inst, InstData, Op};

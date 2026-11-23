@@ -221,7 +221,7 @@ impl Run {
 // The summary (sound part).
 
 /// A leaf that touches only `rax` and `rdi`: reads `rdi`, writes `rax`, preserves every other
-/// volatile register (the register-form write set says nothing else changes). DESIGN.md lesson 5:
+/// volatile register (the register-form write set says nothing else changes). ARCHITECTURE.md lesson 5:
 /// a caller may keep values in `rcx`, `r9`, `xmm2` … across a call to it.
 #[test]
 fn leaf_preserves_what_it_does_not_write() {

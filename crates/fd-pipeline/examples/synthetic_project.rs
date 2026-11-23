@@ -1,4 +1,4 @@
-//! A large synthetic project for scale tests (`docs/PROJECT.md`, "Measured"): names for every
+//! A large synthetic project for scale tests (`docs/reference/PROJECT.md`, "Measured"): names for every
 //! function up to a count (their own name where they have one, `fn_<hex>` otherwise), `sig`s of
 //! the class model's methods taking `struct <Class> *this`, and structures named like classes
 //! with members every 8 bytes.

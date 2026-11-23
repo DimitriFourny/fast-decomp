@@ -1,198 +1,316 @@
 # fast-decomp
 
-A static decompiler in Rust, built to decompile whole programs the size of a game quickly, so that they
-can be read and modded. It continues [open-decomp](https://github.com/DimitriFourny/open-decomp) with
-two priorities, in this order: the output is **valid** (it never states what the machine code does not
-do), and the tool is **fast** (whole-program, parallel, no cache needed).
+fast-decomp is a static decompiler for x86-64 machine code, written in Rust. It decompiles every
+function of a program into C-like pseudocode (the 137,813 functions of the Godot editor in 21
+seconds on 6 cores), so that the program can be read, searched and annotated, mostly by an AI
+agent working through it.
 
-- [Design](docs/DESIGN.md): goals, architecture, crate contracts, premises, validity checks.
-- [Status](docs/STATUS.md): what the pipeline does on the test corpus, measured. [Performance](docs/PERF.md):
-  where the time goes.
-- [Command line](docs/CLI.md): every command and option.
-- [C++ classes](docs/CLASSES.md): the class model, its accuracy, its API.
-- [The project](docs/PROJECT.md): names, signatures, types and comments that survive re-runs.
-- [The session](docs/SERVE.md): `serve` and `mcp`, the whole program analysed once and queried
-  from memory by agents.
+**Status:** experimental. It reads x86-64 PE and ELF executables produced by MSVC, gcc, clang
+and mingw. AArch64 Mach-O files are loaded and described (`info`) but not decompiled.
 
-```sh
-cargo build --release            # target/release/fast-decomp
-cargo test                       # FD_CORPUS=<corpus dir> also runs the corpus tests
-```
+## What it produces
 
-## What it does
-
-x86-64 ELF and PE images (gcc, clang, mingw and MSVC builds): function discovery (symbols, unwind
-records, call targets, jump tables, `noreturn`, cold parts, MSVC funclets and thunks), lifting to an IR
-with exact flag semantics, SSA and simplification, stack frames, function interfaces (parameters, call
-arguments and results from callee summaries and library prototypes), types (pointers, floats,
-signedness) and structures merged over the whole program (`types.h`), control-flow structuring, and
-C text. Names come from symbols, PDB and DWARF debug information, demangled (Itanium, MSVC, Rust) and
-made into unique C identifiers. A data index lists the strings, globals, cross references and vtables
-of the image. C++ classes are recovered from the vtables, RTTI (Itanium and MSVC) and the code of
-constructors and destructors: the hierarchy (inferred, and marked `likely`, without RTTI), every
-virtual slot with its function and the class that owns it, constructor and destructor candidates,
-object sizes, and names for the functions only vtables know (`Window::vf12`, `Label::~Label`).
-Stripped programs name themselves too: the error and assertion calls that pass `__FILE__`,
-`__LINE__` and `__FUNCTION__` give functions their source file and lines and, when only one
-function carries it, their name (`Control::vf91` becomes `Control::get_combined_minimum_size`,
-`likely`); registration tables (`{"print", luaB_print}`) give the names scripts call. In
-the text a method takes `struct Control *this`, every class has one layout in `types.h` that
-contains its bases' members, and virtual calls print through the class (`this->vt->vf35(this)`)
-or generically (`VCALL(p, 35)(p)`); `xrefs --function Control::vf35` lists the virtual call sites
-that can reach a method. Everything runs bottom-up over the call graph on all cores; the output is
-the same for any number of threads. Mach-O arm64 images can be inspected with `info` only.
-
-```sh
-fast-decomp info ./app                                  # format, sections, imports, hints, debug pointers
-fast-decomp functions ./app --name parse                # address, size, instructions, name, flags, source file
-fast-decomp functions ./app --source scene/gui/control.cpp  # everything from one source file
-fast-decomp functions ./app --reporters                 # the error functions found and their argument roles
-fast-decomp disasm ./app --function main                # blocks, instructions, edges
-fast-decomp ir ./app --address 0x401230 --stage ssa     # IR at a stage (lifted, ssa, opt, analyzed)
-fast-decomp decompile ./app --function main             # one function, C, to stdout
-fast-decomp export ./app --out ./app-decomp             # one file per function, index.tsv, types.h,
-                                                        # strings.tsv, globals.tsv, xrefs.tsv, vtables.tsv,
-                                                        # classes.tsv, methods.tsv
-fast-decomp strings ./app --grep error                  # the strings and the functions using them
-fast-decomp xrefs ./app --address 0x4c2a10              # who uses an address, what a function uses
-fast-decomp vtables ./app                               # vtables, their classes and slots
-fast-decomp classes ./app --tree --name Control         # the class hierarchy around a class
-fast-decomp class ./app --name Window                   # one class: bases, vtables, slots, owners
-fast-decomp bench ./app --profile                       # time per stage and phase, memory
-fast-decomp selfcheck ./app --sample 2000               # every checker after every stage
-```
-
-`list_find` of the test corpus's `small/m.c` (gcc -O2), and what `decompile` prints for it (the
-comment header is cut):
+`sqlite3_str_append` from SQLite 3.54.1 (public domain), the original source:
 
 ```c
-struct node { int key; int flags; struct node *next; char name[16]; double w; };
-struct node *list_find(struct node *p, const char *name) {
-    while (p) { if (strcmp(p->name, name) == 0) return p; p = p->next; }
-    return NULL;
+SQLITE_API void sqlite3_str_append(sqlite3_str *p, const char *z, int N){
+  assert( z!=0 || N==0 );
+  assert( p->zText!=0 || p->nChar==0 || p->accError );
+  assert( N>=0 );
+  assert( p->accError==0 || p->nAlloc==0 || p->mxAlloc==0 );
+  if( p->nChar+N >= p->nAlloc ){
+    enlargeAndAppend(p,z,N);
+  }else if( N ){
+    assert( p->zText );
+    p->nChar += N;
+    memcpy(&p->zText[p->nChar-N], z, N);
+  }
 }
 ```
 
+`fast-decomp decompile sqlite-gcc-O2-stripped --address 0x36fd0` on a stripped `gcc -O2`
+build (no symbols, no debug information; the comment header is cut):
+
+<!-- run-corpus: cp "$FD_CORPUS/bin/sqlite-gcc-O2-stripped" . -->
+<!-- output-corpus: fast-decomp decompile sqlite-gcc-O2-stripped --address 0x36fd0 -->
 ```c
-struct s_1500_0 { /* likely: the fields this function accesses */
+struct s_36fd0_0 { /* likely: the fields this function accesses */
     uint8_t _pad_0x0[8];
-    uint64_t f0x8_64; /* struct s_1500_0 * */
+    uint64_t f0x8_64; /* pointer */
+    uint32_t f0x10_32;
+    uint8_t _pad_0x14[4];
+    uint32_t f0x18_32;
 } __attribute__((packed));
+_Static_assert(sizeof(struct s_36fd0_0) == 28, "");
 
-// 0x1500 list_find (66 bytes)
+// 0x36fd0 sub_36fd0 (36 bytes)
 // likely: the result (heuristic)
-struct s_1500_0 *list_find(struct s_1500_0 *a1, void *a2)
+uint64_t sub_36fd0(struct s_36fd0_0 *a1, void *a2, uint64_t a3)
 {
-    if (a1 == NULL) {
-        return NULL;
+    uint64_t v1;
+    uint32_t v2;
+
+    v1 = (uint64_t)a1->f0x18_32;
+    v2 = (uint32_t)(a3 + v1);
+    if (v2 >= a1->f0x10_32) {
+        return sub_36f90(a1, a2, a3) /* likely */;
     }
-    do {
-        if ((uint32_t)strcmp((char *)a1 + 16, a2) == 0) {
-            return a1;
-        }
-        a1 = (struct s_1500_0 *)a1->f0x8_64;
-    } while (a1 != NULL);
-    return NULL;
+    if ((uint32_t)a3 != 0) {
+        a1->f0x18_32 = v2;
+        return memcpy(v1 + a1->f0x8_64, a2, (int64_t)(int32_t)a3);
+    }
+    return v1;
 }
 ```
 
-A C++ method (`tests/classes_fixture.cpp` of `fd-pipeline`, `c++ -O2`), what `export` writes for
-it and its class in `types.h` (comment header cut; the virtual call's arguments are its
-implementations' parameters, known once the whole program ran):
+The structure layout, the comparison and the copy are recovered; what is a guess says so
+(`likely`): here the result, which is wrong (the function is `void`; `rax` happens to hold a
+value, and callers outside the program could use it). Three commands record what a reader
+worked out, in a project directory next to the binary:
 
-```c++
-struct Derived : Base {   // Base { long a; int b; virtual ~Base(); virtual long get(long) const; ... }
-    long c; double d;
-    void put(long v) override { c = v + b; d = d * 2; a = this->get(v); }
-};
+<!-- corpus -->
+```sh
+fast-decomp project init sqlite-gcc-O2-stripped
+fast-decomp annotate sqlite-gcc-O2-stripped types --decl "struct sqlite3_str { void *db; char *zText; uint32_t nAlloc; uint32_t mxAlloc; uint32_t nChar; uint8_t accError; uint8_t printfFlags; };"
+fast-decomp annotate sqlite-gcc-O2-stripped func 0x36fd0 --name sqlite3_str_append --sig "void sqlite3_str_append(struct sqlite3_str *p, const char *z, int32_t N)"
 ```
 
+after which the same command prints:
+
+<!-- output-corpus: fast-decomp decompile sqlite-gcc-O2-stripped --address 0x36fd0 -->
 ```c
-uint64_t Derived__put(struct Derived *this, uint64_t a2)
-{
-    double v1, v2;
-    void *v3;
-    uint64_t v4;
+struct sqlite3_str; /* the project's type (declared in types.h); members used here: zText, nAlloc, nChar */
 
-    v1 = this->f0x20_f64;
-    v2 = v1 + v1;
-    this->f0x18_64 = (uint64_t)(int32_t)this->f0x10_32 + a2;
-    v3 = (void *)(uint64_t)this->vt;
-    this->f0x20_f64 = v2;
-    v4 = ((struct Derived_vtbl *)v3)->vf2_get(this, a2) /* likely */;
-    this->f0x8_64 = v4;
-    return v4;
+// 0x36fd0 sqlite3_str_append (36 bytes)
+void sqlite3_str_append(struct sqlite3_str *p, const char *z, uint64_t N)
+{
+    uint64_t v1;
+    uint32_t v2;
+
+    v1 = (uint64_t)p->nChar;
+    v2 = (uint32_t)(N + v1);
+    if (v2 >= p->nAlloc) {
+        sub_36f90(p, z, N) /* likely */; return;
+    }
+    if ((uint32_t)N != 0) {
+        p->nChar = v2;
+        memcpy(v1 + p->zText, z, (int64_t)(int32_t)N); return;
+    }
+    return;
+}
+```
+
+`N` stays 64 bits wide because the machine code adds all of `rdx` before truncating; a
+declaration changes names and types, never what the text says the code computes.
+
+A C++ method of the Godot 4.3 editor (`Godot_v4.3-stable_win64.exe`, the official release,
+built with mingw, 133 MB, no symbols, no PDB). Its source (`scene/gui/control.cpp`, MIT license,
+Copyright (c) 2014-present Godot Engine contributors, Juan Linietsky, Ariel Manzur):
+
+```cpp
+void Control::_update_minimum_size_cache() {
+	Size2 minsize = get_minimum_size();
+	minsize = minsize.max(data.custom_minimum_size);
+
+	data.minimum_size_cache = minsize;
+	data.minimum_size_valid = true;
 }
 
-/* class Derived: Base at +0; 40 bytes; 1 own fields */
-#define FD_FIELDS_Derived FD_FIELDS_Base \
-    union { uint64_t f0x20_64; double f0x20_f64; };
-struct Derived { struct Derived_vtbl *vt; FD_FIELDS_Derived } __attribute__((packed));
-_Static_assert(sizeof(struct Derived) == 40, "");
+Size2 Control::get_combined_minimum_size() const {
+	ERR_READ_THREAD_GUARD_V(Size2());
+	if (!data.minimum_size_valid) {
+		const_cast<Control *>(this)->_update_minimum_size_cache();
+	}
+	return data.minimum_size_cache;
+}
 ```
 
-## Status
+fast-decomp's text for the function at `0x142563820` (from `serve`, the whole program analysed;
+the comment header is cut):
 
-On a 6-core VM ([STATUS.md](docs/STATUS.md) has the tables): SQLite (1,646 functions) exports in
-about 0.3 s; the Godot editor (133 MB, 137,813 functions) is decompiled in about 15 s with under 1 GB
-of memory; OpenTTD (MSVC, 112,712 functions) in about 3 s. Every corpus binary passes `selfcheck`
-(IR verifier after every stage, equivalence of the IR before and after each stage on random
-states, the emitted program against the IR) with no failure and no internal error.
+<!-- output-big: echo '{"id":1,"op":"decompile","address":"0x142563820","facts":false}' | fast-decomp serve "$FD_CORPUS/big/godot-win64.exe" 2>/dev/null | python3 -c 'import json,sys; print(json.loads(sys.stdin.readline())["result"]["text"])' -->
+```c
+// 0x142563820 Control__get_combined_minimum_size (334 bytes)
+// likely: the result (heuristic)
+uint64_t Control__get_combined_minimum_size(struct Control *this)
+{
+    uint64_t v1;
+    uint128_t v2, v3;
+    uint64_t local_30;
+    uint64_t local_28;
+    uint64_t local_20;
 
-What is marked: every fact that is a heuristic prints `likely` (most results, recovered structures,
-pointer kinds from names); unknown instructions print as `__unknown(...)` effects, unresolved
-jumps and undecided values visibly. What is not handled: exception handlers (try/catch is shown as
-funclets and calls, not as C), x87 floating point (bounded unknown effects), AVX-512, AArch64 (only
-loaded), packed or self-modifying code. Output does not recompile as a whole yet (declarations of
-callees and globals are missing in places).
+    if (*(uint64_u *)sub_145694570(&g_14581fce0) == 0) {
+        if (*(uint8_t *)sub_145694570(&g_145814ca0) == 0 && (this->f0x2d5_8 & 0x40) != 0) {
+            sub_1423902c0(&local_28, this);
+            local_20 = 0;
+            sub_1447a5c70(&local_20, "This function in this node (%s) can only be accessed from either the main thread or a thread group. Use call_deferred() instead.");
+            sub_14003cd00(&local_30, &local_20, &local_28);
+            sub_1447ddb30("get_combined_minimum_size", "scene/gui/control.cpp", 1689, "Condition \"!is_readable_from_caller_thread()\" is true. Returning: (Size2())", &local_30, 0, 0);
+            sub_140022a90(&local_30, local_30);
+            sub_140022a90(&local_20, local_20);
+            sub_140022a90(&local_28, local_28);
+            return 0;
+        }
+    }
+    if (this->f0x580_8 == 0) {
+        v1 = this->vt->vf90_get_minimum_size(this) /* likely */;
+        this->f0x580_8 = 1;
+        v2 = (uint128_t)this->f0x5a4_64;
+        v3 = v_fcmp_olt32x4(v2, (uint128_t)v1);
+        this->f0x578_64 = (uint64_t)((~v3 & v2) | ((uint128_t)v1 & v3));
+    }
+    return this->f0x578_64;
+}
+```
 
-**Premises.** The output relies on a few facts it does not prove per function, listed in
-[DESIGN.md](docs/DESIGN.md#premises): callees follow the calling convention (callee-saved
-registers, stack pointer, which registers carry arguments and results), the floating-point
-environment and the direction flag are the convention's defaults, calls return to their caller
-with its frame intact, code does not modify itself and read-only memory does not change, pointers
-not derived from the stack pointer do not touch the function's private stack slots, unused loads
-may be dropped, and the stack protector check passes. A function whose code visibly breaks one is
-flagged.
+The name and the class come from the program itself: the error-reporting call passes
+`"get_combined_minimum_size"` and the source file (a name marked `likely` in the header), and
+the function sits in slot 91 of the vtable that the RTTI names `Control`. `this` is typed
+with the class layout recovered from the whole program; the inlined
+`_update_minimum_size_cache` shows its virtual call to `get_minimum_size` through the vtable
+slot, the flag `minimum_size_valid` at offset `0x580`, `custom_minimum_size` at `0x5a4`, the
+lane-wise maximum of the two floats of `Size2`, and the cache at `0x578`. The thread guard
+macro is expanded as the compiler expanded it.
 
-License: [MIT](LICENSE).
+## What is different
 
-## Agents: quick start
+**It does not state what the code does not do.** Each fact in the output has one of three
+statuses: *proven* from the machine code (under a short list of premises), *likely* (a
+heuristic, printed as such: `/* likely */`, `// likely: ...`), or *asserted* by the user's
+project. Likely and asserted facts change names and types only, never the computation the text
+shows. What is not understood is printed as an unknown instead of being dropped or guessed: an
+instruction without semantics becomes `__unknown("unlifted fld", ...)` with the registers it
+reads and writes, an unresolved indirect jump stays `__indirect_jump(...)`, a value a callee may
+have destroyed reads as `__clobbered_rdx`. The nine premises (callees follow the calling
+convention; the floating-point environment and the direction flag have their ABI defaults;
+calls return to their caller with its frame intact; code is not self-modifying and read-only
+memory does not change; pointers not derived from the stack pointer do not reach the function's
+private stack slots; unused loads may be dropped; callees touch only their own stack arguments;
+the stack-protector check passes) are listed with their exact scope in
+[the validity guide](docs/guide/validity.md); a function that visibly breaks one is flagged.
 
-Keep a session open on the binary: `fast-decomp serve BIN` analyses the whole program once (a
-game takes about 20 s) and then answers one JSON request per line in milliseconds, with the text
-a full export writes, kept exact while you annotate. `fast-decomp mcp BIN` offers the same
-operations as MCP tools ([SERVE.md](docs/SERVE.md)).
+How this is tested (on random inputs, which finds differences but proves nothing; the
+[validity guide](docs/guide/validity.md) says what the checks can and cannot show):
+
+- **The lifter against the CPU** (test suite, `cargo test -p fd-x86`): every instruction form
+  the lifter handles that the test machine can execute (1,560 instruction codes, pinned in
+  `crates/fd-x86/tests/lifted_codes.txt`) is run natively and in the IR interpreter on random
+  states, and registers, flags, memory and faults are compared. Not compared against the CPU:
+  instructions the harness cannot run (`cpuid`, `rdtsc`, `xgetbv`, `rdrand`, `hlt`, `int n`:
+  their IR is checked against hand-written expectations), a few the test machine lacks, and the
+  inner function of intrinsics (AES, CRC32, ...), whose operands and results are checked while
+  the CPU computes the function ([details](docs/internals/X86.md#coverage)).
+- **The per-function checks**: the IR verifier after every stage; the IR before and after
+  simplification, and before and after the stack analysis, run in the interpreter on random
+  states with the traces compared; the structural check of each function's summary; the region
+  tree that decides the printed control flow (checked in every run: a tree that fails is never
+  printed); and the statement tree the C text is printed from, run against the IR the same way.
+  The printer itself is tested separately: generated functions are printed, compiled with gcc
+  and run against the IR (integer, float and 128-bit lane operations, memory; not the 256-bit
+  AVX values, whose helpers are not defined).
+- `fast-decomp selfcheck BIN` runs the per-function checks on every function of a binary. On
+  the 23 x86-64 binaries of the test corpus (651,911 functions, from SQLite, Lua and zlib built by
+  gcc, clang and mingw to OpenTTD, the Godot editor, node, zig and bun), 4 random states each,
+  it reports no failure and no internal error ([STATUS.md](docs/STATUS.md#validity), measured on
+  the machine below).
+
+**It is fast.** Whole-program runs, all stages, the text of every function produced
+(`fast-decomp bench --jobs 6`, one run each, 6-core x86-64 VM (Intel, Haswell generation, no
+SMT), 11 GB RAM, Linux, otherwise idle):
+
+| Binary | File | Functions | Time | Peak memory |
+| --- | ---: | ---: | ---: | ---: |
+| SQLite 3.54.1 with a small driver (gcc -O2, ELF) | 1.2 MB | 1,646 | 0.30 s | 88 MB |
+| OpenTTD 14.1 (MSVC, PE) | 15 MB | 112,712 | 3.5 s | 363 MB |
+| node 24.22 (ELF, C++) | 127 MB | 104,144 | 13.2 s | 1,112 MB |
+| Godot 4.3 editor (mingw, PE, C++) | 133 MB | 137,813 | 20.9 s | 1,084 MB |
+
+The output is byte-identical for any number of threads. Writing the files of an `export` adds
+the time to write them (Godot's text is 0.85 GB). Per-stage figures for these and the
+other corpus binaries are in [STATUS.md](docs/STATUS.md).
+
+**It is built for agents.** What a reader learns goes into a *project*, a directory of plain
+text next to the binary (names, prototypes, C types, comments) that every command applies; it
+starts with an `AGENTS.md` written for that binary. `fast-decomp serve` analyses the whole
+program once and then answers JSON requests from memory, with exactly the text a full export
+would write; `fast-decomp mcp` offers the same operations as Model Context Protocol tools.
+Measured with `scripts/serve_bench.py` on the machine above:
+
+| | SQLite | Godot |
+| --- | ---: | ---: |
+| start (whole program analysed) | 0.33 s | 21.3 s |
+| memory after start | 26 MB | 756 MB |
+| `decompile` one function, median / p99 | 0.50 / 5.3 ms | 1.1 / 8.4 ms |
+| `xrefs` of an address, median | 0.16 ms | 0.96 ms |
+| rename a function, then read its new text | 4.9 ms | 196 ms |
+
+## Quick start
+
+Requirements: Rust 1.100 (the repository's `rust-toolchain.toml` selects it through rustup) and
+a C compiler for the example program; tested on Linux x86-64.
 
 ```sh
-fast-decomp project init BIN          # once: BIN.fdproj/ with an AGENTS.md written for this binary
-fast-decomp serve BIN                 # then, one request per line:
-{"id":1,"op":"strings","grep":"invalid header"}                       # where a message is used
-{"id":2,"op":"decompile","function":"0x140023a10"}                    # the export's exact text
-{"id":3,"op":"callers","address":"0x140023a10","depth":2}
-{"id":4,"op":"annotate","record":{"func":"0x140023a10","name":"parse_header"}}
-{"id":5,"op":"changes_since","token":0}                               # texts to read again
+cargo build --release                       # about a minute on 6 cores
+export PATH=$PWD/target/release:$PATH
+cc -O2 -o demo crates/fd-cli/tests/project_fixture.c    # a small program to try it on
+
+fast-decomp functions demo --name list      # address, size, instructions, name, flags
+fast-decomp decompile demo --function list_sum           # one function, C, to standard output
+fast-decomp export demo --out demo-decomp   # every function in its own file, plus index files
+fast-decomp project init demo               # demo.fdproj/, with an AGENTS.md for this binary
+fast-decomp annotate demo types --decl "struct node { int32_t key; int32_t flags; struct node *next; };"
+fast-decomp annotate demo func 0x12c0 --name sum_keys --sig "int32_t sum_keys(struct node *list)"
+fast-decomp decompile demo --function sum_keys           # the names and the type, everywhere
+echo '{"id":1,"op":"callers","function":"sum_keys"}' | fast-decomp serve demo
 ```
 
-## Working with a project (for agents)
+`0x12c0` is the address `functions` printed for `list_sum` with the compiler used here; use the
+one your build prints. [Getting started](docs/guide/getting-started.md) explains each step and
+the files an export writes; [working with an agent](docs/guide/agents.md) shows a session, an
+MCP client configuration and an agent loop.
 
-What you learn about a binary goes into its **project**, `BIN.fdproj/` next to it: plain text that
-every command then shows (names, signatures, types, comments). `fast-decomp project init BIN`
-creates it with an `AGENTS.md` that explains everything with examples on that binary: read it
-first. The loop:
+## What it does not do
 
-```sh
-fast-decomp decompile BIN --address 0x14d0 --json        # the text and its facts
-fast-decomp annotate BIN func 0x14d0 --name list_sum --note "sums ->key over ->next"
-fast-decomp annotate BIN types --decl "struct Node { int32_t key @ 0x0; struct Node *next @ 0x8; };"
-fast-decomp annotate BIN func 0x14d0 --sig "int32_t list_sum(struct Node *head)"
-fast-decomp decompile BIN --function list_sum            # read again: names and types everywhere
-fast-decomp annotate BIN --batch records.jsonl           # many records in one call
-fast-decomp project check BIN                            # what does not apply, with its line
-```
+- AArch64 is not decompiled (Mach-O arm64 files are only loaded and described).
+- x87 floating point and AVX-512 instructions are not lifted: each is an explicit `__unknown(...)`
+  effect bounded by the registers it touches (MMX likewise).
+- C++ exception handlers are shown as separate functions (funclets, landing pads) and calls,
+  not as `try`/`catch` in their parent function.
+- The class of the object behind a virtual call is known for about a quarter of the call sites
+  of a large engine (Godot: 13,014 of 53,637); the others print as `VCALL(p, slot)`.
+- Heavily optimised code keeps `goto`s where structuring cannot express the control flow
+  (Godot: 167,923 for 137,813 functions).
+- The output is pseudocode, not source that recompiles: declarations of callees and globals are
+  missing in places.
+- The test corpus holds one MSVC-built game (OpenTTD) and one MSVC tool (ninja); MSVC output is
+  less tested than gcc's and mingw's.
+- Heuristics (names from strings, inferred class hierarchies, results, pointer kinds) are marked
+  `likely` and can be wrong.
 
-`annotate` validates against the binary before writing (an address that is no function says
-which function holds it; a taken name says what has it and a free one). Records are JSON lines in
-`annotations.jsonl`, the last one for a key wins; `types.h` is C with `@ offset` on members and
-`@size(N)` on structures. A record is an *assertion*: it names and types what the code does,
-never changes it — a member that does not match an access prints the access raw.
+## Relation to open-decomp
+
+fast-decomp continues [open-decomp](https://github.com/DimitriFourny/open-decomp) (TypeScript)
+with the same pipeline idea (lift to a typed IR, SSA, analyses, structuring, C-like text, explicit
+unknowns) and a different architecture: one whole-program pass in parallel instead of per-function
+analysis on demand with a cache. Its speed and the share of functions it decompiles were measured
+against open-decomp on the same binaries; the readability of the two outputs was not compared
+blind. open-decomp still has what this one lacks: AArch64 Mach-O decompilation, a Python-like
+output dialect, and Objective-C and Swift metadata.
+
+## Documentation
+
+[docs/README.md](docs/README.md) is the index. In short:
+
+- Guide: [getting started](docs/guide/getting-started.md), [reading the output](docs/guide/reading-output.md),
+  [projects](docs/guide/projects.md), [agents](docs/guide/agents.md),
+  [validity](docs/guide/validity.md), [limits and troubleshooting](docs/guide/troubleshooting.md).
+- Reference: [commands](docs/reference/CLI.md), [session protocol](docs/reference/SERVE.md),
+  [project format](docs/reference/PROJECT.md).
+- For contributors: [architecture](docs/ARCHITECTURE.md), [contributing and the test corpus](docs/CONTRIBUTING.md),
+  [status](docs/STATUS.md), the [internals](docs/README.md#internals) of each stage.
+
+## License
+
+[MIT](LICENSE). Dependencies and the library data derived from system headers keep their own
+licenses: [third-party notices](docs/THIRD-PARTY-NOTICES.md).

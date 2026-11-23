@@ -79,9 +79,10 @@ for `Below`, unknown otherwise.
 ## 2. Premises
 
 Promotion and store removal are not provable from the IR's semantics alone: a `mem=rw` call may write any
-byte of memory. They rest on DESIGN.md's P4 (calls return with the caller's frame intact; the return
+byte of memory. They rest on ARCHITECTURE.md's P4 (calls return with the caller's frame intact; the return
 address slot is not accessed by the body) and P6 (accesses through pointers not derived from the stack
-pointer do not touch non-escaped slots), and on two new premises, proposed for DESIGN.md:
+pointer do not touch non-escaped slots), and on two premises specific to the frame (P8 and P9 of
+ARCHITECTURE.md):
 
 - **P8 Frame ownership.**
   (a) *Arguments.* A callee reads and writes only its stack arguments, which occupy one contiguous range
@@ -357,7 +358,7 @@ kept, parameters added, escapes, canaries, `changed`, `cut_off`.
 ## 10. Measured on the corpus
 
 `target/release/examples/stack_corpus --check 4 --reasons FILE` (discovery, lift, `optimize`,
-`analyze`, verifier, checker with 4 states per function; godot through `tools/heavy -m 6G` with 2
+`analyze`, verifier, checker with 4 states per function; godot with a 6 GB memory cap with 2
 states). One thread, CPU time; the machine was shared.
 
 | Binary | Functions | Fully proven | Accesses promoted / memory / unclassified | Floor rule: promoted | With escape | IR after analyze | `analyze` M machine insts/s (% of `optimize` time) | Checker: violations / differences / runs |

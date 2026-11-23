@@ -238,7 +238,7 @@ no class layout, only a one-line reminder of the fields it uses (CLASSES.md sect
 
 ## 4a. The project's structures
 
-A project ([PROJECT.md](PROJECT.md)) declares structures in C (`types.h`, field records) and
+A project ([PROJECT.md](../reference/PROJECT.md)) declares structures in C (`types.h`, field records) and
 anchors them to values (a `sig` parameter or result typed `struct Player *`, a global, a structure
 named like a class). After the type stage, `fd-pipeline/src/project.rs` (`anchor_views`) decides
 which views of the function are a project's structure (its own anchors, its callees' published
@@ -335,7 +335,7 @@ members) or lie beyond the size (a pointer that also walks an array of the struc
 | `sqlite-gcc-O2` | 102 ms | 6.3 % | 9 ms | 6,980 → 3,840 | 9,524 |
 | `godot-win64.exe` | 4.8–6.4 s | 6.5 % | 0.6 s | 381,046 → 296,368 | 811,940 |
 
-(`fast-decomp bench --jobs 6`, Godot through `tools/heavy -m 6G`; shared machine, ±30 %.) On
+(`fast-decomp bench --jobs 6`, Godot with a 6 GB memory cap; shared machine, ±30 %.) On
 Godot against `--no-types` (same binary, two pairs of runs): process CPU time of the function
 phase +7 % and +12 % (74.5 / 69.5 s, 75.7 / 67.8 s), peak RSS +173 MB and +280 MB (one
 `TypeRecord` per function with structures, kept until the merge, and the merge's tables). The merge is serial; with union by

@@ -5,7 +5,7 @@
 //! starts from, exactly what the latch tests on the values of the next iteration, and nothing
 //! but the loop's entry copies runs between the guard and the loop. This module proves that on
 //! the lowered expressions themselves, which already stand where they may be evaluated
-//! (section 3 of `docs/EMIT.md`):
+//! (section 3 of `docs/internals/EMIT.md`):
 //!
 //! - the latch test `L` reads, at the end of an iteration, what the next one starts with (a
 //!   `do-while` is only printed when its back edge has no copies), so evaluated at the top of

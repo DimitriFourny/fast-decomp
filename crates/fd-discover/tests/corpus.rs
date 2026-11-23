@@ -1,5 +1,5 @@
 //! Checks against the external corpus (`FD_CORPUS`); every test skips with a notice without it.
-//! Run with `--nocapture` to see the measurements quoted in `docs/DISCOVERY.md`.
+//! Run with `--nocapture` to see the measurements quoted in `docs/internals/DISCOVERY.md`.
 
 mod support;
 

@@ -6,7 +6,7 @@
 #   pe-gnu.exe    PE32+ x86-64 compiled by zig, linked by GNU ld as mingw does: COFF symbol table
 #   macho-arm64   Mach-O arm64 linked by zig: LC_DYLD_INFO_ONLY rebase/bind opcodes, export trie
 set -eu
-ZIG=${ZIG:-$HOME/.local/opt/zig/ziglang/zig}
+ZIG=${ZIG:-zig}
 
 "$ZIG" cc -target x86_64-windows-gnu -g0 -O1 -nostdlib -Wl,-e,entry pe-lld.c -lkernel32 -o pe-lld.exe
 rm -f pe-lld.pdb pe-lld.lib

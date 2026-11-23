@@ -1,4 +1,4 @@
-//! Malformed and adversarial projects (docs/PROJECT.md, "Robustness"): mutated records and
+//! Malformed and adversarial projects (docs/reference/PROJECT.md, "Robustness"): mutated records and
 //! declarations, deep nesting, huge numbers and sizes, recursive structures, colliding names.
 //! Reading never panics, stays bounded, and every finding is located in its file.
 

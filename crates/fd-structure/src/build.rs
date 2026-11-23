@@ -1,6 +1,6 @@
 //! The structuring algorithm: decides where every block goes in the region tree.
 //!
-//! The steps, each linear in blocks plus edges (see `docs/STRUCTURE.md`):
+//! The steps, each linear in blocks plus edges (see `docs/internals/STRUCTURE.md`):
 //!
 //! 1. per-block facts over the dominator tree: forward in-degree, depth, subtree size, and
 //!    whether a subtree has an edge leaving it; per loop, where it exits to;

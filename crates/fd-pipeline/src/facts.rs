@@ -43,7 +43,7 @@ type StructEntry = ((u32, u32), (u32, u32), Option<ClassId>, Option<(u32, u32)>)
 /// Per field: offset, width, name range in `names`, a float, the float member's name range.
 type FieldEntry = (u32, u16, (u32, u32), bool, Option<(u32, u32)>);
 
-/// What a project (`docs/PROJECT.md`) adds to one function's facts.
+/// What a project (`docs/reference/PROJECT.md`) adds to one function's facts.
 #[derive(Clone, Copy)]
 pub(crate) struct UserCtx<'a> {
     pub bound: &'a crate::project::Bound,

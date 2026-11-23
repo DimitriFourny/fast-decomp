@@ -177,7 +177,7 @@ fn reused_buffers_give_the_same_tree() {
     }
 }
 
-/// The deep run: `tools/heavy cargo test --release -p fd-structure --test fuzz -- --ignored`.
+/// The deep run: `cargo test --release -p fd-structure --test fuzz -- --ignored`.
 #[test]
 #[ignore]
 fn deep_fuzz() {

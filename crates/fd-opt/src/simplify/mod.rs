@@ -5,11 +5,11 @@
 //! truncations, `extract`/`insert`/`concat`), [`compare`] (comparisons, flag formulas,
 //! `select`), [`sink`] (conditions over flags passed as block parameters), [`divide`] (divisions, their narrowing and their recovery from multiply-high
 //! sequences), [`control`] (terminators, traps, the control-flow graph), [`cse`] (common
-//! subexpressions). `docs/OPT.md` lists every rule with its side condition.
+//! subexpressions). `docs/internals/OPT.md` lists every rule with its side condition.
 //!
 //! A rule looks at one instruction and its operands' definitions and answers with a [`Rewrite`].
 //! Every rewrite preserves the value the instruction computes in every execution that reaches
-//! it, and the trace of the function (`docs/IR.md` section 8).
+//! it, and the trace of the function (`docs/internals/IR.md` section 8).
 
 mod arith;
 mod calls;

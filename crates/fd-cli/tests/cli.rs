@@ -39,6 +39,14 @@ fn s(path: &Path) -> &str {
 }
 
 #[test]
+fn version() {
+    let expected = format!("fast-decomp {}\n", env!("CARGO_PKG_VERSION"));
+    assert_eq!(ok(&["--version"]), expected);
+    assert_eq!(ok(&["-V"]), expected);
+    assert!(ok(&["--help"]).contains("--version"));
+}
+
+#[test]
 fn help_and_usage_errors() {
     let help = ok(&["--help"]);
     for command in
@@ -78,7 +86,7 @@ fn bad_input_says_what_was_found() {
     assert_eq!(output.status.code(), Some(2));
 }
 
-/// fd-names' fixture of reporter calls, stripped (`docs/NAMES.md`, "Names from strings").
+/// fd-names' fixture of reporter calls, stripped (`docs/internals/NAMES.md`, "Names from strings").
 fn reporters_fixture() -> Option<PathBuf> {
     if !fd_testkit::cc::cxx_available() {
         eprintln!("skipped: no host c++");

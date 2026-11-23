@@ -23,7 +23,7 @@
 //! Refused, by construction: a table of callbacks stored into a global, a jump table (indexed,
 //! and its targets are no function entries), a function pointer member set from a constant
 //! array (a load, not the array's address), member-function pointer tables (indexed), anything
-//! only passed to a function. See `docs/CLASSES.md` section 4 and `docs/DATA.md`.
+//! only passed to a function. See `docs/internals/CLASSES.md` section 4 and `docs/internals/DATA.md`.
 
 use fd_data::{CodeUse, Evidence, View, Vtables};
 use fd_discover::{FuncId, Program};

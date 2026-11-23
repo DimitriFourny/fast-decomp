@@ -1,5 +1,5 @@
 !fd-libdata 1
-!provenance functions that never return although the header declaration of their family does not say so, and symbol names of runtime functions that never return; each addition is justified in docs/LIBDATA.md
+!provenance functions that never return although the header declaration of their family does not say so, and symbol names of runtime functions that never return; each addition is justified in docs/internals/LIBDATA.md
 !noreturn kernel32
 FatalAppExitA|documented: "displays a message box and terminates the application when the message box is closed"
 FatalAppExitW|documented: same as FatalAppExitA

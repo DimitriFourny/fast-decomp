@@ -1,5 +1,5 @@
 //! With `FD_CORPUS`: what the pipeline makes of MSVC-compiled code, on `big/openttd-msvc.exe`
-//! (docs/MSVC.md). Each case is one function whose disassembly was read by hand.
+//! (docs/internals/MSVC.md). Each case is one function whose disassembly was read by hand.
 
 use fd_core::Va;
 use fd_pipeline::{FuncOptions, Options, Selector, Session};

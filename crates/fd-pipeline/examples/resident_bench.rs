@@ -1,4 +1,4 @@
-//! What a resident session costs (`docs/SERVE.md`): `cargo run --release -p fd-pipeline --example
+//! What a resident session costs (`docs/reference/SERVE.md`): `cargo run --release -p fd-pipeline --example
 //! resident_bench -- BINARY [--project DIR] [--sample N] [--jobs N] [--view-only]`. Opens the session (the
 //! whole program once), prints its resident memory, prints a deterministic sample of functions
 //! one by one (median, p99, max), and with a project times a name, a comment and a signature

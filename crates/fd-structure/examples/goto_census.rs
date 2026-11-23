@@ -11,7 +11,7 @@
 //! the pipeline does; without it the census shows the tree of the IR as the analysis leaves it.
 //!
 //! `--list` prints every classified jump; `--function` dumps one function's blocks and tree.
-//! The classes are documented at [`Class`] and in `docs/STRUCTURE.md`.
+//! The classes are documented at [`Class`] and in `docs/internals/STRUCTURE.md`.
 
 use std::fmt::Write as _;
 use std::process::ExitCode;

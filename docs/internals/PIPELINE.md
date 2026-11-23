@@ -2,12 +2,12 @@
 
 `fd-pipeline` loads an image, discovers its functions, runs every function through the
 per-function pipeline bottom-up over the call graph and in parallel, and hands the results to a
-sink in address order. It is the library behind `fast-decomp` ([CLI.md](CLI.md)). Code:
+sink in address order. It is the library behind `fast-decomp` ([CLI.md](../reference/CLI.md)). Code:
 `crates/fd-pipeline/src/` (`session.rs` opening and queries, `schedule.rs` components and the
 ready queue, `worker.rs` the per-function pipeline, `run.rs` the whole run, `sink.rs` outputs,
 `names.rs` the name resolver and the session's name table, `cnames.rs` the emitter's C names,
 `classes.rs` the class model's names, header lines, files and reports ([CLASSES.md](CLASSES.md)),
-`resident.rs` and `invalidate.rs` the resident session ([SERVE.md](SERVE.md)), `annotate.rs` the
+`resident.rs` and `invalidate.rs` the resident session ([SERVE.md](../reference/SERVE.md)), `annotate.rs` the
 validation of `annotate`,
 `strnames.rs` names and source files from reporter calls and registration tables ([NAMES.md](NAMES.md)
 sections 5 and 6),
@@ -66,7 +66,7 @@ resolver); the escape rule is the default (whole frame). The functions discovery
 `Thunk::JumpRax` go to the lifter as `LiftOptions::through_rax` (calls of them are calls through
 `rax`, MSVC.md).
 
-**The project** ([PROJECT.md](PROJECT.md), `project.rs`). `Options::project_dir` (or an already
+**The project** ([PROJECT.md](../reference/PROJECT.md), `project.rs`). `Options::project_dir` (or an already
 read `Options::project`) names a project; `open` reads it (`fd_project::Project::load`, with the
 image's ABI), checks the image's size and quick hash against it (another binary is
 `Error::Project` unless `Options::project_force`) and binds it to the program (`Bound`: the
@@ -343,7 +343,7 @@ Tests: the whole output compared for 1, 2 and 6 threads on the fixture (`-O0`, `
 tail-cycle fixture (`tests/cycles.rs`), on `sqlite-gcc-O2`, `sqlite-pe-O2.exe`, `m-pe-O2.exe`
 (`tests/corpus.rs`), and the export files byte for byte (`fd-cli/tests/cli.rs`).
 
-**Keeping a run** (`run.rs`, `Session::run_kept`; [SERVE.md](SERVE.md)). A run over every function
+**Keeping a run** (`run.rs`, `Session::run_kept`; [SERVE.md](../reference/SERVE.md)). A run over every function
 can keep, instead of dropping them, every input of each function's last text beyond the function
 itself (`run::Kept`): the schedule, the summaries and the tail cycles' rounds, the second pass's
 demand and class-flow values, the virtual calls' arguments, per function the anchor record of its
@@ -498,17 +498,17 @@ violation>` and the state `verify-failed`; after a verifier failure the function
 stages would run on ill-formed IR). The output of a verified run is byte-identical to a plain one
 (tested).
 
-**The routine check.** `scripts/selfcheck_all.sh [--quick] [--seeds N] [FAST_DECOMP]` runs
-`fast-decomp selfcheck` (every function, every checker) on every x86-64 binary of the corpus
-tiers `small/`, `bin/` and `big/` (`$FD_CORPUS`), each under `tools/heavy` (`big/` with `-m
-6G`), and prints one `PASS`/`FAIL` line per binary with its counts and time, the failing
+**The routine check.** `scripts/selfcheck_all.sh [--quick] [--seeds N] [--jobs N] [FAST_DECOMP]`
+runs `fast-decomp selfcheck` (every function, every checker) on every x86-64 binary of the corpus
+tiers `small/`, `bin/` and `big/` (`$FD_CORPUS`), each under the memory cap `$FD_WRAP` names
+(`$FD_WRAP_BIG` for `big/`; [CONTRIBUTING.md](../CONTRIBUTING.md#the-routine-check)), and prints one `PASS`/`FAIL` line per binary with its counts and time, the failing
 functions with their first internal error under a `FAIL`, and a last `PASS all`/`FAIL all`
-line; exit status 1 on any failure. The coordinator runs it after every merge. Measured on the
+line; exit status 1 on any failure. It is run after every merged change. Measured on the
 quiet 6-core VM (one selfcheck at a time, 4 seeds): 852 s in all, Godot 173 s, node 99 s,
 OpenTTD 33 s, zig 410 s (188,846 functions), bun 111 s (87,793), the 17 binaries of `small/` and
 `bin/` 26 s together. `--quick` checks a deterministic sample of 20,000 functions of zig (44 s)
 and bun (27 s) (`selfcheck --sample`): about 400 s in all. With `--seeds 8` the times about
-double. Known failures: none (2026-11-22, summary-sound branch: 788 s in all, bun 97 s).
+double. The last run is in [STATUS.md](../STATUS.md#validity).
 
 ## Names (`names.rs`)
 
@@ -570,8 +570,8 @@ demand's second pass (part of the function phase) and the structure merge; `tota
 each section of the run with its wall and CPU time, the cores it kept busy and the most
 resident memory seen in it, sampled every 10 ms).
 
-Measured (`fast-decomp bench --jobs 6`, shared 6-core VM under load from other agents, so upper
-bounds; full table in [STATUS.md](STATUS.md)): the driver is 0.1–0.4 % of the thread time.
+Measured (`fast-decomp bench --jobs 6`, shared 6-core VM under load from other jobs, so upper
+bounds; full table in [STATUS.md](../STATUS.md)): the driver is 0.1–0.4 % of the thread time.
 sqlite-gcc-O2: export 0.27 s on a quiet machine (0.5–0.76 s while loaded, 12.3 MB of C); godot:
 bench 17 s total (functions phase 14.8 s, thread time optimize 32.5 s, analyze 17.7 s, emit
 24.3 s), peak RSS 0.79 GB, 862 MB of C (the IR text was 1.66 GB); export 15.5 s as a directory,

@@ -2,7 +2,7 @@
 //!
 //! Everything here is optional. With `Facts::default()` and [`NoNames`] the emitter prints the
 //! *raw presentation*: registers as inputs, register snapshots at calls and returns, numbers for
-//! addresses. `docs/EMIT.md` documents every field.
+//! addresses. `docs/internals/EMIT.md` documents every field.
 
 use fd_core::Va;
 use fd_ir::{Inst, RegId};
@@ -32,7 +32,7 @@ pub enum TypeHint {
 pub struct StructFact<'a> {
     pub name: &'a str,
     /// The full spelling of a pointer to it when it is no structure the text can name with
-    /// `struct name *` (`const char *`, `int32_t **`: a project's type, `docs/PROJECT.md`). Such
+    /// `struct name *` (`const char *`, `int32_t **`: a project's type, `docs/reference/PROJECT.md`). Such
     /// an entry has no fields; the pointer prints with this type and nothing else changes.
     pub pointer: Option<&'a str>,
     /// Sorted by offset.

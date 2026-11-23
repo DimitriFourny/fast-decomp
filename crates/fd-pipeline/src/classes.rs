@@ -1,4 +1,4 @@
-//! The class model in the pipeline (`docs/CLASSES.md`): the names it gives functions, the lines
+//! The class model in the pipeline (`docs/internals/CLASSES.md`): the names it gives functions, the lines
 //! of a function's header, the export's `classes.tsv` and `methods.tsv`, and the reports of
 //! `fast-decomp classes` and `fast-decomp class`.
 
@@ -341,7 +341,7 @@ fn c_name(out: &mut String, session: &Session, va: u64) {
     }
 }
 
-/// One `classes.tsv` row (see `docs/CLI.md`).
+/// One `classes.tsv` row (see `docs/reference/CLI.md`).
 fn class_row(row: &mut String, session: &Session, classes: &ClassIndex, id: ClassId) {
     let c = classes.class(id);
     let _ = write!(row, "{}\t", id.0);

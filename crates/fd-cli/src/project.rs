@@ -1,4 +1,4 @@
-//! The project commands (`docs/PROJECT.md`, `docs/CLI.md`): `project init | check | status |
+//! The project commands (`docs/reference/PROJECT.md`, `docs/reference/CLI.md`): `project init | check | status |
 //! compact` and `annotate`.
 
 use std::fmt::Write as _;

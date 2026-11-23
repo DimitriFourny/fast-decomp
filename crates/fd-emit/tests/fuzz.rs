@@ -250,7 +250,7 @@ fn arbitrary_graphs_behave_like_their_ir() {
     println!("{} emissions, {} statements", harness.functions, harness.statements);
 }
 
-/// The deep run: `tools/heavy cargo test --release -p fd-emit --test fuzz -- --ignored`.
+/// The deep run: `cargo test --release -p fd-emit --test fuzz -- --ignored`.
 #[test]
 #[ignore]
 fn deep_run() {

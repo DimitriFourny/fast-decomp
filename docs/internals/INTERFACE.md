@@ -70,7 +70,7 @@ The join keeps the ABI's defaults (premise P1) and refines them only by what the
 
 | Register | Rule |
 | --- | --- |
-| any | `Entry` at every exit → **preserved** (DESIGN.md lesson 5: gcc IPA-RA keeps values in `rcx`, `r9`, `xmm2`… across such a call) |
+| any | `Entry` at every exit → **preserved** (ARCHITECTURE.md lesson 5: gcc IPA-RA keeps values in `rcx`, `r9`, `xmm2`… across such a call) |
 | callee-saved | a `Value` or `Clobber` at some exit → **written** (not claimed to be the caller's value); `Unknown` only at unresolved jumps → preserved by P1 there, as for any unknown callee |
 | a default result register (`rax rdx xmm0 xmm1`, the x87 data registers, `ymm0h ymm1h`) | a `Value` or `Unknown` at some exit → **written**; otherwise → **clobbered** (proven: never a result) |
 | any other volatile register | **clobbered**: the code after a call does not depend on a non-result volatile register (P1, unchanged from the default) |
@@ -230,7 +230,7 @@ its entry value, at consecutive 8-byte offsets of one frame area whose address i
 (the `va_list`): `k` fixed integer parameters, then `...`; the vector registers saved whole say
 nothing about named float parameters (they are not parameters unless used otherwise). Win64: the
 same into the caller's home area (`entry_sp + 8 + 8k`). The save stores are no use of the
-registers. Never 14 parameters (DESIGN.md lesson 6). An -O0 function that homes its registers
+registers. Never 14 parameters (ARCHITECTURE.md lesson 6). An -O0 function that homes its registers
 without taking the area's address is not variadic.
 
 **Arguments per call** (`Interface::calls`, `CallArgs`):
@@ -257,7 +257,7 @@ first), those used other than by being returned unchanged (`semantic`; `likely_u
 | own prototype | likely (name) |
 | the primary integer and vector result registers each hold their entry value or a clobbered value at some returning exit | **void, proven** |
 | `rax` holds a value at every returning exit, but on some path into an exit only what it held anyway (its entry value, a clobber, the result of a void callee, a void tail callee): one return block for paths that compute something there and paths that leave it | **void, likely**, unless every exit gives `xmm0` a float (computed, a constant, a load, a callee's float result): then `xmm0` |
-| exactly one of `rax` / `xmm0` holds a value at every returning exit (DESIGN.md lesson 4) | value, likely |
+| exactly one of `rax` / `xmm0` holds a value at every returning exit (ARCHITECTURE.md lesson 4) | value, likely |
 | both | `rax`, likely, with a note; `xmm0` when every exit computes it as a float and `rax` holds a leftover nothing else reads (TYPES.md section 1) |
 | width: the widest of what the exits put there: an extension counts with its source width, a low-lane insertion with the lane's (in a general register too: `mov al, 1` is a `bool`, whose upper bits the ABI leaves undefined), a small constant as 32 (as 8 or 16 when some exit writes only the low part; a string literal's address in full), a `select` with its wider arm, a `calldef` with the callee's result width | |
 | `forwarded`: at some exit the register holds another call's result | a candidate for return demand |
@@ -337,7 +337,7 @@ decision of those with direct callers none of which uses it):
 
 ## 7. Accuracy against the source
 
-`scripts/sig.py SOURCE EXPORT` (open-decomp's `od-work/tools/sig.py` method, so the numbers
+`scripts/sig.py SOURCE EXPORT` (open-decomp's signature-comparison method, so the numbers
 compare: functions with a unique definition in the source and in the export, local clones
 skipped). Unstripped builds, whole export (return demand on):
 
@@ -348,7 +348,7 @@ skipped). Unstripped builds, whole export (return demand on):
 | `sqlite-gcc-O0` | 2,586 | 2,549 (98.6 %) / 32 / 5 | 225 of 944 (23.8 %; 38.1 % before) | 52 (49) | 1,474 of 1,590 | 5 |
 | `lua-gcc-O2` | 654 | 638 (97.6 %) / 16 / 0 | 24 of 220 (10.9 %; 12.7 % before) | 7 (7) | 407 of 422 | 0 |
 | `sqlite-pe-O2.exe` (with its PDB, `--pdb`) | 285 | 260 (91.2 %) / 11 / 14 | 20 of 47 (42.6 %; 78.7 % before) | 1 (1) | | |
-| open-decomp (od-work HANDOFF 3.5) | 1,426–1,460 | 80–83 % | 44–45 % | | | 22 |
+| open-decomp (its last measurement) | 1,426–1,460 | 80–83 % | 44–45 % | | | 22 |
 
 (In parentheses: before the leftover rule.) The value-printed-void cases that the rule added on
 clang are compiler output: clang drops the return value of a static function nobody uses
@@ -388,7 +388,7 @@ What the disagreements are (read against `objdump -d -M intel` and the source, 3
 | `rax` and `xmm0` both written at every exit, `rax` chosen | `sqlite3MemRealValueNoRC`, `sqlite3_value_double`, `sqlite3_column_double` (forwarding it); with demand also `vdbeSorterGetReal` printed `void` (callers read `xmm0`) | our rule: a heuristic without types; the tie stays `likely` |
 | result of an indirect call or of a callee with an undecided width | `pagerUnlockDb`, `sqlite3_msize`, `unixGetSystemCall` | unable: 64 bits |
 | partial register writes merged across paths (`setne r9b` style, `insert` of a byte kept in a 32-bit use) | `sqlite3_soft_heap_limit64` (`rdx` counted) | the IR's bits really flow; conservative |
-| our rule, fixed during the package | `sqlite3MutexInit(0->7)` (leftovers merged with entry values), `memIntValue`/`sqlite3Atoi64` (`r9` through a byte write), `sqlite3SelectNew` (stores of the arguments into a struct taken for `va_start`), `xmm0`–`xmm7` of every variadic function, `sqlite3_malloc` width through its tail call | fixed: likely marking stops at merges and at untouched forwards, bit-precise relevance, `va_start` needs the vector save area or the overflow area, save-area stores are no use, tail calls count for widths |
+| our rule, since fixed | `sqlite3MutexInit(0->7)` (leftovers merged with entry values), `memIntValue`/`sqlite3Atoi64` (`r9` through a byte write), `sqlite3SelectNew` (stores of the arguments into a struct taken for `va_start`), `xmm0`–`xmm7` of every variadic function, `sqlite3_malloc` width through its tail call | fixed: likely marking stops at merges and at untouched forwards, bit-precise relevance, `va_start` needs the vector save area or the overflow area, save-area stores are no use, tail calls count for widths |
 
 ## 7b. Exits without a summary: exposure and cost
 
@@ -415,7 +415,7 @@ takes `opaque_summary`), unresolved jumps of the lifted IR.
 | `zig` | 25,892 (5,372,941) | 1,071 (118,785) | 73,971 | 11,490 / 1,853 | 17 / 0 | 12,337 | 149, 502 (5), 2,629 | 53,823: 38,091 / 48,448 |
 | `bun` | 4,740 (1,697,442) | 1,772 (277,944) | 10,728 | 379 / 4,633 | 506 / 6,674 | 9,992 | 314, 1,225 (12), 5,653 | 5,624: 2,015 / 4,733 |
 
-What the main branch did with these (before this design): a tail call inside a component and an
+What the earlier design did with these: a tail call inside a component and an
 unresolved jump's continuation were assumed to read only the argument registers (P1), and the
 stack stage's removal of unchanged callee-saved registers from tail-call snapshots made a tail
 callee's reads of them invisible. With the direct check of section 6 applied to that computation,

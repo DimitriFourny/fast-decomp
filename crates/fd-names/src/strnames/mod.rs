@@ -1,4 +1,4 @@
-//! Names and source locations from a program's own strings (`docs/NAMES.md`, "Names from
+//! Names and source locations from a program's own strings (`docs/internals/NAMES.md`, "Names from
 //! strings").
 //!
 //! Programs pass their source locations to error and assertion functions:

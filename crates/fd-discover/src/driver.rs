@@ -1,5 +1,5 @@
 //! The whole-image driver: seeds, parallel exploration rounds, and the passes that make the
-//! result consistent (function boundaries, shared code, noreturn). See `docs/DISCOVERY.md` for
+//! result consistent (function boundaries, shared code, noreturn). See `docs/internals/DISCOVERY.md` for
 //! the rules; this file is their implementation.
 //!
 //! Every parallel phase is a pure map over functions whose results are merged in a fixed order,

@@ -222,7 +222,7 @@ is first asked for. Lookups hash the name once or twice and allocate nothing; th
 text.
 
 Measured on the 6-core VM, release profile (`cargo run --release -p fd-libdata --example libdata --
-stats`, `... -- cold win64`; other agents were building at the same time, so ±30%):
+stats`, `... -- cold win64`; other builds were running at the same time, so ±30%):
 
 | ABI | functions | index build | first build in a fresh process | decode every table |
 | --- | --- | --- | --- | --- |
@@ -240,7 +240,7 @@ lookups take 80–120 ns (`FD_CORPUS=… cargo test --release -p fd-libdata --te
 ```sh
 # open-decomp's tables (needs an open-decomp checkout and bun)
 bun crates/fd-libdata/tools/extract-open-decomp.ts /path/to/open-decomp crates/fd-libdata/data/open-decomp
-# glibc and Windows tables (needs zig; ZIG=/path/to/zig, default ~/.local/opt/zig/ziglang/zig)
+# glibc and Windows tables (needs zig 0.17: ZIG=/path/to/zig, default `zig` on the PATH)
 python3 crates/fd-libdata/tools/gen-prototypes.py glibc   crates/fd-libdata/data/glibc
 python3 crates/fd-libdata/tools/gen-prototypes.py windows crates/fd-libdata/data/mingw   # ~40 s
 cargo test -p fd-libdata            # round trip, decode, header checks; review the data diff
@@ -311,7 +311,7 @@ dinput8, xinput, avrt, version, wtsapi32, userenv, uxtheme; typedef names (`DWOR
 
 ## Coverage on the corpus
 
-`FD_CORPUS=/home/debian/fd-work/corpus cargo test -p fd-libdata --test coverage -- --nocapture`
+`FD_CORPUS=/path/to/corpus cargo test -p fd-libdata --test coverage -- --nocapture`
 (imports from `objdump -p`, `readelf --dyn-syms`, or the Mach-O symbol table; untyped weak ELF
 references such as `__gmon_start__` and Mach-O's `dyld_stub_binder` are not counted):
 
@@ -335,7 +335,7 @@ references such as `__gmon_start__` and Mach-O's `dyld_stub_binder` are not coun
   `__fxstat`, `__lxstat`, their `64` forms, `__xmknod`), common in binaries built before 2021 (each
   takes a leading `int` version argument); the msvcrt startup internals listed above; Darwin's
   `__strlcpy_chk` / `__strlcat_chk`. They need a hand-declared table like open-decomp's `glibc.h`,
-  which this package deliberately did not write.
+  which were deliberately not written.
 - **C++ library functions** (mangled libstdc++ / libc++ / MSVC names) have no prototypes: only the
   Itanium ABI runtime entries and a few `operator new/delete` manglings. `__int128` helpers of
   libgcc are not representable.

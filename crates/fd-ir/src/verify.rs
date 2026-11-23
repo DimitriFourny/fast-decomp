@@ -1,4 +1,4 @@
-//! The verifier: every rule of both forms (`docs/IR.md`, "Verifier rules").
+//! The verifier: every rule of both forms (`docs/internals/IR.md`, "Verifier rules").
 //!
 //! [`check_inst`] checks one instruction on its own (operand count and types, result type, lane,
 //! sub-kind, aux word, form); the builder runs it in debug builds. [`Verifier`] adds the rules that

@@ -1,6 +1,6 @@
 //! The x86-64 lifter of fast-decomp: the register model, the two calling conventions, and
 //! `lift`, which turns a `FuncGraph` and its code bytes into register-form IR.
-//! See `docs/X86.md`.
+//! See `docs/internals/X86.md`.
 
 mod abi;
 mod cx;

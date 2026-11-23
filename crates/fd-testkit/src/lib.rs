@@ -1,4 +1,4 @@
-//! Test infrastructure of fast-decomp (dev-only). See `docs/TESTKIT.md`.
+//! Test infrastructure of fast-decomp (dev-only). See `docs/internals/TESTKIT.md`.
 //!
 //! - [`native`]: executes one machine instruction on the host CPU from a given state.
 //! - [`state`], [`mem`]: the CPU state and memory image exchanged with it.

@@ -1,6 +1,6 @@
 //! Lowering: SSA function + region tree -> [`Ast`].
 //!
-//! The passes, each linear in the function (`docs/EMIT.md` gives the rules and why they are
+//! The passes, each linear in the function (`docs/internals/EMIT.md` gives the rules and why they are
 //! sound):
 //!
 //! 1. `classify`: which instructions are needed, how often each value is used, and what each
@@ -379,7 +379,7 @@ fn frame_offset(func: &Function, abi: &AbiDesc, value: Inst, fuel: u32) -> Optio
 /// carry nothing: what a call left in the register (`undef.clobber` of itself, premise P1), the
 /// stack pointer where the call model puts it, and at exits a register that still holds its value
 /// at entry where the caller expects it kept. An entry the text leaves out is no use of its value
-/// (`docs/EMIT.md`, "Hidden snapshot entries"). Operands that are no snapshot entry (a call's
+/// (`docs/internals/EMIT.md`, "Hidden snapshot entries"). Operands that are no snapshot entry (a call's
 /// target) are always printed. `facts` are those of the presentation (none when raw).
 pub(crate) fn entry_shown(
     func: &Function,

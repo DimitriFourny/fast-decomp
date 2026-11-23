@@ -1,4 +1,4 @@
-//! The closed set of operations and their sub-kinds. Semantics are specified in `docs/IR.md`
+//! The closed set of operations and their sub-kinds. Semantics are specified in `docs/internals/IR.md`
 //! and implemented by [`eval`](crate::eval) (pure ops) and the interpreter (the rest).
 
 use core::fmt;
@@ -41,7 +41,7 @@ const V: u8 = 16; // produces no value
 
 macro_rules! ops {
     ($($variant:ident $name:literal $shape:expr, $kind:ident, $flags:expr;)*) => {
-        /// An operation. `docs/IR.md` lists operand types, result type and semantics of each.
+        /// An operation. `docs/internals/IR.md` lists operand types, result type and semantics of each.
         #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
         #[repr(u8)]
         pub enum Op {

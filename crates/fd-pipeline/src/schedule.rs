@@ -2,7 +2,7 @@
 //!
 //! Functions are grouped into the strongly connected components of `Program::callees`
 //! (recursion and mutual recursion). A call from one member of a component to another keeps the
-//! ABI's defaults (premise P1 for a direct callee in the caller's own component, DESIGN.md); a
+//! ABI's defaults (premise P1 for a direct callee in the caller's own component, ARCHITECTURE.md); a
 //! *tail call* needs its target's summary (INTERFACE.md section 2). So each component is cut
 //! further into *units*: the strongly connected components of its inner tail calls. A unit is
 //! *ready* when every unit it calls or tail-calls is done, other than the units of its own

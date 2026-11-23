@@ -161,7 +161,7 @@ pub struct Canary {
     pub mask: Option<i64>,
 }
 
-/// Premises a promotion or removal relied on (DESIGN.md numbering, P8 and P9 proposed in STACK.md).
+/// Premises a promotion or removal relied on (ARCHITECTURE.md numbering).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Premises {
     /// P4/P8(a): a slot was kept as an SSA value across a call, or a store reaching a call was removed.

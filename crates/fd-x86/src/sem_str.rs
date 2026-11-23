@@ -76,7 +76,7 @@ impl Lifter<'_, '_> {
             // With a 32-bit address size the count is `ecx`, and the upper half of RCX is cleared
             // even when no iteration runs. `rep movs` and `rep stos` then also clear the upper
             // halves of their pointers; the other three leave them alone. (Measured on the
-            // development host, an Intel Haswell; see docs/X86.md.)
+            // development host, an Intel Haswell; see docs/internals/X86.md.)
             let pointers: &[fd_ir::RegId] = match kind {
                 Kind::Movs => &[RSI, RDI],
                 Kind::Stos => &[RDI],

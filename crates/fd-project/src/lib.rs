@@ -1,6 +1,6 @@
 //! The project of a binary: what a reverse engineer (most often an AI agent) has learned about
 //! it — names, signatures, types, comments — kept in a directory of plain text next to the
-//! binary so that it survives re-runs and shows in every output (`docs/PROJECT.md`).
+//! binary so that it survives re-runs and shows in every output (`docs/reference/PROJECT.md`).
 //!
 //! ```text
 //! game.exe.fdproj/

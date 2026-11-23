@@ -12,7 +12,7 @@
 //! - *node splitting* ([`crate::split`], only in [`unthread_structured`]): a small join that a
 //!   `goto` jumps past is copied once per way in.
 //!
-//! `docs/OPT.md` section 5 states the conditions and why each rewrite preserves the semantics
+//! `docs/internals/OPT.md` section 5 states the conditions and why each rewrite preserves the semantics
 //! of the function.
 
 use fd_core::BitSet;

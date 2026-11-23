@@ -1,4 +1,4 @@
-//! Equivalence checking by execution: validity check V3 of `docs/DESIGN.md`.
+//! Equivalence checking by execution: validity check V3 of `docs/ARCHITECTURE.md`.
 //!
 //! Two versions of a function (before and after a pass, in either form) are run by the reference
 //! interpreter on the same register states, the same unknown memory and the same oracle, and

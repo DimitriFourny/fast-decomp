@@ -30,10 +30,31 @@ fn is_binary(path: &Path) -> bool {
     read.is_ok() && (magic == *b"\x7fELF" || magic[..2] == *b"MZ" || magic == [0xcf, 0xfa, 0xed, 0xfe])
 }
 
-fn check_dir(dir: &str, full_disassembly: bool) {
+/// Which tiers a corpus must have: `small/` and `bin/` are required, `big/` (large downloads) is
+/// optional and its check is skipped with a notice when the directory is missing or empty.
+#[derive(Clone, Copy, PartialEq)]
+enum Tier {
+    Required,
+    Optional,
+}
+
+fn check_dir(dir: &str, full_disassembly: bool, tier: Tier) {
     let Some(corpus) = support::corpus() else { return };
-    let files = binaries(&corpus.join(dir));
-    assert!(!files.is_empty(), "no binaries under {}", corpus.join(dir).display());
+    check_dir_in(&corpus, dir, full_disassembly, tier);
+}
+
+fn check_dir_in(corpus: &Path, dir: &str, full_disassembly: bool, tier: Tier) {
+    let dir = corpus.join(dir);
+    if tier == Tier::Optional && !dir.is_dir() {
+        eprintln!("skipped: {} does not exist", dir.display());
+        return;
+    }
+    let files = binaries(&dir);
+    if tier == Tier::Optional && files.is_empty() {
+        eprintln!("skipped: no binaries under {}", dir.display());
+        return;
+    }
+    assert!(!files.is_empty(), "no binaries under {}", dir.display());
     for path in files {
         let start = Instant::now();
         let image = Image::open(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
@@ -88,17 +109,39 @@ fn common_invariants(path: &Path, image: &Image) {
 
 #[test]
 fn corpus_bin() {
-    check_dir("bin", true);
+    check_dir("bin", true, Tier::Required);
 }
 
 #[test]
 fn corpus_small() {
-    check_dir("small", true);
+    check_dir("small", true, Tier::Required);
 }
 
 #[test]
 fn corpus_big() {
-    check_dir("big", false);
+    check_dir("big", false, Tier::Optional);
+}
+
+/// A corpus without the large downloads: `big/` missing, then empty, is skipped, not a failure.
+#[test]
+fn optional_tier_missing_or_empty_is_skipped() {
+    let corpus = Path::new(env!("CARGO_TARGET_TMPDIR")).join("fd-image-corpus-without-big");
+    let _ = std::fs::remove_dir_all(&corpus);
+    std::fs::create_dir_all(&corpus).expect("scratch corpus");
+    check_dir_in(&corpus, "big", false, Tier::Optional);
+    std::fs::create_dir_all(corpus.join("big")).expect("empty big/");
+    std::fs::write(corpus.join("big/notes.txt"), "not a binary").expect("a file that is no binary");
+    check_dir_in(&corpus, "big", false, Tier::Optional);
+    let _ = std::fs::remove_dir_all(&corpus);
+}
+
+/// A required tier stays required: an empty `bin/` fails the check.
+#[test]
+#[should_panic(expected = "no binaries under")]
+fn required_tier_empty_fails() {
+    let corpus = Path::new(env!("CARGO_TARGET_TMPDIR")).join("fd-image-corpus-empty-bin");
+    std::fs::create_dir_all(corpus.join("bin")).expect("empty bin/");
+    check_dir_in(&corpus, "bin", true, Tier::Required);
 }
 
 /// No host tool reads Mach-O, but the corpus keeps what open-decomp (an independent

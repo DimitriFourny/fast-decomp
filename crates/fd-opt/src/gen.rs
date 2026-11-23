@@ -2,7 +2,7 @@
 //! benchmarks. Not used by the optimiser itself.
 //!
 //! The generator emits one "machine instruction" at a time, each a short run of IR in the style
-//! `docs/IR.md` asks of a lifter: registers read with `GetReg` and written with `SetReg`,
+//! `docs/internals/IR.md` asks of a lifter: registers read with `GetReg` and written with `SetReg`,
 //! sub-register writes expanded into `insert`/`zext`, flags computed from their formulas, calls
 //! and exits with ABI snapshots. It is ISA-neutral: registers come from the `IsaDesc` (64-bit
 //! general-purpose registers, 1-bit flags, 128-bit vector registers) and the `AbiDesc`.

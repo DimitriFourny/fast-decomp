@@ -6,7 +6,7 @@
 //! never panics: a file either loads, possibly with [`LoadWarning`]s for the optional tables that
 //! had to be skipped, or is refused with a [`LoadError`].
 //!
-//! `docs/IMAGE.md` is the normative description of the data model and of each format's rules.
+//! `docs/internals/IMAGE.md` is the normative description of the data model and of each format's rules.
 
 // The only unsafe code is the memory map in `Image::open`.
 #![deny(unsafe_code)]

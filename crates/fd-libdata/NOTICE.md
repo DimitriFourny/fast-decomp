@@ -51,4 +51,4 @@ the membership rule.
 
 ## `data/noreturn.txt`
 
-Written for this project; each row states its justification (see docs/LIBDATA.md).
+Written for this project; each row states its justification (see docs/internals/LIBDATA.md).

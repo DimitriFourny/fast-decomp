@@ -1,6 +1,6 @@
 //! Stack-frame analysis of one SSA-form function: frame addresses, slots and escapes, promotion of
 //! slots to SSA values, saved registers and balance, call-site stack facts, stack inputs, the stack
-//! protector. `docs/STACK.md` is the description, with the validity argument this code follows.
+//! protector. `docs/internals/STACK.md` is the description, with the validity argument this code follows.
 
 mod canary;
 mod classify;

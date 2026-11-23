@@ -1,7 +1,7 @@
 //! The class hierarchy without RTTI: base edges inferred from code and from the vtables' shape
 //! (`likely`, with the evidence), and the comparison of an inferred hierarchy with the RTTI one.
 //!
-//! Evidence, in the order it is trusted (`docs/CLASSES.md`, "Hierarchy without RTTI"):
+//! Evidence, in the order it is trusted (`docs/internals/CLASSES.md`, "Hierarchy without RTTI"):
 //!
 //! 1. **Store order.** A function that stores several vtables into the same object slot
 //!    (`this + k`, or `new + k` after an allocation) runs inlined constructors (base first,

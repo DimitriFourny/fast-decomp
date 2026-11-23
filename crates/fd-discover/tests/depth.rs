@@ -1,4 +1,4 @@
-//! The rules that rest on the stack depth (docs/DISCOVERY.md, *Stack depth*), on hand-assembled
+//! The rules that rest on the stack depth (docs/internals/DISCOVERY.md, *Stack depth*), on hand-assembled
 //! code: indirect tail calls, fall-ins that cannot happen, and code that runs on the frame of the
 //! function that jumps to it. Each rule has its negative case and its "depth unknown" case, where
 //! discovery does what it did without the depth.

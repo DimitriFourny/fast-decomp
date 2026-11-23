@@ -9,7 +9,7 @@ writes this global", "what are this class's virtual functions". Two parts:
 2. **The data index** (`crates/fd-data`, integrated by `fd-pipeline`): strings, globals, vtables
    and cross references for the whole program, built from the image and from one cheap scan of
    each function's final IR during the function phase. The export writes it as TSV files and
-   `globals.h`; `fast-decomp strings | xrefs | vtables` query it ([CLI.md](CLI.md)).
+   `globals.h`; `fast-decomp strings | xrefs | vtables` query it ([CLI.md](../reference/CLI.md)).
 
 Code: `crates/fd-opt/src/simplify/memory.rs` (the rule), `crates/fd-data/src/` (`view.rs` what is
 read of the image, `constant.rs` the constant-bytes rule, `strings.rs`, `vtables.rs`, `scan.rs`
@@ -18,7 +18,7 @@ simplifier's memory, address evidence, header lines, files and reports).
 
 ## 1. Read-only constant loads
 
-**Premise P5** (DESIGN.md): code is not self-modifying and bytes in read-only mappings do not
+**Premise P5** (ARCHITECTURE.md): code is not self-modifying and bytes in read-only mappings do not
 change. A load whose address is a constant and whose bytes are such bytes reads the value the
 image holds.
 
@@ -210,11 +210,11 @@ class model's (CLASSES.md).
   session (`Session::data_index()`, which otherwise runs every function summary-only to build
   it: `RunOptions::index_only`), counts it in `RunStats::data`, and calls `Sink::data` before
   `finish`: `DirSink` writes `strings.tsv`, `globals.tsv`, `xrefs.tsv`, `vtables.tsv` and
-  `globals.h` (formats in [CLI.md](CLI.md)).
+  `globals.h` (formats in [CLI.md](../reference/CLI.md)).
 
 ## 4. Measured
 
-`fast-decomp bench FILE --jobs 2 --json` on this branch against `main` (counters are exact; IR
+`fast-decomp bench FILE --jobs 2 --json` with and against the change, compared with the commit before it (counters are exact; IR
 sizes are the optimized / analyzed instructions):
 
 | Binary | Loads folded | Calls made direct | Strings referenced / scanned | Globals | Vtables (rtti, stored) / entries | Xrefs | Optimized IR | Analyzed IR |
@@ -278,8 +278,8 @@ pointer tables.
 internal errors on the 6 x86-64 binaries of `small/` and the 11 of `bin/`, and on a 20,000-function
 sample of godot (2.75 M machine instructions, 124 s).
 
-**Cost.** godot, 6 jobs, through `tools/heavy -m 6G`, against `main` at 8dab1a8, two alternating
-pairs on a machine loaded by other agents (load average 6 to 9, so wall times move by seconds):
+**Cost.** godot, 6 jobs, with a 6 GB memory cap, against `main` at 8dab1a8, two alternating
+pairs on a machine loaded by other jobs (load average 6 to 9, so wall times move by seconds):
 process CPU time of the function phase 68.0–68.8 s → 72.3–72.8 s (+4.4 s, +6 %: the data scan
 1.9–2.2 s of thread time, the rest the header lines and name lookups in `emit`, whose text grew
 4.6 %, 674 → 705 MB); wall time of the function phase 18.7 → 19.5 s in the quieter pair; the

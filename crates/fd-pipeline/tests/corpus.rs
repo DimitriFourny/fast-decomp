@@ -1,4 +1,4 @@
-//! With `FD_CORPUS`: the checked pipeline over the corpus binaries the brief lists (zero
+//! With `FD_CORPUS`: the checked pipeline over the corpus binaries listed below (zero
 //! internal errors, zero verification failures), and the whole output compared for 1, 2 and 6
 //! threads.
 

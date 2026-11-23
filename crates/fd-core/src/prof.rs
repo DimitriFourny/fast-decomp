@@ -1,5 +1,5 @@
 //! Opt-in phase timers: where the thread time goes inside each stage (`fast-decomp bench
-//! --profile`, docs/PERF.md).
+//! --profile`, docs/internals/PERF.md).
 //!
 //! A phase is a `static` [`Phase`]; `let _t = fd_core::phase!("opt.ssa");` times the rest of the
 //! scope. Disabled (the default), a timer costs one relaxed atomic load. Enabled, each thread keeps

@@ -313,9 +313,9 @@ fn corpus_functions() {
 }
 
 /// The deep run: `FD_UNTHREAD_SWEEP=N cargo test --release -p fd-opt --test unthread deep --
-/// --ignored` (through `tools/heavy`; default 100,000 programs of each kind).
+/// --ignored` (several minutes on all cores; default 100,000 programs of each kind).
 #[test]
-#[ignore = "long: run in release mode through tools/heavy"]
+#[ignore = "long: run in release mode"]
 fn deep_sweep() {
     let programs: u64 =
         std::env::var("FD_UNTHREAD_SWEEP").ok().and_then(|n| n.parse().ok()).unwrap_or(100_000);

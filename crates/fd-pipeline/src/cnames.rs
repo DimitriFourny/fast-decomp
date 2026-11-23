@@ -3,7 +3,7 @@
 //!
 //! Every name returned is a C identifier that cannot be mistaken for a name the emitter
 //! generates: the session's name table gives each name its identifier (`names.rs`,
-//! `docs/NAMES.md`), and an identifier that [`is_reserved`] gets a trailing `_`. Functions
+//! `docs/internals/NAMES.md`), and an identifier that [`is_reserved`] gets a trailing `_`. Functions
 //! without a name and imports by ordinal only get `None` (the emitter prints its own
 //! `sub_<hex>` / `&g_<hex>`).
 //!

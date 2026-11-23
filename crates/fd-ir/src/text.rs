@@ -1,4 +1,4 @@
-//! The text form: printer and parser. The grammar is in `docs/IR.md` ("Text form").
+//! The text form: printer and parser. The grammar is in `docs/internals/IR.md` ("Text form").
 //!
 //! `parse(print(f))` is structurally equal to `f` ([`Function::structural_eq`]) for every function
 //! the verifier accepts. Parse errors carry the line, the column and what was expected there.

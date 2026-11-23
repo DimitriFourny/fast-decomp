@@ -1,6 +1,6 @@
-//! `annotate` (`docs/PROJECT.md` section 8, `docs/CLI.md`): records validated against the binary
+//! `annotate` (`docs/reference/PROJECT.md` section 8, `docs/reference/CLI.md`): records validated against the binary
 //! and appended to the project; declarations appended to `types.h`. One code path for the
-//! command line and the resident session (`docs/SERVE.md`): a session and one-shot commands can
+//! command line and the resident session (`docs/reference/SERVE.md`): a session and one-shot commands can
 //! be mixed, the project directory stays the only persistent state.
 //!
 //! Validation reads the project as it would be with the new records (`Project::from_texts`),

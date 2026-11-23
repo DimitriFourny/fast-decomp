@@ -405,7 +405,7 @@ fn deep_sweep() {
 
 /// Prints how the host CPU sets the flags that are architecturally undefined, per mnemonic, and
 /// how often OF after a multi-bit rotate or shift equals the one-bit formula. The source of the
-/// table in `docs/TESTKIT.md`:
+/// table in `docs/internals/TESTKIT.md`:
 /// `cargo test -p fd-testkit --test generator -- --ignored undefined_flag_report --nocapture`
 #[test]
 #[ignore = "report, not a check"]

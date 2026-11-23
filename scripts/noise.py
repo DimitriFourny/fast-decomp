@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Counts readability noise in a fast-decomp export (docs/EMIT.md, "Measured noise").
+"""Counts readability noise in a fast-decomp export (docs/internals/EMIT.md, "Measured noise").
 
 usage: scripts/noise.py EXPORT [EXPORT...] [--json] [--examples PATTERN]
 

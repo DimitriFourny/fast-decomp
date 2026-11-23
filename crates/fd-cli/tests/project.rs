@@ -1,4 +1,4 @@
-//! The project (docs/PROJECT.md) through the command line, as an agent uses it: every command
+//! The project (docs/reference/PROJECT.md) through the command line, as an agent uses it: every command
 //! of the generated AGENTS.md runs; the read-annotate-read loop shows names, signatures,
 //! structures and comments where they belong (in the function, its callers, the functions that
 //! share a structure); retraction, check, compaction and export are stable; adversarial

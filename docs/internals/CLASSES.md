@@ -4,7 +4,7 @@ What a modder of a C++ game thinks in: classes, their bases, their virtual metho
 class overrides which. `crates/fd-classes` builds one `ClassIndex` per program from what the image
 says (the vtables `fd-data` finds, RTTI) and from a scan of the machine code of the functions
 around the vtables; `fd-pipeline` names functions with it, writes it into headers and the export,
-and `fast-decomp classes | class | xrefs --class` query it ([CLI.md](CLI.md)).
+and `fast-decomp classes | class | xrefs --class` query it ([CLI.md](../reference/CLI.md)).
 
 The model is **index and naming**: it changes no IR, no `Summary`, nothing the C text means.
 What the binary's own metadata (RTTI, symbols) states is `rtti`; everything inferred is `likely`,
@@ -60,7 +60,7 @@ graph):
 | `structors(c)`, `references(table)` | constructor and destructor candidates; the functions whose code refers to the table |
 | `derived_name(entry)` | the name the model gives the function |
 
-**What the next package uses it for.** Typing `this`: every function's roles give the class of
+**What the type stage uses it for.** Typing `this`: every function's roles give the class of
 its first argument (a slot of class `C`'s table at subobject `k` receives `C*` adjusted to `k`;
 a thunk receives the subobject; a constructor or destructor candidate `C*`). Class layouts:
 `bases` with offsets give the base-class prefixes, `size` the size when known. Virtual calls
@@ -395,13 +395,13 @@ also inherited by 1,422 classes)`, ` * class: thunk in slot 1 of the table of Mu
 +0x10: adds -0x10 to this, then Multi::a2()`, ` * constructor candidate of Label [likely: installs,
 after-alloc]`, ` * destructor of Label (deleting) [likely: installs, slot, frees]`, ` * class: one
 body in the slots of unrelated classes (identical code; owner ambiguous): …`; at most 4 roles. The
-export writes `classes.tsv` and `methods.tsv`, and `vtables.tsv` gains `class_id` ([CLI.md](CLI.md)).
+export writes `classes.tsv` and `methods.tsv`, and `vtables.tsv` gains `class_id` ([CLI.md](../reference/CLI.md)).
 `fast-decomp classes`, `class`, `xrefs --class` and `--function Window::vf12` read the model
 without decompiling anything.
 
 ## 10. Measured
 
-`classes_bench FILE --threads 6 --repeat 5` (release, through `tools/heavy`; the image loaded and
+`classes_bench FILE --threads 6 --repeat 5` (release; the image loaded and
 discovered first, not counted):
 
 | Binary | Classes (RTTI / only bases) | Tables | Edges rtti / likely | Slots: intro / override / inherited / pure / dtor / deleting / thunk / unknown | Folded | Ctor / dtor candidates | Sizes | Build | Model RSS |
@@ -437,7 +437,7 @@ tables, 1,440 of them behind an Itanium `[0][0]` header; 401 likely edges); its 
 costs 0.64 s (best of 3), `big/zig`'s 0.39 s for no table (its 9,070 `layout` tables already
 explain the runs code refers to). Neither has a truth to measure against.
 
-Godot's build, by phase (thread 0's wall time, before this package): tables 9 ms, prescan 48,
+Godot's build, by phase (thread 0's wall time, before the optimisations of section 11): tables 9 ms, prescan 48,
 RTTI 28, walk 175 (45,281 functions, 5.2 M instructions; thread time 0.68 s), hierarchy 62
 (inference over the 137 classes without RTTI), slots 91, constructors and sizes 34, names 34. The
 walk now covers 50,782 functions (the `.refptr` loads make more installers). The code evidence
@@ -482,7 +482,7 @@ counting script over the class bodies, `#ifdef TOOLS_ENABLED`/`DEBUG_ENABLED` ta
 
 **Method ownership against node's symbols** (`classes_bench --truth`: each primary-table slot
 whose function has a C++ symbol: is the class of the symbol the slot's owner?), before → after
-this package: 20,791 of 30,560 slots agree (68.0 %) → 21,410 of 30,513 (70.2 %); 5,865 → 5,648
+the change: 20,791 of 30,560 slots agree (68.0 %) → 21,410 of 30,513 (70.2 %); 5,865 → 5,648
 name a class unrelated to the slot's class in the model, and the function is folded (template
 instances of identical code, `ReqWrap<…>::Cancel`, or a base edge the inference missed); 3,367 →
 3,334 name a class the model does not have (abstract bases without a vtable in an image without
@@ -493,7 +493,7 @@ through a base without a table); 12 → 12 name a class below the owner. Inherit
 the base's name count as agreement (that is the owner).
 
 **Pipeline cost** (`fast-decomp bench` on Godot, 6 jobs, two alternating pairs against `main`,
-through `tools/heavy -m 6G`): the model 0.53–0.57 s before the function phase (beside the name
+with a 6 GB memory cap): the model 0.53–0.57 s before the function phase (beside the name
 table's demangling; the names' share grows from 2–6 ms to 76–92 ms for the 62,062 derived
 names), total +0.25 to +0.8 s of 17.5–17.7 s; peak RSS 1,007–1,053 → 1,020–1,106 MB; C text +11.6
 MB (845.0 → 856.6 MB, the header lines). Export: `classes.tsv` 2.2 MB, `methods.tsv` 21.6 MB.
@@ -532,7 +532,7 @@ The class model of part 1 is used by the type stage, the emitter and the cross r
 method takes `struct Control *this`, every method, constructor and destructor of a class adds to
 one layout per class in `types.h`, a virtual call prints `this->vt->vf35(this, a, b)`, and
 `fast-decomp xrefs --function Control::vf35` lists the sites that can reach it. Everything here
-is presentation (DESIGN.md): no IR, no `Summary` and no sound set changes, every fact derived
+is presentation (ARCHITECTURE.md): no IR, no `Summary` and no sound set changes, every fact derived
 from the class model is `likely`, and the text stays byte-exact (the AST check and the compiled
 tests below).
 
@@ -795,7 +795,7 @@ value, have no class. A conflict flows on as well (a local reading a top cell is
 null constants are no evidence. Measured on the fixture, the lenient join (ignoring unknown
 values) typed `cast_width(Shape *s)` as `Square *` because its other caller passes an untyped
 field: a wrong class, which the rule removes; on Godot the lenient join gave 14,230 receivers
-a class at an earlier state of this package, the strict one 12,391 (about 13 % fewer).
+a class at an earlier state of the class flow, the strict one 12,391 (about 13 % fewer).
 
 **Parameters** take the flow only when their callers are all known (demand's rule: not
 exported, not an entry point, not address-taken, a direct caller) or the function is a virtual
@@ -919,7 +919,7 @@ pointers in read-only data that fd-data took for a vtable), 73 a return slot (a 
 returning a class by value has its result's address in `rdi`, passed to that class's
 constructor: typed, no longer named `this`), 24 thunks whose base link the model lacks, 2
 integer constants read as one-slot vtables, 2 others. Measured again on `main` before the
-msvc-classes package: 9,670 of 10,251 (94.3 %), unrelated 376; after it: 10,081 of 10,454
+MSVC class work: 9,670 of 10,251 (94.3 %), unrelated 376; after it: 10,081 of 10,454
 (96.4 %), a base at another offset 287 (the secondary tables with null destructor slots are now
 read as secondaries: their thunks receive the subobject), not in the model 70, a base at +0 9,
 unrelated 7 (ICU methods returning a class by value through a slot passed to its constructor).
@@ -946,7 +946,7 @@ slot the method the source calls there (`Control::get_combined_minimum_size` cal
 `Window::Close` `OnFocusLost(true)` as `vf16(this, 1)`, MSVC's reversed order of overloaded
 virtuals included).
 
-**Text** (`scripts/noise.py` on single-file exports, `main` → this package):
+**Text** (`scripts/noise.py` on single-file exports, before → after):
 
 | Binary | raw `((fn_t)*(uint64_u *)(*(uint64_u *)` calls | through the class / generic | `p->field` | raw accesses | casts | declaration bytes |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -962,7 +962,7 @@ have a class whose fields may be elsewhere. More casts: `(uint64_t)this->vt->vf3
 type and macro) replaces nothing in it, the per-function texts' declarations shrink (Godot's
 directory export 20 MB smaller).
 
-**Cost** (`fast-decomp bench --jobs 6`, through `tools/heavy -m 6G`, two alternating pairs
+**Cost** (`fast-decomp bench --jobs 6`, with a 6 GB memory cap, two alternating pairs
 against `main`, machine at load 1.5 to 3): Godot process CPU time of the function phase
 88.0–89.9 s → 91.4–91.9 s (+3 %), its wall time 15.2–15.5 s → 15.8 s, peak RSS 1,049–1,108 MB →
 1,020–1,024 MB (within the noise); OpenTTD 14.7–15.8 s → 15.5–15.6 s CPU, 314–321 → 323–324 MB.
@@ -977,8 +977,8 @@ structuring condition in ICU's `doLoadFromCommonData`). OpenTTD exported with 1 
 ## 18a. The class flow, measured
 
 `fast-decomp bench --jobs 6 --json` (`class_flow`, `class_types`), merged `main` (09fb04e)
-against this package, two alternating pairs through `tools/heavy -m 6G` on a machine at load 12
-to 15 (two other agents' selfchecks):
+against the change, two alternating pairs with a 6 GB memory cap on a machine at load 12
+to 15 (two other selfchecks):
 
 | Binary | virtual calls | with the receiver's class | printed through the class | pointer fields in `types.h` | functions processed again for the flow (only for it) |
 | --- | ---: | --- | --- | ---: | --- |
@@ -1041,15 +1041,15 @@ timers (`--profile`, thread time): the evidence `types.flow` 3.3 s, the driver's
 the second pass 14.5 → 20.6 s (11,453 → 15,324 functions), the solve 2.7–3.2 s of wall time
 on one thread; resident memory after the bottom-up pass +108 MB (the records, 78 MB), after
 the second pass +177 MB (its type records, the records' freed memory not returned). Over the
-budget of the package (+10 % time, +100 MB): PERF.md section 5a has the candidates. OpenTTD
+budget set for it (+10 % time, +100 MB): PERF.md section 5a has the candidates. OpenTTD
 exported with 1 and 6 threads: byte-identical.
 
-## 18b. More cells for the class flow, measured (cells package)
+## 18b. More cells for the class flow, measured 
 
 What the flow gained from frame loads by their reaching store, stack arguments, objects of the
 frame, code pointers and allocation functions (section 14a), and from two fixes (a structor's
 `this` with a hidden result slot, section 12; no implementations past a class's table, section
-14a). `fast-decomp bench --jobs 6 --json`, `main` (012c918) against the package; each lever's
+14a). `fast-decomp bench --jobs 6 --json`, before (012c918) against after; each lever's
 gain is what switching it off in the final build loses.
 
 | Lever | Godot receivers typed | OpenTTD receivers typed | Wrong classes found by the checks | Cost |

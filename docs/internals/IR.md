@@ -152,7 +152,7 @@ a pass has removed much. `structural_eq` compares two functions up to the number
 
 `is_removable_when_unused(inst)` is the one definition of what dead-code elimination may delete: pure ops
 that cannot trap, projections, intrinsics the ISA declares pure. Not removable by this rule: `udiv`, `sdiv`,
-`urem`, `srem` (may trap; a pass may remove them after proving the divisor harmless), `Load` (see DESIGN.md),
+`urem`, `srem` (may trap; a pass may remove them after proving the divisor harmless), `Load` (see ARCHITECTURE.md),
 `Param` (needs its edge arguments removed).
 
 ### Uses
@@ -555,7 +555,7 @@ registers and the stores of one lifted instruction with a native execution.
 - Trapping: `udiv sdiv urem srem` and `TrapIf` trap where they stand. Do not move them across stores, calls
   or other traps, and do not delete them unless the trap is proven impossible.
 - Calls, unknown effects, impure intrinsics, loads and stores keep their relative order. A `Load` may only
-  be removed or moved under the conditions DESIGN.md gives.
+  be removed or moved under the conditions ARCHITECTURE.md gives.
 - After a pass: the verifier must accept the function (V2).
 
 ## 9. API summary

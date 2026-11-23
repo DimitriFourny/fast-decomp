@@ -1,7 +1,7 @@
 //! Itanium C++ ABI demangling (gcc, clang, mingw): <https://itanium-cxx-abi.github.io/cxx-abi/abi.html#mangling>.
 //!
 //! The parser builds a small tree in reused arrays (no allocation per name once the arrays have
-//! grown); the printer writes the three forms of a name from it (`docs/NAMES.md`): the full form as
+//! grown); the printer writes the three forms of a name from it (`docs/internals/NAMES.md`): the full form as
 //! `c++filt` prints it, the short qualified name and the C identifier. Every recursion, every
 //! array and every output is bounded, so a hostile name costs at most [`MAX_INPUT`] bytes of
 //! parsing and a fixed printing budget, whatever it contains.
@@ -3035,7 +3035,7 @@ impl Itanium {
         p.print(id).is_ok()
     }
 
-    /// The C identifier of a name (`docs/NAMES.md`, "Identifiers").
+    /// The C identifier of a name (`docs/internals/NAMES.md`, "Identifiers").
     fn ident(&self, id: Id, spell: &mut Ident<'_>, tmp: &mut String, printed: &Printed<'_>, depth: u32) {
         if depth > MAX_DEPTH {
             spell.word("x");

@@ -1,6 +1,6 @@
 //! Library knowledge for the decompiler: prototypes of imported functions, record layouts,
 //! `noreturn` facts, named constants and imported data symbols of the system libraries, per ABI.
-//! See docs/LIBDATA.md.
+//! See docs/internals/LIBDATA.md.
 
 mod abi;
 mod constants;

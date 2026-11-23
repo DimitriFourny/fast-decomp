@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """What a project made from the DWARF of a -g build does to the export of its stripped copy
-(docs/PROJECT.md, "Measured").
+(docs/reference/PROJECT.md, "Measured").
 
     gcc -O2 -g -o prog-g ... && strip -o prog prog-g
     fast-decomp project init prog

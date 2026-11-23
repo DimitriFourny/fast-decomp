@@ -112,10 +112,10 @@ fn lifted_programs() {
     harness.report("lifted");
 }
 
-/// The deep sweep: `cargo test -p fd-opt --release --test random -- --ignored` (through
-/// `tools/heavy`). `FD_OPT_SWEEP` sets the number of programs (default 200,000).
+/// The deep sweep: `cargo test -p fd-opt --release --test random -- --ignored` (it takes
+/// several minutes on all cores). `FD_OPT_SWEEP` sets the number of programs (default 200,000).
 #[test]
-#[ignore = "long: run in release mode through tools/heavy"]
+#[ignore = "long: run in release mode"]
 fn deep_sweep() {
     let programs: u64 = std::env::var("FD_OPT_SWEEP").ok().and_then(|n| n.parse().ok()).unwrap_or(200_000);
     let mut harness = Harness::new();

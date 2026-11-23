@@ -1,4 +1,4 @@
-//! Test support (`docs/PROJECT.md`, "Measured"): a project made from the DWARF of a `-g` build,
+//! Test support (`docs/reference/PROJECT.md`, "Measured"): a project made from the DWARF of a `-g` build,
 //! to apply to the stripped copy of the same build and measure what a project does at scale.
 //!
 //! ```sh

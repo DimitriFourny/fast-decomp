@@ -10,14 +10,14 @@
 //! headers and lambdas name nothing: such code is inline (a header's function is inlined where
 //! it is used, a lambda into the function that defines it), so a function whose calls carry
 //! one is more often the function it was inlined into than that function itself (measured:
-//! `docs/NAMES.md`). A function is named:
+//! `docs/internals/NAMES.md`). A function is named:
 //!
 //! - [`Rule::Unique`]: its calls carry one name, and no other function's do;
 //! - [`Rule::UniqueAmong`]: they carry several, and exactly one of them no other function's
 //!   calls carry (the others are inlined helpers);
 //!
 //! Otherwise the function gets no name; its header lists the candidates. (Two more rules were
-//! measured and dropped for their precision, `docs/NAMES.md`: the last name in file order among
+//! measured and dropped for their precision, `docs/internals/NAMES.md`: the last name in file order among
 //! several unique ones, and the one copy that carries a shared name alone.)
 
 use fd_discover::FuncId;

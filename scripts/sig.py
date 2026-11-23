@@ -7,7 +7,7 @@ usage: scripts/sig.py SOURCE EXPORT_DIR [--examples N]
 SOURCE is a C file (the SQLite amalgamation) or a directory of C files (Lua, zlib). EXPORT_DIR is
 the output of `fast-decomp export FILE --out EXPORT_DIR` on an unstripped build of that source.
 
-The method is open-decomp's `od-work/tools/sig.py`, so that the numbers compare: a source
+The method is open-decomp's signature comparison, so that the numbers compare: a source
 function counts when its name is defined once in the source and once in the export (local clones
 such as `.isra.0`, `.part.0`, `.constprop.0`, `.cold` are skipped); the source's parameter count
 is the number of comma-separated declarators (`void` and empty lists count 0, `...` is not a

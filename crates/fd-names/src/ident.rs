@@ -1,4 +1,4 @@
-//! Spelling demangled names as C identifiers (`docs/NAMES.md`, "Identifiers").
+//! Spelling demangled names as C identifiers (`docs/internals/NAMES.md`, "Identifiers").
 //!
 //! A qualified name becomes its components joined by `__` (`Rect::area` → `Rect__area`);
 //! template arguments, conversion types and qualified paths become their text with every
