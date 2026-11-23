@@ -159,6 +159,8 @@ pub struct Session {
     string_names: OnceLock<fd_names::strnames::StringNames>,
     pub(crate) strnames_time: OnceLock<Duration>,
     pub(crate) strings_named: OnceLock<(u32, u32, u32)>,
+    /// What the strings say the synthetic classes are called (`strnames::synthetic_class_hints`).
+    class_hints: OnceLock<Vec<(fd_classes::ClassId, String, u32, u32)>>,
     /// The C types of the class model (CLASSES.md part 2), built on first use after it.
     class_types: OnceLock<crate::classtypes::ClassTypes>,
     /// (parent, funclet, kind) of the funclets of the image, by parent; built on first use.
@@ -260,6 +262,7 @@ impl Session {
             string_names: OnceLock::new(),
             strnames_time: OnceLock::new(),
             strings_named: OnceLock::new(),
+            class_hints: OnceLock::new(),
             vcalls: OnceLock::new(),
             funclets: OnceLock::new(),
         })
@@ -381,6 +384,12 @@ impl Session {
             let _ = self.strnames_time.set(clock.elapsed());
             names
         })
+    }
+
+    /// The class model's synthetic classes (`class_<hex>`) whose string-named methods agree on a
+    /// class name: (class, name, methods agreeing, methods with a qualified name), by class.
+    pub fn class_hints(&self) -> &[(fd_classes::ClassId, String, u32, u32)] {
+        self.class_hints.get_or_init(|| crate::strnames::synthetic_class_hints(self))
     }
 
     /// The C names and vtable types of the class model's classes (CLASSES.md part 2).

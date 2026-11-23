@@ -56,7 +56,8 @@ pub(crate) fn counts(session: &Session) -> crate::stats::StringCounts {
 }
 
 /// The class a string-derived name is placed in: the class of the virtual slot the class model
-/// found (`Control::vf91`), when the string's name is not qualified itself. `Err(())` when the
+/// found (`Control::vf91`), when the string's name is not qualified itself and the class has a
+/// name of its own (not `class_<hex>`). `Err(())` when the
 /// class model's name is a constructor, destructor or thunk: it says what the function is, and a
 /// string there is code inlined into it.
 fn slot_class<'c>(
@@ -66,9 +67,11 @@ fn slot_class<'c>(
 ) -> Result<Option<&'c str>, ()> {
     match derived {
         None => Ok(None),
-        Some(DerivedName::Virtual { class, .. }) if text.scope().is_none() => {
-            Ok(classes.get(class).map(|c| &*c.name))
-        }
+        // A synthetic `class_<hex>` adds nothing to a method name (the header keeps the slot).
+        Some(DerivedName::Virtual { class, .. }) if text.scope().is_none() => Ok(classes
+            .get(class)
+            .filter(|c| c.name_source != fd_classes::NameSource::Address)
+            .map(|c| &*c.name)),
         Some(DerivedName::Virtual { .. }) => Ok(None),
         Some(DerivedName::Structor { .. } | DerivedName::Thunk { .. }) => Err(()),
     }
@@ -149,6 +152,7 @@ fn push_lines(out: &mut String, first: u32, last: u32) {
 pub(crate) fn header(out: &mut String, session: &Session, id: FuncId) {
     let strings = session.string_names();
     registrations(out, strings, session.program().function(id).entry().0);
+    class_hint(out, session, id);
     let Some(facts) = strings.of(id) else { return };
     out.push_str(" * source (likely, from ");
     let _ = write!(out, "{} reporter call{}): ", facts.sites, if facts.sites == 1 { "" } else { "s" });
@@ -194,6 +198,79 @@ pub(crate) fn header(out: &mut String, session: &Session, id: FuncId) {
         }
     }
     candidates(out, strings, facts);
+}
+
+/// ` * class hint (strings, likely): class_140b59540 is Window (5 of 6 methods' strings)`, for a
+/// function in a slot of a synthetic class whose methods' strings agree on a name.
+pub(crate) fn class_hint(out: &mut String, session: &Session, id: FuncId) {
+    let classes = session.class_index();
+    let Some(DerivedName::Virtual { class, .. }) =
+        classes.derived_name(session.program().function(id).entry().0)
+    else {
+        return;
+    };
+    if classes.get(class).is_none_or(|c| c.name_source != fd_classes::NameSource::Address) {
+        return;
+    }
+    let hints = session.class_hints();
+    let Ok(i) = hints.binary_search_by_key(&class, |h| h.0) else { return };
+    let (_, scope, n, total) = &hints[i];
+    out.push_str(" * class hint (strings, likely): ");
+    comment(out, &classes.class(class).name);
+    out.push_str(" is ");
+    comment(out, scope);
+    let _ = writeln!(out, " ({n} of {total} methods' strings)");
+}
+
+/// What the qualified string names of the methods of the synthetic classes (`class_<hex>`: no
+/// RTTI, no symbol) say the class is called: (class, the scope most of its string-named slot
+/// functions carry, how many carry it, how many carry a qualified name), by class; only when
+/// more than half agree.
+pub(crate) fn synthetic_class_hints(session: &Session) -> Vec<(fd_classes::ClassId, String, u32, u32)> {
+    let classes = session.class_index();
+    let strings = session.string_names();
+    let program = session.program();
+    let mut votes: Vec<(fd_classes::ClassId, String)> = Vec::new();
+    for f in &strings.functions {
+        let Some(name) = f.name() else { continue };
+        let Some(text) = function_text(strings.text(name.text)) else { continue };
+        let Some(scope) = text.scope() else { continue };
+        let Some(DerivedName::Virtual { class, .. }) =
+            classes.derived_name(program.function(f.function).entry().0)
+        else {
+            continue;
+        };
+        if classes.get(class).is_some_and(|c| c.name_source == fd_classes::NameSource::Address) {
+            let mut short = String::new();
+            fd_names::abbreviate(scope, &mut short);
+            votes.push((class, short));
+        }
+    }
+    votes.sort();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < votes.len() {
+        let class = votes[i].0;
+        let end = i + votes[i..].partition_point(|v| v.0 == class);
+        let mut best: Option<(usize, u32)> = None;
+        let mut j = i;
+        while j < end {
+            let k = j + votes[j..end].partition_point(|v| v.1 == votes[j].1);
+            let n = (k - j) as u32;
+            if best.is_none_or(|b| n > b.1) {
+                best = Some((j, n));
+            }
+            j = k;
+        }
+        let total = (end - i) as u32;
+        if let Some((at, n)) = best
+            && 2 * n > total
+        {
+            out.push((class, votes[at].1.clone(), n, total));
+        }
+        i = end;
+    }
+    out
 }
 
 /// ` * registered as "print" (likely) in the table at 0x140063530 (23 entries)`.
@@ -334,6 +411,21 @@ pub fn write_reporters(session: &Session, out: &mut String) {
     );
     out.push_str("reporter\taddress\tcalls\tfile_calls\tcallers\tfile\tline\tfunction\troles\n");
     let names = session.names();
+    let hints = session.class_hints();
+    let mut hint_text = String::new();
+    for (class, scope, n, total) in hints {
+        let _ = writeln!(
+            hint_text,
+            "#   {} is {} ({n} of {total} string-named methods agree)",
+            session.class_index().class(*class).name,
+            scope
+        );
+    }
+    if !hints.is_empty() {
+        let _ =
+            writeln!(out, "# synthetic classes named by their methods' strings (likely): {}", hints.len());
+        out.push_str(&hint_text);
+    }
     for r in &strings.reporters {
         let (name, va) = match r.callee {
             Callee::Function(f) => {

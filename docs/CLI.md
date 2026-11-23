@@ -82,7 +82,8 @@ reporter calls name a file containing `PATH` (case-insensitive: "everything from
 `--reporters` prints instead the reporters found (callee, address, all its calls, the calls that
 pass the file, the functions they are in, the file, line and function positions, and per
 position its role and the counts behind it: paths, line numbers, strings, function names,
-distinct values). JSON adds `c_name`, `demangled`, `short`, `source`, `source_file`.
+distinct values), after the synthetic classes (`class_<hex>`) whose methods' qualified string
+names agree on a class name. JSON adds `c_name`, `demangled`, `short`, `source`, `source_file`.
 
 ```
 $ fast-decomp functions big/godot-win64.exe --source scene/gui/control.cpp
@@ -260,7 +261,8 @@ Function headers gain, when they apply: the reporter calls' facts (NAMES.md sect
 class Control from its vtable slot`, ` * signature (string, likely): …`, ` * also contains code of
 (likely, inlined): …` / ` * contains code of (likely; no name: …): push_back
 (core/templates/vector.h:64, in 412 functions)`), registrations (` * registered (likely) as
-"print" in the table at 0x…`), `strings:` and `globals:` (at most 16 each, with the
+"print" in the table at 0x…`), a synthetic class's name from its methods' strings (` * class hint
+(strings, likely): class_3da8 is Engine (5 of 5 methods' strings)`), `strings:` and `globals:` (at most 16 each, with the
 address, the text or name, the kinds and widths), the class model's roles (at most 4:
 ` * class: Control (slot 35, overrides Node::vf35; also inherited by 313 classes)`, ` * class:
 thunk in slot 2 of the table of Multi for its subobject at +0x10: adds -0x10 to this, then

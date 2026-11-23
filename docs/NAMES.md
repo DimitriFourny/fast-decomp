@@ -287,7 +287,8 @@ Godot (abbreviated; positions 0 to 9, `paths/lines/strings/names/distinct`):
 
 19 reporters, 75,108 reporter calls. OpenTTD: 2 (`NotReachedError(line, file)` 644 calls,
 and `WindowDesc(…, file, …, line, …)`, a registration that records where it is declared, 156);
-node 23 (`__assert_fail`, OpenSSL's `ERR_set_debug` 7,233 calls with file, line and function,
+`big/ninja-msvc-nortti.exe` (ninja 1.12.1, MSVC `/GR-`) none: its release build has no
+assertions and passes no `__FILE__` (one path string, the CRT's); node 23 (`__assert_fail`, OpenSSL's `ERR_set_debug` 7,233 calls with file, line and function,
 `CRYPTO_malloc`/`CRYPTO_free` and their kin with file and line, absl's `RawLog`, libstdc++'s
 `__glibcxx_assert_fail`).
 
@@ -332,7 +333,13 @@ a virtual slot takes the slot's class: `Control::vf91` + `"get_combined_minimum_
 is a class's name alone (a constructor's `__FUNCTION__`) names that class's constructor
 (`Tween::Tween`), and nothing in another class's slot (Godot: `NavMeshGenerator3D` inlined into
 `GodotNavigationServer3D::init`). Over a constructor, destructor or thunk the class model's name
-stays. Cross-check on Godot against its source (tag `4.3-stable`): for 50 random
+stays. A synthetic class (`class_<hex>`, no RTTI and no symbol) adds nothing to a method name:
+the plain string name is used and the header keeps the slot; but qualified string names
+(`virtual int Engine::start(int)`) of the methods in its slots name the class itself: when more
+than half of them agree, `Session::class_hints()`, the header (` * class hint (strings, likely):
+class_3da8 is Engine (5 of 5 methods' strings)`) and `functions --reporters` say so; the class
+model is not changed. (Godot and OpenTTD have RTTI for their classes with qualified string
+names: no hint there; the test's `-fno-rtti` fixture has one.) Cross-check on Godot against its source (tag `4.3-stable`): for 50 random
 string-named slot functions the method declared at that slot position in the introducing
 class's header (Itanium order: declaration order, a virtual destructor two slots) is the string's
 method for 49 (the other: the inlined constructor above, since refused); slot groups with two or

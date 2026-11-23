@@ -160,3 +160,62 @@ fn registration_tables_name_functions() {
     });
     assert!(print.is_some(), "a function registered under two names lists both");
 }
+
+const NO_RTTI: &str = r#"
+#include <cstdio>
+extern "C" __attribute__((noinline)) void report(const char *f, const char *file, int line) { std::printf("%s %s %d\n", f, file, line); }
+#define CHECK(c) do { if (__builtin_expect(!(c), 0)) report(__PRETTY_FUNCTION__, __FILE__, __LINE__); } while (0)
+struct Engine {
+    int speed = 0;
+    virtual ~Engine() {}
+    virtual int start(int x);
+    virtual int stop(int x);
+    virtual int brake(int x);
+    virtual int shift(int x);
+    virtual int honk(int x);
+};
+__attribute__((noinline)) int Engine::start(int x) { CHECK(x > 0); CHECK(x < 100); speed = x; return speed; }
+__attribute__((noinline)) int Engine::stop(int x) { CHECK(x >= 0); speed = 0; return x; }
+__attribute__((noinline)) int Engine::brake(int x) { CHECK(x != 3); speed -= x; return speed; }
+__attribute__((noinline)) int Engine::shift(int x) { CHECK(x != 5); speed *= x; return speed; }
+__attribute__((noinline)) int Engine::honk(int x) { CHECK(x != 7); return speed + x; }
+int main(int argc, char **) {
+    Engine *e = new Engine;
+    int r = e->start(argc) + e->stop(argc) + e->brake(argc) + e->shift(argc) + e->honk(argc);
+    delete e;
+    return r;
+}
+"#;
+
+/// Without RTTI the class model names its classes `class_<hex>`: an unqualified method name is
+/// not combined with such a class, and `__PRETTY_FUNCTION__`s name the class (a hint).
+#[test]
+fn synthetic_classes_and_their_hints() {
+    let Some(path) = compile(&["-O2", "-s", "-fno-rtti"]) else { return };
+    let session = open(&path, 2);
+    let names = session.names();
+    let resize: Vec<String> = session
+        .functions()
+        .filter(|f| names.function_name(f.id).source == Some(NameSource::String))
+        .map(|f| f.name.to_string())
+        .filter(|n| n.ends_with("resize"))
+        .collect();
+    assert_eq!(resize, ["resize", "resize"], "no class_<hex>::resize");
+    let path = fd_testkit::cc::compile_cxx(NO_RTTI, &["-O2", "-s", "-fno-rtti"]).expect("compile");
+    let session = open(&path, 2);
+    let hints = session.class_hints();
+    assert_eq!(hints.len(), 1, "{hints:?}");
+    assert_eq!((hints[0].1.as_str(), hints[0].2, hints[0].3), ("Engine", 5, 5));
+    let start = session.select(Selector::Name("Engine::start")).expect("Engine::start");
+    let mut sink = MemorySink::default();
+    session.run(&RunOptions::default(), &mut sink).expect("run");
+    let text = sink.text(start).expect("text");
+    assert!(
+        text.contains(" * class hint (strings, likely): class_")
+            && text.contains(" is Engine (5 of 5 methods' strings)\n"),
+        "{text}"
+    );
+    let mut report = String::new();
+    fd_pipeline::write_reporters(&session, &mut report);
+    assert!(report.contains("# synthetic classes named by their methods' strings (likely): 1\n"), "{report}");
+}

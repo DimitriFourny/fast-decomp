@@ -744,7 +744,9 @@ fn headers(view: &View<'_>, vtables: &Vtables) {
         let w = |va: u64| view.word(va);
         let kind = match (t.va.checked_sub(16).and_then(w), t.va.checked_sub(8).and_then(w)) {
             (_, Some(fd_data::Word::Raw(0))) if t.primary != 0 => "secondary, zero word in front",
-            (Some(fd_data::Word::Raw(o)), Some(fd_data::Word::Raw(0))) if (o as i64) <= 0 => "an Itanium header in front",
+            (Some(fd_data::Word::Raw(o)), Some(fd_data::Word::Raw(0))) if (o as i64) <= 0 => {
+                "an Itanium header in front"
+            }
             (_, Some(fd_data::Word::Raw(0))) => "a zero word in front",
             _ => "other",
         };
