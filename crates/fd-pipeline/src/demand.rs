@@ -89,12 +89,13 @@ pub(crate) fn kinds(n: usize, records: &[Option<&DemandRecord>]) -> Vec<KindDema
 /// Per function, whether every caller is known and there is one: the function is not
 /// exported, not an entry point, not the target of a relocated pointer, its address is used as a
 /// value by no function, every function calling it was processed, and it has a direct caller.
-/// Also the call edges (callee, caller, use), sorted.
+/// Also per function the strongest use a caller makes of its result beyond forwarding it, and
+/// the forwarding edges (callee, caller).
 fn callers(
     program: &Program,
     image: &Image,
     records: &[Option<&DemandRecord>],
-) -> (Vec<bool>, Vec<(FuncId, FuncId, Use)>) {
+) -> (Vec<bool>, Vec<Use>, Vec<(FuncId, FuncId)>) {
     let n = program.num_functions();
     let mut open = vec![false; n];
     let mark = |va: u64, open: &mut Vec<bool>| {
@@ -113,8 +114,8 @@ fn callers(
     for slot in image.pointer_slots() {
         mark(slot.target, &mut open);
     }
-    // Per callee: (caller, use).
-    let mut edges: Vec<(FuncId, FuncId, Use)> = Vec::new();
+    let mut forwards: Vec<(FuncId, FuncId)> = Vec::new();
+    let mut level = vec![Use::None; n];
     let mut has_callers = vec![false; n];
     for (caller, record) in records.iter().enumerate() {
         let Some(record) = record else { continue };
@@ -123,7 +124,11 @@ fn callers(
         }
         for &(callee, use_) in record.uses.iter() {
             has_callers[callee.index()] = true;
-            edges.push((callee, FuncId::from_u32(caller as u32), use_));
+            if use_ == Use::Forwarded {
+                forwards.push((callee, FuncId::from_u32(caller as u32)));
+            } else if use_ > Use::Forwarded {
+                level[callee.index()] = level[callee.index()].max(use_);
+            }
         }
     }
     // A function some record is missing for (not processed) leaves its callees open.
@@ -134,9 +139,8 @@ fn callers(
             }
         }
     }
-    edges.sort_unstable();
     let complete = (0..n).map(|f| !open[f] && has_callers[f]).collect();
-    (complete, edges)
+    (complete, level, forwards)
 }
 
 /// The demand of every function (by id) from the records of all of them (`None`: the function
@@ -150,18 +154,14 @@ pub(crate) fn compute(
     records: &[Option<&DemandRecord>],
 ) -> (Vec<ResultDemand>, Vec<bool>) {
     let n = program.num_functions();
-    let (complete, edges) = callers(program, image, records);
+    // Both fixpoints below are of monotone systems: the order of the edges changes only how many
+    // passes they take, not the result.
+    let (complete, mut level, edges) = callers(program, image, records);
     // Uses, to a fixpoint: a forwarding caller passes its own demand on.
-    let mut level = vec![Use::None; n];
-    for &(callee, _, use_) in &edges {
-        if use_ > Use::Forwarded {
-            level[callee.index()] = level[callee.index()].max(use_);
-        }
-    }
     loop {
         let mut changed = false;
-        for &(callee, caller, use_) in &edges {
-            if use_ == Use::Forwarded && level[caller.index()] > level[callee.index()] {
+        for &(callee, caller) in &edges {
+            if level[caller.index()] > level[callee.index()] {
                 level[callee.index()] = level[caller.index()];
                 changed = true;
             }
@@ -174,8 +174,8 @@ pub(crate) fn compute(
     let mut unused: Vec<bool> = (0..n).map(|f| level[f] == Use::None && complete[f]).collect();
     loop {
         let mut changed = false;
-        for &(callee, caller, use_) in &edges {
-            if use_ == Use::Forwarded && unused[callee.index()] && !unused[caller.index()] {
+        for &(callee, caller) in &edges {
+            if unused[callee.index()] && !unused[caller.index()] {
                 unused[callee.index()] = false;
                 changed = true;
             }

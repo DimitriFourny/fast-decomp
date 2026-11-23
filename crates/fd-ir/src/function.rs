@@ -536,22 +536,18 @@ impl Function {
     #[inline]
     pub fn args(&self, inst: Inst) -> &[Inst] {
         let data = &self.insts[inst];
-        match data.op.shape() {
-            Shape::Nullary | Shape::Jump => &[],
-            Shape::Fixed(n) => &data.args[..n as usize],
-            Shape::Branch | Shape::Switch => &data.args[..1],
-            Shape::Variadic => &self.pool[data.args[0].index()..][..data.args[1].index()],
+        match data.op.inline_args() {
+            crate::ops::VARIADIC_ARGS => &self.pool[data.args[0].index()..][..data.args[1].index()],
+            n => &data.args[..usize::from(n)],
         }
     }
 
     #[inline]
     pub fn args_mut(&mut self, inst: Inst) -> &mut [Inst] {
         let data = &mut self.insts[inst];
-        match data.op.shape() {
-            Shape::Nullary | Shape::Jump => &mut [],
-            Shape::Fixed(n) => &mut data.args[..n as usize],
-            Shape::Branch | Shape::Switch => &mut data.args[..1],
-            Shape::Variadic => &mut self.pool[data.args[0].index()..][..data.args[1].index()],
+        match data.op.inline_args() {
+            crate::ops::VARIADIC_ARGS => &mut self.pool[data.args[0].index()..][..data.args[1].index()],
+            n => &mut data.args[..usize::from(n)],
         }
     }
 
