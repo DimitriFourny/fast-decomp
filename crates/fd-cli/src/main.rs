@@ -472,10 +472,13 @@ fn general_help() -> String {
         "fast-decomp: a fast static decompiler for x86-64 PE and ELF images\n\nusage: fast-decomp COMMAND FILE [OPTIONS]\n\ncommands:\n",
     );
     for c in COMMANDS {
-        s.push_str(&format!("  {}\n", c.usage));
+        s.push_str(&format!("  {}\n", c.usage.replace('\n', "\n      ")));
     }
     s.push_str(
-        "\n`fast-decomp COMMAND --help` describes a command. Exit codes: 0 success, 1 the command\n\
+        "\nEvery command that reads FILE also reads its project (docs/PROJECT.md): --project DIR, else\n\
+         FILE.fdproj when it exists; --no-project reads none; --force opens a project made for\n\
+         another build of FILE.\n\
+         \n`fast-decomp COMMAND --help` describes a command. Exit codes: 0 success, 1 the command\n\
          found problems (internal errors, verification failures), 2 bad usage or input.\n",
     );
     s

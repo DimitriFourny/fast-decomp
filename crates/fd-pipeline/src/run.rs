@@ -812,6 +812,7 @@ impl Session {
         // merge found, and whose text did not print it, are printed again with it.
         if with_project {
             let t = fd_core::phase!("run.project");
+            let project_clock = Instant::now();
             let full = Work::Full {
                 verify: options.func.verify,
                 text: options.func.text,
@@ -829,6 +830,8 @@ impl Session {
             };
             let (reran, changed) = self.project_pass(&project_reruns, &inputs, shared)?;
             stats.project_reruns = reran;
+            stats.project_rerun_bytes =
+                project_reruns.iter().map(|(id, _)| self.program().function(*id).code_size()).sum();
             // A text printed again that failed (a checker under `--verify`): its state and
             // diagnostics replace the earlier ones.
             for (id, state, diags) in changed {
@@ -842,6 +845,7 @@ impl Session {
             }
             diagnostics.sort_by_key(|&(id, _)| id);
             drop(t);
+            stats.project_time = project_clock.elapsed();
             let user = crate::project::user_declarations(self, &user_out);
             if !user.is_empty() && takes_types {
                 declarations.insert_str(0, &user);

@@ -499,6 +499,10 @@ pub struct RunStats {
     pub timeline: Vec<Section>,
     /// Functions printed again by the project's pass (`docs/PROJECT.md`, "Anchors").
     pub project_reruns: u64,
+    /// The machine code of those functions, in bytes.
+    pub project_rerun_bytes: u64,
+    /// Wall time of the project's pass (choosing the functions and printing them again).
+    pub project_time: Duration,
 }
 
 /// One wall-clock section of a run (`RunStats::timeline`).
@@ -891,6 +895,15 @@ impl RunStats {
                 c.named_from_tables,
                 c.unnamed,
                 ms(self.strings_time)
+            );
+        }
+        if self.project_reruns > 0 {
+            let _ = writeln!(
+                s,
+                "project: {} functions printed again with the project's structures ({} bytes of code), {:.1} ms",
+                self.project_reruns,
+                self.project_rerun_bytes,
+                ms(self.project_time)
             );
         }
         let _ = writeln!(s, "\nphase                 wall ms");

@@ -361,7 +361,34 @@ ms (best of 5; `types.h` and the records read side by side, the records on sever
 Before the optimizations of this package (one thread, owned tokens, cloned strings): 121 ms.
 Binding it to Godot 43–50 ms; the quick hash 25 ms.
 
-PLACEHOLDER_SCALE
+**Scale** (a synthetic project, `crates/fd-pipeline/examples/synthetic_project.rs`: 50,000 names
+on functions and globals, 5,000 `sig`s whose parameters point to 2,000 structures with 20,000
+members on random functions; Godot `godot-win64.exe` 137,813 functions, node 104,144; 6 threads;
+`tools/heavy -m 6G`, every number from two runs on the same machine):
+
+| | Godot | node |
+| --- | --- | --- |
+| `project init` | 3.5 s | 2.2 s |
+| `export`, no project | 26.44, 26.55 s; peak RSS 1,068, 1,122 MB | 19.46, 19.74 s; 1,100, 1,086 MB |
+| `export`, the project | 29.75, 29.91 s; 1,134, 1,193 MB | 21.55, 18.81 s; 1,093, 1,212 MB |
+| the same, 1 thread | 145.5 s; identical files (137,824) | 90.1 s; identical files (104,155) |
+| `index.tsv` rows with source `user` | 50,000 | 50,000 |
+| `decompile --address` (one function), no project / project | 2.44–2.62 / 2.67–2.70 s | |
+| `annotate func ADDR --comment` (50,000 records already) | 1.53–1.62 s | |
+
+On SQLite (`sqlite-gcc-O2-stripped`) `annotate` takes 58–69 ms.
+
+Where Godot's 3.3 s go (`bench --profile`, with and without `--project`): the project's pass prints
+again 5,684 functions (4.1 %) holding 16.8 MB of the 89.2 MB of code (19 %: the functions that
+share a structure with an anchored value are the large ones), 3.06 s of wall time on 6 threads;
+the first pass costs 4 % more thread time (anchors 0.45 s, the header lines and facts of 50,000
+names), the class types 0.1 s. Over the target of +5 %: the pass prints a function from its bytes
+again; keeping the analysed IR of the functions it may print again, or seeding anchors top-down
+before the run, would cut it (not done). Memory: the loaded project itself holds about 47 MB (its
+state, the typed signatures, the structures), the anchors and the second pass's inputs kept for the
+project's pass the rest (+60 to +100 MB, over the +50 MB target). `decompile` and `annotate`
+spend most of their time in discovery (1.2–1.3 s on Godot); `annotate` needs the function's
+bounds for its fingerprint, so discovery cannot be skipped.
 
 ## 13. What a project change invalidates
 
