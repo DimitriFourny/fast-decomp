@@ -511,10 +511,16 @@ fn general_help() -> String {
         "\nEvery command that reads FILE also reads its project (docs/reference/PROJECT.md): --project DIR, else\n\
          FILE.fdproj when it exists; --no-project reads none; --force opens a project made for\n\
          another build of FILE.\n\
-         \n`fast-decomp COMMAND --help` describes a command. Exit codes: 0 success, 1 the command\n\
-         found problems (internal errors, verification failures), 2 bad usage or input.\n",
+         \n`fast-decomp COMMAND --help` describes a command; `fast-decomp --version` prints the\n\
+         version. Exit codes: 0 success, 1 the command found problems (internal errors,\n\
+         verification failures), 2 bad usage or input.\n",
     );
     s
+}
+
+/// The version line of `--version`: the crate version, nothing else.
+fn version() -> String {
+    format!("fast-decomp {}\n", env!("CARGO_PKG_VERSION"))
 }
 
 fn command_help(c: &Command) -> String {
@@ -530,6 +536,9 @@ fn parse(argv: &[String]) -> Result<Parsed, Failure> {
     let Some(first) = argv.first() else { return Err(usage_error(general_help())) };
     if matches!(first.as_str(), "help" | "--help" | "-h") {
         return Ok(Parsed::Help(general_help()));
+    }
+    if matches!(first.as_str(), "--version" | "-V") {
+        return Ok(Parsed::Help(version()));
     }
     // `project init`, `project check`...: a command of two words.
     let (name, skip) = match (first.as_str(), argv.get(1)) {

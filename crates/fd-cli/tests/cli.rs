@@ -39,6 +39,14 @@ fn s(path: &Path) -> &str {
 }
 
 #[test]
+fn version() {
+    let expected = format!("fast-decomp {}\n", env!("CARGO_PKG_VERSION"));
+    assert_eq!(ok(&["--version"]), expected);
+    assert_eq!(ok(&["-V"]), expected);
+    assert!(ok(&["--help"]).contains("--version"));
+}
+
+#[test]
 fn help_and_usage_errors() {
     let help = ok(&["--help"]);
     for command in

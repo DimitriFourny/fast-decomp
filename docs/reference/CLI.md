@@ -7,7 +7,16 @@ Arguments are parsed by hand (no dependency).
 cargo build --release -p fd-cli          # target/release/fast-decomp
 fast-decomp --help                       # the commands
 fast-decomp export --help                # one command
+fast-decomp --version                    # the version (also -V)
 ```
+
+<!-- output: fast-decomp --version -->
+```
+fast-decomp 0.1.0
+```
+
+`--version` prints the version of the crate the binary was built from, nothing else (no commit
+hash, no build date).
 
 General form: `fast-decomp COMMAND FILE [OPTIONS]`; options may come before or after `FILE`,
 `--flag value` and `--flag=value` are both accepted. Addresses are hexadecimal with `0x` or
