@@ -595,7 +595,8 @@ pub fn looks_like_export(path: &Path) -> bool {
 }
 
 /// `text` with `lines` inserted at the end of its header comment (before its closing line).
-pub(crate) fn with_header_lines(text: &str, lines: &str) -> String {
+/// `text` with `lines` added at the end of its header comment (before its ` */`).
+pub fn with_header_lines(text: &str, lines: &str) -> String {
     match text.find("\n */\n") {
         Some(at) => {
             let mut out = String::with_capacity(text.len() + lines.len());

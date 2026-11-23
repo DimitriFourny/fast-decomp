@@ -75,7 +75,12 @@ impl Sink for HashSink {
         Ok(())
     }
 
-    fn finish(&mut self, _: &Session, _: &[Entry<'_>], _: &[(FuncId, fd_core::Diagnostic)]) -> io::Result<u64> {
+    fn finish(
+        &mut self,
+        _: &Session,
+        _: &[Entry<'_>],
+        _: &[(FuncId, fd_core::Diagnostic)],
+    ) -> io::Result<u64> {
         Ok(0)
     }
 }
@@ -147,6 +152,15 @@ impl Resident {
         let clock = Instant::now();
         let options = Options { keep_names: true, ..options.clone() };
         let session = crate::open(path, &options)?;
+        let mut resident = Resident::with_session(session)?;
+        resident.open_stats.total = clock.elapsed();
+        Ok(resident)
+    }
+
+    /// Analyses the whole program of an open session (a one-shot command's exact text). The
+    /// session should keep its names (`Options::keep_names`) when the project will change.
+    pub fn with_session(session: Session) -> Result<Resident, Error> {
+        let clock = Instant::now();
         let n = session.program().num_functions();
         let mut sink = HashSink {
             texts: (0..n).map(|_| AtomicU64::new(0)).collect(),
@@ -213,7 +227,8 @@ impl Resident {
     }
 
     fn record_bytes(&self) -> u64 {
-        let first: usize = self.kept.anchor_records.iter().filter_map(OnceLock::get).map(AnchorRecord::bytes).sum();
+        let first: usize =
+            self.kept.anchor_records.iter().filter_map(OnceLock::get).map(AnchorRecord::bytes).sum();
         let last: usize = self.kept.text_records.iter().flatten().map(AnchorRecord::bytes).sum();
         (first + last) as u64
     }
@@ -222,7 +237,9 @@ impl Resident {
     fn text_record(&self, f: usize) -> Option<&AnchorRecord> {
         match self.kept.text_records.get(f) {
             Some(Some(r)) => Some(r),
-            _ if self.kept.same_record.get(f).copied().unwrap_or(false) => self.kept.anchor_records.get(f)?.get(),
+            _ if self.kept.same_record.get(f).copied().unwrap_or(false) => {
+                self.kept.anchor_records.get(f)?.get()
+            }
             _ => None,
         }
     }
@@ -264,7 +281,8 @@ impl Resident {
             for &f in schedule.unit_members(u) {
                 let Some(record) = self.kept.anchor_records[f.index()].get() else { continue };
                 gather(f, &self.anchors, &mut callees);
-                let input = crate::project::AnchorInput { id: f, record, extra: &[], callees: &callees, classes };
+                let input =
+                    crate::project::AnchorInput { id: f, record, extra: &[], callees: &callees, classes };
                 crate::project::anchor_views(bound, &input, &mut out, &mut conflicts, &mut published);
                 let _ = self.anchors[f.index()].set(published.clone().into_boxed_slice());
             }
@@ -341,13 +359,20 @@ impl Resident {
     /// project has records about.
     fn own_keys(&self) -> Vec<(FuncId, u64)> {
         let Some(bound) = self.session.project() else { return Vec::new() };
-        bound.funcs().map(|(id, _)| (id, invalidate::own_key(&self.session, &self.fingerprints, id))).collect()
+        bound
+            .funcs()
+            .map(|(id, _)| (id, invalidate::own_key(&self.session, &self.fingerprints, id)))
+            .collect()
     }
 
     /// Shows `project` (or none) from now on: rebinds it, recomputes what depends on what
     /// changed (the names, the class types, the anchors and the project pass), and marks the
     /// texts that may have changed (`changes_since` confirms them).
-    pub fn set_project(&mut self, project: Option<std::sync::Arc<fd_project::Project>>, unverified: bool) -> Update {
+    pub fn set_project(
+        &mut self,
+        project: Option<std::sync::Arc<fd_project::Project>>,
+        unverified: bool,
+    ) -> Update {
         let clock = Instant::now();
         let old = self.session.project().map(|b| b.project.clone());
         let diff = invalidate::diff(old.as_deref(), project.as_deref());
@@ -355,8 +380,10 @@ impl Resident {
         let old_own = self.own_keys();
         let old_store = self.store_key;
         // The types: fingerprints of the new store's structures.
-        let fingerprints = project.as_ref().map(|p| invalidate::record_fingerprints(&p.types)).unwrap_or_default();
-        let store_key = project.as_ref().map_or(0, |p| invalidate::store_fingerprint(&p.types, &fingerprints));
+        let fingerprints =
+            project.as_ref().map(|p| invalidate::record_fingerprints(&p.types)).unwrap_or_default();
+        let store_key =
+            project.as_ref().map_or(0, |p| invalidate::store_fingerprint(&p.types, &fingerprints));
         let has_records = project.as_ref().is_some_and(|p| !p.types.records.is_empty());
         let types = diff.types || old_store != store_key || had_records != has_records;
         self.session.rebind_project(project, unverified, diff.names, types);
@@ -439,6 +466,17 @@ impl Resident {
 
     /// Prints function `id` as a full export does, on `worker`.
     pub fn render<'w>(&self, id: FuncId, worker: &'w mut Worker, text: TextOptions) -> Rendered<'w> {
+        self.render_with(id, worker, &crate::FuncOptions { verify: None, text })
+    }
+
+    /// [`render`](Self::render) with the checkers of `--verify` when `options` asks for them.
+    pub fn render_with<'w>(
+        &self,
+        id: FuncId,
+        worker: &'w mut Worker,
+        options: &crate::FuncOptions,
+    ) -> Rendered<'w> {
+        let text = options.text;
         let view = self.session.view();
         let data = DataCtx::new(&self.session, &view);
         let f = id.index();
@@ -462,7 +500,7 @@ impl Resident {
             anchors: Some(&self.anchors),
             anchor_records: None,
         };
-        let work = Work::Full { verify: None, text, demand, declarations: true };
+        let work = Work::Full { verify: options.verify, text, demand, declarations: true };
         let output = worker.run(&self.session, id, work, Some(callees), data, &mut |_| {});
         let mut lines = String::new();
         let entry = self.session.program().function(id).entry().0;
@@ -474,7 +512,7 @@ impl Resident {
         } else {
             crate::sink::with_header_lines(output.text, &lines)
         };
-        if text == TextOptions::default() {
+        if text == TextOptions::default() && options.verify.is_none() {
             let lines_hash = if lines.is_empty() { 0 } else { text_hash(&lines) };
             self.note_text(f, combine(text_hash(output.text), lines_hash));
         }

@@ -90,7 +90,8 @@ fn project_fixture(dir: &Path) -> Option<PathBuf> {
 }
 
 fn run(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new(env!("CARGO_BIN_EXE_fast-decomp")).current_dir(dir).args(args).output().expect("run");
+    let out =
+        Command::new(env!("CARGO_BIN_EXE_fast-decomp")).current_dir(dir).args(args).output().expect("run");
     assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8(out.stdout).expect("UTF-8")
 }
@@ -107,7 +108,9 @@ fn assert_session_equals_export(dir: &Path, client: &mut Client, binary: &str, l
     for chunk in rows.chunks(64) {
         let requests: Vec<String> = chunk
             .iter()
-            .map(|r| format!(r#"{{"op":"decompile","address":"{}","facts":false,"max_bytes":2000000}}"#, r[0]))
+            .map(|r| {
+                format!(r#"{{"op":"decompile","address":"{}","facts":false,"max_bytes":2000000}}"#, r[0])
+            })
             .collect();
         let result = client.ok(&format!(r#"{{"op":"batch","requests":[{}]}}"#, requests.join(",")));
         let Some(Json::Array(responses)) = result.get("responses") else { panic!("no responses") };
@@ -153,7 +156,9 @@ fn every_operation_answers_and_errors_are_structured() {
     let window = c.ok(&format!(r#"{{"op":"decompile","address":"{addr}","max_bytes":256}}"#));
     assert_eq!(window.get("truncated"), Some(&Json::Bool(true)));
     let off = window.get("next_offset").and_then(Json::as_u64).expect("next_offset");
-    let rest = c.ok(&format!(r#"{{"op":"decompile","address":"{addr}","max_bytes":2000000,"offset":{off},"facts":false}}"#));
+    let rest = c.ok(&format!(
+        r#"{{"op":"decompile","address":"{addr}","max_bytes":2000000,"offset":{off},"facts":false}}"#
+    ));
     assert_eq!(format!("{}{}", str_of(&window, "text"), str_of(&rest, "text")), str_of(&text, "text"));
     c.ok(&format!(r#"{{"op":"disasm","function":"{addr}"}}"#));
     c.ok(r#"{"op":"xrefs","function":"list_sum"}"#);
@@ -223,9 +228,16 @@ fn annotations_through_the_session_and_behind_its_back() {
     let reply = c.ok(&format!(
         r#"{{"op":"annotate","records":[{{"func":"{addr}","name":"sum_keys"}},{{"func":"{addr}","comment":"adds the keys"}}]}}"#
     ));
-    assert_eq!(reply.get("result").and_then(|r| r.get("written")).and_then(Json::as_u64), Some(2), "{}", show(&reply));
+    assert_eq!(
+        reply.get("result").and_then(|r| r.get("written")).and_then(Json::as_u64),
+        Some(2),
+        "{}",
+        show(&reply)
+    );
     c.ok(r#"{"op":"annotate","types":"struct Node { int32_t key; int32_t flags; struct Node *next; };"}"#);
-    c.ok(&format!(r#"{{"op":"annotate","record":{{"func":"{addr}","sig":"int32_t sum_keys(struct Node *head)"}}}}"#));
+    c.ok(&format!(
+        r#"{{"op":"annotate","record":{{"func":"{addr}","sig":"int32_t sum_keys(struct Node *head)"}}}}"#
+    ));
     // A refused record: the reason, the closest key.
     let refused = c.ok(&format!(r#"{{"op":"annotate","record":{{"func":"{addr}","nmae":"x"}}}}"#));
     let result = refused.get("result").expect("result");
@@ -241,11 +253,14 @@ fn annotations_through_the_session_and_behind_its_back() {
     let proj = dir.join("prog.fdproj");
     let types = std::fs::read_to_string(proj.join("types.h")).expect("types.h");
     std::fs::write(proj.join("types.h"), types.replace("int32_t key;", "int32_t value;")).expect("write");
-    let mut file = std::fs::OpenOptions::new().append(true).open(proj.join("annotations.jsonl")).expect("open");
+    let mut file =
+        std::fs::OpenOptions::new().append(true).open(proj.join("annotations.jsonl")).expect("open");
     writeln!(file, r#"{{"func":"{addr}","comment":"edited by hand"}}"#).expect("append");
     drop(file);
     let text = c.ok(r#"{"op":"decompile","function":"sum_keys"}"#);
-    assert!(str_of(&text, "text").contains("head->value") && str_of(&text, "text").contains("edited by hand"));
+    assert!(
+        str_of(&text, "text").contains("head->value") && str_of(&text, "text").contains("edited by hand")
+    );
     assert_session_equals_export(&dir, &mut c, "prog", "edited");
     // A one-shot command and the session share the project directory.
     run(&dir, &["annotate", "prog", "func", &addr, "--name", "sum_values"]);
@@ -261,7 +276,14 @@ fn session_texts_equal_the_export_files_on_the_corpus() {
         eprintln!("skipped: FD_CORPUS is not set");
         return;
     };
-    for name in ["small/m-gcc-O2", "small/m-pe-O2.exe", "small/cpp-gcc-O2", "bin/sqlite-gcc-O2", "bin/sqlite-pe-O2.exe", "bin/lua-gcc-O2"] {
+    for name in [
+        "small/m-gcc-O2",
+        "small/m-pe-O2.exe",
+        "small/cpp-gcc-O2",
+        "bin/sqlite-gcc-O2",
+        "bin/sqlite-pe-O2.exe",
+        "bin/lua-gcc-O2",
+    ] {
         let dir = scratch(&name.replace('/', "-"));
         let file = Path::new(name).file_name().expect("name").to_string_lossy().into_owned();
         std::fs::copy(Path::new(&corpus).join(name), dir.join(&file)).expect("copy");
@@ -301,12 +323,16 @@ fn mcp_conformance_of_both_eras() {
     let Some(_) = project_fixture(&dir) else { return };
     // The handshake era.
     let mut c = Client::start(&dir, &["mcp", "prog", "--jobs", "2"]);
-    for (requested, answered) in [("2025-11-25", "2025-11-25"), ("2025-06-18", "2025-06-18"), ("2099-01-01", "2025-11-25")] {
+    for (requested, answered) in
+        [("2025-11-25", "2025-11-25"), ("2025-06-18", "2025-06-18"), ("2099-01-01", "2025-11-25")]
+    {
         let init = rpc_result(
             &mut c,
             1,
             "initialize",
-            &format!(r#"{{"protocolVersion":"{requested}","capabilities":{{}},"clientInfo":{{"name":"t","version":"1"}}}}"#),
+            &format!(
+                r#"{{"protocolVersion":"{requested}","capabilities":{{}},"clientInfo":{{"name":"t","version":"1"}}}}"#
+            ),
         );
         assert_eq!(str_of(&init, "protocolVersion"), answered);
         assert!(init.get("capabilities").and_then(|c| c.get("tools")).is_some());
@@ -319,7 +345,9 @@ fn mcp_conformance_of_both_eras() {
     let list = rpc_result(&mut c, 3, "tools/list", "{}");
     let Some(Json::Array(tools)) = list.get("tools") else { panic!() };
     let names: Vec<&str> = tools.iter().map(|t| str_of(t, "name")).collect();
-    for tool in ["decompile", "functions", "xrefs", "strings", "annotate", "changes_since", "callers", "common_refs"] {
+    for tool in
+        ["decompile", "functions", "xrefs", "strings", "annotate", "changes_since", "callers", "common_refs"]
+    {
         assert!(names.contains(&tool), "{tool} is no tool: {names:?}");
     }
     for t in tools {
@@ -329,13 +357,15 @@ fn mcp_conformance_of_both_eras() {
         let name = str_of(t, "name");
         assert!(name.len() <= 128 && name.chars().all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c)));
     }
-    let call = rpc_result(&mut c, 4, "tools/call", r#"{"name":"decompile","arguments":{"function":"list_sum"}}"#);
+    let call =
+        rpc_result(&mut c, 4, "tools/call", r#"{"name":"decompile","arguments":{"function":"list_sum"}}"#);
     assert_eq!(call.get("isError"), Some(&Json::Bool(false)));
     let Some(Json::Array(content)) = call.get("content") else { panic!() };
     assert!(str_of(&content[0], "text").contains("list_sum"));
     assert!(call.get("structuredContent").and_then(|s| s.get("signature")).is_some());
     // A tool error the model can correct; protocol errors for what it cannot.
-    let call = rpc_result(&mut c, 5, "tools/call", r#"{"name":"decompile","arguments":{"function":"nope_nope"}}"#);
+    let call =
+        rpc_result(&mut c, 5, "tools/call", r#"{"name":"decompile","arguments":{"function":"nope_nope"}}"#);
     assert_eq!(call.get("isError"), Some(&Json::Bool(true)));
     assert_eq!(rpc_error(&mut c, 6, "tools/call", r#"{"name":"no_such_tool","arguments":{}}"#), -32602);
     assert_eq!(rpc_error(&mut c, 7, "tools/call", r#"{"arguments":{}}"#), -32602);
@@ -366,4 +396,53 @@ fn mcp_conformance_of_both_eras() {
     let no_caps = r#"{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}"#;
     assert_eq!(rpc_error(&mut c, 13, "tools/list", no_caps), -32602);
     c.finish();
+}
+
+#[test]
+fn one_shot_commands_print_the_export_text_or_say_they_do_not() {
+    let dir = scratch("one-shot");
+    let Some(_) = project_fixture(&dir) else { return };
+    run(&dir, &["project", "init", "prog"]);
+    let addr = {
+        let mut c = Client::start(&dir, &["serve", "prog"]);
+        let text = c.ok(r#"{"op":"decompile","function":"list_sum"}"#);
+        let addr = str_of(&text, "address").to_string();
+        c.ok(
+            r#"{"op":"annotate","types":"struct Node { int32_t key; int32_t flags; struct Node *next; };"}"#,
+        );
+        c.ok(&format!(
+            r#"{{"op":"annotate","record":{{"func":"{addr}","sig":"int32_t list_sum(struct Node *head)"}}}}"#
+        ));
+        c.finish();
+        addr
+    };
+    let full = dir.join("full");
+    run(&dir, &["export", "prog", "--out", full.to_str().expect("path")]);
+    let index = std::fs::read_to_string(full.join("index.tsv")).expect("index");
+    for row in index.lines().skip(1).map(|l| l.split('\t').collect::<Vec<_>>()) {
+        let expected = std::fs::read_to_string(full.join(row[4])).expect("file");
+        // Small images: exact by default, and with --exact.
+        assert_eq!(run(&dir, &["decompile", "prog", "--address", row[0]]), expected, "{}", row[0]);
+        assert_eq!(run(&dir, &["decompile", "prog", "--address", row[0], "--exact"]), expected);
+        let local = run(&dir, &["decompile", "prog", "--address", row[0], "--local"]);
+        assert!(local.contains(" * text: local (this function and its callees only)"), "{local}");
+    }
+    let json = run(&dir, &["decompile", "prog", "--address", &addr, "--json"]);
+    assert!(json.contains("\"exact\": true"), "{json}");
+    // export --name: the selection's files are the full export's.
+    let part = dir.join("part");
+    run(&dir, &["export", "prog", "--out", part.to_str().expect("path"), "--name", "list_"]);
+    let mut compared = 0;
+    for row in index.lines().skip(1).map(|l| l.split('\t').collect::<Vec<_>>()) {
+        if let Ok(text) = std::fs::read_to_string(part.join(row[4])) {
+            assert_eq!(text, std::fs::read_to_string(full.join(row[4])).expect("file"), "{}", row[4]);
+            compared += 1;
+        }
+    }
+    assert!(compared >= 2, "{compared} files of the selection");
+    let local = dir.join("local");
+    run(&dir, &["export", "prog", "--out", local.to_str().expect("path"), "--name", "list_", "--local"]);
+    let listed = std::fs::read_to_string(local.join("index.tsv")).expect("index");
+    let first = listed.lines().nth(1).expect("a row").split('\t').nth(4).expect("file").to_string();
+    assert!(std::fs::read_to_string(local.join(first)).expect("file").contains(" * text: local"));
 }

@@ -133,13 +133,18 @@ fn project_reruns(
     reruns_of(&component, user_out.len(), &views, &printed)
 }
 
+/// Per function, calls its argument with the tags of its last text's views; `false`: no record.
+pub(crate) type ViewTags<'a> = dyn Fn(usize, &mut dyn FnMut(Tag)) -> bool + 'a;
+/// Per function, the tags its last text printed as a project's structure.
+pub(crate) type PrintedTags<'a> = dyn Fn(usize, &mut Vec<(Tag, RecordId)>) + 'a;
+
 /// [`project_reruns`] from its inputs: the merge's components, per function the tags of its last
 /// text's views (`false`: no record) and the tags that text printed as a project structure.
 pub(crate) fn reruns_of(
     component: &rustc_hash::FxHashMap<Tag, u32>,
     n: usize,
-    views: &dyn Fn(usize, &mut dyn FnMut(Tag)) -> bool,
-    printed: &dyn Fn(usize, &mut Vec<(Tag, RecordId)>),
+    views: &ViewTags<'_>,
+    printed: &PrintedTags<'_>,
 ) -> Vec<(FuncId, Vec<(Tag, RecordId)>)> {
     use rustc_hash::FxHashMap;
     // Component → the one structure the texts printed it as (`None`: two disagree).

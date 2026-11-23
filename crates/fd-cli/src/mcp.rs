@@ -86,7 +86,9 @@ fn tools() -> String {
             out.push(']');
         }
         let read_only = !matches!(op.name, "annotate" | "project_init");
-        out.push_str(&format!(r#"}},"annotations":{{"readOnlyHint":{read_only},"idempotentHint":{read_only}}}}}"#));
+        out.push_str(&format!(
+            r#"}},"annotations":{{"readOnlyHint":{read_only},"idempotentHint":{read_only}}}}}"#
+        ));
     }
     out.push(']');
     out
@@ -137,7 +139,14 @@ impl Mcp {
     fn message(&mut self, line: &str) -> Option<String> {
         let message = match pjson::parse(line) {
             Ok(m) => m,
-            Err(e) => return Some(error(None, -32700, &format!("Parse error at byte {}: {}", e.offset, e.message), None)),
+            Err(e) => {
+                return Some(error(
+                    None,
+                    -32700,
+                    &format!("Parse error at byte {}: {}", e.offset, e.message),
+                    None,
+                ));
+            }
         };
         let id = message.get("id").filter(|i| matches!(i, Json::String(_) | Json::Number(_)));
         let Some(method) = message.get("method").and_then(Json::as_str) else {
@@ -173,7 +182,12 @@ impl Mcp {
                     return Some(error(Some(id), -32022, "Unsupported protocol version", Some(&data)));
                 }
                 if requested == MODERN && meta.and_then(|m| m.get(CAPABILITIES_KEY)).is_none() {
-                    return Some(error(Some(id), -32602, &format!("Invalid params: _meta needs {CAPABILITIES_KEY}"), None));
+                    return Some(error(
+                        Some(id),
+                        -32602,
+                        &format!("Invalid params: _meta needs {CAPABILITIES_KEY}"),
+                        None,
+                    ));
                 }
                 requested == MODERN
             }
@@ -315,7 +329,12 @@ pub(crate) fn cmd_mcp(args: &Args) -> Result<ExitCode, Failure> {
         };
         if let Some(reply) = reply {
             let mut out = stdout.lock();
-            if out.write_all(reply.as_bytes()).and_then(|_| out.write_all(b"\n")).and_then(|_| out.flush()).is_err() {
+            if out
+                .write_all(reply.as_bytes())
+                .and_then(|_| out.write_all(b"\n"))
+                .and_then(|_| out.flush())
+                .is_err()
+            {
                 break;
             }
         }

@@ -888,7 +888,8 @@ impl Worker {
             return;
         }
         let _t = fd_core::phase!("types.project");
-        self.anchor_record = crate::project::AnchorRecord::of(&self.func, &self.facts.interface, &self.facts.types);
+        self.anchor_record =
+            crate::project::AnchorRecord::of(&self.func, &self.facts.interface, &self.facts.types);
         self.anchored = true;
         if let Some(records) = capture
             && let Some(cell) = records.get(id.index())

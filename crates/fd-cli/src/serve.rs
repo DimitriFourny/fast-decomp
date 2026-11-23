@@ -72,8 +72,10 @@ const FUNCTION: Param = p(
 const ADDRESS: Param = p("address", Kind::Address, "the function by an address anywhere inside it");
 const LIMIT_P: Param = p("limit", Kind::Int, "rows to return (default 100, at most 5000)");
 const CURSOR: Param = p("cursor", Kind::Str, "the `next` of the previous page");
-const MAX_BYTES: Param = p("max_bytes", Kind::Int, "bytes of text to return (default 60000, at most 2000000)");
-const OFFSET: Param = p("offset", Kind::Int, "byte offset in the text to start from: the `next_offset` of the previous answer");
+const MAX_BYTES: Param =
+    p("max_bytes", Kind::Int, "bytes of text to return (default 60000, at most 2000000)");
+const OFFSET: Param =
+    p("offset", Kind::Int, "byte offset in the text to start from: the `next_offset` of the previous answer");
 
 pub(crate) const OPS: &[Op] = &[
     Op {
@@ -87,10 +89,22 @@ pub(crate) const OPS: &[Op] = &[
         about: "Functions by address, with name, C name, demangled name, name source, source file, flags and caller count. Filters combine: name (substring of any name form), regex (on any name form), source (source file substring), class (functions holding a slot of, or constructing/destroying, classes whose name contains it), flag. Paged.",
         params: &[
             p("name", Kind::Str, "keep names containing this, in any form, ignoring case"),
-            p("regex", Kind::Str, "keep names matching this regular expression (any form; `(?i)` ignores case)"),
+            p(
+                "regex",
+                Kind::Str,
+                "keep names matching this regular expression (any form; `(?i)` ignores case)",
+            ),
             p("source", Kind::Str, "keep functions whose reporter calls name a source file containing this"),
-            p("class", Kind::Str, "keep methods, constructors and destructors of classes whose name contains this"),
-            p("flag", Kind::Str, "keep functions with this discovery flag (noreturn, import-thunk, unresolved-jump, ...)"),
+            p(
+                "class",
+                Kind::Str,
+                "keep methods, constructors and destructors of classes whose name contains this",
+            ),
+            p(
+                "flag",
+                Kind::Str,
+                "keep functions with this discovery flag (noreturn, import-thunk, unresolved-jump, ...)",
+            ),
             LIMIT_P,
             CURSOR,
         ],
@@ -139,12 +153,20 @@ pub(crate) const OPS: &[Op] = &[
     Op {
         name: "globals",
         about: "Globals the code uses: address, name, section, size, widths, access, functions, demangled. Paged.",
-        params: &[p("name", Kind::Str, "keep globals whose name contains this (ignoring case)"), LIMIT_P, CURSOR],
+        params: &[
+            p("name", Kind::Str, "keep globals whose name contains this (ignoring case)"),
+            LIMIT_P,
+            CURSOR,
+        ],
     },
     Op {
         name: "classes",
         about: "C++ classes: id, name, hierarchy, bases, tables, slots, size, constructors, destructors. Paged.",
-        params: &[p("name", Kind::Str, "keep classes whose name contains this (ignoring case)"), LIMIT_P, CURSOR],
+        params: &[
+            p("name", Kind::Str, "keep classes whose name contains this (ignoring case)"),
+            LIMIT_P,
+            CURSOR,
+        ],
     },
     Op {
         name: "class",
@@ -157,7 +179,11 @@ pub(crate) const OPS: &[Op] = &[
     Op {
         name: "vtables",
         about: "Virtual function tables: table, class, evidence, slot, function, name, installers. Paged.",
-        params: &[p("class", Kind::Str, "keep tables whose class contains this (ignoring case)"), LIMIT_P, CURSOR],
+        params: &[
+            p("class", Kind::Str, "keep tables whose class contains this (ignoring case)"),
+            LIMIT_P,
+            CURSOR,
+        ],
     },
     Op {
         name: "callers",
@@ -254,18 +280,21 @@ impl<'a> Params<'a> {
     fn str(&self, key: &str) -> Result<Option<&'a str>, OpError> {
         match self.get(key) {
             None => Ok(None),
-            Some(v) => v.as_str().map(Some).ok_or_else(|| bad("bad-param", format!("`{key}`: a string, not {}", v.describe()))),
+            Some(v) => v
+                .as_str()
+                .map(Some)
+                .ok_or_else(|| bad("bad-param", format!("`{key}`: a string, not {}", v.describe()))),
         }
     }
 
     fn uint(&self, key: &str) -> Result<Option<u64>, OpError> {
         match self.get(key) {
             None => Ok(None),
-            Some(v) => v
-                .as_u64()
-                .or_else(|| v.as_str().and_then(crate::parse_number))
-                .map(Some)
-                .ok_or_else(|| bad("bad-param", format!("`{key}`: a non-negative integer, not {}", v.describe()))),
+            Some(v) => {
+                v.as_u64().or_else(|| v.as_str().and_then(crate::parse_number)).map(Some).ok_or_else(|| {
+                    bad("bad-param", format!("`{key}`: a non-negative integer, not {}", v.describe()))
+                })
+            }
         }
     }
 
@@ -280,11 +309,14 @@ impl<'a> Params<'a> {
     fn address(&self, key: &str) -> Result<Option<u64>, OpError> {
         match self.get(key) {
             None => Ok(None),
-            Some(v) => v
-                .as_u64()
-                .or_else(|| v.as_str().and_then(crate::parse_number))
-                .map(Some)
-                .ok_or_else(|| bad("bad-param", format!("`{key}`: an address such as \"0x401000\", not {}", v.describe()))),
+            Some(v) => {
+                v.as_u64().or_else(|| v.as_str().and_then(crate::parse_number)).map(Some).ok_or_else(|| {
+                    bad(
+                        "bad-param",
+                        format!("`{key}`: an address such as \"0x401000\", not {}", v.describe()),
+                    )
+                })
+            }
         }
     }
 
@@ -295,7 +327,9 @@ impl<'a> Params<'a> {
     fn cursor(&self) -> Result<usize, OpError> {
         match self.str("cursor")? {
             None => Ok(0),
-            Some(c) => c.parse().map_err(|_| bad("bad-param", format!("`cursor`: `{c}` is no cursor this session gave"))),
+            Some(c) => c
+                .parse()
+                .map_err(|_| bad("bad-param", format!("`cursor`: `{c}` is no cursor this session gave"))),
         }
     }
 }
@@ -315,12 +349,18 @@ fn check_params(op: &Op, params: &Json) -> Result<(), OpError> {
                 .unwrap_or_default();
             return Err(bad(
                 "bad-param",
-                format!("`{}` takes no parameter `{key}`{hint}; it takes: {}", op.name, if known.is_empty() { "none".to_string() } else { known.join(", ") }),
+                format!(
+                    "`{}` takes no parameter `{key}`{hint}; it takes: {}",
+                    op.name,
+                    if known.is_empty() { "none".to_string() } else { known.join(", ") }
+                ),
             ));
         };
         let fits = match (param.kind, value) {
             (_, Json::Null) => true,
-            (Kind::Str, Json::String(_)) | (Kind::Bool, Json::Bool(_)) | (Kind::Object, Json::Object(_)) => true,
+            (Kind::Str, Json::String(_)) | (Kind::Bool, Json::Bool(_)) | (Kind::Object, Json::Object(_)) => {
+                true
+            }
             (Kind::Array, Json::Array(_)) => true,
             (Kind::Int, Json::Number(_)) => true,
             (Kind::Int | Kind::Address, Json::String(s)) => crate::parse_number(s).is_some(),
@@ -328,7 +368,10 @@ fn check_params(op: &Op, params: &Json) -> Result<(), OpError> {
             _ => false,
         };
         if !fits {
-            return Err(bad("bad-param", format!("`{key}` of `{}`: {}, not {}", op.name, kind_name(param.kind), value.describe())));
+            return Err(bad(
+                "bad-param",
+                format!("`{key}` of `{}`: {}, not {}", op.name, kind_name(param.kind), value.describe()),
+            ));
         }
     }
     for param in op.params.iter().filter(|p| p.required) {
@@ -367,10 +410,18 @@ fn write_page_end(j: &mut JsonWriter, total: usize, next: Option<String>) {
 
 /// Rows of a tab-separated listing (its first line the header) as JSON objects with the
 /// header's column names; `-` is `null`.
-fn tsv_rows(j: &mut JsonWriter, key: &str, tsv: &str, keep: &dyn Fn(&[&str], &[&str]) -> bool, start: usize, limit: usize) {
+fn tsv_rows(
+    j: &mut JsonWriter,
+    key: &str,
+    tsv: &str,
+    keep: &dyn Fn(&[&str], &[&str]) -> bool,
+    start: usize,
+    limit: usize,
+) {
     let mut lines = tsv.lines();
     let header: Vec<&str> = lines.next().unwrap_or("").split('\t').collect();
-    let rows: Vec<Vec<&str>> = lines.map(|l| l.split('\t').collect::<Vec<_>>()).filter(|r| keep(&header, r)).collect();
+    let rows: Vec<Vec<&str>> =
+        lines.map(|l| l.split('\t').collect::<Vec<_>>()).filter(|r| keep(&header, r)).collect();
     let (range, next) = page(rows.len(), start, limit);
     j.array_field(key);
     for row in &rows[range] {
@@ -475,7 +526,10 @@ impl Server {
             args.file,
             resident.session().program().num_functions(),
             clock.elapsed().as_secs_f64(),
-            resident.session().project().map_or(String::new(), |b| format!(", project {}", b.project.dir.display()))
+            resident
+                .session()
+                .project()
+                .map_or(String::new(), |b| format!(", project {}", b.project.dir.display()))
         );
         let stamp = stamp(&dir);
         Ok(Server { resident, file: args.file.clone(), dir, force: args.has("--force"), stamp, sha256: None })
@@ -589,7 +643,10 @@ impl Server {
                 Err(fd_pipeline::SelectError::Ambiguous(ids)) => {
                     let mut e = bad(
                         "ambiguous",
-                        format!("{} functions are named `{name}`: choose one by its address or C name", ids.len()),
+                        format!(
+                            "{} functions are named `{name}`: choose one by its address or C name",
+                            ids.len()
+                        ),
                     );
                     e.detail = Some(candidates(session, &ids));
                     Err(e)
@@ -608,7 +665,9 @@ impl Server {
                     let mut e = bad(
                         "not-found",
                         if similar.is_empty() {
-                            format!("no function is named `{name}` (functions with `name` or `regex` searches names)")
+                            format!(
+                                "no function is named `{name}` (functions with `name` or `regex` searches names)"
+                            )
                         } else {
                             format!("no function is named `{name}`; `candidates` lists names containing it")
                         },
@@ -741,14 +800,22 @@ impl Server {
                     || names.symbol_ident(Va(va)) == Some(name)
                     || name.strip_prefix("g_").and_then(|h| u64::from_str_radix(h, 16).ok()) == Some(va)
             })
-            .ok_or_else(|| bad("not-found", format!("no global is named `{name}` (globals with `name` searches them)")))
+            .ok_or_else(|| {
+                bad("not-found", format!("no global is named `{name}` (globals with `name` searches them)"))
+            })
     }
 
     fn xrefs(&self, j: &mut JsonWriter, params: &Params<'_>) -> Result<(), OpError> {
         let session = self.session();
-        let given = ["address", "function", "string", "class", "global"].iter().filter(|k| params.get(k).is_some()).count();
+        let given = ["address", "function", "string", "class", "global"]
+            .iter()
+            .filter(|k| params.get(k).is_some())
+            .count();
         if given != 1 {
-            return Err(bad("bad-param", "give exactly one of `address`, `function`, `string`, `class` and `global`"));
+            return Err(bad(
+                "bad-param",
+                "give exactly one of `address`, `function`, `string`, `class` and `global`",
+            ));
         }
         let query = if let Some(va) = params.address("address")? {
             fd_pipeline::XrefQuery::Address(va)
@@ -767,7 +834,14 @@ impl Server {
         let mut buffer = Vec::new();
         fd_pipeline::write_xref_report(&mut buffer, session, &view, index, query)
             .map_err(|e| failed("internal", e.to_string()))?;
-        tsv_rows(j, "xrefs", &String::from_utf8_lossy(&buffer), &|_, _| true, params.cursor()?, params.limit()?);
+        tsv_rows(
+            j,
+            "xrefs",
+            &String::from_utf8_lossy(&buffer),
+            &|_, _| true,
+            params.cursor()?,
+            params.limit()?,
+        );
         Ok(())
     }
 
@@ -791,11 +865,13 @@ impl Server {
     fn globals(&self, j: &mut JsonWriter, params: &Params<'_>) -> Result<(), OpError> {
         let index = self.index()?;
         let mut buffer = Vec::new();
-        fd_pipeline::write_globals_tsv(&mut buffer, self.session(), index).map_err(|e| failed("internal", e.to_string()))?;
+        fd_pipeline::write_globals_tsv(&mut buffer, self.session(), index)
+            .map_err(|e| failed("internal", e.to_string()))?;
         let name = params.str("name")?.map(str::to_lowercase);
         let keep = |header: &[&str], row: &[&str]| {
             name.as_ref().is_none_or(|n| {
-                column(header, row, "name").to_lowercase().contains(n) || column(header, row, "demangled").to_lowercase().contains(n)
+                column(header, row, "name").to_lowercase().contains(n)
+                    || column(header, row, "demangled").to_lowercase().contains(n)
             })
         };
         tsv_rows(j, "globals", &String::from_utf8_lossy(&buffer), &keep, params.cursor()?, params.limit()?);
@@ -806,12 +882,24 @@ impl Server {
         let session = self.session();
         let ids = fd_pipeline::matching_classes(session, params.str("name")?);
         let mut buffer = Vec::new();
-        fd_pipeline::write_class_list(&mut buffer, session, &ids, false).map_err(|e| failed("internal", e.to_string()))?;
-        tsv_rows(j, "classes", &String::from_utf8_lossy(&buffer), &|_, _| true, params.cursor()?, params.limit()?);
+        fd_pipeline::write_class_list(&mut buffer, session, &ids, false)
+            .map_err(|e| failed("internal", e.to_string()))?;
+        tsv_rows(
+            j,
+            "classes",
+            &String::from_utf8_lossy(&buffer),
+            &|_, _| true,
+            params.cursor()?,
+            params.limit()?,
+        );
         Ok(())
     }
 
-    fn class_id(&self, name: Option<&str>, id: Option<u64>) -> Result<fd_pipeline::fd_classes::ClassId, OpError> {
+    fn class_id(
+        &self,
+        name: Option<&str>,
+        id: Option<u64>,
+    ) -> Result<fd_pipeline::fd_classes::ClassId, OpError> {
         crate::select_class(self.session(), name, id).map_err(|f| OpError {
             code: if f.message.contains("classes are named") { "ambiguous" } else { "not-found" },
             message: f.message,
@@ -828,7 +916,8 @@ impl Server {
         let class = self.class_id(name, id)?;
         let session = self.session();
         let mut buffer = Vec::new();
-        fd_pipeline::write_class_page(&mut buffer, session, class).map_err(|e| failed("internal", e.to_string()))?;
+        fd_pipeline::write_class_page(&mut buffer, session, class)
+            .map_err(|e| failed("internal", e.to_string()))?;
         j.u64_field("id", u64::from(class.0));
         j.str_field("name", &session.class_index().class(class).name);
         j.str_field("text", &String::from_utf8_lossy(&buffer));
@@ -840,9 +929,12 @@ impl Server {
         let index = self.index()?;
         let view = session.view();
         let mut buffer = Vec::new();
-        fd_pipeline::write_vtables(&mut buffer, session, &view, index).map_err(|e| failed("internal", e.to_string()))?;
+        fd_pipeline::write_vtables(&mut buffer, session, &view, index)
+            .map_err(|e| failed("internal", e.to_string()))?;
         let class = params.str("class")?.map(str::to_lowercase);
-        let keep = |header: &[&str], row: &[&str]| class.as_ref().is_none_or(|c| column(header, row, "class").to_lowercase().contains(c));
+        let keep = |header: &[&str], row: &[&str]| {
+            class.as_ref().is_none_or(|c| column(header, row, "class").to_lowercase().contains(c))
+        };
         tsv_rows(j, "vtables", &String::from_utf8_lossy(&buffer), &keep, params.cursor()?, params.limit()?);
         Ok(())
     }
@@ -903,10 +995,16 @@ impl Server {
         let program = session.program();
         let index = self.index()?;
         let Json::Object(members) = thing else {
-            return Err(bad("bad-param", format!("`refs`: each thing is an object with one key, not {}", thing.describe())));
+            return Err(bad(
+                "bad-param",
+                format!("`refs`: each thing is an object with one key, not {}", thing.describe()),
+            ));
         };
         let [(key, value)] = members.as_slice() else {
-            return Err(bad("bad-param", "`refs`: each thing has exactly one key: function, address, string, global or class"));
+            return Err(bad(
+                "bad-param",
+                "`refs`: each thing has exactly one key: function, address, string, global or class",
+            ));
         };
         let params = Params(thing);
         let mut out: Vec<FuncId> = Vec::new();
@@ -931,11 +1029,14 @@ impl Server {
                 users(va, end, &mut out);
             }
             "string" => {
-                let text = value.as_str().ok_or_else(|| bad("bad-param", "`string`: a string"))?.to_lowercase();
+                let text =
+                    value.as_str().ok_or_else(|| bad("bad-param", "`string`: a string"))?.to_lowercase();
                 let view = session.view();
                 for s in &index.strings {
                     let bytes = view.bytes_from(s.va).get(..s.len as usize).unwrap_or(&[]);
-                    let lower: String = fd_pipeline::fd_data::strings::chars(bytes, s.encoding).map(|c| c.to_ascii_lowercase()).collect();
+                    let lower: String = fd_pipeline::fd_data::strings::chars(bytes, s.encoding)
+                        .map(|c| c.to_ascii_lowercase())
+                        .collect();
                     if lower.contains(&text) {
                         out.extend(index.uses_at(s.va).map(|x| FuncId::from_u32(x.function)));
                     }
@@ -954,7 +1055,12 @@ impl Server {
                 }
             }
             other => {
-                return Err(bad("bad-param", format!("`refs`: `{other}` is no kind of thing: function, address, string, global or class")));
+                return Err(bad(
+                    "bad-param",
+                    format!(
+                        "`refs`: `{other}` is no kind of thing: function, address, string, global or class"
+                    ),
+                ));
             }
         }
         out.sort_unstable();
@@ -963,7 +1069,9 @@ impl Server {
     }
 
     fn common_refs(&self, j: &mut JsonWriter, params: &Params<'_>) -> Result<(), OpError> {
-        let Some(Json::Array(things)) = params.get("refs") else { return Err(bad("bad-param", "`refs`: an array")) };
+        let Some(Json::Array(things)) = params.get("refs") else {
+            return Err(bad("bad-param", "`refs`: an array"));
+        };
         if !(2..=8).contains(&things.len()) {
             return Err(bad("bad-param", "`refs`: 2 to 8 things"));
         }
@@ -990,7 +1098,10 @@ impl Server {
         if self.dir.join(fd_project::META_FILE).exists() {
             return Ok(());
         }
-        Err(bad("no-project", format!("no project ({} does not exist): `project_init` creates it", self.dir.display())))
+        Err(bad(
+            "no-project",
+            format!("no project ({} does not exist): `project_init` creates it", self.dir.display()),
+        ))
     }
 
     fn annotate(&mut self, j: &mut JsonWriter, params: &Params<'_>) -> Result<(), OpError> {
@@ -1005,9 +1116,8 @@ impl Server {
             fd_pipeline::read_project(session, &self.dir, self.force).map_err(|e| bad("project", e))?;
         let clock = Instant::now();
         let wrote = if let Some(decl) = params.str("types")? {
-            let added = fd_pipeline::annotate_types(session, &self.dir, &project, decl, dry).map_err(|e| {
-                OpError { code: "refused", message: e, exit: 1, detail: None }
-            })?;
+            let added = fd_pipeline::annotate_types(session, &self.dir, &project, decl, dry)
+                .map_err(|e| OpError { code: "refused", message: e, exit: 1, detail: None })?;
             j.bool_field("dry_run", added.dry_run);
             match added.line {
                 Some(line) => j.u64_field("line", u64::from(line)),
@@ -1031,7 +1141,11 @@ impl Server {
                 .map(|(k, r)| {
                     let mut line = String::new();
                     pjson::write(&mut line, r);
-                    let label = if params.get("record").is_some() { "record".to_string() } else { format!("records[{k}]") };
+                    let label = if params.get("record").is_some() {
+                        "record".to_string()
+                    } else {
+                        format!("records[{k}]")
+                    };
                     fd_pipeline::input_line(label, &line)
                 })
                 .collect();
@@ -1059,13 +1173,17 @@ impl Server {
         let data = self.session().image().data();
         let meta = fd_project::Meta {
             format: fd_project::FORMAT,
-            binary: Path::new(&self.file).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            binary: Path::new(&self.file)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
             size: data.len() as u64,
             sha256: fd_project::sha256::hex(data),
             quick_hash: fd_project::quick_hash(data),
             created_by: format!("fast-decomp {}", env!("CARGO_PKG_VERSION")),
         };
-        Project::create(&self.dir, &meta).map_err(|e| failed("io", format!("cannot create {}: {e}", self.dir.display())))?;
+        Project::create(&self.dir, &meta)
+            .map_err(|e| failed("io", format!("cannot create {}: {e}", self.dir.display())))?;
         let agents = crate::agents::generate(self.session(), &self.file);
         std::fs::write(self.dir.join(fd_project::AGENTS_FILE), agents)
             .map_err(|e| failed("io", format!("cannot write AGENTS.md: {e}")))?;
@@ -1104,7 +1222,10 @@ impl Server {
     fn changes_since(&self, j: &mut JsonWriter, params: &Params<'_>) -> Result<(), OpError> {
         let token = params.uint("token")?.unwrap_or(0);
         if token > self.token() {
-            return Err(bad("bad-param", format!("`token`: {token} is later than the session's {}", self.token())));
+            return Err(bad(
+                "bad-param",
+                format!("`token`: {token} is later than the session's {}", self.token()),
+            ));
         }
         let changed = self.resident.changes_since(token);
         let (range, next) = page(changed.len(), params.cursor()?, params.limit()?);
@@ -1124,7 +1245,9 @@ impl Server {
     }
 
     fn batch(&mut self, j: &mut JsonWriter, params: &Params<'_>) -> Result<(), OpError> {
-        let Some(Json::Array(requests)) = params.get("requests") else { return Err(bad("bad-param", "`requests`: an array")) };
+        let Some(Json::Array(requests)) = params.get("requests") else {
+            return Err(bad("bad-param", "`requests`: an array"));
+        };
         if requests.len() > BATCH_MAX {
             return Err(bad("bad-param", format!("`requests`: at most {BATCH_MAX} requests")));
         }
@@ -1152,7 +1275,11 @@ impl Server {
     /// The response line to one line of input.
     pub(crate) fn respond_line(&mut self, line: &str) -> String {
         if line.len() > REQUEST_BYTES_MAX {
-            return envelope(None, self.token(), Err(bad("bad-request", format!("a request of more than {REQUEST_BYTES_MAX} bytes"))));
+            return envelope(
+                None,
+                self.token(),
+                Err(bad("bad-request", format!("a request of more than {REQUEST_BYTES_MAX} bytes"))),
+            );
         }
         match pjson::parse(line) {
             Ok(request) => self.respond(&request, false),
@@ -1295,7 +1422,11 @@ fn help(j: &mut JsonWriter) {
 
 /// Reads one line (without its line break) into `buf`, at most `max` bytes of it kept:
 /// `None` at the end of the input, `Some(false)` for a line longer than `max` (skipped).
-pub(crate) fn read_request(input: &mut impl BufRead, buf: &mut Vec<u8>, max: usize) -> std::io::Result<Option<bool>> {
+pub(crate) fn read_request(
+    input: &mut impl BufRead,
+    buf: &mut Vec<u8>,
+    max: usize,
+) -> std::io::Result<Option<bool>> {
     buf.clear();
     let mut fits = true;
     let mut any = false;

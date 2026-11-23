@@ -170,9 +170,8 @@ pub(crate) fn write_check_json(j: &mut JsonWriter, session: &Session, problems: 
     let notes = problems.len() - errors - warnings;
     let bound = session.project();
     let records = bound.map_or(0, |b| b.project.records);
-    let subjects = bound.map_or(0, |b| {
-        b.project.state.keys().map(|k| &k.0).collect::<std::collections::BTreeSet<_>>().len()
-    });
+    let subjects = bound
+        .map_or(0, |b| b.project.state.keys().map(|k| &k.0).collect::<std::collections::BTreeSet<_>>().len());
     j.begin_object();
     j.bool_field("ok", errors == 0);
     j.u64_field("errors", errors as u64);
@@ -502,7 +501,10 @@ pub(crate) fn cmd_annotate(args: &Args) -> Result<ExitCode, Failure> {
         }
         None => {
             let r = record_from_args(args)?;
-            inputs.push(AnnotateInput { label: "the command line".to_string(), record: fd_pipeline::normalized(&r) });
+            inputs.push(AnnotateInput {
+                label: "the command line".to_string(),
+                record: fd_pipeline::normalized(&r),
+            });
         }
     }
     let session = bare_session(args)?;
@@ -521,7 +523,8 @@ fn annotate_types(args: &Args, dir: &Path) -> Result<ExitCode, Failure> {
     };
     let session = bare_session(args)?;
     let (project, _) = read_project(args, &session, dir)?;
-    let added = fd_pipeline::annotate_types(&session, dir, &project, decl, args.has("--dry-run")).map_err(failure)?;
+    let added =
+        fd_pipeline::annotate_types(&session, dir, &project, decl, args.has("--dry-run")).map_err(failure)?;
     let list = if added.added.is_empty() { "nothing new".to_string() } else { added.added.join(", ") };
     match added.line {
         None => out(&format!("valid (dry run): would add {}\n", added.added.join(", ")))?,

@@ -307,7 +307,8 @@ pub(crate) fn name_mentions(session: &Session, functions: &[FuncId], globals: &[
         if let Some(vcalls) = vcalls {
             for site in vcalls.of_function(f.index() as u32) {
                 let Some(class) = site.class() else { continue };
-                for (_, target) in classes.implementations(fd_classes::ClassId(class), site.offset, site.slot) {
+                for (_, target) in classes.implementations(fd_classes::ClassId(class), site.offset, site.slot)
+                {
                     out.extend(program.function_at(Va(target)));
                 }
             }

@@ -18,7 +18,8 @@ fn mb(bytes: u64) -> f64 {
 }
 
 fn rss() -> String {
-    fd_pipeline::rss_now().map_or("unknown".into(), |(anon, file)| format!("{:.0} MB anon + {:.0} MB file", mb(anon), mb(file)))
+    fd_pipeline::rss_now()
+        .map_or("unknown".into(), |(anon, file)| format!("{:.0} MB anon + {:.0} MB file", mb(anon), mb(file)))
 }
 
 fn percentiles(mut times: Vec<Duration>) -> String {
@@ -69,7 +70,8 @@ fn main() {
     fd_pipeline::release_free_memory();
     println!("after opening: {}", rss());
     let n = resident.session().program().num_functions();
-    let mut ids: Vec<(u64, FuncId)> = (0..n as u32).map(|f| (mix(u64::from(f) + 1), FuncId::from_u32(f))).collect();
+    let mut ids: Vec<(u64, FuncId)> =
+        (0..n as u32).map(|f| (mix(u64::from(f) + 1), FuncId::from_u32(f))).collect();
     ids.sort_unstable();
     ids.truncate(sample);
     let mut times = Vec::with_capacity(ids.len());
@@ -116,14 +118,22 @@ fn main() {
         );
         let t = Instant::now();
         let changed = resident.changes_since(update.generation - 1);
-        println!("  changes_since: {} texts changed, confirmed in {:.1} ms", changed.len(), t.elapsed().as_secs_f64() * 1e3);
+        println!(
+            "  changes_since: {} texts changed, confirmed in {:.1} ms",
+            changed.len(),
+            t.elapsed().as_secs_f64() * 1e3
+        );
     };
     append(&dir, "annotations.jsonl", &format!("{{\"func\":\"{entry}\",\"name\":\"bench_walk\"}}\n"));
     step("a name", &mut resident);
     append(&dir, "annotations.jsonl", &format!("{{\"func\":\"{entry}\",\"comment\":\"benchmark\"}}\n"));
     step("a comment", &mut resident);
     append(&dir, "types.h", "struct BenchItem { uint64_t first @ 0x8; };\n");
-    append(&dir, "annotations.jsonl", &format!("{{\"func\":\"{entry}\",\"sig\":\"int64_t bench_walk(struct BenchItem *item)\"}}\n"));
+    append(
+        &dir,
+        "annotations.jsonl",
+        &format!("{{\"func\":\"{entry}\",\"sig\":\"int64_t bench_walk(struct BenchItem *item)\"}}\n"),
+    );
     step("a signature with a structure", &mut resident);
     println!("at the end: {}", rss());
 }

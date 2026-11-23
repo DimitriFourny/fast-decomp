@@ -136,7 +136,8 @@ pub fn normalized(r: &Record) -> Result<Record, String> {
 
 /// One line of a batch (the `annotations.jsonl` format), as an input.
 pub fn input_line(label: String, line: &str) -> AnnotateInput {
-    let record = record::parse_line(line).map_err(|e| format!("[{}] column {}: {}", e.code, e.column, e.message));
+    let record =
+        record::parse_line(line).map_err(|e| format!("[{}] column {}: {}", e.code, e.column, e.message));
     AnnotateInput { label, record }
 }
 
@@ -231,7 +232,8 @@ pub fn annotate(
     inputs: &[AnnotateInput],
     dry: bool,
 ) -> Result<Annotated, String> {
-    let annotations_text = std::fs::read_to_string(dir.join(fd_project::ANNOTATIONS_FILE)).unwrap_or_default();
+    let annotations_text =
+        std::fs::read_to_string(dir.join(fd_project::ANNOTATIONS_FILE)).unwrap_or_default();
     let types_text = std::fs::read_to_string(dir.join(fd_project::TYPES_FILE)).unwrap_or_default();
     let base_lines = annotations_text.lines().count() as u32;
     let separator = if annotations_text.is_empty() || annotations_text.ends_with('\n') { "" } else { "\n" };
@@ -250,7 +252,8 @@ pub fn annotate(
         }
         let project_new =
             Project::from_texts(dir.to_path_buf(), project.meta.clone(), abi, &types_text, &candidate);
-        let bound = Bound::bind(Arc::new(project_new), session.image(), session.program(), session.abi(), unverified);
+        let bound =
+            Bound::bind(Arc::new(project_new), session.image(), session.program(), session.abi(), unverified);
         table = session.candidate_names(Some(&bound));
         let mut found = false;
         for (slot, &k) in live.iter().enumerate() {
@@ -338,7 +341,13 @@ pub struct TypesAdded {
 
 /// Appends `decl` to `types.h` when the result reads without new errors; else says what does
 /// not read (each problem with its line in `decl`).
-pub fn annotate_types(session: &Session, dir: &Path, project: &Project, decl: &str, dry: bool) -> Result<TypesAdded, String> {
+pub fn annotate_types(
+    session: &Session,
+    dir: &Path,
+    project: &Project,
+    decl: &str,
+    dry: bool,
+) -> Result<TypesAdded, String> {
     let path = dir.join(fd_project::TYPES_FILE);
     let old = std::fs::read_to_string(&path).unwrap_or_default();
     let annotations = std::fs::read_to_string(dir.join(fd_project::ANNOTATIONS_FILE)).unwrap_or_default();
@@ -361,8 +370,11 @@ pub fn annotate_types(session: &Session, dir: &Path, project: &Project, decl: &s
     if count(&after) > count(&before) || !fresh.is_empty() {
         let mut message = String::from("the declarations were not added:");
         for p in &fresh {
-            let line =
-                if p.file == fd_project::TYPES_FILE { p.line.saturating_sub(first_new_line) + 1 } else { p.line };
+            let line = if p.file == fd_project::TYPES_FILE {
+                p.line.saturating_sub(first_new_line) + 1
+            } else {
+                p.line
+            };
             let _ = write!(message, "\n  {} (line {line} of --decl): {}", p.code, p.message);
         }
         if fresh.is_empty() {

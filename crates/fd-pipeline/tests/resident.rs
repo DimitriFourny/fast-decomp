@@ -37,7 +37,11 @@ fn assert_identical(name: &str, resident: &Resident, sink: &MemorySink) -> usize
             }
         }
     }
-    assert!(differ.is_empty(), "{name}: {} of {count} texts differ from the export: {differ:x?}", differ.len());
+    assert!(
+        differ.is_empty(),
+        "{name}: {} of {count} texts differ from the export: {differ:x?}",
+        differ.len()
+    );
     count
 }
 
@@ -74,7 +78,10 @@ fn session_texts_equal_the_export_on_the_cxx_fixtures() {
         return;
     }
     for (source, flags) in [
-        (include_str!("classflow_fixture.cpp"), &["-O2", "-fno-devirtualize", "-fno-devirtualize-speculatively"][..]),
+        (
+            include_str!("classflow_fixture.cpp"),
+            &["-O2", "-fno-devirtualize", "-fno-devirtualize-speculatively"][..],
+        ),
         (include_str!("classes_fixture.cpp"), &["-O2"][..]),
     ] {
         let path = fd_testkit::cc::compile_cxx(source, flags).expect("compile");
@@ -183,7 +190,8 @@ fn structured_function(resident: &Resident) -> (u64, String, Vec<(u32, u32)>) {
             .filter(|l| l.contains("a1->f0x"))
             .filter_map(|l| {
                 let at = l.find("a1->f0x")?;
-                let name: String = l[at + 7..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+                let name: String =
+                    l[at + 7..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
                 let (off, bits) = name.split_once('_')?;
                 Some((u32::from_str_radix(off, 16).ok()?, bits.parse().ok()?))
             })
@@ -209,11 +217,14 @@ fn annotate_script(name: &str, binary: &Path) {
     let second = fields.iter().find(|f| f.0 >= off + bits / 8 || f.0 + f.1 / 8 <= off).copied();
     let session = resident.session();
     let id = session.select(Selector::Address(fd_pipeline::Va(addr))).expect("the function");
-    let caller = session.program().callers(id).first().map(|e| session.program().function(e.function()).entry().0);
-    let global = session
-        .data_index()
-        .ok()
-        .and_then(|i| i.globals.iter().find(|g| g.kinds.contains(fd_pipeline::fd_data::RefKinds::READ) && g.size == 0).map(|g| g.va));
+    let caller =
+        session.program().callers(id).first().map(|e| session.program().function(e.function()).entry().0);
+    let global = session.data_index().ok().and_then(|i| {
+        i.globals
+            .iter()
+            .find(|g| g.kinds.contains(fd_pipeline::fd_data::RefKinds::READ) && g.size == 0)
+            .map(|g| g.va)
+    });
     let a = format!("{addr:#x}");
     let label = |s: &str| format!("{name}: {s}");
     append(&proj, "annotations.jsonl", &format!("{{\"func\":\"{a}\",\"name\":\"walk_items\"}}\n"));
@@ -232,7 +243,9 @@ fn annotate_script(name: &str, binary: &Path) {
         append(
             &proj,
             "annotations.jsonl",
-            &format!("{{\"field\":{{\"struct\":\"Item\",\"offset\":\"{o2:#x}\"}},\"name\":\"second\",\"type\":\"{t2}\"}}\n"),
+            &format!(
+                "{{\"field\":{{\"struct\":\"Item\",\"offset\":\"{o2:#x}\"}},\"name\":\"second\",\"type\":\"{t2}\"}}\n"
+            ),
         );
         step(&label("a field record"), &mut resident, &bin, &proj, &mut before);
     }
@@ -245,7 +258,11 @@ fn annotate_script(name: &str, binary: &Path) {
             "annotations.jsonl",
             &format!("{{\"local\":{{\"func\":\"{caller:#x}\",\"param\":1}},\"name\":\"head\"}}\n"),
         );
-        append(&proj, "annotations.jsonl", &format!("{{\"func\":\"{caller:#x}\",\"name\":\"caller_of_walk\"}}\n"));
+        append(
+            &proj,
+            "annotations.jsonl",
+            &format!("{{\"func\":\"{caller:#x}\",\"name\":\"caller_of_walk\"}}\n"),
+        );
         step(&label("a caller's name and parameter"), &mut resident, &bin, &proj, &mut before);
     }
     if let Some(g) = global {

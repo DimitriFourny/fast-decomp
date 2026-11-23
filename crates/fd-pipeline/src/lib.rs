@@ -48,8 +48,8 @@ pub use classes::{
 };
 pub use classflow::{FlowStats, Untyped};
 pub use data::{
-    XrefQuery, quoted, target_name, write_files as write_data_files, write_globals_tsv, write_strings, write_vtables,
-    write_xref_report,
+    XrefQuery, quoted, target_name, write_files as write_data_files, write_globals_tsv, write_strings,
+    write_vtables, write_xref_report,
 };
 pub use describe::{decompile_json, write_decompile_fields};
 pub use fixpoint::{FixpointStats, RecursionStats};
@@ -66,7 +66,7 @@ pub use schedule::{Pass, Schedule};
 pub use session::{Error, FuncInfo, FuncOptions, Options, SelectError, Selector, Session, load_image, open};
 pub use sink::{
     DirSink, Entry, FileSink, GLOBALS_FILE, MemorySink, NullSink, PRELUDE_FILE, Sink, TYPES_FILE,
-    function_file, looks_like_export,
+    function_file, looks_like_export, with_header_lines,
 };
 pub use stats::{ClassCounts, DataCounts, FuncStats, RunStats, Section, Stage, State, StringCounts};
 pub use strnames::{functions_from_source, source_of, write_reporters};
