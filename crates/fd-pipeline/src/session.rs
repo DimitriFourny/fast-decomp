@@ -429,12 +429,33 @@ impl Session {
     /// Why identifier `ident` cannot be a new name: reserved by the text, or the name of
     /// another function or global of the image (the owner said). `None`: it is free.
     pub fn identifier_problem(&self, ident: &str, except: Option<Va>) -> Option<String> {
+        self.identifier_problem_with(self.base_names(), self.project.as_ref(), ident, except)
+    }
+
+    /// A name table of the image's own names and those of project `bound` (what `annotate`
+    /// checks a candidate project's names against).
+    pub(crate) fn candidate_names(&self, bound: Option<&crate::project::Bound>) -> NameTable {
+        let mut table = self.fresh_image_names();
+        if let Some(bound) = bound {
+            table.add_user(&self.program, bound, &self.pool);
+        }
+        table
+    }
+
+    /// [`identifier_problem`](Self::identifier_problem) against name table `table` of project
+    /// `bound`.
+    pub(crate) fn identifier_problem_with(
+        &self,
+        table: &NameTable,
+        bound: Option<&crate::project::Bound>,
+        ident: &str,
+        except: Option<Va>,
+    ) -> Option<String> {
         if !crate::cnames::usable(ident) {
             return Some(format!(
                 "`{ident}` is a name the decompiled text uses itself (a keyword, a type, or the emitter's `v1`, `a1`, `local_18`, `sub_...`, `g_...` forms)"
             ));
         }
-        let table = self.base_names();
         if !table.is_taken(ident) {
             return None;
         }
@@ -456,7 +477,7 @@ impl Session {
                 return Some(format!("`{ident}` is already the name of the symbol at {:#x}", symbol.va));
             }
         }
-        if let Some(bound) = &self.project {
+        if let Some(bound) = bound {
             for (va, _) in bound.globals() {
                 if Some(Va(va)) != except && names.data_ident(Va(va)) == Some(ident) {
                     return Some(format!("`{ident}` is already the project's name of the global at {va:#x}"));

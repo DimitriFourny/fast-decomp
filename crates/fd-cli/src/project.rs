@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use fd_pipeline::fd_project::{self, Level, Meta, Problem, Project, Prop, Record, Subject, record};
-use fd_pipeline::{FuncId, JsonWriter, Options, Session, Va};
+use fd_pipeline::{AnnotateInput, JsonWriter, Options, Session};
 
 use crate::{Args, EXIT_FAILURES, Failure, out, parse_number, usage_error};
 
@@ -41,20 +41,7 @@ fn bare_session(args: &Args) -> Result<Session, Failure> {
 /// Reads the project in `dir` for `session`'s binary; refuses another binary unless `--force`
 /// (then the project applies unverified).
 fn read_project(args: &Args, session: &Session, dir: &Path) -> Result<(Project, bool), Failure> {
-    let abi = fd_pipeline::abi_of(session.image());
-    let project = Project::load(dir, abi).map_err(|e| usage_error(e.to_string()))?;
-    let data = session.image().data();
-    let same =
-        data.len() as u64 == project.meta.size && fd_project::quick_hash(data) == project.meta.quick_hash;
-    if !same && !args.has("--force") {
-        return Err(usage_error(format!(
-            "the project in {} describes another binary ({}, {} bytes): pass --force to use it anyway (by address, unverified)",
-            dir.display(),
-            project.meta.binary,
-            project.meta.size
-        )));
-    }
-    Ok((project, !same))
+    fd_pipeline::read_project(session, dir, args.has("--force")).map_err(usage_error)
 }
 
 // ---- init ----
@@ -349,13 +336,6 @@ fn is_line_error(code: &str) -> bool {
 
 // ---- annotate ----
 
-/// One input of `annotate`: where it came from (for the result) and the record, or why it is
-/// no record.
-struct Input {
-    label: String,
-    record: Result<Record, String>,
-}
-
 /// The record the command line describes.
 fn record_from_args(args: &Args) -> Result<Record, Failure> {
     let kind = args.rest.first().map(String::as_str).unwrap_or("");
@@ -441,49 +421,13 @@ fn record_from_args(args: &Args) -> Result<Record, Failure> {
     })
 }
 
-/// The JSON line of a record, read back as `annotations.jsonl` would read it (one validation
-/// for both ways in).
-fn normalized(r: &Record) -> Result<Record, String> {
-    let line = record::write_line(r);
-    record::parse_line(&line).map_err(|e| format!("[{}] {}", e.code, e.message))
-}
-
-/// Why a name in a record cannot be used, with a free alternative.
-fn name_problem(session: &Session, r: &Record) -> Option<String> {
-    let (_, name) = r.props.iter().find(|p| p.0 == Prop::Name)?;
-    if r.delete {
-        return None;
-    }
-    let except = match &r.subject {
-        Subject::Func(a) | Subject::Global(a) => Some(Va(*a)),
-        Subject::Param { .. } | Subject::Frame { .. } | Subject::Field { .. } | Subject::Line(_) => None,
-    };
-    let ident = match &r.subject {
-        Subject::Func(_) | Subject::Global(_) => session.spell_identifier(name),
-        // Members are their own namespace; parameters and locals must not hide a global name.
-        Subject::Field { .. } => return None,
-        _ => name.clone(),
-    };
-    if matches!(r.subject, Subject::Param { .. } | Subject::Frame { .. }) && ident == "this" {
-        return None;
-    }
-    let problem = session.identifier_problem(&ident, except)?;
-    let base = ident.trim_end_matches('_');
-    let suggestion = (2..100)
-        .map(|k| format!("{base}_{k}"))
-        .find(|c| session.identifier_problem(c, except).is_none())
-        .map(|c| format!("; `{c}` is free"))
-        .unwrap_or_default();
-    Some(format!("{problem}{suggestion}"))
-}
-
 pub(crate) fn cmd_annotate(args: &Args) -> Result<ExitCode, Failure> {
     let dir = need_project(args)?;
     if args.rest.first().map(String::as_str) == Some("types") {
         return annotate_types(args, &dir);
     }
     // The inputs.
-    let mut inputs: Vec<Input> = Vec::new();
+    let mut inputs: Vec<AnnotateInput> = Vec::new();
     match args.value("--batch") {
         Some(path) => {
             if !args.rest.is_empty() {
@@ -504,205 +448,20 @@ pub(crate) fn cmd_annotate(args: &Args) -> Result<ExitCode, Failure> {
                 if line.is_empty() || line.starts_with("//") {
                     continue;
                 }
-                let record = record::parse_line(line)
-                    .map_err(|e| format!("[{}] column {}: {}", e.code, e.column, e.message));
-                inputs.push(Input { label: format!("{path}:{}", i + 1), record });
+                inputs.push(fd_pipeline::input_line(format!("{path}:{}", i + 1), line));
             }
         }
         None => {
             let r = record_from_args(args)?;
-            inputs.push(Input { label: "the command line".to_string(), record: normalized(&r) });
+            inputs.push(AnnotateInput { label: "the command line".to_string(), record: fd_pipeline::normalized(&r) });
         }
     }
-    let mut session = bare_session(args)?;
+    let session = bare_session(args)?;
     let (project, unverified) = read_project(args, &session, &dir)?;
-    let annotations_text =
-        std::fs::read_to_string(dir.join(fd_project::ANNOTATIONS_FILE)).unwrap_or_default();
-    let types_text = std::fs::read_to_string(dir.join(fd_project::TYPES_FILE)).unwrap_or_default();
-    let base_lines = annotations_text.lines().count() as u32;
-    let separator = if annotations_text.is_empty() || annotations_text.ends_with('\n') { "" } else { "\n" };
-    // Validate the records against the binary, together: the project as it would be with them.
-    // A refused record is dropped and the rest validated again (one may need another).
-    let mut problems: Vec<Vec<String>> =
-        inputs.iter().map(|i| i.record.as_ref().err().cloned().into_iter().collect()).collect();
-    let abi = fd_pipeline::abi_of(session.image());
-    for _round in 0..4 {
-        let live: Vec<usize> = (0..inputs.len()).filter(|&k| problems[k].is_empty()).collect();
-        let mut candidate = format!("{annotations_text}{separator}");
-        for &k in &live {
-            if let Ok(r) = &inputs[k].record {
-                candidate.push_str(&record::write_line(r));
-                candidate.push('\n');
-            }
-        }
-        let project_new =
-            Project::from_texts(dir.clone(), project.meta.clone(), abi, &types_text, &candidate);
-        session.set_project(Some(Arc::new(project_new)), unverified);
-        let mut found = false;
-        let bound =
-            session.project().map(|b| (b.project.problems.clone(), b.problems.clone())).unwrap_or_default();
-        let issues = session.name_issues().to_vec();
-        for (slot, &k) in live.iter().enumerate() {
-            let line = base_lines + 1 + slot as u32;
-            let mut mine: Vec<String> = Vec::new();
-            for p in bound.0.iter().chain(&bound.1) {
-                if p.file == fd_project::ANNOTATIONS_FILE && p.line == line && p.level == Level::Error {
-                    mine.push(format!("[{}] {}", p.code, p.message));
-                }
-            }
-            for (l, message) in &issues {
-                if *l == line {
-                    mine.push(format!("[name-taken] {message}"));
-                }
-            }
-            if let Ok(r) = &inputs[k].record
-                && let Some(p) = name_problem(&session, r)
-            {
-                let p = format!("[name-taken] {p}");
-                if !mine.contains(&p) {
-                    mine.push(p);
-                }
-            }
-            if !mine.is_empty() {
-                found = true;
-                mine.dedup();
-                problems[k] = mine;
-            }
-        }
-        if !found {
-            break;
-        }
-    }
-    // The fingerprints of the functions the valid records depend on.
-    let mut written: Vec<Record> = Vec::new();
-    let mut lines: Vec<Option<u32>> = vec![None; inputs.len()];
-    for (k, input) in inputs.iter().enumerate() {
-        if !problems[k].is_empty() {
-            continue;
-        }
-        let Ok(r) = &input.record else { continue };
-        let mut r = r.clone();
-        let address = match &r.subject {
-            Subject::Line(a) => Some(*a),
-            s => s.function(),
-        };
-        if let Some(id) = address.and_then(|a| function_containing(&session, a))
-            && !r.delete
-        {
-            let (fp, size) = fd_pipeline::fingerprint(session.image(), session.program(), id);
-            r.fp = Some(fp);
-            r.size = Some(size);
-        }
-        lines[k] = Some(base_lines + 1 + written.len() as u32);
-        written.push(r);
-    }
-    let dry = args.has("--dry-run");
-    if !dry && !written.is_empty() {
-        Project::append(&dir, &written)
-            .map_err(|e| failure(format!("cannot append to annotations.jsonl: {e}")))?;
-    }
-    let refused = problems.iter().filter(|p| !p.is_empty()).count();
-    // Hints (not errors): a signature whose name is not the function's.
-    let mut hints: Vec<Vec<String>> = vec![Vec::new(); inputs.len()];
-    for (k, input) in inputs.iter().enumerate() {
-        if let Ok(r) = &input.record {
-            hints[k] = record_hints(&session, r);
-        }
-    }
-    if args.has("--json") {
-        let mut j = JsonWriter::new();
-        j.begin_object();
-        j.bool_field("dry_run", dry);
-        j.u64_field("written", if dry { 0 } else { written.len() as u64 });
-        j.u64_field("refused", refused as u64);
-        j.array_field("results");
-        let mut w = 0;
-        for (k, input) in inputs.iter().enumerate() {
-            j.begin_object();
-            j.str_field("input", &input.label);
-            j.bool_field("ok", problems[k].is_empty());
-            match (lines[k], dry) {
-                (Some(line), false) => j.u64_field("line", u64::from(line)),
-                _ => j.null_field("line"),
-            }
-            if problems[k].is_empty() {
-                j.str_field("record", &record::write_line(&written[w]));
-                w += 1;
-            }
-            j.array_field("problems");
-            for p in &problems[k] {
-                j.str_element(p);
-            }
-            j.end_array();
-            j.array_field("hints");
-            for h in &hints[k] {
-                j.str_element(h);
-            }
-            j.end_array();
-            j.end_object();
-        }
-        j.end_array();
-        j.end_object();
-        out(&j.finish())?;
-    } else {
-        let mut text = String::new();
-        let mut w = 0;
-        for (k, input) in inputs.iter().enumerate() {
-            if problems[k].is_empty() {
-                let at = match (lines[k], dry) {
-                    (Some(line), false) => format!("annotations.jsonl:{line}"),
-                    _ => "valid (dry run)".to_string(),
-                };
-                let _ = writeln!(text, "ok      {at}  {}", record::write_line(&written[w]));
-                w += 1;
-            } else {
-                for p in &problems[k] {
-                    let _ = writeln!(text, "refused {}: {p}", input.label);
-                }
-            }
-            for h in &hints[k] {
-                let _ = writeln!(text, "hint    {}: {h}", input.label);
-            }
-        }
-        let _ = writeln!(
-            text,
-            "{} written, {refused} refused{}",
-            if dry { 0 } else { written.len() },
-            if dry { " (dry run: nothing written)" } else { "" }
-        );
-        out(&text)?;
-    }
-    Ok(if refused == 0 { ExitCode::SUCCESS } else { ExitCode::from(EXIT_FAILURES) })
-}
-
-/// Advice about a valid record: a signature named otherwise than the function.
-fn record_hints(session: &Session, r: &Record) -> Vec<String> {
-    let mut hints = Vec::new();
-    if let (Subject::Func(a), Some((_, sig))) = (&r.subject, r.props.iter().find(|p| p.0 == Prop::Sig)) {
-        let named = r.props.iter().any(|p| p.0 == Prop::Name);
-        let sig_name = sig
-            .split('(')
-            .next()
-            .unwrap_or("")
-            .split_whitespace()
-            .last()
-            .unwrap_or("")
-            .trim_start_matches('*');
-        if let Some(id) = session.program().function_at(Va(*a)) {
-            let current = session.plain_name(id);
-            if !named && !sig_name.is_empty() && sig_name != current {
-                hints.push(format!(
-                    "the signature names the function `{sig_name}`, its name is `{current}`: a `sig` does not rename; add --name {sig_name}"
-                ));
-            }
-        }
-    }
-    hints
-}
-
-/// The function whose entry is `va`, else the one whose blocks hold it.
-fn function_containing(session: &Session, va: u64) -> Option<FuncId> {
-    session.select(fd_pipeline::Selector::Address(Va(va))).ok()
+    let result = fd_pipeline::annotate(&session, &dir, &project, unverified, &inputs, args.has("--dry-run"))
+        .map_err(failure)?;
+    out(&if args.has("--json") { result.json() } else { result.text() })?;
+    Ok(if result.refused() == 0 { ExitCode::SUCCESS } else { ExitCode::from(EXIT_FAILURES) })
 }
 
 /// `annotate FILE types --decl "..."`: appends declarations to `types.h` when the result reads
@@ -713,56 +472,11 @@ fn annotate_types(args: &Args, dir: &Path) -> Result<ExitCode, Failure> {
     };
     let session = bare_session(args)?;
     let (project, _) = read_project(args, &session, dir)?;
-    let path = dir.join(fd_project::TYPES_FILE);
-    let old = std::fs::read_to_string(&path).unwrap_or_default();
-    let annotations = std::fs::read_to_string(dir.join(fd_project::ANNOTATIONS_FILE)).unwrap_or_default();
-    let mut new = old.clone();
-    if !new.is_empty() && !new.ends_with('\n') {
-        new.push('\n');
+    let added = fd_pipeline::annotate_types(&session, dir, &project, decl, args.has("--dry-run")).map_err(failure)?;
+    let list = if added.added.is_empty() { "nothing new".to_string() } else { added.added.join(", ") };
+    match added.line {
+        None => out(&format!("valid (dry run): would add {}\n", added.added.join(", ")))?,
+        Some(line) => out(&format!("ok      types.h:{line}  added {list}\n"))?,
     }
-    let first_new_line = new.lines().count() as u32 + 1;
-    new.push_str(decl.trim_end());
-    new.push('\n');
-    let abi = fd_pipeline::abi_of(session.image());
-    let before = Project::from_texts(dir.to_path_buf(), project.meta.clone(), abi, &old, &annotations);
-    let after = Project::from_texts(dir.to_path_buf(), project.meta.clone(), abi, &new, &annotations);
-    let count = |p: &Project| p.problems.iter().filter(|x| x.level == Level::Error).count();
-    let fresh: Vec<&Problem> = after
-        .problems
-        .iter()
-        .filter(|p| p.level == Level::Error && (p.file != fd_project::TYPES_FILE || p.line >= first_new_line))
-        .collect();
-    if count(&after) > count(&before) || !fresh.is_empty() {
-        let mut message = String::from("the declarations were not added:");
-        for p in &fresh {
-            let line = if p.file == fd_project::TYPES_FILE {
-                p.line.saturating_sub(first_new_line) + 1
-            } else {
-                p.line
-            };
-            let _ = write!(message, "\n  {} (line {line} of --decl): {}", p.code, p.message);
-        }
-        if fresh.is_empty() {
-            message.push_str(
-                "\n  they make other records fail: run `fast-decomp project check` after adding them by hand",
-            );
-        }
-        return Err(failure(message));
-    }
-    let added: Vec<String> = after
-        .types
-        .user_types()
-        .filter(|(n, k)| !project.types.user_types().any(|(m, l)| m == *n && l == *k))
-        .map(|(n, k)| format!("{k} {n}"))
-        .collect();
-    if args.has("--dry-run") {
-        out(&format!("valid (dry run): would add {}\n", added.join(", ")))?;
-        return Ok(ExitCode::SUCCESS);
-    }
-    std::fs::write(&path, new).map_err(|e| failure(format!("cannot write {}: {e}", path.display())))?;
-    out(&format!(
-        "ok      types.h:{first_new_line}  added {}\n",
-        if added.is_empty() { "nothing new".to_string() } else { added.join(", ") }
-    ))?;
     Ok(ExitCode::SUCCESS)
 }

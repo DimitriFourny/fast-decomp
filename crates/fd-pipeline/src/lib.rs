@@ -3,6 +3,7 @@
 //! the call graph and in parallel, and delivers the results in address order.
 //! See `docs/PIPELINE.md`.
 
+mod annotate;
 mod classdecl;
 mod classes;
 mod classflow;
@@ -37,6 +38,10 @@ mod worker;
 #[cfg(test)]
 mod tests;
 
+pub use annotate::{
+    AnnotateInput, AnnotateResult, Annotated, TypesAdded, annotate, annotate_types, input_line, normalized,
+    read_project,
+};
 pub use classdecl::ClassLayoutStats;
 pub use classes::{
     matching as matching_classes, write_class_list, write_class_page, write_classes, write_methods,
