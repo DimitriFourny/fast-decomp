@@ -70,9 +70,15 @@ impl<'a> Pass<'a> {
                     scope.spawn(|_| this.work(process));
                 }
                 // On this thread: the solve (the spawned workers take the others; this one joins
-                // them when it is done).
-                let (solution, more) = solve();
-                this.solved(solution, more);
+                // them when it is done). A panic in it still releases the workers, which would
+                // otherwise wait for the solution forever, before it goes on up.
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(solve)) {
+                    Ok((solution, more)) => this.solved(solution, more),
+                    Err(payload) => {
+                        this.solved(FlowSolution::default(), Vec::new());
+                        std::panic::resume_unwind(payload);
+                    }
+                }
             })
         });
         let Pass { solution, .. } = self;
@@ -200,5 +206,20 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A panic in the solve reaches the caller (the threads waiting for the solution are
+    /// released, nothing hangs).
+    #[test]
+    fn a_panicking_solve_does_not_hang() {
+        let durations: Vec<AtomicU64> = (0..8).map(|_| AtomicU64::new(0)).collect();
+        let known: Vec<(FuncId, Demand)> = (0..8).map(|f| (FuncId::from_u32(f), Demand::default())).collect();
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(3).build().expect("pool");
+        let solve = || -> (FlowSolution, Vec<(FuncId, Demand)>) { panic!("solve") };
+        let process = |_: FuncId, _: Demand, _: Option<&FlowSolution>| {};
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            Pass::new(known.clone(), &durations).run(&pool, 3, solve, &process)
+        }));
+        assert!(outcome.is_err());
     }
 }
