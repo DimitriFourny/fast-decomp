@@ -166,8 +166,15 @@ b0:
 
 ## decompile
 
-`decompile FILE (--function NAME | --address VA) [--verify] [--seeds N] [--addresses] [--no-unthread]`: one
-function to standard output, exactly the text `export` writes for it: a C comment header (calls,
+`decompile FILE (--function NAME | --address VA) [--exact | --local] [--json] [--verify] [--seeds N] [--addresses] [--no-unthread]`: one
+function to standard output, exactly the text `export` writes for it when the whole program is
+analysed first: with `--exact`, and by default when the image has at most 25,000 functions (about
+a second). With `--local` (and by default on larger images) only the function and its callees are
+analysed: what the whole program decides (return and kind demand from the callers, the class
+flow, structures shared across functions, the project's anchors elsewhere, the virtual callers'
+lines) is missing, and the header says so (` * text: local (this function and its callees only):
+...`); `--json` has `exact`. A session (`serve`, below) prints the exact text in milliseconds
+after analysing once. The text: a C comment header (calls,
 tail calls, structure counters, the premises the stack analysis used, diagnostics), then the
 function in C from `fd-emit` ([EMIT.md](EMIT.md)), in the raw presentation (no analysis facts
 yet: inputs named after registers, register snapshots at calls and returns). The types and
@@ -225,6 +232,22 @@ threading (OPT.md section 5), for comparisons.
 | `project` | `comment`, `line_comments` (`[{address, comment}]`), `notes` (what of the project could not apply: raw accesses, a short signature, two anchors, unprinted comments) |
 | `diagnostics` | `{severity, code, message, address}` |
 | `text` | the text `decompile` prints |
+
+## serve, mcp
+
+`serve FILE [--project DIR] [--jobs N]`: a resident session ([SERVE.md](SERVE.md)). It analyses
+the whole program once, then reads one JSON request per line on standard input and writes one
+JSON response per line on standard output (`{"id":1,"op":"decompile","function":"main"}` →
+`{"id":1,"ok":true,"token":0,"result":{...}}`); progress and logs go to standard error. The
+operations are this page's commands with the same fields (`functions`, `decompile`, `disasm`,
+`xrefs`, `strings`, `globals`, `classes`, `class`, `vtables`, `annotate`, `project_init`,
+`project_check`, `project_status`, `info`) plus `callers`/`callees` to a depth, `common_refs`,
+`changes_since`, `batch` and `help`. Every `decompile` text is the full export's for the current
+project; annotations through the session, by one-shot `annotate` or by editing the project's
+files apply at the next request. It ends when standard input closes.
+
+`mcp FILE [--project DIR] [--jobs N]`: the same session as a Model Context Protocol server over
+standard input and output (tools only, both protocol eras).
 
 ## project init, check, status, compact
 
@@ -288,9 +311,11 @@ of the image is most of it; the class model is not built).
 
 ## export
 
-`export FILE --out PATH [--single-file] [--name SUBSTR] [--verify] [--seeds N] [--addresses]
+`export FILE --out PATH [--single-file] [--name SUBSTR [--exact | --local]] [--verify] [--seeds N] [--addresses]
 [--no-unthread]`:
-every function (or those whose name contains `SUBSTR`, case-insensitive).
+every function (or those whose name contains `SUBSTR`, case-insensitive). A selection's texts
+follow `decompile`'s rule: the full export's (the whole program analysed, only the selection
+written) with `--exact` or on images of at most 25,000 functions, else local, said in each header.
 
 - Default: `PATH` is a directory receiving `functions/<bucket>/<address>_<name>.c` (bucket = the
   address shifted right by 16, in hex: 64 KiB of address space per directory), `index.tsv`

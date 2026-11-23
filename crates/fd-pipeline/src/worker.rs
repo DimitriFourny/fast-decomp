@@ -135,6 +135,8 @@ pub struct FuncOutput<'w> {
     /// recovered fields its text declares in their gaps: (structure, offset, bits, float).
     pub(crate) user_tags: &'w [(fd_analysis::types::Tag, fd_project::ctype::RecordId)],
     pub(crate) user_gaps: &'w [(fd_project::ctype::RecordId, u32, u16, bool)],
+    /// What the anchors read of the function in this run, when they were computed.
+    pub(crate) anchor_record: Option<&'w crate::project::AnchorRecord>,
 }
 
 /// What a caller does with the result register of a callee.
@@ -162,6 +164,9 @@ pub(crate) struct Callees<'a> {
     /// Per function: the tags it anchored to a project's structures (`docs/PROJECT.md`,
     /// "Anchors"), published with its summary for its callers; `None` without a project.
     pub anchors: Option<&'a [OnceLock<AnchorList>]>,
+    /// A resident session's capture: per function, the anchor record of the run that published
+    /// its anchors (its first run), for anchoring again after a project change.
+    pub anchor_records: Option<&'a [OnceLock<crate::project::AnchorRecord>]>,
 }
 
 /// The tags one function anchored to a project's structures, sorted.
@@ -239,6 +244,10 @@ pub struct Worker {
     /// The anchors of the current function's callees, and its own (`anchor`).
     callee_anchors: Vec<(fd_analysis::types::Tag, fd_project::ctype::RecordId)>,
     published_anchors: Vec<(fd_analysis::types::Tag, fd_project::ctype::RecordId)>,
+    /// What the anchors read of the current function (`project::AnchorRecord`), and whether it
+    /// was built for it (a project with records, or a resident session's capture).
+    anchor_record: crate::project::AnchorRecord,
+    anchored: bool,
     /// The classes of `data_uses`, for the header.
     targets: Vec<fd_data::index::Target>,
     text: String,
@@ -312,6 +321,8 @@ impl Worker {
             user_conflicts: Vec::new(),
             callee_anchors: Vec::new(),
             published_anchors: Vec::new(),
+            anchor_record: Default::default(),
+            anchored: false,
             targets: Vec::new(),
             text: String::new(),
             diagnostics: Vec::new(),
@@ -439,8 +450,9 @@ impl Worker {
             data_uses: if ok { &self.data_uses } else { &[] },
             vcalls: if ok { &self.vcall_sites } else { &[] },
             facts: &self.fact_buffers,
-            user_tags: if ok { &self.published_anchors } else { &[] },
+            user_tags: if ok && self.anchored { &self.published_anchors } else { &[] },
             user_gaps: &self.fact_buffers.user.gaps,
+            anchor_record: (ok && self.analyzed && self.anchored).then_some(&self.anchor_record),
         }
     }
 
@@ -465,6 +477,8 @@ impl Worker {
         self.uses.clear();
         self.demand_sensitive = false;
         self.analyzed = false;
+        self.anchored = false;
+        self.published_anchors.clear();
         self.unthreaded = false;
         self.facts.interface.clear();
         self.facts.types.clear();
@@ -867,8 +881,25 @@ impl Worker {
     ) {
         self.user_views.clear();
         self.user_conflicts.clear();
-        let Some(bound) = session.project().filter(|b| b.record_count > 0) else { return };
+        self.anchored = false;
+        let bound = session.project().filter(|b| b.record_count > 0);
+        let capture = callees.and_then(|c| c.anchor_records);
+        if bound.is_none() && capture.is_none() {
+            return;
+        }
         let _t = fd_core::phase!("types.project");
+        self.anchor_record =
+            crate::project::AnchorRecord::of(&self.func, &self.facts.interface, &self.facts.types);
+        self.anchored = true;
+        if let Some(records) = capture
+            && let Some(cell) = records.get(id.index())
+        {
+            let _ = cell.set(self.anchor_record.clone());
+        }
+        let Some(bound) = bound else {
+            self.published_anchors.clear();
+            return;
+        };
         self.callee_anchors.clear();
         if let Some(c) = callees
             && let Some(lists) = c.anchors
@@ -887,9 +918,7 @@ impl Worker {
         }
         let input = crate::project::AnchorInput {
             id,
-            func: &self.func,
-            interface: &self.facts.interface,
-            types: &self.facts.types,
+            record: &self.anchor_record,
             extra: &self.user_tags,
             callees: &self.callee_anchors,
             classes: session.user_classes(),

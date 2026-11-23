@@ -55,6 +55,9 @@ pub struct Options {
     pub project: Option<std::sync::Arc<fd_project::Project>>,
     /// The directory of the project to read at open (the image's ABI fixes its layouts).
     pub project_dir: Option<PathBuf>,
+    /// Keep the image's own names demangled for the life of the session, so that a project
+    /// change rebuilds the name table from a copy (a resident session, `docs/SERVE.md`).
+    pub keep_names: bool,
     /// Apply a project that describes another binary (by address, every record unverified)
     /// instead of refusing to open.
     pub project_force: bool,
@@ -132,6 +135,10 @@ pub struct Session {
     options: Options,
     pool: rayon::ThreadPool,
     analysis: AnalysisFacts,
+    /// The image's own names (symbols, exports, imports, debug names) demangled, with their C
+    /// identifiers: built on first use and kept when the project changes (the tables below
+    /// start from a copy of it: demangling is most of their cost).
+    image_names: OnceLock<NameTable>,
     /// Every name demangled, with its C identifier: built on first use.
     name_table: OnceLock<NameTable>,
     /// The image's own names and the project's, without the names the class model and the
@@ -270,6 +277,7 @@ impl Session {
             options: options.clone(),
             pool,
             analysis,
+            image_names: OnceLock::new(),
             name_table: OnceLock::new(),
             base_names: OnceLock::new(),
             classes: OnceLock::new(),
@@ -357,12 +365,31 @@ impl Session {
     /// on names (the name table, the class types). What a long-lived process does after a
     /// record changes; discovery, the class model and the data statics stay.
     pub fn set_project(&mut self, project: Option<std::sync::Arc<fd_project::Project>>, unverified: bool) {
+        self.rebind_project(project, unverified, true, true);
+    }
+
+    /// [`set_project`](Self::set_project), forgetting the names only when `names` (the
+    /// project's names changed) and the class types only when `names` or `types` (its
+    /// structures changed): what a resident session does after a smaller change.
+    pub(crate) fn rebind_project(
+        &mut self,
+        project: Option<std::sync::Arc<fd_project::Project>>,
+        unverified: bool,
+        names: bool,
+        types: bool,
+    ) {
         self.project =
             project.map(|p| crate::project::Bound::bind(p, &self.image, &self.program, self.abi, unverified));
-        self.name_table.take();
-        self.base_names.take();
-        self.class_types.take();
-        self.user_classes.take();
+        if names {
+            self.name_table.take();
+            self.base_names.take();
+        }
+        if names || types {
+            self.class_types.take();
+        }
+        if types {
+            self.user_classes.take();
+        }
     }
 
     /// The image's own names and the project's (see `base_names`).
@@ -371,7 +398,7 @@ impl Session {
             return full;
         }
         self.base_names.get_or_init(|| {
-            let mut table = NameTable::build(&self.image, &self.program, self.debug.as_ref(), &self.pool);
+            let mut table = self.fresh_image_names();
             if let Some(bound) = &self.project {
                 table.add_user(&self.program, bound, &self.pool);
             }
@@ -402,12 +429,33 @@ impl Session {
     /// Why identifier `ident` cannot be a new name: reserved by the text, or the name of
     /// another function or global of the image (the owner said). `None`: it is free.
     pub fn identifier_problem(&self, ident: &str, except: Option<Va>) -> Option<String> {
+        self.identifier_problem_with(self.base_names(), self.project.as_ref(), ident, except)
+    }
+
+    /// A name table of the image's own names and those of project `bound` (what `annotate`
+    /// checks a candidate project's names against).
+    pub(crate) fn candidate_names(&self, bound: Option<&crate::project::Bound>) -> NameTable {
+        let mut table = self.fresh_image_names();
+        if let Some(bound) = bound {
+            table.add_user(&self.program, bound, &self.pool);
+        }
+        table
+    }
+
+    /// [`identifier_problem`](Self::identifier_problem) against name table `table` of project
+    /// `bound`.
+    pub(crate) fn identifier_problem_with(
+        &self,
+        table: &NameTable,
+        bound: Option<&crate::project::Bound>,
+        ident: &str,
+        except: Option<Va>,
+    ) -> Option<String> {
         if !crate::cnames::usable(ident) {
             return Some(format!(
                 "`{ident}` is a name the decompiled text uses itself (a keyword, a type, or the emitter's `v1`, `a1`, `local_18`, `sub_...`, `g_...` forms)"
             ));
         }
-        let table = self.base_names();
         if !table.is_taken(ident) {
             return None;
         }
@@ -429,7 +477,7 @@ impl Session {
                 return Some(format!("`{ident}` is already the name of the symbol at {:#x}", symbol.va));
             }
         }
-        if let Some(bound) = &self.project {
+        if let Some(bound) = bound {
             for (va, _) in bound.globals() {
                 if Some(Va(va)) != except && names.data_ident(Va(va)) == Some(ident) {
                     return Some(format!("`{ident}` is already the project's name of the global at {va:#x}"));
@@ -506,11 +554,23 @@ impl Session {
         Names::new(&self.image, &self.program, self.name_table())
     }
 
+    /// A table of the image's own names, without the project's and the derived ones: a copy of
+    /// the kept one in a resident session (`Options::keep_names`), else built anew (a one-shot
+    /// command builds one table and does not pay for keeping a second).
+    fn fresh_image_names(&self) -> NameTable {
+        if !self.options.keep_names {
+            return NameTable::build(&self.image, &self.program, self.debug.as_ref(), &self.pool);
+        }
+        self.image_names
+            .get_or_init(|| NameTable::build(&self.image, &self.program, self.debug.as_ref(), &self.pool))
+            .clone()
+    }
+
     /// The session's name table, built on first use (on the session's pool), with the names the
     /// class model gives functions that have none.
     pub(crate) fn name_table(&self) -> &NameTable {
         self.name_table.get_or_init(|| {
-            let mut table = NameTable::build(&self.image, &self.program, self.debug.as_ref(), &self.pool);
+            let mut table = self.fresh_image_names();
             // The project's names first: they are the most trusted, and the names the class
             // model and the strings derive take what is left (`_2` where a project's name took
             // theirs).
@@ -812,6 +872,7 @@ impl Session {
             rounds: Some(&rounds),
             pass: Pass::Final,
             anchors: anchors.as_deref(),
+            anchor_records: None,
         };
         let summaries = &summaries;
         let work = Work::Full {

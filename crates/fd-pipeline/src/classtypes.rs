@@ -358,6 +358,32 @@ impl ClassTypes {
         self.user_fields = own;
     }
 
+    /// A hash of the project's field names a view of class `c` may print: its own, its primary
+    /// bases', and those of the bases it overlays at other offsets (0: none).
+    pub(crate) fn user_fields_hash(&self, c: ClassId) -> u64 {
+        if self.user_fields.is_empty() {
+            return 0;
+        }
+        let mut h = 0u64;
+        let mut todo = vec![c];
+        let mut seen = Vec::new();
+        while let Some(k) = todo.pop() {
+            if seen.contains(&k) || seen.len() >= 256 {
+                continue;
+            }
+            seen.push(k);
+            let start = self.user_fields.partition_point(|e| e.0 < k.0);
+            let end = self.user_fields.partition_point(|e| e.0 <= k.0);
+            for e in &self.user_fields[start..end] {
+                let text = format!("{}:{}:{}:{}:{:?}", e.0, e.1, e.2, e.3, e.4);
+                h = h.rotate_left(5) ^ crate::resident::text_hash(&text);
+            }
+            todo.extend(self.primary_base(k));
+            todo.extend(self.overlays(k).iter().map(|o| o.class));
+        }
+        h
+    }
+
     /// The project's name of the field of `bits` bits at `offset` of class `c` (or of the base
     /// that holds it): (the integer member's name, the float member's name).
     pub(crate) fn user_field(&self, c: ClassId, offset: u32, bits: u16) -> Option<(&str, Option<&str>)> {

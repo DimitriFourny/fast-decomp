@@ -14,6 +14,7 @@ path = "src/main.rs"
 
 [dependencies]
 fd-pipeline.workspace = true
+regex-lite.workspace = true
 
 [dev-dependencies]
 fd-testkit.workspace = true

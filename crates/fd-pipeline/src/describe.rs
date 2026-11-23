@@ -13,12 +13,21 @@ use crate::worker::FuncOutput;
 
 /// The JSON object of one decompiled function.
 pub fn decompile_json(session: &Session, output: &FuncOutput<'_>) -> String {
+    let mut j = JsonWriter::new();
+    j.begin_object();
+    write_decompile_fields(&mut j, session, output, output.text);
+    j.str_field("text", output.text);
+    j.end_object();
+    j.finish()
+}
+
+/// The fields of [`decompile_json`] but `text`, into the object `j` has open, with `text` as
+/// the function's text (the export's, which adds header lines to the worker's).
+pub fn write_decompile_fields(j: &mut JsonWriter, session: &Session, output: &FuncOutput<'_>, text: &str) {
     let id = output.id;
     let program = session.program();
     let function = program.function(id);
     let names = session.names();
-    let mut j = JsonWriter::new();
-    j.begin_object();
     j.str_field("address", &function.entry().to_string());
     j.str_field("name", &names.function(id).to_string());
     let name = names.function_name(id);
@@ -49,7 +58,7 @@ pub fn decompile_json(session: &Session, output: &FuncOutput<'_>) -> String {
     j.u64_field("instructions", u64::from(function.num_instructions()));
     // The signature as the text declares it.
     j.object_field("signature");
-    j.str_field("text", signature_line(output.text).unwrap_or(""));
+    j.str_field("text", signature_line(text).unwrap_or(""));
     let user = session.project().and_then(|b| b.func(id));
     let asserted = user.is_some_and(|u| u.sig.is_some());
     j.str_field("source", if asserted { "project" } else { "analysis" });
@@ -229,7 +238,7 @@ pub fn decompile_json(session: &Session, output: &FuncOutput<'_>) -> String {
         None => j.null_field("comment"),
     }
     j.array_field("notes");
-    for line in output.text.lines().take_while(|l| !l.starts_with(" */")) {
+    for line in text.lines().take_while(|l| !l.starts_with(" */")) {
         if let Some(note) = line.strip_prefix(" * project: ") {
             j.str_element(note);
         }
@@ -249,9 +258,6 @@ pub fn decompile_json(session: &Session, output: &FuncOutput<'_>) -> String {
         j.end_object();
     }
     j.end_array();
-    j.str_field("text", output.text);
-    j.end_object();
-    j.finish()
 }
 
 /// The function's declaration line in its text (after `// 0x… name (N bytes)` and the

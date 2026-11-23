@@ -678,12 +678,94 @@ fn classify(store: &TypeStore, ty: TypeId) -> Class {
     }
 }
 
+/// What the anchors of one function read of its type stage's facts (`Types`, `Interface`, the
+/// IR), kept compact: the worker builds it for every function it anchors, and a resident session
+/// keeps it per function to anchor again after the project changed (`docs/SERVE.md`) without
+/// processing the function again. One code path for both: [`anchor_views`] reads only this.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct AnchorRecord {
+    /// Per view of `Types::views`, in order: its tag and its fields' range in `fields`.
+    pub views: Box<[(fd_analysis::types::Tag, u32, u32)]>,
+    /// The fields of the views: (offset, bits, the view their pointer reaches or `NO_VIEW`).
+    pub fields: Box<[(u32, u16, u32)]>,
+    /// Per parameter of the interface, in order: its location and the view it points to.
+    pub params: Box<[(fd_analysis::interface::Loc, u32)]>,
+    /// The view the result points to, or `NO_VIEW`.
+    pub result: u32,
+    /// 64-bit loads of a constant address that point to a view: (address, view), in value order.
+    pub loads: Box<[(u64, u32)]>,
+    pub merges: Box<[(fd_analysis::types::Tag, fd_analysis::types::Tag)]>,
+}
+
+/// No view (`AnchorRecord`).
+pub(crate) const NO_VIEW: u32 = u32::MAX;
+
+impl AnchorRecord {
+    /// The record of the function the type stage just analysed.
+    pub(crate) fn of(
+        func: &fd_ir::Function,
+        interface: &fd_analysis::interface::Interface,
+        types: &fd_analysis::types::Types,
+    ) -> AnchorRecord {
+        let pointee = |p: Option<u32>| p.unwrap_or(NO_VIEW);
+        let mut fields = Vec::new();
+        let views = types
+            .views
+            .iter()
+            .map(|view| {
+                let start = fields.len() as u32;
+                fields.extend(types.view_fields(view).iter().map(|f| (f.offset, f.bits, pointee(f.pointee))));
+                (view.tag, start, fields.len() as u32 - start)
+            })
+            .collect();
+        let params = interface
+            .params
+            .iter()
+            .enumerate()
+            .map(|(k, p)| (p.loc, pointee(types.params.get(k).and_then(|vt| vt.pointee))))
+            .collect();
+        let loads = types
+            .values
+            .iter()
+            .filter_map(|&(value, vt)| {
+                let view = vt.pointee?;
+                if func.op(value) != fd_ir::Op::Load || func.ty(value).bits() != 64 {
+                    return None;
+                }
+                let &addr = func.args(value).first()?;
+                Some((func.const_u64(addr)?, view))
+            })
+            .collect();
+        AnchorRecord {
+            views,
+            fields: fields.into_boxed_slice(),
+            params,
+            result: pointee(types.result.pointee),
+            loads,
+            merges: types.merges.clone().into_boxed_slice(),
+        }
+    }
+
+    fn view_fields(&self, v: usize) -> &[(u32, u16, u32)] {
+        let Some(&(_, start, len)) = self.views.get(v) else { return &[] };
+        self.fields.get(start as usize..(start + len) as usize).unwrap_or(&[])
+    }
+
+    /// Bytes this record holds (for the session's memory figures).
+    pub(crate) fn bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.views.len() * 16
+            + self.fields.len() * 12
+            + self.params.len() * 24
+            + self.loads.len() * 16
+            + self.merges.len() * 16
+    }
+}
+
 /// What the anchors of the project are told about the program around one function.
 pub(crate) struct AnchorInput<'a> {
     pub id: FuncId,
-    pub func: &'a fd_ir::Function,
-    pub interface: &'a fd_analysis::interface::Interface,
-    pub types: &'a fd_analysis::types::Types,
+    pub record: &'a AnchorRecord,
     /// Tags the whole-program merge makes a project's structure (the project's pass).
     pub extra: &'a [(fd_analysis::types::Tag, RecordId)],
     /// Tags the function's callees anchored (published before it ran), sorted.
@@ -715,17 +797,16 @@ pub(crate) fn anchor_views(
 ) {
     use fd_analysis::interface::Loc;
     use fd_analysis::types::Tag;
-    let types = input.types;
-    let interface = input.interface;
+    let record = input.record;
     out.clear();
     conflicts.clear();
     published.clear();
-    out.resize(types.views.len(), None);
-    if types.views.is_empty() {
+    out.resize(record.views.len(), None);
+    if record.views.is_empty() {
         return;
     }
     let store = bound.store();
-    let mut refused = vec![false; types.views.len()];
+    let mut refused = vec![false; record.views.len()];
     let set = |out: &mut Vec<Option<RecordId>>,
                refused: &mut Vec<bool>,
                view: u32,
@@ -766,8 +847,8 @@ pub(crate) fn anchor_views(
             |list: &[(Tag, RecordId)]| list.binary_search_by_key(&tag, |e| e.0).ok().map(|i| list[i].1);
         find(input.extra).or_else(|| find(input.callees)).or_else(|| find(&bound.sig_tags))
     };
-    for (v, view) in types.views.iter().enumerate() {
-        if let Some(r) = tag_anchor(view.tag) {
+    for (v, view) in record.views.iter().enumerate() {
+        if let Some(r) = tag_anchor(view.0) {
             set(out, &mut refused, v as u32, r, conflicts);
         }
     }
@@ -789,42 +870,38 @@ pub(crate) fn anchor_views(
                 .params
                 .iter()
                 .filter_map(|(index, _, ty)| {
-                    Some((interface.params.get((*index as usize).checked_sub(1)?)?.loc, (*ty)?))
+                    Some((record.params.get((*index as usize).checked_sub(1)?)?.0, (*ty)?))
                 })
                 .collect(),
         };
         for (loc, ty) in typed_params {
             let Some(r) = store.pointee_record(ty) else { continue };
-            let Some(k) = interface.params.iter().position(|q| q.loc == loc) else { continue };
-            if let Some(view) = types.params.get(k).and_then(|vt| vt.pointee) {
+            let Some(k) = record.params.iter().position(|q| q.0 == loc) else { continue };
+            if let Some(&(_, view)) = record.params.get(k)
+                && view != NO_VIEW
+            {
                 set(out, &mut refused, view, r, conflicts);
             }
         }
         if let Some(r) = f.sig.as_ref().and_then(|s| s.result).and_then(|(_, ty)| store.pointee_record(ty))
-            && let Some(view) = types.result.pointee
+            && record.result != NO_VIEW
         {
-            set(out, &mut refused, view, r, conflicts);
+            set(out, &mut refused, record.result, r, conflicts);
         }
     }
     // Values loaded from a global the project types as a pointer to a structure.
-    if bound.global_pointers.iter().any(|_| true) {
-        for &(value, vt) in &types.values {
-            let Some(view) = vt.pointee else { continue };
-            if input.func.op(value) != fd_ir::Op::Load || input.func.ty(value).bits() != 64 {
-                continue;
-            }
-            let Some(&addr) = input.func.args(value).first() else { continue };
-            let Some(address) = input.func.const_u64(addr) else { continue };
+    if !bound.global_pointers.is_empty() {
+        for &(address, view) in record.loads.iter() {
             if let Ok(at) = bound.global_pointers.binary_search_by_key(&address, |g| g.0) {
                 set(out, &mut refused, view, bound.global_pointers[at].1, conflicts);
             }
         }
     }
     // Merged with an anchored tag (a value passed to an anchored parameter), when it fits.
-    for &(own, other) in &types.merges {
+    for &(own, other) in record.merges.iter() {
         let Some(r) = tag_anchor(other) else { continue };
-        for (v, view) in types.views.iter().enumerate() {
-            if view.tag == own && out[v].is_none() && fits(store, r, types.view_fields(view)) {
+        for (v, view) in record.views.iter().enumerate() {
+            if view.0 == own && out[v].is_none() && fits(store, r, record.view_fields(v)) {
                 set(out, &mut refused, v as u32, r, conflicts);
             }
         }
@@ -832,13 +909,15 @@ pub(crate) fn anchor_views(
     // The members of anchored structures that point to structures, to a fixpoint.
     for _ in 0..8 {
         let mut changed = false;
-        for v in 0..types.views.len() {
+        for v in 0..record.views.len() {
             let Some(r) = out[v] else { continue };
-            for field in types.view_fields(&types.views[v]) {
-                let Some(pointee) = field.pointee else { continue };
+            for &(offset, bits, pointee) in record.view_fields(v) {
+                if pointee == NO_VIEW {
+                    continue;
+                }
                 let leaf = fd_project::ctype::layout::leaves(store, r)
                     .iter()
-                    .find(|l| l.offset == u64::from(field.offset) && l.bits == field.bits);
+                    .find(|l| l.offset == u64::from(offset) && l.bits == bits);
                 if let Some(t) = leaf.and_then(|l| store.pointee_record(l.ty)) {
                     changed |= set(out, &mut refused, pointee, t, conflicts);
                 }
@@ -848,15 +927,15 @@ pub(crate) fn anchor_views(
             break;
         }
     }
-    for (v, view) in types.views.iter().enumerate() {
+    for (v, view) in record.views.iter().enumerate() {
         if let Some(r) = out[v]
-            && view.tag.class_id().is_none()
+            && view.0.class_id().is_none()
         {
-            published.push((view.tag, r));
+            published.push((view.0, r));
         }
     }
-    for &(own, other) in &types.merges {
-        if let Some(at) = types.views.iter().position(|v| v.tag == own)
+    for &(own, other) in record.merges.iter() {
+        if let Some(at) = record.views.iter().position(|v| v.0 == own)
             && let Some(r) = out[at]
             && other.class_id().is_none()
         {
@@ -869,14 +948,14 @@ pub(crate) fn anchor_views(
 
 /// Whether accesses `fields` fit structure `r`: each one a member (a leaf of its offset and
 /// width), inside an integer member, or in a gap; none beyond `@size`.
-fn fits(store: &TypeStore, r: RecordId, fields: &[fd_analysis::types::Field]) -> bool {
+fn fits(store: &TypeStore, r: RecordId, fields: &[(u32, u16, u32)]) -> bool {
     use fd_project::ctype::layout::{LeafKind, leaves};
     let all = leaves(store, r);
     let declared = store.record(r).declared_size;
     let flexible = fd_project::ctype::layout::flexible_tail(store, r).is_some();
-    fields.iter().all(|f| {
-        let (start, end) = (u64::from(f.offset), u64::from(f.offset) + u64::from(f.bits / 8).max(1));
-        if !fd_project::ctype::layout::leaves_at(store, r, start, f.bits).is_empty() {
+    fields.iter().all(|&(offset, bits, _)| {
+        let (start, end) = (u64::from(offset), u64::from(offset) + u64::from(bits / 8).max(1));
+        if !fd_project::ctype::layout::leaves_at(store, r, start, bits).is_empty() {
             return true;
         }
         if declared.is_some_and(|d| end > d) && !flexible {
@@ -885,7 +964,7 @@ fn fits(store: &TypeStore, r: RecordId, fields: &[fd_analysis::types::Field]) ->
         let overlapping: Vec<_> =
             all.iter().filter(|l| l.offset < end && start < l.offset + u64::from(l.bits / 8)).collect();
         if overlapping.is_empty() {
-            return fd_project::ctype::render::in_gap(store, r, start, f.bits);
+            return fd_project::ctype::render::in_gap(store, r, start, bits);
         }
         overlapping.iter().all(|l| {
             matches!(l.kind, LeafKind::Int { .. } | LeafKind::Enum(_) | LeafKind::Bool)

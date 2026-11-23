@@ -392,23 +392,22 @@ bounds for its fingerprint, so discovery cannot be skipped.
 
 ## 13. What a project change invalidates
 
-For a long-lived process (the next package: a `serve` mode keeping a `Session` and answering
-queries from memory; `Session::set_project` rebinds a changed project and forgets the name table
-and the class types, keeping discovery, the class model and the data statics). What each record
-invalidates:
+As implemented by the resident session ([SERVE.md](SERVE.md) section 2; `fd-pipeline/src/
+invalidate.rs`, `Resident::set_project`). The session keeps every input of a function's exported
+text; a change recomputes the parts below and marks the texts that may have changed, which
+`changes_since` confirms by printing them again (it answers exactly the texts that changed).
 
-| Change | Invalidated |
-| --- | --- |
-| a function's `name` | the name table; the texts of the function and of every function that names it (callers, address uses, `xrefs`, the data files) |
-| a global's `name` | the name table; the texts of the functions that use the address; `globals.h`, `globals.tsv`, `xrefs.tsv` |
-| a `sig`, a parameter's `name` or `type`, a `frame` name | the function's text; a pointer-to-structure parameter or result is an anchor: as below |
-| a type anchor (a `sig` or parameter typed `R *`, a global typed `R *`, a structure named like a class) | every function sharing the unified structure the anchor reaches (the merge's component; locally: the function, its callers transitively through published anchors) and `types.h` |
-| a structure's declaration or a field record | every function printing that structure (and the classes' macros when it is named like a class), `types.h` |
-| an enum | the functions with a value of its type, `types.h` |
-| a function `comment`, a `line` comment | that function's text |
-| a global's `type` or `comment` | `globals.h` (and the loads of it when it points to a structure: an anchor) |
+| Change | Recomputed | Texts marked |
+| --- | --- | --- |
+| a function's `name` | the name table (from a kept copy of the image's own names), the class types (slot names) | the functions whose names changed (the `_2` numbering included), their callers, the users of their address, the virtual calls through their slots and the other functions of those slots, the methods their virtual calls reach, their funclets and parents |
+| a global's `name` | the name table | the functions using the global (any address of a sized one) |
+| a function `comment`, a `line` comment, a parameter's or frame object's `name` | nothing | that function |
+| a `sig`, a parameter's `type`, a global's `type`, a field record, `types.h` (structures, enums, typedefs) | the class types, the anchors of every function and the project pass's tags, solved again from the kept anchor records (Godot: 0.16 s) | the functions whose anchor key changed (the callees' anchors they see; which structure each view prints as, with that structure's fingerprint; the project pass's tags; the project's field names of their views' classes) and those whose own records name a type whose fingerprint changed |
 
-None of them invalidates discovery, a `Summary`, the IR, the class model or the data index.
+None of them invalidates discovery, a `Summary`, the IR, the class model, the data index or the
+second pass's demand and class-flow inputs. Measured on Godot with the session (SERVE.md section
+6): a name 171 ms from `annotate` to the function's new text, a comment 42 ms, a `sig` with a
+structure 187 ms.
 
 ## 14. Limits
 
@@ -421,11 +420,13 @@ None of them invalidates discovery, a `Summary`, the IR, the class model or the 
 - Accesses inside a global typed as a structure print by address; a stack object has no type.
 - A `double` parameter in a vector register prints `uint128_t`; a structure passed by value in
   registers prints as one integer parameter per register.
-- `decompile` of one function anchors only through its own code and its callees (outside its
-  call-graph cycle); the whole program's sharing needs an export (or the next package's server).
+- `decompile --local` of one function anchors only through its own code and its callees (outside
+  its call-graph cycle); the session, `export` and `decompile --exact` apply the whole program's
+  sharing.
 - A base class's field named differently by two derived classes' structures keeps its recovered
   name in `types.h` while each derived class's text uses its own name.
-- `annotate` loads the binary and discovers its functions each time (1.5–1.6 s on Godot with a
-  50,000-record project, section 12): the persistent server will answer from memory.
+- One-shot `annotate` loads the binary and discovers its functions each time (1.5–1.6 s on Godot
+  with a 50,000-record project, section 12); through a session (`serve`) it takes tens of
+  milliseconds.
 - Migration of a project to another build of the binary is not done (the fingerprints are stored
   for it).

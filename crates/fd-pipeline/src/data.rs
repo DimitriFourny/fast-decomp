@@ -413,19 +413,31 @@ pub fn write_strings(
     index: &DataIndex,
     grep: Option<&str>,
 ) -> io::Result<()> {
-    writeln!(out, "address\tencoding\tlength\treferenced\tsection\ttext\tfunctions")?;
-    let mut row = String::new();
     let grep = grep.map(str::to_lowercase);
     let mut text = String::new();
-    for s in &index.strings {
-        if let Some(grep) = &grep {
-            text.clear();
-            let bytes = view.bytes_from(s.va).get(..s.len as usize).unwrap_or(&[]);
-            text.extend(fd_data::strings::chars(bytes, s.encoding).map(|c| c.to_ascii_lowercase()));
-            if !text.contains(grep.as_str()) {
-                continue;
-            }
-        }
+    let mut keep = |s: &fd_data::StringEntry| {
+        let Some(grep) = &grep else { return true };
+        text.clear();
+        let bytes = view.bytes_from(s.va).get(..s.len as usize).unwrap_or(&[]);
+        text.extend(fd_data::strings::chars(bytes, s.encoding).map(|c| c.to_ascii_lowercase()));
+        text.contains(grep.as_str())
+    };
+    let chosen: Vec<usize> = (0..index.strings.len()).filter(|&k| keep(&index.strings[k])).collect();
+    write_string_rows(out, session, view, index, &chosen)
+}
+
+/// The rows of `strings.tsv` of the strings `chosen` (indices into `DataIndex::strings`), with
+/// the header line.
+pub fn write_string_rows(
+    out: &mut dyn Write,
+    session: &Session,
+    view: &View<'_>,
+    index: &DataIndex,
+    chosen: &[usize],
+) -> io::Result<()> {
+    writeln!(out, "address\tencoding\tlength\treferenced\tsection\ttext\tfunctions")?;
+    let mut row = String::new();
+    for s in chosen.iter().filter_map(|&k| index.strings.get(k)) {
         row.clear();
         let section = view.section_at(s.va).map_or(SectionKind::Other, |sec| sec.kind);
         let relro = view.region_at(s.va).is_some_and(|r| r.perm.contains(fd_image::Perm::RELRO));
@@ -447,6 +459,12 @@ pub fn write_strings(
         out.write_all(row.as_bytes())?;
     }
     Ok(())
+}
+
+/// The rows of `globals.tsv` (with its header line).
+pub fn write_globals_tsv(out: &mut dyn Write, session: &Session, index: &DataIndex) -> io::Result<()> {
+    let view = session.view();
+    write_globals(out, session, DataCtx::new(session, &view), index)
 }
 
 fn write_globals(
@@ -833,6 +851,8 @@ pub enum XrefQuery<'a> {
     Function(FuncId),
     /// The strings whose text contains this (ignoring ASCII case), each with its users.
     String(&'a str),
+    /// The users of these strings (indices into `DataIndex::strings`, chosen by the caller).
+    Strings(&'a [usize]),
     /// The uses of a class's vtables, and the callers of its constructor and destructor
     /// candidates.
     Class(fd_classes::ClassId),
@@ -952,6 +972,13 @@ pub fn write_xref_report(
                 if !lower.contains(grep.as_str()) {
                     continue;
                 }
+                for x in index.uses_at(s.va) {
+                    line(out, "from", FuncId::from_u32(x.function), x.va, x.kinds, x.widths)?;
+                }
+            }
+        }
+        XrefQuery::Strings(chosen) => {
+            for s in chosen.iter().filter_map(|&k| index.strings.get(k)) {
                 for x in index.uses_at(s.va) {
                     line(out, "from", FuncId::from_u32(x.function), x.va, x.kinds, x.widths)?;
                 }

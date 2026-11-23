@@ -117,9 +117,13 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "decompile",
-        usage: "decompile FILE (--function NAME | --address VA) [--json] [--verify] [--seeds N] [--addresses] [--no-unthread] [--jobs N]",
+        usage: "decompile FILE (--function NAME | --address VA) [--exact | --local] [--json] [--verify] [--seeds N] [--addresses] [--no-unthread] [--jobs N]",
         about: "Decompiles one function to C on standard output (the types and helpers it uses are\n\
-                in fd_prelude.h, which export writes). --verify runs every checker after every stage\n\
+                in fd_prelude.h, which export writes). --exact prints the text a full export writes\n\
+                (the whole program is analysed first: about the time of an export); --local analyses\n\
+                the function and its callees only, and its header says what that leaves out. Default:\n\
+                exact for images of at most 25000 functions, else local. A session (`serve`) prints\n\
+                exact texts in milliseconds after analysing once. --verify runs every checker after every stage\n\
                 (--seeds N random states for the equivalence checks, default 4). --addresses ends\n\
                 every statement with the address of its machine instruction. --json prints one JSON\n\
                 object: the text and the facts an agent wants without parsing C (names by source,\n\
@@ -128,6 +132,8 @@ const COMMANDS: &[Command] = &[
         flags: &[
             ("--function", true),
             ("--address", true),
+            ("--exact", false),
+            ("--local", false),
             ("--json", false),
             ("--verify", false),
             ("--seeds", true),
@@ -145,17 +151,21 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "export",
-        usage: "export FILE --out PATH [--single-file] [--name SUBSTR] [--verify] [--seeds N] [--addresses] [--no-demand] [--no-unthread] [--jobs N]",
+        usage: "export FILE --out PATH [--single-file] [--name SUBSTR [--exact | --local]] [--verify] [--seeds N] [--addresses] [--no-demand] [--no-unthread] [--jobs N]",
         about: "Decompiles every function. PATH is a directory receiving functions/<bucket>/<address>_<name>.c,\n\
                 index.tsv, diagnostics.tsv and fd_prelude.h; with --single-file PATH is one .c file\n\
                 holding every function in address order (fd_prelude.h is written next to it).\n\
-                --name restricts to names containing SUBSTR. --no-demand skips return demand (the second\n\
-                pass over the functions whose result the callers' use decides; only when every\n\
-                function is exported).",
+                --name restricts to names containing SUBSTR: their texts are those of a full export with\n\
+                --exact (the whole program is analysed), or local ones (each function with its callees,\n\
+                said in its header) with --local; default exact up to 25000 functions. --no-demand skips\n\
+                return demand (the second pass over the functions whose result the callers' use decides;\n\
+                only when every function is exported).",
         flags: &[
             ("--out", true),
             ("--single-file", false),
             ("--name", true),
+            ("--exact", false),
+            ("--local", false),
             ("--verify", false),
             ("--seeds", true),
             ("--addresses", false),
@@ -300,6 +310,26 @@ const COMMANDS: &[Command] = &[
             FORCE,
         ],
         run: cmd_selfcheck,
+    },
+    Command {
+        name: "serve",
+        usage: "serve FILE [--project DIR] [--jobs N]",
+        about: "A resident session for agents (docs/SERVE.md): analyses the whole program once, then answers\n\
+                newline-delimited JSON requests on standard input with one JSON line each on standard\n\
+                output ({\"id\":1,\"op\":\"decompile\",\"function\":\"main\"}; {\"op\":\"help\"} lists the\n\
+                operations). Every decompiled text equals what a full export writes with the current\n\
+                project; annotations go through `annotate` (or the project's files: edits are noticed)\n\
+                and `changes_since` lists the texts they changed. Logs go to standard error.",
+        flags: &[JOBS, PDB, NO_DEBUG, NO_CLASS_METADATA, PROJECT, NO_PROJECT, FORCE],
+        run: serve::cmd_serve,
+    },
+    Command {
+        name: "mcp",
+        usage: "mcp FILE [--project DIR] [--jobs N]",
+        about: "The resident session of `serve` as a Model Context Protocol server over standard input and\n\
+                output (JSON-RPC, one message per line): every operation is a tool (docs/SERVE.md).",
+        flags: &[JOBS, PDB, NO_DEBUG, NO_CLASS_METADATA, PROJECT, NO_PROJECT, FORCE],
+        run: mcp::cmd_mcp,
     },
     Command {
         name: "project init",
@@ -465,7 +495,10 @@ fn parse_number(text: &str) -> Option<u64> {
 }
 
 mod agents;
+mod mcp;
 mod project;
+mod search;
+mod serve;
 
 fn general_help() -> String {
     let mut s = String::from(
@@ -826,20 +859,70 @@ fn cmd_ir(args: &Args) -> Result<ExitCode, Failure> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Images of at most this many functions get the exact text by default (`decompile`, `export
+/// --name`): the whole program takes about a second there.
+const EXACT_BY_DEFAULT: usize = 25_000;
+
+/// The header line of a text that is not the export's.
+const LOCAL_NOTE: &str = " * text: local (this function and its callees only): what the whole program decides is missing\n *   (return and kind demand from the callers, the class flow, structures shared across functions,\n *   the project's anchors elsewhere, virtual callers); --exact or `fast-decomp serve` print the export's text\n";
+
+/// Whether a one-shot command prints the export's text (`--exact`, `--local`, else by size).
+fn exact(args: &Args, session: &Session) -> Result<bool, Failure> {
+    match (args.has("--exact"), args.has("--local")) {
+        (true, true) => Err(usage_error("--exact and --local exclude each other")),
+        (true, false) => Ok(true),
+        (false, true) => Ok(false),
+        (false, false) => Ok(session.program().num_functions() <= EXACT_BY_DEFAULT),
+    }
+}
+
 fn cmd_decompile(args: &Args) -> Result<ExitCode, Failure> {
     let session = open_session(args)?;
     let id = select(&session, args)?;
-    let mut worker = session.new_worker();
-    let output = session.decompile_one(id, &mut worker, &args.func_options()?);
-    if args.has("--json") {
-        out(&fd_pipeline::decompile_json(&session, &output))?;
+    let options = args.func_options()?;
+    let (state, text) = if exact(args, &session)? {
+        let resident = fd_pipeline::Resident::with_session(session)
+            .map_err(|e| Failure { message: format!("{}: {e}", args.file), code: EXIT_FAILURES })?;
+        let mut worker = resident.session().new_worker();
+        let rendered = resident.render_with(id, &mut worker, &options);
+        let text = if args.has("--json") {
+            let mut j = JsonWriter::new();
+            j.begin_object();
+            fd_pipeline::write_decompile_fields(&mut j, resident.session(), &rendered.output, &rendered.text);
+            j.bool_field("exact", true);
+            j.str_field("text", &rendered.text);
+            j.end_object();
+            j.finish()
+        } else {
+            rendered.text
+        };
+        (rendered.output.state, text)
     } else {
-        out(output.text)?;
-    }
-    Ok(if output.state == State::Ok || output.state == State::SizeCutoff {
+        let mut worker = session.new_worker();
+        let output = session.decompile_one(id, &mut worker, &options);
+        let local = fd_pipeline::with_header_lines(output.text, LOCAL_NOTE);
+        let text = if args.has("--json") {
+            let mut j = JsonWriter::new();
+            j.begin_object();
+            fd_pipeline::write_decompile_fields(&mut j, &session, &output, &local);
+            j.bool_field("exact", false);
+            j.str_field("text", &local);
+            j.end_object();
+            j.finish()
+        } else {
+            local
+        };
+        (output.state, text)
+    };
+    out(&text)?;
+    Ok(if state == State::Ok || state == State::SizeCutoff {
         ExitCode::SUCCESS
     } else {
-        eprintln!("fast-decomp: {}: {}", session.program().function(id).entry(), output.state.name());
+        eprintln!(
+            "fast-decomp: {}: {}",
+            args.value("--function").or(args.value("--address")).unwrap_or(""),
+            state.name()
+        );
         ExitCode::from(EXIT_FAILURES)
     })
 }
@@ -891,14 +974,36 @@ fn cmd_export(args: &Args) -> Result<ExitCode, Failure> {
         }
     }
     let session = open_session(args)?;
-    let options = RunOptions {
-        func: args.func_options()?,
-        select: selection(&session, args),
-        no_demand: args.has("--no-demand"),
-        ..RunOptions::default()
-    };
-    let mut sink: Box<dyn Sink> =
+    let select = selection(&session, args);
+    let inner: Box<dyn Sink> =
         if single { Box::new(FileSink::new(target)) } else { Box::new(DirSink::new(target)) };
+    // A selection is printed from a run over every function (the export's texts) or from its
+    // callees only (local texts, said in each header).
+    let (options, mut sink): (RunOptions, Box<dyn Sink>) = match select {
+        Some(ids) if exact(args, &session)? => {
+            let mut wanted = vec![false; session.program().num_functions()];
+            for id in &ids {
+                wanted[id.index()] = true;
+            }
+            let options = RunOptions {
+                func: args.func_options()?,
+                no_demand: args.has("--no-demand"),
+                ..RunOptions::default()
+            };
+            (options, Box::new(Selected { inner, wanted, note: None }))
+        }
+        select => {
+            let note = select.is_some().then_some(LOCAL_NOTE);
+            let options = RunOptions {
+                func: args.func_options()?,
+                select,
+                no_demand: args.has("--no-demand"),
+                ..RunOptions::default()
+            };
+            let wanted = vec![true; session.program().num_functions()];
+            (options, Box::new(Selected { inner, wanted, note }))
+        }
+    };
     let stats = session.run(&options, sink.as_mut()).map_err(|e| Failure {
         message: format!("cannot write {}: {e}", target.display()),
         code: EXIT_FAILURES,
@@ -1002,6 +1107,87 @@ fn timeline_table(sections: &[fd_pipeline::Section], threads: usize) -> String {
         }
     }
     s
+}
+
+/// A sink that passes the texts of the wanted functions to another, with a header line added
+/// (`LOCAL_NOTE`) when they are not the export's; a selection gets no data files, as before.
+struct Selected {
+    inner: Box<dyn Sink>,
+    wanted: Vec<bool>,
+    note: Option<&'static str>,
+}
+
+impl Selected {
+    fn wants(&self, id: FuncId) -> bool {
+        self.wanted.get(id.index()).copied().unwrap_or(false)
+    }
+
+    fn text<'t>(&self, text: &'t str) -> std::borrow::Cow<'t, str> {
+        match self.note {
+            Some(note) => std::borrow::Cow::Owned(fd_pipeline::with_header_lines(text, note)),
+            None => std::borrow::Cow::Borrowed(text),
+        }
+    }
+
+    fn all(&self) -> bool {
+        self.wanted.iter().all(|&w| w)
+    }
+}
+
+impl Sink for Selected {
+    fn start(&mut self, session: &Session, functions: &[FuncId], workers: usize) -> io::Result<()> {
+        let kept: Vec<FuncId> = functions.iter().copied().filter(|&f| self.wants(f)).collect();
+        self.inner.start(session, &kept, workers)
+    }
+
+    fn function(&self, worker: usize, entry: &Entry<'_>, text: &str) -> io::Result<()> {
+        if !self.wants(entry.id) {
+            return Ok(());
+        }
+        self.inner.function(worker, entry, &self.text(text))
+    }
+
+    fn replace(&self, worker: usize, entry: &Entry<'_>, text: &str, old_len: u64) -> io::Result<()> {
+        if !self.wants(entry.id) {
+            return Ok(());
+        }
+        self.inner.replace(worker, entry, &self.text(text), old_len)
+    }
+
+    fn data(&mut self, session: &Session, index: &fd_pipeline::fd_data::DataIndex) -> io::Result<u64> {
+        if self.all() { self.inner.data(session, index) } else { Ok(0) }
+    }
+
+    fn inline_declarations(&self) -> bool {
+        self.inner.inline_declarations()
+    }
+
+    fn takes_types(&self) -> bool {
+        self.inner.takes_types()
+    }
+
+    fn types(&mut self, session: &Session, declarations: &str) -> io::Result<()> {
+        self.inner.types(session, declarations)
+    }
+
+    fn annotate(&mut self, session: &Session, entry: &Entry<'_>, lines: &str) -> io::Result<()> {
+        if !self.wants(entry.id) {
+            return Ok(());
+        }
+        self.inner.annotate(session, entry, lines)
+    }
+
+    fn finish(
+        &mut self,
+        session: &Session,
+        functions: &[Entry<'_>],
+        diagnostics: &[(FuncId, Diagnostic)],
+    ) -> io::Result<u64> {
+        let kept: Vec<Entry<'_>> = functions.iter().filter(|e| self.wants(e.id)).cloned().collect();
+        let diagnostics: Vec<(FuncId, Diagnostic)> =
+            diagnostics.iter().filter(|(f, _)| self.wants(*f)).cloned().collect();
+        self.inner.finish(session, &kept, &diagnostics)
+    }
 }
 
 /// Keeps the functions that failed, with their diagnostics.
