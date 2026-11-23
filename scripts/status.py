@@ -143,6 +143,20 @@ def tables(rows, jobs):
             f"{c['edges_rtti']:,} / {c['edges_likely']:,} | {slots} | {c['folded']:,} | "
             f"{c['constructors']:,} / {c['destructors']:,} | {c['sizes']:,} | {c['derived_names']:,} | {ms(c['seconds'])} |"
         )
+    out.append("\nNames from strings (`fd-names` strnames, NAMES.md sections 5 and 6, `likely`, built beside the class model):\n")
+    out.append(
+        "| Binary | Reporters | Reporter calls | Functions with a source file | Named (had no name / had the class model's) | Candidates only | Registration tables / entries / named | Without a name after | Build (ms) |"
+    )
+    out.append("| --- | ---: | ---: | ---: | --- | ---: | --- | ---: | ---: |")
+    for name, r in rows:
+        c = r.get("strings")
+        if not c or "reporters" not in c:
+            continue
+        out.append(
+            f"| `{name}` | {c['reporters']:,} | {c['reporter_calls']:,} | {c['functions_with_file']:,} | "
+            f"{c['named']:,} ({c['named_from_sub']:,} / {c['named_from_vtable']:,}) | {c['candidates_only']:,} | "
+            f"{c['tables']:,} / {c['registrations']:,} / {c['named_from_tables']:,} | {c['unnamed']:,} | {ms(c['seconds'])} |"
+        )
     return "\n".join(out) + "\n"
 
 

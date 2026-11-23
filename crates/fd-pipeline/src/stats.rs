@@ -173,6 +173,27 @@ pub struct ClassCounts {
     pub derived_names: u64,
 }
 
+/// What the reporter calls say (`docs/NAMES.md`, "Names from strings").
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct StringCounts {
+    pub reporters: u64,
+    pub reporter_calls: u64,
+    pub functions_with_file: u64,
+    /// Functions the rules name.
+    pub named: u64,
+    /// Of those, the ones whose name the session uses: they had no name, or the class model's.
+    pub named_from_sub: u64,
+    pub named_from_vtable: u64,
+    /// Registration tables, their entries, and the functions they named.
+    pub tables: u64,
+    pub registrations: u64,
+    pub named_from_tables: u64,
+    /// Functions whose calls carry names but which got none.
+    pub candidates_only: u64,
+    /// Functions without any name (`sub_<hex>`) after all name sources.
+    pub unnamed: u64,
+}
+
 macro_rules! counters {
     ($(#[$doc:meta])* $name:ident, $total:ident { $($(#[$fdoc:meta])* $field:ident,)* }) => {
         $(#[$doc])*
@@ -427,6 +448,10 @@ pub struct RunStats {
     /// run built it).
     pub classes: Option<ClassCounts>,
     pub classes_time: Duration,
+    /// What the reporter calls say, and the wall time of reading them (beside the class model,
+    /// when this run did it).
+    pub strings: Option<StringCounts>,
+    pub strings_time: Duration,
     /// Unlifted machine instructions per mnemonic, most frequent first (ties by name).
     pub unlifted: Vec<(String, u64)>,
     /// Thread time per [`Stage`], summed over workers.
@@ -476,7 +501,7 @@ impl RunStats {
             + self.schedule
             + self.names
             + self.statics
-            + self.classes_time
+            + self.classes_time.max(self.strings_time)
             + self.wall
             + self.unify_time
             + self.finish
@@ -751,6 +776,24 @@ impl RunStats {
                 ms(self.classes_time)
             );
         }
+        if let Some(c) = &self.strings {
+            let _ = writeln!(
+                s,
+                "strings: {} reporters, {} reporter calls; {} functions with a source file, {} named ({} had no name, {} the class model's), {} with candidates only; {} registration tables with {} entries named {}; {} without a name; {:.1} ms",
+                c.reporters,
+                c.reporter_calls,
+                c.functions_with_file,
+                c.named,
+                c.named_from_sub,
+                c.named_from_vtable,
+                c.candidates_only,
+                c.tables,
+                c.registrations,
+                c.named_from_tables,
+                c.unnamed,
+                ms(self.strings_time)
+            );
+        }
         let _ = writeln!(s, "\nphase                 wall ms");
         let _ = writeln!(s, "load               {:>10.1}", ms(self.load));
         let _ = writeln!(s, "discover           {:>10.1}", ms(self.discover));
@@ -758,6 +801,7 @@ impl RunStats {
         let _ = writeln!(s, "names              {:>10.1}", ms(self.names));
         let _ = writeln!(s, "statics            {:>10.1}", ms(self.statics));
         let _ = writeln!(s, "classes            {:>10.1}", ms(self.classes_time));
+        let _ = writeln!(s, "strings            {:>10.1}   (beside classes)", ms(self.strings_time));
         let _ = writeln!(s, "functions          {:>10.1}   ({} threads)", ms(self.wall), self.threads);
         let _ = writeln!(s, "  of which demand  {:>10.1}", ms(self.demand));
         let _ = writeln!(s, "merge types        {:>10.1}", ms(self.unify_time));
@@ -1092,6 +1136,22 @@ impl RunStats {
             j.u64_field("sizes", c.sizes);
             j.u64_field("derived_names", c.derived_names);
             j.f64_field("seconds", secs(self.classes_time), 6);
+        }
+        j.end_object();
+        j.object_field("strings");
+        if let Some(c) = &self.strings {
+            j.u64_field("reporters", c.reporters);
+            j.u64_field("reporter_calls", c.reporter_calls);
+            j.u64_field("functions_with_file", c.functions_with_file);
+            j.u64_field("named", c.named);
+            j.u64_field("named_from_sub", c.named_from_sub);
+            j.u64_field("named_from_vtable", c.named_from_vtable);
+            j.u64_field("candidates_only", c.candidates_only);
+            j.u64_field("tables", c.tables);
+            j.u64_field("registrations", c.registrations);
+            j.u64_field("named_from_tables", c.named_from_tables);
+            j.u64_field("unnamed", c.unnamed);
+            j.f64_field("seconds", secs(self.strings_time), 6);
         }
         j.end_object();
         j.object_field("summaries");

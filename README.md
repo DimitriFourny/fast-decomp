@@ -28,7 +28,11 @@ made into unique C identifiers. A data index lists the strings, globals, cross r
 of the image. C++ classes are recovered from the vtables, RTTI (Itanium and MSVC) and the code of
 constructors and destructors: the hierarchy (inferred, and marked `likely`, without RTTI), every
 virtual slot with its function and the class that owns it, constructor and destructor candidates,
-object sizes, and names for the functions only vtables know (`Window::vf12`, `Label::~Label`). In
+object sizes, and names for the functions only vtables know (`Window::vf12`, `Label::~Label`).
+Stripped programs name themselves too: the error and assertion calls that pass `__FILE__`,
+`__LINE__` and `__FUNCTION__` give functions their source file and lines and, when only one
+function carries it, their name (`Control::vf91` becomes `Control::get_combined_minimum_size`,
+`likely`); registration tables (`{"print", luaB_print}`) give the names scripts call. In
 the text a method takes `struct Control *this`, every class has one layout in `types.h` that
 contains its bases' members, and virtual calls print through the class (`this->vt->vf35(this)`)
 or generically (`VCALL(p, 35)(p)`); `xrefs --function Control::vf35` lists the virtual call sites
@@ -37,7 +41,9 @@ the same for any number of threads. Mach-O arm64 images can be inspected with `i
 
 ```sh
 fast-decomp info ./app                                  # format, sections, imports, hints, debug pointers
-fast-decomp functions ./app --name parse                # address, size, instructions, name, flags
+fast-decomp functions ./app --name parse                # address, size, instructions, name, flags, source file
+fast-decomp functions ./app --source scene/gui/control.cpp  # everything from one source file
+fast-decomp functions ./app --reporters                 # the error functions found and their argument roles
 fast-decomp disasm ./app --function main                # blocks, instructions, edges
 fast-decomp ir ./app --address 0x401230 --stage ssa     # IR at a stage (lifted, ssa, opt, analyzed)
 fast-decomp decompile ./app --function main             # one function, C, to stdout

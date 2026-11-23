@@ -164,6 +164,20 @@ themselves are named after their demangled RTTI or `_ZTV` class (`vtable_Separat
 classes never change them; a new virtual function in a base renumbers the slots after it, and
 `class_<hex>` (a class without an RTTI or symbol name) changes with its vtable's address.
 
+Between debug information and the class model come two `likely` sources from the program's own
+data (sections 5 and 6): the function's reporter calls (`string`: ` * name: Control::get_minimum_size
+(string, likely)`) and registration tables (`table`: ` * name: pairs (registration table,
+likely)`). The full order: `symbol`, `export`, `import`, `pdb`, `dwarf`, `string`, `table`,
+`vtable`. Why strings rank below debug information and above vtables: a symbol or a debug
+name is what the compiler called the function (measured exact), a string name is right for
+93–98 % of the functions it names (section 5), and a slot name is no name, only a position. A
+string name does not discard the slot: an unqualified method name is placed in the slot's class
+(`Control::vf91` + `"get_combined_minimum_size"` → `Control::get_combined_minimum_size`), and the
+header keeps the slot (` * class: Control (slot 91, introduced; …)`). Over a constructor,
+destructor or thunk the class model's name stays (it says what the function is; a string there
+is code inlined into it). A table name is the name a script calls the function by (`print` for
+`luaB_print`): below the function's own strings.
+
 ## 4. Debug information
 
 **PDB** (`pdb.rs`, own reader): the PE's CodeView record names the PDB (path, GUID, age). It is
@@ -205,7 +219,189 @@ expose them; `fd-pipeline/src/facts.rs` (the emitter's facts) would take `ParamF
 `param_name_in` when the interface gives none. The header prints the
 prototype: ` * debug info (dwarf): int scale(int value, int factor)`.
 
-## 5. Performance
+## 5. Names from strings (reporter calls)
+
+Programs pass their own source locations to error and assertion functions: Godot's
+`_err_print_error("get_combined_minimum_size", "scene/gui/control.cpp", 1689, "Condition …")`,
+glibc's `__assert_fail("n > 0", "lapi.c", 120, "lua_pushvalue")`, mingw's `_wassert(L"…",
+L"x.c", 12)`, OpenSSL's `ERR_set_debug(file, line, func)`, OpenTTD's `NotReachedError(line,
+file)`. `fd_names::strnames` (`crates/fd-names/src/strnames/`) finds these functions from the
+image alone (no list of engine names) and turns their calls into facts about the calling
+functions; `fd-pipeline/src/strnames.rs` puts the facts in the name table, the headers and
+`index.tsv`. Everything here is `likely`, presentation only: no IR, `Summary` or text meaning
+depends on it.
+
+```rust
+let names = StringNames::build(&Input { view: &view, runs: &statics.runs, program, convention: WIN64 });
+for r in &names.reporters { /* callee, roles[k], stats[k] */ }
+if let Some(f) = names.of(id) { /* f.files (path, first..last line), f.names, f.name(), f.rule() */ }
+let print = names.registered_name(entry);                // section 6
+```
+
+**Strings** (`text.rs`, strict grammars). A *source path*: path characters only (letters, digits,
+`_ - . / \ : + ~ @`, inner spaces), a source extension (`c cc cp cpp cxx c++ m mm cu rs zig`, or a
+header `h hh hpp hxx h++ inl inc ipp tcc tpp`), optionally `:LINE` or `(LINE)` after it (node's
+`../src/node.cc:123`), UTF-8 or UTF-16 (fd-data's runs say which); `./` dropped. A *function
+name*: a qualified name of identifiers with template arguments, `~X`, `operator…`, lambdas (MSVC
+`<lambda_1>`, gcc `{lambda(int)#1}`, clang `(lambda)`, `(anonymous class)`), anonymous
+namespaces and enclosing functions (`f(int)::…`), optionally a parameter list with qualifiers
+and then a return type with specifiers before it (`virtual Size2 Control::get_minimum_size()
+const`, `void __cdecl Foo::bar(int)`), gcc's ` [with T = int]` and clang's ` [T = int]` dropped;
+a parameter list without a return type only for a qualified name (a constructor; `f(x)` is an
+assertion's expression). Messages (`"Check failed"`, `"Condition \"x\" is true."`) are neither.
+
+**The scan** (`scan.rs`, before the function phase, machine code only). (1) Path strings: the
+string runs that read as a path (Godot 3,549). (2) Prescan: every function's bytes are searched
+for `lea r64, [rip+d]` into a path string (and, where absolute addresses are not relocated, any
+32-bit immediate into one): Godot 34,342 candidate functions. (3) Walk: each candidate block
+that references a path is decoded from nothing known, with one value per general register and
+per stack argument slot `[rsp+8k]` (unknown, an integer, an address: `lea`, an immediate with
+address evidence, a load of a relocated pointer slot); then each successor of such a block from
+its end state (compilers set a call's arguments in the blocks that jump to a shared `call`:
+clang's tail merging). A call or tail call of a function or an import records its first 10
+argument positions (System V `rdi rsi rdx rcx r8 r9` then the stack; Win64 `rcx rdx r8 r9` then
+the stack past the shadow space) when one of them addresses a path. Calls clobber the ABI's
+volatile registers and the stack slots; anything else not modelled clobbers what iced's
+instruction information says it writes: a value can be missed, never invented. Every recorded
+value holds on a real path (the block's own, or the predecessor's into it).
+
+**Reporters and roles** (`roles.rs`). A callee is a reporter when one position holds a path at
+4 calls or more, from 2 functions or more, and at half of all its calls or more (discovery's
+call sites and tail edges: `fprintf`, which some calls give `__FILE__`, is none). Over the
+calls that pass the path: *line*, a position with an integer in 1..1,000,000 at 80 % of them and
+at least two values (of several, the most varied: a level takes few); *function*, a position
+whose string reads as a function name at 80 % and takes two values or more; *message*, another
+string at 50 %; *other*. `fast-decomp functions FILE --reporters` prints them with the counts.
+Godot (abbreviated; positions 0 to 9, `paths/lines/strings/names/distinct`):
+
+| Reporter | Calls | File calls | Callers | File | Line | Function | Message |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `sub_1447a7540` (`_err_print_error`, `const char*` message) | 34,313 | 33,692 | 15,834 | 1 | 2 (3,408 values) | 0 (33,652 names, 5,297 values) | 3 |
+| `sub_1447ab570` (`_err_print_index_error`) | 15,349 | 14,752 | 9,473 | 1 | 2 | 0 | 5, 6 (index and size expressions) |
+| `sub_1447ddb30` (`_err_print_error`, `String` message) | 14,083 | 14,065 | 13,251 | 1 | 2 | 0 | 3 |
+| `_assert` (mingw CRT import) | 4,094 | 4,059 | 1,312 | 1 | 2 | – | 0 |
+| `sub_1447a7670` | 3,340 | 3,285 | 1,291 | 1 | 2 | 0 | 3 |
+| `sub_1447bc460` | 1,312 | 1,295 | 1,118 | 1 | 2 | 0 | – |
+| `sub_144f643e0` | 708 | 691 | 99 | 1 | 2 | – | 3 |
+| 12 more (ANGLE, glslang, Vulkan memory allocator, mbedTLS …) | 1,468 | 1,412 | | | | | |
+
+19 reporters, 75,108 reporter calls. OpenTTD: 2 (`NotReachedError(line, file)` 644 calls,
+and `WindowDesc(…, file, …, line, …)`, a registration that records where it is declared, 156);
+`big/ninja-msvc-nortti.exe` (ninja 1.12.1, MSVC `/GR-`) none: its release build has no
+assertions and passes no `__FILE__` (one path string, the CRT's); node 23 (`__assert_fail`, OpenSSL's `ERR_set_debug` 7,233 calls with file, line and function,
+`CRYPTO_malloc`/`CRYPTO_free` and their kin with file and line, absl's `RawLog`, libstdc++'s
+`__glibcxx_assert_fail`).
+
+**Facts and naming rules** (`rules.rs`). Per function: the files its reporter calls name with
+their first and last lines (implementation files first, then by calls), and the function names
+they carry. The name argument names the function *whose source holds the macro*, which after
+inlining is not always the function it sits in. A source function is identified by its file,
+its name as written (a `__PRETTY_FUNCTION__` tells overloads apart) and its lines: occurrences
+whose line ranges overlap are one function (two `"resize"` of one file in disjoint ranges are
+`Widget::resize` and `Label::resize`; an inlined copy carries lines of the original); its
+*users* are the functions whose calls carry it. Names from header files and lambdas name
+nothing (inline code: measured below). A function is named by **unique** (its calls carry one
+name, no other function's do) or **unique-among** (several; exactly one of them no other
+function's calls carry: the others are inlined helpers); otherwise it gets no name and the header
+lists the candidates. Precision against the symbols of builds that have both (`cargo run
+--release -p fd-names --example strnames_bench -- FILE --eval`):
+
+| Binary | Reporter calls | Functions with a file | Named | Candidates only | unique: agree / named | unique-among |
+| --- | ---: | ---: | ---: | ---: | --- | --- |
+| Lua 5.4 `gcc -O2 -DLUAI_ASSERT -DLUA_USE_APICHECK` | 1,028 | 284 | 245 | 39 | 214 / 231 (92.6 %) | 13 / 13 |
+| SQLite 3.54 `gcc -O2 -DSQLITE_DEBUG` (one file) | 5,658 | 1,258 | 1,056 | 202 | 837 / 859 (97.4 %) | 185 / 189 (97.9 %) |
+| `tests/reporters.cpp` gcc `-O2` / zig `x86_64-windows-gnu` | 18 | 10 | 8 / 8 | 2 | 5 / 5 | 3 / 3 |
+| `big/node` (unstripped) | 14,410 | 5,501 | 2,315 | 1,228 | 2,001 / 2,077 (96.3 %) | 220 / 238 (92.4 %) |
+
+Recall: of the functions whose calls carry their own name, 89 % (Lua 227 of 254), 87 % (SQLite
+1,022 of 1,169) and 85 % (node) are named; the rest share their name with an inlined copy.
+Files: the primary file is the DWARF file of the function's entry for 284 of 284 Lua functions.
+**Where the rules are wrong** (all measured): a static helper inlined into a single caller whose
+own code has no reporter call names that caller (`nilK` for `luaK_exp2K`, `sqlite3PcacheShrink`
+for `sqlite3_db_release_memory`: the 17 + 22 + 76 unique errors above); in Godot, the
+GDCLASS-generated `_setv`, `_getv`, `_get_property_listv`, `_notificationv` overrides inline
+`_set`, `_get`, … and take their names (37 functions in `Object` slots 1, 2, 3, 7). Rules measured
+and dropped: names from headers (node 4 of 15 right; Godot 697 of 846 were the `GDVIRTUAL`
+macro's `_gdvirtual__X_call` helper inlined into the slot's override `X`); a lambda's name
+(the function that defines it, when inlined); the last of several unique names in file order
+(Lua 85 %, SQLite 79 %); the one function that carries a shared name alone (Lua 75 %, SQLite
+71 %).
+
+**With the class model.** An unqualified string name in a function the class model places in
+a virtual slot takes the slot's class: `Control::vf91` + `"get_combined_minimum_size"` →
+`Control::get_combined_minimum_size`, the slot stays in the header's class line. A string that
+is a class's name alone (a constructor's `__FUNCTION__`) names that class's constructor
+(`Tween::Tween`), and nothing in another class's slot (Godot: `NavMeshGenerator3D` inlined into
+`GodotNavigationServer3D::init`). Over a constructor, destructor or thunk the class model's name
+stays. A synthetic class (`class_<hex>`, no RTTI and no symbol) adds nothing to a method name:
+the plain string name is used and the header keeps the slot; but qualified string names
+(`virtual int Engine::start(int)`) of the methods in its slots name the class itself: when more
+than half of them agree, `Session::class_hints()`, the header (` * class hint (strings, likely):
+class_3da8 is Engine (5 of 5 methods' strings)`) and `functions --reporters` say so; the class
+model is not changed. (Godot and OpenTTD have RTTI for their classes with qualified string
+names: no hint there; the test's `-fno-rtti` fixture has one.) Cross-check on Godot against its source (tag `4.3-stable`): for 50 random
+string-named slot functions the method declared at that slot position in the introducing
+class's header (Itanium order: declaration order, a virtual destructor two slots) is the string's
+method for 49 (the other: the inlined constructor above, since refused); slot groups with two or
+more string names: 160 consistent, 6 not (the `Object` slots above, `Node::input` against an
+inlined `_propagate_nonpositional_event`). Thirty other named functions read against the source:
+the conditions of the messages in each header are in the named function's body, or come from
+macros (`ERR_THREAD_GUARD`) and inlined templates (`list.h`, `cowdata.h`).
+
+**Godot** (stripped, 137,813 functions): 34,201 functions with a source file; 8,359 named by
+strings (5,711 had no name, 2,648 had the class model's `Class::vfN`; 2,668 of the names are
+qualified, 16 constructors); 24,328 carry names but get none (mostly template helpers of
+`core/templates/*.h` carried by thousands of functions); `sub_<hex>` functions 75,131 → 69,404.
+OpenTTD (MSVC, no function strings): 684 functions with a file, 30 of 30 sampled lines hold the
+`NOT_REACHED()`, `assert` or `WindowDesc(__FILE__, __LINE__, …)` of the call. Not handled:
+node's own `CHECK`s pass a pointer to a static `{"../src/x.cc:123", "expr", "function"}` record
+(2,411 such strings, 3,867 pointers to them in `.rodata`), as do Rust panics (`Location`) and
+C++20 `std::source_location`: a location-structure argument is the next step.
+
+**In the output.** Headers: ` * name: Control::get_combined_minimum_size (string, likely); C name
+Control__get_combined_minimum_size`, ` * source (likely, from 3 reporter calls):
+scene/gui/control.cpp:1689-1702, core/templates/vector.h:123`, ` * name from strings (likely,
+unique): "get_combined_minimum_size" in scene/gui/control.cpp:1689; class Control from its
+vtable slot` (or `; not used: the name comes from its symbol`), ` * signature (string, likely):
+virtual int Widget::area() const`, ` * also contains code of (likely, inlined): operator[]
+(core/templates/rb_map.h:678, in 64 functions)` / ` * contains code of (likely; no name: none is
+this function's alone): …`. `index.tsv`: `source_file`, `source_lines`, `other_files`.
+`functions`: a `source_file` column, `--source PATH` ("everything from this file"),
+`--reporters`. Identifiers by the rules of section 2 (`Control__get_combined_minimum_size`, a
+taken one `_2`, `_3` in address order); `--function`, call sites, `xrefs` and the C text use them.
+**Stability**: a string name depends on the function's calls and on whether other functions
+carry the same name (a new inlined copy elsewhere can take the name away).
+
+**Cost** (Godot, 6 threads, a loaded machine): the build 0.31–0.36 s alone (scan 0.19–0.24 s,
+rules 0.10–0.13 s), +5 to +20 MB; in a run, beside the class model, it adds 0 to 0.3 s of wall time
+before the function phase; the C text grows by 8.9 MB (845.4 against 836.4 MB, +1.1 %); peak RSS
+within the run-to-run noise (1,093–1,138 MB against 1,075–1,097). node 0.17–0.31 s, OpenTTD
+14–73 ms, Lua 3–6 ms. Deterministic: sorted outputs, ids interned in address order (tested for 1,
+3 and 4 threads and stripped against unstripped).
+
+## 6. Registration tables
+
+Read-only arrays that bind names to functions (`tables.rs`): Lua's `luaL_Reg {name, func}`,
+Squirrel's `SQRegFunction`, command and filter tables. A table is a run of at least 3 records at a
+stride of 16, 24 or 32 bytes in non-writable, non-executable data, each a pointer to an identifier
+(`[A-Za-z_][A-Za-z0-9_.:-]*`, at most 64 bytes) followed by a pointer to a function entry (the
+relocated slots, or every aligned word where addresses are absolute). Refused: a run whose
+pairing is ambiguous (the word `stride − 8` before its first name, in the same section, also
+points to a function: SQLite's `geopoly` table `{func, nArg, name}` reads as `{name, next
+func}`), and a run whose functions repeat (fewer distinct functions than 3/4 of its records:
+OpenTTD's 78 names with 3 handlers). Every registration is a header line (` * registered (likely)
+as "print" in the table at 0x140063530 (23 entries)`); a function registered as one name that no
+other function has gets it as its name (source `table`, below strings): Lua's `close` (the `io`
+and the file tables) names nothing.
+
+Measured (`strnames_bench FILE --tables`): Lua (gcc and PE) 12 tables, 145 entries, 115
+functions named, each by the name it is registered under (104 of them are also in the symbol:
+`print`/`luaB_print`; the others `__add`/`arith_add`, `_G`/`luaopen_base`); node 1 (V8's runtime
+function table, 675 entries, 637 named, every symbol contains the name); bun 3 (36); Godot 1
+(16: an image filter table); OpenTTD none (Squirrel's tables are in writable data). Frequent only
+in programs that embed a script language.
+
+## 7. Performance
 
 Demangler, one thread, release build: 2.4 µs per Itanium name of node (105,295 names: parse
 0.5 µs, full form 1.0 µs, short form and identifier the rest).
@@ -222,7 +418,7 @@ Peak RSS of a node bench: +40 to +60 MB (830–860 → 890–920 MB). Godot (2 s
 7 ms of CPU; sqlite-pe-O2.exe with its PDB 3 ms. Queries allocate nothing: a hash lookup or a
 binary search. The corpus PDBs read in 2–4 ms, node's DWARF in 10–16 ms.
 
-## 6. Corpus results
+## 8. Corpus results
 
 - **PDB names on the PE builds** (`--pdb corpus/bin/pdb/…`): `sqlite-pe-O2.exe` 2,188 functions,
   788 named from the PDB, 98 import thunks; the PDB has 890 functions: the other 102 are the
@@ -243,7 +439,7 @@ binary search. The corpus PDBs read in 2–4 ms, node's DWARF in 10–16 ms.
   `.constprop.0`) for the other 165 / 18; no DWARF function without a symbol; symbols without a
   DWARF function: `.cold` parts and the C runtime's.
 
-## 7. Limits
+## 9. Limits
 
 - MSVC names over 1 KiB, Itanium over 16 KiB, Rust over 4 KiB stay raw; full forms over 4 KiB are
   cut.
@@ -251,3 +447,8 @@ binary search. The corpus PDBs read in 2–4 ms, node's DWARF in 10–16 ms.
 - Swift, Objective-C, Mach-O dSYM, `.gnu_debuglink` files, D, other languages' manglings: plain.
 - Debug information gives names and parameters only; types beyond their text are not read.
 - A new overload changes the identifiers of its group (section 2).
+- String names (section 5): a helper inlined into a single caller names that caller; names
+  from headers and lambdas, location records passed by address (node's `CHECK`, Rust panics,
+  `std::source_location`) and arguments set more than one block before the call are not used.
+  Registration tables (section 6): only `{name, function, …}` with the name first, in read-only
+  data.

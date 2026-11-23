@@ -17,9 +17,10 @@ mod itanium;
 mod msvc;
 pub mod pdb;
 mod rust;
+pub mod strnames;
 
 pub use fd_image::Format;
-pub use ident::{MAX_SPELLED, fnv1a, sanitize};
+pub use ident::{MAX_SPELLED, abbreviate, fnv1a, from_qualified, sanitize};
 
 /// How a name is mangled.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]

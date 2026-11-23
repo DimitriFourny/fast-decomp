@@ -102,14 +102,16 @@ impl Session {
         // they add to the run: the wall time beyond the data statics'.
         let statics_built_here = self.statics_time.get().is_none();
         let classes_built_here = self.classes_time.get().is_none();
-        // The class model needs the statics, and the name table the class model (it names the
-        // functions only vtables know): the names' demangling runs beside both.
+        let strings_built_here = self.strnames_time.get().is_none();
+        // The class model and the reporter calls' names need the statics, and the name table
+        // both (it names the functions only vtables or strings know): the names' demangling
+        // runs beside them.
         let (names_built, statics) = self.pool().install(|| {
             rayon::join(
                 || self.build_names(),
                 || {
                     let statics = self.statics(&view);
-                    self.class_index();
+                    rayon::join(|| self.class_index(), || self.string_names());
                     statics
                 },
             )
@@ -125,9 +127,15 @@ impl Session {
         } else {
             Duration::ZERO
         };
-        // (And the debug information's reading, at open.)
+        let strings_wall = if strings_built_here {
+            self.strnames_time.get().copied().unwrap_or_default()
+        } else {
+            Duration::ZERO
+        };
+        // (And the debug information's reading, at open.) The class model and the strings run
+        // side by side: the longer of the two is theirs.
         let names_time = if names_built {
-            both.saturating_sub(statics_wall + classes_wall) + self.debug_time()
+            both.saturating_sub(statics_wall + classes_wall.max(strings_wall)) + self.debug_time()
         } else {
             Duration::ZERO
         };
@@ -432,6 +440,8 @@ impl Session {
             classes: Some(crate::classes::counts(self)),
             vcalls: vcall_counts,
             classes_time: classes_wall,
+            strings: Some(crate::strnames::counts(self)),
+            strings_time: strings_wall,
             demand: demand_time,
             wall,
             cpu,
