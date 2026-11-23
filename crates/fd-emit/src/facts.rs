@@ -195,6 +195,58 @@ pub struct Facts<'a> {
     /// Names of frame objects by their offset from the stack pointer at entry, sorted (a
     /// project's names for `local_18`).
     pub frame_names: &'a [(i64, &'a str)],
+    /// Enums whose constants print by name where a value has their type (a project's enum).
+    pub enums: &'a [EnumFact<'a>],
+    /// Inputs (the register at entry) of an enum's type: (register, index in `enums`), sorted.
+    pub enum_inputs: &'a [(RegId, u32)],
+    /// Fields of an enum's type: (index in `structs`, offset, bits, index in `enums`), sorted.
+    pub enum_fields: &'a [(u32, u32, u16, u32)],
+}
+
+/// An enum: its constants by value. A comparison for equality of a value of its type with a
+/// constant, and a switch's case labels on one, print the constant's name (`mode == MODE_RUN`),
+/// or for a `flags` enum the names whose values combine into it (`(A | C)`). Only names whose
+/// value is in `0..=i32::MAX` are used: in C they are `int` constants, which convert to the
+/// compared type with the same value.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct EnumFact<'a> {
+    /// Sorted by value; the first name of a value is used.
+    pub values: &'a [(u64, &'a str)],
+    pub flags: bool,
+}
+
+impl EnumFact<'_> {
+    /// The name of `value`, or for a flags enum the names that make it, separated by ` | `.
+    pub fn spell(&self, value: u64, out: &mut String) -> bool {
+        if value > i32::MAX as u64 {
+            return false;
+        }
+        if let Ok(at) = self.values.binary_search_by_key(&value, |v| v.0) {
+            let first = self.values.partition_point(|v| v.0 < self.values[at].0);
+            out.push_str(self.values[first].1);
+            return true;
+        }
+        if !self.flags || value == 0 {
+            return false;
+        }
+        // The largest flags first, each once, covering exactly the value.
+        let mut rest = value;
+        let mut parts: Vec<&str> = Vec::new();
+        for &(v, name) in self.values.iter().rev() {
+            if v != 0 && v <= i32::MAX as u64 && rest & v == v {
+                rest &= !v;
+                parts.push(name);
+            }
+        }
+        if rest != 0 || parts.len() < 2 {
+            return false;
+        }
+        parts.reverse();
+        out.push('(');
+        out.push_str(&parts.join(" | "));
+        out.push(')');
+        true
+    }
 }
 
 impl<'a> Facts<'a> {

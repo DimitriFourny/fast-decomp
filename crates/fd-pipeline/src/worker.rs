@@ -32,8 +32,8 @@ use fd_x86::{LiftOptions, LiftScratch};
 use crate::cnames::{EmitNames, Mnemonics};
 use crate::data::{self, Constants, DataCtx};
 use crate::facts::{
-    ClassCtx, FactBuffers, Lists, detach_calls, detach_fields, detach_named, detach_params, detach_structs,
-    detach_vptrs,
+    ClassCtx, FactBuffers, Lists, detach_calls, detach_enums, detach_fields, detach_named, detach_params,
+    detach_structs, detach_vptrs,
 };
 use crate::fixpoint::Rounds;
 use crate::resolver::{Resolver, ResolverBuffers};
@@ -964,6 +964,8 @@ impl Worker {
             detach_named(lists.comments),
             detach_named(lists.frame_names),
         );
+        let (mut enum_values, mut enums) = (detach_named(lists.enum_values), detach_enums(lists.enums));
+        self.fact_buffers.fill_enum_values(&mut enum_values);
         self.fact_buffers.fill_fields(&mut fields);
         self.fact_buffers.fill_vptrs(Some(classes.types), &mut vptrs);
         let facts = self.fact_buffers.facts(
@@ -975,6 +977,8 @@ impl Worker {
             &mut structs,
             &mut comments,
             &mut frame_names,
+            &enum_values,
+            &mut enums,
             size,
         );
         drop(t);
@@ -990,6 +994,7 @@ impl Worker {
         };
         let result = f(&input, &mut self.emit, &mut self.ast_checker, &self.seeds, &mut self.text);
         let structs = detach_structs(structs);
+        let enums = detach_enums(enums);
         let lists = Lists {
             params: detach_params(params),
             calls: detach_calls(calls),
@@ -998,6 +1003,8 @@ impl Worker {
             vptrs: detach_vptrs(vptrs),
             comments: detach_named(comments),
             frame_names: detach_named(frame_names),
+            enums,
+            enum_values: detach_named(enum_values),
         };
         self.fact_buffers.return_lists(lists);
         result

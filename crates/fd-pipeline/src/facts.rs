@@ -25,8 +25,8 @@ use fd_analysis::interface::{CalleeKind, Evidence, Interface, Loc, ResultKind, V
 use fd_analysis::types::{Kind, Records, Tag, Types, ValueType, field_name};
 use fd_classes::{ClassId, ClassIndex};
 use fd_emit::{
-    CallFact, Facts, FieldFact, ParamFact, ParamLoc, ResultFact, StructFact, TypeHint, UnsetArg, ValueFact,
-    VcallFact, VptrFact,
+    CallFact, EnumFact, Facts, FieldFact, ParamFact, ParamLoc, ResultFact, StructFact, TypeHint, UnsetArg,
+    ValueFact, VcallFact, VptrFact,
 };
 
 use crate::classtypes::ClassTypes;
@@ -100,6 +100,13 @@ pub(crate) struct FactBuffers {
     /// A project's comments by address and names of frame objects (ranges in `names`).
     comments: Vec<(fd_core::Va, (u32, u32))>,
     frame_names: Vec<(i64, (u32, u32))>,
+    /// The project's enums this function's values have: their ids, their constants (value,
+    /// name range) per enum (range in `enum_values`, flags), the inputs and fields of their types.
+    enum_ids: Vec<fd_project::ctype::EnumId>,
+    enum_values: Vec<(u64, (u32, u32))>,
+    enum_ranges: Vec<((u32, u32), bool)>,
+    enum_inputs: Vec<(RegId, u32)>,
+    enum_fields: Vec<(u32, u32, u16, u32)>,
     /// What the project's facts did (for the header).
     pub(crate) user: UserReport,
     names: String,
@@ -117,6 +124,8 @@ pub(crate) struct Lists<'a> {
     pub vptrs: Vec<VptrFact<'a>>,
     pub comments: Vec<(fd_core::Va, &'a str)>,
     pub frame_names: Vec<(i64, &'a str)>,
+    pub enum_values: Vec<(u64, &'a str)>,
+    pub enums: Vec<EnumFact<'a>>,
 }
 
 fn type_hint(class: ValueClass, bits: u16) -> Option<TypeHint> {
@@ -190,6 +199,11 @@ impl FactBuffers {
         self.user = UserReport::default();
         self.comments.clear();
         self.frame_names.clear();
+        self.enum_ids.clear();
+        self.enum_values.clear();
+        self.enum_ranges.clear();
+        self.enum_inputs.clear();
+        self.enum_fields.clear();
         self.vcalls.clear();
         self.receivers.clear();
         for v in &types.vcalls {
@@ -446,6 +460,10 @@ impl FactBuffers {
                     _ => None,
                 };
                 self.fields.push((field.offset, field.bits, name, float_name.is_some(), float_name));
+                if let fd_project::ctype::layout::LeafKind::Enum(e) = leaf.kind {
+                    let index = self.enum_index(store, e);
+                    self.enum_fields.push((self.structs.len() as u32, field.offset, field.bits, index));
+                }
                 self.user.fields += 1;
                 continue;
             }
@@ -515,6 +533,10 @@ impl FactBuffers {
                 };
                 let ty = if p.part.is_some() { None } else { self.user_hint(store, p.ty, view, reg_bits) };
                 params.push(ParamFact { loc: p.loc, ty, name: None, likely: false });
+                if let (ParamLoc::Reg(r), Some(e), None) = (p.loc, store.as_enum(p.ty), p.part) {
+                    let index = self.enum_index(store, e);
+                    self.enum_inputs.push((r, index));
+                }
                 let range = match &p.name {
                     Some(name) if usable(name) && !seen.contains(name) => {
                         seen.push(name.clone());
@@ -599,6 +621,10 @@ impl FactBuffers {
                     let view = types.params.get(k).and_then(|vt| vt.pointee);
                     self.params[k].ty = self.user_hint(store, *ty, view, reg_bits);
                     self.params[k].likely = false;
+                    if let (ParamLoc::Reg(r), Some(e)) = (self.params[k].loc, store.as_enum(*ty)) {
+                        let index = self.enum_index(store, e);
+                        self.enum_inputs.push((r, index));
+                    }
                 }
             }
         }
@@ -617,7 +643,40 @@ impl FactBuffers {
             let range = self.push_name(|out| out.push_str(text));
             self.comments.push((*va, range));
         }
+        self.enum_inputs.sort_unstable();
+        self.enum_inputs.dedup_by_key(|e| e.0);
         let _ = abi;
+    }
+
+    /// The index of enum `e` among this function's (registered with its constants on first
+    /// use: names of values in `0..=i32::MAX`, by value).
+    fn enum_index(&mut self, store: &fd_project::ctype::TypeStore, e: fd_project::ctype::EnumId) -> u32 {
+        if let Some(at) = self.enum_ids.iter().position(|&x| x == e) {
+            return at as u32;
+        }
+        let en = store.enumeration(e);
+        let start = self.enum_values.len() as u32;
+        let mut values: Vec<(u64, &str)> = en
+            .values
+            .iter()
+            .filter(|(_, v)| (0..=i128::from(i32::MAX)).contains(v))
+            .map(|(name, v)| (*v as u64, name.as_str()))
+            .collect();
+        values.sort_by_key(|v| v.0);
+        for (v, name) in values {
+            let range = self.push_name(|out| out.push_str(name));
+            self.enum_values.push((v, range));
+        }
+        self.enum_ranges.push(((start, self.enum_values.len() as u32 - start), en.flags));
+        self.enum_ids.push(e);
+        (self.enum_ids.len() - 1) as u32
+    }
+
+    /// The constants of the enums last filled, into `values` (which [`facts`](Self::facts)
+    /// then borrows).
+    pub(crate) fn fill_enum_values<'a>(&'a self, values: &mut Vec<(u64, &'a str)>) {
+        values.clear();
+        values.extend(self.enum_values.iter().map(|&(v, r)| (v, self.name(r))));
     }
 
     /// The emitter's hint for a project's type on a value of `bits` bits: `view` is the type
@@ -750,8 +809,15 @@ impl FactBuffers {
         structs: &'b mut Vec<StructFact<'c>>,
         comments: &'b mut Vec<(fd_core::Va, &'a str)>,
         frame_names: &'b mut Vec<(i64, &'a str)>,
+        enum_values: &'c [(u64, &'a str)],
+        enums: &'b mut Vec<EnumFact<'c>>,
         size: u64,
     ) -> Facts<'b> {
+        enums.clear();
+        for &((start, len), flags) in &self.enum_ranges {
+            let values = enum_values.get(start as usize..(start + len) as usize).unwrap_or(&[]);
+            enums.push(EnumFact { values, flags });
+        }
         comments.clear();
         comments.extend(self.comments.iter().map(|&(va, r)| (va, self.name(r))));
         frame_names.clear();
@@ -810,6 +876,9 @@ impl FactBuffers {
             variadic: self.variadic,
             comments,
             frame_names,
+            enums,
+            enum_inputs: &self.enum_inputs,
+            enum_fields: &self.enum_fields,
             ..Facts::default()
         }
     }
@@ -840,6 +909,7 @@ detach!(detach_calls, CallFact);
 detach!(detach_fields, FieldFact);
 detach!(detach_structs, StructFact);
 detach!(detach_vptrs, VptrFact);
+detach!(detach_enums, EnumFact);
 
 /// Empties a list of named entries and detaches it from the names it borrowed.
 pub(crate) fn detach_named<K>(mut list: Vec<(K, &str)>) -> Vec<(K, &'static str)> {

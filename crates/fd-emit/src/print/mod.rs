@@ -969,6 +969,8 @@ impl Printer<'_> {
             Stmt::Switch { value, cases } => {
                 let signed = self.s.reprs.get(value.index()) == Some(&Repr::S);
                 let bits = ast.ty(value).bits();
+                let enumeration =
+                    self.enum_of(value).and_then(|e| self.input.facts.enums.get(e as usize).copied());
                 self.out.push_str("switch (");
                 self.expr(value, if signed { Want::S } else { Want::Z }, Ctx::NONE);
                 self.out.push_str(") {");
@@ -981,7 +983,10 @@ impl Printer<'_> {
                             self.out.push(' ');
                         }
                         self.out.push_str("case ");
-                        if signed && bits <= 64 {
+                        let named = enumeration.is_some_and(|e| e.spell(case_value, self.out));
+                        if named {
+                            // The case's constant by name.
+                        } else if signed && bits <= 64 {
                             let shift = 64 - bits.max(1);
                             text::signed(self.out, ((case_value << shift) as i64) >> shift);
                         } else {
@@ -1047,7 +1052,17 @@ impl Printer<'_> {
             self.expr(value, Want::F, Ctx::NONE);
         } else if self.place(addr, bits, true) {
             self.out.push_str(" = ");
-            self.expr(value, Want::Int, Ctx::NONE);
+            // A constant stored into a field of an enum's type: by name.
+            let named = match self.ast.expr(value) {
+                crate::ast::Expr::Const(imm) => self
+                    .enum_at(addr, bits)
+                    .and_then(|e| self.input.facts.enums.get(e as usize).copied())
+                    .is_some_and(|e| e.spell(imm, self.out)),
+                _ => false,
+            };
+            if !named {
+                self.expr(value, Want::Int, Ctx::NONE);
+            }
         } else if float {
             self.load(addr, bits, Want::F, Ctx::NONE);
             self.out.push_str(" = ");

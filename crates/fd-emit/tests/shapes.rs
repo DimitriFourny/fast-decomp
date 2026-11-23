@@ -5,8 +5,8 @@ mod support;
 
 use fd_core::Va;
 use fd_emit::{
-    AddressKind, CallFact, EmitOptions, Facts, FieldFact, Names, ParamFact, ParamLoc, ResultFact, StructFact,
-    TypeHint, ValueFact,
+    AddressKind, CallFact, EmitOptions, EnumFact, Facts, FieldFact, Names, ParamFact, ParamLoc, ResultFact,
+    StructFact, TypeHint, ValueFact,
 };
 use fd_ir::Inst;
 use fd_ir::test_isa::{R0, R1, R2};
@@ -663,6 +663,9 @@ fn facts_and_names() {
         variadic: false,
         comments: &[],
         frame_names: &[],
+        enums: &[],
+        enum_inputs: &[],
+        enum_fields: &[],
     };
     let text = support::emit_with(WITH_FACTS, &facts, &TestNames, EmitOptions::default());
     assert_eq!(
@@ -1556,4 +1559,59 @@ uint64_t sub_1800(struct Player *player, const char *label)
 "#,
         "\n--- got:\n{text}"
     );
+}
+
+/// A project's enum (PROJECT.md): an input of its type compared with a constant prints the
+/// constant's name, a flags enum the names that make it; a value no name has stays a number.
+#[test]
+fn enum_constants_print_by_name() {
+    let ir = r#"func @0x1300 isa=test form=ssa {
+b0:
+  v0:64 = entryreg r1
+  v1:64 = entryreg r2
+  v2:32 = trunc v0
+  v3:32 = const 2
+  v4:1 = eq v2, v3
+  branch v4, b1, b2
+b1:
+  v5:32 = trunc v1
+  v6:32 = const 5
+  v7:1 = eq v5, v6
+  branch v7, b3, b2
+b2:
+  v8:32 = const 9
+  v9:1 = ne v2, v8
+  branch v9, b3, b4
+b3:
+  v10:64 = const 1
+  return [r0=v10]
+b4:
+  v11:64 = const 0
+  return [r0=v11]
+}"#;
+    let modes = [(0, "IDLE"), (1, "RUN"), (2, "STOP")];
+    let flags = [(1, "A"), (4, "C"), (8, "D")];
+    let enums = [EnumFact { values: &modes, flags: false }, EnumFact { values: &flags, flags: true }];
+    let params = [
+        ParamFact {
+            loc: ParamLoc::Reg(R1),
+            ty: Some(TypeHint::Int { bits: 32, signed: false }),
+            name: Some("mode"),
+            likely: false,
+        },
+        ParamFact {
+            loc: ParamLoc::Reg(R2),
+            ty: Some(TypeHint::Int { bits: 32, signed: false }),
+            name: Some("mask"),
+            likely: false,
+        },
+    ];
+    let facts =
+        Facts { params: Some(&params), enums: &enums, enum_inputs: &[(R1, 0), (R2, 1)], ..Facts::default() };
+    let text = support::emit_with(ir, &facts, &TestNames, EmitOptions::default());
+    assert!(text.contains("mode == STOP"), "{text}");
+    assert!(text.contains("mask == (A | C)"), "{text}");
+    assert!(text.contains("mode != 9"), "{text}");
+    let mut out = String::new();
+    assert!(!enums[1].spell(2, &mut out) && !enums[1].spell(0x8000_0000, &mut out) && out.is_empty());
 }
