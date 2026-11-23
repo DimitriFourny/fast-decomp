@@ -11,7 +11,7 @@ python3 scripts/status.py --write docs/STATUS.md \
     $FD_CORPUS/big/godot-win64.exe $FD_CORPUS/big/node $FD_CORPUS/big/openttd-msvc.exe
 ```
 
-(files under `big/` run through `tools/heavy -m 6G`). Everything outside the markers is written by
+(files under `big/` run with a 6 GB memory cap). Everything outside the markers is written by
 hand.
 
 After every merge, also run the routine validity check, `scripts/selfcheck_all.sh` (the full

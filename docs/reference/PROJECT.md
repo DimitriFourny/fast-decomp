@@ -57,7 +57,7 @@ interpreted). `"fp"` and `"size"` are written by the tool on function-keyed reco
 Addresses are hexadecimal strings (a JSON number is refused with the string to write instead).
 Reserved and refused with "not supported yet": `noreturn`, `returns`, `function_start`, `start`,
 `code`, `not_code`, `data`, `jump_table`, `switch`, `bound` — analysis assertions that would change
-discovery or the IR need their own validity rules (a later package). Unknown keys are refused with
+discovery or the IR need their own validity rules (not implemented). Unknown keys are refused with
 the closest known one (`nmae` → "did you mean `name`?", optimal-string-alignment distance ≤ 2).
 
 `project compact` rewrites the file with one line per subject and metadata (the current value of
@@ -308,8 +308,9 @@ address order (its blocks), each as iced's `Code` (opcode and operand form), its
 memory operands' base, index and scale, with every address-like value masked: branch targets,
 RIP-relative and absolute displacements, and displacements and immediates of 0x10000 or more
 (their negation included). Plus the function's size in bytes. Identical across two links of the
-same object code in different orders (tested: `fingerprints_survive_relinking`). What a later
-*migration* package needs to find a function again in a new build; migration itself is not done.
+same object code in different orders (tested: `fingerprints_survive_relinking`). It is what a
+*migration* of a project to a new build would need to find a function again; migration itself
+is not done.
 
 ## 11. `AGENTS.md`
 
@@ -358,13 +359,13 @@ function.
 **Loading** (`Project::load`, a 50,000-record synthetic project on Godot: 50,000 names, 5,000
 signatures, 2,000 structures with 20,000 members; 3.8 MB of records, 0.57 MB of `types.h`): 67–74
 ms (best of 5; `types.h` and the records read side by side, the records on several threads).
-Before the optimizations of this package (one thread, owned tokens, cloned strings): 121 ms.
+Before the loading optimisations (one thread, owned tokens, cloned strings): 121 ms.
 Binding it to Godot 43–50 ms; the quick hash 25 ms.
 
 **Scale** (a synthetic project, `crates/fd-pipeline/examples/synthetic_project.rs`: 50,000 names
 on functions and globals, 5,000 `sig`s whose parameters point to 2,000 structures with 20,000
 members on random functions; Godot `godot-win64.exe` 137,813 functions, node 104,144; 6 threads;
-`tools/heavy -m 6G`, every number from two runs on the same machine):
+a 6 GB memory cap, every number from two runs on the same machine):
 
 | | Godot | node |
 | --- | --- | --- |

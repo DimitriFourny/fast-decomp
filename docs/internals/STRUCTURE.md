@@ -362,7 +362,7 @@ it, first class that applies:
 | `LoopExit` | leaves a loop to a block that is not its follow | |
 | `Join` | any other forward jump to a join | |
 
-Measured on `sqlite-gcc-O2` (1,646 functions), before this package's work and after:
+Measured on `sqlite-gcc-O2` (1,646 functions), before and after this work:
 
 | Class | before | after |
 | --- | --- | --- |
@@ -440,8 +440,8 @@ at the top of `dump.rs` and used by the tests.
 ## 7. Measured
 
 **Real code**, `goto_census` on every function (godot: the 20,000 functions with the smallest hash of their
-address, as `selfcheck --sample`, under `tools/heavy -m 6G`), `main` at dda74f1 (stack analysis before
-structuring) against this branch.
+address, as `selfcheck --sample`, under a 6 GB memory cap), `main` at dda74f1 (stack analysis before
+structuring) against the change.
 `verify_regions` passes on every function of every binary. No function of any of them has more gotos than
 before (compared function by function).
 
@@ -503,7 +503,7 @@ the "operand with an effect" cause and has no bound.
 
 **Arbitrary graphs** (irreducible, unreachable blocks, parameters): 3,000 graphs of up to 40 blocks per test
 run; 300,000 graphs of up to 2,000 blocks (12.0 M blocks) in the deep run
-(`tools/heavy cargo test --release -p fd-structure --test fuzz -- --ignored`, about a minute). All verify.
+(`cargo test --release -p fd-structure --test fuzz -- --ignored`, about a minute). All verify.
 
 **Synthetic throughput**, `cargo run --release -p fd-structure --example structure_bench`, one core, best of
 five, `structure` alone (CFG and dominator tree computed before), load 9 on 6 cores:

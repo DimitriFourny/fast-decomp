@@ -337,7 +337,7 @@ decision of those with direct callers none of which uses it):
 
 ## 7. Accuracy against the source
 
-`scripts/sig.py SOURCE EXPORT` (open-decomp's `od-work/tools/sig.py` method, so the numbers
+`scripts/sig.py SOURCE EXPORT` (open-decomp's signature-comparison method, so the numbers
 compare: functions with a unique definition in the source and in the export, local clones
 skipped). Unstripped builds, whole export (return demand on):
 
@@ -348,7 +348,7 @@ skipped). Unstripped builds, whole export (return demand on):
 | `sqlite-gcc-O0` | 2,586 | 2,549 (98.6 %) / 32 / 5 | 225 of 944 (23.8 %; 38.1 % before) | 52 (49) | 1,474 of 1,590 | 5 |
 | `lua-gcc-O2` | 654 | 638 (97.6 %) / 16 / 0 | 24 of 220 (10.9 %; 12.7 % before) | 7 (7) | 407 of 422 | 0 |
 | `sqlite-pe-O2.exe` (with its PDB, `--pdb`) | 285 | 260 (91.2 %) / 11 / 14 | 20 of 47 (42.6 %; 78.7 % before) | 1 (1) | | |
-| open-decomp (od-work HANDOFF 3.5) | 1,426–1,460 | 80–83 % | 44–45 % | | | 22 |
+| open-decomp (its last measurement) | 1,426–1,460 | 80–83 % | 44–45 % | | | 22 |
 
 (In parentheses: before the leftover rule.) The value-printed-void cases that the rule added on
 clang are compiler output: clang drops the return value of a static function nobody uses
@@ -388,7 +388,7 @@ What the disagreements are (read against `objdump -d -M intel` and the source, 3
 | `rax` and `xmm0` both written at every exit, `rax` chosen | `sqlite3MemRealValueNoRC`, `sqlite3_value_double`, `sqlite3_column_double` (forwarding it); with demand also `vdbeSorterGetReal` printed `void` (callers read `xmm0`) | our rule: a heuristic without types; the tie stays `likely` |
 | result of an indirect call or of a callee with an undecided width | `pagerUnlockDb`, `sqlite3_msize`, `unixGetSystemCall` | unable: 64 bits |
 | partial register writes merged across paths (`setne r9b` style, `insert` of a byte kept in a 32-bit use) | `sqlite3_soft_heap_limit64` (`rdx` counted) | the IR's bits really flow; conservative |
-| our rule, fixed during the package | `sqlite3MutexInit(0->7)` (leftovers merged with entry values), `memIntValue`/`sqlite3Atoi64` (`r9` through a byte write), `sqlite3SelectNew` (stores of the arguments into a struct taken for `va_start`), `xmm0`–`xmm7` of every variadic function, `sqlite3_malloc` width through its tail call | fixed: likely marking stops at merges and at untouched forwards, bit-precise relevance, `va_start` needs the vector save area or the overflow area, save-area stores are no use, tail calls count for widths |
+| our rule, since fixed | `sqlite3MutexInit(0->7)` (leftovers merged with entry values), `memIntValue`/`sqlite3Atoi64` (`r9` through a byte write), `sqlite3SelectNew` (stores of the arguments into a struct taken for `va_start`), `xmm0`–`xmm7` of every variadic function, `sqlite3_malloc` width through its tail call | fixed: likely marking stops at merges and at untouched forwards, bit-precise relevance, `va_start` needs the vector save area or the overflow area, save-area stores are no use, tail calls count for widths |
 
 ## 7b. Exits without a summary: exposure and cost
 
@@ -415,7 +415,7 @@ takes `opaque_summary`), unresolved jumps of the lifted IR.
 | `zig` | 25,892 (5,372,941) | 1,071 (118,785) | 73,971 | 11,490 / 1,853 | 17 / 0 | 12,337 | 149, 502 (5), 2,629 | 53,823: 38,091 / 48,448 |
 | `bun` | 4,740 (1,697,442) | 1,772 (277,944) | 10,728 | 379 / 4,633 | 506 / 6,674 | 9,992 | 314, 1,225 (12), 5,653 | 5,624: 2,015 / 4,733 |
 
-What the main branch did with these (before this design): a tail call inside a component and an
+What the earlier design did with these: a tail call inside a component and an
 unresolved jump's continuation were assumed to read only the argument registers (P1), and the
 stack stage's removal of unchanged callee-saved registers from tail-call snapshots made a tail
 callee's reads of them invisible. With the direct check of section 6 applied to that computation,

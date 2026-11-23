@@ -437,7 +437,7 @@ one C integer width is a scalar named by its offset (`local_18` below the entry 
   once. Without facts nothing exercised the narrowed and hidden operands; the default run fails on
   the inlining bug above without its fix. The default structuring copies exit tails: 247 of the 900 emissions of
   `structured_programs_behave_like_their_ir` have trees with copies.
-  Deep run: `FD_EMIT_FUZZ=N tools/heavy cargo test --release -p fd-emit --test fuzz -- --ignored`
+  Deep run: `FD_EMIT_FUZZ=N cargo test --release -p fd-emit --test fuzz -- --ignored`
   (`N = 1000`: 25,200 emissions, 6.3 M statements, no difference, 18 minutes). The default test run
   checks 4,800 emissions. Every generated function is bounded (graph generators of bounded size,
   expressions of depth 3 to 4, a few statements per block) and every run by the step limits.

@@ -1,7 +1,7 @@
 # Performance: where the time goes
 
-What `fast-decomp` spends its time and memory on, how to measure it, and what this package changed.
-The numbers are from the shared 6-core development VM (another agent was building and fuzzing during
+What `fast-decomp` spends its time and memory on, how to measure it, and what the optimisations bought.
+The numbers are from the shared 6-core development VM (other builds and fuzzing ran during
 most of the measurements, load 4 to 9; the "quiet" baseline was taken at load 1 to 2). Thread times
 from the phase timers include time a thread waited for a core, so under load compare shares, and
 compare runs by process CPU time (`cpu_seconds`).
@@ -76,7 +76,7 @@ what can be won:
 
 - **The simplifier** (`simplify.*`, its three calls: after SSA construction, after the stack stage and
   after the interface stage) is 21 to 24 % of the function phase, SSA construction another 5 %:
-  `fd-opt`, outside this package. The re-simplification after the stack stage is 5.5 % on Godot and
+  `fd-opt`. The re-simplification after the stack stage is 5.5 % on Godot and
   OpenTTD; its exits-only case (no promotion: only return-snapshot operands removed) is 0.4 to 2 %
   and, counted on OpenTTD, fired no rule but dead-code removal in 78,810 runs.
   CSE is already hash-based (one dominator-tree walk per run); its cost is the 2.7 runs per call.
@@ -139,7 +139,7 @@ what can be won:
 | 20 | `analyze.dead` | 388 | 1.7 % | 233 | 1.3 % |
 | | all phases | 23,033 | | 17,869 | |
 
-### big/godot-win64.exe (`tools/heavy -m 6G`)
+### big/godot-win64.exe (6 GB memory cap)
 
 The before column is a quiet run; the after run was loaded (its thread times are inflated, 150 s for
 the same work), so only its shares are given.
@@ -169,7 +169,7 @@ the same work), so only its shares are given.
 
 ## 3. Scaling
 
-Wall ms of the top-level phases for 1, 2, 4 and 6 threads, after this package (`bench --json`; sqlite
+Wall ms of the top-level phases for 1, 2, 4 and 6 threads, after the optimisations of section 4 (`bench --json`; sqlite
 best of 3, the others one run; "functions" is the bottom-up pass, "demand" the second pass, "finish"
 the data index, files and index; names and statics are built side by side):
 
@@ -188,7 +188,7 @@ the data index, files and index; names and statics are built side by side):
 | Godot | 4 | 1,589 | 168 | 20,075 | 3,518 | 556 | 211 | 26,181 | 78,994 |
 | Godot | 6 | 1,591 | 110 | 19,382 | 3,238 | 512 | 221 | 25,124 | 79,323 |
 
-Godot's 4- and 6-thread rows ran while another agent's fuzz test took 2.7 cores; its 1- and 2-thread
+Godot's 4- and 6-thread rows ran while a fuzz test took 2.7 cores; its 1- and 2-thread
 rows and the other binaries scale as expected: the function phase 5.4× (sqlite) and 6.0× (OpenTTD)
 from 1 to 6 threads, Godot 3.2× at 4 threads under that load (1.97× at 2). The critical path (longest
 call chain, `bench`) is 0.13 s on OpenTTD and 0.5 to 0.9 s on Godot: not the limit. Discovery scales 2.3
@@ -215,7 +215,7 @@ output-changing items against the final one, on `sqlite-gcc-O2`, `sqlite-pe-O2.e
 | Interpreter memory computes the background of pages nothing wrote, fills only written words | fd-ir | `selfcheck`: sqlite-gcc-O2 14.1 → 5.5 s |
 | The AST check stops the AST once it has as many events as a cut IR run | fd-emit | with the line above: sqlite-gcc-O2 14.1 → 2.6 s, Godot `--sample 20000` 150 → 26.5 s, OpenTTD 42–66 → 7.8 s |
 
-Process CPU time of the function phase, interleaved runs `main` + timers / this package (`bench`
+Process CPU time of the function phase, interleaved runs before / after (`bench`
 without `--profile`): sqlite-gcc-O2 1.21–1.29 / 1.22–1.27 s (no measurable change: its program-wide
 tables are small), OpenTTD 14.4–15.0 / 14.0–14.5 s (−3.5 %), Godot 81.6–82.9 / 78.7–80.3 s (−3.3 %).
 The function phase's wall time on OpenTTD improved more (demand ordering): 3.0–3.4 → 2.9–3.1 s under load.
@@ -230,7 +230,7 @@ the frame check is the largest (34 %); its runs cannot be cut the same way (it d
 from the traces and compares the callees' observations), and the seeds of a function run one after
 the other while the functions run in parallel.
 
-**The tree check on every function** (verify-fix package, PIPELINE.md "The tree check"):
+**The tree check on every function** (PIPELINE.md "The tree check"):
 `structure.check` 19–21 ms of thread time on `sqlite-gcc-O2` (1.2–1.3 %), 1.10 s on Godot
 (1.1 %); allocation-free (`VerifyScratch`). The emitter's inlining rule now walks the operands a
 statement prints (`for_each_operand_read`): `emit.classify` 84–87 → 92–96 ms on `sqlite-gcc-O2`.
@@ -241,21 +241,20 @@ Process CPU of the function phase, interleaved runs before / after: `sqlite-gcc-
 
 | Target | Reached? |
 | --- | --- |
-| Godot function phase under 10 s, total under 12 s (6 jobs, quiet) | **No.** About 14 s and 16 s (quiet before: 14.6 s and 16.6 s; this package saves about 3.5 % of the CPU time and some wall time in the second pass) |
+| Godot function phase under 10 s, total under 12 s (6 jobs, quiet) | **No.** About 14 s and 16 s (quiet before: 14.6 s and 16.6 s; the optimisations save about 3.5 % of the CPU time and some wall time in the second pass) |
 | Godot peak RSS under 1.1 GB | **Yes:** 0.96–1.06 GB (1.25–1.34 GB before) |
 | OpenTTD and sqlite-gcc-O2 at least 20 % faster in the function phase | **No.** OpenTTD −3.5 % CPU (−5 to −10 % wall under load), sqlite unchanged |
 | Discovery on Godot under 1.0 s | **No.** 1.12–1.19 s quiet, unchanged |
 | A checked run 3× faster | **Yes:** 5.5× on Godot's sample, 5.4× on sqlite-gcc-O2 |
 
-Why not: the profile is flat (section 2). A fifth of the function phase is the simplifier (`fd-opt`, not
-this package); another tenth to a sixth is the second pass, which repeats everything for presentation
+Why not: the profile is flat (section 2). A fifth of the function phase is the simplifier (`fd-opt`); another tenth to a sixth is the second pass, which repeats everything for presentation
 facts; what remains is spread over some forty passes of 1 to 8 % each, most of them already linear and
-allocation-free. The duplicated work this package found and removed (call-site classification, address
+allocation-free. The duplicated work found and removed (call-site classification, address
 lookups, two control-flow graphs, the header's classifications) was 5 to 6 % of the thread time.
 
-## 5a. The class flow (classflow package)
+## 5a. The class flow
 
-What the class flow (CLASSES.md section 14a) costs on Godot (merged `main` against the package,
+What the class flow (CLASSES.md section 14a) costs on Godot (before and after it,
 alternating `bench` runs at load about 4): process CPU of the function phase 89.9–90.8 s →
 102.4–103.2 s (+14 %; OpenTTD +10 % under load), total wall 18.4 → 23 s, peak RSS +145 to +185
 MB. It is three parts:
@@ -280,7 +279,7 @@ the type stage (section 6, item 1) for the reruns; records in one arena per work
 
 ## 6. Next candidates
 
-After the perf2 package (section 7), in order of expected gain:
+After the optimisations of section 7, in order of expected gain:
 
 1. **The second pass** is about a fifth of the function phase's thread time (Godot 15,324
    functions, 23.5 s of thread time). Restarting it after the expensive stages is blocked by
@@ -298,7 +297,7 @@ After the perf2 package (section 7), in order of expected gain:
    simplifier's fixpoint is reached in visit order; it changes the output unless the rules are
    shown to be confluent on what the stage changes.
 4. **Build profile**: `bench-max` (fat LTO, one codegen unit) is about 5 % faster than `release` on
-   sqlite; it costs every agent's build time.
+   sqlite; it costs build time on every change.
 5. **The class-flow solve** (2.3 s on one thread on Godot, now beside the second pass): rounds in
    parallel would change the result (section 7); a faster serial solve frees one core of the
    second pass (about 0.2 s of wall time on Godot).
@@ -306,10 +305,10 @@ After the perf2 package (section 7), in order of expected gain:
    (`Function::args`, `Op` tables) and binary searches spread over a dozen tables (3 % of the
    samples): a denser instruction layout or per-function lookup tables, one at a time.
 
-## 7. The perf2 package (2026-11-23)
+## 7. A second round of optimisations (2026-11-23)
 
-The only agent running on the 6-core VM (load 1 to 3 outside the runs); `bench --jobs 6` through
-`tools/heavy -m 6G`; interleaved runs of `main` (5424fe3) and of the package's last commit.
+Nothing else running on the 6-core VM (load 1 to 3 outside the runs); `bench --jobs 6` through
+a 6 GB memory cap; interleaved runs of the code before (5424fe3) and after.
 
 ### The timeline before and after (Godot, `bench --profile`)
 
@@ -355,7 +354,7 @@ field class and counter, `evaluations` included) on sqlite, cpp, OpenTTD, node a
 
 ### Measured before and after
 
-Interleaved `main` / package runs (`bench --jobs 6`; sqlite best of 10 per run):
+Interleaved before / after runs (`bench --jobs 6`; sqlite best of 10 per run):
 
 | Binary | total (s) | process CPU of the function phase (s) | peak RSS (MB) |
 | --- | --- | --- | --- |
@@ -382,7 +381,7 @@ The smaller binaries (`bench --repeat 5`, two alternating pairs, ms): `sqlite-gc
 | No binary slower than `main` | **Yes** |
 
 What blocks the rest: the function phase runs at 5.9 to 6.0 cores busy and its CPU is flat (no
-phase above 9 %; the package took 3 to 4 % off it); most of the wall time won here came from the
+phase above 9 %; these changes took 3 to 4 % off it); most of the wall time won here came from the
 serial sections (6.1 → 4.2 s around the solve on Godot, 0.84 → 0.47 s at the end, 0.38 → 0.06 s
 of demand). What is left serial or under-used is the 2.2 s before the function phase (section 6,
 item 2) and the solve's one core. The second pass (section 6, item 1) is the largest single
@@ -415,6 +414,6 @@ before calling `run`: the rebuild lost them, and the function was processed agai
 which function a thread had processed before depends on scheduling. `rebuild` keeps them now.
 The reference of the byte-identical comparisons is therefore `main` with that fix alone (four
 lines, `fd-pipeline/src/worker.rs`): it is deterministic (three Godot exports identical), and the
-package's exports are identical to it on every binary listed above, `--jobs 1` and `--jobs 6`
+exports after the changes are identical to it on every binary listed above, `--jobs 1` and `--jobs 6`
 alike on Godot; on the 17 binaries of `small/` and `bin/`, OpenTTD and ninja they are also
 identical to `main` itself.

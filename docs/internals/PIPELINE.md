@@ -498,17 +498,17 @@ violation>` and the state `verify-failed`; after a verifier failure the function
 stages would run on ill-formed IR). The output of a verified run is byte-identical to a plain one
 (tested).
 
-**The routine check.** `scripts/selfcheck_all.sh [--quick] [--seeds N] [FAST_DECOMP]` runs
-`fast-decomp selfcheck` (every function, every checker) on every x86-64 binary of the corpus
-tiers `small/`, `bin/` and `big/` (`$FD_CORPUS`), each under `tools/heavy` (`big/` with `-m
-6G`), and prints one `PASS`/`FAIL` line per binary with its counts and time, the failing
+**The routine check.** `scripts/selfcheck_all.sh [--quick] [--seeds N] [--jobs N] [FAST_DECOMP]`
+runs `fast-decomp selfcheck` (every function, every checker) on every x86-64 binary of the corpus
+tiers `small/`, `bin/` and `big/` (`$FD_CORPUS`), each under the memory cap `$FD_WRAP` names
+(`$FD_WRAP_BIG` for `big/`; [CONTRIBUTING.md](../CONTRIBUTING.md#the-routine-check)), and prints one `PASS`/`FAIL` line per binary with its counts and time, the failing
 functions with their first internal error under a `FAIL`, and a last `PASS all`/`FAIL all`
-line; exit status 1 on any failure. The coordinator runs it after every merge. Measured on the
+line; exit status 1 on any failure. It is run after every merged change. Measured on the
 quiet 6-core VM (one selfcheck at a time, 4 seeds): 852 s in all, Godot 173 s, node 99 s,
 OpenTTD 33 s, zig 410 s (188,846 functions), bun 111 s (87,793), the 17 binaries of `small/` and
 `bin/` 26 s together. `--quick` checks a deterministic sample of 20,000 functions of zig (44 s)
 and bun (27 s) (`selfcheck --sample`): about 400 s in all. With `--seeds 8` the times about
-double. Known failures: none (2026-11-22, summary-sound branch: 788 s in all, bun 97 s).
+double. The last run is in [STATUS.md](../STATUS.md#validity).
 
 ## Names (`names.rs`)
 
@@ -570,7 +570,7 @@ demand's second pass (part of the function phase) and the structure merge; `tota
 each section of the run with its wall and CPU time, the cores it kept busy and the most
 resident memory seen in it, sampled every 10 ms).
 
-Measured (`fast-decomp bench --jobs 6`, shared 6-core VM under load from other agents, so upper
+Measured (`fast-decomp bench --jobs 6`, shared 6-core VM under load from other jobs, so upper
 bounds; full table in [STATUS.md](../STATUS.md)): the driver is 0.1–0.4 % of the thread time.
 sqlite-gcc-O2: export 0.27 s on a quiet machine (0.5–0.76 s while loaded, 12.3 MB of C); godot:
 bench 17 s total (functions phase 14.8 s, thread time optimize 32.5 s, analyze 17.7 s, emit

@@ -307,7 +307,7 @@ Functions of a later stage never change earlier ones: for them the bytes owned b
 boundaries (a jump into such bytes is a dangling exit), and a call from them into the middle of an
 earlier function creates no function (`Stats::interior_calls`).
 
-The evidence order of the brief is implemented as: hints and symbols decide what is `Strong`, `Hinted` or
+The evidence order is implemented as: hints and symbols decide what is `Strong`, `Hinted` or
 `Weak`; call targets are `Strong`; the jump structure decides the rest (2 and 3).
 
 ### noreturn
@@ -457,7 +457,7 @@ entries, owned bytes, frozen bytes, a few more), the per-function records, and t
 
 ## Measured results
 
-6-core x86-64 VM shared with other jobs, release profile, `discover_stats` through `tools/heavy`, file in
+6-core x86-64 VM shared with other jobs, release profile, `discover_stats`, file in
 the page cache. Wall time is the best of 3 runs (20 for sqlite); the machine was loaded while measuring,
 so the multi-thread numbers are upper bounds.
 
@@ -717,7 +717,7 @@ does not anchor); callee-saved register not proven 286 → 297. Verifier and che
   call-site tables (Itanium LSDA in `.gcc_except_table`, which mingw's `__gxx_personality_seh0` also uses
   behind the `.pdata` handler; `__CxxFrameHandler3/4` and `__C_specific_handler` scope tables for MSVC)
   and a way to say in `FuncGraph` that a call may continue at a landing pad: see the proposal in the
-  report of the `discover-fix` work package (an exceptional edge from the block holding the call to the
+  report of the discovery fixes (an exceptional edge from the block holding the call to the
   pad, which the lifter turns into a second continuation of the call).
 - **Frameless cold parts without a symbol** (an FDE with an ordinary frame, reached by one conditional
   jump at depth 0) stay separate functions, tail-called by their parent: 1 in stripped SQLite, none

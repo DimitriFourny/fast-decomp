@@ -3,3 +3,5 @@
 *.profraw
 perf.data*
 flamegraph.svg
+__pycache__/
+/corpus

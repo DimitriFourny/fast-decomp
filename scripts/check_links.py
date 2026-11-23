@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Checks every relative link of the repository's Markdown files, and every `docs/....md` path
-cited in code, comments and scripts.
+"""Checks every relative link of the repository's Markdown files, and every docs path
+cited as `docs/<page>.md` in code, comments and scripts.
 
 usage: python3 scripts/check_links.py
 

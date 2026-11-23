@@ -419,7 +419,7 @@ The session's table is built on first use, before a run's function phase, beside
 (both use the pool). `cargo run --release -p fd-pipeline --example names_bench -- FILE --jobs N`
 prints its wall and CPU time. node (104,144 functions, 77,848 of them demangled; about 140,000
 distinct names with the data symbols): 0.49–0.52 s of CPU in all; on 6 threads, under load from
-other agents, 0.23 s of wall time at a load average of 4 to 7, and 0.5–0.6 s at 10 to 14 (no
+other jobs, 0.23 s of wall time at a load average of 4 to 7, and 0.5–0.6 s at 10 to 14 (no
 parallel speed-up left). Its sequential part (identifier groups, the indexes, the address
 numbering) is about 0.1 s of that CPU, so an idle 6-core machine should take about 0.17 s: not
 measured, the VM was never idle. `bench` reports what the table adds to a run as the `names` phase.

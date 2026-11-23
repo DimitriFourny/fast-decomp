@@ -19,9 +19,11 @@
 # against its SHA-256 below. m.c, cpp.cpp and sqlite-main.c are in this directory.
 #
 # At the end every file is compared with the SHA-256 of the file the tests were written against
-# (SHA256SUMS): gcc 14.2.0 (Debian 14.2.0-19) reproduces the gcc-built files byte for byte; other
-# compilers, and zig's PE and Mach-O outputs (time stamps, PDB identifiers), give files that
-# differ, and tests that name addresses in them may then fail.
+# (SHA256SUMS). Measured with gcc 14.2.0 (Debian 14.2.0-19) and zig 0.17.1: every gcc-built file
+# and the Mach-O files are byte-identical, except sqlite-gcc-O2-distro (the same functions at the
+# same addresses, string constants placed differently); the zig-built ELF and PE files differ
+# (build identifiers, time stamps, PDB identifiers). Other compiler versions give other code, and
+# tests that name addresses in such files may then fail.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -90,7 +92,7 @@ step "sqlite (4 optimisation levels and the distribution flags; a few minutes)"
     # The shell (shell.c) with the flags distributions build with: canaries, endbr64, frame
     # pointers, _FORTIFY_SOURCE's checked calls.
     gcc -O2 -fstack-protector-strong -fcf-protection -fno-omit-frame-pointer -D_FORTIFY_SOURCE=2 \
-        -o "$out/bin/sqlite-gcc-O2-distro" shell.c sqlite3.c -lm
+        -o "$out/bin/sqlite-gcc-O2-distro" sqlite3.c shell.c -lm
 )
 
 step lua

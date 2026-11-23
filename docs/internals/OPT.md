@@ -355,7 +355,7 @@ Tests (`cargo test -p fd-opt`):
 | `tests/rules.rs` | every rule: text before, text expected after, and a case where its side condition fails; each case is also verified, compared on 64 states and checked to be a fixpoint |
 | `tests/ssa.rs` | construction on text cases (entry values, snapshots, projections, clobbered registers and merges of paths that clobber them, merges, loops, an entry with predecessors, an irreducible loop) and 1,500 random programs |
 | `tests/random.rs` | 3,600 random programs through `optimize`: verifier, V3 on 8 to 10 states, idempotence; every rule family must have fired |
-| `tests/random.rs deep_sweep` (`--ignored`, release, `tools/heavy`) | `FD_OPT_SWEEP` programs (default 200,000), 24 states each. Last run (with clobber sets): 200,000 programs, 4,800,000 runs (310,764 cut at the step limit), no violation, no difference, all idempotent; the `call` rule fired 154,321 times; 190 s. `one_seed` with `FD_OPT_SEED` reproduces one program |
+| `tests/random.rs deep_sweep` (`--ignored`, release) | `FD_OPT_SWEEP` programs (default 200,000), 24 states each. Last run (with clobber sets): 200,000 programs, 4,800,000 runs (310,764 cut at the step limit), no violation, no difference, all idempotent; the `call` rule fired 154,321 times; 190 s. `one_seed` with `FD_OPT_SEED` reproduces one program |
 | `tests/corpus.rs` (`FD_CORPUS`) | every function `fd-discover` finds in six corpus binaries (1,505), lifted with `fd-x86`: verifier, V3, idempotence |
 
 Six deliberate mutations of the rules (a slice through shifted-in bits, a wrong predicate table, signed
@@ -364,15 +364,14 @@ without dominance) are each caught by `tests/random.rs`.
 
 ## 4. Measurements
 
-All on the shared 6-core development VM, one thread, CPU time of the thread (other agents were building;
+All on the shared 6-core development VM, one thread, CPU time of the thread (other builds were running;
 figures moved by up to 30 % between runs).
 
 ### Lifted x86-64 functions
 
 `cargo run --release -p fd-opt --example opt_corpus -- --check 8 --repeat 5 --slowest 5 FILE...` lifts
 every function `fd_discover::discover` finds (real graphs, jump tables included) with `fd-x86`,
-optimizes, verifies, and compares with the lifted function on 8 states (2 for godot, through
-`tools/heavy`). Before: calls wrote every volatile register (one `calldef` per register read after each
+optimizes, verifies, and compares with the lifted function on 8 states (2 for godot). Before: calls wrote every volatile register (one `calldef` per register read after each
 call); after: calls write their results and clobber the rest (section 1, IR.md section 4), plus the
 `call` rule.
 
@@ -621,14 +620,14 @@ and 2,000 generated *threaded programs* (chains of `if`s that set a flag tested 
 with arms threaded to the arm their flag decides or the test copied into them), both entry
 points, verifier, V3 on 8 to 16 states, fixpoint, the tree left verified and not worse; with
 `FD_CORPUS`, the same on every function of `sqlite-gcc-O2`, `lua-gcc-O2` and `m-pe-O2.exe`
-(2,985 functions). The deep run (`deep_sweep`, ignored, through `tools/heavy`) does 100,000
+(2,985 functions). The deep run (`deep_sweep`, ignored,) does 100,000
 programs of each kind on 12 to 24 states. In the pipeline, `--verify` (and `selfcheck`) checks
 the function before and after the pass with V3 and the IR verifier (`verify(unthread)`).
 
 ### Measured
 
 `goto_census` without and with `--unthread` (OPT.md's pass as the pipeline runs it; Godot and
-OpenTTD: the 20,000 functions `selfcheck --sample 20000` takes, through `tools/heavy -m 6G`), C
+OpenTTD: the 20,000 functions `selfcheck --sample 20000` takes, with a 6 GB memory cap), C
 gotos by the class of STRUCTURE.md section 5 (classes below 5 everywhere left out):
 
 | class | `sqlite-gcc-O2` | `sqlite-clang-O2` | `sqlite-gcc-O0` | `sqlite-pe-O2.exe` | `lua-gcc-O2` | `openttd-msvc.exe` | `godot-win64.exe` |
