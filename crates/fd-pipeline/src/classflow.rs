@@ -224,12 +224,12 @@ impl FlowRecord {
         for f in &types.flow {
             let (kind, slot, a, b) = match f.kind {
                 FlowKind::Param(k) => (K_PARAM, k, 0, 0),
-                FlowKind::Result { callee, call } => (K_RESULT, 0, func(callee).unwrap_or(NONE), call.as_u32()),
+                FlowKind::Result(t) => (K_RESULT, 0, func(t).unwrap_or(NONE), 0),
                 FlowKind::Load { base, offset } => (K_LOAD, 0, local(base), offset),
                 FlowKind::FrameLoad(o) => (K_FRAME_LOAD, 0, 0, o as u32),
                 FlowKind::GlobalLoad(va) => (K_GLOBAL_LOAD, 0, 0, rva(va).unwrap_or(NONE)),
                 FlowKind::Built(c) => (K_BUILT, 0, c, 0),
-                FlowKind::Arg { callee, slot, call } => (K_ARG, slot, func(callee).unwrap_or(NONE), call.as_u32()),
+                FlowKind::Arg { callee, slot } => (K_ARG, slot, func(callee).unwrap_or(NONE), 0),
                 FlowKind::ArgField { callee, slot, offset } => {
                     (K_ARG_FIELD, slot, func(callee).unwrap_or(NONE), offset)
                 }
@@ -391,11 +391,6 @@ pub struct FlowStats {
     pub rounds_phase1: u64,
     pub rounds: [u64; 8],
     pub seconds: f64,
-    /// Functions whose result is an argument, or a field of one, whatever the callers pass
-    /// (`follows`), and the calls of them whose argument is a local of the caller.
-    pub follows_arg: u64,
-    pub follows_field: u64,
-    pub follow_sites: u64,
     /// The virtual calls through a value of the records that has no class at the end (and no
     /// class of the function's own), by why ([`Untyped`]).
     pub untyped: [u64; Untyped::COUNT],
@@ -700,15 +695,11 @@ pub(crate) fn solve(
         typed_receivers: vec![0; n],
         receivers_typed: 0,
         stats: &mut stats,
-        follows: Vec::new(),
-        follow_args: FxHashMap::default(),
-        follow_linked: vec![false; n],
     };
     // Phase 1: what flows from the sources (a value without a class says nothing yet). Phase
     // 2: what has no class at the fixpoint is not known, and a cell, parameter or result it
     // reaches has none either (the lattice's top, which then flows on).
     state.static_readers();
-    state.follows();
     for (f, u) in program.unknown.iter().enumerate() {
         let u = u.load(Ordering::Relaxed);
         for k in 0..FLOW_SLOTS {
@@ -878,56 +869,6 @@ pub(crate) fn solve(
     FlowSolution { assignments, fields, stats }
 }
 
-/// What a function's result is whatever its callers pass, by its record: the argument in a slot
-/// (`(slot, NONE)`: `T *id(T *p) { return p; }`), or what it holds at an offset (`(slot, offset)`:
-/// `T *Ref<T>::ptr() const { return reference; }`). Every return gives a local whose one source
-/// is that parameter (through frame copies), or a load at the offset from such a local; no
-/// return forwards a tail call or gives something else.
-fn follows(r: &FlowRecord) -> Option<(u8, u32)> {
-    // The parameter slot a local is, through copies.
-    let param = |mut l: u32| -> Option<u8> {
-        for _ in 0..4 {
-            match only_source(r, l)? {
-                x if x.kind() == K_PARAM => return Some(x.slot()),
-                x if x.kind() == K_COPY => l = x.a,
-                _ => return None,
-            }
-        }
-        None
-    };
-    let mut summary = None;
-    for x in r.sinks.iter() {
-        let this = match x.kind() {
-            K_RETURN => {
-                let l = x.local();
-                match param(l) {
-                    Some(k) => (k, NONE),
-                    None => {
-                        let load = only_source(r, l).filter(|y| y.kind() == K_LOAD)?;
-                        (param(load.a)?, load.b)
-                    }
-                }
-            }
-            K_FORWARD => return None,
-            _ => continue,
-        };
-        if summary.is_some_and(|s| s != this) {
-            return None;
-        }
-        summary = Some(this);
-    }
-    summary
-}
-
-/// The one source fact of local `l` of record `r`, if it has exactly one.
-fn only_source(r: &FlowRecord, l: u32) -> Option<FactRec> {
-    let at = r.sources.partition_point(|x| x.local() < l);
-    match r.sources.get(at..)? {
-        [x, rest @ ..] if x.local() == l && rest.first().is_none_or(|y| y.local() != l) => Some(*x),
-        _ => None,
-    }
-}
-
 /// The class a frame slot holds (`frame` sorted by offset).
 fn frame_at(frame: &[(i32, u32)], at: i32) -> u32 {
     frame.binary_search_by_key(&at, |f| f.0).map_or(BOTTOM, |i| frame[i].1)
@@ -1088,12 +1029,6 @@ struct State<'a, 's> {
     typed_receivers: Vec<u32>,
     receivers_typed: u64,
     stats: &'s mut FlowStats,
-    /// Per function: its result is the argument in a slot, or what that argument holds at an
-    /// offset (`follows`), by its own record; per (caller, call, slot) of a call of such a
-    /// function, the caller's local passed there; per record, it reads such a result.
-    follows: Vec<Option<(u8, u32)>>,
-    follow_args: FxHashMap<(u32, u32, u8), u32>,
-    follow_linked: Vec<bool>,
 }
 
 impl State<'_, '_> {
@@ -1173,44 +1108,6 @@ impl State<'_, '_> {
             list.dedup();
         }
         self.code = code;
-    }
-
-    /// The functions whose result follows an argument (`follows`), and the arguments their
-    /// callers pass in that slot.
-    fn follows(&mut self) {
-        self.follows = self.records.iter().map(|r| r.and_then(follows)).collect();
-        for (f, r) in self.records.iter().enumerate() {
-            let Some(r) = r else { continue };
-            let reads = r.sources.iter().any(|x| {
-                x.kind() == K_RESULT && self.follows.get(x.a as usize).copied().flatten().is_some()
-            });
-            if !reads {
-                continue;
-            }
-            self.follow_linked[f] = true;
-            for x in r.sinks.iter().filter(|x| x.kind() == K_ARG) {
-                if let Some(Some((slot, _))) = self.follows.get(x.a as usize)
-                    && *slot == x.slot()
-                {
-                    self.follow_args.insert((f as u32, x.b, x.slot()), x.local());
-                    self.stats.follow_sites += 1;
-                }
-            }
-        }
-        for summary in self.follows.iter().flatten() {
-            match summary.1 {
-                NONE => self.stats.follows_arg += 1,
-                _ => self.stats.follows_field += 1,
-            }
-        }
-    }
-
-    /// The caller's local whose class (or field at the offset) the result of this call (a
-    /// `K_RESULT` fact of record `f`) is, when the callee's result follows that argument.
-    fn followed(&self, f: u32, fact: FactRec) -> Option<(u32, u32)> {
-        let (slot, offset) = (*self.follows.get(fact.a as usize)?)?;
-        let local = *self.follow_args.get(&(f, fact.b, slot))?;
-        Some((local, offset))
     }
 
     fn push(&mut self, f: u32) {
@@ -1479,7 +1376,7 @@ impl State<'_, '_> {
         self.frame.clear();
         // Without links between locals one round is the fixpoint (the rounds read nothing else
         // that changes): a second would compute the same classes.
-        let rounds = if r.linked || r.frame || self.follow_linked[f as usize] { LOCAL_ROUNDS } else { 1 };
+        let rounds = if r.linked || r.frame { LOCAL_ROUNDS } else { 1 };
         for _ in 0..rounds {
             let mut changed = r.frame && self.fill_frame(r);
             let mut k = 0;
@@ -1495,11 +1392,7 @@ impl State<'_, '_> {
                         K_PARAM if known => self.params[f as usize * FLOW_SLOTS + usize::from(fact.slot())],
                         K_COPY => self.classes.get(fact.a as usize).copied().unwrap_or(BOTTOM),
                         K_CODE_RESULT => self.code_result(fact.b),
-                        K_RESULT => match self.followed(f, fact) {
-                            Some((l, NONE)) => self.classes.get(l as usize).copied().unwrap_or(BOTTOM),
-                            Some((l, offset)) => self.read_object(f, r, l, offset),
-                            None => self.results.get(fact.a as usize).copied().unwrap_or(BOTTOM),
-                        },
+                        K_RESULT => self.results.get(fact.a as usize).copied().unwrap_or(BOTTOM),
                         K_VRESULT => {
                             let object = self.classes.get(fact.a as usize).copied().unwrap_or(BOTTOM);
                             let mut joined = BOTTOM;
@@ -1712,11 +1605,6 @@ impl State<'_, '_> {
                 K_COPY if depth < 4 => {
                     let v = self.classes.get(fact.a as usize).copied().unwrap_or(BOTTOM);
                     (v, self.untyped_at(f, r, fact.a as usize, depth + 1))
-                }
-                K_RESULT if depth < 4 && self.followed(f, fact).is_some_and(|(_, o)| o == NONE) => {
-                    let l = self.followed(f, fact).map_or(0, |(l, _)| l);
-                    let v = self.classes.get(l as usize).copied().unwrap_or(BOTTOM);
-                    (v, self.untyped_at(f, r, l as usize, depth + 1))
                 }
                 _ => self.source_cause(f, r, fact),
             };

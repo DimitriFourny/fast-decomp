@@ -377,9 +377,10 @@ fn classes_flow_into_parameters_results_and_fields() {
         has("Holder::get", "struct Shape *Holder__get(");
         // An object on the stack made the singleton by its constructor.
         has("use_app", "struct App *v1;");
-        // Each call of `pass` gives back its own argument's class; a non-virtual accessor's
-        // result is the field of the caller's object.
-        has("via_pass", "->vt->vf4_perimeter(");
+        // `pass` returns what its callers give it, a Rect and a Circle: a Shape at every call
+        // (context-insensitive; Shape has no vtable in the image, its calls stay generic). A
+        // non-virtual accessor's result is the field's class.
+        has("via_pass", "struct Shape *v3;");
         has("via_accessor", "->vt->vf4_perimeter(");
         // An array of base pointers: its elements are no cell, no class.
         let total = text(&session, &sink, "Scene::total");

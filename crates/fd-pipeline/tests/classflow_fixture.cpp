@@ -3,7 +3,7 @@
 // holding unrelated classes, factories, getters, parameters passed down several calls, a
 // singleton in a global, an object returned through a hidden slot, an out-parameter, an array
 // of base pointers, a `dynamic_cast`, an object on the stack made the singleton, results that
-// follow an argument, an object passed on the stack and callbacks called through a table. Built by the test with the host `c++` (`-O2 -g
+// return an argument, an object passed on the stack and callbacks called through a table. Built by the test with the host `c++` (`-O2 -g
 // -fno-devirtualize -fno-devirtualize-speculatively`, with and without RTTI); the test
 // compares the classes the text gives parameters, results and fields with the DWARF.
 #define NOINLINE __attribute__((noinline))
@@ -50,7 +50,7 @@ struct Holder {
     NOINLINE virtual void set_rect(Rect *r) { rect = r; }
     NOINLINE virtual long use() const { return shape->area() + rect->perimeter(); }
     NOINLINE virtual Shape *get() const { return shape; }
-    // A non-virtual accessor: its result is a field of its argument, whatever the caller.
+    // A non-virtual accessor: its result is the field's class.
     __attribute__((noipa)) Rect *rect_of() const { return rect; }
 };
 
@@ -122,8 +122,8 @@ static App *the_app;
 NOINLINE App::App() { the_app = this; }
 extern "C" NOINLINE long use_app() { return the_app->run(); }
 
-// A function returning its argument, called with unrelated classes: each call's result is its
-// argument (`noipa`: the compiler must not see through it).
+// A function returning its argument, called with a Rect and a Circle: its result is a Shape
+// at every call (`noipa`: the compiler must not see through it).
 extern "C" __attribute__((noipa)) Shape *pass(Shape *s) { return s; }
 extern "C" NOINLINE long via_pass(long k) {
     Rect *r = new Rect;

@@ -195,7 +195,7 @@ pub(super) fn record(
         } else if let Some(v) = call.results[0].and_then(|reg| call_def(func, call.call, reg))
             && let Some(local) = candidate(func, s, v)
         {
-            facts.push(FlowFact { value: local, kind: FlowKind::Result { callee: target, call: call.call } });
+            facts.push(FlowFact { value: local, kind: FlowKind::Result(target) });
             fs.covered[v.index()] = true;
         }
         for arg in interface.call_args(call) {
@@ -449,7 +449,7 @@ pub(super) fn record(
     for f in facts.iter_mut() {
         if at(&fs, f.value).is_some_and(|i| !fs.sourced[i]) {
             match f.kind {
-                FlowKind::Arg { callee, slot, .. } => f.kind = FlowKind::ArgOther { callee, slot },
+                FlowKind::Arg { callee, slot } => f.kind = FlowKind::ArgOther { callee, slot },
                 FlowKind::Return => f.kind = FlowKind::ReturnOther,
                 _ => {}
             }
@@ -555,7 +555,7 @@ fn arg_fact(
             }
             // An object of the frame is passed as one (its slots are frame cells all the same).
             match candidate(func, s, value) {
-                Some(local) => facts.push(FlowFact { value: local, kind: FlowKind::Arg { callee: target, slot, call } }),
+                Some(local) => facts.push(FlowFact { value: local, kind: FlowKind::Arg { callee: target, slot } }),
                 None => facts.push(FlowFact { value: call, kind: FlowKind::ArgOther { callee: target, slot } }),
             }
             return;
@@ -577,7 +577,7 @@ fn arg_fact(
     }
     match candidate(func, s, value) {
         Some(local) => {
-            facts.push(FlowFact { value: local, kind: FlowKind::Arg { callee: target, slot, call } });
+            facts.push(FlowFact { value: local, kind: FlowKind::Arg { callee: target, slot } });
             if let Some(class) = (slot == 0).then(|| classes.constructs(target)).flatten() {
                 facts.push(FlowFact { value: local, kind: FlowKind::Built(class) });
             }

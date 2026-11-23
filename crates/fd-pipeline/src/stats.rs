@@ -813,11 +813,6 @@ impl RunStats {
             f.functions_only,
             t.flow_views
         );
-        let _ = writeln!(
-            s,
-            "class flow: {} functions return an argument, {} a field of one, {} calls of them",
-            f.follows_arg, f.follows_field, f.follow_sites
-        );
         let _ = write!(s, "class flow: virtual calls through values without a class, by why:");
         for (u, &n) in crate::classflow::Untyped::ALL.iter().zip(&f.untyped) {
             if n != 0 {
@@ -1187,9 +1182,6 @@ impl RunStats {
             j.u64_element(n);
         }
         j.end_array();
-        j.u64_field("follows_arg", f.follows_arg);
-        j.u64_field("follows_field", f.follows_field);
-        j.u64_field("follow_sites", f.follow_sites);
         j.object_field("untyped_by_cause");
         for (u, &n) in crate::classflow::Untyped::ALL.iter().zip(&f.untyped) {
             j.u64_field(u.name(), n);

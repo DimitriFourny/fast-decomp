@@ -108,7 +108,7 @@ fn stores_loads_parameters_and_arguments_are_flow_facts() {
     let value = local_of(&t, |k| k == FlowKind::Param(1));
     // The parameter flows into a field of `this` and to the callee's first parameter.
     assert!(has(&t, value, FlowKind::Store { base: this, offset: 16 }), "{:?}", t.flow);
-    assert!(t.flow.iter().any(|f| Some(f.value) == value && matches!(f.kind, FlowKind::Arg { callee: Va(0x5000), slot: 0, .. })), "{:?}", t.flow);
+    assert!(has(&t, value, FlowKind::Arg { callee: Va(0x5000), slot: 0 }), "{:?}", t.flow);
     // The loaded object is a virtual call's object, printed; `this` keeps its class.
     let object = local_of(&t, |k| k == FlowKind::Load { base: this, offset: 8 }).expect("the object");
     let object = t.flow_locals.iter().find(|l| l.value == object).expect("its local");
@@ -164,7 +164,7 @@ const ALLOCATED: &str = "
 fn allocation_sites_globals_and_frame_slots() {
     let t = run(ALLOCATED, None, &[]);
     // The allocation's result is built as class 2 by the constructor candidate it is passed to.
-    let object = local_of(&t, |k| matches!(k, FlowKind::Result { callee: Va(0x2000), .. }));
+    let object = local_of(&t, |k| k == FlowKind::Result(Va(0x2000)));
     assert!(has(&t, object, FlowKind::Built(2)), "{:?}", t.flow);
     assert!(has(&t, object, FlowKind::GlobalStore(Va(0x7000))), "{:?}", t.flow);
     // The frame slot's address goes to a callee; the slot read back is an object.
@@ -403,7 +403,7 @@ fn an_object_of_the_frame_is_an_object() {
     assert!(has(&t, object, FlowKind::GlobalStore(Va(0x7000))), "{:?}", t.flow);
     assert!(
         t.flow.iter().any(|f| Some(f.value) == object
-            && matches!(f.kind, FlowKind::Arg { callee: Va(0x5000), slot: 0, .. })),
+            && f.kind == FlowKind::Arg { callee: Va(0x5000), slot: 0 }),
         "{:?}",
         t.flow
     );

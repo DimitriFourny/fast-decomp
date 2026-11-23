@@ -396,11 +396,8 @@ pub enum FlowKind {
     /// A 64-bit load from the frame whose reaching store (in the function, on its one path to
     /// the load) stored this local: it holds what the local holds.
     Copy(Inst),
-    /// The primary result of the direct call `call` of the function at `callee`.
-    Result {
-        callee: Va,
-        call: Inst,
-    },
+    /// The primary result of a direct call of the function at this address.
+    Result(Va),
     /// The result of a virtual call through slot `slot` of the vtable at `offset` of `object`.
     VResult {
         object: Inst,
@@ -423,11 +420,10 @@ pub enum FlowKind {
     /// An object known to be of this class: built here (its vtable pointer stored, passed as
     /// `this` to a constructor candidate of the class) or a `dynamic_cast` to it.
     Built(u32),
-    /// Passed in the slot of the direct call (or tail call) `call` of `callee`.
+    /// Passed in the slot (the flow's slots: [`FLOW_SLOTS`]) of a direct call (or tail call).
     Arg {
         callee: Va,
         slot: u8,
-        call: Inst,
     },
     /// Passed in integer argument slot `arg` of a virtual call (`VResult`'s operands).
     VArg {
@@ -554,7 +550,7 @@ impl FlowKind {
         matches!(
             self,
             FlowKind::Param(_)
-                | FlowKind::Result { .. }
+                | FlowKind::Result(_)
                 | FlowKind::VResult { .. }
                 | FlowKind::Load { .. }
                 | FlowKind::FrameLoad(_)
