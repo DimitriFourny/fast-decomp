@@ -139,24 +139,16 @@ fn callers(
     (complete, edges)
 }
 
-/// [`callers`]' first half: the functions whose callers are all known.
-pub(crate) fn complete_callers(
-    program: &Program,
-    image: &Image,
-    records: &[Option<&DemandRecord>],
-) -> Vec<bool> {
-    callers(program, image, records).0
-}
-
 /// The demand of every function (by id) from the records of all of them (`None`: the function
-/// was not processed). Callers are complete only for a function that is not exported, not an
-/// entry point, not the target of a relocated pointer and whose address no function uses as a
-/// value, and that has at least one direct caller.
+/// was not processed), and per function whether its callers are all known. Callers are complete
+/// only for a function that is not exported, not an entry point, not the target of a relocated
+/// pointer and whose address no function uses as a value, and that has at least one direct
+/// caller.
 pub(crate) fn compute(
     program: &Program,
     image: &Image,
     records: &[Option<&DemandRecord>],
-) -> Vec<ResultDemand> {
+) -> (Vec<ResultDemand>, Vec<bool>) {
     let n = program.num_functions();
     let (complete, edges) = callers(program, image, records);
     // Uses, to a fixpoint: a forwarding caller passes its own demand on.
@@ -192,14 +184,15 @@ pub(crate) fn compute(
             break;
         }
     }
-    (0..n)
+    let demands = (0..n)
         .map(|f| match level[f] {
             Use::Semantic => ResultDemand::UsedProven,
             Use::Likely => ResultDemand::Used,
             _ if unused[f] => ResultDemand::Unused,
             _ => ResultDemand::Unknown,
         })
-        .collect()
+        .collect();
+    (demands, complete)
 }
 
 /// The part of `demand` the function's own evidence left open: the result when its kind is

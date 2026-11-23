@@ -16,6 +16,7 @@ mod facts;
 mod fixpoint;
 mod json;
 mod names;
+mod rerun;
 mod resolver;
 mod run;
 mod schedule;

@@ -2,7 +2,7 @@
 //! parallel, text to a sink, statistics out.
 
 use std::io;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -299,125 +299,129 @@ impl Session {
         if with_demand {
             let t = fd_core::phase!("run.demand");
             let all: Vec<Option<&DemandRecord>> = demand_records.iter().map(OnceLock::get).collect();
-            let demands = demand::compute(self.program(), self.image(), &all);
+            let (demands, complete) = demand::compute(self.program(), self.image(), &all);
             let kinds = demand::kinds(n, &all);
-            let mut known = demand::complete_callers(self.program(), self.image(), &all);
-            for (f, known) in known.iter_mut().enumerate() {
-                let entry = self.program().function(FuncId::from_u32(f as u32)).entry();
-                *known |=
-                    self.class_index().roles(entry.0).any(|r| matches!(r, fd_classes::Role::Slot { .. }));
-            }
-            timeline.mark("return and kind demand, known callers");
-            let flows: Vec<Option<&FlowRecord>> = flow_records.iter().map(OnceLock::get).collect();
-            let function_at = |va: u64| self.program().function_at(fd_core::Va(va));
-            let program = classflow::ProgramFacts {
-                unknown: &flow_unknown,
-                known_callers: &known,
-                function_at: &function_at,
+            // Per function, its demand and whether it has virtual calls' arguments (`None`: not
+            // processed again whatever the flow says: no summary or no record).
+            let demand_of = |f: usize| -> Option<(Demand, bool)> {
+                // Only "nobody uses it" changes a decision: a caller's use proving a value
+                // was measured 83 % right on sqlite-clang-O2 (leftovers in `rax` merged
+                // across paths), not good enough for "proven".
+                let result = all[f]
+                    .is_some_and(|r| r.sensitive)
+                    .then_some(demands[f])
+                    .filter(|&d| d == ResultDemand::Unused);
+                // Kind demand where the function's own evidence decided nothing.
+                let summary = summaries[f].get().filter(|_| all[f].is_some())?;
+                let kinds = demand::new_kinds(self.abi(), summary, kinds[f]);
+                let others = result.is_some() || kinds != Default::default() || !virtual_args[f].is_empty();
+                Some((Demand { result: result.unwrap_or_default(), kinds }, others))
             };
-            let mut solution = classflow::solve(&flows, &program, self.class_index(), self.class_types());
-            drop(flows);
-            // The records go before the second pass (its texts are the peak of the run).
-            drop(flow_records);
-            drop(known);
-            timeline.mark("class flow solve");
-            flow_stats = solution.stats;
-            flow_fields = std::mem::take(&mut solution.fields);
-            let mut flow_only = 0u64;
-            let reruns: Vec<(FuncId, Demand)> = (0..n)
-                .filter_map(|f| {
-                    // Only "nobody uses it" changes a decision: a caller's use proving a value
-                    // was measured 83 % right on sqlite-clang-O2 (leftovers in `rax` merged
-                    // across paths), not good enough for "proven".
-                    let result = all[f]
-                        .is_some_and(|r| r.sensitive)
-                        .then_some(demands[f])
-                        .filter(|&d| d == ResultDemand::Unused);
-                    // Kind demand where the function's own evidence decided nothing.
-                    let summary = summaries[f].get().filter(|_| all[f].is_some())?;
-                    let kinds = demand::new_kinds(self.abi(), summary, kinds[f]);
-                    let virtual_args = !virtual_args[f].is_empty();
-                    let flow = solution.of(FuncId::from_u32(f as u32)).next().is_some();
-                    let others = result.is_some() || kinds != Default::default() || virtual_args;
-                    flow_only += u64::from(flow && !others);
-                    (others || flow).then(|| {
-                        (FuncId::from_u32(f as u32), Demand { result: result.unwrap_or_default(), kinds })
-                    })
+            let known: Vec<(FuncId, Demand)> = (0..n)
+                .filter_map(|f| match demand_of(f) {
+                    Some((demand, true)) => Some((FuncId::from_u32(f as u32), demand)),
+                    _ => None,
                 })
                 .collect();
             drop(t);
-            flow_stats.functions_only = flow_only;
-            demand_reruns = reruns.len() as u64;
-            rerun_types = (0..reruns.len()).map(|_| OnceLock::new()).collect();
-            let rerun_types = &rerun_types;
-            let rerun_records: Vec<OnceLock<(State, FuncStats)>> =
-                (0..reruns.len()).map(|_| OnceLock::new()).collect();
-            // Longest first (by the first pass's time), each thread taking the next one: the
-            // slowest functions do not end up together at the end. The order changes no result
-            // (everything is indexed by `k`).
-            let mut order: Vec<usize> = (0..reruns.len()).collect();
-            order.sort_by_key(|&k| std::cmp::Reverse(durations[reruns[k].0.index()].load(Ordering::Relaxed)));
-            let next = AtomicUsize::new(0);
-            timeline.mark("second pass: selection");
-            self.pool().install(|| {
-                rayon::scope(|scope| {
-                    for _ in 0..workers {
-                        scope.spawn(|_| {
-                            while let Some(&k) = order.get(next.fetch_add(1, Ordering::Relaxed)) {
-                                let (id, demand) = reruns[k];
-                                let _t = fd_core::phase!("rerun");
-                                let start = Instant::now();
-                                let index = rayon::current_thread_index().unwrap_or(0).min(workers - 1);
-                                let mut slot = slots[index].lock().unwrap_or_else(|e| e.into_inner());
-                                let slot = &mut *slot;
-                                let work = Work::Full {
-                                    verify: options.func.verify,
-                                    text: options.func.text,
-                                    demand,
-                                    declarations,
-                                };
-                                slot.worker.virtual_args.clone_from(&virtual_args[id.index()]);
-                                slot.worker.flow_values.clear();
-                                slot.worker.flow_values.extend(solution.of(id));
-                                let output =
-                                    slot.worker.run(self, id, work, Some(callees), data, &mut |_| {});
-                                let _ = rerun_records[k].set((output.state, output.stats));
-                                if let Some(record) = output.types.and_then(TypeRecord::of) {
-                                    let _ = rerun_types[k].set(record);
-                                }
-                                let function = self.program().function(id);
-                                let entry = Entry {
-                                    id,
-                                    entry: function.entry(),
-                                    size: function.code_size(),
-                                    name: self.names().function(id),
-                                    names: self.names().function_name(id),
-                                    state: output.state,
-                                };
-                                let old = text_lens[id.index()].load(Ordering::Relaxed);
-                                if let Err(error) = shared.replace(index, &entry, output.text, old) {
-                                    let mut failure = failure.lock().unwrap_or_else(|e| e.into_inner());
-                                    failure.get_or_insert(error);
-                                }
-                                slot.busy += start.elapsed();
-                            }
-                        });
-                    }
-                });
-            });
-            // The second texts' counters replace the first ones (stage times add up).
-            for (k, &(id, _)) in reruns.iter().enumerate() {
-                let (Some(&(_, first)), Some(&(state, mut second))) =
-                    (records[id.index()].get(), rerun_records[k].get())
-                else {
-                    continue;
-                };
-                for (total, &nanos) in second.nanos.iter_mut().zip(&first.nanos) {
-                    *total += nanos;
+            timeline.mark("return and kind demand");
+            // The class flow is solved on one thread while the others process the functions
+            // with a demand (`rerun.rs`).
+            let (demand_of, flow_unknown) = (&demand_of, &flow_unknown);
+            let solve = move || {
+                let mut known = complete;
+                for (f, known) in known.iter_mut().enumerate() {
+                    let entry = self.program().function(FuncId::from_u32(f as u32)).entry();
+                    *known |=
+                        self.class_index().roles(entry.0).any(|r| matches!(r, fd_classes::Role::Slot { .. }));
                 }
-                overrides.push((id, (state, second)));
+                let flows: Vec<Option<&FlowRecord>> = flow_records.iter().map(OnceLock::get).collect();
+                let function_at = |va: u64| self.program().function_at(fd_core::Va(va));
+                let program = classflow::ProgramFacts {
+                    unknown: &flow_unknown,
+                    known_callers: &known,
+                    function_at: &function_at,
+                };
+                let mut solution = classflow::solve(&flows, &program, self.class_index(), self.class_types());
+                // The records go at once (the second pass's texts are the peak of the run).
+                drop(flows);
+                drop(flow_records);
+                let mut flow_only = Vec::new();
+                for f in 0..n {
+                    let id = FuncId::from_u32(f as u32);
+                    if let Some((demand, false)) = demand_of(f)
+                        && solution.of(id).next().is_some()
+                    {
+                        flow_only.push((id, demand));
+                    }
+                }
+                solution.stats.functions_only = flow_only.len() as u64;
+                (solution, flow_only)
+            };
+            // The final run of each function processed again: (state, statistics, type record).
+            let second: Vec<Mutex<Option<Box<(State, FuncStats, Option<TypeRecord>)>>>> =
+                (0..n).map(|_| Mutex::new(None)).collect();
+            let process = |id: FuncId, demand: Demand, flow: Option<&classflow::FlowSolution>| {
+                let _t = fd_core::phase!("rerun");
+                let start = Instant::now();
+                let index = rayon::current_thread_index().unwrap_or(0).min(workers - 1);
+                let mut slot = slots[index].lock().unwrap_or_else(|e| e.into_inner());
+                let slot = &mut *slot;
+                let work =
+                    Work::Full { verify: options.func.verify, text: options.func.text, demand, declarations };
+                slot.worker.virtual_args.clone_from(&virtual_args[id.index()]);
+                slot.worker.flow_values.clear();
+                if let Some(solution) = flow {
+                    slot.worker.flow_values.extend(solution.of(id));
+                }
+                let output = slot.worker.run(self, id, work, Some(callees), data, &mut |_| {});
+                let mut result =
+                    Box::new((output.state, output.stats, output.types.and_then(TypeRecord::of)));
+                let function = self.program().function(id);
+                let entry = Entry {
+                    id,
+                    entry: function.entry(),
+                    size: function.code_size(),
+                    name: self.names().function(id),
+                    names: self.names().function_name(id),
+                    state: output.state,
+                };
+                let old = text_lens[id.index()].swap(output.text.len() as u64, Ordering::Relaxed);
+                if let Err(error) = shared.replace(index, &entry, output.text, old) {
+                    let mut failure = failure.lock().unwrap_or_else(|e| e.into_inner());
+                    failure.get_or_insert(error);
+                }
+                let mut cell = second[id.index()].lock().unwrap_or_else(|e| e.into_inner());
+                // A run before the solve that the flow made useless: its time still counts.
+                if let Some(earlier) = cell.take() {
+                    for (total, &nanos) in result.1.nanos.iter_mut().zip(&earlier.1.nanos) {
+                        *total += nanos;
+                    }
+                }
+                *cell = Some(result);
+                slot.busy += start.elapsed();
+            };
+            let mut solution =
+                crate::rerun::Pass::new(known, &durations).run(self.pool(), workers, solve, &process);
+            flow_stats = solution.stats;
+            flow_fields = std::mem::take(&mut solution.fields);
+            drop(solution);
+            // The second texts' counters replace the first ones (stage times add up); their type
+            // records in function order.
+            for (f, cell) in second.into_iter().enumerate() {
+                let Some(result) = cell.into_inner().unwrap_or_else(|e| e.into_inner()) else { continue };
+                let (state, mut stats, types) = *result;
+                demand_reruns += 1;
+                let id = FuncId::from_u32(f as u32);
+                if let Some(&(_, first)) = records[id.index()].get() {
+                    for (total, &nanos) in stats.nanos.iter_mut().zip(&first.nanos) {
+                        *total += nanos;
+                    }
+                    overrides.push((id, (state, stats)));
+                }
+                rerun_types.push(types.map_or_else(OnceLock::new, OnceLock::from));
             }
-            timeline.mark("second pass");
+            timeline.mark("class flow solve and second pass");
         }
         let wall = clock.elapsed();
         checkpoint(&mut memory, "return demand done");
