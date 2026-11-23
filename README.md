@@ -125,7 +125,7 @@ Size2 Control::get_combined_minimum_size() const {
 ```
 
 fast-decomp's text for the function at `0x142563820` (from `serve`, the whole program analysed;
-the 58-line header is cut):
+the comment header is cut):
 
 <!-- output-big: echo '{"id":1,"op":"decompile","address":"0x142563820","facts":false}' | fast-decomp serve "$FD_CORPUS/big/godot-win64.exe" 2>/dev/null | python3 -c 'import json,sys; print(json.loads(sys.stdin.readline())["result"]["text"])' -->
 ```c
@@ -164,8 +164,8 @@ uint64_t Control__get_combined_minimum_size(struct Control *this)
 ```
 
 The name and the class come from the program itself: the error-reporting call passes
-`"get_combined_minimum_size"` and the source file, and the function sits in slot 91 of
-`Control`'s vtable, which the RTTI names (all marked `likely` in the header). `this` is typed
+`"get_combined_minimum_size"` and the source file (a name marked `likely` in the header), and
+the function sits in slot 91 of the vtable that the RTTI names `Control`. `this` is typed
 with the class layout recovered from the whole program; the inlined
 `_update_minimum_size_cache` shows its virtual call to `get_minimum_size` through the vtable
 slot, the flag `minimum_size_valid` at offset `0x580`, `custom_minimum_size` at `0x5a4`, the

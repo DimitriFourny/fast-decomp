@@ -16,7 +16,7 @@ field offsets that clang folds into enum constants. No header text is copied.
            and `_FORTIFY_SOURCE` so that the `__*_chk` and `*64` entry points are declared. A
            declaration is kept when the C library of this machine exports its symbol (`nm -D`).
 
-Environment: ZIG (default ~/.local/opt/zig/ziglang/zig), GEN_VERBOSE=1 to list skipped functions.
+Environment: ZIG (default: `zig` on the PATH), GEN_VERBOSE=1 to list skipped functions.
 """
 
 import json
@@ -26,7 +26,7 @@ import subprocess
 import sys
 import tempfile
 
-ZIG = os.environ.get("ZIG", os.path.expanduser("~/.local/opt/zig/ziglang/zig"))
+ZIG = os.environ.get("ZIG", "zig")
 VERBOSE = bool(os.environ.get("GEN_VERBOSE"))
 
 

@@ -378,7 +378,7 @@ The smaller binaries (`bench --repeat 5`, two alternating pairs, ms): `sqlite-gc
 | node ≤ 11.5 s | **No**: 12.5–12.8 s (15.1–15.4) |
 | OpenTTD ≤ 3.2 s | **No**: 3.39–3.53 s (3.79–3.93) |
 | `sqlite-gcc-O2` ≤ 0.30 s | **Yes**: 0.273–0.283 s |
-| No binary slower than `main` | **Yes** |
+| No binary slower than before | **Yes** |
 
 What blocks the rest: the function phase runs at 5.9 to 6.0 cores busy and its CPU is flat (no
 phase above 9 %; these changes took 3 to 4 % off it); most of the wall time won here came from the
@@ -406,14 +406,14 @@ cost left.
 
 ### Determinism
 
-`main` is not deterministic: any two of five exports of Godot differ in 3 to 9 function files
-and `types.h` (node: one function and `types.h` in one comparison). `Worker::run` rebuilds a worker that
-processed a function of more than 100,000 IR instructions before the next function, and the
-second pass sets that function's virtual call arguments and class-flow values on the worker
-before calling `run`: the rebuild lost them, and the function was processed again without them;
-which function a thread had processed before depends on scheduling. `rebuild` keeps them now.
-The reference of the byte-identical comparisons is therefore `main` with that fix alone (four
-lines, `fd-pipeline/src/worker.rs`): it is deterministic (three Godot exports identical), and the
-exports after the changes are identical to it on every binary listed above, `--jobs 1` and `--jobs 6`
-alike on Godot; on the 17 binaries of `small/` and `bin/`, OpenTTD and ninja they are also
-identical to `main` itself.
+Before these changes, exports were not deterministic: any two of five exports of Godot differed
+in 3 to 9 function files and `types.h` (node: one function and `types.h` in one comparison).
+`Worker::run` rebuilds a worker that processed a function of more than 100,000 IR instructions
+before the next function, and the second pass sets that function's virtual call arguments and
+class-flow values on the worker before calling `run`: the rebuild lost them, and the function was
+processed again without them; which function a thread had processed before depends on
+scheduling. `rebuild` keeps them now. The reference of the byte-identical comparisons was
+therefore the earlier code with that fix alone (four lines, `fd-pipeline/src/worker.rs`): it is
+deterministic (three Godot exports identical), and the exports after the changes are identical
+to it on every binary listed above, `--jobs 1` and `--jobs 6` alike on Godot; on the 17 binaries
+of `small/` and `bin/`, OpenTTD and ninja they are also identical to the earlier code itself.

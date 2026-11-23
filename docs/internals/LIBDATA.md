@@ -240,7 +240,7 @@ lookups take 80–120 ns (`FD_CORPUS=… cargo test --release -p fd-libdata --te
 ```sh
 # open-decomp's tables (needs an open-decomp checkout and bun)
 bun crates/fd-libdata/tools/extract-open-decomp.ts /path/to/open-decomp crates/fd-libdata/data/open-decomp
-# glibc and Windows tables (needs zig; ZIG=/path/to/zig, default ~/.local/opt/zig/ziglang/zig)
+# glibc and Windows tables (needs zig 0.17: ZIG=/path/to/zig, default `zig` on the PATH)
 python3 crates/fd-libdata/tools/gen-prototypes.py glibc   crates/fd-libdata/data/glibc
 python3 crates/fd-libdata/tools/gen-prototypes.py windows crates/fd-libdata/data/mingw   # ~40 s
 cargo test -p fd-libdata            # round trip, decode, header checks; review the data diff
