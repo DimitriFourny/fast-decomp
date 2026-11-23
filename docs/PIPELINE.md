@@ -7,6 +7,8 @@ sink in address order. It is the library behind `fast-decomp` ([CLI.md](CLI.md))
 ready queue, `worker.rs` the per-function pipeline, `run.rs` the whole run, `sink.rs` outputs,
 `names.rs` the name resolver and the session's name table, `cnames.rs` the emitter's C names,
 `classes.rs` the class model's names, header lines, files and reports ([CLASSES.md](CLASSES.md)),
+`resident.rs` and `invalidate.rs` the resident session ([SERVE.md](SERVE.md)), `annotate.rs` the
+validation of `annotate`,
 `strnames.rs` names and source files from reporter calls and registration tables ([NAMES.md](NAMES.md)
 sections 5 and 6),
 `debuginfo.rs` finding the PDB or DWARF, `context.rs` the analysis context, `stats.rs`, `text.rs`
@@ -341,6 +343,20 @@ Tests: the whole output compared for 1, 2 and 6 threads on the fixture (`-O0`, `
 tail-cycle fixture (`tests/cycles.rs`), on `sqlite-gcc-O2`, `sqlite-pe-O2.exe`, `m-pe-O2.exe`
 (`tests/corpus.rs`), and the export files byte for byte (`fd-cli/tests/cli.rs`).
 
+**Keeping a run** (`run.rs`, `Session::run_kept`; [SERVE.md](SERVE.md)). A run over every function
+can keep, instead of dropping them, every input of each function's last text beyond the function
+itself (`run::Kept`): the schedule, the summaries and the tail cycles' rounds, the second pass's
+demand and class-flow values, the virtual calls' arguments, per function the anchor record of its
+first run (the run that publishes its anchors, captured through `Callees::anchor_records`) and of
+its last text run, the structure merge's tag → component map and the project pass's tags.
+`Resident` (`resident.rs`) prints any function again from them (`Worker::run` with those inputs,
+then the virtual callers' header lines): the text the run gave, tested for every function of the
+corpus. The anchors are computed from an `AnchorRecord` (`project.rs`) in the worker as well, so a
+resident session solves them again after a project change with the worker's own code
+(`anchor_views`), and `run::reruns_of` decides the project pass from kept records as the run
+does. `Options::keep_names` keeps the image's own name table (demangled once) and copies it for
+each project's name table.
+
 `decompile_one(id)` builds the closure schedule of `id` and runs it on the calling thread
 (`execute_here`, up to `id`'s unit): callees summary-only, their tail cycles in rounds, `id` in
 full. Its text is the text a whole run without return demand gives
@@ -581,6 +597,8 @@ bench 17 s total (functions phase 14.8 s, thread time optimize 32.5 s, analyze 1
   first-pass decision.
 - Identifiers are distinct from every other name of the image, but not checked against the C
   library's (a static binary's own `floor` prints as `floor`).
+- `decompile_one` is the local text (the function with its callees); the export's text of one
+  function needs the whole program (`Resident`, `decompile --exact`, `serve`).
 - `decompile_one` processes callees on the calling thread: a single function of a large program
   costs its callee closure (lift, optimize, analysis of each callee).
 - Process CPU time sums `/proc/self/task/*/schedstat` of live threads; elsewhere than Linux CPU

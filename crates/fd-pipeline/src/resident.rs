@@ -176,7 +176,8 @@ impl Resident {
                 AtomicU64::new(combine(sink.texts[f].load(Ordering::Relaxed), lines))
             })
             .collect();
-        let workers = (0..session.threads().max(1)).map(|_| Mutex::new(Worker::new())).collect();
+        // One per pool thread, and the caller's.
+        let workers = (0..session.threads().max(1) + 1).map(|_| Mutex::new(Worker::new())).collect();
         let mut resident = Resident {
             session,
             kept,
@@ -552,7 +553,7 @@ impl Resident {
     /// with every text, in no particular order.
     pub fn render_many(&self, ids: &[FuncId], each: &(dyn Fn(FuncId, &Rendered<'_>) + Sync)) {
         use rayon::prelude::*;
-        let threads = self.workers.len();
+        let threads = self.workers.len() - 1;
         self.session.pool().install(|| {
             ids.par_iter().for_each(|&id| {
                 let index = rayon::current_thread_index().unwrap_or(0).min(threads - 1);

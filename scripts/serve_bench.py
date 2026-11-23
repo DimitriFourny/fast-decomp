@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Latency and memory of `fast-decomp serve` (docs/SERVE.md), measured as a client sees them.
 
-usage: serve_bench.py FAST_DECOMP BINARY [--project DIR] [--jobs N] [--sample N] [--long N]
+usage: serve_bench.py FAST_DECOMP BINARY [--project DIR|-] [--jobs N] [--sample N] [--long N]
 
 Starts the session (cold start: until the first answer), then times warm requests by kind
 (median and p99 of the round trip), annotations by kind (from the `annotate` request to the
@@ -30,7 +30,9 @@ def rss_mb(pid):
 class Session:
     def __init__(self, exe, binary, project, jobs):
         args = [exe, "serve", binary]
-        if project:
+        if project == "-":
+            args += ["--no-project"]
+        elif project:
             args += ["--project", project]
         if jobs:
             args += ["--jobs", str(jobs)]
@@ -77,12 +79,14 @@ def main():
         return args[args.index(name) + 1] if name in args else default
 
     project = opt("--project")
+    s_project = project
+    project = None if project == "-" else project
     jobs = int(opt("--jobs", "0"))
     sample = int(opt("--sample", "300"))
     long_run = int(opt("--long", "0"))
     rng = random.Random(7)
     t = time.perf_counter()
-    s = Session(exe, binary, project, jobs)
+    s = Session(exe, binary, s_project, jobs)
     info, _ = s.ok("info")
     print(f"cold start (until the first answer): {time.perf_counter() - t:.2f} s; {info['functions']} functions; RSS {rss_mb(s.p.pid):.0f} MB")
     # The functions: every page of the listing.
@@ -177,6 +181,8 @@ def main():
                 s.ok("annotate", record={"func": f["address"], "comment": f"long run {i}"})
             if i % 1000 == 999:
                 s.ok("changes_since", token=0, limit=10)
+            if i % 5000 == 4999:
+                print(f"  after {i + 1} requests: RSS {rss_mb(s.p.pid):.0f} MB", flush=True)
         print(f"long run: {long_run} requests ({long_run // 50 if project else 0} annotations) in {time.perf_counter() - t0:.1f} s; RSS {before:.0f} MB -> {rss_mb(s.p.pid):.0f} MB")
     print(f"RSS at the end: {rss_mb(s.p.pid):.0f} MB")
     s.close()

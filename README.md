@@ -11,6 +11,8 @@ do), and the tool is **fast** (whole-program, parallel, no cache needed).
 - [Command line](docs/CLI.md): every command and option.
 - [C++ classes](docs/CLASSES.md): the class model, its accuracy, its API.
 - [The project](docs/PROJECT.md): names, signatures, types and comments that survive re-runs.
+- [The session](docs/SERVE.md): `serve` and `mcp`, the whole program analysed once and queried
+  from memory by agents.
 
 ```sh
 cargo build --release            # target/release/fast-decomp
@@ -154,6 +156,23 @@ may be dropped, and the stack protector check passes. A function whose code visi
 flagged.
 
 License: [MIT](LICENSE).
+
+## Agents: quick start
+
+Keep a session open on the binary: `fast-decomp serve BIN` analyses the whole program once (a
+game takes about 20 s) and then answers one JSON request per line in milliseconds, with the text
+a full export writes, kept exact while you annotate. `fast-decomp mcp BIN` offers the same
+operations as MCP tools ([SERVE.md](docs/SERVE.md)).
+
+```sh
+fast-decomp project init BIN          # once: BIN.fdproj/ with an AGENTS.md written for this binary
+fast-decomp serve BIN                 # then, one request per line:
+{"id":1,"op":"strings","grep":"invalid header"}                       # where a message is used
+{"id":2,"op":"decompile","function":"0x140023a10"}                    # the export's exact text
+{"id":3,"op":"callers","address":"0x140023a10","depth":2}
+{"id":4,"op":"annotate","record":{"func":"0x140023a10","name":"parse_header"}}
+{"id":5,"op":"changes_since","token":0}                               # texts to read again
+```
 
 ## Working with a project (for agents)
 

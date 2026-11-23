@@ -55,6 +55,19 @@ fn main() {
     let sample: usize = flag("--sample").and_then(|s| s.parse().ok()).unwrap_or(2000);
     let jobs: usize = flag("--jobs").and_then(|s| s.parse().ok()).unwrap_or(0);
     println!("before opening: {}", rss());
+    if args.iter().any(|a| a == "--view-only") {
+        let session = fd_pipeline::open(&binary, &Options { jobs, ..Options::default() }).expect("open");
+        for _ in 0..3 {
+            let t = Instant::now();
+            let view = session.view();
+            println!("view: {:.2} ms ({} symbols)", t.elapsed().as_secs_f64() * 1e3, session.image().symbols().count());
+            drop(view);
+        }
+        let t = Instant::now();
+        let n = session.image().symbols().count();
+        println!("symbols(): {:.2} ms for {n}", t.elapsed().as_secs_f64() * 1e3);
+        return;
+    }
     let clock = Instant::now();
     let options = Options { jobs, project_dir: project.clone(), ..Options::default() };
     let mut resident = Resident::open(&binary, &options).expect("open");
