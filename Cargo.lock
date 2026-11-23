@@ -185,6 +185,7 @@ dependencies = [
  "fd-x86",
  "gimli",
  "iced-x86",
+ "libc",
  "rayon",
  "rustc-hash",
 ]

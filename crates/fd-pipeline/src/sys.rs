@@ -42,6 +42,19 @@ pub fn rss_now() -> Option<(u64, u64)> {
     Some((field("RssAnon:")?, field("RssFile:")?))
 }
 
+/// Gives the allocator's free memory back to the system (glibc's `malloc_trim`): what a
+/// worker freed after a huge function stays in its thread's heap otherwise, where the other
+/// threads cannot use it, and counts in the resident memory until the end of the run.
+pub fn release_free_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: `malloc_trim` takes no pointer and only returns free pages of the allocator's own
+    // heaps to the system; it is thread-safe.
+    #[allow(unsafe_code)]
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -166,6 +166,9 @@ pub struct Worker {
     spare: Function,
     opt: OptScratch,
     analysis: AnalysisScratch,
+    /// What the analysis stages did to the current function (not kept with its statistics:
+    /// the run keeps those of every function).
+    analysis_stats: fd_analysis::AnalysisStats,
     facts: fd_analysis::Facts,
     frame_checker: FrameChecker,
     /// The optimized function, kept for the frame checker in verify mode.
@@ -249,6 +252,7 @@ impl Worker {
             spare: Function::new(&fd_x86::ISA),
             opt: OptScratch::new(),
             analysis: AnalysisScratch::new(),
+            analysis_stats: fd_analysis::AnalysisStats::default(),
             facts: fd_analysis::Facts::default(),
             frame_checker: FrameChecker::new(),
             optimized: Function::new(&fd_x86::ISA),
@@ -324,6 +328,9 @@ impl Worker {
         let _t = fd_core::phase!("function");
         if self.oversized {
             self.rebuild();
+            // The buffers just freed are huge (and rare: a few dozen functions on godot).
+            let _t = fd_core::phase!("function.release");
+            crate::sys::release_free_memory();
         }
         let mut published = false;
         let outcome = {
@@ -547,7 +554,7 @@ impl Worker {
             }
         } else {
             let t = fd_core::phase!("structure.cfg");
-            if !self.analysis.take_cfg(&self.stats.analysis, &mut self.cfg) {
+            if !self.analysis.take_cfg(&self.analysis_stats, &mut self.cfg) {
                 self.cfg.compute(&self.func);
             }
             self.dom.compute(&self.func, &self.cfg);
@@ -706,10 +713,10 @@ impl Worker {
         }
         analyze_interface_stage(&mut self.func, abi, &ctx, &mut self.facts, &mut self.analysis, &mut stats);
         self.diagnostics.extend(self.facts.frame.diagnostics.iter().cloned());
-        self.stats.analysis = stats;
+        self.analysis_stats = stats;
         self.stats.analyzed_insts = stats.output_insts;
         self.stats.premises = self.facts.frame.premises;
-        self.stats.count_interface(&self.func, abi, &self.facts);
+        self.stats.count_interface(&self.func, abi, &self.facts, &stats);
         self.record_uses();
         drop(t);
         self.lap(clock, Stage::Analyze);

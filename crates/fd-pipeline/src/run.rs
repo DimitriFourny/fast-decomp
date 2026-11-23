@@ -536,6 +536,7 @@ impl Session {
             let id = self.program().function_at(va)?;
             summaries.get(id.index())?.get().map(|s| s.types)
         });
+        timeline.mark("structure merge");
         let mut declarations = String::new();
         let classes = (self.class_index(), self.class_types());
         if !table.structs.is_empty() && sink.takes_types() {
@@ -560,13 +561,14 @@ impl Session {
             );
         }
         checkpoint(&mut memory, "structures merged");
+        timeline.mark("types.h text, class layouts");
         stats.unify = table.stats;
         drop(table);
         drop(type_records);
         drop(rerun_types);
         drop(t);
         stats.unify_time = unify_clock.elapsed();
-        timeline.mark("structure merge, types.h text");
+        timeline.mark("type records dropped");
 
         if let Some(index) = self.data.get().filter(|_| with_data) {
             stats.output_bytes += sink.data(self, index)?;

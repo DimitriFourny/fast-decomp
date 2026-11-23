@@ -119,8 +119,6 @@ pub struct FuncStats {
     pub recursive_callees: u32,
     /// Nanoseconds spent per [`Stage`].
     pub nanos: [u64; Stage::COUNT],
-    /// What the analysis stages did.
-    pub analysis: AnalysisStats,
     pub interface: InterfaceCounters,
     /// Transfers to code whose summary the function cannot have (INTERFACE.md section 2).
     pub exits: ExitCounters,
@@ -291,7 +289,13 @@ impl FuncStats {
     }
 
     /// Counts the final IR of the analysed function and its interface.
-    pub(crate) fn count_interface(&mut self, func: &Function, abi: &AbiDesc, facts: &Facts) {
+    pub(crate) fn count_interface(
+        &mut self,
+        func: &Function,
+        abi: &AbiDesc,
+        facts: &Facts,
+        analysis: &AnalysisStats,
+    ) {
         let c = &mut self.interface;
         *c = InterfaceCounters { ..InterfaceCounters::default() };
         for block in func.blocks() {
@@ -335,7 +339,7 @@ impl FuncStats {
         c.variadic = u32::from(interface.variadic);
         let frame = &facts.frame;
         c.frame_proven = u32::from(frame.balanced && abi.callee_saved.is_subset(&frame.preserved));
-        c.return_operands_removed = self.analysis.interface.return_operands_removed;
+        c.return_operands_removed = analysis.interface.return_operands_removed;
     }
 }
 
