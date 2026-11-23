@@ -154,6 +154,7 @@ impl Simplifier<'_> {
 
     fn sink(&mut self, root: Inst, block: Block) {
         self.s.edits += 1;
+        self.s.cse_clean = false;
         let param = self.func.add_param(block, Ty::I1);
         for i in 0..self.s.cfg.preds(block).len() {
             let (pred, edge) = (self.s.cfg.preds(block)[i], self.s.cfg.pred_edges(block)[i]);

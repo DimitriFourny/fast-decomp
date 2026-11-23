@@ -146,6 +146,9 @@ pub struct SimplifyScratch {
     /// Counts every change made to the function: the clock of `epoch` and `stamp`, and what
     /// phases compare with the value they last finished at.
     edits: u32,
+    /// Since the last common-subexpression run, every edit removed an instruction: a run now
+    /// would find nothing (`cse.rs`).
+    cse_clean: bool,
     /// Per instruction: the clock when it last changed (its contents, an operand, or its use
     /// count dropping to one or zero).
     epoch: Vec<u32>,
@@ -204,6 +207,7 @@ pub fn simplify_with(
         return scratch.stats;
     }
     scratch.edits = 1;
+    scratch.cse_clean = false;
     scratch.cse_at = 0;
     scratch.sink_at = 0;
     scratch.cfg_dirty = true;
@@ -246,8 +250,14 @@ pub fn simplify_with(
                 simplifier.sink_conditions();
             }
             if simplifier.s.cse_at != simplifier.s.edits {
-                let _t = fd_core::phase!("simplify.cse");
-                simplifier.common_subexpressions();
+                // Only removals since the last run, on the same dominator tree: a run would
+                // replace nothing (`cse.rs`).
+                if simplifier.s.cse_clean && simplifier.s.dom_valid {
+                    simplifier.s.cse_at = simplifier.s.edits;
+                } else {
+                    let _t = fd_core::phase!("simplify.cse");
+                    simplifier.common_subexpressions();
+                }
             }
             if simplifier.s.work.is_empty() && !simplifier.s.cfg_dirty && !simplifier.s.params_dirty {
                 break;
@@ -349,6 +359,7 @@ impl Simplifier<'_> {
         self.func.insert_before(inst, at);
         self.s.uses.add_uses_of(self.func, inst);
         self.s.edits += 1;
+        self.s.cse_clean = false;
         self.touch(inst);
         inst
     }
@@ -464,6 +475,7 @@ impl Simplifier<'_> {
             return;
         }
         self.s.edits += 1;
+        self.s.cse_clean = false;
         self.touch_users(inst);
         self.s.uses.replace_all_uses(self.func, inst, value);
         self.remove(inst);
@@ -472,6 +484,7 @@ impl Simplifier<'_> {
     /// Overwrites `inst` with `data` and revisits it and its users.
     pub(crate) fn replace_with_data(&mut self, inst: Inst, data: InstData) {
         self.s.edits += 1;
+        self.s.cse_clean = false;
         self.touch_users(inst);
         self.releasing_operands(inst, |this| this.s.uses.replace_inst(this.func, inst, data));
         self.touch(inst);
@@ -717,6 +730,7 @@ impl Simplifier<'_> {
         dead.clear();
         if !self.s.params.replaced().is_empty() {
             self.s.edits += 1;
+            self.s.cse_clean = false;
         }
         for i in 0..self.s.params.replaced().len() {
             let (param, _) = self.s.params.replaced()[i];
@@ -741,6 +755,7 @@ impl Simplifier<'_> {
             next.clear();
             released.clear();
             self.s.edits += 1;
+            self.s.cse_clean = false;
             // The terminators whose edges lose an argument change.
             blocks.clear();
             for &param in &dead {

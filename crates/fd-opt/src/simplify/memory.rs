@@ -63,6 +63,7 @@ impl Simplifier<'_> {
         }
         self.func.site_mut(site).target = Some(Va(target));
         self.s.edits += 1;
+        self.s.cse_clean = false;
         self.s.stats.calls_made_direct += 1;
     }
 }

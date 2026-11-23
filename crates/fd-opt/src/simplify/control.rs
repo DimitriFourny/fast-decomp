@@ -106,6 +106,7 @@ impl Simplifier<'_> {
     fn end_block_with(&mut self, inst: Inst, data: InstData) {
         let Some(block) = self.func.inst_block(inst) else { return };
         self.s.edits += 1;
+        self.s.cse_clean = false;
         while let Some(last) = self.func.last_inst(block).filter(|&last| last != inst) {
             self.releasing_operands(last, |this| this.s.uses.remove_inst(this.func, last));
         }
@@ -197,6 +198,7 @@ impl Simplifier<'_> {
                 continue;
             }
             self.s.edits += 1;
+            self.s.cse_clean = false;
             let mut cursor = self.func.first_inst(block);
             while let Some(inst) = cursor {
                 cursor = self.func.next_inst(inst);
@@ -231,6 +233,7 @@ impl Simplifier<'_> {
                 params.clear();
                 params.extend(self.func.block_params(next));
                 self.s.edits += 1;
+                self.s.cse_clean = false;
                 for (position, &param) in params.iter().enumerate() {
                     let arg = self.func.edge_args(edge)[position];
                     self.touch_users(param);
@@ -269,6 +272,7 @@ impl Simplifier<'_> {
                 let (pred, incoming) = (self.s.cfg.preds(block)[j], self.s.cfg.pred_edges(block)[j]);
                 self.func.set_edge_target(incoming, target);
                 self.s.edits += 1;
+                self.s.cse_clean = false;
                 if let Some(terminator) = self.func.terminator(pred) {
                     self.touch(terminator);
                 }
