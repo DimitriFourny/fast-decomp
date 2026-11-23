@@ -61,12 +61,7 @@ struct A {
     }
     // The leaves: each one's offset in the rendered declaration (the float lanes by their names).
     for leaf in layout::leaves(&s, a) {
-        let member = match leaf.kind {
-            layout::LeafKind::Float if !leaf.path.contains('[') || leaf.path.ends_with(']') == false => {
-                leaf.path.clone()
-            }
-            _ => leaf.path.clone(),
-        };
+        let member = leaf.path.clone();
         text.push_str(&format!(
             "_Static_assert(offsetof(struct OA, {member}) == {}, \"{member}\");\n",
             leaf.offset

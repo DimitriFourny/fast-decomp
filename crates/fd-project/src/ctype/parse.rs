@@ -35,6 +35,9 @@ pub struct CProblem {
 
 type PResult<T> = Result<T, (Loc, String)>;
 
+/// A parameter list: (name, type) in order.
+type Params = Vec<(Option<String>, TypeId)>;
+
 /// Words that are no type and no name: storage classes, qualifiers, calling conventions.
 const IGNORED_WORDS: &[&str] = &[
     "static",
@@ -425,7 +428,7 @@ impl<'a> Parser<'a> {
                 ty = Some(self.enum_specifier()?);
             } else if ty.is_none()
                 && words.is_empty()
-                && let Some(named) = self.store.named(&w)
+                && let Some(named) = self.store.named(w)
             {
                 ty = Some(named);
                 self.at += 1;
@@ -778,7 +781,7 @@ impl<'a> Parser<'a> {
                 if !(i128::from(i64::MIN)..=i128::from(u64::MAX)).contains(&next) {
                     return Err((loc, format!("the value of `{name}` does not fit 64 bits")));
                 }
-                self.store.add_constant(&name, id, next).map_err(|m| (loc, m))?;
+                self.store.add_constant(name, id, next).map_err(|m| (loc, m))?;
                 self.store.enum_mut(id).values.push((name.to_string(), next));
                 next = next.checked_add(1).ok_or((loc, "enumerator value overflow".to_string()))?;
                 if self.eat_punct(",") {
@@ -893,7 +896,7 @@ impl<'a> Parser<'a> {
                 self.at += 1;
             }
             match self.peek().cloned() {
-                Some(Tok::Ident(w)) if w == "operator" => {
+                Some(Tok::Ident("operator")) => {
                     name.push_str("operator");
                     self.at += 1;
                     // The operator's symbol, up to its parameter list.
@@ -911,8 +914,8 @@ impl<'a> Parser<'a> {
                         }
                     }
                 }
-                Some(Tok::Ident(w)) if !self.store.is_builtin(&w) || name.ends_with("::") => {
-                    name.push_str(&w);
+                Some(Tok::Ident(w)) if !self.store.is_builtin(w) || name.ends_with("::") => {
+                    name.push_str(w);
                     self.at += 1;
                 }
                 _ => break,
@@ -927,7 +930,7 @@ impl<'a> Parser<'a> {
         (!name.is_empty()).then_some((name, loc))
     }
 
-    fn parameters(&mut self) -> PResult<(Vec<(Option<String>, TypeId)>, bool)> {
+    fn parameters(&mut self) -> PResult<(Params, bool)> {
         let mut params = Vec::new();
         if self.eat_punct(")") {
             return Ok((params, false));
@@ -1078,7 +1081,7 @@ impl<'a> Parser<'a> {
                 self.leave();
                 Ok(v)
             }
-            Some(Tok::Ident(w)) if w == "sizeof" => {
+            Some(Tok::Ident("sizeof")) => {
                 self.at += 1;
                 self.expect("(", "after sizeof")?;
                 let ty = self.type_name()?;
@@ -1087,7 +1090,7 @@ impl<'a> Parser<'a> {
                     .map(i128::from)
                     .ok_or((loc, format!("sizeof: the size of `{}` is not known here", self.store.spell(ty))))
             }
-            Some(Tok::Ident(w)) => match self.store.constant(&w) {
+            Some(Tok::Ident(w)) => match self.store.constant(w) {
                 Some((_, v)) => {
                     self.at += 1;
                     Ok(v)

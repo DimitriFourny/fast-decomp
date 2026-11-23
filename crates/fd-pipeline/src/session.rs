@@ -259,12 +259,9 @@ impl Session {
         let discover_cpu = cpu_before
             .zip(crate::sys::process_cpu_nanos())
             .map(|(before, after)| Duration::from_nanos(after.saturating_sub(before)));
-        let project = match crate::project::open(&image, options)? {
-            Some((project, unverified)) => {
-                Some(crate::project::Bound::bind(project, &image, &program, abi, unverified))
-            }
-            None => None,
-        };
+        let project = crate::project::open(&image, options)?.map(|(project, unverified)| {
+            crate::project::Bound::bind(project, &image, &program, abi, unverified)
+        });
         Ok(Session {
             image,
             program,

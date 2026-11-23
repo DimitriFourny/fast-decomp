@@ -47,13 +47,19 @@ use crate::project::UserOut;
 use fd_analysis::types::Tag;
 use fd_project::ctype::RecordId;
 
+/// The second pass's demand and class-flow values of one function.
+type SecondInputs = (Demand, Box<[(fd_ir::Inst, u32)]>);
+
+/// A text the project's pass printed again whose state is not `Ok`: its state, diagnostics.
+type Rerun = (FuncId, State, Vec<Diagnostic>);
+
 /// What the project's pass needs of the run.
 struct ProjectPassInputs<'a> {
     work: Work,
     callees: Callees<'a>,
     data: DataCtx<'a>,
     /// The second pass's demand and class-flow values of the functions it processed.
-    second: &'a [Mutex<Option<(Demand, Box<[(fd_ir::Inst, u32)]>)>>],
+    second: &'a [Mutex<Option<SecondInputs>>],
     virtual_args: &'a [Vec<(fd_core::Va, u16)>],
     text_lens: &'a [AtomicU64],
     user_out: &'a [Mutex<UserOut>],
@@ -153,12 +159,12 @@ impl Session {
         list: &[(FuncId, Vec<(Tag, RecordId)>)],
         inputs: &ProjectPassInputs<'_>,
         sink: &dyn Sink,
-    ) -> io::Result<(u64, Vec<(FuncId, State, Vec<Diagnostic>)>)> {
+    ) -> io::Result<(u64, Vec<Rerun>)> {
         use rayon::prelude::*;
         if list.is_empty() {
             return Ok((0, Vec::new()));
         }
-        let changed: Mutex<Vec<(FuncId, State, Vec<Diagnostic>)>> = Mutex::new(Vec::new());
+        let changed: Mutex<Vec<Rerun>> = Mutex::new(Vec::new());
         let workers = self.threads();
         let slots: Vec<Mutex<Worker>> = (0..workers).map(|_| Mutex::new(Worker::new())).collect();
         let failure: Mutex<Option<io::Error>> = Mutex::new(None);
@@ -349,7 +355,7 @@ impl Session {
             select.is_none() && !options.index_only && self.project().is_some_and(|b| b.record_count > 0);
         let user_out: Vec<Mutex<UserOut>> =
             (0..if with_project { n } else { 0 }).map(|_| Mutex::new(UserOut::default())).collect();
-        let second_inputs: Vec<Mutex<Option<(Demand, Box<[(fd_ir::Inst, u32)]>)>>> =
+        let second_inputs: Vec<Mutex<Option<SecondInputs>>> =
             (0..if with_project { n } else { 0 }).map(|_| Mutex::new(None)).collect();
         let keep_user = |id: FuncId, output: &crate::worker::FuncOutput<'_>| {
             if let Some(cell) = user_out.get(id.index()) {

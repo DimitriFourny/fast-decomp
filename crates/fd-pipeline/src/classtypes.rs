@@ -58,8 +58,11 @@ pub(crate) struct ClassTypes {
     /// a class): (class, offset, bits, name, float member's name), sorted. A class's own
     /// structure names its fields; a base without one takes the names its derived classes'
     /// structures agree on (the base's members are theirs).
-    user_fields: Vec<(u32, u32, u16, Box<str>, Option<Box<str>>)>,
+    user_fields: Vec<UserField>,
 }
+
+/// A project's name of a class field: (class, offset, bits, name, float member's name).
+type UserField = (u32, u32, u16, Box<str>, Option<Box<str>>);
 
 impl ClassTypes {
     pub(crate) fn build(
@@ -307,7 +310,7 @@ impl ClassTypes {
         classes: &[(u32, fd_project::ctype::RecordId)],
     ) {
         use fd_project::ctype::layout::{LeafKind, leaves};
-        type Entry = (u32, u32, u16, Box<str>, Option<Box<str>>);
+        type Entry = UserField;
         let mut own: Vec<Entry> = Vec::new();
         for &(c, r) in classes {
             for leaf in leaves(store, r) {
@@ -331,7 +334,7 @@ impl ClassTypes {
         own.dedup_by(|a, b| (a.0, a.1, a.2) == (b.0, b.1, b.2));
         // Bases without a structure of their own: the names their derived classes agree on.
         let with_own: Vec<u32> = classes.iter().map(|c| c.0).collect();
-        let mut derived: Vec<(u32, u32, u16, Box<str>, Option<Box<str>>)> = Vec::new();
+        let mut derived: Vec<UserField> = Vec::new();
         for e in &own {
             let mut b = self.primary_base(ClassId(e.0));
             for _ in 0..64 {

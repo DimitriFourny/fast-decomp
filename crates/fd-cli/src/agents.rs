@@ -7,6 +7,10 @@ use std::fmt::Write as _;
 
 use fd_pipeline::{FuncId, FuncOptions, Session, TextOptions, Va};
 
+/// A recovered field: (offset, bits, 0 an integer, 1 a pointer, 2 a pointer to the same
+/// structure).
+type ExampleField = (u32, u16, u8);
+
 /// What the examples are made of: a function of this binary that takes a structure.
 struct Example {
     entry: Va,
@@ -16,7 +20,7 @@ struct Example {
     signature: String,
     /// The position (1-based) of the parameter that points to a recovered structure, and that
     /// structure's fields: (offset, bits, pointer).
-    param: Option<(usize, Vec<(u32, u16, bool)>)>,
+    param: Option<(usize, Vec<ExampleField>)>,
     /// An instruction address that carries a statement.
     line: Option<Va>,
     /// A global it uses.
@@ -27,7 +31,8 @@ struct Example {
 
 /// The fields of the structure declared as `struct s_..` that a parameter points to, from the
 /// function's text (the same text an agent reads).
-fn struct_param(text: &str, signature: &str) -> Option<(usize, Vec<(u32, u16, bool)>)> {
+/// Each field: (offset, bits, 0 an integer, 1 a pointer, 2 a pointer to the same structure).
+fn struct_param(text: &str, signature: &str) -> Option<(usize, Vec<ExampleField>)> {
     let params = signature.split_once('(')?.1.rsplit_once(')')?.0;
     let (index, tag) = params.split(", ").enumerate().find_map(|(k, p)| {
         let tag = p.strip_prefix("struct ")?.split_whitespace().next()?;
@@ -43,7 +48,14 @@ fn struct_param(text: &str, signature: &str) -> Option<(usize, Vec<(u32, u16, bo
             line[at..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
         let Some((off, bits)) = name.strip_prefix("f0x").and_then(|r| r.split_once('_')) else { continue };
         let (Ok(off), Ok(bits)) = (u32::from_str_radix(off, 16), bits.parse::<u16>()) else { continue };
-        fields.push((off, bits, line.contains(" * */") || line.contains("pointer")));
+        let kind = if line.contains(&format!("struct {tag} * */")) {
+            2
+        } else if line.contains(" * */") || line.contains("pointer") {
+            1
+        } else {
+            0
+        };
+        fields.push((off, bits, kind));
     }
     (fields.len() >= 2).then_some((index, fields))
 }
@@ -114,15 +126,34 @@ fn find_example(session: &Session) -> Option<Example> {
     fallback
 }
 
-/// The C type of a recovered field in the example structure.
-fn example_type(bits: u16, pointer: bool) -> &'static str {
-    match (bits, pointer) {
-        (64, true) => "void *",
-        (8, _) => "uint8_t",
-        (16, _) => "int16_t",
-        (32, _) => "int32_t",
-        _ => "uint64_t",
-    }
+/// The C type and a name of a recovered field in the example structure `st`.
+fn example_field(st: &str, (_, bits, kind): (u32, u16, u8), first: bool) -> (String, &'static str) {
+    let ty = match (bits, kind) {
+        (64, 2) => format!("struct {st} *"),
+        (64, 1) => "void *".to_string(),
+        (8, _) => "uint8_t".to_string(),
+        (16, _) => "int16_t".to_string(),
+        (32, _) => "int32_t".to_string(),
+        _ => "uint64_t".to_string(),
+    };
+    let name = match (kind, first) {
+        (2, _) => "next",
+        (1, true) => "data",
+        (1, false) => "link",
+        (_, true) => "count",
+        (_, false) => "value",
+    };
+    (ty, name)
+}
+
+/// A simple C type at the start of a printed declaration (`int32_t f(...)`), else `int64_t`.
+fn result_type(signature: &str) -> &'static str {
+    const SIMPLE: &[&str] = &[
+        "void", "bool", "float", "double", "int8_t", "int16_t", "int32_t", "int64_t", "uint8_t", "uint16_t",
+        "uint32_t", "uint64_t",
+    ];
+    let first = signature.split_whitespace().next().unwrap_or("");
+    SIMPLE.iter().copied().find(|t| *t == first).unwrap_or("int64_t")
 }
 
 /// The text of `AGENTS.md` for the project of `file` that `session` shows.
@@ -192,9 +223,14 @@ that the project can follow the binary to a new build later): leave them out whe
     let line = example.as_ref().and_then(|e| e.line).unwrap_or(entry);
     let st = "Item";
     let param = example.as_ref().and_then(|e| e.param.clone());
-    let (pindex, fields) = param.clone().unwrap_or((1, vec![(0, 32, false), (8, 64, true)]));
-    let field_a = fields.first().copied().unwrap_or((0, 32, false));
-    let field_b = fields.get(1).copied().unwrap_or((8, 64, true));
+    let (pindex, fields) = param.clone().unwrap_or((1, vec![(0, 32, 0), (8, 64, 2)]));
+    let field_a = fields.first().copied().unwrap_or((0, 32, 0));
+    let field_b = fields.get(1).copied().unwrap_or((8, 64, 2));
+    let (ta, na) = example_field(st, field_a, true);
+    let (tb, nb) = example_field(st, field_b, false);
+    let member = |t: &str, n: &str| if t.ends_with('*') { format!("{t}{n}") } else { format!("{t} {n}") };
+    let (ma, mb) = (member(&ta, na), member(&tb, nb));
+    let ret = example.as_ref().map_or("int64_t", |e| result_type(&e.signature));
     let pname = "item";
     let _ = writeln!(s, "Examples on this binary (`{name}` at `{entry}`):\n\n```json");
     let _ = writeln!(s, "{{\"func\":\"{entry}\",\"name\":\"{new_name}\",\"note\":\"why you think so\"}}");
@@ -205,11 +241,10 @@ that the project can follow the binary to a new build later): leave them out whe
     let _ = writeln!(s, "{{\"local\":{{\"func\":\"{entry}\",\"frame\":\"-0x18\"}},\"name\":\"buffer\"}}");
     let _ = writeln!(
         s,
-        "{{\"field\":{{\"struct\":\"{st}\",\"offset\":\"{:#x}\"}},\"name\":\"count\",\"type\":\"{}\"}}",
+        "{{\"field\":{{\"struct\":\"{st}\",\"offset\":\"{:#x}\"}},\"name\":\"{na}\",\"type\":\"{ta}\"}}",
         field_a.0,
-        example_type(field_a.1, field_a.2)
     );
-    let _ = writeln!(s, "{{\"func\":\"{entry}\",\"sig\":\"int32_t {new_name}(struct {st} *{pname})\"}}");
+    let _ = writeln!(s, "{{\"func\":\"{entry}\",\"sig\":\"{ret} {new_name}(struct {st} *{pname})\"}}");
     if let Some(g) = example.as_ref().and_then(|e| e.global) {
         let _ = writeln!(s, "{{\"global\":\"{g:#x}\",\"name\":\"g_settings\",\"type\":\"int32_t\"}}");
     }
@@ -237,8 +272,8 @@ what a reverse engineer knows:
 
 ```c
 struct {st} @size(0x40) {{                 /* @size: the structure's size, when known */
-    {} count @ {:#x};              /* @ offset: the member is exactly there */
-    {} link @ {:#x};
+    {ma} @ {:#x};              /* @ offset: the member is exactly there */
+    {mb} @ {:#x};
     char name[16];                   /* without @: C's layout, after the previous member */
 }};
 enum Flags @flags {{ VISIBLE = 1, ACTIVE = 2, DIRTY = 4 }};   /* @flags: values print as VISIBLE | DIRTY */
@@ -254,7 +289,7 @@ The built-in names are C's (`int`, `unsigned long`...), `<stdint.h>`'s (`int32_t
 anchored structure, or a C++ class of the class model with the same name (`fast-decomp classes
 {bin}` lists them; the class's fields are named by your members). The structure the analysis
 recovered for that value (`struct s_<hex>_<n>` in the text) *is* then `struct {st}`, in every
-function that shares it: your members name its accesses (`p->count`), the accesses you did not
+function that shares it: your members name its accesses (`p->{na}`), the accesses you did not
 describe keep their `f0x<offset>_<bits>` names, and an access that overlaps a member without
 being it prints raw. Do not write `s_<hex>` names in records: they are the analysis's and may
 change.
@@ -265,8 +300,8 @@ change.
 fast-decomp decompile {bin} --address {entry}
 fast-decomp decompile {bin} --address {entry} --json
 fast-decomp annotate {bin} func {entry} --name {new_name} --note \"why you think so\"
-fast-decomp annotate {bin} types --decl \"struct {st} {{ {} count @ {:#x}; {} link @ {:#x}; }};\"
-fast-decomp annotate {bin} func {entry} --sig \"int32_t {new_name}(struct {st} *{pname})\"
+fast-decomp annotate {bin} types --decl \"struct {st} {{ {ma} @ {:#x}; {mb} @ {:#x}; }};\"
+fast-decomp annotate {bin} func {entry} --sig \"{ret} {new_name}(struct {st} *{pname})\"
 fast-decomp annotate {bin} field {st} {:#x} --name flags --type uint32_t --dry-run
 fast-decomp annotate {bin} line {line} --comment \"the interesting part starts here\"
 fast-decomp annotate {bin} param {entry} {pindex} --name {pname}
@@ -274,14 +309,10 @@ fast-decomp decompile {bin} --function {new_name}
 fast-decomp project check {bin}
 fast-decomp project status {bin}
 ",
-        example_type(field_a.1, field_a.2),
         field_a.0,
-        example_type(field_b.1, field_b.2),
         field_b.0,
         if fd_pipeline::abi_of(session.image()) == fd_pipeline::fd_project::ctype::Abi::Win64 { 4 } else { 8 },
-        example_type(field_a.1, field_a.2),
         field_a.0,
-        example_type(field_b.1, field_b.2),
         field_b.0,
         field_b.0 + 8,
     );

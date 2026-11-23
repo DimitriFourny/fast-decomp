@@ -40,6 +40,9 @@ type CallRanges = (Inst, [(u32, u32); 5], bool, Option<VcallFact>, Option<u32>);
 /// the spelling of a pointer to it when it is no structure (a project's `const char *`).
 type StructEntry = ((u32, u32), (u32, u32), Option<ClassId>, Option<(u32, u32)>);
 
+/// Per field: offset, width, name range in `names`, a float, the float member's name range.
+type FieldEntry = (u32, u16, (u32, u32), bool, Option<(u32, u32)>);
+
 /// What a project (`docs/PROJECT.md`) adds to one function's facts.
 #[derive(Clone, Copy)]
 pub(crate) struct UserCtx<'a> {
@@ -96,7 +99,7 @@ pub(crate) struct FactBuffers {
     /// (call, its receiver: the object passed as the first argument), sorted.
     receivers: Vec<(Inst, Inst)>,
     /// Per field: offset, width, name range in `names`, a float, the float member's name.
-    fields: Vec<(u32, u16, (u32, u32), bool, Option<(u32, u32)>)>,
+    fields: Vec<FieldEntry>,
     /// A project's comments by address and names of frame objects (ranges in `names`).
     comments: Vec<(fd_core::Va, (u32, u32))>,
     frame_names: Vec<(i64, (u32, u32))>,

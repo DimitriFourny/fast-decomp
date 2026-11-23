@@ -359,7 +359,7 @@ pub fn leaves(store: &TypeStore, id: RecordId) -> &[Leaf] {
                 let mut out = Vec::new();
                 let mut path = String::new();
                 record_leaves(store, RecordId(r as u32), 0, &mut path, &mut out, 0);
-                out.sort_by(|a, b| (a.offset, a.bits).cmp(&(b.offset, b.bits)));
+                out.sort_by_key(|l| (l.offset, l.bits));
                 out
             })
             .collect()

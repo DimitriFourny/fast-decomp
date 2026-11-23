@@ -174,22 +174,18 @@ pub fn quick_hash(data: &[u8]) -> String {
     const K: [u64; 4] =
         [0x9e37_79b9_7f4a_7c15, 0xc2b2_ae3d_27d4_eb4f, 0x1656_67b1_9e37_79f9, 0x27d4_eb2f_1656_67c5];
     let mut h = [K[0] ^ data.len() as u64, K[1], K[2], K[3]];
-    let mut chunks = data.chunks_exact(32);
-    for chunk in &mut chunks {
-        for (i, lane) in h.iter_mut().enumerate() {
-            let mut word = [0u8; 8];
-            word.copy_from_slice(&chunk[8 * i..8 * i + 8]);
-            *lane = (*lane ^ u64::from_le_bytes(word)).wrapping_mul(K[i]).rotate_left(29);
+    let mix = |h: &mut [u64; 4], chunk: &[u8; 32]| {
+        for (i, (lane, word)) in h.iter_mut().zip(chunk.as_chunks::<8>().0).enumerate() {
+            *lane = (*lane ^ u64::from_le_bytes(*word)).wrapping_mul(K[i]).rotate_left(29);
         }
+    };
+    let (chunks, rest) = data.as_chunks::<32>();
+    for chunk in chunks {
+        mix(&mut h, chunk);
     }
     let mut tail = [0u8; 32];
-    let rest = chunks.remainder();
     tail[..rest.len()].copy_from_slice(rest);
-    for (i, lane) in h.iter_mut().enumerate() {
-        let mut word = [0u8; 8];
-        word.copy_from_slice(&tail[8 * i..8 * i + 8]);
-        *lane = (*lane ^ u64::from_le_bytes(word)).wrapping_mul(K[i]).rotate_left(29);
-    }
+    mix(&mut h, &tail);
     let mut x = h[0] ^ h[1].rotate_left(17) ^ h[2].rotate_left(31) ^ h[3].rotate_left(47);
     x ^= x >> 33;
     x = x.wrapping_mul(0xff51_afd7_ed55_8ccd);
