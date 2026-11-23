@@ -19,6 +19,13 @@ an MSVC `/GR-` build without symbols; CLASSES.md section 4). Without `--pdb` the
 looked for next to it; one that does not match is reported on standard error and not used
 ([NAMES.md](NAMES.md)). Nothing is interactive.
 
+**The project** ([PROJECT.md](PROJECT.md)): every command that reads a binary (`functions`,
+`disasm`, `ir`, `decompile`, `export`, `strings`, `xrefs`, `classes`, `class`, `vtables`, `bench`,
+`selfcheck`) shows the project `FILE.fdproj/` when it exists: its names (source `user`), signatures,
+types, comments. `--project DIR` names another directory, `--no-project` ignores it, `--force`
+applies a project made for another binary (by address, unverified; otherwise refused, exit code
+2). Selection by name (`--function`) accepts the project's names.
+
 **Exit codes**: 0 success; 1 the command ran and found problems (an internal error or a
 verification failure in `decompile`, `export`, `bench` or `selfcheck`, or an output it could not
 write); 2 bad usage or an input that cannot be processed. Errors go to standard error as
@@ -201,6 +208,84 @@ header's diagnostics, the state is `verify-failed` and the exit code 1. `--no-un
 `export`, `bench` and `selfcheck`) structures the IR without the rewrites that undo jump
 threading (OPT.md section 5), for comparisons.
 
+`--json` prints one JSON object instead (for agents: no C to parse):
+
+| Field | Content |
+| --- | --- |
+| `address`, `name`, `c_name`, `demangled` | the function's entry, its name as printed, its C identifier, its demangled form (`null` without one) |
+| `name_source` | `user` (the project), `symbol`, `export`, `import`, `pdb`, `dwarf`, `string`, `table`, `vtable`, or `null` (`sub_<hex>`) |
+| `replaces` | for a project's name: `{name, source}` of the name it replaces |
+| `state`, `size`, `instructions` | as in the header |
+| `signature` | `text` (the declaration line of the text), `source` (`project` when a `sig` gives it, else `analysis`), `params`: `[{name, location, status}]` (`location` a register or `stack+0x8`; `status` `asserted`, `proven` or `likely`), `result`: `{location, void, status}` or `null` |
+| `callees` | per call site `{site, kind, address, name}` (`kind` `call`, `import`, `indirect`), then `{kind: "tail", address, name}` per tail call |
+| `callers` | `{address, name, kind}` (`call` or `tail`), each caller once |
+| `strings` | `{address, text}` of the string literals the function uses |
+| `globals` | `{address, name, name_source, kinds, comment?}` (`name_source` `user`, `symbol` or `address` for `g_<hex>`; `kinds` as in `xrefs.tsv`) |
+| `classes` | the class model's roles: `{role: "slot", class, table, slot}` or `{role: "constructor" \| "destructor" \| "deletingdestructor", class}` |
+| `project` | `comment`, `line_comments` (`[{address, comment}]`), `notes` (what of the project could not apply: raw accesses, a short signature, two anchors, unprinted comments) |
+| `diagnostics` | `{severity, code, message, address}` |
+| `text` | the text `decompile` prints |
+
+## project init, check, status, compact
+
+`project init FILE [--dir DIR]`: creates `FILE.fdproj/` (or `DIR`): `project.toml` (format,
+the binary's file name, size, SHA-256 and quick hash, the tool version), an empty
+`annotations.jsonl`, `types.h` (a comment) and `AGENTS.md` (the format and the commands, with
+examples on this binary). Refuses a directory that holds a project.
+
+`project check FILE [--json] [--project DIR] [--force]`: every finding about the project against
+the binary, one per line, `file:line[:column]: level [code]: message` (codes in PROJECT.md section
+10), then `DIR: N records on M subjects; E errors, W warnings, K notes`; computes the binary's
+SHA-256. Exit code 1 when there is an error. `--json`:
+
+```json
+{"ok": true, "errors": 0, "warnings": 1, "notes": 0, "records": 2064, "subjects": 2064, "verified": true,
+ "problems": [{"level": "warning", "file": "annotations.jsonl", "line": 1797, "column": 0,
+               "code": "name-taken", "message": "`local_getline` is a name the decompiled text uses itself: printed as `x_local_getline_`"}]}
+```
+
+`project status FILE [--json]`: records by kind and property (`func.name 1928, func.sig 1766,
+…`), functions named by the project, by the image or its debug information, and unnamed;
+globals named by the project and the image's data symbols; the types (structures, unions,
+members, enums, typedefs); the errors. `--json`: `{records: {"func.name": n, …}, functions: {total,
+named_by_project, named_by_image, unnamed}, globals: {named_by_project, data_symbols}, types:
+{structs, unions, members, enums, typedefs}, errors}`.
+
+`project compact FILE [--force]`: rewrites `annotations.jsonl` with one line per subject (the
+current value of every property, stable order), without replaced and retracted records. Refuses
+while a line does not read (it would be lost), unless `--force`.
+
+## annotate
+
+```
+annotate FILE func ADDR [--name NAME] [--sig PROTOTYPE] [--comment TEXT]
+annotate FILE global ADDR [--name NAME] [--type TYPE] [--comment TEXT]
+annotate FILE line ADDR --comment TEXT
+annotate FILE field STRUCT OFFSET --name NAME --type TYPE [--comment TEXT]
+annotate FILE param FUNC N [--name NAME] [--type TYPE]          (N: 2 or a2)
+annotate FILE frame FUNC OFFSET --name NAME                     (OFFSET: -0x18 or local_18)
+annotate FILE types --decl "C declarations"
+annotate FILE --batch RECORDS.jsonl                             (- for standard input)
+   [--delete] [--by WHO] [--note WHY] [--json] [--dry-run] [--project DIR] [--force]
+```
+
+Each record is validated against the binary before anything is written (PROJECT.md section 8);
+with `--delete` it retracts the properties given (all of the subject's without any). The valid
+records are appended to `annotations.jsonl` with the function's fingerprint and size; each input
+prints `ok      annotations.jsonl:LINE  RECORD`, `refused INPUT: [code] message` or `hint    INPUT:
+…`, then `N written, M refused`. Exit code 1 when a record was refused. `types --decl` appends to
+`types.h` when the declarations read without new errors (`ok      types.h:LINE  added struct X,
+enum Y`). `--json`:
+
+```json
+{"dry_run": false, "written": 1, "refused": 1, "results": [
+  {"input": "new.jsonl:1", "ok": true, "line": 57, "record": "{\"func\":\"0x14d0\",\"name\":\"list_sum\",…}", "problems": [], "hints": []},
+  {"input": "new.jsonl:2", "ok": false, "line": null, "problems": ["[name-taken] `printf` is already the name of the function at 0x1050 (printf); `printf_2` is free"], "hints": []}]}
+```
+
+Measured on Godot with a 50,000-record project: 1.6–1.7 s per call (discovery of the image is most
+of it; the class model is not built).
+
 ## export
 
 `export FILE --out PATH [--single-file] [--name SUBSTR] [--verify] [--seeds N] [--addresses]
@@ -219,7 +304,9 @@ every function (or those whose name contains `SUBSTR`, case-insensitive).
   uses, docs/TYPES.md); when every function is exported (no `--name`), also the data index
   ([DATA.md](DATA.md)): `strings.tsv`, `globals.tsv`, `xrefs.tsv`, `vtables.tsv` and
   `globals.h`, and the class model ([CLASSES.md](CLASSES.md)): `classes.tsv` and `methods.tsv`
-  (below). Exporting into an earlier export
+  (below). With a project, `types.h` starts with the project's types (byte-exact, PROJECT.md
+  section 9), `index.tsv`'s `source` is `user` for the project's names, `globals.h` shows the
+  project's types and comments of globals. Exporting into an earlier export
   replaces its `functions/` tree; a non-empty directory without `index.tsv` is refused.
 - `--single-file`: `PATH` is one `.c` file with every function in address order, starting with
   `#include "fd_prelude.h"`, `#include "globals.h"` (when every function is exported) and the

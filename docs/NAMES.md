@@ -141,7 +141,16 @@ the only key there is). Hashes are FNV-1a of text, fixed across machines and ver
 
 ## 3. Name sources and trust
 
-A function's name comes from, in this order (the first that has one): its symbol or export
+**The project** ([PROJECT.md](PROJECT.md)) comes first: a function or global the project names
+has that name (source `user`), spelled as an identifier by the rules of section 2 (`Player::
+take_damage` → `Player__take_damage`). The project's names are given right after the image's own
+names and before the class model's, the strings' and the registration tables' (which then avoid
+them: `_2`); the identifiers the project's names replace are freed first (a swap of two names
+works). A project name that is reserved or another name's identifier gets `_2` and is reported
+(`project check`: `name-taken`; `annotate` refuses it, saying which name has it). The header shows
+what it replaced (` * name: list_sum (user); replaces sub_14d0 (…)`).
+
+Then, in this order (the first that has one): its symbol or export
 (`symbol`, `export`), the import its thunk jumps to (`import`), the debug information (`pdb`,
 `dwarf`). A name from the image's own tables wins over debug information: symbols are what the
 linker resolves; a DWARF name of a clone (`foo` for `foo.part.0`, 165 of 1,973 functions on a `-g`
