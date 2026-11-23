@@ -497,6 +497,7 @@ fn parse_number(text: &str) -> Option<u64> {
 mod agents;
 mod mcp;
 mod project;
+mod search;
 mod serve;
 
 fn general_help() -> String {

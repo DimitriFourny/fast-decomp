@@ -18,6 +18,7 @@ use fd_pipeline::fd_project::json::{self as pjson, Json};
 use fd_pipeline::fd_project::{self, Project};
 use fd_pipeline::{FuncId, JsonWriter, Resident, Selector, Session, TextOptions, Va};
 
+use crate::search::Blob;
 use crate::{Args, Failure, usage_error};
 
 /// The kind of a parameter's value.
@@ -409,7 +410,7 @@ fn write_page_end(j: &mut JsonWriter, total: usize, next: Option<String>) {
 }
 
 /// Rows of a tab-separated listing (its first line the header) as JSON objects with the
-/// header's column names; `-` is `null`.
+/// header's column names (`-` is `null`): those `keep` keeps, a page of them.
 fn tsv_rows(
     j: &mut JsonWriter,
     key: &str,
@@ -423,8 +424,14 @@ fn tsv_rows(
     let rows: Vec<Vec<&str>> =
         lines.map(|l| l.split('\t').collect::<Vec<_>>()).filter(|r| keep(&header, r)).collect();
     let (range, next) = page(rows.len(), start, limit);
+    tsv_array(j, key, &header, &rows[range]);
+    write_page_end(j, rows.len(), next);
+}
+
+/// `rows` as an array of objects with the `header`'s names.
+fn tsv_array(j: &mut JsonWriter, key: &str, header: &[&str], rows: &[Vec<&str>]) {
     j.array_field(key);
-    for row in &rows[range] {
+    for row in rows {
         j.begin_object();
         for (k, name) in header.iter().enumerate() {
             match row.get(k) {
@@ -435,7 +442,6 @@ fn tsv_rows(
         j.end_object();
     }
     j.end_array();
-    write_page_end(j, rows.len(), next);
 }
 
 fn column<'r>(header: &[&str], row: &'r [&str], name: &str) -> &'r str {
@@ -503,6 +509,10 @@ pub(crate) struct Server {
     force: bool,
     stamp: Stamp,
     sha256: Option<String>,
+    /// The strings' texts (as written, and ASCII-lower-cased) and the functions' names in every
+    /// form, lower-cased, with the change token they were built at: for searches.
+    strings_text: std::cell::OnceCell<(Blob, Blob)>,
+    names_text: std::cell::RefCell<Option<(u64, std::rc::Rc<Blob>)>>,
 }
 
 impl Server {
@@ -532,7 +542,16 @@ impl Server {
                 .map_or(String::new(), |b| format!(", project {}", b.project.dir.display()))
         );
         let stamp = stamp(&dir);
-        Ok(Server { resident, file: args.file.clone(), dir, force: args.has("--force"), stamp, sha256: None })
+        Ok(Server {
+            resident,
+            file: args.file.clone(),
+            dir,
+            force: args.has("--force"),
+            stamp,
+            sha256: None,
+            strings_text: std::cell::OnceCell::new(),
+            names_text: std::cell::RefCell::new(None),
+        })
     }
 
     pub(crate) fn token(&self) -> u64 {
@@ -722,8 +741,9 @@ impl Server {
         let flag = params.str("flag")?;
         let names = session.names();
         let classes = session.class_index();
+        let named = name.as_ref().map(|n| self.names_containing(n));
         let keep = |id: FuncId| {
-            name.as_ref().is_none_or(|n| name_contains(session, id, n))
+            named.as_ref().is_none_or(|ids| ids.binary_search(&id.index()).is_ok())
                 && re.as_ref().is_none_or(|re| {
                     re.is_match(&names.function(id).to_string())
                         || names.function_name(id).forms.is_some_and(|n| {
@@ -779,6 +799,58 @@ impl Server {
         write_window(j, &text, params)
     }
 
+    /// The strings' texts as written and ASCII-lower-cased, built on first use.
+    fn strings_text(&self) -> Result<&(Blob, Blob), OpError> {
+        if let Some(both) = self.strings_text.get() {
+            return Ok(both);
+        }
+        let index = self.index()?;
+        let session = self.session();
+        let view = session.view();
+        let text = |k: usize, out: &mut String| {
+            if let Some(s) = index.strings.get(k) {
+                let bytes = view.bytes_from(s.va).get(..s.len as usize).unwrap_or(&[]);
+                out.extend(fd_pipeline::fd_data::strings::chars(bytes, s.encoding));
+            }
+        };
+        let texts = Blob::build(index.strings.len(), text);
+        let lower =
+            Blob::build(index.strings.len(), |k, out| out.push_str(&texts.get(k).to_ascii_lowercase()));
+        Ok(self.strings_text.get_or_init(|| (texts, lower)))
+    }
+
+    /// The strings containing `text`, ignoring ASCII case (indices into the index's strings).
+    fn strings_containing(&self, text: &str) -> Result<Vec<usize>, OpError> {
+        Ok(self.strings_text()?.1.containing(&text.to_ascii_lowercase()))
+    }
+
+    /// The functions (by index) whose name in any form contains `lower` (lower case): from the
+    /// names' text, built again after the project changed.
+    fn names_containing(&self, lower: &str) -> Vec<usize> {
+        let token = self.token();
+        let blob = {
+            let cached = self.names_text.borrow();
+            cached.as_ref().filter(|(t, _)| *t == token).map(|(_, b)| b.clone())
+        };
+        let blob = blob.unwrap_or_else(|| {
+            let session = self.session();
+            let names = session.names();
+            let blob = std::rc::Rc::new(Blob::build(session.program().num_functions(), |k, out| {
+                let id = FuncId::from_u32(k as u32);
+                out.push_str(&names.function(id).to_string().to_lowercase());
+                if let Some(n) = names.function_name(id).forms {
+                    for form in [n.full, n.short, n.ident] {
+                        out.push('\u{1}');
+                        out.push_str(&form.to_lowercase());
+                    }
+                }
+            }));
+            *self.names_text.borrow_mut() = Some((token, blob.clone()));
+            blob
+        });
+        blob.containing(lower)
+    }
+
     fn index(&self) -> Result<&fd_pipeline::fd_data::DataIndex, OpError> {
         self.session().data_index().map_err(|e| failed("internal", e.to_string()))
     }
@@ -817,12 +889,14 @@ impl Server {
                 "give exactly one of `address`, `function`, `string`, `class` and `global`",
             ));
         }
+        let chosen;
         let query = if let Some(va) = params.address("address")? {
             fd_pipeline::XrefQuery::Address(va)
         } else if params.get("function").is_some() {
             fd_pipeline::XrefQuery::Function(self.select(params)?)
         } else if let Some(text) = params.str("string")? {
-            fd_pipeline::XrefQuery::String(text)
+            chosen = self.strings_containing(text)?;
+            fd_pipeline::XrefQuery::Strings(&chosen)
         } else if let Some(name) = params.str("class")? {
             fd_pipeline::XrefQuery::Class(self.class_id(Some(name), None)?)
         } else {
@@ -851,14 +925,25 @@ impl Server {
         let view = session.view();
         let re = params.str("regex")?.map(regex).transpose()?;
         let referenced = params.flag("referenced", false)?;
-        let mut buffer = Vec::new();
-        fd_pipeline::write_strings(&mut buffer, session, &view, index, params.str("grep")?)
-            .map_err(|e| failed("internal", e.to_string()))?;
-        let keep = |header: &[&str], row: &[&str]| {
-            (!referenced || column(header, row, "referenced") == "yes")
-                && re.as_ref().is_none_or(|re| re.is_match(&unquote(column(header, row, "text"))))
+        let (texts, lower) = self.strings_text()?;
+        let mut chosen = match params.str("grep")? {
+            Some(grep) => lower.containing(&grep.to_ascii_lowercase()),
+            None => (0..texts.len()).collect(),
         };
-        tsv_rows(j, "strings", &String::from_utf8_lossy(&buffer), &keep, params.cursor()?, params.limit()?);
+        chosen.retain(|&k| {
+            (!referenced || index.strings.get(k).is_some_and(|s| s.referenced))
+                && re.as_ref().is_none_or(|re| re.is_match(texts.get(k)))
+        });
+        let (range, next) = page(chosen.len(), params.cursor()?, params.limit()?);
+        let mut buffer = Vec::new();
+        fd_pipeline::write_string_rows(&mut buffer, session, &view, index, &chosen[range])
+            .map_err(|e| failed("internal", e.to_string()))?;
+        let tsv = String::from_utf8_lossy(&buffer);
+        let mut lines = tsv.lines();
+        let header: Vec<&str> = lines.next().unwrap_or("").split('\t').collect();
+        let rows: Vec<Vec<&str>> = lines.map(|l| l.split('\t').collect()).collect();
+        tsv_array(j, "strings", &header, &rows);
+        write_page_end(j, chosen.len(), next);
         Ok(())
     }
 
@@ -1029,15 +1114,9 @@ impl Server {
                 users(va, end, &mut out);
             }
             "string" => {
-                let text =
-                    value.as_str().ok_or_else(|| bad("bad-param", "`string`: a string"))?.to_lowercase();
-                let view = session.view();
-                for s in &index.strings {
-                    let bytes = view.bytes_from(s.va).get(..s.len as usize).unwrap_or(&[]);
-                    let lower: String = fd_pipeline::fd_data::strings::chars(bytes, s.encoding)
-                        .map(|c| c.to_ascii_lowercase())
-                        .collect();
-                    if lower.contains(&text) {
+                let text = value.as_str().ok_or_else(|| bad("bad-param", "`string`: a string"))?;
+                for k in self.strings_containing(text)? {
+                    if let Some(s) = index.strings.get(k) {
                         out.extend(index.uses_at(s.va).map(|x| FuncId::from_u32(x.function)));
                     }
                 }
@@ -1372,27 +1451,6 @@ fn function_row(j: &mut JsonWriter, session: &Session, id: FuncId) {
     callers.dedup();
     j.u64_field("callers", callers.len() as u64);
     j.end_object();
-}
-
-/// The text of a quoted TSV string field (`"..."`, `u"..."`), unescaped enough to match.
-fn unquote(field: &str) -> String {
-    let inner = field.trim_start_matches('u').trim_start_matches('"').trim_end_matches('"');
-    let mut out = String::with_capacity(inner.len());
-    let mut chars = inner.chars();
-    while let Some(c) = chars.next() {
-        if c != '\\' {
-            out.push(c);
-            continue;
-        }
-        match chars.next() {
-            Some('n') => out.push('\n'),
-            Some('t') => out.push('\t'),
-            Some('r') => out.push('\r'),
-            Some(other) => out.push(other),
-            None => {}
-        }
-    }
-    out
 }
 
 fn help(j: &mut JsonWriter) {

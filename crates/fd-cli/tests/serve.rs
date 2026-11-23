@@ -446,3 +446,41 @@ fn one_shot_commands_print_the_export_text_or_say_they_do_not() {
     let first = listed.lines().nth(1).expect("a row").split('\t').nth(4).expect("file").to_string();
     assert!(std::fs::read_to_string(local.join(first)).expect("file").contains(" * text: local"));
 }
+
+#[test]
+fn listings_agree_with_the_command_line() {
+    let dir = scratch("listings");
+    let Some(_) = project_fixture(&dir) else { return };
+    let mut c = Client::start(&dir, &["serve", "prog"]);
+    for grep in ["%", "node", "e", "zzzz"] {
+        let cli = run(&dir, &["strings", "prog", "--grep", grep]);
+        let session = c.ok(&format!(r#"{{"op":"strings","grep":"{grep}","limit":5000}}"#));
+        assert_eq!(
+            session.get("total").and_then(Json::as_u64),
+            Some(cli.lines().count() as u64 - 1),
+            "{grep}"
+        );
+        let Some(Json::Array(rows)) = session.get("strings") else { panic!() };
+        for (row, line) in rows.iter().zip(cli.lines().skip(1)) {
+            assert_eq!(str_of(row, "address"), line.split('\t').next().unwrap_or(""));
+            assert_eq!(str_of(row, "text"), line.split('\t').nth(5).unwrap_or(""));
+        }
+        let cli = run(&dir, &["xrefs", "prog", "--string", grep]);
+        let session = c.ok(&format!(r#"{{"op":"xrefs","string":"{grep}","limit":5000}}"#));
+        assert_eq!(
+            session.get("total").and_then(Json::as_u64),
+            Some(cli.lines().count() as u64 - 1),
+            "{grep}"
+        );
+    }
+    for name in ["list", "LIST_S", "main", "nothing_like_it"] {
+        let cli = run(&dir, &["functions", "prog", "--name", name]);
+        let session = c.ok(&format!(r#"{{"op":"functions","name":"{name}","limit":5000}}"#));
+        assert_eq!(
+            session.get("total").and_then(Json::as_u64),
+            Some(cli.lines().count() as u64 - 1),
+            "{name}"
+        );
+    }
+    c.finish();
+}
