@@ -8,8 +8,9 @@ ways to give an agent the tool, from simplest to fastest:
    any agent with file tools can `grep` and read them. Nothing to configure, but the files do not
    change when the agent records something until the next export.
 2. **The command line.** The agent runs `fast-decomp decompile`, `xrefs`, `annotate` ... as
-   shell commands. Every command applies the project, but each one loads the binary again (well
-   under a second for most programs, about 1.5 s for a game executable).
+   shell commands. Every command applies the project, but each one loads the binary again: well
+   under a second for most programs; on the Godot editor about 1.5 s for `annotate`, 2.7 s for
+   `decompile` and 11 s for `xrefs` or `strings`, which analyse every function.
 3. **A session.** `fast-decomp serve BIN` (JSON lines) or `fast-decomp mcp BIN` (Model Context
    Protocol) analyses the whole program once and answers from memory in milliseconds, with
    exactly the text a full export would write, kept up to date as the agent annotates.

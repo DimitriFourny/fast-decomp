@@ -281,12 +281,35 @@ assigns variables to the remaining values (coalescing block parameters), and pri
 one address comment per statement when asked. Every construct that is not proven (unknown effects,
 unresolved jumps, likely arguments) prints visibly.
 
+### fd-libdata, fd-data, fd-names, fd-classes, fd-project
+
+- **fd-libdata**: what the program's imports are: prototypes of the C library, POSIX and the
+  Windows API placed on the ABI, `noreturn` functions, record layouts and named constants, as
+  plain tables ([internals/LIBDATA.md](internals/LIBDATA.md)). A prototype is a fact about the
+  import of that name, not a proof about the library loaded at run time.
+- **fd-data**: the program's data: read-only memory folded as constants by the simplifier
+  (premise P5), string runs, globals, cross references and vtables, built into one index after
+  the function phase ([internals/DATA.md](internals/DATA.md)).
+- **fd-names**: every name the text prints: symbols, PDB and DWARF debug information,
+  demangling (Itanium, MSVC, Rust), unique C identifiers, and for stripped programs the names
+  their own error-reporting calls and registration tables give (`likely`)
+  ([internals/NAMES.md](internals/NAMES.md)).
+- **fd-classes**: the C++ class model from vtables, RTTI (Itanium and MSVC) and constructor
+  and destructor code, built once before the function phase: hierarchy, virtual slots and their
+  owners, structors, sizes, names of methods only vtables know
+  ([internals/CLASSES.md](internals/CLASSES.md)).
+- **fd-project**: reading and validating a project directory (records, the `types.h` dialect,
+  layouts) without the binary; `fd-pipeline` binds it to the program
+  ([reference/PROJECT.md](reference/PROJECT.md)).
+
 ### fd-pipeline and fd-cli
 
 `Program` in, results out. The call graph is processed bottom-up over *units* (a call-graph component
 cut by its inner tail calls, so that a tail callee is ready before its caller; a cycle of tail calls is
 solved as a fixpoint of its members' summaries); independent units run in parallel on a `rayon` pool; each worker owns reusable scratch state (`Function`, analysis buffers, output buffer).
-A function's result is its text, its `Summary` and its diagnostics. A panic in one function is caught,
+A function's result is its text, its `Summary` and its diagnostics. A resident session
+(`Resident`, behind `serve` and `mcp`) keeps a whole run's inputs and prints any function again
+from them, identical to the export ([reference/SERVE.md](reference/SERVE.md)). A panic in one function is caught,
 recorded as an internal error for that function (a bug to fix, never an accepted state) and does not
 stop the run. Output is ordered by address, so it does not depend on scheduling. The CLI writes
 either one file per function (bucketed directories, greppable by agents) or one file per image, plus an
