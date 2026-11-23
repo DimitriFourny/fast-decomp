@@ -80,7 +80,9 @@ impl Data {
     }
 }
 
-fn build_image() -> Vec<u8> {
+/// The image; without `rtti`, as `/GR-` builds it: no type descriptors, no locators, the
+/// vftables back to back.
+fn build_image_with(rtti: bool) -> Vec<u8> {
     let mut c = Code::default();
     // main: constructs the three classes.
     c.label("main");
@@ -148,6 +150,36 @@ fn build_image() -> Vec<u8> {
     c.align();
 
     let mut d = Data::default();
+    if rtti {
+        write_rtti(&mut d);
+    }
+    // vftables: the locator, then the entries.
+    // The label names the address point; the locator's pointer is just before it.
+    let vft = |d: &mut Data, label: &'static str, col: &'static str, entries: &[&'static str]| {
+        while !d.bytes.len().is_multiple_of(8) {
+            d.bytes.push(0);
+        }
+        if rtti {
+            d.pointer(col);
+        }
+        d.labels.push((label, RDATA + d.bytes.len() as u32));
+        for &e in entries {
+            d.pointer(e);
+        }
+    };
+    vft(&mut d, "base_vft", "col_base", &["base_sdd", "base_f", "base_g"]);
+    vft(&mut d, "derived_vft", "col_derived", &["derived_sdd", "derived_f", "base_g"]);
+    vft(&mut d, "multi_vft", "col_multi", &["multi_sdd", "base_f", "base_g"]);
+    vft(&mut d, "multi_i2_vft", "col_multi_i2", &["multi_i2f_thunk"]);
+    finish(c, d)
+}
+
+fn build_image() -> Vec<u8> {
+    build_image_with(true)
+}
+
+/// Type descriptors, base class descriptors and arrays, hierarchy descriptors, locators.
+fn write_rtti(d: &mut Data) {
     for (label, name) in [
         ("td_base", ".?AVBase@@"),
         ("td_derived", ".?AVDerived@@"),
@@ -172,11 +204,11 @@ fn build_image() -> Vec<u8> {
         d.u32(0x40);
         d.rva(chd);
     };
-    bcd(&mut d, "bcd_base", "td_base", 0, 0, "chd_base");
-    bcd(&mut d, "bcd_derived", "td_derived", 1, 0, "chd_derived");
-    bcd(&mut d, "bcd_i2", "td_i2", 0, 8, "chd_i2");
-    bcd(&mut d, "bcd_i2_self", "td_i2", 0, 0, "chd_i2");
-    bcd(&mut d, "bcd_multi", "td_multi", 2, 0, "chd_multi");
+    bcd(d, "bcd_base", "td_base", 0, 0, "chd_base");
+    bcd(d, "bcd_derived", "td_derived", 1, 0, "chd_derived");
+    bcd(d, "bcd_i2", "td_i2", 0, 8, "chd_i2");
+    bcd(d, "bcd_i2_self", "td_i2", 0, 0, "chd_i2");
+    bcd(d, "bcd_multi", "td_multi", 2, 0, "chd_multi");
     // Base class arrays and hierarchy descriptors {0, attributes, count, array}.
     let chd = |d: &mut Data,
                label: &'static str,
@@ -193,10 +225,10 @@ fn build_image() -> Vec<u8> {
         d.u32(entries.len() as u32);
         d.rva(array);
     };
-    chd(&mut d, "chd_base", "bca_base", &["bcd_base"], 0);
-    chd(&mut d, "chd_derived", "bca_derived", &["bcd_derived", "bcd_base"], 0);
-    chd(&mut d, "chd_i2", "bca_i2", &["bcd_i2_self"], 0);
-    chd(&mut d, "chd_multi", "bca_multi", &["bcd_multi", "bcd_base", "bcd_i2"], 1);
+    chd(d, "chd_base", "bca_base", &["bcd_base"], 0);
+    chd(d, "chd_derived", "bca_derived", &["bcd_derived", "bcd_base"], 0);
+    chd(d, "chd_i2", "bca_i2", &["bcd_i2_self"], 0);
+    chd(d, "chd_multi", "bca_multi", &["bcd_multi", "bcd_base", "bcd_i2"], 1);
     // Complete object locators {1, offset, 0, td, chd, self}.
     let col = |d: &mut Data, label: &'static str, offset: u32, td: &'static str, chd: &'static str| {
         d.label(label);
@@ -207,27 +239,14 @@ fn build_image() -> Vec<u8> {
         d.rva(chd);
         d.rva(label);
     };
-    col(&mut d, "col_base", 0, "td_base", "chd_base");
-    col(&mut d, "col_derived", 0, "td_derived", "chd_derived");
-    col(&mut d, "col_multi", 0, "td_multi", "chd_multi");
-    col(&mut d, "col_multi_i2", 8, "td_multi", "chd_multi");
-    // vftables: the locator, then the entries.
-    // The label names the address point; the locator's pointer is just before it.
-    let vft = |d: &mut Data, label: &'static str, col: &'static str, entries: &[&'static str]| {
-        while !d.bytes.len().is_multiple_of(8) {
-            d.bytes.push(0);
-        }
-        d.pointer(col);
-        d.labels.push((label, RDATA + d.bytes.len() as u32));
-        for &e in entries {
-            d.pointer(e);
-        }
-    };
-    vft(&mut d, "base_vft", "col_base", &["base_sdd", "base_f", "base_g"]);
-    vft(&mut d, "derived_vft", "col_derived", &["derived_sdd", "derived_f", "base_g"]);
-    vft(&mut d, "multi_vft", "col_multi", &["multi_sdd", "base_f", "base_g"]);
-    vft(&mut d, "multi_i2_vft", "col_multi_i2", &["multi_i2f_thunk"]);
+    col(d, "col_base", 0, "td_base", "chd_base");
+    col(d, "col_derived", 0, "td_derived", "chd_derived");
+    col(d, "col_multi", 0, "td_multi", "chd_multi");
+    col(d, "col_multi_i2", 8, "td_multi", "chd_multi");
+}
 
+/// Resolves the labels and writes the image.
+fn finish(mut c: Code, mut d: Data) -> Vec<u8> {
     let find = |name: &str| -> u32 {
         c.labels.iter().chain(&d.labels).find(|l| l.0 == name).unwrap_or_else(|| panic!("label {name}")).1
     };
@@ -428,20 +447,33 @@ fn msvc_without_rtti_the_inference_finds_the_bases() {
 
 #[test]
 fn mutated_msvc_rtti_does_not_break_the_model() {
+    mutate(&build_image(), ".rdata", 0xc0ffee);
+}
+
+/// The `/GR-` image with its vftables and its code mutated: the code evidence and the model
+/// built from it neither panic nor take long.
+#[test]
+fn mutated_msvc_without_rtti_does_not_break_the_model() {
+    let bytes = build_image_with(false);
+    mutate(&bytes, ".rdata", 0xbeef);
+    mutate(&bytes, ".text", 0xfeed);
+}
+
+/// Mutates 32-bit fields of `section` (RVAs, counts, offsets, signatures, code) and builds the
+/// model of each mutant, with the code evidence.
+fn mutate(bytes: &[u8], section: &str, seed: u64) {
     let rounds =
         std::env::var("FD_CLASSES_MUTATION_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(300u64);
-    let bytes = build_image();
-    let image = Image::parse(bytes.clone()).expect("load");
+    let image = Image::parse(bytes.to_vec()).expect("load");
     let (off, size) = image
         .sections()
-        .find(|s| s.name == ".rdata")
+        .find(|s| s.name == section)
         .map(|s| (s.file_off as usize, s.file_size as usize))
-        .expect(".rdata");
-    let mut rng = fd_testkit::Rng::new(0xc0ffee);
+        .expect("the section");
+    let mut rng = fd_testkit::Rng::new(seed);
     for round in 0..rounds {
-        let mut copy = bytes.clone();
+        let mut copy = bytes.to_vec();
         for _ in 0..1 + rng.below(3) {
-            // A 32-bit field: RVAs, counts, offsets, signatures.
             let at = off + 4 * rng.below((size / 4) as u64) as usize;
             let value: u32 = match rng.below(5) {
                 0 => 0,
@@ -456,7 +488,8 @@ fn mutated_msvc_rtti_does_not_break_the_model() {
         let Ok(image) = Image::parse(copy) else { continue };
         let Ok(program) = fd_discover::discover(&image, &fd_discover::Options::default()) else { continue };
         let view = View::of(&image, program.functions().map(|f| f.entry().0));
-        let vtables = Vtables::find(&view);
+        let mut vtables = Vtables::find(&view);
+        fd_classes::add_code_evidence(&view, &program, &image, &mut vtables);
         let input = Input {
             view: &view,
             vtables: &vtables,
@@ -470,4 +503,43 @@ fn mutated_msvc_rtti_does_not_break_the_model() {
         }
         assert!(clock.elapsed().as_secs() < 5, "round {round}");
     }
+}
+
+/// The same classes built `/GR-`: no RTTI, vftables back to back. Every vftable is found from
+/// the code that installs it (the runs split where the code refers to the next one), the
+/// adjustor thunk makes the I2-in-Multi table Multi's secondary, and the hierarchy is inferred.
+#[test]
+fn msvc_without_rtti_tables_come_from_the_code() {
+    let image = Image::parse(build_image_with(false)).expect("load");
+    let program = fd_discover::discover(&image, &fd_discover::Options::default()).expect("discover");
+    let view = View::of(&image, program.functions().map(|f| f.entry().0));
+    let mut vtables = Vtables::find(&view);
+    assert!(vtables.tables.iter().all(|t| t.evidence.is_empty()), "no metadata");
+    let stats = fd_classes::add_code_evidence(&view, &program, &image, &mut vtables);
+    assert_eq!((stats.installed, stats.secondary), (4, 1), "{stats:?}");
+    let found: Vec<(u64, u32)> =
+        vtables.tables.iter().filter(|t| !t.evidence.is_empty()).map(|t| (t.va - BASE, t.len)).collect();
+    let rdata = u64::from(RDATA);
+    assert_eq!(found, [(rdata, 3), (rdata + 24, 3), (rdata + 48, 3), (rdata + 72, 1)]);
+    let input = Input {
+        view: &view,
+        vtables: &vtables,
+        program: &program,
+        image: &image,
+        options: BuildOptions::default(),
+    };
+    let index = ClassIndex::build(&input);
+    assert_eq!(index.classes().len(), 3, "{:?}", index.classes());
+    let at = |rva: u64| index.table_at(BASE + rva).map(|(c, t)| (c, t.offset)).expect("a class table");
+    let (base, derived, multi) = (at(rdata).0, at(rdata + 24).0, at(rdata + 48).0);
+    assert_eq!(at(rdata + 72), (multi, 8));
+    assert_eq!(&*index.class(base).name, &format!("class_{:x}", BASE + rdata));
+    let bases = |c| index.bases(c).iter().map(|b| (b.class, b.offset, b.status)).collect::<Vec<_>>();
+    assert_eq!(bases(derived), [(base, Some(0), fd_classes::Status::Likely)]);
+    assert_eq!(bases(multi), [(base, Some(0), fd_classes::Status::Likely)]);
+    let slots = index.slots(index.primary(derived).expect("primary"));
+    let kinds: Vec<MethodKind> = slots.iter().map(|s| s.kind).collect();
+    assert_eq!(kinds, [MethodKind::DeletingDestructor, MethodKind::Override, MethodKind::Inherited]);
+    assert_eq!(index.slots(index.table(multi, 8).expect("secondary"))[0].kind, MethodKind::Thunk);
+    assert_eq!(index.class(derived).size, Some(24));
 }
