@@ -262,7 +262,11 @@ including flags. Requirements carried over from open-decomp's findings:
   widths), written result registers and their width, proven-preserved registers, `noreturn`,
   variadic evidence.
 - **Types.** Widths and signedness from operations, pointers from address use, struct field accesses
-  grouped per base pointer. Later: propagation across calls.
+  grouped per base pointer and unified across calls; with the class model, `this` and class layouts,
+  and a whole-program *class flow* (per-function evidence records solved after the bottom-up pass;
+  two classes meeting give their nearest common ancestor, a value of unknown origin gives no class)
+  that types fields, parameters, results and virtual-call receivers. All of it is `likely`
+  presentation (`docs/TYPES.md`, `docs/CLASSES.md`).
 
 ### fd-structure and fd-emit
 
