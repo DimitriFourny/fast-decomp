@@ -67,7 +67,8 @@ crates/
   fd-image      PE / ELF / Mach-O  ->  Image (zero-copy view: mappings, sections, symbols, imports, hints)
   fd-libdata    library knowledge: import prototypes, record layouts, noreturn set, named constants
   fd-data       program-level data: read-only constants, globals, strings, cross references, vtables
-  fd-names      demangling (Itanium, MSVC, Rust), C identifiers, names from PDB and DWARF
+  fd-names      demangling (Itanium, MSVC, Rust), C identifiers, names from PDB and DWARF, and from the
+                program's own strings (assert/log reporter calls, registration tables)
   fd-classes    C++ class model: hierarchy (RTTI or inferred), vtables, method ownership, structors
   fd-discover   function discovery, CFG recovery, jump tables, noreturn, call graph  ->  Program
   fd-x86        x86-64 register model, ABIs (SysV, Win64), lifter: FuncGraph -> IR (register form)
