@@ -52,7 +52,15 @@ short:
 
 What these tables keep (names, types, sizes, offsets) is what any program compiled against the
 headers embeds, and interface facts of this kind are generally not considered copyrightable
-expression. That is the reasoning of the notice, not a legal opinion: whoever redistributes
+expression.
+
+Which files come from where, by their `!provenance` lines: `data/open-decomp/c.txt`, `posix.txt`
+and `corefoundation.txt` were extracted from the macOS SDK 27.0 (`usr/include`,
+`CoreFoundation.framework`); `types-darwin-arm64.txt` was measured on the Darwin libc headers
+bundled with zig 0.17.1; `darwin.txt` holds open-decomp's hand-written declarations. These five
+files serve only the Darwin arm64 ABI, which fast-decomp loads but does not decompile; removing
+them changes no output for x86-64 PE and ELF programs (measured: identical exports of four corpus
+binaries) and fails eight Darwin-specific tests of `fd-libdata`. That is the reasoning of the notice, not a legal opinion: whoever redistributes
 fast-decomp should judge it, in particular for the facts derived from the macOS SDK, whose
 license restricts the use of the SDK itself.
 
