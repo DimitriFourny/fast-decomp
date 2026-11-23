@@ -798,13 +798,19 @@ fn timeline_table(sections: &[fd_pipeline::Section], threads: usize) -> String {
     use std::fmt::Write as _;
     let ms = |d: std::time::Duration| d.as_secs_f64() * 1e3;
     let mut s = format!(
-        "\ntimeline (from the start of discovery; {threads} threads)   start ms    wall ms     cpu ms  cores\n"
+        "\ntimeline (from the start of discovery; {threads} threads)   start ms    wall ms     cpu ms  cores  peak RSS MB\n"
     );
     for section in sections {
         let _ = write!(s, "{:<44} {:>10.1} {:>10.1}", section.name, ms(section.start), ms(section.wall));
         match section.cpu {
             Some(cpu) => {
-                let _ = writeln!(s, " {:>10.1} {:>6.2}", ms(cpu), ms(cpu) / ms(section.wall).max(1e-9));
+                let _ = write!(s, " {:>10.1} {:>6.2}", ms(cpu), ms(cpu) / ms(section.wall).max(1e-9));
+            }
+            None => s.push_str(&" ".repeat(18)),
+        }
+        match section.rss {
+            Some(rss) => {
+                let _ = writeln!(s, " {:>12.1}", rss as f64 / 1e6);
             }
             None => s.push('\n'),
         }

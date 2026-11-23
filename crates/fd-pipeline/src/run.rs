@@ -600,7 +600,7 @@ impl Session {
         stats.finish = clock.elapsed().saturating_sub(stats.unify_time);
         checkpoint(&mut memory, "finished");
         stats.memory = memory;
-        stats.timeline = timeline.sections;
+        stats.timeline = std::mem::take(&mut timeline.sections);
         stats.peak_rss = sys::peak_rss_bytes();
         Ok(stats)
     }

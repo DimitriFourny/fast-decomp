@@ -504,6 +504,9 @@ pub struct Section {
     pub wall: Duration,
     /// CPU time of every thread of the process during the section.
     pub cpu: Option<Duration>,
+    /// The most resident memory (anonymous and file-backed) seen during the section (sampled
+    /// every 10 ms), in bytes.
+    pub rss: Option<u64>,
 }
 
 /// Records [`Section`]s: each `mark` closes the section that began at the previous one.
@@ -513,6 +516,18 @@ pub(crate) struct Timeline {
     last: Instant,
     last_cpu: Option<u64>,
     pub(crate) sections: Vec<Section>,
+    /// The resident memory's maximum since the last mark, kept by `sampler`.
+    rss: std::sync::Arc<(std::sync::atomic::AtomicU64, std::sync::atomic::AtomicBool)>,
+    sampler: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for Timeline {
+    fn drop(&mut self) {
+        self.rss.1.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(sampler) = self.sampler.take() {
+            let _ = sampler.join();
+        }
+    }
 }
 
 impl Timeline {
@@ -522,13 +537,27 @@ impl Timeline {
         let enabled = fd_core::prof::enabled();
         let now = Instant::now();
         let last_cpu = if enabled { crate::sys::process_cpu_nanos() } else { None };
-        Timeline { enabled, origin, last: now, last_cpu, sections: Vec::new() }
+        let rss = std::sync::Arc::new((Default::default(), Default::default()));
+        let sampler = enabled.then(|| {
+            let rss = std::sync::Arc::clone(&rss);
+            std::thread::spawn(move || {
+                use std::sync::atomic::Ordering::Relaxed;
+                let (max, stop): &(std::sync::atomic::AtomicU64, std::sync::atomic::AtomicBool) = &rss;
+                while !stop.load(Relaxed) {
+                    if let Some((anon, file)) = crate::sys::rss_now() {
+                        max.fetch_max(anon + file, Relaxed);
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            })
+        });
+        Timeline { enabled, origin, last: now, last_cpu, sections: Vec::new(), rss, sampler }
     }
 
     /// Adds a section measured elsewhere (`start` from the origin).
     pub(crate) fn add(&mut self, name: &'static str, start: Duration, wall: Duration, cpu: Option<Duration>) {
         if self.enabled {
-            self.sections.push(Section { name, start, wall, cpu });
+            self.sections.push(Section { name, start, wall, cpu, rss: None });
         }
     }
 
@@ -541,7 +570,9 @@ impl Timeline {
         let cpu = crate::sys::process_cpu_nanos();
         let used = cpu.zip(self.last_cpu).map(|(a, b)| Duration::from_nanos(a.saturating_sub(b)));
         let start = self.last.saturating_duration_since(self.origin);
-        self.sections.push(Section { name, start, wall: now - self.last, cpu: used });
+        let rss = self.rss.0.swap(0, std::sync::atomic::Ordering::Relaxed);
+        let rss = crate::sys::rss_now().map(|(anon, file)| rss.max(anon + file));
+        self.sections.push(Section { name, start, wall: now - self.last, cpu: used, rss });
         self.last = now;
         self.last_cpu = cpu;
     }
