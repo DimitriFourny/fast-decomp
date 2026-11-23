@@ -186,7 +186,49 @@ start is within its budget without it; it was not built.
 (`scripts/serve_bench.py FAST_DECOMP BINARY --project DIR --jobs 6 --long N`, release build,
 6-core VM, the only work running; Godot and node through `tools/heavy -m 6G`.)
 
-MEASUREMENTS
+The machine was otherwise idle except where said; one-shot commands of `main` for comparison:
+Godot `decompile` 2.5 s, `xrefs --string` 11.4 s, `annotate` 1.5 s, a full `bench` 21.4 s.
+
+| | SQLite (`sqlite-gcc-O2`) | OpenTTD | node | Godot |
+| --- | ---: | ---: | ---: | ---: |
+| functions | 1,646 | 112,712 | 104,144 | 137,813 |
+| cold start (until the first answer) | 0.34 s | 3.9 s | 13.4 s | 21.1 s |
+| resident memory after opening | 27 MB | 203 MB | 625 MB | 703–757 MB (peak during the run 1,185 MB) |
+| `decompile` (text), median / p99 | 0.49 / 5.2 ms | 0.53 / 2.7 ms | 13.7 / 23.5 ms | 1.17 / 8.9 ms |
+| `decompile` with facts | 0.49 ms | 0.71 ms | 13.1 ms | 1.44 ms |
+| `disasm` | 0.13 ms | 0.10 ms | 0.20 ms | 0.18 ms |
+| `xrefs` of a function / of an address | 0.25 / 0.13 ms | 6.3 / 0.47 ms | 25.5 / 12.4 ms | 8.8 / 0.91 ms |
+| `functions` by name (median; the first after a change builds the index: max) | 0.59 ms | 3.9 (28) ms | 35 (104) ms | 14.2 (48) ms |
+| `strings` grep / `xrefs` string | 0.31 / 0.30 ms | 0.87 / 0.98 ms | 20.8 / 23.1 ms | 7.1 / 11.4 ms (first: 68 ms) |
+| `callers` depth 2, `classes`, `info` | 0.05, 0.05, 0.08 ms | 0.09, 0.49, 0.13 ms | 0.12, 1.2, 0.13 ms | 0.08, 3.0, 0.15 ms |
+| `common_refs` of two functions | 0.22 ms | 11.7 ms | 22.5 ms | 15.4 ms |
+| `annotate` a name → its text read again | 3.7 ms | 25 ms | 222 ms | 208 ms |
+| a comment | 2.3 ms | 9.8 ms | 53 ms | 57 ms |
+| a structure in `types.h` | 3.4 ms | 50 ms | 122 ms | 162 ms |
+| a `sig` with that structure | 2.9 ms (47 texts changed, confirmed in 86 ms) | 61 ms (21 texts, 8 ms) | 180 ms (3 texts, 22 ms) | 199 ms (283 texts, 220 ms) |
+| long mixed run (reads, searches, an annotation every 50 requests): resident memory | 3,000: 71 → 72 MB | 20,000: 211 → 218 MB; reads only, 30,000: 213 → 221 MB | 10,000: 741 → 791 MB | 60,000: 736 → 820 MB before freed memory was returned after project changes; 40,000 after: 798 → 806 MB (flat from 10,000 on) |
+
+Budgets on Godot: resident memory ≤ 1.5 GB (0.7–0.86 GB), cold start ≤ 25 s (21 s), `decompile`
+≤ 50 ms median (1.2 ms), queries ≤ 20 ms (`xrefs`, `strings`, `functions`, `class`: 3 to 14 ms
+median; a first name or string search after opening or after a change of names builds its index:
+up to 70 ms), a name or comment ≤ 300 ms (208, 57 ms), a type anchor ≤ 2 s (0.2 s): reached.
+Where the time goes: printing a function is its pipeline from the image (lift to emit) plus
+building the data view (`Session::view`, about 1 ms on Godot); a name rebuilds the name table
+from the kept image names (about 110 ms on Godot: the class model's and the strings' names are
+assigned again) and validating it builds a candidate table; a type change solves the anchors of
+every function again from the records (about 150 ms).
+
+**node is the weak case**: its 181,314 symbols make the data view 10–14 ms to build
+(`Image::symbols` decodes every symbol), and every `decompile` and some `xrefs` build one. Keeping
+one view for the session needs the session to own both the image and a view that borrows it
+(a self-referential structure the workspace's rules on `unsafe` exclude) or a cheaper
+`View::of` (a change in `fd-data`/`fd-image`): not done.
+
+**Identity on the large binaries** (`scripts/serve_identity.py`, through the protocol against
+the files of `fast-decomp export`, release build): all 112,712 functions of OpenTTD after a name,
+a structure, a `sig` using it and a comment recorded through the session: 0 differ; a
+deterministic sample of 20,000 functions of Godot after the same annotations: 0 differ; 20,000 of
+node: 0 differ.
 
 ## 7. Limits
 
