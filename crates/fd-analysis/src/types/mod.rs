@@ -383,10 +383,18 @@ pub struct FlowFact {
 /// an address): no class there.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord)]
 pub enum FlowKind {
-    /// The entry value of the integer argument slot (`ParamShape` numbering).
+    /// The entry value of the parameter in this slot of the flow: the integer argument
+    /// registers (`ParamShape` numbering, 0 to 5), then the first [`FLOW_STACK_SLOTS`] stack
+    /// arguments (6, 7).
     Param(u8),
-    /// The primary result of a direct call of the function at this address.
-    Result(Va),
+    /// A 64-bit load from the frame whose reaching store (in the function, on its one path to
+    /// the load) stored this local: it holds what the local holds.
+    Copy(Inst),
+    /// The primary result of the direct call `call` of the function at `callee`.
+    Result {
+        callee: Va,
+        call: Inst,
+    },
     /// The result of a virtual call through slot `slot` of the vtable at `offset` of `object`.
     VResult {
         object: Inst,
@@ -409,10 +417,11 @@ pub enum FlowKind {
     /// An object known to be of this class: built here (its vtable pointer stored, passed as
     /// `this` to a constructor candidate of the class) or a `dynamic_cast` to it.
     Built(u32),
-    /// Passed in the integer argument slot of a direct call (or tail call).
+    /// Passed in the slot of the direct call (or tail call) `call` of `callee`.
     Arg {
         callee: Va,
         slot: u8,
+        call: Inst,
     },
     /// Passed in integer argument slot `arg` of a virtual call (`VResult`'s operands).
     VArg {
@@ -484,6 +493,10 @@ pub enum FlowKind {
 /// names, a field of an object whose own class has no source, the result of an indirect call,
 /// another call result, a register's entry value that is no parameter.
 pub const UNKNOWN_ELEMENT: u8 = 0;
+/// The parameter slots of the class flow: the integer argument registers (`ParamShape`
+/// numbering), then this many stack arguments.
+pub const FLOW_SLOTS: usize = 8;
+pub const FLOW_STACK_SLOTS: usize = 2;
 pub const UNKNOWN_CALLER_FRAME: u8 = 1;
 pub const UNKNOWN_LOAD: u8 = 2;
 pub const UNKNOWN_FIELD: u8 = 3;
@@ -508,7 +521,8 @@ impl FlowKind {
         )
     }
 
-    /// The object (a [`FlowLocal`]) whose field or vtable the fact names.
+    /// The object (a [`FlowLocal`]) whose field or vtable the fact names, or the local a frame
+    /// load copies.
     pub fn object(self) -> Option<Inst> {
         match self {
             FlowKind::Load { base, .. }
@@ -517,6 +531,7 @@ impl FlowKind {
             FlowKind::VResult { object, .. }
             | FlowKind::VArg { object, .. }
             | FlowKind::VArgOther { object, .. } => Some(object),
+            FlowKind::Copy(from) => Some(from),
             _ => None,
         }
     }
@@ -526,12 +541,13 @@ impl FlowKind {
         matches!(
             self,
             FlowKind::Param(_)
-                | FlowKind::Result(_)
+                | FlowKind::Result { .. }
                 | FlowKind::VResult { .. }
                 | FlowKind::Load { .. }
                 | FlowKind::FrameLoad(_)
                 | FlowKind::GlobalLoad(_)
                 | FlowKind::Built(_)
+                | FlowKind::Copy(_)
                 | FlowKind::Unknown(_)
         )
     }

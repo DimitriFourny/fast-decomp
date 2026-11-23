@@ -164,7 +164,7 @@ impl Session {
         // bottom-up pass.
         let flow_records: Vec<OnceLock<FlowRecord>> =
             (0..if with_demand { n } else { 0 }).map(|_| OnceLock::new()).collect();
-        let flow_unknown: Vec<std::sync::atomic::AtomicU8> =
+        let flow_unknown: Vec<std::sync::atomic::AtomicU16> =
             (0..if with_demand { n } else { 0 }).map(|_| Default::default()).collect();
         let text_lens: Vec<AtomicU64> = (0..n).map(|_| AtomicU64::new(0)).collect();
         let failure: Mutex<Option<io::Error>> = Mutex::new(None);

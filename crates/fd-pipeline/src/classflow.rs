@@ -16,7 +16,9 @@
 //! the callee's parameter cells with it: so `Ref<T>` results returned through a hidden slot and
 //! objects filled in through a pointer reach the caller's frame slot or field.
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU16, Ordering};
+
+use fd_analysis::types::FLOW_SLOTS;
 use std::time::Instant;
 
 use fd_analysis::types::{FlowKind, Types};
@@ -54,7 +56,7 @@ const MAX_DEREFS: usize = 32;
 const NONE: u32 = u32::MAX;
 
 /// `FlowRecord::of`'s bit of a function's result in its `unknown` byte.
-const UNKNOWN_RESULT: u8 = 1 << 6;
+const UNKNOWN_RESULT: u16 = 1 << 8;
 
 /// One local of a record: its value (the first pass's instruction), the class the function's
 /// own evidence gives it, flags, the parameter slots whose entry value it is, how far its
@@ -141,6 +143,7 @@ const K_FRAME_STORE_OTHER: u8 = 20;
 const K_GLOBAL_STORE_OTHER: u8 = 21;
 const K_RETURN_OTHER: u8 = 22;
 const K_UNKNOWN: u8 = 23;
+const K_COPY: u8 = 24;
 
 /// A virtual call's slot and vtable pointer offset in a fact's `b`: (slot, offset / 8).
 fn vslot(slot: u32, offset: i32) -> Option<u32> {
@@ -171,7 +174,15 @@ pub(crate) struct FlowRecord {
 fn is_source(kind: u8) -> bool {
     matches!(
         kind,
-        K_PARAM | K_RESULT | K_VRESULT | K_BUILT | K_UNKNOWN | K_LOAD | K_FRAME_LOAD | K_GLOBAL_LOAD
+        K_PARAM
+            | K_RESULT
+            | K_VRESULT
+            | K_BUILT
+            | K_UNKNOWN
+            | K_LOAD
+            | K_FRAME_LOAD
+            | K_GLOBAL_LOAD
+            | K_COPY
     )
 }
 
@@ -186,7 +197,7 @@ impl FlowRecord {
         image: &fd_image::Image,
         id: FuncId,
         types: &Types,
-        unknown: &[AtomicU8],
+        unknown: &[AtomicU16],
     ) -> Option<FlowRecord> {
         if types.flow.is_empty() {
             return None;
@@ -205,12 +216,12 @@ impl FlowRecord {
         for f in &types.flow {
             let (kind, slot, a, b) = match f.kind {
                 FlowKind::Param(k) => (K_PARAM, k, 0, 0),
-                FlowKind::Result(t) => (K_RESULT, 0, func(t).unwrap_or(NONE), 0),
+                FlowKind::Result { callee, call } => (K_RESULT, 0, func(callee).unwrap_or(NONE), call.as_u32()),
                 FlowKind::Load { base, offset } => (K_LOAD, 0, local(base), offset),
                 FlowKind::FrameLoad(o) => (K_FRAME_LOAD, 0, 0, o as u32),
                 FlowKind::GlobalLoad(va) => (K_GLOBAL_LOAD, 0, 0, rva(va).unwrap_or(NONE)),
                 FlowKind::Built(c) => (K_BUILT, 0, c, 0),
-                FlowKind::Arg { callee, slot } => (K_ARG, slot, func(callee).unwrap_or(NONE), 0),
+                FlowKind::Arg { callee, slot, call } => (K_ARG, slot, func(callee).unwrap_or(NONE), call.as_u32()),
                 FlowKind::ArgField { callee, slot, offset } => {
                     (K_ARG_FIELD, slot, func(callee).unwrap_or(NONE), offset)
                 }
@@ -240,11 +251,12 @@ impl FlowRecord {
                 FlowKind::GlobalStoreOther(va) => (K_GLOBAL_STORE_OTHER, 0, 0, rva(va).unwrap_or(NONE)),
                 FlowKind::ReturnOther => (K_RETURN_OTHER, 0, 0, 0),
                 FlowKind::Unknown(why) => (K_UNKNOWN, 0, u32::from(why), 0),
+                FlowKind::Copy(from) => (K_COPY, 0, local(from), 0),
             };
             match kind {
                 K_ARG_OTHER => {
                     if let Some(u) = unknown.get(a as usize) {
-                        u.fetch_or(1 << slot.min(5), Ordering::Relaxed);
+                        u.fetch_or(1 << slot.min(7), Ordering::Relaxed);
                     }
                     continue;
                 }
@@ -258,7 +270,7 @@ impl FlowRecord {
             }
             let local = if f.kind.without_local() { NONE } else { local(f.value) };
             let missing = match kind {
-                K_LOAD | K_STORE | K_STORE_OTHER => a == NONE,
+                K_LOAD | K_STORE | K_STORE_OTHER | K_COPY => a == NONE,
                 K_RESULT | K_ARG | K_ARG_FIELD | K_ARG_FRAME | K_ARG_OTHER | K_FORWARD => a == NONE,
                 K_ARG_GLOBAL | K_VRESULT | K_VARG | K_VARG_OTHER => a == NONE || b == NONE,
                 K_GLOBAL_LOAD | K_GLOBAL_STORE | K_GLOBAL_STORE_OTHER => b == NONE,
@@ -295,7 +307,7 @@ impl FlowRecord {
         let returns = facts.iter().any(|f| matches!(f.kind(), K_RETURN | K_FORWARD));
         let frame =
             facts.iter().any(|f| matches!(f.kind(), K_FRAME_STORE | K_FRAME_STORE_OTHER | K_ARG_FRAME));
-        let linked = facts.iter().any(|f| matches!(f.kind(), K_LOAD | K_VRESULT | K_FRAME_LOAD));
+        let linked = facts.iter().any(|f| matches!(f.kind(), K_LOAD | K_VRESULT | K_FRAME_LOAD | K_COPY));
         let (sources, sinks): (Vec<FactRec>, Vec<FactRec>) = facts.iter().partition(|f| is_source(f.kind()));
         Some(FlowRecord {
             result_class: types.result_class.unwrap_or(NONE),
@@ -363,6 +375,11 @@ pub struct FlowStats {
     pub rounds_phase1: u64,
     pub rounds: [u64; 8],
     pub seconds: f64,
+    /// Functions whose result is an argument, or a field of one, whatever the callers pass
+    /// (`follows`), and the calls of them whose argument is a local of the caller.
+    pub follows_arg: u64,
+    pub follows_field: u64,
+    pub follow_sites: u64,
     /// The virtual calls through a value of the records that has no class at the end (and no
     /// class of the function's own), by why ([`Untyped`]).
     pub untyped: [u64; Untyped::COUNT],
@@ -591,9 +608,9 @@ enum Node {
 
 /// What the solve needs about the program besides the records.
 pub(crate) struct ProgramFacts<'a> {
-    /// Per function: its parameters (bits 0 to 5) and its result (`UNKNOWN_RESULT`) that
+    /// Per function: its parameters (bits 0 to 7, the flow's slots) and its result (`UNKNOWN_RESULT`) that
     /// something other than an object reaches (`FlowRecord::of`).
-    pub unknown: &'a [AtomicU8],
+    pub unknown: &'a [AtomicU16],
     /// Per function: every caller is known (its parameters' classes, and what they point to,
     /// come from them), or it is a virtual method (they come from the calls through its slot
     /// whose receiver's class is known, and from its direct callers: the slot is the contract).
@@ -634,7 +651,7 @@ pub(crate) fn solve(
         h: &h,
         records,
         program,
-        params: vec![BOTTOM; n * 6],
+        params: vec![BOTTOM; n * FLOW_SLOTS],
         results: vec![BOTTOM; n],
         cells: FxHashMap::default(),
         deref_in: vec![BOTTOM; deref_keys.len()],
@@ -663,16 +680,26 @@ pub(crate) fn solve(
         typed_receivers: vec![0; n],
         receivers_typed: 0,
         stats: &mut stats,
+        follows: Vec::new(),
+        follow_args: FxHashMap::default(),
+        follow_linked: vec![false; n],
+        dbg_kind: 255,
+        dbg_top: FxHashMap::default(),
+        dbg_param_top: FxHashMap::default(),
+        dbg_result_top: FxHashMap::default(),
     };
+    let explain = std::env::var("FD_FLOW_EXPLAIN").ok();
+    let mut explain_out = String::new();
     // Phase 1: what flows from the sources (a value without a class says nothing yet). Phase
     // 2: what has no class at the fixpoint is not known, and a cell, parameter or result it
     // reaches has none either (the lattice's top, which then flows on).
     state.static_readers();
+    state.follows();
     for (f, u) in program.unknown.iter().enumerate() {
         let u = u.load(Ordering::Relaxed);
-        for k in 0..6 {
+        for k in 0..FLOW_SLOTS {
             if u & (1 << k) != 0 {
-                state.params[f * 6 + k] = TOP;
+                state.params[f * FLOW_SLOTS + k] = TOP;
             }
         }
         if u & UNKNOWN_RESULT != 0 {
@@ -727,6 +754,22 @@ pub(crate) fn solve(
             if l.vcalls > 0 && l.class == NONE && l.flags & THIS == 0 && state.classes[i] < 2 {
                 let why = state.untyped(f as u32, r, i);
                 state.stats.untyped[why as usize] += u64::from(l.vcalls);
+                if explain.is_some() {
+                    let mut detail = state.dbg_detail(f as u32, r, i);
+                    let mut roots = Vec::new();
+                    for c in index.ids() {
+                        let sized = |c: ClassId| h.size(c).is_some();
+                        let mut up = types.primary_base(c);
+                        while let Some(b) = up.filter(|&b| !sized(b)) {
+                            up = types.primary_base(b);
+                        }
+                        if sized(c) && h.fits(c, l) && up.is_none_or(|b| !h.fits(b, l)) {
+                            roots.push(c);
+                        }
+                    }
+                    detail.push_str(&format!(" ext={:#x} slots={} roots={} {:?}", l.extent, l.slots, roots.len(), roots.iter().take(3).map(|c| &*index.class(*c).name).collect::<Vec<_>>()));
+                    explain_out.push_str(&format!("{f}\tv{}\t{}\t{}\t{detail}\n", l.value, why.name(), l.vcalls));
+                }
             }
             let Some(c) = class_of(state.classes[i]) else { continue };
             if l.flags & PRINTED == 0 || l.flags & THIS != 0 {
@@ -788,9 +831,12 @@ pub(crate) fn solve(
             assignments.truncate(before);
         }
     }
+    if let Some(path) = &explain {
+        let _ = std::fs::write(path, &explain_out);
+    }
     assignments.sort_unstable();
     for (k, &v) in state.params.iter().enumerate() {
-        if program.known_callers.get(k / 6).copied().unwrap_or(false) {
+        if program.known_callers.get(k / FLOW_SLOTS).copied().unwrap_or(false) {
             match v {
                 TOP => state.stats.params_conflict += 1,
                 v if v >= 2 => state.stats.params += 1,
@@ -837,6 +883,56 @@ pub(crate) fn solve(
     FlowSolution { assignments, fields, stats }
 }
 
+/// What a function's result is whatever its callers pass, by its record: the argument in a slot
+/// (`(slot, NONE)`: `T *id(T *p) { return p; }`), or what it holds at an offset (`(slot, offset)`:
+/// `T *Ref<T>::ptr() const { return reference; }`). Every return gives a local whose one source
+/// is that parameter (through frame copies), or a load at the offset from such a local; no
+/// return forwards a tail call or gives something else.
+fn follows(r: &FlowRecord) -> Option<(u8, u32)> {
+    // The parameter slot a local is, through copies.
+    let param = |mut l: u32| -> Option<u8> {
+        for _ in 0..4 {
+            match only_source(r, l)? {
+                x if x.kind() == K_PARAM => return Some(x.slot()),
+                x if x.kind() == K_COPY => l = x.a,
+                _ => return None,
+            }
+        }
+        None
+    };
+    let mut summary = None;
+    for x in r.sinks.iter() {
+        let this = match x.kind() {
+            K_RETURN => {
+                let l = x.local();
+                match param(l) {
+                    Some(k) => (k, NONE),
+                    None => {
+                        let load = only_source(r, l).filter(|y| y.kind() == K_LOAD)?;
+                        (param(load.a)?, load.b)
+                    }
+                }
+            }
+            K_FORWARD => return None,
+            _ => continue,
+        };
+        if summary.is_some_and(|s| s != this) {
+            return None;
+        }
+        summary = Some(this);
+    }
+    summary
+}
+
+/// The one source fact of local `l` of record `r`, if it has exactly one.
+fn only_source(r: &FlowRecord, l: u32) -> Option<FactRec> {
+    let at = r.sources.partition_point(|x| x.local() < l);
+    match r.sources.get(at..)? {
+        [x, rest @ ..] if x.local() == l && rest.first().is_none_or(|y| y.local() != l) => Some(*x),
+        _ => None,
+    }
+}
+
 /// The class a frame slot holds (`frame` sorted by offset).
 fn frame_at(frame: &[(i32, u32)], at: i32) -> u32 {
     frame.binary_search_by_key(&at, |f| f.0).map_or(BOTTOM, |i| frame[i].1)
@@ -875,7 +971,7 @@ fn derefs(records: &[Option<&FlowRecord>]) -> Vec<Box<[(u8, u32)]>> {
             let (into, offset) = match fact.kind() {
                 K_LOAD | K_STORE | K_STORE_OTHER => match r.locals.get(fact.a as usize) {
                     Some(b) => {
-                        for k in 0..6u8 {
+                        for k in 0..FLOW_SLOTS as u8 {
                             if b.params & (1 << k) != 0 {
                                 sets[f].push((k, fact.b));
                             }
@@ -888,7 +984,7 @@ fn derefs(records: &[Option<&FlowRecord>]) -> Vec<Box<[(u8, u32)]>> {
                 K_ARG_FIELD => (fact.a, fact.b),
                 _ => continue,
             };
-            for k in 0..6u8 {
+            for k in 0..FLOW_SLOTS as u8 {
                 if base.params & (1 << k) != 0 {
                     passes.push((f as u32, k, into, fact.slot(), offset));
                 }
@@ -994,6 +1090,16 @@ struct State<'a, 's> {
     typed_receivers: Vec<u32>,
     receivers_typed: u64,
     stats: &'s mut FlowStats,
+    /// Per function: its result is the argument in a slot, or what that argument holds at an
+    /// offset (`follows`), by its own record; per (caller, call, slot) of a call of such a
+    /// function, the caller's local passed there; per record, it reads such a result.
+    follows: Vec<Option<(u8, u32)>>,
+    follow_args: FxHashMap<(u32, u32, u8), u32>,
+    follow_linked: Vec<bool>,
+    dbg_kind: u8,
+    dbg_top: FxHashMap<Node, (u32, u8, u32)>,
+    dbg_param_top: FxHashMap<(u32, u8), (u32, u8, u32)>,
+    dbg_result_top: FxHashMap<u32, (u32, u8, u32)>,
 }
 
 impl State<'_, '_> {
@@ -1024,6 +1130,44 @@ impl State<'_, '_> {
             list.sort_unstable();
             list.dedup();
         }
+    }
+
+    /// The functions whose result follows an argument (`follows`), and the arguments their
+    /// callers pass in that slot.
+    fn follows(&mut self) {
+        self.follows = self.records.iter().map(|r| r.and_then(follows)).collect();
+        for (f, r) in self.records.iter().enumerate() {
+            let Some(r) = r else { continue };
+            let reads = r.sources.iter().any(|x| {
+                x.kind() == K_RESULT && self.follows.get(x.a as usize).copied().flatten().is_some()
+            });
+            if !reads {
+                continue;
+            }
+            self.follow_linked[f] = true;
+            for x in r.sinks.iter().filter(|x| x.kind() == K_ARG) {
+                if let Some(Some((slot, _))) = self.follows.get(x.a as usize)
+                    && *slot == x.slot()
+                {
+                    self.follow_args.insert((f as u32, x.b, x.slot()), x.local());
+                    self.stats.follow_sites += 1;
+                }
+            }
+        }
+        for summary in self.follows.iter().flatten() {
+            match summary.1 {
+                NONE => self.stats.follows_arg += 1,
+                _ => self.stats.follows_field += 1,
+            }
+        }
+    }
+
+    /// The caller's local whose class (or field at the offset) the result of this call (a
+    /// `K_RESULT` fact of record `f`) is, when the callee's result follows that argument.
+    fn followed(&self, f: u32, fact: FactRec) -> Option<(u32, u32)> {
+        let (slot, offset) = (*self.follows.get(fact.a as usize)?)?;
+        let local = *self.follow_args.get(&(f, fact.b, slot))?;
+        Some((local, offset))
     }
 
     fn push(&mut self, f: u32) {
@@ -1147,15 +1291,23 @@ impl State<'_, '_> {
         if joined == old {
             return;
         }
+        if joined == TOP {
+            let who = (self.reading.unwrap_or(u32::MAX), self.dbg_kind, if class == TOP { 1 } else { old * 0 + 2 });
+            self.dbg_top.entry(node).or_insert(who);
+        }
         self.cells.insert(node, joined);
         self.wake(node);
     }
 
     fn write_param(&mut self, g: u32, slot: u8, class: u32) {
-        let Some(old) = self.params.get(g as usize * 6 + usize::from(slot.min(5))).copied() else { return };
+        let Some(old) = self.params.get(g as usize * FLOW_SLOTS + usize::from(slot.min(7))).copied() else { return };
         let joined = self.h.join(old, class);
         if joined != old {
-            self.params[g as usize * 6 + usize::from(slot.min(5))] = joined;
+            if joined == TOP {
+                let who = (self.reading.unwrap_or(u32::MAX), self.dbg_kind, if class == TOP { 1 } else { 2 });
+                self.dbg_param_top.entry((g, slot)).or_insert(who);
+            }
+            self.params[g as usize * FLOW_SLOTS + usize::from(slot.min(7))] = joined;
             self.push(g);
         }
     }
@@ -1164,6 +1316,10 @@ impl State<'_, '_> {
         let old = self.results[f as usize];
         let joined = self.h.join(old, class);
         if joined != old {
+            if joined == TOP {
+                let who = (self.reading.unwrap_or(u32::MAX), self.dbg_kind, if class == TOP { 1 } else { 2 });
+                self.dbg_result_top.entry(f).or_insert(who);
+            }
             self.results[f as usize] = joined;
             for i in 0..self.result_readers[f as usize].len() {
                 let reader = self.result_readers[f as usize][i];
@@ -1226,7 +1382,7 @@ impl State<'_, '_> {
         }
         let params = r.locals.get(l as usize).map_or(0, |x| x.params);
         let known = self.known(f);
-        for k in 0..6u8 {
+        for k in 0..FLOW_SLOTS as u8 {
             if params & (1 << k) != 0 {
                 if known {
                     let v = self.read(Node::DerefIn(f, k, offset));
@@ -1249,7 +1405,7 @@ impl State<'_, '_> {
             self.write(node, class);
         }
         let params = r.locals.get(l as usize).map_or(0, |x| x.params);
-        for k in 0..6u8 {
+        for k in 0..FLOW_SLOTS as u8 {
             if params & (1 << k) != 0 {
                 self.write(Node::DerefOut(f, k, offset), class);
             }
@@ -1267,7 +1423,7 @@ impl State<'_, '_> {
         self.frame.clear();
         // Without links between locals one round is the fixpoint (the rounds read nothing else
         // that changes): a second would compute the same classes.
-        let rounds = if r.linked || r.frame { LOCAL_ROUNDS } else { 1 };
+        let rounds = if r.linked || r.frame || self.follow_linked[f as usize] { LOCAL_ROUNDS } else { 1 };
         for _ in 0..rounds {
             let mut changed = r.frame && self.fill_frame(r);
             let mut k = 0;
@@ -1280,8 +1436,13 @@ impl State<'_, '_> {
                     let fact = r.sources[k];
                     k += 1;
                     let from = match fact.kind() {
-                        K_PARAM if known => self.params[f as usize * 6 + usize::from(fact.slot().min(5))],
-                        K_RESULT => self.results.get(fact.a as usize).copied().unwrap_or(BOTTOM),
+                        K_PARAM if known => self.params[f as usize * FLOW_SLOTS + usize::from(fact.slot())],
+                        K_COPY => self.classes.get(fact.a as usize).copied().unwrap_or(BOTTOM),
+                        K_RESULT => match self.followed(f, fact) {
+                            Some((l, NONE)) => self.classes.get(l as usize).copied().unwrap_or(BOTTOM),
+                            Some((l, offset)) => self.read_object(f, r, l, offset),
+                            None => self.results.get(fact.a as usize).copied().unwrap_or(BOTTOM),
+                        },
                         K_VRESULT => {
                             let object = self.classes.get(fact.a as usize).copied().unwrap_or(BOTTOM);
                             let mut joined = BOTTOM;
@@ -1410,6 +1571,7 @@ impl State<'_, '_> {
         let mut unknown = false;
         for k in 0..r.sinks.len() {
             let fact = r.sinks[k];
+            self.dbg_kind = fact.kind() | if self.unknown_is_none { 128 } else { 0 };
             let mut class = self.classes.get(fact.local() as usize).copied().unwrap_or(BOTTOM);
             if class == BOTTOM && fact.local() != NONE {
                 unknown |= matches!(
@@ -1477,6 +1639,10 @@ impl State<'_, '_> {
     /// Why record `f`'s local `i` has no class (after its evaluation): the first source giving
     /// the top, else a conflict of classes, else the first source (none gives anything).
     fn untyped(&mut self, f: u32, r: &FlowRecord, i: usize) -> Untyped {
+        self.untyped_at(f, r, i, 0)
+    }
+
+    fn untyped_at(&mut self, f: u32, r: &FlowRecord, i: usize, depth: u32) -> Untyped {
         let start = r.sources.partition_point(|x| x.local() < i as u32);
         let mut joined = BOTTOM;
         let mut first = None;
@@ -1485,7 +1651,19 @@ impl State<'_, '_> {
             if fact.local() != i as u32 {
                 break;
             }
-            let (v, why) = self.source_cause(f, r, fact);
+            let (v, why) = match fact.kind() {
+                // A frame load the store reaching it explains: why the stored local has none.
+                K_COPY if depth < 4 => {
+                    let v = self.classes.get(fact.a as usize).copied().unwrap_or(BOTTOM);
+                    (v, self.untyped_at(f, r, fact.a as usize, depth + 1))
+                }
+                K_RESULT if depth < 4 && self.followed(f, fact).is_some_and(|(_, o)| o == NONE) => {
+                    let l = self.followed(f, fact).map_or(0, |(l, _)| l);
+                    let v = self.classes.get(l as usize).copied().unwrap_or(BOTTOM);
+                    (v, self.untyped_at(f, r, l as usize, depth + 1))
+                }
+                _ => self.source_cause(f, r, fact),
+            };
             if v == TOP {
                 return why;
             }
@@ -1499,17 +1677,51 @@ impl State<'_, '_> {
         }
     }
 
+    fn dbg_detail(&mut self, f: u32, r: &FlowRecord, i: usize) -> String {
+        let mut out = String::new();
+        let start = r.sources.partition_point(|x| x.local() < i as u32);
+        for k in start..r.sources.len() {
+            let fact = r.sources[k];
+            if fact.local() != i as u32 {
+                break;
+            }
+            let (v, why) = self.source_cause(f, r, fact);
+            let who = match fact.kind() {
+                K_PARAM => self.dbg_param_top.get(&(f, fact.slot())).copied(),
+                K_RESULT => self.dbg_result_top.get(&fact.a).copied(),
+                K_LOAD => {
+                    let base = self.classes.get(fact.a as usize).copied().unwrap_or(BOTTOM);
+                    self.field(base, fact.b).and_then(|n| self.dbg_top.get(&n).copied())
+                }
+                K_GLOBAL_LOAD => self.dbg_top.get(&Node::Global(fact.b)).copied(),
+                _ => None,
+            };
+            let extra = match fact.kind() {
+                K_LOAD => {
+                    let base = self.classes.get(fact.a as usize).copied().unwrap_or(BOTTOM);
+                    format!(" base={} off={:#x}", base as i64 - 2, fact.b)
+                }
+                K_FRAME_LOAD | K_GLOBAL_LOAD => format!(" at={:#x}", fact.b as i32),
+                K_RESULT => format!(" callee={}", fact.a),
+                K_PARAM => format!(" slot={}", fact.slot()),
+                _ => String::new(),
+            };
+            out.push_str(&format!("[{}:{}{} v={} who={:?}] ", fact.kind(), why.name(), extra, v as i64 - 2, who));
+        }
+        out
+    }
+
     /// What one source fact gives (the state after the record's evaluation) and why it gives
     /// no class when it gives none.
     fn source_cause(&mut self, f: u32, r: &FlowRecord, fact: FactRec) -> (u32, Untyped) {
         let top_none = |v: u32, top: Untyped, none: Untyped| (v, if v == TOP { top } else { none });
         match fact.kind() {
             K_PARAM => {
-                let slot = usize::from(fact.slot().min(5));
+                let slot = usize::from(fact.slot());
                 if !self.known(f) {
                     return (BOTTOM, Untyped::ParamCallers);
                 }
-                let v = self.params[f as usize * 6 + slot];
+                let v = self.params[f as usize * FLOW_SLOTS + slot];
                 let other = self.program.unknown.get(f as usize).is_some_and(|u| u.load(Ordering::Relaxed) & (1 << slot) != 0);
                 top_none(v, if other { Untyped::ParamOther } else { Untyped::ParamTop }, Untyped::ParamNone)
             }
