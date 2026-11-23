@@ -467,108 +467,129 @@ impl Session {
             classflow: flow_stats,
             ..RunStats::default()
         };
-        stats.set_unlifted(&unlifted);
-        stats.fixpoint = rounds.stats();
-        stats.recursion = crate::fixpoint::recursive_calls(self, &schedule, &summaries);
-        // Members of a unit run in parallel: a unit costs its slowest member.
-        stats.critical_path = schedule.critical_path(|u| {
-            schedule
-                .unit_members(u)
-                .iter()
-                .map(|f| durations[f.index()].load(Ordering::Relaxed))
-                .max()
-                .unwrap_or(0)
-        });
-        // One function's diagnostics come from one worker, in order: a stable sort by function
-        // keeps that order.
-        diagnostics.sort_by_key(|&(id, _)| id);
-        if options.index_only {
-            // Every function was analysed; none was selected for text.
-            for f in self.program().functions() {
-                let (state, func_stats) = records[f.id().index()].get().copied().unwrap_or_default();
-                stats.add_function(&func_stats, state, f.code_size());
-            }
-        }
-        let mut entries = Vec::with_capacity(selected.len());
-        for &id in &selected {
-            let function = self.program().function(id);
-            let rerun = overrides.binary_search_by_key(&id, |o| o.0).ok().map(|at| overrides[at].1);
-            let (state, func_stats) =
-                rerun.or_else(|| records[id.index()].get().copied()).unwrap_or_default();
-            stats.add_function(&func_stats, state, function.code_size());
-            entries.push(Entry {
-                id,
-                entry: function.entry(),
-                size: function.code_size(),
-                name: self.names().function(id),
-                names: self.names().function_name(id),
-                state,
+        // The structure merge (serial) on one thread; the statistics, the data index and the
+        // virtual callers' header lines beside it.
+        let takes_types = sink.takes_types();
+        let merge_types = || {
+            // The structures of connected functions, merged (TYPES.md section 3).
+            let unify_clock = Instant::now();
+            let t = fd_core::phase!("run.unify");
+            let all_types = type_records.iter().chain(&rerun_types).filter_map(OnceLock::get);
+            let table = unify(all_types, |va| {
+                let id = self.program().function_at(va)?;
+                summaries.get(id.index())?.get().map(|s| s.types)
             });
-        }
-        drop(records);
-        drop(overrides);
-        timeline.mark("statistics, entries");
-
-        if with_data {
-            let clock = Instant::now();
-            let t = fd_core::phase!("run.index");
-            if self.data.get().is_none() {
-                let lists: Vec<&[fd_data::Use]> =
-                    data_uses.iter().map(|cell| cell.get().map_or(&[][..], |b| &b[..])).collect();
-                let index = self.pool().install(|| DataIndex::build(&view, statics.clone(), &lists));
-                drop(lists);
-                let _ = self.data.set(index);
-            }
-            checkpoint(&mut memory, "data index built");
-            drop(data_uses);
+            let mut declarations = String::new();
+            let classes = (self.class_index(), self.class_types());
+            let layouts = if !table.structs.is_empty() && takes_types {
+                crate::typedecl::write_table(
+                    &mut declarations,
+                    &table,
+                    self.imports.records(),
+                    Some(classes),
+                    &flow_fields,
+                )
+            } else {
+                // The class layouts' counters (a sink without declarations: a benchmark).
+                let mut scratch = String::new();
+                crate::classdecl::write_classes(
+                    &mut scratch,
+                    &table,
+                    classes.0,
+                    classes.1,
+                    self.imports.records(),
+                    &flow_fields,
+                )
+            };
+            let unify_stats = table.stats;
+            drop(table);
+            drop(type_records);
+            drop(rerun_types);
             drop(t);
-            data_time += clock.elapsed();
-            stats.data = self.data.get().map(crate::data::counts);
-            stats.data_time = data_time;
-            timeline.mark("data index");
-        }
-
-        // The structures of connected functions, merged (TYPES.md section 3).
-        let unify_clock = Instant::now();
-        let t = fd_core::phase!("run.unify");
-        let all_types = type_records.iter().chain(&rerun_types).filter_map(OnceLock::get);
-        let table = unify(all_types, |va| {
-            let id = self.program().function_at(va)?;
-            summaries.get(id.index())?.get().map(|s| s.types)
-        });
-        timeline.mark("structure merge");
-        let mut declarations = String::new();
-        let classes = (self.class_index(), self.class_types());
-        if !table.structs.is_empty() && sink.takes_types() {
-            stats.class_layouts = crate::typedecl::write_table(
-                &mut declarations,
-                &table,
-                self.imports.records(),
-                Some(classes),
-                &flow_fields,
-            );
-            stats.types_bytes = declarations.len() as u64;
-        } else {
-            // The class layouts' counters (a sink without declarations: a benchmark).
-            let mut scratch = String::new();
-            stats.class_layouts = crate::classdecl::write_classes(
-                &mut scratch,
-                &table,
-                classes.0,
-                classes.1,
-                self.imports.records(),
-                &flow_fields,
-            );
-        }
-        checkpoint(&mut memory, "structures merged");
-        timeline.mark("types.h text, class layouts");
-        stats.unify = table.stats;
-        drop(table);
-        drop(type_records);
-        drop(rerun_types);
-        drop(t);
-        stats.unify_time = unify_clock.elapsed();
-        timeline.mark("type records dropped");
+            (declarations, layouts, unify_stats, unify_clock.elapsed())
+        };
+        let mut caller_lines: Vec<(usize, String)> = Vec::new();
+        let rest = |stats: &mut RunStats| {
+            stats.set_unlifted(&unlifted);
+            stats.fixpoint = rounds.stats();
+            stats.recursion = crate::fixpoint::recursive_calls(self, &schedule, &summaries);
+            // Members of a unit run in parallel: a unit costs its slowest member.
+            stats.critical_path = schedule.critical_path(|u| {
+                schedule
+                    .unit_members(u)
+                    .iter()
+                    .map(|f| durations[f.index()].load(Ordering::Relaxed))
+                    .max()
+                    .unwrap_or(0)
+            });
+            // One function's diagnostics come from one worker, in order: a stable sort by
+            // function keeps that order.
+            diagnostics.sort_by_key(|&(id, _)| id);
+            if options.index_only {
+                // Every function was analysed; none was selected for text.
+                for f in self.program().functions() {
+                    let (state, func_stats) = records[f.id().index()].get().copied().unwrap_or_default();
+                    stats.add_function(&func_stats, state, f.code_size());
+                }
+            }
+            let mut entries = Vec::with_capacity(selected.len());
+            for &id in &selected {
+                let function = self.program().function(id);
+                let rerun = overrides.binary_search_by_key(&id, |o| o.0).ok().map(|at| overrides[at].1);
+                let (state, func_stats) =
+                    rerun.or_else(|| records[id.index()].get().copied()).unwrap_or_default();
+                stats.add_function(&func_stats, state, function.code_size());
+                entries.push(Entry {
+                    id,
+                    entry: function.entry(),
+                    size: function.code_size(),
+                    name: self.names().function(id),
+                    names: self.names().function_name(id),
+                    state,
+                });
+            }
+            drop(records);
+            drop(overrides);
+            if with_data {
+                let clock = Instant::now();
+                let t = fd_core::phase!("run.index");
+                if self.data.get().is_none() {
+                    let lists: Vec<&[fd_data::Use]> =
+                        data_uses.iter().map(|cell| cell.get().map_or(&[][..], |b| &b[..])).collect();
+                    let index = DataIndex::build(&view, statics.clone(), &lists);
+                    drop(lists);
+                    let _ = self.data.set(index);
+                }
+                drop(data_uses);
+                drop(t);
+                data_time += clock.elapsed();
+                stats.data = self.data.get().map(crate::data::counts);
+                stats.data_time = data_time;
+            }
+            // The virtual callers of the methods (known once every function ran), by entry.
+            if with_data && self.vcalls.get().is_some() {
+                use rayon::prelude::*;
+                caller_lines = entries
+                    .par_iter()
+                    .enumerate()
+                    .filter(|(_, entry)| self.class_index().roles(entry.entry.0).next().is_some())
+                    .filter_map(|(k, entry)| {
+                        let mut lines = String::new();
+                        crate::vcalls::caller_lines(self, entry.entry.0, &mut lines);
+                        (!lines.is_empty()).then_some((k, lines))
+                    })
+                    .collect();
+            }
+            entries
+        };
+        let ((declarations, layouts, unify_stats, unify_time), entries) =
+            self.pool().install(|| rayon::join(merge_types, || rest(&mut stats)));
+        stats.class_layouts = layouts;
+        stats.types_bytes = declarations.len() as u64;
+        stats.unify = unify_stats;
+        stats.unify_time = unify_time;
+        checkpoint(&mut memory, "statistics, data index and structures merged");
+        timeline.mark("structure merge beside statistics, data index, virtual callers");
 
         if let Some(index) = self.data.get().filter(|_| with_data) {
             stats.output_bytes += sink.data(self, index)?;
@@ -580,20 +601,11 @@ impl Session {
             sink.types(self, &declarations)?;
             timeline.mark("types.h");
         }
-        // The virtual callers of the methods (known once every function ran).
-        if with_data && self.vcalls.get().is_some() {
-            let mut lines = String::new();
-            for entry in &entries {
-                if self.class_index().roles(entry.entry.0).next().is_none() {
-                    continue;
-                }
-                crate::vcalls::caller_lines(self, entry.entry.0, &mut lines);
-                if !lines.is_empty() {
-                    sink.annotate(self, entry, &lines)?;
-                }
-            }
-            timeline.mark("virtual callers");
+        // The virtual callers of the methods.
+        for (k, lines) in &caller_lines {
+            sink.annotate(self, &entries[*k], lines)?;
         }
+        timeline.mark("virtual callers");
         let t = fd_core::phase!("run.finish");
         stats.output_bytes += sink.finish(self, &entries, &diagnostics)?;
         drop(t);
