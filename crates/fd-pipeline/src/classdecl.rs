@@ -208,7 +208,12 @@ fn pointer_lanes(
         for _ in 0..MAX_ROUNDS {
             let Some(a) = at.filter(|a| a.index() < layouts.own.len()) else { break };
             let own = &layouts.own[a.index()];
+            // (A field beyond the class's known size is its own structure's only: no lane.)
+            let inside = layouts.size[a.index()].is_none_or(|size| u64::from(o) + 8 <= u64::from(size));
             if own.binary_search_by_key(&(o, 64), |f| (f.offset, f.bits)).is_ok() {
+                if !inside {
+                    break;
+                }
                 let list = &mut lanes[a.index()];
                 match list.iter_mut().find(|l| l.0 == o) {
                     Some(l) => l.1 = l.1.and_then(|w| crate::classflow::join(types, w, v)),
