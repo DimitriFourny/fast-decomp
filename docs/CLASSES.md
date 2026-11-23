@@ -11,19 +11,23 @@ What the binary's own metadata (RTTI, symbols) states is `rtti`; everything infe
 with its evidence, in the API, `classes.tsv`, `methods.tsv`, headers and the CLI.
 
 Code: `crates/fd-classes/src/` (`lib.rs` the model and its API, `rtti.rs` the RTTI readers,
-`code.rs` the code scan, `build.rs` tables to classes, hierarchy, slots, constructors, sizes and
-names, `infer.rs` the hierarchy without RTTI and its evaluation), `crates/fd-pipeline/src/classes.rs`
-(names, headers, files, reports).
+`code.rs` the code scan, `tables.rs` vtables found from code, `build.rs` tables to classes,
+hierarchy, slots, constructors, sizes and names, `infer.rs` the hierarchy without RTTI and its
+evaluation), `crates/fd-pipeline/src/classes.rs` (names, headers, files, reports).
 
 ```rust
+fd_classes::add_code_evidence(&view, program, image, &mut statics.vtables); // section 4
 let index = ClassIndex::build(&Input { view: &view, vtables: &statics.vtables, program, image, options });
 for role in index.roles(entry) { /* Slot { class, table, slot } | Structor(i) */ }
 let (class, table) = index.table_at(address_point)?;        // vtable address -> class, subobject
 for (c, f) in index.implementations(class, 0, 12) {}       // what `obj->vt[12]` can reach
 ```
 
-`Session::class_index()` builds it on first use (after the data statics; a run builds it before
-the function phase, beside the name table), on the session's pool.
+`Session::statics()` adds the code evidence to fd-data's vtable runs; `Session::class_index()`
+builds the model on first use (after the data statics; a run builds it before the function phase,
+beside the name table), on the session's pool. `Options::no_class_metadata` (CLI
+`--no-class-metadata`) builds both from the code alone, ignoring RTTI, `_ZTV` symbols and vtable
+headers: what an MSVC `/GR-` game without symbols gets, on any image.
 
 ## 1. The model and its API (the contract for the next stages)
 
@@ -34,7 +38,7 @@ does not depend on threads.
 | Item | Fields |
 | --- | --- |
 | `Class` | `name` (demangled: `Godot::Node`, `Box<int>`; else `class_<hex of the primary vtable>`), `ident` (C identifier, unique among classes: `anon__Same`, `anon__Same_2`), `raw` (`N5Godot4NodeE`, `.?AVWindow@@`), `name_source` (`rtti`, `symbol` for a `_ZTV` symbol, `address`), `type_info` (the Itanium `type_info` / MSVC type descriptor that *is* the class; 0 without RTTI), `hierarchy` (`rtti`, `likely`, `unknown`), `size` (`likely`), `is_abstract` |
-| `Base` | `class`, `offset` (of the base subobject; `None` for an MSVC virtual base, whose offset is a run-time one), `is_virtual`, `public`, `status`, `evidence` (inferred edges) |
+| `Base` | `class`, `offset` (of the base subobject; `None` for an MSVC virtual base, whose offset is a run-time one), `is_virtual`, `public`, `status`, `evidence` (inferred edges: `store-order`, `structor-call`, `destructor`, `shape`, `subobject`; section 5) |
 | `ClassTable` | `class`, `address` (the address point a constructor stores), `offset` (the subobject it is for: Itanium minus offset-to-top, MSVC the locator's offset), `vtable` (fd-data's table), its slots |
 | `Slot` | `function` (0: a pure-virtual import or a null slot), `owner`, `kind` (`introduced`, `override`, `inherited`, `pure`, `destructor`, `deleting-destructor`, `thunk`, `unknown`), `status`, `target`/`adjust` (thunks), `folded` |
 | `Structor` | `function`, `class`, `kind` (`constructor`, `destructor`, `deleting-destructor`), `evidence` (`installs`, `slot`, `called-by-dtor`, `frees`, `returns-this`, `after-alloc`, `symbol`), `number` |
@@ -66,9 +70,13 @@ can reach; when only the loaded vptr is a constant, `table_at` gives class and s
 
 ## 2. Tables to classes
 
-1. **Tables used**: `fd-data`'s vtables with evidence `symbol`, `rtti`, `msvc` or `layout`
-   (`stored` exists only after a run; MSVC images without RTTI therefore have no classes: see
-   Limits).
+1. **Tables used**: `fd-data`'s vtables with evidence `symbol`, `rtti`, `msvc`, `layout` or
+   `code` (section 4; `stored` exists only after a run). A table with only `code` evidence has
+   no type record (its class is the table, named `class_<hex>`) and the subobject offset its
+   stores give (0, or a secondary table's). The ABI of an image without RTTI: MSVC when it is a
+   PE whose exception handling is `__CxxFrameHandler3/4`'s, that imports or exports
+   MSVC-decorated names or the MSVC C++ runtime, or that Microsoft's linker wrote (the `Rich`
+   record of the PE headers); else Itanium (ELF, mingw).
 2. **Construction vtables** (Itanium virtual inheritance) are left out: a `_ZTC` symbol covers
    them, or a VTT names them: a run of at least two words pointing at address points (or at the
    null slots just before one) whose first entry is a class's primary table and among which is
@@ -80,12 +88,15 @@ can reach; when only the loaded vptr is a constant, `table_at` gives class and s
    null or point into code, through tables whose only evidence is an RTTI-less header that no
    code refers to and no symbol names, up to the next table's header; in an RTTI image or behind a
    `_ZTV` symbol. Godot: 818 such fragments (CanvasItem's 87 slots were found as 36 + 20 + 16 + 8);
-   OpenTTD: `Blitter_32bppBase`'s 21 slots were 8 + 1 + 12.
+   OpenTTD: `Blitter_32bppBase`'s 21 slots were 8 + 1 + 12. A table found from code extends the
+   same way over words that point into code, but takes no null word (MSVC writes none) and stops
+   where the code refers to the next address (a split, section 4).
 4. **Grouping.** Itanium: a table with offset-to-top 0 starts a group, the tables right after it
    with a negative offset-to-top and the same `type_info` (or none) are its secondaries; the
    groups of one `type_info` are one class (the group whose primary some code refers to, else
    the one a `_ZTV` symbol names, else the first; the others are duplicates, left out). MSVC: one
-   class per type descriptor, one table per locator offset. The class's identity is the
+   class per type descriptor, one table per locator offset. From code: a secondary table joins
+   the class of its primary table (section 4), every other table is a class of its own. The class's identity is the
    `type_info` / type descriptor, never its name: the two `(anonymous namespace)::Same` of two
    translation units are two classes.
 5. **Classes only RTTI knows**: every type record reached through base lists becomes a class
@@ -126,25 +137,91 @@ The model must exist before the function phase (names, headers and the next stag
 it reads machine code, not the IR:
 
 1. **Prescan**: every function's bytes are searched for `lea r64, [rip+d]` resolving to an
-   address point, and, in an image whose absolute addresses are not relocated (node), any 32-bit
-   immediate equal to one. Godot: 92 MB in 48 ms.
+   address point, `mov r64, [rip+d]` of a pointer slot holding one or the start of its Itanium
+   group 16 bytes before it (mingw reaches a vtable through `.refptr._ZTV…` and adds 16), and,
+   in an image whose absolute addresses are not relocated (node), any 32-bit immediate equal to
+   one. Godot: 92 MB in 48 ms.
 2. **Walk** of the functions that refer to a table, the slot functions of at most 48
    instructions (deleting destructors, thunks), and the callers of at most 1,024 instructions
    of the former (allocation sites): decoded once, block by block over the function's graph,
    with one abstract value per general register: unknown, `this + k` (the first argument
-   register at entry), an address point, a constant, `new + k` (the result of the function's
-   call number n). Block entry states are the meet of the predecessors' (equal or unknown),
-   iterated to the fixpoint (a single pass without loops). Recorded in reverse postorder: stores
-   of an address point (8 bytes, to `this + k` or `new + k`, with the block), calls and tail
-   calls (target, first two argument values), returns (whether `rax` is `this`). Calls clobber the
+   register at entry), an address point, another address of the image (a slot's target, a
+   `lea`; moved onto an address point by `add`, it is that table), a constant, `new + k` (the
+   result of the function's call number n). Block entry states are the meet of the
+   predecessors' (equal or unknown), iterated to the fixpoint (a single pass without loops).
+   Recorded in reverse postorder: stores of an address point (8 bytes, to `this + k`, `new + k`
+   or through any other register but `rsp` at its displacement, with the block's number in a
+   preorder of the dominator tree and the end of its subtree, so that "this store's block
+   dominates that one's" is two comparisons), address points loaded into a register
+   (references), calls and tail calls (target, first two argument values), returns (whether
+   `rax` is `this`). Calls clobber the
    ABI's volatile registers; an instruction not modelled makes what it writes unknown (iced's
    instruction information for the few that write registers implicitly). Values through memory,
    the stack or vector registers are not followed: an event can be missed, never invented.
    Functions over 2,048 blocks or 40,000 instructions are skipped (Godot: 20 of 45,281).
 
+**Vtables from code** (`tables.rs`, before the model, on fd-data's runs): what an MSVC `/GR-`
+image (no RTTI, no symbols) has instead of metadata. A *candidate* is a word of a run of
+function pointers in read-only or RELRO data that no metadata explains (relocated pointer slots
+where the image has relocations), or one of up to two zero words right in front of such a run
+(an Itanium abstract class's null destructor slots, where its address point is). The prescan
+above finds the functions referring to candidates, the walk decodes them, and:
+
+| The code does with the candidate's address | Result |
+| --- | --- |
+| stores it as 8 bytes into `this + 0`, `new + 0`, `[r]` (any register but `rsp`) | installed: `code` evidence |
+| stores it at `this + k` / `new + k` (k > 0) of an object that gets a table at offset 0 in the same function, never at offset 0 anywhere, every such function agreeing on (primary, k), and the table holds a thunk adjusting `this` by `-k` | installed, a secondary table of the primary's class at subobject `k` |
+| anything else: loads it (`lea`, slot), passes it, compares it, indexes through it, stores it into a global, the stack, another word of an object | referenced only: no evidence, but the run is split there |
+
+A run without metadata evidence is split at every referenced address (MSVC writes `/GR-`
+vftables back to back: the next class's table starts where the code refers to it) and starts at
+an installed null word in front of it; a table is the run from its address point to the next
+referenced address or the run's end. Refused by these rules: a table of callbacks stored into a
+global, a jump table (indexed; its targets are no function entries), a pointer member set to a
+constant array of callbacks (OpenTTD stores 18 such arrays at `this + 0xe8` beside the object's
+vtable: stored at a non-zero offset, no thunk), V8's member-function pointer tables
+(`kOpcodeHandlers`: indexed), libstdc++'s `std::function` (its manager and invoker are function
+pointers, not a table's address). Not found: a member object's vtable whose class is never
+stored at offset 0 (its constructor always inlined), a secondary table holding no adjusting
+thunk, virtual-base vftables stored through vbtable offsets (`mov [rcx+rax], …`), a table only
+vector stores install. A C structure of function pointers whose address is stored into an
+object's first word is taken (it is a vtable in all but name).
+
+**Measured** (`classes_bench FILE --eval-tables`): recognition with every metadata evidence off
+(no symbols, RTTI, headers) against the tables the metadata gives (the model built from them:
+after joining, without duplicates and construction tables). Before this rule an image without
+metadata had no table at all.
+
+| Binary | Metadata tables | Found from code | Of them metadata tables (exact length / shorter / longer) | Not a metadata table | Precision | Recall | Secondary tables found (right) / the model's |
+| --- | ---: | ---: | --- | ---: | ---: | ---: | --- |
+| `small/cpp-gcc-O2` | 2 | 2 | 2 (2 / 0 / 0) | 0 | 100 % | 100 % | 0 / 0 |
+| `big/node` | 4,066 | 2,974 | 2,971 (2,959 / 11 / 0) | 3 | 99.9 % | 73.0 % | 18 (18) / 210 |
+| `big/godot-win64.exe` | 8,582 | 8,182 | 8,180 (8,095 / 84 / 0) | 2 | 100 % | 95.3 % | 0 / 96 |
+| `big/openttd-msvc.exe` | 1,158 | 1,145 | 1,145 (1,144 / 1 / 0) | 0 | 100 % | 98.9 % | 24 (24) / 33 |
+
+The tables code finds that the metadata does not name are 3 in node (a 4-slot table and two
+2-slot ones of C structures stored into objects) and 2 in Godot. The shorter ones end at a word
+the class model joins in an RTTI image (a pointer into code that is no function) but not from
+code, or at a referenced address inside them. Node's misses are mostly member objects' and
+secondary bases' tables (stored only at non-zero offsets) and tables whose classes are never
+constructed in the image; OpenTTD's 13 are `std::basic_iostream`'s virtual-base tables (stored
+through the vbtable) and secondaries without thunks. **Lengths without the locators**: in an
+MSVC image with RTTI the locator word ends every table; without RTTI the tables follow each
+other, and a table runs on into the next one when no code refers to the next: 5 of OpenTTD's
+1,145 would. **There is no MSVC `/GR-` binary in the corpus and none can be built here** (no
+MSVC): these numbers come from switching the metadata off on images that have it, and from the
+hand-built `/GR-` image of `tests/msvc.rs`. A real one, `ninja.exe` 1.12.1 (the official
+release, built by MSVC with `/GR-`; its static C++ runtime has RTTI for 25 `std` classes), gets
+10 tables from code for its own classes (none before), whose slot counts and sizes match the
+source's `CommandRunner` (6 slots, 8 bytes) with `DryRunCommandRunner` (48) and
+`RealCommandRunner` (96) below it, `Status` (11 slots) with `StatusPrinter` (256), and
+`RealDiskInterface` (6 slots; its abstract bases' tables are gone).
+
 **Allocation and deallocation functions**: by name (imports and symbols: `_Znwm`, `malloc`,
 `??2@YAPEAX_K@Z`, `_ZdlPvm`, `free`, `??3@YAXPEAX_K@Z`, …), else inferred (`likely`): a callee that
-at least 8 slot functions call last with `this`, that is in no vtable and stores no vtable into its
+at least 8 slot functions call last with `this` (on Itanium images not counting slot functions
+that return their first argument: a method returning a class by value through a slot that comes
+first, ICU's `toString()` ending in `setToBogus()`), that is in no vtable and stores no vtable into its
 argument, is a deallocation function, *sized* when every such call passes a constant of at least
 8 in the second argument and the constants take at least 3 values (Godot's `Memory::free_static(p,
 false)` passes a flag); a callee whose result, for a constant first argument, gets a vtable stored
@@ -157,56 +234,83 @@ and node's own classes, built `-fno-rtti`; in Godot, `glslang` and a few others)
 (`infer.rs`):
 
 1. **Store order** (`store-order`): a function storing several vtables into one object slot
-   (`this + k`, or `new + k` after an allocation), *within one basic block*, runs inlined
-   constructors (base first) or destructors (own first). A destructor is a slot function that
-   stores a vtable into `this`, a function that frees `this`, or what such a slot function calls
-   on `this`; anything else is taken for a constructor. Consecutive distinct tables give "the
-   earlier (constructor) / later (destructor) table's class is a base of the other's", at the
-   difference of their subobject offsets. (Stores on different paths are an object built in one
-   of several ways in one buffer — V8's stack frame iterator — and are no sequence.)
+   (`this + k`, or `new + k` after an allocation) runs inlined constructors (base first) or
+   destructors (own first). A destructor is a slot function that stores a vtable into `this`, a
+   function that frees `this`, or what such a slot function calls on `this`; anything else is
+   taken for a constructor. Each store is paired with the latest earlier store into the same
+   slot *whose block dominates its own* (on every path to it that one came first; the same block
+   included): distinct tables give "the earlier (constructor) / later (destructor) table's class
+   is a base of the other's", at the difference of their subobject offsets. Stores on different
+   paths (an object built in one of several ways in one buffer — V8's stack frame iterator) are
+   no sequence; the dominance rule replaces "within one basic block", which missed the stores a
+   destructor makes before and after a branch.
 2. **Structor call** (`structor-call`): a function storing class X's table at `this + j` and
    calling, on `this + j`, a function that installs class B's primary table into its own `this`
    calls B's constructor or destructor: B is X's base at X's table offset. A constructor never
-   calls a derived class's; a member object at `this + j` gets no vtable of X there.
-3. **Resolution**: an edge proposed in both directions is dropped; of several bases proposed at
+   calls a derived class's; a member object at `this + j` gets no vtable of X there. Also on an
+   allocation's result: `p = new(n); B::B(p); p->vptr = X` (a constructor inlined into the
+   allocation site, calling its base's), when the call comes before the store.
+3. **Destructor** (`destructor`): a function in a class's primary table that frees `this` (its
+   deleting destructor; on Itanium images not one returning its first argument) runs the
+   destructors of the class and its bases; the table it stores into `this + 0` last, counting the
+   stores of what it calls on `this` (two levels, where it calls them), is the table of the
+   most-base class whose store survived: when it is another class's primary table, that class is
+   an ancestor. Compilers remove the vptr stores of the derived destructors as dead (OpenTTD's
+   `ScriptObject` deleting destructor stores only `SimpleCountedObject`'s table), so this is an
+   ancestor, often not the direct base: measured below, never wrong, direct in a third of the
+   edges it alone gives on OpenTTD, two thirds on Godot and node.
+4. **Resolution**: an edge proposed in both directions is dropped; of several bases proposed at
    one offset, an ancestor of another candidate is dropped, and of the rest the one with the most
    votes is kept when it has at least twice the next one's; otherwise none.
-4. **Descent** (`shape` added to the evidence): code shows an ancestor when the constructor
+5. **Descent** (`shape` added to the evidence): code shows an ancestor when the constructor
    inlines its direct base's constructor, whose vtable store the compiler dropped, and calls the
-   grandparent's. An edge D → A moves down to a class B whose primary table is at least as long as
-   A's and shorter than D's, that holds one of A's *distinctive* functions (one slot number
-   everywhere, at least 16 bytes of code, not `noreturn`: folded trivial bodies are no evidence),
-   and shares with D a distinctive function A does not have there; the one sharing the most, if
-   unique; repeated.
-5. **Secondary tables** (`subobject`): the class whose primary table has the same length and
+   grandparent's. An edge D → A (not one only a destructor gives: moving down from a far ancestor
+   lands on siblings) moves down to a class B whose primary table is at least as long as A's and
+   no longer than D's, that holds one of A's *distinctive* functions (one slot number everywhere,
+   at least 16 bytes of code, not `noreturn`: folded trivial bodies are no evidence), differs
+   from A only in slots where D differs from A too, and shares with D at least one, and at least
+   half, of its own distinctive functions (those A does not have there; siblings share a few
+   through identical-code folding: gcc's `-fipa-icf` in Godot); with tables of one length
+   (`Train`, `GroundVehicle<Train>`, `SpecializedVehicle<Train>`: 23 slots each) only below a
+   class whose own edge to A comes from its constructors' calls or stores, and differing from A
+   in more slots than B. The one sharing the most, if unique; repeated.
+6. **Secondary tables** (`subobject`): the class whose primary table has the same length and
    shares the most distinctive functions, when unique.
 
 A purely shape-based parent (the longest shorter table sharing the most) was measured and
 dropped: 48 % precision on Godot (siblings that share inherited functions; folded code), most of
-its mistakes wrong rather than merely too high.
+its mistakes wrong rather than merely too high. Shape is used only to move an edge code gives.
 
 **Measured** (`cargo run --release -p fd-classes --example classes_bench -- FILE --eval`): the
 model built without RTTI against the RTTI hierarchy of the same image, over the classes RTTI
 describes (class identities are kept, so the edges compare). Without RTTI a class without a
 vtable of its own does not exist, so the reference is the *visible* hierarchy: each RTTI edge to
 a base with a table, and for an edge to a base without one, the edges to its nearest ancestors
-with tables.
+with tables. Before → after this rework:
 
-| Binary | RTTI edges (from classes with tables) | visible | inferred | correct (precision) | of them direct RTTI edges | another true ancestor | wrong | recall (visible) | base is a true ancestor |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `small/cpp-gcc-O2` | 2 | 0 | 0 | – | – | – | – | – | – |
-| fixture (`tests/fixture.cpp`, `-O2`) | 7 | 2 | 1 | 1 | 1 | 0 | 0 | 50 % | 100 % |
-| `big/node` (RTTI part: libstdc++, ICU, node's RTTI classes) | 429 | 336 | 146 | 140 (95.9 %) | 140 | 5 | 1 | 41.7 % | 99.3 % |
-| `big/godot-win64.exe` | 8,378 | 2,337 | 822 | 621 (75.5 %) | 618 | 195 | 6 | 26.6 % | 99.3 % |
-| `big/openttd-msvc.exe` | 1,099 | 901 | 400 | 329 (82.2 %) | 329 | 70 | 1 | 36.5 % | 99.8 % |
+| Binary | visible edges | inferred | correct (precision) | another true ancestor | wrong | base is a true ancestor | recall (visible) |
+| --- | ---: | ---: | --- | ---: | ---: | ---: | --- |
+| fixture (`tests/fixture.cpp`, `-O2`) | 2 | 1 → 2 | 1 → 2 (100 %) | 0 | 0 | 100 % | 50 → 100 % |
+| `big/node` (RTTI part: libstdc++, ICU, node's RTTI classes) | 336 | 146 → 185 | 140 (95.9 %) → 171 (92.4 %) | 5 → 14 | 1 → 0 | 99.3 → 100 % | 41.7 → 50.9 % |
+| `big/godot-win64.exe` | 2,337 | 822 → 2,114 | 621 (75.5 %) → 1,905 (90.1 %) | 195 → 206 | 6 → 3 | 99.3 → 99.9 % | 26.6 → 81.5 % |
+| `big/openttd-msvc.exe` | 901 | 400 → 562 | 329 (82.2 %) → 395 (70.3 %) | 70 → 166 | 1 → 1 | 99.8 → 99.8 % | 36.5 → 43.8 % |
 
-By evidence (correct / inferred): node store order 19 / 21, structor call 120 / 125; Godot 117 /
-120 and 513 / 711, descent 7 / 9 moved edges right; OpenTTD 58 / 74 and 284 / 340. **Reading:**
-an inferred base is a true ancestor of the class in more than 99 % of the edges; it is the direct
-base in 75 to 96 % (the rest name a grandparent: the direct base's constructor was inlined and
-its vtable store removed); about a third of the visible edges are found (a class whose
-constructors are all inlined into allocation sites, with nothing stored before or after, shows no
-edge). No edge is claimed without code evidence.
+(`small/cpp-gcc-O2`: no visible edge.) "Correct" is an edge of the visible hierarchy; of them
+direct RTTI edges: node 169, Godot 1,819, OpenTTD 395. By evidence (correct / inferred; an edge
+can have several): node store order 27 / 29, structor call 127 / 131, destructor 138 / 152, shape
+1 / 1; Godot 817 / 868, 1,441 / 1,585, 619 / 684, 7 / 7; OpenTTD 97 / 114, 288 / 337, 261 /
+407, 6 / 6. The edges only a destructor gives (direct / another ancestor / wrong): node 18 / 10 /
+0, Godot 59 / 28 / 0, OpenTTD 28 / 102 / 0; without them the precision is node 97.5 %, Godot
+91.1 %, OpenTTD 85.0 % (recall 45.5, 79.0, 40.7 %). They are kept: an ancestor at the right offset
+makes the owners of inherited slots and the fields of the base right, where no edge makes the
+class own everything. Godot's jump comes from mingw's `.refptr` (section 4: its constructors load
+`.refptr._ZTV…` and add 16, which the walk did not follow, so most of its stores were missed).
+**Reading:** an inferred base is a true ancestor in more than 99.8 % of the edges; it is the
+direct base in 70 to 92 % (OpenTTD's destructor-only edges name `SimpleCountedObject`, the root of
+its script classes, for 102 classes whose direct bases' destructors are empty); the classes
+without an edge have nothing in their code that shows one (constructors inlined everywhere with
+the base's store removed, destructors that install nothing). No edge is claimed without code
+evidence.
 
 ## 6. Methods
 
@@ -250,9 +354,15 @@ class it stores last), with `returns-this` (MSVC constructors return `this`) and
 within (class, kind).
 
 **Sizes** (`likely`): the constant a deleting destructor passes, with `this`, to a sized
-deallocation function; else the size of an allocation whose result a constructor candidate
-receives or gets the class's primary table stored at offset 0; the most frequent when they
-disagree. Godot `Control` 2,360 bytes, `HSeparator` 2,384; OpenTTD `Window` 192.
+deallocation function; else the size of an allocation that is the object of the class: its
+result is passed to the class's constructor candidate *and no table is stored into it
+afterwards* (`p = new(1272); CanvasItem::CanvasItem(p); p->vptr = Node2D` is a `Node2D`, whose
+inlined constructor called its base's: before this rule Godot's `CanvasItem` got 1,352 bytes
+that way, more than its derived `Node2D`'s 1,272), or it gets the class's primary table stored
+at offset 0 last; the most frequent when they disagree. A base's size larger than a class's
+derived from it at offset 0 is dropped (its evidence is a derived object's). Godot `Control`
+2,360 bytes, `HSeparator` 2,384, `CanvasItem` none (every allocation that feeds its constructor
+is a derived class's); OpenTTD `Window` 192.
 
 ## 8. Names
 
@@ -297,13 +407,46 @@ discovered first, not counted):
 | Binary | Classes (RTTI / only bases) | Tables | Edges rtti / likely | Slots: intro / override / inherited / pure / dtor / deleting / thunk / unknown | Folded | Ctor / dtor candidates | Sizes | Build | Model RSS |
 | --- | --- | ---: | --- | --- | ---: | --- | ---: | ---: | ---: |
 | `small/cpp-gcc-O2` | 3 (3 / 1) | 2 | 2 / 0 | 4 / 0 / 0 / 0 / 2 / 2 / 0 / 0 | 0 | 0 / 0 | 2 | 0.4 ms | – |
-| `big/node` | 4,300 (403 / 6) | 4,459 | 431 / 2,005 | 16,577 / 4,608 / 6,982 / 2,278 / 3,493 / 3,486 / 562 / 160 | 14,305 | 2,230 / 2,254 | 1,508 | 0.36 s | +9 MB |
-| `big/godot-win64.exe` | 8,743 (8,606 / 256) | 8,582 | 8,523 / 0 | 21,839 / 40,422 / 112,597 / 7,303 / 5,656 / 5,659 / 60 / 300 | 41,082 | 1,149 / 9,025 | 7,744 | 0.46–0.49 s | +5 MB |
-| `big/openttd-msvc.exe` | 1,163 (1,163 / 31) | 1,158 | 1,101 / 0 | 1,635 / 2,800 / 8,004 / 0 / 0 / 736 / 29 / 0 | 255 | 2,142 / 380 | 1,103 | 46 ms | +1 MB |
+| `big/node` before | 4,300 (403 / 6) | 4,459 | 431 / 2,005 | 16,577 / 4,608 / 6,982 / 2,278 / 3,493 / 3,486 / 562 / 160 | 14,305 | 2,230 / 2,254 | 1,508 | 0.36 s | +9 MB |
+| `big/node` after | 3,865 (403 / 6) | 4,069 | 431 / 2,230 | 13,743 / 4,886 / 7,448 / 1,768 / 3,493 / 3,487 / 651 / 94 | 12,923 | 2,244 / 2,243 | 1,481 | 0.32 s + 76 ms | +9 MB |
+| `big/godot-win64.exe` before | 8,743 (8,606 / 256) | 8,582 | 8,523 / 0 | 21,839 / 40,422 / 112,597 / 7,303 / 5,656 / 5,659 / 60 / 300 | 41,082 | 1,149 / 9,025 | 7,744 | 0.46–0.49 s | +5 MB |
+| `big/godot-win64.exe` after | 8,745 (8,606 / 256) | 8,584 | 8,523 / 0 | 21,141 / 40,374 / 112,597 / 7,303 / 6,031 / 6,034 / 60 / 300 | 41,082 | 1,348 / 11,374 | 7,743 | 0.53 s + 73 ms | +5 MB |
+| `big/openttd-msvc.exe` (before = after) | 1,163 (1,163 / 31) | 1,158 | 1,101 / 0 | 1,635 / 2,800 / 8,004 / 0 / 0 / 736 / 29 / 0 | 255 | 2,142 / 380 | 1,103 | 47 ms + 9 ms | +1 MB |
+| `big/openttd-msvc.exe`, metadata ignored | 1,121 (0 / 0) | 1,145 | 0 / 562 | 3,768 / 1,689 / 7,026 / 0 / 0 / 652 / 27 / 0 | 1,678 | 2,142 / 380 | 1,099 | 80 ms | – |
 
-Godot's build, by phase (thread 0's wall time): tables 9 ms, prescan 48, RTTI 28, walk 175
-(45,281 functions, 5.2 M instructions; thread time 0.68 s), hierarchy 62 (inference over the 137
-classes without RTTI), slots 91, constructors and sizes 34, names 34.
+("+ N ms": the code evidence, `add_code_evidence`, best of 5 on 6 threads; it runs with the data
+statics.) Tables by evidence after: node `symbol|layout` 3,659, `symbol|rtti` 407, `layout` 1,
+`symbol` 1, `code` 3; Godot `rtti` 8,450, `layout` 1,215, `code` 2; OpenTTD `msvc` 1,158 (with the
+metadata ignored: `code` 1,145). Node has 435 classes fewer: 495 `layout`-only "tables" were
+OpenSSL's C method structures (two zero fields, then function pointers; they lie inside data
+symbols such as `aes_256_ocb`, `ext_defs`) and V8's `kOpcodeHandlers` arrays (behind a `_ZTV` or
+two words of padding), and 39 secondary tables with null destructor slots inside a `_ZTV` group
+were read as primary tables of classes of their own (DATA.md); Godot finds more destructor slots
+and constructor candidates through `.refptr` (section 4). With every metadata ignored, OpenTTD
+end to end (`fast-decomp bench --no-class-metadata`): 1,121 classes (none before), 6,760
+functions named by the model (7,208 with RTTI), 4,804 functions with `this` typed by a class
+(5,863), 643 virtual calls through a known class (830). `fast-decomp classes --tree
+--no-class-metadata` shows `Vehicle` (`class_140bdb930`, 23 slots, 568 bytes) with its 13
+descendants, `Train` (664 bytes) below `GroundVehicle<Train>` (608) as in the source, the
+`GroundVehicle`s and `SpecializedVehicle`s directly below `Vehicle` (the source has
+`SpecializedVehicle` in between: an ancestor edge).
+
+`big/bun` (stripped, C++ built `-fno-rtti`, and showing C++ neither by symbols nor by imports, so
+that the header layout is no evidence there): 0 classes before, 1,735 now from code (1,738
+tables, 1,440 of them behind an Itanium `[0][0]` header; 401 likely edges); its code evidence
+costs 0.64 s (best of 3), `big/zig`'s 0.39 s for no table (its 9,070 `layout` tables already
+explain the runs code refers to). Neither has a truth to measure against.
+
+Godot's build, by phase (thread 0's wall time, before this package): tables 9 ms, prescan 48,
+RTTI 28, walk 175 (45,281 functions, 5.2 M instructions; thread time 0.68 s), hierarchy 62
+(inference over the 137 classes without RTTI), slots 91, constructors and sizes 34, names 34. The
+walk now covers 50,782 functions (the `.refptr` loads make more installers). The code evidence
+(Godot 73 ms): its prescan over every function, the walk of the 20 functions that refer to a
+candidate word (17,013 candidates), the decisions; on node 2,232 functions walked (49,833
+candidates with the metadata ignored: 11,390 functions, 114 ms). Deterministic for any thread
+count: `classes_bench --fingerprint` (the model and the vtables hashed) is equal for 1 and 6
+threads on Godot, node and OpenTTD without metadata. Peak RSS of `classes_bench` on Godot 406 →
+438 MB (+32 MB, the build and the code evidence together).
 
 **Against the sources** (Godot 4.3-stable and OpenTTD 14.1 headers, read by hand and with a small
 counting script over the class bodies, `#ifdef TOOLS_ENABLED`/`DEBUG_ENABLED` taken as on):
@@ -337,16 +480,17 @@ counting script over the class bodies, `#ifdef TOOLS_ENABLED`/`DEBUG_ENABLED` ta
   `Blitter_32bppSSE_Base` at +8; 21 + 1); the fixture's `Multi` (`I1` at 0, `I2` at +0x10, the
   override of `I2::a2` a thunk adding -0x10) and `Diamond` (`VL`, `VR` with the virtual base `VB`).
 
-**Method ownership against node's symbols** (each primary-table slot whose function has a C++
-symbol: is the class of the symbol the slot's owner?), 30,560 slots: 20,791 agree (68 %); 5,865
+**Method ownership against node's symbols** (`classes_bench --truth`: each primary-table slot
+whose function has a C++ symbol: is the class of the symbol the slot's owner?), before → after
+this package: 20,791 of 30,560 slots agree (68.0 %) → 21,410 of 30,513 (70.2 %); 5,865 → 5,648
 name a class unrelated to the slot's class in the model, and the function is folded (template
-instances of identical code, `ReqWrap<…>::Cancel`, or a base edge the inference missed); 3,367 name
-a class the model does not have (abstract bases without a vtable in an image without RTTI:
-`v8::ArrayBuffer::Allocator`, and lambda classes whose demangled forms differ); 499 name an
-unrelated class without folding (a missing base edge: node and V8 are built `-fno-rtti`); 26 name
-an ancestor the owner should have been (a slot match missed through a base without a table); 12
-name a class below the owner (an inverted or too-high edge). Inherited slots showing the base's
-name count as agreement (that is the owner).
+instances of identical code, `ReqWrap<…>::Cancel`, or a base edge the inference missed); 3,367 →
+3,334 name a class the model does not have (abstract bases without a vtable in an image without
+RTTI: `v8::ArrayBuffer::Allocator`, and lambda classes whose demangled forms differ); 499 → 36
+name an unrelated class without folding (the 256 slots of each `kOpcodeHandlers` array were
+taken for a class's); 26 → 73 name an ancestor the owner should have been (a slot match missed
+through a base without a table); 12 → 12 name a class below the owner. Inherited slots showing
+the base's name count as agreement (that is the owner).
 
 **Pipeline cost** (`fast-decomp bench` on Godot, 6 jobs, two alternating pairs against `main`,
 through `tools/heavy -m 6G`): the model 0.53–0.57 s before the function phase (beside the name
@@ -356,12 +500,20 @@ MB (845.0 → 856.6 MB, the header lines). Export: `classes.tsv` 2.2 MB, `method
 
 ## 11. Limits
 
-- MSVC images built without RTTI (`/GR-`) have no class: their vftables have no header evidence
-  before a run, and adjacent vftables are one run of function pointers.
+- **No real MSVC `/GR-` input was measured end to end with a truth**: the corpus has none and
+  none can be built here. What a `/GR-` game gets is measured by switching the metadata off on
+  images that have it (sections 4, 5, 10) and on the hand-built image of `tests/msvc.rs`; the one
+  real `/GR-` executable found (`ninja.exe`, section 4) has no symbols to check against beyond
+  the source's slot counts and sizes.
+- Without RTTI, tables follow each other in an MSVC image: a table runs on into the next one
+  when no code refers to the next (5 of OpenTTD's 1,145 would, measured with the locators
+  present). A member object's table whose class is never stored at offset 0, a secondary table
+  without an adjusting thunk, virtual-base tables (stored through the vbtable) are not found.
 - In an image with neither RTTI nor symbols, a table split by null slots stays split (a fragment
   cannot be told from a class nothing constructs).
-- Without RTTI, about a third of the visible base edges are found, and a quarter of the found
-  ones name a grandparent (section 5). Classes whose vtable the linker dropped do not exist.
+- Without RTTI, 44 to 82 % of the visible base edges are found; 70 to 92 % of the found ones are
+  the direct base, the others a further ancestor (destructor-only edges mostly; section 5).
+  Classes whose vtable the linker dropped do not exist.
 - Owners through a base without a table rest on its children (phantom slots); with one child the
   child owns what it inherited (`introduced`, `likely`).
 - Destructor slots, pure virtuals found by shape, constructor and destructor candidates, sizes,
@@ -691,14 +843,22 @@ copies kept in a class for a secondary base (intended) and, without RTTI, a seco
 model does not know. The wrong ones are compiler-merged accesses (two adjacent members stored as
 one word), none in padding. Sizes agree with DWARF for every class with a vtable.
 
-**`this` against node's symbols** (`big/node`, unstripped, no RTTI): of 11,102 functions with a
-class-typed `this` and a qualified C++ name, the class is the symbol's for 10,333 (93.1 %), a
-base of it for 151 (115 at another offset: non-virtual thunks, which do receive the secondary
-base), not in the model for 150, unrelated for 468: 367 from one false vtable (V8's
-`kOpcodeHandlers`, a table of 256 member-function pointers in read-only data that fd-data takes
-for a vtable), 73 a return slot (a method returning a class by value has its result's address in
-`rdi`, passed to that class's constructor: typed, no longer named `this`), 24 thunks whose base
-link the model lacks, 2 integer constants read as one-slot vtables, 2 others.
+**`this` against node's symbols** (`big/node`, unstripped, no RTTI; `node_agree.py` of the vcalls
+package on an export): of 11,102 functions with a class-typed `this` and a qualified C++ name,
+the class is the symbol's for 10,333 (93.1 %), a base of it for 151 (115 at another offset:
+non-virtual thunks, which do receive the secondary base), not in the model for 150, unrelated
+for 468: 367 from one false vtable (V8's `kOpcodeHandlers`, a table of 256 member-function
+pointers in read-only data that fd-data took for a vtable), 73 a return slot (a method
+returning a class by value has its result's address in `rdi`, passed to that class's
+constructor: typed, no longer named `this`), 24 thunks whose base link the model lacks, 2
+integer constants read as one-slot vtables, 2 others. Measured again on `main` before the
+msvc-classes package: 9,670 of 10,251 (94.3 %), unrelated 376; after it: 10,081 of 10,454
+(96.4 %), a base at another offset 287 (the secondary tables with null destructor slots are now
+read as secondaries: their thunks receive the subobject), not in the model 70, a base at +0 9,
+unrelated 7 (ICU methods returning a class by value through a slot passed to its constructor).
+The false tables are gone by rule (DATA.md): a run ends where a sized `_ZTV` symbol ends, and no
+`layout` evidence is given to a run that a data symbol other than a vtable group starts or
+contains.
 
 **Against the sources, by hand** (Godot 4.3-stable and OpenTTD 14.1 headers; offsets worked out
 from the members). OpenTTD, 10 classes (`Window`, `Vehicle`, `Train`, `RoadVehicle`,
@@ -711,9 +871,9 @@ triples at their stride), partly right for `Node`, `CanvasItem`, `Control` (exac
 starts), wrong at the root (`Object`, `RefCounted`, `Resource`, `Node2D`): the return slots taken
 for `this` (fixed: `Object` 394 → 109 own fields, constant stores into `this->vt` 3,048 → 18) and a
 field straddling a size that chained the macro on (fixed: a straddler extends the macro, the
-fields after it go beyond the size). Still wrong: `CanvasItem`'s size (1,352 bytes, from a
-derived class's allocation) is larger than `Node2D`'s (1,272), so `Node2D`'s members are
-`CanvasItem`'s. Virtual calls: 13 Godot and 16 OpenTTD functions with class-typed calls, every
+fields after it go beyond the size). `CanvasItem`'s size (1,352 bytes, from a derived class's
+allocation, larger than `Node2D`'s 1,272, so that `Node2D`'s members were `CanvasItem`'s) is gone
+since the size rules of section 7. Virtual calls: 13 Godot and 16 OpenTTD functions with class-typed calls, every
 slot the method the source calls there (`Control::get_combined_minimum_size` calls
 `get_minimum_size` as `this->vt->vf90(this)`, `Window::popup` five calls, OpenTTD's
 `Window::Close` `OnFocusLost(true)` as `vf16(this, 1)`, MSVC's reversed order of overloaded
@@ -755,12 +915,12 @@ structuring condition in ICU's `doLoadFromCommonData`). OpenTTD exported with 1 
 - Without RTTI, a secondary base the model does not find is no overlay: its vtable pointer is
   an ordinary field, its calls generic.
 - Tail-padding reuse attributes a derived class's first members to its base (section 18).
-- A wrong `likely` size (an abstract class's size from a derived class's allocation: Godot's
-  `CanvasItem`) gives a derived class's members to the base.
+- A wrong `likely` size gives a derived class's members to the base (Godot's `CanvasItem` had
+  `Node2D`'s allocation before the size rules of section 7; a base larger than a derived class
+  is dropped now, an equal one is not).
 - Pointer fields whose pointee is a class are not typed (`Window::parent`): calls through them
   stay generic.
-- A return slot passed to a constructor, a false vtable (a table of member-function pointers):
-  wrong classes, measured on node.
+- A return slot passed to a constructor: wrong classes, measured on node (7 functions).
 - A method's object passed to a base method that the text calls with a prototype in scope
   gets a cast to the base (`this_cast`); other pointer mismatches between structures are
   `types.h` and the texts' own (TYPES.md).

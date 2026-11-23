@@ -23,4 +23,4 @@ pub use scan::{RefKinds, Use, scan_function};
 pub use strings::{Encoding, Run};
 pub use vcalls::{VcallIndex, VcallSite};
 pub use view::{Region, Section, Symbol, View, Word};
-pub use vtables::{Evidence, Vtable, VtableEntry, Vtables};
+pub use vtables::{CodeUse, Evidence, FindOptions, Vtable, VtableEntry, Vtables};
