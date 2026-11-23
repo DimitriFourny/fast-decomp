@@ -479,6 +479,10 @@ impl fd_analysis::types::ClassFacts for ClassModel<'_> {
         Some(self.types.type_infos[at].1.0)
     }
 
+    fn allocates(&self, entry: fd_core::Va) -> bool {
+        self.index.is_allocator(entry.0)
+    }
+
     fn constructs(&self, entry: fd_core::Va) -> Option<u32> {
         let mut class = None;
         for role in self.index.roles(entry.0) {

@@ -344,10 +344,13 @@ impl Session {
                 }
                 let flows: Vec<Option<&FlowRecord>> = flow_records.iter().map(OnceLock::get).collect();
                 let function_at = |va: u64| self.program().function_at(fd_core::Va(va));
+                let image = self.image();
+                let initial = |rva: u32| image.read_pointer(image.image_base().wrapping_add(u64::from(rva)));
                 let program = classflow::ProgramFacts {
                     unknown: flow_unknown,
                     known_callers: &known,
                     function_at: &function_at,
+                    initial: &initial,
                 };
                 let mut solution = classflow::solve(&flows, &program, self.class_index(), self.class_types());
                 // The records go at once (the second pass's texts are the peak of the run).

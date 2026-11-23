@@ -147,6 +147,10 @@ const K_GLOBAL_STORE_OTHER: u8 = 21;
 const K_RETURN_OTHER: u8 = 22;
 const K_UNKNOWN: u8 = 23;
 const K_COPY: u8 = 24;
+/// A call through a global's code pointer (source; `b` the global), and a code pointer stored
+/// into a global (`a` the function, `b` the global).
+const K_CODE_RESULT: u8 = 26;
+const K_GLOBAL_CODE: u8 = 27;
 /// Only while a record is built (`FRESH`).
 const K_FRESH: u8 = 25;
 
@@ -189,6 +193,7 @@ fn is_source(kind: u8) -> bool {
             | K_GLOBAL_LOAD
             | K_COPY
             | K_FRESH
+            | K_CODE_RESULT
     )
 }
 
@@ -259,6 +264,11 @@ impl FlowRecord {
                 FlowKind::Unknown(why) => (K_UNKNOWN, 0, u32::from(why), 0),
                 FlowKind::Copy(from) => (K_COPY, 0, local(from), 0),
                 FlowKind::Fresh => (K_FRESH, 0, 0, 0),
+                FlowKind::CodeResult(global) => (K_CODE_RESULT, 0, 0, rva(global).unwrap_or(NONE)),
+                FlowKind::GlobalStoreConst { global, constant } => match func(constant) {
+                    Some(f) => (K_GLOBAL_CODE, 0, f, rva(global).unwrap_or(NONE)),
+                    None => (K_GLOBAL_STORE_OTHER, 0, 0, rva(global).unwrap_or(NONE)),
+                },
             };
             match kind {
                 K_ARG_OTHER => {
@@ -280,7 +290,8 @@ impl FlowRecord {
                 K_LOAD | K_STORE | K_STORE_OTHER | K_COPY => a == NONE,
                 K_RESULT | K_ARG | K_ARG_FIELD | K_ARG_FRAME | K_ARG_OTHER | K_FORWARD => a == NONE,
                 K_ARG_GLOBAL | K_VRESULT | K_VARG | K_VARG_OTHER => a == NONE || b == NONE,
-                K_GLOBAL_LOAD | K_GLOBAL_STORE | K_GLOBAL_STORE_OTHER => b == NONE,
+                K_GLOBAL_LOAD | K_GLOBAL_STORE | K_GLOBAL_STORE_OTHER | K_CODE_RESULT => b == NONE,
+                K_GLOBAL_CODE => a == NONE || b == NONE,
                 _ => false,
             };
             if missing || (!f.kind.without_local() && local == NONE) {
@@ -643,6 +654,9 @@ pub(crate) struct ProgramFacts<'a> {
     pub known_callers: &'a [bool],
     /// The function at an address.
     pub function_at: &'a (dyn Fn(u64) -> Option<FuncId> + Sync),
+    /// The 8 bytes a global (by its offset from the image base) holds when the image is
+    /// loaded (`None`: not in the file).
+    pub initial: &'a (dyn Fn(u32) -> Option<u64> + Sync),
 }
 
 /// Solves the records (by function id; `None`: no record) with the class model.
@@ -690,6 +704,7 @@ pub(crate) fn solve(
         result_readers: result_readers(records),
         global_readers: FxHashMap::default(),
         callers: vec![Vec::new(); n],
+        code: FxHashMap::default(),
         implementations: FxHashMap::default(),
         pool: Vec::new(),
         queue: std::collections::VecDeque::new(),
@@ -1119,6 +1134,9 @@ struct State<'a, 's> {
     /// theirs).
     global_readers: FxHashMap<u32, Vec<u32>>,
     callers: Vec<Vec<u32>>,
+    /// Per global holding a code pointer some call goes through: the functions stored there
+    /// (sorted), `None` when something else is (another constant, a value, its address passed).
+    code: FxHashMap<u32, Option<Vec<u32>>>,
     /// Per (class, vtable slot and offset): the functions a call through it can reach, a range
     /// of `pool`.
     implementations: FxHashMap<(u32, u32), (u32, u32)>,
@@ -1186,12 +1204,67 @@ impl State<'_, '_> {
             list.sort_unstable();
             list.dedup();
         }
+        self.code_pointers();
+    }
+
+    /// `code`: the globals calls go through, and what is stored there (by the records, and in
+    /// the image before the program runs).
+    fn code_pointers(&mut self) {
+        let mut code: FxHashMap<u32, Option<Vec<u32>>> = FxHashMap::default();
+        for r in self.records.iter().flatten() {
+            for fact in r.sources.iter().filter(|x| x.kind() == K_CODE_RESULT) {
+                code.entry(fact.b).or_insert_with(|| Some(Vec::new()));
+            }
+        }
+        if code.is_empty() {
+            return;
+        }
+        let program = self.program;
+        for (&global, set) in code.iter_mut() {
+            match (program.initial)(global) {
+                None | Some(0) => {}
+                Some(v) => match (program.function_at)(v) {
+                    Some(f) => set.iter_mut().for_each(|s| s.push(f.as_u32())),
+                    None => *set = None,
+                },
+            }
+        }
+        for (f, r) in self.records.iter().enumerate() {
+            let Some(r) = r else { continue };
+            for fact in r.sinks.iter() {
+                let global = match fact.kind() {
+                    K_GLOBAL_CODE | K_GLOBAL_STORE | K_GLOBAL_STORE_OTHER => fact.b,
+                    K_ARG_GLOBAL => {
+                        // (Its address passed to a callee that may write there.)
+                        let _ = f;
+                        fact.b
+                    }
+                    _ => continue,
+                };
+                let Some(set) = code.get_mut(&global) else { continue };
+                if std::env::var("FD_FLOW_TRACE_CODE").is_ok_and(|t| t == format!("{global:#x}")) {
+                    eprintln!("code {global:#x}: fn {f} kind {} a {}", fact.kind(), fact.a);
+                }
+                match (fact.kind(), set.as_mut()) {
+                    (K_GLOBAL_CODE, Some(list)) => list.push(fact.a),
+                    _ => *set = None,
+                }
+            }
+        }
+        for list in code.values_mut().flatten() {
+            list.sort_unstable();
+            list.dedup();
+        }
+        self.code = code;
     }
 
     /// The functions whose result follows an argument (`follows`), and the arguments their
     /// callers pass in that slot.
     fn follows(&mut self) {
         self.follows = self.records.iter().map(|r| r.and_then(follows)).collect();
+        if fd_analysis::types::lever_off("follow") {
+            self.follows.iter_mut().for_each(|f| *f = None);
+        }
         for (f, r) in self.records.iter().enumerate() {
             let Some(r) = r else { continue };
             let reads = r.sources.iter().any(|x| {
@@ -1403,6 +1476,23 @@ impl State<'_, '_> {
         }
     }
 
+    /// The result of a call through the code pointer in global `global`: the join of the
+    /// results of the functions stored there; the top when something else may be there.
+    fn code_result(&mut self, global: u32) -> u32 {
+        let Some(Some(list)) = self.code.get(&global) else { return TOP };
+        if list.is_empty() {
+            return TOP;
+        }
+        let mut joined = BOTTOM;
+        for i in 0..list.len() {
+            let Some(Some(list)) = self.code.get(&global) else { break };
+            let g = list[i];
+            self.subscribe(Node::Result(g));
+            joined = self.h.join(joined, self.results.get(g as usize).copied().unwrap_or(BOTTOM));
+        }
+        joined
+    }
+
     /// The functions a virtual call through the vtable at `vslot` (`(slot, offset / 8)`) of an
     /// object of class `object` can reach.
     /// (A range of `pool`, so that the state can change while they are visited.)
@@ -1508,6 +1598,7 @@ impl State<'_, '_> {
                     let from = match fact.kind() {
                         K_PARAM if known => self.params[f as usize * FLOW_SLOTS + usize::from(fact.slot())],
                         K_COPY => self.classes.get(fact.a as usize).copied().unwrap_or(BOTTOM),
+                        K_CODE_RESULT => self.code_result(fact.b),
                         K_RESULT => match self.followed(f, fact) {
                             Some((l, NONE)) => self.classes.get(l as usize).copied().unwrap_or(BOTTOM),
                             Some((l, offset)) => self.read_object(f, r, l, offset),
@@ -1816,6 +1907,7 @@ impl State<'_, '_> {
                 top_none(joined, Untyped::VResultTop, Untyped::VResultNone)
             }
             K_BUILT => (value(ClassId(fact.a)), Untyped::Conflict),
+            K_CODE_RESULT => (self.code_result(fact.b), Untyped::Indirect),
             K_UNKNOWN => {
                 let why = match fact.a as u8 {
                     fd_analysis::types::UNKNOWN_ELEMENT => Untyped::Element,

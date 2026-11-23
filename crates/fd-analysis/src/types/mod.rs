@@ -23,6 +23,7 @@ use fd_ir::Inst;
 
 use crate::interface::Evidence;
 
+pub use flow::lever_off;
 pub use infer::{TypeScratch, analyze_types};
 
 /// What a value is, as far as the code shows.
@@ -387,6 +388,9 @@ pub enum FlowKind {
     /// registers (`ParamShape` numbering, 0 to 5), then the first [`FLOW_STACK_SLOTS`] stack
     /// arguments (6, 7).
     Param(u8),
+    /// The primary result of a call through the code pointer held by the global at this
+    /// address (a factory registered in a global: `RendererCompositor::_create_func`).
+    CodeResult(Va),
     /// A library function's result: memory of no class of the image yet (fresh memory gets
     /// its class from the constructor called on it), no evidence either way.
     Fresh,
@@ -482,6 +486,12 @@ pub enum FlowKind {
     /// Stored (64 bits) at a constant address.
     GlobalStore(Va),
     GlobalStoreOther(Va),
+    /// A constant other than 0 stored at the address `global` (`value` is the store): a code
+    /// pointer when it is a function's entry, else something other than an object.
+    GlobalStoreConst {
+        global: Va,
+        constant: Va,
+    },
     /// Returned as the function's result.
     Return,
     /// Something other than an object returned (`value` is what is returned).
@@ -520,6 +530,7 @@ impl FlowKind {
                 | FlowKind::StoreOther { .. }
                 | FlowKind::FrameStoreOther(_)
                 | FlowKind::GlobalStoreOther(_)
+                | FlowKind::GlobalStoreConst { .. }
                 | FlowKind::ReturnOther
         )
     }
@@ -551,6 +562,7 @@ impl FlowKind {
                 | FlowKind::GlobalLoad(_)
                 | FlowKind::Built(_)
                 | FlowKind::Copy(_)
+                | FlowKind::CodeResult(_)
                 | FlowKind::Fresh
                 | FlowKind::Unknown(_)
         )
@@ -711,6 +723,13 @@ pub trait ClassFacts {
     fn constructs(&self, entry: Va) -> Option<u32> {
         let _ = entry;
         None
+    }
+    /// The function at `entry` is an allocation function of the image (`operator new`,
+    /// Godot's `Memory::alloc_static`): its result is fresh memory, like a library
+    /// allocator's. The default: none.
+    fn allocates(&self, entry: Va) -> bool {
+        let _ = entry;
+        false
     }
     /// The class whose RTTI record (Itanium `type_info`, MSVC type descriptor) is at `address`:
     /// a call passing two of them and getting an object back is a `dynamic_cast` to the second
