@@ -360,7 +360,9 @@ prints the same as one JSON object; `--no-types` skips the type stage (to measur
 [STATUS.md](STATUS.md)). `--profile` turns on the phase timers (`fd_core::prof`) and prints, after
 the table, discovery's phases (wall time) and every phase inside the stages ranked by its own
 thread time (time not spent in a phase opened inside it), with its share, inclusive time and
-count, then the resident memory at points of the run ([PERF.md](PERF.md)).
+count, then the resident memory at points of the run and the run's wall-clock timeline (each
+section from the start of discovery: start, wall and CPU time, the cores it kept busy, the most
+resident memory in it) ([PERF.md](PERF.md)).
 
 ```
 $ fast-decomp bench bin/sqlite-gcc-O2 --jobs 6 --repeat 3

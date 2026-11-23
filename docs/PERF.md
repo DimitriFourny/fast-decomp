@@ -29,12 +29,20 @@ return and kind demand, whose inner phases are counted with the first pass's):
 | simplifier (all three calls) | `simplify.uses`, `.control`, `.seed`, `.visit`, `.params`, `.sink`, `.cse` |
 | analyze | `analyze.dead`, `stack.cfg`, `analyze.stack` (`stack.classify`, `.scan`, `.canary`, `.live`, `.promote`, `.exits`), `analyze.stack.resimplify` (and `(exits only)`), `analyze.interface` (`interface.cfg`, `.variadic`, `.exits`, `.reads`, `.present`, `.rest`), `analyze.interface.resimplify` |
 | types | `types.evidence`, `.memory`, `.fields`, `.outputs` |
-| data, structure | `data`; `structure.cfg`, `structure`, `structure.metrics` |
+| data, structure | `data`; `structure.cfg`, `structure`, `structure.metrics`, `structure.check`; `unthread` (`unthread.structure`: the first structuring, `unthread.trial`: each structuring of a rewrite tried, `.rewrite`, `.redirect`, `.merge`, `.split`) |
 | emit | `text.header`, `text.interface`, `text.declarations`, `text.facts`, `emit` (`emit.classify`, `.coalesce`, `.build`, `.finish`, `.print`) |
 | verify | `verify.ir`, `verify.ssa`, `verify.equiv`, `verify.stack`, `verify.interface`, `verify.ast` |
-| run | `run.demand`, `run.index`, `run.unify`, `run.finish`; discovery's phases (`discover.*`, wall time of the driving thread) |
+| run | `run.demand`, `rerun` (a function of the second pass), `flow.prepare`, `flow.rounds`, `flow.final` (the class-flow solve), `function.release` (memory returned after a huge function), `run.index`, `run.unify`, `run.finish`; discovery's phases (`discover.*`, wall time of the driving thread) |
 
-`--profile` also prints the resident memory (anonymous and file-backed) at points of the run.
+`--profile` also prints the resident memory (anonymous and file-backed) at points of the run, and
+the **timeline**: the run's wall-clock sections in order from the start of discovery (discovery;
+schedule; names, statics, class model and string names; the bottom-up pass; demand; the solve
+and the second pass; the end of the run), each with its start, wall time, the CPU time of the
+whole process in it (`/proc/self/task/*/schedstat`), the cores that kept busy (CPU / wall) and
+the most resident memory a sampling thread saw in it (every 10 ms). It shows the serial
+sections between the parallel ones at a glance (a section at 1.00 cores is one thread working)
+and where the memory peak is. The readings are coarse below about 10 ms (a section of a few
+milliseconds may show 0 CPU).
 
 **Sampling** (`scripts/sampler/`): `perf` and `valgrind` are not installed. `sampler.c` (gcc) runs a
 command under `ptrace`, interrupts every thread at an interval and records the instruction pointer
@@ -47,7 +55,12 @@ gcc -O2 -o /tmp/sampler scripts/sampler/sampler.c
 CARGO_TARGET_DIR=target-fp RUSTFLAGS="-C force-frame-pointers=yes" cargo build --release -p fd-cli
 /tmp/sampler 1000 samples.txt -- target-fp/release/fast-decomp bench FILE --jobs 6
 python3 scripts/sampler/report.py target-fp/release/fast-decomp samples.txt --children 'fd_emit::emit'
+python3 scripts/sampler/report.py target-fp/release/fast-decomp samples.txt --callers 'binary_search_by'
 ```
+
+`--callers FUNC` attributes the samples to the function that called FUNC (inlined frames count),
+which finds the users of a hot helper (binary searches, `Function::args`). Attributions deep in
+inlined generic code (sorting networks, slice indexing) are not reliable: the phase timers decide.
 
 It is how the call-site lookups, the interpreter's page filling and the AST check's useless steps
 below were found; the phase timers alone show where, not why.
@@ -267,20 +280,141 @@ the type stage (section 6, item 1) for the reruns; records in one arena per work
 
 ## 6. Next candidates
 
-In order of expected gain:
+After the perf2 package (section 7), in order of expected gain:
 
-1. **The second pass.** Reprocess from the interface stage instead of from lifting: for kind demand
-   nothing before the type stage changes and for return demand nothing before the interface stage.
-   Needs the post-stack IR of the functions whose demand may change, kept compactly (only candidates:
-   those with a `likely` value result or an undecided kind), or an earlier, cheaper decision of who is
-   a candidate. Worth up to 8 % on Godot.
-2. **Seeded re-simplification after the stack stage** (`fd-opt`): seed the worklist with what the stage
-   changed (the simplifier's own `lost_use`/`touch` notices) instead of every instruction, run the
-   phases once. Up to 3 to 4 % on Godot. The exits-only case alone is 0.4 to 2 %.
-3. **CSE runs** (`fd-opt`): 2.7 full walks per simplifier call; most of the last ones find nothing.
-4. **The emitter's snapshot questions**: `entry_shown` and `low_arg` look up the call's facts per
-   operand and are asked by classify, coalesce and build: one table per function would save about 1 %.
-5. **Build profile**: `bench-max` (fat LTO, one codegen unit) is about 5 % faster than `release` on
-   sqlite (1.19–1.22 s against 1.23–1.29 s process CPU); it costs every agent's build time.
-6. **Discovery's sequential parts** (seeding, building the `Program`, the merges between rounds:
-   about 0.25 s on Godot) are what keeps it above 1 s.
+1. **The second pass** is about a fifth of the function phase's thread time (Godot 15,324
+   functions, 23.5 s of thread time). Restarting it after the expensive stages is blocked by
+   prediction, not by code: which functions come back is known only after the bottom-up pass,
+   the first-pass predictors are poor (62,317 `likely` results for 7,800 return-demand reruns,
+   115,598 records that could get a class for 4,991 that do) and keeping the post-stack IR of
+   just the functions with a demand is 290 MB on Godot. Its texts are not redundant either: 1.4 %
+   of the second texts equal the first. A cheaper decision of who comes back (callers known
+   earlier: a scheduling change) is the way in.
+2. **The phases before the function phase**: discovery (1.1–1.2 s at 3.7 cores on Godot) and the
+   names, statics, class model and string names (1.05 s at 3.2 cores): 2.2 s of wall time with
+   about 4.5 idle core-seconds. The class model's serial steps (hierarchy, inference, slots,
+   structors, sizes, names: about 330 ms) after the statics (about 220 ms) are its critical path.
+3. **Seeded re-simplification after the stack stage** (`fd-opt`): up to 3 to 4 % on Godot, but the
+   simplifier's fixpoint is reached in visit order; it changes the output unless the rules are
+   shown to be confluent on what the stage changes.
+4. **Build profile**: `bench-max` (fat LTO, one codegen unit) is about 5 % faster than `release` on
+   sqlite; it costs every agent's build time.
+5. **The class-flow solve** (2.3 s on one thread on Godot, now beside the second pass): rounds in
+   parallel would change the result (section 7); a faster serial solve frees one core of the
+   second pass (about 0.2 s of wall time on Godot).
+6. **Memory latency in the IR**: what remains hot in the samples is reading instructions
+   (`Function::args`, `Op` tables) and binary searches spread over a dozen tables (3 % of the
+   samples): a denser instruction layout or per-function lookup tables, one at a time.
+
+## 7. The perf2 package (2026-11-23)
+
+The only agent running on the 6-core VM (load 1 to 3 outside the runs); `bench --jobs 6` through
+`tools/heavy -m 6G`; interleaved runs of `main` (5424fe3) and of the package's last commit.
+
+### The timeline before and after (Godot, `bench --profile`)
+
+| Section | before: start ms | wall ms | cores | after: start ms | wall ms | cores |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| discover | 0 | 1,218 | 3.65 | 0 | 1,206 | 3.65 |
+| schedule | 1,218 | 51 | 1.02 | 1,206 | 50 | 0.98 |
+| names, data statics, class model, string names | 1,269 | 1,086 | 3.05 | 1,255 | 1,058 | 3.20 |
+| class types (built by the first worker before) | | | | 2,314 | 16 | 1.02 |
+| bottom-up pass | 2,375 | 13,597 | 5.95 | 2,347 | 13,211 | 5.97 |
+| virtual call index and arguments | 15,972 | 18 | 0.90 | 15,558 | 25 | 0.89 |
+| return and kind demand (and known callers) | 15,989 | 375 | 1.00 | 15,583 | 62 | 0.95 |
+| class flow solve | 16,364 | 2,685 | 1.00 | | | |
+| second pass (after: beside the solve) | 19,060 | 3,454 | 5.95 | 15,645 | 4,201 | 5.96 |
+| workers dropped | 22,514 | 36 | 1.00 | 19,845 | 47 | 1.03 |
+| statistics, data index, structure merge, types.h, virtual callers | 22,550 | 788 | 1.0–2.4 | 19,892 | 482 | 2.62 |
+| end of the run | 23,338 | | | 20,374 | | |
+
+(`bench` without `--profile`: the totals below. node: the solve and the second pass 2.05 + 2.57 s
+→ 2.87 s together, the demand 145 → 37 ms; OpenTTD 318 + 373 ms → 436 ms.)
+
+### What changed and what it bought
+
+Every change keeps the export byte-identical (`scripts/export_diff.sh` on every x86-64 binary
+of `small/` and `bin/`, OpenTTD, ninja, node and Godot; see "Determinism" for the reference),
+and the class-flow changes were also compared on the solve's whole result (every assignment,
+field class and counter, `evaluations` included) on sqlite, cpp, OpenTTD, node and Godot.
+
+| Change | Where | What it bought (measured) |
+| --- | --- | --- |
+| Timeline with cores and resident memory per section (`bench --profile`), `unthread.trial`, `flow.*`, `rerun` phases, `report.py --callers` | fd-pipeline, fd-cli, scripts | the picture above |
+| The second pass beside the class-flow solve: the functions with a demand run at once as if the flow gave them nothing, those the solve gives a class run again after it (`rerun.rs`, PIPELINE.md); `Sink::replace` may come several times | fd-pipeline | Godot: solve + second pass 6.15 → 4.20 s of wall time (317 of 15,324 functions run twice); node 4.63 → 2.87 s |
+| The solve: a record's facts split into sources and sinks, one round of its local fixpoint when no local reads another, the parameters' pointee cells in dense arrays (CLASSES.md 14a); the same evaluations in the same order | fd-pipeline | node solve 2.05 → 1.65 s, Godot 2.6 → 2.3 s |
+| Return demand's fixpoints over the forwarding edges only, unsorted (monotone: the order changes the number of passes, not the result); one computation of the callers instead of two | fd-pipeline | Godot 375 → 50–62 ms of serial time |
+| `malloc_trim` after rebuilding a worker that processed a huge function; the analysis counters out of the per-function statistics the run keeps (776 → 496 bytes each) | fd-pipeline | Godot peak RSS 1.21–1.32 GB (second pass beside the solve) → 1.05–1.11 GB; main 1.25–1.30 GB in the same session |
+| `Op`'s properties in one small array each; `Function::args` reads one byte (inline operand count or pool) instead of matching the shape | fd-ir | process CPU −4 %: sqlite 1.48–1.50 → 1.42–1.43 s, OpenTTD 17.3–17.6 → 16.6–16.8 s |
+| `Cfg::compute` reads each block's successors once; the emitter's per-function table of shown operands and narrowed low parts; the flow evidence's locals by value in a dense table; one block lookup per operand in the condition blocks; no size check per instruction in `Uses::compute`; no string-run search outside the runs' span | fd-ir, fd-emit, fd-analysis, fd-structure, fd-data | sqlite process CPU 1.44–1.46 → 1.40–1.43 s |
+| The structure merge beside the statistics, the data index and the virtual callers' lines; its record scans, sorts and list merges on the pool (results put together in record order); the type records freed beside the declarations' text | fd-pipeline, fd-analysis | Godot end of the run 0.84 → 0.47 s |
+| The simplifier skips a common-subexpression run when every edit since the last one was a removal (`cse.rs`: such a run finds nothing) | fd-opt | 9 % of the runs on sqlite |
+| The class model's C types built before the function phase (15 ms), not by the first worker while the others wait | fd-pipeline | |
+| Determinism: a worker rebuilt after a huge function kept the second pass's inputs (below) | fd-pipeline | correctness |
+| Unlifted instructions by mnemonic counted once per function (the second pass counted its functions again) | fd-pipeline | statistics |
+
+### Measured before and after
+
+Interleaved `main` / package runs (`bench --jobs 6`; sqlite best of 10 per run):
+
+| Binary | total (s) | process CPU of the function phase (s) | peak RSS (MB) |
+| --- | --- | --- | --- |
+| `big/godot-win64.exe` | 23.24–23.64 → 19.72–19.88 | 103.6–104.6 → 100.6–101.8 | 1,250–1,296 → 1,052–1,110 |
+| `big/node` | 15.09–15.42 → 12.52–12.82 | 65.7–66.9 → 62.8–64.6 | 1,084–1,091 → 1,074–1,126 |
+| `big/openttd-msvc.exe` | 3.79–3.93 → 3.39–3.53 | 17.0–17.3 → 16.6–17.3 | 384–391 → 361–363 |
+| `bin/sqlite-gcc-O2` | 0.314–0.324 → 0.273–0.283 | 1.47–1.50 → 1.40–1.42 | 89–101 → 91–105 |
+
+The smaller binaries (`bench --repeat 5`, two alternating pairs, ms): `sqlite-gcc-O0` 258–261 →
+220–225, `-O3` 424–434 → 376–380, `sqlite-clang-O2` 375–381 → 331–358, `sqlite-pe-O2.exe`
+407–411 → 350, `lua-gcc-O2` 103–106 → 90–91, `lua-pe-O2.exe` 156–161 → 134–136, ninja 154–161 →
+141–144, `minigzip-gcc-O2` 26–28 → 26–27; the `small/` binaries 3 to 8 ms either way
+(`m-pe-O2.exe` 42–43 → 39–40). None is slower.
+
+### Targets
+
+| Target | Reached? |
+| --- | --- |
+| Godot total ≤ 17 s (stretch 14 s) | **No**: 19.7–19.9 s (23.2–23.6 before) |
+| Godot peak RSS ≤ 1.15 GB | **Yes**: 1.05–1.11 GB |
+| node ≤ 11.5 s | **No**: 12.5–12.8 s (15.1–15.4) |
+| OpenTTD ≤ 3.2 s | **No**: 3.39–3.53 s (3.79–3.93) |
+| `sqlite-gcc-O2` ≤ 0.30 s | **Yes**: 0.273–0.283 s |
+| No binary slower than `main` | **Yes** |
+
+What blocks the rest: the function phase runs at 5.9 to 6.0 cores busy and its CPU is flat (no
+phase above 9 %; the package took 3 to 4 % off it); most of the wall time won here came from the
+serial sections (6.1 → 4.2 s around the solve on Godot, 0.84 → 0.47 s at the end, 0.38 → 0.06 s
+of demand). What is left serial or under-used is the 2.2 s before the function phase (section 6,
+item 2) and the solve's one core. The second pass (section 6, item 1) is the largest single
+cost left.
+
+### Measured and not kept
+
+- Restarting the second pass after the expensive stages: the post-stack IR of Godot's functions
+  with a demand is 183 MB (result demand, virtual call arguments) + 103 MB (kinds only), and the
+  set is known only after the bottom-up pass (item 1 above).
+- Skipping second texts equal to the first: 223 of the 15,676 runs on Godot (1.4 %).
+- A change clock in the solve's local fixpoint (recompute a local only when a local or frame slot
+  it reads changed): no measurable gain (`flow.rounds` 1,242 → 1,243 ms on node).
+- Parallel rounds of the solve (every record of a round against the round before): the solve is
+  not monotone everywhere (a field's owner moves with its base's class, a lower bound gives way
+  to a derived class), so its result depends on the evaluation order; another order would give
+  other, equally defensible classes and change the output. Not made.
+- glibc's malloc tuned by environment (`MALLOC_TRIM_THRESHOLD_`, `MALLOC_MMAP_THRESHOLD_`): the
+  same peak as `malloc_trim` after huge functions, but 2 to 4 % slower on OpenTTD (every large
+  buffer mapped and unmapped); `malloc_trim` at the phase boundaries alone does not lower the
+  peak (it is inside the passes).
+
+### Determinism
+
+`main` is not deterministic: any two of five exports of Godot differ in 3 to 9 function files
+and `types.h` (node: one function and `types.h` in one comparison). `Worker::run` rebuilds a worker that
+processed a function of more than 100,000 IR instructions before the next function, and the
+second pass sets that function's virtual call arguments and class-flow values on the worker
+before calling `run`: the rebuild lost them, and the function was processed again without them;
+which function a thread had processed before depends on scheduling. `rebuild` keeps them now.
+The reference of the byte-identical comparisons is therefore `main` with that fix alone (four
+lines, `fd-pipeline/src/worker.rs`): it is deterministic (three Godot exports identical), and the
+package's exports are identical to it on every binary listed above, `--jobs 1` and `--jobs 6`
+alike on Godot; on the 17 binaries of `small/` and `bin/`, OpenTTD and ninja they are also
+identical to `main` itself.

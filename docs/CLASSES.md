@@ -733,6 +733,13 @@ slot, `fill(&p)` types `p`, and a setter's `this->m = v` types the field from th
 callers. Two classes meet as their nearest common ancestor through primary bases; unrelated
 classes give the lattice's top, no class.
 
+**The solve** runs on one thread beside the second pass (PIPELINE.md). Its cells: fields and
+globals in a hash map; what the parameters point to (`DerefIn`, `DerefOut`) in two arrays over
+each function's (slot, offset) list (`derefs`), with a map for the offsets beyond it; a record
+keeps the facts a local's class comes from apart from those saying where it goes, and a
+record without a local reading another local or the frame needs one round of its local
+fixpoint. None of this changes the order of the evaluations.
+
 **Unknown evidence leaves no class.** The solve runs to a fixpoint in rounds (a round
 evaluates the records whose inputs changed in the round before; a record's locals are a small
 local fixpoint over its loads and frame slots), then a second phase gives every value still

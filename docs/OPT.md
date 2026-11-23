@@ -95,7 +95,8 @@ round:  seed the worklist
         repeat:  drain the worklist (rules below, dead code)
                  control-flow phase   (when an edge changed or a block emptied)
                  parameter phase      (when an edge argument changed or a parameter lost its last use)
-                 conditions over parameters, common subexpressions (when anything changed since their last run)
+                 conditions over parameters, common subexpressions (when anything changed since their last run;
+                   common subexpressions not when every edit since was a removal: such a run finds nothing)
         until the worklist is empty and no phase is pending
 until a round changes nothing
 ```
@@ -605,8 +606,10 @@ Every rewrite is logged (`undo.rs`: edge targets and arguments, replaced operand
 instructions, parameters and blocks, instructions moved out of a block); taking a phase back
 replays the log backwards, keeping it turns the detached instructions into tombstones. So no
 function's tree gets more gotos (or, at as many, more labels) than without the pass, by
-construction; the price is one or two more structurings of the functions that have gotos.
-`structure` stays total and deterministic: every order is block or edge order.
+construction; the price is one or two more structurings of the functions that have gotos
+(phase `unthread.trial` of `bench --profile`; on godot 37,596 trials, 3.2 s of thread time,
+against 3.6 s for the 152,833 first structurings). `structure` stays total and deterministic:
+every order is block or edge order.
 
 ### Tests
 
