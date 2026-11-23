@@ -166,6 +166,9 @@ pub struct Worker {
     spare: Function,
     opt: OptScratch,
     analysis: AnalysisScratch,
+    /// What the analysis stages did to the current function (not kept with its statistics:
+    /// the run keeps those of every function).
+    analysis_stats: fd_analysis::AnalysisStats,
     facts: fd_analysis::Facts,
     frame_checker: FrameChecker,
     /// The optimized function, kept for the frame checker in verify mode.
@@ -249,6 +252,7 @@ impl Worker {
             spare: Function::new(&fd_x86::ISA),
             opt: OptScratch::new(),
             analysis: AnalysisScratch::new(),
+            analysis_stats: fd_analysis::AnalysisStats::default(),
             facts: fd_analysis::Facts::default(),
             frame_checker: FrameChecker::new(),
             optimized: Function::new(&fd_x86::ISA),
@@ -290,12 +294,33 @@ impl Worker {
         }
     }
 
-    /// A fresh worker that keeps the unlifted counts of this one.
+    /// A fresh worker that keeps the unlifted counts of this one, and the inputs the driver set
+    /// for the next function (`virtual_args`, `flow_values`: `run` rebuilds before processing
+    /// it, after a huge function; losing them made the second pass's texts depend on which
+    /// function the thread had processed before).
     fn rebuild(&mut self) {
         let mut carried = std::mem::take(&mut self.carried_unlifted);
         carried.extend_from_slice(self.lift.unlifted());
+        let virtual_args = std::mem::take(&mut self.virtual_args);
+        let flow_values = std::mem::take(&mut self.flow_values);
         *self = Worker::new();
         self.carried_unlifted = carried;
+        self.virtual_args = virtual_args;
+        self.flow_values = flow_values;
+    }
+
+    /// The worker's counts of unlifted instructions, to be put back with
+    /// [`restore_unlifted`](Self::restore_unlifted): a function processed again was counted by
+    /// its first run.
+    pub(crate) fn unlifted_counts(&self) -> Vec<(fd_x86::Mnemonic, u32)> {
+        let mut counts = self.carried_unlifted.clone();
+        counts.extend_from_slice(self.lift.unlifted());
+        counts
+    }
+
+    pub(crate) fn restore_unlifted(&mut self, counts: Vec<(fd_x86::Mnemonic, u32)>) {
+        self.carried_unlifted = counts;
+        self.lift.clear_unlifted();
     }
 
     /// Appends the instructions that became `Unknown` since this worker was created, per
@@ -324,6 +349,9 @@ impl Worker {
         let _t = fd_core::phase!("function");
         if self.oversized {
             self.rebuild();
+            // The buffers just freed are huge (and rare: a few dozen functions on godot).
+            let _t = fd_core::phase!("function.release");
+            crate::sys::release_free_memory();
         }
         let mut published = false;
         let outcome = {
@@ -547,7 +575,7 @@ impl Worker {
             }
         } else {
             let t = fd_core::phase!("structure.cfg");
-            if !self.analysis.take_cfg(&self.stats.analysis, &mut self.cfg) {
+            if !self.analysis.take_cfg(&self.analysis_stats, &mut self.cfg) {
                 self.cfg.compute(&self.func);
             }
             self.dom.compute(&self.func, &self.cfg);
@@ -706,10 +734,10 @@ impl Worker {
         }
         analyze_interface_stage(&mut self.func, abi, &ctx, &mut self.facts, &mut self.analysis, &mut stats);
         self.diagnostics.extend(self.facts.frame.diagnostics.iter().cloned());
-        self.stats.analysis = stats;
+        self.analysis_stats = stats;
         self.stats.analyzed_insts = stats.output_insts;
         self.stats.premises = self.facts.frame.premises;
-        self.stats.count_interface(&self.func, abi, &self.facts);
+        self.stats.count_interface(&self.func, abi, &self.facts, &stats);
         self.record_uses();
         drop(t);
         self.lap(clock, Stage::Analyze);

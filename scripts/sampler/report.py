@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Reports the samples of scripts/sampler/sampler.c (docs/PERF.md).
 
-usage: report.py BINARY SAMPLES [--top N] [--line] [--within FUNC] [--children FUNC]
+usage: report.py BINARY SAMPLES [--top N] [--line] [--within FUNC] [--children FUNC] [--callers FUNC]
 
 Each sample is a stack: the leaf address (or `lib` and the caller of a library function), then
 the return addresses. Addresses are symbolised with `addr2line -f -i -C` (inlined frames
@@ -13,7 +13,8 @@ has them). Prints, as a share of all samples:
 - inclusive: every function anywhere on the stack.
 
 --within FUNC keeps the samples whose stack has a function whose name contains FUNC;
---children FUNC adds, for those, the function called directly from its outermost occurrence.
+--children FUNC adds, for those, the function called directly from its outermost occurrence;
+--callers FUNC the function its outermost occurrence was called from (inlined frames count).
 """
 import argparse
 import collections
@@ -27,6 +28,7 @@ parser.add_argument('--top', type=int, default=30)
 parser.add_argument('--line', action='store_true')
 parser.add_argument('--within')
 parser.add_argument('--children')
+parser.add_argument('--callers')
 args = parser.parse_args()
 
 stacks = collections.Counter()
@@ -79,7 +81,7 @@ def frames(stack):
 
 
 total = sum(stacks.values())
-own, leaf, inclusive, children = (collections.Counter() for _ in range(4))
+own, leaf, inclusive, children, callers = (collections.Counter() for _ in range(5))
 kept = 0
 for stack, n in stacks.items():
     names = frames(stack)
@@ -98,11 +100,18 @@ for stack, n in stacks.items():
             while k > 0 and args.children in names[k - 1]:
                 k -= 1
             children[names[k - 1] if k > 0 else '(itself)'] += n
+    if args.callers:
+        hits = [k for k, f in enumerate(names) if args.callers in f]
+        if hits:
+            k = hits[-1]
+            callers[names[k + 1] if k + 1 < len(names) else '(none)'] += n
 
 print(f'{total} samples' + (f', {kept} within {args.within}' if args.within else ''))
 sections = [('self', own), ('leaf function', leaf), ('inclusive', inclusive)]
 if args.children:
     sections.insert(0, (f'called from {args.children}', children))
+if args.callers:
+    sections.insert(0, (f'callers of {args.callers}', callers))
 for title, counter in sections:
     print(f'--- {title}')
     for name, n in counter.most_common(args.top):

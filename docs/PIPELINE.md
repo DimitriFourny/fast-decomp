@@ -183,7 +183,12 @@ the mnemonics of the function's unknown effects, the text buffer and the diagnos
 one worker per pool thread, reused for every function, except that a worker which processed a
 function of more than 100,000 lifted IR instructions (`LARGE_FUNCTION`) is rebuilt before the next
 one: every buffer grows to the largest function a worker sees, and godot's few huge functions
-kept about 300 MB alive in the six workers. In steady state a worker allocates nothing
+kept about 300 MB alive in the six workers. Freeing them returns the memory to the thread's
+heap, not to the system, where it stayed resident for the rest of the run; so the rebuild
+also calls glibc's `malloc_trim` (`sys::release_free_memory`; 25 calls, 0.25 s of thread time
+on godot), which took godot's peak RSS from 1.21-1.32 GB to 1.10 GB. The rebuild keeps what the driver set
+for the next function (the second pass's virtual call arguments and class-flow values): losing
+them made a few texts of a whole run depend on scheduling (PERF.md section 7, "Determinism"). In steady state a worker allocates nothing
 per function on the fixture (asserted: 0 allocations); on the corpus, a second pass over all
 functions allocates 94 times for 1,646 functions on `sqlite-gcc-O2`, 193 for 2,188 on
 `sqlite-pe-O2.exe`, 74 for 561 on `m-pe-O2.exe`, nearly all in `Function::graph` of
@@ -345,17 +350,34 @@ function's first pass leaves a compact `FlowRecord` (its type stage's `Types::fl
 id; what reaches a parameter or the result that is no object is a bit per callee slot); after
 the bottom-up pass the records are solved once, serially, in rounds of a worklist
 (`classflow::solve`, with the callers-known rule of return demand, the virtual methods' slots
-and the class model), and the records are dropped. A function whose virtual calls' objects,
+and the class model), beside the second pass (below), and the records are dropped. A function
+whose virtual calls' objects,
 parameters or result get a class from it is processed again with `Worker::flow_values`
 (`TypeContext::flow`), together with its demands; the field classes go to the class layouts of
 `types.h` (pointer members). The counters are the `class flow:` line of the statistics
 (`class_flow` in `--json`).
 
-The second pass hands the functions to the pool's threads longest first (by the first pass's
-time; each thread takes the next one), so that the slowest functions do not end up together at
-the end; the results are indexed by position, so the order changes nothing. On godot it
-reprocesses 10,731 functions, about 14 % of the function phase's thread time: they are larger
-than average. Caching their analysed IR instead was ruled out by memory (several hundred MB).
+**The second pass beside the solve** (`rerun.rs`). The demands and the virtual calls'
+arguments are known when the bottom-up pass ends; the flow's values only once it is solved
+(2.3 s on one thread on godot). So the solve runs on one pool thread while the others process
+the functions with a demand at once, as if the flow gave them nothing; a function the solve
+then gives a class is queued again and processed with it (by the thread that finds it, after
+its first run), and the functions only the flow sends are queued when it ends. Every text is a
+function of (function, demand, flow values), so each function's last text is the one a pass
+after the solve gives, for any thread count; `Sink::replace` may therefore come more than once
+per function (the last one wins). On godot 15,324 functions are processed again, 317 of them
+twice (their first run's flow was empty and the solve gave them a class); 3.0 s (the demand
+records, the solve) + 3.5 s (the second pass) became 4.2 s.
+
+The functions go to the threads longest first (by the first pass's time; each thread takes the
+next one), so that the slowest functions do not end up together at the end; the results are
+kept by function, so the order changes nothing. On godot the second pass is about a fifth of
+the function phase's thread time: the functions are larger than average. Keeping their
+analysed IR to restart after the expensive stages was measured and ruled out: which functions
+come back is known only after the bottom-up pass (every caller, the whole-program solve), a
+first-pass predictor would keep far more than it saves (62,317 `likely` results for 7,800 return
+demand reruns on godot; 115,598 functions whose record could get a class from the flow, 4,991
+that do), and the post-stack IR of the functions with a demand alone is 290 MB on godot.
 
 ## Runs and sinks (`run.rs`, `sink.rs`)
 
@@ -370,16 +392,19 @@ stats go to a preallocated per-function cell. After the pool is done, the record
 address order, diagnostics are sorted by function (stable: one function's diagnostics keep their
 order). A run over every function then merges the per-function data uses (kept in write-once
 cells) into the `DataIndex`, stores it in the session and gives it to `Sink::data`; then the
-sink's `finish` gets every function in address order. The order of the end of a run keeps its
-memory peak low: after return demand the workers and the demand records are dropped, the
-per-function statistics are summed (their records go), the data index is built (the data uses
-go), and only then are the structures merged (godot: peak RSS 1.34 GB before, 0.96 GB after).
+sink's `finish` gets every function in address order. After the second pass the workers and
+the demand records are dropped; then the structure merge (`unify`, its scans and sorts on the
+pool, then the declarations' text while the type records are freed) runs on one thread beside
+the rest on the others: the per-function statistics are summed (their records go), the data
+index is built (the data uses go) and the virtual callers' header lines are computed (applied
+with `Sink::annotate` afterwards, in address order). On godot that end took 0.84 s one after
+the other and takes 0.47 s; its memory stays below the second pass's peak.
 
 `Sink::annotate(session, entry, lines)` (after `types`, before `finish`) adds header lines known
 only at the end (a method's virtual callers): `DirSink` rewrites the file, `FileSink` splices them
 while copying, `MemorySink` keeps the new text. `Sink`: `start(session, functions, workers)`, `function(worker, entry, text)` (concurrent, any
-order), `replace(worker, entry, text, old_len)` (return demand's second texts, after every
-`function` call), `data(session, index) -> bytes` (default: nothing), `types(session,
+order), `replace(worker, entry, text, old_len)` (the second pass's texts, after every `function`
+call; possibly several per function, one after the other: the last one wins), `data(session, index) -> bytes` (default: nothing), `types(session,
 declarations)` (the merged structure declarations of the image, once, after `data` and before
 `finish`; TYPES.md), `finish(session, entries, diagnostics) -> bytes`. `DirSink` rewrites the
 file, `FileSink` and `MemorySink` keep the second text in a second table that wins, `NullSink`
@@ -503,7 +528,9 @@ the name table), return
 demand's second pass (part of the function phase) and the structure merge; `total()` adds them
 (it left the statics and the merge out before). With the phase timers on (`fast-decomp bench
 --profile`, [PERF.md](PERF.md)) it also records the resident memory at points of the run
-(`RunStats::memory`).
+(`RunStats::memory`) and the run's wall-clock timeline (`RunStats::timeline`: discovery, then
+each section of the run with its wall and CPU time, the cores it kept busy and the most
+resident memory seen in it, sampled every 10 ms).
 
 Measured (`fast-decomp bench --jobs 6`, shared 6-core VM under load from other agents, so upper
 bounds; full table in [STATUS.md](STATUS.md)): the driver is 0.1–0.4 % of the thread time.

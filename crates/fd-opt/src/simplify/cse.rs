@@ -5,6 +5,13 @@
 //! table needs no scopes: an entry that does not dominate the current instruction belongs to a
 //! subtree the walk has left for good, so it is simply overwritten.
 //!
+//! After a run no two remaining instructions of equal key are in a dominance relation: the
+//! later one was visited with the earlier one in the table (nothing between them in the walk
+//! can displace it: what lies between is dominated by it and was merged into it), and a
+//! replacement's users come after it in the walk. So until an edit other than a removal (a
+//! new or rewritten instruction, an operand replaced, a moved instruction, a changed graph),
+//! another run would find nothing: the simplifier skips it (`SimplifyScratch::cse_clean`).
+//!
 //! What is merged: instructions with the same operation, kind, lane, type, aux word (or
 //! constant, or shuffle table) and operands; the operands of commutative *integer* operations
 //! in either order. Float operations are never commuted (the NaN a float operation returns
@@ -147,5 +154,6 @@ impl Simplifier<'_> {
         }
         self.s.cse = table;
         self.s.cse_at = self.s.edits;
+        self.s.cse_clean = true;
     }
 }

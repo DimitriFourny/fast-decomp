@@ -50,6 +50,7 @@ dependencies = [
  "fd-libdata",
  "fd-opt",
  "fd-x86",
+ "rayon",
 ]
 
 [[package]]
@@ -185,6 +186,7 @@ dependencies = [
  "fd-x86",
  "gimli",
  "iced-x86",
+ "libc",
  "rayon",
  "rustc-hash",
 ]

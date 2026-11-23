@@ -184,7 +184,6 @@ pub fn unthread_structured(
                    dom: &mut DomTree,
                    regions: &mut Regions,
                    st: &mut StructureScratch| {
-        let _t = fd_core::phase!("unthread.structure");
         cfg.compute(func);
         dom.compute(func, cfg);
         structure(func, cfg, dom, regions, st);
@@ -193,7 +192,9 @@ pub fn unthread_structured(
     };
     scratch.split.copied.clear();
     scratch.split.copy_ranges.clear();
+    let t = fd_core::phase!("unthread.structure");
     let mut best = compute(func, cfg, dom, regions, structure_scratch);
+    drop(t);
     let mut stats = UnthreadStats::default();
     if best.0 == 0 {
         return stats;
@@ -202,6 +203,8 @@ pub fn unthread_structured(
     core::mem::swap(cfg, &mut scratch.cfg);
     core::mem::swap(dom, &mut scratch.dom);
     scratch.graph_current = true;
+    // `cfg` and `dom` describe `func` (else they are computed again at the end).
+    let mut current = false;
     // Phase A: merges and redirects, of what the jumps C prints as `goto` go to.
     scratch.focus.reset(func.num_blocks());
     for block in func.blocks() {
@@ -216,8 +219,12 @@ pub fn unthread_structured(
     scratch.use_focus = false;
     scratch.graph_current = false;
     if !scratch.log.is_empty() {
-        let after = compute(func, cfg, dom, &mut scratch.regions, structure_scratch);
-        if after < best {
+        let after = {
+            let _t = fd_core::phase!("unthread.trial");
+            compute(func, cfg, dom, &mut scratch.regions, structure_scratch)
+        };
+        current = after < best;
+        if current {
             scratch.log.commit(func);
             core::mem::swap(regions, &mut scratch.regions);
             best = after;
@@ -245,8 +252,12 @@ pub fn unthread_structured(
         if copies == 0 {
             break;
         }
-        let after = compute(func, cfg, dom, &mut scratch.regions, structure_scratch);
-        if after >= best {
+        let after = {
+            let _t = fd_core::phase!("unthread.trial");
+            compute(func, cfg, dom, &mut scratch.regions, structure_scratch)
+        };
+        current = after < best;
+        if !current {
             scratch.log.undo(func);
             scratch.split.drop_last(copies as usize);
             break;
@@ -257,8 +268,10 @@ pub fn unthread_structured(
         budget = round_budget;
         stats.split += copies;
     }
-    cfg.compute(func);
-    dom.compute(func, cfg);
+    if !current {
+        cfg.compute(func);
+        dom.compute(func, cfg);
+    }
     stats
 }
 

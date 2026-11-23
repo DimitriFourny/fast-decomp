@@ -59,9 +59,10 @@ pub trait Sink: Sync {
     /// `start`). Calls come concurrently, in any order.
     fn function(&self, worker: usize, entry: &Entry<'_>, text: &str) -> io::Result<()>;
 
-    /// A second text for a function already delivered (return demand changed its result), which
-    /// replaces the first; `old_len` is the length of the first. Calls come after every
-    /// [`function`](Self::function) call, concurrently, at most once per function.
+    /// A second text for a function already delivered (its demand or the class flow changed
+    /// it), which replaces the text it had; `old_len` is that text's length. Calls come after
+    /// every [`function`](Self::function) call, concurrently; a function may get several, one
+    /// after the other: the last one is its text.
     fn replace(&self, worker: usize, entry: &Entry<'_>, text: &str, old_len: u64) -> io::Result<()>;
 
     /// Called once after the function phase of a run over every function, before
@@ -148,7 +149,9 @@ impl Sink for NullSink {
 #[derive(Default)]
 pub struct MemorySink {
     texts: Vec<OnceLock<String>>,
-    /// Second texts (`Sink::replace`), which win.
+    /// Second texts (`Sink::replace`), which win: during the run in `latest`, after it (the
+    /// first call with `&mut self`) in `replaced`.
+    latest: Vec<Mutex<Option<String>>>,
     replaced: Vec<OnceLock<String>>,
     order: Vec<FuncId>,
     declarations: String,
@@ -187,11 +190,21 @@ impl MemorySink {
     pub fn concatenated(&self) -> String {
         self.texts().map(|(_, text)| text).collect()
     }
+
+    /// Moves the second texts of the run where `text` reads them.
+    fn settle(&mut self) {
+        for (i, latest) in std::mem::take(&mut self.latest).into_iter().enumerate() {
+            if let Some(text) = latest.into_inner().unwrap_or_else(|e| e.into_inner()) {
+                self.replaced[i] = OnceLock::from(text);
+            }
+        }
+    }
 }
 
 impl Sink for MemorySink {
     fn start(&mut self, session: &Session, functions: &[FuncId], _: usize) -> io::Result<()> {
         self.texts = (0..session.program().num_functions()).map(|_| OnceLock::new()).collect();
+        self.latest = (0..session.program().num_functions()).map(|_| Mutex::new(None)).collect();
         self.replaced = (0..session.program().num_functions()).map(|_| OnceLock::new()).collect();
         self.order = functions.to_vec();
         Ok(())
@@ -203,8 +216,13 @@ impl Sink for MemorySink {
     }
 
     fn replace(&self, _: usize, entry: &Entry<'_>, text: &str, _: u64) -> io::Result<()> {
-        let _ = self.replaced[entry.id.index()].set(text.to_string());
+        *self.latest[entry.id.index()].lock().unwrap_or_else(|e| e.into_inner()) = Some(text.to_string());
         Ok(())
+    }
+
+    fn data(&mut self, _: &Session, _: &fd_data::DataIndex) -> io::Result<u64> {
+        self.settle();
+        Ok(0)
     }
 
     fn inline_declarations(&self) -> bool {
@@ -212,11 +230,13 @@ impl Sink for MemorySink {
     }
 
     fn types(&mut self, _: &Session, declarations: &str) -> io::Result<()> {
+        self.settle();
         self.declarations = declarations.to_string();
         Ok(())
     }
 
     fn annotate(&mut self, _: &Session, entry: &Entry<'_>, lines: &str) -> io::Result<()> {
+        self.settle();
         if let Some(text) = self.text(entry.id) {
             let new = with_header_lines(text, lines);
             self.replaced[entry.id.index()] = OnceLock::from(new);
@@ -225,6 +245,7 @@ impl Sink for MemorySink {
     }
 
     fn finish(&mut self, _: &Session, _: &[Entry<'_>], _: &[(FuncId, Diagnostic)]) -> io::Result<u64> {
+        self.settle();
         let ids = (0..self.texts.len() as u32).map(FuncId::from_u32);
         Ok(ids.filter_map(|id| self.text(id)).map(|t| t.len() as u64).sum())
     }
@@ -398,8 +419,8 @@ pub struct FileSink {
     spools: Vec<Mutex<Spool>>,
     /// Per function: (worker, offset in its spool, length).
     places: Vec<OnceLock<(u32, u64, u64)>>,
-    /// Where the second texts (`Sink::replace`) are, which win.
-    replaced: Vec<OnceLock<(u32, u64, u64)>>,
+    /// Where the second texts (`Sink::replace`) are, which win (the last one of a function).
+    replaced: Vec<Mutex<Option<(u32, u64, u64)>>>,
     /// The structure declarations, written after the prelude.
     declarations: String,
     /// `globals.h` was written next to the file (`Sink::data`): the file includes it.
@@ -443,7 +464,7 @@ impl Sink for FileSink {
             .map(|w| Mutex::new(Spool { path: self.spool_path(w), file: None, len: 0 }))
             .collect();
         self.places = (0..session.program().num_functions()).map(|_| OnceLock::new()).collect();
-        self.replaced = (0..session.program().num_functions()).map(|_| OnceLock::new()).collect();
+        self.replaced = (0..session.program().num_functions()).map(|_| Mutex::new(None)).collect();
         Ok(())
     }
 
@@ -455,7 +476,7 @@ impl Sink for FileSink {
 
     fn replace(&self, worker: usize, entry: &Entry<'_>, text: &str, _: u64) -> io::Result<()> {
         let place = self.spool(worker, text)?;
-        let _ = self.replaced[entry.id.index()].set(place);
+        *self.replaced[entry.id.index()].lock().unwrap_or_else(|e| e.into_inner()) = Some(place);
         Ok(())
     }
 
@@ -519,8 +540,9 @@ impl Sink for FileSink {
         let mut buffer = Vec::new();
         self.annotations.sort_unstable_by_key(|a| a.0);
         for f in functions {
-            let place = self.replaced[f.id.index()].get().or_else(|| self.places[f.id.index()].get());
-            let Some(&(worker, offset, len)) = place else { continue };
+            let replaced = *self.replaced[f.id.index()].get_mut().unwrap_or_else(|e| e.into_inner());
+            let place = replaced.or_else(|| self.places[f.id.index()].get().copied());
+            let Some((worker, offset, len)) = place else { continue };
             let Some(reader) = readers.get_mut(worker as usize).and_then(Option::as_mut) else { continue };
             reader.seek(SeekFrom::Start(offset))?;
             buffer.resize(len as usize, 0);

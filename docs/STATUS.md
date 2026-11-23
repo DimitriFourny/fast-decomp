@@ -26,50 +26,53 @@ simplification with the image's read-only memory as constants (`optimize_with`, 
 analysis (`fd-analysis`: stack frame, function interface, re-simplifications; types and
 structures, TYPES.md; the summary is published here) → data scan (`fd-data`) → structuring →
 **C text** (`fd-emit`, with the interface's parameters, call arguments and results and the type
-stage's pointer, float and structure types) under a comment header; then return demand redoes
-the texts of the functions whose `likely` result no caller uses, the structures of all functions
-are merged (`types.h`) and the data index is built (`strings.tsv`, `globals.h`, ...; with the
-class model, `classes.tsv` and `methods.tsv`).
+stage's pointer, float and structure types) under a comment header; then the second pass redoes
+the texts of the functions whose demand (a `likely` result no caller uses, kinds the callers
+show), virtual calls' arguments or class flow change them, beside the class-flow solve; the
+structures of all functions are merged (`types.h`) beside the data index (`strings.tsv`,
+`globals.h`, ...; with the class model, `classes.tsv` and `methods.tsv`).
 "emit" below is the header plus `fd_emit::emit`. Machine: the shared 6-core development VM. The
-tables below were regenerated on 2026-11-22 on the classes branch (load average 0.5 to 1.5); the
-function headers gained the class model's lines (Godot's C text +11.6 MB) and "Total" its build
-(Godot 0.56 s, node 0.38 s, OpenTTD 55 ms). The previous tables were measured under load (load
-average 4 to 7: times about 1.5 times the quiet machine's).
+tables below were regenerated on 2026-11-23 on the perf2 branch, the only agent running (load
+average 1 to 3); against `main` before it, interleaved runs: Godot total 23.2–23.6 s → 19.7–19.9
+s, node 15.1–15.4 → 12.5–12.8 s, OpenTTD 3.79–3.93 → 3.39–3.53 s, `sqlite-gcc-O2` 0.314–0.324 →
+0.273–0.283 s (PERF.md section 7). The unlifted mnemonics now count each function once (they
+counted the functions of the second pass twice), and Godot's structure counts are those of the
+deterministic second pass (PERF.md section 7, "Determinism").
 
 <!-- status:begin -->
 Speed (`fast-decomp bench --json --jobs 6`, one run each; times in ms, wall unless noted):
 
 | Binary | Functions | Instructions | Load | Discover | Functions phase | Total | lift / optimize / analyze / types / data / structure / emit (thread ms) | Driver (thread ms) | Functions/s | M insns/s | Peak RSS |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: |
-| `small/m-gcc-O2` | 34 | 697 | 0.2 | 3.7 | 3.1 | 7.8 | 1.8 / 1.8 / 2.3 / 0.5 / 0.1 / 0.5 / 1.7 | 0.3 | 10,983 | 0.23 | 12 MB |
-| `small/m-pe-O2.exe` | 561 | 41,053 | 0.2 | 13.5 | 35.5 | 50.6 | 16.2 / 50.4 / 51.7 / 13.3 / 2.1 / 16.6 / 52.0 | 2.9 | 15,806 | 1.16 | 32 MB |
-| `small/cpp-gcc-O2` | 67 | 1,669 | 0.1 | 3.8 | 7.2 | 11.8 | 2.7 / 5.8 / 4.7 / 1.4 / 0.2 / 3.0 / 3.5 | 0.5 | 9,307 | 0.23 | 15 MB |
-| `bin/sqlite-gcc-O2` | 1,646 | 214,508 | 0.8 | 18.1 | 292.3 | 322.8 | 84.6 / 341.1 / 337.5 / 125.2 / 15.9 / 206.1 / 328.2 | 15.2 | 5,631 | 0.73 | 87 MB |
-| `bin/sqlite-clang-O2` | 1,640 | 254,272 | 0.9 | 15.4 | 355.6 | 384.7 | 89.5 / 373.7 / 371.4 / 138.8 / 17.6 / 222.4 / 352.7 | 14.9 | 4,612 | 0.72 | 89 MB |
-| `bin/sqlite-pe-O2.exe` | 2,188 | 292,786 | 1.3 | 31.4 | 383.6 | 429.6 | 111.3 / 432.8 / 417.4 / 150.0 / 19.0 / 245.6 / 407.6 | 18.7 | 5,703 | 0.76 | 100 MB |
-| `bin/lua-gcc-O2` | 778 | 44,998 | 0.4 | 14.4 | 98.7 | 117.0 | 23.1 / 76.4 / 86.1 / 30.5 / 3.9 / 52.5 / 85.9 | 10.3 | 7,881 | 0.46 | 35 MB |
-| `bin/lua-pe-O2.exe` | 1,338 | 103,009 | 0.2 | 30.5 | 137.4 | 172.7 | 46.0 / 145.0 / 150.2 / 49.3 / 6.6 / 72.7 / 150.3 | 9.3 | 9,737 | 0.75 | 49 MB |
-| `bin/minigzip-gcc-O2` | 172 | 14,215 | 0.2 | 5.0 | 26.0 | 32.7 | 7.2 / 23.5 / 27.3 / 8.7 / 1.2 / 12.0 / 25.8 | 5.3 | 6,615 | 0.55 | 23 MB |
-| `big/godot-win64.exe` | 137,813 | 19,373,159 | 29.9 | 1,114 | 19,588 | 22,507 | 6,749 / 21,260 / 22,481 / 8,785 / 1,290 / 11,004 / 24,189 | 1,601 | 7,035 | 0.99 | 1,244 MB |
-| `big/node` | 104,144 | 10,045,299 | 69.7 | 857.0 | 12,666 | 14,738 | 3,901 / 13,378 / 15,418 / 5,922 / 719.3 / 6,717 / 15,665 | 1,062 | 8,222 | 0.79 | 1,017 MB |
-| `big/openttd-msvc.exe` | 112,712 | 2,724,539 | 20.3 | 319.5 | 3,254 | 3,859 | 1,205 / 3,390 / 4,414 / 1,564 / 207.3 / 1,249 / 4,000 | 605.9 | 34,642 | 0.84 | 387 MB |
+| `small/m-gcc-O2` | 34 | 697 | 0.1 | 3.3 | 2.8 | 6.7 | 0.8 / 1.7 / 2.0 / 0.6 / 0.1 / 0.5 / 2.2 | 0.7 | 12,025 | 0.25 | 12 MB |
+| `small/m-pe-O2.exe` | 561 | 41,053 | 0.1 | 12.8 | 38.6 | 53.2 | 22.7 / 48.4 / 50.0 / 15.1 / 1.8 / 21.4 / 62.5 | 3.2 | 14,535 | 1.06 | 32 MB |
+| `small/cpp-gcc-O2` | 67 | 1,669 | 0.1 | 4.1 | 6.8 | 11.8 | 3.2 / 3.9 / 4.5 / 1.4 / 0.2 / 2.1 / 3.8 | 0.6 | 9,920 | 0.25 | 15 MB |
+| `bin/sqlite-gcc-O2` | 1,646 | 214,508 | 0.8 | 20.3 | 270.5 | 305.0 | 87.7 / 332.1 / 326.8 / 121.7 / 14.7 / 196.8 / 328.1 | 18.4 | 6,086 | 0.79 | 88 MB |
+| `bin/sqlite-clang-O2` | 1,640 | 254,272 | 0.7 | 16.1 | 341.3 | 369.3 | 104.0 / 387.0 / 371.4 / 135.5 / 16.5 / 207.2 / 370.4 | 25.2 | 4,805 | 0.74 | 85 MB |
+| `bin/sqlite-pe-O2.exe` | 2,188 | 292,786 | 0.4 | 30.9 | 348.6 | 392.2 | 116.5 / 413.5 / 402.3 / 145.0 / 17.4 / 235.3 / 413.0 | 21.5 | 6,277 | 0.84 | 103 MB |
+| `bin/lua-gcc-O2` | 778 | 44,998 | 0.5 | 15.3 | 83.4 | 102.4 | 25.3 / 72.8 / 85.3 / 30.1 / 3.7 / 48.9 / 85.5 | 8.4 | 9,324 | 0.54 | 35 MB |
+| `bin/lua-pe-O2.exe` | 1,338 | 103,009 | 0.2 | 29.1 | 133.5 | 167.1 | 46.1 / 143.5 / 152.2 / 53.8 / 6.1 / 76.7 / 173.2 | 11.5 | 10,021 | 0.77 | 49 MB |
+| `bin/minigzip-gcc-O2` | 172 | 14,215 | 0.2 | 5.4 | 24.1 | 31.3 | 7.8 / 24.2 / 24.7 / 7.6 / 1.0 / 11.4 / 22.6 | 1.7 | 7,150 | 0.59 | 24 MB |
+| `big/godot-win64.exe` | 137,813 | 19,373,159 | 34.8 | 1,132 | 17,028 | 19,703 | 7,313 / 21,322 / 22,105 / 8,654 / 1,226 / 10,946 / 24,722 | 1,946 | 8,093 | 1.14 | 1,084 MB |
+| `big/node` | 104,144 | 10,045,299 | 71.5 | 927.6 | 10,768 | 12,805 | 4,103 / 13,047 / 14,816 / 5,691 / 650.7 / 6,466 / 15,707 | 1,205 | 9,672 | 0.93 | 1,109 MB |
+| `big/openttd-msvc.exe` | 112,712 | 2,724,539 | 21.3 | 377.5 | 2,967 | 3,564 | 1,333 / 3,383 / 4,369 / 1,579 / 194.2 / 1,234 / 4,143 | 683.4 | 37,986 | 0.92 | 363 MB |
 
 Not understood (counts over all functions):
 
 | Binary | Unlifted instructions | Top mnemonics | Unresolved indirect jumps | Unknown block ends | Unproven jump tables | C gotos | Labels | Internal errors |
 | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `small/m-gcc-O2` | 0 | - | 0 | 0 | 0 | 0 | 0 | 0 |
-| `small/m-pe-O2.exe` | 1,897 | fld 579, fstp 486, fmul 327, fxch 319, fadd 214 | 0 | 0 | 0 | 210 | 119 | 0 |
+| `small/m-pe-O2.exe` | 1,897 | fld 446, fstp 406, fxch 241, fmul 198, fadd 124 | 0 | 0 | 0 | 210 | 119 | 0 |
 | `small/cpp-gcc-O2` | 0 | - | 0 | 0 | 0 | 53 | 28 | 0 |
 | `bin/sqlite-gcc-O2` | 0 | - | 0 | 0 | 0 | 4,119 | 1,891 | 0 |
 | `bin/sqlite-clang-O2` | 0 | - | 0 | 0 | 0 | 3,541 | 1,671 | 0 |
-| `bin/sqlite-pe-O2.exe` | 1,897 | fld 579, fstp 486, fmul 327, fxch 319, fadd 214 | 1 | 0 | 0 | 3,759 | 1,782 | 0 |
+| `bin/sqlite-pe-O2.exe` | 1,897 | fld 446, fstp 406, fxch 241, fmul 198, fadd 124 | 1 | 0 | 0 | 3,759 | 1,782 | 0 |
 | `bin/lua-gcc-O2` | 23 | fld 8, fstp 7, fnstsw 4, fprem 4 | 0 | 0 | 5 | 930 | 246 | 0 |
-| `bin/lua-pe-O2.exe` | 2,442 | fld 783, fstp 670, fxch 365, fmul 353, fadd 227 | 4 | 0 | 30 | 2,616 | 471 | 0 |
+| `bin/lua-pe-O2.exe` | 2,442 | fld 615, fstp 556, fxch 287, fmul 224, fadd 137 | 4 | 0 | 30 | 2,616 | 471 | 0 |
 | `bin/minigzip-gcc-O2` | 0 | - | 0 | 0 | 0 | 283 | 117 | 0 |
-| `big/godot-win64.exe` | 3,491 | fstp 863, fld 727, movq 492, fnstsw 291, fprem 263 | 33 | 0 | 199 | 167,923 | 73,061 | 0 |
-| `big/node` | 105,689 | vpclmulqdq 35982, vpxorq 33048, vaesenc 30712, vbroadcastf64x2 13728, vpternlogq 12493 | 1,032 | 1 | 572 | 96,735 | 46,359 | 0 |
-| `big/openttd-msvc.exe` | 19 | pcmpistri 10, vpermd 3, fld 2, fnclex 2, fstp 2 | 11 | 1 | 78 | 8,327 | 4,893 | 0 |
+| `big/godot-win64.exe` | 3,491 | fstp 704, fld 589, movq 462, paddw 262, fnstsw 240 | 33 | 0 | 199 | 167,923 | 73,061 | 0 |
+| `big/node` | 105,689 | vpclmulqdq 18193, vpxorq 16832, vaesenc 15631, vbroadcastf64x2 6864, vpternlogq 6325 | 1,032 | 1 | 572 | 96,735 | 46,359 | 0 |
+| `big/openttd-msvc.exe` | 19 | pcmpistri 5, vpermd 3, fld 2, fnclex 2, fstp 2 | 11 | 1 | 78 | 8,327 | 4,893 | 0 |
 
 Interfaces (`fd-analysis` interface stage; IR sizes per machine instruction):
 
@@ -93,58 +96,58 @@ Types (`fd-analysis` type stage and the whole-program structure merge, TYPES.md)
 | Binary | Pointer / float / signed values | Conflicts | Structure views (adopted / library) | View fields | Tags → structures | Merged fields | Merges refused | Merge (ms) |
 | --- | --- | ---: | --- | ---: | --- | ---: | ---: | ---: |
 | `small/m-gcc-O2` | 86 / 19 / 33 | 1 | 5 (2 / 0) | 6 | 4 → 1 | 3 | 0 | 0.0 |
-| `small/m-pe-O2.exe` | 1,530 / 2,016 / 810 | 229 | 174 (1 / 17) | 336 | 161 → 158 | 333 | 0 | 0.1 |
-| `small/cpp-gcc-O2` | 418 / 17 / 88 | 1 | 41 (12 / 2) | 60 | 27 → 26 | 58 | 0 | 0.0 |
-| `bin/sqlite-gcc-O2` | 60,292 / 238 / 8,820 | 42 | 9,169 (4,410 / 20) | 18,105 | 6,946 → 3,738 | 9,257 | 745 | 7.1 |
-| `bin/sqlite-clang-O2` | 72,331 / 474 / 10,482 | 97 | 9,124 (4,287 / 20) | 20,686 | 7,217 → 3,695 | 9,888 | 921 | 8.5 |
-| `bin/sqlite-pe-O2.exe` | 70,643 / 2,389 / 11,111 | 265 | 8,717 (3,931 / 33) | 20,914 | 7,112 → 3,598 | 9,833 | 741 | 7.5 |
-| `bin/lua-gcc-O2` | 9,454 / 393 / 1,520 | 84 | 1,925 (1,038 / 107) | 2,798 | 1,249 → 453 | 1,297 | 423 | 1.4 |
-| `bin/lua-pe-O2.exe` | 14,501 / 2,354 / 3,289 | 336 | 2,238 (1,013 / 118) | 3,730 | 1,610 → 752 | 1,880 | 260 | 1.5 |
-| `bin/minigzip-gcc-O2` | 3,474 / 0 / 265 | 5 | 221 (92 / 20) | 985 | 184 → 78 | 508 | 22 | 0.3 |
-| `big/godot-win64.exe` | 3,790,382 / 373,112 / 334,726 | 11,155 | 532,021 (224,535 / 10,479) | 965,650 | 293,805 → 237,696 | 657,551 | 23,904 | 513.9 |
-| `big/node` | 2,875,551 / 29,854 / 215,527 | 10,939 | 327,462 (145,003 / 1,254) | 654,746 | 226,054 → 152,181 | 426,075 | 33,065 | 341.0 |
-| `big/openttd-msvc.exe` | 657,632 / 2,763 / 41,396 | 1,004 | 98,075 (36,644 / 519) | 214,237 | 66,841 → 54,392 | 153,936 | 3,690 | 89.0 |
+| `small/m-pe-O2.exe` | 1,530 / 2,016 / 810 | 229 | 174 (1 / 17) | 336 | 161 → 158 | 333 | 0 | 0.2 |
+| `small/cpp-gcc-O2` | 418 / 17 / 88 | 1 | 41 (12 / 2) | 60 | 27 → 26 | 58 | 0 | 0.1 |
+| `bin/sqlite-gcc-O2` | 60,292 / 238 / 8,820 | 42 | 9,169 (4,410 / 20) | 18,105 | 6,946 → 3,738 | 9,257 | 745 | 9.2 |
+| `bin/sqlite-clang-O2` | 72,331 / 474 / 10,482 | 97 | 9,124 (4,287 / 20) | 20,686 | 7,217 → 3,695 | 9,888 | 921 | 8.4 |
+| `bin/sqlite-pe-O2.exe` | 70,643 / 2,389 / 11,111 | 265 | 8,717 (3,931 / 33) | 20,914 | 7,112 → 3,598 | 9,833 | 741 | 8.9 |
+| `bin/lua-gcc-O2` | 9,454 / 393 / 1,520 | 84 | 1,925 (1,038 / 107) | 2,798 | 1,249 → 453 | 1,297 | 423 | 1.7 |
+| `bin/lua-pe-O2.exe` | 14,501 / 2,354 / 3,289 | 336 | 2,238 (1,013 / 118) | 3,730 | 1,610 → 752 | 1,880 | 260 | 2.3 |
+| `bin/minigzip-gcc-O2` | 3,474 / 0 / 265 | 5 | 221 (92 / 20) | 985 | 184 → 78 | 508 | 22 | 0.5 |
+| `big/godot-win64.exe` | 3,790,382 / 373,112 / 334,726 | 11,155 | 532,027 (224,456 / 10,479) | 965,656 | 293,805 → 237,702 | 657,651 | 23,923 | 434.6 |
+| `big/node` | 2,875,552 / 29,854 / 215,527 | 10,939 | 327,463 (144,956 / 1,254) | 654,746 | 226,054 → 152,177 | 426,074 | 33,074 | 331.2 |
+| `big/openttd-msvc.exe` | 657,632 / 2,763 / 41,396 | 1,004 | 98,075 (36,644 / 519) | 214,237 | 66,841 → 54,392 | 153,936 | 3,690 | 83.5 |
 
 Data (`fd-data`: constant memory folded by the simplifier, the program's data index, DATA.md):
 
 | Binary | Loads folded | Calls made direct | Strings referenced / scanned | Globals | Vtables (RTTI / installed) | Vtable entries | Xrefs | Index (ms) |
 | --- | ---: | ---: | --- | ---: | --- | ---: | ---: | ---: |
-| `small/m-gcc-O2` | 11 | 0 | 11 / 1 | 5 | 0 (0 / 0) | 0 | 56 | 1.1 |
-| `small/m-pe-O2.exe` | 1,088 | 1 | 11 / 85 | 95 | 0 (0 / 0) | 0 | 689 | 1.6 |
-| `small/cpp-gcc-O2` | 5 | 0 | 9 / 5 | 5 | 2 (2 / 2) | 8 | 125 | 0.7 |
-| `bin/sqlite-gcc-O2` | 308 | 0 | 807 / 495 | 263 | 0 (0 / 0) | 0 | 9,257 | 4.9 |
-| `bin/sqlite-clang-O2` | 591 | 0 | 907 / 489 | 292 | 0 (0 / 0) | 0 | 10,766 | 4.6 |
-| `bin/sqlite-pe-O2.exe` | 1,442 | 1 | 949 / 715 | 578 | 0 (0 / 0) | 0 | 11,543 | 6.2 |
-| `bin/lua-gcc-O2` | 242 | 0 | 434 / 128 | 92 | 0 (0 / 0) | 0 | 3,486 | 2.3 |
-| `bin/lua-pe-O2.exe` | 1,276 | 1 | 491 / 356 | 205 | 0 (0 / 0) | 0 | 4,407 | 3.1 |
-| `bin/minigzip-gcc-O2` | 17 | 0 | 51 / 7 | 28 | 0 (0 / 0) | 0 | 445 | 1.7 |
-| `big/godot-win64.exe` | 331,671 | 6 | 131,186 / 55,772 | 45,985 | 9,669 (8,450 / 8,205) | 185,947 | 1,292,727 | 1,295 |
-| `big/node` | 38,274 | 15 | 30,656 / 305,248 | 20,350 | 4,078 (407 / 3,878) | 32,002 | 541,261 | 916.5 |
-| `big/openttd-msvc.exe` | 10,763 | 8 | 7,367 / 7,620 | 58,071 | 1,179 (1,158 / 1,175) | 13,127 | 245,693 | 135.7 |
+| `small/m-gcc-O2` | 11 | 0 | 11 / 1 | 5 | 0 (0 / 0) | 0 | 56 | 0.4 |
+| `small/m-pe-O2.exe` | 1,088 | 1 | 11 / 85 | 95 | 0 (0 / 0) | 0 | 689 | 2.0 |
+| `small/cpp-gcc-O2` | 5 | 0 | 9 / 5 | 5 | 2 (2 / 2) | 8 | 125 | 0.8 |
+| `bin/sqlite-gcc-O2` | 308 | 0 | 807 / 495 | 263 | 0 (0 / 0) | 0 | 9,257 | 6.2 |
+| `bin/sqlite-clang-O2` | 591 | 0 | 907 / 489 | 292 | 0 (0 / 0) | 0 | 10,766 | 4.8 |
+| `bin/sqlite-pe-O2.exe` | 1,442 | 1 | 949 / 715 | 578 | 0 (0 / 0) | 0 | 11,543 | 6.6 |
+| `bin/lua-gcc-O2` | 242 | 0 | 434 / 128 | 92 | 0 (0 / 0) | 0 | 3,486 | 2.2 |
+| `bin/lua-pe-O2.exe` | 1,276 | 1 | 491 / 356 | 205 | 0 (0 / 0) | 0 | 4,407 | 3.2 |
+| `bin/minigzip-gcc-O2` | 17 | 0 | 51 / 7 | 28 | 0 (0 / 0) | 0 | 445 | 2.0 |
+| `big/godot-win64.exe` | 331,671 | 6 | 131,186 / 55,772 | 45,985 | 9,669 (8,450 / 8,205) | 185,947 | 1,292,727 | 1,418 |
+| `big/node` | 38,274 | 15 | 30,656 / 305,248 | 20,350 | 4,078 (407 / 3,878) | 32,002 | 541,261 | 992.2 |
+| `big/openttd-msvc.exe` | 10,763 | 8 | 7,367 / 7,620 | 58,071 | 1,179 (1,158 / 1,175) | 13,127 | 245,693 | 145.1 |
 
 Classes (`fd-classes`: the class model, built before the function phase, CLASSES.md):
 
 | Binary | Classes (RTTI / only bases) | Vtables | Base edges rtti / likely | Slots: introduced / override / inherited / pure / destructor / deleting / thunk / unknown | Folded | Constructor / destructor candidates | Sizes | Functions named | Build (ms) |
 | --- | --- | ---: | --- | --- | ---: | --- | ---: | ---: | ---: |
-| `small/m-gcc-O2` | 0 (0 / 0) | 0 | 0 / 0 | 0 / 0 / 0 / 0 / 0 / 0 / 0 / 0 | 0 | 0 / 0 | 0 | 0 | 0.1 |
+| `small/m-gcc-O2` | 0 (0 / 0) | 0 | 0 / 0 | 0 / 0 / 0 / 0 / 0 / 0 / 0 / 0 | 0 | 0 / 0 | 0 | 0 | 0.0 |
 | `small/m-pe-O2.exe` | 0 (0 / 0) | 0 | 0 / 0 | 0 / 0 / 0 / 0 / 0 / 0 / 0 / 0 | 0 | 0 / 0 | 0 | 0 | 0.0 |
 | `small/cpp-gcc-O2` | 3 (3 / 1) | 2 | 2 / 0 | 4 / 0 / 0 / 0 / 2 / 2 / 0 / 0 | 0 | 0 / 0 | 2 | 0 | 0.2 |
 | `bin/sqlite-gcc-O2` | 0 (0 / 0) | 0 | 0 / 0 | 0 / 0 / 0 / 0 / 0 / 0 / 0 / 0 | 0 | 0 / 0 | 0 | 0 | 0.1 |
 | `bin/sqlite-clang-O2` | 0 (0 / 0) | 0 | 0 / 0 | 0 / 0 / 0 / 0 / 0 / 0 / 0 / 0 | 0 | 0 / 0 | 0 | 0 | 0.1 |
-| `bin/sqlite-pe-O2.exe` | 0 (0 / 0) | 0 | 0 / 0 | 0 / 0 / 0 / 0 / 0 / 0 / 0 / 0 | 0 | 0 / 0 | 0 | 0 | 0.0 |
+| `bin/sqlite-pe-O2.exe` | 0 (0 / 0) | 0 | 0 / 0 | 0 / 0 / 0 / 0 / 0 / 0 / 0 / 0 | 0 | 0 / 0 | 0 | 0 | 0.1 |
 | `bin/lua-gcc-O2` | 0 (0 / 0) | 0 | 0 / 0 | 0 / 0 / 0 / 0 / 0 / 0 / 0 / 0 | 0 | 0 / 0 | 0 | 0 | 0.1 |
-| `bin/lua-pe-O2.exe` | 0 (0 / 0) | 0 | 0 / 0 | 0 / 0 / 0 / 0 / 0 / 0 / 0 / 0 | 0 | 0 / 0 | 0 | 0 | 0.1 |
+| `bin/lua-pe-O2.exe` | 0 (0 / 0) | 0 | 0 / 0 | 0 / 0 / 0 / 0 / 0 / 0 / 0 / 0 | 0 | 0 / 0 | 0 | 0 | 0.0 |
 | `bin/minigzip-gcc-O2` | 0 (0 / 0) | 0 | 0 / 0 | 0 / 0 / 0 / 0 / 0 / 0 / 0 / 0 | 0 | 0 / 0 | 0 | 0 | 0.0 |
-| `big/godot-win64.exe` | 8,745 (8,606 / 256) | 8,584 | 8,523 / 0 | 21,141 / 40,374 / 112,597 / 7,303 / 6,031 / 6,034 / 60 / 300 | 41,082 | 1,348 / 11,374 | 7,743 | 59,630 | 643.2 |
-| `big/node` | 3,865 (403 / 6) | 4,069 | 431 / 2,230 | 13,743 / 4,886 / 7,448 / 1,768 / 3,493 / 3,487 / 651 / 94 | 12,923 | 2,244 / 2,243 | 1,481 | 0 | 346.7 |
-| `big/openttd-msvc.exe` | 1,163 (1,163 / 31) | 1,158 | 1,101 / 0 | 1,635 / 2,800 / 8,004 / 0 / 0 / 736 / 29 / 0 | 255 | 2,142 / 380 | 1,103 | 7,208 | 60.9 |
+| `big/godot-win64.exe` | 8,745 (8,606 / 256) | 8,584 | 8,523 / 0 | 21,141 / 40,374 / 112,597 / 7,303 / 6,031 / 6,034 / 60 / 300 | 41,082 | 1,348 / 11,374 | 7,743 | 59,630 | 689.2 |
+| `big/node` | 3,865 (403 / 6) | 4,069 | 431 / 2,230 | 13,743 / 4,886 / 7,448 / 1,768 / 3,493 / 3,487 / 651 / 94 | 12,923 | 2,244 / 2,243 | 1,481 | 0 | 365.5 |
+| `big/openttd-msvc.exe` | 1,163 (1,163 / 31) | 1,158 | 1,101 / 0 | 1,635 / 2,800 / 8,004 / 0 / 0 / 736 / 29 / 0 | 255 | 2,142 / 380 | 1,103 | 7,208 | 62.0 |
 
 Names from strings (`fd-names` strnames, NAMES.md sections 5 and 6, `likely`, built beside the class model):
 
 | Binary | Reporters | Reporter calls | Functions with a source file | Named (had no name / had the class model's) | Candidates only | Registration tables / entries / named | Without a name after | Build (ms) |
 | --- | ---: | ---: | ---: | --- | ---: | --- | ---: | ---: |
-| `small/m-gcc-O2` | 0 | 0 | 0 | 0 (0 / 0) | 0 | 0 / 0 / 0 | 0 | 0.1 |
-| `small/m-pe-O2.exe` | 0 | 0 | 0 | 0 (0 / 0) | 0 | 0 / 0 / 0 | 521 | 0.0 |
+| `small/m-gcc-O2` | 0 | 0 | 0 | 0 (0 / 0) | 0 | 0 / 0 / 0 | 0 | 0.0 |
+| `small/m-pe-O2.exe` | 0 | 0 | 0 | 0 (0 / 0) | 0 | 0 / 0 / 0 | 521 | 0.1 |
 | `small/cpp-gcc-O2` | 0 | 0 | 0 | 0 (0 / 0) | 0 | 0 / 0 / 0 | 1 | 0.0 |
 | `bin/sqlite-gcc-O2` | 0 | 0 | 0 | 0 (0 / 0) | 0 | 0 / 0 / 0 | 0 | 0.3 |
 | `bin/sqlite-clang-O2` | 0 | 0 | 0 | 0 (0 / 0) | 0 | 0 / 0 / 0 | 0 | 0.3 |
@@ -152,9 +155,9 @@ Names from strings (`fd-names` strnames, NAMES.md sections 5 and 6, `likely`, bu
 | `bin/lua-gcc-O2` | 0 | 0 | 0 | 0 (0 / 0) | 0 | 12 / 145 / 0 | 0 | 0.2 |
 | `bin/lua-pe-O2.exe` | 0 | 0 | 0 | 0 (0 / 0) | 0 | 11 / 135 / 107 | 1,119 | 0.2 |
 | `bin/minigzip-gcc-O2` | 0 | 0 | 0 | 0 (0 / 0) | 0 | 0 / 0 / 0 | 0 | 0.0 |
-| `big/godot-win64.exe` | 19 | 75,108 | 34,201 | 8,482 (5,706 / 2,648) | 24,328 | 1 / 16 / 16 | 69,193 | 538.8 |
-| `big/node` | 23 | 14,521 | 5,501 | 2,316 (0 / 0) | 1,237 | 1 / 675 / 0 | 60 | 354.0 |
-| `big/openttd-msvc.exe` | 2 | 800 | 683 | 0 (0 / 0) | 0 | 0 / 0 / 0 | 105,092 | 21.7 |
+| `big/godot-win64.exe` | 19 | 75,108 | 34,201 | 8,482 (5,706 / 2,648) | 24,328 | 1 / 16 / 16 | 69,193 | 574.5 |
+| `big/node` | 23 | 14,521 | 5,501 | 2,316 (0 / 0) | 1,237 | 1 / 675 / 0 | 60 | 357.7 |
+| `big/openttd-msvc.exe` | 2 | 800 | 683 | 0 (0 / 0) | 0 | 0 / 0 / 0 | 105,092 | 23.3 |
 <!-- status:end -->
 
 **Names from strings** (NAMES.md sections 5 and 6, strnames branch, 2026-11-22, not yet in the
@@ -166,6 +169,11 @@ file. Lua (any build): 115 functions named by its `luaL_Reg` tables. Precision o
 names against symbols: 92.6–97.4 % (unique), 92.4–100 % (unique-among).
 
 ## Validity
+
+**Full selfcheck, perf2 branch** (2026-11-23, 4 seeds, while an export comparison ran beside
+it): `PASS all` in 819 s: every binary of `small/` and `bin/`, Godot (137,813 functions,
+183 s), node (88 s), OpenTTD (32 s), ninja (2 s), zig (380 s), bun (114 s); 0 verify failures,
+0 internal errors.
 
 **Full selfcheck** (`scripts/selfcheck_all.sh`, every function of every x86-64 corpus binary,
 4 seeds, 2026-11-22, summary-sound branch): `PASS all` in 788 s: every binary of `small/` and

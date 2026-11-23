@@ -1,7 +1,7 @@
 //! Statistics of one function and of a whole run, printable as a table and as JSON.
 
 use std::fmt::Write;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use fd_analysis::interface::{CalleeKind, Evidence, ResultKind};
 use fd_analysis::{AnalysisStats, Facts};
@@ -119,8 +119,6 @@ pub struct FuncStats {
     pub recursive_callees: u32,
     /// Nanoseconds spent per [`Stage`].
     pub nanos: [u64; Stage::COUNT],
-    /// What the analysis stages did.
-    pub analysis: AnalysisStats,
     pub interface: InterfaceCounters,
     /// Transfers to code whose summary the function cannot have (INTERFACE.md section 2).
     pub exits: ExitCounters,
@@ -291,7 +289,13 @@ impl FuncStats {
     }
 
     /// Counts the final IR of the analysed function and its interface.
-    pub(crate) fn count_interface(&mut self, func: &Function, abi: &AbiDesc, facts: &Facts) {
+    pub(crate) fn count_interface(
+        &mut self,
+        func: &Function,
+        abi: &AbiDesc,
+        facts: &Facts,
+        analysis: &AnalysisStats,
+    ) {
         let c = &mut self.interface;
         *c = InterfaceCounters { ..InterfaceCounters::default() };
         for block in func.blocks() {
@@ -335,7 +339,7 @@ impl FuncStats {
         c.variadic = u32::from(interface.variadic);
         let frame = &facts.frame;
         c.frame_proven = u32::from(frame.balanced && abi.callee_saved.is_subset(&frame.preserved));
-        c.return_operands_removed = self.analysis.interface.return_operands_removed;
+        c.return_operands_removed = analysis.interface.return_operands_removed;
     }
 }
 
@@ -490,6 +494,92 @@ pub struct RunStats {
     /// With the phase timers on (`fd_core::prof`): resident memory at points of the run,
     /// (point, anonymous bytes, file-backed bytes).
     pub memory: Vec<(&'static str, u64, u64)>,
+    /// With the phase timers on: the run's wall-clock sections in order, from the start of
+    /// discovery, with the CPU time the process used in each (how many cores were busy).
+    pub timeline: Vec<Section>,
+}
+
+/// One wall-clock section of a run (`RunStats::timeline`).
+#[derive(Clone, Copy, Debug)]
+pub struct Section {
+    pub name: &'static str,
+    /// From the start of discovery.
+    pub start: Duration,
+    pub wall: Duration,
+    /// CPU time of every thread of the process during the section.
+    pub cpu: Option<Duration>,
+    /// The most resident memory (anonymous and file-backed) seen during the section (sampled
+    /// every 10 ms), in bytes.
+    pub rss: Option<u64>,
+}
+
+/// Records [`Section`]s: each `mark` closes the section that began at the previous one.
+pub(crate) struct Timeline {
+    enabled: bool,
+    origin: Instant,
+    last: Instant,
+    last_cpu: Option<u64>,
+    pub(crate) sections: Vec<Section>,
+    /// The resident memory's maximum since the last mark, kept by `sampler`.
+    rss: std::sync::Arc<(std::sync::atomic::AtomicU64, std::sync::atomic::AtomicBool)>,
+    sampler: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for Timeline {
+    fn drop(&mut self) {
+        self.rss.1.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(sampler) = self.sampler.take() {
+            let _ = sampler.join();
+        }
+    }
+}
+
+impl Timeline {
+    /// A timeline whose sections start now (`origin` is where its times count from); records
+    /// nothing unless the phase timers are on.
+    pub(crate) fn new(origin: Instant) -> Timeline {
+        let enabled = fd_core::prof::enabled();
+        let now = Instant::now();
+        let last_cpu = if enabled { crate::sys::process_cpu_nanos() } else { None };
+        let rss = std::sync::Arc::new((Default::default(), Default::default()));
+        let sampler = enabled.then(|| {
+            let rss = std::sync::Arc::clone(&rss);
+            std::thread::spawn(move || {
+                use std::sync::atomic::Ordering::Relaxed;
+                let (max, stop): &(std::sync::atomic::AtomicU64, std::sync::atomic::AtomicBool) = &rss;
+                while !stop.load(Relaxed) {
+                    if let Some((anon, file)) = crate::sys::rss_now() {
+                        max.fetch_max(anon + file, Relaxed);
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            })
+        });
+        Timeline { enabled, origin, last: now, last_cpu, sections: Vec::new(), rss, sampler }
+    }
+
+    /// Adds a section measured elsewhere (`start` from the origin).
+    pub(crate) fn add(&mut self, name: &'static str, start: Duration, wall: Duration, cpu: Option<Duration>) {
+        if self.enabled {
+            self.sections.push(Section { name, start, wall, cpu, rss: None });
+        }
+    }
+
+    /// Closes the current section as `name`.
+    pub(crate) fn mark(&mut self, name: &'static str) {
+        if !self.enabled {
+            return;
+        }
+        let now = Instant::now();
+        let cpu = crate::sys::process_cpu_nanos();
+        let used = cpu.zip(self.last_cpu).map(|(a, b)| Duration::from_nanos(a.saturating_sub(b)));
+        let start = self.last.saturating_duration_since(self.origin);
+        let rss = self.rss.0.swap(0, std::sync::atomic::Ordering::Relaxed);
+        let rss = crate::sys::rss_now().map(|(anon, file)| rss.max(anon + file));
+        self.sections.push(Section { name, start, wall: now - self.last, cpu: used, rss });
+        self.last = now;
+        self.last_cpu = cpu;
+    }
 }
 
 impl RunStats {

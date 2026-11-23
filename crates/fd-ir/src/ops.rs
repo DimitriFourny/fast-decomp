@@ -52,8 +52,14 @@ macro_rules! ops {
             /// Every op, in declaration order.
             pub const ALL: &'static [Op] = &[$(Op::$variant),*];
 
-            const INFO: &'static [(&'static str, Shape, SubKind, u8)] =
-                &[$(($name, $shape, SubKind::$kind, $flags)),*];
+            const COUNT: usize = Self::ALL.len();
+
+            // One small table per property, indexed by the op: `args` reads one byte per call.
+            const NAMES: [&'static str; Self::COUNT] = [$($name),*];
+            const SHAPES: [Shape; Self::COUNT] = [$($shape),*];
+            const SUB_KINDS: [SubKind; Self::COUNT] = [$(SubKind::$kind),*];
+            const FLAGS: [u8; Self::COUNT] = [$($flags),*];
+            const INLINE_ARGS: [u8; Self::COUNT] = [$(inline_args($shape)),*];
         }
     };
 }
@@ -164,57 +170,78 @@ ops! {
     Unreachable "unreachable" Nullary, None, T | V;
 }
 
+/// [`Op::inline_args`] of an op stored in the operand pool.
+pub(crate) const VARIADIC_ARGS: u8 = u8::MAX;
+
+/// How many value operands an instruction of `shape` stores inline, or [`VARIADIC_ARGS`].
+const fn inline_args(shape: Shape) -> u8 {
+    match shape {
+        Shape::Nullary | Shape::Jump => 0,
+        Shape::Fixed(n) => n,
+        Shape::Branch | Shape::Switch => 1,
+        Shape::Variadic => VARIADIC_ARGS,
+    }
+}
+
 impl Op {
     #[inline]
-    fn info(self) -> &'static (&'static str, Shape, SubKind, u8) {
-        &Self::INFO[self as usize]
+    fn flags(self) -> u8 {
+        Self::FLAGS[self as usize]
     }
 
     /// The mnemonic of the text form.
     #[inline]
     pub fn name(self) -> &'static str {
-        self.info().0
+        Self::NAMES[self as usize]
     }
 
     #[inline]
     pub fn shape(self) -> Shape {
-        self.info().1
+        Self::SHAPES[self as usize]
+    }
+
+    /// The number of value operands stored in the instruction itself (0 to 3), or
+    /// [`VARIADIC_ARGS`] when they are in the operand pool: what [`Shape`] says about operands,
+    /// in one byte.
+    #[inline]
+    pub(crate) fn inline_args(self) -> u8 {
+        Self::INLINE_ARGS[self as usize]
     }
 
     #[inline]
     pub fn sub_kind(self) -> SubKind {
-        self.info().2
+        Self::SUB_KINDS[self as usize]
     }
 
     /// The result is a function of the operands only: no machine state is read or changed. A pure
     /// instruction whose value is unused may be removed unless it [`may_trap`](Self::may_trap).
     #[inline]
     pub fn is_pure(self) -> bool {
-        self.info().3 & P != 0
+        self.flags() & P != 0
     }
 
     /// The op accepts a lane width (lane-wise evaluation).
     #[inline]
     pub fn is_lane_capable(self) -> bool {
-        self.info().3 & L != 0
+        self.flags() & L != 0
     }
 
     #[inline]
     pub fn is_terminator(self) -> bool {
-        self.info().3 & T != 0
+        self.flags() & T != 0
     }
 
     /// The instruction's aux word names a site (`Call`, `Unknown`, `Return`, `TailCall`,
     /// `IndirectJump`).
     #[inline]
     pub fn has_site(self) -> bool {
-        self.info().3 & S != 0
+        self.flags() & S != 0
     }
 
     /// The instruction produces no value (its type is `Ty::VOID`).
     #[inline]
     pub fn is_void(self) -> bool {
-        self.info().3 & V != 0
+        self.flags() & V != 0
     }
 
     /// A pure op that can trap (integer division). Other trapping instructions (`TrapIf`, `Trap`)
@@ -467,7 +494,7 @@ mod tests {
 
     #[test]
     fn op_table_is_consistent() {
-        assert_eq!(Op::ALL.len(), Op::INFO.len());
+        assert_eq!(Op::ALL.len(), Op::COUNT);
         for (i, &op) in Op::ALL.iter().enumerate() {
             assert_eq!(op as usize, i);
             if op.is_terminator() || op.has_site() {

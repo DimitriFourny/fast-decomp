@@ -133,6 +133,10 @@ pub struct Session {
     pub(crate) debug_time: Duration,
     pub(crate) load_time: Duration,
     pub(crate) discover_time: Duration,
+    /// When discovery started (the origin of `RunStats::timeline`) and, with the phase timers
+    /// on, the CPU time the process used during it.
+    pub(crate) discover_start: Instant,
+    pub(crate) discover_cpu: Option<Duration>,
     /// Call facts of the imports, and the prototypes of own functions named like library ones.
     pub(crate) imports: ImportSpecs,
     /// (function, index into `imports`' own prototypes), sorted by function.
@@ -215,6 +219,7 @@ impl Session {
             Abi::Darwin => (&fd_x86::SYSV, None),
         };
         let clock = Instant::now();
+        let cpu_before = if fd_core::prof::enabled() { crate::sys::process_cpu_nanos() } else { None };
         let noreturn = |name: &str, lib: Option<&str>| match library {
             Some(library) => library.is_noreturn(name, lib),
             None => fd_discover::default_noreturn_import(name, lib),
@@ -233,6 +238,9 @@ impl Session {
             .filter(|f| f.thunk() == Some(fd_discover::Thunk::JumpRax))
             .map(|f| f.entry())
             .collect();
+        let discover_cpu = cpu_before
+            .zip(crate::sys::process_cpu_nanos())
+            .map(|(before, after)| Duration::from_nanos(after.saturating_sub(before)));
         Ok(Session {
             image,
             program,
@@ -249,6 +257,8 @@ impl Session {
             debug_time,
             load_time,
             discover_time: clock.elapsed(),
+            discover_start: clock,
+            discover_cpu,
             thunk_decls: (0..image_imports).map(|_| OnceLock::new()).collect(),
             imports,
             own_protos,

@@ -2,7 +2,7 @@
 //! parallel, text to a sink, statistics out.
 
 use std::io;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -19,7 +19,7 @@ use crate::fixpoint::Rounds;
 use crate::schedule::{Pass, Schedule};
 use crate::session::{FuncOptions, Session};
 use crate::sink::{Entry, Sink};
-use crate::stats::{FuncStats, RunStats, State};
+use crate::stats::{FuncStats, RunStats, State, Timeline};
 use crate::sys;
 use crate::worker::{Callees, Demand, Summary, Work, Worker};
 use fd_data::DataIndex;
@@ -39,6 +39,9 @@ pub struct RunOptions {
     /// written. `select` is ignored.
     pub index_only: bool,
 }
+
+/// What the run keeps of a function's second text: its state, statistics and type record.
+type SecondRun = (State, FuncStats, Option<TypeRecord>);
 
 /// One worker thread's state during a run.
 struct Slot {
@@ -65,6 +68,9 @@ impl Session {
         let n = self.program().num_functions();
         let mut memory = Vec::new();
         checkpoint(&mut memory, "start of the run (image, program)");
+        let mut timeline = Timeline::new(self.discover_start);
+        timeline.add("discover", Duration::ZERO, self.discover_time, self.discover_cpu);
+        timeline.mark("between discovery and the run");
         let clock = Instant::now();
         let select = if options.index_only { &None } else { &options.select };
         let (schedule, wanted) = match select {
@@ -81,6 +87,7 @@ impl Session {
         let selected: Vec<FuncId> =
             (0..n as u32).map(FuncId::from_u32).filter(|id| wanted[id.index()]).collect();
         let schedule_time = clock.elapsed();
+        timeline.mark("schedule");
 
         let workers = self.threads();
         sink.start(self, &selected, workers)?;
@@ -140,6 +147,11 @@ impl Session {
             Duration::ZERO
         };
         let data = DataCtx { view: &view, statics, names: self.names(), classes: self.classes(&view) };
+        timeline.mark("names, data statics, class model, string names");
+        // The class model's C types (every function's analysis asks them): built here, not by
+        // the first worker while the others wait.
+        self.class_types();
+        timeline.mark("class types");
         checkpoint(&mut memory, "names and data statics built");
         let mut data_time = data_clock.elapsed() + self.statics_time.get().copied().unwrap_or_default();
         let data_uses: Vec<OnceLock<Box<[fd_data::Use]>>> =
@@ -258,7 +270,9 @@ impl Session {
             slot.busy += elapsed;
             durations[id.index()].fetch_add(elapsed.as_nanos() as u64, Ordering::Relaxed);
         };
+        timeline.mark("function phase: set-up");
         schedule.execute(self.pool(), work, |u, round| rounds.settle(&schedule, self.program(), u, round));
+        timeline.mark("bottom-up pass");
         checkpoint(&mut memory, "bottom-up pass done");
         // The virtual call sites (CLASSES.md part 2): their index, and the sites whose printed
         // arguments differ from their implementations' parameters (known now: every summary is).
@@ -278,6 +292,7 @@ impl Session {
             }
         }
         drop(differing);
+        timeline.mark("virtual call index and arguments");
         // Return demand: the functions whose result decision the callers' use changes get their
         // text again (their summaries are unchanged).
         let mut demand_reruns = 0u64;
@@ -291,121 +306,132 @@ impl Session {
         if with_demand {
             let t = fd_core::phase!("run.demand");
             let all: Vec<Option<&DemandRecord>> = demand_records.iter().map(OnceLock::get).collect();
-            let demands = demand::compute(self.program(), self.image(), &all);
+            let (demands, complete) = demand::compute(self.program(), self.image(), &all);
             let kinds = demand::kinds(n, &all);
-            let mut known = demand::complete_callers(self.program(), self.image(), &all);
-            for (f, known) in known.iter_mut().enumerate() {
-                let entry = self.program().function(FuncId::from_u32(f as u32)).entry();
-                *known |=
-                    self.class_index().roles(entry.0).any(|r| matches!(r, fd_classes::Role::Slot { .. }));
-            }
-            let flows: Vec<Option<&FlowRecord>> = flow_records.iter().map(OnceLock::get).collect();
-            let function_at = |va: u64| self.program().function_at(fd_core::Va(va));
-            let program = classflow::ProgramFacts {
-                unknown: &flow_unknown,
-                known_callers: &known,
-                function_at: &function_at,
+            // Per function, its demand and whether it has virtual calls' arguments (`None`: not
+            // processed again whatever the flow says: no summary or no record).
+            let demand_of = |f: usize| -> Option<(Demand, bool)> {
+                // Only "nobody uses it" changes a decision: a caller's use proving a value
+                // was measured 83 % right on sqlite-clang-O2 (leftovers in `rax` merged
+                // across paths), not good enough for "proven".
+                let result = all[f]
+                    .is_some_and(|r| r.sensitive)
+                    .then_some(demands[f])
+                    .filter(|&d| d == ResultDemand::Unused);
+                // Kind demand where the function's own evidence decided nothing.
+                let summary = summaries[f].get().filter(|_| all[f].is_some())?;
+                let kinds = demand::new_kinds(self.abi(), summary, kinds[f]);
+                let others = result.is_some() || kinds != Default::default() || !virtual_args[f].is_empty();
+                Some((Demand { result: result.unwrap_or_default(), kinds }, others))
             };
-            let mut solution = classflow::solve(&flows, &program, self.class_index(), self.class_types());
-            drop(flows);
-            // The records go before the second pass (its texts are the peak of the run).
-            drop(flow_records);
-            drop(known);
-            flow_stats = solution.stats;
-            flow_fields = std::mem::take(&mut solution.fields);
-            let mut flow_only = 0u64;
-            let reruns: Vec<(FuncId, Demand)> = (0..n)
-                .filter_map(|f| {
-                    // Only "nobody uses it" changes a decision: a caller's use proving a value
-                    // was measured 83 % right on sqlite-clang-O2 (leftovers in `rax` merged
-                    // across paths), not good enough for "proven".
-                    let result = all[f]
-                        .is_some_and(|r| r.sensitive)
-                        .then_some(demands[f])
-                        .filter(|&d| d == ResultDemand::Unused);
-                    // Kind demand where the function's own evidence decided nothing.
-                    let summary = summaries[f].get().filter(|_| all[f].is_some())?;
-                    let kinds = demand::new_kinds(self.abi(), summary, kinds[f]);
-                    let virtual_args = !virtual_args[f].is_empty();
-                    let flow = solution.of(FuncId::from_u32(f as u32)).next().is_some();
-                    let others = result.is_some() || kinds != Default::default() || virtual_args;
-                    flow_only += u64::from(flow && !others);
-                    (others || flow).then(|| {
-                        (FuncId::from_u32(f as u32), Demand { result: result.unwrap_or_default(), kinds })
-                    })
+            let known: Vec<(FuncId, Demand)> = (0..n)
+                .filter_map(|f| match demand_of(f) {
+                    Some((demand, true)) => Some((FuncId::from_u32(f as u32), demand)),
+                    _ => None,
                 })
                 .collect();
             drop(t);
-            flow_stats.functions_only = flow_only;
-            demand_reruns = reruns.len() as u64;
-            rerun_types = (0..reruns.len()).map(|_| OnceLock::new()).collect();
-            let rerun_types = &rerun_types;
-            let rerun_records: Vec<OnceLock<(State, FuncStats)>> =
-                (0..reruns.len()).map(|_| OnceLock::new()).collect();
-            // Longest first (by the first pass's time), each thread taking the next one: the
-            // slowest functions do not end up together at the end. The order changes no result
-            // (everything is indexed by `k`).
-            let mut order: Vec<usize> = (0..reruns.len()).collect();
-            order.sort_by_key(|&k| std::cmp::Reverse(durations[reruns[k].0.index()].load(Ordering::Relaxed)));
-            let next = AtomicUsize::new(0);
-            self.pool().install(|| {
-                rayon::scope(|scope| {
-                    for _ in 0..workers {
-                        scope.spawn(|_| {
-                            while let Some(&k) = order.get(next.fetch_add(1, Ordering::Relaxed)) {
-                                let (id, demand) = reruns[k];
-                                let _t = fd_core::phase!("rerun");
-                                let start = Instant::now();
-                                let index = rayon::current_thread_index().unwrap_or(0).min(workers - 1);
-                                let mut slot = slots[index].lock().unwrap_or_else(|e| e.into_inner());
-                                let slot = &mut *slot;
-                                let work = Work::Full {
-                                    verify: options.func.verify,
-                                    text: options.func.text,
-                                    demand,
-                                    declarations,
-                                };
-                                slot.worker.virtual_args.clone_from(&virtual_args[id.index()]);
-                                slot.worker.flow_values.clear();
-                                slot.worker.flow_values.extend(solution.of(id));
-                                let output =
-                                    slot.worker.run(self, id, work, Some(callees), data, &mut |_| {});
-                                let _ = rerun_records[k].set((output.state, output.stats));
-                                if let Some(record) = output.types.and_then(TypeRecord::of) {
-                                    let _ = rerun_types[k].set(record);
-                                }
-                                let function = self.program().function(id);
-                                let entry = Entry {
-                                    id,
-                                    entry: function.entry(),
-                                    size: function.code_size(),
-                                    name: self.names().function(id),
-                                    names: self.names().function_name(id),
-                                    state: output.state,
-                                };
-                                let old = text_lens[id.index()].load(Ordering::Relaxed);
-                                if let Err(error) = shared.replace(index, &entry, output.text, old) {
-                                    let mut failure = failure.lock().unwrap_or_else(|e| e.into_inner());
-                                    failure.get_or_insert(error);
-                                }
-                                slot.busy += start.elapsed();
-                            }
-                        });
-                    }
-                });
-            });
-            // The second texts' counters replace the first ones (stage times add up).
-            for (k, &(id, _)) in reruns.iter().enumerate() {
-                let (Some(&(_, first)), Some(&(state, mut second))) =
-                    (records[id.index()].get(), rerun_records[k].get())
-                else {
-                    continue;
-                };
-                for (total, &nanos) in second.nanos.iter_mut().zip(&first.nanos) {
-                    *total += nanos;
+            timeline.mark("return and kind demand");
+            // The class flow is solved on one thread while the others process the functions
+            // with a demand (`rerun.rs`).
+            let (demand_of, flow_unknown) = (&demand_of, &flow_unknown);
+            let solve = move || {
+                let mut known = complete;
+                for (f, known) in known.iter_mut().enumerate() {
+                    let entry = self.program().function(FuncId::from_u32(f as u32)).entry();
+                    *known |=
+                        self.class_index().roles(entry.0).any(|r| matches!(r, fd_classes::Role::Slot { .. }));
                 }
-                overrides.push((id, (state, second)));
+                let flows: Vec<Option<&FlowRecord>> = flow_records.iter().map(OnceLock::get).collect();
+                let function_at = |va: u64| self.program().function_at(fd_core::Va(va));
+                let program = classflow::ProgramFacts {
+                    unknown: flow_unknown,
+                    known_callers: &known,
+                    function_at: &function_at,
+                };
+                let mut solution = classflow::solve(&flows, &program, self.class_index(), self.class_types());
+                // The records go at once (the second pass's texts are the peak of the run).
+                drop(flows);
+                drop(flow_records);
+                let mut flow_only = Vec::new();
+                for f in 0..n {
+                    let id = FuncId::from_u32(f as u32);
+                    if let Some((demand, false)) = demand_of(f)
+                        && solution.of(id).next().is_some()
+                    {
+                        flow_only.push((id, demand));
+                    }
+                }
+                solution.stats.functions_only = flow_only.len() as u64;
+                (solution, flow_only)
+            };
+            // The final run of each function processed again.
+            let second: Vec<Mutex<Option<Box<SecondRun>>>> = (0..n).map(|_| Mutex::new(None)).collect();
+            let process = |id: FuncId, demand: Demand, flow: Option<&classflow::FlowSolution>| {
+                let _t = fd_core::phase!("rerun");
+                let start = Instant::now();
+                let index = rayon::current_thread_index().unwrap_or(0).min(workers - 1);
+                let mut slot = slots[index].lock().unwrap_or_else(|e| e.into_inner());
+                let slot = &mut *slot;
+                let work =
+                    Work::Full { verify: options.func.verify, text: options.func.text, demand, declarations };
+                slot.worker.virtual_args.clone_from(&virtual_args[id.index()]);
+                slot.worker.flow_values.clear();
+                if let Some(solution) = flow {
+                    slot.worker.flow_values.extend(solution.of(id));
+                }
+                // (Its unlifted instructions were counted by its first run.)
+                let unlifted = slot.worker.unlifted_counts();
+                let output = slot.worker.run(self, id, work, Some(callees), data, &mut |_| {});
+                let mut result =
+                    Box::new((output.state, output.stats, output.types.and_then(TypeRecord::of)));
+                let function = self.program().function(id);
+                let entry = Entry {
+                    id,
+                    entry: function.entry(),
+                    size: function.code_size(),
+                    name: self.names().function(id),
+                    names: self.names().function_name(id),
+                    state: output.state,
+                };
+                let old = text_lens[id.index()].swap(output.text.len() as u64, Ordering::Relaxed);
+                if let Err(error) = shared.replace(index, &entry, output.text, old) {
+                    let mut failure = failure.lock().unwrap_or_else(|e| e.into_inner());
+                    failure.get_or_insert(error);
+                }
+                let mut cell = second[id.index()].lock().unwrap_or_else(|e| e.into_inner());
+                // A run before the solve that the flow made useless: its time still counts.
+                if let Some(earlier) = cell.take() {
+                    for (total, &nanos) in result.1.nanos.iter_mut().zip(&earlier.1.nanos) {
+                        *total += nanos;
+                    }
+                }
+                *cell = Some(result);
+                drop(cell);
+                slot.worker.restore_unlifted(unlifted);
+                slot.busy += start.elapsed();
+            };
+            let mut solution =
+                crate::rerun::Pass::new(known, &durations).run(self.pool(), workers, solve, &process);
+            flow_stats = solution.stats;
+            flow_fields = std::mem::take(&mut solution.fields);
+            drop(solution);
+            // The second texts' counters replace the first ones (stage times add up); their type
+            // records in function order.
+            for (f, cell) in second.into_iter().enumerate() {
+                let Some(result) = cell.into_inner().unwrap_or_else(|e| e.into_inner()) else { continue };
+                let (state, mut stats, types) = *result;
+                demand_reruns += 1;
+                let id = FuncId::from_u32(f as u32);
+                if let Some(&(_, first)) = records[id.index()].get() {
+                    for (total, &nanos) in stats.nanos.iter_mut().zip(&first.nanos) {
+                        *total += nanos;
+                    }
+                    overrides.push((id, (state, stats)));
+                }
+                rerun_types.push(types.map_or_else(OnceLock::new, OnceLock::from));
             }
+            timeline.mark("class flow solve and second pass");
         }
         let wall = clock.elapsed();
         checkpoint(&mut memory, "return demand done");
@@ -428,6 +454,7 @@ impl Session {
             busy += slot.busy;
         }
         drop(demand_records);
+        timeline.mark("workers dropped");
         checkpoint(&mut memory, "workers dropped");
 
         let clock = Instant::now();
@@ -450,132 +477,160 @@ impl Session {
             classflow: flow_stats,
             ..RunStats::default()
         };
-        stats.set_unlifted(&unlifted);
-        stats.fixpoint = rounds.stats();
-        stats.recursion = crate::fixpoint::recursive_calls(self, &schedule, &summaries);
-        // Members of a unit run in parallel: a unit costs its slowest member.
-        stats.critical_path = schedule.critical_path(|u| {
-            schedule
-                .unit_members(u)
-                .iter()
-                .map(|f| durations[f.index()].load(Ordering::Relaxed))
-                .max()
-                .unwrap_or(0)
-        });
-        // One function's diagnostics come from one worker, in order: a stable sort by function
-        // keeps that order.
-        diagnostics.sort_by_key(|&(id, _)| id);
-        if options.index_only {
-            // Every function was analysed; none was selected for text.
-            for f in self.program().functions() {
-                let (state, func_stats) = records[f.id().index()].get().copied().unwrap_or_default();
-                stats.add_function(&func_stats, state, f.code_size());
-            }
-        }
-        let mut entries = Vec::with_capacity(selected.len());
-        for &id in &selected {
-            let function = self.program().function(id);
-            let rerun = overrides.binary_search_by_key(&id, |o| o.0).ok().map(|at| overrides[at].1);
-            let (state, func_stats) =
-                rerun.or_else(|| records[id.index()].get().copied()).unwrap_or_default();
-            stats.add_function(&func_stats, state, function.code_size());
-            entries.push(Entry {
-                id,
-                entry: function.entry(),
-                size: function.code_size(),
-                name: self.names().function(id),
-                names: self.names().function_name(id),
-                state,
+        // The structure merge (serial) on one thread; the statistics, the data index and the
+        // virtual callers' header lines beside it.
+        let takes_types = sink.takes_types();
+        let merge_types = || {
+            // The structures of connected functions, merged (TYPES.md section 3).
+            let unify_clock = Instant::now();
+            let t = fd_core::phase!("run.unify");
+            let all_types = type_records.iter().chain(&rerun_types).filter_map(OnceLock::get);
+            let table = unify(all_types, |va| {
+                let id = self.program().function_at(va)?;
+                summaries.get(id.index())?.get().map(|s| s.types)
             });
-        }
-        drop(records);
-        drop(overrides);
-
-        if with_data {
-            let clock = Instant::now();
-            let t = fd_core::phase!("run.index");
-            if self.data.get().is_none() {
-                let lists: Vec<&[fd_data::Use]> =
-                    data_uses.iter().map(|cell| cell.get().map_or(&[][..], |b| &b[..])).collect();
-                let index = self.pool().install(|| DataIndex::build(&view, statics.clone(), &lists));
-                drop(lists);
-                let _ = self.data.set(index);
-            }
-            checkpoint(&mut memory, "data index built");
-            drop(data_uses);
+            let mut declarations = String::new();
+            let classes = (self.class_index(), self.class_types());
+            // The records (hundreds of thousands of small vectors) are freed beside the text.
+            let free = || {
+                drop(type_records);
+                drop(rerun_types);
+            };
+            let write = |declarations: &mut String| {
+                if !table.structs.is_empty() && takes_types {
+                    crate::typedecl::write_table(
+                        declarations,
+                        &table,
+                        self.imports.records(),
+                        Some(classes),
+                        &flow_fields,
+                    )
+                } else {
+                    // The class layouts' counters (a sink without declarations: a benchmark).
+                    let mut scratch = String::new();
+                    crate::classdecl::write_classes(
+                        &mut scratch,
+                        &table,
+                        classes.0,
+                        classes.1,
+                        self.imports.records(),
+                        &flow_fields,
+                    )
+                }
+            };
+            let (layouts, ()) = rayon::join(|| write(&mut declarations), free);
+            let unify_stats = table.stats;
+            drop(table);
             drop(t);
-            data_time += clock.elapsed();
-            stats.data = self.data.get().map(crate::data::counts);
-            stats.data_time = data_time;
-        }
-
-        // The structures of connected functions, merged (TYPES.md section 3).
-        let unify_clock = Instant::now();
-        let t = fd_core::phase!("run.unify");
-        let all_types = type_records.iter().chain(&rerun_types).filter_map(OnceLock::get);
-        let table = unify(all_types, |va| {
-            let id = self.program().function_at(va)?;
-            summaries.get(id.index())?.get().map(|s| s.types)
-        });
-        let mut declarations = String::new();
-        let classes = (self.class_index(), self.class_types());
-        if !table.structs.is_empty() && sink.takes_types() {
-            stats.class_layouts = crate::typedecl::write_table(
-                &mut declarations,
-                &table,
-                self.imports.records(),
-                Some(classes),
-                &flow_fields,
-            );
-            stats.types_bytes = declarations.len() as u64;
-        } else {
-            // The class layouts' counters (a sink without declarations: a benchmark).
-            let mut scratch = String::new();
-            stats.class_layouts = crate::classdecl::write_classes(
-                &mut scratch,
-                &table,
-                classes.0,
-                classes.1,
-                self.imports.records(),
-                &flow_fields,
-            );
-        }
-        checkpoint(&mut memory, "structures merged");
-        stats.unify = table.stats;
-        drop(table);
-        drop(type_records);
-        drop(rerun_types);
-        drop(t);
-        stats.unify_time = unify_clock.elapsed();
+            (declarations, layouts, unify_stats, unify_clock.elapsed())
+        };
+        let mut caller_lines: Vec<(usize, String)> = Vec::new();
+        let rest = |stats: &mut RunStats| {
+            stats.set_unlifted(&unlifted);
+            stats.fixpoint = rounds.stats();
+            stats.recursion = crate::fixpoint::recursive_calls(self, &schedule, &summaries);
+            // Members of a unit run in parallel: a unit costs its slowest member.
+            stats.critical_path = schedule.critical_path(|u| {
+                schedule
+                    .unit_members(u)
+                    .iter()
+                    .map(|f| durations[f.index()].load(Ordering::Relaxed))
+                    .max()
+                    .unwrap_or(0)
+            });
+            // One function's diagnostics come from one worker, in order: a stable sort by
+            // function keeps that order.
+            diagnostics.sort_by_key(|&(id, _)| id);
+            if options.index_only {
+                // Every function was analysed; none was selected for text.
+                for f in self.program().functions() {
+                    let (state, func_stats) = records[f.id().index()].get().copied().unwrap_or_default();
+                    stats.add_function(&func_stats, state, f.code_size());
+                }
+            }
+            let mut entries = Vec::with_capacity(selected.len());
+            for &id in &selected {
+                let function = self.program().function(id);
+                let rerun = overrides.binary_search_by_key(&id, |o| o.0).ok().map(|at| overrides[at].1);
+                let (state, func_stats) =
+                    rerun.or_else(|| records[id.index()].get().copied()).unwrap_or_default();
+                stats.add_function(&func_stats, state, function.code_size());
+                entries.push(Entry {
+                    id,
+                    entry: function.entry(),
+                    size: function.code_size(),
+                    name: self.names().function(id),
+                    names: self.names().function_name(id),
+                    state,
+                });
+            }
+            drop(records);
+            drop(overrides);
+            if with_data {
+                let clock = Instant::now();
+                let t = fd_core::phase!("run.index");
+                if self.data.get().is_none() {
+                    let lists: Vec<&[fd_data::Use]> =
+                        data_uses.iter().map(|cell| cell.get().map_or(&[][..], |b| &b[..])).collect();
+                    let index = DataIndex::build(&view, statics.clone(), &lists);
+                    drop(lists);
+                    let _ = self.data.set(index);
+                }
+                drop(data_uses);
+                drop(t);
+                data_time += clock.elapsed();
+                stats.data = self.data.get().map(crate::data::counts);
+                stats.data_time = data_time;
+            }
+            // The virtual callers of the methods (known once every function ran), by entry.
+            if with_data && self.vcalls.get().is_some() {
+                use rayon::prelude::*;
+                caller_lines = entries
+                    .par_iter()
+                    .enumerate()
+                    .filter(|(_, entry)| self.class_index().roles(entry.entry.0).next().is_some())
+                    .filter_map(|(k, entry)| {
+                        let mut lines = String::new();
+                        crate::vcalls::caller_lines(self, entry.entry.0, &mut lines);
+                        (!lines.is_empty()).then_some((k, lines))
+                    })
+                    .collect();
+            }
+            entries
+        };
+        let ((declarations, layouts, unify_stats, unify_time), entries) =
+            self.pool().install(|| rayon::join(merge_types, || rest(&mut stats)));
+        stats.class_layouts = layouts;
+        stats.types_bytes = declarations.len() as u64;
+        stats.unify = unify_stats;
+        stats.unify_time = unify_time;
+        checkpoint(&mut memory, "statistics, data index and structures merged");
+        timeline.mark("structure merge beside statistics, data index, virtual callers");
 
         if let Some(index) = self.data.get().filter(|_| with_data) {
             stats.output_bytes += sink.data(self, index)?;
+            timeline.mark("data files");
         }
         let stage_nanos: u64 = stats.stage_nanos.iter().sum();
         stats.driver_nanos = (busy.as_nanos() as u64).saturating_sub(stage_nanos);
         if !declarations.is_empty() {
             sink.types(self, &declarations)?;
+            timeline.mark("types.h");
         }
-        // The virtual callers of the methods (known once every function ran).
-        if with_data && self.vcalls.get().is_some() {
-            let mut lines = String::new();
-            for entry in &entries {
-                if self.class_index().roles(entry.entry.0).next().is_none() {
-                    continue;
-                }
-                crate::vcalls::caller_lines(self, entry.entry.0, &mut lines);
-                if !lines.is_empty() {
-                    sink.annotate(self, entry, &lines)?;
-                }
-            }
+        // The virtual callers of the methods.
+        for (k, lines) in &caller_lines {
+            sink.annotate(self, &entries[*k], lines)?;
         }
+        timeline.mark("virtual callers");
         let t = fd_core::phase!("run.finish");
         stats.output_bytes += sink.finish(self, &entries, &diagnostics)?;
         drop(t);
+        timeline.mark("finish");
         // The index, the data files, the declarations and the sink's end (the merge is apart).
         stats.finish = clock.elapsed().saturating_sub(stats.unify_time);
         checkpoint(&mut memory, "finished");
         stats.memory = memory;
+        stats.timeline = std::mem::take(&mut timeline.sections);
         stats.peak_rss = sys::peak_rss_bytes();
         Ok(stats)
     }

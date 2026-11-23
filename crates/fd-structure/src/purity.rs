@@ -44,8 +44,12 @@ pub fn condition_blocks_with(func: &Function, set: &mut BitSet<Block>, escaped: 
         let mut last = None;
         for inst in func.block_insts(block) {
             for &value in func.args(inst) {
-                if func.inst_block(value) != Some(block) {
-                    escape(value, escaped);
+                // (One look at the value's block: `escape` without its second.)
+                if let Some(home) = func.inst_block(value)
+                    && home != block
+                    && func.op(value) != Op::Param
+                {
+                    escaped.insert(home);
                 }
             }
             let op = func.op(inst);
