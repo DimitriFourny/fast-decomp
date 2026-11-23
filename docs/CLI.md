@@ -13,7 +13,9 @@ General form: `fast-decomp COMMAND FILE [OPTIONS]`; options may come before or a
 `--flag value` and `--flag=value` are both accepted. Addresses are hexadecimal with `0x` or
 decimal. Every command that discovers functions takes `--jobs N` (worker threads; default one per
 CPU), `--pdb PATH` (the PDB of a PE image; it must match the image's CodeView GUID and age, else
-exit code 2) and `--no-debug` (ignore PDB and DWARF). Without `--pdb` the PDB the image names is
+exit code 2), `--no-debug` (ignore PDB and DWARF) and `--no-class-metadata` (ignore RTTI, `_ZTV`
+symbols and vtable headers: vtables, classes and their hierarchy come from the code alone, as for
+an MSVC `/GR-` build without symbols; CLASSES.md section 4). Without `--pdb` the PDB the image names is
 looked for next to it; one that does not match is reported on standard error and not used
 ([NAMES.md](NAMES.md)). Nothing is interactive.
 

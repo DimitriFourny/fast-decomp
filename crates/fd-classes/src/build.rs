@@ -6,7 +6,7 @@ use std::ops::Range;
 use fd_core::Va;
 use fd_data::vtables::{ClassName, class_name};
 use fd_data::{Evidence, View, Vtables, Word};
-use fd_discover::{FuncId, Program, Thunk};
+use fd_discover::{FuncId, Program};
 use fd_image::{Format, Image, SectionKind};
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -64,6 +64,10 @@ pub(crate) struct TableInfo {
     pub symbol: bool,
     /// The table's only evidence is an RTTI-less Itanium header (two zero words).
     pub layout_only: bool,
+    /// A secondary table found from code: its class's primary table (else 0).
+    pub primary: u64,
+    /// The table's only evidence is the code's (no metadata).
+    pub from_code: bool,
     /// `[first, first + len)` in the build's entries (`Ctx::table_entries`).
     pub first: u32,
     pub len: u32,
@@ -178,19 +182,22 @@ pub(crate) fn build(input: &Input<'_>) -> ClassIndex {
     let view = input.view;
     let vt = input.vtables;
     let mut stats = Stats::default();
-    let abi =
-        if vt.tables.iter().any(|t| t.evidence.contains(Evidence::MSVC)) { Abi::Msvc } else { Abi::Itanium };
+    let abi = abi_of(input.image, vt);
     let conv = if input.image.format() == Format::Pe { code::WIN64 } else { code::SYSV };
 
     // 1. The tables the model uses, and the construction vtables it leaves out.
     let t = fd_core::phase!("classes.tables");
-    let strong = Evidence(Evidence::SYMBOL.0 | Evidence::RTTI.0 | Evidence::MSVC.0 | Evidence::LAYOUT.0);
+    let strong = Evidence(Evidence::METADATA.0 | Evidence::CODE.0);
     let mut infos: Vec<TableInfo> = Vec::new();
     for (i, t) in vt.tables.iter().enumerate() {
-        if t.evidence.0 & strong.0 == 0 || t.len == 0 {
+        if !t.evidence.intersects(strong) || t.len == 0 {
             continue;
         }
+        let from_code = !t.evidence.intersects(Evidence::METADATA);
         let (offset, type_info) = match abi {
+            // A table found from code: its offset is the one its stores give (0, or a
+            // secondary's), and it has no type record.
+            _ if from_code => (t.offset_to_top.saturating_neg(), 0),
             Abi::Msvc => match rtti::locator(view, t.typeinfo) {
                 Some(l) => (i64::from(l.offset), l.td),
                 None => continue,
@@ -205,6 +212,8 @@ pub(crate) fn build(input: &Input<'_>) -> ClassIndex {
             referenced: false,
             symbol: matches!(t.class, ClassName::Symbol(_)),
             layout_only: t.evidence == Evidence::LAYOUT,
+            primary: if from_code { t.primary } else { 0 },
+            from_code,
             first: 0,
             len: t.len,
         });
@@ -312,7 +321,7 @@ pub(crate) fn build(input: &Input<'_>) -> ClassIndex {
         sized_dealloc: Vec::new(),
     };
     known_allocators(&mut funcs);
-    infer_deallocators(&mut funcs, &facts, &slot_functions);
+    infer_deallocators(&mut funcs, &facts, &slot_functions, abi);
     let installer_entries: Vec<u64> = installers.iter().map(|&f| program.function(f).entry().0).collect();
     infer_allocators(&mut funcs, &facts, &installer_entries);
 
@@ -418,7 +427,7 @@ pub(crate) fn build(input: &Input<'_>) -> ClassIndex {
     };
     let structors = structors(&ctx, &tables, &slots);
     let t2 = fd_core::phase!("classes.sizes");
-    let sizes = sizes(&ctx, &structors);
+    let sizes = sizes(&ctx, &structors, &edges);
     drop(t2);
 
     drop(t);
@@ -522,6 +531,43 @@ pub(crate) fn build(input: &Input<'_>) -> ClassIndex {
     drop(t2);
     index.stats = counts(&index, stats);
     index
+}
+
+/// Which ABI's tables the image has: MSVC's when a table has a complete object locator, or,
+/// without RTTI, in a PE image whose exception handling is MSVC's (`__CxxFrameHandler3/4`
+/// data), that imports or exports MSVC-decorated names or imports the MSVC C++ runtime, or
+/// that Microsoft's linker wrote; else Itanium (ELF, and mingw's PE images).
+fn abi_of(image: &Image, vt: &Vtables) -> Abi {
+    if vt.tables.iter().any(|t| t.evidence.contains(Evidence::MSVC)) {
+        return Abi::Msvc;
+    }
+    if image.format() != Format::Pe {
+        return Abi::Itanium;
+    }
+    let handlers = image
+        .exception_handlers()
+        .iter()
+        .any(|h| matches!(h.kind, fd_image::HandlerKind::CxxFh3 | fd_image::HandlerKind::CxxFh4));
+    let imports = image.imports().any(|i| {
+        i.name.starts_with("??")
+            || matches!(
+                i.name,
+                "_purecall" | "__CxxFrameHandler3" | "__CxxFrameHandler4" | "_CxxThrowException"
+            )
+    });
+    let exports = image.exports().any(|e| e.name.starts_with("??"));
+    if handlers || imports || exports || rich_header(image) { Abi::Msvc } else { Abi::Itanium }
+}
+
+/// The PE headers hold Microsoft's linker's "Rich" record (between the DOS stub and the PE
+/// header): `link.exe` writes it, GNU ld (mingw) does not.
+fn rich_header(image: &Image) -> bool {
+    let header = match image.bytes_at(image.image_base(), 0x400) {
+        fd_image::Bytes::Mapped(b) | fd_image::Bytes::MappedThenZero(b) => b,
+        _ => return false,
+    };
+    let pe = header.get(0x3c..0x40).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    header.get(0x40..pe.min(header.len())).is_some_and(|stub| stub.windows(4).any(|w| w == b"Rich"))
 }
 
 /// Read-only context of the rules.
@@ -654,7 +700,7 @@ fn join_null_slots(
         // The words in front of an address point that belong to its table: the offset-to-top and
         // typeinfo (Itanium), the locator (MSVC).
         let header = if abi == Abi::Itanium { 16 } else { 8 };
-        if rtti_image || t.symbol {
+        if rtti_image || t.symbol || t.from_code {
             // The words after the run, up to the next table that is not a fragment.
             let mut at = t.address + 8 * u64::from(t.len);
             let mut pending: Vec<u64> = Vec::new();
@@ -682,8 +728,19 @@ fn join_null_slots(
                 let code = |f: u64| {
                     view.is_function(f) || view.section_at(f).is_some_and(|s| s.kind == SectionKind::Code)
                 };
+                // A table found from code ends where the code refers to the next address (a
+                // run the code evidence split), and takes no null slots (MSVC writes none).
+                if t.from_code
+                    && let Some(k) = vt.at(at)
+                    && k.checked_sub(1).is_some_and(|p| {
+                        let prev = &vt.tables[p];
+                        prev.va + 8 * u64::from(prev.len) == at
+                    })
+                {
+                    break;
+                }
                 let word = match view.word(at) {
-                    Some(Word::Raw(0)) if abi == Abi::Itanium => 0,
+                    Some(Word::Raw(0)) if abi == Abi::Itanium && !t.from_code => 0,
                     Some(Word::Slot(f)) if code(f) => f,
                     Some(Word::Raw(f)) if !view.relocatable() && code(f) => f,
                     Some(Word::Runtime(name)) if PURE.contains(&name) => 0,
@@ -831,9 +888,13 @@ fn group(abi: Abi, infos: &[TableInfo]) -> (Vec<Proto>, usize) {
     let mut groups: Vec<Group> = Vec::new();
     for (i, t) in infos.iter().enumerate() {
         let i = i as u32;
-        let key = |t: &TableInfo| if t.type_info != 0 { (t.type_info, 0) } else { (0, t.address) };
+        let key = |t: &TableInfo| match (t.type_info, t.primary) {
+            (0, 0) => (0, t.address),
+            (0, primary) => (0, primary),
+            (ti, _) => (ti, 0),
+        };
         let attach = match (abi, groups.last_mut()) {
-            (Abi::Itanium, Some(g)) if t.offset != 0 => {
+            (Abi::Itanium, Some(g)) if t.offset != 0 && t.primary == 0 => {
                 let last = *g.tables.last().map(|(_, j)| j).unwrap_or(&u32::MAX);
                 let contiguous = last.checked_add(1) == Some(i);
                 let same = if t.type_info != 0 { g.key.0 == t.type_info } else { g.key.0 == 0 };
@@ -912,16 +973,23 @@ fn known_allocators(funcs: &mut Funcs<'_>) {
 const MIN_VOTES: usize = 8;
 
 /// Deallocation functions without a name (a statically linked `operator delete`): a callee
-/// that at least [`MIN_VOTES`] slot functions call last with `this` as the first argument, and
+/// that at least [`MIN_VOTES`] slot functions call last with `this` as the first argument (on
+/// Itanium images, slot functions that return their first argument do not vote), and
 /// that is itself in no vtable (a base class's method called at the end of an override is in
 /// one) and stores no vtable into its argument. It is *sized* (its second argument is the
 /// object's size) when every such call passes a constant there, at least 8, and the constants
 /// take at least 3 values (Godot's `Memory::free_static(p, false)` passes a flag). `likely`.
-fn infer_deallocators(funcs: &mut Funcs<'_>, facts: &CodeFacts, slot_functions: &[u64]) {
+fn infer_deallocators(funcs: &mut Funcs<'_>, facts: &CodeFacts, slot_functions: &[u64], abi: Abi) {
     // Per callee: votes, and the second arguments seen (`None`: not a constant).
     let mut votes: FxHashMap<u64, (usize, Vec<Option<i64>>)> = FxHashMap::default();
     for &f in slot_functions {
         let events = facts.of(f);
+        // An Itanium deleting destructor returns nothing; a method returning its first
+        // argument returns a class by value through a slot that comes first (`toString()`
+        // ending in a call on its result is no destructor).
+        if abi == Abi::Itanium && events.iter().any(|e| matches!(e, Event::Return { this: true })) {
+            continue;
+        }
         let last_call = events.iter().rev().find(|e| matches!(e, Event::Call { .. }));
         if let Some(&Event::Call { target: Callee::Function(x), arg0: Val::This(0), arg1, .. }) = last_call
             && slot_functions.binary_search(&x).is_err()
@@ -1161,57 +1229,14 @@ impl<'a> Chains<'a> {
     }
 }
 
-/// A this-adjusting thunk at `va`: `add|sub|lea` of the first argument register, then `jmp
-/// target` (a non-virtual thunk, MSVC's adjustor), or Itanium's virtual thunk `mov r10,
-/// [rdi]; add rdi, [r10 + d]; jmp target` (adjustment unknown: 0). Returns (target, adjust).
+/// A this-adjusting thunk at `va` (see [`code::this_thunk`]).
 fn this_thunk(ctx: &Ctx<'_>, va: u64) -> Option<(u64, i64)> {
-    use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind, Register};
-    if let Some(id) = ctx.input.program.function_at(Va(va))
-        && let Some(Thunk::ThisAdjust { target, delta }) = ctx.input.program.function(id).thunk()
-    {
-        return Some((target.0, i64::from(delta)));
-    }
-    let bytes = ctx.input.view.bytes_from(va);
-    let bytes = &bytes[..bytes.len().min(24)];
-    let mut decoder = Decoder::with_ip(64, bytes, va, DecoderOptions::NONE);
-    let this = if ctx.input.image.format() == Format::Pe { Register::RCX } else { Register::RDI };
-    let mut adjust = 0i64;
-    for _ in 0..4 {
-        if !decoder.can_decode() {
-            return None;
-        }
-        let ins = decoder.decode();
-        match ins.mnemonic() {
-            Mnemonic::Add | Mnemonic::Sub if ins.op0_register() == this => match ins.op1_kind() {
-                OpKind::Immediate8to64 | OpKind::Immediate32to64 => {
-                    let v = ins.immediate32() as i32 as i64;
-                    adjust += if ins.mnemonic() == Mnemonic::Sub { -v } else { v };
-                }
-                // `add rdi, [r10 - 24]`: a virtual thunk's dynamic part.
-                OpKind::Memory if ins.memory_base() == Register::R10 => {}
-                _ => return None,
-            },
-            Mnemonic::Lea
-                if ins.op0_register() == this
-                    && ins.memory_base() == this
-                    && ins.memory_index() == Register::None =>
-            {
-                adjust += ins.memory_displacement64() as i64;
-            }
-            Mnemonic::Mov
-                if ins.op0_register() == Register::R10
-                    && ins.op1_kind() == OpKind::Memory
-                    && ins.memory_base() == this
-                    && ins.memory_displacement64() == 0 => {}
-            Mnemonic::Jmp if ins.op0_kind() == OpKind::NearBranch64 => {
-                let target = ins.near_branch_target();
-                return (ctx.input.program.function_at(Va(target)).is_some() && target != va)
-                    .then_some((target, adjust));
-            }
-            _ => return None,
-        }
-    }
-    None
+    let this = if ctx.input.image.format() == Format::Pe {
+        iced_x86::Register::RCX
+    } else {
+        iced_x86::Register::RDI
+    };
+    code::this_thunk(ctx.input.view, ctx.input.program, this, va)
 }
 
 /// A non-virtual thunk its symbol names, `_ZThn<k>_<target>` (the compiler may have merged it
@@ -1615,7 +1640,7 @@ fn structors(ctx: &Ctx<'_>, tables: &[ClassTable], slots: &[Slot]) -> Vec<Struct
     for &(_, first, len) in &facts.functions {
         let events = &facts.events[first as usize..(first + len) as usize];
         for_each_allocation(ctx, events, |_, use_| {
-            if let AllocUse::Passed(x) = use_ {
+            if let AllocUse::Passed(x) | AllocUse::PassedBefore(x) = use_ {
                 after_alloc.push(x);
             }
         });
@@ -1689,8 +1714,13 @@ fn structors(ctx: &Ctx<'_>, tables: &[ClassTable], slots: &[Slot]) -> Vec<Struct
 /// What happens to the result of an allocation.
 #[derive(Clone, Copy)]
 enum AllocUse {
-    /// Passed as the first argument to this function.
+    /// Passed as the first argument to this function, and no table is stored into the object
+    /// afterwards: the function is the one that makes the object what it is (its
+    /// constructor, when it is a candidate).
     Passed(u64),
+    /// Passed as the first argument to this function, before a table is stored into it (an
+    /// inlined constructor calling its base's).
+    PassedBefore(u64),
     /// Gets this table stored at offset 0 (the last such store).
     Installed(u32),
 }
@@ -1698,45 +1728,59 @@ enum AllocUse {
 /// Calls `f(size, use)` for each use of the result of an allocation call with a constant
 /// size in `events` (one function's).
 fn for_each_allocation(ctx: &Ctx<'_>, events: &[Event], mut f: impl FnMut(u32, AllocUse)) {
-    // (call number, size) of the allocations, then the last table stored into each.
-    let mut allocs: Vec<(u16, u32, Option<u32>)> = Vec::new();
+    // (call number, size, the functions it is passed to, the last table stored into it).
+    struct Alloc {
+        call: u16,
+        size: u32,
+        passed: Vec<(u64, bool)>,
+        table: Option<u32>,
+    }
+    let mut allocs: Vec<Alloc> = Vec::new();
     for e in events {
         match *e {
             Event::Call { number, target, arg0, .. } => {
                 if let Val::New { call, offset: 0 } = arg0
                     && let Callee::Function(x) = target
-                    && let Some(a) = allocs.iter().find(|a| a.0 == call)
+                    && let Some(a) = allocs.iter_mut().find(|a| a.call == call)
                 {
-                    f(a.1, AllocUse::Passed(x));
+                    a.passed.push((x, false));
                 }
                 if let Val::Const(size) = arg0
                     && ctx.funcs.is_alloc(target)
                     && (1..1 << 28).contains(&size)
                 {
-                    allocs.push((number, size as u32, None));
+                    allocs.push(Alloc { call: number, size: size as u32, passed: Vec::new(), table: None });
                 }
             }
             Event::Store { base: StoreBase::New(k), offset: 0, table, .. } => {
-                if let Some(a) = allocs.iter_mut().find(|a| a.0 == k) {
-                    a.2 = Some(table);
+                if let Some(a) = allocs.iter_mut().find(|a| a.call == k) {
+                    a.table = Some(table);
+                    for p in &mut a.passed {
+                        p.1 = true;
+                    }
                 }
             }
             _ => {}
         }
     }
-    for (_, size, table) in allocs {
-        if let Some(t) = table {
-            f(size, AllocUse::Installed(t));
+    for a in allocs {
+        for &(x, before) in &a.passed {
+            f(a.size, if before { AllocUse::PassedBefore(x) } else { AllocUse::Passed(x) });
+        }
+        if let Some(t) = a.table {
+            f(a.size, AllocUse::Installed(t));
         }
     }
 }
 
 /// Object sizes (`likely`): the constant size a deleting destructor passes, with `this`, to a
 /// sized deallocation function known by name (`operator delete(void*, size_t)`); else the size
-/// of an allocation (a known allocation function with a constant size) whose result a
-/// constructor candidate receives or gets the class's primary vtable stored at offset 0. When
-/// the evidence disagrees, the most frequent size (ties: the smaller).
-fn sizes(ctx: &Ctx<'_>, structors: &[Structor]) -> Vec<Option<u32>> {
+/// of an allocation (a known allocation function with a constant size) whose result the
+/// class's constructor candidate receives with no table stored into it afterwards, or that
+/// gets the class's primary vtable stored at offset 0 last. When the evidence disagrees, the
+/// most frequent size (ties: the smaller); a base's size larger than a derived class's is
+/// dropped.
+fn sizes(ctx: &Ctx<'_>, structors: &[Structor], edges: &[Vec<Base>]) -> Vec<Option<u32>> {
     let n = ctx.protos.len();
     let facts = ctx.facts;
     let mut from_delete: Vec<Vec<u32>> = vec![Vec::new(); n];
@@ -1773,11 +1817,14 @@ fn sizes(ctx: &Ctx<'_>, structors: &[Structor]) -> Vec<Option<u32>> {
     for &(_, first, len) in &facts.functions {
         let events = &facts.events[first as usize..(first + len) as usize];
         for_each_allocation(ctx, events, |size, use_| match use_ {
+            // The object's own constructor; not a base's, called by an inlined constructor
+            // that stores the derived class's table afterwards.
             AllocUse::Passed(x) => {
                 if let Some(&class) = ctor_class.get(&x) {
                     from_new[class.index()].push(size);
                 }
             }
+            AllocUse::PassedBefore(_) => {}
             AllocUse::Installed(t) => {
                 if let Some(&(class, 0)) = ctx.table_class.get(t as usize)
                     && class.index() < n
@@ -1797,7 +1844,26 @@ fn sizes(ctx: &Ctx<'_>, structors: &[Structor]) -> Vec<Option<u32>> {
         }
         (best.0 > 0).then_some(best.1)
     };
-    (0..n).map(|c| pick(&mut from_delete[c]).or_else(|| pick(&mut from_new[c]))).collect()
+    let mut sizes: Vec<Option<u32>> =
+        (0..n).map(|c| pick(&mut from_delete[c]).or_else(|| pick(&mut from_new[c]))).collect();
+    // A base is never larger than a class derived from it at offset 0: the base's evidence is
+    // wrong (a derived object's allocation), its size is dropped.
+    let mut drop = vec![false; n];
+    for (c, list) in edges.iter().enumerate() {
+        for b in list.iter().filter(|b| b.offset == Some(0) && !b.is_virtual) {
+            if let (Some(bs), Some(ds)) = (sizes.get(b.class.index()).copied().flatten(), sizes[c])
+                && bs > ds
+            {
+                drop[b.class.index()] = true;
+            }
+        }
+    }
+    for (size, drop) in sizes.iter_mut().zip(drop) {
+        if drop {
+            *size = None;
+        }
+    }
+    sizes
 }
 
 /// A class's (name, identifier, raw name, source).

@@ -5,9 +5,10 @@
 //! Two steps:
 //!
 //! 1. [`prescan`]: the bytes of every function are searched for references to an address
-//!    point: `lea r64, [rip + d]` (REX.W `8D`, ModRM `00 r 101`), and in an image whose absolute
-//!    addresses are not relocated, any 32-bit immediate equal to one. A match only makes the
-//!    function a candidate; step 2 decodes it.
+//!    point: `lea r64, [rip + d]` (REX.W `8D`, ModRM `00 r 101`), `mov r64, [rip + d]` of a
+//!    pointer slot holding it or the start of its group 16 bytes before (mingw's `.refptr`),
+//!    and in an image whose absolute addresses are not relocated, any 32-bit immediate equal to
+//!    one. A match only makes the function a candidate; step 2 decodes it.
 //! 2. [`walk`]: the candidates (and whatever else the caller asks for) are decoded block by
 //!    block over their control-flow graph, with a small abstract state per general register:
 //!    unknown, `this + k` (the first argument register's entry value), an address point, a
@@ -59,6 +60,10 @@ pub enum Val {
     /// An address point: index into the walk's address points.
     Table(u32),
     Const(i64),
+    /// An address of the image that is no address point (a pointer slot's target, a
+    /// RIP-relative `lea`): mingw reaches a vtable through `.refptr._ZTV…`, the group's start,
+    /// and adds 16.
+    Addr(u64),
     /// The result of the function's call number `call` (in address order), plus an offset.
     New {
         call: u16,
@@ -73,6 +78,7 @@ impl Val {
             Val::This(k) => add(k).map_or(Val::Unknown, Val::This),
             Val::New { call, offset } => add(offset).map_or(Val::Unknown, |offset| Val::New { call, offset }),
             Val::Const(c) => c.checked_add(delta).map_or(Val::Unknown, Val::Const),
+            Val::Addr(a) => a.checked_add_signed(delta).map_or(Val::Unknown, Val::Addr),
             _ => Val::Unknown,
         }
     }
@@ -93,17 +99,23 @@ pub enum Callee {
 pub enum Base {
     This,
     New(u16),
+    /// A general register (not the stack pointer) whose value the walk does not know: some
+    /// object, at the instruction's displacement. Only evidence that a table is installed
+    /// (two such stores need not be into one object).
+    Other,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Event {
-    /// `block`: the basic block (index in the function's graph), so that stores on different
-    /// paths are not taken for one sequence.
+    /// `block`: the basic block, numbered in a preorder of the dominator tree, and `dom_end`
+    /// the last number of its subtree: the store's block dominates block `b` when `block <= b
+    /// <= dom_end` (so that stores on different paths are not taken for one sequence).
     Store {
         base: Base,
         offset: i32,
         table: u32,
         block: u32,
+        dom_end: u32,
     },
     /// `number`: the call's index among the function's calls by address (what `Val::New`
     /// names); `u16::MAX` for a tail call.
@@ -117,6 +129,11 @@ pub enum Event {
     },
     Return {
         this: bool,
+    },
+    /// An address point loaded into a register (`lea`, `mov` of an immediate or of a pointer
+    /// slot): the code refers to it.
+    Ref {
+        table: u32,
     },
 }
 
@@ -177,12 +194,24 @@ pub fn prescan(view: &View<'_>, program: &Program, aps: &[u64]) -> Vec<(FuncId, 
                     let rest = &bytes[at..];
                     if rest.len() >= 7
                         && (rest[0] == 0x48 || rest[0] == 0x4c)
-                        && rest[1] == 0x8d
+                        && (rest[1] == 0x8d || rest[1] == 0x8b)
                         && rest[2] & 0xc7 == 0x05
                     {
                         let disp = i32::from_le_bytes([rest[3], rest[4], rest[5], rest[6]]);
                         let next = start.0.wrapping_add(at as u64 + 7);
-                        if let Some(k) = find(next.wrapping_add_signed(i64::from(disp))) {
+                        let target = next.wrapping_add_signed(i64::from(disp));
+                        let k = if rest[1] == 0x8d {
+                            find(target)
+                        } else {
+                            // `mov r64, [rip + slot]`: a pointer slot holding the address point,
+                            // or the start of its Itanium group (mingw's `.refptr._ZTV…`, to
+                            // which the code adds 16).
+                            match view.word(target) {
+                                Some(Word::Slot(t)) => find(t).or_else(|| find(t.wrapping_add(16))),
+                                _ => None,
+                            }
+                        };
+                        if let Some(k) = k {
                             hits.push((f.id(), k));
                         }
                     }
@@ -231,6 +260,12 @@ struct Walker<'a> {
     color: Vec<u8>,
     /// The block being walked.
     block: u32,
+    /// Dominators: per block its position in `order`, its immediate dominator, its preorder
+    /// interval; the predecessor pairs.
+    rpo_index: Vec<u32>,
+    idom: Vec<u32>,
+    dom: Vec<(u32, u32)>,
+    preds: Vec<(u32, u32)>,
 }
 
 impl<'a> Walker<'a> {
@@ -251,6 +286,10 @@ impl<'a> Walker<'a> {
             block_insns: Vec::new(),
             color: Vec::new(),
             block: 0,
+            rpo_index: Vec::new(),
+            idom: Vec::new(),
+            dom: Vec::new(),
+            preds: Vec::new(),
         }
     }
 
@@ -290,6 +329,7 @@ impl<'a> Walker<'a> {
         // before the block.
         if !loops {
             self.pass(true);
+            self.number_stores();
             return true;
         }
         // Height-2 lattice: a few rounds settle it. Each round records; the last one's events
@@ -297,12 +337,113 @@ impl<'a> Walker<'a> {
         for _ in 0..6 {
             self.events.clear();
             if !self.pass(true) {
+                self.number_stores();
                 return true;
             }
         }
         // Not settled (cannot happen with a height-2 lattice): nothing is claimed.
         self.events.clear();
         true
+    }
+
+    /// Renumbers the blocks of the store events by the dominator tree (see [`Event::Store`]).
+    fn number_stores(&mut self) {
+        if self.events.iter().filter(|e| matches!(e, Event::Store { .. })).count() < 2 {
+            return;
+        }
+        self.dominator_intervals();
+        for e in &mut self.events {
+            if let Event::Store { block, dom_end, .. } = e {
+                let (pre, last) = self.dom.get(*block as usize).copied().unwrap_or((u32::MAX, 0));
+                *block = pre;
+                *dom_end = last;
+            }
+        }
+    }
+
+    /// Per block, its preorder number in the dominator tree and the last number of its
+    /// subtree (unreachable blocks: `(u32::MAX, 0)`, dominating nothing). Cooper, Harvey and
+    /// Kennedy's iteration over the reverse postorder.
+    fn dominator_intervals(&mut self) {
+        let n = self.graph.num_blocks();
+        const NONE: u32 = u32::MAX;
+        // Position of each block in the reverse postorder.
+        let rpo = &mut self.rpo_index;
+        rpo.clear();
+        rpo.resize(n, NONE);
+        for (i, &b) in self.order.iter().enumerate() {
+            rpo[b] = i as u32;
+        }
+        // Predecessors, as (target, source) pairs sorted by target.
+        let preds = &mut self.preds;
+        preds.clear();
+        for b in 0..n {
+            for e in self.graph.succs(fd_core::FgBlock::from_u32(b as u32)) {
+                preds.push((e.target.index() as u32, b as u32));
+            }
+        }
+        preds.sort_unstable();
+        let idom = &mut self.idom;
+        idom.clear();
+        idom.resize(n, NONE);
+        let Some(&entry) = self.order.first() else { return };
+        idom[entry] = entry as u32;
+        let intersect = |idom: &[u32], mut a: u32, mut b: u32| {
+            while a != b {
+                while rpo[a as usize] > rpo[b as usize] {
+                    a = idom[a as usize];
+                }
+                while rpo[b as usize] > rpo[a as usize] {
+                    b = idom[b as usize];
+                }
+            }
+            a
+        };
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for &b in &self.order[1..] {
+                let lo = preds.partition_point(|p| (p.0 as usize) < b);
+                let mut new = NONE;
+                for &(_, p) in preds[lo..].iter().take_while(|p| p.0 as usize == b) {
+                    if idom[p as usize] == NONE {
+                        continue;
+                    }
+                    new = if new == NONE { p } else { intersect(idom, p, new) };
+                }
+                if new != NONE && idom[b] != new {
+                    idom[b] = new;
+                    changed = true;
+                }
+            }
+        }
+        // Preorder of the tree: children after their parent, in reverse postorder.
+        let dom = &mut self.dom;
+        dom.clear();
+        dom.resize(n, (NONE, 0));
+        let mut children: Vec<(u32, u32)> = self
+            .order
+            .iter()
+            .filter(|&&b| b != entry && idom[b] != NONE)
+            .map(|&b| (idom[b], b as u32))
+            .collect();
+        children.sort_by_key(|&(parent, b)| (parent, rpo[b as usize]));
+        let mut next = 0u32;
+        let mut stack: Vec<(u32, bool)> = vec![(entry as u32, false)];
+        while let Some((b, done)) = stack.pop() {
+            if done {
+                dom[b as usize].1 = next - 1;
+                continue;
+            }
+            dom[b as usize].0 = next;
+            next += 1;
+            stack.push((b, true));
+            let lo = children.partition_point(|c| c.0 < b);
+            let hi = children.partition_point(|c| c.0 <= b);
+            for &(_, c) in children[lo..hi].iter().rev() {
+                stack.push((c, false));
+            }
+        }
     }
 
     /// The blocks in reverse postorder; whether some edge goes back to a block on the depth
@@ -451,6 +592,17 @@ impl<'a> Walker<'a> {
         }
     }
 
+    /// `[r + disp32]` through a general register other than the stack pointer, with no index
+    /// and no segment.
+    fn unknown_base(&self, ins: &Instruction) -> bool {
+        let base = ins.memory_base();
+        base.is_gpr64()
+            && base != Register::RSP
+            && ins.memory_index() == Register::None
+            && ins.segment_prefix() == Register::None
+            && i32::try_from(ins.memory_displacement64() as i64).is_ok()
+    }
+
     fn call_target(&self, ins: &Instruction) -> Callee {
         if let Some(import) = self.program.import_at(Va(ins.ip())) {
             return Callee::Import(import);
@@ -527,15 +679,30 @@ impl<'a> Walker<'a> {
         {
             let base = self.address(state, ins);
             if let Val::Table(table) = self.value(state, ins, 1) {
+                if ins.op1_kind() != OpKind::Register {
+                    self.events.push(Event::Ref { table });
+                }
                 match base {
-                    Val::This(offset) => {
-                        self.events.push(Event::Store { base: Base::This, offset, table, block: self.block })
-                    }
+                    Val::This(offset) => self.events.push(Event::Store {
+                        base: Base::This,
+                        offset,
+                        table,
+                        block: self.block,
+                        dom_end: 0,
+                    }),
                     Val::New { call, offset } => self.events.push(Event::Store {
                         base: Base::New(call),
                         offset,
                         table,
                         block: self.block,
+                        dom_end: 0,
+                    }),
+                    Val::Unknown if self.unknown_base(ins) => self.events.push(Event::Store {
+                        base: Base::Other,
+                        offset: ins.memory_displacement64() as i64 as i32,
+                        table,
+                        block: self.block,
+                        dom_end: 0,
                     }),
                     _ => {}
                 }
@@ -558,7 +725,7 @@ impl<'a> Walker<'a> {
                 // A load of a pointer slot holding an address point (`mov rax, [rip+got]`).
                 if wide && ins.is_ip_rel_memory_operand() {
                     match self.view.word(ins.ip_rel_memory_address()) {
-                        Some(Word::Slot(t)) => self.table(t).map_or(Val::Unknown, Val::Table),
+                        Some(Word::Slot(t)) => self.table(t).map_or(Val::Addr(t), Val::Table),
                         _ => Val::Unknown,
                     }
                 } else {
@@ -573,7 +740,8 @@ impl<'a> Walker<'a> {
             },
             (Mnemonic::Lea, 2) if wide => {
                 if ins.is_ip_rel_memory_operand() {
-                    self.table(ins.ip_rel_memory_address()).map_or(Val::Unknown, Val::Table)
+                    let at = ins.ip_rel_memory_address();
+                    self.table(at).map_or(Val::Addr(at), Val::Table)
                 } else if ins.memory_base() == Register::None
                     && ins.memory_index() == Register::None
                     && self.address_ok(ins)
@@ -602,6 +770,14 @@ impl<'a> Walker<'a> {
                 return;
             }
         };
+        // An address moved onto an address point (`add rax, 16`) is that table.
+        let new = match new {
+            Val::Addr(a) => self.table(a).map_or(new, Val::Table),
+            _ => new,
+        };
+        if record && let Val::Table(table) = new {
+            self.events.push(Event::Ref { table });
+        }
         // Other registers the instruction writes (none for these forms).
         state[d] = new;
     }
@@ -732,6 +908,57 @@ fn implicit_writer(m: Mnemonic) -> bool {
             | Rdsspq
             | Rdsspd
     )
+}
+
+/// A this-adjusting thunk at `va`: `add|sub|lea` of the first argument register `this`, then
+/// `jmp target` (a non-virtual thunk, MSVC's adjustor), or Itanium's virtual thunk `mov r10,
+/// [rdi]; add rdi, [r10 + d]; jmp target` (adjustment unknown: 0). Returns (target, adjust).
+pub fn this_thunk(view: &View<'_>, program: &Program, this: Register, va: u64) -> Option<(u64, i64)> {
+    if let Some(id) = program.function_at(Va(va))
+        && let Some(fd_discover::Thunk::ThisAdjust { target, delta }) = program.function(id).thunk()
+    {
+        return Some((target.0, i64::from(delta)));
+    }
+    let bytes = view.bytes_from(va);
+    let bytes = &bytes[..bytes.len().min(24)];
+    let mut decoder = Decoder::with_ip(64, bytes, va, DecoderOptions::NONE);
+    let mut adjust = 0i64;
+    for _ in 0..4 {
+        if !decoder.can_decode() {
+            return None;
+        }
+        let ins = decoder.decode();
+        match ins.mnemonic() {
+            Mnemonic::Add | Mnemonic::Sub if ins.op0_register() == this => match ins.op1_kind() {
+                OpKind::Immediate8to64 | OpKind::Immediate32to64 => {
+                    let v = ins.immediate32() as i32 as i64;
+                    adjust += if ins.mnemonic() == Mnemonic::Sub { -v } else { v };
+                }
+                // `add rdi, [r10 - 24]`: a virtual thunk's dynamic part.
+                OpKind::Memory if ins.memory_base() == Register::R10 => {}
+                _ => return None,
+            },
+            Mnemonic::Lea
+                if ins.op0_register() == this
+                    && ins.memory_base() == this
+                    && ins.memory_index() == Register::None =>
+            {
+                adjust += ins.memory_displacement64() as i64;
+            }
+            Mnemonic::Mov
+                if ins.op0_register() == Register::R10
+                    && ins.op1_kind() == OpKind::Memory
+                    && ins.memory_base() == this
+                    && ins.memory_displacement64() == 0 => {}
+            Mnemonic::Jmp if ins.op0_kind() == OpKind::NearBranch64 => {
+                let target = ins.near_branch_target();
+                return (program.function_at(Va(target)).is_some() && target != va)
+                    .then_some((target, adjust));
+            }
+            _ => return None,
+        }
+    }
+    None
 }
 
 /// Walks `functions` (any order, duplicates allowed) on the current rayon pool.

@@ -32,6 +32,7 @@ struct Command {
 const JOBS: (&str, bool) = ("--jobs", true);
 const PDB: (&str, bool) = ("--pdb", true);
 const NO_DEBUG: (&str, bool) = ("--no-debug", false);
+const NO_CLASS_METADATA: (&str, bool) = ("--no-class-metadata", false);
 const NO_UNTHREAD: (&str, bool) = ("--no-unthread", false);
 const PROFILE: (&str, bool) = ("--profile", false);
 
@@ -41,7 +42,7 @@ const COMMANDS: &[Command] = &[
         usage: "info FILE",
         about: "Format, architecture, sections, imports, function hints, debug pointers; and the\n\
                 discovery counters when the image is x86-64.",
-        flags: &[JOBS, PDB, NO_DEBUG],
+        flags: &[JOBS, PDB, NO_DEBUG, NO_CLASS_METADATA],
         run: cmd_info,
     },
     Command {
@@ -49,14 +50,14 @@ const COMMANDS: &[Command] = &[
         usage: "functions FILE [--name SUBSTR] [--json] [--jobs N]",
         about: "Lists the discovered functions: address, size in bytes, instructions, name, flags.\n\
                 --name keeps the functions whose name contains SUBSTR (case-insensitive).",
-        flags: &[("--name", true), ("--json", false), JOBS, PDB, NO_DEBUG],
+        flags: &[("--name", true), ("--json", false), JOBS, PDB, NO_DEBUG, NO_CLASS_METADATA],
         run: cmd_functions,
     },
     Command {
         name: "disasm",
         usage: "disasm FILE (--function NAME | --address VA) [--jobs N]",
         about: "Disassembly of one function, block by block, with each block's end and edges.",
-        flags: &[("--function", true), ("--address", true), JOBS, PDB, NO_DEBUG],
+        flags: &[("--function", true), ("--address", true), JOBS, PDB, NO_DEBUG, NO_CLASS_METADATA],
         run: cmd_disasm,
     },
     Command {
@@ -73,6 +74,7 @@ const COMMANDS: &[Command] = &[
             JOBS,
             PDB,
             NO_DEBUG,
+            NO_CLASS_METADATA,
         ],
         run: cmd_ir,
     },
@@ -93,6 +95,7 @@ const COMMANDS: &[Command] = &[
             JOBS,
             PDB,
             NO_DEBUG,
+            NO_CLASS_METADATA,
         ],
         run: cmd_decompile,
     },
@@ -117,6 +120,7 @@ const COMMANDS: &[Command] = &[
             JOBS,
             PDB,
             NO_DEBUG,
+            NO_CLASS_METADATA,
         ],
         run: cmd_export,
     },
@@ -126,7 +130,7 @@ const COMMANDS: &[Command] = &[
         about: "The strings of the data index (strings.tsv's rows): those code references and, marked\n\
                 `referenced no`, plausible text found by scanning. --grep keeps the strings whose text\n\
                 contains TEXT (ignoring ASCII case). Analyses every function (no text is written).",
-        flags: &[("--grep", true), JOBS, PDB, NO_DEBUG],
+        flags: &[("--grep", true), JOBS, PDB, NO_DEBUG, NO_CLASS_METADATA],
         run: cmd_strings,
     },
     Command {
@@ -145,6 +149,7 @@ const COMMANDS: &[Command] = &[
             JOBS,
             PDB,
             NO_DEBUG,
+            NO_CLASS_METADATA,
         ],
         run: cmd_xrefs,
     },
@@ -156,7 +161,7 @@ const COMMANDS: &[Command] = &[
                 SUBSTR (case-insensitive); --tree prints the hierarchy as an indented tree (with\n\
                 --name: the matching classes, their bases and their derived classes). Needs no\n\
                 decompilation (docs/CLASSES.md).",
-        flags: &[("--name", true), ("--tree", false), JOBS, PDB, NO_DEBUG],
+        flags: &[("--name", true), ("--tree", false), JOBS, PDB, NO_DEBUG, NO_CLASS_METADATA],
         run: cmd_classes,
     },
     Command {
@@ -165,7 +170,7 @@ const COMMANDS: &[Command] = &[
         about: "One class: bases, derived classes, vtables, every slot with its function and owner,\n\
                 constructor and destructor candidates, and the functions that refer to its vtables.\n\
                 NAME is the demangled name, the C identifier or the RTTI name, exactly.",
-        flags: &[("--name", true), ("--id", true), JOBS, PDB, NO_DEBUG],
+        flags: &[("--name", true), ("--id", true), JOBS, PDB, NO_DEBUG, NO_CLASS_METADATA],
         run: cmd_class,
     },
     Command {
@@ -174,7 +179,7 @@ const COMMANDS: &[Command] = &[
         about: "The tables of virtual functions (vtables.tsv's rows): address point, class name when\n\
                 known, evidence, slot, function, installers. Analyses every function (no text is\n\
                 written).",
-        flags: &[JOBS, PDB, NO_DEBUG],
+        flags: &[JOBS, PDB, NO_DEBUG, NO_CLASS_METADATA],
         run: cmd_vtables,
     },
     Command {
@@ -196,6 +201,7 @@ const COMMANDS: &[Command] = &[
             JOBS,
             PDB,
             NO_DEBUG,
+            NO_CLASS_METADATA,
         ],
         run: cmd_bench,
     },
@@ -207,7 +213,16 @@ const COMMANDS: &[Command] = &[
                 analyzed IR, AST against IR, each on --seeds random states, default 4; region\n\
                 verifier) over all functions, or a deterministic sample of N. Exit code 1 on any\n\
                 failure. --profile prints the thread time of every phase and checker.",
-        flags: &[("--sample", true), ("--seeds", true), NO_UNTHREAD, PROFILE, JOBS, PDB, NO_DEBUG],
+        flags: &[
+            ("--sample", true),
+            ("--seeds", true),
+            NO_UNTHREAD,
+            PROFILE,
+            JOBS,
+            PDB,
+            NO_DEBUG,
+            NO_CLASS_METADATA,
+        ],
         run: cmd_selfcheck,
     },
 ];
@@ -253,6 +268,7 @@ impl Args {
             no_unthread: self.has("--no-unthread"),
             pdb: self.value("--pdb").map(std::path::PathBuf::from),
             no_debug: self.has("--no-debug"),
+            no_class_metadata: self.has("--no-class-metadata"),
             ..Options::default()
         })
     }
