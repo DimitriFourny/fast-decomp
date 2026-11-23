@@ -976,13 +976,16 @@ now. Godot: `AcceptDialog`'s `bg_panel`, `message_label`, `buttons_hbox`, `ok_bu
 `Ref<Texture2D>` at their offsets) right; `ScrollBar::drag_node` (`Node *`) is `Control`, the
 class every visible store gives it.
 
-**Cost** (same runs): Godot process CPU of the function phase 95.1–96.4 s → 110.0–111.2 s
-(+15 %), peak RSS 1,054–1,097 → 1,122–1,182 MB; OpenTTD 16.0–16.9 → 18.1 s (+10 %), 351–358 →
-383–387 MB. The parts (Godot, `--profile`): the type stage's evidence (`types.flow`) about 3 %
-of the thread time, the solve 2.7–6.8 s of wall time on one thread (serial; most of it hash
-lookups of cells and subscriptions), and the 3,791 functions processed again for the flow
-alone (the second pass grows from 11,453 to about 15,400 functions). The records are dropped
-before the second pass. OpenTTD exported with 1 and 6 threads: byte-identical.
+**Cost** (Godot, `bench --jobs 6`, two alternating pairs at load 3.6 to 4.4 after the merges
+of `msvc-classes` and `strnames`): process CPU of the function phase 89.9–90.8 s → 102.4–103.2 s
+(+14 %), total wall time 18.3–18.4 s → 22.6–23.9 s, peak RSS 1,085–1,098 → 1,230–1,283 MB;
+OpenTTD (loaded runs) 16.0–16.9 → 18.1 s CPU (+10 %), 351–358 → 383–387 MB. With the phase
+timers (`--profile`, thread time): the evidence `types.flow` 3.3 s, the driver's records 0.6 s,
+the second pass 14.5 → 20.6 s (11,453 → 15,324 functions), the solve 2.7–3.2 s of wall time
+on one thread; resident memory after the bottom-up pass +108 MB (the records, 78 MB), after
+the second pass +177 MB (its type records, the records' freed memory not returned). Over the
+budget of the package (+10 % time, +100 MB): PERF.md section 5a has the candidates. OpenTTD
+exported with 1 and 6 threads: byte-identical.
 
 ## 19. Limits
 

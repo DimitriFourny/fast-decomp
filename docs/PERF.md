@@ -243,11 +243,12 @@ lookups, two control-flow graphs, the header's classifications) was 5 to 6 % of 
 ## 5a. The class flow (classflow package)
 
 What the class flow (CLASSES.md section 14a) costs on Godot (merged `main` against the package,
-alternating `bench` runs on a machine at load 12 to 15, so upper bounds): process CPU of the
-function phase 95.1–96.4 s → 110.0–111.2 s (+15 %; OpenTTD +10 %), peak RSS +70 to +85 MB. It
-is three parts:
+alternating `bench` runs at load about 4): process CPU of the function phase 89.9–90.8 s →
+102.4–103.2 s (+14 %; OpenTTD +10 % under load), total wall 18.4 → 23 s, peak RSS +145 to +185
+MB. It is three parts:
 
-- the type stage's evidence (`types.flow`, about 3 % of the thread time): one more linear pass
+- the type stage's evidence (`types.flow`, 3.3 s, about 3 % of the thread time; the driver's
+  conversion to records 0.6 s): one more linear pass
   over the function's values, accesses and calls, with binary searches over its locals;
 - the solve (`classflow::solve`, serial, 2.7 s under load 10, 6.8 s under load 15): 416,000
   record evaluations; the cost is hash lookups of cells and of field subscriptions. Reading a
@@ -256,7 +257,9 @@ is three parts:
   the callees' offsets instead of copies, and a second phase only over the records a value
   without a class flowed out of, halved it. Rounds: the second round gives 98 % of the gain;
   capping the first phase at a few rounds would save little (most evaluations are early);
-- the second pass's 3,791 more functions (every stage again, PIPELINE.md): the largest part.
+- the second pass's 3,791 more functions (every stage again, PIPELINE.md): 14.5 → 20.6 s of
+  thread time, the largest part. Processing again only the functions whose virtual calls get
+  a class (not those whose signature alone does) would save about a third of it.
 
 Candidates: parallel rounds (Jacobi: every record of a round evaluated against the round
 before, the writes applied in record order: deterministic) for the solve; the second pass from
