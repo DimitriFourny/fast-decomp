@@ -192,6 +192,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "fd-project"
+version = "0.1.0"
+
+[[package]]
 name = "fd-structure"
 version = "0.1.0"
 dependencies = [
