@@ -309,6 +309,20 @@ impl Worker {
         self.flow_values = flow_values;
     }
 
+    /// The worker's counts of unlifted instructions, to be put back with
+    /// [`restore_unlifted`](Self::restore_unlifted): a function processed again was counted by
+    /// its first run.
+    pub(crate) fn unlifted_counts(&self) -> Vec<(fd_x86::Mnemonic, u32)> {
+        let mut counts = self.carried_unlifted.clone();
+        counts.extend_from_slice(self.lift.unlifted());
+        counts
+    }
+
+    pub(crate) fn restore_unlifted(&mut self, counts: Vec<(fd_x86::Mnemonic, u32)>) {
+        self.carried_unlifted = counts;
+        self.lift.clear_unlifted();
+    }
+
     /// Appends the instructions that became `Unknown` since this worker was created, per
     /// mnemonic (a mnemonic may appear twice).
     pub fn unlifted(&self, out: &mut Vec<(fd_x86::Mnemonic, u32)>) {

@@ -380,6 +380,8 @@ impl Session {
                 if let Some(solution) = flow {
                     slot.worker.flow_values.extend(solution.of(id));
                 }
+                // (Its unlifted instructions were counted by its first run.)
+                let unlifted = slot.worker.unlifted_counts();
                 let output = slot.worker.run(self, id, work, Some(callees), data, &mut |_| {});
                 let mut result =
                     Box::new((output.state, output.stats, output.types.and_then(TypeRecord::of)));
@@ -405,6 +407,8 @@ impl Session {
                     }
                 }
                 *cell = Some(result);
+                drop(cell);
+                slot.worker.restore_unlifted(unlifted);
                 slot.busy += start.elapsed();
             };
             let mut solution =
