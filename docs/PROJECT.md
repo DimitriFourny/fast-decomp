@@ -321,9 +321,9 @@ commands with examples on that function (decompile, `--json`, `annotate` of a na
 with that structure's real offsets, a `sig` using it, a field, a line, a parameter, a batch, a
 retraction; check, status, compact, functions, xrefs), the `--json` fields, and what to know
 (keys are addresses, identifiers must be free, local versus whole-program anchoring, `likely`
-marks as leads). Every command line of its `sh` block runs in order and every line of its `json`
-block reads as a record (`tests/project.rs`, on the fixture and, with `FD_CORPUS`, on
-`small/cpp-gcc-O2` and `bin/sqlite-gcc-O2-stripped`).
+marks as leads). Every command line of its `sh` block runs in order, every line of its `json`
+block reads as a record and its `c` block as a `types.h` without a finding (`tests/project.rs`, on
+the fixture and, with `FD_CORPUS`, on `small/cpp-gcc-O2` and `bin/sqlite-gcc-O2-stripped`).
 
 ## 12. Measured
 

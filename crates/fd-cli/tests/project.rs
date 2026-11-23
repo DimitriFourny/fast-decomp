@@ -112,6 +112,19 @@ fn run_agents_md(dir: &Path, binary: &str) {
     for line in &records {
         fd_project::record::parse_line(line).unwrap_or_else(|e| panic!("{line}: {e:?}"));
     }
+    // The `types.h` example reads without a finding.
+    let header = blocks(&agents, "c").join("\n");
+    let meta = fd_project::Meta {
+        format: fd_project::FORMAT,
+        binary: binary.into(),
+        size: 0,
+        sha256: "00".repeat(32),
+        quick_hash: "0".repeat(16),
+        created_by: "test".into(),
+    };
+    let abi = fd_project::ctype::Abi::SysV;
+    let p = fd_project::Project::from_texts(dir.to_path_buf(), meta, abi, &header, "");
+    assert!(p.problems.is_empty() && p.types.records.len() == 1, "{header}\n{:?}", p.problems);
     // `--batch new.jsonl` reads the records the text shows.
     std::fs::write(dir.join("new.jsonl"), records.join("\n")).expect("new.jsonl");
     let commands: Vec<&str> =

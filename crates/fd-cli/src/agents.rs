@@ -231,6 +231,17 @@ that the project can follow the binary to a new build later): leave them out whe
     let member = |t: &str, n: &str| if t.ends_with('*') { format!("{t}{n}") } else { format!("{t} {n}") };
     let (ma, mb) = (member(&ta, na), member(&tb, nb));
     let ret = example.as_ref().map_or("int64_t", |e| result_type(&e.signature));
+    // The declaration example of `types.h`, its comments in one column.
+    let c_lines = [
+        format!("struct {st} @size(0x40) {{"),
+        format!("    {ma} @ {:#x};", field_a.0),
+        format!("    {mb} @ {:#x};", field_b.0),
+        "    char name[16];".to_string(),
+    ];
+    let width = c_lines.iter().map(String::len).max().unwrap_or(0) + 2;
+    let pad = |k: usize| format!("{:<width$}", c_lines[k]);
+    let (c_head, c_a, c_c) = (pad(0), pad(1), pad(3));
+    let c_b = &c_lines[2];
     let pname = "item";
     let _ = writeln!(s, "Examples on this binary (`{name}` at `{entry}`):\n\n```json");
     let _ = writeln!(s, "{{\"func\":\"{entry}\",\"name\":\"{new_name}\",\"note\":\"why you think so\"}}");
@@ -271,17 +282,18 @@ fast-decomp (not by a C compiler: no preprocessor, nothing else needed), with tw
 what a reverse engineer knows:
 
 ```c
-struct {st} @size(0x40) {{                 /* @size: the structure's size, when known */
-    {ma} @ {:#x};              /* @ offset: the member is exactly there */
-    {mb} @ {:#x};
-    char name[16];                   /* without @: C's layout, after the previous member */
+{c_head}/* @size: the structure's size, when known */
+{c_a}/* @ offset: the member is exactly there */
+{c_b}
+{c_c}/* without @: C's layout, after the previous member */
 }};
 enum Flags @flags {{ VISIBLE = 1, ACTIVE = 2, DIRTY = 4 }};   /* @flags: values print as VISIBLE | DIRTY */
 typedef struct {st} {st};
 ```
 
 The built-in names are C's (`int`, `unsigned long`...), `<stdint.h>`'s (`int32_t`...), `size_t`,
-`bool`, and the Windows ones games use (`DWORD`, `BYTE`, `BOOL`, `HANDLE`-free: declare others).
+`bool`, and Windows' integer names (`BYTE`, `WORD`, `DWORD`, `QWORD`, `BOOL`, `LONG`, `UINT`...);
+declare any other (`typedef void *HANDLE;`).
 `long` is {} bytes on this binary's ABI.
 
 **A structure takes effect where a value is anchored to it**: a `sig` parameter or result of type
@@ -309,8 +321,6 @@ fast-decomp decompile {bin} --function {new_name}
 fast-decomp project check {bin}
 fast-decomp project status {bin}
 ",
-        field_a.0,
-        field_b.0,
         if fd_pipeline::abi_of(session.image()) == fd_pipeline::fd_project::ctype::Abi::Win64 { 4 } else { 8 },
         field_a.0,
         field_b.0,
