@@ -414,8 +414,8 @@ impl FactBuffers {
         for field in types.view_fields(view) {
             let (offset, bits) = (u64::from(field.offset), field.bits);
             let end = offset + u64::from(bits / 8).max(1);
-            let exact: Vec<&fd_project::ctype::layout::Leaf> =
-                all.iter().filter(|l| l.offset == offset && l.bits == bits).collect();
+            let found = fd_project::ctype::layout::leaves_at(store, r, offset, bits);
+            let exact: Vec<&fd_project::ctype::layout::Leaf> = found.iter().collect();
             let float_leaf = exact.iter().find(|l| l.kind == LeafKind::Float).copied();
             let int_leaf = exact.iter().find(|l| l.kind != LeafKind::Float).copied();
             if let Some(leaf) = int_leaf.or(float_leaf) {
@@ -441,8 +441,10 @@ impl FactBuffers {
                 self.user.fields += 1;
                 continue;
             }
-            let beyond = sized && end > size;
-            if beyond || !fd_project::ctype::render::in_gap(store, r, offset, bits) {
+            let tail = fd_project::ctype::layout::flexible_tail(store, r);
+            let beyond = sized && end > size && tail.is_none();
+            let in_tail = tail.is_some_and(|(start, ..)| offset >= start);
+            if beyond || in_tail || !fd_project::ctype::render::in_gap(store, r, offset, bits) {
                 let what = if beyond {
                     format!(
                         "{} bytes at {offset:#x} of struct {} (beyond its {size} bytes)",
@@ -639,8 +641,24 @@ impl FactBuffers {
                 {
                     return Some(TypeHint::Ptr { pointee: Some(v) });
                 }
-                // A pointer the text spells as the project writes it.
-                let spelled = store.spell(ty);
+                // A pointer the text spells as the project writes it: `T *`, a typedef name, or
+                // `fn_t` for a pointer to a function (the text declares `<type><name>`, so a
+                // declarator that wraps the name cannot be spelled).
+                let spelled = match store.get(ty) {
+                    fd_project::ctype::Type::Named { name, .. } => format!("{name} "),
+                    _ => {
+                        let s = store.spell(ty);
+                        if s.ends_with('*') {
+                            s
+                        } else if matches!(store.get(store.strip(ty)), fd_project::ctype::Type::Pointer { to, .. }
+                            if matches!(store.get(store.strip(*to)), fd_project::ctype::Type::Function { .. }))
+                        {
+                            "fn_t ".to_string()
+                        } else {
+                            "void *".to_string()
+                        }
+                    }
+                };
                 let name = self.push_name(|out| out.push_str(&spelled));
                 let index = self.structs.len() as u32;
                 self.structs.push(((0, 0), (0, 0), None, Some(name)));

@@ -873,13 +873,14 @@ fn fits(store: &TypeStore, r: RecordId, fields: &[fd_analysis::types::Field]) ->
     use fd_project::ctype::layout::{LeafKind, leaves};
     let all = leaves(store, r);
     let declared = store.record(r).declared_size;
+    let flexible = fd_project::ctype::layout::flexible_tail(store, r).is_some();
     fields.iter().all(|f| {
         let (start, end) = (u64::from(f.offset), u64::from(f.offset) + u64::from(f.bits / 8).max(1));
-        if declared.is_some_and(|d| end > d) {
-            return false;
-        }
-        if all.iter().any(|l| l.offset == start && l.bits == f.bits) {
+        if !fd_project::ctype::layout::leaves_at(store, r, start, f.bits).is_empty() {
             return true;
+        }
+        if declared.is_some_and(|d| end > d) && !flexible {
+            return false;
         }
         let overlapping: Vec<_> =
             all.iter().filter(|l| l.offset < end && start < l.offset + u64::from(l.bits / 8)).collect();
@@ -1117,6 +1118,10 @@ pub(crate) fn user_declarations(session: &crate::Session, outs: &[std::sync::Mut
         "/* The project's types ({}), as the text relies on them: packed, every member at its offset,\n * scalars declared as the unsigned integer of their width (their declared type in a comment),\n * floats as a union with their bits; the recovered fields the code accesses in their gaps.\n */\n",
         bound.project.dir.join(fd_project::TYPES_FILE).display()
     );
+    // The names a project may use that C and the prelude do not declare.
+    text.push_str(
+        "#ifndef FD_PROJECT_NAMES\n#define FD_PROJECT_NAMES\ntypedef uint8_t BYTE;\ntypedef uint16_t WORD;\ntypedef uint32_t DWORD;\ntypedef uint64_t QWORD;\ntypedef uint64_t DWORD64;\ntypedef int32_t INT;\ntypedef uint32_t UINT;\ntypedef int32_t LONG;\ntypedef uint32_t ULONG;\ntypedef int64_t LONGLONG;\ntypedef uint64_t ULONGLONG;\ntypedef int32_t BOOL;\ntypedef uint8_t BOOLEAN;\ntypedef uint64_t SIZE_T;\ntypedef uint16_t WCHAR;\ntypedef int64_t ssize_t;\ntypedef uint16_t char16_t;\ntypedef uint32_t char32_t;\n#endif\n\n",
+    );
     for (e, en) in store.enums.iter().enumerate() {
         if !en.name.is_empty() && !en.values.is_empty() {
             fd_project::ctype::render::render_enum(store, fd_project::ctype::EnumId(e as u32), &mut text);
@@ -1125,6 +1130,13 @@ pub(crate) fn user_declarations(session: &crate::Session, outs: &[std::sync::Mut
     for (r, record) in store.records.iter().enumerate() {
         if !record.name.is_empty() {
             let _ = writeln!(text, "{};", fd_project::ctype::render::tag(store, RecordId(r as u32)));
+        }
+    }
+    text.push('\n');
+    // Typedefs, in the order they were declared (a typedef may use an earlier one).
+    for (name, id, _) in &store.typedefs {
+        if let fd_project::ctype::Type::Named { to, .. } = store.get(*id) {
+            let _ = writeln!(text, "typedef {};", store.declare(*to, name));
         }
     }
     text.push('\n');

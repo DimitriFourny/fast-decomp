@@ -436,6 +436,52 @@ fn type_leaves(
     }
 }
 
+/// The flexible array member a structure ends with (`T items[];`): (its offset, its element
+/// type, the element's size, its name).
+pub fn flexible_tail(store: &TypeStore, id: RecordId) -> Option<(u64, TypeId, u64, &str)> {
+    let record = store.record(id);
+    if record.is_union {
+        return None;
+    }
+    let last = record.members.iter().max_by_key(|m| m.offset)?;
+    match store.get(store.strip(last.ty)) {
+        Type::Array { of, count: None } => {
+            let (size, _) = store.size_align(*of)?;
+            (size > 0).then(|| (last.offset, *of, size, last.name.as_deref().unwrap_or("")))
+        }
+        _ => None,
+    }
+}
+
+/// The leaves at `offset` of `bits` bits in record `id`: its own, else an element of the
+/// flexible array it ends with (`items[7].count`, any index).
+pub fn leaves_at(store: &TypeStore, id: RecordId, offset: u64, bits: u16) -> Vec<Leaf> {
+    let own: Vec<Leaf> =
+        leaves(store, id).iter().filter(|l| l.offset == offset && l.bits == bits).cloned().collect();
+    if !own.is_empty() {
+        return own;
+    }
+    let Some((start, elem, size, name)) = flexible_tail(store, id) else { return own };
+    if offset < start || name.is_empty() {
+        return own;
+    }
+    let index = (offset - start) / size;
+    let inner = (offset - start) % size;
+    let mut path = format!("{name}[{index}]");
+    let mut out = Vec::new();
+    let base = path.len();
+    let mut found = Vec::new();
+    type_leaves(store, elem, 0, &mut path, &mut found, 0);
+    for mut leaf in found.into_iter().filter(|l| l.offset == inner && l.bits == bits) {
+        leaf.offset = offset;
+        if leaf.path.len() < base {
+            leaf.path = format!("{name}[{index}]");
+        }
+        out.push(leaf);
+    }
+    out
+}
+
 /// The extent of a record: its size, or for a record known from field records alone the end of
 /// its last member.
 pub fn extent(store: &TypeStore, id: RecordId) -> u64 {
