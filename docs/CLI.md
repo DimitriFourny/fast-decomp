@@ -283,8 +283,8 @@ enum Y`). `--json`:
   {"input": "new.jsonl:2", "ok": false, "line": null, "problems": ["[name-taken] `printf` is already the name of the function at 0x1050 (printf); `printf_2` is free"], "hints": []}]}
 ```
 
-Measured on Godot with a 50,000-record project: 1.6–1.7 s per call (discovery of the image is most
-of it; the class model is not built).
+Measured on Godot with a 50,000-record project: 1.5–1.6 s per call; on SQLite 58–69 ms (discovery
+of the image is most of it; the class model is not built).
 
 ## export
 

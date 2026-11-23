@@ -425,7 +425,7 @@ None of them invalidates discovery, a `Summary`, the IR, the class model or the 
   call-graph cycle); the whole program's sharing needs an export (or the next package's server).
 - A base class's field named differently by two derived classes' structures keeps its recovered
   name in `types.h` while each derived class's text uses its own name.
-- `annotate` loads the binary and discovers its functions each time (1.6–1.7 s on Godot with a
+- `annotate` loads the binary and discovers its functions each time (1.5–1.6 s on Godot with a
   50,000-record project, section 12): the persistent server will answer from memory.
 - Migration of a project to another build of the binary is not done (the fingerprints are stored
   for it).
