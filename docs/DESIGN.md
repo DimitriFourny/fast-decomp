@@ -24,6 +24,10 @@ Kept (these worked):
 - Refuse rather than guess: invalid bytes are not a trap, an unresolved indirect jump gets no invented
   edge, a call gets no invented prototype. Heuristic facts are allowed only when marked as such in the
   output (`likely`), and never feed a transformation that could change meaning.
+- Three statuses for what the output says: *proven* from the code (under the premises), *likely*
+  (a marked heuristic), and *asserted* (stated by the user's project: names, types, comments). Likely
+  and asserted facts are presentation only: they may misname, they never change what the text computes
+  (`docs/PROJECT.md`).
 - Determinism: same input and same version give byte-identical output, for any thread count.
 - Its measured lessons (see `Lessons` at the end): each one is a requirement here.
 
@@ -70,6 +74,7 @@ crates/
   fd-names      demangling (Itanium, MSVC, Rust), C identifiers, names from PDB and DWARF, and from the
                 program's own strings (assert/log reporter calls, registration tables)
   fd-classes    C++ class model: hierarchy (RTTI or inferred), vtables, method ownership, structors
+  fd-project    the project directory: user names, types (C with offsets) and comments as assertions
   fd-discover   function discovery, CFG recovery, jump tables, noreturn, call graph  ->  Program
   fd-x86        x86-64 register model, ABIs (SysV, Win64), lifter: FuncGraph -> IR (register form)
   fd-opt        SSA construction and simplification passes
