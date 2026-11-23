@@ -23,7 +23,6 @@ use fd_ir::Inst;
 
 use crate::interface::Evidence;
 
-pub use flow::lever_off;
 pub use infer::{TypeScratch, analyze_types};
 
 /// What a value is, as far as the code shows.

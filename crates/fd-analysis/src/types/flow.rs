@@ -16,12 +16,6 @@ use super::vcalls::constant_offset;
 use super::{FlowFact, FlowKind, FlowLocal, Kind, TypeContext, Types};
 use crate::interface::{CalleeKind, Interface, Loc, ParamShape, ResultKind};
 
-/// TEMPORARY (measurement): levers switched off by `FD_LEVERS_OFF`.
-pub fn lever_off(name: &str) -> bool {
-    static OFF: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    OFF.get_or_init(|| std::env::var("FD_LEVERS_OFF").unwrap_or_default()).split(',').any(|x| x == name)
-}
-
 /// Offsets at or above this are no fields (as for the structure views).
 const MAX_OFFSET: i64 = 1 << 20;
 
@@ -188,7 +182,7 @@ pub(super) fn record(
             // of the image yet (fresh memory gets its class from the constructor called on it).
             if let Some(v) = call.results[0].and_then(|reg| call_def(func, call.call, reg)) {
                 fs.covered[v.index()] = true;
-                if let Some(local) = candidate(func, s, v).filter(|_| !lever_off("fresh")) {
+                if let Some(local) = candidate(func, s, v) {
                     facts.push(FlowFact { value: local, kind: FlowKind::Fresh });
                 }
             }
@@ -725,9 +719,6 @@ fn frame_objects(
     fs: &mut FlowScratch,
 ) {
     s.frame_objects.clear();
-    if lever_off("frameobj") {
-        return;
-    }
     let frame_offset = |v: Inst| {
         constant_offset(func, v).filter(|&(b, o)| is_frame(func, abi, b) && o < 0).map(|(_, o)| o)
     };
@@ -815,9 +806,6 @@ const REACH_BLOCKS: usize = 16;
 /// frame byte within `FRAME_SPAN` below the slot (an object there it may fill; for a slot of the
 /// caller's part, any address of that part below it), or an unknown effect, ends the walk.
 fn reaching_store(func: &Function, abi: &AbiDesc, load: Inst, offset: i32, fs: &mut FlowScratch) -> Reach {
-    if lever_off("reach") {
-        return Reach::Unknown;
-    }
     let Some(mut block) = func.inst_block(load) else { return Reach::Unknown };
     // A frame address an object there may reach the slot from: within `FRAME_SPAN` below it
     // (an object of the function's own frame, below the entry stack pointer, does not reach

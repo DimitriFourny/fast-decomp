@@ -703,15 +703,7 @@ pub(crate) fn solve(
         follows: Vec::new(),
         follow_args: FxHashMap::default(),
         follow_linked: vec![false; n],
-        dbg_kind: 255,
-        dbg_local: 0,
-        dbg_causes: FxHashMap::default(),
-        dbg_top: FxHashMap::default(),
-        dbg_param_top: FxHashMap::default(),
-        dbg_result_top: FxHashMap::default(),
     };
-    let explain = std::env::var("FD_FLOW_EXPLAIN").ok();
-    let mut explain_out = String::new();
     // Phase 1: what flows from the sources (a value without a class says nothing yet). Phase
     // 2: what has no class at the fixpoint is not known, and a cell, parameter or result it
     // reaches has none either (the lattice's top, which then flows on).
@@ -770,39 +762,12 @@ pub(crate) fn solve(
     for f in 0..n {
         let Some(r) = records[f] else { continue };
         state.evaluate(f as u32, false);
-        if std::env::var("FD_FLOW_TRACE_FN").is_ok_and(|t| t == f.to_string()) {
-            for (i, l) in r.locals.iter().enumerate() {
-                let d = state.dbg_detail(f as u32, r, i);
-                eprintln!("fn {f} local {i} v{} class {} own {} flags {} ext {} slots {}: {d}", l.value, state.classes[i] as i64 - 2, l.class as i64, l.flags, l.extent, l.slots);
-            }
-            for x in r.sinks.iter() { eprintln!("  sink kind {} local {} a {} b {} slot {}", x.kind(), x.local(), x.a, x.b, x.slot()); }
-        }
         let before = assignments.len();
         let (mut receiver, mut signature) = (false, false);
         for (i, l) in r.locals.iter().enumerate() {
-            if explain.is_some() && state.classes[i] == TOP {
-                let why = state.untyped(f as u32, r, i);
-                state.dbg_causes.insert((f as u32, i as u32), why);
-            }
             if l.vcalls > 0 && l.class == NONE && l.flags & THIS == 0 && state.classes[i] < 2 {
                 let why = state.untyped(f as u32, r, i);
                 state.stats.untyped[why as usize] += u64::from(l.vcalls);
-                if explain.is_some() {
-                    let mut detail = state.dbg_detail(f as u32, r, i);
-                    let mut roots = Vec::new();
-                    for c in index.ids() {
-                        let sized = |c: ClassId| h.size(c).is_some();
-                        let mut up = types.primary_base(c);
-                        while let Some(b) = up.filter(|&b| !sized(b)) {
-                            up = types.primary_base(b);
-                        }
-                        if sized(c) && h.fits(c, l) && up.is_none_or(|b| !h.fits(b, l)) {
-                            roots.push(c);
-                        }
-                    }
-                    detail.push_str(&format!(" ext={:#x} slots={} roots={} {:?}", l.extent, l.slots, roots.len(), roots.iter().take(3).map(|c| &*index.class(*c).name).collect::<Vec<_>>()));
-                    explain_out.push_str(&format!("{f}\tv{}\t{}\t{}\t{detail}\n", l.value, why.name(), l.vcalls));
-                }
             }
             let Some(c) = class_of(state.classes[i]) else { continue };
             if l.flags & PRINTED == 0 || l.flags & THIS != 0 {
@@ -863,24 +828,6 @@ pub(crate) fn solve(
         } else {
             assignments.truncate(before);
         }
-    }
-    if let Some(path) = &explain {
-        // Resolve `who=Some((writer, kind, local*4+t))` one level: the writer local's cause.
-        let mut out = String::new();
-        for line in explain_out.lines() {
-            out.push_str(line);
-            let mut rest = line;
-            while let Some(at) = rest.find("who=Some((") {
-                rest = &rest[at + 10..];
-                let nums: Vec<u32> = rest.split(')').next().unwrap_or("").split(", ").filter_map(|x| x.parse().ok()).collect();
-                if let [w, _, lt] = nums[..] {
-                    let cause = state.dbg_causes.get(&(w, lt / 4)).map_or("-", |c| c.name());
-                    out.push_str(&format!(" <{w}:{cause}>"));
-                }
-            }
-            out.push('\n');
-        }
-        let _ = std::fs::write(path, &out);
     }
     assignments.sort_unstable();
     for (k, &v) in state.params.iter().enumerate() {
@@ -1147,12 +1094,6 @@ struct State<'a, 's> {
     follows: Vec<Option<(u8, u32)>>,
     follow_args: FxHashMap<(u32, u32, u8), u32>,
     follow_linked: Vec<bool>,
-    dbg_kind: u8,
-    dbg_local: u32,
-    dbg_causes: FxHashMap<(u32, u32), Untyped>,
-    dbg_top: FxHashMap<Node, (u32, u8, u32)>,
-    dbg_param_top: FxHashMap<(u32, u8), (u32, u8, u32)>,
-    dbg_result_top: FxHashMap<u32, (u32, u8, u32)>,
 }
 
 impl State<'_, '_> {
@@ -1221,9 +1162,6 @@ impl State<'_, '_> {
                     _ => continue,
                 };
                 let Some(set) = code.get_mut(&global) else { continue };
-                if std::env::var("FD_FLOW_TRACE_CODE").is_ok_and(|t| t == format!("{global:#x}")) {
-                    eprintln!("code {global:#x}: fn {f} kind {} a {}", fact.kind(), fact.a);
-                }
                 match (fact.kind(), set.as_mut()) {
                     (K_GLOBAL_CODE, Some(list)) => list.push(fact.a),
                     _ => *set = None,
@@ -1241,9 +1179,6 @@ impl State<'_, '_> {
     /// callers pass in that slot.
     fn follows(&mut self) {
         self.follows = self.records.iter().map(|r| r.and_then(follows)).collect();
-        if fd_analysis::types::lever_off("follow") {
-            self.follows.iter_mut().for_each(|f| *f = None);
-        }
         for (f, r) in self.records.iter().enumerate() {
             let Some(r) = r else { continue };
             let reads = r.sources.iter().any(|x| {
@@ -1399,13 +1334,6 @@ impl State<'_, '_> {
         if joined == old {
             return;
         }
-        if let Ok(t) = std::env::var("FD_FLOW_TRACE_CELL") && format!("{node:?}") == t {
-            eprintln!("trace cell {node:?}: {} -> {} by {:?} kind {} local {}", old as i64 - 2, joined as i64 - 2, self.reading, self.dbg_kind, self.dbg_local);
-        }
-        if joined == TOP {
-            let who = (self.reading.unwrap_or(u32::MAX), self.dbg_kind, self.dbg_local.wrapping_mul(4) + if class == TOP { 1 } else { old * 0 + 2 });
-            self.dbg_top.entry(node).or_insert(who);
-        }
         self.cells.insert(node, joined);
         self.wake(node);
     }
@@ -1413,14 +1341,7 @@ impl State<'_, '_> {
     fn write_param(&mut self, g: u32, slot: u8, class: u32) {
         let Some(old) = self.params.get(g as usize * FLOW_SLOTS + usize::from(slot.min(7))).copied() else { return };
         let joined = self.h.join(old, class);
-        if joined != old && std::env::var("FD_FLOW_TRACE").is_ok_and(|t| t == format!("{g}:{slot}")) {
-            eprintln!("trace param {g}:{slot}: {} -> {} by {:?} kind {} local {}", old as i64 - 2, joined as i64 - 2, self.reading, self.dbg_kind, self.dbg_local);
-        }
         if joined != old {
-            if joined == TOP {
-                let who = (self.reading.unwrap_or(u32::MAX), self.dbg_kind, self.dbg_local.wrapping_mul(4) + if class == TOP { 1 } else { 2 });
-                self.dbg_param_top.entry((g, slot)).or_insert(who);
-            }
             self.params[g as usize * FLOW_SLOTS + usize::from(slot.min(7))] = joined;
             self.push(g);
         }
@@ -1430,10 +1351,6 @@ impl State<'_, '_> {
         let old = self.results[f as usize];
         let joined = self.h.join(old, class);
         if joined != old {
-            if joined == TOP {
-                let who = (self.reading.unwrap_or(u32::MAX), self.dbg_kind, self.dbg_local.wrapping_mul(4) + if class == TOP { 1 } else { 2 });
-                self.dbg_result_top.entry(f).or_insert(who);
-            }
             self.results[f as usize] = joined;
             for i in 0..self.result_readers[f as usize].len() {
                 let reader = self.result_readers[f as usize][i];
@@ -1594,9 +1511,7 @@ impl State<'_, '_> {
                             joined
                         }
                         K_BUILT => value(ClassId(fact.a)),
-                        K_UNKNOWN => {
-                            if std::env::var("FD_LENIENT").is_ok_and(|v| v.split(',').any(|x| x.parse::<u32>() == Ok(fact.a))) { BOTTOM } else { TOP }
-                        }
+                        K_UNKNOWN => TOP,
                         K_LOAD => self.read_object(f, r, fact.a, fact.b),
                         K_FRAME_LOAD => frame_at(&self.frame, fact.b as i32),
                         K_GLOBAL_LOAD => self.read(Node::Global(fact.b)),
@@ -1713,8 +1628,6 @@ impl State<'_, '_> {
         let mut unknown = false;
         for k in 0..r.sinks.len() {
             let fact = r.sinks[k];
-            self.dbg_kind = fact.kind() | if self.unknown_is_none { 128 } else { 0 };
-            self.dbg_local = fact.local();
             let mut class = self.classes.get(fact.local() as usize).copied().unwrap_or(BOTTOM);
             if class == BOTTOM && fact.local() != NONE {
                 unknown |= matches!(
@@ -1818,40 +1731,6 @@ impl State<'_, '_> {
             (_, Some(why)) => why,
             (_, None) => Untyped::NoSource,
         }
-    }
-
-    fn dbg_detail(&mut self, f: u32, r: &FlowRecord, i: usize) -> String {
-        let mut out = String::new();
-        let start = r.sources.partition_point(|x| x.local() < i as u32);
-        for k in start..r.sources.len() {
-            let fact = r.sources[k];
-            if fact.local() != i as u32 {
-                break;
-            }
-            let (v, why) = self.source_cause(f, r, fact);
-            let who = match fact.kind() {
-                K_PARAM => self.dbg_param_top.get(&(f, fact.slot())).copied(),
-                K_RESULT => self.dbg_result_top.get(&fact.a).copied(),
-                K_LOAD => {
-                    let base = self.classes.get(fact.a as usize).copied().unwrap_or(BOTTOM);
-                    self.field(base, fact.b).and_then(|n| self.dbg_top.get(&n).copied())
-                }
-                K_GLOBAL_LOAD => self.dbg_top.get(&Node::Global(fact.b)).copied(),
-                _ => None,
-            };
-            let extra = match fact.kind() {
-                K_LOAD => {
-                    let base = self.classes.get(fact.a as usize).copied().unwrap_or(BOTTOM);
-                    format!(" base={} off={:#x}", base as i64 - 2, fact.b)
-                }
-                K_FRAME_LOAD | K_GLOBAL_LOAD => format!(" at={:#x}", fact.b as i32),
-                K_RESULT => format!(" callee={}", fact.a),
-                K_PARAM => format!(" slot={}", fact.slot()),
-                _ => String::new(),
-            };
-            out.push_str(&format!("[{}:{}{} v={} who={:?}] ", fact.kind(), why.name(), extra, v as i64 - 2, who));
-        }
-        out
     }
 
     /// What one source fact gives (the state after the record's evaluation) and why it gives
