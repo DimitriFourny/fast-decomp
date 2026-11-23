@@ -38,7 +38,8 @@ pub enum FuncName<'s> {
     Symbol(&'s str),
     /// An import stub or thunk: the name of the import it forwards to.
     Import(ImportName<'s>),
-    /// No name in the image: the one the class model gives it (`Window::vf12`).
+    /// No name in the image: the one its strings or the class model give it
+    /// (`Control::get_minimum_size`, `Window::vf12`).
     Derived(&'s str),
     /// No name: `sub_<hex address>`.
     Sub(Va),
@@ -89,6 +90,13 @@ pub enum NameSource {
     Import,
     Pdb,
     Dwarf,
+    /// The function's own reporter calls (`docs/NAMES.md`, "Names from strings"): `likely`.
+    /// Trusted below the image's tables and debug information, above the class model's slot
+    /// names (a string-derived method name is combined with the slot's class).
+    String,
+    /// A registration table binds the function to this name (`{"print", luaB_print}`, `docs/
+    /// NAMES.md`, "Registration tables"): `likely`, trusted below the reporter calls' names.
+    Table,
     /// The class model: a function only vtables know (`docs/CLASSES.md`, "Names"). Trusted
     /// below every other source, above `sub_<hex>`.
     Vtable,
@@ -102,6 +110,8 @@ impl NameSource {
             NameSource::Import => "import",
             NameSource::Pdb => "pdb",
             NameSource::Dwarf => "dwarf",
+            NameSource::String => "string",
+            NameSource::Table => "table",
             NameSource::Vtable => "vtable",
         }
     }
@@ -397,6 +407,120 @@ impl NameTable {
                 self.functions[id.index()] = (record, Some(NameSource::Vtable));
             }
         }
+    }
+
+    /// Gives the functions that have no name of their own the names their reporter calls give
+    /// them (`docs/NAMES.md`, "Names from strings"), replacing the class model's slot name
+    /// (`Control::vf91` becomes `Control::get_minimum_size`); an identifier already taken gets
+    /// `_2`, `_3`, … (in address order). Returns how many had no name before and how many had
+    /// the class model's.
+    pub(crate) fn add_strings(
+        &mut self,
+        program: &Program,
+        strings: &fd_names::strnames::StringNames,
+        classes: &fd_classes::ClassIndex,
+    ) -> (u32, u32) {
+        let mut ident = String::new();
+        let mut tmp = String::new();
+        let (mut from_sub, mut from_vtable) = (0, 0);
+        let class_names = crate::strnames::class_names(classes);
+        for f in &strings.functions {
+            if f.chosen.is_none() {
+                continue;
+            }
+            let Some(&(record, source)) = self.functions.get(f.function.index()) else { continue };
+            let derived = match source {
+                None if record == NONE => None,
+                Some(NameSource::Vtable) => classes.derived_name(program.function(f.function).entry().0),
+                _ => continue,
+            };
+            let Some(display) = crate::strnames::spell(strings, classes, &class_names, f.function, derived)
+            else {
+                continue;
+            };
+            fd_names::from_qualified(&display, &mut ident, &mut tmp);
+            let mut candidate = unreserved(std::mem::take(&mut ident));
+            if !self.taken.insert(hash_str(&candidate)) {
+                let mut k = 2;
+                loop {
+                    let next = unreserved(format!("{candidate}_{k}"));
+                    if self.taken.insert(hash_str(&next)) {
+                        candidate = next;
+                        break;
+                    }
+                    k += 1;
+                }
+            }
+            let raw = self.push_text(&display);
+            let ident_span = self.push_text(&candidate);
+            let record_index = self.records.len() as u32;
+            self.records.push(Record {
+                raw,
+                full: raw,
+                short: raw,
+                ident: ident_span,
+                scheme: Scheme::Plain,
+                kind: Kind::FUNCTION,
+            });
+            self.functions[f.function.index()] = (record_index, Some(NameSource::String));
+            if source.is_none() {
+                from_sub += 1;
+            } else {
+                from_vtable += 1;
+            }
+        }
+        (from_sub, from_vtable)
+    }
+
+    /// Gives the functions that still have no name the one a registration table binds them to
+    /// (`print` for `{"print", luaB_print}`), when it binds them to one name and no other
+    /// function to it; an identifier already taken gets `_2`, `_3`, … (in address order).
+    /// Returns how many it named.
+    pub(crate) fn add_tables(&mut self, program: &Program, strings: &fd_names::strnames::StringNames) -> u32 {
+        let mut named = 0;
+        let mut entry = None;
+        for r in &strings.registrations {
+            if entry == Some(r.function) {
+                continue;
+            }
+            entry = Some(r.function);
+            let Some(id) = program.function_at(Va(r.function)) else { continue };
+            if self.functions.get(id.index()).is_none_or(|f| f.0 != NONE || f.1.is_some()) {
+                continue;
+            }
+            let Some(name) = strings.registered_name(r.function) else { continue };
+            let mut ident = String::new();
+            fd_names::sanitize(name, &mut ident);
+            if ident.is_empty() || ident.starts_with(|c: char| c.is_ascii_digit()) {
+                ident.insert(0, '_');
+            }
+            let mut candidate = unreserved(ident);
+            if !usable(&candidate) || !self.taken.insert(hash_str(&candidate)) {
+                let mut k = 2;
+                loop {
+                    let next = unreserved(format!("{candidate}_{k}"));
+                    if self.taken.insert(hash_str(&next)) {
+                        candidate = next;
+                        break;
+                    }
+                    k += 1;
+                }
+            }
+            let raw = self.push_text(name);
+            let ident_span = self.push_text(&candidate);
+            let record = self.records.len() as u32;
+            self.records.push(Record {
+                raw,
+                full: raw,
+                short: raw,
+                ident: ident_span,
+                scheme: Scheme::Plain,
+                kind: Kind::FUNCTION,
+            });
+            self.functions[id.index()] = (record, Some(NameSource::Table));
+            named += 1;
+        }
+        named
     }
 
     /// Demangles every name, in chunks on the pool; the records keep the input's order. Also
@@ -716,7 +840,7 @@ impl<'s> Names<'s> {
                     return FuncName::Import(ImportName::of(import));
                 }
             }
-            Some((record, Some(NameSource::Vtable))) => {
+            Some((record, Some(NameSource::Vtable | NameSource::String | NameSource::Table))) => {
                 if let Some(forms) = self.table.forms(record) {
                     return FuncName::Derived(forms.raw);
                 }

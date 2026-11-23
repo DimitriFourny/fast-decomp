@@ -333,12 +333,17 @@ impl Sink for DirSink {
         diagnostics: &[(FuncId, Diagnostic)],
     ) -> io::Result<u64> {
         let mut index = BufWriter::new(File::create(self.root.join("index.tsv"))?);
-        writeln!(index, "address\tsize\tname\tstate\tfile\tc_name\tdemangled\tshort\tsource")?;
+        writeln!(
+            index,
+            "address\tsize\tname\tstate\tfile\tc_name\tdemangled\tshort\tsource\tsource_file\tsource_lines\tother_files"
+        )?;
+        let mut files = String::new();
         for f in functions {
             let (full, short) = f.names.forms.map_or(("-", "-"), |n| (n.full, n.short));
+            crate::strnames::index_columns(session, f.id, &mut files);
             writeln!(
                 index,
-                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{files}",
                 f.entry,
                 f.size,
                 tsv(&f.name.to_string()),

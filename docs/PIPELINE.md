@@ -7,6 +7,8 @@ sink in address order. It is the library behind `fast-decomp` ([CLI.md](CLI.md))
 ready queue, `worker.rs` the per-function pipeline, `run.rs` the whole run, `sink.rs` outputs,
 `names.rs` the name resolver and the session's name table, `cnames.rs` the emitter's C names,
 `classes.rs` the class model's names, header lines, files and reports ([CLASSES.md](CLASSES.md)),
+`strnames.rs` names and source files from reporter calls and registration tables ([NAMES.md](NAMES.md)
+sections 5 and 6),
 `debuginfo.rs` finding the PDB or DWARF, `context.rs` the analysis context, `stats.rs`, `text.rs`
 headers / disassembly / image summary, `json.rs`, `sys.rs`).
 
@@ -47,7 +49,9 @@ information `debug_info()`, `debug_file()`, `debug_messages()`, `debug_function(
 in declaration order with type text and class, return type, `...`) and `param_name(id, index)`;
 and `class_index()`, the class model ([CLASSES.md](CLASSES.md)): built on first use from the
 view, the data statics' vtables, the program and the image, on the session's pool (`classes_time`
-records its wall time).
+records its wall time); and `string_names()`, what the reporter calls and registration tables say
+(`fd_names::strnames::StringNames`, NAMES.md section 5): built on first use from the view, the
+statics' string runs and the program, beside the class model (`strnames_time`).
 
 Opening also gathers, once, what the analysis is told about the image (`context.rs`,
 `fd_analysis::Context`): the stack-protector canary sources (System V: `fs:0x28`; PE: the load
@@ -201,8 +205,9 @@ and confidence, state; the function's role: `funclet: catch block of sub_X; …`
 this-adjust -0x10`, `vcall thunk: …`; discovery flags; every call site with its target named (demangled), `(import)` for
 import calls; tail calls; structure counters; the premises the stack analysis relied on, from
 `FrameInfo::premises`: `P4/P8(a) calls keep the frame`, `P8(b) saved-register slots are
-private`, `P8(c) escape floor`, `P9 stack protector removed`; diagnostics; `*/` inside names is
-broken as `* /`) followed by the function in C from `fd_emit::emit` ([EMIT.md](EMIT.md)). The
+private`, `P8(c) escape floor`, `P9 stack protector removed`; diagnostics; the source files, the string-derived name
+and the inlined code the reporter calls name, and the registration tables' names, NAMES.md
+sections 5 and 6; `*/` inside names is broken as `* /`) followed by the function in C from `fd_emit::emit` ([EMIT.md](EMIT.md)). The
 presentation is the raw one: `fd_emit::Facts` carries only the size (no analysis facts yet),
 snapshots show every register that may carry something. `TextOptions::addresses` maps to
 `EmitOptions::addr_comments` (`// 0x…` after each statement).
@@ -378,7 +383,8 @@ all. After the bottom-up pass (and return demand) the run merges every function'
   `types.h` (the merged structures) at the root. A bucket is 64 KiB of address space: godot's
   138,419 functions land in 1,366 directories of at most 1,656 files, node's 104,144 in 649 of at
   most 2,486. Workers write their files directly. `finish` writes `index.tsv` (`address size name
-  state file c_name demangled short source`: `name` raw, `file` from the C name) and `diagnostics.tsv` (`function address severity code message`: discovery's
+  state file c_name demangled short source source_file source_lines other_files`: `name` raw,
+  `file` from the C name; the last three from the reporter calls, NAMES.md section 5) and `diagnostics.tsv` (`function address severity code message`: discovery's
   diagnostics first with function `-`, then the run's by function; tabs and newlines in messages
   become spaces). `data` writes `strings.tsv`, `globals.tsv`, `xrefs.tsv`, `vtables.tsv`,
   `classes.tsv`, `methods.tsv` and `globals.h` (CLI.md); `types` writes `types.h`.
@@ -452,10 +458,13 @@ share bytes), then identifiers by the four rules of NAMES.md section 2 (hash map
 candidate, fresh names checked by hash) and the numbering of names several addresses share; then
 the class model's names for the functions that have none (`NameTable::add_derived`, CLASSES.md
 section 8: spelled by `classes::spell`, an identifier already taken gets `_2`, `_3` in address
-order; thunks after their targets). Queries are a hash lookup (raw name) or a binary search (by
+order; thunks after their targets); then the reporter calls' names for the functions with no name
+or only the class model's (`add_strings`, spelled by `strnames::spell`: an unqualified method in
+the slot's class), then the registration tables' for those still without one (`add_tables`),
+each with `_2`, `_3` for a taken identifier. Queries are a hash lookup (raw name) or a binary search (by
 address) and allocate nothing. A run builds the table before the function phase beside the data
-statics and the class model (`rayon::join`: the names' demangling on one side, the statics then
-the class model on the other); `RunStats::names` is what it adds to the run (its wall time beyond
+statics, the class model and the string names (`rayon::join`: the names' demangling on one side,
+the statics then the class model and the string names side by side on the other); `RunStats::names` is what it adds to the run (its wall time beyond
 the statics' and the class model's, plus reading the debug information at open).
 
 ## Statistics (`stats.rs`)
@@ -474,7 +483,11 @@ summaries.
 
 `RunStats` also reports the class model (`classes`: classes, with RTTI and only as bases, tables,
 base edges by status, slots by kind, folded slots, constructor and destructor candidates, sizes,
-functions named; `classes_time`, in `total()`), and, in wall time, the data statics (built beside
+functions named; `classes_time`, in `total()`), the string names (`strings`: reporters, reporter
+calls, functions with a source file, named (from `sub_<hex>`, from the class model's name),
+with candidates only, registration tables, their entries and the functions they named, functions
+left without a name; `strings_time`, beside the class model: `total()` adds the longer of the
+two), and, in wall time, the data statics (built beside
 the name table), return
 demand's second pass (part of the function phase) and the structure merge; `total()` adds them
 (it left the statics and the merge out before). With the phase timers on (`fast-decomp bench

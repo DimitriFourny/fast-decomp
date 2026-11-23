@@ -113,7 +113,13 @@ fn title(out: &mut String, session: &Session, id: FuncId, state: State) {
         if forms.full != forms.raw || !trusted {
             out.push_str(" * name: ");
             comment(out, forms.raw);
-            let _ = write!(out, " ({})", name.source.map_or("unknown", NameSource::name));
+            match name.source {
+                Some(NameSource::String) => out.push_str(" (string, likely)"),
+                Some(NameSource::Table) => out.push_str(" (registration table, likely)"),
+                source => {
+                    let _ = write!(out, " ({})", source.map_or("unknown", NameSource::name));
+                }
+            }
             if forms.ident != forms.raw {
                 out.push_str("; C name ");
                 comment(out, forms.ident);
@@ -126,6 +132,7 @@ fn title(out: &mut String, session: &Session, id: FuncId, state: State) {
         }
     }
     debug_prototype(out, session, id);
+    crate::strnames::header(out, session, id);
     let _ = writeln!(
         out,
         " * {} bytes, {} blocks, {} instructions; found by {:?} ({:?} confidence); state {}",

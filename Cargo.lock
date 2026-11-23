@@ -140,11 +140,17 @@ version = "0.1.0"
 name = "fd-names"
 version = "0.1.0"
 dependencies = [
+ "fd-core",
+ "fd-data",
+ "fd-discover",
  "fd-image",
  "fd-testkit",
  "gimli",
+ "iced-x86",
  "msvc-demangler",
+ "rayon",
  "rustc-demangle",
+ "rustc-hash",
 ]
 
 [[package]]
