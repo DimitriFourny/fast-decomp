@@ -487,30 +487,36 @@ impl Session {
             });
             let mut declarations = String::new();
             let classes = (self.class_index(), self.class_types());
-            let layouts = if !table.structs.is_empty() && takes_types {
-                crate::typedecl::write_table(
-                    &mut declarations,
-                    &table,
-                    self.imports.records(),
-                    Some(classes),
-                    &flow_fields,
-                )
-            } else {
-                // The class layouts' counters (a sink without declarations: a benchmark).
-                let mut scratch = String::new();
-                crate::classdecl::write_classes(
-                    &mut scratch,
-                    &table,
-                    classes.0,
-                    classes.1,
-                    self.imports.records(),
-                    &flow_fields,
-                )
+            // The records (hundreds of thousands of small vectors) are freed beside the text.
+            let free = || {
+                drop(type_records);
+                drop(rerun_types);
             };
+            let write = |declarations: &mut String| {
+                if !table.structs.is_empty() && takes_types {
+                    crate::typedecl::write_table(
+                        declarations,
+                        &table,
+                        self.imports.records(),
+                        Some(classes),
+                        &flow_fields,
+                    )
+                } else {
+                    // The class layouts' counters (a sink without declarations: a benchmark).
+                    let mut scratch = String::new();
+                    crate::classdecl::write_classes(
+                        &mut scratch,
+                        &table,
+                        classes.0,
+                        classes.1,
+                        self.imports.records(),
+                        &flow_fields,
+                    )
+                }
+            };
+            let (layouts, ()) = rayon::join(|| write(&mut declarations), free);
             let unify_stats = table.stats;
             drop(table);
-            drop(type_records);
-            drop(rerun_types);
             drop(t);
             (declarations, layouts, unify_stats, unify_clock.elapsed())
         };

@@ -12,6 +12,7 @@ workspace = true
 fd-core.workspace = true
 fd-ir.workspace = true
 fd-opt.workspace = true
+rayon.workspace = true
 
 [dev-dependencies]
 fd-discover.workspace = true

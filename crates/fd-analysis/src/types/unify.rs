@@ -20,6 +20,7 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use fd_core::Va;
+use rayon::prelude::*;
 
 use super::{Kind, Link, RESULT_SLOT, Tag, TypeShape, Types};
 
@@ -152,64 +153,95 @@ impl CompField {
     }
 }
 
+/// Records per task of the parallel parts (their results are put together in record order).
+const CHUNK: usize = 2048;
+
 /// Merges the records of every function (in any order: the result does not depend on it).
-/// `shape_of(callee)` is the type shape a function published (to resolve links).
+/// `shape_of(callee)` is the type shape a function published (to resolve links). Runs on the
+/// current `rayon` pool.
 pub fn unify<'r>(
     records: impl IntoIterator<Item = &'r TypeRecord>,
-    shape_of: impl Fn(Va) -> Option<TypeShape>,
+    shape_of: impl Fn(Va) -> Option<TypeShape> + Sync,
 ) -> TypeTable {
     let records: Vec<&TypeRecord> = records.into_iter().collect();
     let mut stats = UnifyStats::default();
-    // Every tag, sorted and distinct.
+    // Every tag, sorted and distinct; the candidate pairs (sorted below).
+    let parts: Vec<(Vec<Tag>, Vec<(Tag, Tag)>, u64)> = records
+        .par_chunks(CHUNK)
+        .map(|chunk| {
+            let (mut tags, mut candidates, mut views) = (Vec::new(), Vec::new(), 0u64);
+            for r in chunk {
+                tags.extend(r.views.iter().map(|v| v.0));
+                tags.extend(r.fields.iter().map(|f| f.pointee).filter(|t| !t.is_none()));
+                candidates.extend(r.merges.iter().copied());
+                views += r.views.len() as u64;
+                for link in &r.links {
+                    let Some(shape) = shape_of(link.callee) else { continue };
+                    let other = if link.slot == RESULT_SLOT {
+                        shape.result_tag
+                    } else {
+                        shape.tag(link.slot as usize)
+                    };
+                    if !other.is_none() && other != link.tag {
+                        candidates.push((link.tag, other));
+                    }
+                }
+            }
+            (tags, candidates, views)
+        })
+        .collect();
     let mut tags: Vec<Tag> = Vec::new();
     let mut candidates: Vec<(Tag, Tag)> = Vec::new();
-    for r in &records {
-        tags.extend(r.views.iter().map(|v| v.0));
-        tags.extend(r.fields.iter().map(|f| f.pointee).filter(|t| !t.is_none()));
-        candidates.extend(r.merges.iter().copied());
-        stats.views += r.views.len() as u64;
-        for link in &r.links {
-            let Some(shape) = shape_of(link.callee) else { continue };
-            let other =
-                if link.slot == RESULT_SLOT { shape.result_tag } else { shape.tag(link.slot as usize) };
-            if !other.is_none() && other != link.tag {
-                candidates.push((link.tag, other));
-            }
-        }
+    for (t, c, views) in parts {
+        tags.extend(t);
+        candidates.extend(c);
+        stats.views += views;
     }
     for &(a, b) in &candidates {
         tags.push(a);
         tags.push(b);
     }
-    tags.sort_unstable();
+    tags.par_sort_unstable();
     tags.dedup();
     stats.tags = tags.len() as u32;
     let index = |tag: Tag| tags.binary_search(&tag).ok().map_or(NO_TAG, |i| i as u32);
 
-    // Each tag's fields: the union of every view of it.
-    let mut comp: Vec<Vec<CompField>> = vec![Vec::new(); tags.len()];
-    for r in &records {
-        let mut at = 0usize;
-        for &(tag, count) in &r.views {
-            if let Some(list) = comp.get_mut(index(tag) as usize) {
-                for f in r.fields.iter().skip(at).take(count as usize) {
-                    let pointee = index(f.pointee);
-                    list.push(CompField {
-                        offset: f.offset,
-                        bits: f.bits,
-                        kind: f.kind,
-                        float: f.kind == Kind::Float,
-                        pointee,
-                        name: f.name,
-                    });
+    // Each tag's fields: the union of every view of it, in record order (the lookups in
+    // parallel), each list then sorted and merged.
+    let found: Vec<Vec<(u32, CompField)>> = records
+        .par_chunks(CHUNK)
+        .map(|chunk| {
+            let mut out = Vec::new();
+            for r in chunk {
+                let mut at = 0usize;
+                for &(tag, count) in &r.views {
+                    let list = index(tag);
+                    if list != NO_TAG {
+                        for f in r.fields.iter().skip(at).take(count as usize) {
+                            out.push((
+                                list,
+                                CompField {
+                                    offset: f.offset,
+                                    bits: f.bits,
+                                    kind: f.kind,
+                                    float: f.kind == Kind::Float,
+                                    pointee: index(f.pointee),
+                                    name: f.name,
+                                },
+                            ));
+                        }
+                    }
+                    at += count as usize;
                 }
             }
-            at += count as usize;
-        }
+            out
+        })
+        .collect();
+    let mut comp: Vec<Vec<CompField>> = vec![Vec::new(); tags.len()];
+    for (list, field) in found.into_iter().flatten() {
+        comp[list as usize].push(field);
     }
-    for list in comp.iter_mut() {
-        normalize(list);
-    }
+    comp.par_iter_mut().for_each(normalize);
 
     // Per component (at its root): its fields by place. A merge moves the smaller component's
     // fields into the larger one's map, so a field moves O(log n) times.
@@ -281,7 +313,7 @@ pub fn unify<'r>(
     let roots: Vec<u32> = (0..tags.len() as u32).map(|i| super::infer::find(&mut parent, i)).collect();
     let mut named: Vec<(u32, u32)> =
         (0..tags.len() as u32).filter(|&i| roots[i as usize] == i).map(|r| (least[r as usize], r)).collect();
-    named.sort_unstable();
+    named.par_sort_unstable();
     let mut struct_of = vec![u32::MAX; tags.len()];
     let mut table = TypeTable::default();
     for &(name, root) in &named {
@@ -290,7 +322,7 @@ pub fn unify<'r>(
     }
     let mut members: Vec<(u32, u32)> =
         roots.iter().enumerate().map(|(i, &r)| (struct_of[r as usize], i as u32)).collect();
-    members.sort_unstable();
+    members.par_sort_unstable();
     let mut m = 0;
     for (s, &(_, root)) in named.iter().enumerate() {
         let start = table.aliases.len() as u32;

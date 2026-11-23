@@ -50,6 +50,7 @@ dependencies = [
  "fd-libdata",
  "fd-opt",
  "fd-x86",
+ "rayon",
 ]
 
 [[package]]
