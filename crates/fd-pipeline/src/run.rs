@@ -148,6 +148,10 @@ impl Session {
         };
         let data = DataCtx { view: &view, statics, names: self.names(), classes: self.classes(&view) };
         timeline.mark("names, data statics, class model, string names");
+        // The class model's C types (every function's analysis asks them): built here, not by
+        // the first worker while the others wait.
+        self.class_types();
+        timeline.mark("class types");
         checkpoint(&mut memory, "names and data statics built");
         let mut data_time = data_clock.elapsed() + self.statics_time.get().copied().unwrap_or_default();
         let data_uses: Vec<OnceLock<Box<[fd_data::Use]>>> =
