@@ -170,6 +170,11 @@ names against symbols: 92.6–97.4 % (unique), 92.4–100 % (unique-among).
 
 ## Validity
 
+**Full selfcheck, perf2 branch** (2026-11-23, 4 seeds, while an export comparison ran beside
+it): `PASS all` in 819 s: every binary of `small/` and `bin/`, Godot (137,813 functions,
+183 s), node (88 s), OpenTTD (32 s), ninja (2 s), zig (380 s), bun (114 s); 0 verify failures,
+0 internal errors.
+
 **Full selfcheck** (`scripts/selfcheck_all.sh`, every function of every x86-64 corpus binary,
 4 seeds, 2026-11-22, summary-sound branch): `PASS all` in 788 s: every binary of `small/` and
 `bin/`, Godot (137,813 functions, 143 s), node (104,144, 87 s), OpenTTD (112,712, 32 s), zig
