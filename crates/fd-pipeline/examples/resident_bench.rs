@@ -1,10 +1,10 @@
 //! What a resident session costs (`docs/SERVE.md`): `cargo run --release -p fd-pipeline --example
-//! resident_bench -- BINARY [--project DIR] [--sample N] [--jobs N]`. Opens the session (the
+//! resident_bench -- BINARY [--project DIR] [--sample N] [--jobs N] [--view-only]`. Opens the session (the
 //! whole program once), prints its resident memory, prints a deterministic sample of functions
 //! one by one (median, p99, max), and with a project times a name, a comment and a signature
 //! with a structure from the change to the correct text of the function and of a caller.
 //! The project's files are changed (records appended to `annotations.jsonl`, a structure to
-//! `types.h`): use a scratch copy.
+//! `types.h`): use a scratch copy. `--view-only` times building the data view (`Session::view`).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -60,7 +60,11 @@ fn main() {
         for _ in 0..3 {
             let t = Instant::now();
             let view = session.view();
-            println!("view: {:.2} ms ({} symbols)", t.elapsed().as_secs_f64() * 1e3, session.image().symbols().count());
+            println!(
+                "view: {:.2} ms ({} symbols)",
+                t.elapsed().as_secs_f64() * 1e3,
+                session.image().symbols().count()
+            );
             drop(view);
         }
         let t = Instant::now();
