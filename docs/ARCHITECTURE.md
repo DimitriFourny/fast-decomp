@@ -365,8 +365,9 @@ reported by the CLI; a function whose code visibly violates one (e.g. writes MXC
 
 - **V1 Lifter against the CPU.** On an x86-64 host, `fd-testkit` executes single instructions
   natively on random states and compares registers, flags (minus architecturally undefined ones)
-  and memory with the IR interpreter run on the lifted instruction. Every lifted mnemonic and
-  operand form is covered. Memory is compared as the set of bytes whose value changed; `rep`
+  and memory with the IR interpreter run on the lifted instruction. Every lifted operand form the
+  test host can execute is covered; the host-dependent instructions (`cpuid`, `rdtsc`, ...) are
+  tested against expected IR, and intrinsics for their operands and results only. Memory is compared as the set of bytes whose value changed; `rep`
   instructions are compared after running to completion with a bounded count. Results the CPU
   leaves undefined are explicit `Undef` in the IR and skipped by the comparison (measured on the
   host: `bsf`/`bsr` with a zero source leave the whole 64-bit destination unchanged, even in the

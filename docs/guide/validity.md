@@ -58,16 +58,20 @@ and records what it does (stores, calls with their arguments, the return).
 
 | Check | What is compared | Where |
 | --- | --- | --- |
-| Lifter against the CPU | every instruction form the lifter accepts, executed natively and in the interpreter on random states: registers, flags (except those the manual leaves undefined), memory, faults | `cargo test -p fd-x86` (`tests/v1.rs`, sequences of instructions in `tests/sequence.rs`) |
+| Lifter against the CPU | every instruction form the lifter handles that the test machine can execute (1,560 instruction codes, pinned in `crates/fd-x86/tests/lifted_codes.txt`), executed natively and in the interpreter on random states: registers, flags (except those the manual leaves undefined), memory, faults. Not compared: instructions the harness cannot run (`cpuid`, `rdtsc`, `xgetbv`, `rdrand`, `rdseed`, `hlt`, `int n`; their IR is checked against hand-written expectations), the few the test machine lacks, and the inner function of intrinsics (AES, CRC32, `pshufb` ...: operands and results are checked, the CPU computes the function; [X86.md](../internals/X86.md#coverage)) | test suite only: `cargo test -p fd-x86` (`tests/v1.rs`, instruction sequences in `tests/sequence.rs`); not part of `selfcheck` |
 | IR verifier | types, dominance, form rules after every stage | every test; `--verify`; `selfcheck` |
 | Simplification | the function before and after `fd-opt`, run on random states with a shared memory model: the observable traces must match | `selfcheck`, `--verify`, the property tests of `fd-opt` |
-| Stack analysis | the function before and after the frame is turned into variables, likewise (with the frame premises) | `selfcheck` |
+| Stack analysis | the function before and after the frame is turned into variables, likewise (with the frame premises) | `selfcheck`, `--verify` |
+| Summaries | the structural check of the summary a function publishes for its callers | `selfcheck`, `--verify` |
 | Structuring | the region tree that decides the printed control flow represents exactly the function's control-flow graph | **every run**: a tree that fails is never printed; the function falls back to a simpler form and is reported as an internal error |
-| Emitted C | the text's syntax tree run against the IR on random states | `selfcheck`, `--verify`; the integer helpers of `fd_prelude.h` are compiled and run against the IR's semantics in the tests |
+| The C text's statements | the statement tree (AST) the text is printed from, run against the IR on random states | `selfcheck`, `--verify` |
+| The printer | generated functions printed as C, compiled with gcc against `fd_prelude.h` and run against the IR on random inputs: integer, float and 128-bit lane operations, memory accesses; not the 256-bit AVX values (their helpers are not defined) | test suite only (`fd-emit`'s `tests/compile.rs`) |
 
-`fast-decomp selfcheck BIN` runs all of them on every function of a binary (`--sample N` for a
-deterministic sample) and prints `PASS` or the failing functions. The routine check of the
-project runs it on every function of every binary of the [test corpus](../CONTRIBUTING.md#the-corpus);
+`fast-decomp selfcheck BIN` runs the per-function checks (verifier, simplification, stack
+analysis, summaries, region tree, statement tree) on every function of a binary (`--sample N`
+for a deterministic sample) and prints `PASS` or the failing functions; the lifter-against-CPU
+and printer checks are part of the test suite instead. The routine check of the project runs
+`selfcheck` on every function of every binary of the [test corpus](../CONTRIBUTING.md#the-corpus);
 its last result is in [STATUS.md](../STATUS.md#validity). `decompile --verify` checks one
 function the same way and says the result in its header.
 

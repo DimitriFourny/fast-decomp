@@ -190,19 +190,30 @@ private stack slots; unused loads may be dropped; callees touch only their own s
 the stack-protector check passes) are listed with their exact scope in
 [the validity guide](docs/guide/validity.md); a function that visibly breaks one is flagged.
 
-How this is checked:
+How this is tested (on random inputs, which finds differences but proves nothing; the
+[validity guide](docs/guide/validity.md) says what the checks can and cannot show):
 
-- every instruction form the lifter accepts is executed on the real CPU and in the IR
-  interpreter on random states, and the results compared (registers, flags, memory, faults);
-- every simplification and the stack analysis are checked as an equivalence of the IR before
-  and after them, run in the interpreter on random states; the emitted C is checked against the
-  IR the same way;
-- the region tree that decides the printed control flow is checked on every function of every
-  run, and a tree that fails is never printed;
-- `fast-decomp selfcheck` runs all of these on every function of a binary. On the 23 x86-64
-  binaries of the test corpus (651,911 functions, from SQLite, Lua and zlib built by gcc, clang
-  and mingw to OpenTTD, the Godot editor, node, zig and bun) it reports no failure and no
-  internal error ([STATUS.md](docs/STATUS.md#validity), measured on the machine below).
+- **The lifter against the CPU** (test suite, `cargo test -p fd-x86`): every instruction form
+  the lifter handles that the test machine can execute (1,560 instruction codes, pinned in
+  `crates/fd-x86/tests/lifted_codes.txt`) is run natively and in the IR interpreter on random
+  states, and registers, flags, memory and faults are compared. Not compared against the CPU:
+  instructions the harness cannot run (`cpuid`, `rdtsc`, `xgetbv`, `rdrand`, `hlt`, `int n`:
+  their IR is checked against hand-written expectations), a few the test machine lacks, and the
+  inner function of intrinsics (AES, CRC32, ...), whose operands and results are checked while
+  the CPU computes the function ([details](docs/internals/X86.md#coverage)).
+- **The per-function checks**: the IR verifier after every stage; the IR before and after
+  simplification, and before and after the stack analysis, run in the interpreter on random
+  states with the traces compared; the structural check of each function's summary; the region
+  tree that decides the printed control flow (checked in every run: a tree that fails is never
+  printed); and the statement tree the C text is printed from, run against the IR the same way.
+  The printer itself is tested separately: generated functions are printed, compiled with gcc
+  and run against the IR (integer, float and 128-bit lane operations, memory; not the 256-bit
+  AVX values, whose helpers are not defined).
+- `fast-decomp selfcheck BIN` runs the per-function checks on every function of a binary. On
+  the 23 x86-64 binaries of the test corpus (651,911 functions, from SQLite, Lua and zlib built by
+  gcc, clang and mingw to OpenTTD, the Godot editor, node, zig and bun), 4 random states each,
+  it reports no failure and no internal error ([STATUS.md](docs/STATUS.md#validity), measured on
+  the machine below).
 
 **It is fast.** Whole-program runs, all stages, the text of every function produced
 (`fast-decomp bench --jobs 6`, one run each, 6-core x86-64 VM (Intel, Haswell generation, no
