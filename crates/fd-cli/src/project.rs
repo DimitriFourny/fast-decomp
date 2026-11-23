@@ -689,7 +689,7 @@ fn record_hints(session: &Session, r: &Record) -> Vec<String> {
             .unwrap_or("")
             .trim_start_matches('*');
         if let Some(id) = session.program().function_at(Va(*a)) {
-            let current = session.names().function(id).to_string();
+            let current = session.plain_name(id);
             if !named && !sig_name.is_empty() && sig_name != current {
                 hints.push(format!(
                     "the signature names the function `{sig_name}`, its name is `{current}`: a `sig` does not rename; add --name {sig_name}"

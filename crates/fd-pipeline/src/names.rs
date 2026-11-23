@@ -540,7 +540,12 @@ impl NameTable {
     /// (`Player::take_damage` → `Player__take_damage`); one that is reserved or that another
     /// name of the image has gets `_2`, `_3`, … (in address order) and is reported (`annotate`
     /// refuses such names before they are written).
-    pub(crate) fn add_user(&mut self, program: &Program, bound: &crate::project::Bound) {
+    pub(crate) fn add_user(
+        &mut self,
+        program: &Program,
+        bound: &crate::project::Bound,
+        pool: &rayon::ThreadPool,
+    ) {
         let line_of = |subject: fd_project::Subject| {
             bound.project.get(&subject, fd_project::Prop::Name).map_or(0, |a| a.line)
         };
@@ -574,13 +579,29 @@ impl NameTable {
             }
             globals.push((va, name));
         }
-        let mut ident = String::new();
-        let mut tmp = String::new();
-        let mut spell = |this: &mut NameTable, display: &str, line: u32| -> Span {
-            ident.clear();
-            fd_names::from_qualified(display, &mut ident, &mut tmp);
-            let wanted = ident.clone();
-            let mut candidate = unreserved(ident.clone());
+        // The identifiers as spelled (in parallel: the names' spelling is most of the cost).
+        let spelled: Vec<String> = {
+            use rayon::prelude::*;
+            let displays: Vec<&str> =
+                functions.iter().map(|f| f.1).chain(globals.iter().map(|g| g.1)).collect();
+            pool.install(|| {
+                displays
+                    .par_iter()
+                    .map_init(
+                        || (String::new(), String::new()),
+                        |(ident, tmp), display| {
+                            ident.clear();
+                            fd_names::from_qualified(display, ident, tmp);
+                            ident.clone()
+                        },
+                    )
+                    .collect()
+            })
+        };
+        let mut next = spelled.into_iter();
+        let mut spell = |this: &mut NameTable, _display: &str, line: u32| -> Span {
+            let wanted = next.next().unwrap_or_default();
+            let mut candidate = unreserved(wanted.clone());
             if candidate != wanted {
                 this.user_issues.push((
                     line,

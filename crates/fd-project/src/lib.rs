@@ -347,8 +347,28 @@ impl Project {
             typed: BTreeMap::new(),
             problems: Vec::new(),
         };
-        let header = ctype::parse::parse_header(types_h, &mut project.types);
-        let layout = ctype::layout::finish(&mut project.types);
+        let lines: Vec<(u32, &str)> = annotations
+            .lines()
+            .enumerate()
+            .map(|(i, line)| (i as u32 + 1, line.trim()))
+            .filter(|(_, text)| !text.is_empty() && !text.starts_with("//"))
+            .collect();
+        // `types.h` and the records are read side by side (they meet when the records' C is
+        // read against the types).
+        let ((header, layout), parsed) = std::thread::scope(|scope| {
+            let types = &mut project.types;
+            let reader = scope.spawn(move || {
+                let header = ctype::parse::parse_header(types_h, types);
+                let layout = ctype::layout::finish(types);
+                (header, layout)
+            });
+            let parsed = parse_lines(&lines);
+            let types = match reader.join() {
+                Ok(done) => done,
+                Err(payload) => std::panic::resume_unwind(payload),
+            };
+            (types, parsed)
+        });
         for p in header.into_iter().chain(layout) {
             project.problems.push(Problem {
                 level: match p.level {
@@ -363,14 +383,8 @@ impl Project {
                 message: p.message,
             });
         }
-        let lines: Vec<(u32, &str)> = annotations
-            .lines()
-            .enumerate()
-            .map(|(i, line)| (i as u32 + 1, line.trim()))
-            .filter(|(_, text)| !text.is_empty() && !text.starts_with("//"))
-            .collect();
         let mut records = Vec::with_capacity(lines.len());
-        for ((number, text), parsed) in lines.iter().zip(parse_lines(&lines)) {
+        for ((number, text), parsed) in lines.iter().zip(parsed) {
             if text.len() > MAX_LINE {
                 project.problem(
                     Level::Error,

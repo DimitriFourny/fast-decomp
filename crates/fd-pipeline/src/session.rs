@@ -134,6 +134,10 @@ pub struct Session {
     analysis: AnalysisFacts,
     /// Every name demangled, with its C identifier: built on first use.
     name_table: OnceLock<NameTable>,
+    /// The image's own names and the project's, without the names the class model and the
+    /// strings derive (which yield to the project's): what `annotate` checks a new name against,
+    /// without building the class model.
+    base_names: OnceLock<NameTable>,
     /// The demangled classes of the vtables and their C names, built with `statics`.
     classes: OnceLock<Classes>,
     /// The names of the debug information, when there is some.
@@ -270,6 +274,7 @@ impl Session {
             pool,
             analysis,
             name_table: OnceLock::new(),
+            base_names: OnceLock::new(),
             classes: OnceLock::new(),
             debug: debug.info,
             debug_file: debug.file,
@@ -358,14 +363,35 @@ impl Session {
         self.project =
             project.map(|p| crate::project::Bound::bind(p, &self.image, &self.program, self.abi, unverified));
         self.name_table.take();
+        self.base_names.take();
         self.class_types.take();
         self.user_classes.take();
+    }
+
+    /// The image's own names and the project's (see `base_names`).
+    fn base_names(&self) -> &NameTable {
+        if let Some(full) = self.name_table.get() {
+            return full;
+        }
+        self.base_names.get_or_init(|| {
+            let mut table = NameTable::build(&self.image, &self.program, self.debug.as_ref(), &self.pool);
+            if let Some(bound) = &self.project {
+                table.add_user(&self.program, bound, &self.pool);
+            }
+            table
+        })
+    }
+
+    /// The name of function `id` among the image's own names and the project's (no class model
+    /// is built for it).
+    pub fn plain_name(&self, id: FuncId) -> String {
+        Names::new(&self.image, &self.program, self.base_names()).function(id).to_string()
     }
 
     /// What the project's names could not be as written (reserved, already another name's):
     /// (line of the record, message).
     pub fn name_issues(&self) -> &[(u32, String)] {
-        &self.name_table().user_issues
+        &self.base_names().user_issues
     }
 
     /// The C identifier a project's name gets when it is free (`Player::take_damage` →
@@ -384,10 +410,11 @@ impl Session {
                 "`{ident}` is a name the decompiled text uses itself (a keyword, a type, or the emitter's `v1`, `a1`, `local_18`, `sub_...`, `g_...` forms)"
             ));
         }
-        if !self.name_table().is_taken(ident) {
+        let table = self.base_names();
+        if !table.is_taken(ident) {
             return None;
         }
-        let names = self.names();
+        let names = Names::new(&self.image, &self.program, table);
         for f in self.program.functions() {
             if Some(f.entry()) == except {
                 continue;
@@ -487,14 +514,17 @@ impl Session {
     pub(crate) fn name_table(&self) -> &NameTable {
         self.name_table.get_or_init(|| {
             let mut table = NameTable::build(&self.image, &self.program, self.debug.as_ref(), &self.pool);
+            // The project's names first: they are the most trusted, and the names the class
+            // model and the strings derive take what is left (`_2` where a project's name took
+            // theirs).
+            if let Some(bound) = &self.project {
+                table.add_user(&self.program, bound, &self.pool);
+            }
             table.add_derived(&self.program, self.class_index());
             let (from_sub, from_vtable) =
                 table.add_strings(&self.program, self.string_names(), self.class_index());
             let from_tables = table.add_tables(&self.program, self.string_names());
             let _ = self.strings_named.set((from_sub, from_vtable, from_tables));
-            if let Some(bound) = &self.project {
-                table.add_user(&self.program, bound);
-            }
             table
         })
     }
