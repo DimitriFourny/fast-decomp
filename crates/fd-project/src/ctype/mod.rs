@@ -10,6 +10,44 @@ pub mod parse;
 pub mod render;
 
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
+
+/// A fast hash for the store's maps (type nodes, names): FxHash's multiply-rotate, fixed for
+/// every run. The keys are the project's own text; the maps are never iterated.
+#[derive(Default, Clone, Copy)]
+pub struct FastHasher(u64);
+
+impl Hasher for FastHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for chunk in bytes.chunks(8) {
+            let mut word = [0u8; 8];
+            word[..chunk.len()].copy_from_slice(chunk);
+            self.write_u64(u64::from_le_bytes(word));
+        }
+    }
+
+    fn write_u64(&mut self, v: u64) {
+        self.0 = (self.0.rotate_left(5) ^ v).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+
+    fn write_u8(&mut self, v: u8) {
+        self.write_u64(u64::from(v));
+    }
+
+    fn write_u32(&mut self, v: u32) {
+        self.write_u64(u64::from(v));
+    }
+
+    fn write_usize(&mut self, v: usize) {
+        self.write_u64(v as u64);
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+type Map<K, V> = HashMap<K, V, BuildHasherDefault<FastHasher>>;
 
 pub use lex::Loc;
 
@@ -155,17 +193,17 @@ pub struct Signature {
 pub struct TypeStore {
     pub abi: Abi,
     types: Vec<Type>,
-    intern: HashMap<Type, TypeId>,
+    intern: Map<Type, TypeId>,
     pub records: Vec<Record>,
-    record_names: HashMap<String, RecordId>,
+    record_names: Map<String, RecordId>,
     pub enums: Vec<Enum>,
-    enum_names: HashMap<String, EnumId>,
+    enum_names: Map<String, EnumId>,
     /// Typedef and built-in names → their `Named` type.
-    names: HashMap<String, TypeId>,
+    names: Map<String, TypeId>,
     /// User typedefs, in the order they were declared (the built-ins are not listed).
     pub typedefs: Vec<(String, TypeId, Loc)>,
     /// Enumerator → (enum, value).
-    constants: HashMap<String, (EnumId, i128)>,
+    constants: Map<String, (EnumId, i128)>,
     /// Leaves of each record, computed on first use (`layout::leaves`).
     pub(crate) leaf_cache: std::sync::OnceLock<Vec<Vec<layout::Leaf>>>,
 }
@@ -261,14 +299,14 @@ impl TypeStore {
         let mut store = TypeStore {
             abi,
             types: Vec::new(),
-            intern: HashMap::new(),
+            intern: Map::default(),
             records: Vec::new(),
-            record_names: HashMap::new(),
+            record_names: Map::default(),
             enums: Vec::new(),
-            enum_names: HashMap::new(),
-            names: HashMap::new(),
+            enum_names: Map::default(),
+            names: Map::default(),
             typedefs: Vec::new(),
-            constants: HashMap::new(),
+            constants: Map::default(),
             leaf_cache: std::sync::OnceLock::new(),
         };
         for (name, ty) in builtins(abi) {

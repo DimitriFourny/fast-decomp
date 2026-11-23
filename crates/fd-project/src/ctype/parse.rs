@@ -100,7 +100,7 @@ struct Attributes {
 }
 
 pub(crate) struct Parser<'a> {
-    toks: &'a [Token],
+    toks: &'a [Token<'a>],
     at: usize,
     pub(crate) store: &'a mut TypeStore,
     pub(crate) problems: Vec<CProblem>,
@@ -109,7 +109,7 @@ pub(crate) struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
-    fn new(toks: &'a [Token], store: &'a mut TypeStore) -> Parser<'a> {
+    fn new(toks: &'a [Token<'a>], store: &'a mut TypeStore) -> Parser<'a> {
         let end = toks.last().map_or(Loc { line: 1, column: 1 }, |t| t.loc);
         Parser { toks, at: 0, store, problems: Vec::new(), depth: 0, end }
     }
@@ -118,11 +118,11 @@ impl<'a> Parser<'a> {
         self.toks.get(self.at).map_or(self.end, |t| t.loc)
     }
 
-    fn peek(&self) -> Option<&Tok> {
+    fn peek(&self) -> Option<&Tok<'a>> {
         self.toks.get(self.at).map(|t| &t.tok)
     }
 
-    fn peek_at(&self, n: usize) -> Option<&Tok> {
+    fn peek_at(&self, n: usize) -> Option<&Tok<'a>> {
         self.toks.get(self.at + n).map(|t| &t.tok)
     }
 
@@ -131,7 +131,7 @@ impl<'a> Parser<'a> {
     }
 
     fn is_word(&self, w: &str) -> bool {
-        matches!(self.peek(), Some(Tok::Ident(s)) if s == w)
+        matches!(self.peek(), Some(Tok::Ident(s)) if *s == w)
     }
 
     fn eat_punct(&mut self, p: &str) -> bool {
@@ -366,7 +366,7 @@ impl<'a> Parser<'a> {
                         None => return Err((self.loc(), "unclosed parenthesis".to_string())),
                         Some(Tok::Punct("(")) => depth += 1,
                         Some(Tok::Punct(")")) => depth -= 1,
-                        Some(Tok::Ident(w)) if w == "align" => {
+                        Some(Tok::Ident(w)) if *w == "align" => {
                             if let (Some(Tok::Punct("(")), Some(Tok::Int(n))) =
                                 (self.peek_at(1), self.peek_at(2))
                             {
@@ -403,15 +403,15 @@ impl<'a> Parser<'a> {
                 }
                 typedef = true;
                 self.at += 1;
-            } else if IGNORED_WORDS.contains(&w.as_str()) || w == "typename" {
+            } else if IGNORED_WORDS.contains(&w) || w == "typename" {
                 self.at += 1;
-            } else if BASE_WORDS.contains(&w.as_str()) {
+            } else if BASE_WORDS.contains(&w) {
                 if ty.is_some() {
                     return Err((self.loc(), format!("`{w}` after a complete type")));
                 }
-                words.push(w);
+                words.push(w.to_string());
                 self.at += 1;
-            } else if matches!(w.as_str(), "struct" | "union" | "class") {
+            } else if matches!(w, "struct" | "union" | "class") {
                 if ty.is_some() || !words.is_empty() {
                     return Err((self.loc(), format!("`{w}` after a type")));
                 }
@@ -515,7 +515,7 @@ impl<'a> Parser<'a> {
         let loc = self.loc();
         let Some(Tok::Ident(first)) = self.peek().cloned() else { return None };
         self.at += 1;
-        let mut name = first;
+        let mut name = first.to_string();
         while self.is_punct("::") {
             match self.peek_at(1) {
                 Some(Tok::Ident(next)) => {
@@ -779,7 +779,7 @@ impl<'a> Parser<'a> {
                     return Err((loc, format!("the value of `{name}` does not fit 64 bits")));
                 }
                 self.store.add_constant(&name, id, next).map_err(|m| (loc, m))?;
-                self.store.enum_mut(id).values.push((name, next));
+                self.store.enum_mut(id).values.push((name.to_string(), next));
                 next = next.checked_add(1).ok_or((loc, "enumerator value overflow".to_string()))?;
                 if self.eat_punct(",") {
                     continue;
@@ -820,9 +820,9 @@ impl<'a> Parser<'a> {
             pointers.push(pointee_const.take().unwrap_or(false));
             let mut c = false;
             while let Some(Tok::Ident(w)) = self.peek() {
-                if w == "const" || w == "__const" {
+                if *w == "const" || *w == "__const" {
                     c = true;
-                } else if !IGNORED_WORDS.contains(&w.as_str()) {
+                } else if !IGNORED_WORDS.contains(w) {
                     break;
                 }
                 self.at += 1;
@@ -834,10 +834,10 @@ impl<'a> Parser<'a> {
             && match self.peek_at(1) {
                 Some(Tok::Punct("*" | "&" | "(" | "[")) => true,
                 Some(Tok::Ident(w)) => {
-                    !(BASE_WORDS.contains(&w.as_str())
-                        || matches!(w.as_str(), "struct" | "union" | "class" | "enum" | "const")
+                    !(BASE_WORDS.contains(w)
+                        || matches!(*w, "struct" | "union" | "class" | "enum" | "const")
                         || self.store.named(w).is_some()
-                        || IGNORED_WORDS.contains(&w.as_str()))
+                        || IGNORED_WORDS.contains(w))
                 }
                 _ => false,
             };

@@ -9,22 +9,22 @@ pub struct Loc {
     pub column: u32,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Tok {
-    Ident(String),
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tok<'s> {
+    Ident(&'s str),
     /// An integer literal's value (suffixes `u`, `l` dropped).
     Int(u128),
     /// A literal that is not an integer (a float, a character, a string): refused where it
     /// appears.
-    Other(String),
+    Other(&'s str),
     Punct(&'static str),
     /// A line starting with `#` (its text).
-    Directive(String),
+    Directive(&'s str),
 }
 
-#[derive(Clone, Debug)]
-pub struct Token {
-    pub tok: Tok,
+#[derive(Clone, Copy, Debug)]
+pub struct Token<'s> {
+    pub tok: Tok<'s>,
     pub loc: Loc,
 }
 
@@ -35,7 +35,7 @@ const PUNCT: &[&str] = &[
 ];
 
 /// Tokens of `text`, or the location of what cannot be read.
-pub fn lex(text: &str) -> Result<Vec<Token>, (Loc, String)> {
+pub fn lex(text: &str) -> Result<Vec<Token<'_>>, (Loc, String)> {
     let mut tokens = Vec::new();
     let bytes = text.as_bytes();
     let mut at = 0usize;
@@ -92,7 +92,7 @@ pub fn lex(text: &str) -> Result<Vec<Token>, (Loc, String)> {
                     }
                     at += 1;
                 }
-                let directive = text.get(start..at).unwrap_or("").trim().to_string();
+                let directive = text.get(start..at).unwrap_or("").trim();
                 tokens.push(Token { tok: Tok::Directive(directive), loc });
             }
             b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'$' => {
@@ -103,7 +103,7 @@ pub fn lex(text: &str) -> Result<Vec<Token>, (Loc, String)> {
                 {
                     at += 1;
                 }
-                tokens.push(Token { tok: Tok::Ident(text[start..at].to_string()), loc });
+                tokens.push(Token { tok: Tok::Ident(&text[start..at]), loc });
                 at_line_start = false;
             }
             b'0'..=b'9' => {
@@ -117,7 +117,7 @@ pub fn lex(text: &str) -> Result<Vec<Token>, (Loc, String)> {
                 let word = &text[start..at];
                 let tok = match integer(word) {
                     Some(value) => Tok::Int(value),
-                    None => Tok::Other(word.to_string()),
+                    None => Tok::Other(word),
                 };
                 tokens.push(Token { tok, loc });
                 at_line_start = false;
@@ -130,7 +130,7 @@ pub fn lex(text: &str) -> Result<Vec<Token>, (Loc, String)> {
                     at += if bytes[at] == b'\\' { 2 } else { 1 };
                 }
                 at = (at + 1).min(bytes.len());
-                tokens.push(Token { tok: Tok::Other(text.get(start..at).unwrap_or("").to_string()), loc });
+                tokens.push(Token { tok: Tok::Other(text.get(start..at).unwrap_or("")), loc });
                 at_line_start = false;
             }
             _ => {
@@ -183,7 +183,7 @@ mod tests {
         let toks: Vec<String> = t
             .iter()
             .map(|t| match &t.tok {
-                Tok::Ident(s) => s.clone(),
+                Tok::Ident(s) => s.to_string(),
                 Tok::Int(v) => format!("#{v}"),
                 Tok::Punct(p) => p.to_string(),
                 Tok::Other(o) => format!("?{o}"),
@@ -195,7 +195,7 @@ mod tests {
             "struct P @ size ( #16 ) { int32_t h @ #8 ; char n [ #4 ] ; } ; !#define X 1"
         );
         assert_eq!(t[8].loc, Loc { line: 2, column: 3 });
-        let n = t.iter().find(|t| t.tok == Tok::Ident("n".into())).unwrap();
+        let n = t.iter().find(|t| t.tok == Tok::Ident("n")).unwrap();
         assert_eq!(n.loc, Loc { line: 4, column: 12 });
     }
 

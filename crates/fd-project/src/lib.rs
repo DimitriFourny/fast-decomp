@@ -363,30 +363,33 @@ impl Project {
                 message: p.message,
             });
         }
-        for (i, line) in annotations.lines().enumerate() {
-            let number = i as u32 + 1;
-            let text = line.trim();
-            if text.is_empty() || text.starts_with("//") {
-                continue;
-            }
+        let lines: Vec<(u32, &str)> = annotations
+            .lines()
+            .enumerate()
+            .map(|(i, line)| (i as u32 + 1, line.trim()))
+            .filter(|(_, text)| !text.is_empty() && !text.starts_with("//"))
+            .collect();
+        let mut records = Vec::with_capacity(lines.len());
+        for ((number, text), parsed) in lines.iter().zip(parse_lines(&lines)) {
             if text.len() > MAX_LINE {
                 project.problem(
                     Level::Error,
                     ANNOTATIONS_FILE,
-                    number,
+                    *number,
                     1,
                     "too-long",
                     format!("the line is longer than {} KiB: skipped", MAX_LINE >> 10),
                 );
                 continue;
             }
-            match record::parse_line(text) {
-                Ok(r) => project.apply(r, number),
+            match parsed {
+                Ok(r) => records.push((*number, r)),
                 Err(e) => {
-                    project.problem(Level::Error, ANNOTATIONS_FILE, number, e.column, e.code, e.message)
+                    project.problem(Level::Error, ANNOTATIONS_FILE, *number, e.column, e.code, e.message)
                 }
             }
         }
+        project.apply_all(records);
         project.bind_types();
         project.problems.sort_by(|a, b| {
             (a.file, a.line, a.column, a.level, &a.message)
@@ -405,6 +408,13 @@ impl Project {
         message: String,
     ) {
         self.problems.push(Problem { level, file, line, column, code, message });
+    }
+
+    /// Applies records in file order (as [`apply`](Self::apply) one after the other).
+    pub fn apply_all(&mut self, records: Vec<(u32, Record)>) {
+        for (line, r) in records {
+            self.apply(r, line);
+        }
     }
 
     /// Applies one record (in file order): sets its properties, or retracts them.
@@ -435,16 +445,17 @@ impl Project {
             }
             return;
         }
-        for (prop, value) in r.props {
-            let assertion = Assertion {
-                value,
-                line,
-                by: r.by.clone(),
-                note: r.note.clone(),
-                fp: r.fp.clone(),
-                size: r.size,
+        let Record { subject, props, by, note, fp, size, .. } = r;
+        let last = props.len().saturating_sub(1);
+        let (mut by, mut note, mut fp) = (Some(by), Some(note), Some(fp));
+        for (k, (prop, value)) in props.into_iter().enumerate() {
+            // The metadata moves into the last property's assertion; the others get copies.
+            let take = |x: &mut Option<Option<String>>| {
+                if k == last { x.take().flatten() } else { x.clone().flatten() }
             };
-            if self.state.insert((r.subject.clone(), prop), assertion).is_some() {
+            let assertion =
+                Assertion { value, line, by: take(&mut by), note: take(&mut note), fp: take(&mut fp), size };
+            if self.state.insert((subject.clone(), prop), assertion).is_some() {
                 self.shadowed += 1;
             }
         }
@@ -736,6 +747,38 @@ impl Project {
         }
         counts
     }
+}
+
+/// Reads the lines as records, on several threads when there are many (each line stands alone;
+/// the results keep the lines' order). 50,000 records: about 50 ms on one thread.
+fn parse_lines(lines: &[(u32, &str)]) -> Vec<Result<Record, record::LineError>> {
+    let read = |(_, text): &(u32, &str)| {
+        if text.len() > MAX_LINE {
+            return Err(record::LineError { column: 1, code: "too-long", message: String::new() });
+        }
+        record::parse_line(text)
+    };
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
+    if lines.len() < 4096 || threads < 2 {
+        return lines.iter().map(read).collect();
+    }
+    let chunk = lines.len().div_ceil(threads);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = lines
+            .chunks(chunk)
+            .map(|part| scope.spawn(move || part.iter().map(read).collect::<Vec<_>>()))
+            .collect();
+        let mut out = Vec::with_capacity(lines.len());
+        for (k, h) in handles.into_iter().enumerate() {
+            match h.join() {
+                Ok(part) => out.extend(part),
+                // A reader that panicked (a bug): its lines are read again here, so that the
+                // panic surfaces on this thread with the line.
+                Err(_) => out.extend(lines.chunks(chunk).nth(k).unwrap_or(&[]).iter().map(read)),
+            }
+        }
+        out
+    })
 }
 
 /// Member names reserved for what the text declares itself (recovered fields, padding).

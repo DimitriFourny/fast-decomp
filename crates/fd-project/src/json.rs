@@ -252,6 +252,16 @@ impl Reader<'_> {
 
     fn string(&mut self) -> Result<String, JsonError> {
         self.at += 1;
+        // The common case, no escape: one copy of the bytes.
+        let rest = &self.bytes[self.at..];
+        if let Some(end) = rest.iter().position(|&b| b == b'"' || b == b'\\' || b < 0x20)
+            && rest[end] == b'"'
+        {
+            let text =
+                std::str::from_utf8(&rest[..end]).map_err(|_| self.error("the string is not valid UTF-8"))?;
+            self.at += end + 1;
+            return Ok(text.to_string());
+        }
         let mut out = Vec::new();
         loop {
             let Some(b) = self.peek() else {
