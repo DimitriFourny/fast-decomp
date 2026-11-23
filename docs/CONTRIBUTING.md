@@ -100,10 +100,10 @@ it, that test is skipped.
 
 ### `big/`: release downloads
 
-| File | Source | SHA-256 of the file |
+| File | Source (downloads checked on 2026-11-23) | SHA-256 of the file |
 | --- | --- | --- |
-| `godot-win64.exe` | Godot 4.3, `Godot_v4.3-stable_win64.exe` from `Godot_v4.3-stable_win64.exe.zip` of github.com/godotengine/godot/releases/tag/4.3-stable | `b554ba80fb2ad8f1817bc21242ac8adbb9e41f806c49ad5cc73603db71fee32f` |
-| `openttd-msvc.exe` | OpenTTD 14.1, `openttd.exe` of the official Windows 64-bit release (`openttd-14.1-windows-win64.zip`, cdn.openttd.org) | `d8ef27fb59b57a4a0de4829d7a985b44e879679d886ee804acded9b95fd23434` |
+| `godot-win64.exe` | Godot 4.3, `Godot_v4.3-stable_win64.exe` from `Godot_v4.3-stable_win64.exe.zip` of github.com/godotengine/godot/releases/tag/4.3-stable (zip SHA-256 `8f2c75b734bd956027ae3ca92c41f78b5d5a255dacc0f20e4e3c523c545ad410`) | `b554ba80fb2ad8f1817bc21242ac8adbb9e41f806c49ad5cc73603db71fee32f` |
+| `openttd-msvc.exe` | OpenTTD 14.1, `openttd-14.1-windows-win64/openttd.exe` of the official Windows 64-bit release, `https://cdn.openttd.org/openttd-releases/14.1/openttd-14.1-windows-win64.zip` (zip SHA-256 `3db67e93afbf6cb46db0c1f0ec364fb28abb12ee867202b2c86775cf6a9eebf0`) | `d8ef27fb59b57a4a0de4829d7a985b44e879679d886ee804acded9b95fd23434` |
 | `ninja-msvc-nortti.exe` | ninja 1.12.1, `ninja.exe` of `ninja-win.zip` from github.com/ninja-build/ninja/releases/tag/v1.12.1 (zip SHA-256 `f550fec705b6d6ff58f2db3c374c2277a37691678d6aba463adcbb129108467a`) | `68865c3276d449d746cea5065fdec2baf755d7813e161ab04205b0907b2629b8` |
 | `node`, `bun`, `zig` (optional) | any release of node (v24.22.2 measured), bun (1.3.11) and zig (0.17.1) for Linux x86-64: large inputs for scale | |
 

@@ -520,33 +520,43 @@ count, then the resident memory at points of the run and the run's wall-clock ti
 section from the start of discovery: start, wall and CPU time, the cores it kept busy, the most
 resident memory in it) ([PERF.md](../internals/PERF.md)).
 
+<!-- skip: run on the otherwise idle machine of STATUS.md; times vary from run to run -->
 ```
 $ fast-decomp bench bin/sqlite-gcc-O2 --jobs 6 --repeat 3
 bin/sqlite-gcc-O2
 functions 1646  (ok 1646, size-cutoff 0, verify-failed 0, internal-error 0)
 code 850670 bytes, 46340 blocks, 214508 machine instructions (214508 exact, 0 intrinsic, 0 unknown)
-IR instructions: 751149 lifted (3.50/insn), 679412 SSA (3.17), 497113 optimized (2.32), 459631 analyzed (2.14)
-
+IR instructions: 751149 lifted (3.50/insn), 667426 SSA (3.11), 483776 optimized (2.26), 443536 analyzed (2.07)
+...
 phase                 wall ms
-load                      7.0
-discover                 81.6
-schedule                  0.4
-functions               459.2   (6 threads)
-finish                   12.3
+load                      1.5
+discover                 16.2
+schedule                  0.5
+names                     0.4
+statics                   1.8
+classes                   0.1
+strings                   0.4   (beside classes)
+functions               263.2   (6 threads)
+  of which demand        44.7
+merge types              12.0
+finish                    0.2
+total                   296.2
 
 stage          thread ms   share
-graph               16.2    0.7%
-lift               172.0    7.4%
-optimize           779.3   33.4%
-analyze            434.7   18.6%
-structure          171.8    7.4%
-emit               759.9   32.5%
+graph                9.5    0.6%
+lift                87.7    6.0%
+optimize           334.7   22.8%
+analyze            332.1   22.7%
+types              130.6    8.9%
+data                14.8    1.0%
+structure          198.0   13.5%
+emit               338.3   23.1%
 verify               0.0    0.0%
-driver               1.8    0.1%
-critical path 365.6 ms (longest call chain, each function with all its stages)
-process CPU time during the function phase: 790.3 ms
+driver              19.2    1.3%
+critical path 106.8 ms (longest call chain, each function with all its stages)
+process CPU time during the function phase: 1490.7 ms
 ...
-not understood: 0 unlifted instructions, 55 unresolved indirect jumps, 0 unknown block ends, 0 unproven jump tables, ...
+not understood: 0 unlifted instructions, 0 unresolved indirect jumps, 0 unknown block ends, 0 unproven jump tables, ...
 ```
 
 ## selfcheck

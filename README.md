@@ -198,9 +198,10 @@ How this is checked:
   IR the same way;
 - the region tree that decides the printed control flow is checked on every function of every
   run, and a tree that fails is never printed;
-- `fast-decomp selfcheck` runs all of these on every function of a binary. On the test corpus
-  (every x86-64 binary below, 702,000 functions in all) it reports no failure and no internal
-  error: see [STATUS.md](docs/STATUS.md#validity) for the last run.
+- `fast-decomp selfcheck` runs all of these on every function of a binary. On the 23 x86-64
+  binaries of the test corpus (651,911 functions, from SQLite, Lua and zlib built by gcc, clang
+  and mingw to OpenTTD, the Godot editor, node, zig and bun) it reports no failure and no
+  internal error ([STATUS.md](docs/STATUS.md#validity), measured on the machine below).
 
 **It is fast.** Whole-program runs, all stages, the text of every function produced
 (`fast-decomp bench --jobs 6`, one run each, 6-core x86-64 VM (Intel, Haswell generation, no

@@ -142,7 +142,18 @@ Names from strings (`fd-names` strnames, NAMES.md sections 5 and 6, `likely`, bu
 
 ## Validity
 
-VALIDITY_PLACEHOLDER
+**Full selfcheck** (`scripts/selfcheck_all.sh --jobs 6`, every checker on every function of
+every x86-64 corpus binary, 4 random states per equivalence check; 2026-11-23, the machine
+above): `PASS all` in 786 s. 23 binaries, 651,911 functions, 73.5 million machine instructions:
+the 17 of `small/` and `bin/` (20 s together), Godot (137,813 functions, 154 s), node (104,144,
+91 s), OpenTTD (112,712, 34 s), ninja (2,118, 2 s), zig (188,846, 386 s) and bun (87,793, 99 s).
+0 verification failures, 0 internal errors, 0 size cut-offs.
+
+The checkers are the IR verifier after lifting, SSA construction, simplification and the
+analysis; the equivalence of the lifted and the simplified IR and the frame-aware equivalence of
+the simplified and the analysed IR in the interpreter; the region-tree check; and the emitted
+syntax tree against the IR ([guide/validity.md](guide/validity.md)). The validity check of the
+lifter against the CPU runs in the test suite (`cargo test -p fd-x86`).
 
 ## Known problems
 
