@@ -12,8 +12,8 @@
 # PE (mingw CRT, with their PDB files) and Mach-O arm64 files: small/m-clang-O2, m-pe-O2.exe,
 # m-macho-arm64-O2, cpp-macho-arm64-O2, small/pdb/m-pe-O2.pdb, bin/sqlite-clang-O2,
 # sqlite-pe-O2.exe, sqlite-macho-arm64-O2, lua-pe-O2.exe, lua-macho-arm64-O2, bin/pdb/*.pdb.
-# The files under big/ are release downloads, not builds (docs/CONTRIBUTING.md lists them; the
-# tests need at least one there): the script creates the directory empty.
+# The files under big/ are release downloads, not builds (docs/CONTRIBUTING.md lists them): the
+# script creates the directory empty.
 #
 # Sources: the SQLite 3.54.1 amalgamation, Lua 5.4.7 (the v5.4.7 tag of github.com/lua/lua) and
 # zlib 1.3.1, as archives in DIR (--src) or downloaded into OUT/src; each archive is checked
