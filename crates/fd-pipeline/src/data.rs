@@ -449,6 +449,12 @@ pub fn write_strings(
     Ok(())
 }
 
+/// The rows of `globals.tsv` (with its header line).
+pub fn write_globals_tsv(out: &mut dyn Write, session: &Session, index: &DataIndex) -> io::Result<()> {
+    let view = session.view();
+    write_globals(out, session, DataCtx::new(session, &view), index)
+}
+
 fn write_globals(
     out: &mut dyn Write,
     session: &Session,

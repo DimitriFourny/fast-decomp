@@ -74,6 +74,7 @@ version = "0.1.0"
 dependencies = [
  "fd-pipeline",
  "fd-testkit",
+ "regex-lite",
 ]
 
 [[package]]
@@ -301,6 +302,12 @@ dependencies = [
  "crossbeam-deque",
  "crossbeam-utils",
 ]
+
+[[package]]
+name = "regex-lite"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cab834c73d247e67f4fae452806d17d3c7501756d98c8808d7c9c7aa7d18f973"
 
 [[package]]
 name = "rustc-demangle"

@@ -302,6 +302,26 @@ const COMMANDS: &[Command] = &[
         run: cmd_selfcheck,
     },
     Command {
+        name: "serve",
+        usage: "serve FILE [--project DIR] [--jobs N]",
+        about: "A resident session for agents (docs/SERVE.md): analyses the whole program once, then answers\n\
+                newline-delimited JSON requests on standard input with one JSON line each on standard\n\
+                output ({\"id\":1,\"op\":\"decompile\",\"function\":\"main\"}; {\"op\":\"help\"} lists the\n\
+                operations). Every decompiled text equals what a full export writes with the current\n\
+                project; annotations go through `annotate` (or the project's files: edits are noticed)\n\
+                and `changes_since` lists the texts they changed. Logs go to standard error.",
+        flags: &[JOBS, PDB, NO_DEBUG, NO_CLASS_METADATA, PROJECT, NO_PROJECT, FORCE],
+        run: serve::cmd_serve,
+    },
+    Command {
+        name: "mcp",
+        usage: "mcp FILE [--project DIR] [--jobs N]",
+        about: "The resident session of `serve` as a Model Context Protocol server over standard input and\n\
+                output (JSON-RPC, one message per line): every operation is a tool (docs/SERVE.md).",
+        flags: &[JOBS, PDB, NO_DEBUG, NO_CLASS_METADATA, PROJECT, NO_PROJECT, FORCE],
+        run: mcp::cmd_mcp,
+    },
+    Command {
         name: "project init",
         usage: "project init FILE [--dir DIR] [--jobs N]",
         about: "Creates the project of FILE: FILE.fdproj/ next to it (or DIR) with project.toml (the\n\
@@ -465,7 +485,9 @@ fn parse_number(text: &str) -> Option<u64> {
 }
 
 mod agents;
+mod mcp;
 mod project;
+mod serve;
 
 fn general_help() -> String {
     let mut s = String::from(

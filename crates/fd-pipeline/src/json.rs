@@ -7,6 +7,8 @@ pub struct JsonWriter {
     out: String,
     /// One entry per open container: whether it already holds an element.
     open: Vec<bool>,
+    /// One line, no indentation (a line of a line-oriented protocol).
+    compact: bool,
 }
 
 impl Default for JsonWriter {
@@ -17,7 +19,12 @@ impl Default for JsonWriter {
 
 impl JsonWriter {
     pub fn new() -> Self {
-        JsonWriter { out: String::new(), open: Vec::new() }
+        JsonWriter { out: String::new(), open: Vec::new(), compact: false }
+    }
+
+    /// A writer of one line without indentation (strings escape their line breaks).
+    pub fn compact() -> Self {
+        JsonWriter { out: String::new(), open: Vec::new(), compact: true }
     }
 
     /// The finished document, with a trailing newline.
@@ -25,6 +32,30 @@ impl JsonWriter {
         debug_assert!(self.open.is_empty(), "unbalanced JSON document");
         self.out.push('\n');
         self.out
+    }
+
+    /// The document so far, without a trailing newline (a compact writer's line).
+    pub fn into_line(self) -> String {
+        debug_assert!(self.open.is_empty(), "unbalanced JSON document");
+        self.out
+    }
+
+    /// A value already written as JSON (compact when this writer is), as a field.
+    pub fn raw_field(&mut self, key: &str, json: &str) {
+        self.key(key);
+        self.out.push_str(json.trim_end());
+    }
+
+    /// A value already written as JSON, as an element of an array.
+    pub fn raw_element(&mut self, json: &str) {
+        self.element();
+        self.out.push_str(json.trim_end());
+    }
+
+    /// A signed number field.
+    pub fn i64_field(&mut self, key: &str, value: i64) {
+        self.key(key);
+        self.out.push_str(&value.to_string());
     }
 
     fn element(&mut self) {
@@ -38,6 +69,9 @@ impl JsonWriter {
     }
 
     fn newline(&mut self) {
+        if self.compact {
+            return;
+        }
         self.out.push('\n');
         for _ in 0..self.open.len() {
             self.out.push_str("  ");
@@ -47,7 +81,7 @@ impl JsonWriter {
     fn key(&mut self, key: &str) {
         self.element();
         escape(key, &mut self.out);
-        self.out.push_str(": ");
+        self.out.push_str(if self.compact { ":" } else { ": " });
     }
 
     fn close(&mut self, bracket: char) {

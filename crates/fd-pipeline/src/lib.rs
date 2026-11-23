@@ -48,10 +48,10 @@ pub use classes::{
 };
 pub use classflow::{FlowStats, Untyped};
 pub use data::{
-    XrefQuery, quoted, target_name, write_files as write_data_files, write_strings, write_vtables,
+    XrefQuery, quoted, target_name, write_files as write_data_files, write_globals_tsv, write_strings, write_vtables,
     write_xref_report,
 };
-pub use describe::decompile_json;
+pub use describe::{decompile_json, write_decompile_fields};
 pub use fixpoint::{FixpointStats, RecursionStats};
 pub use json::{JsonWriter, escape as json_escape};
 pub use names::{

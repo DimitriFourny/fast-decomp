@@ -141,50 +141,71 @@ fn write_problems_json(j: &mut JsonWriter, problems: &[Problem]) {
     j.end_array();
 }
 
-pub(crate) fn cmd_check(args: &Args) -> Result<ExitCode, Failure> {
-    let dir = need_project(args)?;
-    let mut session = bare_session(args)?;
-    let (project, unverified) = read_project(args, &session, &dir)?;
+/// The problems `project check` reports for the project bound to `session`: the binary's
+/// SHA-256 against the project's (`sha`), then every finding.
+pub(crate) fn check_problems(session: &Session, sha: &str, force: bool) -> Vec<Problem> {
+    let Some(bound) = session.project() else { return Vec::new() };
     let mut problems = Vec::new();
-    // The identity the project records, in full (every other command compares the quick hash).
-    let sha = fd_project::sha256::hex(session.image().data());
-    if sha != project.meta.sha256 {
+    if sha != bound.project.meta.sha256 {
         problems.push(Problem {
-            level: if args.has("--force") { Level::Warning } else { Level::Error },
+            level: if force { Level::Warning } else { Level::Error },
             file: fd_project::META_FILE,
             line: 0,
             column: 0,
             code: "binary",
             message: format!(
                 "the binary's SHA-256 is {sha}, the project's {}: another binary",
-                project.meta.sha256
+                bound.project.meta.sha256
             ),
         });
     }
-    let records = project.records;
-    let subjects = project.state.keys().map(|k| &k.0).collect::<std::collections::BTreeSet<_>>().len();
-    session.set_project(Some(Arc::new(project)), unverified);
-    problems.extend(findings(&session));
+    problems.extend(findings(session));
+    problems
+}
+
+/// The object of `project check --json` (CLI.md) for the project bound to `session`.
+pub(crate) fn write_check_json(j: &mut JsonWriter, session: &Session, problems: &[Problem], sha: &str) {
     let errors = problems.iter().filter(|p| p.level == Level::Error).count();
     let warnings = problems.iter().filter(|p| p.level == Level::Warning).count();
     let notes = problems.len() - errors - warnings;
+    let bound = session.project();
+    let records = bound.map_or(0, |b| b.project.records);
+    let subjects = bound.map_or(0, |b| {
+        b.project.state.keys().map(|k| &k.0).collect::<std::collections::BTreeSet<_>>().len()
+    });
+    j.begin_object();
+    j.bool_field("ok", errors == 0);
+    j.u64_field("errors", errors as u64);
+    j.u64_field("warnings", warnings as u64);
+    j.u64_field("notes", notes as u64);
+    j.u64_field("records", u64::from(records));
+    j.u64_field("subjects", subjects as u64);
+    j.bool_field("verified", bound.is_some_and(|b| !b.unverified && sha == b.project.meta.sha256));
+    write_problems_json(j, problems);
+    j.end_object();
+}
+
+pub(crate) fn cmd_check(args: &Args) -> Result<ExitCode, Failure> {
+    let dir = need_project(args)?;
+    let mut session = bare_session(args)?;
+    let (project, unverified) = read_project(args, &session, &dir)?;
+    // The identity the project records, in full (every other command compares the quick hash).
+    let sha = fd_project::sha256::hex(session.image().data());
+    session.set_project(Some(Arc::new(project)), unverified);
+    let problems = check_problems(&session, &sha, args.has("--force"));
+    let errors = problems.iter().filter(|p| p.level == Level::Error).count();
     if args.has("--json") {
         let mut j = JsonWriter::new();
-        j.begin_object();
-        j.bool_field("ok", errors == 0);
-        j.u64_field("errors", errors as u64);
-        j.u64_field("warnings", warnings as u64);
-        j.u64_field("notes", notes as u64);
-        j.u64_field("records", u64::from(records));
-        j.u64_field("subjects", subjects as u64);
-        j.bool_field(
-            "verified",
-            !unverified && sha == session.project().map_or(String::new(), |b| b.project.meta.sha256.clone()),
-        );
-        write_problems_json(&mut j, &problems);
-        j.end_object();
+        write_check_json(&mut j, &session, &problems, &sha);
         out(&j.finish())?;
     } else {
+        let warnings = problems.iter().filter(|p| p.level == Level::Warning).count();
+        let notes = problems.len() - errors - warnings;
+        let bound = session.project();
+        let records = bound.map_or(0, |b| b.project.records);
+        let subjects = bound.map_or(0, |b| {
+            b.project.state.keys().map(|k| &k.0).collect::<std::collections::BTreeSet<_>>().len()
+        });
         let mut text = String::new();
         for p in &problems {
             let _ = writeln!(text, "{p}");
@@ -202,10 +223,18 @@ pub(crate) fn cmd_check(args: &Args) -> Result<ExitCode, Failure> {
 
 // ---- status ----
 
-pub(crate) fn cmd_status(args: &Args) -> Result<ExitCode, Failure> {
-    need_project(args)?;
-    let session = crate::open_session(args)?;
-    let Some(bound) = session.project() else { return Err(failure("no project")) };
+/// What `project status` counts.
+pub(crate) struct Status {
+    by_user: u64,
+    by_image: u64,
+    unnamed: u64,
+    user_globals: u64,
+    symbols: u64,
+    errors: u64,
+}
+
+pub(crate) fn status(session: &Session) -> Option<Status> {
+    let bound = session.project()?;
     let names = session.names();
     let (mut by_user, mut by_image, mut unnamed) = (0u64, 0u64, 0u64);
     for f in session.functions() {
@@ -218,41 +247,58 @@ pub(crate) fn cmd_status(args: &Args) -> Result<ExitCode, Failure> {
     let user_globals = bound.globals().filter(|(_, g)| g.name.is_some()).count() as u64;
     let symbols =
         session.image().symbols().filter(|s| s.kind == fd_pipeline::SymbolKind::Object).count() as u64;
+    let errors = findings(session).iter().filter(|p| p.level == Level::Error).count() as u64;
+    Some(Status { by_user, by_image, unnamed, user_globals, symbols, errors })
+}
+
+/// The object of `project status --json` (CLI.md).
+pub(crate) fn write_status_json(j: &mut JsonWriter, session: &Session, st: &Status) {
+    let Some(bound) = session.project() else { return };
     let store = bound.store();
     let records: Vec<_> = store.records.iter().filter(|r| !r.name.is_empty()).collect();
     let members: usize = records.iter().map(|r| r.members.len()).sum();
-    let counts = bound.project.counts();
-    let errors = findings(&session).iter().filter(|p| p.level == Level::Error).count() as u64;
+    j.begin_object();
+    j.object_field("records");
+    for ((kind, prop), n) in &bound.project.counts() {
+        j.u64_field(&format!("{kind}.{prop}"), u64::from(*n));
+    }
+    j.end_object();
+    j.object_field("functions");
+    j.u64_field("total", st.by_user + st.by_image + st.unnamed);
+    j.u64_field("named_by_project", st.by_user);
+    j.u64_field("named_by_image", st.by_image);
+    j.u64_field("unnamed", st.unnamed);
+    j.end_object();
+    j.object_field("globals");
+    j.u64_field("named_by_project", st.user_globals);
+    j.u64_field("data_symbols", st.symbols);
+    j.end_object();
+    j.object_field("types");
+    j.u64_field("structs", records.iter().filter(|r| !r.is_union).count() as u64);
+    j.u64_field("unions", records.iter().filter(|r| r.is_union).count() as u64);
+    j.u64_field("members", members as u64);
+    j.u64_field("enums", store.enums.iter().filter(|e| !e.name.is_empty()).count() as u64);
+    j.u64_field("typedefs", store.typedefs.len() as u64);
+    j.end_object();
+    j.u64_field("errors", st.errors);
+    j.end_object();
+}
+
+pub(crate) fn cmd_status(args: &Args) -> Result<ExitCode, Failure> {
+    need_project(args)?;
+    let session = crate::open_session(args)?;
+    let Some(st) = status(&session) else { return Err(failure("no project")) };
+    let Some(bound) = session.project() else { return Err(failure("no project")) };
     if args.has("--json") {
         let mut j = JsonWriter::new();
-        j.begin_object();
-        j.object_field("records");
-        for ((kind, prop), n) in &counts {
-            j.u64_field(&format!("{kind}.{prop}"), u64::from(*n));
-        }
-        j.end_object();
-        j.object_field("functions");
-        j.u64_field("total", by_user + by_image + unnamed);
-        j.u64_field("named_by_project", by_user);
-        j.u64_field("named_by_image", by_image);
-        j.u64_field("unnamed", unnamed);
-        j.end_object();
-        j.object_field("globals");
-        j.u64_field("named_by_project", user_globals);
-        j.u64_field("data_symbols", symbols);
-        j.end_object();
-        j.object_field("types");
-        j.u64_field("structs", records.iter().filter(|r| !r.is_union).count() as u64);
-        j.u64_field("unions", records.iter().filter(|r| r.is_union).count() as u64);
-        j.u64_field("members", members as u64);
-        j.u64_field("enums", store.enums.iter().filter(|e| !e.name.is_empty()).count() as u64);
-        j.u64_field("typedefs", store.typedefs.len() as u64);
-        j.end_object();
-        j.u64_field("errors", errors);
-        j.end_object();
+        write_status_json(&mut j, &session, &st);
         out(&j.finish())?;
         return Ok(ExitCode::SUCCESS);
     }
+    let store = bound.store();
+    let records: Vec<_> = store.records.iter().filter(|r| !r.name.is_empty()).collect();
+    let members: usize = records.iter().map(|r| r.members.len()).sum();
+    let (by_user, by_image, unnamed) = (st.by_user, st.by_image, st.unnamed);
     let mut text = String::new();
     let total = (by_user + by_image + unnamed).max(1);
     let _ = writeln!(text, "project {}", bound.project.dir.display());
@@ -262,8 +308,11 @@ pub(crate) fn cmd_status(args: &Args) -> Result<ExitCode, Failure> {
         by_user + by_image + unnamed,
         100.0 * by_user as f64 / total as f64
     );
-    let _ =
-        writeln!(text, "globals    {user_globals} named by the project; {symbols} data symbols in the image");
+    let _ = writeln!(
+        text,
+        "globals    {} named by the project; {} data symbols in the image",
+        st.user_globals, st.symbols
+    );
     let _ = writeln!(
         text,
         "types      {} structs, {} unions, {members} members; {} enums, {} typedefs",
@@ -273,7 +322,7 @@ pub(crate) fn cmd_status(args: &Args) -> Result<ExitCode, Failure> {
         store.typedefs.len()
     );
     let _ = write!(text, "records   ");
-    for ((kind, prop), n) in &counts {
+    for ((kind, prop), n) in &bound.project.counts() {
         let _ = write!(text, " {kind}.{prop} {n},");
     }
     text.pop();
@@ -284,8 +333,8 @@ pub(crate) fn cmd_status(args: &Args) -> Result<ExitCode, Failure> {
     );
     let _ = writeln!(
         text,
-        "problems   {errors} errors (fast-decomp project check {} lists everything)",
-        args.file
+        "problems   {} errors (fast-decomp project check {} lists everything)",
+        st.errors, args.file
     );
     out(&text)?;
     Ok(ExitCode::SUCCESS)
