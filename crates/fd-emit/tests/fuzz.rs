@@ -35,7 +35,12 @@ impl Harness {
             regions: Regions::new(),
             structure: StructureScratch::new(),
             scratch: EmitScratch::new(),
-            checker: AstChecker::new(),
+            checker: {
+                // Random facts hide computation on purpose: no likely-facts check.
+                let mut checker = AstChecker::new();
+                checker.check_likely = false;
+                checker
+            },
             text: String::new(),
             functions: 0,
             statements: 0,

@@ -15,6 +15,9 @@ pub struct AstChecker {
     /// Instructions the IR interpreter may execute per run. A run that needs more is compared up
     /// to the events it produced.
     pub step_limit: u64,
+    /// Run [`check_likely`] too (default). Tests that give the lowering random facts turn it off:
+    /// those facts hide computation on purpose, which the analysis' facts never may.
+    pub check_likely: bool,
     likely: LikelyScratch,
 }
 
@@ -47,6 +50,7 @@ impl AstChecker {
             ast_trace: Trace::default(),
             narrowed: fd_ir::Function::new(&fd_ir::test_isa::ISA),
             step_limit: 20_000,
+            check_likely: true,
             likely: LikelyScratch::default(),
         }
     }
@@ -60,7 +64,9 @@ impl AstChecker {
         scratch: &mut EmitScratch,
         seeds: &[u64],
     ) -> Result<(), String> {
-        check_likely(input, &mut self.likely)?;
+        if self.check_likely {
+            check_likely(input, &mut self.likely)?;
+        }
         crate::lower(input, scratch);
         check_frame(&scratch.ast)?;
         let isa = input.func.isa();
