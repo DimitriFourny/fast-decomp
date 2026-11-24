@@ -359,7 +359,9 @@ Two rules decide what demand may do with a `likely` value (both measured below):
   (a semantic or `likely` use). Leftovers (entry values, a call's or effect's outputs, clobbered
   or undefined values, constants, loads: premise P7 lets the text drop a load nothing uses) and
   copies (block parameters, extensions, truncations, insertions, extractions, concatenations)
-  are no computation. When the slice holds an operation computed from another operation of the
+  are no computation; the output of a pure intrinsic (`pshufb`) is (its operands are needed only
+through the uses of its results: a pure intrinsic is no root of the presentation's markings).
+When the slice holds an operation computed from another operation of the
   slice (a chain, or a loop that accumulates the value: `s += x`), the value was computed for the
   result; that is itself evidence of a result, and the function keeps it (`likely`). One
   operation alone on values the text prints anyway is the shape of an instruction's second

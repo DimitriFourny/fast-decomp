@@ -402,7 +402,10 @@ load that spans them (a 16-byte copy of two parameters: `((uint128_t)a8 << 64) |
 the parts are loads of the whole parameter slot followed by a shift and a truncation, which read
 exactly the bytes the load reads when it reads them: a parameter's variable is its stack slot, as
 C passes it. Stores and addresses inside a parameter go through its address (`a8 = v` for a
-whole store, `*(uint8_t *)((uint8_t *)&a8 + 1) = v`, `bump(&a7)`). Until this rule a parameter
+whole store, `*(uint8_t *)((uint8_t *)&a8 + 1) = v`, `bump(&a7)`). An access the parameters
+cannot express (a store that spans two of them, a load that reaches past the last one: `bun`'s
+16-byte copies) leaves the parameters it touches as plain frame locations in the caller's frame
+(`stack_arg_<n>`, accessed as memory): the signature still declares them, unused. Until this rule a parameter
 narrower than its word was declared `uint64_t a8` while a byte read made its object a byte array,
 printed `*(uint8_t *)a8`: a load through the parameter's value (46 parameters in 24 functions of
 a stripped `sqlite-gcc-O2` export, 157 in 101 of `sqlite-pe-O2.exe`, 35 in 25 of
