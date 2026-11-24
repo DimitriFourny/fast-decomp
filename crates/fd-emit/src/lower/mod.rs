@@ -263,6 +263,65 @@ pub(crate) fn lower(input: &EmitInput<'_>, t: &mut LowerScratch, ast: &mut Ast, 
     lower.finish_vars();
 }
 
+/// The instructions of `input`'s function that compute something the text prints when it is
+/// presented with `facts` (classification only): needed pure operations and loads that are not
+/// rebuilt at their uses (constants, frame addresses) and are no copies (block parameters,
+/// extensions, truncations, insertions, extractions, concatenations). Sorted.
+pub(crate) fn printed_computation(
+    input: &EmitInput<'_>,
+    facts: Facts<'_>,
+    t: &mut LowerScratch,
+    ast: &mut Ast,
+    out: &mut Vec<Inst>,
+) {
+    ast.clear();
+    let mut stats = EmitStats::default();
+    let mut lower = Lower {
+        func: input.func,
+        cfg: input.cfg,
+        dom: input.dom,
+        regions: input.regions,
+        abi: input.abi,
+        facts,
+        opts: input.options,
+        t,
+        ast,
+        stats: &mut stats,
+    };
+    lower.param_slots();
+    lower.site_operands();
+    lower.classify();
+    out.clear();
+    let func = input.func;
+    for block in func.blocks() {
+        for inst in func.block_insts(block) {
+            let op = func.op(inst);
+            let computation = (op.is_pure() || op == Op::Load)
+                && !matches!(
+                    op,
+                    Op::Const
+                        | Op::ConstWide
+                        | Op::EntryReg
+                        | Op::Param
+                        | Op::Undef
+                        | Op::CallDef
+                        | Op::EffectDef
+                        | Op::Result
+                        | Op::ZExt
+                        | Op::SExt
+                        | Op::Trunc
+                        | Op::Extract
+                        | Op::Insert
+                        | Op::Concat
+                );
+            if computation && lower.t.flags[inst] & NEEDED != 0 && lower.t.class[inst] != Class::Leaf {
+                out.push(inst);
+            }
+        }
+    }
+    out.sort_unstable();
+}
+
 impl Lower<'_, '_> {
     /// The value a rebuilt-at-use value stands for: the operand of a `Cast`, the first
     /// `EntryReg` of an `Alias`.
@@ -308,11 +367,17 @@ impl Lower<'_, '_> {
         for (index, param) in params.iter().enumerate() {
             let crate::ParamLoc::Stack(offset) = param.loc else { continue };
             let declared = match param.ty {
-                Some(crate::TypeHint::Int { bits, .. } | crate::TypeHint::Bits(bits)) => u32::from(bits).div_ceil(8),
+                Some(crate::TypeHint::Int { bits, .. } | crate::TypeHint::Bits(bits)) => {
+                    u32::from(bits).div_ceil(8)
+                }
                 Some(crate::TypeHint::Bool) => 1,
                 _ => word as u32,
             };
-            t.param_slots.push(ParamSlot { offset, size: declared.clamp(1, word as u32), param: index as u32 });
+            t.param_slots.push(ParamSlot {
+                offset,
+                size: declared.clamp(1, word as u32),
+                param: index as u32,
+            });
         }
         if t.param_slots.is_empty() {
             return;

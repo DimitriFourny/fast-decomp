@@ -2,7 +2,7 @@
 
 use fd_ir::{EventKind, HashOracle, Interp, Memory, RegSet, RegState, Trace, TraceCompare};
 
-use crate::{AstInterp, EmitInput, EmitScratch};
+use crate::{AstInterp, CallFact, EmitInput, EmitScratch, Facts};
 
 /// Reusable state of [`AstChecker::check`].
 pub struct AstChecker {
@@ -15,6 +15,21 @@ pub struct AstChecker {
     /// Instructions the IR interpreter may execute per run. A run that needs more is compared up
     /// to the events it produced.
     pub step_limit: u64,
+    likely: LikelyScratch,
+}
+
+/// Buffers of [`check_likely`].
+#[derive(Default)]
+pub struct LikelyScratch {
+    with: Vec<fd_ir::Inst>,
+    without: Vec<fd_ir::Inst>,
+    args: Vec<fd_ir::Inst>,
+    ranges: Vec<(usize, usize)>,
+    hidden: Vec<fd_ir::Inst>,
+    stack: Vec<fd_ir::Inst>,
+    seen: Vec<fd_ir::Inst>,
+    lower: crate::LowerScratch,
+    ast: crate::Ast,
 }
 
 impl Default for AstChecker {
@@ -32,6 +47,7 @@ impl AstChecker {
             ast_trace: Trace::default(),
             narrowed: fd_ir::Function::new(&fd_ir::test_isa::ISA),
             step_limit: 20_000,
+            likely: LikelyScratch::default(),
         }
     }
 
@@ -44,6 +60,7 @@ impl AstChecker {
         scratch: &mut EmitScratch,
         seeds: &[u64],
     ) -> Result<(), String> {
+        check_likely(input, &mut self.likely)?;
         crate::lower(input, scratch);
         check_frame(&scratch.ast)?;
         let isa = input.func.isa();
@@ -96,6 +113,139 @@ impl AstChecker {
         }
         Ok(())
     }
+}
+
+/// A `likely` fact may change names, types and the shape of a declaration, never the computation
+/// the text shows (ARCHITECTURE.md, "Three statuses"). Checked by presenting the function twice:
+/// with its facts, and with the `likely` ones taken back (a `likely` result: the raw `return` of
+/// every candidate result register; a call whose argument list is `likely`: its whole snapshot,
+/// with the proven narrowings kept). Every computation the second presentation prints (a pure
+/// operation or a load that is no copy and no constant) must be printed by the first: a `likely`
+/// decision must not leave out of the text what the code computes.
+pub fn check_likely(input: &EmitInput<'_>, s: &mut LikelyScratch) -> Result<(), String> {
+    let facts = input.facts;
+    let likely_result = facts.result.is_some_and(|r| r.likely);
+    let likely_calls = facts.calls.iter().any(|c| c.likely);
+    if input.options.raw || (!likely_result && !likely_calls) {
+        return Ok(());
+    }
+    crate::lower::printed_computation(input, *facts, &mut s.lower, &mut s.ast, &mut s.with);
+    // The facts without the likely decisions.
+    let func = input.func;
+    s.args.clear();
+    s.ranges.clear();
+    for fact in facts.calls {
+        let start = s.args.len();
+        if fact.likely {
+            let site = func.inst(fact.call).site();
+            let regs = func.site_reads(site);
+            let args = func.args(fact.call);
+            let head = args.len() - regs.len().min(args.len());
+            for (&reg, &value) in regs.iter().zip(&args[head..]) {
+                if reg != input.abi.sp {
+                    s.args.push(value);
+                }
+            }
+        }
+        s.ranges.push((start, s.args.len()));
+    }
+    let calls: Vec<CallFact<'_>> = facts
+        .calls
+        .iter()
+        .zip(&s.ranges)
+        .map(|(fact, &(a, b))| {
+            if fact.likely {
+                CallFact {
+                    args: &s.args[a..b],
+                    unset: &[],
+                    removable_stores: &[],
+                    vcall: None,
+                    this_cast: None,
+                    likely: false,
+                    ..*fact
+                }
+            } else {
+                *fact
+            }
+        })
+        .collect();
+    // A likely `void`: every candidate result register returned; a likely value: its register,
+    // whole (a narrow width is likely too).
+    let result = match facts.result {
+        Some(r) if r.likely && r.regs.is_empty() => None,
+        Some(r) if r.likely => Some(crate::ResultFact { ty: None, bits: 0, ..r }),
+        other => other,
+    };
+    let proven = Facts { result, calls: &calls, ..*facts };
+    crate::lower::printed_computation(input, proven, &mut s.lower, &mut s.ast, &mut s.without);
+    // The computations only the second presentation prints.
+    s.hidden.clear();
+    let mut with = s.with.iter().peekable();
+    for &inst in &s.without {
+        while with.next_if(|&&w| w < inst).is_some() {}
+        if with.peek() != Some(&&inst) {
+            s.hidden.push(inst);
+        }
+    }
+    // A load is no computation here: premise P7 lets the text drop a load nothing uses, and the
+    // address computed for it (the entry of a resolved switch's jump table) with it.
+    s.stack.clear();
+    s.stack.extend(s.hidden.iter().copied().filter(|&i| func.op(i) == fd_ir::Op::Load));
+    s.seen.clear();
+    while let Some(v) = s.stack.pop() {
+        if s.seen.contains(&v) || s.seen.len() > 4096 {
+            continue;
+        }
+        s.seen.push(v);
+        if let Ok(i) = s.hidden.binary_search(&v) {
+            s.hidden.remove(i);
+            s.stack.extend_from_slice(func.args(v));
+        }
+    }
+    // A hidden computation computed from another one (through copies): a chain or a loop the
+    // likely facts leave out. One operation alone on values the text prints anyway is an
+    // instruction's second output (the quotient beside a remainder, the scaled index beside an
+    // address), which INTERFACE.md section 5 lets a likely result leave out.
+    for &inst in &s.hidden {
+        s.stack.clear();
+        s.seen.clear();
+        s.stack.extend_from_slice(func.args(inst));
+        while let Some(v) = s.stack.pop() {
+            if s.seen.len() > 4096 || s.seen.contains(&v) {
+                continue;
+            }
+            s.seen.push(v);
+            if s.hidden.binary_search(&v).is_ok() {
+                return Err(format!(
+                    "likely: the text leaves out a computation its likely facts hide: {} at {} from {} at {} ({})",
+                    func.op(inst).name(),
+                    func.inst_va(inst),
+                    func.op(v).name(),
+                    func.inst_va(v),
+                    if likely_result { "a likely result" } else { "a likely argument list" }
+                ));
+            }
+            match func.op(v) {
+                fd_ir::Op::ZExt
+                | fd_ir::Op::SExt
+                | fd_ir::Op::Trunc
+                | fd_ir::Op::Extract
+                | fd_ir::Op::Insert
+                | fd_ir::Op::Concat => s.stack.extend_from_slice(func.args(v)),
+                fd_ir::Op::Param => {
+                    let Some(block) = func.inst_block(v) else { continue };
+                    let Some(index) = func.block_params(block).position(|p| p == v) else { continue };
+                    for &edge in input.cfg.pred_edges(block) {
+                        if let Some(&arg) = func.edge_args(edge).get(index) {
+                            s.stack.push(arg);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The text names frame locations as C variables (`local_18`, the stack parameter `a8`): each

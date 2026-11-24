@@ -7,9 +7,9 @@ use super::exits::{Exits, Walk};
 use super::format::{printf_args, scanf_args};
 use super::reads::{LIKELY, RESULT, Relevance, SEMANTIC, callee_read_bits};
 use super::{
-    Arg, CallArgs, Callee, CalleeKind, Evidence, FuncResult, Interface, InterfaceContext, InterfaceStats,
-    EXTRA_CALL, EXTRA_INDIRECT_CALL, EXTRA_JUMP, EXTRA_OTHER, EXTRA_TAIL_CALL, Loc, Param, ParamShape, Proto,
-    ResultDemand, ResultKind, ResultShape, ResultUse, Summary, ValueClass, VarRule,
+    Arg, CallArgs, Callee, CalleeKind, EXTRA_CALL, EXTRA_INDIRECT_CALL, EXTRA_JUMP, EXTRA_OTHER,
+    EXTRA_TAIL_CALL, Evidence, FuncResult, Interface, InterfaceContext, InterfaceStats, Loc, Param,
+    ParamShape, Proto, ResultDemand, ResultKind, ResultShape, ResultUse, Summary, ValueClass, VarRule,
 };
 use crate::stack::{Area, Base, FrameInfo};
 
@@ -36,8 +36,10 @@ pub(crate) struct PresentScratch {
     /// the ABI's first integer or vector result register.
     returned: Vec<u8>,
     dead: DeadSlice,
-    /// Per value: its uses (operands and edge arguments of instructions in blocks).
+    /// Per value: its uses (operands and edge arguments of instructions in blocks), and its
+    /// uses as an operand (not as an edge argument).
     use_count: Vec<u32>,
+    operand_uses: Vec<u32>,
     /// `InterfaceContext::extra_params` of the function being presented.
     own_extra: u16,
 }
@@ -71,6 +73,8 @@ pub(crate) fn present(
     s.own_extra = ctx.extra_params;
     s.use_count.clear();
     s.use_count.resize(func.num_insts(), 0);
+    s.operand_uses.clear();
+    s.operand_uses.resize(func.num_insts(), 0);
     for block in func.blocks() {
         for inst in func.block_insts(block) {
             func.for_each_use(inst, |v| {
@@ -78,6 +82,11 @@ pub(crate) fn present(
                     *n += 1;
                 }
             });
+            for &v in func.args(inst) {
+                if let Some(n) = s.operand_uses.get_mut(v.index()) {
+                    *n += 1;
+                }
+            }
         }
     }
     s.call_index.clear();
@@ -393,7 +402,8 @@ fn extra_prefix(abi: &AbiDesc, extra: u16, set: u16) -> u16 {
     if abi.args_share_positions {
         // By position: a position counts as set when either of its registers is.
         let n = ints.min(abi.vec_args.len()).min(16 - ints);
-        let by_pos = (0..n).fold(0u16, |m, p| if set & (1 << p | 1 << (ints + p)) != 0 { m | 1 << p } else { m });
+        let by_pos =
+            (0..n).fold(0u16, |m, p| if set & (1 << p | 1 << (ints + p)) != 0 { m | 1 << p } else { m });
         if let Some(last) = (0..n).rev().find(|&p| by_pos & (1 << p) != 0) {
             for p in 0..=last {
                 out |= extra & (1 << p | 1 << (ints + p));
@@ -404,6 +414,61 @@ fn extra_prefix(abi: &AbiDesc, extra: u16, set: u16) -> u16 {
         take(ints.min(16)..(ints + abi.vec_args.len()).min(16), set);
     }
     out
+}
+
+/// Whether a value computed only to be passed on reaches `value` through block parameters (at
+/// most 64 values): a pure operation that is no copy, used once or only by edges (to block
+/// parameters).
+fn merges_a_computation(
+    func: &Function,
+    cfg: &Cfg,
+    value: Inst,
+    (use_count, operand_uses): (&[u32], &[u32]),
+    walk: &mut Walk,
+) -> bool {
+    walk.visited.clear();
+    walk.stack.clear();
+    walk.stack.push(value);
+    while let Some(v) = walk.stack.pop() {
+        if walk.visited.contains(&v) || walk.visited.len() >= 64 {
+            continue;
+        }
+        walk.visited.push(v);
+        let op = func.op(v);
+        match op {
+            Op::Param => {
+                let Some(block) = func.inst_block(v) else { continue };
+                let Some(index) = func.block_params(block).position(|p| p == v) else { continue };
+                for &edge in cfg.pred_edges(block) {
+                    if let Some(&arg) = func.edge_args(edge).get(index) {
+                        walk.stack.push(arg);
+                    }
+                }
+            }
+            Op::ZExt | Op::SExt | Op::Trunc | Op::Extract | Op::Insert | Op::Concat => {
+                if operand_uses.get(v.index()) == Some(&0) || use_count.get(v.index()) == Some(&1) {
+                    walk.stack.extend_from_slice(func.args(v));
+                }
+            }
+            _ if op.is_pure()
+                && !matches!(
+                    op,
+                    Op::Const
+                        | Op::ConstWide
+                        | Op::EntryReg
+                        | Op::Undef
+                        | Op::CallDef
+                        | Op::EffectDef
+                        | Op::Result
+                )
+                && (operand_uses.get(v.index()) == Some(&0) || use_count.get(v.index()) == Some(&1)) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// The snapshot value of `reg` at site instruction `inst`.
@@ -508,22 +573,37 @@ fn call_args(
             if shape.extra != 0 {
                 evidence = Evidence::Likely;
                 let mut set = 0u16;
+                // Also printed: a merge that a value computed only for it reaches (leaving the
+                // slot out would leave that computation out of the text).
+                let mut computed = 0u16;
                 for k in 0..16 {
                     if shape.extra & (1 << k) != 0
                         && let Some(reg) = ParamShape::slot_reg(abi, k)
                         && let Some(v) = snapshot_value(func, inst, reg)
-                        && set_for_call(func, cfg, inst, v, reg, untouched, &s.use_count, &mut s.walk)
                     {
-                        set |= 1 << k;
+                        if set_for_call(func, cfg, inst, v, reg, untouched, &s.use_count, &mut s.walk) {
+                            set |= 1 << k;
+                        } else if merges_a_computation(
+                            func,
+                            cfg,
+                            v,
+                            (&s.use_count, &s.operand_uses),
+                            &mut s.walk,
+                        ) {
+                            computed |= 1 << k;
+                        }
                     }
                 }
-                let shown = ParamShape { present: extra_prefix(abi, shape.extra, set), ..ParamShape::default() };
+                let shown = ParamShape {
+                    present: extra_prefix(abi, shape.extra, set | computed),
+                    ..ParamShape::default()
+                };
                 shown.ordered(abi, &mut s.order);
                 for i in 0..s.order.len() {
                     let k = s.order[i];
                     let Some(reg) = ParamShape::slot_reg(abi, k) else { continue };
                     reg_arg(reg, None, out);
-                    if set & (1 << k) != 0 {
+                    if (set | computed) & (1 << k) != 0 {
                         likely_slots.insert(reg);
                     }
                 }
@@ -817,8 +897,16 @@ fn prefix(
             && func.inst(v).reg() == reg
             && ParamShape::slot_of(abi, reg).is_some_and(|k| k < 16 && own_extra & (1 << k) != 0)
     };
+    // A merge with a leftover is no prepared argument, unless a value computed only for the
+    // merge reaches it: leaving the slot out would leave that computation out of the text
+    // (`code` of `sqlite3AuthCheck(pParse, code, ...)` in `sqlite3DropTable`, clang).
+    let uses = (&s.use_count[..], &s.operand_uses[..]);
     let prepared = |reg: RegId, walk: &mut Walk| match snapshot_value(func, inst, reg) {
-        Some(v) => passed_on(v, reg) || !unprepared(func, cfg, v, reg, untouched, walk),
+        Some(v) => {
+            passed_on(v, reg)
+                || !unprepared(func, cfg, v, reg, untouched, walk)
+                || merges_a_computation(func, cfg, v, uses, walk)
+        }
         None => false,
     };
     let mut push = |reg: RegId, out: &mut Interface, walk: &mut Walk| {
@@ -905,7 +993,13 @@ fn prefix(
 /// store forms, a register reloaded from the frame) is the shape of an instruction's second
 /// output: compilers leave it in `rax` of `void` functions, and leaving it out of the text hides
 /// no operand. A slice larger than `LIMIT` values is taken as a chain.
-fn void_deletes_computation(func: &Function, marks: &Relevance, returned: &[u8], cfg: &Cfg, s: &mut DeadSlice) -> bool {
+fn void_deletes_computation(
+    func: &Function,
+    marks: &Relevance,
+    returned: &[u8],
+    cfg: &Cfg,
+    s: &mut DeadSlice,
+) -> bool {
     const LIMIT: usize = 4096;
     let leaf = |op: Op| {
         matches!(
@@ -920,14 +1014,20 @@ fn void_deletes_computation(func: &Function, marks: &Relevance, returned: &[u8],
                 | Op::Load
         )
     };
-    let copy = |op: Op| matches!(op, Op::Param | Op::ZExt | Op::SExt | Op::Trunc | Op::Extract | Op::Insert | Op::Concat);
+    let copy = |op: Op| {
+        matches!(op, Op::Param | Op::ZExt | Op::SExt | Op::Trunc | Op::Extract | Op::Insert | Op::Concat)
+    };
     let dead = |v: Inst| !marks.marked(v, SEMANTIC) && !marks.marked(v, LIKELY) && !leaf(func.op(v));
     s.in_slice.clear();
     s.in_slice.resize(func.num_insts(), false);
     s.slice.clear();
     s.stack.clear();
     s.stack.extend(
-        returned.iter().enumerate().filter(|(_, m)| **m & RETURNED != 0).map(|(i, _)| Inst::from_u32(i as u32)),
+        returned
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| **m & RETURNED != 0)
+            .map(|(i, _)| Inst::from_u32(i as u32)),
     );
     // The values a slice value reads: its operands, or a parameter's incoming arguments.
     let feeds = |v: Inst, out: &mut Vec<Inst>| {
@@ -1084,8 +1184,11 @@ fn decide_result(
     let mut by_demand = false;
     if shape.kind == ResultKind::Value && shape.evidence == Evidence::Likely && !from_prototype {
         let demand = ctx.result_demand;
-        let (mine, other_reg, other) =
-            if shape.reg.is_some() && shape.reg == vec { (demand.vec, int, demand.int) } else { (demand.int, vec, demand.vec) };
+        let (mine, other_reg, other) = if shape.reg.is_some() && shape.reg == vec {
+            (demand.vec, int, demand.int)
+        } else {
+            (demand.int, vec, demand.vec)
+        };
         match mine {
             // Every caller is known and none can read the register: what is left there is not a
             // result anyone reads (a leftover, or another call's unused result).

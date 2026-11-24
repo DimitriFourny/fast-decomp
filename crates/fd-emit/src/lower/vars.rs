@@ -366,7 +366,12 @@ impl Lower<'_, '_> {
             frame.push(FrameObject { offset: item.offset, size: 0, scalar: false, param: None });
         }
         for slot in &self.t.param_slots {
-            frame.push(FrameObject { offset: slot.offset, size: slot.size, scalar: true, param: Some(slot.param) });
+            frame.push(FrameObject {
+                offset: slot.offset,
+                size: slot.size,
+                scalar: true,
+                param: Some(slot.param),
+            });
         }
         frame.sort_unstable_by_key(|object| (object.offset, object.param.is_none()));
         frame.dedup_by_key(|object| object.offset);

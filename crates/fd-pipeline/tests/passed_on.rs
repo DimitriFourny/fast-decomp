@@ -12,15 +12,19 @@ fn a_parameter_passed_on_to_an_indirect_call() {
         println!("no host cc: skipping");
         return;
     }
-    let path = fd_testkit::cc::compile_c(include_str!("fixtures/passed_on.c"), &["-O2", "-fno-pie", "-no-pie"])
-        .expect("compile the fixture");
+    let path =
+        fd_testkit::cc::compile_c(include_str!("fixtures/passed_on.c"), &["-O2", "-fno-pie", "-no-pie"])
+            .expect("compile the fixture");
     let session = fd_pipeline::open(path, &Options { jobs: 2, ..Options::default() }).expect("open");
     let id = |name: &str| session.select(Selector::Name(name)).unwrap_or_else(|e| panic!("{name}: {e:?}"));
     // The function alone (no callers seen): the list is incomplete, and says so.
     let mut worker = session.new_worker();
     let local = session.decompile_one(id("get_page"), &mut worker, &FuncOptions::default()).text.to_string();
     let signature = local.lines().find(|l| l.contains("signature:")).expect("a signature line");
-    assert!(signature.contains("[parameters at least these (an indirect call may also read rcx"), "{signature}");
+    assert!(
+        signature.contains("[parameters at least these (an indirect call may also read rcx"),
+        "{signature}"
+    );
     assert!(!signature.contains("parameters proven"), "{signature}");
     // The whole program: both callers set `ecx` for the call.
     let mut sink = MemorySink::default();

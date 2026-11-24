@@ -117,7 +117,10 @@ impl Lower<'_, '_> {
                 Some(low) => {
                     let bits = self.ast.ty(low).bits() + self.ast.ty(part).bits();
                     let args = [part, low, ExprId::NONE];
-                    self.ast.push_expr(Ty::bits_of(bits), Expr::Op { op: Op::Concat, sub: Sub::NONE, aux: 0, args })
+                    self.ast.push_expr(
+                        Ty::bits_of(bits),
+                        Expr::Op { op: Op::Concat, sub: Sub::NONE, aux: 0, args },
+                    )
                 }
             });
             at = part_end;

@@ -11,8 +11,9 @@ fn results_read_by_a_variadic_call_or_computed_stay() {
         println!("no host cc: skipping");
         return;
     }
-    let path = fd_testkit::cc::compile_c(include_str!("fixtures/result_demand.c"), &["-O2", "-fno-pie", "-no-pie"])
-        .expect("compile the fixture");
+    let path =
+        fd_testkit::cc::compile_c(include_str!("fixtures/result_demand.c"), &["-O2", "-fno-pie", "-no-pie"])
+            .expect("compile the fixture");
     let session = fd_pipeline::open(path, &Options { jobs: 2, ..Options::default() }).expect("open");
     let mut sink = MemorySink::default();
     session.run(&RunOptions::default(), &mut sink).expect("run");

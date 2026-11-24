@@ -51,7 +51,9 @@ fn rename(text: &str, suffix: &str) -> String {
         let word = bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_';
         let start_ok = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
         if word && start_ok {
-            let end = (i..bytes.len()).find(|&j| !(bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_')).unwrap_or(bytes.len());
+            let end = (i..bytes.len())
+                .find(|&j| !(bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_'))
+                .unwrap_or(bytes.len());
             let w = &text[i..end];
             out.push_str(w);
             if names.contains(&w) {
@@ -81,7 +83,8 @@ fn stack_parameters_compute_what_the_source_computes() {
     let source_main = format!("{SOURCE}\nint main(void) {{ return 0; }}\n");
     let mut builds: Vec<(String, PathBuf, bool)> = Vec::new();
     for opt in ["-O2", "-O0"] {
-        let path = fd_testkit::cc::compile_c(&source_main, &[opt, "-fno-pie", "-no-pie"]).expect("compile the fixture");
+        let path = fd_testkit::cc::compile_c(&source_main, &[opt, "-fno-pie", "-no-pie"])
+            .expect("compile the fixture");
         builds.push((format!("elf{}", &opt[1..]), path, false));
     }
     for opt in ["O2", "O0"] {
@@ -141,7 +144,8 @@ fn stack_parameters_compute_what_the_source_computes() {
     main.push_str(&body);
     std::fs::write(dir.join("main.c"), main).unwrap();
     objects.push("main.c".to_string());
-    let mut args = vec!["-std=gnu17", "-O1", "-w", "-fpermissive", "-fwrapv", "-fno-strict-aliasing", "-o", "run"];
+    let mut args =
+        vec!["-std=gnu17", "-O1", "-w", "-fpermissive", "-fwrapv", "-fno-strict-aliasing", "-o", "run"];
     args.extend(objects.iter().map(String::as_str));
     gcc(&dir, &args);
     let out = Command::new("timeout").current_dir(&dir).args(["60", "./run"]).output().unwrap();

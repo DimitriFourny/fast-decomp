@@ -1615,3 +1615,51 @@ b4:
     let mut out = String::new();
     assert!(!enums[1].spell(2, &mut out) && !enums[1].spell(0x8000_0000, &mut out) && out.is_empty());
 }
+
+/// A `likely` fact never changes the computation the text shows (`check_likely`): a `likely`
+/// void that hides a sum computed in a loop for the result fails the check; the same function
+/// printed with its result passes, and so does a `likely` void whose result register holds only
+/// a leftover.
+#[test]
+fn a_likely_void_may_not_hide_a_computation() {
+    use fd_emit::{LikelyScratch, NoNames, ResultFact, check_likely};
+    let sum = r#"func @0x1100 isa=test form=ssa {
+b0:
+  v0:64 = entryreg r1
+  v1:64 = const 0
+  jump b1(v1, v1)
+b1(v2:64, v3:64):
+  v4:1 = ult v2, v0
+  branch v4, b2, b3
+b2:
+  v5:64 = add v3, v2
+  v6:64 = const 1
+  v7:64 = add v2, v6
+  jump b1(v7, v5)
+b3:
+  return [r0=v3]
+}"#;
+    let prepared = support::prepare(support::parse(sum));
+    let void =
+        Facts { result: Some(ResultFact { regs: &[], ty: None, bits: 0, likely: true }), ..Facts::default() };
+    let input = prepared.input(&fd_ir::test_isa::ABI, &void, &NoNames, EmitOptions::default());
+    let error = check_likely(&input, &mut LikelyScratch::default()).expect_err("the sum is hidden");
+    assert!(error.contains("add"), "{error}");
+    let value = Facts {
+        result: Some(ResultFact { regs: &[R0], ty: None, bits: 0, likely: true }),
+        ..Facts::default()
+    };
+    let input = prepared.input(&fd_ir::test_isa::ABI, &value, &NoNames, EmitOptions::default());
+    check_likely(&input, &mut LikelyScratch::default()).expect("the sum is printed");
+    let leftover = r#"func @0x1200 isa=test form=ssa {
+b0:
+  v0:64 = entryreg r1
+  v1:64 = entryreg r0
+  v2:64 = const 8
+  store v0, v2
+  return [r0=v1]
+}"#;
+    let prepared = support::prepare(support::parse(leftover));
+    let input = prepared.input(&fd_ir::test_isa::ABI, &void, &NoNames, EmitOptions::default());
+    check_likely(&input, &mut LikelyScratch::default()).expect("nothing is hidden");
+}
