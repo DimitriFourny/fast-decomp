@@ -1553,8 +1553,9 @@ fn result_use_per_register() {
     assert_eq!(run.call(0).result_use, [ResultUse::None, ResultUse::Semantic]);
 }
 
-/// `clamp_sum<double>`: `rax` and `xmm0` are both written at every exit and `rax` was chosen;
-/// the callers read `xmm0` and never `rax`: `xmm0` is the result.
+/// `clamp_sum<double>`: `rax` and `xmm0` are both written at every exit; `xmm0` holds the
+/// computation, `rax` a value the function also stores: `xmm0` is the result, whatever the
+/// callers read, and no demand makes it `void`.
 #[test]
 fn demand_of_the_other_result_register() {
     let body = "
@@ -1562,7 +1563,8 @@ fn demand_of_the_other_result_register() {
           v0:64 = entryreg rdi
           v1:64 = entryreg rsp
           v2:64 = load v0
-          v3:64 = sitof v2
+          v8:64 = sitof v2
+          v3:64 = fadd v8, v8
           v4:128 = zext v3
           v5:64 = const 8
           v6:64 = add v1, v5
@@ -1570,12 +1572,14 @@ fn demand_of_the_other_result_register() {
           store v7, v2
           return [rax=v2, xmm0=v4, rsp=v6]
         ";
-    assert_eq!(result_with_demand(body, ResultDemands::default()).reg, Some(RAX));
+    // Without demand the tie already takes `xmm0`: it holds a computation, `rax` a load.
+    assert_eq!(result_with_demand(body, ResultDemands::default()).reg, Some(XMM0));
     let demand = ResultDemands { int: ResultDemand::Unused, vec: ResultDemand::UsedProven };
     let shape = result_with_demand(body, demand);
     assert_eq!((shape.kind, shape.reg, shape.bits), (ResultKind::Value, Some(XMM0), 64));
+    // No caller reads either: a void would hide the computation in `xmm0`, the value stays.
     let demand = ResultDemands { int: ResultDemand::Unused, vec: ResultDemand::Unused };
-    assert_eq!(result_with_demand(body, demand).kind, ResultKind::Void);
+    assert_eq!(result_with_demand(body, demand).kind, ResultKind::Value);
 }
 
 /// A `likely` void never deletes computation: a value accumulated for the result keeps the
