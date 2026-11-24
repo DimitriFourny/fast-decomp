@@ -8,8 +8,8 @@ mod support;
 use fd_analysis::check::{FrameCheckOptions, FrameChecker};
 use fd_analysis::interface::{
     Callee, CalleeFacts, CalleeKind, Evidence, InterfaceContext, Loc, ParamShape, Proto, ProtoParam,
-    ResultKind, ResultShape, Strings, Summary, ValueClass, VarRule, bottom_summary, check_summary,
-    opaque_summary,
+    ResultDemand, ResultDemands, ResultKind, ResultShape, ResultUse, Strings, Summary, ValueClass, VarRule,
+    bottom_summary, check_summary, opaque_summary,
 };
 use fd_analysis::stack::StackContext;
 use fd_analysis::{AnalysisScratch, Context, Facts, analyze};
@@ -179,6 +179,20 @@ fn run_with(body: &str, abi: &AbiDesc, callees: &Callees, written: Option<RegSet
 
 fn run_sysv(body: &str) -> Run {
     run_with(body, &SYSV, &Callees::default(), None)
+}
+
+/// The decision of `body`'s result (System V) when its callers' use of the integer and vector
+/// result registers is `demand` (return demand's second pass).
+fn result_with_demand(body: &str, demand: ResultDemands) -> ResultShape {
+    let mut work = function(body);
+    let mut facts = Facts::default();
+    let mut scratch = AnalysisScratch::new();
+    let strings = TestStrings;
+    let callees = Callees::default();
+    let mut ctx = context(&SYSV, &callees, None, &strings);
+    ctx.interface.result_demand = demand;
+    analyze(&mut work, &SYSV, &ctx, &mut facts, &mut scratch);
+    facts.interface.result.shape
 }
 
 impl Run {
@@ -1498,4 +1512,113 @@ fn al_bounds_the_vector_arguments_of_a_variadic_call() {
     );
     let regs: Vec<Loc> = run.facts.interface.call_args(run.call(0)).iter().map(|a| a.loc).collect();
     assert!(!regs.contains(&Loc::Reg(XMM0)) && !regs.contains(&Loc::Reg(XMM1)), "{regs:?}");
+}
+
+/// Return demand (INTERFACE.md section 5). A callee whose printed result is `rax` while its
+/// callers read `xmm0`: the use of `xmm0` is recorded per result register, whatever the callee
+/// prints.
+#[test]
+fn result_use_per_register() {
+    let mut callees = Callees::default();
+    let summary = Summary {
+        known: true,
+        reads: RegSet::from_regs(&[RDI]),
+        writes: RegSet::from_regs(&[RAX, XMM0]),
+        clobbers: SYSV.call_clobbers.difference(RegSet::from_regs(&[RAX, XMM0])),
+        result: ResultShape { kind: ResultKind::Value, reg: Some(RAX), bits: 64, ..ResultShape::default() },
+        ..Summary::default()
+    };
+    callees.summaries.push((0x2000, summary));
+    let run = run_with(
+        "
+        b0:
+          v0:64 = entryreg rdi
+          v1:64 = entryreg rsp
+          v2:64 = const 0xfffffffffffffff8
+          v3:64 = add v1, v2
+          v4:64 = const 0x2000
+          v5 = call v4 direct=0x2000 [rdi=v0, rsp=v3] -> {rax, xmm0} clobbers {rcx, zf}
+          v6:64 = calldef v5, rax
+          v7:128 = calldef v5, xmm0
+          v8:64 = trunc v7
+          store v0, v8
+          v9:64 = const 8
+          v10:64 = add v1, v9
+          return [rsp=v10]
+        ",
+        &SYSV,
+        &callees,
+        None,
+    );
+    assert_eq!(run.call(0).result_use, [ResultUse::None, ResultUse::Semantic]);
+}
+
+/// `clamp_sum<double>`: `rax` and `xmm0` are both written at every exit and `rax` was chosen;
+/// the callers read `xmm0` and never `rax`: `xmm0` is the result.
+#[test]
+fn demand_of_the_other_result_register() {
+    let body = "
+        b0:
+          v0:64 = entryreg rdi
+          v1:64 = entryreg rsp
+          v2:64 = load v0
+          v3:64 = sitof v2
+          v4:128 = zext v3
+          v5:64 = const 8
+          v6:64 = add v1, v5
+          v7:64 = add v0, v5
+          store v7, v2
+          return [rax=v2, xmm0=v4, rsp=v6]
+        ";
+    assert_eq!(result_with_demand(body, ResultDemands::default()).reg, Some(RAX));
+    let demand = ResultDemands { int: ResultDemand::Unused, vec: ResultDemand::Used };
+    let shape = result_with_demand(body, demand);
+    assert_eq!((shape.kind, shape.reg, shape.bits), (ResultKind::Value, Some(XMM0), 64));
+    let demand = ResultDemands { int: ResultDemand::Unused, vec: ResultDemand::Unused };
+    assert_eq!(result_with_demand(body, demand).kind, ResultKind::Void);
+}
+
+/// A `likely` void never deletes computation: a value accumulated for the result keeps the
+/// result even when no caller reads it; a leftover and a lone second output (the quotient
+/// beside a remainder the function stores) do not.
+#[test]
+fn demand_never_deletes_computation() {
+    let unused = ResultDemands { int: ResultDemand::Unused, vec: ResultDemand::Unused };
+    // A sum in a loop, returned.
+    let sum = "
+        b0:
+          v0:64 = entryreg rdi
+          v1:64 = entryreg rsi
+          v2:64 = entryreg rsp
+          v3:64 = const 0
+          v4:64 = const 8
+          v5:64 = add v2, v4
+          jump b1(v3, v3)
+        b1(v6:64, v7:64):
+          v8:64 = load v0
+          v9:64 = add v7, v8
+          v10:64 = const 1
+          v11:64 = add v6, v10
+          v12:1 = ult v11, v1
+          branch v12, b1(v11, v9), b2
+        b2:
+          return [rax=v9, rsp=v5]
+        ";
+    let shape = result_with_demand(sum, unused);
+    assert_eq!((shape.kind, shape.evidence), (ResultKind::Value, Evidence::Likely));
+    // A quotient left in `rax` beside the remainder the function stores.
+    let quotient = "
+        b0:
+          v0:64 = entryreg rdi
+          v1:64 = entryreg rsi
+          v2:64 = entryreg rsp
+          v3:64 = const 8
+          v4:64 = add v2, v3
+          v5:64 = urem v0, v1
+          store v0, v5
+          v6:64 = udiv v0, v1
+          return [rax=v6, rsp=v4]
+        ";
+    assert_eq!(result_with_demand(quotient, ResultDemands::default()).kind, ResultKind::Value);
+    assert_eq!(result_with_demand(quotient, unused).kind, ResultKind::Void);
 }

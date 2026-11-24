@@ -355,8 +355,9 @@ pub struct InterfaceContext<'a> {
     /// The registers the function's register-form IR may write ([`written_registers`]); a
     /// register outside it holds its entry value everywhere. `None`: not known.
     pub written: Option<RegSet>,
-    /// What the callers do with the result (a second pass over the program supplies it).
-    pub result_demand: ResultDemand,
+    /// What the callers do with the result registers (a second pass over the program supplies
+    /// it).
+    pub result_demand: ResultDemands,
     /// Run [`check_summary`] on the function as the summary describes it (after the call
     /// snapshots are narrowed, before the returns are); the result is `Interface::check`.
     pub verify: bool,
@@ -442,6 +443,27 @@ pub struct CallArgs {
     pub likely_use: RegSet,
     /// The call's result flows to this function's own result (`return f(...)`, a tail call).
     pub forwards_result: bool,
+    /// What the function does with each of the callee's possible result registers (the ABI's
+    /// first integer and first vector result register, in that order), whatever the callee's
+    /// printed result is: return demand reads these, so that a caller that reads `xmm0` after
+    /// a call is a use of the callee's `double` even when the callee prints `rax`.
+    pub result_use: [ResultUse; 2],
+}
+
+/// What a caller does with one result register of a callee after the call, strongest last.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
+pub enum ResultUse {
+    /// Nothing reads it.
+    #[default]
+    None,
+    /// Returned unchanged (in the same register), or a tail call: the caller's callers decide.
+    Forwarded,
+    /// Something may read it, but no instruction of the caller computes with it: a `likely`
+    /// argument, or a snapshot entry of a call whose callee may read it (premise P1: an unknown
+    /// callee reads every argument register).
+    Likely,
+    /// Computed with, stored, tested, passed as a proven argument.
+    Semantic,
 }
 
 /// The function's result as printed.
@@ -452,6 +474,14 @@ pub struct FuncResult {
     pub from_prototype: bool,
     /// Return demand changed the decision (`InterfaceContext::result_demand`).
     pub by_demand: bool,
+}
+
+/// Return demand of the ABI's first integer and first vector result register (INTERFACE.md,
+/// section 5).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct ResultDemands {
+    pub int: ResultDemand,
+    pub vec: ResultDemand,
 }
 
 /// What the callers do with a function's result register (INTERFACE.md, "Return demand"): known

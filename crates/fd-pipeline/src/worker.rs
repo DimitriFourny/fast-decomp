@@ -13,7 +13,7 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 use fd_analysis::check::{FrameCheckOptions, FrameChecker};
-use fd_analysis::interface::{Evidence, InterfaceContext, ResultDemand, written_registers};
+use fd_analysis::interface::{Evidence, InterfaceContext, ResultDemands, written_registers};
 use fd_analysis::stack::EscapeRule;
 use fd_analysis::types::TypeContext;
 use fd_analysis::{AnalysisScratch, analyze_interface_stage, analyze_stack_stage, analyze_types_stage};
@@ -86,7 +86,7 @@ pub(crate) enum Work {
 /// result (return demand) and the kinds of its result and parameters (kind demand).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) struct Demand {
-    pub result: ResultDemand,
+    pub result: ResultDemands,
     pub kinds: fd_analysis::types::KindDemand,
 }
 
@@ -117,11 +117,11 @@ pub struct FuncOutput<'w> {
     /// For return demand (INTERFACE.md section 5): per direct call or tail call, the static
     /// target and what the function does with its result ([`Use`]); empty when the analysis did
     /// not run.
-    pub uses: &'w [(Va, Use)],
+    pub uses: &'w [(Va, [Use; 2])],
     /// Pointer-width constants the function uses as values (`Interface::addresses`).
     pub addresses: &'w [u64],
     /// The function's result is a `likely` value that return demand may change.
-    pub demand_sensitive: bool,
+    pub demand_sensitive: Option<u8>,
     /// The type stage's facts (TYPES.md), for the whole-program merge; `None` when the analysis
     /// did not run.
     pub types: Option<&'w fd_analysis::types::Types>,
@@ -139,18 +139,8 @@ pub struct FuncOutput<'w> {
     pub(crate) anchor_record: Option<&'w crate::project::AnchorRecord>,
 }
 
-/// What a caller does with the result register of a callee.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub enum Use {
-    /// Nothing.
-    None,
-    /// Returns it unchanged (or tail-calls): its own callers decide.
-    Forwarded,
-    /// Passes it as a `likely` argument of another call.
-    Likely,
-    /// Computes with it, stores it, tests it.
-    Semantic,
-}
+/// What a caller does with a result register of a callee.
+pub use fd_analysis::interface::ResultUse as Use;
 
 /// The summaries of the functions done so far, as one function's callees see them.
 #[derive(Clone, Copy)]
@@ -196,8 +186,8 @@ pub struct Worker {
     written: RegSet,
     fact_buffers: FactBuffers,
     decl: crate::typedecl::DeclScratch,
-    uses: Vec<(Va, Use)>,
-    demand_sensitive: bool,
+    uses: Vec<(Va, [Use; 2])>,
+    demand_sensitive: Option<u8>,
     /// The analysis ran on the current function (its `facts` describe it).
     analyzed: bool,
     cfg: Cfg,
@@ -292,7 +282,7 @@ impl Worker {
             fact_buffers: FactBuffers::default(),
             decl: Default::default(),
             uses: Vec::new(),
-            demand_sensitive: false,
+            demand_sensitive: None,
             analyzed: false,
             cfg: Cfg::new(),
             dom: DomTree::new(),
@@ -445,7 +435,7 @@ impl Worker {
             stats: self.stats,
             uses: if ok { &self.uses } else { &[] },
             addresses: if ok { &self.facts.interface.addresses } else { &[] },
-            demand_sensitive: ok && self.demand_sensitive,
+            demand_sensitive: self.demand_sensitive.filter(|_| ok),
             types: (ok && self.analyzed).then_some(&self.facts.types),
             data_uses: if ok { &self.data_uses } else { &[] },
             vcalls: if ok { &self.vcall_sites } else { &[] },
@@ -475,7 +465,7 @@ impl Worker {
         self.structure_failed = retried;
         self.stats = FuncStats::default();
         self.uses.clear();
-        self.demand_sensitive = false;
+        self.demand_sensitive = None;
         self.analyzed = false;
         self.anchored = false;
         self.published_anchors.clear();
@@ -809,7 +799,7 @@ impl Worker {
         self.stats.analyzed_insts = stats.output_insts;
         self.stats.premises = self.facts.frame.premises;
         self.stats.count_interface(&self.func, abi, &self.facts, &stats);
-        self.record_uses();
+        self.record_uses(abi);
         drop(t);
         self.lap(clock, Stage::Analyze);
         let t = fd_core::phase!("types");
@@ -1110,27 +1100,19 @@ impl Worker {
     }
 
     /// Fills `uses` and `demand_sensitive` from the interface (see [`FuncOutput::uses`]).
-    fn record_uses(&mut self) {
+    fn record_uses(&mut self, abi: &fd_ir::AbiDesc) {
         self.uses.clear();
         let interface = &self.facts.interface;
         for call in &interface.calls {
             let Some(target) = call.target else { continue };
-            let primary = call.results[0];
-            let used = if call.tail {
-                Use::Forwarded
-            } else if let Some(reg) = primary.filter(|&r| call.semantic.contains(r)) {
-                if call.likely_use.contains(reg) { Use::Likely } else { Use::Semantic }
-            } else if call.forwards_result {
-                Use::Forwarded
-            } else {
-                Use::None
-            };
-            self.uses.push((target, used));
+            self.uses.push((target, call.result_use));
         }
         let shape = interface.result.shape;
-        self.demand_sensitive = shape.kind == fd_analysis::interface::ResultKind::Value
+        let sensitive = shape.kind == fd_analysis::interface::ResultKind::Value
             && shape.evidence == Evidence::Likely
             && !interface.result.from_prototype;
+        let vec = shape.reg.is_some() && shape.reg == abi.vec_results.first().copied();
+        self.demand_sensitive = sensitive.then_some(u8::from(vec));
     }
 
     fn lap(&mut self, clock: &mut Instant, stage: Stage) {

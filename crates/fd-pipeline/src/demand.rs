@@ -2,7 +2,7 @@
 //! once every function has been analysed. A function's result decision can then change: a
 //! `likely` value nobody reads becomes `void`, one a caller computes with becomes proven.
 
-use fd_analysis::interface::{ResultDemand, ResultKind, Summary};
+use fd_analysis::interface::{ResultDemand, ResultDemands, ResultKind, Summary};
 use fd_analysis::types::{CallKinds, KindDemand};
 use fd_core::Va;
 use fd_discover::{FuncId, Program};
@@ -13,11 +13,14 @@ use crate::worker::Use;
 /// What the first pass recorded about one function.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct DemandRecord {
-    /// Per direct call or tail call: the callee and the use of its result.
-    pub(crate) uses: Box<[(FuncId, Use)]>,
+    /// Per direct call or tail call: the callee and the use of its integer and vector result
+    /// registers.
+    pub(crate) uses: Box<[(FuncId, [Use; 2])]>,
     /// Functions whose address the function uses as a value.
     pub(crate) taken: Box<[FuncId]>,
-    pub(crate) sensitive: bool,
+    /// The function's result is a `likely` value (not a prototype's) in the integer (0) or
+    /// vector (1) result register: return demand can change it.
+    pub(crate) sensitive: Option<u8>,
     /// Per direct call of a callee with a summary that shows something: what the function passes
     /// and how it uses the result (kind demand, TYPES.md section 3a).
     pub(crate) kinds: Box<[CallKind]>,
@@ -31,9 +34,9 @@ pub(crate) struct CallKind(FuncId, u16, u16, u8);
 impl DemandRecord {
     pub(crate) fn new(
         program: &Program,
-        uses: &[(Va, Use)],
+        uses: &[(Va, [Use; 2])],
         addresses: &[u64],
-        sensitive: bool,
+        sensitive: Option<u8>,
         kinds: &[CallKinds],
     ) -> Self {
         let uses = uses.iter().filter_map(|&(t, u)| program.function_at(t).map(|f| (f, u))).collect();
@@ -89,13 +92,14 @@ pub(crate) fn kinds(n: usize, records: &[Option<&DemandRecord>]) -> Vec<KindDema
 /// Per function, whether every caller is known and there is one: the function is not
 /// exported, not an entry point, not the target of a relocated pointer, its address is used as a
 /// value by no function, every function calling it was processed, and it has a direct caller.
-/// Also per function the strongest use a caller makes of its result beyond forwarding it, and
-/// the forwarding edges (callee, caller).
+/// Also per function and result register (integer, vector) the strongest use a caller makes of
+/// it beyond forwarding it, and the forwarding edges (callee, caller, register).
+#[allow(clippy::type_complexity)]
 fn callers(
     program: &Program,
     image: &Image,
     records: &[Option<&DemandRecord>],
-) -> (Vec<bool>, Vec<Use>, Vec<(FuncId, FuncId)>) {
+) -> (Vec<bool>, [Vec<Use>; 2], Vec<(FuncId, FuncId, usize)>) {
     let n = program.num_functions();
     let mut open = vec![false; n];
     let mark = |va: u64, open: &mut Vec<bool>| {
@@ -114,20 +118,22 @@ fn callers(
     for slot in image.pointer_slots() {
         mark(slot.target, &mut open);
     }
-    let mut forwards: Vec<(FuncId, FuncId)> = Vec::new();
-    let mut level = vec![Use::None; n];
+    let mut forwards: Vec<(FuncId, FuncId, usize)> = Vec::new();
+    let mut level = [vec![Use::None; n], vec![Use::None; n]];
     let mut has_callers = vec![false; n];
     for (caller, record) in records.iter().enumerate() {
         let Some(record) = record else { continue };
         for &f in record.taken.iter() {
             open[f.index()] = true;
         }
-        for &(callee, use_) in record.uses.iter() {
+        for &(callee, uses) in record.uses.iter() {
             has_callers[callee.index()] = true;
-            if use_ == Use::Forwarded {
-                forwards.push((callee, FuncId::from_u32(caller as u32)));
-            } else if use_ > Use::Forwarded {
-                level[callee.index()] = level[callee.index()].max(use_);
+            for (class, &use_) in uses.iter().enumerate() {
+                if use_ == Use::Forwarded {
+                    forwards.push((callee, FuncId::from_u32(caller as u32), class));
+                } else if use_ > Use::Forwarded {
+                    level[class][callee.index()] = level[class][callee.index()].max(use_);
+                }
             }
         }
     }
@@ -147,51 +153,58 @@ fn callers(
 /// was not processed), and per function whether its callers are all known. Callers are complete
 /// only for a function that is not exported, not an entry point, not the target of a relocated
 /// pointer and whose address no function uses as a value, and that has at least one direct
-/// caller.
+/// caller. A result register is `Unused` only when no caller can read it: any use as an
+/// argument (proven or `likely`, or a snapshot entry a callee may read), a store, a comparison
+/// counts, and a caller that returns it unchanged counts as its own callers' use.
 pub(crate) fn compute(
     program: &Program,
     image: &Image,
     records: &[Option<&DemandRecord>],
-) -> (Vec<ResultDemand>, Vec<bool>) {
+) -> (Vec<ResultDemands>, Vec<bool>) {
     let n = program.num_functions();
     // Both fixpoints below are of monotone systems: the order of the edges changes only how many
     // passes they take, not the result.
-    let (complete, mut level, edges) = callers(program, image, records);
-    // Uses, to a fixpoint: a forwarding caller passes its own demand on.
-    loop {
-        let mut changed = false;
-        for &(callee, caller) in &edges {
-            if level[caller.index()] > level[callee.index()] {
-                level[callee.index()] = level[caller.index()];
-                changed = true;
+    let (complete, mut levels, edges) = callers(program, image, records);
+    let mut per_class: [Vec<ResultDemand>; 2] = [Vec::new(), Vec::new()];
+    for (class, level) in levels.iter_mut().enumerate() {
+        // Uses, to a fixpoint: a forwarding caller passes its own demand on.
+        loop {
+            let mut changed = false;
+            for &(callee, caller, c) in &edges {
+                if c == class && level[caller.index()] > level[callee.index()] {
+                    level[callee.index()] = level[caller.index()];
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
             }
         }
-        if !changed {
-            break;
-        }
-    }
-    // Unused: no use, complete callers, and every forwarding caller unused (greatest fixpoint).
-    let mut unused: Vec<bool> = (0..n).map(|f| level[f] == Use::None && complete[f]).collect();
-    loop {
-        let mut changed = false;
-        for &(callee, caller) in &edges {
-            if unused[callee.index()] && !unused[caller.index()] {
-                unused[callee.index()] = false;
-                changed = true;
+        // Unused: no use, complete callers, and every forwarding caller unused (greatest
+        // fixpoint).
+        let mut unused: Vec<bool> = (0..n).map(|f| level[f] == Use::None && complete[f]).collect();
+        loop {
+            let mut changed = false;
+            for &(callee, caller, c) in &edges {
+                if c == class && unused[callee.index()] && !unused[caller.index()] {
+                    unused[callee.index()] = false;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
             }
         }
-        if !changed {
-            break;
-        }
+        per_class[class] = (0..n)
+            .map(|f| match level[f] {
+                Use::Semantic => ResultDemand::UsedProven,
+                Use::Likely => ResultDemand::Used,
+                _ if unused[f] => ResultDemand::Unused,
+                _ => ResultDemand::Unknown,
+            })
+            .collect();
     }
-    let demands = (0..n)
-        .map(|f| match level[f] {
-            Use::Semantic => ResultDemand::UsedProven,
-            Use::Likely => ResultDemand::Used,
-            _ if unused[f] => ResultDemand::Unused,
-            _ => ResultDemand::Unknown,
-        })
-        .collect();
+    let demands = (0..n).map(|f| ResultDemands { int: per_class[0][f], vec: per_class[1][f] }).collect();
     (demands, complete)
 }
 

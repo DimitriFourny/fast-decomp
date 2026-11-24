@@ -587,9 +587,10 @@ impl Session {
                 // was measured 83 % right on sqlite-clang-O2 (leftovers in `rax` merged
                 // across paths), not good enough for "proven".
                 let result = all[f]
-                    .is_some_and(|r| r.sensitive)
-                    .then_some(demands[f])
-                    .filter(|&d| d == ResultDemand::Unused);
+                    .and_then(|r| r.sensitive)
+                    .map(|class| (class, demands[f]))
+                    .filter(|&(class, d)| if class == 0 { d.int } else { d.vec } == ResultDemand::Unused)
+                    .map(|(_, d)| d);
                 // Kind demand where the function's own evidence decided nothing.
                 let summary = summaries[f].get().filter(|_| all[f].is_some())?;
                 let kinds = demand::new_kinds(self.abi(), summary, kinds[f]);

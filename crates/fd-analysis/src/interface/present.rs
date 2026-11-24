@@ -8,7 +8,8 @@ use super::format::{printf_args, scanf_args};
 use super::reads::{LIKELY, RESULT, Relevance, SEMANTIC, callee_read_bits};
 use super::{
     Arg, CallArgs, Callee, CalleeKind, Evidence, FuncResult, Interface, InterfaceContext, InterfaceStats,
-    Loc, Param, ParamShape, Proto, ResultDemand, ResultKind, ResultShape, Summary, ValueClass, VarRule,
+    Loc, Param, ParamShape, Proto, ResultDemand, ResultKind, ResultShape, ResultUse, Summary, ValueClass,
+    VarRule,
 };
 use crate::stack::{Area, Base, FrameInfo};
 
@@ -31,6 +32,10 @@ pub(crate) struct PresentScratch {
     variadic: Option<(usize, i64)>,
     order: Vec<usize>,
     classes: Vec<ValueClass>,
+    /// Per value: 1 when it reaches, unchanged (through block parameters), a `Return`'s slot of
+    /// the ABI's first integer or vector result register.
+    returned: Vec<u8>,
+    dead: DeadSlice,
 }
 
 /// Bits of a register parameter used through `trunc`/`extract` only.
@@ -137,15 +142,23 @@ pub(crate) fn present(
     }
     marks.propagate(func, cfg, LIKELY);
     record_entry_bits(func, abi, marks, &mut s.entry_bits, false);
-    let own = decide_result(func, cfg, abi, ctx, exits, out, &mut s.walk);
+    returned_values(func, cfg, abi, &mut s.returned, &mut s.walk);
+    let own = decide_result(func, cfg, abi, ctx, exits, out, marks, &s.returned, &mut s.walk, &mut s.dead);
     for exit in cfg.rpo().iter().filter_map(|&b| func.terminator(b)) {
         if func.op(exit) != Op::Return {
             continue;
         }
         let regs = func.site_reads(func.inst(exit).site());
+        // A narrow result (a `double` in `xmm0`) is all the callers read of its register.
+        let bits = u32::from(out.result.shape.bits);
         for (i, &reg) in regs.iter().enumerate() {
             if own.regs.contains(reg) {
-                marks.push(func.args(exit)[i], RESULT);
+                let full = func.ty(func.args(exit)[i]).bits();
+                if bits != 0 && bits < full {
+                    marks.push_low(func.args(exit)[i], RESULT, bits);
+                } else {
+                    marks.push(func.args(exit)[i], RESULT);
+                }
             }
         }
     }
@@ -562,6 +575,7 @@ fn call_args(
         semantic: RegSet::EMPTY,
         likely_use: RegSet::EMPTY,
         forwards_result: false,
+        result_use: [ResultUse::None; 2],
     });
     (semantic, likely_slots)
 }
@@ -770,7 +784,104 @@ fn prefix(
     }
 }
 
+/// Whether printing the function `void` would leave computation out of the text (INTERFACE.md
+/// section 5, "A likely decision never deletes computation").
+///
+/// What `void` removes is the *dead slice*: the values that reach a result register at a return
+/// and what they are computed from, back to what something else the text prints uses (a value
+/// with a semantic or `likely` use stays). Leftovers (entry values, a call's or effect's outputs,
+/// clobbered or undefined values, constants) and copies (block parameters, extensions,
+/// truncations, insertions, concatenations) are no computation. An operation is: when the slice
+/// holds one that is computed from another one of the slice (a chain, a loop that accumulates the
+/// value: `s += x` in `clamp_sum`), the value was computed for the result, which is evidence of a
+/// result, and the function keeps it. One operation alone on values the text prints anyway (the
+/// quotient beside a remainder the code uses, `x * 3` beside the address `p + x * 24` an indexed
+/// store forms, a register reloaded from the frame) is the shape of an instruction's second
+/// output: compilers leave it in `rax` of `void` functions, and leaving it out of the text hides
+/// no operand. A slice larger than `LIMIT` values is taken as a chain.
+fn void_deletes_computation(func: &Function, marks: &Relevance, returned: &[u8], cfg: &Cfg, s: &mut DeadSlice) -> bool {
+    const LIMIT: usize = 4096;
+    let leaf = |op: Op| {
+        matches!(
+            op,
+            Op::EntryReg | Op::CallDef | Op::EffectDef | Op::Result | Op::Undef | Op::Const | Op::ConstWide
+        )
+    };
+    let copy = |op: Op| matches!(op, Op::Param | Op::ZExt | Op::SExt | Op::Trunc | Op::Extract | Op::Insert | Op::Concat);
+    let dead = |v: Inst| !marks.marked(v, SEMANTIC) && !marks.marked(v, LIKELY) && !leaf(func.op(v));
+    s.in_slice.clear();
+    s.in_slice.resize(func.num_insts(), false);
+    s.slice.clear();
+    s.stack.clear();
+    s.stack.extend(
+        returned.iter().enumerate().filter(|(_, m)| **m & RETURNED != 0).map(|(i, _)| Inst::from_u32(i as u32)),
+    );
+    // The values a slice value reads: its operands, or a parameter's incoming arguments.
+    let feeds = |v: Inst, out: &mut Vec<Inst>| {
+        if func.op(v) == Op::Param {
+            let Some(block) = func.inst_block(v) else { return };
+            let Some(index) = func.block_params(block).position(|p| p == v) else { return };
+            for (&pred, &edge) in cfg.preds(block).iter().zip(cfg.pred_edges(block)) {
+                if cfg.is_reachable(pred)
+                    && let Some(&arg) = func.edge_args(edge).get(index)
+                {
+                    out.push(arg);
+                }
+            }
+        } else {
+            out.extend_from_slice(func.args(v));
+        }
+    };
+    while let Some(v) = s.stack.pop() {
+        if s.in_slice[v.index()] || !dead(v) {
+            continue;
+        }
+        if s.slice.len() >= LIMIT {
+            return true;
+        }
+        s.in_slice[v.index()] = true;
+        s.slice.push(v);
+        feeds(v, &mut s.stack);
+    }
+    // A computation fed, through copies of the slice, by a computation of the slice.
+    let mut steps = 0usize;
+    for i in 0..s.slice.len() {
+        let op = s.slice[i];
+        if copy(func.op(op)) {
+            continue;
+        }
+        s.seen.clear();
+        s.stack.clear();
+        feeds(op, &mut s.stack);
+        while let Some(v) = s.stack.pop() {
+            steps += 1;
+            if steps > LIMIT * 4 {
+                return true;
+            }
+            if !s.in_slice[v.index()] || s.seen.contains(&v) {
+                continue;
+            }
+            if !copy(func.op(v)) {
+                return true;
+            }
+            s.seen.push(v);
+            feeds(v, &mut s.stack);
+        }
+    }
+    false
+}
+
+/// Scratch of [`void_deletes_computation`].
+#[derive(Default)]
+pub(crate) struct DeadSlice {
+    in_slice: Vec<bool>,
+    slice: Vec<Inst>,
+    stack: Vec<Inst>,
+    seen: Vec<Inst>,
+}
+
 /// The function's own result: from its prototype, else from what every returning exit holds.
+#[allow(clippy::too_many_arguments)]
 fn decide_result(
     func: &Function,
     cfg: &Cfg,
@@ -778,7 +889,10 @@ fn decide_result(
     ctx: &InterfaceContext,
     exits: &Exits,
     out: &mut Interface,
+    marks: &Relevance,
+    returned: &[u8],
     walk: &mut Walk,
+    dead: &mut DeadSlice,
 ) -> OwnResult {
     let int = abi.int_results.first().copied();
     let vec = abi.vec_results.first().copied();
@@ -839,22 +953,55 @@ fn decide_result(
                 shape.kind = ResultKind::Void;
                 shape.evidence = Evidence::Proven;
             }
-            None if leftover => {
+            // A likely `void` never deletes computation: the computed value stays the result.
+            None if leftover && !void_deletes_computation(func, marks, returned, cfg, dead) => {
                 shape.kind = ResultKind::Void;
                 shape.evidence = Evidence::Likely;
+            }
+            None if leftover => {
+                shape.kind = ResultKind::Value;
+                shape.reg = int;
+                shape.evidence = Evidence::Likely;
+                shape.forwarded = int.is_some_and(|r| exits.forwarded.contains(r));
+                shape.bits = int.map_or(0, |r| result_bits(func, cfg, ctx, r, walk));
             }
             None => {}
         }
     }
     let mut by_demand = false;
     if shape.kind == ResultKind::Value && shape.evidence == Evidence::Likely && !from_prototype {
-        match ctx.result_demand {
-            // Every caller is known and none uses the value: what is left in the register is
-            // not a result anyone reads (a leftover, or another call's unused result).
-            ResultDemand::Unused => {
-                shape = ResultShape { kind: ResultKind::Void, evidence: Evidence::Likely, ..shape };
-                by_demand = true;
-            }
+        let demand = ctx.result_demand;
+        let (mine, other_reg, other) =
+            if shape.reg.is_some() && shape.reg == vec { (demand.vec, int, demand.int) } else { (demand.int, vec, demand.vec) };
+        match mine {
+            // Every caller is known and none can read the register: what is left there is not a
+            // result anyone reads (a leftover, or another call's unused result).
+            ResultDemand::Unused => match other {
+                // The callers read the other result register, which every exit sets: that one
+                // is the result (`rax` and `xmm0` both written, the callers read `xmm0`).
+                ResultDemand::Used | ResultDemand::UsedProven
+                    if other_reg.is_some_and(|r| exits.value_everywhere.contains(r)) =>
+                {
+                    let reg = other_reg.unwrap_or(RegId(0));
+                    shape.reg = Some(reg);
+                    shape.forwarded = exits.forwarded.contains(reg);
+                    shape.bits = result_bits(func, cfg, ctx, reg, walk);
+                    if other == ResultDemand::UsedProven {
+                        shape.evidence = Evidence::Proven;
+                    }
+                    by_demand = true;
+                }
+                // A caller reads the other register, which some exit leaves: no decision.
+                ResultDemand::Used | ResultDemand::UsedProven => {}
+                // No caller reads either register (the other one may be handed on by a caller
+                // whose own callers are not all known: what is there is then a leftover, or the
+                // check below keeps the value); a `likely` void still never deletes computation.
+                _ if !void_deletes_computation(func, marks, returned, cfg, dead) => {
+                    shape = ResultShape { kind: ResultKind::Void, evidence: Evidence::Likely, ..shape };
+                    by_demand = true;
+                }
+                _ => {}
+            },
             // A caller uses the register after the call (not merely passing it on): the compiled
             // callers expect a value there.
             ResultDemand::UsedProven => {
@@ -1157,6 +1304,43 @@ fn value_bits(func: &Function, ctx: &InterfaceContext, value: Inst, full: u16) -
     }
 }
 
+/// Per value: `RETURNED` when it reaches, unchanged through block parameters, a `Return`'s slot
+/// of the ABI's first integer or vector result register.
+fn returned_values(func: &Function, cfg: &Cfg, abi: &AbiDesc, marks: &mut Vec<u8>, walk: &mut Walk) {
+    marks.clear();
+    marks.resize(func.num_insts(), 0);
+    let regs = [abi.int_results.first().copied(), abi.vec_results.first().copied()];
+    walk.stack.clear();
+    for block in func.blocks() {
+        let Some(exit) = func.terminator(block).filter(|&i| func.op(i) == Op::Return) else { continue };
+        for reg in regs.into_iter().flatten() {
+            if let Some(value) = snapshot_value(func, exit, reg) {
+                walk.stack.push(value);
+            }
+        }
+    }
+    while let Some(v) = walk.stack.pop() {
+        if marks[v.index()] & RETURNED != 0 {
+            continue;
+        }
+        marks[v.index()] |= RETURNED;
+        if func.op(v) != Op::Param {
+            continue;
+        }
+        let Some(block) = func.inst_block(v) else { continue };
+        let Some(index) = func.block_params(block).position(|p| p == v) else { continue };
+        for (&pred, &edge) in cfg.preds(block).iter().zip(cfg.pred_edges(block)) {
+            if cfg.is_reachable(pred)
+                && let Some(&arg) = func.edge_args(edge).get(index)
+            {
+                walk.stack.push(arg);
+            }
+        }
+    }
+}
+
+const RETURNED: u8 = 1;
+
 /// Which result registers of each call are used.
 fn call_results(
     func: &Function,
@@ -1184,6 +1368,7 @@ fn call_results(
         }
         if call.tail {
             call.forwards_result = true;
+            call.result_use = [ResultUse::Forwarded; 2];
             continue;
         }
         let mut found = 0;
@@ -1206,6 +1391,28 @@ fn call_results(
                 }
             } else if marks.marked(inst, RESULT) {
                 call.forwards_result = true;
+            }
+            // Every possible result register, whatever the callee prints: what a caller may
+            // read (return demand).
+            let class = if abi.int_results.first() == Some(&reg) {
+                Some(0)
+            } else if abi.vec_results.first() == Some(&reg) {
+                Some(1)
+            } else {
+                None
+            };
+            if let Some(class) = class {
+                let level = if marks.marked(inst, SEMANTIC) && !call.likely_use.contains(reg) {
+                    ResultUse::Semantic
+                } else if semantic {
+                    ResultUse::Likely
+                } else if marks.marked(inst, RESULT) {
+                    // Returned unchanged as this function's printed result: its callers decide.
+                    ResultUse::Forwarded
+                } else {
+                    ResultUse::None
+                };
+                call.result_use[class] = call.result_use[class].max(level);
             }
             if used && candidates.contains(&Some(reg)) && found < 2 {
                 call.results[found] = Some(reg);
@@ -1388,18 +1595,25 @@ fn params(
         .inputs
         .iter()
         .filter(|i| i.area == Area::Incoming && i.offset >= first)
-        .map(|i| (i.offset - first) / 8)
+        .map(|i| (i.offset + i64::from(i.size.max(1)) - 1 - first) / 8)
         .max();
     if let Some(top) = top.filter(|_| variadic.is_none()) {
         for slot in 0..=top.min(255) {
             let off = first + 8 * slot;
-            let input = frame.inputs.iter().find(|i| i.offset >= off && i.offset < off + 8);
+            // The bytes of the slot's word the function reads (an input may cover two words:
+            // a 16-byte copy of two parameters).
+            let extent = frame
+                .inputs
+                .iter()
+                .filter(|i| i.offset < off + 8 && i.offset + i64::from(i.size) > off)
+                .map(|i| (i.offset + i64::from(i.size)).min(off + 8) - off)
+                .max();
             out.params.push(Param {
                 loc: Loc::Stack(off),
-                bits: input.map_or(64, |i| (i.size * 8).min(64) as u16),
+                bits: extent.map_or(64, |bytes| ((bytes as u16) * 8).next_power_of_two().clamp(8, 64)),
                 class: ValueClass::Int,
                 evidence: Evidence::Proven,
-                used: input.is_some(),
+                used: extent.is_some(),
                 name: None,
             });
         }
