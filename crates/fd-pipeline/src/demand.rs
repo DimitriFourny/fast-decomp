@@ -16,6 +16,10 @@ pub(crate) struct DemandRecord {
     /// Per direct call or tail call: the callee and the use of its integer and vector result
     /// registers.
     pub(crate) uses: Box<[(FuncId, [Use; 2])]>,
+    /// Per direct call or tail call of a callee whose parameter list is "at least these": the
+    /// callee and the argument slots beyond its list the call sets for it (D2: passed-on
+    /// parameters).
+    pub(crate) extra: Box<[(FuncId, u16)]>,
     /// Functions whose address the function uses as a value.
     pub(crate) taken: Box<[FuncId]>,
     /// The function's result is a `likely` value (not a prototype's) in the integer (0) or
@@ -34,12 +38,17 @@ pub(crate) struct CallKind(FuncId, u16, u16, u8);
 impl DemandRecord {
     pub(crate) fn new(
         program: &Program,
-        uses: &[(Va, [Use; 2])],
+        calls: &[(Va, [Use; 2], u16)],
         addresses: &[u64],
         sensitive: Option<u8>,
         kinds: &[CallKinds],
     ) -> Self {
-        let uses = uses.iter().filter_map(|&(t, u)| program.function_at(t).map(|f| (f, u))).collect();
+        let extra = calls
+            .iter()
+            .filter(|c| c.2 != 0)
+            .filter_map(|&(t, _, e)| program.function_at(t).map(|f| (f, e)))
+            .collect();
+        let uses = calls.iter().filter_map(|&(t, u, _)| program.function_at(t).map(|f| (f, u))).collect();
         let taken = addresses.iter().filter_map(|&a| program.function_at(Va(a))).collect();
         let kinds = kinds
             .iter()
@@ -53,7 +62,7 @@ impl DemandRecord {
                 program.function_at(k.target).map(|f| CallKind(f, k.ptr_args, k.other_args, result))
             })
             .collect();
-        DemandRecord { uses, taken, sensitive, kinds }
+        DemandRecord { uses, extra, taken, sensitive, kinds }
     }
 }
 
@@ -206,6 +215,62 @@ pub(crate) fn compute(
     }
     let demands = (0..n).map(|f| ResultDemands { int: per_class[0][f], vec: per_class[1][f] }).collect();
     (demands, complete)
+}
+
+/// Passed-on parameters (INTERFACE.md section 3): per function, the argument slots its summary
+/// reads beyond its parameter list that every direct call or tail call of it sets for it (a
+/// constant, or a value defined only for that call), taken in the ABI's order from the first
+/// slot after its parameters, without a gap. `likely` parameters: the callers' setting them is
+/// the evidence. A function with no direct caller gets none.
+pub(crate) fn passed_on_params(
+    abi: &fd_ir::AbiDesc,
+    summaries: &[std::sync::OnceLock<Summary>],
+    records: &[Option<&DemandRecord>],
+) -> Vec<u16> {
+    let n = summaries.len();
+    // Per function: direct call sites, and per slot the sites that set it.
+    let mut sites = vec![0u32; n];
+    let mut set: Vec<[u32; 16]> = vec![[0; 16]; n];
+    for record in records.iter().flatten() {
+        for &(callee, _) in record.uses.iter() {
+            if let Some(c) = sites.get_mut(callee.index()) {
+                *c += 1;
+            }
+        }
+        for &(callee, slots) in record.extra.iter() {
+            let Some(counts) = set.get_mut(callee.index()) else { continue };
+            for (k, count) in counts.iter_mut().enumerate() {
+                if slots & (1 << k) != 0 {
+                    *count += 1;
+                }
+            }
+        }
+    }
+    let ints = abi.int_args.len().min(16);
+    (0..n)
+        .map(|f| {
+            let Some(summary) = summaries[f].get() else { return 0 };
+            let shape = summary.params;
+            if shape.extra == 0 || shape.variadic || sites[f] < 2 {
+                return 0;
+            }
+            let all = |k: usize| set[f][k] == sites[f];
+            let mut out = 0u16;
+            // The integer slots after the last parameter (Win64: the positions), in order.
+            let present = |k: usize| {
+                shape.present & (1 << k) != 0
+                    || (abi.args_share_positions && ints + k < 16 && shape.present & (1 << (ints + k)) != 0)
+            };
+            let start = (0..ints).rev().find(|&k| present(k)).map_or(0, |k| k + 1);
+            for k in start..ints {
+                if shape.extra & (1 << k) == 0 || !all(k) {
+                    break;
+                }
+                out |= 1 << k;
+            }
+            out
+        })
+        .collect()
 }
 
 /// The part of `demand` the function's own evidence left open: the result when its kind is

@@ -88,6 +88,9 @@ pub(crate) enum Work {
 pub(crate) struct Demand {
     pub result: ResultDemands,
     pub kinds: fd_analysis::types::KindDemand,
+    /// Argument slots every direct caller sets although the function only passes them on
+    /// (`InterfaceContext::extra_params`).
+    pub extra_params: u16,
 }
 
 /// The IR stage `Session::ir_text` prints.
@@ -117,7 +120,7 @@ pub struct FuncOutput<'w> {
     /// For return demand (INTERFACE.md section 5): per direct call or tail call, the static
     /// target and what the function does with its result ([`Use`]); empty when the analysis did
     /// not run.
-    pub uses: &'w [(Va, [Use; 2])],
+    pub uses: &'w [(Va, [Use; 2], u16)],
     /// Pointer-width constants the function uses as values (`Interface::addresses`).
     pub addresses: &'w [u64],
     /// The function's result is a `likely` value that return demand may change.
@@ -186,7 +189,7 @@ pub struct Worker {
     written: RegSet,
     fact_buffers: FactBuffers,
     decl: crate::typedecl::DeclScratch,
-    uses: Vec<(Va, [Use; 2])>,
+    uses: Vec<(Va, [Use; 2], u16)>,
     demand_sensitive: Option<u8>,
     /// The analysis ran on the current function (its `facts` describe it).
     analyzed: bool,
@@ -767,6 +770,7 @@ impl Worker {
                 written: Some(self.written),
                 verify: verify.is_some(),
                 result_demand: demand.result,
+                extra_params: demand.extra_params,
                 virtual_args: &virtual_args,
             },
             types: TypeContext {
@@ -1105,7 +1109,7 @@ impl Worker {
         let interface = &self.facts.interface;
         for call in &interface.calls {
             let Some(target) = call.target else { continue };
-            self.uses.push((target, call.result_use));
+            self.uses.push((target, call.result_use, call.extra_passed));
         }
         let shape = interface.result.shape;
         let sensitive = shape.kind == fd_analysis::interface::ResultKind::Value

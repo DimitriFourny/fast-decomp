@@ -80,6 +80,40 @@ pub fn write_decompile_fields(j: &mut JsonWriter, session: &Session, output: &Fu
         j.end_object();
     }
     j.end_array();
+    // The list as a whole: "complete" only when the summary reads no other argument register.
+    let (evidence, extra, why) = output.facts.params_status();
+    j.object_field("params_list");
+    j.str_field(
+        "status",
+        if asserted {
+            "asserted"
+        } else if !extra.is_empty() {
+            "at least these"
+        } else if evidence == fd_analysis::interface::Evidence::Likely {
+            "likely"
+        } else {
+            "complete"
+        },
+    );
+    j.array_field("also_read");
+    for reg in extra.iter() {
+        j.str_element(fd_x86::ISA.reg_name(reg));
+    }
+    j.end_array();
+    j.array_field("also_read_by");
+    for (bit, what) in [
+        (fd_analysis::interface::EXTRA_INDIRECT_CALL, "indirect call"),
+        (fd_analysis::interface::EXTRA_CALL, "call without a summary"),
+        (fd_analysis::interface::EXTRA_TAIL_CALL, "tail call"),
+        (fd_analysis::interface::EXTRA_JUMP, "unresolved jump"),
+        (fd_analysis::interface::EXTRA_OTHER, "other"),
+    ] {
+        if why & bit != 0 {
+            j.str_element(what);
+        }
+    }
+    j.end_array();
+    j.end_object();
     match output.facts.printed_result() {
         Some((regs, likely)) => {
             j.object_field("result");

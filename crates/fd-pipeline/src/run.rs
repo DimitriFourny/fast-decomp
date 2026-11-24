@@ -580,6 +580,7 @@ impl Session {
             let all: Vec<Option<&DemandRecord>> = demand_records.iter().map(OnceLock::get).collect();
             let (demands, complete) = demand::compute(self.program(), self.image(), &all);
             let kinds = demand::kinds(n, &all);
+            let extra_params = demand::passed_on_params(self.abi(), &summaries, &all);
             // Per function, its demand and whether it has virtual calls' arguments (`None`: not
             // processed again whatever the flow says: no summary or no record).
             let demand_of = |f: usize| -> Option<(Demand, bool)> {
@@ -594,8 +595,12 @@ impl Session {
                 // Kind demand where the function's own evidence decided nothing.
                 let summary = summaries[f].get().filter(|_| all[f].is_some())?;
                 let kinds = demand::new_kinds(self.abi(), summary, kinds[f]);
-                let others = result.is_some() || kinds != Default::default() || !virtual_args[f].is_empty();
-                Some((Demand { result: result.unwrap_or_default(), kinds }, others))
+                let extra_params = extra_params[f];
+                let others = result.is_some()
+                    || kinds != Default::default()
+                    || extra_params != 0
+                    || !virtual_args[f].is_empty();
+                Some((Demand { result: result.unwrap_or_default(), kinds, extra_params }, others))
             };
             let known: Vec<(FuncId, Demand)> = (0..n)
                 .filter_map(|f| match demand_of(f) {

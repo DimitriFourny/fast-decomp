@@ -1571,7 +1571,7 @@ fn demand_of_the_other_result_register() {
           return [rax=v2, xmm0=v4, rsp=v6]
         ";
     assert_eq!(result_with_demand(body, ResultDemands::default()).reg, Some(RAX));
-    let demand = ResultDemands { int: ResultDemand::Unused, vec: ResultDemand::Used };
+    let demand = ResultDemands { int: ResultDemand::Unused, vec: ResultDemand::UsedProven };
     let shape = result_with_demand(body, demand);
     assert_eq!((shape.kind, shape.reg, shape.bits), (ResultKind::Value, Some(XMM0), 64));
     let demand = ResultDemands { int: ResultDemand::Unused, vec: ResultDemand::Unused };

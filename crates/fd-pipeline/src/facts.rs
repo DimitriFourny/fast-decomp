@@ -89,6 +89,9 @@ pub(crate) struct FactBuffers {
     stores: Vec<Inst>,
     narrow: Vec<(RegId, u16)>,
     variadic: bool,
+    /// The parameter list's status: its evidence, the argument registers the summary reads that
+    /// it leaves out, and where they go (`Interface::params_extra_why`).
+    params_status: (Evidence, fd_ir::RegSet, u8),
     result: Vec<RegId>,
     result_fact: Option<(bool, Option<TypeHint>, u16)>,
     values: Vec<ValueFact<'static>>,
@@ -167,6 +170,11 @@ pub(crate) struct PrintedParam<'a> {
 
 impl FactBuffers {
     /// The parameters of the last function filled, as the text declares them.
+    /// See `params_status`.
+    pub(crate) fn params_status(&self) -> (Evidence, fd_ir::RegSet, u8) {
+        self.params_status
+    }
+
     pub(crate) fn printed_params(&self) -> impl Iterator<Item = PrintedParam<'_>> {
         self.params.iter().zip(&self.param_names).map(|(p, &name)| PrintedParam {
             loc: p.loc,
@@ -297,6 +305,7 @@ impl FactBuffers {
             _ => None,
         };
         self.variadic = interface.variadic;
+        self.params_status = (interface.params_evidence, interface.params_extra, interface.params_extra_why);
         self.args.clear();
         self.results.clear();
         self.unset.clear();
