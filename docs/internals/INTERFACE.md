@@ -411,10 +411,9 @@ interprocedural passes drop the return value of a static function nobody uses:
 call's result), and API functions whose every caller in the program ignores a constant or a
 callee's result (`inflateReset` of zlib: `return -2` or a tail call). Printing them `void` hides
 no computation (the second rule), so neither rule changes them: they are not the defect the rules
-address. The three new *void printed with a value* are each a computation chain left in `rax` or
-`xmm0` of a `void` function (`sqlite-gcc-Os`: `kahanBabuskaNeumaierInit` leaves the computed
-`double` in `xmm0`, `jsonAppendCharExpand` an arithmetic chain in `rax`; clang
-`vdbePmaReaderClear`): printing the value is what the rule asks for.
+address. The three new *void printed with a value* are each a computation chain left in `rax` of
+a `void` function (`sqlite-gcc-Os`: `freeCursorWithCache`, `vdbeChangeP4Full`; clang:
+`unixepochFunc`): printing the value is what the rule asks for.
 
 Before this change `clamp_sum<double>` printed `void` with a loop that computed nothing;
 `parse_positive` (`small/cpp.cpp`, `0x39b0`) `void` too: it now prints `int32_t`, its only
