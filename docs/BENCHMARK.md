@@ -714,7 +714,7 @@ v3 = *(uint32_u *)a7;       /* update_flags */
 ```
 
 Ghidra declares `int param_7, byte param_8, byte param_9` and uses the values. (In this export every stack parameter narrower than 64 bits is printed this way: 46 parameters
-in 28 functions; the 64-bit ones are used as values.)
+in 24 functions; the 64-bit ones are used as values.)
 
 ### Ghidra: 9 statements in 9 functions
 
