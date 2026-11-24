@@ -167,7 +167,13 @@ pub(crate) fn present(
     }
     marks.propagate(func, cfg, LIKELY);
     record_entry_bits(func, abi, marks, &mut s.entry_bits, false);
-    returned_values(func, cfg, abi, &mut s.returned, &mut s.walk);
+    let mut result_regs = [RegId(0); 2];
+    let mut n = 0;
+    for reg in [abi.int_results.first(), abi.vec_results.first()].into_iter().flatten() {
+        result_regs[n] = *reg;
+        n += 1;
+    }
+    returned_values(func, cfg, &result_regs[..n], &mut s.returned, &mut s.walk);
     let own = decide_result(func, cfg, abi, ctx, exits, out, marks, &s.returned, &mut s.walk, &mut s.dead);
     for exit in cfg.rpo().iter().filter_map(|&b| func.terminator(b)) {
         if func.op(exit) != Op::Return {
@@ -1084,9 +1090,29 @@ fn void_deletes_computation(
     false
 }
 
+/// Whether leaving `reg` out of the returns would leave computation out of the text (the rule of
+/// [`void_deletes_computation`] for that register alone).
+fn computed_for(
+    func: &Function,
+    cfg: &Cfg,
+    reg: Option<RegId>,
+    marks: &Relevance,
+    walk: &mut Walk,
+    dead: &mut DeadSlice,
+) -> bool {
+    let Some(reg) = reg else { return false };
+    let mut returned = std::mem::take(&mut dead.returned);
+    returned_values(func, cfg, &[reg], &mut returned, walk);
+    let computed = void_deletes_computation(func, marks, &returned, cfg, dead);
+    dead.returned = returned;
+    computed
+}
+
 /// Scratch of [`void_deletes_computation`].
 #[derive(Default)]
 pub(crate) struct DeadSlice {
+    /// `returned` of one register ([`computed_for`]).
+    returned: Vec<u8>,
     in_slice: Vec<bool>,
     slice: Vec<Inst>,
     stack: Vec<Inst>,
@@ -1147,6 +1173,12 @@ fn decide_result(
             out.notes.push("integer and vector result registers both written at every exit");
             let float = vec.is_some_and(|reg| crate::types::float_at_every_exit(func, reg));
             if float && int.is_some_and(|reg| crate::types::leftover_at_every_exit(func, reg)) {
+                vec
+            } else if computed_for(func, cfg, vec, marks, walk, dead)
+                && !computed_for(func, cfg, int, marks, walk, dead)
+            {
+                // A likely choice never deletes computation: the vector register holds a value
+                // computed for the result (`clamp_sum<double>`'s sum), the integer one none.
                 vec
             } else {
                 int
@@ -1520,15 +1552,14 @@ fn value_bits(func: &Function, ctx: &InterfaceContext, value: Inst, full: u16) -
 }
 
 /// Per value: `RETURNED` when it reaches, unchanged through block parameters, a `Return`'s slot
-/// of the ABI's first integer or vector result register.
-fn returned_values(func: &Function, cfg: &Cfg, abi: &AbiDesc, marks: &mut Vec<u8>, walk: &mut Walk) {
+/// of one of `regs` (the ABI's first integer and vector result registers).
+fn returned_values(func: &Function, cfg: &Cfg, regs: &[RegId], marks: &mut Vec<u8>, walk: &mut Walk) {
     marks.clear();
     marks.resize(func.num_insts(), 0);
-    let regs = [abi.int_results.first().copied(), abi.vec_results.first().copied()];
     walk.stack.clear();
     for block in func.blocks() {
         let Some(exit) = func.terminator(block).filter(|&i| func.op(i) == Op::Return) else { continue };
-        for reg in regs.into_iter().flatten() {
+        for &reg in regs {
             if let Some(value) = snapshot_value(func, exit, reg) {
                 walk.stack.push(value);
             }

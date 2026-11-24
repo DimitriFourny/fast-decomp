@@ -294,7 +294,7 @@ function's printed result; every register of a tail call), `None`.
 | the primary integer and vector result registers each hold their entry value or a clobbered value at some returning exit | **void, proven** |
 | `rax` holds a value at every returning exit, but on some path into an exit only what it held anyway (its entry value, a clobber, the result of a void callee, a void tail callee): one return block for paths that compute something there and paths that leave it | **void, likely**, unless every exit gives `xmm0` a float (computed, a constant, a load, a callee's float result): then `xmm0` |
 | exactly one of `rax` / `xmm0` holds a value at every returning exit (ARCHITECTURE.md lesson 4) | value, likely |
-| both | `rax`, likely, with a note; `xmm0` when every exit computes it as a float and `rax` holds a leftover nothing else reads (TYPES.md section 1) |
+| both | `rax`, likely, with a note; `xmm0` when every exit computes it as a float and `rax` holds a leftover nothing else reads (TYPES.md section 1), or when leaving `xmm0` out would leave a computation out of the text and leaving `rax` out would not (section 5's second rule, per register: `clamp_sum<double>` returns its sum in `xmm0` beside a pointer the loop walks in `rax`) |
 | width: the widest of what the exits put there: an extension counts with its source width, a low-lane insertion with the lane's (in a general register too: `mov al, 1` is a `bool`, whose upper bits the ABI leaves undefined), a small constant as 32 (as 8 or 16 when some exit writes only the low part; a string literal's address in full), a `select` with its wider arm, a `calldef` with the callee's result width | |
 | `forwarded`: at some exit the register holds another call's result | a candidate for return demand |
 
@@ -648,3 +648,11 @@ instead of once per block; fixed (output unchanged).
   parameter of the jumper, but the printed tail call does not say where it goes (presentation,
   `fd-emit`).
 - Parameter types are widths and classes only; signedness and pointers are the type stage's.
+- A result is one register. A function returning a pair (`rax:rdx`: an `__int128`, a structure of
+  two words, Zig's error unions in `bun`) prints `rax`; what it computes into `rdx` for the
+  result is left out of the text. `check_likely` compares only the first integer and vector
+  result registers, so it does not see that (the routine check on `bun` before that choice: 888
+  functions with a chain in `rdx` or `xmm1` at a return).
+- A project's asserted signature replaces the result decision: an asserted `void` on a function
+  whose code computes a result leaves that computation out (the header notes it only when the
+  analysis proved the value).

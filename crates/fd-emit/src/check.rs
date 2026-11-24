@@ -123,8 +123,9 @@ impl AstChecker {
 
 /// A `likely` fact may change names, types and the shape of a declaration, never the computation
 /// the text shows (ARCHITECTURE.md, "Three statuses"). Checked by presenting the function twice:
-/// with its facts, and with the `likely` ones taken back (a `likely` result: the raw `return` of
-/// every candidate result register; a call whose argument list is `likely`: its whole snapshot,
+/// with its facts, and with the `likely` ones taken back (a `likely` result, `void` or a register
+/// of some width: the `return` of the first integer and first vector result registers, whole; a
+/// call whose argument list is `likely`: its whole snapshot,
 /// with the proven narrowings kept). Every computation the second presentation prints (a pure
 /// operation or a load that is no copy and no constant) must be printed by the first: a `likely`
 /// decision must not leave out of the text what the code computes.
@@ -175,11 +176,19 @@ pub fn check_likely(input: &EmitInput<'_>, s: &mut LikelyScratch) -> Result<(), 
             }
         })
         .collect();
-    // A likely `void`: every candidate result register returned; a likely value: its register,
-    // whole (a narrow width is likely too).
+    // A likely result (`void`, a register, a width): the ABI's first integer and first vector
+    // result registers returned whole (the choice the analysis makes; a second result register,
+    // `rdx` of a pair, is a limit of the result model: INTERFACE.md section 8).
+    let mut first = [fd_ir::RegId(0); 2];
+    let mut n = 0;
+    for &reg in [input.abi.int_results.first(), input.abi.vec_results.first()].into_iter().flatten() {
+        first[n] = reg;
+        n += 1;
+    }
     let result = match facts.result {
-        Some(r) if r.likely && r.regs.is_empty() => None,
-        Some(r) if r.likely => Some(crate::ResultFact { ty: None, bits: 0, ..r }),
+        Some(r) if r.likely => {
+            Some(crate::ResultFact { regs: &first[..n], ty: None, bits: 0, likely: false })
+        }
         other => other,
     };
     let proven = Facts { result, calls: &calls, ..*facts };
