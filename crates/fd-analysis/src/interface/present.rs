@@ -1488,7 +1488,12 @@ fn decide_result(
     // of the register holds when that is computed for the result.
     if let (ResultKind::Value, Some(reg), Evidence::Likely) = (shape.kind, shape.reg, shape.evidence) {
         let full = func.isa().reg(reg).map_or(64, |d| d.bits);
-        if shape.bits != 0 && shape.bits < full && narrow_hides_computation(func, cfg, reg, marks, walk, dead)
+        // (A general register only: a `float` or `double` in a vector register's low lane leaves
+        // in the other lanes what the instruction kept, which this walk cannot tell apart.)
+        if shape.bits != 0
+            && shape.bits < full
+            && abi.int_results.contains(&reg)
+            && narrow_hides_computation(func, cfg, reg, marks, walk, dead)
         {
             shape.bits = full;
         }
