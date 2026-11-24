@@ -769,47 +769,6 @@ pub(crate) fn write_interface(
     out.push('\n');
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn number_writers_match_the_formatter() {
-        for v in [0u64, 1, 9, 10, 15, 16, 255, 4096, 0x1_4000_1000, u64::from(u32::MAX), u64::MAX] {
-            let (mut hex, mut dec, mut va) = (String::new(), String::new(), String::new());
-            push_hex(&mut hex, v);
-            push_dec(&mut dec, v);
-            push_va(&mut va, Va(v));
-            assert_eq!((hex, dec, va), (format!("{v:x}"), format!("{v}"), format!("{}", Va(v))));
-        }
-    }
-
-    #[test]
-    fn comments_break_their_end_across_pieces() {
-        let mut out = String::new();
-        comment(&mut out, format_args!("{}{}{}", "a*", "/b", "c"));
-        comment(&mut out, "no slash*");
-        comment(&mut out, "/x");
-        assert_eq!(out, "a* /bcno slash*/x");
-    }
-
-    #[test]
-    fn provenance_is_stripped() {
-        let mut text =
-            String::from("keep ; @0x1\n  v1:64 = add v0, v0 ; @0x401abc\n  return [] ; @0x401abf\nend");
-        strip_provenance(&mut text, 10);
-        assert_eq!(text, "keep ; @0x1\n  v1:64 = add v0, v0\n  return []\nend");
-    }
-
-    #[test]
-    fn comments_cannot_close() {
-        let mut out = String::new();
-        comment(&mut out, "a*/b*/");
-        comment(&mut out, format_args!("{}{}", "*", "/"));
-        assert_eq!(out, "a* /b* /* /");
-    }
-}
-
 /// The status of a printed parameter list (INTERFACE.md section 3, "The status of the list"):
 /// `proven` (every parameter is read, and the summary reads no other argument register), `likely`
 /// (some parameter is a heuristic), and `at least these (...)` when the summary reads argument
@@ -850,4 +809,45 @@ pub(crate) fn params_status(out: &mut String, i: &fd_analysis::interface::Interf
         out.push_str(fd_x86::ISA.reg_name(reg));
     }
     out.push(')');
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn number_writers_match_the_formatter() {
+        for v in [0u64, 1, 9, 10, 15, 16, 255, 4096, 0x1_4000_1000, u64::from(u32::MAX), u64::MAX] {
+            let (mut hex, mut dec, mut va) = (String::new(), String::new(), String::new());
+            push_hex(&mut hex, v);
+            push_dec(&mut dec, v);
+            push_va(&mut va, Va(v));
+            assert_eq!((hex, dec, va), (format!("{v:x}"), format!("{v}"), format!("{}", Va(v))));
+        }
+    }
+
+    #[test]
+    fn comments_break_their_end_across_pieces() {
+        let mut out = String::new();
+        comment(&mut out, format_args!("{}{}{}", "a*", "/b", "c"));
+        comment(&mut out, "no slash*");
+        comment(&mut out, "/x");
+        assert_eq!(out, "a* /bcno slash*/x");
+    }
+
+    #[test]
+    fn provenance_is_stripped() {
+        let mut text =
+            String::from("keep ; @0x1\n  v1:64 = add v0, v0 ; @0x401abc\n  return [] ; @0x401abf\nend");
+        strip_provenance(&mut text, 10);
+        assert_eq!(text, "keep ; @0x1\n  v1:64 = add v0, v0\n  return []\nend");
+    }
+
+    #[test]
+    fn comments_cannot_close() {
+        let mut out = String::new();
+        comment(&mut out, "a*/b*/");
+        comment(&mut out, format_args!("{}{}", "*", "/"));
+        assert_eq!(out, "a* /b* /* /");
+    }
 }

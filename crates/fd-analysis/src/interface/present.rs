@@ -384,6 +384,7 @@ fn unprepared(
 /// this snapshot entry. A value computed for something else and still in the register is no
 /// argument, nor is what a rewrite of the simplifier left there (the `x + 3` of a signed division
 /// by 4 merged at a join).
+#[allow(clippy::too_many_arguments)]
 fn set_for_call(
     func: &Function,
     cfg: &Cfg,
@@ -618,8 +619,7 @@ fn call_args(
                     ..ParamShape::default()
                 };
                 shown.ordered(abi, &mut s.order);
-                for i in 0..s.order.len() {
-                    let k = s.order[i];
+                for &k in &s.order {
                     let Some(reg) = ParamShape::slot_reg(abi, k) else { continue };
                     reg_arg(reg, None, out);
                     if (set | computed) & (1 << k) != 0 {
