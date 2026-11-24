@@ -192,14 +192,8 @@ pub(crate) fn present(
     }
     marks.propagate(func, cfg, LIKELY);
     record_entry_bits(func, abi, marks, &mut s.entry_bits, false);
-    let mut result_regs = [RegId(0); 2];
-    let mut n = 0;
-    for reg in [abi.int_results.first(), abi.vec_results.first()].into_iter().flatten() {
-        result_regs[n] = *reg;
-        n += 1;
-    }
-    returned_values(func, cfg, &result_regs[..n], &mut s.returned, &mut s.walk);
-    let own = decide_result(func, cfg, abi, ctx, exits, out, marks, &s.returned, &mut s.walk, &mut s.dead);
+    let own =
+        decide_result(func, cfg, abi, ctx, exits, out, marks, &mut s.returned, &mut s.walk, &mut s.dead);
     for exit in cfg.rpo().iter().filter_map(|&b| func.terminator(b)) {
         if func.op(exit) != Op::Return {
             continue;
@@ -1289,6 +1283,22 @@ fn computed_for(
     dead: &mut DeadSlice,
 ) -> bool {
     let Some(reg) = reg else { return false };
+    // Most returns hand back a leftover directly (a call's result, an entry value, a constant):
+    // nothing to walk then.
+    let leftover = |v: Inst| {
+        matches!(
+            func.op(v),
+            Op::EntryReg | Op::CallDef | Op::EffectDef | Op::Undef | Op::Const | Op::ConstWide | Op::Load
+        )
+    };
+    let all_leftovers = func
+        .blocks()
+        .filter_map(|b| func.terminator(b))
+        .filter(|&t| func.op(t) == Op::Return)
+        .all(|t| snapshot_value(func, t, reg).is_none_or(leftover));
+    if all_leftovers {
+        return false;
+    }
     let mut returned = std::mem::take(&mut dead.returned);
     returned_values(func, cfg, &[reg], &mut returned, walk);
     let computed = void_deletes_computation(func, marks, &returned, cfg, dead);
@@ -1352,10 +1362,22 @@ fn decide_result(
     exits: &Exits,
     out: &mut Interface,
     marks: &Relevance,
-    returned: &[u8],
+    returned: &mut Vec<u8>,
     walk: &mut Walk,
     dead: &mut DeadSlice,
 ) -> OwnResult {
+    // The values reaching the first result registers at a return, computed when a `likely`
+    // void needs them (`void_deletes`).
+    let mut first_regs = [RegId(0); 2];
+    let mut n = 0;
+    for reg in [abi.int_results.first(), abi.vec_results.first()].into_iter().flatten() {
+        first_regs[n] = *reg;
+        n += 1;
+    }
+    let mut void_deletes = |walk: &mut Walk, dead: &mut DeadSlice| {
+        returned_values(func, cfg, &first_regs[..n], returned, walk);
+        void_deletes_computation(func, marks, returned, cfg, dead)
+    };
     let int = abi.int_results.first().copied();
     let vec = abi.vec_results.first().copied();
     let mut shape = ResultShape::default();
@@ -1422,7 +1444,7 @@ fn decide_result(
                 shape.evidence = Evidence::Proven;
             }
             // A likely `void` never deletes computation: the computed value stays the result.
-            None if leftover && !void_deletes_computation(func, marks, returned, cfg, dead) => {
+            None if leftover && !void_deletes(walk, dead) => {
                 shape.kind = ResultKind::Void;
                 shape.evidence = Evidence::Likely;
             }
@@ -1468,7 +1490,7 @@ fn decide_result(
                     // `likely` argument (a guess: a leftover passed on), or is left by some exit.
                     // A `likely` void still never deletes computation (that check covers both
                     // registers).
-                    _ if !void_deletes_computation(func, marks, returned, cfg, dead) => {
+                    _ if !void_deletes(walk, dead) => {
                         shape = ResultShape { kind: ResultKind::Void, evidence: Evidence::Likely, ..shape };
                         by_demand = true;
                     }
