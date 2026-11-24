@@ -274,6 +274,12 @@ impl FactBuffers {
         let shape = interface.result.shape;
         self.result.clear();
         self.result_fact = match (shape.kind, shape.reg) {
+            // Two registers computed for the result: `__regs_t`, no narrow type.
+            (ResultKind::Value, Some(reg)) if interface.result.also.is_some() => {
+                self.result.push(reg);
+                self.result.extend(interface.result.also);
+                Some((shape.evidence == Evidence::Likely, None, 0))
+            }
             (ResultKind::Value, Some(reg)) => {
                 self.result.push(reg);
                 let reg_bits = func.isa().reg(reg).map_or(64, |d| u32::from(d.bits));

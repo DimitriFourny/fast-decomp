@@ -487,6 +487,9 @@ pub struct FuncResult {
     pub from_prototype: bool,
     /// Return demand changed the decision (`InterfaceContext::result_demand`).
     pub by_demand: bool,
+    /// The other first result register (`xmm0` beside `rax`, or the reverse), printed too: it
+    /// holds a value computed for the result (presentation only; the summary's shape names one).
+    pub also: Option<RegId>,
 }
 
 /// Return demand of the ABI's first integer and first vector result register (INTERFACE.md,

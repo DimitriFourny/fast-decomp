@@ -1269,9 +1269,25 @@ fn decide_result(
             ResultDemand::Unknown | ResultDemand::Used => {}
         }
     }
-    out.result = FuncResult { shape, from_prototype, by_demand };
+    // The other first result register holds a computation done for the result too (an
+    // `__int128` in `xmm0` beside its high half in `rax`): both are printed (`__regs_t`), a
+    // `likely` choice of one never hides the other.
+    let mut also = None;
+    if let (ResultKind::Value, Some(reg), Evidence::Likely, false) =
+        (shape.kind, shape.reg, shape.evidence, from_prototype)
+    {
+        let other = if Some(reg) == vec { int } else { vec };
+        if computed_for(func, cfg, other, marks, walk, dead) {
+            also = other;
+            out.notes.push("both result registers hold a value computed for the result: both are printed");
+        }
+    }
+    out.result = FuncResult { shape, from_prototype, by_demand, also };
     let mut regs = RegSet::EMPTY;
     if let (ResultKind::Value, Some(reg)) = (shape.kind, shape.reg) {
+        regs.insert(reg);
+    }
+    if let Some(reg) = also {
         regs.insert(reg);
     }
     OwnResult { regs }
