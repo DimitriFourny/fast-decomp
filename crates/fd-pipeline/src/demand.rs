@@ -17,9 +17,9 @@ pub(crate) struct DemandRecord {
     /// registers.
     pub(crate) uses: Box<[(FuncId, [Use; 2])]>,
     /// Per direct call or tail call of a callee whose parameter list is "at least these": the
-    /// callee and the argument slots beyond its list the call sets for it (D2: passed-on
-    /// parameters).
-    pub(crate) extra: Box<[(FuncId, u16)]>,
+    /// callee, the argument slots beyond its list the call sets for it, and those it holds a
+    /// constant in that may be older than the call (passed-on parameters).
+    pub(crate) extra: Box<[(FuncId, [u16; 2])]>,
     /// Functions whose address the function uses as a value.
     pub(crate) taken: Box<[FuncId]>,
     /// The function's result is a `likely` value (not a prototype's) in the integer (0) or
@@ -38,14 +38,14 @@ pub(crate) struct CallKind(FuncId, u16, u16, u8);
 impl DemandRecord {
     pub(crate) fn new(
         program: &Program,
-        calls: &[(Va, [Use; 2], u16)],
+        calls: &[(Va, [Use; 2], [u16; 2])],
         addresses: &[u64],
         sensitive: Option<u8>,
         kinds: &[CallKinds],
     ) -> Self {
         let extra = calls
             .iter()
-            .filter(|c| c.2 != 0)
+            .filter(|c| c.2 != [0, 0])
             .filter_map(|&(t, _, e)| program.function_at(t).map(|f| (f, e)))
             .collect();
         let uses = calls.iter().filter_map(|&(t, u, _)| program.function_at(t).map(|f| (f, u))).collect();
@@ -228,20 +228,23 @@ pub(crate) fn passed_on_params(
     records: &[Option<&DemandRecord>],
 ) -> Vec<u16> {
     let n = summaries.len();
-    // Per function: direct call sites, and per slot the sites that set it.
+    // Per function: direct call sites, and per slot the sites that set it and those that only
+    // hold a constant in it.
     let mut sites = vec![0u32; n];
-    let mut set: Vec<[u32; 16]> = vec![[0; 16]; n];
+    let mut set: Vec<[[u32; 2]; 16]> = vec![[[0; 2]; 16]; n];
     for record in records.iter().flatten() {
         for &(callee, _) in record.uses.iter() {
             if let Some(c) = sites.get_mut(callee.index()) {
                 *c += 1;
             }
         }
-        for &(callee, slots) in record.extra.iter() {
+        for &(callee, [slots, constants]) in record.extra.iter() {
             let Some(counts) = set.get_mut(callee.index()) else { continue };
             for (k, count) in counts.iter_mut().enumerate() {
                 if slots & (1 << k) != 0 {
-                    *count += 1;
+                    count[0] += 1;
+                } else if constants & (1 << k) != 0 {
+                    count[1] += 1;
                 }
             }
         }
@@ -254,7 +257,11 @@ pub(crate) fn passed_on_params(
             if shape.extra == 0 || shape.variadic || sites[f] < 2 {
                 return 0;
             }
-            let all = |k: usize| set[f][k] == sites[f];
+            // Every site sets the slot or holds a constant in it, and one at least sets it. A
+            // constant counts as set only after a call that changes the register
+            // (`set_again`: the IR places a shared constant at its first use, so the caller's
+            // own `xor ecx, ecx` before its first call looks like a constant `rep stos` left).
+            let all = |k: usize| set[f][k][0] >= 1 && set[f][k][0] + set[f][k][1] == sites[f];
             let mut out = 0u16;
             // The integer slots after the last parameter (Win64: the positions), in order.
             let present = |k: usize| {

@@ -597,10 +597,15 @@ impl<'a> Resolver<'a> {
         match memo {
             Memo::Import(import) => self.imports.get(import).map_or(Target::Unknown, Target::Import),
             Memo::Helper(id) => self.imports.helper_of(id).map_or(Target::Unknown, Target::Import),
-            Memo::Function(id) => match self.callees.and_then(|c| c.summaries[id.index()].get()) {
-                Some(summary) => Target::Function(id, summary),
-                None => Target::Unknown,
-            },
+            Memo::Function(id) => {
+                match self.callees.and_then(|c| match c.overrides.binary_search_by_key(&id, |o| o.0) {
+                    Ok(at) => Some(&c.overrides[at].1),
+                    Err(_) => c.summaries[id.index()].get(),
+                }) {
+                    Some(summary) => Target::Function(id, summary),
+                    None => Target::Unknown,
+                }
+            }
             Memo::Opaque(at) => match self.buffers.opaque.get(at as usize) {
                 Some((_, summary, start, len)) => {
                     let reads = self.buffers.pool.get(*start as usize..(start + len) as usize).unwrap_or(&[]);

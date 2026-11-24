@@ -461,6 +461,11 @@ pub struct CallArgs {
     /// value whose only use is this snapshot). Printed as `likely` arguments; return demand's
     /// second pass makes such a slot a parameter of the callee when every direct call sets it.
     pub extra_passed: u16,
+    /// Of the same slots, those the call holds a constant in that `extra_passed` cannot place
+    /// after a change of the register (the caller's own `xor ecx, ecx` before its first call
+    /// looks like this, and so does a constant still there from `rep stos`). Return demand
+    /// counts such a call as setting the slot when another direct call sets it.
+    pub extra_constant: u16,
 }
 
 /// What a caller does with one result register of a callee after the call, strongest last.

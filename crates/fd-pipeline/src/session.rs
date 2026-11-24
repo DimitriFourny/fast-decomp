@@ -873,6 +873,7 @@ impl Session {
             pass: Pass::Final,
             anchors: anchors.as_deref(),
             anchor_records: None,
+            overrides: &[],
         };
         let summaries = &summaries;
         let work = Work::Full {

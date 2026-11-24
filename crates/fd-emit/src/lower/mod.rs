@@ -523,6 +523,11 @@ impl Lower<'_, '_> {
     }
 }
 
+/// `value` as an offset from the stack pointer at entry ([`Lower::frame_offset`]).
+pub(crate) fn frame_offset_of(func: &Function, abi: &AbiDesc, value: Inst) -> Option<i64> {
+    frame_offset(func, abi, value, 3)
+}
+
 fn frame_offset(func: &Function, abi: &AbiDesc, value: Inst, fuel: u32) -> Option<i64> {
     let data = func.inst(value);
     match data.op {
@@ -610,6 +615,28 @@ pub(crate) fn entry_shown(
         _ => false,
     };
     !(unchanged && preserved)
+}
+
+/// The value the text reads for operand `index` of `inst` when presented with `facts` (the
+/// readable presentation): [`Lower::operand_read`] without a lowering.
+pub(crate) fn operand_read_with(
+    func: &Function,
+    abi: &AbiDesc,
+    facts: &Facts<'_>,
+    inst: Inst,
+    index: usize,
+) -> Option<Inst> {
+    let arg = *func.args(inst).get(index)?;
+    if !func.op(inst).has_site() {
+        return Some(arg);
+    }
+    if !entry_shown(func, abi, facts, false, inst, index) {
+        return None;
+    }
+    match low_arg(func, facts, inst, index) {
+        Some(low) => low.value,
+        None => Some(arg),
+    }
 }
 
 /// What a call passes in an argument register of which the callee reads only the low `bits`

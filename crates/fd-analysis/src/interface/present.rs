@@ -36,12 +36,8 @@ pub(crate) struct PresentScratch {
     /// the ABI's first integer or vector result register.
     returned: Vec<u8>,
     dead: DeadSlice,
-    /// Per value: its uses (operands and edge arguments of instructions in blocks), and its
-    /// uses as an operand other than a call's snapshot entry (not as an edge argument).
+    /// Per value: its uses (operands and edge arguments of instructions in blocks).
     use_count: Vec<u32>,
-    operand_uses: Vec<u32>,
-    /// Registers whose clobbered value the function reads (see `present`).
-    kept: RegSet,
     /// `InterfaceContext::extra_params` of the function being presented.
     own_extra: u16,
 }
@@ -76,8 +72,6 @@ pub(crate) fn present(
     s.dead.sp = Some(abi.sp);
     s.use_count.clear();
     s.use_count.resize(func.num_insts(), 0);
-    s.operand_uses.clear();
-    s.operand_uses.resize(func.num_insts(), 0);
     for block in func.blocks() {
         for inst in func.block_insts(block) {
             func.for_each_use(inst, |v| {
@@ -85,33 +79,6 @@ pub(crate) fn present(
                     *n += 1;
                 }
             });
-            // Operand uses that are no snapshot entry of a call (a call's target counts).
-            let op = func.op(inst);
-            let args = func.args(inst);
-            let head = if matches!(op, Op::Call | Op::TailCall) {
-                args.len() - func.site_reads(func.inst(inst).site()).len().min(args.len())
-            } else {
-                args.len()
-            };
-            for &v in &args[..head] {
-                if let Some(n) = s.operand_uses.get_mut(v.index()) {
-                    *n += 1;
-                }
-            }
-        }
-    }
-    // Registers whose clobbered value (what a call left there) the function reads: it keeps a
-    // value there across calls whose callee preserves it in fact (gcc's interprocedural register
-    // allocation; the text reads `__clobbered_rsi`). A value merged into such a register at a
-    // call is that kept value, not an argument.
-    s.kept = RegSet::EMPTY;
-    for inst in func.blocks().flat_map(|b| func.block_insts(b)) {
-        let data = func.inst(inst);
-        if data.op == Op::Undef
-            && data.undef_reason() == UndefReason::Clobber
-            && s.use_count.get(inst.index()).is_some_and(|&n| n > 0)
-        {
-            s.kept.insert(data.reg());
         }
     }
     s.call_index.clear();
@@ -481,35 +448,6 @@ fn set_again(func: &Function, cfg: &Cfg, value: Inst, call: Inst, reg: RegId, wa
     true
 }
 
-/// The slots of `extra` up to the last one of `set`, per sequence (System V: integer, vector;
-/// Win64: positions).
-fn extra_prefix(abi: &AbiDesc, extra: u16, set: u16) -> u16 {
-    let ints = abi.int_args.len();
-    let mut out = 0u16;
-    let mut take = |range: core::ops::Range<usize>, set: u16| {
-        if let Some(last) = range.clone().rev().find(|&k| set & (1 << k) != 0) {
-            for k in range.start..=last {
-                out |= extra & (1 << k);
-            }
-        }
-    };
-    if abi.args_share_positions {
-        // By position: a position counts as set when either of its registers is.
-        let n = ints.min(abi.vec_args.len()).min(16 - ints);
-        let by_pos =
-            (0..n).fold(0u16, |m, p| if set & (1 << p | 1 << (ints + p)) != 0 { m | 1 << p } else { m });
-        if let Some(last) = (0..n).rev().find(|&p| by_pos & (1 << p) != 0) {
-            for p in 0..=last {
-                out |= extra & (1 << p | 1 << (ints + p));
-            }
-        }
-    } else {
-        take(0..ints.min(16), set);
-        take(ints.min(16)..(ints + abi.vec_args.len()).min(16), set);
-    }
-    out
-}
-
 /// Whether `value` is the stack pointer at entry plus or minus a constant: a frame location's
 /// address, which the text prints as a name (`&local_68`), no computation.
 fn frame_address(func: &Function, sp: RegId, value: Inst) -> bool {
@@ -521,87 +459,6 @@ fn frame_address(func: &Function, sp: RegId, value: Inst) -> bool {
         && func.op(args[0]) == Op::EntryReg
         && func.inst(args[0]).reg() == sp
         && func.const_u64(args[1]).is_some()
-}
-
-/// The slots of `set` that follow each other in `extra`, from its first slot of each sequence
-/// (System V: integer, vector; Win64: positions) until the first one not in `set`.
-fn extra_run(abi: &AbiDesc, extra: u16, set: u16) -> u16 {
-    let ints = abi.int_args.len().min(16);
-    let mut out = 0u16;
-    let mut run = |slots: &mut dyn Iterator<Item = u16>| {
-        for mask in slots {
-            if set & mask == 0 {
-                break;
-            }
-            out |= set & mask;
-        }
-    };
-    if abi.args_share_positions {
-        let n = ints.min(abi.vec_args.len()).min(16 - ints);
-        run(&mut (0..n).map(|p| (1u16 << p | 1u16 << (ints + p)) & extra).filter(|&m| m != 0));
-    } else {
-        run(&mut (0..ints).map(|k| 1u16 << k).filter(|&m| extra & m != 0));
-        let vecs = (ints + abi.vec_args.len()).min(16);
-        run(&mut (ints..vecs).map(|k| 1u16 << k).filter(|&m| extra & m != 0));
-    }
-    out
-}
-
-/// Whether a value computed only to be passed on reaches `value` through block parameters (at
-/// most 64 values): a pure operation that is no copy, used once, or only by edges (to block
-/// parameters) and calls' snapshot entries (a value two calls in a row are handed).
-fn merges_a_computation(
-    func: &Function,
-    cfg: &Cfg,
-    sp: RegId,
-    value: Inst,
-    (use_count, operand_uses): (&[u32], &[u32]),
-    walk: &mut Walk,
-) -> bool {
-    walk.visited.clear();
-    walk.stack.clear();
-    walk.stack.push(value);
-    while let Some(v) = walk.stack.pop() {
-        if walk.visited.contains(&v) || walk.visited.len() >= 64 {
-            continue;
-        }
-        walk.visited.push(v);
-        let op = func.op(v);
-        match op {
-            Op::Param => {
-                let Some(block) = func.inst_block(v) else { continue };
-                let Some(index) = func.block_params(block).position(|p| p == v) else { continue };
-                for &edge in cfg.pred_edges(block) {
-                    if let Some(&arg) = func.edge_args(edge).get(index) {
-                        walk.stack.push(arg);
-                    }
-                }
-            }
-            Op::ZExt | Op::SExt | Op::Trunc | Op::Extract | Op::Insert | Op::Concat => {
-                if operand_uses.get(v.index()) == Some(&0) || use_count.get(v.index()) == Some(&1) {
-                    walk.stack.extend_from_slice(func.args(v));
-                }
-            }
-            _ if op.is_pure()
-                && !matches!(
-                    op,
-                    Op::Const
-                        | Op::ConstWide
-                        | Op::EntryReg
-                        | Op::Undef
-                        | Op::CallDef
-                        | Op::EffectDef
-                        | Op::Result
-                )
-                && !frame_address(func, sp, v)
-                && (operand_uses.get(v.index()) == Some(&0) || use_count.get(v.index()) == Some(&1)) =>
-            {
-                return true;
-            }
-            _ => {}
-        }
-    }
-    false
 }
 
 /// The snapshot value of `reg` at site instruction `inst`.
@@ -673,6 +530,7 @@ fn call_args(
     let mut semantic = RegSet::EMPTY;
     let mut likely_slots = RegSet::EMPTY;
     let mut extra_passed = 0u16;
+    let mut extra_constant = 0u16;
     let mut evidence;
     let mut variadic_from = None;
     let kind;
@@ -715,10 +573,15 @@ fn call_args(
                 }
             }
             if extra != 0 {
+                // The registers this call sets for the callee beyond its list: not printed
+                // (measured against the source on SQLite, a register the call sets was an
+                // argument of the callee at 24 call sites and none at 511: what the caller left
+                // there for itself). A register every direct call sets becomes a parameter of
+                // the callee (passed-on parameters, `demand::passed_on_params`), which the
+                // callers' second texts print. A computation left out this way is the text's
+                // check to catch (`fd_emit::check_likely_lowered`): that call's list is then
+                // taken back to the argument registers.
                 let mut set = 0u16;
-                // Also printed: a merge that a value computed only for it reaches (leaving the
-                // slot out would leave that computation out of the text).
-                let mut computed = 0u16;
                 for k in 0..16 {
                     if extra & (1 << k) != 0
                         && let Some(reg) = ParamShape::slot_reg(abi, k)
@@ -726,40 +589,9 @@ fn call_args(
                     {
                         if set_for_call(func, cfg, inst, v, reg, untouched, &s.use_count, &mut s.walk) {
                             set |= 1 << k;
+                        } else if func.const_u64(v).is_some() {
+                            extra_constant |= 1 << k;
                         }
-                        if !(s.kept.contains(reg) && func.op(v) == Op::Param)
-                            && merges_a_computation(
-                                func,
-                                cfg,
-                                abi.sp,
-                                v,
-                                (&s.use_count, &s.operand_uses),
-                                &mut s.walk,
-                            )
-                        {
-                            computed |= 1 << k;
-                        }
-                    }
-                }
-                // The printed parameters are proven read either way; a call that sets more is a
-                // guess about those (`likely`). One that sets none passes on what the registers
-                // hold anyway, which the function's own header says ("at least these").
-                if set | computed != 0 {
-                    evidence = Evidence::Likely;
-                }
-                // Printed: the registers set for the call from the first extra one on, without
-                // a gap (filling a gap would print leftovers), and up to every one that holds a
-                // computation done for the call.
-                let shown = ParamShape {
-                    present: extra_prefix(abi, extra, extra_run(abi, extra, set) | computed),
-                    ..ParamShape::default()
-                };
-                shown.ordered(abi, &mut s.order);
-                for &k in &s.order {
-                    let Some(reg) = ParamShape::slot_reg(abi, k) else { continue };
-                    reg_arg(reg, None, out);
-                    if (set | computed) & (1 << k) != 0 {
-                        likely_slots.insert(reg);
                     }
                 }
                 extra_passed = set;
@@ -921,6 +753,7 @@ fn call_args(
         forwards_result: false,
         result_use: [ResultUse::None; 2],
         extra_passed,
+        extra_constant,
     });
     (semantic, likely_slots)
 }
@@ -1067,18 +900,12 @@ fn prefix(
             && func.inst(v).reg() == reg
             && ParamShape::slot_of(abi, reg).is_some_and(|k| k < 16 && own_extra & (1 << k) != 0)
     };
-    // A merge with a leftover is no prepared argument, unless a value computed only for the
-    // merge reaches it: leaving the slot out would leave that computation out of the text
-    // (`code` of `sqlite3AuthCheck(pParse, code, ...)` in `sqlite3DropTable`, clang).
-    let uses = (&s.use_count[..], &s.operand_uses[..]);
-    let kept = s.kept;
+    // A merge with a leftover is no prepared argument. Should leaving it out leave a computation
+    // out of the text (`code` of `sqlite3AuthCheck(pParse, code, ...)` in `sqlite3DropTable`,
+    // clang), the text's check takes this list back to the argument registers
+    // (`fd_emit::check_likely_lowered`).
     let prepared = |reg: RegId, walk: &mut Walk| match snapshot_value(func, inst, reg) {
-        Some(v) => {
-            passed_on(v, reg)
-                || !unprepared(func, cfg, v, reg, untouched, walk)
-                || (!(kept.contains(reg) && func.op(v) == Op::Param)
-                    && merges_a_computation(func, cfg, abi.sp, v, uses, walk))
-        }
+        Some(v) => passed_on(v, reg) || !unprepared(func, cfg, v, reg, untouched, walk),
         None => false,
     };
     let mut push = |reg: RegId, out: &mut Interface, walk: &mut Walk| {

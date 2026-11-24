@@ -32,6 +32,13 @@ pub struct LikelyScratch {
     served: Vec<fd_ir::Inst>,
     stack: Vec<fd_ir::Inst>,
     seen: Vec<fd_ir::Inst>,
+    visited: fd_core::BitSet<fd_ir::Inst>,
+    /// The values [`check_likely_lowered`] starts from, with the index of the likely call whose
+    /// entry each is (`u32::MAX`: a return's, of a likely result).
+    starts: Vec<(fd_ir::Inst, u32)>,
+    /// What the last failing [`check_likely_lowered`] takes back: per call fact, and the result.
+    withdraw_calls: Vec<bool>,
+    withdraw_result: bool,
     lower: crate::LowerScratch,
     ast: crate::Ast,
 }
@@ -138,100 +145,10 @@ pub fn check_likely(input: &EmitInput<'_>, s: &mut LikelyScratch) -> Result<(), 
         return Ok(());
     }
     crate::lower::printed_computation(input, *facts, &mut s.lower, &mut s.ast, &mut s.with);
-    // The facts without the likely decisions.
-    let func = input.func;
-    // Registers whose clobbered value (`__clobbered_rsi`) the function reads: it keeps a value
-    // there across calls (a callee that preserves it in fact); a merge in such a register at a
-    // call is that kept value, no argument (INTERFACE.md section 3).
-    let mut kept = fd_ir::RegSet::EMPTY;
-    for block in func.blocks() {
-        for inst in func.block_insts(block) {
-            func.for_each_use(inst, |v| {
-                let data = func.inst(v);
-                if data.op == fd_ir::Op::Undef && data.undef_reason() == fd_ir::UndefReason::Clobber {
-                    kept.insert(data.reg());
-                }
-            });
-        }
-    }
-    s.args.clear();
-    s.ranges.clear();
-    for fact in facts.calls {
-        let start = s.args.len();
-        if fact.likely {
-            let site = func.inst(fact.call).site();
-            let regs = func.site_reads(site);
-            let args = func.args(fact.call);
-            let head = args.len() - regs.len().min(args.len());
-            // The argument registers: what an argument list can show (a value an unknown callee
-            // takes in another register, MSVC's guard dispatch target in `rax`, is a limit of the
-            // presentation, EMIT.md section 9).
-            // Win64 passes one argument per position, in its integer or its vector register: a
-            // position whose register the list shows does not show the other one too.
-            let abi = input.abi;
-            let shown = |reg: fd_ir::RegId| {
-                regs.iter().zip(&args[head..]).any(|(&r, v)| r == reg && fact.args.contains(v))
-            };
-            for (&reg, &value) in regs.iter().zip(&args[head..]) {
-                let int = abi.int_args.iter().position(|&r| r == reg);
-                let vec = abi.vec_args.iter().position(|&r| r == reg);
-                if (int.is_none() && vec.is_none())
-                    || (kept.contains(reg) && func.op(value) == fd_ir::Op::Param)
-                {
-                    continue;
-                }
-                if abi.args_share_positions && !shown(reg) {
-                    let other = match (int, vec) {
-                        (Some(k), _) => abi.vec_args.get(k),
-                        (_, Some(k)) => abi.int_args.get(k),
-                        _ => None,
-                    };
-                    if other.is_some_and(|&o| shown(o)) {
-                        continue;
-                    }
-                }
-                s.args.push(value);
-            }
-        }
-        s.ranges.push((start, s.args.len()));
-    }
-    let calls: Vec<CallFact<'_>> = facts
-        .calls
-        .iter()
-        .zip(&s.ranges)
-        .map(|(fact, &(a, b))| {
-            if fact.likely {
-                CallFact {
-                    args: &s.args[a..b],
-                    unset: &[],
-                    removable_stores: &[],
-                    vcall: None,
-                    this_cast: None,
-                    likely: false,
-                    ..*fact
-                }
-            } else {
-                *fact
-            }
-        })
-        .collect();
-    // A likely result (`void`, a register, a width): the ABI's first integer and first vector
-    // result registers returned whole (the choice the analysis makes; a second result register,
-    // `rdx` of a pair, is a limit of the result model: INTERFACE.md section 8).
-    let mut first = [fd_ir::RegId(0); 2];
-    let mut n = 0;
-    for &reg in [input.abi.int_results.first(), input.abi.vec_results.first()].into_iter().flatten() {
-        first[n] = reg;
-        n += 1;
-    }
-    let result = match facts.result {
-        Some(r) if r.likely => {
-            Some(crate::ResultFact { regs: &first[..n], ty: None, bits: 0, likely: false })
-        }
-        other => other,
-    };
-    let proven = Facts { result, calls: &calls, ..*facts };
-    crate::lower::printed_computation(input, proven, &mut s.lower, &mut s.ast, &mut s.without);
+    let (lower, ast, without) = (&mut s.lower, &mut s.ast, &mut s.without);
+    with_proven(input, &mut s.args, &mut s.ranges, None, |proven| {
+        crate::lower::printed_computation(proven, *proven.facts, lower, ast, without);
+    });
     // The computations only the second presentation prints.
     s.hidden.clear();
     let mut with = s.with.iter().peekable();
@@ -241,6 +158,167 @@ pub fn check_likely(input: &EmitInput<'_>, s: &mut LikelyScratch) -> Result<(), 
             s.hidden.push(inst);
         }
     }
+    judge(input, s, likely_result, likely_calls)
+}
+
+/// [`check_likely`] on the lowering [`crate::emit`] just made of `input` into `lowered`: the
+/// same verdict without lowering twice. What the presentation without the likely decisions
+/// prints beyond `input`'s is what it reads beyond it: the snapshot entries of likely calls
+/// and of the returns (a likely result) that only it shows, and the operands of the argument
+/// stores a likely list removes; from those, the values the lowering did not need, back to
+/// the needed ones. On a failure, `s` records which likely decisions lead to what is hidden
+/// (the calls and the result), which [`with_withdrawn_facts`] takes back. The run's texts are
+/// checked this way (`fd-pipeline`); `check_likely` stays the reference the AST checker runs.
+pub fn check_likely_lowered(
+    input: &EmitInput<'_>,
+    lowered: &crate::EmitScratch,
+    s: &mut LikelyScratch,
+) -> Result<(), String> {
+    use fd_ir::Op;
+    let facts = input.facts;
+    let likely_result = facts.result.is_some_and(|r| r.likely);
+    let likely_calls = facts.calls.iter().any(|c| c.likely);
+    if input.options.raw || (!likely_result && !likely_calls) {
+        return Ok(());
+    }
+    let func = input.func;
+    let flags = &lowered.lower.flags;
+    let needed = |v: fd_ir::Inst| flags.get(v).is_some_and(|f| f & crate::lower::NEEDED != 0);
+    s.starts.clear();
+    let mut args = std::mem::take(&mut s.args);
+    let mut ranges = std::mem::take(&mut s.ranges);
+    let starts = &mut s.starts;
+    with_proven(input, &mut args, &mut ranges, None, |proven| {
+        let mut reads = |inst: fd_ir::Inst, origin: u32| {
+            for index in 0..func.args(inst).len() {
+                if let Some(v) = crate::lower::operand_read_with(func, input.abi, proven.facts, inst, index)
+                    && !needed(v)
+                {
+                    starts.push((v, origin));
+                }
+            }
+        };
+        for (k, fact) in facts.calls.iter().enumerate().filter(|(_, c)| c.likely) {
+            reads(fact.call, k as u32);
+        }
+        if likely_result {
+            for block in func.blocks() {
+                if let Some(term) = func.block_insts(block).last()
+                    && func.op(term) == Op::Return
+                {
+                    reads(term, u32::MAX);
+                }
+            }
+        }
+    });
+    s.args = args;
+    s.ranges = ranges;
+    for (k, fact) in facts.calls.iter().enumerate().filter(|(_, c)| c.likely) {
+        for &store in fact.removable_stores {
+            if func.op(store) == Op::Store && !needed(store) {
+                s.starts
+                    .extend(func.args(store).iter().copied().filter(|&v| !needed(v)).map(|v| (v, k as u32)));
+            }
+        }
+    }
+    // Back from those to the values the text prints anyway.
+    s.hidden.clear();
+    s.visited.reset(func.num_insts());
+    s.stack.clear();
+    s.stack.extend(s.starts.iter().map(|&(v, _)| v));
+    walk_hidden(input, &needed, &mut s.stack, &mut s.visited, &mut s.hidden);
+    if s.hidden.is_empty() {
+        return Ok(());
+    }
+    s.hidden.sort_unstable();
+    let verdict = judge(input, s, likely_result, likely_calls);
+    if verdict.is_err() {
+        // The decisions to take back: those whose entries lead to what is hidden (the hidden set
+        // as the verdict left it).
+        s.withdraw_calls.clear();
+        s.withdraw_calls.resize(facts.calls.len(), false);
+        s.withdraw_result = false;
+        let mut reach = Vec::new();
+        let mut origins: Vec<u32> = s.starts.iter().map(|&(_, o)| o).collect();
+        origins.sort_unstable();
+        origins.dedup();
+        let mut any = false;
+        for origin in origins {
+            s.visited.reset(func.num_insts());
+            s.stack.clear();
+            s.stack.extend(s.starts.iter().filter(|&&(_, o)| o == origin).map(|&(v, _)| v));
+            reach.clear();
+            walk_hidden(input, &needed, &mut s.stack, &mut s.visited, &mut reach);
+            if reach.iter().any(|v| s.hidden.binary_search(v).is_ok()) {
+                any = true;
+                match s.withdraw_calls.get_mut(origin as usize) {
+                    Some(call) => *call = true,
+                    None => s.withdraw_result = true,
+                }
+            }
+        }
+        if !any {
+            for (k, fact) in facts.calls.iter().enumerate() {
+                s.withdraw_calls[k] = fact.likely;
+            }
+            s.withdraw_result = likely_result;
+        }
+    }
+    verdict
+}
+
+/// What the last failing [`check_likely_lowered`] takes back: per call fact whether its likely
+/// argument list, and whether the likely result.
+pub fn withdrawn(s: &LikelyScratch) -> (&[bool], bool) {
+    (&s.withdraw_calls, s.withdraw_result)
+}
+
+/// From `stack`, back through operands and block parameters to the values `needed` holds: the
+/// computations met on the way (pure operations and loads, not copies, constants, inputs or
+/// frame addresses), pushed to `out`.
+fn walk_hidden(
+    input: &EmitInput<'_>,
+    needed: &dyn Fn(fd_ir::Inst) -> bool,
+    stack: &mut Vec<fd_ir::Inst>,
+    visited: &mut fd_core::BitSet<fd_ir::Inst>,
+    out: &mut Vec<fd_ir::Inst>,
+) {
+    use fd_ir::Op;
+    let func = input.func;
+    while let Some(v) = stack.pop() {
+        if needed(v) || !visited.insert(v) {
+            continue;
+        }
+        let op = func.op(v);
+        match op {
+            Op::Param => push_incoming(input, v, stack),
+            Op::Const
+            | Op::ConstWide
+            | Op::EntryReg
+            | Op::Undef
+            | Op::CallDef
+            | Op::EffectDef
+            | Op::Result => {}
+            op if is_copy(op) => stack.extend_from_slice(func.args(v)),
+            Op::Add | Op::Sub if crate::lower::frame_offset_of(func, input.abi, v).is_some() => {}
+            op if op.is_pure() || op == Op::Load => {
+                out.push(v);
+                stack.extend_from_slice(func.args(v));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The verdict of [`check_likely`] on `s.hidden` (sorted: the computations only the proven
+/// presentation prints).
+fn judge(
+    input: &EmitInput<'_>,
+    s: &mut LikelyScratch,
+    likely_result: bool,
+    likely_calls: bool,
+) -> Result<(), String> {
+    let func = input.func;
     // A load is no computation here: premise P7 lets the text drop a load nothing uses, and the
     // address computed for it (the entry of a resolved switch's jump table) with it.
     s.stack.clear();
@@ -318,6 +396,148 @@ pub fn check_likely(input: &EmitInput<'_>, s: &mut LikelyScratch) -> Result<(), 
         }
     }
     Ok(())
+}
+
+/// Calls `f` with `input` whose `likely` decisions are taken back: a `likely` result is the
+/// ABI's first integer and first vector result registers, returned whole (a second result
+/// register, `rdx` of a pair, is a limit of the result model: INTERFACE.md section 8); a call
+/// whose argument list is `likely` passes its argument registers (with the proven narrowings
+/// kept). What [`check_likely`] compares against, and what the text is printed from when the
+/// likely facts would hide a computation.
+pub fn with_proven_facts<R>(
+    input: &EmitInput<'_>,
+    s: &mut LikelyScratch,
+    f: impl FnOnce(&EmitInput<'_>) -> R,
+) -> R {
+    with_proven(input, &mut s.args, &mut s.ranges, None, f)
+}
+
+/// [`with_proven_facts`] for some decisions only: the likely calls whose index in `calls` is
+/// true, and the result when `result` (what a failing [`check_likely_lowered`] names,
+/// [`withdrawn`]); the other likely facts stay.
+pub fn with_withdrawn_facts<R>(
+    input: &EmitInput<'_>,
+    s: &mut LikelyScratch,
+    (calls, result): (&[bool], bool),
+    f: impl FnOnce(&EmitInput<'_>) -> R,
+) -> R {
+    with_proven(input, &mut s.args, &mut s.ranges, Some((calls, result)), f)
+}
+
+/// The argument lists of the likely calls of `input` without their likely decisions: per call
+/// fact, a range of `args` (empty for a proven call) with the argument registers it passes.
+fn proven_args(
+    input: &EmitInput<'_>,
+    args: &mut Vec<fd_ir::Inst>,
+    ranges: &mut Vec<(usize, usize)>,
+    select: Option<&[bool]>,
+) {
+    let facts = input.facts;
+    let func = input.func;
+    // Registers whose clobbered value (`__clobbered_rsi`) the function reads: it keeps a value
+    // there across calls (a callee that preserves it in fact); a merge in such a register at a
+    // call is that kept value, no argument (INTERFACE.md section 3).
+    let mut kept = fd_ir::RegSet::EMPTY;
+    for block in func.blocks() {
+        for inst in func.block_insts(block) {
+            func.for_each_use(inst, |v| {
+                let data = func.inst(v);
+                if data.op == fd_ir::Op::Undef && data.undef_reason() == fd_ir::UndefReason::Clobber {
+                    kept.insert(data.reg());
+                }
+            });
+        }
+    }
+    args.clear();
+    ranges.clear();
+    for (k, fact) in facts.calls.iter().enumerate() {
+        let start = args.len();
+        if fact.likely && select.is_none_or(|m| m.get(k).copied().unwrap_or(false)) {
+            let site = func.inst(fact.call).site();
+            let regs = func.site_reads(site);
+            let snapshot = func.args(fact.call);
+            let head = snapshot.len() - regs.len().min(snapshot.len());
+            // The argument registers: what an argument list can show (a value an unknown callee
+            // takes in another register, MSVC's guard dispatch target in `rax`, is a limit of the
+            // presentation, EMIT.md section 9).
+            // Win64 passes one argument per position, in its integer or its vector register: a
+            // position whose register the list shows does not show the other one too.
+            let abi = input.abi;
+            let shown = |reg: fd_ir::RegId| {
+                regs.iter().zip(&snapshot[head..]).any(|(&r, v)| r == reg && fact.args.contains(v))
+            };
+            for (&reg, &value) in regs.iter().zip(&snapshot[head..]) {
+                let int = abi.int_args.iter().position(|&r| r == reg);
+                let vec = abi.vec_args.iter().position(|&r| r == reg);
+                if (int.is_none() && vec.is_none())
+                    || (kept.contains(reg) && func.op(value) == fd_ir::Op::Param)
+                {
+                    continue;
+                }
+                if abi.args_share_positions && !shown(reg) {
+                    let other = match (int, vec) {
+                        (Some(k), _) => abi.vec_args.get(k),
+                        (_, Some(k)) => abi.int_args.get(k),
+                        _ => None,
+                    };
+                    if other.is_some_and(|&o| shown(o)) {
+                        continue;
+                    }
+                }
+                args.push(value);
+            }
+        }
+        ranges.push((start, args.len()));
+    }
+}
+
+fn with_proven<R>(
+    input: &EmitInput<'_>,
+    args: &mut Vec<fd_ir::Inst>,
+    ranges: &mut Vec<(usize, usize)>,
+    select: Option<(&[bool], bool)>,
+    f: impl FnOnce(&EmitInput<'_>) -> R,
+) -> R {
+    proven_args(input, args, ranges, select.map(|s| s.0));
+    let facts = input.facts;
+    let calls: Vec<CallFact<'_>> = facts
+        .calls
+        .iter()
+        .enumerate()
+        .zip(ranges.iter())
+        .map(|((k, fact), &(a, b))| {
+            if fact.likely && select.is_none_or(|s| s.0.get(k).copied().unwrap_or(false)) {
+                CallFact {
+                    args: &args[a..b],
+                    unset: &[],
+                    removable_stores: &[],
+                    vcall: None,
+                    this_cast: None,
+                    likely: false,
+                    ..*fact
+                }
+            } else {
+                *fact
+            }
+        })
+        .collect();
+    // A likely result (`void`, a register, a width): the ABI's first integer and first vector
+    // result registers returned whole (the choice the analysis makes; a second result register,
+    // `rdx` of a pair, is a limit of the result model: INTERFACE.md section 8).
+    let mut first = [fd_ir::RegId(0); 2];
+    let mut n = 0;
+    for &reg in [input.abi.int_results.first(), input.abi.vec_results.first()].into_iter().flatten() {
+        first[n] = reg;
+        n += 1;
+    }
+    let result = match facts.result {
+        Some(r) if r.likely && select.is_none_or(|s| s.1) => {
+            Some(crate::ResultFact { regs: &first[..n], ty: None, bits: 0, likely: false })
+        }
+        other => other,
+    };
+    let proven = Facts { result, calls: &calls, ..*facts };
+    f(&EmitInput { facts: &proven, ..*input })
 }
 
 /// Pushes the arguments every edge passes to block parameter `param`.

@@ -47,6 +47,9 @@ pub enum DiagCode {
     /// leaves it, a conditional jump inside a block, a block end that does not match its last
     /// instruction): the lifter follows the bytes and ends the block with an unresolved jump.
     GraphMismatch,
+    /// The `likely` facts would have left a computation out of a function's text: it is printed
+    /// from its proven facts only.
+    LikelyWithdrawn,
     /// A broken internal invariant: a bug in fast-decomp, never an accepted state.
     Internal,
 }
@@ -67,6 +70,7 @@ impl DiagCode {
             DiagCode::Heuristic => "heuristic",
             DiagCode::UnprovenStack => "unproven-stack",
             DiagCode::GraphMismatch => "graph-mismatch",
+            DiagCode::LikelyWithdrawn => "likely-withdrawn",
             DiagCode::Internal => "internal",
         }
     }

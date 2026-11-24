@@ -118,9 +118,11 @@ pub struct FuncOutput<'w> {
     pub diagnostics: &'w [Diagnostic],
     pub stats: FuncStats,
     /// For return demand (INTERFACE.md section 5): per direct call or tail call, the static
-    /// target and what the function does with its result ([`Use`]); empty when the analysis did
-    /// not run.
-    pub uses: &'w [(Va, [Use; 2], u16)],
+    /// target, what the function does with its result ([`Use`]), and the argument slots beyond
+    /// the callee's list the call sets for it and those it holds a constant in
+    /// (`CallArgs::extra_passed`, `CallArgs::extra_constant`); empty when the analysis did not
+    /// run.
+    pub uses: &'w [(Va, [Use; 2], [u16; 2])],
     /// Pointer-width constants the function uses as values (`Interface::addresses`).
     pub addresses: &'w [u64],
     /// The function's result is a `likely` value that return demand may change.
@@ -160,6 +162,10 @@ pub(crate) struct Callees<'a> {
     /// A resident session's capture: per function, the anchor record of the run that published
     /// its anchors (its first run), for anchoring again after a project change.
     pub anchor_records: Option<&'a [OnceLock<crate::project::AnchorRecord>]>,
+    /// The second pass's summaries of the functions that gained passed-on parameters
+    /// (`demand::passed_on_params`), sorted: what their callers' second texts print. The
+    /// callers' first texts and the analysis use the published summaries.
+    pub overrides: &'a [(FuncId, Summary)],
 }
 
 /// The tags one function anchored to a project's structures, sorted.
@@ -189,7 +195,7 @@ pub struct Worker {
     written: RegSet,
     fact_buffers: FactBuffers,
     decl: crate::typedecl::DeclScratch,
-    uses: Vec<(Va, [Use; 2], u16)>,
+    uses: Vec<(Va, [Use; 2], [u16; 2])>,
     demand_sensitive: Option<u8>,
     /// The analysis ran on the current function (its `facts` describe it).
     analyzed: bool,
@@ -215,6 +221,15 @@ pub struct Worker {
     equiv: EquivChecker,
     emit: EmitScratch,
     ast_checker: AstChecker,
+    /// The likely-facts check of every text, and the proven facts a text falls back to.
+    likely: fd_emit::LikelyScratch,
+    likely_check: fd_emit::LikelyScratch,
+    /// How many of the working function's likely facts its text takes back
+    /// (`State::LikelyWithdrawn`): 0 none, 1 those `fd_emit::check_likely_lowered` named, 2 all.
+    withdrawn: u8,
+    /// At level 1: per call fact whether its likely argument list is taken back, and whether the
+    /// likely result (`fd_emit::withdrawn`).
+    withdraw: (Vec<bool>, bool),
     seeds: Vec<u64>,
     mnemonics: Mnemonics,
     /// What the simplifier read from constant memory: (address, bytes), for `--verify`.
@@ -302,6 +317,10 @@ impl Worker {
             equiv: EquivChecker::new(),
             emit: EmitScratch::new(),
             ast_checker: AstChecker::new(),
+            likely: fd_emit::LikelyScratch::default(),
+            likely_check: fd_emit::LikelyScratch::default(),
+            withdrawn: 0,
+            withdraw: (Vec::new(), false),
             seeds: Vec::new(),
             mnemonics: Mnemonics::default(),
             folded: RefCell::new(Vec::new()),
@@ -466,6 +485,7 @@ impl Worker {
         let retried = self.retry_note.is_some();
         self.diagnostics.extend(self.retry_note.take());
         self.structure_failed = retried;
+        self.withdrawn = 0;
         self.stats = FuncStats::default();
         self.uses.clear();
         self.demand_sensitive = None;
@@ -674,55 +694,111 @@ impl Worker {
         drop(t);
         self.lap(&mut clock, Stage::Structure);
 
-        if let Some(options) = verify {
-            // Before the header, which shows the state and the diagnostics.
-            if !self.check_ast(session, data, entry, &options) && state == State::Ok {
-                state = State::VerifyFailed;
+        // A `likely` fact may change names and types, never the computation shown: a text whose
+        // likely facts leave one out (`fd_emit::check_likely_lowered`, on the lowering just
+        // printed) is printed again from the proven facts, with a diagnostic and its own state;
+        // the checks of verify mode then run on that text.
+        let (text_start, diagnostics_len, first_state) = (self.text.len(), self.diagnostics.len(), state);
+        let mut withdrawn_note = String::new();
+        loop {
+            if let Some(options) = verify {
+                // Before the header, which shows the state and the diagnostics.
+                if !self.check_ast(session, data, entry, &options)
+                    && matches!(state, State::Ok | State::LikelyWithdrawn)
+                {
+                    state = State::VerifyFailed;
+                }
+                self.lap(&mut clock, Stage::Verify);
             }
-            self.lap(&mut clock, Stage::Verify);
-        }
 
-        let t = fd_core::phase!("text.header");
-        text::write_header(&mut self.text, session, id, state, &self.graph, &self.stats, &self.diagnostics);
-        data::write_header_lines(&mut self.text, session, data, entry, &self.data_uses, &mut self.targets);
-        drop(t);
-        let t = fd_core::phase!("text.interface");
-        text::write_interface(&mut self.text, session, &self.func, &self.facts);
-        // The project's report goes here once the text is printed.
-        let report_at = self.text.len();
-        text::close_header(&mut self.text);
-        drop(t);
-        let _t = fd_core::phase!("text.declarations");
-        if declarations && !self.facts.types.views.is_empty() {
-            crate::typedecl::write_views(
+            let t = fd_core::phase!("text.header");
+            text::write_header(
                 &mut self.text,
-                &self.facts.types,
-                session.imports.records(),
-                Some(session.class_types()),
-                session.project().map(|b| (b, &self.user_views[..])),
-                &mut self.decl,
+                session,
+                id,
+                state,
+                &self.graph,
+                &self.stats,
+                &self.diagnostics,
             );
-        }
-        drop(_t);
-        self.emit_function(session, data, function.code_size(), text_options);
-        if let Some(bound) = session.project() {
-            let user = bound.func(id);
-            let printed = self.emit.print.comments_printed();
-            let unprinted = user
-                .map_or(&[][..], |u| &u.lines[..])
-                .iter()
-                .enumerate()
-                .filter(|&(k, _)| !printed.get(k).copied().unwrap_or(false))
-                .map(|(_, (va, text))| (*va, text.clone()));
-            let mut lines = String::new();
-            crate::project::report_lines(
-                &mut lines,
-                user,
-                &self.fact_buffers.user,
-                &self.user_conflicts,
-                unprinted,
+            data::write_header_lines(
+                &mut self.text,
+                session,
+                data,
+                entry,
+                &self.data_uses,
+                &mut self.targets,
             );
-            self.text.insert_str(report_at, &lines);
+            drop(t);
+            let t = fd_core::phase!("text.interface");
+            text::write_interface(&mut self.text, session, &self.func, &self.facts);
+            // The project's report goes here once the text is printed.
+            let report_at = self.text.len();
+            text::close_header(&mut self.text);
+            drop(t);
+            let _t = fd_core::phase!("text.declarations");
+            if declarations && !self.facts.types.views.is_empty() {
+                crate::typedecl::write_views(
+                    &mut self.text,
+                    &self.facts.types,
+                    session.imports.records(),
+                    Some(session.class_types()),
+                    session.project().map(|b| (b, &self.user_views[..])),
+                    &mut self.decl,
+                );
+            }
+            drop(_t);
+            let hidden = self.emit_function(session, data, function.code_size(), text_options);
+            if let Some(bound) = session.project() {
+                let user = bound.func(id);
+                let printed = self.emit.print.comments_printed();
+                let unprinted = user
+                    .map_or(&[][..], |u| &u.lines[..])
+                    .iter()
+                    .enumerate()
+                    .filter(|&(k, _)| !printed.get(k).copied().unwrap_or(false))
+                    .map(|(_, (va, text))| (*va, text.clone()));
+                let mut lines = String::new();
+                crate::project::report_lines(
+                    &mut lines,
+                    user,
+                    &self.fact_buffers.user,
+                    &self.user_conflicts,
+                    unprinted,
+                );
+                self.text.insert_str(report_at, &lines);
+            }
+            // Taken back: first the likely decisions that lead to what is hidden, then (should
+            // that text still hide something) every likely decision.
+            if let Some(hidden) = hidden
+                && self.withdrawn < 2
+            {
+                self.text.truncate(text_start);
+                self.diagnostics.truncate(diagnostics_len);
+                state = first_state;
+                self.withdrawn += 1;
+                if self.withdrawn == 2 {
+                    let what = hidden.split("; taken back").next().unwrap_or(&hidden);
+                    let _ = write!(
+                        withdrawn_note,
+                        "; then {what}; taken back: every likely result and argument list"
+                    );
+                } else {
+                    withdrawn_note = hidden;
+                }
+                let message = withdrawn_note.clone();
+                self.diagnostics.push(Diagnostic {
+                    severity: Severity::Warning,
+                    code: DiagCode::LikelyWithdrawn,
+                    va: Some(entry),
+                    message: Cow::Owned(message),
+                });
+                if state == State::Ok {
+                    state = State::LikelyWithdrawn;
+                }
+                continue;
+            }
+            break;
         }
         self.lap(&mut clock, Stage::Emit);
         (state, summary)
@@ -1015,7 +1091,20 @@ impl Worker {
             names: &names,
             options: EmitOptions { addr_comments: options.addresses, ..EmitOptions::default() },
         };
-        let result = f(&input, &mut self.emit, &mut self.ast_checker, &self.seeds, &mut self.text);
+        let (emit, checker, seeds, text) =
+            (&mut self.emit, &mut self.ast_checker, &self.seeds, &mut self.text);
+        let result = match self.withdrawn {
+            0 => f(&input, emit, checker, seeds, text),
+            1 => fd_emit::with_withdrawn_facts(
+                &input,
+                &mut self.likely,
+                (&self.withdraw.0, self.withdraw.1),
+                |input| f(input, emit, checker, seeds, text),
+            ),
+            _ => fd_emit::with_proven_facts(&input, &mut self.likely, |input| {
+                f(input, emit, checker, seeds, text)
+            }),
+        };
         let structs = detach_structs(structs);
         let enums = detach_enums(enums);
         let lists = Lists {
@@ -1033,12 +1122,56 @@ impl Worker {
         result
     }
 
-    fn emit_function(&mut self, session: &Session, data: DataCtx<'_>, size: u64, options: TextOptions) {
-        let stats = self.with_emit_input(session, data, size, options, |input, scratch, _, _, text| {
-            let _t = fd_core::phase!("emit");
-            fd_emit::emit(input, text, scratch)
-        });
+    /// Prints the working function's body; returns what its likely facts leave out of it, if
+    /// anything (`fd_emit::check_likely_lowered`).
+    fn emit_function(
+        &mut self,
+        session: &Session,
+        data: DataCtx<'_>,
+        size: u64,
+        options: TextOptions,
+    ) -> Option<String> {
+        let mut likely = std::mem::take(&mut self.likely_check);
+        let (stats, hidden) =
+            self.with_emit_input(session, data, size, options, |input, scratch, _, _, text| {
+                let t = fd_core::phase!("emit");
+                let stats = fd_emit::emit(input, text, scratch);
+                drop(t);
+                let _t = fd_core::phase!("text.likely");
+                let hidden = fd_emit::check_likely_lowered(input, scratch, &mut likely).err().map(|hidden| {
+                    // What the next text takes back.
+                    let (calls, result) = fd_emit::withdrawn(&likely);
+                    let mut taken = String::new();
+                    for k in calls.iter().enumerate().filter(|&(_, &w)| w).map(|(k, _)| k) {
+                        if let Some(fact) = input.facts.calls.get(k) {
+                            let sep = if taken.is_empty() { "" } else { ", " };
+                            let _ = write!(taken, "{sep}{}", input.func.inst_va(fact.call));
+                        }
+                    }
+                    let calls = if taken.is_empty() {
+                        String::new()
+                    } else {
+                        format!("the likely argument lists of the calls at {taken}")
+                    };
+                    let both = if !calls.is_empty() && result { " and " } else { "" };
+                    let result = if result {
+                        "the likely result (printed as the first integer and vector result registers)"
+                    } else {
+                        ""
+                    };
+                    format!("{hidden}; taken back: {calls}{both}{result}")
+                });
+                (stats, hidden)
+            });
+        if hidden.is_some() {
+            let (calls, result) = fd_emit::withdrawn(&likely);
+            self.withdraw.0.clear();
+            self.withdraw.0.extend_from_slice(calls);
+            self.withdraw.1 = result;
+        }
+        self.likely_check = likely;
         self.stats.vcalls_printed = [stats.vcalls_class, stats.vcalls_generic, stats.vcalls_resolved];
+        hidden
     }
 
     /// `fd_emit::check_ast` on `equiv_runs` seeds (from the entry address; odd seeds let calls
@@ -1109,7 +1242,7 @@ impl Worker {
         let interface = &self.facts.interface;
         for call in &interface.calls {
             let Some(target) = call.target else { continue };
-            self.uses.push((target, call.result_use, call.extra_passed));
+            self.uses.push((target, call.result_use, [call.extra_passed, call.extra_constant]));
         }
         let shape = interface.result.shape;
         let sensitive = shape.kind == fd_analysis::interface::ResultKind::Value

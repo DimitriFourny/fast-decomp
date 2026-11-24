@@ -1645,6 +1645,24 @@ b3:
     let input = prepared.input(&fd_ir::test_isa::ABI, &void, &NoNames, EmitOptions::default());
     let error = check_likely(&input, &mut LikelyScratch::default()).expect_err("the sum is hidden");
     assert!(error.contains("add"), "{error}");
+    // The check on the lowering just printed says the same, names the result, and the text
+    // printed with the result taken back shows the sum and passes.
+    let mut scratch = fd_emit::EmitScratch::new();
+    let mut text = String::new();
+    fd_emit::emit(&input, &mut text, &mut scratch);
+    let mut likely = LikelyScratch::default();
+    let error = fd_emit::check_likely_lowered(&input, &scratch, &mut likely).expect_err("the sum is hidden");
+    assert!(error.contains("add"), "{error}");
+    let (calls, result) = fd_emit::withdrawn(&likely);
+    assert!(result && calls.iter().all(|&c| !c));
+    let calls = calls.to_vec();
+    let mut withdrawn = String::new();
+    fd_emit::with_withdrawn_facts(&input, &mut likely, (&calls, true), |input| {
+        fd_emit::emit(input, &mut withdrawn, &mut scratch);
+        fd_emit::check_likely_lowered(input, &scratch, &mut LikelyScratch::default())
+            .expect("nothing hidden");
+    });
+    assert!(withdrawn.contains("v2 + v1") && !text.contains("v2 + v1"), "{text}\n---\n{withdrawn}");
     let value = Facts {
         result: Some(ResultFact { regs: &[R0], ty: None, bits: 0, likely: true }),
         ..Facts::default()
@@ -1662,4 +1680,8 @@ b0:
     let prepared = support::prepare(support::parse(leftover));
     let input = prepared.input(&fd_ir::test_isa::ABI, &void, &NoNames, EmitOptions::default());
     check_likely(&input, &mut LikelyScratch::default()).expect("nothing is hidden");
+    let mut scratch = fd_emit::EmitScratch::new();
+    fd_emit::emit(&input, &mut String::new(), &mut scratch);
+    fd_emit::check_likely_lowered(&input, &scratch, &mut LikelyScratch::default())
+        .expect("nothing is hidden");
 }

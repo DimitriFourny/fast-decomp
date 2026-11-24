@@ -56,6 +56,8 @@ pub(crate) type SecondInputs = (Demand, Box<[(fd_ir::Inst, u32)]>);
 pub(crate) struct Kept {
     pub schedule: Schedule,
     pub summaries: Vec<OnceLock<Summary>>,
+    /// `Callees::overrides` of the second pass.
+    pub overrides: Vec<(FuncId, Summary)>,
     pub rounds: Rounds,
     /// The second pass's demand and class-flow values of the functions it processed.
     pub second: Vec<Option<SecondInputs>>,
@@ -192,6 +194,9 @@ pub(crate) fn reruns_of(
 struct Slot {
     worker: Worker,
     diagnostics: Vec<(FuncId, Diagnostic)>,
+    /// The number of diagnostics of each second-pass text, in order, at the end of
+    /// `diagnostics`.
+    second_diagnostics: Vec<(FuncId, u32)>,
     /// Thread time of component tasks, stages included.
     busy: Duration,
 }
@@ -328,7 +333,12 @@ impl Session {
         let shared: &dyn Sink = &*sink;
         let slots: Vec<Mutex<Slot>> = (0..workers)
             .map(|_| {
-                Mutex::new(Slot { worker: Worker::new(), diagnostics: Vec::new(), busy: Duration::ZERO })
+                Mutex::new(Slot {
+                    worker: Worker::new(),
+                    diagnostics: Vec::new(),
+                    second_diagnostics: Vec::new(),
+                    busy: Duration::ZERO,
+                })
             })
             .collect();
         let summaries: Vec<OnceLock<Summary>> = (0..n).map(|_| OnceLock::new()).collect();
@@ -422,6 +432,7 @@ impl Session {
             pass: Pass::Final,
             anchors: anchors.as_deref(),
             anchor_records: keep.then_some(&anchor_records[..]),
+            overrides: &[],
         };
         let declarations = sink.inline_declarations();
         let inline_declarations = declarations;
@@ -575,12 +586,36 @@ impl Session {
         let mut overrides: Vec<(FuncId, (State, FuncStats))> = Vec::new();
         let mut flow_stats = classflow::FlowStats::default();
         let mut flow_fields = Vec::new();
+        let mut gained_summaries: Vec<(FuncId, Summary)> = Vec::new();
         if with_demand {
             let t = fd_core::phase!("run.demand");
             let all: Vec<Option<&DemandRecord>> = demand_records.iter().map(OnceLock::get).collect();
             let (demands, complete) = demand::compute(self.program(), self.image(), &all);
             let kinds = demand::kinds(n, &all);
             let extra_params = demand::passed_on_params(self.abi(), &summaries, &all);
+            // The callers of a function that gained passed-on parameters print them: their
+            // second texts see its summary with those parameters, and each is processed again.
+            gained_summaries = (0..n)
+                .filter(|&f| extra_params[f] != 0)
+                .filter_map(|f| {
+                    let mut summary = *summaries[f].get()?;
+                    let gained = extra_params[f];
+                    summary.params.present |= gained;
+                    summary.params.likely |= gained;
+                    summary.params.extra &= !gained;
+                    Some((FuncId::from_u32(f as u32), summary))
+                })
+                .collect();
+            let mut calls_gained = vec![false; n];
+            if !gained_summaries.is_empty() {
+                for (f, record) in all.iter().enumerate() {
+                    let Some(record) = record else { continue };
+                    calls_gained[f] = record
+                        .uses
+                        .iter()
+                        .any(|&(callee, _)| extra_params.get(callee.index()).is_some_and(|&e| e != 0));
+                }
+            }
             // Per function, its demand and whether it has virtual calls' arguments (`None`: not
             // processed again whatever the flow says: no summary or no record).
             let demand_of = |f: usize| -> Option<(Demand, bool)> {
@@ -599,6 +634,7 @@ impl Session {
                 let others = result.is_some()
                     || kinds != Default::default()
                     || extra_params != 0
+                    || calls_gained[f]
                     || !virtual_args[f].is_empty();
                 Some((Demand { result: result.unwrap_or_default(), kinds, extra_params }, others))
             };
@@ -648,6 +684,7 @@ impl Session {
             };
             // The final run of each function processed again.
             let second: Vec<Mutex<Option<Box<SecondRun>>>> = (0..n).map(|_| Mutex::new(None)).collect();
+            let callees = Callees { overrides: &gained_summaries, ..callees };
             let process = |id: FuncId, demand: Demand, flow: Option<&classflow::FlowSolution>| {
                 let _t = fd_core::phase!("rerun");
                 let start = Instant::now();
@@ -670,6 +707,9 @@ impl Session {
                 let output = slot.worker.run(self, id, work, Some(callees), data, &mut |_| {});
                 keep_user(id, &output);
                 keep_record(id, &output);
+                // The second text's diagnostics replace the first one's (below).
+                slot.second_diagnostics.push((id, output.diagnostics.len() as u32));
+                slot.diagnostics.extend(output.diagnostics.iter().map(|d| (id, d.clone())));
                 let mut result =
                     Box::new((output.state, output.stats, output.types.and_then(TypeRecord::of)));
                 let function = self.program().function(id);
@@ -735,11 +775,35 @@ impl Session {
         let mut unlifted = Vec::new();
         let mut diagnostics = Vec::new();
         let mut busy = Duration::ZERO;
+        let mut second_diagnostics = Vec::new();
         for slot in slots {
             let slot = slot.into_inner().unwrap_or_else(|e| e.into_inner());
             slot.worker.unlifted(&mut unlifted);
-            diagnostics.extend(slot.diagnostics);
+            // A function processed again keeps its second text's diagnostics only (each slot's
+            // list has a function's first diagnostics before its second ones).
+            let mut diags = slot.diagnostics;
+            let mut tail = diags.len();
+            // (A function processed twice in the second pass keeps its last text's.)
+            let mut seen = rustc_hash::FxHashSet::default();
+            for &(id, count) in slot.second_diagnostics.iter().rev() {
+                let start = tail - count as usize;
+                let segment = diags.drain(start..tail);
+                if seen.insert(id) {
+                    second_diagnostics.extend(segment);
+                } else {
+                    drop(segment);
+                }
+                tail = start;
+            }
+            diagnostics.extend(diags);
             busy += slot.busy;
+        }
+        if !second_diagnostics.is_empty() {
+            let mut again: Vec<FuncId> = second_diagnostics.iter().map(|&(f, _)| f).collect();
+            again.sort_unstable();
+            again.dedup();
+            diagnostics.retain(|(f, _)| again.binary_search(f).is_err());
+            diagnostics.extend(second_diagnostics);
         }
         drop(demand_records);
         timeline.mark("workers dropped");
@@ -990,6 +1054,7 @@ impl Session {
                 .collect();
             Kept {
                 summaries,
+                overrides: gained_summaries,
                 rounds,
                 second: second_inputs.into_iter().map(take).collect(),
                 virtual_args,
