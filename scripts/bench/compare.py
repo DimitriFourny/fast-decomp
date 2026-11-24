@@ -170,6 +170,20 @@ def section_of(sections, a):
     return None
 
 
+def references(path):
+    """(addresses stored in data as R_X86_64_RELATIVE relocations, targets of direct calls and
+    jumps in the code): how a missed function start can be reached."""
+    rel = set()
+    txt = subprocess.run(["readelf", "-rW", path], capture_output=True, text=True, check=True).stdout
+    for m in re.finditer(r"R_X86_64_RELATIVE\s+([0-9a-f]+)", txt):
+        rel.add(int(m.group(1), 16))
+    calls = set()
+    dis = subprocess.run(["objdump", "-d", "--no-show-raw-insn", path], capture_output=True, text=True, check=True).stdout
+    for m in re.finditer(r"\t(?:call|jmp)\s+([0-9a-f]+) <", dis):
+        calls.add(int(m.group(1), 16))
+    return rel, calls
+
+
 def discovery(truth, sections, starts):
     """Found, missed and extra starts of one tool against the symbol starts; extras classified by
     where they are."""
@@ -349,6 +363,7 @@ def main():
         unstripped = os.path.join(args.corpus, rel)
         truth = elf_symbols(unstripped)
         sections = elf_sections(unstripped)
+        rel, calls = references(unstripped)
         res["discovery"] = {}
         for tool, starts in (("fd", fd_starts), ("ghidra", gh_starts)):
             summary, extra, missed = discovery(truth, sections, starts)
@@ -356,6 +371,16 @@ def main():
             examples[f"{tool}_extra"] = [(f"{a:#x}", k, c) for a, k, c in rng.sample(extra, min(args.examples, len(extra)))]
             examples[f"{tool}_missed"] = [(f"{a:#x}", n, s) for a, n, s in rng.sample(missed, min(args.examples, len(missed)))]
             examples[f"{tool}_missed_all"] = [(f"{a:#x}", n, s) for a, n, s in missed][:400]
+            how_missed = collections.Counter()
+            for a, _n, _s in missed:
+                how_missed["called or jumped to directly" if a in calls else
+                           "address stored in data (pointer table)" if a in rel else "neither"] += 1
+            summary["missed_how_reached"] = dict(how_missed)
+            # `.cold` parts: code gcc split off a function; a tool may print it inside its parent.
+            cold = {a for a, (_s, names) in truth.items() if all(".cold" in n for n in names)}
+            summary["truth_cold"] = len(cold)
+            summary["found_without_cold"] = len((set(truth) - cold) & starts)
+            summary["missed_without_cold"] = len(set(truth) - cold - starts)
         t = set(truth)
         res["discovery"]["both_found"] = len(t & fd_starts & gh_starts)
         res["discovery"]["fd_only_found"] = len((t & fd_starts) - gh_starts)

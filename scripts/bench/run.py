@@ -11,7 +11,9 @@ usage:
                                          analyzeHeadless import, default auto-analysis, then
                                          decompile every function on N threads (default 6);
                                          --variant paramid: "Decompiler Parameter ID" on (off by
-                                         default), written to OUT/NAME/ghidra-paramid-K
+                                         default), written to OUT/NAME/ghidra-paramid-K;
+                                         --variant heap2g: Ghidra's default heap for headless
+                                         runs (2 GB) instead of --heap
   run.py sample NAME                     the shared sample of entry addresses (for fd-latency)
 
 NAME is one of the inputs below. Configuration (options before the command or the environment):
@@ -55,7 +57,9 @@ INPUTS = {
     "node": ("big/node", "strip", 6),
 }
 # Labelled variants of the Ghidra lane: one analysis option changed from its default.
-VARIANTS = {"paramid": ("paramid", "Decompiler Parameter ID", "true")}
+# (directory label, analysis option, value, heap)
+VARIANTS = {"paramid": ("paramid", "Decompiler Parameter ID", "true", None),
+            "heap2g": ("heap2g", None, None, "2G")}
 SAMPLE_SIZE = 1000
 SAMPLE_SEED = "fdbench-2026-11-24"
 
@@ -281,21 +285,21 @@ def cmd_ghidra(args):
     candidates = entries if os.path.exists(entries) else "-"
     env = dict(os.environ)
     env["JAVA_HOME"] = java
-    env["GHIDRA_HEADLESS_MAXMEM"] = args.heap
+    env["GHIDRA_HEADLESS_MAXMEM"] = (args.variant and VARIANTS[args.variant][3]) or args.heap
     # The JVM's temporary files beside the run instead of /tmp; no effect on the analysis.
     env["GHIDRA_HEADLESS_JAVA_OPTIONS"] = f"-Djava.io.tmpdir={tmp}"
     cmd = [os.path.join(ghidra, "support", "analyzeHeadless"), project, "fdbench",
            "-import", binary,
            "-scriptPath", os.path.join(HERE, "ghidra")]
-    if args.variant:
-        _, option, value = VARIANTS[args.variant]
+    if args.variant and VARIANTS[args.variant][1]:
+        _, option, value, _ = VARIANTS[args.variant]
         cmd += ["-preScript", "FdBenchOption.java", option, value]
     cmd += ["-preScript", "FdBenchMark.java", mark,
            "-postScript", "FdBenchDecompile.java", out, mark, str(args.threads), candidates, str(SAMPLE_SIZE), SAMPLE_SEED,
            "-deleteProject"]
     limit = (args.limit_hours or INPUTS[args.name][2]) * 3600
     with open(os.path.join(d, "options.json"), "w") as f:
-        json.dump({"heap": args.heap, "threads": args.threads, "limit_s": limit, "command": cmd,
+        json.dump({"heap": env["GHIDRA_HEADLESS_MAXMEM"], "threads": args.threads, "limit_s": limit, "command": cmd,
                    "env": {k: env[k] for k in ("GHIDRA_HEADLESS_MAXMEM", "GHIDRA_HEADLESS_JAVA_OPTIONS")}}, f, indent=1)
     warm(binary)
     measured(args.wrap_ghidra, d, cmd, limit=limit, env=env)
