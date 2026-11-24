@@ -5,15 +5,19 @@
 // timeout (DecompileOptions.getDefaultTimeout(), 30 s), then times single-threaded decompiles of
 // a sample of functions in the same, warm JVM. The class name must equal the file name.
 //
-// Arguments: <out dir> <mark file> <threads> <candidates file or -> <sample size> <seed>
+// Arguments: <out dir> <mark file> <threads> <candidates file or -> <sample size> <seed> [sample-first]
+//   sample-first: time the sample before decompile-all instead of after it (the large inputs: so
+//     that the per-function times exist even when decompile-all is stopped by its limits)
 //   mark file: written by FdBenchMark.java (ms since the epoch and cgroup CPU usec, after import)
 //   candidates file: entry addresses (hex, the file's own virtual addresses, one per line) the
 //     other tool found; the sample is drawn from those Ghidra also has a function at.
 //
 // Output in <out dir>:
 //   meta.json      times (ms since the epoch) at the end of import, the end of analysis, the first
-//                  text, the end of decompile-all, the end of the sample; cgroup CPU usec at the
-//                  same points; image bases; counts; options
+//                  text, the end of decompile-all, the sample's start and end; cgroup CPU usec at
+//                  the same points (with sample-first, the sample's CPU apart); image bases;
+//                  counts; options
+//   times.txt      the same times as they happen (a run stopped by its limits has no meta.json)
 //   functions.tsv  one line per function: address (the file's virtual address: Ghidra rebases
 //                  position-independent ELF images), Ghidra's address, name, namespace, kind of
 //                  namespace, thunk, memory block (EXTERNAL: Ghidra's block for imported symbols,
@@ -59,6 +63,8 @@ import java.util.concurrent.atomic.AtomicLong;
 public class FdBenchDecompile extends GhidraScript {
 
   private long imageBase;
+  private long firstSampleStart;
+  private long firstSampleEnd;
   private long originalBase;
 
   @Override
@@ -72,6 +78,7 @@ public class FdBenchDecompile extends GhidraScript {
     String candidates = args[3];
     int sampleSize = Integer.parseInt(args[4]);
     String seed = args[5];
+    boolean sampleFirst = args.length > 6 && args[6].equals("sample-first");
     Files.createDirectories(out);
 
     Program program = currentProgram;
@@ -89,13 +96,40 @@ public class FdBenchDecompile extends GhidraScript {
     FunctionIterator it = program.getFunctionManager().getFunctions(true);
     while (it.hasNext()) functions.add(it.next());
 
+    try (BufferedWriter w = Files.newBufferedWriter(out.resolve("classes.tsv"), StandardCharsets.UTF_8)) {
+      Map<Namespace, Integer> perClass = new HashMap<>();
+      for (Function f : functions) {
+        Namespace ns = f.getParentNamespace();
+        if (ns != null && ns.getSymbol().getSymbolType() == SymbolType.CLASS) perClass.merge(ns, 1, Integer::sum);
+      }
+      w.write("class\tfunctions\n");
+      var classes = program.getSymbolTable().getClassNamespaces();
+      while (classes.hasNext()) {
+        var cls = classes.next();
+        w.write(clean(cls.getName(true)) + "\t" + perClass.getOrDefault(cls, 0) + "\n");
+      }
+    }
+
+    times(out, "analysis_end_ms", analysisEnd);
+    int sampled = 0;
+    long sampleCpu = 0;
+    AtomicLong firstText = new AtomicLong(0);
+    if (sampleFirst) {
+      firstSampleStart = System.currentTimeMillis();
+      sampleCpu = cpuUsec();
+      sampled = sample(out, candidates, functions, options, timeout, sampleSize, seed, firstText);
+      firstSampleEnd = System.currentTimeMillis();
+      sampleCpu = cpuUsec() - sampleCpu;
+      times(out, "sample_end_ms", firstSampleEnd);
+    }
+
     // Decompile all: N threads of the shared pool ParallelDecompiler uses.
     GThreadPool.getSharedThreadPool("Parallel Decompiler").setMaxThreadCount(threads);
     CachingPool<DecompInterface> pool = new CachingPool<>(new Factory(program, options));
-    AtomicLong firstText = new AtomicLong(0);
     AtomicInteger done = new AtomicInteger(0);
     Map<String, Integer> statusCounts = new HashMap<>();
     long started = System.currentTimeMillis();
+    times(out, "decompile_start_ms", started);
     try (BufferedWriter text = Files.newBufferedWriter(out.resolve("ghidra.c"), StandardCharsets.UTF_8);
         BufferedWriter rows = Files.newBufferedWriter(out.resolve("functions.tsv"), StandardCharsets.UTF_8)) {
       rows.write("address\tghidra_address\tname\tnamespace\tnamespace_kind\tthunk\tblock\tbody_bytes\tstatus\tms\tmessage\n");
@@ -151,62 +185,12 @@ public class FdBenchDecompile extends GhidraScript {
     long allEndCpu = cpuUsec();
     long allEndPeak = memoryPeak();
 
-    try (BufferedWriter w = Files.newBufferedWriter(out.resolve("classes.tsv"), StandardCharsets.UTF_8)) {
-      Map<Namespace, Integer> perClass = new HashMap<>();
-      for (Function f : functions) {
-        Namespace ns = f.getParentNamespace();
-        if (ns != null && ns.getSymbol().getSymbolType() == SymbolType.CLASS) perClass.merge(ns, 1, Integer::sum);
-      }
-      w.write("class\tfunctions\n");
-      var classes = program.getSymbolTable().getClassNamespaces();
-      while (classes.hasNext()) {
-        var cls = classes.next();
-        w.write(clean(cls.getName(true)) + "\t" + perClass.getOrDefault(cls, 0) + "\n");
-      }
-    }
-
-    // The sample: single-threaded decompiles in this warm JVM.
-    int sampled = 0;
-    long sampleEnd = allEnd;
-    if (!candidates.equals("-")) {
-      Map<Long, Function> byVa = new HashMap<>();
-      for (Function f : functions) byVa.put(Long.parseUnsignedLong(va(f).substring(2), 16), f);
-      Set<Long> wanted = new HashSet<>();
-      for (String line : Files.readAllLines(Paths.get(candidates))) {
-        line = line.trim();
-        if (line.isEmpty()) continue;
-        wanted.add(Long.parseUnsignedLong(line.startsWith("0x") ? line.substring(2) : line, 16));
-      }
-      List<Long> common = new ArrayList<>();
-      for (Long a : wanted) if (byVa.containsKey(a)) common.add(a);
-      // Deterministic draw: the addresses with the smallest SHA-256 of "<seed>:0x<hex>".
-      Map<Long, String> key = new HashMap<>();
-      for (Long a : common) key.put(a, sha256(seed + ":0x" + Long.toHexString(a)));
-      common.sort(Comparator.comparing(key::get));
-      List<Long> sample = common.subList(0, Math.min(sampleSize, common.size()));
-      DecompInterface single = new DecompInterface();
-      single.setOptions(options);
-      single.toggleCCode(true);
-      single.toggleSyntaxTree(true);
-      single.setSimplificationStyle("decompile");
-      single.openProgram(program);
-      try (BufferedWriter w = Files.newBufferedWriter(out.resolve("sample.tsv"), StandardCharsets.UTF_8)) {
-        w.write("address\tstatus\tms\n");
-        // One decompile outside the sample starts the decompiler process.
-        if (!functions.isEmpty()) single.decompileFunction(functions.get(0), timeout, monitor);
-        for (Long a : sample) {
-          Function f = byVa.get(a);
-          long t0 = System.nanoTime();
-          DecompileResults r = single.decompileFunction(f, timeout, monitor);
-          double ms = (System.nanoTime() - t0) / 1e6;
-          String status = r.decompileCompleted() && r.getDecompiledFunction() != null ? "text" : (r.isTimedOut() ? "timeout" : "failed");
-          w.write("0x" + Long.toHexString(a) + "\t" + status + "\t" + String.format("%.3f", ms) + "\n");
-          sampled++;
-        }
-      } finally {
-        single.dispose();
-      }
-      sampleEnd = System.currentTimeMillis();
+    long sampleStart = System.currentTimeMillis();
+    if (!sampleFirst) sampled = sample(out, candidates, functions, options, timeout, sampleSize, seed, null);
+    long sampleEnd = System.currentTimeMillis();
+    if (sampleFirst) {
+      sampleStart = firstSampleStart;
+      sampleEnd = firstSampleEnd;
     }
 
     StringBuilder counts = new StringBuilder("{");
@@ -228,6 +212,9 @@ public class FdBenchDecompile extends GhidraScript {
         + ",\"decompile_end_ms\":" + allEnd
         + ",\"decompile_end_cpu_usec\":" + allEndCpu
         + ",\"decompile_end_memory_peak\":" + allEndPeak
+        + ",\"sample_first\":" + sampleFirst
+        + ",\"sample_cpu_usec\":" + sampleCpu
+        + ",\"sample_start_ms\":" + sampleStart
         + ",\"sample_end_ms\":" + sampleEnd
         + ",\"sampled\":" + sampled
         + ",\"functions\":" + functions.size()
@@ -241,6 +228,62 @@ public class FdBenchDecompile extends GhidraScript {
         + ",\"compiler\":\"" + program.getCompilerSpec().getCompilerSpecID() + "\""
         + "}\n");
     println("fdbench: decompiled " + functions.size() + " functions " + counts + ", sample " + sampled);
+  }
+
+  /** Single-threaded decompiles of the sample in this JVM; sample.tsv is written line by line.
+   *  `firstText`, when given and still 0, gets the time of the first text. */
+  private int sample(Path out, String candidates, List<Function> functions, DecompileOptions options, int timeout,
+      int sampleSize, String seed, AtomicLong firstText) throws Exception {
+    int sampled = 0;
+    if (!candidates.equals("-")) {
+      Map<Long, Function> byVa = new HashMap<>();
+      for (Function f : functions) byVa.put(Long.parseUnsignedLong(va(f).substring(2), 16), f);
+      Set<Long> wanted = new HashSet<>();
+      for (String line : Files.readAllLines(Paths.get(candidates))) {
+        line = line.trim();
+        if (line.isEmpty()) continue;
+        wanted.add(Long.parseUnsignedLong(line.startsWith("0x") ? line.substring(2) : line, 16));
+      }
+      List<Long> common = new ArrayList<>();
+      for (Long a : wanted) if (byVa.containsKey(a)) common.add(a);
+      // Deterministic draw: the addresses with the smallest SHA-256 of "<seed>:0x<hex>".
+      Map<Long, String> key = new HashMap<>();
+      for (Long a : common) key.put(a, sha256(seed + ":0x" + Long.toHexString(a)));
+      common.sort(Comparator.comparing(key::get));
+      List<Long> sample = common.subList(0, Math.min(sampleSize, common.size()));
+      DecompInterface single = new DecompInterface();
+      single.setOptions(options);
+      single.toggleCCode(true);
+      single.toggleSyntaxTree(true);
+      single.setSimplificationStyle("decompile");
+      single.openProgram(currentProgram);
+      try (BufferedWriter w = Files.newBufferedWriter(out.resolve("sample.tsv"), StandardCharsets.UTF_8)) {
+        w.write("address\tstatus\tms\n");
+        // One decompile outside the sample starts the decompiler process.
+        if (!functions.isEmpty()) single.decompileFunction(functions.get(0), timeout, monitor);
+        for (Long a : sample) {
+          Function f = byVa.get(a);
+          long t0 = System.nanoTime();
+          DecompileResults r = single.decompileFunction(f, timeout, monitor);
+          double ms = (System.nanoTime() - t0) / 1e6;
+          String status = r.decompileCompleted() && r.getDecompiledFunction() != null ? "text" : (r.isTimedOut() ? "timeout" : "failed");
+          if (firstText != null && firstText.get() == 0 && status.equals("text")) firstText.set(System.currentTimeMillis());
+          w.write("0x" + Long.toHexString(a) + "\t" + status + "\t" + String.format("%.3f", ms) + "\n");
+          w.flush();
+          sampled++;
+        }
+      } finally {
+        single.dispose();
+      }
+    }
+    return sampled;
+  }
+
+
+  /** Appends "key value" to times.txt (unbuffered): the times of a run that is killed later. */
+  private static void times(Path out, String key, long value) throws IOException {
+    Files.writeString(out.resolve("times.txt"), key + " " + value + "\n",
+        java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
   }
 
   /** Appends "ms-since-epoch address" to started.txt, unbuffered: when the run is killed, the

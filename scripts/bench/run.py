@@ -7,7 +7,7 @@ usage:
   run.py fd-bench NAME                   fast-decomp bench --json (its phases), and its function list
   run.py fd-first NAME                   one-shot `decompile` of one function, and serve's first text
   run.py fd-latency NAME                 serve: per-function `decompile` on the shared sample
-  run.py ghidra NAME [--run K] [--threads N] [--limit-hours H] [--variant V]
+  run.py ghidra NAME [--run K] [--threads N] [--limit-hours H] [--variant V] [--sample-first]
                                          analyzeHeadless import, default auto-analysis, then
                                          decompile every function on N threads (default 6);
                                          --variant paramid: "Decompiler Parameter ID" on (off by
@@ -191,8 +191,21 @@ def shared_sample(args, name):
     return common[:SAMPLE_SIZE]
 
 
+def ghidra_sample(args, name):
+    """The addresses Ghidra timed (sample.tsv of the first run that has one), or None."""
+    for k in range(1, 10):
+        path = os.path.join(args.out, name, f"ghidra-{k}", "out", "sample.tsv")
+        if os.path.exists(path):
+            with open(path) as f:
+                next(f, None)
+                rows = [int(l.split("\t")[0], 16) for l in f if l.strip()]
+            if rows:
+                return rows
+    return None
+
+
 def cmd_sample(args):
-    s = shared_sample(args, args.name)
+    s = ghidra_sample(args, args.name) or shared_sample(args, args.name)
     path = os.path.join(args.out, args.name, "sample.txt")
     with open(path, "w") as f:
         for a in s:
@@ -305,6 +318,7 @@ def cmd_ghidra(args):
         cmd += ["-preScript", "FdBenchOption.java", option, value]
     cmd += ["-preScript", "FdBenchMark.java", mark,
            "-postScript", "FdBenchDecompile.java", out, mark, str(args.threads), candidates, str(SAMPLE_SIZE), SAMPLE_SEED,
+            "sample-first" if args.sample_first else "sample-after",
            "-deleteProject"]
     limit = (args.limit_hours or INPUTS[args.name][2]) * 3600
     with open(os.path.join(d, "options.json"), "w") as f:
@@ -335,6 +349,8 @@ def main():
             p.add_argument("--threads", type=int, default=6)
             p.add_argument("--limit-hours", type=float)
             p.add_argument("--variant", choices=sorted(VARIANTS))
+            p.add_argument("--sample-first", action="store_true",
+                           help="time the sample before decompile-all (it then exists even if decompile-all is stopped)")
     args = ap.parse_args()
     config(args)
     {"prepare": cmd_prepare, "fd": cmd_fd, "fd-bench": cmd_fd_bench, "fd-first": cmd_fd_first,
