@@ -45,6 +45,7 @@ impl AstChecker {
         seeds: &[u64],
     ) -> Result<(), String> {
         crate::lower(input, scratch);
+        check_frame(&scratch.ast)?;
         let isa = input.func.isa();
         // The text states the IR minus the snapshot entries it leaves out (facts, and registers
         // that provably carry nothing): that program is what the AST must match.
@@ -95,6 +96,48 @@ impl AstChecker {
         }
         Ok(())
     }
+}
+
+/// The text names frame locations as C variables (`local_18`, the stack parameter `a8`): each
+/// is its own storage in C, so an access the text prints through one must lie inside it. The
+/// interpreters see one stack, so this is checked on the tree: every load and store whose address
+/// is a frame address stays inside the object that holds its first byte, and a parameter's object
+/// is a scalar (C has no array parameters: an array's name would be read as its address).
+pub fn check_frame(ast: &crate::Ast) -> Result<(), String> {
+    use crate::ast::{Expr, Stmt};
+    let inside = |addr: crate::ExprId, bytes: Option<u32>| -> Result<(), String> {
+        let Expr::FrameAddr(offset) = ast.expr(addr) else { return Ok(()) };
+        let Some(object) = ast.frame_object(offset) else {
+            return Err(format!("frame: an access at entry sp {offset:+#x} is in no frame object"));
+        };
+        let end = offset.saturating_add(i64::from(bytes.unwrap_or(0)));
+        if end > object.offset + i64::from(object.size) {
+            return Err(format!(
+                "frame: an access of {} bytes at entry sp {offset:+#x} reaches beyond the object at {:+#x} ({} bytes{})",
+                bytes.unwrap_or(0),
+                object.offset,
+                object.size,
+                if object.param.is_some() { ", a stack parameter" } else { "" }
+            ));
+        }
+        Ok(())
+    };
+    for node in ast.exprs.iter() {
+        if let Expr::Load(addr) = node.expr {
+            inside(addr, node.ty.bytes())?;
+        }
+    }
+    for node in ast.stmts.iter() {
+        if let Stmt::Store { addr, value } = node.stmt {
+            inside(addr, ast.ty(value).bytes())?;
+        }
+    }
+    for object in &ast.frame {
+        if object.param.is_some() && (!object.scalar || !matches!(object.size, 1 | 2 | 4 | 8 | 16)) {
+            return Err(format!("frame: the stack parameter at {:+#x} is not a scalar", object.offset));
+        }
+    }
+    Ok(())
 }
 
 /// Checks that the lowered form of `input`'s function behaves like the function itself: for each

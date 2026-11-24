@@ -234,8 +234,8 @@ impl FactBuffers {
             };
             let vt = types.params.get(i);
             let ty = match (p.class, p.loc) {
-                // An integer narrower than the 64-bit register: its own width.
-                (ValueClass::Int, Loc::Reg(_)) if matches!(p.bits, 8 | 16 | 32) => match vt {
+                // An integer narrower than the 64-bit register or stack word: its own width.
+                (ValueClass::Int, _) if matches!(p.bits, 8 | 16 | 32) => match vt {
                     Some(vt) if vt.kind == Kind::Int && vt.signed => {
                         Some(TypeHint::Int { bits: p.bits, signed: true })
                     }

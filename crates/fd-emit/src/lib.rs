@@ -69,7 +69,7 @@ pub use ast::{
     Arg, Ast, Case, Effect, EffectId, EffectKind, Expr, ExprId, ExprNode, FrameObject, NO_REG, Out, Stmt,
     StmtId, StmtNode, UndefSite, Var, VarClass, VarId, VarKind,
 };
-pub use check::{AstChecker, check_ast};
+pub use check::{AstChecker, check_ast, check_frame};
 pub use facts::{
     AddressKind, CallFact, EnumFact, Facts, FieldFact, Names, NoNames, ParamFact, ParamLoc, ResultFact,
     StructFact, TypeHint, UnsetArg, ValueFact, VcallFact, VptrFact,

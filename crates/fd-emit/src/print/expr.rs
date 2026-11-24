@@ -1482,7 +1482,17 @@ impl Printer<'_> {
             return self.out.push(')');
         };
         let inner = offset - object.offset;
-        if object.scalar {
+        if object.scalar && inner != 0 {
+            // Inside a stack parameter (the only scalar object accessed in parts): bytes of its
+            // variable.
+            let parens = ctx.prec > P_ADD;
+            self.open(parens);
+            self.out.push_str("(uint8_t *)&");
+            self.frame_name(&object);
+            self.out.push_str(" + ");
+            text::dec(self.out, inner as u64);
+            self.close(parens);
+        } else if object.scalar {
             let parens = ctx.prec > P_UNARY;
             self.open(parens);
             self.out.push('&');
