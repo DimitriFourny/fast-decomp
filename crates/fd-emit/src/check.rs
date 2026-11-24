@@ -29,6 +29,7 @@ pub struct LikelyScratch {
     args: Vec<fd_ir::Inst>,
     ranges: Vec<(usize, usize)>,
     hidden: Vec<fd_ir::Inst>,
+    served: Vec<fd_ir::Inst>,
     stack: Vec<fd_ir::Inst>,
     seen: Vec<fd_ir::Inst>,
     lower: crate::LowerScratch,
@@ -259,6 +260,27 @@ pub fn check_likely(input: &EmitInput<'_>, s: &mut LikelyScratch) -> Result<(), 
             push_incoming(input, v, &mut s.stack);
         }
     }
+    // A hidden computation an operation outside the hidden set also uses serves that operation
+    // too, which neither presentation prints (a value also handed on in a callee-saved register
+    // to code reached by a jump): its absence is no decision of the likely facts.
+    s.served.clear();
+    for block in func.blocks() {
+        for inst in func.block_insts(block) {
+            let op = func.op(inst);
+            if op.has_site() || is_copy(op) || s.hidden.binary_search(&inst).is_ok() {
+                continue;
+            }
+            for &arg in func.args(inst) {
+                if s.hidden.binary_search(&arg).is_ok() {
+                    s.served.push(arg);
+                }
+            }
+        }
+    }
+    s.served.sort_unstable();
+    s.served.dedup();
+    let served = &s.served;
+    s.hidden.retain(|h| served.binary_search(h).is_err());
     // A hidden computation computed from another one (through copies): a chain or a loop the
     // likely facts leave out. One operation alone on values the text prints anyway is an
     // instruction's second output (the quotient beside a remainder, the scaled index beside an
