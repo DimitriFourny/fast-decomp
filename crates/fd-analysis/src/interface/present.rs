@@ -37,7 +37,7 @@ pub(crate) struct PresentScratch {
     returned: Vec<u8>,
     dead: DeadSlice,
     /// Per value: its uses (operands and edge arguments of instructions in blocks), and its
-    /// uses as an operand (not as an edge argument).
+    /// uses as an operand other than a call's snapshot entry (not as an edge argument).
     use_count: Vec<u32>,
     operand_uses: Vec<u32>,
     /// `InterfaceContext::extra_params` of the function being presented.
@@ -82,7 +82,15 @@ pub(crate) fn present(
                     *n += 1;
                 }
             });
-            for &v in func.args(inst) {
+            // Operand uses that are no snapshot entry of a call (a call's target counts).
+            let op = func.op(inst);
+            let args = func.args(inst);
+            let head = if matches!(op, Op::Call | Op::TailCall) {
+                args.len() - func.site_reads(func.inst(inst).site()).len().min(args.len())
+            } else {
+                args.len()
+            };
+            for &v in &args[..head] {
                 if let Some(n) = s.operand_uses.get_mut(v.index()) {
                     *n += 1;
                 }
@@ -423,8 +431,8 @@ fn extra_prefix(abi: &AbiDesc, extra: u16, set: u16) -> u16 {
 }
 
 /// Whether a value computed only to be passed on reaches `value` through block parameters (at
-/// most 64 values): a pure operation that is no copy, used once or only by edges (to block
-/// parameters).
+/// most 64 values): a pure operation that is no copy, used once, or only by edges (to block
+/// parameters) and calls' snapshot entries (a value two calls in a row are handed).
 fn merges_a_computation(
     func: &Function,
     cfg: &Cfg,
@@ -577,7 +585,6 @@ fn call_args(
             // the ones this call sets for it, up to the last one of each sequence (Win64: of the
             // positions), are `likely` arguments.
             if shape.extra != 0 {
-                evidence = Evidence::Likely;
                 let mut set = 0u16;
                 // Also printed: a merge that a value computed only for it reaches (leaving the
                 // slot out would leave that computation out of the text).
@@ -599,6 +606,12 @@ fn call_args(
                             computed |= 1 << k;
                         }
                     }
+                }
+                // The printed parameters are proven read either way; a call that sets more is a
+                // guess about those (`likely`). One that sets none passes on what the registers
+                // hold anyway, which the function's own header says ("at least these").
+                if set | computed != 0 {
+                    evidence = Evidence::Likely;
                 }
                 let shown = ParamShape {
                     present: extra_prefix(abi, shape.extra, set | computed),
