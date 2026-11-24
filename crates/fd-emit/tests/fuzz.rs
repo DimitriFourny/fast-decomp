@@ -220,6 +220,7 @@ impl RandomFacts {
                 args: &c.args,
                 results: &[R0],
                 likely: c.likely,
+                open: false,
                 unset: &[],
                 removable_stores: &[],
                 narrow: &c.narrow,

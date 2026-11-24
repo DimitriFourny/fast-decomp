@@ -37,7 +37,7 @@ Every function starts with a comment. From the Lua 5.4 interpreter (`lua-gcc-O2`
 | --- | --- |
 | `block @ 0x21290` | the name (demangled) and the entry address |
 | `found by Symbol (High confidence)` | how discovery found the entry: a symbol, an unwind record (`UnwindHint`), a call target, a scan of code nobody references (lower confidence) |
-| `state ok` | `ok`; `internal-error` (a bug: the text is a fallback, the reason follows); `verify-failed` (only under `--verify`); `size-cutoff` |
+| `state ok` | `ok`; `likely-withdrawn` (a likely result or argument list would have left a computation out: it was taken back, the warning says which; the text is complete but noisier); `internal-error` (a bug: the text is a fallback, the reason follows); `verify-failed` (only under `--verify`); `size-cutoff` |
 | `calls:`, `tail calls:` | every call site with its target; `(indirect)` when the target is computed, `(import)` for a library function |
 | `structure:` | how the control flow was printed: `if`s, `switch`es, loops, and the `goto`s and labels left |
 | `premises:` | the [premises](validity.md#the-premises) this function's text relies on beyond the always-assumed ones |

@@ -380,10 +380,13 @@ counters and add up both runs' stage times; `demand_reruns` counts them.
 
 **Passed-on parameters** ride on the same records (`demand::passed_on_params`, INTERFACE.md
 section 3): each call of a callee whose parameter list is "at least these" records the extra
-argument slots it sets for the call; a function every direct call (at least two) sets a slot for
-gets it as a `likely` parameter in the second pass (`Demand::extra_params`). Its callers print
-the argument already in their first text (they set it); only the function itself is processed
-again.
+argument slots it sets for the call, and those it holds a constant in; a function every direct
+call (at least two) sets a slot for or holds a constant in, one at least setting it, gets it as a
+`likely` parameter in the second pass (`Demand::extra_params`). The function is processed again,
+and so is every direct caller of it, with the function's summary carrying the new parameters
+(`Callees::overrides`, kept by a resident session for its texts): the callers print the
+argument. The second pass's diagnostics replace the first pass's for the functions it processes
+(a run's summary and `selfcheck` list the diagnostics of the text that was printed).
 
 **Kind demand** (`demand::kinds`, TYPES.md section 3a) rides on the same records and the same
 second pass: each function also records, per direct call, the kinds of the arguments it passes

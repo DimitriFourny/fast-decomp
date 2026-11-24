@@ -133,14 +133,14 @@ impl AstChecker {
 /// the text shows (ARCHITECTURE.md, "Three statuses"). Checked by presenting the function twice:
 /// with its facts, and with the `likely` ones taken back (a `likely` result, `void` or a register
 /// of some width: the `return` of the first integer and first vector result registers, whole; a
-/// call whose argument list is `likely`: its whole snapshot,
-/// with the proven narrowings kept). Every computation the second presentation prints (a pure
+/// call whose argument list is `likely`, or whose callee's list is incomplete (`CallFact::open`):
+/// its argument registers, with the proven narrowings kept). Every computation the second presentation prints (a pure
 /// operation or a load that is no copy and no constant) must be printed by the first: a `likely`
 /// decision must not leave out of the text what the code computes.
 pub fn check_likely(input: &EmitInput<'_>, s: &mut LikelyScratch) -> Result<(), String> {
     let facts = input.facts;
     let likely_result = facts.result.is_some_and(|r| r.likely);
-    let likely_calls = facts.calls.iter().any(|c| c.likely);
+    let likely_calls = facts.calls.iter().any(|c| c.likely || c.open);
     if input.options.raw || (!likely_result && !likely_calls) {
         return Ok(());
     }
@@ -177,7 +177,7 @@ pub fn check_likely_lowered(
     use fd_ir::Op;
     let facts = input.facts;
     let likely_result = facts.result.is_some_and(|r| r.likely);
-    let likely_calls = facts.calls.iter().any(|c| c.likely);
+    let likely_calls = facts.calls.iter().any(|c| c.likely || c.open);
     if input.options.raw || (!likely_result && !likely_calls) {
         return Ok(());
     }
@@ -198,7 +198,7 @@ pub fn check_likely_lowered(
                 }
             }
         };
-        for (k, fact) in facts.calls.iter().enumerate().filter(|(_, c)| c.likely) {
+        for (k, fact) in facts.calls.iter().enumerate().filter(|(_, c)| c.likely || c.open) {
             reads(fact.call, k as u32);
         }
         if likely_result {
@@ -213,7 +213,7 @@ pub fn check_likely_lowered(
     });
     s.args = args;
     s.ranges = ranges;
-    for (k, fact) in facts.calls.iter().enumerate().filter(|(_, c)| c.likely) {
+    for (k, fact) in facts.calls.iter().enumerate().filter(|(_, c)| c.likely || c.open) {
         for &store in fact.removable_stores {
             if func.op(store) == Op::Store && !needed(store) {
                 s.starts
@@ -259,7 +259,7 @@ pub fn check_likely_lowered(
         }
         if !any {
             for (k, fact) in facts.calls.iter().enumerate() {
-                s.withdraw_calls[k] = fact.likely;
+                s.withdraw_calls[k] = fact.likely || fact.open;
             }
             s.withdraw_result = likely_result;
         }
@@ -452,7 +452,7 @@ fn proven_args(
     ranges.clear();
     for (k, fact) in facts.calls.iter().enumerate() {
         let start = args.len();
-        if fact.likely && select.is_none_or(|m| m.get(k).copied().unwrap_or(false)) {
+        if (fact.likely || fact.open) && select.is_none_or(|m| m.get(k).copied().unwrap_or(false)) {
             let site = func.inst(fact.call).site();
             let regs = func.site_reads(site);
             let snapshot = func.args(fact.call);
@@ -506,7 +506,7 @@ fn with_proven<R>(
         .enumerate()
         .zip(ranges.iter())
         .map(|((k, fact), &(a, b))| {
-            if fact.likely && select.is_none_or(|s| s.0.get(k).copied().unwrap_or(false)) {
+            if (fact.likely || fact.open) && select.is_none_or(|s| s.0.get(k).copied().unwrap_or(false)) {
                 CallFact {
                     args: &args[a..b],
                     unset: &[],
@@ -514,6 +514,7 @@ fn with_proven<R>(
                     vcall: None,
                     this_cast: None,
                     likely: false,
+                    open: false,
                     ..*fact
                 }
             } else {

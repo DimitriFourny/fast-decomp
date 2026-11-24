@@ -74,10 +74,11 @@ pub enum State {
     VerifyFailed,
     /// A stage panicked or a stage's input contract was broken: a bug.
     InternalError,
-    /// The `likely` facts would have left a computation out of the text (`fd_emit::check_likely`):
-    /// the text is printed from the proven facts only (a `likely` result as the first integer
-    /// and vector result registers, a `likely` call with its argument registers), and its
-    /// diagnostics say what was hidden. Every check passes on that text.
+    /// The `likely` facts would have left a computation out of the text
+    /// (`fd_emit::check_likely_lowered`): the decisions that led to it are taken back (a `likely`
+    /// result printed as the first integer and vector result registers, a call with its argument
+    /// registers; every likely decision if that is not enough), and the diagnostics say what was
+    /// hidden and what was taken back. Every check passes on that text.
     LikelyWithdrawn,
 }
 
@@ -692,7 +693,7 @@ impl RunStats {
         let ms = |d: Duration| d.as_secs_f64() * 1e3;
         let _ = writeln!(
             s,
-            "functions {}  (ok {}, size-cutoff {}, verify-failed {}, internal-error {}, proven-only {})",
+            "functions {}  (ok {}, size-cutoff {}, verify-failed {}, internal-error {}, likely-withdrawn {})",
             self.functions, self.states[0], self.states[1], self.states[2], self.states[3], self.states[4]
         );
         let _ = writeln!(

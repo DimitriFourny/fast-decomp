@@ -455,6 +455,25 @@ a stripped `sqlite-gcc-O2` export, 157 in 101 of `sqlite-pe-O2.exe`, 35 in 25 of
   rule of return demand, `clamp_sum<double>`'s sum. Not compared: a value an unknown callee
   takes in a register that is no argument register (MSVC's guard dispatch target in `rax`), and
   a second result register (`rdx` of a pair): the presentation has no place for them.
+- **Likely facts on every text (`check_likely_lowered`, `fd-pipeline`'s worker).** The same
+  property, checked on every function of every run (not only under `--verify`), on the lowering
+  just printed: the presentation without the likely decisions prints beyond it only what it reads
+  beyond it, the snapshot entries of likely calls and of the returns (a likely result) that only
+  it shows and the operands of the stack-argument stores a likely list removes; from those, back
+  through operands and block parameters to the values the lowering needed, the computations met
+  are the hidden set, judged as above. When it fails, the likely decisions whose entries reach
+  what is hidden (per call, and the result) are taken back (`with_withdrawn_facts`: those calls
+  pass their argument registers, the result is the first integer and vector result registers),
+  the function is printed again with state `likely-withdrawn` and a warning naming what was hidden
+  and what was taken back; should that text still hide something, every likely decision is
+  taken back (`with_proven_facts`), and that text has no likely fact left. Under `--verify` the
+  AST checker then runs `check_likely` (the reference) on the facts the text was printed from:
+  a computation the lowered check missed would fail there. `tests/fuzz.rs` checks on random
+  facts that the lowered check fails wherever the reference does and that the reference passes
+  after the withdrawal it names (1,500 emissions, 72 withdrawals). Cost: 1.2 % of the function
+  phase's thread time on `sqlite-gcc-O2` and COSTGODOT on Godot (`text.likely` in `bench
+  --profile`). On the corpus (`selfcheck_all.sh`) it takes facts back in WITHDRAWNCOUNT functions;
+  INTERFACE.md section 8 says why.
 - **Stack parameters, compiled (`fd-pipeline/tests/stack_params.rs`).** The functions of
   `tests/fixtures/stack_params.c` (nine parameters of mixed widths; a byte and an int read of one
   slot; a parameter's address passed to a callee and a parameter written; a structure passed by

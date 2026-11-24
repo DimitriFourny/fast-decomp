@@ -23,15 +23,19 @@ the source did not have, but `v1` is still the value the function leaves in `rax
 structure member name misnames an access, the access itself (offset, width) stays exact, and an
 access your type does not describe exactly prints raw. In particular a likely `void` never hides
 a computation: a function that computes a value for its result register (a loop summing into
-`xmm0`) keeps it as its result even when no caller reads it, and a guessed argument list shows
-every register a value was computed for. What a likely decision may leave out is a leftover
-(what a call left in `rax`, a constant, an unused load) or a lone second output of an
-instruction whose operands the text shows.
+`xmm0`) keeps it as its result even when no caller reads it. What a likely decision may leave out
+is a leftover (what a call left in `rax`, a constant, an unused load) or a lone second output of
+an instruction whose operands the text shows. Every text is checked for this as it is printed:
+when a likely result or a guessed argument list would leave a computation out, that decision is
+taken back (the call passes all its argument registers, the result is `rax` and `xmm0`), the
+header says so (`warning[likely-withdrawn]`, state `likely-withdrawn`), and the text is noisier
+but leaves nothing out.
 
 A parameter list is *proven* only when it is complete: every parameter is read, and the function
 reads no other argument register. When it hands registers on to code whose parameters are not
 known (an indirect call), the header says `parameters at least these (an indirect call may also
-read rcx, ...)` and its callers' calls are marked `/* likely */`.
+read rcx, ...)`; its callers print its parameters only. When every direct caller sets such a
+register for the call, the register becomes a `likely` parameter, which the callers print.
 
 Where the analysis does not understand something, the text says so instead of guessing
 ([markers](reading-output.md#markers-what-is-not-proven-is-visible)): `__unknown(...)` for an
@@ -75,7 +79,7 @@ and records what it does (stores, calls with their arguments, the return).
 | Summaries | the structural check of the summary a function publishes for its callers | `selfcheck`, `--verify` |
 | Structuring | the region tree that decides the printed control flow represents exactly the function's control-flow graph | **every run**: a tree that fails is never printed; the function falls back to a simpler form and is reported as an internal error |
 | The C text's statements | the statement tree (AST) the text is printed from, run against the IR on random states; every access the text prints through a stack variable stays inside it, and a stack parameter is a scalar | `selfcheck`, `--verify` |
-| Likely facts | the computations the text prints are those it prints with the likely facts taken back (a likely `void` returning its candidate registers, a guessed argument list showing the whole snapshot), up to leftovers and lone second outputs | `selfcheck`, `--verify` |
+| Likely facts | the computations the text prints are those it prints with the likely facts taken back (a likely `void` returning its candidate registers, a guessed argument list showing every argument register), up to leftovers and lone second outputs | **every run**, on the text just printed: a failing decision is taken back and the function printed again (state `likely-withdrawn`); the reference check also under `selfcheck`, `--verify` |
 | The printer | generated functions printed as C, compiled with gcc against `fd_prelude.h` and run against the IR on random inputs: integer, float and 128-bit lane operations, memory accesses; not the 256-bit AVX values (their helpers are not defined); and real functions with parameters on the stack (both ABIs), compiled and run against their source | test suite only (`fd-emit`'s `tests/compile.rs`, `fd-pipeline`'s `tests/stack_params.rs`) |
 
 `fast-decomp selfcheck BIN` runs the per-function checks (verifier, simplification, stack
@@ -93,10 +97,11 @@ doing so (INTERFACE.md and EMIT.md have the details):
 
 | Heuristic | What it could hide | What prevents it |
 | --- | --- | --- |
-| Return demand, the leftover rule (a `likely` `void`) | the computation of the result | a `void` that would leave a computation chain out is refused; checked by the likely-facts check |
+| Return demand, the leftover rule (a `likely` `void`) | the computation of the result | a `void` that would leave a computation chain out is refused; and the likely-facts check of every text takes back any likely decision that still hides one |
 | The `rax`/`xmm0` choice | the other register's computation | the register holding the computation is chosen; both are printed (`__regs_t`) when both hold one |
 | A `likely` result width (`uint8_t f()`) | what the rest of the register holds | a width that would leave out a computation in the rest of the register is not taken (found on node) |
-| Guessed argument lists (indirect calls, virtual calls, callees whose list is incomplete) | arguments computed for the call | a slot that holds a value computed for the call is printed, merged or not, also on Win64 where the vector register of a position holds it |
+| Guessed argument lists (indirect calls, virtual calls, calls in the caller's own call cycle) | arguments computed for the call | the likely-facts check of every text: a list that leaves such a computation out is taken back to the argument registers |
+| Calls of a callee whose list is incomplete ("at least these") | arguments computed for the call | the callee's parameters only are printed (the registers callers merely set were no argument at 511 of 535 SQLite call sites); a computation left out is the likely-facts check's to catch, as above |
 | Passed-on parameters | nothing (they add arguments) | |
 | Types, structures, class flow, kind demand, names from strings | nothing: names and types only; every conversion prints exactly | the typed and untyped texts are compiled and run against each other (`fd-pipeline/tests/types.rs`) |
 | A project's asserted signature | an asserted `void` hides the code's result | not prevented: an asserted fact is your statement (the header notes it when the value is proven) |

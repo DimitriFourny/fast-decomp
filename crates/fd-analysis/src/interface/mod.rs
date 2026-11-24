@@ -466,6 +466,9 @@ pub struct CallArgs {
     /// looks like this, and so does a constant still there from `rep stos`). Return demand
     /// counts such a call as setting the slot when another direct call sets it.
     pub extra_constant: u16,
+    /// The callee's list is "at least these" (`ParamShape::extra`): it may read argument
+    /// registers this call does not print.
+    pub open: bool,
 }
 
 /// What a caller does with one result register of a callee after the call, strongest last.

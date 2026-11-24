@@ -391,7 +391,7 @@ A summary line goes to standard error:
 <!-- output-corpus: fast-decomp export "$FD_CORPUS/bin/sqlite-gcc-O2" --out sqlite-export 2>&1 -->
 ```
 $ fast-decomp export bin/sqlite-gcc-O2 --out sqlite-export
-fast-decomp: 1646 functions in ... s (... functions/s), 12686608 bytes written, peak RSS ... MB; 0 internal errors, 0 verify failures, 0 size cut-offs
+fast-decomp: 1646 functions in ... s (... functions/s), 12686608 bytes written, peak RSS ... MB; 0 internal errors, 0 verify failures, 0 size cut-offs, 0 with likely facts withdrawn
 ```
 
 The files are byte-identical for any `--jobs`.
@@ -533,7 +533,7 @@ resident memory in it) ([PERF.md](../internals/PERF.md)).
 ```
 $ fast-decomp bench bin/sqlite-gcc-O2 --jobs 6 --repeat 3
 bin/sqlite-gcc-O2
-functions 1646  (ok 1646, size-cutoff 0, verify-failed 0, internal-error 0)
+functions 1646  (ok 1646, size-cutoff 0, verify-failed 0, internal-error 0, likely-withdrawn 0)
 code 850670 bytes, 46340 blocks, 214508 machine instructions (214508 exact, 0 intrinsic, 0 unknown)
 IR instructions: 751149 lifted (3.50/insn), 667426 SSA (3.11), 483776 optimized (2.26), 443536 analyzed (2.07)
 ...
@@ -577,13 +577,14 @@ equivalence of the lifted and the optimized IR in the interpreter on `--seeds` r
 (default 4; V3); the frame-aware equivalence of the optimized and the analyzed IR (STACK.md
 section 9) on as many states; the region-tree verifier (which every run makes); the AST check of
 the emitter (EMIT.md section 7) on as many seeds. Prints each failing function with its
-diagnostics, then a summary and `PASS` or `FAIL`; exit code 1 on any failure or internal error.
+diagnostics (and, as `WITHDRAWN`, each function whose likely facts were taken back: a pass, its
+text checked), then a summary and `PASS` or `FAIL`; exit code 1 on any failure or internal error.
 `scripts/selfcheck_all.sh` runs it on every corpus binary (PIPELINE.md, "The routine check"). `--profile` adds the phase table
 of `bench --profile`, the checkers among the phases (`verify.ast`, `verify.stack`, ...).
 
 <!-- output-big: fast-decomp selfcheck "$FD_CORPUS/big/godot-win64.exe" --sample 20000 --jobs 6 -->
 ```
 $ fast-decomp selfcheck big/godot-win64.exe --sample 20000 --jobs 6
-selfcheck .../godot-win64.exe: 20000 functions checked (2753203 machine instructions), 20000 passed, 0 verify failures, 0 internal errors, 0 size cut-offs; ... s
+selfcheck .../godot-win64.exe: 20000 functions checked (2753203 machine instructions), 20000 passed (0 with likely facts withdrawn), 0 verify failures, 0 internal errors, 0 size cut-offs; ... s
 PASS
 ```

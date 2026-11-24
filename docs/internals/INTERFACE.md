@@ -241,27 +241,34 @@ position, then stack):
   (premise P1). The list is what the function's own code proves, not all its callee needs.
   `ParamShape::extra` carries those slots to the callers.
 
-A call of a callee whose list is "at least these" prints the callee's parameters (proven read)
-and, after them, the extra registers it *sets for the call* (`set_for_call`: no leftover, and a
-constant or a value computed in the call's block, not a merge, whose only use is this snapshot
-entry), from the first extra register of each sequence on and without a gap (Win64: positions,
-skipping those a parameter takes), and up to any extra register that holds a value computed only
-to be passed on (`merges_a_computation`; so that the text never leaves that computation out).
-Such a call is `likely`; one that sets no extra register is not (it passes on what the registers
-hold anyway, which its function's own header says: "at least these"). A merge in a register whose
-clobbered value the function reads elsewhere (`__clobbered_rsi`: gcc keeps a value there across a
-call whose callee preserves it in fact) is that kept value, no argument. The slots a call sets are
-recorded per call (`CallArgs::extra_passed`).
+A call of a callee whose list is "at least these" prints the callee's parameters (proven read),
+and no extra register: measured against the source (section 7, "Call sites against the source"),
+a register a call *sets for* such a callee (`set_for_call`: no leftover, and a constant set after
+a call that changes the register, or a value computed in the call's block, not a merge, whose only
+use is this snapshot entry) was an argument of the callee at 24 call sites of SQLite and none at
+511: what the caller left there for itself (`sqlite3Malloc(n)` with `n` also in `rdx`). The
+slots a call sets are recorded per call (`CallArgs::extra_passed`), and those it holds a constant
+in that `set_for_call` cannot place after a change of the register (`CallArgs::extra_constant`):
+the evidence of passed-on parameters. A computation the call's registers hold that the text would
+leave out is the text's check to catch (`fd_emit::check_likely_lowered`, EMIT.md section 9): the
+call's list is then taken back to its argument registers.
 
 **Passed-on parameters** (`demand::passed_on_params`, PIPELINE.md "Return demand"): after the
 bottom-up pass, an extra slot of a function becomes a `likely` parameter when every direct call or
-tail call of it (at least two) sets it, taken in the ABI's order from the first integer slot after
-the printed parameters (Win64: positions), without a gap. The function is processed again with
+tail call of it (at least two) sets it or holds a constant in it, and one of them at least sets
+it, taken in the ABI's order from the first integer slot after the printed parameters (Win64:
+positions), without a gap. A constant counts as set only after a call that changes the register
+(`set_again`): the IR keeps one instruction per constant, placed at its first use, so a caller's
+own `xor ecx, ecx` before its first call cannot be told from a constant `rep stos` leaves in
+`rcx`; such a call is not evidence on its own. The function is processed again with
 `InterfaceContext::extra_params`: the slots are `likely` parameters, and its call of an unknown
-callee passes their entry values on (the prepared-prefix rule counts them as prepared). Measured
-below (section 7, "Passed-on parameters"). Example: `btreeGetPage(pBt, pgno, ppPage, flags)`,
-whose `flags` goes on in `ecx` to `pPager->xGet(...)`: `a3@rcx (likely)`, the indirect call
-prints four arguments, and `btreeDropTable`'s three calls print their `0`.
+callee passes their entry values on (the prepared-prefix rule counts them as prepared). Its
+callers are processed again too, with its summary carrying the new parameters
+(`Callees::overrides`), so that they print them. Measured below (section 7, "Passed-on
+parameters"). Example: `btreeGetPage(pBt, pgno, ppPage, flags)`, whose `flags` goes on in `ecx`
+to `pPager->xGet(...)` (13 of its 15 callers set `ecx` after a call, two with `xor ecx, ecx`
+before any): `a3@rcx (likely)`, the indirect call prints four arguments, and `btreeDropTable`'s
+three calls print their `0` (`/* likely */`).
 
 **Variadic definitions.** System V: every integer argument register from slot `k` on stored, as
 its entry value, at consecutive 8-byte offsets of one frame area whose address is used as a value
@@ -275,9 +282,9 @@ without taking the area's address is not variadic.
 
 | Callee | Arguments | Evidence |
 | --- | --- | --- |
-| summary | the callee's parameter list, values from the snapshot (`None` when the callee does not read an unused parameter) and from the prepared stack arguments (`FrameInfo::stack_args`); when the callee's list is "at least these", the extra registers this call sets for it (above) | the summary's; `likely` when the callee's list is not complete |
+| summary | the callee's parameter list, values from the snapshot (`None` when the callee does not read an unused parameter) and from the prepared stack arguments (`FrameInfo::stack_args`) | the summary's |
 | prototype | the fixed parameters (with names); variadic: the arguments the constant format describes, placed by class (System V integer / vector sequences, Win64 positions with a `double` in the integer register), else the prepared prefix | proven (identity) / likely (name only, or prefix) |
-| unknown (indirect, own cycle, no prototype) | open-decomp's prepared prefix: argument slots in order, a slot counts when prepared, the list ends at the last prepared one, unprepared slots inside it are passed-on parameters; stack arguments only after a full register prefix. A slot also counts when a value computed only to be passed on reaches it through a merge (`merges_a_computation`: a pure operation used once or only by edges), so that the text does not leave that computation out (clang's `sqlite3DropTable`: `code` of `sqlite3AuthCheck(pParse, code, ...)` merged with a leftover); and a passed-on parameter of the function (`extra_params`) still in its register | likely |
+| unknown (indirect, own cycle, no prototype) | open-decomp's prepared prefix: argument slots in order, a slot counts when prepared, the list ends at the last prepared one, unprepared slots inside it are passed-on parameters; stack arguments only after a full register prefix; a passed-on parameter of the function (`extra_params`) still in its register counts as prepared. A computation a leftover merge leaves out of the list is the text's check to catch (EMIT.md section 9: the list is taken back to the argument registers; clang's `selectCheckOnClausesExpr`, a loop counter merged into `r9` before `sqlite3ErrorMsg`) | likely |
 
 *Prepared stores.* A stack argument claims the store `FrameInfo` found for it; `store_removable`
 says the emitter may leave the store out of the statement list (it stays in the IR): the slot has

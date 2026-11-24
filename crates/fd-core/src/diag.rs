@@ -47,8 +47,8 @@ pub enum DiagCode {
     /// leaves it, a conditional jump inside a block, a block end that does not match its last
     /// instruction): the lifter follows the bytes and ends the block with an unresolved jump.
     GraphMismatch,
-    /// The `likely` facts would have left a computation out of a function's text: it is printed
-    /// from its proven facts only.
+    /// The `likely` facts would have left a computation out of a function's text: the decisions
+    /// that led to it are taken back.
     LikelyWithdrawn,
     /// A broken internal invariant: a bug in fast-decomp, never an accepted state.
     Internal,

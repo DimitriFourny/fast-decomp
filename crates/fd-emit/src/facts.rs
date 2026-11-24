@@ -133,6 +133,10 @@ pub struct CallFact<'a> {
     /// that is used still prints, as an explicit output.
     pub results: &'a [RegId],
     pub likely: bool,
+    /// The callee's parameter list is incomplete ("at least these"): it may read argument
+    /// registers the list leaves out, which the text does not print. Not marked in the text;
+    /// the likely-facts check treats the list as a decision (`check::check_likely`).
+    pub open: bool,
     /// Arguments whose value was not found (a location the function does not write before the
     /// call): each is inserted into the printed list at its position, as `__unset(rcx)`.
     pub unset: &'a [UnsetArg],

@@ -34,7 +34,7 @@ use fd_ir::{Inst, RegId};
 
 /// Per call: the call, its ranges in `args`, `results`, `unset`, `stores` and `narrow`, likely,
 /// and what it is as a virtual call.
-type CallRanges = (Inst, [(u32, u32); 5], bool, Option<VcallFact>, Option<u32>);
+type CallRanges = (Inst, [(u32, u32); 5], [bool; 2], Option<VcallFact>, Option<u32>);
 
 /// Per structure: its name's range in `names`, its fields' range in `fields`, its class, and
 /// the spelling of a pointer to it when it is no structure (a project's `const char *`).
@@ -361,7 +361,7 @@ impl FactBuffers {
                 (Some(target), Some(cx)) => cx.types.this_class(cx.index, target.0).map(|c| c.0),
                 _ => None,
             };
-            self.calls.push((call.call, ranges, likely, vcall, this_cast));
+            self.calls.push((call.call, ranges, [likely, call.open], vcall, this_cast));
         }
         self.copy_calls(copies);
         self.calls.sort_unstable_by_key(|c| c.0);
@@ -849,12 +849,13 @@ impl FactBuffers {
         fn range<T>(list: &[T], (start, len): (u32, u32)) -> &[T] {
             list.get(start as usize..(start + len) as usize).unwrap_or(&[])
         }
-        for &(call, [args, results, unset, stores, narrow], likely, vcall, this_cast) in &self.calls {
+        for &(call, [args, results, unset, stores, narrow], [likely, open], vcall, this_cast) in &self.calls {
             calls.push(CallFact {
                 call,
                 args: range(&self.args, args),
                 results: range(&self.results, results),
                 likely,
+                open,
                 unset: range(&self.unset, unset),
                 removable_stores: range(&self.stores, stores),
                 narrow: range(&self.narrow, narrow),

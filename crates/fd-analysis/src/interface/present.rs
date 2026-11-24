@@ -531,6 +531,7 @@ fn call_args(
     let mut likely_slots = RegSet::EMPTY;
     let mut extra_passed = 0u16;
     let mut extra_constant = 0u16;
+    let mut open = false;
     let mut evidence;
     let mut variadic_from = None;
     let kind;
@@ -572,6 +573,7 @@ fn call_args(
                     }
                 }
             }
+            open = extra != 0;
             if extra != 0 {
                 // The registers this call sets for the callee beyond its list: not printed
                 // (measured against the source on SQLite, a register the call sets was an
@@ -754,6 +756,7 @@ fn call_args(
         result_use: [ResultUse::None; 2],
         extra_passed,
         extra_constant,
+        open,
     });
     (semantic, likely_slots)
 }
