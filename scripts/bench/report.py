@@ -155,7 +155,8 @@ def collect(out, name):
         with open(lat) as f:
             next(f)
             res["fd_latency_ms"] = quantiles([float(l.split("\t")[1]) for l in f])
-    sample = os.path.join(base, "ghidra-1", "out", "sample.tsv")
+    finished = [d for d in sorted(glob.glob(os.path.join(base, "ghidra-[0-9]*"))) if os.path.exists(os.path.join(d, "out", "meta.json"))]
+    sample = os.path.join(finished[0] if finished else os.path.join(base, "ghidra-1"), "out", "sample.tsv")
     if os.path.exists(sample):
         with open(sample) as f:
             next(f)

@@ -63,7 +63,8 @@ def main():
         for _k, a, line in sites[:args.count]:
             print(f"SITE {a:#x} {fd[a]['name']}  [{files[a][0]}:{files[a][1]}]\n     {line}")
     else:
-        gh = read_ghidra(os.path.join(base, "ghidra-1" if os.path.exists(os.path.join(base, "ghidra-1", "out", "meta.json")) else "ghidra-2", "out"))
+        run = next(f"ghidra-{k}" for k in range(1, 10) if os.path.exists(os.path.join(base, f"ghidra-{k}", "out", "meta.json")))
+        gh = read_ghidra(os.path.join(base, run, "out"))
         named = [a for a, r in gh.items() if r.get("kind") == "class" and not r["namespace"].startswith("<EXTERNAL>")]
         funcs = sorted(named, key=lambda a: key(args.seed, hex(a)))[:args.count]
         sites = []

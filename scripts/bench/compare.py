@@ -418,12 +418,15 @@ def main():
     ap.add_argument("--corpus", default=os.environ.get("FD_CORPUS"))
     ap.add_argument("--examples", type=int, default=12)
     ap.add_argument("--seed", default="fdbench-classify")
-    ap.add_argument("--ghidra-run", default="ghidra-1", help="the Ghidra run to compare (a variant: ghidra-paramid-1)")
+    ap.add_argument("--ghidra-run", help="the Ghidra run to compare (default: the first that finished; a variant: ghidra-paramid-1)")
     args = ap.parse_args()
     base = os.path.join(args.out, args.name)
     fd = read_fd(os.path.join(base, "fd-1", "export"))
+    suffix = "-" + args.ghidra_run if args.ghidra_run else ""
+    if not args.ghidra_run:
+        args.ghidra_run = next(f"ghidra-{k}" for k in range(1, 10)
+                               if os.path.exists(os.path.join(base, f"ghidra-{k}", "out", "meta.json")))
     gh = read_ghidra(os.path.join(base, args.ghidra_run, "out"))
-    suffix = "" if args.ghidra_run == "ghidra-1" else "-" + args.ghidra_run
     fd_starts = set(fd)
     gh_starts = ghidra_starts(gh)
     res = {"name": args.name}
