@@ -4,7 +4,7 @@ peak memory of the whole process tree, read from the cgroup the command runs in.
 
 usage: measure.py --json OUT.json [--log LOG] [--limit SECONDS] -- COMMAND...
 
-Run it inside its own cgroup (`systemd-run --user --scope`, which `fd-work/tools/heavy` does), so
+Run it inside its own cgroup (`systemd-run --user --scope`, as run.py does), so
 that the cgroup holds this script and the command's tree only. It records:
 
 - `start_ms`, `end_ms` (ms since the epoch), `wall_s`, `exit` (the exit code, or `-SIGNAL`),

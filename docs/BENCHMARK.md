@@ -7,7 +7,34 @@ is, and what was not measured. Every number comes from the runs described here, 
 2026-11-24; the raw results are summarised in [benchmark-results.json](benchmark-results.json),
 and [Reproduce](#reproduce) gives the commands.
 
-@@SUMMARY@@
+## Summary
+
+| Input | Ghidra 12.2: wall time to every function's text, peak memory, functions with text | fast-decomp: the same |
+| --- | --- | --- |
+| SQLite (gcc -O2, ELF, stripped) | 94 s, 1.9 GB, 1,077 | 0.37 s, 98 MB, 1,646 |
+| Lua (gcc -O2, ELF, stripped) | 36 s, 1.7 GB, 567 | 0.13 s, 36 MB, 778 |
+| SQLite (mingw, PE) | 253 s, 5.0 GB, 2,162 (1 timed out) | 0.47 s, 104 MB, 2,188 |
+| OpenTTD 14.1 (MSVC, PE) | 27 min on one decompiler thread (six exceeded the 8 GB cap), 5.4 GB, 44,851 (6 timed out) | 6.6 s, 1.0 GB, 112,712 |
+| Godot 4.3 editor (mingw, PE) | no text: the analysis hit the 8 GB cap in one run and stopped on an internal error after 6 h 28 min in another | 26 s, 2.6 GB, 137,813 |
+
+- **Speed and memory**: fast-decomp is 248 to 540 times faster on the whole program, uses 5 to 50
+  times less memory, prints its first function after 0.35 s on SQLite and 22.6 s on Godot (Ghidra:
+  69 s and none), then answers per function with a median 14 to 23 times lower.
+- **Functions found**: on stripped ELF files fast-decomp finds 99.9 % of the symbol starts,
+  Ghidra 64 to 70 % (it misses functions reached only through pointers); on OpenTTD Ghidra
+  creates 44,857 functions, fast-decomp 112,712 (most of the difference: small leaf functions).
+- **Signatures and C++**: fast-decomp has more parameter counts right (96.9 % against 95.3 % on
+  SQLite, 98.4 % against 92.5 % on Lua) and recovers classes, methods and virtual calls from the
+  RTTI and vtables (6,875 functions of OpenTTD attributed to a class, Ghidra none of OpenTTD's
+  own).
+- **Where Ghidra is better**: in 30 functions read against their source fast-decomp printed 6
+  wrong statements in 2 functions that Ghidra printed right (Ghidra: 9 in 9, all missing call
+  arguments); its text is shorter (fast-decomp has up to 37 % more lines and up to 2.9 times the
+  casts), it prints fewer values for `void` functions, it names library functions by their bytes,
+  and it does much that fast-decomp does not do at all (other architectures, x87 and AVX-512, a
+  GUI and a debugger, type libraries). The details are in [Where Ghidra is
+  better](#where-ghidra-is-better).
+- **Not measured**: readability judged by people or models.
 
 ## What was compared
 
@@ -36,17 +63,18 @@ neither tool found one (Ghidra: `Skipping PDB processing: failed to locate PDB f
 | OpenTTD | `big/openttd-msvc.exe` (OpenTTD 14.1, MSVC, official release) | the file | 15,112,712 | `d8ef27fb…fd23434` |
 | Godot | `big/godot-win64.exe` (Godot 4.3 editor, mingw, official release) | the file | 132,918,392 | `b554ba80…ee32f` |
 
-The full SHA-256 of each file is in the results file. `node` (the brief's last, optional input)
-was not run: the time went to the large inputs' repeated Ghidra runs.
+The full SHA-256 of each file is in the results file.
 
 **The Ghidra lane** (`scripts/bench/run.py ghidra`): `analyzeHeadless PROJECT fdbench -import
 FILE -preScript FdBenchMark.java ... -postScript FdBenchDecompile.java ... -deleteProject`, with
 default auto-analysis (no analyzer switched on or off, no analysis timeout). The options set, all
 of them:
 
-- `GHIDRA_HEADLESS_MAXMEM=5G`: the Java heap. Ghidra's default for headless runs is 2 GB; 5 GB
-  leaves room in the 8 GB memory cap for the JVM's own memory and six native decompiler
-  processes. One labelled run (below) uses the 2 GB default.
+- `GHIDRA_HEADLESS_MAXMEM=5G` on the small inputs, `3G` on OpenTTD and Godot: the Java heap.
+  Ghidra's default for headless runs is 2 GB; the heap was set so that the JVM and the native
+  decompiler processes fit in the 8 GB cap, and lowered to 3 GB after the first OpenTTD and Godot
+  runs were killed by the cap (measure 1 lists every run). One labelled run on SQLite uses the
+  2 GB default.
 - `GHIDRA_HEADLESS_JAVA_OPTIONS=-Djava.io.tmpdir=RUN/tmp`: temporary files beside the run.
 - The run is in its own cgroup with an 8 GB memory cap and no swap
   (`systemd-run --user --scope -p MemoryMax=8G -p MemorySwapMax=0`) and a wall-clock limit (2 h for
@@ -55,12 +83,14 @@ of them:
 `FdBenchMark.java` runs after the import and before the analysis and records the time.
 `FdBenchDecompile.java` runs after the analysis: it decompiles every function of the program
 (`FunctionManager.getFunctions(true)`) with Ghidra's parallel decompiler API
-(`ParallelDecompiler`, the API of Ghidra's own C/C++ exporter) on 6 threads, with default
+(`ParallelDecompiler`, the API of Ghidra's own C/C++ exporter) on 6 threads (1 in the OpenTTD
+run that finished, after 6 and 3 exceeded the cap), with default
 decompiler options (`DecompileOptions` read from the program) and the default per-function
 timeout (`getDefaultTimeout()`: 30 s); it writes each function's C and records, per function,
 its entry, its status (text, failed, timed out, with Ghidra's message) and the time of its
-`decompileFunction` call. Then, in the same warm JVM, it decompiles the sample of measure 2 on one
-thread. Functions Ghidra places in its `EXTERNAL` block (the imported symbols of an ELF file,
+`decompileFunction` call. In the same JVM it decompiles the sample of measure 2 on one thread:
+after decompile-all on the small inputs, before it on OpenTTD and Godot (so that the sample
+exists even if decompile-all is stopped; its time is then not counted in the totals). Functions Ghidra places in its `EXTERNAL` block (the imported symbols of an ELF file,
 which are not code of the file) are decompiled but not counted below.
 
 **The fast-decomp lane** (`scripts/bench/run.py fd`): `fast-decomp export FILE --out DIR --jobs 6
@@ -100,7 +130,7 @@ Godot: one finished run each (the runs that did not finish are in the next table
 | | fast-decomp | 2,188 | 2,188 / 0 / 0 | 0.47 (0.47–0.50) | 0.03, 0.35, 0.02; 0.07 | 2.27 | 104 MB |
 | OpenTTD | Ghidra, 1 decompiler thread | 44,857 | 44,851 / 0 / 6 | 1,637 | 22.7, 584, 1,030 | 2,348 | 5,356 MB |
 | | fast-decomp | 112,712 | 112,712 / 0 / 0 | 6.6 | 0.36, 3.17, 0.22; 2.85 | 27.7 | 1,042 MB |
-| Godot | Ghidra | @@G_WP@@ |
+| Godot | Ghidra | no text | no function decompiled: the auto-analysis did not complete (below) | | import 42 s, then 6 h 28 min of analysis | 27,772 | 8,192 MB (the cap) |
 | | fast-decomp | 137,813 | 137,813 / 0 / 0 | 26.2 | 1.12, 17.7, 1.6; 5.8 | 131 | 2,571 MB |
 
 fast-decomp's phases are from `bench --json` (its own phase timers: discovery; the function phase
@@ -121,7 +151,8 @@ killed by the 8 GB cap on both large programs:
 | OpenTTD 2 | 5 GB | 3 | analysis finished (569 s); killed by the cap in decompile-all |
 | OpenTTD 3 | 3 GB | 6 | analysis finished (564 s); killed by the cap 35 s into decompile-all, after starting 921 functions |
 | OpenTTD 4 | 3 GB | 1 | finished (the row above) |
-@@G_ATTEMPTS@@
+| Godot 1 | 5 GB | 6 | killed by the cap 18 minutes into the auto-analysis |
+| Godot 2 | 3 GB | 6 | the auto-analysis ran for 6 h 28 min (1.2 cores busy on average), then Ghidra stopped with `ERROR REPORT: Can't checkpoint with locked buffers (1 locks found)` (an `AssertException` when the analysis transaction ended) and `Import failed`; the post-script never ran, no function was decompiled |
 
 The memory record of OpenTTD 3 (`measure-memory.tsv`, every 2 s) shows why: during the analysis
 the JVM held 2.5–2.9 GB; when decompile-all started, each of the six native `decompile`
@@ -130,6 +161,15 @@ With one thread the single decompiler process reached 2.35 GB at most, the JVM 2
 run's anonymous memory 4.9 GB. Ghidra's default heap for headless runs
 is 2 GB: on SQLite a run with it took 92.0 s (94.3 s with 5 GB) and peaked at 1,373 MB instead of
 1,932 MB; the heap changes Ghidra's memory, not its speed.
+
+On Godot the first run's cap was reached during the analysis, while the native decompilers of
+the "Decompiler Switch Analysis" ran beside the JVM; in the second, the anonymous memory peaked
+at 7.4 GB 19 minutes in, then stayed between 2 and 3.5 GB; for at least 2.5 of the last hours a
+thread dump showed the "Non-Returning Functions - Discovered" analyzer repairing code flow
+(`ClearFlowAndRepairCmd`). A third run would have needed more than the 3.5 hours left of the
+10-hour limit: none was made. So Ghidra produced no text for Godot on this machine, and Godot is
+missing from the Ghidra side of measures 2 to 6; its example in measure 8 comes from a separate
+run without auto-analysis.
 
 **What is counted as Ghidra's functions** differs on the large inputs: Ghidra's auto-analysis
 created 44,857 functions on OpenTTD where fast-decomp found 112,712 (measure 3 says what the
@@ -157,12 +197,19 @@ trip.
 | `lua` (565) | 31.1 s | 0.11 / 0.11 s | 5.8 / 19.9 / 85.6 / 2,712 | 0.32 / 0.71 / 1.8 / 58.2 |
 | `sqlite-pe` | 219 s | 0.44 / 0.46 s | 9.7 / 64.5 / 958 / 9,975 | 0.43 / 1.6 / 10.2 / 33.6 |
 | OpenTTD | 608 s | 4.0 / 0.58 s (local) | 9.5 / 29.4 / 234 / 1,726 | 0.66 / 1.0 / 3.3 / 7.8 |
-| Godot | @@G_FIRST@@ | @@F_FIRST@@ | @@G_LAT@@ | @@F_LAT@@ |
+| Godot | none after 6 h 28 min | 22.6 / 2.9 s (local) | - | 1.3 / 2.5 / 9.1 / 22.5 (sample drawn from fast-decomp's entries alone) |
 
 The interactive gap is the large one: Ghidra's first text waits for the analysis of the whole
 program (68 s on SQLite, 10 minutes on OpenTTD); after that, a function takes milliseconds in
 both, with Ghidra's median 14 to 23 times fast-decomp's on the inputs of more than a thousand
 functions, and its slowest functions taking seconds.
+
+**Labelled variants** (one option changed from Ghidra's defaults; the tables above are the
+defaults). "Decompiler Parameter ID" is an analyzer that Ghidra 12.2 runs by default on the small
+PE input (90 s of its 217 s of analysis on `sqlite-pe`) but not on ELF files or on OpenTTD; turned
+on for the ELF inputs, it took SQLite from 94 s to 152 s (analysis 106 s instead of 59 s), Lua
+from 36 s to 43 s; its effect on the text is in measures 4 and 7. The 2 GB default heap on SQLite:
+92.0 s and 1,373 MB.
 
 ### 3. Function discovery
 
@@ -212,7 +259,7 @@ exclusive starts classified by hand (twelve per tool, or all when fewer):
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `sqlite-pe` | 2,188 | 2,163 | 2,159 | 29 | 4 |
 | OpenTTD | 112,712 | 44,857 | 44,775 | 67,937 | 82 |
-@@G_PE_ROW@@
+| Godot | 137,813 | no output | | | |
 
 | Input | Exclusive starts of | Sample classified by hand |
 | --- | --- | --- |
@@ -220,7 +267,6 @@ exclusive starts classified by hand (twelve per tool, or all when fewer):
 | | Ghidra (4) | 4 of 4: import thunks that fast-decomp did not list |
 | OpenTTD | fast-decomp (67,937) | 12 of 12: real code, small leaf functions of 1 to 5 instructions ending in `ret` (accessors, field stores) between `int3` padding. By how fast-decomp found them: 62,336 by its scan of the gaps between known functions (53,462 of them under 16 bytes), 2,842 from unwind records (`.pdata`), 1,703 from code references, 1,002 from pointers in data, 54 other |
 | | Ghidra (82) | 12 of 12: real code that fast-decomp prints inside another function: 7 five-byte `jmp` stubs that follow a function and that fast-decomp prints as that function's tail, 5 small functions reached by a jump that fast-decomp includes in the jumping function |
-@@G_PE_CLASS@@
 
 ### 4. Signatures against the source
 
@@ -265,7 +311,6 @@ is information to one reader and noise to another), and readability was not meas
 | `lua` | 481 | 28,063 / 22,840 | 212,949 / 170,310 | 969 / 994 | 404 (84.0 %) / 343 (71.3 %) | 10,946 / 7,753 |
 | `sqlite-pe` | 2,087 | 228,423 / 213,917 | 1,950,278 / 1,710,039 | 4,719 / 5,871 | 1,451 (69.5 %) / 1,311 (62.8 %) | 105,759 / 91,525 |
 | OpenTTD | 44,465 | 1,681,240 / 1,609,350 | 12,534,410 / 11,189,039 | 12,217 / 13,559 | 41,449 (93.2 %) / 40,831 (91.8 %) | 671,226 / 413,070 |
-@@G_COUNTERS@@
 
 A cast is a parenthesised type (a C or tool type name, a `struct`, or anything with a `*`) before
 an operand. fast-decomp's text is longer (1.04 to 1.37 times the lines, 1.12 to 1.38 times the
@@ -274,26 +319,26 @@ tokens) and has more casts (1.2 to 2.9 times); Ghidra's has more `goto`s on ever
 Each tool's own artifacts, counted separately (occurrences, and in parentheses the functions that
 contain one):
 
-| Ghidra | `sqlite` | `lua` | `sqlite-pe` | OpenTTD |@@G_ART_H@@
-| --- | ---: | ---: | ---: | ---: |@@G_ART_S@@
-| `undefined1`...`undefined8` types | 11,649 (872) | 2,624 (389) | 22,107 (1,583) | 310,942 (36,136) |@@G_ART_1@@
-| `CONCAT`, `SUB`, `ZEXT`, `SEXT` | 356 | 68 | 1,825 | 15,570 |@@G_ART_2@@
-| `CARRY`/`SCARRY`/`SBORROW` | 6 (3) | 3 (3) | 183 (60) | 60 (20) |@@G_ART_3@@
-| `extraout_` / `unaff_` / `in_` variables | 155 / 0 / 38 | 21 / 0 / 20 | 2,534 / 31 / 417 | 433 / 386 / 5,213 |@@G_ART_4@@
-| `halt_baddata()` | 0 | 0 | 0 | 2 (1) |@@G_ART_5@@
-| warnings in comments (`/* WARNING`) | 160 (75) | 172 (92) | 366 (168) | 23,150 (12,400) |@@G_ART_6@@
-| calls through raw pointer arithmetic (`(**(code **)(...))(`) | 418 (137) | 18 (9) | 707 (227) | 8,159 (4,135) |@@G_ART_7@@
+| Ghidra | `sqlite` | `lua` | `sqlite-pe` | OpenTTD |
+| --- | ---: | ---: | ---: | ---: |
+| `undefined1`...`undefined8` types | 11,649 (872) | 2,624 (389) | 22,107 (1,583) | 310,942 (36,136) |
+| `CONCAT`, `SUB`, `ZEXT`, `SEXT` | 356 | 68 | 1,825 | 15,570 |
+| `CARRY`/`SCARRY`/`SBORROW` | 6 (3) | 3 (3) | 183 (60) | 60 (20) |
+| `extraout_` / `unaff_` / `in_` variables | 155 / 0 / 38 | 21 / 0 / 20 | 2,534 / 31 / 417 | 433 / 386 / 5,213 |
+| `halt_baddata()` | 0 | 0 | 0 | 2 (1) |
+| warnings in comments (`/* WARNING`) | 160 (75) | 172 (92) | 366 (168) | 23,150 (12,400) |
+| calls through raw pointer arithmetic (`(**(code **)(...))(`) | 418 (137) | 18 (9) | 707 (227) | 8,159 (4,135) |
 
-| fast-decomp | `sqlite` | `lua` | `sqlite-pe` | OpenTTD |@@F_ART_H@@
-| --- | ---: | ---: | ---: | ---: |@@F_ART_S@@
-| `__unknown(...)` (instructions without semantics: x87, MMX, AVX-512) | 0 | 11 (1) | 1,983 (41) | 16 (5) |@@F_ART_1@@
-| `__clobbered_*` reads | 2,622 (57) | 478 (14) | 869 (174) | 1,926 (787) |@@F_ART_2@@
-| `__unset(...)` arguments / `__undef*()` values | 210 / 4 | 60 / 5 | 642 / 0 | 4,949 / 95 |@@F_ART_3@@
-| `VCALL`/`VTCALL` (a slot of an unknown class) | 221 (63) | 0 | 326 (100) | 5,944 (2,653) |@@F_ART_4@@
-| `__indirect_jump(...)` (unresolved) | 0 | 5 (1) | 1 (1) | 79 (71) |@@F_ART_5@@
-| `/* likely */` marks | 2,647 (553) | 567 (188) | 4,667 (822) | 14,404 (7,530) |@@F_ART_6@@
-| calls through raw pointer arithmetic (`((fn_t)*(...))(`) | 397 (99) | 0 | 1,976 (329) | 964 (384) |@@F_ART_7@@
-| flat fallbacks (`state internal-error`) | 0 | 0 | 0 | 0 |@@F_ART_8@@
+| fast-decomp | `sqlite` | `lua` | `sqlite-pe` | OpenTTD |
+| --- | ---: | ---: | ---: | ---: |
+| `__unknown(...)` (instructions without semantics: x87, MMX, AVX-512) | 0 | 11 (1) | 1,983 (41) | 16 (5) |
+| `__clobbered_*` reads | 2,622 (57) | 478 (14) | 869 (174) | 1,926 (787) |
+| `__unset(...)` arguments / `__undef*()` values | 210 / 4 | 60 / 5 | 642 / 0 | 4,949 / 95 |
+| `VCALL`/`VTCALL` (a slot of an unknown class) | 221 (63) | 0 | 326 (100) | 5,944 (2,653) |
+| `__indirect_jump(...)` (unresolved) | 0 | 5 (1) | 1 (1) | 79 (71) |
+| `/* likely */` marks | 2,647 (553) | 567 (188) | 4,667 (822) | 14,404 (7,530) |
+| calls through raw pointer arithmetic (`((fn_t)*(...))(`) | 397 (99) | 0 | 1,976 (329) | 964 (384) |
+| flat fallbacks (`state internal-error`) | 0 | 0 | 0 | 0 |
 
 ### 6. C++ on the game binaries
 
@@ -312,11 +357,11 @@ whose `this` parameter has a class type (fast-decomp `struct C *this` for a clas
 
 | Count | OpenTTD: fast-decomp | OpenTTD: Ghidra | Godot: fast-decomp | Godot: Ghidra |
 | --- | ---: | ---: | ---: | ---: |
-| classes named | 1,133 | 1,267 | @@C_1@@ |
-| functions attributed to a class | 6,875 | 178 | @@C_2@@ |
-| virtual call sites through a named class or slot | 1,132 | 0 | @@C_3@@ |
-| virtual call sites through a slot number or raw pointer arithmetic | 6,267 | 6,493 | @@C_4@@ |
-| functions whose `this` has a class type | 5,858 | 157 | @@C_5@@ |
+| classes named | 1,133 | 1,267 | 8,518 | no output |
+| functions attributed to a class | 6,875 | 178 | 58,085 | no output |
+| virtual call sites through a named class or slot | 1,132 | 0 | 5,526 | no output |
+| virtual call sites through a slot number or raw pointer arithmetic | 6,267 | 6,493 | 30,968 | no output |
+| functions whose `this` has a class type | 5,858 | 157 | 49,162 | no output |
 
 On OpenTTD (MSVC), Ghidra's RTTI analyzer names 1,267 classes (namespaces holding the RTTI
 records and `vftable`s) but attributes no function of OpenTTD to them; its 178 class functions are
@@ -370,7 +415,7 @@ parameters to many functions (`FUN_00172780(param_1, ..., param_8, auStack_98, .
 ### 8. Three examples
 
 Chosen by rule from the samples above, not searched for: the first function of the measure-7
-sample; the function of the first virtual call site of the Godot hand-check sample; and, for a
+sample; the function of the first call site of the Godot hand-check sample; and, for a
 case where Ghidra's text is the better one, one of the two functions of the C++ test program's
 signature check where Ghidra's signature is right and fast-decomp's is not (`parse_positive` and
 `clamp_sum<double>`: the shorter one).
@@ -478,7 +523,92 @@ call `FUN_001169f0()` omits the argument `p` (one of the nine statements of meas
 fast-decomp names the fields by offset and width through a structure recovered from the accesses
 (`f0x28_32` is `nDb`), where Ghidra prints the pointer arithmetic.
 
-@@GODOT_EXAMPLE@@
+**A C++ method of Godot with a virtual call: `DisplayServer::global_menu_set_item_radio_checkable`**
+(the function of the first call site of the Godot hand-check sample). Source
+(`servers/display_server.cpp` at `4.3-stable`, MIT license, Copyright (c) 2014-present Godot
+Engine contributors, Juan Linietsky, Ariel Manzur):
+
+```cpp
+void DisplayServer::global_menu_set_item_radio_checkable(const String &p_menu_root, int p_idx, bool p_checkable) {
+	NativeMenu *nmenu = NativeMenu::get_singleton();
+	ERR_FAIL_NULL(nmenu);
+	nmenu->set_item_radio_checkable(_get_rid_from_name(nmenu, p_menu_root), p_idx, p_checkable);
+}
+
+RID DisplayServer::_get_rid_from_name(NativeMenu *p_nmenu, const String &p_menu_root) const {
+	if (p_menu_root == "_main") {
+		return p_nmenu->get_system_menu(NativeMenu::MAIN_MENU_ID);
+	} else if (p_menu_root == "_apple") {
+	...
+```
+
+fast-decomp (`godot-win64.exe`, the export; the comment header is cut):
+
+```c
+// 0x143565880 DisplayServer__global_menu_set_item_radio_checkable (212 bytes)
+// likely: parameter a3, a4 (heuristic)
+void DisplayServer__global_menu_set_item_radio_checkable(struct DisplayServer *this, void *a2, uint32_t a3, uint8_t a4)
+{
+    struct NativeMenu *v1;
+    uint64_t v2, v3;
+    uint64_t local_40;
+
+    v1 = (struct NativeMenu *)*(uint64_u *)&g_147e084a8;
+    if (v1 == NULL) {
+        sub_1447a7540("global_menu_set_item_radio_checkable", "servers/display_server.cpp", 285, "Parameter \"nmenu\" is null.", &g_147088854, 0, 0);
+        return;
+    }
+    v2 = (uint64_t)v1->vt->vf85_set_item_radio_checkable;
+    if ((uint8_t)sub_1447b1100(a2, "_main") == 0) {
+        v3 = sub_143563650(this, v1, a2);
+    } else {
+        v3 = v1->vt->vf40_get_system_menu(v1, 1) /* likely */;
+    }
+    local_40 = v3;
+    ((fn_t)v2)(v1, &local_40, a3, a4) /* likely */;
+    return;
+}
+```
+
+Ghidra 12.2 produced no text for Godot after its auto-analysis (measure 1). This is its text of
+the same function from a separate run that imports the file without auto-analysis
+(`run.py ghidra-one godot 0x143565880`: `analyzeHeadless ... -noanalysis` and a post-script
+that creates the function and decompiles it with default options; 49 s, 1.9 GB):
+
+```c
+void FUN_143565880(undefined8 param_1,undefined8 param_2,undefined4 param_3,undefined1 param_4)
+
+{
+  code *pcVar1;
+  longlong *plVar2;
+  char cVar3;
+  undefined8 auStack_40 [2];
+  
+  plVar2 = plRam0000000147e084a8;
+  if (plRam0000000147e084a8 == (longlong *)0x0) {
+    FUN_1447a7540(&UNK_14708aca8,&UNK_14708897d,0x11d,&UNK_14708a859,&UNK_147088854,0,0);
+    return;
+  }
+  pcVar1 = *(code **)(*plRam0000000147e084a8 + 0x2a8);
+  cVar3 = FUN_1447b1100(param_2,&UNK_14708a889);
+  if (cVar3 == '\0') {
+    auStack_40[0] = FUN_143563650(param_1,plVar2,param_2);
+  }
+  else {
+    auStack_40[0] = (**(code **)(*plVar2 + 0x140))(plVar2,1);
+  }
+  (*pcVar1)(plVar2,auStack_40,param_3,param_4);
+  return;
+}
+```
+
+The two texts have the same statements. fast-decomp names the method and its class (from the
+error report's string and the vtable that holds it), types `this`, shows the strings, and prints
+both virtual calls through named slots of `NativeMenu`'s vtable (`vf85_set_item_radio_checkable`,
+`vf40_get_system_menu`); Ghidra, without analysis here, prints the strings as unknown addresses
+and the virtual calls as offsets into the table (`+ 0x2a8`, `+ 0x140`). This comparison is not
+fair to Ghidra's analysis, which did not complete; it shows what Ghidra prints for this binary on
+this machine.
 
 **Where Ghidra's text is the better one: `clamp_sum<double>` of the C++ test program.** Source
 (`small/cpp.cpp`, written for this project):
@@ -566,12 +696,12 @@ defect: its rule is that a `likely` fact changes names and types, never the comp
 
 - **Time, whole program**: 255 to 540 times less wall time on SQLite, Lua and SQLite's PE build
   (SQLite 0.37 s against 94 s; the PE build 0.47 s against 253 s), 248 times on OpenTTD (6.6 s
-  against 27 minutes, Ghidra on one decompiler thread); @@W_GODOT_TIME@@. CPU time: 85 to 240
+  against 27 minutes, Ghidra on one decompiler thread); on Godot 26 s, where Ghidra had not produced a text after 6.5 hours. CPU time: 85 to 240
   times less. (On the two test programs Ghidra's 13 s are mostly the JVM's start and the import.)
 - **Memory**: 98 MB against 1.9 GB on SQLite; 1.0 GB against 5.4 GB on OpenTTD. Ghidra needed
-  fewer decompiler threads than the six it was given to fit the 8 GB cap on OpenTTD@@W_GODOT_MEM@@.
+  fewer decompiler threads than the six it was given to fit the 8 GB cap on OpenTTD, and its analysis of Godot reached the cap twice.
 - **Time to the first function**: 0.35 s against 69 s on SQLite, 4.0 s (0.6 s one-shot, local)
-  against 10 minutes on OpenTTD@@W_GODOT_FIRST@@; then 14 to 23 times lower median latency per
+  against 10 minutes on OpenTTD; 22.6 s (2.9 s one-shot, local) on Godot, where Ghidra printed none; then 14 to 23 times lower median latency per
   function, and a worst case of 8 to 90 ms against 1.7 to 17 s.
 - **Functions found on stripped ELF files**: 99.9 % of SQLite's and Lua's non-`.cold` symbol
   starts against 63.8 % and 69.5 % for Ghidra, which misses functions reached only through
@@ -620,6 +750,8 @@ defect: its rule is that a `likely` fact changes names and types, never the comp
   debugger, type archives and scripting, and fast-decomp's projects.
 - Correctness beyond the 30 functions of measure 7.
 - Inputs with symbols or debug information.
+- `node`, the last and optional input of the plan: not run, the time went to the repeated Ghidra
+  runs on OpenTTD and Godot.
 
 ## Caveats
 
@@ -720,7 +852,8 @@ in 24 functions; the 64-bit ones are used as values.)
 
 All nine are calls printed without an argument the callee reads (the callee's own text, printed
 by Ghidra, has the parameter). Ghidra's auto-analysis of ELF files leaves the "Decompiler Parameter
-ID" analyzer off (it is on by default for PE files); the labelled variant below turns it on.
+ID" analyzer off (it ran by default on the small PE input, not on OpenTTD); the labelled variant
+turns it on.
 
 | Function | Source | Ghidra | fast-decomp |
 | --- | --- | --- | --- |

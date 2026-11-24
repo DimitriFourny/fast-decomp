@@ -1,0 +1,2765 @@
+{
+ "m": {
+  "input": "m.c test program (gcc -O2, ELF, stripped)",
+  "manifest": {
+   "source": "small/m-gcc-O2",
+   "how": "strip",
+   "file": "m-gcc-O2-stripped",
+   "sha256": "8f14a4b9ba22bdf461a7480d3c7153599c539b1d857d4c924dea32c6683ab6a6",
+   "bytes": 14512
+  },
+  "ghidra_runs": [
+   {
+    "wall_s": 16.086,
+    "exit": 0,
+    "timed_out": false,
+    "loadavg": [
+     "0.30",
+     "0.51",
+     "0.26"
+    ],
+    "process_cpu_s": 26.412,
+    "process_memory_peak_mb": 553,
+    "anon_peak_mb": 543,
+    "oom_kills": 0,
+    "jvm_import_s": 9.01,
+    "analysis_s": 4.66,
+    "decompile_all_s": 1.59,
+    "total_s": 15.26,
+    "first_text_s": 15.18,
+    "cpu_s": 25.7,
+    "memory_peak_mb": 550,
+    "functions": 45,
+    "status": {
+     "text": 45
+    },
+    "threads": 6,
+    "timeout_s": 30,
+    "max_heap_mb": 5120
+   },
+   {
+    "wall_s": 14.221,
+    "exit": 0,
+    "timed_out": false,
+    "loadavg": [
+     "0.48",
+     "0.54",
+     "0.27"
+    ],
+    "process_cpu_s": 21.652,
+    "process_memory_peak_mb": 449,
+    "anon_peak_mb": 441,
+    "oom_kills": 0,
+    "jvm_import_s": 7.58,
+    "analysis_s": 4.35,
+    "decompile_all_s": 1.51,
+    "total_s": 13.43,
+    "first_text_s": 13.37,
+    "cpu_s": 21.0,
+    "memory_peak_mb": 446,
+    "functions": 45,
+    "status": {
+     "text": 45
+    },
+    "threads": 6,
+    "timeout_s": 30,
+    "max_heap_mb": 5120
+   },
+   {
+    "wall_s": 14.15,
+    "exit": 0,
+    "timed_out": false,
+    "loadavg": [
+     "0.73",
+     "0.60",
+     "0.30"
+    ],
+    "process_cpu_s": 21.791,
+    "process_memory_peak_mb": 424,
+    "anon_peak_mb": 414,
+    "oom_kills": 0,
+    "jvm_import_s": 7.48,
+    "analysis_s": 4.31,
+    "decompile_all_s": 1.5,
+    "total_s": 13.29,
+    "first_text_s": 13.23,
+    "cpu_s": 21.1,
+    "memory_peak_mb": 422,
+    "functions": 45,
+    "status": {
+     "text": 45
+    },
+    "threads": 6,
+    "timeout_s": 30,
+    "max_heap_mb": 5120
+   }
+  ],
+  "ghidra_attempts": [
+   {
+    "run": "ghidra-1",
+    "heap": "5G",
+    "threads": 6,
+    "sample_first": false,
+    "outcome": "finished",
+    "analysis_s_log": 4,
+    "sampled": 31
+   },
+   {
+    "run": "ghidra-2",
+    "heap": "5G",
+    "threads": 6,
+    "sample_first": false,
+    "outcome": "finished",
+    "analysis_s_log": 4,
+    "sampled": 31
+   },
+   {
+    "run": "ghidra-3",
+    "heap": "5G",
+    "threads": 6,
+    "sample_first": false,
+    "outcome": "finished",
+    "analysis_s_log": 4,
+    "sampled": 31
+   }
+  ],
+  "fd_runs": [
+   {
+    "wall_s": 0.016,
+    "exit": 0,
+    "loadavg": [
+     "1.00",
+     "0.66",
+     "0.32"
+    ],
+    "cpu_s": 0.031,
+    "memory_peak_mb": 10.5,
+    "anon_peak_mb": 5.6
+   },
+   {
+    "wall_s": 0.012,
+    "exit": 0,
+    "loadavg": [
+     "1.00",
+     "0.66",
+     "0.32"
+    ],
+    "cpu_s": 0.027,
+    "memory_peak_mb": 10.1,
+    "anon_peak_mb": 5.6
+   },
+   {
+    "wall_s": 0.013,
+    "exit": 0,
+    "loadavg": [
+     "1.00",
+     "0.66",
+     "0.32"
+    ],
+    "cpu_s": 0.028,
+    "memory_peak_mb": 10.4,
+    "anon_peak_mb": 5.7
+   }
+  ],
+  "fd_phases_s": {
+   "load": 0.0,
+   "discover": 0.003,
+   "schedule": 0.0,
+   "names": 0.0,
+   "statics": 0.0,
+   "classes": 0.0,
+   "functions": 0.003,
+   "demand": 0.001,
+   "unify": 0.0,
+   "finish": 0.0,
+   "total": 0.007
+  },
+  "fd_bench": {
+   "functions": 33,
+   "states": {
+    "ok": 33,
+    "size-cutoff": 0,
+    "verify-failed": 0,
+    "internal-error": 0
+   },
+   "peak_rss_mb": 13,
+   "cpu_s": 0.01,
+   "c_gotos": 0,
+   "class_types": {
+    "vcalls": 0,
+    "printed_class": 0,
+    "printed_generic": 0,
+    "printed_resolved": 0,
+    "this_typed": 0
+   },
+   "classes": {
+    "classes": 0,
+    "with_rtti": 0,
+    "derived_names": 0
+   }
+  },
+  "fd_first": {
+   "address": "0x1550",
+   "oneshot_s": 0.016,
+   "oneshot_exact": true,
+   "serve_first_s": 0.013
+  },
+  "fd_latency_ms": {
+   "n": 31,
+   "median": 0.17,
+   "p90": 0.336,
+   "p99": 0.427,
+   "max": 0.427
+  },
+  "ghidra_latency_ms": {
+   "n": 31,
+   "median": 3.447,
+   "p90": 7.896,
+   "p99": 14.85,
+   "max": 14.85
+  },
+  "ghidra_latency_status": {
+   "text": 31
+  },
+  "compare": {
+   "name": "m",
+   "functions": {
+    "fd": 33,
+    "ghidra": 34,
+    "ghidra_external_block": 11,
+    "fd_text": 26,
+    "fd_states": {
+     "ok": 33
+    },
+    "ghidra_status": {
+     "text": 34
+    },
+    "ghidra_thunks": 9,
+    "both": 31,
+    "fd_only": 2,
+    "ghidra_only": 3
+   },
+   "discovery": {
+    "fd": {
+     "truth": 28,
+     "found": 26,
+     "missed": 2,
+     "extra": 0,
+     "plt_stubs": 7,
+     "extra_where": {},
+     "missed_how_reached": {
+      "called or jumped to directly": 1
+     },
+     "truth_cold": 1,
+     "found_without_cold": 26,
+     "missed_without_cold": 1
+    },
+    "ghidra": {
+     "truth": 28,
+     "found": 25,
+     "missed": 3,
+     "extra": 1,
+     "plt_stubs": 8,
+     "extra_where": {
+      "inside-symbol": 1
+     },
+     "missed_how_reached": {
+      "neither": 2
+     },
+     "truth_cold": 1,
+     "found_without_cold": 25,
+     "missed_without_cold": 2
+    },
+    "both_found": 24,
+    "fd_only_found": 2,
+    "ghidra_only_found": 1
+   },
+   "printed_both": 22,
+   "signatures": {
+    "compared": 16,
+    "fd_params_exact": 16,
+    "fd_void_right": 16,
+    "ghidra_params_exact": 16,
+    "ghidra_void_right": 16,
+    "params_both_exact": 16,
+    "params_fd_only_exact": 0,
+    "params_ghidra_only_exact": 0,
+    "void_both_right": 16,
+    "void_fd_only_right": 0,
+    "void_ghidra_only_right": 0
+   },
+   "counters": {
+    "functions": 22,
+    "fd": {
+     "lines": 394,
+     "tokens": 2444,
+     "goto": 0,
+     "casts": 128,
+     "unknown": 0,
+     "clobbered": 0,
+     "vcall_generic": 0,
+     "vcall_class": 0,
+     "indirect_jump": 0,
+     "undef": 0,
+     "unset": 1,
+     "likely_marks": 2,
+     "raw_pointer_calls": 0,
+     "named_pointer_calls": 2
+    },
+    "ghidra": {
+     "lines": 401,
+     "tokens": 2034,
+     "goto": 1,
+     "casts": 44,
+     "undefined_types": 35,
+     "CONCAT": 1,
+     "SUB": 0,
+     "ZEXT": 0,
+     "SEXT": 0,
+     "carry_borrow_ops": 0,
+     "extraout_vars": 0,
+     "unaff_vars": 0,
+     "in_vars": 0,
+     "halt_baddata": 0,
+     "warning_comments": 4,
+     "raw_pointer_calls": 0,
+     "named_pointer_calls": 1
+    },
+    "fd_functions_with": {
+     "lines": 22,
+     "tokens": 22,
+     "casts": 18,
+     "likely_marks": 2,
+     "named_pointer_calls": 2,
+     "unset": 1
+    },
+    "ghidra_functions_with": {
+     "lines": 22,
+     "tokens": 22,
+     "undefined_types": 4,
+     "warning_comments": 3,
+     "casts": 9,
+     "CONCAT": 1,
+     "goto": 1,
+     "named_pointer_calls": 1
+    },
+    "no_goto": {
+     "fd": 22,
+     "ghidra": 21
+    },
+    "fd_internal_error_functions": 0
+   }
+  },
+  "ghidra_variants": {}
+ },
+ "cpp": {
+  "input": "C++ test program (g++ -O2, ELF, stripped)",
+  "manifest": {
+   "source": "small/cpp-gcc-O2",
+   "how": "strip",
+   "file": "cpp-gcc-O2-stripped",
+   "sha256": "e9d2451c6ff1131222afe9ad2206c754cf3b9a15c1a8d97cc8a07c29491f8637",
+   "bytes": 23056
+  },
+  "ghidra_runs": [
+   {
+    "wall_s": 15.09,
+    "exit": 0,
+    "timed_out": false,
+    "loadavg": [
+     "1.00",
+     "0.67",
+     "0.32"
+    ],
+    "process_cpu_s": 24.549,
+    "process_memory_peak_mb": 506,
+    "anon_peak_mb": 494,
+    "oom_kills": 0,
+    "jvm_import_s": 7.6,
+    "analysis_s": 4.74,
+    "decompile_all_s": 1.72,
+    "total_s": 14.06,
+    "first_text_s": 13.81,
+    "cpu_s": 23.4,
+    "memory_peak_mb": 506,
+    "functions": 94,
+    "status": {
+     "text": 94
+    },
+    "threads": 6,
+    "timeout_s": 30,
+    "max_heap_mb": 5120
+   },
+   {
+    "wall_s": 14.773,
+    "exit": 0,
+    "timed_out": false,
+    "loadavg": [
+     "1.37",
+     "0.77",
+     "0.36"
+    ],
+    "process_cpu_s": 24.144,
+    "process_memory_peak_mb": 519,
+    "anon_peak_mb": 507,
+    "oom_kills": 0,
+    "jvm_import_s": 7.47,
+    "analysis_s": 4.66,
+    "decompile_all_s": 1.67,
+    "total_s": 13.8,
+    "first_text_s": 13.61,
+    "cpu_s": 23.1,
+    "memory_peak_mb": 510,
+    "functions": 94,
+    "status": {
+     "text": 94
+    },
+    "threads": 6,
+    "timeout_s": 30,
+    "max_heap_mb": 5120
+   },
+   {
+    "wall_s": 14.579,
+    "exit": 0,
+    "timed_out": false,
+    "loadavg": [
+     "1.35",
+     "0.79",
+     "0.38"
+    ],
+    "process_cpu_s": 24.32,
+    "process_memory_peak_mb": 494,
+    "anon_peak_mb": 481,
+    "oom_kills": 0,
+    "jvm_import_s": 7.28,
+    "analysis_s": 4.65,
+    "decompile_all_s": 1.64,
+    "total_s": 13.57,
+    "first_text_s": 13.38,
+    "cpu_s": 23.3,
+    "memory_peak_mb": 487,
+    "functions": 94,
+    "status": {
+     "text": 94
+    },
+    "threads": 6,
+    "timeout_s": 30,
+    "max_heap_mb": 5120
+   }
+  ],
+  "ghidra_attempts": [
+   {
+    "run": "ghidra-1",
+    "heap": "5G",
+    "threads": 6,
+    "sample_first": false,
+    "outcome": "finished",
+    "analysis_s_log": 4,
+    "sampled": 55
+   },
+   {
+    "run": "ghidra-2",
+    "heap": "5G",
+    "threads": 6,
+    "sample_first": false,
+    "outcome": "finished",
+    "analysis_s_log": 4,
+    "sampled": 55
+   },
+   {
+    "run": "ghidra-3",
+    "heap": "5G",
+    "threads": 6,
+    "sample_first": false,
+    "outcome": "finished",
+    "analysis_s_log": 4,
+    "sampled": 55
+   }
+  ],
+  "fd_runs": [
+   {
+    "wall_s": 0.025,
+    "exit": 0,
+    "loadavg": [
+     "1.48",
+     "0.85",
+     "0.40"
+    ],
+    "cpu_s": 0.054,
+    "memory_peak_mb": 12.6,
+    "anon_peak_mb": 5.7
+   },
+   {
+    "wall_s": 0.019,
+    "exit": 0,
+    "loadavg": [
+     "1.48",
+     "0.85",
+     "0.40"
+    ],
+    "cpu_s": 0.046,
+    "memory_peak_mb": 12.9,
+    "anon_peak_mb": 5.6
+   },
+   {
+    "wall_s": 0.029,
+    "exit": 0,
+    "loadavg": [
+     "1.48",
+     "0.85",
+     "0.40"
+    ],
+    "cpu_s": 0.061,
+    "memory_peak_mb": 12.6,
+    "anon_peak_mb": 5.7
+   }
+  ],
+  "fd_phases_s": {
+   "load": 0.0,
+   "discover": 0.004,
+   "schedule": 0.0,
+   "names": 0.0,
+   "statics": 0.0,
+   "classes": 0.0,
+   "functions": 0.007,
+   "demand": 0.002,
+   "unify": 0.0,
+   "finish": 0.0,
+   "total": 0.013
+  },
+  "fd_bench": {
+   "functions": 66,
+   "states": {
+    "ok": 66,
+    "size-cutoff": 0,
+    "verify-failed": 0,
+    "internal-error": 0
+   },
+   "peak_rss_mb": 15,
+   "cpu_s": 0.02,
+   "c_gotos": 53,
+   "class_types": {
+    "vcalls": 5,
+    "printed_class": 0,
+    "printed_generic": 5,
+    "printed_resolved": 0,
+    "this_typed": 4
+   },
+   "classes": {
+    "classes": 3,
+    "with_rtti": 3,
+    "derived_names": 8
+   }
+  },
+  "fd_first": {
+   "address": "0x2110",
+   "oneshot_s": 0.019,
+   "oneshot_exact": true,
+   "serve_first_s": 0.017
+  },
+  "fd_latency_ms": {
+   "n": 55,
+   "median": 0.117,
+   "p90": 0.376,
+   "p99": 3.598,
+   "max": 3.598
+  },
+  "ghidra_latency_ms": {
+   "n": 55,
+   "median": 2.726,
+   "p90": 10.185,
+   "p99": 103.959,
+   "max": 103.959
+  },
+  "ghidra_latency_status": {
+   "text": 55
+  },
+  "compare": {
+   "name": "cpp",
+   "functions": {
+    "fd": 66,
+    "ghidra": 58,
+    "ghidra_external_block": 36,
+    "fd_text": 36,
+    "fd_states": {
+     "ok": 66
+    },
+    "ghidra_status": {
+     "text": 58
+    },
+    "ghidra_thunks": 31,
+    "both": 55,
+    "fd_only": 11,
+    "ghidra_only": 3
+   },
+   "discovery": {
+    "fd": {
+     "truth": 37,
+     "found": 35,
+     "missed": 2,
+     "extra": 1,
+     "plt_stubs": 30,
+     "extra_where": {
+      "inside-symbol": 1
+     },
+     "missed_how_reached": {
+      "called or jumped to directly": 1
+     },
+     "truth_cold": 4,
+     "found_without_cold": 32,
+     "missed_without_cold": 1
+    },
+    "ghidra": {
+     "truth": 37,
+     "found": 26,
+     "missed": 11,
+     "extra": 1,
+     "plt_stubs": 31,
+     "extra_where": {
+      "inside-symbol": 1
+     },
+     "missed_how_reached": {
+      "neither": 1,
+      "address stored in data (pointer table)": 8
+     },
+     "truth_cold": 4,
+     "found_without_cold": 24,
+     "missed_without_cold": 9
+    },
+    "both_found": 25,
+    "fd_only_found": 10,
+    "ghidra_only_found": 1
+   },
+   "printed_both": 24,
+   "counters": {
+    "functions": 24,
+    "fd": {
+     "lines": 1338,
+     "tokens": 8350,
+     "goto": 56,
+     "casts": 415,
+     "unknown": 0,
+     "clobbered": 10,
+     "vcall_generic": 4,
+     "vcall_class": 0,
+     "indirect_jump": 0,
+     "undef": 0,
+     "unset": 1,
+     "likely_marks": 19,
+     "raw_pointer_calls": 0,
+     "named_pointer_calls": 1
+    },
+    "ghidra": {
+     "lines": 994,
+     "tokens": 6038,
+     "goto": 62,
+     "casts": 236,
+     "undefined_types": 50,
+     "CONCAT": 4,
+     "SUB": 1,
+     "ZEXT": 0,
+     "SEXT": 0,
+     "carry_borrow_ops": 1,
+     "extraout_vars": 0,
+     "unaff_vars": 0,
+     "in_vars": 2,
+     "halt_baddata": 0,
+     "warning_comments": 8,
+     "raw_pointer_calls": 4,
+     "named_pointer_calls": 0
+    },
+    "fd_functions_with": {
+     "lines": 24,
+     "tokens": 24,
+     "casts": 20,
+     "likely_marks": 12,
+     "named_pointer_calls": 1,
+     "vcall_generic": 4,
+     "unset": 1,
+     "goto": 3,
+     "clobbered": 1
+    },
+    "ghidra_functions_with": {
+     "lines": 24,
+     "tokens": 24,
+     "warning_comments": 6,
+     "casts": 17,
+     "undefined_types": 14,
+     "in_vars": 1,
+     "raw_pointer_calls": 4,
+     "goto": 5,
+     "CONCAT": 2,
+     "SUB": 1,
+     "carry_borrow_ops": 1
+    },
+    "no_goto": {
+     "fd": 21,
+     "ghidra": 19
+    },
+    "fd_internal_error_functions": 0
+   },
+   "cpp": {
+    "fd": {
+     "classes_named": 3,
+     "classes_total": 3,
+     "functions_in_class": 8,
+     "this_typed": 4,
+     "vcalls": {
+      "named": 0,
+      "slot": 5
+     }
+    },
+    "ghidra": {
+     "classes_named": 0,
+     "functions_in_class": 0,
+     "this_typed": 0,
+     "vcalls": {
+      "raw": 4,
+      "named": 0
+     }
+    }
+   }
+  },
+  "ghidra_variants": {
+   "ghidra-paramid-1": {
+    "run": {
+     "wall_s": 18.894,
+     "exit": 0,
+     "timed_out": false,
+     "loadavg": [
+      "1.86",
+      "2.07",
+      "2.18"
+     ],
+     "process_cpu_s": 30.703,
+     "process_memory_peak_mb": 507,
+     "anon_peak_mb": 494,
+     "oom_kills": 0,
+     "jvm_import_s": 9.5,
+     "analysis_s": 6.77,
+     "decompile_all_s": 1.65,
+     "total_s": 17.92,
+     "first_text_s": 17.71,
+     "cpu_s": 29.5,
+     "memory_peak_mb": 507,
+     "functions": 94,
+     "status": {
+      "text": 94
+     },
+     "threads": 6,
+     "timeout_s": 30,
+     "max_heap_mb": 5120
+    },
+    "compare": {
+     "name": "cpp",
+     "functions": {
+      "fd": 66,
+      "ghidra": 58,
+      "ghidra_external_block": 36,
+      "fd_text": 36,
+      "fd_states": {
+       "ok": 66
+      },
+      "ghidra_status": {
+       "text": 58
+      },
+      "ghidra_thunks": 31,
+      "both": 55,
+      "fd_only": 11,
+      "ghidra_only": 3
+     },
+     "discovery": {
+      "fd": {
+       "truth": 37,
+       "found": 35,
+       "missed": 2,
+       "extra": 1,
+       "plt_stubs": 30,
+       "extra_where": {
+        "inside-symbol": 1
+       },
+       "missed_how_reached": {
+        "called or jumped to directly": 1
+       },
+       "truth_cold": 4,
+       "found_without_cold": 32,
+       "missed_without_cold": 1
+      },
+      "ghidra": {
+       "truth": 37,
+       "found": 26,
+       "missed": 11,
+       "extra": 1,
+       "plt_stubs": 31,
+       "extra_where": {
+        "inside-symbol": 1
+       },
+       "missed_how_reached": {
+        "neither": 1,
+        "address stored in data (pointer table)": 8
+       },
+       "truth_cold": 4,
+       "found_without_cold": 24,
+       "missed_without_cold": 9
+      },
+      "both_found": 25,
+      "fd_only_found": 10,
+      "ghidra_only_found": 1
+     },
+     "printed_both": 24,
+     "counters": {
+      "functions": 24,
+      "fd": {
+       "lines": 1338,
+       "tokens": 8350,
+       "goto": 56,
+       "casts": 415,
+       "unknown": 0,
+       "clobbered": 10,
+       "vcall_generic": 4,
+       "vcall_class": 0,
+       "indirect_jump": 0,
+       "undef": 0,
+       "unset": 1,
+       "likely_marks": 19,
+       "raw_pointer_calls": 0,
+       "named_pointer_calls": 1
+      },
+      "ghidra": {
+       "lines": 999,
+       "tokens": 6215,
+       "goto": 62,
+       "casts": 271,
+       "undefined_types": 51,
+       "CONCAT": 4,
+       "SUB": 1,
+       "ZEXT": 0,
+       "SEXT": 0,
+       "carry_borrow_ops": 1,
+       "extraout_vars": 0,
+       "unaff_vars": 0,
+       "in_vars": 2,
+       "halt_baddata": 0,
+       "warning_comments": 8,
+       "raw_pointer_calls": 4,
+       "named_pointer_calls": 0
+      },
+      "fd_functions_with": {
+       "lines": 24,
+       "tokens": 24,
+       "casts": 20,
+       "likely_marks": 12,
+       "named_pointer_calls": 1,
+       "vcall_generic": 4,
+       "unset": 1,
+       "goto": 3,
+       "clobbered": 1
+      },
+      "ghidra_functions_with": {
+       "lines": 24,
+       "tokens": 24,
+       "warning_comments": 6,
+       "casts": 17,
+       "undefined_types": 12,
+       "in_vars": 1,
+       "raw_pointer_calls": 4,
+       "goto": 5,
+       "CONCAT": 2,
+       "SUB": 1,
+       "carry_borrow_ops": 1
+      },
+      "no_goto": {
+       "fd": 21,
+       "ghidra": 19
+      },
+      "fd_internal_error_functions": 0
+     },
+     "cpp": {
+      "fd": {
+       "classes_named": 3,
+       "classes_total": 3,
+       "functions_in_class": 8,
+       "this_typed": 4,
+       "vcalls": {
+        "named": 0,
+        "slot": 5
+       }
+      },
+      "ghidra": {
+       "classes_named": 0,
+       "functions_in_class": 0,
+       "this_typed": 0,
+       "vcalls": {
+        "raw": 4,
+        "named": 0
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ "sqlite": {
+  "input": "SQLite 3.54.1 (gcc -O2, ELF, stripped)",
+  "manifest": {
+   "source": "bin/sqlite-gcc-O2",
+   "how": "strip",
+   "file": "sqlite-gcc-O2-stripped",
+   "sha256": "bb7855a0894226973f3694f8bf914a2b3c3cb6d9aa33457d97e31201afa1a094",
+   "bytes": 1137840
+  },
+  "ghidra_runs": [
+   {
+    "wall_s": 163.182,
+    "exit": 0,
+    "timed_out": false,
+    "loadavg": [
+     "1.48",
+     "0.85",
+     "0.40"
+    ],
+    "process_cpu_s": 306.148,
+    "process_memory_peak_mb": 1932,
+    "anon_peak_mb": 1893,
+    "oom_kills": 0,
+    "jvm_import_s": 7.55,
+    "analysis_s": 61.7,
+    "decompile_all_s": 27.74,
+    "total_s": 97.0,
+    "first_text_s": 70.73,
+    "cpu_s": 237.6,
+    "memory_peak_mb": 1932,
+    "functions": 1145,
+    "status": {
+     "text": 1145
+    },
+    "threads": 6,
+    "timeout_s": 30,
+    "max_heap_mb": 5120
+   },
+   {
+    "wall_s": 158.873,
+    "exit": 0,
+    "timed_out": false,
+    "loadavg": [
+     "1.61",
+     "1.33",
+     "0.67"
+    ],
+    "process_cpu_s": 297.347,
+    "process_memory_peak_mb": 1974,
+    "anon_peak_mb": 1933,
+    "oom_kills": 0,
+    "jvm_import_s": 7.93,
+    "analysis_s": 59.29,
+    "decompile_all_s": 27.07,
+    "total_s": 94.3,
+    "first_text_s": 68.67,
+    "cpu_s": 229.9,
+    "memory_peak_mb": 1974,
+    "functions": 1145,
+    "status": {
+     "text": 1145
+    },
+    "threads": 6,
+    "timeout_s": 30,
+    "max_heap_mb": 5120
+   },
+   {
+    "wall_s": 161.717,
+    "exit": 0,
+    "timed_out": false,
+    "loadavg": [
+     "1.88",
+     "1.74",
+     "0.95"
+    ],
+    "process_cpu_s": 298.737,
+    "process_memory_peak_mb": 2033,
+    "anon_peak_mb": 1991,
+    "oom_kills": 0,
+    "jvm_import_s": 7.78,
+    "analysis_s": 61.9,
+    "decompile_all_s": 26.5,
+    "total_s": 96.18,
+    "first_text_s": 71.12,
+    "cpu_s": 230.8,
+    "memory_peak_mb": 2033,
+    "functions": 1145,
+    "status": {
+     "text": 1145
+    },
+    "threads": 6,
+    "timeout_s": 30,
+    "max_heap_mb": 5120
+   }
+  ],
+  "ghidra_attempts": [
+   {
+    "run": "ghidra-1",
+    "heap": "5G",
+    "threads": 6,
+    "sample_first": false,
+    "outcome": "finished",
+    "analysis_s_log": 61,
+    "sampled": 1000
+   },
+   {
+    "run": "ghidra-2",
+    "heap": "5G",
+    "threads": 6,
+    "sample_first": false,
+    "outcome": "finished",
+    "analysis_s_log": 59,
+    "sampled": 1000
+   },
+   {
+    "run": "ghidra-3",
+    "heap": "5G",
+    "threads": 6,
+    "sample_first": false,
+    "outcome": "finished",
+    "analysis_s_log": 61,
+    "sampled": 1000
+   }
+  ],
+  "fd_runs": [
+   {
+    "wall_s": 0.371,
+    "exit": 0,
+    "loadavg": [
+     "1.59",
+     "1.89",
+     "1.15"
+    ],
+    "cpu_s": 1.864,
+    "memory_peak_mb": 98.2,
+    "anon_peak_mb": 79.2
+   },
+   {
+    "wall_s": 0.367,
+    "exit": 0,
+    "loadavg": [
+     "1.59",
+     "1.89",
+     "1.15"
+    ],
+    "cpu_s": 1.767,
+    "memory_peak_mb": 99.6,
+    "anon_peak_mb": 80.0
+   },
+   {
+    "wall_s": 0.384,
+    "exit": 0,
+    "loadavg": [
+     "1.59",
+     "1.89",
+     "1.15"
+    ],
+    "cpu_s": 1.798,
+    "memory_peak_mb": 101.5,
+    "anon_peak_mb": 80.4
+   }
+  ],
+  "fd_phases_s": {
+   "load": 0.0,
+   "discover": 0.022,
+   "schedule": 0.0,
+   "names": 0.0,
+   "statics": 0.002,
+   "classes": 0.0,
+   "functions": 0.279,
+   "demand": 0.047,
+   "unify": 0.009,
+   "finish": 0.0,
+   "total": 0.314
+  },
+  "fd_bench": {
+   "functions": 1646,
+   "states": {
+    "ok": 1646,
+    "size-cutoff": 0,
+    "verify-failed": 0,
+    "internal-error": 0
+   },
+   "peak_rss_mb": 84,
+   "cpu_s": 1.56,
+   "c_gotos": 4119,
+   "class_types": {
+    "vcalls": 218,
+    "printed_class": 0,
+    "printed_generic": 228,
+    "printed_resolved": 0,
+    "this_typed": 0
+   },
+   "classes": {
+    "classes": 0,
+    "with_rtti": 0,
+    "derived_names": 0
+   }
+  },
+  "fd_first": {
+   "address": "0x4f6e0",
+   "oneshot_s": 0.336,
+   "oneshot_exact": true,
+   "serve_first_s": 0.347
+  },
+  "fd_latency_ms": {
+   "n": 1000,
+   "median": 0.561,
+   "p90": 2.001,
+   "p99": 16.555,
+   "max": 88.999
+  },
+  "ghidra_latency_ms": {
+   "n": 1000,
+   "median": 11.087,
+   "p90": 70.087,
+   "p99": 1128.192,
+   "max": 17474.729
+  },
+  "ghidra_latency_status": {
+   "text": 1000
+  },
+  "compare": {
+   "name": "sqlite",
+   "functions": {
+    "fd": 1646,
+    "ghidra": 1077,
+    "ghidra_external_block": 68,
+    "fd_text": 1604,
+    "fd_states": {
+     "ok": 1646
+    },
+    "ghidra_status": {
+     "text": 1077
+    },
+    "ghidra_thunks": 45,
+    "both": 1065,
+    "fd_only": 581,
+    "ghidra_only": 12
+   },
+   "discovery": {
+    "fd": {
+     "truth": 1637,
+     "found": 1604,
+     "missed": 33,
+     "extra": 0,
+     "plt_stubs": 42,
+     "extra_where": {},
+     "missed_how_reached": {
+      "called or jumped to directly": 1
+     },
+     "truth_cold": 33,
+     "found_without_cold": 1603,
+     "missed_without_cold": 1
+    },
+    "ghidra": {
+     "truth": 1637,
+     "found": 1032,
+     "missed": 605,
+     "extra": 2,
+     "plt_stubs": 43,
+     "extra_where": {
+      "inside-symbol": 2
+     },
+     "missed_how_reached": {
+      "neither": 79,
+      "address stored in data (pointer table)": 484,
+      "called or jumped to directly": 18
+     },
+     "truth_cold": 33,
+     "found_without_cold": 1023,
+     "missed_without_cold": 581
+    },
+    "both_found": 1023,
+    "fd_only_found": 581,
+    "ghidra_only_found": 9
+   },
+   "printed_both": 1020,
+   "signatures": {
+    "compared": 870,
+    "fd_params_exact": 843,
+    "fd_void_right": 840,
+    "ghidra_params_exact": 829,
+    "ghidra_void_right": 833,
+    "params_both_exact": 824,
+    "params_fd_only_exact": 19,
+    "params_ghidra_only_exact": 5,
+    "void_both_right": 806,
+    "void_fd_only_right": 34,
+    "void_ghidra_only_right": 27,
+    "ghidra_void_for_value": 27,
+    "fd_void_for_value": 9,
+    "fd_value_for_void": 21,
+    "fd_params_fewer": 20,
+    "ghidra_params_fewer": 18,
+    "variadic_in_source": 18,
+    "fd_variadic_printed": 15,
+    "ghidra_variadic_printed": 0,
+    "ghidra_value_for_void": 10,
+    "ghidra_params_more": 23,
+    "fd_params_more": 7
+   },
+   "counters": {
+    "functions": 1020,
+    "fd": {
+     "lines": 157893,
+     "tokens": 1246566,
+     "goto": 4527,
+     "casts": 79514,
+     "unknown": 0,
+     "clobbered": 2622,
+     "vcall_generic": 221,
+     "vcall_class": 0,
+     "indirect_jump": 0,
+     "undef": 4,
+     "unset": 210,
+     "likely_marks": 2647,
+     "raw_pointer_calls": 397,
+     "named_pointer_calls": 258
+    },
+    "ghidra": {
+     "lines": 115669,
+     "tokens": 926979,
+     "goto": 5278,
+     "casts": 45105,
+     "undefined_types": 11649,
+     "CONCAT": 280,
+     "SUB": 36,
+     "ZEXT": 37,
+     "SEXT": 3,
+     "carry_borrow_ops": 6,
+     "extraout_vars": 155,
+     "unaff_vars": 0,
+     "in_vars": 38,
+     "halt_baddata": 0,
+     "warning_comments": 160,
+     "raw_pointer_calls": 418,
+     "named_pointer_calls": 383
+    },
+    "fd_functions_with": {
+     "lines": 1020,
+     "tokens": 1020,
+     "casts": 998,
+     "likely_marks": 553,
+     "named_pointer_calls": 139,
+     "unset": 75,
+     "goto": 407,
+     "clobbered": 57,
+     "raw_pointer_calls": 99,
+     "vcall_generic": 63,
+     "undef": 4
+    },
+    "ghidra_functions_with": {
+     "lines": 1020,
+     "tokens": 1020,
+     "casts": 993,
+     "warning_comments": 75,
+     "named_pointer_calls": 165,
+     "undefined_types": 872,
+     "goto": 496,
+     "ZEXT": 23,
+     "CONCAT": 95,
+     "raw_pointer_calls": 137,
+     "extraout_vars": 28,
+     "SUB": 21,
+     "carry_borrow_ops": 3,
+     "in_vars": 17,
+     "SEXT": 1
+    },
+    "no_goto": {
+     "fd": 613,
+     "ghidra": 524
+    },
+    "fd_internal_error_functions": 0
+   }
+  },
+  "ghidra_variants": {
+   "ghidra-heap2g-1": {
+    "run": {
+     "wall_s": 155.15,
+     "exit": 0,
+     "timed_out": false,
+     "loadavg": [
+      "1.82",
+      "2.04",
+      "2.17"
+     ],
+     "process_cpu_s": 285.777,
+     "process_memory_peak_mb": 1374,
+     "anon_peak_mb": 1335,
+     "oom_kills": 0,
+     "jvm_import_s": 7.62,
+     "analysis_s": 57.06,
+     "decompile_all_s": 27.32,
+     "total_s": 92.01,
+     "first_text_s": 66.13,
+     "cpu_s": 220.2,
+     "memory_peak_mb": 1374,
+     "functions": 1145,
+     "status": {
+      "text": 1145
+     },
+     "threads": 6,
+     "timeout_s": 30,
+     "max_heap_mb": 2048
+    },
+    "compare": null
+   },
+   "ghidra-paramid-1": {
+    "run": {
+     "wall_s": 234.799,
+     "exit": 0,
+     "timed_out": false,
+     "loadavg": [
+      "2.33",
+      "2.11",
+      "2.21"
+     ],
+     "process_cpu_s": 431.447,
+     "process_memory_peak_mb": 1891,
+     "anon_peak_mb": 1804,
+     "oom_kills": 0,
+     "jvm_import_s": 8.25,
+     "analysis_s": 105.86,
+     "decompile_all_s": 37.49,
+     "total_s": 151.62,
+     "first_text_s": 115.56,
+     "cpu_s": 345.9,
+     "memory_peak_mb": 1891,
+     "functions": 1145,
+     "status": {
+      "text": 1145
+     },
+     "threads": 6,
+     "timeout_s": 30,
+     "max_heap_mb": 5120
+    },
+    "compare": {
+     "name": "sqlite",
+     "functions": {
+      "fd": 1646,
+      "ghidra": 1077,
+      "ghidra_external_block": 68,
+      "fd_text": 1604,
+      "fd_states": {
+       "ok": 1646
+      },
+      "ghidra_status": {
+       "text": 1077
+      },
+      "ghidra_thunks": 45,
+      "both": 1065,
+      "fd_only": 581,
+      "ghidra_only": 12
+     },
+     "discovery": {
+      "fd": {
+       "truth": 1637,
+       "found": 1604,
+       "missed": 33,
+       "extra": 0,
+       "plt_stubs": 42,
+       "extra_where": {},
+       "missed_how_reached": {
+        "called or jumped to directly": 1
+       },
+       "truth_cold": 33,
+       "found_without_cold": 1603,
+       "missed_without_cold": 1
+      },
+      "ghidra": {
+       "truth": 1637,
+       "found": 1032,
+       "missed": 605,
+       "extra": 2,
+       "plt_stubs": 43,
+       "extra_where": {
+        "inside-symbol": 2
+       },
+       "missed_how_reached": {
+        "neither": 79,
+        "address stored in data (pointer table)": 484,
+        "called or jumped to directly": 18
+       },
+       "truth_cold": 33,
+       "found_without_cold": 1023,
+       "missed_without_cold": 581
+      },
+      "both_found": 1023,
+      "fd_only_found": 581,
+      "ghidra_only_found": 9
+     },
+     "printed_both": 1020,
+     "signatures": {
+      "compared": 870,
+      "fd_params_exact": 843,
+      "fd_void_right": 840,
+      "ghidra_params_exact": 424,
+      "ghidra_void_right": 833,
+      "params_both_exact": 423,
+      "params_fd_only_exact": 420,
+      "params_ghidra_only_exact": 1,
+      "void_both_right": 806,
+      "void_fd_only_right": 34,
+      "void_ghidra_only_right": 27,
+      "ghidra_void_for_value": 27,
+      "fd_void_for_value": 9,
+      "fd_value_for_void": 21,
+      "fd_params_fewer": 20,
+      "ghidra_params_fewer": 8,
+      "variadic_in_source": 18,
+      "fd_variadic_printed": 15,
+      "ghidra_variadic_printed": 0,
+      "ghidra_value_for_void": 10,
+      "ghidra_params_more": 438,
+      "fd_params_more": 7
+     },
+     "counters": {
+      "functions": 1020,
+      "fd": {
+       "lines": 157893,
+       "tokens": 1246566,
+       "goto": 4527,
+       "casts": 79514,
+       "unknown": 0,
+       "clobbered": 2622,
+       "vcall_generic": 221,
+       "vcall_class": 0,
+       "indirect_jump": 0,
+       "undef": 4,
+       "unset": 210,
+       "likely_marks": 2647,
+       "raw_pointer_calls": 397,
+       "named_pointer_calls": 258
+      },
+      "ghidra": {
+       "lines": 139916,
+       "tokens": 1197620,
+       "goto": 5395,
+       "casts": 64610,
+       "undefined_types": 18901,
+       "CONCAT": 472,
+       "SUB": 62,
+       "ZEXT": 77,
+       "SEXT": 3,
+       "carry_borrow_ops": 6,
+       "extraout_vars": 9654,
+       "unaff_vars": 39,
+       "in_vars": 3375,
+       "halt_baddata": 0,
+       "warning_comments": 156,
+       "raw_pointer_calls": 432,
+       "named_pointer_calls": 365
+      },
+      "fd_functions_with": {
+       "lines": 1020,
+       "tokens": 1020,
+       "casts": 998,
+       "likely_marks": 553,
+       "named_pointer_calls": 139,
+       "unset": 75,
+       "goto": 407,
+       "clobbered": 57,
+       "raw_pointer_calls": 99,
+       "vcall_generic": 63,
+       "undef": 4
+      },
+      "ghidra_functions_with": {
+       "lines": 1020,
+       "tokens": 1020,
+       "casts": 1002,
+       "warning_comments": 74,
+       "named_pointer_calls": 159,
+       "undefined_types": 883,
+       "goto": 497,
+       "ZEXT": 39,
+       "CONCAT": 141,
+       "raw_pointer_calls": 148,
+       "extraout_vars": 378,
+       "SUB": 42,
+       "carry_borrow_ops": 3,
+       "in_vars": 165,
+       "unaff_vars": 14,
+       "SEXT": 1
+      },
+      "no_goto": {
+       "fd": 613,
+       "ghidra": 523
+      },
+      "fd_internal_error_functions": 0
+     }
+    }
+   }
+  }
+ },
+ "lua": {
+  "input": "Lua 5.4.7 (gcc -O2, ELF, stripped)",
+  "manifest": {
+   "source": "bin/lua-gcc-O2",
+   "how": "strip",
+   "file": "lua-gcc-O2-stripped",
+   "sha256": "574570655fe1a317a274b6a92bbf59e175e7bbd14a8fc603fcc6017f22779513",
+   "bytes": 269144
+  },
+  "ghidra_runs": [
+   {
+    "wall_s": 45.634,
+    "exit": 0,
+    "timed_out": false,
+    "loadavg": [
+     "1.59",
+     "1.89",
+     "1.15"
+    ],
+    "process_cpu_s": 86.577,
+    "process_memory_peak_mb": 1752,
+    "anon_peak_mb": 1730,
+    "oom_kills": 0,
+    "jvm_import_s": 8.04,
+    "analysis_s": 21.6,
+    "decompile_all_s": 6.57,
+    "total_s": 36.23,
+    "first_text_s": 31.1,
+    "cpu_s": 75.7,
+    "memory_peak_mb": 1752,
+    "functions": 653,
+    "status": {
+     "text": 653
+    },
+    "threads": 6,
+    "timeout_s": 30,
+    "max_heap_mb": 5120
+   },
+   {
+    "wall_s": 45.811,
+    "exit": 0,
+    "timed_out": false,
+    "loadavg": [
+     "2.27",
+     "2.03",
+     "1.24"
+    ],
+    "process_cpu_s": 84.539,
+    "process_memory_peak_mb": 1975,
+    "anon_peak_mb": 1955,
+    "oom_kills": 0,
+    "jvm_import_s": 7.84,
+    "analysis_s": 22.54,
+    "decompile_all_s": 6.27,
+    "total_s": 36.66,
+    "first_text_s": 31.84,
+    "cpu_s": 74.1,
+    "memory_peak_mb": 1708,
+    "functions": 653,
+    "status": {
+     "text": 653
+    },
+    "threads": 6,
+    "timeout_s": 30,
+    "max_heap_mb": 5120
+   },
+   {
+    "wall_s": 46.216,
+    "exit": 0,
+    "timed_out": false,
+    "loadavg": [
+     "2.03",
+     "2.02",
+     "1.27"
+    ],
+    "process_cpu_s": 85.204,
+    "process_memory_peak_mb": 1804,
+    "anon_peak_mb": 1784,
+    "oom_kills": 0,
+    "jvm_import_s": 8.1,
+    "analysis_s": 23.23,
+    "decompile_all_s": 6.14,
+    "total_s": 37.47,
+    "first_text_s": 32.82,
+    "cpu_s": 75.1,
+    "memory_peak_mb": 1804,
+    "functions": 653,
+    "status": {
+     "text": 653
+    },
+    "threads": 6,
+    "timeout_s": 30,
+    "max_heap_mb": 5120
+   }
+  ],
+  "ghidra_attempts": [
+   {
+    "run": "ghidra-1",
+    "heap": "5G",
+    "threads": 6,
+    "sample_first": false,
+    "outcome": "finished",
+    "analysis_s_log": 21,
+    "sampled": 565
+   },
+   {
+    "run": "ghidra-2",
+    "heap": "5G",
+    "threads": 6,
+    "sample_first": false,
+    "outcome": "finished",
+    "analysis_s_log": 22,
+    "sampled": 565
+   },
+   {
+    "run": "ghidra-3",
+    "heap": "5G",
+    "threads": 6,
+    "sample_first": false,
+    "outcome": "finished",
+    "analysis_s_log": 23,
+    "sampled": 565
+   }
+  ],
+  "fd_runs": [
+   {
+    "wall_s": 0.133,
+    "exit": 0,
+    "loadavg": [
+     "2.23",
+     "2.06",
+     "1.32"
+    ],
+    "cpu_s": 0.488,
+    "memory_peak_mb": 36.2,
+    "anon_peak_mb": 29.4
+   },
+   {
+    "wall_s": 0.13,
+    "exit": 0,
+    "loadavg": [
+     "2.23",
+     "2.06",
+     "1.32"
+    ],
+    "cpu_s": 0.504,
+    "memory_peak_mb": 36.3,
+    "anon_peak_mb": 29.2
+   },
+   {
+    "wall_s": 0.136,
+    "exit": 0,
+    "loadavg": [
+     "2.23",
+     "2.06",
+     "1.32"
+    ],
+    "cpu_s": 0.562,
+    "memory_peak_mb": 35.6,
+    "anon_peak_mb": 27.2
+   }
+  ],
+  "fd_phases_s": {
+   "load": 0.0,
+   "discover": 0.017,
+   "schedule": 0.0,
+   "names": 0.0,
+   "statics": 0.001,
+   "classes": 0.0,
+   "functions": 0.092,
+   "demand": 0.019,
+   "unify": 0.002,
+   "finish": 0.0,
+   "total": 0.112
+  },
+  "fd_bench": {
+   "functions": 778,
+   "states": {
+    "ok": 778,
+    "size-cutoff": 0,
+    "verify-failed": 0,
+    "internal-error": 0
+   },
+   "peak_rss_mb": 34,
+   "cpu_s": 0.37,
+   "c_gotos": 930,
+   "class_types": {
+    "vcalls": 2,
+    "printed_class": 0,
+    "printed_generic": 0,
+    "printed_resolved": 0,
+    "this_typed": 0
+   },
+   "classes": {
+    "classes": 0,
+    "with_rtti": 0,
+    "derived_names": 0
+   }
+  },
+  "fd_first": {
+   "address": "0x12230",
+   "oneshot_s": 0.113,
+   "oneshot_exact": true,
+   "serve_first_s": 0.113
+  },
+  "fd_latency_ms": {
+   "n": 565,
+   "median": 0.317,
+   "p90": 0.709,
+   "p99": 1.79,
+   "max": 58.165
+  },
+  "ghidra_latency_ms": {
+   "n": 565,
+   "median": 5.844,
+   "p90": 19.896,
+   "p99": 85.556,
+   "max": 2711.604
+  },
+  "ghidra_latency_status": {
+   "text": 565
+  },
+  "compare": {
+   "name": "lua",
+   "functions": {
+    "fd": 778,
+    "ghidra": 567,
+    "ghidra_external_block": 86,
+    "fd_text": 696,
+    "fd_states": {
+     "ok": 778
+    },
+    "ghidra_status": {
+     "text": 567
+    },
+    "ghidra_thunks": 84,
+    "both": 565,
+    "fd_only": 213,
+    "ghidra_only": 2
+   },
+   "discovery": {
+    "fd": {
+     "truth": 703,
+     "found": 696,
+     "missed": 7,
+     "extra": 0,
+     "plt_stubs": 82,
+     "extra_where": {},
+     "missed_how_reached": {
+      "called or jumped to directly": 1
+     },
+     "truth_cold": 7,
+     "found_without_cold": 695,
+     "missed_without_cold": 1
+    },
+    "ghidra": {
+     "truth": 703,
+     "found": 484,
+     "missed": 219,
+     "extra": 0,
+     "plt_stubs": 83,
+     "extra_where": {},
+     "missed_how_reached": {
+      "neither": 44,
+      "address stored in data (pointer table)": 156,
+      "called or jumped to directly": 12
+     },
+     "truth_cold": 7,
+     "found_without_cold": 484,
+     "missed_without_cold": 212
+    },
+    "both_found": 483,
+    "fd_only_found": 213,
+    "ghidra_only_found": 1
+   },
+   "printed_both": 481,
+   "signatures": {
+    "compared": 441,
+    "fd_params_exact": 434,
+    "fd_void_right": 418,
+    "ghidra_params_exact": 408,
+    "ghidra_void_right": 401,
+    "params_both_exact": 407,
+    "params_fd_only_exact": 27,
+    "params_ghidra_only_exact": 1,
+    "void_both_right": 381,
+    "void_fd_only_right": 37,
+    "void_ghidra_only_right": 20,
+    "fd_void_for_value": 10,
+    "fd_params_fewer": 7,
+    "ghidra_params_fewer": 27,
+    "ghidra_void_for_value": 39,
+    "variadic_in_source": 4,
+    "fd_variadic_printed": 3,
+    "ghidra_params_more": 6,
+    "ghidra_variadic_printed": 0,
+    "fd_value_for_void": 13,
+    "ghidra_value_for_void": 1
+   },
+   "counters": {
+    "functions": 481,
+    "fd": {
+     "lines": 28063,
+     "tokens": 212949,
+     "goto": 969,
+     "casts": 10946,
+     "unknown": 11,
+     "clobbered": 478,
+     "vcall_generic": 0,
+     "vcall_class": 0,
+     "indirect_jump": 5,
+     "undef": 5,
+     "unset": 60,
+     "likely_marks": 567,
+     "raw_pointer_calls": 0,
+     "named_pointer_calls": 43
+    },
+    "ghidra": {
+     "lines": 22840,
+     "tokens": 170310,
+     "goto": 994,
+     "casts": 7753,
+     "undefined_types": 2624,
+     "CONCAT": 34,
+     "SUB": 18,
+     "ZEXT": 5,
+     "SEXT": 11,
+     "carry_borrow_ops": 3,
+     "extraout_vars": 21,
+     "unaff_vars": 0,
+     "in_vars": 20,
+     "halt_baddata": 0,
+     "warning_comments": 172,
+     "raw_pointer_calls": 18,
+     "named_pointer_calls": 30
+    },
+    "fd_functions_with": {
+     "lines": 481,
+     "tokens": 481,
+     "casts": 445,
+     "likely_marks": 188,
+     "named_pointer_calls": 20,
+     "unset": 22,
+     "goto": 77,
+     "clobbered": 14,
+     "unknown": 1,
+     "indirect_jump": 1,
+     "undef": 1
+    },
+    "ghidra_functions_with": {
+     "lines": 481,
+     "tokens": 481,
+     "undefined_types": 389,
+     "warning_comments": 92,
+     "casts": 407,
+     "goto": 138,
+     "in_vars": 7,
+     "named_pointer_calls": 16,
+     "extraout_vars": 4,
+     "carry_borrow_ops": 3,
+     "CONCAT": 13,
+     "raw_pointer_calls": 9,
+     "SUB": 4,
+     "ZEXT": 2,
+     "SEXT": 2
+    },
+    "no_goto": {
+     "fd": 404,
+     "ghidra": 343
+    },
+    "fd_internal_error_functions": 0
+   }
+  },
+  "ghidra_variants": {
+   "ghidra-paramid-1": {
+    "run": {
+     "wall_s": 53.416,
+     "exit": 0,
+     "timed_out": false,
+     "loadavg": [
+      "1.56",
+      "2.08",
+      "2.19"
+     ],
+     "process_cpu_s": 98.595,
+     "process_memory_peak_mb": 1447,
+     "anon_peak_mb": 1426,
+     "oom_kills": 0,
+     "jvm_import_s": 7.97,
+     "analysis_s": 28.48,
+     "decompile_all_s": 6.53,
+     "total_s": 42.99,
+     "first_text_s": 37.9,
+     "cpu_s": 86.2,
+     "memory_peak_mb": 1447,
+     "functions": 653,
+     "status": {
+      "text": 653
+     },
+     "threads": 6,
+     "timeout_s": 30,
+     "max_heap_mb": 5120
+    },
+    "compare": {
+     "name": "lua",
+     "functions": {
+      "fd": 778,
+      "ghidra": 567,
+      "ghidra_external_block": 86,
+      "fd_text": 696,
+      "fd_states": {
+       "ok": 778
+      },
+      "ghidra_status": {
+       "text": 567
+      },
+      "ghidra_thunks": 84,
+      "both": 565,
+      "fd_only": 213,
+      "ghidra_only": 2
+     },
+     "discovery": {
+      "fd": {
+       "truth": 703,
+       "found": 696,
+       "missed": 7,
+       "extra": 0,
+       "plt_stubs": 82,
+       "extra_where": {},
+       "missed_how_reached": {
+        "called or jumped to directly": 1
+       },
+       "truth_cold": 7,
+       "found_without_cold": 695,
+       "missed_without_cold": 1
+      },
+      "ghidra": {
+       "truth": 703,
+       "found": 484,
+       "missed": 219,
+       "extra": 0,
+       "plt_stubs": 83,
+       "extra_where": {},
+       "missed_how_reached": {
+        "neither": 44,
+        "address stored in data (pointer table)": 156,
+        "called or jumped to directly": 12
+       },
+       "truth_cold": 7,
+       "found_without_cold": 484,
+       "missed_without_cold": 212
+      },
+      "both_found": 483,
+      "fd_only_found": 213,
+      "ghidra_only_found": 1
+     },
+     "printed_both": 481,
+     "signatures": {
+      "compared": 441,
+      "fd_params_exact": 434,
+      "fd_void_right": 418,
+      "ghidra_params_exact": 218,
+      "ghidra_void_right": 396,
+      "params_both_exact": 217,
+      "params_fd_only_exact": 217,
+      "params_ghidra_only_exact": 1,
+      "void_both_right": 376,
+      "void_fd_only_right": 42,
+      "void_ghidra_only_right": 20,
+      "ghidra_params_more": 219,
+      "fd_void_for_value": 10,
+      "fd_params_fewer": 7,
+      "ghidra_params_fewer": 4,
+      "ghidra_void_for_value": 39,
+      "variadic_in_source": 4,
+      "fd_variadic_printed": 3,
+      "ghidra_variadic_printed": 0,
+      "fd_value_for_void": 13,
+      "ghidra_value_for_void": 6
+     },
+     "counters": {
+      "functions": 481,
+      "fd": {
+       "lines": 28063,
+       "tokens": 212949,
+       "goto": 969,
+       "casts": 10946,
+       "unknown": 11,
+       "clobbered": 478,
+       "vcall_generic": 0,
+       "vcall_class": 0,
+       "indirect_jump": 5,
+       "undef": 5,
+       "unset": 60,
+       "likely_marks": 567,
+       "raw_pointer_calls": 0,
+       "named_pointer_calls": 43
+      },
+      "ghidra": {
+       "lines": 28232,
+       "tokens": 225319,
+       "goto": 1019,
+       "casts": 9520,
+       "undefined_types": 5074,
+       "CONCAT": 88,
+       "SUB": 29,
+       "ZEXT": 10,
+       "SEXT": 8,
+       "carry_borrow_ops": 3,
+       "extraout_vars": 2271,
+       "unaff_vars": 46,
+       "in_vars": 637,
+       "halt_baddata": 0,
+       "warning_comments": 173,
+       "raw_pointer_calls": 21,
+       "named_pointer_calls": 27
+      },
+      "fd_functions_with": {
+       "lines": 481,
+       "tokens": 481,
+       "casts": 445,
+       "likely_marks": 188,
+       "named_pointer_calls": 20,
+       "unset": 22,
+       "goto": 77,
+       "clobbered": 14,
+       "unknown": 1,
+       "indirect_jump": 1,
+       "undef": 1
+      },
+      "ghidra_functions_with": {
+       "lines": 481,
+       "tokens": 481,
+       "undefined_types": 414,
+       "warning_comments": 92,
+       "casts": 442,
+       "extraout_vars": 178,
+       "goto": 137,
+       "in_vars": 74,
+       "CONCAT": 47,
+       "named_pointer_calls": 14,
+       "unaff_vars": 17,
+       "carry_borrow_ops": 3,
+       "SUB": 12,
+       "raw_pointer_calls": 12,
+       "ZEXT": 6,
+       "SEXT": 2
+      },
+      "no_goto": {
+       "fd": 404,
+       "ghidra": 344
+      },
+      "fd_internal_error_functions": 0
+     }
+    }
+   }
+  }
+ },
+ "sqlite-pe": {
+  "input": "SQLite 3.54.1 (mingw -O2, PE, PDB withheld)",
+  "manifest": {
+   "source": "bin/sqlite-pe-O2.exe",
+   "how": "copy",
+   "file": "sqlite-pe-O2.exe",
+   "sha256": "2528dbef3656caa63431c10284771bdd6c5a81f05c05307250cdf461f80ca937",
+   "bytes": 1370624
+  },
+  "ghidra_runs": [
+   {
+    "wall_s": 319.326,
+    "exit": 0,
+    "timed_out": false,
+    "loadavg": [
+     "2.13",
+     "2.05",
+     "1.32"
+    ],
+    "process_cpu_s": 628.489,
+    "process_memory_peak_mb": 5050,
+    "anon_peak_mb": 4962,
+    "oom_kills": 0,
+    "jvm_import_s": 8.98,
+    "analysis_s": 217.28,
+    "decompile_all_s": 35.49,
+    "total_s": 261.76,
+    "first_text_s": 227.7,
+    "cpu_s": 568.4,
+    "memory_peak_mb": 5050,
+    "functions": 2163,
+    "status": {
+     "text": 2162,
+     "timeout": 1
+    },
+    "threads": 6,
+    "timeout_s": 30,
+    "max_heap_mb": 5120
+   },
+   {
+    "wall_s": 313.011,
+    "exit": 0,
+    "timed_out": false,
+    "loadavg": [
+     "2.05",
+     "2.40",
+     "1.70"
+    ],
+    "process_cpu_s": 616.788,
+    "process_memory_peak_mb": 5440,
+    "anon_peak_mb": 5382,
+    "oom_kills": 0,
+    "jvm_import_s": 9.58,
+    "analysis_s": 214.52,
+    "decompile_all_s": 36.1,
+    "total_s": 260.21,
+    "first_text_s": 225.55,
+    "cpu_s": 560.6,
+    "memory_peak_mb": 5440,
+    "functions": 2163,
+    "status": {
+     "text": 2162,
+     "timeout": 1
+    },
+    "threads": 6,
+    "timeout_s": 30,
+    "max_heap_mb": 5120
+   },
+   {
+    "wall_s": 308.509,
+    "exit": 0,
+    "timed_out": false,
+    "loadavg": [
+     "2.08",
+     "2.55",
+     "1.99"
+    ],
+    "process_cpu_s": 607.7,
+    "process_memory_peak_mb": 5587,
+    "anon_peak_mb": 5501,
+    "oom_kills": 0,
+    "jvm_import_s": 8.83,
+    "analysis_s": 208.97,
+    "decompile_all_s": 35.6,
+    "total_s": 253.41,
+    "first_text_s": 219.24,
+    "cpu_s": 550.3,
+    "memory_peak_mb": 5587,
+    "functions": 2163,
+    "status": {
+     "text": 2162,
+     "timeout": 1
+    },
+    "threads": 6,
+    "timeout_s": 30,
+    "max_heap_mb": 5120
+   }
+  ],
+  "ghidra_attempts": [
+   {
+    "run": "ghidra-1",
+    "heap": "5G",
+    "threads": 6,
+    "sample_first": false,
+    "outcome": "finished",
+    "analysis_s_log": 217,
+    "sampled": 1000
+   },
+   {
+    "run": "ghidra-2",
+    "heap": "5G",
+    "threads": 6,
+    "sample_first": false,
+    "outcome": "finished",
+    "analysis_s_log": 214,
+    "sampled": 1000
+   },
+   {
+    "run": "ghidra-3",
+    "heap": "5G",
+    "threads": 6,
+    "sample_first": false,
+    "outcome": "finished",
+    "analysis_s_log": 208,
+    "sampled": 1000
+   }
+  ],
+  "fd_runs": [
+   {
+    "wall_s": 0.471,
+    "exit": 0,
+    "loadavg": [
+     "2.09",
+     "2.39",
+     "2.08"
+    ],
+    "cpu_s": 2.352,
+    "memory_peak_mb": 104.4,
+    "anon_peak_mb": 77.7
+   },
+   {
+    "wall_s": 0.499,
+    "exit": 0,
+    "loadavg": [
+     "2.09",
+     "2.39",
+     "2.08"
+    ],
+    "cpu_s": 2.272,
+    "memory_peak_mb": 119.8,
+    "anon_peak_mb": 93.6
+   },
+   {
+    "wall_s": 0.495,
+    "exit": 0,
+    "loadavg": [
+     "2.09",
+     "2.39",
+     "2.08"
+    ],
+    "cpu_s": 2.382,
+    "memory_peak_mb": 118.8,
+    "anon_peak_mb": 92.5
+   }
+  ],
+  "fd_phases_s": {
+   "load": 0.0,
+   "discover": 0.032,
+   "schedule": 0.0,
+   "names": 0.0,
+   "statics": 0.002,
+   "classes": 0.0,
+   "functions": 0.352,
+   "demand": 0.099,
+   "unify": 0.01,
+   "finish": 0.0,
+   "total": 0.398
+  },
+  "fd_bench": {
+   "functions": 2188,
+   "states": {
+    "ok": 2188,
+    "size-cutoff": 0,
+    "verify-failed": 0,
+    "internal-error": 0
+   },
+   "peak_rss_mb": 102,
+   "cpu_s": 1.83,
+   "c_gotos": 3759,
+   "class_types": {
+    "vcalls": 343,
+    "printed_class": 0,
+    "printed_generic": 340,
+    "printed_resolved": 0,
+    "this_typed": 0
+   },
+   "classes": {
+    "classes": 0,
+    "with_rtti": 0,
+    "derived_names": 0
+   }
+  },
+  "fd_first": {
+   "address": "0x140017eb0",
+   "oneshot_s": 0.458,
+   "oneshot_exact": true,
+   "serve_first_s": 0.439
+  },
+  "fd_latency_ms": {
+   "n": 1000,
+   "median": 0.433,
+   "p90": 1.549,
+   "p99": 10.238,
+   "max": 33.614
+  },
+  "ghidra_latency_ms": {
+   "n": 1000,
+   "median": 9.729,
+   "p90": 64.485,
+   "p99": 957.731,
+   "max": 9975.077
+  },
+  "ghidra_latency_status": {
+   "text": 1000
+  },
+  "compare": {
+   "name": "sqlite-pe",
+   "functions": {
+    "fd": 2188,
+    "ghidra": 2163,
+    "ghidra_external_block": 0,
+    "fd_text": 2090,
+    "fd_states": {
+     "ok": 2188
+    },
+    "ghidra_status": {
+     "text": 2162,
+     "timeout": 1
+    },
+    "ghidra_thunks": 75,
+    "both": 2159,
+    "fd_only": 29,
+    "ghidra_only": 4
+   },
+   "printed_both": 2087,
+   "counters": {
+    "functions": 2087,
+    "fd": {
+     "lines": 228423,
+     "tokens": 1950278,
+     "goto": 4719,
+     "casts": 105759,
+     "unknown": 1983,
+     "clobbered": 869,
+     "vcall_generic": 326,
+     "vcall_class": 0,
+     "indirect_jump": 1,
+     "undef": 0,
+     "unset": 642,
+     "likely_marks": 4667,
+     "raw_pointer_calls": 1976,
+     "named_pointer_calls": 339
+    },
+    "ghidra": {
+     "lines": 213917,
+     "tokens": 1710039,
+     "goto": 5871,
+     "casts": 91525,
+     "undefined_types": 22107,
+     "CONCAT": 1280,
+     "SUB": 490,
+     "ZEXT": 49,
+     "SEXT": 6,
+     "carry_borrow_ops": 183,
+     "extraout_vars": 2534,
+     "unaff_vars": 31,
+     "in_vars": 417,
+     "halt_baddata": 0,
+     "warning_comments": 366,
+     "raw_pointer_calls": 707,
+     "named_pointer_calls": 1724
+    },
+    "fd_functions_with": {
+     "lines": 2087,
+     "tokens": 2087,
+     "casts": 1877,
+     "likely_marks": 822,
+     "raw_pointer_calls": 329,
+     "goto": 636,
+     "clobbered": 174,
+     "named_pointer_calls": 182,
+     "indirect_jump": 1,
+     "unset": 141,
+     "vcall_generic": 100,
+     "unknown": 41
+    },
+    "ghidra_functions_with": {
+     "lines": 2087,
+     "tokens": 2087,
+     "casts": 1869,
+     "undefined_types": 1583,
+     "named_pointer_calls": 361,
+     "warning_comments": 168,
+     "goto": 776,
+     "CONCAT": 356,
+     "in_vars": 81,
+     "SUB": 150,
+     "ZEXT": 25,
+     "raw_pointer_calls": 227,
+     "extraout_vars": 149,
+     "unaff_vars": 4,
+     "carry_borrow_ops": 60,
+     "SEXT": 3
+    },
+    "no_goto": {
+     "fd": 1451,
+     "ghidra": 1311
+    },
+    "fd_internal_error_functions": 0
+   }
+  },
+  "ghidra_variants": {}
+ },
+ "openttd": {
+  "input": "OpenTTD 14.1 (MSVC, PE, no PDB)",
+  "manifest": {
+   "source": "big/openttd-msvc.exe",
+   "how": "copy",
+   "file": "openttd-msvc.exe",
+   "sha256": "d8ef27fb59b57a4a0de4829d7a985b44e879679d886ee804acded9b95fd23434",
+   "bytes": 15112712
+  },
+  "ghidra_runs": [
+   {
+    "wall_s": 1659.243,
+    "exit": 0,
+    "timed_out": false,
+    "loadavg": [
+     "1.18",
+     "1.88",
+     "2.00"
+    ],
+    "process_cpu_s": 2385.548,
+    "process_memory_peak_mb": 5356,
+    "anon_peak_mb": 4993,
+    "oom_kills": 0,
+    "jvm_import_s": 22.69,
+    "analysis_s": 583.54,
+    "decompile_all_s": 1030.15,
+    "total_s": 1636.73,
+    "first_text_s": 607.88,
+    "cpu_s": 2348.0,
+    "memory_peak_mb": 5356,
+    "functions": 44857,
+    "status": {
+     "text": 44851,
+     "timeout": 6
+    },
+    "threads": 1,
+    "timeout_s": 30,
+    "max_heap_mb": 3072
+   }
+  ],
+  "ghidra_attempts": [
+   {
+    "run": "ghidra-1",
+    "heap": "5G",
+    "threads": 6,
+    "sample_first": false,
+    "outcome": "killed by the 8 GB memory cap (systemd: oom-kill; the whole scope stopped)",
+    "analysis_s_log": 546
+   },
+   {
+    "run": "ghidra-2",
+    "heap": "5G",
+    "threads": 3,
+    "sample_first": false,
+    "outcome": "killed by the 8 GB memory cap (systemd: oom-kill; the whole scope stopped)",
+    "analysis_s_log": 569
+   },
+   {
+    "run": "ghidra-3",
+    "heap": "3G",
+    "threads": 6,
+    "sample_first": false,
+    "outcome": "killed by the 8 GB memory cap (systemd: oom-kill; the whole scope stopped)",
+    "analysis_s_log": 564,
+    "decompiles_started": 921,
+    "decompile_seconds_until_stop": 34.8
+   },
+   {
+    "run": "ghidra-4",
+    "heap": "3G",
+    "threads": 1,
+    "sample_first": true,
+    "outcome": "finished",
+    "analysis_s_log": 583,
+    "decompiles_started": 44857,
+    "decompile_seconds_until_stop": 1030.1,
+    "decompiled_last_progress": 44000,
+    "functions": 44857,
+    "sampled": 1000
+   }
+  ],
+  "fd_runs": [
+   {
+    "wall_s": 6.602,
+    "exit": 0,
+    "loadavg": [
+     "1.78",
+     "2.30",
+     "2.06"
+    ],
+    "cpu_s": 27.745,
+    "memory_peak_mb": 1041.6,
+    "anon_peak_mb": 323.3
+   }
+  ],
+  "fd_phases_s": {
+   "load": 0.019,
+   "discover": 0.356,
+   "schedule": 0.018,
+   "names": 0.009,
+   "statics": 0.021,
+   "classes": 0.068,
+   "functions": 3.166,
+   "demand": 0.556,
+   "unify": 0.09,
+   "finish": 0.003,
+   "total": 3.748
+  },
+  "fd_bench": {
+   "functions": 112712,
+   "states": {
+    "ok": 112712,
+    "size-cutoff": 0,
+    "verify-failed": 0,
+    "internal-error": 0
+   },
+   "peak_rss_mb": 344,
+   "cpu_s": 17.65,
+   "c_gotos": 8327,
+   "class_types": {
+    "vcalls": 7262,
+    "printed_class": 1207,
+    "printed_generic": 6267,
+    "printed_resolved": 0,
+    "this_typed": 5863
+   },
+   "classes": {
+    "classes": 1163,
+    "with_rtti": 1163,
+    "derived_names": 7208
+   }
+  },
+  "fd_first": {
+   "address": "0x140188c70",
+   "oneshot_s": 0.58,
+   "oneshot_exact": false,
+   "serve_first_s": 4.035
+  },
+  "fd_latency_ms": {
+   "n": 1000,
+   "median": 0.659,
+   "p90": 1.03,
+   "p99": 3.322,
+   "max": 7.758
+  },
+  "ghidra_latency_ms": {
+   "n": 1000,
+   "median": 9.502,
+   "p90": 29.35,
+   "p99": 234.382,
+   "max": 1726.235
+  },
+  "ghidra_latency_status": {
+   "text": 1000
+  },
+  "compare": {
+   "name": "openttd",
+   "functions": {
+    "fd": 112712,
+    "ghidra": 44857,
+    "ghidra_external_block": 0,
+    "fd_text": 112300,
+    "fd_states": {
+     "ok": 112712
+    },
+    "ghidra_status": {
+     "text": 44851,
+     "timeout": 6
+    },
+    "ghidra_thunks": 312,
+    "both": 44775,
+    "fd_only": 67937,
+    "ghidra_only": 82
+   },
+   "printed_both": 44465,
+   "counters": {
+    "functions": 44465,
+    "fd": {
+     "lines": 1681240,
+     "tokens": 12534410,
+     "goto": 12217,
+     "casts": 671226,
+     "unknown": 16,
+     "clobbered": 1926,
+     "vcall_generic": 5944,
+     "vcall_class": 1131,
+     "indirect_jump": 79,
+     "undef": 95,
+     "unset": 4949,
+     "likely_marks": 14404,
+     "raw_pointer_calls": 964,
+     "named_pointer_calls": 3963
+    },
+    "ghidra": {
+     "lines": 1609350,
+     "tokens": 11189039,
+     "goto": 13559,
+     "casts": 413070,
+     "undefined_types": 310942,
+     "CONCAT": 12876,
+     "SUB": 2217,
+     "ZEXT": 240,
+     "SEXT": 237,
+     "carry_borrow_ops": 60,
+     "extraout_vars": 433,
+     "unaff_vars": 386,
+     "in_vars": 5213,
+     "halt_baddata": 2,
+     "warning_comments": 23150,
+     "raw_pointer_calls": 8159,
+     "named_pointer_calls": 3736
+    },
+    "fd_functions_with": {
+     "lines": 44465,
+     "tokens": 44465,
+     "casts": 36746,
+     "unset": 2125,
+     "likely_marks": 7530,
+     "vcall_class": 802,
+     "goto": 3016,
+     "vcall_generic": 2653,
+     "clobbered": 787,
+     "indirect_jump": 71,
+     "raw_pointer_calls": 384,
+     "named_pointer_calls": 3148,
+     "undef": 88,
+     "unknown": 5
+    },
+    "ghidra_functions_with": {
+     "lines": 44465,
+     "tokens": 44465,
+     "casts": 34664,
+     "undefined_types": 36136,
+     "warning_comments": 12400,
+     "CONCAT": 4821,
+     "raw_pointer_calls": 4135,
+     "goto": 3634,
+     "extraout_vars": 107,
+     "SUB": 499,
+     "ZEXT": 109,
+     "in_vars": 920,
+     "named_pointer_calls": 3011,
+     "SEXT": 67,
+     "carry_borrow_ops": 20,
+     "unaff_vars": 19,
+     "halt_baddata": 1
+    },
+    "no_goto": {
+     "fd": 41449,
+     "ghidra": 40831
+    },
+    "fd_internal_error_functions": 0
+   },
+   "cpp": {
+    "fd": {
+     "classes_named": 1133,
+     "classes_total": 1163,
+     "functions_in_class": 6875,
+     "this_typed": 5858,
+     "vcalls": {
+      "named": 1132,
+      "slot": 6267
+     }
+    },
+    "ghidra": {
+     "classes_named": 1267,
+     "functions_in_class": 178,
+     "this_typed": 157,
+     "vcalls": {
+      "raw": 6493,
+      "named": 0
+     }
+    }
+   }
+  },
+  "ghidra_variants": {}
+ },
+ "godot": {
+  "input": "Godot 4.3 editor (mingw, PE, no PDB)",
+  "manifest": {
+   "source": "big/godot-win64.exe",
+   "how": "copy",
+   "file": "godot-win64.exe",
+   "sha256": "b554ba80fb2ad8f1817bc21242ac8adbb9e41f806c49ad5cc73603db71fee32f",
+   "bytes": 132918392
+  },
+  "ghidra_runs": [
+   {
+    "wall_s": 23297.243,
+    "exit": 0,
+    "timed_out": false,
+    "loadavg": [
+     "1.44",
+     "1.44",
+     "1.58"
+    ],
+    "process_cpu_s": 27772.258,
+    "process_memory_peak_mb": 8192,
+    "anon_peak_mb": 7444,
+    "oom_kills": 0
+   }
+  ],
+  "ghidra_attempts": [
+   {
+    "run": "ghidra-1",
+    "heap": "5G",
+    "threads": 6,
+    "sample_first": false,
+    "outcome": "killed by the 8 GB memory cap (systemd: oom-kill; the whole scope stopped)",
+    "analysis_s_log": null
+   },
+   {
+    "run": "ghidra-2",
+    "heap": "3G",
+    "threads": 6,
+    "sample_first": true,
+    "outcome": "Ghidra reported: Can't checkpoint with locked buffers (1 locks found)",
+    "analysis_s_log": null
+   }
+  ],
+  "fd_runs": [
+   {
+    "wall_s": 26.202,
+    "exit": 0,
+    "loadavg": [
+     "4.36",
+     "2.67",
+     "2.24"
+    ],
+    "cpu_s": 130.955,
+    "memory_peak_mb": 2570.5,
+    "anon_peak_mb": 903.0
+   }
+  ],
+  "fd_phases_s": {
+   "load": 0.026,
+   "discover": 1.124,
+   "schedule": 0.054,
+   "names": 0.101,
+   "statics": 0.232,
+   "classes": 0.686,
+   "functions": 17.728,
+   "demand": 4.515,
+   "unify": 0.462,
+   "finish": 0.005,
+   "total": 20.419
+  },
+  "fd_bench": {
+   "functions": 137813,
+   "states": {
+    "ok": 137813,
+    "size-cutoff": 0,
+    "verify-failed": 0,
+    "internal-error": 0
+   },
+   "peak_rss_mb": 1023,
+   "cpu_s": 105.37,
+   "c_gotos": 167923,
+   "class_types": {
+    "vcalls": 53637,
+    "printed_class": 6819,
+    "printed_generic": 30968,
+    "printed_resolved": 0,
+    "this_typed": 49394
+   },
+   "classes": {
+    "classes": 8745,
+    "with_rtti": 8606,
+    "derived_names": 59630
+   }
+  },
+  "fd_first": {
+   "address": "0x1413b7590",
+   "oneshot_s": 2.936,
+   "oneshot_exact": false,
+   "serve_first_s": 22.591
+  },
+  "fd_latency_ms": {
+   "n": 1000,
+   "median": 1.281,
+   "p90": 2.458,
+   "p99": 9.08,
+   "max": 22.461
+  },
+  "compare": null,
+  "ghidra_variants": {}
+ }
+}

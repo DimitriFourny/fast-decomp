@@ -94,6 +94,14 @@ def ghidra_attempt(d):
         r["outcome"] = f"exit {m.get('exit')}"
     try:
         log = open(os.path.join(d, "run.log"), errors="replace").read()
+        for line in log.split("\n"):
+            if line.startswith("ERROR REPORT:"):
+                r["outcome"] = "Ghidra reported: " + line[len("ERROR REPORT: "):].split(" (HeadlessAnalyzer)")[0]
+                break
+    except OSError:
+        pass
+    try:
+        log = open(os.path.join(d, "run.log"), errors="replace").read()
         import re
         t = re.search(r"Total Time\s+(\d+) secs", log)
         r["analysis_s_log"] = int(t.group(1)) if t else None
@@ -166,6 +174,8 @@ def collect(out, name):
     res["compare"] = load(os.path.join(base, "compare.json"))
     res["ghidra_variants"] = {}
     for d in sorted(glob.glob(os.path.join(base, "ghidra-[a-z]*-[0-9]*"))):
+        if os.path.basename(d).startswith("ghidra-one-"):
+            continue
         label = os.path.basename(d)
         res["ghidra_variants"][label] = {"run": ghidra_run(d), "compare": load(os.path.join(base, f"compare-{label}.json"))}
     return res

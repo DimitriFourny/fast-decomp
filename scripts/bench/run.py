@@ -15,6 +15,7 @@ usage:
                                          --variant heap2g: Ghidra's default heap for headless
                                          runs (2 GB) instead of --heap
   run.py sample NAME                     the shared sample of entry addresses (for fd-latency)
+  run.py ghidra-one NAME ADDRESS         one function's text from Ghidra without auto-analysis
 
 NAME is one of the inputs below. Configuration (options before the command or the environment):
 
@@ -204,8 +205,21 @@ def ghidra_sample(args, name):
     return None
 
 
+def fd_only_sample(args, name):
+    """The same draw among fast-decomp's entries alone, for an input where no Ghidra run finished."""
+    with open(os.path.join(args.out, name, "fd-info", "entries.txt")) as f:
+        fd = {int(l, 16) for l in f if l.strip()}
+    return sorted(fd, key=lambda a: hashlib.sha256(f"{SAMPLE_SEED}:{a:#x}".encode()).hexdigest())[:SAMPLE_SIZE]
+
+
 def cmd_sample(args):
-    s = ghidra_sample(args, args.name) or shared_sample(args, args.name)
+    s = ghidra_sample(args, args.name)
+    if s is None:
+        try:
+            s = shared_sample(args, args.name)
+        except (SystemExit, StopIteration):
+            print(f"no finished Ghidra run of {args.name}: the sample is drawn from fast-decomp's entries alone")
+            s = fd_only_sample(args, args.name)
     path = os.path.join(args.out, args.name, "sample.txt")
     with open(path, "w") as f:
         for a in s:
@@ -330,6 +344,24 @@ def cmd_ghidra(args):
     shutil.rmtree(tmp, ignore_errors=True)
 
 
+def cmd_ghidra_one(args):
+    """One function's text from Ghidra without auto-analysis (`-noanalysis`): for an input whose
+    analysis did not complete. Written to OUT/NAME/ghidra-one-ADDRESS.c."""
+    ghidra = args.ghidra or os.environ.get("GHIDRA_INSTALL_DIR")
+    java = args.java or os.environ.get("JAVA_HOME")
+    binary = input_path(args, args.name)
+    d = run_dir(args, args.name, "ghidra-one", args.address)
+    os.makedirs(os.path.join(d, "project"))
+    env = dict(os.environ, JAVA_HOME=java, GHIDRA_HEADLESS_MAXMEM=args.heap,
+               GHIDRA_HEADLESS_JAVA_OPTIONS=f"-Djava.io.tmpdir={d}")
+    out = os.path.join(args.out, args.name, f"ghidra-one-{args.address}.c")
+    cmd = [os.path.join(ghidra, "support", "analyzeHeadless"), os.path.join(d, "project"), "fdbench",
+           "-import", binary, "-noanalysis", "-scriptPath", os.path.join(HERE, "ghidra"),
+           "-postScript", "FdBenchOne.java", args.address, out, "-deleteProject"]
+    measured(args.wrap_ghidra, d, cmd, env=env)
+    print(open(out).read())
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--corpus")
@@ -340,6 +372,9 @@ def main():
     ap.add_argument("--heap")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("prepare")
+    p = sub.add_parser("ghidra-one")
+    p.add_argument("name", choices=sorted(INPUTS))
+    p.add_argument("address")
     for c in ("fd", "fd-bench", "fd-first", "fd-latency", "ghidra", "sample", "serve-first"):
         p = sub.add_parser(c)
         p.add_argument("name", choices=sorted(INPUTS))
@@ -354,7 +389,7 @@ def main():
     args = ap.parse_args()
     config(args)
     {"prepare": cmd_prepare, "fd": cmd_fd, "fd-bench": cmd_fd_bench, "fd-first": cmd_fd_first,
-     "fd-latency": cmd_fd_latency, "ghidra": cmd_ghidra, "sample": cmd_sample, "serve-first": cmd_serve_first}[args.cmd](args)
+     "fd-latency": cmd_fd_latency, "ghidra": cmd_ghidra, "sample": cmd_sample, "serve-first": cmd_serve_first, "ghidra-one": cmd_ghidra_one}[args.cmd](args)
 
 
 if __name__ == "__main__":
