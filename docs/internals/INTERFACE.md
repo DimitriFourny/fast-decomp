@@ -499,6 +499,23 @@ What the disagreements are (read against `objdump -d -M intel` and the source, 3
 | partial register writes merged across paths (`setne r9b` style, `insert` of a byte kept in a 32-bit use) | `sqlite3_soft_heap_limit64` (`rdx` counted) | the IR's bits really flow; conservative |
 | our rule, since fixed | `sqlite3MutexInit(0->7)` (leftovers merged with entry values), `memIntValue`/`sqlite3Atoi64` (`r9` through a byte write), `sqlite3SelectNew` (stores of the arguments into a struct taken for `va_start`), `xmm0`–`xmm7` of every variadic function, `sqlite3_malloc` width through its tail call | fixed: likely marking stops at merges and at untouched forwards, bit-precise relevance, `va_start` needs the vector save area or the overflow area, save-area stores are no use, tail calls count for widths |
 
+**Passed-on parameters and the list status** (exports of `main` at 5433352 and of this change,
+compared function by function): functions whose list gained a passed-on parameter, functions
+whose header status changed (nearly all from `proven` to `at least these`: a summary that reads
+an argument register its list leaves out, mostly the vector argument registers that calls inside
+a call-graph cycle or unknown callees may read, premise P1), and call sites that print more
+arguments than before (extra registers set for the call, passed-on parameters):
+
+| Binary | Functions with a passed-on parameter | Header status changed | Call sites with more arguments (functions) |
+| --- | ---: | ---: | ---: |
+| `sqlite-gcc-O2` | 2 | 1,263 of 1,646 | 632 (140) |
+| `sqlite-pe-O2.exe` | 1 | 1,353 of 2,188 | 128 (86) |
+| `lua-gcc-O2` | 0 | 375 of 778 | 40 (17) |
+| `godot-win64.exe` | 37 | 74,096 of 137,813 | 1,913 (1,054) |
+
+The parameter counts against DWARF are in section 5's table (`btreeGetPage`, `getAndInitPage`
+and `btreeGetUnusedPage` gain their `flags`; `alterRtrimConstraint`, `jsonWrongNumArgs` ...).
+
 ## 7b. Exits without a summary: exposure and cost
 
 `cargo run --release -p fd-pipeline --example cycles -- FILE` prints, from discovery alone, an
