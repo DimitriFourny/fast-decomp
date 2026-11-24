@@ -288,6 +288,22 @@ MCP client configuration and an agent loop.
 - Heuristics (names from strings, inferred class hierarchies, results, pointer kinds) are marked
   `likely` and can be wrong.
 
+## Compared with Ghidra
+
+Ghidra 12.2's import, default analysis and decompile-all against `export`, the same stripped
+files, the VM above ([the benchmark](docs/BENCHMARK.md); memory: the cgroup's peak):
+
+| | Ghidra: wall time, memory, functions with text | fast-decomp |
+| --- | --- | --- |
+| SQLite (gcc -O2, ELF) | 94 s, 1.9 GB, 1,077 | 0.37 s, 98 MB, 1,646 |
+| OpenTTD 14.1 (MSVC) | 27 min, 5.4 GB, 44,851 (one decompiler thread: six exceeded 8 GB) | 6.6 s, 1.0 GB, 112,712 |
+| Godot 4.3 editor (mingw) | no text: one run hit the 8 GB cap, another stopped on an internal error after 6.5 h of analysis | 26 s, 2.6 GB, 137,813 |
+
+Ghidra is ahead elsewhere: in 30 functions read against their source fast-decomp printed 6 wrong
+statements that Ghidra had right (Ghidra 9, all missing call arguments), its text is shorter, it
+prints fewer values for `void` functions, names library functions by their bytes and decompiles
+many architectures. Not measured: readability judged by people or models.
+
 ## Relation to open-decomp
 
 fast-decomp continues [open-decomp](https://github.com/DimitriFourny/open-decomp) (TypeScript)
