@@ -39,9 +39,9 @@ and stacks) is given where the run was long enough to sample it.
   9 functions (all missing call arguments). fast-decomp's first measurement printed 6 in 2; the
   three defects behind them were fixed and the re-read finds none (see [Defects this benchmark
   found in fast-decomp](#defects-this-benchmark-found-in-fast-decomp)).
-- **Where Ghidra is better**: its text is shorter (fast-decomp has up to 37 % more lines and up to 2.9 times the
-  casts), it prints fewer values for `void` functions, it names library functions by their bytes,
-  and it does much that fast-decomp does not do at all (other architectures, x87 and AVX-512, a
+- **Where Ghidra is better**: its text is shorter (fast-decomp has up to 37 % more lines and up
+  to 2.9 times the casts), it prints fewer values for `void` functions, it names library functions
+  by their bytes, and it does much that fast-decomp does not do at all (other architectures, x87 and AVX-512, a
   GUI and a debugger, type libraries). The details are in [Where Ghidra is
   better](#where-ghidra-is-better).
 - **Not measured**: readability judged by people or models.
