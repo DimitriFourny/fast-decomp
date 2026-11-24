@@ -21,6 +21,7 @@
 //   ghidra.c       every text, each after a line `//@@FDBENCH <address>`
 //   classes.tsv    every class namespace: its full name and the number of functions in it
 //   sample.tsv     the sample: address, status, ms
+//   progress.txt   every 1,000 functions decompiled: ms since the epoch, count, total
 import ghidra.app.decompiler.DecompInterface;
 import ghidra.app.decompiler.DecompileOptions;
 import ghidra.app.decompiler.DecompileResults;
@@ -130,10 +131,12 @@ public class FdBenchDecompile extends GhidraScript {
           rows.write(row);
           statusCounts.merge(status, 1, Integer::sum);
           int n = done.incrementAndGet();
-          if (n % 5000 == 0) {
+          // Progress on disk, so that a run stopped by its limits shows how far it got.
+          if (n % 1000 == 0) {
             rows.flush();
             text.flush();
-            println("fdbench: " + n + " of " + functions.size() + " functions decompiled");
+            Files.writeString(out.resolve("progress.txt"), System.currentTimeMillis() + " " + n + " " + functions.size() + "\n",
+                java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
           }
         }
         return null;

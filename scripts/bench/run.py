@@ -168,13 +168,22 @@ def cmd_fd_bench(args):
     print(f"{len(fns)} functions")
 
 
+def ghidra_done(args, name):
+    """The first Ghidra run of NAME that finished decompile-all (its meta.json exists)."""
+    for k in range(1, 10):
+        d = os.path.join(args.out, name, f"ghidra-{k}")
+        if os.path.exists(os.path.join(d, "out", "meta.json")):
+            return d
+    sys.exit(f"run.py: no finished Ghidra run of {name}")
+
+
 def shared_sample(args, name):
     """The sample both tools time: SAMPLE_SIZE entries both found, the smallest SHA-256 of
     "<seed>:<address>" (FdBenchDecompile.java draws the same)."""
     with open(os.path.join(args.out, name, "fd-info", "entries.txt")) as f:
         fd = {int(l, 16) for l in f if l.strip()}
     gh = set()
-    with open(os.path.join(args.out, name, "ghidra-1", "out", "functions.tsv")) as f:
+    with open(os.path.join(ghidra_done(args, name), "out", "functions.tsv")) as f:
         next(f)
         for line in f:
             gh.add(int(line.split("\t")[0], 16))

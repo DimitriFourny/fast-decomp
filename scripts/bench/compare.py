@@ -330,6 +330,85 @@ def count_text(text, patterns):
 
 
 # ---------------------------------------------------------------------------------------------
+# C++ (measure 6)
+
+CPP_INPUTS = ("cpp", "openttd", "godot", "node")
+# A virtual call site, by the shape both tools print: a call through a slot of the table whose
+# address is an object's first word. fast-decomp: through a class's vtable type (`->vt->slot(`)
+# or generically (`VCALL(p, k)`, `VTCALL(t, k)`); Ghidra: through raw pointer arithmetic on the
+# loaded table (`(**(code **)(*p + 0x18))(`, `(**(code **)*p)(`), or through a named field of a
+# vtable structure (`->vftable->`, `->_vptr`, `->__vftable`).
+FD_VCALL_NAMED = re.compile(r"->vt->\w+\(")
+FD_VCALL_SLOT = re.compile(r"\bVT?CALL\(")
+GH_VCALL_RAW = re.compile(r"\(\*\*\(code \*\*\)\(?\*")
+GH_VCALL_NAMED = re.compile(r"(?:vftable|_vptr|__vftable|vfptr|vtable)\w*->\w+\)?\(")
+
+
+def cpp_counts(export, ghout, fd, gh, fd_starts, gh_starts):
+    """Classes named, functions attributed to a class, virtual call sites, `this` typed with a
+    class: the same definitions for both tools as far as their outputs allow."""
+    out = {"fd": {}, "ghidra": {}}
+    # Imports (fast-decomp's import thunks, Ghidra's thunks to its EXTERNAL namespace) are not
+    # the program's code.
+    fd_starts = {a for a in fd_starts if fd[a]["source"] != "import"}
+    gh_starts = {a for a in gh_starts if not gh[a].get("namespace", "").startswith("<EXTERNAL>")}
+    names, c_names = set(), set()
+    with open(os.path.join(export, "classes.tsv")) as f:
+        header = f.readline().rstrip("\n").split("\t")
+        col = {h: i for i, h in enumerate(header)}
+        rows = [l.rstrip("\n").split("\t") for l in f]
+    for r in rows:
+        if r[col["name_source"]] != "address":
+            names.add(r[col["name"]])
+        c_names.add(r[col["c_name"]])
+    out["fd"]["classes_named"] = len(names)
+    out["fd"]["classes_total"] = len(rows)
+    attributed = 0
+    for a in fd_starts:
+        d = fd[a]["demangled"] if fd[a]["demangled"] != "-" else fd[a]["name"]
+        d = re.sub(r" \(\d+\)$", "", d)
+        q = d.split("(")[0].rsplit("::", 1)[0] if "::" in d.split("(")[0] else None
+        if q and q in names:
+            attributed += 1
+    out["fd"]["functions_in_class"] = attributed
+    gh_classes = []
+    with open(os.path.join(ghout, "classes.tsv")) as f:
+        next(f)
+        for line in f:
+            name = line.split("\t")[0]
+            if not name.startswith("<EXTERNAL>"):
+                gh_classes.append(name)
+    out["ghidra"]["classes_named"] = len(gh_classes)
+    out["ghidra"]["functions_in_class"] = sum(1 for a in gh_starts if gh[a].get("kind") == "class")
+    this_fd = this_gh = 0
+    for a in fd_starts:
+        sg = fd[a].get("sig", "")
+        m = re.search(r"struct (\w+) \*this\b", sg)
+        if m and m.group(1) in c_names:
+            this_fd += 1
+    for a in gh_starts:
+        sg = gh[a].get("sig", "")
+        m = re.search(r"([\w:<>]+) \*this\b", sg)
+        if m and not m.group(1).startswith("undefined") and m.group(1) not in ("void", "long", "ulong", "int", "uint"):
+            this_gh += 1
+    out["fd"]["this_typed"] = this_fd
+    out["ghidra"]["this_typed"] = this_gh
+    vf = collections.Counter()
+    vg = collections.Counter()
+    for a in fd_starts:
+        t = strip_comments(fd[a].get("text", ""))
+        vf["named"] += len(FD_VCALL_NAMED.findall(t))
+        vf["slot"] += len(FD_VCALL_SLOT.findall(t))
+    for a in gh_starts:
+        t = strip_comments(gh[a].get("text", ""))
+        vg["raw"] += len(GH_VCALL_RAW.findall(t))
+        vg["named"] += len(GH_VCALL_NAMED.findall(t))
+    out["fd"]["vcalls"] = dict(vf)
+    out["ghidra"]["vcalls"] = dict(vg)
+    return out
+
+
+# ---------------------------------------------------------------------------------------------
 
 
 def main():
@@ -477,6 +556,8 @@ def main():
     res["counters"] = {"functions": len(printed), "fd": dict(cf), "ghidra": dict(cg),
                        "fd_functions_with": dict(with_artifact["fd"]), "ghidra_functions_with": dict(with_artifact["ghidra"]),
                        "no_goto": no_goto}
+    if os.path.exists(os.path.join(base, "fd-1", "export", "classes.tsv")) and args.name in CPP_INPUTS:
+        res["cpp"] = cpp_counts(os.path.join(base, "fd-1", "export"), os.path.join(base, args.ghidra_run, "out"), fd, gh, fd_starts, gh_starts)
     fd_flat = sum(1 for a in printed if fd[a]["state"] == "internal-error")
     res["counters"]["fd_internal_error_functions"] = fd_flat
     with open(os.path.join(base, f"compare{suffix}.json"), "w") as f:
