@@ -65,13 +65,65 @@ def ghidra_run(d):
             "jvm_import_s": round((meta["import_end_ms"] - s) / 1e3, 2),
             "analysis_s": round((meta["analysis_end_ms"] - meta["import_end_ms"]) / 1e3, 2),
             "decompile_all_s": round((meta["decompile_end_ms"] - meta["decompile_start_ms"]) / 1e3, 2),
-            "total_s": round((meta["decompile_end_ms"] - s) / 1e3, 2),
+            "total_s": round((meta["decompile_end_ms"] - s - (meta["sample_end_ms"] - meta["sample_start_ms"] if meta.get("sample_first") else 0)) / 1e3, 2),
             "first_text_s": round((meta["first_text_ms"] - s) / 1e3, 2),
-            "cpu_s": round(meta["decompile_end_cpu_usec"] / 1e6, 1),
+            "cpu_s": round((meta["decompile_end_cpu_usec"] - meta.get("sample_cpu_usec", 0)) / 1e6, 1),
             "memory_peak_mb": round(meta["decompile_end_memory_peak"] / 2**20),
             "functions": meta["functions"], "status": meta["status"], "threads": meta["threads"],
             "timeout_s": meta["timeout_s"], "max_heap_mb": round(meta["max_heap_bytes"] / 2**20),
         })
+    return r
+
+
+def ghidra_attempt(d):
+    """What one Ghidra run did, also when it was stopped by its limits (no meta.json then): its
+    options, outcome, analysis time (Ghidra's own total from the log), and the functions it had
+    started and finished decompiling."""
+    opts = load(os.path.join(d, "options.json")) or {}
+    m = load(os.path.join(d, "measure.json"))
+    meta = load(os.path.join(d, "out", "meta.json"))
+    r = {"run": os.path.basename(d), "heap": opts.get("heap"), "threads": opts.get("threads"),
+         "sample_first": "sample-first" in opts.get("command", [])}
+    if meta:
+        r["outcome"] = "finished"
+    elif m is None:
+        r["outcome"] = "killed by the 8 GB memory cap (systemd: oom-kill; the whole scope stopped)"
+    elif m.get("timed_out"):
+        r["outcome"] = "stopped at the wall-clock limit"
+    else:
+        r["outcome"] = f"exit {m.get('exit')}"
+    try:
+        log = open(os.path.join(d, "run.log"), errors="replace").read()
+        import re
+        t = re.search(r"Total Time\s+(\d+) secs", log)
+        r["analysis_s_log"] = int(t.group(1)) if t else None
+    except OSError:
+        pass
+    times = {}
+    try:
+        for line in open(os.path.join(d, "out", "times.txt")):
+            k, v = line.split()
+            times[k] = int(v)
+    except OSError:
+        pass
+    try:
+        started = [l.split() for l in open(os.path.join(d, "out", "started.txt"))]
+        r["decompiles_started"] = len(started)
+        if started:
+            t0 = times.get("decompile_start_ms", int(started[0][0]))
+            r["decompile_seconds_until_stop"] = round((int(started[-1][0]) - t0) / 1e3, 1)
+    except OSError:
+        pass
+    try:
+        prog = [l.split() for l in open(os.path.join(d, "out", "progress.txt"))]
+        if prog:
+            r["decompiled_last_progress"] = int(prog[-1][1])
+            r["functions"] = int(prog[-1][2])
+    except OSError:
+        pass
+    if os.path.exists(os.path.join(d, "out", "sample.tsv")):
+        with open(os.path.join(d, "out", "sample.tsv")) as f:
+            r["sampled"] = sum(1 for _ in f) - 1
     return r
 
 
@@ -87,6 +139,7 @@ def collect(out, name):
     base = os.path.join(out, name)
     res = {"input": LABELS[name], "manifest": (load(os.path.join(out, "inputs", "manifest.json")) or {}).get(name)}
     res["ghidra_runs"] = [r for r in (ghidra_run(d) for d in sorted(glob.glob(os.path.join(base, "ghidra-[0-9]*")))) if r]
+    res["ghidra_attempts"] = [ghidra_attempt(d) for d in sorted(glob.glob(os.path.join(base, "ghidra-[0-9]*")))]
     res["fd_runs"] = [r for r in (fd_run(d) for d in sorted(glob.glob(os.path.join(base, "fd-[0-9]*")))) if r]
     bench = load(os.path.join(base, "fd-info", "bench.json"))
     if bench:
