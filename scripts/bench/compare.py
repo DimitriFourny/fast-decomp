@@ -376,7 +376,9 @@ def main():
             examples[f"{tool}_missed"] = [(f"{a:#x}", n, s) for a, n, s in rng.sample(missed, min(args.examples, len(missed)))]
             examples[f"{tool}_missed_all"] = [(f"{a:#x}", n, s) for a, n, s in missed][:400]
             how_missed = collections.Counter()
-            for a, _n, _s in missed:
+            for a, name, _s in missed:
+                if ".cold" in name:
+                    continue
                 how_missed["called or jumped to directly" if a in calls else
                            "address stored in data (pointer table)" if a in rel else "neither"] += 1
             summary["missed_how_reached"] = dict(how_missed)

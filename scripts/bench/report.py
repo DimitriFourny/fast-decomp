@@ -147,7 +147,7 @@ def tables(results):
         c = r.get("compare") or {}
         fn = c.get("functions", {})
         if g:
-            st = g[0]["status"]
+            st = fn.get("ghidra_status") or g[0]["status"]
             ph = f"import {fmt(min(x['jvm_import_s'] for x in g))}, analysis {fmt(min(x['analysis_s'] for x in g))}, decompile {fmt(min(x['decompile_all_s'] for x in g))}"
             print(f"| {name} | Ghidra | {fn.get('ghidra', g[0]['functions']):,} | {st.get('text', 0):,} / {st.get('failed', 0):,} / {st.get('timeout', 0):,} | "
                   f"{spread([x['total_s'] for x in g])} | {ph} | {fmt(min(x['cpu_s'] for x in g))} | {fmt(min(x['memory_peak_mb'] for x in g))} MB |")
