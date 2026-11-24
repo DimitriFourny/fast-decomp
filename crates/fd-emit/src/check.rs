@@ -151,10 +151,29 @@ pub fn check_likely(input: &EmitInput<'_>, s: &mut LikelyScratch) -> Result<(), 
             // The argument registers: what an argument list can show (a value an unknown callee
             // takes in another register, MSVC's guard dispatch target in `rax`, is a limit of the
             // presentation, EMIT.md section 9).
+            // Win64 passes one argument per position, in its integer or its vector register: a
+            // position whose register the list shows does not show the other one too.
+            let abi = input.abi;
+            let shown = |reg: fd_ir::RegId| {
+                regs.iter().zip(&args[head..]).any(|(&r, v)| r == reg && fact.args.contains(v))
+            };
             for (&reg, &value) in regs.iter().zip(&args[head..]) {
-                if input.abi.int_args.contains(&reg) || input.abi.vec_args.contains(&reg) {
-                    s.args.push(value);
+                let int = abi.int_args.iter().position(|&r| r == reg);
+                let vec = abi.vec_args.iter().position(|&r| r == reg);
+                if int.is_none() && vec.is_none() {
+                    continue;
                 }
+                if abi.args_share_positions && !shown(reg) {
+                    let other = match (int, vec) {
+                        (Some(k), _) => abi.vec_args.get(k),
+                        (_, Some(k)) => abi.int_args.get(k),
+                        _ => None,
+                    };
+                    if other.is_some_and(|&o| shown(o)) {
+                        continue;
+                    }
+                }
+                s.args.push(value);
             }
         }
         s.ranges.push((start, s.args.len()));

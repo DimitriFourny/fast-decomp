@@ -724,7 +724,22 @@ fn call_args(
             shape.ordered(abi, &mut s.order);
             for i in 0..s.order.len() {
                 let k = s.order[i];
-                let Some(reg) = ParamShape::slot_reg(abi, k) else { continue };
+                let Some(mut reg) = ParamShape::slot_reg(abi, k) else { continue };
+                // Win64: the implementations' integer slot, where this call sets only the vector
+                // register of that position (a `float` the implementations take as another
+                // type): the value the call passes.
+                if abi.args_share_positions
+                    && k < abi.int_args.len()
+                    && let Some(&vec) = abi.vec_args.get(k)
+                {
+                    let set = |r: RegId, walk: &mut Walk| {
+                        snapshot_value(func, inst, r)
+                            .is_some_and(|v| !unprepared(func, cfg, v, r, untouched, walk))
+                    };
+                    if !set(reg, &mut s.walk) && set(vec, &mut s.walk) {
+                        reg = vec;
+                    }
+                }
                 reg_arg(reg, None, out);
                 match snapshot_value(func, inst, reg) {
                     Some(v) if !unprepared(func, cfg, v, reg, untouched, &mut s.walk) => {
@@ -960,7 +975,11 @@ fn prefix(
         if let Some(last) = last {
             for pos in fixed.0..=last {
                 let (int, vec) = (abi.int_args[pos], abi.vec_args[pos]);
-                let use_vec = !prepared(int, &mut s.walk) && prepared(vec, &mut s.walk);
+                // A value set in the vector register wins over the integer one that holds only
+                // a passed-on parameter of the function.
+                let int_set = prepared(int, &mut s.walk)
+                    && !snapshot_value(func, inst, int).is_some_and(|v| passed_on(v, int));
+                let use_vec = !int_set && prepared(vec, &mut s.walk);
                 push(if use_vec { vec } else { int }, out, &mut s.walk);
             }
         }
