@@ -1252,10 +1252,13 @@ fn decide_result(
                 let other_value = other_reg.is_some_and(|r| exits.value_everywhere.contains(r));
                 match other {
                     // A caller computes with the other result register (stores it, tests it,
-                    // passes it as a proven argument), which every exit sets: that one is the
-                    // result (`rax` and `xmm0` both written, the callers read `xmm0`). A use only
-                    // as a `likely` argument is no evidence for a register (a leftover passed on).
-                    ResultDemand::UsedProven if other_value => {
+                    // passes it as a proven argument), which every exit sets to a value computed
+                    // for the result: that one is the result (`rax` and `xmm0` both written, the
+                    // callers read `xmm0`). A use only as a `likely` argument, or of a register
+                    // that holds no computation of its own, is no evidence (a leftover passed on).
+                    ResultDemand::UsedProven
+                        if other_value && computed_for(func, cfg, other_reg, marks, walk, dead) =>
+                    {
                         let reg = other_reg.unwrap_or(RegId(0));
                         shape.reg = Some(reg);
                         shape.forwarded = exits.forwarded.contains(reg);
@@ -1300,9 +1303,7 @@ fn decide_result(
     if let (ResultKind::Value, Some(reg)) = (shape.kind, shape.reg) {
         regs.insert(reg);
     }
-    if let Some(reg) = also {
-        regs.insert(reg);
-    }
+    // (`also` is printed, not marked: what it returns proves no parameter.)
     OwnResult { regs }
 }
 
