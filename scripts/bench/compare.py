@@ -2,10 +2,11 @@
 """Compares the outputs of one input's runs (run.py): function discovery against the unstripped
 twin's symbol table, signatures against the C source, text counters, and the C++ counts.
 
-usage: compare.py NAME [--out DIR] [--corpus DIR] [--examples N]
+usage: compare.py NAME [--out DIR] [--corpus DIR] [--examples N] [--ghidra-run DIR]
 
-Reads OUT/NAME/fd-1/export (fast-decomp's export) and OUT/NAME/ghidra-1/out (FdBenchDecompile.java),
-writes OUT/NAME/compare.json and prints a summary. The definitions, applied to both tools:
+Reads OUT/NAME/fd-1/export (fast-decomp's export) and OUT/NAME/ghidra-1/out (FdBenchDecompile.java;
+--ghidra-run names another run, e.g. the variant ghidra-paramid-1), writes OUT/NAME/compare.json
+(compare-ghidra-paramid-1.json for a variant) and prints a summary. The definitions, applied to both tools:
 
 - A tool's function starts: fast-decomp's `index.tsv`; Ghidra's functions outside its EXTERNAL
   block (where it places imported symbols: not code of the file). Addresses are the file's virtual
@@ -38,7 +39,7 @@ import sig  # noqa: E402  scripts/sig.py: the source definitions
 sys.path.insert(0, HERE)
 from run import INPUTS  # noqa: E402
 
-SOURCES = {"sqlite": "src/sqlite3.c", "lua": "src/lua", "m": "small/m.c"}
+SOURCES = {"sqlite": "src/sqlite-amalgamation-3540100/sqlite3.c", "lua": "src/lua", "m": "small/m.c"}
 
 
 def source_path(out, corpus, name):
@@ -320,10 +321,12 @@ def main():
     ap.add_argument("--corpus", default=os.environ.get("FD_CORPUS"))
     ap.add_argument("--examples", type=int, default=12)
     ap.add_argument("--seed", default="fdbench-classify")
+    ap.add_argument("--ghidra-run", default="ghidra-1", help="the Ghidra run to compare (a variant: ghidra-paramid-1)")
     args = ap.parse_args()
     base = os.path.join(args.out, args.name)
     fd = read_fd(os.path.join(base, "fd-1", "export"))
-    gh = read_ghidra(os.path.join(base, "ghidra-1", "out"))
+    gh = read_ghidra(os.path.join(base, args.ghidra_run, "out"))
+    suffix = "" if args.ghidra_run == "ghidra-1" else "-" + args.ghidra_run
     fd_starts = set(fd)
     gh_starts = ghidra_starts(gh)
     res = {"name": args.name}
@@ -445,9 +448,9 @@ def main():
                        "no_goto": no_goto}
     fd_flat = sum(1 for a in printed if fd[a]["state"] == "internal-error")
     res["counters"]["fd_internal_error_functions"] = fd_flat
-    with open(os.path.join(base, "compare.json"), "w") as f:
+    with open(os.path.join(base, f"compare{suffix}.json"), "w") as f:
         json.dump(res, f, indent=1)
-    with open(os.path.join(base, "compare-examples.json"), "w") as f:
+    with open(os.path.join(base, f"compare-examples{suffix}.json"), "w") as f:
         json.dump(examples, f, indent=1)
     print(json.dumps(res, indent=1))
 

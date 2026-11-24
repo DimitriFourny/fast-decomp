@@ -7,9 +7,11 @@ usage:
   run.py fd-bench NAME                   fast-decomp bench --json (its phases), and its function list
   run.py fd-first NAME                   one-shot `decompile` of one function, and serve's first text
   run.py fd-latency NAME                 serve: per-function `decompile` on the shared sample
-  run.py ghidra NAME [--run K] [--threads N] [--limit-hours H]
+  run.py ghidra NAME [--run K] [--threads N] [--limit-hours H] [--variant V]
                                          analyzeHeadless import, default auto-analysis, then
-                                         decompile every function on N threads (default 6)
+                                         decompile every function on N threads (default 6);
+                                         --variant paramid: "Decompiler Parameter ID" on (off by
+                                         default), written to OUT/NAME/ghidra-paramid-K
   run.py sample NAME                     the shared sample of entry addresses (for fd-latency)
 
 NAME is one of the inputs below. Configuration (options before the command or the environment):
@@ -52,6 +54,8 @@ INPUTS = {
     "godot": ("big/godot-win64.exe", "copy", 10),
     "node": ("big/node", "strip", 6),
 }
+# Labelled variants of the Ghidra lane: one analysis option changed from its default.
+VARIANTS = {"paramid": ("paramid", "Decompiler Parameter ID", "true")}
 SAMPLE_SIZE = 1000
 SAMPLE_SEED = "fdbench-2026-11-24"
 
@@ -264,7 +268,8 @@ def cmd_ghidra(args):
     if not ghidra or not java:
         sys.exit("run.py ghidra: set --ghidra/GHIDRA_INSTALL_DIR and --java/JAVA_HOME")
     binary = input_path(args, args.name)
-    d = run_dir(args, args.name, "ghidra", args.run)
+    tool = "ghidra" if not args.variant else "ghidra-" + VARIANTS[args.variant][0]
+    d = run_dir(args, args.name, tool, args.run)
     project = os.path.join(d, "project")
     tmp = os.path.join(d, "tmp")
     out = os.path.join(d, "out")
@@ -281,8 +286,11 @@ def cmd_ghidra(args):
     env["GHIDRA_HEADLESS_JAVA_OPTIONS"] = f"-Djava.io.tmpdir={tmp}"
     cmd = [os.path.join(ghidra, "support", "analyzeHeadless"), project, "fdbench",
            "-import", binary,
-           "-scriptPath", os.path.join(HERE, "ghidra"),
-           "-preScript", "FdBenchMark.java", mark,
+           "-scriptPath", os.path.join(HERE, "ghidra")]
+    if args.variant:
+        _, option, value = VARIANTS[args.variant]
+        cmd += ["-preScript", "FdBenchOption.java", option, value]
+    cmd += ["-preScript", "FdBenchMark.java", mark,
            "-postScript", "FdBenchDecompile.java", out, mark, str(args.threads), candidates, str(SAMPLE_SIZE), SAMPLE_SEED,
            "-deleteProject"]
     limit = (args.limit_hours or INPUTS[args.name][2]) * 3600
@@ -313,6 +321,7 @@ def main():
         if c == "ghidra":
             p.add_argument("--threads", type=int, default=6)
             p.add_argument("--limit-hours", type=float)
+            p.add_argument("--variant", choices=sorted(VARIANTS))
     args = ap.parse_args()
     config(args)
     {"prepare": cmd_prepare, "fd": cmd_fd, "fd-bench": cmd_fd_bench, "fd-first": cmd_fd_first,
