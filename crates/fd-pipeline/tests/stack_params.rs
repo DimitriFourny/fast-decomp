@@ -1,7 +1,8 @@
 //! Parameters passed on the stack print as what C passes there (EMIT.md, "The frame"): the
 //! functions of `fixtures/stack_params.c` (nine parameters of mixed widths, a byte and an int read
 //! of one slot, a parameter's address passed on and a parameter written, a structure passed by
-//! value, two parameters copied by one 16-byte move) are decompiled from System V builds (made
+//! value, two parameters copied by one 16-byte move, register parameters the function does not
+//! read before its stack ones) are decompiled from System V builds (made
 //! here with the host `cc`) and Win64 builds (committed, made with zig), at `-O2` and `-O0`; each
 //! text is compiled with the host `gcc` against the prelude and run against the source compiled
 //! natively, on the same arguments. Skipped with a notice without `cc`/`gcc`.
@@ -23,6 +24,7 @@ const CALLS: &[(&str, &str, &str)] = &[
     // System V passes the structure in three stack words, Win64 a pointer to a copy.
     ("byval", "a, b, c, d, e, f, s.x, s.y, s.z, t", "a, b, c, d, e, f, &s, t"),
     ("copy9", "&pair, b, c, d, e, f, g, h, i", "&pair, b, c, d, e, f, g, h, i"),
+    ("skip7", "a, b, c, d, e, f, g", "a, b, c, d, e, f, g"),
 ];
 
 /// The other functions the texts call.
@@ -128,6 +130,7 @@ fn stack_parameters_compute_what_the_source_computes() {
             let source_args = match name {
                 "byval" => "a, b, c, d, e, f, s, t",
                 "copy9" => "&pair, b, c, d, e, f, g, h, i",
+                "skip7" => "a, b, c, d, e, f, g",
                 _ => "a, b, c, d, e, f, g, h, i",
             };
             // The narrow parameters get the source's conversions on both sides.

@@ -1929,6 +1929,25 @@ fn params(
         fill(0..ints);
         fill(ints..slots);
     }
+    // A function that reads a stack parameter takes every register position before it (Win64:
+    // the four positions; System V: the integer registers): those it does not read are unused
+    // parameters, or the declaration would number the first stack parameter as a register one
+    // (`f(a1, a2, a3, a4)` for `rcx, rdx, r8, [rsp+0x28]` where a caller's fourth argument goes
+    // to `r9`).
+    let first = i64::from(abi.return_address_bytes) + i64::from(abi.shadow_space);
+    let reads_stack =
+        variadic.is_none() && frame.inputs.iter().any(|i| i.area == Area::Incoming && i.offset >= first);
+    if reads_stack {
+        if abi.args_share_positions {
+            for pos in 0..ints.min(abi.vec_args.len()) {
+                if present & (1 << pos | 1 << (ints + pos)) == 0 {
+                    present |= 1 << pos;
+                }
+            }
+        } else {
+            present |= ((1u32 << ints.min(16)) - 1) as u16;
+        }
+    }
     let shape = ParamShape { present, likely: present_likely, ..ParamShape::default() };
     shape.ordered(abi, &mut s.order);
     let widths = widths(func, abi, &s.entry_bits);
@@ -1946,7 +1965,6 @@ fn params(
         });
     }
     // Stack parameters: the incoming slots the function reads.
-    let first = i64::from(abi.return_address_bytes) + i64::from(abi.shadow_space);
     let top = frame
         .inputs
         .iter()

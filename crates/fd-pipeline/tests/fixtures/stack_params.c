@@ -70,3 +70,11 @@ EXPORT NOINLINE i64 copy9(struct Pair *out, i64 b, i64 c, i64 d, i64 e, i64 f, i
     *out = (struct Pair){g, h};
     return pair_sum(out) + i + b + c + d + e + f;
 }
+
+/* Register parameters the function does not read before the stack ones: the declaration keeps
+ * their positions (Win64: `d` in r9 and `f` on the stack unused; System V: `d` in rcx and `f`
+ * in r9 unused, `g` on the stack). */
+EXPORT NOINLINE i64 skip7(i64 a, i64 b, i64 c, i64 d, i64 e, i64 f, i64 g) {
+    (void)d, (void)f;
+    return a * 3 + b - c * 5 + e * 7 - g * 11;
+}
