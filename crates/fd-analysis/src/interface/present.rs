@@ -600,10 +600,7 @@ fn merges_a_computation(
                         | Op::Result
                 )
                 && !frame_address(func, sp, v)
-                // The value in the slot itself is used there once; one a merge passes on may be
-                // handed to several calls (no other use).
-                && (use_count.get(v.index()) == Some(&1)
-                    || (v != value && operand_uses.get(v.index()) == Some(&0))) =>
+                && (operand_uses.get(v.index()) == Some(&0) || use_count.get(v.index()) == Some(&1)) =>
             {
                 return true;
             }
