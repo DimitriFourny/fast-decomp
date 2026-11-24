@@ -396,9 +396,9 @@ fn unprepared(
     false
 }
 
-/// Whether `value`, in `reg` at `call`, was set for that call: it is no leftover (`unprepared`)
-/// and it is a constant, or a value computed in the call's block (not a merge) whose only use is
-/// this snapshot entry. A value computed for something else and still in the register is no
+/// Whether `value`, in `reg` at `call`, was set for that call: it is no leftover (`unprepared`),
+/// it is defined in the call's block, and it is a constant or a value (not a merge) whose only
+/// use is this snapshot entry. A value computed for something else and still in the register is no
 /// argument, nor is what a rewrite of the simplifier left there (the `x + 3` of a signed division
 /// by 4 merged at a join).
 #[allow(clippy::too_many_arguments)]
@@ -412,11 +412,79 @@ fn set_for_call(
     use_count: &[u32],
     walk: &mut Walk,
 ) -> bool {
-    !unprepared(func, cfg, value, reg, untouched, walk)
-        && (func.const_u64(value).is_some()
-            || (use_count.get(value.index()) == Some(&1)
-                && func.op(value) != Op::Param
-                && func.inst_block(value) == func.inst_block(call)))
+    if unprepared(func, cfg, value, reg, untouched, walk) {
+        return false;
+    }
+    if func.const_u64(value).is_some() {
+        // A constant (shared by every use of its value) was set for the call when every path
+        // from its definition to the call passes a call that changes the register: the
+        // register was set again after it (a constant still there from `rep stos` is not).
+        return set_again(func, cfg, value, call, reg, walk);
+    }
+    func.inst_block(value) == func.inst_block(call)
+        && use_count.get(value.index()) == Some(&1)
+        && func.op(value) != Op::Param
+}
+
+/// Whether every path from `value`'s definition to `call` passes a call or effect that writes or
+/// clobbers `reg` (at most 256 blocks walked; beyond, no).
+fn set_again(func: &Function, cfg: &Cfg, value: Inst, call: Inst, reg: RegId, walk: &mut Walk) -> bool {
+    let changes = |inst: Inst| {
+        matches!(func.op(inst), Op::Call | Op::Unknown) && {
+            let site = func.site(func.inst(inst).site());
+            site.writes.contains(reg) || site.clobbers.contains(reg)
+        }
+    };
+    let (Some(def_block), Some(call_block)) = (func.inst_block(value), func.inst_block(call)) else {
+        return false;
+    };
+    // The part of a block before `until` (the call), or after `from` (the definition): whether a
+    // change of the register lies in it.
+    let scan = |block: Block, from: Option<Inst>, until: Option<Inst>| {
+        let mut started = from.is_none();
+        for inst in func.block_insts(block) {
+            if Some(inst) == until {
+                break;
+            }
+            if started && changes(inst) {
+                return true;
+            }
+            if Some(inst) == from {
+                started = true;
+            }
+        }
+        false
+    };
+    if def_block == call_block {
+        return scan(call_block, Some(value), Some(call));
+    }
+    if scan(call_block, None, Some(call)) {
+        return true;
+    }
+    walk.visited.clear();
+    walk.stack.clear();
+    walk.stack.extend(cfg.preds(call_block).iter().map(|b| Inst::from_u32(b.index() as u32)));
+    while let Some(b) = walk.stack.pop() {
+        if walk.visited.contains(&b) {
+            continue;
+        }
+        if walk.visited.len() >= 256 {
+            return false;
+        }
+        walk.visited.push(b);
+        let block = Block::from_u32(b.index() as u32);
+        if block == def_block {
+            if !scan(block, Some(value), None) {
+                return false;
+            }
+            continue;
+        }
+        if scan(block, None, None) {
+            continue;
+        }
+        walk.stack.extend(cfg.preds(block).iter().map(|p| Inst::from_u32(p.index() as u32)));
+    }
+    true
 }
 
 /// The slots of `extra` up to the last one of `set`, per sequence (System V: integer, vector;
