@@ -172,6 +172,17 @@ def collect(out, name):
         res["ghidra_latency_ms"] = quantiles([float(r[2]) for r in rows])
         res["ghidra_latency_status"] = {s: sum(1 for r in rows if r[1] == s) for s in {r[1] for r in rows}}
     res["compare"] = load(os.path.join(base, "compare.json"))
+    missed = os.path.join(base, "ghidra-missed.tsv")
+    if os.path.exists(missed):
+        with open(missed) as f:
+            rows = [l.rstrip("\n").split("\t") for l in f][1:]
+        res["ghidra_missed_starts"] = {
+            "starts": len(rows),
+            "instruction_no_function": sum(1 for r in rows if r[1] == "1" and r[2] == "-"),
+            "instruction_inside_function": sum(1 for r in rows if r[1] == "1" and r[2] != "-"),
+            "no_instruction": sum(1 for r in rows if r[1] == "0"),
+            "with_references": sum(1 for r in rows if r[3] != "0"),
+        }
     res["ghidra_variants"] = {}
     for d in sorted(glob.glob(os.path.join(base, "ghidra-[a-z]*-[0-9]*"))):
         if os.path.basename(d).startswith("ghidra-one-"):

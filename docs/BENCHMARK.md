@@ -14,15 +14,23 @@ and [Reproduce](#reproduce) gives the commands.
 | SQLite (gcc -O2, ELF, stripped) | 94 s, 1.9 GB, 1,077 | 0.37 s, 98 MB, 1,646 |
 | Lua (gcc -O2, ELF, stripped) | 36 s, 1.7 GB, 567 | 0.13 s, 36 MB, 778 |
 | SQLite (mingw, PE) | 253 s, 5.0 GB, 2,162 (1 timed out) | 0.47 s, 104 MB, 2,188 |
-| OpenTTD 14.1 (MSVC, PE) | 27 min on one decompiler thread (six exceeded the 8 GB cap), 5.4 GB, 44,851 (6 timed out) | 6.6 s, 1.0 GB, 112,712 |
-| Godot 4.3 editor (mingw, PE) | no text: the analysis hit the 8 GB cap in one run and stopped on an internal error after 6 h 28 min in another | 26 s, 2.6 GB, 137,813 |
+| OpenTTD 14.1 (MSVC, PE) | 27 min on one decompiler thread (six exceeded the 8 GB cap), 5.4 GB (4.9 GB anonymous), 44,851 (6 timed out) | 6.6 s, 1.0 GB (0.3 GB anonymous), 112,712 |
+| Godot 4.3 editor (mingw, PE) | no text: the analysis hit the 8 GB cap in one run and stopped on an internal error after 6 h 28 min in another | 26 s, 2.6 GB (0.9 GB anonymous), 137,813 |
+
+Peak memory is the cgroup's peak for the whole process tree: it includes the page cache of the
+files the run wrote (fast-decomp's Godot export is 0.9 GB of text); the anonymous memory (heaps
+and stacks) is given where the run was long enough to sample it.
 
 - **Speed and memory**: fast-decomp is 248 to 540 times faster on the whole program, uses 5 to 50
   times less memory, prints its first function after 0.35 s on SQLite and 22.6 s on Godot (Ghidra:
   69 s and none), then answers per function with a median 14 to 23 times lower.
-- **Functions found**: on stripped ELF files fast-decomp finds 99.9 % of the symbol starts,
-  Ghidra 64 to 70 % (it misses functions reached only through pointers); on OpenTTD Ghidra
-  creates 44,857 functions, fast-decomp 112,712 (most of the difference: small leaf functions).
+- **Functions found**: on stripped ELF files fast-decomp prints 99.9 % of the symbol starts as
+  functions, Ghidra's decompile-all 64 to 70 %: Ghidra disassembles the other starts (all 581 on
+  SQLite, all 212 on Lua) but creates no function at most of them (578 and 206), mostly functions
+  reached only through pointers, so it prints no text for them; in its GUI a user creates each
+  such function by hand. On OpenTTD the two tools have 44,775 functions in common;
+  fast-decomp's other 67,937 are mostly leaf functions of a few instructions (median 12 bytes,
+  0.98 MB of code together, against 9.7 MB for the common ones).
 - **Signatures and C++**: fast-decomp has more parameter counts right (96.9 % against 95.3 % on
   SQLite, 98.4 % against 92.5 % on Lua) and recovers classes, methods and virtual calls from the
   RTTI and vtables (6,875 functions of OpenTTD attributed to a class, Ghidra none of OpenTTD's
@@ -140,8 +148,8 @@ end of the run as "the rest"), then the time `export` adds to write the files (t
 the two wall times). Its "functions" count all of `functions --json` (import thunks included);
 fast-decomp prints a text for every function (`state ok` for all of them here: no internal error,
 no flat fallback). The peak memory includes the page cache of the files written (fast-decomp's
-Godot export is 0.9 GB of text; its anonymous memory peaked at 0.95 GB, `bench`'s peak RSS was
-1.0 GB). measure.py's own share is 7 MB and 4 ms of CPU (a run of `true`).
+Godot export is 0.9 GB of text; its anonymous memory peaked at 903 MB, `bench`'s peak RSS was
+1,022 MB). measure.py's own share is 7 MB and 4 ms of CPU (a run of `true`).
 
 **The large inputs.** Ghidra was killed by the 8 GB cap on both large programs, every run listed:
 
@@ -221,7 +229,9 @@ function (checked: `0xa300`, `sqlite3_db_status64.cold`, is part of `sub_26600`'
 stubs in `.plt` have no symbol after `strip` and are not counted either way. "Missed" is
 classified by how the start can be reached: the target of a direct call or jump in the code, an
 address stored in data (an `R_X86_64_RELATIVE` relocation: a function pointer in a table), or
-neither.
+neither. What Ghidra has at the starts it made no function of comes from a second run of its
+default analysis with a post-script (`run.py ghidra-missed`, `FdBenchMissed.java`) that records,
+for each one, whether Ghidra has an instruction there and a function containing it.
 
 | Input | Symbol starts (of which `.cold`) | Tool | Found, without `.cold` | Missed, without `.cold` | Missed: reached by a direct call or jump / only from data / neither | Starts that are not symbol starts |
 | --- | ---: | --- | ---: | ---: | --- | ---: |
@@ -233,6 +243,18 @@ neither.
 | | | Ghidra | 1,023 (63.8 %) | 581 | 18 / 484 / 79 | 2 |
 | `lua` | 703 (7) | fast-decomp | 695 of 696 (99.9 %) | 1 | 1 / 0 / 0 | 0 |
 | | | Ghidra | 484 (69.5 %) | 212 | 12 / 156 / 44 | 0 |
+
+Ghidra's missed starts, from the second run:
+
+| Input | Missed, without `.cold` | Disassembled, no function at or around the start | Disassembled, inside another function | Not disassembled | With references to the start |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `sqlite` | 581 | 578 | 3 | 0 | 581 |
+| `lua` | 212 | 206 | 6 | 0 | 212 |
+
+So Ghidra does not fail to see this code: its analysis disassembles every one of these starts
+and records references to it, but creates no function there, which is why decompile-all prints
+no text for it (in its GUI a user creates the function with one key). The percentages above are
+what a decompile-all of the whole program gives.
 
 Of the `.cold` parts themselves, fast-decomp has a separate start for none (it prints them in
 their parent), Ghidra for 9 of 33 on SQLite and 0 of 7 on Lua.
@@ -249,8 +271,8 @@ The starts that are not symbol starts, all of them classified by hand with `objd
 
 The one non-`.cold` start fast-decomp misses in each ELF input is `register_tm_clones`, a C
 runtime helper that `frame_dummy` reaches by a jump; fast-decomp prints it inside `frame_dummy`.
-Ghidra misses most of the functions that are only reached through function pointers
-(SQLite's method tables, Lua's library registration arrays): 484 of its 581 misses on SQLite.
+The starts at which Ghidra creates no function are mostly those reached only through function
+pointers (SQLite's method tables, Lua's library registration arrays): 484 of the 581 on SQLite.
 
 **On the PE inputs** (no ground truth: no symbols, and the PDB of `sqlite-pe-O2.exe` withheld
 from both), the counts and the overlap of the two start sets, with a sample of each tool's
@@ -266,7 +288,7 @@ exclusive starts classified by hand (twelve per tool, or all when fewer):
 | --- | --- | --- |
 | `sqlite-pe` | fast-decomp (29) | 12 of 12: import thunks (`jmp [IAT]`) that Ghidra did not make functions |
 | | Ghidra (4) | 4 of 4: import thunks that fast-decomp did not list |
-| OpenTTD | fast-decomp (67,937) | 12 of 12: real code, small leaf functions of 1 to 5 instructions ending in `ret` (accessors, field stores) between `int3` padding. By how fast-decomp found them: 62,336 by its scan of the gaps between known functions (53,462 of them under 16 bytes), 2,842 from unwind records (`.pdata`), 1,703 from code references, 1,002 from pointers in data, 54 other |
+| OpenTTD | fast-decomp (67,937) | 12 of 12: real code, small leaf functions of 1 to 5 instructions ending in `ret` (accessors, field stores) between `int3` padding. By how fast-decomp found them: 62,336 by its scan of the gaps between known functions (53,462 of them under 16 bytes), 2,842 from unwind records (`.pdata`), 1,703 from code references, 1,002 from pointers in data, 54 other. Together 0.98 MB of code (median 12 bytes) |
 | | Ghidra (82) | 12 of 12: real code that fast-decomp prints inside another function: 7 five-byte `jmp` stubs that follow a function and that fast-decomp prints as that function's tail, 5 small functions reached by a jump that fast-decomp includes in the jumping function |
 
 ### 4. Signatures against the source
@@ -711,17 +733,20 @@ defect: its rule is that a `likely` fact changes names and types, never the comp
   against 27 minutes, Ghidra on one decompiler thread); on Godot 26 s, where Ghidra had not
   produced a text after 6.5 hours. CPU time: 85 to 240 times less. (On the two test programs
   Ghidra's 13 s are mostly the JVM's start and the import.)
-- **Memory**: 98 MB against 1.9 GB on SQLite; 1.0 GB against 5.4 GB on OpenTTD. Ghidra needed
+- **Memory**: 98 MB against 1.9 GB on SQLite; 1.0 GB against 5.4 GB on OpenTTD (anonymous memory
+  0.3 GB against 4.9 GB). Ghidra needed
   fewer decompiler threads than the six it was given to fit the 8 GB cap on OpenTTD, and its
   analysis of Godot reached the cap twice.
 - **Time to the first function**: 0.35 s against 69 s on SQLite, 4.0 s (0.6 s one-shot, local)
   against 10 minutes on OpenTTD; 22.6 s (2.9 s one-shot, local) on Godot, where Ghidra printed
   none; then 14 to 23 times lower median latency per function, and a worst case of 8 to 90 ms
   against 1.7 to 17 s.
-- **Functions found on stripped ELF files**: 99.9 % of SQLite's and Lua's non-`.cold` symbol
-  starts against 63.8 % and 69.5 % for Ghidra, which misses functions reached only through
-  pointers. On OpenTTD fast-decomp prints 112,712 functions, Ghidra creates 44,857 (most of the
-  difference: small leaf functions without unwind information).
+- **Functions printed on stripped ELF files**: 99.9 % of SQLite's and Lua's non-`.cold` symbol
+  starts against 63.8 % and 69.5 % for Ghidra's decompile-all. Ghidra disassembles the other
+  starts but creates no function there (mostly functions reached only through pointers), so it
+  prints no text for them until a user creates the functions. On OpenTTD the tools have 44,775
+  functions in common; fast-decomp's other 67,937 are mostly leaf functions of a few
+  instructions (0.98 MB of code, against 9.7 MB in the common functions).
 - **Parameter counts**: 96.9 % / 98.4 % exact on SQLite / Lua against 95.3 % / 92.5 %; variadic
   functions printed as such (15 of 18 on SQLite).
 - **C++**: classes, slots and `this` types from the RTTI and the vtables: on OpenTTD 6,875

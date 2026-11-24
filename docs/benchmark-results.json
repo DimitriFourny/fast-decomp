@@ -1275,6 +1275,13 @@
     "fd_internal_error_functions": 0
    }
   },
+  "ghidra_missed_starts": {
+   "starts": 581,
+   "instruction_no_function": 578,
+   "instruction_inside_function": 3,
+   "no_instruction": 0,
+   "with_references": 581
+  },
   "ghidra_variants": {
    "ghidra-heap2g-1": {
     "run": {
@@ -1304,6 +1311,23 @@
      "threads": 6,
      "timeout_s": 30,
      "max_heap_mb": 2048
+    },
+    "compare": null
+   },
+   "ghidra-missed-1": {
+    "run": {
+     "wall_s": 71.856,
+     "exit": 0,
+     "timed_out": false,
+     "loadavg": [
+      "0.33",
+      "0.66",
+      "1.19"
+     ],
+     "process_cpu_s": 151.918,
+     "process_memory_peak_mb": 1663,
+     "anon_peak_mb": 1617,
+     "oom_kills": 0
     },
     "compare": null
    },
@@ -1867,7 +1891,31 @@
     "fd_internal_error_functions": 0
    }
   },
+  "ghidra_missed_starts": {
+   "starts": 212,
+   "instruction_no_function": 206,
+   "instruction_inside_function": 6,
+   "no_instruction": 0,
+   "with_references": 212
+  },
   "ghidra_variants": {
+   "ghidra-missed-1": {
+    "run": {
+     "wall_s": 33.716,
+     "exit": 0,
+     "timed_out": false,
+     "loadavg": [
+      "1.59",
+      "0.96",
+      "1.26"
+     ],
+     "process_cpu_s": 62.404,
+     "process_memory_peak_mb": 1458,
+     "anon_peak_mb": 1451,
+     "oom_kills": 0
+    },
+    "compare": null
+   },
    "ghidra-paramid-1": {
     "run": {
      "wall_s": 53.416,

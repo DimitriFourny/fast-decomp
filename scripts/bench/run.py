@@ -16,6 +16,7 @@ usage:
                                          runs (2 GB) instead of --heap
   run.py sample NAME                     the shared sample of entry addresses (for fd-latency)
   run.py ghidra-one NAME ADDRESS         one function's text from Ghidra without auto-analysis
+  run.py ghidra-missed NAME              what Ghidra has at the symbol starts it made no function of
 
 NAME is one of the inputs below. Configuration (options before the command or the environment):
 
@@ -362,6 +363,31 @@ def cmd_ghidra_one(args):
     print(open(out).read())
 
 
+def cmd_ghidra_missed(args):
+    """Ghidra's default analysis again, then FdBenchMissed.java on the symbol starts it made no
+    function of (OUT/NAME/ghidra-missed.txt, written by compare.py): instruction there or not,
+    function containing it or not. Writes OUT/NAME/ghidra-missed.tsv."""
+    ghidra = args.ghidra or os.environ.get("GHIDRA_INSTALL_DIR")
+    java = args.java or os.environ.get("JAVA_HOME")
+    binary = input_path(args, args.name)
+    d = run_dir(args, args.name, "ghidra-missed", 1)
+    os.makedirs(os.path.join(d, "project"))
+    env = dict(os.environ, JAVA_HOME=java, GHIDRA_HEADLESS_MAXMEM=args.heap,
+               GHIDRA_HEADLESS_JAVA_OPTIONS=f"-Djava.io.tmpdir={d}")
+    starts = os.path.join(args.out, args.name, "ghidra-missed.txt")
+    out = os.path.join(args.out, args.name, "ghidra-missed.tsv")
+    cmd = [os.path.join(ghidra, "support", "analyzeHeadless"), os.path.join(d, "project"), "fdbench",
+           "-import", binary, "-scriptPath", os.path.join(HERE, "ghidra"),
+           "-postScript", "FdBenchMissed.java", starts, out, "-deleteProject"]
+    warm(binary)
+    measured(args.wrap_ghidra, d, cmd, env=env)
+    with open(out) as f:
+        rows = [l.rstrip("\n").split("\t") for l in f][1:]
+    print(f"{len(rows)} starts: instruction and no function {sum(1 for r in rows if r[1] == '1' and r[2] == '-')}, "
+          f"instruction inside a function {sum(1 for r in rows if r[1] == '1' and r[2] != '-')}, "
+          f"no instruction {sum(1 for r in rows if r[1] == '0')}, with references {sum(1 for r in rows if r[3] != '0')}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--corpus")
@@ -372,6 +398,8 @@ def main():
     ap.add_argument("--heap")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("prepare")
+    p = sub.add_parser("ghidra-missed")
+    p.add_argument("name", choices=sorted(INPUTS))
     p = sub.add_parser("ghidra-one")
     p.add_argument("name", choices=sorted(INPUTS))
     p.add_argument("address")
@@ -389,7 +417,7 @@ def main():
     args = ap.parse_args()
     config(args)
     {"prepare": cmd_prepare, "fd": cmd_fd, "fd-bench": cmd_fd_bench, "fd-first": cmd_fd_first,
-     "fd-latency": cmd_fd_latency, "ghidra": cmd_ghidra, "sample": cmd_sample, "serve-first": cmd_serve_first, "ghidra-one": cmd_ghidra_one}[args.cmd](args)
+     "fd-latency": cmd_fd_latency, "ghidra": cmd_ghidra, "sample": cmd_sample, "serve-first": cmd_serve_first, "ghidra-one": cmd_ghidra_one, "ghidra-missed": cmd_ghidra_missed}[args.cmd](args)
 
 
 if __name__ == "__main__":
