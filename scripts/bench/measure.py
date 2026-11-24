@@ -17,6 +17,10 @@ that the cgroup holds this script and the command's tree only. It records:
   anonymous memory: heaps and stacks, without page cache);
 - `oom_kills`: the `oom_kill` count of `memory.events` (the cap killed something).
 
+Every 2 s it also appends to OUT-memory.tsv the cgroup's anonymous and file memory and the four
+largest processes of the run by resident memory: when the cap kills the run (systemd stops the
+whole scope, this script included), that file is what remains.
+
 The command's standard output and error go to LOG (default: OUT.json with `.log`).
 """
 
@@ -72,13 +76,38 @@ def main():
     anon_peak = [0]
     stop = threading.Event()
 
+    timeline = open(os.path.splitext(args.json)[0] + "-memory.tsv", "w", buffering=1)
+    timeline.write("seconds\tanon_mb\tfile_mb\tlargest processes (pid comm rss_mb)\n")
+
+    def largest():
+        procs = []
+        for pid in open(os.path.join(cg, "cgroup.procs")).read().split():
+            try:
+                with open(f"/proc/{pid}/status") as f:
+                    st = dict(l.split(":", 1) for l in f if ":" in l)
+                procs.append((int(st.get("VmRSS", "0 kB").split()[0]) // 1024, pid, st["Name"].strip()))
+            except (OSError, KeyError, ValueError):
+                pass
+        return " ".join(f"{p}:{n}:{r}" for r, p, n in sorted(procs, reverse=True)[:4])
+
     def sample():
+        # The memory timeline survives the run being killed with its cgroup (written line by line).
+        last = -10.0
         while not stop.is_set():
-            anon = read_kv(os.path.join(cg, "memory.stat")).get("anon", 0)
+            ms = read_kv(os.path.join(cg, "memory.stat"))
+            anon = ms.get("anon", 0)
             if anon > anon_peak[0]:
                 anon_peak[0] = anon
+            now = time.perf_counter() - t_start
+            if now - last >= 2.0:
+                last = now
+                try:
+                    timeline.write(f"{now:.0f}\t{anon >> 20}\t{ms.get('file', 0) >> 20}\t{largest()}\n")
+                except OSError:
+                    pass
             stop.wait(0.05)
 
+    t_start = time.perf_counter()
     sampler = threading.Thread(target=sample, daemon=True)
     sampler.start()
     start = time.time()

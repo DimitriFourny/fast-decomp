@@ -22,6 +22,7 @@
 //   classes.tsv    every class namespace: its full name and the number of functions in it
 //   sample.tsv     the sample: address, status, ms
 //   progress.txt   every 1,000 functions decompiled: ms since the epoch, count, total
+//   started.txt    every decompile as it starts: ms since the epoch, address (unbuffered)
 import ghidra.app.decompiler.DecompInterface;
 import ghidra.app.decompiler.DecompileOptions;
 import ghidra.app.decompiler.DecompileResults;
@@ -101,6 +102,7 @@ public class FdBenchDecompile extends GhidraScript {
       QCallback<Function, Object> callback = (function, mon) -> {
         DecompInterface decompiler = pool.get();
         long t0 = System.nanoTime();
+        started(out, function);
         DecompileResults result;
         try {
           result = decompiler.decompileFunction(function, timeout, mon);
@@ -239,6 +241,13 @@ public class FdBenchDecompile extends GhidraScript {
         + ",\"compiler\":\"" + program.getCompilerSpec().getCompilerSpecID() + "\""
         + "}\n");
     println("fdbench: decompiled " + functions.size() + " functions " + counts + ", sample " + sampled);
+  }
+
+  /** Appends "ms-since-epoch address" to started.txt, unbuffered: when the run is killed, the
+   *  functions started and not in functions.tsv are the ones in flight. */
+  private synchronized void started(Path out, Function f) throws IOException {
+    Files.writeString(out.resolve("started.txt"), System.currentTimeMillis() + " " + va(f) + "\n",
+        java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
   }
 
   /** The function's entry as a virtual address of the file (Ghidra rebases PIE ELF images). */
