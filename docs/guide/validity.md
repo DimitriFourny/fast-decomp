@@ -86,6 +86,21 @@ and printer checks are part of the test suite instead. The routine check of the 
 its last result is in [STATUS.md](../STATUS.md#validity). `decompile --verify` checks one
 function the same way and says the result in its header.
 
+## Where a heuristic meets the computation shown
+
+Every place where a `likely` fact could change what the text computes, and what keeps it from
+doing so (INTERFACE.md and EMIT.md have the details):
+
+| Heuristic | What it could hide | What prevents it |
+| --- | --- | --- |
+| Return demand, the leftover rule (a `likely` `void`) | the computation of the result | a `void` that would leave a computation chain out is refused; checked by the likely-facts check |
+| The `rax`/`xmm0` choice | the other register's computation | the register holding the computation is chosen; both are printed (`__regs_t`) when both hold one |
+| A `likely` result width (`uint8_t f()`) | the high bits | the check returns the whole register; nothing found on the corpus |
+| Guessed argument lists (indirect calls, virtual calls, callees whose list is incomplete) | arguments computed for the call | a slot that holds a value computed for the call is printed, merged or not, also on Win64 where the vector register of a position holds it |
+| Passed-on parameters | nothing (they add arguments) | |
+| Types, structures, class flow, kind demand, names from strings | nothing: names and types only; every conversion prints exactly | the typed and untyped texts are compiled and run against each other (`fd-pipeline/tests/types.rs`) |
+| A project's asserted signature | an asserted `void` hides the code's result | not prevented: an asserted fact is your statement (the header notes it when the value is proven) |
+
 ## What the checks do not cover
 
 - **The premises.** A function that breaks one may be printed wrongly; the checks assume them

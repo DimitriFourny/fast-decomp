@@ -432,9 +432,11 @@ a stripped `sqlite-gcc-O2` export, 157 in 101 of `sqlite-pe-O2.exe`, 35 in 25 of
   object as an array.)
 - **Likely facts (`check_likely`, part of `AstChecker::check`).** A `likely` fact may change names,
   types and the shape of a declaration, never the computation the text shows. The function is
-  classified twice: with its facts, and with the `likely` ones taken back (a `likely` void returns
-  every candidate result register; a `likely` result width returns the whole register; a call
-  whose argument list is `likely` shows its whole snapshot, its proven narrowings kept). A pure
+  classified twice: with its facts, and with the `likely` ones taken back (a `likely` result,
+  `void` or a register of some width, returns the first integer and the first vector result
+  registers whole; a call whose argument list is `likely` shows every argument register of its
+  snapshot, its proven narrowings kept; on Win64 one register per position, the one the list
+  shows when it shows one). A pure
   operation or load that is no copy and no constant, needed in the second presentation and not
   in the first, is *hidden*; a hidden load and the address computed only for it are allowed
   (premise P7: an unused load may be dropped). A hidden computation computed from another hidden
@@ -443,9 +445,15 @@ a stripped `sqlite-gcc-O2` export, 157 in 101 of `sqlite-pe-O2.exe`, 35 in 25 of
   Tests that hand the lowering random facts (`tests/fuzz.rs`) turn it off
   (`AstChecker::check_likely`): those facts hide computation on purpose. Cost: one more
   classification per function in `--verify` and `selfcheck` only (measured in PIPELINE.md).
-  What it found: `likely` argument lists that left out a computed argument merged with a
-  leftover (INTERFACE.md section 3, the prepared prefix), and, before the second rule of return
-  demand, `clamp_sum<double>`'s sum.
+  What it found, every case fixed in the analysis: `likely` argument lists that left out a
+  computed argument merged with a leftover or handed to two calls (INTERFACE.md section 3, the
+  prepared prefix), a callee's incomplete list leaving out a computed extra argument, a pure
+  intrinsic's result (`pshufb`) that the presentation's marking took for used, a Win64 virtual
+  call whose implementations take an integer where the call sets a `float`, an `__int128`
+  returned in `xmm0` beside its high half in `rax`, the `rax`/`xmm0` tie, and, before the second
+  rule of return demand, `clamp_sum<double>`'s sum. Not compared: a value an unknown callee
+  takes in a register that is no argument register (MSVC's guard dispatch target in `rax`), and
+  a second result register (`rdx` of a pair): the presentation has no place for them.
 - **Stack parameters, compiled (`fd-pipeline/tests/stack_params.rs`).** The functions of
   `tests/fixtures/stack_params.c` (nine parameters of mixed widths; a byte and an int read of one
   slot; a parameter's address passed to a callee and a parameter written; a structure passed by
