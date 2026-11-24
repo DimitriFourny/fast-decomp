@@ -677,6 +677,15 @@ instead of once per block; fixed (output unchanged).
   result is left out of the text. `check_likely` compares only the first integer and vector
   result registers, so it does not see that (the routine check on `bun` before that choice: 888
   functions with a chain in `rdx` or `xmm1` at a return).
+- A constant in an argument register counts as set for a call only when a call that changes the
+  register lies between the constant's definition and the call (`set_again`): the IR keeps one
+  instruction per constant, placed at its first use, so a caller's own `xor ecx, ecx` before its
+  first call (or after a call, when the same constant is used earlier) cannot be told from a
+  constant `rep stos` leaves in `rcx`. Such a call neither prints the extra argument nor counts
+  as evidence for a passed-on parameter, so a function whose callers all pass a constant that
+  way keeps its "at least these" list (the first fixture of `tests/passed_on.rs` had both;
+  `btreeGetPage`'s callers in SQLite pass their `0` after a call and are counted). Telling them
+  apart needs the defining machine instruction of the register's value at the site.
 - A project's asserted signature replaces the result decision: an asserted `void` on a function
   whose code computes a result leaves that computation out (the header notes it only when the
   analysis proved the value).

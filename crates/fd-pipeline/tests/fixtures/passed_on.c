@@ -25,8 +25,8 @@ __attribute__((noipa)) static int get_page(struct pager *p, unsigned pgno, void 
 int main(int argc, char **argv) {
     struct pager p = {pager_get, {0}};
     void *a, *b;
-    int r = get_page(&p, (unsigned)argc, &a, 0);
-    r += get_page(&p, 2, &b, 2);
+    int r = get_page(&p, (unsigned)argc, &a, argc > 2);
+    r += get_page(&p, 2, &b, r & 1);
     printf("%d %p %p %s\n", r, a, b, argv[0]);
     return 0;
 }

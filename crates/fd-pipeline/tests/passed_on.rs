@@ -3,6 +3,13 @@
 //! registers the indirect call may also read, never "proven"; with every direct caller setting
 //! the register for the call, a whole-program run makes it a `likely` parameter, which the
 //! function's indirect call and every caller print. Skipped with a notice without a host `cc`.
+//!
+//! The callers compute what they pass (`argc > 2`, `r & 1`). A constant counts as set for the
+//! call only when a call changing the register lies between the constant's definition and the
+//! call (`set_again` in `interface/present.rs`): the IR places a shared constant at its first
+//! use, so a caller's `xor ecx, ecx` before its first call, or after a call when the same
+//! constant is used before it, looks like a constant left by `rep stos`, and such a caller is not
+//! evidence (INTERFACE.md section 8).
 
 use fd_pipeline::{FuncOptions, MemorySink, Options, RunOptions, Selector};
 
@@ -26,7 +33,7 @@ fn a_parameter_passed_on_to_an_indirect_call() {
         "{signature}"
     );
     assert!(!signature.contains("parameters proven"), "{signature}");
-    // The whole program: both callers set `ecx` for the call.
+    // The whole program: both calls set `ecx` for the call.
     let mut sink = MemorySink::default();
     session.run(&RunOptions::default(), &mut sink).expect("run");
     let text = sink.text(id("get_page")).expect("a text").to_string();
@@ -34,5 +41,5 @@ fn a_parameter_passed_on_to_an_indirect_call() {
     assert!(signature.contains("a3@rcx (likely)"), "{signature}");
     assert!(text.contains(", a4) /* likely */"), "the indirect call passes it on: {text}");
     let main = sink.text(id("main")).expect("a text").to_string();
-    assert!(main.contains(", 0) /* likely */") && main.contains(", 2) /* likely */"), "{main}");
+    assert!(main.contains(", a1 > 2) /* likely */") && main.contains(", v1 & 1) /* likely */"), "{main}");
 }
