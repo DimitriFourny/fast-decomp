@@ -95,7 +95,7 @@ doing so (INTERFACE.md and EMIT.md have the details):
 | --- | --- | --- |
 | Return demand, the leftover rule (a `likely` `void`) | the computation of the result | a `void` that would leave a computation chain out is refused; checked by the likely-facts check |
 | The `rax`/`xmm0` choice | the other register's computation | the register holding the computation is chosen; both are printed (`__regs_t`) when both hold one |
-| A `likely` result width (`uint8_t f()`) | the high bits | the check returns the whole register; nothing found on the corpus |
+| A `likely` result width (`uint8_t f()`) | what the rest of the register holds | a width that would leave out a computation in the rest of the register is not taken (found on node) |
 | Guessed argument lists (indirect calls, virtual calls, callees whose list is incomplete) | arguments computed for the call | a slot that holds a value computed for the call is printed, merged or not, also on Win64 where the vector register of a position holds it |
 | Passed-on parameters | nothing (they add arguments) | |
 | Types, structures, class flow, kind demand, names from strings | nothing: names and types only; every conversion prints exactly | the typed and untyped texts are compiled and run against each other (`fd-pipeline/tests/types.rs`) |
