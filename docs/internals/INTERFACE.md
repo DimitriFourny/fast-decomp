@@ -394,27 +394,27 @@ the last column (section 3's passed-on parameters included):
 
 | Build | value printed void | void printed with a value | parameter count exact |
 | --- | ---: | ---: | ---: |
-| `sqlite-gcc-O2` | 9 → 9 | 140 → 140 | 1,342 → 1,346 |
-| `sqlite-gcc-O2-distro` | 12 → 11 | 158 → 158 | 1,347 → 1,350 |
-| `sqlite-gcc-O3` | 11 → 11 | 153 → 153 | 1,242 → 1,244 |
-| `sqlite-gcc-Os` | 7 → 6 | 115 → 118 | 1,514 → 1,524 |
-| `sqlite-gcc-O0` | 52 → 49 | 225 → 225 | 2,549 → 2,549 |
-| `sqlite-clang-O2` | 32 → 32 | 142 → 144 | 1,452 → 1,456 |
-| `lua-gcc-O2` | 7 → 5 | 24 → 24 | 639 → 640 |
+| `sqlite-gcc-O2` | 9 → 9 | 140 → 140 | 1,342 → 1,344 |
+| `sqlite-gcc-O2-distro` | 12 → 12 | 158 → 158 | 1,347 → 1,349 |
+| `sqlite-gcc-O3` | 11 → 11 | 153 → 153 | 1,242 → 1,243 |
+| `sqlite-gcc-Os` | 7 → 7 | 115 → 117 | 1,514 → 1,518 |
+| `sqlite-gcc-O0` | 52 → 51 | 225 → 225 | 2,549 → 2,550 |
+| `sqlite-clang-O2` | 32 → 32 | 142 → 143 | 1,452 → 1,453 |
+| `lua-gcc-O2` | 7 → 7 | 24 → 24 | 639 → 639 |
 | `minigzip-gcc-O2` | 11 → 11 | 0 → 0 | 115 → 115 |
 | `m-gcc-O2`, `m-gcc-O0`, `m-clang-O2` | 0 → 0 | 0 → 0 | unchanged |
 
-What the remaining *value printed void* are (read on `sqlite-gcc-O2`, `lua-gcc-O2`,
-`minigzip-gcc-O2`): functions whose machine code computes no result (gcc's and clang's
+*Value printed void* barely moves: what remains (read on `sqlite-gcc-O2`, `lua-gcc-O2`,
+`minigzip-gcc-O2`) is functions whose machine code computes no result (gcc's and clang's
 interprocedural passes drop the return value of a static function nobody uses:
 `sqlite3VdbeAddOp4Int` sets no `eax` on its fast path, `pagerUnlockDb` leaves only an indirect
 call's result), and API functions whose every caller in the program ignores a constant or a
 callee's result (`inflateReset` of zlib: `return -2` or a tail call). Printing them `void` hides
-no computation (the second rule). The new *void printed with a value* are each a computation
-chain left in `rax` or `xmm0` of a `void` function (`sqlite-gcc-Os`: `kahanBabuskaNeumaierInit`
-leaves the computed `double` in `xmm0`, `jsonAppendCharExpand` and `freeCursorWithCache` an
-arithmetic chain in `rax`; clang `unixepochFunc`, `vdbePmaReaderClear`): printing the value is
-what the rule asks for.
+no computation (the second rule), so neither rule changes them: they are not the defect the rules
+address. The three new *void printed with a value* are each a computation chain left in `rax` or
+`xmm0` of a `void` function (`sqlite-gcc-Os`: `kahanBabuskaNeumaierInit` leaves the computed
+`double` in `xmm0`, `jsonAppendCharExpand` an arithmetic chain in `rax`; clang
+`vdbePmaReaderClear`): printing the value is what the rule asks for.
 
 Before this change `clamp_sum<double>` printed `void` with a loop that computed nothing;
 `parse_positive` (`small/cpp.cpp`, `0x39b0`) `void` too: it now prints `int32_t`, its only
