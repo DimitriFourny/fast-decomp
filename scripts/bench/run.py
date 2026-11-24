@@ -1,0 +1,310 @@
+#!/usr/bin/env python3
+"""Runs the fast-decomp / Ghidra comparison of docs/BENCHMARK.md: one tool on one input per call.
+
+usage:
+  run.py prepare                         stripped copies of the ELF inputs, the PE inputs copied
+  run.py fd NAME [--run K]               fast-decomp export of the whole input (--jobs 6)
+  run.py fd-bench NAME                   fast-decomp bench --json (its phases), and its function list
+  run.py fd-first NAME                   one-shot `decompile` of one function, and serve's first text
+  run.py fd-latency NAME                 serve: per-function `decompile` on the shared sample
+  run.py ghidra NAME [--run K] [--threads N] [--limit-hours H]
+                                         analyzeHeadless import, default auto-analysis, then
+                                         decompile every function on N threads (default 6)
+  run.py sample NAME                     the shared sample of entry addresses (for fd-latency)
+
+NAME is one of the inputs below. Configuration (options before the command or the environment):
+
+  --corpus  FD_CORPUS          the corpus directory (docs/CONTRIBUTING.md)
+  --out     FDBENCH_OUT        where inputs, runs and results go (several GB for the large inputs)
+  --ghidra  GHIDRA_INSTALL_DIR the Ghidra installation (support/analyzeHeadless)
+  --java    JAVA_HOME          a JDK that Ghidra supports
+  --fd      FDBENCH_FD         the fast-decomp binary (default target/release/fast-decomp)
+  --heap    FDBENCH_HEAP       Ghidra's maximum Java heap (GHIDRA_HEADLESS_MAXMEM; default 5G)
+  FDBENCH_WRAP_GHIDRA, FDBENCH_WRAP_FD: a command prefix that runs the measured command in its own
+  cgroup with a memory cap (default `systemd-run --user --scope -q -p MemoryMax=8G -p
+  MemorySwapMax=0`, 6G for fast-decomp). measure.py reads the time, CPU and memory of that cgroup.
+
+Each run writes RUN_DIR/measure.json (measure.py), RUN_DIR/run.log and the tool's output; RUN_DIR is
+OUT/NAME/<tool>-<K>.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(os.path.dirname(HERE))
+
+# name: (corpus path, how the benchmark input is made, wall-clock limit for Ghidra in hours)
+INPUTS = {
+    "m": ("small/m-gcc-O2", "strip", 1),
+    "cpp": ("small/cpp-gcc-O2", "strip", 1),
+    "sqlite": ("bin/sqlite-gcc-O2", "strip", 2),
+    "lua": ("bin/lua-gcc-O2", "strip", 2),
+    "sqlite-pe": ("bin/sqlite-pe-O2.exe", "copy", 2),
+    "openttd": ("big/openttd-msvc.exe", "copy", 4),
+    "godot": ("big/godot-win64.exe", "copy", 10),
+    "node": ("big/node", "strip", 6),
+}
+SAMPLE_SIZE = 1000
+SAMPLE_SEED = "fdbench-2026-11-24"
+
+
+def config(args):
+    def pick(value, env, default=None):
+        v = value or os.environ.get(env) or default
+        if v is None:
+            sys.exit(f"run.py: set --{env.lower()} or {env}")
+        return v
+
+    args.corpus = pick(args.corpus, "FD_CORPUS")
+    args.out = pick(args.out, "FDBENCH_OUT")
+    args.fd = pick(args.fd, "FDBENCH_FD", os.path.join(REPO, "target", "release", "fast-decomp"))
+    args.heap = pick(args.heap, "FDBENCH_HEAP", "5G")
+    args.wrap_ghidra = shlex.split(os.environ.get(
+        "FDBENCH_WRAP_GHIDRA", "systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0"))
+    args.wrap_fd = shlex.split(os.environ.get(
+        "FDBENCH_WRAP_FD", "systemd-run --user --scope -q -p MemoryMax=6G -p MemorySwapMax=0"))
+
+
+def input_path(args, name):
+    return os.path.join(args.out, "inputs", os.path.basename(INPUTS[name][0]) + ("-stripped" if INPUTS[name][1] == "strip" else ""))
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def warm(path):
+    """Reads the input once so that both tools start with it in the page cache."""
+    with open(path, "rb") as f:
+        while f.read(1 << 20):
+            pass
+
+
+def run_dir(args, name, tool, k):
+    d = os.path.join(args.out, name, f"{tool}-{k}")
+    if os.path.exists(d):
+        shutil.rmtree(d)
+    os.makedirs(d)
+    return d
+
+
+def measured(wrap, d, cmd, limit=0, env=None):
+    full = wrap + [sys.executable, os.path.join(HERE, "measure.py"), "--json", os.path.join(d, "measure.json"),
+                   "--log", os.path.join(d, "run.log")]
+    if limit:
+        full += ["--limit", str(limit)]
+    full += ["--"] + cmd
+    print("+", " ".join(shlex.quote(c) for c in full), flush=True)
+    subprocess.run(full, env=env)
+    with open(os.path.join(d, "measure.json")) as f:
+        m = json.load(f)
+    print(json.dumps({k: m[k] for k in ("wall_s", "cpu_s", "memory_peak_bytes", "anon_peak_bytes", "exit", "timed_out", "loadavg")}))
+    return m
+
+
+def cmd_prepare(args):
+    d = os.path.join(args.out, "inputs")
+    os.makedirs(d, exist_ok=True)
+    manifest = {}
+    for name, (rel, how, _) in INPUTS.items():
+        src = os.path.join(args.corpus, rel)
+        if not os.path.exists(src):
+            print(f"skipped {name}: {src} missing")
+            continue
+        dst = input_path(args, name)
+        if not os.path.exists(dst):
+            if how == "strip":
+                subprocess.run(["strip", "-o", dst, src], check=True)
+            else:
+                shutil.copyfile(src, dst)
+        manifest[name] = {"source": rel, "how": how, "file": os.path.basename(dst), "sha256": sha256(dst),
+                          "bytes": os.path.getsize(dst)}
+        print(name, manifest[name])
+    with open(os.path.join(d, "manifest.json"), "w") as f:
+        json.dump(manifest, f, indent=1)
+
+
+def cmd_fd(args):
+    binary = input_path(args, args.name)
+    d = run_dir(args, args.name, "fd", args.run)
+    warm(binary)
+    measured(args.wrap_fd, d, [args.fd, "export", binary, "--out", os.path.join(d, "export"), "--jobs", "6", "--no-project"])
+
+
+def cmd_fd_bench(args):
+    binary = input_path(args, args.name)
+    d = os.path.join(args.out, args.name, "fd-info")
+    os.makedirs(d, exist_ok=True)
+    warm(binary)
+    with open(os.path.join(d, "bench.json"), "w") as f:
+        subprocess.run(args.wrap_fd + [args.fd, "bench", binary, "--jobs", "6", "--json", "--no-project"], stdout=f, check=True)
+    with open(os.path.join(d, "functions.json"), "w") as f:
+        subprocess.run(args.wrap_fd + [args.fd, "functions", binary, "--json", "--no-project"], stdout=f, check=True)
+    with open(os.path.join(d, "functions.json")) as f:
+        fns = json.load(f)
+    with open(os.path.join(d, "entries.txt"), "w") as f:
+        for fn in fns:
+            f.write(fn["address"] + "\n")
+    print(f"{len(fns)} functions")
+
+
+def shared_sample(args, name):
+    """The sample both tools time: SAMPLE_SIZE entries both found, the smallest SHA-256 of
+    "<seed>:<address>" (FdBenchDecompile.java draws the same)."""
+    with open(os.path.join(args.out, name, "fd-info", "entries.txt")) as f:
+        fd = {int(l, 16) for l in f if l.strip()}
+    gh = set()
+    with open(os.path.join(args.out, name, "ghidra-1", "out", "functions.tsv")) as f:
+        next(f)
+        for line in f:
+            gh.add(int(line.split("\t")[0], 16))
+    common = sorted(fd & gh, key=lambda a: hashlib.sha256(f"{SAMPLE_SEED}:{a:#x}".encode()).hexdigest())
+    return common[:SAMPLE_SIZE]
+
+
+def cmd_sample(args):
+    s = shared_sample(args, args.name)
+    path = os.path.join(args.out, args.name, "sample.txt")
+    with open(path, "w") as f:
+        for a in s:
+            f.write(f"{a:#x}\n")
+    print(f"{len(s)} addresses in {path}")
+
+
+def serve_session(args, binary):
+    return subprocess.Popen(args.wrap_fd + [args.fd, "serve", binary, "--jobs", "6", "--no-project"], stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+
+
+def ask(p, request):
+    p.stdin.write(json.dumps(request) + "\n")
+    p.stdin.flush()
+    reply = json.loads(p.stdout.readline())
+    if not reply.get("ok"):
+        raise RuntimeError(f"{request}: {reply}")
+    return reply["result"]
+
+
+def cmd_fd_first(args):
+    """Time to the first function's text: a one-shot `decompile` (exact on images of at most 25,000
+    functions, local above), and a session's start plus its first `decompile`."""
+    binary = input_path(args, args.name)
+    sample_path = os.path.join(args.out, args.name, "sample.txt")
+    with open(sample_path) as f:
+        first = f.readline().strip()
+    out = {"address": first}
+    warm(binary)
+    t = time.perf_counter()
+    r = subprocess.run(args.wrap_fd + [args.fd, "decompile", binary, "--address", first, "--json", "--no-project", "--jobs", "6"],
+                       capture_output=True, text=True, check=True)
+    out["oneshot_s"] = round(time.perf_counter() - t, 3)
+    out["oneshot_exact"] = json.loads(r.stdout).get("exact")
+    warm(binary)
+    t = time.perf_counter()
+    p = serve_session(args, binary)
+    ask(p, {"id": 1, "op": "decompile", "address": first, "facts": False})
+    out["serve_first_s"] = round(time.perf_counter() - t, 3)
+    p.stdin.close()
+    p.wait()
+    with open(os.path.join(args.out, args.name, "fd-first.json"), "w") as f:
+        json.dump(out, f, indent=1)
+    print(out)
+
+
+def cmd_fd_latency(args):
+    binary = input_path(args, args.name)
+    with open(os.path.join(args.out, args.name, "sample.txt")) as f:
+        sample = [l.strip() for l in f if l.strip()]
+    warm(binary)
+    p = serve_session(args, binary)
+    ask(p, {"id": 0, "op": "info"})
+    rows = []
+    for i, a in enumerate(sample):
+        t = time.perf_counter()
+        ask(p, {"id": i + 1, "op": "decompile", "address": a, "facts": False})
+        rows.append((a, (time.perf_counter() - t) * 1e3))
+    p.stdin.close()
+    p.wait()
+    with open(os.path.join(args.out, args.name, "fd-latency.tsv"), "w") as f:
+        f.write("address\tms\n")
+        for a, ms in rows:
+            f.write(f"{a}\t{ms:.3f}\n")
+    ms = sorted(r[1] for r in rows)
+    print(f"{len(ms)} decompiles: median {ms[len(ms) // 2]:.2f} ms, max {ms[-1]:.1f} ms")
+
+
+def cmd_ghidra(args):
+    ghidra = args.ghidra or os.environ.get("GHIDRA_INSTALL_DIR")
+    java = args.java or os.environ.get("JAVA_HOME")
+    if not ghidra or not java:
+        sys.exit("run.py ghidra: set --ghidra/GHIDRA_INSTALL_DIR and --java/JAVA_HOME")
+    binary = input_path(args, args.name)
+    d = run_dir(args, args.name, "ghidra", args.run)
+    project = os.path.join(d, "project")
+    tmp = os.path.join(d, "tmp")
+    out = os.path.join(d, "out")
+    os.makedirs(project)
+    os.makedirs(tmp)
+    os.makedirs(out)
+    mark = os.path.join(d, "mark.txt")
+    entries = os.path.join(args.out, args.name, "fd-info", "entries.txt")
+    candidates = entries if os.path.exists(entries) else "-"
+    env = dict(os.environ)
+    env["JAVA_HOME"] = java
+    env["GHIDRA_HEADLESS_MAXMEM"] = args.heap
+    # The JVM's temporary files beside the run instead of /tmp; no effect on the analysis.
+    env["GHIDRA_HEADLESS_JAVA_OPTIONS"] = f"-Djava.io.tmpdir={tmp}"
+    cmd = [os.path.join(ghidra, "support", "analyzeHeadless"), project, "fdbench",
+           "-import", binary,
+           "-scriptPath", os.path.join(HERE, "ghidra"),
+           "-preScript", "FdBenchMark.java", mark,
+           "-postScript", "FdBenchDecompile.java", out, mark, str(args.threads), candidates, str(SAMPLE_SIZE), SAMPLE_SEED,
+           "-deleteProject"]
+    limit = (args.limit_hours or INPUTS[args.name][2]) * 3600
+    with open(os.path.join(d, "options.json"), "w") as f:
+        json.dump({"heap": args.heap, "threads": args.threads, "limit_s": limit, "command": cmd,
+                   "env": {k: env[k] for k in ("GHIDRA_HEADLESS_MAXMEM", "GHIDRA_HEADLESS_JAVA_OPTIONS")}}, f, indent=1)
+    warm(binary)
+    measured(args.wrap_ghidra, d, cmd, limit=limit, env=env)
+    shutil.rmtree(project, ignore_errors=True)
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--corpus")
+    ap.add_argument("--out")
+    ap.add_argument("--ghidra")
+    ap.add_argument("--java")
+    ap.add_argument("--fd")
+    ap.add_argument("--heap")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("prepare")
+    for c in ("fd", "fd-bench", "fd-first", "fd-latency", "ghidra", "sample"):
+        p = sub.add_parser(c)
+        p.add_argument("name", choices=sorted(INPUTS))
+        if c in ("fd", "ghidra"):
+            p.add_argument("--run", type=int, default=1)
+        if c == "ghidra":
+            p.add_argument("--threads", type=int, default=6)
+            p.add_argument("--limit-hours", type=float)
+    args = ap.parse_args()
+    config(args)
+    {"prepare": cmd_prepare, "fd": cmd_fd, "fd-bench": cmd_fd_bench, "fd-first": cmd_fd_first,
+     "fd-latency": cmd_fd_latency, "ghidra": cmd_ghidra, "sample": cmd_sample}[args.cmd](args)
+
+
+if __name__ == "__main__":
+    main()

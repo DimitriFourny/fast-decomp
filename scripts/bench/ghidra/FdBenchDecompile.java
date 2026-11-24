@@ -1,0 +1,329 @@
+// fast-decomp benchmark, Ghidra lane: post-script. analyzeHeadless runs it after default
+// auto-analysis. It decompiles every function of the program with Ghidra's parallel decompiler
+// API (ParallelDecompiler, the API of Ghidra's own C/C++ exporter) on N threads, with default
+// decompiler options (DecompileOptions read from the program) and the default per-function
+// timeout (DecompileOptions.getDefaultTimeout(), 30 s), then times single-threaded decompiles of
+// a sample of functions in the same, warm JVM. The class name must equal the file name.
+//
+// Arguments: <out dir> <mark file> <threads> <candidates file or -> <sample size> <seed>
+//   mark file: written by FdBenchMark.java (ms since the epoch and cgroup CPU usec, after import)
+//   candidates file: entry addresses (hex, the file's own virtual addresses, one per line) the
+//     other tool found; the sample is drawn from those Ghidra also has a function at.
+//
+// Output in <out dir>:
+//   meta.json      times (ms since the epoch) at the end of import, the end of analysis, the first
+//                  text, the end of decompile-all, the end of the sample; cgroup CPU usec at the
+//                  same points; image bases; counts; options
+//   functions.tsv  one line per function: address (the file's virtual address: Ghidra rebases
+//                  position-independent ELF images), Ghidra's address, name, namespace, kind of
+//                  namespace, thunk, memory block (EXTERNAL: Ghidra's block for imported symbols,
+//                  not in the file), body bytes, status (text, failed, timeout), ms, message
+//   ghidra.c       every text, each after a line `//@@FDBENCH <address>`
+//   classes.tsv    every class namespace: its full name and the number of functions in it
+//   sample.tsv     the sample: address, status, ms
+import ghidra.app.decompiler.DecompInterface;
+import ghidra.app.decompiler.DecompileOptions;
+import ghidra.app.decompiler.DecompileResults;
+import ghidra.app.decompiler.parallel.ParallelDecompiler;
+import ghidra.app.script.GhidraScript;
+import ghidra.app.util.opinion.ElfLoader;
+import ghidra.program.model.listing.Function;
+import ghidra.program.model.listing.FunctionIterator;
+import ghidra.program.model.listing.Program;
+import ghidra.program.model.symbol.Namespace;
+import ghidra.program.model.symbol.SymbolType;
+import ghidra.util.task.TaskMonitor;
+import generic.cache.CachingPool;
+import generic.cache.CountingBasicFactory;
+import generic.concurrent.GThreadPool;
+import generic.concurrent.QCallback;
+import java.io.BufferedWriter;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+
+public class FdBenchDecompile extends GhidraScript {
+
+  private long imageBase;
+  private long originalBase;
+
+  @Override
+  public void run() throws Exception {
+    long analysisEnd = System.currentTimeMillis();
+    long analysisEndCpu = cpuUsec();
+    String[] args = getScriptArgs();
+    Path out = Paths.get(args[0]);
+    String[] mark = Files.readString(Paths.get(args[1])).trim().split(" ");
+    int threads = Integer.parseInt(args[2]);
+    String candidates = args[3];
+    int sampleSize = Integer.parseInt(args[4]);
+    String seed = args[5];
+    Files.createDirectories(out);
+
+    Program program = currentProgram;
+    imageBase = program.getImageBase().getOffset();
+    Long original = ElfLoader.getElfOriginalImageBase(program);
+    boolean elf = String.valueOf(program.getExecutableFormat()).contains("ELF");
+    if (original == null && elf) original = 0L;
+    originalBase = original == null ? imageBase : original;
+
+    DecompileOptions options = new DecompileOptions();
+    options.grabFromProgram(program);
+    int timeout = options.getDefaultTimeout();
+
+    List<Function> functions = new ArrayList<>();
+    FunctionIterator it = program.getFunctionManager().getFunctions(true);
+    while (it.hasNext()) functions.add(it.next());
+
+    // Decompile all: N threads of the shared pool ParallelDecompiler uses.
+    GThreadPool.getSharedThreadPool("Parallel Decompiler").setMaxThreadCount(threads);
+    CachingPool<DecompInterface> pool = new CachingPool<>(new Factory(program, options));
+    AtomicLong firstText = new AtomicLong(0);
+    AtomicInteger done = new AtomicInteger(0);
+    Map<String, Integer> statusCounts = new HashMap<>();
+    long started = System.currentTimeMillis();
+    try (BufferedWriter text = Files.newBufferedWriter(out.resolve("ghidra.c"), StandardCharsets.UTF_8);
+        BufferedWriter rows = Files.newBufferedWriter(out.resolve("functions.tsv"), StandardCharsets.UTF_8)) {
+      rows.write("address\tghidra_address\tname\tnamespace\tnamespace_kind\tthunk\tblock\tbody_bytes\tstatus\tms\tmessage\n");
+      QCallback<Function, Object> callback = (function, mon) -> {
+        DecompInterface decompiler = pool.get();
+        long t0 = System.nanoTime();
+        DecompileResults result;
+        try {
+          result = decompiler.decompileFunction(function, timeout, mon);
+        } finally {
+          pool.release(decompiler);
+        }
+        double ms = (System.nanoTime() - t0) / 1e6;
+        String status;
+        String c = null;
+        if (result.decompileCompleted() && result.getDecompiledFunction() != null) {
+          status = "text";
+          c = result.getDecompiledFunction().getC();
+        } else if (result.isTimedOut()) {
+          status = "timeout";
+        } else {
+          status = "failed";
+        }
+        String row = va(function) + "\t0x" + Long.toHexString(function.getEntryPoint().getOffset()) + "\t"
+            + clean(function.getName()) + "\t" + clean(namespace(function)) + "\t" + namespaceKind(function) + "\t"
+            + (function.isThunk() ? 1 : 0) + "\t" + block(program, function) + "\t" + function.getBody().getNumAddresses() + "\t" + status + "\t"
+            + String.format("%.3f", ms) + "\t" + clean(result.getErrorMessage()) + "\n";
+        synchronized (this) {
+          if (c != null) {
+            if (firstText.get() == 0) firstText.set(System.currentTimeMillis());
+            text.write("//@@FDBENCH " + va(function) + "\n");
+            text.write(c);
+          }
+          rows.write(row);
+          statusCounts.merge(status, 1, Integer::sum);
+          int n = done.incrementAndGet();
+          if (n % 5000 == 0) {
+            rows.flush();
+            text.flush();
+            println("fdbench: " + n + " of " + functions.size() + " functions decompiled");
+          }
+        }
+        return null;
+      };
+      ParallelDecompiler.decompileFunctions(callback, program, functions.iterator(), r -> {}, monitor);
+    } finally {
+      pool.dispose();
+    }
+    long allEnd = System.currentTimeMillis();
+    long allEndCpu = cpuUsec();
+    long allEndPeak = memoryPeak();
+
+    try (BufferedWriter w = Files.newBufferedWriter(out.resolve("classes.tsv"), StandardCharsets.UTF_8)) {
+      Map<Namespace, Integer> perClass = new HashMap<>();
+      for (Function f : functions) {
+        Namespace ns = f.getParentNamespace();
+        if (ns != null && ns.getSymbol().getSymbolType() == SymbolType.CLASS) perClass.merge(ns, 1, Integer::sum);
+      }
+      w.write("class\tfunctions\n");
+      var classes = program.getSymbolTable().getClassNamespaces();
+      while (classes.hasNext()) {
+        var cls = classes.next();
+        w.write(clean(cls.getName(true)) + "\t" + perClass.getOrDefault(cls, 0) + "\n");
+      }
+    }
+
+    // The sample: single-threaded decompiles in this warm JVM.
+    int sampled = 0;
+    long sampleEnd = allEnd;
+    if (!candidates.equals("-")) {
+      Map<Long, Function> byVa = new HashMap<>();
+      for (Function f : functions) byVa.put(Long.parseUnsignedLong(va(f).substring(2), 16), f);
+      Set<Long> wanted = new HashSet<>();
+      for (String line : Files.readAllLines(Paths.get(candidates))) {
+        line = line.trim();
+        if (line.isEmpty()) continue;
+        wanted.add(Long.parseUnsignedLong(line.startsWith("0x") ? line.substring(2) : line, 16));
+      }
+      List<Long> common = new ArrayList<>();
+      for (Long a : wanted) if (byVa.containsKey(a)) common.add(a);
+      // Deterministic draw: the addresses with the smallest SHA-256 of "<seed>:0x<hex>".
+      Map<Long, String> key = new HashMap<>();
+      for (Long a : common) key.put(a, sha256(seed + ":0x" + Long.toHexString(a)));
+      common.sort(Comparator.comparing(key::get));
+      List<Long> sample = common.subList(0, Math.min(sampleSize, common.size()));
+      DecompInterface single = new DecompInterface();
+      single.setOptions(options);
+      single.toggleCCode(true);
+      single.toggleSyntaxTree(true);
+      single.setSimplificationStyle("decompile");
+      single.openProgram(program);
+      try (BufferedWriter w = Files.newBufferedWriter(out.resolve("sample.tsv"), StandardCharsets.UTF_8)) {
+        w.write("address\tstatus\tms\n");
+        // One decompile outside the sample starts the decompiler process.
+        if (!functions.isEmpty()) single.decompileFunction(functions.get(0), timeout, monitor);
+        for (Long a : sample) {
+          Function f = byVa.get(a);
+          long t0 = System.nanoTime();
+          DecompileResults r = single.decompileFunction(f, timeout, monitor);
+          double ms = (System.nanoTime() - t0) / 1e6;
+          String status = r.decompileCompleted() && r.getDecompiledFunction() != null ? "text" : (r.isTimedOut() ? "timeout" : "failed");
+          w.write("0x" + Long.toHexString(a) + "\t" + status + "\t" + String.format("%.3f", ms) + "\n");
+          sampled++;
+        }
+      } finally {
+        single.dispose();
+      }
+      sampleEnd = System.currentTimeMillis();
+    }
+
+    StringBuilder counts = new StringBuilder("{");
+    for (var e : statusCounts.entrySet()) {
+      if (counts.length() > 1) counts.append(',');
+      counts.append('"').append(e.getKey()).append("\":").append(e.getValue());
+    }
+    counts.append('}');
+    Files.writeString(out.resolve("meta.json"), "{"
+        + "\"ghidra_version\":\"" + ghidra.framework.Application.getApplicationVersion() + "\""
+        + ",\"java_version\":\"" + System.getProperty("java.version") + "\""
+        + ",\"max_heap_bytes\":" + Runtime.getRuntime().maxMemory()
+        + ",\"import_end_ms\":" + mark[0]
+        + ",\"import_end_cpu_usec\":" + (mark.length > 1 ? mark[1] : "-1")
+        + ",\"analysis_end_ms\":" + analysisEnd
+        + ",\"analysis_end_cpu_usec\":" + analysisEndCpu
+        + ",\"decompile_start_ms\":" + started
+        + ",\"first_text_ms\":" + firstText.get()
+        + ",\"decompile_end_ms\":" + allEnd
+        + ",\"decompile_end_cpu_usec\":" + allEndCpu
+        + ",\"decompile_end_memory_peak\":" + allEndPeak
+        + ",\"sample_end_ms\":" + sampleEnd
+        + ",\"sampled\":" + sampled
+        + ",\"functions\":" + functions.size()
+        + ",\"status\":" + counts
+        + ",\"threads\":" + threads
+        + ",\"timeout_s\":" + timeout
+        + ",\"image_base\":\"0x" + Long.toHexString(imageBase) + "\""
+        + ",\"original_image_base\":\"0x" + Long.toHexString(originalBase) + "\""
+        + ",\"format\":\"" + clean(String.valueOf(program.getExecutableFormat())) + "\""
+        + ",\"language\":\"" + program.getLanguageID() + "\""
+        + ",\"compiler\":\"" + program.getCompilerSpec().getCompilerSpecID() + "\""
+        + "}\n");
+    println("fdbench: decompiled " + functions.size() + " functions " + counts + ", sample " + sampled);
+  }
+
+  /** The function's entry as a virtual address of the file (Ghidra rebases PIE ELF images). */
+  private String va(Function f) {
+    return "0x" + Long.toHexString(f.getEntryPoint().getOffset() - imageBase + originalBase);
+  }
+
+  private static String block(Program program, Function f) {
+    var b = program.getMemory().getBlock(f.getEntryPoint());
+    return b == null ? "-" : clean(b.getName());
+  }
+
+  private static String namespace(Function f) {
+    Namespace ns = f.getParentNamespace();
+    return ns == null || ns.isGlobal() ? "" : ns.getName(true);
+  }
+
+  private static String namespaceKind(Function f) {
+    Namespace ns = f.getParentNamespace();
+    if (ns == null || ns.isGlobal()) return "global";
+    SymbolType t = ns.getSymbol().getSymbolType();
+    if (t == SymbolType.CLASS) return "class";
+    if (t == SymbolType.LIBRARY) return "library";
+    return "namespace";
+  }
+
+  private static String clean(String s) {
+    if (s == null) return "";
+    return s.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ');
+  }
+
+  private static String sha256(String s) throws Exception {
+    byte[] d = MessageDigest.getInstance("SHA-256").digest(s.getBytes(StandardCharsets.UTF_8));
+    StringBuilder b = new StringBuilder();
+    for (byte x : d) b.append(String.format("%02x", x));
+    return b.toString();
+  }
+
+  private static Path cgroup() throws IOException {
+    String line = Files.readAllLines(Paths.get("/proc/self/cgroup")).get(0);
+    return Paths.get("/sys/fs/cgroup" + line.substring(line.lastIndexOf(':') + 1));
+  }
+
+  /** usage_usec of the cgroup this process is in, or -1. */
+  private static long cpuUsec() {
+    try {
+      for (String l : Files.readAllLines(cgroup().resolve("cpu.stat"))) {
+        if (l.startsWith("usage_usec ")) return Long.parseLong(l.substring(11).trim());
+      }
+    } catch (Exception e) {
+      // not in a cgroup v2 hierarchy
+    }
+    return -1;
+  }
+
+  /** memory.peak of the cgroup this process is in, or -1. */
+  private static long memoryPeak() {
+    try {
+      return Long.parseLong(Files.readString(cgroup().resolve("memory.peak")).trim());
+    } catch (Exception e) {
+      return -1;
+    }
+  }
+
+  /** One decompiler per thread, configured as Ghidra's C/C++ exporter configures them. */
+  private static class Factory extends CountingBasicFactory<DecompInterface> {
+    private final Program program;
+    private final DecompileOptions options;
+
+    Factory(Program program, DecompileOptions options) {
+      this.program = program;
+      this.options = options;
+    }
+
+    @Override
+    public DecompInterface doCreate(int itemNumber) throws IOException {
+      DecompInterface d = new DecompInterface();
+      d.setOptions(options);
+      d.toggleCCode(true);
+      d.toggleSyntaxTree(true);
+      d.setSimplificationStyle("decompile");
+      d.openProgram(program);
+      return d;
+    }
+
+    @Override
+    public void doDispose(DecompInterface d) {
+      d.dispose();
+    }
+  }
+}
