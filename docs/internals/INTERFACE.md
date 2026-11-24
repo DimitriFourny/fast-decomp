@@ -241,11 +241,17 @@ position, then stack):
   (premise P1). The list is what the function's own code proves, not all its callee needs.
   `ParamShape::extra` carries those slots to the callers.
 
-A call of a callee whose list is "at least these" is `likely` (its argument list is not proven
-complete) and prints, after the callee's parameters, the extra registers it *sets for the call*
-(`set_for_call`: no leftover, and a constant or a value computed in the call's block, not a merge,
-whose only use is this snapshot entry), up to the last such one of each sequence (Win64: of the
-positions); the slots it sets are recorded per call (`CallArgs::extra_passed`).
+A call of a callee whose list is "at least these" prints the callee's parameters (proven read)
+and, after them, the extra registers it *sets for the call* (`set_for_call`: no leftover, and a
+constant or a value computed in the call's block, not a merge, whose only use is this snapshot
+entry), from the first extra register of each sequence on and without a gap (Win64: positions,
+skipping those a parameter takes), and up to any extra register that holds a value computed only
+to be passed on (`merges_a_computation`; so that the text never leaves that computation out).
+Such a call is `likely`; one that sets no extra register is not (it passes on what the registers
+hold anyway, which its function's own header says: "at least these"). A merge in a register whose
+clobbered value the function reads elsewhere (`__clobbered_rsi`: gcc keeps a value there across a
+call whose callee preserves it in fact) is that kept value, no argument. The slots a call sets are
+recorded per call (`CallArgs::extra_passed`).
 
 **Passed-on parameters** (`demand::passed_on_params`, PIPELINE.md "Return demand"): after the
 bottom-up pass, an extra slot of a function becomes a `likely` parameter when every direct call or
