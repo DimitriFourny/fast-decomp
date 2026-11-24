@@ -199,28 +199,41 @@ def ask(p, request):
 
 def cmd_fd_first(args):
     """Time to the first function's text: a one-shot `decompile` (exact on images of at most 25,000
-    functions, local above), and a session's start plus its first `decompile`."""
+    functions, local above), and a session's start plus its first `decompile`; both timed inside
+    the cgroup wrapper, so that its start-up is not counted."""
     binary = input_path(args, args.name)
-    sample_path = os.path.join(args.out, args.name, "sample.txt")
-    with open(sample_path) as f:
+    with open(os.path.join(args.out, args.name, "sample.txt")) as f:
         first = f.readline().strip()
-    out = {"address": first}
+    d = run_dir(args, args.name, "fd-first", 1)
     warm(binary)
-    t = time.perf_counter()
-    r = subprocess.run(args.wrap_fd + [args.fd, "decompile", binary, "--address", first, "--json", "--no-project", "--jobs", "6"],
-                       capture_output=True, text=True, check=True)
-    out["oneshot_s"] = round(time.perf_counter() - t, 3)
-    out["oneshot_exact"] = json.loads(r.stdout).get("exact")
+    m = measured(args.wrap_fd, d, [args.fd, "decompile", binary, "--address", first, "--json", "--no-project", "--jobs", "6"])
+    with open(os.path.join(d, "run.log")) as f:
+        exact = json.loads(f.read()).get("exact")
     warm(binary)
-    t = time.perf_counter()
-    p = serve_session(args, binary)
-    ask(p, {"id": 1, "op": "decompile", "address": first, "facts": False})
-    out["serve_first_s"] = round(time.perf_counter() - t, 3)
-    p.stdin.close()
-    p.wait()
+    subprocess.run(args.wrap_fd + [sys.executable, os.path.abspath(__file__), "--fd", args.fd, "--out", args.out,
+                                   "--corpus", args.corpus, "serve-first", args.name], check=True)
+    with open(os.path.join(d, "serve-first.json")) as f:
+        serve = json.load(f)
+    out = {"address": first, "oneshot_s": m["wall_s"], "oneshot_exact": exact, "serve_first_s": serve["serve_first_s"]}
     with open(os.path.join(args.out, args.name, "fd-first.json"), "w") as f:
         json.dump(out, f, indent=1)
     print(out)
+
+
+def cmd_serve_first(args):
+    """(Inside the wrapper) a session's start until its first `decompile` answer."""
+    binary = input_path(args, args.name)
+    with open(os.path.join(args.out, args.name, "sample.txt")) as f:
+        first = f.readline().strip()
+    t = time.perf_counter()
+    p = subprocess.Popen([args.fd, "serve", binary, "--jobs", "6", "--no-project"], stdin=subprocess.PIPE,
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    ask(p, {"id": 1, "op": "decompile", "address": first, "facts": False})
+    dt = time.perf_counter() - t
+    p.stdin.close()
+    p.wait()
+    with open(os.path.join(args.out, args.name, "fd-first-1", "serve-first.json"), "w") as f:
+        json.dump({"serve_first_s": round(dt, 3)}, f)
 
 
 def cmd_fd_latency(args):
@@ -292,7 +305,7 @@ def main():
     ap.add_argument("--heap")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("prepare")
-    for c in ("fd", "fd-bench", "fd-first", "fd-latency", "ghidra", "sample"):
+    for c in ("fd", "fd-bench", "fd-first", "fd-latency", "ghidra", "sample", "serve-first"):
         p = sub.add_parser(c)
         p.add_argument("name", choices=sorted(INPUTS))
         if c in ("fd", "ghidra"):
@@ -303,7 +316,7 @@ def main():
     args = ap.parse_args()
     config(args)
     {"prepare": cmd_prepare, "fd": cmd_fd, "fd-bench": cmd_fd_bench, "fd-first": cmd_fd_first,
-     "fd-latency": cmd_fd_latency, "ghidra": cmd_ghidra, "sample": cmd_sample}[args.cmd](args)
+     "fd-latency": cmd_fd_latency, "ghidra": cmd_ghidra, "sample": cmd_sample, "serve-first": cmd_serve_first}[args.cmd](args)
 
 
 if __name__ == "__main__":
