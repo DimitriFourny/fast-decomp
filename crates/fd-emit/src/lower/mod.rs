@@ -407,6 +407,41 @@ impl Lower<'_, '_> {
         for slot in t.param_slots.iter_mut() {
             slot.size = slot.size.next_power_of_two().min(word as u32);
         }
+        // An access the parameters cannot express (a store that spans two of them, a load that
+        // reaches past them) leaves the parameters it touches as plain frame locations in the
+        // caller's frame (`stack_arg_<n>`): the signature still declares them, the text reads and
+        // writes the memory there.
+        let slots = &mut t.param_slots;
+        for block in func.blocks() {
+            for inst in func.block_insts(block) {
+                let (addr, ty, store) = match func.op(inst) {
+                    Op::Load => (func.args(inst)[0], func.ty(inst), false),
+                    Op::Store => (func.args(inst)[0], func.ty(func.args(inst)[1]), true),
+                    _ => continue,
+                };
+                let (Some(start), Some(bytes)) = (frame_offset(func, self.abi, addr, 3), ty.bytes()) else {
+                    continue;
+                };
+                let end = start.saturating_add(i64::from(bytes));
+                let touched = |slot: &ParamSlot| start < slot.offset + word && end > slot.offset;
+                if !slots.iter().any(touched) {
+                    continue;
+                }
+                // Covered, without a gap, by the slots it touches; a store by one.
+                let mut at = start;
+                let mut count = 0;
+                for slot in slots.iter().filter(|slot| touched(slot)) {
+                    if slot.offset > at || at >= slot.offset + i64::from(slot.size) {
+                        break;
+                    }
+                    at = slot.offset + i64::from(slot.size);
+                    count += 1;
+                }
+                if at < end || (store && count > 1) {
+                    slots.retain(|slot| !touched(slot));
+                }
+            }
+        }
     }
 
     /// The parameter slot that holds the byte at `offset`.

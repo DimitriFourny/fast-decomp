@@ -1023,7 +1023,18 @@ fn void_deletes_computation(
     let copy = |op: Op| {
         matches!(op, Op::Param | Op::ZExt | Op::SExt | Op::Trunc | Op::Extract | Op::Insert | Op::Concat)
     };
-    let dead = |v: Inst| !marks.marked(v, SEMANTIC) && !marks.marked(v, LIKELY) && !leaf(func.op(v));
+    // The output of a pure intrinsic (`pshufb`) is computation, like any pure operation's (its
+    // projection is a copy of it); an effect's output is a leftover.
+    let pure_result = |v: Inst| {
+        func.op(v) == Op::Result
+            && func.args(v).first().is_some_and(|&parent| {
+                func.op(parent) == Op::Intrinsic
+                    && func.isa().intrinsics.get(func.inst(parent).aux() as usize).is_some_and(|d| d.pure)
+            })
+    };
+    let leaf = |v: Inst| leaf(func.op(v)) && !pure_result(v);
+    let copy = |v: Inst| copy(func.op(v)) || pure_result(v);
+    let dead = |v: Inst| !marks.marked(v, SEMANTIC) && !marks.marked(v, LIKELY) && !leaf(v);
     s.in_slice.clear();
     s.in_slice.resize(func.num_insts(), false);
     s.slice.clear();
@@ -1066,7 +1077,7 @@ fn void_deletes_computation(
     let mut steps = 0usize;
     for i in 0..s.slice.len() {
         let op = s.slice[i];
-        if copy(func.op(op)) {
+        if copy(op) {
             continue;
         }
         s.seen.clear();
@@ -1080,7 +1091,7 @@ fn void_deletes_computation(
             if !s.in_slice[v.index()] || s.seen.contains(&v) {
                 continue;
             }
-            if !copy(func.op(v)) {
+            if !copy(v) {
                 return true;
             }
             s.seen.push(v);

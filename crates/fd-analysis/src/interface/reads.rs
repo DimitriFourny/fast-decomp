@@ -153,6 +153,9 @@ impl Relevance {
     pub(crate) fn common_roots(&mut self, func: &Function, inst: Inst, bit: u8) -> bool {
         match func.op(inst) {
             Op::Call | Op::TailCall | Op::Return | Op::IndirectJump => false,
+            // A pure intrinsic (`pshufb`) is computation like a pure operation: for the
+            // presentation it matters through the uses of its results (`propagate`).
+            Op::Intrinsic if bit != SOUND && pure_intrinsic(func, inst) => true,
             Op::Store
             | Op::Load
             | Op::Unknown
@@ -228,6 +231,17 @@ impl Relevance {
                     if let Some(&arg) = func.edge_args(edge).get(index) {
                         self.demand(arg, mask);
                     }
+                }
+                continue;
+            }
+            if op == Op::Result
+                && self.current != SOUND
+                && let Some(&parent) = func.args(value).first()
+                && pure_intrinsic(func, parent)
+            {
+                // A result of a pure intrinsic needs all of its operands.
+                for i in 0..func.args(parent).len() {
+                    self.demand(func.args(parent)[i], ALL);
                 }
                 continue;
             }
@@ -463,4 +477,10 @@ pub(crate) fn callee_read_bits(abi: &AbiDesc, callee: &Callee, reg: fd_ir::RegId
         _ => full,
     };
     (bits < full).then_some(bits)
+}
+
+/// Whether `inst` is an intrinsic without side effects.
+fn pure_intrinsic(func: &Function, inst: Inst) -> bool {
+    func.op(inst) == Op::Intrinsic
+        && func.isa().intrinsics.get(func.inst(inst).aux() as usize).is_some_and(|d| d.pure)
 }

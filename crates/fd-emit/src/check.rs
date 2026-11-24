@@ -148,8 +148,11 @@ pub fn check_likely(input: &EmitInput<'_>, s: &mut LikelyScratch) -> Result<(), 
             let regs = func.site_reads(site);
             let args = func.args(fact.call);
             let head = args.len() - regs.len().min(args.len());
+            // The argument registers: what an argument list can show (a value an unknown callee
+            // takes in another register, MSVC's guard dispatch target in `rax`, is a limit of the
+            // presentation, EMIT.md section 9).
             for (&reg, &value) in regs.iter().zip(&args[head..]) {
-                if reg != input.abi.sp {
+                if input.abi.int_args.contains(&reg) || input.abi.vec_args.contains(&reg) {
                     s.args.push(value);
                 }
             }
@@ -215,6 +218,10 @@ pub fn check_likely(input: &EmitInput<'_>, s: &mut LikelyScratch) -> Result<(), 
         if let Ok(i) = s.hidden.binary_search(&v) {
             s.hidden.remove(i);
             s.stack.extend_from_slice(func.args(v));
+        } else if is_copy(func.op(v)) {
+            s.stack.extend_from_slice(func.args(v));
+        } else if func.op(v) == fd_ir::Op::Param {
+            push_incoming(input, v, &mut s.stack);
         }
     }
     // A hidden computation computed from another one (through copies): a chain or a loop the
@@ -237,30 +244,41 @@ pub fn check_likely(input: &EmitInput<'_>, s: &mut LikelyScratch) -> Result<(), 
                     func.inst_va(inst),
                     func.op(v).name(),
                     func.inst_va(v),
-                    if likely_result { "a likely result" } else { "a likely argument list" }
+                    if likely_result && likely_calls {
+                        "a likely result or argument list"
+                    } else if likely_result {
+                        "a likely result"
+                    } else {
+                        "a likely argument list"
+                    }
                 ));
             }
             match func.op(v) {
-                fd_ir::Op::ZExt
-                | fd_ir::Op::SExt
-                | fd_ir::Op::Trunc
-                | fd_ir::Op::Extract
-                | fd_ir::Op::Insert
-                | fd_ir::Op::Concat => s.stack.extend_from_slice(func.args(v)),
-                fd_ir::Op::Param => {
-                    let Some(block) = func.inst_block(v) else { continue };
-                    let Some(index) = func.block_params(block).position(|p| p == v) else { continue };
-                    for &edge in input.cfg.pred_edges(block) {
-                        if let Some(&arg) = func.edge_args(edge).get(index) {
-                            s.stack.push(arg);
-                        }
-                    }
-                }
+                op if is_copy(op) => s.stack.extend_from_slice(func.args(v)),
+                fd_ir::Op::Param => push_incoming(input, v, &mut s.stack),
                 _ => {}
             }
         }
     }
     Ok(())
+}
+
+/// Pushes the arguments every edge passes to block parameter `param`.
+fn push_incoming(input: &EmitInput<'_>, param: fd_ir::Inst, out: &mut Vec<fd_ir::Inst>) {
+    let func = input.func;
+    let Some(block) = func.inst_block(param) else { return };
+    let Some(index) = func.block_params(block).position(|p| p == param) else { return };
+    for &edge in input.cfg.pred_edges(block) {
+        if let Some(&arg) = func.edge_args(edge).get(index) {
+            out.push(arg);
+        }
+    }
+}
+
+/// Operations that copy bits of their operands (no computation for [`check_likely`]).
+fn is_copy(op: fd_ir::Op) -> bool {
+    use fd_ir::Op;
+    matches!(op, Op::ZExt | Op::SExt | Op::Trunc | Op::Extract | Op::Insert | Op::Concat)
 }
 
 /// The text names frame locations as C variables (`local_18`, the stack parameter `a8`): each
