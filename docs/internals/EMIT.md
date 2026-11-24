@@ -450,7 +450,8 @@ a stripped `sqlite-gcc-O2` export, 157 in 101 of `sqlite-pe-O2.exe`, 35 in 25 of
   prepared prefix), a callee's incomplete list leaving out a computed extra argument, a pure
   intrinsic's result (`pshufb`) that the presentation's marking took for used, a Win64 virtual
   call whose implementations take an integer where the call sets a `float`, an `__int128`
-  returned in `xmm0` beside its high half in `rax`, the `rax`/`xmm0` tie, and, before the second
+  returned in `xmm0` beside its high half in `rax`, the `rax`/`xmm0` tie, a `likely` narrow
+  result width over a register whose other bits hold a computation, and, before the second
   rule of return demand, `clamp_sum<double>`'s sum. Not compared: a value an unknown callee
   takes in a register that is no argument register (MSVC's guard dispatch target in `rax`), and
   a second result register (`rdx` of a pair): the presentation has no place for them.
