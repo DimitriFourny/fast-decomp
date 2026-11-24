@@ -576,9 +576,9 @@ fn call_args(
             open = extra != 0;
             if extra != 0 {
                 // The registers this call sets for the callee beyond its list: not printed
-                // (measured against the source on SQLite, a register the call sets was an
-                // argument of the callee at 24 call sites and none at 511: what the caller left
-                // there for itself). A register every direct call sets becomes a parameter of
+                // (measured against the source on `sqlite-gcc-O2`, printing them made 23 call
+                // sites exact and 342 print too many arguments: what the caller left there for
+                // itself). A register every direct call sets becomes a parameter of
                 // the callee (passed-on parameters, `demand::passed_on_params`), which the
                 // callers' second texts print. A computation left out this way is the text's
                 // check to catch (`fd_emit::check_likely_lowered`): that call's list is then

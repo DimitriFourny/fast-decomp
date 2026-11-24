@@ -222,6 +222,7 @@ position, then stack):
 | an unused register below a used one of the same sequence (the ABI places the later one there) | proven when a proven one lies above it |
 | an argument register whose entry value reaches only `likely` arguments of other calls | **not printed**; the list is marked incomplete (`params_evidence = likely`). Measured on SQLite: printing these was wrong 9 times in 10 |
 | an incoming stack slot the function reads (`FrameInfo::inputs`), and the unused slots below it | proven |
+| with a stack parameter: every register position before it (Win64: the four positions; System V: the integer registers), unused where not read (without them the declaration numbered the first stack parameter as a register one: 2,551 functions of Godot, 388 of OpenTTD, 5 of SQLite's PE build) | proven |
 | width: an integer parameter used only through `trunc`/low `extract` is that wide; a vector one used as 32 or 64 bits is `float`/`double` | from the uses |
 | own prototype (global symbol named like a library function) | replaces the list (names, types) when consistent with the body; `likely` |
 | a register every direct caller sets for the function although the function only passes it on (`InterfaceContext::extra_params`, return demand's second pass; below) | likely |
@@ -245,8 +246,8 @@ A call of a callee whose list is "at least these" prints the callee's parameters
 and no extra register: measured against the source (section 7, "Call sites against the source"),
 a register a call *sets for* such a callee (`set_for_call`: no leftover, and a constant set after
 a call that changes the register, or a value computed in the call's block, not a merge, whose only
-use is this snapshot entry) was an argument of the callee at 24 call sites of SQLite and none at
-511: what the caller left there for itself (`sqlite3Malloc(n)` with `n` also in `rdx`). The
+use is this snapshot entry) made 23 call sites of `sqlite-gcc-O2` exact and 342 print too many
+arguments: what the caller left there for itself (`sqlite3Malloc(n)` with `n` also in `rdx`). The
 slots a call sets are recorded per call (`CallArgs::extra_passed`), and those it holds a constant
 in that `set_for_call` cannot place after a change of the register (`CallArgs::extra_constant`):
 the evidence of passed-on parameters. A computation the call's registers hold that the text would
@@ -506,21 +507,44 @@ What the disagreements are (read against `objdump -d -M intel` and the source, 3
 | our rule, since fixed | `sqlite3MutexInit(0->7)` (leftovers merged with entry values), `memIntValue`/`sqlite3Atoi64` (`r9` through a byte write), `sqlite3SelectNew` (stores of the arguments into a struct taken for `va_start`), `xmm0`–`xmm7` of every variadic function, `sqlite3_malloc` width through its tail call | fixed: likely marking stops at merges and at untouched forwards, bit-precise relevance, `va_start` needs the vector save area or the overflow area, save-area stores are no use, tail calls count for widths |
 
 **Passed-on parameters and the list status** (exports of `main` at 5433352 and of this change,
-compared function by function): functions whose list gained a passed-on parameter, functions
-whose header status changed (nearly all from `proven` to `at least these`: a summary that reads
-an argument register its list leaves out, mostly the vector argument registers that calls inside
-a call-graph cycle or unknown callees may read, premise P1), and call sites that print more
-arguments than before (extra registers set for the call, passed-on parameters):
+compared function by function): functions whose list gained a parameter (passed-on parameters,
+and the register positions now kept before a stack parameter, section 3), functions whose header
+status changed (nearly all from `proven` to `at least these`: a summary that reads an argument
+register its list leaves out, mostly the vector argument registers that calls inside a
+call-graph cycle or unknown callees may read, premise P1), and call sites that print more
+arguments than before (register outputs `/*out rdx*/ &v` included):
 
-| Binary | Functions with a passed-on parameter | Header status changed | Call sites with more arguments (functions) |
+| Binary | Functions with a parameter more | Header status changed | Call sites with more arguments (functions) |
 | --- | ---: | ---: | ---: |
-| `sqlite-gcc-O2` | 2 | 1,263 of 1,646 | 632 (140) |
-| `sqlite-pe-O2.exe` | 1 | 1,353 of 2,188 | 128 (86) |
-| `lua-gcc-O2` | 0 | 375 of 778 | 40 (17) |
-| `godot-win64.exe` | 37 | 74,096 of 137,813 | 1,913 (1,054) |
+| `sqlite-gcc-O2` | 4 | 1,263 of 1,646 | 34 (22) |
+| `sqlite-pe-O2.exe` | 9 | 1,353 of 2,188 | 76 (59) |
+| `lua-gcc-O2` | 1 | 375 of 778 | 12 (4) |
+| `godot-win64.exe` | 2,588 | 74,089 of 137,813 | 3,312 (2,903) |
 
-The parameter counts against DWARF are in section 5's table (`btreeGetPage`, `getAndInitPage`
-and `btreeGetUnusedPage` gain their `flags`; `alterRtrimConstraint`, `jsonWrongNumArgs` ...).
+**Call sites against the source** (`sqlite-gcc-O2`, `sqlite-clang-O2`, `lua-gcc-O2`, unstripped:
+every direct call printed in a function's body whose callee has a unique, non-variadic
+definition in the source, `sig.py`'s rule; the printed argument count, register outputs not
+counted, against the callee's parameter count): exact / too few / too many, at `main`
+(5433352), at the first version of this change (4513f60, which printed the extra registers a
+call sets for a callee whose list is "at least these"), and now:
+
+| Binary | Sites | `main` | 4513f60 | now |
+| --- | ---: | --- | --- | --- |
+| `sqlite-gcc-O2` | 10,319 | 10,020 / 131 / 168 | 9,701 / 108 / 510 | 10,046 / 103 / 170 |
+| `sqlite-clang-O2` | 9,543 | 9,192 / 147 / 204 | 8,835 / 131 / 577 | 9,204 / 120 / 219 |
+| `lua-gcc-O2` | 3,416 | 3,287 / 38 / 91 | 3,264 / 33 / 119 | 3,291 / 34 / 91 |
+
+At 4513f60, 342 sites of `sqlite-gcc-O2` went from exact to too many and 23 from wrong to
+exact: of the extra values, 330 were variables of the caller, 41 its own entry registers
+(`rcx`), 28 constants, 22 expressions and 11 `__unset(...)`; read against the machine code, they
+were values the caller computed or kept for itself (`sqlite3Malloc(n)` with `n` also left in
+`rdx`), so the extra registers are no longer printed. Now, against `main`: 27 sites of
+`sqlite-gcc-O2` from wrong to exact (the passed-on `flags` of `btreeGetPage`, `getAndInitPage`
+and `btreeGetUnusedPage`, the third parameter of `alterRtrimConstraint`) and one from exact to too
+many (`sqlite3VdbeCreate` in `yy_reduce`, a call whose list the likely-facts check took back to
+its argument registers); on `sqlite-clang-O2` 14 to exact, 2 exact to too many and 13 too few to
+too many, all calls taken back by that check (`realAuthCheck(pParse, code, zArg1, ...)` now
+prints its real arguments, followed by leftovers).
 
 ## 7b. Exits without a summary: exposure and cost
 

@@ -477,7 +477,8 @@ a stripped `sqlite-gcc-O2` export, 157 in 101 of `sqlite-pe-O2.exe`, 35 in 25 of
 - **Stack parameters, compiled (`fd-pipeline/tests/stack_params.rs`).** The functions of
   `tests/fixtures/stack_params.c` (nine parameters of mixed widths; a byte and an int read of one
   slot; a parameter's address passed to a callee and a parameter written; a structure passed by
-  value; two parameters copied by one 16-byte move) are decompiled from System V builds (host
+  value; two parameters copied by one 16-byte move; register parameters the function does not read
+  before its stack ones) are decompiled from System V builds (host
   `cc`, `-O2` and `-O0`) and committed Win64 builds (zig), compiled with `gcc` and run against
   the source compiled natively on 200 argument sets. Fails on the old printing (it dereferences
   the parameters).
