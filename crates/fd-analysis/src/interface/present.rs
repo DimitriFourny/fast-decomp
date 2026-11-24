@@ -1296,6 +1296,39 @@ fn computed_for(
     computed
 }
 
+/// Whether the bits a narrow result of `reg` leaves out hold a computation done for the result:
+/// the base of a low-part insertion returned in `reg` (through block parameters) is a dead slice
+/// with a chain ([`void_deletes_computation`]).
+fn narrow_hides_computation(
+    func: &Function,
+    cfg: &Cfg,
+    reg: RegId,
+    marks: &Relevance,
+    walk: &mut Walk,
+    dead: &mut DeadSlice,
+) -> bool {
+    let mut returned = std::mem::take(&mut dead.returned);
+    returned_values(func, cfg, &[reg], &mut returned, walk);
+    let mut any = false;
+    let mut bases = Vec::new();
+    for (i, &m) in returned.iter().enumerate() {
+        let v = Inst::from_u32(i as u32);
+        if m & RETURNED != 0 && func.op(v) == Op::Insert {
+            bases.push(func.args(v)[0]);
+        }
+    }
+    for m in returned.iter_mut() {
+        *m = 0;
+    }
+    for base in bases {
+        returned[base.index()] = RETURNED;
+        any = true;
+    }
+    let hides = any && void_deletes_computation(func, marks, &returned, cfg, dead);
+    dead.returned = returned;
+    hides
+}
+
 /// Scratch of [`void_deletes_computation`].
 #[derive(Default)]
 pub(crate) struct DeadSlice {
@@ -1449,6 +1482,15 @@ fn decide_result(
                 by_demand = true;
             }
             ResultDemand::Unknown | ResultDemand::Used => {}
+        }
+    }
+    // A likely narrow width (`uint8_t`: `mov al, 1` into a register) never hides what the rest
+    // of the register holds when that is computed for the result.
+    if let (ResultKind::Value, Some(reg), Evidence::Likely) = (shape.kind, shape.reg, shape.evidence) {
+        let full = func.isa().reg(reg).map_or(64, |d| d.bits);
+        if shape.bits != 0 && shape.bits < full && narrow_hides_computation(func, cfg, reg, marks, walk, dead)
+        {
+            shape.bits = full;
         }
     }
     // The other first result register holds a computation done for the result too (an
