@@ -664,7 +664,8 @@ fn call_args(
                     {
                         if set_for_call(func, cfg, inst, v, reg, untouched, &s.use_count, &mut s.walk) {
                             set |= 1 << k;
-                        } else if !(s.kept.contains(reg) && func.op(v) == Op::Param)
+                        }
+                        if !(s.kept.contains(reg) && func.op(v) == Op::Param)
                             && merges_a_computation(
                                 func,
                                 cfg,
