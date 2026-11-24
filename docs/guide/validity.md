@@ -21,7 +21,17 @@ Likely and asserted facts are presentation: they decide names, types and the sha
 declaration, never what the text computes. A likely result that is wrong shows a `return v1`
 the source did not have, but `v1` is still the value the function leaves in `rax`; a wrong
 structure member name misnames an access, the access itself (offset, width) stays exact, and an
-access your type does not describe exactly prints raw.
+access your type does not describe exactly prints raw. In particular a likely `void` never hides
+a computation: a function that computes a value for its result register (a loop summing into
+`xmm0`) keeps it as its result even when no caller reads it, and a guessed argument list shows
+every register a value was computed for. What a likely decision may leave out is a leftover
+(what a call left in `rax`, a constant, an unused load) or a lone second output of an
+instruction whose operands the text shows.
+
+A parameter list is *proven* only when it is complete: every parameter is read, and the function
+reads no other argument register. When it hands registers on to code whose parameters are not
+known (an indirect call), the header says `parameters at least these (an indirect call may also
+read rcx, ...)` and its callers' calls are marked `/* likely */`.
 
 Where the analysis does not understand something, the text says so instead of guessing
 ([markers](reading-output.md#markers-what-is-not-proven-is-visible)): `__unknown(...)` for an
@@ -64,8 +74,9 @@ and records what it does (stores, calls with their arguments, the return).
 | Stack analysis | the function before and after the frame is turned into variables, likewise (with the frame premises) | `selfcheck`, `--verify` |
 | Summaries | the structural check of the summary a function publishes for its callers | `selfcheck`, `--verify` |
 | Structuring | the region tree that decides the printed control flow represents exactly the function's control-flow graph | **every run**: a tree that fails is never printed; the function falls back to a simpler form and is reported as an internal error |
-| The C text's statements | the statement tree (AST) the text is printed from, run against the IR on random states | `selfcheck`, `--verify` |
-| The printer | generated functions printed as C, compiled with gcc against `fd_prelude.h` and run against the IR on random inputs: integer, float and 128-bit lane operations, memory accesses; not the 256-bit AVX values (their helpers are not defined) | test suite only (`fd-emit`'s `tests/compile.rs`) |
+| The C text's statements | the statement tree (AST) the text is printed from, run against the IR on random states; every access the text prints through a stack variable stays inside it, and a stack parameter is a scalar | `selfcheck`, `--verify` |
+| Likely facts | the computations the text prints are those it prints with the likely facts taken back (a likely `void` returning its candidate registers, a guessed argument list showing the whole snapshot), up to leftovers and lone second outputs | `selfcheck`, `--verify` |
+| The printer | generated functions printed as C, compiled with gcc against `fd_prelude.h` and run against the IR on random inputs: integer, float and 128-bit lane operations, memory accesses; not the 256-bit AVX values (their helpers are not defined); and real functions with parameters on the stack (both ABIs), compiled and run against their source | test suite only (`fd-emit`'s `tests/compile.rs`, `fd-pipeline`'s `tests/stack_params.rs`) |
 
 `fast-decomp selfcheck BIN` runs the per-function checks (verifier, simplification, stack
 analysis, summaries, region tree, statement tree) on every function of a binary (`--sample N`
