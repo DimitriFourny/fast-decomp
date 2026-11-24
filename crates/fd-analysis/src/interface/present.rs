@@ -40,6 +40,8 @@ pub(crate) struct PresentScratch {
     /// uses as an operand other than a call's snapshot entry (not as an edge argument).
     use_count: Vec<u32>,
     operand_uses: Vec<u32>,
+    /// Registers whose clobbered value the function reads (see `present`).
+    kept: RegSet,
     /// `InterfaceContext::extra_params` of the function being presented.
     own_extra: u16,
 }
@@ -71,6 +73,7 @@ pub(crate) fn present(
 ) {
     untouched_since_entry(func, cfg, &mut s.untouched);
     s.own_extra = ctx.extra_params;
+    s.dead.sp = Some(abi.sp);
     s.use_count.clear();
     s.use_count.resize(func.num_insts(), 0);
     s.operand_uses.clear();
@@ -95,6 +98,20 @@ pub(crate) fn present(
                     *n += 1;
                 }
             }
+        }
+    }
+    // Registers whose clobbered value (what a call left there) the function reads: it keeps a
+    // value there across calls whose callee preserves it in fact (gcc's interprocedural register
+    // allocation; the text reads `__clobbered_rsi`). A value merged into such a register at a
+    // call is that kept value, not an argument.
+    s.kept = RegSet::EMPTY;
+    for inst in func.blocks().flat_map(|b| func.block_insts(b)) {
+        let data = func.inst(inst);
+        if data.op == Op::Undef
+            && data.undef_reason() == UndefReason::Clobber
+            && s.use_count.get(inst.index()).is_some_and(|&n| n > 0)
+        {
+            s.kept.insert(data.reg());
         }
     }
     s.call_index.clear();
@@ -431,12 +448,50 @@ fn extra_prefix(abi: &AbiDesc, extra: u16, set: u16) -> u16 {
     out
 }
 
+/// Whether `value` is the stack pointer at entry plus or minus a constant: a frame location's
+/// address, which the text prints as a name (`&local_68`), no computation.
+fn frame_address(func: &Function, sp: RegId, value: Inst) -> bool {
+    if !matches!(func.op(value), Op::Add | Op::Sub) {
+        return false;
+    }
+    let args = func.args(value);
+    args.len() == 2
+        && func.op(args[0]) == Op::EntryReg
+        && func.inst(args[0]).reg() == sp
+        && func.const_u64(args[1]).is_some()
+}
+
+/// The slots of `set` that follow each other in `extra`, from its first slot of each sequence
+/// (System V: integer, vector; Win64: positions) until the first one not in `set`.
+fn extra_run(abi: &AbiDesc, extra: u16, set: u16) -> u16 {
+    let ints = abi.int_args.len().min(16);
+    let mut out = 0u16;
+    let mut run = |slots: &mut dyn Iterator<Item = u16>| {
+        for mask in slots {
+            if set & mask == 0 {
+                break;
+            }
+            out |= set & mask;
+        }
+    };
+    if abi.args_share_positions {
+        let n = ints.min(abi.vec_args.len()).min(16 - ints);
+        run(&mut (0..n).map(|p| (1u16 << p | 1u16 << (ints + p)) & extra).filter(|&m| m != 0));
+    } else {
+        run(&mut (0..ints).map(|k| 1u16 << k).filter(|&m| extra & m != 0));
+        let vecs = (ints + abi.vec_args.len()).min(16);
+        run(&mut (ints..vecs).map(|k| 1u16 << k).filter(|&m| extra & m != 0));
+    }
+    out
+}
+
 /// Whether a value computed only to be passed on reaches `value` through block parameters (at
 /// most 64 values): a pure operation that is no copy, used once, or only by edges (to block
 /// parameters) and calls' snapshot entries (a value two calls in a row are handed).
 fn merges_a_computation(
     func: &Function,
     cfg: &Cfg,
+    sp: RegId,
     value: Inst,
     (use_count, operand_uses): (&[u32], &[u32]),
     walk: &mut Walk,
@@ -476,6 +531,7 @@ fn merges_a_computation(
                         | Op::EffectDef
                         | Op::Result
                 )
+                && !frame_address(func, sp, v)
                 && (operand_uses.get(v.index()) == Some(&0) || use_count.get(v.index()) == Some(&1)) =>
             {
                 return true;
@@ -585,25 +641,39 @@ fn call_args(
             // Registers the callee reads beyond its parameters (its list is "at least these"):
             // the ones this call sets for it, up to the last one of each sequence (Win64: of the
             // positions), are `likely` arguments.
-            if shape.extra != 0 {
+            // Win64: a position a parameter takes holds no further argument.
+            let mut extra = shape.extra;
+            if abi.args_share_positions {
+                let ints = abi.int_args.len().min(16);
+                for p in 0..ints.min(abi.vec_args.len()).min(16 - ints) {
+                    let both = 1u16 << p | 1u16 << (ints + p);
+                    if shape.present & both != 0 {
+                        extra &= !both;
+                    }
+                }
+            }
+            if extra != 0 {
                 let mut set = 0u16;
                 // Also printed: a merge that a value computed only for it reaches (leaving the
                 // slot out would leave that computation out of the text).
                 let mut computed = 0u16;
                 for k in 0..16 {
-                    if shape.extra & (1 << k) != 0
+                    if extra & (1 << k) != 0
                         && let Some(reg) = ParamShape::slot_reg(abi, k)
                         && let Some(v) = snapshot_value(func, inst, reg)
                     {
                         if set_for_call(func, cfg, inst, v, reg, untouched, &s.use_count, &mut s.walk) {
                             set |= 1 << k;
-                        } else if merges_a_computation(
-                            func,
-                            cfg,
-                            v,
-                            (&s.use_count, &s.operand_uses),
-                            &mut s.walk,
-                        ) {
+                        } else if !(s.kept.contains(reg) && func.op(v) == Op::Param)
+                            && merges_a_computation(
+                                func,
+                                cfg,
+                                abi.sp,
+                                v,
+                                (&s.use_count, &s.operand_uses),
+                                &mut s.walk,
+                            )
+                        {
                             computed |= 1 << k;
                         }
                     }
@@ -614,8 +684,11 @@ fn call_args(
                 if set | computed != 0 {
                     evidence = Evidence::Likely;
                 }
+                // Printed: the registers set for the call from the first extra one on, without
+                // a gap (filling a gap would print leftovers), and up to every one that holds a
+                // computation done for the call.
                 let shown = ParamShape {
-                    present: extra_prefix(abi, shape.extra, set | computed),
+                    present: extra_prefix(abi, extra, extra_run(abi, extra, set) | computed),
                     ..ParamShape::default()
                 };
                 shown.ordered(abi, &mut s.order);
@@ -935,11 +1008,13 @@ fn prefix(
     // merge reaches it: leaving the slot out would leave that computation out of the text
     // (`code` of `sqlite3AuthCheck(pParse, code, ...)` in `sqlite3DropTable`, clang).
     let uses = (&s.use_count[..], &s.operand_uses[..]);
+    let kept = s.kept;
     let prepared = |reg: RegId, walk: &mut Walk| match snapshot_value(func, inst, reg) {
         Some(v) => {
             passed_on(v, reg)
                 || !unprepared(func, cfg, v, reg, untouched, walk)
-                || merges_a_computation(func, cfg, v, uses, walk)
+                || (!(kept.contains(reg) && func.op(v) == Op::Param)
+                    && merges_a_computation(func, cfg, abi.sp, v, uses, walk))
         }
         None => false,
     };
@@ -1064,7 +1139,8 @@ fn void_deletes_computation(
                     && func.isa().intrinsics.get(func.inst(parent).aux() as usize).is_some_and(|d| d.pure)
             })
     };
-    let leaf = |v: Inst| leaf(func.op(v)) && !pure_result(v);
+    let leaf =
+        |v: Inst| (leaf(func.op(v)) && !pure_result(v)) || s.sp.is_some_and(|sp| frame_address(func, sp, v));
     let copy = |v: Inst| copy(func.op(v)) || pure_result(v);
     let dead = |v: Inst| !marks.marked(v, SEMANTIC) && !marks.marked(v, LIKELY) && !leaf(v);
     s.in_slice.clear();
@@ -1154,6 +1230,8 @@ fn computed_for(
 /// Scratch of [`void_deletes_computation`].
 #[derive(Default)]
 pub(crate) struct DeadSlice {
+    /// The stack pointer (frame addresses are no computation).
+    sp: Option<RegId>,
     /// `returned` of one register ([`computed_for`]).
     returned: Vec<u8>,
     in_slice: Vec<bool>,

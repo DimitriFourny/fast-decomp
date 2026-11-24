@@ -139,6 +139,20 @@ pub fn check_likely(input: &EmitInput<'_>, s: &mut LikelyScratch) -> Result<(), 
     crate::lower::printed_computation(input, *facts, &mut s.lower, &mut s.ast, &mut s.with);
     // The facts without the likely decisions.
     let func = input.func;
+    // Registers whose clobbered value (`__clobbered_rsi`) the function reads: it keeps a value
+    // there across calls (a callee that preserves it in fact); a merge in such a register at a
+    // call is that kept value, no argument (INTERFACE.md section 3).
+    let mut kept = fd_ir::RegSet::EMPTY;
+    for block in func.blocks() {
+        for inst in func.block_insts(block) {
+            func.for_each_use(inst, |v| {
+                let data = func.inst(v);
+                if data.op == fd_ir::Op::Undef && data.undef_reason() == fd_ir::UndefReason::Clobber {
+                    kept.insert(data.reg());
+                }
+            });
+        }
+    }
     s.args.clear();
     s.ranges.clear();
     for fact in facts.calls {
@@ -160,7 +174,9 @@ pub fn check_likely(input: &EmitInput<'_>, s: &mut LikelyScratch) -> Result<(), 
             for (&reg, &value) in regs.iter().zip(&args[head..]) {
                 let int = abi.int_args.iter().position(|&r| r == reg);
                 let vec = abi.vec_args.iter().position(|&r| r == reg);
-                if int.is_none() && vec.is_none() {
+                if (int.is_none() && vec.is_none())
+                    || (kept.contains(reg) && func.op(value) == fd_ir::Op::Param)
+                {
                     continue;
                 }
                 if abi.args_share_positions && !shown(reg) {
