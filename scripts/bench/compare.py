@@ -292,18 +292,22 @@ GHIDRA_ARTIFACTS = {
     "in_vars": r"\bin_\w+",
     "halt_baddata": r"\bhalt_baddata\(",
     "warning_comments": r"/\* WARNING",
+    # Indirect calls: through an address computed in the text (a cast of pointer arithmetic or
+    # of a load), or through a named value or field.
     "raw_pointer_calls": r"\(\*+\(code \*+\)",
+    "named_pointer_calls": r"\(\*[A-Za-z_][\w.\[\]]*(?:->[A-Za-z_][\w.\[\]]*)*\)\(",
 }
 FD_ARTIFACTS = {
     "unknown": r"__unknown\(",
     "clobbered": r"__clobbered_\w+",
-    "vcall_generic": r"\bVCALL\(",
+    "vcall_generic": r"\bVT?CALL\(",
     "vcall_class": r"->vt->\w+\(",
     "indirect_jump": r"__indirect_jump\(",
     "undef": r"__undef\d+\(\)",
     "unset": r"__unset\(",
     "likely_marks": r"/\* likely \*/",
-    "raw_pointer_calls": r"\(\(fn_t\)",
+    "raw_pointer_calls": r"\(\(fn_t\)\*\(",
+    "named_pointer_calls": r"\(\(fn_t\)[A-Za-z_]",
 }
 
 

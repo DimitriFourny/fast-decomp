@@ -110,6 +110,10 @@ def collect(out, name):
         res["ghidra_latency_ms"] = quantiles([float(r[2]) for r in rows])
         res["ghidra_latency_status"] = {s: sum(1 for r in rows if r[1] == s) for s in {r[1] for r in rows}}
     res["compare"] = load(os.path.join(base, "compare.json"))
+    res["ghidra_variants"] = {}
+    for d in sorted(glob.glob(os.path.join(base, "ghidra-[a-z]*-[0-9]*"))):
+        label = os.path.basename(d)
+        res["ghidra_variants"][label] = {"run": ghidra_run(d), "compare": load(os.path.join(base, f"compare-{label}.json"))}
     return res
 
 
@@ -165,6 +169,68 @@ def tables(results):
         print(f"| {name} | {fmt(min(x['first_text_s'] for x in g)) if g else '-'} | {fmt(ff.get('serve_first_s'))} / {fmt(ff.get('oneshot_s'))} | {q(gl)} | {q(fl)} |")
 
 
+def pct(a, b):
+    return f"{a:,} ({100.0 * a / b:.1f} %)" if b else f"{a:,}"
+
+
+def quality_tables(results):
+    print("\n## Function discovery (against the symbol table of the unstripped twin)\n")
+    print("| Input | Symbol starts (of which .cold) | Tool | Found (without .cold) | Missed (without .cold) | Missed: reached by a direct call / only from data / neither | Not a symbol start | Import stubs |")
+    print("| --- | ---: | --- | ---: | ---: | --- | ---: | ---: |")
+    for name, r in results.items():
+        d = (r.get("compare") or {}).get("discovery")
+        if not d:
+            continue
+        for tool, label in (("fd", "fast-decomp"), ("ghidra", "Ghidra")):
+            x = d[tool]
+            nc = x["truth"] - x["truth_cold"]
+            how = x["missed_how_reached"]
+            print(f"| {name} | {x['truth']:,} ({x['truth_cold']}) | {label} | {pct(x['found_without_cold'], nc)} | {x['missed_without_cold']:,} | "
+                  f"{how.get('called or jumped to directly', 0)} / {how.get('address stored in data (pointer table)', 0)} / {how.get('neither', 0)} | {x['extra']} | {x['plt_stubs']} |")
+    print("\n## Function starts, both tools\n")
+    print("| Input | fast-decomp | Ghidra | Both | Only fast-decomp | Only Ghidra |")
+    print("| --- | ---: | ---: | ---: | ---: | ---: |")
+    for name, r in results.items():
+        f = (r.get("compare") or {}).get("functions")
+        if f:
+            print(f"| {name} | {f['fd']:,} | {f['ghidra']:,} | {f['both']:,} | {f['fd_only']:,} | {f['ghidra_only']:,} |")
+    print("\n## Signatures against the source\n")
+    print("| Input | Compared | Parameter count exact: fast-decomp / Ghidra | void or value right: fast-decomp / Ghidra | void printed for a value / value for void: fast-decomp | Ghidra |")
+    print("| --- | ---: | --- | --- | --- | --- |")
+    for name, r in results.items():
+        s = (r.get("compare") or {}).get("signatures")
+        if not s:
+            continue
+        n = s["compared"]
+        print(f"| {name} | {n:,} | {pct(s.get('fd_params_exact', 0), n)} / {pct(s.get('ghidra_params_exact', 0), n)} | "
+              f"{pct(s.get('fd_void_right', 0), n)} / {pct(s.get('ghidra_void_right', 0), n)} | "
+              f"{s.get('fd_void_for_value', 0)} / {s.get('fd_value_for_void', 0)} | {s.get('ghidra_void_for_value', 0)} / {s.get('ghidra_value_for_void', 0)} |")
+    print("\n## Text counters (functions both printed)\n")
+    print("| Input | Functions | Lines fd / Ghidra | C tokens fd / Ghidra | gotos fd / Ghidra | without a goto fd / Ghidra | casts fd / Ghidra |")
+    print("| --- | ---: | --- | --- | --- | --- | --- |")
+    for name, r in results.items():
+        c = (r.get("compare") or {}).get("counters")
+        if not c or not c["functions"]:
+            continue
+        n, f, g = c["functions"], c["fd"], c["ghidra"]
+        print(f"| {name} | {n:,} | {f['lines']:,} / {g['lines']:,} | {f['tokens']:,} / {g['tokens']:,} | {f['goto']:,} / {g['goto']:,} | "
+              f"{pct(c['no_goto']['fd'], n)} / {pct(c['no_goto']['ghidra'], n)} | {f['casts']:,} / {g['casts']:,} |")
+    print("\nArtifacts (occurrences, functions containing them):\n")
+    keys_g = ["undefined_types", "CONCAT", "SUB", "ZEXT", "SEXT", "carry_borrow_ops", "extraout_vars", "unaff_vars", "in_vars", "halt_baddata", "warning_comments", "raw_pointer_calls", "named_pointer_calls"]
+    keys_f = ["unknown", "clobbered", "unset", "undef", "vcall_generic", "vcall_class", "indirect_jump", "likely_marks", "raw_pointer_calls", "named_pointer_calls"]
+    names = [n for n, r in results.items() if (r.get("compare") or {}).get("counters", {}).get("functions")]
+    print("| Ghidra | " + " | ".join(names) + " |")
+    print("| --- |" + " ---: |" * len(names))
+    for k in keys_g:
+        cells = [f"{results[n]['compare']['counters']['ghidra'].get(k, 0):,} ({results[n]['compare']['counters']['ghidra_functions_with'].get(k, 0):,})" for n in names]
+        print(f"| `{k}` | " + " | ".join(cells) + " |")
+    print("\n| fast-decomp | " + " | ".join(names) + " |")
+    print("| --- |" + " ---: |" * len(names))
+    for k in keys_f:
+        cells = [f"{results[n]['compare']['counters']['fd'].get(k, 0):,} ({results[n]['compare']['counters']['fd_functions_with'].get(k, 0):,})" for n in names]
+        print(f"| `{k}` | " + " | ".join(cells) + " |")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("names", nargs="*")
@@ -177,6 +243,7 @@ def main():
         json.dump(results, f, indent=1, sort_keys=False)
         f.write("\n")
     tables(results)
+    quality_tables(results)
 
 
 if __name__ == "__main__":
