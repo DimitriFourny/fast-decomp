@@ -80,3 +80,25 @@ fn corpus_output_is_identical_for_1_2_and_6_threads() {
         }
     }
 }
+
+/// `sqlite3SubqueryColumnTypes`: two paths set the column's affinity to BLOB, through the tests
+/// `(m & 1) != 0` and `(m & 2) != 0`; both jump to the block that stores 65. Un-threading once
+/// sent each of the two edges to the other test, an endless cycle, and printed the block under
+/// `// not reached from the entry:` with every check passing (random states never get past
+/// the function's first tests).
+#[test]
+fn sqlite3_subquery_column_types_reaches_its_blob_affinity() {
+    let dir = fd_testkit::skip_without_corpus!();
+    let session = open(&dir.join("bin/sqlite-gcc-O2"), 2);
+    let id = session.select(fd_pipeline::Selector::Name("sqlite3SubqueryColumnTypes")).expect("select");
+    let mut worker = session.new_worker();
+    let options = FuncOptions { verify: Some(VerifyOptions::default()), ..FuncOptions::default() };
+    let out = session.decompile_one(id, &mut worker, &options);
+    let text = out.text;
+    assert_eq!(out.state, fd_pipeline::State::Ok, "{text}");
+    assert!(!text.contains("not reached from the entry"), "{text}");
+    assert!(out.stats.unthread.changed(), "un-threading no longer changes the function: {text}");
+    // The store of the BLOB affinity (`pCol->affinity = SQLITE_AFF_BLOB`) is in the body.
+    let body = text.split_once("\n */\n").map_or("", |(_, body)| body);
+    assert!(body.contains("= 65;"), "{text}");
+}

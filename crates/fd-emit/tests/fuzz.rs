@@ -42,6 +42,8 @@ impl Harness {
                 // Random facts hide computation on purpose: no likely-facts check.
                 let mut checker = AstChecker::new();
                 checker.check_likely = false;
+                // Arbitrary graphs have unreachable blocks whose parameters nothing passes.
+                checker.unreachable_reads = false;
                 checker
             },
             text: String::new(),

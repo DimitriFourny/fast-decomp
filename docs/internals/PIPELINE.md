@@ -181,6 +181,22 @@ b9 @0x401a80, reaches b7 @0x401a52; ...`), and then:
   consumer handles; the message ends `printed flat instead: the blocks in order, every jump a
   goto`. If even the flat tree failed its check the text is the header alone.
 
+The tree is checked against the IR it is built from, so it cannot see a rewrite of that IR
+that lost a path. Before it, when un-threading changed the function, the worker checks that
+the entry still reaches every block it reached before the pass
+(`UnthreadScratch::lost_block`): a block it no longer reaches would print under `// not
+reached from the entry:` while the code reaches it, and the paths that reached it go
+somewhere else. Such a function is an internal error (`unthread: the entry no longer reaches
+block b17 @0x6a259; structured again without un-threading`) processed again without
+un-threading, as above. Not flat: the flat text of the rewritten IR states the same wrong
+paths; the IR before the pass is the one the other checks vouch for. With the fix of
+OPT.md section 5 (conditions 8 and 9) it has not fired on the corpus; before it, it would
+have for every function an export printed with the comment (`sqlite3SubqueryColumnTypes`
+on `sqlite-gcc-O2`, 8 functions of Godot, 23 of bun: the table in OPT.md section 5). No
+analysed IR of the corpus has an unreachable block (SSA construction and every
+re-simplification remove them), so in the pipeline the comment has no legitimate use left;
+the emitter still prints it for IR handed to it directly.
+
 Measured (`bench --profile`, 6 threads): `structure.check` is 1.2 to 1.3 % of the function
 phase's thread time on `sqlite-gcc-O2` (19 to 21 ms) and 1.1 % on Godot (1.10 s of about 100 s);
 process CPU of Godot's function phase, three interleaved runs each, 102.4 to 106.0 s before and

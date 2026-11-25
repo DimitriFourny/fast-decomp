@@ -77,8 +77,9 @@ and records what it does (stores, calls with their arguments, the return).
 | Simplification | the function before and after `fd-opt`, run on random states with a shared memory model: the observable traces must match | `selfcheck`, `--verify`, the property tests of `fd-opt` |
 | Stack analysis | the function before and after the frame is turned into variables, likewise (with the frame premises) | `selfcheck`, `--verify` |
 | Summaries | the structural check of the summary a function publishes for its callers | `selfcheck`, `--verify` |
+| Un-threading (the control-flow rewrites before structuring) | each rewrite is proven on the graph all of them make together; the function before and after, run like the simplification; and the entry still reaches every block it reached | the proof and the reachability: **every run** (a function that loses a block is printed without the rewrites, an internal error); the runs: `selfcheck`, `--verify` |
 | Structuring | the region tree that decides the printed control flow represents exactly the function's control-flow graph | **every run**: a tree that fails is never printed; the function falls back to a simpler form and is reported as an internal error |
-| The C text's statements | the statement tree (AST) the text is printed from, run against the IR on random states; every access the text prints through a stack variable stays inside it, and a stack parameter is a scalar | `selfcheck`, `--verify` |
+| The C text's statements | the statement tree (AST) the text is printed from, run against the IR on random states; every variable it reads is assigned on every path to the read; every access the text prints through a stack variable stays inside it, and a stack parameter is a scalar | `selfcheck`, `--verify` |
 | Likely facts | the computations the text prints are those it prints with the likely facts taken back (a likely `void` returning its candidate registers, a guessed argument list showing every argument register), up to leftovers and lone second outputs | **every run**, on the text just printed: a failing decision is taken back and the function printed again (state `likely-withdrawn`); the reference check also under `selfcheck`, `--verify` |
 | The printer | generated functions printed as C, compiled with gcc against `fd_prelude.h` and run against the IR on random inputs: integer, float and 128-bit lane operations, memory accesses; not the 256-bit AVX values (their helpers are not defined); and real functions with parameters on the stack (both ABIs), compiled and run against their source | test suite only (`fd-emit`'s `tests/compile.rs`, `fd-pipeline`'s `tests/stack_params.rs`) |
 
@@ -113,6 +114,12 @@ doing so (INTERFACE.md and EMIT.md have the details):
   too.
 - **Random states are not proofs.** The equivalence checks run each function on a few random
   states (4 by default, `--seeds N`); a difference on an input they did not draw goes unseen.
+  Paths that need particular memory contents or call results are seldom drawn at all: in
+  SQLite's `sqlite3SubqueryColumnTypes` not one of 200,000 random states gets past the first
+  test (a byte read from memory must be 0). A run that ends on one side and not on the other
+  counts as a difference; where a rewrite's correctness must not depend on such runs, it is
+  proven on the code (un-threading, above) or checked structurally (blocks reached, variables
+  assigned).
 - **Instructions the host CPU cannot execute** (AVX-512 on a machine without it) are not compared
   against the CPU; they are lifted as bounded unknowns or not at all.
 - **Presentation.** Names, types, structure layouts, `likely` results and the class model are
