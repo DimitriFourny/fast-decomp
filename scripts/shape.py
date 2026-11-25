@@ -67,14 +67,21 @@ def parse_body(lines):
         line = raw.strip()
         if not line:
             continue
+        if not stack:  # more closing braces than opening ones: a line this parser misread
+            stack.append((root, root.kids))
         cur = stack[-1]
         if line.startswith("} else") and not line.endswith("{"):
             # `} else if (c) goto L;`: the chain ends with a one-line arm.
             node, _ = stack.pop()
+            if node.kind != "if":
+                continue
             node.arms.append([Node("stmt", line[2:], n)])
             continue
         if line.startswith("} else"):
             node, _ = stack.pop()
+            if node.kind != "if":
+                stack.append((node, node.kids))
+                continue
             node.plain_else = line == "} else {"
             arm = []
             node.arms.append(arm)
