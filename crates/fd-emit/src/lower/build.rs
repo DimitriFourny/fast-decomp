@@ -1389,7 +1389,21 @@ impl Lower<'_, '_> {
         leave: &Body,
         exit_target: Block,
     ) -> Option<ExprId> {
-        let mut assigned: Vec<(VarId, ExprId)> = Vec::new();
+        let mut assigned = core::mem::take(&mut self.t.hoisted);
+        assigned.clear();
+        let result = self.hoisted_test_with(test, back, leave, exit_target, &mut assigned);
+        self.t.hoisted = assigned;
+        result
+    }
+
+    fn hoisted_test_with(
+        &mut self,
+        test: ExprId,
+        back: &Body,
+        leave: &Body,
+        exit_target: Block,
+        assigned: &mut Vec<(VarId, ExprId)>,
+    ) -> Option<ExprId> {
         for stmt in self.ast.body(back.first) {
             let Stmt::Assign { var, value } = self.ast.stmt(stmt) else { return None };
             assigned.push((var, value));
@@ -1404,21 +1418,22 @@ impl Lower<'_, '_> {
                 collect_reads(self.ast, value, &mut reads);
             }
         }
-        let leave_reads = reads.iter().any(|read| assigned.iter().any(|&(var, _)| var == *read));
+        let is_assigned = |read: &VarId| assigned.iter().any(|&(var, _)| var == *read);
+        let leave_reads = reads.iter().any(is_assigned);
         reads.clear();
         collect_reads(self.ast, test, &mut reads);
-        let test_reads: Vec<VarId> =
-            reads.iter().copied().filter(|read| assigned.iter().any(|&(var, _)| var == *read)).collect();
+        let mut test_reads = reads.iter().copied().filter(is_assigned);
+        let (first, second) = (test_reads.next(), test_reads.next());
         self.t.move_reads = reads;
         if leave_reads || !assigned.iter().all(|&(var, _)| self.dead_at(var, exit_target)) {
             return None;
         }
-        let test = match test_reads.as_slice() {
-            [] => test,
-            [var] => self.stepped_test(test, *var, &assigned)?,
+        let test = match (first, second) {
+            (None, _) => test,
+            (Some(var), None) => self.stepped_test(test, var, assigned)?,
             _ => return None,
         };
-        Some(self.renamed_test(test, &assigned))
+        Some(self.renamed_test(test, assigned))
     }
 
     /// `x == c` (or `!=`, either side) read before the copy `x = x + k`: the same test after it,
@@ -1438,10 +1453,8 @@ impl Lower<'_, '_> {
             (_, Expr::Var(v)) if v == var => (1, constant(args[0])?),
             _ => return None,
         };
-        let [(_, value)] = assigned.iter().filter(|&&(v, _)| v == var).copied().collect::<Vec<_>>()[..]
-        else {
-            return None;
-        };
+        let mut copies = assigned.iter().filter(|&&(v, _)| v == var);
+        let (Some(&(_, value)), None) = (copies.next(), copies.next()) else { return None };
         let Expr::Op { op: Op::Add, args: add, .. } = ast.expr(value) else { return None };
         let k = match (ast.expr(add[0]), ast.expr(add[1])) {
             (Expr::Var(v), Expr::Const(k)) if v == var => k,

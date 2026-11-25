@@ -181,6 +181,8 @@ pub struct LowerScratch {
     pub(crate) param_slots: Vec<ParamSlot>,
     pub(crate) var_votes: Vec<u8>,
     pub(crate) dead: Vec<crate::ast::StmtId>,
+    /// The copies of a `do-while`'s way back (`hoisted_test`).
+    pub(crate) hoisted: Vec<(VarId, ExprId)>,
     /// Assignments merged into the exit after them (`fuse_returns`).
     pub(crate) fused: Vec<crate::ast::StmtId>,
     /// Variables a narrowed argument or result reads as signed (through a sign extension the
