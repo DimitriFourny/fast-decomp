@@ -41,6 +41,7 @@ SHUFFLE = re.compile(r"\bv_shuffle\w*\(")
 AS_BITS = re.compile(r"\bas_(?:u64|u32|f64|f32)\(")
 VOID_STMT = re.compile(r"^\s*\(void\)", re.M)
 DECIMAL = re.compile(r"(?<![\w.])(\d{3,})(?![\w.])")
+HEX = re.compile(r"(?<![\w.])0x([0-9a-f]{3,})(?![\w.])")
 DATA_SECTIONS = re.compile(r"^\.(?:rodata|rdata|data|bss|data\.rel\.ro|tbss|tdata)")
 CODE_SECTIONS = re.compile(r"^\.text")
 
@@ -218,6 +219,13 @@ def count(binary, export, want_examples=None):
                 c["decimal_in_" + k] += 1
                 if want_examples == "decimal" and len(examples) < 30:
                     examples.append(f"{name}: {m.group(1)} = {int(m.group(1)):#x}")
+        for m in HEX.finditer(joined):
+            k = section_kind(secs, starts, int(m.group(1), 16))
+            if k:
+                c["hex_in_" + k] += 1
+                if want_examples == "hex" and k == "data" and len(examples) < 60:
+                    ls = joined.rfind("\n", 0, m.start()) + 1
+                    examples.append(f"{name}: {joined[ls:joined.find(chr(10), m.end())].strip()[:160]}")
         for m in CAST.finditer(joined):
             if KEYWORD_BEFORE.search(joined[:m.start()][-12:]):
                 continue
@@ -241,7 +249,7 @@ def count(binary, export, want_examples=None):
 
 KEYS = ["lines", "tokens", "vars_declared", "casts", "casts_no_access", "cast_access", "cast_same", "cast_sign",
         "cast_width", "cast_ptr-int", "cast_ptr-ptr", "cast_float", "cast_expr", "vector_helpers", "shuffles",
-        "u128_vars", "u128_params", "as_bits", "decimal_in_data", "decimal_in_code", "void_stmts"]
+        "u128_vars", "u128_params", "as_bits", "decimal_in_data", "decimal_in_code", "hex_in_data", "hex_in_code", "void_stmts"]
 
 
 def main():

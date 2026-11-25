@@ -14,12 +14,12 @@ use std::time::Instant;
 
 use fd_analysis::check::{FrameCheckOptions, FrameChecker};
 use fd_analysis::interface::{Evidence, InterfaceContext, ResultDemands, written_registers};
-use fd_analysis::stack::EscapeRule;
+use fd_analysis::stack::{Base, EscapeRule, SlotKind};
 use fd_analysis::types::TypeContext;
 use fd_analysis::{AnalysisScratch, analyze_interface_stage, analyze_stack_stage, analyze_types_stage};
 use fd_core::{BlockEnd, DiagCode, Diagnostic, FuncGraph, FuncGraphBuilder, Severity, Va};
 use fd_discover::FuncId;
-use fd_emit::{AstChecker, EmitInput, EmitOptions, EmitScratch};
+use fd_emit::{AstChecker, EmitInput, EmitOptions, EmitScratch, Facts};
 use fd_image::Bytes;
 use fd_ir::{Cfg, DomTree, Function, Op, RegSet, Verifier, Violation};
 use fd_opt::equiv::{EquivChecker, EquivOptions};
@@ -194,6 +194,8 @@ pub struct Worker {
     /// The registers the lifted function may write (`fd_analysis::interface::written_registers`).
     written: RegSet,
     fact_buffers: FactBuffers,
+    /// The frame ranges only the function's own accesses reach (`Facts::private_frame`).
+    private_frame: Vec<(i64, u32)>,
     decl: crate::typedecl::DeclScratch,
     uses: Vec<(Va, [Use; 2], [u16; 2])>,
     demand_sensitive: Option<u8>,
@@ -298,6 +300,7 @@ impl Worker {
             resolver: ResolverBuffers::default(),
             written: RegSet::EMPTY,
             fact_buffers: FactBuffers::default(),
+            private_frame: Vec::new(),
             decl: Default::default(),
             uses: Vec::new(),
             demand_sensitive: None,
@@ -1080,6 +1083,14 @@ impl Worker {
             &mut enums,
             size,
         );
+        self.private_frame.clear();
+        self.private_frame.extend(self.facts.frame.slots.iter().filter_map(|slot| {
+            let private =
+                matches!(slot.kind, SlotKind::Saved(_) | SlotKind::Canary) && slot.base == Base::Entry;
+            private.then_some((slot.offset, slot.size))
+        }));
+        self.private_frame.sort_unstable();
+        let facts = Facts { private_frame: &self.private_frame, ..facts };
         drop(t);
         let input = EmitInput {
             func: &self.func,

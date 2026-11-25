@@ -1585,6 +1585,10 @@ impl Printer<'_> {
         match (node.expr, self.repr(addr)) {
             (_, Repr::P) => self.natural(addr, Ctx::UNARY),
             _ if self.is_pointer_offset(addr) => self.pointer_arith(addr, false, Ctx::UNARY),
+            // A signed 64-bit number converts to the same address.
+            (_, Repr::S) if node.ty.bits() == u32::from(self.input.func.isa().ptr_bits) => {
+                self.natural(addr, Ctx::UNARY)
+            }
             // A named address is a pointer already; a number converts.
             (Expr::Const(imm), _) => self.constant(imm, node.ty, Want::Arg, Ctx::UNARY),
             _ => self.expr(addr, Want::Z, Ctx::UNARY),

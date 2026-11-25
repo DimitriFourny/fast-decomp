@@ -376,8 +376,9 @@ impl Lower<'_, '_> {
         frame.sort_unstable_by_key(|object| (object.offset, object.param.is_none()));
         frame.dedup_by_key(|object| object.offset);
         // Size the address-only objects: up to the next object, and not across the stack pointer
-        // at entry.
+        // at entry or into a range only the function's own accesses reach (P8(b)).
         let word = i64::from(self.func.isa().ptr_bits / 8).max(1);
+        let private = self.facts.private_frame;
         for index in 0..frame.len() {
             if frame[index].size != 0 {
                 continue;
@@ -390,6 +391,9 @@ impl Lower<'_, '_> {
             };
             if offset < 0 && end > 0 {
                 end = 0;
+            }
+            if let Some(&(start, _)) = private.get(private.partition_point(|&(start, _)| start <= offset)) {
+                end = end.min(start);
             }
             frame[index].size = (end - offset).clamp(1, 1 << 20) as u32;
         }
