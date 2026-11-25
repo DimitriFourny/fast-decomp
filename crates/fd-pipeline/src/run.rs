@@ -982,7 +982,9 @@ impl Session {
             };
             let inputs = ProjectPassInputs {
                 work: full,
-                callees,
+                // (The second pass's summaries of the functions that gained passed-on
+                // parameters: a text printed again matches the second pass's and a session's.)
+                callees: Callees { overrides: &gained_summaries, ..callees },
                 data,
                 second: &second_inputs,
                 virtual_args: &virtual_args,
