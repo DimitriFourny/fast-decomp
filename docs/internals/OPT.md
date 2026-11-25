@@ -574,8 +574,8 @@ they are proven one at a time; applied together they can contradict each other, 
    arguments the edge now passes, what the edge passed before; `J`'s branch, evaluated on those
    arguments and on the facts at the end of `S` collected in the new graph, takes `eT`; and the
    entry still reaches every block it reached. A redirect that fails is taken back with the
-   round, and the round is applied again without it (`UnthreadStats::refused`; none on the
-   corpus so far: 8 is what makes the proof hold).
+   round, and the round is applied again without it (`UnthreadStats::refused`; condition 8
+   drops are `UnthreadStats::dropped`, and both are in the run's `unthread:` line).
 
 **Validity.** On an execution that takes `e`, the old program goes to `T` with `e`'s arguments.
 The new one goes to `J` with `A`; `J`'s instructions read nothing that changes (pure, its loads

@@ -40,6 +40,8 @@ fn add(total: &mut UnthreadStats, stats: &UnthreadStats) {
     total.merged += stats.merged;
     total.split += stats.split;
     total.conflicts += stats.conflicts;
+    total.dropped += stats.dropped;
+    total.refused += stats.refused;
 }
 
 impl Harness {
@@ -342,7 +344,7 @@ fn bit_tests_programs() {
     }
     harness.report("bit tests");
     assert!(harness.plain.redirected > 300, "redirects must happen: {:?}", harness.plain);
-    assert!(harness.plain.conflicts > 300, "redirects to each other must be planned: {:?}", harness.plain);
+    assert!(harness.plain.dropped > 300, "redirects to each other must be planned: {:?}", harness.plain);
 }
 
 /// Real functions: every function of three corpus binaries, lifted and optimized, through both

@@ -130,11 +130,14 @@ impl<'a> Copies<'a> {
 pub struct UnthreadStats {
     /// Edges sent back to a test.
     pub redirected: u32,
-    /// Redirects dropped because their proof read a parameter of another redirect's test, or
-    /// the edge their test takes was redirected too.
+    /// Redirects dropped because their proof read a parameter of another redirect's test.
     pub conflicts: u32,
+    /// Redirects dropped because the edge their test takes to the target was redirected too
+    /// (OPT.md section 5, condition 8). Counted in [`unthread_structured`] whether the round
+    /// was kept or not, like `refused`.
+    pub dropped: u32,
     /// Redirects taken back because their proof did not hold once the round's redirects were
-    /// all applied (`prove_round`).
+    /// all applied (condition 9).
     pub refused: u32,
     /// Blocks whose duplicated test was merged with others into a new block.
     pub merged: u32,
@@ -264,6 +267,8 @@ pub fn unthread_structured(
             stats.reverted = true;
         }
     }
+    stats.dropped = phase.dropped;
+    stats.refused = phase.refused;
     // Phase B: copies of the joins that jumps C prints as `goto` cross, in rounds (a copy can
     // make the next one worth it), all of a round tried at once.
     let mut budget = func.num_live_insts() / SPLIT_BUDGET_DIVISOR;
@@ -418,7 +423,7 @@ fn redirect_round(func: &mut Function, s: &mut UnthreadScratch, stats: &mut Unth
     for i in 0..s.plan.len() {
         let r = s.plan[i];
         if s.plan_edges.contains(&r.through) || s.plan_throughs.contains(&r.edge) {
-            stats.conflicts += 1;
+            stats.dropped += 1;
             continue;
         }
         s.plan_edges.push(r.edge);
