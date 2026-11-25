@@ -387,7 +387,7 @@ fn implicit_conversions_compute_what_the_ir_computes() {
         return;
     }
     let batches: usize = std::env::var("FD_EMIT_CONVERSIONS").ok().and_then(|n| n.parse().ok()).unwrap_or(20);
-    let mut rng = Rng::new(2026_11_25);
+    let mut rng = Rng::new(20_261_125);
     let (mut functions, mut runs) = (0, 0);
     for batch in 0..batches {
         let cases: Vec<Case> =
