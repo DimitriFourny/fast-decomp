@@ -501,7 +501,7 @@ impl Resident {
             anchors: Some(&self.anchors),
             anchor_records: None,
             overrides: &self.kept.overrides,
-            presented: self.kept.second.get(f).is_some_and(Option::is_some),
+            presented: self.kept.presented,
         };
         let work = Work::Full { verify: options.verify, text, demand, declarations: true };
         let output = worker.run(&self.session, id, work, Some(callees), data, &mut |_| {});

@@ -2,7 +2,7 @@
 //! once every function has been analysed. A function's result decision can then change: a
 //! `likely` value nobody reads becomes `void`, one a caller computes with becomes proven.
 
-use fd_analysis::interface::{ResultDemand, ResultDemands, ResultKind, Summary};
+use fd_analysis::interface::{ParamShape, ResultDemand, ResultDemands, ResultKind, Summary};
 use fd_analysis::types::{CallKinds, KindDemand};
 use fd_core::Va;
 use fd_discover::{FuncId, Program};
@@ -20,11 +20,11 @@ pub(crate) struct DemandRecord {
     /// callee, the argument slots beyond its list the call sets for it, and those it holds a
     /// constant in that may be older than the call (passed-on parameters).
     pub(crate) extra: Box<[(FuncId, [u16; 2])]>,
-    /// Per direct call of a callee without a summary when the function was analysed (a member
-    /// of its own call-graph component): the callee, the argument slots its guessed list
-    /// printed, those holding the function's own entry value of that register, and the stack
-    /// arguments printed (`FuncOutput::guesses`).
-    pub(crate) guesses: Box<[(FuncId, u16, u16, u8)]>,
+    /// Per direct call of a member of the function's own call-graph component (lifted without
+    /// its summary): the callee and what `FuncOutput::guesses` says of the call (the guessed
+    /// list's register slots, the slots holding the function's own entry value, those the call
+    /// sets, the stack arguments, whether the text presented the callee's parameters).
+    pub(crate) guesses: Box<[(FuncId, u16, u16, u16, u8, bool)]>,
     /// Functions whose address the function uses as a value.
     pub(crate) taken: Box<[FuncId]>,
     /// The function's result is a `likely` value (not a prototype's) in the integer (0) or
@@ -57,8 +57,8 @@ impl DemandRecord {
         let uses = calls.iter().filter_map(|&(t, u, _)| program.function_at(t).map(|f| (f, u))).collect();
         let guesses = guesses
             .iter()
-            .filter_map(|&(t, printed, forwarded, stack)| {
-                program.function_at(t).map(|f| (f, printed, forwarded, stack))
+            .filter_map(|&(t, guessed, forwarded, set, stack, presented)| {
+                program.function_at(t).map(|f| (f, guessed, forwarded, set, stack, presented))
             })
             .collect();
         let taken = addresses.iter().filter_map(|&a| program.function_at(Va(a))).collect();
@@ -292,12 +292,6 @@ pub(crate) fn passed_on_params(
         .collect()
 }
 
-fn knob(name: &str) -> bool {
-    use std::sync::OnceLock;
-    static K: OnceLock<String> = OnceLock::new();
-    K.get_or_init(|| std::env::var("FD_KNOBS").unwrap_or_default()).split(',').any(|k| k == name)
-}
-
 /// Passed-on parameters through calls inside a call-graph component (INTERFACE.md section 3):
 /// a function that hands its own entry value of an argument register, unchanged, to a member of
 /// its component that takes that slot as a parameter, takes it as a `likely` parameter. The
@@ -336,7 +330,7 @@ pub(crate) fn forwarded_params(
                 }
             }
             let own = schedule.component_of(FuncId::from_u32(f as u32));
-            for &(g, _, forwarded, _) in record.guesses.iter() {
+            for &(g, _, forwarded, _, _, _) in record.guesses.iter() {
                 if g.index() >= n || own.is_none() || schedule.component_of(g) != own {
                     continue;
                 }
@@ -355,36 +349,70 @@ pub(crate) fn forwarded_params(
     }
 }
 
-/// Per function, whether one of its calls inside its own call-graph component prints, once the
-/// callee's parameters are known (its summary and the parameters `extra` gives it), another
-/// list than the guess of the first pass: the second pass processes it again.
+/// Per function, whether a call inside its own call-graph component that its first text could
+/// not present (the callee's summary was not published yet when the function was analysed) prints
+/// otherwise once presented: the second pass processes it again. Where the two lists are the same
+/// the texts are the same (`present.rs`, `presented_args`), so the last text of every function
+/// presents every such call, whatever order the threads processed the component in.
 pub(crate) fn presented_reruns(
+    abi: &fd_ir::AbiDesc,
     schedule: &crate::schedule::Schedule,
     summaries: &[std::sync::OnceLock<Summary>],
     records: &[Option<&DemandRecord>],
     extra: &[u16],
 ) -> Vec<bool> {
-    let n = summaries.len();
-    (0..n)
+    (0..summaries.len())
         .map(|f| {
             let Some(record) = records.get(f).copied().flatten() else { return false };
             let own = schedule.component_of(FuncId::from_u32(f as u32));
-            record.guesses.iter().any(|&(g, printed, _, stack)| {
-                if own.is_none() || schedule.component_of(g) != own {
+            record.guesses.iter().any(|&(g, guessed, _, set, stack, presented)| {
+                if presented || own.is_none() || schedule.component_of(g) != own {
                     return false;
                 }
-                let Some(callee) = summaries.get(g.index()).and_then(|s| s.get()).filter(|s| s.known) else {
+                let Some(callee) = summaries.get(g.index()).and_then(|s| s.get()) else { return false };
+                if !callee.known || callee.params.variadic {
                     return false;
-                };
-                let present = callee.params.present | extra.get(g.index()).copied().unwrap_or(0);
-                let d = knob("rerun_all") || printed != present || stack != callee.params.stack_slots;
-                if d && std::env::var("FD_DEBUG_RERUNS").is_ok() {
-                    eprintln!("guess-differs f={} g={} printed={:#x} present={:#x} extra={:#x} stack={} {}", f, g.index(), printed, present, callee.params.extra, stack, callee.params.stack_slots);
                 }
-                d
+                let gained = extra.get(g.index()).copied().unwrap_or(0);
+                presented_differs(abi, callee, gained, guessed, set, stack)
             })
         })
         .collect()
+}
+
+/// Whether a call whose guessed list holds the register slots `guessed` and `stack` stack
+/// arguments prints another list with its callee presented (`present.rs`, `presented_args`):
+/// the callee's parameters (and those `gained` in the second pass), a position the callee does
+/// not read printed only when the call sets it (`set`), and after the list the integer slots the
+/// call sets, in order.
+fn presented_differs(abi: &fd_ir::AbiDesc, callee: &Summary, gained: u16, guessed: u16, set: u16, stack: u8) -> bool {
+    let shape = callee.params;
+    let present = shape.present | gained;
+    if stack != shape.stack_slots {
+        return true;
+    }
+    for k in 0..16 {
+        if present & guessed & (1 << k) != 0
+            && let Some(reg) = ParamShape::slot_reg(abi, k)
+            && !callee.reads.contains(reg)
+            && set & (1 << k) == 0
+        {
+            // No value where the guess may print one.
+            return true;
+        }
+    }
+    let mut shown = present;
+    if !abi.args_share_positions && shape.stack_slots == 0 {
+        let ints = abi.int_args.len().min(16);
+        let top = (0..ints).rev().find(|&k| present & (1 << k) != 0).map_or(0, |k| k + 1);
+        for k in top..ints {
+            if set & (1 << k) == 0 {
+                break;
+            }
+            shown |= 1 << k;
+        }
+    }
+    shown != guessed
 }
 
 /// The part of `demand` the function's own evidence left open: the result when its kind is

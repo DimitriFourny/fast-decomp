@@ -376,9 +376,6 @@ pub struct InterfaceContext<'a> {
     /// the program supplies it): `likely` parameters (INTERFACE.md section 3, "Passed-on
     /// parameters").
     pub extra_params: u16,
-    /// Per call (by address, sorted): the registers the function wrote since the previous call
-    /// ([`set_since_call`] on the register form); empty when not known.
-    pub set_regs: &'a [(Va, RegSet)],
     /// Run [`check_summary`] on the function as the summary describes it (after the call
     /// snapshots are narrowed, before the returns are); the result is `Interface::check`.
     pub verify: bool,
@@ -405,70 +402,6 @@ pub fn written_registers(func: &Function) -> RegSet {
         }
     }
     set
-}
-
-/// Per call, tail call and unknown effect of a register-form function (by address, sorted):
-/// the registers some instruction wrote since the previous call or unknown effect, on every path
-/// to it (from the entry: since the function started). Evidence that the function set a register
-/// for the call, which the SSA form no longer shows (a copy `mov rdx, rbx` is no instruction
-/// there). `in_sets`: scratch, one set per block.
-pub fn set_since_call(func: &Function, cfg: &fd_ir::Cfg, in_sets: &mut Vec<RegSet>, out: &mut Vec<(Va, RegSet)>) {
-    out.clear();
-    let full = {
-        let mut all = RegSet::EMPTY;
-        for i in 0..func.isa().regs.len().min(RegSet::CAPACITY) {
-            all.insert(fd_ir::RegId(i as u16));
-        }
-        all
-    };
-    in_sets.clear();
-    in_sets.resize(func.num_blocks(), full);
-    if let Some(slot) = in_sets.get_mut(func.entry().index()) {
-        *slot = RegSet::EMPTY;
-    }
-    let transfer = |block: fd_ir::Block, mut set: RegSet, out: Option<&mut Vec<(Va, RegSet)>>| {
-        let mut out = out;
-        for inst in func.block_insts(block) {
-            let data = func.inst(inst);
-            match data.op {
-                fd_ir::Op::SetReg => {
-                    set.insert(data.reg());
-                }
-                fd_ir::Op::Call | fd_ir::Op::Unknown | fd_ir::Op::TailCall => {
-                    if let Some(out) = out.as_deref_mut() {
-                        out.push((func.inst_va(inst), set));
-                    }
-                    set = RegSet::EMPTY;
-                }
-                _ => {}
-            }
-        }
-        set
-    };
-    // A must-dataflow: the sets only shrink from "every register".
-    for _ in 0..64 {
-        let mut changed = false;
-        for &block in cfg.rpo() {
-            let set = transfer(block, in_sets[block.index()], None);
-            for edge in func.block_succs(block) {
-                let target = func.edge_target(edge);
-                if let Some(slot) = in_sets.get_mut(target.index()) {
-                    let met = slot.intersection(set);
-                    if met != *slot {
-                        *slot = met;
-                        changed = true;
-                    }
-                }
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    for &block in cfg.rpo() {
-        transfer(block, in_sets[block.index()], Some(out));
-    }
-    out.sort_by_key(|e| e.0);
 }
 
 /// One parameter of the function.
@@ -515,8 +448,11 @@ pub struct CallArgs {
     pub tail: bool,
     pub target: Option<Va>,
     pub callee: CalleeKind,
-    /// `Interface::args[args.0 .. args.0 + args.1]`.
+    /// `Interface::args[args.0 .. args.0 + args.1]`: the arguments every analysis reads.
     pub args: (u32, u32),
+    /// The arguments the text shows: `args`, or for a `presented` call its callee's parameters
+    /// (`Interface::shown_args`). `evidence` and `open` describe these.
+    pub shown: (u32, u32),
     /// Index of the first variadic argument, when the callee is variadic.
     pub variadic_from: Option<u32>,
     pub evidence: Evidence,
@@ -544,11 +480,15 @@ pub struct CallArgs {
     /// counts such a call as setting the slot when another direct call sets it.
     pub extra_constant: u16,
     /// The callee's list is "at least these" (`ParamShape::extra`): it may read argument
-    /// registers this call does not print. Also set for a `presented` call (the snapshot keeps
-    /// every argument register the text does not show).
+    /// registers this call does not print. Also set for a `presented` call (lifted with the
+    /// ABI's defaults, its snapshot keeps every argument register the text does not show).
     pub open: bool,
-    /// The arguments are the callee's parameters from its summary, known only in a second pass
-    /// ([`CalleeFacts::presented`]); the call was lifted without it (`callee` is `Unknown`).
+    /// For a direct call of an unknown callee: the integer argument slots the call sets for it (a
+    /// constant that is no leftover, or a value made for the call alone): what a presented list
+    /// adds after the callee's parameters (`demand::presented_differs` reads it).
+    pub set_slots: u16,
+    /// The text shows the callee's parameters from its summary ([`CalleeFacts::presented`]);
+    /// the call was lifted without it (`callee` is `Unknown`, `args` the guessed list).
     pub presented: bool,
 }
 
@@ -661,6 +601,12 @@ impl Interface {
         self.notes.clear();
         self.check = None;
         self.addresses.clear();
+    }
+
+    /// The arguments the text shows of `call` (`CallArgs::shown`).
+    pub fn shown_args(&self, call: &CallArgs) -> &[Arg] {
+        let (start, len) = (call.shown.0 as usize, call.shown.1 as usize);
+        self.args.get(start..start + len).unwrap_or(&[])
     }
 
     pub fn call_args(&self, call: &CallArgs) -> &[Arg] {

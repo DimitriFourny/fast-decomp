@@ -320,7 +320,7 @@ impl FactBuffers {
         self.calls.clear();
         let first_reg = abi.int_args.first().copied();
         for call in &interface.calls {
-            let args = interface.call_args(call);
+            let args = interface.shown_args(call);
             let starts =
                 [self.args.len(), self.results.len(), self.unset.len(), self.stores.len(), self.narrow.len()];
             // A virtual call passes its receiver (the analysis found the object in the first
@@ -351,8 +351,9 @@ impl FactBuffers {
                 }
             }
             self.results.extend(call.results.iter().flatten());
-            let likely =
-                call.evidence == Evidence::Likely || (call.callee == CalleeKind::Unknown && !call.presented);
+            // (A presented call keeps the mark of the guessed list it replaces: the text is the
+            // same whether the callee's summary was known when the function was analysed.)
+            let likely = call.evidence == Evidence::Likely || call.callee == CalleeKind::Unknown;
             let ends =
                 [self.args.len(), self.results.len(), self.unset.len(), self.stores.len(), self.narrow.len()];
             let ranges = core::array::from_fn(|k| (starts[k] as u32, (ends[k] - starts[k]) as u32));

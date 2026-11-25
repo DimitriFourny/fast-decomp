@@ -124,9 +124,10 @@ pub struct FuncOutput<'w> {
     /// run.
     pub uses: &'w [(Va, [Use; 2], [u16; 2])],
     /// Per direct call of a callee the analysis had no summary of (a member of the function's
-    /// own call-graph component): the target, the argument slots the guessed list prints, the
-    /// slots that hold the function's own entry value of that register, and the number of
-    /// stack arguments printed. The second pass compares them with the callee's parameters.
+    /// own call-graph component): the target, the argument slots of the guessed list, the slots
+    /// that hold the function's own entry value of that register, and whether the text shows
+    /// the callee's parameters instead (`CallArgs::presented`; otherwise the second pass
+    /// processes the function again).
     pub guesses: &'w [Guess],
     /// Pointer-width constants the function uses as values (`Interface::addresses`).
     pub addresses: &'w [u64],
@@ -152,9 +153,10 @@ pub struct FuncOutput<'w> {
 /// What a caller does with a result register of a callee.
 pub use fd_analysis::interface::ResultUse as Use;
 
-/// [`FuncOutput::guesses`]: (target, printed slots, slots passing the entry value on, stack
-/// arguments).
-pub(crate) type Guess = (Va, u16, u16, u8);
+/// [`FuncOutput::guesses`]: the target, the guessed list's register slots, the slots passing the
+/// function's entry value on, the slots the call sets for its callee (`CallArgs::set_slots`), the
+/// guessed list's stack arguments, and whether the text presented the callee.
+pub(crate) type Guess = (Va, u16, u16, u16, u8, bool);
 
 /// The summaries of the functions done so far, as one function's callees see them.
 #[derive(Clone, Copy)]
@@ -210,10 +212,6 @@ pub struct Worker {
     decl: crate::typedecl::DeclScratch,
     uses: Vec<(Va, [Use; 2], [u16; 2])>,
     guesses: Vec<Guess>,
-    /// Per call of the lifted function, the registers it set since the previous call
-    /// (`fd_analysis::interface::set_since_call`), and that function's scratch.
-    set_regs: Vec<(Va, RegSet)>,
-    set_scratch: Vec<RegSet>,
     demand_sensitive: Option<u8>,
     /// The analysis ran on the current function (its `facts` describe it).
     analyzed: bool,
@@ -319,8 +317,6 @@ impl Worker {
             decl: Default::default(),
             uses: Vec::new(),
             guesses: Vec::new(),
-            set_regs: Vec::new(),
-            set_scratch: Vec::new(),
             demand_sensitive: None,
             analyzed: false,
             cfg: Cfg::new(),
@@ -848,7 +844,6 @@ impl Worker {
         let buffers = std::mem::take(&mut self.resolver);
         let virtual_args = std::mem::take(&mut self.virtual_args);
         let flow_values = std::mem::take(&mut self.flow_values);
-        let set_regs = std::mem::take(&mut self.set_regs);
         let resolver =
             Resolver::new(session.program(), session.abi(), &session.imports, callees, component, &buffers);
         let facts = session.analysis_facts();
@@ -872,7 +867,6 @@ impl Worker {
                 result_demand: demand.result,
                 extra_params: demand.extra_params,
                 virtual_args: &virtual_args,
-                set_regs: &set_regs,
             },
             types: TypeContext {
                 facts: Some(&resolver),
@@ -961,7 +955,6 @@ impl Worker {
         self.resolver = buffers;
         self.virtual_args = virtual_args;
         self.flow_values = flow_values;
-        self.set_regs = set_regs;
         (summary, well_formed)
     }
 
@@ -1270,13 +1263,13 @@ impl Worker {
         for call in &interface.calls {
             let Some(target) = call.target else { continue };
             self.uses.push((target, call.result_use, [call.extra_passed, call.extra_constant]));
-            if call.callee == fd_analysis::interface::CalleeKind::Unknown && !call.tail && !call.presented {
-                let (mut printed, mut forwarded, mut stack) = (0u16, 0u16, 0u8);
+            if call.callee == fd_analysis::interface::CalleeKind::Unknown && !call.tail {
+                let (mut guessed, mut forwarded, mut stack) = (0u16, 0u16, 0u8);
                 for arg in interface.call_args(call) {
                     match arg.loc {
                         fd_analysis::interface::Loc::Reg(reg) => {
                             if let Some(k) = ParamShape::slot_of(abi, reg).filter(|&k| k < 16) {
-                                printed |= 1 << k;
+                                guessed |= 1 << k;
                             }
                         }
                         fd_analysis::interface::Loc::Stack(_) => stack = stack.saturating_add(1),
@@ -1295,7 +1288,7 @@ impl Worker {
                         forwarded |= 1 << k;
                     }
                 }
-                self.guesses.push((target, printed, forwarded, stack));
+                self.guesses.push((target, guessed, forwarded, call.set_slots, stack, call.presented));
             }
         }
         let shape = interface.result.shape;
@@ -1362,8 +1355,6 @@ impl Worker {
         self.stats.lift =
             fd_x86::lift_with(&self.graph, &code, session.abi(), &options, &mut self.func, &mut self.lift);
         self.written = written_registers(&self.func);
-        self.cfg.compute(&self.func);
-        fd_analysis::interface::set_since_call(&self.func, &self.cfg, &mut self.set_scratch, &mut self.set_regs);
         self.diagnostics.extend(self.lift.diagnostics.iter().cloned());
     }
 
