@@ -351,7 +351,11 @@ impl EquivChecker {
                     "{ended} {end} after {ended_steps} steps, {running} does not end within {limit} steps"
                 ));
                 // The events before that end are compared like those of a cut run.
-                if rerun_after { self.before.events.pop() } else { self.after.events.pop() };
+                if rerun_after {
+                    self.before.events.pop()
+                } else {
+                    self.after.events.pop()
+                };
             }
         }
         let step_limited = limited(&self.before) || limited(&self.after);

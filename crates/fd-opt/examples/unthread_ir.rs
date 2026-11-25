@@ -18,7 +18,9 @@ fn main() {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--print" => show = true,
-            "--probe" => probe = args.next().and_then(|s| u64::from_str_radix(s.trim_start_matches("0x"), 16).ok()),
+            "--probe" => {
+                probe = args.next().and_then(|s| u64::from_str_radix(s.trim_start_matches("0x"), 16).ok())
+            }
             "--seeds" => seeds = args.next().and_then(|s| s.parse().ok()).unwrap_or(64),
             other => panic!("unknown argument {other}"),
         }
@@ -28,8 +30,14 @@ fn main() {
     let mut func = before.clone();
     let (mut cfg, mut dom, mut regions, mut st) =
         (Cfg::new(), DomTree::new(), Regions::new(), StructureScratch::new());
-    let stats =
-        unthread_structured(&mut func, &mut UnthreadScratch::new(), &mut cfg, &mut dom, &mut regions, &mut st);
+    let stats = unthread_structured(
+        &mut func,
+        &mut UnthreadScratch::new(),
+        &mut cfg,
+        &mut dom,
+        &mut regions,
+        &mut st,
+    );
     println!("{stats:?}");
     let mut cfg_before = Cfg::new();
     cfg_before.compute(&before);

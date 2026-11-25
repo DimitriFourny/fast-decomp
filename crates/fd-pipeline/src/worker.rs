@@ -651,7 +651,11 @@ impl Worker {
             && let Some(block) = self.unthread.lost_block(&self.func, &self.cfg)
         {
             self.structure_failed = true;
-            let va = self.func.block_insts(block).map(|inst| self.func.inst_va(inst)).find(|&va| va != fd_ir::SYNTHETIC);
+            let va = self
+                .func
+                .block_insts(block)
+                .map(|inst| self.func.inst_va(inst))
+                .find(|&va| va != fd_ir::SYNTHETIC);
             let at = va.map_or_else(String::new, |va| format!(" @{:#x}", va.0));
             self.retry_note = Some(internal(
                 entry,
