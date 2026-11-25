@@ -1346,15 +1346,27 @@ impl Printer<'_> {
         expr::untyped_import_call(self.input, effect)
     }
 
-    /// The value of a `return` of a narrow result: the low part the lowering built, its
-    /// extension and truncation left to the conversion to the declared type.
-    fn narrow_return(&mut self, value: ExprId, want: Want) {
+    /// The value of a `return` of a result of `bits` bits narrower than its register: the low
+    /// part the lowering built, its extension and truncation left to the conversion to the
+    /// declared type. Only those that keep the low `bits` bits: a truncation below `bits` (the
+    /// IR's own, `(uint8_t)x` returned as a `uint16_t`) changes them, and prints; a zero
+    /// extension of a narrower value is C's conversion of its exact unsigned value.
+    fn narrow_return(&mut self, value: ExprId, bits: u32, want: Want) {
         let ast = self.ast;
         let mut inner = value;
-        if let Expr::Op { op: Op::ZExt, args, .. } = ast.expr(inner) {
+        if let Expr::Op { op: Op::ZExt, args, .. } = ast.expr(inner)
+            && ast.ty(args[0]).bits() < bits
+            && want == Want::Low
+        {
+            return self.expr(args[0], Want::Z, Ctx::NONE);
+        }
+        if let Expr::Op { op: Op::ZExt, args, .. } = ast.expr(inner)
+            && ast.ty(args[0]).bits() >= bits
+        {
             inner = args[0];
             if let Expr::Op { op: Op::Trunc, args, .. } = ast.expr(inner)
                 && ast.ty(args[0]).bits() <= 64
+                && ast.ty(inner).bits() >= bits
             {
                 inner = args[0];
             }
@@ -1390,7 +1402,7 @@ impl Printer<'_> {
                                 }
                                 // Narrower than the register: the low part, which C converts
                                 // to the declared type.
-                                _ if let Some((_, _, kind)) =
+                                _ if let Some((_, bits, kind)) =
                                     crate::lower::narrow_result(self.input.func, &self.facts) =>
                                 {
                                     let want = if kind == crate::lower::NarrowKind::Float {
@@ -1398,7 +1410,7 @@ impl Printer<'_> {
                                     } else {
                                         Want::Low
                                     };
-                                    self.narrow_return(arg.value, want)
+                                    self.narrow_return(arg.value, bits, want)
                                 }
                                 _ => self.expr(arg.value, Want::Int, Ctx::NONE),
                             }

@@ -55,10 +55,12 @@ fn mask(bits: u32) -> u64 {
     if bits >= 64 { u64::MAX } else { (1 << bits) - 1 }
 }
 
-/// A test function: its IR and its parameters (register, bits, signed).
+/// A test function: its IR, its parameters (register, bits, signed) and its declared result
+/// (bits, signed; `None`: the register's `uint64_t`).
 struct Case {
     func: Function,
     params: Vec<(RegId, u32, bool)>,
+    result: Option<(u32, bool)>,
 }
 
 /// Values of `bits` bits at the edges of both readings, and a random one.
@@ -233,7 +235,40 @@ fn gen_case(rng: &mut Rng, va: u64) -> Case {
         let mut g = Gen { b, rng, params: values, pool: Vec::new() };
         let bits = WIDTHS[g.rng.below(4)];
         let depth = 2 + g.rng.below(3) as u32;
-        let root = g.expr(bits, depth);
+        let root = if g.rng.chance(35) {
+            // Two arms that each assign the value the join returns: the lowering fuses
+            // `v = e; return v;` (also through the extension below) into `return e;`, which
+            // converts `e` to the declared result's type.
+            let at = WIDTHS[g.rng.below(4)];
+            let a = g.expr(at, 1);
+            let c = g.expr(at, 1);
+            let cond = g.b.icmp(IntCC::ALL[g.rng.below(IntCC::ALL.len())], a, c);
+            // `if (c) { x = ..; if (c2) return x; } y = ..; return y;`: the return both
+            // reach is copied into the arm.
+            let blocks: Vec<_> = (0..4).map(|_| g.b.new_block()).collect();
+            let (then, other, inner, join) = (blocks[0], blocks[1], blocks[2], blocks[3]);
+            let joined = g.b.param(join, Gen::ty(bits));
+            g.b.branch(cond, then, other);
+            let kept = g.pool.len();
+            g.b.switch_to(then);
+            let x = g.expr(bits, depth - 1);
+            let at = WIDTHS[g.rng.below(4)];
+            let a = g.expr(at, 1);
+            let c = g.expr(at, 1);
+            let cond = g.b.icmp(IntCC::ALL[g.rng.below(IntCC::ALL.len())], a, c);
+            g.b.branch_args(cond, join, &[x], inner, &[]);
+            // Values of one arm do not dominate the code after it.
+            g.pool.truncate(kept);
+            g.b.switch_to(other);
+            g.b.jump(inner);
+            g.b.switch_to(inner);
+            let value = g.expr(bits, depth - 1);
+            g.b.jump_args(join, &[value]);
+            g.b.switch_to(join);
+            joined
+        } else {
+            g.expr(bits, depth)
+        };
         let result = if bits == 64 {
             root
         } else {
@@ -245,7 +280,19 @@ fn gen_case(rng: &mut Rng, va: u64) -> Case {
     if let Err(violations) = fd_ir::verify(&func) {
         panic!("{violations:?}\n{}", support::ir_text(&func));
     }
-    Case { func, params }
+    // The declared result: any width and signedness, narrower or wider than the expression; a
+    // caller reads its low bits, converted from the declared type.
+    let result = if rng.chance(60) { Some((WIDTHS[rng.below(4)], rng.chance(50))) } else { None };
+    Case { func, params, result }
+}
+
+/// The value a caller converting the declared result to `uint64_t` sees.
+fn declared(result: Option<(u32, bool)>, value: u64) -> u64 {
+    match result {
+        Some((bits, true)) if bits < 64 => (((value << (64 - bits)) as i64) >> (64 - bits)) as u64,
+        Some((bits, false)) => value & mask(bits),
+        _ => value,
+    }
 }
 
 fn ir_result(func: &Function, regs: &RegState, interp: &mut Interp, trace: &mut Trace) -> Option<u64> {
@@ -281,9 +328,10 @@ fn run_batch(index: usize, cases: &[Case]) -> usize {
                 likely: false,
             })
             .collect();
+        let ty = case.result.map(|(bits, signed)| TypeHint::Int { bits: bits as u16, signed });
         let facts = Facts {
             params: Some(&params),
-            result: Some(ResultFact { regs: &[R0], ty: None, bits: 0, likely: false }),
+            result: Some(ResultFact { regs: &[R0], ty, bits: 0, likely: false }),
             ..Facts::default()
         };
         let prepared = prepare(case.func.clone());
@@ -311,7 +359,7 @@ fn run_batch(index: usize, cases: &[Case]) -> usize {
             }
             let Some(result) = ir_result(&case.func, &regs, &mut interp, &mut trace) else { continue };
             writeln!(table, "        {{{}}},", row.join(", ")).unwrap();
-            writeln!(expected, "{n} {k} {result:016x}").unwrap();
+            writeln!(expected, "{n} {k} {:016x}", declared(case.result, result)).unwrap();
             let _ = k;
         }
         let args: Vec<String> = (0..case.params.len()).map(|p| format!("in[k][{p}]")).collect();
