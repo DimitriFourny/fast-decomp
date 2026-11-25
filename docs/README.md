@@ -30,7 +30,7 @@ For anyone (a person or an agent) decompiling a binary with fast-decomp.
 | [Architecture](ARCHITECTURE.md) | the pipeline, the crates and their dependencies, the data flow, the premises, the validity checks, the performance rules |
 | [Contributing](CONTRIBUTING.md) | building and testing, the test tiers, the corpus and how to rebuild it, the routine check |
 | [Status](STATUS.md) | what the pipeline does on the corpus, measured: speed, what is not understood, interfaces, types, data, classes, validity |
-| [Benchmark against Ghidra](BENCHMARK.md) | fast-decomp and Ghidra 12.2 on the same stripped programs: time, memory, functions found, signatures, the text, C++, wrong statements |
+| [Benchmark against Ghidra](BENCHMARK.md) | fast-decomp and Ghidra 12.2 on the same stripped programs: time, memory, functions found, signatures, the text, C++, wrong statements, independent reviews |
 | [Third-party notices](THIRD-PARTY-NOTICES.md) | the licenses of the dependencies, the library data and the fixtures |
 
 ## Internals

@@ -171,8 +171,9 @@ fast-decomp's phases are from `bench --json` (its own phase timers: discovery; t
 with return demand's second pass; names, statics, the class model, the structure merge and the
 end of the run as "the rest"), then the time `export` adds to write the files (the difference of
 the two wall times). Its "functions" count all of `functions --json` (import thunks included);
-fast-decomp prints a text for every function (`state ok` for all of them here: no internal error,
-no flat fallback). The peak memory includes the page cache of the files written (fast-decomp's
+fast-decomp prints a text for every function (no internal error, no flat fallback: `state ok`,
+or `likely-withdrawn` for a text whose guesses were taken back, 1 on SQLite, 17 on OpenTTD and
+12 on Godot). The peak memory includes the page cache of the files written (fast-decomp's
 Godot export is 0.8 GB of text; its anonymous memory peaked at 909 MB, `bench`'s peak RSS was
 1,054 MB). measure.py's own share is 7 MB and 4 ms of CPU (a run of `true`).
 
@@ -602,7 +603,7 @@ and the packages that changed its text after the first review were written in an
 
 Chosen by rule from the samples above, not searched for: the first function of the measure-7
 sample; the function of the first call site of the Godot hand-check sample; and, for a
-case where Ghidra's text is the better one, one of the two functions of the C++ test program's
+case where Ghidra's text was the better one, one of the two functions of the C++ test program's
 signature check where Ghidra's signature was right and fast-decomp's was not (at the first
 measurement `parse_positive` and `clamp_sum<double>`: the shorter one; fast-decomp's signature of
 `clamp_sum<double>` has been right since `caee4f8`, and the example shows what changed).
