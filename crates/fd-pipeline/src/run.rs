@@ -779,31 +779,41 @@ impl Session {
         for slot in slots {
             let slot = slot.into_inner().unwrap_or_else(|e| e.into_inner());
             slot.worker.unlifted(&mut unlifted);
-            // A function processed again keeps its second text's diagnostics only (each slot's
-            // list has a function's first diagnostics before its second ones).
+            // A function processed again also gets the diagnostics of its second texts that its
+            // first did not have (a likely decision taken back, a verify failure): each slot's
+            // list has its first texts' diagnostics before its second texts'.
             let mut diags = slot.diagnostics;
             let mut tail = diags.len();
-            // (A function processed twice in the second pass keeps its last text's.)
-            let mut seen = rustc_hash::FxHashSet::default();
-            for &(id, count) in slot.second_diagnostics.iter().rev() {
+            for &(_, count) in slot.second_diagnostics.iter().rev() {
                 let start = tail - count as usize;
-                let segment = diags.drain(start..tail);
-                if seen.insert(id) {
-                    second_diagnostics.extend(segment);
-                } else {
-                    drop(segment);
-                }
+                second_diagnostics.extend(diags.drain(start..tail));
                 tail = start;
             }
             diagnostics.extend(diags);
             busy += slot.busy;
         }
         if !second_diagnostics.is_empty() {
-            let mut again: Vec<FuncId> = second_diagnostics.iter().map(|&(f, _)| f).collect();
-            again.sort_unstable();
-            again.dedup();
-            diagnostics.retain(|(f, _)| again.binary_search(f).is_err());
-            diagnostics.extend(second_diagnostics);
+            // Independent of the threads: sorted, and once each.
+            diagnostics.sort_by_key(|&(id, _)| id);
+            let first_len = diagnostics.len();
+            second_diagnostics.sort_by(|a, b| {
+                (a.0, a.1.va, a.1.code.name(), &a.1.message).cmp(&(
+                    b.0,
+                    b.1.va,
+                    b.1.code.name(),
+                    &b.1.message,
+                ))
+            });
+            second_diagnostics.dedup();
+            for (id, d) in second_diagnostics {
+                let at = diagnostics[..first_len].partition_point(|(f, _)| *f < id);
+                let known =
+                    diagnostics[at..first_len].iter().take_while(|(f, _)| *f == id).any(|(_, e)| *e == d);
+                if !known {
+                    diagnostics.push((id, d));
+                }
+            }
+            diagnostics.sort_by_key(|&(id, _)| id);
         }
         drop(demand_records);
         timeline.mark("workers dropped");
