@@ -345,10 +345,13 @@ impl Lower<'_, '_> {
     /// A pointer variable without a structure (`void *`) is declared an integer instead when the
     /// text would convert it more often from and to an integer than it uses it as a pointer: it
     /// is assigned integers (a field, a call's result, arithmetic), read by integer operators
-    /// (masks, shifts, ordered comparisons), copied into integer variables. Loads and stores
-    /// through it, byte arithmetic on it, comparisons for equality, arguments and stored
-    /// values print alike either way. Presentation only: every conversion stays explicit.
+    /// (masks, shifts, ordered comparisons), copied into integer variables; a call argument
+    /// counts for the pointer (a library prototype takes it as one). Loads and stores through
+    /// it, byte arithmetic on it, comparisons for equality and stored values print alike either
+    /// way. Presentation only: every conversion stays explicit.
     fn untyped_pointers(&mut self) {
+        /// The weight of a use by a library function, whose prototype decides the type.
+        const VETO: i32 = 1 << 16;
         let ast = &*self.ast;
         let (facts, names, func) = (self.facts, self.names, self.func);
         let untyped = |class: VarClass| match class {
@@ -368,6 +371,10 @@ impl Lower<'_, '_> {
         let var_of = |id: crate::ExprId| match ast.expr(id) {
             Expr::Var(var) => Some(var),
             _ => None,
+        };
+        let import = |effect: &crate::ast::Effect| {
+            names.import_at(effect.va).is_some()
+                || effect.direct.is_some_and(|va| names.import_name(va).is_some())
         };
         // A value that prints as a pointer (`p`, `&local_10`, a named address, `p + 8`).
         let pointer_like = |id: crate::ExprId| match ast.expr(id) {
@@ -405,31 +412,39 @@ impl Lower<'_, '_> {
             }
         }
         for id in ast.stmts.ids() {
-            match ast.stmt(id) {
-                Stmt::Assign { var, value } => {
-                    // A definition from an integer, or from a pointer.
-                    let neutral = matches!(ast.expr(value), Expr::Load(_) | Expr::Const(0));
-                    if !neutral {
-                        votes[var.index()] += if pointer_like(value) { -1 } else { 1 };
-                    }
-                    // A copy into another variable.
-                    if let Some(source) = var_of(value) {
-                        let into_pointer = matches!(ast.vars[var].class, VarClass::Pointer(_));
-                        votes[source.index()] += if into_pointer { -1 } else { 1 };
-                    }
+            let Stmt::Assign { var, value } = ast.stmt(id) else { continue };
+            // A definition from an integer, or from a pointer.
+            let neutral = matches!(ast.expr(value), Expr::Load(_) | Expr::Const(0));
+            if let Expr::Call(effect) = ast.expr(value)
+                && import(&ast.effects[effect])
+            {
+                votes[var.index()] -= VETO;
+            } else if !neutral {
+                votes[var.index()] += if pointer_like(value) { -1 } else { 1 };
+            }
+            // A copy into another variable.
+            if let Some(source) = var_of(value) {
+                let into_pointer = matches!(ast.vars[var].class, VarClass::Pointer(_));
+                votes[source.index()] += if into_pointer { -1 } else { 1 };
+            }
+        }
+        // Calls, printed as statements or inside expressions. A library function's prototype is
+        // in scope where the text is compiled: what it takes or returns as a pointer stays one
+        // (`v1 = memset(v1, ..)`, `strchr(v2, 'S') != 0`).
+        for effect in ast.effects.iter() {
+            let import = import(effect);
+            let weight = if import { VETO } else { 1 };
+            let args = ast.effect_args(effect);
+            for &index in ast.effect_shown(effect) {
+                if let Some(var) = args.get(index as usize).and_then(|arg| var_of(arg.value)) {
+                    votes[var.index()] -= weight;
                 }
-                Stmt::Effect(effect) => {
-                    let effect = &ast.effects[effect];
-                    let primary =
-                        effect.primary.and_then(|index| ast.effect_outs(effect).get(index as usize));
-                    if let Some(out) = primary
-                        && out.var.is_some()
-                        && !crate::print::untyped_import(names, effect)
-                    {
-                        votes[out.var.index()] += 1;
-                    }
-                }
-                _ => {}
+            }
+            let primary = effect.primary.and_then(|index| ast.effect_outs(effect).get(index as usize));
+            if let Some(out) = primary
+                && out.var.is_some()
+            {
+                votes[out.var.index()] += if import { -VETO } else { 1 };
             }
         }
         // A parameter keeps the type its signature gives it.

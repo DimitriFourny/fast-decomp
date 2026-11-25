@@ -102,7 +102,7 @@ pub(crate) fn is_identifier(name: &str) -> bool {
     text::is_identifier(name)
 }
 
-pub(crate) use self::expr::{names_address, untyped_import};
+pub(crate) use self::expr::names_address;
 
 pub(crate) fn print(input: &EmitInput<'_>, ast: &Ast, out: &mut String, scratch: &mut PrintScratch) {
     scratch.body.clear();
@@ -1108,11 +1108,7 @@ impl Printer<'_> {
             self.out.push_str("*(ptr_u *)");
             self.pointer(addr);
             self.out.push_str(" = ");
-            if self.is_pointer_offset(value) {
-                self.pointer_arith(value, false, Ctx::NONE);
-            } else {
-                self.natural(value, Ctx::NONE);
-            }
+            self.pointer_value(value);
         } else {
             self.load(addr, bits, Want::Z, Ctx::NONE);
             self.out.push_str(" = ");
@@ -1188,7 +1184,10 @@ impl Printer<'_> {
             Half::Const(imm) => half == 64 && expr::is_symbol(self.input, imm, 64),
         };
         let float = matches!(value, Half::Expr(e) if self.s.reprs.get(e.index()) == Some(&Repr::F));
-        if !self.place_at(addr, offset, half) {
+        // A field or frame scalar the text names has an integer type: the half converts to it
+        // like any stored value (a pointer cast, a float's bits).
+        let named = self.place_at(addr, offset, half);
+        if !named {
             self.out.push_str("*(");
             self.out.push_str(match (half, pointer, float) {
                 (64, true, _) => "ptr_u",
@@ -1202,11 +1201,32 @@ impl Printer<'_> {
         }
         self.out.push_str(" = ");
         match value {
-            Half::Expr(e) if pointer => self.natural(e, Ctx::NONE),
+            Half::Expr(e) if named => self.expr(e, Want::Int, Ctx::NONE),
+            Half::Expr(e) if pointer => self.pointer_value(e),
             Half::Expr(e) => self.expr(e, if float { Want::F } else { Want::Int }, Ctx::NONE),
-            Half::Const(imm) if pointer => self.natural_constant(imm),
+            Half::Const(imm) if pointer => {
+                self.out.push_str(if named { "(uint64_t)" } else { "(void *)" });
+                self.natural_constant(imm);
+            }
             Half::Const(imm) => text::unsigned(self.out, imm, false),
         }
+    }
+
+    /// A pointer value stored through `ptr_u`: as it is, a sum as byte arithmetic on a `void *`,
+    /// and the address of a global through `(void *)` (it may be `const`, which an assignment
+    /// to a `void *` would drop silently).
+    fn pointer_value(&mut self, value: ExprId) {
+        let ast = self.ast;
+        if self.is_pointer_offset(value) {
+            return self.pointer_arith(value, true, Ctx::NONE);
+        }
+        if let Expr::Const(imm) = ast.expr(value)
+            && self.input.names.string_literal(Va(imm)).is_none()
+        {
+            self.out.push_str("(void *)");
+            return self.natural(value, Ctx::UNARY);
+        }
+        self.natural(value, Ctx::NONE);
     }
 
     /// Prints the name of the location of `bits` bits at `offset` bytes after `addr` when it

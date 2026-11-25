@@ -117,8 +117,10 @@ Rules the printer follows:
   (`lower/vars.rs`, `untyped_pointers`): a vote per variable, +1 for each definition from an
   integer (a field, a call's result, arithmetic) and each read by an integer operator (masks,
   shifts, ordered comparisons, a copy into an integer variable), -1 for each definition from a
-  pointer and each copy into a pointer variable; loads and stores through it, byte arithmetic on
-  it, equality tests, arguments and stored values print alike either way and do not vote.
+  pointer, each copy into a pointer variable and each call argument; a variable an import's
+  call takes as an argument or returns keeps its type (the library's prototype is in scope
+  where the text is compiled: `v1 = memset(v1, 0, n)`); loads and stores through it, byte
+  arithmetic on it, equality tests and stored values print alike either way and do not vote.
   Parameters keep the type of the signature, except one the text only calls and tests against
   null: it is code, declared `fn_t` and called by its name (`xJump(..)`, not `((fn_t)a4)(..)`;
   `code_parameters`).

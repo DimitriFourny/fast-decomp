@@ -374,10 +374,23 @@ impl Printer<'_> {
         };
         let operand_ok = match self.repr(operand) {
             Repr::F | Repr::P => false,
-            // A narrower operand of a truncation is no truncation.
-            _ => op != Op::Trunc || from > bits,
+            // A narrower operand of a truncation is no truncation; and a call's value, or
+            // arithmetic on one, may be a pointer in C (a library function's prototype), which
+            // only the cast converts to an integer.
+            _ => op != Op::Trunc || (from > bits && !self.holds_call(operand)),
         };
         context && is_standard(bits) && from <= 128 && operand_ok
+    }
+
+    /// Whether `id` is a call, or an addition or subtraction with a call as an operand.
+    fn holds_call(&self, id: ExprId) -> bool {
+        match self.ast.expr(id) {
+            Expr::Call(_) => true,
+            Expr::Op { op: Op::Add | Op::Sub, args, .. } => {
+                args[..2].iter().any(|&arg| arg.is_some() && matches!(self.ast.expr(arg), Expr::Call(_)))
+            }
+            _ => false,
+        }
     }
 
     /// The pointer and the offset of `id` when it is an address computed from a pointer, 64
@@ -900,8 +913,11 @@ impl Printer<'_> {
         }
         // A signed operand next to an unsigned one of the same width: C converts it to the
         // unsigned type, modulo, which is the value's bits.
-        let signed =
-            want == Want::Z && self.repr(x) == Repr::S && matches!(self.repr(other), Repr::Z | Repr::P);
+        // Not in a comparison, where gcc's `-Wsign-compare` would object to the mix.
+        let signed = !compare
+            && want == Want::Z
+            && self.repr(x) == Repr::S
+            && matches!(self.repr(other), Repr::Z | Repr::P);
         let Expr::Op { op: op @ (Op::ZExt | Op::SExt), sub, args, .. } = ast.expr(x) else {
             return signed.then_some((x, Want::S));
         };
@@ -914,6 +930,15 @@ impl Printer<'_> {
         // `uint32_t` beside a negative `int` literal would turn the literal unsigned).
         let from = ast.ty(args[0]).bits();
         if self.repr(other) == Repr::Lit
+            && ((op == Op::SExt && want != Want::S) || (op == Op::ZExt && want == Want::S && from >= 32))
+        {
+            return None;
+        }
+        // In a comparison the two sides keep one signedness (gcc's `-Wsign-compare` objects to
+        // a signed narrower operand beside an unsigned one, though C converts it modulo): a
+        // sign extension in a signed comparison, a zero extension in an unsigned one or, from
+        // below 32 bits (promoted to `int`), in a signed one.
+        if compare
             && ((op == Op::SExt && want != Want::S) || (op == Op::ZExt && want == Want::S && from >= 32))
         {
             return None;
