@@ -397,3 +397,107 @@ fn implicit_conversions_compute_what_the_ir_computes() {
     }
     println!("implicit conversions: {functions} expressions, {runs} runs agree with the IR");
 }
+
+/// Byte arithmetic on pointers and pointers through `ptr_u`, compiled and run: a pointer loaded
+/// from an odd address into a `void *` variable and stored at another odd address (through
+/// `ptr_u`, 8 bytes at any alignment), indexed as bytes (`v1 + a4`), and a structure pointer
+/// offset by bytes (`(void *)a3 + 24`, which C would scale without the cast). The printed text
+/// also counts its uncast byte arithmetic, none of it on a pointer not declared to bytes.
+#[test]
+fn pointer_arithmetic_and_ptr_u_address_bytes() {
+    use fd_emit::{FieldFact, StructFact, ValueFact};
+    let ir = r#"func @0x5000 isa=test form=ssa {
+b0:
+  v0:64 = entryreg r1
+  v1:64 = entryreg r2
+  v2:64 = entryreg r3
+  v3:64 = const 3
+  v4:64 = add v0, v3
+  v5:64 = load v4
+  v6:64 = const 5
+  v7:64 = add v1, v6
+  store v7, v5
+  v8:64 = const 24
+  v9:64 = add v2, v8
+  v10:32 = load v9
+  v11:64 = entryreg r4
+  v12:64 = add v5, v11
+  v13:8 = load v12
+  v14:64 = zext v10
+  v15:64 = zext v13
+  v16:64 = add v14, v15
+  v17:64 = add v16, v5
+  return [r0=v17]
+}"#;
+    let void = Some(TypeHint::Ptr { pointee: None });
+    let params = [
+        ParamFact { loc: ParamLoc::Reg(R1), ty: void, name: None, likely: false },
+        ParamFact { loc: ParamLoc::Reg(R2), ty: void, name: None, likely: false },
+        ParamFact {
+            loc: ParamLoc::Reg(R3),
+            ty: Some(TypeHint::Ptr { pointee: Some(0) }),
+            name: None,
+            likely: false,
+        },
+        ParamFact { loc: ParamLoc::Reg(R4), ty: None, name: None, likely: false },
+    ];
+    let fields = [FieldFact { offset: 0, bits: 32, name: None, float_name: None, float: false }];
+    let structs = [StructFact { name: "s", pointer: None, fields: &fields, vptrs: &[] }];
+    let values = [ValueFact { value: Inst::from_u32(5), ty: void, name: None, likely: false }];
+    let facts = Facts {
+        params: Some(&params),
+        result: Some(ResultFact { regs: &[R0], ty: None, bits: 0, likely: false }),
+        values: &values,
+        structs: &structs,
+        ..Facts::default()
+    };
+    let prepared = prepare(support::parse(ir));
+    let input = prepared.input(&ABI, &facts, &NoNames, EmitOptions::default());
+    fd_emit::check_ast(&input, &[1, 2, 3]).unwrap();
+    let mut text = String::new();
+    let stats = fd_emit::emit(&input, &mut text, &mut EmitScratch::new());
+    assert!(stats.pointer_sums >= 1 && stats.pointer_sums_bad == 0, "{stats:?}\n{text}");
+    for expected in ["*(ptr_u *)", "(void *)a3 + 24", "v1 + a4"] {
+        assert!(text.contains(expected), "{expected} not in\n{text}");
+    }
+    if !gcc_available() {
+        println!("gcc not found: skipping the compiled-C comparison");
+        return;
+    }
+    let dir = scratch_dir("pointer_arithmetic");
+    let source = format!(
+        r#"#include <stdio.h>
+#include <string.h>
+#include "fd_prelude.h"
+struct s {{ uint32_t f0x0_32; }} __attribute__((packed));
+{text}
+static uint8_t A[64], B[64], C[64], S[64];
+int main(void) {{
+    for (int i = 0; i < 64; i++) C[i] = (uint8_t)(i * 3 + 1);
+    uint64_t pc = (uint64_t)C;
+    memcpy(A + 3, &pc, 8);
+    uint32_t f = 0x11223344;
+    memcpy(S + 24, &f, 4);
+    uint64_t r = sub_5000(A, B, (struct s *)S, 7);
+    uint64_t stored;
+    memcpy(&stored, B + 5, 8);
+    printf("%llx %d\n", (unsigned long long)(r - pc), stored == pc);
+    return 0;
+}}
+"#
+    );
+    std::fs::write(dir.join("run.c"), &source).unwrap();
+    let out = Command::new("gcc")
+        .current_dir(&dir)
+        .args([GCC_FLAGS, &["run.c", "-o", "run"]].concat())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "gcc rejected:\n{}\n{source}", String::from_utf8_lossy(&out.stderr));
+    let run = Command::new("./run").current_dir(&dir).output().unwrap();
+    // 0x11223344 at byte 24 of the structure, C[7] = 22, the pointer stored whole at B + 5.
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout).trim(),
+        format!("{:x} 1", 0x1122_3344u64 + 22),
+        "{source}"
+    );
+}

@@ -150,6 +150,11 @@ pub struct EmitStats {
     pub vcalls_class: u32,
     pub vcalls_generic: u32,
     pub vcalls_resolved: u32,
+    /// Byte arithmetic printed on a pointer without a cast (`p + x`, `local_40 + x`), and how many
+    /// of those pointers are not declared as pointers to bytes (`void`, `char`, `uint8_t`): an
+    /// invariant, always 0 (EMIT.md section 2, "Pointers").
+    pub pointer_sums: u32,
+    pub pointer_sums_bad: u32,
 }
 
 /// Per-thread buffers of [`emit`]: one instance serves every function.
@@ -186,5 +191,6 @@ pub fn emit(input: &EmitInput<'_>, out: &mut String, scratch: &mut EmitScratch) 
     print::print(input, &scratch.ast, out, &mut scratch.print);
     stats.bytes = (out.len() - before) as u32;
     [stats.vcalls_class, stats.vcalls_generic, stats.vcalls_resolved] = scratch.print.vcalls();
+    [stats.pointer_sums, stats.pointer_sums_bad] = scratch.print.pointer_sums();
     stats
 }

@@ -57,6 +57,9 @@ pub(crate) struct Tables {
     reg_reserved: Vec<u8>,
     /// Virtual calls printed: through the class, generically, resolved.
     pub(crate) vcalls: [u32; 3],
+    /// Byte arithmetic printed on a pointer without a cast; of those, on a pointer whose
+    /// declared pointee is not a byte (`Printer::pointer_base`).
+    pub(crate) pointer_sums: [u32; 2],
 }
 
 impl PrintScratch {
@@ -64,6 +67,12 @@ impl PrintScratch {
     /// (`VCALL`), resolved to their one target.
     pub fn vcalls(&self) -> [u32; 3] {
         self.tables.vcalls
+    }
+
+    /// Byte arithmetic printed on pointers without a cast in the last function, and how many of
+    /// those pointers are not declared as pointers to bytes (always 0).
+    pub fn pointer_sums(&self) -> [u32; 2] {
+        self.tables.pointer_sums
     }
 }
 
@@ -107,6 +116,7 @@ pub(crate) fn print(input: &EmitInput<'_>, ast: &Ast, out: &mut String, scratch:
     tables.comments_printed.clear();
     tables.comments_printed.resize(if input.options.raw { 0 } else { input.facts.comments.len() }, false);
     tables.vcalls = [0; 3];
+    tables.pointer_sums = [0; 2];
     let facts = if input.options.raw {
         Facts { notes: input.facts.notes, size: input.facts.size, ..Facts::default() }
     } else {
@@ -459,6 +469,11 @@ impl Printer<'_> {
     }
 
     /// The declared type of a variable, with a trailing space unless it ends in `*`.
+    /// [`var_type`](Self::var_type), for the checks of the expression printer.
+    pub(crate) fn var_type_of(&mut self, var: &Var) {
+        self.var_type(var);
+    }
+
     fn var_type(&mut self, var: &Var) {
         let bits = var.ty.bits();
         match var.class {

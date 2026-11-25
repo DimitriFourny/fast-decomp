@@ -486,6 +486,11 @@ impl Printer<'_> {
         if self.pointer_sum(base).is_some() {
             self.pointer_arith(base, void_only, Ctx::of(P_ADD, false));
         } else if self.byte_pointer(base, void_only) {
+            // The invariant C's scaling needs: what the text declares here points to bytes.
+            self.s.pointer_sums[0] += 1;
+            if !self.declared_byte_pointer(base) {
+                self.s.pointer_sums[1] += 1;
+            }
             self.natural(base, Ctx::of(P_ADD, false));
         } else {
             self.out.push_str("(void *)");
@@ -494,6 +499,35 @@ impl Printer<'_> {
             } else {
                 self.expr(base, Want::Z, Ctx::UNARY);
             }
+        }
+    }
+
+    /// Whether the pointer `base` is declared, in the text, as a pointer to bytes: a variable
+    /// whose printed type is `void *`, `char *` or `uint8_t *`; a frame object declared as an
+    /// array of `uint8_t`; a string literal; a global the resolver says is declared as an array
+    /// of bytes. Found from the declarations themselves (the type is printed and read back), so
+    /// that a disagreement with [`byte_pointer`](Self::byte_pointer) shows.
+    fn declared_byte_pointer(&mut self, base: ExprId) -> bool {
+        match self.ast.expr(base) {
+            Expr::Var(var) => {
+                let start = self.out.len();
+                let declared = self.ast.vars[var];
+                self.var_type_of(&declared);
+                let byte = matches!(
+                    self.out[start..].trim_end(),
+                    "void *" | "char *" | "uint8_t *" | "const char *" | "const void *"
+                );
+                self.out.truncate(start);
+                byte
+            }
+            Expr::FrameAddr(offset) => {
+                self.ast.frame_object(offset).is_some_and(|object| !object.scalar && object.param.is_none())
+            }
+            Expr::Const(imm) => {
+                let names = self.input.names;
+                names.string_literal(Va(imm)).is_some() || names.byte_array(Va(imm))
+            }
+            _ => false,
         }
     }
 

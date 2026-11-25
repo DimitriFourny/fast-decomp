@@ -848,6 +848,16 @@ impl Worker {
             break;
         }
         self.lap(&mut clock, Stage::Emit);
+        // C scales `p + x` by the size of what `p` points to: the text adds bytes only to
+        // pointers to bytes (EMIT.md section 2). A text that breaks it is no text.
+        if self.stats.pointer_sums[1] != 0 {
+            let message = format!(
+                "emit: {} sums on a pointer not declared as a pointer to bytes",
+                self.stats.pointer_sums[1]
+            );
+            self.diagnostics.push(internal(entry, message));
+            state = State::InternalError;
+        }
         (state, summary)
     }
 
@@ -1226,6 +1236,7 @@ impl Worker {
         }
         self.likely_check = likely;
         self.stats.vcalls_printed = [stats.vcalls_class, stats.vcalls_generic, stats.vcalls_resolved];
+        self.stats.pointer_sums = [stats.pointer_sums, stats.pointer_sums_bad];
         hidden
     }
 
