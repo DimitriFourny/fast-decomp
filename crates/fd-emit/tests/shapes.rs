@@ -449,12 +449,8 @@ uint64_t sub_1b00(uint64_t r1)
     v1 = 0;
     for (;;) {
         v2 = *(uint64_u *)v1;
-        if (v2 == 0) {
-            goto continue_b4;
-        }
-        if (v2 == 1) {
-            break;
-        }
+        if (v2 == 0) goto continue_b4;
+        if (v2 == 1) break;
         *(uint64_u *)v1 = 1;
     continue_b4:
         v3 = v1 + 8;
@@ -500,9 +496,7 @@ uint64_t sub_1c00(uint64_t r1)
     L_b1:;
     }
     v1 = r1 + 2;
-    if (v1 < r1) {
-        goto L_b1;
-    }
+    if (v1 < r1) goto L_b1;
     return /*r0*/ v1;
 }
 "#,
@@ -1785,6 +1779,69 @@ void sub_1300(uint64_t r1)
         r1 = r1 + 16;
     }
     return;
+}
+"#,
+    );
+}
+
+/// A returned parameter assigned right before each copy of its return: `return 7;`, not
+/// `v1 = 7; return v1;`.
+#[test]
+fn returned_copies_take_their_value() {
+    check(
+        r#"func @0x1400 isa=test form=ssa {
+b0:
+  v0:64 = entryreg r1
+  v1:64 = const 0
+  v2:1 = eq v0, v1
+  v3:64 = const 7
+  v4:64 = const 8
+  v5:64 = const 9
+  branch v2, b1, b5
+b1:
+  store v0, v0
+  v6:1 = ult v0, v3
+  branch v6, b3(v3), b2
+b2:
+  store v0, v1
+  jump b4
+b5:
+  store v0, v3
+  v7:1 = ult v0, v4
+  branch v7, b3(v4), b6
+b6:
+  store v0, v4
+  jump b4
+b4:
+  v8:1 = ult v0, v5
+  branch v8, b3(v5), b7
+b7:
+  store v0, v5
+  return [r0=v0]
+b3(v9:64):
+  return [r0=v9]
+}"#,
+        r#"// 0x1400 sub_1400
+uint64_t sub_1400(uint64_t r1)
+{
+    if (r1 == 0) {
+        *(uint64_u *)r1 = r1;
+        if (r1 < 7) {
+            return /*r0*/ 7;
+        }
+        *(uint64_u *)r1 = 0;
+    } else {
+        *(uint64_u *)r1 = 7;
+        if (r1 < 8) {
+            return /*r0*/ 8;
+        }
+        *(uint64_u *)r1 = 8;
+    }
+    if (r1 < 9) {
+        return /*r0*/ 9;
+    }
+    *(uint64_u *)r1 = 9;
+    return /*r0*/ r1;
 }
 "#,
     );

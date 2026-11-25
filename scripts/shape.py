@@ -68,6 +68,11 @@ def parse_body(lines):
         if not line:
             continue
         cur = stack[-1]
+        if line.startswith("} else") and not line.endswith("{"):
+            # `} else if (c) goto L;`: the chain ends with a one-line arm.
+            node, _ = stack.pop()
+            node.arms.append([Node("stmt", line[2:], n)])
+            continue
         if line.startswith("} else"):
             node, _ = stack.pop()
             node.plain_else = line == "} else {"
@@ -131,6 +136,15 @@ class Reach:
             live = self.stmt(s, live)
         return live
 
+    def jump(self, kind):
+        for frame in reversed(self.stack):
+            if kind == "break" and frame[0].kind in ("loop", "do", "switch"):
+                frame[1] = True
+                return
+            if kind == "continue" and frame[0].kind in ("loop", "do"):
+                frame[2] = True
+                return
+
     def count_dead(self, s):
         if s.kind == "stmt":
             self.dead += 1
@@ -140,6 +154,10 @@ class Reach:
         if s.kind == "stmt":
             if not live:
                 return False
+            jump = re.match(r"^(?:(?:\} )?else )?if \(.*\) (break|continue);$", s.text)
+            if jump:
+                self.jump(jump.group(1))
+                return True
             if s.text == "break;":
                 for frame in reversed(self.stack):
                     if frame[0].kind in ("loop", "do", "switch"):

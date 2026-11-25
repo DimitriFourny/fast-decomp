@@ -181,6 +181,8 @@ pub struct LowerScratch {
     pub(crate) param_slots: Vec<ParamSlot>,
     pub(crate) var_votes: Vec<u8>,
     pub(crate) dead: Vec<crate::ast::StmtId>,
+    /// Assignments merged into the exit after them (`fuse_returns`).
+    pub(crate) fused: Vec<crate::ast::StmtId>,
     /// Variables a narrowed argument or result reads as signed (through a sign extension the
     /// text leaves out).
     pub(crate) signed_reads: Vec<VarId>,
