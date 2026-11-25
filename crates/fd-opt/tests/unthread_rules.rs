@@ -275,6 +275,63 @@ fn two_edges_into_one_block_through_two_tests_are_not_sent_to_each_other() {
     structured(TWO_TESTS);
 }
 
+/// Two edges sent to one test `b4` (`p == 0`), from Godot's `0x141cef750`: `b12`'s edge into `b5`
+/// with `p = 1`, `b9`'s edge into `b10` with `p = 0`. With the first applied, `b5` is entered
+/// from `b4` alone, so at the end of `b9` it is known that `b4`'s branch last went to `b5`. That
+/// fact is about the earlier run of `b4`: the redirected edge runs `b4` again with `p = 0`, which
+/// goes to `b10`. Proving the second redirect on the graph with the first applied must compute
+/// the test anew, not take the fact (which refused it).
+const SAME_TEST: &str = "
+b0:
+  v0:64 = entryreg r0
+  v1:64 = entryreg r1
+  v2:64 = const 0
+  v3:64 = const 1
+  jump b3(v0)
+b3(v10:64):
+  v11:1 = ult v10, v1
+  branch v11, b12(v10, v10), b4(v10, v10)
+b4(v20:64, v22:64):
+  v21:1 = eq v20, v2
+  branch v21, b10(v22), b5(v22)
+b5(v30:64):
+  store v1, v30
+  v31:64 = load v1
+  v32:1 = ult v31, v0
+  branch v32, b6, b9(v30)
+b6:
+  store v0, v1
+  jump b9(v1)
+b9(v40:64):
+  v41:1 = ult v40, v0
+  branch v41, b13, b10(v40)
+b10(v50:64):
+  store v50, v0
+  v51:64 = add v50, v3
+  v52:1 = ult v51, v1
+  branch v52, b30(v51), b11(v51)
+b11(v60:64):
+  v61:64 = load v60
+  v62:1 = eq v61, v2
+  branch v62, b4(v61, v60), b12(v61, v60)
+b12(v70:64, v72:64):
+  v71:1 = eq v70, v2
+  branch v71, b5(v72), b13
+b13:
+  store v0, v0
+  jump b30(v2)
+b30(v80:64):
+  return [r0=v80]";
+
+#[test]
+fn a_redirect_is_proven_on_the_test_run_anew() {
+    let before = function(SAME_TEST);
+    let mut after = before.clone();
+    let stats = unthread(&mut after, &mut UnthreadScratch::new());
+    assert_eq!((stats.redirected, stats.refused), (2, 0), "{stats:?}\n{}", canonical(&after));
+    equivalent(&before, &after);
+}
+
 #[test]
 fn a_test_that_dominates_the_edge_is_left_alone() {
     // The jump comes from inside the test's own arm: its parameter would be live there.

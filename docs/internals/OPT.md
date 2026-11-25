@@ -575,7 +575,11 @@ they are proven one at a time; applied together they can contradict each other, 
    (`prove_round`): `eT` still goes to `T` and passes, with `J`'s parameters replaced by the
    arguments the edge now passes, what the edge passed before; `J`'s branch, evaluated on those
    arguments and on the facts at the end of `S` collected in the new graph, takes `eT`; and the
-   entry still reaches every block it reached. A redirect that fails is taken back with the
+   entry still reaches every block it reached. In the new graph `J` may dominate `S` (an edge
+   redirected away from a block leaves it fewer ways in), and a fact may then be about `J`'s
+   own branch on its earlier run: an instruction of `J` that reads a value of `J` is computed
+   anew, never taken from a fact (`CondEval`; before this two Godot functions,
+   `0x141cef750` and `0x141d324b0`, had sound redirects refused). A redirect that fails is taken back with the
    round, and the round is applied again without it (`UnthreadStats::refused`; condition 8
    drops are `UnthreadStats::dropped`, and both are in the run's `unthread:` line).
 
