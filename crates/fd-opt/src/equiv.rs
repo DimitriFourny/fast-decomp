@@ -135,9 +135,11 @@ pub struct EquivOptions {
     pub runs: u32,
     /// Seed of the first run; run `i` derives its register state, memory and oracle from it.
     pub seed: u64,
-    /// Instructions each side may execute per run. When either side stops at the limit, only
-    /// the events both sides produced are compared (the two versions take different numbers of
-    /// steps for the same work).
+    /// Instructions each side may execute per run. When both sides stop at the limit, only the
+    /// events both produced are compared (the two versions take different numbers of steps for
+    /// the same work). When one side ends and the other stops at the limit, the other runs again
+    /// with [`ONE_SIDED_FACTOR`] times the first side's steps; if it still does not end, the run
+    /// is a difference.
     pub step_limit: u64,
     /// Relaxations for passes that narrow snapshots or remove stack stores. Whatever is set
     /// here, a register of a call's snapshot that only `before` lists is accepted when it holds
@@ -322,18 +324,36 @@ impl EquivChecker {
         for &(reg, value) in options.entry_values {
             regs.set_u64(reg, value);
         }
-        let memory = self.memory.get_or_insert_with(|| Memory::new(seed));
-        for (func, trace) in [(before, &mut self.before), (after, &mut self.after)] {
-            memory.reset(seed);
-            self.fixed.apply(memory);
-            let mut inner = HashOracle::new(seed);
-            inner.scribble = scribble;
-            inner.scribble_skip = options.scribble_skip;
-            let mut oracle = Fixing { inner, fixed: &self.fixed };
-            self.interp.run(func, &regs, memory, &mut oracle, options.step_limit, trace);
-        }
+        let steps_before = self.run_side(before, false, &regs, seed, scribble, options, options.step_limit);
+        let steps_after = self.run_side(after, true, &regs, seed, scribble, options, options.step_limit);
         let limited =
             |trace: &Trace| matches!(trace.events.last().map(|e| &e.kind), Some(EventKind::StepLimit));
+        // One side ended and the other ran out of steps: the other may just be slower (a pass may
+        // add steps, never a factor of more than `ONE_SIDED_FACTOR`), so it runs again with room
+        // for that. Still running then, it does not end where the first does: a difference, not
+        // an inconclusive run (an endless cycle a pass made would otherwise pass every check).
+        let mut endless = None;
+        for (rerun_after, ended_steps) in [(false, steps_after), (true, steps_before)] {
+            let (cut, other) =
+                if rerun_after { (&self.after, &self.before) } else { (&self.before, &self.after) };
+            if !limited(cut) || limited(other) {
+                continue;
+            }
+            let limit = ended_steps.saturating_mul(ONE_SIDED_FACTOR).saturating_add(options.step_limit);
+            let func = if rerun_after { after } else { before };
+            self.run_side(func, rerun_after, &regs, seed, scribble, options, limit);
+            let (cut, other) =
+                if rerun_after { (&self.after, &self.before) } else { (&self.before, &self.after) };
+            if limited(cut) {
+                let (ended, running) = if rerun_after { ("before", "after") } else { ("after", "before") };
+                let end = other.events.last().map_or("ends", |event| end_name(&event.kind));
+                endless = Some(format!(
+                    "{ended} {end} after {ended_steps} steps, {running} does not end within {limit} steps"
+                ));
+                // The events before that end are compared like those of a cut run.
+                if rerun_after { self.before.events.pop() } else { self.after.events.pop() };
+            }
+        }
         let step_limited = limited(&self.before) || limited(&self.after);
         if step_limited {
             // Compare what both sides got to: everything before the first side ran out.
@@ -347,9 +367,52 @@ impl EquivChecker {
         }
         // Premise P1: a clobbered register dropped from a call's snapshot is no difference.
         let compare = TraceCompare { dropped_clobbers: Some(seed), ..options.compare.clone() };
-        match self.before.first_difference(&self.after, &compare, isa) {
-            Some(difference) => Err(difference),
-            None => Ok((self.before.events.len() as u64, step_limited)),
+        match (self.before.first_difference(&self.after, &compare, isa), endless) {
+            (Some(difference), _) | (None, Some(difference)) => Err(difference),
+            (None, None) => Ok((self.before.events.len() as u64, step_limited)),
         }
     }
+
+    /// Runs `func` into the trace of its side (`after` or before) with `limit` steps; returns
+    /// the steps it took.
+    #[allow(clippy::too_many_arguments)]
+    fn run_side(
+        &mut self,
+        func: &Function,
+        after: bool,
+        regs: &RegState,
+        seed: u64,
+        scribble: bool,
+        options: &EquivOptions,
+        limit: u64,
+    ) -> u64 {
+        let memory = self.memory.get_or_insert_with(|| Memory::new(seed));
+        memory.reset(seed);
+        self.fixed.apply(memory);
+        let mut inner = HashOracle::new(seed);
+        inner.scribble = scribble;
+        inner.scribble_skip = options.scribble_skip;
+        let mut oracle = Fixing { inner, fixed: &self.fixed };
+        let trace = if after { &mut self.after } else { &mut self.before };
+        self.interp.run(func, regs, memory, &mut oracle, limit, trace).steps
+    }
 }
+
+/// How a run ended, for a message.
+fn end_name(kind: &EventKind) -> &'static str {
+    match kind {
+        EventKind::Return { .. } => "returns",
+        EventKind::TailCall { .. } => "tail-calls",
+        EventKind::IndirectJump { .. } => "reaches an unresolved jump",
+        EventKind::Trap(_) => "traps",
+        EventKind::NoReturn => "calls a function that does not return",
+        EventKind::Unreachable => "reaches `unreachable`",
+        EventKind::Malformed => "stops at malformed IR",
+        _ => "ends",
+    }
+}
+
+/// How many times the steps of the side that ended the other side may take before a run that
+/// ends on one side only is a difference. The passes checked here add at most a test block of a
+/// few dozen instructions per block executed (un-threading); the simplifier removes steps.
+pub const ONE_SIDED_FACTOR: u64 = 32;

@@ -66,6 +66,13 @@ pub struct UnthreadScratch {
     plan_args: Vec<Inst>,
     /// Blocks the facts of a planned redirect read a parameter of.
     plan_reads: Vec<Block>,
+    /// The arguments the redirected edges passed before, `Redirect::passed` indexes it.
+    plan_passed: Vec<Inst>,
+    /// The edges of the planned redirects, and the edges their tests take, sorted.
+    plan_edges: Vec<Edge>,
+    plan_throughs: Vec<Edge>,
+    /// The blocks the entry reached before the round's redirects.
+    reached: BitSet<Block>,
     targets: BitSet<Block>,
     merge: crate::merge::MergeScratch,
     split: crate::split::SplitScratch,
@@ -114,8 +121,12 @@ impl<'a> Copies<'a> {
 pub struct UnthreadStats {
     /// Edges sent back to a test.
     pub redirected: u32,
-    /// Redirects dropped because their proof read a parameter of another redirect's test.
+    /// Redirects dropped because their proof read a parameter of another redirect's test, or
+    /// the edge their test takes was redirected too.
     pub conflicts: u32,
+    /// Redirects taken back because their proof did not hold once the round's redirects were
+    /// all applied (`prove_round`).
+    pub refused: u32,
     /// Blocks whose duplicated test was merged with others into a new block.
     pub merged: u32,
     /// Rounds run (the last one changed nothing, unless the bound was reached).
@@ -150,6 +161,12 @@ struct Redirect {
     edge: Edge,
     source: Block,
     test: Block,
+    /// The edge's target before the redirect.
+    target: Block,
+    /// The edge of `test` to `target` that the test takes on the redirected path.
+    through: Edge,
+    /// Range of `plan_passed`: the arguments the edge passed before.
+    passed: (u32, u32),
     /// Range of `plan_args`: one argument per parameter of `test`, `Inst::NONE` for a constant
     /// still to create (its value in `consts`).
     args: (u32, u32),
@@ -334,7 +351,8 @@ fn rewrite(func: &mut Function, scratch: &mut UnthreadScratch, rounds: u32) -> U
     stats
 }
 
-/// One round of redirects: plans them on the current graph, then applies them all.
+/// One round of redirects: plans them on the current graph, applies them all, and proves each
+/// again on the graph they make together; one whose proof no longer holds is taken back.
 fn redirect_round(func: &mut Function, s: &mut UnthreadScratch, stats: &mut UnthreadStats) -> u32 {
     if !s.graph_current {
         s.cfg.compute(func);
@@ -348,6 +366,7 @@ fn redirect_round(func: &mut Function, s: &mut UnthreadScratch, stats: &mut Unth
     s.plan.clear();
     s.plan_args.clear();
     s.plan_reads.clear();
+    s.plan_passed.clear();
     let mut consts = core::mem::take(&mut s.consts);
     consts.clear();
     for index in 0..s.cfg.rpo().len() {
@@ -375,15 +394,33 @@ fn redirect_round(func: &mut Function, s: &mut UnthreadScratch, stats: &mut Unth
         kept += 1;
     }
     s.plan.truncate(kept);
+    s.plan.sort_unstable_by_key(|r| r.edge);
+    // A redirect proves that its test takes the edge to the target. If that edge is redirected
+    // too, the test sends control elsewhere: two such redirects send each other's edges to each
+    // other's test, an endless cycle that no longer reaches the target. Edge order decides which
+    // of two such redirects stays.
+    s.plan_edges.clear();
+    s.plan_throughs.clear();
+    let mut kept = 0;
+    for i in 0..s.plan.len() {
+        let r = s.plan[i];
+        if s.plan_edges.contains(&r.through) || s.plan_throughs.contains(&r.edge) {
+            stats.conflicts += 1;
+            continue;
+        }
+        s.plan_edges.push(r.edge);
+        s.plan_throughs.push(r.through);
+        s.plan[kept] = r;
+        kept += 1;
+    }
+    s.plan.truncate(kept);
     // Only where every other way into the target goes through the same test: the target then
     // has a single way in and becomes an arm of the test (measured: redirecting edges to targets
     // that keep other ways in makes more gotos than it removes).
-    s.plan.sort_unstable_by_key(|r| r.edge);
     s.plan_keep.clear();
     for i in 0..s.plan.len() {
         let r = s.plan[i];
-        let target = func.edge_target(r.edge);
-        let single = s.cfg.preds(target).iter().zip(s.cfg.pred_edges(target)).all(|(&pred, &edge)| {
+        let single = s.cfg.preds(r.target).iter().zip(s.cfg.pred_edges(r.target)).all(|(&pred, &edge)| {
             pred == r.test
                 || s.plan.binary_search_by_key(&edge, |o| o.edge).is_ok_and(|at| s.plan[at].test == r.test)
         });
@@ -392,12 +429,84 @@ fn redirect_round(func: &mut Function, s: &mut UnthreadScratch, stats: &mut Unth
         }
     }
     core::mem::swap(&mut s.plan, &mut s.plan_keep);
-    for i in 0..s.plan.len() {
-        let redirect = s.plan[i];
-        apply(func, &s.plan_args, &mut s.log, redirect, &consts);
+    s.reached.reset(func.num_blocks());
+    for &block in s.cfg.rpo() {
+        s.reached.insert(block);
+    }
+    let mark = s.log.mark();
+    loop {
+        for i in 0..s.plan.len() {
+            let redirect = s.plan[i];
+            apply(func, &s.plan_args, &mut s.log, redirect, &consts);
+        }
+        if s.plan.is_empty() || prove_round(func, s) {
+            break;
+        }
+        // Some redirect does not hold among the others: take the round back and apply the
+        // ones that hold (each pass drops at least one, or all of them).
+        s.log.undo_to(func, mark);
+        let before = s.plan.len();
+        s.plan.retain(|r| r.through != Edge::NONE);
+        if s.plan.len() == before {
+            s.plan.clear();
+        }
+        stats.refused += (before - s.plan.len()) as u32;
     }
     s.consts = consts;
     s.plan.len() as u32
+}
+
+/// Proves every applied redirect of the round on the graph they make together, which `s.cfg`
+/// and `s.dom` then describe: the test, entered with the arguments the edge now passes and with
+/// what is known at the end of its source in that graph, takes the edge to the old target, and
+/// that edge passes what the redirected edge passed. The proof of each redirect when it was
+/// planned saw the graph without the others; this one sees them all. And the entry still
+/// reaches every block it reached. A redirect that fails gets `through == Edge::NONE`.
+fn prove_round(func: &Function, s: &mut UnthreadScratch) -> bool {
+    s.cfg.compute(func);
+    s.dom.compute(func, &s.cfg);
+    let mut all = true;
+    for i in 0..s.plan.len() {
+        let redirect = s.plan[i];
+        if !redirect_holds(func, s, redirect) {
+            s.plan[i].through = Edge::NONE;
+            all = false;
+        }
+    }
+    all && func.blocks().all(|block| !s.reached.contains(block) || s.cfg.is_reachable(block))
+}
+
+/// Whether `redirect`, applied, sends its edge's executions on to its old target with the
+/// arguments the edge passed before (see [`prove_round`]).
+fn redirect_holds(func: &Function, s: &mut UnthreadScratch, r: Redirect) -> bool {
+    if func.edge_target(r.edge) != r.test || func.edge_target(r.through) != r.target {
+        return false;
+    }
+    let Some(branch) = func.terminator(r.test).filter(|&t| func.op(t) == Op::Branch) else { return false };
+    let want = u64::from(func.succ_edges(branch).next() == Some(r.through));
+    s.params.clear();
+    s.params.extend(func.block_params(r.test));
+    let args = func.edge_args(r.edge);
+    let passed = &s.plan_passed[r.passed.0 as usize..r.passed.1 as usize];
+    if args.len() != s.params.len() || func.edge_args(r.through).len() != passed.len() {
+        return false;
+    }
+    let same_args = func.edge_args(r.through).iter().zip(passed).all(|(&value, &before)| {
+        let value = s.params.iter().position(|&param| param == value).map_or(value, |index| args[index]);
+        value == before
+    });
+    if !same_args {
+        return false;
+    }
+    s.eval.clear();
+    s.eval.collect_facts(func, &s.cfg, &s.dom, r.source, Some(r.edge));
+    for (index, &arg) in args.iter().enumerate() {
+        if let Some(known) = known_value(func, &s.eval, arg) {
+            s.eval.set_param(s.params[index], known);
+        }
+    }
+    let cond = func.args(branch)[0];
+    s.eval.evaluate(func, r.test, cond).is_some_and(|value| value & 1 == want)
 }
 
 /// Whether an edge may be sent back to `block` (`cond::retestable`), computed once per round.
@@ -454,14 +563,16 @@ fn plan_edge(
         if is_tail(func, s, target) {
             break;
         }
-        if decide(func, s, source, edge, test) {
+        if decide(func, s, source, edge, test).is_some() {
             best = Some((test_rpo, test));
         }
     }
     let Some((_, test)) = best else { return };
     // Decide again for the chosen test (the scratch holds the last one tried) and record it.
-    let decided = decide(func, s, source, edge, test);
-    debug_assert!(decided);
+    let Some(through) = decide(func, s, source, edge, test) else {
+        debug_assert!(false, "a test decided once is decided again");
+        return;
+    };
     let reads_start = s.plan_reads.len() as u32;
     for &(value, _) in s.eval.facts() {
         if func.op(value) == Op::Param
@@ -489,10 +600,15 @@ fn plan_edge(
         };
         s.plan_args.push(value);
     }
+    let passed_start = s.plan_passed.len() as u32;
+    s.plan_passed.extend_from_slice(func.edge_args(edge));
     s.plan.push(Redirect {
         edge,
         source,
         test,
+        target,
+        through,
+        passed: (passed_start, s.plan_passed.len() as u32),
         args: (args_start, s.plan_args.len() as u32),
         reads: (reads_start, s.plan_reads.len() as u32),
     });
@@ -543,16 +659,17 @@ fn available_arg(
 
 /// Whether `edge` (from `source`, to a successor of `test`) can be sent to `test`: arguments for
 /// the test's parameters exist under which the test takes the edge to that successor with the
-/// same block arguments. Leaves them in `s.args` (and the facts used in `s.eval`).
-fn decide(func: &Function, s: &mut UnthreadScratch, source: Block, edge: Edge, test: Block) -> bool {
+/// same block arguments. Leaves them in `s.args` (and the facts used in `s.eval`) and returns
+/// the test's edge to the successor.
+fn decide(func: &Function, s: &mut UnthreadScratch, source: Block, edge: Edge, test: Block) -> Option<Edge> {
     let target = func.edge_target(edge);
-    let Some(branch) = func.terminator(test) else { return false };
+    let branch = func.terminator(test)?;
     let mut edges = func.succ_edges(branch);
-    let (Some(taken), Some(not_taken)) = (edges.next(), edges.next()) else { return false };
+    let (Some(taken), Some(not_taken)) = (edges.next(), edges.next()) else { return None };
     let (want, through) = match (func.edge_target(taken) == target, func.edge_target(not_taken) == target) {
         (true, false) => (1, taken),
         (false, true) => (0, not_taken),
-        _ => return false,
+        _ => return None,
     };
     s.params.clear();
     s.params.extend(func.block_params(test));
@@ -561,17 +678,17 @@ fn decide(func: &Function, s: &mut UnthreadScratch, source: Block, edge: Edge, t
     // The arguments the test would pass on must be those of the edge.
     let (passed, wanted) = (func.edge_args(through), func.edge_args(edge));
     if passed.len() != wanted.len() {
-        return false;
+        return None;
     }
     for (&passed, &wanted) in passed.iter().zip(wanted) {
         match s.params.iter().position(|&param| param == passed) {
             Some(index) => match s.args[index] {
                 Arg::Free => s.args[index] = Arg::Value(wanted),
                 Arg::Value(value) if value == wanted => {}
-                _ => return false,
+                _ => return None,
             },
             None if passed == wanted => {}
-            None => return false,
+            None => return None,
         }
     }
     s.eval.clear();
@@ -585,7 +702,7 @@ fn decide(func: &Function, s: &mut UnthreadScratch, source: Block, edge: Edge, t
     }
     let cond = func.args(branch)[0];
     if let Some(value) = s.eval.evaluate(func, test, cond) {
-        return value & 1 == want;
+        return (value & 1 == want).then_some(through);
     }
     // One undecided parameter may decide the test: try the values its instructions suggest.
     for index in 0..s.params.len() {
@@ -601,13 +718,13 @@ fn decide(func: &Function, s: &mut UnthreadScratch, source: Block, edge: Edge, t
             s.args[index] = Arg::Const(s.tries[t]);
             s.eval.set_param(s.params[index], s.tries[t]);
             if s.eval.evaluate(func, test, cond).is_some_and(|value| value & 1 == want) {
-                return true;
+                return Some(through);
             }
         }
         s.args[index] = Arg::Free;
         s.eval.unset_param(s.params[index]);
     }
-    false
+    None
 }
 
 /// Values worth trying for a parameter of type `ty`: 0, 1, all ones, and the constants the

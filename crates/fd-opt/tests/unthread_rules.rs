@@ -23,6 +23,18 @@ fn equivalent(before: &Function, after: &Function) {
     if let Err(violations) = verify(after) {
         panic!("the result does not verify: {}\n{}", violations[0], canonical(after));
     }
+    // What random states may never reach: every block the entry reached, it still reaches.
+    let (mut old, mut new) = (Cfg::new(), Cfg::new());
+    old.compute(before);
+    new.compute(after);
+    for block in before.blocks() {
+        assert!(
+            !old.is_reachable(block) || new.is_reachable(block),
+            "{block} is no longer reached\n--- before\n{}--- after\n{}",
+            canonical(before),
+            canonical(after)
+        );
+    }
     let options = EquivOptions { runs: 64, ..EquivOptions::default() };
     if let Err(mismatch) = EquivChecker::new().check(before, after, &options) {
         panic!("{mismatch}\n--- before\n{}--- after\n{}", canonical(before), canonical(after));
@@ -211,6 +223,56 @@ b11:
   return [r0=v20]";
     let expected = text.replace("  store v1, v0\n  jump b4", "  store v1, v0\n  jump b3");
     rewrites(text, &expected);
+}
+
+/// Two tests of one variable, each with an edge into the same block `b3` (SQLite's
+/// `sqlite3SubqueryColumnTypes`: `m & 1` and `m & 2` both set the BLOB affinity). Each edge can be
+/// sent to the other test, with a constant for `m` that makes that test take its own edge into
+/// `b3`. Both redirects at once send each edge to the other test: an endless cycle, and `b3` is
+/// no longer reached. One of the two is kept.
+const TWO_TESTS: &str = "
+b0:
+  v0:64 = entryreg r0
+  v1:64 = entryreg r1
+  v2:64 = const 0
+  v3:1 = eq v1, v2
+  branch v3, b1(v0), b2(v0)
+b1(v10:64):
+  v11:64 = const 2
+  v12:64 = and v10, v11
+  v13:1 = eq v12, v2
+  branch v13, b5, b3
+b2(v20:64):
+  v21:64 = const 1
+  v22:64 = and v20, v21
+  v23:1 = ne v22, v2
+  branch v23, b3, b6
+b3:
+  store v1, v0
+  jump b10(v0)
+b5:
+  jump b10(v1)
+b6:
+  store v0, v1
+  jump b10(v2)
+b10(v30:64):
+  store v30, v1
+  v31:64 = const 1
+  v32:64 = add v30, v31
+  v33:1 = ult v32, v1
+  branch v33, b10(v32), b11
+b11:
+  return [r0=v30]";
+
+#[test]
+fn two_edges_into_one_block_through_two_tests_are_not_sent_to_each_other() {
+    // Edge order decides: the edge of `b1` goes to `b2` with `m = 1`, the edge of `b2` stays.
+    let expected = TWO_TESTS.replace(
+        "  v13:1 = eq v12, v2\n  branch v13, b5, b3",
+        "  v13:1 = eq v12, v2\n  v40:64 = const 1\n  branch v13, b5, b2(v40)",
+    );
+    rewrites(TWO_TESTS, &expected);
+    structured(TWO_TESTS);
 }
 
 #[test]
