@@ -646,9 +646,12 @@ impl Worker {
         // Un-threading keeps every path of the function: a block it left unreachable would print
         // under `// not reached from the entry:` while the code reaches it (and the paths that
         // reached it now go elsewhere). The function is processed again without it.
+        let lost = self.unthread.lost_block(&self.func, &self.cfg);
+        #[cfg(test)]
+        let lost = crate::tests::maybe_lose(entry, &self.func, lost);
         if self.unthreaded
             && self.stats.unthread.changed()
-            && let Some(block) = self.unthread.lost_block(&self.func, &self.cfg)
+            && let Some(block) = lost
         {
             self.structure_failed = true;
             let va = self

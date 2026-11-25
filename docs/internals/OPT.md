@@ -567,7 +567,9 @@ they are proven one at a time; applied together they can contradict each other, 
 8. drops a redirect whose decision read a parameter of another redirect's test (on its new path
    that parameter may hold the other redirect's argument), and one whose `eT` is the edge of
    another redirect of the round (edge order decides which of the two stays): its test would
-   no longer go to `T`. Two tests of one variable, each with an edge into the same block,
+   no longer go to `T`. This filter and the one of condition 7 that keeps only targets with a
+   single way in read the plan; they run on each other's result until neither drops anything
+   (one after the other, a redirect could be dropped for another that 7 then removes). Two tests of one variable, each with an edge into the same block,
    redirected to each other, form an endless cycle and leave the block unreachable (SQLite's
    `sqlite3SubqueryColumnTypes`: `m & 1` and `m & 2` both lead to the BLOB affinity; every
    check passed, see below);

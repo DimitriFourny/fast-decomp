@@ -86,6 +86,18 @@ pub(crate) fn maybe_damage(entry: Va, regions: &mut fd_structure::Regions, unthr
     }
 }
 
+/// Whether every function is to report that un-threading lost its entry block (a stand-in for
+/// a lost block, which the pass no longer produces).
+static LOSE_ALL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn maybe_lose(
+    _entry: Va,
+    func: &fd_ir::Function,
+    lost: Option<fd_ir::Block>,
+) -> Option<fd_ir::Block> {
+    if LOSE_ALL.load(Ordering::Relaxed) { Some(func.entry()) } else { lost }
+}
+
 fn fixture_session(jobs: usize) -> Option<Session> {
     if !fd_testkit::cc::cc_available() {
         eprintln!("skipped: no host cc");
@@ -291,6 +303,46 @@ fn a_failed_unthreaded_tree_is_structured_again_without_unthreading() {
             retried += 1;
             assert!(text.contains("state internal-error"), "{text}");
             assert!(!text.contains("printed flat"), "{text}");
+            assert_eq!(body(text), body(plain_text), "{text}");
+        } else {
+            assert_eq!(text, plain_text, "only the functions un-threading changed differ");
+        }
+    }
+    assert_eq!(retried, stats.internal_errors());
+}
+
+/// When un-threading leaves a block the entry reached unreachable, the function is processed
+/// again without un-threading: the text of a `--no-unthread` run, under a header that says
+/// what happened (never the block under `// not reached from the entry:`).
+#[test]
+fn a_lost_block_is_structured_again_without_unthreading() {
+    let dir = fd_testkit::skip_without_corpus!();
+    let path = dir.join("bin/sqlite-gcc-O2");
+    let session = crate::open(&path, &Options { jobs: 2, ..Options::default() }).expect("open");
+    let plain =
+        crate::open(&path, &Options { jobs: 2, no_unthread: true, ..Options::default() }).expect("open");
+    let _guard = PANIC_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            LOSE_ALL.store(false, Ordering::Relaxed);
+        }
+    }
+    let _reset = Reset;
+    let mut expected = MemorySink::default();
+    plain.run(&RunOptions::default(), &mut expected).expect("run");
+    LOSE_ALL.store(true, Ordering::Relaxed);
+    let mut sink = MemorySink::default();
+    let stats = session.run(&RunOptions::default(), &mut sink).expect("run");
+    assert!(stats.internal_errors() > 100, "{} internal errors", stats.internal_errors());
+    let body = |text: &str| text.split_once("\n */\n").map(|(_, body)| body.to_owned()).unwrap_or_default();
+    let mut retried = 0;
+    for f in session.program().functions() {
+        let (Some(text), Some(plain_text)) = (sink.text(f.id()), expected.text(f.id())) else { continue };
+        if text.contains("unthread: the entry no longer reaches block") {
+            retried += 1;
+            assert!(text.contains("structured again without un-threading"), "{text}");
+            assert!(text.contains("state internal-error"), "{text}");
             assert_eq!(body(text), body(plain_text), "{text}");
         } else {
             assert_eq!(text, plain_text, "only the functions un-threading changed differ");
