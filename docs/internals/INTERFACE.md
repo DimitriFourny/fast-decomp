@@ -402,13 +402,13 @@ the last column (section 3's passed-on parameters included):
 
 | Build | value printed void | void printed with a value | parameter count exact |
 | --- | ---: | ---: | ---: |
-| `sqlite-gcc-O2` | 9 → 9 | 140 → 140 | 1,342 → 1,344 |
-| `sqlite-gcc-O2-distro` | 12 → 12 | 158 → 158 | 1,347 → 1,349 |
-| `sqlite-gcc-O3` | 11 → 11 | 153 → 153 | 1,242 → 1,243 |
-| `sqlite-gcc-Os` | 7 → 7 | 115 → 117 | 1,514 → 1,518 |
+| `sqlite-gcc-O2` | 9 → 9 | 140 → 140 | 1,342 → 1,346 |
+| `sqlite-gcc-O2-distro` | 12 → 12 | 158 → 158 | 1,347 → 1,351 |
+| `sqlite-gcc-O3` | 11 → 11 | 153 → 153 | 1,242 → 1,244 |
+| `sqlite-gcc-Os` | 7 → 7 | 115 → 117 | 1,514 → 1,521 |
 | `sqlite-gcc-O0` | 52 → 51 | 225 → 225 | 2,549 → 2,550 |
-| `sqlite-clang-O2` | 32 → 32 | 142 → 143 | 1,452 → 1,453 |
-| `lua-gcc-O2` | 7 → 7 | 24 → 24 | 639 → 639 |
+| `sqlite-clang-O2` | 33 → 33 | 142 → 143 | 1,452 → 1,456 |
+| `lua-gcc-O2` | 7 → 7 | 24 → 24 | 639 → 640 |
 | `minigzip-gcc-O2` | 11 → 11 | 0 → 0 | 115 → 115 |
 | `m-gcc-O2`, `m-gcc-O0`, `m-clang-O2` | 0 → 0 | 0 → 0 | unchanged |
 
@@ -718,7 +718,7 @@ instead of once per block; fixed (output unchanged).
   instruction of the register's value at the site.
 - A call of a callee whose list is "at least these" prints the callee's parameters; when the
   registers it leaves out hold a computation, the likely-facts check takes the list back to every
-  argument register (EMIT.md section 9): 337 calls on the corpus, a true but noisy text.
+  argument register (EMIT.md section 9): in 349 functions of the corpus, a true but noisy text.
 - A project's asserted signature replaces the result decision: an asserted `void` on a function
   whose code computes a result leaves that computation out (the header notes it only when the
   analysis proved the value).
