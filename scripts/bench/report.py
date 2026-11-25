@@ -292,7 +292,7 @@ def quality_tables(results):
               f"{pct(c['no_goto']['fd'], n)} / {pct(c['no_goto']['ghidra'], n)} | {f['casts']:,} / {g['casts']:,} |")
     print("\nArtifacts (occurrences, functions containing them):\n")
     keys_g = ["undefined_types", "CONCAT", "SUB", "ZEXT", "SEXT", "carry_borrow_ops", "extraout_vars", "unaff_vars", "in_vars", "halt_baddata", "warning_comments", "raw_pointer_calls", "named_pointer_calls"]
-    keys_f = ["unknown", "clobbered", "unset", "undef", "vcall_generic", "vcall_class", "indirect_jump", "likely_marks", "raw_pointer_calls", "named_pointer_calls"]
+    keys_f = ["unknown", "clobbered", "unset", "noarg", "undef", "vcall_generic", "vcall_class", "indirect_jump", "likely_marks", "raw_pointer_calls", "named_pointer_calls"]
     names = [n for n, r in results.items() if (r.get("compare") or {}).get("counters", {}).get("functions")]
     print("| Ghidra | " + " | ".join(names) + " |")
     print("| --- |" + " ---: |" * len(names))

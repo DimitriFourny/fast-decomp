@@ -305,6 +305,7 @@ FD_ARTIFACTS = {
     "indirect_jump": r"__indirect_jump\(",
     "undef": r"__undef\d+\(\)",
     "unset": r"__unset\(",
+    "noarg": r"\b__noarg\b",
     "likely_marks": r"/\* likely \*/",
     "raw_pointer_calls": r"\(\(fn_t\)\*\(",
     "named_pointer_calls": r"\(\(fn_t\)[A-Za-z_]",
