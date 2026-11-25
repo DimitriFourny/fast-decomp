@@ -1,8 +1,9 @@
 //! Runs `unthread_structured` on a function in the IR text form (`fast-decomp ir FILE --address VA
 //! --stage analyzed`) and prints what it changed: every edge whose target or arguments changed,
 //! the blocks reachable before and not after, and how many of `--seeds N` equivalence runs
-//! (validity check V3, as `--verify` runs it) tell the two functions apart. A debugging aid:
-//! `cargo run -p fd-opt --example unthread_ir -- FILE.ir [--seeds N] [--print]`.
+//! (validity check V3, as `--verify` runs it) tell the two functions apart; `--dump` prints the
+//! region tree the pipeline structures (`fd_structure::dump`). A debugging aid:
+//! `cargo run -p fd-opt --example unthread_ir -- FILE.ir [--seeds N] [--print] [--dump]`.
 use fd_ir::{Cfg, DomTree, Function, RegSet, parse, print};
 use fd_opt::equiv::{EquivChecker, EquivOptions};
 use fd_opt::{UnthreadScratch, unthread_structured};
@@ -11,13 +12,14 @@ use fd_structure::{Regions, StructureScratch};
 fn main() {
     let mut args = std::env::args().skip(1);
     let Some(path) = args.next() else {
-        eprintln!("usage: unthread_ir FILE.ir [--seeds N] [--print]");
+        eprintln!("usage: unthread_ir FILE.ir [--seeds N] [--print] [--dump]");
         std::process::exit(2);
     };
-    let (mut show, mut seeds, mut probe) = (false, 0u32, None);
+    let (mut show, mut tree, mut seeds, mut probe) = (false, false, 0u32, None);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--print" => show = true,
+            "--dump" => tree = true,
             "--probe" => {
                 probe = args.next().and_then(|s| u64::from_str_radix(s.trim_start_matches("0x"), 16).ok())
             }
@@ -78,6 +80,9 @@ fn main() {
         if let Some((seed, difference)) = first {
             println!("first difference, seed {seed:#x}: {difference}");
         }
+    }
+    if tree {
+        println!("{}", fd_structure::dump(&func, &regions));
     }
     if show {
         let mut out = String::new();
