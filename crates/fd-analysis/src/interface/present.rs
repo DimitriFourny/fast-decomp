@@ -1039,13 +1039,29 @@ fn prefix(
         Some(v) => passed_on(v, reg) || !unprepared(func, cfg, v, reg, untouched, walk),
         None => false,
     };
+    let regs = func.site_reads(func.inst(inst).site());
+    let repeated_later = |reg: RegId, walk: &mut Walk| {
+        let Some(v) = snapshot_value(func, inst, reg).filter(|&v| func.const_u64(v).is_none()) else {
+            return false;
+        };
+        regs.iter().any(|&r| {
+            r != reg
+                && snapshot_value(func, inst, r) == Some(v)
+                && holds_call_operand(func, abi, inst, r)
+                && prepared(r, walk)
+        })
+    };
     let mut push = |reg: RegId, out: &mut Interface, walk: &mut Walk| {
         // What a call left in a register it clobbers is no argument (premise P1): a position
         // inside the list that holds it passes nothing.
         let value = snapshot_value(func, inst, reg).filter(|&v| !is_clobber_of(func, v, reg));
         if value.is_some_and(|v| passed_on(v, reg)) {
             // A `likely` parameter of the function, passed on: no use that proves it.
-        } else if value.is_some_and(|v| !unprepared(func, cfg, v, reg, untouched, walk)) {
+        } else if value.is_some_and(|v| !unprepared(func, cfg, v, reg, untouched, walk))
+            || repeated_later(reg, walk)
+        {
+            // (A value the call holds again in a later register was put in the argument
+            // registers, even when it is the function's own entry value in its own register.)
             semantic.insert(reg);
         } else if let Some(v) = value
             && func.op(v) == Op::EntryReg
@@ -1068,18 +1084,6 @@ fn prefix(
     // takes them in (the list has no gaps). The earlier register of such a pair holds an
     // argument, even when it is the function's own entry value passed on (`mov r8, rdx` at the
     // entry, `mov rdx, r8` before the call). Not for a variadic callee (`printf("%s %s", z, z)`).
-    let regs = func.site_reads(func.inst(inst).site());
-    let repeated_later = |reg: RegId, walk: &mut Walk| {
-        let Some(v) = snapshot_value(func, inst, reg).filter(|&v| func.const_u64(v).is_none()) else {
-            return false;
-        };
-        regs.iter().any(|&r| {
-            r != reg
-                && snapshot_value(func, inst, r) == Some(v)
-                && holds_call_operand(func, abi, inst, r)
-                && prepared(r, walk)
-        })
-    };
     // The function's own entry value of the register, passed on: an argument inside a guessed
     // list, which a cut operand after it must not take away (`sqlite3OsUnlock(pPager->fd,
     // eLock)` in `pagerUnlockDb`: `eLock` untouched in `esi`, the vtable in `rdx`).

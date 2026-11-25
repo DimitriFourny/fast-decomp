@@ -295,13 +295,15 @@ pub(crate) fn passed_on_params(
         .collect()
 }
 
-/// Passed-on parameters through calls inside a call-graph component (INTERFACE.md section 3):
-/// a function that hands its own entry value of an argument register, unchanged, to a member of
-/// its component that takes that slot as a parameter, takes it as a `likely` parameter. The
-/// analysis could not see it (the callee's summary was computed beside the function's: premise P1
-/// made the call read every argument register, and the entry value only a guessed argument).
-/// Added to `extra` (per function, the slots `passed_on_params` gave), to a fixpoint over the
-/// components: a parameter gained by a callee can make one of its callers'.
+/// Passed-on parameters through calls inside a call-graph component (INTERFACE.md section 3): a
+/// function that hands its own entry value of an integer argument register, unchanged, to a member
+/// of its component that reads that slot as a proven parameter, takes it as a `likely`
+/// parameter. The analysis could not see it (the callee's summary was computed beside the
+/// function's: premise P1 made the call read every argument register, and the entry value was only
+/// a guessed argument). Added to `extra` (per function, the slots `passed_on_params` gave). A
+/// callee's `likely` parameters are no evidence: following them made `vdbeMemAddTerminator` of
+/// `sqlite-clang-O2` take `sqlite3VdbeMemGrow`'s guessed fourth one, and vector registers left
+/// untouched take any vector parameter.
 pub(crate) fn forwarded_params(
     abi: &fd_ir::AbiDesc,
     schedule: &crate::schedule::Schedule,
@@ -311,43 +313,38 @@ pub(crate) fn forwarded_params(
 ) {
     let n = summaries.len().min(records.len()).min(extra.len());
     let ints = abi.int_args.len().min(16);
+    let int_slots = ((1u32 << ints) - 1) as u16;
     let known = |f: usize| summaries[f].get().filter(|s| s.known);
-    // At most one slot per function and round can be gained: 16 rounds per function bound it;
-    // the components are small, the bound only guards against a bug.
-    for _ in 0..64 {
-        let mut changed = false;
-        for f in 0..n {
-            let (Some(record), Some(summary)) = (records[f], known(f)) else { continue };
-            let shape = summary.params;
-            let mut open = shape.extra & !extra[f];
-            if shape.variadic || open == 0 {
-                continue;
-            }
-            if abi.args_share_positions {
-                // Win64: a position the list takes (integer or vector) holds no further one.
-                for p in 0..ints.min(16 - ints) {
-                    let both = 1u16 << p | 1u16 << (ints + p);
-                    if (shape.present | extra[f]) & both != 0 {
-                        open &= !both;
-                    }
-                }
-            }
-            let own = schedule.component_of(FuncId::from_u32(f as u32));
-            for &(g, _, forwarded, _, _, _) in record.guesses.iter() {
-                if g.index() >= n || own.is_none() || schedule.component_of(g) != own {
-                    continue;
-                }
-                let Some(callee) = known(g.index()) else { continue };
-                let gain = forwarded & (callee.params.present | extra[g.index()]) & open;
-                if gain != 0 {
-                    extra[f] |= gain;
-                    open &= !gain;
-                    changed = true;
+    for f in 0..n {
+        let (Some(record), Some(summary)) = (records[f], known(f)) else { continue };
+        let shape = summary.params;
+        let mut open = shape.extra & !extra[f] & int_slots;
+        if shape.variadic || open == 0 {
+            continue;
+        }
+        if abi.args_share_positions {
+            // Win64: a position the list takes (integer or vector) holds no further one.
+            for p in 0..ints.min(16 - ints) {
+                if shape.present & (1u16 << p | 1u16 << (ints + p)) != 0 {
+                    open &= !(1u16 << p);
                 }
             }
         }
-        if !changed {
-            break;
+        let own = schedule.component_of(FuncId::from_u32(f as u32));
+        for &(g, _, forwarded, _, _, _) in record.guesses.iter() {
+            if g.index() >= n || own.is_none() || schedule.component_of(g) != own {
+                continue;
+            }
+            let Some(callee) = known(g.index()) else { continue };
+            let mut read = 0u16;
+            for k in 0..ints {
+                if abi.int_args.get(k).is_some_and(|&r| callee.reads.contains(r)) {
+                    read |= 1 << k;
+                }
+            }
+            let gain = forwarded & callee.params.present & !callee.params.likely & read & open;
+            extra[f] |= gain;
+            open &= !gain;
         }
     }
 }
