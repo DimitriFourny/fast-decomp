@@ -329,6 +329,16 @@ pub trait CalleeFacts {
     /// The callee of the call (`tail`: the tail call) whose instruction is at `site`, with
     /// static target `target`. Must agree with what the call was lifted with.
     fn callee(&self, site: Va, target: Option<Va>, tail: bool) -> Callee<'_>;
+
+    /// Presentation only: for a direct call the facts answer [`Callee::Unknown`] for (the callee
+    /// is a member of the caller's own call-graph component, whose summary is computed beside
+    /// the caller's), the callee's summary once it is known (a second pass over the program).
+    /// The call was lifted with the ABI's defaults and stays so; the summary's parameters say
+    /// which of its registers the text shows.
+    fn presented(&self, site: Va, target: Va) -> Option<&Summary> {
+        let _ = (site, target);
+        None
+    }
 }
 
 /// String literals of the image.
@@ -438,8 +448,11 @@ pub struct CallArgs {
     pub tail: bool,
     pub target: Option<Va>,
     pub callee: CalleeKind,
-    /// `Interface::args[args.0 .. args.0 + args.1]`.
+    /// `Interface::args[args.0 .. args.0 + args.1]`: the arguments every analysis reads.
     pub args: (u32, u32),
+    /// The arguments the text shows: `args`, or for a `presented` call its callee's parameters
+    /// (`Interface::shown_args`). `evidence` and `open` describe these.
+    pub shown: (u32, u32),
     /// Index of the first variadic argument, when the callee is variadic.
     pub variadic_from: Option<u32>,
     pub evidence: Evidence,
@@ -467,8 +480,16 @@ pub struct CallArgs {
     /// counts such a call as setting the slot when another direct call sets it.
     pub extra_constant: u16,
     /// The callee's list is "at least these" (`ParamShape::extra`): it may read argument
-    /// registers this call does not print.
+    /// registers this call does not print. Also set for a `presented` call (lifted with the
+    /// ABI's defaults, its snapshot keeps every argument register the text does not show).
     pub open: bool,
+    /// For a direct call of an unknown callee: the integer argument slots the call sets for it (a
+    /// constant that is no leftover, or a value made for the call alone): what a presented list
+    /// adds after the callee's parameters (`demand::presented_differs` reads it).
+    pub set_slots: u16,
+    /// The text shows the callee's parameters from its summary ([`CalleeFacts::presented`]);
+    /// the call was lifted without it (`callee` is `Unknown`, `args` the guessed list).
+    pub presented: bool,
 }
 
 /// What a caller does with one result register of a callee after the call, strongest last.
@@ -580,6 +601,12 @@ impl Interface {
         self.notes.clear();
         self.check = None;
         self.addresses.clear();
+    }
+
+    /// The arguments the text shows of `call` (`CallArgs::shown`).
+    pub fn shown_args(&self, call: &CallArgs) -> &[Arg] {
+        let (start, len) = (call.shown.0 as usize, call.shown.1 as usize);
+        self.args.get(start..start + len).unwrap_or(&[])
     }
 
     pub fn call_args(&self, call: &CallArgs) -> &[Arg] {

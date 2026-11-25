@@ -320,7 +320,7 @@ impl FactBuffers {
         self.calls.clear();
         let first_reg = abi.int_args.first().copied();
         for call in &interface.calls {
-            let args = interface.call_args(call);
+            let args = interface.shown_args(call);
             let starts =
                 [self.args.len(), self.results.len(), self.unset.len(), self.stores.len(), self.narrow.len()];
             // A virtual call passes its receiver (the analysis found the object in the first
@@ -351,6 +351,8 @@ impl FactBuffers {
                 }
             }
             self.results.extend(call.results.iter().flatten());
+            // (A presented call keeps the mark of the guessed list it replaces: the text is the
+            // same whether the callee's summary was known when the function was analysed.)
             let likely = call.evidence == Evidence::Likely || call.callee == CalleeKind::Unknown;
             let ends =
                 [self.args.len(), self.results.len(), self.unset.len(), self.stores.len(), self.narrow.len()];
@@ -377,8 +379,9 @@ impl FactBuffers {
             });
         }
         let originals = self.values.len();
+        // (A block copied again later: the facts of its first copy go to the second one.)
         for map in copies.blocks() {
-            for i in 0..originals {
+            for i in 0..self.values.len() {
                 let fact = self.values[i];
                 if let Some(&(_, copy)) = map.iter().find(|&&(old, _)| old == fact.value) {
                     self.values.push(ValueFact { value: copy, ..fact });
@@ -754,11 +757,12 @@ impl FactBuffers {
 
     /// One more call fact per copied call, its values those of the copy.
     fn copy_calls(&mut self, copies: fd_opt::Copies<'_>) {
-        let originals = self.calls.len();
+        // In the order of the copies: a block copied again later is a copy of a copy, whose
+        // facts are those of the first copy.
         for map in copies.blocks() {
             let remap =
                 |value: Inst| map.iter().find(|&&(old, _)| old == value).map_or(value, |&(_, new)| new);
-            for c in 0..originals {
+            for c in 0..self.calls.len() {
                 let (call, [args, results, unset, stores, narrow], likely, vcall, this_cast) = self.calls[c];
                 let Some(&(_, copy)) = map.iter().find(|&&(old, _)| old == call) else { continue };
                 let copied_range = |list: &mut Vec<Inst>, (from, n): (u32, u32)| {

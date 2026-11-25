@@ -707,4 +707,26 @@ impl CalleeFacts for Resolver<'_> {
             Target::Unknown => Callee::Unknown,
         }
     }
+
+    fn presented(&self, site: Va, target: Va) -> Option<&Summary> {
+        let callees = self.callees.filter(|c| c.presented)?;
+        if !matches!(self.target(site, Some(target), false), Target::Unknown)
+            || self.program.import_at(site).is_some()
+        {
+            return None;
+        }
+        let id = self.program.function_at(target)?;
+        let function = self.program.function(id);
+        if callees.schedule.component_of(id) != self.component
+            || function.thunk_import().is_some()
+            || self.imports.helper_of(id).is_some()
+        {
+            return None;
+        }
+        match callees.overrides.binary_search_by_key(&id, |o| o.0) {
+            Ok(at) => Some(&callees.overrides[at].1),
+            Err(_) => callees.summaries[id.index()].get(),
+        }
+        .filter(|s| s.known)
+    }
 }

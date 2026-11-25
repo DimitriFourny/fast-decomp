@@ -24,6 +24,9 @@ struct Callees {
     protos: Vec<(u64, OwnedProto)>,
     /// Tail-call targets without a summary of their own: the sound sets assumed for them.
     opaque: Vec<(u64, Summary)>,
+    /// Members of the caller's own call-graph component (the calls are lifted with the ABI's
+    /// defaults) whose summary is known: `CalleeFacts::presented`.
+    presented: Vec<(u64, Summary)>,
 }
 
 struct OwnedProto {
@@ -61,6 +64,10 @@ impl CalleeFacts for Callees {
             return Callee::Proto(proto, Evidence::Proven);
         }
         Callee::Unknown
+    }
+
+    fn presented(&self, _site: Va, target: Va) -> Option<&Summary> {
+        self.presented.iter().find(|(a, _)| *a == target.0).map(|(_, s)| s)
     }
 }
 
@@ -228,6 +235,12 @@ impl Run {
     fn arg_regs(&self, i: usize) -> Vec<Loc> {
         let call = self.call(i);
         self.facts.interface.call_args(call).iter().map(|a| a.loc).collect()
+    }
+
+    /// The arguments the text shows of call `i`: (location, value).
+    fn shown(&self, i: usize) -> Vec<(Loc, Option<fd_ir::Inst>)> {
+        let call = self.call(i);
+        self.facts.interface.shown_args(call).iter().map(|a| (a.loc, a.value)).collect()
     }
 }
 
@@ -1625,4 +1638,123 @@ fn demand_never_deletes_computation() {
         ";
     assert_eq!(result_with_demand(quotient, ResultDemands::default()).kind, ResultKind::Value);
     assert_eq!(result_with_demand(quotient, unused).kind, ResultKind::Void);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Calls inside the caller's own call-graph component, presented with the callee's summary.
+
+/// A function calling a member of its own component (lifted with the ABI's defaults) at 0x3000:
+/// `rdi` its own entry value passed on, `rsi` 5, `rdx` a computation, `rcx` 0, `r8` its own entry
+/// value, `r9` what an earlier call left there.
+const COMPONENT_CALL: &str = "
+    b0:
+      v0:64 = entryreg rdi
+      v1:64 = entryreg rsp
+      v2:64 = entryreg r8
+      v3:64 = const 0xfffffffffffffff8
+      v4:64 = add v1, v3
+      v5:64 = const 0x4000
+      v6 = call v5 direct=0x4000 [rsp=v4] -> {rax} clobbers {rcx, rdx, rsi, r9, zf}
+      v8:64 = calldef v6, rax
+      v7:64 = undef.clobber r9
+      v9:64 = const 5
+      v10:64 = const 3
+      v11:64 = mul v8, v10
+      v12:64 = const 0
+      v13:64 = const 0x3000
+      v14 = call v13 direct=0x3000 [rdi=v0, rsi=v9, rdx=v11, rcx=v12, r8=v2, r9=v7, rsp=v4] -> {rax} clobbers {rcx, rdx, rsi, rdi, r8, r9, zf}
+      v15:64 = const 8
+      v16:64 = add v1, v15
+      return [rsp=v16]
+";
+
+/// The callee's summary: parameters `rdi`, `rsi` (unused) and `rdx`, reading `rdi` and `rdx`.
+fn component_callee() -> Summary {
+    Summary {
+        known: true,
+        reads: RegSet::from_regs(&[RDI, RDX]),
+        params: ParamShape { present: 0b111, ..ParamShape::default() },
+        ..Summary::default()
+    }
+}
+
+/// The text shows the callee's parameters, the unused `rsi` with the 5 the call sets for it, and
+/// after them the 0 in `rcx` (a constant set for the call: an unused trailing parameter of the
+/// source); not `r8` (the caller's own entry value) nor `r9` (a leftover). The guessed list stays
+/// the call's arguments, and the function's own parameters are those of the unpresented text.
+#[test]
+fn a_presented_call_shows_the_callees_parameters() {
+    let presented = Callees { presented: vec![(0x3000, component_callee())], ..Callees::default() };
+    let run = run_with(COMPONENT_CALL, &SYSV, &presented, None);
+    let guess = run_sysv(COMPONENT_CALL);
+    let call = run.call(1);
+    assert!(call.presented && call.open);
+    assert_eq!(call.callee, CalleeKind::Unknown);
+    let shown: Vec<Loc> = run.shown(1).iter().map(|a| a.0).collect();
+    assert_eq!(shown, [Loc::Reg(RDI), Loc::Reg(RSI), Loc::Reg(RDX), Loc::Reg(RCX)]);
+    assert!(run.shown(1).iter().all(|a| a.1.is_some()), "{:?}", run.shown(1));
+    assert_eq!(run.arg_regs(1), guess.arg_regs(1), "the guessed list stays the arguments");
+    assert_eq!(run.facts.interface.params, guess.facts.interface.params);
+    assert_eq!(run.facts.summary.params, guess.facts.summary.params);
+    assert!(!guess.call(1).presented);
+    assert_eq!(
+        guess.facts.interface.shown_args(guess.call(1)),
+        guess.facts.interface.call_args(guess.call(1))
+    );
+}
+
+/// A position the presented callee does not read prints no value unless the call sets it: here
+/// `rsi` holds the caller's own entry value, untouched since the entry.
+#[test]
+fn an_unused_position_the_call_does_not_set_has_no_value() {
+    let body = COMPONENT_CALL
+        .replace("v9:64 = const 5", "v9:64 = entryreg rsi")
+        .replace("clobbers {rcx, rdx, rsi, r9, zf}", "clobbers {rcx, rdx, r9, zf}")
+        .replace("v12:64 = const 0", "v12:64 = undef.clobber rcx");
+    let presented = Callees { presented: vec![(0x3000, component_callee())], ..Callees::default() };
+    let run = run_with(&body, &SYSV, &presented, None);
+    let shown = run.shown(1);
+    assert_eq!(shown.iter().map(|a| a.0).collect::<Vec<_>>(), [Loc::Reg(RDI), Loc::Reg(RSI), Loc::Reg(RDX)]);
+    assert_eq!(shown[1].1, None, "rsi: no value");
+    assert!(shown[0].1.is_some() && shown[2].1.is_some());
+}
+
+/// The guessed list of an indirect call ends before a register that holds the vtable the target
+/// is loaded from (`call [rax+0x28]` with the table also in `rdx`), or a non-constant value an
+/// earlier argument register holds too; a register holding what a call left there inside the
+/// list passes nothing.
+#[test]
+fn a_guessed_list_does_not_end_at_the_calls_own_operands() {
+    let run = run_sysv(
+        "
+        b0:
+          v0:64 = entryreg rdi
+          v1:64 = entryreg rsp
+          v2:64 = const 0xfffffffffffffff8
+          v3:64 = add v1, v2
+          v4:64 = const 0x48
+          v5:64 = add v0, v4
+          v6:64 = load v5
+          v7:64 = load v6
+          v8:64 = const 0x28
+          v9:64 = add v7, v8
+          v10:64 = load v9
+          v11:64 = const 15
+          v12 = call v10 [rdi=v6, rsi=v11, rdx=v7, rcx=v6, rsp=v3] -> {rax} clobbers {rcx, rdx, rsi, rdi, zf}
+          v13:64 = undef.clobber rsi
+          v14:64 = load v6
+          v15:64 = const 0x30
+          v16:64 = add v14, v15
+          v17:64 = load v16
+          v18:64 = const 7
+          v19 = call v17 [rdi=v6, rsi=v13, rdx=v18, rsp=v3] -> {rax} clobbers {rcx, rdx, rsi, rdi, zf}
+          v20:64 = const 8
+          v21:64 = add v1, v20
+          return [rsp=v21]
+        ",
+    );
+    assert_eq!(run.arg_regs(0), [Loc::Reg(RDI), Loc::Reg(RSI)]);
+    assert_eq!(run.arg_regs(1), [Loc::Reg(RDI), Loc::Reg(RSI), Loc::Reg(RDX)]);
+    let args = run.facts.interface.call_args(run.call(1));
+    assert_eq!(args[1].value, None, "what the first call left in rsi");
 }

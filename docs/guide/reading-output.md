@@ -121,10 +121,11 @@ something the analysis did not model or could not decide:
 | `__clobbered_rsi` | the value a call left in a register the calling convention lets it destroy; the code reads it anyway | usually a parameter the callee does not take or a value the compiler knew to be dead; a callee with a custom convention also shows up this way (premise P1) |
 | `__indirect_jump(target, ...)` | a jump through a computed address whose targets could not be proven (not a recognised switch) | the function ends there in the text; `disasm` shows the code after it |
 | `__undef64()` | a value nothing defines (an architecturally undefined result, a register read before any write) | |
-| `__unset(rdx)` | a call argument the analysis did not find written | |
+| `__noarg` | a position of a call's argument list where nothing is passed: a parameter the callee's own code does not read (below one it reads, or before a stack parameter), which the call does not set, or a register that holds only what an earlier call left there | nothing: the same name at every such position, never a variable of the function |
+| `__unset(stack_8)` | a stack argument of a call whose store the analysis did not find (made in another block, or read again after the call) | read the instructions before the call (`disasm`) |
 | `__trap("ud")`, `if (c) __trap("de");` | an instruction that faults (`ud2`, `int3`), or a division that faults on a zero divisor | |
 | `/* does not return */` | after a call to a function proven not to return (`abort`, `exit`, error reporters) | |
-| `/* likely */` after a call | the argument list is a guess: the callee's parameters are not proven at this call (an indirect or virtual call, a callee in the same call cycle, or a callee whose list is "at least these": the arguments after its parameters are the registers this call sets for it) | check the callee |
+| `/* likely */` after a call | the argument list is a guess: the callee's parameters are not proven at this call (an indirect or virtual call, a callee in the same call cycle, or a callee whose list is "at least these": the arguments after its parameters are the registers this call sets for it). A callee in the same call cycle prints the parameters its own code reads, from its summary, once that is known (in a whole-program run) | check the callee |
 | `// likely: the result (heuristic)` | under the address line: which parts of the signature and declarations are heuristic | |
 
 An example from the mingw runtime of `m-pe-O2.exe`, which uses x87 floating point:
@@ -134,23 +135,28 @@ An example from the mingw runtime of `m-pe-O2.exe`, which uses x87 floating poin
 __unknown("unlifted fldz", /*fpr0*/ fpr0, /*fpr1*/ fpr1, ..., /*out fpr0*/ &v17);
 ```
 
-and from Lua's parser, where `statement` takes one parameter but the caller's `rsi` is passed
-along by the convention:
+and from Lua's parser, where `block` and `statement` call each other: the call was analysed
+without `statement`'s summary (premise P1: it may read every argument register), and the text
+shows the one parameter `statement`'s own code reads, still marked as a guess (a `--no-demand`
+run, which has no second pass, prints the registers `block` prepared: `statement(a1, rsi, v7)`):
 
 <!-- output-corpus: fast-decomp decompile "$FD_CORPUS/bin/lua-gcc-O2" --function block -->
 ```c
     continue_21323:
-        statement(a1, rsi, v7) /* likely */;
-        rsi = __clobbered_rsi;
+        statement(a1) /* likely */;
 ```
 
 ## Calls
 
 A direct call prints with the arguments the callee's own code reads (`proven`), or those of its
-library prototype (`memcpy(dst, src, n)`). An indirect call prints the registers that may carry
-arguments, marked `/* likely */`. Results in other registers than `rax` come back through
-`/*out xmm0*/ &v34` arguments. A tail call is `return f(...);`, or `f(...); return;` in a `void`
-function.
+library prototype (`memcpy(dst, src, n)`). An indirect call prints the registers the caller
+prepared for it, in the ABI's order and without a gap, marked `/* likely */`: the list ends at the
+last register set for the call that is not part of the call itself (the vtable the target is
+loaded from, a value an earlier argument register holds too). A call of a function in the
+caller's own call cycle prints that function's parameters once its summary is known, also marked.
+A position the callee does not read prints `__noarg`. Results in other registers than `rax`
+come back through `/*out xmm0*/ &v34` arguments, printed only where the text reads them. A tail
+call is `return f(...);`, or `f(...); return;` in a `void` function.
 
 ## C++ classes and virtual calls
 

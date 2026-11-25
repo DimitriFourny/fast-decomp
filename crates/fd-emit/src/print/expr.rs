@@ -693,10 +693,11 @@ impl Printer<'_> {
             Expr::Undef(site) => {
                 // An argument the analysis did not find written.
                 if let Some(loc) = ast.undefs.get(site as usize).and_then(|undef| undef.unset) {
-                    self.out.push_str("__unset(");
                     match loc {
-                        crate::ParamLoc::Reg(reg) => self.out.push_str(self.input.func.isa().reg_name(reg)),
+                        // A register position the callee does not read: no argument is there.
+                        crate::ParamLoc::Reg(_) => return self.out.push_str("__noarg"),
                         crate::ParamLoc::Stack(offset) => {
+                            self.out.push_str("__unset(");
                             self.out.push_str(if offset < 0 { "stack_m" } else { "stack_" });
                             text::hex_digits(self.out, offset.unsigned_abs());
                         }

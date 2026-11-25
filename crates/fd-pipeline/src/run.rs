@@ -41,7 +41,7 @@ pub struct RunOptions {
 }
 
 /// What the run keeps of a function's second text: its state, statistics and type record.
-type SecondRun = (State, FuncStats, Option<TypeRecord>);
+type SecondRun = (State, FuncStats, Option<TypeRecord>, bool);
 
 use crate::project::UserOut;
 use fd_analysis::types::Tag;
@@ -58,6 +58,9 @@ pub(crate) struct Kept {
     pub summaries: Vec<OnceLock<Summary>>,
     /// `Callees::overrides` of the second pass.
     pub overrides: Vec<(FuncId, Summary)>,
+    /// `Callees::presented` of the run (return demand on: every text presents the calls inside
+    /// its component).
+    pub presented: bool,
     pub rounds: Rounds,
     /// The second pass's demand and class-flow values of the functions it processed.
     pub second: Vec<Option<SecondInputs>>,
@@ -433,6 +436,10 @@ impl Session {
             anchors: anchors.as_deref(),
             anchor_records: keep.then_some(&anchor_records[..]),
             overrides: &[],
+            // With return demand, a second pass prints again every function whose first text
+            // could not present such a call (its callee was not done yet): what each text
+            // presents is then the same for any order of the threads. Without, no call is.
+            presented: with_demand,
         };
         let declarations = sink.inline_declarations();
         let inline_declarations = declarations;
@@ -512,6 +519,7 @@ impl Session {
                 let record = DemandRecord::new(
                     self.program(),
                     output.uses,
+                    output.guesses,
                     output.addresses,
                     output.demand_sensitive,
                     kinds,
@@ -592,7 +600,12 @@ impl Session {
             let all: Vec<Option<&DemandRecord>> = demand_records.iter().map(OnceLock::get).collect();
             let (demands, complete) = demand::compute(self.program(), self.image(), &all);
             let kinds = demand::kinds(n, &all);
-            let extra_params = demand::passed_on_params(self.abi(), &summaries, &all);
+            let mut extra_params = demand::passed_on_params(self.abi(), &summaries, &all);
+            demand::forwarded_params(self.abi(), &schedule, &summaries, &all, &mut extra_params);
+            // The functions whose calls inside their own component print other arguments once
+            // their callees' parameters are known.
+            let presented_reruns =
+                demand::presented_reruns(self.abi(), &schedule, &summaries, &all, &extra_params);
             // The callers of a function that gained passed-on parameters print them: their
             // second texts see its summary with those parameters, and each is processed again.
             gained_summaries = (0..n)
@@ -636,6 +649,7 @@ impl Session {
                     || extra_params != 0
                     || calls_gained[f]
                     || !virtual_args[f].is_empty();
+                let others = others || presented_reruns[f];
                 Some((Demand { result: result.unwrap_or_default(), kinds, extra_params }, others))
             };
             let known: Vec<(FuncId, Demand)> = (0..n)
@@ -684,7 +698,7 @@ impl Session {
             };
             // The final run of each function processed again.
             let second: Vec<Mutex<Option<Box<SecondRun>>>> = (0..n).map(|_| Mutex::new(None)).collect();
-            let callees = Callees { overrides: &gained_summaries, ..callees };
+            let callees = Callees { overrides: &gained_summaries, presented: true, ..callees };
             let process = |id: FuncId, demand: Demand, flow: Option<&classflow::FlowSolution>| {
                 let _t = fd_core::phase!("rerun");
                 let start = Instant::now();
@@ -704,6 +718,7 @@ impl Session {
                     *cell.lock().unwrap_or_else(|e| e.into_inner()) =
                         Some((demand, slot.worker.flow_values.clone().into_boxed_slice()));
                 }
+                let flowed = !slot.worker.flow_values.is_empty();
                 let output = slot.worker.run(self, id, work, Some(callees), data, &mut |_| {});
                 keep_user(id, &output);
                 keep_record(id, &output);
@@ -711,7 +726,7 @@ impl Session {
                 slot.second_diagnostics.push((id, output.diagnostics.len() as u32));
                 slot.diagnostics.extend(output.diagnostics.iter().map(|d| (id, d.clone())));
                 let mut result =
-                    Box::new((output.state, output.stats, output.types.and_then(TypeRecord::of)));
+                    Box::new((output.state, output.stats, output.types.and_then(TypeRecord::of), flowed));
                 let function = self.program().function(id);
                 let entry = Entry {
                     id,
@@ -747,7 +762,7 @@ impl Session {
             // records in function order.
             for (f, cell) in second.into_iter().enumerate() {
                 let Some(result) = cell.into_inner().unwrap_or_else(|e| e.into_inner()) else { continue };
-                let (state, mut stats, types) = *result;
+                let (state, mut stats, types, flowed) = *result;
                 demand_reruns += 1;
                 let id = FuncId::from_u32(f as u32);
                 if let Some(&(_, first)) = records[id.index()].get() {
@@ -756,8 +771,18 @@ impl Session {
                     }
                     overrides.push((id, (state, stats)));
                 }
-                rerun_types.push(types.map_or_else(OnceLock::new, OnceLock::from));
-                rerun_ids.push(id);
+                // A function processed again only to present the calls inside its component
+                // (which of them is a matter of thread order) has the type record of its first
+                // run (the type stage reads the guessed lists): the merge does not count it twice.
+                let presented_only = presented_reruns[f]
+                    && !flowed
+                    && demand_of(f).is_some_and(|(d, _)| {
+                        d == Demand::default() && !calls_gained[f] && virtual_args[f].is_empty()
+                    });
+                if !presented_only {
+                    rerun_types.push(types.map_or_else(OnceLock::new, OnceLock::from));
+                    rerun_ids.push(id);
+                }
             }
             timeline.mark("class flow solve and second pass");
         }
@@ -1067,6 +1092,7 @@ impl Session {
             Kept {
                 summaries,
                 overrides: gained_summaries,
+                presented: with_demand,
                 rounds,
                 second: second_inputs.into_iter().map(take).collect(),
                 virtual_args,

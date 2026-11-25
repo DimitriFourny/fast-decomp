@@ -138,6 +138,8 @@ pub struct EmitStats {
     pub likely: u32,
     /// Assignments of variables nothing reads, left out (`lower::prune_dead_assigns`).
     pub dead_assigns: u32,
+    /// Register outputs of calls and unknown effects nothing reads, left out (the same).
+    pub dead_outs: u32,
     /// The function was too large to compute live ranges within the budget: nothing was
     /// coalesced.
     pub coalesce_skipped: bool,
