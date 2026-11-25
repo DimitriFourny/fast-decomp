@@ -25,6 +25,9 @@ struct Harness {
     with_copies: u64,
     /// Guarded `do-while` loops printed as `while`.
     rotated: u64,
+    likely: fd_emit::LikelyScratch,
+    /// Texts whose random likely facts hide a computation (taken back).
+    withdrawn: u64,
 }
 
 impl Harness {
@@ -35,12 +38,19 @@ impl Harness {
             regions: Regions::new(),
             structure: StructureScratch::new(),
             scratch: EmitScratch::new(),
-            checker: AstChecker::new(),
+            checker: {
+                // Random facts hide computation on purpose: no likely-facts check.
+                let mut checker = AstChecker::new();
+                checker.check_likely = false;
+                checker
+            },
             text: String::new(),
             functions: 0,
             statements: 0,
             with_copies: 0,
             rotated: 0,
+            likely: fd_emit::LikelyScratch::default(),
+            withdrawn: 0,
         }
     }
 
@@ -102,6 +112,40 @@ impl Harness {
                 }
                 if let Err(error) = balanced(&self.text) {
                     panic!("{what}: {error}\n{}", self.text);
+                }
+                // The run's likely-facts check, on the lowering just printed, finds what the
+                // reference check finds; with the decisions it names taken back, the reference
+                // finds nothing (the pipeline prints that text).
+                if !options.raw {
+                    let reference = fd_emit::check_likely(&input, &mut self.likely);
+                    let lowered = fd_emit::check_likely_lowered(&input, &self.scratch, &mut self.likely);
+                    if let Err(error) = &reference {
+                        assert!(
+                            lowered.is_err(),
+                            "{what}: the lowered check misses: {error}\n{}\n{}",
+                            ir_text(func),
+                            self.text
+                        );
+                    }
+                    if lowered.is_err() {
+                        self.withdrawn += 1;
+                        let (calls, result) = fd_emit::withdrawn(&self.likely);
+                        let select = (calls.to_vec(), result);
+                        let mut check = fd_emit::LikelyScratch::default();
+                        let after = fd_emit::with_withdrawn_facts(
+                            &input,
+                            &mut self.likely,
+                            (&select.0, select.1),
+                            |input| fd_emit::check_likely(input, &mut check),
+                        );
+                        if let Err(error) = after {
+                            panic!(
+                                "{what}: hidden after the withdrawal: {error}\n{}\n{}",
+                                ir_text(func),
+                                self.text
+                            );
+                        }
+                    }
                 }
                 // Every label once (copies print none).
                 let mut labels: Vec<&str> = self
@@ -176,6 +220,7 @@ impl RandomFacts {
                 args: &c.args,
                 results: &[R0],
                 likely: c.likely,
+                open: false,
                 unset: &[],
                 removable_stores: &[],
                 narrow: &c.narrow,
@@ -228,10 +273,11 @@ fn run_graphs(count: u64, max_blocks: usize, opts: &GenOptions, base: u64) -> Ha
 fn structured_programs_behave_like_their_ir() {
     let harness = run_programs(150, 3, &GenOptions::FULL, 1);
     println!(
-        "{} emissions, {} statements, {} trees with copies, {} rotated loops",
-        harness.functions, harness.statements, harness.with_copies, harness.rotated
+        "{} emissions, {} statements, {} trees with copies, {} rotated loops, {} with likely facts taken back",
+        harness.functions, harness.statements, harness.with_copies, harness.rotated, harness.withdrawn
     );
     assert!(harness.with_copies > 50, "{}", harness.with_copies);
+    assert!(harness.withdrawn > 0, "the random likely facts hide no computation");
 }
 
 #[test]

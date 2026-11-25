@@ -3,7 +3,7 @@
 
 use fd_ir::{Inst, Op, Ty};
 
-use super::{Class, FrameUse, Lower};
+use super::{Class, Lower};
 use crate::ast::{Expr, FrameObject, Stmt, Var, VarClass, VarId, VarKind};
 use crate::facts::{ParamLoc, TypeHint};
 
@@ -320,24 +320,13 @@ impl Lower<'_, '_> {
     /// object; an address that is only taken starts an object that reaches to the next one.
     fn layout_frame(&mut self) {
         let uses = &mut self.t.frame_uses;
-        if let Some(params) = self.facts.params {
-            for param in params {
-                if let ParamLoc::Stack(offset) = param.loc {
-                    // The parameter is an object even when only part of it is read.
-                    let size = match param.ty {
-                        Some(TypeHint::Int { bits, .. } | TypeHint::Bits(bits)) => {
-                            u32::from(bits).div_ceil(8).max(1)
-                        }
-                        Some(TypeHint::Bool) => 1,
-                        _ => u32::from(self.func.isa().ptr_bits) / 8,
-                    };
-                    uses.push(FrameUse { offset, size });
-                }
-            }
-        }
-        if uses.is_empty() {
-            return;
-        }
+        // Accesses and addresses inside a stack parameter print through its name (`a8`,
+        // `(uint8_t *)&a8 + 1`): the parameter is its own object, of its declared width.
+        let slots = &self.t.param_slots;
+        uses.retain(|item| {
+            let index = slots.partition_point(|slot| slot.offset <= item.offset);
+            !index.checked_sub(1).is_some_and(|i| item.offset < slots[i].offset + i64::from(slots[i].size))
+        });
         uses.sort_unstable();
         uses.dedup();
         let frame = &mut self.ast.frame;
@@ -376,7 +365,15 @@ impl Lower<'_, '_> {
             }
             frame.push(FrameObject { offset: item.offset, size: 0, scalar: false, param: None });
         }
-        frame.sort_unstable_by_key(|object| object.offset);
+        for slot in &self.t.param_slots {
+            frame.push(FrameObject {
+                offset: slot.offset,
+                size: slot.size,
+                scalar: true,
+                param: Some(slot.param),
+            });
+        }
+        frame.sort_unstable_by_key(|object| (object.offset, object.param.is_none()));
         frame.dedup_by_key(|object| object.offset);
         // Size the address-only objects: up to the next object, and not across the stack pointer
         // at entry.
@@ -395,15 +392,6 @@ impl Lower<'_, '_> {
                 end = 0;
             }
             frame[index].size = (end - offset).clamp(1, 1 << 20) as u32;
-        }
-        if let Some(params) = self.facts.params {
-            for (index, param) in params.iter().enumerate() {
-                if let ParamLoc::Stack(offset) = param.loc
-                    && let Ok(found) = frame.binary_search_by_key(&offset, |object| object.offset)
-                {
-                    frame[found].param = Some(index as u32);
-                }
-            }
         }
     }
 }

@@ -37,11 +37,11 @@ Every function starts with a comment. From the Lua 5.4 interpreter (`lua-gcc-O2`
 | --- | --- |
 | `block @ 0x21290` | the name (demangled) and the entry address |
 | `found by Symbol (High confidence)` | how discovery found the entry: a symbol, an unwind record (`UnwindHint`), a call target, a scan of code nobody references (lower confidence) |
-| `state ok` | `ok`; `internal-error` (a bug: the text is a fallback, the reason follows); `verify-failed` (only under `--verify`); `size-cutoff` |
+| `state ok` | `ok`; `likely-withdrawn` (a likely result or argument list would have left a computation out: it was taken back, the warning says which; the text is complete but noisier); `internal-error` (a bug: the text is a fallback, the reason follows); `verify-failed` (only under `--verify`); `size-cutoff` |
 | `calls:`, `tail calls:` | every call site with its target; `(indirect)` when the target is computed, `(import)` for a library function |
 | `structure:` | how the control flow was printed: `if`s, `switch`es, loops, and the `goto`s and labels left |
 | `premises:` | the [premises](validity.md#the-premises) this function's text relies on beyond the always-assumed ones |
-| `signature:` | parameters and result with their registers (`a0@rdi`) and the evidence for each part: `proven`, `likely` and why |
+| `signature:` | parameters and result with their registers (`a0@rdi`) and the evidence for each part: `proven`, `likely` and why. `parameters proven` means the list is complete: every parameter is read and the function reads no other argument register. `parameters at least these (an indirect call may also read rcx, r8, r9, ...)` means the function hands further argument registers on, untouched, to code whose parameters are not known: the list is what its own code proves, and more may be parameters |
 | `summary:` | registers the function reads, writes, and provably preserves, as its callers see it |
 
 Other lines appear when they apply: `name:` (where the name comes from, and the C identifier when
@@ -58,6 +58,7 @@ virtual slot, a constructor or destructor candidate), `strings:` and `globals:` 
 | `a1`, `a2` | parameters, in order; a register name (`rdi`) for an input that is not a parameter |
 | `v1`, `v2` | values the function computes, numbered in order of appearance |
 | `local_30` | a stack object 0x30 bytes below the stack pointer at entry; `stack_arg_8` above it (in the caller's frame) |
+| `a8` declared `uint8_t` | a parameter passed on the stack, declared as wide as the function reads it; a narrower read of it is a part of its value (`(uint8_t)a8`), its address `&a8` |
 | `sub_1423902c0` | a function without a name, by address |
 | `g_145814ca0` | a global without a name, by address |
 | `Control__get_combined_minimum_size` | the C identifier of `Control::get_combined_minimum_size` (`::` becomes `__`); a name C reserves or that is already taken gets `_` or `_2` |
@@ -110,7 +111,7 @@ something the analysis did not model or could not decide:
 | `__unset(rdx)` | a call argument the analysis did not find written | |
 | `__trap("ud")`, `if (c) __trap("de");` | an instruction that faults (`ud2`, `int3`), or a division that faults on a zero divisor | |
 | `/* does not return */` | after a call to a function proven not to return (`abort`, `exit`, error reporters) | |
-| `/* likely */` after a call | the argument list is a guess: the callee's parameters are not proven at this call (an indirect or virtual call, or a callee in the same call cycle) | check the callee |
+| `/* likely */` after a call | the argument list is a guess: the callee's parameters are not proven at this call (an indirect or virtual call, a callee in the same call cycle, or a callee whose list is "at least these": the arguments after its parameters are the registers this call sets for it) | check the callee |
 | `// likely: the result (heuristic)` | under the address line: which parts of the signature and declarations are heuristic | |
 
 An example from the mingw runtime of `m-pe-O2.exe`, which uses x87 floating point:

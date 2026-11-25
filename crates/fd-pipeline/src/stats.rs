@@ -74,10 +74,17 @@ pub enum State {
     VerifyFailed,
     /// A stage panicked or a stage's input contract was broken: a bug.
     InternalError,
+    /// The `likely` facts would have left a computation out of the text
+    /// (`fd_emit::check_likely_lowered`): the decisions that led to it are taken back (a `likely`
+    /// result printed as the first integer and vector result registers, a call with its argument
+    /// registers; every likely decision if that is not enough), and the diagnostics say what was
+    /// hidden and what was taken back. Every check passes on that text.
+    LikelyWithdrawn,
 }
 
 impl State {
-    pub const ALL: [State; 4] = [State::Ok, State::SizeCutoff, State::VerifyFailed, State::InternalError];
+    pub const ALL: [State; 5] =
+        [State::Ok, State::SizeCutoff, State::VerifyFailed, State::InternalError, State::LikelyWithdrawn];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -85,6 +92,7 @@ impl State {
             State::SizeCutoff => "size-cutoff",
             State::VerifyFailed => "verify-failed",
             State::InternalError => "internal-error",
+            State::LikelyWithdrawn => "likely-withdrawn",
         }
     }
 }
@@ -395,7 +403,7 @@ impl TypeTotals {
 pub struct RunStats {
     pub functions: u64,
     /// Functions per [`State`].
-    pub states: [u64; 4],
+    pub states: [u64; 5],
     pub code_bytes: u64,
     pub blocks: u64,
     pub machine_insts: u64,
@@ -685,8 +693,8 @@ impl RunStats {
         let ms = |d: Duration| d.as_secs_f64() * 1e3;
         let _ = writeln!(
             s,
-            "functions {}  (ok {}, size-cutoff {}, verify-failed {}, internal-error {})",
-            self.functions, self.states[0], self.states[1], self.states[2], self.states[3]
+            "functions {}  (ok {}, size-cutoff {}, verify-failed {}, internal-error {}, likely-withdrawn {})",
+            self.functions, self.states[0], self.states[1], self.states[2], self.states[3], self.states[4]
         );
         let _ = writeln!(
             s,

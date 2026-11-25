@@ -125,38 +125,38 @@
   ],
   "fd_runs": [
    {
-    "wall_s": 0.016,
+    "wall_s": 0.013,
     "exit": 0,
     "loadavg": [
-     "1.00",
-     "0.66",
-     "0.32"
-    ],
-    "cpu_s": 0.031,
-    "memory_peak_mb": 10.5,
-    "anon_peak_mb": 5.6
-   },
-   {
-    "wall_s": 0.012,
-    "exit": 0,
-    "loadavg": [
-     "1.00",
-     "0.66",
-     "0.32"
+     "0.82",
+     "2.13",
+     "4.32"
     ],
     "cpu_s": 0.027,
-    "memory_peak_mb": 10.1,
-    "anon_peak_mb": 5.6
+    "memory_peak_mb": 10.9,
+    "anon_peak_mb": 5.7
    },
    {
     "wall_s": 0.013,
     "exit": 0,
     "loadavg": [
-     "1.00",
-     "0.66",
-     "0.32"
+     "0.82",
+     "2.13",
+     "4.32"
     ],
-    "cpu_s": 0.028,
+    "cpu_s": 0.029,
+    "memory_peak_mb": 10.6,
+    "anon_peak_mb": 5.7
+   },
+   {
+    "wall_s": 0.013,
+    "exit": 0,
+    "loadavg": [
+     "0.82",
+     "2.13",
+     "4.32"
+    ],
+    "cpu_s": 0.03,
     "memory_peak_mb": 10.4,
     "anon_peak_mb": 5.7
    }
@@ -180,7 +180,8 @@
     "ok": 33,
     "size-cutoff": 0,
     "verify-failed": 0,
-    "internal-error": 0
+    "internal-error": 0,
+    "likely-withdrawn": 0
    },
    "peak_rss_mb": 13,
    "cpu_s": 0.01,
@@ -200,16 +201,16 @@
   },
   "fd_first": {
    "address": "0x1550",
-   "oneshot_s": 0.016,
+   "oneshot_s": 0.012,
    "oneshot_exact": true,
    "serve_first_s": 0.013
   },
   "fd_latency_ms": {
    "n": 31,
-   "median": 0.17,
-   "p90": 0.336,
-   "p99": 0.427,
-   "max": 0.427
+   "median": 0.213,
+   "p90": 0.41,
+   "p99": 0.47,
+   "max": 0.47
   },
   "ghidra_latency_ms": {
    "n": 31,
@@ -478,54 +479,54 @@
   ],
   "fd_runs": [
    {
-    "wall_s": 0.025,
+    "wall_s": 0.023,
     "exit": 0,
     "loadavg": [
-     "1.48",
-     "0.85",
-     "0.40"
+     "0.82",
+     "2.13",
+     "4.32"
     ],
-    "cpu_s": 0.054,
-    "memory_peak_mb": 12.6,
+    "cpu_s": 0.052,
+    "memory_peak_mb": 13.1,
     "anon_peak_mb": 5.7
    },
    {
     "wall_s": 0.019,
     "exit": 0,
     "loadavg": [
-     "1.48",
-     "0.85",
-     "0.40"
+     "0.82",
+     "2.13",
+     "4.32"
     ],
-    "cpu_s": 0.046,
-    "memory_peak_mb": 12.9,
-    "anon_peak_mb": 5.6
+    "cpu_s": 0.043,
+    "memory_peak_mb": 13.1,
+    "anon_peak_mb": 5.7
    },
    {
-    "wall_s": 0.029,
+    "wall_s": 0.018,
     "exit": 0,
     "loadavg": [
-     "1.48",
-     "0.85",
-     "0.40"
+     "0.82",
+     "2.13",
+     "4.32"
     ],
-    "cpu_s": 0.061,
+    "cpu_s": 0.046,
     "memory_peak_mb": 12.6,
     "anon_peak_mb": 5.7
    }
   ],
   "fd_phases_s": {
    "load": 0.0,
-   "discover": 0.004,
+   "discover": 0.005,
    "schedule": 0.0,
    "names": 0.0,
    "statics": 0.0,
    "classes": 0.0,
-   "functions": 0.007,
-   "demand": 0.002,
+   "functions": 0.009,
+   "demand": 0.001,
    "unify": 0.0,
    "finish": 0.0,
-   "total": 0.013
+   "total": 0.015
   },
   "fd_bench": {
    "functions": 66,
@@ -533,7 +534,8 @@
     "ok": 66,
     "size-cutoff": 0,
     "verify-failed": 0,
-    "internal-error": 0
+    "internal-error": 0,
+    "likely-withdrawn": 0
    },
    "peak_rss_mb": 15,
    "cpu_s": 0.02,
@@ -553,16 +555,16 @@
   },
   "fd_first": {
    "address": "0x2110",
-   "oneshot_s": 0.019,
+   "oneshot_s": 0.016,
    "oneshot_exact": true,
-   "serve_first_s": 0.017
+   "serve_first_s": 0.018
   },
   "fd_latency_ms": {
    "n": 55,
-   "median": 0.117,
-   "p90": 0.376,
-   "p99": 3.598,
-   "max": 3.598
+   "median": 0.144,
+   "p90": 0.446,
+   "p99": 3.663,
+   "max": 3.663
   },
   "ghidra_latency_ms": {
    "n": 55,
@@ -634,10 +636,10 @@
    "counters": {
     "functions": 24,
     "fd": {
-     "lines": 1338,
-     "tokens": 8350,
+     "lines": 1353,
+     "tokens": 8455,
      "goto": 56,
-     "casts": 415,
+     "casts": 420,
      "unknown": 0,
      "clobbered": 10,
      "vcall_generic": 4,
@@ -810,10 +812,10 @@
      "counters": {
       "functions": 24,
       "fd": {
-       "lines": 1338,
-       "tokens": 8350,
+       "lines": 1353,
+       "tokens": 8455,
        "goto": 56,
-       "casts": 415,
+       "casts": 420,
        "unknown": 0,
        "clobbered": 10,
        "vcall_generic": 4,
@@ -1025,65 +1027,66 @@
   ],
   "fd_runs": [
    {
-    "wall_s": 0.371,
+    "wall_s": 0.394,
     "exit": 0,
     "loadavg": [
-     "1.59",
-     "1.89",
-     "1.15"
+     "0.82",
+     "2.13",
+     "4.32"
     ],
-    "cpu_s": 1.864,
-    "memory_peak_mb": 98.2,
-    "anon_peak_mb": 79.2
+    "cpu_s": 1.957,
+    "memory_peak_mb": 102.0,
+    "anon_peak_mb": 83.4
    },
    {
-    "wall_s": 0.367,
+    "wall_s": 0.393,
     "exit": 0,
     "loadavg": [
-     "1.59",
-     "1.89",
-     "1.15"
+     "0.83",
+     "2.11",
+     "4.30"
     ],
-    "cpu_s": 1.767,
-    "memory_peak_mb": 99.6,
-    "anon_peak_mb": 80.0
+    "cpu_s": 1.82,
+    "memory_peak_mb": 101.9,
+    "anon_peak_mb": 83.2
    },
    {
-    "wall_s": 0.384,
+    "wall_s": 0.408,
     "exit": 0,
     "loadavg": [
-     "1.59",
-     "1.89",
-     "1.15"
+     "0.83",
+     "2.11",
+     "4.30"
     ],
-    "cpu_s": 1.798,
-    "memory_peak_mb": 101.5,
-    "anon_peak_mb": 80.4
+    "cpu_s": 1.873,
+    "memory_peak_mb": 99.5,
+    "anon_peak_mb": 80.9
    }
   ],
   "fd_phases_s": {
    "load": 0.0,
-   "discover": 0.022,
+   "discover": 0.024,
    "schedule": 0.0,
    "names": 0.0,
    "statics": 0.002,
    "classes": 0.0,
-   "functions": 0.279,
-   "demand": 0.047,
-   "unify": 0.009,
+   "functions": 0.339,
+   "demand": 0.059,
+   "unify": 0.008,
    "finish": 0.0,
-   "total": 0.314
+   "total": 0.375
   },
   "fd_bench": {
    "functions": 1646,
    "states": {
-    "ok": 1646,
+    "ok": 1645,
     "size-cutoff": 0,
     "verify-failed": 0,
-    "internal-error": 0
+    "internal-error": 0,
+    "likely-withdrawn": 1
    },
-   "peak_rss_mb": 84,
-   "cpu_s": 1.56,
+   "peak_rss_mb": 85,
+   "cpu_s": 1.79,
    "c_gotos": 4119,
    "class_types": {
     "vcalls": 218,
@@ -1100,16 +1103,16 @@
   },
   "fd_first": {
    "address": "0x4f6e0",
-   "oneshot_s": 0.336,
+   "oneshot_s": 0.341,
    "oneshot_exact": true,
-   "serve_first_s": 0.347
+   "serve_first_s": 0.339
   },
   "fd_latency_ms": {
    "n": 1000,
-   "median": 0.561,
-   "p90": 2.001,
-   "p99": 16.555,
-   "max": 88.999
+   "median": 0.544,
+   "p90": 1.948,
+   "p99": 14.279,
+   "max": 83.822
   },
   "ghidra_latency_ms": {
    "n": 1000,
@@ -1129,7 +1132,8 @@
     "ghidra_external_block": 68,
     "fd_text": 1604,
     "fd_states": {
-     "ok": 1646
+     "ok": 1645,
+     "likely-withdrawn": 1
     },
     "ghidra_status": {
      "text": 1077
@@ -1179,24 +1183,24 @@
    "printed_both": 1020,
    "signatures": {
     "compared": 870,
-    "fd_params_exact": 843,
+    "fd_params_exact": 847,
     "fd_void_right": 840,
     "ghidra_params_exact": 829,
     "ghidra_void_right": 833,
-    "params_both_exact": 824,
-    "params_fd_only_exact": 19,
-    "params_ghidra_only_exact": 5,
+    "params_both_exact": 825,
+    "params_fd_only_exact": 22,
+    "params_ghidra_only_exact": 4,
     "void_both_right": 806,
     "void_fd_only_right": 34,
     "void_ghidra_only_right": 27,
     "ghidra_void_for_value": 27,
     "fd_void_for_value": 9,
     "fd_value_for_void": 21,
-    "fd_params_fewer": 20,
     "ghidra_params_fewer": 18,
     "variadic_in_source": 18,
     "fd_variadic_printed": 15,
     "ghidra_variadic_printed": 0,
+    "fd_params_fewer": 16,
     "ghidra_value_for_void": 10,
     "ghidra_params_more": 23,
     "fd_params_more": 7
@@ -1204,10 +1208,10 @@
    "counters": {
     "functions": 1020,
     "fd": {
-     "lines": 157893,
-     "tokens": 1246566,
+     "lines": 157912,
+     "tokens": 1246484,
      "goto": 4527,
-     "casts": 79514,
+     "casts": 79455,
      "unknown": 0,
      "clobbered": 2622,
      "vcall_generic": 221,
@@ -1215,7 +1219,7 @@
      "indirect_jump": 0,
      "undef": 4,
      "unset": 210,
-     "likely_marks": 2647,
+     "likely_marks": 2672,
      "raw_pointer_calls": 397,
      "named_pointer_calls": 258
     },
@@ -1242,7 +1246,7 @@
      "lines": 1020,
      "tokens": 1020,
      "casts": 998,
-     "likely_marks": 553,
+     "likely_marks": 555,
      "named_pointer_calls": 139,
      "unset": 75,
      "goto": 407,
@@ -1368,7 +1372,8 @@
       "ghidra_external_block": 68,
       "fd_text": 1604,
       "fd_states": {
-       "ok": 1646
+       "ok": 1645,
+       "likely-withdrawn": 1
       },
       "ghidra_status": {
        "text": 1077
@@ -1418,12 +1423,12 @@
      "printed_both": 1020,
      "signatures": {
       "compared": 870,
-      "fd_params_exact": 843,
+      "fd_params_exact": 847,
       "fd_void_right": 840,
       "ghidra_params_exact": 424,
       "ghidra_void_right": 833,
       "params_both_exact": 423,
-      "params_fd_only_exact": 420,
+      "params_fd_only_exact": 424,
       "params_ghidra_only_exact": 1,
       "void_both_right": 806,
       "void_fd_only_right": 34,
@@ -1431,11 +1436,11 @@
       "ghidra_void_for_value": 27,
       "fd_void_for_value": 9,
       "fd_value_for_void": 21,
-      "fd_params_fewer": 20,
       "ghidra_params_fewer": 8,
       "variadic_in_source": 18,
       "fd_variadic_printed": 15,
       "ghidra_variadic_printed": 0,
+      "fd_params_fewer": 16,
       "ghidra_value_for_void": 10,
       "ghidra_params_more": 438,
       "fd_params_more": 7
@@ -1443,10 +1448,10 @@
      "counters": {
       "functions": 1020,
       "fd": {
-       "lines": 157893,
-       "tokens": 1246566,
+       "lines": 157912,
+       "tokens": 1246484,
        "goto": 4527,
-       "casts": 79514,
+       "casts": 79455,
        "unknown": 0,
        "clobbered": 2622,
        "vcall_generic": 221,
@@ -1454,7 +1459,7 @@
        "indirect_jump": 0,
        "undef": 4,
        "unset": 210,
-       "likely_marks": 2647,
+       "likely_marks": 2672,
        "raw_pointer_calls": 397,
        "named_pointer_calls": 258
       },
@@ -1481,7 +1486,7 @@
        "lines": 1020,
        "tokens": 1020,
        "casts": 998,
-       "likely_marks": 553,
+       "likely_marks": 555,
        "named_pointer_calls": 139,
        "unset": 75,
        "goto": 407,
@@ -1644,54 +1649,54 @@
   ],
   "fd_runs": [
    {
-    "wall_s": 0.133,
-    "exit": 0,
-    "loadavg": [
-     "2.23",
-     "2.06",
-     "1.32"
-    ],
-    "cpu_s": 0.488,
-    "memory_peak_mb": 36.2,
-    "anon_peak_mb": 29.4
-   },
-   {
     "wall_s": 0.13,
     "exit": 0,
     "loadavg": [
-     "2.23",
-     "2.06",
-     "1.32"
+     "0.83",
+     "2.11",
+     "4.30"
     ],
-    "cpu_s": 0.504,
-    "memory_peak_mb": 36.3,
-    "anon_peak_mb": 29.2
+    "cpu_s": 0.574,
+    "memory_peak_mb": 36.1,
+    "anon_peak_mb": 29.5
    },
    {
     "wall_s": 0.136,
     "exit": 0,
     "loadavg": [
-     "2.23",
-     "2.06",
-     "1.32"
+     "0.83",
+     "2.11",
+     "4.30"
     ],
-    "cpu_s": 0.562,
-    "memory_peak_mb": 35.6,
-    "anon_peak_mb": 27.2
+    "cpu_s": 0.522,
+    "memory_peak_mb": 37.6,
+    "anon_peak_mb": 30.3
+   },
+   {
+    "wall_s": 0.124,
+    "exit": 0,
+    "loadavg": [
+     "0.83",
+     "2.11",
+     "4.30"
+    ],
+    "cpu_s": 0.516,
+    "memory_peak_mb": 36.9,
+    "anon_peak_mb": 30.4
    }
   ],
   "fd_phases_s": {
    "load": 0.0,
-   "discover": 0.017,
+   "discover": 0.015,
    "schedule": 0.0,
    "names": 0.0,
    "statics": 0.001,
    "classes": 0.0,
-   "functions": 0.092,
-   "demand": 0.019,
+   "functions": 0.085,
+   "demand": 0.016,
    "unify": 0.002,
    "finish": 0.0,
-   "total": 0.112
+   "total": 0.103
   },
   "fd_bench": {
    "functions": 778,
@@ -1699,10 +1704,11 @@
     "ok": 778,
     "size-cutoff": 0,
     "verify-failed": 0,
-    "internal-error": 0
+    "internal-error": 0,
+    "likely-withdrawn": 0
    },
    "peak_rss_mb": 34,
-   "cpu_s": 0.37,
+   "cpu_s": 0.39,
    "c_gotos": 930,
    "class_types": {
     "vcalls": 2,
@@ -1719,16 +1725,16 @@
   },
   "fd_first": {
    "address": "0x12230",
-   "oneshot_s": 0.113,
+   "oneshot_s": 0.115,
    "oneshot_exact": true,
-   "serve_first_s": 0.113
+   "serve_first_s": 0.111
   },
   "fd_latency_ms": {
    "n": 565,
-   "median": 0.317,
-   "p90": 0.709,
-   "p99": 1.79,
-   "max": 58.165
+   "median": 0.324,
+   "p90": 0.752,
+   "p99": 1.886,
+   "max": 52.291
   },
   "ghidra_latency_ms": {
    "n": 565,
@@ -1820,10 +1826,10 @@
    "counters": {
     "functions": 481,
     "fd": {
-     "lines": 28063,
-     "tokens": 212949,
+     "lines": 28065,
+     "tokens": 213032,
      "goto": 969,
-     "casts": 10946,
+     "casts": 10943,
      "unknown": 11,
      "clobbered": 478,
      "vcall_generic": 0,
@@ -2025,10 +2031,10 @@
      "counters": {
       "functions": 481,
       "fd": {
-       "lines": 28063,
-       "tokens": 212949,
+       "lines": 28065,
+       "tokens": 213032,
        "goto": 969,
-       "casts": 10946,
+       "casts": 10943,
        "unknown": 11,
        "clobbered": 478,
        "vcall_generic": 0,
@@ -2229,54 +2235,54 @@
   ],
   "fd_runs": [
    {
-    "wall_s": 0.471,
+    "wall_s": 0.474,
     "exit": 0,
     "loadavg": [
-     "2.09",
-     "2.39",
-     "2.08"
+     "0.93",
+     "2.11",
+     "4.29"
     ],
-    "cpu_s": 2.352,
-    "memory_peak_mb": 104.4,
-    "anon_peak_mb": 77.7
+    "cpu_s": 2.319,
+    "memory_peak_mb": 119.1,
+    "anon_peak_mb": 87.8
    },
    {
-    "wall_s": 0.499,
+    "wall_s": 0.484,
     "exit": 0,
     "loadavg": [
-     "2.09",
-     "2.39",
-     "2.08"
+     "0.93",
+     "2.11",
+     "4.29"
     ],
-    "cpu_s": 2.272,
-    "memory_peak_mb": 119.8,
-    "anon_peak_mb": 93.6
+    "cpu_s": 2.315,
+    "memory_peak_mb": 120.6,
+    "anon_peak_mb": 89.3
    },
    {
-    "wall_s": 0.495,
+    "wall_s": 0.461,
     "exit": 0,
     "loadavg": [
-     "2.09",
-     "2.39",
-     "2.08"
+     "0.93",
+     "2.11",
+     "4.29"
     ],
-    "cpu_s": 2.382,
-    "memory_peak_mb": 118.8,
-    "anon_peak_mb": 92.5
+    "cpu_s": 2.22,
+    "memory_peak_mb": 120.1,
+    "anon_peak_mb": 89.5
    }
   ],
   "fd_phases_s": {
    "load": 0.0,
-   "discover": 0.032,
+   "discover": 0.028,
    "schedule": 0.0,
    "names": 0.0,
    "statics": 0.002,
    "classes": 0.0,
-   "functions": 0.352,
-   "demand": 0.099,
-   "unify": 0.01,
+   "functions": 0.362,
+   "demand": 0.092,
+   "unify": 0.008,
    "finish": 0.0,
-   "total": 0.398
+   "total": 0.401
   },
   "fd_bench": {
    "functions": 2188,
@@ -2284,10 +2290,11 @@
     "ok": 2188,
     "size-cutoff": 0,
     "verify-failed": 0,
-    "internal-error": 0
+    "internal-error": 0,
+    "likely-withdrawn": 0
    },
-   "peak_rss_mb": 102,
-   "cpu_s": 1.83,
+   "peak_rss_mb": 103,
+   "cpu_s": 1.9,
    "c_gotos": 3759,
    "class_types": {
     "vcalls": 343,
@@ -2304,16 +2311,16 @@
   },
   "fd_first": {
    "address": "0x140017eb0",
-   "oneshot_s": 0.458,
+   "oneshot_s": 0.444,
    "oneshot_exact": true,
-   "serve_first_s": 0.439
+   "serve_first_s": 0.45
   },
   "fd_latency_ms": {
    "n": 1000,
-   "median": 0.433,
-   "p90": 1.549,
-   "p99": 10.238,
-   "max": 33.614
+   "median": 0.458,
+   "p90": 1.551,
+   "p99": 10.417,
+   "max": 27.618
   },
   "ghidra_latency_ms": {
    "n": 1000,
@@ -2348,18 +2355,18 @@
    "counters": {
     "functions": 2087,
     "fd": {
-     "lines": 228423,
-     "tokens": 1950278,
+     "lines": 229755,
+     "tokens": 1973085,
      "goto": 4719,
-     "casts": 105759,
+     "casts": 106892,
      "unknown": 1983,
-     "clobbered": 869,
+     "clobbered": 870,
      "vcall_generic": 326,
      "vcall_class": 0,
      "indirect_jump": 1,
      "undef": 0,
      "unset": 642,
-     "likely_marks": 4667,
+     "likely_marks": 4679,
      "raw_pointer_calls": 1976,
      "named_pointer_calls": 339
     },
@@ -2385,11 +2392,11 @@
     "fd_functions_with": {
      "lines": 2087,
      "tokens": 2087,
-     "casts": 1877,
-     "likely_marks": 822,
+     "casts": 1881,
+     "likely_marks": 824,
      "raw_pointer_calls": 329,
      "goto": 636,
-     "clobbered": 174,
+     "clobbered": 175,
      "named_pointer_calls": 182,
      "indirect_jump": 1,
      "unset": 141,
@@ -2506,41 +2513,42 @@
   ],
   "fd_runs": [
    {
-    "wall_s": 6.602,
+    "wall_s": 6.172,
     "exit": 0,
     "loadavg": [
-     "1.78",
-     "2.30",
-     "2.06"
+     "1.34",
+     "2.16",
+     "4.28"
     ],
-    "cpu_s": 27.745,
-    "memory_peak_mb": 1041.6,
-    "anon_peak_mb": 323.3
+    "cpu_s": 29.675,
+    "memory_peak_mb": 1045.0,
+    "anon_peak_mb": 345.7
    }
   ],
   "fd_phases_s": {
    "load": 0.019,
-   "discover": 0.356,
-   "schedule": 0.018,
-   "names": 0.009,
-   "statics": 0.021,
-   "classes": 0.068,
-   "functions": 3.166,
-   "demand": 0.556,
-   "unify": 0.09,
+   "discover": 0.373,
+   "schedule": 0.016,
+   "names": 0.012,
+   "statics": 0.02,
+   "classes": 0.087,
+   "functions": 3.076,
+   "demand": 0.492,
+   "unify": 0.088,
    "finish": 0.003,
-   "total": 3.748
+   "total": 3.695
   },
   "fd_bench": {
    "functions": 112712,
    "states": {
-    "ok": 112712,
+    "ok": 112695,
     "size-cutoff": 0,
     "verify-failed": 0,
-    "internal-error": 0
+    "internal-error": 0,
+    "likely-withdrawn": 17
    },
-   "peak_rss_mb": 344,
-   "cpu_s": 17.65,
+   "peak_rss_mb": 357,
+   "cpu_s": 18.15,
    "c_gotos": 8327,
    "class_types": {
     "vcalls": 7262,
@@ -2557,16 +2565,16 @@
   },
   "fd_first": {
    "address": "0x140188c70",
-   "oneshot_s": 0.58,
+   "oneshot_s": 0.529,
    "oneshot_exact": false,
-   "serve_first_s": 4.035
+   "serve_first_s": 4.118
   },
   "fd_latency_ms": {
    "n": 1000,
-   "median": 0.659,
-   "p90": 1.03,
-   "p99": 3.322,
-   "max": 7.758
+   "median": 0.625,
+   "p90": 0.977,
+   "p99": 2.869,
+   "max": 7.623
   },
   "ghidra_latency_ms": {
    "n": 1000,
@@ -2586,7 +2594,8 @@
     "ghidra_external_block": 0,
     "fd_text": 112300,
     "fd_states": {
-     "ok": 112712
+     "ok": 112695,
+     "likely-withdrawn": 17
     },
     "ghidra_status": {
      "text": 44851,
@@ -2601,18 +2610,18 @@
    "counters": {
     "functions": 44465,
     "fd": {
-     "lines": 1681240,
-     "tokens": 12534410,
+     "lines": 1682763,
+     "tokens": 12527963,
      "goto": 12217,
-     "casts": 671226,
+     "casts": 666194,
      "unknown": 16,
-     "clobbered": 1926,
+     "clobbered": 2218,
      "vcall_generic": 5944,
      "vcall_class": 1131,
      "indirect_jump": 79,
-     "undef": 95,
-     "unset": 4949,
-     "likely_marks": 14404,
+     "undef": 97,
+     "unset": 4999,
+     "likely_marks": 14512,
      "raw_pointer_calls": 964,
      "named_pointer_calls": 3963
     },
@@ -2638,17 +2647,17 @@
     "fd_functions_with": {
      "lines": 44465,
      "tokens": 44465,
-     "casts": 36746,
-     "unset": 2125,
-     "likely_marks": 7530,
+     "casts": 35789,
+     "unset": 2147,
+     "likely_marks": 7599,
      "vcall_class": 802,
      "goto": 3016,
      "vcall_generic": 2653,
-     "clobbered": 787,
+     "clobbered": 1040,
      "indirect_jump": 71,
      "raw_pointer_calls": 384,
      "named_pointer_calls": 3148,
-     "undef": 88,
+     "undef": 90,
      "unknown": 5
     },
     "ghidra_functions_with": {
@@ -2745,46 +2754,47 @@
   ],
   "fd_runs": [
    {
-    "wall_s": 26.202,
+    "wall_s": 27.705,
     "exit": 0,
     "loadavg": [
-     "4.36",
-     "2.67",
-     "2.24"
+     "3.16",
+     "2.54",
+     "4.31"
     ],
-    "cpu_s": 130.955,
-    "memory_peak_mb": 2570.5,
-    "anon_peak_mb": 903.0
+    "cpu_s": 134.508,
+    "memory_peak_mb": 2486.6,
+    "anon_peak_mb": 883.5
    }
   ],
   "fd_phases_s": {
-   "load": 0.026,
-   "discover": 1.124,
-   "schedule": 0.054,
-   "names": 0.101,
-   "statics": 0.232,
-   "classes": 0.686,
-   "functions": 17.728,
-   "demand": 4.515,
-   "unify": 0.462,
+   "load": 0.022,
+   "discover": 1.063,
+   "schedule": 0.048,
+   "names": 0.107,
+   "statics": 0.213,
+   "classes": 0.731,
+   "functions": 18.345,
+   "demand": 4.711,
+   "unify": 0.452,
    "finish": 0.005,
-   "total": 20.419
+   "total": 20.985
   },
   "fd_bench": {
    "functions": 137813,
    "states": {
-    "ok": 137813,
+    "ok": 137803,
     "size-cutoff": 0,
     "verify-failed": 0,
-    "internal-error": 0
+    "internal-error": 0,
+    "likely-withdrawn": 10
    },
-   "peak_rss_mb": 1023,
-   "cpu_s": 105.37,
+   "peak_rss_mb": 1115,
+   "cpu_s": 108.07,
    "c_gotos": 167923,
    "class_types": {
     "vcalls": 53637,
-    "printed_class": 6819,
-    "printed_generic": 30968,
+    "printed_class": 6818,
+    "printed_generic": 30966,
     "printed_resolved": 0,
     "this_typed": 49394
    },
@@ -2796,16 +2806,16 @@
   },
   "fd_first": {
    "address": "0x1413b7590",
-   "oneshot_s": 2.936,
+   "oneshot_s": 2.599,
    "oneshot_exact": false,
-   "serve_first_s": 22.591
+   "serve_first_s": 22.052
   },
   "fd_latency_ms": {
    "n": 1000,
-   "median": 1.281,
-   "p90": 2.458,
-   "p99": 9.08,
-   "max": 22.461
+   "median": 1.208,
+   "p90": 2.227,
+   "p99": 7.711,
+   "max": 16.393
   },
   "compare": null,
   "ghidra_variants": {}

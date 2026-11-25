@@ -945,7 +945,7 @@ fn selection(session: &Session, args: &Args) -> Option<Vec<FuncId>> {
 /// One line on standard error summing up a run, and the exit code it deserves.
 fn run_summary(stats: &RunStats) -> ExitCode {
     eprintln!(
-        "fast-decomp: {} functions in {:.2} s ({:.0} functions/s), {} bytes written, peak RSS {}; {} internal errors, {} verify failures, {} size cut-offs",
+        "fast-decomp: {} functions in {:.2} s ({:.0} functions/s), {} bytes written, peak RSS {}; {} internal errors, {} verify failures, {} size cut-offs, {} with likely facts withdrawn",
         stats.functions,
         stats.total().as_secs_f64(),
         stats.functions_per_second(),
@@ -953,7 +953,8 @@ fn run_summary(stats: &RunStats) -> ExitCode {
         stats.peak_rss.map_or_else(|| "unknown".to_string(), |rss| format!("{:.0} MB", rss as f64 / 1e6)),
         stats.internal_errors(),
         stats.verify_failures(),
-        stats.states[State::SizeCutoff as usize]
+        stats.states[State::SizeCutoff as usize],
+        stats.states[State::LikelyWithdrawn as usize]
     );
     if stats.internal_errors() + stats.verify_failures() > 0 {
         ExitCode::from(EXIT_FAILURES)
@@ -1264,18 +1265,21 @@ fn cmd_selfcheck(args: &Args) -> Result<ExitCode, Failure> {
         .map_err(|e| Failure { message: e.to_string(), code: EXIT_FAILURES })?;
     let mut text = String::new();
     for (va, name, state, diags) in &sink.failed {
-        text.push_str(&format!("FAIL {va} {name}: {}\n", state.name()));
+        // A text printed from the proven facts passed every check: listed, not failed.
+        let label = if *state == State::LikelyWithdrawn { "WITHDRAWN" } else { "FAIL" };
+        text.push_str(&format!("{label} {va} {name}: {}\n", state.name()));
         for d in diags {
             text.push_str(&format!("    {d}\n"));
         }
     }
     let failures = stats.internal_errors() + stats.verify_failures();
     text.push_str(&format!(
-        "selfcheck {}: {} functions checked ({} machine instructions), {} passed, {} verify failures, {} internal errors, {} size cut-offs; {:.2} s\n",
+        "selfcheck {}: {} functions checked ({} machine instructions), {} passed ({} with likely facts withdrawn), {} verify failures, {} internal errors, {} size cut-offs; {:.2} s\n",
         args.file,
         stats.functions,
         stats.machine_insts,
-        stats.states[State::Ok as usize],
+        stats.states[State::Ok as usize] + stats.states[State::LikelyWithdrawn as usize],
+        stats.states[State::LikelyWithdrawn as usize],
         stats.verify_failures(),
         stats.internal_errors(),
         stats.states[State::SizeCutoff as usize],

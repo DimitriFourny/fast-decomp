@@ -261,7 +261,7 @@ value at entry, so when the entry block is entered again it keeps its own variab
 
 | Field | Meaning |
 | --- | --- |
-| `params: Option<&[ParamFact]>` | the parameter list in order: `loc` (`Reg(r)`: the function's `EntryReg r`; `Stack(off)`: the frame location at `entry sp + off`), `ty`, `name` (else `a<n>`), `likely`. `None`: the ABI's argument registers the text reads, in ABI order, named after the register. A `ty` of `Int { bits }` or `Bits(bits)` narrower than the register (8, 16 or 32 bits) declares the parameter with that width when the text reads at most those low bits of the register (only `trunc`/`extract` within them); otherwise the register's width stays |
+| `params: Option<&[ParamFact]>` | the parameter list in order: `loc` (`Reg(r)`: the function's `EntryReg r`; `Stack(off)`: the frame location at `entry sp + off`, a scalar at least as wide as `ty` says, section 6 "Stack parameters"), `ty`, `name` (else `a<n>`), `likely`. `None`: the ABI's argument registers the text reads, in ABI order, named after the register. A `ty` of `Int { bits }` or `Bits(bits)` narrower than the register (8, 16 or 32 bits) declares the parameter with that width when the text reads at most those low bits of the register (only `trunc`/`extract` within them); otherwise the register's width stays |
 | `variadic: bool` | the function takes further arguments after `params`: `, ...` closes the signature (`/* ... */` when there is no fixed parameter: C before C23 has no prototype for that) |
 | `result: Option<ResultFact>` | which registers of the `Return` snapshot are the result (`regs`, empty = `void`), `ty`, `bits`, `likely`. A `ty` of `Int`/`Bits` narrower than the register (8, 16, 32), or `Float` with `bits` 32/64 in a 128-bit register, declares the result with that width (`uint8_t f(..)`, `double f(..)`): every `return` gives the low part (section 6, "Narrow values"). `None`: the shown candidate registers decide: none → `void`, one → that register's type, several → `__regs_t` with `return __regs(/*rax*/ a, /*rdx*/ b);` |
 | `calls: &[CallFact]` (sorted by `call`) | per `Call`/`TailCall`: `args` (values in order: snapshot operands or any dominating value, e.g. a stack argument), `results` (primary first; empty: the callee returns nothing, a tail call prints `f(..); return;`), `likely`; `unset` (`UnsetArg { position, loc }`: an argument whose value was not found, inserted before the `args` value of index `position`, printed `__unset(rcx)` / `__unset(stack_m10)`; it is no snapshot entry); `removable_stores` (prepared stack-argument stores whose values `args` passes and that nothing else reads: left out of the text); `narrow` (`(register, bits)`: the callee reads only the low 8, 16, 32 or, of a vector register, 64 bits: the argument prints as the low part of its value, section 6). Without a fact the call prints its snapshot: `f(/*rdi*/ a, /*rsi*/ b)` |
@@ -391,6 +391,26 @@ one C integer width is a scalar named by its offset (`local_18` below the entry 
 `shadow_space`; the latter are marked `// in the caller's frame`). Its address prints as
 `&local_18`. Naming frame locations as C variables relies on premise P6.
 
+**Stack parameters** (`lower::param_slots`, `build.rs` `param_load`). An incoming stack
+parameter is a C parameter, and C has no array parameters (an array's name would read as its
+address): each is one scalar object, never part of another, declared in the signature with the
+unsigned type of its size. Its size covers the parameter fact's width and every load and store of
+the function inside the parameter's stack word (a byte read of an `int` slot makes it 4 bytes
+wide), rounded up to 1, 2, 4 or 8 bytes. A load inside parameters becomes their values: the
+whole (`a8`), a part (`(uint8_t)a8`, `(uint16_t)(a8 >> 16)`), or the concatenation of two for a
+load that spans them (a 16-byte copy of two parameters: `((uint128_t)a8 << 64) | a7`). In the AST
+the parts are loads of the whole parameter slot followed by a shift and a truncation, which read
+exactly the bytes the load reads when it reads them: a parameter's variable is its stack slot, as
+C passes it. Stores and addresses inside a parameter go through its address (`a8 = v` for a
+whole store, `*(uint8_t *)((uint8_t *)&a8 + 1) = v`, `bump(&a7)`). An access the parameters
+cannot express (a store that spans two of them, a load that reaches past the last one: `bun`'s
+16-byte copies) leaves the parameters it touches as plain frame locations in the caller's frame
+(`stack_arg_<n>`, accessed as memory): the signature still declares them, unused. Until this rule a parameter
+narrower than its word was declared `uint64_t a8` while a byte read made its object a byte array,
+printed `*(uint8_t *)a8`: a load through the parameter's value (46 parameters in 24 functions of
+a stripped `sqlite-gcc-O2` export, 157 in 101 of `sqlite-pe-O2.exe`, 35 in 25 of
+`lua-pe-O2.exe`; none now).
+
 ## 7. Verification
 
 - **AST vs IR (`check_ast`, `AstChecker`).** Lowers the function, then for each seed runs
@@ -404,6 +424,70 @@ one C integer width is a scalar named by its offset (`local_18` below the entry 
   the interpreter memory's lazy pages, IR.md section 7). `AstInterp` executes `goto` into nested
   statements by resuming along the path to the label. This checks out-of-SSA copies, inlining
   across effects and the mapping of the region tree; it does not check the printer.
+- **Frame objects (`check_frame`, part of `check_ast`).** The interpreters see one stack; the
+  printed C has one variable per frame object. So the tree is checked for what C would do
+  differently: every load and store whose address is a frame address stays inside the object
+  that holds its first byte, and a stack parameter's object is a scalar of a C integer size.
+  (The old stack parameter printing failed it; the AST itself was right, the printer read the
+  object as an array.)
+- **Likely facts (`check_likely`, part of `AstChecker::check`).** A `likely` fact may change names,
+  types and the shape of a declaration, never the computation the text shows. The function is
+  classified twice: with its facts, and with the `likely` ones taken back (a `likely` result,
+  `void` or a register of some width, returns the first integer and the first vector result
+  registers whole; a call whose argument list is `likely` shows every argument register of its
+  snapshot, its proven narrowings kept; on Win64 one register per position, the one the list
+  shows when it shows one). A pure
+  operation or load that is no copy and no constant, needed in the second presentation and not
+  in the first, is *hidden*; a hidden load and the address computed only for it are allowed
+  (premise P7: an unused load may be dropped). A hidden computation computed from another hidden
+  one (through copies and block parameters: a chain or a loop) fails the check; one operation
+  alone on values the text prints is an instruction's second output (INTERFACE.md section 5).
+  Tests that hand the lowering random facts (`tests/fuzz.rs`) turn it off
+  (`AstChecker::check_likely`): those facts hide computation on purpose. Cost: one more
+  classification per function in `--verify` and `selfcheck` only (measured in PIPELINE.md).
+  What it found, every case fixed in the analysis: `likely` argument lists that left out a
+  computed argument merged with a leftover or handed to two calls (INTERFACE.md section 3, the
+  prepared prefix), a callee's incomplete list leaving out a computed extra argument, a pure
+  intrinsic's result (`pshufb`) that the presentation's marking took for used, a Win64 virtual
+  call whose implementations take an integer where the call sets a `float`, an `__int128`
+  returned in `xmm0` beside its high half in `rax`, the `rax`/`xmm0` tie, a `likely` narrow
+  result width over a register whose other bits hold a computation, and, before the second
+  rule of return demand, `clamp_sum<double>`'s sum. Not compared: a value an unknown callee
+  takes in a register that is no argument register (MSVC's guard dispatch target in `rax`), and
+  a second result register (`rdx` of a pair): the presentation has no place for them.
+- **Likely facts on every text (`check_likely_lowered`, `fd-pipeline`'s worker).** The same
+  property, checked on every function of every run (not only under `--verify`), on the lowering
+  just printed: the presentation without the likely decisions prints beyond it only what it reads
+  beyond it, the snapshot entries of likely calls and of the returns (a likely result) that only
+  it shows and the operands of the stack-argument stores a likely list removes; from those, back
+  through operands and block parameters to the values the lowering needed, the computations met
+  are the hidden set, judged as above. When it fails, the likely decisions whose entries reach
+  what is hidden (per call, and the result) are taken back (`with_withdrawn_facts`: those calls
+  pass their argument registers, the result is the first integer and vector result registers),
+  the function is printed again with state `likely-withdrawn` and a warning naming what was hidden
+  and what was taken back; should that text still hide something, every likely decision is
+  taken back (`with_proven_facts`), and that text has no likely fact left. Under `--verify` the
+  AST checker then runs `check_likely` (the reference) on the facts the text was printed from:
+  a computation the lowered check missed would fail there. `tests/fuzz.rs` checks on random
+  facts that the lowered check fails wherever the reference does and that the reference passes
+  after the withdrawal it names (1,500 emissions, 72 withdrawals). A call of a callee whose list
+  is incomplete (`CallFact::open`: "at least these") counts as a decision too: its text prints the
+  callee's parameters only. Cost: 1.8 % of the function phase's thread time on `sqlite-gcc-O2` and
+  1.5 % on Godot (`text.likely` in `bench --profile`), no allocation in the steady state. On the
+  corpus (`selfcheck_all.sh`, 651,911 functions) it takes decisions back in 374 functions: in 349
+  argument lists (mostly calls of a callee whose list is incomplete, holding a computation the
+  callee may read: bun's float-to-integer conversions before Zig calls, loop counters left in
+  `r9` before a variadic call), in 26 the result (Zig's two-word results); never every decision
+  (the second step) on the corpus. The texts are noisier there (every argument register of such
+  a call), not wrong.
+- **Stack parameters, compiled (`fd-pipeline/tests/stack_params.rs`).** The functions of
+  `tests/fixtures/stack_params.c` (nine parameters of mixed widths; a byte and an int read of one
+  slot; a parameter's address passed to a callee and a parameter written; a structure passed by
+  value; two parameters copied by one 16-byte move; register parameters the function does not read
+  before its stack ones) are decompiled from System V builds (host
+  `cc`, `-O2` and `-O0`) and committed Win64 builds (zig), compiled with `gcc` and run against
+  the source compiled natively on 200 argument sets. Fails on the old printing (it dereferences
+  the parameters).
 - **Compiled C (`tests/compile.rs`, seed of V5).** Every scalar integer op, comparison, width
   change, flag helper and `select` at widths 1, 8, 9, 16, 17, 32, 33, 64, 127, 128, with variable
   and constant operands, once on plain inputs and once on a first operand computed at its width
@@ -544,3 +628,10 @@ stripped images, `__unset` arguments of guessed lists, pointer fields declared a
   interface's `likely` width.
 - Assignments of variables nothing reads are left out only when no value of the variable is
   read anywhere; one dead assignment of a variable shared with live values stays.
+- Frame objects are separate C variables (premise P6), but a pointer to one that escapes may be
+  used by the callee to reach the next one (premise P8(c)): a structure built field by field on
+  the stack and passed by address prints as `local_18 = a7; local_10 = a8; f(&local_18);`, which
+  compiled C would not lay out contiguously. `check_frame` sees only accesses through a frame
+  address, not those of a callee. Found while writing the stack parameter fixture
+  (`struct Pair pair = {g, h}; pair_sum(&pair)` at gcc `-O2`); not fixed: the fix (one object
+  for what an escaped address may reach) changes the layout of most frames with an escape.

@@ -628,6 +628,7 @@ fn facts_and_names() {
             args: &[string, Inst::from_u32(0)],
             results: &[R0],
             likely: false,
+            open: false,
             unset: &[],
             removable_stores: &[],
             narrow: &[],
@@ -639,6 +640,7 @@ fn facts_and_names() {
             args: &[sum],
             results: &[R0],
             likely: true,
+            open: false,
             unset: &[],
             removable_stores: &[],
             narrow: &[],
@@ -1145,6 +1147,7 @@ fn variadic_narrow_unset_and_prepared_stores() {
         args: &[Inst::from_u32(1), value],
         results: &[R0],
         likely: false,
+        open: false,
         unset: &unset,
         removable_stores: &stores,
         narrow: &[],
@@ -1211,6 +1214,7 @@ fn narrow_arguments_results_and_variables() {
             args: &[Inst::from_u32(0)],
             results: &[R0],
             likely: false,
+            open: false,
             unset: &[],
             removable_stores: &[],
             narrow: &[],
@@ -1222,6 +1226,7 @@ fn narrow_arguments_results_and_variables() {
             args: &[Inst::from_u32(4), Inst::from_u32(7)],
             results: &[R0],
             likely: false,
+            open: false,
             unset: &[],
             removable_stores: &[],
             narrow: &[(R2, 8)],
@@ -1284,6 +1289,7 @@ fn a_call_is_not_inlined_next_to_a_load_in_a_narrowed_argument() {
         args,
         results: &[R0],
         likely: false,
+        open: false,
         unset: &[],
         removable_stores: &[],
         narrow,
@@ -1429,6 +1435,7 @@ fn virtual_calls_print_through_the_class_or_generically() {
         args: &[],
         results: &[R0],
         likely: true,
+        open: false,
         unset: &[],
         removable_stores: &[],
         narrow: &[],
@@ -1614,4 +1621,74 @@ b4:
     assert!(text.contains("mode != 9"), "{text}");
     let mut out = String::new();
     assert!(!enums[1].spell(2, &mut out) && !enums[1].spell(0x8000_0000, &mut out) && out.is_empty());
+}
+
+/// A `likely` fact never changes the computation the text shows (`check_likely`): a `likely`
+/// void that hides a sum computed in a loop for the result fails the check; the same function
+/// printed with its result passes, and so does a `likely` void whose result register holds only
+/// a leftover.
+#[test]
+fn a_likely_void_may_not_hide_a_computation() {
+    use fd_emit::{LikelyScratch, NoNames, ResultFact, check_likely};
+    let sum = r#"func @0x1100 isa=test form=ssa {
+b0:
+  v0:64 = entryreg r1
+  v1:64 = const 0
+  jump b1(v1, v1)
+b1(v2:64, v3:64):
+  v4:1 = ult v2, v0
+  branch v4, b2, b3
+b2:
+  v5:64 = add v3, v2
+  v6:64 = const 1
+  v7:64 = add v2, v6
+  jump b1(v7, v5)
+b3:
+  return [r0=v3]
+}"#;
+    let prepared = support::prepare(support::parse(sum));
+    let void =
+        Facts { result: Some(ResultFact { regs: &[], ty: None, bits: 0, likely: true }), ..Facts::default() };
+    let input = prepared.input(&fd_ir::test_isa::ABI, &void, &NoNames, EmitOptions::default());
+    let error = check_likely(&input, &mut LikelyScratch::default()).expect_err("the sum is hidden");
+    assert!(error.contains("add"), "{error}");
+    // The check on the lowering just printed says the same, names the result, and the text
+    // printed with the result taken back shows the sum and passes.
+    let mut scratch = fd_emit::EmitScratch::new();
+    let mut text = String::new();
+    fd_emit::emit(&input, &mut text, &mut scratch);
+    let mut likely = LikelyScratch::default();
+    let error = fd_emit::check_likely_lowered(&input, &scratch, &mut likely).expect_err("the sum is hidden");
+    assert!(error.contains("add"), "{error}");
+    let (calls, result) = fd_emit::withdrawn(&likely);
+    assert!(result && calls.iter().all(|&c| !c));
+    let calls = calls.to_vec();
+    let mut withdrawn = String::new();
+    fd_emit::with_withdrawn_facts(&input, &mut likely, (&calls, true), |input| {
+        fd_emit::emit(input, &mut withdrawn, &mut scratch);
+        fd_emit::check_likely_lowered(input, &scratch, &mut LikelyScratch::default())
+            .expect("nothing hidden");
+    });
+    assert!(withdrawn.contains("v2 + v1") && !text.contains("v2 + v1"), "{text}\n---\n{withdrawn}");
+    let value = Facts {
+        result: Some(ResultFact { regs: &[R0], ty: None, bits: 0, likely: true }),
+        ..Facts::default()
+    };
+    let input = prepared.input(&fd_ir::test_isa::ABI, &value, &NoNames, EmitOptions::default());
+    check_likely(&input, &mut LikelyScratch::default()).expect("the sum is printed");
+    let leftover = r#"func @0x1200 isa=test form=ssa {
+b0:
+  v0:64 = entryreg r1
+  v1:64 = entryreg r0
+  v2:64 = const 8
+  store v0, v2
+  return [r0=v1]
+}"#;
+    let prepared = support::prepare(support::parse(leftover));
+    let input = prepared.input(&fd_ir::test_isa::ABI, &void, &NoNames, EmitOptions::default());
+    check_likely(&input, &mut LikelyScratch::default()).expect("nothing is hidden");
+    let mut scratch = fd_emit::EmitScratch::new();
+    fd_emit::emit(&input, &mut String::new(), &mut scratch);
+    fd_emit::check_likely_lowered(&input, &scratch, &mut LikelyScratch::default())
+        .expect("nothing is hidden");
 }

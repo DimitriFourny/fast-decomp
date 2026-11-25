@@ -734,7 +734,7 @@ pub(crate) fn write_interface(
         out.push_str(if i.params.is_empty() { "..." } else { ", ..." });
     }
     out.push_str(")  [parameters ");
-    out.push_str(i.params_evidence.name());
+    params_status(out, i);
     out.push_str("; result ");
     out.push_str(if result.kind == ResultKind::Unknown { "undecided" } else { result.evidence.name() });
     out.push_str(if result.forwarded { ", forwarded from a callee" } else { "" });
@@ -767,6 +767,48 @@ pub(crate) fn write_interface(
         let _ = write!(out, "; {} bytes of stack arguments", s.stack_bytes);
     }
     out.push('\n');
+}
+
+/// The status of a printed parameter list (INTERFACE.md section 3, "The status of the list"):
+/// `proven` (every parameter is read, and the summary reads no other argument register), `likely`
+/// (some parameter is a heuristic), and `at least these (...)` when the summary reads argument
+/// registers the list leaves out, with where they go.
+pub(crate) fn params_status(out: &mut String, i: &fd_analysis::interface::Interface) {
+    use fd_analysis::interface::{
+        EXTRA_CALL, EXTRA_INDIRECT_CALL, EXTRA_JUMP, EXTRA_OTHER, EXTRA_TAIL_CALL, Evidence,
+    };
+    if i.params_extra.is_empty() {
+        out.push_str(i.params_evidence.name());
+        return;
+    }
+    if i.params_evidence == Evidence::Likely {
+        out.push_str("likely, ");
+    }
+    out.push_str("at least these (");
+    let why = i.params_extra_why;
+    let mut first = true;
+    for (bit, what) in [
+        (EXTRA_INDIRECT_CALL, "an indirect call"),
+        (EXTRA_CALL, "a call without a summary"),
+        (EXTRA_TAIL_CALL, "a tail call"),
+        (EXTRA_JUMP, "an unresolved jump"),
+        (EXTRA_OTHER, "code the analysis does not follow"),
+    ] {
+        if why & bit != 0 {
+            if !std::mem::replace(&mut first, false) {
+                out.push_str(" or ");
+            }
+            out.push_str(what);
+        }
+    }
+    out.push_str(" may also read ");
+    for (n, reg) in i.params_extra.iter().enumerate() {
+        if n > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(fd_x86::ISA.reg_name(reg));
+    }
+    out.push(')');
 }
 
 #[cfg(test)]

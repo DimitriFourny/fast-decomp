@@ -124,13 +124,20 @@ impl ImportSpecs {
         let &(name, reads, clobbers, noreturn) = helper;
         let start = self.reads.len() as u32;
         self.reads.extend_from_slice(reads);
+        // The argument registers it reads are its parameters (the cookie in `rcx`): a call shows
+        // the value passed there.
+        let params_start = self.params.len() as u32;
+        for &reg in reads.iter().filter(|r| abi.int_args.contains(r)) {
+            self.params.push(ProtoParam { loc: Loc::Reg(reg), bits: 64, class: ValueClass::Int, name: "" });
+        }
+        let params = (params_start, self.params.len() as u32 - params_start);
         let mut clobbers = RegSet::from_regs(clobbers).union(STATUS_FLAG_SET);
         if noreturn {
             clobbers = abi.call_clobbers;
         }
         ImportSpec {
             name,
-            params: (self.params.len() as u32, 0),
+            params,
             reads: (start, reads.len() as u32),
             read_set: RegSet::from_regs(reads),
             writes: RegSet::EMPTY,
@@ -590,10 +597,15 @@ impl<'a> Resolver<'a> {
         match memo {
             Memo::Import(import) => self.imports.get(import).map_or(Target::Unknown, Target::Import),
             Memo::Helper(id) => self.imports.helper_of(id).map_or(Target::Unknown, Target::Import),
-            Memo::Function(id) => match self.callees.and_then(|c| c.summaries[id.index()].get()) {
-                Some(summary) => Target::Function(id, summary),
-                None => Target::Unknown,
-            },
+            Memo::Function(id) => {
+                match self.callees.and_then(|c| match c.overrides.binary_search_by_key(&id, |o| o.0) {
+                    Ok(at) => Some(&c.overrides[at].1),
+                    Err(_) => c.summaries[id.index()].get(),
+                }) {
+                    Some(summary) => Target::Function(id, summary),
+                    None => Target::Unknown,
+                }
+            }
             Memo::Opaque(at) => match self.buffers.opaque.get(at as usize) {
                 Some((_, summary, start, len)) => {
                     let reads = self.buffers.pool.get(*start as usize..(start + len) as usize).unwrap_or(&[]);

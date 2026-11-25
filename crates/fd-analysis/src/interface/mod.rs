@@ -73,6 +73,9 @@ pub struct ParamShape {
     /// Variadic (System V): the function reads the vector argument registers only when `al` is
     /// not zero (its `va_start` saves them under that test, and nothing else uses them).
     pub al_guarded: bool,
+    /// Argument slots the summary reads that the list leaves out (passed on unchanged to code
+    /// without a summary): the list is "at least these" (`Interface::params_extra`).
+    pub extra: u16,
 }
 
 impl ParamShape {
@@ -355,8 +358,14 @@ pub struct InterfaceContext<'a> {
     /// The registers the function's register-form IR may write ([`written_registers`]); a
     /// register outside it holds its entry value everywhere. `None`: not known.
     pub written: Option<RegSet>,
-    /// What the callers do with the result (a second pass over the program supplies it).
-    pub result_demand: ResultDemand,
+    /// What the callers do with the result registers (a second pass over the program supplies
+    /// it).
+    pub result_demand: ResultDemands,
+    /// Argument slots (`ParamShape` numbering) that every direct caller sets for the function
+    /// although the function only passes them on to code without a summary (a second pass over
+    /// the program supplies it): `likely` parameters (INTERFACE.md section 3, "Passed-on
+    /// parameters").
+    pub extra_params: u16,
     /// Run [`check_summary`] on the function as the summary describes it (after the call
     /// snapshots are narrowed, before the returns are); the result is `Interface::check`.
     pub verify: bool,
@@ -442,6 +451,40 @@ pub struct CallArgs {
     pub likely_use: RegSet,
     /// The call's result flows to this function's own result (`return f(...)`, a tail call).
     pub forwards_result: bool,
+    /// What the function does with each of the callee's possible result registers (the ABI's
+    /// first integer and first vector result register, in that order), whatever the callee's
+    /// printed result is: return demand reads these, so that a caller that reads `xmm0` after
+    /// a call is a use of the callee's `double` even when the callee prints `rax`.
+    pub result_use: [ResultUse; 2],
+    /// Argument slots the callee reads beyond its printed parameters (its list is "at least
+    /// these") that this call sets for it: a value defined only for this call (a constant, or a
+    /// value whose only use is this snapshot). Printed as `likely` arguments; return demand's
+    /// second pass makes such a slot a parameter of the callee when every direct call sets it.
+    pub extra_passed: u16,
+    /// Of the same slots, those the call holds a constant in that `extra_passed` cannot place
+    /// after a change of the register (the caller's own `xor ecx, ecx` before its first call
+    /// looks like this, and so does a constant still there from `rep stos`). Return demand
+    /// counts such a call as setting the slot when another direct call sets it.
+    pub extra_constant: u16,
+    /// The callee's list is "at least these" (`ParamShape::extra`): it may read argument
+    /// registers this call does not print.
+    pub open: bool,
+}
+
+/// What a caller does with one result register of a callee after the call, strongest last.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
+pub enum ResultUse {
+    /// Nothing reads it.
+    #[default]
+    None,
+    /// Returned unchanged (in the same register), or a tail call: the caller's callers decide.
+    Forwarded,
+    /// Something may read it, but no instruction of the caller computes with it: a `likely`
+    /// argument, or a snapshot entry of a call whose callee may read it (premise P1: an unknown
+    /// callee reads every argument register).
+    Likely,
+    /// Computed with, stored, tested, passed as a proven argument.
+    Semantic,
 }
 
 /// The function's result as printed.
@@ -452,6 +495,17 @@ pub struct FuncResult {
     pub from_prototype: bool,
     /// Return demand changed the decision (`InterfaceContext::result_demand`).
     pub by_demand: bool,
+    /// The other first result register (`xmm0` beside `rax`, or the reverse), printed too: it
+    /// holds a value computed for the result (presentation only; the summary's shape names one).
+    pub also: Option<RegId>,
+}
+
+/// Return demand of the ABI's first integer and first vector result register (INTERFACE.md,
+/// section 5).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct ResultDemands {
+    pub int: ResultDemand,
+    pub vec: ResultDemand,
 }
 
 /// What the callers do with a function's result register (INTERFACE.md, "Return demand"): known
@@ -470,6 +524,18 @@ pub enum ResultDemand {
     UsedProven,
 }
 
+/// `Interface::params_extra_why`: an indirect call.
+pub const EXTRA_INDIRECT_CALL: u8 = 1;
+/// A direct call of a function without a summary (in the caller's own call-graph cycle, an
+/// import without a prototype).
+pub const EXTRA_CALL: u8 = 2;
+/// A tail call (through a pointer, or of code without a summary).
+pub const EXTRA_TAIL_CALL: u8 = 4;
+/// An unresolved jump.
+pub const EXTRA_JUMP: u8 = 8;
+/// Anything else (through a merge the analysis does not follow).
+pub const EXTRA_OTHER: u8 = 16;
+
 /// Everything the presentation knows about one function. Reused across functions.
 #[derive(Clone, Debug, Default)]
 pub struct Interface {
@@ -480,6 +546,12 @@ pub struct Interface {
     /// Evidence for the parameter list as a whole: proven when no parameter is `likely` and no
     /// register the function reads could be a parameter the rules did not prove or exclude.
     pub params_evidence: Evidence,
+    /// The argument registers the summary reads that the list leaves out (not a variadic
+    /// function's): the list is complete only when this is empty. They reach code without a
+    /// summary unchanged (`params_extra_why`).
+    pub params_extra: RegSet,
+    /// Where the registers of `params_extra` go: `EXTRA_*` bits.
+    pub params_extra_why: u8,
     pub result: FuncResult,
     /// By instruction id (the order of the walk over the blocks).
     pub calls: Vec<CallArgs>,
@@ -500,6 +572,8 @@ impl Interface {
         self.variadic = false;
         self.al_guarded = false;
         self.params_evidence = Evidence::Proven;
+        self.params_extra = RegSet::EMPTY;
+        self.params_extra_why = 0;
         self.result = FuncResult::default();
         self.calls.clear();
         self.args.clear();

@@ -34,7 +34,7 @@ use fd_ir::{Inst, RegId};
 
 /// Per call: the call, its ranges in `args`, `results`, `unset`, `stores` and `narrow`, likely,
 /// and what it is as a virtual call.
-type CallRanges = (Inst, [(u32, u32); 5], bool, Option<VcallFact>, Option<u32>);
+type CallRanges = (Inst, [(u32, u32); 5], [bool; 2], Option<VcallFact>, Option<u32>);
 
 /// Per structure: its name's range in `names`, its fields' range in `fields`, its class, and
 /// the spelling of a pointer to it when it is no structure (a project's `const char *`).
@@ -89,6 +89,9 @@ pub(crate) struct FactBuffers {
     stores: Vec<Inst>,
     narrow: Vec<(RegId, u16)>,
     variadic: bool,
+    /// The parameter list's status: its evidence, the argument registers the summary reads that
+    /// it leaves out, and where they go (`Interface::params_extra_why`).
+    params_status: (Evidence, fd_ir::RegSet, u8),
     result: Vec<RegId>,
     result_fact: Option<(bool, Option<TypeHint>, u16)>,
     values: Vec<ValueFact<'static>>,
@@ -167,6 +170,11 @@ pub(crate) struct PrintedParam<'a> {
 
 impl FactBuffers {
     /// The parameters of the last function filled, as the text declares them.
+    /// See `params_status`.
+    pub(crate) fn params_status(&self) -> (Evidence, fd_ir::RegSet, u8) {
+        self.params_status
+    }
+
     pub(crate) fn printed_params(&self) -> impl Iterator<Item = PrintedParam<'_>> {
         self.params.iter().zip(&self.param_names).map(|(p, &name)| PrintedParam {
             loc: p.loc,
@@ -234,8 +242,8 @@ impl FactBuffers {
             };
             let vt = types.params.get(i);
             let ty = match (p.class, p.loc) {
-                // An integer narrower than the 64-bit register: its own width.
-                (ValueClass::Int, Loc::Reg(_)) if matches!(p.bits, 8 | 16 | 32) => match vt {
+                // An integer narrower than the 64-bit register or stack word: its own width.
+                (ValueClass::Int, _) if matches!(p.bits, 8 | 16 | 32) => match vt {
                     Some(vt) if vt.kind == Kind::Int && vt.signed => {
                         Some(TypeHint::Int { bits: p.bits, signed: true })
                     }
@@ -266,6 +274,12 @@ impl FactBuffers {
         let shape = interface.result.shape;
         self.result.clear();
         self.result_fact = match (shape.kind, shape.reg) {
+            // Two registers computed for the result: `__regs_t`, no narrow type.
+            (ResultKind::Value, Some(reg)) if interface.result.also.is_some() => {
+                self.result.push(reg);
+                self.result.extend(interface.result.also);
+                Some((shape.evidence == Evidence::Likely, None, 0))
+            }
             (ResultKind::Value, Some(reg)) => {
                 self.result.push(reg);
                 let reg_bits = func.isa().reg(reg).map_or(64, |d| u32::from(d.bits));
@@ -297,6 +311,7 @@ impl FactBuffers {
             _ => None,
         };
         self.variadic = interface.variadic;
+        self.params_status = (interface.params_evidence, interface.params_extra, interface.params_extra_why);
         self.args.clear();
         self.results.clear();
         self.unset.clear();
@@ -346,7 +361,7 @@ impl FactBuffers {
                 (Some(target), Some(cx)) => cx.types.this_class(cx.index, target.0).map(|c| c.0),
                 _ => None,
             };
-            self.calls.push((call.call, ranges, likely, vcall, this_cast));
+            self.calls.push((call.call, ranges, [likely, call.open], vcall, this_cast));
         }
         self.copy_calls(copies);
         self.calls.sort_unstable_by_key(|c| c.0);
@@ -834,12 +849,13 @@ impl FactBuffers {
         fn range<T>(list: &[T], (start, len): (u32, u32)) -> &[T] {
             list.get(start as usize..(start + len) as usize).unwrap_or(&[])
         }
-        for &(call, [args, results, unset, stores, narrow], likely, vcall, this_cast) in &self.calls {
+        for &(call, [args, results, unset, stores, narrow], [likely, open], vcall, this_cast) in &self.calls {
             calls.push(CallFact {
                 call,
                 args: range(&self.args, args),
                 results: range(&self.results, results),
                 likely,
+                open,
                 unset: range(&self.unset, unset),
                 removable_stores: range(&self.stores, stores),
                 narrow: range(&self.narrow, narrow),

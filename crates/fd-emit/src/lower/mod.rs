@@ -174,6 +174,9 @@ pub struct LowerScratch {
     pub(crate) case_groups: Vec<(u64, u32, u32)>,
     pub(crate) value_stack: Vec<u64>,
     pub(crate) frame_uses: Vec<FrameUse>,
+    /// The incoming stack parameters, by offset: each is one C variable (`uint8_t a8`), never
+    /// part of another object (`ParamSlot`).
+    pub(crate) param_slots: Vec<ParamSlot>,
     pub(crate) var_votes: Vec<u8>,
     pub(crate) dead: Vec<crate::ast::StmtId>,
     /// Variables a narrowed argument or result reads as signed (through a sign extension the
@@ -201,6 +204,16 @@ pub(crate) struct Move {
 pub(crate) struct FrameUse {
     pub offset: i64,
     pub size: u32,
+}
+
+/// An incoming stack parameter as the text declares it: a scalar of `size` bytes at `offset`
+/// (`size` covers the parameter fact's width and every access of the function inside the
+/// parameter's stack word), named by parameter fact `param`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct ParamSlot {
+    pub offset: i64,
+    pub size: u32,
+    pub param: u32,
 }
 
 pub(crate) struct Lower<'a, 's> {
@@ -234,6 +247,7 @@ pub(crate) fn lower(input: &EmitInput<'_>, t: &mut LowerScratch, ast: &mut Ast, 
         stats,
     };
     let t = fd_core::phase!("emit.classify");
+    lower.param_slots();
     lower.site_operands();
     lower.classify();
     drop(t);
@@ -247,6 +261,65 @@ pub(crate) fn lower(input: &EmitInput<'_>, t: &mut LowerScratch, ast: &mut Ast, 
     let _t = fd_core::phase!("emit.finish");
     lower.prune_dead_assigns();
     lower.finish_vars();
+}
+
+/// The instructions of `input`'s function that compute something the text prints when it is
+/// presented with `facts` (classification only): needed pure operations and loads that are not
+/// rebuilt at their uses (constants, frame addresses) and are no copies (block parameters,
+/// extensions, truncations, insertions, extractions, concatenations). Sorted.
+pub(crate) fn printed_computation(
+    input: &EmitInput<'_>,
+    facts: Facts<'_>,
+    t: &mut LowerScratch,
+    ast: &mut Ast,
+    out: &mut Vec<Inst>,
+) {
+    ast.clear();
+    let mut stats = EmitStats::default();
+    let mut lower = Lower {
+        func: input.func,
+        cfg: input.cfg,
+        dom: input.dom,
+        regions: input.regions,
+        abi: input.abi,
+        facts,
+        opts: input.options,
+        t,
+        ast,
+        stats: &mut stats,
+    };
+    lower.param_slots();
+    lower.site_operands();
+    lower.classify();
+    out.clear();
+    let func = input.func;
+    for block in func.blocks() {
+        for inst in func.block_insts(block) {
+            let op = func.op(inst);
+            let computation = (op.is_pure() || op == Op::Load)
+                && !matches!(
+                    op,
+                    Op::Const
+                        | Op::ConstWide
+                        | Op::EntryReg
+                        | Op::Param
+                        | Op::Undef
+                        | Op::CallDef
+                        | Op::EffectDef
+                        | Op::Result
+                        | Op::ZExt
+                        | Op::SExt
+                        | Op::Trunc
+                        | Op::Extract
+                        | Op::Insert
+                        | Op::Concat
+                );
+            if computation && lower.t.flags[inst] & NEEDED != 0 && lower.t.class[inst] != Class::Leaf {
+                out.push(inst);
+            }
+        }
+    }
+    out.sort_unstable();
 }
 
 impl Lower<'_, '_> {
@@ -278,6 +351,105 @@ impl Lower<'_, '_> {
             Some(fact) => fact.results.first().copied(),
             None => self.abi.int_results.first().copied(),
         }
+    }
+
+    /// Fills `param_slots`: one scalar per stack parameter fact, as wide as the fact's type and
+    /// every load or store of the function inside the parameter's stack word (a byte read of an
+    /// `int` slot, the half of a 16-byte copy that falls in it), rounded up to a C integer
+    /// width. The text declares the parameter with that width and reads parts of it as parts of
+    /// its value, so a parameter is never an array (whose name C would read as its address).
+    fn param_slots(&mut self) {
+        let func = self.func;
+        let t = &mut *self.t;
+        t.param_slots.clear();
+        let Some(params) = self.facts.params else { return };
+        let word = i64::from(func.isa().ptr_bits / 8).max(1);
+        for (index, param) in params.iter().enumerate() {
+            let crate::ParamLoc::Stack(offset) = param.loc else { continue };
+            let declared = match param.ty {
+                Some(crate::TypeHint::Int { bits, .. } | crate::TypeHint::Bits(bits)) => {
+                    u32::from(bits).div_ceil(8)
+                }
+                Some(crate::TypeHint::Bool) => 1,
+                _ => word as u32,
+            };
+            t.param_slots.push(ParamSlot {
+                offset,
+                size: declared.clamp(1, word as u32),
+                param: index as u32,
+            });
+        }
+        if t.param_slots.is_empty() {
+            return;
+        }
+        t.param_slots.sort_unstable_by_key(|slot| slot.offset);
+        // Two facts at one offset, or overlapping words: only the first names the location.
+        t.param_slots.dedup_by(|b, a| b.offset < a.offset + word);
+        for block in func.blocks() {
+            for inst in func.block_insts(block) {
+                let (addr, ty) = match func.op(inst) {
+                    Op::Load => (func.args(inst)[0], func.ty(inst)),
+                    Op::Store => (func.args(inst)[0], func.ty(func.args(inst)[1])),
+                    _ => continue,
+                };
+                let (Some(start), Some(bytes)) = (frame_offset(func, self.abi, addr, 3), ty.bytes()) else {
+                    continue;
+                };
+                let end = start.saturating_add(i64::from(bytes));
+                for slot in t.param_slots.iter_mut() {
+                    if start < slot.offset + word && end > slot.offset {
+                        let extent = (end.min(slot.offset + word) - slot.offset) as u32;
+                        slot.size = slot.size.max(extent);
+                    }
+                }
+            }
+        }
+        for slot in t.param_slots.iter_mut() {
+            slot.size = slot.size.next_power_of_two().min(word as u32);
+        }
+        // An access the parameters cannot express (a store that spans two of them, a load that
+        // reaches past them) leaves the parameters it touches as plain frame locations in the
+        // caller's frame (`stack_arg_<n>`): the signature still declares them, the text reads and
+        // writes the memory there.
+        let slots = &mut t.param_slots;
+        for block in func.blocks() {
+            for inst in func.block_insts(block) {
+                let (addr, ty, store) = match func.op(inst) {
+                    Op::Load => (func.args(inst)[0], func.ty(inst), false),
+                    Op::Store => (func.args(inst)[0], func.ty(func.args(inst)[1]), true),
+                    _ => continue,
+                };
+                let (Some(start), Some(bytes)) = (frame_offset(func, self.abi, addr, 3), ty.bytes()) else {
+                    continue;
+                };
+                let end = start.saturating_add(i64::from(bytes));
+                let touched = |slot: &ParamSlot| start < slot.offset + word && end > slot.offset;
+                if !slots.iter().any(touched) {
+                    continue;
+                }
+                // Covered, without a gap, by the slots it touches; a store by one.
+                let mut at = start;
+                let mut count = 0;
+                for slot in slots.iter().filter(|slot| touched(slot)) {
+                    if slot.offset > at || at >= slot.offset + i64::from(slot.size) {
+                        break;
+                    }
+                    at = slot.offset + i64::from(slot.size);
+                    count += 1;
+                }
+                if at < end || (store && count > 1) {
+                    slots.retain(|slot| !touched(slot));
+                }
+            }
+        }
+    }
+
+    /// The parameter slot that holds the byte at `offset`.
+    pub(crate) fn param_slot_at(&self, offset: i64) -> Option<ParamSlot> {
+        let slots = &self.t.param_slots;
+        let index = slots.partition_point(|slot| slot.offset <= offset).checked_sub(1)?;
+        let slot = slots[index];
+        (offset < slot.offset + i64::from(slot.size)).then_some(slot)
     }
 
     /// Fills `operand_start` and `operands` for the site instructions in blocks.
@@ -349,6 +521,11 @@ impl Lower<'_, '_> {
     pub(crate) fn frame_offset(&self, value: Inst) -> Option<i64> {
         frame_offset(self.func, self.abi, value, 3)
     }
+}
+
+/// `value` as an offset from the stack pointer at entry ([`Lower::frame_offset`]).
+pub(crate) fn frame_offset_of(func: &Function, abi: &AbiDesc, value: Inst) -> Option<i64> {
+    frame_offset(func, abi, value, 3)
 }
 
 fn frame_offset(func: &Function, abi: &AbiDesc, value: Inst, fuel: u32) -> Option<i64> {

@@ -88,7 +88,7 @@ def dkind(ret):
     return 'i32', ty
 
 
-SIG = re.compile(r'^ \*   signature: (\S+) (\S+)\((.*)\)  \[parameters (\w+); result ([^\]]*)\]$', re.M)
+SIG = re.compile(r'^ \*   signature: (\S+) (\S+)\((.*)\)  \[parameters (.*?); result ([^\]]*)\]$', re.M)
 TITLE = re.compile(r'^/\* (\S+) @ (0x[0-9a-f]+)', re.M)
 
 
@@ -124,6 +124,9 @@ def main():
             continue
         rt, n, var = defs[base]
         dret, _dname, dparams, pev, rev = m.groups()
+        # `proven`, `likely`, `at least these (...)` (the summary reads registers the list leaves
+        # out), `likely, at least these (...)`.
+        pev = 'likely' if pev.startswith('likely') else ('at least' if pev.startswith('at least') else pev)
         ps = split_params(dparams)
         dn = len([p for p in ps if p != '...'])
         dvar = '...' in ps

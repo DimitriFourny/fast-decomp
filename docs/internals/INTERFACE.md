@@ -222,8 +222,54 @@ position, then stack):
 | an unused register below a used one of the same sequence (the ABI places the later one there) | proven when a proven one lies above it |
 | an argument register whose entry value reaches only `likely` arguments of other calls | **not printed**; the list is marked incomplete (`params_evidence = likely`). Measured on SQLite: printing these was wrong 9 times in 10 |
 | an incoming stack slot the function reads (`FrameInfo::inputs`), and the unused slots below it | proven |
+| with a stack parameter: every register position before it (Win64: the four positions; System V: the integer registers), unused where not read (without them the declaration numbered the first stack parameter as a register one: 2,551 functions of Godot, 388 of OpenTTD, 5 of SQLite's PE build) | proven |
 | width: an integer parameter used only through `trunc`/low `extract` is that wide; a vector one used as 32 or 64 bits is `float`/`double` | from the uses |
 | own prototype (global symbol named like a library function) | replaces the list (names, types) when consistent with the body; `likely` |
+| a register every direct caller sets for the function although the function only passes it on (`InterfaceContext::extra_params`, return demand's second pass; below) | likely |
+
+**The status of the list** (`params_evidence`, `params_extra`; the header's `[parameters ...]`,
+`decompile --json`'s `signature.params_list`):
+
+- `proven`: every printed parameter is read by the function (or lies below a read one), none is
+  `likely`, and the list is *complete*: the summary reads no other argument register
+  (`summary.reads ∩ argument registers ⊆ the printed registers`; a variadic function's `...`
+  covers the rest);
+- `likely`: some printed parameter is a heuristic;
+- `at least these (an indirect call may also read rcx, r8, r9, ...)` (or `likely, at least these
+  (...)`): the summary reads argument registers the list leaves out. They reach code without a
+  summary unchanged (`params_extra_why`: an indirect call, a call without a summary, a tail call,
+  an unresolved jump, or a merge the analysis does not follow), which may read them as arguments
+  (premise P1). The list is what the function's own code proves, not all its callee needs.
+  `ParamShape::extra` carries those slots to the callers.
+
+A call of a callee whose list is "at least these" prints the callee's parameters (proven read),
+and no extra register: measured against the source (section 7, "Call sites against the source"),
+a register a call *sets for* such a callee (`set_for_call`: no leftover, and a constant set after
+a call that changes the register, or a value computed in the call's block, not a merge, whose only
+use is this snapshot entry) made 23 call sites of `sqlite-gcc-O2` exact and 342 print too many
+arguments: what the caller left there for itself (`sqlite3Malloc(n)` with `n` also in `rdx`). The
+slots a call sets are recorded per call (`CallArgs::extra_passed`), and those it holds a constant
+in that `set_for_call` cannot place after a change of the register (`CallArgs::extra_constant`):
+the evidence of passed-on parameters. A computation the call's registers hold that the text would
+leave out is the text's check to catch (`fd_emit::check_likely_lowered`, EMIT.md section 9): the
+call's list is then taken back to its argument registers.
+
+**Passed-on parameters** (`demand::passed_on_params`, PIPELINE.md "Return demand"): after the
+bottom-up pass, an extra slot of a function becomes a `likely` parameter when every direct call or
+tail call of it (at least two) sets it or holds a constant in it, and one of them at least sets
+it, taken in the ABI's order from the first integer slot after the printed parameters (Win64:
+positions), without a gap. A constant counts as set only after a call that changes the register
+(`set_again`): the IR keeps one instruction per constant, placed at its first use, so a caller's
+own `xor ecx, ecx` before its first call cannot be told from a constant `rep stos` leaves in
+`rcx`; such a call is not evidence on its own. The function is processed again with
+`InterfaceContext::extra_params`: the slots are `likely` parameters, and its call of an unknown
+callee passes their entry values on (the prepared-prefix rule counts them as prepared). Its
+callers are processed again too, with its summary carrying the new parameters
+(`Callees::overrides`), so that they print them. Measured below (section 7, "Passed-on
+parameters"). Example: `btreeGetPage(pBt, pgno, ppPage, flags)`, whose `flags` goes on in `ecx`
+to `pPager->xGet(...)` (13 of its 15 callers set `ecx` after a call, two with `xor ecx, ecx`
+before any): `a3@rcx (likely)`, the indirect call prints four arguments, and `btreeDropTable`'s
+three calls print their `0` (`/* likely */`).
 
 **Variadic definitions.** System V: every integer argument register from slot `k` on stored, as
 its entry value, at consecutive 8-byte offsets of one frame area whose address is used as a value
@@ -239,7 +285,7 @@ without taking the area's address is not variadic.
 | --- | --- | --- |
 | summary | the callee's parameter list, values from the snapshot (`None` when the callee does not read an unused parameter) and from the prepared stack arguments (`FrameInfo::stack_args`) | the summary's |
 | prototype | the fixed parameters (with names); variadic: the arguments the constant format describes, placed by class (System V integer / vector sequences, Win64 positions with a `double` in the integer register), else the prepared prefix | proven (identity) / likely (name only, or prefix) |
-| unknown (indirect, own cycle, no prototype) | open-decomp's prepared prefix: argument slots in order, a slot counts when prepared, the list ends at the last prepared one, unprepared slots inside it are passed-on parameters; stack arguments only after a full register prefix | likely |
+| unknown (indirect, own cycle, no prototype) | open-decomp's prepared prefix: argument slots in order, a slot counts when prepared, the list ends at the last prepared one, unprepared slots inside it are passed-on parameters; stack arguments only after a full register prefix; a passed-on parameter of the function (`extra_params`) still in its register counts as prepared. A computation a leftover merge leaves out of the list is the text's check to catch (EMIT.md section 9: the list is taken back to the argument registers; clang's `selectCheckOnClausesExpr`, a loop counter merged into `r9` before `sqlite3ErrorMsg`) | likely |
 
 *Prepared stores.* A stack argument claims the store `FrameInfo` found for it; `store_removable`
 says the emitter may leave the store out of the statement list (it stays in the IR): the slot has
@@ -248,7 +294,11 @@ does not read it again before writing it.
 
 *Results per call*: the callee's result register(s) whose `calldef` is used (`results`, primary
 first), those used other than by being returned unchanged (`semantic`; `likely_use` when only as
-`likely` arguments), and `forwards_result` (`return f(...)`, a tail call).
+`likely` arguments), and `forwards_result` (`return f(...)`, a tail call). For return demand,
+`result_use` records, for the ABI's first integer and first vector result register whatever the
+callee prints, what the function does with it: `Semantic` (computed with, stored, tested, a
+proven argument), `Likely` (only a `likely` argument), `Forwarded` (returned unchanged as this
+function's printed result; every register of a tail call), `None`.
 
 **The function's result:**
 
@@ -258,8 +308,8 @@ first), those used other than by being returned unchanged (`semantic`; `likely_u
 | the primary integer and vector result registers each hold their entry value or a clobbered value at some returning exit | **void, proven** |
 | `rax` holds a value at every returning exit, but on some path into an exit only what it held anyway (its entry value, a clobber, the result of a void callee, a void tail callee): one return block for paths that compute something there and paths that leave it | **void, likely**, unless every exit gives `xmm0` a float (computed, a constant, a load, a callee's float result): then `xmm0` |
 | exactly one of `rax` / `xmm0` holds a value at every returning exit (ARCHITECTURE.md lesson 4) | value, likely |
-| both | `rax`, likely, with a note; `xmm0` when every exit computes it as a float and `rax` holds a leftover nothing else reads (TYPES.md section 1) |
-| width: the widest of what the exits put there: an extension counts with its source width, a low-lane insertion with the lane's (in a general register too: `mov al, 1` is a `bool`, whose upper bits the ABI leaves undefined), a small constant as 32 (as 8 or 16 when some exit writes only the low part; a string literal's address in full), a `select` with its wider arm, a `calldef` with the callee's result width | |
+| both | `rax`, likely, with a note; `xmm0` when every exit computes it as a float and `rax` holds a leftover nothing else reads (TYPES.md section 1), or when leaving `xmm0` out would leave a computation out of the text and leaving `rax` out would not (section 5's second rule, per register: `clamp_sum<double>` returns its sum in `xmm0` beside a pointer the loop walks in `rax`) |
+| width: the widest of what the exits put there: an extension counts with its source width, a low-lane insertion with the lane's (in a general register too: `mov al, 1` is a `bool`, whose upper bits the ABI leaves undefined), a small constant as 32 (as 8 or 16 when some exit writes only the low part; a string literal's address in full), a `select` with its wider arm, a `calldef` with the callee's result width; the full register when the insertion's base holds a computation done for the result (section 5's second rule: `narrow_hides_computation`) | |
 | `forwarded`: at some exit the register holds another call's result | a candidate for return demand |
 
 ## 4. The call resolver (pipeline)
@@ -296,12 +346,46 @@ byte), and a call and a fall-out can share a site.
 ## 5. Return demand
 
 (Measured; the pipeline integration is described in PIPELINE.md.) The callers' use of a result is
-known only after every caller is analysed. Per call the interface records whether the result is
-used semantically, only as a likely argument, or only returned unchanged. After the bottom-up pass:
-a function is `Used` when some caller uses its result (a caller that returns it unchanged counts as
-its own callers' demand, to a fixpoint), `Unused` when it has direct callers, none of which uses it,
-and it is not exported, an entry point or address-taken; otherwise `Unknown`. `Unused` turns a
-`likely` value into `void` (likely, `by_demand`); a semantic use makes the value proven.
+known only after every caller is analysed. Per call the interface records, for each of the
+callee's possible result registers (`rax` and `xmm0` on both ABIs: `result_use`), whether it is
+used semantically, only as a likely argument, only returned unchanged, or not at all. After the
+bottom-up pass, per function and register: `Used` (`UsedProven` for a semantic use) when some
+caller uses it (a caller that returns it unchanged counts as its own callers' demand, to a
+fixpoint), `Unused` when the function has direct callers, none of which uses it, and is not
+exported, an entry point or address-taken; otherwise `Unknown` (`ResultDemands { int, vec }`).
+
+Two rules decide what demand may do with a `likely` value (both measured below):
+
+- **A result is `Unused` only when no caller can read it.** Any use of the register a caller
+  makes counts: a proven or `likely` argument, a store, a comparison, a return of it. The use is
+  recorded per register: until this rule, only the register the callee printed was looked at,
+  so `clamp_sum<double>` of `small/cpp.cpp`, whose `rax` held a pointer at every exit (chosen by
+  the tie rule of section 3) while its only caller read `xmm0` (stored it, then passed it to
+  `printf("%f")`), was `Unused` and printed `void`. Now: when the printed register is `Unused`
+  and a caller computes with the other one (`UsedProven`) that every exit sets, the other one is
+  the result (`double`, likely). A use of the other register only as a `likely` argument is no
+  evidence (a leftover a caller passes on to an unknown callee).
+- **A `likely` decision never deletes computation.** `void` (by demand, or by the leftover rule
+  of section 3) is refused when it would leave out of the text a computation done for the result
+  (`void_deletes_computation`, enforced in `decide_result`): the *dead slice* is the set of
+  values that reach a result register (`rax`, `xmm0`) at a `Return`, unchanged through block
+  parameters, and what they are computed from, back to what something else the text prints uses
+  (a semantic or `likely` use). Leftovers (entry values, a call's or effect's outputs, clobbered
+  or undefined values, constants, loads: premise P7 lets the text drop a load nothing uses) and
+  copies (block parameters, extensions, truncations, insertions, extractions, concatenations)
+  are no computation; the output of a pure intrinsic (`pshufb`) is (its operands are needed only
+through the uses of its results: a pure intrinsic is no root of the presentation's markings).
+When the slice holds an operation computed from another operation of the
+  slice (a chain, or a loop that accumulates the value: `s += x`), the value was computed for the
+  result; that is itself evidence of a result, and the function keeps it (`likely`). One
+  operation alone on values the text prints anyway is the shape of an instruction's second
+  output and does not count: the quotient of a `div` whose remainder is used, `x * 3` left in
+  `rax` beside the address `p + x * 24` an indexed store forms, the target address of a resolved
+  jump table. Leaving it out of a `void` text hides no operand. The same definition is checked
+  independently on the text (`fd_emit::check_likely`, EMIT.md section 7).
+
+`Unused` turns a `likely` value into `void` (likely, `by_demand`) under the second rule; a
+semantic use of the printed register makes the value proven.
 
 Measured with the first pass alone (functions whose result is a likely value; demand changes the
 decision of those with direct callers none of which uses it):
@@ -310,6 +394,38 @@ decision of those with direct callers none of which uses it):
 | --- | --- | --- | --- | --- |
 | `sqlite-gcc-O2` | 1,527 | 580 | 378 (25 %) | 569 |
 | `godot-win64.exe` | 110,817 | 11,372 | 18,038 (16 %) | 81,407 |
+
+The two rules against the source (`scripts/sig.py`, every DWARF build of the corpus, whole
+exports; `main` at 5433352 → this change). *Value printed void*: functions returning a value in
+the source printed `void`; *void printed with a value*: the reverse; exact parameter counts in
+the last column (section 3's passed-on parameters included):
+
+| Build | value printed void | void printed with a value | parameter count exact |
+| --- | ---: | ---: | ---: |
+| `sqlite-gcc-O2` | 9 → 9 | 140 → 140 | 1,342 → 1,346 |
+| `sqlite-gcc-O2-distro` | 12 → 12 | 158 → 158 | 1,347 → 1,351 |
+| `sqlite-gcc-O3` | 11 → 11 | 153 → 153 | 1,242 → 1,244 |
+| `sqlite-gcc-Os` | 7 → 7 | 115 → 117 | 1,514 → 1,521 |
+| `sqlite-gcc-O0` | 52 → 51 | 225 → 225 | 2,549 → 2,550 |
+| `sqlite-clang-O2` | 33 → 33 | 142 → 143 | 1,452 → 1,456 |
+| `lua-gcc-O2` | 7 → 7 | 24 → 24 | 639 → 640 |
+| `minigzip-gcc-O2` | 11 → 11 | 0 → 0 | 115 → 115 |
+| `m-gcc-O2`, `m-gcc-O0`, `m-clang-O2` | 0 → 0 | 0 → 0 | unchanged |
+
+*Value printed void* barely moves: what remains (read on `sqlite-gcc-O2`, `lua-gcc-O2`,
+`minigzip-gcc-O2`) is functions whose machine code computes no result (gcc's and clang's
+interprocedural passes drop the return value of a static function nobody uses:
+`sqlite3VdbeAddOp4Int` sets no `eax` on its fast path, `pagerUnlockDb` leaves only an indirect
+call's result), and API functions whose every caller in the program ignores a constant or a
+callee's result (`inflateReset` of zlib: `return -2` or a tail call). Printing them `void` hides
+no computation (the second rule), so neither rule changes them: they are not the defect the rules
+address. The three new *void printed with a value* are each a computation chain left in `rax` of
+a `void` function (`sqlite-gcc-Os`: `freeCursorWithCache`, `vdbeChangeP4Full`; clang:
+`unixepochFunc`): printing the value is what the rule asks for.
+
+Before this change `clamp_sum<double>` printed `void` with a loop that computed nothing;
+`parse_positive` (`small/cpp.cpp`, `0x39b0`) `void` too: it now prints `int32_t`, its only
+caller using the result.
 
 ## 6. Verification
 
@@ -389,6 +505,46 @@ What the disagreements are (read against `objdump -d -M intel` and the source, 3
 | result of an indirect call or of a callee with an undecided width | `pagerUnlockDb`, `sqlite3_msize`, `unixGetSystemCall` | unable: 64 bits |
 | partial register writes merged across paths (`setne r9b` style, `insert` of a byte kept in a 32-bit use) | `sqlite3_soft_heap_limit64` (`rdx` counted) | the IR's bits really flow; conservative |
 | our rule, since fixed | `sqlite3MutexInit(0->7)` (leftovers merged with entry values), `memIntValue`/`sqlite3Atoi64` (`r9` through a byte write), `sqlite3SelectNew` (stores of the arguments into a struct taken for `va_start`), `xmm0`–`xmm7` of every variadic function, `sqlite3_malloc` width through its tail call | fixed: likely marking stops at merges and at untouched forwards, bit-precise relevance, `va_start` needs the vector save area or the overflow area, save-area stores are no use, tail calls count for widths |
+
+**Passed-on parameters and the list status** (exports of `main` at 5433352 and of this change,
+compared function by function): functions whose list gained a parameter (passed-on parameters,
+and the register positions now kept before a stack parameter, section 3), functions whose header
+status changed (nearly all from `proven` to `at least these`: a summary that reads an argument
+register its list leaves out, mostly the vector argument registers that calls inside a
+call-graph cycle or unknown callees may read, premise P1), and call sites that print more
+arguments than before (register outputs `/*out rdx*/ &v` included):
+
+| Binary | Functions with a parameter more | Header status changed | Call sites with more arguments (functions) |
+| --- | ---: | ---: | ---: |
+| `sqlite-gcc-O2` | 4 | 1,263 of 1,646 | 34 (22) |
+| `sqlite-pe-O2.exe` | 9 | 1,353 of 2,188 | 76 (59) |
+| `lua-gcc-O2` | 1 | 375 of 778 | 12 (4) |
+| `godot-win64.exe` | 2,588 | 74,089 of 137,813 | 3,312 (2,903) |
+
+**Call sites against the source** (`sqlite-gcc-O2`, `sqlite-clang-O2`, `lua-gcc-O2`, unstripped:
+every direct call printed in a function's body whose callee has a unique, non-variadic
+definition in the source, `sig.py`'s rule; the printed argument count, register outputs not
+counted, against the callee's parameter count): exact / too few / too many, at `main`
+(5433352), at the first version of this change (4513f60, which printed the extra registers a
+call sets for a callee whose list is "at least these"), and now:
+
+| Binary | Sites | `main` | 4513f60 | now |
+| --- | ---: | --- | --- | --- |
+| `sqlite-gcc-O2` | 10,319 | 10,020 / 131 / 168 | 9,701 / 108 / 510 | 10,046 / 103 / 170 |
+| `sqlite-clang-O2` | 9,543 | 9,192 / 147 / 204 | 8,835 / 131 / 577 | 9,204 / 120 / 219 |
+| `lua-gcc-O2` | 3,416 | 3,287 / 38 / 91 | 3,264 / 33 / 119 | 3,291 / 34 / 91 |
+
+At 4513f60, 342 sites of `sqlite-gcc-O2` went from exact to too many and 23 from wrong to
+exact: of the extra values, 330 were variables of the caller, 41 its own entry registers
+(`rcx`), 28 constants, 22 expressions and 11 `__unset(...)`; read against the machine code, they
+were values the caller computed or kept for itself (`sqlite3Malloc(n)` with `n` also left in
+`rdx`), so the extra registers are no longer printed. Now, against `main`: 27 sites of
+`sqlite-gcc-O2` from wrong to exact (the passed-on `flags` of `btreeGetPage`, `getAndInitPage`
+and `btreeGetUnusedPage`, the third parameter of `alterRtrimConstraint`) and one from exact to too
+many (`sqlite3VdbeCreate` in `yy_reduce`, a call whose list the likely-facts check took back to
+its argument registers); on `sqlite-clang-O2` 14 to exact, 2 exact to too many and 13 too few to
+too many, all calls taken back by that check (`realAuthCheck(pParse, code, zArg1, ...)` now
+prints its real arguments, followed by leftovers).
 
 ## 7b. Exits without a summary: exposure and cost
 
@@ -547,3 +703,22 @@ instead of once per block; fixed (output unchanged).
   parameter of the jumper, but the printed tail call does not say where it goes (presentation,
   `fd-emit`).
 - Parameter types are widths and classes only; signedness and pointers are the type stage's.
+- A result is one register. A function returning a pair (`rax:rdx`: an `__int128`, a structure of
+  two words, Zig's error unions in `bun`) prints `rax`; what it computes into `rdx` for the
+  result is left out of the text. `check_likely` compares only the first integer and vector
+  result registers, so it does not see that (the routine check on `bun` before that choice: 888
+  functions with a chain in `rdx` or `xmm1` at a return).
+- A constant in an argument register counts as set for a call only when a call that changes the
+  register lies between the constant's definition and the call (`set_again`): the IR keeps one
+  instruction per constant, placed at its first use, so a caller's own `xor ecx, ecx` before its
+  first call cannot be told from a constant `rep stos` leaves in `rcx`. Such a call counts for a
+  passed-on parameter only beside a call that sets the register (`btreeGetPage`: 13 of its 15
+  callers set `ecx`, two pass `0` before any call); a function whose callers all pass a constant
+  that way keeps its "at least these" list. Telling them apart needs the defining machine
+  instruction of the register's value at the site.
+- A call of a callee whose list is "at least these" prints the callee's parameters; when the
+  registers it leaves out hold a computation, the likely-facts check takes the list back to every
+  argument register (EMIT.md section 9): in 349 functions of the corpus, a true but noisy text.
+- A project's asserted signature replaces the result decision: an asserted `void` on a function
+  whose code computes a result leaves that computation out (the header notes it only when the
+  analysis proved the value).

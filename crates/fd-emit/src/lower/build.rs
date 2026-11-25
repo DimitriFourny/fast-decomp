@@ -86,6 +86,48 @@ impl Lower<'_, '_> {
         }
     }
 
+    /// A load of `ty` at frame offset `offset` that lies in stack parameters: their values, or
+    /// parts of them (`(uint8_t)a8`, `(uint16_t)(a8 >> 16)`, two parameters read by one 16-byte
+    /// load concatenated). The variable of a parameter is its stack slot (C passes it there), so
+    /// each part reads exactly the bytes the load reads, when it reads them. `None` when the
+    /// bytes are not all in parameter slots.
+    fn param_load(&mut self, offset: i64, ty: Ty) -> Option<ExprId> {
+        let bytes = i64::from(ty.bytes()?);
+        let end = offset.checked_add(bytes)?;
+        self.param_slot_at(offset)?;
+        let mut result: Option<ExprId> = None;
+        let mut at = offset;
+        while at < end {
+            let slot = self.param_slot_at(at)?;
+            let slot_end = slot.offset + i64::from(slot.size);
+            let part_end = slot_end.min(end);
+            let whole = self.frame_addr(slot.offset);
+            let whole_ty = Ty::bits_of(slot.size * 8);
+            self.note_frame_access(whole, whole_ty);
+            let mut part = self.ast.push_expr(whole_ty, Expr::Load(whole));
+            let shift = (at - slot.offset) * 8;
+            if shift != 0 {
+                let count = self.ast.push_expr(whole_ty, Expr::Const(shift as u64));
+                let args = [part, count, ExprId::NONE];
+                part = self.ast.push_expr(whole_ty, Expr::Op { op: Op::LShr, sub: Sub::NONE, aux: 0, args });
+            }
+            part = self.resize(part, ((part_end - at) * 8) as u32);
+            result = Some(match result {
+                None => part,
+                Some(low) => {
+                    let bits = self.ast.ty(low).bits() + self.ast.ty(part).bits();
+                    let args = [part, low, ExprId::NONE];
+                    self.ast.push_expr(
+                        Ty::bits_of(bits),
+                        Expr::Op { op: Op::Concat, sub: Sub::NONE, aux: 0, args },
+                    )
+                }
+            });
+            at = part_end;
+        }
+        result
+    }
+
     /// The expression that reads `value` at a use.
     fn use_expr(&mut self, value: Inst) -> ExprId {
         if self.t.class[value].is_variable() {
@@ -157,6 +199,11 @@ impl Lower<'_, '_> {
             }
             Op::Param | Op::CallDef | Op::EffectDef | Op::Result => self.var_expr(value),
             Op::Load => {
+                if let Some(offset) = self.frame_offset(func.args(value)[0])
+                    && let Some(expr) = self.param_load(offset, ty)
+                {
+                    return expr;
+                }
                 let addr = self.use_expr(func.args(value)[0]);
                 self.note_frame_access(addr, ty);
                 self.ast.push_expr(ty, Expr::Load(addr))

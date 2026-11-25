@@ -364,16 +364,29 @@ full. Its text is the text a whole run without return demand gives
 
 **Return demand** (`demand.rs`, INTERFACE.md section 5). In a run over every function
 (`select: None`, unless `RunOptions::no_demand`), each function records, per direct call and tail
-call, what it does with the callee's result (`Use`: none, returned unchanged, a likely argument,
-semantic) and the function addresses it uses as values. After the bottom-up pass the demand of
-every function is computed: a function whose callers are all known (not exported, not an entry
-point, not the target of a relocated pointer or of an address used as a value, at least one direct
-caller) and none of which uses its result (a forwarding caller counts as its own callers' use, to a
-fixpoint) is `Unused`. Every function whose result was a `likely` value (not from a prototype) and
-is `Unused` is processed again, in parallel, with that demand: its result becomes `void`
-(`likely`, by demand). Its summary does not change (callers were lifted with it already); its text
-replaces the first one (`Sink::replace`). The statistics keep the second run's counters and add
-up both runs' stage times; `demand_reruns` counts them.
+call, what it does with each of the callee's possible result registers, `rax` and `xmm0`
+(`Use` = `fd_analysis::interface::ResultUse`: none, returned unchanged, a likely argument,
+semantic), and the function addresses it uses as values. After the bottom-up pass the demand of
+every function and register is computed: a function whose callers are all known (not exported,
+not an entry point, not the target of a relocated pointer or of an address used as a value, at
+least one direct caller) and none of which uses the register (a forwarding caller counts as its
+own callers' use, to a fixpoint) is `Unused` for it (`ResultDemands`). Every function whose result
+was a `likely` value (not from a prototype) whose register is `Unused` is processed again, in
+parallel, with that demand: its result becomes `void` (`likely`, by demand), unless that would
+leave a computation out of the text, or the other register, read by a caller, becomes the result
+(INTERFACE.md section 5, its two rules). Its summary does not change (callers were lifted with it
+already); its text replaces the first one (`Sink::replace`). The statistics keep the second run's
+counters and add up both runs' stage times; `demand_reruns` counts them.
+
+**Passed-on parameters** ride on the same records (`demand::passed_on_params`, INTERFACE.md
+section 3): each call of a callee whose parameter list is "at least these" records the extra
+argument slots it sets for the call, and those it holds a constant in; a function every direct
+call (at least two) sets a slot for or holds a constant in, one at least setting it, gets it as a
+`likely` parameter in the second pass (`Demand::extra_params`). The function is processed again,
+and so is every direct caller of it, with the function's summary carrying the new parameters
+(`Callees::overrides`, kept by a resident session for its texts): the callers print the
+argument. The second pass's diagnostics replace the first pass's for the functions it processes
+(a run's summary and `selfcheck` list the diagnostics of the text that was printed).
 
 **Kind demand** (`demand::kinds`, TYPES.md section 3a) rides on the same records and the same
 second pass: each function also records, per direct call, the kinds of the arguments it passes
@@ -503,7 +516,8 @@ runs `fast-decomp selfcheck` (every function, every checker) on every x86-64 bin
 tiers `small/`, `bin/` and `big/` (`$FD_CORPUS`), each under the memory cap `$FD_WRAP` names
 (`$FD_WRAP_BIG` for `big/`; [CONTRIBUTING.md](../CONTRIBUTING.md#the-routine-check)), and prints one `PASS`/`FAIL` line per binary with its counts and time, the failing
 functions with their first internal error under a `FAIL`, and a last `PASS all`/`FAIL all`
-line; exit status 1 on any failure. It is run after every merged change. Measured on the
+line; exit status 1 on any failure. Its AST check includes `check_frame` and `check_likely`
+(EMIT.md section 7). It is run after every merged change. Measured on the
 quiet 6-core VM (one selfcheck at a time, 4 seeds): 852 s in all, Godot 173 s, node 99 s,
 OpenTTD 33 s, zig 410 s (188,846 functions), bun 111 s (87,793), the 17 binaries of `small/` and
 `bin/` 26 s together. `--quick` checks a deterministic sample of 20,000 functions of zig (44 s)

@@ -56,6 +56,8 @@ pub(crate) type SecondInputs = (Demand, Box<[(fd_ir::Inst, u32)]>);
 pub(crate) struct Kept {
     pub schedule: Schedule,
     pub summaries: Vec<OnceLock<Summary>>,
+    /// `Callees::overrides` of the second pass.
+    pub overrides: Vec<(FuncId, Summary)>,
     pub rounds: Rounds,
     /// The second pass's demand and class-flow values of the functions it processed.
     pub second: Vec<Option<SecondInputs>>,
@@ -192,6 +194,9 @@ pub(crate) fn reruns_of(
 struct Slot {
     worker: Worker,
     diagnostics: Vec<(FuncId, Diagnostic)>,
+    /// The number of diagnostics of each second-pass text, in order, at the end of
+    /// `diagnostics`.
+    second_diagnostics: Vec<(FuncId, u32)>,
     /// Thread time of component tasks, stages included.
     busy: Duration,
 }
@@ -328,7 +333,12 @@ impl Session {
         let shared: &dyn Sink = &*sink;
         let slots: Vec<Mutex<Slot>> = (0..workers)
             .map(|_| {
-                Mutex::new(Slot { worker: Worker::new(), diagnostics: Vec::new(), busy: Duration::ZERO })
+                Mutex::new(Slot {
+                    worker: Worker::new(),
+                    diagnostics: Vec::new(),
+                    second_diagnostics: Vec::new(),
+                    busy: Duration::ZERO,
+                })
             })
             .collect();
         let summaries: Vec<OnceLock<Summary>> = (0..n).map(|_| OnceLock::new()).collect();
@@ -422,6 +432,7 @@ impl Session {
             pass: Pass::Final,
             anchors: anchors.as_deref(),
             anchor_records: keep.then_some(&anchor_records[..]),
+            overrides: &[],
         };
         let declarations = sink.inline_declarations();
         let inline_declarations = declarations;
@@ -575,11 +586,36 @@ impl Session {
         let mut overrides: Vec<(FuncId, (State, FuncStats))> = Vec::new();
         let mut flow_stats = classflow::FlowStats::default();
         let mut flow_fields = Vec::new();
+        let mut gained_summaries: Vec<(FuncId, Summary)> = Vec::new();
         if with_demand {
             let t = fd_core::phase!("run.demand");
             let all: Vec<Option<&DemandRecord>> = demand_records.iter().map(OnceLock::get).collect();
             let (demands, complete) = demand::compute(self.program(), self.image(), &all);
             let kinds = demand::kinds(n, &all);
+            let extra_params = demand::passed_on_params(self.abi(), &summaries, &all);
+            // The callers of a function that gained passed-on parameters print them: their
+            // second texts see its summary with those parameters, and each is processed again.
+            gained_summaries = (0..n)
+                .filter(|&f| extra_params[f] != 0)
+                .filter_map(|f| {
+                    let mut summary = *summaries[f].get()?;
+                    let gained = extra_params[f];
+                    summary.params.present |= gained;
+                    summary.params.likely |= gained;
+                    summary.params.extra &= !gained;
+                    Some((FuncId::from_u32(f as u32), summary))
+                })
+                .collect();
+            let mut calls_gained = vec![false; n];
+            if !gained_summaries.is_empty() {
+                for (f, record) in all.iter().enumerate() {
+                    let Some(record) = record else { continue };
+                    calls_gained[f] = record
+                        .uses
+                        .iter()
+                        .any(|&(callee, _)| extra_params.get(callee.index()).is_some_and(|&e| e != 0));
+                }
+            }
             // Per function, its demand and whether it has virtual calls' arguments (`None`: not
             // processed again whatever the flow says: no summary or no record).
             let demand_of = |f: usize| -> Option<(Demand, bool)> {
@@ -587,14 +623,20 @@ impl Session {
                 // was measured 83 % right on sqlite-clang-O2 (leftovers in `rax` merged
                 // across paths), not good enough for "proven".
                 let result = all[f]
-                    .is_some_and(|r| r.sensitive)
-                    .then_some(demands[f])
-                    .filter(|&d| d == ResultDemand::Unused);
+                    .and_then(|r| r.sensitive)
+                    .map(|class| (class, demands[f]))
+                    .filter(|&(class, d)| if class == 0 { d.int } else { d.vec } == ResultDemand::Unused)
+                    .map(|(_, d)| d);
                 // Kind demand where the function's own evidence decided nothing.
                 let summary = summaries[f].get().filter(|_| all[f].is_some())?;
                 let kinds = demand::new_kinds(self.abi(), summary, kinds[f]);
-                let others = result.is_some() || kinds != Default::default() || !virtual_args[f].is_empty();
-                Some((Demand { result: result.unwrap_or_default(), kinds }, others))
+                let extra_params = extra_params[f];
+                let others = result.is_some()
+                    || kinds != Default::default()
+                    || extra_params != 0
+                    || calls_gained[f]
+                    || !virtual_args[f].is_empty();
+                Some((Demand { result: result.unwrap_or_default(), kinds, extra_params }, others))
             };
             let known: Vec<(FuncId, Demand)> = (0..n)
                 .filter_map(|f| match demand_of(f) {
@@ -642,6 +684,7 @@ impl Session {
             };
             // The final run of each function processed again.
             let second: Vec<Mutex<Option<Box<SecondRun>>>> = (0..n).map(|_| Mutex::new(None)).collect();
+            let callees = Callees { overrides: &gained_summaries, ..callees };
             let process = |id: FuncId, demand: Demand, flow: Option<&classflow::FlowSolution>| {
                 let _t = fd_core::phase!("rerun");
                 let start = Instant::now();
@@ -664,6 +707,9 @@ impl Session {
                 let output = slot.worker.run(self, id, work, Some(callees), data, &mut |_| {});
                 keep_user(id, &output);
                 keep_record(id, &output);
+                // The second text's diagnostics replace the first one's (below).
+                slot.second_diagnostics.push((id, output.diagnostics.len() as u32));
+                slot.diagnostics.extend(output.diagnostics.iter().map(|d| (id, d.clone())));
                 let mut result =
                     Box::new((output.state, output.stats, output.types.and_then(TypeRecord::of)));
                 let function = self.program().function(id);
@@ -729,11 +775,45 @@ impl Session {
         let mut unlifted = Vec::new();
         let mut diagnostics = Vec::new();
         let mut busy = Duration::ZERO;
+        let mut second_diagnostics = Vec::new();
         for slot in slots {
             let slot = slot.into_inner().unwrap_or_else(|e| e.into_inner());
             slot.worker.unlifted(&mut unlifted);
-            diagnostics.extend(slot.diagnostics);
+            // A function processed again also gets the diagnostics of its second texts that its
+            // first did not have (a likely decision taken back, a verify failure): each slot's
+            // list has its first texts' diagnostics before its second texts'.
+            let mut diags = slot.diagnostics;
+            let mut tail = diags.len();
+            for &(_, count) in slot.second_diagnostics.iter().rev() {
+                let start = tail - count as usize;
+                second_diagnostics.extend(diags.drain(start..tail));
+                tail = start;
+            }
+            diagnostics.extend(diags);
             busy += slot.busy;
+        }
+        if !second_diagnostics.is_empty() {
+            // Independent of the threads: sorted, and once each.
+            diagnostics.sort_by_key(|&(id, _)| id);
+            let first_len = diagnostics.len();
+            second_diagnostics.sort_by(|a, b| {
+                (a.0, a.1.va, a.1.code.name(), &a.1.message).cmp(&(
+                    b.0,
+                    b.1.va,
+                    b.1.code.name(),
+                    &b.1.message,
+                ))
+            });
+            second_diagnostics.dedup();
+            for (id, d) in second_diagnostics {
+                let at = diagnostics[..first_len].partition_point(|(f, _)| *f < id);
+                let known =
+                    diagnostics[at..first_len].iter().take_while(|(f, _)| *f == id).any(|(_, e)| *e == d);
+                if !known {
+                    diagnostics.push((id, d));
+                }
+            }
+            diagnostics.sort_by_key(|&(id, _)| id);
         }
         drop(demand_records);
         timeline.mark("workers dropped");
@@ -902,7 +982,9 @@ impl Session {
             };
             let inputs = ProjectPassInputs {
                 work: full,
-                callees,
+                // (The second pass's summaries of the functions that gained passed-on
+                // parameters: a text printed again matches the second pass's and a session's.)
+                callees: Callees { overrides: &gained_summaries, ..callees },
                 data,
                 second: &second_inputs,
                 virtual_args: &virtual_args,
@@ -984,6 +1066,7 @@ impl Session {
                 .collect();
             Kept {
                 summaries,
+                overrides: gained_summaries,
                 rounds,
                 second: second_inputs.into_iter().map(take).collect(),
                 virtual_args,
