@@ -424,6 +424,12 @@ pub struct RunStats {
     pub unthread_merged: u64,
     pub unthread_redirected: u64,
     pub unthread_copies: u64,
+    /// Redirects un-threading planned and dropped because another redirect of the round took
+    /// the edge their proof needs, or whose proof failed among the others (OPT.md section 5,
+    /// conditions 8 and 9), and the functions they were in.
+    pub unthread_dropped: u64,
+    pub unthread_refused: u64,
+    pub unthread_dropped_functions: u64,
     pub summaries_seen: u64,
     pub summaries_missing: u64,
     pub recursive_callees: u64,
@@ -632,6 +638,9 @@ impl RunStats {
         self.unthread_merged += u64::from(stats.unthread.merged);
         self.unthread_redirected += u64::from(stats.unthread.redirected);
         self.unthread_copies += u64::from(stats.unthread.split);
+        self.unthread_dropped += u64::from(stats.unthread.dropped);
+        self.unthread_refused += u64::from(stats.unthread.refused);
+        self.unthread_dropped_functions += u64::from(stats.unthread.dropped + stats.unthread.refused > 0);
         self.summaries_seen += u64::from(stats.summaries_seen);
         self.summaries_missing += u64::from(stats.summaries_missing);
         self.recursive_callees += u64::from(stats.recursive_callees);
@@ -1000,8 +1009,14 @@ impl RunStats {
         );
         let _ = writeln!(
             s,
-            "unthread: {} functions changed: {} blocks merged into a common test, {} edges sent back to a test, {} copies of joins",
-            self.unthread_functions, self.unthread_merged, self.unthread_redirected, self.unthread_copies
+            "unthread: {} functions changed: {} blocks merged into a common test, {} edges sent back to a test, {} copies of joins; {} redirects dropped (their test's edge redirected too) and {} not proven among the others, in {} functions",
+            self.unthread_functions,
+            self.unthread_merged,
+            self.unthread_redirected,
+            self.unthread_copies,
+            self.unthread_dropped,
+            self.unthread_refused,
+            self.unthread_dropped_functions
         );
         let _ = writeln!(
             s,
@@ -1121,6 +1136,9 @@ impl RunStats {
         j.u64_field("unthread_merged", self.unthread_merged);
         j.u64_field("unthread_redirected", self.unthread_redirected);
         j.u64_field("unthread_copies", self.unthread_copies);
+        j.u64_field("unthread_dropped", self.unthread_dropped);
+        j.u64_field("unthread_refused", self.unthread_refused);
+        j.u64_field("unthread_dropped_functions", self.unthread_dropped_functions);
         j.end_object();
         j.object_field("interface");
         for (name, value) in self.interface.fields() {

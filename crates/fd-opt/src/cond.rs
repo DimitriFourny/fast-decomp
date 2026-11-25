@@ -105,7 +105,12 @@ impl CondEval {
 
     fn evaluate_inst(&self, func: &Function, inst: Inst) -> Option<u64> {
         let data = *func.inst(inst);
-        if let Some(value) = self.fact(func, &data) {
+        // A fact about an equal instruction that reads a value of the test itself is about an
+        // earlier run of the test, with other parameters: this run computes it anew. (Where
+        // the test does not dominate the place of the facts no such fact exists; on the graph
+        // with a round's redirects applied it may, `unthread::prove_round`.)
+        let reads_test = func.args(inst).iter().any(|&arg| func.inst_block(arg) == func.inst_block(inst));
+        if !reads_test && let Some(value) = self.fact(func, &data) {
             return Some(value);
         }
         if data.op == Op::Load || !data.op.is_pure() || !data.lane().is_scalar() || data.ty.bits() > 64 {

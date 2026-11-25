@@ -337,8 +337,16 @@ so the oracle behaves the same on both sides). Nothing else about snapshots is r
 snapshot values; put the stack pointer in `scribble_skip`). Register states are biased
 (`edge_biased_state`): 0, ±1, sign bits and maxima of the 8/16/32/64-bit types, small numbers, powers of
 two, copies of other registers, and one state in six draws from the extremes only, which makes pairs such
-as "minimum divided by -1" common. When a side stops at the step limit only the events both sides
-produced are compared. `EquivOptions::compare` takes the `TraceCompare` relaxations a later pass needs
+as "minimum divided by -1" common. When both sides stop at the step limit only the events both
+produced are compared. When one side ends (returns, traps, tail-calls) and the other stops at
+the limit, the other runs again with 32 times the first side's steps, plus twice its own
+instructions, plus the limit (`one_sided_limit`: a pass adds at most a test block per block
+executed, un-threading, or removes straight-line instructions, the simplifier: bun's
+`0x5753050`, thousands of constant comparisons, is 33 steps optimized and more than 5,000
+lifted); if it still does not end, the run is a difference (`before returns after 17 steps, after does not end within
+20544 steps`), after the events both produced are compared. Before this rule such a run was
+compared up to the cut and passed: an endless cycle a pass made was invisible.
+`EquivOptions::compare` takes the `TraceCompare` relaxations a later pass needs
 (narrowed snapshots, removed stack stores). `check_run(…, seed, scribble, …)` reproduces one failing run.
 
 **Premises of the convention.** `EquivOptions::entry_values` (the pipeline passes
@@ -363,6 +371,7 @@ Tests (`cargo test -p fd-opt`):
 
 | Test | What |
 | --- | --- |
+| `tests/equiv.rs` | the step limit: a function that no longer ends, or now ends, differs; a slower one that ends is run to its end; a difference before the cut is still the one reported |
 | `tests/rules.rs` | every rule: text before, text expected after, and a case where its side condition fails; each case is also verified, compared on 64 states and checked to be a fixpoint |
 | `tests/ssa.rs` | construction on text cases (entry values, snapshots, projections, clobbered registers and merges of paths that clobber them, merges, loops, an entry with predecessors, an irreducible loop) and 1,500 random programs |
 | `tests/random.rs` | 3,600 random programs through `optimize`: verifier, V3 on 8 to 10 states, idempotence; every rule family must have fired |
@@ -486,7 +495,9 @@ with the corpus' own command line and gcc 14: `-O2` gives 5,233 C gotos, `-O2 -f
 3,303, `-O2` without threading, DOM/VRP threading and cross-jumping 3,074 (STRUCTURE.md section
 5). This section's pass takes the compiler's transformations back where that makes the tree
 better. Code: `unthread.rs` (the driver and the redirects), `merge.rs`, `split.rs`, `cond.rs`
-(deciding a test on a path), `undo.rs` (taking rewrites back).
+(deciding a test on a path), `undo.rs` (taking rewrites back); `examples/unthread_ir.rs` runs
+the pass on one function's IR text (`fast-decomp ir FILE --address VA --stage analyzed`) and
+prints the edges it changed, the blocks no longer reached and what V3 sees on `--seeds N`.
 
 ```rust
 let mut scratch = UnthreadScratch::new();                      // one per worker thread, reused
@@ -561,8 +572,29 @@ when
    (`T` becomes an arm of `J`; measured, redirects to targets that keep other ways in add more
    gotos than they remove).
 
-All redirects of a round are planned on one graph and applied together; one whose decision read
-a parameter of another redirect's test is dropped.
+All redirects of a round are planned on one graph and applied together. Planned on one graph,
+they are proven one at a time; applied together they can contradict each other, so a round also
+
+8. drops a redirect whose decision read a parameter of another redirect's test (on its new path
+   that parameter may hold the other redirect's argument), and one whose `eT` is the edge of
+   another redirect of the round (edge order decides which of the two stays): its test would
+   no longer go to `T`. This filter and the one of condition 7 that keeps only targets with a
+   single way in read the plan; they run on each other's result until neither drops anything
+   (one after the other, a redirect could be dropped for another that 7 then removes). Two tests of one variable, each with an edge into the same block,
+   redirected to each other, form an endless cycle and leave the block unreachable (SQLite's
+   `sqlite3SubqueryColumnTypes`: `m & 1` and `m & 2` both lead to the BLOB affinity; every
+   check passed, see below);
+9. proves every redirect again on the graph the round makes, after applying them all
+   (`prove_round`): `eT` still goes to `T` and passes, with `J`'s parameters replaced by the
+   arguments the edge now passes, what the edge passed before; `J`'s branch, evaluated on those
+   arguments and on the facts at the end of `S` collected in the new graph, takes `eT`; and the
+   entry still reaches every block it reached. In the new graph `J` may dominate `S` (an edge
+   redirected away from a block leaves it fewer ways in), and a fact may then be about `J`'s
+   own branch on its earlier run: an instruction of `J` that reads a value of `J` is computed
+   anew, never taken from a fact (`CondEval`; before this two Godot functions,
+   `0x141cef750` and `0x141d324b0`, had sound redirects refused). A redirect that fails is taken back with the
+   round, and the round is applied again without it (`UnthreadStats::refused`; condition 8
+   drops are `UnthreadStats::dropped`, and both are in the run's `unthread:` line).
 
 **Validity.** On an execution that takes `e`, the old program goes to `T` with `e`'s arguments.
 The new one goes to `J` with `A`; `J`'s instructions read nothing that changes (pure, its loads
@@ -576,11 +608,16 @@ read only where `J` dominates, and by 3 any path from `T` to such a read re-ente
 re-entry assigns them as in the old program. Dominance: adding `S → J` keeps every dominance
 relation when `idom(J)` dominates `S` (a new path is a path to `S`, then `J`, then an old path;
 a block that dominated `J` dominates `idom(J)`, hence `S`; one that did not lies on every old
-path from `J` onwards); removing `e` only adds relations. For a batch the same holds by
-induction on the new edges of a path, with every condition checked on the original graph; the
-argument about parameters needs only that no read of a redirect target's parameter is new,
-which the dropped conflicts ensure. Condition 4 keeps the graph reducible where it was: the new
-edge is not a back edge and the forward graph stays acyclic.
+path from `J` onwards); removing `e` only adds relations. For a batch the dominance argument
+holds by induction on the new edges of a path, and the argument about `J`'s values is about
+paths of the old program, so conditions 3 and 6 checked on the original graph suffice. The
+control-flow argument does not carry over: it needs `J` to take `eT` *to `T`* in the program
+with every redirect applied, and the facts true there; a fact of a block entered from one
+edge is false once a redirect enters that block too, and `eT` itself may be redirected. That
+is what condition 9 proves on the new graph (and 8 keeps it from failing). An execution of the
+new program is then one of the old with the visits of `J` on redirected edges inserted, each
+followed by `T` with the old arguments. Condition 4 keeps the graph reducible where it was:
+the new edge is not a back edge and the forward graph stays acyclic.
 
 ### Node splitting (`split.rs`, in `unthread_structured` only)
 
@@ -625,15 +662,25 @@ every order is block or edge order.
 
 `tests/unthread_rules.rs`: each rewrite in the text form, positive and negative (an effect in
 the test, a test on a load, arguments that differ, a test dominating the edge, different
-constants, an effect between test and branch, a join without a goto), each verified, compared
-on 64 states and checked to be a fixpoint. `tests/unthread.rs`: 1,500 programs of `fd_opt::gen`
+constants, an effect between test and branch, a join without a goto, two tests whose edges
+into one block would be sent to each other), each verified, checked to keep every block
+reached, compared on 64 states and checked to be a fixpoint. `tests/unthread.rs`: 1,500 programs of `fd_opt::gen`
 and 2,000 generated *threaded programs* (chains of `if`s that set a flag tested after the join,
-with arms threaded to the arm their flag decides or the test copied into them), both entry
-points, verifier, V3 on 8 to 16 states, fixpoint, the tree left verified and not worse; with
-`FD_CORPUS`, the same on every function of `sqlite-gcc-O2`, `lua-gcc-O2` and `m-pe-O2.exe`
-(2,985 functions). The deep run (`deep_sweep`, ignored,) does 100,000
-programs of each kind on 12 to 24 states. In the pipeline, `--verify` (and `selfcheck`) checks
-the function before and after the pass with V3 and the IR verifier (`verify(unthread)`).
+with arms threaded to the arm their flag decides or the test copied into them) and 1,000
+*bit-test programs* (two bit tests of one value, each with an edge into one block, as in
+`sqlite3SubqueryColumnTypes`; on the old code the first lost block came at the thirteenth
+program), both entry
+points, verifier, every block still reached, V3 on 8 to 16 states, fixpoint, the tree left
+verified and not worse; with `FD_CORPUS`, the same on every function of `sqlite-gcc-O2`,
+`lua-gcc-O2` and `m-pe-O2.exe` (2,985 functions; before conditions 8 and 9 it failed on
+`sqlite3SubqueryColumnTypes`, where V3 cannot: random states do not get past the function's
+first test, a byte loaded from memory that must be 0, and its next loop needs a null pointer
+from random memory). The deep run (`deep_sweep`, ignored,) does 100,000
+programs of each of the three kinds on 12 to 24 states. In the pipeline, `--verify` (and `selfcheck`) checks
+the function before and after the pass with V3 and the IR verifier (`verify(unthread)`), and
+every run checks that the entry still reaches every block it reached before the pass
+(`UnthreadScratch::lost_block`, PIPELINE.md "The tree check"): random states seldom reach the
+paths a redirect changes, so that structural check is the one that does not depend on them.
 
 ### Measured
 
@@ -684,10 +731,43 @@ phase 215 → 251 ms wall; `sqlite-pe-O2.exe` structure 74 → 216, emit 354 →
 merges and redirects, 474 of copies), `unthread.split` 22, `unthread.redirect` 20,
 `unthread.merge` 5. One round of copies instead of two saves about 25 ms and costs 143 gotos.
 
-V3: `tests/unthread.rs` deep run, 100,000 threaded and 100,000 general programs, 3,611,652
-runs, 200,428 redirects, 66,782 merges, no difference, every result a fixpoint (48 s);
-`selfcheck` (with `verify(unthread)`) passes on every x86-64 binary of `corpus/bin` and
-`corpus/small` and on the Godot and OpenTTD samples.
+**Redirects that undid each other.** Until conditions 8 and 9, a round could send two edges
+into one block each to the other's test (the block's two ways in were two copies of one test,
+or two tests of one value: `sqlite3SubqueryColumnTypes`'s `m & 1` and `m & 2`, libstdc++'s
+inlined `basic_string` move assignment, Godot's `ERR_FAIL_NULL` and `CowData::size`). Applied
+together they made an endless cycle; the block either became unreachable (printed under `//
+not reached from the entry:`, its parameters undefined) or stayed reachable from elsewhere,
+and the text then looped forever on the paths that should have entered it. Where the cycle
+made the tree worse the phase was taken back and the text stayed right. Directory exports
+before and after the fix (`main` at `f10f496`; changed functions, all of them functions
+where condition 8 dropped a redirect; condition 9 has dropped none since `CondEval` computes
+the test anew):
+
+| binary | functions | changed | printed with the comment before | other wrong texts found | printed `goto`s before → after |
+| --- | --- | --- | --- | --- | --- |
+| `sqlite-gcc-O2` (and `-stripped`) | 1,646 | 1 | 1 | | 5,048 → 5,048 |
+| `sqlite-gcc-O2-distro` | 2,150 | 1 | 1 | | 6,453 → 6,453 |
+| `sqlite-gcc-O3` | 1,538 | 2 | 2 | | 8,182 → 8,178 |
+| `sqlite-clang-O2`, `-O0`, `-Os`, `sqlite-pe-O2.exe`, both Lua builds, OpenTTD | | 0 | 0 | | unchanged |
+| Godot | 137,813 | 53 | 8 | 1 (`0x14234c010`, an endless loop, no comment) | 204,022 → 203,825 |
+| node | 104,144 | 8 | 6 | | 119,906 → 119,896 |
+| bun | 87,793 | 39 | 23 | | 204,944 → 204,896 |
+| zig | 188,846 | 3 | 1 | | 577,284 → 577,279 |
+
+The other changed functions had their phase taken back before and now keep the redirects
+that hold (Godot: 44 of 53); 11 functions in all have more `goto`s than before (one Godot
+function +1; ten of bun +1 to +13, four copies of one function +13 each), the rest as many or
+fewer. Every function the comment marked was this defect; with the fix no export of
+the corpus prints the comment, and the worker's reachability check has not fired.
+
+V3: `tests/unthread.rs` deep run, 100,000 threaded, 100,000 bit-test and 100,000 general
+programs, 6,611,628 runs, 275,426 redirects (37,452 dropped by condition 8, none refused by
+9), 66,782 merges, no difference, every block still reached, every result a fixpoint (84 s);
+`selfcheck` (with `verify(unthread)`) passes on every x86-64 binary of the corpus. Before
+conditions 8 and 9, `verify(unthread)` with the one-sided step limit failed on one function of
+node (`recursive_directory_iterator`'s constructor: the path into the cut-off block is
+reached by random states there), and the AST check's definite assignment on the three
+`sqlite-gcc-O2` builds.
 
 ## 6. Limits
 

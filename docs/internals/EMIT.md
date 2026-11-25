@@ -423,7 +423,8 @@ left there, and calls without a fact.
 Header comment (`// 0x401000 name (N bytes)`, notes), signature, declarations (inputs that are not
 parameters with `// = rbx at entry`, locals grouped by type in order of first appearance, frame
 objects), a blank line, the body, the blocks the entry does not reach under
-`// not reached from the entry:`. Locals are `v1, v2, …` in order of first appearance in the text;
+`// not reached from the entry:` (the pipeline never prints a block there that the IR it
+analysed reaches: PIPELINE.md, "The tree check"). Locals are `v1, v2, …` in order of first appearance in the text;
 inputs are named after their register (`rdi`) or `a<n>`/the fact name; labels `L_<hex address>`
 (`_b<n>` when two blocks share an address, `L_b<n>` for synthetic blocks), `break_<hex address>`
 when every jump to the label is a `break` out of more than the innermost loop or switch (the
@@ -473,9 +474,24 @@ a stripped `sqlite-gcc-O2` export, 157 in 101 of `sqlite-pe-O2.exe`, 35 in 25 of
   produced, so when the IR's run is cut the AST's stops as soon as it has as many events
   (`AstInterp::run_until`): what it would do after them is compared with nothing. Random register
   states make most loops run to the limit; this cut made the check about 5 times cheaper (with
-  the interpreter memory's lazy pages, IR.md section 7). `AstInterp` executes `goto` into nested
-  statements by resuming along the path to the label. This checks out-of-SSA copies, inlining
-  across effects and the mapping of the region tree; it does not check the printer.
+  the interpreter memory's lazy pages, IR.md section 7). When the IR's run ends and the AST's is
+  cut, the AST runs again with 64 times the IR's steps plus the largest number of block
+  parameters (the copies of an edge, which the IR passes for free); if it still does not end,
+  the run is a difference, not a run compared up to the cut. `AstInterp` executes `goto` into
+  nested statements by resuming along the path to the label. This checks out-of-SSA copies,
+  inlining across effects and the mapping of the region tree; it does not check the printer.
+- **Definite assignment (`check_assigned`, part of `check_ast`).** The AST interpreter starts
+  every variable that is not an input at zero, so a read no assignment reaches runs without a
+  difference. The check is a forward "must" analysis over the printed tree, as C runs it
+  (`goto` into nested statements, loops, `break`/`continue`, switch fallthrough; labels and
+  loop heads met to a fixpoint): every variable read is assigned on every path to the read,
+  or is an input (a parameter, a register at entry). The blocks printed under `// not reached
+  from the entry:` are entered from nowhere; with `AstChecker::unreachable_reads` (default,
+  turned off by the fuzz tests' arbitrary graphs, whose unreachable blocks take parameters
+  nothing passes) a read there needs an assignment of the variable somewhere. That part is what
+  fails on the text of `sqlite3SubqueryColumnTypes` that un-threading had cut off: the block
+  read `v33`, the parameter its lost edges passed. On the corpus (`selfcheck_all.sh`) the
+  first part has found nothing; see OPT.md section 5 for what the second found before the fix.
 - **Frame objects (`check_frame`, part of `check_ast`).** The interpreters see one stack; the
   printed C has one variable per frame object. So the tree is checked for what C would do
   differently: every load and store whose address is a frame address stays inside the object
