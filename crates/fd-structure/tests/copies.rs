@@ -273,3 +273,34 @@ b7 return (copy)
         6,
     );
 }
+
+/// A copied return that is also a loop exit: the loop leaves it by a copy inside, and its
+/// place after the loop, after another return, is entered from nowhere. That place is not
+/// printed (it was dead code in C).
+#[test]
+fn copies_nothing_enters_are_removed() {
+    check(
+        "b0: if b6 b1\nb1: S; if b7 b2\nb2: if b5 b3\nb3: S; ret\nb4: if b8 b5\nb5: if b4 b6\nb6: P; ret\n\
+         b7: S; ret\nb8: S; ret",
+        r"
+if (b0) {
+  b6 return
+}
+if (b1) {
+  b7 return
+}
+if (b2) {} else {
+  b3 return
+}
+loop L0 do-while continue=b4 {
+  if (b5) {} else {
+    b6 return (copy)
+  }
+  if (b4) break L0
+}
+b8 return
+",
+        0,
+        1,
+    );
+}

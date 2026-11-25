@@ -320,6 +320,8 @@ pub struct StructureScratch {
     pub(crate) brk: IdxVec<Block, (NodeId, u32)>,
     pub(crate) cnt: IdxVec<Block, (NodeId, u32)>,
     pub(crate) exits: Vec<(Edge, crate::regions::CondExit)>,
+    /// Loops and switches that some edge leaves by `break` (`prune`).
+    pub(crate) broken: BitSet<NodeId>,
 }
 
 #[derive(Clone, Copy, Debug)]
