@@ -550,12 +550,56 @@ Nothing is allocated in the steady state (counted by the example's allocator). T
 the number of instructions because of the passes that find condition blocks and tails, and with function
 size because the per-block tables stop fitting the caches.
 
+### Shared code: what is repeated and what is written once
+
+`scripts/shape.py EXPORT [--ghidra OUTDIR]` counts where statements go in an export (lines, `goto`s,
+labels, loops by printed form, statements C can never reach, the split loop steps of EMIT.md section 5)
+and compares the line count of each function with Ghidra's text of it (the benchmark's
+`bench-ghidra/<name>/ghidra-1/out`, OpenTTD's `ghidra-4`). The `duplicated:` line of `fast-decomp bench`
+gives the statements printed for copies of exit tails and the instructions of the joins un-threading
+copies (OPT.md section 5). Before (`main` at 2716820) and after this section's rules (copies of exits with
+at most one effect and no test, copies nothing enters removed, splits of joins with at most one effect,
+the do-while back-edge copies, one-line jumps, no `else` after a jump, fused returns; EMIT.md section 5):
+
+| | stripped `sqlite-gcc-O2` | stripped `lua-gcc-O2` | `sqlite-pe-O2.exe` | OpenTTD | Godot |
+| --- | --- | --- | --- | --- | --- |
+| statements (calls) in copies of exit tails | 15,264 (2,093) → 5,585 (645) | 1,900 (330) → 1,097 (175) | 13,111 (1,709) → 6,441 (530) | 66,117 (10,981) → 38,348 (4,699) | 592,145 (139,314) → 222,153 (31,902) |
+| instructions (calls) in copies of joins | 8,455 (512) → 6,472 (399) | 1,147 (44) → 966 (16) | 9,445 (442) → 8,194 (421) | 21,579 (1,432) → 20,297 (2,086) | 384,949 (36,379) → 190,821 (19,118) |
+| lines of the export | 185,377 → 163,947 | 34,274 → 31,970 | 239,194 → 218,442 | 2,112,711 → 2,019,952 | 13,059,826 → 12,147,713 |
+| C tokens | 1,447,333 → 1,302,743 | 256,407 → 245,954 | 2,050,236 → 1,958,546 | 15,130,850 → 14,752,910 | 104,846,293 → 100,013,701 |
+| `goto`s / labels | 5,048 / 2,409 → 5,889 / 2,815 | 1,035 / 295 → 1,114 / 348 | 5,252 / 2,575 → 6,008 / 2,904 | 12,491 / 6,994 → 14,520 / 8,138 | 203,802 / 94,738 → 260,671 / 127,121 |
+| functions without a `goto` | 1,119 → 1,042 | 605 → 594 | 1,453 → 1,379 | 109,234 → 108,869 | 113,944 → 106,536 |
+| statements C never reaches | 521 → 10 | 94 → 4 | 502 → 16 | 3,293 → 8 | 21,483 → 2,424 |
+| loops `for (;;)` / `while` / `for` / `do-while` | 1,491 / 313 / 16 / 519 → 1,018 / 355 / 22 / 943 | 285 / 18 / 4 / 67 → 190 / 26 / 4 / 154 | 2,216 / 267 / 31 / 768 → 1,413 / 331 / 31 / 1,507 | 9,802 / 6,385 / 95 / 4,374 → 4,876 / 7,210 / 489 / 8,081 | 72,427 / 9,286 / 1,098 / 30,304 → 40,514 / 11,871 / 3,296 / 57,417 |
+| split steps (`if (c) i = i + 1; else break;`) | 152 → 63 | 12 → 4 | 544 → 124 | 1,812 → 201 | 8,859 → 694 |
+
+On the functions both tools print (Godot has no Ghidra run):
+
+| | `sqlite-gcc-O2` (1,020) | `lua-gcc-O2` (481) | `sqlite-pe-O2.exe` (2,087) | OpenTTD (44,465) |
+| --- | --- | --- | --- | --- |
+| lines, fast-decomp / Ghidra | 155,137 → 136,981 / 115,669 | 27,943 → 26,056 / 22,840 | 228,151 → 208,164 / 213,917 | 1,675,234 → 1,586,589 / 1,609,350 |
+| median and 90th percentile of the line ratio | 1.19, 1.49 → 1.08, 1.31 | 1.06, 1.38 → 1.00, 1.25 | 1.04, 1.41 → 1.00, 1.25 | 1.00, 1.30 → 1.00, 1.20 |
+| `goto`s, fast-decomp / Ghidra | 4,527 → 5,167 / 5,278 | 969 → 1,039 / 994 | 4,719 → 5,465 / 5,871 | 12,217 → 14,233 / 13,559 |
+
+The trade, measured on stripped `sqlite-gcc-O2` while choosing the bounds (export lines on the common
+functions, `goto`s): copies of tails with six effects 155.1k, 4,527; with none 137.7k, 6,027 (joins
+split with any effect) ; one effect and no test, joins with at most one 137.0k, 5,167. Lua's excess over
+Ghidra is `luaV_execute` alone (673 `goto`s against 474; 366 against 520 in the other functions); OpenTTD's
+`goto`s that rose are spread over 942 functions, mostly joins that are no exits and that a split with
+two effects would have removed. The fifty functions with the largest excess of lines over Ghidra are long
+by their statements, not by their shape (excess summed over them, stripped `sqlite-gcc-O2`):
+assignments to variables 8,608, stores 3,204, declarations 2,164, braces 1,841, other control lines 773,
+calls 393, `goto`s 192, `return`s 179, labels -508.
+
 ## 8. Limits
 
 - Irreducible cycles are not loops. Loops that share a header are one loop; a loop with several latches
   continues at its header, so jumps to one of the latches are gotos (`ToLatch`).
 - The follow of a loop and the join of a switch are chosen greedily from local counts.
-- Copies are made only of tails, which end the function. Joins that cross (`SkipsTest`), mostly from jump
+- Copies are made only of tails, which end the function, and only of those that repeat at most one
+  statement: a function with many exits that each run a cleanup prints them as `goto`s to it (Godot:
+  +28 % `goto`s for -7 % lines). A `goto` to the label that comes next anyway is left (five on stripped
+  `sqlite-gcc-O2`, from a latch the compiler duplicated and un-threading merged). Joins that cross (`SkipsTest`), mostly from jump
   threading, would need copies of code that continues, with transfers that differ between occurrences;
   the tree has one transfer per edge. `fd_opt::unthread_structured` copies such joins in the IR
   instead (OPT.md section 5), where the tree gets better for it.
