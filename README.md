@@ -291,14 +291,14 @@ MCP client configuration and an agent loop.
 ## Compared with Ghidra
 
 Ghidra 12.2's import, analysis and decompile-all against `export` ([the benchmark](docs/BENCHMARK.md):
-Ghidra measured on 2026-11-24, fast-decomp at commit `4513f60`); memory: the peak with the page
+Ghidra measured on 2026-11-24, fast-decomp at commit `caee4f8`); memory: the peak with the page
 cache of the text written, in parentheses the anonymous memory:
 
 | | Ghidra: wall time, memory, functions with text | fast-decomp |
 | --- | --- | --- |
-| SQLite (gcc -O2, ELF) | 94 s, 1.9 GB, 1,077 | 0.36 s, 99 MB, 1,646 |
-| OpenTTD 14.1 (MSVC) | 27 min, 5.4 GB (4.9), 44,851 (one decompiler thread: six exceeded 8 GB) | 5.9 s, 1.0 GB (0.3), 112,712: 44,775 in common, the others mostly leaf functions of a few instructions |
-| Godot 4.3 editor (mingw) | no text: one run hit the 8 GB cap, another stopped on an internal error after 6.5 h of analysis | 26 s, 2.5 GB (0.9), 137,813 |
+| SQLite (gcc -O2, ELF) | 94 s, 1.9 GB, 1,077 | 0.39 s, 100 MB, 1,646 |
+| OpenTTD 14.1 (MSVC) | 27 min, 5.4 GB (4.9), 44,851 (one decompiler thread: six exceeded 8 GB) | 6.2 s, 1.0 GB (0.3), 112,712: 44,775 in common, the others mostly leaf functions of a few instructions |
+| Godot 4.3 editor (mingw) | no text: one run hit the 8 GB cap, another stopped on an internal error after 6.5 h of analysis | 28 s, 2.5 GB (0.9), 137,813 |
 
 In 30 functions read against their source, Ghidra printed 9 wrong statements (all missing call
 arguments). The first measurement found 6 in fast-decomp's text (2 functions) and a guessed
