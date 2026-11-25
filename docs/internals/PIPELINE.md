@@ -188,8 +188,11 @@ block b17 @0x6a259; structured again without un-threading`) processed again with
 un-threading, as above. Not flat: the flat text of the rewritten IR states the same wrong
 paths; the IR before the pass is the one the other checks vouch for. With the fix of
 OPT.md section 5 (conditions 8 and 9) it has not fired on the corpus; before it, it would
-have for `sqlite3SubqueryColumnTypes` (the one function of `sqlite-gcc-O2` printed with the
-comment) and for the Godot functions listed in OPT.md.
+have for every function an export printed with the comment (`sqlite3SubqueryColumnTypes`
+on `sqlite-gcc-O2`, 8 functions of Godot, 23 of bun: the table in OPT.md section 5). No
+analysed IR of the corpus has an unreachable block (SSA construction and every
+re-simplification remove them), so in the pipeline the comment has no legitimate use left;
+the emitter still prints it for IR handed to it directly.
 
 Measured (`bench --profile`, 6 threads): `structure.check` is 1.2 to 1.3 % of the function
 phase's thread time on `sqlite-gcc-O2` (19 to 21 ms) and 1.1 % on Godot (1.10 s of about 100 s);

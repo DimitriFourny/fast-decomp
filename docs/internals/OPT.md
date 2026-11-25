@@ -720,6 +720,35 @@ phase 215 → 251 ms wall; `sqlite-pe-O2.exe` structure 74 → 216, emit 354 →
 merges and redirects, 474 of copies), `unthread.split` 22, `unthread.redirect` 20,
 `unthread.merge` 5. One round of copies instead of two saves about 25 ms and costs 143 gotos.
 
+**Redirects that undid each other.** Until conditions 8 and 9, a round could send two edges
+into one block each to the other's test (the block's two ways in were two copies of one test,
+or two tests of one value: `sqlite3SubqueryColumnTypes`'s `m & 1` and `m & 2`, libstdc++'s
+inlined `basic_string` move assignment, Godot's `ERR_FAIL_NULL` and `CowData::size`). Applied
+together they made an endless cycle; the block either became unreachable (printed under `//
+not reached from the entry:`, its parameters undefined) or stayed reachable from elsewhere,
+and the text then looped forever on the paths that should have entered it. Where the cycle
+made the tree worse the phase was taken back and the text stayed right. Directory exports
+before and after the fix (`main` at `f10f496`; changed functions, all of them functions
+where condition 8 dropped a redirect; condition 9 has dropped none since `CondEval` computes
+the test anew):
+
+| binary | functions | changed | printed with the comment before | other wrong texts found | printed `goto`s before → after |
+| --- | --- | --- | --- | --- | --- |
+| `sqlite-gcc-O2` (and `-stripped`) | 1,646 | 1 | 1 | | 5,048 → 5,048 |
+| `sqlite-gcc-O2-distro` | 2,150 | 1 | 1 | | 6,453 → 6,453 |
+| `sqlite-gcc-O3` | 1,538 | 2 | 2 | | 8,182 → 8,178 |
+| `sqlite-clang-O2`, `-O0`, `-Os`, `sqlite-pe-O2.exe`, both Lua builds, OpenTTD | | 0 | 0 | | unchanged |
+| Godot | 137,813 | 53 | 8 | 1 (`0x14234c010`, an endless loop, no comment) | 204,022 → 203,825 |
+| node | 104,144 | 8 | 6 | | 119,906 → 119,896 |
+| bun | 87,793 | 39 | 23 | | 204,944 → 204,896 |
+| zig | 188,846 | 3 | 1 | | 577,284 → 577,279 |
+
+The other changed functions had their phase taken back before and now keep the redirects
+that hold (Godot: 44 of 53); 11 functions in all have more `goto`s than before (one Godot
+function +1; ten of bun +1 to +13, four copies of one function +13 each), the rest as many or
+fewer. Every function the comment marked was this defect; with the fix no export of
+the corpus prints the comment, and the worker's reachability check has not fired.
+
 V3: `tests/unthread.rs` deep run, 100,000 threaded and 100,000 general programs, 3,611,652
 runs, 200,428 redirects, 66,782 merges, no difference, every result a fixpoint (48 s);
 `selfcheck` (with `verify(unthread)`) passes on every x86-64 binary of `corpus/bin` and
