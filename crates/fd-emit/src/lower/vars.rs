@@ -469,6 +469,20 @@ impl Lower<'_, '_> {
                 }
             }
         }
+        // A variable that is also assigned (a parameter coalesced with a loop's value) holds more
+        // than the parameter.
+        for id in self.ast.stmts.ids() {
+            if let Stmt::Assign { var, .. } = self.ast.stmt(id) {
+                self.t.code_uses[var.index()].0 += 1;
+            }
+        }
+        for effect in self.ast.effects.iter() {
+            for out in self.ast.effect_outs(effect) {
+                if out.var.is_some() {
+                    self.t.code_uses[out.var.index()].0 += 1;
+                }
+            }
+        }
         for index in 0..self.ast.inputs.len() {
             let var = self.ast.inputs[index];
             let (uses, calls) = self.t.code_uses[var.index()];
