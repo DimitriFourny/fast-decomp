@@ -156,7 +156,10 @@ kept only when the tree gets fewer C gotos (OPT.md section 5). Its time is count
 `structure` stage (it structures the function once more per phase it tries). The rewrites add
 and remove instructions but renumber none, so the analysis' facts stay valid; a block copy gets
 the facts of its original (`FactBuffers::fill` duplicates the call and value facts through
-`UnthreadScratch::copies`). `FuncStats::unthread` and the `unthread_*` counters of `RunStats`
+`UnthreadScratch::copies`, in the order of the copies, so that a copy of a copy gets its first
+copy's facts: before, such a block's calls printed their raw snapshot, every argument register,
+and the values those read kept their variables: on a stripped `sqlite-gcc-O2`, 816 `/*out reg*/`
+arguments became 281 and 2,598 `__clobbered_` reads 630). `FuncStats::unthread` and the `unthread_*` counters of `RunStats`
 say what it did. `Options::no_unthread` (`--no-unthread`) skips it.
 
 **The tree check.** Every region tree is checked by `fd_structure::verify_regions_with`
@@ -387,6 +390,29 @@ and so is every direct caller of it, with the function's summary carrying the ne
 (`Callees::overrides`, kept by a resident session for its texts): the callers print the
 argument. The second pass's diagnostics replace the first pass's for the functions it processes
 (a run's summary and `selfcheck` list the diagnostics of the text that was printed).
+
+**Calls inside a component** (`demand::forwarded_params`, `demand::presented_reruns`,
+INTERFACE.md section 3, "Calls inside a component"). A direct call of a member of the caller's
+own call-graph component is lifted with the ABI's defaults (premise P1); in a run with return
+demand (`Callees::presented`) the resolver answers `CalleeFacts::presented` with the callee's
+summary when it is published, and the text shows the callee's parameters. A function's record
+lists its calls of such callees (`FuncOutput::guesses`: the guessed list's register slots, the
+slots holding its own entry value, those it sets, its stack arguments, whether the text presented
+the callee). After the bottom-up pass, `forwarded_params` adds to the passed-on parameters
+(`Demand::extra_params`) the slots a function hands on, unchanged, to such a callee's parameter
+(to a fixpoint: a callee's gain can make its caller's), and `presented_reruns` processes again
+every function one of whose calls the first text could not present (its callee was not done yet)
+and whose guessed list prints otherwise than the presented one would (`presented_differs`). Where
+the two lists name the same registers they print the same (the presented list keeps the guess's
+`likely` mark and no narrowing), so the last text of every function is the presented one, for any
+number of threads: what changes with the threads' order is only which functions the second pass
+processes. The type record of a function processed again for that alone is its first run's (the
+type stage reads the guessed lists): it does not go to the merge twice, whose counts would
+otherwise depend on that order. A resident session presents in every text when its run had
+demand (`Kept::presented`); a run without demand (`--no-demand`, `decompile_one`, a selection)
+prints the guesses. Measured on the second pass: `sqlite-gcc-O2` 319 → 346 functions processed
+again, `lua-gcc-O2` 229 → 249, Godot 15,856 → about 15,940 (INTERFACE.md section 7, "Calls inside
+a component", has the time).
 
 **Kind demand** (`demand::kinds`, TYPES.md section 3a) rides on the same records and the same
 second pass: each function also records, per direct call, the kinds of the arguments it passes

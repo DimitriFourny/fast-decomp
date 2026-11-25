@@ -254,6 +254,15 @@ the evidence of passed-on parameters. A computation the call's registers hold th
 leave out is the text's check to catch (`fd_emit::check_likely_lowered`, EMIT.md section 9): the
 call's list is then taken back to its argument registers.
 
+**Passed-on parameters through a component** (`demand::forwarded_params`): a function whose
+own entry value of an argument register reaches, unchanged, that slot of a call of a member of its
+component (`FuncOutput::guesses` records the slots per call), where the callee takes it as a
+parameter (its summary's list, or one it gained), takes it as a `likely` parameter, to a fixpoint
+over the components. The analysis could not see it: the call read every argument register
+(premise P1), the entry value was only a guessed argument. `sqlite3VMPrintf(db, zFormat, ap)`,
+`renderLogMsg`, `pushstr(B, str, l)` of Lua: their lists had one parameter, their callers now pass
+three; the fixture's `odd(n, count, extra)` (`crates/fd-pipeline/tests/component.rs`).
+
 **Passed-on parameters** (`demand::passed_on_params`, PIPELINE.md "Return demand"): after the
 bottom-up pass, an extra slot of a function becomes a `likely` parameter when every direct call or
 tail call of it (at least two) sets it or holds a constant in it, and one of them at least sets
@@ -285,12 +294,63 @@ without taking the area's address is not variadic.
 | --- | --- | --- |
 | summary | the callee's parameter list, values from the snapshot (`None` when the callee does not read an unused parameter) and from the prepared stack arguments (`FrameInfo::stack_args`) | the summary's |
 | prototype | the fixed parameters (with names); variadic: the arguments the constant format describes, placed by class (System V integer / vector sequences, Win64 positions with a `double` in the integer register), else the prepared prefix | proven (identity) / likely (name only, or prefix) |
-| unknown (indirect, own cycle, no prototype) | open-decomp's prepared prefix: argument slots in order, a slot counts when prepared, the list ends at the last prepared one, unprepared slots inside it are passed-on parameters; stack arguments only after a full register prefix; a passed-on parameter of the function (`extra_params`) still in its register counts as prepared. A computation a leftover merge leaves out of the list is the text's check to catch (EMIT.md section 9: the list is taken back to the argument registers; clang's `selectCheckOnClausesExpr`, a loop counter merged into `r9` before `sqlite3ErrorMsg`) | likely |
+| unknown (indirect, own cycle, no prototype) | open-decomp's prepared prefix: argument slots in order, a slot counts when prepared, the list ends at the last prepared one that holds no part of the call itself (below), unprepared slots inside it are passed-on parameters, and one holding what a call left there (its `undef.clobber`) passes nothing (`Arg::value` `None`, printed `__noarg`: premise P1); stack arguments only after a full register prefix; a passed-on parameter of the function (`extra_params`) still in its register counts as prepared. A computation a leftover merge leaves out of the list is the text's check to catch (EMIT.md section 9: the list is taken back to the argument registers; clang's `selectCheckOnClausesExpr`, a loop counter merged into `r9` before `sqlite3ErrorMsg`) | likely |
+| own cycle, the callee's summary known (`CalleeFacts::presented`) | the guessed list above stays the call's arguments (`CallArgs::args`); the text shows the callee's parameters (`CallArgs::shown`), below | likely, `open` |
+
+*Where a guessed list ends* (`holds_call_operand`, not for a variadic callee): not at a register
+that holds the vtable the call's target is loaded from (`call [rax+0x28]` with the table, itself
+a load, also in `rdx`: gcc's `VTCALL(v2, 6)(v1, &local_48, v2)` of `pager_truncate`), nor at a
+non-constant value an earlier argument register holds too (`mov rcx, [rdi+0x48]; mov rdi, rcx`).
+Such registers inside the list are still printed (no gaps). Measured on a stripped
+`sqlite-gcc-O2`: 48 of the 974 indirect call sites print fewer arguments (2,215 → 2,144
+arguments), none of the true arguments of a sample of twenty read against the machine code
+(section 7c). Not taken, because it drops true arguments: a value an earlier argument is
+computed from (`analyzeTable(pParse, pIdx->pTable, pIdx)`: two calls of `sqlite-gcc-O2` lost
+their last argument), a value with other uses (the brief's "only use is this call": 202 call
+sites of `sqlite-gcc-O2` and 101 of `lua-gcc-O2` lost arguments, among them `xTruncate(fd,
+newSize)` of `pager_truncate`, whose `newSize` is also stored and compared), a value made before
+the previous call (65 and 43 sites), or registers not written since the previous call in the
+register form (2 sites of `lua-gcc-O2`, and few junk arguments removed).
+
+**Calls inside a component.** A direct call of a member of the caller's own call-graph component
+is lifted with the ABI's defaults (premise P1), and its first text guesses the arguments with the
+prepared prefix: on stripped builds 137 of the 170 call sites of `sqlite-gcc-O2` that print more
+arguments than the callee has in the source, and 90 of 91 of `lua-gcc-O2`, are such calls
+(`statement(a1, rsi, v7)` for `statement(ls)`), and so are 47 and 21 sites that print fewer
+(`even(a1 - 1)` for `even(n - 1, count, extra)`, the caller's own entry registers passed on). When
+the callee's summary is known (`CalleeFacts::presented`, a pipeline answer only in a run with
+return demand, PIPELINE.md "Calls inside a component"), the text shows instead
+(`presented_args`, `CallArgs::shown`):
+
+- the callee's parameters, each the snapshot's value of its register; a position the callee
+  does not read (`(unused)` in its list) only when the call sets it (a constant that is no
+  leftover, or a value made for the call alone, `caller_sets`), else no value (`__noarg`, as a
+  call lifted with the summary, which has no value there, prints);
+- after them, the integer registers the call sets for the callee, in order and without a gap:
+  the unused trailing parameter of the source the guess showed (`sqlite3InitCallback(&initData,
+  5, azArg, 0)`, whose `NotUsed` its body never reads; without this, one argument of
+  `sqlite-gcc-O2` was lost);
+- the stack arguments of its list; no register a call left there (P1); no narrowing to the
+  callee's read widths, and the call keeps the guess's `likely` mark, so that where the two lists
+  name the same registers the texts are the same (the second pass relies on it).
+
+Everything else reads the guessed list: the markings (so the function's own parameters, result
+and summary do not depend on whether the callee was done when the function was analysed), the
+types, the records. A presented call is `open`: the likely-facts check takes it back to every
+argument register when one it does not show holds a computation (EMIT.md section 9). An entry
+value a function hands on, unchanged, to such a callee's parameter makes a passed-on parameter of
+it (`demand::forwarded_params`, below), which its callers then print.
 
 *Prepared stores.* A stack argument claims the store `FrameInfo` found for it; `store_removable`
 says the emitter may leave the store out of the statement list (it stays in the IR): the slot has
 no load anywhere in the function, and by P8(a) the callee owns its argument area and the caller
-does not read it again before writing it.
+does not read it again before writing it. The same for every list (a summary's, a prototype's,
+a guessed one, a self call's): until this change a guessed list printed the stack argument and
+the store too (`local_88 = a4; sqlite3ErrorMsg(.., a4)` in `sqlite3JoinType`, the `push` of a
+variadic call's seventh argument). A slot the code reads again after the call (gcc's `sub rsp,
+8; push rax; call f; pop rax; pop rdx`) or stored in another block is no prepared argument
+(STACK.md section 5): its argument prints `__unset(stack_8)` (73 on a stripped `sqlite-gcc-O2`,
+277 on `sqlite-pe-O2.exe`).
 
 *Results per call*: the callee's result register(s) whose `calldef` is used (`results`, primary
 first), those used other than by being returned unchanged (`semantic`; `likely_use` when only as
@@ -336,7 +396,10 @@ function's printed result; every register of a tail call), `None`.
   bottom summary, the previous round's, or in the final pass the fixpoint's), `opaque_summary`
   for a target whose summary is not known or that is no function entry; the lifter's read list
   is `opaque_summary`'s (every register) in a round and the assumption's in the final pass;
-- anything else (a direct call inside the caller's component included): the ABI's defaults.
+- anything else (a direct call inside the caller's component included): the ABI's defaults. For
+  the presentation only, `CalleeFacts::presented` answers such a call (not a tail call) with the
+  callee's published summary (the second pass's, with its gained parameters) when
+  `Callees::presented` says the run prints them (PIPELINE.md, "Calls inside a component").
 
 The read lists of the direct callees are built before lifting into the worker's buffers (no
 per-call allocation). The answers are memoised per (site, target, tail call): the lifter and the
@@ -686,7 +749,9 @@ instead of once per block; fixed (output unchanged).
   callee-saved register).
 - Records by value and `long double` make a prototype unusable (defaults).
 - A call of another member of the caller's own call-graph component keeps the ABI's defaults
-  (premise P1): its callee's summary is computed in parallel with the caller's. Measured after
+  (premise P1): its callee's summary is computed in parallel with the caller's. Its text shows the
+  callee's parameters in a run with return demand (section 3), not in a run without
+  (`--no-demand`, a selection, `decompile_one` of a large binary), whose texts print the guess. Measured after
   each run (`calls inside cycles` in the statistics, section 7b): the summaries of those callees
   read beyond the argument registers at a few percent of such calls on SQLite (upper bits of a
   vector register a partial write keeps, a callee-saved register saved in memory, what an

@@ -1063,11 +1063,41 @@ fn prefix(
         });
     };
     // What can end the list: a prepared slot that holds no part of the call's own operands (the
-    // vtable the target is loaded from, a value an earlier argument repeats or is loaded through):
+    // vtable the target is loaded from, the value of an earlier argument register again):
     // compilers leave those in argument registers, and a later slot set for the call still
-    // takes them in (the list has no gaps). Not for a variadic callee (`printf("%s %s", z, z)`).
+    // takes them in (the list has no gaps). The earlier register of such a pair holds an
+    // argument, even when it is the function's own entry value passed on (`mov r8, rdx` at the
+    // entry, `mov rdx, r8` before the call). Not for a variadic callee (`printf("%s %s", z, z)`).
+    let regs = func.site_reads(func.inst(inst).site());
+    let repeated_later = |reg: RegId, walk: &mut Walk| {
+        let Some(v) = snapshot_value(func, inst, reg).filter(|&v| func.const_u64(v).is_none()) else {
+            return false;
+        };
+        regs.iter().any(|&r| {
+            r != reg
+                && snapshot_value(func, inst, r) == Some(v)
+                && holds_call_operand(func, abi, inst, r)
+                && prepared(r, walk)
+        })
+    };
+    // The function's own entry value of the register, passed on: an argument inside a guessed
+    // list, which a cut operand after it must not take away (`sqlite3OsUnlock(pPager->fd,
+    // eLock)` in `pagerUnlockDb`: `eLock` untouched in `esi`, the vtable in `rdx`).
+    let entry_own = |reg: RegId| {
+        snapshot_value(func, inst, reg)
+            .is_some_and(|v| func.op(v) == Op::EntryReg && func.inst(v).reg() == reg)
+    };
     let ends = |reg: RegId, walk: &mut Walk| {
-        prepared(reg, walk) && (variadic || !holds_call_operand(func, abi, inst, reg))
+        if variadic {
+            return prepared(reg, walk);
+        }
+        (prepared(reg, walk) && !holds_call_operand(func, abi, inst, reg))
+            || repeated_later(reg, walk)
+            || (entry_own(reg)
+                && !holds_call_operand(func, abi, inst, reg)
+                && regs.iter().any(|&r| {
+                    position_after(abi, r, reg) && prepared(r, walk) && holds_call_operand(func, abi, inst, r)
+                }))
     };
     let full = if abi.args_share_positions {
         let n = abi.int_args.len().min(abi.vec_args.len());
@@ -1120,6 +1150,20 @@ fn prefix(
     }
 }
 
+/// Whether argument register `r` comes after `reg` in the ABI's order (System V: in the same
+/// sequence; Win64: by position).
+fn position_after(abi: &AbiDesc, r: RegId, reg: RegId) -> bool {
+    let position = |x: RegId| {
+        abi.int_args.iter().position(|&a| a == x).map(|k| (0, k)).or_else(|| {
+            abi.vec_args
+                .iter()
+                .position(|&a| a == x)
+                .map(|k| (if abi.args_share_positions { 0 } else { 1 }, k))
+        })
+    };
+    matches!((position(r), position(reg)), (Some(a), Some(b)) if a.0 == b.0 && a.1 > b.1)
+}
+
 /// Whether `reg` holds, at `call`, a part of the call's own operands rather than an argument: the
 /// target, the table the target is loaded from (`call [rax+0x28]` with the vtable also in
 /// `rdx`), or the value of an earlier argument register again (a non-constant: the register a
@@ -1127,6 +1171,11 @@ fn prefix(
 fn holds_call_operand(func: &Function, abi: &AbiDesc, call: Inst, reg: RegId) -> bool {
     let Some(v) = snapshot_value(func, call, reg) else { return false };
     if func.const_u64(v).is_some() {
+        return false;
+    }
+    // The first argument is no part of the call: an object whose function pointer is called
+    // takes itself first (`pVfs->xSleep(pVfs, n)`, the object a load from a field).
+    if abi.int_args.first() == Some(&reg) || abi.vec_args.first() == Some(&reg) {
         return false;
     }
     let regs = func.site_reads(func.inst(call).site());
