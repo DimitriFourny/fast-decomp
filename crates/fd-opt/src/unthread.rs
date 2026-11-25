@@ -73,6 +73,8 @@ pub struct UnthreadScratch {
     plan_throughs: Vec<Edge>,
     /// The blocks the entry reached before the round's redirects.
     reached: BitSet<Block>,
+    /// The blocks the entry reached before [`unthread_structured`].
+    reached_before: BitSet<Block>,
     targets: BitSet<Block>,
     merge: crate::merge::MergeScratch,
     split: crate::split::SplitScratch,
@@ -90,6 +92,13 @@ pub struct UnthreadScratch {
 impl UnthreadScratch {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The first block that the entry reached before the last [`unthread_structured`] and does
+    /// not reach in `cfg` (the function's graph after it), if any. None ever should: every rewrite
+    /// keeps every path; a caller checks it before printing the function's control flow.
+    pub fn lost_block(&self, func: &Function, cfg: &Cfg) -> Option<Block> {
+        func.blocks().find(|&block| self.reached_before.contains(block) && !cfg.is_reachable(block))
     }
 
     /// The blocks [`unthread_structured`] copied in its last call: what facts about the
@@ -212,6 +221,10 @@ pub fn unthread_structured(
     let t = fd_core::phase!("unthread.structure");
     let mut best = compute(func, cfg, dom, regions, structure_scratch);
     drop(t);
+    scratch.reached_before.reset(func.num_blocks());
+    for &block in cfg.rpo() {
+        scratch.reached_before.insert(block);
+    }
     let mut stats = UnthreadStats::default();
     if best.0 == 0 {
         return stats;

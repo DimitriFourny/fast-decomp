@@ -643,6 +643,24 @@ impl Worker {
             structure(&self.func, &self.cfg, &self.dom, &mut self.regions, &mut self.structure);
             drop(t);
         }
+        // Un-threading keeps every path of the function: a block it left unreachable would print
+        // under `// not reached from the entry:` while the code reaches it (and the paths that
+        // reached it now go elsewhere). The function is processed again without it.
+        if self.unthreaded
+            && self.stats.unthread.changed()
+            && let Some(block) = self.unthread.lost_block(&self.func, &self.cfg)
+        {
+            self.structure_failed = true;
+            let va = self.func.block_insts(block).map(|inst| self.func.inst_va(inst)).find(|&va| va != fd_ir::SYNTHETIC);
+            let at = va.map_or_else(String::new, |va| format!(" @{:#x}", va.0));
+            self.retry_note = Some(internal(
+                entry,
+                format!(
+                    "unthread: the entry no longer reaches block {block}{at}; structured again without un-threading"
+                ),
+            ));
+            return (State::InternalError, summary);
+        }
         #[cfg(test)]
         crate::tests::maybe_damage(
             entry,

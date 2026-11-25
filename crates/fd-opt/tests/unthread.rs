@@ -62,6 +62,14 @@ impl Harness {
         if let Err(violations) = verify(after) {
             panic!("{what}: the result does not verify: {}\n{}", violations[0], dump(before, after));
         }
+        // Random states rarely reach deep paths of real functions: every block the entry
+        // reached, it must still reach (an endless cycle of redirects lost one, unseen by V3).
+        let mut reached = Cfg::new();
+        reached.compute(before);
+        self.cfg.compute(after);
+        if let Some(block) = before.blocks().find(|&b| reached.is_reachable(b) && !self.cfg.is_reachable(b)) {
+            panic!("{what}: {block} is no longer reached\n{}", dump(before, after));
+        }
         let mut sp = fd_ir::RegSet::EMPTY;
         sp.insert(self.sp);
         let options =
