@@ -362,47 +362,97 @@ impl Printer<'_> {
         context && is_standard(bits) && from <= 128 && operand_ok
     }
 
-    /// Whether `id` is `p + c` (or `p - c`) of a pointer `p` and a constant `c` of a field-like
-    /// size (-64 KiB to 1 MiB), 64 bits: as a pointer it prints `(char *)p + c`, byte arithmetic
-    /// on the pointer that stays near the object.
-    pub(crate) fn is_pointer_offset(&self, id: ExprId) -> bool {
+    /// The pointer and the offset of `id` when it is an address computed from a pointer, 64
+    /// bits: `p + x`, `x + p` or `p - x` of a pointer `p` (or such a sum) and an integer `x`,
+    /// unless `x` is a constant outside a field-like range (-64 KiB to 1 MiB: a far constant is no
+    /// offset into the object). Where a pointer is wanted it prints as byte arithmetic on the
+    /// pointer, `p + x` (GNU C: arithmetic on a `void *` counts bytes) or `(void *)p + x`.
+    pub(crate) fn pointer_sum(&self, id: ExprId) -> Option<(ExprId, ExprId)> {
         let node = self.ast.exprs[id];
-        match node.expr {
-            Expr::Op { op: Op::Add | Op::Sub, sub, args, .. }
-                if sub.lane().is_scalar() && node.ty.bits() == 64 =>
-            {
-                let near = matches!(self.ast.expr(args[1]), Expr::Const(c) if (-0x10000..0x10_0000).contains(&(c as i64)));
-                near && (self.repr(args[0]) == Repr::P || self.is_pointer_offset(args[0]))
+        let Expr::Op { op: op @ (Op::Add | Op::Sub), sub, args, .. } = node.expr else { return None };
+        if !sub.lane().is_scalar() || node.ty.bits() != 64 {
+            return None;
+        }
+        let base = |x: ExprId| self.repr(x) == Repr::P || self.pointer_sum(x).is_some();
+        let offset = |x: ExprId| match self.ast.expr(x) {
+            Expr::Const(c) => (-0x10000..0x10_0000).contains(&(c as i64)),
+            _ => true,
+        };
+        if base(args[0]) && offset(args[1]) {
+            Some((args[0], args[1]))
+        } else if op == Op::Add && base(args[1]) && offset(args[0]) {
+            Some((args[1], args[0]))
+        } else {
+            None
+        }
+    }
+
+    /// Whether `id` is a [`pointer_sum`](Self::pointer_sum).
+    pub(crate) fn is_pointer_offset(&self, id: ExprId) -> bool {
+        self.pointer_sum(id).is_some()
+    }
+
+    /// Whether the pointer `id` prints as a pointer whose arithmetic counts bytes: a `void *`
+    /// variable; and, unless a `void *` is needed (`void_only`), a frame array (`uint8_t[]`) or a
+    /// string literal.
+    fn byte_pointer(&self, id: ExprId, void_only: bool) -> bool {
+        match self.ast.expr(id) {
+            Expr::Var(var) => match self.ast.vars[var].class {
+                VarClass::Pointer(pointee) => self
+                    .input
+                    .facts
+                    .structs
+                    .get(pointee as usize)
+                    .is_none_or(|record| record.pointer.is_none() && !text::is_identifier(record.name)),
+                _ => false,
+            },
+            Expr::FrameAddr(offset) => {
+                !void_only && self.ast.frame_object(offset).is_some_and(|object| !object.scalar)
             }
+            Expr::Const(imm) => !void_only && self.input.names.string_literal(Va(imm)).is_some(),
             _ => false,
         }
     }
 
-    /// `(char *)p + n` for an [`is_pointer_offset`](Self::is_pointer_offset) expression.
-    pub(crate) fn pointer_offset(&mut self, id: ExprId, ctx: Ctx) {
-        let Expr::Op { op, args, .. } = self.ast.expr(id) else { return };
-        let (a, b) = (args[0], args[1]);
+    /// A [`pointer_sum`](Self::pointer_sum) as byte arithmetic on its pointer: `p + x` when `p`
+    /// counts bytes, else `(void *)p + x`. With `void_only` the expression is a `void *`, which C
+    /// converts to any pointer type.
+    pub(crate) fn pointer_arith(&mut self, id: ExprId, void_only: bool, ctx: Ctx) {
+        let Some((base, offset)) = self.pointer_sum(id) else { return self.expr(id, Want::Z, ctx) };
+        let subtract = matches!(self.ast.expr(id), Expr::Op { op: Op::Sub, .. });
         let parens = needs_parens(ctx, P_ADD, Op::Nop);
         self.open(parens);
-        if self.is_pointer_offset(a) {
-            self.pointer_offset(a, Ctx::of(P_ADD, false));
+        if self.pointer_sum(base).is_some() {
+            self.pointer_arith(base, void_only, Ctx::of(P_ADD, false));
+        } else if self.byte_pointer(base, void_only) {
+            self.natural(base, Ctx::of(P_ADD, false));
         } else {
-            self.out.push_str("(char *)");
-            self.natural(a, Ctx::UNARY);
+            self.out.push_str("(void *)");
+            self.natural(base, Ctx::UNARY);
         }
         // `p + 0xff..f8` is `p - 8`.
-        let mut symbol = if op == Op::Add { " + " } else { " - " };
-        if let Expr::Const(imm) = self.ast.expr(b)
+        let mut symbol = if subtract { " - " } else { " + " };
+        if let Expr::Const(imm) = self.ast.expr(offset)
             && (-0x10000..0).contains(&(imm as i64))
         {
-            symbol = if op == Op::Add { " - " } else { " + " };
+            symbol = if subtract { " + " } else { " - " };
             self.out.push_str(symbol);
             text::unsigned(self.out, (imm as i64).unsigned_abs(), false);
         } else {
             self.out.push_str(symbol);
-            self.expr(b, Want::Z, Ctx::of(P_ADD, true));
+            // C adds the offset's value: an extension needs no cast, a truncation does.
+            let want = match self.ast.expr(offset) {
+                Expr::Op { op: Op::Trunc | Op::Extract, .. } => Want::Z,
+                _ => Want::Int,
+            };
+            self.expr(offset, want, Ctx::of(P_ADD, true));
         }
         self.close(parens);
+    }
+
+    /// `(void *)p + n` for an [`is_pointer_offset`](Self::is_pointer_offset) expression.
+    pub(crate) fn pointer_offset(&mut self, id: ExprId, ctx: Ctx) {
+        self.pointer_arith(id, false, ctx);
     }
 
     /// After a unary `-` written just before `at`: an operand that starts with `-` too must not
@@ -680,16 +730,47 @@ impl Printer<'_> {
         // Masks read best in hexadecimal.
         let bitwise = matches!(prec, P_BAND | P_BOR | P_BXOR);
         self.bitwise = bitwise && self.repr(a) == Repr::Lit;
-        if self.repr(a) == Repr::Lit && self.repr(b) == Repr::Lit {
+        let left = self.converted_operand(a, b, want);
+        let right = if left.is_none() { self.converted_operand(b, a, want) } else { None };
+        if let Some((inner, inner_want)) = left {
+            self.expr(inner, inner_want, Ctx { prec, right: false, chain });
+        } else if self.repr(a) == Repr::Lit && self.repr(b) == Repr::Lit {
             self.typed(a, want, Ctx { prec, right: false, chain });
         } else {
             self.expr(a, want, Ctx { prec, right: false, chain });
         }
         self.out.push_str(symbol);
         self.bitwise = bitwise && self.repr(b) == Repr::Lit;
-        self.expr(b, want, Ctx { prec, right: true, chain });
+        match right {
+            Some((inner, inner_want)) => self.expr(inner, inner_want, Ctx { prec, right: true, chain }),
+            None => self.expr(b, want, Ctx { prec, right: true, chain }),
+        }
         self.bitwise = false;
         self.close(parens);
+    }
+
+    /// The operand to print instead of `x`, an operand of a binary operator of 32 or 64 bits
+    /// printed as `want` (exact unsigned or signed) next to `other`, when `x` is an extension C's
+    /// usual arithmetic conversions make: the other operand is no literal, so it prints with
+    /// the operator's own type (`want` at the full width: `uint32_t`, `int64_t`, ...), and C
+    /// converts the narrower operand to that type by its value, which is the zero extension of
+    /// an exact unsigned operand and the sign extension of an exact signed one. The operator's
+    /// type stays the other operand's, which is `want`.
+    fn converted_operand(&self, x: ExprId, other: ExprId, want: Want) -> Option<(ExprId, Want)> {
+        let ast = self.ast;
+        let bits = ast.ty(x).bits();
+        if !matches!(want, Want::Z | Want::S)
+            || !matches!(bits, 32 | 64)
+            || ast.ty(other).bits() != bits
+            || matches!(self.repr(other), Repr::Lit | Repr::F)
+        {
+            return None;
+        }
+        let Expr::Op { op: op @ (Op::ZExt | Op::SExt), sub, args, .. } = ast.expr(x) else { return None };
+        if !sub.lane().is_scalar() || matches!(self.repr(args[0]), Repr::F | Repr::P) {
+            return None;
+        }
+        Some((args[0], if op == Op::ZExt { Want::Z } else { Want::S }))
     }
 
     /// A helper call `name<bits>(args)`; the operands are exact and unsigned.
@@ -1503,6 +1584,7 @@ impl Printer<'_> {
         let node = self.ast.exprs[addr];
         match (node.expr, self.repr(addr)) {
             (_, Repr::P) => self.natural(addr, Ctx::UNARY),
+            _ if self.is_pointer_offset(addr) => self.pointer_arith(addr, false, Ctx::UNARY),
             // A named address is a pointer already; a number converts.
             (Expr::Const(imm), _) => self.constant(imm, node.ty, Want::Arg, Ctx::UNARY),
             _ => self.expr(addr, Want::Z, Ctx::UNARY),

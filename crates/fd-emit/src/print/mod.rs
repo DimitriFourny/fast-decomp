@@ -749,17 +749,19 @@ impl Printer<'_> {
             self.as_pointer(pointee, args[2]);
             return;
         }
-        // Byte arithmetic on a pointer: `(char *)p + 8`, a `void *` as it is.
+        // Byte arithmetic on a pointer, `p + 8` or `(void *)p + 8`: a `void *`, which C converts
+        // to the variable's type.
         if self.is_pointer_offset(value) {
-            if pointee == u32::MAX || self.facts.structs.get(pointee as usize).is_none() {
-                return self.pointer_offset(value, Ctx::NONE);
-            }
-            self.out.push('(');
-            self.pointer_type(pointee);
-            self.out.push(')');
-            self.out.push('(');
-            self.pointer_offset(value, Ctx::NONE);
-            return self.out.push(')');
+            return self.pointer_arith(value, true, Ctx::NONE);
+        }
+        // A pointer read from memory: through a pointer type of alignment 1, `void *` too.
+        if let crate::ast::Expr::Load(addr) = ast.expr(value)
+            && ast.ty(value).bits() == 64
+            && !self.place(addr, 64, false)
+            && self.vptr_at(addr).is_none()
+        {
+            self.out.push_str("*(ptr_u *)");
+            return self.pointer(addr);
         }
         self.out.push('(');
         self.pointer_type(pointee);
@@ -1067,6 +1069,18 @@ impl Printer<'_> {
             self.load(addr, bits, Want::F, Ctx::NONE);
             self.out.push_str(" = ");
             self.expr(value, Want::F, Ctx::NONE);
+        } else if bits == u32::from(self.input.func.isa().ptr_bits)
+            && (self.s.reprs.get(value.index()) == Some(&Repr::P) || self.is_pointer_offset(value))
+        {
+            // A pointer stored: through a pointer type of alignment 1, as it is.
+            self.out.push_str("*(ptr_u *)");
+            self.pointer(addr);
+            self.out.push_str(" = ");
+            if self.is_pointer_offset(value) {
+                self.pointer_arith(value, false, Ctx::NONE);
+            } else {
+                self.natural(value, Ctx::NONE);
+            }
         } else {
             self.load(addr, bits, Want::Z, Ctx::NONE);
             self.out.push_str(" = ");

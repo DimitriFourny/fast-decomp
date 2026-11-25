@@ -126,7 +126,7 @@ uint64_t sub_1300(uint64_t r1)
     } else {
         v1 = 3;
     }
-    return /*r0*/ (uint64_t)v1;
+    return /*r0*/ v1;
 }
 "#,
     );
@@ -316,9 +316,9 @@ uint64_t sub_1800(uint64_t r1)
     uint64_t stack_arg_1; // in the caller's frame: entry sp + 16
 
     local_10 = r1;
-    local_8 = (uint32_t)r1;
+    local_8 = r1;
     sub_401000(/*r1*/ &local_10);
-    return /*r0*/ local_10 + (uint64_t)local_8 + stack_arg_1;
+    return /*r0*/ local_10 + local_8 + stack_arg_1;
 }
 "#,
     );
@@ -356,7 +356,7 @@ b0:
         r#"// 0x1900 sub_1900
 uint64_t sub_1900(uint64_t r1)
 {
-    return /*r0*/ (uint64_t)(int16_t)(int8_t)((uint8_t)((uint8_t)r1 - 56) >> 4) + (uint64_t)(((int32_t)r1 < 3) & ((uint32_t)r1 < 3)) + (uint64_t)((int32_t)r1 >> 3) + (uint64_t)((int32_t)r1 / 3);
+    return /*r0*/ (int16_t)(int8_t)((uint8_t)((uint8_t)r1 - 56) >> 4) + (uint64_t)(((int32_t)r1 < 3) & ((uint32_t)r1 < 3)) + ((int32_t)r1 >> 3) + (int32_t)r1 / 3;
 }
 "#,
     );
@@ -1561,7 +1561,7 @@ uint64_t sub_1800(struct Player *player, const char *label)
     v1 = player->pos.x_bits;
     v2 = player->pos.y;
     player->pos.y = v2 + v2;
-    return /*r0*/ (uint64_t)v1;
+    return /*r0*/ v1;
 }
 "#,
         "\n--- got:\n{text}"

@@ -158,7 +158,7 @@ def operand_type(after, types):
     if after.startswith("&"):
         if rest.startswith("->") or rest.startswith("["):
             return None
-        return "void *"
+        return "& *"
     # a bare variable: the next character must end the operand
     if rest[:2] in ("->",) or rest[:1] in ("[", "("):
         return None

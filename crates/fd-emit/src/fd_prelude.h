@@ -44,6 +44,7 @@ typedef int32_t __attribute__((aligned(1))) int32_u;
 typedef int64_t __attribute__((aligned(1))) int64_u;
 typedef float __attribute__((aligned(1))) float_u;
 typedef double __attribute__((aligned(1))) double_u;
+typedef void *__attribute__((aligned(1))) ptr_u;
 typedef struct { uint128_t reg[16]; } __regs_t;
 
 #define FD_INLINE static inline __attribute__((unused))
