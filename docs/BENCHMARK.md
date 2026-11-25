@@ -559,9 +559,9 @@ entry still reaches every block it reached before, and `selfcheck` also checks t
 variable the text reads is assigned on every path to the read ([validity
 guide](guide/validity.md#how-it-is-checked); defect 4 in [Defects this benchmark found in
 fast-decomp](#defects-this-benchmark-found-in-fast-decomp)). The reviewer's other complaints
-were noise, which the three readability packages then took on: cleanup code and error tails copied into each exit (`sqlite3JoinType`'s
-error message three times, `sqlite3Vacuum`'s delete four times), unreachable code left after a
-`return`, absolute addresses printed as decimal numbers (`964242` for `0xeb692`), leftover
+were noise, which the three readability packages then took on: cleanup code and error tails
+copied into each exit (`sqlite3JoinType`'s error message three times, `sqlite3Vacuum`'s delete
+four times), unreachable code left after a `return`, absolute addresses printed as decimal numbers (`964242` for `0xeb692`), leftover
 registers passed as extra arguments (`/*out xmm1*/`, `__unset(xmm2)`), vector-register shuffles
 for two scalar stores (`v_shuffle64x2`), `(void)(v11 % v3);` statements.
 
@@ -595,8 +595,7 @@ first 14 was not made by the instance that wrote the first). Small samples: 14 a
 functions, two C programs, gcc -O2 for Linux only; no C++, no Windows or MSVC code, no other
 compiler. The fresh sample happened to hold more of Ghidra's errors (22 wrong statements in 11 of
 20 functions, 19 of them dropped call arguments) than the first (3 in 14) and than measure 7 (9
-in 30). A reviewer can recognise the
-styles. And the caveat of this whole page applies: fast-decomp was developed on these programs,
+in 30). A reviewer can recognise the styles. And the caveat of this whole page applies: fast-decomp was developed on these programs,
 and the packages that changed its text after the first review were written in answer to it.
 
 ### 8. Three examples
