@@ -255,11 +255,13 @@ leave out is the text's check to catch (`fd_emit::check_likely_lowered`, EMIT.md
 call's list is then taken back to its argument registers.
 
 **Passed-on parameters through a component** (`demand::forwarded_params`): a function whose
-own entry value of an argument register reaches, unchanged, that slot of a call of a member of its
-component (`FuncOutput::guesses` records the slots per call), where the callee takes it as a
-parameter (its summary's list, or one it gained), takes it as a `likely` parameter, to a fixpoint
-over the components. The analysis could not see it: the call read every argument register
-(premise P1), the entry value was only a guessed argument. `sqlite3VMPrintf(db, zFormat, ap)`,
+own entry value of an integer argument register reaches, unchanged, that slot of a call of a
+member of its component (`FuncOutput::guesses` records the slots per call), where the callee
+reads it as a proven parameter, takes it as a `likely` parameter. The analysis could not see it:
+the call read every argument register (premise P1), the entry value was only a guessed argument.
+A callee's own `likely` parameters are no evidence, nor are vector registers (left untouched,
+they reach every vector parameter): following them gave `sqlite-clang-O2` four parameter counts
+above the source's (`vdbeMemAddTerminator` took `sqlite3VdbeMemGrow`'s guessed fourth one). `sqlite3VMPrintf(db, zFormat, ap)`,
 `renderLogMsg`, `pushstr(B, str, l)` of Lua: their lists had one parameter, their callers now pass
 three; the fixture's `odd(n, count, extra)` (`crates/fd-pipeline/tests/component.rs`).
 
@@ -608,6 +610,76 @@ many (`sqlite3VdbeCreate` in `yy_reduce`, a call whose list the likely-facts che
 its argument registers); on `sqlite-clang-O2` 14 to exact, 2 exact to too many and 13 too few to
 too many, all calls taken back by that check (`realAuthCheck(pParse, code, zArg1, ...)` now
 prints its real arguments, followed by leftovers).
+
+## 7c. Call arguments on stripped builds
+
+`scripts/callsites.py SOURCE EXPORT UNSTRIPPED OUT.tsv` reads an export of a stripped build made
+with `--addresses`, maps each called `sub_<addr>` to the unstripped twin's symbol and its source
+definition (`sig.py`'s rule), and writes one line per site; `--compare OLD.tsv NEW.tsv` matches
+the sites of two exports and counts the arguments lost by position (a site that printed `k`
+arguments of a callee with `n` parameters and prints fewer than `min(k, n)`). `main` (f10f496)
+against this change, `sqlite-gcc-O2-stripped` and `lua-gcc-O2` stripped, whole exports:
+
+| | `sqlite-gcc-O2-stripped` (10,317 sites) | `lua-gcc-O2` stripped (3,416 sites) |
+| --- | --- | --- |
+| exact / too few / too many | 10,046 / 101 / 170 → 10,229 / 54 / 34 | 3,291 / 34 / 91 → 3,402 / 8 / 6 |
+| arguments missing / printed beyond the source's | 276 / 368 → 200 / 69 | 43 / 220 → 10 / 6 |
+| true arguments lost | 0 | 0 |
+| too many: a callee in the caller's call cycle (guessed list) | 137 → 9 | 90 → 6 |
+| too many: a callee whose list is "at least these" (passed-on parameters a mutex's indirect call makes) | 19 → 19 | 0 → 0 |
+| too many: a list taken back by the likely-facts check (every register) | 14 → 6 | 1 → 0 |
+| without return demand (`--no-demand`: no presented call) | 10,019 / 127 / 171 → 10,035 / 127 / 155 | 3,287 / 38 / 91 → 3,289 / 38 / 89 |
+
+The 9 and 6 sites still too many in a call cycle print the constants the call sets after the
+callee's list (`luaV_execute(L, ci, 4)`'s guess shows what `rdx` holds; `statement(ls, 7)` in
+`forbody`): the price of not losing `sqlite3InitCallback(&initData, 5, azArg, 0)`'s unused fourth
+argument, which no IR evidence tells from them (the IR places a constant at its first use). The
+54 and 8 too few are parameters the callee's own code never reads (`noopMutexAlloc`,
+`lua_typename(L, t)` whose `L` is unused, printed `__noarg`) and parameters handed on to an
+indirect call (`btreeGetPage`), as in section 7.
+
+Indirect calls have no source truth. Of the 974 distinct indirect call sites of
+`sqlite-gcc-O2-stripped`, 40 print fewer arguments (2,215 → 2,161) and none more. A sample of
+twenty (seed 20261125, read against the machine code and the source): 17 exact (`main`: 15),
+3 with registers set for something else (`xCachesize(pCache, n)` printed with 4 of which `main`
+printed 5; `xFileControl(fd, 37, 0)` with 5; a mutex enter with 4 whose `rdx`, `rcx` hold
+`setne` results), none missing an argument. The two fixed: `indexCellCompare`'s tail call
+`xRecordCompare(nCell, pCell + 2, pIdxKey)` (the target and `pIdxKey` again in `rcx`, `r8`),
+`pagerUnlockDb`'s `xUnlock(fd, eLock)` (the vtable in `rdx`). Of the 40 every one was read: all
+remove the vtable, the target or a repeated value; `lua-gcc-O2`'s `(*f)(L)` calls of C functions
+lose the `rsi` an earlier call left (`__unset(rsi)`) and the target.
+
+The package's text counters (`main` → this change; occurrences and, in parentheses, functions;
+single exports with `--addresses`, function bodies only):
+
+| Counter | `sqlite-gcc-O2-stripped` | `lua-gcc-O2` stripped | `sqlite-pe-O2.exe` | `openttd-msvc.exe` | `godot-win64.exe` |
+| --- | --- | --- | --- | --- | --- |
+| `/*out reg*/` of calls | 828 (99) → 272 (85) | 721 (39) → 710 (36) | OUT_PE | OUT_OT | OUT_GD |
+| `__unset(` | 229 (87) → 73 (34) | 73 (30) → 36 (7) | UNSET_PE | UNSET_OT | UNSET_GD |
+| `__noarg` | 0 → 136 (59) | 0 → 23 (16) | NOARG_PE | NOARG_OT | NOARG_GD |
+| `__clobbered_` | 2,663 (72) → 624 (65) | 478 (14) → 423 (9) | CLOB_PE | CLOB_OT | CLOB_GD |
+| inputs named after a register | 274 (60) → 260 (52) | 110 (19) → 103 (12) | REG_PE | REG_OT | REG_GD |
+| `/* likely */` calls | 3,259 (711) → 3,269 (716) | 749 (268) → 757 (272) | LIK_PE | LIK_OT | LIK_GD |
+| body lines | 186,569 → 183,771 | 33,700 → 33,578 | LINES_PE | LINES_OT | LINES_GD |
+| C tokens | 1,463,944 → 1,443,062 | 263,100 → 261,755 | TOK_PE | TOK_OT | TOK_GD |
+
+What remains of each:
+
+- `/*out reg*/`: an output a computation, store or comparison reads (a pair result: `rdx` of a
+  division helper, `xmm0` beside `rax`); the base of a partial register write the text narrows
+  away but the statement tree still reads (Win64's `cvtsi2sd xmm0, rax` after a call: 551 of the
+  1,021 of `sqlite-pe-O2.exe`; `setcc dl`); an argument of a later call; and on Lua the x87 state
+  every call is said to write (`fpr0`–`fpr7`, `fpsw`, `fptw`: a callee's summary writes the x87
+  data registers, ABI result registers) that the unlifted `fld` of `luaV_execute` reads: 510 of
+  Lua's 710, a limit of the x87 model (X86.md), not of the calls. Read in the IR for
+  `sqlite-gcc-O2-stripped` (what reads the output, through block parameters): `rdx` 97 a call
+  argument, 65 a return snapshot, 60 a partial write's base; `rax` 14 / 11; `xmm0`/`xmm1` 25.
+- `__unset(stack_…)`: a stack argument whose store is in a predecessor block or whose slot the
+  code reads again after the call (gcc's `push rax; call; pop rax; pop rdx`): STACK.md section 5
+  finds prepared stores in the call's block only, below the slots read after the call.
+- `__noarg`: by design, every position a callee does not read and the call does not set
+  (`sub_1452c1890(v2, a1, a2, __noarg, a4, v1)` on Win64).
+- `/* likely */` grows by the presented calls, which keep the mark of the list they replace.
 
 ## 7b. Exits without a summary: exposure and cost
 

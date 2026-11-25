@@ -399,8 +399,8 @@ summary when it is published, and the text shows the callee's parameters. A func
 lists its calls of such callees (`FuncOutput::guesses`: the guessed list's register slots, the
 slots holding its own entry value, those it sets, its stack arguments, whether the text presented
 the callee). After the bottom-up pass, `forwarded_params` adds to the passed-on parameters
-(`Demand::extra_params`) the slots a function hands on, unchanged, to such a callee's parameter
-(to a fixpoint: a callee's gain can make its caller's), and `presented_reruns` processes again
+(`Demand::extra_params`) the integer slots a function hands on, unchanged, to a parameter such
+a callee reads (proven, not one of its own `likely` ones), and `presented_reruns` processes again
 every function one of whose calls the first text could not present (its callee was not done yet)
 and whose guessed list prints otherwise than the presented one would (`presented_differs`). Where
 the two lists name the same registers they print the same (the presented list keeps the guess's
