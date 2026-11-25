@@ -231,12 +231,11 @@ impl Walker<'_, '_> {
             self.rejected |= !evident;
             return evident.then_some(c);
         };
-        if (self.is_address)(at, c) {
-            return None;
-        }
+        // A constant with evidence of its own is among the first walk's uses (and is near
+        // itself below): no decode for it here, and one at most for the others.
         let known = &self.out[..known];
         // A function's entry is no object to point into.
-        let data = |u: &Use| !RefKinds::CALL.union(RefKinds::TAIL).contains(u.kinds);
+        let data = |u: &Use| u.kinds.0 & !RefKinds::CALL.union(RefKinds::TAIL).0 != 0;
         let used = |base: u64| {
             base != 0 && known.binary_search_by_key(&base, |u| u.va).is_ok_and(|i| data(&known[i]))
         };
