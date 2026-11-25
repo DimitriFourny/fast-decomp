@@ -559,6 +559,32 @@ a stripped `sqlite-gcc-O2` export, 157 in 101 of `sqlite-pe-O2.exe`, 35 in 25 of
   `cc`, `-O2` and `-O0`) and committed Win64 builds (zig), compiled with `gcc` and run against
   the source compiled natively on 200 argument sets. Fails on the old printing (it dereferences
   the parameters).
+- **Conversions left to C, compiled (`tests/conversions.rs`).** The casts section 2 leaves out
+  are C's own conversions, which neither the AST check (it runs the tree) nor the other compiled
+  tests (no facts, so no declared narrow or signed parameters) see. Random integer expressions,
+  two to four operators deep (wrapping arithmetic, bitwise operators, shifts by constants and by
+  masked counts, the ten comparisons with their bit extended, divisions and remainders that
+  cannot trap, `select`, negation, complement, and every extension and truncation between 8,
+  16, 32 and 64 bits) over two to five parameters declared through facts with every width and
+  signedness, literals at the edges of both readings (0, 1, 2, the largest positive, the
+  smallest negative, all ones and their neighbours), and values used twice (variables, signed
+  where every use is), are printed by the real printer after the AST check, compiled at `-O2`
+  with the dialect's flags and run on twelve input sets each (the parameters' bits at the
+  edges, garbage above them): every result must equal the IR interpreter's. 20 batches of 1,000
+  expressions by default (`FD_EMIT_CONVERSIONS=N` for N batches; 40,000 expressions, 480,000
+  runs agree). It found three wrong rules, fixed: a right operand at its operator's precedence
+  printed without parentheses regroups once an operand prints narrower than the operator's type
+  (`x32 | (y | z64)`) or a division hides in a product (`a * (b / c * d)`), so right operands
+  keep their parentheses (except under `&&` and `||`); a `uint32_t` compared signed with a
+  negative literal compares unsigned; and `-2147483648` is a `long` in C (now `INT32_MIN`). A
+  second test compiles byte arithmetic on a `void *` and on a structure pointer and a pointer
+  loaded and stored through `ptr_u` at odd addresses.
+- **Byte arithmetic is on byte pointers (always on).** Every `p + x` printed without a cast is
+  checked against the declaration the text gives `p` (read back from the printed type: `void *`,
+  `char *` or `uint8_t *`; a frame object declared `uint8_t[]`; a string literal; a global
+  declared as a byte array): C scales the sum by the pointee's size. `EmitStats::pointer_sums`
+  counts both; the pipeline makes a text that breaks it an internal error, so every run and
+  `selfcheck` enforce it, and `bench` prints the counts.
 - **Compiled C (`tests/compile.rs`, seed of V5).** Every scalar integer op, comparison, width
   change, flag helper and `select` at widths 1, 8, 9, 16, 17, 32, 33, 64, 127, 128, with variable
   and constant operands, once on plain inputs and once on a first operand computed at its width
@@ -684,18 +710,19 @@ code parameters:
 
 | Counter | stripped `sqlite-gcc-O2` | stripped `lua-gcc-O2` | `sqlite-pe-O2.exe` |
 | --- | --- | --- | --- |
-| C tokens | 1,421,818 → 1,302,066 (-8.4 %) | 246,411 → 230,348 (-6.5 %) | 2,018,504 → 1,876,272 (-7.0 %) |
-| casts | 90,307 → 61,026 (-32.4 %) | 12,548 → 8,605 (-31.4 %) | 111,812 → 76,153 (-31.9 %) |
-| casts other than memory access types | 60,299 → 30,923 (-49 %) | 9,657 → 5,709 (-41 %) | 78,451 → 42,751 (-46 %) |
-| `ptr-int` / `width` / `expr` casts | 13,469 / 7,457 / 36,143 → 5,558 / 4,781 / 16,693 | 1,620 / 1,513 / 5,824 → 864 / 1,036 / 3,182 | 16,608 / 11,547 / 46,241 → 7,379 / 7,757 / 22,770 |
+| C tokens | 1,421,818 → 1,308,361 (-8.0 %) | 246,411 → 231,473 (-6.1 %) | 2,018,504 → 1,883,002 (-6.7 %) |
+| casts | 90,307 → 62,626 (-30.7 %) | 12,548 → 8,891 (-29.1 %) | 111,812 → 77,782 (-30.4 %) |
+| casts other than memory access types | 60,299 → 32,523 (-46 %) | 9,657 → 5,995 (-38 %) | 78,451 → 44,380 (-43 %) |
+| `ptr-int` / `width` / `expr` casts | 13,469 / 7,457 / 36,143 → 5,640 / 4,837 / 18,034 | 1,620 / 1,513 / 5,824 → 889 / 1,039 / 3,429 | 16,608 / 11,547 / 46,241 → 7,507 / 7,830 / 24,125 |
 | vector helpers (`v_shuffle…`) | 193 (164) → 54 (25) | 50 (36) → 29 (15) | 1,611 (863) → 1,501 (753) |
 | `uint128_t` variables / parameters | 636 / 7 → 604 / 7 | 187 / 5 → 166 / 5 | 2,980 / 133 → 2,985 / 124 |
 | image addresses as numbers (decimal) | 77 (4) → 15 (0) | 14 (0) → 0 | 84 (5) → 4 (1) |
 | `(void)(…);` statements | 23 → 0 | 6 → 0 | 9 → 0 |
-| declared variables | 24,617 → 24,416 | 5,014 → 4,941 | 34,291 → 34,291 |
-| median tokens per function | 278.5 → 258.5 | 149 → 143 | 323 → 304 |
+| declared variables | 24,617 → 24,507 | 5,014 → 4,958 | 34,291 → 34,294 |
+| median tokens per function | 278.5 → 260.5 | 149 → 144 | 323 → 305 |
 
-On OpenTTD and Godot (single-file exports, measured against `main` at 4020128): tokens
+On OpenTTD and Godot (single-file exports, measured against `main` at 4020128, before the fixes
+that compiling the generated expressions and the whole exports called for): tokens
 13,740,619 → 13,038,849 (-5.1 %) and 103,202,804 → 98,061,364 (-5.0 %), casts 730,089 →
 558,648 (-23.5 %) and 5,931,397 → 4,632,825 (-21.9 %), image addresses as numbers 2,195 → 68
 and 12,250 → 4,333, vector helpers 2,209 → 2,169 and 152,454 → 126,091, `(void)` statements
