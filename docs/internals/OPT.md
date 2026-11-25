@@ -749,10 +749,14 @@ function +1; ten of bun +1 to +13, four copies of one function +13 each), the re
 fewer. Every function the comment marked was this defect; with the fix no export of
 the corpus prints the comment, and the worker's reachability check has not fired.
 
-V3: `tests/unthread.rs` deep run, 100,000 threaded and 100,000 general programs, 3,611,652
-runs, 200,428 redirects, 66,782 merges, no difference, every result a fixpoint (48 s);
-`selfcheck` (with `verify(unthread)`) passes on every x86-64 binary of `corpus/bin` and
-`corpus/small` and on the Godot and OpenTTD samples.
+V3: `tests/unthread.rs` deep run, 100,000 threaded, 100,000 bit-test and 100,000 general
+programs, 6,611,628 runs, 275,426 redirects (37,452 dropped by condition 8, none refused by
+9), 66,782 merges, no difference, every block still reached, every result a fixpoint (84 s);
+`selfcheck` (with `verify(unthread)`) passes on every x86-64 binary of the corpus. Before
+conditions 8 and 9, `verify(unthread)` with the one-sided step limit failed on one function of
+node (`recursive_directory_iterator`'s constructor: the path into the cut-off block is
+reached by random states there), and the AST check's definite assignment on the three
+`sqlite-gcc-O2` builds.
 
 ## 6. Limits
 
