@@ -16,7 +16,8 @@
   object is known; on the Godot editor that is 13,014 of 53,637 call sites. The others print as
   `VCALL(p, slot)(p, ...)`.
 - **`goto`s** remain where the control flow has no structured form, mostly in heavily optimised
-  code ([STATUS.md](../STATUS.md) has the counts per binary).
+  code, and where several exits share code that is printed once behind a label
+  ([STATUS.md](../STATUS.md) has the counts per binary).
 - **Recompiling** the output is not a goal yet: declarations of callees and globals are missing
   in places, and some helpers are named but not defined in `fd_prelude.h`.
 - **Packed, encrypted or self-modifying programs** are decompiled as their bytes are on disk
@@ -94,7 +95,7 @@ the binary it was made for (commit both, or the binary's hash at least).
 - A one-shot command on a large binary spends most of its time finding functions (about 1.2 s on
   a 133 MB executable) and, for `decompile` on more than 25,000 functions, prints the function
   with its callees only. Use a session (`serve`, `mcp`) for repeated queries.
-- `export` of a large program writes a lot: 0.85 GB of text for the Godot editor. `--name TEXT`
+- `export` of a large program writes a lot: 0.81 GB of text for the Godot editor. `--name TEXT`
   exports a subset; `--single-file` writes one file.
 - Memory: about 1.1 GB peak for the largest programs measured (Godot, node: [STATUS.md](../STATUS.md)).
 - `bench FILE --profile` shows where the time goes, per stage and per phase.

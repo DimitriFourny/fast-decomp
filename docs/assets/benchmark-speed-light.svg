@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 460" width="860" height="460" role="img" aria-labelledby="t d" font-family='system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif'>
 <title id="t">Whole-program decompile time, fast-decomp and Ghidra 12.2</title>
-<desc id="d">Logarithmic time axis. Lua 5.4 (gcc -O2, ELF): fast-decomp 0.12 s, Ghidra 36 s; SQLite 3.54 (gcc -O2, ELF): fast-decomp 0.39 s, Ghidra 94 s; SQLite 3.54 (mingw -O2, PE): fast-decomp 0.46 s, Ghidra 4.2 min; OpenTTD 14.1 (MSVC, PE): fast-decomp 6.2 s, Ghidra 27 min; Godot 4.3 editor (mingw, PE): fast-decomp 28 s, Ghidra no text after 6 h 28 min.</desc>
+<desc id="d">Logarithmic time axis. Lua 5.4 (gcc -O2, ELF): fast-decomp 0.18 s, Ghidra 36 s; SQLite 3.54 (gcc -O2, ELF): fast-decomp 0.41 s, Ghidra 94 s; SQLite 3.54 (mingw -O2, PE): fast-decomp 0.47 s, Ghidra 4.2 min; OpenTTD 14.1 (MSVC, PE): fast-decomp 6.4 s, Ghidra 27 min; Godot 4.3 editor (mingw, PE): fast-decomp 28 s, Ghidra no text after 6 h 28 min.</desc>
 <rect x="0.5" y="0.5" width="859" height="459" rx="8" fill="#fcfcfb" stroke="#e1e0d9"/>
 <text x="24" y="34" font-size="16" font-weight="600" fill="#0b0b0b">Time to decompile the whole program</text>
 <text x="24" y="54" font-size="12.5" fill="#52514e">Wall time from the stripped binary to the text of every function, on 6 cores.</text>
@@ -28,42 +28,42 @@
 <line x1="250" y1="352" x2="832" y2="352" stroke="#c3c2b7" stroke-width="1"/>
 <text x="24" y="121" font-size="13.5" font-weight="600" fill="#0b0b0b">Lua 5.4</text>
 <text x="24" y="137" font-size="11.5" fill="#898781">gcc -O2, ELF, 778 functions</text>
-<line x1="289.2" y1="122" x2="534.2" y2="122" stroke="#c3c2b7" stroke-width="2"/>
-<text x="411.7" y="113" font-size="13" font-weight="600" text-anchor="middle" fill="#0b0b0b">292× faster</text>
+<line x1="305.3" y1="122" x2="534.2" y2="122" stroke="#c3c2b7" stroke-width="2"/>
+<text x="419.7" y="113" font-size="13" font-weight="600" text-anchor="middle" fill="#0b0b0b">201× faster</text>
 <circle cx="534.2" cy="122" r="7" fill="#eb6834" stroke="#fcfcfb" stroke-width="2"/>
 <text x="546.2" y="126.5" font-size="12.5" fill="#52514e">36 s</text>
-<circle cx="289.2" cy="122" r="7" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"/>
-<text x="277.2" y="126.5" font-size="12.5" text-anchor="end" fill="#52514e">0.12 s</text>
+<circle cx="305.3" cy="122" r="7" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"/>
+<text x="293.3" y="126.5" font-size="12.5" text-anchor="end" fill="#52514e">0.18 s</text>
 <text x="24" y="171" font-size="13.5" font-weight="600" fill="#0b0b0b">SQLite 3.54</text>
 <text x="24" y="187" font-size="11.5" fill="#898781">gcc -O2, ELF, 1,646 functions</text>
-<line x1="339.0" y1="172" x2="575.5" y2="172" stroke="#c3c2b7" stroke-width="2"/>
-<text x="457.2" y="163" font-size="13" font-weight="600" text-anchor="middle" fill="#0b0b0b">240× faster</text>
+<line x1="341.1" y1="172" x2="575.5" y2="172" stroke="#c3c2b7" stroke-width="2"/>
+<text x="458.3" y="163" font-size="13" font-weight="600" text-anchor="middle" fill="#0b0b0b">228× faster</text>
 <circle cx="575.5" cy="172" r="7" fill="#eb6834" stroke="#fcfcfb" stroke-width="2"/>
 <text x="587.5" y="176.5" font-size="12.5" fill="#52514e">94 s</text>
-<circle cx="339.0" cy="172" r="7" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"/>
-<text x="327.0" y="176.5" font-size="12.5" text-anchor="end" fill="#52514e">0.39 s</text>
+<circle cx="341.1" cy="172" r="7" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"/>
+<text x="329.1" y="176.5" font-size="12.5" text-anchor="end" fill="#52514e">0.41 s</text>
 <text x="24" y="221" font-size="13.5" font-weight="600" fill="#0b0b0b">SQLite 3.54</text>
 <text x="24" y="237" font-size="11.5" fill="#898781">mingw -O2, PE, 2,188 functions</text>
-<line x1="345.9" y1="222" x2="618.1" y2="222" stroke="#c3c2b7" stroke-width="2"/>
-<text x="482.0" y="213" font-size="13" font-weight="600" text-anchor="middle" fill="#0b0b0b">549× faster</text>
+<line x1="346.3" y1="222" x2="618.1" y2="222" stroke="#c3c2b7" stroke-width="2"/>
+<text x="482.2" y="213" font-size="13" font-weight="600" text-anchor="middle" fill="#0b0b0b">543× faster</text>
 <circle cx="618.1" cy="222" r="7" fill="#eb6834" stroke="#fcfcfb" stroke-width="2"/>
 <text x="630.1" y="226.5" font-size="12.5" fill="#52514e">4.2 min</text>
-<circle cx="345.9" cy="222" r="7" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"/>
-<text x="333.9" y="226.5" font-size="12.5" text-anchor="end" fill="#52514e">0.46 s</text>
+<circle cx="346.3" cy="222" r="7" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"/>
+<text x="334.3" y="226.5" font-size="12.5" text-anchor="end" fill="#52514e">0.47 s</text>
 <text x="24" y="271" font-size="13.5" font-weight="600" fill="#0b0b0b">OpenTTD 14.1</text>
 <text x="24" y="287" font-size="11.5" fill="#898781">MSVC, PE, 112,712 functions</text>
-<line x1="457.8" y1="272" x2="698.6" y2="272" stroke="#c3c2b7" stroke-width="2"/>
-<text x="578.2" y="263" font-size="13" font-weight="600" text-anchor="middle" fill="#0b0b0b">265× faster</text>
+<line x1="459.7" y1="272" x2="698.6" y2="272" stroke="#c3c2b7" stroke-width="2"/>
+<text x="579.2" y="263" font-size="13" font-weight="600" text-anchor="middle" fill="#0b0b0b">254× faster</text>
 <circle cx="698.6" cy="272" r="7" fill="#eb6834" stroke="#fcfcfb" stroke-width="2"/>
 <text x="710.6" y="276.5" font-size="12.5" fill="#52514e">27 min</text>
-<circle cx="457.8" cy="272" r="7" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"/>
-<text x="445.8" y="276.5" font-size="12.5" text-anchor="end" fill="#52514e">6.2 s</text>
+<circle cx="459.7" cy="272" r="7" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"/>
+<text x="447.7" y="276.5" font-size="12.5" text-anchor="end" fill="#52514e">6.4 s</text>
 <text x="24" y="321" font-size="13.5" font-weight="600" fill="#0b0b0b">Godot 4.3 editor</text>
 <text x="24" y="337" font-size="11.5" fill="#898781">mingw, PE, 137,813 functions</text>
 <circle cx="813.2" cy="322" r="6" fill="#fcfcfb" stroke="#eb6834" stroke-width="2"/>
 <text x="801.2" y="326.5" font-size="12.5" text-anchor="end" fill="#52514e">no text after 6 h 28 min</text>
-<circle cx="522.6" cy="322" r="7" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"/>
-<text x="510.6" y="326.5" font-size="12.5" text-anchor="end" fill="#52514e">28 s</text>
+<circle cx="523.7" cy="322" r="7" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"/>
+<text x="511.7" y="326.5" font-size="12.5" text-anchor="end" fill="#52514e">28 s</text>
 <text x="24" y="396" font-size="11.5" fill="#898781">Ghidra 12.2 headless at its defaults (import, auto-analysis, decompile-all); fast-decomp export.</text>
 <text x="24" y="412" font-size="11.5" fill="#898781">The same files on a 6-core VM with 11 GB of memory, Ghidra under an 8 GB cap.</text>
 <text x="24" y="428" font-size="11.5" fill="#898781">OpenTTD: Ghidra on one decompiler thread (six exceeded the cap). Godot: one Ghidra run hit the cap,</text>
