@@ -280,6 +280,71 @@ fn threaded_programs() {
     assert!(harness.plain.merged > 500, "merges must happen: {:?}", harness.plain);
 }
 
+/// A chain of segments where two tests of one value, each a bit test, both have an edge into
+/// the same block `T` (SQLite's `sqlite3SubqueryColumnTypes`: `m & 1` and `m & 2` both lead to
+/// the BLOB affinity): `if (s < b) { if (m & A) T else FA } else { if (m & B) T else FB }`, the
+/// tests in either polarity, the second sometimes also reached from the first's other arm.
+/// Each edge into `T` can be sent to the other test with a constant for `m`; sent to each
+/// other, they would loop.
+fn bit_tests_program(seed: u64) -> String {
+    let mut rng = Rng(seed.wrapping_mul(0x2545_f491_4f6c_dd1d) | 1);
+    let segments = 1 + rng.below(4) as usize;
+    let mut text = String::from(
+        "func @0x0 isa=test form=ssa {\nb0:\n  v0:64 = entryreg r0\n  v1:64 = entryreg r1\n  v2:64 = entryreg r2\n  v3:64 = const 0\n  jump b1(v0)\n",
+    );
+    let mut value = 10;
+    let mut fresh = || {
+        value += 1;
+        format!("v{value}")
+    };
+    for i in 0..segments {
+        let (h, a, b, t, fa, fb, next) =
+            (1 + i * 8, 2 + i * 8, 3 + i * 8, 4 + i * 8, 5 + i * 8, 6 + i * 8, 9 + i * 8);
+        let (m, cond) = (fresh(), fresh());
+        text += &format!("b{h}({m}:64):\n  {cond}:1 = ult {m}, v1\n  branch {cond}, b{a}({m}), b{b}({m})\n");
+        let sequential = rng.below(2) == 0;
+        for (block, other, then_other) in [(a, fa, sequential), (b, fb, false)] {
+            let (p, bit, masked, test) = (fresh(), fresh(), fresh(), fresh());
+            let mask = 1u64 << rng.below(3);
+            let set_is_true = rng.below(2) == 0;
+            let cc = if set_is_true { "ne" } else { "eq" };
+            let miss = if then_other { format!("b{b}({p})") } else { format!("b{other}") };
+            let (yes, no) = if set_is_true { (format!("b{t}"), miss) } else { (miss, format!("b{t}")) };
+            text += &format!(
+                "b{block}({p}:64):\n  {bit}:64 = const {mask}\n  {masked}:64 = and {p}, {bit}\n  {test}:1 = {cc} {masked}, v3\n  branch {test}, {yes}, {no}\n"
+            );
+        }
+        let (one, x) = (fresh(), fresh());
+        text += &format!(
+            "b{t}:\n  store v2, {m}\n  {one}:64 = const 1\n  {x}:64 = add {m}, {one}\n  jump b{next}({x})\n"
+        );
+        text += &format!("b{fa}:\n  store {m}, v2\n  jump b{next}(v1)\n");
+        let y = fresh();
+        text += &format!("b{fb}:\n  {y}:64 = xor {m}, v1\n  jump b{next}({y})\n");
+    }
+    let last = 1 + segments * 8;
+    let r = fresh();
+    text += &format!("b{last}({r}:64):\n  return [r0={r}]\n}}\n");
+    text
+}
+
+#[test]
+fn bit_tests_programs() {
+    let mut harness = Harness::new();
+    for seed in 0..1000u64 {
+        let text = bit_tests_program(seed);
+        let func =
+            parse(&text, &test_isa::ISA).unwrap_or_else(|error| panic!("seed {seed}: {error}\n{text}"));
+        if let Err(violations) = verify(&func) {
+            panic!("seed {seed}: the generated program does not verify: {}\n{text}", violations[0]);
+        }
+        harness.check(&format!("seed {seed}"), &func, seed, 16);
+    }
+    harness.report("bit tests");
+    assert!(harness.plain.redirected > 300, "redirects must happen: {:?}", harness.plain);
+    assert!(harness.plain.conflicts > 300, "redirects to each other must be planned: {:?}", harness.plain);
+}
+
 /// Real functions: every function of three corpus binaries, lifted and optimized, through both
 /// entry points. Needs `FD_CORPUS`.
 #[test]
@@ -334,6 +399,10 @@ fn deep_sweep() {
         let func =
             parse(&text, &test_isa::ISA).unwrap_or_else(|error| panic!("seed {seed}: {error}\n{text}"));
         harness.check(&format!("threaded seed {seed}"), &func, seed, 24);
+        let text = bit_tests_program(seed);
+        let func =
+            parse(&text, &test_isa::ISA).unwrap_or_else(|error| panic!("seed {seed}: {error}\n{text}"));
+        harness.check(&format!("bit tests seed {seed}"), &func, seed, 24);
     }
     let mut generator = Generator::new(&test_isa::ISA, &test_isa::ABI);
     let mut scratch = OptScratch::new();
