@@ -146,9 +146,9 @@ Names from strings (`fd-names` strnames, NAMES.md sections 5 and 6, `likely`, bu
 on every function of every x86-64 corpus binary, 4 random states per equivalence check;
 2026-11-25, the machine above, commit `1991729`, whose code differs from the tables' `caee4f8`
 only in a project's pass, which `selfcheck` does not run): `PASS all` in 1,006 s. 23 binaries,
-651,911 functions, 73.5 million machine instructions: the 17 of `small/` and `bin/` (37 s
-together), Godot (137,813 functions, 254 s), node (104,144, 143 s), OpenTTD (112,712, 43 s),
-ninja (2,118, 2 s), zig (188,846, 445 s) and bun (87,793, 123 s). 0 verification failures, 0 internal errors,
+651,911 functions, 73.5 million machine instructions: the 17 of `small/` and `bin/` (42 s
+together), Godot (137,813 functions, 196 s), node (104,144, 143 s), OpenTTD (112,712, 43 s),
+ninja (2,118, 2 s), zig (188,846, 450 s) and bun (87,793, 130 s). 0 verification failures, 0 internal errors,
 0 size cut-offs. In 374 functions the check of every text took a likely decision back (state
 `likely-withdrawn`: 349 argument lists, 26 results; EMIT.md section 9): zig 148, bun 109, node
 70, OpenTTD 17, `sqlite-gcc-Os` 14, Godot 10, the other builds 0 to 8; their texts pass every
