@@ -254,6 +254,17 @@ the evidence of passed-on parameters. A computation the call's registers hold th
 leave out is the text's check to catch (`fd_emit::check_likely_lowered`, EMIT.md section 9): the
 call's list is then taken back to its argument registers.
 
+**Passed-on parameters through a component** (`demand::forwarded_params`): a function whose
+own entry value of an integer argument register reaches, unchanged, that slot of a call of a
+member of its component (`FuncOutput::guesses` records the slots per call), where the callee
+reads it as a proven parameter, takes it as a `likely` parameter. The analysis could not see it:
+the call read every argument register (premise P1), the entry value was only a guessed argument.
+A callee's own `likely` parameters are no evidence, nor are vector registers (left untouched,
+they reach every vector parameter): following them gave `sqlite-clang-O2` four parameter counts
+above the source's (`vdbeMemAddTerminator` took `sqlite3VdbeMemGrow`'s guessed fourth one). `sqlite3VMPrintf(db, zFormat, ap)`,
+`renderLogMsg`, `pushstr(B, str, l)` of Lua: their lists had one parameter, their callers now pass
+three; the fixture's `odd(n, count, extra)` (`crates/fd-pipeline/tests/component.rs`).
+
 **Passed-on parameters** (`demand::passed_on_params`, PIPELINE.md "Return demand"): after the
 bottom-up pass, an extra slot of a function becomes a `likely` parameter when every direct call or
 tail call of it (at least two) sets it or holds a constant in it, and one of them at least sets
@@ -285,12 +296,63 @@ without taking the area's address is not variadic.
 | --- | --- | --- |
 | summary | the callee's parameter list, values from the snapshot (`None` when the callee does not read an unused parameter) and from the prepared stack arguments (`FrameInfo::stack_args`) | the summary's |
 | prototype | the fixed parameters (with names); variadic: the arguments the constant format describes, placed by class (System V integer / vector sequences, Win64 positions with a `double` in the integer register), else the prepared prefix | proven (identity) / likely (name only, or prefix) |
-| unknown (indirect, own cycle, no prototype) | open-decomp's prepared prefix: argument slots in order, a slot counts when prepared, the list ends at the last prepared one, unprepared slots inside it are passed-on parameters; stack arguments only after a full register prefix; a passed-on parameter of the function (`extra_params`) still in its register counts as prepared. A computation a leftover merge leaves out of the list is the text's check to catch (EMIT.md section 9: the list is taken back to the argument registers; clang's `selectCheckOnClausesExpr`, a loop counter merged into `r9` before `sqlite3ErrorMsg`) | likely |
+| unknown (indirect, own cycle, no prototype) | open-decomp's prepared prefix: argument slots in order, a slot counts when prepared, the list ends at the last prepared one that holds no part of the call itself (below), unprepared slots inside it are passed-on parameters, and one holding what a call left there (its `undef.clobber`) passes nothing (`Arg::value` `None`, printed `__noarg`: premise P1); stack arguments only after a full register prefix; a passed-on parameter of the function (`extra_params`) still in its register counts as prepared. A computation a leftover merge leaves out of the list is the text's check to catch (EMIT.md section 9: the list is taken back to the argument registers; clang's `selectCheckOnClausesExpr`, a loop counter merged into `r9` before `sqlite3ErrorMsg`) | likely |
+| own cycle, the callee's summary known (`CalleeFacts::presented`) | the guessed list above stays the call's arguments (`CallArgs::args`); the text shows the callee's parameters (`CallArgs::shown`), below | likely, `open` |
+
+*Where a guessed list ends* (`holds_call_operand`, not for a variadic callee): not at a register
+that holds the vtable the call's target is loaded from (`call [rax+0x28]` with the table, itself
+a load, also in `rdx`: gcc's `VTCALL(v2, 6)(v1, &local_48, v2)` of `pager_truncate`), nor at a
+non-constant value an earlier argument register holds too (`mov rcx, [rdi+0x48]; mov rdi, rcx`).
+Such registers inside the list are still printed (no gaps). Measured on a stripped
+`sqlite-gcc-O2`: 48 of the 974 indirect call sites print fewer arguments (2,215 → 2,144
+arguments), none of the true arguments of a sample of twenty read against the machine code
+(section 7c). Not taken, because it drops true arguments: a value an earlier argument is
+computed from (`analyzeTable(pParse, pIdx->pTable, pIdx)`: two calls of `sqlite-gcc-O2` lost
+their last argument), a value with other uses (the brief's "only use is this call": 202 call
+sites of `sqlite-gcc-O2` and 101 of `lua-gcc-O2` lost arguments, among them `xTruncate(fd,
+newSize)` of `pager_truncate`, whose `newSize` is also stored and compared), a value made before
+the previous call (65 and 43 sites), or registers not written since the previous call in the
+register form (2 sites of `lua-gcc-O2`, and few junk arguments removed).
+
+**Calls inside a component.** A direct call of a member of the caller's own call-graph component
+is lifted with the ABI's defaults (premise P1), and its first text guesses the arguments with the
+prepared prefix: on stripped builds 137 of the 170 call sites of `sqlite-gcc-O2` that print more
+arguments than the callee has in the source, and 90 of 91 of `lua-gcc-O2`, are such calls
+(`statement(a1, rsi, v7)` for `statement(ls)`), and so are 47 and 21 sites that print fewer
+(`even(a1 - 1)` for `even(n - 1, count, extra)`, the caller's own entry registers passed on). When
+the callee's summary is known (`CalleeFacts::presented`, a pipeline answer only in a run with
+return demand, PIPELINE.md "Calls inside a component"), the text shows instead
+(`presented_args`, `CallArgs::shown`):
+
+- the callee's parameters, each the snapshot's value of its register; a position the callee
+  does not read (`(unused)` in its list) only when the call sets it (a constant that is no
+  leftover, or a value made for the call alone, `caller_sets`), else no value (`__noarg`, as a
+  call lifted with the summary, which has no value there, prints);
+- after them, the integer registers the call sets for the callee, in order and without a gap:
+  the unused trailing parameter of the source the guess showed (`sqlite3InitCallback(&initData,
+  5, azArg, 0)`, whose `NotUsed` its body never reads; without this, one argument of
+  `sqlite-gcc-O2` was lost);
+- the stack arguments of its list; no register a call left there (P1); no narrowing to the
+  callee's read widths, and the call keeps the guess's `likely` mark, so that where the two lists
+  name the same registers the texts are the same (the second pass relies on it).
+
+Everything else reads the guessed list: the markings (so the function's own parameters, result
+and summary do not depend on whether the callee was done when the function was analysed), the
+types, the records. A presented call is `open`: the likely-facts check takes it back to every
+argument register when one it does not show holds a computation (EMIT.md section 9). An entry
+value a function hands on, unchanged, to such a callee's parameter makes a passed-on parameter of
+it (`demand::forwarded_params`, below), which its callers then print.
 
 *Prepared stores.* A stack argument claims the store `FrameInfo` found for it; `store_removable`
 says the emitter may leave the store out of the statement list (it stays in the IR): the slot has
 no load anywhere in the function, and by P8(a) the callee owns its argument area and the caller
-does not read it again before writing it.
+does not read it again before writing it. The same for every list (a summary's, a prototype's,
+a guessed one, a self call's): until this change a guessed list printed the stack argument and
+the store too (`local_88 = a4; sqlite3ErrorMsg(.., a4)` in `sqlite3JoinType`, the `push` of a
+variadic call's seventh argument). A slot the code reads again after the call (gcc's `sub rsp,
+8; push rax; call f; pop rax; pop rdx`) or stored in another block is no prepared argument
+(STACK.md section 5): its argument prints `__unset(stack_8)` (73 on a stripped `sqlite-gcc-O2`,
+277 on `sqlite-pe-O2.exe`).
 
 *Results per call*: the callee's result register(s) whose `calldef` is used (`results`, primary
 first), those used other than by being returned unchanged (`semantic`; `likely_use` when only as
@@ -336,7 +398,10 @@ function's printed result; every register of a tail call), `None`.
   bottom summary, the previous round's, or in the final pass the fixpoint's), `opaque_summary`
   for a target whose summary is not known or that is no function entry; the lifter's read list
   is `opaque_summary`'s (every register) in a round and the assumption's in the final pass;
-- anything else (a direct call inside the caller's component included): the ABI's defaults.
+- anything else (a direct call inside the caller's component included): the ABI's defaults. For
+  the presentation only, `CalleeFacts::presented` answers such a call (not a tail call) with the
+  callee's published summary (the second pass's, with its gained parameters) when
+  `Callees::presented` says the run prints them (PIPELINE.md, "Calls inside a component").
 
 The read lists of the direct callees are built before lifting into the worker's buffers (no
 per-call allocation). The answers are memoised per (site, target, tail call): the lifter and the
@@ -546,6 +611,92 @@ its argument registers); on `sqlite-clang-O2` 14 to exact, 2 exact to too many a
 too many, all calls taken back by that check (`realAuthCheck(pParse, code, zArg1, ...)` now
 prints its real arguments, followed by leftovers).
 
+## 7c. Call arguments on stripped builds
+
+`scripts/callsites.py SOURCE EXPORT UNSTRIPPED OUT.tsv` reads an export of a stripped build made
+with `--addresses`, maps each called `sub_<addr>` to the unstripped twin's symbol and its source
+definition (`sig.py`'s rule), and writes one line per site; `--compare OLD.tsv NEW.tsv` matches
+the sites of two exports and counts the arguments lost by position (a site that printed `k`
+arguments of a callee with `n` parameters and prints fewer than `min(k, n)`). `main` (f10f496)
+against this change, `sqlite-gcc-O2-stripped` and `lua-gcc-O2` stripped, whole exports:
+
+| | `sqlite-gcc-O2-stripped` (10,317 sites) | `lua-gcc-O2` stripped (3,416 sites) |
+| --- | --- | --- |
+| exact / too few / too many | 10,046 / 101 / 170 → 10,229 / 54 / 34 | 3,291 / 34 / 91 → 3,402 / 8 / 6 |
+| arguments missing / printed beyond the source's | 276 / 368 → 200 / 69 | 43 / 220 → 10 / 6 |
+| true arguments lost | 0 | 0 |
+| too many: a callee in the caller's call cycle (guessed list) | 137 → 9 | 90 → 6 |
+| too many: a callee whose list is "at least these" (passed-on parameters a mutex's indirect call makes) | 19 → 19 | 0 → 0 |
+| too many: a list taken back by the likely-facts check (every register) | 14 → 6 | 1 → 0 |
+| without return demand (`--no-demand`: no presented call) | 10,019 / 127 / 171 → 10,035 / 127 / 155 | 3,287 / 38 / 91 → 3,289 / 38 / 89 |
+
+The 9 and 6 sites still too many in a call cycle print the constants the call sets after the
+callee's list (`luaV_execute(L, ci, 4)`'s guess shows what `rdx` holds; `statement(ls, 7)` in
+`forbody`): the price of not losing `sqlite3InitCallback(&initData, 5, azArg, 0)`'s unused fourth
+argument, which no IR evidence tells from them (the IR places a constant at its first use). The
+54 and 8 too few are parameters the callee's own code never reads (`noopMutexAlloc`,
+`lua_typename(L, t)` whose `L` is unused, printed `__noarg`) and parameters handed on to an
+indirect call (`btreeGetPage`), as in section 7.
+
+Indirect calls have no source truth. Of the 974 distinct indirect call sites of
+`sqlite-gcc-O2-stripped`, 40 print fewer arguments (2,215 → 2,161) and none more. A sample of
+twenty (seed 20261125, read against the machine code and the source): 17 exact (`main`: 15),
+3 with registers set for something else (`xCachesize(pCache, n)` printed with 4 of which `main`
+printed 5; `xFileControl(fd, 37, 0)` with 5; a mutex enter with 4 whose `rdx`, `rcx` hold
+`setne` results), none missing an argument. The two fixed: `indexCellCompare`'s tail call
+`xRecordCompare(nCell, pCell + 2, pIdxKey)` (the target and `pIdxKey` again in `rcx`, `r8`),
+`pagerUnlockDb`'s `xUnlock(fd, eLock)` (the vtable in `rdx`). Of the 40 every one was read: all
+remove the vtable, the target or a repeated value; `lua-gcc-O2`'s `(*f)(L)` calls of C functions
+lose the `rsi` an earlier call left (`__unset(rsi)`) and the target.
+
+The package's text counters (`main` f10f496 → this change before merging the next `main`,
+aea40f7; occurrences and, in parentheses, functions; exports with `--addresses`, function
+bodies only; the `__unset(` of Godot that remain are stack arguments, 60,910 in 2,755
+functions):
+
+| Counter | `sqlite-gcc-O2-stripped` | `lua-gcc-O2` stripped | `sqlite-pe-O2.exe` | `openttd-msvc.exe` | `godot-win64.exe` |
+| --- | --- | --- | --- | --- | --- |
+| `/*out reg*/` of calls | 828 (99) → 272 (85) | 721 (39) → 710 (36) | 1,063 (132) → 1,021 (125) | 5,097 (2,249) → 3,749 (1,597) | 16,461 (3,621) → 16,145 (3,542) |
+| `__unset(` | 229 (87) → 73 (34) | 73 (30) → 36 (7) | 642 (141) → 277 (65) | 5,273 (2,292) → 976 (296) | 77,085 (12,944) → 60,910 (2,755) |
+| `__noarg` | 0 → 136 (59) | 0 → 23 (16) | 0 → 422 (83) | 0 → 4,323 (2,033) | 0 → 15,470 (9,734) |
+| `__clobbered_` | 2,663 (72) → 624 (65) | 478 (14) → 423 (9) | 1,501 (176) → 1,487 (176) | 2,284 (1,041) → 2,234 (1,013) | 21,215 (1,762) → 20,326 (1,692) |
+| inputs named after a register | 274 (60) → 260 (52) | 110 (19) → 103 (12) | 806 (197) → 806 (198) | 2,188 (1,627) → 2,187 (1,627) | 10,530 (3,634) → 10,317 (3,502) |
+| `/* likely */` calls | 3,259 (711) → 3,269 (716) | 749 (268) → 757 (272) | 4,829 (825) → 4,832 (825) | 15,177 (8,220) → 15,182 (8,223) | 150,445 (36,774) → 150,504 (36,771) |
+| body lines | 186,569 → 183,771 | 33,700 → 33,578 | 238,763 → 237,104 | 2,007,957 → 2,000,411 | 12,969,738 → 12,923,043 |
+| C tokens | 1,463,944 → 1,443,062 | 263,100 → 261,755 | 2,305,306 → 2,292,482 | 14,082,988 → 14,012,671 | 104,815,265 → 104,437,526 |
+
+What remains of each:
+
+- `/*out reg*/`: an output a computation, store or comparison reads (a pair result: `rdx` of a
+  division helper, `xmm0` beside `rax`); the base of a partial register write the text narrows
+  away but the statement tree still reads (Win64's `cvtsi2sd xmm0, rax` after a call: 551 of the
+  1,021 of `sqlite-pe-O2.exe`; `setcc dl`); an argument of a later call; and on Lua the x87 state
+  every call is said to write (`fpr0`–`fpr7`, `fpsw`, `fptw`: a callee's summary writes the x87
+  data registers, ABI result registers) that the unlifted `fld` of `luaV_execute` reads: 510 of
+  Lua's 710, a limit of the x87 model (X86.md), not of the calls. Read in the IR for
+  `sqlite-gcc-O2-stripped` (what reads the output, through block parameters): `rdx` 97 a call
+  argument, 65 a return snapshot, 60 a partial write's base; `rax` 14 / 11; `xmm0`/`xmm1` 25.
+- `__unset(stack_…)`: a stack argument whose store is in a predecessor block or whose slot the
+  code reads again after the call (gcc's `push rax; call; pop rax; pop rdx`): STACK.md section 5
+  finds prepared stores in the call's block only, below the slots read after the call.
+- `__noarg`: by design, every position a callee does not read and the call does not set
+  (`sub_1452c1890(v2, a1, a2, __noarg, a4, v1)` on Win64).
+- `/* likely */` grows by the presented calls, which keep the mark of the list they replace.
+
+*What it costs.* A function whose first text could not present such a call and whose guess
+prints otherwise is processed again (PIPELINE.md, "Calls inside a component"); the first design,
+processing again every function whose guess differs from its callees' lists, cost +14 % of the
+function phase's CPU time on `sqlite-gcc-O2` and +30 % on `lua-gcc-O2`. Measured now
+(`bench --jobs 6`, `main` 4020128 against this change, alternating runs on a machine shared with
+other work, minima): `sqlite-gcc-O2` CPU 1,669 → 1,675 ms (+0.4 %; an earlier, quieter
+measurement gave +5 to +7 %), wall 442 → 457 ms; `lua-gcc-O2` CPU 395 → 446 ms (+13 %), wall 138
+→ 188 ms: `luaV_execute` (50 ms of thread time) is processed again, its guesses of the
+interpreter's calls into its own component printing other lists, and it is the last function of
+the second pass; Godot CPU 111.4 → 112.9 s (+1.3 %), wall 27.1 → 29.7 s (two runs each), peak
+RSS 1,082–1,147 → 1,037–1,181 MB. Not done: keeping the analysed IR of the functions with such
+calls to present them again without lifting (most of the cost is the large interpreters' and
+parsers' functions).
+
 ## 7b. Exits without a summary: exposure and cost
 
 `cargo run --release -p fd-pipeline --example cycles -- FILE` prints, from discovery alone, an
@@ -686,7 +837,9 @@ instead of once per block; fixed (output unchanged).
   callee-saved register).
 - Records by value and `long double` make a prototype unusable (defaults).
 - A call of another member of the caller's own call-graph component keeps the ABI's defaults
-  (premise P1): its callee's summary is computed in parallel with the caller's. Measured after
+  (premise P1): its callee's summary is computed in parallel with the caller's. Its text shows the
+  callee's parameters in a run with return demand (section 3), not in a run without
+  (`--no-demand`, a selection, `decompile_one` of a large binary), whose texts print the guess. Measured after
   each run (`calls inside cycles` in the statistics, section 7b): the summaries of those callees
   read beyond the argument registers at a few percent of such calls on SQLite (upper bits of a
   vector register a partial write keeps, a callee-saved register saved in memory, what an

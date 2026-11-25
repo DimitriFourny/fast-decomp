@@ -2,7 +2,7 @@
 //! once every function has been analysed. A function's result decision can then change: a
 //! `likely` value nobody reads becomes `void`, one a caller computes with becomes proven.
 
-use fd_analysis::interface::{ResultDemand, ResultDemands, ResultKind, Summary};
+use fd_analysis::interface::{ParamShape, ResultDemand, ResultDemands, ResultKind, Summary};
 use fd_analysis::types::{CallKinds, KindDemand};
 use fd_core::Va;
 use fd_discover::{FuncId, Program};
@@ -20,6 +20,11 @@ pub(crate) struct DemandRecord {
     /// callee, the argument slots beyond its list the call sets for it, and those it holds a
     /// constant in that may be older than the call (passed-on parameters).
     pub(crate) extra: Box<[(FuncId, [u16; 2])]>,
+    /// Per direct call of a member of the function's own call-graph component (lifted without
+    /// its summary): the callee and what `FuncOutput::guesses` says of the call (the guessed
+    /// list's register slots, the slots holding the function's own entry value, those the call
+    /// sets, the stack arguments, whether the text presented the callee's parameters).
+    pub(crate) guesses: Box<[CallGuess]>,
     /// Functions whose address the function uses as a value.
     pub(crate) taken: Box<[FuncId]>,
     /// The function's result is a `likely` value (not a prototype's) in the integer (0) or
@@ -30,6 +35,9 @@ pub(crate) struct DemandRecord {
     pub(crate) kinds: Box<[CallKind]>,
 }
 
+/// [`crate::worker::Guess`] with the callee by id.
+pub(crate) type CallGuess = (FuncId, u16, u16, u16, u8, bool);
+
 /// [`CallKinds`] in the record's compact form: callee, pointer and other argument slots, result
 /// use (1 pointer, 2 other, 0 none).
 #[derive(Clone, Copy, Debug)]
@@ -39,6 +47,7 @@ impl DemandRecord {
     pub(crate) fn new(
         program: &Program,
         calls: &[(Va, [Use; 2], [u16; 2])],
+        guesses: &[crate::worker::Guess],
         addresses: &[u64],
         sensitive: Option<u8>,
         kinds: &[CallKinds],
@@ -49,6 +58,12 @@ impl DemandRecord {
             .filter_map(|&(t, _, e)| program.function_at(t).map(|f| (f, e)))
             .collect();
         let uses = calls.iter().filter_map(|&(t, u, _)| program.function_at(t).map(|f| (f, u))).collect();
+        let guesses = guesses
+            .iter()
+            .filter_map(|&(t, guessed, forwarded, set, stack, presented)| {
+                program.function_at(t).map(|f| (f, guessed, forwarded, set, stack, presented))
+            })
+            .collect();
         let taken = addresses.iter().filter_map(|&a| program.function_at(Va(a))).collect();
         let kinds = kinds
             .iter()
@@ -62,7 +77,7 @@ impl DemandRecord {
                 program.function_at(k.target).map(|f| CallKind(f, k.ptr_args, k.other_args, result))
             })
             .collect();
-        DemandRecord { uses, extra, taken, sensitive, kinds }
+        DemandRecord { uses, extra, guesses, taken, sensitive, kinds }
     }
 }
 
@@ -278,6 +293,133 @@ pub(crate) fn passed_on_params(
             out
         })
         .collect()
+}
+
+/// Passed-on parameters through calls inside a call-graph component (INTERFACE.md section 3): a
+/// function that hands its own entry value of an integer argument register, unchanged, to a member
+/// of its component that reads that slot as a proven parameter, takes it as a `likely`
+/// parameter. The analysis could not see it (the callee's summary was computed beside the
+/// function's: premise P1 made the call read every argument register, and the entry value was only
+/// a guessed argument). Added to `extra` (per function, the slots `passed_on_params` gave). A
+/// callee's `likely` parameters are no evidence: following them made `vdbeMemAddTerminator` of
+/// `sqlite-clang-O2` take `sqlite3VdbeMemGrow`'s guessed fourth one, and vector registers left
+/// untouched take any vector parameter.
+pub(crate) fn forwarded_params(
+    abi: &fd_ir::AbiDesc,
+    schedule: &crate::schedule::Schedule,
+    summaries: &[std::sync::OnceLock<Summary>],
+    records: &[Option<&DemandRecord>],
+    extra: &mut [u16],
+) {
+    let n = summaries.len().min(records.len()).min(extra.len());
+    let ints = abi.int_args.len().min(16);
+    let int_slots = ((1u32 << ints) - 1) as u16;
+    let known = |f: usize| summaries[f].get().filter(|s| s.known);
+    for f in 0..n {
+        let (Some(record), Some(summary)) = (records[f], known(f)) else { continue };
+        let shape = summary.params;
+        let mut open = shape.extra & !extra[f] & int_slots;
+        if shape.variadic || open == 0 {
+            continue;
+        }
+        if abi.args_share_positions {
+            // Win64: a position the list takes (integer or vector) holds no further one.
+            for p in 0..ints.min(16 - ints) {
+                if shape.present & (1u16 << p | 1u16 << (ints + p)) != 0 {
+                    open &= !(1u16 << p);
+                }
+            }
+        }
+        let own = schedule.component_of(FuncId::from_u32(f as u32));
+        for &(g, _, forwarded, _, _, _) in record.guesses.iter() {
+            if g.index() >= n || own.is_none() || schedule.component_of(g) != own {
+                continue;
+            }
+            let Some(callee) = known(g.index()) else { continue };
+            let mut read = 0u16;
+            for k in 0..ints {
+                if abi.int_args.get(k).is_some_and(|&r| callee.reads.contains(r)) {
+                    read |= 1 << k;
+                }
+            }
+            let gain = forwarded & callee.params.present & !callee.params.likely & read & open;
+            extra[f] |= gain;
+            open &= !gain;
+        }
+    }
+}
+
+/// Per function, whether a call inside its own call-graph component that its first text could
+/// not present (the callee's summary was not published yet when the function was analysed) prints
+/// otherwise once presented: the second pass processes it again. Where the two lists are the same
+/// the texts are the same (`present.rs`, `presented_args`), so the last text of every function
+/// presents every such call, whatever order the threads processed the component in.
+pub(crate) fn presented_reruns(
+    abi: &fd_ir::AbiDesc,
+    schedule: &crate::schedule::Schedule,
+    summaries: &[std::sync::OnceLock<Summary>],
+    records: &[Option<&DemandRecord>],
+    extra: &[u16],
+) -> Vec<bool> {
+    (0..summaries.len())
+        .map(|f| {
+            let Some(record) = records.get(f).copied().flatten() else { return false };
+            let own = schedule.component_of(FuncId::from_u32(f as u32));
+            record.guesses.iter().any(|&(g, guessed, _, set, stack, presented)| {
+                if presented || own.is_none() || schedule.component_of(g) != own {
+                    return false;
+                }
+                let Some(callee) = summaries.get(g.index()).and_then(|s| s.get()) else { return false };
+                if !callee.known || callee.params.variadic {
+                    return false;
+                }
+                let gained = extra.get(g.index()).copied().unwrap_or(0);
+                presented_differs(abi, callee, gained, guessed, set, stack)
+            })
+        })
+        .collect()
+}
+
+/// Whether a call whose guessed list holds the register slots `guessed` and `stack` stack
+/// arguments prints another list with its callee presented (`present.rs`, `presented_args`):
+/// the callee's parameters (and those `gained` in the second pass), a position the callee does
+/// not read printed only when the call sets it (`set`), and after the list the integer slots the
+/// call sets, in order.
+fn presented_differs(
+    abi: &fd_ir::AbiDesc,
+    callee: &Summary,
+    gained: u16,
+    guessed: u16,
+    set: u16,
+    stack: u8,
+) -> bool {
+    let shape = callee.params;
+    let present = shape.present | gained;
+    if stack != shape.stack_slots {
+        return true;
+    }
+    for k in 0..16 {
+        if present & guessed & (1 << k) != 0
+            && let Some(reg) = ParamShape::slot_reg(abi, k)
+            && !callee.reads.contains(reg)
+            && set & (1 << k) == 0
+        {
+            // No value where the guess may print one.
+            return true;
+        }
+    }
+    let mut shown = present;
+    if !abi.args_share_positions && shape.stack_slots == 0 {
+        let ints = abi.int_args.len().min(16);
+        let top = (0..ints).rev().find(|&k| present & (1 << k) != 0).map_or(0, |k| k + 1);
+        for k in top..ints {
+            if set & (1 << k) == 0 {
+                break;
+            }
+            shown |= 1 << k;
+        }
+    }
+    shown != guessed
 }
 
 /// The part of `demand` the function's own evidence left open: the result when its kind is
