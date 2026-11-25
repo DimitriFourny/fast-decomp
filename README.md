@@ -60,8 +60,8 @@ uint64_t sub_36fd0(struct s_36fd0_0 *a1, void *a2, uint64_t a3)
     uint64_t v1;
     uint32_t v2;
 
-    v1 = (uint64_t)a1->f0x18_32;
-    v2 = (uint32_t)(a3 + v1);
+    v1 = a1->f0x18_32;
+    v2 = a3 + v1;
     if (v2 >= a1->f0x10_32) {
         return sub_36f90(a1, a2, a3) /* likely */;
     }
@@ -97,8 +97,8 @@ void sqlite3_str_append(struct sqlite3_str *p, const char *z, uint64_t N)
     uint64_t v1;
     uint32_t v2;
 
-    v1 = (uint64_t)p->nChar;
-    v2 = (uint32_t)(N + v1);
+    v1 = p->nChar;
+    v2 = N + v1;
     if (v2 >= p->nAlloc) {
         sub_36f90(p, z, N) /* likely */; return;
     }
