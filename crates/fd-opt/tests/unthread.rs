@@ -83,12 +83,13 @@ impl Harness {
     }
 
     /// C gotos and labels of the tree of `func`.
-    fn gotos(&mut self, func: &Function) -> (u32, u32) {
+    /// C gotos, labels, and instructions printed (`unthread_structured`'s goal).
+    fn gotos(&mut self, func: &Function) -> (u32, u32, usize) {
         self.cfg.compute(func);
         self.dom.compute(func, &self.cfg);
         structure(func, &self.cfg, &self.dom, &mut self.regions, &mut self.structure);
         let metrics = Metrics::of(func, &self.regions);
-        (metrics.c_gotos(), metrics.labels)
+        (metrics.c_gotos(), metrics.labels, printed(func) + metrics.copied_insts as usize)
     }
 
     /// Both entry points on `before` (an SSA function).
@@ -124,7 +125,7 @@ impl Harness {
         assert_eq!(left, new.0, "{what}: the tree left is not the function's");
         assert!(
             new < old || (new == old && !stats.changed()),
-            "{what}: {old:?} (gotos, labels) before, {new:?} after"
+            "{what}: {old:?} (gotos, labels, printed) before, {new:?} after"
         );
         add(&mut self.structured, &stats);
     }
@@ -421,4 +422,12 @@ fn deep_sweep() {
         harness.check(&format!("general seed {seed}"), &func, seed, 12);
     }
     harness.report("deep sweep");
+}
+
+/// The instructions of `func` that print something: not parameters, not jumps.
+fn printed(func: &Function) -> usize {
+    func.blocks()
+        .flat_map(|block| func.block_insts(block))
+        .filter(|&inst| !matches!(func.op(inst), fd_ir::Op::Param | fd_ir::Op::Jump))
+        .count()
 }

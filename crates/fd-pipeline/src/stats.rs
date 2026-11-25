@@ -141,6 +141,10 @@ pub struct FuncStats {
     /// Byte arithmetic printed on pointers without a cast, and on pointers not declared as
     /// pointers to bytes (an invariant: 0; `fd_emit::EmitStats::pointer_sums`).
     pub pointer_sums: [u32; 2],
+    /// Duplicated text: statements (and calls among them) printed for copies of exit tails
+    /// (`fd_emit::EmitStats::copied_statements`), and the instructions (and calls) of the
+    /// joins un-threading copied (node splitting), not counting parameters and terminators.
+    pub duplicated: [u32; 4],
 }
 
 /// What the data index of a run holds (`docs/internals/DATA.md`).
@@ -460,6 +464,8 @@ pub struct RunStats {
     /// Byte arithmetic printed on pointers without a cast, and of those on pointers not declared
     /// as pointers to bytes (always 0).
     pub pointer_sums: [u64; 2],
+    /// Sums of [`FuncStats::duplicated`].
+    pub duplicated: [u64; 4],
     /// Wall time of the merge and of writing the declarations.
     pub unify_time: Duration,
     pub loads_folded: u64,
@@ -659,6 +665,9 @@ impl RunStats {
             *total += u64::from(n);
         }
         for (total, &n) in self.pointer_sums.iter_mut().zip(&stats.pointer_sums) {
+            *total += u64::from(n);
+        }
+        for (total, &n) in self.duplicated.iter_mut().zip(&stats.duplicated) {
             *total += u64::from(n);
         }
         for (total, &nanos) in self.stage_nanos.iter_mut().zip(&stats.nanos) {
@@ -1032,6 +1041,12 @@ impl RunStats {
             self.unthread_refused,
             self.unthread_dropped_functions
         );
+        let d = &self.duplicated;
+        let _ = writeln!(
+            s,
+            "duplicated: {} statements ({} calls) in copies of exit tails; {} instructions ({} calls) in copies of joins",
+            d[0], d[1], d[2], d[3]
+        );
         let _ = writeln!(
             s,
             "callee summaries: {} seen, {} missing, {} recursive",
@@ -1153,6 +1168,10 @@ impl RunStats {
         j.u64_field("unthread_dropped", self.unthread_dropped);
         j.u64_field("unthread_refused", self.unthread_refused);
         j.u64_field("unthread_dropped_functions", self.unthread_dropped_functions);
+        j.u64_field("copied_statements", self.duplicated[0]);
+        j.u64_field("copied_calls", self.duplicated[1]);
+        j.u64_field("split_insts", self.duplicated[2]);
+        j.u64_field("split_calls", self.duplicated[3]);
         j.end_object();
         j.object_field("interface");
         for (name, value) in self.interface.fields() {

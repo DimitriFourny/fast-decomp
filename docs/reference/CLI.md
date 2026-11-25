@@ -241,15 +241,11 @@ int32_t list_sum(struct s_14d0_0 *a1)
         return 0;
     }
     v1 = 0;
-    for (;;) {
+    do {
         v2 = v1 + a1->f0x0_32;
         a1 = (struct s_14d0_0 *)a1->f0x8_64;
-        if (a1 != NULL) {
-            v1 = v2;
-        } else {
-            break;
-        }
-    }
+        v1 = v2;
+    } while (a1 != NULL);
     return v2;
 }
 ```
@@ -391,7 +387,7 @@ A summary line goes to standard error:
 <!-- output-corpus: fast-decomp export "$FD_CORPUS/bin/sqlite-gcc-O2" --out sqlite-export 2>&1 -->
 ```
 $ fast-decomp export bin/sqlite-gcc-O2 --out sqlite-export
-fast-decomp: 1646 functions in ... s (... functions/s), 12316084 bytes written, peak RSS ... MB; 0 internal errors, 0 verify failures, 0 size cut-offs, 1 with likely facts withdrawn
+fast-decomp: 1646 functions in ... s (... functions/s), 11928695 bytes written, peak RSS ... MB; 0 internal errors, 0 verify failures, 0 size cut-offs, 1 with likely facts withdrawn
 ```
 
 The files are byte-identical for any `--jobs`.

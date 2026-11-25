@@ -935,6 +935,26 @@ mod tests {
         assert!(damaged(SWITCH, repeat).is_some());
     }
 
+    /// The nodes of the body that starts at `first` and of every body nested in it.
+    fn tree_nodes(regions: &Regions, first: NodeId, out: &mut Vec<NodeId>) {
+        for node in regions.body(first) {
+            out.push(node);
+            match regions.node(node) {
+                Node::Block { .. } => {}
+                Node::If { then_body, else_body, .. } => {
+                    tree_nodes(regions, then_body, out);
+                    tree_nodes(regions, else_body, out);
+                }
+                Node::Loop { body, .. } => tree_nodes(regions, body, out),
+                Node::Switch { .. } => {
+                    for case in regions.cases(node) {
+                        tree_nodes(regions, case.body, out);
+                    }
+                }
+            }
+        }
+    }
+
     /// Random single faults that are wrong by construction: the resolver prefers `Next` over
     /// everything else, so no other transfer can be replaced by it; a goto needs its label; a
     /// node cannot go missing.
@@ -1005,10 +1025,9 @@ mod tests {
             }
             // Turn a copy into a second original, or the original of a copied block into a
             // copy.
-            let copies: Vec<NodeId> = (0..regions.num_nodes() as u32)
-                .map(NodeId::from_u32)
-                .filter(|&node| regions.is_copy(node))
-                .collect();
+            let mut copies = Vec::new();
+            tree_nodes(&regions, regions.root, &mut copies);
+            copies.retain(|&node| regions.is_copy(node));
             if !copies.is_empty() {
                 let copy = copies[rng.below(copies.len())];
                 let mut damaged = regions.clone();

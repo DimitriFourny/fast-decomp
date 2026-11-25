@@ -10,6 +10,11 @@ use crate::undo::UndoLog;
 
 /// Largest block copied: instructions besides its parameters and its terminator.
 const MAX_SPLIT_INSTS: usize = 16;
+/// Instructions with an effect (stores, calls, unknown effects, possible traps) in a block that
+/// is copied. A copy repeats the block's text in every way in: one statement repeated reads as
+/// well as a jump that skips it, more is a sequence the text should state once (the exit tails
+/// the structurer copies have none, `fd_structure`'s `TAIL_EFFECTS`).
+const MAX_SPLIT_EFFECTS: u32 = 1;
 /// Most predecessors of a block that is copied.
 const MAX_SPLIT_PREDS: usize = 8;
 
@@ -70,8 +75,8 @@ pub(crate) fn split_one(
 }
 
 /// A join entered only by forward edges, at most `MAX_SPLIT_PREDS` of them, that ends in a jump
-/// to another join and holds only instructions without effects (loads included) whose values
-/// are used in the block itself or as its jump's arguments.
+/// to another join and holds at most `MAX_SPLIT_EFFECTS` instructions with an effect, whose
+/// values are used in the block itself or as its jump's arguments.
 pub(crate) fn splittable(func: &Function, s: &SplitScratch, block: Block) -> bool {
     if block == func.entry() {
         return false;
@@ -94,6 +99,7 @@ pub(crate) fn splittable(func: &Function, s: &SplitScratch, block: Block) -> boo
         return false;
     }
     let mut body = 0;
+    let mut effects = 0;
     for inst in func.block_insts(block) {
         let op = func.op(inst);
         if inst == term {
@@ -110,6 +116,12 @@ pub(crate) fn splittable(func: &Function, s: &SplitScratch, block: Block) -> boo
         // `undef` is one unknown value per instruction (a copy would be another), a shuffle's
         // table is not copied.
         let copyable = !matches!(op, Op::Undef | Op::Shuffle | Op::EntryReg);
+        if op != Op::Load && !func.is_removable_when_unused(inst) {
+            effects += 1;
+            if effects > MAX_SPLIT_EFFECTS {
+                return false;
+            }
+        }
         if !copyable || body > MAX_SPLIT_INSTS || s.escapes.contains(inst) {
             return false;
         }

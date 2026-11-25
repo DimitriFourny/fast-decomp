@@ -830,6 +830,26 @@ impl Printer<'_> {
         let Stmt::If { cond, then_body, else_body } = node.stmt else { return };
         self.out.push_str("if (");
         self.condition(cond, Ctx::NONE);
+        // A jump alone, without `else`, takes the line of its test: `if (c) goto L;`.
+        let jump = then_body.expand().filter(|&jump| {
+            else_body.is_none()
+                && ast.stmts[jump].next.is_none()
+                && matches!(ast.stmt(jump), Stmt::Goto(_) | Stmt::Break | Stmt::Continue)
+                && (self.facts.comments.is_empty() || ast.stmts[jump].va == node.va)
+        });
+        if let Some(jump) = jump {
+            self.out.push_str(") ");
+            match ast.stmt(jump) {
+                Stmt::Goto(block) => {
+                    self.out.push_str("goto ");
+                    self.label_name(block);
+                    self.out.push(';');
+                }
+                Stmt::Break => self.out.push_str("break;"),
+                _ => self.out.push_str("continue;"),
+            }
+            return self.end(node.va);
+        }
         self.out.push_str(") {");
         self.end(node.va);
         self.block(then_body);

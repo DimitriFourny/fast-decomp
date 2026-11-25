@@ -119,6 +119,47 @@ impl Lower<'_, '_> {
         }
     }
 
+    /// `v = e; return v;` becomes `return e;`: the assignment is the statement printed before the
+    /// exit (nothing runs in between, and nothing after it reads `v`), `v` is a local the exit
+    /// reads once, directly as one operand, and `e` calls nothing (a `return` reads registers
+    /// only; a tail call's other operands may be loads, so `e` reads no memory there either).
+    /// Typically the copy of a block argument into a returned parameter, in a copied exit.
+    /// Returns the assignments to leave out.
+    fn fuse_returns(&mut self, dead: &[crate::StmtId], fused: &mut Vec<crate::StmtId>) {
+        let ast = &mut *self.ast;
+        for id in ast.stmts.ids() {
+            let Stmt::Assign { var, value } = ast.stmts[id].stmt else { continue };
+            if dead.binary_search(&id).is_ok() {
+                continue;
+            }
+            // The next statement printed: dead assignments in between print nothing.
+            let mut next = ast.stmts[id].next;
+            while next.is_some() && dead.binary_search(&next).is_ok() {
+                next = ast.stmts[next].next;
+            }
+            let Some(Stmt::Exit(effect)) = next.expand().map(|next| ast.stmts[next].stmt) else { continue };
+            let effect = ast.effects[effect];
+            if !matches!(ast.vars[var].kind, VarKind::Local | VarKind::Temp)
+                || !matches!(effect.kind, crate::EffectKind::Return | crate::EffectKind::TailCall)
+                || effect.target.is_some() && reads_var(ast, effect.target, var)
+                || !fusable(ast, value, effect.kind == crate::EffectKind::Return, 16)
+            {
+                continue;
+            }
+            // `v` once in all operands, inside pure operations (`zext(v)` for a narrow variable).
+            let reads: u32 = ast.effect_args(&effect).iter().map(|arg| var_reads(ast, arg.value, var)).sum();
+            let start = effect.args.start as usize;
+            let slot =
+                (0..effect.args.len as usize).find(|&i| var_reads(ast, ast.args[start + i].value, var) == 1);
+            if let (1, Some(slot)) = (reads, slot)
+                && let Some(new) = replace_var(ast, ast.args[start + slot].value, var, value)
+            {
+                ast.args[start + slot].value = new;
+                fused.push(id);
+            }
+        }
+    }
+
     /// Leaves out the assignments of local variables nothing reads (left behind by narrowed
     /// definitions, which read less than the IR does): a pure value whose evaluation can neither
     /// trap nor call. Reads are counted over every expression node, so this only errs on the
@@ -170,10 +211,18 @@ impl Lower<'_, '_> {
                 removed.push(id);
             }
         }
+        self.stats.dead_assigns += removed.len() as u32;
+        let mut fused = core::mem::take(&mut self.t.fused);
+        fused.clear();
+        self.fuse_returns(&removed, &mut fused);
+        removed.extend_from_slice(&fused);
+        self.t.fused = fused;
         if removed.is_empty() {
             self.t.dead = removed;
             return;
         }
+        removed.sort_unstable();
+        removed.dedup();
         let is_removed = |id: crate::StmtId| removed.binary_search(&id).is_ok();
         // Relink every body: a body is named by its first statement, kept in its parent.
         let ast = &mut *self.ast;
@@ -205,7 +254,6 @@ impl Lower<'_, '_> {
         for i in 0..ast.cases.len() {
             ast.cases[i].body = skip(ast, ast.cases[i].body);
         }
-        self.stats.dead_assigns += removed.len() as u32;
         self.t.dead = removed;
     }
 
@@ -695,4 +743,87 @@ fn produces_float(op: Op) -> bool {
             | Op::SIToF
             | Op::UIToF
     )
+}
+
+/// How often `expr` reads `var` (a read inside an operand block's assignments or a call counts
+/// as two: such an expression is not rebuilt).
+fn var_reads(ast: &crate::Ast, expr: crate::ExprId, var: VarId) -> u32 {
+    if expr.is_none() {
+        return 0;
+    }
+    match ast.expr(expr) {
+        Expr::Var(v) => u32::from(v == var),
+        Expr::Op { op, args, .. } => {
+            args[..crate::ast::op_arity(op).min(3)].iter().map(|&a| var_reads(ast, a, var)).sum()
+        }
+        Expr::Load(a) | Expr::Not(a) => var_reads(ast, a, var),
+        Expr::And(a, b) | Expr::Or(a, b) => var_reads(ast, a, var) + var_reads(ast, b, var),
+        _ => 2 * u32::from(reads_var(ast, expr, var)),
+    }
+}
+
+/// `expr` with its one read of `var` replaced by `value` (of the same type), the nodes on the way
+/// rebuilt; `None` when the read is not reached through operations, loads and logical operators.
+fn replace_var(
+    ast: &mut crate::Ast,
+    expr: crate::ExprId,
+    var: VarId,
+    value: crate::ExprId,
+) -> Option<crate::ExprId> {
+    let ty = ast.ty(expr);
+    match ast.expr(expr) {
+        Expr::Var(v) if v == var => (ast.ty(value) == ty).then_some(value),
+        Expr::Op { op, sub, aux, mut args } => {
+            let index = (0..crate::ast::op_arity(op).min(3)).find(|&i| var_reads(ast, args[i], var) > 0)?;
+            args[index] = replace_var(ast, args[index], var, value)?;
+            Some(ast.push_expr(ty, Expr::Op { op, sub, aux, args }))
+        }
+        Expr::Load(a) => {
+            let a = replace_var(ast, a, var, value)?;
+            Some(ast.push_expr(ty, Expr::Load(a)))
+        }
+        Expr::Not(a) => {
+            let a = replace_var(ast, a, var, value)?;
+            Some(ast.push_expr(ty, Expr::Not(a)))
+        }
+        _ => None,
+    }
+}
+
+/// Whether `expr` reads `var`.
+fn reads_var(ast: &crate::Ast, expr: crate::ExprId, var: VarId) -> bool {
+    let inner = |e: crate::ExprId| e.is_some() && reads_var(ast, e, var);
+    match ast.expr(expr) {
+        Expr::Var(v) => v == var,
+        Expr::Const(_) | Expr::ConstWide(_) | Expr::FrameAddr(_) | Expr::Undef(_) => false,
+        Expr::Op { op, args, .. } => args[..crate::ast::op_arity(op).min(3)].iter().any(|&a| inner(a)),
+        Expr::Load(a) | Expr::Not(a) => inner(a),
+        Expr::And(a, b) | Expr::Or(a, b) => inner(a) || inner(b),
+        Expr::Intrinsic { args, .. } => ast.expr_list(args).iter().any(|&a| inner(a)),
+        Expr::Seq { assigns, value } => {
+            ast.seq(assigns).iter().any(|&(assigned, e)| assigned == var || inner(e)) || inner(value)
+        }
+        Expr::Call(effect) => {
+            let effect = &ast.effects[effect];
+            inner(effect.target) || ast.effect_args(effect).iter().any(|arg| inner(arg.value))
+        }
+    }
+}
+
+/// Whether `expr` may move into an exit's operands: it calls nothing and, unless `loads_ok`,
+/// reads no memory (within `depth` levels; deeper is refused).
+fn fusable(ast: &crate::Ast, expr: crate::ExprId, loads_ok: bool, depth: u32) -> bool {
+    if depth == 0 {
+        return false;
+    }
+    let inner = |e: crate::ExprId| e.is_none() || fusable(ast, e, loads_ok, depth - 1);
+    match ast.expr(expr) {
+        Expr::Const(_) | Expr::ConstWide(_) | Expr::Var(_) | Expr::FrameAddr(_) | Expr::Undef(_) => true,
+        Expr::Op { op, args, .. } => args[..crate::ast::op_arity(op).min(3)].iter().all(|&a| inner(a)),
+        Expr::Load(addr) => loads_ok && inner(addr),
+        Expr::Not(a) => inner(a),
+        Expr::And(a, b) | Expr::Or(a, b) => inner(a) && inner(b),
+        Expr::Intrinsic { args, .. } => ast.expr_list(args).iter().all(|&a| inner(a)),
+        Expr::Call(_) | Expr::Seq { .. } => false,
+    }
 }

@@ -31,6 +31,7 @@ impl Lower<'_, '_> {
         let regions = self.regions;
         let t = &mut *self.t;
         t.extra_label.reset(func.num_blocks());
+        t.copy_depth = 0;
         t.break_count.reset(regions.num_nodes(), 0);
         t.node_stack.clear();
         t.arg_stack.clear();
@@ -64,6 +65,18 @@ impl Lower<'_, '_> {
     // ---- expressions ----
 
     pub(crate) fn push(&mut self, out: &mut Body, stmt: Stmt, va: Va) -> StmtId {
+        if self.t.copy_depth > 0 {
+            let call = match stmt {
+                Stmt::Effect(_) => true,
+                Stmt::Assign { value, .. } | Stmt::Eval(value) => {
+                    matches!(self.ast.expr(value), Expr::Call(_))
+                }
+                Stmt::Exit(effect) => self.ast.effects[effect].kind == EffectKind::TailCall,
+                _ => false,
+            };
+            self.stats.copied_statements += 1;
+            self.stats.copied_calls += u32::from(call);
+        }
         let id = self.ast.push_stmt(stmt, va);
         out.push(self.ast, id);
         id
@@ -815,6 +828,13 @@ impl Lower<'_, '_> {
     }
 
     fn gen_node(&mut self, node: NodeId, ctx: Ctx, out: &mut Body) {
+        let copy = u32::from(self.regions.is_copy(node));
+        self.t.copy_depth += copy;
+        self.gen_node_here(node, ctx, out);
+        self.t.copy_depth -= copy;
+    }
+
+    fn gen_node_here(&mut self, node: NodeId, ctx: Ctx, out: &mut Body) {
         match self.regions.node(node) {
             Node::Block { block } => self.gen_block(block, node, ctx, out),
             Node::If { head, cond, then_body, else_body } => {
@@ -1032,9 +1052,39 @@ impl Lower<'_, '_> {
                 let test = self.negate(test);
                 Stmt::If { cond: test, then_body: else_list.first, else_body: StmtId::NONE }
             }
-            _ => Stmt::If { cond: test, then_body: then_list.first, else_body: else_list.first },
+            _ => {
+                // An arm that ends in a jump needs no `else`: the other arm follows the `if`
+                // (`if (c) break; rest` rather than `if (c) { break; } else { rest }`). With two
+                // such arms the shorter one is the `if`'s.
+                let jumps = [self.ends_in_jump(&then_list), self.ends_in_jump(&else_list)];
+                let shorter_then =
+                    self.ast.body(then_list.first).count() <= self.ast.body(else_list.first).count();
+                let (cond, first, rest) = match jumps {
+                    [true, true] if shorter_then => (test, then_list, else_list),
+                    [true, false] => (test, then_list, else_list),
+                    [_, true] => (self.negate(test), else_list, then_list),
+                    _ => {
+                        let stmt =
+                            Stmt::If { cond: test, then_body: then_list.first, else_body: else_list.first };
+                        self.push(out, stmt, va);
+                        return;
+                    }
+                };
+                self.push(out, Stmt::If { cond, then_body: first.first, else_body: StmtId::NONE }, va);
+                self.append(out, rest);
+                return;
+            }
         };
         self.push(out, stmt, va);
+    }
+
+    /// Moves the statements of `list` to the end of `out`.
+    fn append(&mut self, out: &mut Body, list: Body) {
+        let mut at = list.first;
+        while let Some(stmt) = at.expand() {
+            at = self.ast.stmts[stmt].next;
+            out.push(self.ast, stmt);
+        }
     }
 
     fn gen_switch(&mut self, node: NodeId, head: Block, ctx: Ctx, out: &mut Body) {
@@ -1286,13 +1336,21 @@ impl Lower<'_, '_> {
         if then_body.is_some() || else_body.is_some() {
             return false;
         }
-        let Some((exit, stay, exit_is_then)) = self.loop_test(node, cond, false) else { return false };
+        let Some((exit, stay, exit_is_then)) = self.loop_test(node, cond, true) else { return false };
         if self.func.edge_target(stay) != info.header {
             return false;
         }
         let va = self.terminator_va(head);
+        // The copies of the way back run in front of the test when that is the same program
+        // (`hoisted_test`); `continue` must then not skip them. Otherwise the loop is the endless
+        // form, as `gen_loop` prints it.
+        let stay_copies = self.has_copies(stay);
         // C's `continue` goes to the test: right when the tail prints nothing in front of it.
-        let continue_ok = info.continue_target == head && self.block_is_silent(head);
+        let continue_ok = if stay_copies {
+            info.continue_target == info.header
+        } else {
+            info.continue_target == head && self.block_is_silent(head)
+        };
         if !continue_ok {
             self.t.extra_label.insert(info.continue_target);
         }
@@ -1307,12 +1365,210 @@ impl Lower<'_, '_> {
         self.label(head, last, &mut list);
         self.block_stmts(head, &mut list);
         let mut test = self.cond_expr(cond, head);
+        let mut after = Body::new();
+        if stay_copies {
+            let (mut back, mut leave) = (Body::new(), Body::new());
+            self.copies(stay, va, &mut back);
+            self.copies(exit, va, &mut leave);
+            match self.hoisted_test(test, &back, &leave, self.func.edge_target(exit)) {
+                Some(hoisted) => {
+                    test = hoisted;
+                    self.append(&mut list, back);
+                    after = leave;
+                }
+                None => {
+                    // `for (;;) { ..; if (c) { copies } else { copies; break; } }`, as `gen_if`
+                    // writes the test.
+                    self.transfer(exit, inner, va, &mut leave);
+                    let (then_list, else_list) = if exit_is_then { (leave, back) } else { (back, leave) };
+                    let stmt = if then_list.is_empty() {
+                        let negated = self.negate(test);
+                        Stmt::If { cond: negated, then_body: else_list.first, else_body: StmtId::NONE }
+                    } else {
+                        Stmt::If { cond: test, then_body: then_list.first, else_body: else_list.first }
+                    };
+                    self.push(&mut list, stmt, va);
+                    self.push(out, Stmt::Loop { body: list.first }, SYNTHETIC);
+                    return true;
+                }
+            }
+        }
         if exit_is_then {
             test = self.negate(test);
         }
         self.push(out, Stmt::DoWhile { body: list.first, cond: test }, va);
-        self.copies(exit, va, out);
+        if stay_copies {
+            self.append(out, after);
+        } else {
+            self.copies(exit, va, out);
+        }
         true
+    }
+
+    /// The test of a `do-while` whose way back has copies, `back` (assignments of the header's
+    /// variables), evaluated after them, when running them in front of the test is the same
+    /// program: the test reads none of the variables they assign, or reads one only as
+    /// `x == c` / `x != c` where the copy is `x = x + k` (then it is `x == c + k`, exact in
+    /// modular arithmetic); a variable assigned from another one, `x = y`, is read as `x`. The
+    /// test calls nothing (the copies' loads would move across the call). On the way out the
+    /// copies have run too: their variables must be dead where the loop exits, and the exit's
+    /// own copies (`leave`, printed after the loop) must not read them.
+    fn hoisted_test(
+        &mut self,
+        test: ExprId,
+        back: &Body,
+        leave: &Body,
+        exit_target: Block,
+    ) -> Option<ExprId> {
+        let mut assigned = core::mem::take(&mut self.t.hoisted);
+        assigned.clear();
+        let result = self.hoisted_test_with(test, back, leave, exit_target, &mut assigned);
+        self.t.hoisted = assigned;
+        result
+    }
+
+    fn hoisted_test_with(
+        &mut self,
+        test: ExprId,
+        back: &Body,
+        leave: &Body,
+        exit_target: Block,
+        assigned: &mut Vec<(VarId, ExprId)>,
+    ) -> Option<ExprId> {
+        for stmt in self.ast.body(back.first) {
+            let Stmt::Assign { var, value } = self.ast.stmt(stmt) else { return None };
+            assigned.push((var, value));
+        }
+        if contains_call(self.ast, test) {
+            return None;
+        }
+        let mut reads = core::mem::take(&mut self.t.move_reads);
+        reads.clear();
+        for stmt in self.ast.body(leave.first) {
+            if let Stmt::Assign { value, .. } = self.ast.stmt(stmt) {
+                collect_reads(self.ast, value, &mut reads);
+            }
+        }
+        let is_assigned = |read: &VarId| assigned.iter().any(|&(var, _)| var == *read);
+        let leave_reads = reads.iter().any(is_assigned);
+        reads.clear();
+        collect_reads(self.ast, test, &mut reads);
+        let mut test_reads = reads.iter().copied().filter(is_assigned);
+        let (first, second) = (test_reads.next(), test_reads.next());
+        self.t.move_reads = reads;
+        if leave_reads || !assigned.iter().all(|&(var, _)| self.dead_at(var, exit_target)) {
+            return None;
+        }
+        let test = match (first, second) {
+            (None, _) => test,
+            (Some(var), None) => self.stepped_test(test, var, assigned)?,
+            _ => return None,
+        };
+        Some(self.renamed_test(test, assigned))
+    }
+
+    /// `x == c` (or `!=`, either side) read before the copy `x = x + k`: the same test after it,
+    /// `x == c + k`.
+    fn stepped_test(&mut self, test: ExprId, var: VarId, assigned: &[(VarId, ExprId)]) -> Option<ExprId> {
+        let ast = &*self.ast;
+        let Expr::Op { op: Op::ICmp, sub, aux, args } = ast.expr(test) else { return None };
+        if !matches!(IntCC::from_raw(sub.kind()), Some(IntCC::Eq | IntCC::Ne)) {
+            return None;
+        }
+        let constant = |e: ExprId| match ast.expr(e) {
+            Expr::Const(c) => Some(c),
+            _ => None,
+        };
+        let (side, c) = match (ast.expr(args[0]), ast.expr(args[1])) {
+            (Expr::Var(v), _) if v == var => (0, constant(args[1])?),
+            (_, Expr::Var(v)) if v == var => (1, constant(args[0])?),
+            _ => return None,
+        };
+        let mut copies = assigned.iter().filter(|&&(v, _)| v == var);
+        let (Some(&(_, value)), None) = (copies.next(), copies.next()) else { return None };
+        let Expr::Op { op: Op::Add, args: add, .. } = ast.expr(value) else { return None };
+        let k = match (ast.expr(add[0]), ast.expr(add[1])) {
+            (Expr::Var(v), Expr::Const(k)) if v == var => k,
+            _ => return None,
+        };
+        let ty = ast.ty(args[1 - side]);
+        let bits = ty.bits();
+        if bits == 0 || bits > 64 || ast.ty(value) != ast.ty(args[side]) {
+            return None;
+        }
+        let mask = if bits == 64 { u64::MAX } else { (1u64 << bits) - 1 };
+        let stepped = self.ast.push_expr(ty, Expr::Const(c.wrapping_add(k) & mask));
+        let mut new_args = args;
+        new_args[1 - side] = stepped;
+        Some(self.ast.push_expr(Ty::I1, Expr::Op { op: Op::ICmp, sub, aux, args: new_args }))
+    }
+
+    /// `test` with every variable `y` that a copy `x = y` read replaced by `x`: after the copies
+    /// both hold the value (`y` is not assigned by them), and the test then reads what the next
+    /// iteration starts with.
+    fn renamed_test(&mut self, test: ExprId, assigned: &[(VarId, ExprId)]) -> ExprId {
+        let ast = &*self.ast;
+        let renamed = match ast.expr(test) {
+            Expr::Var(var) => assigned.iter().find_map(|&(dest, value)| match ast.expr(value) {
+                Expr::Var(source) if source == var && ast.vars[dest].ty == ast.vars[var].ty => Some(dest),
+                _ => None,
+            }),
+            _ => None,
+        };
+        let ty = ast.ty(test);
+        if let Some(dest) = renamed {
+            return self.ast.push_expr(ty, Expr::Var(dest));
+        }
+        match self.ast.expr(test) {
+            Expr::Op { op, sub, aux, args } => {
+                let mut new_args = args;
+                for arg in new_args[..op_arity(op).min(3)].iter_mut().filter(|arg| arg.is_some()) {
+                    *arg = self.renamed_test(*arg, assigned);
+                }
+                if new_args == args {
+                    test
+                } else {
+                    self.ast.push_expr(ty, Expr::Op { op, sub, aux, args: new_args })
+                }
+            }
+            Expr::Load(inner) => {
+                let new = self.renamed_test(inner, assigned);
+                if new == inner { test } else { self.ast.push_expr(ty, Expr::Load(new)) }
+            }
+            Expr::Not(inner) => {
+                let new = self.renamed_test(inner, assigned);
+                if new == inner { test } else { self.ast.push_expr(ty, Expr::Not(new)) }
+            }
+            Expr::And(a, b) | Expr::Or(a, b) => {
+                let (x, y) = (self.renamed_test(a, assigned), self.renamed_test(b, assigned));
+                if (x, y) == (a, b) {
+                    test
+                } else if matches!(self.ast.expr(test), Expr::And(..)) {
+                    self.ast.push_expr(ty, Expr::And(x, y))
+                } else {
+                    self.ast.push_expr(ty, Expr::Or(x, y))
+                }
+            }
+            _ => test,
+        }
+    }
+}
+
+/// Whether `expr` calls anything.
+fn contains_call(ast: &crate::Ast, expr: ExprId) -> bool {
+    match ast.expr(expr) {
+        Expr::Call(_) => true,
+        Expr::Op { op, args, .. } => {
+            args[..op_arity(op).min(3)].iter().any(|&arg| arg.is_some() && contains_call(ast, arg))
+        }
+        Expr::Load(inner) | Expr::Not(inner) => contains_call(ast, inner),
+        Expr::And(a, b) | Expr::Or(a, b) => contains_call(ast, a) || contains_call(ast, b),
+        Expr::Intrinsic { args, .. } => ast.expr_list(args).iter().any(|&arg| contains_call(ast, arg)),
+        Expr::Seq { assigns, value } => {
+            ast.seq(assigns).iter().any(|&(_, assigned)| contains_call(ast, assigned))
+                || contains_call(ast, value)
+        }
+        Expr::Var(_) | Expr::Const(_) | Expr::ConstWide(_) | Expr::FrameAddr(_) | Expr::Undef(_) => false,
     }
 }
 

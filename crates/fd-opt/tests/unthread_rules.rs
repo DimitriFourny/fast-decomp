@@ -85,8 +85,16 @@ fn gotos(func: &Function) -> (u32, u32) {
     (metrics.c_gotos(), metrics.labels)
 }
 
+/// The instructions of `func` that print something: not parameters, not jumps.
+fn printed(func: &Function) -> usize {
+    func.blocks()
+        .flat_map(|block| func.block_insts(block))
+        .filter(|&inst| !matches!(func.op(inst), fd_ir::Op::Param | fd_ir::Op::Jump))
+        .count()
+}
+
 /// `unthread_structured` on `before`: checked, the tree it leaves verified and with fewer gotos
-/// than before (or as many, when nothing was kept). Returns the result and its gotos.
+/// than before (or as many, when nothing was kept or the function prints less). Returns the result and its gotos.
 fn structured(before: &str) -> (Function, u32) {
     let before = function(before);
     let mut after = before.clone();
@@ -105,8 +113,9 @@ fn structured(before: &str) -> (Function, u32) {
     let (old, new) = (gotos(&before), gotos(&after));
     let metrics = Metrics::of(&after, &regions);
     assert_eq!(new, (metrics.c_gotos(), metrics.labels), "the tree left is not the function's");
+    let smaller = printed(&after) < printed(&before);
     assert!(
-        new < old || (new == old && !stats.changed()),
+        new < old || (new == old && (!stats.changed() || smaller)),
         "{old:?} (gotos, labels) before, {new:?} after: {stats:?}"
     );
     (after, new.0)
@@ -510,4 +519,49 @@ b2:
     let (after, new) = structured(text);
     assert_eq!(new, 0);
     assert!(after.structural_eq(&function(text)));
+}
+
+/// `for (;;) { if (p->x < -6) free(p); if (p == a) break; p--; }` with the test `p == a` copied
+/// by the compiler into both arms of the `if`: no goto, but merging the two tests prints the
+/// loop's exit test once.
+#[test]
+fn duplicated_tests_merge_without_a_goto() {
+    let text = "
+b0:
+  v0:64 = entryreg r0
+  v1:64 = entryreg r1
+  jump b1(v1)
+b1(v2:64):
+  v3:64 = load v2
+  v4:64 = const 6
+  v5:1 = slt v3, v4
+  branch v5, b2, b3
+b2:
+  store v2, v2
+  v6:1 = eq v2, v0
+  branch v6, b5, b4
+b3:
+  v7:1 = eq v2, v0
+  branch v7, b5, b4
+b4:
+  v8:64 = const 24
+  v9:64 = sub v2, v8
+  jump b1(v9)
+b5:
+  return [r0=v2]";
+    let before = function(text);
+    assert_eq!(gotos(&before).0, 0, "the test shape needs no goto");
+    let (after, new) = structured(text);
+    assert_eq!(new, 0, "{}", canonical(&after));
+    assert!(printed(&after) < printed(&before), "{}", canonical(&after));
+}
+
+/// A join with two effects is not copied to un-cross a goto: its text would be repeated.
+#[test]
+fn a_join_with_two_effects_is_not_copied() {
+    let text = CROSSED
+        .replace("  v7:64 = load v0\n  store v7, v1", "  v7:64 = load v0\n  store v7, v1\n  store v1, v7");
+    let before = function(&text);
+    let (after, _) = structured(&text);
+    assert_eq!(after.num_live_blocks(), before.num_live_blocks(), "{}", canonical(&after));
 }

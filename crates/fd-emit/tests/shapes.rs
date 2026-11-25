@@ -449,12 +449,8 @@ uint64_t sub_1b00(uint64_t r1)
     v1 = 0;
     for (;;) {
         v2 = *(uint64_u *)v1;
-        if (v2 == 0) {
-            goto continue_b4;
-        }
-        if (v2 == 1) {
-            break;
-        }
+        if (v2 == 0) goto continue_b4;
+        if (v2 == 1) break;
         *(uint64_u *)v1 = 1;
     continue_b4:
         v3 = v1 + 8;
@@ -500,9 +496,7 @@ uint64_t sub_1c00(uint64_t r1)
     L_b1:;
     }
     v1 = r1 + 2;
-    if (v1 < r1) {
-        goto L_b1;
-    }
+    if (v1 < r1) goto L_b1;
     return /*r0*/ v1;
 }
 "#,
@@ -803,8 +797,8 @@ b5(v20:64):
   v12:1 = ult v11, v20 ; @0x1053
   branch v12, b6, b7 ; @0x1054
 b6:
-  store v20, v11 ; @0x1060
-  return [r0=v11] ; @0x1061
+  v16:64 = sub v11, v20 ; @0x1060
+  return [r0=v16] ; @0x1061
 b7:
   v13:64 = mul v11, v11 ; @0x1070
   return [r0=v13] ; @0x1071
@@ -831,8 +825,7 @@ uint64_t sub_1000(uint64_t r1, uint64_t r2)
         if (r2 == 2) { // 0x1012
             v1 = *(uint64_u *)(r1 + 8) + 1; // 0x1052
             if (v1 < r1) { // 0x1054
-                *(uint64_u *)r1 = v1; // 0x1060
-                return /*r0*/ v1; // 0x1061
+                return /*r0*/ v1 - r1; // 0x1061
             }
             return /*r0*/ v1 * v1; // 0x1071
         }
@@ -843,8 +836,7 @@ uint64_t sub_1000(uint64_t r1, uint64_t r2)
             r1 = r2; // 0x1032
             v1 = *(uint64_u *)(r1 + 8) + 1; // 0x1052
             if (v1 < r1) { // 0x1054
-                *(uint64_u *)r1 = v1; // 0x1060
-                return /*r0*/ v1; // 0x1061
+                return /*r0*/ v1 - r1; // 0x1061
             }
             return /*r0*/ v1 * v1; // 0x1071
         }
@@ -855,8 +847,7 @@ uint64_t sub_1000(uint64_t r1, uint64_t r2)
     }
     v1 = *(uint64_u *)(r1 + 8) + 1; // 0x1052
     if (v1 < r1) { // 0x1054
-        *(uint64_u *)r1 = v1; // 0x1060
-        return /*r0*/ v1; // 0x1061
+        return /*r0*/ v1 - r1; // 0x1061
     }
     return /*r0*/ v1 * v1; // 0x1071
 }
@@ -1834,4 +1825,167 @@ uint64_t sub_2100(uint64_t a1)
 }
 "#;
     assert_eq!(text, expected, "\n--- got:\n{text}");
+}
+
+/// A bottom-tested counter whose test the simplifier wrote on the value before the step
+/// (`(i + 1) != 5` became `i != 4`): the step goes in front of the test, which reads the
+/// stepped value (`i != 5`), rather than into an arm (`if (i != 4) i = i + 1; else break;`).
+#[test]
+fn stepped_counter_is_a_do_while() {
+    check(
+        r#"func @0x1200 isa=test form=ssa {
+b0:
+  v0:64 = entryreg r1
+  v1:32 = const 1
+  jump b1(v1)
+b1(v2:32):
+  v3:32 = trunc v0
+  v4:32 = add v3, v2
+  store v0, v4
+  v5:32 = const 4
+  v6:1 = ne v2, v5
+  v7:32 = const 1
+  v8:32 = add v2, v7
+  branch v6, b1(v8), b2
+b2:
+  return []
+}"#,
+        r#"// 0x1200 sub_1200
+void sub_1200(uint64_t r1)
+{
+    uint32_t v1;
+
+    v1 = 1;
+    do {
+        *(uint32_u *)r1 = (uint32_t)r1 + v1;
+        v1 = v1 + 1;
+    } while (v1 != 5);
+    return;
+}
+"#,
+    );
+    // The counter is read after the loop: the step stays in the arm that repeats.
+    let text = support::emit(
+        r#"func @0x1200 isa=test form=ssa {
+b0:
+  v0:64 = entryreg r1
+  v1:32 = const 1
+  jump b1(v1)
+b1(v2:32):
+  v3:32 = trunc v0
+  v4:32 = add v3, v2
+  store v0, v4
+  v5:32 = const 4
+  v6:1 = ne v2, v5
+  v7:32 = const 1
+  v8:32 = add v2, v7
+  branch v6, b1(v8), b2
+b2:
+  v9:64 = zext v2
+  return [r0=v9]
+}"#,
+    );
+    assert!(
+        text.contains("for (;;)") && text.contains("v1 = v1 + 1;\n        } else {\n            break;"),
+        "{text}"
+    );
+}
+
+/// A list walked to its end, rotated by the compiler: the loop's way back assigns the cursor
+/// from the next element, which the test reads; with the copy in front of the test the test
+/// reads the cursor, and the guard in front of the loop makes it a `while`.
+#[test]
+fn walked_list_is_a_while() {
+    check(
+        r#"func @0x1300 isa=test form=ssa {
+b0:
+  v0:64 = entryreg r1
+  v1:64 = load v0
+  v2:64 = const 0
+  v3:1 = eq v1, v2
+  branch v3, b3, b1(v0)
+b1(v4:64):
+  store v4, v4
+  v5:64 = const 16
+  v6:64 = add v4, v5
+  v7:64 = load v6
+  v8:1 = ne v7, v2
+  branch v8, b1(v6), b3
+b3:
+  return []
+}"#,
+        r#"// 0x1300 sub_1300
+void sub_1300(uint64_t r1)
+{
+    while (*(uint64_u *)r1 != 0) {
+        *(uint64_u *)r1 = r1;
+        r1 = r1 + 16;
+    }
+    return;
+}
+"#,
+    );
+}
+
+/// A returned parameter assigned right before each copy of its return: `return 7;`, not
+/// `v1 = 7; return v1;`.
+#[test]
+fn returned_copies_take_their_value() {
+    check(
+        r#"func @0x1400 isa=test form=ssa {
+b0:
+  v0:64 = entryreg r1
+  v1:64 = const 0
+  v2:1 = eq v0, v1
+  v3:64 = const 7
+  v4:64 = const 8
+  v5:64 = const 9
+  branch v2, b1, b5
+b1:
+  store v0, v0
+  v6:1 = ult v0, v3
+  branch v6, b3(v3), b2
+b2:
+  store v0, v1
+  jump b4
+b5:
+  store v0, v3
+  v7:1 = ult v0, v4
+  branch v7, b3(v4), b6
+b6:
+  store v0, v4
+  jump b4
+b4:
+  v8:1 = ult v0, v5
+  branch v8, b3(v5), b7
+b7:
+  store v0, v5
+  return [r0=v0]
+b3(v9:64):
+  return [r0=v9]
+}"#,
+        r#"// 0x1400 sub_1400
+uint64_t sub_1400(uint64_t r1)
+{
+    if (r1 == 0) {
+        *(uint64_u *)r1 = r1;
+        if (r1 < 7) {
+            return /*r0*/ 7;
+        }
+        *(uint64_u *)r1 = 0;
+    } else {
+        *(uint64_u *)r1 = 7;
+        if (r1 < 8) {
+            return /*r0*/ 8;
+        }
+        *(uint64_u *)r1 = 8;
+    }
+    if (r1 < 9) {
+        return /*r0*/ 9;
+    }
+    *(uint64_u *)r1 = 9;
+    return /*r0*/ r1;
+}
+"#,
+    );
 }
