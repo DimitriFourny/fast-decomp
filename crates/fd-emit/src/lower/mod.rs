@@ -93,6 +93,8 @@ pub(crate) struct LiveEntry {
 /// Per-thread buffers of the lowering. Nothing in it survives a function.
 #[derive(Default)]
 pub struct LowerScratch {
+    /// Copy nodes of the region tree around the statement being written (`EmitStats::copied`).
+    pub(crate) copy_depth: u32,
     // -- per instruction --
     pub(crate) uses: IdxVec<Inst, u32>,
     pub(crate) user: IdxVec<Inst, Inst>,

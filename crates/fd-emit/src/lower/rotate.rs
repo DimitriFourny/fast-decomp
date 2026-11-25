@@ -8,8 +8,8 @@
 //! (section 3 of `docs/internals/EMIT.md`):
 //!
 //! - the latch test `L` reads, at the end of an iteration, what the next one starts with (a
-//!   `do-while` is only printed when its back edge has no copies), so evaluated at the top of
-//!   the loop it gives the same value;
+//!   `do-while` is only printed when its back edge has no copies or they run in front of the
+//!   test, `hoisted_test`), so evaluated at the top of the loop it gives the same value;
 //! - the guard test `G` must be `L` with every header variable the entry copies assign replaced
 //!   by the copy's source, and equal elsewhere: then `L` at the top of the first iteration (after
 //!   the copies, which touch no memory) is `G`;
@@ -58,7 +58,7 @@ impl Lower<'_, '_> {
         // The loop's statement is the arm's last: after the loop nothing runs (the exit edge and
         // the blocks after the loop print nothing), so both ways out of the `if` reach its
         // follow, the block the other arm enters.
-        let (Some(_), Some(skip)) = (self.loop_test(loop_node, latch_cond, false), edges[1 - arm]) else {
+        let (Some(_), Some(skip)) = (self.loop_test(loop_node, latch_cond, true), edges[1 - arm]) else {
             return false;
         };
         let follow = self.func.edge_target(skip);
@@ -126,7 +126,7 @@ impl Lower<'_, '_> {
 
     /// Whether assigning `var` on the way to `block` changes nothing: no value of its class is
     /// live into the block, and no parameter of the block lives in it.
-    fn dead_at(&self, var: VarId, block: Block) -> bool {
+    pub(super) fn dead_at(&self, var: VarId, block: Block) -> bool {
         // Without live ranges nothing is known.
         if self.stats.coalesce_skipped
             || self.opts.no_coalesce

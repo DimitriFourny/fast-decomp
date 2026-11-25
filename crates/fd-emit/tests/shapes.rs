@@ -802,8 +802,8 @@ b5(v20:64):
   v12:1 = ult v11, v20 ; @0x1053
   branch v12, b6, b7 ; @0x1054
 b6:
-  store v20, v11 ; @0x1060
-  return [r0=v11] ; @0x1061
+  v16:64 = sub v11, v20 ; @0x1060
+  return [r0=v16] ; @0x1061
 b7:
   v13:64 = mul v11, v11 ; @0x1070
   return [r0=v13] ; @0x1071
@@ -830,8 +830,7 @@ uint64_t sub_1000(uint64_t r1, uint64_t r2)
         if (r2 == 2) { // 0x1012
             v1 = *(uint64_u *)(r1 + 8) + 1; // 0x1052
             if (v1 < r1) { // 0x1054
-                *(uint64_u *)r1 = v1; // 0x1060
-                return /*r0*/ v1; // 0x1061
+                return /*r0*/ v1 - r1; // 0x1061
             }
             return /*r0*/ v1 * v1; // 0x1071
         }
@@ -842,8 +841,7 @@ uint64_t sub_1000(uint64_t r1, uint64_t r2)
             r1 = r2; // 0x1032
             v1 = *(uint64_u *)(r1 + 8) + 1; // 0x1052
             if (v1 < r1) { // 0x1054
-                *(uint64_u *)r1 = v1; // 0x1060
-                return /*r0*/ v1; // 0x1061
+                return /*r0*/ v1 - r1; // 0x1061
             }
             return /*r0*/ v1 * v1; // 0x1071
         }
@@ -856,8 +854,7 @@ uint64_t sub_1000(uint64_t r1, uint64_t r2)
     }
     v1 = *(uint64_u *)(r1 + 8) + 1; // 0x1052
     if (v1 < r1) { // 0x1054
-        *(uint64_u *)r1 = v1; // 0x1060
-        return /*r0*/ v1; // 0x1061
+        return /*r0*/ v1 - r1; // 0x1061
     }
     return /*r0*/ v1 * v1; // 0x1071
 }
@@ -1691,4 +1688,104 @@ b0:
     fd_emit::emit(&input, &mut String::new(), &mut scratch);
     fd_emit::check_likely_lowered(&input, &scratch, &mut LikelyScratch::default())
         .expect("nothing is hidden");
+}
+
+/// A bottom-tested counter whose test the simplifier wrote on the value before the step
+/// (`(i + 1) != 5` became `i != 4`): the step goes in front of the test, which reads the
+/// stepped value (`i != 5`), rather than into an arm (`if (i != 4) i = i + 1; else break;`).
+#[test]
+fn stepped_counter_is_a_do_while() {
+    check(
+        r#"func @0x1200 isa=test form=ssa {
+b0:
+  v0:64 = entryreg r1
+  v1:32 = const 1
+  jump b1(v1)
+b1(v2:32):
+  v3:32 = trunc v0
+  v4:32 = add v3, v2
+  store v0, v4
+  v5:32 = const 4
+  v6:1 = ne v2, v5
+  v7:32 = const 1
+  v8:32 = add v2, v7
+  branch v6, b1(v8), b2
+b2:
+  return []
+}"#,
+        r#"// 0x1200 sub_1200
+void sub_1200(uint64_t r1)
+{
+    uint32_t v1;
+
+    v1 = 1;
+    do {
+        *(uint32_u *)r1 = (uint32_t)r1 + v1;
+        v1 = v1 + 1;
+    } while (v1 != 5);
+    return;
+}
+"#,
+    );
+    // The counter is read after the loop: the step stays in the arm that repeats.
+    let text = support::emit(
+        r#"func @0x1200 isa=test form=ssa {
+b0:
+  v0:64 = entryreg r1
+  v1:32 = const 1
+  jump b1(v1)
+b1(v2:32):
+  v3:32 = trunc v0
+  v4:32 = add v3, v2
+  store v0, v4
+  v5:32 = const 4
+  v6:1 = ne v2, v5
+  v7:32 = const 1
+  v8:32 = add v2, v7
+  branch v6, b1(v8), b2
+b2:
+  v9:64 = zext v2
+  return [r0=v9]
+}"#,
+    );
+    assert!(
+        text.contains("for (;;)") && text.contains("v1 = v1 + 1;\n        } else {\n            break;"),
+        "{text}"
+    );
+}
+
+/// A list walked to its end, rotated by the compiler: the loop's way back assigns the cursor
+/// from the next element, which the test reads; with the copy in front of the test the test
+/// reads the cursor, and the guard in front of the loop makes it a `while`.
+#[test]
+fn walked_list_is_a_while() {
+    check(
+        r#"func @0x1300 isa=test form=ssa {
+b0:
+  v0:64 = entryreg r1
+  v1:64 = load v0
+  v2:64 = const 0
+  v3:1 = eq v1, v2
+  branch v3, b3, b1(v0)
+b1(v4:64):
+  store v4, v4
+  v5:64 = const 16
+  v6:64 = add v4, v5
+  v7:64 = load v6
+  v8:1 = ne v7, v2
+  branch v8, b1(v6), b3
+b3:
+  return []
+}"#,
+        r#"// 0x1300 sub_1300
+void sub_1300(uint64_t r1)
+{
+    while (*(uint64_u *)r1 != 0) {
+        *(uint64_u *)r1 = r1;
+        r1 = r1 + 16;
+    }
+    return;
+}
+"#,
+    );
 }
