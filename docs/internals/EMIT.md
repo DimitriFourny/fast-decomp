@@ -470,10 +470,16 @@ a stripped `sqlite-gcc-O2` export, 157 in 101 of `sqlite-pe-O2.exe`, 35 in 25 of
   AST checker then runs `check_likely` (the reference) on the facts the text was printed from:
   a computation the lowered check missed would fail there. `tests/fuzz.rs` checks on random
   facts that the lowered check fails wherever the reference does and that the reference passes
-  after the withdrawal it names (1,500 emissions, 72 withdrawals). Cost: 1.2 % of the function
-  phase's thread time on `sqlite-gcc-O2` and COSTGODOT on Godot (`text.likely` in `bench
-  --profile`). On the corpus (`selfcheck_all.sh`) it takes facts back in WITHDRAWNCOUNT functions;
-  INTERFACE.md section 8 says why.
+  after the withdrawal it names (1,500 emissions, 72 withdrawals). A call of a callee whose list
+  is incomplete (`CallFact::open`: "at least these") counts as a decision too: its text prints the
+  callee's parameters only. Cost: 1.8 % of the function phase's thread time on `sqlite-gcc-O2` and
+  1.5 % on Godot (`text.likely` in `bench --profile`), no allocation in the steady state. On the
+  corpus (`selfcheck_all.sh`, 651,911 functions) it takes decisions back in 362 functions: 337
+  argument lists (mostly calls of a callee whose list is incomplete, holding a computation the
+  callee may read: bun's float-to-integer conversions before Zig calls, loop counters left in
+  `r9` before a variadic call) and 25 results (Zig's two-word results); never every decision
+  (the second step) on the corpus. The texts are noisier there (every argument register of such
+  a call), not wrong.
 - **Stack parameters, compiled (`fd-pipeline/tests/stack_params.rs`).** The functions of
   `tests/fixtures/stack_params.c` (nine parameters of mixed widths; a byte and an int read of one
   slot; a parameter's address passed to a callee and a parameter written; a structure passed by
