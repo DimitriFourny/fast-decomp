@@ -351,7 +351,8 @@ impl FactBuffers {
                 }
             }
             self.results.extend(call.results.iter().flatten());
-            let likely = call.evidence == Evidence::Likely || call.callee == CalleeKind::Unknown;
+            let likely =
+                call.evidence == Evidence::Likely || (call.callee == CalleeKind::Unknown && !call.presented);
             let ends =
                 [self.args.len(), self.results.len(), self.unset.len(), self.stores.len(), self.narrow.len()];
             let ranges = core::array::from_fn(|k| (starts[k] as u32, (ends[k] - starts[k]) as u32));

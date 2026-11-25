@@ -20,6 +20,11 @@ pub(crate) struct DemandRecord {
     /// callee, the argument slots beyond its list the call sets for it, and those it holds a
     /// constant in that may be older than the call (passed-on parameters).
     pub(crate) extra: Box<[(FuncId, [u16; 2])]>,
+    /// Per direct call of a callee without a summary when the function was analysed (a member
+    /// of its own call-graph component): the callee, the argument slots its guessed list
+    /// printed, those holding the function's own entry value of that register, and the stack
+    /// arguments printed (`FuncOutput::guesses`).
+    pub(crate) guesses: Box<[(FuncId, u16, u16, u8)]>,
     /// Functions whose address the function uses as a value.
     pub(crate) taken: Box<[FuncId]>,
     /// The function's result is a `likely` value (not a prototype's) in the integer (0) or
@@ -39,6 +44,7 @@ impl DemandRecord {
     pub(crate) fn new(
         program: &Program,
         calls: &[(Va, [Use; 2], [u16; 2])],
+        guesses: &[crate::worker::Guess],
         addresses: &[u64],
         sensitive: Option<u8>,
         kinds: &[CallKinds],
@@ -49,6 +55,12 @@ impl DemandRecord {
             .filter_map(|&(t, _, e)| program.function_at(t).map(|f| (f, e)))
             .collect();
         let uses = calls.iter().filter_map(|&(t, u, _)| program.function_at(t).map(|f| (f, u))).collect();
+        let guesses = guesses
+            .iter()
+            .filter_map(|&(t, printed, forwarded, stack)| {
+                program.function_at(t).map(|f| (f, printed, forwarded, stack))
+            })
+            .collect();
         let taken = addresses.iter().filter_map(|&a| program.function_at(Va(a))).collect();
         let kinds = kinds
             .iter()
@@ -62,7 +74,7 @@ impl DemandRecord {
                 program.function_at(k.target).map(|f| CallKind(f, k.ptr_args, k.other_args, result))
             })
             .collect();
-        DemandRecord { uses, extra, taken, sensitive, kinds }
+        DemandRecord { uses, extra, guesses, taken, sensitive, kinds }
     }
 }
 
@@ -276,6 +288,97 @@ pub(crate) fn passed_on_params(
                 out |= 1 << k;
             }
             out
+        })
+        .collect()
+}
+
+fn knob(name: &str) -> bool {
+    use std::sync::OnceLock;
+    static K: OnceLock<String> = OnceLock::new();
+    K.get_or_init(|| std::env::var("FD_KNOBS").unwrap_or_default()).split(',').any(|k| k == name)
+}
+
+/// Passed-on parameters through calls inside a call-graph component (INTERFACE.md section 3):
+/// a function that hands its own entry value of an argument register, unchanged, to a member of
+/// its component that takes that slot as a parameter, takes it as a `likely` parameter. The
+/// analysis could not see it (the callee's summary was computed beside the function's: premise P1
+/// made the call read every argument register, and the entry value only a guessed argument).
+/// Added to `extra` (per function, the slots `passed_on_params` gave), to a fixpoint over the
+/// components: a parameter gained by a callee can make one of its callers'.
+pub(crate) fn forwarded_params(
+    abi: &fd_ir::AbiDesc,
+    schedule: &crate::schedule::Schedule,
+    summaries: &[std::sync::OnceLock<Summary>],
+    records: &[Option<&DemandRecord>],
+    extra: &mut [u16],
+) {
+    let n = summaries.len().min(records.len()).min(extra.len());
+    let ints = abi.int_args.len().min(16);
+    let known = |f: usize| summaries[f].get().filter(|s| s.known);
+    // At most one slot per function and round can be gained: 16 rounds per function bound it;
+    // the components are small, the bound only guards against a bug.
+    for _ in 0..64 {
+        let mut changed = false;
+        for f in 0..n {
+            let (Some(record), Some(summary)) = (records[f], known(f)) else { continue };
+            let shape = summary.params;
+            let mut open = shape.extra & !extra[f];
+            if shape.variadic || open == 0 {
+                continue;
+            }
+            if abi.args_share_positions {
+                // Win64: a position the list takes (integer or vector) holds no further one.
+                for p in 0..ints.min(16 - ints) {
+                    let both = 1u16 << p | 1u16 << (ints + p);
+                    if (shape.present | extra[f]) & both != 0 {
+                        open &= !both;
+                    }
+                }
+            }
+            let own = schedule.component_of(FuncId::from_u32(f as u32));
+            for &(g, _, forwarded, _) in record.guesses.iter() {
+                if g.index() >= n || own.is_none() || schedule.component_of(g) != own {
+                    continue;
+                }
+                let Some(callee) = known(g.index()) else { continue };
+                let gain = forwarded & (callee.params.present | extra[g.index()]) & open;
+                if gain != 0 {
+                    extra[f] |= gain;
+                    open &= !gain;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
+/// Per function, whether one of its calls inside its own call-graph component prints, once the
+/// callee's parameters are known (its summary and the parameters `extra` gives it), another
+/// list than the guess of the first pass: the second pass processes it again.
+pub(crate) fn presented_reruns(
+    schedule: &crate::schedule::Schedule,
+    summaries: &[std::sync::OnceLock<Summary>],
+    records: &[Option<&DemandRecord>],
+    extra: &[u16],
+) -> Vec<bool> {
+    let n = summaries.len();
+    (0..n)
+        .map(|f| {
+            let Some(record) = records.get(f).copied().flatten() else { return false };
+            let own = schedule.component_of(FuncId::from_u32(f as u32));
+            record.guesses.iter().any(|&(g, printed, _, stack)| {
+                if own.is_none() || schedule.component_of(g) != own {
+                    return false;
+                }
+                let Some(callee) = summaries.get(g.index()).and_then(|s| s.get()).filter(|s| s.known) else {
+                    return false;
+                };
+                let present = callee.params.present | extra.get(g.index()).copied().unwrap_or(0);
+                knob("rerun_all") || printed != present || stack != callee.params.stack_slots
+            })
         })
         .collect()
 }

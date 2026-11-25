@@ -235,6 +235,9 @@ impl Session {
                     .second
                     .get(id.index())
                     .and_then(|c| c.lock().unwrap_or_else(|e| e.into_inner()).clone());
+                // A function the second pass processed prints its calls inside its component as
+                // that pass did.
+                let presented = second.is_some();
                 let (demand, flow) = second.unwrap_or_default();
                 worker.flow_values.clear();
                 worker.flow_values.extend_from_slice(&flow);
@@ -249,7 +252,8 @@ impl Session {
                     }
                     other => other,
                 };
-                let output = worker.run(self, *id, work, Some(inputs.callees), inputs.data, &mut |_| {});
+                let callees = Callees { presented, ..inputs.callees };
+                let output = worker.run(self, *id, work, Some(callees), inputs.data, &mut |_| {});
                 if let Some(cell) = inputs.user_out.get(id.index()) {
                     let mut cell = cell.lock().unwrap_or_else(|e| e.into_inner());
                     cell.tags = output.user_tags.into();
@@ -433,6 +437,7 @@ impl Session {
             anchors: anchors.as_deref(),
             anchor_records: keep.then_some(&anchor_records[..]),
             overrides: &[],
+            presented: false,
         };
         let declarations = sink.inline_declarations();
         let inline_declarations = declarations;
@@ -512,6 +517,7 @@ impl Session {
                 let record = DemandRecord::new(
                     self.program(),
                     output.uses,
+                    output.guesses,
                     output.addresses,
                     output.demand_sensitive,
                     kinds,
@@ -592,7 +598,11 @@ impl Session {
             let all: Vec<Option<&DemandRecord>> = demand_records.iter().map(OnceLock::get).collect();
             let (demands, complete) = demand::compute(self.program(), self.image(), &all);
             let kinds = demand::kinds(n, &all);
-            let extra_params = demand::passed_on_params(self.abi(), &summaries, &all);
+            let mut extra_params = demand::passed_on_params(self.abi(), &summaries, &all);
+            demand::forwarded_params(self.abi(), &schedule, &summaries, &all, &mut extra_params);
+            // The functions whose calls inside their own component print other arguments once
+            // their callees' parameters are known.
+            let presented_reruns = demand::presented_reruns(&schedule, &summaries, &all, &extra_params);
             // The callers of a function that gained passed-on parameters print them: their
             // second texts see its summary with those parameters, and each is processed again.
             gained_summaries = (0..n)
@@ -635,6 +645,7 @@ impl Session {
                     || kinds != Default::default()
                     || extra_params != 0
                     || calls_gained[f]
+                    || presented_reruns[f]
                     || !virtual_args[f].is_empty();
                 Some((Demand { result: result.unwrap_or_default(), kinds, extra_params }, others))
             };
@@ -684,7 +695,7 @@ impl Session {
             };
             // The final run of each function processed again.
             let second: Vec<Mutex<Option<Box<SecondRun>>>> = (0..n).map(|_| Mutex::new(None)).collect();
-            let callees = Callees { overrides: &gained_summaries, ..callees };
+            let callees = Callees { overrides: &gained_summaries, presented: true, ..callees };
             let process = |id: FuncId, demand: Demand, flow: Option<&classflow::FlowSolution>| {
                 let _t = fd_core::phase!("rerun");
                 let start = Instant::now();

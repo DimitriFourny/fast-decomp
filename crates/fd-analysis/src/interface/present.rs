@@ -448,6 +448,108 @@ fn set_again(func: &Function, cfg: &Cfg, value: Inst, call: Inst, reg: RegId, wa
     true
 }
 
+/// Experiment knobs (temporary).
+pub(crate) fn knob(name: &str) -> bool {
+    use std::sync::OnceLock;
+    static K: OnceLock<String> = OnceLock::new();
+    K.get_or_init(|| std::env::var("FD_KNOBS").unwrap_or_default()).split(',').any(|k| k == name)
+}
+
+/// Whether no call or effect that writes or clobbers any register lies on a path from `value`'s
+/// definition to `call` (at most 256 blocks walked; beyond, no): the value was made after the
+/// previous call.
+fn made_since_last_call(func: &Function, cfg: &Cfg, value: Inst, call: Inst, walk: &mut Walk) -> bool {
+    let barrier = |inst: Inst| matches!(func.op(inst), Op::Call | Op::Unknown);
+    let (Some(def_block), Some(call_block)) = (func.inst_block(value), func.inst_block(call)) else {
+        return false;
+    };
+    let scan = |block: Block, from: Option<Inst>, until: Option<Inst>| {
+        let mut started = from.is_none();
+        for inst in func.block_insts(block) {
+            if Some(inst) == until {
+                break;
+            }
+            if started && barrier(inst) {
+                return true;
+            }
+            if Some(inst) == from {
+                started = true;
+            }
+        }
+        false
+    };
+    // A block parameter is made at the start of its block.
+    let from = if func.op(value) == Op::Param { None } else { Some(value) };
+    if def_block == call_block {
+        if from.is_none() || func.block_insts(call_block).take_while(|&i| i != call).any(|i| i == value) {
+            return !scan(call_block, from, Some(call));
+        }
+    }
+    if scan(call_block, None, Some(call)) {
+        return false;
+    }
+    walk.visited.clear();
+    walk.stack.clear();
+    walk.stack.extend(cfg.preds(call_block).iter().map(|b| Inst::from_u32(b.index() as u32)));
+    while let Some(b) = walk.stack.pop() {
+        if walk.visited.contains(&b) {
+            continue;
+        }
+        if walk.visited.len() >= 256 {
+            return false;
+        }
+        walk.visited.push(b);
+        let block = Block::from_u32(b.index() as u32);
+        if block == def_block {
+            if scan(block, from, None) {
+                return false;
+            }
+            continue;
+        }
+        if scan(block, None, None) {
+            return false;
+        }
+        if block == func.entry() {
+            // Reached the entry without meeting the definition: it does not dominate the call.
+            return false;
+        }
+        walk.stack.extend(cfg.preds(block).iter().map(|p| Inst::from_u32(p.index() as u32)));
+    }
+    true
+}
+
+/// Whether the caller put `value` in `reg` for `call` (the evidence an argument of an unknown
+/// callee needs): no leftover (`unprepared`), and a constant, or a value made since the previous
+/// call whose only use is this snapshot entry.
+#[allow(clippy::too_many_arguments)]
+fn set_by_caller(
+    func: &Function,
+    cfg: &Cfg,
+    call: Inst,
+    value: Inst,
+    reg: RegId,
+    untouched: RegSet,
+    use_count: &[u32],
+    walk: &mut Walk,
+) -> bool {
+    if unprepared(func, cfg, value, reg, untouched, walk) {
+        return false;
+    }
+    if func.const_u64(value).is_some() {
+        if knob("const_again") {
+            return set_again(func, cfg, value, call, reg, walk);
+        }
+        return true;
+    }
+    if !knob("no_only_use") && use_count.get(value.index()).copied().unwrap_or(0) > 1 {
+        return false;
+    }
+    if knob("no_fresh") {
+        return true;
+    }
+    made_since_last_call(func, cfg, value, call, walk)
+}
+
 /// Whether `value` is the stack pointer at entry plus or minus a constant: a frame location's
 /// address, which the text prints as a name (`&local_68`), no computation.
 fn frame_address(func: &Function, sp: RegId, value: Inst) -> bool {
@@ -489,6 +591,17 @@ fn call_args(
     let callee = ctx
         .callees
         .map_or(Callee::Unknown, |c| c.callee(func.inst_va(inst), target, func.op(inst) == Op::TailCall));
+    // A direct call of a member of the function's own call-graph component, lifted with the
+    // ABI's defaults: in a second pass over the program the callee's summary is known, and its
+    // parameters are what the text shows. Their entries are `likely` uses here, as the guessed
+    // list's were, so that the function's own parameters are those of its first pass.
+    let presented = match (callee, target) {
+        (Callee::Unknown, Some(t)) if !tail => {
+            ctx.callees.and_then(|c| c.presented(func.inst_va(inst), t)).filter(|s| s.known)
+        }
+        _ => None,
+    };
+    let callee = presented.map_or(callee, |s| Callee::Summary(s, Evidence::Proven));
     let first = out.args.len() as u32;
     let call_frame = if tail { None } else { call_frame_of(frame, &s.call_index, inst) };
     let call_sp = call_frame.and_then(|c| c.sp);
@@ -537,7 +650,7 @@ fn call_args(
     let kind;
     match callee {
         Callee::Summary(sum, ev) if sum.known => {
-            kind = CalleeKind::Summary;
+            kind = if presented.is_some() { CalleeKind::Unknown } else { CalleeKind::Summary };
             evidence = ev;
             let shape = sum.params;
             shape.ordered(abi, &mut s.order);
@@ -545,7 +658,10 @@ fn call_args(
                 let k = s.order[i];
                 let Some(reg) = ParamShape::slot_reg(abi, k) else { continue };
                 reg_arg(reg, None, out);
-                if shape.likely & (1 << k) == 0 {
+                // A presented callee's parameters are `likely` uses here, as the guessed list's
+                // were: the function's own parameters stay those of its first pass (an entry
+                // value passed on becomes a parameter through `demand::forwarded_params`).
+                if shape.likely & (1 << k) == 0 && presented.is_none() {
                     semantic.insert(reg);
                 } else {
                     match snapshot_value(func, inst, reg) {
@@ -573,7 +689,7 @@ fn call_args(
                     }
                 }
             }
-            open = extra != 0;
+            open = extra != 0 || presented.is_some();
             if extra != 0 {
                 // The registers this call sets for the callee beyond its list: not printed
                 // (measured against the source on `sqlite-gcc-O2`, printing them made 23 call
@@ -598,6 +714,30 @@ fn call_args(
                 }
                 extra_passed = set;
             }
+            // A presented callee's list says what its own code reads; the integer registers
+            // after it that this call sets for it (a constant, or a value made for the call
+            // alone), in order and without a gap, are printed too: an unused trailing parameter
+            // of the source (`sqlite3InitCallback(.., 0)`, whose `NotUsed` its body never
+            // reads), which the guessed list showed. A constant counts wherever it was set: the
+            // IR places a constant at its first use, not where the register got it.
+            if presented.is_some() && !abi.args_share_positions && shape.stack_slots == 0 && !shape.variadic {
+                let ints = abi.int_args.len();
+                let top = (0..ints).rev().find(|&k| shape.present & (1 << k) != 0).map_or(0, |k| k + 1);
+                for &reg in &abi.int_args[top..] {
+                    let Some(v) = snapshot_value(func, inst, reg) else { break };
+                    let set = if func.const_u64(v).is_some() {
+                        !unprepared(func, cfg, v, reg, untouched, &mut s.walk)
+                    } else {
+                        set_for_call(func, cfg, inst, v, reg, untouched, &s.use_count, &mut s.walk)
+                    };
+                    if !set {
+                        break;
+                    }
+                    reg_arg(reg, None, out);
+                    likely_slots.insert(reg);
+                    evidence = Evidence::Likely;
+                }
+            }
             for k in 0..u32::from(shape.stack_slots) {
                 let off = rab + i64::from(abi.shadow_space) + 8 * i64::from(k);
                 stack_arg(off, None, out);
@@ -612,7 +752,12 @@ fn call_args(
                     params.insert(reg);
                 }
             }
-            semantic = semantic.union(sum.reads.difference(params).difference(arg_regs(abi)));
+            let others = sum.reads.difference(params).difference(arg_regs(abi));
+            if presented.is_some() {
+                likely_slots = likely_slots.union(others);
+            } else {
+                semantic = semantic.union(others);
+            }
             if shape.likely != 0 {
                 evidence = Evidence::Likely;
             }
@@ -757,6 +902,7 @@ fn call_args(
         extra_passed,
         extra_constant,
         open,
+        presented: presented.is_some(),
     });
     (semantic, likely_slots)
 }
@@ -907,15 +1053,23 @@ fn prefix(
     // out of the text (`code` of `sqlite3AuthCheck(pParse, code, ...)` in `sqlite3DropTable`,
     // clang), the text's check takes this list back to the argument registers
     // (`fd_emit::check_likely_lowered`).
+    let use_count = &s.use_count;
     let prepared = |reg: RegId, walk: &mut Walk| match snapshot_value(func, inst, reg) {
-        Some(v) => passed_on(v, reg) || !unprepared(func, cfg, v, reg, untouched, walk),
+        Some(v) => {
+            passed_on(v, reg)
+                || if !knob("strict_prefix") {
+                    !unprepared(func, cfg, v, reg, untouched, walk)
+                } else {
+                    set_by_caller(func, cfg, inst, v, reg, untouched, use_count, walk)
+                }
+        }
         None => false,
     };
     let mut push = |reg: RegId, out: &mut Interface, walk: &mut Walk| {
         let value = snapshot_value(func, inst, reg);
         if value.is_some_and(|v| passed_on(v, reg)) {
             // A `likely` parameter of the function, passed on: no use that proves it.
-        } else if prepared(reg, walk) {
+        } else if value.is_some_and(|v| !unprepared(func, cfg, v, reg, untouched, walk)) {
             semantic.insert(reg);
         } else if let Some(v) = value
             && func.op(v) == Op::EntryReg

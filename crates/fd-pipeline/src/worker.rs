@@ -13,7 +13,7 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 use fd_analysis::check::{FrameCheckOptions, FrameChecker};
-use fd_analysis::interface::{Evidence, InterfaceContext, ResultDemands, written_registers};
+use fd_analysis::interface::{Evidence, InterfaceContext, ParamShape, ResultDemands, written_registers};
 use fd_analysis::stack::EscapeRule;
 use fd_analysis::types::TypeContext;
 use fd_analysis::{AnalysisScratch, analyze_interface_stage, analyze_stack_stage, analyze_types_stage};
@@ -123,6 +123,11 @@ pub struct FuncOutput<'w> {
     /// (`CallArgs::extra_passed`, `CallArgs::extra_constant`); empty when the analysis did not
     /// run.
     pub uses: &'w [(Va, [Use; 2], [u16; 2])],
+    /// Per direct call of a callee the analysis had no summary of (a member of the function's
+    /// own call-graph component): the target, the argument slots the guessed list prints, the
+    /// slots that hold the function's own entry value of that register, and the number of
+    /// stack arguments printed. The second pass compares them with the callee's parameters.
+    pub guesses: &'w [Guess],
     /// Pointer-width constants the function uses as values (`Interface::addresses`).
     pub addresses: &'w [u64],
     /// The function's result is a `likely` value that return demand may change.
@@ -147,6 +152,10 @@ pub struct FuncOutput<'w> {
 /// What a caller does with a result register of a callee.
 pub use fd_analysis::interface::ResultUse as Use;
 
+/// [`FuncOutput::guesses`]: (target, printed slots, slots passing the entry value on, stack
+/// arguments).
+pub(crate) type Guess = (Va, u16, u16, u8);
+
 /// The summaries of the functions done so far, as one function's callees see them.
 #[derive(Clone, Copy)]
 pub(crate) struct Callees<'a> {
@@ -166,6 +175,10 @@ pub(crate) struct Callees<'a> {
     /// (`demand::passed_on_params`), sorted: what their callers' second texts print. The
     /// callers' first texts and the analysis use the published summaries.
     pub overrides: &'a [(FuncId, Summary)],
+    /// Every summary is complete (the second pass): a call of a member of the function's own
+    /// call-graph component, lifted with the ABI's defaults, prints its callee's parameters
+    /// (`CalleeFacts::presented`).
+    pub presented: bool,
 }
 
 /// The tags one function anchored to a project's structures, sorted.
@@ -196,6 +209,7 @@ pub struct Worker {
     fact_buffers: FactBuffers,
     decl: crate::typedecl::DeclScratch,
     uses: Vec<(Va, [Use; 2], [u16; 2])>,
+    guesses: Vec<Guess>,
     demand_sensitive: Option<u8>,
     /// The analysis ran on the current function (its `facts` describe it).
     analyzed: bool,
@@ -300,6 +314,7 @@ impl Worker {
             fact_buffers: FactBuffers::default(),
             decl: Default::default(),
             uses: Vec::new(),
+            guesses: Vec::new(),
             demand_sensitive: None,
             analyzed: false,
             cfg: Cfg::new(),
@@ -456,6 +471,7 @@ impl Worker {
             diagnostics: &self.diagnostics,
             stats: self.stats,
             uses: if ok { &self.uses } else { &[] },
+            guesses: if ok { &self.guesses } else { &[] },
             addresses: if ok { &self.facts.interface.addresses } else { &[] },
             demand_sensitive: self.demand_sensitive.filter(|_| ok),
             types: (ok && self.analyzed).then_some(&self.facts.types),
@@ -488,6 +504,7 @@ impl Worker {
         self.withdrawn = 0;
         self.stats = FuncStats::default();
         self.uses.clear();
+        self.guesses.clear();
         self.demand_sensitive = None;
         self.analyzed = false;
         self.anchored = false;
@@ -1239,10 +1256,38 @@ impl Worker {
     /// Fills `uses` and `demand_sensitive` from the interface (see [`FuncOutput::uses`]).
     fn record_uses(&mut self, abi: &fd_ir::AbiDesc) {
         self.uses.clear();
+        self.guesses.clear();
         let interface = &self.facts.interface;
         for call in &interface.calls {
             let Some(target) = call.target else { continue };
             self.uses.push((target, call.result_use, [call.extra_passed, call.extra_constant]));
+            if call.callee == fd_analysis::interface::CalleeKind::Unknown && !call.tail && !call.presented {
+                let (mut printed, mut forwarded, mut stack) = (0u16, 0u16, 0u8);
+                for arg in interface.call_args(call) {
+                    match arg.loc {
+                        fd_analysis::interface::Loc::Reg(reg) => {
+                            if let Some(k) = ParamShape::slot_of(abi, reg).filter(|&k| k < 16) {
+                                printed |= 1 << k;
+                            }
+                        }
+                        fd_analysis::interface::Loc::Stack(_) => stack = stack.saturating_add(1),
+                    }
+                }
+                // The argument registers that still hold the function's own entry value.
+                let site = self.func.inst(call.call).site();
+                let regs = self.func.site_reads(site);
+                let snapshot = self.func.args(call.call);
+                let head = snapshot.len().saturating_sub(regs.len());
+                for (&reg, &v) in regs.iter().zip(&snapshot[head..]) {
+                    if let Some(k) = ParamShape::slot_of(abi, reg).filter(|&k| k < 16)
+                        && self.func.op(v) == Op::EntryReg
+                        && self.func.inst(v).reg() == reg
+                    {
+                        forwarded |= 1 << k;
+                    }
+                }
+                self.guesses.push((target, printed, forwarded, stack));
+            }
         }
         let shape = interface.result.shape;
         let sensitive = shape.kind == fd_analysis::interface::ResultKind::Value

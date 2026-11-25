@@ -329,6 +329,16 @@ pub trait CalleeFacts {
     /// The callee of the call (`tail`: the tail call) whose instruction is at `site`, with
     /// static target `target`. Must agree with what the call was lifted with.
     fn callee(&self, site: Va, target: Option<Va>, tail: bool) -> Callee<'_>;
+
+    /// Presentation only: for a direct call the facts answer [`Callee::Unknown`] for (the callee
+    /// is a member of the caller's own call-graph component, whose summary is computed beside
+    /// the caller's), the callee's summary once it is known (a second pass over the program).
+    /// The call was lifted with the ABI's defaults and stays so; the summary's parameters say
+    /// which of its registers the text shows.
+    fn presented(&self, site: Va, target: Va) -> Option<&Summary> {
+        let _ = (site, target);
+        None
+    }
 }
 
 /// String literals of the image.
@@ -467,8 +477,12 @@ pub struct CallArgs {
     /// counts such a call as setting the slot when another direct call sets it.
     pub extra_constant: u16,
     /// The callee's list is "at least these" (`ParamShape::extra`): it may read argument
-    /// registers this call does not print.
+    /// registers this call does not print. Also set for a `presented` call (the snapshot keeps
+    /// every argument register the text does not show).
     pub open: bool,
+    /// The arguments are the callee's parameters from its summary, known only in a second pass
+    /// ([`CalleeFacts::presented`]); the call was lifted without it (`callee` is `Unknown`).
+    pub presented: bool,
 }
 
 /// What a caller does with one result register of a callee after the call, strongest last.
