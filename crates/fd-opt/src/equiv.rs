@@ -138,8 +138,8 @@ pub struct EquivOptions {
     /// Instructions each side may execute per run. When both sides stop at the limit, only the
     /// events both produced are compared (the two versions take different numbers of steps for
     /// the same work). When one side ends and the other stops at the limit, the other runs again
-    /// with [`ONE_SIDED_FACTOR`] times the first side's steps; if it still does not end, the run
-    /// is a difference.
+    /// with room for being slower ([`one_sided_limit`]); if it still does not end, the run is a
+    /// difference.
     pub step_limit: u64,
     /// Relaxations for passes that narrow snapshots or remove stack stores. Whatever is set
     /// here, a register of a call's snapshot that only `before` lists is accepted when it holds
@@ -328,10 +328,10 @@ impl EquivChecker {
         let steps_after = self.run_side(after, true, &regs, seed, scribble, options, options.step_limit);
         let limited =
             |trace: &Trace| matches!(trace.events.last().map(|e| &e.kind), Some(EventKind::StepLimit));
-        // One side ended and the other ran out of steps: the other may just be slower (a pass may
-        // add steps, never a factor of more than `ONE_SIDED_FACTOR`), so it runs again with room
-        // for that. Still running then, it does not end where the first does: a difference, not
-        // an inconclusive run (an endless cycle a pass made would otherwise pass every check).
+        // One side ended and the other ran out of steps: the other may just be slower, so it runs
+        // again with room for that. Still running then, it does not end where the first does: a
+        // difference, not an inconclusive run (an endless cycle a pass made would otherwise pass
+        // every check).
         let mut endless = None;
         for (rerun_after, ended_steps) in [(false, steps_after), (true, steps_before)] {
             let (cut, other) =
@@ -339,8 +339,8 @@ impl EquivChecker {
             if !limited(cut) || limited(other) {
                 continue;
             }
-            let limit = ended_steps.saturating_mul(ONE_SIDED_FACTOR).saturating_add(options.step_limit);
             let func = if rerun_after { after } else { before };
+            let limit = one_sided_limit(ended_steps, func, options.step_limit);
             self.run_side(func, rerun_after, &regs, seed, scribble, options, limit);
             let (cut, other) =
                 if rerun_after { (&self.after, &self.before) } else { (&self.before, &self.after) };
@@ -416,7 +416,18 @@ fn end_name(kind: &EventKind) -> &'static str {
     }
 }
 
-/// How many times the steps of the side that ended the other side may take before a run that
-/// ends on one side only is a difference. The passes checked here add at most a test block of a
-/// few dozen instructions per block executed (un-threading); the simplifier removes steps.
+/// The steps `func` may take, when the other side of a run ended after `ended_steps`, before the
+/// run is a difference: [`ONE_SIDED_FACTOR`] times those steps, plus twice the instructions of
+/// `func`, plus the step limit. A pass checked here adds at most a test block of a few dozen
+/// instructions per block executed (un-threading), or removes instructions (the simplifier: a
+/// lifted chain of thousands of constant comparisons folds to a few steps, bun's
+/// `0x5753050`), which straight-line code executes once each.
+pub fn one_sided_limit(ended_steps: u64, func: &Function, step_limit: u64) -> u64 {
+    ended_steps
+        .saturating_mul(ONE_SIDED_FACTOR)
+        .saturating_add((func.num_live_insts() as u64).saturating_mul(2))
+        .saturating_add(step_limit)
+}
+
+/// See [`one_sided_limit`].
 pub const ONE_SIDED_FACTOR: u64 = 32;

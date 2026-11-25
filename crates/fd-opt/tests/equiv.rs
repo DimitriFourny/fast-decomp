@@ -101,3 +101,20 @@ b0:
     let error = EquivChecker::new().check(&endless(), &other, &options(1_000)).unwrap_err();
     assert!(!error.difference.contains("does not end"), "{error}");
 }
+
+#[test]
+fn a_long_straight_line_folded_away_is_not_a_difference() {
+    // The simplifier folds a chain of thousands of instructions to a few (bun's 0x5753050: a
+    // lifted chain of constant comparisons, 33 steps optimized): the lifted side is cut by the
+    // step limit, then runs to its end within twice its own instructions.
+    let mut chain = String::from("b0:\n  v0:64 = const 0\n  v1:64 = const 1\n");
+    let mut last = "v0".to_string();
+    for i in 0..3000 {
+        chain.push_str(&format!("  v{}:64 = add {last}, v1\n", 10 + i));
+        last = format!("v{}", 10 + i);
+    }
+    chain.push_str(&format!("  return [r0={last}]"));
+    let folded = function("b0:\n  v0:64 = const 3000\n  return [r0=v0]");
+    let stats = EquivChecker::new().check(&function(&chain), &folded, &options(1_000)).unwrap();
+    assert_eq!(stats.step_limited, 0, "{stats:?}");
+}

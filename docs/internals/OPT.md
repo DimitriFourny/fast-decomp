@@ -328,9 +328,11 @@ snapshot values; put the stack pointer in `scribble_skip`). Register states are 
 two, copies of other registers, and one state in six draws from the extremes only, which makes pairs such
 as "minimum divided by -1" common. When both sides stop at the step limit only the events both
 produced are compared. When one side ends (returns, traps, tail-calls) and the other stops at
-the limit, the other runs again with `ONE_SIDED_FACTOR` (32) times the first side's steps plus
-the limit (a pass adds at most a test block per block executed, un-threading); if it still does
-not end, the run is a difference (`before returns after 17 steps, after does not end within
+the limit, the other runs again with 32 times the first side's steps, plus twice its own
+instructions, plus the limit (`one_sided_limit`: a pass adds at most a test block per block
+executed, un-threading, or removes straight-line instructions, the simplifier: bun's
+`0x5753050`, thousands of constant comparisons, is 33 steps optimized and more than 5,000
+lifted); if it still does not end, the run is a difference (`before returns after 17 steps, after does not end within
 20544 steps`), after the events both produced are compared. Before this rule such a run was
 compared up to the cut and passed: an endless cycle a pass made was invisible.
 `EquivOptions::compare` takes the `TraceCompare` relaxations a later pass needs
