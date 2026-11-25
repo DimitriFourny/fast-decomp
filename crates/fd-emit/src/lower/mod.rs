@@ -617,28 +617,6 @@ pub(crate) fn entry_shown(
     !(unchanged && preserved)
 }
 
-/// The value the text reads for operand `index` of `inst` when presented with `facts` (the
-/// readable presentation): [`Lower::operand_read`] without a lowering.
-pub(crate) fn operand_read_with(
-    func: &Function,
-    abi: &AbiDesc,
-    facts: &Facts<'_>,
-    inst: Inst,
-    index: usize,
-) -> Option<Inst> {
-    let arg = *func.args(inst).get(index)?;
-    if !func.op(inst).has_site() {
-        return Some(arg);
-    }
-    if !entry_shown(func, abi, facts, false, inst, index) {
-        return None;
-    }
-    match low_arg(func, facts, inst, index) {
-        Some(low) => low.value,
-        None => Some(arg),
-    }
-}
-
 /// What a call passes in an argument register of which the callee reads only the low `bits`
 /// bits (`CallFact::narrow`), when that is simpler than the value in the register: the text
 /// passes `value` zero-extended (truncated to `bits` first when it is wider), or the constant.

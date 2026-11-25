@@ -185,34 +185,31 @@ pub fn check_likely_lowered(
     let flags = &lowered.lower.flags;
     let needed = |v: fd_ir::Inst| flags.get(v).is_some_and(|f| f & crate::lower::NEEDED != 0);
     s.starts.clear();
-    let mut args = std::mem::take(&mut s.args);
-    let mut ranges = std::mem::take(&mut s.ranges);
-    let starts = &mut s.starts;
-    with_proven(input, &mut args, &mut ranges, None, |proven| {
-        let mut reads = |inst: fd_ir::Inst, origin: u32| {
-            for index in 0..func.args(inst).len() {
-                if let Some(v) = crate::lower::operand_read_with(func, input.abi, proven.facts, inst, index)
-                    && !needed(v)
-                {
-                    starts.push((v, origin));
+    // The likely calls' argument registers, and at the returns (a likely result) the first
+    // integer and vector result registers: what the presentation without the likely decisions
+    // reads there (`with_proven`), without building it.
+    proven_args(input, &mut s.args, &mut s.ranges, None);
+    for (k, _) in facts.calls.iter().enumerate().filter(|(_, c)| c.likely || c.open) {
+        let (a, b) = s.ranges[k];
+        s.starts.extend(s.args[a..b].iter().copied().filter(|&v| !needed(v)).map(|v| (v, k as u32)));
+    }
+    if likely_result {
+        let first = [input.abi.int_results.first(), input.abi.vec_results.first()];
+        for block in func.blocks() {
+            if let Some(term) = func.block_insts(block).last()
+                && func.op(term) == Op::Return
+            {
+                let regs = func.site_reads(func.inst(term).site());
+                let snapshot = func.args(term);
+                let head = snapshot.len() - regs.len().min(snapshot.len());
+                for (reg, &v) in regs.iter().zip(&snapshot[head..]) {
+                    if first.contains(&Some(reg)) && !needed(v) {
+                        s.starts.push((v, u32::MAX));
+                    }
                 }
             }
-        };
-        for (k, fact) in facts.calls.iter().enumerate().filter(|(_, c)| c.likely || c.open) {
-            reads(fact.call, k as u32);
         }
-        if likely_result {
-            for block in func.blocks() {
-                if let Some(term) = func.block_insts(block).last()
-                    && func.op(term) == Op::Return
-                {
-                    reads(term, u32::MAX);
-                }
-            }
-        }
-    });
-    s.args = args;
-    s.ranges = ranges;
+    }
     for (k, fact) in facts.calls.iter().enumerate().filter(|(_, c)| c.likely || c.open) {
         for &store in fact.removable_stores {
             if func.op(store) == Op::Store && !needed(store) {
