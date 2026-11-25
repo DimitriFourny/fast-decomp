@@ -874,6 +874,7 @@ impl Session {
             anchors: anchors.as_deref(),
             anchor_records: None,
             overrides: &[],
+            presented: false,
         };
         let summaries = &summaries;
         let work = Work::Full {

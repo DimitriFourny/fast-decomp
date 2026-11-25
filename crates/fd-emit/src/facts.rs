@@ -137,8 +137,9 @@ pub struct CallFact<'a> {
     /// registers the list leaves out, which the text does not print. Not marked in the text;
     /// the likely-facts check treats the list as a decision (`check::check_likely`).
     pub open: bool,
-    /// Arguments whose value was not found (a location the function does not write before the
-    /// call): each is inserted into the printed list at its position, as `__unset(rcx)`.
+    /// Arguments without a value: a register position the callee does not read (printed
+    /// `__noarg`), or a stack argument whose store was not found (`__unset(stack_10)`); each is
+    /// inserted into the printed list at its position.
     pub unset: &'a [UnsetArg],
     /// Prepared stack-argument stores whose values `args` passes and that nothing else reads:
     /// the text leaves them out (the argument list says it).

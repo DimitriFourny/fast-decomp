@@ -1167,7 +1167,7 @@ fn variadic_narrow_unset_and_prepared_stores() {
         "// 0x1000 sub_1000
 uint64_t sub_1000(int32_t a1, uint64_t a2, ...)
 {
-    return sub_401000(a2, __unset(r3), (uint32_t)(a1 * 7)) + a2;
+    return sub_401000(a2, __noarg, (uint32_t)(a1 * 7)) + a2;
 }
 ",
         "\n--- got:\n{text}"
