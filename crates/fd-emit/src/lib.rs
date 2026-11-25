@@ -55,6 +55,7 @@
 //! fd_emit::check_ast(&input, &[1, 2, 3]).unwrap();
 //! ```
 
+mod assigned;
 mod ast;
 mod check;
 mod facts;
@@ -65,6 +66,7 @@ mod print;
 use fd_ir::{AbiDesc, Cfg, DomTree, Function};
 use fd_structure::Regions;
 
+pub use assigned::{AssignedScratch, check_assigned};
 pub use ast::{
     Arg, Ast, Case, Effect, EffectId, EffectKind, Expr, ExprId, ExprNode, FrameObject, NO_REG, Out, Stmt,
     StmtId, StmtNode, UndefSite, Var, VarClass, VarId, VarKind,

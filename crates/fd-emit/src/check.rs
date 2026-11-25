@@ -4,6 +4,11 @@ use fd_ir::{EventKind, HashOracle, Interp, Memory, RegSet, RegState, Trace, Trac
 
 use crate::{AstInterp, CallFact, EmitInput, EmitScratch, Facts};
 
+/// How many times the IR's steps the AST may take, in statements, before a run that ends in
+/// the IR and not in the AST is a difference, besides the copies of an edge (one per block
+/// parameter, which the IR passes for free; the function's largest count is added).
+const ONE_SIDED_FACTOR: u64 = 64;
+
 /// Reusable state of [`AstChecker::check`].
 pub struct AstChecker {
     interp: Interp,
@@ -19,6 +24,13 @@ pub struct AstChecker {
     /// those facts hide computation on purpose, which the analysis' facts never may.
     pub check_likely: bool,
     likely: LikelyScratch,
+    /// Check that every variable the text reads is assigned on every path to the read
+    /// ([`check_assigned`](crate::check_assigned)); with `unreachable_reads` (default) also that
+    /// the blocks the entry does not reach read only variables some statement assigns. A
+    /// pipeline never prints such blocks for code its IR reaches; graphs made up by tests
+    /// have unreachable blocks whose parameters nothing passes, and turn the second part off.
+    pub unreachable_reads: bool,
+    assigned: crate::AssignedScratch,
 }
 
 /// Buffers of [`check_likely`].
@@ -60,6 +72,8 @@ impl AstChecker {
             step_limit: 20_000,
             check_likely: true,
             likely: LikelyScratch::default(),
+            unreachable_reads: true,
+            assigned: crate::AssignedScratch::new(),
         }
     }
 
@@ -77,6 +91,7 @@ impl AstChecker {
         }
         crate::lower(input, scratch);
         check_frame(&scratch.ast)?;
+        crate::check_assigned(&scratch.ast, self.unreachable_reads, &mut self.assigned)?;
         let isa = input.func.isa();
         // The text states the IR minus the snapshot entries it leaves out (facts, and registers
         // that provably carry nothing): that program is what the AST must match.
@@ -90,7 +105,10 @@ impl AstChecker {
                 oracle
             };
             let mut memory = Memory::new(seed);
-            self.interp.run(func, &regs, &mut memory, &mut oracle(), self.step_limit, &mut self.ir_trace);
+            let ir_steps = self
+                .interp
+                .run(func, &regs, &mut memory, &mut oracle(), self.step_limit, &mut self.ir_trace)
+                .steps;
             memory.reset(seed);
             // A run cut off by the step limit is compared on the events both produced: when the
             // IR's was, the AST needs to produce no more events than it did.
@@ -109,6 +127,31 @@ impl AstChecker {
                 event_limit,
                 &mut self.ast_trace,
             );
+            if cut(&self.ast_trace) && !cut(&self.ir_trace) {
+                // The IR ended and the AST did not: it may be slower (copies, `Seq`s), so it
+                // runs again with room for that; still running then, it does not end where the
+                // IR does, which is a difference, not a run to compare up to the cut.
+                let copies = func.blocks().map(|block| func.num_params(block) as u64).max().unwrap_or(0);
+                let factor = ONE_SIDED_FACTOR.saturating_add(copies);
+                let limit = ir_steps.saturating_mul(factor).saturating_add(self.step_limit);
+                memory.reset(seed);
+                self.ast_interp.run_until(
+                    &scratch.ast,
+                    isa,
+                    input.abi.sp,
+                    &regs,
+                    &mut memory,
+                    &mut oracle(),
+                    limit,
+                    usize::MAX,
+                    &mut self.ast_trace,
+                );
+                if cut(&self.ast_trace) {
+                    return Err(format!(
+                        "seed {seed}: the IR ends after {ir_steps} steps, the AST does not end within {limit} statements"
+                    ));
+                }
+            }
             if cut(&self.ir_trace) || cut(&self.ast_trace) {
                 if cut(&self.ir_trace) {
                     self.ir_trace.events.pop();
