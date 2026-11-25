@@ -8,6 +8,16 @@ agent working through it.
 **Status:** experimental. It reads x86-64 PE and ELF executables produced by MSVC, gcc, clang
 and mingw. AArch64 Mach-O files are loaded and described (`info`) but not decompiled.
 
+On the same stripped binaries it is 240 to 549 times faster than Ghidra 12.2's headless import,
+analysis and decompile-all. It exports the Godot editor in 28 seconds (21 seconds of analysis,
+then writing 1 GB of text) on a machine where Ghidra produced no text for it in 6.5 hours.
+[Compared with Ghidra](#compared-with-ghidra) has the numbers, including where Ghidra is ahead.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/benchmark-speed-dark.svg">
+  <img src="docs/assets/benchmark-speed-light.svg" width="860" alt="Whole-program decompile time on a logarithmic axis, fast-decomp against Ghidra 12.2. Lua: 0.12 s against 36 s. SQLite (ELF): 0.39 s against 94 s. SQLite (PE): 0.46 s against 4.2 min. OpenTTD: 6.2 s against 27 min. Godot editor: 28 s; Ghidra produced no text after 6 h 28 min.">
+</picture>
+
 ## What it produces
 
 `sqlite3_str_append` from SQLite 3.54.1 (public domain), the original source:

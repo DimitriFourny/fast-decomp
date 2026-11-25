@@ -9,6 +9,11 @@ and [Reproduce](#reproduce) gives the commands.
 
 ## Summary
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/benchmark-speed-dark.svg">
+  <img src="assets/benchmark-speed-light.svg" width="860" alt="Whole-program decompile time on a logarithmic axis, fast-decomp against Ghidra 12.2; the numbers are in the table below.">
+</picture>
+
 | Input | Ghidra 12.2: wall time to every function's text, peak memory, functions with text | fast-decomp: the same |
 | --- | --- | --- |
 | SQLite (gcc -O2, ELF, stripped) | 94 s, 1.9 GB, 1,077 | 0.39 s, 100 MB, 1,646 |
@@ -972,6 +977,7 @@ python3 scripts/bench/wrong_sample.py m 10 --min-lines 1
 python3 scripts/bench/cpp_sample.py godot fd             # the hand-check sample of measure 6
 python3 scripts/bench/cpp_sample.py openttd ghidra --count 30
 python3 scripts/bench/report.py                          # docs/benchmark-results.json and the tables
+python3 scripts/bench/chart.py                           # docs/assets/benchmark-speed-{light,dark}.svg
 ```
 
 On the machine of this page the two wrappers were the repository's development tooling
