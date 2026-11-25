@@ -425,7 +425,7 @@ impl Lower<'_, '_> {
         let ptr_bits = u32::from(self.func.isa().ptr_bits);
         let structs = self.facts.structs;
         let candidate = move |var: &crate::ast::Var| {
-            (var.param.is_some() || matches!(var.kind, VarKind::Input(_)))
+            var.param.is_some()
                 && var.ty.bits() == ptr_bits
                 && match var.class {
                     VarClass::Unsigned => true,
