@@ -413,40 +413,16 @@ fn redirect_round(func: &mut Function, s: &mut UnthreadScratch, stats: &mut Unth
     }
     s.plan.truncate(kept);
     s.plan.sort_unstable_by_key(|r| r.edge);
-    // A redirect proves that its test takes the edge to the target. If that edge is redirected
-    // too, the test sends control elsewhere: two such redirects send each other's edges to each
-    // other's test, an endless cycle that no longer reaches the target. Edge order decides which
-    // of two such redirects stays.
-    s.plan_edges.clear();
-    s.plan_throughs.clear();
-    let mut kept = 0;
-    for i in 0..s.plan.len() {
-        let r = s.plan[i];
-        if s.plan_edges.contains(&r.through) || s.plan_throughs.contains(&r.edge) {
-            stats.dropped += 1;
-            continue;
-        }
-        s.plan_edges.push(r.edge);
-        s.plan_throughs.push(r.through);
-        s.plan[kept] = r;
-        kept += 1;
-    }
-    s.plan.truncate(kept);
-    // Only where every other way into the target goes through the same test: the target then
-    // has a single way in and becomes an arm of the test (measured: redirecting edges to targets
-    // that keep other ways in makes more gotos than it removes).
-    s.plan_keep.clear();
-    for i in 0..s.plan.len() {
-        let r = s.plan[i];
-        let single = s.cfg.preds(r.target).iter().zip(s.cfg.pred_edges(r.target)).all(|(&pred, &edge)| {
-            pred == r.test
-                || s.plan.binary_search_by_key(&edge, |o| o.edge).is_ok_and(|at| s.plan[at].test == r.test)
-        });
-        if single {
-            s.plan_keep.push(r);
+    // The two filters below read the plan: each runs again on what the other left, until
+    // neither drops anything.
+    loop {
+        let planned = s.plan.len();
+        keep_single_ways_in(s);
+        keep_uncrossed(s, stats);
+        if s.plan.len() == planned {
+            break;
         }
     }
-    core::mem::swap(&mut s.plan, &mut s.plan_keep);
     s.reached.reset(func.num_blocks());
     for &block in s.cfg.rpo() {
         s.reached.insert(block);
@@ -472,6 +448,49 @@ fn redirect_round(func: &mut Function, s: &mut UnthreadScratch, stats: &mut Unth
     }
     s.consts = consts;
     s.plan.len() as u32
+}
+
+/// Keeps the redirects whose target has, besides the test's own edge, only ways in that are
+/// redirected to the same test: the target then has a single way in and becomes an arm of the
+/// test (measured: redirecting edges to targets that keep other ways in makes more gotos than
+/// it removes). `s.plan` is sorted by edge and stays so.
+fn keep_single_ways_in(s: &mut UnthreadScratch) {
+    s.plan_keep.clear();
+    for i in 0..s.plan.len() {
+        let r = s.plan[i];
+        let single = s.cfg.preds(r.target).iter().zip(s.cfg.pred_edges(r.target)).all(|(&pred, &edge)| {
+            pred == r.test
+                || s.plan.binary_search_by_key(&edge, |o| o.edge).is_ok_and(|at| s.plan[at].test == r.test)
+        });
+        if single {
+            s.plan_keep.push(r);
+        }
+    }
+    core::mem::swap(&mut s.plan, &mut s.plan_keep);
+}
+
+/// Drops a redirect whose test's edge to the target is the edge of another redirect, or whose
+/// edge is the edge another redirect's test takes. A redirect proves that its test takes the
+/// edge to the target; if that edge is redirected too, the test sends control elsewhere: two
+/// such redirects send each other's edges to each other's test, an endless cycle that no
+/// longer reaches the target (OPT.md section 5, condition 8). Edge order decides which of two
+/// such redirects stays.
+fn keep_uncrossed(s: &mut UnthreadScratch, stats: &mut UnthreadStats) {
+    s.plan_edges.clear();
+    s.plan_throughs.clear();
+    let mut kept = 0;
+    for i in 0..s.plan.len() {
+        let r = s.plan[i];
+        if s.plan_edges.contains(&r.through) || s.plan_throughs.contains(&r.edge) {
+            stats.dropped += 1;
+            continue;
+        }
+        s.plan_edges.push(r.edge);
+        s.plan_throughs.push(r.through);
+        s.plan[kept] = r;
+        kept += 1;
+    }
+    s.plan.truncate(kept);
 }
 
 /// Proves every applied redirect of the round on the graph they make together, which `s.cfg`
