@@ -206,6 +206,17 @@ impl Printer<'_> {
             Expr::Const(imm) if want == Want::F || self.repr(id) != Repr::P => {
                 return self.constant(imm, node.ty, want, ctx);
             }
+            // A width change C's own conversion makes: the operand as it is.
+            Expr::Op { op: op @ (Op::ZExt | Op::SExt | Op::Trunc), sub, args, .. }
+                if sub.lane().is_scalar() && self.converts_implicitly(op, bits, args[0], want) =>
+            {
+                let inner = match op {
+                    Op::ZExt => Want::Z,
+                    Op::SExt => Want::S,
+                    _ => Want::Low,
+                };
+                return self.expr(args[0], inner, ctx);
+            }
             Expr::Op { op: op @ (Op::SExt | Op::Trunc), sub, args, .. }
                 if sub.lane().is_scalar() && is_standard(bits) && self.ast.ty(args[0]).bits() <= 128 =>
             {
@@ -324,6 +335,31 @@ impl Printer<'_> {
                 self.close(parens);
             }
         }
+    }
+
+    /// Whether a zero or sign extension or a truncation to `bits` bits of `operand`, wanted as
+    /// `want`, is a conversion C makes by itself, so that the operand prints without the cast:
+    /// an assignment, a store or a `return` (`Want::Int`) converts its value to the destination's
+    /// type, which has the node's width. An extension that is an operand of narrow wrapping
+    /// arithmetic (`Want::Low`, below 32 bits) is promoted to at least `int` either way, and its
+    /// operand printed exact keeps the representation the operator's own was computed from (a
+    /// truncation would not: its operand's other bits would make a clean operand dirty). The
+    /// operand then prints as what the extension reads (exact unsigned for a zero extension,
+    /// exact signed for a sign extension: either converts to the extended value) or as its low
+    /// bits (a truncation).
+    fn converts_implicitly(&self, op: Op, bits: u32, operand: ExprId, want: Want) -> bool {
+        let from = self.ast.ty(operand).bits();
+        let context = match want {
+            Want::Int => true,
+            Want::Low => bits < 32 && op != Op::Trunc,
+            _ => false,
+        };
+        let operand_ok = match self.repr(operand) {
+            Repr::F | Repr::P => false,
+            // A narrower operand of a truncation is no truncation.
+            _ => op != Op::Trunc || from > bits,
+        };
+        context && is_standard(bits) && from <= 128 && operand_ok
     }
 
     /// Whether `id` is `p + c` (or `p - c`) of a pointer `p` and a constant `c` of a field-like
