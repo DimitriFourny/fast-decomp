@@ -24,7 +24,7 @@ pub(crate) struct DemandRecord {
     /// its summary): the callee and what `FuncOutput::guesses` says of the call (the guessed
     /// list's register slots, the slots holding the function's own entry value, those the call
     /// sets, the stack arguments, whether the text presented the callee's parameters).
-    pub(crate) guesses: Box<[(FuncId, u16, u16, u16, u8, bool)]>,
+    pub(crate) guesses: Box<[CallGuess]>,
     /// Functions whose address the function uses as a value.
     pub(crate) taken: Box<[FuncId]>,
     /// The function's result is a `likely` value (not a prototype's) in the integer (0) or
@@ -34,6 +34,9 @@ pub(crate) struct DemandRecord {
     /// and how it uses the result (kind demand, TYPES.md section 3a).
     pub(crate) kinds: Box<[CallKind]>,
 }
+
+/// [`crate::worker::Guess`] with the callee by id.
+pub(crate) type CallGuess = (FuncId, u16, u16, u16, u8, bool);
 
 /// [`CallKinds`] in the record's compact form: callee, pointer and other argument slots, result
 /// use (1 pointer, 2 other, 0 none).
