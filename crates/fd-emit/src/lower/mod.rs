@@ -93,6 +93,8 @@ pub(crate) struct LiveEntry {
 /// Per-thread buffers of the lowering. Nothing in it survives a function.
 #[derive(Default)]
 pub struct LowerScratch {
+    /// Copy nodes of the region tree around the statement being written (`EmitStats::copied`).
+    pub(crate) copy_depth: u32,
     // -- per instruction --
     pub(crate) uses: IdxVec<Inst, u32>,
     pub(crate) user: IdxVec<Inst, Inst>,
@@ -179,6 +181,10 @@ pub struct LowerScratch {
     pub(crate) param_slots: Vec<ParamSlot>,
     pub(crate) var_votes: Vec<u8>,
     pub(crate) dead: Vec<crate::ast::StmtId>,
+    /// The copies of a `do-while`'s way back (`hoisted_test`).
+    pub(crate) hoisted: Vec<(VarId, ExprId)>,
+    /// Assignments merged into the exit after them (`fuse_returns`).
+    pub(crate) fused: Vec<crate::ast::StmtId>,
     /// Variables a narrowed argument or result reads as signed (through a sign extension the
     /// text leaves out).
     pub(crate) signed_reads: Vec<VarId>,

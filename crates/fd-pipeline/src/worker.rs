@@ -638,6 +638,18 @@ impl Worker {
             );
             drop(t);
             self.stats.unthread = stats;
+            let (mut insts, mut calls) = (0, 0);
+            for pairs in self.unthread.copies().blocks() {
+                for &(_, copy) in pairs {
+                    let op = self.func.op(copy);
+                    if op != fd_ir::Op::Param && !op.is_terminator() {
+                        insts += 1;
+                        calls += u32::from(op == fd_ir::Op::Call);
+                    }
+                }
+            }
+            self.stats.duplicated[2] = insts;
+            self.stats.duplicated[3] = calls;
             if let Some(options) = verify
                 && stats.changed()
             {
@@ -1215,6 +1227,8 @@ impl Worker {
         }
         self.likely_check = likely;
         self.stats.vcalls_printed = [stats.vcalls_class, stats.vcalls_generic, stats.vcalls_resolved];
+        self.stats.duplicated[0] = stats.copied_statements;
+        self.stats.duplicated[1] = stats.copied_calls;
         hidden
     }
 

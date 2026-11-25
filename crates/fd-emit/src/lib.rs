@@ -128,6 +128,10 @@ pub struct EmitStats {
     /// Temporaries introduced to break cycles of parallel copies.
     pub temps: u32,
     pub gotos: u32,
+    /// Statements written for copies of blocks (`fd_structure::Regions::is_copy`): the text
+    /// the copies of exit tails add; and those of them that call.
+    pub copied_statements: u32,
+    pub copied_calls: u32,
     /// Things printed as explicit unknowns.
     pub unknowns: u32,
     pub indirect_jumps: u32,

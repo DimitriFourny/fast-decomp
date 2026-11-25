@@ -83,6 +83,8 @@ pub struct UnthreadScratch {
     /// Targets of jumps C prints as `goto`.
     entered: BitSet<Block>,
     joins: Vec<Block>,
+    /// The targets of the branches of the function, as ordered pairs (`has_twin_tests`).
+    pairs: Vec<(Block, Block)>,
     log: UndoLog,
     /// With `use_focus`: the targets of jumps C prints as `goto`, the only ones rewritten.
     focus: BitSet<Block>,
@@ -197,8 +199,10 @@ pub fn unthread(func: &mut Function, scratch: &mut UnthreadScratch) -> UnthreadS
 
 /// [`unthread`] and node splitting where they make the structured function better: structures
 /// `func` before and after each phase and keeps a phase only when the tree gets fewer jumps that
-/// C prints as `goto` (then fewer labels). The merges and redirects are limited to the targets
-/// of such jumps. Afterwards `cfg`, `dom` and `regions` describe `func` (the loop forest in
+/// C prints as `goto` (then fewer labels, then fewer instructions printed, copies of exit tails
+/// counted). The merges and redirects are limited to the targets of such jumps; in a function
+/// without them, only tests duplicated on the way to the same two blocks are merged, when that
+/// prints less (a loop test the compiler copied into both arms of an `if`). Afterwards `cfg`, `dom` and `regions` describe `func` (the loop forest in
 /// `structure_scratch` need not), and [`UnthreadScratch::copies`] lists the blocks copied.
 pub fn unthread_structured(
     func: &mut Function,
@@ -217,7 +221,7 @@ pub fn unthread_structured(
         dom.compute(func, cfg);
         structure(func, cfg, dom, regions, st);
         let metrics = Metrics::of(func, regions);
-        (metrics.c_gotos(), metrics.labels)
+        (metrics.c_gotos(), metrics.labels, printed_size(func) + metrics.copied_insts as usize)
     };
     scratch.split.copied.clear();
     scratch.split.copy_ranges.clear();
@@ -230,6 +234,26 @@ pub fn unthread_structured(
     }
     let mut stats = UnthreadStats::default();
     if best.0 == 0 {
+        if has_twin_tests(func, &mut scratch.pairs) {
+            scratch.log.clear();
+            let merged = crate::merge::merge_tests(func, &mut scratch.merge, &mut scratch.log, None, false);
+            if merged > 0 {
+                let after = {
+                    let _t = fd_core::phase!("unthread.trial");
+                    compute(func, cfg, dom, &mut scratch.regions, structure_scratch)
+                };
+                if after < best {
+                    scratch.log.commit(func);
+                    core::mem::swap(regions, &mut scratch.regions);
+                    stats.merged = merged;
+                } else {
+                    scratch.log.undo(func);
+                    cfg.compute(func);
+                    dom.compute(func, cfg);
+                    stats.reverted = true;
+                }
+            }
+        }
         return stats;
     }
     // The graph just computed serves the first round of redirects.
@@ -308,6 +332,31 @@ pub fn unthread_structured(
         dom.compute(func, cfg);
     }
     stats
+}
+
+/// The instructions of `func` that print something: not its parameters, not its jumps.
+fn printed_size(func: &Function) -> usize {
+    func.blocks()
+        .flat_map(|block| func.block_insts(block))
+        .filter(|&inst| !matches!(func.op(inst), Op::Param | Op::Jump))
+        .count()
+}
+
+/// Whether two blocks of `func` end in branches to the same two blocks (the candidates of
+/// `merge::merge_tests`).
+fn has_twin_tests(func: &Function, pairs: &mut Vec<(Block, Block)>) -> bool {
+    pairs.clear();
+    for block in func.blocks() {
+        let Some(term) = func.terminator(block).filter(|&t| func.op(t) == Op::Branch) else { continue };
+        let mut edges = func.succ_edges(term);
+        let (Some(a), Some(b)) = (edges.next(), edges.next()) else { continue };
+        let (a, b) = (func.edge_target(a), func.edge_target(b));
+        if a != b {
+            pairs.push((a.min(b), a.max(b)));
+        }
+    }
+    pairs.sort_unstable();
+    pairs.windows(2).any(|w| w[0] == w[1])
 }
 
 /// The joins worth copying, into `scratch.joins`: blocks `split` may copy that a jump C prints

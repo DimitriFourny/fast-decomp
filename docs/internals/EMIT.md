@@ -226,19 +226,40 @@ value at entry, so when the entry block is entered again it keeps its own variab
   Arms print their copies first; an empty `then` arm swaps with the `else` arm under a negated
   condition; an `if` with two empty arms disappears unless its test calls or can trap.
 - **Loops.** `for (;;)` always; `while (c)` and `do { } while (c)` only when STRUCTURE.md's
-  permissions hold for the copies the coalescer left (the staying arm of a `do-while` has none; the
-  exit arm's copies go after the loop only when it is the loop's only `break`). A `while` whose last
-  node is a block of at most three assignments and copies becomes `for (init; c; step)`, the
-  assignment in front of the loop moving into `init` when the step assigns the same variable.
+  permissions hold for the copies the coalescer left (the exit arm's copies go after the loop only
+  when it is the loop's only `break`). A `while` whose last node is a block of at most three
+  assignments and copies becomes `for (init; c; step)`, the assignment in front of the loop moving
+  into `init` when the step assigns the same variable.
+- **The way back of a `do-while`** (`hoisted_test`). The arm that repeats may have copies: the
+  simplifier writes `(i + 1) != 5` as `i != 4` on the value before the step, which then stays on the
+  back edge, and printed in the arm it read `if (i != 4) { i = i + 1; } else { break; }` at the end
+  of a `for (;;)` (SQLite's `sqlite3ClearStatTables`, a `do … while (i != 5)` in the source and the
+  machine code). The copies run in front of the test instead, `do { ..; i = i + 1; } while (i != 5);`,
+  when that is the same program: the test calls nothing (the copies' loads would cross the call);
+  it reads none of the variables the copies assign, or reads one only as `x == c` / `x != c` with
+  the copy `x = x + k` (then the test is `x == c + k`, exact in modular arithmetic); a variable `y`
+  that a copy `x = y` reads is read as `x` (both hold the value), so the test reads what the next
+  iteration starts with and a guard in front of the loop can make it a `while` (rotated loops,
+  below); the assigned variables are dead where the loop exits (no live range of their class enters
+  that block) and the exit's own copies, printed after the loop, do not read them; `continue` is
+  then printed as a `goto` to the latch (C's `continue` would skip the copies). Otherwise the loop
+  is `for (;;)` with the test as before.
 - **`break`/`continue`/`goto`.** As the transfers say, with C's own meaning checked: `continue` is
   printed only where C's `continue` reaches the loop's continue target (the header, or a tail that
   prints nothing, or the `for` step, or the `do-while` test that prints nothing else); otherwise a
-  `goto` to a label the emitter adds.
+  `goto` to a label the emitter adds. An `if` whose only arm is one of these jumps takes one line,
+  `if (c) goto L;` (the printer), and an `if` one of whose arms ends in a jump (a `break`, `continue`,
+  `goto`, exit, trap, or a call that does not return) has no `else`: the other arm's statements
+  follow it (`if (c) { ..; return x; } rest`; with two such arms the shorter is the `if`'s).
 - **Switch.** Cases sorted by value with their fallthrough runs kept together; a case that completes
   ends with `break;` unless it ends in a jump; `default: break;` alone is dropped.
 - **Exits.** `return expr;`, `return f(args);` for a tail call (`f(args); return;` when a fact says
   the callee returns nothing, `return __tailcall_value(uint64_t, f(args));` for an import without a
-  fact), `__indirect_jump(..)`, from the instruction itself.
+  fact), `__indirect_jump(..)`, from the instruction itself. An assignment right before the exit of
+  a local the exit reads once, as one operand, is merged into it (`v1 = 0; return v1;` is
+  `return 0;`, mostly the copy of a block argument into a copied exit, `fuse_returns`): nothing runs
+  in between and nothing reads the variable after the exit; the value calls nothing, and in a tail
+  call reads no memory (the call's other operands may be loads).
 - **Copied blocks** (STRUCTURE.md, "Copies"). A copy prints the whole block at its place, with its
   statements, address comments and the copies of the edge entering it; its values are assigned anew
   (variables are declared once per function). Labels stand in front of the original only.

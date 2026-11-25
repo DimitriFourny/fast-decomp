@@ -118,7 +118,7 @@ b5 return
 fn chains_are_copied_whole() {
     check(
         "b0: S; if b1 b3\nb1: S; if b6 b2\nb2: S; jump b5\nb3: S; if b6 b4\nb4: S; jump b5\n\
-         b5: S; if b6 b7\nb6: S; jump b8\nb7: S; ret\nb8: S; ret",
+         b5: S; if b6 b7\nb6: P; jump b8\nb7: S; ret\nb8: P; ret",
         r"
 if (b0) {
   if (b1) {
@@ -144,13 +144,29 @@ b8 return (copy)
     );
 }
 
-/// Too large to copy: seven stores.
+/// An exit of two statements with an effect, or one that tests and has an effect, is written
+/// once: the other ways in jump to it, as the source's `goto cleanup;` does. Too large to copy
+/// as well: forty-one computations.
 #[test]
-fn large_exits_keep_their_goto() {
+fn exits_with_effects_keep_their_goto() {
+    let large = format!("b6: {}ret", "P; ".repeat(41));
+    for exit in ["b6: S; S; ret", "b6: if b8 b9\nb8: S; ret\nb9: P; ret", large.as_str()] {
+        let spec = format!(
+            "b0: S; if b1 b3\nb1: S; if b6 b2\nb2: S; jump b5\nb3: S; if b6 b4\nb4: S; jump b5\n\
+             b5: S; if b6 b7\n{exit}\nb7: S; ret"
+        );
+        let structured = structure_spec(&spec);
+        assert_eq!((structured.metrics.c_gotos(), structured.metrics.copies), (2, 0), "{}", structured.text);
+    }
+}
+
+/// One statement and the exit: copied (`*p = 0; return;` reads as well as a jump to it).
+#[test]
+fn one_statement_exits_are_copied() {
     let spec = "b0: S; if b1 b3\nb1: S; if b6 b2\nb2: S; jump b5\nb3: S; if b6 b4\nb4: S; jump b5\n\
-                b5: S; if b6 b7\nb6: S; S; S; S; S; S; S; ret\nb7: S; ret";
+                b5: S; if b6 b7\nb6: S; ret\nb7: S; ret";
     let structured = structure_spec(spec);
-    assert_eq!((structured.metrics.c_gotos(), structured.metrics.copies), (2, 0), "{}", structured.text);
+    assert_eq!((structured.metrics.c_gotos(), structured.metrics.copies), (0, 2), "{}", structured.text);
 }
 
 /// Copies never cost a goto, and never add more blocks than the function has; the same
@@ -199,7 +215,7 @@ fn copies_are_bounded_and_only_remove_gotos() {
 #[test]
 fn guards_return_on_the_spot() {
     check(
-        "b0: S; if b1 b6\nb1: S; if b2 b3\nb2: S; jump b4\nb3: S; jump b4\nb4: S; jump b5\nb5: S; jump b6\nb6: S; ret",
+        "b0: S; if b1 b6\nb1: S; if b2 b3\nb2: S; jump b4\nb3: S; jump b4\nb4: S; jump b5\nb5: S; jump b6\nb6: P; ret",
         r"
 if (b0) {} else {
   b6 return
@@ -236,7 +252,7 @@ b3 return
 fn branching_tails_are_copied() {
     check(
         "b0: S; if b1 b3\nb1: S; if b5 b2\nb2: S; jump b8\nb3: S; if b5 b4\nb4: S; jump b8\n\
-         b5: S; if b6 b7\nb6: S; ret\nb7: S; ret\nb8: S; if b5 b9\nb9: S; ret",
+         b5: P; if b6 b7\nb6: P; ret\nb7: P; ret\nb8: S; if b5 b9\nb9: S; ret",
         r"
 if (b0) {
   if (b1) {
@@ -265,5 +281,36 @@ b7 return (copy)
 ",
         0,
         6,
+    );
+}
+
+/// A copied return that is also a loop exit: the loop leaves it by a copy inside, and its
+/// place after the loop, after another return, is entered from nowhere. That place is not
+/// printed (it was dead code in C).
+#[test]
+fn copies_nothing_enters_are_removed() {
+    check(
+        "b0: if b6 b1\nb1: S; if b7 b2\nb2: if b5 b3\nb3: S; ret\nb4: if b8 b5\nb5: if b4 b6\nb6: P; ret\n\
+         b7: S; ret\nb8: S; ret",
+        r"
+if (b0) {
+  b6 return
+}
+if (b1) {
+  b7 return
+}
+if (b2) {} else {
+  b3 return
+}
+loop L0 do-while continue=b4 {
+  if (b5) {} else {
+    b6 return (copy)
+  }
+  if (b4) break L0
+}
+b8 return
+",
+        0,
+        1,
     );
 }

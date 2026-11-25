@@ -43,6 +43,7 @@ mod build;
 mod dump;
 mod loops;
 mod metrics;
+mod prune;
 mod purity;
 mod regions;
 mod resolve;
@@ -130,4 +131,9 @@ pub fn structure_with(
     let max_depth = options.max_depth;
     resolve::Resolver { func, out, s: scratch, max_depth, breakable: NodeId::NONE, loop_: NodeId::NONE }
         .run();
+    let removed = if out.flat { 0 } else { prune::Pruner { func, out, s: scratch, removed: 0 }.run() };
+    if removed > 0 {
+        resolve::Resolver { func, out, s: scratch, max_depth, breakable: NodeId::NONE, loop_: NodeId::NONE }
+            .run();
+    }
 }
