@@ -256,7 +256,7 @@ fn negated_chain_within_the_condition_height() {
         let shared = if (n - 2 - i) % 2 == 0 { t } else { f };
         writeln!(spec, "b{i}: if b{} b{shared}", i + 1).unwrap();
     }
-    writeln!(spec, "b{}: if b{t} b{f}\nb{t}: S; ret\nb{f}: S; ret", n - 1).unwrap();
+    writeln!(spec, "b{}: if b{t} b{f}\nb{t}: P; ret\nb{f}: P; ret", n - 1).unwrap();
     let structured = structure_spec(&spec);
     assert_eq!(structured.metrics.c_gotos(), 0, "{}", structured.text);
     // The longest condition takes as many tests as fit: 13, 12 `&&` and 11 `!(..)` on
@@ -792,7 +792,7 @@ switch b3 {
 #[test]
 fn goto_fail_tail() {
     check(
-        "b0: S; if b5 b1\nb1: S; if b5 b2\nb2: S; if b3 b4\nb3: S; jump b4\nb4: S; ret\nb5: S; ret",
+        "b0: S; if b5 b1\nb1: S; if b5 b2\nb2: S; if b3 b4\nb3: S; jump b4\nb4: S; ret\nb5: P; ret",
         r"
 if (b0) {
   b5 return

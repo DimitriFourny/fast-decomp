@@ -38,7 +38,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "bench"))
-from compare import count_text, read_fd, read_ghidra, ghidra_starts, strip_comments  # noqa: E402
+from compare import count_text, read_fd, ghidra_starts, strip_comments  # noqa: E402
 
 LABEL = re.compile(r"^\s*([A-Za-z_]\w*):$")
 CASE = re.compile(r"^\s*(?:case .*|default):$")
@@ -247,6 +247,36 @@ def analyse_function(text):
     c["labels"] = sum(1 for l in body if LABEL.match(l) and not CASE.match(l))
     c["gotos_body"] = len(re.findall(r"\bgoto\b", plain))
     return c, r.dead_lines, body
+
+
+def read_ghidra(outdir):
+    """compare.py's reader, tolerating a cut-off `functions.tsv` (a run stopped while writing):
+    address -> {status, thunk, block, text}."""
+    out = {}
+    with open(os.path.join(outdir, "functions.tsv")) as f:
+        col = {h: i for i, h in enumerate(f.readline().rstrip("\n").split("\t"))}
+        for line in f:
+            r = line.rstrip("\n").split("\t")
+            if len(r) < len(col):
+                continue
+            out[int(r[0], 16)] = {"status": r[col["status"]], "thunk": r[col["thunk"]] == "1",
+                                  "block": r[col["block"]]}
+    with open(os.path.join(outdir, "ghidra.c"), encoding="utf8", errors="replace") as f:
+        chunks = re.split(r"^//@@FDBENCH (0x[0-9a-f]+)\n", f.read(), flags=re.M)
+    for i in range(1, len(chunks), 2):
+        addr = int(chunks[i], 16)
+        lines = chunks[i + 1].split("\n")
+        if addr not in out or "{" not in lines:
+            continue
+        brace = lines.index("{")
+        end = brace
+        while end > 0 and not lines[end - 1].strip():
+            end -= 1
+        j = end
+        while j > 0 and lines[j - 1].strip() and not lines[j - 1].rstrip().endswith("*/"):
+            j -= 1
+        out[addr]["text"] = "\n".join(lines[j:]).rstrip("\n")
+    return out
 
 
 def percentile(xs, p):

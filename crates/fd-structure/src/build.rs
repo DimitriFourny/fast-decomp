@@ -42,8 +42,11 @@ const PENDING: NodeId = NodeId::from_u32(u32::MAX - 1);
 /// Bounds of a *tail*: a block that ends the function, or a chain of jump blocks leading to
 /// one, small enough to be copied to every place that enters it (see `find_tails`).
 const TAIL_BLOCKS: u32 = 6;
-/// Instructions with an effect (stores, calls, unknown effects, possible traps) in a tail.
-const TAIL_EFFECTS: u32 = 6;
+/// Instructions with an effect (stores, calls, unknown effects, possible traps) in a tail. A
+/// copy repeats text: an exit that only computes its result (`return x + 1;`) reads as well
+/// repeated, a cleanup that calls or stores (`f(p); return;`) reads better written once behind
+/// a label, as the source's own `goto cleanup;` idiom does. So tails have none.
+const TAIL_EFFECTS: u32 = 0;
 /// Instructions of a tail, parameters and terminators not counted.
 const TAIL_INSTS: u32 = 40;
 /// Blocks of the body that a guard (`if (c) return; body`) keeps from nesting.

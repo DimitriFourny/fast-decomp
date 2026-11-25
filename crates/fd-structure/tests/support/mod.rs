@@ -16,6 +16,7 @@ use fd_structure::{Metrics, Options, Regions, StructureScratch, dump, structure_
 /// ```text
 /// b0: if b1 b2                      a block that only tests (pure condition)
 /// b1: S; if b2 b3                   `S;` adds a store, which makes the block impure
+/// b5: P; ret                        `P;` adds a pure computation (a tail copies only those)
 /// b2: jump b3
 /// b3: switch 0:b1 1:b2 default:b4
 /// b4: ret                           also: trap, unreachable, ijump, tailcall
@@ -32,9 +33,17 @@ pub fn cfg_ir(spec: &str) -> Function {
             text.push_str("  v0:64 = entryreg r1\n");
         }
         rest = rest.trim();
-        while let Some(tail) = rest.strip_prefix("S;") {
-            text.push_str("  store v0, v0\n");
-            rest = tail.trim();
+        loop {
+            if let Some(tail) = rest.strip_prefix("S;") {
+                text.push_str("  store v0, v0\n");
+                rest = tail.trim();
+            } else if let Some(tail) = rest.strip_prefix("P;") {
+                writeln!(text, "  v{next_value}:64 = add v0, v0").unwrap();
+                next_value += 1;
+                rest = tail.trim();
+            } else {
+                break;
+            }
         }
         let words: Vec<&str> = rest.split_whitespace().collect();
         match words.as_slice() {
