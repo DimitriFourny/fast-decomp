@@ -613,9 +613,15 @@ the new edge is not a back edge and the forward graph stays acyclic.
 A *join* is copied once per predecessor beyond the first, each copy entered by one of them, when
 it has 2 to 8 predecessors, all by forward edges; it ends in a `jump` to another join; it holds
 at most 16 instructions besides parameters and its jump, none an `Undef` (one unknown value per
-instruction: a copy would be another), a `Shuffle` or an `EntryReg`; and none of its values or
-parameters is used outside it except by its jump. Effects are allowed: in every execution a copy
-runs exactly when the original would have, once. Calls and other site instructions get their own
+instruction: a copy would be another), a `Shuffle` or an `EntryReg`, and at most one with an effect;
+and none of its values or parameters is used outside it except by its jump. An effect is valid in a
+copy (in every execution a copy runs exactly when the original would have, once); the bound is the
+text's: a copy repeats the join's statements at every way in, and like the exit tails the structurer
+copies (STRUCTURE.md, "Copies") one statement repeated reads as well as a `goto` past it, more is
+code the text should state once. Without the bound the copies of joins held 12,725 instructions
+(848 calls) on stripped `sqlite-gcc-O2` once exits with effects were no longer copied (8,455 before
+that change): un-threading bought back the `goto`s to the shared exits with copies of what leads
+to them. Calls and other site instructions get their own
 site and operand storage. **Validity**: an execution entering through predecessor `P` runs the
 copy for `P`, the same instructions on the same values in the same order, and jumps to the same
 target with the corresponding arguments; no use of the join's values outside it exists to
@@ -630,7 +636,11 @@ one time in two.
 
 ### The structured driver (`unthread_structured`)
 
-1. Structure the function; without a jump C prints as `goto`, stop.
+1. Structure the function. Without a jump C prints as `goto`: merge the tests the compiler
+   duplicated on the way to the same two blocks (the merges of `merge.rs`, no redirects, everywhere in
+   the function), keep them if the tree is better (below), and stop. A loop's exit test copied into
+   both arms of an `if` (SQLite's `vdbeFreeOpArray`: `if (p == a) break;` printed in each arm) is then
+   written once.
 2. *Phase A*: one round of merges and redirects, limited to what jumps C prints as `goto` go to
    (the labelled blocks). Structure again; keep the round when the tree has fewer C gotos (then
    fewer labels), else take it back.
@@ -638,7 +648,9 @@ one time in two.
    of the function's instructions in all), structure, keep when the tree is better, else take it
    back and stop.
 
-Every rewrite is logged (`undo.rs`: edge targets and arguments, replaced operands, created
+"Better" compares, in order, the jumps C prints as `goto`, the labels, and the instructions that
+print something (all but parameters and jumps, copies of exit tails counted): a phase that removes no
+`goto` but prints less (a merge) is kept, one that prints more for as many `goto`s is not. Every rewrite is logged (`undo.rs`: edge targets and arguments, replaced operands, created
 instructions, parameters and blocks, instructions moved out of a block); taking a phase back
 replays the log backwards, keeping it turns the detached instructions into tombstones. So no
 function's tree gets more gotos (or, at as many, more labels) than without the pass, by

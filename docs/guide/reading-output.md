@@ -185,6 +185,29 @@ L_b10:
 directly (out of a nested loop). The header counts gotos and labels. Optimised code from large
 programs keeps more of them: see [STATUS.md](../STATUS.md) for the counts per corpus binary.
 
+**Shared exits.** An exit that is a bare `return x;`, or one statement and the return, is
+repeated where each path leaves (`if (c) return 0;`). A longer cleanup, or one that tests, is
+printed once, usually at the end of the function, and the other exits jump to it, as a source's
+`goto cleanup;` does (SQLite's `sqlite3Vacuum`):
+
+```c
+        if (v1 == NULL) goto L_b8;
+...
+L_b8:
+    if (a3 != NULL) {
+        sub_1f060(a1->f0x0_64, a3);
+    }
+    return;
+```
+
+A jump alone in an `if` takes one line (`if (c) break;`), and an `if` whose arm ends in a jump has
+no `else`: the code after it is the other way.
+
+**Loops** print as `while (c)` when the test comes first, `do { } while (c);` when it comes last
+(the step of a counter in front of the test: `v3 = v3 + 1; } while (v3 != 5);`), a test the
+compiler moved behind a guard as `while` again, `for (init; c; step)` for a short step, and
+`for (;;)` with `break`s otherwise.
+
 ## The index files of an export
 
 Tab-separated, a header line first, `-` for an empty field, addresses as `0x...`, functions by

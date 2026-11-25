@@ -50,9 +50,15 @@ not occur, so the tree can be walked recursively.
 `If` node (its head and every operand of its condition). Copies are made only of **tails**: a block that ends
 the function (`Return`, `TailCall`, `Trap`, `Unreachable`, `IndirectJump`), a block that jumps to a tail, or a
 test whose two outcomes lead to tails, each entered only from that test or a copyable tail itself; at most
-6 blocks, 6 instructions with an effect (anything but pure ops and loads) and 40 instructions (parameters and
-terminators not counted). Where control would otherwise jump to such a tail it runs a copy instead
-(`if (c) { …; return x; }`). Guarantees an emitter may rely on:
+6 blocks and 40 instructions (parameters and terminators not counted), and **at most one instruction with
+an effect** (anything but pure ops and loads), none when the tail tests. Where control would otherwise jump
+to such a tail it runs a copy instead (`if (c) return x + 1;`, `if (c) { *p = 0; return 1; }`).
+
+Why that bound: a copy repeats text at every way in. A reader takes a bare `return x;` or one statement
+before the exit repeated as easily as a jump; a cleanup of several statements, or one that tests
+(`if (p) free(p); return;`), reads better written once behind a label that the other exits jump to, as the
+source's own `goto cleanup;` idiom does (SQLite's `sqlite3Vacuum`: one `build_vacuum_end`, printed four
+times when tails could hold six effects). Measured in section 7, "Shared code". Guarantees an emitter may rely on:
 
 - A copy executes exactly what its blocks execute; entering the copy is entering the block. Its edges have
   the same `Transfer`s as the original's (there is one transfer per edge), and each of them is correct at
@@ -67,6 +73,10 @@ terminators not counted). Where control would otherwise jump to such a tail it r
   Block parameters of a copy are assigned by the copies of the edge that enters it, as everywhere.
 - Copies are bounded: in one function they add at most about as many blocks as the function has reachable
   blocks. `Metrics::copies` and `copied_insts` count them. `Options::tail_copies = false` makes none.
+- A copy stands only where control enters it: as the first node of an arm or case body, or after a node
+  that can complete. A copy laid out after a node that cannot complete (after a loop left only by `return`,
+  after another exit) would be dead text; such copies are removed from the tree (`prune.rs`), and the
+  transfers derived again.
 
 ### Conditions
 
@@ -325,7 +335,11 @@ uses a union-find; the few searches up the dominator tree are capped at 256 step
      dominates) than to the first of them moves those followers to the end of the enclosing loop body or of
      the function, so the jumps to what follows become `break`s (`sqlite3VdbeExec`: the `pOp++` after the
      big `switch`, 234 gotos).
-7. **Resolution** (section 2), top down, then loop forms and tails are read off the finished tree. While it
+7. **Resolution** (section 2), top down, then loop forms and tails are read off the finished tree. Then
+   the copies nothing enters are removed (`prune.rs`, "Copies" in section 1): a copy after a node that cannot
+   complete (C's "can complete normally": a block whose jump is not `Next`, an exit, an `if` none of whose
+   arms completes, a loop no edge `break`s, a switch none of whose cases leaves it), and when one was, the
+   transfers are resolved again on the smaller tree. While it
    resolves a body, an `if` without bodies whose one arm falls into the next node and whose other arm would
    be a `goto` to a later node of the same body **adopts** the nodes in between as the falling arm's body
    (when they fit under `max_depth`): only that arm falls into them, whatever else enters them jumps there
