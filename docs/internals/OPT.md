@@ -172,6 +172,8 @@ hold at every width. "Scalar" excludes lane-wise instructions. `c`, `c1`, `k` ar
 | `insert b, p, 0` → `zext p` | `b` is zero above the field (constant 0, a `zext` of no more bits, or known bits) |
 | `insert(zext l, h, bits(l))` → `concat h, l` | the two halves fill the width |
 | `concat 0, l` → `zext l`; `concat (l >>s w-1), l` → `sext l`; `concat` of two adjacent slices of one value → that slice | |
+| `trunc(x op y)` → `trunc(x) op trunc(y)` for a 128-bit `add sub mul and or xor`, `trunc(op x)` for `not neg` | the wide operation has no other use; the result is at most 64 bits (a `double` in a vector register masked with `andpd`, negated with `xorpd`) |
+| `shuffle` of 32- or 64-bit lanes of 128-bit values → `concat` of the lanes | every result lane is a slice of a scalar of at most 64 bits, a constant or zero, looked up through `zext` and `concat` (`movd`/`movq` then `punpckldq`/`punpcklqdq` building `b:a` from two scalars) |
 
 **Comparisons and flags** (`compare`). Constants on the right; a non-strict comparison with a constant
 becomes strict (`x <=u 9` is `x <u 10`).
@@ -203,6 +205,15 @@ equal, greater, unordered, and the fourteen `FloatCC` predicates are subsets of 
 (SF ^ OF)` → `sle`; `!CF & !ZF` → `ugt`; after `ucomis`, `ZF | CF` → `fcmp.ule`, `!ZF | PF` →
 `fcmp.une`, `ZF & !PF` → `fcmp.oeq`. A formula that is not one predicate (`OF` alone, flags of two
 compares) stays.
+
+*Vector registers through parameters* (`width.rs`, `narrow_vector_params`, run with the flag
+sinking). 128-bit block parameters that pass their values only to each other and are otherwise
+read only as one low part (`trunc` to at most 64 bits) become parameters of that width: an edge
+from outside the set passes `trunc` of its argument, and the truncations read the parameters.
+A `double` carried in `xmm1` through a loop is then a 64-bit value. A value that reaches a call
+or a return snapshot is read whole and keeps its width: the sound IR keeps what a function
+leaves in `xmm0` and `xmm1`, so a parameter set that reaches a `Return` stays 128 bits even when
+the text later hides those entries.
 
 *Flags through parameters.* When `jl` and `jle` test one `cmp` from different blocks, or the flags of a
 `cmp` reach a `jcc` through a merge, the condition reads parameters and no rule can name the compared
@@ -710,4 +721,6 @@ runs, 200,428 redirects, 66,782 merges, no difference, every result a fixpoint (
 - Known bits stop at parameters, so facts do not flow around loops.
 - The component search for redundant parameters stops at depth 8, and `read` asserts fewer than 2^30
   instructions.
-- Lane-wise instructions get constant folding, the bitwise identities and nothing else.
+- Lane-wise instructions get constant folding, the bitwise identities and nothing else; a
+  shuffle is turned into scalar operations only when all its lanes are scalars (32- and 64-bit
+  lanes), so byte and word shuffles of scalars (`pshufb`, `pshuflw` broadcasts) stay.

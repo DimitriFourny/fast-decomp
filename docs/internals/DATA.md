@@ -103,7 +103,7 @@ instructions.
 | IR | Recorded |
 | --- | --- |
 | `load c`, `store c, v` | `c` read / written, with the width |
-| `load (c + x)`, `store (c + x), v` | the same for `c`, `indexed`, when `c` is an address (below) |
+| `load (c + x)`, `store (c + x), v` | the same for `c`, `indexed`: the constant term of an address computed at run time is a table in the image by that use, like a constant address loaded from |
 | `store p, c` | `c` stored (a vtable installed, a pointer kept) |
 | `call c`, `tailcall c` | called / tail-called |
 | `c` in a call snapshot | passed as an argument |
@@ -115,7 +115,18 @@ RIP-relative operand equal to it (`lea`), or a RIP-relative load of a pointer sl
 fold), or an immediate or displacement equal to it where absolute addresses are addresses (an
 image without relocations, or a relocation inside the instruction). A PIE is mapped from address
 0: without this rule every small integer would pass for an address. One decode per candidate
-(sqlite-gcc-O2: 6,719 decodes for 558,719 IR instructions).
+(sqlite-gcc-O2: 6,719 decodes for 558,719 IR instructions). The simplifier folds such an address
+into the constants of what the code does with it (`lea r13, [table]` then `[r13 + rax*8 + 8]`
+is `rax*8 + (table + 8)`; `cmp rdx, r8` after `lea r8, [rdx + 7]`), and the folded constant's
+instruction no longer has it. So a second walk, only when the first met constants in the image
+without evidence, also counts a constant `c` when `c - d` is an address the first walk found
+(not only a call target), `d` being the memory displacement or the immediate of the instruction
+`c` comes from, or when an address the first walk found lies within 64 bytes of `c` (the end of
+a string a loop compares its cursor with). On the stripped `sqlite-gcc-O2`, image addresses the
+text printed as numbers went from 80 (4 in decimal) to 18; on `lua-gcc-O2` from 14 to 0; on
+`sqlite-pe-O2.exe` from 84 to 4. Left: 128-bit constants made of two pointers (the halves of
+one `movdqa` constant, whose instruction materialises neither) and loop ends further than 64
+bytes from their table.
 
 ### Strings (`strings.rs`)
 
@@ -150,8 +161,12 @@ In the C text an address the function uses in a data section prints as `&name` /
 (`Names::address_kind` and `accessed_address`: `Data`), except inside a named object (the emitter
 has no `name + offset` form: such accesses print as numbers; headers say `sqlite3Config+0x154`).
 `globals.h` declares every global with the name the text uses and a type from its access width
-(`uint32_t` for one width, `uint8_t name[size]` / `[]` for several, indexed or address-only),
-`const` in read-only data and RELRO.
+(`uint32_t` for one width, `uint8_t name[size]` / `[]` for several or address-only), `const` in
+read-only data and RELRO. A global some function indexes is an array of bytes whatever its
+widths (`uint8_t g_eb920[]; /* ..., accessed 8 bytes at a time */`): a function that indexes it
+knows that from its own uses (`Names::byte_array`) and does byte arithmetic on its name
+(`*(uint64_u *)(g_eb920 + v3 * 8)`, `g_f03a0 + v1`), which is exact only for such a
+declaration.
 
 ### Vtables (`vtables.rs`)
 

@@ -842,9 +842,14 @@ impl Printer<'_> {
         {
             return None;
         }
-        let Expr::Op { op: op @ (Op::ZExt | Op::SExt), sub, args, .. } = ast.expr(x) else { return None };
+        // A signed operand next to an unsigned one of the same width: C converts it to the
+        // unsigned type, modulo, which is the value's bits.
+        let signed = want == Want::Z && self.repr(x) == Repr::S && matches!(self.repr(other), Repr::Z | Repr::P);
+        let Expr::Op { op: op @ (Op::ZExt | Op::SExt), sub, args, .. } = ast.expr(x) else {
+            return signed.then_some((x, Want::S));
+        };
         if !sub.lane().is_scalar() || matches!(self.repr(args[0]), Repr::F | Repr::P) {
-            return None;
+            return signed.then_some((x, Want::S));
         }
         // Next to a literal nothing converts the narrower operand to the comparison's type: its
         // value must be the extension's as a number, so a sign extension only in a signed
