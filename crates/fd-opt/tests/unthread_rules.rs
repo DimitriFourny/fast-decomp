@@ -23,6 +23,18 @@ fn equivalent(before: &Function, after: &Function) {
     if let Err(violations) = verify(after) {
         panic!("the result does not verify: {}\n{}", violations[0], canonical(after));
     }
+    // What random states may never reach: every block the entry reached, it still reaches.
+    let (mut old, mut new) = (Cfg::new(), Cfg::new());
+    old.compute(before);
+    new.compute(after);
+    for block in before.blocks() {
+        assert!(
+            !old.is_reachable(block) || new.is_reachable(block),
+            "{block} is no longer reached\n--- before\n{}--- after\n{}",
+            canonical(before),
+            canonical(after)
+        );
+    }
     let options = EquivOptions { runs: 64, ..EquivOptions::default() };
     if let Err(mismatch) = EquivChecker::new().check(before, after, &options) {
         panic!("{mismatch}\n--- before\n{}--- after\n{}", canonical(before), canonical(after));
@@ -211,6 +223,113 @@ b11:
   return [r0=v20]";
     let expected = text.replace("  store v1, v0\n  jump b4", "  store v1, v0\n  jump b3");
     rewrites(text, &expected);
+}
+
+/// Two tests of one variable, each with an edge into the same block `b3` (SQLite's
+/// `sqlite3SubqueryColumnTypes`: `m & 1` and `m & 2` both set the BLOB affinity). Each edge can be
+/// sent to the other test, with a constant for `m` that makes that test take its own edge into
+/// `b3`. Both redirects at once send each edge to the other test: an endless cycle, and `b3` is
+/// no longer reached. One of the two is kept.
+const TWO_TESTS: &str = "
+b0:
+  v0:64 = entryreg r0
+  v1:64 = entryreg r1
+  v2:64 = const 0
+  v3:1 = eq v1, v2
+  branch v3, b1(v0), b2(v0)
+b1(v10:64):
+  v11:64 = const 2
+  v12:64 = and v10, v11
+  v13:1 = eq v12, v2
+  branch v13, b5, b3
+b2(v20:64):
+  v21:64 = const 1
+  v22:64 = and v20, v21
+  v23:1 = ne v22, v2
+  branch v23, b3, b6
+b3:
+  store v1, v0
+  jump b10(v0)
+b5:
+  jump b10(v1)
+b6:
+  store v0, v1
+  jump b10(v2)
+b10(v30:64):
+  store v30, v1
+  v31:64 = const 1
+  v32:64 = add v30, v31
+  v33:1 = ult v32, v1
+  branch v33, b10(v32), b11
+b11:
+  return [r0=v30]";
+
+#[test]
+fn two_edges_into_one_block_through_two_tests_are_not_sent_to_each_other() {
+    // Edge order decides: the edge of `b1` goes to `b2` with `m = 1`, the edge of `b2` stays.
+    let expected = TWO_TESTS.replace(
+        "  v13:1 = eq v12, v2\n  branch v13, b5, b3",
+        "  v13:1 = eq v12, v2\n  v40:64 = const 1\n  branch v13, b5, b2(v40)",
+    );
+    rewrites(TWO_TESTS, &expected);
+    structured(TWO_TESTS);
+}
+
+/// Two edges sent to one test `b4` (`p == 0`), from Godot's `0x141cef750`: `b12`'s edge into `b5`
+/// with `p = 1`, `b9`'s edge into `b10` with `p = 0`. With the first applied, `b5` is entered
+/// from `b4` alone, so at the end of `b9` it is known that `b4`'s branch last went to `b5`. That
+/// fact is about the earlier run of `b4`: the redirected edge runs `b4` again with `p = 0`, which
+/// goes to `b10`. Proving the second redirect on the graph with the first applied must compute
+/// the test anew, not take the fact (which refused it).
+const SAME_TEST: &str = "
+b0:
+  v0:64 = entryreg r0
+  v1:64 = entryreg r1
+  v2:64 = const 0
+  v3:64 = const 1
+  jump b3(v0)
+b3(v10:64):
+  v11:1 = ult v10, v1
+  branch v11, b12(v10, v10), b4(v10, v10)
+b4(v20:64, v22:64):
+  v21:1 = eq v20, v2
+  branch v21, b10(v22), b5(v22)
+b5(v30:64):
+  store v1, v30
+  v31:64 = load v1
+  v32:1 = ult v31, v0
+  branch v32, b6, b9(v30)
+b6:
+  store v0, v1
+  jump b9(v1)
+b9(v40:64):
+  v41:1 = ult v40, v0
+  branch v41, b13, b10(v40)
+b10(v50:64):
+  store v50, v0
+  v51:64 = add v50, v3
+  v52:1 = ult v51, v1
+  branch v52, b30(v51), b11(v51)
+b11(v60:64):
+  v61:64 = load v60
+  v62:1 = eq v61, v2
+  branch v62, b4(v61, v60), b12(v61, v60)
+b12(v70:64, v72:64):
+  v71:1 = eq v70, v2
+  branch v71, b5(v72), b13
+b13:
+  store v0, v0
+  jump b30(v2)
+b30(v80:64):
+  return [r0=v80]";
+
+#[test]
+fn a_redirect_is_proven_on_the_test_run_anew() {
+    let before = function(SAME_TEST);
+    let mut after = before.clone();
+    let stats = unthread(&mut after, &mut UnthreadScratch::new());
+    assert_eq!((stats.redirected, stats.refused), (2, 0), "{stats:?}\n{}", canonical(&after));
+    equivalent(&before, &after);
 }
 
 #[test]

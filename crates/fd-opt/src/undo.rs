@@ -66,9 +66,20 @@ impl UndoLog {
         self.edits.push(Edit::Block(block));
     }
 
+    /// A point of the log [`UndoLog::undo_to`] can go back to.
+    pub(crate) fn mark(&self) -> usize {
+        self.edits.len()
+    }
+
     /// Takes every logged edit back, last first.
     pub(crate) fn undo(&mut self, func: &mut Function) {
-        while let Some(edit) = self.edits.pop() {
+        self.undo_to(func, 0);
+    }
+
+    /// Takes the edits logged since `mark` back, last first.
+    pub(crate) fn undo_to(&mut self, func: &mut Function, mark: usize) {
+        while self.edits.len() > mark {
+            let Some(edit) = self.edits.pop() else { break };
             match edit {
                 Edit::Edge { edge, target, start, len } => {
                     func.set_edge_target(edge, target);
@@ -78,6 +89,7 @@ impl UndoLog {
                     for i in start..start + len {
                         func.edge_push_arg(edge, self.args[i as usize]);
                     }
+                    self.args.truncate(start as usize);
                 }
                 Edit::Operand { inst, position, value } => func.args_mut(inst)[position as usize] = value,
                 Edit::Created(inst) => func.remove(inst),
@@ -91,7 +103,6 @@ impl UndoLog {
                 Edit::Block(block) => func.remove_block(block),
             }
         }
-        self.args.clear();
     }
 
     /// Keeps the edits: instructions taken out of a block and not placed elsewhere become
