@@ -40,6 +40,9 @@ pub(crate) struct PresentScratch {
     use_count: Vec<u32>,
     /// `InterfaceContext::extra_params` of the function being presented.
     own_extra: u16,
+    /// The registers the function set since the previous call, at the call being presented
+    /// (`InterfaceContext::set_regs`).
+    set_here: RegSet,
 }
 
 /// Bits of a register parameter used through `trunc`/`extract` only.
@@ -602,6 +605,10 @@ fn call_args(
         _ => None,
     };
     let callee = presented.map_or(callee, |s| Callee::Summary(s, Evidence::Proven));
+    s.set_here = ctx
+        .set_regs
+        .binary_search_by_key(&func.inst_va(inst), |e| e.0)
+        .map_or(RegSet::EMPTY, |i| ctx.set_regs[i].1);
     let first = out.args.len() as u32;
     let call_frame = if tail { None } else { call_frame_of(frame, &s.call_index, inst) };
     let call_sp = call_frame.and_then(|c| c.sp);
@@ -1054,10 +1061,14 @@ fn prefix(
     // clang), the text's check takes this list back to the argument registers
     // (`fd_emit::check_likely_lowered`).
     let use_count = &s.use_count;
+    let set_here = s.set_here;
     let prepared = |reg: RegId, walk: &mut Walk| match snapshot_value(func, inst, reg) {
         Some(v) => {
             passed_on(v, reg)
-                || if !knob("strict_prefix") {
+                || if knob("regform") {
+                    !unprepared(func, cfg, v, reg, untouched, walk)
+                        && set_here.contains(reg)
+                } else if !knob("strict_prefix") {
                     !unprepared(func, cfg, v, reg, untouched, walk)
                 } else {
                     set_by_caller(func, cfg, inst, v, reg, untouched, use_count, walk)

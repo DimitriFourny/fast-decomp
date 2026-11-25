@@ -603,6 +603,13 @@ impl Session {
             // The functions whose calls inside their own component print other arguments once
             // their callees' parameters are known.
             let presented_reruns = demand::presented_reruns(&schedule, &summaries, &all, &extra_params);
+            if std::env::var("FD_DEBUG_RERUNS").is_ok() {
+                for f in 0..n {
+                    if presented_reruns[f] {
+                        eprintln!("presented-rerun {} {} ns {}", self.program().function(FuncId::from_u32(f as u32)).entry(), durations[f].load(Ordering::Relaxed), self.names().function(FuncId::from_u32(f as u32)));
+                    }
+                }
+            }
             // The callers of a function that gained passed-on parameters print them: their
             // second texts see its summary with those parameters, and each is processed again.
             gained_summaries = (0..n)

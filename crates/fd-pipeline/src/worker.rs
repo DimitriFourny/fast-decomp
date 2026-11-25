@@ -210,6 +210,10 @@ pub struct Worker {
     decl: crate::typedecl::DeclScratch,
     uses: Vec<(Va, [Use; 2], [u16; 2])>,
     guesses: Vec<Guess>,
+    /// Per call of the lifted function, the registers it set since the previous call
+    /// (`fd_analysis::interface::set_since_call`), and that function's scratch.
+    set_regs: Vec<(Va, RegSet)>,
+    set_scratch: Vec<RegSet>,
     demand_sensitive: Option<u8>,
     /// The analysis ran on the current function (its `facts` describe it).
     analyzed: bool,
@@ -315,6 +319,8 @@ impl Worker {
             decl: Default::default(),
             uses: Vec::new(),
             guesses: Vec::new(),
+            set_regs: Vec::new(),
+            set_scratch: Vec::new(),
             demand_sensitive: None,
             analyzed: false,
             cfg: Cfg::new(),
@@ -842,6 +848,7 @@ impl Worker {
         let buffers = std::mem::take(&mut self.resolver);
         let virtual_args = std::mem::take(&mut self.virtual_args);
         let flow_values = std::mem::take(&mut self.flow_values);
+        let set_regs = std::mem::take(&mut self.set_regs);
         let resolver =
             Resolver::new(session.program(), session.abi(), &session.imports, callees, component, &buffers);
         let facts = session.analysis_facts();
@@ -865,6 +872,7 @@ impl Worker {
                 result_demand: demand.result,
                 extra_params: demand.extra_params,
                 virtual_args: &virtual_args,
+                set_regs: &set_regs,
             },
             types: TypeContext {
                 facts: Some(&resolver),
@@ -953,6 +961,7 @@ impl Worker {
         self.resolver = buffers;
         self.virtual_args = virtual_args;
         self.flow_values = flow_values;
+        self.set_regs = set_regs;
         (summary, well_formed)
     }
 
@@ -1353,6 +1362,8 @@ impl Worker {
         self.stats.lift =
             fd_x86::lift_with(&self.graph, &code, session.abi(), &options, &mut self.func, &mut self.lift);
         self.written = written_registers(&self.func);
+        self.cfg.compute(&self.func);
+        fd_analysis::interface::set_since_call(&self.func, &self.cfg, &mut self.set_scratch, &mut self.set_regs);
         self.diagnostics.extend(self.lift.diagnostics.iter().cloned());
     }
 

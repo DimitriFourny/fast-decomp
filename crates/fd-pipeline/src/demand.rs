@@ -377,7 +377,11 @@ pub(crate) fn presented_reruns(
                     return false;
                 };
                 let present = callee.params.present | extra.get(g.index()).copied().unwrap_or(0);
-                knob("rerun_all") || printed != present || stack != callee.params.stack_slots
+                let d = knob("rerun_all") || printed != present || stack != callee.params.stack_slots;
+                if d && std::env::var("FD_DEBUG_RERUNS").is_ok() {
+                    eprintln!("guess-differs f={} g={} printed={:#x} present={:#x} extra={:#x} stack={} {}", f, g.index(), printed, present, callee.params.extra, stack, callee.params.stack_slots);
+                }
+                d
             })
         })
         .collect()

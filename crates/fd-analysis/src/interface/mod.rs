@@ -376,6 +376,9 @@ pub struct InterfaceContext<'a> {
     /// the program supplies it): `likely` parameters (INTERFACE.md section 3, "Passed-on
     /// parameters").
     pub extra_params: u16,
+    /// Per call (by address, sorted): the registers the function wrote since the previous call
+    /// ([`set_since_call`] on the register form); empty when not known.
+    pub set_regs: &'a [(Va, RegSet)],
     /// Run [`check_summary`] on the function as the summary describes it (after the call
     /// snapshots are narrowed, before the returns are); the result is `Interface::check`.
     pub verify: bool,
@@ -402,6 +405,70 @@ pub fn written_registers(func: &Function) -> RegSet {
         }
     }
     set
+}
+
+/// Per call, tail call and unknown effect of a register-form function (by address, sorted):
+/// the registers some instruction wrote since the previous call or unknown effect, on every path
+/// to it (from the entry: since the function started). Evidence that the function set a register
+/// for the call, which the SSA form no longer shows (a copy `mov rdx, rbx` is no instruction
+/// there). `in_sets`: scratch, one set per block.
+pub fn set_since_call(func: &Function, cfg: &fd_ir::Cfg, in_sets: &mut Vec<RegSet>, out: &mut Vec<(Va, RegSet)>) {
+    out.clear();
+    let full = {
+        let mut all = RegSet::EMPTY;
+        for i in 0..func.isa().regs.len().min(RegSet::CAPACITY) {
+            all.insert(fd_ir::RegId(i as u16));
+        }
+        all
+    };
+    in_sets.clear();
+    in_sets.resize(func.num_blocks(), full);
+    if let Some(slot) = in_sets.get_mut(func.entry().index()) {
+        *slot = RegSet::EMPTY;
+    }
+    let transfer = |block: fd_ir::Block, mut set: RegSet, out: Option<&mut Vec<(Va, RegSet)>>| {
+        let mut out = out;
+        for inst in func.block_insts(block) {
+            let data = func.inst(inst);
+            match data.op {
+                fd_ir::Op::SetReg => {
+                    set.insert(data.reg());
+                }
+                fd_ir::Op::Call | fd_ir::Op::Unknown | fd_ir::Op::TailCall => {
+                    if let Some(out) = out.as_deref_mut() {
+                        out.push((func.inst_va(inst), set));
+                    }
+                    set = RegSet::EMPTY;
+                }
+                _ => {}
+            }
+        }
+        set
+    };
+    // A must-dataflow: the sets only shrink from "every register".
+    for _ in 0..64 {
+        let mut changed = false;
+        for &block in cfg.rpo() {
+            let set = transfer(block, in_sets[block.index()], None);
+            for edge in func.block_succs(block) {
+                let target = func.edge_target(edge);
+                if let Some(slot) = in_sets.get_mut(target.index()) {
+                    let met = slot.intersection(set);
+                    if met != *slot {
+                        *slot = met;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    for &block in cfg.rpo() {
+        transfer(block, in_sets[block.index()], Some(out));
+    }
+    out.sort_by_key(|e| e.0);
 }
 
 /// One parameter of the function.
