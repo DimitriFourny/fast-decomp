@@ -315,11 +315,12 @@ cache of the text written, in parentheses the anonymous memory:
 
 In 30 functions read against their source, Ghidra printed 9 wrong statements (all missing call
 arguments), fast-decomp's current text none (its first measurement had 6, [since
-fixed](docs/BENCHMARK.md#defects-this-benchmark-found-in-fast-decomp)). A model reviewer shown
-both texts under neutral labels preferred fast-decomp's in 15 of 20 fresh functions, Ghidra's in
-3, and found 22 wrong statements in Ghidra's, none in fast-decomp's; its first review, before an
-un-threading fix and three readability packages, preferred Ghidra's in 10 of 14 ([small
-samples](docs/BENCHMARK.md#independent-reviews)). Ghidra is ahead elsewhere: fewer tokens, fewer
+fixed](docs/BENCHMARK.md#defects-this-benchmark-found-in-fast-decomp)). Model reviewers shown
+both texts under neutral labels: before an un-threading fix and three readability packages they
+preferred Ghidra's text in 10 of 14 functions; on the same 14 afterwards, fast-decomp's in 5,
+Ghidra's in 4, neither in 5; on 20 fresh functions, fast-decomp's in 15 and Ghidra's in 3, with
+22 wrong statements in Ghidra's text and none in fast-decomp's ([small samples, one
+reviewer each](docs/BENCHMARK.md#independent-reviews)). Ghidra is ahead elsewhere: fewer tokens, fewer
 lines and `goto`s on some inputs, fewer values for `void` functions, library functions named by
 their bytes, many architectures. Not measured: readability judged by people.
 
