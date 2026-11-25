@@ -667,6 +667,42 @@ No function's signature disagrees with its returns (`value_sig_void_body`, `void
 its casts (`(uint64_t)((int64_t)(int32_t)i * 24)`), unnamed globals (`&g_…`), `sub_…` names of
 stripped images, `__unset` arguments of guessed lists, pointer fields declared as integers.
 
+### Expressions, variables and types
+
+`scripts/expr_noise.py BINARY EXPORT.c` counts, over the function texts of a single-file export
+(declarations and bodies), the casts by class (`access`: the type of a memory access; `width`,
+`sign`, `ptr-int`, `ptr-ptr`, `float`, `same`: from the declared type of the operand;
+`expr`: an operand whose type the text does not declare), vector helpers, 128-bit variables and
+parameters, `as_f64`/`as_u64`…, image addresses printed as numbers, `(void)` statements,
+declared variables, lines and C tokens. Before (`main` at 4020128) and after the rules of this
+page's sections 2 to 6 that print C's own conversions, byte arithmetic on pointers, `ptr_u`,
+split stores, scalar shuffles (OPT.md), image addresses (DATA.md), the untyped-pointer vote and
+code parameters:
+
+| Counter | stripped `sqlite-gcc-O2` | stripped `lua-gcc-O2` | `sqlite-pe-O2.exe` |
+| --- | --- | --- | --- |
+| C tokens | 1,439,038 → 1,318,963 (-8.3 %) | 247,695 → 231,564 (-6.5 %) | 2,030,961 → 1,887,851 (-7.0 %) |
+| casts | 90,907 → 61,509 (-32.3 %) | 12,606 → 8,641 (-31.5 %) | 112,682 → 76,777 (-31.9 %) |
+| casts other than memory access types | 60,863 → 31,371 (-48 %) | 9,714 → 5,744 (-41 %) | 78,938 → 42,992 (-46 %) |
+| `ptr-int` / `width` / `expr` casts | 13,520 / 7,504 / 36,605 → 5,581 / 4,782 / 17,092 | 1,622 / 1,530 / 5,857 → 866 / 1,052 / 3,192 | 16,919 / 11,554 / 46,429 → 7,609 / 7,718 / 22,831 |
+| vector helpers (`v_shuffle…`) | 193 (164) → 54 (25) | 50 (36) → 29 (15) | 1,611 (863) → 1,501 (753) |
+| `uint128_t` variables / parameters | 670 / 7 → 626 / 7 | 189 / 5 → 168 / 5 | 2,984 / 133 → 2,989 / 124 |
+| image addresses as numbers (decimal) | 80 (4) → 18 (0) | 14 (0) → 0 | 84 (5) → 4 (1) |
+| `(void)(…);` statements | 23 → 0 | 6 → 0 | 9 → 0 |
+| declared variables | 24,768 → 24,555 | 5,023 → 4,947 | 34,745 → 34,635 |
+| median tokens per function | 279 → 259.5 | 149.5 → 143.5 | 323 → 306 |
+
+What is left, by class: the types of memory accesses (`*(uint64_u *)p`, half of the casts: an
+access the structures do not name); pointer fields read into pointer variables (`(void
+*)a2->f0x10_64`: fields are declared as integers, TYPES.md section 4; about 4,000 casts on
+SQLite); signed readings of unsigned values (`(int32_t)a1->f0x20_32 > 0`), which carry
+information; truncations of call results (`(uint32_t)sub_b0170(..) != 0`: the caller does not
+know the callee's declared width); real vector code (byte and word shuffles, lane arithmetic);
+`double`s in vector registers that also reach a call or a return snapshot (TYPES.md); 128-bit
+constants made of two pointers (DATA.md); register parameters saved to a frame slot in a
+function whose frame has an escaping address (`local_60 = a4;`: under premise P8(c) the slot
+stays memory, STACK.md section 3).
+
 ## 9. Limits
 
 - Throughput is below the 3 M IR instructions/s target for lowering + printing: printing the raw
