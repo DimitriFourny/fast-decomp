@@ -221,7 +221,7 @@ pub fn unthread_structured(
         dom.compute(func, cfg);
         structure(func, cfg, dom, regions, st);
         let metrics = Metrics::of(func, regions);
-        (metrics.c_gotos(), metrics.labels, func.num_live_insts() + metrics.copied_insts as usize)
+        (metrics.c_gotos(), metrics.labels, printed_size(func) + metrics.copied_insts as usize)
     };
     scratch.split.copied.clear();
     scratch.split.copy_ranges.clear();
@@ -332,6 +332,14 @@ pub fn unthread_structured(
         dom.compute(func, cfg);
     }
     stats
+}
+
+/// The instructions of `func` that print something: not its parameters, not its jumps.
+fn printed_size(func: &Function) -> usize {
+    func.blocks()
+        .flat_map(|block| func.block_insts(block))
+        .filter(|&inst| !matches!(func.op(inst), Op::Param | Op::Jump))
+        .count()
 }
 
 /// Whether two blocks of `func` end in branches to the same two blocks (the candidates of
