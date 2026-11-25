@@ -178,6 +178,20 @@ impl Printer<'_> {
                 accessed(reprs, addr);
             }
         }
+        // Where a pointer sum may be: children first, as above.
+        let has_pointer = &mut self.s.has_pointer;
+        has_pointer.clear();
+        has_pointer.reserve(ast.exprs.len());
+        for (index, node) in ast.exprs.iter().enumerate() {
+            let here = reprs.get(index) == Some(&Repr::P)
+                || match node.expr {
+                    Expr::Op { op: Op::Add | Op::Sub, sub, args, .. } if sub.lane().is_scalar() => args[..2]
+                        .iter()
+                        .any(|&arg| arg.is_some() && has_pointer.get(arg.index()) == Some(&true)),
+                    _ => false,
+                };
+            has_pointer.push(here);
+        }
     }
 
     #[inline]
@@ -368,6 +382,9 @@ impl Printer<'_> {
     /// offset into the object). Where a pointer is wanted it prints as byte arithmetic on the
     /// pointer, `p + x` (GNU C: arithmetic on a `void *` counts bytes) or `(void *)p + x`.
     pub(crate) fn pointer_sum(&self, id: ExprId) -> Option<(ExprId, ExprId)> {
+        if self.s.has_pointer.get(id.index()) != Some(&true) {
+            return None;
+        }
         let node = self.ast.exprs[id];
         let Expr::Op { op: op @ (Op::Add | Op::Sub), sub, args, .. } = node.expr else { return None };
         if !sub.lane().is_scalar() || node.ty.bits() != 64 {

@@ -435,7 +435,9 @@ impl Lower<'_, '_> {
                     _ => false,
                 }
         };
-        if !ast.inputs.iter().any(|&var| candidate(&ast.vars[var])) {
+        let called_variable =
+            ast.effects.iter().any(|e| e.target.is_some() && matches!(ast.expr(e.target), Expr::Var(_)));
+        if !called_variable || !ast.inputs.iter().any(|&var| candidate(&ast.vars[var])) {
             return;
         }
         // Per variable: its uses, and how many of them are call targets or null tests.

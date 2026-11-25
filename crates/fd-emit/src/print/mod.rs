@@ -38,6 +38,8 @@ impl PrintScratch {
 #[derive(Default)]
 pub(crate) struct Tables {
     reprs: Vec<Repr>,
+    /// Per expression: a pointer is among its 64-bit sums (`Printer::pointer_sum` can hold).
+    has_pointer: Vec<bool>,
     /// Per variable: 0 until it is first printed, then its `v` number, or `NAMED`.
     number: Vec<u32>,
     /// Suffix that makes a fact name unique, per variable (0: none).
