@@ -146,20 +146,15 @@ impl Lower<'_, '_> {
             {
                 continue;
             }
-            let mut slot = None;
-            let mut other = false;
+            // `v` once in all operands, inside pure operations (`zext(v)` for a narrow variable).
+            let reads: u32 = ast.effect_args(&effect).iter().map(|arg| var_reads(ast, arg.value, var)).sum();
             let start = effect.args.start as usize;
-            for (index, arg) in ast.effect_args(&effect).iter().enumerate() {
-                if matches!(ast.expr(arg.value), Expr::Var(v) if v == var)
-                    && ast.ty(arg.value) == ast.ty(value)
-                {
-                    other |= slot.replace(start + index).is_some();
-                } else {
-                    other |= reads_var(ast, arg.value, var);
-                }
-            }
-            if let (Some(slot), false) = (slot, other) {
-                ast.args[slot].value = value;
+            let slot =
+                (0..effect.args.len as usize).find(|&i| var_reads(ast, ast.args[start + i].value, var) == 1);
+            if let (1, Some(slot)) = (reads, slot)
+                && let Some(new) = replace_var(ast, ast.args[start + slot].value, var, value)
+            {
+                ast.args[start + slot].value = new;
                 fused.push(id);
             }
         }
@@ -547,6 +542,51 @@ fn produces_float(op: Op) -> bool {
             | Op::SIToF
             | Op::UIToF
     )
+}
+
+/// How often `expr` reads `var` (a read inside an operand block's assignments or a call counts
+/// as two: such an expression is not rebuilt).
+fn var_reads(ast: &crate::Ast, expr: crate::ExprId, var: VarId) -> u32 {
+    if expr.is_none() {
+        return 0;
+    }
+    match ast.expr(expr) {
+        Expr::Var(v) => u32::from(v == var),
+        Expr::Op { op, args, .. } => {
+            args[..crate::ast::op_arity(op).min(3)].iter().map(|&a| var_reads(ast, a, var)).sum()
+        }
+        Expr::Load(a) | Expr::Not(a) => var_reads(ast, a, var),
+        Expr::And(a, b) | Expr::Or(a, b) => var_reads(ast, a, var) + var_reads(ast, b, var),
+        _ => 2 * u32::from(reads_var(ast, expr, var)),
+    }
+}
+
+/// `expr` with its one read of `var` replaced by `value` (of the same type), the nodes on the way
+/// rebuilt; `None` when the read is not reached through operations, loads and logical operators.
+fn replace_var(
+    ast: &mut crate::Ast,
+    expr: crate::ExprId,
+    var: VarId,
+    value: crate::ExprId,
+) -> Option<crate::ExprId> {
+    let ty = ast.ty(expr);
+    match ast.expr(expr) {
+        Expr::Var(v) if v == var => (ast.ty(value) == ty).then_some(value),
+        Expr::Op { op, sub, aux, mut args } => {
+            let index = (0..crate::ast::op_arity(op).min(3)).find(|&i| var_reads(ast, args[i], var) > 0)?;
+            args[index] = replace_var(ast, args[index], var, value)?;
+            Some(ast.push_expr(ty, Expr::Op { op, sub, aux, args }))
+        }
+        Expr::Load(a) => {
+            let a = replace_var(ast, a, var, value)?;
+            Some(ast.push_expr(ty, Expr::Load(a)))
+        }
+        Expr::Not(a) => {
+            let a = replace_var(ast, a, var, value)?;
+            Some(ast.push_expr(ty, Expr::Not(a)))
+        }
+        _ => None,
+    }
 }
 
 /// Whether `expr` reads `var`.
