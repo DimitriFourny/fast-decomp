@@ -1104,9 +1104,9 @@ impl Printer<'_> {
         self.out.push(';');
     }
 
-    /// A store of a value whose two halves the text has separately (a `concat` of two halves, a
-    /// zero extension of the low half, a 128-bit constant that is not zero) prints as two stores, the low
-    /// half at the address and the high half after it (`*(uint64_u *)(v1 + 224) = 1624;
+    /// A store of a value whose two halves the text has separately (a `concat` of two halves; of
+    /// 128 bits, a zero extension of the low half or a constant that is not zero) prints as two
+    /// stores, the low half at the address and the high half after it (`*(uint64_u *)(v1 + 224) = 1624;
     /// *(uint64_u *)(v1 + 232) = 0;`, or two fields): the same bytes, written in one statement
     /// position. The address is computed from variables and constants only, so the first store
     /// cannot change it. A location the text names whole (a frame scalar, a field of that width)
@@ -1123,7 +1123,10 @@ impl Printer<'_> {
             Expr::Op { op: Op::Concat, sub, args, .. } if sub.lane().is_scalar() && scalar_with(args, 1) => {
                 (Half::Expr(args[1]), Half::Expr(args[0]))
             }
-            Expr::Op { op: Op::ZExt, sub, args, .. } if sub.lane().is_scalar() && scalar_with(args, 0) => {
+            // A 64-bit value zero-extended from 32 bits is one number (`*(uint64_u *)p = v1;`).
+            Expr::Op { op: Op::ZExt, sub, args, .. }
+                if bits == 128 && sub.lane().is_scalar() && scalar_with(args, 0) =>
+            {
                 (Half::Expr(args[0]), Half::Const(0))
             }
             // A 64-bit constant is one number (or an address).

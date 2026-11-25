@@ -80,8 +80,8 @@ Rules the printer follows:
   bytes)` / `store_w(p, v, bytes)`. A pointer loaded into a pointer variable or stored from a
   pointer value goes through `ptr_u` (`v1 = *(ptr_u *)a1;`, `*(ptr_u *)v2 = "text";`): C
   converts a `void *` to and from any pointer type, so neither side needs a cast. A store of a
-  value the text has as two halves (a `concat` of two halves, a zero-extended low half, a
-  128-bit constant other than 0) prints as two stores of the halves, low half first, when its
+  value the text has as two halves (a `concat` of two halves; of 128 bits, a zero-extended low
+  half or a constant other than 0) prints as two stores of the halves, low half first, when its
   address is computed from variables and constants only (`*(uint64_u *)(v1 + 224) = 1624;
   *(uint64_u *)(v1 + 232) = 0;`, or two fields): the same bytes, in one statement position (the
   AST keeps one store; the printer splits it, so the compiled-C tests are its check).
