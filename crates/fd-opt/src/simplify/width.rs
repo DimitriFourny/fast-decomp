@@ -15,6 +15,15 @@ use fd_ir::{Inst, InstData, Op, Sub, Ty};
 use super::known::mask;
 use super::{Keep, Rewrite, Simplifier};
 
+/// What one lane of a shuffle's operand holds (see [`Simplifier::shuffle`]).
+#[derive(Clone, Copy)]
+enum LaneValue {
+    Zero,
+    Const(u64),
+    /// Bits `lo..` of a scalar of at most 64 bits.
+    Slice(Inst, u32),
+}
+
 impl Simplifier<'_> {
     pub(super) fn width(&mut self, inst: Inst, data: &InstData) -> Rewrite {
         if !data.lane().is_scalar() {
@@ -302,6 +311,109 @@ impl Simplifier<'_> {
             return Self::bin(Op::Concat, ty, part, low);
         }
         Keep
+    }
+
+    /// A shuffle of 32- or 64-bit lanes of 128-bit values whose lanes are all slices of scalars
+    /// or constants (operands that are `zext`s of scalars, `concat`s of them, constants) moves
+    /// scalars: the result is the `concat` of those slices, lane by lane (`movd`, `movq` and
+    /// `punpckldq` building `b:a` from two `int`s, `punpcklqdq` two pointers for one 16-byte
+    /// store). A lane of a real vector value stays a shuffle.
+    pub(super) fn shuffle(&mut self, inst: Inst, data: &InstData) -> Rewrite {
+        let lane = data.lane().bits();
+        if !matches!(lane, 32 | 64) || data.ty.bits() != 128 {
+            return Keep;
+        }
+        let count = (128 / lane) as usize;
+        let table = self.func.shuffle_table(inst);
+        if table.len() != count {
+            return Keep;
+        }
+        let mut entries = [0u8; 4];
+        entries[..count].copy_from_slice(table);
+        let args = self.func.args(inst);
+        let (a, b) = (args[0], args[1]);
+        let mut lanes = [LaneValue::Zero; 4];
+        for (slot, &entry) in lanes.iter_mut().zip(&entries[..count]) {
+            let entry = usize::from(entry);
+            if entry >= 2 * count {
+                continue;
+            }
+            let operand = if entry < count { a } else { b };
+            let Some(value) = self.lane_value(operand, (entry % count) as u32 * lane, lane) else {
+                return Keep;
+            };
+            *slot = value;
+        }
+        let lane_ty = Ty::bits_of(lane);
+        let mut acc = None;
+        for (index, &value) in lanes[..count].iter().enumerate() {
+            let piece = match value {
+                LaneValue::Zero => self.make_const(inst, lane_ty, 0),
+                LaneValue::Const(c) => self.make_const(inst, lane_ty, c),
+                LaneValue::Slice(source, 0) if self.bits(source) == lane => source,
+                LaneValue::Slice(source, 0) => {
+                    self.make(inst, InstData::unary(Op::Trunc, Sub::NONE, lane_ty, source, 0))
+                }
+                LaneValue::Slice(source, lo) => {
+                    self.make(inst, InstData::unary(Op::Extract, Sub::NONE, lane_ty, source, lo))
+                }
+            };
+            let width = (index as u32 + 1) * lane;
+            acc = Some(match acc {
+                None => piece,
+                Some(low) if index + 1 == count => return Self::bin(Op::Concat, data.ty, piece, low),
+                Some(low) => self
+                    .make(inst, InstData::binary(Op::Concat, Sub::NONE, Ty::bits_of(width), piece, low, 0)),
+            });
+        }
+        Keep
+    }
+
+    /// Bits `lo..lo + w` of `value` (`w` at most 64) as a slice of a scalar or a constant, looked
+    /// up through `zext` and `concat`.
+    fn lane_value(&self, mut value: Inst, mut lo: u32, w: u32) -> Option<LaneValue> {
+        for _ in 0..8 {
+            let data = self.func.inst(value);
+            match data.op {
+                Op::Const | Op::ConstWide => {
+                    let bits = self.func.const_value(value)?.extract(lo, Ty::bits_of(w));
+                    return Some(LaneValue::Const(bits.to_u64()?));
+                }
+                _ if !data.lane().is_scalar() => return None,
+                Op::ZExt => {
+                    let source = self.func.args(value)[0];
+                    let inner = self.bits(source);
+                    if lo >= inner {
+                        return Some(LaneValue::Zero);
+                    }
+                    if lo + w > inner {
+                        return None;
+                    }
+                    if inner <= 64 {
+                        return Some(LaneValue::Slice(source, lo));
+                    }
+                    value = source;
+                }
+                Op::Concat => {
+                    let args = self.func.args(value);
+                    let (high, low) = (args[0], args[1]);
+                    let split = self.bits(low);
+                    if lo + w <= split {
+                        value = low;
+                    } else if lo >= split {
+                        lo -= split;
+                        value = high;
+                    } else {
+                        return None;
+                    }
+                }
+                _ if self.bits(value) <= 64 && lo + w <= self.bits(value) => {
+                    return Some(LaneValue::Slice(value, lo));
+                }
+                _ => return None,
+            }
+        }
+        None
     }
 
     fn concat(&mut self, inst: Inst, data: &InstData, high: Inst) -> Rewrite {

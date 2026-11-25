@@ -51,6 +51,7 @@ impl Lower<'_, '_> {
             }
         }
         self.count_uses();
+        self.drop_repeated_traps();
         self.assign_classes();
         self.demanded_bits();
     }
@@ -337,6 +338,83 @@ impl Lower<'_, '_> {
                     }
                 }
                 _ => {}
+            }
+        }
+    }
+
+    /// A division whose value the text does not use is kept for its trap alone (`(void)(a % b);`).
+    /// When another division of the same operands and signedness stands in the same block with
+    /// no barrier between them (the quotient of the `div` that also gives the remainder), and the
+    /// text prints that one for its value or keeps it earlier, the text traps exactly when the
+    /// code does without this one: it is not emitted. Its reads of the operands are taken back.
+    fn drop_repeated_traps(&mut self) {
+        const WINDOW: usize = 8;
+        let func = self.func;
+        let family = |op: Op| match op {
+            Op::UDiv | Op::URem => Some(false),
+            Op::SDiv | Op::SRem => Some(true),
+            _ => None,
+        };
+        for &block in self.cfg.rpo() {
+            let mut window = [Inst::NONE; WINDOW];
+            let mut count = 0usize;
+            let mut cursor = func.first_inst(block);
+            while let Some(inst) = cursor {
+                cursor = func.next_inst(inst);
+                if is_barrier(self, inst) {
+                    count = 0;
+                    continue;
+                }
+                let data = func.inst(inst);
+                let Some(signed) = family(data.op).filter(|_| data.lane().is_scalar()) else { continue };
+                let trap_only = self.t.flags[inst] & NEEDED != 0 && self.t.uses[inst] == 0;
+                let args = func.args(inst);
+                let (a, b) = (args[0], args[1]);
+                let twin = |lower: &Self, other: Inst, earlier: bool| {
+                    let o = func.inst(other);
+                    family(o.op) == Some(signed)
+                        && o.lane().is_scalar()
+                        && func.args(other) == [a, b]
+                        && lower.t.flags[other] & NEEDED != 0
+                        && (lower.t.uses[other] > 0 || earlier)
+                };
+                let before = window[..count.min(WINDOW)].iter().any(|&other| twin(self, other, true));
+                let after = || {
+                    let mut next = func.next_inst(inst);
+                    for _ in 0..WINDOW {
+                        let Some(other) = next else { return false };
+                        if is_barrier(self, other) {
+                            return false;
+                        }
+                        if twin(self, other, false) {
+                            return true;
+                        }
+                        next = func.next_inst(other);
+                    }
+                    false
+                };
+                if trap_only && (before || after()) {
+                    self.t.flags[inst] &= !NEEDED;
+                    for value in [a, b] {
+                        self.t.uses[value] = self.t.uses[value].saturating_sub(1);
+                    }
+                    continue;
+                }
+                window[count % WINDOW] = inst;
+                count += 1;
+            }
+        }
+        // A value left with one reader: that reader is one of the divisions that stay.
+        for &block in self.cfg.rpo() {
+            for inst in func.block_insts(block) {
+                if self.t.flags[inst] & NEEDED == 0 || family(func.op(inst)).is_none() {
+                    continue;
+                }
+                for &value in func.args(inst) {
+                    if self.t.uses[value] == 1 && self.t.flags[self.t.user[value]] & NEEDED == 0 {
+                        self.t.user[value] = inst;
+                    }
+                }
             }
         }
     }

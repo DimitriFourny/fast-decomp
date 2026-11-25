@@ -422,14 +422,7 @@ impl Printer<'_> {
         let subtract = matches!(self.ast.expr(id), Expr::Op { op: Op::Sub, .. });
         let parens = needs_parens(ctx, P_ADD, Op::Nop);
         self.open(parens);
-        if self.pointer_sum(base).is_some() {
-            self.pointer_arith(base, void_only, Ctx::of(P_ADD, false));
-        } else if self.byte_pointer(base, void_only) {
-            self.natural(base, Ctx::of(P_ADD, false));
-        } else {
-            self.out.push_str("(void *)");
-            self.natural(base, Ctx::UNARY);
-        }
+        self.pointer_base(base, void_only);
         // `p + 0xff..f8` is `p - 8`.
         let mut symbol = if subtract { " - " } else { " + " };
         if let Expr::Const(imm) = self.ast.expr(offset)
@@ -448,6 +441,55 @@ impl Printer<'_> {
             self.expr(offset, want, Ctx::of(P_ADD, true));
         }
         self.close(parens);
+    }
+
+    /// The pointer of a [`pointer_sum`](Self::pointer_sum), as a pointer whose arithmetic counts
+    /// bytes, on the left of a `+`.
+    fn pointer_base(&mut self, base: ExprId, void_only: bool) {
+        if self.pointer_sum(base).is_some() {
+            self.pointer_arith(base, void_only, Ctx::of(P_ADD, false));
+        } else if self.byte_pointer(base, void_only) {
+            self.natural(base, Ctx::of(P_ADD, false));
+        } else {
+            self.out.push_str("(void *)");
+            if self.repr(base) == Repr::P {
+                self.natural(base, Ctx::UNARY);
+            } else {
+                self.expr(base, Want::Z, Ctx::UNARY);
+            }
+        }
+    }
+
+    /// `addr + extra` (`extra` > 0) as a byte pointer: `p + 232` for `p + 224`, `(void *)v3 + 8`.
+    pub(crate) fn pointer_arith_plus(&mut self, addr: ExprId, extra: u64) {
+        let ast = self.ast;
+        if let Expr::Op { op: Op::Add, args, .. } = ast.expr(addr)
+            && let Expr::Const(c) = ast.expr(args[1])
+            && self.pointer_sum(addr) == Some((args[0], args[1]))
+        {
+            self.pointer_base(args[0], false);
+            let total = (c as i64).wrapping_add(extra as i64);
+            self.out.push_str(if total < 0 { " - " } else { " + " });
+            return text::unsigned(self.out, total.unsigned_abs(), false);
+        }
+        self.pointer_base(addr, false);
+        self.out.push_str(" + ");
+        text::unsigned(self.out, extra, false);
+    }
+
+    /// The address of the frame location at `offset`, as a pointer operand.
+    pub(crate) fn frame_pointer(&mut self, offset: i64) {
+        self.frame_address(offset, Ctx::UNARY);
+    }
+
+    /// A constant that names an address (see [`is_symbol`]): its name.
+    pub(crate) fn natural_constant(&mut self, imm: u64) {
+        self.symbol(imm);
+    }
+
+    /// `var->field` for a field of `bits` bits at `offset` of the structure `var` points to.
+    pub(crate) fn field_at_offset(&mut self, var: crate::VarId, offset: u64, bits: u32) -> bool {
+        self.field(var, offset, bits, true)
     }
 
     /// `(void *)p + n` for an [`is_pointer_offset`](Self::is_pointer_offset) expression.
@@ -2036,7 +2078,7 @@ fn op_repr(op: Op, bits: u32, a: Repr, b: Repr, c: Repr) -> Repr {
 }
 
 /// Whether a constant of `bits` bits is an address the resolver names.
-fn is_symbol(input: &crate::EmitInput<'_>, imm: u64, bits: u32) -> bool {
+pub(crate) fn is_symbol(input: &crate::EmitInput<'_>, imm: u64, bits: u32) -> bool {
     let names = input.names;
     let va = Va(imm);
     bits == u32::from(input.func.isa().ptr_bits)

@@ -668,6 +668,7 @@ fn facts_and_names() {
         enums: &[],
         enum_inputs: &[],
         enum_fields: &[],
+        private_frame: &[],
     };
     let text = support::emit_with(WITH_FACTS, &facts, &TestNames, EmitOptions::default());
     assert_eq!(

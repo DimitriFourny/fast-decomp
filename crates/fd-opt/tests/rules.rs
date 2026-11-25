@@ -1770,3 +1770,41 @@ fn clobbered_values_of_one_register_merge() {
         "v0:64 = undef.clobber r1; v1:64 = undef.clobber r2; store v0, v0; store v0, v1; return []",
     );
 }
+
+/// A shuffle of lanes that are slices of scalars or constants is the `concat` of those slices.
+#[test]
+fn shuffles_of_scalars_become_concatenations() {
+    // movd xmm0, eax; movd xmm1, edx; punpckldq xmm0, xmm1; movq [rdi], xmm0
+    rule(
+        "v0:64 = entryreg r1; v1:32 = trunc v0; v2:64 = entryreg r2; v3:32 = trunc v2; \
+         v4:128 = zext v1; v5:128 = zext v3; v6:128 = shuffle.x32 v4, v5, [0, 4, 1, 5]; \
+         v7:64 = trunc v6; v8:64 = entryreg r3; store v8, v7; return []",
+        "v0:64 = entryreg r1; v1:32 = trunc v0; v2:64 = entryreg r2; v3:32 = trunc v2; \
+         v4:64 = concat v3, v1; v8:64 = entryreg r3; store v8, v4; return []",
+    );
+    // punpcklqdq of two pointers, stored as one 16-byte value.
+    rule(
+        "v0:64 = entryreg r1; v1:64 = entryreg r2; v2:128 = zext v0; v3:128 = zext v1; \
+         v4:128 = shuffle.x64 v2, v3, [0, 2]; v5:64 = entryreg r3; store v5, v4; return []",
+        "v0:64 = entryreg r1; v1:64 = entryreg r2; v4:128 = concat v1, v0; \
+         v5:64 = entryreg r3; store v5, v4; return []",
+    );
+    // Lanes of a constant and zero lanes.
+    rule(
+        "v0:64 = entryreg r1; v1:32 = trunc v0; v2:128 = zext v1; v3:128 = const 0x700000000; \
+         v4:128 = shuffle.x32 v2, v3, [5, 0, z, z]; return [v0=v4]",
+        "v0:64 = entryreg r1; v1:32 = trunc v0; v2:32 = const 7; v3:64 = concat v1, v2; \
+         v4:128 = zext v3; return [v0=v4]",
+    );
+}
+
+/// A lane of a real vector value keeps the shuffle.
+#[test]
+fn shuffles_of_vectors_stay() {
+    kept("v0:128 = entryreg v1; v1:128 = shuffle.x32 v0, v0, [1, 0, 2, 3]; return [v0=v1]");
+    // 16-bit lanes are not scalarised.
+    kept(
+        "v0:64 = entryreg r1; v1:16 = trunc v0; v2:128 = zext v1; \
+         v3:128 = shuffle.x16 v2, v2, [0, 0, 0, 0, 0, 0, 0, 0]; return [v0=v3]",
+    );
+}

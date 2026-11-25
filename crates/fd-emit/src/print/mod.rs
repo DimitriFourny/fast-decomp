@@ -878,7 +878,7 @@ impl Printer<'_> {
                 self.assign(var, value);
                 self.out.push(';');
             }
-            Stmt::Store { addr, value } => self.store(addr, value),
+            Stmt::Store { addr, value } => self.store(addr, value, node.va),
             Stmt::Effect(effect) => self.effect_stmt(&ast.effects[effect]),
             Stmt::Exit(effect) => self.exit(&ast.effects[effect]),
             Stmt::Intrinsic { id: intrinsic, args, outs } => {
@@ -1024,9 +1024,12 @@ impl Printer<'_> {
         self.end(node.va);
     }
 
-    fn store(&mut self, addr: crate::ExprId, value: crate::ExprId) {
+    fn store(&mut self, addr: crate::ExprId, value: crate::ExprId, va: Va) {
         let bits = self.ast.ty(value).bits();
         let float = self.s.reprs.get(value.index()) == Some(&Repr::F) && matches!(bits, 32 | 64);
+        if self.split_store(addr, value, va) {
+            return;
+        }
         if !matches!(bits, 8 | 16 | 32 | 64 | 128 | 256 | 512) {
             // No C type has this size: the helper writes exactly `bits / 8` bytes.
             self.out.push_str("store_w(");
@@ -1087,6 +1090,129 @@ impl Printer<'_> {
             self.expr(value, Want::Int, Ctx::NONE);
         }
         self.out.push(';');
+    }
+
+    /// A store of a value whose two halves the text has separately (a `concat` of two halves, a
+    /// zero extension of the low half, a 128-bit constant that is not zero) prints as two stores, the low
+    /// half at the address and the high half after it (`*(uint64_u *)(v1 + 224) = 1624;
+    /// *(uint64_u *)(v1 + 232) = 0;`, or two fields): the same bytes, written in one statement
+    /// position. The address is computed from variables and constants only, so the first store
+    /// cannot change it. A location the text names whole (a frame scalar, a field of that width)
+    /// keeps one store.
+    fn split_store(&mut self, addr: ExprId, value: ExprId, va: Va) -> bool {
+        let ast = self.ast;
+        let bits = ast.ty(value).bits();
+        if !matches!(bits, 64 | 128) || self.place(addr, bits, false) || !self.repeatable(addr, 4) {
+            return false;
+        }
+        let half = bits / 2;
+        let scalar_with = |args: [ExprId; 3], index: usize| ast.ty(args[index]).bits() == half;
+        let (low, high) = match ast.expr(value) {
+            Expr::Op { op: Op::Concat, sub, args, .. } if sub.lane().is_scalar() && scalar_with(args, 1) => {
+                (Half::Expr(args[1]), Half::Expr(args[0]))
+            }
+            Expr::Op { op: Op::ZExt, sub, args, .. } if sub.lane().is_scalar() && scalar_with(args, 0) => {
+                (Half::Expr(args[0]), Half::Const(0))
+            }
+            // A 64-bit constant is one number (or an address).
+            Expr::Const(imm) if imm != 0 && bits == 128 => (Half::Const(imm), Half::Const(0)),
+            Expr::ConstWide(start) if bits == 128 => {
+                let limbs = ast.wide.get(start as usize..).unwrap_or(&[]);
+                let limb = |index: usize| limbs.get(index).copied().unwrap_or(0);
+                if limb(0) == 0 && limb(1) == 0 {
+                    return false;
+                }
+                (Half::Const(limb(0)), Half::Const(limb(1)))
+            }
+            _ => return false,
+        };
+        self.half_store(addr, 0, half, low);
+        self.out.push(';');
+        self.end(va);
+        self.begin();
+        self.half_store(addr, u64::from(half / 8), half, high);
+        self.out.push(';');
+        true
+    }
+
+    /// Whether evaluating `addr` twice gives the same value with no effect: variables, frame
+    /// addresses and constants combined by operations that cannot trap (no load, no call).
+    fn repeatable(&self, addr: ExprId, depth: u32) -> bool {
+        match self.ast.expr(addr) {
+            Expr::Var(_) | Expr::FrameAddr(_) | Expr::Const(_) => true,
+            Expr::Op { op, sub, args, .. } if depth > 0 && sub.lane().is_scalar() && !op.may_trap() => args
+                .iter()
+                .take(crate::ast::op_arity(op))
+                .all(|&arg| arg.is_none() || self.repeatable(arg, depth - 1)),
+            _ => false,
+        }
+    }
+
+    /// One half of a split store: `half` bits at `offset` bytes after `addr`, named when a
+    /// field or a frame scalar is exactly there.
+    fn half_store(&mut self, addr: ExprId, offset: u64, half: u32, value: Half) {
+        let pointer = match value {
+            Half::Expr(e) => self.s.reprs.get(e.index()) == Some(&Repr::P),
+            Half::Const(imm) => half == 64 && expr::is_symbol(self.input, imm, 64),
+        };
+        let float = matches!(value, Half::Expr(e) if self.s.reprs.get(e.index()) == Some(&Repr::F));
+        if !self.place_at(addr, offset, half) {
+            self.out.push_str("*(");
+            self.out.push_str(match (half, pointer, float) {
+                (64, true, _) => "ptr_u",
+                (64, _, true) => "double_u",
+                (32, _, true) => "float_u",
+                (64, ..) => "uint64_u",
+                _ => "uint32_u",
+            });
+            self.out.push_str(" *)");
+            self.address_plus(addr, offset);
+        }
+        self.out.push_str(" = ");
+        match value {
+            Half::Expr(e) if pointer => self.natural(e, Ctx::NONE),
+            Half::Expr(e) => self.expr(e, if float { Want::F } else { Want::Int }, Ctx::NONE),
+            Half::Const(imm) if pointer => self.natural_constant(imm),
+            Half::Const(imm) => text::unsigned(self.out, imm, false),
+        }
+    }
+
+    /// Prints the name of the location of `bits` bits at `offset` bytes after `addr` when it
+    /// has one (a field of the pointer variable `addr` or `addr + c` points to, a frame scalar).
+    fn place_at(&mut self, addr: ExprId, offset: u64, bits: u32) -> bool {
+        let ast = self.ast;
+        match ast.expr(addr) {
+            Expr::FrameAddr(at) => {
+                let at = at.wrapping_add(offset as i64);
+                match ast.frame_object(at) {
+                    Some(object) if object.scalar && object.offset == at && object.size * 8 == bits => {
+                        let object = *object;
+                        self.frame_name(&object);
+                        true
+                    }
+                    _ => false,
+                }
+            }
+            Expr::Var(var) => self.field_at_offset(var, offset, bits),
+            Expr::Op { op: Op::Add, args, .. } => match (ast.expr(args[0]), ast.expr(args[1])) {
+                (Expr::Var(var), Expr::Const(c)) => self.field_at_offset(var, c.wrapping_add(offset), bits),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// `addr + offset` as a pointer, for a memory access.
+    fn address_plus(&mut self, addr: ExprId, offset: u64) {
+        if offset == 0 {
+            return self.pointer(addr);
+        }
+        if let Expr::FrameAddr(at) = self.ast.expr(addr) {
+            return self.frame_pointer(at.wrapping_add(offset as i64));
+        }
+        self.out.push('(');
+        self.pointer_arith_plus(addr, offset);
+        self.out.push(')');
     }
 
     /// A call or an unknown effect as a statement.
@@ -1265,4 +1391,11 @@ impl Printer<'_> {
             }
         }
     }
+}
+
+/// One half of a split store (`Printer::split_store`).
+#[derive(Clone, Copy)]
+enum Half {
+    Expr(ExprId),
+    Const(u64),
 }
