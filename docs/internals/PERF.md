@@ -417,3 +417,37 @@ therefore the earlier code with that fix alone (four lines, `fd-pipeline/src/wor
 deterministic (three Godot exports identical), and the exports after the changes are identical
 to it on every binary listed above, `--jobs 1` and `--jobs 6` alike on Godot; on the 17 binaries
 of `small/` and `bin/`, OpenTTD and ninja they are also identical to the earlier code itself.
+
+## 8. What the un-threading fix and the readability packages cost (2026-11-25)
+
+Between `f10f496` (the code the Ghidra benchmark measured at `caee4f8`) and `28c53b6`, four
+merges changed the output: the un-threading fix (redirects proven on the joint graph, the
+lost-block check in every run), call arguments, the shape of the control flow (cleanup code
+written once behind a label, loops with their step) and expressions and types (with the check of
+byte arithmetic on pointers in every run). Measured together: release builds of both commits,
+`bench --jobs 6 --json` through a 6 GB memory cap, the two builds alternating (before, after,
+before, ...), six pairs on the two small binaries and three on the large ones, nothing else
+running on the 6-core VM (load 1 to 5 from the runs themselves). Minima, the range in
+parentheses; stage times are thread time summed over the workers (wall time per thread, so a
+thread waiting for a core counts).
+
+| Binary | total (s) | process CPU (s) | peak RSS (MB) | lift / optimize / analyze / types / data / structure / emit (thread s) | text written by `export` |
+| --- | --- | --- | --- | --- | --- |
+| `bin/sqlite-gcc-O2` | 0.324 (–0.365) → 0.356 (–0.402), +9.9 % | 1.62 → 1.80, +11.3 % | 86–92 → 84–86 | 0.093 / 0.352 / 0.370 / 0.137 / 0.016 / 0.206 / 0.391 → 0.097 / 0.401 / 0.410 / 0.147 / 0.023 / 0.240 / 0.435 (+12.8 % in all) | 11.4 → 10.2 MB |
+| `bin/lua-gcc-O2` | 0.098 (–0.117) → 0.155 (–0.168), +58 % | 0.370 → 0.471, +27 % | 33–36 → 35–43 | 0.023 / 0.071 / 0.086 / 0.030 / 0.004 / 0.048 / 0.088 → 0.026 / 0.096 / 0.106 / 0.034 / 0.005 / 0.072 / 0.107 (+26 %) | 2.2 → 2.1 MB |
+| `big/openttd-msvc.exe` | 3.74 (–3.92) → 3.90 (–3.91), +4.3 % | 18.8 → 19.4, +3.2 % | 361–367 → 363–368 | 1.33 / 3.53 / 4.77 / 1.73 / 0.20 / 1.30 / 4.71 → 1.35 / 3.57 / 4.81 / 1.73 / 0.24 / 1.48 / 5.04 (+3.5 %) | 178 → 174 MB |
+| `big/node` | 13.66 (–13.92) → 14.56 (–14.79), +6.6 % | 69.0 → 74.4, +7.7 % | 1,057–1,091 → 1,087–1,111 | 4.24 / 13.59 / 16.35 / 6.30 / 0.68 / 6.58 / 17.77 → 4.36 / 14.81 / 17.63 / 6.44 / 0.83 / 7.41 / 19.37 (+8.2 %) | 649 → 614 MB |
+| `big/godot-win64.exe` | 21.18 (–21.32) → 21.71 (–22.21), +2.5 % | 109.4 → 113.2, +3.5 % | 1,067–1,088 → 1,037–1,081 | 7.51 / 22.27 / 24.33 / 10.04 / 1.26 / 11.28 / 27.53 → 7.50 / 23.16 / 24.69 / 10.04 / 1.62 / 12.13 / 29.00 (+3.6 %) | 851 → 815 MB |
+
+So the four merges together cost 2.5 to 10 % of the wall time and 3 to 11 % of the process CPU
+on the four binaries the README's speed table names, and nothing measurable in memory; the text
+they print is 2 to 10 % smaller. Structuring (the un-threading proof on the joint graph, the
+shared exits) and emit (the printing rules, the always-on byte-pointer check) take most of it;
+`data` rises by a fifth to a half of a small stage. On SQLite `optimize` and `analyze` rise too
+(+14 % and +11 %), which the stage list of the merges does not explain; the second pass (return
+and kind demand) went from 56 to 70 ms of wall time there.
+
+**Lua is the exception**: +58 % of wall time (98 → 155 ms) for +27 % of CPU. Most of the
+difference is the second pass, 16 → 59 ms of wall time (`bench --profile`: "class flow solve and
+second pass" 72 ms at 2.5 cores busy, 248 texts redone where the code before redid 229): a few
+functions redone late and one after another. Not investigated further here.

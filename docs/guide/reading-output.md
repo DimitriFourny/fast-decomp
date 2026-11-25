@@ -81,7 +81,13 @@ variable, `v3 + a2` adds a `uint32_t a2` to a `uint64_t v3` as C does (by value)
 Addresses are byte arithmetic on pointers, as GNU C does it on `void *`: `*(uint8_t *)(a1 + v1)`
 reads the byte `v1` bytes after `a1`, `(void *)v3 + 24` is 24 bytes after the structure `v3`
 points to, and a table of the image the code indexes is a byte array named after its address
-(`*(uint64_u *)(g_eb920 + v3 * 8)`, declared `uint8_t g_eb920[]` in `globals.h`). Comparisons of
+(`*(uint64_u *)(g_eb920 + v3 * 8)`). A global printed without `&` in an address expression
+(`*(uint8_t *)(g_eb692 + v6 * 3)`, the byte `v6 * 3` bytes into the table at `0xeb692`) is always
+such an array: an export's `globals.h` declares it `const uint8_t g_eb692[]`, so its name is its
+address. A global printed with `&` is its address whatever its declaration (`&g_eb690`, and
+`*(uint32_u *)&g_113180` for one declared `uint32_t g_113180`, read at its one width). The
+header's `globals:` line gives each global's accesses (`0xeb692 g_eb692 read|addr|indexed 1`);
+`decompile` of one function does not print `globals.h`'s declarations. Comparisons of
 two addresses (`<`, `>=`) are written on integers. A store of two halves the code builds in one
 register (two scalars put in an SSE register, a 16-byte constant) prints as two stores, so the
 two fields it writes show.
@@ -177,7 +183,11 @@ Otherwise it prints generically: slot 3 of the vtable of the object at `v32`.
 v33 = VCALL(v32, 3)(v32) /* likely */;
 ```
 
-`VCALL(p, k)` is defined in `fd_prelude.h`. `fast-decomp xrefs BIN --function Control::vf35`
+`VCALL(p, k)` and `VTCALL(t, k)` are defined in `fd_prelude.h`: `VCALL(p, k)` is the function
+pointer in slot `k` of the vtable whose address is the first 8 bytes of the object at `p`,
+`((fn_t)*(uint64_u *)(*(uint64_u *)(p) + 8 * (k)))`; `VTCALL(t, k)` the one in slot `k` of the
+vtable at `t` itself, `((fn_t)*(uint64_u *)((char *)(t) + 8 * (k)))`. The call's arguments follow,
+the object first when the code passes it. `fast-decomp xrefs BIN --function Control::vf35`
 lists the virtual call sites that may reach a method; `classes --tree` and `class --name`
 describe the hierarchy.
 

@@ -1,21 +1,21 @@
 # fast-decomp
 
 fast-decomp is a static decompiler for x86-64 machine code, written in Rust. It decompiles every
-function of a program into C-like pseudocode (the 137,813 functions of the Godot editor in 21
+function of a program into C-like pseudocode (the 137,813 functions of the Godot editor in 22
 seconds on 6 cores), so that the program can be read, searched and annotated, mostly by an AI
 agent working through it.
 
 **Status:** experimental. It reads x86-64 PE and ELF executables produced by MSVC, gcc, clang
 and mingw. AArch64 Mach-O files are loaded and described (`info`) but not decompiled.
 
-On the same stripped binaries it is 240 to 549 times faster than Ghidra 12.2's headless import,
-analysis and decompile-all. It exports the Godot editor in 28 seconds (21 seconds of analysis,
+On the same stripped binaries it is 201 to 543 times faster than Ghidra 12.2's headless import,
+analysis and decompile-all. It exports the Godot editor in 28 seconds (22 seconds of analysis,
 then writing 1 GB of text) on a machine where Ghidra produced no text for it in 6.5 hours.
 [Compared with Ghidra](#compared-with-ghidra) has the numbers, including where Ghidra is ahead.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/benchmark-speed-dark.svg">
-  <img src="docs/assets/benchmark-speed-light.svg" width="860" alt="Whole-program decompile time on a logarithmic axis, fast-decomp against Ghidra 12.2. Lua: 0.12 s against 36 s. SQLite (ELF): 0.39 s against 94 s. SQLite (PE): 0.46 s against 4.2 min. OpenTTD: 6.2 s against 27 min. Godot editor: 28 s; Ghidra produced no text after 6 h 28 min.">
+  <img src="docs/assets/benchmark-speed-light.svg" width="860" alt="Whole-program decompile time on a logarithmic axis, fast-decomp against Ghidra 12.2. Lua: 0.18 s against 36 s. SQLite (ELF): 0.41 s against 94 s. SQLite (PE): 0.47 s against 4.2 min. OpenTTD: 6.4 s against 27 min. Godot editor: 28 s; Ghidra produced no text after 6 h 28 min.">
 </picture>
 
 ## What it produces
@@ -166,9 +166,9 @@ uint64_t Control__get_combined_minimum_size(struct Control *this)
     if (this->f0x580_8 == 0) {
         v1 = this->vt->vf90_get_minimum_size(this) /* likely */;
         this->f0x580_8 = 1;
-        v2 = (uint128_t)this->f0x5a4_64;
+        v2 = this->f0x5a4_64;
         v3 = v_fcmp_olt32x4(v2, (uint128_t)v1);
-        this->f0x578_64 = (uint64_t)((~v3 & v2) | ((uint128_t)v1 & v3));
+        this->f0x578_64 = (~v3 & v2) | ((uint128_t)v1 & v3);
     }
     return this->f0x578_64;
 }
@@ -231,14 +231,16 @@ SMT), 11 GB RAM, Linux, otherwise idle):
 
 | Binary | File | Functions | Time | Peak memory |
 | --- | ---: | ---: | ---: | ---: |
-| SQLite 3.54.1 with a small driver (gcc -O2, ELF) | 1.2 MB | 1,646 | 0.30 s | 88 MB |
-| OpenTTD 14.1 (MSVC, PE) | 15 MB | 112,712 | 3.5 s | 363 MB |
-| node 24.22 (ELF, C++) | 127 MB | 104,144 | 13.2 s | 1,112 MB |
-| Godot 4.3 editor (mingw, PE, C++) | 133 MB | 137,813 | 20.9 s | 1,084 MB |
+| SQLite 3.54.1 with a small driver (gcc -O2, ELF) | 1.2 MB | 1,646 | 0.34 s | 86 MB |
+| OpenTTD 14.1 (MSVC, PE) | 15 MB | 112,712 | 3.7 s | 382 MB |
+| node 24.22 (ELF, C++) | 127 MB | 104,144 | 14.6 s | 1,142 MB |
+| Godot 4.3 editor (mingw, PE, C++) | 133 MB | 137,813 | 21.8 s | 1,103 MB |
 
 The output is byte-identical for any number of threads. Writing the files of an `export` adds
-the time to write them (Godot's text is 0.85 GB). Per-stage figures for these and the
-other corpus binaries are in [STATUS.md](docs/STATUS.md).
+the time to write them (Godot's text is 0.81 GB). Per-stage figures for these and the
+other corpus binaries are in [STATUS.md](docs/STATUS.md); the latest checks and readability
+work cost 2.5 to 10 % of the wall time on these four, more on Lua
+([PERF.md](docs/internals/PERF.md#8-what-the-un-threading-fix-and-the-readability-packages-cost-2026-11-25)).
 
 **It is built for agents.** What a reader learns goes into a *project*, a directory of plain
 text next to the binary (names, prototypes, C types, comments) that every command applies; it
@@ -249,11 +251,11 @@ Measured with `scripts/serve_bench.py` on the machine above:
 
 | | SQLite | Godot |
 | --- | ---: | ---: |
-| start (whole program analysed) | 0.33 s | 21.3 s |
-| memory after start | 26 MB | 756 MB |
-| `decompile` one function, median / p99 | 0.50 / 5.3 ms | 1.1 / 8.4 ms |
-| `xrefs` of an address, median | 0.16 ms | 0.96 ms |
-| rename a function, then read its new text | 4.9 ms | 196 ms |
+| start (whole program analysed) | 0.38 s | 23.1 s |
+| memory after start | 25 MB | 692 MB |
+| `decompile` one function, median / p99 | 0.53 / 6.0 ms | 1.1 / 8.8 ms |
+| `xrefs` of an address, median | 0.13 ms | 0.83 ms |
+| rename a function, then read its new text | 3.6 ms | 214 ms |
 
 ## Quick start
 
@@ -289,8 +291,9 @@ MCP client configuration and an agent loop.
   not as `try`/`catch` in their parent function.
 - The class of the object behind a virtual call is known for about a quarter of the call sites
   of a large engine (Godot: 13,014 of 53,637); the others print as `VCALL(p, slot)`.
-- Heavily optimised code keeps `goto`s where structuring cannot express the control flow
-  (Godot: 167,923 for 137,813 functions).
+- Heavily optimised code keeps `goto`s where structuring cannot express the control flow, and
+  code that several exits share is written once behind a label rather than copied into each
+  (Godot: 224,055 `goto`s for 137,813 functions; more than Ghidra prints on Lua and OpenTTD).
 - The output is pseudocode, not source that recompiles: declarations of callees and globals are
   missing in places.
 - The test corpus holds one MSVC-built game (OpenTTD) and one MSVC tool (ninja); MSVC output is
@@ -301,22 +304,24 @@ MCP client configuration and an agent loop.
 ## Compared with Ghidra
 
 Ghidra 12.2's import, analysis and decompile-all against `export` ([the benchmark](docs/BENCHMARK.md):
-Ghidra measured on 2026-11-24, fast-decomp at commit `caee4f8`); memory: the peak with the page
+Ghidra measured on 2026-11-24, fast-decomp at commit `28c53b6`); memory: the peak with the page
 cache of the text written, in parentheses the anonymous memory:
 
 | | Ghidra: wall time, memory, functions with text | fast-decomp |
 | --- | --- | --- |
-| SQLite (gcc -O2, ELF) | 94 s, 1.9 GB, 1,077 | 0.39 s, 100 MB, 1,646 |
-| OpenTTD 14.1 (MSVC) | 27 min, 5.4 GB (4.9), 44,851 (one decompiler thread: six exceeded 8 GB) | 6.2 s, 1.0 GB (0.3), 112,712: 44,775 in common, the others mostly leaf functions of a few instructions |
+| SQLite (gcc -O2, ELF) | 94 s, 1.9 GB, 1,077 | 0.41 s, 97 MB, 1,646 |
+| OpenTTD 14.1 (MSVC) | 27 min, 5.4 GB (4.9), 44,851 (one decompiler thread: six exceeded 8 GB) | 6.4 s, 1.0 GB (0.3), 112,712: 44,775 in common, the others mostly leaf functions of a few instructions |
 | Godot 4.3 editor (mingw) | no text: one run hit the 8 GB cap, another stopped on an internal error after 6.5 h of analysis | 28 s, 2.5 GB (0.9), 137,813 |
 
 In 30 functions read against their source, Ghidra printed 9 wrong statements (all missing call
-arguments). The first measurement found 6 in fast-decomp's text (2 functions) and a guessed
-`void` that hid a computation; the three defects behind them [were
-fixed](docs/BENCHMARK.md#defects-this-benchmark-found-in-fast-decomp), and the re-read finds none.
-Ghidra is ahead elsewhere: its text is shorter, it prints fewer values for `void` functions, names
-library functions by their bytes and decompiles many architectures. Not measured: readability
-judged by people or models.
+arguments), fast-decomp's current text none (its first measurement had 6, [since
+fixed](docs/BENCHMARK.md#defects-this-benchmark-found-in-fast-decomp)). A model reviewer shown
+both texts under neutral labels preferred fast-decomp's in 15 of 20 fresh functions, Ghidra's in
+3, and found 22 wrong statements in Ghidra's, none in fast-decomp's; its first review, before an
+un-threading fix and three readability packages, preferred Ghidra's in 10 of 14 ([small
+samples](docs/BENCHMARK.md#independent-reviews)). Ghidra is ahead elsewhere: fewer tokens, fewer
+lines and `goto`s on some inputs, fewer values for `void` functions, library functions named by
+their bytes, many architectures. Not measured: readability judged by people.
 
 ## Relation to open-decomp
 
