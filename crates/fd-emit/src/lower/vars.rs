@@ -226,6 +226,7 @@ impl Lower<'_, '_> {
     pub(crate) fn finish_vars(&mut self) {
         self.vote_classes();
         self.apply_type_facts();
+        self.untyped_pointers();
         self.layout_frame();
         self.stats.vars = self.ast.vars.len() as u32;
         self.stats.statements = self.ast.stmts.len() as u32;
@@ -312,6 +313,102 @@ impl Lower<'_, '_> {
                     var.class = VarClass::Pointer(pointee.unwrap_or(u32::MAX));
                 }
                 _ => {}
+            }
+        }
+    }
+
+    /// A pointer variable without a structure (`void *`) is declared an integer instead when the
+    /// text would convert it more often from and to an integer than it uses it as a pointer: it
+    /// is assigned integers (a field, a call's result, arithmetic), read by integer operators
+    /// (masks, shifts, ordered comparisons), copied into integer variables. Loads and stores
+    /// through it, byte arithmetic on it, comparisons for equality, arguments and stored
+    /// values print alike either way. Presentation only: every conversion stays explicit.
+    fn untyped_pointers(&mut self) {
+        let ast = &*self.ast;
+        let (facts, names, func) = (self.facts, self.names, self.func);
+        let untyped = |class: VarClass| match class {
+            VarClass::Pointer(pointee) => facts
+                .structs
+                .get(pointee as usize)
+                .is_none_or(|record| record.pointer.is_none() && !crate::print::is_identifier(record.name)),
+            _ => false,
+        };
+        if !ast.vars.iter().any(|var| untyped(var.class)) {
+            return;
+        }
+        let votes = &mut self.t.pointer_votes;
+        votes.clear();
+        votes.resize(ast.vars.len(), 0);
+        let var_of = |id: crate::ExprId| match ast.expr(id) {
+            Expr::Var(var) => Some(var),
+            _ => None,
+        };
+        // A value that prints as a pointer (`p`, `&local_10`, a named address, `p + 8`).
+        let pointer_like = |id: crate::ExprId| match ast.expr(id) {
+            Expr::Var(var) => matches!(ast.vars[var].class, VarClass::Pointer(_)),
+            Expr::FrameAddr(_) => true,
+            Expr::Const(imm) => crate::print::names_address(names, func, imm, ast.ty(id).bits()),
+            Expr::Op { op: Op::Add | Op::Sub, args, .. } => {
+                matches!(ast.expr(args[0]), Expr::Var(var) if matches!(ast.vars[var].class, VarClass::Pointer(_)))
+            }
+            _ => false,
+        };
+        for id in ast.exprs.ids() {
+            let Expr::Op { op, sub, args, .. } = ast.expr(id) else { continue };
+            if !sub.lane().is_scalar() {
+                continue;
+            }
+            for (index, &arg) in args.iter().take(crate::ast::op_arity(op)).enumerate() {
+                let Some(var) = var_of(arg) else { continue };
+                let integer = match op {
+                    // Byte arithmetic on the pointer, or on the integer.
+                    Op::Add | Op::Sub if index == 0 || op == Op::Add => false,
+                    Op::ICmp => {
+                        let other = args[1 - index.min(1)];
+                        let equality = matches!(
+                            fd_ir::IntCC::from_raw(sub.kind()),
+                            Some(fd_ir::IntCC::Eq | fd_ir::IntCC::Ne)
+                        );
+                        !(equality && (pointer_like(other) || matches!(ast.expr(other), Expr::Const(0))))
+                    }
+                    _ => true,
+                };
+                if integer {
+                    votes[var.index()] += 1;
+                }
+            }
+        }
+        for id in ast.stmts.ids() {
+            match ast.stmt(id) {
+                Stmt::Assign { var, value } => {
+                    // A definition from an integer, or from a pointer.
+                    let neutral = matches!(ast.expr(value), Expr::Load(_) | Expr::Const(0));
+                    if !neutral {
+                        votes[var.index()] += if pointer_like(value) { -1 } else { 1 };
+                    }
+                    // A copy into another variable.
+                    if let Some(source) = var_of(value) {
+                        let into_pointer = matches!(ast.vars[var].class, VarClass::Pointer(_));
+                        votes[source.index()] += if into_pointer { -1 } else { 1 };
+                    }
+                }
+                Stmt::Effect(effect) => {
+                    let effect = &ast.effects[effect];
+                    let primary =
+                        effect.primary.and_then(|index| ast.effect_outs(effect).get(index as usize));
+                    if let Some(out) = primary
+                        && out.var.is_some()
+                        && !crate::print::untyped_import(names, effect)
+                    {
+                        votes[out.var.index()] += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (var, &vote) in self.ast.vars.iter_mut().zip(votes.iter()) {
+            if vote > 0 && untyped(var.class) {
+                var.class = VarClass::Unsigned;
             }
         }
     }

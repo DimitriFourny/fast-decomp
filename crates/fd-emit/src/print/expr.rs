@@ -2119,9 +2119,13 @@ fn op_repr(op: Op, bits: u32, a: Repr, b: Repr, c: Repr) -> Repr {
 
 /// Whether a constant of `bits` bits is an address the resolver names.
 pub(crate) fn is_symbol(input: &crate::EmitInput<'_>, imm: u64, bits: u32) -> bool {
-    let names = input.names;
+    names_address(input.names, input.func, imm, bits)
+}
+
+/// [`is_symbol`] from the resolver and the function.
+pub(crate) fn names_address(names: &dyn crate::Names, func: &fd_ir::Function, imm: u64, bits: u32) -> bool {
     let va = Va(imm);
-    bits == u32::from(input.func.isa().ptr_bits)
+    bits == u32::from(func.isa().ptr_bits)
         && imm >= 0x100
         && (names.string_literal(va).is_some()
             || names.wide_literal(va).is_some()
@@ -2133,9 +2137,14 @@ pub(crate) fn is_symbol(input: &crate::EmitInput<'_>, imm: u64, bits: u32) -> bo
 
 /// A call of an import without a fact (see `Printer::untyped_import_call`).
 pub(crate) fn untyped_import_call(input: &crate::EmitInput<'_>, effect: &Effect) -> bool {
+    untyped_import(input.names, effect)
+}
+
+/// [`untyped_import_call`] from the resolver.
+pub(crate) fn untyped_import(names: &dyn crate::Names, effect: &Effect) -> bool {
     !effect.from_fact
-        && (input.names.import_at(effect.va).is_some()
-            || effect.direct.is_some_and(|va| input.names.import_name(va).is_some()))
+        && (names.import_at(effect.va).is_some()
+            || effect.direct.is_some_and(|va| names.import_name(va).is_some()))
 }
 
 /// The pointee type of a memory access of `bits` bits read as `want`: the prelude's types of

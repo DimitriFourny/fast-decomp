@@ -86,6 +86,13 @@ pub(crate) struct Printer<'a> {
     returns: Returns,
 }
 
+/// Whether `name` is a C identifier.
+pub(crate) fn is_identifier(name: &str) -> bool {
+    text::is_identifier(name)
+}
+
+pub(crate) use self::expr::{names_address, untyped_import};
+
 pub(crate) fn print(input: &EmitInput<'_>, ast: &Ast, out: &mut String, scratch: &mut PrintScratch) {
     scratch.body.clear();
     let tables = &mut scratch.tables;

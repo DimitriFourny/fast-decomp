@@ -178,6 +178,8 @@ pub struct LowerScratch {
     /// part of another object (`ParamSlot`).
     pub(crate) param_slots: Vec<ParamSlot>,
     pub(crate) var_votes: Vec<u8>,
+    /// Per variable: how many more conversions `void *` would print than an integer type.
+    pub(crate) pointer_votes: Vec<i32>,
     pub(crate) dead: Vec<crate::ast::StmtId>,
     /// Variables a narrowed argument or result reads as signed (through a sign extension the
     /// text leaves out).
@@ -223,6 +225,7 @@ pub(crate) struct Lower<'a, 's> {
     pub regions: &'a Regions,
     pub abi: &'a AbiDesc,
     pub facts: Facts<'a>,
+    pub names: &'a dyn crate::Names,
     pub opts: EmitOptions,
     pub t: &'s mut LowerScratch,
     pub ast: &'s mut Ast,
@@ -241,6 +244,7 @@ pub(crate) fn lower(input: &EmitInput<'_>, t: &mut LowerScratch, ast: &mut Ast, 
         regions: input.regions,
         abi: input.abi,
         facts,
+        names: input.names,
         opts: input.options,
         t,
         ast,
@@ -283,6 +287,7 @@ pub(crate) fn printed_computation(
         regions: input.regions,
         abi: input.abi,
         facts,
+        names: input.names,
         opts: input.options,
         t,
         ast,
