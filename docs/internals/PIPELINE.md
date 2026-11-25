@@ -426,9 +426,9 @@ processes. The type record of a function processed again for that alone is its f
 type stage reads the guessed lists): it does not go to the merge twice, whose counts would
 otherwise depend on that order. A resident session presents in every text when its run had
 demand (`Kept::presented`); a run without demand (`--no-demand`, `decompile_one`, a selection)
-prints the guesses. Measured on the second pass: `sqlite-gcc-O2` 319 → 346 functions processed
-again, `lua-gcc-O2` 229 → 249, Godot 15,856 → about 15,940 (INTERFACE.md section 7, "Calls inside
-a component", has the time).
+prints the guesses. Measured on the second pass: `sqlite-gcc-O2` 319 → 346 to 349 functions
+processed again (the number depends on the threads' order, the texts do not), `lua-gcc-O2` 229 →
+248 to 250, Godot 15,856 → 15,837 (INTERFACE.md section 7c has the time).
 
 **Kind demand** (`demand::kinds`, TYPES.md section 3a) rides on the same records and the same
 second pass: each function also records, per direct call, the kinds of the arguments it passes

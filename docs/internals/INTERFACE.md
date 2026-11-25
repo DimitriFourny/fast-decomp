@@ -683,6 +683,20 @@ What remains of each:
   (`sub_1452c1890(v2, a1, a2, __noarg, a4, v1)` on Win64).
 - `/* likely */` grows by the presented calls, which keep the mark of the list they replace.
 
+*What it costs.* A function whose first text could not present such a call and whose guess
+prints otherwise is processed again (PIPELINE.md, "Calls inside a component"); the first design,
+processing again every function whose guess differs from its callees' lists, cost +14 % of the
+function phase's CPU time on `sqlite-gcc-O2` and +30 % on `lua-gcc-O2`. Measured now
+(`bench --jobs 6`, `main` 4020128 against this change, alternating runs on a machine shared with
+other work, minima): `sqlite-gcc-O2` CPU 1,669 → 1,675 ms (+0.4 %; an earlier, quieter
+measurement gave +5 to +7 %), wall 442 → 457 ms; `lua-gcc-O2` CPU 395 → 446 ms (+13 %), wall 138
+→ 188 ms: `luaV_execute` (50 ms of thread time) is processed again, its guesses of the
+interpreter's calls into its own component printing other lists, and it is the last function of
+the second pass; Godot CPU 111.4 → 112.9 s (+1.3 %), wall 27.1 → 29.7 s (two runs each), peak
+RSS 1,082–1,147 → 1,037–1,181 MB. Not done: keeping the analysed IR of the functions with such
+calls to present them again without lifting (most of the cost is the large interpreters' and
+parsers' functions).
+
 ## 7b. Exits without a summary: exposure and cost
 
 `cargo run --release -p fd-pipeline --example cycles -- FILE` prints, from discovery alone, an
