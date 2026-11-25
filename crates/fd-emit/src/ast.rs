@@ -542,6 +542,20 @@ impl Body {
         self.last = stmt;
     }
 
+    /// Removes the first statement.
+    pub fn pop_front(&mut self, ast: &Ast) -> Option<StmtId> {
+        let first = self.first.expand()?;
+        if self.last == first {
+            *self = Body::new();
+        } else {
+            self.first = ast.stmts[first].next;
+            if self.before_last == first {
+                self.before_last = StmtId::NONE;
+            }
+        }
+        Some(first)
+    }
+
     /// Removes the statement pushed last. Works once after a `push` (the list keeps one
     /// back link).
     pub fn pop(&mut self, ast: &mut Ast) -> Option<StmtId> {
