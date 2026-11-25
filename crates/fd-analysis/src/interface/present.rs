@@ -518,7 +518,9 @@ fn call_args(
     // shows its parameters. The guessed list stays the call's arguments for everything else
     // (the markings, the types), so that nothing but the text depends on it.
     let presented = match (callee, target) {
-        (Callee::Unknown, Some(t)) if !tail && ctx.virtual_args.binary_search_by_key(&func.inst_va(inst), |v| v.0).is_err() => {
+        (Callee::Unknown, Some(t))
+            if !tail && ctx.virtual_args.binary_search_by_key(&func.inst_va(inst), |v| v.0).is_err() =>
+        {
             ctx.callees
                 .and_then(|c| c.presented(func.inst_va(inst), t))
                 .filter(|s| s.known && !s.params.variadic)
@@ -742,9 +744,9 @@ fn call_args(
             evidence = Evidence::Likely;
             if target.is_some() && !tail {
                 for (k, &reg) in abi.int_args.iter().enumerate().take(16) {
-                    if snapshot_value(func, inst, reg)
-                        .is_some_and(|v| caller_sets(func, cfg, inst, v, reg, untouched, &s.use_count, &mut s.walk))
-                    {
+                    if snapshot_value(func, inst, reg).is_some_and(|v| {
+                        caller_sets(func, cfg, inst, v, reg, untouched, &s.use_count, &mut s.walk)
+                    }) {
                         set_slots |= 1 << k;
                     }
                 }
@@ -821,7 +823,14 @@ fn presented_args(
 ) {
     let shape = sum.params;
     let push = |reg: RegId, value: Option<Inst>, out: &mut Interface| {
-        out.args.push(Arg { loc: Loc::Reg(reg), value, store: None, store_removable: false, name: None, bits: 0 });
+        out.args.push(Arg {
+            loc: Loc::Reg(reg),
+            value,
+            store: None,
+            store_removable: false,
+            name: None,
+            bits: 0,
+        });
     };
     shape.ordered(abi, &mut s.order);
     for i in 0..s.order.len() {
@@ -1141,7 +1150,10 @@ fn holds_call_operand(func: &Function, abi: &AbiDesc, call: Inst, reg: RegId) ->
     // The argument registers before `reg` (System V: its sequence; Win64: the positions).
     let position = |r: RegId| {
         abi.int_args.iter().position(|&x| x == r).map(|k| (0, k)).or_else(|| {
-            abi.vec_args.iter().position(|&x| x == r).map(|k| (if abi.args_share_positions { 0 } else { 1 }, k))
+            abi.vec_args
+                .iter()
+                .position(|&x| x == r)
+                .map(|k| (if abi.args_share_positions { 0 } else { 1 }, k))
         })
     };
     let Some(here) = position(reg) else { return false };
@@ -1165,7 +1177,9 @@ fn store_removable(frame: &FrameInfo, offset: i64) -> bool {
     frame
         .slots
         .iter()
-        .find(|slot| slot.base == Base::Entry && slot.offset <= offset && offset < slot.offset + i64::from(slot.size))
+        .find(|slot| {
+            slot.base == Base::Entry && slot.offset <= offset && offset < slot.offset + i64::from(slot.size)
+        })
         .is_some_and(|slot| slot.loads == 0)
 }
 

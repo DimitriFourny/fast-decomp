@@ -385,7 +385,14 @@ pub(crate) fn presented_reruns(
 /// the callee's parameters (and those `gained` in the second pass), a position the callee does
 /// not read printed only when the call sets it (`set`), and after the list the integer slots the
 /// call sets, in order.
-fn presented_differs(abi: &fd_ir::AbiDesc, callee: &Summary, gained: u16, guessed: u16, set: u16, stack: u8) -> bool {
+fn presented_differs(
+    abi: &fd_ir::AbiDesc,
+    callee: &Summary,
+    gained: u16,
+    guessed: u16,
+    set: u16,
+    stack: u8,
+) -> bool {
     let shape = callee.params;
     let present = shape.present | gained;
     if stack != shape.stack_slots {

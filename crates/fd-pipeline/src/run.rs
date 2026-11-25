@@ -604,7 +604,8 @@ impl Session {
             demand::forwarded_params(self.abi(), &schedule, &summaries, &all, &mut extra_params);
             // The functions whose calls inside their own component print other arguments once
             // their callees' parameters are known.
-            let presented_reruns = demand::presented_reruns(self.abi(), &schedule, &summaries, &all, &extra_params);
+            let presented_reruns =
+                demand::presented_reruns(self.abi(), &schedule, &summaries, &all, &extra_params);
             // The callers of a function that gained passed-on parameters print them: their
             // second texts see its summary with those parameters, and each is processed again.
             gained_summaries = (0..n)

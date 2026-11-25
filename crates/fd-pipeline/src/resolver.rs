@@ -710,7 +710,8 @@ impl CalleeFacts for Resolver<'_> {
 
     fn presented(&self, site: Va, target: Va) -> Option<&Summary> {
         let callees = self.callees.filter(|c| c.presented)?;
-        if !matches!(self.target(site, Some(target), false), Target::Unknown) || self.program.import_at(site).is_some()
+        if !matches!(self.target(site, Some(target), false), Target::Unknown)
+            || self.program.import_at(site).is_some()
         {
             return None;
         }
