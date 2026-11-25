@@ -119,17 +119,24 @@ impl Lower<'_, '_> {
         }
     }
 
-    /// `v = e; return v;` becomes `return e;`: the assignment is the statement right before the
+    /// `v = e; return v;` becomes `return e;`: the assignment is the statement printed before the
     /// exit (nothing runs in between, and nothing after it reads `v`), `v` is a local the exit
     /// reads once, directly as one operand, and `e` calls nothing (a `return` reads registers
     /// only; a tail call's other operands may be loads, so `e` reads no memory there either).
     /// Typically the copy of a block argument into a returned parameter, in a copied exit.
     /// Returns the assignments to leave out.
-    fn fuse_returns(&mut self, fused: &mut Vec<crate::StmtId>) {
+    fn fuse_returns(&mut self, dead: &[crate::StmtId], fused: &mut Vec<crate::StmtId>) {
         let ast = &mut *self.ast;
         for id in ast.stmts.ids() {
             let Stmt::Assign { var, value } = ast.stmts[id].stmt else { continue };
-            let next = ast.stmts[id].next;
+            if dead.binary_search(&id).is_ok() {
+                continue;
+            }
+            // The next statement printed: dead assignments in between print nothing.
+            let mut next = ast.stmts[id].next;
+            while next.is_some() && dead.binary_search(&next).is_ok() {
+                next = ast.stmts[next].next;
+            }
             let Some(Stmt::Exit(effect)) = next.expand().map(|next| ast.stmts[next].stmt) else { continue };
             let effect = ast.effects[effect];
             if !matches!(ast.vars[var].kind, VarKind::Local | VarKind::Temp)
@@ -163,9 +170,6 @@ impl Lower<'_, '_> {
     /// trap nor call. Reads are counted over every expression node, so this only errs on the
     /// side of keeping an assignment.
     pub(crate) fn prune_dead_assigns(&mut self) {
-        let mut fused = core::mem::take(&mut self.t.fused);
-        fused.clear();
-        self.fuse_returns(&mut fused);
         let ast = &*self.ast;
         let votes = &mut self.t.var_votes;
         votes.clear();
@@ -213,6 +217,9 @@ impl Lower<'_, '_> {
             }
         }
         self.stats.dead_assigns += removed.len() as u32;
+        let mut fused = core::mem::take(&mut self.t.fused);
+        fused.clear();
+        self.fuse_returns(&removed, &mut fused);
         removed.extend_from_slice(&fused);
         self.t.fused = fused;
         if removed.is_empty() {
