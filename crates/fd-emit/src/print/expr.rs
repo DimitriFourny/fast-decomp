@@ -93,8 +93,12 @@ fn needs_parens(ctx: Ctx, prec: u8, op: Op) -> bool {
         return true;
     }
     if prec == ctx.prec {
-        // `a + (b + c)` may drop its parentheses only for the same wrapping operator.
-        return ctx.right && !(ctx.chain == op && op != Op::Nop);
+        // A right operand at the same level keeps its parentheses even for the same operator:
+        // `a * (b / c * d)` is not `a * b / c * d`, and an operand that prints narrower than
+        // the operator's type (a conversion C makes, section 2 of EMIT.md) would meet the wrong
+        // neighbour (`x32 | (y | z64)` is not `x32 | y | z64`). Only `&&` and `||` regroup
+        // freely.
+        return ctx.right && !(ctx.chain == op && matches!(prec, P_LAND | P_LOR));
     }
     match ctx.prec {
         P_BOR | P_BXOR | P_BAND | P_SHIFT => true,
@@ -872,8 +876,12 @@ impl Printer<'_> {
         }
         // Next to a literal nothing converts the narrower operand to the comparison's type: its
         // value must be the extension's as a number, so a sign extension only in a signed
-        // comparison.
-        if self.repr(other) == Repr::Lit && op == Op::SExt && want != Want::S {
+        // comparison; and a zero extension in a signed comparison only from below 32 bits (a
+        // `uint32_t` beside a negative `int` literal would turn the literal unsigned).
+        let from = ast.ty(args[0]).bits();
+        if self.repr(other) == Repr::Lit
+            && ((op == Op::SExt && want != Want::S) || (op == Op::ZExt && want == Want::S && from >= 32))
+        {
             return None;
         }
         Some((args[0], if op == Op::ZExt { Want::Z } else { Want::S }))
