@@ -133,6 +133,30 @@ impl Lower<'_, '_> {
                 votes[var.index()] = 1;
             }
         }
+        // A register output of a call or unknown effect whose variable nothing reads (the base of
+        // a partial register write that a narrowed variable no longer reads, a value only hidden
+        // snapshot entries took): printed as no `/*out reg*/` argument, not assigned.
+        {
+            let ast = &mut *self.ast;
+            for e in ast.effects.ids() {
+                let effect = ast.effects[e];
+                let start = effect.outs.start as usize;
+                for index in 0..effect.outs.len as usize {
+                    if effect.primary == Some(index as u32) {
+                        continue;
+                    }
+                    let Some(out) = ast.outs.get_mut(start + index) else { continue };
+                    if let Some(var) = out.var.expand()
+                        && votes[var.index()] == 0
+                        && ast.vars[var].kind == VarKind::Local
+                    {
+                        out.var = VarId::NONE;
+                        self.stats.dead_outs += 1;
+                    }
+                }
+            }
+        }
+        let ast = &*self.ast;
         let dead = |ast: &crate::Ast, stmt: crate::StmtId| match ast.stmt(stmt) {
             Stmt::Assign { var, value } => {
                 votes[var.index()] == 0 && ast.vars[var].kind == VarKind::Local && quiet(ast, value, 16)
