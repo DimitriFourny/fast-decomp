@@ -94,7 +94,7 @@ absolute path if the client starts servers elsewhere):
 }
 ```
 
-The server analyses the binary when the client starts it (0.3 s for SQLite, about 21 s for the
+The server analyses the binary when the client starts it (0.4 s for SQLite, about 23 s for the
 Godot editor), then answers each tool call from memory. One server serves one binary; add one
 entry per binary.
 

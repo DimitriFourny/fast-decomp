@@ -54,7 +54,8 @@ and stacks) is given where the run was long enough to sample it.
   fast-decomp's (see [Independent reviews](#independent-reviews): small samples, one reviewer
   model).
 - **Where Ghidra is better**: its text has fewer C tokens on every input (fast-decomp 2 to 23 %
-  more) and fewer lines and casts on most, fewer `goto`s on Lua and OpenTTD, it prints fewer
+  more), fewer lines on three of the six and fewer casts on four, fewer `goto`s on Lua and
+  OpenTTD, it prints fewer
   values for `void` functions, it names library functions by their bytes, and it does much that
   fast-decomp does not do at all (other architectures, x87 and AVX-512, a GUI and a debugger,
   type libraries). The details are in [Where Ghidra is better](#where-ghidra-is-better).
@@ -385,9 +386,9 @@ functions without any `goto` on every input. The version measured before (`caee4
 fewer `goto`s than Ghidra on every input (Lua 969, OpenTTD 12,217, SQLite 4,527). The change is
 the control-flow package's: a cleanup or exit that several paths share, longer than a `return`
 and one statement, is now written once behind a label that the other paths jump to, as a
-source's `goto cleanup;` does, where it was copied into each path before. On these functions
-that took fast-decomp's lines from 157,912 to 136,991 on SQLite (28,065 to 26,051 on Lua,
-1,682,763 to 1,586,568 on OpenTTD) and added `goto`s (SQLite 4,527 to 5,166).
+source's `goto cleanup;` does, where it was copied into each path before. On these functions,
+with the other packages, fast-decomp's lines went from 157,912 to 136,991 on SQLite (28,065 to
+26,051 on Lua, 1,682,763 to 1,586,568 on OpenTTD) and its `goto`s from 4,527 to 5,166.
 
 Each tool's own artifacts, counted separately (occurrences, and in parentheses the functions that
 contain one):
@@ -414,8 +415,8 @@ contain one):
 | calls through raw pointer arithmetic (`((fn_t)*(...))(`) | 286 (99) | 0 | 1,811 (330) | 1,070 (489) |
 | flat fallbacks (`state internal-error`) | 0 | 0 | 0 | 0 |
 
-Against the version measured before (`caee4f8`), the call-argument package took most of
-fast-decomp's placeholders out of the argument lists: `__clobbered_*` reads 2,622 → 565 on
+Against the version measured before (`caee4f8`), most of fast-decomp's placeholders left the
+argument lists (mostly the call-argument package's work): `__clobbered_*` reads 2,622 → 565 on
 SQLite (OpenTTD 2,218 → 2,154), `__unset(...)` 210 → 67 (OpenTTD 4,999 → 775), `/* likely */`
 marks 2,672 → 2,395 (OpenTTD 14,512 → 14,059); a position of an argument list that the callee
 does not read prints `__noarg`, new (119 on SQLite, 3,942 on OpenTTD), where the earlier text
@@ -555,8 +556,9 @@ functions of the SQLite builds, 9 of Godot, 6 of node, 23 of bun and 1 of zig. I
 redirect is now proven on the graph all the rewrites make together, every run checks that the
 entry still reaches every block it reached before, and `selfcheck` also checks that every
 variable the text reads is assigned on every path to the read ([validity
-guide](guide/validity.md#how-it-is-checked); the defect is listed in the next section). The reviewer's other complaints were noise, which the three readability
-packages then took on: cleanup code and error tails copied into each exit (`sqlite3JoinType`'s
+guide](guide/validity.md#how-it-is-checked); defect 4 in [Defects this benchmark found in
+fast-decomp](#defects-this-benchmark-found-in-fast-decomp)). The reviewer's other complaints
+were noise, which the three readability packages then took on: cleanup code and error tails copied into each exit (`sqlite3JoinType`'s
 error message three times, `sqlite3Vacuum`'s delete four times), unreachable code left after a
 `return`, absolute addresses printed as decimal numbers (`964242` for `0xeb692`), leftover
 registers passed as extra arguments (`/*out xmm1*/`, `__unset(xmm2)`), vector-register shuffles
@@ -590,8 +592,9 @@ because the declaration is not shown (it is a byte array in the export's `global
 **Limits.** One reviewer model, and a different instance for each review (the re-review of the
 first 14 was not made by the instance that wrote the first). Small samples: 14 and 20
 functions, two C programs, gcc -O2 for Linux only; no C++, no Windows or MSVC code, no other
-compiler. The fresh sample happened to hold more of Ghidra's missing-argument errors (22 in 11 of
-20 functions) than the first (3 in 14) and than measure 7 (9 in 30). A reviewer can recognise the
+compiler. The fresh sample happened to hold more of Ghidra's errors (22 wrong statements in 11 of
+20 functions, 19 of them dropped call arguments) than the first (3 in 14) and than measure 7 (9
+in 30). A reviewer can recognise the
 styles. And the caveat of this whole page applies: fast-decomp was developed on these programs,
 and the packages that changed its text after the first review were written in answer to it.
 
