@@ -48,7 +48,7 @@ and stacks) is given where the run was long enough to sample it.
 
 ## What was compared
 
-**Tools.** fast-decomp 0.1.0 at commit `caee4f8` (branch `fd/validity2`, 2026-11-25, which
+**Tools.** fast-decomp 0.1.0 at commit `caee4f8` (2026-11-25, which
 contains `main` at `d30d556`; the first measurement used `5433352`, see [Defects this benchmark
 found in fast-decomp](#defects-this-benchmark-found-in-fast-decomp)), release build
 (`cargo build --release`, Rust 1.100). Ghidra's side was measured once, on 2026-11-24, and was
@@ -805,7 +805,7 @@ The first measurement (fast-decomp at commit `5433352`) found three defects in f
 each of which made it state something the machine code does not do while every check of the
 project passed. They were 6 wrong statements in 2 of the 30 functions of measure 7 (listed in
 [the appendix](#appendix-the-statements-counted-in-measure-7)), and one function of measure 8's
-examples. All three are fixed since (commit `caee4f8`, branch `fd/validity2`); the tables of this
+examples. All three are fixed since (commit `caee4f8`); the tables of this
 page are the fixed version's, the appendix keeps the first measurement's statements.
 
 1. **A stack parameter narrower than 64 bits was printed as a dereference of itself.**
