@@ -176,7 +176,7 @@ duplicate or thread code), a `goto` remains, with a label named after the addres
 
 <!-- output-corpus: fast-decomp decompile "$FD_CORPUS/bin/lua-gcc-O2" --function luaH_resize -->
 ```c
-                goto L_b10;
+            if (v38 == v37) goto L_b10;
 ...
 L_b10:
 ```

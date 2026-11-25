@@ -99,15 +99,11 @@ int32_t list_sum(struct s_12c0_0 *a1)
         return 0;
     }
     v1 = 0;
-    for (;;) {
+    do {
         v2 = v1 + a1->f0x0_32;
         a1 = (struct s_12c0_0 *)a1->f0x8_64;
-        if (a1 != NULL) {
-            v1 = v2;
-        } else {
-            break;
-        }
-    }
+        v1 = v2;
+    } while (a1 != NULL);
     return v2;
 }
 ```
@@ -138,7 +134,7 @@ fast-decomp export demo --out demo-decomp
 
 <!-- output: fast-decomp export demo --out demo-decomp -->
 ```
-fast-decomp: 20 functions in ... s (... functions/s), 22279 bytes written, peak RSS ... MB; 0 internal errors, 0 verify failures, 0 size cut-offs, 0 with likely facts withdrawn
+fast-decomp: 20 functions in ... s (... functions/s), 21880 bytes written, peak RSS ... MB; 0 internal errors, 0 verify failures, 0 size cut-offs, 0 with likely facts withdrawn
 ```
 
 The directory holds one file per function, `functions/<bucket>/<address>_<name>.c` (a bucket
@@ -181,7 +177,7 @@ int32_t sum_keys(struct node *list)
         return 0;
     }
     v1 = 0;
-    for (;;) {
+    do {
         v2 = v1 + list->key;
         list = (struct node *)list->next;
 ```
