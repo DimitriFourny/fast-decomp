@@ -591,13 +591,18 @@ a stripped `sqlite-gcc-O2` export, 157 in 101 of `sqlite-pe-O2.exe`, 35 in 25 of
   smallest negative, all ones and their neighbours), and values used twice (variables, signed
   where every use is), are printed by the real printer after the AST check, compiled at `-O2`
   with the dialect's flags and run on twelve input sets each (the parameters' bits at the
-  edges, garbage above them): every result must equal the IR interpreter's. 20 batches of 1,000
-  expressions by default (`FD_EMIT_CONVERSIONS=N` for N batches; 40,000 expressions, 480,000
-  runs agree). It found three wrong rules, fixed: a right operand at its operator's precedence
+  edges, garbage above them): every result must equal the IR interpreter's. The result is
+  declared with any width and signedness (or as the register), and a third of the functions
+  return through a join whose `return` the structurer copies into an arm, so that `v = e;
+  return v;` fuses into `return e;` (also through an extension of a narrow variable). 20
+  batches of 1,000 expressions by default (`FD_EMIT_CONVERSIONS=N` for N batches; 40,000
+  expressions, 480,000 runs agree). It found four wrong rules, fixed: a right operand at its operator's precedence
   printed without parentheses regroups once an operand prints narrower than the operator's type
   (`x32 | (y | z64)`) or a division hides in a product (`a * (b / c * d)`), so right operands
   keep their parentheses (except under `&&` and `||`); a `uint32_t` compared signed with a
-  negative literal compares unsigned; and `-2147483648` is a `long` in C (now `INT32_MIN`). A
+  negative literal compares unsigned; `-2147483648` is a `long` in C (now `INT32_MIN`); and a
+  `return` of a narrow result dropped the IR's own truncation below the declared width
+  (`(uint8_t)x` returned as a `uint16_t` printed `x`; a rule older than this test). A
   second test compiles byte arithmetic on a `void *` and on a structure pointer and a pointer
   loaded and stored through `ptr_u` at odd addresses.
 - **Byte arithmetic is on byte pointers (always on).** Every `p + x` printed without a cast is
