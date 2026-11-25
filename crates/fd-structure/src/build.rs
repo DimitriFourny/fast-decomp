@@ -43,10 +43,12 @@ const PENDING: NodeId = NodeId::from_u32(u32::MAX - 1);
 /// one, small enough to be copied to every place that enters it (see `find_tails`).
 const TAIL_BLOCKS: u32 = 6;
 /// Instructions with an effect (stores, calls, unknown effects, possible traps) in a tail. A
-/// copy repeats text: an exit that only computes its result (`return x + 1;`) reads as well
-/// repeated, a cleanup that calls or stores (`f(p); return;`) reads better written once behind
-/// a label, as the source's own `goto cleanup;` idiom does. So tails have none.
-const TAIL_EFFECTS: u32 = 0;
+/// copy repeats text: an exit that computes its result (`return x + 1;`) or runs one statement
+/// first (`*p = 0; return 1;`, MSVC's `__security_check_cookie(..); return x;`) reads as well
+/// repeated as a jump; a cleanup of several statements, or one that tests (`if (p) free(p);
+/// return;`), reads better written once behind a label, as the source's own `goto cleanup;`
+/// idiom does. So a tail has at most one, and none when it tests.
+const TAIL_EFFECTS: u32 = 1;
 /// Instructions of a tail, parameters and terminators not counted.
 const TAIL_INSTS: u32 = 40;
 /// Blocks of the body that a guard (`if (c) return; body`) keeps from nesting.
@@ -156,6 +158,8 @@ struct Info {
     tail_blocks: u8,
     tail_effects: u8,
     tail_insts: u16,
+    /// The tail holds a test (a `Branch`).
+    tail_tests: bool,
     /// A tail entered by several edges: a place that would jump to it gets a copy instead.
     copyable: bool,
     /// A copyable tail, or a block of a tail that only a block in a copy jumps to: a block
@@ -190,6 +194,7 @@ impl Info {
         tail_blocks: 0,
         tail_effects: 0,
         tail_insts: 0,
+        tail_tests: false,
         copyable: false,
         in_copy: false,
     };
@@ -567,6 +572,7 @@ impl Builder<'_> {
                 _ => continue,
             }
             let (mut blocks, mut effects, mut insts) = (1, 0, 0);
+            let mut tests = term.op == Some(Op::Branch);
             let mut fits = true;
             for (side, &after) in next.iter().enumerate() {
                 let Some(after) = after.expand() else { continue };
@@ -578,6 +584,7 @@ impl Builder<'_> {
                     && after.rpo > info.rpo
                     && (after.fwd_in == entered || after.copyable);
                 blocks += u32::from(after.tail_blocks);
+                tests |= after.tail_tests;
                 effects += u32::from(after.tail_effects);
                 insts += u32::from(after.tail_insts);
             }
@@ -593,7 +600,12 @@ impl Builder<'_> {
                         continue;
                     }
                     insts += 1;
-                    effects += u32::from(op != Op::Load && !func.is_removable_when_unused(inst));
+                    effects += match op {
+                        Op::Store => 1,
+                        Op::Load => 0,
+                        _ if func.is_removable_when_unused(inst) => 0,
+                        _ => 1,
+                    };
                 }
                 let operand = if member == block { s.cs[block].op_first } else { s.info[member].op_next };
                 match operand.expand() {
@@ -604,8 +616,10 @@ impl Builder<'_> {
                     None => break,
                 }
             }
-            if blocks <= TAIL_BLOCKS && effects <= TAIL_EFFECTS && insts <= TAIL_INSTS {
+            let max_effects = if tests { 0 } else { TAIL_EFFECTS };
+            if blocks <= TAIL_BLOCKS && effects <= max_effects && insts <= TAIL_INSTS {
                 let info = &mut s.info[block];
+                info.tail_tests = tests;
                 info.tail_blocks = blocks as u8;
                 info.tail_effects = effects as u8;
                 info.tail_insts = insts as u16;

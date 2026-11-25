@@ -1021,9 +1021,39 @@ impl Lower<'_, '_> {
                 let test = self.negate(test);
                 Stmt::If { cond: test, then_body: else_list.first, else_body: StmtId::NONE }
             }
-            _ => Stmt::If { cond: test, then_body: then_list.first, else_body: else_list.first },
+            _ => {
+                // An arm that ends in a jump needs no `else`: the other arm follows the `if`
+                // (`if (c) break; rest` rather than `if (c) { break; } else { rest }`). With two
+                // such arms the shorter one is the `if`'s.
+                let jumps = [self.ends_in_jump(&then_list), self.ends_in_jump(&else_list)];
+                let shorter_then =
+                    self.ast.body(then_list.first).count() <= self.ast.body(else_list.first).count();
+                let (cond, first, rest) = match jumps {
+                    [true, true] if shorter_then => (test, then_list, else_list),
+                    [true, false] => (test, then_list, else_list),
+                    [_, true] => (self.negate(test), else_list, then_list),
+                    _ => {
+                        let stmt =
+                            Stmt::If { cond: test, then_body: then_list.first, else_body: else_list.first };
+                        self.push(out, stmt, va);
+                        return;
+                    }
+                };
+                self.push(out, Stmt::If { cond, then_body: first.first, else_body: StmtId::NONE }, va);
+                self.append(out, rest);
+                return;
+            }
         };
         self.push(out, stmt, va);
+    }
+
+    /// Moves the statements of `list` to the end of `out`.
+    fn append(&mut self, out: &mut Body, list: Body) {
+        let mut at = list.first;
+        while let Some(stmt) = at.expand() {
+            at = self.ast.stmts[stmt].next;
+            out.push(self.ast, stmt);
+        }
     }
 
     fn gen_switch(&mut self, node: NodeId, head: Block, ctx: Ctx, out: &mut Body) {
@@ -1312,10 +1342,7 @@ impl Lower<'_, '_> {
             match self.hoisted_test(test, &back, &leave, self.func.edge_target(exit)) {
                 Some(hoisted) => {
                     test = hoisted;
-                    let stmts: Vec<StmtId> = self.ast.body(back.first).collect();
-                    for stmt in stmts {
-                        list.push(self.ast, stmt);
-                    }
+                    self.append(&mut list, back);
                     after = leave;
                 }
                 None => {
@@ -1340,10 +1367,7 @@ impl Lower<'_, '_> {
         }
         self.push(out, Stmt::DoWhile { body: list.first, cond: test }, va);
         if stay_copies {
-            let stmts: Vec<StmtId> = self.ast.body(after.first).collect();
-            for stmt in stmts {
-                out.push(self.ast, stmt);
-            }
+            self.append(out, after);
         } else {
             self.copies(exit, va, out);
         }

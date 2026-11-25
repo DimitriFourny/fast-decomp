@@ -144,12 +144,13 @@ b8 return (copy)
     );
 }
 
-/// An exit with an effect (here one store) is written once: the other ways in jump to it, as
-/// the source's `goto cleanup;` does. Too large to copy as well: forty-one computations.
+/// An exit of two statements with an effect, or one that tests and has an effect, is written
+/// once: the other ways in jump to it, as the source's `goto cleanup;` does. Too large to copy
+/// as well: forty-one computations.
 #[test]
 fn exits_with_effects_keep_their_goto() {
     let large = format!("b6: {}ret", "P; ".repeat(41));
-    for exit in ["b6: S; ret", large.as_str()] {
+    for exit in ["b6: S; S; ret", "b6: if b8 b9\nb8: S; ret\nb9: P; ret", large.as_str()] {
         let spec = format!(
             "b0: S; if b1 b3\nb1: S; if b6 b2\nb2: S; jump b5\nb3: S; if b6 b4\nb4: S; jump b5\n\
              b5: S; if b6 b7\n{exit}\nb7: S; ret"
@@ -157,6 +158,15 @@ fn exits_with_effects_keep_their_goto() {
         let structured = structure_spec(&spec);
         assert_eq!((structured.metrics.c_gotos(), structured.metrics.copies), (2, 0), "{}", structured.text);
     }
+}
+
+/// One statement and the exit: copied (`*p = 0; return;` reads as well as a jump to it).
+#[test]
+fn one_statement_exits_are_copied() {
+    let spec = "b0: S; if b1 b3\nb1: S; if b6 b2\nb2: S; jump b5\nb3: S; if b6 b4\nb4: S; jump b5\n\
+                b5: S; if b6 b7\nb6: S; ret\nb7: S; ret";
+    let structured = structure_spec(spec);
+    assert_eq!((structured.metrics.c_gotos(), structured.metrics.copies), (0, 2), "{}", structured.text);
 }
 
 /// Copies never cost a goto, and never add more blocks than the function has; the same
