@@ -821,7 +821,10 @@ fn write_globals_h(
             (Some(w), None) => Some(w),
             _ => None,
         };
+        // An indexed global is an array of bytes: the text does byte arithmetic on its name.
+        let indexed = g.kinds.contains(RefKinds::INDEXED);
         let ty = match single {
+            _ if indexed => "uint8_t",
             Some(16) => "v128_t",
             Some(32) => "v256_t",
             Some(64) => "v512_t",
@@ -846,6 +849,9 @@ fn write_globals_h(
             }
         }
         let _ = write!(line, "; /* {} {}", Va(g.va), section_name(g.section, g.relro));
+        if indexed && let Some(bytes) = single.filter(|&w| w > 1) {
+            let _ = write!(line, ", accessed {bytes} bytes at a time");
+        }
         // What the project says of it: its declared type, its comment.
         if let Some(user) = session.project().and_then(|b| b.global(g.va).map(|u| (b, u))) {
             let (bound, u) = user;

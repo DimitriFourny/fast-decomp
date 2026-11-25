@@ -336,6 +336,13 @@ pub trait Names {
         self.address_kind(va)
     }
 
+    /// Whether the unnamed data address `va` (`g_<hex>`) is declared as an array of bytes, so
+    /// that its name is the address and arithmetic on it counts bytes: `g_f03a0 + v1` rather
+    /// than `(void *)&g_f03a0 + v1`.
+    fn byte_array(&self, _va: Va) -> bool {
+        false
+    }
+
     /// The mnemonic of the machine instruction at `va`, for the marker of an unknown effect.
     fn mnemonic(&self, _va: Va) -> Option<&str> {
         None

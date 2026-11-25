@@ -441,6 +441,17 @@ impl fd_emit::Names for EmitNames<'_> {
         self.address_kind(va)
     }
 
+    /// A global this function indexes (`fd_data::RefKinds::INDEXED`) is declared as a byte
+    /// array in `globals.h`, whatever other functions do with it.
+    fn byte_array(&self, va: Va) -> bool {
+        self.data_name(va).is_none()
+            && self.address_kind(va) == fd_emit::AddressKind::Data
+            && self
+                .uses
+                .binary_search_by_key(&va.0, |u| u.va)
+                .is_ok_and(|i| self.uses[i].kinds.contains(fd_data::RefKinds::INDEXED))
+    }
+
     fn mnemonic(&self, va: Va) -> Option<&str> {
         self.mnemonics.get(va)
     }

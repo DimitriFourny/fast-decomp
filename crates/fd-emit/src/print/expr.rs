@@ -409,9 +409,25 @@ impl Printer<'_> {
             Expr::FrameAddr(offset) => {
                 !void_only && self.ast.frame_object(offset).is_some_and(|object| !object.scalar)
             }
-            Expr::Const(imm) => !void_only && self.input.names.string_literal(Va(imm)).is_some(),
+            Expr::Const(imm) => {
+                !void_only
+                    && (self.input.names.string_literal(Va(imm)).is_some() || self.byte_array_global(imm))
+            }
             _ => false,
         }
+    }
+
+    /// Whether the constant `imm` names an unnamed global declared as an array of bytes.
+    fn byte_array_global(&self, imm: u64) -> bool {
+        let names = self.input.names;
+        let va = Va(imm);
+        names.string_literal(va).is_none()
+            && names.wide_literal(va).is_none()
+            && names.function_name(va).is_none()
+            && names.import_name(va).is_none()
+            && names.data_name(va).is_none()
+            && names.address_kind(va) == AddressKind::Data
+            && names.byte_array(va)
     }
 
     /// A [`pointer_sum`](Self::pointer_sum) as byte arithmetic on its pointer: `p + x` when `p`
@@ -563,6 +579,8 @@ impl Printer<'_> {
         }
         match names.address_kind(va) {
             AddressKind::Code => self.out.push_str("sub_"),
+            // An array's name is its address.
+            _ if names.byte_array(va) => self.out.push_str("g_"),
             _ => self.out.push_str("&g_"),
         }
         text::hex_digits(self.out, imm);
@@ -772,8 +790,9 @@ impl Printer<'_> {
         // Masks read best in hexadecimal.
         let bitwise = matches!(prec, P_BAND | P_BOR | P_BXOR);
         self.bitwise = bitwise && self.repr(a) == Repr::Lit;
-        let left = self.converted_operand(a, b, want);
-        let right = if left.is_none() { self.converted_operand(b, a, want) } else { None };
+        let compare = matches!(prec, P_EQ | P_REL);
+        let left = self.converted_operand(a, b, want, compare);
+        let right = if left.is_none() { self.converted_operand(b, a, want, compare) } else { None };
         if let Some((inner, inner_want)) = left {
             self.expr(inner, inner_want, Ctx { prec, right: false, chain });
         } else if self.repr(a) == Repr::Lit && self.repr(b) == Repr::Lit {
@@ -797,19 +816,40 @@ impl Printer<'_> {
     /// the operator's own type (`want` at the full width: `uint32_t`, `int64_t`, ...), and C
     /// converts the narrower operand to that type by its value, which is the zero extension of
     /// an exact unsigned operand and the sign extension of an exact signed one. The operator's
-    /// type stays the other operand's, which is `want`.
-    fn converted_operand(&self, x: ExprId, other: ExprId, want: Want) -> Option<(ExprId, Want)> {
+    /// type stays the other operand's, which is `want`. A comparison (`compare`) has no type of
+    /// its own: next to a literal too, both sides convert by their values, which are the
+    /// extended operand's and the literal's (printed in the comparison's signedness), when the
+    /// extension's value as a number is the operand's (a zero extension, or a sign extension in
+    /// a signed comparison).
+    fn converted_operand(
+        &self,
+        x: ExprId,
+        other: ExprId,
+        want: Want,
+        compare: bool,
+    ) -> Option<(ExprId, Want)> {
         let ast = self.ast;
         let bits = ast.ty(x).bits();
+        let other_ok = match self.repr(other) {
+            Repr::F => false,
+            Repr::Lit => compare,
+            _ => true,
+        };
         if !matches!(want, Want::Z | Want::S)
             || !matches!(bits, 32 | 64)
             || ast.ty(other).bits() != bits
-            || matches!(self.repr(other), Repr::Lit | Repr::F)
+            || !other_ok
         {
             return None;
         }
         let Expr::Op { op: op @ (Op::ZExt | Op::SExt), sub, args, .. } = ast.expr(x) else { return None };
         if !sub.lane().is_scalar() || matches!(self.repr(args[0]), Repr::F | Repr::P) {
+            return None;
+        }
+        // Next to a literal nothing converts the narrower operand to the comparison's type: its
+        // value must be the extension's as a number, so a sign extension only in a signed
+        // comparison.
+        if self.repr(other) == Repr::Lit && op == Op::SExt && want != Want::S {
             return None;
         }
         Some((args[0], if op == Op::ZExt { Want::Z } else { Want::S }))
