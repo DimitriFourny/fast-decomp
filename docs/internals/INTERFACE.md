@@ -649,19 +649,21 @@ printed 5; `xFileControl(fd, 37, 0)` with 5; a mutex enter with 4 whose `rdx`, `
 remove the vtable, the target or a repeated value; `lua-gcc-O2`'s `(*f)(L)` calls of C functions
 lose the `rsi` an earlier call left (`__unset(rsi)`) and the target.
 
-The package's text counters (`main` → this change; occurrences and, in parentheses, functions;
-single exports with `--addresses`, function bodies only):
+The package's text counters (`main` f10f496 → this change before merging the next `main`,
+aea40f7; occurrences and, in parentheses, functions; exports with `--addresses`, function
+bodies only; the `__unset(` of Godot that remain are stack arguments, 60,910 in 2,755
+functions):
 
 | Counter | `sqlite-gcc-O2-stripped` | `lua-gcc-O2` stripped | `sqlite-pe-O2.exe` | `openttd-msvc.exe` | `godot-win64.exe` |
 | --- | --- | --- | --- | --- | --- |
-| `/*out reg*/` of calls | 828 (99) → 272 (85) | 721 (39) → 710 (36) | OUT_PE | OUT_OT | OUT_GD |
-| `__unset(` | 229 (87) → 73 (34) | 73 (30) → 36 (7) | UNSET_PE | UNSET_OT | UNSET_GD |
-| `__noarg` | 0 → 136 (59) | 0 → 23 (16) | NOARG_PE | NOARG_OT | NOARG_GD |
-| `__clobbered_` | 2,663 (72) → 624 (65) | 478 (14) → 423 (9) | CLOB_PE | CLOB_OT | CLOB_GD |
-| inputs named after a register | 274 (60) → 260 (52) | 110 (19) → 103 (12) | REG_PE | REG_OT | REG_GD |
-| `/* likely */` calls | 3,259 (711) → 3,269 (716) | 749 (268) → 757 (272) | LIK_PE | LIK_OT | LIK_GD |
-| body lines | 186,569 → 183,771 | 33,700 → 33,578 | LINES_PE | LINES_OT | LINES_GD |
-| C tokens | 1,463,944 → 1,443,062 | 263,100 → 261,755 | TOK_PE | TOK_OT | TOK_GD |
+| `/*out reg*/` of calls | 828 (99) → 272 (85) | 721 (39) → 710 (36) | 1,063 (132) → 1,021 (125) | 5,097 (2,249) → 3,749 (1,597) | 16,461 (3,621) → 16,145 (3,542) |
+| `__unset(` | 229 (87) → 73 (34) | 73 (30) → 36 (7) | 642 (141) → 277 (65) | 5,273 (2,292) → 976 (296) | 77,085 (12,944) → 60,910 (2,755) |
+| `__noarg` | 0 → 136 (59) | 0 → 23 (16) | 0 → 422 (83) | 0 → 4,323 (2,033) | 0 → 15,470 (9,734) |
+| `__clobbered_` | 2,663 (72) → 624 (65) | 478 (14) → 423 (9) | 1,501 (176) → 1,487 (176) | 2,284 (1,041) → 2,234 (1,013) | 21,215 (1,762) → 20,326 (1,692) |
+| inputs named after a register | 274 (60) → 260 (52) | 110 (19) → 103 (12) | 806 (197) → 806 (198) | 2,188 (1,627) → 2,187 (1,627) | 10,530 (3,634) → 10,317 (3,502) |
+| `/* likely */` calls | 3,259 (711) → 3,269 (716) | 749 (268) → 757 (272) | 4,829 (825) → 4,832 (825) | 15,177 (8,220) → 15,182 (8,223) | 150,445 (36,774) → 150,504 (36,771) |
+| body lines | 186,569 → 183,771 | 33,700 → 33,578 | 238,763 → 237,104 | 2,007,957 → 2,000,411 | 12,969,738 → 12,923,043 |
+| C tokens | 1,463,944 → 1,443,062 | 263,100 → 261,755 | 2,305,306 → 2,292,482 | 14,082,988 → 14,012,671 | 104,815,265 → 104,437,526 |
 
 What remains of each:
 
