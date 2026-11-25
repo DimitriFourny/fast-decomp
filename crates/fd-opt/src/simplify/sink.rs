@@ -41,6 +41,7 @@ impl Simplifier<'_> {
     pub(super) fn sink_conditions(&mut self) {
         let before = self.s.edits;
         self.sink_in_every_block();
+        self.narrow_vector_params();
         // After a change the predecessors may offer more: look again next time round.
         self.s.sink_at = if self.s.edits == before { before } else { 0 };
     }

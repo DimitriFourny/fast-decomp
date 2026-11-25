@@ -74,9 +74,17 @@ Rules the printer follows:
   (9, 33 bits) lives in the next container (`uint16_t`, `uint64_t`) and is kept exact by masking.
   Lane-wise values are `uint128_t` (`v128_t`), `v256_t`, `v512_t`.
 - **Memory** is read and written through the prelude's types of alignment 1 (`*(uint32_u *)p`,
-  `uint16_u … uint128_u`, `int16_u … int64_u`, `float_u`, `double_u`; bytes as `uint8_t`), since
-  machine code may use any address (gcc -O2 compiles a 16-byte access through `uint128_t *` with an
-  aligned SSE move); sizes without a C type through `load_w(p, bytes)` / `store_w(p, v, bytes)`.
+  `uint16_u … uint128_u`, `int16_u … int64_u`, `float_u`, `double_u`, `ptr_u` for a `void *`;
+  bytes as `uint8_t`), since machine code may use any address (gcc -O2 compiles a 16-byte access
+  through `uint128_t *` with an aligned SSE move); sizes without a C type through `load_w(p,
+  bytes)` / `store_w(p, v, bytes)`. A pointer loaded into a pointer variable or stored from a
+  pointer value goes through `ptr_u` (`v1 = *(ptr_u *)a1;`, `*(ptr_u *)v2 = "text";`): C
+  converts a `void *` to and from any pointer type, so neither side needs a cast. A store of a
+  value the text has as two halves (a `concat` of two halves; of 128 bits, a zero-extended low
+  half or a constant other than 0) prints as two stores of the halves, low half first, when its
+  address is computed from variables and constants only (`*(uint64_u *)(v1 + 224) = 1624;
+  *(uint64_u *)(v1 + 232) = 0;`, or two fields): the same bytes, in one statement position (the
+  AST keeps one store; the printer splits it, so the compiled-C tests are its check).
 - **Arithmetic is modular on the printed type** (`-fwrapv`); a conversion to a narrower or signed
   type keeps the low bits (gcc's definition); `>>` of a signed value is arithmetic. A signed reading
   is always an explicit cast or a signed-typed operand. Integer promotion is handled by the
@@ -91,25 +99,56 @@ Rules the printer follows:
   `as_f64(x)` that converts. So `slt` on a value also used unsigned is `(int32_t)a < (int32_t)b`,
   8-bit `add` is `(uint8_t)(a + b)` where the full value is needed, `ashr` is
   `(int32_t)x >> n`, `sext` is a cast chain, and a 9-bit compare is `sext(a, 9) < sext(b, 9)`.
+- **Conversions C makes itself print no cast** (`print/expr.rs`, `converts_implicitly`,
+  `converted_operand`): an extension or truncation whose value is assigned, stored or returned
+  (the destination's type converts it: `v4 = a1->f0x34_16;` for a 16-bit field in a 32-bit
+  variable, `v3 = v4 > v6;`); an extension that is an operand of narrow wrapping arithmetic
+  (promotion to `int` does it); an extension that is an operand of a 32- or 64-bit operator next
+  to a non-literal operand of the operator's own type (the usual arithmetic conversions convert
+  the narrower operand by its value: `v3 + a2` for `uint64_t v3` and `uint32_t a2`), and in a
+  comparison next to a literal too when the extension's value is the operand's as a number (a
+  zero extension, or a sign extension in a signed comparison); a signed operand next to an
+  unsigned non-literal one of the same width (converted modulo: its bits). The operator's C type
+  is always the one the representation rule gives it.
 - **Signedness per variable.** A variable read only by signed operations (and as a standard
   width) is declared signed; one only produced and read by float operations is `float`/`double`;
-  everything else unsigned. A type fact overrides.
+  everything else unsigned. A type fact overrides. A pointer without a structure (`void *`) is
+  declared an unsigned integer instead when the text would convert it more often
+  (`lower/vars.rs`, `untyped_pointers`): a vote per variable, +1 for each definition from an
+  integer (a field, a call's result, arithmetic) and each read by an integer operator (masks,
+  shifts, ordered comparisons, a copy into an integer variable), -1 for each definition from a
+  pointer, each copy into a pointer variable and each call argument; a variable an import's
+  call takes as an argument or returns keeps its type (the library's prototype is in scope
+  where the text is compiled: `v1 = memset(v1, 0, n)`); loads and stores through it, byte
+  arithmetic on it, equality tests and stored values print alike either way and do not vote.
+  Parameters keep the type of the signature, except one the text only calls and tests against
+  null: it is code, declared `fn_t` and called by its name (`xJump(..)`, not `((fn_t)a4)(..)`;
+  `code_parameters`).
 - **Shifts.** `<<`/`>>` only when the count is provably below the width (a constant, or masked
   by a constant below it); otherwise `shl32(x, n)`, which is exact for every count.
 - **Pointers.** Two pointers compare as they are (`(void *)` on one side when their types
   differ), a pointer and 0 as `p == NULL` (the prelude includes `<stddef.h>`), and a pointer
-  variable assigned 0 is assigned `NULL`. Where a pointer is wanted (an argument, a pointer
-  variable), `p + c` of a pointer and a constant of -64 KiB to 1 MiB prints as byte arithmetic,
-  `(char *)p + c`, and `&p->field` when `p`'s structure has a field at `c`. A zero-extended
-  argument prints without the cast (its value is the operand's).
+  variable assigned 0 is assigned `NULL`. Where a pointer is wanted (an address loaded or stored
+  through, an argument, a pointer variable, a pointer result), `p + x`, `x + p` or `p - x` of a
+  pointer `p` and an integer `x` (not a constant outside -64 KiB to 1 MiB) prints as byte
+  arithmetic on the pointer, GNU C's arithmetic on `void *` (`sizeof(void)` is 1): `p + x` when
+  `p` is a `void *`, a frame array, a string literal or a global declared as a byte array,
+  `(void *)p + x` otherwise, and `&p->field` when `p`'s structure has a field at the constant
+  `x`; the offset prints without the extension C's addition makes (`p + v1` for a `uint32_t
+  v1`). Such a sum assigned to a pointer variable is a `void *`, which C converts to the
+  variable's type. Ordered comparisons stay on integers (`(uint64_t)a1 < (uint64_t)v1`): gcc
+  assumes that pointer arithmetic does not wrap (`-fwrapv` does not cover pointers) and folds
+  `p + n < p`, whereas an address that is only loaded or stored through is computed as written. A
+  zero-extended argument prints without the cast (its value is the operand's).
 - **Constants.** Small values decimal, masks and large values hex, `u128(hi, lo)` above 64 bits,
   signed literals in signed contexts (`INT64_MIN` for the one without a literal), and in an
   equality with an exact 32- or 64-bit unsigned value a small negative number as it is written
   (`x == -1`: C converts it to that type). A pointer-sized
   constant that the resolver knows prints as its name: a string literal (`"..."`, every byte
   outside printable ASCII as a three-digit octal escape, `?` escaped), `name`, `&data_name`,
-  `sub_401230`, `&g_14000a0c0`. Such a name has the pointer representation: where an integer is
-  needed it gets the cast any pointer gets (`v = (uint64_t)"select 1";`, `(uint64_t)&g_table + 8`).
+  `sub_401230`, `&g_14000a0c0`, and `g_eb692` without `&` for a global the function indexes
+  (declared `uint8_t g_eb692[]` in `globals.h`, DATA.md section 2). Such a name has the pointer
+  representation: where an integer is needed it gets the cast any pointer gets (`v = (uint64_t)"select 1";`).
   So does the value of a call of an import without a fact (its library prototype may return a
   pointer): `v = (uint64_t)calloc(..)`.
 - **Readability.** `else if` chains; a condition is negated rather than leaving an empty `then`
@@ -126,7 +165,7 @@ Rules the printer follows:
 | bit counts | `clzW ctzW popcntW bswapW`, `parity8(x)` (x86 PF of the low byte) |
 | products | `mulhi_uW mulhi_sW` |
 | flags | `add_carry_uW adc_carry_uW(a, b, c) sub_borrow_uW sbb_borrow_uW add_overflow_sW adc_overflow_sW sub_overflow_sW sbb_overflow_sW` |
-| bits | `sext(x, bits)`, `insert128(a, b, lo, bits)`, `store_w(addr, value, bytes)`, `u128(hi, lo)` |
+| bits | `sext(x, bits)`, `insert128(a, b, lo, bits)`, `store_w(addr, value, bytes)`, `u128(hi, lo)`; `ptr_u` (a `void *` of alignment 1) |
 | floats | `as_f32 as_f64 as_u32 as_u64` (bit reinterpretation); `f32_`/`f64_` + `abs sqrt fma round_nearest round_trunc round_floor round_ceil round_away lessgreater unordered min_x86 max_x86 min_ieee max_ieee min_num max_num` (exact IR semantics: x86 `MINSS` order, AArch64 NaN and signed-zero rules, a NaN result is the NaN operand quieted); `f64_to_i32_trunc` (`_nearest _floor _ceil _away`, `_sat`; `i`/`u`, 32/64; the result is unsigned like every helper's) |
 | lanes (128-bit vectors) | `v_<op><lane>x<lanes>(..)`: `add sub mul mulhiu mulhis and or xor umin umax smin smax addsatu subsatu addsats subsats`, the ten integer comparisons (`v_slt32x4`: all-ones lanes), shifts and rotates by one count (`v_shl32x4(a, n)`) or one count per lane (`v_shlv32x4(a, b)`), `not neg clz ctz popcnt bswap`, `v_select32x4(m, a, b)` (lane of `a` where the mask lane's top bit is set), `v_shuffle32x4(a, b, t0..t3)` (`-1` = zero lane), integer conversions `v_zext8to16x8 … v_truncsats64to32x2` (exact result types), float lanes (`v_fadd32x4`, `v_fmin_x86_32x4`, `v_fcmp_olt64x2`, `v_fsqrt32x4`, `v_sitof32x4`, `v_ftosi_rtz32x4`, `v_fconvert32to64x2` …) |
 | not defined | 256- and 512-bit vectors (`v256_t`, AVX), scalar operations above 128 bits (`<op><bits>(..)`), lane `fround`, `fmuladd`, saturating float conversions and the narrowing `f64 → i32` lane conversion: named in the text only |
@@ -162,6 +201,13 @@ value, zero for bit counts) and are tested against `fd_ir::eval` by compiling th
    rebuilt, so that accesses through it print `p->field`; it reads `p` wherever it is repeated,
    which liveness sees), `Alias` (a repeated `EntryReg`), `Inline` (part
    of its only user's expression), `Var`, `Out` (a projection), `Param`, `Input`, `Stmt`.
+   A division whose value the text does not use stays for its trap (`Stmt::Eval`), except when
+   another division of the same operands and signedness stands within eight instructions of it in
+   the same block, with no barrier (store, call, unknown effect, impure intrinsic, `TrapIf`)
+   between them, and the text prints that one for its value (or keeps it, earlier, for its
+   trap): `div` gives quotient and remainder, gcc uses one, and the text traps exactly when the
+   code does without the other (`drop_repeated_traps`). On the stripped `sqlite-gcc-O2` this left
+   no `(void)(a % b);` of 23.
 2. **`coalesce`** (out of SSA, section 4).
 3. **`assign_vars`**: one variable per coalescing class or lone variable-like value, in position
    order.
@@ -223,8 +269,11 @@ value at entry, so when the entry block is entered again it keeps its own variab
 
 - **Blocks, `if`, conditions.** Head instructions, then the condition tree: the head's branch value,
   operand blocks as expressions (`Seq` when an operand block assigns a variable it uses twice).
-  Arms print their copies first; an empty `then` arm swaps with the `else` arm under a negated
-  condition; an `if` with two empty arms disappears unless its test calls or can trap.
+  Arms print their copies first; a copy of a constant into the variable the test just found
+  equal to it (`if (v9 == NULL) { v9 = NULL; ...`, the arm where `==` holds, or the `else` of
+  `!=`) is left out (`drop_known_copy`; the AST check sees the tree without it); an empty `then`
+  arm swaps with the `else` arm under a negated condition; an `if` with two empty arms disappears
+  unless its test calls or can trap.
 - **Loops.** `for (;;)` always; `while (c)` and `do { } while (c)` only when STRUCTURE.md's
   permissions hold for the copies the coalescer left (the exit arm's copies go after the loop only
   when it is the loop's only `break`). A `while` whose last node is a block of at most three
@@ -412,7 +461,12 @@ accessed with explicit memory syntax `*(uint32_t *)&local_20[4]`), a location al
 one C integer width is a scalar named by its offset (`local_18` below the entry stack pointer,
 `ret_addr`, `shadow_<n>`, `stack_arg_<n>` above it, using `return_address_bytes` and
 `shadow_space`; the latter are marked `// in the caller's frame`). Its address prints as
-`&local_18`. Naming frame locations as C variables relies on premise P6.
+`&local_18`. Naming frame locations as C variables relies on premise P6. An object that is only
+addressed (an array passed to a callee) reaches up to the next object, not across the stack
+pointer at entry, and not into the slots only the function's own accesses reach
+(`Facts::private_frame`: the saved registers and the stack protector, premise P8(b)): SQLite's
+`char zTab[24]` at `rsp + 0x10` below six saved registers is `uint8_t local_58[40]` (it was
+`[88]`, up to the return address); the callee could write 40 bytes there, not more.
 
 **Stack parameters** (`lower::param_slots`, `build.rs` `param_load`). An incoming stack
 parameter is a C parameter, and C has no array parameters (an array's name would read as its
@@ -526,6 +580,37 @@ a stripped `sqlite-gcc-O2` export, 157 in 101 of `sqlite-pe-O2.exe`, 35 in 25 of
   `cc`, `-O2` and `-O0`) and committed Win64 builds (zig), compiled with `gcc` and run against
   the source compiled natively on 200 argument sets. Fails on the old printing (it dereferences
   the parameters).
+- **Conversions left to C, compiled (`tests/conversions.rs`).** The casts section 2 leaves out
+  are C's own conversions, which neither the AST check (it runs the tree) nor the other compiled
+  tests (no facts, so no declared narrow or signed parameters) see. Random integer expressions,
+  two to four operators deep (wrapping arithmetic, bitwise operators, shifts by constants and by
+  masked counts, the ten comparisons with their bit extended, divisions and remainders that
+  cannot trap, `select`, negation, complement, and every extension and truncation between 8,
+  16, 32 and 64 bits) over two to five parameters declared through facts with every width and
+  signedness, literals at the edges of both readings (0, 1, 2, the largest positive, the
+  smallest negative, all ones and their neighbours), and values used twice (variables, signed
+  where every use is), are printed by the real printer after the AST check, compiled at `-O2`
+  with the dialect's flags and run on twelve input sets each (the parameters' bits at the
+  edges, garbage above them): every result must equal the IR interpreter's. The result is
+  declared with any width and signedness (or as the register), and a third of the functions
+  return through a join whose `return` the structurer copies into an arm, so that `v = e;
+  return v;` fuses into `return e;` (also through an extension of a narrow variable). 20
+  batches of 1,000 expressions by default (`FD_EMIT_CONVERSIONS=N` for N batches; 40,000
+  expressions, 480,000 runs agree). It found four wrong rules, fixed: a right operand at its operator's precedence
+  printed without parentheses regroups once an operand prints narrower than the operator's type
+  (`x32 | (y | z64)`) or a division hides in a product (`a * (b / c * d)`), so right operands
+  keep their parentheses (except under `&&` and `||`); a `uint32_t` compared signed with a
+  negative literal compares unsigned; `-2147483648` is a `long` in C (now `INT32_MIN`); and a
+  `return` of a narrow result dropped the IR's own truncation below the declared width
+  (`(uint8_t)x` returned as a `uint16_t` printed `x`; a rule older than this test). A
+  second test compiles byte arithmetic on a `void *` and on a structure pointer and a pointer
+  loaded and stored through `ptr_u` at odd addresses.
+- **Byte arithmetic is on byte pointers (always on).** Every `p + x` printed without a cast is
+  checked against the declaration the text gives `p` (read back from the printed type: `void *`,
+  `char *` or `uint8_t *`; a frame object declared `uint8_t[]`; a string literal; a global
+  declared as a byte array): C scales the sum by the pointee's size. `EmitStats::pointer_sums`
+  counts both; the pipeline makes a text that breaks it an internal error, so every run and
+  `selfcheck` enforce it, and `bench` prints the counts.
 - **Compiled C (`tests/compile.rs`, seed of V5).** Every scalar integer op, comparison, width
   change, flag helper and `select` at widths 1, 8, 9, 16, 17, 32, 33, 64, 127, 128, with variable
   and constant operands, once on plain inputs and once on a first operand computed at its width
@@ -637,6 +722,49 @@ No function's signature disagrees with its returns (`value_sig_void_body`, `void
 its casts (`(uint64_t)((int64_t)(int32_t)i * 24)`), unnamed globals (`&g_…`), `sub_…` names of
 stripped images, `__unset` arguments of guessed lists, pointer fields declared as integers.
 
+### Expressions, variables and types
+
+`scripts/expr_noise.py BINARY EXPORT.c` counts, over the function texts of a single-file export
+(declarations and bodies), the casts by class (`access`: the type of a memory access; `width`,
+`sign`, `ptr-int`, `ptr-ptr`, `float`, `same`: from the declared type of the operand;
+`expr`: an operand whose type the text does not declare), vector helpers, 128-bit variables and
+parameters, `as_f64`/`as_u64`…, image addresses printed as numbers, `(void)` statements,
+declared variables, lines and C tokens. Before (`main` at 2716820) and after the rules of this
+page's sections 2 to 6 that print C's own conversions, byte arithmetic on pointers, `ptr_u`,
+split stores, scalar shuffles (OPT.md), image addresses (DATA.md), the untyped-pointer vote and
+code parameters:
+
+| Counter | stripped `sqlite-gcc-O2` | stripped `lua-gcc-O2` | `sqlite-pe-O2.exe` |
+| --- | --- | --- | --- |
+| C tokens | 1,421,818 → 1,308,361 (-8.0 %) | 246,411 → 231,473 (-6.1 %) | 2,018,504 → 1,883,002 (-6.7 %) |
+| casts | 90,307 → 62,626 (-30.7 %) | 12,548 → 8,891 (-29.1 %) | 111,812 → 77,782 (-30.4 %) |
+| casts other than memory access types | 60,299 → 32,523 (-46 %) | 9,657 → 5,995 (-38 %) | 78,451 → 44,380 (-43 %) |
+| `ptr-int` / `width` / `expr` casts | 13,469 / 7,457 / 36,143 → 5,640 / 4,837 / 18,034 | 1,620 / 1,513 / 5,824 → 889 / 1,039 / 3,429 | 16,608 / 11,547 / 46,241 → 7,507 / 7,830 / 24,125 |
+| vector helpers (`v_shuffle…`) | 193 (164) → 54 (25) | 50 (36) → 29 (15) | 1,611 (863) → 1,501 (753) |
+| `uint128_t` variables / parameters | 636 / 7 → 604 / 7 | 187 / 5 → 166 / 5 | 2,980 / 133 → 2,985 / 124 |
+| image addresses as numbers (decimal) | 77 (4) → 15 (0) | 14 (0) → 0 | 84 (5) → 4 (1) |
+| `(void)(…);` statements | 23 → 0 | 6 → 0 | 9 → 0 |
+| declared variables | 24,617 → 24,507 | 5,014 → 4,958 | 34,291 → 34,294 |
+| median tokens per function | 278.5 → 260.5 | 149 → 144 | 323 → 305 |
+
+On OpenTTD and Godot (single-file exports, measured against `main` at 4020128, before the fixes
+that compiling the generated expressions and the whole exports called for): tokens
+13,740,619 → 13,038,849 (-5.1 %) and 103,202,804 → 98,061,364 (-5.0 %), casts 730,089 →
+558,648 (-23.5 %) and 5,931,397 → 4,632,825 (-21.9 %), image addresses as numbers 2,195 → 68
+and 12,250 → 4,333, vector helpers 2,209 → 2,169 and 152,454 → 126,091, `(void)` statements
+35 → 10 and 191 → 19.
+
+What is left, by class: the types of memory accesses (`*(uint64_u *)p`, half of the casts: an
+access the structures do not name); pointer fields read into pointer variables (`(void
+*)a2->f0x10_64`: fields are declared as integers, TYPES.md section 4; about 4,000 casts on
+SQLite); signed readings of unsigned values (`(int32_t)a1->f0x20_32 > 0`), which carry
+information; truncations of call results (`(uint32_t)sub_b0170(..) != 0`: the caller does not
+know the callee's declared width); real vector code (byte and word shuffles, lane arithmetic);
+`double`s in vector registers that also reach a call or a return snapshot (TYPES.md); 128-bit
+constants made of two pointers (DATA.md); register parameters saved to a frame slot in a
+function whose frame has an escaping address (`local_60 = a4;`: under premise P8(c) the slot
+stays memory, STACK.md section 3).
+
 ## 9. Limits
 
 - Throughput is below the 3 M IR instructions/s target for lowering + printing: printing the raw
@@ -666,8 +794,9 @@ stripped images, `__unset` arguments of guessed lists, pointer fields declared a
   sometimes avoidable.
 - Narrow values: a variable that holds a call's output or an input is not narrowed (`v1 =
   f(); if ((uint8_t)v1 ...)`); a low part is found through masks, insertions and extensions,
-  not through arithmetic (`trunc(a + b)` stays a truncation of the 64-bit sum), so a `double`
-  negated with a 128-bit `xorpd` keeps its vector type. A narrow result's width is the
+  not through arithmetic (`trunc(a + b)` stays a truncation of the 64-bit sum); the simplifier
+  narrows the 128-bit masks and negations of a `double` itself (OPT.md), except where the
+  128-bit value also reaches a call or a return snapshot. A narrow result's width is the
   interface's `likely` width.
 - Assignments of variables nothing reads are left out only when no value of the variable is
   read anywhere; one dead assignment of a variable shared with live values stays.

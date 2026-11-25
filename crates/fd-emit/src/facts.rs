@@ -206,6 +206,10 @@ pub struct Facts<'a> {
     pub enum_inputs: &'a [(RegId, u32)],
     /// Fields of an enum's type: (index in `structs`, offset, bits, index in `enums`), sorted.
     pub enum_fields: &'a [(u32, u32, u16, u32)],
+    /// Frame ranges (offset from the stack pointer at entry, bytes), sorted, that only the
+    /// function's own loads and stores reach (premise P8(b): the slots of saved registers and of
+    /// the stack protector). A frame object whose address escapes ends before them.
+    pub private_frame: &'a [(i64, u32)],
 }
 
 /// An enum: its constants by value. A comparison for equality of a value of its type with a
@@ -331,6 +335,13 @@ pub trait Names {
     /// default is [`address_kind`](Self::address_kind).
     fn accessed_address(&self, va: Va) -> AddressKind {
         self.address_kind(va)
+    }
+
+    /// Whether the unnamed data address `va` (`g_<hex>`) is declared as an array of bytes, so
+    /// that its name is the address and arithmetic on it counts bytes: `g_f03a0 + v1` rather
+    /// than `(void *)&g_f03a0 + v1`.
+    fn byte_array(&self, _va: Va) -> bool {
+        false
     }
 
     /// The mnemonic of the machine instruction at `va`, for the marker of an unknown effect.

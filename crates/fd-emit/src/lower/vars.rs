@@ -298,6 +298,8 @@ impl Lower<'_, '_> {
     pub(crate) fn finish_vars(&mut self) {
         self.vote_classes();
         self.apply_type_facts();
+        self.untyped_pointers();
+        self.code_parameters();
         self.layout_frame();
         self.stats.vars = self.ast.vars.len() as u32;
         self.stats.statements = self.ast.stmts.len() as u32;
@@ -388,6 +390,201 @@ impl Lower<'_, '_> {
         }
     }
 
+    /// A pointer variable without a structure (`void *`) is declared an integer instead when the
+    /// text would convert it more often from and to an integer than it uses it as a pointer: it
+    /// is assigned integers (a field, a call's result, arithmetic), read by integer operators
+    /// (masks, shifts, ordered comparisons), copied into integer variables; a call argument
+    /// counts for the pointer (a library prototype takes it as one). Loads and stores through
+    /// it, byte arithmetic on it, comparisons for equality and stored values print alike either
+    /// way. Presentation only: every conversion stays explicit.
+    fn untyped_pointers(&mut self) {
+        /// The weight of a use by a library function, whose prototype decides the type.
+        const VETO: i32 = 1 << 16;
+        let ast = &*self.ast;
+        let (facts, names, func) = (self.facts, self.names, self.func);
+        let untyped = |class: VarClass| match class {
+            VarClass::Pointer(crate::ast::CODE) => false,
+            VarClass::Pointer(pointee) => facts
+                .structs
+                .get(pointee as usize)
+                .is_none_or(|record| record.pointer.is_none() && !crate::print::is_identifier(record.name)),
+            _ => false,
+        };
+        if !ast.vars.iter().any(|var| untyped(var.class)) {
+            return;
+        }
+        let votes = &mut self.t.pointer_votes;
+        votes.clear();
+        votes.resize(ast.vars.len(), 0);
+        let var_of = |id: crate::ExprId| match ast.expr(id) {
+            Expr::Var(var) => Some(var),
+            _ => None,
+        };
+        let import = |effect: &crate::ast::Effect| {
+            names.import_at(effect.va).is_some()
+                || effect.direct.is_some_and(|va| names.import_name(va).is_some())
+        };
+        // A value that prints as a pointer (`p`, `&local_10`, a named address, `p + 8`).
+        let pointer_like = |id: crate::ExprId| match ast.expr(id) {
+            Expr::Var(var) => matches!(ast.vars[var].class, VarClass::Pointer(_)),
+            Expr::FrameAddr(_) => true,
+            Expr::Const(imm) => crate::print::names_address(names, func, imm, ast.ty(id).bits()),
+            Expr::Op { op: Op::Add | Op::Sub, args, .. } => {
+                matches!(ast.expr(args[0]), Expr::Var(var) if matches!(ast.vars[var].class, VarClass::Pointer(_)))
+            }
+            _ => false,
+        };
+        for id in ast.exprs.ids() {
+            let Expr::Op { op, sub, args, .. } = ast.expr(id) else { continue };
+            if !sub.lane().is_scalar() {
+                continue;
+            }
+            for (index, &arg) in args.iter().take(crate::ast::op_arity(op)).enumerate() {
+                let Some(var) = var_of(arg) else { continue };
+                let integer = match op {
+                    // Byte arithmetic on the pointer, or on the integer.
+                    Op::Add | Op::Sub if index == 0 || op == Op::Add => false,
+                    Op::ICmp => {
+                        let other = args[1 - index.min(1)];
+                        let equality = matches!(
+                            fd_ir::IntCC::from_raw(sub.kind()),
+                            Some(fd_ir::IntCC::Eq | fd_ir::IntCC::Ne)
+                        );
+                        !(equality && (pointer_like(other) || matches!(ast.expr(other), Expr::Const(0))))
+                    }
+                    _ => true,
+                };
+                if integer {
+                    votes[var.index()] += 1;
+                }
+            }
+        }
+        for id in ast.stmts.ids() {
+            let Stmt::Assign { var, value } = ast.stmt(id) else { continue };
+            // A definition from an integer, or from a pointer.
+            let neutral = matches!(ast.expr(value), Expr::Load(_) | Expr::Const(0));
+            if let Expr::Call(effect) = ast.expr(value)
+                && import(&ast.effects[effect])
+            {
+                votes[var.index()] -= VETO;
+            } else if !neutral {
+                votes[var.index()] += if pointer_like(value) { -1 } else { 1 };
+            }
+            // A copy into another variable.
+            if let Some(source) = var_of(value) {
+                let into_pointer = matches!(ast.vars[var].class, VarClass::Pointer(_));
+                votes[source.index()] += if into_pointer { -1 } else { 1 };
+            }
+        }
+        // Calls, printed as statements or inside expressions. A library function's prototype is
+        // in scope where the text is compiled: what it takes or returns as a pointer stays one
+        // (`v1 = memset(v1, ..)`, `strchr(v2, 'S') != 0`).
+        for effect in ast.effects.iter() {
+            let import = import(effect);
+            let weight = if import { VETO } else { 1 };
+            let args = ast.effect_args(effect);
+            for &index in ast.effect_shown(effect) {
+                if let Some(var) = args.get(index as usize).and_then(|arg| var_of(arg.value)) {
+                    votes[var.index()] -= weight;
+                }
+            }
+            let primary = effect.primary.and_then(|index| ast.effect_outs(effect).get(index as usize));
+            if let Some(out) = primary
+                && out.var.is_some()
+            {
+                votes[out.var.index()] += if import { -VETO } else { 1 };
+            }
+        }
+        // A parameter keeps the type its signature gives it.
+        for (var, &vote) in self.ast.vars.iter_mut().zip(votes.iter()) {
+            if vote > 0 && untyped(var.class) && var.param.is_none() && !matches!(var.kind, VarKind::Input(_))
+            {
+                var.class = VarClass::Unsigned;
+            }
+        }
+    }
+
+    /// A parameter the text only calls (`xJump(..)`, a callback) and tests against null is code:
+    /// declared `fn_t` and called by its name, not converted at each call (`((fn_t)a4)(..)`).
+    /// Its type fact said an integer or a pointer without a structure; the value is the same.
+    fn code_parameters(&mut self) {
+        let ast = &*self.ast;
+        let ptr_bits = u32::from(self.func.isa().ptr_bits);
+        let structs = self.facts.structs;
+        let candidate = move |var: &crate::ast::Var| {
+            var.param.is_some()
+                && var.ty.bits() == ptr_bits
+                && match var.class {
+                    VarClass::Unsigned => true,
+                    VarClass::Pointer(pointee) => {
+                        pointee != crate::ast::CODE && structs.get(pointee as usize).is_none()
+                    }
+                    _ => false,
+                }
+        };
+        let called_variable =
+            ast.effects.iter().any(|e| e.target.is_some() && matches!(ast.expr(e.target), Expr::Var(_)));
+        if !called_variable || !ast.inputs.iter().any(|&var| candidate(&ast.vars[var])) {
+            return;
+        }
+        // Per variable: its uses, and how many of them are call targets or null tests.
+        // The variable nodes read as a call target or tested against null (`if (xJump == 0)`, a
+        // function pointer as well); a node may be shared by a test and its negation.
+        let code_reads = &mut self.t.code_reads;
+        code_reads.clear();
+        for effect in ast.effects.iter() {
+            if effect.target.is_some() && matches!(ast.expr(effect.target), Expr::Var(_)) {
+                code_reads.push(effect.target);
+            }
+        }
+        for id in ast.exprs.ids() {
+            let Expr::Op { op: Op::ICmp, sub, args, .. } = ast.expr(id) else { continue };
+            let equality =
+                matches!(fd_ir::IntCC::from_raw(sub.kind()), Some(fd_ir::IntCC::Eq | fd_ir::IntCC::Ne));
+            if equality && matches!((ast.expr(args[0]), ast.expr(args[1])), (Expr::Var(_), Expr::Const(0))) {
+                code_reads.push(args[0]);
+            }
+        }
+        code_reads.sort_unstable();
+        code_reads.dedup();
+        let counts = &mut self.t.code_uses;
+        counts.clear();
+        counts.resize(ast.vars.len(), (0, 0));
+        for id in ast.exprs.ids() {
+            if let Expr::Var(var) = ast.expr(id) {
+                counts[var.index()].0 += 1;
+                if self.t.code_reads.binary_search(&id).is_ok() {
+                    counts[var.index()].1 += 1;
+                }
+            }
+        }
+        // A variable that is also assigned (a parameter coalesced with a loop's value) holds more
+        // than the parameter.
+        for id in self.ast.stmts.ids() {
+            if let Stmt::Assign { var, .. } = self.ast.stmt(id) {
+                self.t.code_uses[var.index()].0 += 1;
+            }
+        }
+        for effect in self.ast.effects.iter() {
+            for out in self.ast.effect_outs(effect) {
+                if out.var.is_some() {
+                    self.t.code_uses[out.var.index()].0 += 1;
+                }
+            }
+        }
+        for index in 0..self.ast.inputs.len() {
+            let var = self.ast.inputs[index];
+            let (uses, calls) = self.t.code_uses[var.index()];
+            let called =
+                self.ast.effects.iter().any(|e| {
+                    e.target.is_some() && matches!(self.ast.expr(e.target), Expr::Var(v) if v == var)
+                });
+            if called && uses == calls && candidate(&self.ast.vars[var]) {
+                self.ast.vars[var].class = VarClass::Pointer(crate::ast::CODE);
+            }
+        }
+    }
+
     /// Turns the recorded frame uses into disjoint objects: overlapping accesses form one
     /// object; an address that is only taken starts an object that reaches to the next one.
     fn layout_frame(&mut self) {
@@ -448,8 +645,9 @@ impl Lower<'_, '_> {
         frame.sort_unstable_by_key(|object| (object.offset, object.param.is_none()));
         frame.dedup_by_key(|object| object.offset);
         // Size the address-only objects: up to the next object, and not across the stack pointer
-        // at entry.
+        // at entry or into a range only the function's own accesses reach (P8(b)).
         let word = i64::from(self.func.isa().ptr_bits / 8).max(1);
+        let private = self.facts.private_frame;
         for index in 0..frame.len() {
             if frame[index].size != 0 {
                 continue;
@@ -462,6 +660,9 @@ impl Lower<'_, '_> {
             };
             if offset < 0 && end > 0 {
                 end = 0;
+            }
+            if let Some(&(start, _)) = private.get(private.partition_point(|&(start, _)| start <= offset)) {
+                end = end.min(start);
             }
             frame[index].size = (end - offset).clamp(1, 1 << 20) as u32;
         }

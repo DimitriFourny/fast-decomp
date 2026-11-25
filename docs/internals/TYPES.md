@@ -63,7 +63,12 @@ with one side a pointer makes the other one.
 `PTR`, else likely); float evidence without pointer evidence, 32 or 64 bits → **float**; pointer
 and float, or pointer and `NOT_PTR` → **integer** (a conflict, counted: never invented); integer
 evidence → integer, **signed** when only signed uses. A 128-bit vector value is never a float here
-(the emitter cannot declare it narrower; INTERFACE.md's `double` parameters keep their class).
+(INTERFACE.md's `double` parameters keep their class); a `double` in a vector register becomes a
+64-bit value where the simplifier shows that only its low part is read (OPT.md: the low part of a
+128-bit mask or negation, 128-bit parameters read only as their low part), and the emitter then
+declares it `double`. A value that also reaches a call or a return snapshot keeps its 128 bits
+(`uint128_t a3` read as `as_f64((uint64_t)a3)`): on `sqlite-pe-O2.exe` 124 such parameters of
+133 remain.
 
 **Parameters and result.** A parameter's type is its entry value's class; a parameter narrower
 than its register (INTERFACE.md) takes the class of its truncation (`int32_t a1` when used

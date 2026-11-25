@@ -252,9 +252,12 @@ pub enum VarClass {
     Signed,
     Float,
     /// A pointer; the payload is the index of the pointee [`StructFact`](crate::StructFact), or
-    /// `u32::MAX` for an untyped pointee.
+    /// `u32::MAX` for an untyped pointee, or [`CODE`] for code (`fn_t`).
     Pointer(u32),
 }
+
+/// The pointee of a [`VarClass::Pointer`] that is code: a value the text only calls (`fn_t`).
+pub const CODE: u32 = u32::MAX - 1;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Var {
@@ -540,6 +543,20 @@ impl Body {
         }
         self.before_last = self.last;
         self.last = stmt;
+    }
+
+    /// Removes the first statement.
+    pub fn pop_front(&mut self, ast: &Ast) -> Option<StmtId> {
+        let first = self.first.expand()?;
+        if self.last == first {
+            *self = Body::new();
+        } else {
+            self.first = ast.stmts[first].next;
+            if self.before_last == first {
+                self.before_last = StmtId::NONE;
+            }
+        }
+        Some(first)
     }
 
     /// Removes the statement pushed last. Works once after a `push` (the list keeps one

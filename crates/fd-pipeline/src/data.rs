@@ -101,9 +101,49 @@ pub(crate) fn is_address(view: &View<'_>, at: Va, value: u64) -> bool {
     })
 }
 
+/// The addresses `value` would be made from by the instruction at `at` (`fd_data::scan`): `value`
+/// minus the instruction's displacement, minus its immediate (0 for none). A constant the
+/// simplifier folded from a register holding an address and the displacement of the access
+/// (`[r13 + rax*8 + 8]` after `lea r13, [table]`) is `table + 8`.
+pub(crate) fn derived_bases(view: &View<'_>, at: Va, value: u64) -> [u64; 2] {
+    let bytes = view.bytes_from(at.0);
+    if bytes.is_empty() {
+        return [0; 2];
+    }
+    let mut decoder = Decoder::with_ip(64, &bytes[..bytes.len().min(15)], at.0, DecoderOptions::NONE);
+    let ins = decoder.decode();
+    if ins.is_invalid() {
+        return [0; 2];
+    }
+    let mut bases = [0; 2];
+    for i in 0..ins.op_count() {
+        match ins.op_kind(i) {
+            OpKind::Memory if !ins.is_ip_rel_memory_operand() && ins.memory_displacement64() != 0 => {
+                bases[0] = value.wrapping_sub(ins.memory_displacement64());
+            }
+            OpKind::Immediate8to64
+            | OpKind::Immediate32
+            | OpKind::Immediate32to64
+            | OpKind::Immediate8to32
+                if ins.immediate(i) != 0 =>
+            {
+                bases[1] = value.wrapping_sub(ins.immediate(i));
+            }
+            _ => {}
+        }
+    }
+    bases
+}
+
 /// Fills `out` with the uses of the working function.
 pub(crate) fn scan(func: &fd_ir::Function, view: &View<'_>, out: &mut Vec<Use>) {
-    fd_data::scan_function(func, &|c| in_image(view, c), &|at, c| is_address(view, at, c), out);
+    fd_data::scan_function(
+        func,
+        &|c| in_image(view, c),
+        &|at, c| is_address(view, at, c),
+        &|at, c| derived_bases(view, at, c),
+        out,
+    );
 }
 
 /// Strings and globals listed in a header, at most.
@@ -781,7 +821,10 @@ fn write_globals_h(
             (Some(w), None) => Some(w),
             _ => None,
         };
+        // An indexed global is an array of bytes: the text does byte arithmetic on its name.
+        let indexed = g.kinds.contains(RefKinds::INDEXED);
         let ty = match single {
+            _ if indexed => "uint8_t",
             Some(16) => "v128_t",
             Some(32) => "v256_t",
             Some(64) => "v512_t",
@@ -806,6 +849,9 @@ fn write_globals_h(
             }
         }
         let _ = write!(line, "; /* {} {}", Va(g.va), section_name(g.section, g.relro));
+        if indexed && let Some(bytes) = single.filter(|&w| w > 1) {
+            let _ = write!(line, ", accessed {bytes} bytes at a time");
+        }
         // What the project says of it: its declared type, its comment.
         if let Some(user) = session.project().and_then(|b| b.global(g.va).map(|u| (b, u))) {
             let (bound, u) = user;

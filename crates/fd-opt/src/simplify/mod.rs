@@ -584,6 +584,7 @@ impl Simplifier<'_> {
             Op::ZExt | Op::SExt | Op::Trunc | Op::Extract | Op::Insert | Op::Concat => {
                 (self.width(inst, &data), RuleKind::Width)
             }
+            Op::Shuffle => (self.shuffle(inst, &data), RuleKind::Width),
             Op::ICmp | Op::AddCarry | Op::SubBorrow | Op::AddOverflow | Op::SubOverflow => {
                 (self.comparison(inst, &data), RuleKind::Compare)
             }

@@ -138,6 +138,9 @@ pub struct FuncStats {
     pub calls_made_direct: u32,
     /// Virtual calls printed through the receiver's class, generically (`VCALL`), resolved.
     pub vcalls_printed: [u32; 3],
+    /// Byte arithmetic printed on pointers without a cast, and on pointers not declared as
+    /// pointers to bytes (an invariant: 0; `fd_emit::EmitStats::pointer_sums`).
+    pub pointer_sums: [u32; 2],
     /// Duplicated text: statements (and calls among them) printed for copies of exit tails
     /// (`fd_emit::EmitStats::copied_statements`), and the instructions (and calls) of the
     /// joins un-threading copied (node splitting), not counting parameters and terminators.
@@ -458,6 +461,9 @@ pub struct RunStats {
     pub classflow: crate::classflow::FlowStats,
     /// Virtual calls printed through the receiver's class, generically, resolved.
     pub vcalls_printed: [u64; 3],
+    /// Byte arithmetic printed on pointers without a cast, and of those on pointers not declared
+    /// as pointers to bytes (always 0).
+    pub pointer_sums: [u64; 2],
     /// Sums of [`FuncStats::duplicated`].
     pub duplicated: [u64; 4],
     /// Wall time of the merge and of writing the declarations.
@@ -658,6 +664,9 @@ impl RunStats {
         for (total, &n) in self.vcalls_printed.iter_mut().zip(&stats.vcalls_printed) {
             *total += u64::from(n);
         }
+        for (total, &n) in self.pointer_sums.iter_mut().zip(&stats.pointer_sums) {
+            *total += u64::from(n);
+        }
         for (total, &n) in self.duplicated.iter_mut().zip(&stats.duplicated) {
             *total += u64::from(n);
         }
@@ -814,6 +823,11 @@ impl RunStats {
             v.args_differ,
             v.rerun_functions,
             v.rerun_nanos as f64 / 1e6
+        );
+        let _ = writeln!(
+            s,
+            "byte arithmetic on pointers: {} sums printed without a cast, {} of them on a pointer not declared as a pointer to bytes",
+            self.pointer_sums[0], self.pointer_sums[1]
         );
         let f = &self.classflow;
         let _ = writeln!(

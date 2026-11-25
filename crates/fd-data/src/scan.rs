@@ -5,7 +5,7 @@
 //! | IR | Recorded |
 //! | --- | --- |
 //! | `load c` / `store c, v` | `c` read / written, with the access width |
-//! | `load (c + x)` / `store (c + x), v` | the same for `c`, marked indexed (an array or a field of `c`), when `c` is an address (below) |
+//! | `load (c + x)` / `store (c + x), v` | the same for `c`, marked indexed (an array or a field of `c`) |
 //! | `store p, c` | `c` stored into memory (a vtable installed into an object, a pointer kept) |
 //! | `call c`, `tailcall c` | `c` called / tail-called |
 //! | `c` in a call's snapshot | `c` passed as an argument |
@@ -14,7 +14,13 @@
 //! Only constants inside the image count (`in_image`). A constant used as a *value* counts only
 //! when the caller's `is_address(provenance, c)` says the machine instruction it comes from
 //! materialises an address (a RIP-relative `lea`, a relocated immediate): a PIE is mapped at
-//! small addresses, where any integer could otherwise pass for one.
+//! small addresses, where any integer could otherwise pass for one. A constant the simplifier
+//! made from such an address and a displacement (`lea r13, [table]` then `[r13 + rax*8 + 8]`
+//! is `rax*8 + (table + 8)`) counts too: when `c - d` is an address the function uses by the
+//! rules above, `d` being a displacement or immediate of the instruction `c` comes from
+//! (`derived(provenance, c)` gives the candidates `c - d`); so does one within 64 bytes of such
+//! an address (the end of a string a loop compares its cursor with, after the simplifier moved
+//! the increment into the constant).
 
 use fd_core::Va;
 use fd_ir::{Function, Inst, Op};
@@ -82,6 +88,10 @@ impl core::fmt::Debug for RefKinds {
     }
 }
 
+/// How far (in bytes) from an address a function uses a constant without other evidence may lie
+/// and still count as an address into the same object.
+const NEAR: u64 = 64;
+
 /// One address a function uses: the kinds and the access widths (bit `k`: accesses of `2^k`
 /// bytes, `k` up to 6).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -108,18 +118,28 @@ pub fn scan_function(
     func: &Function,
     in_image: &dyn Fn(u64) -> bool,
     is_address: &dyn Fn(Va, u64) -> bool,
+    derived: &dyn Fn(Va, u64) -> [u64; 2],
     out: &mut Vec<Use>,
 ) {
     out.clear();
     let ptr_bits = func.isa().ptr_ty().bits();
-    let mut walker = Walker { func, in_image, is_address, ptr_bits, out };
-    for block in func.blocks() {
-        for inst in func.block_insts(block) {
-            walker.inst(inst);
-        }
+    let mut walker =
+        Walker { func, in_image, is_address, derived, ptr_bits, out, known: None, rejected: false };
+    walker.walk();
+    // Constants made from an address the function uses and a displacement: a second walk
+    // against the addresses the first one found.
+    if walker.rejected && !walker.out.is_empty() {
+        merge(walker.out);
+        walker.known = Some(walker.out.len());
+        walker.walk();
     }
-    out.sort_unstable_by_key(|u| u.va);
-    out.dedup_by(|later, kept| {
+    merge(out);
+}
+
+/// Sorts `uses` by address, one record per address.
+fn merge(uses: &mut Vec<Use>) {
+    uses.sort_unstable_by_key(|u| u.va);
+    uses.dedup_by(|later, kept| {
         if later.va != kept.va {
             return false;
         }
@@ -133,11 +153,26 @@ struct Walker<'a, 'f> {
     func: &'f Function,
     in_image: &'a dyn Fn(u64) -> bool,
     is_address: &'a dyn Fn(Va, u64) -> bool,
+    derived: &'a dyn Fn(Va, u64) -> [u64; 2],
     ptr_bits: u32,
     out: &'a mut Vec<Use>,
+    /// In the second walk: the first walk's uses are `out[..known]`, merged; only
+    /// constants derived from one of them are recorded.
+    known: Option<usize>,
+    /// The first walk met a constant in the image without evidence.
+    rejected: bool,
 }
 
 impl Walker<'_, '_> {
+    fn walk(&mut self) {
+        let func = self.func;
+        for block in func.blocks() {
+            for inst in func.block_insts(block) {
+                self.inst(inst);
+            }
+        }
+    }
+
     fn inst(&mut self, inst: Inst) {
         let func = self.func;
         let args = func.args(inst);
@@ -152,6 +187,7 @@ impl Walker<'_, '_> {
                 let kind = if op == Op::Call { RefKinds::CALL } else { RefKinds::TAIL };
                 if let Some(target) = self.constant(args[0])
                     && (self.in_image)(target)
+                    && self.known.is_none()
                 {
                     self.out.push(Use { va: target, kinds: kind, widths: 0 });
                 }
@@ -182,10 +218,34 @@ impl Walker<'_, '_> {
         self.func.const_u64(value)
     }
 
-    /// A constant that the instruction it comes from materialises as an address.
-    fn address(&self, value: Inst) -> Option<u64> {
+    /// A constant that the instruction it comes from materialises as an address (first walk),
+    /// or one made from such an address and a displacement (second walk).
+    fn address(&mut self, value: Inst) -> Option<u64> {
         let c = self.constant(value)?;
-        (c != 0 && (self.in_image)(c) && (self.is_address)(self.func.inst_va(value), c)).then_some(c)
+        if c == 0 || !(self.in_image)(c) {
+            return None;
+        }
+        let at = self.func.inst_va(value);
+        let Some(known) = self.known else {
+            let evident = (self.is_address)(at, c);
+            self.rejected |= !evident;
+            return evident.then_some(c);
+        };
+        // A constant with evidence of its own is among the first walk's uses (and is near
+        // itself below): no decode for it here, and one at most for the others.
+        let known = &self.out[..known];
+        // A function's entry is no object to point into.
+        let data = |u: &Use| u.kinds.0 & !RefKinds::CALL.union(RefKinds::TAIL).0 != 0;
+        let used = |base: u64| {
+            base != 0 && known.binary_search_by_key(&base, |u| u.va).is_ok_and(|i| data(&known[i]))
+        };
+        // Within a few bytes of an address the function uses: the same object (the end of a
+        // string a loop compares its cursor with, after the simplifier moved the increment).
+        let at_or_after = known.partition_point(|u| u.va < c);
+        let near = |u: &Use| u.va.abs_diff(c) <= NEAR && data(u);
+        let close = known.get(at_or_after).is_some_and(near)
+            || at_or_after.checked_sub(1).and_then(|i| known.get(i)).is_some_and(near);
+        (close || (self.derived)(at, c).into_iter().any(used)).then_some(c)
     }
 
     fn value(&mut self, value: Inst, kind: RefKinds) {
@@ -197,14 +257,23 @@ impl Walker<'_, '_> {
     fn access(&mut self, address: Inst, kind: RefKinds, bits: u32) {
         let widths = width_bit(bits);
         if let Some(c) = self.constant(address) {
-            if (self.in_image)(c) {
+            if (self.in_image)(c) && self.known.is_none() {
                 self.out.push(Use { va: c, kinds: kind, widths });
             }
             return;
         }
-        if self.func.op(address) == Op::Add {
+        // The constant term of an address computed at run time is an address by that use, like
+        // a constant address loaded from: a table in the image indexed by the other term.
+        if self.func.op(address) == Op::Add && self.known.is_none() {
             let args = self.func.args(address);
-            if let Some(c) = self.address(args[0]).or_else(|| self.address(args[1])) {
+            let table = |arg: Inst, index: Inst| {
+                self.constant(index)
+                    .is_none()
+                    .then(|| self.constant(arg))
+                    .flatten()
+                    .filter(|&c| c != 0 && (self.in_image)(c))
+            };
+            if let Some(c) = table(args[0], args[1]).or_else(|| table(args[1], args[0])) {
                 self.out.push(Use { va: c, kinds: kind.union(RefKinds::INDEXED), widths });
             }
         }
@@ -223,7 +292,14 @@ mod tests {
         let mut out = Vec::new();
         // The image is [0x1000, 0x2000); every constant whose instruction has provenance 0x10
         // is an address.
-        scan_function(&func, &|c| (0x1000..0x2000).contains(&c), &|va, _| va == Va(0x10), &mut out);
+        // Provenance 0x30 has a displacement of 8.
+        scan_function(
+            &func,
+            &|c| (0x1000..0x2000).contains(&c),
+            &|va, _| va == Va(0x10),
+            &|va, c| if va == Va(0x30) { [c.wrapping_sub(8), 0] } else { [0; 2] },
+            &mut out,
+        );
         out.into_iter().map(|u| (u.va, format!("{:?}", u.kinds), u.widths)).collect()
     }
 
@@ -257,6 +333,26 @@ mod tests {
         assert_eq!(
             uses("v0:64 = const 0x1800 ; @0x20 | v1:8 = load v0 | v2:64 = zext v1 | return [r0=v2]"),
             vec![(0x1800, "read".into(), 1)]
+        );
+    }
+
+    #[test]
+    fn constants_made_from_an_address_and_a_displacement() {
+        // 0x1188 comes from an instruction with displacement 8 (provenance 0x30): 0x1180 is an
+        // address the function uses, so 0x1188 is one too; 0x1308 is not (0x1300 is unused), nor
+        // is 0x1408 from an instruction without that displacement; 0x1140 is near 0x1180.
+        let body = "v0:64 = const 0x1180 ; @0x10 | v1:64 = entryreg r1 | store v1, v0 | \
+                    v2:64 = const 0x1188 ; @0x30 | v3:64 = add v1, v2 | v4:8 = load v3 | \
+                    v5:64 = const 0x1308 ; @0x30 | v6:64 = const 0x1408 ; @0x20 | v7:64 = add v5, v6 | \
+                    v10:64 = const 0x1140 ; @0x20 | v11:1 = eq v1, v10 | v12:64 = zext v11 | \
+                    v8:64 = zext v4 | v9:64 = add v7, v8 | v13:64 = add v9, v12 | return [r0=v13]";
+        assert_eq!(
+            uses(body),
+            vec![
+                (0x1140, "addr".into(), 0),
+                (0x1180, "stored".into(), 0),
+                (0x1188, "read|addr|indexed".into(), 1)
+            ]
         );
     }
 

@@ -52,6 +52,12 @@ pub(crate) fn signed(out: &mut String, value: i64) {
         out.push_str("INT64_MIN");
         return;
     }
+    // `-2147483648` is the negation of a `long` literal: a 64-bit value where an `int` is
+    // meant (`c ? (int32_t)x : -2147483648` would be a `long`).
+    if value == i64::from(i32::MIN) {
+        out.push_str("INT32_MIN");
+        return;
+    }
     if value < 0 {
         out.push('-');
     }

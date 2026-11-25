@@ -9,7 +9,7 @@ use fd_emit::{
     StructFact, TypeHint, ValueFact,
 };
 use fd_ir::Inst;
-use fd_ir::test_isa::{R0, R1, R2};
+use fd_ir::test_isa::{R0, R1, R2, R3, R4};
 
 #[track_caller]
 fn check(ir: &str, expected: &str) {
@@ -126,7 +126,7 @@ uint64_t sub_1300(uint64_t r1)
     } else {
         v1 = 3;
     }
-    return /*r0*/ (uint64_t)v1;
+    return /*r0*/ v1;
 }
 "#,
     );
@@ -316,9 +316,9 @@ uint64_t sub_1800(uint64_t r1)
     uint64_t stack_arg_1; // in the caller's frame: entry sp + 16
 
     local_10 = r1;
-    local_8 = (uint32_t)r1;
+    local_8 = r1;
     sub_401000(/*r1*/ &local_10);
-    return /*r0*/ local_10 + (uint64_t)local_8 + stack_arg_1;
+    return /*r0*/ local_10 + local_8 + stack_arg_1;
 }
 "#,
     );
@@ -356,7 +356,7 @@ b0:
         r#"// 0x1900 sub_1900
 uint64_t sub_1900(uint64_t r1)
 {
-    return /*r0*/ (uint64_t)(int16_t)(int8_t)((uint8_t)((uint8_t)r1 - 56) >> 4) + (uint64_t)(((int32_t)r1 < 3) & ((uint32_t)r1 < 3)) + (uint64_t)((int32_t)r1 >> 3) + (uint64_t)((int32_t)r1 / 3);
+    return /*r0*/ (int16_t)(int8_t)((uint8_t)((uint8_t)r1 - 56) >> 4) + (uint64_t)(((int32_t)r1 < 3) & ((uint32_t)r1 < 3)) + ((int32_t)r1 >> 3) + (int32_t)r1 / 3;
 }
 "#,
     );
@@ -662,6 +662,7 @@ fn facts_and_names() {
         enums: &[],
         enum_inputs: &[],
         enum_fields: &[],
+        private_frame: &[],
     };
     let text = support::emit_with(WITH_FACTS, &facts, &TestNames, EmitOptions::default());
     assert_eq!(
@@ -844,7 +845,6 @@ uint64_t sub_1000(uint64_t r1, uint64_t r2)
     if (r1 != 4) { // 0x1081
         return /*r0*/ r1; // 0x1090
     }
-    r1 = 4; // 0x1081
     v1 = *(uint64_u *)(r1 + 8) + 1; // 0x1052
     if (v1 < r1) { // 0x1054
         return /*r0*/ v1 - r1; // 0x1061
@@ -1551,7 +1551,7 @@ uint64_t sub_1800(struct Player *player, const char *label)
     v1 = player->pos.x_bits;
     v2 = player->pos.y;
     player->pos.y = v2 + v2;
-    return /*r0*/ (uint64_t)v1;
+    return /*r0*/ v1;
 }
 "#,
         "\n--- got:\n{text}"
@@ -1681,6 +1681,150 @@ b0:
     fd_emit::emit(&input, &mut String::new(), &mut scratch);
     fd_emit::check_likely_lowered(&input, &scratch, &mut LikelyScratch::default())
         .expect("nothing is hidden");
+}
+
+/// The readability rules of EMIT.md section 2, on one function: byte arithmetic on a `void *`,
+/// pointers through `ptr_u`, conversions C makes left implicit, a store of two halves printed as
+/// two stores, a division kept only for a trap its quotient's division repeats left out, a
+/// parameter that is only called declared `fn_t`.
+#[test]
+fn conversions_c_makes_print_without_casts() {
+    let ir = r#"func @0x2000 isa=test form=ssa {
+b0:
+  v0:64 = entryreg r1
+  v1:64 = entryreg r2
+  v2:64 = entryreg r3
+  v3:64 = entryreg r4
+  v4:32 = trunc v1
+  v5:64 = zext v4
+  v6:64 = add v0, v5
+  v7:8 = load v6
+  v8:32 = zext v7
+  v9:64 = load v0
+  store v2, v0
+  v10:64 = udiv v1, v9
+  v11:64 = urem v1, v9
+  v12:128 = concat v1, v10
+  v13:64 = const 16
+  v14:64 = add v2, v13
+  store v14, v12
+  v15:64 = const 0
+  v16:1 = eq v3, v15
+  branch v16, b2, b1
+b1:
+  v17 = call v3 [r1=v0, sp=v15] -> {}
+  jump b2
+b2:
+  v18:64 = zext v8
+  v19:64 = add v18, v9
+  return [r0=v19]
+}"#;
+    let params = [
+        ParamFact {
+            loc: ParamLoc::Reg(R1),
+            ty: Some(TypeHint::Ptr { pointee: None }),
+            name: None,
+            likely: false,
+        },
+        ParamFact { loc: ParamLoc::Reg(R2), ty: None, name: None, likely: false },
+        ParamFact {
+            loc: ParamLoc::Reg(R3),
+            ty: Some(TypeHint::Ptr { pointee: None }),
+            name: None,
+            likely: false,
+        },
+        ParamFact { loc: ParamLoc::Reg(R4), ty: None, name: None, likely: false },
+    ];
+    let call = Inst::from_u32(20);
+    let calls = [CallFact {
+        call,
+        args: &[Inst::from_u32(0)],
+        results: &[],
+        likely: false,
+        open: false,
+        unset: &[],
+        removable_stores: &[],
+        narrow: &[],
+        vcall: None,
+        this_cast: None,
+    }];
+    let facts = Facts {
+        params: Some(&params),
+        result: Some(ResultFact { regs: &[R0], ty: None, bits: 0, likely: false }),
+        calls: &calls,
+        ..Facts::default()
+    };
+    let text = support::emit_with(ir, &facts, &TestNames, EmitOptions::default());
+    let expected = r#"// 0x2000 sub_2000
+uint64_t sub_2000(void *a1, uint64_t a2, void *a3, fn_t a4)
+{
+    uint32_t v1;
+    uint64_t v2;
+
+    v1 = *(uint8_t *)(a1 + (uint32_t)a2);
+    v2 = *(uint64_u *)a1;
+    *(ptr_u *)a3 = a1;
+    *(uint64_u *)(a3 + 16) = a2 / v2;
+    *(uint64_u *)(a3 + 24) = a2;
+    if (a4 != NULL) {
+        a4(a1);
+    }
+    return v1 + v2;
+}
+"#;
+    assert_eq!(text, expected, "\n--- got:\n{text}");
+}
+
+/// An array that is only addressed ends before the slots only the function's own accesses reach
+/// (saved registers, premise P8(b)); a pointer variable without a structure that the text
+/// converts more often than it uses as a pointer is declared an integer.
+#[test]
+fn frame_objects_stop_at_saved_registers_and_untyped_pointers_vote() {
+    let ir = r#"func @0x2100 isa=test form=ssa {
+b0:
+  v0:64 = entryreg sp
+  v1:64 = entryreg r1
+  v2:64 = const 0xffffffffffffffa8
+  v3:64 = add v0, v2
+  v4:64 = const 0xffffffffffffff80
+  v5:64 = add v0, v4
+  v6:64 = const 0x401000
+  v7 = call v6 direct=0x401000 [r1=v3, sp=v5] -> {r0}
+  v8:64 = load v1
+  v9:64 = const 0xfff
+  v10:64 = and v8, v9
+  v11:64 = const 4
+  v12:64 = shl v10, v11
+  v13:64 = add v12, v10
+  return [r0=v13]
+}"#;
+    let params = [ParamFact { loc: ParamLoc::Reg(R1), ty: None, name: None, likely: false }];
+    let values = [ValueFact {
+        value: Inst::from_u32(10),
+        ty: Some(TypeHint::Ptr { pointee: None }),
+        name: None,
+        likely: true,
+    }];
+    let facts = Facts {
+        params: Some(&params),
+        result: Some(ResultFact { regs: &[R0], ty: None, bits: 0, likely: false }),
+        values: &values,
+        private_frame: &[(-0x30, 0x30)],
+        ..Facts::default()
+    };
+    let text = support::emit_with(ir, &facts, &TestNames, EmitOptions::default());
+    let expected = r#"// 0x2100 sub_2100
+uint64_t sub_2100(uint64_t a1)
+{
+    uint64_t v1;
+    uint8_t local_58[40];
+
+    lookup(/*r1*/ local_58);
+    v1 = *(uint64_u *)a1 & 0xfff;
+    return (v1 << 4) + v1;
+}
+"#;
+    assert_eq!(text, expected, "\n--- got:\n{text}");
 }
 
 /// A bottom-tested counter whose test the simplifier wrote on the value before the step

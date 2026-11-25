@@ -14,12 +14,12 @@ use std::time::Instant;
 
 use fd_analysis::check::{FrameCheckOptions, FrameChecker};
 use fd_analysis::interface::{Evidence, InterfaceContext, ParamShape, ResultDemands, written_registers};
-use fd_analysis::stack::EscapeRule;
+use fd_analysis::stack::{Base, EscapeRule, SlotKind};
 use fd_analysis::types::TypeContext;
 use fd_analysis::{AnalysisScratch, analyze_interface_stage, analyze_stack_stage, analyze_types_stage};
 use fd_core::{BlockEnd, DiagCode, Diagnostic, FuncGraph, FuncGraphBuilder, Severity, Va};
 use fd_discover::FuncId;
-use fd_emit::{AstChecker, EmitInput, EmitOptions, EmitScratch};
+use fd_emit::{AstChecker, EmitInput, EmitOptions, EmitScratch, Facts};
 use fd_image::Bytes;
 use fd_ir::{Cfg, DomTree, Function, Op, RegSet, Verifier, Violation};
 use fd_opt::equiv::{EquivChecker, EquivOptions};
@@ -209,6 +209,8 @@ pub struct Worker {
     /// The registers the lifted function may write (`fd_analysis::interface::written_registers`).
     written: RegSet,
     fact_buffers: FactBuffers,
+    /// The frame ranges only the function's own accesses reach (`Facts::private_frame`).
+    private_frame: Vec<(i64, u32)>,
     decl: crate::typedecl::DeclScratch,
     uses: Vec<(Va, [Use; 2], [u16; 2])>,
     guesses: Vec<Guess>,
@@ -314,6 +316,7 @@ impl Worker {
             resolver: ResolverBuffers::default(),
             written: RegSet::EMPTY,
             fact_buffers: FactBuffers::default(),
+            private_frame: Vec::new(),
             decl: Default::default(),
             uses: Vec::new(),
             guesses: Vec::new(),
@@ -857,6 +860,16 @@ impl Worker {
             break;
         }
         self.lap(&mut clock, Stage::Emit);
+        // C scales `p + x` by the size of what `p` points to: the text adds bytes only to
+        // pointers to bytes (EMIT.md section 2). A text that breaks it is no text.
+        if self.stats.pointer_sums[1] != 0 {
+            let message = format!(
+                "emit: {} sums on a pointer not declared as a pointer to bytes",
+                self.stats.pointer_sums[1]
+            );
+            self.diagnostics.push(internal(entry, message));
+            state = State::InternalError;
+        }
         (state, summary)
     }
 
@@ -1136,6 +1149,14 @@ impl Worker {
             &mut enums,
             size,
         );
+        self.private_frame.clear();
+        self.private_frame.extend(self.facts.frame.slots.iter().filter_map(|slot| {
+            let private =
+                matches!(slot.kind, SlotKind::Saved(_) | SlotKind::Canary) && slot.base == Base::Entry;
+            private.then_some((slot.offset, slot.size))
+        }));
+        self.private_frame.sort_unstable();
+        let facts = Facts { private_frame: &self.private_frame, ..facts };
         drop(t);
         let input = EmitInput {
             func: &self.func,
@@ -1227,6 +1248,7 @@ impl Worker {
         }
         self.likely_check = likely;
         self.stats.vcalls_printed = [stats.vcalls_class, stats.vcalls_generic, stats.vcalls_resolved];
+        self.stats.pointer_sums = [stats.pointer_sums, stats.pointer_sums_bad];
         self.stats.duplicated[0] = stats.copied_statements;
         self.stats.duplicated[1] = stats.copied_calls;
         hidden

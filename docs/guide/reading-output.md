@@ -69,9 +69,22 @@ virtual slot, a constructor or destructor candidate), `strings:` and `globals:` 
 
 Integers print as `uint8_t` ... `uint64_t`, `uint128_t` (signed `int*_t` when every use is
 signed), `float` and `double` for floating-point values, `bool` for one bit, `v128_t`/`uint128_t`
-for SSE vector registers. Memory is read through types of alignment 1 (`*(uint32_u *)p`,
-`uint64_u`, `double_u`, ...) because machine code may use any address. Arithmetic is modular on
-the printed type: `(uint32_t)(a3 + v1)` is exactly the 32-bit sum the processor computed.
+for SSE vector registers, `void *` or `struct s_… *` for pointers (a pointer whose structure is
+unknown and that the code mostly treats as a number is declared `uint64_t`). Memory is read
+through types of alignment 1 (`*(uint32_u *)p`, `uint64_u`, `double_u`, `ptr_u` for a pointer
+read or written as such, ...) because machine code may use any address. Arithmetic is modular on
+the printed type: `(uint32_t)(a3 + v1)` is exactly the 32-bit sum the processor computed. C's
+own conversions are not spelled out: `v4 = a1->f0x34_16;` widens a 16-bit field into a 32-bit
+variable, `v3 + a2` adds a `uint32_t a2` to a `uint64_t v3` as C does (by value), and
+`*(ptr_u *)a1 = v2;` stores a pointer.
+
+Addresses are byte arithmetic on pointers, as GNU C does it on `void *`: `*(uint8_t *)(a1 + v1)`
+reads the byte `v1` bytes after `a1`, `(void *)v3 + 24` is 24 bytes after the structure `v3`
+points to, and a table of the image the code indexes is a byte array named after its address
+(`*(uint64_u *)(g_eb920 + v3 * 8)`, declared `uint8_t g_eb920[]` in `globals.h`). Comparisons of
+two addresses (`<`, `>=`) are written on integers. A store of two halves the code builds in one
+register (two scalars put in an SSE register, a 16-byte constant) prints as two stores, so the
+two fields it writes show.
 
 Structures are `__attribute__((packed))`, with explicit padding and a `_Static_assert` of their
 size, so their offsets are exactly the ones the code uses:
@@ -176,7 +189,7 @@ duplicate or thread code), a `goto` remains, with a label named after the addres
 
 <!-- output-corpus: fast-decomp decompile "$FD_CORPUS/bin/lua-gcc-O2" --function luaH_resize -->
 ```c
-            if (v38 == v37) goto L_b10;
+            if (v38 == (uint64_t)v37) goto L_b10;
 ...
 L_b10:
 ```

@@ -38,6 +38,8 @@ impl PrintScratch {
 #[derive(Default)]
 pub(crate) struct Tables {
     reprs: Vec<Repr>,
+    /// Per expression: a pointer is among its 64-bit sums (`Printer::pointer_sum` can hold).
+    has_pointer: Vec<bool>,
     /// Per variable: 0 until it is first printed, then its `v` number, or `NAMED`.
     number: Vec<u32>,
     /// Suffix that makes a fact name unique, per variable (0: none).
@@ -55,6 +57,9 @@ pub(crate) struct Tables {
     reg_reserved: Vec<u8>,
     /// Virtual calls printed: through the class, generically, resolved.
     pub(crate) vcalls: [u32; 3],
+    /// Byte arithmetic printed on a pointer without a cast; of those, on a pointer whose
+    /// declared pointee is not a byte (`Printer::pointer_base`).
+    pub(crate) pointer_sums: [u32; 2],
 }
 
 impl PrintScratch {
@@ -62,6 +67,12 @@ impl PrintScratch {
     /// (`VCALL`), resolved to their one target.
     pub fn vcalls(&self) -> [u32; 3] {
         self.tables.vcalls
+    }
+
+    /// Byte arithmetic printed on pointers without a cast in the last function, and how many of
+    /// those pointers are not declared as pointers to bytes (always 0).
+    pub fn pointer_sums(&self) -> [u32; 2] {
+        self.tables.pointer_sums
     }
 }
 
@@ -86,6 +97,13 @@ pub(crate) struct Printer<'a> {
     returns: Returns,
 }
 
+/// Whether `name` is a C identifier.
+pub(crate) fn is_identifier(name: &str) -> bool {
+    text::is_identifier(name)
+}
+
+pub(crate) use self::expr::names_address;
+
 pub(crate) fn print(input: &EmitInput<'_>, ast: &Ast, out: &mut String, scratch: &mut PrintScratch) {
     scratch.body.clear();
     let tables = &mut scratch.tables;
@@ -98,6 +116,7 @@ pub(crate) fn print(input: &EmitInput<'_>, ast: &Ast, out: &mut String, scratch:
     tables.comments_printed.clear();
     tables.comments_printed.resize(if input.options.raw { 0 } else { input.facts.comments.len() }, false);
     tables.vcalls = [0; 3];
+    tables.pointer_sums = [0; 2];
     let facts = if input.options.raw {
         Facts { notes: input.facts.notes, size: input.facts.size, ..Facts::default() }
     } else {
@@ -377,9 +396,13 @@ impl Printer<'_> {
         let ast = self.ast;
         let result = self.facts.result.is_some_and(|result| result.likely);
         let params = self.facts.params.unwrap_or(&[]);
+        // A pointer type the text declared as an integer instead (`untyped_pointers`) is no
+        // likely type of the text.
         let likely_var = |var: &Var| {
-            var.fact.and_then(|fact| self.facts.values.get(fact as usize)).is_some_and(|fact| fact.likely)
-                && var.param.is_none()
+            var.fact.and_then(|fact| self.facts.values.get(fact as usize)).is_some_and(|fact| {
+                fact.likely
+                    && !(matches!(fact.ty, Some(TypeHint::Ptr { .. })) && var.class == VarClass::Unsigned)
+            }) && var.param.is_none()
         };
         let vars = ast.vars.iter().filter(|var| likely_var(var)).count();
         if !result && !params.iter().any(|p| p.likely) && vars == 0 {
@@ -446,12 +469,18 @@ impl Printer<'_> {
     }
 
     /// The declared type of a variable, with a trailing space unless it ends in `*`.
+    /// [`var_type`](Self::var_type), for the checks of the expression printer.
+    pub(crate) fn var_type_of(&mut self, var: &Var) {
+        self.var_type(var);
+    }
+
     fn var_type(&mut self, var: &Var) {
         let bits = var.ty.bits();
         match var.class {
             VarClass::Unsigned => self.out.push_str(unsigned_type(bits)),
             VarClass::Signed => self.out.push_str(signed_type(bits)),
             VarClass::Float => self.out.push_str(float_type(bits)),
+            VarClass::Pointer(crate::ast::CODE) => self.out.push_str("fn_t"),
             VarClass::Pointer(pointee) => return self.pointer_type(pointee),
         }
         self.out.push(' ');
@@ -749,17 +778,19 @@ impl Printer<'_> {
             self.as_pointer(pointee, args[2]);
             return;
         }
-        // Byte arithmetic on a pointer: `(char *)p + 8`, a `void *` as it is.
+        // Byte arithmetic on a pointer, `p + 8` or `(void *)p + 8`: a `void *`, which C converts
+        // to the variable's type.
         if self.is_pointer_offset(value) {
-            if pointee == u32::MAX || self.facts.structs.get(pointee as usize).is_none() {
-                return self.pointer_offset(value, Ctx::NONE);
-            }
-            self.out.push('(');
-            self.pointer_type(pointee);
-            self.out.push(')');
-            self.out.push('(');
-            self.pointer_offset(value, Ctx::NONE);
-            return self.out.push(')');
+            return self.pointer_arith(value, true, Ctx::NONE);
+        }
+        // A pointer read from memory: through a pointer type of alignment 1, `void *` too.
+        if let crate::ast::Expr::Load(addr) = ast.expr(value)
+            && ast.ty(value).bits() == 64
+            && !self.place(addr, 64, false)
+            && self.vptr_at(addr).is_none()
+        {
+            self.out.push_str("*(ptr_u *)");
+            return self.pointer(addr);
         }
         self.out.push('(');
         self.pointer_type(pointee);
@@ -896,7 +927,7 @@ impl Printer<'_> {
                 self.assign(var, value);
                 self.out.push(';');
             }
-            Stmt::Store { addr, value } => self.store(addr, value),
+            Stmt::Store { addr, value } => self.store(addr, value, node.va),
             Stmt::Effect(effect) => self.effect_stmt(&ast.effects[effect]),
             Stmt::Exit(effect) => self.exit(&ast.effects[effect]),
             Stmt::Intrinsic { id: intrinsic, args, outs } => {
@@ -1042,9 +1073,12 @@ impl Printer<'_> {
         self.end(node.va);
     }
 
-    fn store(&mut self, addr: crate::ExprId, value: crate::ExprId) {
+    fn store(&mut self, addr: crate::ExprId, value: crate::ExprId, va: Va) {
         let bits = self.ast.ty(value).bits();
         let float = self.s.reprs.get(value.index()) == Some(&Repr::F) && matches!(bits, 32 | 64);
+        if self.split_store(addr, value, va) {
+            return;
+        }
         if !matches!(bits, 8 | 16 | 32 | 64 | 128 | 256 | 512) {
             // No C type has this size: the helper writes exactly `bits / 8` bytes.
             self.out.push_str("store_w(");
@@ -1087,12 +1121,170 @@ impl Printer<'_> {
             self.load(addr, bits, Want::F, Ctx::NONE);
             self.out.push_str(" = ");
             self.expr(value, Want::F, Ctx::NONE);
+        } else if bits == u32::from(self.input.func.isa().ptr_bits)
+            && (self.s.reprs.get(value.index()) == Some(&Repr::P) || self.is_pointer_offset(value))
+        {
+            // A pointer stored: through a pointer type of alignment 1, as it is.
+            self.out.push_str("*(ptr_u *)");
+            self.pointer(addr);
+            self.out.push_str(" = ");
+            self.pointer_value(value);
         } else {
             self.load(addr, bits, Want::Z, Ctx::NONE);
             self.out.push_str(" = ");
             self.expr(value, Want::Int, Ctx::NONE);
         }
         self.out.push(';');
+    }
+
+    /// A store of a value whose two halves the text has separately (a `concat` of two halves; of
+    /// 128 bits, a zero extension of the low half or a constant that is not zero) prints as two
+    /// stores, the low half at the address and the high half after it (`*(uint64_u *)(v1 + 224) = 1624;
+    /// *(uint64_u *)(v1 + 232) = 0;`, or two fields): the same bytes, written in one statement
+    /// position. The address is computed from variables and constants only, so the first store
+    /// cannot change it. A location the text names whole (a frame scalar, a field of that width)
+    /// keeps one store.
+    fn split_store(&mut self, addr: ExprId, value: ExprId, va: Va) -> bool {
+        let ast = self.ast;
+        let bits = ast.ty(value).bits();
+        if !matches!(bits, 64 | 128) || self.place(addr, bits, false) || !self.repeatable(addr, 4) {
+            return false;
+        }
+        let half = bits / 2;
+        let scalar_with = |args: [ExprId; 3], index: usize| ast.ty(args[index]).bits() == half;
+        let (low, high) = match ast.expr(value) {
+            Expr::Op { op: Op::Concat, sub, args, .. } if sub.lane().is_scalar() && scalar_with(args, 1) => {
+                (Half::Expr(args[1]), Half::Expr(args[0]))
+            }
+            // A 64-bit value zero-extended from 32 bits is one number (`*(uint64_u *)p = v1;`).
+            Expr::Op { op: Op::ZExt, sub, args, .. }
+                if bits == 128 && sub.lane().is_scalar() && scalar_with(args, 0) =>
+            {
+                (Half::Expr(args[0]), Half::Const(0))
+            }
+            // A 64-bit constant is one number (or an address).
+            Expr::Const(imm) if imm != 0 && bits == 128 => (Half::Const(imm), Half::Const(0)),
+            Expr::ConstWide(start) if bits == 128 => {
+                let limbs = ast.wide.get(start as usize..).unwrap_or(&[]);
+                let limb = |index: usize| limbs.get(index).copied().unwrap_or(0);
+                if limb(0) == 0 && limb(1) == 0 {
+                    return false;
+                }
+                (Half::Const(limb(0)), Half::Const(limb(1)))
+            }
+            _ => return false,
+        };
+        self.half_store(addr, 0, half, low);
+        self.out.push(';');
+        self.end(va);
+        self.begin();
+        self.half_store(addr, u64::from(half / 8), half, high);
+        self.out.push(';');
+        true
+    }
+
+    /// Whether evaluating `addr` twice gives the same value with no effect: variables, frame
+    /// addresses and constants combined by operations that cannot trap (no load, no call).
+    fn repeatable(&self, addr: ExprId, depth: u32) -> bool {
+        match self.ast.expr(addr) {
+            Expr::Var(_) | Expr::FrameAddr(_) | Expr::Const(_) => true,
+            Expr::Op { op, sub, args, .. } if depth > 0 && sub.lane().is_scalar() && !op.may_trap() => args
+                .iter()
+                .take(crate::ast::op_arity(op))
+                .all(|&arg| arg.is_none() || self.repeatable(arg, depth - 1)),
+            _ => false,
+        }
+    }
+
+    /// One half of a split store: `half` bits at `offset` bytes after `addr`, named when a
+    /// field or a frame scalar is exactly there.
+    fn half_store(&mut self, addr: ExprId, offset: u64, half: u32, value: Half) {
+        let pointer = match value {
+            Half::Expr(e) => self.s.reprs.get(e.index()) == Some(&Repr::P),
+            Half::Const(imm) => half == 64 && expr::is_symbol(self.input, imm, 64),
+        };
+        let float = matches!(value, Half::Expr(e) if self.s.reprs.get(e.index()) == Some(&Repr::F));
+        // A field or frame scalar the text names has an integer type: the half converts to it
+        // like any stored value (a pointer cast, a float's bits).
+        let named = self.place_at(addr, offset, half);
+        if !named {
+            self.out.push_str("*(");
+            self.out.push_str(match (half, pointer, float) {
+                (64, true, _) => "ptr_u",
+                (64, _, true) => "double_u",
+                (32, _, true) => "float_u",
+                (64, ..) => "uint64_u",
+                _ => "uint32_u",
+            });
+            self.out.push_str(" *)");
+            self.address_plus(addr, offset);
+        }
+        self.out.push_str(" = ");
+        match value {
+            Half::Expr(e) if named => self.expr(e, Want::Int, Ctx::NONE),
+            Half::Expr(e) if pointer => self.pointer_value(e),
+            Half::Expr(e) => self.expr(e, if float { Want::F } else { Want::Int }, Ctx::NONE),
+            Half::Const(imm) if pointer => {
+                self.out.push_str(if named { "(uint64_t)" } else { "(void *)" });
+                self.natural_constant(imm);
+            }
+            Half::Const(imm) => text::unsigned(self.out, imm, false),
+        }
+    }
+
+    /// A pointer value stored through `ptr_u`: as it is, a sum as byte arithmetic on a `void *`,
+    /// and the address of a global through `(void *)` (it may be `const`, which an assignment
+    /// to a `void *` would drop silently).
+    fn pointer_value(&mut self, value: ExprId) {
+        let ast = self.ast;
+        if self.is_pointer_offset(value) {
+            return self.pointer_arith(value, true, Ctx::NONE);
+        }
+        if let Expr::Const(imm) = ast.expr(value)
+            && self.input.names.string_literal(Va(imm)).is_none()
+        {
+            self.out.push_str("(void *)");
+            return self.natural(value, Ctx::UNARY);
+        }
+        self.natural(value, Ctx::NONE);
+    }
+
+    /// Prints the name of the location of `bits` bits at `offset` bytes after `addr` when it
+    /// has one (a field of the pointer variable `addr` or `addr + c` points to, a frame scalar).
+    fn place_at(&mut self, addr: ExprId, offset: u64, bits: u32) -> bool {
+        let ast = self.ast;
+        match ast.expr(addr) {
+            Expr::FrameAddr(at) => {
+                let at = at.wrapping_add(offset as i64);
+                match ast.frame_object(at) {
+                    Some(object) if object.scalar && object.offset == at && object.size * 8 == bits => {
+                        let object = *object;
+                        self.frame_name(&object);
+                        true
+                    }
+                    _ => false,
+                }
+            }
+            Expr::Var(var) => self.field_at_offset(var, offset, bits),
+            Expr::Op { op: Op::Add, args, .. } => match (ast.expr(args[0]), ast.expr(args[1])) {
+                (Expr::Var(var), Expr::Const(c)) => self.field_at_offset(var, c.wrapping_add(offset), bits),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// `addr + offset` as a pointer, for a memory access.
+    fn address_plus(&mut self, addr: ExprId, offset: u64) {
+        if offset == 0 {
+            return self.pointer(addr);
+        }
+        if let Expr::FrameAddr(at) = self.ast.expr(addr) {
+            return self.frame_pointer(at.wrapping_add(offset as i64));
+        }
+        self.out.push('(');
+        self.pointer_arith_plus(addr, offset);
+        self.out.push(')');
     }
 
     /// A call or an unknown effect as a statement.
@@ -1154,15 +1346,27 @@ impl Printer<'_> {
         expr::untyped_import_call(self.input, effect)
     }
 
-    /// The value of a `return` of a narrow result: the low part the lowering built, its
-    /// extension and truncation left to the conversion to the declared type.
-    fn narrow_return(&mut self, value: ExprId, want: Want) {
+    /// The value of a `return` of a result of `bits` bits narrower than its register: the low
+    /// part the lowering built, its extension and truncation left to the conversion to the
+    /// declared type. Only those that keep the low `bits` bits: a truncation below `bits` (the
+    /// IR's own, `(uint8_t)x` returned as a `uint16_t`) changes them, and prints; a zero
+    /// extension of a narrower value is C's conversion of its exact unsigned value.
+    fn narrow_return(&mut self, value: ExprId, bits: u32, want: Want) {
         let ast = self.ast;
         let mut inner = value;
-        if let Expr::Op { op: Op::ZExt, args, .. } = ast.expr(inner) {
+        if let Expr::Op { op: Op::ZExt, args, .. } = ast.expr(inner)
+            && ast.ty(args[0]).bits() < bits
+            && want == Want::Low
+        {
+            return self.expr(args[0], Want::Z, Ctx::NONE);
+        }
+        if let Expr::Op { op: Op::ZExt, args, .. } = ast.expr(inner)
+            && ast.ty(args[0]).bits() >= bits
+        {
             inner = args[0];
             if let Expr::Op { op: Op::Trunc, args, .. } = ast.expr(inner)
                 && ast.ty(args[0]).bits() <= 64
+                && ast.ty(inner).bits() >= bits
             {
                 inner = args[0];
             }
@@ -1198,7 +1402,7 @@ impl Printer<'_> {
                                 }
                                 // Narrower than the register: the low part, which C converts
                                 // to the declared type.
-                                _ if let Some((_, _, kind)) =
+                                _ if let Some((_, bits, kind)) =
                                     crate::lower::narrow_result(self.input.func, &self.facts) =>
                                 {
                                     let want = if kind == crate::lower::NarrowKind::Float {
@@ -1206,7 +1410,7 @@ impl Printer<'_> {
                                     } else {
                                         Want::Low
                                     };
-                                    self.narrow_return(arg.value, want)
+                                    self.narrow_return(arg.value, bits, want)
                                 }
                                 _ => self.expr(arg.value, Want::Int, Ctx::NONE),
                             }
@@ -1271,4 +1475,11 @@ impl Printer<'_> {
             }
         }
     }
+}
+
+/// One half of a split store (`Printer::split_store`).
+#[derive(Clone, Copy)]
+enum Half {
+    Expr(ExprId),
+    Const(u64),
 }

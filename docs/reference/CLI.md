@@ -387,7 +387,7 @@ A summary line goes to standard error:
 <!-- output-corpus: fast-decomp export "$FD_CORPUS/bin/sqlite-gcc-O2" --out sqlite-export 2>&1 -->
 ```
 $ fast-decomp export bin/sqlite-gcc-O2 --out sqlite-export
-fast-decomp: 1646 functions in ... s (... functions/s), 11928695 bytes written, peak RSS ... MB; 0 internal errors, 0 verify failures, 0 size cut-offs, 1 with likely facts withdrawn
+fast-decomp: 1646 functions in ... s (... functions/s), 11646618 bytes written, peak RSS ... MB; 0 internal errors, 0 verify failures, 0 size cut-offs, 1 with likely facts withdrawn
 ```
 
 The files are byte-identical for any `--jobs`.

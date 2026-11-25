@@ -93,8 +93,12 @@ fn needs_parens(ctx: Ctx, prec: u8, op: Op) -> bool {
         return true;
     }
     if prec == ctx.prec {
-        // `a + (b + c)` may drop its parentheses only for the same wrapping operator.
-        return ctx.right && !(ctx.chain == op && op != Op::Nop);
+        // A right operand at the same level keeps its parentheses even for the same operator:
+        // `a * (b / c * d)` is not `a * b / c * d`, and an operand that prints narrower than
+        // the operator's type (a conversion C makes, section 2 of EMIT.md) would meet the wrong
+        // neighbour (`x32 | (y | z64)` is not `x32 | y | z64`). Only `&&` and `||` regroup
+        // freely.
+        return ctx.right && !(ctx.chain == op && matches!(prec, P_LAND | P_LOR));
     }
     match ctx.prec {
         P_BOR | P_BXOR | P_BAND | P_SHIFT => true,
@@ -178,6 +182,20 @@ impl Printer<'_> {
                 accessed(reprs, addr);
             }
         }
+        // Where a pointer sum may be: children first, as above.
+        let has_pointer = &mut self.s.has_pointer;
+        has_pointer.clear();
+        has_pointer.reserve(ast.exprs.len());
+        for (index, node) in ast.exprs.iter().enumerate() {
+            let here = reprs.get(index) == Some(&Repr::P)
+                || match node.expr {
+                    Expr::Op { op: Op::Add | Op::Sub, sub, args, .. } if sub.lane().is_scalar() => args[..2]
+                        .iter()
+                        .any(|&arg| arg.is_some() && has_pointer.get(arg.index()) == Some(&true)),
+                    _ => false,
+                };
+            has_pointer.push(here);
+        }
     }
 
     #[inline]
@@ -205,6 +223,17 @@ impl Printer<'_> {
         match node.expr {
             Expr::Const(imm) if want == Want::F || self.repr(id) != Repr::P => {
                 return self.constant(imm, node.ty, want, ctx);
+            }
+            // A width change C's own conversion makes: the operand as it is.
+            Expr::Op { op: op @ (Op::ZExt | Op::SExt | Op::Trunc), sub, args, .. }
+                if sub.lane().is_scalar() && self.converts_implicitly(op, bits, args[0], want) =>
+            {
+                let inner = match op {
+                    Op::ZExt => Want::Z,
+                    Op::SExt => Want::S,
+                    _ => Want::Low,
+                };
+                return self.expr(args[0], inner, ctx);
             }
             Expr::Op { op: op @ (Op::SExt | Op::Trunc), sub, args, .. }
                 if sub.lane().is_scalar() && is_standard(bits) && self.ast.ty(args[0]).bits() <= 128 =>
@@ -326,47 +355,230 @@ impl Printer<'_> {
         }
     }
 
-    /// Whether `id` is `p + c` (or `p - c`) of a pointer `p` and a constant `c` of a field-like
-    /// size (-64 KiB to 1 MiB), 64 bits: as a pointer it prints `(char *)p + c`, byte arithmetic
-    /// on the pointer that stays near the object.
-    pub(crate) fn is_pointer_offset(&self, id: ExprId) -> bool {
-        let node = self.ast.exprs[id];
-        match node.expr {
-            Expr::Op { op: Op::Add | Op::Sub, sub, args, .. }
-                if sub.lane().is_scalar() && node.ty.bits() == 64 =>
-            {
-                let near = matches!(self.ast.expr(args[1]), Expr::Const(c) if (-0x10000..0x10_0000).contains(&(c as i64)));
-                near && (self.repr(args[0]) == Repr::P || self.is_pointer_offset(args[0]))
+    /// Whether a zero or sign extension or a truncation to `bits` bits of `operand`, wanted as
+    /// `want`, is a conversion C makes by itself, so that the operand prints without the cast:
+    /// an assignment, a store or a `return` (`Want::Int`) converts its value to the destination's
+    /// type, which has the node's width. An extension that is an operand of narrow wrapping
+    /// arithmetic (`Want::Low`, below 32 bits) is promoted to at least `int` either way, and its
+    /// operand printed exact keeps the representation the operator's own was computed from (a
+    /// truncation would not: its operand's other bits would make a clean operand dirty). The
+    /// operand then prints as what the extension reads (exact unsigned for a zero extension,
+    /// exact signed for a sign extension: either converts to the extended value) or as its low
+    /// bits (a truncation).
+    fn converts_implicitly(&self, op: Op, bits: u32, operand: ExprId, want: Want) -> bool {
+        let from = self.ast.ty(operand).bits();
+        let context = match want {
+            Want::Int => true,
+            Want::Low => bits < 32 && op != Op::Trunc,
+            _ => false,
+        };
+        let operand_ok = match self.repr(operand) {
+            Repr::F | Repr::P => false,
+            // A narrower operand of a truncation is no truncation; and a call's value, or
+            // arithmetic on one, may be a pointer in C (a library function's prototype), which
+            // only the cast converts to an integer.
+            _ => op != Op::Trunc || (from > bits && !self.holds_call(operand)),
+        };
+        context && is_standard(bits) && from <= 128 && operand_ok
+    }
+
+    /// Whether `id` is a call, or an addition or subtraction with a call as an operand.
+    fn holds_call(&self, id: ExprId) -> bool {
+        match self.ast.expr(id) {
+            Expr::Call(_) => true,
+            Expr::Op { op: Op::Add | Op::Sub, args, .. } => {
+                args[..2].iter().any(|&arg| arg.is_some() && matches!(self.ast.expr(arg), Expr::Call(_)))
             }
             _ => false,
         }
     }
 
-    /// `(char *)p + n` for an [`is_pointer_offset`](Self::is_pointer_offset) expression.
-    pub(crate) fn pointer_offset(&mut self, id: ExprId, ctx: Ctx) {
-        let Expr::Op { op, args, .. } = self.ast.expr(id) else { return };
-        let (a, b) = (args[0], args[1]);
+    /// The pointer and the offset of `id` when it is an address computed from a pointer, 64
+    /// bits: `p + x`, `x + p` or `p - x` of a pointer `p` (or such a sum) and an integer `x`,
+    /// unless `x` is a constant outside a field-like range (-64 KiB to 1 MiB: a far constant is no
+    /// offset into the object). Where a pointer is wanted it prints as byte arithmetic on the
+    /// pointer, `p + x` (GNU C: arithmetic on a `void *` counts bytes) or `(void *)p + x`.
+    pub(crate) fn pointer_sum(&self, id: ExprId) -> Option<(ExprId, ExprId)> {
+        if self.s.has_pointer.get(id.index()) != Some(&true) {
+            return None;
+        }
+        let node = self.ast.exprs[id];
+        let Expr::Op { op: op @ (Op::Add | Op::Sub), sub, args, .. } = node.expr else { return None };
+        if !sub.lane().is_scalar() || node.ty.bits() != 64 {
+            return None;
+        }
+        let base = |x: ExprId| self.repr(x) == Repr::P || self.pointer_sum(x).is_some();
+        let offset = |x: ExprId| match self.ast.expr(x) {
+            Expr::Const(c) => (-0x10000..0x10_0000).contains(&(c as i64)),
+            _ => true,
+        };
+        if base(args[0]) && offset(args[1]) {
+            Some((args[0], args[1]))
+        } else if op == Op::Add && base(args[1]) && offset(args[0]) {
+            Some((args[1], args[0]))
+        } else {
+            None
+        }
+    }
+
+    /// Whether `id` is a [`pointer_sum`](Self::pointer_sum).
+    pub(crate) fn is_pointer_offset(&self, id: ExprId) -> bool {
+        self.pointer_sum(id).is_some()
+    }
+
+    /// Whether the pointer `id` prints as a pointer whose arithmetic counts bytes: a `void *`
+    /// variable; and, unless a `void *` is needed (`void_only`), a frame array (`uint8_t[]`) or a
+    /// string literal.
+    fn byte_pointer(&self, id: ExprId, void_only: bool) -> bool {
+        match self.ast.expr(id) {
+            Expr::Var(var) => match self.ast.vars[var].class {
+                VarClass::Pointer(pointee) => self
+                    .input
+                    .facts
+                    .structs
+                    .get(pointee as usize)
+                    .is_none_or(|record| record.pointer.is_none() && !text::is_identifier(record.name)),
+                _ => false,
+            },
+            Expr::FrameAddr(offset) => {
+                !void_only && self.ast.frame_object(offset).is_some_and(|object| !object.scalar)
+            }
+            Expr::Const(imm) => {
+                !void_only
+                    && (self.input.names.string_literal(Va(imm)).is_some() || self.byte_array_global(imm))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the constant `imm` names an unnamed global declared as an array of bytes.
+    fn byte_array_global(&self, imm: u64) -> bool {
+        let names = self.input.names;
+        let va = Va(imm);
+        names.string_literal(va).is_none()
+            && names.wide_literal(va).is_none()
+            && names.function_name(va).is_none()
+            && names.import_name(va).is_none()
+            && names.data_name(va).is_none()
+            && names.address_kind(va) == AddressKind::Data
+            && names.byte_array(va)
+    }
+
+    /// A [`pointer_sum`](Self::pointer_sum) as byte arithmetic on its pointer: `p + x` when `p`
+    /// counts bytes, else `(void *)p + x`. With `void_only` the expression is a `void *`, which C
+    /// converts to any pointer type.
+    pub(crate) fn pointer_arith(&mut self, id: ExprId, void_only: bool, ctx: Ctx) {
+        let Some((base, offset)) = self.pointer_sum(id) else { return self.expr(id, Want::Z, ctx) };
+        let subtract = matches!(self.ast.expr(id), Expr::Op { op: Op::Sub, .. });
         let parens = needs_parens(ctx, P_ADD, Op::Nop);
         self.open(parens);
-        if self.is_pointer_offset(a) {
-            self.pointer_offset(a, Ctx::of(P_ADD, false));
-        } else {
-            self.out.push_str("(char *)");
-            self.natural(a, Ctx::UNARY);
-        }
+        self.pointer_base(base, void_only);
         // `p + 0xff..f8` is `p - 8`.
-        let mut symbol = if op == Op::Add { " + " } else { " - " };
-        if let Expr::Const(imm) = self.ast.expr(b)
+        let mut symbol = if subtract { " - " } else { " + " };
+        if let Expr::Const(imm) = self.ast.expr(offset)
             && (-0x10000..0).contains(&(imm as i64))
         {
-            symbol = if op == Op::Add { " - " } else { " + " };
+            symbol = if subtract { " + " } else { " - " };
             self.out.push_str(symbol);
             text::unsigned(self.out, (imm as i64).unsigned_abs(), false);
         } else {
             self.out.push_str(symbol);
-            self.expr(b, Want::Z, Ctx::of(P_ADD, true));
+            // C adds the offset's value: an extension needs no cast, a truncation does.
+            let want = match self.ast.expr(offset) {
+                Expr::Op { op: Op::Trunc | Op::Extract, .. } => Want::Z,
+                _ => Want::Int,
+            };
+            self.expr(offset, want, Ctx::of(P_ADD, true));
         }
         self.close(parens);
+    }
+
+    /// The pointer of a [`pointer_sum`](Self::pointer_sum), as a pointer whose arithmetic counts
+    /// bytes, on the left of a `+`.
+    fn pointer_base(&mut self, base: ExprId, void_only: bool) {
+        if self.pointer_sum(base).is_some() {
+            self.pointer_arith(base, void_only, Ctx::of(P_ADD, false));
+        } else if self.byte_pointer(base, void_only) {
+            // The invariant C's scaling needs: what the text declares here points to bytes.
+            self.s.pointer_sums[0] += 1;
+            if !self.declared_byte_pointer(base) {
+                self.s.pointer_sums[1] += 1;
+            }
+            self.natural(base, Ctx::of(P_ADD, false));
+        } else {
+            self.out.push_str("(void *)");
+            if self.repr(base) == Repr::P {
+                self.natural(base, Ctx::UNARY);
+            } else {
+                self.expr(base, Want::Z, Ctx::UNARY);
+            }
+        }
+    }
+
+    /// Whether the pointer `base` is declared, in the text, as a pointer to bytes: a variable
+    /// whose printed type is `void *`, `char *` or `uint8_t *`; a frame object declared as an
+    /// array of `uint8_t`; a string literal; a global the resolver says is declared as an array
+    /// of bytes. Found from the declarations themselves (the type is printed and read back), so
+    /// that a disagreement with [`byte_pointer`](Self::byte_pointer) shows.
+    fn declared_byte_pointer(&mut self, base: ExprId) -> bool {
+        match self.ast.expr(base) {
+            Expr::Var(var) => {
+                let start = self.out.len();
+                let declared = self.ast.vars[var];
+                self.var_type_of(&declared);
+                let byte = matches!(
+                    self.out[start..].trim_end(),
+                    "void *" | "char *" | "uint8_t *" | "const char *" | "const void *"
+                );
+                self.out.truncate(start);
+                byte
+            }
+            Expr::FrameAddr(offset) => {
+                self.ast.frame_object(offset).is_some_and(|object| !object.scalar && object.param.is_none())
+            }
+            Expr::Const(imm) => {
+                let names = self.input.names;
+                names.string_literal(Va(imm)).is_some() || names.byte_array(Va(imm))
+            }
+            _ => false,
+        }
+    }
+
+    /// `addr + extra` (`extra` > 0) as a byte pointer: `p + 232` for `p + 224`, `(void *)v3 + 8`.
+    pub(crate) fn pointer_arith_plus(&mut self, addr: ExprId, extra: u64) {
+        let ast = self.ast;
+        if let Expr::Op { op: Op::Add, args, .. } = ast.expr(addr)
+            && let Expr::Const(c) = ast.expr(args[1])
+            && self.pointer_sum(addr) == Some((args[0], args[1]))
+        {
+            self.pointer_base(args[0], false);
+            let total = (c as i64).wrapping_add(extra as i64);
+            self.out.push_str(if total < 0 { " - " } else { " + " });
+            return text::unsigned(self.out, total.unsigned_abs(), false);
+        }
+        self.pointer_base(addr, false);
+        self.out.push_str(" + ");
+        text::unsigned(self.out, extra, false);
+    }
+
+    /// The address of the frame location at `offset`, as a pointer operand.
+    pub(crate) fn frame_pointer(&mut self, offset: i64) {
+        self.frame_address(offset, Ctx::UNARY);
+    }
+
+    /// A constant that names an address (see [`is_symbol`]): its name.
+    pub(crate) fn natural_constant(&mut self, imm: u64) {
+        self.symbol(imm);
+    }
+
+    /// `var->field` for a field of `bits` bits at `offset` of the structure `var` points to.
+    pub(crate) fn field_at_offset(&mut self, var: crate::VarId, offset: u64, bits: u32) -> bool {
+        self.field(var, offset, bits, true)
+    }
+
+    /// `(void *)p + n` for an [`is_pointer_offset`](Self::is_pointer_offset) expression.
+    pub(crate) fn pointer_offset(&mut self, id: ExprId, ctx: Ctx) {
+        self.pointer_arith(id, false, ctx);
     }
 
     /// After a unary `-` written just before `at`: an operand that starts with `-` too must not
@@ -435,6 +647,8 @@ impl Printer<'_> {
         }
         match names.address_kind(va) {
             AddressKind::Code => self.out.push_str("sub_"),
+            // An array's name is its address.
+            _ if names.byte_array(va) => self.out.push_str("g_"),
             _ => self.out.push_str("&g_"),
         }
         text::hex_digits(self.out, imm);
@@ -645,16 +859,91 @@ impl Printer<'_> {
         // Masks read best in hexadecimal.
         let bitwise = matches!(prec, P_BAND | P_BOR | P_BXOR);
         self.bitwise = bitwise && self.repr(a) == Repr::Lit;
-        if self.repr(a) == Repr::Lit && self.repr(b) == Repr::Lit {
+        let compare = matches!(prec, P_EQ | P_REL);
+        let left = self.converted_operand(a, b, want, compare);
+        let right = if left.is_none() { self.converted_operand(b, a, want, compare) } else { None };
+        if let Some((inner, inner_want)) = left {
+            self.expr(inner, inner_want, Ctx { prec, right: false, chain });
+        } else if self.repr(a) == Repr::Lit && self.repr(b) == Repr::Lit {
             self.typed(a, want, Ctx { prec, right: false, chain });
         } else {
             self.expr(a, want, Ctx { prec, right: false, chain });
         }
         self.out.push_str(symbol);
         self.bitwise = bitwise && self.repr(b) == Repr::Lit;
-        self.expr(b, want, Ctx { prec, right: true, chain });
+        match right {
+            Some((inner, inner_want)) => self.expr(inner, inner_want, Ctx { prec, right: true, chain }),
+            None => self.expr(b, want, Ctx { prec, right: true, chain }),
+        }
         self.bitwise = false;
         self.close(parens);
+    }
+
+    /// The operand to print instead of `x`, an operand of a binary operator of 32 or 64 bits
+    /// printed as `want` (exact unsigned or signed) next to `other`, when `x` is an extension C's
+    /// usual arithmetic conversions make: the other operand is no literal, so it prints with
+    /// the operator's own type (`want` at the full width: `uint32_t`, `int64_t`, ...), and C
+    /// converts the narrower operand to that type by its value, which is the zero extension of
+    /// an exact unsigned operand and the sign extension of an exact signed one. The operator's
+    /// type stays the other operand's, which is `want`. A comparison (`compare`) has no type of
+    /// its own: next to a literal too, both sides convert by their values, which are the
+    /// extended operand's and the literal's (printed in the comparison's signedness), when the
+    /// extension's value as a number is the operand's (a zero extension, or a sign extension in
+    /// a signed comparison).
+    fn converted_operand(
+        &self,
+        x: ExprId,
+        other: ExprId,
+        want: Want,
+        compare: bool,
+    ) -> Option<(ExprId, Want)> {
+        let ast = self.ast;
+        let bits = ast.ty(x).bits();
+        let other_ok = match self.repr(other) {
+            Repr::F => false,
+            Repr::Lit => compare,
+            _ => true,
+        };
+        if !matches!(want, Want::Z | Want::S)
+            || !matches!(bits, 32 | 64)
+            || ast.ty(other).bits() != bits
+            || !other_ok
+        {
+            return None;
+        }
+        // A signed operand next to an unsigned one of the same width: C converts it to the
+        // unsigned type, modulo, which is the value's bits.
+        // Not in a comparison, where gcc's `-Wsign-compare` would object to the mix.
+        let signed = !compare
+            && want == Want::Z
+            && self.repr(x) == Repr::S
+            && matches!(self.repr(other), Repr::Z | Repr::P);
+        let Expr::Op { op: op @ (Op::ZExt | Op::SExt), sub, args, .. } = ast.expr(x) else {
+            return signed.then_some((x, Want::S));
+        };
+        if !sub.lane().is_scalar() || matches!(self.repr(args[0]), Repr::F | Repr::P) {
+            return signed.then_some((x, Want::S));
+        }
+        // Next to a literal nothing converts the narrower operand to the comparison's type: its
+        // value must be the extension's as a number, so a sign extension only in a signed
+        // comparison; and a zero extension in a signed comparison only from below 32 bits (a
+        // `uint32_t` beside a negative `int` literal would turn the literal unsigned).
+        let from = ast.ty(args[0]).bits();
+        if self.repr(other) == Repr::Lit
+            && ((op == Op::SExt && want != Want::S) || (op == Op::ZExt && want == Want::S && from >= 32))
+        {
+            return None;
+        }
+        // In a comparison the two sides keep one signedness (gcc's `-Wsign-compare` objects to
+        // a signed narrower operand beside an unsigned one, though C converts it modulo): a
+        // sign extension in a signed comparison, a zero extension in an unsigned one or, from
+        // below 32 bits (promoted to `int`), in a signed one.
+        if compare
+            && ((op == Op::SExt && want != Want::S) || (op == Op::ZExt && want == Want::S && from >= 32))
+        {
+            return None;
+        }
+        Some((args[0], if op == Op::ZExt { Want::Z } else { Want::S }))
     }
 
     /// A helper call `name<bits>(args)`; the operands are exact and unsigned.
@@ -1468,6 +1757,11 @@ impl Printer<'_> {
         let node = self.ast.exprs[addr];
         match (node.expr, self.repr(addr)) {
             (_, Repr::P) => self.natural(addr, Ctx::UNARY),
+            _ if self.is_pointer_offset(addr) => self.pointer_arith(addr, false, Ctx::UNARY),
+            // A signed 64-bit number converts to the same address.
+            (_, Repr::S) if node.ty.bits() == u32::from(self.input.func.isa().ptr_bits) => {
+                self.natural(addr, Ctx::UNARY)
+            }
             // A named address is a pointer already; a number converts.
             (Expr::Const(imm), _) => self.constant(imm, node.ty, Want::Arg, Ctx::UNARY),
             _ => self.expr(addr, Want::Z, Ctx::UNARY),
@@ -1579,6 +1873,12 @@ impl Printer<'_> {
                 }
             }
             _ => {}
+        }
+        // A variable of code is called as it is.
+        if let Expr::Var(var) = self.ast.expr(effect.target)
+            && self.ast.vars[var].class == VarClass::Pointer(crate::ast::CODE)
+        {
+            return self.var_name(var);
         }
         self.out.push_str("((fn_t)");
         self.pointer(effect.target);
@@ -1915,10 +2215,14 @@ fn op_repr(op: Op, bits: u32, a: Repr, b: Repr, c: Repr) -> Repr {
 }
 
 /// Whether a constant of `bits` bits is an address the resolver names.
-fn is_symbol(input: &crate::EmitInput<'_>, imm: u64, bits: u32) -> bool {
-    let names = input.names;
+pub(crate) fn is_symbol(input: &crate::EmitInput<'_>, imm: u64, bits: u32) -> bool {
+    names_address(input.names, input.func, imm, bits)
+}
+
+/// [`is_symbol`] from the resolver and the function.
+pub(crate) fn names_address(names: &dyn crate::Names, func: &fd_ir::Function, imm: u64, bits: u32) -> bool {
     let va = Va(imm);
-    bits == u32::from(input.func.isa().ptr_bits)
+    bits == u32::from(func.isa().ptr_bits)
         && imm >= 0x100
         && (names.string_literal(va).is_some()
             || names.wide_literal(va).is_some()
@@ -1930,9 +2234,14 @@ fn is_symbol(input: &crate::EmitInput<'_>, imm: u64, bits: u32) -> bool {
 
 /// A call of an import without a fact (see `Printer::untyped_import_call`).
 pub(crate) fn untyped_import_call(input: &crate::EmitInput<'_>, effect: &Effect) -> bool {
+    untyped_import(input.names, effect)
+}
+
+/// [`untyped_import_call`] from the resolver.
+pub(crate) fn untyped_import(names: &dyn crate::Names, effect: &Effect) -> bool {
     !effect.from_fact
-        && (input.names.import_at(effect.va).is_some()
-            || effect.direct.is_some_and(|va| input.names.import_name(va).is_some()))
+        && (names.import_at(effect.va).is_some()
+            || effect.direct.is_some_and(|va| names.import_name(va).is_some()))
 }
 
 /// The pointee type of a memory access of `bits` bits read as `want`: the prelude's types of

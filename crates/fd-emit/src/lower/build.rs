@@ -985,6 +985,36 @@ impl Lower<'_, '_> {
         }
     }
 
+    /// `if (v == c) { v = c; ... }`: the arm where the test says the variable holds the constant
+    /// starts by assigning it that constant (an edge copy into a variable the test's value
+    /// shares). The assignment changes nothing and is left out.
+    fn drop_known_copy(&mut self, test: ExprId, then_list: &mut Body, else_list: &mut Body) {
+        let ast = &*self.ast;
+        let Expr::Op { op: Op::ICmp, sub, args, .. } = ast.expr(test) else { return };
+        let arm = match fd_ir::IntCC::from_raw(sub.kind()) {
+            Some(fd_ir::IntCC::Eq) => then_list,
+            Some(fd_ir::IntCC::Ne) => else_list,
+            _ => return,
+        };
+        let (var, constant) = match (ast.expr(args[0]), ast.expr(args[1])) {
+            (Expr::Var(var), Expr::Const(c)) | (Expr::Const(c), Expr::Var(var)) => (var, c),
+            _ => return,
+        };
+        let Some(first) = arm.first.expand() else { return };
+        let same = match ast.stmt(first) {
+            Stmt::Assign { var: assigned, value } => {
+                assigned == var
+                    && ast.vars[var].ty == ast.ty(args[0])
+                    && ast.ty(value) == ast.ty(args[0])
+                    && matches!(ast.expr(value), Expr::Const(c) if c == constant)
+            }
+            _ => false,
+        };
+        if same {
+            arm.pop_front(ast);
+        }
+    }
+
     /// The `if` itself; the statements of `head` are already emitted.
     fn gen_if(
         &mut self,
@@ -1001,6 +1031,7 @@ impl Lower<'_, '_> {
         let (mut then_list, mut else_list) = (Body::new(), Body::new());
         self.gen_arm(edges[0], then_body, ctx, va, &mut then_list);
         self.gen_arm(edges[1], else_body, ctx, va, &mut else_list);
+        self.drop_known_copy(test, &mut then_list, &mut else_list);
         if self.rotated_while(then_body, else_body, test, [then_list, else_list], edges, out) {
             return;
         }
