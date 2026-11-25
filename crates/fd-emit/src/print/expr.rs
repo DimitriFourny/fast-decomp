@@ -844,7 +844,8 @@ impl Printer<'_> {
         }
         // A signed operand next to an unsigned one of the same width: C converts it to the
         // unsigned type, modulo, which is the value's bits.
-        let signed = want == Want::Z && self.repr(x) == Repr::S && matches!(self.repr(other), Repr::Z | Repr::P);
+        let signed =
+            want == Want::Z && self.repr(x) == Repr::S && matches!(self.repr(other), Repr::Z | Repr::P);
         let Expr::Op { op: op @ (Op::ZExt | Op::SExt), sub, args, .. } = ast.expr(x) else {
             return signed.then_some((x, Want::S));
         };
@@ -1787,6 +1788,12 @@ impl Printer<'_> {
                 }
             }
             _ => {}
+        }
+        // A variable of code is called as it is.
+        if let Expr::Var(var) = self.ast.expr(effect.target)
+            && self.ast.vars[var].class == VarClass::Pointer(crate::ast::CODE)
+        {
+            return self.var_name(var);
         }
         self.out.push_str("((fn_t)");
         self.pointer(effect.target);

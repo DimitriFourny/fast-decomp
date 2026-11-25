@@ -384,9 +384,13 @@ impl Printer<'_> {
         let ast = self.ast;
         let result = self.facts.result.is_some_and(|result| result.likely);
         let params = self.facts.params.unwrap_or(&[]);
+        // A pointer type the text declared as an integer instead (`untyped_pointers`) is no
+        // likely type of the text.
         let likely_var = |var: &Var| {
-            var.fact.and_then(|fact| self.facts.values.get(fact as usize)).is_some_and(|fact| fact.likely)
-                && var.param.is_none()
+            var.fact.and_then(|fact| self.facts.values.get(fact as usize)).is_some_and(|fact| {
+                fact.likely
+                    && !(matches!(fact.ty, Some(TypeHint::Ptr { .. })) && var.class == VarClass::Unsigned)
+            }) && var.param.is_none()
         };
         let vars = ast.vars.iter().filter(|var| likely_var(var)).count();
         if !result && !params.iter().any(|p| p.likely) && vars == 0 {
@@ -459,6 +463,7 @@ impl Printer<'_> {
             VarClass::Unsigned => self.out.push_str(unsigned_type(bits)),
             VarClass::Signed => self.out.push_str(signed_type(bits)),
             VarClass::Float => self.out.push_str(float_type(bits)),
+            VarClass::Pointer(crate::ast::CODE) => self.out.push_str("fn_t"),
             VarClass::Pointer(pointee) => return self.pointer_type(pointee),
         }
         self.out.push(' ');

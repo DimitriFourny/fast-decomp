@@ -180,6 +180,9 @@ pub struct LowerScratch {
     pub(crate) var_votes: Vec<u8>,
     /// Per variable: how many more conversions `void *` would print than an integer type.
     pub(crate) pointer_votes: Vec<i32>,
+    /// Per variable: (uses, uses as a call target).
+    pub(crate) code_uses: Vec<(u32, u32)>,
+    pub(crate) code_reads: Vec<crate::ExprId>,
     pub(crate) dead: Vec<crate::ast::StmtId>,
     /// Variables a narrowed argument or result reads as signed (through a sign extension the
     /// text leaves out).

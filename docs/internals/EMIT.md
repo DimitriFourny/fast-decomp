@@ -119,6 +119,7 @@ Rules the printer follows:
   shifts, ordered comparisons, a copy into an integer variable), -1 for each definition from a
   pointer and each copy into a pointer variable; loads and stores through it, byte arithmetic on
   it, equality tests, arguments and stored values print alike either way and do not vote.
+  Parameters keep the type of the signature.
 - **Shifts.** `<<`/`>>` only when the count is provably below the width (a constant, or masked
   by a constant below it); otherwise `shl32(x, n)`, which is exact for every count.
 - **Pointers.** Two pointers compare as they are (`(void *)` on one side when their types

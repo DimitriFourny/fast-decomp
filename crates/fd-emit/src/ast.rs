@@ -252,9 +252,12 @@ pub enum VarClass {
     Signed,
     Float,
     /// A pointer; the payload is the index of the pointee [`StructFact`](crate::StructFact), or
-    /// `u32::MAX` for an untyped pointee.
+    /// `u32::MAX` for an untyped pointee, or [`CODE`] for code (`fn_t`).
     Pointer(u32),
 }
+
+/// The pointee of a [`VarClass::Pointer`] that is code: a value the text only calls (`fn_t`).
+pub const CODE: u32 = u32::MAX - 1;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Var {

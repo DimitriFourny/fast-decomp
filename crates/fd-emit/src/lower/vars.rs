@@ -227,6 +227,7 @@ impl Lower<'_, '_> {
         self.vote_classes();
         self.apply_type_facts();
         self.untyped_pointers();
+        self.code_parameters();
         self.layout_frame();
         self.stats.vars = self.ast.vars.len() as u32;
         self.stats.statements = self.ast.stmts.len() as u32;
@@ -327,6 +328,7 @@ impl Lower<'_, '_> {
         let ast = &*self.ast;
         let (facts, names, func) = (self.facts, self.names, self.func);
         let untyped = |class: VarClass| match class {
+            VarClass::Pointer(crate::ast::CODE) => false,
             VarClass::Pointer(pointee) => facts
                 .structs
                 .get(pointee as usize)
@@ -406,9 +408,76 @@ impl Lower<'_, '_> {
                 _ => {}
             }
         }
+        // A parameter keeps the type its signature gives it.
         for (var, &vote) in self.ast.vars.iter_mut().zip(votes.iter()) {
-            if vote > 0 && untyped(var.class) {
+            if vote > 0 && untyped(var.class) && var.param.is_none() && !matches!(var.kind, VarKind::Input(_))
+            {
                 var.class = VarClass::Unsigned;
+            }
+        }
+    }
+
+    /// A parameter the text only calls (`xJump(..)`, a callback) and tests against null is code:
+    /// declared `fn_t` and called by its name, not converted at each call (`((fn_t)a4)(..)`).
+    /// Its type fact said an integer or a pointer without a structure; the value is the same.
+    fn code_parameters(&mut self) {
+        let ast = &*self.ast;
+        let ptr_bits = u32::from(self.func.isa().ptr_bits);
+        let structs = self.facts.structs;
+        let candidate = move |var: &crate::ast::Var| {
+            (var.param.is_some() || matches!(var.kind, VarKind::Input(_)))
+                && var.ty.bits() == ptr_bits
+                && match var.class {
+                    VarClass::Unsigned => true,
+                    VarClass::Pointer(pointee) => {
+                        pointee != crate::ast::CODE && structs.get(pointee as usize).is_none()
+                    }
+                    _ => false,
+                }
+        };
+        if !ast.inputs.iter().any(|&var| candidate(&ast.vars[var])) {
+            return;
+        }
+        // Per variable: its uses, and how many of them are call targets or null tests.
+        // The variable nodes read as a call target or tested against null (`if (xJump == 0)`, a
+        // function pointer as well); a node may be shared by a test and its negation.
+        let code_reads = &mut self.t.code_reads;
+        code_reads.clear();
+        for effect in ast.effects.iter() {
+            if effect.target.is_some() && matches!(ast.expr(effect.target), Expr::Var(_)) {
+                code_reads.push(effect.target);
+            }
+        }
+        for id in ast.exprs.ids() {
+            let Expr::Op { op: Op::ICmp, sub, args, .. } = ast.expr(id) else { continue };
+            let equality =
+                matches!(fd_ir::IntCC::from_raw(sub.kind()), Some(fd_ir::IntCC::Eq | fd_ir::IntCC::Ne));
+            if equality && matches!((ast.expr(args[0]), ast.expr(args[1])), (Expr::Var(_), Expr::Const(0))) {
+                code_reads.push(args[0]);
+            }
+        }
+        code_reads.sort_unstable();
+        code_reads.dedup();
+        let counts = &mut self.t.code_uses;
+        counts.clear();
+        counts.resize(ast.vars.len(), (0, 0));
+        for id in ast.exprs.ids() {
+            if let Expr::Var(var) = ast.expr(id) {
+                counts[var.index()].0 += 1;
+                if self.t.code_reads.binary_search(&id).is_ok() {
+                    counts[var.index()].1 += 1;
+                }
+            }
+        }
+        for index in 0..self.ast.inputs.len() {
+            let var = self.ast.inputs[index];
+            let (uses, calls) = self.t.code_uses[var.index()];
+            let called =
+                self.ast.effects.iter().any(|e| {
+                    e.target.is_some() && matches!(self.ast.expr(e.target), Expr::Var(v) if v == var)
+                });
+            if called && uses == calls && candidate(&self.ast.vars[var]) {
+                self.ast.vars[var].class = VarClass::Pointer(crate::ast::CODE);
             }
         }
     }
