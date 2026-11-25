@@ -230,7 +230,13 @@ impl Simplifier<'_> {
         let inner = *self.func.inst(a);
         let low_bits_only =
             matches!(inner.op, Op::Add | Op::Sub | Op::Mul | Op::And | Op::Or | Op::Xor | Op::Shl);
-        if !low_bits_only || !inner.lane().is_scalar() || !self.single_use(a) || ty.bits() > 64 {
+        if !inner.lane().is_scalar() || !self.single_use(a) || ty.bits() > 64 {
+            return Keep;
+        }
+        if self.bits(a) == 128 {
+            return self.narrow_vector_register(inst, a, ty);
+        }
+        if !low_bits_only {
             return Keep;
         }
         let args = self.func.args(a);
@@ -267,6 +273,157 @@ impl Simplifier<'_> {
         };
         let (nx, ny) = (operand(self, x, nx), operand(self, y, ny));
         Self::bin(inner.op, ty, nx, ny)
+    }
+
+    /// The low `ty` bits of a 128-bit operation whose low bits depend only on the low bits of
+    /// its operands (`add sub mul and or xor not neg`): the operation on the operands' low parts.
+    /// A 128-bit scalar is a vector register used as a number (a `double` in the low lane masked
+    /// with `andpd`, negated with `xorpd`); the narrow form lets its value be the number.
+    fn narrow_vector_register(&mut self, inst: Inst, a: Inst, ty: Ty) -> Rewrite {
+        let inner = *self.func.inst(a);
+        let unary = matches!(inner.op, Op::Not | Op::Neg);
+        if !unary && !matches!(inner.op, Op::Add | Op::Sub | Op::Mul | Op::And | Op::Or | Op::Xor) {
+            return Keep;
+        }
+        let args = self.func.args(a);
+        let (x, y) = (args[0], if unary { args[0] } else { args[1] });
+        let low = |this: &mut Self, value: Inst| -> Inst {
+            if let Some(constant) = this.func.const_value(value) {
+                let bits = constant.extract(0, ty).to_u64().unwrap_or(0);
+                return this.make_const(inst, ty, bits);
+            }
+            let data = *this.func.inst(value);
+            if matches!(data.op, Op::ZExt | Op::SExt) && data.lane().is_scalar() {
+                let source = this.func.args(value)[0];
+                if this.func.ty(source) == ty {
+                    return source;
+                }
+            }
+            this.make(inst, InstData::unary(Op::Trunc, Sub::NONE, ty, value, 0))
+        };
+        let nx = low(self, x);
+        if unary {
+            return Self::un(inner.op, ty, nx);
+        }
+        let ny = low(self, y);
+        Self::bin(inner.op, ty, nx, ny)
+    }
+
+    /// 128-bit block parameters that pass values only to each other and are otherwise read only
+    /// as the same low part (`trunc` to at most 64 bits: a `double` or an integer carried in a
+    /// vector register through merges and loops) become parameters of that width: each edge
+    /// from outside the set passes the low part of its argument, and the truncations read the
+    /// parameters themselves. `cfg` must be current.
+    pub(super) fn narrow_vector_params(&mut self) {
+        const MAX_WEB: usize = 32;
+        const MAX_TRUNCS: usize = 64;
+        let mut web = [Inst::NONE; MAX_WEB];
+        let mut truncs = [Inst::NONE; MAX_TRUNCS];
+        for i in 0..self.s.cfg.rpo().len() {
+            let block = self.s.cfg.rpo()[i];
+            for position in 0..self.func.num_params(block) {
+                let Some(param) = self.func.block_params(block).nth(position) else { break };
+                if !self.wide_param(param) {
+                    continue;
+                }
+                let Some((ty, members, reads)) = self.param_web(param, &mut web, &mut truncs) else {
+                    continue;
+                };
+                for &member in &web[..members] {
+                    self.replace_with_data(member, InstData::nullary(Op::Param, Sub::NONE, ty, 0));
+                }
+                for &member in &web[..members] {
+                    let Some(home) = self.func.inst_block(member) else { continue };
+                    let Some(index) = self.func.block_params(home).position(|p| p == member) else {
+                        continue;
+                    };
+                    for j in 0..self.s.cfg.preds(home).len() {
+                        let (pred, edge) = (self.s.cfg.preds(home)[j], self.s.cfg.pred_edges(home)[j]);
+                        let Some(terminator) = self.func.terminator(pred) else { continue };
+                        let arg = self.func.edge_args(edge)[index];
+                        if web[..members].contains(&arg) {
+                            continue;
+                        }
+                        let low = self.make(terminator, InstData::unary(Op::Trunc, Sub::NONE, ty, arg, 0));
+                        self.func.edge_args_mut(edge)[index] = low;
+                        self.s.uses.remove_use(arg);
+                        self.s.uses.add_use(low, terminator);
+                        self.touch(terminator);
+                        self.lost_use(arg);
+                    }
+                }
+                for &user in &truncs[..reads] {
+                    let source = self.func.args(user).first().copied();
+                    if self.func.inst_block(user).is_some()
+                        && let Some(source) = source
+                    {
+                        self.replace_with_value(user, source);
+                    }
+                }
+                self.count(super::RuleKind::Width);
+            }
+        }
+    }
+
+    fn wide_param(&self, value: Inst) -> bool {
+        let data = self.func.inst(value);
+        data.op == Op::Param && data.ty.bits() == 128 && data.lane().is_scalar()
+    }
+
+    /// The parameters connected to `param` through edges, if each of them is read only as the
+    /// same low part or passed to another of them: (that width, how many parameters, how many
+    /// truncations), the parameters in `web` and the truncations in `truncs`.
+    fn param_web(&self, param: Inst, web: &mut [Inst], truncs: &mut [Inst]) -> Option<(Ty, usize, usize)> {
+        let func = &*self.func;
+        web[0] = param;
+        let (mut members, mut reads, mut next) = (1usize, 0usize, 0usize);
+        let mut width: Option<Ty> = None;
+        while next < members {
+            let member = web[next];
+            next += 1;
+            let home = func.inst_block(member)?;
+            let count = func.num_params(home);
+            if self.s.cfg.pred_edges(home).iter().any(|&e| func.edge_args(e).len() != count) {
+                return None;
+            }
+            for user in self.s.uses.users(member) {
+                if func.inst_block(user).is_none() {
+                    continue;
+                }
+                let data = func.inst(user);
+                if func.args(user).contains(&member) {
+                    // Read as a value: only its low part, all at one width.
+                    let low = data.op == Op::Trunc && data.lane().is_scalar() && data.ty.bits() <= 64;
+                    if !low || width.is_some_and(|w| w != data.ty) {
+                        return None;
+                    }
+                    width = Some(data.ty);
+                    if !truncs[..reads].contains(&user) {
+                        *truncs.get_mut(reads)? = user;
+                        reads += 1;
+                    }
+                    continue;
+                }
+                // Passed on an edge: to another such parameter.
+                for edge in func.succ_edges(user) {
+                    let target = func.edge_target(edge);
+                    for (k, &arg) in func.edge_args(edge).iter().enumerate() {
+                        if arg != member {
+                            continue;
+                        }
+                        let next_param = func.block_params(target).nth(k)?;
+                        if !self.wide_param(next_param) {
+                            return None;
+                        }
+                        if !web[..members].contains(&next_param) {
+                            *web.get_mut(members)? = next_param;
+                            members += 1;
+                        }
+                    }
+                }
+            }
+        }
+        Some((width?, members, reads))
     }
 
     fn insert(&mut self, inst: Inst, data: &InstData, base: Inst) -> Rewrite {

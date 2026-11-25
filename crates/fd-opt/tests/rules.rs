@@ -1808,3 +1808,56 @@ fn shuffles_of_vectors_stay() {
          v3:128 = shuffle.x16 v2, v2, [0, 0, 0, 0, 0, 0, 0, 0]; return [v0=v3]",
     );
 }
+
+/// The low part of a 128-bit operation whose low bits depend only on the operands' low bits is
+/// the operation on their low parts: a `double` in a vector register masked or negated.
+#[test]
+fn low_parts_of_vector_register_arithmetic() {
+    // andpd with a constant mask, then the low double read.
+    rule(
+        "v0:128 = entryreg v1; v1:128 = const 0x7fffffffffffffff; v2:128 = and v0, v1; \
+         v3:64 = trunc v2; return [r0=v3]",
+        "v0:128 = entryreg v1; v1:64 = trunc v0; v2:64 = const 0x7fffffffffffffff; v3:64 = and v1, v2; \
+         return [r0=v3]",
+    );
+    // xorpd of two registers, then not.
+    rule(
+        "v0:128 = entryreg v1; v1:128 = entryreg v2; v2:128 = xor v0, v1; v3:128 = not v2; \
+         v4:64 = trunc v3; return [r0=v4]",
+        "v0:128 = entryreg v1; v1:128 = entryreg v2; v2:64 = trunc v0; v3:64 = trunc v1; \
+         v4:64 = xor v2, v3; v5:64 = not v4; return [r0=v5]",
+    );
+    // The wide value is used elsewhere: it stays.
+    kept(
+        "v0:128 = entryreg v1; v1:128 = entryreg v2; v2:128 = and v0, v1; v3:64 = trunc v2; \
+         return [r0=v3, v0=v2]",
+    );
+}
+
+/// A 128-bit block parameter read only as its low 64 bits is a 64-bit parameter.
+#[test]
+fn vector_register_parameters_read_low_become_narrow() {
+    rule(
+        "b0:; v0:128 = entryreg v1; v1:128 = entryreg v2; v2:1 = entryreg zf; branch v2, b1(v0), b1(v1); \
+         b1(v3:128):; v4:64 = trunc v3; v5:64 = trunc v3; v6:64 = add v4, v5; return [r0=v6]",
+        "b0:; v0:128 = entryreg v1; v1:128 = entryreg v2; v2:1 = entryreg zf; v7:64 = trunc v0; \
+         v8:64 = trunc v1; branch v2, b1(v7), b1(v8); \
+         b1(v3:64):; v9:8 = const 1; v6:64 = shl v3, v9; return [r0=v6]",
+    );
+    // Through a second merge: both parameters.
+    rule(
+        "b0:; v0:128 = entryreg v1; v1:128 = entryreg v2; v2:1 = entryreg zf; v9:1 = entryreg cf; \
+         branch v2, b1(v0), b1(v1); \
+         b1(v3:128):; branch v9, b2(v3), b2(v0); \
+         b2(v4:128):; v5:64 = trunc v4; return [r0=v5]",
+        "b0:; v0:128 = entryreg v1; v1:128 = entryreg v2; v2:1 = entryreg zf; v9:1 = entryreg cf; \
+         v10:64 = trunc v0; v11:64 = trunc v1; branch v2, b1(v10), b1(v11); \
+         b1(v3:64):; branch v9, b2(v3), b2(v10); \
+         b2(v4:64):; return [r0=v4]",
+    );
+    // Read whole somewhere: it stays.
+    kept(
+        "b0:; v0:128 = entryreg v1; v1:128 = entryreg v2; v2:1 = entryreg zf; branch v2, b1(v0), b1(v1); \
+         b1(v3:128):; v4:64 = trunc v3; return [r0=v4, v0=v3]",
+    );
+}
