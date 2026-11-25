@@ -675,23 +675,29 @@ stripped images, `__unset` arguments of guessed lists, pointer fields declared a
 `sign`, `ptr-int`, `ptr-ptr`, `float`, `same`: from the declared type of the operand;
 `expr`: an operand whose type the text does not declare), vector helpers, 128-bit variables and
 parameters, `as_f64`/`as_u64`…, image addresses printed as numbers, `(void)` statements,
-declared variables, lines and C tokens. Before (`main` at 4020128) and after the rules of this
+declared variables, lines and C tokens. Before (`main` at 2716820) and after the rules of this
 page's sections 2 to 6 that print C's own conversions, byte arithmetic on pointers, `ptr_u`,
 split stores, scalar shuffles (OPT.md), image addresses (DATA.md), the untyped-pointer vote and
 code parameters:
 
 | Counter | stripped `sqlite-gcc-O2` | stripped `lua-gcc-O2` | `sqlite-pe-O2.exe` |
 | --- | --- | --- | --- |
-| C tokens | 1,439,038 → 1,318,963 (-8.3 %) | 247,695 → 231,564 (-6.5 %) | 2,030,961 → 1,887,851 (-7.0 %) |
-| casts | 90,907 → 61,509 (-32.3 %) | 12,606 → 8,641 (-31.5 %) | 112,682 → 76,777 (-31.9 %) |
-| casts other than memory access types | 60,863 → 31,371 (-48 %) | 9,714 → 5,744 (-41 %) | 78,938 → 42,992 (-46 %) |
-| `ptr-int` / `width` / `expr` casts | 13,520 / 7,504 / 36,605 → 5,581 / 4,782 / 17,092 | 1,622 / 1,530 / 5,857 → 866 / 1,052 / 3,192 | 16,919 / 11,554 / 46,429 → 7,609 / 7,718 / 22,831 |
+| C tokens | 1,421,818 → 1,302,066 (-8.4 %) | 246,411 → 230,348 (-6.5 %) | 2,018,504 → 1,876,272 (-7.0 %) |
+| casts | 90,307 → 61,026 (-32.4 %) | 12,548 → 8,605 (-31.4 %) | 111,812 → 76,153 (-31.9 %) |
+| casts other than memory access types | 60,299 → 30,923 (-49 %) | 9,657 → 5,709 (-41 %) | 78,451 → 42,751 (-46 %) |
+| `ptr-int` / `width` / `expr` casts | 13,469 / 7,457 / 36,143 → 5,558 / 4,781 / 16,693 | 1,620 / 1,513 / 5,824 → 864 / 1,036 / 3,182 | 16,608 / 11,547 / 46,241 → 7,379 / 7,757 / 22,770 |
 | vector helpers (`v_shuffle…`) | 193 (164) → 54 (25) | 50 (36) → 29 (15) | 1,611 (863) → 1,501 (753) |
-| `uint128_t` variables / parameters | 670 / 7 → 626 / 7 | 189 / 5 → 168 / 5 | 2,984 / 133 → 2,989 / 124 |
-| image addresses as numbers (decimal) | 80 (4) → 18 (0) | 14 (0) → 0 | 84 (5) → 4 (1) |
+| `uint128_t` variables / parameters | 636 / 7 → 604 / 7 | 187 / 5 → 166 / 5 | 2,980 / 133 → 2,985 / 124 |
+| image addresses as numbers (decimal) | 77 (4) → 15 (0) | 14 (0) → 0 | 84 (5) → 4 (1) |
 | `(void)(…);` statements | 23 → 0 | 6 → 0 | 9 → 0 |
-| declared variables | 24,768 → 24,555 | 5,023 → 4,947 | 34,745 → 34,635 |
-| median tokens per function | 279 → 259.5 | 149.5 → 143.5 | 323 → 306 |
+| declared variables | 24,617 → 24,416 | 5,014 → 4,941 | 34,291 → 34,291 |
+| median tokens per function | 278.5 → 258.5 | 149 → 143 | 323 → 304 |
+
+On OpenTTD and Godot (single-file exports, measured against `main` at 4020128): tokens
+13,740,619 → 13,038,849 (-5.1 %) and 103,202,804 → 98,061,364 (-5.0 %), casts 730,089 →
+558,648 (-23.5 %) and 5,931,397 → 4,632,825 (-21.9 %), image addresses as numbers 2,195 → 68
+and 12,250 → 4,333, vector helpers 2,209 → 2,169 and 152,454 → 126,091, `(void)` statements
+35 → 10 and 191 → 19.
 
 What is left, by class: the types of memory accesses (`*(uint64_u *)p`, half of the casts: an
 access the structures do not name); pointer fields read into pointer variables (`(void
