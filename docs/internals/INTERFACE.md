@@ -461,7 +461,7 @@ decision of those with direct callers none of which uses it):
 | `godot-win64.exe` | 110,817 | 11,372 | 18,038 (16 %) | 81,407 |
 
 The two rules against the source (`scripts/sig.py`, every DWARF build of the corpus, whole
-exports; `main` at 5433352 → this change). *Value printed void*: functions returning a value in
+exports; `main` at 720f557 → this change). *Value printed void*: functions returning a value in
 the source printed `void`; *void printed with a value*: the reverse; exact parameter counts in
 the last column (section 3's passed-on parameters included):
 
@@ -571,7 +571,7 @@ What the disagreements are (read against `objdump -d -M intel` and the source, 3
 | partial register writes merged across paths (`setne r9b` style, `insert` of a byte kept in a 32-bit use) | `sqlite3_soft_heap_limit64` (`rdx` counted) | the IR's bits really flow; conservative |
 | our rule, since fixed | `sqlite3MutexInit(0->7)` (leftovers merged with entry values), `memIntValue`/`sqlite3Atoi64` (`r9` through a byte write), `sqlite3SelectNew` (stores of the arguments into a struct taken for `va_start`), `xmm0`–`xmm7` of every variadic function, `sqlite3_malloc` width through its tail call | fixed: likely marking stops at merges and at untouched forwards, bit-precise relevance, `va_start` needs the vector save area or the overflow area, save-area stores are no use, tail calls count for widths |
 
-**Passed-on parameters and the list status** (exports of `main` at 5433352 and of this change,
+**Passed-on parameters and the list status** (exports of `main` at 720f557 and of this change,
 compared function by function): functions whose list gained a parameter (passed-on parameters,
 and the register positions now kept before a stack parameter, section 3), functions whose header
 status changed (nearly all from `proven` to `at least these`: a summary that reads an argument
@@ -590,16 +590,16 @@ arguments than before (register outputs `/*out rdx*/ &v` included):
 every direct call printed in a function's body whose callee has a unique, non-variadic
 definition in the source, `sig.py`'s rule; the printed argument count, register outputs not
 counted, against the callee's parameter count): exact / too few / too many, at `main`
-(5433352), at the first version of this change (4513f60, which printed the extra registers a
+(720f557), at the first version of this change (61c5219, which printed the extra registers a
 call sets for a callee whose list is "at least these"), and now:
 
-| Binary | Sites | `main` | 4513f60 | now |
+| Binary | Sites | `main` | 61c5219 | now |
 | --- | ---: | --- | --- | --- |
 | `sqlite-gcc-O2` | 10,319 | 10,020 / 131 / 168 | 9,701 / 108 / 510 | 10,046 / 103 / 170 |
 | `sqlite-clang-O2` | 9,543 | 9,192 / 147 / 204 | 8,835 / 131 / 577 | 9,204 / 120 / 219 |
 | `lua-gcc-O2` | 3,416 | 3,287 / 38 / 91 | 3,264 / 33 / 119 | 3,291 / 34 / 91 |
 
-At 4513f60, 342 sites of `sqlite-gcc-O2` went from exact to too many and 23 from wrong to
+At 61c5219, 342 sites of `sqlite-gcc-O2` went from exact to too many and 23 from wrong to
 exact: of the extra values, 330 were variables of the caller, 41 its own entry registers
 (`rcx`), 28 constants, 22 expressions and 11 `__unset(...)`; read against the machine code, they
 were values the caller computed or kept for itself (`sqlite3Malloc(n)` with `n` also left in
@@ -617,7 +617,7 @@ prints its real arguments, followed by leftovers).
 with `--addresses`, maps each called `sub_<addr>` to the unstripped twin's symbol and its source
 definition (`sig.py`'s rule), and writes one line per site; `--compare OLD.tsv NEW.tsv` matches
 the sites of two exports and counts the arguments lost by position (a site that printed `k`
-arguments of a callee with `n` parameters and prints fewer than `min(k, n)`). `main` (f10f496)
+arguments of a callee with `n` parameters and prints fewer than `min(k, n)`). `main` (2c3d285)
 against this change, `sqlite-gcc-O2-stripped` and `lua-gcc-O2` stripped, whole exports:
 
 | | `sqlite-gcc-O2-stripped` (10,317 sites) | `lua-gcc-O2` stripped (3,416 sites) |
@@ -649,7 +649,7 @@ printed 5; `xFileControl(fd, 37, 0)` with 5; a mutex enter with 4 whose `rdx`, `
 remove the vtable, the target or a repeated value; `lua-gcc-O2`'s `(*f)(L)` calls of C functions
 lose the `rsi` an earlier call left (`__unset(rsi)`) and the target.
 
-The package's text counters (`main` f10f496 → this change before merging the next `main`,
+The package's text counters (`main` 2c3d285 → this change before merging the next `main`,
 aea40f7; occurrences and, in parentheses, functions; exports with `--addresses`, function
 bodies only; the `__unset(` of Godot that remain are stack arguments, 60,910 in 2,755
 functions):
@@ -687,7 +687,7 @@ What remains of each:
 prints otherwise is processed again (PIPELINE.md, "Calls inside a component"); the first design,
 processing again every function whose guess differs from its callees' lists, cost +14 % of the
 function phase's CPU time on `sqlite-gcc-O2` and +30 % on `lua-gcc-O2`. Measured now
-(`bench --jobs 6`, `main` 4020128 against this change, alternating runs on a machine shared with
+(`bench --jobs 6`, `main` 5032642 against this change, alternating runs on a machine shared with
 other work, minima): `sqlite-gcc-O2` CPU 1,669 → 1,675 ms (+0.4 %; an earlier, quieter
 measurement gave +5 to +7 %), wall 442 → 457 ms; `lua-gcc-O2` CPU 395 → 446 ms (+13 %), wall 138
 → 188 ms: `luaV_execute` (50 ms of thread time) is processed again, its guesses of the

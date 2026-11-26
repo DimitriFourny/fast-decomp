@@ -262,6 +262,8 @@ Measured with `scripts/serve_bench.py` on the machine above:
 Requirements: Rust 1.100 (the repository's `rust-toolchain.toml` selects it through rustup) and
 a C compiler for the example program; tested on Linux x86-64.
 
+Clone `https://github.com/DimitriFourny/fast-decomp`, then in the checkout:
+
 ```sh
 cargo build --release                       # about a minute on 6 cores
 export PATH=$PWD/target/release:$PATH
@@ -304,7 +306,7 @@ MCP client configuration and an agent loop.
 ## Compared with Ghidra
 
 Ghidra 12.2's import, analysis and decompile-all against `export` ([the benchmark](docs/BENCHMARK.md):
-Ghidra measured on 2026-11-24, fast-decomp at commit `28c53b6`); memory: the peak with the page
+Ghidra measured on 2026-11-24, fast-decomp at commit `6ce5878`); memory: the peak with the page
 cache of the text written, in parentheses the anonymous memory:
 
 | | Ghidra: wall time, memory, functions with text | fast-decomp |

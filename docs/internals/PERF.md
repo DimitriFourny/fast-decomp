@@ -420,7 +420,7 @@ of `small/` and `bin/`, OpenTTD and ninja they are also identical to the earlier
 
 ## 8. What the un-threading fix and the readability packages cost (2026-11-25)
 
-Between `f10f496` (the code the Ghidra benchmark measured at `caee4f8`) and `28c53b6`, four
+Between `2c3d285` (the code the Ghidra benchmark measured at `58d74b8`) and `6ce5878`, four
 merges changed the output: the un-threading fix (redirects proven on the joint graph, the
 lost-block check in every run), call arguments, the shape of the control flow (cleanup code
 written once behind a label, loops with their step) and expressions and types (with the check of

@@ -729,7 +729,7 @@ stripped images, `__unset` arguments of guessed lists, pointer fields declared a
 `sign`, `ptr-int`, `ptr-ptr`, `float`, `same`: from the declared type of the operand;
 `expr`: an operand whose type the text does not declare), vector helpers, 128-bit variables and
 parameters, `as_f64`/`as_u64`…, image addresses printed as numbers, `(void)` statements,
-declared variables, lines and C tokens. Before (`main` at 2716820) and after the rules of this
+declared variables, lines and C tokens. Before (`main` at b13c4e0) and after the rules of this
 page's sections 2 to 6 that print C's own conversions, byte arithmetic on pointers, `ptr_u`,
 split stores, scalar shuffles (OPT.md), image addresses (DATA.md), the untyped-pointer vote and
 code parameters:
@@ -747,7 +747,7 @@ code parameters:
 | declared variables | 24,617 → 24,507 | 5,014 → 4,958 | 34,291 → 34,294 |
 | median tokens per function | 278.5 → 260.5 | 149 → 144 | 323 → 305 |
 
-On OpenTTD and Godot (single-file exports, measured against `main` at 4020128, before the fixes
+On OpenTTD and Godot (single-file exports, measured against `main` at 5032642, before the fixes
 that compiling the generated expressions and the whole exports called for): tokens
 13,740,619 → 13,038,849 (-5.1 %) and 103,202,804 → 98,061,364 (-5.0 %), casts 730,089 →
 558,648 (-23.5 %) and 5,931,397 → 4,632,825 (-21.9 %), image addresses as numbers 2,195 → 68

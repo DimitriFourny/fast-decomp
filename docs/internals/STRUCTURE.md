@@ -557,7 +557,7 @@ labels, loops by printed form, statements C can never reach, the split loop step
 and compares the line count of each function with Ghidra's text of it (the benchmark's
 `bench-ghidra/<name>/ghidra-1/out`, OpenTTD's `ghidra-4`). The `duplicated:` line of `fast-decomp bench`
 gives the statements printed for copies of exit tails and the instructions of the joins un-threading
-copies (OPT.md section 5). Before (`main` at 2716820) and after this section's rules (copies of exits with
+copies (OPT.md section 5). Before (`main` at b13c4e0) and after this section's rules (copies of exits with
 at most one effect and no test, copies nothing enters removed, splits of joins with at most one effect,
 the do-while back-edge copies, one-line jumps, no `else` after a jump, fused returns; EMIT.md section 5):
 

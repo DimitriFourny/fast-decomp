@@ -751,7 +751,7 @@ together they made an endless cycle; the block either became unreachable (printe
 not reached from the entry:`, its parameters undefined) or stayed reachable from elsewhere,
 and the text then looped forever on the paths that should have entered it. Where the cycle
 made the tree worse the phase was taken back and the text stayed right. Directory exports
-before and after the fix (`main` at `f10f496`; changed functions, all of them functions
+before and after the fix (`main` at `2c3d285`; changed functions, all of them functions
 where condition 8 dropped a redirect; condition 9 has dropped none since `CondEval` computes
 the test anew):
 

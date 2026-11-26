@@ -63,15 +63,15 @@ and stacks) is given where the run was long enough to sample it.
 
 ## What was compared
 
-**Tools.** fast-decomp 0.1.0 at commit `28c53b6` (`main`, 2026-11-25), release build
+**Tools.** fast-decomp 0.1.0 at commit `6ce5878` (`main`, 2026-11-25), release build
 (`cargo build --release`, Rust 1.100). Two earlier versions were measured the same way: the
-first measurement at `5433352`, and `caee4f8`, which fixed the three defects that measurement
+first measurement at `720f557`, and `58d74b8`, which fixed the three defects that measurement
 found (see [Defects this benchmark found in
-fast-decomp](#defects-this-benchmark-found-in-fast-decomp)); since `caee4f8` a fix of the
+fast-decomp](#defects-this-benchmark-found-in-fast-decomp)); since `58d74b8` a fix of the
 un-threading pass and three readability packages (call arguments; expressions and types; the
 shape of the control flow) changed the text. Ghidra's side was measured once, on 2026-11-24, and
 was not re-run: its numbers are its kept results; the fast-decomp lanes, the comparisons and
-measure 7's re-read were made again with `28c53b6`. Ghidra 12.2 (`ghidra_12.2_PUBLIC_20261016.zip`, SHA-256
+measure 7's re-read were made again with `6ce5878`. Ghidra 12.2 (`ghidra_12.2_PUBLIC_20261016.zip`, SHA-256
 `2c2cd776db3c1f6a097ba418922378ac3649cadd5e844a6f5f088ae628a7be67`, as stated on the release
 page) on Eclipse Temurin JDK 25.0.5.1+2 (Ghidra 12.2 requires Java 25).
 
@@ -383,7 +383,7 @@ fewer on `m.c`, SQLite's PE build and OpenTTD (0.91 to 0.99 times); more casts o
 
 `goto`s: fast-decomp prints fewer than Ghidra on `m.c`, the C++ test program, SQLite and SQLite's
 PE build, and more on Lua (1,039 against 994) and OpenTTD (14,233 against 13,559); it has more
-functions without any `goto` on every input. The version measured before (`caee4f8`) printed
+functions without any `goto` on every input. The version measured before (`58d74b8`) printed
 fewer `goto`s than Ghidra on every input (Lua 969, OpenTTD 12,217, SQLite 4,527). The change is
 the control-flow package's: a cleanup or exit that several paths share, longer than a `return`
 and one statement, is now written once behind a label that the other paths jump to, as a
@@ -416,7 +416,7 @@ contain one):
 | calls through raw pointer arithmetic (`((fn_t)*(...))(`) | 286 (99) | 0 | 1,811 (330) | 1,070 (489) |
 | flat fallbacks (`state internal-error`) | 0 | 0 | 0 | 0 |
 
-Against the version measured before (`caee4f8`), most of fast-decomp's placeholders left the
+Against the version measured before (`58d74b8`), most of fast-decomp's placeholders left the
 argument lists (mostly the call-argument package's work): `__clobbered_*` reads 2,622 → 565 on
 SQLite (OpenTTD 2,218 → 2,154), `__unset(...)` 210 → 67 (OpenTTD 4,999 → 775), `/* likely */`
 marks 2,672 → 2,395 (OpenTTD 14,512 → 14,059); a position of an argument list that the callee
@@ -457,7 +457,7 @@ library function by its bytes; its class names come from the RTTI, the vtables (
 for a slot only the vtable knows) and, on Godot, the program's error-reporting strings.
 
 **Checked by hand** (`scripts/bench/cpp_sample.py`, seed `fdbench-cpp`, against the Godot 4.3-stable
-sources; read on the export of `5433352`, and the same draw from the current export gives the
+sources; read on the export of `720f557`, and the same draw from the current export gives the
 same 15 functions and 15 call sites): 15 Godot functions fast-decomp attributes to a class by a name from the program's strings,
 and 15 virtual call sites it prints through a named slot inside such functions. Functions: the class
 is right in 15 of 15, the method name in 14 (the 15th,
@@ -484,7 +484,7 @@ constant, a dropped or invented side effect, a wrong condition, a wrong callee o
 unknowns printed as unknowns, guesses marked as guesses, and missing names or types do not count.
 Calls whose callee is inlined were checked against the inlined code.
 
-| | fast-decomp, first measurement (`5433352`) | fast-decomp, fixed (`caee4f8`) | fast-decomp, current (`28c53b6`) | Ghidra |
+| | fast-decomp, first measurement (`720f557`) | fast-decomp, fixed (`58d74b8`) | fast-decomp, current (`6ce5878`) | Ghidra |
 | --- | ---: | ---: | ---: | ---: |
 | `m.c`, 10 functions | none found | none found | none found | none found |
 | SQLite, 20 functions | 6 statements in 2 functions | none found | none found | 9 statements in 9 functions |
@@ -536,11 +536,11 @@ reviewer instance's report; the key was added to it afterwards.
 
 | Review | fast-decomp | Functions | Preferred: fast-decomp (of which clearly) / Ghidra (clearly) / no difference | Wrong statements: fast-decomp / Ghidra |
 | --- | --- | ---: | --- | --- |
-| First | before the un-threading fix and the three readability packages (the code of `caee4f8`) | 14 | 3 (2) / 10 (3) / 1 | 2 in 1 function / 3 in 3 functions |
-| The same 14 functions again | after them (`bd079ba`) | 14 | 5 (3) / 4 (0) / 5 | 0 / 5 in 4 functions |
-| 20 other functions | after them (`bd079ba`) | 20 | 15 (8) / 3 (0) / 2 | 0 / 22 in 11 functions |
+| First | before the un-threading fix and the three readability packages (the code of `58d74b8`) | 14 | 3 (2) / 10 (3) / 1 | 2 in 1 function / 3 in 3 functions |
+| The same 14 functions again | after them (`622430f`) | 14 | 5 (3) / 4 (0) / 5 | 0 / 5 in 4 functions |
+| 20 other functions | after them (`622430f`) | 20 | 15 (8) / 3 (0) / 2 | 0 / 22 in 11 functions |
 
-(`bd079ba`'s texts of these functions are those of `28c53b6`, which changed only the README.)
+(`622430f`'s texts of these functions are those of `6ce5878`, which changed only the README.)
 The counts are the reviewers' own, recounted from their reports with the keys. In the re-review
 of the first 14, two of Ghidra's five wrong statements are in `exprCodeBetween`: a declared sixth
 parameter the function does not have, and four unmarked extra arguments passed to `exprDup`; the
@@ -605,7 +605,7 @@ sample; the function of the first call site of the Godot hand-check sample; and,
 case where Ghidra's text was the better one, one of the two functions of the C++ test program's
 signature check where Ghidra's signature was right and fast-decomp's was not (at the first
 measurement `parse_positive` and `clamp_sum<double>`: the shorter one; fast-decomp's signature of
-`clamp_sum<double>` has been right since `caee4f8`, and the example shows what changed).
+`clamp_sum<double>` has been right since `58d74b8`, and the example shows what changed).
 
 **A C function: `btreeEnterAll` of SQLite** (the first of the measure-7 sample). Source (SQLite
 3.54.1, public domain):
@@ -799,7 +799,7 @@ template <typename T> __attribute__((noinline)) T clamp_sum(const std::vector<T>
   T s{}; for (auto x : v) s += std::min(std::max(x, lo), hi); return s; }
 ```
 
-fast-decomp at the first measurement (`cpp-gcc-O2-stripped`, commit `5433352`):
+fast-decomp at the first measurement (`cpp-gcc-O2-stripped`, commit `720f557`):
 
 ```c
 // 0x3bc0 sub_3bc0 (115 bytes)
@@ -831,7 +831,7 @@ void sub_3bc0(struct s_3bc0_0 *a1, uint128_t a2, double a3)
 }
 ```
 
-fast-decomp now (commit `28c53b6`):
+fast-decomp now (commit `6ce5878`):
 
 ```c
 // 0x3bc0 sub_3bc0 (115 bytes)
@@ -914,10 +914,10 @@ At the first measurement fast-decomp guessed (`likely`) that the function return
 with that guess the sum and the clamp to `hi` became dead code and were not printed: the text
 showed a loop that computes nothing, where Ghidra prints the sum, both clamps and the `double`
 result. That was a fast-decomp defect (defect 3 below): its rule is that a `likely` fact changes
-names and types, never the computation shown. Since `caee4f8` fast-decomp prints the sum, both
+names and types, never the computation shown. Since `58d74b8` fast-decomp prints the sum, both
 clamps and the `double` result (still marked `likely`: the result is a guess from the caller's use
 of `xmm0`), and since the expressions package it types `lo` and `hi` as `double`, as Ghidra
-does, where `caee4f8` printed vector registers converted by `as_f64` (`as_f64((uint64_t)a2) >
+does, where `58d74b8` printed vector registers converted by `as_f64` (`as_f64((uint64_t)a2) >
 v4`). The two texts now have the same statements (35 and 32 lines from the declaration to the
 closing brace); what remains is that
 Ghidra holds the address of `local_8` or `local_18` in a `double *`, where fast-decomp holds it
@@ -926,13 +926,13 @@ candidate is `parse_positive`, whose result fast-decomp still prints as `void` (
 
 ## Defects this benchmark found in fast-decomp
 
-The first measurement (fast-decomp at commit `5433352`) found three defects in fast-decomp's text,
+The first measurement (fast-decomp at commit `720f557`) found three defects in fast-decomp's text,
 each of which made it state something the machine code does not do while every check of the
 project passed. They were 6 wrong statements in 2 of the 30 functions of measure 7 (listed in
 [the appendix](#appendix-the-statements-counted-in-measure-7)), and one function of measure 8's
-examples. All three were fixed in `caee4f8`. The first independent review found a fourth, and the
+examples. All three were fixed in `58d74b8`. The first independent review found a fourth, and the
 compiled test written for the expressions package found five more in the printer before that
-package was merged. All are fixed in `28c53b6`, whose results the tables of this page give; the
+package was merged. All are fixed in `6ce5878`, whose results the tables of this page give; the
 appendix keeps the first measurement's statements.
 
 1. **A stack parameter narrower than 64 bits was printed as a dereference of itself.**
@@ -964,7 +964,7 @@ appendix keeps the first measurement's statements.
    sum as a `double` (example 3). Every text is checked for this as it is printed; a likely
    result or argument list that would hide a computation is taken back (the result printed as
    `rax` and `xmm0`, the call with every argument register; state `likely-withdrawn`): 374 of the
-   corpus's 651,911 functions at `caee4f8`, 380 at `28c53b6`, a noisier but complete text.
+   corpus's 651,911 functions at `58d74b8`, 380 at `6ce5878`, a noisier but complete text.
 4. **Un-threading made an endless loop and printed reachable code as unreachable** (found by the
    [first independent review](#independent-reviews)). The un-threading pass rewrites the control
    flow before structuring, undoing the compiler's jump threading; each redirect of an edge was
@@ -989,19 +989,19 @@ appendix keeps the first measurement's statements.
    `uint32_t` compared signed with a negative literal compared unsigned (`a4 > -2`);
    `-2147483648` is a `long` in C (now `INT32_MIN`); a `return` of a result narrower than its
    register dropped the truncation below the declared width (`(uint8_t)x` returned as a
-   `uint16_t` printed `x`). The last rule, at least, was already in `caee4f8`'s printer; the AST
+   `uint16_t` printed `x`). The last rule, at least, was already in `58d74b8`'s printer; the AST
    check, which runs the statement tree and not the printed C, cannot see such rules. The test
    (20,000 expressions by default) passes since.
 
 Re-read with the fixed version (measure 7, same sample and rule): 0 wrong statements in the 30
-functions, against 6 in 2 at `5433352`. 28 of the 30 texts did not change; the two that did are
-the two functions above, now right. Re-read again with `28c53b6`, whose texts of 27 of the 30
+functions, against 6 in 2 at `720f557`. 28 of the 30 texts did not change; the two that did are
+the two functions above, now right. Re-read again with `6ce5878`, whose texts of 27 of the 30
 changed: 0 wrong statements. Over whole programs the fixes changed: defect 1, every
 narrow stack parameter of the exports above (0 printed as a dereference now); defect 2, 4
 functions with a parameter more and 34 call sites with more arguments on SQLite, 2,588 and 3,312
 on Godot (register positions before stack parameters included), and of SQLite's 10,319 call
 sites of functions defined in the source, 10,046 print the right number of arguments (10,020 at
-`5433352`); defect 3, `sig.py`'s count of `void` printed for a value did not rise on any build
+`720f557`); defect 3, `sig.py`'s count of `void` printed for a value did not rise on any build
 and the parameter counts it finds exact rose on seven of the eight builds (SQLite gcc -O2 1,342
 to 1,346) and fell on none.
 
@@ -1163,7 +1163,7 @@ output on `sqlite-gcc-O2-stripped`; the fast-decomp lines are its export of the 
 entry gives the function (its symbol in the unstripped twin, its address), the source statement,
 and the statement each tool printed for it.
 
-### fast-decomp: 6 statements in 2 functions (first measurement, commit `5433352`; fixed since)
+### fast-decomp: 6 statements in 2 functions (first measurement, commit `720f557`; fixed since)
 
 **`btreeDropTable` (0x5aab0), 3 statements: an argument dropped.** The source calls
 `btreeGetPage(pBt, (Pgno)iTable, &pPage, 0)` and twice `btreeGetPage(pBt, maxRootPgno, &pMove, 0)`.
@@ -1224,7 +1224,7 @@ arguments in `sqlite3WhereRightJoinLoop`); fast-decomp's unreachable second `ret
 `sqlite3IdListDup`; Ghidra's `uStack_60 = 0x1016eb;` in `fill_buf` (the return address the call
 pushes, stored in a variable it also uses to address `tmp`); types and names on both sides.
 
-In the current texts (`28c53b6`) the extra vector value and the unreachable `return NULL;` are
+In the current texts (`6ce5878`) the extra vector value and the unreachable `return NULL;` are
 gone; still not counted, by the same rule: the extra `/* likely */` arguments of
 `sqlite3ErrorMsg`; `blobSeekToRow`'s `sqlite3_errmsg` call, printed with the `likely` parameters
 fast-decomp guesses for it (`sub_6ec80(v15, __noarg, v14, __noarg) /* likely */`: the source
