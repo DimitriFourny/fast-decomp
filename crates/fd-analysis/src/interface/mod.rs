@@ -377,6 +377,14 @@ pub struct InterfaceContext<'a> {
     /// What the callers do with the result registers (a second pass over the program supplies
     /// it).
     pub result_demand: ResultDemands,
+    /// The program's compiler keeps a result no caller reads (MSVC without link-time code
+    /// generation cannot change a function's interface; gcc and clang drop the computation of
+    /// a local function's unused result). Set by the pipeline for Win64 programs. When set, a
+    /// value set for the caller stays the result although every known caller ignores it, and a
+    /// weak candidate ([`ResultShape::weak`]) whose callers are not all known prints `void`;
+    /// when not, a `likely` value no caller can read prints `void` and a weak candidate with
+    /// unknown callers prints its value. Both measured (INTERFACE.md section 5).
+    pub weak_unread_void: bool,
     /// Argument slots (`ParamShape` numbering) that every direct caller sets for the function
     /// although the function only passes them on to code without a summary (a second pass over
     /// the program supplies it): `likely` parameters (INTERFACE.md section 3, "Passed-on

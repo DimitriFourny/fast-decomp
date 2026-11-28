@@ -41,6 +41,8 @@ pub(crate) struct Exit {
 pub(crate) struct Walk {
     pub(crate) visited: Vec<Inst>,
     pub(crate) stack: Vec<Inst>,
+    /// Parallel to `stack` for the walks that need it: the block at whose end the value is.
+    pub(crate) at: Vec<fd_ir::Block>,
 }
 
 #[derive(Default)]

@@ -50,11 +50,11 @@ struct Width {
 
 /// What [`present`] needs to know about the result decision.
 struct OwnResult {
-    /// The printed result register, or the weak candidate a `void` text leaves out: what a
-    /// call's result must reach to count as passed on to this function's callers.
+    /// The printed result register.
     regs: RegSet,
-    /// The function prints a value.
-    printed: bool,
+    /// The weak candidate a `void` text leaves out: a call's result that reaches it is passed
+    /// on to this function's callers, should one of them read it.
+    candidate: Option<RegId>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -187,7 +187,13 @@ pub(crate) fn present(
     record_entry_bits(func, abi, marks, &mut s.entry_bits, false);
 
     direct_uses(func, marks, out, &s.semantic_slots, &mut s.direct);
-    call_results(func, abi, ctx, out, marks, &s.direct, own.printed);
+    // What reaches a weak candidate at a return (no marking: a `void` text has no result that
+    // could prove a parameter).
+    s.returned.clear();
+    if let Some(reg) = own.candidate {
+        returned_values(func, cfg, &[reg], &mut s.returned, &mut s.walk);
+    }
+    call_results(func, abi, ctx, out, marks, &s.direct, own.candidate, &s.returned);
     params(func, cfg, abi, ctx, frame, out, marks, forwarded_params, RegSet::EMPTY, summary.reads, s);
     self_calls(func, abi, frame, &s.call_index, out);
     summary.params = shape_of(abi, out);
@@ -1584,13 +1590,14 @@ fn decide_result(
             }
             // A caller uses the register after the call (not merely passing it on): the compiled
             // callers expect a value there.
-            ResultDemand::UsedProven => {
+            ResultDemand::UsedProven if !shape.weak => {
                 shape.evidence = Evidence::Proven;
-                shape.weak = false;
                 by_demand = true;
             }
-            // A caller may read it (a `likely` argument): the candidate is printed.
-            ResultDemand::Used if shape.weak => by_demand = true,
+            // A caller reads what a weak candidate leaves: the candidate is printed. It stays
+            // `likely` (measured on sqlite-clang-O2, 23 `void` functions have a caller that
+            // computes with a leftover merged into the register on another path).
+            ResultDemand::Used | ResultDemand::UsedProven if shape.weak => by_demand = true,
             // A weak candidate nobody is known to read: a callee's result or a value the
             // function uses for something else, left in the register. Compiled code sets a
             // result for its caller on some path; `void` (`likely`), which still never deletes
@@ -1601,9 +1608,19 @@ fn decide_result(
                 by_demand = true;
                 shape = ResultShape { kind: ResultKind::Void, evidence: Evidence::Likely, ..shape };
             }
-            ResultDemand::Unused | ResultDemand::Unknown if shape.weak && !void_deletes(walk, dead) => {
+            ResultDemand::Unused | ResultDemand::Unknown
+                if shape.weak
+                    && (mine == ResultDemand::Unused || ctx.weak_unread_void)
+                    && !void_deletes(walk, dead) =>
+            {
                 by_demand = mine == ResultDemand::Unused;
                 candidate = Some(shape);
+                shape = ResultShape { kind: ResultKind::Void, evidence: Evidence::Likely, weak: false, ..shape };
+            }
+            // Where compilers drop the result nobody reads (`weak_unread_void` off): every caller
+            // is known and none can read the register, so what is left there is no result.
+            ResultDemand::Unused if !ctx.weak_unread_void && !void_deletes(walk, dead) => {
+                by_demand = true;
                 shape = ResultShape { kind: ResultKind::Void, evidence: Evidence::Likely, weak: false, ..shape };
             }
             // A value set for the caller stays the result when no caller reads it (`return 0;`,
@@ -1641,15 +1658,11 @@ fn decide_result(
     let unused_voids = beside_call && shape.kind == ResultKind::Value && shape.evidence == Evidence::Likely;
     out.result = FuncResult { shape, from_prototype, by_demand, also, candidate, unused_voids };
     let mut regs = RegSet::EMPTY;
-    let printed = shape.kind == ResultKind::Value;
     if let (ResultKind::Value, Some(reg)) = (shape.kind, shape.reg) {
         regs.insert(reg);
     }
-    if let Some(reg) = candidate.and_then(|c| c.reg) {
-        regs.insert(reg);
-    }
     // (`also` is printed, not marked: what it returns proves no parameter.)
-    OwnResult { regs, printed }
+    OwnResult { regs, candidate: candidate.and_then(|c| c.reg) }
 }
 
 /// [`set_for_the_caller`]'s answer.
@@ -1670,8 +1683,12 @@ enum SetForCaller {
 /// - a value nothing else in the function uses (no semantic or `likely` use of it, nor of what
 ///   it extends): a load, a computation, a constant, a partial write (`mov al, 1`, `setcc al`)
 ///   made for the register alone;
-/// - a constant on one path beside a call's result or another constant on another
-///   (`if (!p) return 0; return f(p);`), or the constant 0 or 1 alone (`return false;`).
+/// - a value that was in a register or a slot across a call that changes `reg`, and so was
+///   moved back into it for the return (`p = f(); g(); return p;`);
+/// - two different constants on different paths, or the constant 0 or 1 beside nothing else
+///   (`return false;`);
+/// - less surely (`BesideCall`): a constant on one path beside a call's result on another
+///   (`if (!p) return 0; return f(p);`), or 0 or 1 beside values with other uses.
 ///
 /// What says nothing: a call's result still in the register (`f(); return;` and `return f();`
 /// are the same code), a tail call, a value the function also stores, tests or passes on (a
@@ -1688,19 +1705,26 @@ fn set_for_the_caller(
 ) -> SetForCaller {
     use SetForCaller::{No, Yes};
     walk.visited.clear();
-    walk.stack.clear();
-    let (mut calls, mut small) = (false, true);
+    let (mut calls, mut small) = (false, false);
     let mut consts: [Option<u64>; 2] = [None, None];
+    let used = |v: Inst| marks.marked(v, SEMANTIC) || marks.marked(v, LIKELY);
+    // `walk.at`: the block at whose end the value of `walk.stack` is still in the register.
+    walk.at.clear();
     for &block in cfg.rpo() {
         let Some(term) = func.terminator(block) else { continue };
         match func.op(term) {
-            Op::Return => walk.stack.extend(snapshot_value(func, term, reg)),
+            Op::Return => {
+                if let Some(v) = snapshot_value(func, term, reg) {
+                    walk.stack.push(v);
+                    walk.at.push(block);
+                }
+            }
             Op::TailCall => calls = true,
             _ => {}
         }
     }
-    let used = |v: Inst| marks.marked(v, SEMANTIC) || marks.marked(v, LIKELY);
-    while let Some(top) = walk.stack.pop() {
+    let mut others = false;
+    while let (Some(top), Some(at)) = (walk.stack.pop(), walk.at.pop()) {
         if walk.visited.contains(&top) {
             continue;
         }
@@ -1716,6 +1740,12 @@ fn set_for_the_caller(
             unused &= !used(v);
         }
         let data = func.inst(v);
+        // A call that changes the register lies between the value and the exit: the value was
+        // moved back into the register after it (`mov rax, rbx` before the return). A constant
+        // has no place of its own in the IR.
+        if !matches!(data.op, Op::Const | Op::ConstWide) && crosses_call(func, at, v, reg) {
+            return Yes;
+        }
         match data.op {
             Op::Param => {
                 let Some(block) = func.inst_block(v) else { return Yes };
@@ -1725,7 +1755,10 @@ fn set_for_the_caller(
                         continue;
                     }
                     match func.edge_args(edge).get(index) {
-                        Some(&arg) => walk.stack.push(arg),
+                        Some(&arg) => {
+                            walk.stack.push(arg);
+                            walk.at.push(pred);
+                        }
                         None => return Yes,
                     }
                 }
@@ -1738,7 +1771,7 @@ fn set_for_the_caller(
                     return Yes;
                 }
                 let c = func.const_u64(v).unwrap_or(u64::MAX);
-                small &= c <= 1;
+                small |= c <= 1;
                 match consts {
                     [None, _] => consts[0] = Some(c),
                     [Some(first), None] if first != c => consts[1] = Some(c),
@@ -1746,15 +1779,35 @@ fn set_for_the_caller(
                 }
             }
             _ if unused => return Yes,
-            _ => small = false,
+            _ => others = true,
         }
     }
     match consts {
         [Some(_), Some(_)] => Yes,
         [Some(_), None] if calls => SetForCaller::BesideCall,
-        [Some(_), None] if small => Yes,
+        [Some(_), None] if small && !others => Yes,
+        [Some(_), None] if small => SetForCaller::BesideCall,
         _ => No,
     }
+}
+
+/// Whether `value`, still in `reg` at the end of `block`, was there before a call or unknown
+/// effect of `block` that changes `reg`: defined outside the block, or before that
+/// instruction in it.
+fn crosses_call(func: &Function, block: fd_ir::Block, value: Inst, reg: RegId) -> bool {
+    let inside = func.inst_block(value) == Some(block) && func.op(value) != Op::Param;
+    let mut defined = !inside;
+    for inst in func.block_insts(block) {
+        if inst == value {
+            defined = true;
+        } else if defined && matches!(func.op(inst), Op::Call | Op::Unknown) {
+            let site = func.site(func.inst(inst).site());
+            if site.writes.contains(reg) || site.clobbers.contains(reg) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Whether, on some path into a returning exit, `reg` holds only what it held anyway: its entry
@@ -2086,7 +2139,8 @@ fn call_results(
     out: &mut Interface,
     marks: &Relevance,
     direct: &[u8],
-    printed: bool,
+    candidate: Option<RegId>,
+    returned: &[u8],
 ) {
     for call in &mut out.calls {
         let callee = ctx
@@ -2118,8 +2172,10 @@ fn call_results(
             cursor = func.next_inst(inst);
             let reg = func.inst(inst).reg();
             let semantic = marks.marked(inst, SEMANTIC) || marks.marked(inst, LIKELY);
-            // (`RESULT` also marks what reaches a weak candidate a `void` text leaves out.)
-            let used = semantic || (printed && marks.marked(inst, RESULT));
+            let used = semantic || marks.marked(inst, RESULT);
+            // Left in a weak candidate's register at a return: this function's callers decide.
+            let to_candidate = candidate == Some(reg)
+                && returned.get(inst.index()).is_some_and(|&m| m & RETURNED != 0);
             if semantic {
                 call.semantic.insert(reg);
                 // Proven only when an instruction with an effect uses it directly (or through
@@ -2129,7 +2185,7 @@ fn call_results(
                     call.likely_use.insert(reg);
                 }
             } else if marks.marked(inst, RESULT) {
-                call.forwards_result = printed;
+                call.forwards_result = true;
             }
             // Every possible result register, whatever the callee prints: what a caller may
             // read (return demand).
@@ -2145,7 +2201,7 @@ fn call_results(
                     ResultUse::Semantic
                 } else if semantic {
                     ResultUse::Likely
-                } else if marks.marked(inst, RESULT) {
+                } else if marks.marked(inst, RESULT) || to_candidate {
                     // Returned unchanged as this function's printed result: its callers decide.
                     ResultUse::Forwarded
                 } else {

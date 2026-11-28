@@ -631,6 +631,7 @@ impl Session {
             }
             // Per function, its demand and whether it has virtual calls' arguments (`None`: not
             // processed again whatever the flow says: no summary or no record).
+            let keeps_unread = self.abi().args_share_positions;
             let demand_of = |f: usize| -> Option<(Demand, bool)> {
                 // What changes a decision (INTERFACE.md section 5): a caller that reads the
                 // register a weak candidate leaves (the first text printed `void`), or callers
@@ -641,6 +642,9 @@ impl Session {
                             matches!(d.int, ResultDemand::Used | ResultDemand::UsedProven)
                         }
                         demand::UNUSED_VOIDS => d.int == ResultDemand::Unused,
+                        // Where the compiler drops unread results, nobody reading it is `void`.
+                        0 if !keeps_unread => d.int == ResultDemand::Unused,
+                        _ if !keeps_unread => d.vec == ResultDemand::Unused,
                         0 => d.int == ResultDemand::Unused && d.vec == ResultDemand::UsedProven,
                         _ => d.vec == ResultDemand::Unused && d.int == ResultDemand::UsedProven,
                     },
