@@ -95,6 +95,62 @@ fn indirect_jumps_through_a_pointer_with_the_frame_released_are_tail_calls() {
     assert!(program.callees(f0).is_empty() && !program.function(f0).is_noreturn());
 }
 
+/// More shapes of a code pointer (MSVC.md): what a call returned (`GetProcAddress`, a lookup of
+/// a handler), an entry of an array of function pointers in an object whose index nothing
+/// bounds (SDL's `cvt->filters[++cvt->filter_index](cvt, format)`), and a pointer after MSVC's
+/// epilogue through `r11` (`lea r11, [rsp+n] … mov rsp, r11`). The same array entry with a
+/// bounded index has the shape of a switch whose table base is in a register: no tail call.
+#[test]
+fn call_results_object_arrays_and_the_r11_epilogue_give_tail_calls() {
+    let (text, at) = asm(|a| -> R {
+        let mut l: Vec<CodeLabel> = (0..5).map(|_| a.create_label()).collect();
+        // 0: a function pointer a call returns
+        a.set_label(&mut l[0])?;
+        a.sub(rsp, 0x28)?;
+        a.call(qword_ptr(DATA))?;
+        a.add(rsp, 0x28)?;
+        a.jmp(rax)?;
+        // 1: entry `++i` of a pointer array in the object
+        a.set_label(&mut l[1])?;
+        a.push(rbx)?;
+        a.movsxd(rax, dword_ptr(rcx + 0x80))?;
+        a.lea(edx, dword_ptr(rax + 1))?;
+        a.mov(dword_ptr(rcx + 0x80), edx)?;
+        a.mov(r8, qword_ptr(rcx + rax * 8 + 0x38))?;
+        a.pop(rbx)?;
+        a.jmp(r8)?;
+        // 2: the same entry with a bound on the index: a switch's shape
+        a.set_label(&mut l[2])?;
+        a.cmp(rax, 5)?;
+        a.ja(l[4])?;
+        a.mov(r8, qword_ptr(rcx + rax * 8 + 0x38))?;
+        a.jmp(r8)?;
+        // 3: MSVC's epilogue through r11
+        a.set_label(&mut l[3])?;
+        a.push(rdi)?;
+        a.sub(rsp, 0x50)?;
+        a.mov(rdi, rcx)?;
+        a.call(qword_ptr(DATA + 8))?;
+        a.mov(rax, qword_ptr(rdi + 8))?;
+        a.lea(r11, qword_ptr(rsp + 0x50))?;
+        a.mov(rbx, qword_ptr(r11 + 0x10))?;
+        a.mov(rsp, r11)?;
+        a.pop(rdi)?;
+        a.jmp(rax)?;
+        a.set_label(&mut l[4])?;
+        a.ret()?;
+        Ok(l)
+    });
+    let image = mini_elf(&text, &[0; 16], &[0; 16], at[0]);
+    let program = run_entries(&image, &at[..4]);
+    check_graphs(&image, &program);
+    let tail = BlockEnd::TailCall { target: None };
+    assert_eq!(kinds(&program, at[0]).last(), Some(&tail));
+    assert_eq!(kinds(&program, at[1]).last(), Some(&tail));
+    assert!(kinds(&program, at[2]).contains(&BlockEnd::IndirectJump));
+    assert_eq!(kinds(&program, at[3]).last(), Some(&tail));
+}
+
 // ---- fall-ins that cannot happen ---------------------------------------------------------------
 
 #[test]
