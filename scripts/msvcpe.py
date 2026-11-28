@@ -305,8 +305,9 @@ class PE:
             "rich": rich,
             "rich_present": rich is not None,
             "imports": {d: len(v) for d, v in imps.items()},
-            "runtime": "dynamic (/MD)" if any(x.startswith(("vcruntime", "msvcp", "api-ms-win-crt", "ucrtbase"))
-                                              for x in lower) else "static (/MT)",
+            "runtime": ("dynamic (/MD)" if any(x.startswith(("vcruntime", "msvcp", "api-ms-win-crt", "ucrtbase"))
+                                               for x in lower)
+                        else "msvcrt.dll (mingw)" if "msvcrt.dll" in lower else "static (/MT)"),
             "crt_dlls": crt_dlls,
             "codeview": None if cv is None else {"guid": guid_text(cv[0]), "age": cv[1], "pdb": cv[2],
                                                  "symbol_server_id": symbol_server_id(cv[0], cv[1])},
@@ -528,7 +529,7 @@ def parse_compile3(rec):
     ver = cstr(rec, 22)[0]
     langs = {0: "C", 1: "C++", 2: "Fortran", 3: "MASM", 7: "CVTRES", 0xA: "LINK"}
     return {"language": langs.get(flags & 0xFF, flags & 0xFF), "frontend": ".".join(map(str, fe)),
-            "backend": ".".join(map(str, be)), "version": ver, "ltcg": bool(flags & 0x4000),
+            "backend": ".".join(map(str, be)), "version": ver, "ltcg": bool(flags & 0x400),
             "pgo": bool(flags & 0x40000), "machine": u16(rec, 4)}
 
 
@@ -699,6 +700,231 @@ def func_id_type(ipi, ti):
     if kind in (0x1601, 0x1602):
         return u32(r, 4)
     return None
+
+
+# ---------------------------------------------------------------- functions, modules, lines
+
+RUNTIME_LIBS = {
+    # C runtime (static and the static part of the DLL import libraries)
+    "libcmt": "crt", "libcmtd": "crt", "msvcrt": "crt", "msvcrtd": "crt", "libucrt": "crt", "libucrtd": "crt",
+    "ucrt": "crt", "ucrtd": "crt", "libvcruntime": "crt", "libvcruntimed": "crt", "vcruntime": "crt",
+    "vcruntimed": "crt", "oldnames": "crt", "legacy_stdio_definitions": "crt", "legacy_stdio_wide_specifiers": "crt",
+    "chkstk": "crt",
+    # C++ standard library and the concurrency runtime
+    "libcpmt": "cxx", "libcpmtd": "cxx", "libcpmt1": "cxx", "msvcprt": "cxx", "msvcprtd": "cxx",
+    "libconcrt": "cxx", "libconcrtd": "cxx", "concrt": "cxx", "msvcurt": "cxx", "comsuppw": "cxx",
+}
+
+# Undecorated names of the C++ standard library and of runtime helpers compiled into the
+# program's own objects (template instantiations, inline functions): the name rule.
+STD_PREFIXES = ("std::", "stdext::", "Concurrency::", "concurrency::", "__std_", "__crt_", "_Init_", "__acrt_",
+                "__vcrt_", "__scrt_", "fmt::", "`std::")
+
+
+def module_class(mod, third_party=(), own_libs=()):
+    """The library class of a DBI module: crt, cxx, import, linker, third-party or own.
+
+    The rule: a module whose object came from a library of the MSVC toolset or the Windows SDK
+    (`VC\\Tools\\MSVC\\...\\lib`, `Windows Kits\\...\\ucrt`) is runtime code, `crt` or `cxx` by the
+    library's name (RUNTIME_LIBS); an import library's or `Import:` module is `import`; `* Linker *`
+    is `linker`; any other library (vcpkg, a bundled dependency) is `third-party` unless its base
+    name is one of the input's `own_libs` (a library the program builds from its own source), as
+    is an object whose path contains one of the input's `third_party` path fragments; the rest is
+    `own`.
+    """
+    name, obj = mod["module"], mod["obj"]
+    if name == "* Linker *":
+        return "linker"
+    if name.startswith("Import:") or name.startswith("* CIL *"):
+        return "import"
+    low = obj.lower().replace("/", "\\")
+    if low.endswith(".lib") and obj != name:
+        base = low.rsplit("\\", 1)[-1][:-4]
+        if base in RUNTIME_LIBS:
+            return RUNTIME_LIBS[base]
+        if "\\windows kits\\" in low and "\\um\\" in low:
+            return "import"
+        if "\\vc\\tools\\msvc\\" in low or "\\windows kits\\" in low:
+            return "crt"
+        if any(base == x.lower() for x in own_libs):
+            return "own"
+        return "third-party"
+    lowname = name.lower().replace("/", "\\")
+    if any(p.lower().replace("/", "\\") in lowname for p in third_party):
+        return "third-party"
+    return "own"
+
+
+class Function:
+    __slots__ = ("rva", "size", "name", "publics", "module", "kind", "type", "prototype", "file", "first_line",
+                 "last_line", "line_files")
+
+    def __init__(self, rva, size, name, module, kind, typ=0):
+        self.rva, self.size, self.name, self.module, self.kind, self.type = rva, size, name, module, kind, typ
+        self.publics = []
+        self.prototype = None
+        self.file = None
+        self.first_line = self.last_line = None
+        self.line_files = 0
+
+
+def read_functions(pdb, lines=False, prototypes=False):
+    """Every function of the PDB: the modules' procedure records, then the code publics no procedure covers.
+
+    Returns (functions sorted by rva, per-module facts). A procedure's `name` is its undecorated name
+    (as the compiler wrote the record); `publics` the decorated public names at its address.
+    """
+    d = pdb.dbi()
+    mods = d["modules"]
+    names = pdb.names_buffer() if lines else b""
+    ipi = TypeStream(pdb.stream(4)) if prototypes else None
+    tpi = TypeStream(pdb.stream(2)) if prototypes else None
+    namer = TypeNamer(tpi) if prototypes else None
+    facts = []
+    funcs = {}
+    for mi, m in enumerate(mods):
+        f = {"compile": None, "buildinfo": None, "procs": 0, "sepcode": 0}
+        for kind, rec in pdb.module_symbols(m):
+            try:
+                if kind in S_PROCS:
+                    typ, size, seg, off, flags, name = parse_proc(rec)
+                    rva = pdb.rva(seg, off)
+                    if rva is None:
+                        continue
+                    fn = Function(rva, size, name, mi, "proc-" + S_PROCS[kind], typ)
+                    if prototypes:
+                        t = func_id_type(ipi, typ) if kind in (0x1147, 0x1146) else typ
+                        if t:
+                            fn.prototype = namer.prototype(t, name)
+                    old = funcs.get(rva)
+                    if old is None or old.size < size:
+                        funcs[rva] = fn
+                    f["procs"] += 1
+                elif kind == S_COMPILE3 and f["compile"] is None:
+                    f["compile"] = parse_compile3(rec)
+                elif kind == S_BUILDINFO and prototypes and f["buildinfo"] is None:
+                    f["buildinfo"] = build_info(ipi, u32(rec, 0))
+                elif kind == S_SEPCODE:
+                    f["sepcode"] += 1
+            except FormatError:
+                continue
+        facts.append(f)
+        if lines:
+            try:
+                _module_lines(pdb, m, names, funcs)
+            except FormatError:
+                pass
+    # Publics: names for the procedures, and functions of their own where no procedure is
+    contrib = sorted((pdb.rva(s, o), sz, mod) for s, o, sz, ch, mod in d["contributions"]
+                     if ch & 0x20 and pdb.rva(s, o) is not None)
+    starts = [c[0] for c in contrib]
+    import bisect
+    pubs = sorted(pdb.publics(), key=lambda p: p[1])
+    for name, rva, is_fn in pubs:
+        fn = funcs.get(rva)
+        if fn is not None:
+            fn.publics.append(name)
+            continue
+        if not is_fn:
+            continue
+        k = bisect.bisect_right(starts, rva) - 1
+        if k < 0 or not (contrib[k][0] <= rva < contrib[k][0] + contrib[k][1]):
+            continue
+        fn = Function(rva, 0, name, contrib[k][2], "public")
+        fn.publics.append(name)
+        funcs[rva] = fn
+    out = sorted(funcs.values(), key=lambda f: f.rva)
+    # Sizes of public-only functions: to the next function or the end of the contribution
+    for i, fn in enumerate(out):
+        if fn.size == 0:
+            k = bisect.bisect_right(starts, fn.rva) - 1
+            end = contrib[k][0] + contrib[k][1]
+            if i + 1 < len(out):
+                end = min(end, out[i + 1].rva)
+            fn.size = max(0, end - fn.rva)
+    return out, facts
+
+
+def _module_lines(pdb, m, names, funcs):
+    c13 = pdb.module_c13(m)
+    o = 0
+    chk = {}
+    blocks = []
+    while o + 8 <= len(c13):
+        typ, ln = u32(c13, o), u32(c13, o + 4)
+        body = c13[o + 8:o + 8 + ln]
+        if typ == 0xF4:  # DEBUG_S_FILECHKSMS
+            p = 0
+            while p + 6 <= len(body):
+                name_off, cb = u32(body, p), body[p + 4]
+                chk[p] = cstr(names, name_off)[0] if name_off < len(names) else "?"
+                p = (p + 6 + cb + 3) & ~3
+        elif typ == 0xF2:  # DEBUG_S_LINES
+            blocks.append(body)
+        o += 8 + ((ln + 3) & ~3)
+    for body in blocks:
+        off, seg, flags = u32(body, 0), u16(body, 4), u16(body, 6)
+        rva = pdb.rva(seg, off)
+        fn = funcs.get(rva)
+        if fn is None:
+            continue
+        p = 12
+        files = set()
+        while p + 12 <= len(body):
+            fid, n, cb = u32(body, p), u32(body, p + 4), u32(body, p + 8)
+            file = chk.get(fid, "?")
+            for k in range(n):
+                line = u32(body, p + 12 + 8 * k + 4) & 0xFFFFFF
+                if line in (0, 0xFEEFEE, 0xF00F00):
+                    continue
+                if fn.file is None:
+                    fn.file = file
+                if file == fn.file:
+                    fn.first_line = line if fn.first_line is None else min(fn.first_line, line)
+                    fn.last_line = line if fn.last_line is None else max(fn.last_line, line)
+            files.add(file)
+            p += max(cb, 12)
+        fn.line_files = len(files)
+
+
+def line_table(pdb, m, names):
+    """(rva, file, line) of every line record of one module, by address."""
+    c13 = pdb.module_c13(m)
+    o = 0
+    chk = {}
+    out = []
+    blocks = []
+    while o + 8 <= len(c13):
+        typ, ln = u32(c13, o), u32(c13, o + 4)
+        body = c13[o + 8:o + 8 + ln]
+        if typ == 0xF4:
+            p = 0
+            while p + 6 <= len(body):
+                name_off, cb = u32(body, p), body[p + 4]
+                chk[p] = cstr(names, name_off)[0] if name_off < len(names) else "?"
+                p = (p + 6 + cb + 3) & ~3
+        elif typ == 0xF2:
+            blocks.append(body)
+        o += 8 + ((ln + 3) & ~3)
+    for body in blocks:
+        off, seg = u32(body, 0), u16(body, 4)
+        base = pdb.rva(seg, off)
+        if base is None:
+            continue
+        p = 12
+        while p + 12 <= len(body):
+            fid, n, cb = u32(body, p), u32(body, p + 4), u32(body, p + 8)
+            file = chk.get(fid, "?")
+            for k in range(n):
+                delta = u32(body, p + 12 + 8 * k)
+                line = u32(body, p + 12 + 8 * k + 4) & 0xFFFFFF
+                out.append((base + delta, file, line))
+            p += max(cb, 12)
+    return out
+
+
+def is_std_name(name):
+    return name.startswith(STD_PREFIXES)
 
 
 # ---------------------------------------------------------------- CLI
