@@ -252,28 +252,25 @@ pub fn pdb_labels<'a>(
     Labels { names: out_names, library }
 }
 
-/// The compiler builds (`19.38.33030`) of the runtime modules (every module with `whole`), and
-/// those of the modules not from the UCRT (whose objects the Windows SDK's compiler made): the
-/// toolset's own.
-pub fn runtime_builds(modules: &PdbModules, whole: bool) -> (Vec<String>, Vec<String>) {
-    let mut all = Vec::new();
-    let mut toolset = Vec::new();
+/// The compiler builds (`19.38.33030`) of the runtime modules, per library (with `whole`,
+/// every module, as library `whole`).
+pub fn runtime_builds(modules: &PdbModules, whole: Option<&str>) -> Vec<(String, Vec<String>)> {
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
     for m in &modules.modules {
         let class = module_class(m);
-        let counted = if whole { !matches!(class, ModuleClass::Import | ModuleClass::Linker) } else { class.is_runtime() };
-        let Some(c) = m.compiler.filter(|c| counted && c[0] >= 19) else { continue };
+        let library = match whole {
+            Some(w) if !matches!(class, ModuleClass::Import | ModuleClass::Linker) => w.to_string(),
+            None if class.is_runtime() => library_base(&m.object).unwrap_or_default(),
+            _ => continue,
+        };
+        let Some(c) = m.compiler.filter(|c| c[0] >= 19) else { continue };
         let build = format!("{}.{}.{}", c[0], c[1], c[2]);
-        let ucrt = library_base(&m.object).is_some_and(|b| b.contains("ucrt"));
-        if !ucrt {
-            toolset.push(build.clone());
+        match out.iter_mut().find(|l| l.0 == library) {
+            Some(l) => l.1.push(build),
+            None => out.push((library, vec![build])),
         }
-        all.push(build);
     }
-    for v in [&mut all, &mut toolset] {
-        v.sort();
-        v.dedup();
-    }
-    (all, toolset)
+    out
 }
 
 /// The toolset versions (`14.38`) of compiler builds (`19.38.33030`): MSVC's compiler 19.N

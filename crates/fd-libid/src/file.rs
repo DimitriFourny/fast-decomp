@@ -63,6 +63,15 @@ pub struct Meta {
     pub builds: Vec<String>,
     /// Where the signatures come from, one line per input.
     pub origin: Vec<String>,
+    /// Per library (`libcmt`, `libucrt`, `vcruntime140.dll`): the compiler builds of its objects.
+    pub libraries: Vec<(String, Vec<String>)>,
+    /// What part of the runtime the file describes: `ucrt` (the Windows SDK's universal C
+    /// runtime, whose builds follow the SDK), `vc` (the toolset's own libraries), or empty.
+    /// Files are chosen for a program per component.
+    pub component: String,
+    /// The toolsets of the programs the file was built from (a UCRT file's: the toolsets its
+    /// build was linked with, which is how a program without a Rich header chooses one).
+    pub linked: Vec<String>,
 }
 
 impl Meta {
@@ -71,6 +80,11 @@ impl Meta {
         let _ = writeln!(out, "family={}", self.family);
         let _ = writeln!(out, "toolsets={}", self.toolsets.join(" "));
         let _ = writeln!(out, "builds={}", self.builds.join(" "));
+        let _ = writeln!(out, "component={}", self.component);
+        let _ = writeln!(out, "linked={}", self.linked.join(" "));
+        for (name, builds) in &self.libraries {
+            let _ = writeln!(out, "library={name} {}", builds.join(" "));
+        }
         for line in &self.origin {
             let _ = writeln!(out, "origin={}", line.replace('\n', " "));
         }
@@ -85,6 +99,15 @@ impl Meta {
                 "family" => meta.family = value.to_string(),
                 "toolsets" => meta.toolsets = words(value),
                 "builds" => meta.builds = words(value),
+                "component" => meta.component = value.to_string(),
+                "linked" => meta.linked = words(value),
+                "library" => {
+                    let mut w = words(value);
+                    if !w.is_empty() {
+                        let name = w.remove(0);
+                        meta.libraries.push((name, w));
+                    }
+                }
                 "origin" => meta.origin.push(value.to_string()),
                 _ => {}
             }
@@ -92,17 +115,45 @@ impl Meta {
         meta
     }
 
-    /// Adds `other`'s toolsets, builds and origin lines.
+    /// Adds `other`'s libraries and origin lines.
     pub fn absorb(&mut self, other: &Meta) {
         if self.family.is_empty() {
             self.family.clone_from(&other.family);
         }
-        for (mine, theirs) in [(&mut self.toolsets, &other.toolsets), (&mut self.builds, &other.builds)] {
-            mine.extend(theirs.iter().cloned());
-            mine.sort();
-            mine.dedup();
+        for (name, builds) in &other.libraries {
+            match self.libraries.iter_mut().find(|l| l.0 == *name) {
+                Some(l) => l.1.extend(builds.iter().cloned()),
+                None => self.libraries.push((name.clone(), builds.clone())),
+            }
         }
         self.origin.extend(other.origin.iter().cloned());
+        self.linked.extend(other.linked.iter().cloned());
+        self.derive();
+    }
+
+    /// The builds, toolsets and component from the libraries.
+    pub fn derive(&mut self) {
+        self.linked.sort();
+        self.linked.dedup();
+        self.libraries.sort();
+        for (_, builds) in &mut self.libraries {
+            builds.sort();
+            builds.dedup();
+        }
+        let ucrt = |name: &str| name.contains("ucrt");
+        self.builds = self.libraries.iter().flat_map(|l| l.1.iter().cloned()).collect();
+        self.builds.sort();
+        self.builds.dedup();
+        let own: Vec<String> =
+            self.libraries.iter().filter(|l| !ucrt(&l.0)).flat_map(|l| l.1.iter().cloned()).collect();
+        self.toolsets = crate::build::toolsets_of(&own);
+        self.component = if self.family != "msvc" || self.libraries.is_empty() {
+            String::new()
+        } else if self.libraries.iter().all(|l| ucrt(&l.0)) {
+            "ucrt".to_string()
+        } else {
+            "vc".to_string()
+        };
     }
 }
 
@@ -342,6 +393,15 @@ impl Builder {
 
     pub fn name(&self, index: u32) -> &str {
         self.names.get(index as usize).map_or("", String::as_str)
+    }
+
+    /// Keeps the entries of these libraries (and the own-code entries).
+    pub fn retain_libraries(&mut self, keep: &[&str]) {
+        let libraries = &self.libraries;
+        self.entries
+            .retain(|e| e.flags & OWN != 0 || libraries.get(usize::from(e.library)).is_some_and(|l| keep.contains(&l.as_str())));
+        self.meta.libraries.retain(|l| keep.contains(&l.0.as_str()));
+        self.meta.derive();
     }
 
     /// Adds every entry of `file`.

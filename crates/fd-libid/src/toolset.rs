@@ -73,67 +73,87 @@ fn rich_builds(data: &[u8], pe: usize) -> Vec<u32> {
     builds
 }
 
-/// Which files are used for a program, and by which rule.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Selection {
-    /// These files (indices), together: their library builds are in the Rich header.
-    Builds(Vec<usize>),
-    /// These files: their toolset is the linker's version.
-    Version(Vec<usize>),
-    /// The toolset could not be read: each of these files is tried alone, and the one that
-    /// names the most functions is used.
-    Best(Vec<usize>),
-    /// No file of the program's family.
-    None,
+/// Why a file is used for a program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rule {
+    /// The Rich header names a build of its library objects.
+    Builds,
+    /// Its toolset is the linker's version (a program without a Rich header); a UCRT file's,
+    /// that it was linked with that version.
+    Version,
+    /// The toolset could not be read, or no file has it: of the files of its component, the
+    /// one that names the most functions.
+    Best,
 }
 
-impl Selection {
-    pub fn files(&self) -> &[usize] {
+impl Rule {
+    pub fn describe(self) -> &'static str {
         match self {
-            Selection::Builds(f) | Selection::Version(f) | Selection::Best(f) => f,
-            Selection::None => &[],
+            Rule::Builds => "the Rich header names the build of its library objects",
+            Rule::Version => "its toolset is the linker's version",
+            Rule::Best => "toolset unknown or without a file: the file of its component that names the most",
         }
     }
 
-    pub fn rule(&self) -> &'static str {
-        match self {
-            Selection::Builds(_) => "the Rich header names the build of their library objects",
-            Selection::Version(_) => "their toolset is the linker version",
-            Selection::Best(_) => "toolset unknown: the file that names the most functions",
-            Selection::None => "no signature file for this kind of program",
-        }
+    /// Whether the file is of the program's own library build or toolset: its entries vouch
+    /// for code whose calls cannot be checked.
+    pub fn exact(self) -> bool {
+        matches!(self, Rule::Builds | Rule::Version)
     }
 }
 
-/// The files that apply to a program of `toolset`: those whose library builds the Rich header
-/// lists; else those of the linker's toolset version; else, for a program of their family whose
-/// toolset cannot be read or has no file, every file of the family (one at a time).
+/// The files chosen for a program: per component (`Meta::component`), the files whose library
+/// builds the Rich header lists; else those of the linker's toolset version; else all the
+/// component's files, of which the caller keeps the one that names the most functions
+/// ([`Rule::Best`]: `group` tells the components apart). Only files of the program's family.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Selection {
+    /// (file index, rule, component group).
+    pub files: Vec<(usize, Rule, u16)>,
+}
+
 pub fn select(files: &[&Meta], toolset: &Toolset) -> Selection {
-    let family: Vec<usize> = (0..files.len()).filter(|&i| files[i].family == toolset.family).collect();
-    if family.is_empty() {
-        return Selection::None;
-    }
-    let by_build: Vec<usize> = family
+    let mut components: Vec<&str> = files
         .iter()
-        .copied()
-        .filter(|&i| {
-            files[i].builds.iter().any(|b| {
-                b.rsplit('.').next().and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| toolset.builds.contains(&n))
-            })
-        })
+        .filter(|m| m.family == toolset.family)
+        .map(|m| m.component.as_str())
         .collect();
-    if !by_build.is_empty() {
-        return Selection::Builds(by_build);
+    components.sort_unstable();
+    components.dedup();
+    let mut out = Selection::default();
+    for (g, component) in components.iter().enumerate() {
+        let group: Vec<usize> = (0..files.len())
+            .filter(|&i| files[i].family == toolset.family && files[i].component == *component)
+            .collect();
+        let by_build: Vec<usize> = group
+            .iter()
+            .copied()
+            .filter(|&i| {
+                files[i].builds.iter().any(|b| {
+                    b.rsplit('.').next().and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| toolset.builds.contains(&n))
+                })
+            })
+            .collect();
+        let version = toolset.linker.map(|(major, minor)| format!("{major}.{minor}"));
+        let by_version: Vec<usize> = group
+            .iter()
+            .copied()
+            .filter(|&i| {
+                version.as_ref().is_some_and(|v| {
+                    files[i].toolsets.contains(v) || (files[i].component == "ucrt" && files[i].linked.contains(v))
+                })
+            })
+            .collect();
+        let (chosen, rule) = if !by_build.is_empty() {
+            (by_build, Rule::Builds)
+        } else if !by_version.is_empty() {
+            (by_version, Rule::Version)
+        } else {
+            (group, Rule::Best)
+        };
+        out.files.extend(chosen.into_iter().map(|i| (i, rule, g as u16)));
     }
-    if let Some((major, minor)) = toolset.linker {
-        let version = format!("{major}.{minor}");
-        let by_version: Vec<usize> =
-            family.iter().copied().filter(|&i| files[i].toolsets.contains(&version)).collect();
-        if !by_version.is_empty() {
-            return Selection::Version(by_version);
-        }
-    }
-    Selection::Best(family)
+    out
 }
 
 #[cfg(test)]
@@ -151,17 +171,29 @@ mod tests {
 
     #[test]
     fn selection() {
-        let a = meta("msvc", &["14.38"], &["19.38.33030"]);
-        let b = meta("msvc", &["14.44"], &["19.44.35207"]);
-        let c = meta("gnu", &[], &[]);
-        let files = [&a, &b, &c];
+        let meta = |family: &str, component: &str, toolsets: &[&str], builds: &[&str]| Meta {
+            family: family.to_string(),
+            toolsets: toolsets.iter().map(|s| s.to_string()).collect(),
+            builds: builds.iter().map(|s| s.to_string()).collect(),
+            component: component.to_string(),
+            ..Meta::default()
+        };
+        let a = meta("msvc", "vc", &["14.38"], &["19.38.33030"]);
+        let b = meta("msvc", "vc", &["14.44"], &["19.44.35207"]);
+        let u = meta("msvc", "ucrt", &[], &["19.38.33145"]);
+        let c = meta("gnu", "", &[], &[]);
+        let files = [&a, &b, &u, &c];
         let t = |builds: &[u32], linker| Toolset { family: "msvc", builds: builds.to_vec(), linker };
-        assert_eq!(select(&files, &t(&[33030, 33135], Some((14, 38)))), Selection::Builds(vec![0]));
-        assert_eq!(select(&files, &t(&[], Some((14, 44)))), Selection::Version(vec![1]));
-        assert_eq!(select(&files, &t(&[30136], Some((14, 29)))), Selection::Best(vec![0, 1]));
+        let sel = |s: Selection| s.files;
+        assert_eq!(sel(select(&files, &t(&[33030, 33145], Some((14, 38))))), vec![(2, Rule::Builds, 0), (0, Rule::Builds, 1)]);
+        assert_eq!(sel(select(&files, &t(&[], Some((14, 44))))), vec![(2, Rule::Best, 0), (1, Rule::Version, 1)]);
+        assert_eq!(
+            sel(select(&files, &t(&[30136], Some((14, 29))))),
+            vec![(2, Rule::Best, 0), (0, Rule::Best, 1), (1, Rule::Best, 1)]
+        );
         let gnu = Toolset { family: "gnu", ..Toolset::default() };
-        assert_eq!(select(&files, &gnu), Selection::Best(vec![2]));
-        assert_eq!(select(&[&a], &gnu), Selection::None);
+        assert_eq!(sel(select(&files, &gnu)), vec![(3, Rule::Best, 0)]);
+        assert_eq!(sel(select(&[&a], &gnu)), vec![]);
     }
 
     #[test]

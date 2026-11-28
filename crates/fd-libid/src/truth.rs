@@ -95,6 +95,10 @@ pub struct Counts {
     /// Of `right`: the name given is the truth's other spelling (`strdup` for `_strdup`, an
     /// undecorated name without `__ptr64`).
     pub spelling: u32,
+    /// Of `right`: the same function under another signature (a parameter's type renamed
+    /// between library builds, `write_string(…, __crt_cached_ptd_host&)` for
+    /// `write_string(…, __crt_deferred_errno_cache&)`; a method made virtual).
+    pub signature: u32,
     /// Given candidates, the truth among them / not.
     pub ambiguous_with: u32,
     pub ambiguous_without: u32,
@@ -130,6 +134,7 @@ impl Eval {
             t.wrong += c.wrong;
             t.right_bytes += c.right_bytes;
             t.spelling += c.spelling;
+            t.signature += c.signature;
             t.ambiguous_with += c.ambiguous_with;
             t.ambiguous_without += c.ambiguous_without;
             t.unnamed += c.unnamed;
@@ -161,8 +166,8 @@ impl Eval {
         let [code, calls, unchecked] = self.by_evidence;
         let _ = writeln!(
             s,
-            "by evidence (right/wrong): code {}/{}, calls {}/{}, unchecked {}/{}; {} right only by spelling",
-            code.0, code.1, calls.0, calls.1, unchecked.0, unchecked.1, t.spelling
+            "by evidence (right/wrong): code {}/{}, calls {}/{}, unchecked {}/{}; of the right, {} by another spelling, {} under another signature",
+            code.0, code.1, calls.0, calls.1, unchecked.0, unchecked.1, t.spelling, t.signature
         );
         let _ = writeln!(
             s,
@@ -198,6 +203,35 @@ fn same_function(a: &str, b: &str) -> bool {
     (a.contains("__ptr64") || b.contains("__ptr64")) && squash(a) == squash(b)
 }
 
+/// Two decorated C++ names of one function whose signatures differ: the same demangled name
+/// once the parameter list, qualifiers and access are left out.
+fn same_qualified_name(d: &mut fd_names::Demangler, a: &str, b: &str) -> bool {
+    if !a.starts_with('?') || !b.starts_with('?') {
+        return false;
+    }
+    let mut name = |n: &str| {
+        let m = d.demangle(n, fd_names::Format::Pe);
+        let full = m.full.to_string();
+        let cut = if m.params.is_empty() { full.len() } else { full.rfind(m.params).unwrap_or(full.len()) };
+        // The qualified name: after the last space outside template arguments (the result type
+        // and calling convention come before it).
+        let head = &full[..cut];
+        let mut depth = 0i32;
+        let mut start = 0;
+        for (i, c) in head.char_indices() {
+            match c {
+                '<' | '(' => depth += 1,
+                '>' | ')' => depth -= 1,
+                ' ' if depth == 0 => start = i + 1,
+                _ => {}
+            }
+        }
+        head[start..].to_string()
+    };
+    let (x, y) = (name(a), name(b));
+    !x.is_empty() && x == y
+}
+
 /// Compares `matches` with the truth.
 pub fn evaluate(
     program: &Program,
@@ -208,6 +242,7 @@ pub fn evaluate(
 ) -> Eval {
     let mut counts: Vec<(Class, Counts)> = Class::ALL.iter().map(|&c| (c, Counts::default())).collect();
     let mut eval = Eval::default();
+    let mut demangler = fd_names::Demangler::new();
     for f in program.functions() {
         let id = f.id();
         let Some(Some((names, class))) = truth.functions.get(id.index()) else {
@@ -239,6 +274,12 @@ pub fn evaluate(
             } else if names.iter().any(|n| same_function(n, given)) {
                 c.right += 1;
                 c.spelling += 1;
+                c.right_bytes += bytes;
+                eval.by_evidence[ev].0 += 1;
+                eval.by_info[ev][bucket].0 += 1;
+            } else if names.iter().any(|n| same_qualified_name(&mut demangler, n, given)) {
+                c.right += 1;
+                c.signature += 1;
                 c.right_bytes += bytes;
                 eval.by_evidence[ev].0 += 1;
                 eval.by_info[ev][bucket].0 += 1;

@@ -22,9 +22,9 @@ pub struct Rules {
     /// The same for a function that refers to nothing (no import, data or other function).
     pub min_info_pure: u32,
     /// A function that calls others whose call context cannot be checked needs this many
-    /// bytes that are not masked; `None`: it gets no name (files of another library build than
-    /// the program's, where a function keeps its code while its callees change).
-    pub min_info_unchecked: Option<u32>,
+    /// bytes that are not masked, and an entry of a file of the program's own library build or
+    /// toolset (in others a function keeps its code while its callees change).
+    pub min_info_unchecked: u32,
     /// Rounds of call contexts at most.
     pub max_rounds: u32,
     /// Template instances get a name from their code alone (without call context).
@@ -33,7 +33,7 @@ pub struct Rules {
 
 impl Default for Rules {
     fn default() -> Self {
-        Rules { min_info: 16, min_info_pure: std::env::var("FD_P").ok().and_then(|v| v.parse().ok()).unwrap_or(16), min_info_unchecked: Some(64), max_rounds: 8, templates_by_code: std::env::var_os("FD_T").is_some() }
+        Rules { min_info: 16, min_info_pure: std::env::var("FD_P").ok().and_then(|v| v.parse().ok()).unwrap_or(16), min_info_unchecked: 64, max_rounds: 8, templates_by_code: std::env::var_os("FD_T").is_some() }
     }
 }
 
@@ -92,13 +92,15 @@ struct Cand {
     e: Entry,
 }
 
-/// Matches every function of `program` against `files`. `twins` are the files whose entries say
+/// Matches every function of `program` against `files`; `exact` says which of them are of the
+/// program's own library build or toolset ([`Rules::min_info_unchecked`]). `twins` are the files whose entries say
 /// which code several functions share (every file of the program's family: the same code under
 /// two names in another toolset's file means the code does not tell them apart). `known` gives
 /// the names functions already have (symbols, exports, imports, debug information): they make
 /// call contexts known.
 pub fn run<'k>(
     files: &[&SigFile],
+    exact: &[bool],
     twins: &[&SigFile],
     program: &Program,
     sigs: &ProgramSigs,
@@ -225,15 +227,18 @@ pub fn run<'k>(
             }
         }
         if new.is_empty() {
-            let Some(min_info_unchecked) = rules.min_info_unchecked.filter(|_| !unchecked_done) else { break };
+            if unchecked_done {
+                break;
+            }
             unchecked_done = true;
             for (k, (i, cands)) in found.iter().enumerate() {
                 let id = FuncId::from_u32(*i);
                 if decided[k].is_none()
                     && groups[group[k] as usize].len() == 1
-                    && info(*i) >= min_info_unchecked
+                    && info(*i) >= rules.min_info_unchecked
                     && calls_hash_of(sigs, id, &names).is_none()
                     && let Some(c) = single_name(cands, &name_of)
+                    && cands.iter().all(|c| exact.get(usize::from(c.file)).copied().unwrap_or(false))
                     && (rules.templates_by_code || !is_template_instance(name_of(&c)))
                     && !has_twin(twins, &sigs.sigs[*i as usize], name_of(&c))
                 {

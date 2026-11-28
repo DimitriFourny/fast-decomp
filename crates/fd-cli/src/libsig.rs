@@ -12,7 +12,7 @@ use fd_pipeline::{Options, Session};
 pub const USAGE: &str = "\
 usage: fast-decomp libsig build FILE --pdb PDB [--whole LIBRARY] -o OUT [--origin TEXT] [--jobs N]
        fast-decomp libsig build FILE (--archive LIB.a ... | --all-symbols) --library NAME -o OUT [--origin TEXT]
-       fast-decomp libsig merge -o OUT IN.libsig ...
+       fast-decomp libsig merge -o OUT [--library LIB,...] IN.libsig ...
        fast-decomp libsig info IN.libsig ...
        fast-decomp libsig match FILE [--sig IN.libsig ...] [--only] [--truth PDB] [--wrong] [--list] [--jobs N]
 
@@ -22,7 +22,8 @@ build   writes a signature file from a program with names: a PE and its PDB (lib
         symbols and the static archives that define the library functions (--archive, any
         number; --all-symbols: every named function).
 merge   combines files; equal entries are kept once, entries of several names for one signature
-        stay as a group that names nothing, own-code entries no library entry resembles go.
+        stay as a group that names nothing, own-code entries no library entry resembles go;
+        --library keeps the entries of these libraries only (`libucrt` for a UCRT file).
 info    describes files: toolsets, builds, origin, entries, names, libraries, size.
 match   lists what the signature files recognise in FILE (its debug information ignored): the
         files found as a run finds them, or --sig files too (--only: those alone); --truth PDB
@@ -48,7 +49,8 @@ impl Args {
     }
 }
 
-const VALUE_FLAGS: &[&str] = &["--pdb", "--whole", "-o", "--origin", "--jobs", "--archive", "--library", "--sig", "--truth"];
+const VALUE_FLAGS: &[&str] =
+    &["--pdb", "--whole", "-o", "--origin", "--jobs", "--archive", "--library", "--sig", "--truth"];
 const BOOL_FLAGS: &[&str] = &["--all-symbols", "--only", "--wrong", "--list"];
 
 fn parse(argv: &[String]) -> Result<Args, String> {
@@ -153,6 +155,10 @@ fn merge_cmd(args: &Args) -> Result<ExitCode, String> {
     let files = args.positionals.iter().map(|p| read(p)).collect::<Result<Vec<_>, _>>()?;
     let refs: Vec<&SigFile> = files.iter().collect();
     let (mut builder, stats) = merge(&refs);
+    if let Some(keep) = args.value("--library") {
+        let keep: Vec<&str> = keep.split(',').filter(|l| !l.is_empty()).collect();
+        builder.retain_libraries(&keep);
+    }
     let bytes = builder.write();
     std::fs::write(out, &bytes).map_err(|e| format!("{out}: {e}"))?;
     println!(
@@ -185,7 +191,8 @@ fn info(args: &Args) -> Result<ExitCode, String> {
         }
         libs.sort();
         let _ = writeln!(s, "{path}: format {}, {} bytes", fd_pipeline::fd_libid::file::VERSION, f.size());
-        let _ = writeln!(s, "  family {}; toolsets {}; library builds {}", f.meta.family, f.meta.toolsets.join(" "), f.meta.builds.join(" "));
+        let m = &f.meta;
+        let _ = writeln!(s, "  family {}, component {}; toolsets {}; builds {}", m.family, m.component, m.toolsets.join(" "), m.builds.join(" "));
         let _ = writeln!(s, "  {} entries: {} library, {} own code; {} names", f.entries().len(), f.entries().len() - own, own, f.num_names());
         for (lib, n) in libs {
             let _ = writeln!(s, "  library {}: {n} entries", if lib.is_empty() { "-" } else { &lib });
@@ -261,10 +268,11 @@ fn match_cmd(args: &Args) -> Result<ExitCode, String> {
 }
 
 fn describe_use(s: &mut String, r: &Recognition) {
-    let _ = writeln!(s, "files: {} found; used ({}):", r.found.len(), r.selection.rule());
-    for &i in &r.used {
+    let _ = writeln!(s, "files: {} found; used:", r.found.len());
+    for &(i, rule) in &r.used {
         let f = &r.found[i];
-        let _ = writeln!(s, "  {} (toolsets {})", f.origin, f.file.meta.toolsets.join(" "));
+        let m = &f.file.meta;
+        let _ = writeln!(s, "  {} ({} {}; {})", f.origin, m.component, m.toolsets.join(" "), rule.describe());
     }
     let _ = writeln!(
         s,

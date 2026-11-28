@@ -10,7 +10,7 @@ use fd_image::Image;
 use fd_libid::file::{Builder, SigFile};
 use fd_libid::matcher::{Evidence, Matches, Rules};
 use fd_libid::sig::ProgramSigs;
-use fd_libid::toolset::{Selection, Toolset};
+use fd_libid::toolset::{Rule, Selection, Toolset};
 use fd_names::debug::DebugInfo;
 
 /// Where signature files come from, and whether recognition runs.
@@ -37,8 +37,8 @@ pub struct Recognition {
     /// The files found (of the image's family; others are not read past their header).
     pub found: Vec<Found>,
     pub selection: Selection,
-    /// The files the matches use (indices into `found`); `Matches` index this list.
-    pub used: Vec<usize>,
+    /// The files the matches use (indices into `found`) and why; `Matches` index this list.
+    pub used: Vec<(usize, Rule)>,
     pub matches: Matches,
     /// Wall time: reading the files, the signatures, the matching.
     pub time: Duration,
@@ -64,7 +64,7 @@ pub struct LibName<'r> {
 
 impl Recognition {
     fn file(&self, k: u16) -> Option<&SigFile> {
-        Some(&self.found.get(*self.used.get(usize::from(k))?)?.file)
+        Some(&self.found.get(self.used.get(usize::from(k))?.0)?.file)
     }
 
     pub fn name(&self, id: FuncId) -> Option<LibName<'_>> {
@@ -97,7 +97,7 @@ impl Recognition {
 
     /// The files used, as `&SigFile` in the order the matches index them.
     pub fn used_files(&self) -> Vec<&SigFile> {
-        self.used.iter().filter_map(|&i| self.found.get(i).map(|f| &f.file)).collect()
+        self.used.iter().filter_map(|&(i, _)| self.found.get(i).map(|f| &f.file)).collect()
     }
 }
 
@@ -210,7 +210,7 @@ pub(crate) fn recognize(
     }
     let metas: Vec<&fd_libid::file::Meta> = found.iter().map(|f| &f.file.meta).collect();
     let selection = fd_libid::toolset::select(&metas, &toolset);
-    if selection.files().is_empty() {
+    if selection.files.is_empty() {
         return None;
     }
     let sigs = pool.install(|| fd_libid::sig::compute(image, program));
@@ -219,38 +219,42 @@ pub(crate) fn recognize(
     Some(Recognition { toolset, found, selection, used, matches, time: clock.elapsed(), sigs: keep.then_some(sigs) })
 }
 
-/// Matches with the selected files: together, or for [`Selection::Best`] one at a time,
-/// keeping the file that names the most functions (the first of equals).
+/// Matches with the selected files together, after keeping, of each component chosen by
+/// [`Rule::Best`], the one file that names the most functions alone (the first of equals).
 fn match_selection<'k>(
     found: &[Found],
     selection: &Selection,
     program: &Program,
     sigs: &ProgramSigs,
     known: &(dyn Fn(FuncId) -> Option<&'k str> + Sync),
-) -> (Vec<usize>, Matches) {
-    // Files of the program's own library build or toolset vouch for code whose calls cannot
-    // be checked; others do not (LIBID.md, section 6).
-    let exact = matches!(selection, Selection::Builds(_) | Selection::Version(_));
-    let rules = Rules { min_info_unchecked: Rules::default().min_info_unchecked.filter(|_| exact), ..Rules::default() };
+) -> (Vec<(usize, Rule)>, Matches) {
+    let rules = Rules::default();
     let twins: Vec<&SigFile> = found.iter().map(|f| &f.file).collect();
-    match selection {
-        Selection::Best(candidates) => {
-            let mut best: Option<(usize, Matches)> = None;
-            for &i in candidates {
-                let m = fd_libid::matcher::run(&[&found[i].file], &twins, program, sigs, known, rules);
-                if best.as_ref().is_none_or(|(_, b)| m.named.len() > b.named.len()) {
-                    best = Some((i, m));
+    let mut used: Vec<(usize, Rule)> = Vec::new();
+    let mut groups: Vec<u16> = selection.files.iter().map(|f| f.2).collect();
+    groups.dedup();
+    for g in groups {
+        let members: Vec<(usize, Rule)> =
+            selection.files.iter().filter(|f| f.2 == g).map(|f| (f.0, f.1)).collect();
+        if members.len() > 1 && members.iter().all(|m| m.1 == Rule::Best) {
+            let mut best: Option<(usize, usize)> = None;
+            for &(i, _) in &members {
+                let named = fd_libid::matcher::run(&[&found[i].file], &[false], &twins, program, sigs, known, rules)
+                    .named
+                    .len();
+                if best.is_none_or(|(_, n)| named > n) {
+                    best = Some((i, named));
                 }
             }
-            best.map(|(i, m)| (vec![i], m)).unwrap_or_default()
-        }
-        other => {
-            let used = other.files().to_vec();
-            let files: Vec<&SigFile> = used.iter().map(|&i| &found[i].file).collect();
-            let m = fd_libid::matcher::run(&files, &twins, program, sigs, known, rules);
-            (used, m)
+            used.extend(best.map(|(i, _)| (i, Rule::Best)));
+        } else {
+            used.extend(members);
         }
     }
+    let files: Vec<&SigFile> = used.iter().map(|&(i, _)| &found[i].file).collect();
+    let exact: Vec<bool> = used.iter().map(|u| u.1.exact()).collect();
+    let m = fd_libid::matcher::run(&files, &exact, &twins, program, sigs, known, rules);
+    (used, m)
 }
 
 /// The signatures of the session's functions.
@@ -298,12 +302,12 @@ pub fn build_from_pdb(
     let sigs = signatures(session);
     let mut bases = Vec::new();
     let labels = fd_libid::build::pdb_labels(program, &names, &modules, whole, &mut bases);
-    let (builds, own_builds) = fd_libid::build::runtime_builds(&modules, whole.is_some());
     let mut b = Builder::default();
     b.meta.family = "msvc".to_string();
-    b.meta.toolsets = fd_libid::build::toolsets_of(&own_builds);
-    b.meta.builds = builds;
+    b.meta.libraries = fd_libid::build::runtime_builds(&modules, whole);
     b.meta.origin.push(origin.to_string());
+    b.meta.derive();
+    b.meta.linked = b.meta.toolsets.clone();
     fd_libid::build::add_program(&mut b, image, program, &sigs, &labels);
     let stats = count(&b);
     Ok((b, stats))
@@ -343,7 +347,9 @@ pub fn build_from_symbols(
     };
     let mut b = Builder::default();
     b.meta.family = family.to_string();
+    b.meta.libraries.push((library.to_string(), Vec::new()));
     b.meta.origin.push(origin.to_string());
+    b.meta.derive();
     fd_libid::build::add_program(&mut b, image, program, &sigs, &labels);
     let stats = count(&b);
     Ok((b, stats))
