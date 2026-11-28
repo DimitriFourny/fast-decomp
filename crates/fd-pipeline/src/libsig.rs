@@ -56,8 +56,9 @@ pub struct LibName<'r> {
     pub name: &'r str,
     /// The library its object came from (`libcmt`, `libcpmt`, `vcruntime140.dll`).
     pub library: &'r str,
-    /// The toolsets of the file (`14.38`).
+    /// The toolsets of the file (`14.38`), and its library builds (`19.30.30795`).
     pub toolsets: &'r [String],
+    pub builds: &'r [String],
     pub family: &'r str,
     pub evidence: Evidence,
 }
@@ -75,6 +76,7 @@ impl Recognition {
             name: file.name(entry.name),
             library: file.library(entry.library),
             toolsets: &file.meta.toolsets,
+            builds: &file.meta.builds,
             family: &file.meta.family,
             evidence: named.evidence,
         })

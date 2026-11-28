@@ -119,8 +119,18 @@ fn title(out: &mut String, session: &Session, id: FuncId, state: State) {
                 Some(NameSource::Library) => {
                     out.push_str(" (library signature, likely");
                     if let Some(n) = session.library_name(id) {
-                        let _ = write!(out, ": {} {} ", n.family.to_ascii_uppercase(), n.toolsets.join("/"));
-                        comment(out, n.library);
+                        // `MSVC 14.38 libcpmt`; a UCRT file names its build (`19.30.30795`).
+                        out.push_str(": ");
+                        out.push_str(&n.family.to_ascii_uppercase());
+                        let version = if n.toolsets.is_empty() { n.builds } else { n.toolsets };
+                        if !version.is_empty() {
+                            out.push(' ');
+                            out.push_str(&version.join("/"));
+                        }
+                        if !n.library.is_empty() {
+                            out.push(' ');
+                            comment(out, n.library);
+                        }
                     }
                     out.push(')');
                 }
