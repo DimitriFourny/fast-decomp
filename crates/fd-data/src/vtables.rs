@@ -274,9 +274,14 @@ impl Vtables {
 
     /// The addresses where code evidence can find a table (sorted): the words of the runs
     /// without metadata evidence, and up to two zero words right in front of such a run (an
-    /// Itanium abstract class's null destructor slots, where its address point is).
+    /// Itanium abstract class's null destructor slots, where its address point is); and the
+    /// words after the address point of a table with MSVC's locator, where an array of function
+    /// pointers the code refers to may follow the vftable with nothing between them.
     pub fn candidate_words(&self, view: &View<'_>) -> Vec<u64> {
         let mut out = Vec::new();
+        for t in self.tables.iter().filter(|t| t.evidence.intersects(Evidence::MSVC)) {
+            out.extend((1..u64::from(t.len)).map(|k| t.va + 8 * k));
+        }
         for t in self.tables.iter().filter(|t| !t.evidence.intersects(Evidence::METADATA)) {
             let nulls = (1..=2u64)
                 .take_while(|&k| {
@@ -286,13 +291,16 @@ impl Vtables {
             out.extend((0..nulls).rev().map(|k| t.va - 8 * (k + 1)));
             out.extend((0..u64::from(t.len)).map(|k| t.va + 8 * k));
         }
+        out.sort_unstable();
         out
     }
 
     /// What the machine code says (`uses`, sorted by address, at
     /// [`Vtables::candidate_words`] or at address points): a run without metadata evidence is
     /// split at every address the code uses inside it (the part from there on is another
-    /// table: the next class's vftable, without a header in between) and starts at an
+    /// table: the next class's vftable, without a header in between), a table with MSVC's
+    /// locator at every address the code uses after its address point (GZDoom's `FMaterial`
+    /// vftable, 2 slots, ran into the 120 function pointers of an array behind it), and starts at an
     /// installed null word in front of it; an installed address point gets `code` evidence,
     /// and a secondary table its primary and offset.
     pub fn add_code_evidence(&mut self, uses: &[CodeUse]) {
@@ -315,7 +323,16 @@ impl Vtables {
             entries.extend_from_slice(self.entries_of(t));
             let lo = uses.partition_point(|u| u.va <= start);
             let mut cuts: Vec<u64> = Vec::new();
-            if !metadata {
+            if t.evidence.intersects(Evidence::MSVC) {
+                cuts.extend(
+                    uses[lo..]
+                        .iter()
+                        .take_while(|u| u.va < end)
+                        .map(|u| u.va)
+                        .filter(|&va| va > t.va && va.is_multiple_of(8)),
+                );
+                cuts.dedup();
+            } else if !metadata {
                 cuts.extend(
                     uses[lo..]
                         .iter()
@@ -892,6 +909,31 @@ mod tests {
         assert_eq!((table.va, table.evidence), (0x2010, Evidence::MSVC));
         assert_eq!(class_name(&view, table.class), Some(&b".?AVWidget@@"[..]));
         assert!(tables.tables[1..].iter().all(|t| t.evidence.is_empty()), "{:?}", tables.tables);
+    }
+
+    /// An MSVC vftable (2 slots, behind its locator) directly followed by an array of function
+    /// pointers the code refers to: the array's first word is a candidate, and a use of it ends
+    /// the vftable there (GZDoom's `FMaterial`: 122 slots for 2).
+    #[test]
+    fn code_evidence_ends_an_msvc_table_at_a_referenced_word() {
+        // COL at 0x2040 {1, 0, 0, rva(td)=0x2060, 0, self=0x2040}; td at 0x2060; table at 0x2010:
+        // [&col][f0][f1][g0][g1], g the array.
+        let mut bytes = vec![0u8; 0x90];
+        bytes[0x08..0x10].copy_from_slice(&0x2040u64.to_le_bytes());
+        for (i, v) in [1u32, 0, 0, 0x2060, 0, 0x2040].iter().enumerate() {
+            bytes[0x40 + 4 * i..0x44 + 4 * i].copy_from_slice(&v.to_le_bytes());
+        }
+        bytes[0x70..0x7d].copy_from_slice(b".?AVWidget@@\0");
+        let slots =
+            [(0x2008, 0x2040), (0x2010, 0x1000), (0x2018, 0x1010), (0x2020, 0x1020), (0x2028, 0x1030)];
+        let view = view(&bytes, &slots);
+        let mut tables = Vtables::find(&view);
+        assert_eq!((tables.tables[0].va, tables.tables[0].len), (0x2010, 4));
+        assert!(tables.candidate_words(&view).contains(&0x2020));
+        tables.add_code_evidence(&[CodeUse { va: 0x2020, installed: false, secondary: None }]);
+        let got: Vec<_> =
+            tables.tables.iter().map(|t| (t.va, t.len, t.evidence.contains(Evidence::MSVC))).collect();
+        assert_eq!(got, [(0x2010, 2, true), (0x2020, 2, false)]);
     }
 
     #[test]
