@@ -452,7 +452,10 @@ not start with padding, and (image without relocations only) be 16-byte aligned 
 claimed code, `ret`, `int3`, `nop` or a zero byte. It is then followed for up to 2,048 instructions with
 earlier functions as boundaries and rejected at the first undecodable byte, unfollowable transfer or
 instruction that compiled user-mode code does not contain (port I/O, privileged and far-control
-instructions, a zero-byte `add`). Accepted candidates become `Weak` entries (`Pointer` / `CodeRef`) and
+instructions, a zero-byte `add`: `00 xx`, `add [reg], reg8`, except for a candidate behind function
+fill (`Ctx::follows_function_fill`), where only `00 00` is, because real code has it too: libpng's
+`add [rdx], al` made OpenTTD's `png_do_read_intrapixel` a rejected candidate whose `ret` and
+second half became two functions). Accepted candidates become `Weak` entries (`Pointer` / `CodeRef`) and
 the function set is settled again; rounds repeat until nothing is accepted (at most 8).
 
 ### Gap scan (stage 3)

@@ -90,7 +90,11 @@ can reach; when only the loaded vptr is a constant, `table_at` gives class and s
    `_ZTV` symbol. Godot: 818 such fragments (CanvasItem's 87 slots were found as 36 + 20 + 16 + 8);
    OpenTTD: `Blitter_32bppBase`'s 21 slots were 8 + 1 + 12. A table found from code extends the
    same way over words that point into code, but takes no null word (MSVC writes none) and stops
-   where the code refers to the next address (a split, section 4).
+   where the code refers to the next address (a split, section 4); so does a table with MSVC's
+   locator, whose words behind the address point are candidates of the code evidence too (an
+   array of function pointers the code refers to may follow a vftable with nothing between
+   them: GZDoom's `FMaterial` had 122 slots for 2, and 94 free functions of GZDoom were
+   `FMaterial::vfN`).
 4. **Grouping.** Itanium: a table with offset-to-top 0 starts a group, the tables right after it
    with a negative offset-to-top and the same `type_info` (or none) are its secondaries; the
    groups of one `type_info` are one class (the group whose primary some code refers to, else

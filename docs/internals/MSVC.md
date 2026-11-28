@@ -227,6 +227,28 @@ the routine check (`selfcheck_all.sh`, without the PDBs). What they showed, and 
   an 8-byte parameter (dav1d; EMIT.md section 6, now also checked on every printed text); the
   summary check took a copy of a register's byte that is overwritten before any use for a read of
   the register (obs64's `movzx ebx, r9b` of an empty lambda; INTERFACE.md section 6).
+- **Control Flow Guard's dispatch through a register** (`mov rdx, [__guard_dispatch_icall_fptr];
+  call rdx`, the target in `rax`): discovery now resolves a call or jump through the load
+  configuration's check and dispatch slots (`Image::guard_slots`), in the register form too, to
+  the function the file holds there, which the lifter makes a call through `rax`. Before, the
+  call was indirect, the simplifier folded its target to the `jmp rax` stub, and the text was
+  `sub_140a9a940(v1, sub_140a9a940)`: the function really called (the destructor in `r9` of
+  `` `eh vector destructor iterator' ``) in no statement, and the iterator's fourth parameter
+  missing at its 443 call sites in OpenTTD (151 in GZDoom). Register-form call sites: OpenTTD 3,
+  GZDoom 5, SumatraPDF 2, obs64 2, obs-browser-page 1, OpenRCT2 0; the memory form `call [slot]`
+  (838 in OpenTTD) was already resolved, its slot being read-only.
+- **Gap candidates with `add [rdx], al`** (`00 02`) behind function fill are no longer rejected
+  as data (libpng's `png_do_read_intrapixel`).
+- **Vtables read past their end**: an array of function pointers right behind a vftable
+  (`FMaterial`, `HouseResolverObject`, `ThreadProxy`; DATA.md, CLASSES.md section 2).
+- **Measured with `scripts/bench/msvc_measure.py`** (no PDB; OpenTTD / GZDoom / OpenRCT2, before
+  → after this work): own PDB functions without text 88 / 45 / 24 → 5 / 8 / 6 (std 100 / 23 / 47 →
+  9 / 2 / 6, third-party 10 / 38 / 34 → 0 / 1 / 2, crt 10 / 6 / 27 → 8 / 3 / 2, cxx 5 / 11 / 9 →
+  3 / 9 / 1); starts inside a PDB function that are none 45 / 0 / 30 → 30 / 0 / 21 (GZDoom's 1,032
+  starts in code without records → 1,033); classes with more slots than the PDB 1 / 16 / 2 → 0 /
+  14 / 1 (GZDoom's 14 those where the PDB's vtable shape is lower than the table); own free
+  functions put in a class 8 / 95 / 18 → 5 / 1 / 18 (OpenRCT2's: catch funclets put in their
+  parent's class and LTCG-folded bodies, not tables).
 - **PDB matching**: by GUID and the DBI stream's age (NAMES.md section 4), so the symbol server's
   PDBs of Microsoft's own DLLs are read; GUIDs print as Windows writes them.
 
