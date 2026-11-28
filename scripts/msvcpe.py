@@ -718,10 +718,10 @@ RUNTIME_LIBS = {
 # Undecorated names of the C++ standard library and of runtime helpers compiled into the
 # program's own objects (template instantiations, inline functions): the name rule.
 STD_PREFIXES = ("std::", "stdext::", "Concurrency::", "concurrency::", "__std_", "__crt_", "_Init_", "__acrt_",
-                "__vcrt_", "__scrt_", "fmt::", "`std::")
+                "__vcrt_", "__scrt_", "`std::")
 
 
-def module_class(mod, third_party=(), own_libs=()):
+def module_class(mod, third_party=(), own_libs=(), source=None):
     """The library class of a DBI module: crt, cxx, import, linker, third-party or own.
 
     The rule: a module whose object came from a library of the MSVC toolset or the Windows SDK
@@ -729,10 +729,12 @@ def module_class(mod, third_party=(), own_libs=()):
     library's name (RUNTIME_LIBS); an import library's or `Import:` module is `import`; `* Linker *`
     is `linker`; any other library (vcpkg, a bundled dependency) is `third-party` unless its base
     name is one of the input's `own_libs` (a library the program builds from its own source), as
-    is an object whose path contains one of the input's `third_party` path fragments; the rest is
-    `own`.
+    is an object whose path or source file (`source`, from its build information record) contains
+    one of the input's `third_party` path fragments; the rest is `own`.
     """
     name, obj = mod["module"], mod["obj"]
+    where = (name + "|" + (source or "")).lower().replace("/", "\\")
+    tp = [p.lower().replace("/", "\\") for p in third_party]
     if name == "* Linker *":
         return "linker"
     if name.startswith("Import:") or name.startswith("* CIL *"):
@@ -740,6 +742,8 @@ def module_class(mod, third_party=(), own_libs=()):
     low = obj.lower().replace("/", "\\")
     if low.endswith(".lib") and obj != name:
         base = low.rsplit("\\", 1)[-1][:-4]
+        if name.lower().endswith((".dll", ".exe", ".drv")):
+            return "import"  # the import thunks of a DLL's import library
         if base in RUNTIME_LIBS:
             return RUNTIME_LIBS[base]
         if "\\windows kits\\" in low and "\\um\\" in low:
@@ -747,21 +751,21 @@ def module_class(mod, third_party=(), own_libs=()):
         if "\\vc\\tools\\msvc\\" in low or "\\windows kits\\" in low:
             return "crt"
         if any(base == x.lower() for x in own_libs):
-            return "own"
+            return "third-party" if any(p in where for p in tp) else "own"
         return "third-party"
-    lowname = name.lower().replace("/", "\\")
-    if any(p.lower().replace("/", "\\") in lowname for p in third_party):
+    if any(p in where for p in tp):
         return "third-party"
     return "own"
 
 
 class Function:
     __slots__ = ("rva", "size", "name", "publics", "module", "kind", "type", "prototype", "file", "first_line",
-                 "last_line", "line_files")
+                 "last_line", "line_files", "procnames")
 
     def __init__(self, rva, size, name, module, kind, typ=0):
         self.rva, self.size, self.name, self.module, self.kind, self.type = rva, size, name, module, kind, typ
         self.publics = []
+        self.procnames = {name} if kind != "public" else set()
         self.prototype = None
         self.file = None
         self.first_line = self.last_line = None
@@ -777,7 +781,7 @@ def read_functions(pdb, lines=False, prototypes=False):
     d = pdb.dbi()
     mods = d["modules"]
     names = pdb.names_buffer() if lines else b""
-    ipi = TypeStream(pdb.stream(4)) if prototypes else None
+    ipi = TypeStream(pdb.stream(4))
     tpi = TypeStream(pdb.stream(2)) if prototypes else None
     namer = TypeNamer(tpi) if prototypes else None
     facts = []
@@ -798,11 +802,15 @@ def read_functions(pdb, lines=False, prototypes=False):
                             fn.prototype = namer.prototype(t, name)
                     old = funcs.get(rva)
                     if old is None or old.size < size:
+                        if old is not None:
+                            fn.procnames |= old.procnames
                         funcs[rva] = fn
+                    else:
+                        old.procnames.add(name)
                     f["procs"] += 1
                 elif kind == S_COMPILE3 and f["compile"] is None:
                     f["compile"] = parse_compile3(rec)
-                elif kind == S_BUILDINFO and prototypes and f["buildinfo"] is None:
+                elif kind == S_BUILDINFO and f["buildinfo"] is None:
                     f["buildinfo"] = build_info(ipi, u32(rec, 0))
                 elif kind == S_SEPCODE:
                     f["sepcode"] += 1
