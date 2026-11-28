@@ -27,8 +27,9 @@ before each vftable (a complete object locator: signature 1 and its own RVA). Th
 libraries inside are of other builds: OpenTTD's `libcmt`/`libvcruntime`/`libcpmt` objects cl
 19.38.33030 and the UCRT's 19.30.30795; OpenRCT2 19.50.35721 and UCRT 19.38.33145; GZDoom 19.29.30034
 and UCRT 19.13.26213; SumatraPDF, both OBS programs 19.44.35207 (and UCRT 19.38.33145 in the two
-static ones). Four toolset years (VS 2019, 2022, 2026) and four minor versions (14.29, 14.38,
-14.44, 14.51).
+static ones). Four toolset versions, 14.29, 14.38, 14.44 and 14.51: Visual Studio 2019 and 2022
+(by their version numbers) and the 14.5x toolset after VS 2022's last, 14.44 (Visual Studio 2026's
+by its numbering: inferred, the files do not name the product).
 
 **Verified** for each: Microsoft's linker (Rich record, or for OBS the PDB's `S_COMPILE3` records
 of cl.exe and link.exe, whose command line has `/EMITTOOLVERSIONINFO:NO`); the PDB's GUID and age
