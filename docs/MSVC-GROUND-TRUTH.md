@@ -37,9 +37,9 @@ equal the CodeView record's (`msvcpe.py match`); the source: the tag's commit ha
 executable (OpenTTD `61342620…`, OpenRCT2 `44472e4ff8`, GZDoom `107ff702…`, SumatraPDF
 `16c59fde…`; OBS: the version strings `33.0.3` and, for `obs-browser-page.exe`, `2.27.6` of the
 `plugins/obs-browser` submodule at the tag), every source file of the program's own code named by
-the line records exists in the checkout apart from files generated at build time, and for 300
-sampled own functions per input the function's name is written in that file within its line
-range (table in section 4).
+the line records exists in the checkout apart from files generated at build time, and of up to
+300 sampled own functions per input, 79 to 100 % have their name written in that file within
+their line range, the misses being names that macros build (table in section 4).
 
 ### Measured from the PDB
 
