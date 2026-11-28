@@ -174,7 +174,7 @@ hash; the entries of the same length and data context are its candidates. Then:
 5. Anything else with candidates gets them listed (when it has 16 unmasked bytes), never a name.
 
 Each rule comes from a wrong name it removed in the leave-one-out runs of section 8 (before
-them: 217 wrong of 831 names on OpenTTD; after: 0 of 224):
+them: 217 wrong of 831 names on OpenTTD; after: 0 of 205):
 
 | Rule | What it removed (measured) |
 | --- | --- |
@@ -182,13 +182,17 @@ them: 217 wrong of 831 names on OpenTTD; after: 0 of 224):
 | calls before code for functions that call | wrappers whose code is the same and whose callees differ: `_wcsicmp`/`_stricmp`, `_gmtime64`/`_localtime64`, deleting destructors |
 | unchecked only from exact files | a function whose code stays while its callees change between builds (`write_string` of two UCRT builds) |
 | templates need their calls | `basic_streambuf<char>`/`<wchar_t>`/`<unsigned short>::_Init`, `codecvt<…>::do_length`, `basic_string<…>::_Tidy_deallocate` of other arguments: 10 of 19 remaining wrong names, at the cost of 15 % of the names |
-| twins in any file | two constructors whose code differs only by their vtable's (masked) contents; `_localtime64` named from a file that has only `_gmtime64` |
+| twins in any file | a constructor of one class named after another's of the same code; `_localtime64` named from a file that has only `_gmtime64` |
 | funclets left out | `$fin$0` funclets of a lock release, identical in dozens of CRT functions |
+| a table of addresses by its length; pure code needs 48 bytes | `critical_section`'s constructor (field stores, 38 bytes) named `_NonReentrantPPLLock`'s; `_RefCounter::_Destroy` (a call through the control-flow guard's pointer, 31 bytes) named `_AsyncTaskCollection::_Destroy`'s; `__ExceptionPtrSwap` (29 bytes) given to a program's `shared_ptr<Box>::swap` |
 
-The lengths: wrong names were spread over every length bucket once these rules applied (section
-8), so the thresholds are low; 16 is where code that short (`xor eax, eax; ret`-sized bodies plus
-a reference) is no evidence at all, 64 for the unchecked rule is where its wrong names stopped
-in the measurement (one at 64-96 of 1,390 unchecked names across the inputs).
+The lengths: wrong names were spread over the length buckets once the other rules applied, so
+the thresholds stay low: 16 bytes not masked for code that refers to something that says what
+it is (an import, a string, a constant, a table), 48 for *pure* code that refers to nothing
+(field stores, a call through a pointer: generic at those lengths, three of the last wrong
+names), 64 for the unchecked rule, below which its wrong names fell. The recall these cost:
+OpenTTD 224 → 205 names, GZDoom 551 → 487, obs-browser-page 465 → 440 (leave one out), for 2,
+1 and 1 wrong names fewer.
 
 ## 7. Shipped files and their provenance
 
@@ -199,12 +203,145 @@ runtime DLLs `tools/fetch-dlls.py` fetches (conda-forge's `vc14_runtime` package
 from Microsoft's symbol server). Provenance, and what the owner must decide:
 `crates/fd-libdata/NOTICE.md` and [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md).
 
-SHIPPED_TABLE
+| File | Bytes | Library entries / own-code entries / names | From |
+| --- | ---: | --- | --- |
+| `msvc-vc-14.29.libsig` | 518,029 | 4,095 / 435 / 3,656 | GZDoom 4.7.1's runtime objects (cl 19.29.30034); conda-forge `vc14_runtime` 14.29.30139's DLLs (whose objects are 19.29.30034 too) |
+| `msvc-vc-14.38.libsig` | 664,276 | 5,137 / 1,363 / 4,658 | OpenTTD 14.1's (19.38.33030); `vc14_runtime` 14.38.33135's DLLs (19.38.33030) |
+| `msvc-vc-14.44.libsig` | 508,845 | 3,929 / 352 / 3,641 | SumatraPDF 3.6.1's, OBS 33.0.3's two programs' (19.44.35207); `vc14_runtime` 14.44.35211's DLLs (19.44.35207) |
+| `msvc-vc-14.50.libsig` | 457,973 | 3,546 / 544 / 3,297 | OpenRCT2 0.5.7's (19.50.35721); `vc14_runtime` 14.51.36247's DLLs (19.50.35721) |
+| `msvc-ucrt-19.13.26213.libsig` | 79,041 | 822 / 182 / 818 | GZDoom's UCRT objects |
+| `msvc-ucrt-19.30.30795.libsig` | 500,902 | 3,519 / 893 / 3,493 | OpenTTD's |
+| `msvc-ucrt-19.38.33145.libsig` | 119,998 | 1,126 / 569 / 1,073 | OpenRCT2's, SumatraPDF's, `obs-browser-page.exe`'s |
+
+2.85 MB in all (the executable grows by as much). The DLLs' objects were compiled by the same
+build as the static libraries' of the same release (the PDBs' `S_COMPILE3` say so), which is why
+a DLL file names functions of a static program at all. Not shipped: `ucrtbase.dll` (conda-forge's
+`ucrt` 10.0.22621 and 10.0.26100 with their PDBs): matched alone against the static UCRTs of the
+corpus it named 92-100 % right (no build in common: the toolset rule never chooses it).
 
 ## 8. Measurements
 
-MEASUREMENTS
+Truth: the PDB of each input (its names at each function's entry, every name of a folded
+function; the class of the entry's module as in section 4), against the functions discovery
+finds in the image without the PDB. `fast-decomp libsig match FILE --sig ... --only --truth PDB`
+(`--wrong` lists the wrong names); the runs are `crates/fd-libid/tools/build-data.sh`'s
+intermediate files. Right counts a name the truth has at the address; also (counted apart,
+under 0.6 % of the names) a C name that differs only by underscores and case (`strdup` and
+`_strdup`, `_Dtest` and `_dtest`: the UCRT's aliases) and, for decorated C++ names, the same
+qualified name under another signature (`write_string(…, __crt_cached_ptd_host&)` for
+`write_string(…, __crt_deferred_errno_cache&)`: a parameter type renamed between UCRT builds);
+measured 2026-11-28 on the 6-core VM.
+
+**Leave one out** (the input's own files left out; every other corpus file and the four DLL
+files: what a new game gets). Runtime functions: right / wrong / with candidates / unnamed:
+
+| Input | named: right / wrong | precision | crt | cxx | third-party: right / wrong | share named: functions / code |
+| --- | ---: | ---: | --- | --- | --- | --- |
+| OpenTTD | 205 / 0 | 100.00 % | 166 / 0 / 386 / 3,759 of 4,311 | 37 / 0 / 233 / 1,320 of 1,590 | 0 / 0 | 0.18 % / 0.48 % |
+| OpenRCT2 | 601 / 1 | 99.83 % | 578 / 0 / 255 / 405 of 1,238 | 21 / 0 / 15 / 139 of 175 | 2 / 1 | 1.94 % / 1.65 % |
+| GZDoom | 487 / 0 | 100.00 % | 87 / 0 / 259 / 721 of 1,067 | 399 / 0 / 200 / 483 of 1,082 | 0 / 0 | 2.35 % / 1.45 % |
+| SumatraPDF | 574 / 0 | 100.00 % | 546 / 0 / 275 / 313 of 1,134 | 22 / 0 / 27 / 63 of 112 | 6 / 0 | 3.39 % / 2.69 % |
+| obs64 (`/MD`) | 26 / 0 | 100.00 % | 19 / 0 / 11 / 32 of 62 | 6 / 0 / 3 / 42 of 51 | 0 / 0 | 0.25 % / 0.11 % |
+| obs-browser-page | 440 / 1 | 99.77 % | 414 / 1 / 176 / 123 of 714 | 24 / 0 / 36 / 48 of 108 | 2 / 0 | 12.75 % / 17.12 % |
+
+The wrong names: `_Query_perf_counter` for SDL's `SDL_GetPerformanceCounter_REAL` (third-party
+code identical to the CRT's), `_wcsnicmp_validate_param` for `_wcsicmp_validate_param`. Recall
+is what it is: OpenTTD's UCRT build (19.30.30795) and GZDoom's (19.13.26213) are in no other
+input, so only code identical across builds names anything there (crt 166 and 87); where the
+build is shared (SumatraPDF, OpenRCT2, obs-browser-page's UCRT 19.38.33145), half the C runtime
+is named.
+
+**Own build from other programs** (only the files of the input's own library builds: other
+programs' and the DLLs of its toolset): OpenTTD 173 / 0, OpenRCT2 618 / 2 (99.68 %), GZDoom
+458 / 1 (99.78 %), SumatraPDF 602 / 1 (99.83 %), obs64 26 / 0, obs-browser-page 458 / 1
+(99.78 %). **The DLLs of the toolset alone**: OpenTTD 173 / 0, OpenRCT2 150 / 1, GZDoom 458 / 1,
+SumatraPDF 66 / 1 (98.51 %), obs64 23 / 0, obs-browser-page 60 / 1 (98.36 %): the DLL's
+`_Init_locks_dtor` is the static library's `std::_Init_locks::~_Init_locks`, code another file
+of the build tells apart.
+
+**Beyond exact matches.** *Other toolset builds only* (the files of every other build, the
+input's own build's left out: recognition across builds by code identical across them, by the
+call structure among recognised functions, by the strings, constants and imports of the data
+context): OpenTTD 73 / 0, OpenRCT2 42 / 1 (the SDL function), GZDoom 100 / 0, SumatraPDF 42 / 0,
+obs64 11 / 0, obs-browser-page 34 / 0: 0.1 to 1 % of the functions, at the precision bar but
+for OpenRCT2's one wrong name of 43. The leave-one-out runs above use such files where no file
+of the input's build exists (the `Best` rule: GZDoom's and OpenTTD's UCRT), without the
+unchecked rule. *The standard library compiled into the program's own objects*: section 9.
+
+**Shipped files** (every input's own runtime data included: what fast-decomp gives these six
+programs): OpenTTD 1,161 / 0 (crt 993, cxx 161), OpenRCT2 847 / 1, GZDoom 1,232 / 0 (crt 660,
+cxx 569), SumatraPDF 693 / 0, obs64 62 / 0, obs-browser-page 462 / 0; of the code, 2.5 %, 2.5 %,
+4.8 %, 3.4 %, 0.3 %, 19.6 %.
+
+**By evidence** (leave one out, the six inputs together): code 499 right / 1 wrong, calls 539 /
+1, unchecked 1,295 / 0. Before the rules of section 6 the same runs gave 217 wrong names of 831 on OpenTTD,
+27 of 381 on GZDoom.
+
+**Against Ghidra's Function ID on GZDoom 4.7.1** (Visual Studio 2019, the newest toolset of
+Ghidra 12.2's databases: `vs2019_x64.fidbf`; the `msvc-measure` run in
+`bench-ghidra/gzdoom/msvc-measure.json`, classes by `scripts/pdb_truth.py`): Ghidra names 707 of
+1,082 C runtime functions (653 with the full name right) and 590 of 1,126 C++ runtime functions
+(566 right); with the third-party, own and PDB-less functions it also names, 1,360 names of which
+1,244 right (91.5 %). fast-decomp with the shipped files: 660 of 1,067 crt and 569 of 1,082 cxx,
+1,232 names, 0 wrong; left out GZDoom's own files: 87 crt, 399 cxx, 0 wrong (its UCRT build is in
+no other file; Ghidra's database covers its libraries' build).
+
+**Effect on the text** (OpenTTD 14.1, `big/openttd-msvc.exe`, no PDB; the shipped files, its own
+runtime data among them; `export --single-file` without and with recognition, the call sites of
+the recognised functions that have a prototype, counted by `tools/libcalls.py` of the scratch
+measurements): 1,161 functions named, 225 of them with a prototype (`memset`, `strlen`, `free`,
+`qsort`, ...); 14,673 call sites of those in 7,243 functions. Arguments printed against the
+prototype's parameter count: before (as `sub_<hex>`) exact 14,418, too few 82, too many 173;
+after exact 14,549, too few 46, too many 78. The arguments are `/* likely */` where the
+prototype gave them (2,599 lines): the prototype is name evidence. 1,805 functions get a
+`library candidates` line. The export grows by 1.4 MB (166.2 MB; 0.9 %).
+
+**Cost** (`bench --jobs 6`, interleaved, the VM loaded by other jobs at 9 to 12: minima of three):
+OpenTTD total 5.68 s (main) against 6.05 s, process CPU 18.50 s against 18.85 s (+1.9 %), peak
+RSS 379 against 389 MB (+2.6 %); recognition itself takes 70-85 ms of wall time at open
+(`libsig match` reports it: signatures 52-60 ms, files 3-5 ms, matching 14-18 ms; one thread:
+150 + 20 ms). Godot (mingw: no file of its family, nothing read or computed): 29.43 s against
+29.10 s, CPU 111.7 against 111.0 s, peak RSS 1,067-1,090 MB against 1,082-1,117 MB over five runs
+each, the same output. These times are noisy (main's own three OpenTTD runs: 5.68-6.14 s); the
+coordinator's measurement on a quiet machine decides. Signature files are read in about a
+millisecond each; the program's signatures are kept only for the measurement command.
 
 ## 9. Not done, limits
 
-LIMITS
+- **Recall across builds is low.** A runtime build none of the files has (GZDoom's UCRT
+  19.13, OpenTTD's 19.30) names only code that did not change between builds, and the rules that
+  keep the precision (look-alikes, templates, unchecked calls only in exact files) refuse most of
+  it. More builds' files are the remedy: `libsig build` on any program with its PDB, or on the
+  runtime DLLs of more `vc14_runtime` releases (`tools/fetch-dlls.py`).
+- **Look-alikes stay unnamed**: functions of identical code (template instances over other
+  arguments, `std::`dynamic initializer for 'initlocks'' ×1,000 in OpenTTD, the funclets) get
+  candidates at best. Half the runtime functions left unnamed on the inputs with their own
+  build's files are such groups (OpenTTD with the shipped files: 1,842 crt functions with
+  candidates against 1,476 with none).
+- **Template instances need their calls**: named only by their call context, at the cost of 15
+  % of the names measured (they were half of the wrong names).
+- **Not recognised**: functions discovery cuts differently (a leaf taken into its tail caller,
+  a hot-patch start two bytes late: DISCOVERY.md), functions of other libraries (vcpkg's,
+  bundled ones: only toolset runtimes are built into files; `libsig build --whole` or symbols
+  and archives make files for any), the standard library compiled into the program's own
+  objects (below), a `/MD` program's runtime (it is imported: only `msvcrt.lib`'s static part,
+  obs64's 113 functions, is there to name).
+- **Standard-library templates in the program's own objects** (measured with `libsig build
+  --own-std`): between OBS's two programs (the same toolset and project), 20 of the 131 `std::`
+  instances of `obs-browser-page.exe` have code identical to an instance in `obs64.exe`, and 1
+  gets a name (the others are look-alikes or template instances): no signature of these
+  survives other template arguments, and none is shipped.
+- **Discovery's boundaries are part of the signature**: a change of discovery that changes
+  function boundaries or blocks (a fix of the hot-patch start, of tail-called leaves) changes
+  signatures; the shipped files must then be built again (`tools/build-data.sh`). The corpus
+  test `msvc_corpus_precision` (`crates/fd-pipeline/tests/libsig.rs`) fails when the shipped
+  files no longer name `obs-browser-page.exe`'s runtime.
+- **mingw and Linux**: the code builds files from symbols and archives (tested on ELF), but no
+  file is shipped for them: Godot's runtime is GCC-compiled mingw-w64 and libstdc++ of three
+  builds, which zig's mingw (clang, libc++) does not reproduce.
+- **Why not Ghidra's Function ID databases**: their hashes are computed by Ghidra's own
+  disassembly over Ghidra's code units (a full hash of the masked instructions, a specific hash
+  over more), with Ghidra's masking; fast-decomp's signature masks other places and hashes
+  discovery's blocks, so no entry of theirs can be compared with a signature here. Converting
+  them would need Ghidra's database reader and its disassembler, and would still give names
+  only for the builds it covers (Visual Studio 2019 at the newest).
