@@ -242,6 +242,8 @@ pub struct Worker {
     /// The likely-facts check of every text, and the proven facts a text falls back to.
     likely: fd_emit::LikelyScratch,
     likely_check: fd_emit::LikelyScratch,
+    /// What `fd_emit::check_frame` found wrong in the last text printed.
+    frame_error: Option<String>,
     /// How many of the working function's likely facts its text takes back
     /// (`State::LikelyWithdrawn`): 0 none, 1 those `fd_emit::check_likely_lowered` named, 2 all.
     withdrawn: u8,
@@ -339,6 +341,7 @@ impl Worker {
             ast_checker: AstChecker::new(),
             likely: fd_emit::LikelyScratch::default(),
             likely_check: fd_emit::LikelyScratch::default(),
+            frame_error: None,
             withdrawn: 0,
             withdraw: (Vec::new(), false),
             seeds: Vec::new(),
@@ -870,6 +873,15 @@ impl Worker {
             self.diagnostics.push(internal(entry, message));
             state = State::InternalError;
         }
+        // Each frame object the text names is a C variable of its own: an access printed through
+        // one must stay inside it (`fd_emit::check_frame`, a walk over the statement tree; verify
+        // mode runs it as part of its AST check).
+        if verify.is_none()
+            && let Some(error) = self.frame_error.take()
+        {
+            self.diagnostics.push(internal(entry, format!("emit: {error}")));
+            state = State::InternalError;
+        }
         (state, summary)
     }
 
@@ -1209,11 +1221,12 @@ impl Worker {
         options: TextOptions,
     ) -> Option<String> {
         let mut likely = std::mem::take(&mut self.likely_check);
-        let (stats, hidden) =
+        let (stats, hidden, frame) =
             self.with_emit_input(session, data, size, options, |input, scratch, _, _, text| {
                 let t = fd_core::phase!("emit");
                 let stats = fd_emit::emit(input, text, scratch);
                 drop(t);
+                let frame = fd_emit::check_frame(&scratch.ast).err();
                 let _t = fd_core::phase!("text.likely");
                 let hidden = fd_emit::check_likely_lowered(input, scratch, &mut likely).err().map(|hidden| {
                     // What the next text takes back.
@@ -1238,8 +1251,9 @@ impl Worker {
                     };
                     format!("{hidden}; taken back: {calls}{both}{result}")
                 });
-                (stats, hidden)
+                (stats, hidden, frame)
             });
+        self.frame_error = frame;
         if hidden.is_some() {
             let (calls, result) = fd_emit::withdrawn(&likely);
             self.withdraw.0.clear();

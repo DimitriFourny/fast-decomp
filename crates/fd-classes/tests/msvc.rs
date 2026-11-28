@@ -83,6 +83,12 @@ impl Data {
 /// The image; without `rtti`, as `/GR-` builds it: no type descriptors, no locators, the
 /// vftables back to back.
 fn build_image_with(rtti: bool) -> Vec<u8> {
+    build_image_full(rtti, false)
+}
+
+/// [`build_image_with`]; with `array`, `main` also takes the address of an array of two
+/// function pointers placed right behind the last vftable.
+fn build_image_full(rtti: bool, array: bool) -> Vec<u8> {
     let mut c = Code::default();
     // main: constructs the three classes.
     c.label("main");
@@ -92,6 +98,10 @@ fn build_image_with(rtti: bool) -> Vec<u8> {
     c.rel(&[0xe8], "multi_ctor");
     // (Calls the override the adjustor thunk forwards to: a function of its own.)
     c.rel(&[0xe8], "multi_i2f");
+    if array {
+        // lea rax, [callbacks]
+        c.rel(&[0x48, 0x8d, 0x05], "callbacks");
+    }
     c.raw(&[0x48, 0x83, 0xc4, 0x28, 0xc3]);
     c.align();
     // Base::Base: lea rax, [vft]; mov [rcx], rax; mov rax, rcx; ret.
@@ -171,6 +181,11 @@ fn build_image_with(rtti: bool) -> Vec<u8> {
     vft(&mut d, "derived_vft", "col_derived", &["derived_sdd", "derived_f", "base_g"]);
     vft(&mut d, "multi_vft", "col_multi", &["multi_sdd", "base_f", "base_g"]);
     vft(&mut d, "multi_i2_vft", "col_multi_i2", &["multi_i2f_thunk"]);
+    if array {
+        d.labels.push(("callbacks", RDATA + d.bytes.len() as u32));
+        d.pointer("i2_f");
+        d.pointer("base_f");
+    }
     finish(c, d)
 }
 
@@ -542,4 +557,27 @@ fn msvc_without_rtti_tables_come_from_the_code() {
     assert_eq!(kinds, [MethodKind::DeletingDestructor, MethodKind::Override, MethodKind::Inherited]);
     assert_eq!(index.slots(index.table(multi, 8).expect("secondary"))[0].kind, MethodKind::Thunk);
     assert_eq!(index.class(derived).size, Some(24));
+}
+
+/// An array of function pointers right behind a vftable with its locator, whose address the
+/// code takes: it is no part of the table (GZDoom's `FMaterial`, 2 slots, had 122: the array
+/// behind it read as its slots, its functions as `FMaterial::vfN`).
+#[test]
+fn an_array_behind_an_msvc_vftable_is_not_its_slots() {
+    let image = Image::parse(build_image_full(true, true)).expect("load");
+    let program = fd_discover::discover(&image, &fd_discover::Options::default()).expect("discover");
+    let view = View::of(&image, program.functions().map(|f| f.entry().0));
+    let mut vtables = Vtables::find(&view);
+    fd_classes::add_code_evidence(&view, &program, &image, &mut vtables);
+    let input = Input {
+        view: &view,
+        vtables: &vtables,
+        program: &program,
+        image: &image,
+        options: BuildOptions::default(),
+    };
+    let index = ClassIndex::build(&input);
+    let multi = *index.find("Multi").first().expect("Multi");
+    let secondary = index.table(multi, 8).expect("the I2-in-Multi vftable");
+    assert_eq!(index.slots(secondary).len(), 1);
 }

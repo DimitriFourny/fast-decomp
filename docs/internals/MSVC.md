@@ -191,6 +191,67 @@ sizes against the source). The hand-built image of `fd-classes/tests/msvc.rs` is
 (`build_image_with(false)`): its three classes, the secondary table at `+8`, the two edges, the
 scalar deleting destructors and `Derived`'s 24-byte size come out of the code alone.
 
+## The `msvc/` inputs: what they found
+
+The six executables with their PDBs ([MSVC-GROUND-TRUTH.md](../MSVC-GROUND-TRUTH.md)) are part of
+the routine check (`selfcheck_all.sh`, without the PDBs). What they showed, and what changed:
+
+- **Discovery** (DISCOVERY.md, *Function boundaries* and *MSVC functions against their PDBs*): a
+  leaf reached only by a tail jump was a block of its jumper (OpenTTD 195 such functions, obs64
+  81, most of them destructors that unwind funclets jump to); it is now a function when the jump
+  leaves at depth 0 for an aligned address behind `int3` fill (*tail targets*). A function
+  compiled for hot patching starts with `66 90`, which the gap scan took for padding. A matching
+  PDB's functions are now seeds (`Source::Debug`): every PDB function of the six is found at its
+  entry with the PDB, and 112,501 of OpenTTD's 112,530 without it (112,317 before).
+- **Stack depth**: `lea r11, [rsp+n] … mov rsp, r11` is followed within a block, so jumps after
+  that epilogue are classified (rule D1).
+- **Indirect jumps** (`discover_stats`, no PDB; table-fed / other, before → after): OpenTTD 3 / 8
+  → 3 / 6, OpenRCT2 2 / 78 → 2 / 3, GZDoom 3 / 2 → 3 / 0, SumatraPDF 160 / 131 → 160 / 118, obs64
+  0 / 25 → 0 / 0, obs-browser-page 0 / 0. What was compiled code and is now resolved: tail calls
+  through a function pointer that a call returned (`GetProcAddress`, OpenRCT2's track paint
+  lookup), through entry `++i` of a pointer array in an object (SDL's audio converters, 70 in
+  OpenRCT2), and after the `r11` epilogue (SumatraPDF's brotli); image-relative switches whose
+  image base register the forward register analysis loses (obs64 21: `lea r9, [__ImageBase]`
+  before a parser loop; recovered as heuristic tables, the register assumed to hold the image
+  base). What remains is hand-written assembly (SumatraPDF's dav1d and libjpeg-turbo SIMD code:
+  168 jumps through tables of offsets relative to their own address that start before their
+  first valid entry, 92 returns through `r10` after an internal `call`, 18 others), `longjmp`,
+  OpenRCT2's two function pointers moved out of an SSE-copied structure (`psrldq xmm1, 8; movq
+  rax, xmm1; jmp rax`) and its two-level switches of the C++ runtime's `UnDecorator`, whose
+  index no guard on the chain bounds; and OpenTTD's 9 of *fd-discover* above (its two `jmp rax`
+  after the `r11` epilogue are tail calls now).
+- **Checks that failed** (each fixed, with a test): the frame checker compared a run in which an
+  out-of-bounds store on random inputs landed on a saved-register slot before the save (brotli in
+  OpenRCT2; such runs are now excluded like those where the stack protector fires, STACK.md
+  section 9); the emitter decided stack parameters in one pass, so a 16-byte load could read past
+  an 8-byte parameter (dav1d; EMIT.md section 6, now also checked on every printed text); the
+  summary check took a copy of a register's byte that is overwritten before any use for a read of
+  the register (obs64's `movzx ebx, r9b` of an empty lambda; INTERFACE.md section 6).
+- **Control Flow Guard's dispatch through a register** (`mov rdx, [__guard_dispatch_icall_fptr];
+  call rdx`, the target in `rax`): discovery now resolves a call or jump through the load
+  configuration's check and dispatch slots (`Image::guard_slots`), in the register form too, to
+  the function the file holds there, which the lifter makes a call through `rax`. Before, the
+  call was indirect, the simplifier folded its target to the `jmp rax` stub, and the text was
+  `sub_140a9a940(v1, sub_140a9a940)`: the function really called (the destructor in `r9` of
+  `` `eh vector destructor iterator' ``) in no statement, and the iterator's fourth parameter
+  missing at its 443 call sites in OpenTTD (151 in GZDoom). Register-form call sites: OpenTTD 3,
+  GZDoom 5, SumatraPDF 2, obs64 2, obs-browser-page 1, OpenRCT2 0; the memory form `call [slot]`
+  (838 in OpenTTD) was already resolved, its slot being read-only.
+- **Gap candidates with `add [rdx], al`** (`00 02`) behind function fill are no longer rejected
+  as data (libpng's `png_do_read_intrapixel`).
+- **Vtables read past their end**: an array of function pointers right behind a vftable
+  (`FMaterial`, `HouseResolverObject`, `ThreadProxy`; DATA.md, CLASSES.md section 2).
+- **Measured with `scripts/bench/msvc_measure.py`** (no PDB; OpenTTD / GZDoom / OpenRCT2, before
+  → after this work): own PDB functions without text 88 / 45 / 24 → 5 / 8 / 6 (std 100 / 23 / 47 →
+  9 / 2 / 6, third-party 10 / 38 / 34 → 0 / 1 / 2, crt 10 / 6 / 27 → 8 / 3 / 2, cxx 5 / 11 / 9 →
+  3 / 9 / 1); starts inside a PDB function that are none 45 / 0 / 30 → 30 / 0 / 21 (GZDoom's 1,032
+  starts in code without records → 1,033); classes with more slots than the PDB 1 / 16 / 2 → 0 /
+  14 / 1 (GZDoom's 14 those where the PDB's vtable shape is lower than the table); own free
+  functions put in a class 8 / 95 / 18 → 5 / 1 / 18 (OpenRCT2's: catch funclets put in their
+  parent's class and LTCG-folded bodies, not tables).
+- **PDB matching**: by GUID and the DBI stream's age (NAMES.md section 4), so the symbol server's
+  PDBs of Microsoft's own DLLs are read; GUIDs print as Windows writes them.
+
 ## What a second MSVC binary would confirm
 
 Six MSVC executables with their PDBs are now in the corpus (`msvc/`, measured in

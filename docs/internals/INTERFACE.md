@@ -509,6 +509,11 @@ caller using the result.
   hand on fails at the function itself (`tailcall hands entry rbx on unchanged to code that may
   read it (at 0x…)`), not one call up where a caller's value reaches a slot its callee was
   wrongly said not to read. What a premise (P1) says an unknown callee reads is not checked.
+  An entry value used only through copies of its bits (truncations, extensions, extracts,
+  inserts, block parameters) is read where the first copy of one of its bits meets any other
+  use; a register whose every copied bit is overwritten by an insert first is not read (MSVC's
+  `movzx ebx, r9b` of a by-value empty lambda in obs64, `bl` then overwritten by a comparison
+  result in a loop before any read: the check had reported `trunc reads entry r9`).
 - The frame checker (`fd_analysis::check`) between the stack stage's output and the interface
   stage's, with `independent_answers`: callees answer independently of their snapshot and do not
   write through pointers (a snapshot-hashing oracle would see a narrowed call as a different call).
@@ -827,7 +832,8 @@ instead of once per block; fixed (output unchanged).
   only, and a caller's use never makes a result proven (measured 83 % right on clang: leftovers
   in `rax` merged across paths).
 - The summary's structural check (`check_summary`) does not look at the base of a partial register
-  write (`insert`): whether its remaining bits matter is the bit-precise marking's question.
+  write (`insert`) taken directly from an entry register: whether its remaining bits matter is the
+  bit-precise marking's question. Copies of an entry register's bits it follows bit by bit.
 - No differential test lifts a caller twice (ABI default against resolver) under an oracle that
   runs the callee's own IR; validity rests on the structural check, the verifier and the frame
   checkers on every corpus function.

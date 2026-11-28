@@ -134,6 +134,8 @@ pub(crate) struct Tables {
     pub debug: DebugRows,
     pub tls: Option<Tls>,
     pub security_cookie: Option<u64>,
+    /// PE load configuration: the slots of Control Flow Guard's check and dispatch functions.
+    pub guard_slots: [Option<u64>; 2],
     /// Sorted by handler address.
     pub exception_handlers: Vec<ExceptionHandler>,
     /// Sorted by `(start, parent, kind)`.
@@ -168,6 +170,7 @@ impl Tables {
             debug: DebugRows::default(),
             tls: None,
             security_cookie: None,
+            guard_slots: [None; 2],
             exception_handlers: Vec::new(),
             funclets: Vec::new(),
             arena: String::new(),

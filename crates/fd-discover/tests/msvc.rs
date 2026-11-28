@@ -565,3 +565,210 @@ fn an_unwind_record_on_a_proven_jump_table_is_no_function() {
     assert!(!is_function(&program, at[5]), "{:?}", program.diagnostics());
     assert_proven_switch(&image, &at[..5]);
 }
+
+/// Assembles `build(a, fill)` at [`PE_TEXT`] twice: first with no fill, to find where the code
+/// before label `aligned` ends, then with `fill` the number of `int3` bytes that put that label
+/// at the next 16-byte boundary (at least one).
+fn asm_with_fill(aligned: usize, build: impl Fn(&mut CodeAssembler, usize) -> R) -> (Vec<u8>, Vec<u64>) {
+    let (_, at) = asm_at(PE_TEXT, |a| build(a, 0));
+    let fill = 16 - (at[aligned] % 16) as usize;
+    let (text, at) = asm_at(PE_TEXT, |a| build(a, fill));
+    assert_eq!(at[aligned] % 16, 0);
+    (text, at)
+}
+
+/// The parent of the tail-jump tests: `push rbx; sub rsp, 0x20; call [rcx]; add rsp, 0x20; pop rbx`
+/// and then `jmp` (at depth 0) or `jne` (before the epilogue, on the frame) to label 1, behind
+/// `fill` bytes of `int3` (or `nop` with `nops`); label 1 is a leaf without an unwind record.
+fn tail_jump(a: &mut CodeAssembler, fill: usize, on_frame: bool, nops: bool) -> R {
+    let mut l: Vec<CodeLabel> = (0..2).map(|_| a.create_label()).collect();
+    a.set_label(&mut l[0])?;
+    a.push(rbx)?;
+    a.sub(rsp, 0x20)?;
+    a.call(qword_ptr(rcx))?;
+    if on_frame {
+        a.test(eax, eax)?;
+        a.jne(l[1])?;
+    }
+    a.add(rsp, 0x20)?;
+    a.pop(rbx)?;
+    if on_frame {
+        a.ret()?;
+    } else {
+        a.jmp(l[1])?;
+    }
+    for _ in 0..fill {
+        if nops { a.nop()? } else { a.int3()? }
+    }
+    a.set_label(&mut l[1])?;
+    a.mov(eax, dword_ptr(rcx))?;
+    a.ret()?;
+    Ok(l)
+}
+
+/// A leaf that only a tail jump reaches, at an aligned address behind the `int3` fill between
+/// functions, is a function (MSVC: `GroundVehicle::DoUpdateSpeed`, jumped to by
+/// `RoadVehicle::UpdateSpeed` only, was blocks of it; the destructors that unwind funclets jump
+/// to). Behind `nop` padding, or reached with the jumper's frame on the stack, it stays a part
+/// of the jumper.
+#[test]
+fn a_leaf_only_tail_jumped_to_behind_function_fill_is_a_function() {
+    for (on_frame, nops, function) in [(false, false, true), (false, true, false), (true, false, false)] {
+        let (text, at) = asm_with_fill(1, |a, fill| tail_jump(a, fill, on_frame, nops));
+        let records = [Unwind { start: at[0], end: at[1], prolog: 5, codes: &PROLOGUE }];
+        let image = mini_pe_chained(&text, &records, &[], at[0]);
+        let program = run(&image);
+        check_graphs(&image, &program);
+        assert_eq!(is_function(&program, at[1]), function, "on frame {on_frame}, nops {nops}");
+        if function {
+            let leaf = program.function(program.function_at(Va(at[1])).expect("the leaf"));
+            assert_eq!(leaf.source(), fd_discover::Source::TailTarget);
+            let parent = ends(&graph_at(&program, at[0]));
+            assert_eq!(parent.last().map(|e| e.1), Some(BlockEnd::TailCall { target: Some(Va(at[1])) }));
+        }
+    }
+}
+
+/// A function MSVC compiled for hot patching starts with the two-byte `66 90`; behind function
+/// fill at an aligned address that is its first instruction, not padding: the gap scan starts
+/// it there (it started two bytes late: OpenTTD's `Train::GetNextUnit`).
+#[test]
+fn a_hot_patch_nop_behind_function_fill_starts_the_function() {
+    let (text, at) = asm_with_fill(1, |a, fill| -> R {
+        let mut l: Vec<CodeLabel> = (0..2).map(|_| a.create_label()).collect();
+        a.set_label(&mut l[0])?;
+        a.xor(eax, eax)?;
+        a.ret()?;
+        for _ in 0..fill {
+            a.int3()?;
+        }
+        a.set_label(&mut l[1])?;
+        a.db(&[0x66, 0x90])?;
+        a.mov(eax, dword_ptr(rcx + 8))?;
+        a.ret()?;
+        Ok(l)
+    });
+    let image = mini_pe_chained(&text, &[], &[], at[0]);
+    let program = run(&image);
+    check_graphs(&image, &program);
+    assert!(is_function(&program, at[1]));
+    assert!(!is_function(&program, at[1] + 2));
+}
+
+/// The functions of a matching PDB are seeds as strong as symbols: a leaf reached only by a
+/// tail jump behind `nop` padding (which the code alone leaves a part of its jumper) is a
+/// function with them.
+#[test]
+fn debug_information_functions_are_seeds() {
+    let (text, at) = asm_with_fill(1, |a, fill| tail_jump(a, fill, false, true));
+    let records = [Unwind { start: at[0], end: at[1], prolog: 5, codes: &PROLOGUE }];
+    let image = mini_pe_chained(&text, &records, &[], at[0]);
+    assert!(!is_function(&run(&image), at[1]));
+    let program = support::run_setup(&image, support::Setup { debug: &[at[1]], ..Default::default() });
+    let leaf = program.function(program.function_at(Va(at[1])).expect("the leaf"));
+    assert_eq!(leaf.source(), fd_discover::Source::Debug);
+}
+
+/// `int3` that the function itself executes is no function fill: V8's `cmp; jb ok; int3; int3;
+/// ok:` (node) leaves `ok`, aligned behind the traps, a block of the function.
+#[test]
+fn a_trap_the_function_decodes_is_no_function_fill() {
+    let (text, at) = asm_with_fill(1, |a, fill| -> R {
+        let mut l: Vec<CodeLabel> = (0..2).map(|_| a.create_label()).collect();
+        a.set_label(&mut l[0])?;
+        a.cmp(rcx, 5)?;
+        a.jb(l[1])?;
+        for _ in 0..fill {
+            a.int3()?;
+        }
+        a.set_label(&mut l[1])?;
+        a.mov(eax, 1)?;
+        a.ret()?;
+        Ok(l)
+    });
+    let image = mini_pe_chained(&text, &[], &[], at[0]);
+    let program = run(&image);
+    check_graphs(&image, &program);
+    assert!(!is_function(&program, at[1]));
+}
+
+/// MSVC's image-relative switch whose image base register the forward analysis loses (obs64:
+/// `lea r9, [__ImageBase]` before a loop whose cases reach the dispatch again; here a spill and
+/// a reload on one of the two ways in): with the register taken to hold the image base, every
+/// entry is a case of the function, so the table is accepted, marked as a heuristic (no proven
+/// bound).
+#[test]
+fn an_image_relative_switch_whose_base_register_is_unknown_is_a_heuristic_table() {
+    let base = PE_TEXT - 0x1000;
+    let build = |table: u64, cases: &[u64]| {
+        asm_at(PE_TEXT, |a| -> R {
+            let mut l: Vec<CodeLabel> = (0..8).map(|_| a.create_label()).collect();
+            a.set_label(&mut l[0])?;
+            a.sub(rsp, 0x28)?;
+            lea_rip(a, Register::R9, base)?;
+            a.mov(qword_ptr(rsp + 0x20), r9)?;
+            a.test(edx, edx)?;
+            a.je(l[7])?;
+            a.call(qword_ptr(rcx))?;
+            a.mov(r9, qword_ptr(rsp + 0x20))?;
+            a.set_label(&mut l[7])?;
+            a.mov(eax, r8d)?;
+            a.cmp(eax, 3)?;
+            a.ja(l[5])?;
+            a.mov(ecx, dword_ptr(r9 + rax * 4 + (table - base) as u32))?;
+            a.add(rcx, r9)?;
+            a.jmp(rcx)?;
+            for (k, case) in l[1..6].iter_mut().enumerate() {
+                a.set_label(case)?;
+                a.mov(eax, k as u32)?;
+                a.add(rsp, 0x28)?;
+                a.ret()?;
+            }
+            a.set_label(&mut l[6])?;
+            for &c in cases {
+                a.dd(&[(c - base) as u32])?;
+            }
+            Ok(l)
+        })
+    };
+    let (_, at) = build(PE_TEXT, &[PE_TEXT; 4]);
+    let (text, at2) = build(at[6], &at[1..5]);
+    assert_eq!(at, at2);
+    let records = [Unwind { start: at[0], end: at[6], prolog: 0, codes: &[] }];
+    let image = mini_pe_chained(&text, &records, &[], at[0]);
+    let program = run(&image);
+    check_graphs(&image, &program);
+    let graph = graph_at(&program, at[0]);
+    let id = graph.tables().ids().next().unwrap_or_else(|| panic!("no table: {:?}", program.diagnostics()));
+    assert_eq!(graph.table_targets(id).iter().map(|t| t.0).collect::<Vec<_>>(), &at[1..5]);
+    assert!(!graph.table(id).bound_proven);
+}
+
+/// A leaf that only the gap scan finds and whose loop has `add [rdx], al` (`00 02`, what small
+/// data decodes to too): behind function fill at an aligned address it is accepted, so its
+/// first part is printed (libpng's `png_do_read_intrapixel` in OpenTTD was rejected, and only
+/// its `ret` and its second part became functions).
+#[test]
+fn a_byte_add_behind_function_fill_does_not_reject_the_candidate() {
+    let (text, at) = asm_with_fill(1, |a, fill| -> R {
+        let mut l: Vec<CodeLabel> = (0..2).map(|_| a.create_label()).collect();
+        a.set_label(&mut l[0])?;
+        a.xor(eax, eax)?;
+        a.ret()?;
+        for _ in 0..fill {
+            a.int3()?;
+        }
+        a.set_label(&mut l[1])?;
+        a.movzx(eax, byte_ptr(rdx + 1))?;
+        a.db(&[0x00, 0x02])?; // add [rdx], al
+        a.add(rdx, 3)?;
+        a.sub(rcx, 1)?;
+        a.jne(l[1])?;
+        a.ret()?;
+        Ok(l)
+    });
+    let image = mini_pe_chained(&text, &[], &[], at[0]);
+    let program = run(&image);
+    check_graphs(&image, &program);
+    assert!(is_function(&program, at[1]));
+}

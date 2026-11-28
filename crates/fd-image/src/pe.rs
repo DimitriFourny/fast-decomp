@@ -666,6 +666,8 @@ fn load_config(b: &mut Builder<'_>, pe: &Pe) -> Parsed {
     let field =
         |b: &Builder<'_>, off: u64| if off + 8 <= size { b.va_u64(va.wrapping_add(off)) } else { None };
     b.t.security_cookie = field(b, 0x58).filter(|&cookie| cookie != 0);
+    // GuardCFCheckFunctionPointer, GuardCFDispatchFunctionPointer.
+    b.t.guard_slots = [field(b, 0x70), field(b, 0x78)].map(|slot| slot.filter(|&s| s != 0));
 
     let (Some(table), Some(count)) = (field(b, 0x80), field(b, 0x88)) else { return Ok(()) };
     if table == 0 || count == 0 {

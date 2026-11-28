@@ -331,6 +331,11 @@ impl<'a, I: Isa> Driver<'a, I> {
         if !options.use_hints {
             return;
         }
+        for &va in options.debug_entries {
+            if let Some(rva) = code(self, va) {
+                self.add_function(rva, Source::Debug, Evidence::Strong);
+            }
+        }
         // Addresses whose only symbols are gcc's names for split-off cold parts: the name says
         // what an unwind record there describes.
         let mut cold = AddrSet::default();
@@ -499,11 +504,13 @@ impl<'a, I: Isa> Driver<'a, I> {
         drop(t);
         let _t = fd_core::phase!("discover.explore (merge)");
         let mut called = Vec::new();
+        let mut tail_targets = Vec::new();
         for (&id, data) in ids.iter().zip(results) {
             self.work.explorations += 1;
             self.work.instructions_decoded += u64::from(data.insns);
             called
                 .extend(data.calls.iter().filter_map(|c| c.direct()).filter(|&t| self.ctx.space.is_code(t)));
+            tail_targets.extend_from_slice(&data.tail_targets);
             self.code_refs.extend(data.refs.iter().copied());
             self.release(id);
             let func = &mut self.funcs[id as usize];
@@ -522,6 +529,18 @@ impl<'a, I: Isa> Driver<'a, I> {
                 self.work.interior_calls += 1;
             } else if !self.junk.get(target) || self.stage == 1 {
                 self.add_function(target, Source::CallTarget, Evidence::Strong);
+            }
+        }
+        // Code entered by a jump as a function is entered, where a linker places functions: a
+        // function only tail-called (a leaf without an unwind record that nothing calls, MSVC's
+        // destructors that unwind funclets jump to), not a fragment of the jumper (an entry of
+        // weak evidence, a gap candidate, becomes `Hinted`). Not a part of a function, which
+        // the jump structure decided already.
+        tail_targets.sort_unstable();
+        tail_targets.dedup();
+        for target in tail_targets {
+            if !self.ctx.parts.get(target) && !self.junk.get(target) {
+                self.add_function(target, Source::TailTarget, Evidence::Hinted);
             }
         }
         self.weak_dirty = true;
@@ -1075,7 +1094,12 @@ impl<'a, I: Isa> Driver<'a, I> {
                 ctx.data_boundary(rva, rva + 1).is_none()
                     && range_containing(&self.hint_ranges, rva).is_none()
                     && self.plausible_start(rva)
-                    && ctx.space.bytes_from(rva).is_some_and(|bytes| I::padding_len(bytes) == 0)
+                    && ctx.space.bytes_from(rva).is_some_and(|bytes| {
+                        I::padding_len(bytes) == 0
+                            || (I::is_hotpatch_nop(bytes)
+                                && ctx.follows_function_fill::<I>(rva)
+                                && !ctx.frozen.get(rva - 1))
+                    })
             });
             let accepted = self.timed("discover.pointer candidates", |d| d.validate(&candidates));
             if accepted.is_empty() {
@@ -1406,7 +1430,9 @@ fn scan_gap<I: Isa>(
         let Some(bytes) = ctx.space.bytes_from(at) else { break };
         let bytes = bytes.get(..(gap.1 - at) as usize).unwrap_or(bytes);
         let padding = I::padding_len(bytes);
-        if padding > 0 {
+        // The fill in front of a hot-patch start is padding of this gap, not a byte of the code
+        // before it.
+        if padding > 0 && !(at > gap.0 && I::is_hotpatch_nop(bytes) && ctx.follows_function_fill::<I>(at)) {
             at += padding as u32;
             continue;
         }

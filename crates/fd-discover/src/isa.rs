@@ -50,17 +50,24 @@ pub(crate) trait Cursor {
     /// For the indirect call or jump just decoded: the address of its memory operand when that
     /// address is a constant (`[rip+disp]`, `[abs]`).
     fn constant_slot(&self) -> Option<u64>;
+    /// For the indirect call or jump through a register just decoded: the constant address an
+    /// earlier instruction of the straight-line decode since the last `seek` loaded the register
+    /// from, with no write of it in between (`mov rdx, [rip+x]; call rdx`).
+    fn register_slot(&self) -> Option<u64>;
     /// An address the instruction just decoded materialises as a value (`lea r, [rip+x]`; with
     /// `immediates`, also `mov`/`push` of an immediate).
     fn address_operand(&self, immediates: bool) -> Option<u64>;
     /// Whether the instruction just decoded is one that compiled user-mode code does not
     /// contain (port I/O, privileged and far-control instructions, a zero-byte `add`). Used only
     /// to reject low-confidence function candidates.
-    fn suspicious(&self) -> bool;
-    /// What the instruction just decoded does to the stack pointer and the frame register;
-    /// `None` when it changes neither. Calls are `None` (premise P4: a call returns with the
-    /// stack pointer where it was).
-    fn stack_op(&self) -> Option<StackOp>;
+    /// `relaxed`: for a candidate where a linker places functions, an instruction small data
+    /// decodes to but code has too is not suspicious (x86: `00 02`, `add [rdx], al`).
+    fn suspicious(&self, relaxed: bool) -> bool;
+    /// What the instruction just decoded does to the stack pointer, the frame register and the
+    /// epilogue's scratch register; `None` when it changes none of them. Calls are `None`
+    /// (premise P4: a call returns with the stack pointer where it was) unless they clobber the
+    /// scratch register set earlier in the straight-line decode since the last `seek`.
+    fn stack_op(&mut self) -> Option<StackOp>;
 }
 
 /// The effect of one instruction on the stack pointer and the frame register (x86: `rbp`), for
@@ -84,6 +91,14 @@ pub(crate) enum StackOp {
     Enter(i32),
     /// The frame register gets a value the analysis does not follow.
     ClobberFrame,
+    /// Scratch register := stack pointer + `n` (x86: `lea r11, [rsp+n]`, which MSVC's epilogue
+    /// restores the stack pointer from). The analysis follows the scratch register within a
+    /// block only: it is unknown at every block start.
+    SetScratch(i32),
+    /// Stack pointer := scratch register (`mov rsp, r11`).
+    FromScratch,
+    /// The scratch register gets another value (any write of it, a call).
+    ClobberScratch,
     /// The stack pointer gets a value the analysis does not follow.
     Lost,
     /// Not an instruction: the unwind tables say that the stack has grown by `n` bytes when
@@ -187,6 +202,9 @@ pub(crate) trait TargetCheck {
     fn function_entry(&self, va: u64) -> bool;
 }
 
+/// The alignment linkers give functions (COMDATs, sections of one function each).
+pub(crate) const FUNCTION_ALIGN: u64 = 16;
+
 pub(crate) trait Isa {
     type Cursor<'a>: Cursor;
 
@@ -196,6 +214,16 @@ pub(crate) trait Isa {
     /// Length of the padding at the start of `bytes` (trap fill, no-ops, zero bytes); 0 when
     /// the bytes do not start with padding.
     fn padding_len(bytes: &[u8]) -> usize;
+
+    /// Whether `before`, the byte in front of an address aligned to [`FUNCTION_ALIGN`], is the
+    /// trap fill a linker puts between functions (x86: `int3`, which MSVC's linker and LLVM's
+    /// write; compilers align the jump targets inside a function with no-ops, if at all).
+    fn is_function_fill(before: u8) -> bool;
+
+    /// Whether `bytes`, which [`Isa::padding_len`] counts as padding, is the no-op a hot-patchable
+    /// function starts with (MSVC `/hotpatch`: x86-64 `66 90`, so that the first instruction is
+    /// at least two bytes long). Padding only where it does not follow function fill.
+    fn is_hotpatch_nop(bytes: &[u8]) -> bool;
 
     /// Calls `found(thunk offset, slot address)` for every position in `from..to` of `bytes`
     /// (loaded at `va`) that holds the encoding of a jump through a constant memory slot, and

@@ -159,10 +159,12 @@ python3 scripts/status.py --write docs/STATUS.md \
 ```
 
 `selfcheck_all.sh` prints one `PASS`/`FAIL` line per binary and a last `PASS all` or `FAIL all`
-line (exit status 1 on a failure); it takes about 15 minutes on 6 cores with `big/`, under a
-minute without (`--tiers "small bin"`), and `--quick` samples the two largest inputs. Memory
-caps are given by command prefixes: `FD_WRAP` for `small/` and `bin/`, `FD_WRAP_BIG` for `big/`,
-for example `FD_WRAP_BIG="systemd-run --user --scope -q -p MemoryMax=6G"`; `status.py` takes
+line (exit status 1 on a failure). When the corpus has `msvc/`, its six executables are checked
+too, without their PDBs (`--no-debug`, as a stripped game would be). It takes about 35 minutes on 6
+cores shared with other jobs with `big/` and `msvc/` (`msvc/` about 5 minutes of it), under a minute with
+`--tiers "small bin"`, and `--quick` samples the two largest inputs. Memory caps are given by
+command prefixes: `FD_WRAP` for `small/` and `bin/`, `FD_WRAP_BIG` for `big/` and `msvc/`, for
+example `FD_WRAP_BIG="systemd-run --user --scope -q -p MemoryMax=6G"`; `status.py` takes
 `--capped` and `--heavy` likewise. Both default to running the binary directly.
 
 `status.py` rewrites the generated part of [STATUS.md](STATUS.md) (between the

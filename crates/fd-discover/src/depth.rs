@@ -23,6 +23,8 @@ pub(crate) const UNKNOWN: i32 = i32::MIN;
 struct State {
     sp: i32,
     fp: i32,
+    /// The scratch register (`StackOp::SetScratch`), followed within one block only.
+    scratch: i32,
 }
 
 /// `depth + n`, or unknown.
@@ -49,7 +51,12 @@ impl State {
                 (self.sp, self.fp) = (grow(pushed, n), pushed);
             }
             StackOp::ClobberFrame => self.fp = UNKNOWN,
-            StackOp::Lost => self.sp = UNKNOWN,
+            StackOp::SetScratch(n) => self.scratch = shrink(self.sp, n),
+            StackOp::FromScratch => self.sp = self.scratch,
+            StackOp::ClobberScratch => self.scratch = UNKNOWN,
+            // An unfollowed write of the stack pointer may be an exchange with the scratch
+            // register too.
+            StackOp::Lost => (self.sp, self.scratch) = (UNKNOWN, UNKNOWN),
             // The tables fill in what the code does not say; where both say something they
             // must agree.
             StackOp::Anchor(n) if self.sp == UNKNOWN => self.sp = n,
@@ -63,7 +70,7 @@ impl State {
 
     fn meet(self, other: State) -> State {
         let one = |a: i32, b: i32| if a == b { a } else { UNKNOWN };
-        State { sp: one(self.sp, other.sp), fp: one(self.fp, other.fp) }
+        State { sp: one(self.sp, other.sp), fp: one(self.fp, other.fp), scratch: UNKNOWN }
     }
 }
 
@@ -126,12 +133,14 @@ impl Depths {
             self.first_op.push(at as u32);
         }
         self.first_op.push(ops.len() as u32);
-        self.states[entry] = Some(State { sp: entry_depth, fp: UNKNOWN });
+        self.states[entry] = Some(State { sp: entry_depth, fp: UNKNOWN, scratch: UNKNOWN });
         self.work.push(entry);
         // A block's state at its start only loses facts, and every change visits it again: its
         // last visit is the one with the final state.
         while let Some(index) = self.work.pop() {
             let Some(mut state) = self.states[index] else { continue };
+            // A jump into the block may come with any value in the scratch register.
+            state.scratch = UNKNOWN;
             let (from, to) = (self.first_op[index] as usize, self.first_op[index + 1] as usize);
             let end = blocks[index].end();
             let mut below = false;
@@ -142,6 +151,7 @@ impl Depths {
             self.at_end[index] = state.sp;
             self.below[index] = below;
             let (states, work) = (&mut self.states, &mut self.work);
+            state.scratch = UNKNOWN;
             succs(index, &mut |succ| {
                 let merged = states[succ].map_or(state, |old| old.meet(state));
                 if states[succ] != Some(merged) {
@@ -221,6 +231,19 @@ mod tests {
         assert_eq!(depths(&[(0, 10)], &[], &ops), (vec![UNKNOWN], false));
         let ops = [(0, Grow(8)), (4, Anchor(8)), (6, Grow(-8))];
         assert_eq!(depths(&[(0, 10)], &[], &ops), (vec![0], false));
+    }
+
+    #[test]
+    fn the_scratch_register_restores_the_stack_pointer_within_a_block() {
+        // MSVC: push rdi; sub rsp, 0x50 | lea r11, [rsp+0x50]; mov rbx, [r11+0x10]; mov rsp, r11;
+        // pop rdi
+        let ops = [(0, Grow(8)), (1, Grow(0x50)), (10, SetScratch(0x50)), (20, FromScratch), (23, Grow(-8))];
+        assert_eq!(depths(&[(0, 10), (10, 24)], &[(0, 1)], &ops), (vec![0x58, 0], false));
+        // Clobbered (a call between), or set in another block: not followed.
+        let ops = [(0, Grow(0x50)), (10, SetScratch(0x50)), (12, ClobberScratch), (20, FromScratch)];
+        assert_eq!(depths(&[(0, 10), (10, 24)], &[(0, 1)], &ops), (vec![0x50, UNKNOWN], false));
+        let ops = [(0, Grow(0x50)), (5, SetScratch(0x50)), (20, FromScratch)];
+        assert_eq!(depths(&[(0, 10), (10, 24)], &[(0, 1)], &ops), (vec![0x50, UNKNOWN], false));
     }
 
     #[test]

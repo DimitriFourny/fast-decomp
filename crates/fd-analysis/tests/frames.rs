@@ -483,6 +483,45 @@ fn indexed_with_a_non_negative_index() {
     assert_eq!(run.frame.escape_floor, Some(-64));
 }
 
+/// A store through an index that random inputs drive out of its array, onto the saved register's
+/// slot before the register is saved there, and a load through the same index after the save:
+/// the original reads the saved value back, the promoted version (no store of the save) what
+/// strayed there. Premise P8(b) excludes such a store, so the checker does not compare that run.
+/// OpenRCT2's `BrotliBuildCodeLengthsHuffmanTable` failed `verify(stack)` this way: `offsets[]`
+/// indexed by random code lengths, `sorted[]` written through the offsets read back.
+#[test]
+fn a_stray_store_onto_a_saved_slot_is_not_compared() {
+    let run = analyze_sysv(
+        "
+        b0:
+          v0:64 = entryreg rsp
+          v1:64 = entryreg rbx
+          v2:64 = entryreg rdi
+          v3:64 = entryreg rsi
+          v4:64 = entryreg rdx
+          v5:64 = const 0xffffffffffffffd0
+          v6:64 = add v0, v5
+          v7:64 = const 7
+          v8:64 = and v2, v7
+          v9:8 = const 3
+          v10:64 = shl v8, v9
+          v11:64 = add v6, v10
+          store v11, v3
+          v12:64 = const 0xfffffffffffffff8
+          v13:64 = add v0, v12
+          store v13, v1
+          v14:64 = load v11
+          store v4, v14
+          v15:64 = load v13
+          v16:64 = const 8
+          v17:64 = add v0, v16
+          return [rbx=v15, rsp=v17]
+        ",
+    );
+    assert_eq!(run.slot(-8).kind, SlotKind::Saved(RBX));
+    assert!(run.frame.preserved.contains(RBX));
+}
+
 /// A tail call: a store to the incoming argument area reaching it stays (the tail callee's stack
 /// argument); the stack pointer at the jump is balanced and removed, preserved registers too.
 #[test]

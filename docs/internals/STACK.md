@@ -344,7 +344,12 @@ kept, parameters added, escapes, canaries, `changed`, `cut_off`.
   makes through an unclassified pointer that strays onto them (an out-of-bounds read on random inputs,
   excluded by P8(b)) reads the same in both versions. Calls of check functions are not compared, and a
   run is not compared (but counted) when the analysed version evaluates an `undef.uninit` (the original
-  read stale memory) or the original's stack protector fires (the random inputs overflowed a buffer).
+  read stale memory), the original's stack protector fires (the random inputs overflowed a buffer), or
+  the original stores into a saved-register or canary slot a value other than the one preseeded there
+  (its own stores there write exactly that value, so the store went through a pointer the random
+  inputs drove out of its object: P8(b) excludes it, and the promoted version, which no longer
+  writes the saved value back, would read the stray bytes; OpenRCT2's brotli
+  `BrotliBuildCodeLengthsHuffmanTable` indexes an array by input bytes the random states make 255).
 
   What it can detect: a load forwarded from the wrong store or across a write the premises allow (a
   callee writing its argument area, shadow space or an escaped object; a merge missing a parameter); a

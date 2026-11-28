@@ -21,8 +21,10 @@ for f in program.functions() {                       // by entry address; ids ar
 `Options`: `noreturn_import: &dyn Fn(name, library) -> bool` (the pipeline passes
 `fd_libdata::Library::is_noreturn`; `default_noreturn_import` is a small built-in list),
 `noreturn_symbol` (optional, for functions defined in the image, by name), `extra_entries` (addresses
-the caller knows to be functions), `use_hints` (false: ignore symbols and unwind records, the path every
-image without them takes anyway), `unproven_tables`, `pointer_scan`, `gap_scan`.
+the caller knows to be functions), `debug_entries` (the function addresses of the image's debug
+information: the pipeline passes those of a matching PDB or of DWARF), `use_hints` (false: ignore
+symbols, unwind records and debug entries, the path every image without them takes anyway),
+`unproven_tables`, `pointer_scan`, `gap_scan`.
 `discover_timed` also returns the time per phase.
 
 ## Data model
@@ -32,11 +34,11 @@ image without them takes anyway), `unproven_tables`, `pointer_scan`, `gap_scan`.
 
 - **Functions**, sorted by entry, `FuncId` = position. `Function` accessors: `entry()`, `name()` (the raw
   symbol or export name at the entry; `None` → the consumer prints `sub_<hex>`), `source()` (the strongest
-  evidence: `EntryPoint`, `User`, `Export`, `Symbol`, `UnwindHint`, `ImportStub`, `CallTarget`,
-  `SharedTail`, `Pointer`, `CodeRef`, `GapScan`), `stage()` (1: the image's own evidence and direct calls;
-  2: pointer and code-reference candidates and what they call; 3: gap scan), `confidence()` (`High` for
-  stage 1, `Medium` for stage 2 and shared tails, `Low` for stage 3 and for call targets whose callers
-  were all cut away), `is_noreturn()`, `thunk_import()` (index into `Image::imports()` when the whole
+  evidence: `EntryPoint`, `User`, `Debug`, `Export`, `Symbol`, `UnwindHint`, `ImportStub`,
+  `CallTarget`, `TailTarget`, `SharedTail`, `Pointer`, `CodeRef`, `GapScan`), `stage()` (1: the image's
+  own evidence and direct calls; 2: pointer and code-reference candidates and what they call; 3: gap
+  scan), `confidence()` (`High` for stage 1, `Medium` for stage 2, shared tails and tail targets, `Low`
+  for stage 3 and for call targets whose callers were all cut away), `is_noreturn()`, `thunk_import()` (index into `Image::imports()` when the whole
   function is one jump through an import slot), `is_strong()`, and the flags `has_invalid_code`,
   `has_unknown_flow`, `has_unresolved_jump`, `has_dangling_exit`, `has_unproven_table`, `overlaps_other`.
 - **Graphs.** A function is stored as 16-byte block records and 8-byte call records in the program-wide
@@ -107,8 +109,8 @@ Every entry carries the strongest *evidence* found for it:
 
 | Evidence | Sources | Meaning |
 | --- | --- | --- |
-| `Strong` | image entry points, exports, `Options::extra_entries`, function symbols, import stubs declared by the image, control-flow-guard / function-start tables, ifunc resolvers, **targets of direct calls** | a function start whatever leads to it |
-| `Hinted` | a PE `.pdata` entry or ELF FDE whose frame at its first instruction is that of a function entry; code that two functions were found to share | a function, unless a proven jump table of exactly one function targets it |
+| `Strong` | image entry points, exports, `Options::extra_entries`, the debug information's functions (`Options::debug_entries`), function symbols, import stubs declared by the image, control-flow-guard / function-start tables, ifunc resolvers, **targets of direct calls** | a function start whatever leads to it |
+| `Hinted` | a PE `.pdata` entry or ELF FDE whose frame at its first instruction is that of a function entry; code that two functions were found to share; a *tail target* (*Function boundaries*) | a function, unless a proven jump table of exactly one function targets it |
 | `Weak` | a `.pdata` entry / FDE flagged `FRAME_AT_START` or `CHAINED` by `fd-image`; a symbol named `*.cold` / `*.cold.N` (and any unwind record at its address); pointer, code-reference and gap candidates | a fragment unless the jump structure says otherwise |
 
 `FRAME_AT_START` is the fact that makes fragments recognisable without symbols: an FDE whose first
@@ -118,8 +120,11 @@ only the return address on the stack, so such a range is a part split off a func
 sections: 32 of 33 in `sqlite-gcc-O2`, 3,862 `.pdata` entries in godot). A cold part of a frameless
 function has an ordinary record and is `Hinted`.
 
-Seeding order is entry points, user entries, exports, image stubs, symbols, unwind hints; an entry keeps
-the best source and the strongest evidence it ever got.
+Seeding order is entry points, user entries, exports, image stubs, debug entries, symbols, unwind
+hints; an entry keeps the best source and the strongest evidence it ever got. A PDB's functions
+(procedure records and code publics) are seeds because the code alone misses some of them: with
+them, every function of the PDBs of the six MSVC inputs of the corpus is found at its entry
+(*Measured results*, MSVC).
 
 ### Exploring one function
 
@@ -172,7 +177,10 @@ not allocate (`add rsp, N`, `pop`, `leave` at depth 0) was not entered by a call
 (`StackOp`, `(address, op)` per instruction, about one in thirteen instructions): `push`/`pop`/`pushf`/
 `popf` (their operand size), `sub`/`add rsp, imm`, `lea rsp, [rsp+d]`, `lea rsp, [rbp+d]`/`mov rsp, rbp`
 (the stack pointer from the frame register), `mov rbp, rsp`/`lea rbp, [rsp+d]` (the frame register from
-the stack pointer), `leave`, `enter n, 0`, `pop rbp`. Any other write of `rsp` (`and rsp, -16`,
+the stack pointer), `leave`, `enter n, 0`, `pop rbp`, and MSVC's epilogue of a frame with saved
+vector registers, `lea r11, [rsp+d]` … `mov rsp, r11`: the *scratch* register `r11` is followed
+within one block only (unknown at every block start; a write of it or a call after the `lea` in
+the block is recorded as a clobber). Any other write of `rsp` (`and rsp, -16`,
 `sub rsp, rax` after a stack probe, `pop rsp`, 32-bit forms, `xchg`) makes the depth unknown; any other
 write of `rbp` the frame register unknown. A call does not change the depth (premise P4). Nothing is
 decoded again: the analysis reads the recorded effects.
@@ -216,9 +224,14 @@ loaded from a register plus a displacement (a field of an object, a stack slot) 
 does not hold a code address inside a code or data section (it would be a table of code pointers indexed
 by a pre-scaled register; the ELF header of a PIE, whose bytes at small offsets hold the entry address,
 is no such section); or entry `i` of an array of eight-byte entries whose first eight entries are null or
-entries of functions (not fragments), at least one of them. How a switch whose table is not recognised
-is excluded: a switch target is computed from a table entry (`base + extend(entry)`, an absolute entry
-of a table whose entries are code inside the function), never one of these shapes; a target that is a
+entries of functions (not fragments), at least one of them; what a call on the chain returned in `rax`
+(`GetProcAddress`, a lookup of a handler); or eight bytes loaded from a register (or a loaded value)
+plus an index register scaled by 8 plus a displacement that holds no code address, with nothing on
+the chain bounding the index (an array of function pointers in an object: SDL's
+`cvt->filters[++cvt->filter_index](cvt, format)`, 70 jumps in OpenRCT2). How a switch whose table is
+not recognised is excluded: a switch target is computed from a table entry (`base + extend(entry)`, an absolute entry
+of a table whose entries are code inside the function) with an index bounded before the
+dispatch, never one of these shapes; a target that is a
 sum, an extension, an indexed load of fewer than eight bytes or anything the prover does not model is
 not classified. A jump at a non-zero depth stays `IndirectJump` whatever its shape (switches of
 functions with a frame, and code that jumps with stack arguments in place).
@@ -291,6 +304,21 @@ Applied in this order whenever functions changed, each pass re-exploring only th
    (the bitmap is kept up to date by releasing a function's old blocks); the full rebuild happens only
    when an overlap was found.
 4. **noreturn** (below).
+
+**Tail targets.** A jump (unconditional or conditional, inside the function or into an entry that is
+not `Strong`) taken at depth 0 to an address aligned to 16 bytes right behind `int3` fill
+(`Isa::is_function_fill`; MSVC's linker and LLVM fill the space between functions with it, compilers
+align jump targets inside a function with no-ops if at all) enters that code as a call or tail call
+enters a function. Its target becomes a function of its own (`TailTarget`, `Hinted`; a `Weak` entry
+there, a gap candidate, is raised to `Hinted` so that the fragment rule does not merge it into its one
+jumper), unless the target is a part (the jump structure decided it already), a case of a table of
+the jumper, or a byte of the fill run is an instruction the jumper decodes (gcc's `jne` whose
+displacement is `0xcc` right before an aligned block in godot; V8's `jb ok; int3; int3; ok:` in node).
+This is the function only a tail jump reaches: an MSVC leaf without an unwind record that nothing
+calls and whose address is not taken (`GroundVehicle::DoUpdateSpeed`, jumped to by
+`RoadVehicle::UpdateSpeed` only), and the destructors that unwind funclets jump to (`lea rcx,
+[rdx+38h]; jmp ~_Tidy_guard`), which were blocks of their jumper before. A tail call to a function is
+modelled like any other (the jumper's summary uses the target's).
 
 Before 2, an entry of weak evidence (not `Strong`) inside the extent of a jump table another function
 proves is dropped: it is table bytes (MSVC places tables after the code, and chained records can
@@ -424,7 +452,10 @@ not start with padding, and (image without relocations only) be 16-byte aligned 
 claimed code, `ret`, `int3`, `nop` or a zero byte. It is then followed for up to 2,048 instructions with
 earlier functions as boundaries and rejected at the first undecodable byte, unfollowable transfer or
 instruction that compiled user-mode code does not contain (port I/O, privileged and far-control
-instructions, a zero-byte `add`). Accepted candidates become `Weak` entries (`Pointer` / `CodeRef`) and
+instructions, a zero-byte `add`: `00 xx`, `add [reg], reg8`, except for a candidate behind function
+fill (`Ctx::follows_function_fill`), where only `00 00` is, because real code has it too: libpng's
+`add [rdx], al` made OpenTTD's `png_do_read_intrapixel` a rejected candidate whose `ret` and
+second half became two functions). Accepted candidates become `Weak` entries (`Pointer` / `CodeRef`) and
 the function set is settled again; rounds repeat until nothing is accepted (at most 8).
 
 ### Gap scan (stage 3)
@@ -433,7 +464,9 @@ The executable bytes no function owns, minus data ranges, linker stub sections (
 function ranges and bytes rejected before, are walked gap by gap in parallel, each gap front to back:
 padding (`int3`, zero bytes, `nop` forms, `ud2`, `lea r,[r+0]`) is skipped; the first other byte is a
 candidate, explored in full with earlier functions and the candidates already accepted in this gap as
-boundaries. A clean candidate is accepted (`GapScan`, lowest confidence) unless it directly follows a
+boundaries. A `66 90` at a 16-byte boundary behind `int3` fill of the gap is no padding but the
+first instruction of a function MSVC compiled for hot patching (`Isa::is_hotpatch_nop`; the gap scan
+started `Train::GetNextUnit` two bytes late); pointer candidates that start so are accepted too. A clean candidate is accepted (`GapScan`, lowest confidence) unless it directly follows a
 call proven not to return (unreachable code: counted, not a function). A rejected candidate skips its
 whole first run, because a start at any later instruction of that run reaches the same code. Rounds
 repeat until nothing is accepted.
@@ -575,6 +608,40 @@ function (2,084 of 2,087 in `sqlite-pe-O2.exe`; the other 3 are entry points). I
 3,862 entries whose unwind record has a frame at its start were merged into the one function that jumps
 to them; the rest are jumped to from several functions or not reached.
 
+### MSVC functions against their PDBs
+
+The six executables of `msvc/` ([MSVC-GROUND-TRUTH.md](../MSVC-GROUND-TRUTH.md)) against the
+functions of their PDBs (procedure records and code publics, import thunks left out; read with
+`scripts/msvcpe.py`), `fast-decomp functions` without the PDB (`--no-debug`) and with it.
+*Found*: a function starts at the PDB function's address; *inside*: the address is inside a
+function (by its size) that starts elsewhere; *missed*: neither; *false starts*: functions that
+start inside a PDB function's range (the starts outside every range are import thunks and code
+without debug records: SumatraPDF's dav1d assembly, GZDoom's glslang). Before → after the tail
+targets, the hot-patch starts and the debug seeds:
+
+| Input | PDB functions | Found, no PDB | Inside | Missed | False starts | With the PDB: found | false starts |
+| --- | ---: | --- | --- | --- | --- | --- | --- |
+| OpenTTD | 112,530 | 112,317 → 112,501 | 12 → 10 | 201 → 19 | 45 → 35 | 112,317 → 112,530 | 45 → 25 |
+| OpenRCT2 | 31,096 | 30,955 → 31,076 | 15 → 8 | 126 → 12 | 30 → 29 | 30,955 → 31,096 | 30 → 20 |
+| GZDoom | 20,905 | 20,782 → 20,882 | 7 → 6 | 116 → 17 | 0 → 0 | 20,782 → 20,905 | 0 → 0 |
+| SumatraPDF | 17,039 | 16,992 → 17,005 | 12 → 8 | 35 → 26 | 0 → 0 | 16,992 → 17,039 | 0 → 0 |
+| obs64 | 11,463 | 11,382 → 11,460 | 1 → 0 | 80 → 3 | 3 → 3 | 11,382 → 11,463 | 3 → 3 |
+| obs-browser-page | 3,492 | 3,470 → 3,490 | 1 → 0 | 21 → 2 | 0 → 0 | 3,470 → 3,492 | 0 → 0 |
+
+What the code alone still misses (classified from the bytes before each start): functions that
+are not 16-byte aligned behind `int3` fill (SumatraPDF's `/O1` objects: 16 unaligned behind fill,
+7 behind a `ret`; GZDoom's static concurrency runtime: 7), unwind funclets packed behind `nop`
+padding in `.text$x` (OpenRCT2 8, SumatraPDF 8, GZDoom 3), and a few leaves reached only from code
+that runs on a frame. The false starts that remain (OpenTTD 35 without the PDB: switch cases and
+code after calls behind unresolved or heuristic jumps, found by the gap scan) are those of the
+build before. On the ELF corpus with symbols, and on the mingw/lld PE builds against their PDBs,
+nothing is lost (`sqlite-pe-O2.exe`, `lua-pe-O2.exe`, `m-pe-O2.exe` gain 4, 2, 2 import thunks only
+tail-jumped to, now functions named after their import; godot and node: no change; zig gains 1
+function with a prologue at an aligned address behind fill and no FDE). `bun`, which has almost no
+hints, gains 7,059 tail targets (functions behind Zig's `int3` fill only tail-jumped to; 7,048 of
+the 7,132 new starts aligned; the three sampled by hand are prologues behind fill) and loses 479 starts of the
+gap scan and shared code that were inside them.
+
 ### Indirect jumps
 
 Per binary: tables with a proven bound, tables recovered without one (heuristic, marked), and jumps left
@@ -706,9 +773,17 @@ does not anchor); callee-saved register not proven 286 → 297. Verifier and che
   bound checked on a memory cell while the index sits in a register loaded in another block (SQLite's
   `yy_reduce`, 348 cases, in the `-Os` build), an index bounded by a loop counter (V8), a dispatch block
   with several predecessors each of which checked. The unproven-table heuristic recovers them, marked.
-- **MSVC** (`big/openttd-msvc.exe`, MSVC.md): 3 table-fed jumps stay unresolved and 78 tables
-  heuristic, read by hand there; `mov rsp, r11` (MSVC's epilogue through `r11`) makes the depth
-  unknown; an `int3` after a call of an unproven noreturn callee is not used as evidence.
+- **MSVC** (`big/openttd-msvc.exe`, `msvc/`, MSVC.md): 3 table-fed jumps of OpenTTD stay unresolved
+  and 78 tables heuristic, read by hand there; `mov rsp, r11` is followed only when the `lea r11,
+  [rsp+n]` is in the same block; an `int3` after a call of an unproven noreturn callee is not used
+  as evidence; a tail target must be 16-byte aligned behind `int3` fill (SumatraPDF's `/O1` code
+  is not always 16-byte aligned: 30 of the 34 PDB functions it still misses start unaligned).
+- **Indirect jumps the shapes do not cover** on `msvc/` (MSVC.md): hand-written assembly dispatch
+  (SumatraPDF's dav1d and libjpeg-turbo SIMD code: 168 tables of offsets relative to their own
+  address that start before their first valid entry, 92 `jmp r10` returns through a register set
+  before an internal `call`), a function pointer moved out of a 16-byte structure loaded with SSE
+  (`movups xmm1, [rbx+380h]; psrldq xmm1, 8; movq rax, xmm1; jmp rax`, 2 in OpenRCT2), and
+  `longjmp`.
 - **Unresolved tables hide code.** Blocks reached only through an unresolved jump are not in the graph.
   Inside a known function range they are counted (`bytes_unreached`) and nothing is made of them;
   without ranges (code-only images) the pointer and gap stages make functions of the case blocks.
