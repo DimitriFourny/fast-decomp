@@ -33,7 +33,8 @@ BINARY and PDB must match (GUID and age; checked, exit 2 otherwise). Prints a TS
 record) that make an own object third-party (`\\3rdparty\\`); --own-libs: base names of static
 libraries the program builds from its own source (`libopenrct2`). The corpus README of each input
 gives the values used for it. --summary prints the counts instead (classes, bytes, identical
-code folding, classes with vftables, RTTI, exception model, compiler versions and flags,
+code folding: addresses with several distinct names, the `??_E`/`??_G` deleting destructor alias
+of one class counted once, classes with vftables, RTTI, exception model, compiler versions and flags,
 coverage of prototypes and lines, and fast-decomp's discovery against the PDB with
 --fast-decomp); --json prints the summary as JSON.
 
@@ -90,18 +91,6 @@ def fast_decomp_functions(fd, binary, pdb):
     out = subprocess.run([fd, "functions", binary, "--pdb", pdb, "--json", "--no-project"], capture_output=True,
                          check=True).stdout
     return {int(f["address"], 16): f for f in json.loads(out)}
-
-
-def classes_with_vftables(publics):
-    """Distinct class names of the `??_7...@@6B` vftable publics, and the count of locators (`??_R4`)."""
-    vft = set()
-    col = 0
-    for name, rva, _ in publics:
-        if name.startswith("??_7"):
-            vft.add(name[4:].split("@@6B", 1)[0])
-        elif name.startswith("??_R4"):
-            col += 1
-    return vft, col
 
 
 def tpi_virtual_classes(pdb):
@@ -192,14 +181,56 @@ def summary(pe, pdb, rows, facts, mclass, fd):
     s["functions_by_class"] = dict(sorted(by.items()))
     s["bytes_by_class"] = dict(sorted(size.items()))
     s["kinds"] = dict(collections.Counter(f.kind for f, *_ in rows))
+    # code the PDB has no function record for: objects compiled without debug information keep
+    # only the publics of their external functions, their static functions have no record
+    contrib = sorted((pdb.rva(sec, off), size, mod) for sec, off, size, ch, mod in pdb.dbi()["contributions"]
+                     if ch & 0x20 and size > 0 and pdb.rva(sec, off) is not None)
+    cstarts = [c[0] for c in contrib]
+    covered = [0] * len(contrib)
+    for f, *_ in rows:
+        k = bisect.bisect_right(cstarts, f.rva) - 1
+        if k >= 0 and f.rva < contrib[k][0] + contrib[k][1]:
+            covered[k] += min(f.size, contrib[k][0] + contrib[k][1] - f.rva)
+    unc = collections.Counter()
+    for (rva, size, mod), cov in zip(contrib, covered):
+        if size - cov >= 16:
+            unc[mclass[mod]] += size - cov
+    s["code_without_function_records"] = dict(unc)
+
+    def contrib_class(va):
+        k = bisect.bisect_right(cstarts, va - pe.image_base) - 1
+        if k >= 0 and va - pe.image_base < contrib[k][0] + contrib[k][1]:
+            return mclass[contrib[k][2]]
+        return "outside contributions"
     # identical code folding: several distinct function names at one address
-    folded = [f for f, *_ in rows if max(len(set(f.publics)), len(f.procnames)) > 1]
-    s["icf"] = {"addresses_with_several_names": len(folded),
-                "names_at_them": sum(max(len(set(f.publics)), len(f.procnames)) for f in folded)}
+    # (the vector deleting destructor `??_E` is an alias of the scalar one `??_G` of the same class
+    # when no array delete needs it: one function, not a fold)
+    def names_at(f):
+        return max(len({("??_G" + p[4:]) if p.startswith("??_E") else p for p in f.publics}), len(f.procnames))
+    folded = [f for f, *_ in rows if names_at(f) > 1]
+    s["icf"] = {"addresses_with_several_names": len(folded), "names_at_them": sum(names_at(f) for f in folded),
+                "deleting_destructor_aliases": sum(1 for f, *_ in rows
+                                                   if any(p.startswith("??_E") for p in f.publics)
+                                                   and any(p.startswith("??_G") for p in f.publics))}
     pubs = pdb.publics()
-    vft, col = classes_with_vftables(pubs)
-    s["classes"] = {"vftable_classes": len(vft), "vftable_publics": sum(1 for n, *_ in pubs if n.startswith("??_7")),
-                    "rtti_locators": col, "rtti_type_descriptors": sum(1 for n, *_ in pubs if n.startswith("??_R0")),
+    vt = msvcpe.vftables(pdb)
+    # a vftable with RTTI has a complete object locator pointer in the word before it: a record
+    # {signature 1, offset, cd offset, type descriptor, hierarchy, self} whose self is its own RVA
+    no_rtti = set()
+    locators = set()
+    for rva, cls in vt.items():
+        try:
+            col = msvcpe.u64(pe.read(rva - 8, 8), 0) - pe.image_base
+            rec = pe.read(col, 24) if 0 < col < 1 << 32 else b""
+            if len(rec) == 24 and msvcpe.u32(rec, 0) == 1 and msvcpe.u32(rec, 20) == col:
+                locators.add(col)
+                continue
+        except msvcpe.FormatError:
+            pass
+        no_rtti.add(cls)
+    s["classes"] = {"vftables": len(vt), "vftable_classes": len(set(vt.values())),
+                    "vftable_classes_without_rtti": len(no_rtti),
+                    "rtti_locators": len(locators), "rtti_type_descriptors": sum(1 for n, *_ in pubs if n.startswith("??_R0")),
                     "tpi_classes_with_vfptr": len(tpi_virtual_classes(pdb))}
     names = {n for n, *_ in pubs}
     imports = {n for d in pe.imports().values() for n in d}
@@ -236,6 +267,8 @@ def summary(pe, pdb, rows, facts, mclass, fd):
                             "pdb_found_at_entry": found["entry"], "pdb_inside_another": found["inside"],
                             "pdb_missed": found["missed"],
                             "fd_not_a_pdb_entry": sum(1 for va in fd if va not in pdb_starts),
+                            "fd_not_a_pdb_entry_by_class": dict(collections.Counter(
+                                contrib_class(va) for va in fd if va not in pdb_starts)),
                             "fd_named_from_pdb": sum(1 for e in fd.values() if e.get("source") == "pdb"),
                             "missed_by_class": dict(collections.Counter(r[2] for r in real if r[4] == "missed"))}
     return s

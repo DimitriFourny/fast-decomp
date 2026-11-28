@@ -931,6 +931,43 @@ def line_table(pdb, m, names):
     return out
 
 
+def vftables(pdb):
+    r"""{rva: class name} of every vftable the PDB names: the data symbols `X::\`vftable'` (global
+    ones in the symbol record stream, internal ones in the modules' streams; a secondary table is
+    `X::\`vftable'{for \`B'}`), and the `??_7X@@6B...` publics."""
+    out = {}
+
+    def add(name, seg, off):
+        rva = pdb.rva(seg, off)
+        if rva is None:
+            return
+        if name.startswith("??_7"):
+            out.setdefault(rva, name[4:].split("@@6B", 1)[0])
+        elif "::`vftable'" in name:
+            out[rva] = name.split("::`vftable'", 1)[0]
+
+    d = pdb.dbi()
+    s = pdb.stream(d["symrec_stream"])
+    o = 0
+    while o + 4 <= len(s):
+        ln, kind = u16(s, o), u16(s, o + 2)
+        if ln < 2:
+            break
+        if kind in (0x110C, 0x110D):  # S_LDATA32, S_GDATA32: type, offset, segment, name
+            add(cstr(s, o + 14)[0], u16(s, o + 12), u32(s, o + 8))
+        elif kind == 0x110E:
+            add(cstr(s, o + 14)[0], u16(s, o + 12), u32(s, o + 8))
+        o += 2 + ln
+    for m in d["modules"]:
+        for kind, rec in pdb.module_symbols(m):
+            if kind in (0x110C, 0x110D):
+                try:
+                    add(cstr(rec, 10)[0], u16(rec, 8), u32(rec, 4))
+                except FormatError:
+                    pass
+    return out
+
+
 def is_std_name(name):
     return name.startswith(STD_PREFIXES)
 
