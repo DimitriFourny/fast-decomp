@@ -50,7 +50,11 @@ struct Width {
 
 /// What [`present`] needs to know about the result decision.
 struct OwnResult {
+    /// The printed result register, or the weak candidate a `void` text leaves out: what a
+    /// call's result must reach to count as passed on to this function's callers.
     regs: RegSet,
+    /// The function prints a value.
+    printed: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -183,11 +187,13 @@ pub(crate) fn present(
     record_entry_bits(func, abi, marks, &mut s.entry_bits, false);
 
     direct_uses(func, marks, out, &s.semantic_slots, &mut s.direct);
-    call_results(func, abi, ctx, out, marks, &s.direct);
+    call_results(func, abi, ctx, out, marks, &s.direct, own.printed);
     params(func, cfg, abi, ctx, frame, out, marks, forwarded_params, RegSet::EMPTY, summary.reads, s);
     self_calls(func, abi, frame, &s.call_index, out);
     summary.params = shape_of(abi, out);
-    summary.result = out.result.shape;
+    // The callers see a weak candidate as the value it may be: one that reads the register
+    // prints the call's result, and return demand then prints the value here.
+    summary.result = out.result.candidate.unwrap_or(out.result.shape);
     for call in &out.calls {
         match call.callee {
             CalleeKind::Summary => stats.calls_summary += 1,
@@ -1464,6 +1470,8 @@ fn decide_result(
     let int = abi.int_results.first().copied();
     let vec = abi.vec_results.first().copied();
     let mut shape = ResultShape::default();
+    // The integer result is a constant on some paths and a call's result on others.
+    let mut beside_call = false;
     let mut from_prototype = false;
     if let Some((proto, evidence)) = ctx.own {
         from_prototype = true;
@@ -1521,6 +1529,11 @@ fn decide_result(
                 shape.evidence = Evidence::Likely;
                 shape.forwarded = exits.forwarded.contains(reg);
                 shape.bits = result_bits(func, cfg, ctx, reg, walk);
+                if Some(reg) == int {
+                    let set = set_for_the_caller(func, cfg, abi, reg, marks, walk);
+                    shape.weak = set == SetForCaller::No;
+                    beside_call = set == SetForCaller::BesideCall;
+                }
             }
             None if void(int) && void(vec) => {
                 shape.kind = ResultKind::Void;
@@ -1542,6 +1555,7 @@ fn decide_result(
         }
     }
     let mut by_demand = false;
+    let mut candidate = None;
     if shape.kind == ResultKind::Value && shape.evidence == Evidence::Likely && !from_prototype {
         let demand = ctx.result_demand;
         let (mine, other_reg, other) = if shape.reg.is_some() && shape.reg == vec {
@@ -1549,44 +1563,52 @@ fn decide_result(
         } else {
             (demand.int, vec, demand.vec)
         };
+        // A caller computes with the other result register (stores it, tests it, passes it as
+        // a proven argument), which every exit sets to a value computed for the result, and
+        // none reads the printed one: the other one is the result (`rax` and `xmm0` both
+        // written, the callers read `xmm0`). A use only as a `likely` argument, or of a
+        // register that holds no computation of its own, is no evidence (a leftover passed on).
+        let other_value = other_reg.is_some_and(|r| exits.value_everywhere.contains(r));
+        let other_read = mine == ResultDemand::Unused
+            && other == ResultDemand::UsedProven
+            && other_value
+            && computed_for(func, cfg, other_reg, marks, walk, dead);
         match mine {
-            // Every caller is known and none can read the register: what is left there is not a
-            // result anyone reads (a leftover, or another call's unused result).
-            ResultDemand::Unused => {
-                let other_value = other_reg.is_some_and(|r| exits.value_everywhere.contains(r));
-                match other {
-                    // A caller computes with the other result register (stores it, tests it,
-                    // passes it as a proven argument), which every exit sets to a value computed
-                    // for the result: that one is the result (`rax` and `xmm0` both written, the
-                    // callers read `xmm0`). A use only as a `likely` argument, or of a register
-                    // that holds no computation of its own, is no evidence (a leftover passed on).
-                    ResultDemand::UsedProven
-                        if other_value && computed_for(func, cfg, other_reg, marks, walk, dead) =>
-                    {
-                        let reg = other_reg.unwrap_or(RegId(0));
-                        shape.reg = Some(reg);
-                        shape.forwarded = exits.forwarded.contains(reg);
-                        shape.bits = result_bits(func, cfg, ctx, reg, walk);
-                        by_demand = true;
-                    }
-                    // No caller reads the printed register; the other one is read only as a
-                    // `likely` argument (a guess: a leftover passed on), or is left by some exit.
-                    // A `likely` void still never deletes computation (that check covers both
-                    // registers).
-                    _ if !void_deletes(walk, dead) => {
-                        shape = ResultShape { kind: ResultKind::Void, evidence: Evidence::Likely, ..shape };
-                        by_demand = true;
-                    }
-                    _ => {}
-                }
+            _ if other_read => {
+                let reg = other_reg.unwrap_or(RegId(0));
+                shape.reg = Some(reg);
+                shape.forwarded = exits.forwarded.contains(reg);
+                shape.bits = result_bits(func, cfg, ctx, reg, walk);
+                shape.weak = false;
+                by_demand = true;
             }
             // A caller uses the register after the call (not merely passing it on): the compiled
             // callers expect a value there.
             ResultDemand::UsedProven => {
                 shape.evidence = Evidence::Proven;
+                shape.weak = false;
                 by_demand = true;
             }
-            ResultDemand::Unknown | ResultDemand::Used => {}
+            // A caller may read it (a `likely` argument): the candidate is printed.
+            ResultDemand::Used if shape.weak => by_demand = true,
+            // A weak candidate nobody is known to read: a callee's result or a value the
+            // function uses for something else, left in the register. Compiled code sets a
+            // result for its caller on some path; `void` (`likely`), which still never deletes
+            // computation.
+            // Likewise a constant beside a call's result when every caller is known and none
+            // reads the register (measured: all 86 such functions of three games are `void`).
+            ResultDemand::Unused if beside_call && !void_deletes(walk, dead) => {
+                by_demand = true;
+                shape = ResultShape { kind: ResultKind::Void, evidence: Evidence::Likely, ..shape };
+            }
+            ResultDemand::Unused | ResultDemand::Unknown if shape.weak && !void_deletes(walk, dead) => {
+                by_demand = mine == ResultDemand::Unused;
+                candidate = Some(shape);
+                shape = ResultShape { kind: ResultKind::Void, evidence: Evidence::Likely, weak: false, ..shape };
+            }
+            // A value set for the caller stays the result when no caller reads it (`return 0;`,
+            // a constructor's `this`): the callers' not looking is no evidence against it.
+            _ => {}
         }
     }
     // A likely narrow width (`uint8_t`: `mov al, 1` into a register) never hides what the rest
@@ -1616,13 +1638,123 @@ fn decide_result(
             out.notes.push("both result registers hold a value computed for the result: both are printed");
         }
     }
-    out.result = FuncResult { shape, from_prototype, by_demand, also };
+    let unused_voids = beside_call && shape.kind == ResultKind::Value && shape.evidence == Evidence::Likely;
+    out.result = FuncResult { shape, from_prototype, by_demand, also, candidate, unused_voids };
     let mut regs = RegSet::EMPTY;
+    let printed = shape.kind == ResultKind::Value;
     if let (ResultKind::Value, Some(reg)) = (shape.kind, shape.reg) {
         regs.insert(reg);
     }
+    if let Some(reg) = candidate.and_then(|c| c.reg) {
+        regs.insert(reg);
+    }
     // (`also` is printed, not marked: what it returns proves no parameter.)
-    OwnResult { regs }
+    OwnResult { regs, printed }
+}
+
+/// [`set_for_the_caller`]'s answer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SetForCaller {
+    Yes,
+    /// Only by a constant on one path beside a call's result on another: a value, unless every
+    /// caller is known and none reads the register.
+    BesideCall,
+    No,
+}
+
+/// Whether some returning exit holds in `reg` (the first integer result register, which holds a
+/// value at every returning exit) a value put there for the caller, as far as the code shows:
+///
+/// - the entry value of an integer argument register (`mov rax, rcx`: a constructor's `this`,
+///   the hidden pointer of a result returned through memory, `return dst;`);
+/// - a value nothing else in the function uses (no semantic or `likely` use of it, nor of what
+///   it extends): a load, a computation, a constant, a partial write (`mov al, 1`, `setcc al`)
+///   made for the register alone;
+/// - a constant on one path beside a call's result or another constant on another
+///   (`if (!p) return 0; return f(p);`), or the constant 0 or 1 alone (`return false;`).
+///
+/// What says nothing: a call's result still in the register (`f(); return;` and `return f();`
+/// are the same code), a tail call, a value the function also stores, tests or passes on (a
+/// scratch value left behind), another constant with other uses (MSVC leaves a vtable's address
+/// in `rax` after storing it). Through block parameters (at most 64 values; beyond that the
+/// register counts as set, the rule before this one).
+fn set_for_the_caller(
+    func: &Function,
+    cfg: &Cfg,
+    abi: &AbiDesc,
+    reg: RegId,
+    marks: &Relevance,
+    walk: &mut Walk,
+) -> SetForCaller {
+    use SetForCaller::{No, Yes};
+    walk.visited.clear();
+    walk.stack.clear();
+    let (mut calls, mut small) = (false, true);
+    let mut consts: [Option<u64>; 2] = [None, None];
+    for &block in cfg.rpo() {
+        let Some(term) = func.terminator(block) else { continue };
+        match func.op(term) {
+            Op::Return => walk.stack.extend(snapshot_value(func, term, reg)),
+            Op::TailCall => calls = true,
+            _ => {}
+        }
+    }
+    let used = |v: Inst| marks.marked(v, SEMANTIC) || marks.marked(v, LIKELY);
+    while let Some(top) = walk.stack.pop() {
+        if walk.visited.contains(&top) {
+            continue;
+        }
+        if walk.visited.len() >= 64 {
+            return Yes;
+        }
+        walk.visited.push(top);
+        // Through the extensions a narrower write of the register makes.
+        let mut v = top;
+        let mut unused = !used(v);
+        while matches!(func.op(v), Op::ZExt | Op::SExt | Op::Trunc) {
+            v = func.args(v)[0];
+            unused &= !used(v);
+        }
+        let data = func.inst(v);
+        match data.op {
+            Op::Param => {
+                let Some(block) = func.inst_block(v) else { return Yes };
+                let Some(index) = func.block_params(block).position(|p| p == v) else { return Yes };
+                for (&pred, &edge) in cfg.preds(block).iter().zip(cfg.pred_edges(block)) {
+                    if !cfg.is_reachable(pred) {
+                        continue;
+                    }
+                    match func.edge_args(edge).get(index) {
+                        Some(&arg) => walk.stack.push(arg),
+                        None => return Yes,
+                    }
+                }
+            }
+            Op::EntryReg if data.reg() != reg && abi.int_args.contains(&data.reg()) => return Yes,
+            Op::EntryReg | Op::Undef => {}
+            Op::CallDef => calls = true,
+            Op::Const => {
+                if unused {
+                    return Yes;
+                }
+                let c = func.const_u64(v).unwrap_or(u64::MAX);
+                small &= c <= 1;
+                match consts {
+                    [None, _] => consts[0] = Some(c),
+                    [Some(first), None] if first != c => consts[1] = Some(c),
+                    _ => {}
+                }
+            }
+            _ if unused => return Yes,
+            _ => small = false,
+        }
+    }
+    match consts {
+        [Some(_), Some(_)] => Yes,
+        [Some(_), None] if calls => SetForCaller::BesideCall,
+        [Some(_), None] if small => Yes,
+        _ => No,
+    }
 }
 
 /// Whether, on some path into a returning exit, `reg` holds only what it held anyway: its entry
@@ -1954,6 +2086,7 @@ fn call_results(
     out: &mut Interface,
     marks: &Relevance,
     direct: &[u8],
+    printed: bool,
 ) {
     for call in &mut out.calls {
         let callee = ctx
@@ -1985,7 +2118,8 @@ fn call_results(
             cursor = func.next_inst(inst);
             let reg = func.inst(inst).reg();
             let semantic = marks.marked(inst, SEMANTIC) || marks.marked(inst, LIKELY);
-            let used = semantic || marks.marked(inst, RESULT);
+            // (`RESULT` also marks what reaches a weak candidate a `void` text leaves out.)
+            let used = semantic || (printed && marks.marked(inst, RESULT));
             if semantic {
                 call.semantic.insert(reg);
                 // Proven only when an instruction with an effect uses it directly (or through
@@ -1995,7 +2129,7 @@ fn call_results(
                     call.likely_use.insert(reg);
                 }
             } else if marks.marked(inst, RESULT) {
-                call.forwards_result = true;
+                call.forwards_result = printed;
             }
             // Every possible result register, whatever the callee prints: what a caller may
             // read (return demand).

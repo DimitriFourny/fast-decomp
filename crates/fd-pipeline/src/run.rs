@@ -632,14 +632,19 @@ impl Session {
             // Per function, its demand and whether it has virtual calls' arguments (`None`: not
             // processed again whatever the flow says: no summary or no record).
             let demand_of = |f: usize| -> Option<(Demand, bool)> {
-                // Only "nobody uses it" changes a decision: a caller's use proving a value
-                // was measured 83 % right on sqlite-clang-O2 (leftovers in `rax` merged
-                // across paths), not good enough for "proven".
-                let result = all[f]
-                    .and_then(|r| r.sensitive)
-                    .map(|class| (class, demands[f]))
-                    .filter(|&(class, d)| if class == 0 { d.int } else { d.vec } == ResultDemand::Unused)
-                    .map(|(_, d)| d);
+                // What changes a decision (INTERFACE.md section 5): a caller that reads the
+                // register a weak candidate leaves (the first text printed `void`), or callers
+                // that compute with the other result register and none with the printed one.
+                let result = all[f].and_then(|r| r.sensitive).map(|class| (class, demands[f])).filter(
+                    |&(class, d)| match class {
+                        demand::WEAK_CANDIDATE => {
+                            matches!(d.int, ResultDemand::Used | ResultDemand::UsedProven)
+                        }
+                        demand::UNUSED_VOIDS => d.int == ResultDemand::Unused,
+                        0 => d.int == ResultDemand::Unused && d.vec == ResultDemand::UsedProven,
+                        _ => d.vec == ResultDemand::Unused && d.int == ResultDemand::UsedProven,
+                    },
+                ).map(|(_, d)| d);
                 // Kind demand where the function's own evidence decided nothing.
                 let summary = summaries[f].get().filter(|_| all[f].is_some())?;
                 let kinds = demand::new_kinds(self.abi(), summary, kinds[f]);

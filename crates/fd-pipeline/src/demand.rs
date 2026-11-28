@@ -28,7 +28,8 @@ pub(crate) struct DemandRecord {
     /// Functions whose address the function uses as a value.
     pub(crate) taken: Box<[FuncId]>,
     /// The function's result is a `likely` value (not a prototype's) in the integer (0) or
-    /// vector (1) result register: return demand can change it.
+    /// vector (1) result register, or `void` with a weak candidate in the integer register
+    /// ([`WEAK_CANDIDATE`]): return demand can change it.
     pub(crate) sensitive: Option<u8>,
     /// Per direct call of a callee with a summary that shows something: what the function passes
     /// and how it uses the result (kind demand, TYPES.md section 3a).
@@ -42,6 +43,13 @@ pub(crate) type CallGuess = (FuncId, u16, u16, u16, u8, bool);
 /// use (1 pointer, 2 other, 0 none).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CallKind(FuncId, u16, u16, u8);
+
+/// `DemandRecord::sensitive`: the text prints `void` and leaves out a weak candidate
+/// (`FuncResult::candidate`), which a caller's use of the register makes the result.
+pub(crate) const WEAK_CANDIDATE: u8 = 2;
+/// `DemandRecord::sensitive`: the printed value is `void` when no caller reads the register
+/// (`FuncResult::unused_voids`).
+pub(crate) const UNUSED_VOIDS: u8 = 3;
 
 impl DemandRecord {
     pub(crate) fn new(

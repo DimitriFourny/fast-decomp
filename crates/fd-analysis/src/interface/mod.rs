@@ -143,6 +143,12 @@ pub struct ResultShape {
     /// tail call): a value the callers may not use, the classic false result. Return demand
     /// decides these.
     pub forwarded: bool,
+    /// `Value`, `likely`: the register holds a value at every returning exit, but nothing in
+    /// the function shows that it was put there for the caller (every exit leaves there a
+    /// callee's result or a value the function uses for something else). A candidate only: the
+    /// function prints `void` unless a caller reads the register (INTERFACE.md section 3, "The
+    /// function's result").
+    pub weak: bool,
 }
 
 /// What a caller may assume about one function. `Summary::default()` (not `known`) means nothing:
@@ -519,6 +525,14 @@ pub struct FuncResult {
     /// The other first result register (`xmm0` beside `rax`, or the reverse), printed too: it
     /// holds a value computed for the result (presentation only; the summary's shape names one).
     pub also: Option<RegId>,
+    /// The function prints `void` (`likely`) although `candidate.reg` holds a value at every
+    /// returning exit: a weak candidate ([`ResultShape::weak`]) that no known caller reads.
+    /// Callers see the candidate (`Summary::result`): one that reads the register prints the
+    /// value, and return demand then prints it here too.
+    pub candidate: Option<ResultShape>,
+    /// The printed `likely` value rests on a constant beside a call's result: return demand
+    /// prints `void` when every caller is known and none reads the register.
+    pub unused_voids: bool,
 }
 
 /// Return demand of the ABI's first integer and first vector result register (INTERFACE.md,

@@ -1357,7 +1357,13 @@ impl Worker {
             && shape.evidence == Evidence::Likely
             && !interface.result.from_prototype;
         let vec = shape.reg.is_some() && shape.reg == abi.vec_results.first().copied();
-        self.demand_sensitive = sensitive.then_some(u8::from(vec));
+        self.demand_sensitive = if interface.result.candidate.is_some() {
+            Some(crate::demand::WEAK_CANDIDATE)
+        } else if interface.result.unused_voids {
+            Some(crate::demand::UNUSED_VOIDS)
+        } else {
+            sensitive.then_some(u8::from(vec))
+        };
     }
 
     fn lap(&mut self, clock: &mut Instant, stage: Stage) {
