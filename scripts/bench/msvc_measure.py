@@ -319,12 +319,12 @@ class Truth:
         return out
 
     def method_class(self, va):
-        """The class the PDB gives the function: a member function's class, or the class of a
+        """The class the PDB gives the function: a member function's class (static ones too), or the class of a
         compiler-made member (`X::`scalar deleting destructor'`); None for a free function."""
         f = self.fn[va][0]
         p = self.proto(va)
-        if p and p["member"]:
-            return p["cls"]
+        if p and p["cls"]:
+            return p["cls"]  # a member function, static or not
         if "::`" in f.name and not f.name.startswith("`"):
             return f.name.split("::`", 1)[0]
         return None

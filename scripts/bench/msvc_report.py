@@ -149,9 +149,9 @@ def main():
                        ("ghidra structures", "Ghidra structures named after a PDB type")):
         rows.append([f"{label}: fields; exact / part of a member / wider / no member (beyond the size)", *[
             (lambda f: f"{n(f.get('fields', 0))}; {n(f.get('exact', 0))} / {n(f.get('part of a member', 0))} / {n(f.get('at a member, wider', 0))} / "
-             f"{n(f.get('no member there', 0))} ({n(f.get(BEYOND, 0))})")(R[x]["fields"].get(key, {})) for x in names]])
+             f"{n(f.get('no member there', 0))} ({n(f.get(BEYOND, 0))})" if f else "not written")(R[x]["fields"].get(key, {})) for x in names]])
         rows.append([f"{label}: members of those types covered exactly", *[
-            (lambda f: f"{n(f.get('members covered exactly', 0))} of {n(f.get('members', 0))}")(R[x]["fields"].get(key, {})) for x in names]])
+            (lambda f: f"{n(f.get('members covered exactly', 0))} of {n(f.get('members', 0))}" if f else "not written")(R[x]["fields"].get(key, {})) for x in names]])
     md.append("### Fields\n\n" + table(rows))
     compact["fields"] = {x: R[x]["fields"] for x in names}
 
