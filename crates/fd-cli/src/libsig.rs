@@ -72,11 +72,24 @@ fn parse(argv: &[String]) -> Result<Args, String> {
 }
 
 /// Runs `libsig ...` (`argv` after `libsig`): exit code, or the message of a usage error.
+/// Writes to standard output; a closed pipe (`| head`) ends the program quietly.
+fn print(text: &str) {
+    use std::io::Write as _;
+    let mut stdout = std::io::stdout().lock();
+    if let Err(e) = stdout.write_all(text.as_bytes()).and_then(|_| stdout.flush()) {
+        if e.kind() == std::io::ErrorKind::BrokenPipe {
+            std::process::exit(0);
+        }
+        eprintln!("fast-decomp: cannot write the output: {e}");
+        std::process::exit(1);
+    }
+}
+
 pub fn main(argv: &[String]) -> Result<ExitCode, (String, u8)> {
     let usage = |m: String| (format!("{m}\n\n{USAGE}"), 2u8);
     let Some(sub) = argv.first() else { return Err(usage("libsig: give a subcommand".to_string())) };
     if matches!(sub.as_str(), "--help" | "-h" | "help") || argv.iter().any(|a| a == "--help" || a == "-h") {
-        print!("{USAGE}");
+        print(USAGE);
         return Ok(ExitCode::SUCCESS);
     }
     let args = parse(&argv[1..]).map_err(|m| usage(format!("libsig {sub}: {m}")))?;
@@ -137,13 +150,13 @@ fn build(args: &Args) -> Result<ExitCode, String> {
     };
     let bytes = builder.write();
     std::fs::write(out, &bytes).map_err(|e| format!("{out}: {e}"))?;
-    println!(
-        "{out}: {} library entries, {} own-code entries written ({} entries after merging equal ones, {} bytes)",
+    print(&format!(
+        "{out}: {} library entries, {} own-code entries written ({} entries after merging equal ones, {} bytes)\n",
         stats.library_functions,
         stats.own_entries,
         builder.entries.len(),
         bytes.len()
-    );
+    ));
     Ok(ExitCode::SUCCESS)
 }
 
@@ -161,15 +174,15 @@ fn merge_cmd(args: &Args) -> Result<ExitCode, String> {
     }
     let bytes = builder.write();
     std::fs::write(out, &bytes).map_err(|e| format!("{out}: {e}"))?;
-    println!(
-        "{out}: {} entries read, {} equal ones kept once, {} own-code entries dropped, {} signatures with several names; {} entries, {} bytes",
+    print(&format!(
+        "{out}: {} entries read, {} equal ones kept once, {} own-code entries dropped, {} signatures with several names; {} entries, {} bytes\n",
         stats.read,
         stats.duplicates,
         stats.own_dropped,
         stats.conflicts,
         builder.entries.len(),
         bytes.len()
-    );
+    ));
     Ok(ExitCode::SUCCESS)
 }
 
@@ -201,7 +214,7 @@ fn info(args: &Args) -> Result<ExitCode, String> {
             let _ = writeln!(s, "  origin: {o}");
         }
     }
-    print!("{s}");
+    print(&s);
     Ok(ExitCode::SUCCESS)
 }
 
@@ -223,7 +236,7 @@ fn match_cmd(args: &Args) -> Result<ExitCode, String> {
     let _ = writeln!(s, "{file}: {}", toolset.describe());
     let Some(r) = recognition else {
         let _ = writeln!(s, "no signature file applies");
-        print!("{s}");
+        print(&s);
         return Ok(ExitCode::SUCCESS);
     };
     describe_use(&mut s, &r);
@@ -263,7 +276,7 @@ fn match_cmd(args: &Args) -> Result<ExitCode, String> {
             }
         }
     }
-    print!("{s}");
+    print(&s);
     Ok(ExitCode::SUCCESS)
 }
 

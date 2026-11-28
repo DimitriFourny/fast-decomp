@@ -202,21 +202,35 @@ pub fn run<'k>(
     while round < rules.max_rounds {
         round += 1;
         let mut new = Vec::new();
+        // The call context of every candidate function with callees (0: not known yet).
+        let hashes: Vec<u64> = found
+            .iter()
+            .map(|(i, _)| {
+                let id = FuncId::from_u32(*i);
+                if sigs.callees_of(id).is_empty() { 0 } else { calls_hash_of(sigs, id, &names).unwrap_or(0) }
+            })
+            .collect();
+        // Per group of look-alikes: how many have each call context, how many none known.
+        let mut per_hash: rustc_hash::FxHashMap<(u32, u64), u32> = rustc_hash::FxHashMap::default();
+        let mut unknown = vec![0u32; groups.len()];
+        for (k, &h) in hashes.iter().enumerate() {
+            if groups[group[k] as usize].len() > 1 {
+                if h == 0 {
+                    unknown[group[k] as usize] += 1;
+                } else {
+                    *per_hash.entry((group[k], h)).or_default() += 1;
+                }
+            }
+        }
         for (k, (i, cands)) in found.iter().enumerate() {
-            if decided[k].is_some() {
+            let h = hashes[k];
+            if decided[k].is_some() || h == 0 {
                 continue;
             }
             let id = FuncId::from_u32(*i);
-            if sigs.callees_of(id).is_empty() {
-                continue;
-            }
-            let Some(h) = calls_hash_of(sigs, id, &names) else { continue };
             // Its look-alikes must call other functions, all known.
-            let alike = &groups[group[k] as usize];
-            if alike.len() > 1
-                && !alike.iter().filter(|&&j| j != k).all(|&j| {
-                    calls_hash_of(sigs, FuncId::from_u32(found[j].0), &names).is_some_and(|other| other != h)
-                })
+            if groups[group[k] as usize].len() > 1
+                && (unknown[group[k] as usize] > 0 || per_hash.get(&(group[k], h)).copied() != Some(1))
             {
                 continue;
             }
@@ -258,17 +272,20 @@ pub fn run<'k>(
     for (k, (i, cands)) in found.iter().enumerate() {
         match decided[k] {
             Some(named) => out.named.push(named),
-            None => {
+            // Code that short says too little for a list to help.
+            None if info(*i) >= rules.min_info => {
                 let own = cands.iter().any(|c| c.e.flags & OWN != 0);
                 let mut list: Vec<(u16, u32)> =
                     cands.iter().filter(|c| c.e.flags & OWN == 0).map(|c| (c.file, c.e.name)).collect();
+                list.sort_unstable();
+                list.dedup();
                 list.sort_by(|a, b| files[usize::from(a.0)].name(a.1).cmp(files[usize::from(b.0)].name(b.1)));
                 list.dedup_by(|a, b| files[usize::from(a.0)].name(a.1) == files[usize::from(b.0)].name(b.1));
-                // Code that short says too little for a list to help.
-                if !list.is_empty() && info(*i) >= rules.min_info {
+                if !list.is_empty() {
                     out.ambiguous.push((FuncId::from_u32(*i), list, own));
                 }
             }
+            None => {}
         }
     }
     out

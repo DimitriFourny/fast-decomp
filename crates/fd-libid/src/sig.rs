@@ -81,15 +81,17 @@ const T_UNMAPPED: u8 = 9;
 /// Longest string or data run hashed into the data context.
 const MAX_DATA: usize = 256;
 
-/// Computes the signature of every function of `program` (in parallel on the current pool).
-pub fn compute(image: &Image, program: &Program) -> ProgramSigs {
+/// Computes the signature of every function of `program` whose length `want` accepts (in
+/// parallel on the current pool): a function of a length no file has cannot match, and is
+/// left unsigned (`len` 0) without being decoded.
+pub fn compute(image: &Image, program: &Program, want: &(dyn Fn(u32) -> bool + Sync)) -> ProgramSigs {
     use rayon::prelude::*;
     let n = program.num_functions();
     let per: Vec<(Signature, Vec<u32>)> = (0..n)
         .into_par_iter()
         .map_init(Scratch::default, |scratch, i| {
             let id = FuncId::from_u32(i as u32);
-            let sig = signature(image, program, id, scratch);
+            let sig = signature(image, program, id, want, scratch);
             (sig, scratch.callees.clone())
         })
         .collect();
@@ -111,13 +113,33 @@ pub struct Scratch {
     pub callees: Vec<u32>,
 }
 
-/// The signature of function `id`; its callees are left in `scratch.callees`.
-pub fn signature(image: &Image, program: &Program, id: FuncId, scratch: &mut Scratch) -> Signature {
+/// The signature of function `id` (the default one when `want` refuses its length); its
+/// callees are left in `scratch.callees`.
+pub fn signature(
+    image: &Image,
+    program: &Program,
+    id: FuncId,
+    want: &(dyn Fn(u32) -> bool + Sync),
+    scratch: &mut Scratch,
+) -> Signature {
     let f = program.function(id);
     scratch.blocks.clear();
     scratch.blocks.extend(f.block_ranges().map(|(s, e)| (s.0, e.0)));
     scratch.blocks.sort_unstable();
     scratch.callees.clear();
+    // The bytes the hash would cover: the blocks, overlaps once.
+    let mut len = 0u64;
+    let mut prev_end = 0u64;
+    for &(start, end) in &scratch.blocks {
+        let start = start.max(prev_end);
+        if start < end {
+            len += end - start;
+            prev_end = end;
+        }
+    }
+    if !want(len.min(u64::from(u32::MAX)) as u32) {
+        return Signature::default();
+    }
     let mut code = Hasher::new(SEED_CODE);
     let mut data = Hasher::new(SEED_DATA);
     let mut refs = 0u16;
@@ -138,6 +160,9 @@ pub fn signature(image: &Image, program: &Program, id: FuncId, scratch: &mut Scr
         prev_end = end;
         let Some(bytes) = image.bytes_from(start) else { continue };
         let bytes = &bytes[..bytes.len().min((end - start) as usize)];
+        // The block's relocated slots (absolute addresses), walked with the instructions.
+        let slots = image.pointer_slots_in(start.saturating_sub(7)..end);
+        let mut next_slot = 0usize;
         let mut decoder = Decoder::with_ip(64, bytes, start, DecoderOptions::NONE);
         while decoder.can_decode() {
             let at = decoder.position();
@@ -162,7 +187,12 @@ pub fn signature(image: &Image, program: &Program, id: FuncId, scratch: &mut Scr
                 masked += m;
             }
             // Base relocations inside the instruction (absolute addresses).
-            for slot in image.pointer_slots_in(instr.ip().saturating_sub(7)..instr.ip() + len as u64) {
+            let ip = instr.ip();
+            while slots.get(next_slot).is_some_and(|s| s.slot + 8 <= ip) {
+                next_slot += 1;
+            }
+            let end_ip = ip + len as u64;
+            for slot in slots[next_slot.min(slots.len())..].iter().take_while(|s| s.slot < end_ip) {
                 for k in 0..8u64 {
                     let at = slot.slot.wrapping_add(k).wrapping_sub(instr.ip());
                     if let Some(b) = scratch.masked.get_mut(at as usize) {

@@ -182,8 +182,10 @@ impl std::error::Error for FileError {}
 pub struct SigFile {
     bytes: Cow<'static, [u8]>,
     pub meta: Meta,
+    /// The names and libraries, checked to be UTF-8 once.
+    text: String,
     libraries: Vec<(u32, u32)>,
-    /// Per name, its range in `bytes`.
+    /// Per name, its range in `text`.
     names: Vec<(u32, u32)>,
     entries: Vec<Entry>,
     /// Per value of the top `BUCKET_BITS` bits of `code`, the first entry with it (and one more
@@ -240,18 +242,20 @@ impl SigFile {
         debug_assert_eq!(r.pos, HEADER);
         let meta = r.bytes(meta_len as usize).ok_or(bad("meta"))?;
         let meta = Meta::parse(std::str::from_utf8(meta).map_err(|_| bad("meta is not UTF-8"))?);
+        let mut strings = String::new();
         let mut libraries = Vec::new();
         for _ in 0..n_libs {
             let len = r.u16().ok_or(bad("libraries"))?;
-            let at = r.pos as u32;
             let text = r.bytes(usize::from(len)).ok_or(bad("libraries"))?;
-            std::str::from_utf8(text).map_err(|_| bad("library name is not UTF-8"))?;
-            libraries.push((at, u32::from(len)));
+            let text = std::str::from_utf8(text).map_err(|_| bad("library name is not UTF-8"))?;
+            libraries.push((strings.len() as u32, u32::from(len)));
+            strings.push_str(text);
         }
         let offsets_len = (n_names as usize).checked_add(1).and_then(|n| n.checked_mul(4)).ok_or(bad("names"))?;
         let offsets = r.bytes(offsets_len).ok_or(bad("name offsets"))?;
-        let text_at = r.pos;
         let text = r.bytes(names_len as usize).ok_or(bad("names"))?;
+        let text_at = strings.len() as u32;
+        strings.push_str(std::str::from_utf8(text).map_err(|_| bad("names are not UTF-8"))?);
         let mut names = Vec::with_capacity(n_names as usize);
         let mut prev = 0u32;
         for k in 0..n_names as usize {
@@ -260,8 +264,10 @@ impl SigFile {
             if start != prev || end < start || end as usize > text.len() {
                 return Err(bad("name offsets"));
             }
-            std::str::from_utf8(&text[start as usize..end as usize]).map_err(|_| bad("name is not UTF-8"))?;
-            names.push((text_at as u32 + start, end - start));
+            if !strings.is_char_boundary((text_at + start) as usize) || !strings.is_char_boundary((text_at + end) as usize) {
+                return Err(bad("name offsets"));
+            }
+            names.push((text_at + start, end - start));
             prev = end;
         }
         let total = (n_entries as usize).checked_mul(ENTRY).ok_or(bad("entries"))?;
@@ -287,11 +293,11 @@ impl SigFile {
             return Err(bad("entries not sorted"));
         }
         let buckets = bucket_index(&entries);
-        Ok(SigFile { bytes, meta, libraries, names, entries, buckets })
+        Ok(SigFile { bytes, meta, text: strings, libraries, names, entries, buckets })
     }
 
     fn text(&self, (at, len): (u32, u32)) -> &str {
-        self.bytes.get(at as usize..(at + len) as usize).and_then(|b| std::str::from_utf8(b).ok()).unwrap_or("")
+        self.text.get(at as usize..(at + len) as usize).unwrap_or("")
     }
 
     pub fn name(&self, index: u32) -> &str {
@@ -327,6 +333,14 @@ impl SigFile {
         let start = bucket.partition_point(|e| e.code < code);
         let end = start + bucket[start..].partition_point(|e| e.code == code);
         lo + start..lo + end
+    }
+
+    /// The lengths of the entries' functions, sorted, once each.
+    pub fn lengths(&self) -> Vec<u32> {
+        let mut v: Vec<u32> = self.entries.iter().map(|e| e.len).collect();
+        v.sort_unstable();
+        v.dedup();
+        v
     }
 
     pub fn entry(&self, index: u32) -> Option<&Entry> {

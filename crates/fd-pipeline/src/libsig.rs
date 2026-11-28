@@ -213,7 +213,19 @@ pub(crate) fn recognize(
     if selection.files.is_empty() {
         return None;
     }
-    let sigs = pool.install(|| fd_libid::sig::compute(image, program));
+    // Only functions of a length some selected file has can match: the others are not signed.
+    let mut lengths = vec![false; 0];
+    for &(i, _, _) in &selection.files {
+        for len in found[i].file.lengths() {
+            let len = len as usize;
+            if len >= lengths.len() {
+                lengths.resize(len + 1, false);
+            }
+            lengths[len] = true;
+        }
+    }
+    let want = |len: u32| lengths.get(len as usize).copied().unwrap_or(false);
+    let sigs = pool.install(|| fd_libid::sig::compute(image, program, &want));
     let known = known_name(image, program, debug);
     let (used, matches) = pool.install(|| match_selection(&found, &selection, program, &sigs, &known));
     Some(Recognition { toolset, found, selection, used, matches, time: clock.elapsed(), sigs: keep.then_some(sigs) })
@@ -259,7 +271,7 @@ fn match_selection<'k>(
 
 /// The signatures of the session's functions.
 pub fn signatures(session: &crate::Session) -> ProgramSigs {
-    session.pool().install(|| fd_libid::sig::compute(session.image(), session.program()))
+    session.pool().install(|| fd_libid::sig::compute(session.image(), session.program(), &|_| true))
 }
 
 /// A PDB of the session's image: the GUID must be the CodeView record's, and the age the
