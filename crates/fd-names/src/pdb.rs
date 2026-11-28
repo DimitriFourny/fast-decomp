@@ -36,11 +36,50 @@ impl std::fmt::Display for PdbError {
     }
 }
 
-/// The identity a PE image's CodeView record names.
+/// What identifies a PDB: the GUID and age its information stream holds, and the age of its
+/// DBI stream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PdbIdentity {
     pub guid: [u8; 16],
+    /// The information stream's age. Tools that rewrite a PDB after the link (the symbol
+    /// server's processing, `pdbcopy`) increase it.
     pub age: u32,
+    /// The DBI stream's age (`None` without a DBI stream): the linker writes the age of the
+    /// image's CodeView record here, and rewriting the PDB keeps it.
+    pub dbi_age: Option<u32>,
+}
+
+impl PdbIdentity {
+    /// Whether this PDB is the one a CodeView record names: the same GUID, and the record's
+    /// age equals the DBI stream's (the information stream's when there is no DBI stream).
+    /// That is what Microsoft's debuggers accept: a PDB from the symbol server has a larger
+    /// information-stream age than its image (`vcruntime140.amd64.pdb`: 7 for 1).
+    pub fn matches(&self, guid: &[u8; 16], age: u32) -> bool {
+        self.guid == *guid && self.dbi_age.unwrap_or(self.age) == age
+    }
+}
+
+/// A GUID as Windows writes it, `8D2E8E50-715B-4CD5-9013-5D99E9EB7109`, from its 16 bytes in
+/// file order (a CodeView record, a PDB information stream): the first three fields are
+/// little-endian.
+pub fn guid_text(guid: &[u8; 16]) -> String {
+    use std::fmt::Write as _;
+    let g = guid;
+    let mut out = String::with_capacity(36);
+    let _ = write!(
+        out,
+        "{:08X}-{:04X}-{:04X}-",
+        u32::from_le_bytes([g[0], g[1], g[2], g[3]]),
+        u16::from_le_bytes([g[4], g[5]]),
+        u16::from_le_bytes([g[6], g[7]])
+    );
+    for (i, b) in g[8..].iter().enumerate() {
+        if i == 2 {
+            out.push('-');
+        }
+        let _ = write!(out, "{b:02X}");
+    }
+    out
 }
 
 struct Reader<'a> {
@@ -217,13 +256,17 @@ impl<'a> Msf<'a> {
     }
 }
 
-/// The GUID and age of a PDB (its information stream).
+/// The GUID and ages of a PDB.
 pub fn identity(data: &[u8]) -> Result<PdbIdentity, PdbError> {
     let msf = Msf::open(data)?;
-    read_identity(&msf)
+    let (guid, age) = read_info(&msf)?;
+    // The DBI header: signature, version, age.
+    let dbi_age = msf.stream(3).and_then(|dbi| Reader::at(&dbi, 8).u32());
+    Ok(PdbIdentity { guid, age, dbi_age })
 }
 
-fn read_identity(msf: &Msf<'_>) -> Result<PdbIdentity, PdbError> {
+/// The GUID and age of the information stream.
+fn read_info(msf: &Msf<'_>) -> Result<([u8; 16], u32), PdbError> {
     let info = msf.stream(1).ok_or(PdbError::Malformed("no information stream"))?;
     let mut r = Reader::new(&info);
     let bad = PdbError::Malformed("information stream");
@@ -231,7 +274,7 @@ fn read_identity(msf: &Msf<'_>) -> Result<PdbIdentity, PdbError> {
     let _signature = r.u32().ok_or(bad.clone())?;
     let age = r.u32().ok_or(bad.clone())?;
     let guid: [u8; 16] = r.bytes(16).and_then(|b| b.try_into().ok()).ok_or(bad)?;
-    Ok(PdbIdentity { guid, age })
+    Ok((guid, age))
 }
 
 // Symbol record kinds.
@@ -517,13 +560,14 @@ pub fn read(
     section_rvas: &[u64],
 ) -> Result<(PdbIdentity, DebugInfo), PdbError> {
     let msf = Msf::open(data)?;
-    let identity = read_identity(&msf)?;
+    let (guid, age) = read_info(&msf)?;
     let dbi = msf.stream(3).ok_or(PdbError::Malformed("no DBI stream"))?;
     let mut r = Reader::new(&dbi);
     let bad = PdbError::Malformed("DBI header");
     let _signature = r.u32().ok_or(bad.clone())?;
     let _version = r.u32().ok_or(bad.clone())?;
-    let _age = r.u32().ok_or(bad.clone())?;
+    let dbi_age = r.u32().ok_or(bad.clone())?;
+    let identity = PdbIdentity { guid, age, dbi_age: Some(dbi_age) };
     let _globals = r.u16().ok_or(bad.clone())?;
     let _build = r.u16().ok_or(bad.clone())?;
     let _publics = r.u16().ok_or(bad.clone())?;

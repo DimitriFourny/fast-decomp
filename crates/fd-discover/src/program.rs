@@ -23,6 +23,9 @@ pub enum Source {
     EntryPoint,
     /// An address given in `Options::extra_entries`.
     User,
+    /// A function of the image's debug information (`Options::debug_entries`: PDB procedures
+    /// and code publics, DWARF subprograms).
+    Debug,
     Export,
     /// A function symbol.
     Symbol,
@@ -33,6 +36,9 @@ pub enum Source {
     ImportStub,
     /// The target of a direct call.
     CallTarget,
+    /// The target of a jump that leaves with the stack at the jumper's entry depth, at an
+    /// aligned address behind the int3 fill between functions. Heuristic.
+    TailTarget,
     /// Code reached by jumps from two or more functions.
     SharedTail,
     /// An address stored in data (a relocated pointer, or an aligned word of an image without
@@ -45,14 +51,16 @@ pub enum Source {
 }
 
 impl Source {
-    pub const ALL: [Source; 11] = [
+    pub const ALL: [Source; 13] = [
         Source::EntryPoint,
         Source::User,
+        Source::Debug,
         Source::Export,
         Source::Symbol,
         Source::UnwindHint,
         Source::ImportStub,
         Source::CallTarget,
+        Source::TailTarget,
         Source::SharedTail,
         Source::Pointer,
         Source::CodeRef,
@@ -63,11 +71,13 @@ impl Source {
         match self {
             Source::EntryPoint => "entry-point",
             Source::User => "user",
+            Source::Debug => "debug-info",
             Source::Export => "export",
             Source::Symbol => "symbol",
             Source::UnwindHint => "unwind-hint",
             Source::ImportStub => "import-stub",
             Source::CallTarget => "call-target",
+            Source::TailTarget => "tail-target",
             Source::SharedTail => "shared-tail",
             Source::Pointer => "pointer",
             Source::CodeRef => "code-ref",
@@ -145,7 +155,7 @@ pub(crate) struct FuncRec {
 pub struct Stats {
     pub functions: usize,
     /// Functions per [`Source`], indexed by `Source as usize`.
-    pub by_source: [usize; 11],
+    pub by_source: [usize; Source::ALL.len()],
     pub noreturn_functions: usize,
     pub import_thunks: usize,
     pub blocks: u64,
@@ -470,7 +480,7 @@ impl<'p> Function<'p> {
         let rec = self.rec();
         if rec.stage >= 3 || rec.flags & fflag::ORPHAN != 0 {
             Confidence::Low
-        } else if rec.stage == 2 || matches!(rec.source, Source::SharedTail) {
+        } else if rec.stage == 2 || matches!(rec.source, Source::SharedTail | Source::TailTarget) {
             Confidence::Medium
         } else {
             Confidence::High

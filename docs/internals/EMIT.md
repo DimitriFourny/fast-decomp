@@ -482,7 +482,9 @@ C passes it. Stores and addresses inside a parameter go through its address (`a8
 whole store, `*(uint8_t *)((uint8_t *)&a8 + 1) = v`, `bump(&a7)`). An access the parameters
 cannot express (a store that spans two of them, a load that reaches past the last one: `bun`'s
 16-byte copies) leaves the parameters it touches as plain frame locations in the caller's frame
-(`stack_arg_<n>`, accessed as memory): the signature still declares them, unused. Until this rule a parameter
+(`stack_arg_<n>`, accessed as memory): the signature still declares them, unused. That is
+decided to a fixpoint: a parameter left as a frame location can leave another access reaching
+past the parameters that remain. Until this rule a parameter
 narrower than its word was declared `uint64_t a8` while a byte read made its object a byte array,
 printed `*(uint8_t *)a8`: a load through the parameter's value (46 parameters in 24 functions of
 a stripped `sqlite-gcc-O2` export, 157 in 101 of `sqlite-pe-O2.exe`, 35 in 25 of
@@ -521,7 +523,13 @@ a stripped `sqlite-gcc-O2` export, 157 in 101 of `sqlite-pe-O2.exe`, 35 in 25 of
   differently: every load and store whose address is a frame address stays inside the object
   that holds its first byte, and a stack parameter's object is a scalar of a C integer size.
   (The old stack parameter printing failed it; the AST itself was right, the printer read the
-  object as an array.)
+  object as an array.) It is a walk over the tree, so the pipeline runs it on **every** text it
+  prints, not only in verify mode: a text that fails it is reported as an internal error
+  (`emit: frame: …`), like a pointer sum on a pointer that is not to bytes. Found by it under
+  `selfcheck`: dav1d's assembly in SumatraPDF, where the stack parameters were decided in one
+  pass, so a 16-byte load the first three covered kept the first as a parameter after a store
+  across the other two had made those frame locations (`*(uint128_u *)((uint8_t *)&a5 + 3)`, a
+  read past an 8-byte parameter); the decision is now repeated until nothing changes.
 - **Likely facts (`check_likely`, part of `AstChecker::check`).** A `likely` fact may change names,
   types and the shape of a declaration, never the computation the text shows. The function is
   classified twice: with its facts, and with the `likely` ones taken back (a `likely` result,

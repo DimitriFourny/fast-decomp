@@ -67,9 +67,15 @@ fn msf(streams: &[Vec<u8>]) -> Vec<u8> {
     out
 }
 
-/// A PDB naming `add(int a, char *s)` at `.text+0x10` and two data objects.
+/// A PDB naming `add(int a, char *s)` at `.text+0x10` and two data objects, with age 3 in
+/// both the information and the DBI stream.
 fn sample_pdb() -> Vec<u8> {
-    let mut info = u32s(&[20000404, 0x5f5e_1000, 3]);
+    sample_pdb_aged(3)
+}
+
+/// The sample with the information stream's age `info_age` (the DBI stream's stays 3).
+fn sample_pdb_aged(info_age: u32) -> Vec<u8> {
+    let mut info = u32s(&[20000404, 0x5f5e_1000, info_age]);
     info.extend_from_slice(&GUID);
 
     let mut types = record(0x1201, &u32s(&[2, 0x0074, 0x0670]));
@@ -162,7 +168,7 @@ fn sample_pdb() -> Vec<u8> {
 #[test]
 fn reads_names_parameters_and_identity() {
     let data = sample_pdb();
-    assert_eq!(pdb::identity(&data), Ok(pdb::PdbIdentity { guid: GUID, age: 3 }));
+    assert_eq!(pdb::identity(&data), Ok(pdb::PdbIdentity { guid: GUID, age: 3, dbi_age: Some(3) }));
     let (id, info) = pdb::read(&data, BASE, &[]).expect("the sample is a PDB");
     assert_eq!(id.age, 3);
     assert_eq!(info.functions.len(), 1, "{:?}", info.functions);
@@ -177,6 +183,31 @@ fn reads_names_parameters_and_identity() {
     assert_eq!(got, [("a", "int", ParamClass::Int), ("s", "char*", ParamClass::Int)]);
     let data: Vec<(u64, &str)> = info.data.iter().map(|d| (d.va, d.name.as_str())).collect();
     assert_eq!(data, [(BASE + 0x3008, "counter"), (BASE + 0x3010, "table")]);
+}
+
+/// A PDB rewritten after the link (Microsoft's symbol server: `vcruntime140.amd64.pdb` has
+/// information-stream age 7, DBI age 1, for an image whose record says 1) matches by the DBI
+/// stream's age, as the debuggers match it.
+#[test]
+fn the_dbi_age_decides_the_match() {
+    let id = pdb::identity(&sample_pdb_aged(7)).expect("a PDB");
+    assert_eq!(id, pdb::PdbIdentity { guid: GUID, age: 7, dbi_age: Some(3) });
+    assert!(id.matches(&GUID, 3));
+    assert!(!id.matches(&GUID, 7), "the information stream's age is not the image's");
+    let mut other = GUID;
+    other[0] ^= 1;
+    assert!(!id.matches(&other, 3));
+    let (read_id, _) = pdb::read(&sample_pdb_aged(7), BASE, &[]).expect("a PDB");
+    assert_eq!(read_id, id);
+}
+
+/// The GUID as Windows and symbol servers write it: the first three fields little-endian
+/// (`info` printed the bytes in file order before).
+#[test]
+fn guid_text_is_the_windows_form() {
+    let bytes =
+        [0x50, 0x8e, 0x2e, 0x8d, 0x5b, 0x71, 0xd5, 0x4c, 0x90, 0x13, 0x5d, 0x99, 0xe9, 0xeb, 0x71, 0x09];
+    assert_eq!(pdb::guid_text(&bytes), "8D2E8E50-715B-4CD5-9013-5D99E9EB7109");
 }
 
 #[test]

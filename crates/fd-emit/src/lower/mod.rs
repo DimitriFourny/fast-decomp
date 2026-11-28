@@ -179,6 +179,8 @@ pub struct LowerScratch {
     /// The incoming stack parameters, by offset: each is one C variable (`uint8_t a8`), never
     /// part of another object (`ParamSlot`).
     pub(crate) param_slots: Vec<ParamSlot>,
+    /// The frame accesses that touch stack parameter words: start, end, whether a store.
+    pub(crate) param_accesses: Vec<(i64, i64, bool)>,
     pub(crate) var_votes: Vec<u8>,
     /// Per variable: how many more conversions `void *` would print than an integer type.
     pub(crate) pointer_votes: Vec<i32>,
@@ -399,33 +401,7 @@ impl Lower<'_, '_> {
         t.param_slots.sort_unstable_by_key(|slot| slot.offset);
         // Two facts at one offset, or overlapping words: only the first names the location.
         t.param_slots.dedup_by(|b, a| b.offset < a.offset + word);
-        for block in func.blocks() {
-            for inst in func.block_insts(block) {
-                let (addr, ty) = match func.op(inst) {
-                    Op::Load => (func.args(inst)[0], func.ty(inst)),
-                    Op::Store => (func.args(inst)[0], func.ty(func.args(inst)[1])),
-                    _ => continue,
-                };
-                let (Some(start), Some(bytes)) = (frame_offset(func, self.abi, addr, 3), ty.bytes()) else {
-                    continue;
-                };
-                let end = start.saturating_add(i64::from(bytes));
-                for slot in t.param_slots.iter_mut() {
-                    if start < slot.offset + word && end > slot.offset {
-                        let extent = (end.min(slot.offset + word) - slot.offset) as u32;
-                        slot.size = slot.size.max(extent);
-                    }
-                }
-            }
-        }
-        for slot in t.param_slots.iter_mut() {
-            slot.size = slot.size.next_power_of_two().min(word as u32);
-        }
-        // An access the parameters cannot express (a store that spans two of them, a load that
-        // reaches past them) leaves the parameters it touches as plain frame locations in the
-        // caller's frame (`stack_arg_<n>`): the signature still declares them, the text reads and
-        // writes the memory there.
-        let slots = &mut t.param_slots;
+        t.param_accesses.clear();
         for block in func.blocks() {
             for inst in func.block_insts(block) {
                 let (addr, ty, store) = match func.op(inst) {
@@ -437,23 +413,53 @@ impl Lower<'_, '_> {
                     continue;
                 };
                 let end = start.saturating_add(i64::from(bytes));
+                let mut touches = false;
+                for slot in t.param_slots.iter_mut() {
+                    if start < slot.offset + word && end > slot.offset {
+                        let extent = (end.min(slot.offset + word) - slot.offset) as u32;
+                        slot.size = slot.size.max(extent);
+                        touches = true;
+                    }
+                }
+                if touches {
+                    t.param_accesses.push((start, end, store));
+                }
+            }
+        }
+        for slot in t.param_slots.iter_mut() {
+            slot.size = slot.size.next_power_of_two().min(word as u32);
+        }
+        // An access the parameters cannot express (a store that spans two of them, a load that
+        // reaches past them) leaves the parameters it touches as plain frame locations in the
+        // caller's frame (`stack_arg_<n>`): the signature still declares them, the text reads and
+        // writes the memory there. Repeated until nothing changes: a parameter left as a frame
+        // location can leave an access that was covered before reaching past the others
+        // (dav1d's 16-byte load at +0x2b, covered by three parameters until a store across the
+        // last two made them frame locations).
+        let slots = &mut t.param_slots;
+        loop {
+            let count = slots.len();
+            for &(start, end, store) in &t.param_accesses {
                 let touched = |slot: &ParamSlot| start < slot.offset + word && end > slot.offset;
                 if !slots.iter().any(touched) {
                     continue;
                 }
                 // Covered, without a gap, by the slots it touches; a store by one.
                 let mut at = start;
-                let mut count = 0;
+                let mut covering = 0;
                 for slot in slots.iter().filter(|slot| touched(slot)) {
                     if slot.offset > at || at >= slot.offset + i64::from(slot.size) {
                         break;
                     }
                     at = slot.offset + i64::from(slot.size);
-                    count += 1;
+                    covering += 1;
                 }
-                if at < end || (store && count > 1) {
+                if at < end || (store && covering > 1) {
                     slots.retain(|slot| !touched(slot));
                 }
+            }
+            if slots.len() == count {
+                break;
             }
         }
     }

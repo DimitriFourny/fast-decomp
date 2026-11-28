@@ -38,6 +38,9 @@ pub struct Options<'a> {
     pub noreturn_symbol: Option<&'a (dyn Fn(&str) -> bool + Sync)>,
     /// Addresses the caller knows to be function starts.
     pub extra_entries: &'a [u64],
+    /// The function addresses of the image's debug information (a matching PDB, DWARF): seeds
+    /// as strong as symbols, used with the other hints (`use_hints`).
+    pub debug_entries: &'a [u64],
     /// Use function symbols and unwind / function-start records as seeds. Without them only
     /// entry points, exports, import stubs and `extra_entries` seed discovery (the "code only"
     /// path every image without such records takes anyway).
@@ -60,6 +63,7 @@ impl Default for Options<'_> {
             noreturn_import: &default_noreturn_import,
             noreturn_symbol: None,
             extra_entries: &[],
+            debug_entries: &[],
             use_hints: true,
             unproven_tables: true,
             pointer_scan: true,

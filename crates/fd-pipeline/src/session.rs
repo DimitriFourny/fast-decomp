@@ -254,8 +254,16 @@ impl Session {
             Some(library) => library.is_noreturn(name, lib),
             None => fd_discover::default_noreturn_import(name, lib),
         };
-        let discover_options =
-            fd_discover::Options { noreturn_import: &noreturn, ..fd_discover::Options::default() };
+        // The debug information's functions start functions (a PDB names the ones discovery
+        // cannot find from the code: leaves reached only by a tail jump, starts behind a
+        // hot-patch `nop`).
+        let debug_entries: Vec<u64> =
+            debug.info.as_ref().map_or_else(Vec::new, |info| info.functions.iter().map(|f| f.va).collect());
+        let discover_options = fd_discover::Options {
+            noreturn_import: &noreturn,
+            debug_entries: &debug_entries,
+            ..fd_discover::Options::default()
+        };
         let program =
             pool.install(|| fd_discover::discover(&image, &discover_options)).map_err(Error::Discover)?;
         let analysis = AnalysisFacts::new(&image, &program);

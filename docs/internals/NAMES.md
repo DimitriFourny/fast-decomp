@@ -196,10 +196,17 @@ is code inlined into it). A table name is the name a script calls the function b
 
 **PDB** (`pdb.rs`, own reader): the PE's CodeView record names the PDB (path, GUID, age). It is
 looked for at the path the linker wrote when absolute, then by its file name next to the image;
-`--pdb PATH` (`Options::pdb`) names it explicitly. The GUID and age of the PDB's information stream
-must equal the record's: an explicit PDB that does not match is an error (the session does not
-open), one found by itself is reported (`fast-decomp: FILE: … does not match the image: …: not
-used`) and ignored; an image without a record cannot be checked and refuses `--pdb`. Read: the MSF
+`--pdb PATH` (`Options::pdb`) names it explicitly. The PDB matches when its GUID (information
+stream) equals the record's and so does the age of its DBI stream (`PdbIdentity::matches`), as
+Microsoft's debuggers match: the linker writes the record's age into both the information and
+the DBI stream, and tools that rewrite a PDB after the link increase only the former (the
+symbol server's `vcruntime140.amd64.pdb` has information-stream age 7 and DBI age 1 for an
+image whose record says 1); without a DBI stream the information stream's age is compared. An
+explicit PDB that does not match is an error (the session does not open), one found by itself
+is reported (`fast-decomp: FILE: … does not match the image: …: not used`) and ignored; an
+image without a record cannot be checked and refuses `--pdb`. GUIDs print as Windows writes
+them (`8D2E8E50-715B-4CD5-9013-5D99E9EB7109`, `pdb::guid_text`: the first three fields are
+little-endian in the file). Read: the MSF
 directory, the information stream, the DBI header and module list, the section headers stream
 (section number and offset to address; without it, the image's sections), the symbol record stream
 (`S_PUB32` functions and data, `S_GDATA32`/`S_LDATA32`), each module's `S_GPROC32`/`S_LPROC32`

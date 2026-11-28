@@ -1164,6 +1164,35 @@ uint64_t sub_1000(int32_t a1, uint64_t a2, ...)
     );
 }
 
+/// A load that the three stack parameters it touches cover, and later a store across the last
+/// two: the store makes those two frame locations, and then the load reaches past the first, so
+/// it becomes one too. dav1d's hand-written AVX2 code in SumatraPDF (`vinserti128 ymm2, ymm2,
+/// [rsp+2Bh], 1` before `vmovdqa [rsp+30h], xmm0`) printed `*(uint128_u *)((uint8_t *)&a5 + 3)`,
+/// a 16-byte read of an 8-byte parameter, when the parameters were decided in one pass.
+#[test]
+fn stack_parameters_left_as_frame_locations_to_a_fixpoint() {
+    const IR: &str = "func @0x2100 isa=test form=ssa {
+         b0:
+           v0:64 = entryreg sp
+           v1:64 = const 11
+           v2:64 = add v0, v1
+           v3:128 = load v2
+           v4:64 = const 16
+           v5:64 = add v0, v4
+           store v5, v3
+           v6:64 = trunc v3
+           v7:64 = const 8
+           v8:64 = add v0, v7
+           return [r0=v6, sp=v8]
+         }";
+    let param = |offset| ParamFact { loc: ParamLoc::Stack(offset), ty: None, name: None, likely: false };
+    let params = [param(8), param(16), param(24)];
+    let facts = Facts { params: Some(&params), ..Facts::default() };
+    let text = support::emit_with(IR, &facts, &fd_emit::NoNames, EmitOptions::default());
+    assert!(text.contains("stack_arg_"), "\n--- got:\n{text}");
+    assert!(!text.contains("&a1"), "\n--- got:\n{text}");
+}
+
 /// MSVC's `mov dl, 1` after a call that left something in the register: the callee reads only the
 /// low byte (`CallFact::narrow`), so the argument is that byte; a result written as a byte
 /// (`mov al, 1`) of an 8-bit result fact returns the byte; a variable read only through its low

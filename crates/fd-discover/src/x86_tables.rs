@@ -110,6 +110,8 @@ struct Machine<'f> {
     info: InstructionInfoFactory,
     reg_facts: &'f dyn Fn(u8) -> RegFact,
     win64: bool,
+    /// What calls on the chain returned in `rax` (code pointers a switch never jumps through).
+    returned: Vec<V>,
 }
 
 const NO_VALUE: V = V::MAX;
@@ -582,6 +584,7 @@ impl Machine<'_> {
                     self.kill(number);
                 }
             }
+            self.returned.push(self.regs[0]);
             self.slots.clear();
             self.flags = None;
             return;
@@ -693,10 +696,19 @@ impl Machine<'_> {
     ///   pointers indexed by a pre-scaled register);
     /// - entry `i` of an array of eight-byte entries whose first entries are null or entries
     ///   of functions, at least one of them: an array of function pointers (the targets of a
-    ///   switch or a computed goto are inside the function).
+    ///   switch or a computed goto are inside the function);
+    /// - what a call on the chain returned (`GetProcAddress`, a lookup of a handler);
+    /// - eight bytes loaded from a register plus an index register scaled by 8 plus a
+    ///   displacement that holds no code address, where nothing on the chain bounds the index:
+    ///   entry `i` of an array of function pointers in an object (SDL's
+    ///   `cvt->filters[++cvt->filter_index](cvt, format)`). A switch's index is bounded before
+    ///   its dispatch.
     fn pointer_shape(&self, image: &Image, v: V, check: &dyn TargetCheck) -> bool {
         if self.initial.contains(&v) {
             return v != self.initial[4];
+        }
+        if self.returned.contains(&v) {
+            return true;
         }
         let Node::Load { addr, size: 8, .. } = self.node(v) else { return false };
         if let Some(load) = self.table_load(v) {
@@ -715,12 +727,23 @@ impl Machine<'_> {
             Some(a) if a.len == 0 => image.mapping_at(a.c).is_some(),
             Some(a) if a.len == 1 => {
                 let (base, shift) = a.terms()[0];
-                shift == 0
-                    && matches!(self.node(base), Node::Sym(_) | Node::Load { .. })
-                    && !may_hold_code_pointers(image, a.c)
+                shift == 0 && self.object_base(base) && !may_hold_code_pointers(image, a.c)
+            }
+            Some(a) if a.len == 2 => {
+                let ((base, _), (index, _)) = match a.terms() {
+                    &[x @ (_, 0), y @ (_, 3)] | &[y @ (_, 3), x @ (_, 0)] => (x, y),
+                    _ => return false,
+                };
+                self.object_base(base) && self.bound(index).is_none() && !may_hold_code_pointers(image, a.c)
             }
             _ => false,
         }
+    }
+
+    /// Whether `v` may be the address of an object (or of a stack slot): a register's value at
+    /// the chain start or a loaded value.
+    fn object_base(&self, v: V) -> bool {
+        matches!(self.node(v), Node::Sym(_) | Node::Load { .. })
     }
 
     /// Whether a load of an entry of a table at a constant, mapped address feeds `v`.
@@ -849,6 +872,7 @@ pub(crate) fn resolve<'a>(
         info: InstructionInfoFactory::new(),
         reg_facts: facts,
         win64: image.abi() == Abi::Win64,
+        returned: Vec::new(),
     };
     let mut instr = Instruction::default();
     let mut target = None;
