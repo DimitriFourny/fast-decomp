@@ -57,10 +57,11 @@ pub(crate) trait Cursor {
     /// contain (port I/O, privileged and far-control instructions, a zero-byte `add`). Used only
     /// to reject low-confidence function candidates.
     fn suspicious(&self) -> bool;
-    /// What the instruction just decoded does to the stack pointer and the frame register;
-    /// `None` when it changes neither. Calls are `None` (premise P4: a call returns with the
-    /// stack pointer where it was).
-    fn stack_op(&self) -> Option<StackOp>;
+    /// What the instruction just decoded does to the stack pointer, the frame register and the
+    /// epilogue's scratch register; `None` when it changes none of them. Calls are `None`
+    /// (premise P4: a call returns with the stack pointer where it was) unless they clobber the
+    /// scratch register set earlier in the straight-line decode since the last `seek`.
+    fn stack_op(&mut self) -> Option<StackOp>;
 }
 
 /// The effect of one instruction on the stack pointer and the frame register (x86: `rbp`), for
@@ -84,6 +85,14 @@ pub(crate) enum StackOp {
     Enter(i32),
     /// The frame register gets a value the analysis does not follow.
     ClobberFrame,
+    /// Scratch register := stack pointer + `n` (x86: `lea r11, [rsp+n]`, which MSVC's epilogue
+    /// restores the stack pointer from). The analysis follows the scratch register within a
+    /// block only: it is unknown at every block start.
+    SetScratch(i32),
+    /// Stack pointer := scratch register (`mov rsp, r11`).
+    FromScratch,
+    /// The scratch register gets another value (any write of it, a call).
+    ClobberScratch,
     /// The stack pointer gets a value the analysis does not follow.
     Lost,
     /// Not an instruction: the unwind tables say that the stack has grown by `n` bytes when

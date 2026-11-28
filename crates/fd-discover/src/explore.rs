@@ -431,7 +431,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
             self.starts.set(ip);
             self.insns += 1;
             last = ip;
-            let cursor = &self.cursors[range_index];
+            let cursor = &mut self.cursors[range_index];
             if let Some(rva) = cursor.address_operand(ctx.absolute).and_then(|va| ctx.space.code_rva(va)) {
                 self.refs.push(rva);
             }

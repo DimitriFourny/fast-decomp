@@ -19,6 +19,9 @@ pub(crate) struct X86Cursor<'a> {
     decoder: Decoder<'a>,
     va: u64,
     instr: Instruction,
+    /// `lea r11, [rsp+n]` was decoded since the last `seek` and `r11` not written since: its
+    /// writes are `StackOp::ClobberScratch`.
+    scratch: bool,
 }
 
 impl Cursor for X86Cursor<'_> {
@@ -28,6 +31,7 @@ impl Cursor for X86Cursor<'_> {
         if self.decoder.set_position(offset).is_ok() {
             self.decoder.set_ip(self.va.wrapping_add(offset as u64));
         }
+        self.scratch = false;
     }
 
     #[inline]
@@ -122,8 +126,48 @@ impl Cursor for X86Cursor<'_> {
     }
 
     #[inline]
-    fn stack_op(&self) -> Option<StackOp> {
-        stack_op(&self.instr)
+    fn stack_op(&mut self) -> Option<StackOp> {
+        let instr = &self.instr;
+        let names_r11 = |i: u32| instr.op_kind(i) == OpKind::Register && instr.op_register(i).full_register() == Register::R11;
+        if names_r11(0) && !matches!(instr.mnemonic(), Mnemonic::Push | Mnemonic::Cmp | Mnemonic::Test | Mnemonic::Bt)
+        {
+            // MSVC's epilogue of a frame with saved vector registers: `lea r11, [rsp+n]`, the
+            // restores through `r11`, `mov rsp, r11`.
+            if instr.mnemonic() == Mnemonic::Lea
+                && instr.op0_register() == Register::R11
+                && instr.memory_base() == Register::RSP
+                && instr.memory_index() == Register::None
+                && let Ok(n) = i32::try_from(instr.memory_displacement64() as i64)
+            {
+                self.scratch = true;
+                return Some(StackOp::SetScratch(n));
+            }
+            if std::mem::take(&mut self.scratch) {
+                return Some(match stack_op(instr) {
+                    None => StackOp::ClobberScratch,
+                    // Writes `r11` and the stack pointer or the frame register: not followed.
+                    Some(_) => StackOp::Lost,
+                });
+            }
+        } else if self.scratch
+            && (matches!(instr.flow_control(), FlowControl::Call | FlowControl::IndirectCall)
+                || (matches!(instr.mnemonic(), Mnemonic::Xchg | Mnemonic::Xadd) && names_r11(1)))
+        {
+            self.scratch = false;
+            return Some(match stack_op(instr) {
+                None => StackOp::ClobberScratch,
+                Some(_) => StackOp::Lost,
+            });
+        }
+        if instr.mnemonic() == Mnemonic::Mov
+            && instr.op0_kind() == OpKind::Register
+            && instr.op0_register() == Register::RSP
+            && names_r11(1)
+            && instr.op1_register() == Register::R11
+        {
+            return Some(StackOp::FromScratch);
+        }
+        stack_op(instr)
     }
 }
 
@@ -336,6 +380,7 @@ impl Isa for X86 {
             decoder: Decoder::with_ip(64, bytes, va, DecoderOptions::NONE),
             va,
             instr: Instruction::default(),
+            scratch: false,
         }
     }
 
@@ -695,6 +740,34 @@ mod tests {
         assert_eq!(op(&[0x48, 0x3B, 0x24, 0x24]), None); // cmp rsp, [rsp]
         assert_eq!(op(&[0x0F, 0x1F, 0xC5]), None); // nop ebp
         assert_eq!(op(&[0x48, 0x89, 0xD8]), None); // mov rax, rbx
+        assert_eq!(op(&[0x4C, 0x89, 0xDC]), Some(FromScratch)); // mov rsp, r11
+    }
+
+    /// MSVC's epilogue through `r11`: the scratch register is set from the stack pointer and
+    /// restores it; any write of `r11` in between (a call) is a clobber, but only after a set.
+    #[test]
+    fn scratch_register_epilogue() {
+        use StackOp::*;
+        let ops = |code: &[&[u8]]| {
+            let bytes: Vec<u8> = code.concat();
+            let mut cursor = X86::cursor(&bytes, 0x1000);
+            cursor.seek(0);
+            let mut out = Vec::new();
+            for instr in code {
+                assert_eq!(cursor.step().len as usize, instr.len());
+                out.push(cursor.stack_op());
+            }
+            out
+        };
+        const LEA: &[u8] = &[0x4C, 0x8D, 0x5C, 0x24, 0x50]; // lea r11, [rsp+0x50]
+        const LOAD: &[u8] = &[0x49, 0x8B, 0x5B, 0x10]; // mov rbx, [r11+0x10]
+        const MOV_RSP: &[u8] = &[0x4C, 0x89, 0xDC]; // mov rsp, r11
+        const CALL: &[u8] = &[0xE8, 0, 0, 0, 0];
+        const MOV_R11: &[u8] = &[0x49, 0x89, 0xC3]; // mov r11, rax
+        assert_eq!(ops(&[LEA, LOAD, MOV_RSP]), [Some(SetScratch(0x50)), None, Some(FromScratch)]);
+        assert_eq!(ops(&[LEA, CALL, MOV_RSP]), [Some(SetScratch(0x50)), Some(ClobberScratch), Some(FromScratch)]);
+        assert_eq!(ops(&[LEA, MOV_R11, CALL]), [Some(SetScratch(0x50)), Some(ClobberScratch), None]);
+        assert_eq!(ops(&[MOV_R11, CALL]), [None, None]);
     }
 
     #[test]
