@@ -27,7 +27,8 @@ Definitions, the same for both tools:
   for non-static methods, whether the first parameter's printed type names the class.
 - Call sites: every direct call in a printed body whose callee has a PDB prototype and one name
   (a folded callee is left out: its names may have different prototypes), the printed argument
-  count against the callee's positions. fast-decomp: a call of a function's C name, `/*out r*/`
+  count against the callee's positions (a variadic callee: at least its fixed positions, counted
+  apart). fast-decomp: a call of a function's C name, `/*out r*/`
   arguments not counted; Ghidra: a call of `FUN_<address>` or of a function name that is unique.
 - Classes: the PDB's vftables (`X::`vftable'` symbols) and the class records' vtable shapes;
   fast-decomp's classes.tsv (a class "found" when one of its tables is at a PDB vftable's
@@ -670,6 +671,12 @@ def m_callsites(truth, fd, gh, cname, printed):
                 if p is None:
                     continue
                 want = p["positions"]
+                if p["variadic"]:
+                    # the arguments after the fixed ones are not in the prototype: at least the fixed
+                    c[f"{scope} variadic callee {'fewer than the fixed' if n < want else 'at least the fixed'}"] += 1
+                    if n > want:
+                        c[f"{scope} variadic callee more than the fixed"] += 1
+                    continue
                 k = "exact" if n == want else ("too few" if n < want else "too many")
                 c[f"{scope} {k}"] += 1
                 c[f"{scope} callee {cat} {k}"] += 1
