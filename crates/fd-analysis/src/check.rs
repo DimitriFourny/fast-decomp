@@ -421,7 +421,13 @@ impl FrameChecker {
 /// version. The promoted version stores nothing there, so without this an access the function
 /// makes through an unclassified pointer that strays onto those slots (an out-of-bounds read on
 /// random inputs, which premise P8(b) excludes) would differ.
-fn private_bytes(memory: &mut Memory, frame: &FrameInfo, regs: &RegState, entry_sp: u64, out: &mut Vec<(u64, u8)>) {
+fn private_bytes(
+    memory: &mut Memory,
+    frame: &FrameInfo,
+    regs: &RegState,
+    entry_sp: u64,
+    out: &mut Vec<(u64, u8)>,
+) {
     out.clear();
     let mut put = |offset: i64, value: Value, size: u32| {
         let limbs = value.limbs();

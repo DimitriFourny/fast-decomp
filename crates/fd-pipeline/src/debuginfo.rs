@@ -96,7 +96,9 @@ fn load_pdb(image: &Image, dir: Option<&Path>, explicit: Option<&Path>) -> Resul
         };
         if !identity.matches(&cv.guid, cv.age) {
             let ages = match identity.dbi_age {
-                Some(dbi) if dbi != identity.age => format!("age {dbi} (information stream {})", identity.age),
+                Some(dbi) if dbi != identity.age => {
+                    format!("age {dbi} (information stream {})", identity.age)
+                }
                 Some(dbi) => format!("age {dbi}"),
                 None => format!("age {} (no DBI stream)", identity.age),
             };

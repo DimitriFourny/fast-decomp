@@ -128,8 +128,11 @@ impl Cursor for X86Cursor<'_> {
     #[inline]
     fn stack_op(&mut self) -> Option<StackOp> {
         let instr = &self.instr;
-        let names_r11 = |i: u32| instr.op_kind(i) == OpKind::Register && instr.op_register(i).full_register() == Register::R11;
-        if names_r11(0) && !matches!(instr.mnemonic(), Mnemonic::Push | Mnemonic::Cmp | Mnemonic::Test | Mnemonic::Bt)
+        let names_r11 = |i: u32| {
+            instr.op_kind(i) == OpKind::Register && instr.op_register(i).full_register() == Register::R11
+        };
+        if names_r11(0)
+            && !matches!(instr.mnemonic(), Mnemonic::Push | Mnemonic::Cmp | Mnemonic::Test | Mnemonic::Bt)
         {
             // MSVC's epilogue of a frame with saved vector registers: `lea r11, [rsp+n]`, the
             // restores through `r11`, `mov rsp, r11`.
@@ -765,7 +768,10 @@ mod tests {
         const CALL: &[u8] = &[0xE8, 0, 0, 0, 0];
         const MOV_R11: &[u8] = &[0x49, 0x89, 0xC3]; // mov r11, rax
         assert_eq!(ops(&[LEA, LOAD, MOV_RSP]), [Some(SetScratch(0x50)), None, Some(FromScratch)]);
-        assert_eq!(ops(&[LEA, CALL, MOV_RSP]), [Some(SetScratch(0x50)), Some(ClobberScratch), Some(FromScratch)]);
+        assert_eq!(
+            ops(&[LEA, CALL, MOV_RSP]),
+            [Some(SetScratch(0x50)), Some(ClobberScratch), Some(FromScratch)]
+        );
         assert_eq!(ops(&[LEA, MOV_R11, CALL]), [Some(SetScratch(0x50)), Some(ClobberScratch), None]);
         assert_eq!(ops(&[MOV_R11, CALL]), [None, None]);
     }

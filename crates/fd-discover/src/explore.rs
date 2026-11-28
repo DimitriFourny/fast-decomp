@@ -1088,7 +1088,9 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
     fn tail_candidate(&self, block: &Block) -> Option<u32> {
         let target = match block.kind() {
             Kind::Jump | Kind::CondJump => block.payload,
-            Kind::TailCall | Kind::CondTail => block.exit_targets()[0].filter(|&t| !self.ctx.strong.get(t))?,
+            Kind::TailCall | Kind::CondTail => {
+                block.exit_targets()[0].filter(|&t| !self.ctx.strong.get(t))?
+            }
             _ => return None,
         };
         (target != self.entry
@@ -1103,7 +1105,8 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
     /// displacement 0xcc right before an aligned block (godot), V8's `jb ok; int3; int3; ok:`
     /// (node).
     fn fill_is_code(&self, target: u32) -> bool {
-        let Some(bytes) = target.checked_sub(FUNCTION_ALIGN as u32).and_then(|from| self.ctx.space.bytes_from(from))
+        let Some(bytes) =
+            target.checked_sub(FUNCTION_ALIGN as u32).and_then(|from| self.ctx.space.bytes_from(from))
         else {
             return true;
         };
