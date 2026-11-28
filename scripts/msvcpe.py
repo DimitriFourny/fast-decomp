@@ -759,14 +759,15 @@ def module_class(mod, third_party=(), own_libs=(), source=None):
 
 
 class Function:
-    __slots__ = ("rva", "size", "name", "publics", "module", "kind", "type", "prototype", "file", "first_line",
-                 "last_line", "line_files", "procnames")
+    __slots__ = ("rva", "size", "name", "publics", "module", "kind", "type", "prototype", "ptype", "file",
+                 "first_line", "last_line", "line_files", "procnames")
 
     def __init__(self, rva, size, name, module, kind, typ=0):
         self.rva, self.size, self.name, self.module, self.kind, self.type = rva, size, name, module, kind, typ
         self.publics = []
         self.procnames = {name} if kind != "public" else set()
         self.prototype = None
+        self.ptype = None  # the TPI index of the procedure type (LF_PROCEDURE / LF_MFUNCTION)
         self.file = None
         self.first_line = self.last_line = None
         self.line_files = 0
@@ -800,6 +801,7 @@ def read_functions(pdb, lines=False, prototypes=False):
                         t = func_id_type(ipi, typ) if kind in (0x1147, 0x1146) else typ
                         if t:
                             fn.prototype = namer.prototype(t, name)
+                            fn.ptype = t
                     old = funcs.get(rva)
                     if old is None or old.size < size:
                         if old is not None:
@@ -983,6 +985,302 @@ def link_command(pdb):
 
 def is_std_name(name):
     return name.startswith(STD_PREFIXES)
+
+
+# ---------------------------------------------------------------- types: sizes, members, prototypes
+
+SIMPLE_SIZE = {0x03: 0, 0x08: 4, 0x10: 1, 0x20: 1, 0x68: 1, 0x69: 1, 0x70: 1, 0x71: 2, 0x7A: 2, 0x7B: 4, 0x7C: 1,
+               0x11: 2, 0x21: 2, 0x72: 2, 0x73: 2, 0x12: 4, 0x22: 4, 0x74: 4, 0x75: 4, 0x13: 8, 0x23: 8, 0x76: 8,
+               0x77: 8, 0x14: 16, 0x24: 16, 0x78: 16, 0x79: 16, 0x40: 4, 0x41: 8, 0x42: 10, 0x46: 2, 0x30: 1,
+               0x31: 2, 0x32: 4, 0x33: 8}
+UDT_KINDS = (0x1504, 0x1505, 0x1506, 0x1519)  # class, struct, union, interface
+
+
+class TypeInfo:
+    """Sizes, member lists and prototypes from the TPI stream (the CodeView leaf records).
+
+    Forward references of classes are resolved to their definition by unique name, else by name.
+    `members(ti)` gives a UDT's direct data: base classes, data members and the vftable pointer;
+    `leaves(ti)` flattens them (bases and members of class type expanded, arrays expanded up to
+    a bound) into scalar members at byte offsets. `proto(ti)` describes a procedure type for the
+    calling convention of x64: the parameter positions a caller fills (`this` and a hidden
+    result pointer included).
+    """
+
+    def __init__(self, tpi):
+        self.tpi = tpi
+        self.namer = TypeNamer(tpi)
+        self.by_unique, self.by_name = {}, {}
+        for k in range(len(tpi.offsets)):
+            ti = tpi.first + k
+            kind, r = tpi.record(ti)
+            if kind not in UDT_KINDS + (0x1507,):
+                continue
+            try:
+                prop, name, unique = self._udt_head(kind, r)
+            except FormatError:
+                continue
+            if prop & 0x80:
+                continue
+            if unique:
+                self.by_unique.setdefault(unique, ti)
+            self.by_name.setdefault(name, ti)
+        self._size = {}
+        self._members = {}
+
+    @staticmethod
+    def _udt_head(kind, r):
+        """(property, name, unique name or None) of a class, union or enum record."""
+        prop = u16(r, 2)
+        if kind == 0x1507:
+            o = 12
+        elif kind == 0x1506:
+            _, o = numeric_leaf(r, 8)
+        else:
+            _, o = numeric_leaf(r, 16)
+        name, o = cstr(r, o)
+        unique = cstr(r, o)[0] if prop & 0x200 and o < len(r) else None
+        return prop, name, unique
+
+    def resolve(self, ti):
+        """The definition of a forward-referenced class, union or enum (or ti itself)."""
+        if ti < 0x1000:
+            return ti
+        kind, r = self.tpi.record(ti)
+        if kind in UDT_KINDS + (0x1507,):
+            try:
+                prop, name, unique = self._udt_head(kind, r)
+            except FormatError:
+                return ti
+            if prop & 0x80:
+                return self.by_unique.get(unique) or self.by_name.get(name) or ti
+        return ti
+
+    def strip(self, ti):
+        """ti without its modifiers (const, volatile)."""
+        for _ in range(16):
+            if ti < 0x1000:
+                return ti
+            kind, r = self.tpi.record(ti)
+            if kind != 0x1001:
+                return ti
+            ti = u32(r, 0)
+        return ti
+
+    def kind(self, ti):
+        ti = self.resolve(self.strip(ti))
+        if ti < 0x1000:
+            return "pointer" if (ti >> 8) & 7 else "simple"
+        k, _ = self.tpi.record(ti)
+        return {0x1002: "pointer", 0x1503: "array", 0x1507: "enum", 0x1205: "bitfield", 0x1504: "class",
+                0x1505: "class", 0x1519: "class", 0x1506: "union", 0x1008: "procedure",
+                0x1009: "procedure"}.get(k, "other")
+
+    def name(self, ti):
+        return self.namer.name(ti)
+
+    def size(self, ti, depth=0):
+        ti = self.resolve(self.strip(ti))
+        if ti < 0x1000:
+            return 8 if (ti >> 8) & 7 else SIMPLE_SIZE.get(ti & 0xFF, 0)
+        if ti in self._size:
+            return self._size[ti]
+        if depth > 32:
+            return 0
+        kind, r = self.tpi.record(ti)
+        n = 0
+        try:
+            if kind == 0x1002:
+                n = (u32(r, 4) >> 13) & 0x3F
+            elif kind in (0x1504, 0x1505, 0x1519):
+                n = numeric_leaf(r, 16)[0]
+            elif kind == 0x1506:
+                n = numeric_leaf(r, 8)[0]
+            elif kind == 0x1503:
+                n = numeric_leaf(r, 8)[0]
+            elif kind == 0x1507:
+                n = self.size(u32(r, 4), depth + 1)
+            elif kind == 0x1205:
+                n = self.size(u32(r, 0), depth + 1)
+        except FormatError:
+            n = 0
+        self._size[ti] = n
+        return n
+
+    def udt(self, ti):
+        """{name, size, vshape slots, has_vfptr, ctor, opassign, bases} of a class, or None."""
+        ti = self.resolve(self.strip(ti))
+        if ti < 0x1000:
+            return None
+        kind, r = self.tpi.record(ti)
+        if kind not in UDT_KINDS:
+            return None
+        prop, name, _ = self._udt_head(kind, r)
+        slots = 0
+        if kind != 0x1506:
+            vshape = u32(r, 12)
+            vk, vr = self.tpi.record(vshape) if vshape else (None, b"")
+            if vk == 0x000A:
+                slots = u16(vr, 0)
+        mem = self.members(ti)
+        return {"ti": ti, "name": name, "size": self.size(ti), "slots": slots, "union": kind == 0x1506,
+                "ctor": bool(prop & 0x2), "opassign": bool(prop & 0x20),
+                "bases": [m for m in mem if m[3] == "base"], "vfptr": any(m[3] == "vfptr" for m in mem)}
+
+    def members(self, ti):
+        """[(offset, type index, name, kind)] of a UDT's direct data: kind base, vbase (virtual
+        base: offset unknown, -1), member, vfptr. Static members, methods and nested types are not
+        data."""
+        ti = self.resolve(self.strip(ti))
+        if ti in self._members:
+            return self._members[ti]
+        out = []
+        kind, r = self.tpi.record(ti)
+        if kind in UDT_KINDS:
+            field = u32(r, 4)
+            seen = set()
+            while field and field not in seen:
+                seen.add(field)
+                field = self._fieldlist(field, out)
+        self._members[ti] = out
+        return out
+
+    def _fieldlist(self, ti, out):
+        """Appends the data of one LF_FIELDLIST to out; returns the continuation (LF_INDEX) or 0."""
+        kind, r = self.tpi.record(ti)
+        if kind != 0x1203:
+            return 0
+        o, nxt = 0, 0
+        try:
+            while o + 2 <= len(r):
+                leaf = u16(r, o)
+                if r[o] >= 0xF0:  # LF_PAD1..15: skip to the next subrecord
+                    o += max(1, r[o] & 0x0F)
+                    continue
+                if leaf == 0x1400:  # LF_BCLASS
+                    t = u32(r, o + 4)
+                    off, o = numeric_leaf(r, o + 8)
+                    out.append((off, t, "", "base"))
+                elif leaf in (0x1401, 0x1402):  # LF_VBCLASS, LF_IVBCLASS
+                    t = u32(r, o + 4)
+                    _, o2 = numeric_leaf(r, o + 12)
+                    _, o = numeric_leaf(r, o2)
+                    out.append((-1, t, "", "vbase"))
+                elif leaf == 0x150D:  # LF_MEMBER
+                    t = u32(r, o + 4)
+                    off, o2 = numeric_leaf(r, o + 8)
+                    name, o = cstr(r, o2)
+                    out.append((off, t, name, "member"))
+                elif leaf == 0x150E:  # LF_STMEMBER
+                    _, o = cstr(r, o + 8)
+                elif leaf == 0x150F:  # LF_METHOD
+                    _, o = cstr(r, o + 8)
+                elif leaf == 0x1511:  # LF_ONEMETHOD
+                    attr = u16(r, o + 2)
+                    p = o + 8 + (4 if ((attr >> 2) & 7) in (4, 6) else 0)
+                    _, o = cstr(r, p)
+                elif leaf == 0x1510:  # LF_NESTTYPE
+                    _, o = cstr(r, o + 8)
+                elif leaf == 0x1409:  # LF_VFUNCTAB
+                    out.append((0, u32(r, o + 4), "__vfptr", "vfptr"))
+                    o += 8
+                elif leaf == 0x1404:  # LF_INDEX
+                    nxt = u32(r, o + 4)
+                    o += 8
+                elif leaf == 0x1502:  # LF_ENUMERATE
+                    _, o2 = numeric_leaf(r, o + 4)
+                    _, o = cstr(r, o2)
+                elif leaf == 0x140B:  # LF_FRIENDCLS
+                    o += 8
+                elif leaf in (0x150C, 0x1512):  # LF_FRIENDFCN, LF_NESTTYPEEX
+                    _, o = cstr(r, o + 8)
+                elif leaf == 0x140C:  # LF_VFUNCOFF
+                    o += 12
+                else:
+                    break  # an unknown leaf: the rest of this list cannot be walked
+        except FormatError:
+            pass
+        return nxt
+
+    def leaves(self, ti, base=0, depth=0, limit=4096):
+        """[(offset, size, path, kind)] of the scalar data of a UDT at byte offsets: bases and
+        members of class type expanded, arrays expanded to at most 64 elements, bit fields as
+        their storage unit (once per unit); kind is member or vfptr."""
+        out = []
+        self._leaves(ti, base, depth, "", out, limit)
+        out.sort()
+        dedup = []
+        for x in out:
+            if not dedup or dedup[-1][:2] != x[:2]:
+                dedup.append(x)
+        return dedup
+
+    def _leaves(self, ti, base, depth, path, out, limit):
+        if depth > 12 or len(out) >= limit:
+            return
+        for off, t, name, kind in self.members(ti):
+            if kind == "vbase" or off < 0:
+                continue
+            if kind == "vfptr":
+                out.append((base + off, 8, path + "__vfptr", "vfptr"))
+                continue
+            self._place(t, base + off, depth, path + (name or self.name(t)), out, limit)
+
+    def _place(self, t, at, depth, path, out, limit):
+        k = self.kind(t)
+        if k in ("class", "union"):
+            if k == "union":
+                for off, t2, name, _ in self.members(t):
+                    self._place(t2, at + off, depth + 1, path + "." + name, out, limit)
+            else:
+                self._leaves(t, at, depth + 1, path + ".", out, limit)
+        elif k == "array":
+            tt = self.resolve(self.strip(t))
+            _, r = self.tpi.record(tt)
+            elem = u32(r, 0)
+            es = self.size(elem)
+            n = self.size(tt) // es if es else 0
+            for i in range(min(n, 64)):
+                self._place(elem, at + i * es, depth + 1, f"{path}[{i}]", out, limit)
+        elif k != "procedure":
+            sz = self.size(t)
+            if sz:
+                out.append((at, sz, path, "member"))
+
+    def proto(self, ti):
+        """A procedure type: {ret, args, variadic, cls (class name of a member function or None),
+        static, ctor, hidden_ret, positions} where positions is the number of argument positions
+        on x64 (`this`, then a hidden result pointer when the result is a UDT returned through
+        memory, then the parameters, `...` not counted). The hidden result: a non-static member
+        function returns every UDT through memory; other functions every UDT that is not 1, 2, 4
+        or 8 bytes, or has constructors, an assignment operator, base classes or a vftable
+        pointer (C++03 non-POD: MSVC's rule, approximated by the record's properties)."""
+        kind, r = self.tpi.record(ti)
+        if kind == 0x1008:
+            ret, attr, argl = u32(r, 0), r[5], u32(r, 8)
+            cls, this = None, 0
+        elif kind == 0x1009:
+            ret, cls_ti, this, attr, argl = u32(r, 0), u32(r, 4), u32(r, 8), r[13], u32(r, 16)
+            cls = self.name(cls_ti)
+        else:
+            return None
+        ak, ar = self.tpi.record(argl)
+        args = [u32(ar, 4 + 4 * k) for k in range(min(u32(ar, 0), 256))] if ak == 0x1201 else []
+        variadic = bool(args) and args[-1] == 0
+        if variadic:
+            args = args[:-1]
+        static = kind == 0x1009 and this == 0
+        member = kind == 0x1009 and not static
+        hidden = False
+        rk = self.kind(ret)
+        if rk in ("class", "union"):
+            u = self.udt(ret)
+            size = u["size"] if u else 0
+            hidden = member or bool(attr & 1) or size not in (1, 2, 4, 8) or (
+                u is not None and (u["ctor"] or u["opassign"] or u["bases"] or u["vfptr"]))
+        return {"ret": ret, "ret_void": self.strip(ret) == 0x03, "args": args, "variadic": variadic, "cls": cls,
+                "static": static, "member": member, "ctor": bool(attr & 2), "hidden_ret": hidden,
+                "positions": len(args) + (1 if member else 0) + (1 if hidden else 0)}
 
 
 # ---------------------------------------------------------------- CLI
