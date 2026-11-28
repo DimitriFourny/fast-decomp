@@ -146,12 +146,15 @@ def main():
                 except msvcpe.FormatError:
                     target = None
         tname = truth.fn[target][0].name if target in truth.fn else None
+        if tname and truth.folded(target):
+            tname += f" (folded: {len(truth.names(target))} names)"
         if tname:
             summary["slot in the table"] += 1
         if sname:
             summary["slot named"] += 1
-            if tname and (mm.bare(mm.split_top(tname)[-1]) == mm.bare(sname)
-                          or (sname in ("dtor", "deleting_dtor") and "destructor" in tname)):
+            names = truth.names(target) if target in truth.fn else []
+            if any(mm.bare(mm.split_top(n)[-1]) == mm.bare(sname) or (sname in ("dtor", "deleting_dtor") and "destructor" in n)
+                   for n in names):
                 summary["slot name is the PDB's method"] += 1
         print(f"    receiver class (text): {cls}; slot {slot} ({sname}); the PDB's function at that slot: "
               f"{target and hex(target)} {tname}")
