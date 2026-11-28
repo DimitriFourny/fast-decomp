@@ -193,6 +193,11 @@ scalar deleting destructors and `Derived`'s 24-byte size come out of the code al
 
 ## What a second MSVC binary would confirm
 
+Six MSVC executables with their PDBs are now in the corpus (`msvc/`, measured in
+[MSVC-GROUND-TRUTH.md](../MSVC-GROUND-TRUTH.md)): OpenTTD 14.1 itself with its PDB, and builds
+with `/OPT:REF,ICF`, LTCG, `/MD`, VS 2019 and `/GR-`. The points below are not yet re-measured on
+them.
+
 An image linked with `/OPT:REF,ICF` (most commercial builds): far fewer unreferenced functions,
 and ICF-folded functions called under many roles; LTCG (`/GL`): custom register conventions,
 which the summaries are computed for but which this image cannot test; an image that imports

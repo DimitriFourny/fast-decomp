@@ -59,10 +59,14 @@ $FD_CORPUS/
            lua-gcc-O2 lua-pe-O2.exe lua-macho-arm64-O2 minigzip-gcc-O2
            pdb/sqlite-pe-O2.pdb pdb/lua-pe-O2.pdb
   big/     godot-win64.exe openttd-msvc.exe ninja-msvc-nortti.exe   (optional: node bun zig)
+  msvc/    openttd-14.1/ openrct2-0.5.7/ gzdoom-4.7.1/ sumatrapdf-3.6.1/ obs-studio-33.0.3/
+           (optional: MSVC releases with their PDBs, for ground truth)
+  src-msvc/  the sources of msvc/ at the releases' tags                (optional)
 ```
 
-With `FD_CORPUS` set, the tests expect every file of `small/` and `bin/`; `big/` is optional (its
-files are used when present, and the tests that need them print `skipped: ...` otherwise).
+With `FD_CORPUS` set, the tests expect every file of `small/` and `bin/`; `big/`, `msvc/` and
+`src-msvc/` are optional (their files are used when present, and the tests that need them print
+`skipped: ...` otherwise; no test reads `msvc/` yet).
 Measured: with `small/` and `bin/` rebuilt by the script below (gcc and zig) and an empty
 `big/`, `cargo test --workspace` passed apart from `fd-image`'s `corpus_big`, which required a
 binary in `big/` and now skips instead.
@@ -113,6 +117,32 @@ it, that test is skipped.
 OpenTTD is the main MSVC-compiled input (no PDB is used); ninja is the only real binary built
 without RTTI (`/GR-`).
 
+### `msvc/` and `src-msvc/`: MSVC releases with their PDBs and sources
+
+Six executables of five official releases, each with the PDB of exactly that build and the source
+at the release's tag: ground truth (names, sizes, prototypes, source lines, the library each
+function came from) for measuring the output on MSVC-built C++. What each one is, measured, and
+what fast-decomp does with it: [MSVC-GROUND-TRUTH.md](MSVC-GROUND-TRUTH.md).
+`scripts/corpus/fetch_msvc.py [--only NAME,...] [--no-source] [OUT]` (OUT defaults to
+`$FD_CORPUS`) downloads every file from the project's release (zip members by HTTP range
+requests, so only the member's bytes are fetched), checks its SHA-256 and each PDB against its
+executable's CodeView record (GUID and age), clones the source at the tag (shallow, with
+submodules) and checks the tag's commit, and writes a `README` and `input.json` into each
+`msvc/NAME/`. It is idempotent; measured from an empty directory: 40 s, 1.2 GB (479 MB of
+executables and PDBs, 661 MB of sources). It needs `git` and, for GZDoom's PDB (a 7z archive),
+`7z` or the Python module `py7zr`.
+
+| Directory | Files (SHA-256) | Source (downloads checked on 2026-11-28) | Tag |
+| --- | --- | --- | --- |
+| `openttd-14.1/` | `openttd.exe` (`d8ef27fb…5fd23434`, the file of `big/openttd-msvc.exe`), `openttd.pdb` (`b8b1c6d1…33ed2dfd`) | the release zip on `cdn.openttd.org`; the PDB from OpenTTD's symbol server, `symbols.openttd.org/openttd.pdb/8D2E8E50715B4CD590135D99E9EB71091/openttd.pdb` | `14.1` of github.com/OpenTTD/OpenTTD |
+| `openrct2-0.5.7/` | `openrct2.exe` (`b3499bdb…294a853a`), `openrct2-win.pdb` (`7fd90a46…3d6998c0`) | `OpenRCT2-v0.5.7-windows-symbols-x64.zip` of the GitHub release | `v0.5.7` of github.com/OpenRCT2/OpenRCT2 |
+| `gzdoom-4.7.1/` | `gzdoom.exe` (`da5d7958…986a4a85`), `gzdoomrd.pdb` (`780f0385…70acc02c`) | `gzdoom-4-7-1-Windows-64bit.zip` and `gzdoom-pdb-64bit.7z` of the GitHub release | `g4.7.1` of github.com/ZDoom/gzdoom |
+| `sumatrapdf-3.6.1/` | `SumatraPDF-3.6.1-64.exe` (`719f689b…6070c3d0`), `SumatraPDF.pdb` (`3b3f6290…815ecf41`) | `SumatraPDF-3.6.1-64.zip` and `SumatraPDF-3.6.1-64.pdb.zip` linked from the release page (`files.sumatrapdfreader.org/software/sumatrapdf/rel/3.6.1/`) | `3.6.1rel` of github.com/sumatrapdfreader/sumatrapdf |
+| `obs-studio-33.0.3/` | `obs64.exe` (`800924d5…013a359b`), `obs64.pdb` (`09221edd…8713afef`), `obs-browser-page.exe` (`84d17ae7…893bfeaf`), `obs-browser-page.pdb` (`21d8040a…68816f03`) | `OBS-Studio-33.0.3-Windows-x64.zip` and `…-x64-PDBs.zip` of the GitHub release | `33.0.3` of github.com/obsproject/obs-studio |
+
+The full SHA-256 of each file is in the script and in each directory's `README`. The
+executables are never run: they are read as data, and so is everything downloaded.
+
 ## The routine check and the status page
 
 After a change that may affect output, run the full check and regenerate the status tables:
@@ -156,6 +186,7 @@ diagnostic; `fast-decomp decompile BIN --address ADDR --verify` reproduces it on
 | `scripts/export_diff.sh OLD NEW WORKDIR FILE...` | exports with two builds and compares them file by file (for changes that must not change the output) |
 | `scripts/serve_bench.py`, `scripts/serve_identity.py` | the session's latencies, and its texts against an export |
 | `scripts/noise.py`, `scripts/sig.py`, `scripts/types_check.py`, `scripts/project_truth.py`, `scripts/class_layouts.py`, `scripts/class_params.py` | quality measurements against the sources or debug information of the corpus (each script's header says what it measures) |
+| `scripts/pdb_truth.py`, `scripts/pdb_lines.py`, `scripts/libsig_survey.py` (on `scripts/msvcpe.py`) | ground truth of an MSVC binary from its PDB: every function with size, names, prototype, source lines and library class; addresses to source lines; how much runtime code is shared between executables ([MSVC-GROUND-TRUTH.md](MSVC-GROUND-TRUTH.md)) |
 | `scripts/sampler/` | a sampling profiler for when `perf` is not available ([internals/PERF.md](internals/PERF.md)) |
 
 ## Conventions
