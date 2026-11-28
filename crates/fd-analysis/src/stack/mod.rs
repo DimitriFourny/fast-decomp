@@ -195,12 +195,17 @@ fn decide(
             Decision::Memory(MemoryReason::Shape)
         } else if entry_loop {
             Decision::Memory(MemoryReason::EntryLoop)
-        } else if live.below_sp.get(i).copied().unwrap_or(true) {
+        } else if live.below_known_sp.get(i).copied().unwrap_or(true) {
             Decision::Memory(MemoryReason::BelowCall)
         } else if let Some(reg) = saved_register(func, abi, scan, i as u32) {
             // A callee does not write a saved-register slot even when it lies in the callee's
-            // shadow space (P8(b): Win64 `__chkstk` is called right after the pushes).
+            // shadow space (P8(b): Win64 `__chkstk` is called right after the pushes), and a
+            // saved-register slot lies above the stack pointer of every call whose stack
+            // pointer is not provable (P8(b): the registers are saved before the frame is
+            // allocated, and a frame only grows down from there, P8(d)).
             Decision::Saved(reg)
+        } else if live.below_sp.get(i).copied().unwrap_or(true) {
+            Decision::Memory(MemoryReason::BelowCall)
         } else if live.below_shadow.get(i).copied().unwrap_or(true) {
             Decision::Memory(MemoryReason::BelowCall)
         } else if !any_escape {
@@ -218,7 +223,19 @@ fn decide(
 /// `Some(r)` when every store of the slot writes `EntryReg r` of one callee-saved register `r` of the
 /// slot's width, and no escape points into the slot (P8(b)).
 fn saved_register(func: &Function, abi: &AbiDesc, scan: &Scan, slot: u32) -> Option<fd_ir::RegId> {
+    let reg = save_shaped(func, abi, scan, slot)?;
     let data = &scan.slots[slot as usize];
+    let inside = scan
+        .escapes
+        .iter()
+        .any(|e| e.designates && !e.handed_on && e.at.is_some_and(|(lo, hi)| lo < data.hi && hi >= data.lo));
+    (!inside).then_some(reg)
+}
+
+/// `Some(r)` when the slot has the shape of a saved-register slot: every store of it (there is
+/// one) writes `EntryReg r` of one callee-saved register `r` of the slot's width.
+pub(crate) fn save_shaped(func: &Function, abi: &AbiDesc, scan: &Scan, slot: u32) -> Option<fd_ir::RegId> {
+    let data = scan.slots.get(slot as usize)?;
     let mut reg = None;
     for access in scan.slot_accesses(slot).filter(|a| a.store) {
         let value = func.inst(func.args(access.inst)[1]);
@@ -232,11 +249,7 @@ fn saved_register(func: &Function, abi: &AbiDesc, scan: &Scan, slot: u32) -> Opt
     }
     let reg = reg?;
     let bytes = func.isa().reg(reg).map_or(0, |d| u32::from(d.bits) / 8);
-    let inside = scan
-        .escapes
-        .iter()
-        .any(|e| e.designates && e.at.is_some_and(|(lo, hi)| lo < data.hi && hi >= data.lo));
-    (bytes == data.size() && !inside).then_some(reg)
+    (bytes == data.size()).then_some(reg)
 }
 
 /// Fills the slot table and the remaining summary fields of `out`.

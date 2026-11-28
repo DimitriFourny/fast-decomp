@@ -64,6 +64,9 @@ pub(crate) struct Exits {
     /// Registers that hold another call's result (a `calldef` of themselves, or a tail callee's
     /// write) at some returning exit.
     pub(crate) forwarded: RegSet,
+    /// Callee-saved registers some exit reloads from an unpromoted saved-register slot
+    /// (`ExitFrame::restored`): preserved by premises P1 and P8(b), not by proof.
+    pub(crate) restored: RegSet,
 }
 
 /// Largest number of values `kind_of` walks through block parameters.
@@ -217,22 +220,30 @@ pub(crate) fn classify(
         let reads = func.site_reads(data.site());
         let args = func.args(exit.inst);
         let head = args.len() - reads.len();
-        let preserved_by_stack = frame
+        let exit_frame = frame
             .exits
             .get(exit_cursor..)
-            .and_then(|rest| rest.iter().position(|e| e.inst == exit.inst).map(|p| (p, rest[p].preserved)))
+            .and_then(|rest| rest.iter().position(|e| e.inst == exit.inst).map(|p| (p, rest[p])))
             .map_or_else(
-                || frame.exits.iter().find(|e| e.inst == exit.inst).map_or(RegSet::EMPTY, |e| e.preserved),
-                |(p, preserved)| {
+                || frame.exits.iter().find(|e| e.inst == exit.inst).copied(),
+                |(p, found)| {
                     exit_cursor += p + 1;
-                    preserved
+                    Some(found)
                 },
             );
+        let preserved_by_stack = exit_frame.map_or(RegSet::EMPTY, |e| e.preserved);
+        // Reloaded from its saved-register slot, which the stack stage could not promote: not
+        // proven, and no proof of the contrary either. Premises P1 and P8(b) say the register
+        // holds its entry value, as they do for a callee without a summary.
+        let restored = exit_frame.map_or(RegSet::EMPTY, |e| e.restored);
+        out.restored = out.restored.union(restored);
         for reg in tracked.iter() {
             let mut forwarded = false;
             // What the exit's own snapshot says `reg` holds.
             let mut visible = |forwarded: &mut bool| {
-                if let Some(i) = reads.iter().position(|&r| r == reg) {
+                if restored.contains(reg) {
+                    Kind::Entry
+                } else if let Some(i) = reads.iter().position(|&r| r == reg) {
                     kind_of(func, cfg, args[head + i], reg, &mut scratch.walk, forwarded)
                 } else if preserved_by_stack.contains(reg) || unwritten.contains(reg) {
                     Kind::Entry

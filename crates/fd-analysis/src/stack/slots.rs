@@ -33,6 +33,12 @@ pub(crate) struct Escape {
     /// nor for a stack pointer moved down by a run-time amount (P8(d)), which points below the fixed
     /// frame.
     pub(crate) designates: bool,
+    /// The frame address sits in a callee-saved register that a call's snapshot lists (its
+    /// callee's summary may read the register): a frame pointer handed to code that, by premise
+    /// P1, uses a callee-saved register only to hand it back. It is an escape like any other,
+    /// except that it does not make the slot at its offset a variable: a saved-register slot
+    /// there stays one (MSVC's `mov rbp, rsp` after the pushes points at the last one saved).
+    pub(crate) handed_on: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -166,7 +172,7 @@ impl Scan {
                 let data = func.inst(inst);
                 let args = func.args(inst);
                 // `floor`: `Some(None)` makes the escape unbounded; `None` is the value's own floor.
-                let escape = |at: Inst, floor: Option<Option<i64>>, me: &mut Self| {
+                let escape_as = |at: Inst, floor: Option<Option<i64>>, handed_on: bool, me: &mut Self| {
                     let (base, off, own) = match val(at) {
                         Val::Frame { base, off } => (base, off, true),
                         Val::Indexed { base, off, nonneg } => (base, off, nonneg),
@@ -178,8 +184,9 @@ impl Scan {
                     // be the address of the slot above it); a stack pointer moved down by a
                     // run-time amount points below the fixed frame (P8(d)).
                     let designates = !matches!(val(inst), Val::Below { .. }) && data.op != Op::ICmp;
-                    me.escapes.push(Escape { inst, at: Some((lo, hi)), floor, designates });
+                    me.escapes.push(Escape { inst, at: Some((lo, hi)), floor, designates, handed_on });
                 };
+                let escape = |at: Inst, floor: Option<Option<i64>>, me: &mut Self| escape_as(at, floor, false, me);
                 match data.op {
                     Op::Load | Op::Store => {
                         let store = data.op == Op::Store;
@@ -236,7 +243,7 @@ impl Scan {
                                 (Op::Return, _) | (Op::IndirectJump, Some(_)) => {}
                                 // The target of a call or jump: code on the stack.
                                 (_, None) => escape(arg, Some(None), self),
-                                _ => escape(arg, None, self),
+                                (_, Some(reg)) => escape_as(arg, None, abi.callee_saved.contains(reg), self),
                             }
                         }
                         let kind = match data.op {
@@ -246,14 +253,14 @@ impl Scan {
                             _ => SiteKind::IndirectJump,
                         };
                         if data.op == Op::Call && func.site(site).writes.contains(abi.sp) {
-                            self.escapes.push(Escape { inst, at: None, floor: None, designates: true });
+                            self.escapes.push(Escape { inst, at: None, floor: None, designates: true, handed_on: false });
                         }
                         self.sites.push(SiteRec { inst, kind, sp });
                     }
                     Op::Unknown => {
                         let stack = args.iter().any(|&a| val(a).is_stack());
                         if stack || func.site(data.site()).writes.contains(abi.sp) {
-                            self.escapes.push(Escape { inst, at: None, floor: None, designates: true });
+                            self.escapes.push(Escape { inst, at: None, floor: None, designates: true, handed_on: false });
                         }
                     }
                     Op::Jump | Op::Branch | Op::Switch => {

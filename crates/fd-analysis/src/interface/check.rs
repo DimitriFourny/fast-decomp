@@ -83,10 +83,13 @@ pub fn check_summary(
             match op {
                 Op::IndirectJump => has_ijump = true,
                 Op::Return => {
-                    let stack_preserved =
-                        frame.exits.iter().find(|e| e.inst == inst).map_or(RegSet::EMPTY, |e| e.preserved);
+                    let exit_frame = frame.exits.iter().find(|e| e.inst == inst);
+                    let stack_preserved = exit_frame.map_or(RegSet::EMPTY, |e| e.preserved);
+                    // Premises P1 and P8(b), not a proof: a reload from the register's own
+                    // saved-register slot (the stack stage's `ExitFrame::restored`).
+                    let stack_restored = exit_frame.map_or(RegSet::EMPTY, |e| e.restored);
                     for reg in preserved.iter() {
-                        if stack_preserved.contains(reg) {
+                        if stack_preserved.contains(reg) || stack_restored.contains(reg) {
                             continue;
                         }
                         let Some(i) = site_regs.iter().position(|&r| r == reg) else {

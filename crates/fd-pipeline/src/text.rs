@@ -383,6 +383,7 @@ pub(crate) fn write_header(
     let used = [
         (premises.call_frame, "P4/P8(a) calls keep the frame"),
         (premises.compiler_slots, "P8(b) saved-register slots are private"),
+        (premises.reloaded_saves, "P1/P8(b) a callee-saved register reloaded from its save slot holds its entry value"),
         (premises.escape_floor, "P8(c) escape floor"),
         (premises.protector, "P9 stack protector removed"),
     ];
