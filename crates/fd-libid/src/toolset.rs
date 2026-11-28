@@ -160,15 +160,6 @@ pub fn select(files: &[&Meta], toolset: &Toolset) -> Selection {
 mod tests {
     use super::*;
 
-    fn meta(family: &str, toolsets: &[&str], builds: &[&str]) -> Meta {
-        Meta {
-            family: family.to_string(),
-            toolsets: toolsets.iter().map(|s| s.to_string()).collect(),
-            builds: builds.iter().map(|s| s.to_string()).collect(),
-            origin: Vec::new(),
-        }
-    }
-
     #[test]
     fn selection() {
         let meta = |family: &str, component: &str, toolsets: &[&str], builds: &[&str]| Meta {

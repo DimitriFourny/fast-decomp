@@ -126,7 +126,11 @@ impl Meta {
                 None => self.libraries.push((name.clone(), builds.clone())),
             }
         }
-        self.origin.extend(other.origin.iter().cloned());
+        for line in &other.origin {
+            if !self.origin.contains(line) {
+                self.origin.push(line.clone());
+            }
+        }
         self.linked.extend(other.linked.iter().cloned());
         self.derive();
     }
@@ -561,4 +565,82 @@ pub fn merge(files: &[&SigFile]) -> (Builder, MergeStats) {
     }
     let stats = b.normalize();
     (b, stats)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(b: &mut Builder, code: u64, data: u64, len: u32, name: Option<&str>, lib: &str) -> Entry {
+        let library = b.intern_library(lib);
+        match name {
+            Some(n) => Entry { code, data, calls: 0, len, name: b.intern_name(n), library, flags: 0 },
+            None => Entry { code, data, calls: 0, len, name: NO_NAME, library, flags: OWN },
+        }
+    }
+
+    fn sample() -> Builder {
+        let mut b = Builder::default();
+        b.meta.family = "msvc".into();
+        b.meta.libraries = vec![("libcmt".into(), vec!["19.38.33030".into()])];
+        b.meta.origin.push("a test".into());
+        b.meta.derive();
+        let es = [
+            entry(&mut b, 0x8000_0000_0000_0001, 7, 40, Some("memcpy"), "libcmt"),
+            entry(&mut b, 0x1000_0000_0000_0002, 8, 20, Some("strlen"), "libcmt"),
+            entry(&mut b, 0x1000_0000_0000_0002, 8, 20, Some("wcslen"), "libcmt"),
+            entry(&mut b, 0x1000_0000_0000_0002, 8, 20, Some("strlen"), "libcmt"),
+            entry(&mut b, 0x1000_0000_0000_0002, 9, 20, None, ""),
+            entry(&mut b, 0x2000_0000_0000_0003, 9, 12, None, ""),
+        ];
+        b.entries.extend(es);
+        b
+    }
+
+    #[test]
+    fn round_trip() {
+        let mut b = sample();
+        let stats = b.normalize();
+        assert_eq!(stats, MergeStats { read: 6, duplicates: 1, conflicts: 1, own_dropped: 1 });
+        let bytes = b.write();
+        let f = SigFile::parse(Cow::Owned(bytes.clone())).unwrap();
+        assert_eq!(f.meta.family, "msvc");
+        assert_eq!(f.meta.toolsets, vec!["14.38"]);
+        assert_eq!(f.meta.component, "vc");
+        assert_eq!(f.entries().len(), 4);
+        let names: Vec<&str> =
+            f.lookup(0x1000_0000_0000_0002).filter_map(|i| f.entry(i as u32)).map(|e| f.name(e.name)).collect();
+        assert_eq!(names, vec!["strlen", "wcslen", ""]);
+        assert_eq!(f.lookup(0x8000_0000_0000_0001).len(), 1);
+        assert!(f.lookup(0x8000_0000_0000_0002).is_empty());
+        assert_eq!(f.lengths(), vec![20, 40]);
+        // Writing what was read gives the same bytes.
+        let (mut again, _) = merge(&[&f]);
+        assert_eq!(again.write(), bytes);
+    }
+
+    #[test]
+    fn malformed_files_are_refused_without_panic() {
+        let bytes = sample().write();
+        assert_eq!(SigFile::parse(Cow::Borrowed(b"")).err(), Some(FileError::NotSignatures));
+        let mut v = bytes.clone();
+        v[8] = 9;
+        assert_eq!(SigFile::parse(Cow::Owned(v)).err(), Some(FileError::Version(9)));
+        for cut in 0..bytes.len() {
+            assert!(SigFile::parse(Cow::Owned(bytes[..cut].to_vec())).is_err());
+        }
+        // Every byte changed in turn: an error or a file whose every accessor answers.
+        let mut seed = 0x1234_5678u64;
+        for k in 0..bytes.len() * 4 {
+            seed = crate::hash::mix(seed ^ k as u64);
+            let mut v = bytes.clone();
+            let at = (seed as usize) % v.len();
+            v[at] ^= (seed >> 32) as u8 | 1;
+            if let Ok(f) = SigFile::parse(Cow::Owned(v)) {
+                for (i, e) in f.entries().iter().enumerate() {
+                    let _ = (f.name(e.name), f.library(e.library), f.lookup(e.code), f.entry(i as u32));
+                }
+            }
+        }
+    }
 }

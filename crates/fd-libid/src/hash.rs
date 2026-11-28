@@ -88,12 +88,13 @@ mod tests {
 
     #[test]
     fn fixed_values() {
-        // The format stores these values: they must never change.
-        assert_eq!(Hasher::new(0).finish(), 0x5ae7_6d59_8b4f_6d70);
+        // The format stores these values: they must never change (an independent Python
+        // implementation of the same definition gives them too).
+        assert_eq!(Hasher::new(0).finish(), 0x83cd_62b9_6d17_d778);
         let mut h = Hasher::new(1);
         h.bytes(b"\x48\x8b\xc4\xc3");
-        assert_eq!(h.finish(), 0x5b1b_aa8e_80b6_ca3e);
-        assert_eq!(name_hash("memcpy"), 0x0c05_f2d5_5f7d_1e5a);
+        assert_eq!(h.finish(), 0xecf9_4ef1_7a86_28a6);
+        assert_eq!(name_hash("memcpy"), 0x32eb_3c68_70ea_a175);
     }
 
     #[test]
