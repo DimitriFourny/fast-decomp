@@ -399,3 +399,24 @@ fn deterministic_across_thread_counts() {
         }
     }
 }
+
+/// Control Flow Guard's dispatch reached through a register (`mov rdx,
+/// [__guard_dispatch_icall_fptr]; call rdx`, the target in `rax`): the call is a direct call of
+/// the function the load configuration's slot holds (the `jmp rax` stub), as `call [slot]` is, so
+/// the lifter makes it a call through `rax`. OpenTTD's `eh vector destructor iterator` printed
+/// it as a call of the stub with the stub as its argument, the destructor called nowhere.
+#[test]
+fn a_call_through_the_guard_dispatch_register_reaches_its_stub() {
+    let corpus = skip_without_corpus!();
+    let path = corpus.join("msvc/openttd-14.1/openttd.exe");
+    if !path.exists() {
+        println!("{}: not in the corpus, skipped", path.display());
+        return;
+    }
+    let image = open(&path);
+    let dispatch = image.guard_slots()[1].and_then(|slot| image.read_u64(slot)).expect("dispatch slot");
+    let program = support::run(&image);
+    let iterator = program.function_at(fd_core::Va(0x1_40a1_37c4)).expect("the iterator");
+    let sites: Vec<_> = program.function(iterator).call_sites().collect();
+    assert!(sites.contains(&(fd_core::Va(0x1_40a1_381c), Some(fd_core::Va(dispatch)))), "{sites:x?}");
+}

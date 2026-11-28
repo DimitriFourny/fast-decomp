@@ -50,6 +50,10 @@ pub(crate) trait Cursor {
     /// For the indirect call or jump just decoded: the address of its memory operand when that
     /// address is a constant (`[rip+disp]`, `[abs]`).
     fn constant_slot(&self) -> Option<u64>;
+    /// For the indirect call or jump through a register just decoded: the constant address an
+    /// earlier instruction of the straight-line decode since the last `seek` loaded the register
+    /// from, with no write of it in between (`mov rdx, [rip+x]; call rdx`).
+    fn register_slot(&self) -> Option<u64>;
     /// An address the instruction just decoded materialises as a value (`lea r, [rip+x]`; with
     /// `immediates`, also `mov`/`push` of an immediate).
     fn address_operand(&self, immediates: bool) -> Option<u64>;

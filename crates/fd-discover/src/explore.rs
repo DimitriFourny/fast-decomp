@@ -453,10 +453,14 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
                     }
                 }
                 Flow::CallIndirect => {
-                    let slot = cursor.constant_slot();
+                    // `mov rdx, [__guard_dispatch_icall_fptr]; call rdx`: the register form only
+                    // for Control Flow Guard's slots.
+                    let slot = cursor
+                        .constant_slot()
+                        .or_else(|| cursor.register_slot().filter(|&s| ctx.is_guard_slot(s)));
                     let import = slot.and_then(|slot| ctx.imports.by_slot(slot));
                     let pointer =
-                        || slot.and_then(|s| ctx.constant_pointer(s)).and_then(|p| ctx.space.code_rva(p));
+                        || slot.and_then(|s| ctx.slot_target(s)).and_then(|p| ctx.space.code_rva(p));
                     let callee = match import {
                         Some(import) => IMPORT_TAG | import,
                         None => pointer().unwrap_or(NONE),
@@ -476,13 +480,15 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
                     break self.direct_jump(last, target);
                 }
                 Flow::JumpIndirect => {
-                    let slot = cursor.constant_slot();
+                    let slot = cursor
+                        .constant_slot()
+                        .or_else(|| cursor.register_slot().filter(|&s| ctx.is_guard_slot(s)));
                     ip = next;
                     if let Some(import) = slot.and_then(|slot| ctx.imports.by_slot(slot)) {
                         self.import_jumps.push((last, import));
                         break (Kind::TailCall, IMPORT_TAG | import);
                     }
-                    if let Some(pointer) = slot.and_then(|slot| ctx.constant_pointer(slot)) {
+                    if let Some(pointer) = slot.and_then(|slot| ctx.slot_target(slot)) {
                         break self.direct_jump(last, pointer);
                     }
                     break (Kind::IndirectJump, 0);

@@ -162,6 +162,23 @@ impl<'a> Ctx<'a> {
         (at < to).then_some(at)
     }
 
+    /// Whether `slot` is one of the slots of Control Flow Guard's check and dispatch functions
+    /// the load configuration names (`Image::guard_slots`).
+    pub fn is_guard_slot(&self, slot: u64) -> bool {
+        self.image.guard_slots().contains(&Some(slot))
+    }
+
+    /// What a call or jump through `slot` reaches: the constant pointer stored there
+    /// ([`Ctx::constant_pointer`]); for a Control Flow Guard slot, the function the file holds
+    /// there whether or not the slot is writable (the loader puts in a function of the same
+    /// effect: the dispatch jumps to `rax`, the check returns).
+    pub fn slot_target(&self, slot: u64) -> Option<u64> {
+        if self.is_guard_slot(slot) {
+            return self.image.pointer_slot(slot).or_else(|| self.image.read_u64(slot));
+        }
+        self.constant_pointer(slot)
+    }
+
     /// The code pointer stored at `slot`, when the slot is in non-writable memory and holds a
     /// pointer the loader knows about (or, in an image without relocations, any value).
     pub fn constant_pointer(&self, slot: u64) -> Option<u64> {

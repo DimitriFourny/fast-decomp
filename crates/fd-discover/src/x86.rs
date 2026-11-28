@@ -22,6 +22,49 @@ pub(crate) struct X86Cursor<'a> {
     /// `lea r11, [rsp+n]` was decoded since the last `seek` and `r11` not written since: its
     /// writes are `StackOp::ClobberScratch`.
     scratch: bool,
+    /// A register loaded from a constant address (`mov r64, [rip+x]`) since the last `seek`, not
+    /// written since, and the address.
+    loaded: Option<(Register, u64)>,
+    /// What [`Cursor::register_slot`] answers for the instruction just decoded.
+    call_slot: Option<u64>,
+}
+
+impl X86Cursor<'_> {
+    /// Keeps [`X86Cursor::loaded`] and [`X86Cursor::call_slot`] up to date after a decode.
+    #[inline]
+    fn track_loads(&mut self) {
+        let instr = &self.instr;
+        self.call_slot = None;
+        let flow = instr.flow_control();
+        if matches!(flow, FlowControl::IndirectCall | FlowControl::IndirectBranch)
+            && instr.op0_kind() == OpKind::Register
+            && let Some((register, slot)) = self.loaded
+            && instr.op0_register() == register
+        {
+            self.call_slot = Some(slot);
+        }
+        if instr.mnemonic() == Mnemonic::Mov
+            && instr.op0_kind() == OpKind::Register
+            && instr.op0_register().is_gpr64()
+            && instr.op1_kind() == OpKind::Memory
+            && let Some(slot) = constant_address(instr)
+        {
+            self.loaded = Some((instr.op0_register(), slot));
+            return;
+        }
+        let Some((register, _)) = self.loaded else { return };
+        let writes =
+            |i: u32| instr.op_kind(i) == OpKind::Register && instr.op_register(i).full_register() == register;
+        let reads_only =
+            matches!(instr.mnemonic(), Mnemonic::Push | Mnemonic::Cmp | Mnemonic::Test | Mnemonic::Bt);
+        let exchange = matches!(instr.mnemonic(), Mnemonic::Xchg | Mnemonic::Xadd) && writes(1);
+        if matches!(flow, FlowControl::Call | FlowControl::IndirectCall)
+            || (writes(0) && !reads_only && !matches!(flow, FlowControl::IndirectBranch))
+            || exchange
+        {
+            self.loaded = None;
+        }
+    }
 }
 
 impl Cursor for X86Cursor<'_> {
@@ -32,6 +75,7 @@ impl Cursor for X86Cursor<'_> {
             self.decoder.set_ip(self.va.wrapping_add(offset as u64));
         }
         self.scratch = false;
+        self.loaded = None;
     }
 
     #[inline]
@@ -70,7 +114,13 @@ impl Cursor for X86Cursor<'_> {
             FlowControl::XbeginXabortXend => Flow::Next,
             FlowControl::Exception => Flow::Trap(Trap::Undefined),
         };
-        Step { len: instr.len() as u32, flow }
+        let len = instr.len() as u32;
+        self.track_loads();
+        Step { len, flow }
+    }
+
+    fn register_slot(&self) -> Option<u64> {
+        self.call_slot
     }
 
     fn constant_slot(&self) -> Option<u64> {
@@ -384,6 +434,8 @@ impl Isa for X86 {
             va,
             instr: Instruction::default(),
             scratch: false,
+            loaded: None,
+            call_slot: None,
         }
     }
 
