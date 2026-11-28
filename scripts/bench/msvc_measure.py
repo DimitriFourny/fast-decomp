@@ -168,6 +168,7 @@ class Truth:
             sys.exit(f"msvc_measure: the PDB does not match: {why}")
         self.pdb = pdb
         fns, facts = msvcpe.read_functions(pdb, lines=True, prototypes=True)
+        self.facts = facts
         mods = pdb.dbi()["modules"]
         sources = [(f["buildinfo"] or {}).get("source") for f in facts]
         mclass = [msvcpe.module_class(m, meta["third_party"], meta["own_libs"], sources[i]) for i, m in enumerate(mods)]
@@ -265,8 +266,40 @@ class Truth:
 # The tools' outputs
 
 
+def read_fd(export):
+    """compare.read_fd, plus the header's signature evidence (`result likely`, ...)."""
+    out = {}
+    with open(os.path.join(export, "index.tsv")) as f:
+        header = f.readline().rstrip("\n").split("\t")
+        col = {h: i for i, h in enumerate(header)}
+        rows = [l.rstrip("\n").split("\t") for l in f]
+    for r in rows:
+        addr = int(r[col["address"]], 16)
+        rec = out[addr] = {"name": r[col["name"]], "demangled": r[col["demangled"]], "state": r[col["state"]],
+                           "source": r[col["source"]]}
+        with open(os.path.join(export, r[col["file"]]), encoding="utf8", errors="replace") as f:
+            lines = f.read().split("\n")
+        try:
+            brace = lines.index("{")
+        except ValueError:
+            continue
+        j = brace - 1
+        while j > 0 and lines[j].startswith("//"):
+            j -= 1
+        rec["sig"] = lines[j]
+        rec["text"] = "\n".join(lines[j:]).rstrip("\n")
+        for line in lines[:j]:
+            if line.startswith(" *   signature: "):
+                m = re.search(r"\[(.*)\]\s*$", line)
+                ev = m.group(1) if m else ""
+                m = re.search(r"result (likely, forwarded from a callee|likely|proven|undecided)", ev)
+                rec["result_evidence"] = m.group(1) if m else "-"
+                break
+    return out
+
+
 def load_fd(export):
-    fd = compare.read_fd(export)
+    fd = read_fd(export)
     classes = []
     with open(os.path.join(export, "classes.tsv")) as f:
         hdr = f.readline().rstrip("\n").split("\t")
@@ -477,6 +510,8 @@ def m_signatures(truth, fd, gh, printed, fd_cname_to_class):
                     s[f"{tool} void right"] += 1
                 elif p["ret_void"]:
                     s[f"{tool} value for void"] += 1
+                    if tool == "fd":
+                        s[f"fd value for void, result {fd[a].get('result_evidence', '?')}"] += 1
                 else:
                     s[f"{tool} void for value"] += 1
                 if p["variadic"] and var:
@@ -614,6 +649,9 @@ def m_callsites(truth, fd, gh, cname, printed):
         tools.append(("ghidra", gh, gh_resolve, GH_CALL))
     for tool, out, resolve, pattern in tools:
         c = collections.Counter()
+        by_callee = collections.defaultdict(collections.Counter)
+        callers = collections.defaultdict(set)
+        snippets = collections.defaultdict(list)
         for caller, rec in out.items():
             text = rec.get("text")
             if not text or (tool == "ghidra" and rec.get("status") != "text"):
@@ -635,8 +673,19 @@ def m_callsites(truth, fd, gh, cname, printed):
                 k = "exact" if n == want else ("too few" if n < want else "too many")
                 c[f"{scope} {k}"] += 1
                 c[f"{scope} callee {cat} {k}"] += 1
-                if caller in both and truth.category(caller) == "own" and k != "exact" and len(ex[f"{tool}_{k}"]) < 400:
-                    ex[f"{tool}_{k}"].append(f"{caller:#x} -> {callee:#x} {truth.fn[callee][0].prototype} (positions {want}): {snippet}")
+                if caller in both and truth.category(caller) == "own" and k != "exact":
+                    by_callee[k][callee] += 1
+                    callers[k].add(caller)
+                    callers[(k, callee)].add(caller)
+                    if len(snippets[(k, callee)]) < 3:
+                        snippets[(k, callee)].append(f"{caller:#x}: {snippet}")
+        for k in ("too few", "too many"):
+            c[f"own callers both printed with a site {k}"] = len(callers[k])
+            c[f"own callers both printed: callees {k}"] = len(by_callee[k])
+            ex[f"{tool}_{k}"] = [{"callee": f"{a:#x}", "prototype": truth.fn[a][0].prototype,
+                                  "positions": truth.proto(a)["positions"], "sites": n,
+                                  "own callers": len(callers[(k, a)]), "examples": snippets[(k, a)]}
+                                 for a, n in by_callee[k].most_common(40)]
         res[tool] = dict(sorted(c.items()))
     return res, dict(ex)
 
