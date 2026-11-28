@@ -64,7 +64,8 @@ length some applicable file has.
 
 ## 2. The signature
 
-A function is the one discovery found: its blocks, in address order, overlaps once. The same
+A function is the one discovery found: its blocks, in address order, overlaps once (the same
+blocks the rest of the pipeline decompiles). The same
 definition is used on both sides, so a file built from a program with names describes the
 functions discovery finds in a stripped one. Each instruction is decoded (`iced-x86`) and its
 bytes hashed after **masking**, exactly:
@@ -160,9 +161,10 @@ hash; the entries of the same length and data context are its candidates. Then:
    which (OpenTTD has 30 identical `use_facet<…>` instances, five identical `uninitialize_
    environment`-shaped functions).
 2. **Code**: a function that calls no other is named when its candidates have one name, none is
-   a program's own code, it has at least 16 bytes that are not masked, its name is no template
-   instance, and no file of the family (any toolset) gives the same code another name or marks it
-   as own code (`has_twin`).
+   a program's own code, it has at least 16 bytes that are not masked (48 when it refers to
+   nothing that says what it is: no import, string, constant or table, `Signature::refs`), its
+   name is no template instance, and no file of the family (any toolset) gives the same code
+   another name or marks it as own code (`has_twin`).
 3. **Calls**, in rounds: a function that calls others is named when its call context is known
    (every callee has a name: the image's, or one recognised in an earlier round) and exactly one
    name's entries have that call context; its look-alikes must all have other, known call
