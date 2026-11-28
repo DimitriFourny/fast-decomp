@@ -1315,6 +1315,73 @@ fn a_byte_write_does_not_read_the_old_register() {
     assert!(!run.facts.summary.reads.contains(R9), "{:?}", run.facts.summary.reads);
 }
 
+/// MSVC's `movzx ebx, r9b` of a by-value empty lambda (obs64's
+/// `std::_Partition_by_median_guess_unchecked`), `bl` then overwritten in a loop by a comparison
+/// result before it is read: the copy of `r9`'s byte never matters, so `r9` is no read, and the
+/// summary check, which followed a register's bits only into the base of an insert, accepts it
+/// (it reported `trunc reads entry r9`).
+#[test]
+fn a_copied_byte_overwritten_before_use_is_no_read() {
+    let run = run_sysv(
+        "
+        b0:
+          v0:64 = entryreg rdi
+          v1:64 = entryreg rsp
+          v6:64 = entryreg r9
+          v7:8 = trunc v6
+          v8:64 = zext v7
+          v40:64 = const 0
+          jump b4(v40, v8)
+        b4(v44:64, v45:64):
+          v46:64 = add v0, v44
+          v47:8 = load v46
+          v48:8 = const 0x0
+          v49:1 = ne v47, v48
+          v50:8 = zext v49
+          v51:64 = insert v45, v50, 0
+          v52:64 = const 1
+          v54:64 = add v44, v52
+          v55:8 = trunc v51
+          v56:1 = ne v55, v48
+          branch v56, b4(v54, v51), b5
+        b5:
+          v60:8 = trunc v51
+          v61:64 = zext v60
+          v62:64 = const 8
+          v63:64 = add v1, v62
+          return [rax=v61, rsp=v63]
+        ",
+    );
+    assert_eq!(run.param_regs(), [RDI]);
+    assert!(!run.facts.summary.reads.contains(R9), "{:?}", run.facts.summary.reads);
+}
+
+/// The same copy read before it is overwritten (the low byte compared): `r9` is read, and a
+/// summary without it would fail the check.
+#[test]
+fn a_copied_byte_read_before_it_is_overwritten_is_a_read() {
+    let run = run_sysv(
+        "
+        b0:
+          v0:64 = entryreg rdi
+          v1:64 = entryreg rsp
+          v6:64 = entryreg r9
+          v7:8 = trunc v6
+          v8:64 = zext v7
+          v9:8 = trunc v8
+          v10:8 = const 0x0
+          v11:1 = ne v9, v10
+          v12:64 = zext v11
+          v62:64 = const 8
+          v63:64 = add v1, v62
+          return [rax=v12, rsp=v63]
+        ",
+    );
+    assert!(run.facts.summary.reads.contains(R9), "{:?}", run.facts.summary.reads);
+    let problem = run.check_without(&SYSV, &Callees::default(), R9).expect_err("the byte is compared");
+    assert!(problem.contains("reads entry r9"), "{problem}");
+}
+
 /// mingw's `___chkstk_ms`: `push rcx; push rax; …probe loop…; pop rax; pop rcx; ret`. The probes'
 /// loads go (P7) and leave a dead cycle of frame addresses, which the stage removes before the
 /// stack stage: the pushes are promoted and the probe preserves `rax` and `rcx` (the caller's

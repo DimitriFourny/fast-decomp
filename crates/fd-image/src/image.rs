@@ -434,6 +434,14 @@ impl Image {
         self.t.funclets.get(at).filter(|f| f.start == va)
     }
 
+    /// PE: the slots the load configuration names for Control Flow Guard's check function
+    /// (`__guard_check_icall_fptr`: validates the target in `rcx`) and dispatch function
+    /// (`__guard_dispatch_icall_fptr`: validates and jumps to the target in `rax`). The file holds
+    /// the no-op forms (`ret`, `jmp rax`); a loader with Control Flow Guard on puts its own in.
+    pub fn guard_slots(&self) -> [Option<u64>; 2] {
+        self.t.guard_slots
+    }
+
     /// PE: address of the stack cookie (`__security_cookie`) named by the load configuration.
     pub fn security_cookie(&self) -> Option<u64> {
         self.t.security_cookie

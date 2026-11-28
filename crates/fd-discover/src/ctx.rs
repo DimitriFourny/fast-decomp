@@ -4,6 +4,7 @@
 use fd_image::{Abi, Image};
 
 use crate::code::{AddrMap, AddrSet, Bits, CodeSpace};
+use crate::isa::{FUNCTION_ALIGN, Isa};
 
 /// Imports by slot address and by callable stub.
 pub(crate) struct ImportIndex {
@@ -142,12 +143,40 @@ impl<'a> Ctx<'a> {
         true
     }
 
+    /// Whether `rva` is where a linker places a function: aligned to `FUNCTION_ALIGN` and
+    /// right behind the trap fill linkers put between functions.
+    pub fn follows_function_fill<I: Isa>(&self, rva: u32) -> bool {
+        self.space.va(rva).is_multiple_of(FUNCTION_ALIGN)
+            && rva
+                .checked_sub(1)
+                .and_then(|before| self.space.bytes_from(before))
+                .and_then(|b| b.first())
+                .is_some_and(|&b| I::is_function_fill(b))
+    }
+
     /// The first data byte in `[from, to)`.
     pub fn data_boundary(&self, from: u32, to: u32) -> Option<u32> {
         let index = self.data.partition_point(|r| r.1 <= from);
         let &(start, _) = self.data.get(index)?;
         let at = start.max(from);
         (at < to).then_some(at)
+    }
+
+    /// Whether `slot` is one of the slots of Control Flow Guard's check and dispatch functions
+    /// the load configuration names (`Image::guard_slots`).
+    pub fn is_guard_slot(&self, slot: u64) -> bool {
+        self.image.guard_slots().contains(&Some(slot))
+    }
+
+    /// What a call or jump through `slot` reaches: the constant pointer stored there
+    /// ([`Ctx::constant_pointer`]); for a Control Flow Guard slot, the function the file holds
+    /// there whether or not the slot is writable (the loader puts in a function of the same
+    /// effect: the dispatch jumps to `rax`, the check returns).
+    pub fn slot_target(&self, slot: u64) -> Option<u64> {
+        if self.is_guard_slot(slot) {
+            return self.image.pointer_slot(slot).or_else(|| self.image.read_u64(slot));
+        }
+        self.constant_pointer(slot)
     }
 
     /// The code pointer stored at `slot`, when the slot is in non-writable memory and holds a

@@ -178,7 +178,11 @@ relocations), the raw value (images without), or an import slot of `__cxa_pure_v
 slots: gcc leaves an abstract class's destructor slots null) when a `_ZTV` symbol starts at the
 header before them, the header's `type_info` word reads, or (both slots null) the header is a
 secondary table's inside a `_ZTV` symbol (a negative offset-to-top, a zero typeinfo: node had 39
-such tables read as primaries of classes of their own). (Null slots *inside* a table end the
+such tables read as primaries of classes of their own). (A table with MSVC's locator also ends at a
+word behind its address point that the code refers to: the class model's code evidence,
+CLASSES.md section 4, splits it there; GZDoom's `FMaterial` vftable, 2 slots, read the 120
+function pointers of an array behind it as its own, OpenTTD's `HouseResolverObject` 8 for 5.)
+(Null slots *inside* a table end the
 run here; the class model joins the pieces again, CLASSES.md section 2.) A run also ends where a
 symbol says another object starts: at the end of the sized `_ZTV` symbol that contains its
 start, at any data symbol inside it (V8's `kOpcodeHandlers`, an array of 256 handlers right

@@ -634,8 +634,13 @@ pub fn image_info(image: &Image, out: &mut String) {
     );
     let debug = image.debug_info();
     if let Some(cv) = debug.codeview {
-        let guid: String = cv.guid.iter().map(|b| format!("{b:02x}")).collect();
-        let _ = writeln!(out, "pdb          {} (guid {guid}, age {})", cv.pdb_path, cv.age);
+        let _ = writeln!(
+            out,
+            "pdb          {} (guid {}, age {})",
+            cv.pdb_path,
+            fd_names::pdb::guid_text(&cv.guid),
+            cv.age
+        );
     }
     if let Some(id) = debug.build_id {
         let id: String = id.iter().map(|b| format!("{b:02x}")).collect();

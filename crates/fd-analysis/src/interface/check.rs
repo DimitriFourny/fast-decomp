@@ -2,7 +2,7 @@
 //! summary was computed (INTERFACE.md section 6): what the IR plainly reads must be in `reads`,
 //! and a register an exit plainly changes must not be called preserved.
 
-use fd_ir::{AbiDesc, Function, Op, RegClass, RegSet, UndefReason};
+use fd_ir::{AbiDesc, Function, Inst, Op, RegClass, RegSet, UndefReason};
 
 use super::reads::tail_callee_sets;
 use super::{InterfaceContext, Summary};
@@ -28,6 +28,10 @@ pub fn check_summary(
     // registers are clobbered whatever they hold: premise P1, as for any callee.)
     let results = super::exits::unknown_sets(abi, ctx).0;
     let mut has_ijump = false;
+    // Per entry register value not in `reads` that something uses: the first instruction that
+    // reads some of its bits (`first_read_of_bits`).
+    let mut bit_copies: Vec<(Inst, Option<Inst>)> = Vec::new();
+    let mut masks: Vec<u128> = Vec::new();
     for block in func.blocks() {
         for inst in func.block_insts(block) {
             let op = func.op(inst);
@@ -72,11 +76,22 @@ pub fn check_summary(
                     continue;
                 }
                 if !summary.reads.contains(data.reg()) {
+                    // Copied (a byte of it kept in `rbx`) and then overwritten before any
+                    // other use, the entry value is not read.
+                    let read = match bit_copies.iter().find(|(entry, _)| *entry == arg) {
+                        Some(&(_, read)) => read,
+                        None => {
+                            let read = first_read_of_bits(func, arg, &mut masks);
+                            bit_copies.push((arg, read));
+                            read
+                        }
+                    };
+                    let Some(at) = read else { continue };
                     return Err(format!(
                         "{} reads entry {} (at {}) but the summary does not",
-                        op.name(),
+                        func.op(at).name(),
                         name(data.reg()),
-                        func.inst_va(inst)
+                        func.inst_va(at)
                     ));
                 }
             }
@@ -168,4 +183,68 @@ pub fn check_summary(
         return Err(format!("{} called preserved in a function with an unresolved jump", name(reg)));
     }
     Ok(())
+}
+
+/// The first instruction that reads bits of `entry` (an `EntryReg`), following its bits through
+/// the operations that only move them: truncations, extensions, extracts, the base and the value
+/// of an insert (which overwrites the base's bits it covers), and block parameters. Anything else
+/// that gets one of those bits, an exit included, reads it. `None`: every copy of every bit is
+/// overwritten before such a use (MSVC keeps a by-value empty lambda's byte, `r9b`, in `bl` and
+/// overwrites `bl` with a comparison result before reading it). Values wider than 128 bits are
+/// not followed: getting a bit counts as reading it.
+fn first_read_of_bits(func: &Function, entry: Inst, masks: &mut Vec<u128>) -> Option<Inst> {
+    let low = |bits: u32| if bits >= 128 { u128::MAX } else { (1u128 << bits) - 1 };
+    masks.clear();
+    masks.resize(func.num_insts(), 0);
+    masks[entry.index()] = low(func.ty(entry).bits());
+    // The bits each value carries only grow, at most 128 per value: the sweeps end.
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for block in func.blocks() {
+            for inst in func.block_insts(block) {
+                let args = func.args(inst);
+                let got = |k: usize| args.get(k).map_or(0, |a| masks[a.index()]);
+                if !args.iter().any(|a| masks[a.index()] != 0) {
+                    continue;
+                }
+                let data = func.inst(inst);
+                let bits = data.ty.bits();
+                let mask = match data.op {
+                    _ if bits > 128 => return Some(inst),
+                    Op::Trunc | Op::ZExt => got(0) & low(bits),
+                    Op::SExt => {
+                        let from = args.first().map_or(0, |&a| func.ty(a).bits());
+                        let sign = from.checked_sub(1).is_some_and(|b| b < 128 && got(0) >> b & 1 != 0);
+                        got(0) | if sign { low(bits) & !low(from) } else { 0 }
+                    }
+                    Op::Extract => got(0).checked_shr(data.aux()).unwrap_or(0) & low(bits),
+                    Op::Insert => {
+                        let width = args.get(1).map_or(0, |&a| func.ty(a).bits());
+                        let at = data.aux();
+                        let covered = low(width).checked_shl(at).unwrap_or(0);
+                        (got(0) & !covered) | (got(1) & low(width)).checked_shl(at).unwrap_or(0)
+                    }
+                    _ => return Some(inst),
+                };
+                let slot = &mut masks[inst.index()];
+                if mask & !*slot != 0 {
+                    *slot |= mask;
+                    changed = true;
+                }
+            }
+            for edge in func.block_succs(block) {
+                let target = func.edge_target(edge);
+                for (param, &arg) in func.block_params(target).zip(func.edge_args(edge)) {
+                    let mask = masks[arg.index()];
+                    let slot = &mut masks[param.index()];
+                    if mask & !*slot != 0 {
+                        *slot |= mask;
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    None
 }

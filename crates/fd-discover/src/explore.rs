@@ -14,8 +14,8 @@ use crate::ctx::Ctx;
 use crate::data::{Block, Call, Diag, FuncData, IMPORT_TAG, Kind, MAX_BLOCK_LEN, TableRec, flag, unresolved};
 use crate::depth::Depths;
 use crate::isa::{
-    ChainBlock, ChainExit, Cursor, Flow, Isa, JumpProof, RegEffect, RegFact, StackOp, TableProof,
-    TargetCheck, Trap,
+    ChainBlock, ChainExit, Cursor, FUNCTION_ALIGN, Flow, Isa, JumpProof, RegEffect, RegFact, StackOp,
+    TableProof, TargetCheck, Trap,
 };
 
 /// Bytes scanned ahead for the next boundary (function entry, already decoded code, data).
@@ -79,6 +79,8 @@ pub(crate) struct Explorer<'c, 'a, I: Isa> {
     overlay: PagedBits,
     entry: u32,
     candidate: bool,
+    /// The candidate starts where a linker places functions (`Ctx::follows_function_fill`).
+    candidate_behind_fill: bool,
     /// Stop at the first sign that the candidate is not code (see [`Explorer::probe`]).
     probing: bool,
     failed: bool,
@@ -139,6 +141,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
             overlay: PagedBits::new(&ctx.space),
             entry: 0,
             candidate: false,
+            candidate_behind_fill: false,
             probing: false,
             failed: false,
             budget: u32::MAX,
@@ -222,6 +225,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
     fn walk(&mut self, entry: u32, candidate: bool) {
         self.entry = entry;
         self.candidate = candidate;
+        self.candidate_behind_fill = candidate && self.ctx.follows_function_fill::<I>(entry);
         self.reach = None;
         self.sweep.reset();
         self.effect_cache.clear();
@@ -431,11 +435,11 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
             self.starts.set(ip);
             self.insns += 1;
             last = ip;
-            let cursor = &self.cursors[range_index];
+            let cursor = &mut self.cursors[range_index];
             if let Some(rva) = cursor.address_operand(ctx.absolute).and_then(|va| ctx.space.code_rva(va)) {
                 self.refs.push(rva);
             }
-            if self.candidate && cursor.suspicious() {
+            if self.candidate && cursor.suspicious(self.candidate_behind_fill) {
                 self.flags |= flag::SUSPICIOUS;
             }
             if let Some(op) = cursor.stack_op() {
@@ -453,10 +457,14 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
                     }
                 }
                 Flow::CallIndirect => {
-                    let slot = cursor.constant_slot();
+                    // `mov rdx, [__guard_dispatch_icall_fptr]; call rdx`: the register form only
+                    // for Control Flow Guard's slots.
+                    let slot = cursor
+                        .constant_slot()
+                        .or_else(|| cursor.register_slot().filter(|&s| ctx.is_guard_slot(s)));
                     let import = slot.and_then(|slot| ctx.imports.by_slot(slot));
                     let pointer =
-                        || slot.and_then(|s| ctx.constant_pointer(s)).and_then(|p| ctx.space.code_rva(p));
+                        || slot.and_then(|s| ctx.slot_target(s)).and_then(|p| ctx.space.code_rva(p));
                     let callee = match import {
                         Some(import) => IMPORT_TAG | import,
                         None => pointer().unwrap_or(NONE),
@@ -476,13 +484,15 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
                     break self.direct_jump(last, target);
                 }
                 Flow::JumpIndirect => {
-                    let slot = cursor.constant_slot();
+                    let slot = cursor
+                        .constant_slot()
+                        .or_else(|| cursor.register_slot().filter(|&s| ctx.is_guard_slot(s)));
                     ip = next;
                     if let Some(import) = slot.and_then(|slot| ctx.imports.by_slot(slot)) {
                         self.import_jumps.push((last, import));
                         break (Kind::TailCall, IMPORT_TAG | import);
                     }
-                    if let Some(pointer) = slot.and_then(|slot| ctx.constant_pointer(slot)) {
+                    if let Some(pointer) = slot.and_then(|slot| ctx.slot_target(slot)) {
                         break self.direct_jump(last, pointer);
                     }
                     break (Kind::IndirectJump, 0);
@@ -886,8 +896,49 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
                     self.weak_hits = hits;
                 }
             }
+            if let JumpProof::Unresolved { needs, .. } = proof
+                && let Some(table) = self.prove_with_image_base(chain, &facts, needs)
+            {
+                proof = table;
+            }
         }
         proof
+    }
+
+    /// MSVC's switch whose image base register was set where the forward analysis loses it (a
+    /// loop whose cases spill and reload it): `mov ecx, [r9+rax*4+rva]; add rcx, r9; jmp rcx`
+    /// with `r9` unknown at the chain start. Proven again with each needed unknown register
+    /// taken to hold the image base, a table of image-relative entries every one of which is a
+    /// plausible target is accepted, marked as a heuristic (`truncated`: what the register holds
+    /// is assumed, and the lifter gives the selector no proven bound).
+    fn prove_with_image_base(
+        &mut self,
+        chain: &[ChainBlock],
+        facts: &[RegFact; 16],
+        needs: u32,
+    ) -> Option<JumpProof> {
+        let image = self.ctx.image;
+        if image.format() != fd_image::Format::Pe {
+            return None;
+        }
+        let base = image.image_base();
+        for reg in
+            (0..16u8).filter(|&r| needs >> r & 1 != 0 && r != 4 && facts[usize::from(r)] == RegFact::Unknown)
+        {
+            let mut assumed = *facts;
+            assumed[usize::from(reg)] = RegFact::Const(base);
+            let hits = std::mem::take(&mut self.weak_hits);
+            match self.prove_with(chain, &assumed) {
+                JumpProof::Table(mut table)
+                    if !table.truncated && table.entry.size == 4 && table.entry.base == fd_core::Va(base) =>
+                {
+                    table.truncated = true;
+                    return Some(JumpProof::Table(table));
+                }
+                _ => self.weak_hits = hits,
+            }
+        }
+        None
     }
 
     fn prove_with(&mut self, chain: &[ChainBlock], facts: &[RegFact; 16]) -> JumpProof {
@@ -1038,6 +1089,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
         let ctx = self.ctx;
         let uses = |b: &Block| match b.kind() {
             Kind::IndirectJump | Kind::FallInto => true,
+            Kind::Jump | Kind::CondJump => self.tail_candidate(b).is_some(),
             _ => b.exit_targets().into_iter().flatten().any(|target| !ctx.strong.get(target)),
         };
         let entry = if ctx.strong.get(self.entry) && !self.blocks.iter().any(uses) {
@@ -1077,6 +1129,56 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
                 self.stack_ops.push((block.start, StackOp::Anchor(at)));
             }
         }
+    }
+
+    /// Where `block` jumps to an address a linker places functions at (aligned, behind
+    /// function fill that is not code of the function), inside the function or into an entry
+    /// that is not `Strong`: code a
+    /// compiler does not jump to as part of a function, unless it is a case of a table of
+    /// the function.
+    fn tail_candidate(&self, block: &Block) -> Option<u32> {
+        let target = match block.kind() {
+            Kind::Jump | Kind::CondJump => block.payload,
+            Kind::TailCall | Kind::CondTail => {
+                block.exit_targets()[0].filter(|&t| !self.ctx.strong.get(t))?
+            }
+            _ => return None,
+        };
+        (target != self.entry
+            && self.ctx.follows_function_fill::<I>(target)
+            && !self.fill_is_code(target)
+            && !self.table_targets.contains(&target))
+        .then_some(target)
+    }
+
+    /// Whether a byte of the fill in front of `target` (the run of fill bytes, at most one
+    /// alignment's worth) is a byte of an instruction of the function: gcc's `jne` with the
+    /// displacement 0xcc right before an aligned block (godot), V8's `jb ok; int3; int3; ok:`
+    /// (node).
+    fn fill_is_code(&self, target: u32) -> bool {
+        let Some(bytes) =
+            target.checked_sub(FUNCTION_ALIGN as u32).and_then(|from| self.ctx.space.bytes_from(from))
+        else {
+            return true;
+        };
+        let fill = bytes.get(..FUNCTION_ALIGN as usize).unwrap_or(&[]);
+        let run = fill.iter().rev().take_while(|&&b| I::is_function_fill(b)).count() as u32;
+        (target - run..target).any(|rva| self.covered.get(rva))
+    }
+
+    /// The targets of [`Explorer::tail_candidate`] jumps taken with the stack at the entry depth:
+    /// they enter code as a call or tail call does (`FuncData::tail_targets`).
+    fn tail_targets(&self) -> Vec<u32> {
+        let mut targets: Vec<u32> = self
+            .blocks
+            .iter()
+            .zip(&self.depths.at_end)
+            .filter(|&(_, &depth)| depth == 0)
+            .filter_map(|(block, _)| self.tail_candidate(block))
+            .collect();
+        targets.sort_unstable();
+        targets.dedup();
+        targets
     }
 
     /// Classifies the unresolved indirect jumps whose target has the shape of a code pointer
@@ -1140,6 +1242,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
         self.compute_depths();
         let indirect_tail_calls = self.classify_indirect_tail_calls();
         self.cut_impossible_fall_ins();
+        let tail_targets = self.tail_targets();
         if self.depths.underflow {
             self.flags |= flag::UNDERFLOW;
         }
@@ -1168,6 +1271,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
             unresolved_other: 0,
             indirect_tail_calls,
             exits,
+            tail_targets,
             exits_depth_unknown: unknown,
             exits_on_frame: on_frame,
             flags: self.flags,

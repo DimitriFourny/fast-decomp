@@ -221,6 +221,11 @@ pub(crate) struct FuncData {
     /// function (or to an address that is no entry), in block order; the depth is
     /// `depth::UNKNOWN` when not known.
     pub exits: Vec<(u32, i32)>,
+    /// Targets of jumps inside the function that leave with the stack at the entry depth for
+    /// an address where a linker places functions (`Ctx::follows_function_fill`): code entered
+    /// as a function is entered, which the driver makes functions of (`Source::TailTarget`).
+    /// Sorted.
+    pub tail_targets: Vec<u32>,
     /// Blocks that leave the function (exits, tail calls through pointers, unresolved indirect
     /// jumps) at an unknown depth, and at a known depth other than zero.
     pub exits_depth_unknown: u32,

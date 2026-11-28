@@ -365,7 +365,10 @@ fn unwind_chain_loops_end() {
 #[test]
 fn control_flow_guard_table_and_security_cookie() {
     let mut r = synth::Bytes::new();
-    r.u32(0x100).pad_to(0x58).u64(BASE + 0x6000).pad_to(0x80).u64(BASE + 0x2200).u64(4);
+    r.u32(0x100).pad_to(0x58).u64(BASE + 0x6000);
+    // Control Flow Guard's check and dispatch function slots.
+    r.pad_to(0x70).u64(BASE + 0x6008).u64(BASE + 0x6010);
+    r.pad_to(0x80).u64(BASE + 0x2200).u64(4);
     // Guard flags: function table present, one extra metadata byte per entry.
     r.u32(0x0000_0400 | 1 << 28).pad_to(0x200);
     for (rva, metadata) in [(0x1000u32, 0u8), (0x1020, 1), (0x1040, 2), (0x8000, 0)] {
@@ -380,6 +383,7 @@ fn control_flow_guard_table_and_security_cookie() {
     let image = parse(&pe);
     assert_eq!(image.warnings(), []);
     assert_eq!(image.security_cookie(), Some(BASE + 0x6000));
+    assert_eq!(image.guard_slots(), [Some(BASE + 0x6008), Some(BASE + 0x6010)]);
     let guard: Vec<_> = image.function_hints().iter().map(|h| (h.start - BASE, h.end(), h.source)).collect();
     // The entry outside executable memory is dropped.
     assert_eq!(
@@ -396,6 +400,7 @@ fn control_flow_guard_table_and_security_cookie() {
     short.sections[1].data[..4].copy_from_slice(&0x50u32.to_le_bytes());
     let image = parse(&short);
     assert_eq!((image.security_cookie(), image.function_hints().len()), (None, 0));
+    assert_eq!(image.guard_slots(), [None, None]);
 }
 
 #[test]
