@@ -968,6 +968,19 @@ def vftables(pdb):
     return out
 
 
+def link_command(pdb):
+    """The linker's command line (S_ENVBLOCK `cmd` of the `* Linker *` module), or None."""
+    for m in pdb.dbi()["modules"]:
+        if m["module"] != "* Linker *":
+            continue
+        for kind, rec in pdb.module_symbols(m):
+            if kind == 0x113D:
+                parts = rec[1:].split(b"\0")
+                kv = dict(zip(parts[0::2], parts[1::2]))
+                return kv.get(b"cmd", b"").decode("utf-8", "replace")
+    return None
+
+
 def is_std_name(name):
     return name.startswith(STD_PREFIXES)
 
@@ -988,9 +1001,12 @@ def match(pe, pdb):
     cv = pe.codeview()
     if cv is None:
         return False, "the image has no CodeView record"
-    ok = cv[0] == pdb.guid and cv[1] == pdb.age
+    # The age the linker writes into both the CodeView record and the DBI stream; the information
+    # stream's age grows when a tool rewrites the PDB (Microsoft's symbol server PDBs: 7 for 1).
+    dbi_age = pdb.dbi()["age"]
+    ok = cv[0] == pdb.guid and (cv[1] == pdb.age or cv[1] == dbi_age)
     why = (f"image {guid_text(cv[0])} age {cv[1]}, pdb {guid_text(pdb.guid)} age {pdb.age} "
-           f"(DBI age {pdb.dbi()['age']})")
+           f"(DBI age {dbi_age})")
     return ok, why
 
 

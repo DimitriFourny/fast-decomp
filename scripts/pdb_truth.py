@@ -274,6 +274,10 @@ def summary(pe, pdb, rows, facts, mclass, fd):
             for t in set(FLAG_RE.findall(bi["args"])):
                 flags[t] += 1
     s["build_info_modules"] = nbi
+    cmd = msvcpe.link_command(pdb) or ""
+    s["link_options"] = sorted({o.upper() for o in re.findall(
+        r"(?i)(?<![\w-])[-/](OPT:\S+|LTCG\S*|DEBUG\S*|INCREMENTAL\S*|GUARD:\S+|PROFILE|EMITTOOLVERSIONINFO\S*|"
+        r"Brepro|NODEFAULTLIB\S*)", cmd) if not o.upper().startswith("LTCGOUT")})
     s["flags"] = dict(flags.most_common())
     if fd is not None:
         real = [r for r in rows if r[2] != "import"]
