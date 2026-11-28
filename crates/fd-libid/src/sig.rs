@@ -16,7 +16,8 @@
 //!
 //! What the masked places pointed to goes into a second hash, the *data context*: the names of
 //! the imports called or read, the bytes of read-only data (a string to its end, else as many
-//! bytes as the instruction reads), a mark for writable data and for code. The functions called
+//! bytes as the instruction reads; a table of addresses, a vtable, by its length), a mark for
+//! writable data and for code. The functions called
 //! or referenced are listed in order, so that their names, once known, give a third hash (the
 //! *call context*: `Matcher`).
 
@@ -36,7 +37,9 @@ pub struct Signature {
     pub len: u32,
     /// What the masked places refer to (imports, read-only data, kinds of reference).
     pub data: u64,
-    /// References of the data context: imports, data, and the calls of `callees`.
+    /// References that say something about the function: imports, strings, read-only bytes
+    /// that are not all addresses, tables of addresses (by their length). A function without
+    /// any is *pure* code (`Rules::min_info_pure`).
     pub refs: u16,
     /// Bytes masked: `len - masked` bytes say what the code is.
     pub masked: u32,
@@ -77,6 +80,10 @@ const T_CALL: u8 = 6;
 const T_ABSOLUTE: u8 = 7;
 const T_IMAGE: u8 = 8;
 const T_UNMAPPED: u8 = 9;
+const T_TABLE: u8 = 10;
+
+/// Longest table of addresses whose length is counted.
+const MAX_TABLE: u32 = 1024;
 
 /// Longest string or data run hashed into the data context.
 const MAX_DATA: usize = 256;
@@ -201,7 +208,6 @@ pub fn signature(
                     }
                 }
                 data.byte(T_ABSOLUTE);
-                refs = refs.saturating_add(1);
             }
             code.bytes(&scratch.masked);
         }
@@ -242,16 +248,14 @@ fn mask_instruction(
             };
             let n = if short { 1 } else { 4 };
             zero(len.saturating_sub(n), n, masked);
-            refs += 1;
-            code_ref(image, program, target, T_CALL, data, callees);
+            refs += u16::from(code_ref(image, program, target, T_CALL, data, callees));
         }
     }
     if instr.is_ip_rel_memory_operand() {
         zero(offsets.displacement_offset(), offsets.displacement_size(), masked);
-        refs += 1;
         let target = instr.ip_rel_memory_address();
         let size = instr.memory_size().size();
-        data_ref(image, program, target, size, data, callees);
+        refs += u16::from(data_ref(image, program, target, size, data, callees));
     } else if offsets.displacement_size() == 4
         && instr.memory_index() != Register::None
         && instr.memory_base() != Register::None
@@ -261,78 +265,100 @@ fn mask_instruction(
         if rva != 0 && image.section_at(va).is_some() {
             zero(offsets.displacement_offset(), 4, masked);
             data.byte(T_IMAGE);
-            refs += 1;
         }
     }
     (refs, count)
 }
 
-/// A call or jump to `target` outside the function, or code whose address is taken.
-fn code_ref(image: &Image, program: &Program, target: u64, tag: u8, data: &mut Hasher, callees: &mut Vec<u32>) {
+/// A call or jump to `target` outside the function, or code whose address is taken; whether it
+/// says what the function is now (an import's name; another function says it once named, in
+/// the call context).
+fn code_ref(image: &Image, program: &Program, target: u64, tag: u8, data: &mut Hasher, callees: &mut Vec<u32>) -> bool {
     match program.function_at(Va(target)) {
         Some(g) => match program.function(g).thunk_import().and_then(|i| image.import_by_index(i)) {
             Some(import) => {
                 data.byte(T_IMPORT);
                 data.str(import.name);
+                true
             }
             None => {
                 data.byte(tag);
                 callees.push(g.as_u32());
+                false
             }
         },
         None => {
             data.byte(T_CODE);
             callees.push(NO_FUNCTION);
+            false
         }
     }
 }
 
-/// A RIP-relative reference to `target`, reading `size` bytes (0: its address is taken).
-fn data_ref(image: &Image, program: &Program, target: u64, size: usize, data: &mut Hasher, callees: &mut Vec<u32>) {
+/// A RIP-relative reference to `target`, reading `size` bytes (0: its address is taken);
+/// whether what it refers to says something (an import's name, a string, read-only bytes that
+/// are not all addresses, a table's length).
+fn data_ref(image: &Image, program: &Program, target: u64, size: usize, data: &mut Hasher, callees: &mut Vec<u32>) -> bool {
     if let Some(import) = image.import_by_slot(target) {
         data.byte(T_IMPORT);
         data.str(import.name);
-        return;
+        return true;
     }
     let Some(mapping) = image.mapping_at(target) else {
         data.byte(if target == image.image_base() { T_IMAGE } else { T_UNMAPPED });
-        return;
+        return false;
     };
     if mapping.perm.executable() {
-        code_ref(image, program, target, T_CODE, data, callees);
-        return;
+        return code_ref(image, program, target, T_CODE, data, callees);
     }
     if target == image.image_base() {
         data.byte(T_IMAGE);
-        return;
+        return false;
     }
     if mapping.perm.writable() {
         data.byte(T_WRITABLE);
-        return;
+        return false;
+    }
+    if size == 0 && image.is_pointer_slot(target) {
+        // A table of addresses (a vtable): its contents are relocated, so masked; its length
+        // tells two of them apart.
+        let mut slots = 1u32;
+        while slots < MAX_TABLE && image.is_pointer_slot(target + 8 * u64::from(slots)) {
+            slots += 1;
+        }
+        data.byte(T_TABLE);
+        data.u32(slots);
+        return true;
     }
     let bytes = image.bytes_from(target).unwrap_or(&[]);
     let bytes = &bytes[..bytes.len().min(MAX_DATA)];
     if size == 0 {
         // An address taken: a string when it reads as one, else only the kind.
-        match string_len(bytes) {
+        return match string_len(bytes) {
             Some(n) => {
                 data.byte(T_STRING);
                 data.u32(n as u32);
                 data.bytes(&bytes[..n]);
+                true
             }
-            None => data.byte(T_BYTES),
-        }
-        return;
+            None => {
+                data.byte(T_BYTES);
+                false
+            }
+        };
     }
     let n = size.min(bytes.len());
     data.byte(T_BYTES);
     data.u32(n as u32);
+    let mut said = false;
     for (k, &b) in bytes[..n].iter().enumerate() {
         // Relocated bytes are addresses: masked like the code's.
         let at = target + k as u64;
         let relocated = image.pointer_slots_in(at.saturating_sub(7)..at + 1).iter().any(|s| at - s.slot < 8);
         data.byte(if relocated { 0 } else { b });
+        said |= !relocated;
     }
+    said
 }
 
 /// The length with its terminator of the C string (one byte or UTF-16) at the start of

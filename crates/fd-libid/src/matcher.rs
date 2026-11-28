@@ -19,7 +19,8 @@ pub struct Rules {
     /// A function with fewer bytes than this that are not masked gets no name from its code
     /// alone.
     pub min_info: u32,
-    /// The same for a function that refers to nothing (no import, data or other function).
+    /// The same for a function that refers to nothing (no import, data or other function): such
+    /// short code is generic (`__ExceptionPtrSwap` is a `shared_ptr<Box>::swap` of a program).
     pub min_info_pure: u32,
     /// A function that calls others whose call context cannot be checked needs this many
     /// bytes that are not masked, and an entry of a file of the program's own library build or
@@ -33,7 +34,7 @@ pub struct Rules {
 
 impl Default for Rules {
     fn default() -> Self {
-        Rules { min_info: 16, min_info_pure: std::env::var("FD_P").ok().and_then(|v| v.parse().ok()).unwrap_or(16), min_info_unchecked: 64, max_rounds: 8, templates_by_code: std::env::var_os("FD_T").is_some() }
+        Rules { min_info: 16, min_info_pure: 48, min_info_unchecked: 64, max_rounds: 8, templates_by_code: false }
     }
 }
 
