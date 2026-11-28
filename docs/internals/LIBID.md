@@ -176,7 +176,7 @@ hash; the entries of the same length and data context are its candidates. Then:
 5. Anything else with candidates gets them listed (when it has 16 unmasked bytes), never a name.
 
 Each rule comes from a wrong name it removed in the leave-one-out runs of section 8 (before
-them: 217 wrong of 831 names on OpenTTD; after: 0 of 205):
+them: 217 wrong of 831 names on OpenTTD; after: 0 of 203):
 
 | Rule | What it removed (measured) |
 | --- | --- |
@@ -193,8 +193,8 @@ the thresholds stay low: 16 bytes not masked for code that refers to something t
 it is (an import, a string, a constant, a table), 48 for *pure* code that refers to nothing
 (field stores, a call through a pointer: generic at those lengths, three of the last wrong
 names), 64 for the unchecked rule, below which its wrong names fell. The recall these cost:
-OpenTTD 224 → 205 names, GZDoom 551 → 487, obs-browser-page 465 → 440 (leave one out), for 2,
-1 and 1 wrong names fewer.
+OpenTTD 224 → 205 names, GZDoom 551 → 487, obs-browser-page 465 → 440 (leave one out, before
+the merge of discovery's latest changes), for 2, 1 and 1 wrong names fewer.
 
 ## 7. Shipped files and their provenance
 
@@ -207,15 +207,15 @@ from Microsoft's symbol server). Provenance, and what the owner must decide:
 
 | File | Bytes | Library entries / own-code entries / names | From |
 | --- | ---: | --- | --- |
-| `msvc-vc-14.29.libsig` | 518,029 | 4,095 / 435 / 3,656 | GZDoom 4.7.1's runtime objects (cl 19.29.30034); conda-forge `vc14_runtime` 14.29.30139's DLLs (whose objects are 19.29.30034 too) |
-| `msvc-vc-14.38.libsig` | 664,276 | 5,137 / 1,363 / 4,658 | OpenTTD 14.1's (19.38.33030); `vc14_runtime` 14.38.33135's DLLs (19.38.33030) |
-| `msvc-vc-14.44.libsig` | 508,845 | 3,929 / 352 / 3,641 | SumatraPDF 3.6.1's, OBS 33.0.3's two programs' (19.44.35207); `vc14_runtime` 14.44.35211's DLLs (19.44.35207) |
-| `msvc-vc-14.50.libsig` | 457,973 | 3,546 / 544 / 3,297 | OpenRCT2 0.5.7's (19.50.35721); `vc14_runtime` 14.51.36247's DLLs (19.50.35721) |
-| `msvc-ucrt-19.13.26213.libsig` | 79,041 | 822 / 182 / 818 | GZDoom's UCRT objects |
-| `msvc-ucrt-19.30.30795.libsig` | 500,902 | 3,519 / 893 / 3,493 | OpenTTD's |
-| `msvc-ucrt-19.38.33145.libsig` | 119,998 | 1,126 / 569 / 1,073 | OpenRCT2's, SumatraPDF's, `obs-browser-page.exe`'s |
+| `msvc-vc-14.29.libsig` | 520,137 | 4,102 / 476 / 3,661 | GZDoom 4.7.1's runtime objects (cl 19.29.30034); conda-forge `vc14_runtime` 14.29.30139's DLLs (whose objects are 19.29.30034 too) |
+| `msvc-vc-14.38.libsig` | 666,639 | 5,145 / 1,403 / 4,666 | OpenTTD 14.1's (19.38.33030); `vc14_runtime` 14.38.33135's DLLs (19.38.33030) |
+| `msvc-vc-14.44.libsig` | 510,244 | 3,937 / 367 / 3,649 | SumatraPDF 3.6.1's, OBS 33.0.3's two programs' (19.44.35207); `vc14_runtime` 14.44.35211's DLLs (19.44.35207) |
+| `msvc-vc-14.50.libsig` | 461,885 | 3,573 / 573 / 3,324 | OpenRCT2 0.5.7's (19.50.35721); `vc14_runtime` 14.51.36247's DLLs (19.50.35721) |
+| `msvc-ucrt-19.13.26213.libsig` | 79,681 | 822 / 198 / 818 | GZDoom's UCRT objects |
+| `msvc-ucrt-19.30.30795.libsig` | 502,661 | 3,520 / 935 / 3,494 | OpenTTD's |
+| `msvc-ucrt-19.38.33145.libsig` | 121,968 | 1,138 / 599 / 1,094 | OpenRCT2's, SumatraPDF's, `obs-browser-page.exe`'s |
 
-2.85 MB in all (the executable grows by as much). The DLLs' objects were compiled by the same
+2.86 MB in all (the executable grows by as much). The DLLs' objects were compiled by the same
 build as the static libraries' of the same release (the PDBs' `S_COMPILE3` say so), which is why
 a DLL file names functions of a static program at all. Not shipped: `ucrtbase.dll` (conda-forge's
 `ucrt` 10.0.22621 and 10.0.26100 with their PDBs): matched alone against the static UCRTs of the
@@ -239,54 +239,55 @@ files: what a new game gets). Runtime functions: right / wrong / with candidates
 
 | Input | named: right / wrong | precision | crt | cxx | third-party: right / wrong | share named: functions / code |
 | --- | ---: | ---: | --- | --- | --- | --- |
-| OpenTTD | 205 / 0 | 100.00 % | 166 / 0 / 386 / 3,759 of 4,311 | 37 / 0 / 233 / 1,320 of 1,590 | 0 / 0 | 0.18 % / 0.48 % |
-| OpenRCT2 | 601 / 1 | 99.83 % | 578 / 0 / 255 / 405 of 1,238 | 21 / 0 / 15 / 139 of 175 | 2 / 1 | 1.94 % / 1.65 % |
-| GZDoom | 487 / 0 | 100.00 % | 87 / 0 / 259 / 721 of 1,067 | 399 / 0 / 200 / 483 of 1,082 | 0 / 0 | 2.35 % / 1.45 % |
-| SumatraPDF | 574 / 0 | 100.00 % | 546 / 0 / 275 / 313 of 1,134 | 22 / 0 / 27 / 63 of 112 | 6 / 0 | 3.39 % / 2.69 % |
-| obs64 (`/MD`) | 26 / 0 | 100.00 % | 19 / 0 / 11 / 32 of 62 | 6 / 0 / 3 / 42 of 51 | 0 / 0 | 0.25 % / 0.11 % |
-| obs-browser-page | 440 / 1 | 99.77 % | 414 / 1 / 176 / 123 of 714 | 24 / 0 / 36 / 48 of 108 | 2 / 0 | 12.75 % / 17.12 % |
+| OpenTTD | 203 / 0 | 100.00 % | 164 / 0 / 387 / 3,762 of 4,313 | 37 / 0 / 233 / 1,322 of 1,592 | 0 / 0 | 0.18 % / 0.48 % |
+| OpenRCT2 | 606 / 1 | 99.84 % | 583 / 0 / 255 / 425 of 1,263 | 21 / 0 / 16 / 144 of 181 | 2 / 1 | 1.95 % / 1.65 % |
+| GZDoom | 485 / 0 | 100.00 % | 85 / 0 / 260 / 724 of 1,069 | 399 / 0 / 200 / 485 of 1,084 | 0 / 0 | 2.33 % / 1.44 % |
+| SumatraPDF | 579 / 0 | 100.00 % | 551 / 0 / 275 / 319 of 1,145 | 22 / 0 / 28 / 63 of 113 | 6 / 0 | 3.41 % / 2.71 % |
+| obs64 (`/MD`) | 26 / 0 | 100.00 % | 19 / 0 / 11 / 32 of 62 | 6 / 0 / 4 / 42 of 52 | 0 / 0 | 0.25 % / 0.11 % |
+| obs-browser-page | 442 / 1 | 99.77 % | 416 / 1 / 177 / 125 of 719 | 24 / 0 / 36 / 48 of 108 | 2 / 0 | 12.74 % / 17.17 % |
 
 The wrong names: `_Query_perf_counter` for SDL's `SDL_GetPerformanceCounter_REAL` (third-party
 code identical to the CRT's), `_wcsnicmp_validate_param` for `_wcsicmp_validate_param`. Recall
 is what it is: OpenTTD's UCRT build (19.30.30795) and GZDoom's (19.13.26213) are in no other
-input, so only code identical across builds names anything there (crt 166 and 87); where the
+input, so only code identical across builds names anything there (crt 164 and 85); where the
 build is shared (SumatraPDF, OpenRCT2, obs-browser-page's UCRT 19.38.33145), half the C runtime
-is named.
+is named. By evidence, the six inputs together: code 500 right / 1 wrong, calls 537 / 1,
+unchecked 1,304 / 0. Before the rules of section 6 the same runs gave 217 wrong names of 831 on
+OpenTTD and 27 of 381 on GZDoom.
 
 **Own build from other programs** (only the files of the input's own library builds: other
-programs' and the DLLs of its toolset): OpenTTD 173 / 0, OpenRCT2 618 / 2 (99.68 %), GZDoom
-458 / 1 (99.78 %), SumatraPDF 602 / 1 (99.83 %), obs64 26 / 0, obs-browser-page 458 / 1
-(99.78 %). **The DLLs of the toolset alone**: OpenTTD 173 / 0, OpenRCT2 150 / 1, GZDoom 458 / 1,
-SumatraPDF 66 / 1 (98.51 %), obs64 23 / 0, obs-browser-page 60 / 1 (98.36 %): the DLL's
-`_Init_locks_dtor` is the static library's `std::_Init_locks::~_Init_locks`, code another file
-of the build tells apart.
+programs' and the DLLs of its toolset): OpenTTD 173 / 0, OpenRCT2 623 / 2 (99.68 %), GZDoom
+458 / 1 (99.78 %), SumatraPDF 607 / 1 (99.84 %), obs64 26 / 0, obs-browser-page 460 / 1
+(99.78 %). **The DLLs of the toolset alone** (what DLL-derived signatures recognise in
+statically linked programs): OpenTTD 173 / 0, OpenRCT2 150 / 1, GZDoom 458 / 1, SumatraPDF 66 /
+1 (98.51 %), obs64 23 / 0, obs-browser-page 60 / 1 (98.36 %): the DLL's `_Init_locks_dtor` is the
+static library's `std::_Init_locks::~_Init_locks`, code another file of the build tells apart;
+a DLL file alone names little of the UCRT (the DLLs are the toolset's, the UCRT is
+`ucrtbase.dll`'s) and most of the C++ library where the program uses it (GZDoom's `libconcrt`).
 
 **Beyond exact matches.** *Other toolset builds only* (the files of every other build, the
 input's own build's left out: recognition across builds by code identical across them, by the
 call structure among recognised functions, by the strings, constants and imports of the data
-context): OpenTTD 73 / 0, OpenRCT2 42 / 1 (the SDL function), GZDoom 100 / 0, SumatraPDF 42 / 0,
-obs64 11 / 0, obs-browser-page 34 / 0: 0.1 to 1 % of the functions, at the precision bar but
-for OpenRCT2's one wrong name of 43. The leave-one-out runs above use such files where no file
-of the input's build exists (the `Best` rule: GZDoom's and OpenTTD's UCRT), without the
-unchecked rule. *The standard library compiled into the program's own objects*: section 9.
+context): OpenTTD 71 / 0, OpenRCT2 40 / 1 (the SDL function), GZDoom 98 / 0, SumatraPDF 40 / 0,
+obs64 11 / 0, obs-browser-page 32 / 0: 0.1 to 1 % of the functions. The leave-one-out runs above
+use such files where no file of the input's build exists (the `Best` rule: GZDoom's and
+OpenTTD's UCRT), without the unchecked rule. *The standard library compiled into the program's
+own objects*: section 9.
 
 **Shipped files** (every input's own runtime data included: what fast-decomp gives these six
-programs): OpenTTD 1,161 / 0 (crt 993, cxx 161), OpenRCT2 847 / 1, GZDoom 1,232 / 0 (crt 660,
-cxx 569), SumatraPDF 693 / 0, obs64 62 / 0, obs-browser-page 462 / 0; of the code, 2.5 %, 2.5 %,
-4.8 %, 3.4 %, 0.3 %, 19.6 %.
+programs), right / wrong: OpenTTD 1,161 / 0 (crt 994, cxx 160), OpenRCT2 855 / 1, GZDoom 1,234 /
+0 (crt 663, cxx 568), SumatraPDF 691 / 0, obs64 61 / 0, obs-browser-page 461 / 0; of the
+functions' code 2.5 %, 2.5 %, 4.8 %, 3.4 %, 0.3 %, 19.6 %.
 
-**By evidence** (leave one out, the six inputs together): code 499 right / 1 wrong, calls 539 /
-1, unchecked 1,295 / 0. Before the rules of section 6 the same runs gave 217 wrong names of 831 on OpenTTD,
-27 of 381 on GZDoom.
-
-**Against Ghidra's Function ID on GZDoom 4.7.1** (Visual Studio 2019, the newest toolset of
-Ghidra 12.2's databases: `vs2019_x64.fidbf`; the `msvc-measure` run in
-`bench-ghidra/gzdoom/msvc-measure.json`, classes by `scripts/pdb_truth.py`): Ghidra names 707 of
-1,082 C runtime functions (653 with the full name right) and 590 of 1,126 C++ runtime functions
-(566 right); with the third-party, own and PDB-less functions it also names, 1,360 names of which
-1,244 right (91.5 %). fast-decomp with the shipped files: 660 of 1,067 crt and 569 of 1,082 cxx,
-1,232 names, 0 wrong; left out GZDoom's own files: 87 crt, 399 cxx, 0 wrong (its UCRT build is in
-no other file; Ghidra's database covers its libraries' build).
+**Against Ghidra's Function ID** (Ghidra 12.2, its `vs2019_x64` and older databases; measured by
+`scripts/bench/msvc_measure.py`, MSVC-GROUND-TRUTH.md, "Library names"): of the runtime functions
+(crt and cxx) Ghidra names right 733 on OpenTTD, 1,253 on GZDoom (Visual Studio 2019, the
+newest toolset its databases cover) and 171 on OpenRCT2, at 93 / 97 / 90 % of the names it gives
+them. fast-decomp with the shipped files: 1,154 / 1,231 / 848 right, no wrong runtime name;
+left out the input's own files (what a new game gets): 201 / 484 / 604 right, no wrong runtime
+name. On GZDoom Ghidra's database has the program's library build and fast-decomp's
+leave-one-out has only the DLLs' and other builds' files: its C runtime, whose UCRT build no
+other input has, is where the difference is (85 against 675 crt functions right).
 
 **Effect on the text** (OpenTTD 14.1, `big/openttd-msvc.exe`, no PDB; the shipped files, its own
 runtime data among them; `export --single-file` without and with recognition, the call sites of
