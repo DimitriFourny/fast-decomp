@@ -65,8 +65,9 @@ pub struct Named {
 pub struct Matches {
     /// Named functions, by function id.
     pub named: Vec<Named>,
-    /// Functions with several candidate names (or that look like a program's own code too):
-    /// (function, the candidates' (file, name index), sorted by name), by function id.
+    /// Functions of at least `Rules::min_info` bytes not masked with several candidate names
+    /// (or that look like a program's own code too): (function, the candidates' (file, name
+    /// index), sorted by name, whether own code looks the same), by function id.
     pub ambiguous: Vec<(FuncId, Vec<(u16, u32)>, bool)>,
 }
 
@@ -258,7 +259,8 @@ pub fn run<'k>(
                     cands.iter().filter(|c| c.e.flags & OWN == 0).map(|c| (c.file, c.e.name)).collect();
                 list.sort_by(|a, b| files[usize::from(a.0)].name(a.1).cmp(files[usize::from(b.0)].name(b.1)));
                 list.dedup_by(|a, b| files[usize::from(a.0)].name(a.1) == files[usize::from(b.0)].name(b.1));
-                if !list.is_empty() {
+                // Code that short says too little for a list to help.
+                if !list.is_empty() && info(*i) >= rules.min_info {
                     out.ambiguous.push((FuncId::from_u32(*i), list, own));
                 }
             }

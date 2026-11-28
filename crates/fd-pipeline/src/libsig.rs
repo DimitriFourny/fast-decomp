@@ -46,6 +46,9 @@ pub struct Recognition {
     pub sigs: Option<ProgramSigs>,
 }
 
+/// Candidates a header lists at most.
+pub const MAX_SHOWN: usize = 4;
+
 /// The library name of one function.
 #[derive(Clone, Copy, Debug)]
 pub struct LibName<'r> {
@@ -82,6 +85,14 @@ impl Recognition {
     pub fn candidates(&self, id: FuncId) -> Option<(Vec<&str>, bool)> {
         let (cands, own) = self.matches.candidates(id)?;
         Some((cands.iter().filter_map(|&(k, n)| Some(self.file(k)?.name(n))).collect(), own))
+    }
+
+    /// The candidates a header lists for a function without a name: a few library functions
+    /// whose code it has, none of them a program's own look-alike, and the function long
+    /// enough to say something ([`MAX_SHOWN`] at most, else none).
+    pub fn shown_candidates(&self, id: FuncId) -> Option<Vec<&str>> {
+        let (cands, own) = self.candidates(id)?;
+        (!own && cands.len() <= MAX_SHOWN).then_some(cands)
     }
 
     /// The files used, as `&SigFile` in the order the matches index them.

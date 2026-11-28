@@ -586,10 +586,10 @@ impl Session {
     /// command builds one table and does not pay for keeping a second).
     fn fresh_image_names(&self) -> NameTable {
         if !self.options.keep_names {
-            return NameTable::build(&self.image, &self.program, self.debug.as_ref(), &self.pool);
+            return NameTable::build(&self.image, &self.program, self.debug.as_ref(), self.libsig.as_ref(), &self.pool);
         }
         self.image_names
-            .get_or_init(|| NameTable::build(&self.image, &self.program, self.debug.as_ref(), &self.pool))
+            .get_or_init(|| NameTable::build(&self.image, &self.program, self.debug.as_ref(), self.libsig.as_ref(), &self.pool))
             .clone()
     }
 

@@ -63,6 +63,9 @@ struct ImportSpec {
 pub struct ImportSpecs {
     specs: Vec<Option<ImportSpec>>,
     own: Vec<ImportSpec>,
+    /// The functions library recognition named whose prototype `own` holds: (function, index
+    /// into `own`), sorted. A call of one gets the prototype's C types, as an import's does.
+    recognised: Vec<(FuncId, u32)>,
     /// Functions of the image recognised as runtime helpers, sorted by function.
     helpers: Vec<(FuncId, ImportSpec)>,
     params: Vec<ProtoParam>,
@@ -417,6 +420,7 @@ impl ImportSpecs {
             if let Some(mut spec) = self.place(library, proto, abi, false, dflt) {
                 if f.name().is_none() {
                     spec.noreturn = false;
+                    self.recognised.push((f.id(), self.own.len() as u32));
                 }
                 out.push((f.id(), self.own.len() as u32));
                 self.own.push(spec);
@@ -699,6 +703,12 @@ impl TypeFacts for Resolver<'_> {
     fn call_types(&self, site: Va, target: Option<Va>) -> Option<ProtoTypes<'_>> {
         match self.target(site, target, false) {
             Target::Import(spec) => Some(self.imports.proto_types(spec)),
+            // A statically linked library function recognised by its code: its prototype's types
+            // (likely, as everything the type stage gives).
+            Target::Function(id, _) => {
+                let at = self.imports.recognised.binary_search_by_key(&id, |r| r.0).ok()?;
+                self.imports.own_types(self.imports.recognised[at].1)
+            }
             _ => None,
         }
     }
