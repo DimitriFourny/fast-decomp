@@ -20,8 +20,8 @@ OUT/NAME/<ghidra-run>/out) whose source definition has MIN to MAX lines, not in 
 key. They are drawn in the order of SHA-256("SEED:name"); with --min-methods / --min-vcalls (PE
 only) a candidate is skipped while the slots left would not hold the methods (a non-static
 member function by its PDB prototype) or the functions with a virtual call (approximated by the
-machine code: an indirect call through a register-based memory operand, `call QWORD PTR [reg+k]`)
-still needed. Each tool is decompiler A in half of the functions: the drawn functions sorted by
+machine code: a call through a slot of a table whose address was loaded from an object's first
+word, `mov rax, QWORD PTR [rcx]` ... `call QWORD PTR [rax+0x18]`) still needed. Each tool is decompiler A in half of the functions: the drawn functions sorted by
 SHA-256("SEED:order:name"), alternately.
 
 Each file REVIEW_DIR/NN_<name>.txt: a first line saying which compiler and options built the
@@ -51,7 +51,6 @@ from wrong_sample import definition  # noqa: E402
 import msvc_measure  # noqa: E402
 
 TOOL_NAMES = re.compile(r"ghidra|fast-decomp|fast_decomp|fd_prelude|fdbench", re.I)
-VCALL_ASM = re.compile(r"\bcall\s+QWORD PTR \[(?:r[a-z0-9]+|e[a-z]+)(?:[+-]0x[0-9a-f]+)?\]")
 FLAG_RE = re.compile(r"(?<![\w-])[-/](O[12xsd]|Ob\d|GL|GR-?|EH[asc]+|MTd?|MDd?|std:\S+|arch:\S+|guard:cf|Gy-?|Gw)(?=\s|$)")
 
 
@@ -266,8 +265,26 @@ def complete_pe(c, binary):
         else:
             c["header"] = f"== declaration of the class {c['cls']}: not found in the source tree\n\n"
     c["asm"] = objdump(binary, c["address"], c["address"] + max(c["size"], 1))
-    c["vcall"] = VCALL_ASM.search(c["asm"]) is not None
+    c["vcall"] = has_vcall(c["asm"])
     return True
+
+
+def has_vcall(asm):
+    """A virtual call in the machine code: a call through a slot of a table whose address was
+    loaded from an object's first word (`mov rax, QWORD PTR [rcx]` ... `call QWORD PTR [rax+0x18]`)."""
+    vptr = set()
+    for line in asm.split("\n"):
+        m = re.search(r"\bmov\s+(r\w+),QWORD PTR \[(r\w+)\]$", line.strip())
+        if m:
+            vptr.add(m.group(1))
+            continue
+        m = re.search(r"\b(?:call|jmp)\s+QWORD PTR \[(r\w+)(?:\+0x[0-9a-f]+)?\]", line)
+        if m and m.group(1) in vptr:
+            return True
+        m = re.search(r"\b(?:mov|lea|add|sub|xor|movzx|movsxd|pop|imul|and|or)\s+(r\w+),", line)
+        if m:
+            vptr.discard(m.group(1))
+    return False
 
 
 # ---------------------------------------------------------------------------------------------
