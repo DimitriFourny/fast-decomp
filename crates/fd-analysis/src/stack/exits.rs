@@ -220,12 +220,20 @@ pub(crate) fn call_facts(
     scratch: &mut ExitScratch,
 ) {
     let shadow = i64::from(abi.shadow_space);
+    let rab = i64::from(abi.return_address_bytes);
     let escaped = !scan.escapes.is_empty();
     for site in &scan.sites {
-        let SiteKind::Call { .. } = site.kind else { continue };
+        let tail = match site.kind {
+            SiteKind::Call { .. } => false,
+            // A jump made at the entry stack pointer: the callee's stack arguments are this
+            // function's own incoming slots, as if a call were made one return address up.
+            SiteKind::TailCall if site.sp.exact() == Some(0) => true,
+            _ => continue,
+        };
         let call = site.inst;
-        let sp = site.sp.exact();
-        let area_end = live.area_end(call).unwrap_or(0);
+        let sp = if tail { Some(rab) } else { site.sp.exact() };
+        // (No slot is live after a tail call: the area is bounded by the argument positions.)
+        let area_end = if tail { rab + shadow + 8 * 32 } else { live.area_end(call).unwrap_or(0) };
         let first = out.stack_args.len() as u32;
         if let Some(sp) = sp {
             let start = sp + shadow;
@@ -251,13 +259,28 @@ pub(crate) fn call_facts(
                     _ => {}
                 }
             }
-            let mut offset = start;
-            while let Some(&(lo, size, value, store)) = scratch.positions.iter().find(|p| p.0 == offset) {
-                out.stack_args.push(StackArg { offset: lo, size, value, store });
-                offset += 8;
+            if tail {
+                // Every position written: one the function left alone still holds its own
+                // incoming argument, so a gap does not end the list.
+                scratch.positions.retain(|p| (p.0 - start) % 8 == 0);
+                scratch.positions.sort_unstable_by_key(|p| p.0);
+                for &(lo, size, value, store) in &scratch.positions {
+                    out.stack_args.push(StackArg { offset: lo, size, value, store });
+                }
+            } else {
+                let mut offset = start;
+                while let Some(&(lo, size, value, store)) = scratch.positions.iter().find(|p| p.0 == offset) {
+                    out.stack_args.push(StackArg { offset: lo, size, value, store });
+                    offset += 8;
+                }
             }
         }
         let count = out.stack_args.len() as u32 - first;
-        out.calls.push(CallFrame { inst: call, sp, args: (first, count), area_end });
+        let frame = CallFrame { inst: call, sp, args: (first, count), area_end };
+        if tail {
+            out.tail_calls.push(frame);
+        } else {
+            out.calls.push(frame);
+        }
     }
 }

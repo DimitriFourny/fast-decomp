@@ -205,6 +205,11 @@ pub struct FrameInfo {
     /// Every exit is balanced (and there is at least one exit).
     pub balanced: bool,
     pub calls: Vec<CallFrame>,
+    /// The tail calls made with the stack pointer at its entry value: `sp` is the offset a
+    /// call instruction there would have (`return_address_bytes`), so that an argument's
+    /// position is computed as for a call, and `args` the stores into the function's own
+    /// incoming argument slots, which are the tail callee's (STACK.md section 5).
+    pub tail_calls: Vec<CallFrame>,
     pub stack_args: Vec<StackArg>,
     pub inputs: Vec<StackInput>,
     pub canary: Option<Canary>,
@@ -225,6 +230,7 @@ impl FrameInfo {
         self.exits.clear();
         self.balanced = false;
         self.calls.clear();
+        self.tail_calls.clear();
         self.stack_args.clear();
         self.inputs.clear();
         self.canary = None;

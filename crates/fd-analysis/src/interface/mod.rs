@@ -652,7 +652,8 @@ impl Interface {
                     (Loc::Stack(_), Some(store)) => {
                         frame.stack_args.iter().find(|a| a.store == store).map(|a| a.value)
                     }
-                    (Loc::Stack(_), None) => None,
+                    // (A tail call's slot the function did not write: its own entry load.)
+                    (Loc::Stack(_), None) => arg.value.filter(|&v| func.inst_block(v).is_some()),
                 };
             }
         }

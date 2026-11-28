@@ -540,10 +540,14 @@ fn call_args(
         _ => None,
     };
     let first = out.args.len() as u32;
-    let call_frame = if tail { None } else { call_frame_of(frame, &s.call_index, inst) };
+    let call_frame = if tail {
+        frame.tail_calls.iter().find(|c| c.inst == inst)
+    } else {
+        call_frame_of(frame, &s.call_index, inst)
+    };
     let rab = i64::from(abi.return_address_bytes);
     let stack_arg = |off: i64, name: Option<&'static str>, out: &mut Interface| {
-        push_stack_arg(abi, frame, call_frame, off, name, out);
+        push_stack_arg(abi, frame, call_frame, tail, off, name, out);
     };
     let reg_arg = |reg: RegId, name: Option<&'static str>, out: &mut Interface| {
         out.args.push(Arg {
@@ -868,7 +872,7 @@ fn presented_args(
     let call_frame = call_frame_of(frame, &s.call_index, inst);
     for k in 0..u32::from(shape.stack_slots) {
         let off = i64::from(abi.return_address_bytes) + i64::from(abi.shadow_space) + 8 * i64::from(k);
-        push_stack_arg(abi, frame, call_frame, off, None, out);
+        push_stack_arg(abi, frame, call_frame, false, off, None, out);
     }
 }
 
@@ -884,6 +888,7 @@ fn push_stack_arg(
     abi: &AbiDesc,
     frame: &FrameInfo,
     call_frame: Option<&crate::stack::CallFrame>,
+    tail: bool,
     off: i64,
     name: Option<&'static str>,
     out: &mut Interface,
@@ -891,11 +896,18 @@ fn push_stack_arg(
     let rab = i64::from(abi.return_address_bytes);
     let position = call_frame.and_then(|c| c.sp).map(|sp| sp + off - rab);
     let found = call_frame.and_then(|c| frame.call_args(c).iter().find(|a| Some(a.offset) == position));
+    // A tail call's argument slot the function did not write still holds its own incoming
+    // argument, which the callee gets unchanged.
+    let passed_on = || {
+        let position = position.filter(|_| tail && found.is_none())?;
+        frame.inputs.iter().find(|i| i.offset == position && i.size == 8).and_then(|i| i.load)
+    };
     out.args.push(Arg {
         loc: Loc::Stack(off),
-        value: found.map(|a| a.value),
+        value: found.map(|a| a.value).or_else(passed_on),
         store: found.map(|a| a.store),
-        store_removable: found.is_some_and(|a| store_removable(frame, a.offset)),
+        // After a tail call nothing of this function reads the slot again.
+        store_removable: found.is_some_and(|a| tail || store_removable(frame, a.offset)),
         name,
         bits: 0,
     });
@@ -2676,18 +2688,41 @@ fn variadic_start(func: &Function, abi: &AbiDesc) -> Option<(usize, i64)> {
     }
     // The area's address is used as a value (not only as the address of a load or store).
     let first_saved = base + 8 * start as i64;
+    // Win64 (MSVC): the prologue homes all four registers, the fixed ones too, and `va_start`
+    // takes the address of the home slot after the last fixed parameter (`lea r8, [r11+0x10]`
+    // for one fixed parameter). The lowest such address inside the saved run says where the
+    // variadic arguments begin; a home slot from there on that the function loads directly is
+    // a named parameter (an unoptimised function homes its registers and may take the address
+    // of one), so then it is no `va_list`.
+    let mut va_first: Option<i64> = None;
     for block in func.blocks() {
         for inst in func.block_insts(block) {
             let op = func.op(inst);
             for (i, &arg) in func.args(inst).iter().enumerate() {
                 let as_address = matches!(op, Op::Load) || (op == Op::Store && i == 0);
-                if !as_address && frame_offset(arg).is_some_and(|off| off == first_saved || off == base) {
-                    return Some((start, base));
+                if as_address {
+                    continue;
+                }
+                let Some(off) = frame_offset(arg) else { continue };
+                if !abi.args_share_positions {
+                    if off == first_saved || off == base {
+                        return Some((start, base));
+                    }
+                } else if off >= first_saved && off < base + 8 * ints as i64 && (off - base) % 8 == 0 {
+                    va_first = Some(va_first.map_or(off, |low| low.min(off)));
                 }
             }
         }
     }
-    None
+    let va_first = va_first?;
+    let loaded = func.blocks().any(|block| {
+        func.block_insts(block).any(|inst| {
+            func.op(inst) == Op::Load
+                && frame_offset(func.args(inst)[0])
+                    .is_some_and(|off| off >= va_first && off < base + 8 * ints as i64)
+        })
+    });
+    (!loaded).then_some((((va_first - base) / 8) as usize, base))
 }
 
 /// Whether `inst` stores an argument register's entry value into the register save area that
