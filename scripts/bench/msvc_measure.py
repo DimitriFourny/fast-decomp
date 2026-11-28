@@ -774,7 +774,7 @@ def m_callsites(truth, fd, gh, cname, printed):
 # Measure 4: classes
 
 
-def m_classes(truth, fd, fd_classes, gh, gh_classes, gh_vft, printed, seed):
+def m_classes(truth, fd, fd_classes, gh, gh_classes, gh_vft):
     res = {}
     ex = collections.defaultdict(list)
     T = truth.types
@@ -1280,7 +1280,7 @@ def main():
     ex = {}
     res["functions"], e = m_functions(truth, fd, gh, gh_starts, args.extras, args.seed)
     ex.update(e)
-    res["classes"], e, fd_cname_to_class = m_classes(truth, fd, fd_classes, gh, gh_classes, gh_vft, printed, args.seed)
+    res["classes"], e, fd_cname_to_class = m_classes(truth, fd, fd_classes, gh, gh_classes, gh_vft)
     ex.update(e)
     res["signatures"], e = m_signatures(truth, fd, gh, printed, fd_cname_to_class)
     ex.update(e)

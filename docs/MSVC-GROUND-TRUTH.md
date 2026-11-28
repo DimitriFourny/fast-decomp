@@ -5,8 +5,8 @@ the source at the release's tag: what the next steps (measuring the output on C+
 recognising statically linked library code, deeper C++ support) are measured against. How to
 get them: [CONTRIBUTING.md](CONTRIBUTING.md#msvc-and-src-msvc-msvc-releases-with-their-pdbs-and-sources)
 (`scripts/corpus/fetch_msvc.py`). This page says what each input is (measured), what fast-decomp
-does with it today, the ground-truth scripts, and a survey of where library signatures could come
-from. All numbers were measured on 2026-11-28 with fast-decomp at `47896e5` (release build) on the
+does with it today, the ground-truth scripts, a survey of where library signatures could come
+from, and (section 7) what fast-decomp and Ghidra recover from three of them without the PDB. All numbers were measured on 2026-11-28 with fast-decomp at `47896e5` (release build) on the
 6-core VM; the scripts' commands are given with each table.
 
 ## 1. The inputs
@@ -187,6 +187,11 @@ stream's age equals the record's age.
   every line record, or coverage and the check against the source tree. Inlined code is
   attributed to the line of its call (inline-site records are not read).
 - **`scripts/libsig_survey.py [--details DIR] INPUT_DIR ...`**: section 5.
+- **`scripts/bench/msvc_measure.py NAME`**, **`scripts/bench/msvc_report.py`**,
+  **`scripts/bench/vcall_check.py NAME`**, **`scripts/review_sample.py NAME COUNT`**: section 7 (the
+  two tools' output against the PDB, the tables, the hand-check sample of virtual calls, the files
+  for independent reviews). `msvcpe.TypeInfo` reads type sizes, class members (flattened to scalar
+  members at offsets) and the x64 argument positions of a prototype from the TPI stream.
 - **`scripts/corpus/fetch_msvc.py`**: [CONTRIBUTING.md](CONTRIBUTING.md#msvc-and-src-msvc-msvc-releases-with-their-pdbs-and-sources).
 
 The `--third-party` and `--own-libs` of each input are in its `README` and `input.json`: OpenTTD

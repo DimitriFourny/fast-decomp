@@ -42,7 +42,6 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "bench"))
-import msvcpe  # noqa: E402
 import pdb_lines  # noqa: E402
 import sig  # noqa: E402
 import compare  # noqa: E402
