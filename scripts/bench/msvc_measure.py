@@ -74,17 +74,22 @@ CATEGORIES = ("own", "std", "third-party", "crt", "cxx")
 
 def norm_type(s):
     """A class or type name compared across tools: no class/struct/union/enum keyword, no white
-    space, and a function's scope in a local class's name (``bool F(int)'::`2'::<lambda_1>`,
-    as RTTI writes it) reduced to the function's name (``F'::`2'::<lambda_1>`, as the PDB's
-    records write it)."""
-    def scope(m):
-        inner = m.group(1)
-        if "(" in inner:
-            inner = inner[:inner.index("(")].split()[-1] if inner[:inner.index("(")].split() else inner
-        return "`" + inner + "'"
-    s = re.sub(r"`([^`']*)'", scope, s)
-    s = re.sub(r"\b(?:class|struct|union|enum)\s+", "", s)
-    return re.sub(r"\s+", "", s)
+    space or underscore, no calling convention or `__ptr64`, no anonymous namespace (``anonymous
+    namespace'`, Ghidra's `_anon_<hex>`), and no quoted scope of a local class (``F'::`2'::`
+    before `<lambda_1>`: the PDB names the function, RTTI and Ghidra its whole signature, each
+    differently; removing it can make two lambdas of different functions compare equal)."""
+    s = s.replace("`anonymous namespace'::", "")
+    s = re.sub(r"\b_anon_[0-9A-Fa-f]+::", "", s)
+    for _ in range(8):
+        t = re.sub(r"`[^`']*'(?:::)?", "", s)
+        if t == s:
+            break
+        s = t
+    s = re.sub(r"\b(?:class|struct|union|enum)[\s_]+", "", s)
+    # calling conventions and pointer qualifiers that one writer prints and another not;
+    # Ghidra writes `_` for a space (`unsigned_int`)
+    s = re.sub(r"_*(?:__cdecl|__thiscall|__stdcall|__fastcall|__ptr64)", "", s)
+    return re.sub(r"[\s_]+", "", s)
 
 
 def split_top(name):
@@ -185,8 +190,70 @@ class Truth:
             self.fn[base_va + f.rva] = (f, cls)
         self.starts = sorted(self.fn)
         self.vftables = {base_va + rva: c for rva, c in msvcpe.vftables(pdb).items()}
+        self.mclass, self.mods = mclass, mods
+        self.contrib = sorted((base_va + pdb.rva(sec, off), size, mod) for sec, off, size, ch, mod in pdb.dbi()["contributions"]
+                              if ch & 0x20 and size > 0 and pdb.rva(sec, off) is not None)
+        self._cstarts = [c[0] for c in self.contrib]
         self._proto = {}
         self._bases = {}
+
+    def primary_tables(self):
+        """class name -> VA of its primary vftable (the `X::`vftable'` data symbol without
+        `{for ...}`)."""
+        out = {}
+        pdb = self.pdb
+
+        def add(name, seg, off):
+            if name.endswith("::`vftable'"):
+                rva = pdb.rva(seg, off)
+                if rva is not None:
+                    out.setdefault(name[:-len("::`vftable'")], self.pe.image_base + rva)
+        d = pdb.dbi()
+        s = pdb.stream(d["symrec_stream"])
+        o = 0
+        while o + 4 <= len(s):
+            ln, kind = msvcpe.u16(s, o), msvcpe.u16(s, o + 2)
+            if ln < 2:
+                break
+            if kind in (0x110C, 0x110D):
+                add(msvcpe.cstr(s, o + 14)[0], msvcpe.u16(s, o + 12), msvcpe.u32(s, o + 8))
+            o += 2 + ln
+        for m in d["modules"]:
+            for kind, rec in pdb.module_symbols(m):
+                if kind in (0x110C, 0x110D):
+                    try:
+                        add(msvcpe.cstr(rec, 10)[0], msvcpe.u16(rec, 8), msvcpe.u32(rec, 4))
+                    except msvcpe.FormatError:
+                        pass
+        return out
+
+    def table_entries(self, va):
+        """Entries of the table at va: 8-byte words pointing into an executable section, up to the
+        next symbol of the PDB (any public, a vftable) or the first word that does not."""
+        if not hasattr(self, "_symbols"):
+            base = self.pe.image_base
+            self._symbols = sorted({base + rva for _n, rva, _f in self.pdb.publics()} | set(self.vftables))
+        k = bisect.bisect_right(self._symbols, va)
+        end = self._symbols[k] if k < len(self._symbols) else va + 8 * 4096
+        n = 0
+        while va + 8 * n < end:
+            try:
+                p = msvcpe.u64(self.pe.read(va + 8 * n - self.pe.image_base, 8), 0)
+            except msvcpe.FormatError:
+                break
+            sec = self.pe.section_of(p - self.pe.image_base) if p > self.pe.image_base else None
+            if sec is None or not sec.executable:
+                break
+            n += 1
+        return n
+
+    def contribution(self, va):
+        """(class, object file) of the code contribution holding va, or None."""
+        k = bisect.bisect_right(self._cstarts, va) - 1
+        if k >= 0 and va < self.contrib[k][0] + self.contrib[k][1]:
+            m = self.mods[self.contrib[k][2]]
+            return self.mclass[self.contrib[k][2]], m["module"].replace("\\", "/").rsplit("/", 1)[-1]
+        return None
 
     def category(self, va):
         return self.fn[va][1] if va in self.fn else None
@@ -418,6 +485,9 @@ def m_functions(truth, fd, gh, gh_starts, n_extras, seed):
         where = collections.Counter()
         for a in extra:
             cont = truth.containing(a)
+            ob = truth.contribution(a)
+            if ob:
+                where[f"in an object of class {ob[0]}"] += 1
             if cont:
                 where["inside a PDB function"] += 1
             elif truth.pe.section_of(a - truth.pe.image_base) is None:
@@ -432,7 +502,7 @@ def m_functions(truth, fd, gh, gh_starts, n_extras, seed):
         for a in pick:
             cont = truth.containing(a)
             rows.append({"address": f"{a:#x}", "inside": (f"{cont[1].name} +{a - cont[0]:#x} ({truth.fn[cont[0]][1]})"
-                                                           if cont else None)})
+                                                           if cont else None), "object": truth.contribution(a)})
         ex[f"{tool}_extras_sample"] = rows
         ex[f"{tool}_missed_own"] = [f"{a:#x} {truth.fn[a][0].name}" for a in
                                     sorted(missed["own"], key=lambda a: hashlib.sha256(f"{seed}:m:{a:#x}".encode()).hexdigest())[:12]]
@@ -705,18 +775,27 @@ def m_classes(truth, fd, fd_classes, gh, gh_classes, gh_vft, printed, seed):
     res = {}
     ex = collections.defaultdict(list)
     T = truth.types
-    # The PDB's classes with vftables: by class, its tables; the primary table's slot count from
-    # the class record's vtable shape.
+    # The PDB's classes with vftables: by class, its tables; the primary table's slot count: its
+    # entries up to the next symbol of the PDB, while they point into code, and at most the class
+    # record's vtable shape (which can count a slot the table does not have; the symbols miss a
+    # static array of function pointers right after a table). A class whose PDB name is still
+    # decorated (a template known only from a public `??_7?$...`) is not compared by name.
     pdb_classes = collections.defaultdict(list)
     for va, c in truth.vftables.items():
         pdb_classes[c].append(va)
-    shape = {}
-    for c in pdb_classes:
-        ti = T.by_name.get(c)
-        u = T.udt(ti) if ti else None
-        shape[c] = u["slots"] if u else None
+    primary = truth.primary_tables()
+    slots = {}
+    for c, tables in pdb_classes.items():
+        t = primary.get(c) or (tables[0] if len(tables) == 1 else None)
+        if t is not None:
+            n = truth.table_entries(t)
+            ti = T.by_name.get(c)
+            u = T.udt(ti) if ti else None
+            if u and u["slots"]:
+                n = min(n, u["slots"])
+            slots[c] = (t, n)
     res["pdb"] = {"classes with vftables": len(pdb_classes), "vftables": len(truth.vftables),
-                  "with a vtable shape": sum(1 for v in shape.values() if v)}
+                  "primary tables": len(slots)}
     # fast-decomp
     by_table = {}
     for k, c in enumerate(fd_classes):
@@ -730,21 +809,25 @@ def m_classes(truth, fd, fd_classes, gh, gh_classes, gh_vft, printed, seed):
             continue
         f["found"] += 1
         k = hits[0][0]
-        if norm_type(fd_classes[k]["name"]) == norm_type(c):
+        if "?" in c:
+            f["PDB name decorated, not compared"] += 1
+        elif norm_type(fd_classes[k]["name"]) == norm_type(c):
             f["named right"] += 1
         else:
             f["named other"] += 1
             if len(ex["fd_class_named_other"]) < 30:
                 ex["fd_class_named_other"].append(f"{c}: {fd_classes[k]['name']} ({fd_classes[k]['source']})")
-        # slots of the primary table (the table at offset 0)
-        prim = [t for t in tables if t in by_table and by_table[t][1] == 0]
-        if shape.get(c) and prim and by_table[prim[0]][0] == k:
-            if fd_classes[k]["slots"] == shape[c]:
-                f["slots right"] += 1
-            else:
-                f["slots other"] += 1
-                if len(ex["fd_class_slots_other"]) < 30:
-                    ex["fd_class_slots_other"].append(f"{c}: PDB {shape[c]}, fast-decomp {fd_classes[k]['slots']}")
+        if c in slots and slots[c][0] in by_table and by_table[slots[c][0]][1] != 0:
+            # the class's only table is a virtual base's: fast-decomp's slot count is the class's
+            # table at offset 0, which it does not have
+            f["table of a virtual base, slots not compared"] += 1
+        elif c in slots and slots[c][0] in by_table:
+            kk = by_table[slots[c][0]][0]
+            n = slots[c][1]
+            got = fd_classes[kk]["slots"]
+            f["slots right" if got == n else ("slots more" if got > n else "slots fewer")] += 1
+            if got != n and len(ex["fd_class_slots_other"]) < 30:
+                ex["fd_class_slots_other"].append(f"{c} ({slots[c][0]:#x}): PDB {n}, fast-decomp {got}")
     f["classes in the model"] = len(fd_classes)
     f["classes in the model at no PDB vftable"] = sum(1 for c in fd_classes if c["tables"] and not any(t in truth.vftables for t, _ in c["tables"]))
     res["fd"] = dict(f)
@@ -764,12 +847,17 @@ def m_classes(truth, fd, fd_classes, gh, gh_classes, gh_vft, printed, seed):
                     continue
                 g["found"] += 1
                 ns, k = hits[0]
-                g["named right" if norm_type(ns) == norm_type(c) else "named other"] += 1
-                if norm_type(ns) != norm_type(c) and len(ex["ghidra_class_named_other"]) < 30:
+                if "?" in c:
+                    g["PDB name decorated, not compared"] += 1
+                else:
+                    g["named right" if norm_type(ns) == norm_type(c) else "named other"] += 1
+                if "?" not in c and norm_type(ns) != norm_type(c) and len(ex["ghidra_class_named_other"]) < 30:
                     ex["ghidra_class_named_other"].append(f"{c}: {ns}")
-                prim = [at[t] for t in tables if t in at]
-                if shape.get(c):
-                    g["slots right" if prim[0][1] == shape[c] else "slots other"] += 1
+                if c in slots and slots[c][0] in at:
+                    got, n = at[slots[c][0]][1], slots[c][1]
+                    g["slots right" if got == n else ("slots more" if got > n else "slots fewer")] += 1
+                    if got != n and len(ex["ghidra_class_slots_other"]) < 30:
+                        ex["ghidra_class_slots_other"].append(f"{c} ({slots[c][0]:#x}): PDB {n}, Ghidra {got}")
         res["ghidra"] = dict(g)
     # Functions attributed to a class, against the PDB's class of the function.
     fd_class_names = {c["name"] for c in fd_classes if c["source"] != "address"}
@@ -954,6 +1042,9 @@ def judge_fields(fields, leaves):
 
 def m_fields(truth, fd, export, fd_classes, printed, gh_structs):
     T = truth.types
+    by_norm = {}
+    for n, ti in T.by_name.items():
+        by_norm.setdefault(norm_type(n), ti)
     classes, structs, alias = parse_types_h(os.path.join(export, "types.h"))
     res = {}
     ex = collections.defaultdict(list)
@@ -962,7 +1053,7 @@ def m_fields(truth, fd, export, fd_classes, printed, gh_structs):
     n_cls = 0
     for k in fd_classes:
         fields = classes.get(k["c_name"])
-        ti = T.by_name.get(k["name"]) or T.by_name.get(norm_type(k["name"]))
+        ti = T.by_name.get(k["name"]) or by_norm.get(norm_type(k["name"]))
         if fields is None or not fields or ti is None:
             continue
         n_cls += 1
@@ -1022,7 +1113,7 @@ def m_fields(truth, fd, export, fd_classes, printed, gh_structs):
         named = 0
         for path, s in gh_structs.items():
             name = path.rsplit("/", 1)[-1]
-            ti = T.by_name.get(name)
+            ti = T.by_name.get(name) or by_norm.get(norm_type(name))
             if ti is None:
                 continue
             named += 1

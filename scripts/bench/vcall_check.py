@@ -41,37 +41,6 @@ def key(seed, *parts):
     return hashlib.sha256(":".join([seed] + [str(p) for p in parts]).encode()).hexdigest()
 
 
-def primary_tables(truth):
-    """class name -> VA of its primary vftable (the symbol without `{for ...}`)."""
-    out = {}
-    pdb = truth.pdb
-    base = truth.pe.image_base
-
-    def add(name, seg, off):
-        if name.endswith("::`vftable'"):
-            rva = pdb.rva(seg, off)
-            if rva is not None:
-                out.setdefault(name[:-len("::`vftable'")], base + rva)
-    d = pdb.dbi()
-    s = pdb.stream(d["symrec_stream"])
-    o = 0
-    while o + 4 <= len(s):
-        ln, kind = msvcpe.u16(s, o), msvcpe.u16(s, o + 2)
-        if ln < 2:
-            break
-        if kind in (0x110C, 0x110D):
-            add(msvcpe.cstr(s, o + 14)[0], msvcpe.u16(s, o + 12), msvcpe.u32(s, o + 8))
-        o += 2 + ln
-    for m in d["modules"]:
-        for kind, rec in pdb.module_symbols(m):
-            if kind in (0x110C, 0x110D):
-                try:
-                    add(msvcpe.cstr(rec, 10)[0], msvcpe.u16(rec, 8), msvcpe.u32(rec, 4))
-                except msvcpe.FormatError:
-                    pass
-    return out
-
-
 def receiver_class(text, recv, sig, cname_to_class):
     """The class the text gives the receiver expression, or None."""
     if recv == "this":
@@ -105,7 +74,7 @@ def main():
     tree = pdb_lines.SourceTree(os.path.join(args.corpus, "src-msvc", d))
     recs = pdb_lines.records(truth.pdb)
     rkeys = [r[0] for r in recs]
-    tables = primary_tables(truth)
+    tables = truth.primary_tables()
     if args.tool == "fd":
         out, classes, _ = mm.load_fd(os.path.join(base, args.fd_run, "export"))
         cname_to_class = {c["c_name"]: c["name"] for c in classes}

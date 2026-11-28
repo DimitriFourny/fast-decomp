@@ -944,7 +944,9 @@ def vftables(pdb):
         if rva is None:
             return
         if name.startswith("??_7"):
-            out.setdefault(rva, name[4:].split("@@6B", 1)[0])
+            scope = name[4:].split("@@6B", 1)[0]
+            # `Name@Ns1@Ns2` is `Ns2::Ns1::Name` (a template, `?$`, is left decorated)
+            out.setdefault(rva, scope if "?" in scope else "::".join(reversed(scope.split("@"))))
         elif "::`vftable'" in name:
             out[rva] = name.split("::`vftable'", 1)[0]
 
