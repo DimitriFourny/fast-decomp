@@ -729,9 +729,11 @@ fn join_null_slots(
                 let code = |f: u64| {
                     view.is_function(f) || view.section_at(f).is_some_and(|s| s.kind == SectionKind::Code)
                 };
-                // A table found from code ends where the code refers to the next address (a
-                // run the code evidence split), and takes no null slots (MSVC writes none).
-                if t.from_code
+                // A table found from code, or any MSVC table, ends where the code refers to
+                // the next address (a run the code evidence split: an MSVC vftable followed by
+                // an array of function pointers, GZDoom's `FMaterial`); a table found from code
+                // takes no null slots (MSVC writes none).
+                if (t.from_code || abi != Abi::Itanium)
                     && let Some(k) = vt.at(at)
                     && k.checked_sub(1).is_some_and(|p| {
                         let prev = &vt.tables[p];
