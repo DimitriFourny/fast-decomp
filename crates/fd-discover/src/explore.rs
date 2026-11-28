@@ -886,8 +886,49 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
                     self.weak_hits = hits;
                 }
             }
+            if let JumpProof::Unresolved { needs, .. } = proof
+                && let Some(table) = self.prove_with_image_base(chain, &facts, needs)
+            {
+                proof = table;
+            }
         }
         proof
+    }
+
+    /// MSVC's switch whose image base register was set where the forward analysis loses it (a
+    /// loop whose cases spill and reload it): `mov ecx, [r9+rax*4+rva]; add rcx, r9; jmp rcx`
+    /// with `r9` unknown at the chain start. Proven again with each needed unknown register
+    /// taken to hold the image base, a table of image-relative entries every one of which is a
+    /// plausible target is accepted, marked as a heuristic (`truncated`: what the register holds
+    /// is assumed, and the lifter gives the selector no proven bound).
+    fn prove_with_image_base(
+        &mut self,
+        chain: &[ChainBlock],
+        facts: &[RegFact; 16],
+        needs: u32,
+    ) -> Option<JumpProof> {
+        let image = self.ctx.image;
+        if image.format() != fd_image::Format::Pe {
+            return None;
+        }
+        let base = image.image_base();
+        for reg in
+            (0..16u8).filter(|&r| needs >> r & 1 != 0 && r != 4 && facts[usize::from(r)] == RegFact::Unknown)
+        {
+            let mut assumed = *facts;
+            assumed[usize::from(reg)] = RegFact::Const(base);
+            let hits = std::mem::take(&mut self.weak_hits);
+            match self.prove_with(chain, &assumed) {
+                JumpProof::Table(mut table)
+                    if !table.truncated && table.entry.size == 4 && table.entry.base == fd_core::Va(base) =>
+                {
+                    table.truncated = true;
+                    return Some(JumpProof::Table(table));
+                }
+                _ => self.weak_hits = hits,
+            }
+        }
+        None
     }
 
     fn prove_with(&mut self, chain: &[ChainBlock], facts: &[RegFact; 16]) -> JumpProof {

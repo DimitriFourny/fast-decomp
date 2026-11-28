@@ -691,3 +691,55 @@ fn a_trap_the_function_decodes_is_no_function_fill() {
     check_graphs(&image, &program);
     assert!(!is_function(&program, at[1]));
 }
+
+/// MSVC's image-relative switch whose image base register the forward analysis loses (obs64:
+/// `lea r9, [__ImageBase]` before a loop whose cases reach the dispatch again; here a spill and
+/// a reload on one of the two ways in): with the register taken to hold the image base, every
+/// entry is a case of the function, so the table is accepted, marked as a heuristic (no proven
+/// bound).
+#[test]
+fn an_image_relative_switch_whose_base_register_is_unknown_is_a_heuristic_table() {
+    let base = PE_TEXT - 0x1000;
+    let build = |table: u64, cases: &[u64]| {
+        asm_at(PE_TEXT, |a| -> R {
+            let mut l: Vec<CodeLabel> = (0..8).map(|_| a.create_label()).collect();
+            a.set_label(&mut l[0])?;
+            a.sub(rsp, 0x28)?;
+            lea_rip(a, Register::R9, base)?;
+            a.mov(qword_ptr(rsp + 0x20), r9)?;
+            a.test(edx, edx)?;
+            a.je(l[7])?;
+            a.call(qword_ptr(rcx))?;
+            a.mov(r9, qword_ptr(rsp + 0x20))?;
+            a.set_label(&mut l[7])?;
+            a.mov(eax, r8d)?;
+            a.cmp(eax, 3)?;
+            a.ja(l[5])?;
+            a.mov(ecx, dword_ptr(r9 + rax * 4 + (table - base) as u32))?;
+            a.add(rcx, r9)?;
+            a.jmp(rcx)?;
+            for (k, case) in l[1..6].iter_mut().enumerate() {
+                a.set_label(case)?;
+                a.mov(eax, k as u32)?;
+                a.add(rsp, 0x28)?;
+                a.ret()?;
+            }
+            a.set_label(&mut l[6])?;
+            for &c in cases {
+                a.dd(&[(c - base) as u32])?;
+            }
+            Ok(l)
+        })
+    };
+    let (_, at) = build(PE_TEXT, &[PE_TEXT; 4]);
+    let (text, at2) = build(at[6], &at[1..5]);
+    assert_eq!(at, at2);
+    let records = [Unwind { start: at[0], end: at[6], prolog: 0, codes: &[] }];
+    let image = mini_pe_chained(&text, &records, &[], at[0]);
+    let program = run(&image);
+    check_graphs(&image, &program);
+    let graph = graph_at(&program, at[0]);
+    let id = graph.tables().ids().next().unwrap_or_else(|| panic!("no table: {:?}", program.diagnostics()));
+    assert_eq!(graph.table_targets(id).iter().map(|t| t.0).collect::<Vec<_>>(), &at[1..5]);
+    assert!(!graph.table(id).bound_proven);
+}
