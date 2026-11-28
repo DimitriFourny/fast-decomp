@@ -237,6 +237,22 @@ def summary(pe, pdb, rows, facts, mclass, fd):
     s["exception_handlers"] = sorted(h for h in ("__CxxFrameHandler4", "__CxxFrameHandler3", "__C_specific_handler",
                                                  "__GSHandlerCheck_EH4", "__GSHandlerCheck_EH")
                                      if h in names or h in imports)
+    # the exception model in use: the language-specific handler of each .pdata record's unwind
+    # information (EHANDLER/UHANDLER flags; chained records have none), named by the PDB's publics
+    by_rva = {}
+    for n, rva, _ in pubs:
+        by_rva.setdefault(rva, n)
+    used = collections.Counter()
+    for begin, end, unwind in pe.pdata():
+        try:
+            head = pe.read(unwind, 4)
+            flags, codes = head[0] >> 3, head[2]
+            if flags & 3 and not flags & 4:
+                h = msvcpe.u32(pe.read(unwind + 4 + 2 * ((codes + 1) & ~1), 4), 0)
+                used[by_rva.get(h, f"{h + pe.image_base:#x}")] += 1
+        except msvcpe.FormatError:
+            used["unreadable"] += 1
+    s["handlers_used"] = dict(used.most_common())
     s["compiler_generated"] = sum(1 for f, *_ in rows if is_generated(f.name))
     s["prototypes"] = sum(1 for f, *_ in rows if f.prototype)
     s["with_lines"] = sum(1 for f, *_ in rows if f.file)

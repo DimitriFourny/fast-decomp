@@ -73,7 +73,7 @@ def is_toolset_path(path):
     """Headers of the compiler, the Windows SDK or a package manager, not of the program."""
     low = path.lower()
     return any(k in low for k in ("\\program files", "\\windows kits\\", "\\microsoft visual studio\\",
-                                  "vcpkg_installed", "\\vctools\\"))
+                                  "vcpkg_installed", "\\vctools\\", "\\.deps\\", "\\lib\\x64\\include\\"))
 
 
 def unqualified(name):
@@ -199,7 +199,14 @@ def main(argv):
                 misses.append(f)
         print(f"name check: {hits} of {len(sample)} sampled own functions have their name in the matched file "
               f"between 30 lines before their first line record and their last")
-        for f in misses[:10]:
+        def macro_named(f):
+            word = unqualified(f.name)
+            text = cache[os.path.join(opts["src"], found[f.file])][max(0, f.first_line - 31):f.last_line]
+            return "_" in word and any(word.split("_", 1)[1] in line for line in text)
+        other = [f for f in misses if not macro_named(f)]
+        print(f"  of the {len(misses)} others, {len(misses) - len(other)} have the part of the name after its "
+              f"first `_` there (a name a macro builds: CCMD(x) -> Cmd_x)")
+        for f in other[:10]:
             print(f"  not found: {f.name} {found[f.file]}:{f.first_line}-{f.last_line}")
     return 0
 
