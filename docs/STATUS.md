@@ -153,6 +153,15 @@ Godot (137,813 functions, 162 s), node (104,144, 99 s), OpenTTD (112,712, 35 s),
 109, node 81, OpenTTD 17, Godot 12, `sqlite-gcc-Os` 11, the other builds 0 to 8; their texts
 pass every check.
 
+Since 2026-11-28 the routine check also covers the six executables of `msvc/` without their
+PDBs ([MSVC-GROUND-TRUTH.md](MSVC-GROUND-TRUTH.md)): 203,476 functions, `PASS` on each (OpenTTD
+112,886 functions, OpenRCT2 31,119, GZDoom 21,930, SumatraPDF 21,302, obs64 12,709,
+obs-browser-page 3,530; 280 s together). The three functions that failed there before (one each
+in OpenRCT2, SumatraPDF and obs64: checks that compared runs P8(b) excludes, a stack parameter
+read past its end, a summary check that took an overwritten copy for a read) are fixed. The whole
+run with them, on a machine shared with other jobs: `PASS all` in 1,701 s (branch `fd/msvc-fix`,
+not the timings of the table above).
+
 The checks are the IR verifier after lifting, SSA construction, simplification and the
 analysis; the equivalence of the lifted and the simplified IR and the frame-aware equivalence of
 the simplified and the analysed IR in the interpreter; the structural check of each summary; the
