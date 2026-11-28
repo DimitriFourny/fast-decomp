@@ -410,7 +410,8 @@ impl ImportSpecs {
                     proto
                 }
                 None => {
-                    let Some(proto) = libsig.and_then(|r| r.name(f.id())).and_then(|n| library.lookup_c_name(n.name))
+                    let Some(proto) =
+                        libsig.and_then(|r| r.name(f.id())).and_then(|n| library.lookup_c_name(n.name))
                     else {
                         continue;
                     };

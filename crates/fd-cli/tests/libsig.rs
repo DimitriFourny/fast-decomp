@@ -44,7 +44,8 @@ fn build_merge_info_match() {
     // The name reaches the text, and `--no-libsig` takes it away.
     let text = ok(&["decompile", &p(&stripped), "--function", "sum_matrix", "--libsig", &p(&all), "--local"]);
     assert!(text.contains("(library signature, likely"), "{text}");
-    let off = fast_decomp(&["decompile", &p(&stripped), "--function", "sum_matrix", "--no-libsig", "--local"]);
+    let off =
+        fast_decomp(&["decompile", &p(&stripped), "--function", "sum_matrix", "--no-libsig", "--local"]);
     assert!(!off.status.success(), "without the file nothing is called sum_matrix");
     // Usage errors.
     assert_eq!(fast_decomp(&["libsig"]).status.code(), Some(2));

@@ -199,7 +199,18 @@ const COMMANDS: &[Command] = &[
         about: "The strings of the data index (strings.tsv's rows): those code references and, marked\n\
                 `referenced no`, plausible text found by scanning. --grep keeps the strings whose text\n\
                 contains TEXT (ignoring ASCII case). Analyses every function (no text is written).",
-        flags: &[("--grep", true), JOBS, PDB, NO_DEBUG, NO_LIBSIG, LIBSIG, NO_CLASS_METADATA, PROJECT, NO_PROJECT, FORCE],
+        flags: &[
+            ("--grep", true),
+            JOBS,
+            PDB,
+            NO_DEBUG,
+            NO_LIBSIG,
+            LIBSIG,
+            NO_CLASS_METADATA,
+            PROJECT,
+            NO_PROJECT,
+            FORCE,
+        ],
         run: cmd_strings,
     },
     Command {
@@ -370,7 +381,17 @@ const COMMANDS: &[Command] = &[
                 line (malformed, dangling, conflicting and shadowed records, names that collide,\n\
                 fingerprints that do not match, structures nothing anchors), and the binary's\n\
                 SHA-256. Exit code 1 when there is an error. --json: one object (docs/reference/CLI.md).",
-        flags: &[("--json", false), PROJECT, FORCE, JOBS, PDB, NO_DEBUG, NO_LIBSIG, LIBSIG, NO_CLASS_METADATA],
+        flags: &[
+            ("--json", false),
+            PROJECT,
+            FORCE,
+            JOBS,
+            PDB,
+            NO_DEBUG,
+            NO_LIBSIG,
+            LIBSIG,
+            NO_CLASS_METADATA,
+        ],
         run: project::cmd_check,
     },
     Command {
@@ -378,7 +399,17 @@ const COMMANDS: &[Command] = &[
         usage: "project status FILE [--json] [--project DIR] [--jobs N]",
         about: "Counts of the project's records by kind, and coverage: functions and globals named by\n\
                 the project, by the image or its debug information, and unnamed; the types declared.",
-        flags: &[("--json", false), PROJECT, FORCE, JOBS, PDB, NO_DEBUG, NO_LIBSIG, LIBSIG, NO_CLASS_METADATA],
+        flags: &[
+            ("--json", false),
+            PROJECT,
+            FORCE,
+            JOBS,
+            PDB,
+            NO_DEBUG,
+            NO_LIBSIG,
+            LIBSIG,
+            NO_CLASS_METADATA,
+        ],
         run: project::cmd_status,
     },
     Command {
@@ -527,9 +558,9 @@ fn parse_number(text: &str) -> Option<u64> {
 }
 
 mod agents;
+mod libsig;
 mod mcp;
 mod project;
-mod libsig;
 mod search;
 mod serve;
 

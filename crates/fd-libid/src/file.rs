@@ -173,7 +173,9 @@ impl fmt::Display for FileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             FileError::NotSignatures => f.write_str("not a fast-decomp signature file"),
-            FileError::Version(v) => write!(f, "signature file version {v}; this build reads version {VERSION}"),
+            FileError::Version(v) => {
+                write!(f, "signature file version {v}; this build reads version {VERSION}")
+            }
             FileError::Malformed(what) => write!(f, "malformed signature file: {what}"),
         }
     }
@@ -255,7 +257,8 @@ impl SigFile {
             libraries.push((strings.len() as u32, u32::from(len)));
             strings.push_str(text);
         }
-        let offsets_len = (n_names as usize).checked_add(1).and_then(|n| n.checked_mul(4)).ok_or(bad("names"))?;
+        let offsets_len =
+            (n_names as usize).checked_add(1).and_then(|n| n.checked_mul(4)).ok_or(bad("names"))?;
         let offsets = r.bytes(offsets_len).ok_or(bad("name offsets"))?;
         let text = r.bytes(names_len as usize).ok_or(bad("names"))?;
         let text_at = strings.len() as u32;
@@ -263,12 +266,21 @@ impl SigFile {
         let mut names = Vec::with_capacity(n_names as usize);
         let mut prev = 0u32;
         for k in 0..n_names as usize {
-            let off = |i: usize| u32::from_le_bytes([offsets[4 * i], offsets[4 * i + 1], offsets[4 * i + 2], offsets[4 * i + 3]]);
+            let off = |i: usize| {
+                u32::from_le_bytes([
+                    offsets[4 * i],
+                    offsets[4 * i + 1],
+                    offsets[4 * i + 2],
+                    offsets[4 * i + 3],
+                ])
+            };
             let (start, end) = (off(k), off(k + 1));
             if start != prev || end < start || end as usize > text.len() {
                 return Err(bad("name offsets"));
             }
-            if !strings.is_char_boundary((text_at + start) as usize) || !strings.is_char_boundary((text_at + end) as usize) {
+            if !strings.is_char_boundary((text_at + start) as usize)
+                || !strings.is_char_boundary((text_at + end) as usize)
+            {
                 return Err(bad("name offsets"));
             }
             names.push((text_at + start, end - start));
@@ -280,8 +292,16 @@ impl SigFile {
         }
         let mut entries = Vec::with_capacity(n_entries as usize);
         for _ in 0..n_entries {
-            let (Some(code), Some(data_hash), Some(calls), Some(len), Some(name), Some(library), Some(flags), Some(_)) =
-                (r.u64(), r.u64(), r.u64(), r.u32(), r.u32(), r.u16(), r.u16(), r.u32())
+            let (
+                Some(code),
+                Some(data_hash),
+                Some(calls),
+                Some(len),
+                Some(name),
+                Some(library),
+                Some(flags),
+                Some(_),
+            ) = (r.u64(), r.u64(), r.u64(), r.u32(), r.u32(), r.u16(), r.u16(), r.u32())
             else {
                 return Err(bad("entries"));
             };
@@ -416,8 +436,10 @@ impl Builder {
     /// Keeps the entries of these libraries (and the own-code entries).
     pub fn retain_libraries(&mut self, keep: &[&str]) {
         let libraries = &self.libraries;
-        self.entries
-            .retain(|e| e.flags & OWN != 0 || libraries.get(usize::from(e.library)).is_some_and(|l| keep.contains(&l.as_str())));
+        self.entries.retain(|e| {
+            e.flags & OWN != 0
+                || libraries.get(usize::from(e.library)).is_some_and(|l| keep.contains(&l.as_str()))
+        });
         self.meta.libraries.retain(|l| keep.contains(&l.0.as_str()));
         self.meta.derive();
     }
@@ -438,9 +460,8 @@ impl Builder {
         let mut stats = MergeStats { read: self.entries.len(), ..MergeStats::default() };
         let key = |e: &Entry| (e.code, e.len, e.data, e.calls, e.flags, e.name);
         self.entries.sort_unstable_by(|a, b| {
-            (a.code, a.len, a.data, a.calls, a.flags, a.name, a.library).cmp(&(
-                b.code, b.len, b.data, b.calls, b.flags, b.name, b.library,
-            ))
+            (a.code, a.len, a.data, a.calls, a.flags, a.name, a.library)
+                .cmp(&(b.code, b.len, b.data, b.calls, b.flags, b.name, b.library))
         });
         let before = self.entries.len();
         self.entries.dedup_by(|b, a| key(a) == key(b));
@@ -521,10 +542,17 @@ impl Builder {
         let mut meta = String::new();
         self.meta.write(&mut meta);
         let names_len: usize = names.iter().map(|n| n.len()).sum();
-        let mut out = Vec::with_capacity(HEADER + meta.len() + names_len + 4 * names.len() + ENTRY * entries.len());
+        let mut out =
+            Vec::with_capacity(HEADER + meta.len() + names_len + 4 * names.len() + ENTRY * entries.len());
         out.extend_from_slice(MAGIC);
-        for v in [VERSION, entries.len() as u32, names.len() as u32, libs.len() as u32, meta.len() as u32, names_len as u32]
-        {
+        for v in [
+            VERSION,
+            entries.len() as u32,
+            names.len() as u32,
+            libs.len() as u32,
+            meta.len() as u32,
+            names_len as u32,
+        ] {
             out.extend_from_slice(&v.to_le_bytes());
         }
         out.extend_from_slice(meta.as_bytes());
@@ -608,8 +636,11 @@ mod tests {
         assert_eq!(f.meta.toolsets, vec!["14.38"]);
         assert_eq!(f.meta.component, "vc");
         assert_eq!(f.entries().len(), 4);
-        let names: Vec<&str> =
-            f.lookup(0x1000_0000_0000_0002).filter_map(|i| f.entry(i as u32)).map(|e| f.name(e.name)).collect();
+        let names: Vec<&str> = f
+            .lookup(0x1000_0000_0000_0002)
+            .filter_map(|i| f.entry(i as u32))
+            .map(|e| f.name(e.name))
+            .collect();
         assert_eq!(names, vec!["strlen", "wcslen", ""]);
         assert_eq!(f.lookup(0x8000_0000_0000_0001).len(), 1);
         assert!(f.lookup(0x8000_0000_0000_0002).is_empty());

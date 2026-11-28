@@ -113,11 +113,8 @@ pub struct Selection {
 }
 
 pub fn select(files: &[&Meta], toolset: &Toolset) -> Selection {
-    let mut components: Vec<&str> = files
-        .iter()
-        .filter(|m| m.family == toolset.family)
-        .map(|m| m.component.as_str())
-        .collect();
+    let mut components: Vec<&str> =
+        files.iter().filter(|m| m.family == toolset.family).map(|m| m.component.as_str()).collect();
     components.sort_unstable();
     components.dedup();
     let mut out = Selection::default();
@@ -130,7 +127,10 @@ pub fn select(files: &[&Meta], toolset: &Toolset) -> Selection {
             .copied()
             .filter(|&i| {
                 files[i].builds.iter().any(|b| {
-                    b.rsplit('.').next().and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| toolset.builds.contains(&n))
+                    b.rsplit('.')
+                        .next()
+                        .and_then(|n| n.parse::<u32>().ok())
+                        .is_some_and(|n| toolset.builds.contains(&n))
                 })
             })
             .collect();
@@ -140,7 +140,8 @@ pub fn select(files: &[&Meta], toolset: &Toolset) -> Selection {
             .copied()
             .filter(|&i| {
                 version.as_ref().is_some_and(|v| {
-                    files[i].toolsets.contains(v) || (files[i].component == "ucrt" && files[i].linked.contains(v))
+                    files[i].toolsets.contains(v)
+                        || (files[i].component == "ucrt" && files[i].linked.contains(v))
                 })
             })
             .collect();
@@ -176,8 +177,14 @@ mod tests {
         let files = [&a, &b, &u, &c];
         let t = |builds: &[u32], linker| Toolset { family: "msvc", builds: builds.to_vec(), linker };
         let sel = |s: Selection| s.files;
-        assert_eq!(sel(select(&files, &t(&[33030, 33145], Some((14, 38))))), vec![(2, Rule::Builds, 0), (0, Rule::Builds, 1)]);
-        assert_eq!(sel(select(&files, &t(&[], Some((14, 44))))), vec![(2, Rule::Best, 0), (1, Rule::Version, 1)]);
+        assert_eq!(
+            sel(select(&files, &t(&[33030, 33145], Some((14, 38))))),
+            vec![(2, Rule::Builds, 0), (0, Rule::Builds, 1)]
+        );
+        assert_eq!(
+            sel(select(&files, &t(&[], Some((14, 44))))),
+            vec![(2, Rule::Best, 0), (1, Rule::Version, 1)]
+        );
         assert_eq!(
             sel(select(&files, &t(&[30136], Some((14, 29))))),
             vec![(2, Rule::Best, 0), (0, Rule::Best, 1), (1, Rule::Best, 1)]
@@ -192,7 +199,8 @@ mod tests {
         // A DOS stub with a Rich header of two tools, key 0x11223344.
         let key = 0x1122_3344u32;
         let mut stub = vec![0u8; 0x80];
-        for w in [u32::from_le_bytes(*b"DanS"), 0, 0, 0, (0x0104 << 16) | 33030, 5, (0x0105 << 16) | 33135, 9] {
+        for w in [u32::from_le_bytes(*b"DanS"), 0, 0, 0, (0x0104 << 16) | 33030, 5, (0x0105 << 16) | 33135, 9]
+        {
             stub.extend_from_slice(&(w ^ key).to_le_bytes());
         }
         stub.extend_from_slice(b"Rich");

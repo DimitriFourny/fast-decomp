@@ -47,7 +47,16 @@ impl Class {
 /// Names of the C++ standard library and runtime helpers (`msvcpe.STD_PREFIXES`), by the
 /// demangled form.
 const STD_PREFIXES: &[&str] = &[
-    "std::", "stdext::", "Concurrency::", "concurrency::", "__std_", "__crt_", "_Init_", "__acrt_", "__vcrt_", "__scrt_",
+    "std::",
+    "stdext::",
+    "Concurrency::",
+    "concurrency::",
+    "__std_",
+    "__crt_",
+    "_Init_",
+    "__acrt_",
+    "__vcrt_",
+    "__scrt_",
     "`std::",
 ];
 
@@ -150,13 +159,23 @@ impl Eval {
     }
 
     pub fn table(&self) -> String {
-        let mut s = String::from("class        functions   bytes      right  wrong  cand(+truth/-)  unnamed  recall\n");
+        let mut s = String::from(
+            "class        functions   bytes      right  wrong  cand(+truth/-)  unnamed  recall\n",
+        );
         let row = |s: &mut String, name: &str, c: &Counts| {
-            let recall = if c.functions == 0 { 0.0 } else { 100.0 * f64::from(c.right) / f64::from(c.functions) };
+            let recall =
+                if c.functions == 0 { 0.0 } else { 100.0 * f64::from(c.right) / f64::from(c.functions) };
             let _ = writeln!(
                 s,
                 "{name:<12} {:>9} {:>9} {:>8} {:>6} {:>7}/{:<7} {:>8} {:>6.1} %",
-                c.functions, c.bytes, c.right, c.wrong, c.ambiguous_with, c.ambiguous_without, c.unnamed, recall
+                c.functions,
+                c.bytes,
+                c.right,
+                c.wrong,
+                c.ambiguous_with,
+                c.ambiguous_without,
+                c.unnamed,
+                recall
             );
         };
         for (class, c) in &self.by_class {
@@ -196,7 +215,8 @@ impl Eval {
 fn same_function(a: &str, b: &str) -> bool {
     let plain = |n: &str| !n.starts_with('?') && n.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_');
     // `strdup` / `_strdup`, `_Dtest` / `_dtest`, `_Dint` / `_d_int`: the UCRT's aliases.
-    let fold = |n: &str| n.bytes().filter(|&c| c != b'_').map(|c| c.to_ascii_lowercase()).collect::<Vec<u8>>();
+    let fold =
+        |n: &str| n.bytes().filter(|&c| c != b'_').map(|c| c.to_ascii_lowercase()).collect::<Vec<u8>>();
     if plain(a) && plain(b) && fold(a) == fold(b) {
         return true;
     }
@@ -265,7 +285,8 @@ pub fn evaluate(
                 crate::matcher::Evidence::Calls(_) => 1,
                 crate::matcher::Evidence::Unchecked => 2,
             };
-            let info = sigs.and_then(|s| s.sigs.get(id.index())).map_or(0, |s| s.len.saturating_sub(s.masked));
+            let info =
+                sigs.and_then(|s| s.sigs.get(id.index())).map_or(0, |s| s.len.saturating_sub(s.masked));
             let bucket = INFO_BUCKETS.iter().rposition(|&b| info >= b).unwrap_or(0);
             if names.iter().any(|n| n == given) {
                 c.right += 1;

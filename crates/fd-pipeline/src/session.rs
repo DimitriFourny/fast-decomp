@@ -261,16 +261,19 @@ impl Session {
         let analysis = AnalysisFacts::new(&image, &program);
         let image_imports = image.imports().len();
         let mut debug_messages = debug.messages;
-        let libsig = crate::libsig::recognize(
-            &image,
-            &program,
-            debug.info.as_ref(),
-            &options.libsig,
-            options.project_dir.as_deref(),
-            &pool,
-            &mut debug_messages,
-            false,
-        );
+        let libsig = if debug.info.is_some() {
+            None
+        } else {
+            crate::libsig::recognize(
+                &image,
+                &program,
+                &options.libsig,
+                options.project_dir.as_deref(),
+                &pool,
+                &mut debug_messages,
+                false,
+            )
+        };
         let mut imports = ImportSpecs::build(&image, library, abi);
         imports.recognise_helpers(&program, analysis.cookie_checks(), abi);
         let own_protos = imports.own_prototypes(&program, &image, library, abi, libsig.as_ref());
@@ -586,10 +589,24 @@ impl Session {
     /// command builds one table and does not pay for keeping a second).
     fn fresh_image_names(&self) -> NameTable {
         if !self.options.keep_names {
-            return NameTable::build(&self.image, &self.program, self.debug.as_ref(), self.libsig.as_ref(), &self.pool);
+            return NameTable::build(
+                &self.image,
+                &self.program,
+                self.debug.as_ref(),
+                self.libsig.as_ref(),
+                &self.pool,
+            );
         }
         self.image_names
-            .get_or_init(|| NameTable::build(&self.image, &self.program, self.debug.as_ref(), self.libsig.as_ref(), &self.pool))
+            .get_or_init(|| {
+                NameTable::build(
+                    &self.image,
+                    &self.program,
+                    self.debug.as_ref(),
+                    self.libsig.as_ref(),
+                    &self.pool,
+                )
+            })
             .clone()
     }
 

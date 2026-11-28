@@ -144,7 +144,13 @@ pub struct Labels<'a> {
 
 /// Adds the program's entries to `out`: one per named library function, one own-code entry per
 /// function of the program's own up to [`OWN_MAX`] bytes.
-pub fn add_program(out: &mut Builder, image: &Image, program: &Program, sigs: &ProgramSigs, labels: &Labels<'_>) {
+pub fn add_program(
+    out: &mut Builder,
+    image: &Image,
+    program: &Program,
+    sigs: &ProgramSigs,
+    labels: &Labels<'_>,
+) {
     let _ = image;
     for f in program.functions() {
         let id = f.id();
@@ -157,7 +163,9 @@ pub fn add_program(out: &mut Builder, image: &Image, program: &Program, sigs: &P
         }
         let names = labels.names.get(id.index()).copied().unwrap_or(&[]);
         let library = labels.library.get(id.index()).copied().flatten();
-        let calls = calls_hash(sigs, id, |g| labels.names.get(g as usize).and_then(|n| n.first()).map(String::as_str));
+        let calls = calls_hash(sigs, id, |g| {
+            labels.names.get(g as usize).and_then(|n| n.first()).map(String::as_str)
+        });
         let base = Entry {
             code: sig.code,
             data: sig.data,
@@ -224,7 +232,9 @@ pub fn pdb_labels<'a>(
         out_names.push(at.map_or(&[][..], |i| names[i].1.as_slice()));
         let module = modules.module_at(va);
         let lib = match (whole, module) {
-            (Some(_), Some(m)) if !matches!(module_class(m), ModuleClass::Import | ModuleClass::Linker) => Some(usize::MAX),
+            (Some(_), Some(m)) if !matches!(module_class(m), ModuleClass::Import | ModuleClass::Linker) => {
+                Some(usize::MAX)
+            }
             (Some(_), None) => Some(usize::MAX),
             (None, Some(m)) if module_class(m).is_runtime() => {
                 let base = library_base(&m.object).unwrap_or_default();
@@ -304,8 +314,11 @@ pub fn archive_symbols(data: &[u8]) -> Result<FxHashSet<String>, &'static str> {
         .and_then(|s| s.trim().parse().ok())
         .ok_or("bad member size")?;
     let table = body.get(60..60usize.saturating_add(size)).ok_or("truncated symbol table")?;
-    let count = u32::from_be_bytes(table.get(..4).ok_or("truncated symbol table")?.try_into().unwrap_or([0; 4])) as usize;
-    let strings = table.get(4usize.saturating_add(count.saturating_mul(4))..).ok_or("truncated symbol table")?;
+    let count =
+        u32::from_be_bytes(table.get(..4).ok_or("truncated symbol table")?.try_into().unwrap_or([0; 4]))
+            as usize;
+    let strings =
+        table.get(4usize.saturating_add(count.saturating_mul(4))..).ok_or("truncated symbol table")?;
     let mut out = FxHashSet::default();
     for name in strings.split(|&b| b == 0).take(count) {
         if let Ok(name) = std::str::from_utf8(name)
@@ -329,10 +342,22 @@ mod tests {
     fn classes() {
         let lib = r"D:\a\_work\1\s\binaries\amd64ret\lib\amd64\libcmt.lib";
         assert_eq!(module_class(&module(r"d:\a01\_work\x\obj\memcpy.obj", lib)), ModuleClass::Crt);
-        assert_eq!(module_class(&module("x.obj", r"C:\VS\VC\Tools\MSVC\14.38\lib\x64\libcpmt.lib")), ModuleClass::Cxx);
-        assert_eq!(module_class(&module("KERNEL32.dll", r"C:\Windows Kits\10\lib\um\x64\kernel32.lib")), ModuleClass::Import);
-        assert_eq!(module_class(&module("a.obj", r"C:\VS\VC\Tools\MSVC\14.38\lib\x64\delayimp.lib")), ModuleClass::Crt);
-        assert_eq!(module_class(&module("z.obj", r"C:\vcpkg\installed\lib\zlib.lib")), ModuleClass::OtherLibrary);
+        assert_eq!(
+            module_class(&module("x.obj", r"C:\VS\VC\Tools\MSVC\14.38\lib\x64\libcpmt.lib")),
+            ModuleClass::Cxx
+        );
+        assert_eq!(
+            module_class(&module("KERNEL32.dll", r"C:\Windows Kits\10\lib\um\x64\kernel32.lib")),
+            ModuleClass::Import
+        );
+        assert_eq!(
+            module_class(&module("a.obj", r"C:\VS\VC\Tools\MSVC\14.38\lib\x64\delayimp.lib")),
+            ModuleClass::Crt
+        );
+        assert_eq!(
+            module_class(&module("z.obj", r"C:\vcpkg\installed\lib\zlib.lib")),
+            ModuleClass::OtherLibrary
+        );
         assert_eq!(module_class(&module(r"C:\src\main.obj", r"C:\src\main.obj")), ModuleClass::Own);
         assert_eq!(module_class(&module("* Linker *", "")), ModuleClass::Linker);
         assert_eq!(module_class(&module("Import:KERNEL32.dll", "")), ModuleClass::Import);

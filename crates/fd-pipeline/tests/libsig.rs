@@ -48,7 +48,8 @@ int main(int argc, char **argv) {
 "#;
 
 fn have_tools() -> bool {
-    let ok = fd_testkit::cc::cc_available() && Command::new("ar").arg("--version").output().is_ok_and(|o| o.status.success());
+    let ok = fd_testkit::cc::cc_available()
+        && Command::new("ar").arg("--version").output().is_ok_and(|o| o.status.success());
     if !ok {
         eprintln!("skipped: no host cc or ar");
     }
@@ -97,9 +98,15 @@ fn build_merge_match() {
 
     // Build from A with the archive's symbols, twice, and merge.
     let sa = open(&a, off.clone());
-    let (mut built, stats) =
-        fd_pipeline::libsig::build_from_symbols(&sa, std::slice::from_ref(&lib), false, "liblib", "gnu", "a test")
-            .expect("build");
+    let (mut built, stats) = fd_pipeline::libsig::build_from_symbols(
+        &sa,
+        std::slice::from_ref(&lib),
+        false,
+        "liblib",
+        "gnu",
+        "a test",
+    )
+    .expect("build");
     assert_eq!(stats.library_functions, 7, "{stats:?}");
     let bytes = built.write();
     let one = SigFile::parse(std::borrow::Cow::Owned(bytes.clone())).expect("parse");
@@ -125,8 +132,12 @@ fn build_merge_match() {
     // The two look-alikes and the tiny function get no name; the caller is named by its calls.
     assert_eq!(named, vec!["lib_count", "lib_hash", "lib_sum", "lib_twice"], "{named:?}");
     let r = sb.libsig().expect("recognition ran");
-    let twice = sb.functions().find(|f| r.name(f.id).is_some_and(|n| n.name == "lib_twice")).expect("lib_twice");
-    assert!(matches!(r.name(twice.id).map(|n| n.evidence), Some(fd_pipeline::fd_libid::matcher::Evidence::Calls(_))));
+    let twice =
+        sb.functions().find(|f| r.name(f.id).is_some_and(|n| n.name == "lib_twice")).expect("lib_twice");
+    assert!(matches!(
+        r.name(twice.id).map(|n| n.evidence),
+        Some(fd_pipeline::fd_libid::matcher::Evidence::Calls(_))
+    ));
 
     // The header says where the name comes from; recognition off prints what no file prints.
     let id = sb.select(Selector::Name("lib_hash")).expect("select");
@@ -163,12 +174,19 @@ fn msvc_corpus_precision() {
         return;
     }
     let off = LibsigOptions { off: true, ..LibsigOptions::default() };
-    let session = fd_pipeline::open(&exe, &Options { jobs: 2, no_debug: true, libsig: off, ..Options::default() })
-        .expect("open");
+    let session =
+        fd_pipeline::open(&exe, &Options { jobs: 2, no_debug: true, libsig: off, ..Options::default() })
+            .expect("open");
     let truth = fd_pipeline::libsig::truth(&session, &pdb).expect("truth");
     let mut messages = Vec::new();
     let eval = |r: &fd_pipeline::libsig::Recognition| {
-        fd_pipeline::fd_libid::truth::evaluate(session.program(), &r.used_files(), &r.matches, &truth, r.sigs.as_ref())
+        fd_pipeline::fd_libid::truth::evaluate(
+            session.program(),
+            &r.used_files(),
+            &r.matches,
+            &truth,
+            r.sigs.as_ref(),
+        )
     };
     if !fd_pipeline::fd_libid::shipped::FILES.is_empty() {
         let shipped = fd_pipeline::libsig::recognize_with(&session, &LibsigOptions::default(), &mut messages)
@@ -177,11 +195,13 @@ fn msvc_corpus_precision() {
         assert!(e.precision() >= 0.995, "{}", e.table());
         assert!(e.total().right >= 450, "{}", e.table());
     }
-    let (mut own, _) = fd_pipeline::libsig::build_from_pdb(&session, &pdb, None, false, "test").expect("build");
+    let (mut own, _) =
+        fd_pipeline::libsig::build_from_pdb(&session, &pdb, None, false, "test").expect("build");
     let file = dir_for_test().join("obsbp.libsig");
     std::fs::write(&file, own.write()).expect("write");
     let only = LibsigOptions { files: vec![file], only_files: true, off: false };
-    let r = fd_pipeline::libsig::recognize_with(&session, &only, &mut messages).expect("its own file applies");
+    let r =
+        fd_pipeline::libsig::recognize_with(&session, &only, &mut messages).expect("its own file applies");
     let e = eval(&r);
     assert_eq!(e.total().wrong, 0, "{}", e.table());
     assert!(e.total().right >= 500, "{}", e.table());

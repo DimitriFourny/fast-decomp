@@ -102,7 +102,8 @@ pub fn compute(image: &Image, program: &Program, want: &(dyn Fn(u32) -> bool + S
             (sig, scratch.callees.clone())
         })
         .collect();
-    let mut out = ProgramSigs { sigs: Vec::with_capacity(n), calls: Vec::with_capacity(n), callees: Vec::new() };
+    let mut out =
+        ProgramSigs { sigs: Vec::with_capacity(n), calls: Vec::with_capacity(n), callees: Vec::new() };
     for (sig, callees) in per {
         out.sigs.push(sig);
         out.calls.push((out.callees.len() as u32, callees.len() as u32));
@@ -182,8 +183,16 @@ pub fn signature(
             let Some(window) = scratch.masked.get_mut(at..at + len) else { break };
             if !instr.is_invalid() {
                 let offsets = decoder.get_constant_offsets(&instr);
-                let (r, m) =
-                    mask_instruction(image, program, &instr, &offsets, &inside, window, &mut data, &mut scratch.callees);
+                let (r, m) = mask_instruction(
+                    image,
+                    program,
+                    &instr,
+                    &offsets,
+                    &inside,
+                    window,
+                    &mut data,
+                    &mut scratch.callees,
+                );
                 refs = refs.saturating_add(r);
                 masked += m;
             }
@@ -236,10 +245,11 @@ fn mask_instruction(
         let target = instr.near_branch_target();
         let call = instr.is_call_near();
         if call || !inside(target) {
-            let short = instr.is_jmp_short() || instr.is_jcc_short() || instr.is_loop() || instr.is_loopcc() || {
-                use iced_x86::Mnemonic::*;
-                matches!(instr.mnemonic(), Jrcxz | Jecxz)
-            };
+            let short =
+                instr.is_jmp_short() || instr.is_jcc_short() || instr.is_loop() || instr.is_loopcc() || {
+                    use iced_x86::Mnemonic::*;
+                    matches!(instr.mnemonic(), Jrcxz | Jecxz)
+                };
             let n = if short { 1 } else { 4 };
             zero(len.saturating_sub(n), n, masked);
             refs += u16::from(code_ref(image, program, target, T_CALL, data, callees));
@@ -267,7 +277,14 @@ fn mask_instruction(
 /// A call or jump to `target` outside the function, or code whose address is taken; whether it
 /// says what the function is now (an import's name; another function says it once named, in
 /// the call context).
-fn code_ref(image: &Image, program: &Program, target: u64, tag: u8, data: &mut Hasher, callees: &mut Vec<u32>) -> bool {
+fn code_ref(
+    image: &Image,
+    program: &Program,
+    target: u64,
+    tag: u8,
+    data: &mut Hasher,
+    callees: &mut Vec<u32>,
+) -> bool {
     match program.function_at(Va(target)) {
         Some(g) => match program.function(g).thunk_import().and_then(|i| image.import_by_index(i)) {
             Some(import) => {
@@ -292,7 +309,14 @@ fn code_ref(image: &Image, program: &Program, target: u64, tag: u8, data: &mut H
 /// A RIP-relative reference to `target`, reading `size` bytes (0: its address is taken);
 /// whether what it refers to says something (an import's name, a string, read-only bytes that
 /// are not all addresses, a table's length).
-fn data_ref(image: &Image, program: &Program, target: u64, size: usize, data: &mut Hasher, callees: &mut Vec<u32>) -> bool {
+fn data_ref(
+    image: &Image,
+    program: &Program,
+    target: u64,
+    size: usize,
+    data: &mut Hasher,
+    callees: &mut Vec<u32>,
+) -> bool {
     if let Some(import) = image.import_by_slot(target) {
         data.byte(T_IMPORT);
         data.str(import.name);

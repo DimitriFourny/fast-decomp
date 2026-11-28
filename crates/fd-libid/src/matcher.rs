@@ -37,7 +37,13 @@ pub struct Rules {
 
 impl Default for Rules {
     fn default() -> Self {
-        Rules { min_info: 16, min_info_pure: 48, min_info_unchecked: 64, max_rounds: 8, templates_by_code: false }
+        Rules {
+            min_info: 16,
+            min_info_pure: 48,
+            min_info_unchecked: 64,
+            max_rounds: 8,
+            templates_by_code: false,
+        }
     }
 }
 
@@ -197,7 +203,8 @@ pub fn run<'k>(
             && !generic(g, &c)
         {
             let function = FuncId::from_u32(g.members[0]);
-            decided[function.index()] = Some(Named { function, file: c.file, entry: c.entry, evidence: Evidence::Code });
+            decided[function.index()] =
+                Some(Named { function, file: c.file, entry: c.entry, evidence: Evidence::Code });
         }
     }
     let learn = |decided: &[Option<Named>], names: &mut Vec<u64>| {
@@ -224,7 +231,9 @@ pub fn run<'k>(
             }
             // Every member's call context must be known and differ from the others'.
             hashes.clear();
-            hashes.extend(g.members.iter().map(|&m| calls_hash_of(sigs, FuncId::from_u32(m), &names).unwrap_or(0)));
+            hashes.extend(
+                g.members.iter().map(|&m| calls_hash_of(sigs, FuncId::from_u32(m), &names).unwrap_or(0)),
+            );
             if hashes.contains(&0) {
                 continue;
             }
@@ -247,7 +256,12 @@ pub fn run<'k>(
                 }
                 if let Some(c) = chosen.filter(|c| c.e.flags & OWN == 0) {
                     let function = FuncId::from_u32(m);
-                    new.push(Named { function, file: c.file, entry: c.entry, evidence: Evidence::Calls(round as u8) });
+                    new.push(Named {
+                        function,
+                        file: c.file,
+                        entry: c.entry,
+                        evidence: Evidence::Calls(round as u8),
+                    });
                 }
             }
         }
@@ -282,7 +296,8 @@ pub fn run<'k>(
     // The candidates of the others, a list per group; code that short says too little for a
     // list to help.
     for g in groups.iter().filter(|g| info(&g.sig) >= rules.min_info) {
-        let undecided: Vec<u32> = g.members.iter().copied().filter(|&m| decided[m as usize].is_none()).collect();
+        let undecided: Vec<u32> =
+            g.members.iter().copied().filter(|&m| decided[m as usize].is_none()).collect();
         if undecided.is_empty() {
             continue;
         }

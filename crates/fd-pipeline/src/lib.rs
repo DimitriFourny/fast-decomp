@@ -78,10 +78,10 @@ pub use worker::{FuncOutput, IrStage, Summary, TextOptions, VerifyOptions, Worke
 
 // What the command-line tool needs from the lower crates.
 pub use fd_classes;
-pub use fd_libid;
 pub use fd_core::{Diagnostic, Va, prof};
 pub use fd_data;
 pub use fd_discover::FuncId;
 pub use fd_image::{Arch, Format, Image, SectionKind, SymbolKind};
+pub use fd_libid;
 pub use fd_names;
 pub use fd_project;

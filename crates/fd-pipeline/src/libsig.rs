@@ -122,8 +122,11 @@ pub fn user_dirs() -> Vec<PathBuf> {
 /// The `*.libsig` files of a directory, sorted by name.
 fn dir_files(dir: &Path) -> Vec<PathBuf> {
     let Ok(read) = std::fs::read_dir(dir) else { return Vec::new() };
-    let mut out: Vec<PathBuf> =
-        read.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "libsig")).collect();
+    let mut out: Vec<PathBuf> = read
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "libsig"))
+        .collect();
     out.sort();
     out
 }
@@ -148,9 +151,10 @@ pub fn find_files(
     }
     let mut found = Vec::new();
     for path in paths {
-        match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|bytes| {
-            SigFile::parse(std::borrow::Cow::Owned(bytes)).map_err(|e| e.to_string())
-        }) {
+        match std::fs::read(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| SigFile::parse(std::borrow::Cow::Owned(bytes)).map_err(|e| e.to_string()))
+        {
             Ok(file) => found.push(Found { origin: path.display().to_string(), file }),
             Err(e) => messages.push(format!("{}: {e}: not used", path.display())),
         }
@@ -169,38 +173,35 @@ pub fn find_files(
     found
 }
 
-/// The name each function already has from the image or its debug information.
+/// The name each function already has from the image (recognition does not run on an image
+/// with debug information).
 pub(crate) fn known_name<'a>(
     image: &'a Image,
     program: &'a Program,
-    debug: Option<&'a DebugInfo>,
 ) -> impl Fn(FuncId) -> Option<&'a str> + Sync + 'a {
     move |id| {
         let f = program.function(id);
         if let Some(name) = f.name() {
             return Some(name);
         }
-        if let Some(import) = f.thunk_import().and_then(|i| image.import_by_index(i)) {
-            return (!import.name.is_empty()).then_some(import.name);
-        }
-        debug.and_then(|d| d.function_at(f.entry().0)).map(|d| d.name.as_str())
+        let import = f.thunk_import().and_then(|i| image.import_by_index(i))?;
+        (!import.name.is_empty()).then_some(import.name)
     }
 }
 
-/// Recognises the library functions of a discovered image. `None` when recognition is off, the
-/// image has debug information (whose names every function has), or no file applies (then
-/// nothing was computed).
+/// Recognises the library functions of a discovered image. `None` when recognition is off or
+/// no file applies (then nothing was computed). The session does not call it for an image
+/// with debug information, whose names every function has.
 pub(crate) fn recognize(
     image: &Image,
     program: &Program,
-    debug: Option<&DebugInfo>,
     options: &LibsigOptions,
     project_dir: Option<&Path>,
     pool: &rayon::ThreadPool,
     messages: &mut Vec<String>,
     keep: bool,
 ) -> Option<Recognition> {
-    if options.off || debug.is_some() {
+    if options.off {
         return None;
     }
     let clock = Instant::now();
@@ -227,9 +228,17 @@ pub(crate) fn recognize(
     }
     let want = |len: u32| lengths.get(len as usize).copied().unwrap_or(false);
     let sigs = pool.install(|| fd_libid::sig::compute(image, program, &want));
-    let known = known_name(image, program, debug);
+    let known = known_name(image, program);
     let (used, matches) = pool.install(|| match_selection(&found, &selection, program, &sigs, &known));
-    Some(Recognition { toolset, found, selection, used, matches, time: clock.elapsed(), sigs: keep.then_some(sigs) })
+    Some(Recognition {
+        toolset,
+        found,
+        selection,
+        used,
+        matches,
+        time: clock.elapsed(),
+        sigs: keep.then_some(sigs),
+    })
 }
 
 /// Matches with the selected files together, after keeping, of each component chosen by
@@ -252,9 +261,10 @@ fn match_selection<'k>(
         if members.len() > 1 && members.iter().all(|m| m.1 == Rule::Best) {
             let mut best: Option<(usize, usize)> = None;
             for &(i, _) in &members {
-                let named = fd_libid::matcher::run(&[&found[i].file], &[false], &twins, program, sigs, known, rules)
-                    .named
-                    .len();
+                let named =
+                    fd_libid::matcher::run(&[&found[i].file], &[false], &twins, program, sigs, known, rules)
+                        .named
+                        .len();
                 if best.is_none_or(|(_, n)| named > n) {
                     best = Some((i, named));
                 }
@@ -283,12 +293,17 @@ fn read_pdb(image: &Image, path: &Path) -> Result<(DebugInfo, fd_names::pdb::Pdb
     let base = image.image_base();
     let sections: Vec<u64> = image.sections().map(|s| s.va.saturating_sub(base)).collect();
     let identity = fd_names::pdb::identity(&data).map_err(|e| format!("{}: {e}", path.display()))?;
-    let modules = fd_names::pdb::modules(&data, base, &sections).map_err(|e| format!("{}: {e}", path.display()))?;
-    let cv = image.debug_info().codeview.ok_or_else(|| format!("{}: the image has no CodeView record", path.display()))?;
+    let modules =
+        fd_names::pdb::modules(&data, base, &sections).map_err(|e| format!("{}: {e}", path.display()))?;
+    let cv = image
+        .debug_info()
+        .codeview
+        .ok_or_else(|| format!("{}: the image has no CodeView record", path.display()))?;
     if identity.guid != cv.guid || (identity.age != cv.age && modules.dbi_age != cv.age) {
         return Err(format!("{}: not the PDB of the image (GUID or age differ)", path.display()));
     }
-    let (_, info) = fd_names::pdb::read(&data, base, &sections).map_err(|e| format!("{}: {e}", path.display()))?;
+    let (_, info) =
+        fd_names::pdb::read(&data, base, &sections).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok((info, modules))
 }
 
@@ -322,7 +337,9 @@ pub fn build_from_pdb(
         let mut demangler = fd_names::Demangler::new();
         for f in program.functions() {
             let i = f.id().index();
-            let own = modules.module_at(f.entry().0).is_some_and(|m| fd_libid::build::module_class(m) == fd_libid::build::ModuleClass::Own);
+            let own = modules
+                .module_at(f.entry().0)
+                .is_some_and(|m| fd_libid::build::module_class(m) == fd_libid::build::ModuleClass::Own);
             if own
                 && labels.library[i].is_none()
                 && labels.names[i].first().is_some_and(|n| fd_libid::truth::is_std_name(&mut demangler, n))
@@ -362,7 +379,8 @@ pub fn build_from_symbols(
     let mut defined = rustc_hash::FxHashSet::default();
     for path in archives {
         let data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        defined.extend(fd_libid::build::archive_symbols(&data).map_err(|e| format!("{}: {e}", path.display()))?);
+        defined
+            .extend(fd_libid::build::archive_symbols(&data).map_err(|e| format!("{}: {e}", path.display()))?);
     }
     let sigs = signatures(session);
     let names: Vec<Vec<String>> =
@@ -393,9 +411,13 @@ pub fn truth(session: &crate::Session, pdb: &Path) -> Result<fd_libid::truth::Tr
 
 /// `libsig match`: recognition with `options` on the session's image (whatever the session
 /// itself used), its debug information ignored.
-pub fn recognize_with(session: &crate::Session, options: &LibsigOptions, messages: &mut Vec<String>) -> Option<Recognition> {
+pub fn recognize_with(
+    session: &crate::Session,
+    options: &LibsigOptions,
+    messages: &mut Vec<String>,
+) -> Option<Recognition> {
     let options = LibsigOptions { off: false, ..options.clone() };
-    recognize(session.image(), session.program(), None, &options, None, session.pool(), messages, true)
+    recognize(session.image(), session.program(), &options, None, session.pool(), messages, true)
 }
 
 /// The evidence as the header says it.

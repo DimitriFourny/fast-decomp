@@ -136,19 +136,38 @@ fn build(args: &Args) -> Result<ExitCode, String> {
     let file = one_file(args, "build")?;
     let out = args.value("-o").ok_or("libsig build: -o OUT is required")?;
     let session = open(file, args)?;
-    let leaf = std::path::Path::new(file).file_name().map_or(file.to_string(), |f| f.to_string_lossy().into_owned());
+    let leaf =
+        std::path::Path::new(file).file_name().map_or(file.to_string(), |f| f.to_string_lossy().into_owned());
     let (mut builder, stats) = if let Some(pdb) = args.value("--pdb") {
         let origin = args.value("--origin").map_or_else(|| format!("{leaf} with its PDB"), str::to_string);
-        fd_pipeline::libsig::build_from_pdb(&session, pdb.as_ref(), args.value("--whole"), args.has("--own-std"), &origin)?
+        fd_pipeline::libsig::build_from_pdb(
+            &session,
+            pdb.as_ref(),
+            args.value("--whole"),
+            args.has("--own-std"),
+            &origin,
+        )?
     } else {
-        let library = args.value("--library").ok_or("libsig build: --pdb, or --library with --archive or --all-symbols")?;
+        let library = args
+            .value("--library")
+            .ok_or("libsig build: --pdb, or --library with --archive or --all-symbols")?;
         let archives: Vec<PathBuf> = args.values("--archive").into_iter().map(PathBuf::from).collect();
         if archives.is_empty() && !args.has("--all-symbols") {
-            return Err("libsig build: --archive LIB or --all-symbols says which functions are the library's".into());
+            return Err(
+                "libsig build: --archive LIB or --all-symbols says which functions are the library's".into(),
+            );
         }
         let family = fd_pipeline::fd_libid::toolset::identify(session.image()).family;
-        let origin = args.value("--origin").map_or_else(|| format!("{leaf} with its symbols"), str::to_string);
-        fd_pipeline::libsig::build_from_symbols(&session, &archives, args.has("--all-symbols"), library, family, &origin)?
+        let origin =
+            args.value("--origin").map_or_else(|| format!("{leaf} with its symbols"), str::to_string);
+        fd_pipeline::libsig::build_from_symbols(
+            &session,
+            &archives,
+            args.has("--all-symbols"),
+            library,
+            family,
+            &origin,
+        )?
     };
     let bytes = builder.write();
     std::fs::write(out, &bytes).map_err(|e| format!("{out}: {e}"))?;
@@ -207,8 +226,22 @@ fn info(args: &Args) -> Result<ExitCode, String> {
         libs.sort();
         let _ = writeln!(s, "{path}: format {}, {} bytes", fd_pipeline::fd_libid::file::VERSION, f.size());
         let m = &f.meta;
-        let _ = writeln!(s, "  family {}, component {}; toolsets {}; builds {}", m.family, m.component, m.toolsets.join(" "), m.builds.join(" "));
-        let _ = writeln!(s, "  {} entries: {} library, {} own code; {} names", f.entries().len(), f.entries().len() - own, own, f.num_names());
+        let _ = writeln!(
+            s,
+            "  family {}, component {}; toolsets {}; builds {}",
+            m.family,
+            m.component,
+            m.toolsets.join(" "),
+            m.builds.join(" ")
+        );
+        let _ = writeln!(
+            s,
+            "  {} entries: {} library, {} own code; {} names",
+            f.entries().len(),
+            f.entries().len() - own,
+            own,
+            f.num_names()
+        );
         for (lib, n) in libs {
             let _ = writeln!(s, "  library {}: {n} entries", if lib.is_empty() { "-" } else { &lib });
         }
@@ -245,7 +278,13 @@ fn match_cmd(args: &Args) -> Result<ExitCode, String> {
     if let Some(pdb) = args.value("--truth") {
         let truth = fd_pipeline::libsig::truth(&session, pdb.as_ref())?;
         let files = r.used_files();
-        let eval = fd_pipeline::fd_libid::truth::evaluate(session.program(), &files, &r.matches, &truth, r.sigs.as_ref());
+        let eval = fd_pipeline::fd_libid::truth::evaluate(
+            session.program(),
+            &files,
+            &r.matches,
+            &truth,
+            r.sigs.as_ref(),
+        );
         s.push_str(&eval.table());
         if args.has("--wrong") {
             for (id, given, truth) in &eval.wrong {

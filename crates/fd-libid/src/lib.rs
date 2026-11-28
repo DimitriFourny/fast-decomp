@@ -9,7 +9,7 @@ pub mod build;
 pub mod file;
 pub mod hash;
 pub mod matcher;
+pub mod shipped;
 pub mod sig;
 pub mod toolset;
 pub mod truth;
-pub mod shipped;
