@@ -16,10 +16,6 @@ pub(crate) struct Loaded {
     pub messages: Vec<String>,
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 /// Loads the debug names of `image` (whose file is in `dir`, when known). `pdb` is a PDB the
 /// user named: it must match the image, else this is an error; one found by itself that does
 /// not match is reported in the messages and not used.
@@ -98,14 +94,18 @@ fn load_pdb(image: &Image, dir: Option<&Path>, explicit: Option<&Path>) -> Resul
                 path.display()
             ));
         };
-        if identity.guid != cv.guid || identity.age != cv.age {
+        if !identity.matches(&cv.guid, cv.age) {
+            let ages = match identity.dbi_age {
+                Some(dbi) if dbi != identity.age => format!("age {dbi} (information stream {})", identity.age),
+                Some(dbi) => format!("age {dbi}"),
+                None => format!("age {} (no DBI stream)", identity.age),
+            };
             let what = format!(
-                "{} does not match the image: the image names GUID {} age {}, the PDB is GUID {} age {}",
+                "{} does not match the image: the image names GUID {} age {}, the PDB is GUID {} {ages}",
                 path.display(),
-                hex(&cv.guid),
+                fd_names::pdb::guid_text(&cv.guid),
                 cv.age,
-                hex(&identity.guid),
-                identity.age
+                fd_names::pdb::guid_text(&identity.guid),
             );
             if explicit.is_some() {
                 return Err(what);
