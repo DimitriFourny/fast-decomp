@@ -51,6 +51,14 @@ const STD_PREFIXES: &[&str] = &[
     "`std::",
 ];
 
+/// Whether `name` is the C++ standard library's or a runtime helper's (by its demangled form):
+/// in a program's own objects, a template instance or inline function of the library.
+pub fn is_std_name(demangler: &mut fd_names::Demangler, name: &str) -> bool {
+    let n = demangler.demangle(name, fd_names::Format::Pe);
+    let short = n.short.trim_start_matches(['`', '\'']);
+    STD_PREFIXES.iter().any(|p| n.short.starts_with(p) || short.starts_with(p))
+}
+
 impl Truth {
     pub fn new(program: &Program, names: &[(u64, Vec<String>)], modules: &PdbModules) -> Truth {
         let mut demangler = fd_names::Demangler::new();
@@ -66,15 +74,8 @@ impl Truth {
                     ModuleClass::Crt => Class::Crt,
                     ModuleClass::Cxx => Class::Cxx,
                     ModuleClass::OtherLibrary => Class::ThirdParty,
-                    ModuleClass::Own => {
-                        let n = demangler.demangle(&names[at].1[0], fd_names::Format::Pe);
-                        let short = n.short.trim_start_matches(['`', '\'']);
-                        if STD_PREFIXES.iter().any(|p| n.short.starts_with(p) || short.starts_with(p)) {
-                            Class::OwnStd
-                        } else {
-                            Class::Own
-                        }
-                    }
+                    ModuleClass::Own if is_std_name(&mut demangler, &names[at].1[0]) => Class::OwnStd,
+                    ModuleClass::Own => Class::Own,
                     ModuleClass::Import | ModuleClass::Linker => return None,
                 };
                 Some((names[at].1.clone(), class))

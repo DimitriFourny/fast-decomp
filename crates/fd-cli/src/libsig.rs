@@ -10,7 +10,7 @@ use fd_pipeline::libsig::{LibsigOptions, Recognition};
 use fd_pipeline::{Options, Session};
 
 pub const USAGE: &str = "\
-usage: fast-decomp libsig build FILE --pdb PDB [--whole LIBRARY] -o OUT [--origin TEXT] [--jobs N]
+usage: fast-decomp libsig build FILE --pdb PDB [--whole LIBRARY] [--own-std] -o OUT [--origin TEXT] [--jobs N]
        fast-decomp libsig build FILE (--archive LIB.a ... | --all-symbols) --library NAME -o OUT [--origin TEXT]
        fast-decomp libsig merge -o OUT [--library LIB,...] IN.libsig ...
        fast-decomp libsig info IN.libsig ...
@@ -18,7 +18,9 @@ usage: fast-decomp libsig build FILE --pdb PDB [--whole LIBRARY] -o OUT [--origi
 
 build   writes a signature file from a program with names: a PE and its PDB (library code is
         what the PDB's modules say came from the toolset's runtime libraries; --whole makes every
-        function library code of that name, for a runtime DLL's own PDB), or an image with
+        function library code of that name, for a runtime DLL's own PDB; --own-std adds the
+        standard library's template instances compiled into the program's own objects, as
+        library `std`, for measurements), or an image with
         symbols and the static archives that define the library functions (--archive, any
         number; --all-symbols: every named function).
 merge   combines files; equal entries are kept once, entries of several names for one signature
@@ -51,7 +53,7 @@ impl Args {
 
 const VALUE_FLAGS: &[&str] =
     &["--pdb", "--whole", "-o", "--origin", "--jobs", "--archive", "--library", "--sig", "--truth"];
-const BOOL_FLAGS: &[&str] = &["--all-symbols", "--only", "--wrong", "--list"];
+const BOOL_FLAGS: &[&str] = &["--all-symbols", "--only", "--wrong", "--list", "--own-std"];
 
 fn parse(argv: &[String]) -> Result<Args, String> {
     let mut args = Args { positionals: Vec::new(), flags: Vec::new() };
@@ -137,7 +139,7 @@ fn build(args: &Args) -> Result<ExitCode, String> {
     let leaf = std::path::Path::new(file).file_name().map_or(file.to_string(), |f| f.to_string_lossy().into_owned());
     let (mut builder, stats) = if let Some(pdb) = args.value("--pdb") {
         let origin = args.value("--origin").map_or_else(|| format!("{leaf} with its PDB"), str::to_string);
-        fd_pipeline::libsig::build_from_pdb(&session, pdb.as_ref(), args.value("--whole"), &origin)?
+        fd_pipeline::libsig::build_from_pdb(&session, pdb.as_ref(), args.value("--whole"), args.has("--own-std"), &origin)?
     } else {
         let library = args.value("--library").ok_or("libsig build: --pdb, or --library with --archive or --all-symbols")?;
         let archives: Vec<PathBuf> = args.values("--archive").into_iter().map(PathBuf::from).collect();

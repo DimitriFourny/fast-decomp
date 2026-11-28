@@ -187,8 +187,9 @@ pub(crate) fn known_name<'a>(
     }
 }
 
-/// Recognises the library functions of a discovered image. `None` when recognition is off or
-/// no file applies (then nothing was computed).
+/// Recognises the library functions of a discovered image. `None` when recognition is off, the
+/// image has debug information (whose names every function has), or no file applies (then
+/// nothing was computed).
 pub(crate) fn recognize(
     image: &Image,
     program: &Program,
@@ -199,7 +200,7 @@ pub(crate) fn recognize(
     messages: &mut Vec<String>,
     keep: bool,
 ) -> Option<Recognition> {
-    if options.off {
+    if options.off || debug.is_some() {
         return None;
     }
     let clock = Instant::now();
@@ -305,6 +306,7 @@ pub fn build_from_pdb(
     session: &crate::Session,
     pdb: &Path,
     whole: Option<&str>,
+    own_std: bool,
     origin: &str,
 ) -> Result<(Builder, BuildStats), String> {
     let image = session.image();
@@ -313,7 +315,22 @@ pub fn build_from_pdb(
     let names = fd_libid::build::names_by_address(&info);
     let sigs = signatures(session);
     let mut bases = Vec::new();
-    let labels = fd_libid::build::pdb_labels(program, &names, &modules, whole, &mut bases);
+    let mut labels = fd_libid::build::pdb_labels(program, &names, &modules, whole, &mut bases);
+    if own_std {
+        // The standard library compiled into the program's own objects (template instances,
+        // inline functions), as library `std`: a measurement of LIBID.md, section 8.
+        let mut demangler = fd_names::Demangler::new();
+        for f in program.functions() {
+            let i = f.id().index();
+            let own = modules.module_at(f.entry().0).is_some_and(|m| fd_libid::build::module_class(m) == fd_libid::build::ModuleClass::Own);
+            if own
+                && labels.library[i].is_none()
+                && labels.names[i].first().is_some_and(|n| fd_libid::truth::is_std_name(&mut demangler, n))
+            {
+                labels.library[i] = Some("std");
+            }
+        }
+    }
     let mut b = Builder::default();
     b.meta.family = "msvc".to_string();
     b.meta.libraries = fd_libid::build::runtime_builds(&modules, whole);

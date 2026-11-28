@@ -177,7 +177,7 @@ fn msvc_corpus_precision() {
         assert!(e.precision() >= 0.995, "{}", e.table());
         assert!(e.total().right >= 450, "{}", e.table());
     }
-    let (mut own, _) = fd_pipeline::libsig::build_from_pdb(&session, &pdb, None, "test").expect("build");
+    let (mut own, _) = fd_pipeline::libsig::build_from_pdb(&session, &pdb, None, false, "test").expect("build");
     let file = dir_for_test().join("obsbp.libsig");
     std::fs::write(&file, own.write()).expect("write");
     let only = LibsigOptions { files: vec![file], only_files: true, off: false };

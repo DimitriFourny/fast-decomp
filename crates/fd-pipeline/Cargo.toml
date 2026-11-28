@@ -8,6 +8,11 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+default = ["msvc-signatures"]
+# The shipped signature files derived from Microsoft's runtime code (crates/fd-libid).
+msvc-signatures = ["fd-libid/msvc-signatures"]
+
 [dependencies]
 fd-core.workspace = true
 fd-ir.workspace = true
