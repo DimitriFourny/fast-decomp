@@ -187,6 +187,9 @@ pub(crate) trait TargetCheck {
     fn function_entry(&self, va: u64) -> bool;
 }
 
+/// The alignment linkers give functions (COMDATs, sections of one function each).
+pub(crate) const FUNCTION_ALIGN: u64 = 16;
+
 pub(crate) trait Isa {
     type Cursor<'a>: Cursor;
 
@@ -196,6 +199,16 @@ pub(crate) trait Isa {
     /// Length of the padding at the start of `bytes` (trap fill, no-ops, zero bytes); 0 when
     /// the bytes do not start with padding.
     fn padding_len(bytes: &[u8]) -> usize;
+
+    /// Whether `before`, the byte in front of an address aligned to [`FUNCTION_ALIGN`], is the
+    /// trap fill a linker puts between functions (x86: `int3`, which MSVC's linker and LLVM's
+    /// write; compilers align the jump targets inside a function with no-ops, if at all).
+    fn is_function_fill(before: u8) -> bool;
+
+    /// Whether `bytes`, which [`Isa::padding_len`] counts as padding, is the no-op a hot-patchable
+    /// function starts with (MSVC `/hotpatch`: x86-64 `66 90`, so that the first instruction is
+    /// at least two bytes long). Padding only where it does not follow function fill.
+    fn is_hotpatch_nop(bytes: &[u8]) -> bool;
 
     /// Calls `found(thunk offset, slot address)` for every position in `from..to` of `bytes`
     /// (loaded at `va`) that holds the encoding of a jump through a constant memory slot, and

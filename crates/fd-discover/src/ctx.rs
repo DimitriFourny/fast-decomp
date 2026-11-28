@@ -4,6 +4,7 @@
 use fd_image::{Abi, Image};
 
 use crate::code::{AddrMap, AddrSet, Bits, CodeSpace};
+use crate::isa::{FUNCTION_ALIGN, Isa};
 
 /// Imports by slot address and by callable stub.
 pub(crate) struct ImportIndex {
@@ -140,6 +141,13 @@ impl<'a> Ctx<'a> {
             }
         }
         true
+    }
+
+    /// Whether `rva` is where a linker places a function: aligned to `FUNCTION_ALIGN` and
+    /// right behind the trap fill linkers put between functions.
+    pub fn follows_function_fill<I: Isa>(&self, rva: u32) -> bool {
+        self.space.va(rva).is_multiple_of(FUNCTION_ALIGN)
+            && rva.checked_sub(1).and_then(|before| self.space.bytes_from(before)).and_then(|b| b.first()).is_some_and(|&b| I::is_function_fill(b))
     }
 
     /// The first data byte in `[from, to)`.

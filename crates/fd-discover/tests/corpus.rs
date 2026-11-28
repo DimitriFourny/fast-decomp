@@ -298,7 +298,7 @@ fn stripped_sqlite_matches_its_symbols() {
         let cold = missed.iter().filter(|(_, name)| name.contains(".cold")).count();
         let extra: Vec<_> = program.functions().filter(|f| !symbols.contains_key(&f.entry().0)).collect();
         let stubs = extra.iter().filter(|f| f.thunk_import().is_some()).count();
-        let mut by_source = [0usize; 11];
+        let mut by_source = [0usize; Source::ALL.len()];
         extra.iter().filter(|f| f.thunk_import().is_none()).for_each(|f| by_source[f.source() as usize] += 1);
         let extra_sources: Vec<String> = Source::ALL
             .iter()

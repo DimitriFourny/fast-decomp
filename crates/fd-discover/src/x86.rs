@@ -363,6 +363,14 @@ impl Isa for X86 {
         }
     }
 
+    fn is_function_fill(before: u8) -> bool {
+        before == 0xCC
+    }
+
+    fn is_hotpatch_nop(bytes: &[u8]) -> bool {
+        bytes.starts_with(&[0x66, 0x90])
+    }
+
     fn scan_slot_jumps(bytes: &[u8], va: u64, from: usize, to: usize, found: &mut dyn FnMut(usize, u64)) {
         // `FF 25 disp32`: jmp qword ptr [rip+disp32], optionally after `endbr64`.
         const ENDBR64: [u8; 4] = [0xF3, 0x0F, 0x1E, 0xFA];

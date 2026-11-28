@@ -1038,6 +1038,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
         let ctx = self.ctx;
         let uses = |b: &Block| match b.kind() {
             Kind::IndirectJump | Kind::FallInto => true,
+            Kind::Jump | Kind::CondJump => self.tail_candidate(b).is_some(),
             _ => b.exit_targets().into_iter().flatten().any(|target| !ctx.strong.get(target)),
         };
         let entry = if ctx.strong.get(self.entry) && !self.blocks.iter().any(uses) {
@@ -1077,6 +1078,37 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
                 self.stack_ops.push((block.start, StackOp::Anchor(at)));
             }
         }
+    }
+
+    /// Where `block` jumps to an address a linker places functions at (aligned, behind
+    /// function fill), inside the function or into an entry that is not `Strong`: code a
+    /// compiler does not jump to as part of a function, unless it is a case of a table of
+    /// the function.
+    fn tail_candidate(&self, block: &Block) -> Option<u32> {
+        let target = match block.kind() {
+            Kind::Jump | Kind::CondJump => block.payload,
+            Kind::TailCall | Kind::CondTail => block.exit_targets()[0].filter(|&t| !self.ctx.strong.get(t))?,
+            _ => return None,
+        };
+        (target != self.entry
+            && self.ctx.follows_function_fill::<I>(target)
+            && !self.table_targets.contains(&target))
+        .then_some(target)
+    }
+
+    /// The targets of [`Explorer::tail_candidate`] jumps taken with the stack at the entry depth:
+    /// they enter code as a call or tail call does (`FuncData::tail_targets`).
+    fn tail_targets(&self) -> Vec<u32> {
+        let mut targets: Vec<u32> = self
+            .blocks
+            .iter()
+            .zip(&self.depths.at_end)
+            .filter(|&(_, &depth)| depth == 0)
+            .filter_map(|(block, _)| self.tail_candidate(block))
+            .collect();
+        targets.sort_unstable();
+        targets.dedup();
+        targets
     }
 
     /// Classifies the unresolved indirect jumps whose target has the shape of a code pointer
@@ -1140,6 +1172,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
         self.compute_depths();
         let indirect_tail_calls = self.classify_indirect_tail_calls();
         self.cut_impossible_fall_ins();
+        let tail_targets = self.tail_targets();
         if self.depths.underflow {
             self.flags |= flag::UNDERFLOW;
         }
@@ -1168,6 +1201,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
             unresolved_other: 0,
             indirect_tail_calls,
             exits,
+            tail_targets,
             exits_depth_unknown: unknown,
             exits_on_frame: on_frame,
             flags: self.flags,
