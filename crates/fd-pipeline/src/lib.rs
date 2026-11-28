@@ -18,6 +18,7 @@ mod facts;
 mod fixpoint;
 mod invalidate;
 mod json;
+pub mod libsig;
 mod names;
 mod project;
 mod rerun;
@@ -77,6 +78,7 @@ pub use worker::{FuncOutput, IrStage, Summary, TextOptions, VerifyOptions, Worke
 
 // What the command-line tool needs from the lower crates.
 pub use fd_classes;
+pub use fd_libid;
 pub use fd_core::{Diagnostic, Va, prof};
 pub use fd_data;
 pub use fd_discover::FuncId;

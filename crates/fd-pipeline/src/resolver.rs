@@ -373,13 +373,16 @@ impl ImportSpecs {
     }
 
     /// The prototypes of the image's own functions whose symbol name a library declares (name
-    /// evidence only: statically linked C runtime functions), sorted by function.
+    /// evidence only: statically linked C runtime functions), and of those library recognition
+    /// names (docs/internals/LIBID.md: their prototype says nothing about whether they return,
+    /// which stays the code's to prove), sorted by function.
     pub fn own_prototypes(
         &mut self,
         program: &Program,
         image: &Image,
         library: Option<&'static Library>,
         abi: &AbiDesc,
+        libsig: Option<&crate::libsig::Recognition>,
     ) -> Vec<(FuncId, u32)> {
         let Some(library) = library else { return Vec::new() };
         let mut out = Vec::new();
@@ -390,17 +393,31 @@ impl ImportSpecs {
             if f.thunk_import().is_some() {
                 continue;
             }
-            let Some(name) = f.name() else { continue };
-            let Some(proto) = library.lookup_c_name(name) else { continue };
-            // A file-local symbol is the program's own function whatever its name.
-            let global = exports.binary_search(&f.entry().0).is_ok()
-                || image
-                    .symbols_at(f.entry().0)
-                    .any(|s| s.name == name && s.binding != fd_image::Binding::Local);
-            if !global {
-                continue;
-            }
-            if let Some(spec) = self.place(library, proto, abi, false, dflt) {
+            let proto = match f.name() {
+                Some(name) => {
+                    let Some(proto) = library.lookup_c_name(name) else { continue };
+                    // A file-local symbol is the program's own function whatever its name.
+                    let global = exports.binary_search(&f.entry().0).is_ok()
+                        || image
+                            .symbols_at(f.entry().0)
+                            .any(|s| s.name == name && s.binding != fd_image::Binding::Local);
+                    if !global {
+                        continue;
+                    }
+                    proto
+                }
+                None => {
+                    let Some(proto) = libsig.and_then(|r| r.name(f.id())).and_then(|n| library.lookup_c_name(n.name))
+                    else {
+                        continue;
+                    };
+                    proto
+                }
+            };
+            if let Some(mut spec) = self.place(library, proto, abi, false, dflt) {
+                if f.name().is_none() {
+                    spec.noreturn = false;
+                }
                 out.push((f.id(), self.own.len() as u32));
                 self.own.push(spec);
             }

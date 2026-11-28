@@ -61,6 +61,8 @@ pub struct Options {
     /// Apply a project that describes another binary (by address, every record unverified)
     /// instead of refusing to open.
     pub project_force: bool,
+    /// Library recognition: which signature files, or none (docs/internals/LIBID.md).
+    pub libsig: crate::libsig::LibsigOptions,
 }
 
 /// Per-function processing options shared by `decompile_one` and `run`.
@@ -192,6 +194,9 @@ pub struct Session {
     funclets: OnceLock<Vec<(FuncId, FuncId, fd_image::FuncletKind)>>,
     /// The project, bound to the program (`docs/reference/PROJECT.md`).
     project: Option<crate::project::Bound>,
+    /// The library functions recognised by their code (docs/internals/LIBID.md); `None` when
+    /// recognition is off or no signature file applies.
+    libsig: Option<crate::libsig::Recognition>,
     /// The classes the project's structures are named like (`user_classes`).
     user_classes: OnceLock<Vec<(u32, fd_project::ctype::RecordId)>>,
 }
@@ -255,9 +260,19 @@ impl Session {
             pool.install(|| fd_discover::discover(&image, &discover_options)).map_err(Error::Discover)?;
         let analysis = AnalysisFacts::new(&image, &program);
         let image_imports = image.imports().len();
+        let mut debug_messages = debug.messages;
+        let libsig = crate::libsig::recognize(
+            &image,
+            &program,
+            debug.info.as_ref(),
+            &options.libsig,
+            options.project_dir.as_deref(),
+            &pool,
+            &mut debug_messages,
+        );
         let mut imports = ImportSpecs::build(&image, library, abi);
         imports.recognise_helpers(&program, analysis.cookie_checks(), abi);
-        let own_protos = imports.own_prototypes(&program, &image, library, abi);
+        let own_protos = imports.own_prototypes(&program, &image, library, abi, libsig.as_ref());
         let through_rax: Vec<Va> = program
             .functions()
             .filter(|f| f.thunk() == Some(fd_discover::Thunk::JumpRax))
@@ -283,7 +298,7 @@ impl Session {
             classes: OnceLock::new(),
             debug: debug.info,
             debug_file: debug.file,
-            debug_messages: debug.messages,
+            debug_messages,
             debug_time,
             load_time,
             discover_time: clock.elapsed(),
@@ -307,6 +322,7 @@ impl Session {
             funclets: OnceLock::new(),
             project,
             user_classes: OnceLock::new(),
+            libsig,
         })
     }
 
@@ -344,6 +360,16 @@ impl Session {
                 None => String::new(),
             }
         })
+    }
+
+    /// What library recognition found (`None`: off, or no signature file applies).
+    pub fn libsig(&self) -> Option<&crate::libsig::Recognition> {
+        self.libsig.as_ref()
+    }
+
+    /// The library name signatures give function `id`.
+    pub fn library_name(&self, id: FuncId) -> Option<crate::libsig::LibName<'_>> {
+        self.libsig.as_ref()?.name(id)
     }
 
     /// The index of function `id`'s own prototype, if it has one.

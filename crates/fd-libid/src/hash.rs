@@ -1,0 +1,111 @@
+//! The 64-bit hash of signatures and names. It is part of the file format (a file stores its
+//! values): fixed across machines, runs and versions of the program; a change of it is a new
+//! format version.
+
+/// splitmix64's finalizer: every input bit reaches every output bit.
+pub(crate) const fn mix(mut x: u64) -> u64 {
+    x ^= x >> 30;
+    x = x.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x ^= x >> 27;
+    x = x.wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+/// A streaming hash: bytes are packed into 8-byte words, each word mixed into the state.
+#[derive(Clone, Copy, Debug)]
+pub struct Hasher {
+    state: u64,
+    word: u64,
+    /// Bytes written in all.
+    len: u64,
+}
+
+impl Default for Hasher {
+    fn default() -> Self {
+        Hasher::new(0)
+    }
+}
+
+impl Hasher {
+    /// A hasher whose result also depends on `seed` (one seed per kind of value).
+    pub const fn new(seed: u64) -> Hasher {
+        Hasher { state: mix(seed ^ 0x6a09_e667_f3bc_c908), word: 0, len: 0 }
+    }
+
+    #[inline]
+    pub fn byte(&mut self, b: u8) {
+        self.word |= u64::from(b) << (8 * (self.len & 7));
+        self.len += 1;
+        if self.len & 7 == 0 {
+            self.state = mix(self.state ^ self.word).wrapping_add(self.len);
+            self.word = 0;
+        }
+    }
+
+    pub fn bytes(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.byte(b);
+        }
+    }
+
+    pub fn u32(&mut self, v: u32) {
+        self.bytes(&v.to_le_bytes());
+    }
+
+    pub fn u64(&mut self, v: u64) {
+        self.bytes(&v.to_le_bytes());
+    }
+
+    /// A string with its length, so that a sequence of strings hashes unambiguously.
+    pub fn str(&mut self, s: &str) {
+        self.u32(s.len() as u32);
+        self.bytes(s.as_bytes());
+    }
+
+    pub fn len(&self) -> u64 {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn finish(&self) -> u64 {
+        mix(self.state ^ self.word ^ mix(self.len))
+    }
+}
+
+/// The hash of a name, as stored for the names of callees.
+pub fn name_hash(name: &str) -> u64 {
+    let mut h = Hasher::new(3);
+    h.str(name);
+    h.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fixed_values() {
+        // The format stores these values: they must never change.
+        assert_eq!(Hasher::new(0).finish(), 0x5ae7_6d59_8b4f_6d70);
+        let mut h = Hasher::new(1);
+        h.bytes(b"\x48\x8b\xc4\xc3");
+        assert_eq!(h.finish(), 0x5b1b_aa8e_80b6_ca3e);
+        assert_eq!(name_hash("memcpy"), 0x0c05_f2d5_5f7d_1e5a);
+    }
+
+    #[test]
+    fn order_and_length_matter() {
+        let hash = |b: &[u8]| {
+            let mut h = Hasher::new(1);
+            h.bytes(b);
+            h.finish()
+        };
+        assert_ne!(hash(b"ab"), hash(b"ba"));
+        assert_ne!(hash(b"a"), hash(b"a\0"));
+        assert_ne!(hash(b""), hash(b"\0"));
+        assert_ne!(hash(&[0; 8]), hash(&[0; 16]));
+    }
+}

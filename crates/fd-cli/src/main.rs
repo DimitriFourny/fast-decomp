@@ -497,6 +497,7 @@ fn parse_number(text: &str) -> Option<u64> {
 mod agents;
 mod mcp;
 mod project;
+mod libsig;
 mod search;
 mod serve;
 
@@ -604,6 +605,15 @@ fn parse(argv: &[String]) -> Result<Parsed, Failure> {
 
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    if argv.first().is_some_and(|a| a == "libsig") {
+        return match libsig::main(&argv[1..]) {
+            Ok(code) => code,
+            Err((message, code)) => {
+                eprintln!("fast-decomp: {}", message.trim_end());
+                ExitCode::from(code)
+            }
+        };
+    }
     match parse(&argv) {
         Ok(Parsed::Help(text)) => {
             print!("{text}");

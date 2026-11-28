@@ -13,6 +13,7 @@ fd-core.workspace = true
 fd-ir.workspace = true
 fd-image.workspace = true
 fd-libdata.workspace = true
+fd-libid.workspace = true
 fd-discover.workspace = true
 fd-x86.workspace = true
 fd-opt.workspace = true
