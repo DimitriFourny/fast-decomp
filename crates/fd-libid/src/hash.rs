@@ -43,7 +43,19 @@ impl Hasher {
     }
 
     pub fn bytes(&mut self, bytes: &[u8]) {
-        for &b in bytes {
+        let mut rest = bytes;
+        // Up to a word boundary byte by byte, then whole words: the same result, faster.
+        while self.len & 7 != 0 {
+            let Some((&b, tail)) = rest.split_first() else { return };
+            self.byte(b);
+            rest = tail;
+        }
+        let (words, tail) = rest.as_chunks::<8>();
+        for w in words {
+            self.len += 8;
+            self.state = mix(self.state ^ u64::from_le_bytes(*w)).wrapping_add(self.len);
+        }
+        for &b in tail {
             self.byte(b);
         }
     }
@@ -95,6 +107,22 @@ mod tests {
         h.bytes(b"\x48\x8b\xc4\xc3");
         assert_eq!(h.finish(), 0xecf9_4ef1_7a86_28a6);
         assert_eq!(name_hash("memcpy"), 0x32eb_3c68_70ea_a175);
+    }
+
+    #[test]
+    fn words_and_bytes_hash_alike() {
+        let data: Vec<u8> = (0..100u8).map(|b| b.wrapping_mul(37)).collect();
+        let mut whole = Hasher::new(5);
+        whole.bytes(&data);
+        for split in [0, 1, 3, 7, 8, 9, 50, 99] {
+            let mut parts = Hasher::new(5);
+            parts.bytes(&data[..split]);
+            parts.bytes(&data[split..]);
+            let mut single = Hasher::new(5);
+            data.iter().for_each(|&b| single.byte(b));
+            assert_eq!(parts.finish(), whole.finish());
+            assert_eq!(single.finish(), whole.finish());
+        }
     }
 
     #[test]

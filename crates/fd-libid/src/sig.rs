@@ -158,6 +158,10 @@ pub fn signature(
     };
     let mut instr = Instruction::default();
     let mut prev_end = 0u64;
+    // The function's relocated slots (absolute addresses), walked with the instructions.
+    let (lo, hi) = (blocks.first().map_or(0, |b| b.0), blocks.last().map_or(0, |b| b.1));
+    let slots = image.pointer_slots_in(lo.saturating_sub(7)..hi);
+    let mut next_slot = 0usize;
     for &(start, end) in &blocks {
         // Overlapping blocks (shared bytes) are hashed once.
         let start = start.max(prev_end);
@@ -167,29 +171,19 @@ pub fn signature(
         prev_end = end;
         let Some(bytes) = image.bytes_from(start) else { continue };
         let bytes = &bytes[..bytes.len().min((end - start) as usize)];
-        // The block's relocated slots (absolute addresses), walked with the instructions.
-        let slots = image.pointer_slots_in(start.saturating_sub(7)..end);
-        let mut next_slot = 0usize;
+        // The block's bytes, masked in place, then hashed at once.
+        scratch.masked.clear();
+        scratch.masked.extend_from_slice(bytes);
         let mut decoder = Decoder::with_ip(64, bytes, start, DecoderOptions::NONE);
         while decoder.can_decode() {
             let at = decoder.position();
             decoder.decode_out(&mut instr);
             let len = instr.len();
-            let Some(raw) = bytes.get(at..at + len) else { break };
-            scratch.masked.clear();
-            scratch.masked.extend_from_slice(raw);
+            let Some(window) = scratch.masked.get_mut(at..at + len) else { break };
             if !instr.is_invalid() {
                 let offsets = decoder.get_constant_offsets(&instr);
-                let (r, m) = mask_instruction(
-                    image,
-                    program,
-                    &instr,
-                    &offsets,
-                    &inside,
-                    &mut scratch.masked,
-                    &mut data,
-                    &mut scratch.callees,
-                );
+                let (r, m) =
+                    mask_instruction(image, program, &instr, &offsets, &inside, window, &mut data, &mut scratch.callees);
                 refs = refs.saturating_add(r);
                 masked += m;
             }
@@ -201,16 +195,16 @@ pub fn signature(
             let end_ip = ip + len as u64;
             for slot in slots[next_slot.min(slots.len())..].iter().take_while(|s| s.slot < end_ip) {
                 for k in 0..8u64 {
-                    let at = slot.slot.wrapping_add(k).wrapping_sub(instr.ip());
-                    if let Some(b) = scratch.masked.get_mut(at as usize) {
+                    let at = slot.slot.wrapping_add(k).wrapping_sub(ip);
+                    if let Some(b) = window.get_mut(at as usize) {
                         *b = 0;
                         masked += 1;
                     }
                 }
                 data.byte(T_ABSOLUTE);
             }
-            code.bytes(&scratch.masked);
         }
+        code.bytes(&scratch.masked);
     }
     scratch.blocks = blocks;
     Signature { code: code.finish(), len: code.len() as u32, data: data.finish(), refs, masked }

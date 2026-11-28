@@ -1,11 +1,14 @@
 //! Naming a program's functions from signature files (docs/internals/LIBID.md, section 5).
 //!
-//! A function is looked up by its code hash; the entries of the same length and data context
-//! are its candidates. It is **named** when the candidates have one name, no program's own code
-//! looks the same, and either it is at least [`Rules::min_len`] bytes long or its call context
-//! (the names of the functions it calls, once those are known) agrees with the entries. Rounds
-//! repeat while new names make further call contexts known. A function whose candidates have
-//! several names, or look like a program's own code, gets **candidates**, never a name.
+//! The program's functions are grouped by signature (code hash, length, data context): a group of
+//! several is look-alikes, of which the code cannot tell the library function. A group's
+//! candidates are the entries of its signature. A function is **named** when its candidates
+//! have one name and no program's own code looks the same, by its code alone (it calls nothing,
+//! has no look-alike and enough bytes that are not masked), by its call context (the names of
+//! the functions it calls, once known, agree with exactly one name's entries), or, for long
+//! functions of the program's own library build, by its code although its calls cannot be
+//! checked. Rounds repeat while new names make call contexts known. Anything else gets its
+//! **candidates**, never a name (LIBID.md, section 6).
 
 use fd_discover::{FuncId, Program};
 
@@ -67,9 +70,12 @@ pub struct Matches {
     /// Named functions, by function id.
     pub named: Vec<Named>,
     /// Functions of at least `Rules::min_info` bytes not masked with several candidate names
-    /// (or that look like a program's own code too): (function, the candidates' (file, name
-    /// index), sorted by name, whether own code looks the same), by function id.
-    pub ambiguous: Vec<(FuncId, Vec<(u16, u32)>, bool)>,
+    /// (or that look like a program's own code too): (function, index into `lists`), by
+    /// function id.
+    pub ambiguous: Vec<(FuncId, u32)>,
+    /// Candidate lists, shared by look-alikes: the candidates' (file, name index), sorted by
+    /// name, and whether a program's own code looks the same.
+    pub lists: Vec<(Vec<(u16, u32)>, bool)>,
 }
 
 impl Matches {
@@ -81,7 +87,8 @@ impl Matches {
     /// The candidates of an ambiguous function, and whether a program's own code looks the same.
     pub fn candidates(&self, id: FuncId) -> Option<(&[(u16, u32)], bool)> {
         let at = self.ambiguous.binary_search_by_key(&id, |a| a.0).ok()?;
-        self.ambiguous.get(at).map(|a| (a.1.as_slice(), a.2))
+        let (list, own) = self.lists.get(self.ambiguous.get(at)?.1 as usize)?;
+        Some((list.as_slice(), *own))
     }
 }
 
@@ -93,12 +100,22 @@ struct Cand {
     e: Entry,
 }
 
+/// The program's functions of one signature (code, length and data context) and the entries
+/// that describe it.
+struct Group {
+    sig: crate::sig::Signature,
+    members: Vec<u32>,
+    cands: Vec<Cand>,
+    /// The candidate whose name is the only one, none being own code.
+    single: Option<Cand>,
+}
+
 /// Matches every function of `program` against `files`; `exact` says which of them are of the
-/// program's own library build or toolset ([`Rules::min_info_unchecked`]). `twins` are the files whose entries say
-/// which code several functions share (every file of the program's family: the same code under
-/// two names in another toolset's file means the code does not tell them apart). `known` gives
-/// the names functions already have (symbols, exports, imports, debug information): they make
-/// call contexts known.
+/// program's own library build or toolset ([`Rules::min_info_unchecked`]). `twins` are the
+/// files whose entries say which code several functions share (every file of the program's
+/// family: the same code under two names in another toolset's file means the code does not
+/// tell them apart). `known` gives the names functions already have (symbols, exports,
+/// imports, debug information): they make call contexts known.
 pub fn run<'k>(
     files: &[&SigFile],
     exact: &[bool],
@@ -108,83 +125,79 @@ pub fn run<'k>(
     known: &(dyn Fn(FuncId) -> Option<&'k str> + Sync),
     rules: Rules,
 ) -> Matches {
+    use rayon::prelude::*;
     let n = program.num_functions();
-    // Candidates of every function that has some (in parallel: a probe per file each).
-    let found: Vec<(u32, Vec<Cand>)> = {
-        use rayon::prelude::*;
-        (0..n)
-            .into_par_iter()
-            .filter_map(|i| {
-                let f = program.function(FuncId::from_u32(i as u32));
-                // Funclets are named after their parent: a look-alike of another parent's.
-                if f.thunk_import().is_some() || f.funclet().is_some() {
-                    return None;
-                }
-                let sig = sigs.sigs.get(i)?;
-                if sig.len == 0 {
-                    return None;
-                }
-                let mut cands = Vec::new();
-                for (k, file) in files.iter().enumerate() {
-                    for j in file.lookup(sig.code) {
-                        let Some(e) = file.entry(j as u32) else { continue };
-                        if e.len == sig.len && e.data == sig.data {
-                            cands.push(Cand { file: k as u16, entry: j as u32, e: *e });
-                        }
+    let name_of = |c: &Cand| files[usize::from(c.file)].name(c.e.name);
+    // The functions to match by signature; funclets are named after their parent (a
+    // look-alike of another parent's) and import thunks after their import.
+    let mut keyed: Vec<((u64, u32, u64), u32)> = (0..n)
+        .into_par_iter()
+        .filter_map(|i| {
+            let f = program.function(FuncId::from_u32(i as u32));
+            let sig = sigs.sigs.get(i)?;
+            (sig.len > 0 && f.thunk_import().is_none() && f.funclet().is_none())
+                .then_some(((sig.code, sig.len, sig.data), i as u32))
+        })
+        .collect();
+    keyed.par_sort_unstable();
+    // Groups of look-alikes, with their candidates (in parallel: a probe per file each).
+    let mut bounds: Vec<(usize, usize)> = Vec::new();
+    let mut start = 0;
+    for k in 1..=keyed.len() {
+        if k == keyed.len() || keyed[k].0 != keyed[start].0 {
+            bounds.push((start, k));
+            start = k;
+        }
+    }
+    let groups: Vec<Group> = bounds
+        .par_iter()
+        .filter_map(|&(lo, hi)| {
+            let ((code, len, data), first) = keyed[lo];
+            let mut cands = Vec::new();
+            for (k, file) in files.iter().enumerate() {
+                for j in file.lookup(code) {
+                    let Some(e) = file.entry(j as u32) else { continue };
+                    if e.len == len && e.data == data {
+                        cands.push(Cand { file: k as u16, entry: j as u32, e: *e });
                     }
                 }
-                (!cands.is_empty()).then_some((i as u32, cands))
-            })
-            .collect()
-    };
+            }
+            if cands.is_empty() {
+                return None;
+            }
+            let single = single_name(&cands, &name_of);
+            let members = keyed[lo..hi].iter().map(|m| m.1).collect();
+            Some(Group { sig: sigs.sigs[first as usize], members, cands, single })
+        })
+        .collect();
     // The name hash every function is known by (0: none yet).
     let mut names: Vec<u64> = (0..n)
         .map(|i| {
             let id = FuncId::from_u32(i as u32);
-            let f = program.function(id);
-            if f.thunk_import().is_some() {
+            if program.function(id).thunk_import().is_some() {
                 return 0;
             }
             known(id).map_or(0, name_hash)
         })
         .collect();
-    let name_of = |c: &Cand| files[usize::from(c.file)].name(c.e.name);
-    // Functions of the program that look alike (the same code, length and data context): at
-    // most one of them is the library function the entries describe (a program has one
-    // function of a name), so the code alone names none of them.
-    let key = |k: usize| {
-        let s = &sigs.sigs[found[k].0 as usize];
-        (s.code, s.len, s.data)
+    let info = |sig: &crate::sig::Signature| sig.len.saturating_sub(sig.masked);
+    let calls = |g: &Group| !sigs.callees_of(FuncId::from_u32(g.members[0])).is_empty();
+    let generic = |g: &Group, c: &Cand| {
+        (!rules.templates_by_code && is_template_instance(name_of(c))) || has_twin(twins, &g.sig, name_of(c))
     };
-    let mut order: Vec<usize> = (0..found.len()).collect();
-    order.sort_unstable_by_key(|&k| (key(k), k));
-    let mut group = vec![0u32; found.len()];
-    let mut groups: Vec<Vec<usize>> = Vec::new();
-    for (pos, &k) in order.iter().enumerate() {
-        if pos == 0 || key(order[pos - 1]) != key(k) {
-            groups.push(Vec::new());
-        }
-        group[k] = (groups.len() - 1) as u32;
-        if let Some(g) = groups.last_mut() {
-            g.push(k);
-        }
-    }
-    // Per candidate function: its decision so far.
-    let mut decided: Vec<Option<Named>> = vec![None; found.len()];
-    let info = |i: u32| sigs.sigs[i as usize].len.saturating_sub(sigs.sigs[i as usize].masked);
-    // The code alone names a function that calls nothing.
-    for (k, (i, cands)) in found.iter().enumerate() {
-        let id = FuncId::from_u32(*i);
-        let sig = &sigs.sigs[*i as usize];
-        let min = if sig.refs == 0 { rules.min_info_pure } else { rules.min_info };
-        if groups[group[k] as usize].len() == 1
-            && sigs.callees_of(id).is_empty()
-            && info(*i) >= min
-            && let Some(c) = single_name(cands, &name_of)
-            && (rules.templates_by_code || !is_template_instance(name_of(&c)))
-            && !has_twin(twins, sig, name_of(&c))
+    // Per function: its name so far.
+    let mut decided: Vec<Option<Named>> = vec![None; n];
+    // The code alone names a function that calls nothing and has no look-alike.
+    for g in &groups {
+        let min = if g.sig.refs == 0 { rules.min_info_pure } else { rules.min_info };
+        if g.members.len() == 1
+            && !calls(g)
+            && info(&g.sig) >= min
+            && let Some(c) = g.single
+            && !generic(g, &c)
         {
-            decided[k] = Some(Named { function: id, file: c.file, entry: c.entry, evidence: Evidence::Code });
+            let function = FuncId::from_u32(g.members[0]);
+            decided[function.index()] = Some(Named { function, file: c.file, entry: c.entry, evidence: Evidence::Code });
         }
     }
     let learn = |decided: &[Option<Named>], names: &mut Vec<u64>| {
@@ -200,45 +213,42 @@ pub fn run<'k>(
     // long functions whose call context cannot be checked, and rounds again.
     let mut round = 0u32;
     let mut unchecked_done = false;
+    let mut hashes: Vec<u64> = Vec::new();
+    let mut sorted: Vec<u64> = Vec::new();
     while round < rules.max_rounds {
         round += 1;
         let mut new = Vec::new();
-        // The call context of every candidate function with callees (0: not known yet).
-        let hashes: Vec<u64> = found
-            .iter()
-            .map(|(i, _)| {
-                let id = FuncId::from_u32(*i);
-                if sigs.callees_of(id).is_empty() { 0 } else { calls_hash_of(sigs, id, &names).unwrap_or(0) }
-            })
-            .collect();
-        // Per group of look-alikes: how many have each call context, how many none known.
-        let mut per_hash: rustc_hash::FxHashMap<(u32, u64), u32> = rustc_hash::FxHashMap::default();
-        let mut unknown = vec![0u32; groups.len()];
-        for (k, &h) in hashes.iter().enumerate() {
-            if groups[group[k] as usize].len() > 1 {
-                if h == 0 {
-                    unknown[group[k] as usize] += 1;
-                } else {
-                    *per_hash.entry((group[k], h)).or_default() += 1;
+        for g in groups.iter().filter(|g| calls(g)) {
+            if g.members.iter().all(|&m| decided[m as usize].is_some()) {
+                continue;
+            }
+            // Every member's call context must be known and differ from the others'.
+            hashes.clear();
+            hashes.extend(g.members.iter().map(|&m| calls_hash_of(sigs, FuncId::from_u32(m), &names).unwrap_or(0)));
+            if hashes.contains(&0) {
+                continue;
+            }
+            sorted.clone_from(&hashes);
+            sorted.sort_unstable();
+            for (k, &m) in g.members.iter().enumerate() {
+                let h = hashes[k];
+                let alike = sorted.partition_point(|&x| x <= h) - sorted.partition_point(|&x| x < h);
+                if decided[m as usize].is_some() || alike > 1 {
+                    continue;
                 }
-            }
-        }
-        for (k, (i, cands)) in found.iter().enumerate() {
-            let h = hashes[k];
-            if decided[k].is_some() || h == 0 {
-                continue;
-            }
-            let id = FuncId::from_u32(*i);
-            // Its look-alikes must call other functions, all known.
-            if groups[group[k] as usize].len() > 1
-                && (unknown[group[k] as usize] > 0 || per_hash.get(&(group[k], h)).copied() != Some(1))
-            {
-                continue;
-            }
-            let agreeing: Vec<Cand> =
-                cands.iter().filter(|c| c.e.flags & CALLS != 0 && c.e.calls == h).copied().collect();
-            if let Some(c) = single_name(&agreeing, &name_of) {
-                new.push((k, Named { function: id, file: c.file, entry: c.entry, evidence: Evidence::Calls(round as u8) }));
+                let mut agreeing = g.cands.iter().filter(|c| c.e.flags & CALLS != 0 && c.e.calls == h);
+                let Some(first) = agreeing.next().copied() else { continue };
+                let mut chosen = Some(first);
+                for c in agreeing {
+                    if c.e.flags & OWN != 0 || name_of(c) != name_of(&first) {
+                        chosen = None;
+                        break;
+                    }
+                }
+                if let Some(c) = chosen.filter(|c| c.e.flags & OWN == 0) {
+                    let function = FuncId::from_u32(m);
+                    new.push(Named { function, file: c.file, entry: c.entry, evidence: Evidence::Calls(round as u8) });
+                }
             }
         }
         if new.is_empty() {
@@ -246,49 +256,51 @@ pub fn run<'k>(
                 break;
             }
             unchecked_done = true;
-            for (k, (i, cands)) in found.iter().enumerate() {
-                let id = FuncId::from_u32(*i);
-                if decided[k].is_none()
-                    && groups[group[k] as usize].len() == 1
-                    && info(*i) >= rules.min_info_unchecked
-                    && calls_hash_of(sigs, id, &names).is_none()
-                    && let Some(c) = single_name(cands, &name_of)
-                    && cands.iter().all(|c| exact.get(usize::from(c.file)).copied().unwrap_or(false))
-                    && (rules.templates_by_code || !is_template_instance(name_of(&c)))
-                    && !has_twin(twins, &sigs.sigs[*i as usize], name_of(&c))
+            for g in groups.iter().filter(|g| g.members.len() == 1 && calls(g)) {
+                let m = g.members[0];
+                if decided[m as usize].is_none()
+                    && info(&g.sig) >= rules.min_info_unchecked
+                    && calls_hash_of(sigs, FuncId::from_u32(m), &names).is_none()
+                    && let Some(c) = g.single
+                    && g.cands.iter().all(|c| exact.get(usize::from(c.file)).copied().unwrap_or(false))
+                    && !generic(g, &c)
                 {
-                    new.push((k, Named { function: id, file: c.file, entry: c.entry, evidence: Evidence::Unchecked }));
+                    let function = FuncId::from_u32(m);
+                    new.push(Named { function, file: c.file, entry: c.entry, evidence: Evidence::Unchecked });
                 }
             }
             if new.is_empty() {
                 break;
             }
         }
-        for (k, named) in new {
-            decided[k] = Some(named);
+        for named in new {
+            decided[named.function.index()] = Some(named);
         }
         learn(&decided, &mut names);
     }
-    let mut out = Matches::default();
-    for (k, (i, cands)) in found.iter().enumerate() {
-        match decided[k] {
-            Some(named) => out.named.push(named),
-            // Code that short says too little for a list to help.
-            None if info(*i) >= rules.min_info => {
-                let own = cands.iter().any(|c| c.e.flags & OWN != 0);
-                let mut list: Vec<(u16, u32)> =
-                    cands.iter().filter(|c| c.e.flags & OWN == 0).map(|c| (c.file, c.e.name)).collect();
-                list.sort_unstable();
-                list.dedup();
-                list.sort_by(|a, b| files[usize::from(a.0)].name(a.1).cmp(files[usize::from(b.0)].name(b.1)));
-                list.dedup_by(|a, b| files[usize::from(a.0)].name(a.1) == files[usize::from(b.0)].name(b.1));
-                if !list.is_empty() {
-                    out.ambiguous.push((FuncId::from_u32(*i), list, own));
-                }
-            }
-            None => {}
+    let mut out = Matches { named: decided.iter().flatten().copied().collect(), ..Matches::default() };
+    // The candidates of the others, a list per group; code that short says too little for a
+    // list to help.
+    for g in groups.iter().filter(|g| info(&g.sig) >= rules.min_info) {
+        let undecided: Vec<u32> = g.members.iter().copied().filter(|&m| decided[m as usize].is_none()).collect();
+        if undecided.is_empty() {
+            continue;
         }
+        let own = g.cands.iter().any(|c| c.e.flags & OWN != 0);
+        let mut list: Vec<(u16, u32)> =
+            g.cands.iter().filter(|c| c.e.flags & OWN == 0).map(|c| (c.file, c.e.name)).collect();
+        list.sort_unstable();
+        list.dedup();
+        list.sort_by(|a, b| files[usize::from(a.0)].name(a.1).cmp(files[usize::from(b.0)].name(b.1)));
+        list.dedup_by(|a, b| files[usize::from(a.0)].name(a.1) == files[usize::from(b.0)].name(b.1));
+        if list.is_empty() {
+            continue;
+        }
+        let index = out.lists.len() as u32;
+        out.lists.push((list, own));
+        out.ambiguous.extend(undecided.into_iter().map(|m| (FuncId::from_u32(m), index)));
     }
+    out.ambiguous.sort_unstable_by_key(|a| a.0);
     out
 }
 
