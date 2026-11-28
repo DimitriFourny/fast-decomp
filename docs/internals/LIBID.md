@@ -290,24 +290,23 @@ leave-one-out has only the DLLs' and other builds' files: its C runtime, whose U
 other input has, is where the difference is (85 against 675 crt functions right).
 
 **Effect on the text** (OpenTTD 14.1, `big/openttd-msvc.exe`, no PDB; the shipped files, its own
-runtime data among them; `export --single-file` without and with recognition, the call sites of
-the recognised functions that have a prototype, counted by `tools/libcalls.py` of the scratch
-measurements): 1,161 functions named, 225 of them with a prototype (`memset`, `strlen`, `free`,
-`qsort`, ...); 14,673 call sites of those in 7,243 functions. Arguments printed against the
-prototype's parameter count: before (as `sub_<hex>`) exact 14,418, too few 82, too many 173;
-after exact 14,549, too few 46, too many 78. The arguments are `/* likely */` where the
-prototype gave them (2,599 lines): the prototype is name evidence. 1,805 functions get a
-`library candidates` line. The export grows by 1.4 MB (166.2 MB; 0.9 %).
+runtime data among them; `export --single-file` without recognition (`main`) and with it, the
+call sites of the recognised functions that have a prototype, counted against the prototype's
+parameter count): 1,161 functions named, 225 of them with a prototype (`memset`, `strchr`,
+`memmove`, `qsort`, ...); 14,673 call sites of those in 7,243 functions. Arguments printed:
+before (as `sub_<hex>`) exact 14,418, too few 82, too many 173; after exact 14,549, too few 46,
+too many 78. The arguments are `/* likely */` where the prototype gave them (2,599 lines): the
+prototype is name evidence. 1,808 functions get a `library candidates` line. The export grows by
+1.4 MB (166.4 MB against 164.9 MB, +0.9 %). The text is the same for `--jobs 6` and `--jobs 2`.
 
-**Cost** (`bench --jobs 6`, interleaved, the VM loaded by other jobs at 9 to 12: minima of three):
-OpenTTD total 5.68 s (main) against 6.05 s, process CPU 18.50 s against 18.85 s (+1.9 %), peak
-RSS 379 against 389 MB (+2.6 %); recognition itself takes 70-85 ms of wall time at open
-(`libsig match` reports it: signatures 52-60 ms, files 3-5 ms, matching 14-18 ms; one thread:
-150 + 20 ms). Godot (mingw: no file of its family, nothing read or computed): 29.43 s against
-29.10 s, CPU 111.7 against 111.0 s, peak RSS 1,067-1,090 MB against 1,082-1,117 MB over five runs
-each, the same output. These times are noisy (main's own three OpenTTD runs: 5.68-6.14 s); the
-coordinator's measurement on a quiet machine decides. Signature files are read in about a
-millisecond each; the program's signatures are kept only for the measurement command.
+**Cost** (`bench --jobs 6`, interleaved runs of `main` (3f73f8f) and this branch on the VM loaded
+by other jobs at 10 to 11: the times are noisy and the coordinator's measurement on a quiet
+machine decides): OpenTTD process CPU 18.97-19.25 s against 18.94-19.36 s, wall 8.8-9.9 s
+against 9.8-10.3 s, peak RSS 376-394 against 388-398 MB; recognition itself takes 70-85 ms of
+wall time at open in `libsig match` (signatures 52-60 ms on 6 threads, 150 ms on one; files 3-5
+ms; matching 14-18 ms). Godot (mingw: no file of its family, nothing read or computed): CPU
+113.3-113.4 s against 113.0-113.6 s, peak RSS 1,097-1,116 against 1,079-1,142 MB, the same
+output. Shipped data: 2.86 MB in the executable.
 
 ## 9. Not done, limits
 
