@@ -2,7 +2,7 @@
 """Runs the fast-decomp / Ghidra comparison of docs/BENCHMARK.md: one tool on one input per call.
 
 usage:
-  run.py prepare                         stripped copies of the ELF inputs, the PE inputs copied
+  run.py prepare [NAME...]               stripped copies of the ELF inputs, the PE inputs copied
   run.py fd NAME [--run K]               fast-decomp export of the whole input (--jobs 6)
   run.py fd-bench NAME                   fast-decomp bench --json (its phases), and its function list
   run.py fd-first NAME                   one-shot `decompile` of one function, and serve's first text
@@ -57,6 +57,10 @@ INPUTS = {
     "openttd": ("big/openttd-msvc.exe", "copy", 4),
     "godot": ("big/godot-win64.exe", "copy", 10),
     "node": ("big/node", "strip", 6),
+    # MSVC inputs with a PDB (docs/MSVC-GROUND-TRUTH.md): the executable is copied alone, so
+    # that neither tool finds the PDB next to it.
+    "gzdoom": ("msvc/gzdoom-4.7.1/gzdoom.exe", "copy", 3),
+    "openrct2": ("msvc/openrct2-0.5.7/openrct2.exe", "copy", 3),
 }
 # Labelled variants of the Ghidra lane: one analysis option changed from its default.
 # (directory label, analysis option, value, heap)
@@ -127,8 +131,14 @@ def measured(wrap, d, cmd, limit=0, env=None):
 def cmd_prepare(args):
     d = os.path.join(args.out, "inputs")
     os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, "manifest.json")
     manifest = {}
+    if args.names and os.path.exists(path):
+        with open(path) as f:
+            manifest = json.load(f)
     for name, (rel, how, _) in INPUTS.items():
+        if args.names and name not in args.names:
+            continue
         src = os.path.join(args.corpus, rel)
         if not os.path.exists(src):
             print(f"skipped {name}: {src} missing")
@@ -142,7 +152,7 @@ def cmd_prepare(args):
         manifest[name] = {"source": rel, "how": how, "file": os.path.basename(dst), "sha256": sha256(dst),
                           "bytes": os.path.getsize(dst)}
         print(name, manifest[name])
-    with open(os.path.join(d, "manifest.json"), "w") as f:
+    with open(path, "w") as f:
         json.dump(manifest, f, indent=1)
 
 
@@ -397,7 +407,8 @@ def main():
     ap.add_argument("--fd")
     ap.add_argument("--heap")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("prepare")
+    p = sub.add_parser("prepare")
+    p.add_argument("names", nargs="*", help="only these inputs (default: all)")
     p = sub.add_parser("ghidra-missed")
     p.add_argument("name", choices=sorted(INPUTS))
     p = sub.add_parser("ghidra-one")
