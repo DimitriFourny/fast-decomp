@@ -882,6 +882,11 @@ def m_classes(truth, fd, fd_classes, gh, gh_classes, gh_vft, printed, seed):
                 elif rec.get("kind") == "class":
                     got = rec.get("namespace")
             key = cat if cat in ("own", "std") else "library"
+            if want is None and fn.name.startswith("?"):
+                # a public without a procedure record (a thunk): its class is in its decorated
+                # name only, not compared
+                a_c[f"{key} decorated public, not compared"] += 1
+                continue
             if want is None:
                 if got is not None:
                     a_c[f"{key} free function attributed to a class"] += 1
