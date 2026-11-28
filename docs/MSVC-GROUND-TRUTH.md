@@ -38,7 +38,7 @@ executable (OpenTTD `61342620…`, OpenRCT2 `44472e4ff8`, GZDoom `107ff702…`, 
 `16c59fde…`; OBS: the version strings `33.0.3` and, for `obs-browser-page.exe`, `2.27.6` of the
 `plugins/obs-browser` submodule at the tag), every source file of the program's own code named by
 the line records exists in the checkout apart from files generated at build time, and of up to
-300 sampled own functions per input, 79 to 100 % have their name written in that file within
+300 sampled own functions per input, 70 to 100 % have their name written in that file within
 their line range, the misses being names that macros build (table in section 4).
 
 ### Measured from the PDB
@@ -207,7 +207,8 @@ The `--third-party` and `--own-libs` of each input are in its `README` and `inpu
 On the primary game, 89,323 of the 112,880 functions have a source file and line range (66 % of
 the own functions; 94.5 % of the std instances, 99 % of the runtime's); the rest are
 compiler-made. The sample's misses are names that macros build (GZDoom's `CCMD(x)` → `Cmd_x`,
-`DEFINE_ACTION_FUNCTION` → `AF_Class_Name`, OpenTTD's `DECLARE_ENUM_AS_BIT_SET` operators); the
+`DEFINE_ACTION_FUNCTION` → `AF_Class_Name`, OpenTTD's `DECLARE_ENUM_AS_BIT_SET` operators, CEF's
+`IMPLEMENT_REFCOUNTING` methods in obs-browser-page); the
 "generated" files are under the build directory (OpenTTD's `rev.cpp` and script API wrappers,
 OBS's Qt `moc` and `ui` files).
 
