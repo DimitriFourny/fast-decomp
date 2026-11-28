@@ -495,6 +495,9 @@ def m_functions(truth, fd, gh, gh_starts, n_extras, seed):
             else:
                 where["no PDB function there"] += 1
         c["extra"] = len(extra)
+        if tool == "fd":
+            for st, k in collections.Counter(fd[a]["state"] for a in fd).items():
+                c[f"state {st}"] = k
         res[tool] = dict(sorted(c.items()))
         res[tool]["extra_where"] = dict(where)
         pick = sorted(extra, key=lambda a: hashlib.sha256(f"{seed}:{tool}:{a:#x}".encode()).hexdigest())[:n_extras]
@@ -882,6 +885,8 @@ def m_classes(truth, fd, fd_classes, gh, gh_classes, gh_vft, printed, seed):
             if want is None:
                 if got is not None:
                     a_c[f"{key} free function attributed to a class"] += 1
+                    if key == "own" and len(ex[f"{tool}_free_function_in_class"]) < 40:
+                        ex[f"{tool}_free_function_in_class"].append(f"{va:#x} {fn.name}: printed in {got}")
                 continue
             a_c[f"{key} methods"] += 1
             if rec is None:
@@ -1007,7 +1012,7 @@ def parse_types_h(path):
     return classes, structs, alias
 
 
-def judge_fields(fields, leaves):
+def judge_fields(fields, leaves, size=None):
     """Counts of printed fields against the flattened members: exact (a member at the offset with
     the width), part (inside one member), wide (at a member's offset, wider: several members),
     none (padding, beyond the type, or across members); and members covered."""
@@ -1033,6 +1038,8 @@ def judge_fields(fields, leaves):
             c["across members"] += 1
             continue
         c["no member there"] += 1
+        if size is not None and o >= size:
+            c["no member there: beyond the type's size"] += 1
     c["fields"] = len(fields)
     c["members"] = len(data)
     c["members covered exactly"] = len(covered)
@@ -1057,7 +1064,7 @@ def m_fields(truth, fd, export, fd_classes, printed, gh_structs):
         if fields is None or not fields or ti is None:
             continue
         n_cls += 1
-        j = judge_fields(fields, T.leaves(ti))
+        j = judge_fields(fields, T.leaves(ti), T.size(ti))
         c.update(j)
         if j["no member there"] + j["across members"] and len(ex["class_fields_wrong"]) < 20:
             ex["class_fields_wrong"].append(f"{k['name']}: {dict(j)}")
@@ -1103,7 +1110,7 @@ def m_fields(truth, fd, export, fd_classes, printed, gh_structs):
         if not fields:
             continue
         c["pairs"] += 1
-        j = judge_fields(fields, T.leaves(ti))
+        j = judge_fields(fields, T.leaves(ti), T.size(ti))
         c.update(j)
         if j["no member there"] + j["across members"] and len(ex["struct_fields_wrong"]) < 20:
             ex["struct_fields_wrong"].append(f"{s} (from {a:#x}) as {T.name(ti)}: {dict(j)}")
@@ -1122,7 +1129,7 @@ def m_fields(truth, fd, export, fd_classes, printed, gh_structs):
                 continue
             fields = {(o, ln) for o, ln, _n, _t in s["fields"]}
             c["with fields"] += 1
-            c.update(judge_fields(fields, T.leaves(ti)))
+            c.update(judge_fields(fields, T.leaves(ti), T.size(ti)))
         c["structures"] = len(gh_structs)
         c["named after a PDB type"] = named
         res["ghidra structures"] = dict(c)
