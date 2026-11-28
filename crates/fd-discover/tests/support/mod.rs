@@ -24,6 +24,8 @@ pub fn library(image: &Image) -> &'static fd_libdata::Library {
 #[derive(Clone, Copy)]
 pub struct Setup<'e> {
     pub entries: &'e [u64],
+    /// `Options::debug_entries`.
+    pub debug: &'e [u64],
     pub hints: bool,
     pub pointers: bool,
     pub gaps: bool,
@@ -32,7 +34,7 @@ pub struct Setup<'e> {
 
 impl Default for Setup<'_> {
     fn default() -> Self {
-        Setup { entries: &[], hints: true, pointers: true, gaps: true, unproven_tables: true }
+        Setup { entries: &[], debug: &[], hints: true, pointers: true, gaps: true, unproven_tables: true }
     }
 }
 
@@ -45,6 +47,7 @@ pub fn run_setup(image: &Image, setup: Setup<'_>) -> Program {
         noreturn_import: &noreturn_import,
         noreturn_symbol: Some(&noreturn_symbol),
         extra_entries: setup.entries,
+        debug_entries: setup.debug,
         use_hints: setup.hints,
         unproven_tables: setup.unproven_tables,
         pointer_scan: setup.pointers,

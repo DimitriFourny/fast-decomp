@@ -14,8 +14,8 @@ use crate::ctx::Ctx;
 use crate::data::{Block, Call, Diag, FuncData, IMPORT_TAG, Kind, MAX_BLOCK_LEN, TableRec, flag, unresolved};
 use crate::depth::Depths;
 use crate::isa::{
-    ChainBlock, ChainExit, Cursor, Flow, Isa, JumpProof, RegEffect, RegFact, StackOp, TableProof,
-    TargetCheck, Trap,
+    ChainBlock, ChainExit, Cursor, FUNCTION_ALIGN, Flow, Isa, JumpProof, RegEffect, RegFact, StackOp,
+    TableProof, TargetCheck, Trap,
 };
 
 /// Bytes scanned ahead for the next boundary (function entry, already decoded code, data).
@@ -1081,7 +1081,8 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
     }
 
     /// Where `block` jumps to an address a linker places functions at (aligned, behind
-    /// function fill), inside the function or into an entry that is not `Strong`: code a
+    /// function fill that is not code of the function), inside the function or into an entry
+    /// that is not `Strong`: code a
     /// compiler does not jump to as part of a function, unless it is a case of a table of
     /// the function.
     fn tail_candidate(&self, block: &Block) -> Option<u32> {
@@ -1092,8 +1093,23 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
         };
         (target != self.entry
             && self.ctx.follows_function_fill::<I>(target)
+            && !self.fill_is_code(target)
             && !self.table_targets.contains(&target))
         .then_some(target)
+    }
+
+    /// Whether a byte of the fill in front of `target` (the run of fill bytes, at most one
+    /// alignment's worth) is a byte of an instruction of the function: gcc's `jne` with the
+    /// displacement 0xcc right before an aligned block (godot), V8's `jb ok; int3; int3; ok:`
+    /// (node).
+    fn fill_is_code(&self, target: u32) -> bool {
+        let Some(bytes) = target.checked_sub(FUNCTION_ALIGN as u32).and_then(|from| self.ctx.space.bytes_from(from))
+        else {
+            return true;
+        };
+        let fill = bytes.get(..FUNCTION_ALIGN as usize).unwrap_or(&[]);
+        let run = fill.iter().rev().take_while(|&&b| I::is_function_fill(b)).count() as u32;
+        (target - run..target).any(|rva| self.covered.get(rva))
     }
 
     /// The targets of [`Explorer::tail_candidate`] jumps taken with the stack at the entry depth:

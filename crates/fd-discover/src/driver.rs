@@ -1096,7 +1096,9 @@ impl<'a, I: Isa> Driver<'a, I> {
                     && self.plausible_start(rva)
                     && ctx.space.bytes_from(rva).is_some_and(|bytes| {
                         I::padding_len(bytes) == 0
-                            || (I::is_hotpatch_nop(bytes) && ctx.follows_function_fill::<I>(rva))
+                            || (I::is_hotpatch_nop(bytes)
+                                && ctx.follows_function_fill::<I>(rva)
+                                && !ctx.frozen.get(rva - 1))
                     })
             });
             let accepted = self.timed("discover.pointer candidates", |d| d.validate(&candidates));
@@ -1428,7 +1430,9 @@ fn scan_gap<I: Isa>(
         let Some(bytes) = ctx.space.bytes_from(at) else { break };
         let bytes = bytes.get(..(gap.1 - at) as usize).unwrap_or(bytes);
         let padding = I::padding_len(bytes);
-        if padding > 0 && !(I::is_hotpatch_nop(bytes) && ctx.follows_function_fill::<I>(at)) {
+        // The fill in front of a hot-patch start is padding of this gap, not a byte of the code
+        // before it.
+        if padding > 0 && !(at > gap.0 && I::is_hotpatch_nop(bytes) && ctx.follows_function_fill::<I>(at)) {
             at += padding as u32;
             continue;
         }
