@@ -79,6 +79,8 @@ pub(crate) struct Explorer<'c, 'a, I: Isa> {
     overlay: PagedBits,
     entry: u32,
     candidate: bool,
+    /// The candidate starts where a linker places functions (`Ctx::follows_function_fill`).
+    candidate_behind_fill: bool,
     /// Stop at the first sign that the candidate is not code (see [`Explorer::probe`]).
     probing: bool,
     failed: bool,
@@ -139,6 +141,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
             overlay: PagedBits::new(&ctx.space),
             entry: 0,
             candidate: false,
+            candidate_behind_fill: false,
             probing: false,
             failed: false,
             budget: u32::MAX,
@@ -222,6 +225,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
     fn walk(&mut self, entry: u32, candidate: bool) {
         self.entry = entry;
         self.candidate = candidate;
+        self.candidate_behind_fill = candidate && self.ctx.follows_function_fill::<I>(entry);
         self.reach = None;
         self.sweep.reset();
         self.effect_cache.clear();
@@ -435,7 +439,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
             if let Some(rva) = cursor.address_operand(ctx.absolute).and_then(|va| ctx.space.code_rva(va)) {
                 self.refs.push(rva);
             }
-            if self.candidate && cursor.suspicious() {
+            if self.candidate && cursor.suspicious(self.candidate_behind_fill) {
                 self.flags |= flag::SUSPICIOUS;
             }
             if let Some(op) = cursor.stack_op() {

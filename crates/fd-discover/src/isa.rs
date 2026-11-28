@@ -60,7 +60,9 @@ pub(crate) trait Cursor {
     /// Whether the instruction just decoded is one that compiled user-mode code does not
     /// contain (port I/O, privileged and far-control instructions, a zero-byte `add`). Used only
     /// to reject low-confidence function candidates.
-    fn suspicious(&self) -> bool;
+    /// `relaxed`: for a candidate where a linker places functions, an instruction small data
+    /// decodes to but code has too is not suspicious (x86: `00 02`, `add [rdx], al`).
+    fn suspicious(&self, relaxed: bool) -> bool;
     /// What the instruction just decoded does to the stack pointer, the frame register and the
     /// epilogue's scratch register; `None` when it changes none of them. Calls are `None`
     /// (premise P4: a call returns with the stack pointer where it was) unless they clobber the

@@ -151,7 +151,7 @@ impl Cursor for X86Cursor<'_> {
         }
     }
 
-    fn suspicious(&self) -> bool {
+    fn suspicious(&self, relaxed: bool) -> bool {
         let instr = &self.instr;
         use Mnemonic as M;
         match instr.mnemonic() {
@@ -169,8 +169,18 @@ impl Cursor for X86Cursor<'_> {
                 (0..instr.op_count())
                     .any(|i| instr.op_kind(i) == OpKind::Register && special(instr.op_register(i)))
             }
-            // `00 00`: what a run of zero bytes decodes to.
-            M::Add => instr.code() == Code::Add_rm8_r8 && instr.len() == 2 && instr.memory_displ_size() == 0,
+            // `00 xx`, a two-byte `add [reg], reg8`: what zero bytes and small data decode to
+            // (`00 00` is `add [rax], al`). Real code has it too (libpng's `add [rdx], al`):
+            // `relaxed` accepts it except as `00 00`.
+            M::Add
+                if instr.code() == Code::Add_rm8_r8 && instr.len() == 2 && instr.memory_displ_size() == 0 =>
+            {
+                !relaxed
+                    || (instr.op0_kind() == OpKind::Memory
+                        && instr.memory_base() == Register::RAX
+                        && instr.memory_index() == Register::None
+                        && instr.op1_register() == Register::AL)
+            }
             _ => false,
         }
     }
@@ -708,13 +718,17 @@ mod tests {
         c.step();
         assert_eq!(c.address_operand(false), None);
         assert_eq!(c.address_operand(true), Some(0x401000));
-        assert!(!c.suspicious());
+        assert!(!c.suspicious(false));
         // out dx, al; add [rax], al
         let mut c = X86::cursor(&[0xEE, 0x00, 0x00], 0x1000);
         c.step();
-        assert!(c.suspicious());
+        assert!(c.suspicious(false) && c.suspicious(true));
         c.step();
-        assert!(c.suspicious());
+        assert!(c.suspicious(false) && c.suspicious(true));
+        // add [rdx], al: real code (libpng's `png_do_read_intrapixel`)
+        let mut c = X86::cursor(&[0x00, 0x02], 0x1000);
+        c.step();
+        assert!(c.suspicious(false) && !c.suspicious(true));
         // seek
         let mut c = X86::cursor(&[0x90, 0xC3], 0x1000);
         c.seek(1);

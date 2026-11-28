@@ -743,3 +743,32 @@ fn an_image_relative_switch_whose_base_register_is_unknown_is_a_heuristic_table(
     assert_eq!(graph.table_targets(id).iter().map(|t| t.0).collect::<Vec<_>>(), &at[1..5]);
     assert!(!graph.table(id).bound_proven);
 }
+
+/// A leaf that only the gap scan finds and whose loop has `add [rdx], al` (`00 02`, what small
+/// data decodes to too): behind function fill at an aligned address it is accepted, so its
+/// first part is printed (libpng's `png_do_read_intrapixel` in OpenTTD was rejected, and only
+/// its `ret` and its second part became functions).
+#[test]
+fn a_byte_add_behind_function_fill_does_not_reject_the_candidate() {
+    let (text, at) = asm_with_fill(1, |a, fill| -> R {
+        let mut l: Vec<CodeLabel> = (0..2).map(|_| a.create_label()).collect();
+        a.set_label(&mut l[0])?;
+        a.xor(eax, eax)?;
+        a.ret()?;
+        for _ in 0..fill {
+            a.int3()?;
+        }
+        a.set_label(&mut l[1])?;
+        a.movzx(eax, byte_ptr(rdx + 1))?;
+        a.db(&[0x00, 0x02])?; // add [rdx], al
+        a.add(rdx, 3)?;
+        a.sub(rcx, 1)?;
+        a.jne(l[1])?;
+        a.ret()?;
+        Ok(l)
+    });
+    let image = mini_pe_chained(&text, &[], &[], at[0]);
+    let program = run(&image);
+    check_graphs(&image, &program);
+    assert!(is_function(&program, at[1]));
+}
