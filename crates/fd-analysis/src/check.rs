@@ -16,7 +16,9 @@
 //!   space (all of which P8 lets it write) but never a saved-register or canary slot (P8(b));
 //! - calls to stack-protector check functions are not compared (their removal is premise P9), and a
 //!   run in which the analysed version evaluates an `undef.uninit` (the value of a slot read before
-//!   any store, which the original read from stale memory) is not compared but counted.
+//!   any store, which the original read from stale memory) is not compared but counted, as is a
+//!   run in which the original stores something else into a saved-register or canary slot (an
+//!   out-of-bounds store on random inputs, which premise P8(b) excludes).
 
 use core::fmt;
 
@@ -83,8 +85,9 @@ pub struct FrameCheckStats {
     pub runs: u32,
     pub events: u64,
     pub step_limited: u32,
-    /// Runs not compared because the analysed version read an uninitialised slot, or because the
-    /// original's stack protector fired.
+    /// Runs not compared because the analysed version read an uninitialised slot, because the
+    /// original's stack protector fired, or because the original overwrote a slot premise P8(b)
+    /// keeps private.
     pub uninit_runs: u32,
 }
 
@@ -237,6 +240,8 @@ pub struct FrameChecker {
     after: Trace,
     logs: [Vec<u64>; 2],
     areas: Vec<(Va, i64)>,
+    /// The private bytes of the run (P8(b)), by address: what [`preseed`] put there.
+    private: Vec<(u64, u8)>,
 }
 
 impl FrameChecker {
@@ -316,7 +321,12 @@ impl FrameChecker {
             [(before, &mut self.before), (after, &mut self.after)].into_iter().enumerate()
         {
             memory.reset(seed);
-            preseed(memory, options.frame, &regs, entry_sp);
+            if i == 0 {
+                private_bytes(memory, options.frame, &regs, entry_sp, &mut self.private);
+            }
+            for &(addr, byte) in &self.private {
+                memory.write(addr, &[byte]);
+            }
             let mut inner = HashOracle::new(seed);
             inner.scribble = false;
             let log = core::mem::take(&mut self.logs[i]);
@@ -334,7 +344,7 @@ impl FrameChecker {
             matches!(pair[0].kind, EventKind::Call { direct: Some(t), .. } if options.is_check.is_some_and(|f| f(t)))
                 && pair[1].kind == EventKind::NoReturn
         });
-        if uninit || fired {
+        if uninit || fired || self.strays_onto_private() {
             return Ok(None);
         }
         // Stores into the stack window are not compared (promotion removes them), nor calls of
@@ -382,22 +392,48 @@ impl FrameChecker {
     }
 }
 
-/// Writes into the saved-register slots the entry values the original stores there, and into the
-/// canary slot the canary, before a run of either version. The promoted version stores nothing there,
-/// so without this an access the function makes through an unclassified pointer that strays onto
-/// those slots (an out-of-bounds read on random inputs, which premise P8(b) excludes) would differ.
-fn preseed(memory: &mut Memory, frame: &FrameInfo, regs: &RegState, entry_sp: u64) {
-    let put = |memory: &mut Memory, offset: i64, value: Value, size: u32| {
+impl FrameChecker {
+    /// Whether the original stored, in the last run, into a byte of a saved-register or canary
+    /// slot a value other than what the slot holds. Its own stores there write that value (the
+    /// entry value of the saved register, the canary), so such a store went through a pointer
+    /// that strayed out of its object on the random inputs: premise P8(b) excludes it, and the
+    /// promoted version, which no longer stores the saved value back, reads the stray bytes.
+    fn strays_onto_private(&self) -> bool {
+        if self.private.is_empty() {
+            return false;
+        }
+        self.before.events.iter().any(|e| {
+            let EventKind::Store { addr, value } = e.kind else { return false };
+            let limbs = value.limbs();
+            (0..u64::from(value.bits() / 8)).any(|i| {
+                let at = addr.wrapping_add(i);
+                let byte = limbs.get((i / 8) as usize).map_or(0, |limb| (limb >> (8 * (i % 8))) as u8);
+                self.private
+                    .binary_search_by_key(&at, |&(a, _)| a)
+                    .is_ok_and(|k| self.private.get(k).is_some_and(|&(_, b)| b != byte))
+            })
+        })
+    }
+}
+
+/// The bytes of the saved-register slots (the entry values the original stores there) and of the
+/// canary slot (the canary), sorted by address, which are written before a run of either
+/// version. The promoted version stores nothing there, so without this an access the function
+/// makes through an unclassified pointer that strays onto those slots (an out-of-bounds read on
+/// random inputs, which premise P8(b) excludes) would differ.
+fn private_bytes(memory: &mut Memory, frame: &FrameInfo, regs: &RegState, entry_sp: u64, out: &mut Vec<(u64, u8)>) {
+    out.clear();
+    let mut put = |offset: i64, value: Value, size: u32| {
         let limbs = value.limbs();
         let addr = entry_sp.wrapping_add(offset as u64);
         for i in 0..size as usize {
             let byte = limbs.get(i / 8).map_or(0, |limb| (limb >> (8 * (i % 8))) as u8);
-            memory.write(addr.wrapping_add(i as u64), &[byte]);
+            out.push((addr.wrapping_add(i as u64), byte));
         }
     };
     for slot in &frame.slots {
         if let (SlotKind::Saved(reg), Base::Entry) = (slot.kind, slot.base) {
-            put(memory, slot.offset, regs.get(reg), slot.size);
+            put(slot.offset, regs.get(reg), slot.size);
         }
     }
     if let Some(canary) = frame.canary {
@@ -410,8 +446,10 @@ fn preseed(memory: &mut Memory, frame: &FrameInfo, regs: &RegState, entry_sp: u6
             }
         };
         let mask = canary.mask.map_or(0, |m| entry_sp.wrapping_add(m as u64));
-        put(memory, canary.offset, Value::new(Ty::I64, value.low_u64() ^ mask), 8);
+        put(canary.offset, Value::new(Ty::I64, value.low_u64() ^ mask), 8);
     }
+    out.sort_unstable_by_key(|&(a, _)| a);
+    out.dedup_by_key(|&mut (a, _)| a);
 }
 
 /// The register state a run of [`FrameChecker`] uses for `seed` (for reproducing a failure).
