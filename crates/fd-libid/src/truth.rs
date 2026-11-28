@@ -113,7 +113,12 @@ pub struct Eval {
     pub code_bytes: u64,
     /// Right and wrong names by evidence: code, calls, unchecked.
     pub by_evidence: [(u32, u32); 3],
+    /// Right and wrong names by evidence and by bytes not masked ([`INFO_BUCKETS`]).
+    pub by_info: [[(u32, u32); INFO_BUCKETS.len()]; 3],
 }
+
+/// Lower bounds of the buckets of `Eval::by_info`.
+pub const INFO_BUCKETS: [u32; 9] = [0, 16, 20, 24, 32, 48, 64, 96, 128];
 
 impl Eval {
     pub fn total(&self) -> Counts {
@@ -168,16 +173,25 @@ impl Eval {
             if self.code_bytes == 0 { 0.0 } else { 100.0 * t.right_bytes as f64 / self.code_bytes as f64 },
             self.named_without_truth
         );
+        for (ev, name) in ["code", "calls", "unchecked"].iter().enumerate() {
+            let _ = write!(s, "{name:>9} by bytes not masked:");
+            for (k, &(right, wrong)) in self.by_info[ev].iter().enumerate() {
+                let _ = write!(s, " {}+:{right}/{wrong}", INFO_BUCKETS[k]);
+            }
+            s.push('\n');
+        }
         s
     }
 }
 
-/// Two spellings of one function's name: a C name and its alias with a leading underscore
-/// (`strdup`, `_strdup`: `oldnames.lib`'s), or undecorated names that differ only by the
-/// `__ptr64` older compilers write.
+/// Two spellings of one function's name: C names that differ only by underscores and case
+/// (`strdup` and `_strdup`, `oldnames.lib`'s alias; `_Dtest` and `_dtest`), or undecorated names
+/// that differ only by the `__ptr64` older compilers write.
 fn same_function(a: &str, b: &str) -> bool {
     let plain = |n: &str| !n.starts_with('?') && n.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_');
-    if plain(a) && plain(b) && (a.strip_prefix('_') == Some(b) || b.strip_prefix('_') == Some(a)) {
+    // `strdup` / `_strdup`, `_Dtest` / `_dtest`, `_Dint` / `_d_int`: the UCRT's aliases.
+    let fold = |n: &str| n.bytes().filter(|&c| c != b'_').map(|c| c.to_ascii_lowercase()).collect::<Vec<u8>>();
+    if plain(a) && plain(b) && fold(a) == fold(b) {
         return true;
     }
     let squash = |n: &str| n.replace(" __ptr64", "").replace(' ', "");
@@ -185,7 +199,13 @@ fn same_function(a: &str, b: &str) -> bool {
 }
 
 /// Compares `matches` with the truth.
-pub fn evaluate(program: &Program, files: &[&SigFile], matches: &Matches, truth: &Truth) -> Eval {
+pub fn evaluate(
+    program: &Program,
+    files: &[&SigFile],
+    matches: &Matches,
+    truth: &Truth,
+    sigs: Option<&crate::sig::ProgramSigs>,
+) -> Eval {
     let mut counts: Vec<(Class, Counts)> = Class::ALL.iter().map(|&c| (c, Counts::default())).collect();
     let mut eval = Eval::default();
     for f in program.functions() {
@@ -209,18 +229,23 @@ pub fn evaluate(program: &Program, files: &[&SigFile], matches: &Matches, truth:
                 crate::matcher::Evidence::Calls(_) => 1,
                 crate::matcher::Evidence::Unchecked => 2,
             };
+            let info = sigs.and_then(|s| s.sigs.get(id.index())).map_or(0, |s| s.len.saturating_sub(s.masked));
+            let bucket = INFO_BUCKETS.iter().rposition(|&b| info >= b).unwrap_or(0);
             if names.iter().any(|n| n == given) {
                 c.right += 1;
                 c.right_bytes += bytes;
                 eval.by_evidence[ev].0 += 1;
+                eval.by_info[ev][bucket].0 += 1;
             } else if names.iter().any(|n| same_function(n, given)) {
                 c.right += 1;
                 c.spelling += 1;
                 c.right_bytes += bytes;
                 eval.by_evidence[ev].0 += 1;
+                eval.by_info[ev][bucket].0 += 1;
             } else {
                 c.wrong += 1;
                 eval.by_evidence[ev].1 += 1;
+                eval.by_info[ev][bucket].1 += 1;
                 eval.wrong.push((id, given.to_string(), names[0].clone()));
             }
         } else if let Some((cands, _)) = matches.candidates(id) {

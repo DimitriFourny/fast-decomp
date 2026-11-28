@@ -42,6 +42,8 @@ pub struct Recognition {
     pub matches: Matches,
     /// Wall time: reading the files, the signatures, the matching.
     pub time: Duration,
+    /// The program's signatures, kept for measurements (`libsig match`) only.
+    pub sigs: Option<ProgramSigs>,
 }
 
 /// The library name of one function.
@@ -184,6 +186,7 @@ pub(crate) fn recognize(
     project_dir: Option<&Path>,
     pool: &rayon::ThreadPool,
     messages: &mut Vec<String>,
+    keep: bool,
 ) -> Option<Recognition> {
     if options.off {
         return None;
@@ -202,7 +205,7 @@ pub(crate) fn recognize(
     let sigs = pool.install(|| fd_libid::sig::compute(image, program));
     let known = known_name(image, program, debug);
     let (used, matches) = pool.install(|| match_selection(&found, &selection, program, &sigs, &known));
-    Some(Recognition { toolset, found, selection, used, matches, time: clock.elapsed() })
+    Some(Recognition { toolset, found, selection, used, matches, time: clock.elapsed(), sigs: keep.then_some(sigs) })
 }
 
 /// Matches with the selected files: together, or for [`Selection::Best`] one at a time,
@@ -214,12 +217,16 @@ fn match_selection<'k>(
     sigs: &ProgramSigs,
     known: &(dyn Fn(FuncId) -> Option<&'k str> + Sync),
 ) -> (Vec<usize>, Matches) {
-    let rules = Rules::default();
+    // Files of the program's own library build or toolset vouch for code whose calls cannot
+    // be checked; others do not (LIBID.md, section 6).
+    let exact = matches!(selection, Selection::Builds(_) | Selection::Version(_));
+    let rules = Rules { min_info_unchecked: Rules::default().min_info_unchecked.filter(|_| exact), ..Rules::default() };
+    let twins: Vec<&SigFile> = found.iter().map(|f| &f.file).collect();
     match selection {
         Selection::Best(candidates) => {
             let mut best: Option<(usize, Matches)> = None;
             for &i in candidates {
-                let m = fd_libid::matcher::run(&[&found[i].file], program, sigs, known, rules);
+                let m = fd_libid::matcher::run(&[&found[i].file], &twins, program, sigs, known, rules);
                 if best.as_ref().is_none_or(|(_, b)| m.named.len() > b.named.len()) {
                     best = Some((i, m));
                 }
@@ -229,7 +236,7 @@ fn match_selection<'k>(
         other => {
             let used = other.files().to_vec();
             let files: Vec<&SigFile> = used.iter().map(|&i| &found[i].file).collect();
-            let m = fd_libid::matcher::run(&files, program, sigs, known, rules);
+            let m = fd_libid::matcher::run(&files, &twins, program, sigs, known, rules);
             (used, m)
         }
     }
@@ -280,10 +287,10 @@ pub fn build_from_pdb(
     let sigs = signatures(session);
     let mut bases = Vec::new();
     let labels = fd_libid::build::pdb_labels(program, &names, &modules, whole, &mut bases);
-    let builds = fd_libid::build::runtime_builds(&modules, whole.is_some());
+    let (builds, own_builds) = fd_libid::build::runtime_builds(&modules, whole.is_some());
     let mut b = Builder::default();
     b.meta.family = "msvc".to_string();
-    b.meta.toolsets = fd_libid::build::toolsets_of(&builds);
+    b.meta.toolsets = fd_libid::build::toolsets_of(&own_builds);
     b.meta.builds = builds;
     b.meta.origin.push(origin.to_string());
     fd_libid::build::add_program(&mut b, image, program, &sigs, &labels);
@@ -342,7 +349,7 @@ pub fn truth(session: &crate::Session, pdb: &Path) -> Result<fd_libid::truth::Tr
 /// itself used), its debug information ignored.
 pub fn recognize_with(session: &crate::Session, options: &LibsigOptions, messages: &mut Vec<String>) -> Option<Recognition> {
     let options = LibsigOptions { off: false, ..options.clone() };
-    recognize(session.image(), session.program(), None, &options, None, session.pool(), messages)
+    recognize(session.image(), session.program(), None, &options, None, session.pool(), messages, true)
 }
 
 /// The evidence as the header says it.

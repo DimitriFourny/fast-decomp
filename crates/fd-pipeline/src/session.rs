@@ -269,6 +269,7 @@ impl Session {
             options.project_dir.as_deref(),
             &pool,
             &mut debug_messages,
+            false,
         );
         let mut imports = ImportSpecs::build(&image, library, abi);
         imports.recognise_helpers(&program, analysis.cookie_checks(), abi);

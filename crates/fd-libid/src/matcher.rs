@@ -19,16 +19,21 @@ pub struct Rules {
     /// A function with fewer bytes than this that are not masked gets no name from its code
     /// alone.
     pub min_info: u32,
+    /// The same for a function that refers to nothing (no import, data or other function).
+    pub min_info_pure: u32,
     /// A function that calls others whose call context cannot be checked needs this many
-    /// bytes that are not masked.
-    pub min_info_unchecked: u32,
+    /// bytes that are not masked; `None`: it gets no name (files of another library build than
+    /// the program's, where a function keeps its code while its callees change).
+    pub min_info_unchecked: Option<u32>,
     /// Rounds of call contexts at most.
     pub max_rounds: u32,
+    /// Template instances get a name from their code alone (without call context).
+    pub templates_by_code: bool,
 }
 
 impl Default for Rules {
     fn default() -> Self {
-        Rules { min_info: 16, min_info_unchecked: 64, max_rounds: 8 }
+        Rules { min_info: 16, min_info_pure: std::env::var("FD_P").ok().and_then(|v| v.parse().ok()).unwrap_or(16), min_info_unchecked: Some(64), max_rounds: 8, templates_by_code: std::env::var_os("FD_T").is_some() }
     }
 }
 
@@ -86,10 +91,14 @@ struct Cand {
     e: Entry,
 }
 
-/// Matches every function of `program` against `files`. `known` gives the names functions
-/// already have (symbols, exports, imports, debug information): they make call contexts known.
+/// Matches every function of `program` against `files`. `twins` are the files whose entries say
+/// which code several functions share (every file of the program's family: the same code under
+/// two names in another toolset's file means the code does not tell them apart). `known` gives
+/// the names functions already have (symbols, exports, imports, debug information): they make
+/// call contexts known.
 pub fn run<'k>(
     files: &[&SigFile],
+    twins: &[&SigFile],
     program: &Program,
     sigs: &ProgramSigs,
     known: &(dyn Fn(FuncId) -> Option<&'k str> + Sync),
@@ -162,10 +171,14 @@ pub fn run<'k>(
     // The code alone names a function that calls nothing.
     for (k, (i, cands)) in found.iter().enumerate() {
         let id = FuncId::from_u32(*i);
+        let sig = &sigs.sigs[*i as usize];
+        let min = if sig.refs == 0 { rules.min_info_pure } else { rules.min_info };
         if groups[group[k] as usize].len() == 1
             && sigs.callees_of(id).is_empty()
-            && info(*i) >= rules.min_info
+            && info(*i) >= min
             && let Some(c) = single_name(cands, &name_of)
+            && (rules.templates_by_code || !is_template_instance(name_of(&c)))
+            && !has_twin(twins, sig, name_of(&c))
         {
             decided[k] = Some(Named { function: id, file: c.file, entry: c.entry, evidence: Evidence::Code });
         }
@@ -211,17 +224,17 @@ pub fn run<'k>(
             }
         }
         if new.is_empty() {
-            if unchecked_done {
-                break;
-            }
+            let Some(min_info_unchecked) = rules.min_info_unchecked.filter(|_| !unchecked_done) else { break };
             unchecked_done = true;
             for (k, (i, cands)) in found.iter().enumerate() {
                 let id = FuncId::from_u32(*i);
                 if decided[k].is_none()
                     && groups[group[k] as usize].len() == 1
-                    && info(*i) >= rules.min_info_unchecked
+                    && info(*i) >= min_info_unchecked
                     && calls_hash_of(sigs, id, &names).is_none()
                     && let Some(c) = single_name(cands, &name_of)
+                    && (rules.templates_by_code || !is_template_instance(name_of(&c)))
+                    && !has_twin(twins, &sigs.sigs[*i as usize], name_of(&c))
                 {
                     new.push((k, Named { function: id, file: c.file, entry: c.entry, evidence: Evidence::Unchecked }));
                 }
@@ -252,6 +265,25 @@ pub fn run<'k>(
         }
     }
     out
+}
+
+/// Whether another function has the same code and length (with any data context) in some
+/// file: a library function of another name (`_gmtime64` and `_localtime64`, which differ only
+/// by what their callees are; two constructors that differ only by their vtable's contents) or
+/// a program's own code.
+fn has_twin(files: &[&SigFile], sig: &crate::sig::Signature, name: &str) -> bool {
+    files.iter().any(|f| {
+        f.lookup(sig.code)
+            .filter_map(|j| f.entry(j as u32))
+            .any(|e| e.len == sig.len && (e.flags & OWN != 0 || f.name(e.name) != name))
+    })
+}
+
+/// A template instance: `?$` in a decorated name, `<` in an undecorated one. Instances of one
+/// template over other arguments often compile to the same code (`basic_streambuf<char>`,
+/// `<wchar_t>`, `<unsigned short>`), and a file holds the instances one program had.
+pub fn is_template_instance(name: &str) -> bool {
+    if name.starts_with('?') { name.contains("?$") } else { name.contains('<') }
 }
 
 /// The candidate whose name is the only one, when no candidate is a program's own code.

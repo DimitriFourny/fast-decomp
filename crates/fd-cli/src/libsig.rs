@@ -223,7 +223,7 @@ fn match_cmd(args: &Args) -> Result<ExitCode, String> {
     if let Some(pdb) = args.value("--truth") {
         let truth = fd_pipeline::libsig::truth(&session, pdb.as_ref())?;
         let files = r.used_files();
-        let eval = fd_pipeline::fd_libid::truth::evaluate(session.program(), &files, &r.matches, &truth);
+        let eval = fd_pipeline::fd_libid::truth::evaluate(session.program(), &files, &r.matches, &truth, r.sigs.as_ref());
         s.push_str(&eval.table());
         if args.has("--wrong") {
             for (id, given, truth) in &eval.wrong {
