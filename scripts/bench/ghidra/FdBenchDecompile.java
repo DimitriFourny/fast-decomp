@@ -28,6 +28,8 @@
 //   progress.txt   every 1,000 functions decompiled: ms since the epoch, count, total
 //   started.txt    every decompile as it starts: ms since the epoch, address (unbuffered)
 //   structures.tsv every structure data type and its defined components, written last (untimed)
+//   names.tsv      every function's full name and the source of the name (untimed)
+//   vftables.tsv   every `vftable` label, its namespace and the entries of its data (untimed)
 import ghidra.app.decompiler.DecompInterface;
 import ghidra.app.decompiler.DecompileOptions;
 import ghidra.app.decompiler.DecompileResults;
@@ -230,6 +232,33 @@ public class FdBenchDecompile extends GhidraScript {
         + "}\n");
     println("fdbench: decompiled " + functions.size() + " functions " + counts + ", sample " + sampled);
     structures(out, program);
+    symbols(out, program, functions);
+  }
+
+  /** names.tsv: every function's entry, full name and the source of its name (DEFAULT, ANALYSIS,
+   *  IMPORTED, USER_DEFINED); vftables.tsv: every label named `vftable` (or `vftable_...`), its
+   *  namespace, and the number of 8-byte entries of the data Ghidra defined there (0 without
+   *  data). Both written last (untimed). */
+  private void symbols(Path out, Program program, List<Function> functions) throws IOException {
+    try (BufferedWriter w = Files.newBufferedWriter(out.resolve("names.tsv"), StandardCharsets.UTF_8)) {
+      w.write("address\tname\tsource\n");
+      for (Function f : functions) {
+        w.write(va(f) + "\t" + clean(f.getName(true)) + "\t" + f.getSymbol().getSource() + "\n");
+      }
+    }
+    try (BufferedWriter w = Files.newBufferedWriter(out.resolve("vftables.tsv"), StandardCharsets.UTF_8)) {
+      w.write("address\tnamespace\tname\tentries\n");
+      var it = program.getSymbolTable().getAllSymbols(true);
+      while (it.hasNext()) {
+        var s = it.next();
+        if (!s.getName().startsWith("vftable")) continue;
+        var data = program.getListing().getDataAt(s.getAddress());
+        int entries = data == null ? 0 : data.getLength() / 8;
+        long a = s.getAddress().getOffset() - imageBase + originalBase;
+        w.write("0x" + Long.toHexString(a) + "\t" + clean(s.getParentNamespace().getName(true)) + "\t"
+            + clean(s.getName()) + "\t" + entries + "\n");
+      }
+    }
   }
 
   /** structures.tsv: every structure of the program's data types after the analysis (not timed:
