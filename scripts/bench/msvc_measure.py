@@ -678,13 +678,23 @@ def blank_comments(text):
     return re.sub(r"//[^\n]*", lambda m: " " * len(m.group(0)), t)
 
 
+STRING_LITERAL = re.compile(r'"(?:[^"\\\n]|\\.)*"')
+
+
+def blank_strings(text):
+    """`text` with the contents of its string literals replaced by `_` (same length, the quotes
+    kept): a literal such as "fread() failed" is no call of `fread`, and a comma or parenthesis
+    inside one is no argument separator."""
+    return STRING_LITERAL.sub(lambda m: '"' + "_" * (len(m.group(0)) - 2) + '"', text)
+
+
 def call_sites(text, resolve, pattern):
     """(callee address, printed argument count, text) of the direct calls of a body."""
     k = text.find("\n{")
     if k < 0:
         return
     body = text[k:]
-    clean = blank_comments(body)
+    clean = blank_strings(blank_comments(body))
     for m in pattern.finditer(clean):
         callee = resolve(m.group(1))
         if callee is None:
