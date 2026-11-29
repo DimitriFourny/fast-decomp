@@ -166,6 +166,19 @@ pub fn unify<'r>(
     records: impl IntoIterator<Item = &'r TypeRecord>,
     shape_of: impl Fn(Va) -> Option<TypeShape> + Sync,
 ) -> TypeTable {
+    unify_classes(records, shape_of, |_| None)
+}
+
+/// [`unify`] with the known sizes of the C++ classes (`class_size(id)`; CLASSES.md section 13):
+/// a structure that is no class joins a class's component only when its fields end inside the
+/// class's known size, or, for a class of unknown size, inside what the class's own views
+/// show. (An object typed with a class is passed to functions that use it as a more derived
+/// one: their structures are not the class's.)
+pub fn unify_classes<'r>(
+    records: impl IntoIterator<Item = &'r TypeRecord>,
+    shape_of: impl Fn(Va) -> Option<TypeShape> + Sync,
+    class_size: impl Fn(u32) -> Option<u32>,
+) -> TypeTable {
     let records: Vec<&TypeRecord> = records.into_iter().collect();
     let mut stats = UnifyStats::default();
     // Every tag, sorted and distinct; the candidate pairs (sorted below).
@@ -246,6 +259,17 @@ pub fn unify<'r>(
     }
     comp.par_iter_mut().for_each(normalize);
 
+    // Per class tag: where its layout ends, as far as known (its size, else the end of its own
+    // views' fields); fixed before the merges, so that their order does not matter.
+    let class_end: Vec<u64> =
+        tags.iter()
+            .zip(&comp)
+            .map(|(t, fields)| match t.class_id() {
+                Some(c) => class_size(c)
+                    .map_or_else(|| fields.iter().map(CompField::end).max().unwrap_or(0), u64::from),
+                None => 0,
+            })
+            .collect();
     // Per component (at its root): its fields by place. A merge moves the smaller component's
     // fields into the larger one's map, so a field moves O(log n) times.
     let mut maps: Vec<Fields> = comp.into_iter().map(Fields::List).collect();
@@ -285,6 +309,18 @@ pub fn unify<'r>(
         let (cb, cs) = (class[big as usize], class[small as usize]);
         if cb != NO_TAG && cs != NO_TAG {
             stats.refused_classes += 1;
+            continue;
+        }
+        // A structure reaching beyond a class's layout is not the class's.
+        let beyond = |class: u32, other: u32| {
+            class != NO_TAG && {
+                let end = class_end[class as usize];
+                let from = u32::try_from(end.saturating_sub(15)).unwrap_or(u32::MAX);
+                !maps[other as usize].scan_from(from, |f| f.end() <= end)
+            }
+        };
+        if beyond(cb, small) || beyond(cs, big) {
+            stats.refused += 1;
             continue;
         }
         if !compatible(&maps[big as usize], &maps[small as usize])

@@ -853,7 +853,7 @@ pub(crate) fn solve(
             signature |= l.flags & SIGNATURE != 0;
             assignments.push((f as u32, l.value, class.0));
             if candidate && class == c && first_param(i) {
-                method(&mut state.stats, &mut methods, i, l, c);
+                method(state.stats, &mut methods, i, l, c);
             }
         }
         if methods.last().is_some_and(|m| m.0 == f as u32) {

@@ -1053,7 +1053,6 @@ impl Worker {
         let _ = resolver;
         self.resolver = buffers;
         self.virtual_args = virtual_args;
-        let mut flow_values = flow_values;
         if let (Some(at), Some(entry)) = (method_at, method_entry) {
             flow_values.insert(at, entry);
         }

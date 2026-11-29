@@ -10,7 +10,7 @@ use fd_core::Diagnostic;
 use fd_discover::FuncId;
 
 use fd_analysis::interface::ResultDemand;
-use fd_analysis::types::unify::{TypeRecord, unify};
+use fd_analysis::types::unify::{TypeRecord, unify_classes};
 
 use crate::classflow::{self, FlowRecord};
 use crate::data::DataCtx;
@@ -931,10 +931,12 @@ impl Session {
             let unify_clock = Instant::now();
             let t = fd_core::phase!("run.unify");
             let all_types = type_records.iter().chain(&rerun_types).filter_map(OnceLock::get);
-            let table = unify(all_types, |va| {
+            let shape_of = |va| {
                 let id = self.program().function_at(va)?;
                 summaries.get(id.index())?.get().map(|s| s.types)
-            });
+            };
+            let class_size = |c: u32| self.class_index().get(fd_classes::ClassId(c)).and_then(|k| k.size);
+            let table = unify_classes(all_types, shape_of, class_size);
             let components = if keep { components_of(&table) } else { Default::default() };
             let project_reruns = if with_project {
                 let _t = fd_core::phase!("run.project");
