@@ -37,6 +37,7 @@ the tests with the host `cc` into `target/fd-testkit/`.
 | corpus tests | the checked pipeline on the corpus binaries (zero internal errors, zero verification failures), output identical for 1, 2 and 6 threads, the session's texts identical to an export, the projects of the DWARF of SQLite and Lua, MSVC shapes in OpenTTD | `FD_CORPUS=/path/to/corpus cargo test --workspace` |
 | deep sweeps | the same property tests with 10 to 100 times more inputs | `cargo test --release -p CRATE --test NAME -- --ignored` (each test file says how; several minutes to an hour on all cores) |
 | routine check | `selfcheck` on every function of every corpus binary | `scripts/selfcheck_all.sh` (below) |
+| determinism check | whole exports of the MSVC inputs and Godot at `--jobs 6` and `--jobs 2`, every file | `scripts/determinism.sh` (below) |
 
 Run the memory-hungry tiers with a memory cap if the machine is shared: a bug that allocates
 without bound should fail alone, not take the machine down. On Linux with systemd:
@@ -179,12 +180,33 @@ failing functions out of 242,000 once went unseen through several changes checke
 20,000), so the full run is the one that counts. A failure names the function and its first
 diagnostic; `fast-decomp decompile BIN --address ADDR --verify` reproduces it on that function.
 
+### The determinism check
+
+An export is byte-identical for any number of threads ([internals/PIPELINE.md](internals/PIPELINE.md),
+"Determinism"). The corpus tests check it on small binaries; the defects found so far showed only
+on large ones (a few function files of Godot; one line of OpenRCT2's `diagnostics.tsv`), so after
+a change to the pipeline's passes run, besides the routine check:
+
+```sh
+FD_WRAP="systemd-run --user --scope -q -p MemoryMax=6G" scripts/determinism.sh --with-pdb
+```
+
+It exports each input with `--jobs 6` and `--jobs 2` and compares the two directories file by
+file, every file (function texts, `index.tsv`, `diagnostics.tsv`, `structs.tsv`, the data
+files, `types.h`): one `SAME`/`DIFFERENT` line per input, under a `DIFFERENT` line the files and
+the first lines of their difference, and a last `SAME all` or `DIFFERENT all` (exit status 1).
+Without arguments the inputs are the executables of `msvc/` without their PDBs (`--with-pdb`:
+also with them) and `big/godot-win64.exe`; other inputs can be named, and `--jobs "A B"` picks
+the thread counts. About 12 minutes on 6 cores with `--with-pdb` (Godot about 2 minutes of it).
+The two exports of one input are on disk at the same time (Godot: about 1.8 GB).
+
 ## Other scripts
 
 | Script | What |
 | --- | --- |
 | `scripts/check_links.py` | every relative link of the Markdown files and every `docs/` path cited in code resolves |
 | `scripts/check_docs.py` | runs the shell blocks of the README and the guide, checks the outputs they show and parses their JSON |
+| `scripts/determinism.sh [INPUT...]` | exports at two thread counts compared file by file ([above](#the-determinism-check)) |
 | `scripts/export_diff.sh OLD NEW WORKDIR FILE...` | exports with two builds and compares them file by file (for changes that must not change the output) |
 | `scripts/serve_bench.py`, `scripts/serve_identity.py` | the session's latencies, and its texts against an export |
 | `scripts/noise.py`, `scripts/sig.py`, `scripts/types_check.py`, `scripts/project_truth.py`, `scripts/class_layouts.py`, `scripts/class_params.py` | quality measurements against the sources or debug information of the corpus (each script's header says what it measures) |

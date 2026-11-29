@@ -367,9 +367,25 @@ callees outside its component and of its tail callees outside its unit, which ar
 it starts, and, for a member of a tail cycle, on the previous round's summaries of the others,
 which are complete when the round starts; the number of rounds depends only on those results.
 So the text, the states and every counter are the same for any thread count; only times differ.
-Tests: the whole output compared for 1, 2 and 6 threads on the fixture (`-O0`, `-O2`), on the
-tail-cycle fixture (`tests/cycles.rs`), on `sqlite-gcc-O2`, `sqlite-pe-O2.exe`, `m-pe-O2.exe`
-(`tests/corpus.rs`), and the export files byte for byte (`fd-cli/tests/cli.rs`).
+That holds for the first pass's texts only up to the calls inside a component, which a text
+presents when the callee happens to be done (below, "Calls inside a component"): the second pass
+prints again every function whose text that changes, and a function's diagnostics are those of
+the run that printed its last text, never those of an earlier run (`run.rs`, `SecondRun`: they
+replace the first text's; the project's pass replaces them again). Until that rule a function
+the second pass printed again kept its first text's warnings as well: a `likely-withdrawn`
+warning of a first text printed before a callee was done stood in `diagnostics.tsv` beside a
+last text in the state `ok` (OpenRCT2: 44 warnings for 31 functions in that state, and one of
+them only with `--jobs 2`, the schedule-dependent first text of `0x1401cf320`; since the merge
+of args-noise, which made first texts depend on the schedule, on top of validity2's union of
+both runs' diagnostics). Tests: the whole output compared for 1, 2 and 6 threads on the fixture
+(`-O0`, `-O2`), on the tail-cycle fixture (`tests/cycles.rs`), on `sqlite-gcc-O2`,
+`sqlite-pe-O2.exe`, `m-pe-O2.exe` (`tests/corpus.rs`), and the export files byte for byte
+(`fd-cli/tests/cli.rs`); a schedule forced through `Session::test` (`src/tests.rs`: the first
+pass presents no call inside a component, as when every such callee is done after its callers)
+gives every file of the export of a fixture and of four corpus binaries as the usual schedule
+does, with one `likely-withdrawn` warning for each function in that state and none for one in
+the state `ok`. `scripts/determinism.sh` compares whole exports at two thread counts on the MSVC
+inputs and Godot ([CONTRIBUTING.md](../CONTRIBUTING.md#the-determinism-check)).
 
 **Keeping a run** (`run.rs`, `Session::run_kept`; [SERVE.md](../reference/SERVE.md)). A run over every function
 can keep, instead of dropping them, every input of each function's last text beyond the function
@@ -431,8 +447,8 @@ call (at least two) sets a slot for or holds a constant in, one at least setting
 `likely` parameter in the second pass (`Demand::extra_params`). The function is processed again,
 and so is every direct caller of it, with the function's summary carrying the new parameters
 (`Callees::overrides`, kept by a resident session for its texts): the callers print the
-argument. The second pass's diagnostics replace the first pass's for the functions it processes
-(a run's summary and `selfcheck` list the diagnostics of the text that was printed).
+argument. The diagnostics of the second pass's last run of a function replace its first text's (a run's
+summary, `diagnostics.tsv` and `selfcheck` list the diagnostics of the text that was printed).
 
 **Calls inside a component** (`demand::forwarded_params`, `demand::presented_reruns`,
 INTERFACE.md section 3, "Calls inside a component"). A direct call of a member of the caller's
@@ -449,7 +465,11 @@ and whose guessed list prints otherwise than the presented one would (`presented
 the two lists name the same registers they print the same (the presented list keeps the guess's
 `likely` mark and no narrowing), so the last text of every function is the presented one, for any
 number of threads: what changes with the threads' order is only which functions the second pass
-processes. The type record of a function processed again for that alone is its first run's (the
+processes, and so which runs printed a text before the last one: nothing of such a run stays
+(its text, state and diagnostics are replaced). Only the text depends on the presentation: the
+summary, the markings, the types and the demand records read the guessed list (`present.rs`),
+so what callers and the whole-program passes see of a function is the same whichever lists its
+first text presented. The type record of a function processed again for that alone is its first run's (the
 type stage reads the guessed lists): it does not go to the merge twice, whose counts would
 otherwise depend on that order. A resident session presents in every text when its run had
 demand (`Kept::presented`); a run without demand (`--no-demand`, `decompile_one`, a selection)
