@@ -27,7 +27,7 @@ Every function starts with a comment. From the Lua 5.4 interpreter (`lua-gcc-O2`
  * structure: 4 ifs, 0 switches, 1 loops, 0 gotos, 0 labels
  * premises: P4/P8(a) calls keep the frame; P8(b) saved-register slots are private
  * interface:
- *   signature: void block(i64 a0@rdi)  [parameters at least these (code the analysis does not follow may also read rcx, rsi, r8, r9, xmm2, xmm3, xmm4, xmm5, xmm6, xmm7); result likely, forwarded from a callee]
+ *   signature: void block(i64 a0@rdi)  [parameters at least these (code the analysis does not follow may also read rcx, rsi, r8, r9, xmm2, xmm3, xmm4, xmm5, xmm6, xmm7); result likely, forwarded from a callee, rax holds a value at every return that nothing sets for a caller and no known caller reads]
  *   summary: reads {rcx, rsi, rdi, r8, r9, xmm2, xmm3, xmm4, xmm5, xmm6, xmm7}; writes {rax, rdx, xmm0, xmm1, ymm0h, ymm1h, fpr0, fpr1, fpr2, fpr3, fpr4, fpr5, fpr6, fpr7, fpsw, fptw}; preserves {}
  * body: C (types and helpers: fd_prelude.h)
  */
