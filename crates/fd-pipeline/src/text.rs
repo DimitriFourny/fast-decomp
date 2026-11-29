@@ -217,7 +217,7 @@ pub(crate) fn write_library_prototype(
     let (Some(library), Some(name)) = (session.library(), session.library_name(id)) else { return };
     let Some(decl) = library.lookup_c_name(name.name) else { return };
     out.push_str(" * library prototype (fd-libdata, likely): ");
-    comment(out, &library.declaration(decl).to_string());
+    comment(out, library.declaration(decl));
     match session.imports.recognised_agrees(id, summary, session.abi()) {
         Ok(()) => out.push_str("; its C types go to the calls\n"),
         Err(why) => {
