@@ -197,7 +197,8 @@ files, `types.h`): one `SAME`/`DIFFERENT` line per input, under a `DIFFERENT` li
 the first lines of their difference, and a last `SAME all` or `DIFFERENT all` (exit status 1).
 Without arguments the inputs are the executables of `msvc/` without their PDBs (`--with-pdb`:
 also with them) and `big/godot-win64.exe`; other inputs can be named, and `--jobs "A B"` picks
-the thread counts. About 12 minutes on 6 cores with `--with-pdb` (Godot about 2 minutes of it).
+the thread counts. About 5 minutes on 6 cores with `--with-pdb` (Godot under 2 minutes of it;
+`big/node` and `big/bun`, named as inputs, about 75 and 120 s each).
 The two exports of one input are on disk at the same time (Godot: about 1.8 GB).
 
 ## Other scripts
