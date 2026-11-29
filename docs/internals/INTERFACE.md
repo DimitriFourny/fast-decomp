@@ -632,6 +632,32 @@ every caller known and none reading it 86 / 0; an argument's entry value with ev
 known and none reading it 35 / 1,192. On the six ELF builds of section 7 the result columns are
 unchanged (the System V row is the rule they were measured with).
 
+**One answer per virtual slot** (`vcalls::slot_families`, `demand::compute`). The
+implementations of a virtual slot have one return type, so what one shows holds for the
+others. A slot is the slot of the class that introduces it (the last class up the primary
+chain whose table at that offset has it) with every function the tables of that class and of
+its descendants hold there. Measured on the three games (own functions with a PDB prototype in
+some vtable, by what the first pass decided for them and what another implementation of the
+same slot shows; truth `void` / value, OpenTTD, GZDoom, OpenRCT2):
+
+| The function | another implementation is proven `void` | another prints its value, none is proven `void` | neither |
+| --- | --- | --- | --- |
+| a weak candidate | 412 / 0, 187 / 0, 339 / 0 | 32 / 92, 34 / 17, 0 / 10 | 114 / 201, 313 / 121, 375 / 20 |
+| prints its value (set for the caller) | 33 / 0, 10 / 0, 40 / 0 | 16 / 1,483, 0 / 1,055, 0 / 454 | 4 / 100, 10 / 370, 21 / 676 |
+
+So: (1) a slot one of whose implementations is proven `void` (it returns with what `rax` held
+anyway on some path) is `void` in all of them, without exception in 1,021 functions; the ones
+that printed a value are told so (`Demand::slot_void`: their demand is `Unused` unless a direct
+caller reads the register, and the rule for compilers that drop unread results decides, still
+never deleting computation). (2) Otherwise an implementation that prints its value whatever its
+callers do makes the weak candidates of the slot print theirs, when they belong to that slot
+alone: a function folded into the tables of several slots (identical code folding) says nothing
+about any one of them (GZDoom: 22 `void` against 4 for the folded ones). (3) A call site through
+the slot that computes with the result does the same; a site that only returns the result is not
+followed (1 value in 10). Rule 1 applies to MSVC code only (`agree`); on gcc and clang code the
+functions it would change print their value by the family's rule and no truth was measured.
+Only the sites whose receiver's class the first pass knows are attached to a slot.
+
 What remains wrong on the games: `void` functions that leave a value with no other use in `rax`
 (a shift count folded into its instruction, a loop's last value: 55 / 40 / 88 functions in the
 simulation of the rule on GZDoom / OpenRCT2 / OpenTTD), constants (`return 0`-shaped code in
@@ -1018,9 +1044,16 @@ instead of once per block; fixed (output unchanged).
 - A callee's unread parameter position prints `__noarg` even where the caller sets the register
   (`this` reloaded from its home slot before a jump to a method that does not read it): the
   call's snapshot holds only what the callee reads.
-- Weak result candidates of functions reached only through pointers print `void` on Win64
-  (section 5); one answer per virtual slot, from its implementations and its call sites, is not
-  computed.
+- Weak result candidates of functions reached only through pointers print `void` on MSVC code
+  (section 5). A virtual method takes its slot's answer only where another implementation
+  shows one; the call sites count only where the first pass knows the receiver's class (the
+  class flow runs after return demand).
+- A prototype of a recognised library function is not used to complete an "at least these"
+  list (LIBID.md): the passed-on rules above work from the callers alone.
+- "Does not return" is not proven for the C runtime's `abort` and `exit` family (DISCOVERY.md,
+  "noreturn": their bodies return for other arguments), so the code after a call of the
+  program's own fatal-error functions is still printed, and a function that returns from such
+  a path with its callee-saved registers unrestored still writes them.
 
 - Reads are noisy through unknown callees: an indirect call reads every argument register, so a
   function that passes its untouched entry registers to one (mutex hooks, `aSyscall` in SQLite)

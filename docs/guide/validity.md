@@ -54,7 +54,7 @@ one is flagged in its header. They are, with the numbering the headers use:
 | P1 | A callee whose summary is not available at the call (an indirect call, an import without a prototype, a direct callee in the caller's own call cycle) follows the platform ABI: it preserves the callee-saved registers, returns with the stack pointer where the ABI says, reads only argument registers, and what it leaves in the other caller-saved registers is not used. No code reads a status flag it did not set. | hand-written assembly, custom conventions between functions (they show as `__clobbered_*` reads, not as wrong values). The same is assumed of a function with a summary for a callee-saved register that it reloads from its own save slot where the analysis could not follow the slot (its header then says `P1/P8(b) a callee-saved register reloaded from its save slot holds its entry value`): its callers read the register after the call as their own value. A body that returns with anything else in the register (a constant, a computation, a load from elsewhere) is proven to change it, and its callers print the register as an output of the call (`/*out rbx*/`) |
 | P2 | The floating-point control register holds the ABI default at entry (round to nearest, exceptions masked). | code that changes the rounding mode across calls |
 | P3 | The direction flag is clear at entry and at calls. | never in ABI-conforming code |
-| P4 | A call not proven `noreturn` returns to the next instruction with the caller's frame intact. | `longjmp`-like control flow, exceptions unwinding through the caller (the code after the call is then simply not reached) |
+| P4 | A call not proven `noreturn` returns to the next instruction with the caller's frame intact. "Proven" is from the code: every path of the callee ends in a trap, a fail-fast interrupt, a call of a function proven so, or a system function that does not return (by the library's contract: `ExitProcess`, `abort`; and by its argument: `RaiseException` with the noncontinuable flag, `TerminateProcess` of the current process). Code after such a call is not printed. | `longjmp`-like control flow, exceptions unwinding through the caller (the code after the call is then simply not reached); a system that returned from those functions |
 | P5 | Code is not self-modifying; bytes in read-only sections do not change (loads from them are folded to constants). | packed or self-modifying programs, `mprotect` tricks |
 | P6 | Memory accesses through pointers not derived from the stack pointer do not touch the function's private (non-escaped) stack slots. | out-of-bounds writes, stack smashing |
 | P7 | A load whose value is never used may be dropped: the text does not preserve the faults of unused loads. | code that probes memory on purpose |
@@ -104,7 +104,8 @@ doing so (INTERFACE.md and EMIT.md have the details):
 | Guessed argument lists (indirect calls, virtual calls, calls in the caller's own call cycle) | arguments computed for the call | the likely-facts check of every text: a list that leaves such a computation out is taken back to the argument registers |
 | Calls of a callee whose list is incomplete ("at least these") | arguments computed for the call | the callee's parameters only are printed (printing the registers callers merely set made 23 SQLite call sites exact and 342 wrong); a computation left out is the likely-facts check's to catch, as above |
 | Calls of a callee in the caller's own call cycle, printed with that callee's parameters once its summary is known | arguments computed for the call (the call was analysed with every argument register) | the same check: such a call counts as a decision, taken back to every argument register when a register it does not print holds a computation |
-| Passed-on parameters | nothing (they add arguments) | |
+| Passed-on parameters; the register positions a stack argument proves (Win64); a tail call passing the function's parameters; the registers set for a virtual call | nothing (they add arguments; a position that holds what a call left prints `__noarg`) | |
+| One answer per virtual slot (a slot with an implementation proven `void` is `void` in all; a printed value or a call site that computes with the result makes the others print theirs) | the computation of the result | as for return demand: a `void` that would leave a computation chain out is refused |
 | Types, structures, class flow, kind demand, names from strings | nothing: names and types only; every conversion prints exactly | the typed and untyped texts are compiled and run against each other (`fd-pipeline/tests/types.rs`) |
 | A project's asserted signature | an asserted `void` hides the code's result | not prevented: an asserted fact is your statement (the header notes it when the value is proven) |
 
@@ -113,7 +114,10 @@ in the register either way, and a `void` text leaves out no computation. On a pr
 MSVC a function whose exits only leave a callee's result (or a scratch value) in `rax` prints
 `void` unless a caller in the program reads the register after calling it; a function the
 program only reaches through a pointer (a callback, a virtual method) may therefore print `void`
-where its source returns the callee's result. Read the header's `result likely` as "decided by
+where its source returns the callee's result; a virtual method takes the answer of its slot
+where another implementation shows it. On gcc and clang code (every ELF, and a PE built for
+mingw-w64: the header of `fast-decomp info` says which family the image is) such a function
+prints the value unless every caller is known and none reads it. Read the header's `result likely` as "decided by
 that rule", not as "the source says so".
 
 ## What the checks do not cover

@@ -746,7 +746,7 @@ fn call_args(
                         {
                             // Bit 3: still in its own register, never moved (weaker).
                             let untouched_own = func.op(v) == Op::EntryReg && own == reg;
-                            extra_forwards |= (j as u32 + 1 | u32::from(untouched_own) << 3) << (4 * k);
+                            extra_forwards |= ((j as u32 + 1) | (u32::from(untouched_own) << 3)) << (4 * k);
                         }
                         if set_for_call(func, cfg, inst, v, reg, untouched, &s.use_count, &mut s.walk) {
                             set |= 1 << k;

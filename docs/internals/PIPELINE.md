@@ -390,6 +390,17 @@ each project's name table.
 full. Its text is the text a whole run without return demand gives
 (tested for every function of the fixture): demand needs every caller.
 
+**Virtual slots and passed-on parameters in the demand pass.** Two more whole-program facts
+are computed with the demand, from the same records (`DemandRecord`): the passed-on parameters
+(`demand::passed_on_params` with `forwarded_params`, to a fixpoint: INTERFACE.md section 3; a
+function that gains a parameter is processed again, and so are its callers), and one answer per
+virtual slot (`vcalls::slot_families`: every slot of the class model with its implementations
+and, for the call sites whose receiver's class the first pass knows, the use of the result;
+`demand::compute` takes the families as nodes after the functions: INTERFACE.md section 5). The
+class flow runs after return demand, so the sites it alone types do not count. Neither needs
+state of its own in a resident session: both end in the per-function `Demand`
+(`extra_params`, `result`, `slot_void`).
+
 **Return demand** (`demand.rs`, INTERFACE.md section 5). In a run over every function
 (`select: None`, unless `RunOptions::no_demand`), each function records, per direct call and tail
 call, what it does with each of the callee's possible result registers, `rax` and `xmm0`
