@@ -230,6 +230,7 @@ $ fast-decomp decompile small/m-gcc-O2 --function list_sum
  *   signature: i32@rax list_sum(i64 a0@rdi)  [parameters proven; result likely]
  *   summary: reads {rdi}; writes {rax}; preserves {rcx, rdx, rsi, r8, r9, r10, r11, xmm0, ...}
  * body: C (types and helpers: fd_prelude.h)
+ * structure group: struct s_14d0_0 (likely: the first parameter of 2 functions, structs.tsv)
  */
 struct s_14d0_0 { /* likely: the fields this function accesses */
     uint32_t f0x0_32;
@@ -381,7 +382,8 @@ written) with `--exact` or on images of at most 25,000 functions, else local, sa
   uses, docs/internals/TYPES.md); when every function is exported (no `--name`), also the data index
   ([DATA.md](../internals/DATA.md)): `strings.tsv`, `globals.tsv`, `xrefs.tsv`, `vtables.tsv` and
   `globals.h`, and the class model ([CLASSES.md](../internals/CLASSES.md)): `classes.tsv` and `methods.tsv`
-  (below). With a project, `types.h` starts with the project's types (byte-exact, PROJECT.md
+  (below); and `structs.tsv`, the groups of functions that share the structure of their first
+  parameter (below; not written when there is no group). With a project, `types.h` starts with the project's types (byte-exact, PROJECT.md
   section 9), `index.tsv`'s `source` is `user` for the project's names, `globals.h` shows the
   project's types and comments of globals. Exporting into an earlier export
   replaces its `functions/` tree; a non-empty directory without `index.tsv` is refused.
@@ -394,7 +396,7 @@ A summary line goes to standard error:
 <!-- output-corpus: fast-decomp export "$FD_CORPUS/bin/sqlite-gcc-O2" --out sqlite-export 2>&1 -->
 ```
 $ fast-decomp export bin/sqlite-gcc-O2 --out sqlite-export
-fast-decomp: 1646 functions in ... s (... functions/s), 11655748 bytes written, peak RSS ... MB; 0 internal errors, 0 verify failures, 0 size cut-offs, 1 with likely facts withdrawn
+fast-decomp: 1646 functions in ... s (... functions/s), 11820883 bytes written, peak RSS ... MB; 0 internal errors, 0 verify failures, 0 size cut-offs, 1 with likely facts withdrawn
 ```
 
 The files are byte-identical for any `--jobs`.
@@ -414,6 +416,7 @@ C-escaped and quoted (`"…"`, `u"…"` for UTF-16); a field never holds a tab o
 | `xrefs.tsv` | `function` (address), `name`, `address` (what it uses or calls), `kind` (as `access`, plus `call` and `tail` from discovery's call graph and from calls a fold made direct, `vcall` for a virtual call through a slot of a known class: the address is the class's vtable, the target `Control::vf35`, CLASSES.md section 15; a virtual call with a proven receiver is a `call` of its target), `widths`, `target` (the function, the quoted string, the vtable's class, the global's name, `name+0x…` inside an object, else `-`) |
 | `vtables.tsv` | `table` (address point), `class` (demangled: `Rect`, `Godot::Node`, `Widget`; else as written; `-` when unknown), `evidence` (`symbol`, `rtti`, `msvc`, `layout`, `stored`, comma-joined), `slot`, `function` (address; `-` for a pure-virtual import), `name` (the function's short demangled name, `Rect::area`), `installers` (functions storing the table into an object), `class_raw` (`4Rect`, `N5Godot4NodeE`, `.?AVWidget@@`), `c_name` (`vtable_Rect`), `class_id` (the class of `classes.tsv` the table belongs to; `-` for a table the class model leaves out: a construction vtable, a duplicate, the continuation of a table split by null slots) |
 | `classes.tsv` | one line per class, by id: `id`, `name` (demangled; `class_<hex of the primary vtable>` without one), `name_source` (`rtti`, `symbol`: a `_ZTV` symbol, `address`), `hierarchy` (`rtti`: the RTTI lists the bases; `likely`: inferred; `unknown`), `bases` (`id@0xoffset`, `virtual id@?` for a virtual base at a run-time offset, `(likely:evidence)` after an inferred one: `store-order`, `structor-call`, `shape`, `subobject`), `tables` (`address@0xsubobject offset`), `slots` (of the primary table), `size` (bytes, `likely`; `-`), `constructors`, `destructors` (C names of the candidates, all `likely`), `abstract` (`yes`: a slot is pure or null), `raw` (the RTTI or `_ZTV` name), `c_name` (the class's identifier) |
+| `structs.tsv` | one line per function of a group of at least two functions whose first parameter is one recovered structure ([TYPES.md](../internals/TYPES.md) section 3b; all `likely`), by group, then address: `group` (`struct s_<hex>_<n>`: the group's name, a name `types.h` declares), `structure` (the merged structure of `types.h` the group's structures are part of; several groups can share one), `functions` (the group's size), `address`, `name` (the function's C name), `member_by` (`parameter`: the function's own first parameter has the structure; `callers`: it has none, and every object its callers pass there is of this group), `role` (`constructor-like`: the function only stores to the structure, to at least two fields, and returns it: a constructor, an `init` function, or a function returning the structure by value; else `-`). `grep -P '^struct s_1400e4cc0_0\t' structs.tsv` lists the functions that work on one type. A separate file because a group is no property of a function's text: `index.tsv` keeps one line per function with what its file holds. |
 | `methods.tsv` | one line per slot of every class table, by class, table, slot: `class_id`, `class`, `table` (address point), `offset` (subobject), `slot`, `function` (address; `-` for a pure-virtual import or a null slot), `name` (its C name), `owner` (class id of the most-base class with the same function in that slot; `-` for pure slots, thunks and unknown ones), `kind` (`introduced`, `override`, `inherited`, `pure`, `destructor`, `deleting-destructor`, `thunk-0x10` with the adjustment it adds to `this`, `unknown`), `status` (`rtti` or `likely`), `folded` (`yes`: one body in the slots of unrelated classes, owner ambiguous), `target` (a thunk's target, C name; `-`) |
 
 `globals.h` declares every global as the C text uses it: `extern [const] uint32_t name;` by access

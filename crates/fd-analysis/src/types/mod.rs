@@ -225,6 +225,34 @@ pub struct Link {
 
 pub const RESULT_SLOT: u8 = 0xff;
 
+/// The function stores to at least two fields of its first parameter's structure and reads
+/// none of them.
+pub const FIRST_WRITE_ONLY: u8 = 1;
+/// The function's result has the structure of its first parameter (it returns the object).
+pub const FIRST_RETURNED: u8 = 2;
+
+/// The object a function passes as the first argument of a direct call, named so that the
+/// whole-program pass can tell when two callees receive the same object (TYPES.md section 3b).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord, Hash)]
+pub enum ObjectKey {
+    /// The object at this offset from the entry stack pointer in the function's own frame.
+    Frame(i32),
+    /// The object at `offset` (not 0) inside the structure `tag`.
+    Member { tag: Tag, offset: u32 },
+    /// The object at this address of the image.
+    Global(Va),
+    /// What a pointer with the structure `tag` points to (recorded where the callee's own
+    /// parameter has no structure, or its facts were not known).
+    Struct(Tag),
+}
+
+/// `key` is passed as the first argument of a direct call of the function at `callee`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord)]
+pub struct ObjectPass {
+    pub key: ObjectKey,
+    pub callee: Va,
+}
+
 /// Counters of one function.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct TypeStats {
@@ -327,6 +355,11 @@ pub struct Types {
     /// structures); the first is the one it prints.
     pub merges: Vec<(Tag, Tag)>,
     pub links: Vec<Link>,
+    /// The objects passed as first arguments of direct calls, sorted.
+    pub passes: Vec<ObjectPass>,
+    /// What the function does with the structure of its first parameter ([`FIRST_WRITE_ONLY`],
+    /// [`FIRST_RETURNED`]).
+    pub first_role: u8,
     /// Per direct call: the kinds of what the function passes and of how it uses the result,
     /// for the callee's kind demand (TYPES.md section 3a).
     pub calls: Vec<CallKinds>,
@@ -621,6 +654,8 @@ impl Types {
         self.arrays.clear();
         self.merges.clear();
         self.links.clear();
+        self.passes.clear();
+        self.first_role = 0;
         self.calls.clear();
         self.vcalls.clear();
         self.this_reg = None;

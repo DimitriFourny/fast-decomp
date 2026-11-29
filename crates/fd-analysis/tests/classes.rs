@@ -192,7 +192,7 @@ fn the_merge_never_makes_two_classes_one() {
         views: vec![(Tag::class(0), 1), (local, 1)],
         fields: vec![field(8), field(8)],
         merges: vec![(Tag::class(0), Tag::class(1)), (local, Tag::class(1))],
-        links: vec![],
+        ..TypeRecord::default()
     };
     let b = TypeRecord { views: vec![(Tag::class(1), 1)], fields: vec![field(8)], ..TypeRecord::default() };
     let table = unify([&a, &b], |_| None);
@@ -274,7 +274,7 @@ fn the_merge_keeps_structures_reaching_beyond_a_class_apart() {
         views: vec![(Tag::class(0), 1), (inside, 1), (beyond, 2)],
         fields: vec![field(8), field(8), field(8), field(64)],
         merges: vec![(inside, Tag::class(0)), (beyond, Tag::class(0))],
-        links: vec![],
+        ..TypeRecord::default()
     };
     // Known size 16: the structure with a field at 64 stays its own.
     let sized = fd_analysis::types::unify::unify_classes([&record], |_| None, |_| Some(16));

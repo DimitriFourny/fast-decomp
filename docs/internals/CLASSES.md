@@ -1328,13 +1328,81 @@ GZDoom 1,298 / 2,530 → 1,297 / 2,531, OpenRCT2 626 / 13,222: unchanged by the 
 method attributed by the flow had its parameter's class from the flow before; the rule names
 it). What blocks the rest is section 18b's list.
 
+## 18d. Plain classes against the PDBs: structures and groups
+
+`FD_CORPUS=… python3 scripts/bench/msvc_classes.py NAME --export DIR [--identity-only]`,
+sections `identity` (from the texts: the structure each first parameter prints, through the
+aliases of `types.h`) and `plain` (from the `structure group:` header lines of
+[TYPES.md](TYPES.md) section 3b). The PDB's plain classes with at least three printed
+non-static member functions: 1,135 (OpenTTD), 211 (GZDoom), 115 (OpenRCT2), with 9,946 /
+2,407 / 1,537 functions. A structure or group is **mixed** when the functions with a known
+prototype in it do not share one object type: a member function's class, else the type its
+first parameter (or hidden result slot) points to; two types share one when one type is in
+both their closures over bases with data and members at offset 0. A function at an address
+with several names (identical-code folding) has no known type, and a function of a class
+without data that the group's leading type has as a base (its allocator, its comparator) counts
+as working on that object.
+
+**The identity on `main`** (e5af3e1 and 44a988b alike, before this section's rules):
+
+| | OpenTTD | GZDoom | OpenRCT2 |
+| --- | ---: | ---: | ---: |
+| member functions whose first parameter prints a structure / none | 3,697 / 6,249 | 1,936 / 471 | 699 / 838 |
+| classes whose functions fall into 0 / 1 / 2 / 3–5 / 6–10 / more structures | 650 / 59 / 57 / 214 / 109 / 46 | 15 / 27 / 53 / 77 / 30 / 9 | 21 / 18 / 32 / 34 / 6 / 4 |
+| classes by the largest structure's share of their functions: none / below 25 % / 25–50 % / 50–75 % / more | 650 / 197 / 232 / 51 / 5 | 15 / 33 / 79 / 44 / 40 | 21 / 13 / 38 / 22 / 21 |
+| functions in a structure with at least two other functions of their class | 706 (7.1 %) | 1,070 (44.5 %) | 430 (28.0 %) |
+| structures that are the first parameter of at least three functions (with a known type) | 727 (726) | 265 (221) | 352 (349) |
+| of them mixed | 12 (1.65 %) | 18 (8.14 %) | 19 (5.44 %) |
+
+So the merge was both too fragmented (a class's functions in 3 to 10 structures) and, on the
+two builds linked with identical-code folding, mixed. Why 6,249 functions of OpenTTD have no
+structure at all (read off their texts): 3,080 do not use the first parameter (stateless
+classes: `DefSQClass<…>`, fmt's checkers, lambdas; the PDB also gives every `<lambda_N>` of
+the program one class name), about 870 use it as a number (lambda invokers), about 1,980 read
+one word at offset 0 or pass the pointer on.
+
+**With the groups** (member and global objects, groups by parameter-to-parameter merges,
+functions by their callers' objects):
+
+| | OpenTTD | GZDoom | OpenRCT2 |
+| --- | ---: | ---: | ---: |
+| functions in a group with at least two other functions of their class (target 40 %) | 831 (8.4 %) | 1,342 (55.8 %) | 473 (30.8 %) |
+| classes with one group / two / more / none | 162 / 43 / 15 / 915 | 126 / 24 / 15 / 46 | 52 / 18 / 6 / 39 |
+| classes with at least half / three quarters of their functions in one group | 71 / 19 | 120 / 83 | 54 / 28 |
+| groups of at least three functions (with a known type) | 724 (724) | 295 (243) | 407 (402) |
+| all groups (of at least two functions): groups, functions, of them by their callers | 1,037, 7,857, 362 | 597, 4,037, 290 | 715, 9,383, 343 |
+| mixed (target at most 3 %) | 28 (3.87 %) | 17 (7.0 %) | 25 (6.22 %) |
+| mixed, with a function that folding shares between several names | 2 | 13 | 18 |
+| mixed, the types are instances of one template only | 3 | 7 | 7 |
+| mixed, neither | 23 (3.2 %) | 4 (1.6 %) | 7 (1.7 %) |
+| structures of the texts, mixed (the merge itself, as in the first table) | 16 of 693 (2.31 %) | 20 of 233 (8.58 %) | 23 of 368 (6.25 %) |
+
+**Reading.** The 40 % target is reached on GZDoom only. On OpenTTD 63 % of the functions
+counted have nothing a structure could come from (above), and of the 3,697 with one, most are
+the only function of their structure: their objects are elements of containers and call
+results, which connect nothing here. The purity target is missed by the strict count on all
+three; on GZDoom and OpenRCT2 most mixed groups hold code the linker folded for several
+classes (`TMap<K,V>::SetNodeVector` is one body for every instance, `ZBUFFv05`/`v06`/`v07`,
+the GL and GLES `FShaderManager`): such a group is what the image has. What else mixes:
+instances of one template that share a helper (`std::vector<A>`, `std::shared_ptr<A>` through
+`_Ref_count_base`), a wrapper and what it wraps at offset 0 behind a cast (`std::exception_ptr`
+and `std::shared_ptr<_EXCEPTION_RECORD>`, `std::mutex` and `_Mtx_internal_imp_t`), one stray
+function in a large group (`AActor` 315 functions and one of `FLevelLocals`). On OpenTTD 12
+of the 28 are groups of a container with a function of its allocator or comparator that the
+measure could not relate (by their callers' objects: the empty class is at the container's
+address), found by name; the functions grouped by their callers are where OpenTTD's groups are
+less pure than its structures. The merge of
+member and global objects without a common field made the structures of the texts slightly
+less pure than on `main` (1.65 → 2.31 %, 8.14 → 8.58 %, 5.44 → 6.25 %).
+
 ## 19. Limits
 
 - A non-virtual method is attributed only when every caller is known, passes one class, and
   the function uses what a base does not have (section 14b); a free function taking the class
   as its first parameter is attributed too (it looks the same). Plain classes (no vtable)
   have no name and no methods: 76 to 85 % of the member functions in no class (section 18c).
-  Grouping the functions of plain classes by the structures they share is not done.
+  Their functions are grouped by the structure of their first parameter (TYPES.md section
+  3b; section 18d: 8 %, 56 % and 31 % of them in a group of at least three of their class).
 - A variable of several classes is their common base only through primary bases; its fields
   print by offset when the function has no view of the base. A variable of a class and of a
   value with no structure at all keeps the class (only values with a structure are joined).

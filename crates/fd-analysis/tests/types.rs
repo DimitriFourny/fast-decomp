@@ -11,8 +11,8 @@ use fd_analysis::interface::{
 use fd_analysis::stack::StackContext;
 use fd_analysis::types::unify::{TypeRecord, unify};
 use fd_analysis::types::{
-    CType, Kind, ProtoTypes, Record, RecordField, Records, Tag, TypeContext, TypeFacts, TypeShape, Types,
-    ValueType,
+    CType, Kind, ObjectKey, ObjectPass, ProtoTypes, Record, RecordField, Records, Tag, TypeContext,
+    TypeFacts, TypeShape, Types, ValueType,
 };
 use fd_analysis::{AnalysisScratch, Context, Facts, analyze};
 use fd_ir::{Inst, RegId, RegSet, Va, verify};
@@ -971,4 +971,94 @@ fn kind_demand_makes_likely_pointers() {
     assert_eq!((result.kind, result.evidence), (Kind::Ptr, Evidence::Likely));
     // rsi (slot 1) is no parameter of the function (unread): nothing to type.
     assert_eq!(facts.types.params.len(), 1);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Objects passed as first arguments, groups (TYPES.md section 3b).
+
+fn shape_with(tag: Tag) -> TypeShape {
+    let mut shape = TypeShape::default();
+    shape.tags[0] = tag;
+    shape
+}
+
+fn pass(key: ObjectKey, callee: u64) -> ObjectPass {
+    ObjectPass { key, callee: Va(callee) }
+}
+
+/// Two callees that receive one member object (or one global object) as their first argument
+/// are one structure and one group, with no field in common; a third callee without a
+/// structure of its own is in the group by its callers; two callees of one frame slot are not
+/// merged (a slot holds different objects over time).
+#[test]
+fn callees_of_one_object_are_one_structure() {
+    let owner = t(0x9000, 0);
+    let (f, h, m) = (t(0x1000, 0), t(0x2000, 0), t(0x3000, 0));
+    let int = |offset| (offset, 64, Kind::Int, Tag::NONE);
+    let member = ObjectKey::Member { tag: owner, offset: 24 };
+    let mut caller = record(&[(owner, &[int(0), int(8)])], &[]);
+    caller.passes = vec![pass(member, 0x1000), pass(member, 0x2000), pass(member, 0x4000)];
+    let mut other = record(&[], &[]);
+    other.passes = vec![pass(ObjectKey::Frame(-48), 0x1000), pass(ObjectKey::Frame(-48), 0x3000)];
+    let records = [
+        caller,
+        other,
+        record(&[(f, &[int(0)])], &[]),
+        record(&[(h, &[int(8)])], &[]),
+        record(&[(m, &[int(0), int(16)])], &[]),
+    ];
+    let shape_of = |va: Va| match va.0 {
+        0x1000 => Some(shape_with(f)),
+        0x2000 => Some(shape_with(h)),
+        0x3000 => Some(shape_with(m)),
+        0x4000 => Some(TypeShape::default()),
+        _ => None,
+    };
+    let table = unify(&records, shape_of);
+    let merged = table.structs.iter().find(|s| s.tag == f).unwrap();
+    assert_eq!(table.struct_aliases(merged), &[h], "f and h receive one member object");
+    assert_eq!(table.group(h), f);
+    assert_eq!(table.group(m), m, "one frame slot: not merged");
+    assert_eq!(table.by_callers, vec![(Va(0x4000), f)]);
+    assert_eq!(table.stats.object_pairs, 1);
+
+    // One global object; and a function that receives objects of two groups is in none.
+    let mut globals = record(&[], &[]);
+    globals.passes = vec![
+        pass(ObjectKey::Global(Va(0x8000)), 0x1000),
+        pass(ObjectKey::Global(Va(0x8000)), 0x3000),
+        pass(ObjectKey::Struct(f), 0x4000),
+        pass(ObjectKey::Struct(h), 0x4000),
+    ];
+    let records = [
+        globals,
+        record(&[(f, &[int(0)])], &[]),
+        record(&[(h, &[int(8)])], &[]),
+        record(&[(m, &[int(16)])], &[]),
+    ];
+    let table = unify(&records, shape_of);
+    assert_eq!(table.group(m), f, "f and m receive one global object");
+    assert_eq!(table.group(h), h);
+    assert!(table.by_callers.is_empty(), "0x4000 receives two structures");
+}
+
+/// A merge through the structure of a local value makes one layout but no group: only
+/// structures of parameters name an object type directly.
+#[test]
+fn a_local_value_joins_layouts_not_groups() {
+    let (f, h, local) = (t(0x1000, 0), t(0x2000, 0), t(0x5000, 32));
+    let int = |offset| (offset, 64, Kind::Int, Tag::NONE);
+    let records = [
+        record(&[(f, &[int(0)])], &[]),
+        record(&[(h, &[int(0)])], &[]),
+        record(&[(local, &[int(0)])], &[(local, f), (local, h)]),
+    ];
+    let table = unify(&records, |_| None);
+    let merged = table.structs.iter().find(|s| s.tag == f).unwrap();
+    assert_eq!(table.struct_aliases(merged), &[h, local]);
+    assert_eq!((table.group(h), table.group(local)), (h, local));
+    // Passed on from parameter to parameter: one group.
+    let records = [record(&[(f, &[int(0)])], &[]), record(&[(h, &[int(0)])], &[(h, f)])];
+    let table = unify(&records, |_| None);
+    assert_eq!(table.group(h), f);
 }

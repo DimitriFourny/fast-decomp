@@ -99,6 +99,22 @@ pub trait Sink: Sync {
         Ok(())
     }
 
+    /// [`annotate`](Self::annotate) for several functions at once (a sink may write them in
+    /// parallel on the session's thread pool).
+    fn annotate_all(&mut self, session: &Session, items: &[(&Entry<'_>, &str)]) -> io::Result<()> {
+        for (entry, lines) in items {
+            self.annotate(session, entry, lines)?;
+        }
+        Ok(())
+    }
+
+    /// The index of the groups of functions that share the structure of their first parameter
+    /// (`structs.tsv`, TYPES.md section 3b), once, before [`finish`](Self::finish); not called
+    /// when there is no group.
+    fn structures(&mut self, _session: &Session, _index: &str) -> io::Result<()> {
+        Ok(())
+    }
+
     /// Called once after the run, with every delivered function in address order and the
     /// diagnostics of the run (per function, in address order). Returns the bytes written.
     fn finish(
@@ -256,6 +272,7 @@ pub const PRELUDE_FILE: &str = "fd_prelude.h";
 
 /// The header of a directory export that declares the image's structures (TYPES.md).
 pub const TYPES_FILE: &str = "types.h";
+pub const STRUCTS_FILE: &str = "structs.tsv";
 
 /// The header that declares the globals the texts name (DATA.md); a single-file export
 /// includes it.
@@ -327,10 +344,27 @@ impl Sink for DirSink {
     }
 
     fn annotate(&mut self, _: &Session, entry: &Entry<'_>, lines: &str) -> io::Result<()> {
-        let path = self.root.join(function_file(entry.entry, entry.c_name()));
-        let text = fs::read_to_string(&path)?;
-        fs::write(&path, with_header_lines(&text, lines))?;
+        add_header_lines(&self.root.join(function_file(entry.entry, entry.c_name())), lines)?;
         self.bytes.fetch_add(lines.len() as u64, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn annotate_all(&mut self, session: &Session, items: &[(&Entry<'_>, &str)]) -> io::Result<()> {
+        use rayon::prelude::*;
+        let root = &self.root;
+        session.pool().install(|| {
+            items.par_iter().try_for_each(|(entry, lines)| {
+                add_header_lines(&root.join(function_file(entry.entry, entry.c_name())), lines)
+            })
+        })?;
+        let bytes: usize = items.iter().map(|(_, lines)| lines.len()).sum();
+        self.bytes.fetch_add(bytes as u64, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn structures(&mut self, _: &Session, index: &str) -> io::Result<()> {
+        fs::write(self.root.join(STRUCTS_FILE), index)?;
+        self.bytes.fetch_add(index.len() as u64, Ordering::Relaxed);
         Ok(())
     }
 
@@ -596,6 +630,21 @@ pub fn looks_like_export(path: &Path) -> bool {
 
 /// `text` with `lines` inserted at the end of its header comment (before its closing line).
 /// `text` with `lines` added at the end of its header comment (before its ` */`).
+/// [`with_header_lines`] on a file, in place: the text only grows, so the file is written from
+/// the place of the new lines on, without truncating it (half the cost of writing it anew,
+/// which is what annotating tens of thousands of files is made of).
+fn add_header_lines(path: &Path, lines: &str) -> io::Result<()> {
+    let mut file = fs::OpenOptions::new().read(true).write(true).open(path)?;
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    let Some(at) = text.find("\n */\n") else { return Ok(()) };
+    let mut tail = String::with_capacity(lines.len() + text.len() - at);
+    tail.push_str(lines);
+    tail.push_str(&text[at + 1..]);
+    file.seek(SeekFrom::Start(at as u64 + 1))?;
+    file.write_all(tail.as_bytes())
+}
+
 pub fn with_header_lines(text: &str, lines: &str) -> String {
     match text.find("\n */\n") {
         Some(at) => {
