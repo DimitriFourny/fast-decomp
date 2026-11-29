@@ -211,7 +211,7 @@ fn a_method_returning_its_hidden_result_has_this_in_the_second_argument() {
           v0:64 = entryreg rdi
           v1:64 = entryreg rsi
           v2:64 = entryreg rsp
-          v3:64 = const 24
+          v3:64 = const 8
           v4:64 = add v1, v3
           v5:64 = load v4
           store v0, v5
@@ -222,7 +222,71 @@ fn a_method_returning_its_hidden_result_has_this_in_the_second_argument() {
     let t = run_abi(body, Some(0), true);
     assert_eq!(t.this_reg, Some(fd_x86::regs::RSI));
     let class = t.views.iter().find(|v| v.tag == Tag::class(0)).expect("the class view");
-    assert_eq!(t.view_fields(class).iter().map(|f| f.offset).collect::<Vec<_>>(), [24]);
+    assert_eq!(t.view_fields(class).iter().map(|f| f.offset).collect::<Vec<_>>(), [8]);
     // MSVC passes `this` first.
     assert_eq!(run_abi(body, Some(0), false).this_reg, Some(fd_x86::regs::RDI));
+}
+
+/// A class's layout ends at its known size (CLASSES.md section 13): what a method reads beyond
+/// it through `this` is no field of the class (the object is of a derived class there).
+#[test]
+fn a_class_view_has_no_field_beyond_the_known_size() {
+    // Class 0 is 16 bytes.
+    let body = "
+        b0:
+          v0:64 = entryreg rdi
+          v1:64 = entryreg rsp
+          v2:64 = const 8
+          v3:64 = add v0, v2
+          v4:64 = load v3
+          v5:64 = const 24
+          v6:64 = add v0, v5
+          v7:64 = load v6
+          v8:64 = add v4, v7
+          v9:64 = const 8
+          v10:64 = add v1, v9
+          return [rax=v8, rsp=v10]
+        ";
+    let t = run(body, Some(0));
+    let class = t.views.iter().find(|v| v.tag == Tag::class(0)).expect("the class view");
+    assert_eq!(t.view_fields(class).iter().map(|f| f.offset).collect::<Vec<_>>(), [8]);
+    // A class of unknown size (class 2) keeps what the method shows.
+    let t = run(body, Some(2));
+    let class = t.views.iter().find(|v| v.tag == Tag::class(2)).expect("the class view");
+    assert_eq!(t.view_fields(class).iter().map(|f| f.offset).collect::<Vec<_>>(), [8, 24]);
+}
+
+/// A structure that reaches beyond a class's layout does not join the class's component
+/// (TYPES.md section 3): its known size, or for a class of unknown size the end of its own
+/// views' fields.
+#[test]
+fn the_merge_keeps_structures_reaching_beyond_a_class_apart() {
+    let field = |offset| fd_analysis::types::unify::RecordedField {
+        offset,
+        bits: 64,
+        kind: Kind::Int,
+        pointee: Tag::NONE,
+        name: None,
+    };
+    let inside = Tag::new(fd_ir::Va(0x5000), 0).unwrap();
+    let beyond = Tag::new(fd_ir::Va(0x6000), 0).unwrap();
+    let record = TypeRecord {
+        views: vec![(Tag::class(0), 1), (inside, 1), (beyond, 2)],
+        fields: vec![field(8), field(8), field(8), field(64)],
+        merges: vec![(inside, Tag::class(0)), (beyond, Tag::class(0))],
+        links: vec![],
+    };
+    // Known size 16: the structure with a field at 64 stays its own.
+    let sized = fd_analysis::types::unify::unify_classes([&record], |_| None, |_| Some(16));
+    let class = sized.structs.iter().find(|s| s.tag == Tag::class(0)).expect("the class");
+    assert_eq!(sized.struct_aliases(class), [inside]);
+    assert!(sized.structs.iter().any(|s| s.tag == beyond));
+    // Unknown size: the class's own fields end at 16.
+    let unsized_ = unify([&record], |_| None);
+    let class = unsized_.structs.iter().find(|s| s.tag == Tag::class(0)).expect("the class");
+    assert_eq!(unsized_.struct_aliases(class), [inside]);
+    // A known size of 72 holds both.
+    let large = fd_analysis::types::unify::unify_classes([&record], |_| None, |_| Some(72));
+    let class = large.structs.iter().find(|s| s.tag == Tag::class(0)).expect("the class");
+    assert_eq!(large.struct_aliases(class).len(), 2);
 }
