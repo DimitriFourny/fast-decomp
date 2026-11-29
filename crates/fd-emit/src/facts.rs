@@ -147,7 +147,9 @@ pub struct CallFact<'a> {
     /// Argument registers of which the callee reads only the low bits: (register, bits), bits
     /// 8, 16 or 32. Such an argument prints as the low part of its value when that is simpler
     /// (`f(1)` for a `mov dl, 1` whose upper bits are what an earlier call left in `rdx`). That
-    /// the callee reads no more is the analysis' claim (a sound summary width).
+    /// the callee reads no more is the analysis' claim (a sound summary width). Bits 0: a
+    /// position of the callee's list it does not read, lifted only for the text (its value, or
+    /// `__noarg`, is shown; the likely-facts check counts it as no argument).
     pub narrow: &'a [(RegId, u16)],
     /// The same for registers of which the callee likely reads no more (its presented
     /// parameter's width, or the low part a likely list's call site wrote): printed alike, a
@@ -176,6 +178,13 @@ pub struct UnsetArg {
     /// Its position in the printed argument list (counting the `args` before it).
     pub position: u32,
     pub loc: ParamLoc,
+    /// A stack position the callee does not read (printed `__noarg`, as every register
+    /// position here); otherwise a stack argument prints `__unset(stack_..)`.
+    pub noarg: bool,
+    /// A stack argument that is the content of a frame slot at the call (entry offset, bytes):
+    /// printed as that slot's variable (a local, or the function's own stack parameter) rather
+    /// than `__unset(..)`.
+    pub slot: Option<(i64, u32)>,
 }
 
 /// A type and a name for the variable that holds a value.

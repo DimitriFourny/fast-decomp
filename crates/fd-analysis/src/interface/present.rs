@@ -16,6 +16,9 @@ use crate::stack::{Area, Base, FrameInfo, MemoryReason, SlotKind};
 
 #[derive(Default)]
 pub(crate) struct PresentScratch {
+    /// Stack slots (bit `k`: the slot `k` after the register positions) of the function's own
+    /// incoming arguments that a tail call hands on unchanged to a callee that reads them.
+    handed_stack: u32,
     /// Per block: registers that may still hold their entry value at the block's start (no call
     /// or unknown effect has written or clobbered them on some path from the entry).
     untouched: Vec<RegSet>,
@@ -206,10 +209,13 @@ pub(crate) fn present(
         returned_values(func, cfg, &[reg], &mut s.returned, &mut s.walk);
     }
     call_results(func, abi, ctx, out, marks, &s.direct, own.candidate.map(|reg| (reg, &s.returned[..])));
+    s.handed_stack = handed_stack(abi, out);
     params(func, cfg, abi, ctx, frame, out, marks, forwarded_params, RegSet::EMPTY, summary.reads, s);
+    unread_values_from_parameters(func, abi, out);
     tail_calls_pass_parameters(func, abi, out);
     self_calls(func, abi, frame, &s.call_index, out);
     summary.params = shape_of(abi, out);
+    summary.params.stack_unread = stack_unread(abi, frame, summary.params.stack_slots) & !s.handed_stack;
     // The callers see a weak candidate as the value it may be: one that reads the register
     // prints the call's result, and return demand then prints the value here.
     summary.result = out.result.candidate.unwrap_or(out.result.shape);
@@ -282,6 +288,8 @@ fn tail_calls_pass_parameters(func: &Function, abi: &AbiDesc, out: &mut Interfac
                     value,
                     store: None,
                     store_removable: false,
+                    unread: false,
+                    slot: None,
                     name: None,
                     bits: 0,
                     likely_bits: 0,
@@ -329,6 +337,8 @@ fn self_calls(
                     value: snapshot_value(func, call.call, reg),
                     store: None,
                     store_removable: false,
+                    unread: false,
+                    slot: None,
                     name: param.name,
                     bits: 0,
                     // The parameter's presented width, as for a callee with a summary.
@@ -339,7 +349,9 @@ fn self_calls(
                     },
                 },
                 Loc::Stack(off) => {
-                    let position = call_frame.and_then(|f| f.sp).map(|sp| sp + off - rab);
+                    let position = call_frame
+                        .and_then(|f| if f.relative { Some(0) } else { f.sp })
+                        .map(|sp| sp + off - rab);
                     let found = call_frame
                         .and_then(|f| frame.call_args(f).iter().find(|a| Some(a.offset) == position));
                     Arg {
@@ -347,6 +359,8 @@ fn self_calls(
                         value: found.map(|a| a.value),
                         store: found.map(|a| a.store),
                         store_removable: found.is_some_and(|a| store_removable(frame, a.offset)),
+                        unread: false,
+                        slot: None,
                         name: param.name,
                         bits: 0,
                         likely_bits: 0,
@@ -698,6 +712,8 @@ fn call_args(
             value,
             store: None,
             store_removable: false,
+            unread: false,
+            slot: None,
             name,
             bits,
             likely_bits,
@@ -726,7 +742,24 @@ fn call_args(
                 let k = s.order[i];
                 let Some(reg) = ParamShape::slot_reg(abi, k) else { continue };
                 reg_arg(reg, None, out);
-                if shape.likely & (1 << k) == 0 {
+                if !sum.reads.contains(reg) {
+                    // A position the callee does not read (lifted for this): what the call
+                    // sets there for it (a value made for the call, a constant set again, the
+                    // function's own argument reloaded, the address of a frame object), else
+                    // nothing (`__noarg`).
+                    let set = snapshot_value(func, inst, reg).is_some_and(|v| {
+                        !is_clobber_of(func, v, reg)
+                            && (caller_sets(func, cfg, inst, v, reg, untouched, &s.use_count, &mut s.walk)
+                                || set_after_change(func, cfg, inst, v, reg, untouched, &mut s.walk)
+                                || frame_address(func, abi.sp, v))
+                    });
+                    if let Some(arg) = out.args.last_mut() {
+                        arg.unread = true;
+                        if !set {
+                            arg.value = None;
+                        }
+                    }
+                } else if shape.likely & (1 << k) == 0 {
                     semantic.insert(reg);
                 } else {
                     match snapshot_value(func, inst, reg) {
@@ -795,6 +828,39 @@ fn call_args(
             for k in 0..u32::from(shape.stack_slots) {
                 let off = rab + i64::from(abi.shadow_space) + 8 * i64::from(k);
                 stack_arg(off, None, out);
+                mark_unread(&shape, k, out);
+            }
+            // Win64: after a list that reaches the stack, the stack arguments the call prepares
+            // beyond it, in order and without a gap, each a store nothing else can read
+            // (`StackArg::only_argument`): the callee hands its own incoming arguments on, or
+            // does not read the last ones (measured against the PDB prototypes, INTERFACE.md
+            // section 3). Not after a list of registers only: a slot at the first stack
+            // position that only the compiler's runtime reads (MSVC's exception-handling state)
+            // is no argument, and nothing tells the two apart.
+            if abi.args_share_positions
+                && !shape.variadic
+                && shape.stack_slots > 0
+                && let Some(cf) = call_frame.filter(|c| !c.relative)
+                && let Some(sp) = cf.sp
+            {
+                let start = sp + i64::from(abi.shadow_space);
+                let mut k = i64::from(shape.stack_slots);
+                let args = frame.call_args(cf);
+                while let Some(a) = args.iter().find(|a| a.offset == start + 8 * k && a.only_argument) {
+                    evidence = Evidence::Likely;
+                    out.args.push(Arg {
+                        loc: Loc::Stack(a.offset - sp + rab),
+                        value: Some(a.value),
+                        store: Some(a.store),
+                        store_removable: store_removable(frame, a.offset),
+                        unread: false,
+                        slot: None,
+                        name: None,
+                        bits: 0,
+                        likely_bits: 0,
+                    });
+                    k += 1;
+                }
             }
             // Registers the callee reads that are not parameters (`al` of a variadic callee, a
             // static chain): their values matter.
@@ -1035,6 +1101,8 @@ fn presented_args(
             value,
             store: None,
             store_removable: false,
+            unread: false,
+            slot: None,
             name: None,
             bits: 0,
             likely_bits: prepared_width(abi, reg, value.and_then(|v| prepared_low_bits(func, v))),
@@ -1065,6 +1133,19 @@ fn presented_args(
     for k in 0..u32::from(shape.stack_slots) {
         let off = i64::from(abi.return_address_bytes) + i64::from(abi.shadow_space) + 8 * i64::from(k);
         push_stack_arg(abi, frame, call_frame, false, off, None, out);
+        mark_unread(&shape, k, out);
+    }
+}
+
+/// Marks the stack argument just pushed for slot `k` of `shape` as a slot the callee does not
+/// read: without a store of the call there, it passes nothing (`__noarg`), as a register
+/// position the callee does not read.
+fn mark_unread(shape: &ParamShape, k: u32, out: &mut Interface) {
+    if k < 32
+        && shape.stack_unread & (1 << k) != 0
+        && let Some(arg) = out.args.last_mut()
+    {
+        arg.unread = true;
     }
 }
 
@@ -1086,7 +1167,7 @@ fn push_stack_arg(
     out: &mut Interface,
 ) {
     let rab = i64::from(abi.return_address_bytes);
-    let position = call_frame.and_then(|c| c.sp).map(|sp| sp + off - rab);
+    let position = call_frame.and_then(|c| if c.relative { Some(0) } else { c.sp }).map(|sp| sp + off - rab);
     let found = call_frame.and_then(|c| frame.call_args(c).iter().find(|a| Some(a.offset) == position));
     // A tail call's argument slot the function did not write still holds its own incoming
     // argument, which the callee gets unchanged.
@@ -1094,12 +1175,33 @@ fn push_stack_arg(
         let position = position.filter(|_| tail && found.is_none())?;
         frame.inputs.iter().find(|i| i.offset == position && i.size == 8).and_then(|i| i.load)
     };
+    // No single store reaches the call (different stores on different paths, one before
+    // another call), or a tail call hands on its own incoming argument: the slot's content at
+    // the call is the argument (P8(a)). A position no store writes stays unknown.
+    let value = found.map(|a| a.value).or_else(passed_on);
+    let slot = match (value, call_frame, position) {
+        (None, Some(c), Some(position)) if !c.relative => {
+            let k = (off - rab - i64::from(abi.shadow_space)) / 8;
+            let written = (0..32).contains(&k) && c.written & (1 << k) != 0;
+            let size = frame
+                .slots
+                .iter()
+                .find(|s| s.base == Base::Entry && s.offset == position)
+                .map_or(8, |s| s.size.min(8));
+            (tail || written).then_some((position, size))
+        }
+        _ => None,
+    };
     out.args.push(Arg {
         loc: Loc::Stack(off),
-        value: found.map(|a| a.value).or_else(passed_on),
+        value,
+        slot,
         store: found.map(|a| a.store),
         // After a tail call nothing of this function reads the slot again.
-        store_removable: found.is_some_and(|a| tail || store_removable(frame, a.offset)),
+        store_removable: found.is_some_and(|a| {
+            tail || call_frame.is_some_and(|c| !c.relative) && store_removable(frame, a.offset)
+        }),
+        unread: false,
         name,
         bits: 0,
         likely_bits: 0,
@@ -1293,6 +1395,8 @@ fn prefix(
             value,
             store: None,
             store_removable: false,
+            unread: false,
+            slot: None,
             name: None,
             bits: 0,
             likely_bits,
@@ -1350,7 +1454,11 @@ fn prefix(
         let stack_proves = !variadic
             && n > fixed.0
             && call_frame_of(frame, &s.call_index, inst)
-                .and_then(|call| frame.call_args(call).first())
+                .and_then(|call| {
+                    let first = frame.call_args(call).first()?;
+                    (Some(first.offset) == call.sp.map(|sp| sp + i64::from(abi.shadow_space)))
+                        .then_some(first)
+                })
                 .is_some_and(|arg| argument_only(frame, arg.offset));
         if stack_proves {
             last = Some(n - 1);
@@ -1392,13 +1500,19 @@ fn prefix(
     };
     if full && let Some(call) = call_frame_of(frame, &s.call_index, inst) {
         let rab = i64::from(abi.return_address_bytes);
-        for arg in frame.call_args(call) {
-            let off = call.sp.map_or(0, |sp| arg.offset - sp + rab);
+        let sp = if call.relative { Some(0) } else { call.sp };
+        let start = sp.map_or(0, |sp| sp + i64::from(abi.shadow_space));
+        let run =
+            frame.call_args(call).iter().enumerate().take_while(|(i, a)| a.offset == start + 8 * *i as i64);
+        for (_, arg) in run {
+            let off = sp.map_or(0, |sp| arg.offset - sp + rab);
             out.args.push(Arg {
                 loc: Loc::Stack(off),
                 value: Some(arg.value),
                 store: Some(arg.store),
-                store_removable: store_removable(frame, arg.offset),
+                store_removable: !call.relative && store_removable(frame, arg.offset),
+                unread: false,
+                slot: None,
                 name: None,
                 bits: 0,
                 likely_bits: 0,
@@ -2643,8 +2757,9 @@ fn params(
     // (`f(a1, a2, a3, a4)` for `rcx, rdx, r8, [rsp+0x28]` where a caller's fourth argument goes
     // to `r9`).
     let first = i64::from(abi.return_address_bytes) + i64::from(abi.shadow_space);
-    let reads_stack =
-        variadic.is_none() && frame.inputs.iter().any(|i| i.area == Area::Incoming && i.offset >= first);
+    let reads_stack = variadic.is_none()
+        && (s.handed_stack != 0
+            || frame.inputs.iter().any(|i| i.area == Area::Incoming && i.offset >= first));
     if reads_stack {
         if abi.args_share_positions {
             for pos in 0..ints.min(abi.vec_args.len()) {
@@ -2678,6 +2793,7 @@ fn params(
         .iter()
         .filter(|i| i.area == Area::Incoming && i.offset >= first)
         .map(|i| (i.offset + i64::from(i.size.max(1)) - 1 - first) / 8)
+        .chain((s.handed_stack != 0).then(|| i64::from(31 - s.handed_stack.leading_zeros())))
         .max();
     if let Some(top) = top.filter(|_| variadic.is_none()) {
         for slot in 0..=top.min(255) {
@@ -3031,6 +3147,95 @@ fn apply_own_prototype(abi: &AbiDesc, proto: &Proto, evidence: Evidence, out: &m
     }
     out.variadic = proto.variadic;
     out.params_evidence = evidence;
+}
+
+/// A value shown at a register position its callee does not read (`Arg::unread`) is one the
+/// function computes from what the text names: constants, frame addresses, loads, results of
+/// calls and the printed parameters. A value made from another entry register (one the function
+/// reads only for this) would name a register the declaration does not have: it passes nothing
+/// there (`__noarg`), as before the position was lifted.
+fn unread_values_from_parameters(func: &Function, abi: &AbiDesc, out: &mut Interface) {
+    let mut params = RegSet::EMPTY;
+    for p in &out.params {
+        if let Loc::Reg(r) = p.loc {
+            params.insert(r);
+        }
+    }
+    let named = |v: Inst| -> bool {
+        let mut stack = [Inst::NONE; 16];
+        let (mut top, mut seen) = (1usize, 0usize);
+        stack[0] = v;
+        while top > 0 {
+            top -= 1;
+            let v = stack[top];
+            seen += 1;
+            if seen > 32 {
+                return false;
+            }
+            match func.op(v) {
+                Op::EntryReg => {
+                    let reg = func.inst(v).reg();
+                    if reg != abi.sp && !params.contains(reg) {
+                        return false;
+                    }
+                }
+                Op::Load | Op::CallDef => {}
+                _ if func.const_u64(v).is_some() => {}
+                _ if func.is_removable_when_unused(v) && func.op(v) != Op::Param => {
+                    for &a in func.args(v) {
+                        if top == stack.len() {
+                            return false;
+                        }
+                        stack[top] = a;
+                        top += 1;
+                    }
+                }
+                _ => return false,
+            }
+        }
+        true
+    };
+    for arg in &mut out.args {
+        if arg.unread
+            && matches!(arg.loc, Loc::Reg(_))
+            && let Some(v) = arg.value
+            && !named(v)
+        {
+            arg.value = None;
+        }
+    }
+}
+
+/// The function's own incoming stack slots its tail calls hand on to a callee that reads them
+/// (`PresentScratch::handed_stack`): the jumper's parameters, which its callers pass.
+fn handed_stack(abi: &AbiDesc, out: &Interface) -> u32 {
+    let first = i64::from(abi.return_address_bytes) + i64::from(abi.shadow_space);
+    let mut handed = 0u32;
+    for call in out.calls.iter().filter(|c| c.tail) {
+        for arg in out.call_args(call) {
+            if let (None, Some((offset, _)), false) = (arg.value, arg.slot, arg.unread)
+                && offset >= first
+                && (offset - first) % 8 == 0
+                && (offset - first) / 8 < 32
+            {
+                handed |= 1 << ((offset - first) / 8);
+            }
+        }
+    }
+    handed
+}
+
+/// The stack slots below `slots` that the function does not read (`ParamShape::stack_unread`).
+fn stack_unread(abi: &AbiDesc, frame: &FrameInfo, slots: u8) -> u32 {
+    let first = i64::from(abi.return_address_bytes) + i64::from(abi.shadow_space);
+    let mut unread = 0u32;
+    for k in 0..u32::from(slots).min(32) {
+        let lo = first + 8 * i64::from(k);
+        if !frame.inputs.iter().any(|i| i.offset < lo + 8 && i.offset + i64::from(i.size) > lo) {
+            unread |= 1 << k;
+        }
+    }
+    unread
 }
 
 /// The compact parameter shape of the printed list.

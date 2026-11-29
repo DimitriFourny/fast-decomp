@@ -198,7 +198,12 @@ pub(crate) fn narrow_tail_calls(
         if !summary.known {
             continue;
         }
-        let gone = summary.writes.union(summary.clobbers).difference(summary.reads);
+        // (The positions of its list it does not read, lifted for the calls' text, go too.)
+        let gone = summary
+            .writes
+            .union(summary.clobbers)
+            .union(summary.params.registers(abi))
+            .difference(summary.reads);
         removed += retain_snapshot(func, term, |reg| reg == abi.sp || !gone.contains(reg), s);
     }
     removed

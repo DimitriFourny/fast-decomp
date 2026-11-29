@@ -521,6 +521,10 @@ fn proven_args(
                 regs.iter().zip(&snapshot[head..]).any(|(&r, v)| r == reg && fact.args.contains(v))
             };
             for (&reg, &value) in regs.iter().zip(&snapshot[head..]) {
+                // A position the callee does not read (0 bits): no argument, whatever it holds.
+                if fact.narrow.iter().any(|&(r, bits)| r == reg && bits == 0) {
+                    continue;
+                }
                 let int = abi.int_args.iter().position(|&r| r == reg);
                 let vec = abi.vec_args.iter().position(|&r| r == reg);
                 if (int.is_none() && vec.is_none())

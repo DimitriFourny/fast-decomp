@@ -381,10 +381,32 @@ impl Lower<'_, '_> {
 
     /// An argument the analysis did not find: some value, printed as `__unset(loc)`. It is no
     /// snapshot entry, so the trace does not see it.
-    fn unset_arg(&mut self, loc: crate::ParamLoc, va: Va, arg_base: usize) {
+    fn unset_arg(&mut self, missing: crate::UnsetArg, va: Va, arg_base: usize) {
         let ty = self.func.isa().ptr_ty();
+        // (A stack parameter declared narrower than the slot the callee reads: its variable is
+        // not the whole argument, which stays unknown.)
+        let whole = |offset: i64, size: u32| {
+            self.param_slot_at(offset).is_none_or(|p| p.offset == offset && p.size >= size)
+        };
         let value =
-            self.undef_site(ty, UndefSite { va, reason: UndefReason::Other, reg: NO_REG, unset: Some(loc) });
+            match missing.slot.filter(|&(offset, size)| !missing.noarg && whole(offset, size.clamp(1, 8))) {
+                // The content of a frame slot at the call: its variable.
+                Some((offset, size)) => {
+                    let ty = Ty::bits_of(size.clamp(1, 8) * 8);
+                    match self.param_load(offset, ty) {
+                        Some(load) => load,
+                        None => {
+                            let addr = self.frame_addr(offset);
+                            self.note_frame_access(addr, ty);
+                            self.ast.push_expr(ty, Expr::Load(addr))
+                        }
+                    }
+                }
+                None => {
+                    let unset = Some((missing.loc, missing.noarg));
+                    self.undef_site(ty, UndefSite { va, reason: UndefReason::Other, reg: NO_REG, unset })
+                }
+            };
         self.t.arg_stack.push(Arg { reg: NO_REG, value });
         self.t.shown_stack.push((self.t.arg_stack.len() - arg_base - 1) as u32);
     }
@@ -471,7 +493,7 @@ impl Lower<'_, '_> {
             let mut unset = fact.unset.iter().peekable();
             for (position, &arg) in fact.args.iter().enumerate() {
                 while let Some(missing) = unset.next_if(|missing| missing.position as usize <= position) {
-                    self.unset_arg(missing.loc, func.inst_va(inst), arg_base);
+                    self.unset_arg(*missing, func.inst_va(inst), arg_base);
                 }
                 let kept = &self.t.arg_stack[arg_base..];
                 let position =
@@ -490,7 +512,7 @@ impl Lower<'_, '_> {
                 self.t.shown_stack.push(index as u32);
             }
             for missing in unset {
-                self.unset_arg(missing.loc, func.inst_va(inst), arg_base);
+                self.unset_arg(*missing, func.inst_va(inst), arg_base);
             }
         }
         let args =

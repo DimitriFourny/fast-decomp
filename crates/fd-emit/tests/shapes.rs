@@ -1133,7 +1133,12 @@ fn variadic_narrow_unset_and_prepared_stores() {
             likely: false,
         },
     ];
-    let unset = [fd_emit::UnsetArg { position: 1, loc: ParamLoc::Reg(fd_ir::test_isa::R3) }];
+    let unset = [fd_emit::UnsetArg {
+        position: 1,
+        loc: ParamLoc::Reg(fd_ir::test_isa::R3),
+        noarg: false,
+        slot: None,
+    }];
     let (call, value, store) = (Inst::from_u32(11), Inst::from_u32(6), Inst::from_u32(9));
     let stores = [store];
     let calls = [CallFact {
@@ -1167,6 +1172,62 @@ uint64_t sub_1000(int32_t a1, uint64_t a2, ...)
 ",
         "\n--- got:\n{text}"
     );
+}
+
+/// A stack argument that is the content of a frame slot at the call (two paths store different
+/// values there) prints as the slot's variable, and a stack position the callee does not read,
+/// with nothing stored, as `__noarg`.
+#[test]
+fn stack_argument_as_the_slot_variable() {
+    const IR: &str = "func @0x1000 isa=test form=ssa {
+         b0:
+           v0:64 = entryreg r1
+           v1:64 = entryreg sp
+           v2:64 = const 0xfffffffffffffff0
+           v3:64 = add v1, v2
+           v4:64 = const 0
+           v5:1 = icmp.eq v0, v4
+           branch v5, b1, b2
+         b1:
+           store v3, v0
+           jump b3
+         b2:
+           store v3, v4
+           jump b3
+         b3:
+           v6:64 = const 0x401000
+           v7 = call v6 direct=0x401000 [r1=v0, sp=v3] -> {r0}
+           v8:64 = calldef v7, r0
+           v9:64 = const 8
+           v10:64 = add v1, v9
+           return [r0=v8, sp=v10]
+         }";
+    let unset = [
+        fd_emit::UnsetArg { position: 1, loc: ParamLoc::Stack(8), noarg: false, slot: Some((-16, 8)) },
+        fd_emit::UnsetArg { position: 1, loc: ParamLoc::Stack(16), noarg: true, slot: None },
+    ];
+    let calls = [CallFact {
+        call: Inst::from_u32(12),
+        args: &[Inst::from_u32(0)],
+        results: &[R0],
+        likely: false,
+        open: false,
+        unset: &unset,
+        removable_stores: &[],
+        narrow: &[],
+        narrow_likely: &[],
+        vcall: None,
+        this_cast: None,
+    }];
+    let params = [ParamFact { loc: ParamLoc::Reg(R1), ty: None, name: None, likely: false }];
+    let facts = Facts {
+        params: Some(&params),
+        result: Some(ResultFact { regs: &[R0], ty: None, bits: 0, likely: false }),
+        calls: &calls,
+        ..Facts::default()
+    };
+    let text = support::emit_with(IR, &facts, &fd_emit::NoNames, EmitOptions::default());
+    assert!(text.contains("sub_401000(a1, local_10, __noarg)"), "\n--- got:\n{text}");
 }
 
 /// A load that the three stack parameters it touches cover, and later a store across the last

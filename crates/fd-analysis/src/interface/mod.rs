@@ -68,6 +68,10 @@ pub struct ParamShape {
     pub double: u16,
     /// Incoming stack argument slots of 8 bytes (positions after the register arguments).
     pub stack_slots: u8,
+    /// Stack slots of the list (bit `k`: the slot `k` after the register positions) the function
+    /// does not read: unused slots below a read one. A call passes nothing there unless it
+    /// stores a value for it.
+    pub stack_unread: u32,
     /// The function is variadic: the present slots are its fixed parameters, followed by `...`.
     pub variadic: bool,
     /// Variadic (System V): the function reads the vector argument registers only when `al` is
@@ -90,6 +94,19 @@ impl ParamShape {
     pub fn slot_reg(abi: &AbiDesc, k: usize) -> Option<RegId> {
         let ints = abi.int_args.len();
         if k < ints { abi.int_args.get(k).copied() } else { abi.vec_args.get(k - ints).copied() }
+    }
+
+    /// The registers of the present slots.
+    pub fn registers(&self, abi: &AbiDesc) -> RegSet {
+        let mut regs = RegSet::EMPTY;
+        for k in 0..16 {
+            if self.present & (1 << k) != 0
+                && let Some(reg) = Self::slot_reg(abi, k)
+            {
+                regs.insert(reg);
+            }
+        }
+        regs
     }
 
     /// The slot of register `reg`, if it is an argument register.
@@ -367,6 +384,28 @@ pub enum Callee<'a> {
 }
 
 /// The pipeline's answer to "what is called here".
+/// Whether the call `call` hands `reg` to a callee that does not read it: a position of its list
+/// it does not use, lifted so that the text can show what the caller sets there. The function's
+/// own entry value of that register there is no read of it (the sound marking and the summary's
+/// check leave it out).
+pub fn unread_entry(
+    callees: Option<&dyn CalleeFacts>,
+    abi: &AbiDesc,
+    func: &fd_ir::Function,
+    call: Inst,
+    reg: RegId,
+) -> bool {
+    let Some(callees) = callees else { return false };
+    if func.op(call) != fd_ir::Op::Call {
+        return false;
+    }
+    let target = func.site(func.inst(call).site()).target;
+    match callees.callee(func.inst_va(call), target, false) {
+        Callee::Summary(s, _) if s.known => !s.reads.contains(reg) && s.params.registers(abi).contains(reg),
+        _ => false,
+    }
+}
+
 pub trait CalleeFacts {
     /// The callee of the call (`tail`: the tail call) whose instruction is at `site`, with
     /// static target `target`. Must agree with what the call was lifted with.
@@ -472,8 +511,17 @@ pub struct Param {
 pub struct Arg {
     pub loc: Loc,
     /// The value passed: a snapshot operand, or the stored value of a prepared stack argument.
-    /// `None`: the location was not found written (printed as unknown).
+    /// `None`: the location was not found written (printed as unknown), or, for a register and
+    /// for a stack slot marked `unread`, the callee does not read it and the call sets nothing
+    /// there (printed `__noarg`).
     pub value: Option<Inst>,
+    /// A stack slot of the callee's list that the callee does not read.
+    pub unread: bool,
+    /// A stack argument without one store that reaches the call: the frame slot (entry offset,
+    /// bytes) whose content at the call the callee reads there. The text prints that slot's
+    /// variable (`f(.., local_20)` after `if (c) local_20 = a; else local_20 = b;`; a tail
+    /// call's own incoming argument, handed on, prints as that parameter).
+    pub slot: Option<(i64, u32)>,
     /// The prepared stack-argument store this argument claims.
     pub store: Option<Inst>,
     /// The store may be left out of the statement list (see INTERFACE.md, "Prepared stores").
@@ -707,6 +755,9 @@ impl Interface {
             let (start, len) = (call.args.0 as usize, call.args.1 as usize);
             for arg in self.args.get_mut(start..start + len).unwrap_or(&mut []) {
                 arg.value = match (arg.loc, arg.store) {
+                    // (A position the callee does not read that the call does not set stays
+                    // without a value.)
+                    (Loc::Reg(_), _) if arg.unread && arg.value.is_none() => None,
                     (Loc::Reg(reg), _) => present::snapshot_value(func, call.call, reg),
                     (Loc::Stack(_), Some(store)) => {
                         frame.stack_args.iter().find(|a| a.store == store).map(|a| a.value)

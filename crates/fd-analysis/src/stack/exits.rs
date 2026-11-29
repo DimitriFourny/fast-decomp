@@ -17,7 +17,10 @@ pub(crate) struct ExitScratch {
     old_values: Vec<Inst>,
     visited: Vec<Inst>,
     stack: Vec<Inst>,
-    positions: Vec<(i64, u32, Inst, Inst)>,
+    stored: Vec<i64>,
+    walk: Vec<(fd_ir::Block, u32, Option<Inst>)>,
+    seen: Vec<(fd_ir::Block, u32)>,
+    reach: [Reach; MAX_POSITIONS],
 }
 
 /// Largest number of values `holds_entry` looks at.
@@ -211,11 +214,13 @@ pub(crate) fn narrow_exits(
 }
 
 /// Records `FrameInfo::calls` and `stack_args`: the stack pointer at each call and its prepared
-/// stack arguments.
+/// stack arguments, the store that reaches the call at each argument position (STACK.md
+/// section 5).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn call_facts(
     func: &Function,
+    cfg: &Cfg,
     abi: &AbiDesc,
-    vals: &[Val],
     scan: &Scan,
     live: &Liveness,
     out: &mut FrameInfo,
@@ -223,7 +228,21 @@ pub(crate) fn call_facts(
 ) {
     let shadow = i64::from(abi.shadow_space);
     let rab = i64::from(abi.return_address_bytes);
-    let escaped = !scan.escapes.is_empty();
+    // The entry offsets some store writes exactly: the only positions worth a walk.
+    scratch.stored.clear();
+    for block in cfg.rpo() {
+        for inst in func.block_insts(*block) {
+            if func.op(inst) == Op::Store
+                && let Some(a) = scan.access(inst)
+                && a.base == 0
+                && a.size <= 8
+            {
+                scratch.stored.push(a.lo);
+            }
+        }
+    }
+    scratch.stored.sort_unstable();
+    scratch.stored.dedup();
     for site in &scan.sites {
         let tail = match site.kind {
             SiteKind::Call { .. } => false,
@@ -237,52 +256,271 @@ pub(crate) fn call_facts(
         // (No slot is live after a tail call: the area is bounded by the argument positions.)
         let area_end = if tail { rab + shadow + 8 * 32 } else { live.area_end(call).unwrap_or(0) };
         let first = out.stack_args.len() as u32;
-        if let Some(sp) = sp {
-            let start = sp + shadow;
-            scratch.positions.clear();
-            let mut cursor = func.prev_inst(call);
-            while let Some(inst) = cursor {
-                cursor = func.prev_inst(inst);
-                match func.op(inst) {
-                    Op::Call | Op::Unknown => break,
-                    Op::Store => match scan.access(inst) {
-                        Some(a) if a.base == 0 && a.size <= 8 && a.lo >= start && a.lo < area_end => {
-                            if !scratch.positions.iter().any(|p| p.0 == a.lo) {
-                                scratch.positions.push((a.lo, a.size, func.args(inst)[1], inst));
-                            }
-                        }
-                        Some(_) => {}
-                        // A store through another pointer may write an escaped slot.
-                        None if escaped && !matches!(class(vals, func.args(inst)[0]), Val::Frame { .. }) => {
-                            break;
-                        }
-                        None => {}
-                    },
-                    _ => {}
+        // A call whose stack pointer is no frame offset (after a dynamic allocation): its
+        // positions are offsets from that stack pointer's value, written by stores addressed
+        // from the same value.
+        let relative = match sp {
+            Some(_) => None,
+            None => snapshot_sp(func, abi, call).filter(|_| !tail),
+        };
+        let locate = Locate { scan, relative };
+        let start = match (sp, relative) {
+            (Some(sp), _) => Some(sp + shadow),
+            (None, Some(_)) => Some(shadow),
+            (None, None) => None,
+        };
+        let mut written = 0u32;
+        if let Some(start) = start {
+            let mut wanted = 0u32;
+            for k in 0..MAX_POSITIONS {
+                let lo = start + 8 * k as i64;
+                if relative.is_some() {
+                    wanted |= 1 << k;
+                    continue;
+                }
+                if lo >= area_end {
+                    break;
+                }
+                if scratch.stored.binary_search(&lo).is_ok() {
+                    wanted |= 1 << k;
                 }
             }
-            if tail {
-                // Every position written: one the function left alone still holds its own
-                // incoming argument, so a gap does not end the list.
-                scratch.positions.retain(|p| (p.0 - start) % 8 == 0);
-                scratch.positions.sort_unstable_by_key(|p| p.0);
-                for &(lo, size, value, store) in &scratch.positions {
-                    out.stack_args.push(StackArg { offset: lo, size, value, store });
-                }
-            } else {
-                let mut offset = start;
-                while let Some(&(lo, size, value, store)) = scratch.positions.iter().find(|p| p.0 == offset) {
-                    out.stack_args.push(StackArg { offset: lo, size, value, store });
-                    offset += 8;
+            written = if relative.is_some() { 0 } else { wanted };
+            reaching_stores(func, cfg, &locate, call, start, wanted, scratch);
+            // Every position written: one the function left alone still holds its own incoming
+            // argument (a tail call), or one the callee does not read (a call), so a gap does
+            // not end the list.
+            for (k, &reach) in scratch.reach.iter().enumerate() {
+                if let Reach::Store(store) = reach {
+                    let lo = start + 8 * k as i64;
+                    let size = func.ty(func.args(store)[1]).bits() / 8;
+                    let only_argument = relative.is_none() && only_argument(scan, lo);
+                    let value = func.args(store)[1];
+                    out.stack_args.push(StackArg { offset: lo, size, value, store, only_argument });
                 }
             }
         }
         let count = out.stack_args.len() as u32 - first;
-        let frame = CallFrame { inst: call, sp, args: (first, count), area_end };
+        let frame = CallFrame {
+            inst: call,
+            sp,
+            relative: relative.is_some(),
+            written,
+            args: (first, count),
+            area_end,
+        };
         if tail {
             out.tail_calls.push(frame);
         } else {
             out.calls.push(frame);
+        }
+    }
+}
+
+/// Whether the slot at entry offset `lo` is never loaded and no escaping frame address points
+/// into it (`StackArg::only_argument`).
+fn only_argument(scan: &Scan, lo: i64) -> bool {
+    let Some(slot) = scan.slot_at(lo).and_then(|i| scan.slots.get(i as usize)) else { return false };
+    slot.loads == 0
+        && !scan
+            .escapes
+            .iter()
+            .any(|e| e.designates && e.at.is_some_and(|(a, b)| a < slot.hi && b >= slot.lo))
+}
+
+/// The stack pointer operand of a call's snapshot.
+fn snapshot_sp(func: &Function, abi: &AbiDesc, call: Inst) -> Option<Inst> {
+    let regs = func.site_reads(func.inst(call).site());
+    let args = func.args(call);
+    let head = args.len().checked_sub(regs.len())?;
+    regs.iter().position(|&r| r == abi.sp).and_then(|i| args.get(head + i).copied())
+}
+
+/// Where a store writes, in the coordinates of one call's argument positions.
+struct Locate<'a> {
+    scan: &'a Scan,
+    /// The call's stack pointer value when the positions are offsets from it.
+    relative: Option<Inst>,
+}
+
+/// A store's place for [`reaching_stores`].
+enum Place {
+    /// `[lo, hi)`, exact when the bytes are exactly known.
+    At { lo: i64, hi: i64, exact: bool },
+    /// Nothing that can write an argument position (see [`reaching_stores`]).
+    Elsewhere,
+}
+
+impl Locate<'_> {
+    fn place(&self, func: &Function, store: Inst) -> Place {
+        let size = i64::from(func.ty(func.args(store)[1]).bits() / 8);
+        match self.relative {
+            None => match self.scan.access(store) {
+                Some(a) => Place::At { lo: a.lo, hi: a.hi, exact: a.base == 0 },
+                None => Place::Elsewhere,
+            },
+            Some(sp) => {
+                let addr = func.args(store)[0];
+                let off = if addr == sp {
+                    Some(0)
+                } else if func.op(addr) == Op::Add && func.args(addr)[0] == sp {
+                    func.const_u64(func.args(addr)[1]).map(|c| c as i64)
+                } else {
+                    None
+                };
+                match off {
+                    Some(lo) => Place::At { lo, hi: lo.saturating_add(size), exact: true },
+                    None => Place::Elsewhere,
+                }
+            }
+        }
+    }
+}
+
+/// Argument positions looked at per call (the fifth to the twentieth argument on Win64).
+const MAX_POSITIONS: usize = 16;
+/// Blocks a walk for one call looks at; beyond, its pending positions have no store.
+const MAX_WALK_BLOCKS: usize = 64;
+
+/// What reaches a call at one argument position.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) enum Reach {
+    /// No store of the function writes the position.
+    #[default]
+    Nothing,
+    /// This store, on every path to the call, with nothing that may write the position after it.
+    Store(Inst),
+    /// A path from the entry with no store.
+    Entry,
+    /// A call or unknown effect between a store and the call (P8(a): a callee writes its own
+    /// argument area).
+    Kill,
+    /// A store that covers part of the position, or a store through a frame address whose
+    /// offset is not provable.
+    Partial,
+    /// Different stores on different paths.
+    Merge,
+    /// The walk's bound.
+    Limit,
+}
+
+/// Fills `scratch.reach[k]` for the positions `start + 8k` of `wanted` (the others: `Nothing`):
+/// a backward walk from `call` over every path, ending on each at the first store to the
+/// position, a call or unknown effect, or the entry. Stores through any other address (a pointer
+/// that is no frame address, a frame address whose offset is not provable) do not end it: no
+/// pointer the program computes reaches the argument positions of a call between the stores
+/// that prepare them and the call (P8(a)).
+#[allow(clippy::too_many_arguments)]
+fn reaching_stores(
+    func: &Function,
+    cfg: &Cfg,
+    locate: &Locate,
+    call: Inst,
+    start: i64,
+    wanted: u32,
+    scratch: &mut ExitScratch,
+) {
+    scratch.reach = [Reach::Nothing; MAX_POSITIONS];
+    if wanted == 0 {
+        return;
+    }
+    let Some(home) = func.inst_block(call) else { return };
+    scratch.walk.clear();
+    scratch.seen.clear();
+    scratch.walk.push((home, wanted, Some(call)));
+    let mut resolved = 0u32;
+    let set = |reach: &mut [Reach; MAX_POSITIONS], k: usize, r: Reach| {
+        reach[k] = match (reach[k], r) {
+            (Reach::Nothing, r) => r,
+            (Reach::Store(a), Reach::Store(b)) if a == b => Reach::Store(a),
+            (Reach::Store(_), Reach::Store(_)) => Reach::Merge,
+            (Reach::Store(_), r) => r,
+            (old, _) => old,
+        };
+    };
+    let mut blocks = 0usize;
+    while let Some((block, mut pending, from)) = scratch.walk.pop() {
+        pending &= !resolved;
+        if pending == 0 {
+            continue;
+        }
+        blocks += 1;
+        if blocks > MAX_WALK_BLOCKS {
+            for k in 0..MAX_POSITIONS {
+                if pending & (1 << k) != 0 {
+                    set(&mut scratch.reach, k, Reach::Limit);
+                    resolved |= 1 << k;
+                }
+            }
+            continue;
+        }
+        let mut cursor = match from {
+            Some(inst) => func.prev_inst(inst),
+            None => func.terminator(block),
+        };
+        while let Some(inst) = cursor {
+            if pending == 0 {
+                break;
+            }
+            cursor = func.prev_inst(inst);
+            match func.op(inst) {
+                Op::Call | Op::Unknown => {
+                    for k in 0..MAX_POSITIONS {
+                        if pending & (1 << k) != 0 {
+                            set(&mut scratch.reach, k, Reach::Kill);
+                            resolved |= 1 << k;
+                        }
+                    }
+                    pending = 0;
+                }
+                Op::Store => {
+                    let Place::At { lo: slo, hi: shi, exact } = locate.place(func, inst) else { continue };
+                    for k in 0..MAX_POSITIONS {
+                        if pending & (1 << k) == 0 {
+                            continue;
+                        }
+                        let lo = start + 8 * k as i64;
+                        if shi <= lo || slo >= lo + 8 {
+                            continue;
+                        }
+                        pending &= !(1 << k);
+                        if exact && slo == lo && shi - slo <= 8 {
+                            set(&mut scratch.reach, k, Reach::Store(inst));
+                        } else {
+                            set(&mut scratch.reach, k, Reach::Partial);
+                            resolved |= 1 << k;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if pending == 0 {
+            continue;
+        }
+        if block == func.entry() || cfg.preds(block).is_empty() {
+            for k in 0..MAX_POSITIONS {
+                if pending & (1 << k) != 0 {
+                    set(&mut scratch.reach, k, Reach::Entry);
+                    resolved |= 1 << k;
+                }
+            }
+            continue;
+        }
+        for &pred in cfg.preds(block) {
+            // A block is walked once per position.
+            let i = match scratch.seen.iter().position(|&(b, _)| b == pred) {
+                Some(i) => i,
+                None => {
+                    scratch.seen.push((pred, 0));
+                    scratch.seen.len() - 1
+                }
+            };
+            let new = pending & !scratch.seen[i].1;
+            scratch.seen[i].1 |= new;
+            if new != 0 {
+                scratch.walk.push((pred, new, None));
+            }
         }
     }
 }

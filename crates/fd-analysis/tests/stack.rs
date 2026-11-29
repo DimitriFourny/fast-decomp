@@ -452,8 +452,9 @@ fn live_below_a_call_stays_memory() {
     assert_eq!(run.slot(-32).kind, SlotKind::Memory(MemoryReason::BelowCall));
 }
 
-/// SysV outgoing stack arguments: stores at `sp + 0`, `sp + 8` before the call are recorded in order
-/// and stay; a store at `sp + 24` after a gap is not an argument candidate.
+/// SysV outgoing stack arguments: the stores at `sp + 0`, `sp + 8` and, after a gap, `sp + 24`
+/// that reach the call are recorded in order (a callee that reads the fourth position takes its
+/// store) and stay.
 #[test]
 fn sysv_outgoing_arguments() {
     let run = analyze_sysv(
@@ -483,8 +484,8 @@ fn sysv_outgoing_arguments() {
     let call = run.frame.calls[0];
     assert_eq!(call.sp, Some(-64));
     let args: Vec<_> = run.frame.call_args(&call).iter().map(|a| (a.offset, a.size)).collect();
-    assert_eq!(args, [(-64, 8), (-56, 4)]);
-    assert!(run.slot(-64).outgoing && run.slot(-56).outgoing && !run.slot(-40).outgoing);
+    assert_eq!(args, [(-64, 8), (-56, 4), (-40, 8)]);
+    assert!(run.slot(-64).outgoing && run.slot(-56).outgoing && run.slot(-40).outgoing);
     // All three stores reach the call inside its possible argument area: all stay.
     assert_eq!(run.stats.stack.stores_removed, 0);
     assert_eq!(run.stats.stack.stores_kept, 3);
