@@ -139,6 +139,20 @@ name = "fd-libdata"
 version = "0.1.0"
 
 [[package]]
+name = "fd-libid"
+version = "0.1.0"
+dependencies = [
+ "fd-core",
+ "fd-discover",
+ "fd-image",
+ "fd-names",
+ "fd-testkit",
+ "iced-x86",
+ "rayon",
+ "rustc-hash",
+]
+
+[[package]]
 name = "fd-names"
 version = "0.1.0"
 dependencies = [
@@ -180,6 +194,7 @@ dependencies = [
  "fd-image",
  "fd-ir",
  "fd-libdata",
+ "fd-libid",
  "fd-names",
  "fd-opt",
  "fd-project",

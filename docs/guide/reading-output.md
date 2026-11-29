@@ -45,7 +45,12 @@ Every function starts with a comment. From the Lua 5.4 interpreter (`lua-gcc-O2`
 | `summary:` | registers the function reads, writes, and provably preserves, as its callers see it |
 
 Other lines appear when they apply: `name:` (where the name comes from, and the C identifier when
-it differs), `debug info (pdb):` (the prototype the debug information gives), `source (likely, ...)`
+it differs; `(library signature, likely: MSVC 14.38 libcmt)` for a statically linked library
+function recognised by its code, followed by `library signature:` and the evidence: `code`,
+`code and calls, round N` when the names of the functions it calls agree too, or `code; its calls
+not checked`; [LIBID.md](../internals/LIBID.md)), `library candidates (likely; the code of each):`
+(a function without a name whose code is that of each of these library functions: at most four,
+none of them chosen), `debug info (pdb):` (the prototype the debug information gives), `source (likely, ...)`
 (the source file and lines its error messages name), `class:` (its role in a C++ class: a
 virtual slot, a constructor or destructor candidate), `strings:` and `globals:` it uses,
 `asserted (project):` (what your project states about it), diagnostics, and `virtual caller

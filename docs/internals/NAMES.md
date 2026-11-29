@@ -173,13 +173,18 @@ themselves are named after their demangled RTTI or `_ZTV` class (`vtable_Separat
 classes never change them; a new virtual function in a base renumbers the slots after it, and
 `class_<hex>` (a class without an RTTI or symbol name) changes with its vtable's address.
 
-Between debug information and the class model come two `likely` sources from the program's own
-data (sections 5 and 6): the function's reporter calls (`string`: ` * name: Control::get_minimum_size
+Right below debug information comes **library recognition** ([LIBID.md](LIBID.md)): a
+statically linked library function recognised by its code gets the library's name (source
+`library`, `likely`; ` * name: memset (library signature, likely: MSVC 14.38 vcruntime140.dll)`),
+demangled and spelled as identifiers like any other name of the image (it is collected with the
+debug names, before identifiers are assigned). Below it, and above the class model, come two
+`likely` sources from the program's own data (sections 5 and 6): the function's reporter calls (`string`: ` * name: Control::get_minimum_size
 (string, likely)`) and registration tables (`table`: ` * name: pairs (registration table,
-likely)`). The full order: `symbol`, `export`, `import`, `pdb`, `dwarf`, `string`, `table`,
-`vtable`. Why strings rank below debug information and above vtables: a symbol or a debug
-name is what the compiler called the function (measured exact), a string name is right for
-93–98 % of the functions it names (section 5), and a slot name is no name, only a position. A
+likely)`). The full order: `symbol`, `export`, `import`, `pdb`, `dwarf`, `library`, `string`,
+`table`, `vtable`. Why strings rank below debug information and above vtables: a symbol or a debug
+name is what the compiler called the function (measured exact), a library signature's name is
+right for 99.5 % or more of the functions it names on every input measured (LIBID.md section 8),
+a string name for 93–98 % (section 5), and a slot name is no name, only a position. A
 string name does not discard the slot: an unqualified method name is placed in the slot's class
 (`Control::vf91` + `"get_combined_minimum_size"` → `Control::get_combined_minimum_size`), and the
 header keeps the slot (` * class: Control (slot 91, introduced; …)`). Over a constructor,

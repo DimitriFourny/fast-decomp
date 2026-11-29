@@ -1,0 +1,27 @@
+[package]
+name = "fd-libid"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+default = ["msvc-signatures"]
+# Embeds the signature files built from Microsoft's runtime code (`data/msvc/`): names and
+# hashes, no code. Turn it off to leave them out of a build (crates/fd-libdata/NOTICE.md).
+msvc-signatures = []
+
+[dependencies]
+fd-core.workspace = true
+fd-image.workspace = true
+fd-discover.workspace = true
+fd-names.workspace = true
+iced-x86 = { workspace = true, features = ["decoder"] }
+rayon.workspace = true
+rustc-hash.workspace = true
+
+[dev-dependencies]
+fd-testkit.workspace = true
