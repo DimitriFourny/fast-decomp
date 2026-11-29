@@ -273,14 +273,16 @@ pub(crate) fn compute(
 /// register is a parameter of the caller. A caller that moved its entry value into the slot
 /// of a callee that gained it takes its own register as a passed-on parameter in turn
 /// (`GetString(result, id)` handing `id` to a callee whose callers all set it). All of it
-/// to a fixpoint: the sets only grow.
+/// to a fixpoint: the sets only grow. `gained` holds the slots found so far (by an earlier
+/// call, by `forwarded_params`) and takes the new ones.
 pub(crate) fn passed_on_params(
     abi: &fd_ir::AbiDesc,
     summaries: &[std::sync::OnceLock<Summary>],
     records: &[Option<&DemandRecord>],
     callers_apart: bool,
-) -> Vec<u16> {
-    let n = summaries.len();
+    gained: &mut [u16],
+) {
+    let n = summaries.len().min(gained.len());
     let ints = abi.int_args.len().min(8);
     // Per function: direct call sites, and per slot the sites that set it, those that only
     // hold a constant in it, and those that hold another value of the caller's making.
@@ -289,7 +291,7 @@ pub(crate) fn passed_on_params(
     // Sites that hold the caller's own entry value: (callee, caller, callee slot, caller slot,
     // whether the site counts above already, whether the caller moved the value).
     let mut forwards: Vec<(u32, u32, u8, u8, bool)> = Vec::new();
-    for (caller, record) in records.iter().enumerate() {
+    for (caller, record) in records.iter().enumerate().take(n.min(gained.len())) {
         let Some(record) = record else { continue };
         for &(callee, _) in record.uses.iter() {
             if let Some(c) = sites.get_mut(callee.index()) {
@@ -335,7 +337,6 @@ pub(crate) fn passed_on_params(
                     && present & (1 << (abi.int_args.len() + j)) != 0)
         })
     };
-    let mut gained = vec![0u16; n];
     let mut passed = vec![[0u32; 8]; n];
     for _ in 0..MAX_PASSED_ROUNDS {
         // Sites that pass their caller's own parameter on.
@@ -343,14 +344,15 @@ pub(crate) fn passed_on_params(
             *p = [0; 8];
         }
         for &(callee, caller, k, j, counted) in &forwards {
-            if callers_apart && !counted && holds(caller as usize, usize::from(j), &gained) {
+            if callers_apart && !counted && holds(caller as usize, usize::from(j), gained) {
                 passed[callee as usize][usize::from(k)] += 1;
             }
         }
         let mut changed = false;
         for f in 0..n {
             let Some(shape) = shape_of(f) else { continue };
-            if shape.extra == 0 || shape.variadic || sites[f] < 2 {
+            // One call says little; in code compiled apart, a call that sets the slot does.
+            if shape.extra == 0 || shape.variadic || sites[f] < if callers_apart { 1 } else { 2 } {
                 continue;
             }
             // A constant counts as set only after a call that changes the register
@@ -362,7 +364,7 @@ pub(crate) fn passed_on_params(
                 set + passed >= 1 && set + constant + prepared + passed == sites[f]
             };
             // The integer slots after the last parameter (Win64: the positions), in order.
-            let present = |k: usize| holds(f, k, &gained);
+            let present = |k: usize| holds(f, k, gained);
             let start = (0..ints).rev().find(|&k| present(k)).map_or(0, |k| k + 1);
             for k in start..ints {
                 if shape.extra & (1 << k) == 0 || !all(k) {
@@ -376,7 +378,7 @@ pub(crate) fn passed_on_params(
         for &(callee, caller, k, j, _) in &forwards {
             let (callee, caller, j) = (callee as usize, caller as usize, usize::from(j));
             if gained[callee] & (1 << k) != 0
-                && !holds(caller, j, &gained)
+                && !holds(caller, j, gained)
                 && shape_of(caller).is_some_and(|s| s.extra & (1 << j) != 0 && !s.variadic)
             {
                 gained[caller] |= 1 << j;
@@ -387,7 +389,6 @@ pub(crate) fn passed_on_params(
             break;
         }
     }
-    gained
 }
 
 /// Rounds of the passed-on parameters' fixpoint (each adds a slot somewhere; chains of

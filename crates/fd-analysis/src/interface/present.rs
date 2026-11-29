@@ -1287,6 +1287,16 @@ fn prefix(
                     position_after(abi, r, reg) && prepared(r, walk) && holds_call_operand(func, abi, inst, r)
                 }))
     };
+    // The call's target is loaded from a table that is loaded from the first integer argument.
+    let receiver = abi.int_args.first().and_then(|&reg| snapshot_value(func, inst, reg)).is_some_and(|object| {
+        let base = |v: Inst| {
+            (func.op(v) == Op::Load).then(|| func.args(v)[0]).map(|addr| {
+                if func.op(addr) == Op::Add { func.args(addr)[0] } else { addr }
+            })
+        };
+        let head = func.args(inst).len() - regs.len();
+        func.args(inst)[..head].iter().any(|&target| base(target).and_then(base) == Some(object))
+    });
     let full = if abi.args_share_positions {
         let n = abi.int_args.len().min(abi.vec_args.len());
         let mut last = None;
@@ -1321,7 +1331,9 @@ fn prefix(
                 // a passed-on parameter of the function.
                 let int_set = prepared(int, &mut s.walk)
                     && !snapshot_value(func, inst, int).is_some_and(|v| passed_on(v, int));
-                let use_vec = !int_set && prepared(vec, &mut s.walk);
+                // (Not for the object whose table the target is loaded from: `mov r8, [rcx];
+                // call [r8+8]` passes `rcx`, whatever `xmm0` was zeroed for.)
+                let use_vec = !int_set && prepared(vec, &mut s.walk) && !(pos == 0 && receiver);
                 push(if use_vec { vec } else { int }, out, &mut s.walk);
             }
         }

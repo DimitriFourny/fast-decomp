@@ -137,6 +137,19 @@ pub(crate) fn measure_arguments(
                 let summary = program.function_at(Va(f)).and_then(|id| summaries.get(id.index())?.get())?;
                 join |= summary.params.present;
             }
+            // Win64: a position holds one argument. Where the implementations disagree on its
+            // register (one reads `rcx`, another only `xmm0`), the integer one stands for the
+            // position: the receiver is a pointer, and the call site prints the vector
+            // register where that is the one it sets.
+            let abi = session.abi();
+            if abi.args_share_positions {
+                let ints = abi.int_args.len().min(8);
+                for p in 0..ints.min(16 - ints) {
+                    if join & (1 << p) != 0 {
+                        join &= !(1 << (ints + p));
+                    }
+                }
+            }
             (!found.is_empty()).then_some(join)
         });
         let Some(join) = join else { continue };

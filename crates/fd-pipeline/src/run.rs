@@ -612,8 +612,17 @@ impl Session {
             };
             let (demands, complete) = demand::compute(self.program(), self.image(), &all, &prints);
             let kinds = demand::kinds(n, &all);
-            let mut extra_params = demand::passed_on_params(self.abi(), &summaries, &all, keeps_unread);
-            demand::forwarded_params(self.abi(), &schedule, &summaries, &all, &mut extra_params);
+            // The two rules feed each other (a slot a function gains inside its component is
+            // one its callers outside may pass their own parameter into): to a fixpoint.
+            let mut extra_params = vec![0u16; n];
+            for _ in 0..8 {
+                let before = extra_params.clone();
+                demand::passed_on_params(self.abi(), &summaries, &all, keeps_unread, &mut extra_params);
+                demand::forwarded_params(self.abi(), &schedule, &summaries, &all, &mut extra_params);
+                if extra_params == before {
+                    break;
+                }
+            }
             // The functions whose calls inside their own component print other arguments once
             // their callees' parameters are known.
             let presented_reruns =

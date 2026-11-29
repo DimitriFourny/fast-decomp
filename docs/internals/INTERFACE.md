@@ -255,6 +255,7 @@ position, then stack):
 | width: an integer parameter used only through `trunc`/low `extract` is that wide; a vector one used as 32 or 64 bits is `float`/`double` | from the uses |
 | own prototype (global symbol named like a library function) | replaces the list (names, types) when consistent with the body; `likely` |
 | a register every direct caller sets for the function although the function only passes it on (`InterfaceContext::extra_params`, return demand's second pass; below) | likely |
+| Win64: a register whose entry value the function hands on, never touched, in a call of unknown code that prepares a stack argument (the fifth argument proves the four register positions; "Stack arguments prove the register positions", below) | likely |
 
 **The status of the list** (`params_evidence`, `params_extra`; the header's `[parameters ...]`,
 `decompile --json`'s `signature.params_list`):
@@ -298,7 +299,30 @@ three; the fixture's `odd(n, count, extra)` (`crates/fd-pipeline/tests/component
 bottom-up pass, an extra slot of a function becomes a `likely` parameter when every direct call or
 tail call of it (at least two) sets it or holds a constant in it, and one of them at least sets
 it, taken in the ABI's order from the first integer slot after the printed parameters (Win64:
-positions), without a gap. A constant counts as set only after a call that changes the register
+positions), without a gap. That is the rule for gcc and clang code. Where the program's compiler
+compiles every function for callers it cannot see, and every caller for callees it cannot see
+(MSVC without link-time code generation: the compiler family, `Session::keeps_unread_results`),
+a value in an argument register at a call is there for the call far more often, and the rule
+counts more (`callers_apart`; "Lost parameters and arguments on MSVC code" below has the
+measurements, and those of the same rule on gcc code, where it is wrong):
+
+- a value the code put in the register again after the last change of the register
+  (`set_after_change`, `CallArgs::extra_set_again`: `lea rcx, [rbp+0x17]; call ctor; lea rdx,
+  [rbp+0x17]; call f`, one value in the IR with two uses) sets the slot;
+- any other value the caller made (no leftover: not the register's entry value, nor what a call
+  left there; `CallArgs::extra_prepared`) is no evidence against the slot: a boolean written
+  into the low byte of what a call left (`mov dl, 1`), a value loaded before the previous call;
+- a call that moved the caller's own entry value of an argument register into the slot
+  (`CallArgs::extra_forwards`: through copies, `mov ebx, edx` … `mov edx, ebx`) sets it once that
+  register is a parameter of the caller;
+- one direct call is enough when it sets the slot.
+
+On every compiler, a caller that *moved* its own entry value into the slot of a callee that
+gained it takes its own register as a passed-on parameter in turn, and its callers print it
+(OpenTTD's `GetString(result, id)`, `0x1408e4060`: `id` saved in `ebx` across a call and handed
+to a callee whose slot was gained; its 166 callers printed one argument). The slots only grow,
+so the rule runs to a fixpoint together with the component rule above (`run.rs`, at most 8
+rounds of the pair; chains of forwarding functions are short). A constant counts as set only after a call that changes the register
 (`set_again`): the IR keeps one instruction per constant, placed at its first use, so a caller's
 own `xor ecx, ecx` before its first call cannot be told from a constant `rep stos` leaves in
 `rcx`; such a call is not evidence on its own. The function is processed again with
@@ -340,7 +364,39 @@ callers).
 | summary | the callee's parameter list, values from the snapshot (`None` when the callee does not read an unused parameter) and from the prepared stack arguments (`FrameInfo::stack_args`) | the summary's |
 | prototype | the fixed parameters (with names); variadic: the arguments the constant format describes, placed by class (System V integer / vector sequences, Win64 positions with a `double` in the integer register), else the prepared prefix | proven (identity) / likely (name only, or prefix) |
 | unknown (indirect, own cycle, no prototype) | open-decomp's prepared prefix: argument slots in order, a slot counts when prepared, the list ends at the last prepared one that holds no part of the call itself (below), unprepared slots inside it are passed-on parameters, and one holding what a call left there (its `undef.clobber`) passes nothing (`Arg::value` `None`, printed `__noarg`: premise P1); stack arguments only after a full register prefix; a passed-on parameter of the function (`extra_params`) still in its register counts as prepared. A computation a leftover merge leaves out of the list is the text's check to catch (EMIT.md section 9: the list is taken back to the argument registers; clang's `selectCheckOnClausesExpr`, a loop counter merged into `r9` before `sqlite3ErrorMsg`) | likely |
+| a virtual call whose static class is known (`InterfaceContext::virtual_args`, the second pass) | the receiver and every parameter some implementation of the slot has (Win64: one register per position, the integer one where implementations disagree), then the integer registers the call sets for its callee (`caller_sets`), in order and without a gap: an argument no implementation reads (`xor edx, edx; call [rax+0x38]` for `Close(0)`, whose `data` no `Close` uses, printed `vf7(this)` until this rule) | likely |
 | own cycle, the callee's summary known (`CalleeFacts::presented`) | the guessed list above stays the call's arguments (`CallArgs::args`); the text shows the callee's parameters (`CallArgs::shown`), below | likely, `open` |
+
+*Stack arguments prove the register positions* (Win64, `prefix`): the fifth argument of a call
+lies on the stack, so a call of unknown code that prepares a stack argument passes all four
+register positions, whatever the registers hold. The store must be one nothing else explains
+(`argument_only`): its slot is never loaded in the function and no escaping frame address can
+reach it, so the store would be dead if it were no argument. The list then takes the four
+positions and the stack arguments; a register that still holds the function's own entry value
+(never touched since the entry) is a parameter the function hands on, `likely`
+(`PresentScratch::positioned`), and its callers print it. GZDoom's `asmjit::CodeEmitter::emit`
+(`0x14059c520`: `sub rsp, 0x38; mov rax, [rcx]; lea rax, [rcx+0x50]; mov [rsp+0x28], rax; mov
+[rsp+0x20], rax; call [..+0x20]`) printed `sub_14059c520(void *a1)` with `((fn_t)v1)(a1)` and
+two stores to locals; it prints `sub_14059c520(void *a1, uint64_t a2, void *a3, void *a4)` and
+`VCALL(a1, 4)(a1, a2, a3, a4, v1, v1)`, and its callers their four arguments. Not on System V,
+where a stack argument does not imply the registers before it (a record by value).
+
+*A tail call passes the function's parameters* (`tail_calls_pass_parameters`): a jump to code
+nothing is known about (`jmp [rax+0x28]`) hands the callee the function's own arguments in
+place, and the prepared prefix, which sees only what the function set, ends before them. The
+guessed list of such a tail call is extended to the last register parameter of the function
+(proven or `likely`) that is still in its register; a position before it that holds what a call
+left passes nothing. OpenTTD's `GetTileTrackStatus` (`0x1406e5150`: `return
+_tile_type_procs[GetTileType(tile)]->get_tile_track_status_proc(tile, mode, sub_mode, side);`,
+eight instructions ending in `jmp r10`) printed its jump without arguments. Not for a call that
+returns: there a register the function has not touched since its entry is as often a leftover
+(the measurement of the passed-on parameters above).
+
+*The first argument of a call through an object's table* is the object: where the target is
+loaded from a table loaded from the first integer argument register (`mov r8, [rcx]; call
+[r8+8]`), position 0 is that register on Win64, whatever its vector register holds (`xmm0`
+zeroed for a 16-byte store: OpenRCT2's `Config::ReadGeneral` printed `VTCALL(v1, 1)(a1, 0,
+local_68)` for `reader->ReadSection("general")`).
 
 *Where a guessed list ends* (`holds_call_operand`, not for a variadic callee): not at a register
 that holds the vtable the call's target is loaded from (`call [rax+0x28]` with the table, itself

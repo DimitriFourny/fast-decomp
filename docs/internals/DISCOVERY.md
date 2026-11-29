@@ -345,6 +345,42 @@ Seeds: `Options::noreturn_import(name, library)` for imports (asked once per imp
 `jmp [rip+slot]` thunk of a noreturn import (found by one scan of the code for the encoding) are known
 before the first exploration, so `call abort@plt` ends its block at once.
 
+**Calls that do not return because of an argument** (`ctx::ByArgument`, Windows system functions
+bound by import name and library, `kernel32`, `kernelbase` or an `api-ms-win-core-*` set): a call or
+jump through the import slot of
+
+- `RaiseException(code, flags, ..)` with bit 0 of the second argument set (`EXCEPTION_NONCONTINUABLE`:
+  the system never resumes after the call; a handler that asks for it gets
+  `EXCEPTION_NONCONTINUABLE_EXCEPTION` raised instead);
+- `TerminateProcess(process, code)` with the pseudo handle of the current process as first argument:
+  the constant -1, or what a call of `GetCurrentProcess` in the same straight-line code returned
+
+ends its block as `NoReturnCall` (a jump: its path ends in the inference). The argument is read by
+the decoder's cursor (`Cursor::argument_constant`: `mov r, imm`, `xor r, r`, `or r, -1` and copies
+between `rax`, `rcx` and `rdx`, kept across instructions without implicit register operands only,
+forgotten at a call and at anything else), and the fact holds only while the instruction the constant
+comes from and the call lie in one block of the finished graph (nothing joins between them);
+otherwise the call is cut with the `heuristic` diagnostic of rule D2 and is no proof. This is what
+proves the statically linked runtime's `_CxxThrowException` (`mov edx, 1; … call [RaiseException];
+… ret`) and `_invoke_watson` (`int 0x29`, or `call [GetCurrentProcess]; mov rcx, rax; … jmp
+[TerminateProcess]`) from their bodies, and through them, by the inference below, every `throw`
+helper and `_invalid_parameter_noinfo_noreturn`. Measured (functions proven noreturn, before →
+after; and, of the calls directly followed by `int3`, MSVC's layout after a call of a
+`__declspec(noreturn)` function, those whose callee is proven):
+
+| Binary | noreturn functions | `call f; int3` sites with `f` proven |
+| --- | --- | --- |
+| OpenTTD 14.1 | 19 → 687 | 11,722 of 13,499 (284 of 316 callees) |
+| GZDoom 4.7.1 | 13 → 134 | 1,101 of 1,232 (27 of 46 callees) |
+| OpenRCT2 0.5.7 | 22 → 76 | 1,576 of 2,160 (48 of 79 callees) |
+
+What stays unproven on OpenTTD (32 callees, 1,777 sites) is rooted in the C runtime's `abort`
+(`0x140a60a78`: `… call _exit; int3`): `_exit` jumps to `common_exit(code, 2, 0)`, whose body
+returns for other values of its third argument, so its not returning is a fact about one call's
+arguments, not about the body; the program's own error functions end in `abort`
+(`sub_1407b7460`, reached from 1,300 sites through two wrappers). Recognising `abort` by a
+library signature would be a `likely` fact, which may not change the control flow printed.
+
 Inference: a function is noreturn when no path from its entry reaches a `Return`, an `IndirectJump`, an
 `Unknown` or `Invalid` end, a breakpoint-like trap, or a tail transfer to something not known noreturn,
 where a call of a known noreturn function (or **of the function itself**) ends its path. Proven
