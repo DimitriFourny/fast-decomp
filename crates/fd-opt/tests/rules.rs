@@ -1387,6 +1387,28 @@ fn division_by_constants_other_spellings() {
     );
 }
 
+/// MSVC's spellings: the multiplier is the first operand of the multiply-high (`mov rax, M;
+/// imul rcx`), and the signed sign fix reads the shifted quotient (`shr rax, 63; add rdx, rax`).
+#[test]
+fn division_by_constants_msvc_spellings() {
+    // A vector's size: (end - begin) / 24.
+    rule(
+        "v0:64 = entryreg r1; v1:64 = entryreg r2; v2:64 = sub v0, v1; v3:64 = const 0x2aaaaaaaaaaaaaab; v4:64 = mulhis v3, v2; \
+         v5:8 = const 2; v6:64 = ashr v4, v5; v7:8 = const 63; v8:64 = lshr v6, v7; v9:64 = add v6, v8; return [r0=v9]",
+        "v0:64 = entryreg r1; v1:64 = entryreg r2; v2:64 = sub v0, v1; v3:64 = const 24; v4:64 = sdiv v2, v3; return [r0=v4]",
+    );
+    // Unsigned x / 3 at 32 bits.
+    rule(
+        "v0:64 = entryreg r1; v1:32 = trunc v0; v2:32 = const 0xaaaaaaab; v3:32 = mulhiu v2, v1; v4:8 = const 1; v5:32 = lshr v3, v4; store v0, v5; return []",
+        "v0:64 = entryreg r1; v1:32 = trunc v0; v2:32 = const 3; v3:32 = udiv v1, v2; store v0, v3; return []",
+    );
+    // The constant goes right in a multiply-high that is no division too.
+    rule(
+        "v0:64 = entryreg r1; v1:64 = const 0x1234; v2:64 = mulhiu v1, v0; return [r0=v2]",
+        "v0:64 = entryreg r1; v1:64 = const 0x1234; v2:64 = mulhiu v0, v1; return [r0=v2]",
+    );
+}
+
 #[test]
 fn wrong_magic_numbers_are_left_alone() {
     // 0xcccccccc is one less than the multiplier for 10: the result is wrong for some inputs.

@@ -4,7 +4,7 @@
 //!
 //! ```sh
 //! cargo run --release -p fd-names --example strnames_bench -- FILE [--threads N] [--repeat N]
-//!     [--eval] [--show N] [--functions]
+//!     [--eval] [--show N] [--functions] [--min-calls N]
 //! ```
 
 use std::time::Instant;
@@ -92,13 +92,23 @@ fn main() {
     let view = fd_data::View::of(&image, program.functions().map(|f| f.entry().0));
     let runs = pool.install(|| fd_data::strings::scan(&view));
     let convention = if image.abi() == Abi::Win64 { WIN64 } else { SYSV };
+    // As the pipeline does: two calls for a unique name on Microsoft's compiler's code.
+    let unique_min_calls = flag("--min-calls")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(if image.toolchain().compiler == fd_image::Compiler::Msvc { 2 } else { 1 });
     let before = rss_mb();
     let mut best = f64::MAX;
     let mut names = StringNames::default();
     for _ in 0..repeat {
         let clock = Instant::now();
         names = pool.install(|| {
-            StringNames::build(&Input { view: &view, runs: &runs, program: &program, convention })
+            StringNames::build(&Input {
+                view: &view,
+                runs: &runs,
+                program: &program,
+                convention,
+                unique_min_calls,
+            })
         });
         best = best.min(clock.elapsed().as_secs_f64());
     }

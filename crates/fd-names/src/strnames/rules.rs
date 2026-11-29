@@ -106,7 +106,13 @@ struct Said {
 }
 
 /// The facts of every function with a reporter call, by function; `sites` sorted by callee.
-pub(crate) fn facts(reporters: &[Reporter], sites: &[Site], texts: &mut Texts<'_>) -> Vec<FunctionFacts> {
+/// `min_sites`: the calls a [`Rule::Unique`] name needs ([`super::Input::unique_min_calls`]).
+pub(crate) fn facts(
+    reporters: &[Reporter],
+    sites: &[Site],
+    texts: &mut Texts<'_>,
+    min_sites: u32,
+) -> Vec<FunctionFacts> {
     let by_callee: FxHashMap<Callee, &Reporter> = reporters.iter().map(|r| (r.callee, r)).collect();
     let mut said: Vec<Said> = Vec::new();
     for site in sites {
@@ -130,7 +136,7 @@ pub(crate) fn facts(reporters: &[Reporter], sites: &[Site], texts: &mut Texts<'_
     }
     count_users(&mut out);
     for f in &mut out {
-        f.chosen = choose(&f.names, |n| n.implementation && !is_lambda(texts.get(n.text)));
+        f.chosen = choose(&f.names, min_sites, |n| n.implementation && !is_lambda(texts.get(n.text)));
     }
     out
 }
@@ -186,13 +192,18 @@ fn count_users(out: &mut [FunctionFacts]) {
     }
 }
 
-/// The name the rules give: [`Rule::Unique`] or [`Rule::UniqueAmong`] over the names
-/// `eligible` accepts.
-fn choose(names: &[NameEvidence], eligible: impl Fn(&NameEvidence) -> bool) -> Option<(usize, Rule)> {
+/// The name the rules give: [`Rule::Unique`] (from at least `min_sites` calls) or
+/// [`Rule::UniqueAmong`] over the names `eligible` accepts.
+fn choose(
+    names: &[NameEvidence],
+    min_sites: u32,
+    eligible: impl Fn(&NameEvidence) -> bool,
+) -> Option<(usize, Rule)> {
     let unique: Vec<usize> =
         (0..names.len()).filter(|&i| names[i].users == 1 && eligible(&names[i])).collect();
     match (names.len(), unique.as_slice()) {
-        (1, [only]) => Some((*only, Rule::Unique)),
+        (1, [only]) if names[*only].sites >= min_sites => Some((*only, Rule::Unique)),
+        (1, _) => None,
         (_, [only]) => Some((*only, Rule::UniqueAmong)),
         _ => None,
     }
@@ -318,7 +329,7 @@ mod tests {
             // 7: one unique name, with a call that has no line.
             call(7, 0x80, 8, 0, 0),
         ];
-        let out = facts(&[reporter()], &sites, &mut texts);
+        let out = facts(&[reporter()], &sites, &mut texts, 1);
         assert_eq!(
             named(&texts, &out),
             [
@@ -338,9 +349,30 @@ mod tests {
         assert_eq!(out[7].files[0].first, 0);
         // The implementation file comes first.
         let mixed = vec![call(9, 0x90, 6, 5, 7), call(9, 0x91, 6, 5, 8), call(9, 0x92, 1, 0, 10)];
-        let f = facts(&[reporter()], &mixed, &mut texts);
+        let f = facts(&[reporter()], &mixed, &mut texts, 1);
         let files: Vec<&str> = f[0].files.iter().map(|l| texts.get(l.file)).collect();
         assert_eq!(files, ["w.cpp", "util.h"]);
+    }
+
+    #[test]
+    fn a_unique_name_needs_the_calls_asked_for() {
+        let (bytes, at) = strings(&["w.cpp", "lonely", "twice"]);
+        let view = view(&bytes);
+        let mut texts = Texts::new(&view, &[]);
+        let call = |function: u32, name: usize, line: i64| {
+            site(
+                function,
+                u64::from(function) * 16 + line as u64,
+                &[Arg::Addr(at[name]), Arg::Addr(at[0]), Arg::Int(line)],
+            )
+        };
+        // 0 carries its name in one call, 1 in two.
+        let sites = vec![call(0, 1, 10), call(1, 2, 30), call(1, 2, 31)];
+        let named = |min: u32, texts: &mut Texts<'_>| -> Vec<bool> {
+            facts(&[reporter()], &sites, texts, min).iter().map(|f| f.chosen.is_some()).collect()
+        };
+        assert_eq!(named(1, &mut texts), [true, true]);
+        assert_eq!(named(2, &mut texts), [false, true]);
     }
 
     #[test]
@@ -353,11 +385,11 @@ mod tests {
         };
         // 0 holds lines 10..20, 1 a copy of line 15: one source function, two users.
         let sites = vec![call(0, 10), call(0, 20), call(1, 15)];
-        let f = facts(&[reporter()], &sites, &mut texts);
+        let f = facts(&[reporter()], &sites, &mut texts, 1);
         assert!(f.iter().all(|f| f.chosen.is_none() && f.names[0].users == 2));
         // A call without its line puts every function of the name in one group.
         let sites = vec![call(0, 10), call(1, 900), call(2, 0)];
-        let f = facts(&[reporter()], &sites, &mut texts);
+        let f = facts(&[reporter()], &sites, &mut texts, 1);
         assert!(f.iter().all(|f| f.names[0].users == 3));
     }
 }

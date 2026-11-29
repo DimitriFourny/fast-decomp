@@ -147,6 +147,27 @@ bytes from their table.
   or, for an address the function itself uses with address evidence, the referenced string of at
   least 2 characters there (`"rb"`, `"42"`). Strings in writable data are indexed (marked) but
   never printed as literals: the program may change them.
+- **Tables whose first bytes are text.** Bytes that happen to be printable are no string when the
+  function uses them as a table (`index::used_as_table`, per function, on its uses): it reads or
+  writes them, or a byte up to the terminator, wider than a character (`*(uint32_u *)("rB" + v3)`
+  for a table of 32-bit values indexed up to 0x118); it computes an address from their start with an
+  index scaled past one byte (`(x << 5) + "-n"` for a table of 32-byte sprite records: the scan
+  marks such a base `indexed` without an access); or they are UTF-16 and it indexes them at all. The
+  text then names the address as the global it is (`g_141019000 + v3`), the header lists it under
+  `globals:`, and `globals.h` declares it (the index adds a global for every function that uses a
+  string so; the string stays in `strings.tsv` for the others). A text read as characters
+  (`"0123456789abcdef"[i]`, a byte at a time), passed, stored or compared stays a literal. Measured
+  against the PDBs (`??_C@` symbols are MSVC's string literals, other data symbols tables), per use
+  of a referenced text by a function whose address has a symbol, on exports without the PDB: OpenTTD
+  12,921 uses printed as literals that are strings and 118 that are tables (150 before; 99.1 %, was
+  98.9 %), 32 table uses and 27 string uses now globals (the 27: `fmt`'s digit pairs `"000102…"`, a
+  string literal in the source read two bytes at a time); GZDoom 17,588 / 97 (100 before; 99.4 %), 3
+  table and 2 string uses now globals; OpenRCT2 7,205 / 142 (415 before; 98.1 %, was 94.6 %), 273
+  table uses and no string use now globals (and 180 uses of addresses without a symbol). The
+  evidence of the literals left: an argument (OpenTTD 72 %, GZDoom 80 %, OpenRCT2 75 % of the uses),
+  a stored pointer (20 %, 6 %, 8 %), an address used otherwise (8 %, 14 %, 16 %), characters read
+  (under 1 %). What is left of the tables printed as text: short runs (2 to 5 characters) passed or
+  stored as a pointer, or indexed a byte at a time, which no use tells from a string.
 
 ### Globals
 

@@ -348,6 +348,21 @@ macro's `_gdvirtual__X_call` helper inlined into the slot's override `X`); a lam
 (Lua 85 %, SQLite 79 %); the one function that carries a shared name alone (Lua 75 %, SQLite
 71 %).
 
+**Microsoft's compiler** (measured against the PDBs of the three MSVC games of
+MSVC-GROUND-TRUTH.md, exports without the PDB; right: the PDB's name at the address ends with
+the string's components): only OpenRCT2 names functions from strings (OpenTTD's and GZDoom's
+reporters pass no function name). With link-time code generation a helper with one reporter
+call is inlined into its callers often enough that `unique` on one call named the caller: 112
+right of 167 names from one call (`OpenRCT2::MoneyEffect::create` for
+`GameActions::ExecuteInternal`, `FreeImageList` for `GfxObjectFreeImages`), 91 of 92 from two
+or more. So on an image of Microsoft's compiler (`Image::toolchain`) a `unique` name needs two
+calls (`Input::unique_min_calls`): `unique` 194 right of 250 (77.6 %) → 82 of 83 (98.8 %),
+`unique-among` 9 of 9 unchanged. On gcc's builds two calls would halve the names at the same
+precision (Lua 129 named, 92.2 %; SQLite 451, 98.4 %), so they keep one. Registration-table
+names (section 6) are the registered name, not the function's: GZDoom's 12 (`Thing` for
+`PatchThing`) and OpenRCT2's 37 (`clear` for `ConsoleCommandClear`) are contained in the PDB's
+name for 48 of 49 (`object_count` for `ConsoleCommandCountObjects`), none equal to it.
+
 **With the class model.** An unqualified string name in a function the class model places in
 a virtual slot takes the slot's class: `Control::vf91` + `"get_combined_minimum_size"` →
 `Control::get_combined_minimum_size`, the slot stays in the header's class line. A string that

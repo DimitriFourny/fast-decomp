@@ -751,6 +751,77 @@ fn lane_and_float_ops_compute_what_the_ir_computes() {
     run_compiled("lanes_floats", &funcs, true);
 }
 
+/// `fadd(x, c)` for float constants `c` of both widths at the edges (zeros of both signs, the
+/// smallest subnormal, the largest finite values, infinities, NaNs with payloads, quiet and
+/// signalling) and random bit patterns, `x` an input that is no NaN (its top exponent bit
+/// cleared): the printed literal must have exactly the constant's bits (a NaN constant is the
+/// result, quieted, as on the CPU).
+fn float_constant_functions() -> Vec<Function> {
+    use fd_ir::test_isa::R1;
+    const EDGES32: [u64; 12] = [
+        0,
+        0x8000_0000,
+        1,
+        0x7f7f_ffff,
+        0xff7f_ffff,
+        0x3f80_0000,
+        0x3dcc_cccd,
+        0x7f80_0000,
+        0xff80_0000,
+        0x7fc0_0001,
+        0x7f80_0123,
+        0x0080_0000,
+    ];
+    const EDGES64: [u64; 12] = [
+        0,
+        0x8000_0000_0000_0000,
+        1,
+        0x7fef_ffff_ffff_ffff,
+        0xffef_ffff_ffff_ffff,
+        0x3ff0_0000_0000_0000,
+        0x3fb9_9999_9999_999a,
+        0x7ff0_0000_0000_0000,
+        0xfff0_0000_0000_0000,
+        0x7ff8_0000_0000_0123,
+        0x7ff0_0000_0000_0123,
+        0x4050_0000_0000_0000,
+    ];
+    let mut rng = Rng::new(17);
+    let mut constants: Vec<(u32, u64)> = Vec::new();
+    constants.extend(EDGES32.iter().map(|&c| (32, c)));
+    constants.extend(EDGES64.iter().map(|&c| (64, c)));
+    for _ in 0..60 {
+        constants.push((32, rng.next() & 0xffff_ffff));
+        constants.push((64, rng.next()));
+    }
+    let mut funcs = Vec::new();
+    for (index, &(bits, c)) in constants.iter().enumerate() {
+        let mut func = Function::new(&ISA);
+        func.form = Form::Ssa;
+        func.va = Va(0x30_0000 + 0x10 * index as u64);
+        let mut b = Builder::new(&mut func);
+        let block = b.new_block();
+        b.switch_to(block);
+        let ty = Ty::bits_of(bits);
+        let r1 = b.entry_reg(R1);
+        let x = b.zext_or_trunc(ty, r1);
+        let no_nan = b.iconst(ty, !(1u64 << (bits - 2)) & mask(bits));
+        let x = b.binary(Op::And, x, no_nan);
+        let k = b.iconst(ty, c);
+        let sum = b.binary(Op::FAdd, x, k);
+        let result = if bits == 64 { sum } else { b.zext_or_trunc(Ty::I64, sum) };
+        b.ret(&[R0], &[result]);
+        funcs.push(func);
+    }
+    funcs
+}
+
+#[test]
+fn float_literals_have_the_constants_bits() {
+    let funcs = float_constant_functions();
+    run_compiled("float_literals", &funcs, false);
+}
+
 /// Where the compiled memory programs find their buffer: `r2` points `BUFFER_BASE_OFFSET` bytes
 /// into a page mapped at this address, so the IR and the C code see the same pointer values.
 const BUFFER: u64 = 0x100_0000_0000;

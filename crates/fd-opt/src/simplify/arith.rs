@@ -1,7 +1,8 @@
 //! Integer arithmetic, bitwise operations, shifts and rotates.
 //!
 //! Canonical forms (so that later rules and common-subexpression elimination see one spelling):
-//! constants on the right; `x - c` is `x + (-c)`; `x * 2^k` is `x << k`; `x ^ -1` is `not x`;
+//! constants on the right (multiply-highs included: MSVC's `mov rax, M; imul rcx` puts the
+//! multiplier first); `x - c` is `x + (-c)`; `x * 2^k` is `x << k`; `x ^ -1` is `not x`;
 //! `x + x` is `x << 1`. Rules that compute a new constant apply to values of at most 64 bits.
 
 use fd_ir::{Inst, InstData, Op, Ty};

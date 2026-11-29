@@ -177,13 +177,13 @@ impl AstChecker {
 /// with its facts, and with the `likely` ones taken back (a `likely` result, `void` or a register
 /// of some width: the `return` of the first integer and first vector result registers, whole; a
 /// call whose argument list is `likely`, or whose callee's list is incomplete (`CallFact::open`):
-/// its argument registers, with the proven narrowings kept). Every computation the second presentation prints (a pure
+/// its argument registers, with the proven narrowings kept and the likely ones taken back). Every computation the second presentation prints (a pure
 /// operation or a load that is no copy and no constant) must be printed by the first: a `likely`
 /// decision must not leave out of the text what the code computes.
 pub fn check_likely(input: &EmitInput<'_>, s: &mut LikelyScratch) -> Result<(), String> {
     let facts = input.facts;
     let likely_result = facts.result.is_some_and(|r| r.likely);
-    let likely_calls = facts.calls.iter().any(|c| c.likely || c.open);
+    let likely_calls = facts.calls.iter().any(CallFact::is_decision);
     if input.options.raw || (!likely_result && !likely_calls) {
         return Ok(());
     }
@@ -220,7 +220,7 @@ pub fn check_likely_lowered(
     use fd_ir::Op;
     let facts = input.facts;
     let likely_result = facts.result.is_some_and(|r| r.likely);
-    let likely_calls = facts.calls.iter().any(|c| c.likely || c.open);
+    let likely_calls = facts.calls.iter().any(CallFact::is_decision);
     if input.options.raw || (!likely_result && !likely_calls) {
         return Ok(());
     }
@@ -250,6 +250,20 @@ pub fn check_likely_lowered(
                         s.starts.push((v, u32::MAX));
                     }
                 }
+            }
+        }
+    }
+    // The values of the registers a likely width narrows (the whole register, without it).
+    for (k, fact) in facts.calls.iter().enumerate() {
+        if fact.narrow_likely.is_empty() {
+            continue;
+        }
+        let regs = func.site_reads(func.inst(fact.call).site());
+        let snapshot = func.args(fact.call);
+        let head = snapshot.len() - regs.len().min(snapshot.len());
+        for (reg, &v) in regs.iter().zip(&snapshot[head..]) {
+            if fact.narrow_likely.iter().any(|&(r, _)| r == *reg) && !needed(v) {
+                s.starts.push((v, k as u32));
             }
         }
     }
@@ -299,7 +313,7 @@ pub fn check_likely_lowered(
         }
         if !any {
             for (k, fact) in facts.calls.iter().enumerate() {
-                s.withdraw_calls[k] = fact.likely || fact.open;
+                s.withdraw_calls[k] = fact.is_decision();
             }
             s.withdraw_result = likely_result;
         }
@@ -546,11 +560,16 @@ fn with_proven<R>(
         .enumerate()
         .zip(ranges.iter())
         .map(|((k, fact), &(a, b))| {
-            if (fact.likely || fact.open) && select.is_none_or(|s| s.0.get(k).copied().unwrap_or(false)) {
+            let selected = select.is_none_or(|s| s.0.get(k).copied().unwrap_or(false));
+            if selected && !(fact.likely || fact.open) {
+                // A proven list with likely widths: only the widths are taken back.
+                CallFact { narrow_likely: &[], ..*fact }
+            } else if (fact.likely || fact.open) && selected {
                 CallFact {
                     args: &args[a..b],
                     unset: &[],
                     removable_stores: &[],
+                    narrow_likely: &[],
                     vcall: None,
                     this_cast: None,
                     likely: false,
