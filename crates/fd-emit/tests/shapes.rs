@@ -663,6 +663,8 @@ fn facts_and_names() {
         enum_inputs: &[],
         enum_fields: &[],
         private_frame: &[],
+        class_structs: &[],
+        class_joins: &[],
     };
     let text = support::emit_with(WITH_FACTS, &facts, &TestNames, EmitOptions::default());
     assert_eq!(
@@ -2017,4 +2019,59 @@ uint64_t sub_1400(uint64_t r1)
 }
 "#,
     );
+}
+
+/// A variable holding objects of sibling classes (a factory's result register, joined at the
+/// exit) is declared with their common base, or `void *` when the classes have none: never
+/// with the class of the first object (CLASSES.md section 14a).
+#[test]
+fn a_variable_of_sibling_classes_is_their_base() {
+    let ir = r#"func @0x1300 isa=test form=ssa {
+b0:
+  v0:64 = entryreg r1
+  v1:64 = const 1
+  v2:1 = eq v0, v1
+  v3:64 = const 0x401000
+  branch v2, b1, b2
+b1:
+  v4 = call v3 direct=0x401000 [r1=v0] -> {r0}
+  v5:64 = calldef v4, r0
+  store v5, v1
+  jump b3(v5)
+b2:
+  v6 = call v3 direct=0x401000 [r1=v0] -> {r0}
+  v7:64 = calldef v6, r0
+  store v7, v0
+  jump b3(v7)
+b3(v8:64):
+  return [r0=v8]
+}"#;
+    let structs =
+        ["Rect", "Circle", "Shape"].map(|name| StructFact { name, pointer: None, fields: &[], vptrs: &[] });
+    let object = |value| ValueFact {
+        value: Inst::from_u32(value),
+        ty: Some(TypeHint::Ptr { pointee: Some(if value == 6 { 0 } else { 1 }) }),
+        name: None,
+        likely: true,
+    };
+    // (The stores have ids of their own: the results are instructions 6 and 10.)
+    let values = [object(6), object(10)];
+    let facts = Facts {
+        result: Some(ResultFact { regs: &[R0], ty: None, bits: 0, likely: false }),
+        values: &values,
+        structs: &structs,
+        class_structs: &[0, 1, 2],
+        class_joins: &[(0, 1, 2)],
+        ..Facts::default()
+    };
+    let text = support::emit_with(ir, &facts, &fd_emit::NoNames, EmitOptions::default());
+    assert!(text.contains("struct Shape *v1;") && !text.contains("struct Rect *"), "{text}");
+    // Unrelated classes: no class (an untyped value).
+    let unrelated = Facts { class_joins: &[], ..facts };
+    let text = support::emit_with(ir, &unrelated, &fd_emit::NoNames, EmitOptions::default());
+    assert!(!text.contains("struct "), "{text}");
+    // Structures that are no classes keep the first one's name, as before.
+    let plain = Facts { class_structs: &[], class_joins: &[], ..facts };
+    let text = support::emit_with(ir, &plain, &fd_emit::NoNames, EmitOptions::default());
+    assert!(text.contains("struct Circle *v1;") || text.contains("struct Rect *v1;"), "{text}");
 }
