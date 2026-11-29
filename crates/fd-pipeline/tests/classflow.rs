@@ -375,6 +375,12 @@ fn classes_flow_into_parameters_results_and_fields() {
         has("use_fill", "struct Circle *v1;");
         has("make_shape", "struct Shape *make_shape(");
         has("Holder::get", "struct Shape *Holder__get(");
+        // A non-virtual method by its callers' objects (CLASSES.md section 14b): every caller
+        // passes a Holder, which has no base, so the object is `this`. A function called with
+        // a Rect is a method of Rect or of its base Shape, whose size and table the image
+        // does not show: its parameter has the class and stays a parameter.
+        has("Holder::rect_of", "Holder__rect_of(struct Holder *this)");
+        has("Holder::rect_of", " * class: Holder (likely: every caller passes an object of the class");
         // An object on the stack made the singleton by its constructor.
         has("use_app", "struct App *v1;");
         // `pass` returns what its callers give it, a Rect and a Circle: a Shape at every call

@@ -271,12 +271,23 @@ fn topological(classes: &ClassIndex, types: &ClassTypes) -> Vec<ClassId> {
 /// another offset is copied into that base. Each round moves fields one level up and can only
 /// grow a base's macro, so the result does not depend on the order of the classes.
 fn attribute(layouts: &mut Layouts, types: &ClassTypes, order: &[ClassId], stats: &mut ClassLayoutStats) {
+    // A base of unknown size owns what starts below the end of its own evidence (the fields
+    // its own methods and objects show, and its bases'): the fields that move into it do not
+    // extend that. (They did: one access wider than a member, a vector store over two of
+    // them, reached past the end, the next field moved in, and so on through every derived
+    // class. GZDoom's `DThinker`, 64 bytes, collected 280 fields of its 46 derived classes.)
+    layouts.measure(types, order);
+    let evidence = layouts.ends.clone();
+    let limit_of = |layouts: &Layouts, b: ClassId| match layouts.size[b.index()] {
+        Some(_) => layouts.ends[b.index()],
+        None => layouts.ends[b.index()].min(evidence[b.index()]),
+    };
     for _ in 0..MAX_ROUNDS {
         layouts.measure(types, order);
         let mut changed = false;
         for &c in order {
             if let Some(b) = types.primary_base(c) {
-                let limit = layouts.ends[b.index()];
+                let limit = limit_of(layouts, b);
                 if layouts.own[c.index()].first().is_some_and(|f| f.offset < limit) {
                     let fields = std::mem::take(&mut layouts.own[c.index()]);
                     let (up, keep): (Vec<_>, Vec<_>) = fields.into_iter().partition(|f| f.offset < limit);
@@ -289,7 +300,7 @@ fn attribute(layouts: &mut Layouts, types: &ClassTypes, order: &[ClassId], stats
                 }
             }
             for o in types.overlays(c) {
-                let limit = layouts.ends[o.class.index()];
+                let limit = limit_of(layouts, o.class);
                 let inside: Vec<ClassField> = chain_fields(layouts, types, c)
                     .filter(|f| {
                         f.offset >= o.offset && f.offset - o.offset < limit && f.offset - o.offset >= 8

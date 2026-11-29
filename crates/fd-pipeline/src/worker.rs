@@ -272,6 +272,9 @@ pub struct Worker {
     /// For the second pass: the classes the whole-program class flow gives values of the
     /// function, sorted (`TypeContext::flow`).
     pub(crate) flow_values: Vec<(fd_ir::Inst, u32)>,
+    /// The class the flow shows the function a method of (`classflow::METHOD_VALUE` among
+    /// `flow_values`), set when the function is analysed.
+    flow_method: Option<u32>,
     /// For the project's pass: the structures the whole-program merge makes a project's
     /// (`docs/reference/PROJECT.md`, "Anchors").
     pub(crate) user_tags: Vec<(fd_analysis::types::Tag, fd_project::ctype::RecordId)>,
@@ -361,6 +364,7 @@ impl Worker {
             vcall_sites: Vec::new(),
             virtual_args: Vec::new(),
             flow_values: Vec::new(),
+            flow_method: None,
             user_tags: Vec::new(),
             user_views: Vec::new(),
             user_conflicts: Vec::new(),
@@ -803,6 +807,16 @@ impl Worker {
                 &self.data_uses,
                 &mut self.targets,
             );
+            if let Some(class) =
+                self.flow_method.and_then(|c| session.class_index().get(fd_classes::ClassId(c)))
+            {
+                use std::fmt::Write;
+                let _ = writeln!(
+                    self.text,
+                    " * class: {} (likely: every caller passes an object of the class as the first argument, used as the class's own: a non-virtual method of it, or a function taking one)",
+                    class.name.replace("*/", "* /")
+                );
+            }
             drop(t);
             let t = fd_core::phase!("text.interface");
             text::write_interface(&mut self.text, session, &self.func, &self.facts);
@@ -918,7 +932,12 @@ impl Worker {
         // Taken out for the duration (its buffers keep their capacity), so that `self` stays free.
         let buffers = std::mem::take(&mut self.resolver);
         let virtual_args = std::mem::take(&mut self.virtual_args);
-        let flow_values = std::mem::take(&mut self.flow_values);
+        let mut flow_values = std::mem::take(&mut self.flow_values);
+        // (The marker goes back with the values: a rebuilt worker reads it again.)
+        let method_at = flow_values.iter().position(|v| v.0.as_u32() == crate::classflow::METHOD_VALUE);
+        let method_entry = method_at.map(|at| flow_values.remove(at));
+        self.flow_method = method_entry.map(|m| m.1);
+        let flow_method = self.flow_method;
         let resolver =
             Resolver::new(session.program(), session.abi(), &session.imports, callees, component, &buffers);
         let facts = session.analysis_facts();
@@ -951,7 +970,11 @@ impl Worker {
                 disabled: session.options().no_types,
                 address: Some(&address),
                 demand: demand.kinds,
-                this_class: session.class_types().this_class(session.class_index(), entry.0).map(|c| c.0),
+                this_class: session
+                    .class_types()
+                    .this_class(session.class_index(), entry.0)
+                    .map(|c| c.0)
+                    .or(flow_method),
                 classes: Some(&class_model),
                 // (A structor's object is its first argument, returned or not: a function
                 // that builds the class in its hidden result slot is a candidate of it.)
@@ -1030,6 +1053,9 @@ impl Worker {
         let _ = resolver;
         self.resolver = buffers;
         self.virtual_args = virtual_args;
+        if let (Some(at), Some(entry)) = (method_at, method_entry) {
+            flow_values.insert(at, entry);
+        }
         self.flow_values = flow_values;
         (summary, well_formed)
     }
@@ -1126,7 +1152,11 @@ impl Worker {
             uses: &self.data_uses,
             class_types: session.class_types(),
         };
-        let classes = ClassCtx { index: session.class_index(), types: session.class_types() };
+        let classes = ClassCtx {
+            index: session.class_index(),
+            types: session.class_types(),
+            method: self.flow_method.map(fd_classes::ClassId),
+        };
         let taken = |name: &str| session.name_table().is_taken(name);
         let user = match (session.project(), id) {
             (Some(bound), Some(id)) => Some(crate::facts::UserCtx {

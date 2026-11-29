@@ -231,6 +231,11 @@ pub struct Facts<'a> {
     /// function's own loads and stores reach (premise P8(b): the slots of saved registers and of
     /// the stack protector). A frame object whose address escapes ends before them.
     pub private_frame: &'a [(i64, u32)],
+    /// The entries of `structs` that are C++ classes, sorted.
+    pub class_structs: &'a [u32],
+    /// The common base of two class entries of `structs`: (a, b, the base's entry) with
+    /// `a < b`, sorted. A pair that is not listed, or whose entry is `u32::MAX`, has none.
+    pub class_joins: &'a [(u32, u32, u32)],
 }
 
 /// An enum: its constants by value. A comparison for equality of a value of its type with a
@@ -280,6 +285,29 @@ impl EnumFact<'_> {
 }
 
 impl<'a> Facts<'a> {
+    /// The structure a variable points to whose values point to `a` and to `b` (CLASSES.md
+    /// section 14a, "One variable, several classes"): for two classes their common base, for
+    /// a class and anything else none (`u32::MAX`: the variable is a `void *`); two
+    /// structures that are no classes keep the first (their names say nothing about what
+    /// the objects are).
+    pub fn pointee_join(&self, a: u32, b: u32) -> u32 {
+        if a == b {
+            return a;
+        }
+        let class = |s: u32| self.class_structs.binary_search(&s).is_ok();
+        match (class(a), class(b)) {
+            (false, false) => a,
+            (true, true) => {
+                let key = (a.min(b), a.max(b));
+                match self.class_joins.binary_search_by_key(&key, |j| (j.0, j.1)) {
+                    Ok(at) => self.class_joins[at].2,
+                    Err(_) => u32::MAX,
+                }
+            }
+            _ => u32::MAX,
+        }
+    }
+
     pub fn call(&self, call: Inst) -> Option<&CallFact<'a>> {
         let index = self.calls.binary_search_by_key(&call, |fact| fact.call).ok()?;
         self.calls.get(index)

@@ -266,6 +266,10 @@ pub struct Var {
     pub class: VarClass,
     /// Index of the [`ValueFact`](crate::ValueFact) that names or types the variable.
     pub fact: Option<u32>,
+    /// The structure the variable's pointer values point to (an index in `Facts::structs`;
+    /// `u32::MAX` when they point to unrelated classes): the join over every value the
+    /// variable holds, not the first one's. `None`: no value has a structure.
+    pub pointee: Option<u32>,
     /// Position in the printed parameter list.
     pub param: Option<u32>,
 }
