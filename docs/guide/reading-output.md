@@ -172,6 +172,13 @@ A position the callee does not read prints `__noarg`. Results in other registers
 come back through `/*out xmm0*/ &v34` arguments, printed only where the text reads them. A tail
 call is `return f(...);`, or `f(...); return;` in a `void` function.
 
+An argument the code wrote only in part (MSVC's `mov r9b, 1` for a `bool`) prints as that part,
+`f(.., 1)`, where the callee reads no more of the register: proven by its summary, or likely by
+its own parameter's width (a callee that passes the register on to code nothing is known about)
+or, for a guessed list, by what the call site wrote. Where the callee reads the whole register
+the text keeps the other bits: `(__clobbered_r9 & 0xffffffffffffff00) | 1` (what an earlier call
+left there, really passed).
+
 ## C++ classes and virtual calls
 
 For C++ programs the class model (from RTTI, vtables and constructor code) names methods

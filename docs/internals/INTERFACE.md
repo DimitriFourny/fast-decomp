@@ -212,7 +212,11 @@ widths are full in a function with an unresolved jump. Sound like `reads`: the o
 register matter to nothing a caller can observe. The presentation passes them on
 (`Arg::bits`): an argument of which the callee reads fewer bits prints as the low part of its
 value (EMIT.md, "Narrow values"; MSVC's `mov dl, 1` after a call is `f(1)`, not
-`f((__clobbered_rdx & 0xffffffffffffff00) | 1)`).
+`f((__clobbered_rdx & 0xffffffffffffff00) | 1)`). Where nothing narrower is proven, `Arg::likely_bits`
+is the *likely* width (`likely_read_bits`): the callee's presented parameter width
+(`ParamShape::int_widths`; a parameter its body does not use, `ParamShape::unused`, and a callee
+without a summary take the width the call site wrote of the register). The presentation's own
+marking demands those widths at calls too, so presented widths pass through wrappers.
 
 **Snapshot narrowing** (IR changes the stage proves):
 

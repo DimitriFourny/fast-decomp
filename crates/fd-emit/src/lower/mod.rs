@@ -702,11 +702,11 @@ pub(crate) fn low_arg(func: &Function, facts: &Facts<'_>, inst: Inst, index: usi
         return None;
     }
     let fact = facts.call(inst)?;
-    if fact.narrow.is_empty() {
+    if fact.narrow.is_empty() && fact.narrow_likely.is_empty() {
         return None;
     }
     let reg = *func.site_reads(func.inst(inst).site()).get(index - 1)?;
-    let bits = u32::from(fact.narrow.iter().find(|&&(r, _)| r == reg)?.1);
+    let bits = u32::from(fact.narrow.iter().chain(fact.narrow_likely).find(|&&(r, _)| r == reg)?.1);
     let value = *func.args(inst).get(index)?;
     if !matches!(bits, 8 | 16 | 32 | 64)
         || func.ty(value).bits() <= bits
