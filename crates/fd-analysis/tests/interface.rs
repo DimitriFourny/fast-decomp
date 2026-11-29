@@ -1108,7 +1108,7 @@ fn win64_tail_call_hands_on_a_stack_argument() {
 /// register at the call. What the caller sets there for the call prints (`f(32, tile, &x)`,
 /// until this rule `f(32, __noarg, &x)`); the caller's own entry value left in place passes
 /// nothing (`__noarg`), and neither is a read of the caller (its summary, its check, the
-/// escapes).
+/// escapes), nor what is computed only for such a position.
 #[test]
 fn win64_unread_position_set_by_the_call() {
     let mut callees = Callees::default();
@@ -1135,7 +1135,10 @@ fn win64_unread_position_set_by_the_call() {
           v7:64 = const 0x2000
           v8 = call v7 direct=0x2000 [rcx=v0, rdx=v6, r8=v0, rsp=v4] -> {rax} clobbers {r10, r11, zf}
           v9 = call v7 direct=0x2000 [rcx=v0, rdx=v2, r8=v0, rsp=v4] -> {rax} clobbers {r10, r11, zf}
-          v10:64 = calldef v9, rax
+          v13:64 = entryreg r9
+          v14:64 = add v13, v5
+          v15 = call v7 direct=0x2000 [rcx=v0, rdx=v14, r8=v0, rsp=v4] -> {rax} clobbers {r10, r11, zf}
+          v10:64 = calldef v15, rax
           v11:64 = const 8
           v12:64 = add v1, v11
           return [rax=v10, rsp=v12]
@@ -1149,6 +1152,11 @@ fn win64_unread_position_set_by_the_call() {
     let left = run.facts.interface.call_args(run.call(1));
     assert_eq!((left[1].loc, left[1].value), (Loc::Reg(RDX), None), "{left:?}");
     assert!(!run.facts.summary.reads.contains(RDX));
+    // Made from an entry register the function reads for nothing else: the text would name a
+    // register its declaration does not have; nothing passed, and no read of `r9`.
+    let other = run.facts.interface.call_args(run.call(2));
+    assert_eq!((other[1].loc, other[1].value), (Loc::Reg(RDX), None), "{other:?}");
+    assert!(!run.facts.summary.reads.contains(R9));
 }
 
 // ---------------------------------------------------------------------------------------------

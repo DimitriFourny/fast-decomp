@@ -203,6 +203,7 @@ pub(crate) fn present(
     call_results(func, abi, ctx, out, marks, &s.direct, own.candidate.map(|reg| (reg, &s.returned[..])));
     s.handed_stack = handed_stack(abi, out);
     params(func, cfg, abi, ctx, frame, out, marks, forwarded_params, RegSet::EMPTY, summary.reads, s);
+    unread_values_from_parameters(func, abi, out);
     tail_calls_pass_parameters(func, abi, out);
     self_calls(func, abi, frame, &s.call_index, out);
     summary.params = shape_of(abi, out);
@@ -728,8 +729,11 @@ fn call_args(
                                 || set_after_change(func, cfg, inst, v, reg, untouched, &mut s.walk)
                                 || frame_address(func, abi.sp, v))
                     });
-                    if !set && let Some(arg) = out.args.last_mut() {
-                        arg.value = None;
+                    if let Some(arg) = out.args.last_mut() {
+                        arg.unread = true;
+                        if !set {
+                            arg.value = None;
+                        }
                     }
                 } else if shape.likely & (1 << k) == 0 {
                     semantic.insert(reg);
@@ -3112,6 +3116,63 @@ fn apply_own_prototype(abi: &AbiDesc, proto: &Proto, evidence: Evidence, out: &m
     }
     out.variadic = proto.variadic;
     out.params_evidence = evidence;
+}
+
+/// A value shown at a register position its callee does not read (`Arg::unread`) is one the
+/// function computes from what the text names: constants, frame addresses, loads, results of
+/// calls and the printed parameters. A value made from another entry register (one the function
+/// reads only for this) would name a register the declaration does not have: it passes nothing
+/// there (`__noarg`), as before the position was lifted.
+fn unread_values_from_parameters(func: &Function, abi: &AbiDesc, out: &mut Interface) {
+    let mut params = RegSet::EMPTY;
+    for p in &out.params {
+        if let Loc::Reg(r) = p.loc {
+            params.insert(r);
+        }
+    }
+    let named = |v: Inst| -> bool {
+        let mut stack = [Inst::NONE; 16];
+        let (mut top, mut seen) = (1usize, 0usize);
+        stack[0] = v;
+        while top > 0 {
+            top -= 1;
+            let v = stack[top];
+            seen += 1;
+            if seen > 32 {
+                return false;
+            }
+            match func.op(v) {
+                Op::EntryReg => {
+                    let reg = func.inst(v).reg();
+                    if reg != abi.sp && !params.contains(reg) {
+                        return false;
+                    }
+                }
+                Op::Load | Op::CallDef => {}
+                _ if func.const_u64(v).is_some() => {}
+                _ if func.is_removable_when_unused(v) && func.op(v) != Op::Param => {
+                    for &a in func.args(v) {
+                        if top == stack.len() {
+                            return false;
+                        }
+                        stack[top] = a;
+                        top += 1;
+                    }
+                }
+                _ => return false,
+            }
+        }
+        true
+    };
+    for arg in &mut out.args {
+        if arg.unread
+            && matches!(arg.loc, Loc::Reg(_))
+            && let Some(v) = arg.value
+            && !named(v)
+        {
+            arg.value = None;
+        }
+    }
 }
 
 /// The function's own incoming stack slots its tail calls hand on to a callee that reads them

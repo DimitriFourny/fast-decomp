@@ -199,7 +199,11 @@ pub(crate) fn narrow_tail_calls(
             continue;
         }
         // (The positions of its list it does not read stay: what the function sets there is shown.)
-        let gone = summary.writes.union(summary.clobbers).difference(summary.reads).difference(summary.params.registers(abi));
+        let gone = summary
+            .writes
+            .union(summary.clobbers)
+            .difference(summary.reads)
+            .difference(summary.params.registers(abi));
         removed += retain_snapshot(func, term, |reg| reg == abi.sp || !gone.contains(reg), s);
     }
     removed

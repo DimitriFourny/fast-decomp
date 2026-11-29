@@ -495,15 +495,20 @@ never sees it). The text prints the value there when the call sets it for the ca
 made for the call alone or a constant set again (`caller_sets`), a value put in the register
 again after a call changed it (`set_after_change`: `this` reloaded from its home slot before a
 jump), a frame object's address (`lea rcx, [rbp+0x2d8]` for a method that does not use
-`this`); otherwise `__noarg`, as before. Counted (`__noarg` in whole exports, OpenTTD / GZDoom /
-OpenRCT2): 3,327 / 2,579 / 4,664 on `main`, 3,370 / 2,594 / 6,377 after the stack positions the
-callee does not read became `__noarg` (above), 1,323 / 1,637 / 6,103 with this rule (OpenRCT2's
+`this`), when what it is computed from is named in the text (constants, frame addresses, loads,
+results, the function's printed parameters: `unread_values_from_parameters`; a value made only
+from an entry register the function reads for nothing else would name a register its
+declaration lacks); otherwise `__noarg`, as before. What is computed only for such a position is
+no read either (`check.rs`, `shown_only`). Counted (`__noarg` in whole exports, OpenTTD / GZDoom
+/ OpenRCT2): 3,327 / 2,579 / 4,664 on `main`, 3,370 / 2,594 / 6,377 after the stack positions the
+callee does not read became `__noarg` (above), 1,219 / 1,641 / 6,092 with this rule (OpenRCT2's
 are mostly stack slots its track-painting functions list and do not read). Read against the
 machine code on OpenTTD (`objdump`, the straight-line code before the call): of the 3,144
-register `__noarg` at calls on `main`, 2,547 had the register written before the call; now 482
-of 1,028 (446 a copy or load of a value the IR shares with another use, below). The call-site
-counts against the PDB do not change (a `__noarg` is an argument there as a value is), nor do the
-ELF builds' (`sig.py`, `callsites.py`).
+register `__noarg` at calls on `main`, 2,547 had the register written before the call; with the
+rule (before the filter on named values) 482 of 1,028 (446 a copy or load of a value the IR
+shares with another use, a limit below). The call-site counts against the PDB do not change (a
+`__noarg` is an argument there as a value is), nor do the ELF builds' (`sig.py`,
+`callsites.py`); inputs named after a register: 1,731 / 683 / 1,504 → 1,733 / 684 / 1,504.
 
 *Prepared stores.* A stack argument claims the store `FrameInfo` found for it; `store_removable`
 says the emitter may leave the store out of the statement list (it stays in the IR): the slot has
@@ -1138,7 +1143,8 @@ instead of once per block; fixed (output unchanged).
 - A value the caller keeps for itself in a register at a callee's unread position (`mov rcx,
   r14` of a pointer also used later) is not told from one it sets for the call: the IR has one
   value for both registers; it prints `__noarg` (OpenTTD: 446 of the 1,323 `__noarg` left have
-  such a move before the call).
+  such a move before the call, with the frame-address rule and before the filter on named
+  values).
 - Weak result candidates of functions reached only through pointers print `void` on MSVC code
   (section 5). A virtual method takes its slot's answer only where another implementation
   shows one; the call sites count only where the first pass knows the receiver's class (the

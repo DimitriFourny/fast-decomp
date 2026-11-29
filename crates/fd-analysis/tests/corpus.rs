@@ -34,7 +34,11 @@ fn check_binary(path: &str, rule: EscapeRule) -> (u32, u32) {
     let sources = [CanarySource::Tls { base: fd_x86::regs::FS_BASE, offset: 0x28 }];
     let sources: &[CanarySource] = if image.abi() == Abi::SysV { &sources } else { &[] };
     let ctx = Context {
-        stack: StackContext { canary: CanaryFacts { sources, is_check: Some(&is_check) }, escape_rule: rule, callees: None },
+        stack: StackContext {
+            canary: CanaryFacts { sources, is_check: Some(&is_check) },
+            escape_rule: rule,
+            callees: None,
+        },
         interface: Default::default(),
         types: Default::default(),
     };

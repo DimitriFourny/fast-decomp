@@ -246,7 +246,8 @@ impl Scan {
                                 // The target of a call or jump: code on the stack.
                                 (_, None) => escape(arg, Some(None), self),
                                 // A position the callee does not read: nothing reaches it.
-                                (_, Some(reg)) if crate::interface::unread_entry(callees, abi, func, inst, reg) => {}
+                                (_, Some(reg))
+                                    if crate::interface::unread_entry(callees, abi, func, inst, reg) => {}
                                 (_, Some(reg)) => escape_as(arg, None, abi.callee_saved.contains(reg), self),
                             }
                         }
