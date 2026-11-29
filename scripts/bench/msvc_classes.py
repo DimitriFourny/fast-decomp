@@ -167,13 +167,9 @@ def first_structure(rec, comp, c_to_class):
     return ("class" if name in c_to_class else "struct"), name
 
 
-def identity(truth, cl, fd, own, comp, c_to_class, ex, examples):
+def identity(truth, cl, fd, own, first, ex, examples, label="mixed structure"):
+    """The measures of sections 4 and 5 for `first`: function -> the structure it is grouped by."""
     out = collections.Counter()
-    first = {}
-    for va, rec in fd.items():
-        kind, name = first_structure(rec, comp, c_to_class)
-        if kind == "struct":
-            first[va] = name
     # Per plain class.
     by_class = collections.defaultdict(list)
     for va, (want, kind, ck) in own.items():
@@ -234,10 +230,13 @@ def identity(truth, cl, fd, own, comp, c_to_class, ex, examples):
         out["structures mixing unrelated object types"] += 1
         out["functions in mixed structures"] += len(vas)
         out["functions of unrelated types in mixed structures"] += sum(other.values())
-        if len({template_of(t) for t in types}) == 1:
-            out["mixed: instances of one template only"] += 1
-        if len(ex["mixed structure"]) < examples:
-            ex["mixed structure"].append(f"{name} ({len(vas)} functions): {top[:60]} x{types[top]}; unrelated: " + ", ".join(
+        one_template = len({template_of(t) for t in types}) == 1
+        folded = any(v in truth.fn and truth.folded(v) for v in vas)
+        out["mixed: instances of one template only"] += one_template
+        out["mixed: with a function that identical-code folding shares between several names"] += folded
+        out["mixed: neither"] += not one_template and not folded
+        if len(ex[label]) < examples:
+            ex[label].append(f"{name} ({len(vas)} functions): {top[:60]} x{types[top]}; unrelated: " + ", ".join(
                 f"{t[:60]} x{k}" for t, k in sorted(other.items(), key=lambda kv: -kv[1])[:3]))
     known = out["structures of one object type (pure)"] + out["structures mixing unrelated object types"]
     out["mixed, percent of the structures with a known object type"] = round(100 * out["structures mixing unrelated object types"] / known, 2) if known else None
@@ -396,6 +395,16 @@ def main():
     methods = collections.Counter()
     own = {}
     group_of = {}
+    role_of = {}
+    for va in fd:
+        if va in files:
+            head = header_of(args.export, files[va])
+            g = GROUP.search(head)
+            if g:
+                group_of[va] = g.group(1)
+                r = ROLE.search(head)
+                if r:
+                    role_of[va] = r.group(1)
     for va, (fn, cat) in truth.fn.items():
         if cat != "own":
             continue
@@ -416,18 +425,28 @@ def main():
                 cl.relation(got, want), "wrong class")
             if state == "wrong class" and len(ex["wrong class"]) < args.examples:
                 ex["wrong class"].append(f"{va:#x} {fn.name}: {got}")
-            head = header_of(args.export, files[va]) if va in files else ""
-            g = GROUP.search(head)
-            if g:
-                group_of[va] = g.group(1)
+            if va in group_of:
                 methods[f"{ck} | {kind} | in a structure's group"] += 1
         methods[f"{ck} | {kind} | {state}"] += 1
         methods[f"{ck} | all | {state}"] += 1
         methods[f"all | all | {state}"] += 1
     res["methods"] = dict(sorted(methods.items()))
-    res["identity"] = identity(truth, cl, fd, own, read_components(args.export), c_to_class, ex, args.examples)
+    comp = read_components(args.export)
+    first = {}
+    for va, rec in fd.items():
+        kind, name = first_structure(rec, comp, c_to_class)
+        if kind == "struct":
+            first[va] = name
+    res["identity"] = identity(truth, cl, fd, own, first, ex, args.examples)
+    res["plain"] = identity(truth, cl, fd, own, group_of, ex, args.examples, "mixed group")
+    roles = collections.Counter()
+    for va, role in role_of.items():
+        kind = method_kind(truth, cl, va) if va in truth.fn and truth.proto(va) else "no prototype"
+        roles[f"{role}-like | {kind}"] += 1
+    res["plain"]["roles"] = dict(sorted(roles.items()))
     if args.identity_only:
-        print(json.dumps({"name": args.name, "identity": res["identity"], "examples": ex.get("mixed structure", [])}, indent=1))
+        print(json.dumps({"name": args.name, "identity": res["identity"], "plain": res["plain"],
+                          "examples": {k: ex.get(k, []) for k in ("mixed structure", "mixed group")}}, indent=1))
         return
 
     # 2. Call sites of own non-static member functions.
@@ -538,58 +557,6 @@ def main():
                                 wrong_percent=round(100 * (tot["derived"] + tot["unrelated"]) / comparable, 2) if comparable else None,
                                 unrelated_percent=round(100 * tot["unrelated"] / comparable, 2) if comparable else None)
 
-    # 4. Plain classes against the groups of functions sharing a structure.
-    by_class = collections.defaultdict(list)
-    for va, (want, kind, ck) in own.items():
-        if ck == "plain" and kind != "static" and va in fd:
-            by_class[want].append(va)
-    by_group = collections.defaultdict(list)
-    for va, g in group_of.items():
-        by_group[g].append(va)
-    plain = collections.Counter()
-    plain["plain classes with at least 3 printed member functions"] = 0
-    covered = total = 0
-    for c, vas in by_class.items():
-        if len(vas) < 3:
-            continue
-        plain["plain classes with at least 3 printed member functions"] += 1
-        groups = collections.Counter(group_of[v] for v in vas if v in group_of)
-        total += len(vas)
-        if not groups:
-            plain["classes with no group"] += 1
-            continue
-        g, n = groups.most_common(1)[0]
-        covered += n
-        plain["classes with a group"] += 1
-        plain["classes whose functions are in one group only"] += len(groups) == 1
-        if 2 * n >= len(vas):
-            plain["classes with at least half of their functions in one group"] += 1
-    plain["member functions of those classes"] = total
-    plain["of them in their class's largest group (coverage)"] = covered
-    mixed = pure = 0
-    for g, vas in by_group.items():
-        classes = collections.Counter(own[v][0] if v in own else None for v in vas)
-        top, n = classes.most_common(1)[0]
-        related = sum(k for c2, k in classes.items()
-                      if c2 is not None and top is not None and cl.relation(c2, top) != "unrelated")
-        if top is None:
-            # Free functions taking one structure (a C-style interface): no class to compare.
-            plain["groups of free functions only (not compared)"] += all(c2 is None for c2 in classes)
-            if not all(c2 is None for c2 in classes):
-                mixed += 1
-            continue
-        if related == len(vas):
-            pure += 1
-        else:
-            mixed += 1
-            if len(ex["mixed group"]) < args.examples:
-                ex["mixed group"].append(f"{g}: " + ", ".join(f"{c2} x{k}" for c2, k in classes.most_common(4)))
-        plain["functions in groups led by a class"] += len(vas)
-        plain["of them of the leading class or one related to it (purity)"] += related
-    plain["groups"] = len(by_group)
-    plain["groups of one class and its bases or derived classes"] = pure
-    plain["groups mixing unrelated classes or free functions"] = mixed
-    res["plain"] = dict(plain)
     res["examples"] = dict(ex)
     if args.json:
         with open(args.json, "w") as f:

@@ -1314,6 +1314,10 @@ impl Sink for Selected {
         self.inner.annotate(session, entry, lines)
     }
 
+    fn structures(&mut self, session: &Session, index: &str) -> io::Result<()> {
+        if self.all() { self.inner.structures(session, index) } else { Ok(()) }
+    }
+
     fn finish(
         &mut self,
         session: &Session,

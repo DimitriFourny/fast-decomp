@@ -451,6 +451,10 @@ pub struct RunStats {
     pub types: TypeTotals,
     /// The whole-program structure merge (TYPES.md section 3).
     pub unify: fd_analysis::types::unify::UnifyStats,
+    /// Groups of functions by the structure of their first parameter (TYPES.md section 3b):
+    /// groups, their functions, those of them grouped by their callers' objects, and the
+    /// constructor-like ones.
+    pub struct_groups: [u32; 4],
     /// The class layouts of `types.h` (CLASSES.md part 2).
     pub class_layouts: crate::classdecl::ClassLayoutStats,
     /// Bytes of the structure declarations (`types.h`), when the sink takes them.
@@ -1194,6 +1198,13 @@ impl RunStats {
         j.u64_field("merged_fields", u64::from(self.unify.fields));
         j.u64_field("merges_refused", u64::from(self.unify.refused));
         j.u64_field("merges_refused_classes", u64::from(self.unify.refused_classes));
+        j.u64_field("object_pairs", u64::from(self.unify.object_pairs));
+        j.u64_field("polymorphic", u64::from(self.unify.polymorphic));
+        j.u64_field("polymorphic_pairs", u64::from(self.unify.polymorphic_pairs));
+        j.u64_field("struct_groups", u64::from(self.struct_groups[0]));
+        j.u64_field("struct_group_functions", u64::from(self.struct_groups[1]));
+        j.u64_field("struct_group_by_callers", u64::from(self.struct_groups[2]));
+        j.u64_field("struct_group_constructor_like", u64::from(self.struct_groups[3]));
         j.f64_field("merge_seconds", secs(self.unify_time), 6);
         j.u64_field("types_h_bytes", self.types_bytes);
         j.end_object();

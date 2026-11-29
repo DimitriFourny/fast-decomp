@@ -99,6 +99,22 @@ pub trait Sink: Sync {
         Ok(())
     }
 
+    /// [`annotate`](Self::annotate) for several functions at once (a sink may write them in
+    /// parallel on the session's thread pool).
+    fn annotate_all(&mut self, session: &Session, items: &[(&Entry<'_>, &str)]) -> io::Result<()> {
+        for (entry, lines) in items {
+            self.annotate(session, entry, lines)?;
+        }
+        Ok(())
+    }
+
+    /// The index of the groups of functions that share the structure of their first parameter
+    /// (`structs.tsv`, TYPES.md section 3b), once, before [`finish`](Self::finish); not called
+    /// when there is no group.
+    fn structures(&mut self, _session: &Session, _index: &str) -> io::Result<()> {
+        Ok(())
+    }
+
     /// Called once after the run, with every delivered function in address order and the
     /// diagnostics of the run (per function, in address order). Returns the bytes written.
     fn finish(
@@ -256,6 +272,7 @@ pub const PRELUDE_FILE: &str = "fd_prelude.h";
 
 /// The header of a directory export that declares the image's structures (TYPES.md).
 pub const TYPES_FILE: &str = "types.h";
+pub const STRUCTS_FILE: &str = "structs.tsv";
 
 /// The header that declares the globals the texts name (DATA.md); a single-file export
 /// includes it.
@@ -331,6 +348,27 @@ impl Sink for DirSink {
         let text = fs::read_to_string(&path)?;
         fs::write(&path, with_header_lines(&text, lines))?;
         self.bytes.fetch_add(lines.len() as u64, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn annotate_all(&mut self, session: &Session, items: &[(&Entry<'_>, &str)]) -> io::Result<()> {
+        use rayon::prelude::*;
+        let root = &self.root;
+        session.pool().install(|| {
+            items.par_iter().try_for_each(|(entry, lines)| {
+                let path = root.join(function_file(entry.entry, entry.c_name()));
+                let text = fs::read_to_string(&path)?;
+                fs::write(&path, with_header_lines(&text, lines))
+            })
+        })?;
+        let bytes: usize = items.iter().map(|(_, lines)| lines.len()).sum();
+        self.bytes.fetch_add(bytes as u64, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn structures(&mut self, _: &Session, index: &str) -> io::Result<()> {
+        fs::write(self.root.join(STRUCTS_FILE), index)?;
+        self.bytes.fetch_add(index.len() as u64, Ordering::Relaxed);
         Ok(())
     }
 
