@@ -19,7 +19,7 @@ let m = fd_libid::matcher::run(&[&file], &[true], &[&file], &program, &sigs, &kn
 m.named(id); m.candidates(id);                                            // Named { file, entry, evidence }
 ```
 
-Status: `likely`. A recognised name is a name and a prototype, nothing else: the function's body
+Status: `likely`. A recognised name is a name and C types for its calls, nothing else: the function's body
 is analysed as any other, whether it returns comes from its code (never from the prototype of
 the name), and every check of `likely` facts applies ([validity](../guide/validity.md)).
 
@@ -42,11 +42,19 @@ gets the library name, source `library`, trusted below debug information and abo
 `code; its calls not checked`. A function the files describe with several names (and no
 look-alike of a program's own code) lists them when there are at most four:
 ` * library candidates (likely; the code of each): _Dtest, _dtest`. When `fd-libdata` declares a
-C function of the name (`memset`, `strlen`, `qsort`), the function gets that prototype as its own
-(`likely`, as for a symbol named like a library function: INTERFACE.md section 3), with
-`noreturn` dropped, and a direct call of it gets the prototype's C types in the type stage, as a
-call of the import would: the statically linked `memset` prints `void *memset(void *Dst,
-uint32_t Val, uint64_t Size)` and its callers pass it a pointer, an integer and a size. Names of
+C function of the name (`memset`, `strlen`, `qsort`), the header shows that prototype, and its
+C types go to the type stage at every direct call of the function, as a call of the import's
+would get them, but only when it agrees with the code: it is not variadic, has no stack
+parameter, and its parameter registers are those of the function's own parameter list (with
+the ones the list hands on unread, "at least these"): ` * library prototype (fd-libdata,
+likely): void *memset(void *Dst, int Val, size_t Size); its C types go to the calls`, else `;
+not used: its code reads r9 as parameters, which the prototype does not declare` (or `a stack
+parameter`, `variadic`, `the prototype declares rdx, which its code does not read`). The
+prototype is never the function's own: its parameters, their number and evidence, its result
+and whether it returns stay what its code proves. (Applied as the function's own prototype, as
+for a symbol named like a library function, it made the parameters name evidence; a function
+that only hands its argument on to a recognised `free` then lost that parameter, and on
+GZDoom the 1,368 calls of such an `operator delete` printed no argument: section 8.) Names of
 C++ functions (decorated, `?_Xlength_error@std@@YAXPEBD@Z`) are demangled like any other and
 spelled as identifiers by the name table's rules (`std___Xlength_error`).
 
