@@ -773,6 +773,22 @@ fn call_args(
                     }
                 }
             }
+            // MSVC: the register after a list of registers only that the call sets for the
+            // callee, which does not read it: an unused trailing parameter (`operator delete(p,
+            // size)`), `likely`. Measured against the PDB prototypes (INTERFACE.md).
+            if ctx.trailing_args
+                && let Some(reg) = shape.next_position(abi)
+                && !sum.reads.contains(reg)
+                && let Some(v) = snapshot_value(func, inst, reg)
+                && !is_clobber_of(func, v, reg)
+                && caller_sets(func, cfg, inst, v, reg, untouched, &s.use_count, &mut s.walk)
+            {
+                reg_arg(reg, None, out);
+                if let Some(arg) = out.args.last_mut() {
+                    arg.unread = true;
+                }
+                evidence = Evidence::Likely;
+            }
             // Registers the callee reads beyond its parameters (its list is "at least these"):
             // the ones this call sets for it, up to the last one of each sequence (Win64: of the
             // positions), are `likely` arguments.

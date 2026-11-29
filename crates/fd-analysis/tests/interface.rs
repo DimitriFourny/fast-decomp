@@ -1159,6 +1159,55 @@ fn win64_unread_position_set_by_the_call() {
     assert!(!run.facts.summary.reads.contains(R9));
 }
 
+/// MSVC (`trailing_args`): the register after a list of registers only, which the call sets
+/// for the callee and the callee does not read, is an unused trailing parameter, `likely`: the
+/// sized `operator delete(p, 0x18)` whose body never reads `rdx`. Not without the flag (gcc,
+/// clang), nor for a value the caller also uses otherwise.
+#[test]
+fn win64_unused_trailing_parameter_set_by_the_call() {
+    let mut callees = Callees::default();
+    let one = Summary {
+        known: true,
+        reads: RegSet::from_regs(&[RCX]),
+        clobbers: WIN64.call_clobbers,
+        params: ParamShape { present: 0b1, ..ParamShape::default() },
+        ..Summary::default()
+    };
+    callees.summaries.push((0x2000, one));
+    let body = "
+        b0:
+          v0:64 = entryreg rcx
+          v1:64 = entryreg rsp
+          v2:64 = entryreg rdx
+          v3:64 = const 0xffffffffffffffd8
+          v4:64 = add v1, v3
+          v5:64 = const 0x18
+          v6:64 = const 0x2000
+          v7 = call v6 direct=0x2000 [rcx=v0, rdx=v5, rsp=v4] -> {} clobbers {rcx, rdx, r8, r9, r10, r11, zf}
+          v8 = call v6 direct=0x2000 [rcx=v0, rdx=v0, rsp=v4] -> {} clobbers {rcx, rdx, r8, r9, r10, r11, zf}
+          v9:64 = const 8
+          v10:64 = add v1, v9
+          return [rsp=v10]
+        ";
+    let lists = |trailing: bool| {
+        let run = win64_with(body, &callees, |ctx| ctx.trailing_args = trailing);
+        let regs = |k: usize| {
+            run.facts
+                .interface
+                .call_args(run.call(k))
+                .iter()
+                .map(|a| (a.loc, a.value.is_some()))
+                .collect::<Vec<_>>()
+        };
+        (regs(0), run.call(0).evidence, regs(1))
+    };
+    let (set, evidence, left) = lists(true);
+    assert_eq!(set, [(Loc::Reg(RCX), true), (Loc::Reg(RDX), true)]);
+    assert_eq!(evidence, Evidence::Likely);
+    assert_eq!(left, [(Loc::Reg(RCX), true)]);
+    assert_eq!(lists(false).0, [(Loc::Reg(RCX), true)]);
+}
+
 // ---------------------------------------------------------------------------------------------
 // Variadic functions.
 

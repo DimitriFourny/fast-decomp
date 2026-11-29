@@ -569,7 +569,14 @@ impl Worker {
 
         let component = callees.and_then(|c| c.schedule.component_of(id));
         let t = fd_core::phase!("lift");
-        self.resolver.prepare(&self.graph, id, session.program(), session.abi(), callees);
+        self.resolver.prepare(
+            &self.graph,
+            id,
+            session.program(),
+            session.abi(),
+            callees,
+            session.keeps_unread_results() && std::env::var_os("FD_NO_TRAILING").is_none(),
+        );
         self.lift_function(session, callees, component);
         if let Some(callees) = callees {
             self.count_exits(session, id, callees, component);
@@ -941,6 +948,7 @@ impl Worker {
                 verify: verify.is_some(),
                 result_demand: demand.result,
                 weak_unread_void: session.keeps_unread_results() && !demand.slot_void,
+                trailing_args: session.keeps_unread_results() && std::env::var_os("FD_NO_TRAILING").is_none(),
                 extra_params: demand.extra_params,
                 virtual_args: &virtual_args,
             },
@@ -1627,7 +1635,7 @@ impl Worker {
     ) -> Result<(), String> {
         self.build_graph(session, id).map_err(|e| format!("discovery produced an invalid graph: {e}"))?;
         // Callees are not processed here: every call keeps the ABI's defaults.
-        self.resolver.prepare(&self.graph, id, session.program(), session.abi(), None);
+        self.resolver.prepare(&self.graph, id, session.program(), session.abi(), None, false);
         self.lift_function(session, None, None);
         let view = session.view();
         match stage {

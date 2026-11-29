@@ -109,6 +109,34 @@ impl ParamShape {
         regs
     }
 
+    /// The registers a call of a function with this list is lifted with beyond what it reads:
+    /// those of its positions, and with `next` (Win64, a list of registers only) the integer
+    /// register of the position after the list, where MSVC's callers set an unused trailing
+    /// parameter (INTERFACE.md, "Unread positions").
+    pub fn lifted(&self, abi: &AbiDesc, next: bool) -> RegSet {
+        let mut regs = self.registers(abi);
+        if let Some(reg) = self.next_position(abi).filter(|_| next) {
+            regs.insert(reg);
+        }
+        regs
+    }
+
+    /// Win64: the integer register of the position after a list of registers only (not
+    /// variadic, no stack slot), when there is one.
+    pub fn next_position(&self, abi: &AbiDesc) -> Option<RegId> {
+        if !abi.args_share_positions || self.variadic || self.stack_slots > 0 {
+            return None;
+        }
+        let ints = abi.int_args.len().min(16);
+        let top = (0..ints)
+            .filter(|&p| {
+                self.present & (1 << p) != 0 || (ints + p < 16 && self.present & (1 << (ints + p)) != 0)
+            })
+            .max()
+            .map_or(0, |p| p + 1);
+        abi.int_args.get(top).copied().filter(|_| top < abi.vec_args.len().min(ints))
+    }
+
     /// The slot of register `reg`, if it is an argument register.
     pub fn slot_of(abi: &AbiDesc, reg: RegId) -> Option<usize> {
         if let Some(k) = abi.int_args.iter().position(|&r| r == reg) {
@@ -406,7 +434,7 @@ pub fn unread_entry(
         // (A tail callee that preserves the register hands the value back: no position.)
         Callee::Summary(s, _) if s.known => {
             !s.reads.contains(reg)
-                && s.params.registers(abi).contains(reg)
+                && s.params.lifted(abi, true).contains(reg)
                 && (!tail || s.writes.union(s.clobbers).contains(reg))
         }
         _ => false,
@@ -468,6 +496,11 @@ pub struct InterfaceContext<'a> {
     /// when not, a `likely` value no caller can read prints `void` and a weak candidate with
     /// unknown callers prints its value. Both measured (INTERFACE.md section 5).
     pub weak_unread_void: bool,
+    /// The program's compiler compiles every caller apart from its callees (MSVC): a value a
+    /// call sets for its callee in the register after a list of registers only is an unused
+    /// trailing parameter (`likely`), and the calls are lifted with that register
+    /// (`ParamShape::lifted`). Measured against the PDB prototypes (INTERFACE.md).
+    pub trailing_args: bool,
     /// Argument slots (`ParamShape` numbering) that every direct caller sets for the function
     /// although the function only passes them on to code without a summary (a second pass over
     /// the program supplies it): `likely` parameters (INTERFACE.md section 3, "Passed-on
