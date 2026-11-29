@@ -506,13 +506,30 @@ declaration lacks); otherwise `__noarg`, as before. What is computed only for su
 no read either (`check.rs`, `shown_only`). Counted (`__noarg` in whole exports, OpenTTD / GZDoom
 / OpenRCT2): 3,327 / 2,579 / 4,664 on `main`, 3,370 / 2,594 / 6,377 after the stack positions the
 callee does not read became `__noarg` (above), 1,219 / 1,641 / 6,092 with this rule (OpenRCT2's
-are mostly stack slots its track-painting functions list and do not read). Read against the
+are mostly stack slots its track-painting functions list and do not read); on `main` 3c7ce5f
+2,903 / 1,516 / 3,665, merged with this branch 860 / 670 / 5,137. Read against the
 machine code on OpenTTD (`objdump`, the straight-line code before the call): of the 3,144
 register `__noarg` at calls on `main`, 2,547 had the register written before the call; with the
 rule (before the filter on named values) 482 of 1,028 (446 a copy or load of a value the IR
 shares with another use, a limit below). The call-site counts against the PDB do not change (a
 `__noarg` is an argument there as a value is), nor do the ELF builds' (`sig.py`,
 `callsites.py`); inputs named after a register: 1,731 / 683 / 1,504 → 1,733 / 684 / 1,504.
+
+*An unused trailing parameter the caller sets* (the sized `operator delete(p, size)` printed
+`f(p)`: its body never reads `rdx`). Measured against the PDB prototypes on OpenTTD, at the
+direct calls of callees whose list is complete with fewer than four positions (machine code, the
+straight-line code before the call): where the caller writes the register of the position after
+the list and reads it for nothing else before the call, the prototype has that parameter at
+2,029 sites and not at 320; where it does not write it, 179 and 104,389. The rule built on the
+IR, measured (`main` 3c7ce5f with this branch, call sites exact / too few / too many): lifting
+that register at every such call and printing it (`likely`) when the call sets it for the callee
+(`caller_sets`) took OpenTTD from 147,555 / 2,442 / 95 to 142,894 / 1,724 / 5,516, GZDoom from
+66,685 / 1,007 / 237 to 65,147 / 720 / 2,071, OpenRCT2 from 120,855 / 2,301 / 203 to 119,833 /
+2,230 / 1,309; with a value made for the call alone and no constant (`set_for_call`) OpenTTD
+147,335 / 1,984 / 815. "Too many" rises by more than "too few" falls on every game: the IR keeps
+one instruction per constant and a dead computation left in the register has the snapshot as
+its only use, so neither tells a value set for the callee from one left there. Not done: such a
+value is not printed (the list stays the callee's).
 
 *Prepared stores.* A stack argument claims the store `FrameInfo` found for it; `store_removable`
 says the emitter may leave the store out of the statement list (it stays in the IR): the slot has
@@ -533,6 +550,8 @@ too many, and the `__unset(` printed):
 | the store that reaches the call (STACK.md section 5), unread slots, relative positions | 147,118 / 2,659 / 317; 433 | 66,196 / 1,089 / 645; 518 | 120,319 / 2,380 / 654; 4,101 |
 | further stack arguments after a list that reaches the stack | 147,282 / 2,490 / 322 | 66,233 / 1,048 / 649 | 120,362 / 2,334 / 657 |
 | a slot's content, a tail call's own incoming argument and its parameter | 147,326 / 2,442 / 326; 22 | 66,274 / 1,007 / 649; 122 | 120,391 / 2,296 / 666; 46 |
+| `main` 3c7ce5f (after `expr-idioms`) | 147,347 / 2,659 / 86; 746 | 66,607 / 1,089 / 233; 901 | 120,783 / 2,386 / 190; 7,391 |
+| this branch merged with it | 147,555 / 2,442 / 95; 22 | 66,685 / 1,007 / 237; 122 | 120,855 / 2,301 / 203; 46 |
 
 The further stack arguments, measured against the prototypes before the rule was chosen: printed
 after any list (the register positions in between `__noarg`), 2,093 / 799 / 2,034 too few and
