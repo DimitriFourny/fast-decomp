@@ -9,7 +9,7 @@ use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
 use fd_core::Va;
-use fd_data::index::{Statics, Target, classify};
+use fd_data::index::{Statics, Target, classify_use};
 use fd_data::scan::widths;
 use fd_data::vtables::{ClassName, class_name};
 use fd_data::{DataIndex, Encoding, RefKinds, Use, View, Vtable, Word};
@@ -164,7 +164,7 @@ pub(crate) fn write_header_lines(
 ) {
     let view = ctx.view;
     targets.clear();
-    targets.extend(uses.iter().map(|u| classify(view, u.va, u.kinds, u.widths)));
+    targets.extend(uses.iter().map(|u| classify_use(view, uses, u.va, u.kinds, u.widths)));
     let strings = || {
         targets.iter().filter_map(|t| match t {
             Target::String(s) => Some(*s),

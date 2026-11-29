@@ -48,3 +48,15 @@ fn floating_point_arguments_print_as_floating_point_literals() {
     // A NaN with a payload has no literal: the bits, reinterpreted.
     assert!(body(&calls).contains("as_f64(0x7ff8000000000123)"), "{calls}");
 }
+
+#[test]
+fn a_table_whose_first_bytes_are_text_is_a_global() {
+    let (session, sink) = run();
+    // Read 4 bytes at a time: a table, not the string "rB".
+    let table = text(&session, &sink, "table_entry");
+    assert!(!body(&table).contains("\"rB\""), "{table}");
+    assert!(body(&table).contains("*(uint32_u *)(g_"), "{table}");
+    // A string returned is no table: its bytes are text and nothing reads them otherwise.
+    let greeting = text(&session, &sink, "greeting");
+    assert!(body(&greeting).contains("\"hello, world\""), "{greeting}");
+}

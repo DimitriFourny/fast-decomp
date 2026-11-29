@@ -68,7 +68,8 @@ virtual slot, a constructor or destructor candidate), `strings:` and `globals:` 
 | `local_30` | a stack object 0x30 bytes below the stack pointer at entry; `stack_arg_8` above it (in the caller's frame) |
 | `a8` declared `uint8_t` | a parameter passed on the stack, declared as wide as the function reads it; a narrower read of it is a part of its value (`(uint8_t)a8`), its address `&a8` |
 | `sub_1423902c0` | a function without a name, by address |
-| `g_145814ca0` | a global without a name, by address |
+| `g_145814ca0` | a global without a name, by address (also bytes that happen to be printable but that the function reads as a table: wider than a character, or with a scaled index) |
+| `"text"`, `u"text"` | a string literal: a run of text in read-only data that the function passes, stores, compares or reads as characters |
 | `Control__get_combined_minimum_size` | the C identifier of `Control::get_combined_minimum_size` (`::` becomes `__`); a name C reserves or that is already taken gets `_` or `_2` |
 | `s_36fd0_0` | a structure recovered from one function's accesses (from the function at `0x36fd0`); renamed when your project anchors it |
 | `f0x18_32` | a field: its offset (`0x18`) and width in bits (`32`; `f0x20_f64` when it holds a double) |
