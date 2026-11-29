@@ -36,7 +36,7 @@ for input in "$@"; do
         status=1
         n=$(diff "$a" "$b" | grep -c '^>' || true)
         echo "DIFFERENT: $input ($n of $(wc -l <"$a") files differ)"
-        diff "$a" "$b" | grep '^>' | awk '{print "  " $3}' | head -20
+        diff "$a" "$b" | grep '^>' | awk '{print "  " $3}' | head -20 || true
     fi
 done
 exit $status

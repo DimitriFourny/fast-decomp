@@ -838,6 +838,18 @@ impl Worker {
             }
             drop(_t);
             let hidden = self.emit_function(session, data, function.code_size(), text_options);
+            #[cfg(test)]
+            let hidden = match hidden {
+                None if self.withdrawn == 0
+                    && crate::tests::hides_unpresented(session, entry, &self.guesses) =>
+                {
+                    // Taken back: nothing (the next text is this one, withdrawn).
+                    self.withdraw.0.clear();
+                    self.withdraw.1 = false;
+                    Some("test: a call inside the component not presented".to_string())
+                }
+                other => other,
+            };
             if let Some(bound) = session.project() {
                 let user = bound.func(id);
                 let printed = self.emit.print.comments_printed();

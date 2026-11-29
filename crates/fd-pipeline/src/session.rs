@@ -203,6 +203,9 @@ pub struct Session {
     libsig: Option<crate::libsig::Recognition>,
     /// The classes the project's structures are named like (`user_classes`).
     user_classes: OnceLock<Vec<(u32, fd_project::ctype::RecordId)>>,
+    /// The schedules and outcomes the crate's tests force (`tests.rs`).
+    #[cfg(test)]
+    pub(crate) test: crate::tests::Hooks,
 }
 
 /// Loads only the image (any supported format and architecture, no discovery).
@@ -344,6 +347,8 @@ impl Session {
             project,
             user_classes: OnceLock::new(),
             libsig,
+            #[cfg(test)]
+            test: Default::default(),
         })
     }
 

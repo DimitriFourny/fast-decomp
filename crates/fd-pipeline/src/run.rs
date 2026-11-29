@@ -40,8 +40,17 @@ pub struct RunOptions {
     pub index_only: bool,
 }
 
-/// What the run keeps of a function's second text: its state, statistics and type record.
-type SecondRun = (State, FuncStats, Option<TypeRecord>, bool);
+/// What the run keeps of a function's last text in the second pass.
+struct SecondRun {
+    state: State,
+    stats: FuncStats,
+    types: Option<TypeRecord>,
+    /// The class flow gave the run values.
+    flowed: bool,
+    /// The run's diagnostics: they replace the first text's (the diagnostics of a function are
+    /// those of the run that printed its text).
+    diagnostics: Box<[Diagnostic]>,
+}
 
 use crate::project::UserOut;
 use fd_analysis::types::Tag;
@@ -92,7 +101,7 @@ pub(crate) fn components_of(table: &fd_analysis::types::unify::TypeTable) -> rus
     component
 }
 
-/// A text the project's pass printed again whose state is not `Ok`: its state, diagnostics.
+/// A text the project's pass printed again: its state, diagnostics.
 type Rerun = (FuncId, State, Vec<Diagnostic>);
 
 /// What the project's pass needs of the run.
@@ -198,10 +207,8 @@ pub(crate) fn reruns_of(
 /// One worker thread's state during a run.
 struct Slot {
     worker: Worker,
+    /// The diagnostics of the first pass's texts.
     diagnostics: Vec<(FuncId, Diagnostic)>,
-    /// The number of diagnostics of each second-pass text, in order, at the end of
-    /// `diagnostics`.
-    second_diagnostics: Vec<(FuncId, u32)>,
     /// Thread time of component tasks, stages included.
     busy: Duration,
 }
@@ -216,6 +223,15 @@ fn checkpoint(memory: &mut Vec<(&'static str, u64, u64)>, point: &'static str) {
 }
 
 impl Session {
+    /// The schedule in which no callee inside a component is done when the first pass prints
+    /// its callers (tests force it: `tests.rs`).
+    fn late_callees(&self) -> bool {
+        #[cfg(test)]
+        return self.test.late_callees;
+        #[cfg(not(test))]
+        false
+    }
+
     /// Prints again the functions of `list` with their anchored tags (the project's pass);
     /// returns how many.
     fn project_pass(
@@ -260,13 +276,11 @@ impl Session {
                     cell.tags = output.user_tags.into();
                     cell.gaps = output.user_gaps.into();
                 }
-                if output.state != State::Ok {
-                    changed.lock().unwrap_or_else(|e| e.into_inner()).push((
-                        *id,
-                        output.state,
-                        output.diagnostics.to_vec(),
-                    ));
-                }
+                changed.lock().unwrap_or_else(|e| e.into_inner()).push((
+                    *id,
+                    output.state,
+                    output.diagnostics.to_vec(),
+                ));
                 let function = self.program().function(*id);
                 let entry = Entry {
                     id: *id,
@@ -338,12 +352,7 @@ impl Session {
         let shared: &dyn Sink = &*sink;
         let slots: Vec<Mutex<Slot>> = (0..workers)
             .map(|_| {
-                Mutex::new(Slot {
-                    worker: Worker::new(),
-                    diagnostics: Vec::new(),
-                    second_diagnostics: Vec::new(),
-                    busy: Duration::ZERO,
-                })
+                Mutex::new(Slot { worker: Worker::new(), diagnostics: Vec::new(), busy: Duration::ZERO })
             })
             .collect();
         let summaries: Vec<OnceLock<Summary>> = (0..n).map(|_| OnceLock::new()).collect();
@@ -441,7 +450,7 @@ impl Session {
             // With return demand, a second pass prints again every function whose first text
             // could not present such a call (its callee was not done yet): what each text
             // presents is then the same for any order of the threads. Without, no call is.
-            presented: with_demand,
+            presented: with_demand && !self.late_callees(),
         };
         let declarations = sink.inline_declarations();
         let inline_declarations = declarations;
@@ -598,6 +607,9 @@ impl Session {
         let mut flow_stats = classflow::FlowStats::default();
         let mut flow_fields = Vec::new();
         let mut flow_methods: Vec<(u32, u32)> = Vec::new();
+        // The diagnostics of the functions the second pass printed again, by function: those of
+        // the run that printed the last text.
+        let mut second_diagnostics: Vec<(FuncId, Box<[Diagnostic]>)> = Vec::new();
         let mut gained_summaries: Vec<(FuncId, Summary)> = Vec::new();
         if with_demand {
             let t = fd_core::phase!("run.demand");
@@ -782,11 +794,13 @@ impl Session {
                 let output = slot.worker.run(self, id, work, Some(callees), data, &mut |_| {});
                 keep_user(id, &output);
                 keep_record(id, &output);
-                // The second text's diagnostics replace the first one's (below).
-                slot.second_diagnostics.push((id, output.diagnostics.len() as u32));
-                slot.diagnostics.extend(output.diagnostics.iter().map(|d| (id, d.clone())));
-                let mut result =
-                    Box::new((output.state, output.stats, output.types.and_then(TypeRecord::of), flowed));
+                let mut result = Box::new(SecondRun {
+                    state: output.state,
+                    stats: output.stats,
+                    types: output.types.and_then(TypeRecord::of),
+                    flowed,
+                    diagnostics: output.diagnostics.into(),
+                });
                 let function = self.program().function(id);
                 let entry = Entry {
                     id,
@@ -802,9 +816,10 @@ impl Session {
                     failure.get_or_insert(error);
                 }
                 let mut cell = second[id.index()].lock().unwrap_or_else(|e| e.into_inner());
-                // A run before the solve that the flow made useless: its time still counts.
+                // A run before the solve that the flow made useless: its time still counts (its
+                // text and diagnostics are replaced).
                 if let Some(earlier) = cell.take() {
-                    for (total, &nanos) in result.1.nanos.iter_mut().zip(&earlier.1.nanos) {
+                    for (total, &nanos) in result.stats.nanos.iter_mut().zip(&earlier.stats.nanos) {
                         *total += nanos;
                     }
                 }
@@ -823,9 +838,10 @@ impl Session {
             // records in function order.
             for (f, cell) in second.into_iter().enumerate() {
                 let Some(result) = cell.into_inner().unwrap_or_else(|e| e.into_inner()) else { continue };
-                let (state, mut stats, types, flowed) = *result;
+                let SecondRun { state, mut stats, types, flowed, diagnostics } = *result;
                 demand_reruns += 1;
                 let id = FuncId::from_u32(f as u32);
+                second_diagnostics.push((id, diagnostics));
                 if let Some(&(_, first)) = records[id.index()].get() {
                     for (total, &nanos) in stats.nanos.iter_mut().zip(&first.nanos) {
                         *total += nanos;
@@ -861,45 +877,20 @@ impl Session {
         let mut unlifted = Vec::new();
         let mut diagnostics = Vec::new();
         let mut busy = Duration::ZERO;
-        let mut second_diagnostics = Vec::new();
         for slot in slots {
             let slot = slot.into_inner().unwrap_or_else(|e| e.into_inner());
             slot.worker.unlifted(&mut unlifted);
-            // A function processed again also gets the diagnostics of its second texts that its
-            // first did not have (a likely decision taken back, a verify failure): each slot's
-            // list has its first texts' diagnostics before its second texts'.
-            let mut diags = slot.diagnostics;
-            let mut tail = diags.len();
-            for &(_, count) in slot.second_diagnostics.iter().rev() {
-                let start = tail - count as usize;
-                second_diagnostics.extend(diags.drain(start..tail));
-                tail = start;
-            }
-            diagnostics.extend(diags);
+            diagnostics.extend(slot.diagnostics);
             busy += slot.busy;
         }
+        // A function's diagnostics are those of the run that printed its text: a function the
+        // second pass printed again has its last run's, never its first text's (which functions
+        // the second pass processes depends on the order of the threads, its texts do not).
         if !second_diagnostics.is_empty() {
-            // Independent of the threads: sorted, and once each.
-            diagnostics.sort_by_key(|&(id, _)| id);
-            let first_len = diagnostics.len();
-            second_diagnostics.sort_by(|a, b| {
-                (a.0, a.1.va, a.1.code.name(), &a.1.message).cmp(&(
-                    b.0,
-                    b.1.va,
-                    b.1.code.name(),
-                    &b.1.message,
-                ))
-            });
-            second_diagnostics.dedup();
-            for (id, d) in second_diagnostics {
-                let at = diagnostics[..first_len].partition_point(|(f, _)| *f < id);
-                let known =
-                    diagnostics[at..first_len].iter().take_while(|(f, _)| *f == id).any(|(_, e)| *e == d);
-                if !known {
-                    diagnostics.push((id, d));
-                }
+            diagnostics.retain(|(f, _)| second_diagnostics.binary_search_by_key(f, |s| s.0).is_err());
+            for (id, diags) in std::mem::take(&mut second_diagnostics) {
+                diagnostics.extend(diags.into_vec().into_iter().map(|d| (id, d)));
             }
-            diagnostics.sort_by_key(|&(id, _)| id);
         }
         drop(demand_records);
         timeline.mark("workers dropped");
@@ -1093,7 +1084,7 @@ impl Session {
                 work: full,
                 // (The second pass's summaries of the functions that gained passed-on
                 // parameters: a text printed again matches the second pass's and a session's.)
-                callees: Callees { overrides: &gained_summaries, ..callees },
+                callees: Callees { overrides: &gained_summaries, presented: with_demand, ..callees },
                 data,
                 second: &second_inputs,
                 virtual_args: &virtual_args,
@@ -1104,15 +1095,18 @@ impl Session {
             stats.project_reruns = reran;
             stats.project_rerun_bytes =
                 project_reruns.iter().map(|(id, _)| self.program().function(*id).code_size()).sum();
-            // A text printed again that failed (a checker under `--verify`): its state and
-            // diagnostics replace the earlier ones.
+            // A text printed again: its state and diagnostics replace the earlier ones (a
+            // checker under `--verify` may fail on it, its likely facts may be taken back or
+            // no longer be).
+            // (`changed` and `entries` are sorted by function.)
+            diagnostics.retain(|(f, _)| changed.binary_search_by_key(f, |c| c.0).is_err());
             for (id, state, diags) in changed {
-                if let Some(entry) = entries.iter_mut().find(|e| e.id == id) {
+                if let Ok(at) = entries.binary_search_by_key(&id, |e| e.id) {
+                    let entry = &mut entries[at];
                     stats.states[entry.state as usize] = stats.states[entry.state as usize].saturating_sub(1);
                     stats.states[state as usize] += 1;
                     entry.state = state;
                 }
-                diagnostics.retain(|(f, _)| *f != id);
                 diagnostics.extend(diags.into_iter().map(|d| (id, d)));
             }
             diagnostics.sort_by_key(|&(id, _)| id);
