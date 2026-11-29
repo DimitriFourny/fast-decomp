@@ -1,7 +1,7 @@
 # fast-decomp
 
 fast-decomp is a static decompiler for x86-64 machine code, written in Rust. It decompiles every
-function of a program into C-like pseudocode (the 137,813 functions of the Godot editor in 22
+function of a program into C-like pseudocode (the 137,813 functions of the Godot editor in 23
 seconds on 6 cores), so that the program can be read, searched and annotated, mostly by an AI
 agent working through it.
 
@@ -9,7 +9,7 @@ agent working through it.
 and mingw. AArch64 Mach-O files are loaded and described (`info`) but not decompiled.
 
 On the same stripped binaries it is 201 to 543 times faster than Ghidra 12.2's headless import,
-analysis and decompile-all. It exports the Godot editor in 28 seconds (22 seconds of analysis,
+analysis and decompile-all. It exports the Godot editor in 28 seconds (23 seconds of analysis,
 then writing 1 GB of text) on a machine where Ghidra produced no text for it in 6.5 hours.
 [Compared with Ghidra](#compared-with-ghidra) has the numbers, including where Ghidra is ahead.
 
@@ -231,10 +231,10 @@ SMT), 11 GB RAM, Linux, otherwise idle):
 
 | Binary | File | Functions | Time | Peak memory |
 | --- | ---: | ---: | ---: | ---: |
-| SQLite 3.54.1 with a small driver (gcc -O2, ELF) | 1.2 MB | 1,646 | 0.34 s | 86 MB |
-| OpenTTD 14.1 (MSVC, PE) | 15 MB | 112,712 | 3.7 s | 382 MB |
-| node 24.22 (ELF, C++) | 127 MB | 104,144 | 14.6 s | 1,142 MB |
-| Godot 4.3 editor (mingw, PE, C++) | 133 MB | 137,813 | 21.8 s | 1,103 MB |
+| SQLite 3.54.1 with a small driver (gcc -O2, ELF) | 1.2 MB | 1,646 | 0.37 s | 90 MB |
+| OpenTTD 14.1 (MSVC, PE) | 15 MB | 112,898 | 3.9 s | 411 MB |
+| node 24.22 (ELF, C++) | 127 MB | 104,144 | 14.8 s | 1,175 MB |
+| Godot 4.3 editor (mingw, PE, C++) | 133 MB | 137,813 | 22.6 s | 1,123 MB |
 
 The output is byte-identical for any number of threads. Writing the files of an `export` adds
 the time to write them (Godot's text is 0.81 GB). Per-stage figures for these and the
