@@ -332,7 +332,7 @@ fn self_calls(
                     name: param.name,
                     bits: 0,
                     // The parameter's presented width, as for a callee with a summary.
-                    likely_bits: if param.class == ValueClass::Int && param.used && param.bits < 64 {
+                    likely_bits: if param.class == ValueClass::Int && param.used && param.bits <= 16 {
                         param.bits
                     } else {
                         0

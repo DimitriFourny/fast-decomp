@@ -412,7 +412,7 @@ width (`lower/mod.rs`: `low_arg`, `low_part`; `classify.rs`: `demanded_bits`; `v
   register (printed without the cast). When nothing simplifies the full value stays (it is just as
   right), except for a parameter declared that narrow, passed on (`f(a2)` for `uint32_t a2`).
   `CallFact::narrow_likely` does the same where the callee *likely* reads no more
-  (`fd_analysis::likely_read_bits`): its presented parameter there is that narrow (its body uses
+  (`fd_analysis::likely_read_bits`, 8 or 16 bits): its presented parameter there is that narrow (its body uses
   no more, whatever a call without a summary it passes the register on to may read: the case of
   most MSVC callees, whose sound width is the whole register); a parameter its body does not use,
   or a callee nothing is known about (a guessed list), takes the width the call site wrote

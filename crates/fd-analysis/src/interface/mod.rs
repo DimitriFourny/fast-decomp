@@ -281,8 +281,10 @@ pub fn likely_read_bits(abi: &AbiDesc, callee: &Callee, reg: RegId, prepared: Op
             if s.params.unused & (1 << k) != 0 {
                 return prepared.filter(|&b| matches!(b, 8 | 16));
             }
+            // 8 or 16 bits: a 32-bit write zero-extends, so only a byte or a word written leaves
+            // other bits of the register in the argument.
             let bits = INT_READ_WIDTHS[((s.params.int_widths >> (2 * k)) & 3) as usize];
-            (bits < 64).then_some(bits)
+            matches!(bits, 8 | 16).then_some(bits)
         }
         Callee::Unknown => prepared.filter(|&b| matches!(b, 8 | 16)),
         _ => None,
