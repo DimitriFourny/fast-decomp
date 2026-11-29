@@ -18,7 +18,14 @@ a member function's class is its prototype's. Four measures (CLASSES.md section 
    right, a base of the declared class (weak, true), derived from it, unrelated, and where the
    prototype declares no class there.
 4. plain: the PDB's plain classes with at least three member functions in the program against
-   the export's groups of functions sharing one structure (`structure:` header lines).
+   the export's groups of functions sharing one structure (`structure group:` header lines).
+5. identity: the same from the texts alone (the unified structure of each function's first
+   parameter: its printed type through the aliases of `types.h`): per plain class, into how
+   many structures its member functions' first parameters fall and how many have none; per
+   structure that is the first parameter of at least three functions, whether those functions'
+   objects (a member function's class, else the type its first parameter points to in the
+   prototype) are one type and the types it starts with (bases, members at offset 0), or
+   unrelated ones. `--identity-only` prints this section alone.
 """
 
 import argparse
@@ -34,8 +41,9 @@ import msvcpe  # noqa: E402
 
 DECL = re.compile(r"^    ((?:struct |const |unsigned )*[\w]+ ?\**)\s*([\w\[\], *]+);")
 ASSIGN_CACHE = {}
-GROUP = re.compile(r"^ \* structure: (\w+), shared by (\d+) functions", re.M)
-ROLE = re.compile(r"^ \* structure: .*\[likely: (constructor|destructor)", re.M)
+GROUP = re.compile(r"^ \* structure group: struct (\w+) \(likely: the first parameter of (\d+) functions", re.M)
+ROLE = re.compile(r"^ \* structure group: .*; (constructor|destructor)-like", re.M)
+ALIAS = re.compile(r"^#define (s_\w+) (\w+)$", re.M)
 
 
 class Classes:
@@ -79,6 +87,162 @@ class Classes:
             return None
         n = n.rstrip("*& ").strip()
         return n if n in self.T.by_name and self.T.udt(self.T.by_name[n]) else None
+
+
+    def starts_with(self, cls, depth=0):
+        """The normalized names of the types an object of the class starts with or contains as a
+        base: its bases with data (any offset) and its members at offset 0, transitively."""
+        key = ("starts", cls)
+        if key in self._poly:
+            return self._poly[key]
+        out = set()
+        self._poly[key] = out
+        ti = self.T.by_name.get(cls)
+        if ti and depth < 16:
+            for off, t, _n, kind in self.T.members(ti):
+                if kind == "base" or (kind == "member" and off == 0):
+                    n = re.sub(r"\[\d*\]$", "", self.T.name(t)).strip()
+                    inner = self.T.by_name.get(n)
+                    if kind == "base" and inner and not self.T.members(inner):
+                        continue  # an empty base (`std::_Container_base0`) is no object type
+                    out.add(no_const(n))
+                    out |= self.starts_with(n, depth + 1)
+        return out
+
+    def same_object(self, a, b):
+        """Two object types that one structure may describe: one type, or one starts with the
+        other (`const` aside)."""
+        na, nb = no_const(a), no_const(b)
+        return na == nb or nb in self.starts_with(a) or na in self.starts_with(b)
+
+    def object_type(self, va):
+        """What the first argument slot of a function holds, by its prototype: (type name, how):
+        a member function's class; else the type the hidden result slot or the first parameter
+        points to. None when the prototype is unknown or the slot holds no pointer."""
+        p = None if self.truth.folded(va) else self.truth.proto(va)
+        if not p:
+            return None
+        if p["member"]:
+            return p["cls"]
+        t = p["ret"] if p["hidden_ret"] else p["args"][0] if p["args"] else None
+        if t is None:
+            return None
+        n = re.sub(r"\b(const|volatile)\b", "", self.T.name(t)).strip()
+        if p["hidden_ret"]:
+            return n
+        if not n.endswith(("*", "&")):
+            return None
+        n = n[:-1].strip()
+        return n if n and not n.endswith(("*", "&")) and n != "void" else None
+
+
+def no_const(name):
+    return M.norm_type(re.sub(r"\bconst\b", "", name))
+
+
+def template_of(name):
+    return name.split("<", 1)[0]
+
+
+def read_components(export):
+    """tag -> the unified structure it is declared as (`#define a b` of types.h; a `same
+    layout` alias names another structure's declaration, not its identity)."""
+    comp = {}
+    with open(os.path.join(export, "types.h"), encoding="utf8", errors="replace") as f:
+        for m in ALIAS.finditer(f.read()):
+            comp[m.group(1)] = m.group(2)
+    return comp
+
+
+def first_structure(rec, comp, c_to_class):
+    """The unified structure of a text's first parameter: ("struct", name), ("class", name) or
+    (None, None)."""
+    ps = params_of(rec.get("sig", ""))
+    if not ps:
+        return None, None
+    m = re.match(r"^struct (\w+) \*$", ps[0][0])
+    if not m:
+        return None, None
+    name = comp.get(m.group(1), m.group(1))
+    return ("class" if name in c_to_class else "struct"), name
+
+
+def identity(truth, cl, fd, own, comp, c_to_class, ex, examples):
+    out = collections.Counter()
+    first = {}
+    for va, rec in fd.items():
+        kind, name = first_structure(rec, comp, c_to_class)
+        if kind == "struct":
+            first[va] = name
+    # Per plain class.
+    by_class = collections.defaultdict(list)
+    for va, (want, kind, ck) in own.items():
+        if ck == "plain" and kind != "static" and va in fd and "sig" in fd[va]:
+            by_class[want].append(va)
+    hist = collections.Counter()
+    share = collections.Counter()
+    for c, vas in by_class.items():
+        if len(vas) < 3:
+            continue
+        out["plain classes with at least 3 printed member functions"] += 1
+        out["their member functions"] += len(vas)
+        groups = collections.Counter(first[v] for v in vas if v in first)
+        none = len(vas) - sum(groups.values())
+        out["with no structure as the first parameter"] += none
+        out["with a structure"] += len(vas) - none
+        k = len(groups)
+        hist["0" if k == 0 else "1" if k == 1 else "2" if k == 2 else "3-5" if k <= 5 else "6-10" if k <= 10 else "11+"] += 1
+        top = groups.most_common(1)[0][1] if groups else 0
+        out["in their class's largest structure"] += top
+        out["in a structure with at least 2 other functions of their class"] += sum(n for n in groups.values() if n >= 3)
+        f = top / len(vas)
+        share["0" if top == 0 else "<25%" if f < 0.25 else "25-50%" if f < 0.5 else "50-75%" if f < 0.75 else "75%+"] += 1
+    out["classes by the number of structures"] = dict(sorted(hist.items()))
+    out["classes by the largest structure's share of their functions"] = dict(sorted(share.items()))
+    # Per structure that is the first parameter of at least three functions.
+    by_struct = collections.defaultdict(list)
+    for va, name in first.items():
+        by_struct[name].append(va)
+    sizes = collections.Counter()
+    for name, vas in by_struct.items():
+        if len(vas) < 3:
+            continue
+        out["structures that are the first parameter of at least 3 functions"] += 1
+        out["functions in them"] += len(vas)
+        n = len(vas)
+        sizes["3-4" if n <= 4 else "5-9" if n <= 9 else "10-29" if n <= 29 else "30-99" if n <= 99 else "100+"] += 1
+        types = collections.Counter()
+        for v in vas:
+            t = cl.object_type(v) if v in truth.fn else None
+            if t is not None:
+                types[t] += 1
+        if not types:
+            out["structures: no function with a known object type"] += 1
+            continue
+        top = types.most_common(1)[0][0]
+        # One object type: every function's type is one type T or starts with it (T is a
+        # base, or a member at offset 0, of each: the structure describes T).
+        shared = None
+        for t in types:
+            mine = cl.starts_with(t) | {no_const(t)}
+            shared = mine if shared is None else shared & mine
+        if shared:
+            out["structures of one object type (pure)"] += 1
+            out["functions in pure structures"] += len(vas)
+            continue
+        other = {t: k for t, k in types.items() if not cl.same_object(t, top)}
+        out["structures mixing unrelated object types"] += 1
+        out["functions in mixed structures"] += len(vas)
+        out["functions of unrelated types in mixed structures"] += sum(other.values())
+        if len({template_of(t) for t in types}) == 1:
+            out["mixed: instances of one template only"] += 1
+        if len(ex["mixed structure"]) < examples:
+            ex["mixed structure"].append(f"{name} ({len(vas)} functions): {top[:60]} x{types[top]}; unrelated: " + ", ".join(
+                f"{t[:60]} x{k}" for t, k in sorted(other.items(), key=lambda kv: -kv[1])[:3]))
+    known = out["structures of one object type (pure)"] + out["structures mixing unrelated object types"]
+    out["mixed, percent of the structures with a known object type"] = round(100 * out["structures mixing unrelated object types"] / known, 2) if known else None
+    out["structures by their number of functions"] = dict(sorted(sizes.items()))
+    return dict(out)
 
 
 def method_kind(truth, cl, va):
@@ -209,6 +373,7 @@ def main():
     ap.add_argument("--corpus", default=os.environ.get("FD_CORPUS"))
     ap.add_argument("--json")
     ap.add_argument("--examples", type=int, default=12)
+    ap.add_argument("--identity-only", action="store_true")
     args = ap.parse_args()
     if not args.corpus:
         sys.exit("msvc_classes: set --corpus/FD_CORPUS")
@@ -260,6 +425,10 @@ def main():
         methods[f"{ck} | all | {state}"] += 1
         methods[f"all | all | {state}"] += 1
     res["methods"] = dict(sorted(methods.items()))
+    res["identity"] = identity(truth, cl, fd, own, read_components(args.export), c_to_class, ex, args.examples)
+    if args.identity_only:
+        print(json.dumps({"name": args.name, "identity": res["identity"], "examples": ex.get("mixed structure", [])}, indent=1))
+        return
 
     # 2. Call sites of own non-static member functions.
     sites = collections.Counter()
