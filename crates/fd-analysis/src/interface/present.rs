@@ -10,6 +10,7 @@ use super::{
     Arg, CallArgs, Callee, CalleeKind, EXTRA_CALL, EXTRA_INDIRECT_CALL, EXTRA_JUMP, EXTRA_OTHER,
     EXTRA_TAIL_CALL, Evidence, FuncResult, Interface, InterfaceContext, InterfaceStats, Loc, Param,
     ParamShape, Proto, ResultDemand, ResultKind, ResultShape, ResultUse, Summary, ValueClass, VarRule,
+    likely_read_bits,
 };
 use crate::stack::{Area, Base, FrameInfo, MemoryReason, SlotKind};
 
@@ -146,7 +147,14 @@ pub(crate) fn present(
                     }
                     for (i, &reg) in regs.iter().enumerate() {
                         if slots.contains(reg) {
-                            match callee_read_bits(abi, &callee, reg) {
+                            // The presented widths pass through wrappers like the sound ones,
+                            // with the callee's likely width where nothing narrower is proven (a
+                            // parameter its body does not use: the narrowest).
+                            let bits = callee_read_bits(abi, &callee, reg).or_else(|| match callee {
+                                Callee::Summary(..) => likely_read_bits(abi, &callee, reg, Some(8)),
+                                _ => None,
+                            });
+                            match bits {
                                 None => marks.push(func.args(inst)[head + i], SEMANTIC),
                                 Some(bits) => {
                                     marks.push_low(func.args(inst)[head + i], SEMANTIC, u32::from(bits))
@@ -284,6 +292,7 @@ fn tail_calls_pass_parameters(func: &Function, abi: &AbiDesc, out: &mut Interfac
                     slot: None,
                     name: None,
                     bits: 0,
+                    likely_bits: 0,
                 },
             );
         }
@@ -332,6 +341,12 @@ fn self_calls(
                     slot: None,
                     name: param.name,
                     bits: 0,
+                    // The parameter's presented width, as for a callee with a summary.
+                    likely_bits: if param.class == ValueClass::Int && param.used && param.bits <= 16 {
+                        param.bits
+                    } else {
+                        0
+                    },
                 },
                 Loc::Stack(off) => {
                     let position = call_frame
@@ -348,6 +363,7 @@ fn self_calls(
                         slot: None,
                         name: param.name,
                         bits: 0,
+                        likely_bits: 0,
                     }
                 }
             };
@@ -684,15 +700,23 @@ fn call_args(
         push_stack_arg(abi, frame, call_frame, tail, off, name, out);
     };
     let reg_arg = |reg: RegId, name: Option<&'static str>, out: &mut Interface| {
+        let value = snapshot_value(func, inst, reg);
+        let bits = callee_read_bits(abi, &callee, reg).unwrap_or(0);
+        let likely_bits = if bits == 0 {
+            likely_read_bits(abi, &callee, reg, value.and_then(|v| prepared_low_bits(func, v))).unwrap_or(0)
+        } else {
+            0
+        };
         out.args.push(Arg {
             loc: Loc::Reg(reg),
-            value: snapshot_value(func, inst, reg),
+            value,
             store: None,
             store_removable: false,
             unread: false,
             slot: None,
             name,
-            bits: callee_read_bits(abi, &callee, reg).unwrap_or(0),
+            bits,
+            likely_bits,
         });
     };
     let mut semantic = RegSet::EMPTY;
@@ -833,6 +857,7 @@ fn call_args(
                         slot: None,
                         name: None,
                         bits: 0,
+                        likely_bits: 0,
                     });
                     k += 1;
                 }
@@ -1080,6 +1105,7 @@ fn presented_args(
             slot: None,
             name: None,
             bits: 0,
+            likely_bits: prepared_width(abi, reg, value.and_then(|v| prepared_low_bits(func, v))),
         });
     };
     shape.ordered(abi, &mut s.order);
@@ -1178,6 +1204,7 @@ fn push_stack_arg(
         unread: false,
         name,
         bits: 0,
+        likely_bits: 0,
     });
 }
 
@@ -1361,6 +1388,8 @@ fn prefix(
         {
             forwarded.insert(reg);
         }
+        // A guess: the width the call site wrote of the register is as likely as the list.
+        let likely_bits = prepared_width(abi, reg, value.and_then(|v| prepared_low_bits(func, v)));
         out.args.push(Arg {
             loc: Loc::Reg(reg),
             value,
@@ -1370,6 +1399,7 @@ fn prefix(
             slot: None,
             name: None,
             bits: 0,
+            likely_bits,
         });
     };
     // What can end the list: a prepared slot that holds no part of the call's own operands (the
@@ -1485,6 +1515,7 @@ fn prefix(
                 slot: None,
                 name: None,
                 bits: 0,
+                likely_bits: 0,
             });
         }
     }
@@ -3208,6 +3239,48 @@ fn stack_unread(abi: &AbiDesc, frame: &FrameInfo, slots: u8) -> u32 {
 }
 
 /// The compact parameter shape of the printed list.
+/// [`likely_read_bits`] of a callee nothing is known about (a guessed list, and the presented
+/// list that replaces one, which prints the same): the width the call site wrote, else 0.
+fn prepared_width(abi: &AbiDesc, reg: RegId, prepared: Option<u16>) -> u16 {
+    likely_read_bits(abi, &Callee::Unknown, reg, prepared).unwrap_or(0)
+}
+
+/// The width of the low part the code wrote of a register: `insert(base, part, 0)` of a part of
+/// 8 or 16 bits, or the same simplified, `(base & -2^w) | part` with a part of at most `w` bits
+/// (a constant, or a zero extension).
+fn prepared_low_bits(func: &Function, value: Inst) -> Option<u16> {
+    let data = func.inst(value);
+    if !data.lane().is_scalar() || func.ty(value).bits() != 64 {
+        return None;
+    }
+    let args = func.args(value);
+    match data.op {
+        Op::Insert if data.aux() == 0 => {
+            let bits = func.ty(args[1]).bits();
+            matches!(bits, 8 | 16).then_some(bits as u16)
+        }
+        Op::Or => {
+            let part_bits = |v: Inst| match func.const_u64(v) {
+                Some(c) => Some(64 - c.leading_zeros()),
+                None => (func.op(v) == Op::ZExt).then(|| func.ty(func.args(v)[0]).bits()),
+            };
+            for (base, part) in [(args[0], args[1]), (args[1], args[0])] {
+                if func.op(base) != Op::And {
+                    continue;
+                }
+                let Some(mask) = func.args(base).iter().find_map(|&m| func.const_u64(m)) else { continue };
+                for w in [8u32, 16] {
+                    if mask == !((1u64 << w) - 1) && part_bits(part).is_some_and(|b| b <= w) {
+                        return Some(w as u16);
+                    }
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
 fn shape_of(abi: &AbiDesc, out: &Interface) -> ParamShape {
     let mut shape =
         ParamShape { variadic: out.variadic, al_guarded: out.al_guarded, ..ParamShape::default() };
@@ -3231,6 +3304,13 @@ fn shape_of(abi: &AbiDesc, out: &Interface) -> ParamShape {
                     }
                     if p.class == ValueClass::Float && p.bits == 64 {
                         shape.double |= 1 << k;
+                    }
+                    if !p.used {
+                        shape.unused |= 1 << k;
+                    }
+                    if p.class == ValueClass::Int {
+                        shape.int_widths |=
+                            super::width_code((1u128 << p.bits.min(64)) - 1, false) << (2 * k);
                     }
                 }
             }

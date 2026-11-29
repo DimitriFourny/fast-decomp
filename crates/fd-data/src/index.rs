@@ -201,6 +201,18 @@ impl DataIndex {
                 Target::Other => {}
             }
         }
+        // A string some function uses as a table is a global of that function too.
+        for list in uses {
+            for u in list.iter() {
+                let Ok(i) = targets.binary_search_by_key(&u.va, |t| t.0) else { continue };
+                if let Target::String(s) = classified[i]
+                    && used_as_table(list, s.va, s.len as usize, s.encoding)
+                    && let Target::Global(global) = classify_as(view, u.va, u.kinds, u.widths, false)
+                {
+                    globals.push(global);
+                }
+            }
+        }
         globals.sort_by_key(|g| g.va);
         globals.dedup_by(|later, kept| {
             if later.va != kept.va {
@@ -317,6 +329,38 @@ pub enum Target {
 /// inside of a data object symbol), a global (an address in a data section), or neither (code,
 /// loader data). `kinds` and `widths` are the uses of `va`.
 pub fn classify(view: &View<'_>, va: u64, kinds: RefKinds, widths: u8) -> Target {
+    classify_as(view, va, kinds, widths, true)
+}
+
+/// [`classify`] for a function's use of `va` among its `uses` (by address): a string that the
+/// function uses as a table ([`used_as_table`]) is a global.
+pub fn classify_use(view: &View<'_>, uses: &[Use], va: u64, kinds: RefKinds, widths: u8) -> Target {
+    match classify(view, va, kinds, widths) {
+        Target::String(s) if used_as_table(uses, s.va, s.len as usize, s.encoding) => {
+            classify_as(view, va, kinds, widths, false)
+        }
+        other => other,
+    }
+}
+
+/// Whether a function whose uses are `uses` (by address) uses the `len` bytes of text at `va`
+/// (and its terminator) as a table rather than as characters: it reads or writes them wider
+/// than a character, or computes an address from the text's start with an index scaled past
+/// one byte ([`RefKinds::INDEXED`] without an access); or the text is UTF-16 and the function
+/// indexes it at all (measured against the PDBs of three MSVC games: 34 indexed UTF-16 runs, all
+/// tables of 16-bit values). Such bytes print as a global (DATA.md section 2, "Strings").
+pub fn used_as_table(uses: &[Use], va: u64, len: usize, encoding: Encoding) -> bool {
+    let char_bytes: u8 = if encoding == Encoding::Utf16 { 2 } else { 1 };
+    let end = va.saturating_add(len as u64 + u64::from(char_bytes));
+    let first = uses.partition_point(|u| u.va < va);
+    let narrow = char_bytes | (char_bytes - 1);
+    uses[first..].iter().take_while(|u| u.va < end).any(|u| {
+        let indexed = u.va == va && u.kinds.contains(RefKinds::INDEXED);
+        u.widths & !narrow != 0 || (indexed && (u.widths == 0 || char_bytes > 1))
+    })
+}
+
+fn classify_as(view: &View<'_>, va: u64, kinds: RefKinds, widths: u8, text: bool) -> Target {
     let Some(section) = view.section_at(va) else { return Target::Other };
     // An import slot holds the import, not a variable of the program.
     if !view.runtime_slots_in(va, va.saturating_add(1)).is_empty() {
@@ -340,7 +384,8 @@ pub fn classify(view: &View<'_>, va: u64, kinds: RefKinds, widths: u8) -> Target
         SectionKind::ReadOnlyData | SectionKind::Data
             if symbol.is_none() || !kinds.intersects(RefKinds::WRITE) =>
         {
-            if symbol.is_none()
+            if text
+                && symbol.is_none()
                 && let Some((len, encoding)) = string_at(view, va)
             {
                 return Target::String(StringEntry { va, len, encoding, referenced: true, writable });
@@ -371,6 +416,30 @@ mod tests {
     use fd_image::Perm;
 
     use super::*;
+
+    #[test]
+    fn text_used_as_a_table() {
+        let u = |va: u64, kinds: RefKinds, widths: u8| Use { va, kinds, widths };
+        let read = RefKinds::READ;
+        let indexed = RefKinds::READ.union(RefKinds::ADDRESS).union(RefKinds::INDEXED);
+        // Characters read a byte at a time, or passed: text.
+        assert!(!used_as_table(&[u(0x100, indexed, 1)], 0x100, 4, Encoding::Utf8));
+        assert!(!used_as_table(&[u(0x100, RefKinds::ARG, 0)], 0x100, 4, Encoding::Utf8));
+        // Four bytes at a time, at the start or inside (up to the terminator): a table.
+        assert!(used_as_table(&[u(0x100, indexed, 4)], 0x100, 2, Encoding::Utf8));
+        assert!(used_as_table(&[u(0x100, RefKinds::ARG, 0), u(0x102, read, 4)], 0x100, 2, Encoding::Utf8));
+        assert!(!used_as_table(&[u(0x100, RefKinds::ARG, 0), u(0x104, read, 4)], 0x100, 2, Encoding::Utf8));
+        // A base with a scaled index and no access of its own.
+        assert!(used_as_table(
+            &[u(0x100, RefKinds::ADDRESS.union(RefKinds::INDEXED), 0)],
+            0x100,
+            2,
+            Encoding::Utf8
+        ));
+        // UTF-16: indexed at all is a table; two bytes at a time otherwise are characters.
+        assert!(used_as_table(&[u(0x100, indexed, 2)], 0x100, 8, Encoding::Utf16));
+        assert!(!used_as_table(&[u(0x100, read, 2)], 0x100, 8, Encoding::Utf16));
+    }
 
     fn view(rodata: &[u8], data: &[u8]) -> View<'static> {
         let rodata: &'static [u8] = Box::leak(rodata.to_vec().into_boxed_slice());

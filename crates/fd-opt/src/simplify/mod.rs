@@ -575,9 +575,16 @@ impl Simplifier<'_> {
             return;
         }
         let (rewrite, kind) = match data.op {
-            Op::Add | Op::Sub | Op::Mul | Op::Neg | Op::Not | Op::And | Op::Or | Op::Xor => {
-                (self.arithmetic(inst, &data), RuleKind::Algebra)
-            }
+            Op::Add
+            | Op::Sub
+            | Op::Mul
+            | Op::MulHiU
+            | Op::MulHiS
+            | Op::Neg
+            | Op::Not
+            | Op::And
+            | Op::Or
+            | Op::Xor => (self.arithmetic(inst, &data), RuleKind::Algebra),
             Op::Shl | Op::LShr | Op::AShr | Op::Rol | Op::Ror | Op::Bswap => {
                 (self.shift(inst, &data), RuleKind::Algebra)
             }

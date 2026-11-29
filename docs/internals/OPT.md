@@ -122,7 +122,8 @@ hold at every width. "Scalar" excludes lane-wise instructions. `c`, `c1`, `k` ar
 | a pure operation on constants → its value, through `fd_ir::eval` / `eval_small` | the evaluation does not trap (a trapping division is left alone). `Undef` is not a constant |
 | `and or xor shl lshr ashr mul` with a constant operand and every result bit known → the constant | scalar, ≤ 64 bits (`(x << 8) & 0xff`, `undef & 0`) |
 
-**Arithmetic and bitwise** (`algebra`). Canonical forms: constants on the right; `x - c` is `x + (-c)`;
+**Arithmetic and bitwise** (`algebra`). Canonical forms: constants on the right (of a multiply-high
+too: MSVC writes `mov rax, M; imul rcx`, which lifts as `mulhis M, x`); `x - c` is `x + (-c)`;
 `x * 2^k` is `x << k`; `x ^ -1` is `not x`; `x + x` is `x << 1`.
 
 | Rule | Side condition |
@@ -257,7 +258,20 @@ and uses the range of the exact result to decide whether the value *is* that num
   reversed subtraction gives division by `-d`.
 
 A sequence that fails the proof (a wrong multiplier, a multiplier exact for 32-bit inputs applied to 64
-bits) stays as multiplications and shifts. Not recognised: negative multipliers other than the `+ x`
+bits) stays as multiplications and shifts.
+
+MSVC's sequences are the same up to the operand order of the multiply-high: its one-operand `mul` and
+`imul` take the multiplier in `rax`, so the lifted product is `mulhiu M, x`, which the matcher (it reads
+the multiplier as the second operand) missed until the canonical form above put constants right. The
+signed sign fix reads the shifted estimate itself, `t + (t >>u 63)` (`z = t`: an exact
+`floor(x * m / 2^s)` with `m > 0` is negative exactly when `x` is), the size of a vector of 24-byte
+elements is `(end - begin) / 24` (`fd-opt/tests/rules.rs`, `division_by_constants_msvc_spellings`).
+`mulhi_` in single-file exports, before and after: OpenTTD 2,618 → 204, GZDoom 2,002 → 215,
+OpenRCT2 3,107 → 134. What is left: the estimate's sign bit kept for a register's leftover value
+(`rax = (uint64_t)(... >> 3) >> 63`, the upper bits of a byte result), 128-bit products (`fmt`'s
+dragonbox, `mulhi_u64(n, 0x20c49ba5e353f7cf) >> 7`, exact only for the `n` its caller passes),
+overflow tests of `new[]` sizes (`mulhi_u64(n, 24) != 0`), and `/ 255` estimates whose shift is
+merged into a later operation. Not recognised: negative multipliers other than the `+ x`
 form, and products wider than 64 bits other than `mulhiu`/`mulhis` (a 128-bit product is first turned
 into one by the width rule above).
 

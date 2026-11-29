@@ -626,6 +626,7 @@ fn facts_and_names() {
             unset: &[],
             removable_stores: &[],
             narrow: &[],
+            narrow_likely: &[],
             vcall: None,
             this_cast: None,
         },
@@ -638,6 +639,7 @@ fn facts_and_names() {
             unset: &[],
             removable_stores: &[],
             narrow: &[],
+            narrow_likely: &[],
             vcall: None,
             this_cast: None,
         },
@@ -1146,6 +1148,7 @@ fn variadic_narrow_unset_and_prepared_stores() {
         unset: &unset,
         removable_stores: &stores,
         narrow: &[],
+        narrow_likely: &[],
         vcall: None,
         this_cast: None,
     }];
@@ -1210,6 +1213,7 @@ fn stack_argument_as_the_slot_variable() {
         unset: &unset,
         removable_stores: &[],
         narrow: &[],
+        narrow_likely: &[],
         vcall: None,
         this_cast: None,
     }];
@@ -1297,6 +1301,7 @@ fn narrow_arguments_results_and_variables() {
             unset: &[],
             removable_stores: &[],
             narrow: &[],
+            narrow_likely: &[],
             vcall: None,
             this_cast: None,
         },
@@ -1309,6 +1314,7 @@ fn narrow_arguments_results_and_variables() {
             unset: &[],
             removable_stores: &[],
             narrow: &[(R2, 8)],
+            narrow_likely: &[],
             vcall: None,
             this_cast: None,
         },
@@ -1372,6 +1378,7 @@ fn a_call_is_not_inlined_next_to_a_load_in_a_narrowed_argument() {
         unset: &[],
         removable_stores: &[],
         narrow,
+        narrow_likely: &[],
         vcall: None,
         this_cast: None,
     };
@@ -1518,6 +1525,7 @@ fn virtual_calls_print_through_the_class_or_generically() {
         unset: &[],
         removable_stores: &[],
         narrow: &[],
+        narrow_likely: &[],
         vcall: Some(fd_emit::VcallFact { slot, resolved, table: Some(7) }),
         this_cast: None,
     };
@@ -1834,6 +1842,7 @@ b2:
         unset: &[],
         removable_stores: &[],
         narrow: &[],
+        narrow_likely: &[],
         vcall: None,
         this_cast: None,
     }];

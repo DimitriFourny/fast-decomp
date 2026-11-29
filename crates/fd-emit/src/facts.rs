@@ -147,8 +147,14 @@ pub struct CallFact<'a> {
     /// Argument registers of which the callee reads only the low bits: (register, bits), bits
     /// 8, 16 or 32. Such an argument prints as the low part of its value when that is simpler
     /// (`f(1)` for a `mov dl, 1` whose upper bits are what an earlier call left in `rdx`). That
-    /// the callee reads no more is the analysis' claim (a sound summary width).
+    /// the callee reads no more is the analysis' claim (a sound summary width). Bits 0: a
+    /// position of the callee's list it does not read, lifted only for the text (its value, or
+    /// `__noarg`, is shown; the likely-facts check counts it as no argument).
     pub narrow: &'a [(RegId, u16)],
+    /// The same for registers of which the callee likely reads no more (its presented
+    /// parameter's width, or the low part a likely list's call site wrote): printed alike, a
+    /// decision the likely-facts check takes back (`is_decision`).
+    pub narrow_likely: &'a [(RegId, u16)],
     /// The call is a virtual call: printed through the receiver's class (`p->vt->vf35(..)`),
     /// generically (`VCALL(p, 35)(..)`), or, resolved, as a call of the method.
     pub vcall: Option<VcallFact>,
@@ -156,6 +162,14 @@ pub struct CallFact<'a> {
     /// (`Names::class_type`): a first argument of another type prints with a cast to it
     /// (`Base__Base((struct Base *)v1)`, an upcast at offset 0: the same address).
     pub this_cast: Option<u32>,
+}
+
+impl CallFact<'_> {
+    /// Whether the call's text holds a likely decision: its list (`likely`, `open`) or a likely
+    /// width (`narrow_likely`). The likely-facts checks take these back.
+    pub fn is_decision(&self) -> bool {
+        self.likely || self.open || !self.narrow_likely.is_empty()
+    }
 }
 
 /// An argument whose value the analysis did not find.

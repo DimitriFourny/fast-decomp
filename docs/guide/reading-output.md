@@ -68,7 +68,8 @@ virtual slot, a constructor or destructor candidate), `strings:` and `globals:` 
 | `local_30` | a stack object 0x30 bytes below the stack pointer at entry; `stack_arg_8` above it (in the caller's frame) |
 | `a8` declared `uint8_t` | a parameter passed on the stack, declared as wide as the function reads it; a narrower read of it is a part of its value (`(uint8_t)a8`), its address `&a8` |
 | `sub_1423902c0` | a function without a name, by address |
-| `g_145814ca0` | a global without a name, by address |
+| `g_145814ca0` | a global without a name, by address (also bytes that happen to be printable but that the function reads as a table: wider than a character, or with a scaled index) |
+| `"text"`, `u"text"` | a string literal: a run of text in read-only data that the function passes, stores, compares or reads as characters |
 | `Control__get_combined_minimum_size` | the C identifier of `Control::get_combined_minimum_size` (`::` becomes `__`); a name C reserves or that is already taken gets `_` or `_2` |
 | `s_36fd0_0` | a structure recovered from one function's accesses (from the function at `0x36fd0`); renamed when your project anchors it |
 | `f0x18_32` | a field: its offset (`0x18`) and width in bits (`32`; `f0x20_f64` when it holds a double) |
@@ -175,6 +176,17 @@ incoming argument, it is the slot's variable at the call (`if (c) local_20 = x; 
 f(a, b, c, d, local_20)`, `return g(a1, a2, a3, a4, a5);`). Results in other registers than `rax`
 come back through `/*out xmm0*/ &v34` arguments, printed only where the text reads them. A tail
 call is `return f(...);`, or `f(...); return;` in a `void` function.
+
+A constant passed in a floating-point argument register prints as a floating-point literal
+(`f(a1, 1.0f)`, `g(64.0)`), with exactly the constant's bits; a NaN, which has no literal, is
+`as_f64(0x7ff8000000000123)`.
+
+An argument the code wrote only in part (MSVC's `mov r9b, 1` for a `bool`) prints as that part,
+`f(.., 1)`, where the callee reads no more of the register: proven by its summary, or likely by
+its own parameter's width (a callee that passes the register on to code nothing is known about)
+or, for a guessed list, by what the call site wrote. Where the callee reads the whole register
+the text keeps the other bits: `(__clobbered_r9 & 0xffffffffffffff00) | 1` (what an earlier call
+left there, really passed).
 
 ## C++ classes and virtual calls
 

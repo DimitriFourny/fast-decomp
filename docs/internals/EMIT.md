@@ -151,6 +151,20 @@ Rules the printer follows:
   representation: where an integer is needed it gets the cast any pointer gets (`v = (uint64_t)"select 1";`).
   So does the value of a call of an import without a fact (its library prototype may return a
   pointer): `v = (uint64_t)calloc(..)`.
+- **Floating-point constants.** A constant wanted as a float (an operand of a float operation)
+  and a constant passed in a vector argument register (`xmm0`–`xmm3` on Win64, `xmm0`–`xmm7` on
+  System V) print as a float literal with exactly its bits: Rust's shortest decimal form, which C
+  reads back to the same value (`1.0f`, `64.0`, `0.1`, `-0.0`, `1e-45f`), `as_f32(0x7fc00001)` /
+  `as_f64(..)` for infinities and NaNs (their payload has no literal). An argument's width is the
+  callee's (the 32 or 64 bits its narrowing reads); a whole 128-bit register is a `float` when only
+  its low 32 bits can be non-zero (`movss`) and a `double` otherwise. So `VTCALL(v, 5)(a1, v2,
+  0x3f800000)` is `VTCALL(v, 5)(a1, v2, 1.0f)`. Compiled: `tests/compile.rs`,
+  `float_literals_have_the_constants_bits` (144 constants at the edges of both widths and random
+  bit patterns, added to an input that is no NaN; every result has the IR's bits). On
+  single-file exports without the PDB, float literals as call arguments went from 148 to 215
+  (OpenTTD), 1,623 to 2,233 (GZDoom), 588 to 781 (OpenRCT2). Left as integers: floats passed on
+  the stack (the register class says nothing there), doubles a variadic call also receives in an
+  integer register, and lane constants (`u128(0x3f8000003f800000, ..)`).
 - **Readability.** `else if` chains; a condition is negated rather than leaving an empty `then`
   arm, comparisons are negated by their inverse (`x < 10`, not `!(x >= 10)`); constants on the
   right; `x - 8` for `x + 0xff..f8`; `a < b == c` and similar mixes get parentheses; switch cases
@@ -335,7 +349,7 @@ value at entry, so when the entry block is entered again it keeps its own variab
 | `params: Option<&[ParamFact]>` | the parameter list in order: `loc` (`Reg(r)`: the function's `EntryReg r`; `Stack(off)`: the frame location at `entry sp + off`, a scalar at least as wide as `ty` says, section 6 "Stack parameters"), `ty`, `name` (else `a<n>`), `likely`. `None`: the ABI's argument registers the text reads, in ABI order, named after the register. A `ty` of `Int { bits }` or `Bits(bits)` narrower than the register (8, 16 or 32 bits) declares the parameter with that width when the text reads at most those low bits of the register (only `trunc`/`extract` within them); otherwise the register's width stays |
 | `variadic: bool` | the function takes further arguments after `params`: `, ...` closes the signature (`/* ... */` when there is no fixed parameter: C before C23 has no prototype for that) |
 | `result: Option<ResultFact>` | which registers of the `Return` snapshot are the result (`regs`, empty = `void`), `ty`, `bits`, `likely`. A `ty` of `Int`/`Bits` narrower than the register (8, 16, 32), or `Float` with `bits` 32/64 in a 128-bit register, declares the result with that width (`uint8_t f(..)`, `double f(..)`): every `return` gives the low part (section 6, "Narrow values"). `None`: the shown candidate registers decide: none → `void`, one → that register's type, several → `__regs_t` with `return __regs(/*rax*/ a, /*rdx*/ b);` |
-| `calls: &[CallFact]` (sorted by `call`) | per `Call`/`TailCall`: `args` (values in order: snapshot operands or any dominating value, e.g. a stack argument), `results` (primary first; empty: the callee returns nothing, a tail call prints `f(..); return;`), `likely`; `unset` (`UnsetArg { position, loc }`: an argument without a value, inserted before the `args` value of index `position`: a register position the callee does not read prints `__noarg`, a stack argument whose store was not found `__unset(stack_10)`; it is no snapshot entry); `removable_stores` (prepared stack-argument stores whose values `args` passes and that nothing else reads: left out of the text); `narrow` (`(register, bits)`: the callee reads only the low 8, 16, 32 or, of a vector register, 64 bits: the argument prints as the low part of its value, section 6). Without a fact the call prints its snapshot: `f(/*rdi*/ a, /*rsi*/ b)` |
+| `calls: &[CallFact]` (sorted by `call`) | per `Call`/`TailCall`: `args` (values in order: snapshot operands or any dominating value, e.g. a stack argument), `results` (primary first; empty: the callee returns nothing, a tail call prints `f(..); return;`), `likely`; `unset` (`UnsetArg { position, loc }`: an argument without a value, inserted before the `args` value of index `position`: a register position the callee does not read prints `__noarg`, a stack argument whose store was not found `__unset(stack_10)`; it is no snapshot entry); `removable_stores` (prepared stack-argument stores whose values `args` passes and that nothing else reads: left out of the text); `narrow` (`(register, bits)`: the callee reads only the low 8, 16, 32 or, of a vector register, 64 bits: the argument prints as the low part of its value, section 6); `narrow_likely` (the same, likely: section 6). Without a fact the call prints its snapshot: `f(/*rdi*/ a, /*rsi*/ b)` |
 | `values: &[ValueFact]` (sorted by `value`) | per value: `ty`, `name`, `likely` for the variable that holds it |
 | `structs: &[StructFact]` | `name` and `fields` (`offset`, `bits`, `name`, `float`): a pointer-typed variable prints `p->field` for an access of a field's width at its offset, and `p + c` with a field at `c` prints `&p->field`; a `float` field's declaration has a float member over the same bytes, `f0x<offset>_f<bits>`, which loads wanted as a float and stores of a float value use (`p->f0x20_f64 = x * 1.5`) |
 | `notes: &[&str]` | header comment lines (diagnostics, premise notes) |
@@ -397,6 +411,19 @@ width (`lower/mod.rs`: `low_arg`, `low_part`; `classify.rs`: `demanded_bits`; `v
   extensions and truncations, so `(x & 0xffffffffffffff00) | 1` is `1`; zero-extended to the
   register (printed without the cast). When nothing simplifies the full value stays (it is just as
   right), except for a parameter declared that narrow, passed on (`f(a2)` for `uint32_t a2`).
+  `CallFact::narrow_likely` does the same where the callee *likely* reads no more
+  (`fd_analysis::likely_read_bits`, 8 or 16 bits): its presented parameter there is that narrow (its body uses
+  no more, whatever a call without a summary it passes the register on to may read: the case of
+  most MSVC callees, whose sound width is the whole register); a parameter its body does not use,
+  or a callee nothing is known about (a guessed list), takes the width the call site wrote
+  (`mov r9b, 1`: an insertion of 8 or 16 bits at bit 0). A likely width is a decision like a
+  guessed list (`CallFact::is_decision`): the likely-facts checks take it back (the insertion is
+  a copy, no hidden computation), and so does a withdrawal. On single-file exports without the
+  PDB, byte merges `(x & 0xffffffffffffff00) | c` written as a call argument went from 1,391 to
+  30 (OpenTTD), 680 to 6 (GZDoom) and 2,499 to 27 (OpenRCT2); the clobbered ones (`__clobbered_r9
+  & ...`) from 881, 401, 1,763 to 11, 3, 8. Left: callees whose body reads the whole register
+  (the upper bits are real), callees that pass it on to a tail callee, and merges assigned to a
+  variable (`rbp = (rbp & 0xffffffffffffff00) | 1` when `rbp` is kept for several calls).
 - **Results.** A narrow result fact: every `return` gives the low part (`return 1;` in a
   `uint8_t` function), and a `double` result is the low lane (`return v1 * 2.0;`).
 - **Variables.** A variable all of whose reads in the text read only its low 8, 16, 32 or (of a
