@@ -63,7 +63,7 @@ or a form that is unique, such as the C name). `--address VA` is the entry or an
 
 ## info
 
-Format, architecture, ABI, image base, entry points, sections, imports per library, exports,
+Format, architecture, ABI, the compiler family and what says so, image base, entry points, sections, imports per library, exports,
 symbols, function hints by source, debug pointers (PDB, build id, debuglink, Mach-O UUID, DWARF),
 loader warnings; for x86-64 images also the discovery counters and the debug names read
 (`debug names  pdb from …/sqlite-pe-O2.pdb: 890 functions (481 with parameters), 185 data`).
@@ -72,6 +72,7 @@ loader warnings; for x86-64 images also the discovery counters and the debug nam
 ```
 $ fast-decomp info bin/sqlite-gcc-O2
 format       Elf, X86_64, ABI SysV
+compiler     gnu (an ELF file (gcc or clang))
 image base   0x0
 file size    1220648 bytes
 entry        0xa570 (Main)
@@ -393,7 +394,7 @@ A summary line goes to standard error:
 <!-- output-corpus: fast-decomp export "$FD_CORPUS/bin/sqlite-gcc-O2" --out sqlite-export 2>&1 -->
 ```
 $ fast-decomp export bin/sqlite-gcc-O2 --out sqlite-export
-fast-decomp: 1646 functions in ... s (... functions/s), 11658026 bytes written, peak RSS ... MB; 0 internal errors, 0 verify failures, 0 size cut-offs, 1 with likely facts withdrawn
+fast-decomp: 1646 functions in ... s (... functions/s), 11658175 bytes written, peak RSS ... MB; 0 internal errors, 0 verify failures, 0 size cut-offs, 1 with likely facts withdrawn
 ```
 
 The files are byte-identical for any `--jobs`.
