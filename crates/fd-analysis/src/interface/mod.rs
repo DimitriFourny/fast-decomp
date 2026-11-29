@@ -384,7 +384,7 @@ pub enum Callee<'a> {
 }
 
 /// The pipeline's answer to "what is called here".
-/// Whether the call or tail call `call` hands `reg` to a callee that does not read it: a position of its list
+/// Whether the call `call` hands `reg` to a callee that does not read it: a position of its list
 /// it does not use, lifted so that the text can show what the caller sets there. The function's
 /// own entry value of that register there is no read of it (the sound marking and the summary's
 /// check leave it out).
@@ -396,19 +396,12 @@ pub fn unread_entry(
     reg: RegId,
 ) -> bool {
     let Some(callees) = callees else { return false };
-    let tail = match func.op(call) {
-        fd_ir::Op::Call => false,
-        fd_ir::Op::TailCall => true,
-        _ => return false,
-    };
+    if func.op(call) != fd_ir::Op::Call {
+        return false;
+    }
     let target = func.site(func.inst(call).site()).target;
-    match callees.callee(func.inst_va(call), target, tail) {
-        // (A tail callee that preserves the register hands the value back: no position.)
-        Callee::Summary(s, _) if s.known => {
-            !s.reads.contains(reg)
-                && s.params.registers(abi).contains(reg)
-                && (!tail || s.writes.union(s.clobbers).contains(reg))
-        }
+    match callees.callee(func.inst_va(call), target, false) {
+        Callee::Summary(s, _) if s.known => !s.reads.contains(reg) && s.params.registers(abi).contains(reg),
         _ => false,
     }
 }

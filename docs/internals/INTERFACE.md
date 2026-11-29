@@ -491,19 +491,21 @@ it (`demand::forwarded_params`, below), which its callers then print.
 
 *Unread positions* (`interface::unread_entry`). `__noarg` is right only where the callee does
 not read the position and the caller does not set it for the call. The lifter lists, at a call
-or tail call of a callee with a summary, the registers of every position of its list, read or
-not (`fd_pipeline::resolver`: `ParamShape::registers`), and the tail-call narrowing keeps them;
+of a callee with a summary, the registers of every position of its list, read or not
+(`fd_pipeline::resolver`: `ParamShape::registers`; the tail-call narrowing removes them again);
 the function's own entry value of the register at such a position is no read (the sound
 marking and the summary's check leave it out: an untouched `rdx` handed on to a callee that
 does not use it makes no parameter); any other value there is a read like every argument, and a
 frame address there an escape (leaving those out made the marking and the structural check,
 and the frame checker, which lets a callee read every entry, disagree on `node`'s and `bun`'s
-hand-written code and on `openttd-msvc.exe`). A tail call drops such a position its callee preserves: the
-value would go back to the caller (bun's `sub rsi, rax` before a jump to a function that keeps
-`rsi`). The text prints the value there when the call sets it for the callee: a value
+hand-written code and on `openttd-msvc.exe`). Not at tail calls: kept there, the values at such
+positions (`add rcx, 8; jmp` of OpenTTD's blitters, values handed back through a register the
+tail callee preserves) made the marking and the check disagree on OpenTTD, Godot, bun and zig,
+so a jump still prints `__noarg` there (`this` reloaded before the jump of OpenTTD's
+`Blitter_40bppAnim::ScrollBuffer`). The text prints the value there when the call sets it for the callee: a value
 made for the call alone or a constant set again (`caller_sets`), a value put in the register
-again after a call changed it (`set_after_change`: `this` reloaded from its home slot before a
-jump), a frame object's address (`lea rcx, [rbp+0x2d8]` for a method that does not use
+again after a call changed it (`set_after_change`: the function's own argument reloaded), a
+frame object's address (`lea rcx, [rbp+0x2d8]` for a method that does not use
 `this`), when what it is computed from is named in the text (constants, frame addresses, loads,
 results, the function's printed parameters: `unread_values_from_parameters`; a value made only
 from an entry register the function reads for nothing else would name a register its
