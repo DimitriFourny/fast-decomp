@@ -601,6 +601,26 @@ below the end of the base's evidence, is the base's; with Itanium's reuse of a b
 padding (a derived class's first member inside the padding of its non-POD base), a derived member
 below the base's size is the base's. Measured below (section 18).
 
+**Where a class's layout ends.** An object typed with a class is often of a derived one
+(`this` of an inherited method, a value the flow gives its common base, an object passed to a
+base's method), so three rules keep a derived class's members out of the base:
+
+- A view typed with a class of known size has no field that starts at or beyond the size
+  (`shapes.rs`): the access prints by offset, `*(uint64_u *)((void *)this + 88)`.
+- The whole-program merge (TYPES.md section 3) joins a structure that is no class to a class's
+  component only when its fields end inside the class's known size, or, for a class of unknown
+  size, inside the end of the class's own views' fields (fixed before the merges, so that
+  their order does not matter). Before, a function that received a `DThinker` and used it as
+  an `AActor` merged its structure into `DThinker`: GZDoom's `DThinker` (64 bytes) had 280
+  fields, which each of its 46 derived classes inherits.
+- A base of unknown size owns the fields of its derived classes that start below the end of
+  its own evidence; the fields that move into it do not extend that (a vector store over two
+  members reached past the end and the next field moved in).
+
+Measured in section 18c. The cost: a structure that reaches beyond the class but also holds
+true fields of it stays a structure of its own (`struct s_…`), and the class loses those
+fields (exact fields: -1.6 to -3.6 %).
+
 **Sizes.** The model's sizes (`likely`) bound a class's macro: a field that starts beyond it is
 counted (`beyond_size`, it measures how wrong a size or an ownership is) and declared in the
 class's own structure only (the `_beyond_size` lane), so derived classes still start their own
@@ -1161,7 +1181,164 @@ the solve 2.4 s → 2.5–2.8 s; `sqlite-gcc-O2` 0.279–0.282 → 0.275–0.276
 after 512 instructions or 16 blocks. Deterministic: Godot exported with 6 and 3 threads, node
 with 6 and 3, OpenTTD with 6 and 1: identical.
 
+## 14b. Several classes in one variable; methods by their callers' objects
+
+**One variable, several classes.** The type lattice joins nothing at a block parameter whose
+value only reaches exits (unrelated values left in the result register on different paths),
+but the text coalesces such values into one variable. The variable took the structure of its
+first value: GZDoom's `Wiper::Create` (`new Wiper_Melt`, `new Wiper_Burn` or `new
+Wiper_Crossfade`) declared `struct Wiper_Crossfade *v1` for all three objects. A variable's
+structure is now the join over every value it holds (`fd-emit`, `Facts::pointee_join`): for
+classes their nearest common base through primary bases (`struct Wiper *v1`; the base is an
+entry without fields when the function has no view of it, so the members print by offset and
+the vtable store as `v1->vt = …`), no structure for unrelated classes or for a class and a
+structure that is no class; structures that are no classes keep the first, as before (their
+names say nothing of what the objects are). The pipeline lists the pairs' joins for functions
+with 2 to 32 class structures (`Facts::class_structs`, `Facts::class_joins`). Declarations
+changed: 24 functions of GZDoom (`FxConstant`, `FxArrayElement`, `FxPreIncrDecr` → `FxExpression`;
+`FLumpPatchSetReader` → `FSoundFontReader`; `FColorCVar` → `FBaseCVar`), 3 of OpenRCT2, 4 of
+OpenTTD. Parameters keep their own type. Test: `fd-emit/tests/shapes.rs`,
+`a_variable_of_sibling_classes_is_their_base`.
+
+**Non-virtual methods.** The class model knows a method by its vtable slot or as a
+constructor or destructor candidate; a non-virtual method has no role. The flow's solution
+for a function's first parameter slot is the join of what every caller passes when the
+callers are all known (section 14a): such a function is a method of that class `C` *or of one
+of its bases* (a base's method is called with derived objects). It is attributed to `C`
+(`FlowSolution::methods`, `likely`) when its own use of the object is `C`'s: `C` has no base
+at offset 0, or the accesses reach beyond the base's known size, or its virtual calls use
+slots past the base's table. On an Itanium image a function that returns its first argument
+is left out (a class returned by value through a hidden slot). The function is processed
+again with `TypeContext::this_class` set: the parameter is `this`, the header says
+` * class: Vehicle (likely: every caller passes an object of the class as the first argument,
+used as the class's own: a non-virtual method of it, or a function taking one)`, and a
+function without a name is listed as `Vehicle::sub_1407bdee0` in `index.tsv`'s `demangled`
+and `short` columns (its identifier and file name stay `sub_…`). **A free function whose
+first parameter is the class looks the same in the machine code** (`AgeVehicle(Vehicle *)`):
+the header says both, section 18c counts them. Measured and not used as evidence: the
+function's own lower bound (it passes the object to a method of `C`) agreeing with its
+callers found, on OpenTTD, 5 more methods, 13 in a base's class and 61 functions that are no
+method or another class's. Counters: `class_flow.methods`, `methods_or_base` (one class by the
+callers, the function's use does not tell it from its bases: not attributed) of `--json`.
+Test: `fd-pipeline/tests/classflow.rs` (`Holder::rect_of`).
+
+## 18c. Classes against the PDBs
+
+`FD_CORPUS=… python3 scripts/bench/msvc_classes.py NAME --export DIR` (NAME `openttd`,
+`gzdoom`, `openrct2`; DIR an export of the executable without its PDB; MSVC-GROUND-TRUTH.md
+describes the inputs). The PDB's prototypes give each own member function its class; a class
+is *with a vtable* when it or a base has a vtable pointer, else *plain*; a function is virtual
+when a vftable of the PDB holds it.
+
+**Own member functions** (in the class the PDB says / in a base / in another class / in none;
+in parentheses before the method rule of section 14b):
+
+| Class, function | OpenTTD | GZDoom | OpenRCT2 |
+| --- | --- | --- | --- |
+| with a vtable, virtual | 2,890 / 0 / 0 / 7 | 1,445 / 11 / 2 / 37 | 1,602 / 5 / 1 / 157 |
+| with a vtable, constructor | 961 / 0 / 0 / 2 | 201 / 0 / 0 / 1 | 59 / 0 / 0 / 3 |
+| with a vtable, destructor | 946 / 123 / 0 / 601 (913 / 123 / 0 / 634) | 340 / 34 / 0 / 61 | 149 / 9 / 0 / 33 |
+| with a vtable, static | 8 / 0 / 1 / 1,062 (8 / 0 / 0 / 1,063) | 99 / 0 / 0 / 95 | 12 / 0 / 0 / 67 |
+| with a vtable, other (non-virtual) | 249 / 0 / 0 / 1,468 (0 / 0 / 0 / 1,717) | 51 / 8 / 0 / 710 (0 / 0 / 0 / 769) | 260 / 0 / 0 / 635 (38 / 0 / 0 / 857) |
+| plain, constructor | 0 / 0 / 4 / 3,736 | 0 / 0 / 2 / 337 | 0 / 0 / 0 / 210 |
+| plain, destructor | 0 / 0 / 4 / 453 | 1 / 0 / 0 / 243 | 0 / 0 / 2 / 121 |
+| plain, static | 0 / 0 / 0 / 4,710 | 0 / 0 / 2 / 237 (0 / 0 / 0 / 239) | 1 / 0 / 0 / 1,145 |
+| plain, other | 0 / 0 / 0 / 8,595 | 0 / 0 / 0 / 2,480 | 0 / 0 / 0 / 1,489 |
+| **all**: right class | 4,772 → 5,054 | 2,086 → 2,137 | 1,861 → 2,083 |
+| **all**: no class | 20,917 → 20,634 | 4,263 → 4,202 | 4,082 → 3,860 |
+| own free functions put in a class | 12 → 48 | 50 → 67 | 26 → 37 |
+
+**Reading.** Of the functions in no class, 84 % (OpenTTD), 78 % (GZDoom) and 77 % (OpenRCT2)
+belong to plain classes, which have no name in the image: no rule that names classes after
+vtables reaches them. Of the functions the method rule attributes that the PDB calls member
+functions, 282 of 283 (OpenTTD), 59 of 61 (GZDoom: 51 right, 8 in a base, 2 static functions
+of a plain class) and 222 of 222 (OpenRCT2) are in their class or a base of it; counting the
+free functions that take the class as their first parameter (36, 17, 11) as wrong, 88.4 %,
+75.6 % and 95.3 %. Recall of the rule over the non-virtual methods of classes with a vtable:
+14.5 %, 7.7 % and 29 %; `methods_or_base` (one class by the callers, not told from its bases)
+is 181, 382 and 339 functions.
+
+**At the direct call sites of own non-static member functions**, what the caller's text knows
+of the first argument:
+
+| Class of the callee | Knowledge | OpenTTD | GZDoom | OpenRCT2 |
+| --- | --- | ---: | ---: | ---: |
+| with a vtable | the class | 5,686 | 4,136 | 2,113 |
+| | a base of it | 407 | 143 | 126 |
+| | a class derived from it (true of the object) | 1,969 | 620 | 833 |
+| | an unrelated class | 32 | 3 | 4 |
+| | a recovered structure only | 1,419 | 2,188 | 398 |
+| | nothing | 1,532 | 1,271 | 827 |
+| plain | a class (unrelated: a wrong statement) | 9 | 40 | 61 |
+| | a recovered structure only | 9,340 | 8,957 | 4,415 |
+| | nothing | 10,391 | 17,759 | 7,420 |
+
+Where the object comes from when the right class is not known (read off the text of the first
+argument: approximate), classes with a vtable: a parameter of a caller attributed to a class
+1,682 / 334 / 742 (mostly the callee's class is a base of the known one or derived from it), a
+parameter of a caller that is a member function in no class 840 / 719 / 335, of a caller that
+is no member function 346 / 622 / 146, a pointer field 422 / 550 / 105, a call's result 286 /
+526 / 165, loaded from memory (an element, a computed address) 320 / 402 / 81, a global object
+483 / 192 / 0, a global pointer 81 / 334 / 0, a member object 49 / 49 / 261, a stack object
+103 / 78 / 75, an allocation's result 117 / 6 / 0. Plain classes: a stack object 3,230 / 7,406
+/ 2,831, a parameter of a caller in no class 3,727 / 4,086 / 2,827, of a caller that is no
+member function 4,977 / 2,959 / 403, a member object 2,140 / 2,874 / 1,643, a global object
+2,027 / 3,450 / 203, a pointer field 801 / 1,997 / 985, a call's result 677 / 306 / 1,105.
+
+**Printed classes against the prototypes** (parameters by position, `this`, results; the
+PDB's locals are not read, so the variable rule of section 14b is not in this table):
+
+| | OpenTTD | GZDoom | OpenRCT2 |
+| --- | ---: | ---: | ---: |
+| the declared class | 5,337 | 2,182 | 2,337 |
+| a base of it (weak, true) | 356 | 114 | 12 |
+| a class derived from it | 130 | 187 | 52 |
+| an unrelated class | 36 | 15 | 18 |
+| derived or unrelated, of the comparable ones | 2.83 % | 8.09 % | 2.89 % |
+| unrelated only | 0.61 % | 0.60 % | 0.74 % |
+| the prototype declares no class there | 850 | 460 | 143 |
+
+A derived class is what the flow prints when every object that reaches the parameter is of
+it (`FSerializer &` receives only `FDoomSerializer`s; `SoundEngine::…` only the
+`DoomSoundEngine`): true of the program, not the declaration. The unrelated ones are bodies
+shared by identical-code folding (`FTeam::GetLogo` in a slot of `FLumpPatchSetReader`),
+constructors of a member taken for the class's (`PPPresent::PPPresent` typed `PPTexture`) and
+return slots. "No class there": mostly results of functions that return `this` or the object
+of a deleting destructor (`void *` or `void` in the prototype).
+
+**Layouts** (`msvc_measure.py`, class layouts of `types.h` against the PDB's members; fields
+at no member that start beyond the PDB's size of the class; before → after the three rules of
+section 13):
+
+| | OpenTTD | GZDoom | OpenRCT2 |
+| --- | --- | --- | --- |
+| fields | 17,910 → 16,571 | 32,564 → 17,372 | 16,164 → 15,297 |
+| exact | 13,493 → 13,012 | 9,279 → 8,965 | 10,522 → 10,354 |
+| beyond the class's size | 599 → 296 (−51 %) | 16,130 → 3,147 (−80 %) | 615 → 352 (−43 %) |
+
+(The flattened layout of a derived class repeats its bases' fields, so one polluted base
+counts once per derived class.) What remains: classes whose `likely` size is an allocation
+of a larger object that starts with the class (`swrenderer::SWPalDrawers`, 96,448 bytes in
+the model), template classes' bases, glslang's traversers (objects of the frame typed with
+their base).
+
+**Virtual calls of own code printed through a named class / by slot**: OpenTTD 969 / 3,198,
+GZDoom 1,298 / 2,530 → 1,297 / 2,531, OpenRCT2 626 / 13,222: unchanged by the method rule (a
+method attributed by the flow had its parameter's class from the flow before; the rule names
+it). What blocks the rest is section 18b's list.
+
 ## 19. Limits
+
+- A non-virtual method is attributed only when every caller is known, passes one class, and
+  the function uses what a base does not have (section 14b); a free function taking the class
+  as its first parameter is attributed too (it looks the same). Plain classes (no vtable)
+  have no name and no methods: 77 to 84 % of the member functions in no class (section 18c).
+  Grouping the functions of plain classes by the structures they share is not done.
+- A variable of several classes is their common base only through primary bases; its fields
+  print by offset when the function has no view of the base. A variable of a class and of a
+  value with no structure at all keeps the class (only values with a structure are joined).
+- A class of unknown size ends where its own views end: a structure with one field beyond
+  that is not merged into it, and its true fields of the class are not declared in the class.
 
 - Only the receivers whose class the type stage or the class flow knows print through the
   class: 24 % of Godot's virtual calls have one, 18 % of OpenTTD's (sections 18a and 18b for

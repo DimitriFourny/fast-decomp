@@ -475,7 +475,12 @@ whose virtual calls' objects,
 parameters or result get a class from it is processed again with `Worker::flow_values`
 (`TypeContext::flow`), together with its demands; the field classes go to the class layouts of
 `types.h` (pointer members). The counters are the `class flow:` line of the statistics
-(`class_flow` in `--json`).
+(`class_flow` in `--json`). The solution also names the functions that are non-virtual
+methods by their callers' objects (`FlowSolution::methods`, CLASSES.md section 14b): among a
+function's values it is one entry with the value `classflow::METHOD_VALUE`, which the worker
+takes out (`Worker::flow_method`: `this`, the header line), and after the run the entries of
+the functions without a name get `Class::sub_<hex>` as their demangled form for `index.tsv`.
+The structure merge takes the classes' known sizes (`unify_classes`, TYPES.md section 3).
 
 **The second pass beside the solve** (`rerun.rs`). The demands and the virtual calls'
 arguments are known when the bottom-up pass ends; the flow's values only once it is solved
