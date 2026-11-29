@@ -158,7 +158,6 @@ impl Scan {
         abi: &AbiDesc,
         vals: &[Val],
         aligned: &[AlignedBase],
-        callees: Option<&dyn crate::interface::CalleeFacts>,
     ) {
         self.clear(func.num_insts());
         let val = |inst: Inst| vals.get(inst.index()).copied().unwrap_or(Val::None);
@@ -245,9 +244,6 @@ impl Scan {
                                 (Op::Return, _) | (Op::IndirectJump, Some(_)) => {}
                                 // The target of a call or jump: code on the stack.
                                 (_, None) => escape(arg, Some(None), self),
-                                // A position the callee does not read: nothing reaches it.
-                                (_, Some(reg))
-                                    if crate::interface::unread_entry(callees, abi, func, inst, reg) => {}
                                 (_, Some(reg)) => escape_as(arg, None, abi.callee_saved.contains(reg), self),
                             }
                         }

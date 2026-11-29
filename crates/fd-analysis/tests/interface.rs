@@ -1107,8 +1107,7 @@ fn win64_tail_call_hands_on_a_stack_argument() {
 /// A callee whose list has a position it does not read (`rdx`, below `r8`): the lifter lists the
 /// register at the call. What the caller sets there for the call prints (`f(32, tile, &x)`,
 /// until this rule `f(32, __noarg, &x)`); the caller's own entry value left in place passes
-/// nothing (`__noarg`), and neither is a read of the caller (its summary, its check, the
-/// escapes), nor what is computed only for such a position.
+/// nothing (`__noarg`) and is no read of the caller (its summary, its check).
 #[test]
 fn win64_unread_position_set_by_the_call() {
     let mut callees = Callees::default();
@@ -1153,10 +1152,10 @@ fn win64_unread_position_set_by_the_call() {
     assert_eq!((left[1].loc, left[1].value), (Loc::Reg(RDX), None), "{left:?}");
     assert!(!run.facts.summary.reads.contains(RDX));
     // Made from an entry register the function reads for nothing else: the text would name a
-    // register its declaration does not have; nothing passed, and no read of `r9`.
+    // register its declaration does not have; nothing passed (the computation is a read of `r9`,
+    // as any computation passed to a call is).
     let other = run.facts.interface.call_args(run.call(2));
     assert_eq!((other[1].loc, other[1].value), (Loc::Reg(RDX), None), "{other:?}");
-    assert!(!run.facts.summary.reads.contains(R9));
 }
 
 // ---------------------------------------------------------------------------------------------

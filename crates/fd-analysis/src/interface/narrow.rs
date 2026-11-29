@@ -198,12 +198,12 @@ pub(crate) fn narrow_tail_calls(
         if !summary.known {
             continue;
         }
-        // (The positions of its list it does not read stay: what the function sets there is shown.)
-        let gone = summary
-            .writes
-            .union(summary.clobbers)
-            .difference(summary.reads)
-            .difference(summary.params.registers(abi));
+        // The positions of its list it does not read stay where it overwrites them (what the
+        // function sets there is shown, `interface::unread_entry`); one it preserves would hand
+        // the value back to the caller, so it goes (it was lifted only for the text).
+        let changed = summary.writes.union(summary.clobbers);
+        let lifted = summary.params.registers(abi).difference(summary.reads);
+        let gone = changed.difference(summary.reads).difference(lifted).union(lifted.difference(changed));
         removed += retain_snapshot(func, term, |reg| reg == abi.sp || !gone.contains(reg), s);
     }
     removed

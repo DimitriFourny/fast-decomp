@@ -383,24 +383,30 @@ impl Lower<'_, '_> {
     /// snapshot entry, so the trace does not see it.
     fn unset_arg(&mut self, missing: crate::UnsetArg, va: Va, arg_base: usize) {
         let ty = self.func.isa().ptr_ty();
-        let value = match missing.slot.filter(|_| !missing.noarg) {
-            // The content of a frame slot at the call: its variable.
-            Some((offset, size)) => {
-                let ty = Ty::bits_of(size.clamp(1, 8) * 8);
-                match self.param_load(offset, ty) {
-                    Some(load) => load,
-                    None => {
-                        let addr = self.frame_addr(offset);
-                        self.note_frame_access(addr, ty);
-                        self.ast.push_expr(ty, Expr::Load(addr))
+        // (A stack parameter declared narrower than the slot the callee reads: its variable is
+        // not the whole argument, which stays unknown.)
+        let whole = |offset: i64, size: u32| {
+            self.param_slot_at(offset).is_none_or(|p| p.offset == offset && p.size >= size)
+        };
+        let value =
+            match missing.slot.filter(|&(offset, size)| !missing.noarg && whole(offset, size.clamp(1, 8))) {
+                // The content of a frame slot at the call: its variable.
+                Some((offset, size)) => {
+                    let ty = Ty::bits_of(size.clamp(1, 8) * 8);
+                    match self.param_load(offset, ty) {
+                        Some(load) => load,
+                        None => {
+                            let addr = self.frame_addr(offset);
+                            self.note_frame_access(addr, ty);
+                            self.ast.push_expr(ty, Expr::Load(addr))
+                        }
                     }
                 }
-            }
-            None => {
-                let unset = Some((missing.loc, missing.noarg));
-                self.undef_site(ty, UndefSite { va, reason: UndefReason::Other, reg: NO_REG, unset })
-            }
-        };
+                None => {
+                    let unset = Some((missing.loc, missing.noarg));
+                    self.undef_site(ty, UndefSite { va, reason: UndefReason::Other, reg: NO_REG, unset })
+                }
+            };
         self.t.arg_stack.push(Arg { reg: NO_REG, value });
         self.t.shown_stack.push((self.t.arg_stack.len() - arg_base - 1) as u32);
     }

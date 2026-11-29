@@ -156,7 +156,6 @@ fn run_file(
         stack: StackContext {
             canary: CanaryFacts { sources: &sources, is_check: Some(&is_check) },
             escape_rule: rule,
-            callees: None,
         },
         interface: Default::default(),
         types: Default::default(),

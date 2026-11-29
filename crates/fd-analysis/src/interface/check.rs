@@ -27,7 +27,6 @@ pub fn check_summary(
     // Result registers: a value at a return is a result, never a clobber. (Other volatile
     // registers are clobbered whatever they hold: premise P1, as for any callee.)
     let results = super::exits::unknown_sets(abi, ctx).0;
-    let shown = shown_only(func, abi, ctx);
     let mut has_ijump = false;
     // Per entry register value not in `reads` that something uses: the first instruction that
     // reads some of its bits (`first_read_of_bits`).
@@ -35,9 +34,6 @@ pub fn check_summary(
     let mut masks: Vec<u128> = Vec::new();
     for block in func.blocks() {
         for inst in func.block_insts(block) {
-            if shown[inst.index()] {
-                continue;
-            }
             let op = func.op(inst);
             let args = func.args(inst);
             let site_regs = if op.has_site() { func.site_reads(func.inst(inst).site()) } else { &[] };
@@ -70,10 +66,9 @@ pub fn check_summary(
                     }
                     continue;
                 }
-                // A position of the callee's list it does not read: no read.
-                if let Some(reg) = slot
-                    && super::unread_entry(ctx.callees, abi, func, inst, reg)
-                {
+                // A register's own entry value at a position of the callee's list it does not
+                // read (lifted for the text): no read (`interface::unread_entry`).
+                if slot == Some(data.reg()) && super::unread_entry(ctx.callees, abi, func, inst, data.reg()) {
                     continue;
                 }
                 // An exit passing a register's own entry value on is the preservation question.
@@ -91,7 +86,7 @@ pub fn check_summary(
                     let read = match bit_copies.iter().find(|(entry, _)| *entry == arg) {
                         Some(&(_, read)) => read,
                         None => {
-                            let read = first_read_of_bits(func, abi, ctx, &shown, arg, &mut masks);
+                            let read = first_read_of_bits(func, arg, &mut masks);
                             bit_copies.push((arg, read));
                             read
                         }
@@ -202,98 +197,7 @@ pub fn check_summary(
 /// overwritten before such a use (MSVC keeps a by-value empty lambda's byte, `r9b`, in `bl` and
 /// overwrites `bl` with a comparison result before reading it). Values wider than 128 bits are
 /// not followed: getting a bit counts as reading it.
-/// Per instruction: its value is used only at positions of callees' lists that the callees do
-/// not read (`super::unread_entry`), directly or through pure instructions and block
-/// parameters. Lifted for the text, it is no read: the sound marking does not reach it either.
-fn shown_only(func: &Function, abi: &AbiDesc, ctx: &InterfaceContext) -> Vec<bool> {
-    let n = func.num_insts();
-    let mut shown = vec![false; n];
-    if ctx.callees.is_none() {
-        return shown;
-    }
-    // Per value: its uses other than unread entries; and every edge argument (value, target
-    // block, parameter index).
-    let mut real = vec![0u32; n];
-    let mut used = vec![false; n];
-    let mut edge_uses: Vec<(Inst, fd_ir::Block, usize)> = Vec::new();
-    let mut any_unread = false;
-    for block in func.blocks() {
-        for inst in func.block_insts(block) {
-            let op = func.op(inst);
-            let args = func.args(inst);
-            let regs = if op.has_site() { func.site_reads(func.inst(inst).site()) } else { &[] };
-            let head = args.len() - regs.len();
-            for (i, &a) in args.iter().enumerate() {
-                used[a.index()] = true;
-                let unread = matches!(op, Op::Call | Op::TailCall)
-                    && i.checked_sub(head)
-                        .and_then(|k| regs.get(k))
-                        .is_some_and(|&reg| super::unread_entry(ctx.callees, abi, func, inst, reg));
-                if unread {
-                    any_unread = true;
-                } else {
-                    real[a.index()] += 1;
-                }
-            }
-            if op.is_terminator() {
-                for edge in func.succ_edges(inst) {
-                    let target = func.edge_target(edge);
-                    for (k, &a) in func.edge_args(edge).iter().enumerate() {
-                        used[a.index()] = true;
-                        real[a.index()] += 1;
-                        edge_uses.push((a, target, k));
-                    }
-                }
-            }
-        }
-    }
-    if !any_unread {
-        return shown;
-    }
-    let candidate = |v: Inst| func.op(v) == Op::Param || func.is_removable_when_unused(v);
-    let mut work: Vec<Inst> = Vec::new();
-    for block in func.blocks() {
-        for inst in func.block_insts(block) {
-            if used[inst.index()] && real[inst.index()] == 0 && candidate(inst) {
-                shown[inst.index()] = true;
-                work.push(inst);
-            }
-        }
-    }
-    let mut release = |a: Inst, shown: &mut Vec<bool>, work: &mut Vec<Inst>| {
-        let r = &mut real[a.index()];
-        *r = r.saturating_sub(1);
-        if *r == 0 && !shown[a.index()] && candidate(a) {
-            shown[a.index()] = true;
-            work.push(a);
-        }
-    };
-    while let Some(v) = work.pop() {
-        for &a in func.args(v) {
-            release(a, &mut shown, &mut work);
-        }
-        if func.op(v) == Op::Param
-            && let Some(block) = func.inst_block(v)
-            && let Some(k) = func.block_params(block).position(|p| p == v)
-        {
-            for &(a, target, index) in &edge_uses {
-                if target == block && index == k {
-                    release(a, &mut shown, &mut work);
-                }
-            }
-        }
-    }
-    shown
-}
-
-fn first_read_of_bits(
-    func: &Function,
-    abi: &AbiDesc,
-    ctx: &InterfaceContext,
-    shown: &[bool],
-    entry: Inst,
-    masks: &mut Vec<u128>,
-) -> Option<Inst> {
+fn first_read_of_bits(func: &Function, entry: Inst, masks: &mut Vec<u128>) -> Option<Inst> {
     let low = |bits: u32| if bits >= 128 { u128::MAX } else { (1u128 << bits) - 1 };
     masks.clear();
     masks.resize(func.num_insts(), 0);
@@ -306,26 +210,11 @@ fn first_read_of_bits(
             for inst in func.block_insts(block) {
                 let args = func.args(inst);
                 let got = |k: usize| args.get(k).map_or(0, |a| masks[a.index()]);
-                if shown[inst.index()] || !args.iter().any(|a| masks[a.index()] != 0) {
+                if !args.iter().any(|a| masks[a.index()] != 0) {
                     continue;
                 }
                 let data = func.inst(inst);
                 let bits = data.ty.bits();
-                if matches!(data.op, Op::Call | Op::TailCall) {
-                    // Only the entries at positions the callee does not read: no read.
-                    let regs = func.site_reads(data.site());
-                    let head = args.len() - regs.len();
-                    let read = args.iter().enumerate().any(|(i, a)| {
-                        masks[a.index()] != 0
-                            && i.checked_sub(head)
-                                .and_then(|k| regs.get(k))
-                                .is_none_or(|&reg| !super::unread_entry(ctx.callees, abi, func, inst, reg))
-                    });
-                    if read {
-                        return Some(inst);
-                    }
-                    continue;
-                }
                 let mask = match data.op {
                     _ if bits > 128 => return Some(inst),
                     Op::Trunc | Op::ZExt => got(0) & low(bits),

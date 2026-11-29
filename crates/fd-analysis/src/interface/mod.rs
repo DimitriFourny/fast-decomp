@@ -385,9 +385,9 @@ pub enum Callee<'a> {
 
 /// The pipeline's answer to "what is called here".
 /// Whether the call or tail call `call` hands `reg` to a callee that does not read it: a position of its list
-/// it does not use, lifted so that the text can show what the caller sets there. Such an entry
-/// is no read of the value (the sound marking, the summary's check and the frame's escapes leave
-/// it out).
+/// it does not use, lifted so that the text can show what the caller sets there. The function's
+/// own entry value of that register there is no read of it (the sound marking and the summary's
+/// check leave it out).
 pub fn unread_entry(
     callees: Option<&dyn CalleeFacts>,
     abi: &AbiDesc,

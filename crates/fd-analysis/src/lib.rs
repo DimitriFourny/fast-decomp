@@ -117,8 +117,7 @@ pub fn analyze_stack_stage(
     stats.dead_removed = dead::remove_dead_values(func, &scratch.stack.cfg, &mut scratch.dead);
     drop(t);
     let t = fd_core::phase!("analyze.stack");
-    let stack_ctx = StackContext { callees: ctx.interface.callees, ..ctx.stack };
-    stats.stack = stack::analyze_stack_with_cfg(func, abi, &stack_ctx, &mut out.frame, &mut scratch.stack);
+    stats.stack = stack::analyze_stack_with_cfg(func, abi, &ctx.stack, &mut out.frame, &mut scratch.stack);
     drop(t);
     if stats.stack.changed {
         let only_exits = stats.dead_removed == 0
