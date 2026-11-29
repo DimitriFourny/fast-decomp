@@ -117,7 +117,9 @@ fn an_msvc_variadic_prologue_declares_its_fixed_parameters() {
 fn a_tail_call_prints_the_stack_arguments_it_stores() {
     let (session, sink) = run();
     let jumps = text(&session, &sink, "jumps_to_six");
-    assert!(jumps.contains("six(a1, a2, a3, a4, a5 + 1, "), "{jumps}");
-    assert!(!jumps.contains("__unset(stack_28)"), "{jumps}");
+    assert!(jumps.contains("six(a1, a2, a3, a4, a5 + 1, a6)"), "{jumps}");
+    assert!(!jumps.contains("__unset(stack_"), "{jumps}");
+    // The sixth argument is the function's own, handed on: a parameter its callers pass.
+    assert!(jumps.contains("uint64_t a6)"), "{jumps}");
     assert!(!jumps.contains("a5 = "), "the store is the argument: {jumps}");
 }

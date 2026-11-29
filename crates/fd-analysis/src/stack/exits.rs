@@ -23,12 +23,6 @@ pub(crate) struct ExitScratch {
     reach: [Reach; MAX_POSITIONS],
 }
 
-impl Default for Reach {
-    fn default() -> Self {
-        Reach::Nothing
-    }
-}
-
 /// Largest number of values `holds_entry` looks at.
 const ENTRY_WALK_LIMIT: usize = 64;
 
@@ -296,23 +290,13 @@ pub(crate) fn call_facts(
             // Every position written: one the function left alone still holds its own incoming
             // argument (a tail call), or one the callee does not read (a call), so a gap does
             // not end the list.
-            for k in 0..MAX_POSITIONS {
-                if let Reach::Store(store) = scratch.reach[k] {
+            for (k, &reach) in scratch.reach.iter().enumerate() {
+                if let Reach::Store(store) = reach {
                     let lo = start + 8 * k as i64;
                     let size = func.ty(func.args(store)[1]).bits() / 8;
                     let only_argument = relative.is_none() && only_argument(scan, lo);
                     let value = func.args(store)[1];
                     out.stack_args.push(StackArg { offset: lo, size, value, store, only_argument });
-                }
-            }
-            if std::env::var_os("FD_DIAG_STACKARGS").is_some() {
-                for k in 0..MAX_POSITIONS {
-                    let lo = start + 8 * k as i64;
-                    if relative.is_none() && lo >= area_end && scratch.stored.binary_search(&lo).is_ok() {
-                        out.misses.push((call, lo, Reach::LiveAfter));
-                    } else if !matches!(scratch.reach[k], Reach::Store(_) | Reach::Nothing) {
-                        out.misses.push((call, lo, scratch.reach[k]));
-                    }
                 }
             }
         }
@@ -399,9 +383,10 @@ const MAX_POSITIONS: usize = 16;
 const MAX_WALK_BLOCKS: usize = 64;
 
 /// What reaches a call at one argument position.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Reach {
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) enum Reach {
     /// No store of the function writes the position.
+    #[default]
     Nothing,
     /// This store, on every path to the call, with nothing that may write the position after it.
     Store(Inst),
@@ -417,8 +402,6 @@ pub enum Reach {
     Merge,
     /// The walk's bound.
     Limit,
-    /// The slot is read after the call: no argument of it (P8(a)).
-    LiveAfter,
 }
 
 /// Fills `scratch.reach[k]` for the positions `start + 8k` of `wanted` (the others: `Nothing`):

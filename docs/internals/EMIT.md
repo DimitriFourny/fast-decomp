@@ -183,7 +183,7 @@ value, zero for bit counts) and are tested against `fd_ir::eval` by compiling th
 | `IndirectJump` | `__indirect_jump(target, /*rax*/ v1, ..);` |
 | `Undef` | `__undef64()` (a value nobody defines; one per use) |
 | `undef.clobber r` | `__clobbered_rcx` (what a call left in `rcx`, premise P1) |
-| a fact's argument without a value | `__noarg` (a register position the callee does not read; the same name everywhere, defined in the prelude as `__undef64()`: it names no variable and no register, so it reads as no value of the caller), `__unset(stack_10)` (a stack argument whose store was not found) |
+| a fact's argument without a value | `__noarg` (a register or stack position the callee does not read, `UnsetArg::noarg` for a stack one; the same name everywhere, defined in the prelude as `__undef64()`: it names no variable and no register, so it reads as no value of the caller), `__unset(stack_10)` (a stack argument no store of the function writes); a stack argument that is a frame slot's content at the call (`UnsetArg::slot`: no single store reaches it, or a tail call's own incoming argument) prints as that slot's variable (`local_20`, a stack parameter `a5`), a load of the slot in the statement tree |
 | `Trap`, `TrapIf` | `__trap("ud");`, `if (c) __trap("de");` |
 | `Unreachable` | `__unreachable();`, or `/* does not return */` after a `noreturn` call |
 | a `likely` fact | a call whose argument list is a guess: `/* likely */` after it; the signature's and the declarations' heuristic facts: one line under the address line, `// likely: the result; parameter a2; the types of 3 variables (heuristic)` |

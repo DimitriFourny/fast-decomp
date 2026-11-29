@@ -1027,6 +1027,83 @@ fn win64_unread_stack_slot_and_one_beyond_the_list() {
     assert_eq!(run.call(0).evidence, Evidence::Likely);
 }
 
+/// Different stores on the two paths into a call (`f(.., c ? 5 : 6)`): no store reaches it on
+/// every path; the argument is the slot's content at the call (`Arg::slot`), which the text
+/// prints as the slot's variable.
+#[test]
+fn win64_stack_argument_stored_on_two_paths() {
+    let mut callees = Callees::default();
+    callees.summaries.push((0x2000, win64_stack_callee(1, 0)));
+    let run = run_with(
+        "
+        b0:
+          v0:64 = entryreg rcx
+          v1:64 = entryreg rsp
+          v2:64 = const 0xffffffffffffffc8
+          v3:64 = add v1, v2
+          v4:64 = const 0x20
+          v5:64 = add v3, v4
+          v6:64 = const 5
+          v7:1 = icmp.eq v0, v6
+          branch v7, b1, b2
+        b1:
+          store v5, v6
+          jump b3
+        b2:
+          v8:64 = const 6
+          store v5, v8
+          jump b3
+        b3:
+          v9:64 = const 1
+          v10:64 = const 0x2000
+          v11 = call v10 direct=0x2000 [rcx=v0, rdx=v9, r8=v9, r9=v9, rsp=v3] -> {rax} clobbers {r10, r11, zf}
+          v12:64 = calldef v11, rax
+          v13:64 = const 8
+          v14:64 = add v1, v13
+          return [rax=v12, rsp=v14]
+        ",
+        &WIN64,
+        &callees,
+        None,
+    );
+    let args = run.facts.interface.call_args(run.call(0));
+    assert_eq!(args.len(), 5, "{args:?}");
+    assert_eq!((args[4].value, args[4].slot), (None, Some((-0x18, 8))));
+}
+
+/// A jump at the entry stack pointer to a callee that reads its fifth argument hands on the
+/// function's own incoming argument, which the function neither writes nor reads: the jump
+/// passes that slot (`Arg::slot`), and the function takes it as a parameter (with the four
+/// register positions before it), so that its callers pass it. Until this rule the jump printed
+/// `__unset(stack_28)` and the function's list had no fifth parameter.
+#[test]
+fn win64_tail_call_hands_on_a_stack_argument() {
+    let mut callees = Callees::default();
+    callees.summaries.push((0x2000, win64_stack_callee(1, 0)));
+    let run = run_with(
+        "
+        b0:
+          v0:64 = entryreg rcx
+          v1:64 = entryreg rsp
+          v2:64 = entryreg rdx
+          v3:64 = entryreg r8
+          v4:64 = entryreg r9
+          v5:64 = const 0x2000
+          tailcall v5 direct=0x2000 [rcx=v0, rdx=v2, r8=v3, r9=v4, rsp=v1]
+        ",
+        &WIN64,
+        &callees,
+        None,
+    );
+    let args = run.facts.interface.call_args(run.call(0));
+    assert_eq!(args.len(), 5, "{args:?}");
+    assert_eq!((args[4].value, args[4].slot), (None, Some((0x28, 8))));
+    let params = &run.facts.interface.params;
+    assert_eq!(params.len(), 5, "{params:?}");
+    assert_eq!((params[4].loc, params[4].used), (Loc::Stack(0x28), false));
+    assert_eq!((run.facts.summary.params.stack_slots, run.facts.summary.params.stack_unread), (1, 0));
+}
+
 // ---------------------------------------------------------------------------------------------
 // Variadic functions.
 

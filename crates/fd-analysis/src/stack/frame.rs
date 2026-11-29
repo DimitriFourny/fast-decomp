@@ -225,8 +225,6 @@ pub struct FrameInfo {
     pub canary: Option<Canary>,
     pub premises: Premises,
     pub diagnostics: Vec<Diagnostic>,
-    /// TEMP diagnostic: positions written but not attached, with the reason.
-    pub misses: Vec<(Inst, i64, super::exits::Reach)>,
 }
 
 impl FrameInfo {
@@ -248,7 +246,6 @@ impl FrameInfo {
         self.canary = None;
         self.premises = Premises::default();
         self.diagnostics.clear();
-        self.misses.clear();
     }
 
     /// Drops what refers to instructions that are gone (re-simplification removed them: an exit in

@@ -15,6 +15,9 @@ use crate::stack::{Area, Base, FrameInfo, MemoryReason, SlotKind};
 
 #[derive(Default)]
 pub(crate) struct PresentScratch {
+    /// Stack slots (bit `k`: the slot `k` after the register positions) of the function's own
+    /// incoming arguments that a tail call hands on unchanged to a callee that reads them.
+    handed_stack: u32,
     /// Per block: registers that may still hold their entry value at the block's start (no call
     /// or unknown effect has written or clobbered them on some path from the entry).
     untouched: Vec<RegSet>,
@@ -198,11 +201,12 @@ pub(crate) fn present(
         returned_values(func, cfg, &[reg], &mut s.returned, &mut s.walk);
     }
     call_results(func, abi, ctx, out, marks, &s.direct, own.candidate.map(|reg| (reg, &s.returned[..])));
+    s.handed_stack = handed_stack(abi, out);
     params(func, cfg, abi, ctx, frame, out, marks, forwarded_params, RegSet::EMPTY, summary.reads, s);
     tail_calls_pass_parameters(func, abi, out);
     self_calls(func, abi, frame, &s.call_index, out);
     summary.params = shape_of(abi, out);
-    summary.params.stack_unread = stack_unread(abi, frame, summary.params.stack_slots);
+    summary.params.stack_unread = stack_unread(abi, frame, summary.params.stack_slots) & !s.handed_stack;
     // The callers see a weak candidate as the value it may be: one that reads the register
     // prints the call's result, and return demand then prints the value here.
     summary.result = out.result.candidate.unwrap_or(out.result.shape);
@@ -999,11 +1003,6 @@ fn call_args(
         }
         None => args,
     };
-    if std::env::var_os("FD_DIAG_STACKARGS").is_some() {
-        let k = if presented.is_some() { CalleeKind::Summary } else { kind };
-        let shown_args = &out.args[shown.0 as usize..(shown.0 + shown.1) as usize];
-        diag_stack(func, abi, frame, call_frame, inst, k, open, variadic_from.is_some(), shown_args);
-    }
     out.calls.push(CallArgs {
         call: inst,
         tail,
@@ -1029,60 +1028,6 @@ fn call_args(
         guessed,
     });
     (semantic, likely_slots)
-}
-
-/// TEMP diagnostic.
-#[allow(clippy::too_many_arguments)]
-fn diag_stack(
-    func: &Function,
-    abi: &AbiDesc,
-    frame: &FrameInfo,
-    call_frame: Option<&crate::stack::CallFrame>,
-    inst: Inst,
-    kind: CalleeKind,
-    open: bool,
-    variadic: bool,
-    args: &[Arg],
-) {
-    let rab = i64::from(abi.return_address_bytes);
-    let Some(cf) = call_frame else { return };
-    let Some(sp) = (if cf.relative { Some(0) } else { cf.sp }) else { return };
-    let fva = func.inst_va(func.first_inst(func.entry()).unwrap_or(inst));
-    let mut top = rab + i64::from(abi.shadow_space);
-    for a in args {
-        if let Loc::Stack(off) = a.loc {
-            top = top.max(off + 8);
-            if a.value.is_none() && !a.unread {
-                let pos = sp + off - rab;
-                let why = frame.misses.iter().find(|m| m.0 == inst && m.1 == pos).map(|m| m.2);
-                eprintln!(
-                    "STACKMISS {:x} {:x} {:?} {:?} off={:x}",
-                    fva.0,
-                    func.inst_va(inst).0,
-                    kind,
-                    why,
-                    off
-                );
-            }
-        }
-    }
-    let mut next = top;
-    for a in frame.call_args(cf) {
-        let off = a.offset - sp + rab;
-        if off == next && a.only_argument {
-            next += 8;
-            eprintln!(
-                "BEYOND {:x} {:x} {:?} open={} variadic={} off={:x} n={}",
-                fva.0,
-                func.inst_va(inst).0,
-                kind,
-                open,
-                variadic,
-                off,
-                args.len()
-            );
-        }
-    }
 }
 
 /// The arguments a presented callee's text shows (`CallArgs::shown`), pushed to `out.args`: the
@@ -2763,8 +2708,9 @@ fn params(
     // (`f(a1, a2, a3, a4)` for `rcx, rdx, r8, [rsp+0x28]` where a caller's fourth argument goes
     // to `r9`).
     let first = i64::from(abi.return_address_bytes) + i64::from(abi.shadow_space);
-    let reads_stack =
-        variadic.is_none() && frame.inputs.iter().any(|i| i.area == Area::Incoming && i.offset >= first);
+    let reads_stack = variadic.is_none()
+        && (s.handed_stack != 0
+            || frame.inputs.iter().any(|i| i.area == Area::Incoming && i.offset >= first));
     if reads_stack {
         if abi.args_share_positions {
             for pos in 0..ints.min(abi.vec_args.len()) {
@@ -2798,6 +2744,7 @@ fn params(
         .iter()
         .filter(|i| i.area == Area::Incoming && i.offset >= first)
         .map(|i| (i.offset + i64::from(i.size.max(1)) - 1 - first) / 8)
+        .chain((s.handed_stack != 0).then(|| i64::from(31 - s.handed_stack.leading_zeros())))
         .max();
     if let Some(top) = top.filter(|_| variadic.is_none()) {
         for slot in 0..=top.min(255) {
@@ -3151,6 +3098,25 @@ fn apply_own_prototype(abi: &AbiDesc, proto: &Proto, evidence: Evidence, out: &m
     }
     out.variadic = proto.variadic;
     out.params_evidence = evidence;
+}
+
+/// The function's own incoming stack slots its tail calls hand on to a callee that reads them
+/// (`PresentScratch::handed_stack`): the jumper's parameters, which its callers pass.
+fn handed_stack(abi: &AbiDesc, out: &Interface) -> u32 {
+    let first = i64::from(abi.return_address_bytes) + i64::from(abi.shadow_space);
+    let mut handed = 0u32;
+    for call in out.calls.iter().filter(|c| c.tail) {
+        for arg in out.call_args(call) {
+            if let (None, Some((offset, _)), false) = (arg.value, arg.slot, arg.unread)
+                && offset >= first
+                && (offset - first) % 8 == 0
+                && (offset - first) / 8 < 32
+            {
+                handed |= 1 << ((offset - first) / 8);
+            }
+        }
+    }
+    handed
 }
 
 /// The stack slots below `slots` that the function does not read (`ParamShape::stack_unread`).

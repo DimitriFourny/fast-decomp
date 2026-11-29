@@ -267,6 +267,7 @@ position, then stack):
 | own prototype (global symbol named like a library function) | replaces the list (names, types) when consistent with the body; `likely` |
 | a register every direct caller sets for the function although the function only passes it on (`InterfaceContext::extra_params`, return demand's second pass; below) | likely |
 | Win64: a register whose entry value the function hands on, never touched, in a call of unknown code that prepares a stack argument (the fifth argument proves the four register positions; "Stack arguments prove the register positions", below) | likely |
+| an incoming stack slot the function neither writes nor reads that a tail call at the entry stack pointer hands on to a callee that reads it (`PresentScratch::handed_stack`; unused), and the register positions and unused slots below it | proven |
 
 **The status of the list** (`params_evidence`, `params_extra`; the header's `[parameters ...]`,
 `decompile --json`'s `signature.params_list`):
@@ -372,7 +373,7 @@ callers).
 
 | Callee | Arguments | Evidence |
 | --- | --- | --- |
-| summary | the callee's parameter list, values from the snapshot (`None` when the callee does not read an unused parameter) and from the prepared stack arguments (`FrameInfo::stack_args`) | the summary's |
+| summary | the callee's parameter list, values from the snapshot (`None` when the callee does not read an unused parameter) and from the prepared stack arguments (`FrameInfo::stack_args`: the store that reaches the call at the position, STACK.md section 5); a stack slot the callee does not read (`ParamShape::stack_unread`) without such a store passes nothing (`Arg::unread`, `__noarg`); a position without one reaching store that some store writes, or a tail call's own incoming argument, is the slot's content at the call (`Arg::slot`). Win64, after a list that reaches the stack: the further stack arguments the call prepares, in order and without a gap, each `StackArg::only_argument` (below) | the summary's; `likely` with further stack arguments |
 | prototype | the fixed parameters (with names); variadic: the arguments the constant format describes, placed by class (System V integer / vector sequences, Win64 positions with a `double` in the integer register), else the prepared prefix | proven (identity) / likely (name only, or prefix) |
 | unknown (indirect, own cycle, no prototype) | open-decomp's prepared prefix: argument slots in order, a slot counts when prepared, the list ends at the last prepared one that holds no part of the call itself (below), unprepared slots inside it are passed-on parameters, and one holding what a call left there (its `undef.clobber`) passes nothing (`Arg::value` `None`, printed `__noarg`: premise P1); stack arguments only after a full register prefix; a passed-on parameter of the function (`extra_params`) still in its register counts as prepared. A computation a leftover merge leaves out of the list is the text's check to catch (EMIT.md section 9: the list is taken back to the argument registers; clang's `selectCheckOnClausesExpr`, a loop counter merged into `r9` before `sqlite3ErrorMsg`) | likely |
 | a virtual call whose static class is known (`InterfaceContext::virtual_args`, the second pass) | the receiver and every parameter some implementation of the slot has (Win64: one register per position, the integer one where implementations disagree), then the integer registers the call sets for its callee (`caller_sets`), in order and without a gap: an argument no implementation reads (`xor edx, edx; call [rax+0x38]` for `Close(0)`, whose `data` no `Close` uses, printed `vf7(this)` until this rule) | likely |
@@ -491,9 +492,33 @@ does not read it again before writing it. The same for every list (a summary's, 
 a guessed one, a self call's): until this change a guessed list printed the stack argument and
 the store too (`local_88 = a4; sqlite3ErrorMsg(.., a4)` in `sqlite3JoinType`, the `push` of a
 variadic call's seventh argument). A slot the code reads again after the call (gcc's `sub rsp,
-8; push rax; call f; pop rax; pop rdx`) or stored in another block is no prepared argument
-(STACK.md section 5): its argument prints `__unset(stack_8)` (73 on a stripped `sqlite-gcc-O2`,
-277 on `sqlite-pe-O2.exe`).
+8; push rax; call f; pop rax; pop rdx`) is no prepared argument (STACK.md section 5).
+
+*Stack arguments on Win64* (measured on the three MSVC games' whole exports, OpenTTD / GZDoom /
+OpenRCT2, `main` cf0b34f → this change; call sites against the PDB prototypes, exact / too few /
+too many, and the `__unset(` printed):
+
+| | OpenTTD 14.1 | GZDoom 4.7.1 | OpenRCT2 0.5.7 |
+| --- | --- | --- | --- |
+| `main` | 147,118 / 2,659 / 317; 746 | 66,196 / 1,089 / 645; 901 | 120,319 / 2,381 / 653; 7,391 |
+| the store that reaches the call (STACK.md section 5), unread slots, relative positions | 147,118 / 2,659 / 317; 433 | 66,196 / 1,089 / 645; 518 | 120,319 / 2,380 / 654; 4,101 |
+| further stack arguments after a list that reaches the stack | 147,282 / 2,490 / 322 | 66,233 / 1,048 / 649 | 120,362 / 2,334 / 657 |
+| a slot's content, a tail call's own incoming argument and its parameter | 147,326 / 2,442 / 326; 22 | 66,274 / 1,007 / 649; 122 | 120,391 / 2,296 / 666; 46 |
+
+The further stack arguments, measured against the prototypes before the rule was chosen: printed
+after any list (the register positions in between `__noarg`), 2,093 / 799 / 2,034 too few and
+1,444 / 888 / 956 too many: a slot at the first stack position that only the compiler's runtime
+reads (MSVC's exception-handling state, `mov dword ptr [rsp+0x20], 1`) looks like a fifth
+argument, and 1,078 exact sites of OpenTTD printed it; printed after lists "at least these"
+only, 2,643 / 1,077 / 2,371 and 1,246 / 765 / 853; after a list that reaches the stack (the rule:
+a callee handing its own incoming arguments on, or not reading its last ones, `&cur_company` of
+OpenTTD's `CommandHelper::Execute`), 2,490 / 1,048 / 2,334 and 322 / 649 / 657; the same with the
+store in the call's block only, 2,490 / 1,048 / 2,342 and 321 / 645 / 656. The six ELF builds
+are unchanged (`sig.py`; System V is left as it was), and the stripped builds lose no argument
+(`callsites.py --compare`: `sqlite-gcc-O2` 9,046 / 49 / 31, `lua-gcc-O2` 3,240 / 8 / 6, 0
+arguments lost by position). What `__unset(` remains is a position the callee reads that no
+store of the caller writes (a callee whose summary reads a slot its callers leave alone) and
+calls of import thunks whose jumps hand their callers' stack arguments on.
 
 *Results per call*: the callee's result register(s) whose `calldef` is used (`results`, primary
 first), those used other than by being returned unchanged (`semantic`; `likely_use` when only as
@@ -1086,10 +1111,10 @@ instead of once per block; fixed (output unchanged).
 
 ## 8. Limits
 
-- A tail call's stack argument slot that the jumping function neither writes nor reads has no
-  value in the IR: it prints `__unset(stack_30)` although the callee gets the jumper's own
-  incoming argument, and the jumper's parameter list does not show that argument
-  (`jumps_to_six` of `tests/fixtures/msvc_sigs.s`).
+- A tail call's stack argument slot that the jumping function neither writes nor reads is
+  printed as the jumper's own parameter, a slot handed on (`Arg::slot`), when the tail callee has
+  a summary; a jump of an import thunk to a prototype's stack parameters is not
+  (`__unset(stack_30)`).
 - A callee's unread parameter position prints `__noarg` even where the caller sets the register
   (`this` reloaded from its home slot before a jump to a method that does not read it): the
   call's snapshot holds only what the callee reads.

@@ -13,7 +13,6 @@ mod slots;
 use fd_ir::{AbiDesc, Cfg, DomTree, Function, Op};
 
 pub use canary::{CanaryFacts, CanarySource};
-pub use exits::Reach;
 pub use frame::{
     AlignedBase, Area, Balance, Base, CallFrame, Canary, ExitFrame, FrameInfo, MemoryReason, Premises, Slot,
     SlotKind, StackArg, StackInput,
