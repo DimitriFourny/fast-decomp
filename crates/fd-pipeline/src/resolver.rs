@@ -589,7 +589,10 @@ impl ResolverBuffers {
             }
             let Some(summary) = published(g) else { return false };
             let start = this.pool.len() as u32;
-            ordered_reads(abi, summary.reads, &mut this.pool);
+            // The positions of the callee's list it does not read (an unused parameter below a
+            // read one) are lifted too: what the caller sets there is shown (INTERFACE.md,
+            // "Unread positions"), and nothing sound reads it.
+            ordered_reads(abi, summary.reads.union(summary.params.registers(abi)), &mut this.pool);
             this.direct.push((g, start, this.pool.len() as u32 - start));
             true
         };

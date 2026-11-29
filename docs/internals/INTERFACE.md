@@ -485,6 +485,26 @@ argument register when one it does not show holds a computation (EMIT.md section
 value a function hands on, unchanged, to such a callee's parameter makes a passed-on parameter of
 it (`demand::forwarded_params`, below), which its callers then print.
 
+*Unread positions* (`interface::unread_entry`). `__noarg` is right only where the callee does
+not read the position and the caller does not set it for the call. The lifter lists, at a call
+or tail call of a callee with a summary, the registers of every position of its list, read or
+not (`fd_pipeline::resolver`: `ParamShape::registers`), and the tail-call narrowing keeps them;
+an entry at a position the callee does not read is no read of its value (the sound marking, the
+summary's check and its bit-copy walk, and the stack stage's escapes leave it out: the callee
+never sees it). The text prints the value there when the call sets it for the callee: a value
+made for the call alone or a constant set again (`caller_sets`), a value put in the register
+again after a call changed it (`set_after_change`: `this` reloaded from its home slot before a
+jump), a frame object's address (`lea rcx, [rbp+0x2d8]` for a method that does not use
+`this`); otherwise `__noarg`, as before. Counted (`__noarg` in whole exports, OpenTTD / GZDoom /
+OpenRCT2): 3,327 / 2,579 / 4,664 on `main`, 3,370 / 2,594 / 6,377 after the stack positions the
+callee does not read became `__noarg` (above), 1,323 / 1,637 / 6,103 with this rule (OpenRCT2's
+are mostly stack slots its track-painting functions list and do not read). Read against the
+machine code on OpenTTD (`objdump`, the straight-line code before the call): of the 3,144
+register `__noarg` at calls on `main`, 2,547 had the register written before the call; now 482
+of 1,028 (446 a copy or load of a value the IR shares with another use, below). The call-site
+counts against the PDB do not change (a `__noarg` is an argument there as a value is), nor do the
+ELF builds' (`sig.py`, `callsites.py`).
+
 *Prepared stores.* A stack argument claims the store `FrameInfo` found for it; `store_removable`
 says the emitter may leave the store out of the statement list (it stays in the IR): the slot has
 no load anywhere in the function, and by P8(a) the callee owns its argument area and the caller
@@ -1115,9 +1135,10 @@ instead of once per block; fixed (output unchanged).
   printed as the jumper's own parameter, a slot handed on (`Arg::slot`), when the tail callee has
   a summary; a jump of an import thunk to a prototype's stack parameters is not
   (`__unset(stack_30)`).
-- A callee's unread parameter position prints `__noarg` even where the caller sets the register
-  (`this` reloaded from its home slot before a jump to a method that does not read it): the
-  call's snapshot holds only what the callee reads.
+- A value the caller keeps for itself in a register at a callee's unread position (`mov rcx,
+  r14` of a pointer also used later) is not told from one it sets for the call: the IR has one
+  value for both registers; it prints `__noarg` (OpenTTD: 446 of the 1,323 `__noarg` left have
+  such a move before the call).
 - Weak result candidates of functions reached only through pointers print `void` on MSVC code
   (section 5). A virtual method takes its slot's answer only where another implementation
   shows one; the call sites count only where the first pass knows the receiver's class (the

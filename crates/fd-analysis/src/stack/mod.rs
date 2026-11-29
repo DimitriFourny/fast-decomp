@@ -37,6 +37,9 @@ pub enum EscapeRule {
 pub struct StackContext<'a> {
     pub canary: CanaryFacts<'a>,
     pub escape_rule: EscapeRule,
+    /// The callees (`analyze` passes the interface context's): a register a call hands to a
+    /// callee that does not read it is no escape (`interface::unread_entry`).
+    pub callees: Option<&'a dyn crate::interface::CalleeFacts>,
 }
 
 /// Reusable buffers: one per worker thread.
@@ -115,7 +118,7 @@ pub(crate) fn analyze_stack_with_cfg(
     s.classifier.run(func, &s.cfg, abi.sp, &mut out.aligned_bases);
     drop(t);
     let t = fd_core::phase!("stack.scan");
-    s.scan.run(func, &s.cfg, abi, &s.classifier.vals, &out.aligned_bases);
+    s.scan.run(func, &s.cfg, abi, &s.classifier.vals, &out.aligned_bases, ctx.callees);
     s.scan.build_slots();
     drop(t);
     let t = fd_core::phase!("stack.canary");
@@ -128,7 +131,7 @@ pub(crate) fn analyze_stack_with_cfg(
         stats.changed = true;
         s.cfg.compute(func);
         s.classifier.run(func, &s.cfg, abi.sp, &mut out.aligned_bases);
-        s.scan.run(func, &s.cfg, abi, &s.classifier.vals, &out.aligned_bases);
+        s.scan.run(func, &s.cfg, abi, &s.classifier.vals, &out.aligned_bases, ctx.callees);
         s.scan.build_slots();
     }
     drop(t);

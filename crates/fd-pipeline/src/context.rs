@@ -99,6 +99,7 @@ impl AnalysisFacts {
             stack: StackContext {
                 canary: CanaryFacts { sources: &self.sources, is_check: Some(is_check) },
                 escape_rule: EscapeRule::WholeFrame,
+                callees: None,
             },
             interface: Default::default(),
             types: Default::default(),

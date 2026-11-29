@@ -1104,6 +1104,53 @@ fn win64_tail_call_hands_on_a_stack_argument() {
     assert_eq!((run.facts.summary.params.stack_slots, run.facts.summary.params.stack_unread), (1, 0));
 }
 
+/// A callee whose list has a position it does not read (`rdx`, below `r8`): the lifter lists the
+/// register at the call. What the caller sets there for the call prints (`f(32, tile, &x)`,
+/// until this rule `f(32, __noarg, &x)`); the caller's own entry value left in place passes
+/// nothing (`__noarg`), and neither is a read of the caller (its summary, its check, the
+/// escapes).
+#[test]
+fn win64_unread_position_set_by_the_call() {
+    let mut callees = Callees::default();
+    let three = Summary {
+        known: true,
+        reads: RegSet::from_regs(&[RCX, R8]),
+        writes: RegSet::from_regs(&[RAX]),
+        clobbers: WIN64.call_clobbers.difference(RegSet::from_regs(&[RAX])),
+        params: ParamShape { present: 0b111, ..ParamShape::default() },
+        result: ResultShape { kind: ResultKind::Value, reg: Some(RAX), bits: 32, ..ResultShape::default() },
+        ..Summary::default()
+    };
+    callees.summaries.push((0x2000, three));
+    let run = run_with(
+        "
+        b0:
+          v0:64 = entryreg rcx
+          v1:64 = entryreg rsp
+          v2:64 = entryreg rdx
+          v3:64 = const 0xffffffffffffffd8
+          v4:64 = add v1, v3
+          v5:64 = const 1
+          v6:64 = add v0, v5
+          v7:64 = const 0x2000
+          v8 = call v7 direct=0x2000 [rcx=v0, rdx=v6, r8=v0, rsp=v4] -> {rax} clobbers {r10, r11, zf}
+          v9 = call v7 direct=0x2000 [rcx=v0, rdx=v2, r8=v0, rsp=v4] -> {rax} clobbers {r10, r11, zf}
+          v10:64 = calldef v9, rax
+          v11:64 = const 8
+          v12:64 = add v1, v11
+          return [rax=v10, rsp=v12]
+        ",
+        &WIN64,
+        &callees,
+        None,
+    );
+    let set = run.facts.interface.call_args(run.call(0));
+    assert_eq!((set[1].loc, set[1].value), (Loc::Reg(RDX), Some(fd_ir::Inst::from_u32(6))), "{set:?}");
+    let left = run.facts.interface.call_args(run.call(1));
+    assert_eq!((left[1].loc, left[1].value), (Loc::Reg(RDX), None), "{left:?}");
+    assert!(!run.facts.summary.reads.contains(RDX));
+}
+
 // ---------------------------------------------------------------------------------------------
 // Variadic functions.
 

@@ -66,6 +66,12 @@ pub fn check_summary(
                     }
                     continue;
                 }
+                // A position of the callee's list it does not read: no read.
+                if let Some(reg) = slot
+                    && super::unread_entry(ctx.callees, abi, func, inst, reg)
+                {
+                    continue;
+                }
                 // An exit passing a register's own entry value on is the preservation question.
                 if matches!(op, Op::Return | Op::TailCall) && slot == Some(data.reg()) {
                     continue;
@@ -81,7 +87,7 @@ pub fn check_summary(
                     let read = match bit_copies.iter().find(|(entry, _)| *entry == arg) {
                         Some(&(_, read)) => read,
                         None => {
-                            let read = first_read_of_bits(func, arg, &mut masks);
+                            let read = first_read_of_bits(func, abi, ctx, arg, &mut masks);
                             bit_copies.push((arg, read));
                             read
                         }
@@ -192,7 +198,7 @@ pub fn check_summary(
 /// overwritten before such a use (MSVC keeps a by-value empty lambda's byte, `r9b`, in `bl` and
 /// overwrites `bl` with a comparison result before reading it). Values wider than 128 bits are
 /// not followed: getting a bit counts as reading it.
-fn first_read_of_bits(func: &Function, entry: Inst, masks: &mut Vec<u128>) -> Option<Inst> {
+fn first_read_of_bits(func: &Function, abi: &AbiDesc, ctx: &InterfaceContext, entry: Inst, masks: &mut Vec<u128>) -> Option<Inst> {
     let low = |bits: u32| if bits >= 128 { u128::MAX } else { (1u128 << bits) - 1 };
     masks.clear();
     masks.resize(func.num_insts(), 0);
@@ -210,6 +216,21 @@ fn first_read_of_bits(func: &Function, entry: Inst, masks: &mut Vec<u128>) -> Op
                 }
                 let data = func.inst(inst);
                 let bits = data.ty.bits();
+                if matches!(data.op, Op::Call | Op::TailCall) {
+                    // Only the entries at positions the callee does not read: no read.
+                    let regs = func.site_reads(data.site());
+                    let head = args.len() - regs.len();
+                    let read = args.iter().enumerate().any(|(i, a)| {
+                        masks[a.index()] != 0
+                            && i.checked_sub(head)
+                                .and_then(|k| regs.get(k))
+                                .is_none_or(|&reg| !super::unread_entry(ctx.callees, abi, func, inst, reg))
+                    });
+                    if read {
+                        return Some(inst);
+                    }
+                    continue;
+                }
                 let mask = match data.op {
                     _ if bits > 128 => return Some(inst),
                     Op::Trunc | Op::ZExt => got(0) & low(bits),

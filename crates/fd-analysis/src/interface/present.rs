@@ -717,7 +717,21 @@ fn call_args(
                 let k = s.order[i];
                 let Some(reg) = ParamShape::slot_reg(abi, k) else { continue };
                 reg_arg(reg, None, out);
-                if shape.likely & (1 << k) == 0 {
+                if !sum.reads.contains(reg) {
+                    // A position the callee does not read (lifted for this): what the call
+                    // sets there for it (a value made for the call, a constant set again, the
+                    // function's own argument reloaded, the address of a frame object), else
+                    // nothing (`__noarg`).
+                    let set = snapshot_value(func, inst, reg).is_some_and(|v| {
+                        !is_clobber_of(func, v, reg)
+                            && (caller_sets(func, cfg, inst, v, reg, untouched, &s.use_count, &mut s.walk)
+                                || set_after_change(func, cfg, inst, v, reg, untouched, &mut s.walk)
+                                || frame_address(func, abi.sp, v))
+                    });
+                    if !set && let Some(arg) = out.args.last_mut() {
+                        arg.value = None;
+                    }
+                } else if shape.likely & (1 << k) == 0 {
                     semantic.insert(reg);
                 } else {
                     match snapshot_value(func, inst, reg) {

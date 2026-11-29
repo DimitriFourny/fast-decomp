@@ -89,6 +89,19 @@ impl ParamShape {
         if k < ints { abi.int_args.get(k).copied() } else { abi.vec_args.get(k - ints).copied() }
     }
 
+    /// The registers of the present slots.
+    pub fn registers(&self, abi: &AbiDesc) -> RegSet {
+        let mut regs = RegSet::EMPTY;
+        for k in 0..16 {
+            if self.present & (1 << k) != 0
+                && let Some(reg) = Self::slot_reg(abi, k)
+            {
+                regs.insert(reg);
+            }
+        }
+        regs
+    }
+
     /// The slot of register `reg`, if it is an argument register.
     pub fn slot_of(abi: &AbiDesc, reg: RegId) -> Option<usize> {
         if let Some(k) = abi.int_args.iter().position(|&r| r == reg) {
@@ -335,6 +348,35 @@ pub enum Callee<'a> {
 }
 
 /// The pipeline's answer to "what is called here".
+/// Whether the call or tail call `call` hands `reg` to a callee that does not read it: a position of its list
+/// it does not use, lifted so that the text can show what the caller sets there. Such an entry
+/// is no read of the value (the sound marking, the summary's check and the frame's escapes leave
+/// it out).
+pub fn unread_entry(
+    callees: Option<&dyn CalleeFacts>,
+    abi: &AbiDesc,
+    func: &fd_ir::Function,
+    call: Inst,
+    reg: RegId,
+) -> bool {
+    let Some(callees) = callees else { return false };
+    let tail = match func.op(call) {
+        fd_ir::Op::Call => false,
+        fd_ir::Op::TailCall => true,
+        _ => return false,
+    };
+    let target = func.site(func.inst(call).site()).target;
+    match callees.callee(func.inst_va(call), target, tail) {
+        // (A tail callee that preserves the register hands the value back: no position.)
+        Callee::Summary(s, _) if s.known => {
+            !s.reads.contains(reg)
+                && s.params.registers(abi).contains(reg)
+                && (!tail || s.writes.union(s.clobbers).contains(reg))
+        }
+        _ => false,
+    }
+}
+
 pub trait CalleeFacts {
     /// The callee of the call (`tail`: the tail call) whose instruction is at `site`, with
     /// static target `target`. Must agree with what the call was lifted with.

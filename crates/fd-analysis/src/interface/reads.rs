@@ -341,6 +341,8 @@ impl Relevance {
                         let head = func.args(inst).len() - regs.len();
                         for i in 0..func.args(inst).len() {
                             let bits = match i.checked_sub(head).and_then(|k| regs.get(k)) {
+                                // A position of the callee's list it does not read.
+                                Some(&reg) if super::unread_entry(ctx.callees, abi, func, inst, reg) => continue,
                                 Some(&reg) => callee_read_bits(abi, &callee, reg).map_or(128, u32::from),
                                 None => 128,
                             };
