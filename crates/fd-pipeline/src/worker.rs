@@ -806,6 +806,7 @@ impl Worker {
             drop(t);
             let t = fd_core::phase!("text.interface");
             text::write_interface(&mut self.text, session, &self.func, &self.facts);
+            text::write_library_prototype(&mut self.text, session, id, &self.facts.summary);
             // The project's report goes here once the text is printed.
             let report_at = self.text.len();
             text::close_header(&mut self.text);

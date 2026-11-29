@@ -48,7 +48,10 @@ Other lines appear when they apply: `name:` (where the name comes from, and the 
 it differs; `(library signature, likely: MSVC 14.38 libcmt)` for a statically linked library
 function recognised by its code, followed by `library signature:` and the evidence: `code`,
 `code and calls, round N` when the names of the functions it calls agree too, or `code; its calls
-not checked`; [LIBID.md](../internals/LIBID.md)), `library candidates (likely; the code of each):`
+not checked`; [LIBID.md](../internals/LIBID.md)), `library prototype (fd-libdata, likely):` (the
+C declaration of a recognised function's name, and whether its types go to the calls: only
+when its parameters are those the code reads; the function's own parameters are always its
+code's), `library candidates (likely; the code of each):`
 (a function without a name whose code is that of each of these library functions: at most four,
 none of them chosen), `debug info (pdb):` (the prototype the debug information gives), `source (likely, ...)`
 (the source file and lines its error messages name), `class:` (its role in a C++ class: a

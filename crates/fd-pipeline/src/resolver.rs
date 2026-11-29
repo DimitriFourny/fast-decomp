@@ -13,8 +13,8 @@
 //! - anything else: nothing (the ABI's defaults).
 
 use fd_analysis::interface::{
-    Callee, CalleeFacts, Evidence, Loc, Proto, ProtoParam, Summary, ValueClass, VarRule, bottom_summary,
-    opaque_summary,
+    Callee, CalleeFacts, Evidence, Loc, ParamShape, Proto, ProtoParam, Summary, ValueClass, VarRule,
+    bottom_summary, opaque_summary,
 };
 use fd_analysis::types::{CType, Kind, ProtoTypes, Record, RecordField, Records, TypeFacts};
 use std::cell::RefCell;
@@ -376,9 +376,13 @@ impl ImportSpecs {
     }
 
     /// The prototypes of the image's own functions whose symbol name a library declares (name
-    /// evidence only: statically linked C runtime functions), and of those library recognition
-    /// names (docs/internals/LIBID.md: their prototype says nothing about whether they return,
-    /// which stays the code's to prove), sorted by function.
+    /// evidence only: statically linked C runtime functions), sorted by function: the function's
+    /// own prototype. Those of the functions library recognition names are kept apart
+    /// (`recognised`): they never become the function's own prototype, whose parameters would
+    /// then be name evidence where its code proves them (a function that only hands its argument
+    /// on to a recognised `free` lost that parameter, and its 1,368 calls on GZDoom their
+    /// argument); they give their C types to the calls of the function when its code reads
+    /// exactly their parameters ([`Self::recognised_agrees`], docs/internals/LIBID.md section 1).
     pub fn own_prototypes(
         &mut self,
         program: &Program,
@@ -422,12 +426,70 @@ impl ImportSpecs {
                 if f.name().is_none() {
                     spec.noreturn = false;
                     self.recognised.push((f.id(), self.own.len() as u32));
+                } else {
+                    out.push((f.id(), self.own.len() as u32));
                 }
-                out.push((f.id(), self.own.len() as u32));
                 self.own.push(spec);
             }
         }
         out
+    }
+
+    /// The prototype of a function library recognition names, if `fd-libdata` declares its name.
+    pub(crate) fn recognised(&self, id: FuncId) -> Option<Proto<'_>> {
+        let at = self.recognised.binary_search_by_key(&id, |r| r.0).ok()?;
+        self.own(self.recognised[at].1)
+    }
+
+    /// Whether a recognised function's prototype agrees with what its code proves (`summary`):
+    /// not variadic (a variadic prototype says nothing of a call's further arguments), no
+    /// stack parameter, and its parameter registers are those the code's parameter list has,
+    /// possibly with the ones it hands on unread ("at least these"). Only then do its C types
+    /// go to the calls.
+    pub(crate) fn recognised_agrees(
+        &self,
+        id: FuncId,
+        summary: &Summary,
+        abi: &AbiDesc,
+    ) -> Result<(), String> {
+        let proto = self.recognised(id).ok_or_else(String::new)?;
+        if proto.variadic {
+            return Err("variadic".to_string());
+        }
+        let mut declared = 0u16;
+        for p in proto.params {
+            match p.loc {
+                Loc::Reg(reg) => match ParamShape::slot_of(abi, reg).filter(|&k| k < 16) {
+                    Some(k) => declared |= 1 << k,
+                    None => return Err("a parameter outside the argument registers".to_string()),
+                },
+                Loc::Stack(_) => return Err("a stack parameter".to_string()),
+            }
+        }
+        let shape = &summary.params;
+        if shape.stack_slots > 0 || shape.variadic {
+            return Err("its code takes stack or variadic arguments".to_string());
+        }
+        let regs = |mask: u16| -> String {
+            (0..16)
+                .filter(|k| mask & (1 << k) != 0)
+                .filter_map(|k| ParamShape::slot_reg(abi, k))
+                .map(|r| fd_x86::ISA.reg_name(r).to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let missing = shape.present & !declared;
+        if missing != 0 {
+            return Err(format!(
+                "its code reads {} as parameters, which the prototype does not declare",
+                regs(missing)
+            ));
+        }
+        let unread = declared & !(shape.present | shape.extra);
+        if unread != 0 {
+            return Err(format!("the prototype declares {}, which its code does not read", regs(unread)));
+        }
+        Ok(())
     }
 
     /// The function's own prototype (see [`own_prototypes`](Self::own_prototypes)).
@@ -705,9 +767,10 @@ impl TypeFacts for Resolver<'_> {
         match self.target(site, target, false) {
             Target::Import(spec) => Some(self.imports.proto_types(spec)),
             // A statically linked library function recognised by its code: its prototype's types
-            // (likely, as everything the type stage gives).
-            Target::Function(id, _) => {
+            // (likely, as everything the type stage gives), when they agree with its code.
+            Target::Function(id, summary) => {
                 let at = self.imports.recognised.binary_search_by_key(&id, |r| r.0).ok()?;
+                self.imports.recognised_agrees(id, summary, self.abi).ok()?;
                 self.imports.own_types(self.imports.recognised[at].1)
             }
             _ => None,
