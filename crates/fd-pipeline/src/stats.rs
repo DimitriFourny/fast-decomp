@@ -1243,6 +1243,8 @@ impl RunStats {
         j.u64_field("refined", f.refined);
         j.u64_field("results_typed", f.results_typed);
         j.u64_field("narrowed", f.narrowed);
+        j.u64_field("methods", f.methods);
+        j.u64_field("methods_or_base", f.methods_or_base);
         j.u64_field("downcasts", f.downcasts);
         j.u64_field("beyond", f.beyond);
         j.u64_field("receivers", f.receivers);

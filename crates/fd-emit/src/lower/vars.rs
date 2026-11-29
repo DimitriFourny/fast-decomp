@@ -45,8 +45,30 @@ impl Lower<'_, '_> {
                 if class == Class::Input {
                     self.make_input(var, inst);
                 }
-                if self.ast.vars[var].fact.is_none() && !self.facts.values.is_empty() {
-                    self.ast.vars[var].fact = self.facts.value_index(inst);
+                if !self.facts.values.is_empty()
+                    && let Some(fact) = self.facts.value_index(inst)
+                {
+                    let facts = self.facts;
+                    let var = &mut self.ast.vars[var];
+                    if var.fact.is_none() {
+                        var.fact = Some(fact);
+                    }
+                    // A variable holds every value coalesced into it: its structure is their
+                    // join (objects of sibling classes left in one register are no objects
+                    // of the first one's class).
+                    let pointee = match facts.values.get(fact as usize).and_then(|f| f.ty) {
+                        Some(TypeHint::Ptr { pointee: Some(p) }) if (p as usize) < facts.structs.len() => {
+                            Some(p)
+                        }
+                        _ => None,
+                    };
+                    if let Some(p) = pointee {
+                        var.pointee = Some(match var.pointee {
+                            None => p,
+                            Some(u32::MAX) => u32::MAX,
+                            Some(old) => facts.pointee_join(old, p),
+                        });
+                    }
                 }
             }
         }
@@ -258,7 +280,14 @@ impl Lower<'_, '_> {
     }
 
     pub(crate) fn new_var(&mut self, ty: Ty, kind: VarKind) -> VarId {
-        self.ast.vars.push(Var { ty, kind, class: VarClass::Unsigned, fact: None, param: None })
+        self.ast.vars.push(Var {
+            ty,
+            kind,
+            class: VarClass::Unsigned,
+            fact: None,
+            pointee: None,
+            param: None,
+        })
     }
 
     fn make_input(&mut self, var: VarId, entry_reg: Inst) {
@@ -383,7 +412,8 @@ impl Lower<'_, '_> {
                 TypeHint::Float if matches!(bits, 32 | 64) => var.class = VarClass::Float,
                 TypeHint::Ptr { pointee } if bits == u32::from(self.func.isa().ptr_bits) => {
                     let pointee = pointee.filter(|&index| (index as usize) < facts.structs.len());
-                    var.class = VarClass::Pointer(pointee.unwrap_or(u32::MAX));
+                    let joined = var.pointee.filter(|_| var.param.is_none() && pointee.is_some());
+                    var.class = VarClass::Pointer(joined.or(pointee).unwrap_or(u32::MAX));
                 }
                 _ => {}
             }

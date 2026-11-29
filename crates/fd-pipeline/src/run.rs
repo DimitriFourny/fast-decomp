@@ -10,7 +10,7 @@ use fd_core::Diagnostic;
 use fd_discover::FuncId;
 
 use fd_analysis::interface::ResultDemand;
-use fd_analysis::types::unify::{TypeRecord, unify};
+use fd_analysis::types::unify::{TypeRecord, unify_classes};
 
 use crate::classflow::{self, FlowRecord};
 use crate::data::DataCtx;
@@ -595,6 +595,7 @@ impl Session {
         let mut overrides: Vec<(FuncId, (State, FuncStats))> = Vec::new();
         let mut flow_stats = classflow::FlowStats::default();
         let mut flow_fields = Vec::new();
+        let mut flow_methods: Vec<(u32, u32)> = Vec::new();
         let mut gained_summaries: Vec<(FuncId, Summary)> = Vec::new();
         if with_demand {
             let t = fd_core::phase!("run.demand");
@@ -719,8 +720,10 @@ impl Session {
             let (demand_of, flow_unknown) = (&demand_of, &flow_unknown);
             let solve = move || {
                 let mut known = complete;
+                let mut method_candidate = vec![false; known.len()];
                 for (f, known) in known.iter_mut().enumerate() {
                     let entry = self.program().function(FuncId::from_u32(f as u32)).entry();
+                    method_candidate[f] = *known && self.class_index().roles(entry.0).next().is_none();
                     *known |=
                         self.class_index().roles(entry.0).any(|r| matches!(r, fd_classes::Role::Slot { .. }));
                 }
@@ -731,6 +734,7 @@ impl Session {
                 let program = classflow::ProgramFacts {
                     unknown: flow_unknown,
                     known_callers: &known,
+                    method_candidate: &method_candidate,
                     function_at: &function_at,
                     initial: &initial,
                 };
@@ -811,6 +815,7 @@ impl Session {
                 crate::rerun::Pass::new(known, &durations).run(self.pool(), workers, solve, &process);
             flow_stats = solution.stats;
             flow_fields = std::mem::take(&mut solution.fields);
+            flow_methods = std::mem::take(&mut solution.methods);
             drop(solution);
             // The second texts' counters replace the first ones (stage times add up); their type
             // records in function order.
@@ -926,10 +931,12 @@ impl Session {
             let unify_clock = Instant::now();
             let t = fd_core::phase!("run.unify");
             let all_types = type_records.iter().chain(&rerun_types).filter_map(OnceLock::get);
-            let table = unify(all_types, |va| {
+            let shape_of = |va| {
                 let id = self.program().function_at(va)?;
                 summaries.get(id.index())?.get().map(|s| s.types)
-            });
+            };
+            let class_size = |c: u32| self.class_index().get(fd_classes::ClassId(c)).and_then(|k| k.size);
+            let table = unify_classes(all_types, shape_of, class_size);
             let components = if keep { components_of(&table) } else { Default::default() };
             let project_reruns = if with_project {
                 let _t = fd_core::phase!("run.project");
@@ -1115,6 +1122,30 @@ impl Session {
             sink.annotate(self, &entries[*k], lines)?;
         }
         timeline.mark("virtual callers");
+        // A function without a name that its callers' objects show a method of a class is
+        // listed as `Class::sub_<hex>` (CLASSES.md section 14b); its identifier stays.
+        let method_names: Vec<(usize, String, String)> = entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.names.forms.is_none())
+            .filter_map(|(k, e)| {
+                let at = flow_methods.binary_search_by_key(&e.id.as_u32(), |m| m.0).ok()?;
+                let class = self.class_index().get(fd_classes::ClassId(flow_methods[at].1))?;
+                let ident = e.name.to_string();
+                Some((k, format!("{}::{ident}", class.name), ident))
+            })
+            .collect();
+        let mut entries: Vec<Entry<'_>> = entries;
+        for (k, full, ident) in &method_names {
+            entries[*k].names.forms = Some(crate::names::NameForms {
+                raw: ident,
+                full,
+                short: full,
+                ident,
+                scheme: Default::default(),
+                kind: fd_names::Kind::FUNCTION,
+            });
+        }
         let t = fd_core::phase!("run.finish");
         stats.output_bytes += sink.finish(self, &entries, &diagnostics)?;
         drop(t);

@@ -380,6 +380,11 @@ pub struct FlowStats {
     pub functions_only: u64,
     /// A value typed by the flow whose accesses or slots lie beyond its class (a downcast in
     /// the code): narrowed to the one class of the subtree they fit, or left without a class.
+    /// Functions shown to be non-virtual methods of a class by their callers' objects, and
+    /// those whose callers' objects have one class without the function's own use of it
+    /// telling the class from its bases (not attributed).
+    pub methods: u64,
+    pub methods_or_base: u64,
     pub narrowed: u64,
     pub downcasts: u64,
     /// Loads and stores at a field beyond the base's known size (no field of that class).
@@ -513,8 +518,15 @@ pub(crate) struct FlowSolution {
     pub assignments: Vec<(u32, u32, u32)>,
     /// The fields holding objects of a class: ((owner class, offset), class), sorted.
     pub fields: Vec<((u32, u32), ClassId)>,
+    /// The non-virtual methods the callers' objects show (CLASSES.md section 14b):
+    /// (function, class), sorted.
+    pub methods: Vec<(u32, u32)>,
     pub stats: FlowStats,
 }
+
+/// The value of the assignment that says a function is a method of the class
+/// (`FlowSolution::methods`); the worker takes it out of the values of the type stage.
+pub(crate) const METHOD_VALUE: u32 = u32::MAX - 1;
 
 /// The nearest common ancestor of two classes through primary bases.
 pub(crate) fn join(types: &ClassTypes, a: ClassId, b: ClassId) -> Option<ClassId> {
@@ -626,6 +638,9 @@ pub(crate) struct ProgramFacts<'a> {
     /// come from them), or it is a virtual method (they come from the calls through its slot
     /// whose receiver's class is known, and from its direct callers: the slot is the contract).
     pub known_callers: &'a [bool],
+    /// Per function: the class model gives it no role and every caller is known: what its
+    /// callers pass as the first argument may show it a method (section 14b).
+    pub method_candidate: &'a [bool],
     /// The function at an address.
     pub function_at: &'a (dyn Fn(u64) -> Option<FuncId> + Sync),
     /// The 8 bytes a global (by its offset from the image base) holds when the image is
@@ -750,11 +765,44 @@ pub(crate) fn solve(
     // The final classes of every record's printed values.
     state.counting = true;
     let mut assignments = Vec::new();
+    let mut methods = Vec::new();
     for f in 0..n {
         let Some(r) = records[f] else { continue };
         state.evaluate(f as u32, false);
         let before = assignments.len();
         let (mut receiver, mut signature) = (false, false);
+        let candidate = program.method_candidate.get(f).copied().unwrap_or(false);
+        let first_param = |i: usize| {
+            r.sources.iter().any(|s| s.kind() == K_PARAM && s.slot() == 0 && s.local() as usize == i)
+        };
+        // A method by its callers' objects (section 14b): every caller passes an object of
+        // class `c` in the first argument (the function is a method of `c` or of one of its
+        // bases), and the function's own use of it is `c`'s, not a base's: `c` has no base at
+        // offset 0, or the accesses or virtual calls reach beyond the base's. (The function's
+        // own lower bound, an object it passes to a method of `c`, was measured as evidence
+        // too: on OpenTTD it found 5 methods and 61 functions that are none or another
+        // class's; not used.)
+        let method =
+            |stats: &mut FlowStats, methods: &mut Vec<(u32, u32)>, i: usize, l: &LocalRec, c: ClassId| {
+                let own = match types.primary_base(c) {
+                    None => true,
+                    Some(b) => {
+                        let slots = types.slot_count(b);
+                        h.size(b).is_some_and(|s| u32::from(l.extent) > s)
+                            || (slots > 0 && u32::from(l.slots) > slots)
+                    }
+                };
+                // (On an Itanium image a function returning its first argument returns a class
+                // by value through it: no `this`.)
+                let returned =
+                    types.itanium && r.sinks.iter().any(|s| s.kind() == K_RETURN && s.local() as usize == i);
+                if own && !returned {
+                    methods.push((f as u32, c.0));
+                    stats.methods += 1;
+                } else if !returned {
+                    stats.methods_or_base += 1;
+                }
+            };
         for (i, l) in r.locals.iter().enumerate() {
             if l.vcalls > 0 && l.class == NONE && l.flags & THIS == 0 && state.classes[i] < 2 {
                 let why = state.untyped(f as u32, r, i);
@@ -804,6 +852,13 @@ pub(crate) fn solve(
             receiver |= l.vcalls > 0;
             signature |= l.flags & SIGNATURE != 0;
             assignments.push((f as u32, l.value, class.0));
+            if candidate && class == c && first_param(i) {
+                method(state.stats, &mut methods, i, l, c);
+            }
+        }
+        if methods.last().is_some_and(|m| m.0 == f as u32) {
+            signature = true;
+            assignments.push((f as u32, METHOD_VALUE, methods[methods.len() - 1].1));
         }
         // The result: the join of what every return gives, when the first pass printed another.
         if let Some(c) = class_of(state.results[f]).filter(|c| r.returns && c.0 != r.result_class) {
@@ -818,6 +873,9 @@ pub(crate) fn solve(
             state.stats.functions_receivers += u64::from(receiver);
         } else {
             assignments.truncate(before);
+            if methods.last().is_some_and(|m| m.0 == f as u32) {
+                methods.pop();
+            }
         }
     }
     assignments.sort_unstable();
@@ -866,7 +924,7 @@ pub(crate) fn solve(
     stats.globals = counts[2];
     stats.derefs = counts[3];
     stats.seconds = clock.elapsed().as_secs_f64();
-    FlowSolution { assignments, fields, stats }
+    FlowSolution { assignments, fields, methods, stats }
 }
 
 /// The class a frame slot holds (`frame` sorted by offset).

@@ -203,6 +203,21 @@ Otherwise it prints generically: slot 3 of the vtable of the object at `v32`.
 v33 = VCALL(v32, 3)(v32) /* likely */;
 ```
 
+A function no vtable holds can still be a method. When every caller passes an object of one
+class as the first argument and the function uses what only that class has, the header says
+` * class: Vehicle (likely: every caller passes an object of the class as the first argument,
+used as the class's own: a non-virtual method of it, or a function taking one)`, the parameter
+is `struct Vehicle *this`, and the function is listed as `Vehicle::sub_1407bdee0` in the
+`demangled` column of `index.tsv`; its identifier stays `sub_1407bdee0`. A free function that
+takes the class first looks the same in the machine code, hence "or a function taking one".
+
+A variable that holds objects of several classes on different paths (a factory's result) is
+declared with their common base, `struct Wiper *v1`, or with no structure when the classes are
+unrelated; members the function has no view of through the base print by offset. A class's
+layout in `types.h` ends at the class's size when it is known: an access beyond it through a
+pointer to the class prints by offset (`*(uint64_u *)((void *)this + 88)`), because the object
+is then of a derived class the type does not name.
+
 `VCALL(p, k)` and `VTCALL(t, k)` are defined in `fd_prelude.h`: `VCALL(p, k)` is the function
 pointer in slot `k` of the vtable whose address is the first 8 bytes of the object at `p`,
 `((fn_t)*(uint64_u *)(*(uint64_u *)(p) + 8 * (k)))`; `VTCALL(t, k)` the one in slot `k` of the

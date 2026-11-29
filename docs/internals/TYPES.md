@@ -186,6 +186,12 @@ does not change (callers were lifted with it). Callers outside the image are not
 Measured in section 6; on sqlite-gcc-O2 the second pass runs 301 functions (327 before: fewer
 `likely` results to reconsider, section 3 of INTERFACE.md, and the kind reruns).
 
+**Classes and their extent.** Two classes are never one structure, and a structure that is no
+class joins a class's component only when its fields end inside the class's layout: the
+class's known size, else the end of the fields of the class's own views (`unify_classes`,
+fixed before the merges; [CLASSES.md](CLASSES.md) section 13). An object typed with a class is
+passed to functions that use it as a more derived class; their structures are not the class's.
+
 ## 4. Text (`facts.rs`, `typedecl.rs`)
 
 `Facts` gets: per parameter `TypeHint::Ptr { pointee }`, `Float`, `Int { signed: true }` (narrow

@@ -355,10 +355,19 @@ fn push_view(
     let view = out.views.len() as u32;
     sh.view[root as usize] = view;
     let f0 = out.fields.len() as u32;
+    // A class's layout ends at its known size: what an object typed with the class is
+    // accessed at beyond it is a field of a derived class the object's type does not name
+    // (a destructor that kept only its base's vtable store, a method shared by folding), and
+    // prints by offset (CLASSES.md section 13).
+    let limit = tag.class_id().and_then(|c| ctx.classes?.size(c)).map_or(MAX_OFFSET, i64::from);
     let mut i = 0;
     while i < group.len() {
         let a = group[i];
         if a.stride != 0 || !(0..MAX_OFFSET).contains(&a.offset) {
+            i += 1;
+            continue;
+        }
+        if a.offset >= limit {
             i += 1;
             continue;
         }

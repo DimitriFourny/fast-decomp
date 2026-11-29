@@ -501,6 +501,7 @@ mod tests {
                         kind,
                         class: VarClass::Unsigned,
                         fact: None,
+                        pointee: None,
                         param: None,
                     })
                 })

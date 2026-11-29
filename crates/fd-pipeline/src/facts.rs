@@ -75,6 +75,8 @@ pub(crate) struct UserReport {
 pub(crate) struct ClassCtx<'a> {
     pub index: &'a ClassIndex,
     pub types: &'a ClassTypes,
+    /// The class the flow shows the function a method of (CLASSES.md section 14b).
+    pub method: Option<ClassId>,
 }
 
 /// Reused buffers of the conversion (one per worker): no allocation in steady state.
@@ -115,6 +117,10 @@ pub(crate) struct FactBuffers {
     enum_ranges: Vec<((u32, u32), bool)>,
     enum_inputs: Vec<(RegId, u32)>,
     enum_fields: Vec<(u32, u32, u16, u32)>,
+    /// The structures that are classes, and the common bases of their pairs
+    /// (`Facts::class_structs`, `Facts::class_joins`).
+    class_structs: Vec<u32>,
+    class_joins: Vec<(u32, u32, u32)>,
     /// What the project's facts did (for the header).
     pub(crate) user: UserReport,
     names: String,
@@ -258,7 +264,9 @@ impl FactBuffers {
             // (A value only passed to a constructor, the return slot of a method returning a
             // class by value, has a class too but is no `this`.)
             let this = types.this_reg.is_some_and(|r| p.loc == Loc::Reg(r))
-                && classes.is_some_and(|cx| cx.types.this_class(cx.index, func.va.0).is_some())
+                && classes.is_some_and(|cx| {
+                    cx.method.is_some() || cx.types.this_class(cx.index, func.va.0).is_some()
+                })
                 && matches!(ty, Some(TypeHint::Ptr { pointee: Some(view) })
                     if types.views.get(view as usize).is_some_and(|v| v.tag.class_id().is_some()));
             let name = if this { Some("this") } else { p.name };
@@ -450,9 +458,56 @@ impl FactBuffers {
             }
             self.structs.push((name, (f0, self.fields.len() as u32 - f0), class, None));
         }
+        self.join_classes(classes);
         if let Some(u) = user {
             self.apply_user(func, abi, interface, types, u);
         }
+    }
+
+    /// The common bases of the function's class structures, for the variables that hold
+    /// objects of several of them (`Facts::pointee_join`). A base that is no structure of the
+    /// function becomes one without fields: accesses through such a variable print by offset.
+    fn join_classes(&mut self, classes: Option<ClassCtx<'_>>) {
+        /// More class structures than this in one function get no joins (their variables
+        /// holding several classes are `void *`).
+        const MAX_CLASSES: usize = 32;
+        self.class_structs.clear();
+        self.class_joins.clear();
+        let Some(cx) = classes else { return };
+        let mut list: Vec<(u32, ClassId)> = Vec::new();
+        for (i, entry) in self.structs.iter().enumerate() {
+            if let Some(c) = entry.2 {
+                list.push((i as u32, c));
+            }
+        }
+        self.class_structs.extend(list.iter().map(|e| e.0));
+        if list.len() < 2 || list.len() > MAX_CLASSES {
+            return;
+        }
+        let mut a = 0;
+        while a < list.len() {
+            for b in 0..a {
+                let (ea, ca) = list[a];
+                let (eb, cb) = list[b];
+                let Some(j) = crate::classflow::join(cx.types, ca, cb) else { continue };
+                let entry = match list.iter().find(|e| e.1 == j) {
+                    Some(e) => e.0,
+                    None if list.len() < MAX_CLASSES => {
+                        let name =
+                            self.push_name(|out| struct_name(out, Tag::class(j.0), Some(cx.types.tag(j))));
+                        let entry = self.structs.len() as u32;
+                        self.structs.push((name, (self.fields.len() as u32, 0), Some(j), None));
+                        self.class_structs.push(entry);
+                        list.push((entry, j));
+                        entry
+                    }
+                    None => continue,
+                };
+                self.class_joins.push((ea.min(eb), ea.max(eb), entry));
+            }
+            a += 1;
+        }
+        self.class_joins.sort_unstable();
     }
 
     /// A view that is a project's structure: its accesses named by the structure's members
@@ -935,6 +990,8 @@ impl FactBuffers {
             enums,
             enum_inputs: &self.enum_inputs,
             enum_fields: &self.enum_fields,
+            class_structs: &self.class_structs,
+            class_joins: &self.class_joins,
             ..Facts::default()
         }
     }
