@@ -1339,9 +1339,11 @@ non-static member functions: 1,135 (OpenTTD), 211 (GZDoom), 115 (OpenRCT2), with
 prototype in it do not share one object type: a member function's class, else the type its
 first parameter (or hidden result slot) points to; two types share one when one type is in
 both their closures over bases with data and members at offset 0. A function at an address
-with several names (identical-code folding) has no known type.
+with several names (identical-code folding) has no known type, and a function of a class
+without data that the group's leading type has as a base (its allocator, its comparator) counts
+as working on that object.
 
-**The identity on `main`** (e5af3e1, before this section's rules):
+**The identity on `main`** (e5af3e1 and 44a988b alike, before this section's rules):
 
 | | OpenTTD | GZDoom | OpenRCT2 |
 | --- | ---: | ---: | ---: |
@@ -1364,14 +1366,15 @@ functions by their callers' objects):
 
 | | OpenTTD | GZDoom | OpenRCT2 |
 | --- | ---: | ---: | ---: |
-| functions in a group with at least two other functions of their class (target 40 %) | 826 (8.3 %) | 1,299 (54.0 %) | 470 (30.6 %) |
-| classes with one group / two / more / none | 162 / 42 / 15 / 916 | 125 / 24 / 14 / 48 | 52 / 18 / 6 / 39 |
-| classes with at least half / three quarters of their functions in one group | 70 / 19 | 116 / 80 | 54 / 28 |
-| groups of at least three functions (with a known type) | 724 (724) | 290 (239) | 405 (400) |
-| mixed (target at most 3 %) | 22 (3.04 %) | 17 (7.11 %) | 25 (6.25 %) |
+| functions in a group with at least two other functions of their class (target 40 %) | 831 (8.4 %) | 1,342 (55.8 %) | 473 (30.8 %) |
+| classes with one group / two / more / none | 162 / 43 / 15 / 915 | 126 / 24 / 15 / 46 | 52 / 18 / 6 / 39 |
+| classes with at least half / three quarters of their functions in one group | 71 / 19 | 120 / 83 | 54 / 28 |
+| groups of at least three functions (with a known type) | 724 (724) | 295 (243) | 407 (402) |
+| all groups (of at least two functions): groups, functions, of them by their callers | 1,037, 7,857, 362 | 597, 4,037, 290 | 715, 9,383, 343 |
+| mixed (target at most 3 %) | 28 (3.87 %) | 17 (7.0 %) | 25 (6.22 %) |
 | mixed, with a function that folding shares between several names | 2 | 13 | 18 |
 | mixed, the types are instances of one template only | 3 | 7 | 7 |
-| mixed, neither | 17 (2.3 %) | 4 (1.7 %) | 7 (1.75 %) |
+| mixed, neither | 23 (3.2 %) | 4 (1.6 %) | 7 (1.7 %) |
 | structures of the texts, mixed (the merge itself, as in the first table) | 16 of 693 (2.31 %) | 20 of 233 (8.58 %) | 23 of 368 (6.25 %) |
 
 **Reading.** The 40 % target is reached on GZDoom only. On OpenTTD 63 % of the functions
@@ -1384,7 +1387,11 @@ the GL and GLES `FShaderManager`): such a group is what the image has. What else
 instances of one template that share a helper (`std::vector<A>`, `std::shared_ptr<A>` through
 `_Ref_count_base`), a wrapper and what it wraps at offset 0 behind a cast (`std::exception_ptr`
 and `std::shared_ptr<_EXCEPTION_RECORD>`, `std::mutex` and `_Mtx_internal_imp_t`), one stray
-function in a large group (`AActor` 315 functions and one of `FLevelLocals`). The merge of
+function in a large group (`AActor` 315 functions and one of `FLevelLocals`). On OpenTTD 12
+of the 28 are groups of a container with a function of its allocator or comparator that the
+measure could not relate (by their callers' objects: the empty class is at the container's
+address), found by name; the functions grouped by their callers are where OpenTTD's groups are
+less pure than its structures. The merge of
 member and global objects without a common field made the structures of the texts slightly
 less pure than on `main` (1.65 → 2.31 %, 8.14 → 8.58 %, 5.44 → 6.25 %).
 
@@ -1395,7 +1402,7 @@ less pure than on `main` (1.65 → 2.31 %, 8.14 → 8.58 %, 5.44 → 6.25 %).
   as its first parameter is attributed too (it looks the same). Plain classes (no vtable)
   have no name and no methods: 76 to 85 % of the member functions in no class (section 18c).
   Their functions are grouped by the structure of their first parameter (TYPES.md section
-  3b; section 18d: 8 %, 54 % and 31 % of them in a group of at least three of their class).
+  3b; section 18d: 8 %, 56 % and 31 % of them in a group of at least three of their class).
 - A variable of several classes is their common base only through primary bases; its fields
   print by offset when the function has no view of the base. A variable of a class and of a
   value with no structure at all keeps the class (only values with a structure are joined).

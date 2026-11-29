@@ -89,10 +89,15 @@ class Classes:
         return n if n in self.T.by_name and self.T.udt(self.T.by_name[n]) else None
 
 
-    def starts_with(self, cls, depth=0):
+    def empty(self, cls):
+        """A class without data (an allocator, a comparator, `std::_Container_base0`)."""
+        ti = self.T.by_name.get(cls)
+        return bool(ti) and self.T.udt(ti) is not None and not self.T.members(ti)
+
+    def starts_with(self, cls, depth=0, empties=False):
         """The normalized names of the types an object of the class starts with or contains as a
         base: its bases with data (any offset) and its members at offset 0, transitively."""
-        key = ("starts", cls)
+        key = ("starts", cls, empties)
         if key in self._poly:
             return self._poly[key]
         out = set()
@@ -103,10 +108,10 @@ class Classes:
                 if kind == "base" or (kind == "member" and off == 0):
                     n = re.sub(r"\[\d*\]$", "", self.T.name(t)).strip()
                     inner = self.T.by_name.get(n)
-                    if kind == "base" and inner and not self.T.members(inner):
+                    if kind == "base" and inner and not self.T.members(inner) and not empties:
                         continue  # an empty base (`std::_Container_base0`) is no object type
                     out.add(no_const(n))
-                    out |= self.starts_with(n, depth + 1)
+                    out |= self.starts_with(n, depth + 1, empties)
         return out
 
     def same_object(self, a, b):
@@ -216,6 +221,11 @@ def identity(truth, cl, fd, own, first, ex, examples, label="mixed structure"):
             out["structures: no function with a known object type"] += 1
             continue
         top = types.most_common(1)[0][0]
+        # A function of an empty class the leading type starts with (its allocator, its
+        # comparator: a base without data, at the object's address) works on that object.
+        inside = cl.starts_with(top, empties=True)
+        for t in [t for t in types if t != top and cl.empty(t) and no_const(t) in inside]:
+            del types[t]
         # One object type: every function's type is one type T or starts with it (T is a
         # base, or a member at offset 0, of each: the structure describes T).
         shared = None

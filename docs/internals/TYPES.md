@@ -249,7 +249,7 @@ functions share). Groups of at least two functions are printed: one header line 
 [reading the output](../guide/reading-output.md)). `Types::first_role` marks a function that
 stores to at least two fields of its first parameter's structure, reads none and returns the
 object: **constructor-like** in the header and the index. Against the PDBs the marked
-functions are constructors in 141 of 564 cases on OpenTTD, 38 of 45 on GZDoom, 55 of 158 on
+functions are constructors in 142 of 566 cases on OpenTTD, 38 of 45 on GZDoom, 55 of 159 on
 OpenRCT2; the others are functions returning a structure by value through the hidden pointer
 (OpenTTD: 257 static functions) and setters returning `*this`: the line says what was seen,
 not "constructor". Destructor-like functions are not marked, and an allocation's size is not
@@ -432,6 +432,12 @@ size and lists that become ordered maps beyond 32 fields it went from 2.35 s (a 
 on every merge, quadratic when a large structure absorbs many small ones) to 0.58 s. No
 allocation per function in the stage (scratch reused). Godot: 562,636 views (242,042 adopted
 from callees, 10,769 library records), 4.1 M pointer values, 11,929 conflicts.
+
+**Groups (section 3b)**: export against `main` (44a988b), interleaved minima on the shared
+machine under load: OpenTTD 8.93 → 9.30 s (+4 %), `sqlite-gcc-O2` 0.45 → 0.47 s, Godot 32.1 →
+32.7 s (+2 %); peak RSS 401 → 399 MB, 88 → 87 MB, 1,118 → 1,133 MB. The time is the second
+write of each annotated function file (OpenTTD: 7,857 files; a file is written from the new
+lines on, without truncating: rewriting it cost twice that), not the merge (9 ms on SQLite).
 
 ## 8. Limits
 
