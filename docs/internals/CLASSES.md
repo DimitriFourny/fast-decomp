@@ -1226,7 +1226,8 @@ Test: `fd-pipeline/tests/classflow.rs` (`Holder::rect_of`).
 
 `FD_CORPUS=… python3 scripts/bench/msvc_classes.py NAME --export DIR` (NAME `openttd`,
 `gzdoom`, `openrct2`; DIR an export of the executable without its PDB; MSVC-GROUND-TRUTH.md
-describes the inputs). The PDB's prototypes give each own member function its class; a class
+describes the inputs; the numbers are on `main` at 3c7ce5f, after the string-name rule of
+`expr-idioms`). The PDB's prototypes give each own member function its class; a class
 is *with a vtable* when it or a base has a vtable pointer, else *plain*; a function is virtual
 when a vftable of the PDB holds it.
 
@@ -1239,23 +1240,23 @@ in parentheses before the method rule of section 14b):
 | with a vtable, constructor | 961 / 0 / 0 / 2 | 201 / 0 / 0 / 1 | 59 / 0 / 0 / 3 |
 | with a vtable, destructor | 946 / 123 / 0 / 601 (913 / 123 / 0 / 634) | 340 / 34 / 0 / 61 | 149 / 9 / 0 / 33 |
 | with a vtable, static | 8 / 0 / 1 / 1,062 (8 / 0 / 0 / 1,063) | 99 / 0 / 0 / 95 | 12 / 0 / 0 / 67 |
-| with a vtable, other (non-virtual) | 249 / 0 / 0 / 1,468 (0 / 0 / 0 / 1,717) | 51 / 8 / 0 / 710 (0 / 0 / 0 / 769) | 260 / 0 / 0 / 635 (38 / 0 / 0 / 857) |
+| with a vtable, other (non-virtual) | 249 / 0 / 0 / 1,468 (0 / 0 / 0 / 1,717) | 51 / 8 / 0 / 710 (0 / 0 / 0 / 769) | 237 / 0 / 0 / 658 (15 / 0 / 0 / 880) |
 | plain, constructor | 0 / 0 / 4 / 3,736 | 0 / 0 / 2 / 337 | 0 / 0 / 0 / 210 |
 | plain, destructor | 0 / 0 / 4 / 453 | 1 / 0 / 0 / 243 | 0 / 0 / 2 / 121 |
 | plain, static | 0 / 0 / 0 / 4,710 | 0 / 0 / 2 / 237 (0 / 0 / 0 / 239) | 1 / 0 / 0 / 1,145 |
 | plain, other | 0 / 0 / 0 / 8,595 | 0 / 0 / 0 / 2,480 | 0 / 0 / 0 / 1,489 |
-| **all**: right class | 4,772 → 5,054 | 2,086 → 2,137 | 1,861 → 2,083 |
-| **all**: no class | 20,917 → 20,634 | 4,263 → 4,202 | 4,082 → 3,860 |
-| own free functions put in a class | 12 → 48 | 50 → 67 | 26 → 37 |
+| **all**: right class | 4,772 → 5,054 | 2,086 → 2,137 | 1,838 → 2,060 |
+| **all**: no class | 20,917 → 20,634 | 4,263 → 4,202 | 4,105 → 3,883 |
+| own free functions put in a class | 12 → 48 | 50 → 67 | 11 → 22 |
 
-**Reading.** Of the functions in no class, 84 % (OpenTTD), 78 % (GZDoom) and 77 % (OpenRCT2)
+**Reading.** Of the functions in no class, 85 % (OpenTTD), 78 % (GZDoom) and 76 % (OpenRCT2)
 belong to plain classes, which have no name in the image: no rule that names classes after
 vtables reaches them. Of the functions the method rule attributes that the PDB calls member
 functions, 282 of 283 (OpenTTD), 59 of 61 (GZDoom: 51 right, 8 in a base, 2 static functions
 of a plain class) and 222 of 222 (OpenRCT2) are in their class or a base of it; counting the
 free functions that take the class as their first parameter (36, 17, 11) as wrong, 88.4 %,
 75.6 % and 95.3 %. Recall of the rule over the non-virtual methods of classes with a vtable:
-14.5 %, 7.7 % and 29 %; `methods_or_base` (one class by the callers, not told from its bases)
+14.5 %, 7.7 % and 26 %; `methods_or_base` (one class by the callers, not told from its bases)
 is 181, 382 and 339 functions.
 
 **At the direct call sites of own non-static member functions**, what the caller's text knows
@@ -1290,11 +1291,11 @@ PDB's locals are not read, so the variable rule of section 14b is not in this ta
 
 | | OpenTTD | GZDoom | OpenRCT2 |
 | --- | ---: | ---: | ---: |
-| the declared class | 5,337 | 2,182 | 2,337 |
+| the declared class | 5,336 | 2,182 | 2,336 |
 | a base of it (weak, true) | 356 | 114 | 12 |
-| a class derived from it | 130 | 187 | 52 |
+| a class derived from it | 129 | 187 | 52 |
 | an unrelated class | 36 | 15 | 18 |
-| derived or unrelated, of the comparable ones | 2.83 % | 8.09 % | 2.89 % |
+| derived or unrelated, of the comparable ones | 2.82 % | 8.09 % | 2.89 % |
 | unrelated only | 0.61 % | 0.60 % | 0.74 % |
 | the prototype declares no class there | 850 | 460 | 143 |
 
@@ -1332,7 +1333,7 @@ it). What blocks the rest is section 18b's list.
 - A non-virtual method is attributed only when every caller is known, passes one class, and
   the function uses what a base does not have (section 14b); a free function taking the class
   as its first parameter is attributed too (it looks the same). Plain classes (no vtable)
-  have no name and no methods: 77 to 84 % of the member functions in no class (section 18c).
+  have no name and no methods: 76 to 85 % of the member functions in no class (section 18c).
   Grouping the functions of plain classes by the structures they share is not done.
 - A variable of several classes is their common base only through primary bases; its fields
   print by offset when the function has no view of the base. A variable of a class and of a
