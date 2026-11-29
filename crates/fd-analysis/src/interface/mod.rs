@@ -494,6 +494,23 @@ pub struct CallArgs {
     /// looks like this, and so does a constant still there from `rep stos`). Return demand
     /// counts such a call as setting the slot when another direct call sets it.
     pub extra_constant: u16,
+    /// Of the same slots, those that hold a value (no constant) the code put there again after
+    /// the last call or effect that changed the register, without the call being its only use
+    /// (`lea rdx, [rbp+0x17]` of an address an earlier call took too).
+    pub extra_set_again: u16,
+    /// Of the same slots, those that hold none of these: a value the function made (no leftover of
+    /// the register: not its entry value, nor what a call left there) that the two rules above
+    /// cannot tie to this call (a value with other uses, one made in another block). Return
+    /// demand takes such a call as no evidence against the slot where the program's compiler
+    /// compiles each function for callers it cannot see (`demand::passed_on_params`).
+    pub extra_prepared: u16,
+    /// Of the same slots (the integer ones), those that hold the function's own entry value of
+    /// an integer argument register, unchanged or through copies of its low bits (`mov ebx,
+    /// edx` … `mov edx, ebx`): four bits per slot, the function's slot plus one in the low three
+    /// (zero for none), the fourth set when the value never left its own register.
+    /// A callee that gains the slot as a passed-on parameter gives the function its own
+    /// (`demand::passed_on_params`, to a fixpoint).
+    pub extra_forwards: u32,
     /// The callee's list is "at least these" (`ParamShape::extra`): it may read argument
     /// registers this call does not print. Also set for a `presented` call (lifted with the
     /// ABI's defaults, its snapshot keeps every argument register the text does not show).
@@ -505,6 +522,8 @@ pub struct CallArgs {
     /// The text shows the callee's parameters from its summary ([`CalleeFacts::presented`]);
     /// the call was lifted without it (`callee` is `Unknown`, `args` the guessed list).
     pub presented: bool,
+    /// The list is the prepared-prefix guess of a callee nothing is known about.
+    pub guessed: bool,
 }
 
 /// What a caller does with one result register of a callee after the call, strongest last.

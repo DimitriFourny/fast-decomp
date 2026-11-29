@@ -612,7 +612,7 @@ impl Session {
             };
             let (demands, complete) = demand::compute(self.program(), self.image(), &all, &prints);
             let kinds = demand::kinds(n, &all);
-            let mut extra_params = demand::passed_on_params(self.abi(), &summaries, &all);
+            let mut extra_params = demand::passed_on_params(self.abi(), &summaries, &all, keeps_unread);
             demand::forwarded_params(self.abi(), &schedule, &summaries, &all, &mut extra_params);
             // The functions whose calls inside their own component print other arguments once
             // their callees' parameters are known.

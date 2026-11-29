@@ -120,9 +120,10 @@ pub struct FuncOutput<'w> {
     /// For return demand (INTERFACE.md section 5): per direct call or tail call, the static
     /// target, what the function does with its result ([`Use`]), and the argument slots beyond
     /// the callee's list the call sets for it and those it holds a constant in
-    /// (`CallArgs::extra_passed`, `CallArgs::extra_constant`); empty when the analysis did not
+    /// (`CallArgs::extra_passed`, `extra_constant`, `extra_prepared`, `extra_set_again`, `extra_forwards` in two
+    /// halves); empty when the analysis did not
     /// run.
-    pub uses: &'w [(Va, [Use; 2], [u16; 2])],
+    pub uses: &'w [(Va, [Use; 2], [u16; 6])],
     /// Per direct call of a callee the analysis had no summary of (a member of the function's
     /// own call-graph component): the target, the argument slots of the guessed list, the slots
     /// that hold the function's own entry value of that register, and whether the text shows
@@ -212,7 +213,7 @@ pub struct Worker {
     /// The frame ranges only the function's own accesses reach (`Facts::private_frame`).
     private_frame: Vec<(i64, u32)>,
     decl: crate::typedecl::DeclScratch,
-    uses: Vec<(Va, [Use; 2], [u16; 2])>,
+    uses: Vec<(Va, [Use; 2], [u16; 6])>,
     guesses: Vec<Guess>,
     demand_sensitive: Option<u8>,
     /// The analysis ran on the current function (its `facts` describe it).
@@ -1338,7 +1339,18 @@ impl Worker {
         let interface = &self.facts.interface;
         for call in &interface.calls {
             let Some(target) = call.target else { continue };
-            self.uses.push((target, call.result_use, [call.extra_passed, call.extra_constant]));
+            self.uses.push((
+                target,
+                call.result_use,
+                [
+                    call.extra_passed,
+                    call.extra_constant,
+                    call.extra_prepared,
+                    call.extra_set_again,
+                    call.extra_forwards as u16,
+                    (call.extra_forwards >> 16) as u16,
+                ],
+            ));
             if call.callee == fd_analysis::interface::CalleeKind::Unknown && !call.tail {
                 let (mut guessed, mut forwarded, mut stack) = (0u16, 0u16, 0u8);
                 for arg in interface.call_args(call) {
