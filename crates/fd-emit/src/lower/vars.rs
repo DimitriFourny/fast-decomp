@@ -588,6 +588,28 @@ impl Lower<'_, '_> {
     /// Turns the recorded frame uses into disjoint objects: overlapping accesses form one
     /// object; an address that is only taken starts an object that reaches to the next one.
     fn layout_frame(&mut self) {
+        // Every access the tree prints through a frame address, whatever built it: a load whose
+        // address was a merge of two frame addresses when it was lowered prints, in a copy of
+        // its block, through the one address that copy receives (`return *(uint64_u
+        // *)&local_40;`), and that access is part of the object as much as the direct ones.
+        if !self.t.frame_uses.is_empty() {
+            for node in self.ast.exprs.iter() {
+                if let Expr::Load(addr) = node.expr
+                    && let Expr::FrameAddr(offset) = self.ast.expr(addr)
+                    && let Some(size) = node.ty.bytes()
+                {
+                    self.t.frame_uses.push(super::FrameUse { offset, size });
+                }
+            }
+            for node in self.ast.stmts.iter() {
+                if let Stmt::Store { addr, value } = node.stmt
+                    && let Expr::FrameAddr(offset) = self.ast.expr(addr)
+                    && let Some(size) = self.ast.ty(value).bytes()
+                {
+                    self.t.frame_uses.push(super::FrameUse { offset, size });
+                }
+            }
+        }
         let uses = &mut self.t.frame_uses;
         // Accesses and addresses inside a stack parameter print through its name (`a8`,
         // `(uint8_t *)&a8 + 1`): the parameter is its own object, of its declared width.
