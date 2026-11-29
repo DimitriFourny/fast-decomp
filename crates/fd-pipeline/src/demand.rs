@@ -188,8 +188,8 @@ fn callers(
 
 /// One virtual slot and everything that can be called through it: the implementations (the
 /// slot in the table of the class that introduces it and of every class derived from it), and
-/// per call site through the slot the calling function and what it does with the result
-/// registers.
+/// per call site through the slot whose receiver's class is known the calling function and what
+/// it does with the result registers.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SlotFamily {
     pub(crate) members: Vec<FuncId>,
@@ -209,19 +209,30 @@ pub(crate) struct SlotFamily {
 /// function's result is shown by its text (`return f(x) * 5;`, `return f(x);`), so it counts as
 /// read: the callee, were it a weak candidate, prints its value.
 ///
-/// `slots` (one answer per virtual slot): each family is a node after the functions. The uses
-/// its call sites make of the result reach every implementation, never as more than a `likely`
-/// use (a site proves nothing about one implementation), and so does the demand of a caller that
-/// returns the call's result unchanged. With `prints`, an implementation that prints its value
-/// whatever its callers do makes the others print theirs: the implementations of a slot have
-/// one return type.
+/// `slots` (one answer per virtual slot: the implementations of a slot have one return type).
+/// Measured on three MSVC games against their PDBs (INTERFACE.md section 5):
+///
+/// - a slot one of whose implementations is proven `void` (`proven_void`: it returns with
+///   what `rax` held anyway on some path) is `void` in all of them. With `agree`, the others
+///   are told so (the third result) and their demand is `Unused` unless a direct caller reads
+///   the register;
+/// - otherwise an implementation that prints its value whatever its callers do (`prints`), or a
+///   call site through the slot that computes with the result, is a `likely` use for the
+///   implementations that belong to this slot alone (a function folded into several slots says
+///   nothing about any one).
+///
+/// A site that only returns the call's result is not followed: its caller's demand says nothing
+/// about the slot (measured: 1 of 10 such implementations returns a value).
+#[allow(clippy::type_complexity)]
 pub(crate) fn compute(
     program: &Program,
     image: &Image,
     records: &[Option<&DemandRecord>],
     prints: &dyn Fn(usize) -> bool,
+    proven_void: &dyn Fn(usize) -> bool,
+    agree: bool,
     slots: &[SlotFamily],
-) -> (Vec<ResultDemands>, Vec<bool>) {
+) -> (Vec<ResultDemands>, Vec<bool>, Vec<bool>) {
     let n = program.num_functions();
     // Both fixpoints below are of monotone systems: the order of the edges changes only how many
     // passes they take, not the result.
@@ -230,33 +241,51 @@ pub(crate) fn compute(
     for level in levels.iter_mut() {
         level.resize(n + slots.len(), Use::None);
     }
+    let mut families_of = vec![0u8; n];
+    for slot in slots {
+        for member in &slot.members {
+            if let Some(count) = families_of.get_mut(member.index()) {
+                *count = count.saturating_add(1);
+            }
+        }
+    }
+    let mut slot_void = vec![false; n];
     for (family, slot) in slots.iter().enumerate() {
-        for &(caller, uses) in &slot.uses {
+        if slot.members.iter().any(|m| proven_void(m.index())) {
+            for member in &slot.members {
+                if let Some(void) = slot_void.get_mut(member.index()) {
+                    *void = agree;
+                }
+            }
+            continue;
+        }
+        for &(_, uses) in &slot.uses {
             for (class, &use_) in uses.iter().enumerate() {
-                if use_ == Use::Forwarded {
-                    edges.push((node(family), caller, class));
-                } else if use_ > Use::Forwarded {
-                    levels[class][n + family] = levels[class][n + family].max(Use::Likely);
+                if use_ == Use::Semantic {
+                    levels[class][n + family] = Use::Likely;
                 }
             }
         }
         if slot.members.iter().any(|m| prints(m.index())) {
-            levels[0][n + family] = levels[0][n + family].max(Use::Likely);
+            levels[0][n + family] = Use::Likely;
         }
-    }
-    // What reaches a family reaches its implementations (after the family's own edges: the
-    // passes below run until nothing changes).
-    for (family, slot) in slots.iter().enumerate() {
+        // What reaches a slot reaches the implementations that are its alone.
         for &member in &slot.members {
-            edges.push((member, node(family), 0));
-            edges.push((member, node(family), 1));
+            if families_of.get(member.index()) == Some(&1) {
+                edges.push((member, node(family), 0));
+                edges.push((member, node(family), 1));
+            }
         }
     }
     let mut per_class: [Vec<ResultDemand>; 2] = [Vec::new(), Vec::new()];
     for (class, level) in levels.iter_mut().enumerate() {
         if class == 0 {
             for &(callee, caller, c) in &edges {
-                if c == 0 && caller.index() < n && prints(caller.index()) && level[callee.index()] < Use::Likely {
+                if c == 0
+                    && caller.index() < n
+                    && prints(caller.index())
+                    && level[callee.index()] < Use::Likely
+                {
                     level[callee.index()] = Use::Likely;
                 }
             }
@@ -299,8 +328,16 @@ pub(crate) fn compute(
             })
             .collect();
     }
-    let demands = (0..n).map(|f| ResultDemands { int: per_class[0][f], vec: per_class[1][f] }).collect();
-    (demands, complete)
+    let demands = (0..n)
+        .map(|f| {
+            let int = match per_class[0][f] {
+                ResultDemand::Unknown if slot_void[f] => ResultDemand::Unused,
+                other => other,
+            };
+            ResultDemands { int, vec: per_class[1][f] }
+        })
+        .collect();
+    (demands, complete, slot_void)
 }
 
 /// Passed-on parameters (INTERFACE.md section 3): per function, the argument slots its summary
@@ -657,11 +694,8 @@ mod tests {
     /// making is no evidence against it, and one call that sets the slot is enough.
     #[test]
     fn code_compiled_apart_counts_more() {
-        let records = [
-            None,
-            Some(record(&[(0, [0, 0, 0, 0b0010], 0)])),
-            Some(record(&[(0, [0, 0, 0b0010, 0], 0)])),
-        ];
+        let records =
+            [None, Some(record(&[(0, [0, 0, 0, 0b0010], 0)])), Some(record(&[(0, [0, 0, 0b0010, 0], 0)]))];
         assert_eq!(passed(&three(), &records, true), [0b0010, 0, 0]);
         assert_eq!(passed(&three(), &records, false), [0, 0, 0]);
         let one = [None, Some(record(&[(0, [0b0010, 0, 0, 0], 0)])), None];

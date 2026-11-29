@@ -611,9 +611,24 @@ impl Session {
                             && all[f].is_some_and(|rec| rec.sensitive != Some(demand::UNUSED_VOIDS))
                     })
             };
-            let (demands, complete) = {
+            let (demands, complete, slot_void) = {
                 let families = crate::vcalls::slot_families(self, &all);
-                demand::compute(self.program(), self.image(), &all, &prints, &families)
+                let proven_void = |f: usize| {
+                    summaries[f].get().is_some_and(|s| {
+                        let r = s.result;
+                        r.kind == fd_analysis::interface::ResultKind::Void
+                            && r.evidence == fd_analysis::interface::Evidence::Proven
+                    })
+                };
+                demand::compute(
+                    self.program(),
+                    self.image(),
+                    &all,
+                    &prints,
+                    &proven_void,
+                    keeps_unread,
+                    &families,
+                )
             };
             let kinds = demand::kinds(n, &all);
             // The two rules feed each other (a slot a function gains inside its component is
@@ -667,6 +682,9 @@ impl Session {
                         demand::WEAK_CANDIDATE => {
                             matches!(d.int, ResultDemand::Used | ResultDemand::UsedProven)
                         }
+                        // Another implementation of the function's virtual slot is proven
+                        // `void`: nobody reading it, so is this one.
+                        0 | demand::UNUSED_VOIDS if slot_void[f] => d.int == ResultDemand::Unused,
                         demand::UNUSED_VOIDS => d.int == ResultDemand::Unused,
                         // Where the compiler drops unread results, nobody reading it is `void`.
                         0 if !keeps_unread => d.int == ResultDemand::Unused,
@@ -685,7 +703,8 @@ impl Session {
                     || calls_gained[f]
                     || !virtual_args[f].is_empty();
                 let others = others || presented_reruns[f];
-                Some((Demand { result: result.unwrap_or_default(), kinds, extra_params }, others))
+                let slot_void = slot_void[f] && result.is_some_and(|d| d.int == ResultDemand::Unused);
+                Some((Demand { result: result.unwrap_or_default(), kinds, extra_params, slot_void }, others))
             };
             let known: Vec<(FuncId, Demand)> = (0..n)
                 .filter_map(|f| match demand_of(f) {

@@ -1288,15 +1288,16 @@ fn prefix(
                 }))
     };
     // The call's target is loaded from a table that is loaded from the first integer argument.
-    let receiver = abi.int_args.first().and_then(|&reg| snapshot_value(func, inst, reg)).is_some_and(|object| {
-        let base = |v: Inst| {
-            (func.op(v) == Op::Load).then(|| func.args(v)[0]).map(|addr| {
-                if func.op(addr) == Op::Add { func.args(addr)[0] } else { addr }
-            })
-        };
-        let head = func.args(inst).len() - regs.len();
-        func.args(inst)[..head].iter().any(|&target| base(target).and_then(base) == Some(object))
-    });
+    let receiver =
+        abi.int_args.first().and_then(|&reg| snapshot_value(func, inst, reg)).is_some_and(|object| {
+            let base = |v: Inst| {
+                (func.op(v) == Op::Load)
+                    .then(|| func.args(v)[0])
+                    .map(|addr| if func.op(addr) == Op::Add { func.args(addr)[0] } else { addr })
+            };
+            let head = func.args(inst).len() - regs.len();
+            func.args(inst)[..head].iter().any(|&target| base(target).and_then(base) == Some(object))
+        });
     let full = if abi.args_share_positions {
         let n = abi.int_args.len().min(abi.vec_args.len());
         let mut last = None;

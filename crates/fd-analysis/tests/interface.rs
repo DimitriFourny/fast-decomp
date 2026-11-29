@@ -2043,10 +2043,7 @@ fn stack_arguments_prove_the_register_positions() {
     let params = &run.facts.interface.params;
     assert_eq!(params[0].evidence, Evidence::Proven);
     assert!(params[1..].iter().all(|p| p.evidence == Evidence::Likely), "{params:?}");
-    assert_eq!(
-        run.arg_regs(0),
-        [Loc::Reg(RCX), Loc::Reg(RDX), Loc::Reg(R8), Loc::Reg(R9), Loc::Stack(0x28)]
-    );
+    assert_eq!(run.arg_regs(0), [Loc::Reg(RCX), Loc::Reg(RDX), Loc::Reg(R8), Loc::Reg(R9), Loc::Stack(0x28)]);
     assert_eq!(run.facts.summary.params.present & 0b1111, 0b1111);
     // The slot is read after the call: a local variable, which proves nothing.
     let read_again = "v18:64 = load v13\n          store v0, v18";

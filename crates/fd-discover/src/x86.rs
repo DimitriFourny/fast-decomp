@@ -768,6 +768,59 @@ mod tests {
         out
     }
 
+    /// The constants the argument registers hold at the last instruction of `bytes` (a call or
+    /// a jump), after `result` was given for every earlier call.
+    fn arguments(bytes: &[u8], result: Option<u64>) -> [Option<u64>; 2] {
+        let mut cursor = X86::cursor(bytes, 0x1000);
+        let mut at = 0;
+        loop {
+            let step = cursor.step();
+            at += step.len as usize;
+            if at >= bytes.len() || step.len == 0 {
+                return [0, 1].map(|i| cursor.argument_constant(i).map(|c| c.0));
+            }
+            if let (Flow::Call(_) | Flow::CallIndirect, Some(value)) = (step.flow, result) {
+                cursor.set_result(value);
+            }
+        }
+    }
+
+    /// The arguments that decide whether `RaiseException` and `TerminateProcess` return
+    /// (DISCOVERY.md, "noreturn"): constants set by plain moves, kept across instructions
+    /// without implicit operands, forgotten at anything else.
+    #[test]
+    fn argument_constants() {
+        // mov edx, 1; mov [rsp+0x28], rdi; lea r9, [rsp+0x28]; mov ecx, 0xe06d7363;
+        // lea r8d, [rdx+3]; call [rip+0]: `_CxxThrowException`'s call of RaiseException.
+        let throw = [
+            0xba, 1, 0, 0, 0, 0x48, 0x89, 0x7c, 0x24, 0x28, 0x4c, 0x8d, 0x4c, 0x24, 0x28, 0xb9, 0x63, 0x73,
+            0x6d, 0xe0, 0x44, 0x8d, 0x42, 0x03, 0xff, 0x15, 0, 0, 0, 0,
+        ];
+        assert_eq!(arguments(&throw, None), [Some(0xe06d_7363), Some(1)]);
+        // call [rip+0] (GetCurrentProcess); mov rcx, rax; mov edx, 0xc0000417; add rsp, 0x28;
+        // jmp [rip+0]: `_invoke_watson`'s jump to TerminateProcess.
+        let watson = [
+            0xff, 0x15, 0, 0, 0, 0, 0x48, 0x8b, 0xc8, 0xba, 0x17, 0x04, 0x00, 0xc0, 0x48, 0x83, 0xc4, 0x28,
+            0x48, 0xff, 0x25, 0, 0, 0, 0,
+        ];
+        assert_eq!(arguments(&watson, Some(u64::MAX)), [Some(u64::MAX), Some(0xc000_0417)]);
+        // The same without knowing what the call returned.
+        assert_eq!(arguments(&watson, None), [None, Some(0xc000_0417)]);
+        // or rcx, -1; xor edx, edx; call rax.
+        assert_eq!(
+            arguments(&[0x48, 0x83, 0xc9, 0xff, 0x33, 0xd2, 0xff, 0xd0], None),
+            [Some(u64::MAX), Some(0)]
+        );
+        // mov edx, 1; add edx, eax; call rax: a computation is no constant.
+        assert_eq!(arguments(&[0xba, 1, 0, 0, 0, 0x03, 0xd0, 0xff, 0xd0], None), [None, None]);
+        // mov edx, 1; cdq; call rax: an instruction with implicit operands forgets everything.
+        assert_eq!(arguments(&[0xba, 1, 0, 0, 0, 0x99, 0xff, 0xd0], None), [None, None]);
+        // mov edx, 1; call rax; call rax: a call leaves nothing.
+        assert_eq!(arguments(&[0xba, 1, 0, 0, 0, 0xff, 0xd0, 0xff, 0xd0], None), [None, None]);
+        // mov dl, 1; call rax: a partial write is not followed.
+        assert_eq!(arguments(&[0xb2, 1, 0xff, 0xd0], None), [None, None]);
+    }
+
     #[test]
     fn classifies_control_flow() {
         // nop; call +0; jmp -2; jne +0; ret; int3; ud2; hlt; jmp rax; call [rip+0]; syscall;

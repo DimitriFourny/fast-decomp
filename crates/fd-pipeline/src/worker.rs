@@ -91,6 +91,9 @@ pub(crate) struct Demand {
     /// Argument slots every direct caller sets although the function only passes them on
     /// (`InterfaceContext::extra_params`).
     pub extra_params: u16,
+    /// Another implementation of the function's virtual slot is proven `void` and no caller
+    /// reads its result: a value it leaves is no result, whatever the compiler keeps.
+    pub slot_void: bool,
 }
 
 /// The IR stage `Session::ir_text` prints.
@@ -936,7 +939,7 @@ impl Worker {
                 written: Some(self.written),
                 verify: verify.is_some(),
                 result_demand: demand.result,
-                weak_unread_void: session.keeps_unread_results(),
+                weak_unread_void: session.keeps_unread_results() && !demand.slot_void,
                 extra_params: demand.extra_params,
                 virtual_args: &virtual_args,
             },
