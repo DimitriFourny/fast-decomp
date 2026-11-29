@@ -58,6 +58,8 @@ crates/
   fd-data       program-level data: read-only constants, globals, strings, cross references, vtables
   fd-names      demangling (Itanium, MSVC, Rust), C identifiers, names from PDB and DWARF, and from the
                 program's own strings (assert/log reporter calls, registration tables)
+  fd-libid      statically linked library functions recognised by their code: signatures, signature
+                files, the matcher, the signature data shipped with the tool
   fd-classes    C++ class model: hierarchy (RTTI or inferred), vtables, method ownership, structors
   fd-project    the project directory: user names, types (C with offsets) and comments as assertions
   fd-discover   function discovery, CFG recovery, jump tables, noreturn, call graph  ->  Program
@@ -76,7 +78,8 @@ Dependencies (no cycles): `fd-ir` on `fd-core`; `fd-x86` on `fd-ir` (it consumes
 `fd-structure` (its un-threading pass structures a function to decide whether a rewrite pays);
 `fd-analysis` on `fd-opt`; `fd-emit` on `fd-structure`; `fd-image` on nothing of the workspace
 (plain `u64` addresses); `fd-discover` on `fd-image` and `fd-core`; `fd-data` on `fd-image` and
-`fd-ir`; `fd-names` on `fd-data` and `fd-discover`; `fd-classes` on `fd-names`; `fd-libdata` and
+`fd-ir`; `fd-names` on `fd-data` and `fd-discover`; `fd-libid` on `fd-core`, `fd-image`, `fd-discover`
+and `fd-names`; `fd-classes` on `fd-names`; `fd-libdata` and
 `fd-project` on nothing (the pipeline hands library facts to discovery and analysis, and binds
 the project to the program); `fd-pipeline` on all of them; `fd-cli` only on `fd-pipeline`.
 
@@ -294,6 +297,11 @@ unresolved jumps, likely arguments) prints visibly.
   demangling (Itanium, MSVC, Rust), unique C identifiers, and for stripped programs the names
   their own error-reporting calls and registration tables give (`likely`)
   ([internals/NAMES.md](internals/NAMES.md)).
+- **fd-libid**: names for the runtime and standard-library functions a program links statically,
+  recognised by their code when the program is opened, after discovery. A name from a signature
+  is `likely`, ranks below debug information and symbols and above names from strings, may bring
+  the library prototype of that name, and never changes what is assumed about the function's
+  body ([internals/LIBID.md](internals/LIBID.md)).
 - **fd-classes**: the C++ class model from vtables, RTTI (Itanium and MSVC) and constructor
   and destructor code, built once before the function phase: hierarchy, virtual slots and their
   owners, structors, sizes, names of methods only vtables know
