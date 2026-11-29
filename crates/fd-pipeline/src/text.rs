@@ -202,6 +202,32 @@ fn library_lines(out: &mut String, session: &Session, id: FuncId, unnamed: bool)
     }
 }
 
+/// The `fd-libdata` prototype of a function library recognition names, and whether its C types
+/// go to the function's calls: only when it agrees with what the code proves (`summary`); the
+/// function's own parameters are always its code's.
+pub(crate) fn write_library_prototype(
+    out: &mut String,
+    session: &Session,
+    id: FuncId,
+    summary: &fd_analysis::interface::Summary,
+) {
+    if session.imports.recognised(id).is_none() {
+        return;
+    }
+    let (Some(library), Some(name)) = (session.library(), session.library_name(id)) else { return };
+    let Some(decl) = library.lookup_c_name(name.name) else { return };
+    out.push_str(" * library prototype (fd-libdata, likely): ");
+    comment(out, &library.declaration(decl).to_string());
+    match session.imports.recognised_agrees(id, summary, session.abi()) {
+        Ok(()) => out.push_str("; its C types go to the calls\n"),
+        Err(why) => {
+            out.push_str("; not used: ");
+            comment(out, &why);
+            out.push('\n');
+        }
+    }
+}
+
 /// The prototype the debug information gives: ` * debug info (pdb): int f(int a, char* s)`.
 fn debug_prototype(out: &mut String, session: &Session, id: FuncId) {
     let Some(debug) = session.debug_function(id) else { return };
