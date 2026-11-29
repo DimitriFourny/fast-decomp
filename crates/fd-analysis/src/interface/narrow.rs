@@ -203,7 +203,7 @@ pub(crate) fn narrow_tail_calls(
             .writes
             .union(summary.clobbers)
             .difference(summary.reads)
-            .difference(summary.params.lifted(abi, true));
+            .difference(summary.params.registers(abi));
         removed += retain_snapshot(func, term, |reg| reg == abi.sp || !gone.contains(reg), s);
     }
     removed

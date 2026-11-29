@@ -571,7 +571,6 @@ impl ResolverBuffers {
         program: &Program,
         abi: &AbiDesc,
         callees: Option<Callees<'_>>,
-        trailing: bool,
     ) {
         self.direct.clear();
         self.opaque.clear();
@@ -593,7 +592,7 @@ impl ResolverBuffers {
             // The positions of the callee's list it does not read (an unused parameter below a
             // read one) are lifted too: what the caller sets there is shown (INTERFACE.md,
             // "Unread positions"), and nothing sound reads it.
-            ordered_reads(abi, summary.reads.union(summary.params.lifted(abi, trailing)), &mut this.pool);
+            ordered_reads(abi, summary.reads.union(summary.params.registers(abi)), &mut this.pool);
             this.direct.push((g, start, this.pool.len() as u32 - start));
             true
         };
