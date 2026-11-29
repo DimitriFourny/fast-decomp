@@ -28,7 +28,13 @@ fn build(image: &Image, threads: usize) -> (Program, StringNames) {
     let view = fd_data::View::of(image, program.functions().map(|f| f.entry().0));
     let runs = pool.install(|| fd_data::strings::scan(&view));
     let names = pool.install(|| {
-        StringNames::build(&Input { view: &view, runs: &runs, program: &program, convention: SYSV })
+        StringNames::build(&Input {
+            view: &view,
+            runs: &runs,
+            program: &program,
+            convention: SYSV,
+            unique_min_calls: 1,
+        })
     });
     (program, names)
 }
@@ -159,7 +165,13 @@ fn win64_stack_arguments_shared_calls_and_wide_strings() {
         pool.install(|| fd_discover::discover(&image, &fd_discover::Options::default())).expect("discover");
     let view = fd_data::View::of(&image, program.functions().map(|f| f.entry().0));
     let runs = pool.install(|| fd_data::strings::scan(&view));
-    let input = Input { view: &view, runs: &runs, program: &program, convention: fd_names::strnames::WIN64 };
+    let input = Input {
+        view: &view,
+        runs: &runs,
+        program: &program,
+        convention: fd_names::strnames::WIN64,
+        unique_min_calls: 1,
+    };
     let names = pool.install(|| StringNames::build(&input));
     // (import name, file, line, function positions).
     type Roles = (Option<String>, usize, Option<usize>, Option<usize>);
@@ -225,8 +237,13 @@ fn mutants_do_not_panic() {
         };
         let view = fd_data::View::of(&image, program.functions().map(|f| f.entry().0));
         let runs = pool.install(|| fd_data::strings::scan(&view));
-        let input =
-            Input { view: &view, runs: &runs, program: &program, convention: fd_names::strnames::WIN64 };
+        let input = Input {
+            view: &view,
+            runs: &runs,
+            program: &program,
+            convention: fd_names::strnames::WIN64,
+            unique_min_calls: 1,
+        };
         let names = pool.install(|| StringNames::build(&input));
         built += 1;
         assert!(names.functions.windows(2).all(|w| w[0].function < w[1].function));

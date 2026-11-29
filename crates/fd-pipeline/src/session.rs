@@ -693,9 +693,15 @@ impl Session {
             let view = self.view();
             let statics = self.statics(&view);
             let clock = Instant::now();
-            let names = self
-                .pool
-                .install(|| crate::strnames::build(&self.image, &self.program, &view, &statics.runs));
+            let names = self.pool.install(|| {
+                crate::strnames::build(
+                    &self.image,
+                    &self.program,
+                    &view,
+                    &statics.runs,
+                    self.toolchain.compiler,
+                )
+            });
             let _ = self.strnames_time.set(clock.elapsed());
             names
         })

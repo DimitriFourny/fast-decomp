@@ -23,9 +23,11 @@ pub(crate) fn build(
     program: &Program,
     view: &fd_data::View<'_>,
     runs: &[fd_data::Run],
+    compiler: fd_image::Compiler,
 ) -> StringNames {
     let convention = if image.abi() == Abi::Win64 { WIN64 } else { SYSV };
-    StringNames::build(&Input { view, runs, program, convention })
+    let unique_min_calls = if compiler == fd_image::Compiler::Msvc { 2 } else { 1 };
+    StringNames::build(&Input { view, runs, program, convention, unique_min_calls })
 }
 
 /// The counters of the session's string names.
