@@ -403,6 +403,8 @@ fn the_export_does_not_depend_on_which_callees_are_done() {
     }
     let path = fd_testkit::cc::compile_c(include_str!("../tests/fixtures/late_callee.c"), &["-O2"])
         .expect("compile the fixture");
+    // (The other tests' injected failures are global: none runs beside this one.)
+    let _guard = PANIC_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let session = |late_callees: bool| {
         let mut session = crate::open(&path, &Options { jobs: 1, ..Options::default() }).expect("open");
         let g = session.select(crate::Selector::Name("g")).expect("g");
@@ -442,6 +444,7 @@ fn the_export_does_not_depend_on_which_callees_are_done() {
 #[test]
 fn the_corpus_export_does_not_depend_on_which_callees_are_done() {
     let dir = fd_testkit::skip_without_corpus!();
+    let _guard = PANIC_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     for name in ["bin/sqlite-gcc-O2", "bin/sqlite-pe-O2.exe", "bin/lua-gcc-O2", "small/m-pe-O2.exe"] {
         let session = |late_callees: bool| {
             let mut session =
