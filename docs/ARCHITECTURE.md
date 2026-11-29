@@ -366,7 +366,9 @@ reported by the CLI; a function whose code visibly violates one (e.g. writes MXC
   range starting at the stack pointer of the call, after the shadow space) and, on Win64, the shadow
   space; the caller does not re-read those bytes after the call before writing them. (b) The slots where
   a function saves callee-saved registers, and its stack-protector slot, are accessed only by the
-  function's own loads and stores. (c) A pointer to a frame object that escapes may reach every other
+  function's own loads and stores; they lie above the stack pointer of every call the function
+  makes (registers are saved before the frame is allocated), and a frame address that a call
+  receives in a callee-saved register (the caller's frame pointer) is not used to reach them. (c) A pointer to a frame object that escapes may reach every other
   slot of the frame except those of (b): after an escape nothing else in the frame is treated as
   private. (d) A stack pointer moved by a run-time amount moves down. [internals/STACK.md](internals/STACK.md) has the argument.
 - **P9 Stack protector.** The stack-protector check passes; its store, test and failing branch are
