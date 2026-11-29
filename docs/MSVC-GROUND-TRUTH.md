@@ -302,6 +302,13 @@ Disk: `msvc/` 479 MB, `src-msvc/` 661 MB.
 
 ## 7. Measured against the PDB
 
+> **These tables are a snapshot of 2026-11-28 (fast-decomp at `b1727a5`).** The ranked list
+> below led to fixes that are in `main` since: the signatures and call lists (results, variadic
+> functions, lost and invented arguments, stack arguments), calls proven not to return, Control
+> Flow Guard's dispatch, lost functions, library recognition and the class work. Section 8 gives
+> the independent reviews before and after, and the measures that were taken again. The tables
+> of this section have not been regenerated.
+
 What fast-decomp and Ghidra 12.2 recover from three of these executables when they are given
 **no PDB** (the case of a shipped game), against the truth in the PDB and the source. Both tools
 read the executable alone (copied without its PDB: `run.py prepare`); Ghidra's log says
@@ -774,3 +781,68 @@ python3 scripts/bench/vcall_check.py gzdoom; python3 scripts/bench/vcall_check.p
 miss, addresses and texts, call-site misses by callee with their sites and own callers) and
 `msvc-functions.tsv` (every PDB function with each tool's declaration) under `$FDBENCH_OUT/NAME/`;
 about 2 minutes and 2 GB on OpenTTD.
+
+## 8. Independent reviews of C++ functions, and what changed after section 7
+
+**Method** (the one of [BENCHMARK.md](BENCHMARK.md#independent-reviews)): a separate model
+instance per review is given, for each function, the source (and the class declaration for a
+method), the texts of the two tools under the labels A and B (the assignment changes per function,
+each tool is A in half), and the machine code. It is not told which tools they are or which one
+anyone favours; it can recognise the two styles, so the review is not blind. It lists, against
+the machine code, every statement that contradicts what the function does, and says which text
+it would rather work from. Functions are drawn by seed with `scripts/review_sample.py` among the
+program's own functions of 15 to 120 source lines that both tools printed (the "Material for
+independent reviews" paragraph of section 7); neither tool is given the PDB.
+
+**First round** (fast-decomp at `b1727a5`): 60 functions, 30 of OpenTTD, 15 of GZDoom, 15 of
+OpenRCT2. **Second round** (fast-decomp after the fixes to signatures and call lists): the 28 of
+those 60 whose fast-decomp text had changed were reviewed again by new reviewers, the other 32
+keep their first verdict; and 30 fresh functions, 10 per game, drawn with another seed.
+
+| | fast-decomp's text preferred (clearly) | Ghidra's preferred (clearly) | neither | texts with a wrong statement: fast-decomp / Ghidra |
+| --- | ---: | ---: | ---: | --- |
+| The 60, first round | 39 (20) | 15 (4) | 6 | 21 / 39 |
+| The same 60, second round | 47 | 8 | 5 | 6 / 39 |
+| 30 fresh functions, second round | 16 (9) | 10 (1) | 4 | 5 / 12 |
+
+Per game in the first round: OpenTTD 23 / 4 / 3 with wrong statements in 7 against 21 texts,
+GZDoom 9 / 5 / 1 (5 against 8), OpenRCT2 7 / 6 / 2 (9 against 10); in the second round of the
+same functions: 25 / 2 / 3, 11 / 3 / 1 and 11 / 3 / 1. Ghidra's count in the second row is the
+first round's: its texts did not change and were not counted again as a whole.
+
+**What was wrong in fast-decomp's texts in the first round**, almost all in how results,
+parameters and calls are printed: an output invented on a call for a register the callee
+preserves; a value returned by a `void` function, or `void` for a function returning its hidden
+result pointer; a variadic function read as four fixed parameters, which spread to its callers;
+parameters and arguments lost where a value only reaches an indirect call; a tail call's stack
+arguments printed as unset. **What was still wrong in the second round** (6 of the 60, 5 of the
+30): stack arguments of ordinary calls left out of the call or printed as unset, a placeholder
+where the caller sets the argument, a virtual call that loses a forwarded argument, a data table
+printed as a string literal, one function named after a helper inlined into it, one variable
+typed with one of three sibling classes, and two results. Most of these were fixed after that
+round (`__unset(` 746 / 901 / 7,391 → 22 / 122 / 46; tables read as tables; a string-derived name
+on MSVC code needs two calls; a variable of several classes takes their common base); the
+current text has not been reviewed again.
+
+**Why reviewers preferred fast-decomp's text**: complete argument lists (Ghidra's texts drop
+arguments often, `this` on virtual calls among them), the class and method named, virtual calls
+shown as slot calls, typed fields. **Why they preferred Ghidra's** where both were right: shorter
+text, variables that keep one meaning, `else if` chains, real `switch` case values, demangled
+lambda and RTTI names.
+
+**Measures taken again after the fixes** (same scripts, own functions both tools print, OpenTTD /
+GZDoom / OpenRCT2; measured on the branches that made the changes, on a machine shared with other
+jobs):
+
+| | Section 7 (`b1727a5`) | After |
+| --- | --- | --- |
+| void or value right | 76.5 / 82.4 / 69.6 % | 94.5 / 91.8 / 96.4 % (Ghidra: 96 / 98 / 99 %) |
+| call sites with the prototype's argument count | 97 / 89 / 92 % | 98.3 / 98.2 / 98.0 % (Ghidra: 81 / 89 / 91 %) |
+| call sites with too few / too many arguments | 3,195 / 1,627 / 2,381 and 1,153 / 6,028 / 7,881 | 2,438 / 1,005 / 2,301 and 95 / 237 / 203 |
+| own functions lost | 88 / 45 / 24 | 5 / 8 / 6 |
+| runtime functions named by their code, right | 0 | 1,154 / 1,231 / 848 with the shipped signatures (201 / 484 / 604 with the program's own build left out); Ghidra: 733 / 1,253 / 171 |
+
+**Limits.** One reviewer model per review and a different instance each time; small samples;
+three programs, one of which (OpenTTD) fast-decomp was developed against; the fresh sample is
+the fairer one and is closer (16 against 10) than the paired one; where the two tools disagree
+about a call's unused trailing argument, reviewers did not agree on what counts as wrong.

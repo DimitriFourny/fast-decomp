@@ -4,7 +4,7 @@ each DLL from Microsoft's public symbol server. Data only: nothing downloaded is
 usage: python3 -I fetch_dlls.py OUTDIR PKG=VERSION ...    (PKG: vc14_runtime or ucrt)
 """
 import io, json, os, subprocess, sys, tarfile, urllib.request, zipfile
-sys.path.insert(0, "/home/debian/fd-work/agents/libid/scripts")
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "scripts"))
 import msvcpe  # noqa: E402
 
 UA = {"User-Agent": "Microsoft-Symbol-Server/10.0.0.0"}

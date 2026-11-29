@@ -339,8 +339,7 @@ them with an `fd-libdata` prototype; 1,808 functions get a `library candidates` 
 is the same for `--jobs 6` and `--jobs 2`.
 
 **Cost** (`bench --jobs 6`, interleaved runs of `main` (3f73f8f) and this branch on the VM loaded
-by other jobs at 10 to 11: the times are noisy and the coordinator's measurement on a quiet
-machine decides): OpenTTD process CPU 18.97-19.25 s against 18.94-19.36 s, wall 8.8-9.9 s
+by other jobs at 10 to 11: the times are noisy; a measurement on a quiet machine decides): OpenTTD process CPU 18.97-19.25 s against 18.94-19.36 s, wall 8.8-9.9 s
 against 9.8-10.3 s, peak RSS 376-394 against 388-398 MB; recognition itself takes 70-85 ms of
 wall time at open in `libsig match` (signatures 52-60 ms on 6 threads, 150 ms on one; files 3-5
 ms; matching 14-18 ms). Godot (mingw: no file of its family, nothing read or computed): CPU

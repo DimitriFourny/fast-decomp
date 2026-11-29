@@ -220,8 +220,9 @@ How this is tested (on random inputs, which finds differences but proves nothing
   and run against the IR (integer, float and 128-bit lane operations, memory; not the 256-bit
   AVX values, whose helpers are not defined).
 - `fast-decomp selfcheck BIN` runs the per-function checks on every function of a binary. On
-  the 23 x86-64 binaries of the test corpus (651,911 functions, from SQLite, Lua and zlib built by
-  gcc, clang and mingw to OpenTTD, the Godot editor, node, zig and bun), 4 random states each,
+  the 29 x86-64 binaries of the test corpus (862,105 functions, from SQLite, Lua and zlib built by
+  gcc, clang and mingw to OpenTTD, the Godot editor, node, zig and bun, and six MSVC programs
+  without their PDBs), 4 random states each,
   it reports no failure and no internal error ([STATUS.md](docs/STATUS.md#validity), measured on
   the machine below).
 
@@ -295,11 +296,18 @@ MCP client configuration and an agent loop.
   of a large engine (Godot: 13,014 of 53,637); the others print as `VCALL(p, slot)`.
 - Heavily optimised code keeps `goto`s where structuring cannot express the control flow, and
   code that several exits share is written once behind a label rather than copied into each
-  (Godot: 224,055 `goto`s for 137,813 functions; more than Ghidra prints on Lua and OpenTTD).
+  (Godot: 224,034 `goto`s for 137,813 functions; more than Ghidra prints on Lua and OpenTTD).
 - The output is pseudocode, not source that recompiles: declarations of callees and globals are
   missing in places.
-- The test corpus holds one MSVC-built game (OpenTTD) and one MSVC tool (ninja); MSVC output is
-  less tested than gcc's and mingw's.
+- Classes without virtual methods are not recovered as classes: their functions are only grouped
+  by the structure they share (`structs.tsv`), and most are in no group.
+- Statically linked library code is named only for the runtime builds fast-decomp has signatures
+  for (Microsoft's C and C++ runtimes of four toolset versions); for another build few functions
+  get a name, and `fast-decomp libsig build` makes signatures from any program that has a PDB.
+- C++ built with MSVC is measured against the PDBs and sources of six programs
+  ([MSVC-GROUND-TRUTH.md](docs/MSVC-GROUND-TRUTH.md)); independent reviewers still found wrong
+  statements there in 6 of 60 functions (in Ghidra's text: 39), mostly about call arguments,
+  before the latest fixes to those.
 - Heuristics (names from strings, inferred class hierarchies, results, pointer kinds) are marked
   `likely` and can be wrong.
 
@@ -324,7 +332,8 @@ Ghidra's in 4, neither in 5; on 20 fresh functions, fast-decomp's in 15 and Ghid
 22 wrong statements in Ghidra's text and none in fast-decomp's ([small samples, one
 reviewer each](docs/BENCHMARK.md#independent-reviews)). Ghidra is ahead elsewhere: fewer tokens, fewer
 lines and `goto`s on some inputs, fewer values for `void` functions, library functions named by
-their bytes, many architectures. Not measured: readability judged by people.
+their bytes for more toolsets (fast-decomp has signatures for four MSVC versions), many
+architectures. Not measured: readability judged by people.
 
 ## Relation to open-decomp
 
