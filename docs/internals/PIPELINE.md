@@ -60,8 +60,9 @@ After discovery, opening recognises statically linked library functions by their
 finds the signature files that apply (none for another family: nothing is computed), signs the
 functions of the lengths they have and matches them (`Session::libsig`, `library_name`). The
 name table takes the names after the debug information's (source `library`), the call facts
-the prototypes `fd-libdata` declares for them (`ImportSpecs::own_prototypes`, their `noreturn`
-dropped; the type stage gets their C types at direct calls).
+the prototypes `fd-libdata` declares for them (`ImportSpecs::recognised`): never the function's
+own prototype; their C types go to the type stage at its direct calls when they agree with the
+function's summary (`recognised_agrees`).
 
 Opening also gathers, once, what the analysis is told about the image (`context.rs`,
 `fd_analysis::Context`): the stack-protector canary sources (System V: `fs:0x28`; PE: the load

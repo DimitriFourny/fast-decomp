@@ -19,7 +19,7 @@ let m = fd_libid::matcher::run(&[&file], &[true], &[&file], &program, &sigs, &kn
 m.named(id); m.candidates(id);                                            // Named { file, entry, evidence }
 ```
 
-Status: `likely`. A recognised name is a name and a prototype, nothing else: the function's body
+Status: `likely`. A recognised name is a name and C types for its calls, nothing else: the function's body
 is analysed as any other, whether it returns comes from its code (never from the prototype of
 the name), and every check of `likely` facts applies ([validity](../guide/validity.md)).
 
@@ -42,11 +42,19 @@ gets the library name, source `library`, trusted below debug information and abo
 `code; its calls not checked`. A function the files describe with several names (and no
 look-alike of a program's own code) lists them when there are at most four:
 ` * library candidates (likely; the code of each): _Dtest, _dtest`. When `fd-libdata` declares a
-C function of the name (`memset`, `strlen`, `qsort`), the function gets that prototype as its own
-(`likely`, as for a symbol named like a library function: INTERFACE.md section 3), with
-`noreturn` dropped, and a direct call of it gets the prototype's C types in the type stage, as a
-call of the import would: the statically linked `memset` prints `void *memset(void *Dst,
-uint32_t Val, uint64_t Size)` and its callers pass it a pointer, an integer and a size. Names of
+C function of the name (`memset`, `strlen`, `qsort`), the header shows that prototype, and its
+C types go to the type stage at every direct call of the function, as a call of the import's
+would get them, but only when it agrees with the code: it is not variadic, has no stack
+parameter, and its parameter registers are those of the function's own parameter list (with
+the ones the list hands on unread, "at least these"): ` * library prototype (fd-libdata,
+likely): void *memset(void *Dst, int Val, size_t Size); its C types go to the calls`, else `;
+not used: its code reads r9 as parameters, which the prototype does not declare` (or `a stack
+parameter`, `variadic`, `the prototype declares rdx, which its code does not read`). The
+prototype is never the function's own: its parameters, their number and evidence, its result
+and whether it returns stay what its code proves. (Applied as the function's own prototype, as
+for a symbol named like a library function, it made the parameters name evidence; a function
+that only hands its argument on to a recognised `free` then lost that parameter, and on
+GZDoom the 1,368 calls of such an `operator delete` printed no argument: section 8.) Names of
 C++ functions (decorated, `?_Xlength_error@std@@YAXPEBD@Z`) are demangled like any other and
 spelled as identifiers by the name table's rules (`std___Xlength_error`).
 
@@ -289,15 +297,46 @@ name. On GZDoom Ghidra's database has the program's library build and fast-decom
 leave-one-out has only the DLLs' and other builds' files: its C runtime, whose UCRT build no
 other input has, is where the difference is (85 against 675 crt functions right).
 
-**Effect on the text** (OpenTTD 14.1, `big/openttd-msvc.exe`, no PDB; the shipped files, its own
-runtime data among them; `export --single-file` without recognition (`main`) and with it, the
-call sites of the recognised functions that have a prototype, counted against the prototype's
-parameter count): 1,161 functions named, 225 of them with a prototype (`memset`, `strchr`,
-`memmove`, `qsort`, ...); 14,673 call sites of those in 7,243 functions. Arguments printed:
-before (as `sub_<hex>`) exact 14,418, too few 82, too many 173; after exact 14,549, too few 46,
-too many 78. The arguments are `/* likely */` where the prototype gave them (2,599 lines): the
-prototype is name evidence. 1,808 functions get a `library candidates` line. The export grows by
-1.4 MB (166.4 MB against 164.9 MB, +0.9 %). The text is the same for `--jobs 6` and `--jobs 2`.
+**Effect on the text.** Call sites against the PDB's prototypes (every direct call printed
+whose callee has a PDB prototype, not variadic, not folded; exact / too few / too many
+arguments; string literals left out), each input exported without its PDB, recognition off
+(`--no-libsig`) and on (`measure6.py` of the scratch measurements, on `scripts/bench/
+msvc_measure.py`'s definitions). Before the fix of section 1 (the prototype as the function's
+own) and after it:
+
+| Input | off: all calls | on, before | on, after | calls of recognised functions: off / on before / on after |
+| --- | --- | --- | --- | --- |
+| OpenTTD | 179,301 / 3,116 / 1,365 | 179,293 / 3,123 / 1,366 | = off | 20,972 / 243 / 23; 21,008 / 207 / 23; = off |
+| OpenRCT2 | 119,562 / 2,532 / 8,073 | 119,373 / 2,717 / 8,077 | = off | 7,941 / 195 / 92; 7,789 / 346 / 93; = off |
+| GZDoom | 70,118 / 1,466 / 6,112 | 67,603 / 3,981 / 6,112 | = off | 8,308 / 246 / 128; 8,344 / 210 / 128; = off |
+| SumatraPDF | 62,252 / 2,185 / 7,361 | 62,856 / 1,581 / 7,361 | = off | 6,418 / 700 / 6; 7,046 / 72 / 6; = off |
+| obs64 | 27,690 / 2,871 / 7,134 | = off | = off | 521 / 30 / 0, all three |
+| obs-browser-page | 10,092 / 266 / 90 | 10,213 / 145 / 90 | = off | 1,659 / 159 / 5; 1,781 / 37 / 5; = off |
+
+Recognition now changes no call's argument count on any input. Before, GZDoom lost 2,515 exact
+calls (1,368 of them the `operator delete` thunk to `free`, whose argument had become name
+evidence), OpenRCT2 185 and OpenTTD 7, while SumatraPDF and obs-browser-page gained 604 and 121
+(a prototype that completed an "at least these" list: a gain that would need the interface
+stage to take a prototype only where it adds to what the code proves, not done here). The
+prototypes against the PDB's (the recognised functions with an `fd-libdata` prototype):
+
+| Input | used: agrees with the PDB / differs / no PDB prototype | not used (agrees / differs) | not used because |
+| --- | --- | --- | --- |
+| OpenTTD | 189 / 0 / 16 | 20 / 0 | a stack parameter 18, the code reads r8 1, declares rcx unread 1 |
+| OpenRCT2 | 149 / 0 / 24 | 23 / 0 | a stack parameter 17, the code reads rdx 3, r9 2, r8 1 |
+| GZDoom | 150 / 0 / 19 | 18 / 1 | a stack parameter 14, the code reads r8 3, variadic 1, stack arguments 1 |
+| SumatraPDF | 134 / 0 / 20 | 12 / 2 | a stack parameter 12, variadic 2 |
+| obs64 | 2 / 0 / 0 | – | – |
+| obs-browser-page | 68 / 0 / 6 | 6 / 0 | a stack parameter 6 |
+
+("Agrees": the same number of argument positions; `_clearfp`, which the PDB records as
+`(...)`, a C function defined without a prototype, counts as its `(void)`. "No PDB prototype":
+assembly objects, `memset`, `memcpy`, whose procedure records have none.) No used prototype
+disagrees with the PDB, so no name is refused a prototype beyond the rule.
+
+OpenTTD 14.1 (`big/openttd-msvc.exe`, no PDB, the shipped files): 1,161 functions named, 225 of
+them with an `fd-libdata` prototype; 1,808 functions get a `library candidates` line. The text
+is the same for `--jobs 6` and `--jobs 2`.
 
 **Cost** (`bench --jobs 6`, interleaved runs of `main` (3f73f8f) and this branch on the VM loaded
 by other jobs at 10 to 11: the times are noisy and the coordinator's measurement on a quiet

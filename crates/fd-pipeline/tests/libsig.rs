@@ -23,6 +23,9 @@ NOINLINE int lib_twice(const int *a, int n) { return lib_sum(a, n) * 2 + lib_cou
 NOINLINE unsigned lib_mix_a(unsigned x) { x ^= x >> 13; x *= 0x5bd1e995u; x ^= x >> 15; return x * 7 + 3; }
 NOINLINE unsigned lib_mix_b(unsigned x) { x ^= x >> 13; x *= 0x5bd1e995u; x ^= x >> 15; return x * 7 + 3; }
 NOINLINE int lib_one(void) { return 1; }
+#include <stddef.h>
+/* Hidden: an executable's own `strnlen` would otherwise be in its dynamic symbols, a name. */
+__attribute__((visibility("hidden"))) NOINLINE size_t strnlen(const char *s, size_t n) { size_t k = 0; while (k < n && s[k]) k += 1 + (lib_weights[s[k] & 7] > 9); return k; }
 "#;
 
 const MAIN_A: &str = r#"
@@ -31,6 +34,7 @@ int main(int argc, char **argv) {
     int a[4] = {argc, 2, 3, 4};
     printf("%d %d %ld %d %u %u %d\n", lib_sum(a, 4), lib_count(argv[0], '/'), lib_hash(argv[0]),
            lib_twice(a, argc), lib_mix_a(argc), lib_mix_b(argc + 1), lib_one());
+    printf("%zu\n", strnlen(argv[0], argc + 8));
     return 0;
 }
 "#;
@@ -40,10 +44,13 @@ const MAIN_B: &str = r#"
 #include <stdio.h>
 __attribute__((noinline)) int own_scale(int x, int y) { return x * y + (x >> 2) - (y << 3); }
 __attribute__((noinline)) int own_loop(const char *s) { int n = 0; for (; *s; s++) n += *s % 7; return n; }
+/* Hands its arguments on to a recognised function: its parameters stay what its code proves. */
+__attribute__((noinline)) size_t own_len(const char *s, size_t n) { return strnlen(s, n); }
 int main(int argc, char **argv) {
     int a[3] = {argc, 5, 6};
     printf("%d %d %d %ld %d %u %u %d\n", own_scale(argc, 3), own_loop(argv[0]), lib_twice(a, 3),
            lib_hash("x"), lib_count("aaa", 'a') + lib_sum(a, 2), lib_mix_a(1), lib_mix_b(2), lib_one());
+    printf("%zu\n", own_len(argv[0], argc + 3));
     return 0;
 }
 "#;
@@ -108,7 +115,7 @@ fn build_merge_match() {
         "a test",
     )
     .expect("build");
-    assert_eq!(stats.library_functions, 7, "{stats:?}");
+    assert_eq!(stats.library_functions, 8, "{stats:?}");
     let bytes = built.write();
     let one = SigFile::parse(std::borrow::Cow::Owned(bytes.clone())).expect("parse");
     assert_eq!(one.meta.family, "gnu");
@@ -131,7 +138,7 @@ fn build_merge_match() {
     }
     named.sort();
     // The two look-alikes and the tiny function get no name; the caller is named by its calls.
-    assert_eq!(named, vec!["lib_count", "lib_hash", "lib_sum", "lib_twice"], "{named:?}");
+    assert_eq!(named, vec!["lib_count", "lib_hash", "lib_sum", "lib_twice", "strnlen"], "{named:?}");
     let r = sb.libsig().expect("recognition ran");
     let twice =
         sb.functions().find(|f| r.name(f.id).is_some_and(|n| n.name == "lib_twice")).expect("lib_twice");
@@ -160,6 +167,28 @@ fn build_merge_match() {
         .collect();
     assert_eq!(texts[0], texts[1]);
     assert!(!texts[0].contains("library signature"));
+
+    // A recognised name's prototype is no fact about its parameters: `strnlen`'s own list is its
+    // code's, and a function that hands it its arguments keeps both of its parameters.
+    let mut w = sb.new_worker();
+    let id = sb.select(Selector::Name("strnlen")).expect("strnlen");
+    let text = sb.decompile_one(id, &mut w, &Default::default()).text.to_string();
+    assert!(text.contains(" * library prototype (fd-libdata, likely): size_t strnlen("), "{text}");
+    assert!(text.contains("; its C types go to the calls"), "{text}");
+    let signature = |s: &Session, entry| {
+        let id = s.select(Selector::Address(entry)).expect("select");
+        let mut w = s.new_worker();
+        let t = s.decompile_one(id, &mut w, &Default::default()).text.to_string();
+        t.lines().find(|l| l.starts_with(" *   signature:")).unwrap_or_default().replace("strnlen", "")
+    };
+    let callers: Vec<_> =
+        sb.program().callers(id).iter().map(|e| sb.program().function(e.function()).entry()).collect();
+    assert!(!callers.is_empty());
+    for entry in callers {
+        let (on, off) = (signature(&sb, entry), signature(&s_off, entry));
+        assert_eq!(on, off);
+        assert!(!on.is_empty());
+    }
     let _ = std::fs::remove_dir_all(&work);
 }
 
