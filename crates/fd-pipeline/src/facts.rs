@@ -357,7 +357,7 @@ impl FactBuffers {
                             Loc::Stack(off) => ParamLoc::Stack(off),
                         };
                         let position = (self.args.len() - starts[0]) as u32;
-                        self.unset.push(UnsetArg { position, loc });
+                        self.unset.push(UnsetArg { position, loc, noarg: arg.unread, slot: arg.slot });
                     }
                 }
                 if let (true, Some(store)) = (arg.store_removable, arg.store) {
@@ -365,6 +365,9 @@ impl FactBuffers {
                 }
                 if let (Loc::Reg(reg), 8 | 16 | 32 | 64) = (arg.loc, arg.bits) {
                     self.narrow.push((reg, arg.bits));
+                } else if let (Loc::Reg(reg), true) = (arg.loc, arg.unread) {
+                    // A position the callee does not read: none of its bits.
+                    self.narrow.push((reg, 0));
                 }
                 if let (Loc::Reg(reg), 8 | 16) = (arg.loc, arg.likely_bits) {
                     self.narrow_likely.push((reg, arg.likely_bits));

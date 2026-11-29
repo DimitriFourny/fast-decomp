@@ -766,9 +766,10 @@ impl Printer<'_> {
             Expr::Load(addr) => self.load(addr, bits, Want::Z, ctx),
             Expr::Undef(site) => {
                 // An argument the analysis did not find written.
-                if let Some(loc) = ast.undefs.get(site as usize).and_then(|undef| undef.unset) {
+                if let Some((loc, noarg)) = ast.undefs.get(site as usize).and_then(|undef| undef.unset) {
                     match loc {
-                        // A register position the callee does not read: no argument is there.
+                        // A position the callee does not read: no argument is there.
+                        _ if noarg => return self.out.push_str("__noarg"),
                         crate::ParamLoc::Reg(_) => return self.out.push_str("__noarg"),
                         crate::ParamLoc::Stack(offset) => {
                             self.out.push_str("__unset(");

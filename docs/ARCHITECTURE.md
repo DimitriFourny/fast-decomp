@@ -364,7 +364,9 @@ reported by the CLI; a function whose code visibly violates one (e.g. writes MXC
   preserve the faults of unused loads.
 - **P8 Frame ownership.** (a) A callee reads and writes only its own stack arguments (one contiguous
   range starting at the stack pointer of the call, after the shadow space) and, on Win64, the shadow
-  space; the caller does not re-read those bytes after the call before writing them. (b) The slots where
+  space; the caller does not re-read those bytes after the call before writing them; and between
+  the stores that prepare a call's stack arguments and the call, nothing the program computes writes
+  those argument positions (a store through another pointer in between does not change them). (b) The slots where
   a function saves callee-saved registers, and its stack-protector slot, are accessed only by the
   function's own loads and stores; they lie above the stack pointer of every call the function
   makes (registers are saved before the frame is allocated), and a frame address that a call

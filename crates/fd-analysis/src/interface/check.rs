@@ -66,6 +66,11 @@ pub fn check_summary(
                     }
                     continue;
                 }
+                // A register's own entry value at a position of the callee's list it does not
+                // read (lifted for the text): no read (`interface::unread_entry`).
+                if slot == Some(data.reg()) && super::unread_entry(ctx.callees, abi, func, inst, data.reg()) {
+                    continue;
+                }
                 // An exit passing a register's own entry value on is the preservation question.
                 if matches!(op, Op::Return | Op::TailCall) && slot == Some(data.reg()) {
                     continue;

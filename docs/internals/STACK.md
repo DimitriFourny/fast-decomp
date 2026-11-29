@@ -88,7 +88,10 @@ ARCHITECTURE.md):
   (a) *Arguments.* A callee reads and writes only its stack arguments, which occupy one contiguous range
   starting at the stack pointer of the call plus the shadow space, and (Win64) the shadow space itself;
   the caller does not read any of those bytes after the call (directly, or by passing them to another
-  callee) before writing them again.
+  callee) before writing them again. Between the stores that prepare a call's stack arguments and the
+  call, nothing but the caller's stores addressed from the stack pointer writes those positions: the
+  outgoing area is the compiler's, no object of the program lies there, so a pointer the program
+  computes (a field of `this`, an element of a local array) does not reach it (section 5).
   (b) *Compiler slots.* The slots where the function saves the entry value of a callee-saved register,
   and its stack-protector slot, are accessed by nothing but the function's own loads and stores: no
   pointer to a frame object, a dynamic allocation or an argument area reaches them, and a callee does not
@@ -256,16 +259,52 @@ says the probe preserves `rax`; until then `rax` after the call is a `calldef` a
 ## 5. Call-site stack facts
 
 For each `Call`: `s(X)` (`CallFrame::sp`, when exact), `L(X)` (`area_end`) and the *prepared stack
-argument* candidates: walking back from the call in its block until another call or unknown effect (when
-the function has an escape, also until a store through a pointer that is not a frame address), the
-latest store to each position `s(X) + shadow + 8k`, `k = 0, 1, …`, below `L(X)`, of at most 8 bytes, in
-ABI slot order, stopping at the first position without one. These stores stay in the IR (they are
-observable by the rule of section 3). The interface stage decides which are arguments.
+argument* candidates, per position `s(X) + shadow + 8k` below `L(X)` (`k` < 16): the store that
+reaches the call there (`reaching_stores`, reaching definitions over the outgoing area). A backward
+walk from the call over every path ends, on each path, at the first of:
+
+- a store that writes the position exactly (at most 8 bytes from its first byte): that store;
+- a store that covers part of it (an 8-byte slot written as two halves, a 16-byte vector store
+  over two positions): no candidate;
+- a call or unknown effect: no candidate (P8(a): a callee writes its own argument area, which
+  may include the position);
+- the entry: no candidate.
+
+The position has a candidate when every path ends at the same store, which then dominates the
+call (the store may be in an earlier block: `f(..., c ? a : b)` stores nothing in the call's
+block when both arms store the same value earlier). Different stores on different paths give
+none (the value is a merge the IR has no instruction for). Stores through any other address
+(a pointer that is no frame address, a frame address whose offset is not provable) do not end the
+walk (P8(a)): MSVC schedules `this->field = 0` between the argument stores and the call. A walk
+looks at 64 blocks at most; it is made only for positions some store of the function writes. The
+candidates are recorded in position order with gaps (a position the callee does not read needs no
+store); `StackArg::only_argument` says the slot is never loaded and no escaping frame address
+points into it, so the store would be dead if it were no argument. A slot live after the call
+(read again) is above `L(X)`: by P8(a) no argument of it.
+
+A call whose stack pointer is no frame offset (after `alloca`: `sub rsp, rax`) has relative
+positions (`CallFrame::relative`): the offsets `shadow + 8k` from the value of its stack pointer,
+written by stores addressed from that same value (`[v + 0x20]`); the stores stay in the text there.
+
+These stores stay in the IR (they are observable by the rule of section 3). The interface stage
+decides which are arguments.
+
+Measured (positions a printed call needed and did not find, by reason, from the three MSVC
+games' whole exports, OpenTTD / GZDoom / OpenRCT2): before this walk `__unset(` printed 746 /
+901 / 7,391 times; the walk past stores through other pointers and into earlier blocks took that
+to 526 / 598 / 6,044; positions the callee lists but does not read (`ParamShape::stack_unread`,
+printed `__noarg`, INTERFACE.md) to 498 / 581 / 4,329; relative positions to 433 / 518 / 4,101.
+What remains: different stores on different paths (231 / 191 / 411 positions), a tail call's
+position the jumping function neither writes nor reads (its own incoming argument, handed on
+unchanged: 3,319 of OpenRCT2's, the track-painting functions that adjust a register and jump;
+INTERFACE.md section 8), positions the callee reads that the caller never writes, a store that
+covers part of the position (25 on GZDoom), and calls of import thunks that jump with their
+caller's stack arguments (139 on OpenTTD).
 
 For each `TailCall` made at the entry stack pointer (`FrameInfo::tail_calls`): the callee's stack
 arguments are the function's own incoming argument slots (`entry_sp + return_address_bytes + shadow +
-8k`), so the record is that of a call made one return address higher, and its candidates are every
-such slot stored in the jump's block, gaps allowed: a slot the function did not write still holds its
+8k`), so the record is that of a call made one return address higher, and its candidates are found
+by the same walk: a slot the function did not write still holds its
 own incoming argument, which the interface stage prints from the slot's entry load
 (`sub_140972250(v10, v11, a3, a4, v6, v7); return;` for MSVC's stores into `[rsp+0x28]` and
 `[rsp+0x30]` before `jmp`; until this record the text printed the stores and then

@@ -296,8 +296,9 @@ pub struct UndefSite {
     /// The register of an `undef.clobber`: the value it holds after a call or unknown effect
     /// that clobbers it.
     pub reg: RegId,
-    /// A call argument the analysis did not find written: where it is passed.
-    pub unset: Option<crate::ParamLoc>,
+    /// A call argument the analysis did not find written: where it is passed, and whether the
+    /// callee does not read it (`__noarg`).
+    pub unset: Option<(crate::ParamLoc, bool)>,
 }
 
 /// Kinds of the jumps to a label (`Ast::label_kinds`), or-ed together.
