@@ -216,12 +216,12 @@ from Microsoft's symbol server). Provenance, and what the owner must decide:
 | File | Bytes | Library entries / own-code entries / names | From |
 | --- | ---: | --- | --- |
 | `msvc-vc-14.29.libsig` | 520,137 | 4,102 / 476 / 3,661 | GZDoom 4.7.1's runtime objects (cl 19.29.30034); conda-forge `vc14_runtime` 14.29.30139's DLLs (whose objects are 19.29.30034 too) |
-| `msvc-vc-14.38.libsig` | 666,639 | 5,145 / 1,403 / 4,666 | OpenTTD 14.1's (19.38.33030); `vc14_runtime` 14.38.33135's DLLs (19.38.33030) |
-| `msvc-vc-14.44.libsig` | 510,244 | 3,937 / 367 / 3,649 | SumatraPDF 3.6.1's, OBS 33.0.3's two programs' (19.44.35207); `vc14_runtime` 14.44.35211's DLLs (19.44.35207) |
-| `msvc-vc-14.50.libsig` | 461,885 | 3,573 / 573 / 3,324 | OpenRCT2 0.5.7's (19.50.35721); `vc14_runtime` 14.51.36247's DLLs (19.50.35721) |
+| `msvc-vc-14.38.libsig` | 665,485 | 5,115 / 1,403 / 4,667 | OpenTTD 14.1's (19.38.33030); `vc14_runtime` 14.38.33135's DLLs (19.38.33030) |
+| `msvc-vc-14.44.libsig` | 510,164 | 3,935 / 367 / 3,649 | SumatraPDF 3.6.1's, OBS 33.0.3's two programs' (19.44.35207); `vc14_runtime` 14.44.35211's DLLs (19.44.35207) |
+| `msvc-vc-14.50.libsig` | 461,725 | 3,570 / 572 / 3,324 | OpenRCT2 0.5.7's (19.50.35721); `vc14_runtime` 14.51.36247's DLLs (19.50.35721) |
 | `msvc-ucrt-19.13.26213.libsig` | 79,681 | 822 / 198 / 818 | GZDoom's UCRT objects |
-| `msvc-ucrt-19.30.30795.libsig` | 502,661 | 3,520 / 935 / 3,494 | OpenTTD's |
-| `msvc-ucrt-19.38.33145.libsig` | 121,968 | 1,138 / 599 / 1,094 | OpenRCT2's, SumatraPDF's, `obs-browser-page.exe`'s |
+| `msvc-ucrt-19.30.30795.libsig` | 502,701 | 3,520 / 936 / 3,494 | OpenTTD's |
+| `msvc-ucrt-19.38.33145.libsig` | 122,008 | 1,138 / 600 / 1,094 | OpenRCT2's, SumatraPDF's, `obs-browser-page.exe`'s |
 
 2.86 MB in all (the executable grows by as much). The DLLs' objects were compiled by the same
 build as the static libraries' of the same release (the PDBs' `S_COMPILE3` say so), which is why
