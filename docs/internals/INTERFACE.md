@@ -106,6 +106,17 @@ and functions; `main` 3f73f8f → this change):
 | OpenRCT2 0.5.7 | 3,315 (632) | 17 (7) | the same routines |
 | OpenTTD 14.1 | 1,681 (551) | 14 (9) | the same routines |
 
+After the proof of calls that do not return (DISCOVERY.md, "noreturn"; `main` 82765db → the
+branch): OpenTTD 1,681 (551 functions) → 14 (9), GZDoom 7,048 (897) → 34 (17), OpenRCT2 3,315
+(632) → 2 (1). OpenRCT2's fifteen others were calls of functions whose last block follows a call
+that does not return (the block after `call _invoke_watson` or a `throw` helper ran on into a
+`ret` without the epilogue). OpenTTD's fourteen, traced: nine come from the C runtime's
+`update_thread_multibyte_data_internal` (`0x140a8eb98`) and its callers, whose path through
+`call abort` reaches a bare `ret` (`abort` is not proven: DISCOVERY.md), five from
+`sub_1409c5700`, a function with a jump table whose cases discovery made functions of their
+own (found by `UnwindHint`, "stack not proven balanced"). GZDoom's are the assembly math
+routines of the table above, and one function after a call of `abort`.
+
 A function with no returning exit gets the ABI's defaults (a vacuous "preserves everything"
 would be a claim about paths the graph may lack: exception landing pads).
 
@@ -366,6 +377,37 @@ callers).
 | unknown (indirect, own cycle, no prototype) | open-decomp's prepared prefix: argument slots in order, a slot counts when prepared, the list ends at the last prepared one that holds no part of the call itself (below), unprepared slots inside it are passed-on parameters, and one holding what a call left there (its `undef.clobber`) passes nothing (`Arg::value` `None`, printed `__noarg`: premise P1); stack arguments only after a full register prefix; a passed-on parameter of the function (`extra_params`) still in its register counts as prepared. A computation a leftover merge leaves out of the list is the text's check to catch (EMIT.md section 9: the list is taken back to the argument registers; clang's `selectCheckOnClausesExpr`, a loop counter merged into `r9` before `sqlite3ErrorMsg`) | likely |
 | a virtual call whose static class is known (`InterfaceContext::virtual_args`, the second pass) | the receiver and every parameter some implementation of the slot has (Win64: one register per position, the integer one where implementations disagree), then the integer registers the call sets for its callee (`caller_sets`), in order and without a gap: an argument no implementation reads (`xor edx, edx; call [rax+0x38]` for `Close(0)`, whose `data` no `Close` uses, printed `vf7(this)` until this rule) | likely |
 | own cycle, the callee's summary known (`CalleeFacts::presented`) | the guessed list above stays the call's arguments (`CallArgs::args`); the text shows the callee's parameters (`CallArgs::shown`), below | likely, `open` |
+
+**Lost parameters and arguments on MSVC code** (measured; the rules are the four paragraphs
+that follow, the passed-on parameters above, and the virtual call's row of the table). Call
+sites of own functions against the PDB prototypes (`scripts/bench/msvc_measure.py`: printed
+argument count against the prototype's positions; exact / too few / too many), `main` 82765db →
+the first session's branch (the variadic rule) → this change:
+
+| | OpenTTD 14.1 | GZDoom 4.7.1 | OpenRCT2 0.5.7 |
+| --- | --- | --- | --- |
+| `main` | 148,565 / 2,733 / 1,155 | 60,683 / 1,458 / 6,030 | 113,195 / 2,384 / 7,885 |
+| before these rules | 149,117 / 3,028 / 311 | 66,050 / 1,452 / 657 | 120,157 / 2,676 / 636 |
+| now | 147,118 / 2,659 / 317 (98.0 %) | 66,196 / 1,089 / 645 (97.4 %) | 120,319 / 2,381 / 653 (97.5 %) |
+| parameter positions exact / more / fewer, now | 19,245 / 132 / 2,539 | 7,836 / 179 / 1,382 | 8,314 / 142 / 739 |
+
+(OpenTTD has 2,400 sites fewer in all: calls in code after a call that does not return, no
+longer printed.) The parts, on the three games in turn (too few, too many; each added to the
+ones before): the passed-on rule with moved entry values 2,922 / 314, 3,925 / 669, 2,851 / 645
+from 3,028 / 312, 3,937 / 665, 2,861 / 640 (with recognition on, before `main`'s repair of it);
+values set again 2,899 / 314, 3,897 / 669, 2,815 / 644; values the caller made as no evidence
+against 2,785 / 314, 3,576 / 649, 2,527 / 641; the stack-argument, tail-call and virtual-call
+rules and one call being enough 2,747 / 318, 3,537 / 653, 2,484 / 656.
+
+On gcc and clang code the wider passed-on rule is wrong, which is why it follows the compiler
+family: on `sqlite-gcc-O2` it took the exact parameter counts from 1,350 to 1,338 (too many 15
+→ 28) and the call sites of the stripped build from 31 to 69 with too many arguments; values
+set again alone 1,350 → 1,340; a moved entry value counting as set took `sqlite-gcc-O0` from
+2,550 to 2,544 (unoptimised code moves every parameter through the argument registers). With
+the family's rule the six ELF builds of section 7 are unchanged in parameter counts and results,
+and the stripped builds lose no argument (`scripts/callsites.py --compare`: `sqlite-gcc-O2`
+9,042 / 53 / 31 → 9,046 / 49 / 31, `lua-gcc-O2` 3,240 / 8 / 6 unchanged, 0 arguments lost by
+position).
 
 *Stack arguments prove the register positions* (Win64, `prefix`): the fifth argument of a call
 lies on the stack, so a call of unknown code that prepares a stack argument passes all four
@@ -658,6 +700,12 @@ the slot whose function stores or tests the result, or passes it as a proven arg
 is not followed (of the implementations such sites reach, 1 in 10 returns a value). Rule 1 applies to MSVC code only (`agree`); on gcc and clang code the
 functions it would change print their value by the family's rule and no truth was measured.
 Only the sites whose receiver's class the first pass knows are attached to a slot.
+
+With the slot rule and the family's rule, `main` 82765db → now (own functions both tools
+print; void or value right, a value printed for `void`, `void` printed for a value): OpenTTD
+16,771 of 21,915 (76.5 %), 4,275, 869 → 20,786 of 21,916 (94.8 %), 524, 606; GZDoom 7,739 of
+9,396 (82.4 %), 1,300, 357 → 8,656 of 9,397 (92.1 %), 419, 322; OpenRCT2 6,399 of 9,195
+(69.6 %), 2,236, 560 → 8,885 (96.6 %), 252, 58.
 
 What remains wrong on the games: `void` functions that leave a value with no other use in `rax`
 (a shift count folded into its instruction, a loop's last value: 55 / 40 / 88 functions in the
