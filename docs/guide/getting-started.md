@@ -134,7 +134,7 @@ fast-decomp export demo --out demo-decomp
 
 <!-- output: fast-decomp export demo --out demo-decomp -->
 ```
-fast-decomp: 20 functions in ... s (... functions/s), 21765 bytes written, peak RSS ... MB; 0 internal errors, 0 verify failures, 0 size cut-offs, 0 with likely facts withdrawn
+fast-decomp: 20 functions in ... s (... functions/s), 21754 bytes written, peak RSS ... MB; 0 internal errors, 0 verify failures, 0 size cut-offs, 0 with likely facts withdrawn
 ```
 
 The directory holds one file per function, `functions/<bucket>/<address>_<name>.c` (a bucket

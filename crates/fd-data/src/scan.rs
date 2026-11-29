@@ -195,6 +195,18 @@ impl Walker<'_, '_> {
                     self.value(arg, RefKinds::ARG);
                 }
             }
+            // The base of an address computed with an index scaled past one byte is a table of
+            // wider elements (`(i << 5) + table`), whatever reads the elements later.
+            Op::Add if self.known.is_none() && func.inst(inst).lane().is_scalar() => {
+                for (base, index) in [(args[0], args[1]), (args[1], args[0])] {
+                    let kind = if self.scaled(index) {
+                        RefKinds::ADDRESS.union(RefKinds::INDEXED)
+                    } else {
+                        RefKinds::ADDRESS
+                    };
+                    self.value(base, kind);
+                }
+            }
             _ => {
                 for &arg in args {
                     self.value(arg, RefKinds::ADDRESS);
@@ -207,6 +219,26 @@ impl Walker<'_, '_> {
                     self.value(arg, RefKinds::ADDRESS);
                 }
             }
+        }
+    }
+
+    /// `value` is an index scaled by a constant above one: `x << k` (`k >= 1`) or `x * k` (`k >=
+    /// 2`), extended or not.
+    fn scaled(&self, value: Inst) -> bool {
+        let func = self.func;
+        let mut value = value;
+        if matches!(func.op(value), Op::ZExt | Op::SExt) {
+            value = func.args(value)[0];
+        }
+        let args = func.args(value);
+        match func.op(value) {
+            Op::Shl => func.const_u64(args[1]).is_some_and(|k| k >= 1) && func.const_u64(args[0]).is_none(),
+            Op::Mul => {
+                let k = func.const_u64(args[1]).or_else(|| func.const_u64(args[0]));
+                k.is_some_and(|k| k >= 2)
+                    && !(func.const_u64(args[0]).is_some() && func.const_u64(args[1]).is_some())
+            }
+            _ => false,
         }
     }
 
@@ -354,6 +386,15 @@ mod tests {
                 (0x1188, "read|addr|indexed".into(), 1)
             ]
         );
+    }
+
+    #[test]
+    fn a_base_with_a_scaled_index_is_indexed() {
+        // `(i << 5) + 0x1400`: a table of 32-byte elements; `i + 0x1500`: no stride.
+        let body = "v0:64 = entryreg r1 | v1:8 = const 5 | v2:64 = shl v0, v1 | v3:64 = const 0x1400 ; @0x10 | \
+                    v4:64 = add v2, v3 | v5:64 = const 0x1500 ; @0x10 | v6:64 = add v0, v5 | \
+                    v7:64 = add v4, v6 | return [r0=v7]";
+        assert_eq!(uses(body), vec![(0x1400, "addr|indexed".into(), 0), (0x1500, "addr".into(), 0)]);
     }
 
     #[test]

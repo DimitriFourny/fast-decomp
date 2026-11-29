@@ -76,6 +76,13 @@ pub struct ParamShape {
     /// Argument slots the summary reads that the list leaves out (passed on unchanged to code
     /// without a summary): the list is "at least these" (`Interface::params_extra`).
     pub extra: u16,
+    /// Present integer slots (2 bits at `2k`, the code of [`INT_READ_WIDTHS`]; 0: all): how many
+    /// low bits of the parameter the presented list uses (`Param::bits`). Presentation, like the
+    /// list: unlike `Summary::read_widths` it does not count what a call without a summary may
+    /// read of a register passed on to it. See [`likely_read_bits`].
+    pub int_widths: u32,
+    /// Present slots whose entry value the function does not use (a position before a used one).
+    pub unused: u16,
 }
 
 impl ParamShape {
@@ -252,6 +259,35 @@ pub(crate) fn width_code(mask: u128, vector: bool) -> u32 {
         9..=16 => 2,
         17..=32 => 1,
         _ => 0,
+    }
+}
+
+/// How many low bits of the integer argument register `reg` the callee of a call likely reads,
+/// when that is fewer than its sound width (`Arg::bits` is 0) says: the callee's presented
+/// parameter there (`ParamShape::int_widths`: its body uses no more, whatever an unknown callee
+/// it passes the register on to may read), or, for a callee nothing is known about and for a
+/// parameter its body does not use (a position before a stack parameter, passed on), `prepared`,
+/// the width the call site wrote of the register (MSVC's `mov r9b, 1` before a call whose
+/// parameter is a `bool`). Presentation only: the argument prints as the low part of its value
+/// on a call whose list is itself a decision (likely, or "at least these"), which the
+/// likely-facts check takes back.
+pub fn likely_read_bits(abi: &AbiDesc, callee: &Callee, reg: RegId, prepared: Option<u16>) -> Option<u16> {
+    let k = abi.int_args.iter().position(|&r| r == reg)?;
+    match callee {
+        Callee::Summary(s, _) if s.known => {
+            if s.params.present & (1 << k) == 0 {
+                return None;
+            }
+            if s.params.unused & (1 << k) != 0 {
+                return prepared.filter(|&b| matches!(b, 8 | 16));
+            }
+            // 8 or 16 bits: a 32-bit write zero-extends, so only a byte or a word written leaves
+            // other bits of the register in the argument.
+            let bits = INT_READ_WIDTHS[((s.params.int_widths >> (2 * k)) & 3) as usize];
+            matches!(bits, 8 | 16).then_some(bits)
+        }
+        Callee::Unknown => prepared.filter(|&b| matches!(b, 8 | 16)),
+        _ => None,
     }
 }
 
@@ -446,6 +482,9 @@ pub struct Arg {
     /// How many low bits of the register the callee may read ([`Summary::read_bits`]); 0 when
     /// nothing narrower than the register is proven, and for stack arguments.
     pub bits: u16,
+    /// When `bits` is 0: how many it likely reads ([`likely_read_bits`]); 0 when nothing
+    /// narrower is likely either.
+    pub likely_bits: u16,
 }
 
 /// What the callee of a call is, for the presentation.

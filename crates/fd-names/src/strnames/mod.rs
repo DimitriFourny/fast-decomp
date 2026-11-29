@@ -15,7 +15,7 @@
 //!    can tell it (every such fact is `likely`).
 //!
 //! ```ignore
-//! let names = StringNames::build(&Input { view: &view, runs: &statics.runs, program, convention: WIN64 });
+//! let names = StringNames::build(&Input { view: &view, runs: &statics.runs, program, convention: WIN64, unique_min_calls: 2 });
 //! for r in &names.reporters { /* callee, roles, statistics */ }
 //! if let Some(f) = names.of(id) { /* f.files, f.name() */ }
 //! ```
@@ -43,6 +43,12 @@ pub struct Input<'a> {
     pub runs: &'a [Run],
     pub program: &'a Program,
     pub convention: Convention,
+    /// The reporter calls a function's one name needs to name it ([`Rule::Unique`]): 1, or 2
+    /// for Microsoft's compiler, whose inlining (link-time code generation) puts a helper's one
+    /// reporter call into its caller often enough to name that caller wrongly (OpenRCT2: 112
+    /// right of 167 names from one call, 91 of 92 from two or more; on gcc's Lua and SQLite two
+    /// calls would halve the names at the same precision: NAMES.md section 5).
+    pub unique_min_calls: u32,
 }
 
 /// Counters of a build.
@@ -90,7 +96,7 @@ impl StringNames {
         let mut texts = roles::Texts::new(input.view, input.runs);
         texts.read_all(&sites);
         let reporters = roles::find(input.program, &sites, &mut texts);
-        let functions = rules::facts(&reporters, &sites, &mut texts);
+        let functions = rules::facts(&reporters, &sites, &mut texts, input.unique_min_calls);
         let mut registrations = tables::find(input.view);
         registrations.sort_by_key(|r| (r.function, r.table));
         let stats = Stats {

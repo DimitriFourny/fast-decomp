@@ -32,9 +32,10 @@ use fd_emit::{
 use crate::classtypes::ClassTypes;
 use fd_ir::{Inst, RegId};
 
-/// Per call: the call, its ranges in `args`, `results`, `unset`, `stores` and `narrow`, likely,
+/// Per call: the call, its ranges in `args`, `results`, `unset`, `stores`, `narrow` and
+/// `narrow_likely`, likely,
 /// and what it is as a virtual call.
-type CallRanges = (Inst, [(u32, u32); 5], [bool; 2], Option<VcallFact>, Option<u32>);
+type CallRanges = (Inst, [(u32, u32); 6], [bool; 2], Option<VcallFact>, Option<u32>);
 
 /// Per structure: its name's range in `names`, its fields' range in `fields`, its class, and
 /// the spelling of a pointer to it when it is no structure (a project's `const char *`).
@@ -90,6 +91,7 @@ pub(crate) struct FactBuffers {
     unset: Vec<UnsetArg>,
     stores: Vec<Inst>,
     narrow: Vec<(RegId, u16)>,
+    narrow_likely: Vec<(RegId, u16)>,
     variadic: bool,
     /// The parameter list's status: its evidence, the argument registers the summary reads that
     /// it leaves out, and where they go (`Interface::params_extra_why`).
@@ -325,12 +327,19 @@ impl FactBuffers {
         self.unset.clear();
         self.stores.clear();
         self.narrow.clear();
+        self.narrow_likely.clear();
         self.calls.clear();
         let first_reg = abi.int_args.first().copied();
         for call in &interface.calls {
             let args = interface.shown_args(call);
-            let starts =
-                [self.args.len(), self.results.len(), self.unset.len(), self.stores.len(), self.narrow.len()];
+            let starts = [
+                self.args.len(),
+                self.results.len(),
+                self.unset.len(),
+                self.stores.len(),
+                self.narrow.len(),
+                self.narrow_likely.len(),
+            ];
             // A virtual call passes its receiver (the analysis found the object in the first
             // argument register): when the prepared-register guess left it out (it holds the
             // caller's own parameter, passed on), it is the first argument.
@@ -357,13 +366,22 @@ impl FactBuffers {
                 if let (Loc::Reg(reg), 8 | 16 | 32 | 64) = (arg.loc, arg.bits) {
                     self.narrow.push((reg, arg.bits));
                 }
+                if let (Loc::Reg(reg), 8 | 16) = (arg.loc, arg.likely_bits) {
+                    self.narrow_likely.push((reg, arg.likely_bits));
+                }
             }
             self.results.extend(call.results.iter().flatten());
             // (A presented call keeps the mark of the guessed list it replaces: the text is the
             // same whether the callee's summary was known when the function was analysed.)
             let likely = call.evidence == Evidence::Likely || call.callee == CalleeKind::Unknown;
-            let ends =
-                [self.args.len(), self.results.len(), self.unset.len(), self.stores.len(), self.narrow.len()];
+            let ends = [
+                self.args.len(),
+                self.results.len(),
+                self.unset.len(),
+                self.stores.len(),
+                self.narrow.len(),
+                self.narrow_likely.len(),
+            ];
             let ranges = core::array::from_fn(|k| (starts[k] as u32, (ends[k] - starts[k]) as u32));
             let vcall = self.vcalls.binary_search_by_key(&call.call, |v| v.0).ok().map(|i| self.vcalls[i].1);
             // A method or structor of a class: its first argument is its object.
@@ -818,7 +836,8 @@ impl FactBuffers {
             let remap =
                 |value: Inst| map.iter().find(|&&(old, _)| old == value).map_or(value, |&(_, new)| new);
             for c in 0..self.calls.len() {
-                let (call, [args, results, unset, stores, narrow], likely, vcall, this_cast) = self.calls[c];
+                let (call, [args, results, unset, stores, narrow, narrow_likely], likely, vcall, this_cast) =
+                    self.calls[c];
                 let Some(&(_, copy)) = map.iter().find(|&&(old, _)| old == call) else { continue };
                 let copied_range = |list: &mut Vec<Inst>, (from, n): (u32, u32)| {
                     let begin = list.len() as u32;
@@ -830,7 +849,13 @@ impl FactBuffers {
                 };
                 let args = copied_range(&mut self.args, args);
                 let stores = copied_range(&mut self.stores, stores);
-                self.calls.push((copy, [args, results, unset, stores, narrow], likely, vcall, this_cast));
+                self.calls.push((
+                    copy,
+                    [args, results, unset, stores, narrow, narrow_likely],
+                    likely,
+                    vcall,
+                    this_cast,
+                ));
             }
         }
     }
@@ -908,7 +933,14 @@ impl FactBuffers {
         fn range<T>(list: &[T], (start, len): (u32, u32)) -> &[T] {
             list.get(start as usize..(start + len) as usize).unwrap_or(&[])
         }
-        for &(call, [args, results, unset, stores, narrow], [likely, open], vcall, this_cast) in &self.calls {
+        for &(
+            call,
+            [args, results, unset, stores, narrow, narrow_likely],
+            [likely, open],
+            vcall,
+            this_cast,
+        ) in &self.calls
+        {
             calls.push(CallFact {
                 call,
                 args: range(&self.args, args),
@@ -918,6 +950,7 @@ impl FactBuffers {
                 unset: range(&self.unset, unset),
                 removable_stores: range(&self.stores, stores),
                 narrow: range(&self.narrow, narrow),
+                narrow_likely: range(&self.narrow_likely, narrow_likely),
                 vcall,
                 this_cast,
             });

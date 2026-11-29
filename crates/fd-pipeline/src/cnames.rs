@@ -376,19 +376,22 @@ impl fd_emit::Names for EmitNames<'_> {
             return None;
         }
         let view = self.data.view;
-        if let Some(text) = self.data.statics.string_literal(view, va.0) {
-            return Some(text);
-        }
-        // A shorter string that this function uses as an address (`fd_data::scan`'s evidence).
-        if self.uses.binary_search_by_key(&va.0, |u| u.va).is_err() {
-            return None;
-        }
-        match fd_data::index::string_at(view, va.0) {
-            Some((len, fd_data::Encoding::Utf8)) if fd_data::index::read_only_data(view, va.0) => {
-                view.bytes_from(va.0).get(..len as usize)
+        let text = match self.data.statics.string_literal(view, va.0) {
+            Some(text) => text,
+            // A shorter string that this function uses as an address (`fd_data::scan`'s evidence).
+            None => {
+                if self.uses.binary_search_by_key(&va.0, |u| u.va).is_err() {
+                    return None;
+                }
+                match fd_data::index::string_at(view, va.0) {
+                    Some((len, fd_data::Encoding::Utf8)) if fd_data::index::read_only_data(view, va.0) => {
+                        view.bytes_from(va.0).get(..len as usize)?
+                    }
+                    _ => return None,
+                }
             }
-            _ => None,
-        }
+        };
+        (!fd_data::index::used_as_table(self.uses, va.0, text.len(), fd_data::Encoding::Utf8)).then_some(text)
     }
 
     /// The target of a thunk that is a plain `jmp` (DISCOVERY.md, *Roles*).
@@ -408,7 +411,15 @@ impl fd_emit::Names for EmitNames<'_> {
         }
         let view = self.data.view;
         match fd_data::index::string_at(view, va.0) {
-            Some((len, fd_data::Encoding::Utf16)) if fd_data::index::read_only_data(view, va.0) => {
+            Some((len, fd_data::Encoding::Utf16))
+                if fd_data::index::read_only_data(view, va.0)
+                    && !fd_data::index::used_as_table(
+                        self.uses,
+                        va.0,
+                        len as usize,
+                        fd_data::Encoding::Utf16,
+                    ) =>
+            {
                 view.bytes_from(va.0).get(..len as usize)
             }
             _ => None,

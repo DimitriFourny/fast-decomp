@@ -225,7 +225,9 @@ impl RandomFacts {
                 open: false,
                 unset: &[],
                 removable_stores: &[],
-                narrow: &c.narrow,
+                // A likely list's narrowings are likely too (`CallFact::narrow_likely`).
+                narrow: if c.likely { &[] } else { &c.narrow },
+                narrow_likely: if c.likely { &c.narrow } else { &[] },
                 vcall: None,
                 this_cast: None,
             })
