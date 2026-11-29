@@ -10,7 +10,7 @@ use std::marker::PhantomData;
 use fd_core::DiagCode;
 
 use crate::code::{NONE, PagedBits};
-use crate::ctx::Ctx;
+use crate::ctx::{ByArgument, Ctx};
 use crate::data::{Block, Call, Diag, FuncData, IMPORT_TAG, Kind, MAX_BLOCK_LEN, TableRec, flag, unresolved};
 use crate::depth::Depths;
 use crate::isa::{
@@ -105,6 +105,10 @@ pub(crate) struct Explorer<'c, 'a, I: Isa> {
     refs: Vec<u32>,
     blocked: Vec<u32>,
     import_jumps: Vec<(u32, u32)>,
+    /// Calls and jumps through an import slot that do not return because of an argument
+    /// (`ByArgument`): `(the instruction the argument's constant comes from, the call or jump,
+    /// whether it is a jump)`.
+    argument_cuts: Vec<(u32, u32, bool)>,
     /// `(instruction, effect)` for the instructions that move the stack pointer or set the
     /// frame register, in decoding order.
     stack_ops: Vec<(u32, StackOp)>,
@@ -158,6 +162,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
             refs: Vec::new(),
             blocked: Vec::new(),
             import_jumps: Vec::new(),
+            argument_cuts: Vec::new(),
             stack_ops: Vec::new(),
             depths: Depths::default(),
             diags: Vec::new(),
@@ -276,6 +281,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
         self.refs.clear();
         self.blocked.clear();
         self.import_jumps.clear();
+        self.argument_cuts.clear();
         self.stack_ops.clear();
         self.diags.clear();
         self.insns = 0;
@@ -470,8 +476,12 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
                         None => pointer().unwrap_or(NONE),
                     };
                     self.calls.push(Call { va: ip, target: callee });
+                    let by_argument = import.and_then(|import| ends_by_argument(cursor, ctx, import));
+                    if let Some(set) = by_argument {
+                        self.argument_cuts.push((set, ip, false));
+                    }
                     let noreturn = match import {
-                        Some(import) => ctx.imports.is_noreturn(import),
+                        Some(import) => by_argument.is_some() || ctx.imports.is_noreturn(import),
                         None => callee != NONE && ctx.noreturn.contains(&callee),
                     };
                     if noreturn {
@@ -489,6 +499,9 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
                         .or_else(|| cursor.register_slot().filter(|&s| ctx.is_guard_slot(s)));
                     ip = next;
                     if let Some(import) = slot.and_then(|slot| ctx.imports.by_slot(slot)) {
+                        if let Some(set) = ends_by_argument(cursor, ctx, import) {
+                            self.argument_cuts.push((set, last, true));
+                        }
                         self.import_jumps.push((last, import));
                         break (Kind::TailCall, IMPORT_TAG | import);
                     }
@@ -1265,6 +1278,7 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
             refs: std::mem::take(&mut self.refs),
             blocked: std::mem::take(&mut self.blocked),
             import_jumps: std::mem::take(&mut self.import_jumps),
+            noreturn_tails: Vec::new(),
             diags: Vec::new(),
             insns: self.insns,
             unresolved_table_like: 0,
@@ -1281,6 +1295,20 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
         data.blocked.sort_unstable();
         data.blocked.dedup();
         data.import_jumps.sort_unstable();
+        // An argument's constant holds at its call only while nothing joins the code between
+        // the two: both lie in one block. Otherwise the cut stands as a heuristic one (a call
+        // taken not to return), never as a proof.
+        for (set, site, jump) in std::mem::take(&mut self.argument_cuts) {
+            let block = self.blocks.iter().find(|b| b.start <= site && site < b.end());
+            if block.is_some_and(|b| b.start <= set) {
+                if jump {
+                    data.noreturn_tails.push(site);
+                }
+            } else if !jump {
+                self.diag(DiagCode::Heuristic, site, CALL_CUT);
+            }
+        }
+        data.noreturn_tails.sort_unstable();
         if self.tables_off {
             data.flags |= flag::TABLES_OFF;
             self.diag(
@@ -1331,6 +1359,24 @@ impl<'c, 'a, I: Isa> Explorer<'c, 'a, I> {
 }
 
 /// The diagnostic of a call that [`Explorer::cut_impossible_fall_ins`] took not to return.
+/// For the call or jump through an import slot just decoded: when an argument makes it one
+/// that does not return (`ByArgument`), the address of the instruction that argument's
+/// constant comes from. Also tells the cursor what `GetCurrentProcess` returns.
+fn ends_by_argument<C: Cursor>(cursor: &mut C, ctx: &Ctx<'_>, import: u32) -> Option<u32> {
+    let (_, set) = match ctx.imports.by_argument(import) {
+        ByArgument::None => return None,
+        ByArgument::GetCurrentProcess => {
+            cursor.set_result(u64::MAX);
+            return None;
+        }
+        ByArgument::RaiseException => cursor.argument_constant(1).filter(|&(flags, _)| flags & 1 != 0)?,
+        ByArgument::TerminateProcess => {
+            cursor.argument_constant(0).filter(|&(handle, _)| handle == u64::MAX)?
+        }
+    };
+    ctx.space.rva(set)
+}
+
 pub(crate) const CALL_CUT: &str =
     "call taken not to return: after it the code runs into another function with a frame on the stack";
 

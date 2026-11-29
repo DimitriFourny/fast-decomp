@@ -209,6 +209,9 @@ pub(crate) struct FuncData {
     pub blocked: Vec<u32>,
     /// `(jump instruction, import)` for jumps through an import slot.
     pub import_jumps: Vec<(u32, u32)>,
+    /// Jumps through an import slot that do not return because of an argument
+    /// (`TerminateProcess` of the current process). Sorted.
+    pub noreturn_tails: Vec<u32>,
     pub diags: Vec<Diag>,
     /// Instructions decoded for the final graph.
     pub insns: u32,

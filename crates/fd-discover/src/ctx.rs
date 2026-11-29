@@ -14,12 +14,44 @@ pub(crate) struct ImportIndex {
     pub stubs: Vec<(u32, u32)>,
     /// Per import: the caller's predicate says it never returns.
     pub noreturn: Vec<bool>,
+    /// Per import: a system function whose argument decides whether a call of it returns.
+    pub by_argument: Vec<ByArgument>,
+}
+
+/// Windows functions that do not return for some argument (DISCOVERY.md, "noreturn").
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ByArgument {
+    None,
+    /// `RaiseException(code, flags, ..)`: with `EXCEPTION_NONCONTINUABLE` (bit 0 of the second
+    /// argument) control never comes back to the call.
+    RaiseException,
+    /// `TerminateProcess(process, code)`: with the pseudo handle of the current process, -1.
+    TerminateProcess,
+    /// `GetCurrentProcess()`: returns that pseudo handle.
+    GetCurrentProcess,
+}
+
+impl ByArgument {
+    fn of(name: &str, library: Option<&str>) -> ByArgument {
+        let system = library.is_none_or(|l| {
+            let l = l.to_ascii_lowercase();
+            l.starts_with("kernel32") || l.starts_with("kernelbase") || l.starts_with("api-ms-win-core-")
+        });
+        match name {
+            _ if !system => ByArgument::None,
+            "RaiseException" => ByArgument::RaiseException,
+            "TerminateProcess" => ByArgument::TerminateProcess,
+            "GetCurrentProcess" => ByArgument::GetCurrentProcess,
+            _ => ByArgument::None,
+        }
+    }
 }
 
 impl ImportIndex {
     pub fn new(image: &Image, space: &CodeSpace<'_>, noreturn: &dyn Fn(&str, Option<&str>) -> bool) -> Self {
         let mut slots = Vec::with_capacity(image.imports().len());
         let mut flags = Vec::with_capacity(image.imports().len());
+        let mut by_argument = Vec::with_capacity(image.imports().len());
         for (index, import) in image.imports().enumerate() {
             // A copied data object is not a pointer to code.
             if !import.data_copy {
@@ -27,10 +59,11 @@ impl ImportIndex {
             }
             let library = (!import.library.is_empty()).then_some(import.library);
             flags.push(!import.name.is_empty() && noreturn(import.name, library));
+            by_argument.push(ByArgument::of(import.name, library));
         }
         slots.sort_unstable();
         slots.dedup_by_key(|s| s.0);
-        let mut index = ImportIndex { slots, stubs: Vec::new(), noreturn: flags };
+        let mut index = ImportIndex { slots, stubs: Vec::new(), noreturn: flags, by_argument };
         let mut stubs: Vec<(u32, u32)> = image
             .import_stubs()
             .filter_map(|(stub, import)| Some((space.code_rva(stub)?, index.by_slot(import.slot)?)))
@@ -48,6 +81,10 @@ impl ImportIndex {
 
     pub fn is_noreturn(&self, import: u32) -> bool {
         self.noreturn.get(import as usize).copied().unwrap_or(false)
+    }
+
+    pub fn by_argument(&self, import: u32) -> ByArgument {
+        self.by_argument.get(import as usize).copied().unwrap_or(ByArgument::None)
     }
 
     pub fn is_empty(&self) -> bool {

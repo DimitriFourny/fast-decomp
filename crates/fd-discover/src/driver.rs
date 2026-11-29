@@ -1341,7 +1341,13 @@ fn may_return(func: &Func, ctx: &Ctx<'_>) -> bool {
             Kind::TailCall | Kind::FallInto => {
                 let ends = match block.payload {
                     NONE => false,
-                    tagged if tagged & IMPORT_TAG != 0 => ctx.imports.is_noreturn(tagged & !IMPORT_TAG),
+                    tagged if tagged & IMPORT_TAG != 0 => {
+                        ctx.imports.is_noreturn(tagged & !IMPORT_TAG)
+                            || data
+                                .noreturn_tails
+                                .iter()
+                                .any(|&jump| block.start <= jump && jump < block.end())
+                    }
                     target => never(target),
                 };
                 if !ends {
