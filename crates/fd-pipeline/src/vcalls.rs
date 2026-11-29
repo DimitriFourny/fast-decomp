@@ -109,6 +109,53 @@ pub(crate) fn build_index(session: &Session, lists: &[OnceLock<Box<[VcallSite]>>
     counts
 }
 
+/// The virtual slots that have a call site in the program, each with its implementations and
+/// its sites' uses of the result (`demand::SlotFamily`; INTERFACE.md section 5, "One answer per
+/// virtual slot"). A site through class `C` belongs to the slot of the class that introduces
+/// it: the last class up `C`'s primary chain whose table at the site's offset has the slot. A
+/// function folded into the tables of several slots is a member of each.
+pub(crate) fn slot_families(
+    session: &Session,
+    records: &[Option<&crate::demand::DemandRecord>],
+) -> Vec<crate::demand::SlotFamily> {
+    use fd_discover::FuncId;
+    let Some(index) = session.vcalls.get() else { return Vec::new() };
+    let classes = session.class_index();
+    let types = session.class_types();
+    let descendants = Descendants::new(classes, types);
+    let program = session.program();
+    let has = |c: ClassId, offset: i64, slot: u32| {
+        classes.table(c, offset).is_some_and(|t| classes.slots(t).len() > slot as usize)
+    };
+    let root = |class: u32, offset: i64, slot: u32| {
+        let mut at = ClassId(class);
+        for _ in 0..64 {
+            match types.primary_base(at) {
+                Some(base) if has(base, offset, slot) => at = base,
+                _ => break,
+            }
+        }
+        at
+    };
+    let mut ids: rustc_hash::FxHashMap<(u32, i64, u32), usize> = Default::default();
+    let mut families: Vec<crate::demand::SlotFamily> = Vec::new();
+    let mut found = Vec::new();
+    for s in index.sites() {
+        let Some(class) = s.class() else { continue };
+        let Some(record) = records.get(s.function as usize).copied().flatten() else { continue };
+        let Ok(at) = record.vcall_uses.binary_search_by_key(&s.site, |u| u.0) else { continue };
+        let key = (root(class, s.offset, s.slot).0, s.offset, s.slot);
+        let family = *ids.entry(key).or_insert_with(|| {
+            descendants.implementations(classes, ClassId(key.0), key.1, key.2, &mut found);
+            let members = found.iter().filter_map(|&f| program.function_at(Va(f))).collect();
+            families.push(crate::demand::SlotFamily { members, uses: Vec::new() });
+            families.len() - 1
+        });
+        families[family].uses.push((FuncId::from_u32(s.function), record.vcall_uses[at].1));
+    }
+    families
+}
+
 /// Compares each site's printed argument registers with the union of its implementations'
 /// parameters (their summaries, all known after the bottom-up pass), counts what reprocessing
 /// the functions that differ costs, and lists those sites (function, site, the union) in `out`.

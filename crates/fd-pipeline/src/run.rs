@@ -520,6 +520,7 @@ impl Session {
                     self.program(),
                     output.uses,
                     output.guesses,
+                    output.vcall_uses,
                     output.addresses,
                     output.demand_sensitive,
                     kinds,
@@ -610,7 +611,10 @@ impl Session {
                             && all[f].is_some_and(|rec| rec.sensitive != Some(demand::UNUSED_VOIDS))
                     })
             };
-            let (demands, complete) = demand::compute(self.program(), self.image(), &all, &prints);
+            let (demands, complete) = {
+                let families = crate::vcalls::slot_families(self, &all);
+                demand::compute(self.program(), self.image(), &all, &prints, &families)
+            };
             let kinds = demand::kinds(n, &all);
             // The two rules feed each other (a slot a function gains inside its component is
             // one its callers outside may pass their own parameter into): to a fixpoint.

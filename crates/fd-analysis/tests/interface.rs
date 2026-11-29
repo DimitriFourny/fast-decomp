@@ -1825,3 +1825,408 @@ fn a_guessed_list_does_not_end_at_the_calls_own_operands() {
     let args = run.facts.interface.call_args(run.call(1));
     assert_eq!(args[1].value, None, "what the first call left in rsi");
 }
+
+// ---------------------------------------------------------------------------------------------
+// The interface on MSVC's shapes (Win64): results nobody reads, lost parameters and arguments.
+
+/// Analyses `body` on Win64 with a context `adjust` changed; no checks (the cases above have
+/// them).
+fn win64_with(body: &str, callees: &Callees, adjust: impl FnOnce(&mut InterfaceContext)) -> Run {
+    let mut work = function(body);
+    let mut facts = Facts::default();
+    let mut scratch = AnalysisScratch::new();
+    let strings = TestStrings;
+    let mut ctx = context(&WIN64, callees, None, &strings);
+    adjust(&mut ctx.interface);
+    analyze(&mut work, &WIN64, &ctx, &mut facts, &mut scratch);
+    if let Some(problem) = facts.interface.check.take() {
+        panic!("summary check: {problem}\n{}", canonical(&work));
+    }
+    Run { after: canonical(&work), facts, func: work }
+}
+
+/// `f(x); return;` and `return f(x);` are the same code. Where the compiler keeps a result
+/// nobody reads (`weak_unread_void`: MSVC), a callee's result left in `rax` is a weak candidate:
+/// `void` unless a caller reads the register, and then only `likely`. Where it does not (gcc and
+/// clang, on either ABI), the value is printed unless every caller is known and none reads it.
+#[test]
+fn a_weak_candidate_follows_the_compilers_rule_for_unread_results() {
+    let body = "
+        b0:
+          v0:64 = entryreg rcx
+          v1:64 = entryreg rsp
+          v2:64 = const 0xffffffffffffffd8
+          v3:64 = add v1, v2
+          v4:64 = const 0x2000
+          v5 = call v4 direct=0x2000 [rcx=v0, rsp=v3] -> {rax} clobbers {rcx, rdx, r8, r9, r10, r11, zf}
+          v6:64 = calldef v5, rax
+          v7:64 = const 8
+          v8:64 = add v1, v7
+          return [rax=v6, rsp=v8]
+        ";
+    let callees = Callees::default();
+    let decide = |keeps: bool, int: ResultDemand| {
+        let run = win64_with(body, &callees, |ctx| {
+            ctx.weak_unread_void = keeps;
+            ctx.result_demand = ResultDemands { int, vec: ResultDemand::Unknown };
+        });
+        let result = &run.facts.interface.result;
+        (result.shape.kind, result.shape.evidence, result.candidate.is_some(), run.facts.summary.result.kind)
+    };
+    // MSVC: void with a candidate; the callers' summaries still see the value it may be.
+    let void = (ResultKind::Void, Evidence::Likely, true, ResultKind::Value);
+    assert_eq!(decide(true, ResultDemand::Unknown), void);
+    assert_eq!(decide(true, ResultDemand::Unused), void);
+    // A caller reads it: printed, and never more than likely.
+    let value = (ResultKind::Value, Evidence::Likely, false, ResultKind::Value);
+    assert_eq!(decide(true, ResultDemand::Used), value);
+    assert_eq!(decide(true, ResultDemand::UsedProven), value);
+    // gcc, clang: the value unless no caller can read it.
+    assert_eq!(decide(false, ResultDemand::Unknown), value);
+    assert_eq!(decide(false, ResultDemand::Unused).0, ResultKind::Void);
+}
+
+/// A value put in `rax` for the caller (the entry value of an argument register: `return
+/// this;`) is no weak candidate: MSVC's code keeps it whoever reads it.
+#[test]
+fn a_value_set_for_the_caller_is_a_result_whoever_reads_it() {
+    let body = "
+        b0:
+          v0:64 = entryreg rcx
+          v1:64 = entryreg rsp
+          v2:64 = const 0
+          store v0, v2
+          v7:64 = const 8
+          v8:64 = add v1, v7
+          return [rax=v0, rsp=v8]
+        ";
+    let callees = Callees::default();
+    for demand in [ResultDemand::Unknown, ResultDemand::Unused] {
+        let run = win64_with(body, &callees, |ctx| {
+            ctx.weak_unread_void = true;
+            ctx.result_demand = ResultDemands { int: demand, vec: ResultDemand::Unknown };
+        });
+        let result = &run.facts.interface.result;
+        assert_eq!((result.shape.kind, result.shape.weak), (ResultKind::Value, false), "{demand:?}");
+        assert!(result.candidate.is_none());
+    }
+    // gcc and clang drop the result nobody reads: with every caller known, void.
+    let run = win64_with(body, &callees, |ctx| {
+        ctx.result_demand = ResultDemands { int: ResultDemand::Unused, vec: ResultDemand::Unknown };
+    });
+    assert_eq!(run.result().kind, ResultKind::Void);
+}
+
+/// MSVC's variadic prologue homes all four registers, the fixed ones too, and `va_start` takes
+/// the address of the home slot after the last fixed parameter: one fixed parameter and `...`,
+/// and the home-area stores are no reads of parameters.
+#[test]
+fn an_msvc_variadic_prologue_homes_the_fixed_parameters_too() {
+    let run = run_with(
+        "
+        b0:
+          v0:64 = entryreg rcx
+          v1:64 = entryreg rsp
+          v2:64 = entryreg rdx
+          v3:64 = entryreg r8
+          v4:64 = entryreg r9
+          v20:64 = const 8
+          v21:64 = add v1, v20
+          store v21, v0
+          v5:64 = const 0x10
+          v6:64 = add v1, v5
+          store v6, v2
+          v7:64 = const 0x18
+          v8:64 = add v1, v7
+          store v8, v3
+          v9:64 = const 0x20
+          v10:64 = add v1, v9
+          store v10, v4
+          v11:64 = const 0xffffffffffffffd8
+          v12:64 = add v1, v11
+          v18:8 = load v0
+          store v0, v18
+          v13:64 = const 0x3000
+          v14 = call v13 direct=0x3000 [rcx=v0, rdx=v6, rsp=v12] -> {rax} clobbers {rcx, rdx, r8, r9, r10, r11, zf}
+          v15:64 = calldef v14, rax
+          v16:64 = const 8
+          v17:64 = add v1, v16
+          return [rax=v15, rsp=v17]
+        ",
+        &WIN64,
+        &Callees::default(),
+        None,
+    );
+    assert!(run.facts.interface.variadic);
+    assert_eq!(run.param_regs(), [RCX]);
+}
+
+/// A jump made at the entry stack pointer hands the callee the function's own incoming stack
+/// slots: a store into one before the jump is that argument of the tail call.
+#[test]
+fn a_tail_call_takes_the_stores_into_the_incoming_slots() {
+    let mut callees = Callees::default();
+    let six = Summary {
+        known: true,
+        reads: RegSet::from_regs(&[RCX, RDX, R8, R9]),
+        writes: RegSet::from_regs(&[RAX]),
+        clobbers: WIN64.call_clobbers.difference(RegSet::from_regs(&[RAX])),
+        stack_bytes: 16,
+        params: ParamShape { present: 0b1111, stack_slots: 2, ..ParamShape::default() },
+        ..Summary::default()
+    };
+    callees.summaries.push((0x2000, six));
+    let run = win64_with(
+        "
+        b0:
+          v0:64 = entryreg rcx
+          v1:64 = entryreg rsp
+          v2:64 = entryreg rdx
+          v3:64 = entryreg r8
+          v4:64 = entryreg r9
+          v5:64 = const 0x28
+          v6:64 = add v1, v5
+          v7:64 = const 7
+          store v6, v7
+          v8:64 = const 0x30
+          v9:64 = add v1, v8
+          store v9, v2
+          v10:64 = const 0x2000
+          tailcall v10 direct=0x2000 [rcx=v0, rdx=v2, r8=v3, r9=v4, rsp=v1]
+        ",
+        &callees,
+        |_| {},
+    );
+    let args = run.facts.interface.call_args(run.call(0));
+    assert_eq!(args.len(), 6, "{args:?}");
+    assert_eq!((args[4].loc, args[5].loc), (Loc::Stack(0x28), Loc::Stack(0x30)));
+    assert!(args[4].store.is_some() && args[5].store.is_some(), "{args:?}");
+}
+
+/// Win64: the fifth argument is on the stack, so a call of unknown code that prepares one passes
+/// the four register positions, and the function's own entry values still in their registers
+/// are parameters it hands on (`emit(this, id, o0, o1)` calling `this->_emit(id, o0, o1, none,
+/// none)`). Not when the slot is read again (a local), and not on System V.
+#[test]
+fn stack_arguments_prove_the_register_positions() {
+    let body = |tail: &str| {
+        format!(
+            "
+        b0:
+          v0:64 = entryreg rcx
+          v1:64 = entryreg rsp
+          v2:64 = entryreg rdx
+          v3:64 = entryreg r8
+          v4:64 = entryreg r9
+          v5:64 = const 0xffffffffffffffc8
+          v6:64 = add v1, v5
+          v7:64 = load v0
+          v8:64 = const 0x20
+          v9:64 = add v7, v8
+          v10:64 = load v9
+          v11:64 = const 0x50
+          v12:64 = add v0, v11
+          v13:64 = add v6, v8
+          store v13, v12
+          v14 = call v10 [rcx=v0, rdx=v2, r8=v3, r9=v4, rsp=v6] -> {{rax}} clobbers {{rcx, rdx, r8, r9, r10, r11, zf}}
+          v15:64 = calldef v14, rax
+          {tail}
+          v16:64 = const 8
+          v17:64 = add v1, v16
+          return [rax=v15, rsp=v17]
+        "
+        )
+    };
+    let callees = Callees::default();
+    let run = win64_with(&body(""), &callees, |_| {});
+    assert_eq!(run.param_regs(), [RCX, RDX, R8, R9]);
+    let params = &run.facts.interface.params;
+    assert_eq!(params[0].evidence, Evidence::Proven);
+    assert!(params[1..].iter().all(|p| p.evidence == Evidence::Likely), "{params:?}");
+    assert_eq!(
+        run.arg_regs(0),
+        [Loc::Reg(RCX), Loc::Reg(RDX), Loc::Reg(R8), Loc::Reg(R9), Loc::Stack(0x28)]
+    );
+    assert_eq!(run.facts.summary.params.present & 0b1111, 0b1111);
+    // The slot is read after the call: a local variable, which proves nothing.
+    let read_again = "v18:64 = load v13\n          store v0, v18";
+    let run = win64_with(&body(read_again), &callees, |_| {});
+    assert_eq!(run.param_regs(), [RCX]);
+    assert!(run.arg_regs(0).is_empty(), "{:?}", run.arg_regs(0));
+}
+
+/// A jump to unknown code passes the function's own parameters that are still in their
+/// registers (`return procs[type(tile)]->status(tile, ...)`); a call that returns does not.
+#[test]
+fn a_tail_call_through_a_pointer_passes_the_functions_parameters() {
+    let callees = Callees::default();
+    let run = win64_with(
+        "
+        b0:
+          v0:64 = entryreg rcx
+          v1:64 = entryreg rsp
+          v2:64 = entryreg rdx
+          v3:32 = trunc v2
+          v4:64 = const 0x7000
+          store v4, v3
+          v5:64 = load v0
+          v6:64 = const 0x28
+          v7:64 = add v5, v6
+          v8:64 = load v7
+          tailcall v8 [rcx=v0, rdx=v2, rsp=v1]
+        ",
+        &callees,
+        |_| {},
+    );
+    assert_eq!(run.param_regs(), [RCX, RDX]);
+    assert!(run.call(0).tail && run.call(0).guessed);
+    assert_eq!(run.arg_regs(0), [Loc::Reg(RCX), Loc::Reg(RDX)]);
+    let run = win64_with(
+        "
+        b0:
+          v0:64 = entryreg rcx
+          v1:64 = entryreg rsp
+          v2:64 = entryreg rdx
+          v3:32 = trunc v2
+          v4:64 = const 0x7000
+          store v4, v3
+          v9:64 = const 0xffffffffffffffd8
+          v10:64 = add v1, v9
+          v5:64 = load v4
+          v8:64 = load v5
+          v11 = call v8 [rcx=v0, rdx=v2, rsp=v10] -> {rax} clobbers {rcx, rdx, r8, r9, r10, r11, zf}
+          v12:64 = const 8
+          v13:64 = add v1, v12
+          return [rsp=v13]
+        ",
+        &callees,
+        |_| {},
+    );
+    assert!(run.arg_regs(0).is_empty(), "{:?}", run.arg_regs(0));
+}
+
+/// The first argument of a call through an object's table is the object, whatever `xmm0` holds
+/// (zeroed for a 16-byte store): `reader->ReadSection(name)` is no `(0, name)`.
+#[test]
+fn the_object_of_a_table_call_is_its_first_argument() {
+    let run = win64_with(
+        "
+        b0:
+          v0:64 = entryreg rcx
+          v1:64 = entryreg rsp
+          v2:64 = const 0xffffffffffffffa8
+          v3:64 = add v1, v2
+          v4:128 = const 0
+          v5:64 = const 0x30
+          v6:64 = add v3, v5
+          store v6, v4
+          v7:64 = load v0
+          v8:64 = const 8
+          v9:64 = add v7, v8
+          v10:64 = load v9
+          v11 = call v10 [rcx=v0, rdx=v6, r8=v7, xmm0=v4, rsp=v3] -> {rax} clobbers {rcx, rdx, r8, r9, r10, r11, zf}
+          v12:64 = add v1, v8
+          return [rsp=v12]
+        ",
+        &Callees::default(),
+        |_| {},
+    );
+    assert_eq!(run.arg_regs(0), [Loc::Reg(RCX), Loc::Reg(RDX)]);
+}
+
+/// A virtual call whose implementations' parameters are known prints them, and after them the
+/// registers the call sets for its callee: a default argument no implementation reads (`xor
+/// edx, edx; call [rax+0x38]` for `Close(0)`).
+#[test]
+fn a_virtual_call_takes_the_registers_set_for_it() {
+    let body = "
+        b0:
+          v0:64 = entryreg rcx
+          v1:64 = entryreg rsp
+          v2:64 = const 0xffffffffffffffd8
+          v3:64 = add v1, v2
+          v4:64 = load v0
+          v5:64 = const 0x38
+          v6:64 = add v4, v5
+          v7:64 = load v6
+          v8:64 = const 0
+          v9 = call v7 [rcx=v0, rdx=v8, rsp=v3] -> {rax} clobbers {rcx, rdx, r8, r9, r10, r11, zf}
+          v10:64 = const 8
+          v11:64 = add v1, v10
+          return [rsp=v11]
+        ";
+    let callees = Callees::default();
+    let run = win64_with(body, &callees, |_| {});
+    let site = run.func.inst_va(run.call(0).call);
+    // The implementations take the receiver only.
+    let sites: &'static [(Va, u16)] = Box::leak(Box::new([(site, 1u16)]));
+    let run = win64_with(body, &callees, |ctx| ctx.virtual_args = sites);
+    assert_eq!(run.arg_regs(0), [Loc::Reg(RCX), Loc::Reg(RDX)]);
+    assert!(!run.call(0).guessed);
+    // A register that holds the function's own entry value was not set for the call.
+    let own = body.replace("rdx=v8", "rdx=v12").replace("v8:64 = const 0", "v12:64 = entryreg rdx");
+    let run = win64_with(&own, &callees, |ctx| ctx.virtual_args = sites);
+    assert_eq!(run.arg_regs(0), [Loc::Reg(RCX)]);
+}
+
+/// What a call holds in the slots its callee reads beyond its parameter list
+/// (`ParamShape::extra`), the evidence of passed-on parameters: set for the call (a value made
+/// for it alone), a constant, a value set again after a change of the register, another value
+/// of the function's making, and the function's own entry value, moved or never touched.
+#[test]
+fn the_slots_a_call_holds_beyond_its_callees_list() {
+    let mut callees = Callees::default();
+    let open = Summary {
+        known: true,
+        reads: RegSet::from_regs(&[RCX, RDX, R8, R9]),
+        writes: RegSet::from_regs(&[RAX]),
+        clobbers: WIN64.call_clobbers.difference(RegSet::from_regs(&[RAX])),
+        params: ParamShape { present: 0b0001, extra: 0b1110, ..ParamShape::default() },
+        ..Summary::default()
+    };
+    callees.summaries.push((0x2000, open));
+    let run = win64_with(
+        "
+        b0:
+          v0:64 = entryreg rcx
+          v1:64 = entryreg rsp
+          v2:64 = entryreg rdx
+          v3:64 = entryreg r8
+          v4:64 = entryreg r9
+          v5:64 = const 0xffffffffffffffd8
+          v6:64 = add v1, v5
+          v7:64 = const 0x2000
+          v8:32 = trunc v2
+          v9:64 = zext v8
+          v10:64 = load v0
+          v18:64 = load v2
+          store v3, v18
+          v12:64 = const 5
+          v11 = call v7 direct=0x2000 [rcx=v0, rdx=v10, r8=v9, r9=v4, rsp=v6] -> {rax} clobbers {rcx, rdx, r8, r9, r10, r11, zf}
+          v13:64 = const 0x40
+          v14:64 = add v0, v13
+          v15 = call v7 direct=0x2000 [rcx=v14, rdx=v12, r8=v14, r9=v18, rsp=v6] -> {rax} clobbers {rcx, rdx, r8, r9, r10, r11, zf}
+          v16:64 = const 8
+          v17:64 = add v1, v16
+          return [rsp=v17]
+        ",
+        &callees,
+        |_| {},
+    );
+    let first = run.call(0);
+    // rdx: a load made for the call alone. r8: the function's rdx, moved. r9: its own r9, never
+    // touched (a leftover as far as this call shows).
+    assert_eq!(first.extra_passed, 0b0110, "{first:?}");
+    assert_eq!((first.extra_constant, first.extra_set_again, first.extra_prepared), (0, 0, 0));
+    assert_eq!(first.extra_forwards, 2 << 8 | (4 | 8) << 12, "{:#x}", first.extra_forwards);
+    let second = run.call(1);
+    // rdx: a constant set after a call that changes the register. r8: a value with another use
+    // (rcx holds it too), made after the call. r9: a value made before the first call (and
+    // stored), put in the register again after it.
+    assert_eq!(second.extra_passed, 0b0010, "{second:?}");
+    assert_eq!(second.extra_set_again, 0b1000, "{second:?}");
+    assert_eq!(second.extra_prepared, 0b0100, "{second:?}");
+    assert_eq!(second.extra_forwards, 0);
+    // The callee's list is incomplete: the calls print its parameters only.
+    assert_eq!(run.arg_regs(0), [Loc::Reg(RCX)]);
+}

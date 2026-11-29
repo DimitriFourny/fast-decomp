@@ -27,6 +27,8 @@ pub(crate) struct DemandRecord {
     /// list's register slots, the slots holding the function's own entry value, those the call
     /// sets, the stack arguments, whether the text presented the callee's parameters).
     pub(crate) guesses: Box<[CallGuess]>,
+    /// Per virtual call site with a known class (by address): the use of the result registers.
+    pub(crate) vcall_uses: Box<[(u64, [Use; 2])]>,
     /// Functions whose address the function uses as a value.
     pub(crate) taken: Box<[FuncId]>,
     /// The function's result is a `likely` value (not a prototype's) in the integer (0) or
@@ -58,6 +60,7 @@ impl DemandRecord {
         program: &Program,
         calls: &[(Va, [Use; 2], [u16; 6])],
         guesses: &[crate::worker::Guess],
+        vcall_uses: &[(u64, [Use; 2])],
         addresses: &[u64],
         sensitive: Option<u8>,
         kinds: &[CallKinds],
@@ -87,7 +90,7 @@ impl DemandRecord {
                 program.function_at(k.target).map(|f| CallKind(f, k.ptr_args, k.other_args, result))
             })
             .collect();
-        DemandRecord { uses, extra, guesses, taken, sensitive, kinds }
+        DemandRecord { uses, extra, guesses, vcall_uses: vcall_uses.into(), taken, sensitive, kinds }
     }
 }
 
@@ -183,6 +186,16 @@ fn callers(
     (complete, level, forwards)
 }
 
+/// One virtual slot and everything that can be called through it: the implementations (the
+/// slot in the table of the class that introduces it and of every class derived from it), and
+/// per call site through the slot the calling function and what it does with the result
+/// registers.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SlotFamily {
+    pub(crate) members: Vec<FuncId>,
+    pub(crate) uses: Vec<(FuncId, [Use; 2])>,
+}
+
 /// The demand of every function (by id) from the records of all of them (`None`: the function
 /// was not processed), and per function whether its callers are all known. Callers are complete
 /// only for a function that is not exported, not an entry point, not the target of a relocated
@@ -195,21 +208,55 @@ fn callers(
 /// prints its integer result whatever its callers do. A callee's result that reaches such a
 /// function's result is shown by its text (`return f(x) * 5;`, `return f(x);`), so it counts as
 /// read: the callee, were it a weak candidate, prints its value.
+///
+/// `slots` (one answer per virtual slot): each family is a node after the functions. The uses
+/// its call sites make of the result reach every implementation, never as more than a `likely`
+/// use (a site proves nothing about one implementation), and so does the demand of a caller that
+/// returns the call's result unchanged. With `prints`, an implementation that prints its value
+/// whatever its callers do makes the others print theirs: the implementations of a slot have
+/// one return type.
 pub(crate) fn compute(
     program: &Program,
     image: &Image,
     records: &[Option<&DemandRecord>],
     prints: &dyn Fn(usize) -> bool,
+    slots: &[SlotFamily],
 ) -> (Vec<ResultDemands>, Vec<bool>) {
     let n = program.num_functions();
     // Both fixpoints below are of monotone systems: the order of the edges changes only how many
     // passes they take, not the result.
-    let (complete, mut levels, edges) = callers(program, image, records);
+    let (complete, mut levels, mut edges) = callers(program, image, records);
+    let node = |family: usize| FuncId::from_u32((n + family) as u32);
+    for level in levels.iter_mut() {
+        level.resize(n + slots.len(), Use::None);
+    }
+    for (family, slot) in slots.iter().enumerate() {
+        for &(caller, uses) in &slot.uses {
+            for (class, &use_) in uses.iter().enumerate() {
+                if use_ == Use::Forwarded {
+                    edges.push((node(family), caller, class));
+                } else if use_ > Use::Forwarded {
+                    levels[class][n + family] = levels[class][n + family].max(Use::Likely);
+                }
+            }
+        }
+        if slot.members.iter().any(|m| prints(m.index())) {
+            levels[0][n + family] = levels[0][n + family].max(Use::Likely);
+        }
+    }
+    // What reaches a family reaches its implementations (after the family's own edges: the
+    // passes below run until nothing changes).
+    for (family, slot) in slots.iter().enumerate() {
+        for &member in &slot.members {
+            edges.push((member, node(family), 0));
+            edges.push((member, node(family), 1));
+        }
+    }
     let mut per_class: [Vec<ResultDemand>; 2] = [Vec::new(), Vec::new()];
     for (class, level) in levels.iter_mut().enumerate() {
         if class == 0 {
             for &(callee, caller, c) in &edges {
-                if c == 0 && prints(caller.index()) && level[callee.index()] < Use::Likely {
+                if c == 0 && caller.index() < n && prints(caller.index()) && level[callee.index()] < Use::Likely {
                     level[callee.index()] = Use::Likely;
                 }
             }
@@ -229,7 +276,8 @@ pub(crate) fn compute(
         }
         // Unused: no use, complete callers, and every forwarding caller unused (greatest
         // fixpoint).
-        let mut unused: Vec<bool> = (0..n).map(|f| level[f] == Use::None && complete[f]).collect();
+        let mut unused: Vec<bool> =
+            (0..n + slots.len()).map(|f| level[f] == Use::None && f < n && complete[f]).collect();
         loop {
             let mut changed = false;
             for &(callee, caller, c) in &edges {
@@ -543,4 +591,114 @@ pub(crate) fn new_kinds(abi: &fd_ir::AbiDesc, summary: &Summary, demand: KindDem
         }
     }
     KindDemand { result_ptr, param_ptr }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::OnceLock;
+
+    use super::*;
+
+    /// A function whose list holds `present` and whose summary reads `extra` beyond it.
+    fn summary(present: u16, extra: u16) -> OnceLock<Summary> {
+        let cell = OnceLock::new();
+        let params = ParamShape { present, extra, ..ParamShape::default() };
+        let _ = cell.set(Summary { known: true, params, ..Summary::default() });
+        cell
+    }
+
+    /// A caller's record: per call the callee and what the call holds in the callee's extra
+    /// slots (set, constant, prepared, set again, forwards).
+    fn record(calls: &[(u32, [u16; 4], u32)]) -> DemandRecord {
+        let uses = calls.iter().map(|c| (FuncId::from_u32(c.0), [Use::None; 2])).collect();
+        let extra = calls
+            .iter()
+            .map(|&(callee, [set, constant, prepared, again], forwards)| {
+                let masks = [set, constant, prepared, again, forwards as u16, (forwards >> 16) as u16];
+                (FuncId::from_u32(callee), masks)
+            })
+            .collect();
+        DemandRecord { uses, extra, ..DemandRecord::default() }
+    }
+
+    fn passed(summaries: &[OnceLock<Summary>], records: &[Option<DemandRecord>], apart: bool) -> Vec<u16> {
+        let records: Vec<Option<&DemandRecord>> = records.iter().map(Option::as_ref).collect();
+        let mut gained = vec![0u16; summaries.len()];
+        passed_on_params(&fd_x86::WIN64, summaries, &records, apart, &mut gained);
+        gained
+    }
+
+    /// Function 0 reads `rdx`, `r8` and `r9` beyond its one parameter; its callers are 1 and 2.
+    fn three() -> Vec<OnceLock<Summary>> {
+        vec![summary(0b0001, 0b1110), summary(0b0001, 0), summary(0b0001, 0)]
+    }
+
+    #[test]
+    fn every_call_sets_the_slot_or_holds_a_constant_and_one_sets_it() {
+        let records = [
+            None,
+            Some(record(&[(0, [0b0110, 0, 0, 0], 0)])),
+            Some(record(&[(0, [0b0010, 0b1100, 0, 0], 0)])),
+        ];
+        // rdx: set twice. r8: set once, a constant once. r9: a constant once, nothing once.
+        assert_eq!(passed(&three(), &records, false), [0b0110, 0, 0]);
+        // No gap: a slot nobody sets ends the list although a later one is set.
+        let records =
+            [None, Some(record(&[(0, [0b1100, 0, 0, 0], 0)])), Some(record(&[(0, [0b1100, 0, 0, 0], 0)]))];
+        assert_eq!(passed(&three(), &records, true), [0, 0, 0]);
+        // Constants alone are no evidence.
+        let records =
+            [None, Some(record(&[(0, [0, 0b0010, 0, 0], 0)])), Some(record(&[(0, [0, 0b0010, 0, 0], 0)]))];
+        assert_eq!(passed(&three(), &records, true), [0, 0, 0]);
+    }
+
+    /// What counts only in code whose compiler compiles every function apart (MSVC): a value
+    /// set again after a change of the register sets the slot, another value of the caller's
+    /// making is no evidence against it, and one call that sets the slot is enough.
+    #[test]
+    fn code_compiled_apart_counts_more() {
+        let records = [
+            None,
+            Some(record(&[(0, [0, 0, 0, 0b0010], 0)])),
+            Some(record(&[(0, [0, 0, 0b0010, 0], 0)])),
+        ];
+        assert_eq!(passed(&three(), &records, true), [0b0010, 0, 0]);
+        assert_eq!(passed(&three(), &records, false), [0, 0, 0]);
+        let one = [None, Some(record(&[(0, [0b0010, 0, 0, 0], 0)])), None];
+        assert_eq!(passed(&three(), &one, true), [0b0010, 0, 0]);
+        assert_eq!(passed(&three(), &one, false), [0, 0, 0]);
+        // A call that holds a leftover (none of the masks) is evidence against the slot.
+        let leftover =
+            [None, Some(record(&[(0, [0b0010, 0, 0, 0], 0)])), Some(record(&[(0, [0, 0, 0, 0], 0)]))];
+        assert_eq!(passed(&three(), &leftover, true), [0, 0, 0]);
+    }
+
+    /// A caller that moved its own entry value of `rdx` into a slot its callee gained takes
+    /// `rdx` as a passed-on parameter in turn (and its own callers then print it); an entry
+    /// value that never left its register gives nothing.
+    #[test]
+    fn a_moved_entry_value_follows_the_callees_gain() {
+        // 0: the callee. 1: sets rdx for it. 2: moved its own rdx there (slot 1, from slot 1),
+        // and reads rdx beyond its own list. 3 calls 2.
+        let summaries =
+            vec![summary(0b0001, 0b0010), summary(0b0001, 0), summary(0b0001, 0b0010), summary(0, 0)];
+        let moved = 2 << 4;
+        let records = [
+            None,
+            Some(record(&[(0, [0b0010, 0, 0, 0], 0)])),
+            Some(record(&[(0, [0b0010, 0, 0, 0], moved)])),
+            Some(record(&[(2, [0, 0, 0, 0], 0)])),
+        ];
+        for apart in [false, true] {
+            assert_eq!(passed(&summaries, &records, apart), [0b0010, 0, 0b0010, 0], "{apart}");
+        }
+        let untouched = (2 | 8) << 4;
+        let records = [
+            None,
+            Some(record(&[(0, [0b0010, 0, 0, 0], 0)])),
+            Some(record(&[(0, [0b0010, 0, 0, 0], untouched)])),
+            Some(record(&[(2, [0, 0, 0, 0], 0)])),
+        ];
+        assert_eq!(passed(&summaries, &records, true), [0b0010, 0, 0, 0]);
+    }
 }

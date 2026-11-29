@@ -130,6 +130,10 @@ pub struct FuncOutput<'w> {
     /// the callee's parameters instead (`CallArgs::presented`; otherwise the second pass
     /// processes the function again).
     pub guesses: &'w [Guess],
+    /// Per virtual call site whose receiver's class is known (by address): what the function
+    /// does with the result registers after the call (one answer per virtual slot, INTERFACE.md
+    /// section 5).
+    pub vcall_uses: &'w [(u64, [Use; 2])],
     /// Pointer-width constants the function uses as values (`Interface::addresses`).
     pub addresses: &'w [u64],
     /// The function's result is a `likely` value that return demand may change.
@@ -215,6 +219,7 @@ pub struct Worker {
     decl: crate::typedecl::DeclScratch,
     uses: Vec<(Va, [Use; 2], [u16; 6])>,
     guesses: Vec<Guess>,
+    vcall_uses: Vec<(u64, [Use; 2])>,
     demand_sensitive: Option<u8>,
     /// The analysis ran on the current function (its `facts` describe it).
     analyzed: bool,
@@ -323,6 +328,7 @@ impl Worker {
             decl: Default::default(),
             uses: Vec::new(),
             guesses: Vec::new(),
+            vcall_uses: Vec::new(),
             demand_sensitive: None,
             analyzed: false,
             cfg: Cfg::new(),
@@ -481,6 +487,7 @@ impl Worker {
             stats: self.stats,
             uses: if ok { &self.uses } else { &[] },
             guesses: if ok { &self.guesses } else { &[] },
+            vcall_uses: if ok { &self.vcall_uses } else { &[] },
             addresses: if ok { &self.facts.interface.addresses } else { &[] },
             demand_sensitive: self.demand_sensitive.filter(|_| ok),
             types: (ok && self.analyzed).then_some(&self.facts.types),
@@ -505,6 +512,7 @@ impl Worker {
         self.text.clear();
         self.data_uses.clear();
         self.vcall_sites.clear();
+        self.vcall_uses.clear();
         self.diagnostics.clear();
         // The second run of a function whose un-threaded tree failed its check says so.
         let retried = self.retry_note.is_some();
@@ -1310,6 +1318,12 @@ impl Worker {
             // The receiver is always passed (`FactBuffers::fill` adds it).
             let mut args = 1u16;
             if let Some(call) = interface.calls.iter().find(|c| c.call == v.call) {
+                if v.class.is_some() && !call.tail {
+                    self.vcall_uses.push((self.func.inst_va(v.call).0, call.result_use));
+                } else if v.class.is_some() {
+                    // A jump: what the callee returns is what the function returns.
+                    self.vcall_uses.push((self.func.inst_va(v.call).0, [Use::Forwarded; 2]));
+                }
                 for arg in interface.call_args(call) {
                     if let fd_analysis::interface::Loc::Reg(r) = arg.loc
                         && let Some(k) =
@@ -1330,6 +1344,7 @@ impl Worker {
             });
         }
         self.vcall_sites.sort_unstable_by_key(|s| s.site);
+        self.vcall_uses.sort_unstable_by_key(|s| s.0);
     }
 
     /// Fills `uses` and `demand_sensitive` from the interface (see [`FuncOutput::uses`]).
