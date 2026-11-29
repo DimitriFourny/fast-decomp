@@ -108,14 +108,14 @@ and functions; `main` 3f73f8f → this change):
 
 After the proof of calls that do not return (DISCOVERY.md, "noreturn"; `main` 82765db → the
 branch): OpenTTD 1,681 (551 functions) → 14 (9), GZDoom 7,048 (897) → 34 (17), OpenRCT2 3,315
-(632) → 2 (1). OpenRCT2's fifteen others were calls of functions whose last block follows a call
-that does not return (the block after `call _invoke_watson` or a `throw` helper ran on into a
-`ret` without the epilogue). OpenTTD's fourteen, traced: nine come from the C runtime's
+(632) → 2 (1). OpenRCT2's fifteen others went with the proof (not traced one by one: the
+shape is a block after a call that does not return running on into a `ret` without the
+epilogue). OpenTTD's fourteen, traced to two roots: the C runtime's
 `update_thread_multibyte_data_internal` (`0x140a8eb98`) and its callers, whose path through
-`call abort` reaches a bare `ret` (`abort` is not proven: DISCOVERY.md), five from
-`sub_1409c5700`, a function with a jump table whose cases discovery made functions of their
-own (found by `UnwindHint`, "stack not proven balanced"). GZDoom's are the assembly math
-routines of the table above, and one function after a call of `abort`.
+`call abort` reaches a bare `ret` (`abort` is not proven: DISCOVERY.md), and `sub_1409c5700`, a
+function with a jump table whose cases discovery made functions of their own (found by
+`UnwindHint`, "stack not proven balanced"). GZDoom's are the assembly math routines of the
+table above, unchanged.
 
 A function with no returning exit gets the ABI's defaults (a vacuous "preserves everything"
 would be a claim about paths the graph may lack: exception landing pads).
